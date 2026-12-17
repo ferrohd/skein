@@ -90,7 +90,8 @@ skein = {
   platform = "sim" | "x86-bench" | "evk" | "carrier-reva";
   node = { idDefault = null; /* derived if null */ hostnamePrefix = "skein"; };
   profile.default = "etsi";                  # only profile in v1; fcc / ham-us later (L5)
-  profiles = { etsi = { ... }; };            # data + assertions, see 05
+  profiles = { etsi = { ... }; };            # data + assertions, see 05; profile.data = selected profile (read-only)
+                                             # L5 fcc / ham-us reference data: nix/modules/skein/profiles-l5.nix (partial)
   mounting.default = null;                   # "ground" | "uas"; operator sets it (node.toml/dashboard); unset → mesh5 down
   radios.wifi = {
     card = "aw7916-npd";                     # provisional reference until WPR.1 (ADR-061); or "aw7916-aed"; other
@@ -99,7 +100,8 @@ skein = {
     mesh24.enable = true;                    # 2.4 GHz ch 1+5, HE40 forced (patch 301), batman primary hard-if; all nodes
     mesh5.enable = true;                     # 5 GHz DFS mesh, `ground` only; pair from the mesh ID hash (§7.6)
   };
-  batman = { origIntervalMs = 1000; elpIntervalMs = 1000; fastRepair = true; };   # ADR-038 Part A, 04
+  batman = { origIntervalMs = 1000; elpIntervalMs = { mesh24 = 1000; mesh5 = 1000; }; fastRepair = true; };
+                                             # timers default to the profile's batman data (05 §2.1); ADR-038 Part A, 04
   network = {
     subnet = "10.73.0.0/16"; bridgeEth0 = false;
     serviceIp = "10.73.255.254";             # anycast EUD service IP on br0 of every node, kept off bat0 (ADR-065)
@@ -125,7 +127,8 @@ skein = {
   services = { radiod.enable = true; linkd.enable = true; gossipd.enable = true; pttd.enable = true;
                videod.enable = true; cotd.enable = true; eudd.enable = true; dashboard.enable = true;
                umurmur.enable = true; mediamtx.enable = true; containers.enable = true; };
-  ssh.authorizedKeys = [ ... ];              # key-only SSH
+  ssh = { user = "admin"; authorizedKeys = [ ... ]; };   # dedicated key-only login, wheel + passwordless sudo;
+                                             # no root login over SSH (ADR-071)
 };
 ```
 

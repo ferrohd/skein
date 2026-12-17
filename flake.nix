@@ -84,6 +84,16 @@
     {
       formatter = forAllSystems ({ treefmt, ... }: treefmt.config.build.wrapper);
 
+      nixosModules.skein = ./nix/modules/skein;
+
+      nixosConfigurations.sim-node = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [
+          self.nixosModules.skein
+          ./hosts/sim-node
+        ];
+      };
+
       packages = forAllSystems (
         { pkgs, rust, ... }:
         let
@@ -168,6 +178,16 @@
             reuse lint
             touch $out
           '';
+        }
+        // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          eval-sim-node = import ./nix/tests/eval-sim-node.nix {
+            inherit pkgs;
+            nixosConfiguration = self.nixosConfigurations.sim-node;
+          };
+          eval-profiles = import ./nix/tests/eval-profiles.nix {
+            inherit pkgs;
+            nixosConfiguration = self.nixosConfigurations.sim-node;
+          };
         }
       );
     };
