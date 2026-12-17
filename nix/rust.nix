@@ -38,10 +38,18 @@ let
         doCheck = false;
       }
     );
+
+  binaries = {
+    skeinctl = binary "skeinctl";
+  };
 in
 {
-  packages = {
-    skeinctl = binary "skeinctl";
+  packages = binaries // {
+    # All Skein binaries in one output (used by the aarch64 CI job, S0.08).
+    default = pkgs.symlinkJoin {
+      name = "skein-${commonArgs.version}";
+      paths = lib.attrValues binaries;
+    };
   };
 
   checks = {
