@@ -81,8 +81,9 @@ arrives earlier, **all A-phases are finished first**, then S10, then H1.
 - Local (`nix run .#sim -- --nodes 50 <scenario>`): 50-node runs on the owner's machine; results committed under
   `sim/reports/` summary + linked from the milestone exit issue.
 - Binary cache: Cachix public cache (S0.09).
-- Assumption E-1 (verify in S0.07): GitHub-hosted Linux runners expose `/dev/kvm` for NixOS VM tests; fallback:
-  TCG emulation for 3-node tests (slow) or smaller VM sets.
+- E-1 (verified in S0.07, 2026-12-17): GitHub-hosted `ubuntu-24.04` runners expose `/dev/kvm`; after a udev rule
+  opens it to the Nix build users, the `vm-smoke` test reports `systemd-detect-virt` = `kvm` (boot + test ≈ 25 s).
+  Fallback if this ever changes: `requireKvm = false` (TCG) for 3-node tests, fewer VM tests.
 - Kernel: latest stable (`linuxPackages_latest`, NixOS 26.11), pinned per release (ADR-062); CI builds the next
   kernel early (weekly job, S2.16).
 
@@ -312,7 +313,7 @@ scenarios; the x86-bench image from S8 is already the WPR image.
 ## 7. Risks specific to execution
 | ID | Risk | Mitigation |
 |---|---|---|
-| E-1 | No KVM on GitHub-hosted runners → VM tests slow/impossible | verify in S0.07; TCG fallback for 3-node tests; reduce VM test count |
+| E-1 | No KVM on GitHub-hosted runners → VM tests slow/impossible | closed in S0.07: KVM works on `ubuntu-24.04` runners; TCG fallback kept for the case it changes |
 | E-2 | 20-node nightly does not fit 16 GB | lean node profile (S2.15); reduce to 15; 50 nodes stay local |
 | E-3 | hwsim/wmediumd fork behaviour differs from mt76 (rates, HE, DFS) | sim results are relative; calibrate in H1 |
 | E-4 | Single sequential agent + full review → throughput bottleneck | small PRs; strict issue templates; owner reviews daily |

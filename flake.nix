@@ -135,6 +135,7 @@
         rust.checks
         // {
           devshell = self.devShells.${system}.default;
+          vm-smoke = import ./nix/tests/smoke.nix { inherit pkgs; };
           formatting = treefmt.config.build.check self;
           reuse = pkgs.runCommand "reuse-lint" { nativeBuildInputs = [ pkgs.reuse ]; } ''
             cd ${self}
