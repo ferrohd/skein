@@ -15,3 +15,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | ADR | Title | Status | Date |
 |---|---|---|---|
 | [ADR-071](0071-dedicated-ssh-login.md) | Dedicated SSH login, no root login | Accepted | 2026-12-18 |
+| [ADR-072](0072-regulatory-check-clarifications.md) | Regulatory checks: clarifications for the build-time implementation | Accepted | 2026-12-18 |

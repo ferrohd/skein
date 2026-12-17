@@ -1,0 +1,343 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Build-time regulatory check cases (05 §4, ADR-072; tests T8/T28). Plain data, so the runtime
+# validator (S1.04) can replay the same cases and must reach the same verdicts.
+#
+# Fields:
+#   name          unique case name
+#   profile       name the data is checked as (default "etsi"); other names exercise the checks that
+#                 apply to every profile and can only be tested on the pure functions (v1 ships etsi only)
+#   set           deep-merged into the shipped etsi profile data (lists are replaced)
+#   radios        deep-merged into the per-band node defaults (skein.radios.wifi.<band>)
+#   expect        IDs of the checks that must fail, sorted as strings ([ ] = valid)
+#   typeRejected  the NixOS option types already reject the value, before any check runs
+[
+  # Valid
+  {
+    name = "etsi-as-shipped";
+    expect = [ ];
+  }
+  {
+    name = "feed-loss-above-3-db-is-clamped-not-rejected";
+    radios.mesh24.feedLossDb = 4.5;
+    expect = [ ];
+  }
+  {
+    name = "antenna-gain-zero";
+    radios.mesh5.antennaGainDbi = 0.0;
+    expect = [ ];
+  }
+  {
+    name = "mesh24-channel-9-is-highest-inside-band";
+    set.bands.mesh24.channel = 9;
+    expect = [ ];
+  }
+  {
+    name = "pair-132-136-only-shares-edge-with-weather-radar";
+    set.bands.mesh5.allowedPairs = [
+      [
+        132
+        136
+      ]
+    ];
+    expect = [ ];
+  }
+
+  # A2: etsi mesh5 pairs, DFS, CAC, EIRP, selection
+  {
+    name = "a2-empty-pair-list";
+    set.bands.mesh5.allowedPairs = [ ];
+    expect = [ "A2" ];
+  }
+  {
+    name = "a2-duplicate-pair";
+    set.bands.mesh5.allowedPairs = [
+      [
+        100
+        104
+      ]
+      [
+        100
+        104
+      ]
+      [
+        108
+        112
+      ]
+    ];
+    expect = [ "A2" ];
+  }
+  {
+    name = "a2-channels-not-adjacent";
+    set.bands.mesh5.allowedPairs = [
+      [
+        100
+        108
+      ]
+    ];
+    expect = [ "A2" ];
+  }
+  {
+    name = "a2-pair-off-40-mhz-raster";
+    set.bands.mesh5.allowedPairs = [
+      [
+        104
+        108
+      ]
+    ];
+    expect = [ "A2" ];
+  }
+  {
+    name = "a2-primary-above-secondary";
+    set.bands.mesh5.allowedPairs = [
+      [
+        104
+        100
+      ]
+    ];
+    expect = [ "A2" ];
+  }
+  {
+    name = "a2-pair-140-144-exceeds-5725";
+    set.bands.mesh5.allowedPairs = [
+      [
+        140
+        144
+      ]
+    ];
+    expect = [
+      "A2"
+      "A8"
+    ];
+  }
+  {
+    name = "a2-pair-52-56-below-band";
+    set.bands.mesh5.allowedPairs = [
+      [
+        52
+        56
+      ]
+    ];
+    expect = [
+      "A2"
+      "A8"
+    ];
+  }
+  {
+    name = "a2-dfs-off";
+    set.bands.mesh5.dfs = false;
+    expect = [
+      "A2"
+      "A7"
+    ];
+  }
+  {
+    name = "a2-cac-59-s";
+    set.bands.mesh5.cacS = 59;
+    expect = [ "A2" ];
+  }
+  {
+    name = "a2-eirp-28-dbm";
+    set.bands.mesh5.maxEirpDbm = 28;
+    expect = [ "A2" ];
+  }
+  {
+    name = "a2-eirp-unset";
+    set.bands.mesh5.maxEirpDbm = null;
+    expect = [ "A2" ];
+  }
+  {
+    name = "a2-fixed-channel-selection";
+    set.bands.mesh5.channelSelection = "fixed";
+    expect = [ "A2" ];
+    typeRejected = true;
+  }
+  {
+    name = "a2-width-20-mhz";
+    set.bands.mesh5.widthMHz = 20;
+    expect = [ "A2" ];
+    typeRejected = true;
+  }
+
+  # A3: weather-radar pairs
+  {
+    name = "a3-pair-116-120";
+    set.bands.mesh5.allowedPairs = [
+      [
+        100
+        104
+      ]
+      [
+        116
+        120
+      ]
+    ];
+    expect = [ "A3" ];
+  }
+  {
+    name = "a3-pair-124-128";
+    set.bands.mesh5.allowedPairs = [
+      [
+        124
+        128
+      ]
+    ];
+    expect = [ "A3" ];
+  }
+
+  # A4: UAS ban in the etsi data
+  {
+    name = "a4-uas-enables-mesh5";
+    set.mountings.uas.mesh5 = true;
+    expect = [ "A4" ];
+  }
+
+  # A5: mesh24 EIRP and HE40 pair inside 2400–2483.5 MHz
+  {
+    name = "a5-eirp-21-dbm";
+    set.bands.mesh24.maxEirpDbm = 21;
+    expect = [ "A5" ];
+  }
+  {
+    name = "a5-eirp-unset";
+    set.bands.mesh24.maxEirpDbm = null;
+    expect = [ "A5" ];
+  }
+  {
+    name = "a5-channel-10-pair-leaves-band";
+    set.bands.mesh24.channel = 10;
+    expect = [ "A5" ];
+  }
+  {
+    name = "a5-channel-13-pair-leaves-band";
+    set.bands.mesh24.channel = 13;
+    expect = [ "A5" ];
+  }
+  {
+    name = "a5-channel-14";
+    set.bands.mesh24.channel = 14;
+    expect = [ "A5" ];
+    typeRejected = true;
+  }
+
+  # A6: node defaults (feed loss above 3 dB is valid, see above)
+  {
+    name = "a6-negative-antenna-gain";
+    radios.mesh24.antennaGainDbi = -1.0;
+    expect = [ "A6" ];
+  }
+  {
+    name = "a6-negative-feed-loss";
+    radios.mesh5.feedLossDb = -0.5;
+    expect = [ "A6" ];
+  }
+
+  # A7 (and A10): DFS data for the regdomain
+  {
+    name = "a7-a10-regdomain-without-dfs-data";
+    set.regdomain = "DE";
+    expect = [
+      "A10"
+      "A7"
+    ];
+  }
+  {
+    name = "a7-a10-lowercase-regdomain";
+    set.regdomain = "it";
+    expect = [
+      "A10"
+      "A7"
+    ];
+    typeRejected = true;
+  }
+
+  # A8: 6 GHz for every profile; 5150–5350 / 5725–5875 MHz for etsi
+  {
+    name = "a8-pair-reaching-6-ghz";
+    set.bands.mesh5.allowedPairs = [
+      [
+        181
+        185
+      ]
+    ];
+    expect = [
+      "A2"
+      "A8"
+    ];
+  }
+  {
+    name = "a8-generic-profile-may-use-5725-5875";
+    profile = "lab";
+    set.bands.mesh5.allowedPairs = [
+      [
+        173
+        177
+      ]
+    ];
+    expect = [ ];
+  }
+  {
+    name = "a8-generic-profile-never-6-ghz";
+    profile = "lab";
+    set.bands.mesh5.allowedPairs = [
+      [
+        181
+        185
+      ]
+    ];
+    expect = [ "A8" ];
+  }
+
+  # A9, A13, A15
+  {
+    name = "a9-crypto-off";
+    set.crypto = false;
+    expect = [ "A9" ];
+  }
+  {
+    name = "a13-ham-regdb-with-crypto";
+    set.regdb = "skein-ham";
+    expect = [ "A13" ];
+  }
+  {
+    name = "a9-etsi-cannot-be-a-ham-profile";
+    set = {
+      regdb = "skein-ham";
+      crypto = false;
+      callsignId = true;
+    };
+    expect = [ "A9" ];
+  }
+  {
+    name = "a15-fcc-with-custom-regdb";
+    profile = "fcc";
+    set = {
+      regdb = "skein-ham";
+      crypto = false;
+      callsignId = true;
+    };
+    expect = [ "A15" ];
+  }
+  {
+    name = "a15-fcc-with-stock-regdb";
+    profile = "fcc";
+    expect = [ ];
+  }
+
+  # Several failures at once
+  {
+    name = "multiple-dfs-off-eirp-30-crypto-off";
+    set = {
+      crypto = false;
+      bands.mesh5 = {
+        dfs = false;
+        maxEirpDbm = 30;
+      };
+    };
+    expect = [
+      "A2"
+      "A7"
+      "A9"
+    ];
+  }
+]

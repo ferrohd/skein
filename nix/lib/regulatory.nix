@@ -1,0 +1,255 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Build-time regulatory checks (05 §4 as clarified by ADR-072). Pure functions over profile data,
+# used by the NixOS module (assertions) and by the tests in nix/tests/regulatory. The runtime
+# validator in skein-common must reach the same verdicts (T8, S1.04). risk:high.
+#
+# Every check returns { id, ok, message }; a profile passes when every result is ok.
+{ lib }:
+let
+  inherit (builtins)
+    all
+    any
+    attrNames
+    concatMap
+    elemAt
+    filter
+    head
+    isInt
+    isList
+    length
+    toJSON
+    ;
+
+  range = lo: hi: { inherit lo hi; };
+
+  # Channel centre frequencies in MHz (IEEE 802.11-2020 Annex E): 2.4 GHz channel n (1–13) at
+  # 2407 + 5n, 5 GHz channel n at 5000 + 5n.
+  freq24 = n: 2407 + 5 * n;
+  freq5 = n: 5000 + 5 * n;
+
+  # A 40 MHz pair spans its two 20 MHz channels: lowest centre − 10 to highest centre + 10 MHz.
+  span = centres: {
+    lo = lib.foldl' lib.min (head centres) centres - 10;
+    hi = lib.foldl' lib.max (head centres) centres + 10;
+  };
+  block24 =
+    channel:
+    span [
+      (freq24 channel)
+      (freq24 (channel + 4))
+    ];
+  block5 = pair: span (map freq5 pair);
+
+  # Overlap with positive width: ranges that only share an edge do not overlap, e.g. 132+136
+  # (5650–5690 MHz) does not touch the weather-radar range 5600–5650 MHz.
+  overlaps = a: b: a.lo < b.hi && b.lo < a.hi;
+  inside = a: r: a.lo >= r.lo && a.hi <= r.hi;
+
+  # 40 MHz raster in 5 GHz (IEEE 802.11-2020 Annex E): the lower 20 MHz channel is 36 + 8k (36–140)
+  # or 149 + 8k (149–173). Pairs are [ lower, lower + 4 ]: primary below secondary (HT40+/HE40,
+  # `ht40=1` in 04 §4).
+  onRaster40 =
+    n:
+    (n >= 36 && n <= 140 && lib.mod (n - 36) 8 == 0)
+    || (n >= 149 && n <= 173 && lib.mod (n - 149) 8 == 0);
+  wellFormedPair = p: isList p && length p == 2 && all isInt p;
+  is40MHzPair = p: wellFormedPair p && elemAt p 1 == elemAt p 0 + 4 && onRaster40 (elemAt p 0);
+
+  fmtRange = r: "${toJSON r.lo}–${toJSON r.hi} MHz";
+  fmtPair =
+    p:
+    if wellFormedPair p then
+      "${toJSON (elemAt p 0)}+${toJSON (elemAt p 1)} (${fmtRange (block5 p)})"
+    else
+      toJSON p;
+
+  limits = {
+    # 05 §3.3, §4 A5: the 2.4 GHz band (EN 300 328).
+    band24 = range 2400 2483.5;
+    # 05 §3.2, §4 A5: etsi mesh24 maximum EIRP (100 mW).
+    etsiMesh24MaxEirpDbm = 20;
+    # 05 §3.2–§3.3, §4 A2: etsi mesh5 band, maximum EIRP (500 mW without TPC) and minimum CAC.
+    etsiMesh5Band = range 5470 5725;
+    etsiMesh5MaxEirpDbm = 27;
+    etsiMinCacS = 60;
+    # 05 §3.4, §4 A3 (A-REG-3): weather-radar range, never touched.
+    weatherRadar = range 5600 5650;
+    # 05 §3.1, §3.3, §4 A8: ranges etsi never uses.
+    etsiExcluded = [
+      (range 5150 5350)
+      (range 5725 5875)
+    ];
+    # 05 §3.1, §3.3, §4 A8: 6 GHz starts at 5925 MHz and is never used by any profile.
+    sixGhzStart = 5925;
+  };
+
+  # Frequency ranges with the DFS flag per regdomain, copied from the pinned stock wireless-regdb
+  # (2026.09.03 via nixpkgs). checks.regdb-dfs verifies this table against db.txt. A regdomain
+  # missing here fails A7 (fail closed).
+  dfsRanges = {
+    IT = [
+      (range 5250 5350)
+      (range 5470 5725)
+    ];
+  };
+
+  result = id: ok: message: { inherit id ok message; };
+
+  checkProfile =
+    name: p:
+    let
+      isEtsi = name == "etsi";
+      b24 = p.bands.mesh24;
+      b5 = p.bands.mesh5;
+      pairs = b5.allowedPairs;
+      goodPairs = filter wellFormedPair pairs;
+      blocks = {
+        mesh24 = [ (block24 b24.channel) ];
+        mesh5 = map block5 goodPairs;
+      };
+      at = what: "profile ${name}, ${what}";
+      dfsData = dfsRanges.${p.regdomain} or null;
+      dfsOffBands = filter (band: !p.bands.${band}.dfs) [
+        "mesh24"
+        "mesh5"
+      ];
+
+      a2 = [
+        (result "A2" (pairs != [ ]) "${at "mesh5"}: allowedPairs is empty")
+        (result "A2" (
+          length (lib.unique pairs) == length pairs
+        ) "${at "mesh5"}: allowedPairs contains a pair twice (skews the chan-seq-v1 selection, A-REG-2)")
+        (result "A2" (b5.widthMHz == 40) "${at "mesh5"}: width must be 40 MHz")
+        (result "A2" (b5.dfs == true) "${at "mesh5"}: dfs must be true")
+        (result "A2" (
+          b5.cacS >= limits.etsiMinCacS
+        ) "${at "mesh5"}: CAC ${toJSON b5.cacS} s is shorter than ${toJSON limits.etsiMinCacS} s")
+        (result "A2" (b5.maxEirpDbm != null && b5.maxEirpDbm <= limits.etsiMesh5MaxEirpDbm)
+          "${at "mesh5"}: maxEirpDbm ${toJSON b5.maxEirpDbm} must be set and at most ${toJSON limits.etsiMesh5MaxEirpDbm} dBm"
+        )
+        (result "A2" (
+          b5.channelSelection == "hash(meshId)"
+        ) "${at "mesh5"}: channelSelection must be \"hash(meshId)\"")
+      ]
+      ++ map (
+        pr:
+        result "A2" (is40MHzPair pr && inside (block5 pr) limits.etsiMesh5Band)
+          "${at "mesh5"}: pair ${fmtPair pr} must be a 40 MHz pair [ n, n + 4 ] on the 802.11 raster inside ${fmtRange limits.etsiMesh5Band}"
+      ) pairs;
+
+      a3 = map (
+        pr:
+        result "A3" (!overlaps (block5 pr) limits.weatherRadar)
+          "${at "mesh5"}: pair ${fmtPair pr} touches the weather-radar range ${fmtRange limits.weatherRadar} (A-REG-3)"
+      ) goodPairs;
+
+      a4 = [
+        (result "A4" (
+          p.mountings.uas.mesh5 == false
+        ) "${at "mountings"}: uas must not enable mesh5 (use for UAS is not permitted in 5470–5725 MHz)")
+      ];
+
+      a5 = [
+        (result "A5" (b24.widthMHz == 40 && inside (block24 b24.channel) limits.band24)
+          "${at "mesh24"}: HE40 pair ${toJSON b24.channel}+${toJSON (b24.channel + 4)} (${fmtRange (block24 b24.channel)}) must be inside 2400–2483.5 MHz"
+        )
+      ]
+      ++ lib.optional isEtsi (
+        result "A5" (b24.maxEirpDbm != null && b24.maxEirpDbm <= limits.etsiMesh24MaxEirpDbm)
+          "${at "mesh24"}: maxEirpDbm ${toJSON b24.maxEirpDbm} must be set and at most ${toJSON limits.etsiMesh24MaxEirpDbm} dBm"
+      );
+
+      a7 =
+        if dfsOffBands == [ ] then
+          [ ]
+        else if dfsData == null then
+          [
+            (result "A7" false
+              "profile ${name}: no DFS ranges known for regdomain ${p.regdomain}; add them to dfsRanges in nix/lib/regulatory.nix (verified against wireless-regdb)"
+            )
+          ]
+        else
+          concatMap (
+            band:
+            map (
+              blk:
+              result "A7" (
+                !any (overlaps blk) dfsData
+              ) "${at band}: dfs = false but ${fmtRange blk} overlaps a DFS range of ${p.regdomain}"
+            ) blocks.${band}
+          ) dfsOffBands;
+
+      a8 = concatMap (
+        band:
+        concatMap (
+          blk:
+          [
+            (result "A8" (
+              blk.hi <= limits.sixGhzStart
+            ) "${at band}: ${fmtRange blk} reaches into 6 GHz (from ${toJSON limits.sixGhzStart} MHz)")
+          ]
+          ++ lib.optional isEtsi (
+            result "A8" (
+              !any (overlaps blk) limits.etsiExcluded
+            ) "${at band}: ${fmtRange blk} overlaps 5150–5350 or 5725–5875 MHz, which etsi never uses"
+          )
+        ) blocks.${band}
+      ) (attrNames blocks);
+
+      etsiOnly = [
+        (result "A9" (p.crypto == true) "${at "crypto"}: must be true (SAE + CCMP + PMF always on in v1)")
+        (result "A10" (p.regdomain == "IT") "${at "regdomain"}: must be IT in v1 (is ${p.regdomain})")
+      ];
+
+      a13 = [
+        (result "A13" (
+          p.regdb != "skein-ham" || (p.crypto == false && p.callsignId == true)
+        ) "profile ${name}: regdb skein-ham requires crypto = false and callsignId = true")
+      ];
+      a15 = [
+        (result "A15" (
+          name != "fcc" || p.regdb == "upstream"
+        ) "profile ${name}: fcc must use the stock regdb (regdb = \"upstream\")")
+      ];
+    in
+    a5 ++ a7 ++ a8 ++ a13 ++ a15 ++ lib.optionals isEtsi (a2 ++ a3 ++ a4 ++ etsiOnly);
+
+  # A6 on the per-band node defaults set in Nix (written to /etc/skein/defaults.toml). Feed loss
+  # above 3 dB is accepted: the TX power formula clamps it to 3 dB (ADR-060 item 6).
+  checkRadioDefaults =
+    wifi:
+    concatMap
+      (band: [
+        (result "A6" (
+          wifi.${band}.antennaGainDbi >= 0
+        ) "skein.radios.wifi.${band}.antennaGainDbi must be ≥ 0 (is ${toJSON wifi.${band}.antennaGainDbi})")
+        (result "A6" (
+          wifi.${band}.feedLossDb >= 0
+        ) "skein.radios.wifi.${band}.feedLossDb must be ≥ 0 (is ${toJSON wifi.${band}.feedLossDb})")
+      ])
+      [
+        "mesh24"
+        "mesh5"
+      ];
+in
+{
+  inherit
+    limits
+    dfsRanges
+    freq24
+    freq5
+    block24
+    block5
+    overlaps
+    onRaster40
+    is40MHzPair
+    checkProfile
+    checkRadioDefaults
+    ;
+
+  checkProfiles = profiles: concatMap (name: checkProfile name profiles.${name}) (attrNames profiles);
+
+  # Sorted, de-duplicated IDs of the failed checks.
+  failedIds = results: lib.sort lib.lessThan (lib.unique (map (r: r.id) (filter (r: !r.ok) results)));
+}

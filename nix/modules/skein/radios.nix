@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Radio options (07 §4): Wi-Fi card and the two mesh bands. Channels are not configurable per node
 # (mesh24 fixed, mesh5 from the mesh ID hash, 04/05).
-{ lib, ... }:
+{ config, lib, ... }:
 let
   inherit (lib) mkOption types;
+  regulatory = import ../../lib/regulatory.nix { inherit lib; };
   band = name: {
     enable = mkOption {
       type = types.bool;
@@ -39,4 +40,12 @@ in
     mesh24 = band "2.4 GHz (mesh24)";
     mesh5 = band "5 GHz DFS (mesh5)";
   };
+
+  # A6 at build time (ADR-072): the per-band defaults written to /etc/skein/defaults.toml.
+  config.assertions = lib.mkIf config.skein.enable (
+    map (r: {
+      assertion = r.ok;
+      message = "[${r.id}] ${r.message}";
+    }) (regulatory.checkRadioDefaults config.skein.radios.wifi)
+  );
 }

@@ -33,8 +33,10 @@ pkgs.runCommand "eval-profiles" { nativeBuildInputs = [ pkgs.python3 ]; } ''
   # 05 §3.2/§3.4: mesh5 pairs, hash selection, 27 dBm EIRP, DFS with 60 s CAC
   b5 = e["bands"]["mesh5"]
   assert b5["allowedPairs"] == [[100, 104], [108, 112], [132, 136]]
-  assert (b5["channel"], b5["channelSelection"], b5["widthMHz"], b5["maxEirpDbm"], b5["maxConductedDbm"],
-          b5["dfs"], b5["cacS"]) == (None, "hash(meshId)", 40, 27, None, True, 60)
+  assert (b5["channelSelection"], b5["widthMHz"], b5["maxEirpDbm"], b5["maxConductedDbm"],
+          b5["dfs"], b5["cacS"]) == ("hash(meshId)", 40, 27, None, True, 60)
+  # Per-band shapes (05 §2.1): mesh24 has a fixed channel, mesh5 a pair list and a selection rule.
+  assert "channel" not in b5 and "allowedPairs" not in b24 and "channelSelection" not in b24
   # 05 §2.1: mesh link settings, batman timers, gossip interval
   assert e["mesh"] == {
       "beaconIntTU": 200, "basicRatesMbps": [6, 12, 24], "mcastRateMbps": 24,
