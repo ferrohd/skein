@@ -14,3 +14,6 @@ sim/reports/*/
 .vscode/
 *.swp
 .DS_Store
+
+# Python
+__pycache__/

@@ -114,7 +114,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S0.09 | Cachix public cache wired into CI and devShell docs | S0.07 | second CI run hits cache |
 | S0.10 | Pin batman-adv release (latest at bootstrap) + kernel policy note in flake (ADR-062) | S0.04 | `nix build .#batman-adv` builds against `linuxPackages_latest` |
 | S0.11 | Docs housekeeping: `docs/adr/` template + index; update `08` §1 with the CI scale policy (§4) | S0.02 | docs build/links checked (lychee or similar in CI) |
-| S0.12 | Generate the backlog with S0.03; close M0 | S0.03–S0.11 | all S/A issues exist with labels/milestones |
+| S0.12 | Re-run the backlog script (idempotent; picks up plan edits made during M0); close M0 | S0.03–S0.11 | all S/A issues exist with labels/milestones; re-run creates nothing |
 
 ### S1 — Platform modules, profiles, packages (`M1a`)
 | ID | Title | Dep | Acceptance |
@@ -282,7 +282,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | A6.01 | (optional, owner-triggered) Phones in the sim: host USB-C Ethernet adapter bridged into a sim node's EUD namespace; ATAK/iTAK smoke test | A5.01 | manual checklist |
 | A7.01 | Sim acceptance: AT-v1 software steps runnable in sim (PLI, GeoChat, PTT incl. Mumble, video auto entry, failover, gateway, update/rollback in VM); tag `v0.2.0-simapps` | A5.01 | report + owner sign-off |
 
-Totals: S0 12 · S1 13 · S2 17 · S3 15 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 26 = **135 issues**
+Totals: S0 12 · S1 13 · S2 17 · S3 15 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **133 issues**
 (agents may split larger ones; expect ~150–200 after splitting).
 
 ---
