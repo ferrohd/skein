@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Create GitHub labels, milestones and issues from docs/plan/12-execution.md (task S0.03).
+
+Usage (from the repository root, with an authenticated `gh`):
+    tools/gh-backlog --dry-run          # print what would be created
+    tools/gh-backlog                    # create missing labels, milestones and issues
+    tools/gh-backlog --repo owner/name  # target another repository
+
+The script is idempotent: labels are upserted, milestones and issues are created only if missing
+(issues are matched by their "[TASK-ID]" title prefix). Dependencies ("Dep" column) are rendered as
+issue references when the referenced issue exists or is created earlier in the same run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PLAN = Path("docs/plan/12-execution.md")
+PLAN_URL = "https://github.com/{repo}/blob/main/docs/plan/12-execution.md"
+
+# Default area label per phase (owner may refine per issue).
+PHASE_AREA = {
+    "S0": "area:ci", "S1": "area:nix", "S2": "area:sim", "S3": "area:radiod", "S4": "area:gossipd",
+    "S5": "area:batman", "S6": "area:gateway", "S7": "area:dashboard", "S8": "area:image", "S9": "area:sim",
+    "S10": "area:docs", "A1": "area:cotd", "A2": "area:pttd", "A3": "area:videod", "A4": "area:eudd",
+    "A5": "area:nix", "A6": "area:sim", "A7": "area:sim",
+}
+AREA_OVERRIDES = {"S4.07": "area:linkd", "S4.08": "area:linkd", "S4.09": "area:linkd", "S4.10": "area:linkd",
+                  "S7.09": "area:ctl", "S0.02": "area:docs", "S0.11": "area:docs", "S1.04": "area:proto",
+                  "S4.01": "area:proto"}
+# risk:high = kernel, regulatory, security, data loss (AGENTS.md).
+RISK_HIGH_PREFIXES = ("S5.",)
+RISK_HIGH_IDS = {"S1.02", "S1.03", "S1.07", "S3.05", "S3.06", "S4.03", "S8.06", "S8.08"}
+
+LABELS = {
+    "needs-decision": ("d93f0b", "Agent stopped: a value or decision is missing from docs/plan"),
+    "blocked": ("b60205", "Blocked by another issue or external input"),
+    "risk:high": ("b60205", "Kernel, regulatory, security or data-loss risk"),
+    "type:feat": ("1d76db", "Feature"), "type:test": ("1d76db", "Tests"), "type:infra": ("1d76db", "CI/infra"),
+    "type:docs": ("1d76db", "Documentation"), "type:study": ("1d76db", "Measurement/study"),
+}
+AREAS = ["nix", "sim", "radiod", "gossipd", "linkd", "batman", "gateway", "dashboard", "ctl", "image", "proto",
+         "cotd", "pttd", "videod", "eudd", "docs", "ci"]
+PHASES = [f"S{i}" for i in range(11)] + [f"A{i}" for i in range(1, 8)] + [f"H{i}" for i in range(11)]
+
+ROW_RE = re.compile(r"^\|\s*([SA]\d+\.\d+)\s*\|")
+HEADING_RE = re.compile(r"^###\s+(.*?)\(`(M[^`]*)`\)")
+MILESTONE_RE = re.compile(r"^\|\s*[^|]+\|\s*`(M[^`]+)`\s*\|\s*([^|]+)\|\s*([^|]+)\|")
+
+
+@dataclass
+class Task:
+    id: str
+    title: str
+    deps: list[str]
+    acceptance: str
+    milestone: str
+    section: str
+    labels: list[str] = field(default_factory=list)
+
+
+def split_row(line: str) -> list[str]:
+    cells = re.split(r"(?<!\\)\|", line.strip().strip("|"))
+    return [c.strip().replace("\\|", "|") for c in cells]
+
+
+def expand_deps(text: str) -> list[str]:
+    deps: list[str] = []
+    for token in re.split(r",\s*", text):
+        token = token.strip()
+        if not token or token in {"—", "-"}:
+            continue
+        m = re.fullmatch(r"([SA]\d+)\.(\d+)\s*[–-]\s*(?:([SA]\d+)\.)?(\d+)", token)
+        if m:
+            phase, start, _, end = m.group(1), int(m.group(2)), m.group(3), int(m.group(4))
+            deps += [f"{phase}.{i:02d}" for i in range(start, end + 1)]
+            continue
+        m = re.fullmatch(r"([SA]\d+\.\d+)", token)
+        if m:
+            deps.append(m.group(1))
+    return deps
+
+
+def parse_plan(path: Path) -> tuple[dict[str, tuple[str, str]], list[Task]]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    milestones: dict[str, tuple[str, str]] = {}  # short code -> (full title, description)
+    for line in lines:
+        m = MILESTONE_RE.match(line)
+        if m:
+            full = m.group(1).strip()
+            milestones[full.split()[0]] = (full, f"{m.group(2).strip()} — exit: {m.group(3).strip()}")
+    tasks: list[Task] = []
+    section, milestone = "", ""
+    for line in lines:
+        h = HEADING_RE.match(line)
+        if h:
+            section, milestone = h.group(1).strip(" —"), h.group(2).split()[0]
+            continue
+        if line.startswith("## ") or line.startswith("### "):
+            section, milestone = "", ""
+            continue
+        if milestone and ROW_RE.match(line):
+            cells = split_row(line)
+            if len(cells) < 4:
+                continue
+            tid, title, dep, acc = cells[0], cells[1], cells[2], cells[3]
+            phase = tid.split(".")[0]
+            labels = [f"phase:{phase}", AREA_OVERRIDES.get(tid, PHASE_AREA.get(phase, "area:docs"))]
+            labels.append("type:infra" if phase == "S0" else "type:study" if tid in {"S9.01", "S9.03", "S9.04"}
+                          else "type:feat")
+            if tid.startswith(RISK_HIGH_PREFIXES) or tid in RISK_HIGH_IDS:
+                labels.append("risk:high")
+            tasks.append(Task(tid, title, expand_deps(dep), acc, milestone, section, labels))
+    return milestones, tasks
+
+
+def gh(*args: str, input_: str | None = None) -> str:
+    res = subprocess.run(["gh", *args], input=input_, text=True, capture_output=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args)} failed: {res.stderr.strip()}")
+    return res.stdout
+
+
+def issue_body(t: Task, repo: str, refs: dict[str, int]) -> str:
+    deps = ", ".join(f"#{refs[d]} ({d})" if d in refs else d for d in t.deps) or "—"
+    return f"""**Context:** [`docs/plan/12-execution.md`]({PLAN_URL.format(repo=repo)}) — section "{t.section}" (task {t.id}); \
+plus the plan sections and ADRs referenced in the title/acceptance. Follow `AGENTS.md`.
+
+**Goal:** {t.title}
+
+**Scope:** as described by the task; refine here before starting if needed.
+
+**Out of scope:** anything not needed for the acceptance below (open follow-up issues instead).
+
+**Depends on:** {deps}
+
+**Acceptance:** {t.acceptance}
+
+**Definition of done:** code + tests + docs updated + REUSE compliant + CI green + reviewed by the owner.
+"""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--repo", default=None, help="owner/name (default: current gh repo)")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--plan", type=Path, default=PLAN)
+    args = ap.parse_args()
+
+    milestones, tasks = parse_plan(args.plan)
+    if not tasks:
+        print("no tasks found", file=sys.stderr)
+        return 1
+    used_ms = {t.milestone for t in tasks}
+    missing = used_ms - milestones.keys()
+    if missing:
+        print(f"milestone codes without a §2 entry: {sorted(missing)}", file=sys.stderr)
+        return 1
+
+    if args.dry_run:
+        for code in sorted(used_ms):
+            print(f"milestone {milestones[code][0]}")
+        for t in tasks:
+            print(f"[{t.id}] {t.title[:80]}  ms={milestones[t.milestone][0]}  labels={','.join(t.labels)}  deps={t.deps}")
+        print(f"{len(tasks)} tasks, {len(used_ms)} milestones")
+        return 0
+
+    repo = args.repo or json.loads(gh("repo", "view", "--json", "nameWithOwner"))["nameWithOwner"]
+
+    # Labels (upsert).
+    wanted = dict(LABELS)
+    for a in AREAS:
+        wanted[f"area:{a}"] = ("c5def5", f"Area: {a}")
+    for p in PHASES:
+        wanted[f"phase:{p}"] = ("fef2c0", f"Execution phase {p}")
+    for name, (color, desc) in wanted.items():
+        gh("label", "create", name, "--repo", repo, "--color", color, "--description", desc, "--force")
+
+    # Milestones (create if missing).
+    existing_ms = {m["title"]: m["number"] for m in json.loads(
+        gh("api", f"repos/{repo}/milestones?state=all&per_page=100"))}
+    for code in sorted(used_ms):
+        title, desc = milestones[code]
+        if title not in existing_ms:
+            out = json.loads(gh("api", f"repos/{repo}/milestones", "-f", f"title={title}", "-f",
+                                f"description={desc}"))
+            existing_ms[title] = out["number"]
+            print(f"created milestone {title}")
+
+    # Issues (create if missing, in plan order).
+    existing = json.loads(gh("issue", "list", "--repo", repo, "--state", "all", "--limit", "1000",
+                             "--json", "number,title"))
+    refs: dict[str, int] = {}
+    for it in existing:
+        m = re.match(r"^\[([SA]\d+\.\d+)\]", it["title"])
+        if m:
+            refs[m.group(1)] = it["number"]
+    created = 0
+    for t in tasks:
+        if t.id in refs:
+            continue
+        url = gh("issue", "create", "--repo", repo, "--title", f"[{t.id}] {t.title}"[:250],
+                 "--body-file", "-", "--milestone", milestones[t.milestone][0],
+                 *sum((["--label", lab] for lab in t.labels), []),
+                 input_=issue_body(t, repo, refs)).strip()
+        refs[t.id] = int(url.rsplit("/", 1)[-1])
+        created += 1
+        print(f"created #{refs[t.id]} [{t.id}]")
+        time.sleep(1.0)  # stay below GitHub's secondary rate limits
+    print(f"done: {created} issues created, {len(tasks) - created} already present")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
