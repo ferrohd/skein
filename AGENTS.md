@@ -32,6 +32,7 @@ Work is driven by GitHub Issues generated from `docs/plan/12-execution.md`. One 
 | `hosts/` | NixOS configurations (sim-node, simhost, x86-bench, evk-*, carrier-reva) |
 | `sim/` | Simulator scenarios and report summaries |
 | `tools/` | Developer tooling (e.g. `tools/gh-backlog`) |
+| `.agents/skills/` | Agent skills shared by all harnesses (`rust-skills`, vendored; see **Rust**) |
 
 ## Commands
 Available as the corresponding bootstrap tasks land (S0.04–S0.07):
@@ -53,7 +54,8 @@ nodes, 50 nodes locally) · later: x86 RF bench, conducted bench, field. Network
 not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation-testing.md`.
 
 ## Conventions
-- Rust: edition 2024, `tokio`, `tracing`, `serde`/`toml`, `thiserror`/`anyhow`, `prost`, `axum`; `clippy -D warnings`.
+- Rust: edition 2024, `tokio`, `tracing`, `serde`/`toml`, `thiserror`/`anyhow`, `prost`, `axum`; `clippy -D warnings`;
+  see **Rust** below.
 - Nix: `nixfmt`; options under `skein.*`; assertions mirror runtime validation in `skein-common`.
 - Commits: Conventional Commits, DCO sign-off (`git commit -s`), reference the task ID (e.g. `S1.04`) in the body.
 - Licensing: REUSE. New source files carry SPDX headers
@@ -61,6 +63,36 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   kernel/DT code `GPL-2.0-only`; docs `CC-BY-SA-4.0` via `REUSE.toml`). Add a licence text to `LICENSES/` with the
   first file that uses it (`reuse download <SPDX-ID>`).
 - PR description: what/why, linked issue (`Closes #N`), how it was tested, docs touched, risk notes.
+
+## Rust
+- **Load the `rust-skills` skill before writing, reviewing or refactoring Rust** (`*.rs`, `Cargo.toml`, `build.rs`).
+  It lives in [`.agents/skills/rust-skills/`](.agents/skills/rust-skills/SKILL.md); if your harness does not list it,
+  read `SKILL.md` directly. Follow its *How to use*: open the rule files for every category the task touches. Cite rule
+  ids (e.g. `type-no-stringly`) in reviews and when you deviate from a rule.
+- The Skein rules below take precedence where they differ from the skill.
+
+**Make invalid states unrepresentable.** Domain types, not primitives, cross function boundaries:
+- **Parse at the boundary** (`api-parse-dont-validate`, `serde-try-from-validate`, `conv-tryfrom-fallible`): `node.toml`
+  (07 §9), protobuf messages (`skein-proto`), netlink, wpa_supplicant control messages and CLI input are converted into
+  domain types once, where they enter. serde and prost types never reach domain logic (proto3 makes every field optional).
+- **Newtypes with private fields and fallible constructors** (`type-newtype-validated`): e.g. `NodeId` holds 1–254
+  only (04 §9); MACs, mesh IDs, addresses (`std::net`). Units are distinct types with only the arithmetic that makes
+  physical sense (dBm, dBi, dB in the TX power formula, 05 §2.3). Times are `Duration`/`Instant`, never bare integers.
+- **Closed sets are enums, alternatives are enums with data** (`type-enum-states`): `Mounting { Ground, Uas }`; the
+  `mesh5` pair is an enum of the pairs the profile allows (05 §3.2); a type like
+  `enum RadioPlan { Mesh24Only, Dual { pair } }` makes `uas` + `mesh5` impossible instead of checking for it. No `bool`
+  flags or `Option` fields whose valid combinations depend on each other.
+- **Lifecycles are states** (`api-typestate`): e.g. `mesh5` transmits only after CAC (05 §3.4), so the transmit
+  operation exists only on the state reached after CAC.
+- **Proof types for checks that must not be skipped**: only the validator builds a validated config (same verdicts as
+  the Nix assertions, 05 §4); only the HMAC and replay check builds a verified gossip packet (07 §7.5, T30). Downstream
+  code takes the proof type, never the raw one.
+- **No `Default` the plan does not define**: e.g. the mounting is required and has no default (05 §2.2).
+- **Secrets** (mesh passphrase, keys) get a type without `Display`/`Serialize` and with a redacted `Debug`
+  (`obs-no-sensitive-data`).
+- **Exhaustive matches** on our own enums (`pat-exhaustive-enum`): no `_` arm, so a new variant fails to compile
+  wherever it must be handled.
+- **Constants** come from `docs/plan` as named `const`s whose doc comment cites the section (see *Never guess values*).
 
 ## Definition of done
 Code formatted and linted · unit tests (+ VM/sim test for networked behaviour) · docs updated in the same PR · REUSE

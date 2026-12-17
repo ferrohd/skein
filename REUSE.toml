@@ -10,6 +10,14 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
 SPDX-License-Identifier = "CC-BY-SA-4.0"
 
+# Vendored agent skill, unmodified: https://github.com/leonardomso/rust-skills v1.7.0
+# (commit 0e94a9e517cb2539bfd30694f5d785f610c27374). Update by re-copying SKILL.md, LICENSE, rules/ and references/.
+[[annotations]]
+path = [".agents/skills/rust-skills/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2025 Leonardo Maldonado"
+SPDX-License-Identifier = "MIT"
+
 # Repository metadata and configuration files: CC0-1.0
 [[annotations]]
 path = [".gitignore", "REUSE.toml", ".github/**", "flake.lock", "Cargo.lock"]
