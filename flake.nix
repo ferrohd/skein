@@ -148,6 +148,13 @@
           inherit (self.packages.${system}) batman-adv batctl;
           vm-smoke = import ./nix/tests/smoke.nix { inherit pkgs; };
           formatting = treefmt.config.build.check self;
+          # Internal links and anchors in all Markdown files (S0.11); external links are not fetched.
+          docs-links = pkgs.runCommand "docs-links" { nativeBuildInputs = [ pkgs.lychee ]; } ''
+            export HOME=$TMPDIR SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+            cd ${self}
+            lychee --offline --include-fragments --no-progress '**/*.md'
+            touch $out
+          '';
           reuse = pkgs.runCommand "reuse-lint" { nativeBuildInputs = [ pkgs.reuse ]; } ''
             cd ${self}
             reuse lint

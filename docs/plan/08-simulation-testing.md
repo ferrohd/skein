@@ -13,11 +13,16 @@ selection, EUD services on the anycast service IP, new tests T31–T34 (ADR-061 
 | Unit | `cargo nextest` (incl. decision-vector tests of control loops) | — | every commit (CI) |
 | CI checks | `nix flake check`: Nix assertion tests (T8, T28) | — | every commit (CI) |
 | NixOS VM tests | `nix flake check` (QEMU, hwsim) | 3–5 nodes | every commit (CI) |
-| Simulator | `nix run .#sim -- <scenario>` on the 64 GB host | up to 50 nodes | on demand + nightly |
+| Simulator | `nix run .#sim -- <scenario>`: GitHub-hosted runner (nightly) and the owner's 64 GB host (local) | nightly ≈ 20 nodes; 50 nodes locally | nightly (CI) + on demand; 50-node run mandatory before each milestone exit |
 | x86 RF bench (WPR) | 3–4 x86 mini PCs + AW7916 and AW7990 cards (card decision at WPR.1), same NixOS modules (`skein.platform = "x86-bench"`), over the air at low power | 3–4 | milestone MR, before G1; afterwards kept as a regression rig |
 | Conducted bench | RF rig with per-band attenuator networks (diplexers on card ports 1–2, port 3 to the 5 GHz network, §6.1), 6 eval kits | 6 | per milestone, regression, per release (07 §5.4) |
 | OTA bench | indoor/outdoor, low power | 6 | per milestone |
 | Field | walking, portable nodes in vehicles, tripods, drone (`uas`) | 6 (v1), more in v2 | M6 |
+
+CI scale policy (owner decision, execution plan `12-execution.md` §4): CI uses GitHub-hosted runners only, so pull
+requests run VM tests with 3–5 nodes and the nightly simulator runs ≈ 20 nodes (memory budget ≤ 12 GB on a 16 GB
+runner). 50-node runs (REQ-NET-01, T1, T7, T11 at full scale) run on the owner's 64 GB host; the report is attached
+to the milestone exit issue as verification evidence.
 
 ## 2. Simulator
 

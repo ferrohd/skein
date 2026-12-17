@@ -1,0 +1,17 @@
+# Architecture Decision Records (after bootstrap)
+
+ADR-001 … ADR-070 live in [`docs/plan/02-decisions.md`](../plan/02-decisions.md). Every decision taken after the
+repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
+
+## Process
+1. Copy [`0000-template.md`](0000-template.md) to `NNNN-short-title.md` with the next free number (4 digits).
+2. Fill in the decision, the reasons, the rejected alternatives and the consequences. Reference the issue/PR.
+3. If the ADR supersedes or amends an older one, add the marker to the older ADR's heading — **[Superseded by
+   ADR-NNN]** or **[Amended by ADR-NNN]** — and change nothing else in it (`02-decisions.md` or here).
+4. Update the plan documents affected by the decision in the same PR, and add a row to the index below.
+5. Decisions on regulatory limits, kernel code or security need an explicit owner decision (`AGENTS.md`).
+
+## Index
+| ADR | Title | Status | Date |
+|---|---|---|---|
+| — | (none yet) | | |
