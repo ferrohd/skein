@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Plan and decisions
+    url: https://github.com/ferrohd/skein/tree/main/docs/plan
+    about: Read the plan (docs/plan) before opening design questions.
