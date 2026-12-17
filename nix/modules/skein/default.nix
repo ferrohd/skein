@@ -15,6 +15,7 @@ let
 in
 {
   imports = [
+    ./profiles.nix
     ./radios.nix
     ./network.nix
     ./media.nix

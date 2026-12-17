@@ -184,6 +184,10 @@
             inherit pkgs;
             nixosConfiguration = self.nixosConfigurations.sim-node;
           };
+          eval-profiles = import ./nix/tests/eval-profiles.nix {
+            inherit pkgs;
+            nixosConfiguration = self.nixosConfigurations.sim-node;
+          };
         }
       );
     };
