@@ -1,0 +1,16 @@
+# Nix
+result
+result-*
+.direnv/
+
+# Rust
+target/
+
+# Simulator outputs (summaries are committed explicitly)
+sim/reports/*/
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store

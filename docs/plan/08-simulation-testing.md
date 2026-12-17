@@ -1,0 +1,330 @@
+# 08 — Simulation and Testing
+
+Revision 2 + Rev 2.1 addendum: native 2.4 + 5 GHz simulation (no HaLow), the same patched batman module (fast repair
+Part A) everywhere, one DFS 5 GHz mesh per mesh ID (`mounting` = `ground` | `uas`), an x86 RF bench (WPR) before the
+SoM gate, and new tests T22–T30 (ADR-049, ADR-050, ADR-053, ADR-055). Rev 2.2: Mininet-WiFi wmediumd fork, hwsim
+radar with `channels=1`, card bench AW7916 + AW7990 with vendor-doc check, fixed video ladder with per-viewer HQ/LQ
+selection, EUD services on the anycast service IP, new tests T31–T34 (ADR-061 … ADR-069).
+
+## 1. Test levels
+
+| Level | Where | Scale | Runs |
+|---|---|---|---|
+| Unit | `cargo nextest` (incl. decision-vector tests of control loops) | — | every commit (CI) |
+| CI checks | `nix flake check`: Nix assertion tests (T8, T28) | — | every commit (CI) |
+| NixOS VM tests | `nix flake check` (QEMU, hwsim) | 3–5 nodes | every commit (CI) |
+| Simulator | `nix run .#sim -- <scenario>` on the 64 GB host | up to 50 nodes | on demand + nightly |
+| x86 RF bench (WPR) | 3–4 x86 mini PCs + AW7916 and AW7990 cards (card decision at WPR.1), same NixOS modules (`skein.platform = "x86-bench"`), over the air at low power | 3–4 | milestone MR, before G1; afterwards kept as a regression rig |
+| Conducted bench | RF rig with per-band attenuator networks (diplexers on card ports 1–2, port 3 to the 5 GHz network, §6.1), 6 eval kits | 6 | per milestone, regression, per release (07 §5.4) |
+| OTA bench | indoor/outdoor, low power | 6 | per milestone |
+| Field | walking, portable nodes in vehicles, tripods, drone (`uas`) | 6 (v1), more in v2 | M6 |
+
+## 2. Simulator
+
+### 2.1 Architecture
+
+```
+x86_64 host (KVM, 64 GB+, 16+ threads)
+└─ NixOS VM "simhost" (≈ 48 GB RAM, 14 vCPU)
+   ├─ kernel: mac80211_hwsim radios=2N channels=1   (per node: 2.4 GHz phy → mesh24, 5 GHz phy → mesh5; native
+   │          bands; channels=1 = no channel contexts, required for radar simulation)
+   │          + the same patched batman-adv module as hardware (fast_repair, 07 §5.2)
+   ├─ stock wireless-regdb, country IT     (same channel/DFS rules as hardware)
+   ├─ wmediumd, Mininet-WiFi fork        (per-link SNR / error model; frames reach only radios on the same channel;
+   │                                      runtime updates over the wserver socket, §2.3)
+   ├─ skein-sim                          (mobility → propagation → per-link SNR → wmediumd; events; traffic; assertions; report)
+   ├─ metrics scraper in skein-sim       (1 s interval → CSV) + airtime accounting per frame type (hwsim monitor)
+   ├─ "internet" namespace               (upstream DHCP/DNS, NAT target, TLS test server for gateway nodes)
+   └─ N NixOS containers (systemd-nspawn, privateNetwork) = sim nodes
+        - two hwsim phys moved into the container netns (`iw phy <phy> set netns <pid>`)
+        - same `nixosModules.skein` with `skein.platform = "sim"`; mounting per scenario node
+          (`ground` → `mesh5` on the hashed DFS pair after CAC; `uas` → `mesh24` only)
+        - pttd: ALSA loopback + synthetic PTT via API; videod: videotestsrc + software H.264 (low res), MediaMTX
+        - cotd: positions from skein-sim (gpsd fake); eudd gadget off
+        - service IP 10.73.255.254 on every container's br0 (kept off bat0, 07 §7.6)
+        - gateway nodes: veth `eth0` into the "internet" namespace (uplink up/down/unreachable events)
+   └─ "EUD" network namespaces attached via veth as the node's EUD port (configured like usb0):
+      DHCP client, CoT test clients (multicast and CoT TCP :8087), RTP, RTSP video client, optional
+      "never sends IGMP" mode
+```
+
+Consequences of the shared simhost kernel:
+- `fast_repair` is global to all simulated nodes; with/without comparisons (T3, T12) run the scenario once per setting.
+- All containers share one clock: T20 in sim only checks chrony peering/source selection; offsets are measured on the bench.
+
+### 2.2 Bands, models and fidelity
+- `mesh24` and `mesh5` use hwsim's native 2.4 and 5 GHz bands with the real channels: `mesh24` ch 1+5 for every node
+  (incl. `uas`); `mesh5` for every `ground` node on the 40 MHz pair selected by the hash of the scenario's mesh ID from
+  100+104, 108+112, 132+136, after a 60 s CAC. All `ground` nodes form one 5 GHz mesh; `uas` nodes have no `mesh5`,
+  exactly as on hardware.
+- Propagation and mobility models are ported from Mininet-WiFi into `skein-sim` (ADR-049); propagation parameters per
+  band (path-loss exponent placeholders 3.0 at 2.4 GHz / 3.3 at 5 GHz, shadowing 6 / 8 dB, calibrated by WPR);
+  obstacles per scenario (extra dB). Per-link SNR uses each node's EIRP (band limit, antenna gain, TX power formula)
+  and position.
+- DFS: radar events are injected through hwsim debugfs `dfs_simulate_radar`, which requires the hwsim default
+  `channels=1` (no channel contexts); hostap's `test_mesh_peer_connected_dfs` is the reference. Every `ground` node is a
+  DFS master and runs the same patched wpa_supplicant (patches 010/011/012/464/301, 07 §5.2) as hardware; CAC (60 s)
+  and the 30-min non-occupancy apply as on hardware (scenario time).
+- **Not modelled (bench only):** HE (802.11ax) rates, mt76/ath12k firmware and driver behaviour, real radar detection,
+  TX power semantics, adaptivity, thermal effects.
+- Fidelity: good for routing, timers, control overhead, multicast, QoS logic, failover/fast-repair, gateway selection
+  and DFS coordination; not for absolute range/throughput. Link models are calibrated with WPR and conducted-bench
+  measurements (HW-M2/M3).
+
+### 2.3 Dynamic links
+skein-sim updates per-link SNR at 1–10 Hz through the wserver socket of the Mininet-WiFi wmediumd fork
+(`ramonfontes/wmediumd`, branch `mininet-wifi`; `SNR_UPDATE`, `ERRPROB_UPDATE`, `POSITION_UPDATE` …), packaged in Nix
+(07 §5.2). Upstream wmediumd has no runtime link updates (V-SIM-2 closed, ADR-063).
+
+### 2.4 Scenario format (TOML)
+
+```toml
+name = "gateway-failover"
+duration_s = 600
+seed = 42
+profile = "etsi"
+mesh = "alpha"                     # mesh ID suffix; its hash selects the mesh5 pair sequence (07 §7.6)
+
+[bands.mesh24]
+model = "log_normal_shadowing"     # ported Mininet-WiFi propagation model
+pathloss_exponent = 3.0            # placeholder until calibrated by WPR (HW-M2)
+shadowing_db = 6
+[bands.mesh5]
+model = "log_normal_shadowing"
+pathloss_exponent = 3.3            # placeholder until calibrated by WPR (HW-M2)
+shadowing_db = 8
+
+[[nodes]]
+id = 1
+mounting = "ground"                # ground | uas (uas → mesh24 only); omitted = unset → mesh5 down
+trajectory = { kind = "static", pos = [0.0, 0.0], height_m = 6.0 }
+antenna_gain_dbi = { mesh24 = 5.0, mesh5 = 5.0 }
+gateway = { uplink = true, bandwidth = "10mbit/10mbit" }
+
+[[nodes]]
+id = 4
+mounting = "ground"                # portable node carried in a vehicle cabin
+trajectory = { kind = "route", file = "routes/convoy.geojson", speed_kmh = 60, offset_s = 0 }
+gateway = { uplink = true }
+
+[[nodes]]
+id = 7
+mounting = "ground"
+trajectory = { kind = "static", pos = [1200.0, 300.0], height_m = 1.5 }
+eud = { attached = true, igmp = false, default_route = true }
+
+[[events]]
+at_s = 200
+kind = "uplink_down"   # node_down | node_up | crash | reboot | link_cut | link_restore | link_degrade
+node = 1               # | jam_band | radar | uplink_down | uplink_up | uplink_unreachable | eud_attach | eud_detach
+
+[[events]]
+at_s = 300
+kind = "radar"         # injected on the node's current mesh5 pair; the whole mesh moves to the next hashed pair
+node = 1
+
+[[traffic]]
+kind = "internet"      # ptt | cot | geochat | video_source | video_subscribe | bulk | internet | tcp_tls
+from = 7
+
+[[traffic]]
+kind = "ptt"
+talkgroup = 1
+talkers = [1, 7]
+burst_s = 5
+every_s = 30
+
+[[assert]]
+metric = "default_route_switch_s_max"
+max = 30
+```
+
+Trajectory kinds: `static`, `route` (GeoJSON replay), `model` (a ported Mininet-WiFi mobility model with its
+parameters). `link_degrade` lowers SNR/raises loss on a link without killing the station; `link_cut`, `crash` and
+`node_down` kill it (both cases exercise fast-repair Part A). `uplink_unreachable` keeps carrier and DHCP lease but
+makes the gateway's ping targets fail (uplink health, 07 §7.6). `video_subscribe` = the EUD namespace opens the
+node-local RTSP URL `rtsp://10.73.255.254:8554/skein-<S>` (07 §7.2).
+
+### 2.5 Scenario library (initial)
+
+| Scenario | Content | Used by |
+|---|---|---|
+| `cold-start-50` | 50 `ground` nodes start together; `mesh24` first, `mesh5` after CAC | T1, T16 |
+| `chain-k` | k = 2…8 hops; `mesh24` only, `mesh5` only, dual band | T2, T3, T25 |
+| `grid-walk-50` | 50 walking `ground` nodes | T7, T15 |
+| `convoy-relay` | portable `ground` nodes in vehicles + tripod relay | T3, T6 |
+| `partition-merge` | two groups split and merge | T4, T16 |
+| `node-churn` | random node down/up/crash | T12, T16 |
+| `urban-shadowing` | obstacles, marginal links | T15 |
+| `drone-relay` | elevated moving relay, mounting `uas` (`mesh24` only) | T3 |
+| `gray-zone` | one marginal link held near threshold | T15 |
+| `gateway-failover` | two gateways; uplink pulled and uplink unreachable | T23 |
+| `dfs-radar` | `ground` mesh on its hashed pair; radar injection → whole mesh moves along the hashed sequence; all pairs blocked → `mesh5` down | T24 |
+| `dense-50` | 50 nodes, 20 in mutual range (dense case); variant with ≤ 8 in mutual range (typical density) | T7, T11 |
+| `eud-no-igmp` | EUD namespaces that never send IGMP | T22 |
+| `degraded-not-dead` | link degrades while the station stays alive | T3, T12 |
+
+`eu-duty-cycle` was removed in Rev 2 (HaLow dropped).
+
+### 2.6 Outputs
+Per run: CSV of metrics, event log (incl. `mesh5` pair, CAC and radar state per node), airtime per frame type per band
+(beacons, ELP broadcast/unicast, OGM, peering, rebroadcasts, gossip), optional pcap from the hwsim monitor, pass/fail
+per assertion, flake revision and `fast_repair` setting, Markdown report with plots in
+`sim/reports/<scenario>/<timestamp>/`.
+
+## 3. Test catalog
+
+Levels: Unit, CI (Nix evaluation), VM (NixOS VM test), Sim, WPR (x86 RF bench), Bench (conducted rig, 6 kits), OTA, Field.
+
+| ID | Name | Levels | Metric | Pass criterion (initial) |
+|---|---|---|---|---|
+| T1 | Mesh formation | Sim, WPR, Bench | time until every node has all originators | ≤ 30 s (50 nodes), excluding the 60 s DFS CAC on `mesh5` |
+| T2 | Multi-hop throughput | Sim, WPR, Bench | TCP/UDP throughput vs hops: `mesh24` only, `mesh5` only, dual band (2.4 + 5 GHz) | dual band ≥ 1.5× the better single band at ≥ 3 hops |
+| T3 | Reroute | Sim, WPR, Bench | gap in a 50 pkt/s probe flow after dead link, degraded link, node crash; `fast_repair` 1 vs 0 | with fast-repair (Part A): dead link p95 ≤ 1.5 s on dual-band paths (REQ-NET-07, AT-v1 step 10); degraded link switches at the next OGM from a better neighbour; gain vs stock reported. If p95 > 1.5 s: lower `elp_interval` on `mesh5`, then `orig_interval` 500 ms (re-check T11) |
+| T4 | Partition / merge / DHCP isolation | VM, Sim | DHCP offers crossing the mesh (incl. with batman gw clients); IP conflicts | zero |
+| T5 | PTT | Sim, Bench | mouth-to-ear latency, key-up to TX, TG isolation, floor control + collision lock, late join, dual-watch mix | REQ-PTT-05/07/08; key-up to TX ≤ 100 ms |
+| T6 | Video rendition selection | Sim, Bench | fixed ladder (HQ 3 Mb/s, LQ 640×360 @ 15 fps 0.5 Mb/s); per-viewer HQ/LQ choice of each viewer node vs batman path throughput to the source under fades; switch points; stalls | HQ only while path throughput ≥ 1.5 × HQ bitrate for 10 s, else LQ; switches at keyframes; no stall > 2 s; LQ always flows |
+| T7 | Multicast scaling | Sim, WPR | delivery ratio of CoT from 50 nodes + 2 active TGs + gossip; delivery mode (unicast copies / multicast packet / flood); packet sizes | ≥ 99 %; CoT and gossip ≤ 900 B; Skein-generated CoT, voice, gossip and video (4 × 188 B datagrams) never flooded; residual floods only for oversized EUD packets (e.g. CoT > ≈ 986 B at 50 nodes), counted; within control/QoS budgets |
+| T8 | Profile invariants | CI | Nix assertions and runtime validator agree on all invalid combinations incl. mounting | 100 % |
+| T9 | ATAK Vx interop | WPR, Bench | audio both ways between Vx and pttd/Mumble; bench capture of Vx (V-PTT-1) | intelligible both ways; receiver tolerant (PT ignored, Opus TOC read at 48 kHz) |
+| T10 | Boot to mesh-up | Bench | seconds from power to first batman neighbour (`mesh24`); `mesh5` up after CAC reported separately | measured (v2 target < 20 s, excluding the 60 s CAC) |
+| T11 | Control overhead | Sim, WPR, Bench | airtime share per band of beacons, ELP (broadcast + unicast probes), OGMs, peering frames, 3× rebroadcast of flooded frames, gossip; vs N and K | ≤ 10 % per band at typical density (K ≤ 8 in mutual range); ≤ 20 % in the dense case (K = 20, N = 50) (REQ-NET-06). Dense-case estimate is 22–32 %; if confirmed, levers: adaptive ELP 2–3 s, `beacon_int` 1000 TU, `max_peer_links` 8 |
+| T12 | Failover matrix | Sim, WPR, Bench | reroute time p50/p95, route flaps, loops for {stock, fast-repair, fast-repair + linkd} × {dead link, degraded link, node crash} | fast-repair dead-link p95 ≤ 1.5 s (REQ-NET-07) and beats stock; no routing loops |
+| T13 | QoS under saturation | VM, Sim, WPR, Bench | voice latency/jitter with video + bulk saturating; UP/WMM AC per hop from captures; EUD DSCP rewrite | voice ≤ 400 ms; voice (CS6) in AC_VO on every hop; SA (AF41) → AC_VI, video (CS3) → AC_BE, bulk (CS1) → AC_BK (V-NET-6); AC of batman control frames on air recorded (V-NET-13) |
+| T14 | — | — | — | **Removed in Rev 2** (was: EU HaLow duty cycle; HaLow dropped, ADR-037). ID not reused. |
+| T15 | Gray-zone stability | Sim, WPR, Bench | route changes/min with a marginal link | ≤ 2/min with linkd |
+| T16 | Gossip convergence | Sim | time until all dashboards show all nodes | ≤ 2 gossip intervals |
+| T17 | EUD link | VM (service IP, CoT TCP), WPR (USB-C Ethernet adapters), Bench (USB-C gadget) | gadget NCM (configuration 1) + ECM fallback, self-powered, host MAC from the 24AA02E48 (Android names the link `eth*`; iOS on our gadget, V-EUD-1); DHCP without options 3/6 (option 3 only with the toggle); ping ≥ 3 hops; Android (mobile data off) ATAK SA multicast; iTAK SA + GeoChat via CoT TCP `10.73.255.254:8087` (no echo to the sender); service IP never seen on `bat0`; radio marker suppressed while attached; NMEA GGA+RMC ≥ 1 Hz on UDP 4349 used by ATAK Network GPS | works |
+| T18 | Update + rollback | VM, WPR, Bench | install via USB-C (Ethernet on x86-bench); forced bad image rolls back | both pass |
+| T19 | Mumble bridge | Sim, Bench | audio Mumble ↔ multicast TG both ways; clients on `10.73.255.254:64738`: iPhone "Mumble (new)" (iOS 18+), Android Mumla (best-effort, mobile data off) | works, ≤ +60 ms added latency |
+| T20 | Time sync without GNSS | Sim (peering only, §2.1), Bench | chrony offset between nodes | ≤ 10 ms |
+| T21 | Container isolation | Sim, Bench | voice latency while a container saturates CPU and network (bridged podman network, CS1 by container subnet) | unchanged within 10 % |
+| T22 | Multicast without EUD IGMP | Sim, WPR, Bench | EUD never sends IGMP; static bridge mdb entries on `usb0` (SA, GeoChat, primary + secondary TG); batman multicast requests per node | SA, GeoChat and primary/secondary TG voice reach the EUD; other TGs only after an EUD join; video only to nodes whose EUD opened the RTSP URL (the node joins); nodes without an RTSP viewer receive no video (V-NET-11) |
+| T23 | Gateway selection + failover | VM, Sim, Bench | two gateways; active uplink pulled (carrier) and made unreachable (ping targets fail); default route and DNS follow; EUD default-route toggle | uplink health: withdrawal after 3 failed checks (5 s interval), restore after 3 successes; failover ≤ 30 s (REQ-NET-13); toggle off → no DHCP options 3/6, on → option 3 only, EUD internet via gateway |
+| T24 | Radar on the 5 GHz mesh | Sim (hwsim `dfs_simulate_radar`, `channels=1`), WPR, Bench (driver debugfs via the quirk module) | `mesh5` pair of every `ground` node after a radar event | channel vacated ≤ 10 s; the whole mesh moves to the next pair of the hashed sequence, no scatter; `mesh24` keeps traffic flowing; all pairs blocked → `mesh5` down + dashboard alarm; return to the first pair after the 30-min non-occupancy |
+| T25 | End-to-end MTU/MSS | Sim, WPR, Bench | TCP + TLS at MTU 1500 across ≥ 3 hops and through a gateway | sessions complete; no batman fragmentation; no PMTU black hole (V-NET-3) |
+| T26 | Power-pull torture | WPR, Bench | ≥ 50 power cuts | every cycle: boots, config intact, rejoins the mesh |
+| T27 | Watchdog recovery | VM, WPR, Bench | hung daemon; restart loop; radio firmware crash/hang; kernel hang | service recovered ≤ 15 s (`WatchdogSec=10s`; 5 restarts in 60 s → reboot); radio recovered by a driver reload through the card's quirk module ≤ 60 s (max 3 per 10 min, then reboot); kernel hang → hardware reset ≤ 60 s (`RuntimeWatchdogSec=30s`); node rejoins |
+| T28 | Mounting/regulatory enforcement | Unit, CI, VM, WPR, Bench | invalid channel/power/antenna data; mounting unset / `ground` / `uas`; applied TX power vs formula; pair selection over many mesh IDs | 100 % of invalid settings rejected at build time and runtime, only the affected band goes down; unset → `mesh24` only + banner; `uas` → `mesh5` off; `ground` → pair ∈ {100+104, 108+112, 132+136}, never weather-radar pairs; `feed_loss_db` > 3 rejected; hash selection near-uniform over the allowed pairs (assumption A-REG-2); applied power = formula, configured value = total across chains (RF power sensor on bench) |
+| T29 | Video selection logic | Unit, Sim, Bench | fade, viewer join (RTSP open), viewer leave, two sources, two viewers on different paths | decisions follow 07 §7.2 (decision vectors + reason strings): HQ only at ≥ 1.5 × HQ bitrate for 10 s, hysteresis, switch at keyframes; each viewer node decides independently; group left when the last RTSP session closes; per-node video egress ≤ 5 Mb/s; no stall > 2 s; LQ flows |
+| T30 | Gossip HMAC | VM, Sim | spoofed, unsigned and wrong-key gossip packets | 100 % rejected; valid packets accepted |
+| T31 | EUD node-local services | VM (service IP), WPR, Bench | Android with mobile data off reaches RTSP video, dashboard and Mumla at `10.73.255.254` over USB (V-EUD-5); iTAK CoT TCP streaming to `10.73.255.254:8087` over USB: PLI and GeoChat both ways, own CoT not echoed (V-EUD-6); same phone settings work on every node | works on Android and iPhone |
+| T32 | Video playback on EUDs | WPR, Bench | ATAK and iTAK open the single "auto" entry (camera marker `__video` = `rtsp://10.73.255.254:8554/skein-<S>`); HQ↔LQ switch at keyframes while a path is faded (V-VID-2, V-VID-3, V-VID-6) | plays on both apps; switches without stall > 2 s |
+| T33 | Forced HE40 on 2.4 GHz | WPR | `mesh24` with patch 301 (no 20/40 coexistence fallback) with neighbouring 2.4 GHz networks present: width kept, mesh behaviour, effect on the neighbouring networks (V-NET-14) | HE40 kept ≥ 24 h with ≥ 3 neighbouring 2.4 GHz networks present; `mesh24` peer losses within T15 limits; effect on neighbours measured and recorded (ADR-070 D7) |
+| T34 | NATO 6-pin audio adapter | Bench | PRC-152 6-pin accessory-power pin (E vs F), voltage and current (V-HW-10); adapter: dynamic-mic preamp, earphone drive, PTT pin C → CM108 GPIO, U-174 wiring jumpers, accessory power switched from the dashboard; TP-120 with U-94/A and with a powered Constant Able NATO in-line PTT | clean audio loop with both in-line PTTs; PTT detected; accessory power on the verified pin only when enabled |
+
+## 4. NixOS VM tests in CI (small-N)
+
+hwsim radios exist only inside one kernel, so each test boots one QEMU VM running a small simhost (3–5 containers).
+
+| Test | Checks | Tests |
+|---|---|---|
+| `mesh-3` | formation on both bands + multi-hop ping; patched batman with `fast_repair=1`; `mesh_nolearn=1` set by radiod via `iw` | T1 (small) |
+| `dhcp-isolation` | DHCP never crosses `bat0`, also with a batman gw client | T4 |
+| `ptt-loop` | synthetic audio across 3 nodes through the GStreamer pipeline; floor control | T5 (logic) |
+| `profiles` | Nix assertions vs runtime validator, mounting rules (unset / `ground` / `uas`), allowed 5 GHz pairs and hashed selection, TX power formula, `feed_loss_db` cap (evaluation + unit, no VM needed) | T8, T28 |
+| `update-ab` | sysupdate with a fake second image; forced rollback | T18 |
+| `gossip-3` | convergence; HMAC rejects spoofed/unsigned/wrong-key packets | T16, T30 |
+| `qos-dscp` | DSCP at sources, EUD DSCP rewrite, UP per hop in the hwsim monitor capture | T13 |
+| `gateway-2` | two gateways + client: selection, uplink pulled / unreachable → withdrawal, default route and DNS follow | T23 |
+| `eud-services` | service IP `10.73.255.254` on every node, ARP/IP for it never on `bat0`; EUD namespace reaches its own node's RTSP, CoT TCP :8087, NTP, dashboard, Mumble; CoT TCP ↔ SA/GeoChat bridging without echo; DHCP without options 3/6 (option 3 with the toggle) | T17, T31 |
+
+## 5. x86 RF bench (WPR)
+
+Purpose (ADR-050, ADR-061): validate on real hardware what the simulator cannot model and choose the Wi-Fi card at
+WPR.1 (AW7916/MT7916 vs AW7990/MT7990 on the bench; WLE7002E25 on documents only), before the SoM gate G1 (milestone
+MR). Results feed the sim link models (path-loss and shadowing placeholders, §2.2) and the SoM port (WP4). After MR the
+bench stays as a regression rig. Ranges measured on WPR are published (v1; field ranges in v2).
+
+Setup:
+- 3–4 x86 mini PCs with AW7916 and AW7990 cards (options in `06-hardware.md`; slot power and fit V-HW-9 — the AW7990
+  draws 8.7 W typical, 13.6 W max, ~4 A at 3.3 V; AW7916 ports per ADR-067: ports 1–2 dual-band, port 3 5/6 GHz RX
+  only). Software is driver-agnostic (07 §7.6), so both cards run the same image.
+- Same modules and services, `skein.platform = "x86-bench"`, image `skein-<version>-x86-bench-mt7916`.
+- Phones: Android (ATAK + Vx + Mumla, mobile data off) and iPhone (iOS 18+; iTAK on the CoT TCP endpoint, "Mumble
+  (new)") via RTL8153 USB-C Ethernet adapters with PD pass-through.
+- Laptop recorder (`/metrics` every 1 s) and a monitor-mode capture card.
+- Over the air at the lowest practical TX power indoors, always within `etsi` limits: all nodes `ground` (one DFS
+  5 GHz mesh), one node switched to `uas` for T28; outdoor runs on 12.8 V LiFePO4 + 12 V buck-boost.
+- Procedure template §6.2; results in `bench/results/<date>-wpr-<procedure>/`.
+
+| Procedure | Content | Tests / items | Pass (initial) |
+|---|---|---|---|
+| Vendor documents (WPR.1) | request the signed EU DoC + EN 301 893 (master DFS) + EN 300 328 v2.2.2 test reports from AsiaRF (AW7916, AW7990) and Compex (WLE7002E25); certified antenna-gain limits (AW7916 FCC grant: no 5250–5725 MHz, max 5 dBi) | V-HW-11, N13 | per card: documents received / missing recorded as input to the card decision |
+| Card comparison (WPR.1) | AW7916 vs AW7990 on the same nodes: power (idle and TX per band, peak current at 3.3 V), mesh stability on both bands, DFS (CAC, radar injection, whole-mesh move); AW7990 firmware availability | ADR-061, N13, V-HW-9 | measurements archived; card chosen at WPR.1 (with V-HW-11) |
+| mt76 soak | 72 h on the chosen card, both bands, SAE, all nodes, mixed traffic (voice, CoT, bulk); count outages, peer drops, firmware timeouts (mt76#690), beaconing stalls (#912), PCIe/ASPM errors (#886, `pcie_aspm=off`), kernel panics, watchdog actions and driver reloads | N1, T27 | no outage > 5 s; ≤ 1 peer drop per hour per link at stable attenuation; 0 kernel panics; 0 unrecovered firmware hangs |
+| Real ATAK/iTAK | Android and iPhone on different nodes; PLI (Android via multicast, iTAK via CoT TCP), GeoChat, Vx, Mumble; Android IGMP behaviour; static mdb entries on the EUD port; batman multicast requests per node; node-local services and RTSP video on both phones | T17, T22, T9, T19, T31, T32, V-NET-11, V-EUD-5, V-EUD-6, V-VID-6, R10, R11 | SA, GeoChat and voice arrive both ways; video only to nodes with an RTSP viewer; the "auto" entry plays on both apps |
+| Fast-repair on air | dead link (node power-off, antenna removal), degraded link (distance/obstruction), node crash (forced kernel panic); `fast_repair` 0 vs 1, with/without linkd | T3, T12 | REQ-NET-07 (dead link p95 ≤ 1.5 s) with fast-repair |
+| DFS on the hashed pair | all nodes `ground`; normal CAC 60 s on the pair from the mesh ID hash (no background/zero-wait DFS for mesh); radar injection via driver debugfs → the whole mesh moves to the next pair of the hashed sequence (wpa_supplicant patches 010/011/012; without them a radar hit can split the mesh); all pairs blocked → `mesh5` down | T24, V-NET-9 | all nodes move together; `mesh24` keeps traffic flowing |
+| MTU / TLS | MTU 1560 on `mesh24`/`mesh5`; TCP + TLS at 1500 across hops and through a gateway; fallback 1460 + MSS clamp + DHCP option 26 if needed | T25, V-NET-3 | no fragmentation, no black hole |
+| Airtime | on-air capture per band: beacons, ELP, OGM, peering, rebroadcasts, gossip; compare with the sim model | T11 | model deltas documented; T11 budgets (10 % / 20 %) checked |
+| Forced HE40 | `mesh24` HE40 with patch 301 among neighbouring 2.4 GHz networks | T33, V-NET-14 | behaviour documented |
+| Further checks | coverage class (one value per card) and `mesh_nolearn` applied as configured, peer suppression with SAE (V-NET-8), DSCP per hop (V-NET-6, T13), batman control-frame AC (V-NET-13), applied TX power vs formula with the RF power sensor (T28), mounting enforcement incl. `uas` (T28), watchdog and driver reload (T27), update/rollback (T18), power pull (T26), range per band/antenna (published) | — | per item |
+
+HE ER-SU is dropped from v1 (ADR-063): the former ER-SU trial (WPR.9) is removed; long-range work is later research.
+
+## 6. Conducted bench (2.4 / 5 GHz)
+
+### 6.1 Rig topologies
+- `chain-6`, `branch` (A–B–C–D–E + C–F, used by AT-v1), `diamond` (two disjoint paths), `full-6`.
+- Separate splitter/attenuator networks per band (2.4 GHz and 5 GHz), ADR-067 (supersedes the ADR-060 split options):
+  per node, card ports 1–2 (2.4/5 GHz) each go through a 2.4/5 GHz diplexer into the two attenuator networks (2 per
+  node, ~12 diplexers; ≈ 1 dB loss, e.g. Compex SMA-DP class 0.9/1.3 dB or WodaPlug DPX-2G5G); port 3 (5/6 GHz RX
+  only, "DFS RX and MRC") connects directly to the 5 GHz network (no longer terminated). Port roles are the AW7916's
+  (V-HW-8 closed) (the wiring follows the port map of the card chosen at WPR.1).
+- Hobby-grade programmable attenuators (~EUR 150 each, USB, to 6 GHz) on **both** band networks: 10–16 units
+  ≈ EUR 1.5–2.5k; verify accuracy and isolation of the cheap units on arrival.
+- All rig nodes are `ground` (one DFS 5 GHz mesh), so both bands are wired with the same topology and every link can be
+  faded per band (e.g. 5 GHz only for AT-v1 step 10).
+- `skein-bench` drives programmable attenuators from the same scenario files (time-scaled per-band fades, link cuts).
+- Rig rules: shield boxes, minimum TX power, isolation check per band before every run (incl. the port-3 path into the
+  5 GHz network), attenuator accuracy check, thermal monitoring (R19, R20).
+  HW-M2/M3 (throughput vs path loss per band and width, sensitivity per MCS) calibrate the sim link models.
+
+### 6.2 Procedure template (each bench test, WPR and conducted)
+1. Flash all nodes with the same release image (`skein-<version>-<platform>-mt7916`); record version, `BUILD_INFO.json`,
+   profile and mounting per node.
+2. Configure topology/attenuation; verify isolation per band (max attenuation → link lost).
+3. Start the laptop recorder (scrapes `/metrics` on all nodes every 1 s; captures with monitor-mode cards when needed).
+4. Run the scenario; log manual observations with timestamps.
+5. Archive: metrics CSV, captures, notes, image version + `BUILD_INFO.json` → `bench/results/<date>-<test>/`; results
+   of the release test set are linked from the release notes (07 §5.4).
+
+## 7. OTA bench
+Indoor building (NLOS), campus/outdoor with tripods; lowest practical TX power indoors; always within the `etsi`
+limits (`ground`: `mesh5` on the hashed DFS pair in 5470–5725 MHz, ≤ 27 dBm EIRP, CAC; `mesh24` ≤ 20 dBm EIRP;
+`uas`: `mesh24` only). Ranges are recorded per band, mounting and antenna and published in v1 (ADR-052); field
+measurements follow in v2.
+
+## 8. Field tests (M6, v2 hardware; selected tests earlier with eval kits or WPR mini PCs on 12 V packs)
+
+| Test | Setup | Measures |
+|---|---|---|
+| F1 Walk | 4–6 people (`ground`, handheld/worn), urban + building | coverage, reroute, PTT quality, ranges per band |
+| F2 Convoy | 2–3 vehicles, each carrying a portable `ground` node in the cabin, + 1 tripod relay, ≤ 100 km/h (assumption A-REG-1, ADR-068) | link durations, reroute, video continuity, DFS in motion (radar events, channel moves; N2, N12) |
+| F3 Elevated relay | tripod on high ground (`ground`, DFS) | range per band/mounting/antenna (published; no hard target, ADR-052) |
+| F4 Drone relay | node on a multicopter, `uas` (`mesh24` only; 5470–5725 MHz not permitted for UAS) (local rules) | air-to-ground range on 2.4 GHz, handover |
+| F5 `etsi` DFS plan | Italy; `ground` nodes on one hashed DFS pair incl. a portable node in a moving vehicle (assumption A-REG-1) and one `uas` node | CAC after boot (`mesh24` carries the mesh meanwhile), radar events and whole-mesh channel moves, DFS behaviour in motion, `uas` reachability over `mesh24`, ranges per band |
+
+Pre-flight checklist: profile `etsi`; mounting set and matching the physical installation (`ground`; `uas` on
+drones), confirmed in the dashboard; in-vehicle `ground` use under assumption A-REG-1 (operator responsibility,
+ADR-068); antenna gain and feed loss entered
+per band; power within limits; logging laptop running.
+
+## 9. v1 acceptance
+The 14-step procedure in `01-scope-requirements.md` §7 (AT-v1) is the exit criterion for M4. Summary:
+- Setup: conducted rig (§6), `branch` topology A–B–C–D–E + C–F, card ports 1–2 cabled through diplexers and port 3
+  to the 5 GHz network, all nodes `ground` (one DFS 5 GHz channel). A: tripod-style SDI source + gateway 1 (advertised
+  100 Mbit/s); B: TP-120 headset via an in-line PTT on the NATO 6-pin adapter; C: relay; D: gateway 2 (advertised
+  10 Mbit/s); E: Android (ATAK + Vx + Mumla best-effort), mobile data off; F: iPhone (iOS 18+) with iTAK connected to
+  the node-local CoT TCP endpoint `10.73.255.254:8087` and "Mumble (new)".
+- Key pass conditions: (1) all 6 nodes in each dashboard within 60 s on `mesh24`, `mesh5` up after CAC (≤ 60 s more);
+  (3) PLI — E via multicast, F via CoT TCP; radio markers only for nodes without EUD (A, B, C, D); (5) PTT TG1
+  headset ↔ Android (Vx) ↔ iPhone (Mumble), talker ID, latency ≤ 300 ms; (6) dual-watch: E on TG1 + TG2 hears both;
+  (7) late join: E switches to TG1 mid-transmission and hears the rest; (8) video — one "auto" entry per source plays
+  on ATAK and iTAK via node-local RTSP; fading the C–D 5 GHz path makes viewers beyond C switch to LQ (and back)
+  without stalls > 2 s; (10) fade the 5 GHz path C–D (5 GHz attenuator only) → traffic continues on 2.4 GHz, reroute
+  p95 ≤ 1.5 s; (11) E selects gateway A (higher advertised bandwidth); pulling A's uplink moves E to D ≤ 30 s;
+  (13) radar injection on one node → the whole mesh moves to the next pair of the hashed sequence while `mesh24` keeps
+  traffic flowing. Other steps unchanged.
+- Plus: one node set to `uas` → `mesh5` off on it, still reachable via `mesh24`.

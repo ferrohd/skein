@@ -1,0 +1,329 @@
+# Skein — Execution Plan (start → finish)
+
+Version 1 · 2026-12-17 · Lives in `docs/plan/12-execution.md`.
+Inputs: `docs/plan/` Rev 2.2 (README, 01–11, ADR-001…070). This file turns the roadmap (09) into an ordered,
+agent-ready backlog. Where this file and 01–11 disagree on *what* to build, 01–11 win; this file decides *order and
+working method*.
+
+---
+
+## 1. Working method
+
+| Topic | Decision |
+|---|---|
+| Who builds | Owner + AI coding agents; **one agent at a time** (strictly sequential backlog) |
+| Sequencing | **Layer by layer**: each layer finished (tests green) before the next |
+| Software phase | **Sim core** (S0–S10), then **apps in simulation** (A1–A7) while hardware is pending; hardware phases (H1–H10) start when the hardware collaborator joins |
+| Hardware | Arrives later with a collaborator; the software phase delivers a hand-over package (S10) |
+| Repo | Personal GitHub account, public, monorepo `skein` (layout: `07-software.md` §1), AGPL-3.0 |
+| Tracking | GitHub Issues + Milestones generated from §5 (script in S0.03); one issue = one PR |
+| Issue size | Agent-sized, ½–1 day; an agent may split an issue that turns out larger (new issues, same milestone) |
+| Review | Owner reviews **every** PR; CI must be green; squash merge; trunk-based (`main`) |
+| CI | GitHub-hosted runners only (public repo: 4 vCPU / 16 GB). PR: fmt, lint, unit, VM tests with 3–5 nodes. Nightly: simulator at ~20 nodes. 50-node runs: owner's 64 GB machine, on demand, mandatory before each milestone exit (REQ-NET-01 is verified there) |
+| Decisions | An agent that hits an open question stops, labels the issue `needs-decision`, and proposes options; decisions become ADRs (`docs/adr/`) |
+
+### 1.1 Issue template (every issue in §5 is created with this body)
+```
+Context:     links to docs/plan sections / ADRs / prior issues
+Goal:        one paragraph
+Scope:       bullet list (files/crates/modules touched)
+Out of scope: bullet list
+Acceptance:  commands/tests that must pass (CI job names, `nix build .#…`, `cargo nextest …`, VM test name, sim scenario)
+DoD:         code + tests + docs updated (plan docs if behaviour changes) + CI green + changelog line
+```
+
+### 1.2 Labels
+`phase:S0…S10`, `phase:A1…A7`, `phase:H1…H10` · `area:nix|sim|radiod|gossipd|linkd|batman|gateway|dashboard|ctl|image|proto|cotd|pttd|videod|eudd|docs|ci`
+· `type:feat|test|infra|docs|study` · `risk:high` (kernel, security, regulatory, data loss) · `needs-decision` · `blocked`.
+
+### 1.3 Definition of done (all issues)
+Code formatted and linted; unit tests (+ VM/sim test when behaviour is networked); no new `unsafe` outside FFI;
+REUSE headers; docs updated in the same PR; CI green; reviewed by the owner.
+
+### 1.4 Agent rules (go into `AGENTS.md`, S0.02)
+Read `AGENTS.md`, the issue's Context links and `docs/plan/README.md` first · never change ADRs silently (new ADR) ·
+never weaken tests to pass · never touch regulatory limits/assertions without `risk:high` + owner decision ·
+no secrets in the Nix store · keep PRs small · run `nix flake check` locally before pushing · ask (label
+`needs-decision`) instead of guessing values not present in the docs.
+
+---
+
+## 2. Phases and milestones
+
+| Phase | GitHub milestone | Content | Exit criteria |
+|---|---|---|---|
+| S0 | `M0 Bootstrap` | repo, AGENTS.md, flake, CI, workspace | CI green on PRs; issues/milestones generated |
+| S1 | `M1a Platform & profiles` | `skein.*` modules, etsi profile + assertions, config schema, packages (kernel, batman, wpa_supplicant, wmediumd) | T8 + T28 (eval/unit) pass; packages build |
+| S2 | `M1b Simulator` | simhost, hwsim nodes, static mesh, skein-sim (scenarios, mobility, propagation, events, traffic, airtime, reports) | `mesh-3` VM test; 20-node nightly; 50 nodes locally |
+| S3 | `M1c Networking core` | skein-radiod (nl80211, wpa_supplicant, regdomain/DFS, batman, bridge, nft, DSCP/tc, dnsmasq, anycast, chrony) | T4, T13, T22, T24 (radiod part), T25, T28 in sim/VM |
+| S4 | `M1d Mesh services` | skein-gossipd, skein-linkd | T15, T16, T30; RadarEvent end-to-end |
+| S5 | `M1e Fast repair` | batman-adv patch Part A | T3/T12 p95 ≤ 1.5 s dual-band; no loops in churn/gray-zone |
+| S6 | `M1f Gateway` | NAT gateway, gw selection, uplink health, EUD default route | T23 ≤ 30 s; VM `gateway-2` |
+| S7 | `M1g Dashboard & CLI` | skein-dashboard, skeinctl | HTTP/VM integration tests |
+| S8 | `M1h OS image` | x86 UEFI image: repart, erofs+verity, UKI, systemd-boot, sysupdate A/B, watchdog, factory reset, release artefacts | T18, T26 (VM), T27 (VM) |
+| S9 | `M1 Sim core` | overhead/timer study, dual-band study, 50-node run, exit review | T1, T2, T7, T11 reports; tag `v0.1.0-simcore` |
+| S10 | `M1x Hardware hand-over` | platform contract, hardware requirements spec, bring-up images + checklists | collaborator can start without asking for basics |
+| A1–A7 | `M2s Apps in sim` | cotd, pttd, videod, eudd logic, containers, (optional) phones-in-sim, sim acceptance | AT-v1 software steps in sim; tag `v0.2.0-simapps` |
+| H1–H10 | roadmap milestones MR, G1, M2–M6 | hardware phases (outline §6) | per `09-roadmap.md` |
+
+Dependency chain (strict, one agent): S0 → S1 → S2 → S3 → S4 → S5 → S6 → S7 → S8 → S9 → A1 → … → A7 → S10 → H*.
+Owner decisions: the hand-over package (S10) is produced **after the apps phase**; if the hardware collaborator
+arrives earlier, **all A-phases are finished first**, then S10, then H1.
+
+---
+
+## 3. CI and test-infrastructure decisions
+
+- PR workflow (`ci.yml`): treefmt check · clippy `-D warnings` · nextest · cargo-deny · reuse lint · `nix flake check`
+  (eval tests + NixOS VM tests with 3–5 nodes, KVM) · aarch64 crate build on `ubuntu-24.04-arm`.
+- Nightly (`nightly-sim.yml`): simulator scenario set at ~20 nodes (memory budget ≤ 12 GB on a 16 GB runner); reports
+  uploaded as artefacts; failures open an issue automatically.
+- Local (`nix run .#sim -- --nodes 50 <scenario>`): 50-node runs on the owner's machine; results committed under
+  `sim/reports/` summary + linked from the milestone exit issue.
+- Binary cache: Cachix public cache (S0.09).
+- Assumption E-1 (verify in S0.07): GitHub-hosted Linux runners expose `/dev/kvm` for NixOS VM tests; fallback:
+  TCG emulation for 3-node tests (slow) or smaller VM sets.
+- Kernel: latest stable (`linuxPackages_latest`, NixOS 26.11), pinned per release (ADR-062); CI builds the next
+  kernel early (weekly job, S2.16).
+
+---
+
+## 4. Simulation scale policy (deviation recorded)
+Owner decision: CI runs fewer nodes. PR = 3–5 nodes; nightly ≈ 20 nodes; 50 nodes only locally before milestone exits.
+`08-simulation-testing.md` and REQ-NET-01 keep "50 nodes in sim"; verification evidence for 50 nodes is the local
+report attached to the milestone exit issue. (Update 08 §1 in S0.11.)
+
+---
+
+## 5. Backlog — software phase (agent-ready issues)
+
+Columns: **ID · Title · Depends · Acceptance** (short; full text goes into the issue body). References: `0X §n` =
+`docs/plan/0X-*.md` section.
+
+### S0 — Bootstrap (`M0`)
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S0.01 | Create repo `skein` (personal account), LICENSE AGPL-3.0, `LICENSES/` (AGPL-3.0-or-later, GPL-2.0-only, CERN-OHL-S-2.0, CC-BY-SA-4.0), README stub; copy `docs/plan/` + this file as `docs/plan/12-execution.md` | — | `reuse lint` passes locally |
+| S0.02 | `AGENTS.md` (rules §1.4, commands, repo map, test levels, ADR process), `CONTRIBUTING.md` (DCO, Conventional Commits), PR + issue templates (§1.1) | S0.01 | files present; templates render on GitHub |
+| S0.03 | Script `tools/gh-backlog` (Rust or shell) that creates labels, milestones and issues from `docs/plan/12-execution.md` §5 tables (idempotent) | S0.02 | dry-run prints all issues; real run creates them once; re-run creates nothing |
+| S0.04 | Flake skeleton: inputs `nixpkgs` (`nixos-26.11`), `crane`, `treefmt-nix`, `git-hooks.nix`; `devShells.default` (07 §2) | S0.01 | `nix develop` works; `nix flake check` passes |
+| S0.05 | treefmt (rustfmt, nixfmt, taplo) + pre-commit hooks (fmt, clippy-fast, reuse) | S0.04 | hooks run; `nix fmt` clean |
+| S0.06 | Rust workspace: `skein-common`, `skein-proto` (prost build), `skeinctl --version`; nextest + cargo-deny config | S0.04 | `cargo nextest run` green; deny passes |
+| S0.07 | CI `ci.yml` on PR/push (§3) incl. a trivial NixOS VM test to prove KVM on hosted runners (E-1) | S0.05, S0.06 | workflow green; VM test runs with KVM (or E-1 fallback documented) |
+| S0.08 | CI aarch64 job (`ubuntu-24.04-arm`) building all crates | S0.07 | job green |
+| S0.09 | Cachix public cache wired into CI and devShell docs | S0.07 | second CI run hits cache |
+| S0.10 | Pin batman-adv release (latest at bootstrap) + kernel policy note in flake (ADR-062) | S0.04 | `nix build .#batman-adv` builds against `linuxPackages_latest` |
+| S0.11 | Docs housekeeping: `docs/adr/` template + index; update `08` §1 with the CI scale policy (§4) | S0.02 | docs build/links checked (lychee or similar in CI) |
+| S0.12 | Generate the backlog with S0.03; close M0 | S0.03–S0.11 | all S/A issues exist with labels/milestones |
+
+### S1 — Platform modules, profiles, packages (`M1a`)
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S1.01 | NixOS module skeleton `skein.*` (07 §4): platform, node, mounting, profile, radios, network, qos, services, ssh; writes `/etc/skein/defaults.toml` | S0.12 | eval test builds a `sim-node` config |
+| S1.02 | `profiles.nix`: `etsi` data (05 §2.1, §3) incl. `allowedPairs`, CAC, power, batman timers, mesh link settings; L5 `fcc`/`ham-us` data (05 §6) | S1.01 | eval tests read expected values |
+| S1.03 | Nix assertions A1–A15 (05 §4) + negative eval tests (T8) | S1.02 | every invalid combo fails evaluation in a test |
+| S1.04 | `skein-common::config`: schema for defaults + `node.toml` overrides (07 §9), merge, validation mirroring A1–A15; property tests | S1.03 | T8 parity test: same verdict as Nix for generated cases |
+| S1.05 | `chan-seq-v1` (ADR-060) in `skein-common` + golden vectors (mesh IDs → sequences) + uniformity test over many IDs | S0.06 | vectors stable; χ² uniformity test passes |
+| S1.06 | Addressing/identity helpers: node ID derivation (SoC UID / DMI UUID hash, B4), deterministic MACs (04 §9), `10.73.N.x`, anycast IP, MAC→N decoding | S0.06 | unit tests incl. round-trip MAC↔N |
+| S1.07 | TX power formula (05 §2.3, ADR-063 total semantics, B15 clamps, `maxConductedDbm` for L5) | S1.04 | table-driven tests per profile/mounting |
+| S1.08 | `linux-skein` (latest stable) with config fragments: mac80211_hwsim, nftables bridge, sch_fq_codel, act_police, erofs, dm-verity, USB gadget, wave5/CSI-RX (for later), watchdog, PPS | S0.10 | kernel builds; `modinfo mac80211_hwsim` in VM test |
+| S1.09 | batman-adv out-of-tree module package (pinned) loaded via NixOS; in-tree disabled | S1.08 | VM test: `batctl -v` shows pinned version |
+| S1.10 | wpa_supplicant 2.12 with OpenWrt patches 010/011/012/464/301 (ADR-063) | S0.04 | builds; patch list documented |
+| S1.11 | wmediumd Mininet-WiFi fork package (ADR-063) | S0.04 | `wmediumd -h` in VM; wserver socket created |
+| S1.12 | `platform/sim.nix` container node profile (lean: no dashboard by default, shared store) | S1.01 | evaluates; closure size reported |
+| S1.13 | CI: eval/assertion tests job + package builds in `ci.yml`; close M1a | S1.03–S1.12 | CI green |
+
+### S2 — Simulator (`M1b`)
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S2.01 | `simhost` NixOS VM: kernel with hwsim (`radios=2N`, `channels=1`), wmediumd fork service, nspawn support | S1.13 | VM boots; `iw phy` lists 2N radios |
+| S2.02 | Node containers: N systemd-nspawn instances from `platform/sim.nix`; move 2 phys per node into its netns, rename `mesh24`/`mesh5`; EUD veth namespace per node | S2.01 | 3 containers each see exactly their 2 radios + EUD veth |
+| S2.03 | Static mesh (temporary Nix-generated wpa_supplicant + batman + br0, no radiod) on 3 nodes | S2.02 | multi-hop ping between EUD namespaces |
+| S2.04 | NixOS VM test `mesh-3` in CI | S2.03 | green in PR CI |
+| S2.05 | `skein-sim`: scenario TOML schema + parser + validation (08 §2.4: nodes, mounting, trajectories, events, traffic, asserts, mesh) | S0.06 | unit tests on example scenarios |
+| S2.06 | Mobility models (static, route/GeoJSON, random waypoint) ported from Mininet-WiFi | S2.05 | deterministic tests with seeds |
+| S2.07 | Propagation per band: log-distance + shadowing (placeholders 3.0/3.3, 6/8 dB), antenna gain, EIRP from profile → SNR | S2.05 | unit tests vs hand calculations |
+| S2.08 | wmediumd wserver client (SNR_UPDATE, ERRPROB_UPDATE, POSITION_UPDATE) + runtime update loop 1–10 Hz | S2.07, S1.11 | link appears/disappears in a 3-node VM run |
+| S2.09 | Events: node_down/up, reboot, link_cut/restore, radar (`dfs_simulate_radar` debugfs), uplink_unreachable (placeholder until S6) | S2.08 | each event observable in logs/metrics |
+| S2.10 | Traffic generators in EUD namespaces: 50 pps probe (gap measurement), iperf3 TCP/UDP, multicast sender/receiver (CoT-like, RTP-like) | S2.02 | generator outputs CSV per flow |
+| S2.11 | Metrics scraper: per node `batctl` JSON, `iw` station dump/survey, service `/metrics` → CSV (1 s) | S2.02 | CSV produced for a 3-node run |
+| S2.12 | Airtime accounting from the hwsim monitor (`hwsim0`): classify beacon / peering / ELP / OGM / gossip / multicast / data, compute airtime with rate+preamble → control-airtime % per band | S2.10 | numbers match a hand-checked capture |
+| S2.13 | Assertions engine + Markdown report with plots (`sim/reports/<scenario>/<ts>/`) | S2.11, S2.12 | report generated; failing assert → non-zero exit |
+| S2.14 | Scenario library v1: cold-start, chain-k (single vs dual band), grid-walk, partition-merge, node-churn, gray-zone, degraded-not-dead, dense-N, dfs-radar | S2.13 | each runs at 5 nodes |
+| S2.15 | Scale & memory: lean node profile; target ≤ 12 GB at 20 nodes; local 50-node run documented | S2.14 | memory report; 20 nodes fit CI runner |
+| S2.16 | Nightly workflow (20 nodes) + weekly "next kernel" build job | S2.15 | nightly green; artefacts uploaded |
+| S2.17 | `nix run .#sim` UX + docs (`docs/sim.md`); close M1b | S2.16 | docs reviewed; 50-node local report attached |
+
+### S3 — Networking core: `skein-radiod` (`M1c`)
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S3.01 | radiod skeleton: config load (S1.04), desired-state model, reconcile loop, Unix-socket HTTP API (`/status`, `/state`, `/apply`), Prometheus, `sd_notify` + `WatchdogSec` | S2.17 | unit tests; service starts in VM |
+| S3.02 | nl80211 layer (neli / wl-nl80211): phy discovery, mesh-point interface create, channel/width, txpower (S1.07), coverage class (max of bands), `mesh_nolearn` | S3.01 | VM test on hwsim: interfaces configured as expected |
+| S3.03 | Driver quirk-module trait + implementations: `hwsim`, `mt7915e` (stub), `mt7996e` (stub), `ath12k` (stub) (ADR-063) | S3.02 | trait unit tests; hwsim quirk used in sim |
+| S3.04 | wpa_supplicant config generation per band (04 §4) + supervised processes + ctrl-socket events (peer up/down) | S3.02 | 3-node mesh formed by radiod (replaces S2.03 static mesh) |
+| S3.05 | Regdomain IT + runtime validation (mounting/profile; failed band down only, B16; unset mounting → mesh5 down, B14; `uas` → mesh5 off) | S3.04 | T28 runtime cases pass in VM |
+| S3.06 | DFS: CAC handling, radar event → next pair of `chan-seq-v1`, non-occupancy, no-pair → mesh5 down + alarm (05 §3.4) | S3.05 | dfs-radar scenario: single node moves after radar (whole-mesh follow comes in S4.06) |
+| S3.07 | batman-adv via genl: `bat0`, hard-ifs (mesh24 first = primary), options (04 §5: orig/elp 1000, multicast_mode 1, fanout 16, DAT, BLA, bonding 0) | S3.04 | `batctl` shows expected options in VM |
+| S3.08 | Bridge `br0` = bat0 + EUD port: snooping, querier, static mdb entries (SA, GeoChat, TGs), MTU 1560/1500 (fallback 1460 + MSS + DHCP 26) | S3.07 | VM: mdb entries present; T25 TCP 1500 across 3 hops |
+| S3.09 | nftables (JSON API) bridge filter: DHCP/NetBIOS/SSDP/LLMNR/RA drops, mDNS 10/s, anycast-IP isolation on bat0 (04 §7) | S3.08 | VM `dhcp-isolation`; anycast never seen on bat0 |
+| S3.10 | DSCP rewrite on EUD ingress + bulk CS1 (10.88.0.0/16) + tc policers (video 5 Mb/s, bulk 2 Mb/s) | S3.09 | VM `qos-dscp`: marks and caps verified |
+| S3.11 | dnsmasq generation: DHCP 10.73.N.100–199, no options 3/6 by default, hosts file hook | S3.09 | EUD namespace gets lease from own node only (T4 part) |
+| S3.12 | Anycast service IP 10.73.255.254 on br0 + local services reachability (NTP, HTTP placeholder) | S3.09 | VM `eud-services` (partial) |
+| S3.13 | chrony: mesh peering (no GNSS), PPS option for hardware | S3.04 | T20-sim (peering) passes |
+| S3.14 | Sim tests: T4 partition/merge, T13 per-hop AC (capture QoS control), T22 EUD without IGMP, T24 radiod part | S3.10–S3.13 | scenarios pass at 5 and 20 nodes |
+| S3.15 | radiod docs + close M1c | S3.14 | 50-node local run attached |
+
+### S4 — Mesh services: `skein-gossipd`, `skein-linkd` (`M1d`)
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S4.01 | `skein-proto`: Envelope + NodeAnnounce, LinkSummary, TalkerEvent, VideoSource, SyncRequest, RadarEvent (04 §14) + golden encodings + 900 B guard | S3.15 | unit tests |
+| S4.02 | gossipd transport: multicast 239.73.0.1:7373 on br0, TTL 1, AF41, jittered announce | S4.01 | 3 nodes exchange announces in VM |
+| S4.03 | Whole-packet HMAC (HKDF from passphrase, salt mesh ID) + replay protection (boot_id, seq) (ADR-060) | S4.02 | T30: spoofed/replayed/unsigned packets rejected |
+| S4.04 | Node table: stale/expire, boot_id reset, duplicate node_id conflict (+ ARP probe), profile mismatch; API `/nodes`, SSE `/events`, metrics | S4.03 | unit + VM tests |
+| S4.05 | SyncRequest behaviour; rate limits | S4.04 | new node learns mesh in < 2 intervals (T16) |
+| S4.06 | radiod integration: dnsmasq hosts from gossip; RadarEvent publish/consume → whole mesh follows; safety net (no mesh5 peers 30 s) | S4.05, S3.06 | T24 full (all nodes move together) |
+| S4.07 | linkd telemetry: station dump, survey, batman neighbours/originators (genl), per-band health; path API `/path/{N}`, `/links`, SSE; metrics | S4.04 | values match `iw`/`batctl` in VM |
+| S4.08 | linkd gray-zone state machine (GOOD/MARGINAL/BLOCKED, hysteresis, never-partition, dry-run); resolve V-NET-8 (peer suppression with SAE) in sim | S4.07 | T15 ≤ 2 route changes/min |
+| S4.09 | linkd dead-neighbour detection → peer removal; firmware-hang detection hook (quirk) → radiod reload API (B2) | S4.08 | link_cut scenario: peer removed ≤ 3 × ELP |
+| S4.10 | Congestion hints API (channel busy, control-airtime %) | S4.07 | API returns values consistent with S2.12 |
+| S4.11 | Sim tests T15, T16 (20 nodes CI, 50 local), T30; close M1d | S4.10 | reports attached |
+
+### S5 — batman-adv fast repair (`M1e`) — all `risk:high`
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S5.01 | Baseline: measure stock reroute times (T3/T12) in chain/diamond scenarios | S4.11 | report with stock p50/p95 |
+| S5.02 | Patch Part A (04 §6): ELP "dead" flag; router comparison uses min(stored path, current link throughput); module param `fast_repair` | S5.01 | builds against pinned batman + latest kernel |
+| S5.03 | Nix packaging (`nix/pkgs/batman-adv/patches/`), sim + image use the patched module; CI build | S5.02 | VM shows `fast_repair=1` |
+| S5.04 | Validation: T3/T12 p95 ≤ 1.5 s dual-band; node-churn + gray-zone with loop detection (TTL-exceeded / duplicate counters) | S5.03 | thresholds met; no loops |
+| S5.05 | If p95 > 1.5 s: apply levers (mesh5 ELP lower, then orig 500 ms) and re-run T11 subset; record ADR | S5.04 | decision recorded (or N/A) |
+| S5.06 | Patch documentation (rationale, upstream-readiness notes); close M1e | S5.05 | docs merged |
+
+### S6 — Gateway (`M1f`)
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S6.01 | Sim uplink: WAN namespace per gateway node with fake internet + DNS; `uplink_unreachable` event becomes real | S5.06 | scenario can cut/restore a gateway's internet |
+| S6.02 | Gateway node: eth WAN DHCP client (`bridgeEth0=false`), NAT, WAN input drop, MSS clamp, `gw_mode server` + bandwidth (default 10/10) | S6.01 | VM: EUD behind node reaches fake internet via gateway |
+| S6.03 | Client nodes: `gw_mode client`; selected gateway (genl) → N → default route 10.73.G.1; DNS forward to gateway | S6.02 | route follows batman selection |
+| S6.04 | Uplink health (carrier + lease + 2 pings/5 s; 3 fail withdraw, 3 ok restore) (B1) | S6.03 | withdraw/restore observed |
+| S6.05 | EUD default-route toggle: DHCP option 3, forwarding, CS1 + cap | S6.04 | toggle on/off verified in VM |
+| S6.06 | T23 two gateways failover ≤ 30 s (sim) + VM test `gateway-2`; close M1f | S6.05 | both pass |
+
+### S7 — Dashboard and `skeinctl` (`M1g`)
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S7.01 | Dashboard skeleton (axum + askama + htmx, embedded assets), LAB MODE banner, aggregated `/metrics`, served on br0 + anycast | S6.06 | HTTP tests |
+| S7.02 | Node status page: bands, channels, mounting/profile, CAC state, warnings, health | S7.01 | renders with live data in VM |
+| S7.03 | Mesh nodes table (gossip): staleness, conflicts, mismatches | S7.02 | VM test with 3 nodes |
+| S7.04 | Topology view (server-rendered SVG from LinkSummary/batman) | S7.03 | snapshot test |
+| S7.05 | Links page (linkd: states, throughput, signal, gray-zone) | S7.04 | renders |
+| S7.06 | Map page (positions from gossip; simple SVG, no tiles in v1) | S7.03 | renders positions from sim |
+| S7.07 | Config editing (node.toml fields 07 §9) with `skein-common` validation; apply via radiod; confirmation dialogs (mounting/profile/mesh name) | S7.02 | VM: edit → radiod state changes; invalid input rejected |
+| S7.08 | Actions: update upload (stub until S8.05), factory reset (B3) | S7.07 | buttons call APIs; tests |
+| S7.09 | `skeinctl`: status, nodes, links, path, profile, apply, dump, update, factory-reset | S7.08 | integration tests |
+| S7.10 | Close M1g: VM test editing config end-to-end | S7.09 | green |
+
+### S8 — OS image on x86 QEMU (`M1h`)
+Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs on WPR mini PCs.
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S8.01 | `image.repart` layout: ESP, root-a/b (erofs + verity), persist, containers | S7.10 | image builds |
+| S8.02 | UKI + systemd-boot + verity root hash; QEMU UEFI boot | S8.01 | boots to multi-user in VM test |
+| S8.03 | Immutable system: /etc overlay, userborn, `nix.enable=false`, perlless/minimal, volatile journald, `/persist` binds, atomic writes | S8.02 | closure size report; read-only root verified |
+| S8.04 | systemd-sysupdate (root + UKI), boot counting + bless, release artefacts | S8.03 | update to slot B in VM |
+| S8.05 | Update via skeinctl/dashboard upload (local dir) + forced-bad-image rollback (T18) | S8.04 | T18 VM passes |
+| S8.06 | Factory reset: wipe /persist + containers; boot-menu entry (B3) | S8.05 | VM test |
+| S8.07 | Watchdog: RuntimeWatchdogSec 30 s, RebootWatchdogSec 10 min, per-service WatchdogSec 10 s, 5 restarts/60 s → reboot (B2); T27-VM | S8.03 | hung service recovered ≤ 15 s |
+| S8.08 | Power-pull robustness in VM (kill QEMU during writes, ≥ 50 cycles) (T26-VM) | S8.03 | config intact, boots to mesh |
+| S8.09 | Release workflow: naming, SHA256SUMS, BUILD_INFO.json, bench-results link (07 §5.4) | S8.04 | tagged dry-run release |
+| S8.10 | aarch64 generic image build in CI (no board) to keep the closure cross-arch; close M1h | S8.09 | builds |
+
+### S9 — Studies and sim-core exit (`M1 Sim core`)
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S9.01 | T11 overhead study: matrix (nodes, ELP/OGM, beacon_int, max peers, density ≤ 8 vs 20 in range) | S8.10 | report; budgets 10 %/20 % checked |
+| S9.02 | Timer ADR (finalise values per ADR-024/056 levers) + apply in profiles | S9.01 | ADR merged; tests updated |
+| S9.03 | T1, T2 (dual vs better single band), T7 multicast scaling | S9.02 | reports |
+| S9.04 | Full scenario set at 50 nodes locally; memory/time report | S9.03 | report attached |
+| S9.05 | Exit review: requirements traceability (REQ-NET/REG/MGT/PLT covered), docs updated, tag `v0.1.0-simcore` | S9.04 | owner sign-off |
+
+### S10 — Hardware hand-over package (`M1x`)
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S10.01 | Platform contract: what a `skein.platform` module must provide (kernel/DT, interface naming, PCIe card + power, USB gadget controller, I²C EEPROM, audio, GNSS UART/PPS, watchdog, storage layout, boot chain) + template module `platform/template.nix` | A7.01 | doc + template eval test |
+| S10.02 | Hardware requirements spec (from 06, REQ-HW2, ADR-061/066/067): blocks, interfaces, power budget, connectors, RF ports, thermal, test points, open choices (card at WPR.1, SDI at WP5.1) | S10.01 | doc reviewed by owner |
+| S10.03 | Bring-up images (x86-bench + generic aarch64) with per-block test services: console, storage, PCIe card enumerate + mesh up, USB gadget, I²C EEPROM MAC, CSI capture, audio loop, GNSS/PPS, watchdog | S10.01 | images build; each test prints PASS/FAIL |
+| S10.04 | Bring-up checklists per block with pass criteria + G1 kit evaluation checklist (06 §2) | S10.03 | docs merged; close M1x |
+
+### A — Apps in simulation (`M2s Apps in sim`) (after S9, before S10, still no hardware)
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| A1.01 | cotd skeleton; TAK protobuf (takproto) + XML encoder; radio PLI (uid SKEIN-<N>, a-f-G-U-U-S-R, 10 s/25 m) | S9.05 | decodes with a reference CoT parser |
+| A1.02 | EUD-attached suppression (link + lease + ARP) | A1.01 | marker suppressed in sim |
+| A1.03 | Position sharing: gpsd (fake in sim) first, EUD self-PLI adoption; NMEA GGA+RMC ≥ 1 Hz to EUD:4349 (D5) | A1.02 | EUD namespace receives NMEA |
+| A1.04 | CoT TCP endpoint :8087 on anycast: bridge SA/GeoChat ↔ TCP, client CoT republished, no echo | A1.03 | VM `eud-services`: TCP client sees mesh SA |
+| A1.05 | Camera markers (SKEIN-<N>-CAM, RTSP URL) from VideoSource gossip (stub source) | A1.04 | marker emitted |
+| A2.01 | pttd skeleton + GStreamer (gstreamer-rs) pipeline builder; audio I/O abstraction (ALSA loopback in sim) | A1.05 | pipeline starts in VM |
+| A2.02 | Talkgroups: per-TG multicast groups (239.73.16.n), CS6, RTP PT 111, marker/timestamps, RTCP SR + SDES callsign | A2.01 | capture shows correct RTP/RTCP |
+| A2.03 | Dual-watch mixer (0/−6 dB, ducking −12 dB) + adaptive jitter buffer 40–120 ms + late join | A2.02 | T5 late-join in sim |
+| A2.04 | Opus FEC: encoder loss hint adaptation + decoding FEC + PLC ≤ 200 ms | A2.03 | lossy-link scenario intelligibility metric (PESQ/POLQA proxy or loss counters) |
+| A2.05 | Floor control (300 ms busy, first-talker lock), tones, PTT input abstraction (API, evdev, hidraw) | A2.04 | T5 floor tests |
+| A2.06 | TalkerEvent gossip + dashboard talker display | A2.05 | dashboard shows talker |
+| A2.07 | umurmur per node + Mumble bridge client (TG01–TG16) | A2.06 | T19 with a Mumble test client in EUD namespace |
+| A2.08 | Latency measurement harness (loopback, 3 hops) — T5/T19 latency | A2.07 | ≤ 300 ms unloaded in sim |
+| A3.01 | videod skeleton; sim source (videotestsrc) → x264 HQ/LQ ladder (1080p30 3 Mb/s / 640×360@15 0.5 Mb/s, GOP 1 s) → MPEG-TS 4×188 → multicast CS3 | A2.08 | stream received by a node |
+| A3.02 | VideoSource gossip + camera marker via cotd | A3.01 | marker URL points to anycast RTSP |
+| A3.03 | MediaMTX per node on anycast :8554; `runOnDemand` → `skein-videod relay <S>` (D2) | A3.02 | EUD namespace plays RTSP (ffprobe) |
+| A3.04 | HQ/LQ selection D1 (linkd path API, continuity-counter loss) + keyframe switching | A3.03 | T29 decision vectors; switch on fade scenario |
+| A3.05 | T6/T32-sim: no stall > 2 s, LQ always flows, 2 sources | A3.04 | pass at 20 nodes |
+| A4.01 | eudd: EUD-attached state from link/lease/ARP (sim veth) | A3.05 | state API correct |
+| A4.02 | USB gadget configfs builder (NCM first + ECM, self-powered) tested against a fake configfs tree | A4.01 | golden configfs tree test |
+| A4.03 | 24AA02E48 reader (I²C) + fallback MAC + dashboard warning (D6) | A4.02 | unit tests with mocked I²C |
+| A5.01 | Containers: podman bridged (10.88.0.0/16), cgroup caps, CS1 marking; T21 | A4.03 | voice latency unchanged within 10 % |
+| A6.01 | (optional, owner-triggered) Phones in the sim: host USB-C Ethernet adapter bridged into a sim node's EUD namespace; ATAK/iTAK smoke test | A5.01 | manual checklist |
+| A7.01 | Sim acceptance: AT-v1 software steps runnable in sim (PLI, GeoChat, PTT incl. Mumble, video auto entry, failover, gateway, update/rollback in VM); tag `v0.2.0-simapps` | A5.01 | report + owner sign-off |
+
+Totals: S0 12 · S1 13 · S2 17 · S3 15 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 26 = **135 issues**
+(agents may split larger ones; expect ~150–200 after splitting).
+
+---
+
+## 6. Hardware phases (outline; detailed when the collaborator joins)
+
+| Phase | Roadmap | Content | Owner / inputs |
+|---|---|---|---|
+| H0 | — | Collaborator onboarding: S10 package, platform contract, open choices | collaborator + owner |
+| H1 | WPR (MR) | x86 RF bench: box choice, **card decision (WPR.1, V-HW-11 vendor docs)**, mt76 soak, fast repair on air, multicast with real phones, DFS, MTU; V-EUD-5/6, V-NET-14 | owner (software), collaborator (bench) |
+| H2 | G1 | SoM gate: desk research, buy 1 kit + riser, smoke test with S10.03 images, ADR, buy 5 | collaborator |
+| H3 | WP3 | Platform bring-up: boot chain in Nix, kernel/DT, image + A/B on the kit (reuse S8) | collaborator + agents |
+| H4 | WP4 | Radios on the SoM: card, both bands, regulatory on hardware, measurements HW-M1..M3 | both |
+| H5 | WP5 | Video on hardware: SDI bridge (sourcing WP5.1), CSI-RX, Wave5 HQ, libyuv LQ, V-VID-6 | both |
+| H6 | WP6 | Voice on hardware: NATO 6-pin adapter (preamp, accessory power), Vx interop, iPhone Mumble | collaborator (adapter) + agents |
+| H7 | WP7 | EUD + GNSS on hardware: USB gadget (NCM/ECM), 24AA02E48, NEO-F10T + PPS, EUD guide | both |
+| H8 | WP8 | Conducted rig: diplexers, hobby attenuators both bands, `skein-bench` driver | collaborator |
+| H9 | WP9 | Integration: 6-node tests, QoS T13, gateway T23, reliability T26/T27, **AT-v1 → v1.0** | both |
+| H10 | WP10 | v2 carrier (KiCad), enclosures, PRC battery reuse, PD, knobs, field trials M6 | collaborator |
+| Later | WP5.6, L1–L5 | adaptive encoder (TI wave5 patches), RoIP, ATAK plugin, Bluetooth, BLOS, US profiles | — |
+
+Software that can move earlier when hardware appears: `skein-bench` attenuator driver (H8) reuses `skein-sim`
+scenarios; the x86-bench image from S8 is already the WPR image.
+
+---
+
+## 7. Risks specific to execution
+| ID | Risk | Mitigation |
+|---|---|---|
+| E-1 | No KVM on GitHub-hosted runners → VM tests slow/impossible | verify in S0.07; TCG fallback for 3-node tests; reduce VM test count |
+| E-2 | 20-node nightly does not fit 16 GB | lean node profile (S2.15); reduce to 15; 50 nodes stay local |
+| E-3 | hwsim/wmediumd fork behaviour differs from mt76 (rates, HE, DFS) | sim results are relative; calibrate in H1 |
+| E-4 | Single sequential agent + full review → throughput bottleneck | small PRs; strict issue templates; owner reviews daily |
+| E-5 | Latest-kernel churn breaks batman/patches (N17) | weekly next-kernel CI job (S2.16); pin per release |
+| E-6 | Agents invent values | `needs-decision` rule; reviews check against docs/plan |
+| E-7 | Apps in sim diverge from hardware realities (audio devices, encoder) | quirk/abstraction layers; hardware phases re-validate (H5–H7) |
+
+---
+
+## 8. First week (concrete)
+1. S0.01–S0.03: repo, AGENTS.md, backlog script; run it → all issues exist.
+2. S0.04–S0.07: flake, workspace, CI with the KVM proof (E-1 answered on day 2–3).
+3. S0.08–S0.12: aarch64 job, Cachix, batman pin, docs; close M0.
+4. Start S1.01.
