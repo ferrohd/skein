@@ -127,7 +127,8 @@ skein = {
   services = { radiod.enable = true; linkd.enable = true; gossipd.enable = true; pttd.enable = true;
                videod.enable = true; cotd.enable = true; eudd.enable = true; dashboard.enable = true;
                umurmur.enable = true; mediamtx.enable = true; containers.enable = true; };
-  ssh.authorizedKeys = [ ... ];              # key-only SSH
+  ssh = { user = "admin"; authorizedKeys = [ ... ]; };   # dedicated key-only login, wheel + passwordless sudo;
+                                             # no root login over SSH (ADR-071)
 };
 ```
 

@@ -100,10 +100,17 @@ in
       };
     };
 
-    ssh.authorizedKeys = mkOption {
-      type = types.listOf types.str;
-      default = [ ];
-      description = "Public keys allowed to log in as root over SSH (key-only).";
+    ssh = {
+      user = mkOption {
+        type = types.strMatching "[a-z_][a-z0-9_-]*";
+        default = "admin";
+        description = "Dedicated SSH login (ADR-071): key-only, wheel with passwordless sudo; root cannot log in over SSH.";
+      };
+      authorizedKeys = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Public keys allowed to log in as skein.ssh.user.";
+      };
     };
 
     defaults = mkOption {
@@ -151,9 +158,17 @@ in
       settings = {
         PasswordAuthentication = false;
         KbdInteractiveAuthentication = false;
-        PermitRootLogin = "prohibit-password";
+        PermitRootLogin = "no";
+        AllowUsers = [ cfg.ssh.user ];
       };
     };
-    users.users.root.openssh.authorizedKeys.keys = cfg.ssh.authorizedKeys;
+    users.users.${cfg.ssh.user} = {
+      isNormalUser = true;
+      description = "Skein SSH administrator";
+      extraGroups = [ "wheel" ];
+      openssh.authorizedKeys.keys = cfg.ssh.authorizedKeys;
+    };
+    # The admin account has no password (key-only), so sudo cannot ask for one.
+    security.sudo.wheelNeedsPassword = false;
   };
 }

@@ -14,4 +14,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 ## Index
 | ADR | Title | Status | Date |
 |---|---|---|---|
-| — | (none yet) | | |
+| [ADR-071](0071-dedicated-ssh-login.md) | Dedicated SSH login, no root login | Accepted | 2026-12-18 |
