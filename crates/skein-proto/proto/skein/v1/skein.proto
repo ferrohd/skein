@@ -1,0 +1,8 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Skein wire formats, package skein.v1. The gossip envelope and messages (04 §14, 07 §7.5)
+// are added in S4.01; this file only establishes the package and the prost build.
+syntax = "proto3";
+
+package skein.v1;

@@ -21,6 +21,7 @@
     {
       self,
       nixpkgs,
+      crane,
       treefmt-nix,
       git-hooks,
       ...
@@ -37,6 +38,7 @@
           let
             pkgs = nixpkgs.legacyPackages.${system};
             treefmt = treefmt-nix.lib.evalModule pkgs ./nix/treefmt.nix;
+            rust = import ./nix/rust.nix { inherit pkgs crane; };
             # 07 §2: pre-commit hooks (treefmt, clippy, reuse lint). Installed by the dev shell;
             # CI runs the same tools as separate checks.
             pre-commit = git-hooks.lib.${system}.run {
@@ -65,6 +67,7 @@
               system
               pkgs
               treefmt
+              rust
               pre-commit
               ;
           }
@@ -72,6 +75,8 @@
     in
     {
       formatter = forAllSystems ({ treefmt, ... }: treefmt.config.build.wrapper);
+
+      packages = forAllSystems ({ rust, ... }: rust.packages);
 
       devShells = forAllSystems (
         {
@@ -124,9 +129,11 @@
           system,
           pkgs,
           treefmt,
+          rust,
           ...
         }:
-        {
+        rust.checks
+        // {
           devshell = self.devShells.${system}.default;
           formatting = treefmt.config.build.check self;
           reuse = pkgs.runCommand "reuse-lint" { nativeBuildInputs = [ pkgs.reuse ]; } ''
