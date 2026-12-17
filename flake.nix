@@ -3,6 +3,14 @@
 {
   description = "Skein — open-source MANET radio (802.11s + batman-adv, NixOS, Rust)";
 
+  # Public binary cache filled by CI (S0.09). Nix asks once whether to trust these settings.
+  nixConfig = {
+    extra-substituters = [ "https://skein.cachix.org" ];
+    extra-trusted-public-keys = [
+      "skein.cachix.org-1:HQp3iKeVXGO29RJKOtXV0Mf3iVCE+oGTpHkR/2K/Zr0="
+    ];
+  };
+
   inputs = {
     # 07 §3: NixOS 26.11 ("Zokor"), pinned by flake.lock.
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
