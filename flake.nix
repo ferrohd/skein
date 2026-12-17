@@ -188,6 +188,15 @@
             inherit pkgs;
             nixosConfiguration = self.nixosConfigurations.sim-node;
           };
+          regulatory-checks = import ./nix/tests/regulatory {
+            inherit pkgs;
+            inherit (pkgs) lib;
+            nixosConfiguration = self.nixosConfigurations.sim-node;
+          };
+          regdb-dfs = import ./nix/tests/regdb-dfs.nix {
+            inherit pkgs;
+            inherit (pkgs) lib;
+          };
         }
       );
     };
