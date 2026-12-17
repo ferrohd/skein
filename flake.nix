@@ -18,51 +18,123 @@
   };
 
   outputs =
-    { self, nixpkgs, ... }:
+    {
+      self,
+      nixpkgs,
+      treefmt-nix,
+      git-hooks,
+      ...
+    }:
     let
       systems = [
         "x86_64-linux"
         "aarch64-linux"
       ];
-      forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      forAllSystems =
+        f:
+        nixpkgs.lib.genAttrs systems (
+          system:
+          let
+            pkgs = nixpkgs.legacyPackages.${system};
+            treefmt = treefmt-nix.lib.evalModule pkgs ./nix/treefmt.nix;
+            # 07 §2: pre-commit hooks (treefmt, clippy, reuse lint). Installed by the dev shell;
+            # CI runs the same tools as separate checks.
+            pre-commit = git-hooks.lib.${system}.run {
+              src = ./.;
+              hooks = {
+                treefmt = {
+                  enable = true;
+                  packageOverrides.treefmt = treefmt.config.build.wrapper;
+                };
+                clippy = {
+                  enable = true;
+                  packageOverrides = { inherit (pkgs) cargo clippy; };
+                  settings = {
+                    denyWarnings = true;
+                    offline = false;
+                    extraArgs = "--workspace --all-targets";
+                  };
+                  files = "\\.rs$|Cargo\\.(toml|lock)$";
+                };
+                reuse.enable = true;
+              };
+            };
+          in
+          f {
+            inherit
+              system
+              pkgs
+              treefmt
+              pre-commit
+              ;
+          }
+        );
     in
     {
-      devShells = forAllSystems (pkgs: {
-        # 07 §2. Rust comes from the pinned nixpkgs (stable, edition 2024 capable).
-        default = pkgs.mkShell {
-          packages = with pkgs; [
-            # Rust
-            cargo
-            rustc
-            clippy
-            rustfmt
-            rust-analyzer
-            cargo-nextest
-            cargo-deny
-            cargo-machete
-            protobuf
-            pkg-config
-            # Formatting and licensing
-            treefmt
-            nixfmt
-            taplo
-            reuse
-            # Networking and media tools
-            batctl
-            iw
-            gst_all_1.gstreamer
-            # Nix tooling
-            nixos-rebuild
-            # Repository tooling (tools/gh-backlog)
-            gh
-            python3
-          ];
-          RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
-        };
-      });
+      formatter = forAllSystems ({ treefmt, ... }: treefmt.config.build.wrapper);
 
-      checks = forAllSystems (pkgs: {
-        devshell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
-      });
+      devShells = forAllSystems (
+        {
+          pkgs,
+          treefmt,
+          pre-commit,
+          ...
+        }:
+        {
+          # 07 §2. Rust comes from the pinned nixpkgs (stable, edition 2024 capable).
+          default = pkgs.mkShell {
+            packages =
+              with pkgs;
+              [
+                # Rust
+                cargo
+                rustc
+                clippy
+                rustfmt
+                rust-analyzer
+                cargo-nextest
+                cargo-deny
+                cargo-machete
+                protobuf
+                pkg-config
+                # Formatting and licensing (treefmt with the repository configuration)
+                treefmt.config.build.wrapper
+                nixfmt
+                taplo
+                reuse
+                # Networking and media tools
+                batctl
+                iw
+                gst_all_1.gstreamer
+                # Nix tooling
+                nixos-rebuild
+                # Repository tooling (tools/gh-backlog)
+                gh
+                python3
+              ]
+              ++ pre-commit.enabledPackages;
+            RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+            shellHook = pre-commit.shellHook;
+          };
+        }
+      );
+
+      checks = forAllSystems (
+        {
+          system,
+          pkgs,
+          treefmt,
+          ...
+        }:
+        {
+          devshell = self.devShells.${system}.default;
+          formatting = treefmt.config.build.check self;
+          reuse = pkgs.runCommand "reuse-lint" { nativeBuildInputs = [ pkgs.reuse ]; } ''
+            cd ${self}
+            reuse lint
+            touch $out
+          '';
+        }
+      );
     };
 }
