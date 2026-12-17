@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "skein-proto"
+description = "Skein protobuf definitions (gossip, TAK) generated with prost"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+prost = "0.14.6"
+
+[build-dependencies]
+prost-build = "0.14.6"
