@@ -11,6 +11,11 @@ contributions are welcome but the process is lightweight for now.
   adding a new ADR, not editing an old one.
 - Agents and humans follow the same rules: see [`AGENTS.md`](AGENTS.md).
 
+## Development environment
+`nix develop` provides every tool (see `AGENTS.md` for the commands). CI pushes build results to the public binary
+cache `https://skein.cachix.org`; the flake declares it in `nixConfig`, so Nix asks once whether to use it (answer
+yes, or add the substituter and key from `flake.nix` to your `nix.conf`). Builds work without it, only slower.
+
 ## Pull requests
 - Branch from `main`, keep the change small, and link the issue (`Closes #N`).
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org) and carry a
