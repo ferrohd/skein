@@ -76,7 +76,17 @@
     {
       formatter = forAllSystems ({ treefmt, ... }: treefmt.config.build.wrapper);
 
-      packages = forAllSystems ({ rust, ... }: rust.packages);
+      packages = forAllSystems (
+        { pkgs, rust, ... }:
+        let
+          linuxPackages = import ./nix/kernel.nix pkgs;
+        in
+        rust.packages
+        // {
+          batman-adv = linuxPackages.callPackage ./nix/pkgs/batman-adv { };
+          batctl = pkgs.callPackage ./nix/pkgs/batman-adv/batctl.nix { };
+        }
+      );
 
       devShells = forAllSystems (
         {
@@ -135,6 +145,7 @@
         rust.checks
         // {
           devshell = self.devShells.${system}.default;
+          inherit (self.packages.${system}) batman-adv batctl;
           vm-smoke = import ./nix/tests/smoke.nix { inherit pkgs; };
           formatting = treefmt.config.build.check self;
           reuse = pkgs.runCommand "reuse-lint" { nativeBuildInputs = [ pkgs.reuse ]; } ''
