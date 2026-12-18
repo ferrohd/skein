@@ -393,7 +393,6 @@ version = "0.0.0"
 name = "skein-proto"
 version = "0.0.0"
 dependencies = [
- "prost",
  "prost-build",
 ]
 

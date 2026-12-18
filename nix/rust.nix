@@ -4,13 +4,21 @@
 { pkgs, crane }:
 let
   inherit (pkgs) lib;
-  craneLib = crane.mkLib pkgs;
+
+  # ADR-074: the latest stable release, pinned by the rust-overlay revision in flake.lock. A function, so crane can
+  # build it for any package set (cross builds).
+  toolchainFor = p: p.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
+  toolchain = toolchainFor pkgs;
+  craneLib = (crane.mkLib pkgs).overrideToolchain toolchainFor;
+
+  workspace = (lib.importTOML ../Cargo.toml).workspace;
 
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      ../clippy.toml
       ../deny.toml
       ../.config/nextest.toml
       ../crates
@@ -20,12 +28,24 @@ let
   commonArgs = {
     inherit src;
     pname = "skein";
-    version = (lib.importTOML ../Cargo.toml).workspace.package.version;
+    inherit (workspace.package) version;
     strictDeps = true;
     nativeBuildInputs = [ pkgs.protobuf ];
   };
 
+  # Packages: release profile.
   cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+
+  # Checks: dev profile, as a local `cargo nextest run`, so overflow checks and debug assertions are on.
+  checkArgs = commonArgs // {
+    CARGO_PROFILE = "dev";
+  };
+  # Any warning of our crates fails a check: rustc, clippy and Cargo's own lints (unused dependencies, …). Not set
+  # on the dependency build, which crane compiles against stub sources where every dependency looks unused.
+  strictCheckArgs = checkArgs // {
+    cargoArtifacts = craneLib.buildDepsOnly checkArgs;
+    CARGO_BUILD_WARNINGS = "deny";
+  };
 
   binary =
     name:
@@ -42,8 +62,52 @@ let
   binaries = {
     skeinctl = binary "skeinctl";
   };
+
+  # ADR-074: `rust-version` names the toolchain's minor release, so a crate cannot quietly fall behind it.
+  rustVersion = lib.versions.majorMinor toolchain.version;
+
+  # Every crate's manifest, keyed by directory name (members = ["crates/*"]).
+  manifests = lib.mapAttrs (crate: _: lib.importTOML (../crates + "/${crate}/Cargo.toml")) (
+    lib.filterAttrs (_: type: type == "directory") (builtins.readDir ../crates)
+  );
+  # A manifest's dependency tables: normal, dev and build, also under `[target.'cfg(…)'.*]`.
+  depTables =
+    kinds: manifest:
+    map (kind: manifest.${kind} or { }) kinds
+    ++ lib.concatMap (target: map (kind: target.${kind} or { }) kinds) (
+      lib.attrValues (manifest.target or { })
+    );
+
+  # Every dependency is declared once in [workspace.dependencies], so the workspace has one version of each
+  # (AGENTS.md); a crate writes `name.workspace = true` and may only add features.
+  isInherited = spec: lib.isAttrs spec && (spec.workspace or false) == true;
+  notInherited = lib.concatLists (
+    lib.mapAttrsToList (
+      crate: manifest:
+      map (dep: "crates/${crate}: ${dep}") (
+        lib.concatMap (table: lib.attrNames (lib.filterAttrs (_: spec: !isInherited spec) table)) (
+          depTables [ "dependencies" "dev-dependencies" "build-dependencies" ] manifest
+        )
+      )
+    ) manifests
+  );
+
+  # ADR-075: skein-common stays pure and synchronous (no async runtime, HTTP, protobuf, netlink, GStreamer or
+  # systemd), so its direct dependencies are on this list. Adding a crate here is the reviewed decision;
+  # transitive dependencies come only through these.
+  commonAllowedDeps = [
+    "serde"
+    "serde_json"
+    "thiserror"
+  ];
+  commonDeps = lib.concatMap lib.attrNames (
+    depTables [ "dependencies" "build-dependencies" ] manifests.skein-common
+  );
+  commonExtraDeps = lib.subtractLists commonAllowedDeps commonDeps;
 in
 {
+  inherit toolchain;
+
   packages = binaries // {
     # All Skein binaries in one output (used by the aarch64 CI job, S0.08).
     default = pkgs.symlinkJoin {
@@ -54,20 +118,64 @@ in
 
   checks = {
     cargo-clippy = craneLib.cargoClippy (
-      commonArgs
+      strictCheckArgs
       // {
-        inherit cargoArtifacts;
-        cargoClippyExtraArgs = "--workspace --all-targets -- -D warnings";
+        cargoClippyExtraArgs = "--workspace --all-targets";
       }
     );
     cargo-nextest = craneLib.cargoNextest (
-      commonArgs
+      strictCheckArgs
       // {
-        inherit cargoArtifacts;
-        cargoNextestExtraArgs = "--workspace";
+        cargoNextestExtraArgs = "--workspace --profile ci";
+        # Property tests are deterministic here, because Nix caches a passing result: a random seed would make the
+        # cached verdict a matter of luck. Local runs keep random seeds and record new failures in
+        # `proptest-regressions/`, which are committed. Any fixed value works; changing it re-samples the cases.
+        PROPTEST_RNG_SEED = "0";
+      }
+    );
+    # nextest does not run doc tests (e.g. `compile_fail` proofs that a method does not exist).
+    cargo-doctest = craneLib.cargoDocTest (
+      strictCheckArgs
+      // {
+        cargoTestExtraArgs = "--workspace";
       }
     );
     # Advisories need network access and run in CI outside the sandbox (S0.07).
     cargo-deny = craneLib.cargoDeny commonArgs;
+    rust-version = pkgs.runCommand "rust-version" { } (
+      if (workspace.package.rust-version or null) == rustVersion then
+        "touch $out"
+      else
+        ''
+          echo 'Cargo.toml: workspace.package.rust-version must be "${rustVersion}" (toolchain ${toolchain.version}, ADR-074).' >&2
+          exit 1
+        ''
+    );
+    workspace-deps = pkgs.runCommand "workspace-deps" { } (
+      if notInherited == [ ] then
+        ''
+          echo 'all dependencies of ${toString (lib.length (lib.attrNames manifests))} crates come from [workspace.dependencies]'
+          touch $out
+        ''
+      else
+        ''
+          echo 'Declare these in the root [workspace.dependencies] and use `name.workspace = true` (AGENTS.md):' >&2
+          ${lib.concatMapStrings (entry: "echo ${lib.escapeShellArg "  ${entry}"} >&2\n") notInherited}
+          exit 1
+        ''
+    );
+    crate-deps = pkgs.runCommand "crate-deps" { } (
+      if commonExtraDeps == [ ] then
+        ''
+          echo 'skein-common: ${toString (lib.length commonDeps)} dependencies, all on the ADR-075 list'
+          touch $out
+        ''
+      else
+        ''
+          echo 'crates/skein-common: not on the ADR-075 list in nix/rust.nix: ${toString commonExtraDeps}' >&2
+          echo 'skein-common stays pure; daemon code belongs in skein-runtime or the daemon crates.' >&2
+          exit 1
+        ''
+    );
   };
 }

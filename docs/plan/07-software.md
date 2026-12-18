@@ -61,8 +61,16 @@ Platform modules:
 
 ## 2. Development environment
 
-- `nix develop` provides: Rust toolchain (stable, pinned), `cargo-nextest`, `cargo-deny`, `cargo-machete`, `clippy`, `rustfmt`,
-  `treefmt` (rustfmt + nixfmt + taplo), `reuse`, `batctl`, `iw`, `gst-launch-1.0`, `nixos-rebuild`/`nix` tools.
+- `nix develop` provides: the Rust toolchain of `rust-toolchain.toml` (latest stable via `rust-overlay`, the release
+  pinned by `flake.lock`, ADR-074: rustc, cargo, clippy, rustfmt, rust-analyzer, rust-src), `cargo-nextest`,
+  `cargo-deny`, `treefmt` (rustfmt + nixfmt + taplo), `reuse`, `batctl`, `iw`, `gst-launch-1.0`, `nixos-rebuild`/`nix`
+  tools. The same toolchain builds the crates, runs the checks and the pre-commit hooks. Unused dependencies are
+  reported by Cargo's own lints (`cargo::unused_dependencies`, Rust 1.100), which the checks treat as errors.
+- Rust checks (`nix flake check`) build in the dev profile, like a local `cargo nextest run` (overflow checks and
+  debug assertions on), and fail on any warning of the workspace crates (`CARGO_BUILD_WARNINGS=deny`: rustc, clippy
+  and Cargo lints); packages build in the release profile.
+- Rust bump (manual, ADR-074): `nix flake update rust-overlay`, then `nix flake check`; a new minor release fails
+  `checks.rust-version` until `rust-version` in `Cargo.toml` names it; new clippy findings are fixed in the same PR.
 - Pre-commit hooks via `git-hooks.nix`: treefmt, clippy (fast), reuse lint, DCO sign-off check in CI.
 - Aarch64 builds: Apple Silicon Mac as remote builder (nix-darwin `linux-builder` or a NixOS VM), registered in the
   x86 host's `nix.buildMachines`; CI uses GitHub `ubuntu-24.04-arm` runners. Binary cache: Cachix (free for OSS).
@@ -70,8 +78,8 @@ Platform modules:
 ## 3. Flake
 
 Inputs: `nixpkgs` branch `nixos-26.11` ("Zokor", supported to 2027-06-30; 26.05 ends 2026-12-31), pinned (V-PLT-2
-closed); kernel from `linuxPackages_latest` (§5.1); `crane` (Rust builds), `treefmt-nix`, `git-hooks.nix`. Optional
-`nixpkgs-unstable` overlay for individual packages only.
+closed); kernel from `linuxPackages_latest` (§5.1); `crane` (Rust builds), `rust-overlay` (Rust toolchain, ADR-074),
+`treefmt-nix`, `git-hooks.nix`. Optional `nixpkgs-unstable` overlay for individual packages only.
 
 Outputs:
 | Output | Content |
@@ -79,7 +87,7 @@ Outputs:
 | `nixosModules.skein` | all modules under `nix/modules/skein` |
 | `nixosConfigurations.{sim-node,simhost,x86-bench,evk-<vendor>,carrier-reva}` | hosts |
 | `packages.<system>.*` | every crate; images and update artefacts per platform (`skein-<version>-<platform>-mt7916`, §5.4); `linux-skein`; patched `batman-adv`; `wpa-supplicant` (OpenWrt patches 010/011/012/464/301); `wmediumd` (Mininet-WiFi fork); pinned stock `wireless-regdb`; pinned firmware; release bundle (image + artefacts + `SHA256SUMS` + `BUILD_INFO.json`) |
-| `checks.<system>.*` | fmt, clippy, nextest (incl. decision-vector tests), cargo-deny, reuse, NixOS VM tests (08 §4), profile/mounting assertion tests (T8, T28) |
+| `checks.<system>.*` | fmt, clippy, nextest (incl. decision-vector tests), doc tests, cargo-deny, `rust-version` = toolchain (ADR-074), reuse, NixOS VM tests (08 §4), profile/mounting assertion tests (T8, T28) |
 | `apps.x86_64-linux.sim` | run the simulator host VM with a scenario |
 | `devShells.default` | §2 |
 
@@ -247,13 +255,16 @@ return (ADR-064, N16).
 tokio, tracing (+ journald), serde/toml, prost, axum + askama + htmx, prometheus-client, clap, thiserror/anyhow,
 netlink crates (`neli`, `wl-nl80211`, `netlink-packet-*`, `genetlink`) plus a small batman-adv generic-netlink module,
 nftables JSON, wpa_supplicant control-socket client, gstreamer-rs, libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf,
-quick-xml, sd-notify (watchdog). Lints: `clippy -D warnings`; `unsafe` only in FFI wrappers.
+quick-xml, sd-notify (watchdog). Every dependency is declared once in the root `[workspace.dependencies]`; crates
+inherit it (`name.workspace = true`, `checks.workspace-deps`). Lints: the `[workspace.lints]` table (incl. `clippy::pedantic`), every warning an
+error in the checks; `unsafe` only in FFI wrappers.
 
 ### 6.3 Crates
 
 | Crate | Kind | Responsibility |
 |---|---|---|
-| `skein-common` | lib | config schema + validation (etsi/mounting rules, TX power formula; parity with Nix assertions), hashed DFS pair sequence from the mesh ID, node IDs, addresses (`10.73.N.x`) and deterministic MACs, IPC helpers (HTTP over Unix socket), metrics + watchdog helpers |
+| `skein-common` | lib | pure, synchronous code (ADR-075): config schema + validation (etsi/mounting rules, TX power formula; parity with Nix assertions), hashed DFS pair sequence from the mesh ID, node IDs, addresses (`10.73.N.x`) and deterministic MACs, units, secret types; no async runtime, HTTP, protobuf, netlink, GStreamer or systemd dependencies (`checks.crate-deps`) |
+| `skein-runtime` | lib | shared daemon code (ADR-075, created with S3.01): task supervision and shutdown, main-loop health → systemd watchdog (§8.1), Unix-socket HTTP server (`/status`, `/metrics`, `/events`) and client with retry/backoff (§7), Prometheus registry helpers, journald logging setup |
 | `skein-proto` | lib | protobuf definitions: gossip envelope and messages (§7.5), TAK protobuf (takproto) for cotd |
 | `skein-radiod` | bin | reconciler: profile + mounting → regdb/country, phys, TX power, coverage class, `mesh5` DFS pair (CAC, radar moves), wpa_supplicant configs (`mesh24`, `mesh5`), `mesh_nolearn` via `iw`, MACs, MTU, batman options, bridge (incl. `usb0` mdb entries), anycast service IP, nftables (filters incl. service-IP isolation, DSCP rewrite, container CS1, gateway NAT), tc caps, dnsmasq; gateway uplink health; gateway selection → default route (§7.6); nl80211/cfg80211 only, driver specifics in quirk modules `mt7915e`, `mt7996e`, `ath12k` (driver reload §8.1) |
 | `skein-linkd` | bin | link telemetry, gray-zone control, peer removal (seen by fast repair), per-band health incl. firmware-hang detection (patterns from the quirk module), path API, congestion hints (§7.7, 04) |

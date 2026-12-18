@@ -42,8 +42,10 @@ Available as the corresponding bootstrap tasks land (S0.04–S0.07):
 | Format | `nix fmt` |
 | All checks (CI equivalent: fmt, lint, unit, eval and VM tests) | `nix flake check` |
 | Rust tests | `cargo nextest run` |
-| Rust lint | `cargo clippy --all-targets -- -D warnings` |
+| Rust lint (as CI: rustc, clippy and Cargo lints) | `CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets` |
+| Rust doc tests (nextest skips them) | `cargo test --doc --workspace` |
 | Licence check | `reuse lint` |
+| Bump Rust (ADR-074) | `nix flake update rust-overlay`, then `nix flake check` (set `rust-version` if it fails) |
 | Simulator (from S2) | `nix run .#sim -- <scenario>` |
 
 Run `nix flake check` (or at least the checks relevant to your change) before pushing.
@@ -54,8 +56,8 @@ nodes, 50 nodes locally) · later: x86 RF bench, conducted bench, field. Network
 not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation-testing.md`.
 
 ## Conventions
-- Rust: edition 2024, `tokio`, `tracing`, `serde`/`toml`, `thiserror`/`anyhow`, `prost`, `axum`; `clippy -D warnings`;
-  see **Rust** below.
+- Rust: latest stable (ADR-074), edition 2024, `tokio`, `tracing`, `serde`/`toml`, `thiserror`/`anyhow`, `prost`,
+  `axum`; warnings are errors in CI; see **Rust** below.
 - Nix: `nixfmt`; options under `skein.*`; assertions mirror runtime validation in `skein-common`.
 - Commits: Conventional Commits, DCO sign-off (`git commit -s`), reference the task ID (e.g. `S1.04`) in the body.
 - Licensing: REUSE. New source files carry SPDX headers
@@ -93,6 +95,41 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 - **Exhaustive matches** on our own enums (`pat-exhaustive-enum`): no `_` arm, so a new variant fails to compile
   wherever it must be handled.
 - **Constants** come from `docs/plan` as named `const`s whose doc comment cites the section (see *Never guess values*).
+
+**Code conventions.**
+- **Dependencies** (`proj-workspace-deps`): every dependency of every crate, internal or external, is declared once in
+  the root `Cargo.toml` `[workspace.dependencies]`, so the workspace has one version of each; a crate writes
+  `name.workspace = true` (adding `features` if needed), never its own version (`checks.workspace-deps`).
+- **Lints** live in `[workspace.lints]` (`Cargo.toml`, incl. `clippy::pedantic`); the checks fail on any warning,
+  including Cargo's own lints such as unused dependencies. Override one item with `#[expect(lint, reason = "…")]`
+  (`lint-expect-over-allow`); `#[allow(…, reason = "…")]` only for generated code.
+- **Errors** (`err-thiserror-lib`, `err-source-chain`): `thiserror` enums; keep the source (`#[source]`/`#[from]`),
+  never turn an error into a string inside another error; `anyhow` only in `main` and development tools. Errors that
+  reach logs or metrics have `fn kind(&self) -> &'static str`, a stable low-cardinality label.
+- **Time is a parameter:** decision logic takes `now: Instant` (or an elapsed `Duration`) as an argument and never
+  reads the clock; only the loop or adapter calls `Instant::now()`. Timer behaviour is tested with
+  `#[tokio::test(start_paused = true)]`, not real sleeps.
+- **Decisions return outcomes with reasons:** control logic returns an enum per outcome carrying why (no `bool`, no
+  `Option<()>`); status reason strings and metric labels come from it.
+- **State machines:** an enum whose variants carry their state's data, a payload-free `Kind` with one
+  `const fn may_advance_to(self, next: Self) -> bool` table, and tests over every pair (a refused transition leaves the
+  state unchanged). Where an operation must not exist before a state is reached (`mesh5` before CAC), use typestate
+  and pin the absence with a doc test that names the error code: ```` ```compile_fail,E0599 ````.
+- **Unit arithmetic is explicit** (`num-overflow-explicit`): `checked_`/`saturating_` operations inside the unit types,
+  so results never depend on the build profile's overflow checks.
+- **Enums with a text form** (config, JSON, wire): one list of variants drives parsing and printing, with a round-trip
+  test over every variant.
+- **External systems behind ports:** netlink, wpa_supplicant, nftables, systemd and GStreamer sit behind narrow traits,
+  one per consumer, with `impl Future<Output = …> + Send` methods, used through generics, not `dyn`
+  (`async-fn-in-trait`, `trait-dyn-vs-generic`). Tests use hand-written fakes that record their calls and replay
+  recorded transcripts (with a comment on where they were recorded); a method a fake must never see is
+  `unimplemented!("not reachable from …")`. This deviates from `test-mockall-mocking`: the fakes double as transcript
+  replayers. Fakes shared between crates sit behind a `test-util` feature (`test-utils-feature-gated`).
+- **Tests:** names are sentences (`a_radar_hit_blocks_the_pair`, `test-descriptive-names`); decision-vector tests are
+  tables (`for (input, expected) in [...]`) with the case in the assertion message. Property tests run with a fixed
+  seed in `nix flake check` and a random one locally; commit `proptest-regressions/`.
+- **Comments** explain why, not what. A number in a comment cites its source (§, ADR, measurement and date); counts
+  that go stale ("all 4 crates") stay out.
 
 ## Definition of done
 Code formatted and linted · unit tests (+ VM/sim test for networked behaviour) · docs updated in the same PR · REUSE

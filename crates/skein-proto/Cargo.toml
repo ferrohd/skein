@@ -6,6 +6,7 @@ name = "skein-proto"
 description = "Skein protobuf definitions (gossip, TAK) generated with prost"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
@@ -13,8 +14,8 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
-prost = "0.14.6"
+# `prost` joins `[workspace.dependencies]` and this crate with the first message (S4.01): until then the generated
+# code does not use it and `cargo::unused_dependencies` fails the checks.
 
 [build-dependencies]
-prost-build = "0.14.6"
+prost-build.workspace = true

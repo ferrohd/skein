@@ -1,0 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Product names that clippy::doc_markdown would otherwise want in backticks; ".." keeps clippy's own list.
+doc-valid-idents = ["GStreamer", ".."]
