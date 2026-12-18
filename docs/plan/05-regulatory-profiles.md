@@ -216,9 +216,15 @@ Source: Commission Implementing Decision (EU) 2022/179 as amended by (EU) 2022/2
   switch), packaged in Nix; without them a radar hit can split the mesh (ADR-063; verify on WPR, V-NET-9).
 - **Hashed pair sequence**: every node derives the same order of `allowedPairs` from a hash of the mesh ID; the first
   entry is the operating pair, the following entries are the move targets. Each mesh starts on any allowed pair with
-  equal probability. Algorithm `chan-seq-v1` (ADR-060, frozen): seed = SHA-256("skein-chan-v1" ‖ mesh ID);
-  Fisher–Yates shuffle of the pairs in canonical order (100+104, 108+112, 132+136) with a ChaCha20 RNG seeded by the
-  32-byte seed; implemented once in `skein-common`.
+  equal probability. Algorithm `chan-seq-v1` (ADR-060, frozen; exact specification ADR-078):
+  ```text
+  seed  = SHA-256(b"skein-chan-v1" ‖ UTF-8 mesh ID "skein-<name>")
+  words = ChaCha20 keystream (RFC 8439; key = seed, nonce = 12 zero bytes, counter from 0), little-endian u32 words
+  pairs = allowedPairs sorted by primary channel (canonical order: 100+104, 108+112, 132+136)
+  for i = n−1 down to 1: b = i+1; draw words until x < 2^32 − (2^32 mod b); j = x mod b; swap pairs[i], pairs[j]
+  ```
+  Reference: `skein-alpha` → 100+104, 132+136, 108+112 (more vectors in ADR-078). Implemented in `skein-common`
+  (`chan_seq`) and, independently, in `tools/chan-seq-reference`, which generates the golden vectors.
 - **CAC 60 s** on the target pair before `mesh5` transmits: at boot, after a mounting change to `ground`, after a mesh
   name change, and before using the next pair. wpa_supplicant mesh does a normal CAC (no background/zero-wait DFS for
   mesh). `mesh24` runs normally during CAC.

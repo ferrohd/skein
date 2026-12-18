@@ -7,6 +7,7 @@
 use std::fmt;
 
 use super::values::{MeshId, Passphrase, PassphraseError};
+use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
 use crate::regulatory::{Mesh5Band, Mesh24Band, Mounting};
 use crate::units::{Db, Dbi, Dbm};
 
@@ -214,6 +215,13 @@ pub struct Mesh5Plan {
 }
 
 impl Mesh5Plan {
+    /// The order in which this mesh uses its pairs (`chan-seq-v1`, ADR-060, ADR-078): the
+    /// operating pair first, then the radar move targets.
+    #[must_use]
+    pub fn pair_sequence(&self) -> PairSequence {
+        pair_sequence(ChanSeqAlgorithm::V1, self.mesh.id(), self.rules.pairs())
+    }
+
     /// The mesh to join.
     #[must_use]
     pub const fn mesh(&self) -> &MeshCredentials {

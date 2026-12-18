@@ -633,7 +633,7 @@ Consequences: ADR-046's envelope (magic "SKG" and version as fields; HKDF withou
 watchdog and factory reset get concrete values (B2, B3); ADR-043 gets uplink health checks and a default bandwidth
 (B1); the open points these defaults answer are resolved in the topic documents.
 
-**ADR-060 Final Rev 2.1 consistency resolutions.** **[Amended by ADR-067: item 7; ADR-068: item 5; open items closed by ADR-064, ADR-065, ADR-068, ADR-069]** Amends ADR-055, ADR-058, ADR-059 (B28).
+**ADR-060 Final Rev 2.1 consistency resolutions.** **[Amended by ADR-067: item 7; ADR-068: item 5; ADR-078 (docs/adr): item 3 made exact; open items closed by ADR-064, ADR-065, ADR-068, ADR-069]** Amends ADR-055, ADR-058, ADR-059 (B28).
 1. **Regulatory database: v1 loads the stock upstream `wireless-regdb`** (country `IT`). Its IT entry already allows
    everything Skein v1 uses (2400–2483.5 MHz at 20 dBm; 5470–5725 MHz at 27 dBm with DFS). The custom signed variant
    `skein-ism` is dropped (its only purpose was outdoor 5150–5250 MHz, no longer used); a custom signed `skein-ham`

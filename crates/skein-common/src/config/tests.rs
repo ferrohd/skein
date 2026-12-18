@@ -415,7 +415,14 @@ fn a_running_band_carries_the_mesh_and_the_merged_settings() {
         mesh5.settings().tx_request().map(crate::units::Dbm::value),
         Some(17.0)
     );
-    assert_eq!(mesh5.rules().pairs().as_slice().len(), 3);
+    assert_eq!(mesh5.rules().pairs().count().get(), 3);
+    // The golden vector for "skein-alpha" (tools/chan-seq-reference): 100+104, 132+136, 108+112.
+    let order: Vec<String> = mesh5
+        .pair_sequence()
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+    assert_eq!(order, ["100+104", "132+136", "108+112"]);
     let BandVerdict::Run(mesh24) = a.mesh24() else {
         panic!("mesh24 runs")
     };

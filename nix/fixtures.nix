@@ -41,4 +41,12 @@ in
     format = "json";
     generated = prettyJson "a6-cases.json" a6Cases;
   }
+  {
+    # Golden vectors of chan-seq-v1 from the independent Python reference (ADR-078).
+    path = "crates/skein-common/tests/fixtures/chan-seq-v1.json";
+    format = "json";
+    generated = pkgs.runCommand "chan-seq-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      python3 ${../tools/chan-seq-reference} > $out
+    '';
+  }
 ]

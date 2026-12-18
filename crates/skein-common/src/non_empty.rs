@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A list with at least one element. The first element is stored apart from the rest, so an
+//! empty list cannot be represented and [`NonEmpty::first`] needs no `Option`.
+
+use std::iter::{Chain, Once, once};
+use std::num::NonZeroUsize;
+use std::{slice, vec};
+
+/// A list with at least one element.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NonEmpty<T> {
+    head: T,
+    tail: Vec<T>,
+}
+
+impl<T> NonEmpty<T> {
+    /// A list of `head` followed by `tail`.
+    pub const fn new(head: T, tail: Vec<T>) -> Self {
+        Self { head, tail }
+    }
+
+    /// The list, if `items` has an element.
+    pub fn from_vec(items: Vec<T>) -> Option<Self> {
+        let mut items = items.into_iter();
+        let head = items.next()?;
+        Some(Self {
+            head,
+            tail: items.collect(),
+        })
+    }
+
+    /// The first element.
+    pub const fn first(&self) -> &T {
+        &self.head
+    }
+
+    /// The elements after the first.
+    pub fn rest(&self) -> &[T] {
+        &self.tail
+    }
+
+    /// The number of elements.
+    pub const fn count(&self) -> NonZeroUsize {
+        NonZeroUsize::MIN.saturating_add(self.tail.len())
+    }
+
+    /// The elements in order.
+    pub fn iter(&self) -> Iter<'_, T> {
+        once(&self.head).chain(&self.tail)
+    }
+
+    /// Swaps the elements at positions `a` and `b` (0 is the first element).
+    ///
+    /// # Panics
+    /// If a position is not below [`Self::count`].
+    pub fn swap(&mut self, a: usize, b: usize) {
+        let (low, high) = (a.min(b), a.max(b));
+        assert!(
+            high < self.count().get(),
+            "position {high} outside a list of {}",
+            self.count()
+        );
+        match (low, high) {
+            _ if low == high => {}
+            (0, high) => std::mem::swap(&mut self.head, &mut self.tail[high - 1]),
+            (low, high) => self.tail.swap(low - 1, high - 1),
+        }
+    }
+}
+
+/// Borrowing iterator of a [`NonEmpty`].
+pub type Iter<'a, T> = Chain<Once<&'a T>, slice::Iter<'a, T>>;
+
+impl<'a, T> IntoIterator for &'a NonEmpty<T> {
+    type Item = &'a T;
+    type IntoIter = Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<T> IntoIterator for NonEmpty<T> {
+    type Item = T;
+    type IntoIter = Chain<Once<T>, vec::IntoIter<T>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        once(self.head).chain(self.tail)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_vec_is_not_a_list() {
+        assert_eq!(NonEmpty::<u8>::from_vec(Vec::new()), None);
+    }
+
+    #[test]
+    fn elements_keep_their_order() {
+        let list = NonEmpty::from_vec(vec![3, 1, 2]).expect("non-empty");
+        assert_eq!(*list.first(), 3);
+        assert_eq!(list.rest(), [1, 2]);
+        assert_eq!(list.count().get(), 3);
+        assert_eq!(list.iter().copied().collect::<Vec<_>>(), [3, 1, 2]);
+        assert_eq!(list.into_iter().collect::<Vec<_>>(), [3, 1, 2]);
+    }
+
+    #[test]
+    fn swaps_work_across_the_first_element() {
+        for (a, b, expected) in [
+            (0, 0, [0, 1, 2]),
+            (0, 2, [2, 1, 0]),
+            (2, 0, [2, 1, 0]),
+            (1, 2, [0, 2, 1]),
+            (1, 1, [0, 1, 2]),
+        ] {
+            let mut list = NonEmpty::new(0, vec![1, 2]);
+            list.swap(a, b);
+            assert_eq!(
+                list.iter().copied().collect::<Vec<_>>(),
+                expected,
+                "swap({a}, {b})"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "outside a list of 3")]
+    fn a_swap_outside_the_list_panics() {
+        NonEmpty::new(0, vec![1, 2]).swap(0, 3);
+    }
+}

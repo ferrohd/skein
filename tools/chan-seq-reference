@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Reference implementation of chan-seq-v1 (ADR-060, ADR-078) and generator of its golden vectors.
+
+Independent of the Rust code on purpose: Python standard library only, SHA-256 from hashlib and
+ChaCha20 written from RFC 8439. It checks itself against the RFC 8439 test vectors, then prints
+the vectors as JSON (crates/skein-common/tests/fixtures/chan-seq-v1.json, via nix/fixtures.nix).
+"""
+
+import hashlib
+import json
+import struct
+import sys
+
+DOMAIN = b"skein-chan-v1"
+MASK = 0xFFFFFFFF
+WORD_SPAN = 1 << 32
+
+
+def rotl(value, count):
+    return ((value << count) & MASK) | (value >> (32 - count))
+
+
+def quarter_round(state, a, b, c, d):
+    state[a] = (state[a] + state[b]) & MASK
+    state[d] = rotl(state[d] ^ state[a], 16)
+    state[c] = (state[c] + state[d]) & MASK
+    state[b] = rotl(state[b] ^ state[c], 12)
+    state[a] = (state[a] + state[b]) & MASK
+    state[d] = rotl(state[d] ^ state[a], 8)
+    state[c] = (state[c] + state[d]) & MASK
+    state[b] = rotl(state[b] ^ state[c], 7)
+
+
+def chacha20_block(key, counter, nonce):
+    """RFC 8439 §2.3: 64 bytes of keystream for one block."""
+    constants = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574]
+    state = constants + list(struct.unpack("<8I", key)) + [counter] + list(struct.unpack("<3I", nonce))
+    working = list(state)
+    for _ in range(10):
+        quarter_round(working, 0, 4, 8, 12)
+        quarter_round(working, 1, 5, 9, 13)
+        quarter_round(working, 2, 6, 10, 14)
+        quarter_round(working, 3, 7, 11, 15)
+        quarter_round(working, 0, 5, 10, 15)
+        quarter_round(working, 1, 6, 11, 12)
+        quarter_round(working, 2, 7, 8, 13)
+        quarter_round(working, 3, 4, 9, 14)
+    return struct.pack("<16I", *((w + s) & MASK for w, s in zip(working, state)))
+
+
+def keystream_words(seed):
+    """ADR-078: key = seed, nonce = 12 zero bytes, counter from 0, little-endian u32 words."""
+    counter = 0
+    while True:
+        yield from struct.unpack("<16I", chacha20_block(seed, counter, bytes(12)))
+        counter += 1
+
+
+def uniform_below(bound, words):
+    limit = WORD_SPAN - WORD_SPAN % bound
+    while True:
+        word = next(words)
+        if word < limit:
+            return word % bound
+
+
+def seed_of(mesh_id):
+    return hashlib.sha256(DOMAIN + mesh_id).digest()
+
+
+def chan_seq_v1(mesh_id, pairs):
+    items = sorted(pairs)
+    words = keystream_words(seed_of(mesh_id))
+    for i in range(len(items) - 1, 0, -1):
+        j = uniform_below(i + 1, words)
+        items[i], items[j] = items[j], items[i]
+    return items
+
+
+def self_test():
+    key = bytes(range(32))
+    # RFC 8439 §2.3.2: block function.
+    block = chacha20_block(key, 1, bytes.fromhex("000000090000004a00000000"))
+    assert block.hex() == (
+        "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e"
+        "d2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e"
+    ), "RFC 8439 §2.3.2"
+    # RFC 8439 §2.4.2: cipher, two blocks from counter 1.
+    plaintext = (
+        b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for "
+        b"the future, sunscreen would be it."
+    )
+    nonce = bytes.fromhex("000000000000004a00000000")
+    stream = chacha20_block(key, 1, nonce) + chacha20_block(key, 2, nonce)
+    ciphertext = bytes(p ^ k for p, k in zip(plaintext, stream))
+    assert ciphertext.hex().startswith("6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0b"), "§2.4.2"
+    assert ciphertext.hex().endswith("5af90bbf74a35be6b40b8eedf2785e42874d"), "RFC 8439 §2.4.2"
+    # RFC 8439 A.1 #1 and #2: zero key and nonce, counters 0 and 1 (the chan-seq-v1 layout).
+    words = keystream_words(bytes(32))
+    first = [next(words) for _ in range(32)]
+    assert first[:4] == [0xADE0B876, 0x903DF1A0, 0xE56A5D40, 0x28BD8653], "RFC 8439 A.1 #1"
+    assert first[16:20] == [0xBEE7079F, 0x7A385155, 0x7C97BA98, 0x0D082D73], "RFC 8439 A.1 #2"
+    # Rejection: for bound 3 the word 0xFFFFFFFF is rejected and the next one is used.
+    assert uniform_below(3, iter([0xFFFFFFFF, 5])) == 2
+
+
+NAMES = ["alpha", "a", "z" * 26, "Alpha", "alpha ", "é", "日本", "\U0001f6f0", "Ω-omega"]
+ETSI = [(100, 104), (108, 112), (132, 136)]
+OTHER_LISTS = [
+    [(149, 153)],
+    [(100, 104), (132, 136)],
+    [(36, 40), (44, 48), (52, 56), (60, 64)],
+    [(132, 136), (100, 104), (108, 112)],  # listed out of order: the canonical order applies
+]
+
+
+def case(name, pairs):
+    mesh_id = ("skein-" + name).encode("utf-8")
+    assert len(mesh_id) <= 32
+    seed = seed_of(mesh_id)
+    words = keystream_words(seed)
+    return {
+        "meshName": name,
+        "meshIdHex": mesh_id.hex(),
+        "pairs": [list(p) for p in pairs],
+        "seed": seed.hex(),
+        "firstWords": [next(words) for _ in range(8)],
+        "sequence": [list(p) for p in chan_seq_v1(mesh_id, pairs)],
+    }
+
+
+def main():
+    self_test()
+    cases = [case(name, ETSI) for name in NAMES] + [case("alpha", pairs) for pairs in OTHER_LISTS]
+    json.dump({"algorithm": "chan-seq-v1", "cases": cases}, sys.stdout, indent=2, sort_keys=True)
+    print()
+
+
+if __name__ == "__main__":
+    main()
