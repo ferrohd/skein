@@ -255,7 +255,8 @@ return (ADR-064, N16).
 tokio, tracing (+ journald), serde/toml, prost, axum + askama + htmx, prometheus-client, clap, thiserror/anyhow,
 netlink crates (`neli`, `wl-nl80211`, `netlink-packet-*`, `genetlink`) plus a small batman-adv generic-netlink module,
 nftables JSON, wpa_supplicant control-socket client, gstreamer-rs, libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf,
-quick-xml, sd-notify (watchdog). Lints: `clippy -D warnings`; `unsafe` only in FFI wrappers.
+quick-xml, sd-notify (watchdog). Lints: the `[workspace.lints]` table (incl. `clippy::pedantic`), every warning an
+error in the checks; `unsafe` only in FFI wrappers.
 
 ### 6.3 Crates
 

@@ -87,6 +87,10 @@ in
       strictCheckArgs
       // {
         cargoNextestExtraArgs = "--workspace --profile ci";
+        # Property tests are deterministic here, because Nix caches a passing result: a random seed would make the
+        # cached verdict a matter of luck. Local runs keep random seeds and record new failures in
+        # `proptest-regressions/`, which are committed. Any fixed value works; changing it re-samples the cases.
+        PROPTEST_RNG_SEED = "0";
       }
     );
     # nextest does not run doc tests (e.g. `compile_fail` proofs that a method does not exist).

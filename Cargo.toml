@@ -18,11 +18,24 @@ publish = false
 [workspace.dependencies]
 skein-common = { path = "crates/skein-common" }
 
+# Lint policy (AGENTS.md "Rust"). Levels are `warn` so local work is not blocked; the checks deny every warning
+# (CARGO_BUILD_WARNINGS=deny). Per-item exceptions use `#[expect(lint, reason = "…")]`.
 [workspace.lints.rust]
+# `deny`, not `forbid`: an FFI wrapper may lift it locally, with a reason (AGENTS.md).
 unsafe_code = "deny"
+missing_docs = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# The pedantic lint the vendored skill calls too aggressive (lint-pedantic-selective).
+must_use_candidate = "allow"
+# Every exception states why (lint-expect-over-allow).
+allow_attributes_without_reason = "deny"
+# A `// SAFETY:` comment on every unsafe block (lint-unsafe-doc).
+undocumented_unsafe_blocks = "deny"
+# No `_` arm that would hide a new variant (pat-exhaustive-enum).
+wildcard_enum_match_arm = "warn"
 
 # File and line in panic backtraces, without the types and variables only a debugger reads: smaller and faster dev
 # and check builds. Raise it per package (`[profile.dev.package.<name>] debug = 2`) when stepping through code.
