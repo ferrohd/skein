@@ -18,6 +18,7 @@ let
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      ../clippy.toml
       ../deny.toml
       ../.config/nextest.toml
       ../crates
@@ -64,6 +65,21 @@ let
 
   # ADR-074: `rust-version` names the toolchain's minor release, so a crate cannot quietly fall behind it.
   rustVersion = lib.versions.majorMinor toolchain.version;
+
+  # ADR-075: skein-common stays pure and synchronous (no async runtime, HTTP, protobuf, netlink, GStreamer or
+  # systemd), so its direct dependencies are on this list. Adding a crate here is the reviewed decision; transitive dependencies
+  # come only through these.
+  commonAllowedDeps = [
+    "serde"
+    "serde_json"
+    "thiserror"
+  ];
+  commonManifest = lib.importTOML ../crates/skein-common/Cargo.toml;
+  depNames =
+    table: lib.attrNames (table.dependencies or { }) ++ lib.attrNames (table.build-dependencies or { });
+  commonDeps =
+    depNames commonManifest ++ lib.concatMap depNames (lib.attrValues (commonManifest.target or { }));
+  commonExtraDeps = lib.subtractLists commonAllowedDeps commonDeps;
 in
 {
   inherit toolchain;
@@ -108,6 +124,19 @@ in
       else
         ''
           echo 'Cargo.toml: workspace.package.rust-version must be "${rustVersion}" (toolchain ${toolchain.version}, ADR-074).' >&2
+          exit 1
+        ''
+    );
+    crate-deps = pkgs.runCommand "crate-deps" { } (
+      if commonExtraDeps == [ ] then
+        ''
+          echo 'skein-common: ${toString (lib.length commonDeps)} dependencies, all on the ADR-075 list'
+          touch $out
+        ''
+      else
+        ''
+          echo 'crates/skein-common: not on the ADR-075 list in nix/rust.nix: ${toString commonExtraDeps}' >&2
+          echo 'skein-common stays pure; daemon code belongs in skein-runtime or the daemon crates.' >&2
           exit 1
         ''
     );

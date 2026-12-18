@@ -159,7 +159,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 ### S3 — Networking core: `skein-radiod` (`M1c`)
 | ID | Title | Dep | Acceptance |
 |---|---|---|---|
-| S3.01 | radiod skeleton: config load (S1.04), desired-state model, reconcile loop, Unix-socket HTTP API (`/status`, `/state`, `/apply`), Prometheus, `sd_notify` + `WatchdogSec` | S2.17 | unit tests; service starts in VM |
+| S3.01 | `skein-runtime` crate (ADR-075: supervision, watchdog, Unix-socket HTTP, metrics) + radiod skeleton: config load (S1.04), desired-state model, reconcile loop, Unix-socket HTTP API (`/status`, `/state`, `/apply`), Prometheus, `sd_notify` + `WatchdogSec` | S2.17 | unit tests; service starts in VM |
 | S3.02 | nl80211 layer (neli / wl-nl80211): phy discovery, mesh-point interface create, channel/width, txpower (S1.07), coverage class (max of bands), `mesh_nolearn` | S3.01 | VM test on hwsim: interfaces configured as expected |
 | S3.03 | Driver quirk-module trait + implementations: `hwsim`, `mt7915e` (stub), `mt7996e` (stub), `ath12k` (stub) (ADR-063) | S3.02 | trait unit tests; hwsim quirk used in sim |
 | S3.04 | wpa_supplicant config generation per band (04 §4) + supervised processes + ctrl-socket events (peer up/down) | S3.02 | 3-node mesh formed by radiod (replaces S2.03 static mesh) |
