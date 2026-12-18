@@ -1,0 +1,80 @@
+{
+  "etsi": {
+    "bands": {
+      "mesh24": {
+        "cacS": 0,
+        "channel": 1,
+        "dfs": false,
+        "maxConductedDbm": null,
+        "maxEirpDbm": 20,
+        "widthMHz": 40
+      },
+      "mesh5": {
+        "allowedPairs": [
+          [
+            100,
+            104
+          ],
+          [
+            108,
+            112
+          ],
+          [
+            132,
+            136
+          ]
+        ],
+        "cacS": 60,
+        "channelSelection": "hash(meshId)",
+        "dfs": true,
+        "maxConductedDbm": null,
+        "maxEirpDbm": 27,
+        "widthMHz": 40
+      }
+    },
+    "batman": {
+      "elpIntervalMs": {
+        "mesh24": 1000,
+        "mesh5": 1000
+      },
+      "origIntervalMs": 1000
+    },
+    "callsignId": false,
+    "crypto": true,
+    "gatewayAllowed": true,
+    "gossipIntervalS": 10,
+    "hamTrafficWarning": false,
+    "mesh": {
+      "basicRatesMbps": [
+        6,
+        12,
+        24
+      ],
+      "beaconIntTU": 200,
+      "distanceM": {
+        "mesh24": 5000,
+        "mesh5": 3000
+      },
+      "maxInactivityS": 30,
+      "maxPeerLinks": 16,
+      "mcastRateMbps": 24,
+      "plinkTimeouts": 255,
+      "rssiThresholdDbm": {
+        "mesh24": -80,
+        "mesh5": -82
+      }
+    },
+    "mountings": {
+      "ground": {
+        "mesh24": true,
+        "mesh5": true
+      },
+      "uas": {
+        "mesh24": true,
+        "mesh5": false
+      }
+    },
+    "regdb": "upstream",
+    "regdomain": "IT"
+  }
+}

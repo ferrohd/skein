@@ -58,7 +58,8 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 ## Conventions
 - Rust: latest stable (ADR-074), edition 2024, `tokio`, `tracing`, `serde`/`toml`, `thiserror`/`anyhow`, `prost`,
   `axum`; warnings are errors in CI; see **Rust** below.
-- Nix: `nixfmt`; options under `skein.*`; assertions mirror runtime validation in `skein-common`.
+- Nix: `nixfmt`; options under `skein.*`; Nix assertions are the only check of profile data (ADR-076); rules that
+  apply to node settings too (e.g. A6) are the same in Nix and in `skein-common`.
 - Commits: Conventional Commits, DCO sign-off (`git commit -s`), reference the task ID (e.g. `S1.04`) in the body.
 - Licensing: REUSE. New source files carry SPDX headers
   (`SPDX-FileCopyrightText: 2026 Alessandro Ferrara` + `SPDX-License-Identifier: AGPL-3.0-or-later`;
@@ -86,9 +87,9 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   flags or `Option` fields whose valid combinations depend on each other.
 - **Lifecycles are states** (`api-typestate`): e.g. `mesh5` transmits only after CAC (05 §3.4), so the transmit
   operation exists only on the state reached after CAC.
-- **Proof types for checks that must not be skipped**: only the validator builds a validated config (same verdicts as
-  the Nix assertions, 05 §4); only the HMAC and replay check builds a verified gossip packet (07 §7.5, T30). Downstream
-  code takes the proof type, never the raw one.
+- **Proof types for checks that must not be skipped**: only the runtime validator builds a validated node configuration
+  (node settings, 05 §4; profile data is trusted because Nix checked it at build time, ADR-076); only the HMAC and
+  replay check builds a verified gossip packet (07 §7.5, T30). Downstream code takes the proof type, never the raw one.
 - **No `Default` the plan does not define**: e.g. the mounting is required and has no default (05 §2.2).
 - **Secrets** (mesh passphrase, keys) get a type without `Display`/`Serialize` and with a redacted `Debug`
   (`obs-no-sensitive-data`).

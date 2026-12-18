@@ -214,6 +214,10 @@
             inherit (pkgs) lib;
             nixosConfiguration = self.nixosConfigurations.sim-node;
           };
+          profiles-fixture = import ./nix/tests/profiles-fixture.nix {
+            inherit pkgs;
+            nixosConfiguration = self.nixosConfigurations.sim-node;
+          };
           regdb-dfs = import ./nix/tests/regdb-dfs.nix {
             inherit pkgs;
             inherit (pkgs) lib;

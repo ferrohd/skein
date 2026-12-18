@@ -271,9 +271,10 @@ the operator carries the residual risk (§3.7, N9).
 ## 4. Assertions
 
 Build = Nix assertion on the profile data (and, for A6, on the per-band defaults set in Nix); Runtime =
-`skein-radiod` validation (mirrors the build checks and adds node settings, the loaded regdb and driver read-back).
-Tests T8 and T28 cover both. Build checks run on every profile shipped in the image, because `node.toml` selects the
-profile at runtime; they are implemented in `nix/lib/regulatory.nix` (ADR-072).
+`skein-radiod` validation of what Nix cannot see: node settings (`node.toml`), the loaded regdb and driver read-back.
+Profile data is checked **only at build time**: every profile shipped in the image is checked (`node.toml` selects
+the profile at runtime), and the runtime trusts `/etc/skein/profiles.json`, parsing it strictly but not re-checking it
+(ADR-076). The build checks are implemented in `nix/lib/regulatory.nix` (ADR-072). Tests T8 and T28 cover both sides.
 
 Conventions (ADR-072): 2.4 GHz channel n is centred at 2407 + 5n MHz, 5 GHz channel n at 5000 + 5n MHz; a 40 MHz pair
 is `[n, n + 4]` (primary below secondary) with `n` on the 802.11 40 MHz raster (36 + 8k up to 140, 149 + 8k up to 173)
@@ -282,20 +283,20 @@ and spans its two 20 MHz channels; "touching" or "overlapping" a range means sha
 | # | Check | Build | Runtime |
 |---|---|---|---|
 | A1 | `mounting` is set (`ground` \| `uas`); unset → §5.4 | — | ✓ |
-| A2 | `etsi` `mesh5`: `allowedPairs` is non-empty without duplicates (uniform selection, A-REG-2); every entry is a 40 MHz pair inside 5470–5725 MHz; `dfs = true`, `cacS ≥ 60`, `maxEirpDbm` set and `≤ 27`; `channelSelection = "hash(meshId)"` | ✓ | ✓ |
-| A3 | `etsi` `mesh5`: no pair overlapping 5600–5650 MHz (weather radar: 116+120, 124+128; A-REG-3); 132+136 only shares the 5650 MHz edge and is allowed | ✓ | ✓ |
-| A4 | `mounting = "uas"` ⇒ `mesh5` disabled (not started). Build: the `etsi` data has `mountings.uas.mesh5 = false` (ADR-072) | ✓ | ✓ |
-| A5 | `mesh24`: the HE40 pair inside 2400–2483.5 MHz (all profiles); `etsi`: `maxEirpDbm` set and `≤ 20` | ✓ | ✓ |
-| A6 | Per band: `antenna_gain_dbi ≥ 0` (default 5 dBi); `feed_loss_db ≥ 0` (default 0); values above 3 dB are accepted and clamped to 3 dB (ADR-060). Build: the per-band defaults set in Nix (ADR-072) | ✓ | ✓ |
-| A7 | `dfs = false` ⇒ channel outside the DFS ranges of the regdomain. Build: ranges from a table verified against the pinned wireless-regdb (IT: 5250–5350, 5470–5725 MHz); a regdomain without data fails (ADR-072) | ✓ | ✓ |
-| A8 | No channel reaching 6 GHz (from 5925 MHz; all profiles); `etsi`: no channel in 5150–5350 or 5725–5875 MHz | ✓ | ✓ |
-| A9 | `etsi`: `crypto = true` (always on in v1) | ✓ | ✓ |
-| A10 | `etsi`: `regdomain = "IT"` (v1) | ✓ | ✓ |
+| A2 | `etsi` `mesh5`: `allowedPairs` is non-empty without duplicates (uniform selection, A-REG-2); every entry is a 40 MHz pair inside 5470–5725 MHz; `dfs = true`, `cacS ≥ 60`, `maxEirpDbm` set and `≤ 27`; `channelSelection = "hash(meshId)"` | ✓ | — |
+| A3 | `etsi` `mesh5`: no pair overlapping 5600–5650 MHz (weather radar: 116+120, 124+128; A-REG-3); 132+136 only shares the 5650 MHz edge and is allowed | ✓ | — |
+| A4 | `mounting = "uas"` ⇒ `mesh5` disabled (not started). Build: the `etsi` data has `mountings.uas.mesh5 = false` (ADR-072); runtime: the node's mounting | ✓ | ✓ |
+| A5 | `mesh24`: the HE40 pair inside 2400–2483.5 MHz (all profiles); `etsi`: `maxEirpDbm` set and `≤ 20` | ✓ | — |
+| A6 | Per band: `antenna_gain_dbi ≥ 0` (default 5 dBi); `feed_loss_db ≥ 0` (default 0); values above 3 dB are accepted and clamped to 3 dB (ADR-060). Build: the per-band defaults set in Nix (ADR-072); runtime: the values from `node.toml` | ✓ | ✓ |
+| A7 | `dfs = false` ⇒ channel outside the DFS ranges of the regdomain. Build: ranges from a table verified against the pinned wireless-regdb (IT: 5250–5350, 5470–5725 MHz); a regdomain without data fails (ADR-072); at runtime A11 checks the loaded regdb | ✓ | — |
+| A8 | No channel reaching 6 GHz (from 5925 MHz; all profiles); `etsi`: no channel in 5150–5350 or 5725–5875 MHz | ✓ | — |
+| A9 | `etsi`: `crypto = true` (always on in v1) | ✓ | — |
+| A10 | `etsi`: `regdomain = "IT"` (v1) | ✓ | — |
 | A11 | Channel, width and power permitted by the loaded regdb (ceiling) | — | ✓ |
 | A12 | Read-back from the driver: channel, width and `tx_total` as computed (§2.3); estimated EIRP ≤ `max_EIRP`; `tx_total ≤ maxConductedDbm` when set | — | ✓ |
-| A13 (L5) | `regdb = "skein-ham"` ⇒ `crypto = false` and `callsignId = true` | ✓ | ✓ |
+| A13 (L5) | `regdb = "skein-ham"` ⇒ `crypto = false` and `callsignId = true` | ✓ | — |
 | A14 (L5) | `callsignId` ⇒ node callsign configured | — | ✓ |
-| A15 (L5) | `fcc` ⇒ `regdb = "upstream"` (stock US regdb) | ✓ | ✓ |
+| A15 (L5) | `fcc` ⇒ `regdb = "upstream"` (stock US regdb) | ✓ | — |
 
 ## 5. Implementation
 
@@ -317,7 +318,8 @@ and spans its two 20 MHz channels; "touching" or "overlapping" a range means sha
 
 ### 5.2 How `skein-radiod` applies a profile
 
-1. Load `node.toml` and the profile; run the runtime checks (§4).
+1. Load `node.toml` (merged over the Nix defaults), the mesh passphrase (`/persist/skein/mesh-passphrase`) and the
+   shipped profiles (`/etc/skein/profiles.json`, written by Nix); run the runtime checks (§4) (ADR-076).
 2. Ensure the regdb variant is loaded; set the country (`IT`); confirm the active regdomain via nl80211.
 3. Resolve the mounting: unset or `uas` → `mesh5` not started; `ground` → derive the `mesh5` pair sequence from the
    mesh ID and take the first pair not in non-occupancy (§3.4).
@@ -346,7 +348,9 @@ channels); `skein-radiod` tears down both mesh interfaces, loads the regdb, appl
 
 | Situation | Behaviour |
 |---|---|
-| `mounting` unset (first boot, after factory reset) | `mesh24` runs; `mesh5` not started; dashboard banner until the mounting is set |
+| Mesh name or passphrase missing (first boot, after factory reset) | both bands down; the dashboard (over the EUD port) asks for them (ADR-076) |
+| `node.toml` unreadable (syntax error, unknown key, wrong type or value) | both bands down; error on the dashboard; no fallback to the Nix defaults (ADR-076) |
+| `mounting` unset (e.g. after provisioning) | `mesh24` runs; `mesh5` not started; dashboard banner until the mounting is set |
 | `mounting = "uas"` | `mesh5` off by design; the node peers on `mesh24` only |
 | A runtime check fails for one band | only that band goes down (not started or torn down); reason on the dashboard and in status; the other band is not affected |
 | Loaded regdb rejects channel or power (A11) | as above; usually wrong regdb variant or country (V-REG-4) |

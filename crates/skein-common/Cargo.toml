@@ -3,7 +3,7 @@
 
 [package]
 name = "skein-common"
-description = "Shared pure Skein code: regulatory profiles and checks, configuration, identities, addressing, units"
+description = "Shared pure Skein code: regulatory profile data, configuration, identities, addressing, units"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,3 +13,8 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

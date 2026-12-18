@@ -3,12 +3,15 @@
 
 //! Shared Skein code (07 §6.3).
 //!
-//! Grows with the backlog: configuration schema and validation (S1.04), `chan-seq-v1` (S1.05),
-//! identities and addressing (S1.06), TX power formula (S1.07).
+//! Grows with the backlog: regulatory profile data (S1.04a), node configuration (S1.04b),
+//! `chan-seq-v1` (S1.05), identities and addressing (S1.06), TX power formula (S1.07).
 //!
 //! Pure and synchronous (ADR-075): no async runtime, HTTP, protobuf, netlink, GStreamer or systemd,
 //! and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Code shared by the daemons
 //! (supervision, watchdog, Unix-socket HTTP, metrics) belongs in `skein-runtime`.
+
+pub mod regulatory;
+pub mod units;
 
 /// Version of the Skein software, shared by all crates (07 §10).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
