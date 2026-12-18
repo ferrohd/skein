@@ -32,7 +32,19 @@ let
     nativeBuildInputs = [ pkgs.protobuf ];
   };
 
+  # Packages: release profile.
   cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+
+  # Checks: dev profile, as a local `cargo nextest run`, so overflow checks and debug assertions are on.
+  checkArgs = commonArgs // {
+    CARGO_PROFILE = "dev";
+  };
+  # Any warning of our crates fails a check: rustc, clippy and Cargo's own lints (unused dependencies, …). Not set
+  # on the dependency build, which crane compiles against stub sources where every dependency looks unused.
+  strictCheckArgs = checkArgs // {
+    cargoArtifacts = craneLib.buildDepsOnly checkArgs;
+    CARGO_BUILD_WARNINGS = "deny";
+  };
 
   binary =
     name:
@@ -66,17 +78,22 @@ in
 
   checks = {
     cargo-clippy = craneLib.cargoClippy (
-      commonArgs
+      strictCheckArgs
       // {
-        inherit cargoArtifacts;
-        cargoClippyExtraArgs = "--workspace --all-targets -- -D warnings";
+        cargoClippyExtraArgs = "--workspace --all-targets";
       }
     );
     cargo-nextest = craneLib.cargoNextest (
-      commonArgs
+      strictCheckArgs
       // {
-        inherit cargoArtifacts;
-        cargoNextestExtraArgs = "--workspace";
+        cargoNextestExtraArgs = "--workspace --profile ci";
+      }
+    );
+    # nextest does not run doc tests (e.g. `compile_fail` proofs that a method does not exist).
+    cargo-doctest = craneLib.cargoDocTest (
+      strictCheckArgs
+      // {
+        cargoTestExtraArgs = "--workspace";
       }
     );
     # Advisories need network access and run in CI outside the sandbox (S0.07).

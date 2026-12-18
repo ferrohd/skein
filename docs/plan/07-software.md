@@ -63,8 +63,12 @@ Platform modules:
 
 - `nix develop` provides: the Rust toolchain of `rust-toolchain.toml` (latest stable via `rust-overlay`, the release
   pinned by `flake.lock`, ADR-074: rustc, cargo, clippy, rustfmt, rust-analyzer, rust-src), `cargo-nextest`,
-  `cargo-deny`, `cargo-machete`, `treefmt` (rustfmt + nixfmt + taplo), `reuse`, `batctl`, `iw`, `gst-launch-1.0`,
-  `nixos-rebuild`/`nix` tools. The same toolchain builds the crates, runs the checks and the pre-commit hooks.
+  `cargo-deny`, `treefmt` (rustfmt + nixfmt + taplo), `reuse`, `batctl`, `iw`, `gst-launch-1.0`, `nixos-rebuild`/`nix`
+  tools. The same toolchain builds the crates, runs the checks and the pre-commit hooks. Unused dependencies are
+  reported by Cargo's own lints (`cargo::unused_dependencies`, Rust 1.100), which the checks treat as errors.
+- Rust checks (`nix flake check`) build in the dev profile, like a local `cargo nextest run` (overflow checks and
+  debug assertions on), and fail on any warning of the workspace crates (`CARGO_BUILD_WARNINGS=deny`: rustc, clippy
+  and Cargo lints); packages build in the release profile.
 - Rust bump (manual, ADR-074): `nix flake update rust-overlay`, then `nix flake check`; a new minor release fails
   `checks.rust-version` until `rust-version` in `Cargo.toml` names it; new clippy findings are fixed in the same PR.
 - Pre-commit hooks via `git-hooks.nix`: treefmt, clippy (fast), reuse lint, DCO sign-off check in CI.
@@ -83,7 +87,7 @@ Outputs:
 | `nixosModules.skein` | all modules under `nix/modules/skein` |
 | `nixosConfigurations.{sim-node,simhost,x86-bench,evk-<vendor>,carrier-reva}` | hosts |
 | `packages.<system>.*` | every crate; images and update artefacts per platform (`skein-<version>-<platform>-mt7916`, §5.4); `linux-skein`; patched `batman-adv`; `wpa-supplicant` (OpenWrt patches 010/011/012/464/301); `wmediumd` (Mininet-WiFi fork); pinned stock `wireless-regdb`; pinned firmware; release bundle (image + artefacts + `SHA256SUMS` + `BUILD_INFO.json`) |
-| `checks.<system>.*` | fmt, clippy, nextest (incl. decision-vector tests), cargo-deny, reuse, NixOS VM tests (08 §4), profile/mounting assertion tests (T8, T28) |
+| `checks.<system>.*` | fmt, clippy, nextest (incl. decision-vector tests), doc tests, cargo-deny, `rust-version` = toolchain (ADR-074), reuse, NixOS VM tests (08 §4), profile/mounting assertion tests (T8, T28) |
 | `apps.x86_64-linux.sim` | run the simulator host VM with a scenario |
 | `devShells.default` | §2 |
 

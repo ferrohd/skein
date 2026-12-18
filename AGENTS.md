@@ -42,7 +42,8 @@ Available as the corresponding bootstrap tasks land (S0.04–S0.07):
 | Format | `nix fmt` |
 | All checks (CI equivalent: fmt, lint, unit, eval and VM tests) | `nix flake check` |
 | Rust tests | `cargo nextest run` |
-| Rust lint | `cargo clippy --all-targets -- -D warnings` |
+| Rust lint (as CI: rustc, clippy and Cargo lints) | `CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets` |
+| Rust doc tests (nextest skips them) | `cargo test --doc --workspace` |
 | Licence check | `reuse lint` |
 | Bump Rust (ADR-074) | `nix flake update rust-overlay`, then `nix flake check` (set `rust-version` if it fails) |
 | Simulator (from S2) | `nix run .#sim -- <scenario>` |

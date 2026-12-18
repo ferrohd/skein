@@ -1,5 +1,7 @@
 # PR/push CI (docs/plan/12-execution.md §3): nix flake check (fmt, clippy, nextest, cargo-deny,
 # reuse, eval and NixOS VM tests with KVM), aarch64 crate build, cargo-deny advisories, DCO sign-off.
+# The nightly schedule runs only the advisories job, so a new advisory against an unchanged
+# Cargo.lock is still reported.
 name: ci
 
 on:
@@ -7,17 +9,21 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *"
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The event is part of the group, so the nightly run and a push to main do not cancel each other.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   flake-check:
     name: nix flake check (x86_64-linux)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -43,6 +49,7 @@ jobs:
 
   aarch64:
     name: crates (aarch64-linux)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:

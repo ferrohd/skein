@@ -24,5 +24,10 @@ unsafe_code = "deny"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# File and line in panic backtraces, without the types and variables only a debugger reads: smaller and faster dev
+# and check builds. Raise it per package (`[profile.dev.package.<name>] debug = 2`) when stepping through code.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = "thin"

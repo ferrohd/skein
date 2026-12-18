@@ -14,8 +14,8 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
-prost = "0.14.6"
+# `prost` joins `[dependencies]` with the first message (S4.01): until then the generated code does not use it
+# and `cargo::unused_dependencies` fails the checks.
 
 [build-dependencies]
 prost-build = "0.14.6"

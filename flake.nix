@@ -150,7 +150,6 @@
                 rust.toolchain
                 cargo-nextest
                 cargo-deny
-                cargo-machete
                 protobuf
                 pkg-config
                 # Formatting and licensing (treefmt with the repository configuration)
