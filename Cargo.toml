@@ -15,8 +15,13 @@ license = "AGPL-3.0-or-later"
 repository = "https://github.com/ferrohd/skein"
 publish = false
 
+# Every dependency of every crate is declared here, so the workspace has one version of each; crates write
+# `name.workspace = true` and may only add features (AGENTS.md, checks.workspace-deps). Cargo's
+# unused_workspace_dependencies lint keeps this list to what is used.
 [workspace.dependencies]
 skein-common = { path = "crates/skein-common" }
+clap = { version = "4.6.10", features = ["derive"] }
+prost-build = "0.14.6"
 
 # Lint policy (AGENTS.md "Rust"). Levels are `warn` so local work is not blocked; the checks deny every warning
 # (CARGO_BUILD_WARNINGS=deny). Per-item exceptions use `#[expect(lint, reason = "…")]`.

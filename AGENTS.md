@@ -97,6 +97,9 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 - **Constants** come from `docs/plan` as named `const`s whose doc comment cites the section (see *Never guess values*).
 
 **Code conventions.**
+- **Dependencies** (`proj-workspace-deps`): every dependency of every crate, internal or external, is declared once in
+  the root `Cargo.toml` `[workspace.dependencies]`, so the workspace has one version of each; a crate writes
+  `name.workspace = true` (adding `features` if needed), never its own version (`checks.workspace-deps`).
 - **Lints** live in `[workspace.lints]` (`Cargo.toml`, incl. `clippy::pedantic`); the checks fail on any warning,
   including Cargo's own lints such as unused dependencies. Override one item with `#[expect(lint, reason = "…")]`
   (`lint-expect-over-allow`); `#[allow(…, reason = "…")]` only for generated code.

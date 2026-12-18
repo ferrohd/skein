@@ -66,19 +66,43 @@ let
   # ADR-074: `rust-version` names the toolchain's minor release, so a crate cannot quietly fall behind it.
   rustVersion = lib.versions.majorMinor toolchain.version;
 
+  # Every crate's manifest, keyed by directory name (members = ["crates/*"]).
+  manifests = lib.mapAttrs (crate: _: lib.importTOML (../crates + "/${crate}/Cargo.toml")) (
+    lib.filterAttrs (_: type: type == "directory") (builtins.readDir ../crates)
+  );
+  # A manifest's dependency tables: normal, dev and build, also under `[target.'cfg(…)'.*]`.
+  depTables =
+    kinds: manifest:
+    map (kind: manifest.${kind} or { }) kinds
+    ++ lib.concatMap (target: map (kind: target.${kind} or { }) kinds) (
+      lib.attrValues (manifest.target or { })
+    );
+
+  # Every dependency is declared once in [workspace.dependencies], so the workspace has one version of each
+  # (AGENTS.md); a crate writes `name.workspace = true` and may only add features.
+  isInherited = spec: lib.isAttrs spec && (spec.workspace or false) == true;
+  notInherited = lib.concatLists (
+    lib.mapAttrsToList (
+      crate: manifest:
+      map (dep: "crates/${crate}: ${dep}") (
+        lib.concatMap (table: lib.attrNames (lib.filterAttrs (_: spec: !isInherited spec) table)) (
+          depTables [ "dependencies" "dev-dependencies" "build-dependencies" ] manifest
+        )
+      )
+    ) manifests
+  );
+
   # ADR-075: skein-common stays pure and synchronous (no async runtime, HTTP, protobuf, netlink, GStreamer or
-  # systemd), so its direct dependencies are on this list. Adding a crate here is the reviewed decision; transitive dependencies
-  # come only through these.
+  # systemd), so its direct dependencies are on this list. Adding a crate here is the reviewed decision;
+  # transitive dependencies come only through these.
   commonAllowedDeps = [
     "serde"
     "serde_json"
     "thiserror"
   ];
-  commonManifest = lib.importTOML ../crates/skein-common/Cargo.toml;
-  depNames =
-    table: lib.attrNames (table.dependencies or { }) ++ lib.attrNames (table.build-dependencies or { });
-  commonDeps =
-    depNames commonManifest ++ lib.concatMap depNames (lib.attrValues (commonManifest.target or { }));
+  commonDeps = lib.concatMap lib.attrNames (
+    depTables [ "dependencies" "build-dependencies" ] manifests.skein-common
+  );
   commonExtraDeps = lib.subtractLists commonAllowedDeps commonDeps;
 in
 {
@@ -124,6 +148,19 @@ in
       else
         ''
           echo 'Cargo.toml: workspace.package.rust-version must be "${rustVersion}" (toolchain ${toolchain.version}, ADR-074).' >&2
+          exit 1
+        ''
+    );
+    workspace-deps = pkgs.runCommand "workspace-deps" { } (
+      if notInherited == [ ] then
+        ''
+          echo 'all dependencies of ${toString (lib.length (lib.attrNames manifests))} crates come from [workspace.dependencies]'
+          touch $out
+        ''
+      else
+        ''
+          echo 'Declare these in the root [workspace.dependencies] and use `name.workspace = true` (AGENTS.md):' >&2
+          ${lib.concatMapStrings (entry: "echo ${lib.escapeShellArg "  ${entry}"} >&2\n") notInherited}
           exit 1
         ''
     );
