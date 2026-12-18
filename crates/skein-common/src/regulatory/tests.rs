@@ -80,9 +80,8 @@ fn shipped_etsi_has_the_values_of_the_plan() {
     let pairs: Vec<String> = p
         .mesh5()
         .pairs()
-        .as_slice()
         .iter()
-        .map(ToString::to_string)
+        .map(|pair| pair.to_string())
         .collect();
     assert_eq!(pairs, ["100+104", "108+112", "132+136"]);
     assert_eq!(p.mesh5().selection(), ChannelSelection::MeshIdHash);
@@ -207,6 +206,34 @@ fn malformed_structure_is_rejected() {
     for (what, file) in cases {
         assert!(parse(&file).is_err(), "{what} must be rejected");
     }
+}
+
+#[test]
+fn allowed_pairs_are_kept_in_canonical_order() {
+    let file = with(
+        "/etsi/bands/mesh5/allowedPairs",
+        json!([[132, 136], [100, 104], [108, 112]]),
+    );
+    let shipped = parse(&file).expect("parses");
+    let pairs: Vec<String> = etsi(&shipped)
+        .mesh5()
+        .pairs()
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+    assert_eq!(
+        pairs,
+        ["100+104", "108+112", "132+136"],
+        "sorted by primary channel (ADR-078)"
+    );
+    let duplicate = with(
+        "/etsi/bands/mesh5/allowedPairs",
+        json!([[108, 112], [100, 104], [108, 112]]),
+    );
+    assert!(
+        parse(&duplicate).is_err(),
+        "duplicates are found wherever they are listed"
+    );
 }
 
 #[test]

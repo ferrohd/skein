@@ -8,9 +8,8 @@
 //! (unknown or missing keys, values outside their type, pairs that are not 40 MHz pairs), never
 //! "too much power" or "wrong band". Raw serde types stay private; callers only see typed values.
 
-use std::collections::BTreeSet;
 use std::fmt;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -20,6 +19,7 @@ use thiserror::Error;
 use super::freq::{Channel24, FreqRange, Pair40};
 use super::{Band, Mounting};
 use crate::name::{UnknownName, parse_name};
+use crate::non_empty::NonEmpty;
 use crate::units::{Dbm, TimeUnits};
 
 /// The profile names the plan defines (05 §3, §6). v1 ships `etsi` only.
@@ -410,32 +410,52 @@ impl Mesh24Band {
     }
 }
 
-/// The allowed `mesh5` pairs in canonical order (input of `chan-seq-v1`): never empty, no
-/// duplicates.
+/// The allowed `mesh5` pairs: never empty, no duplicates, in canonical order (ascending primary
+/// channel, ADR-078), whatever order the profile data lists them in. This is the input of
+/// `chan-seq-v1`, so the order is part of the type rather than a convention.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "Vec<Pair40>")]
-pub struct AllowedPairs(Vec<Pair40>);
+pub struct AllowedPairs(NonEmpty<Pair40>);
 
 impl TryFrom<Vec<Pair40>> for AllowedPairs {
     type Error = ProfileError;
 
-    fn try_from(pairs: Vec<Pair40>) -> Result<Self, Self::Error> {
-        if pairs.is_empty() {
-            return Err(ProfileError::NoPairs);
-        }
-        let mut seen = BTreeSet::new();
-        if let Some(&dup) = pairs.iter().find(|&&p| !seen.insert(p)) {
+    fn try_from(mut pairs: Vec<Pair40>) -> Result<Self, Self::Error> {
+        // Pair40 orders by primary channel, the canonical order.
+        pairs.sort_unstable();
+        if let Some(dup) = pairs
+            .windows(2)
+            .find_map(|w| (w[0] == w[1]).then_some(w[0]))
+        {
             return Err(ProfileError::DuplicatePair(dup));
         }
-        Ok(Self(pairs))
+        NonEmpty::from_vec(pairs)
+            .map(Self)
+            .ok_or(ProfileError::NoPairs)
     }
 }
 
 impl AllowedPairs {
-    /// The pairs in canonical order.
+    /// The lowest pair.
     #[must_use]
-    pub fn as_slice(&self) -> &[Pair40] {
-        &self.0
+    pub const fn first(&self) -> Pair40 {
+        *self.0.first()
+    }
+
+    /// The number of pairs.
+    #[must_use]
+    pub const fn count(&self) -> NonZeroUsize {
+        self.0.count()
+    }
+
+    /// The pairs in canonical order.
+    pub fn iter(&self) -> impl Iterator<Item = Pair40> + '_ {
+        self.0.iter().copied()
+    }
+
+    /// The pairs in canonical order, as a list to reorder (`chan-seq`).
+    pub(crate) fn to_non_empty(&self) -> NonEmpty<Pair40> {
+        self.0.clone()
     }
 }
 

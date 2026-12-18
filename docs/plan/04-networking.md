@@ -229,7 +229,7 @@ different meshes spread uniformly over the allowed pairs (EU uniform-probability
 
 ```
 pairs = [100+104 (5490–5530 MHz), 108+112 (5530–5570 MHz), 132+136 (5650–5690 MHz)]
-order = permutation of pairs selected by hash(mesh ID)   # uniform over all 3! = 6 orders → each pair is
+order = chan-seq-v1(mesh ID, pairs)                      # 05 §3.4, ADR-078; uniform over all 3! = 6 orders → each pair is
                                                          # order[0] with p = 1/3; same hash on every node
 boot (mounting = ground):  CAC 60 s on order[0] → mesh5 transmits (mesh24 already carries the mesh)
 in service:                radar monitoring on the operating pair

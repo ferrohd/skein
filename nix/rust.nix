@@ -101,6 +101,9 @@ let
     "thiserror"
     # ADR-077: node.toml and defaults.toml are parsed here (S1.04b).
     "toml"
+    # ADR-078: chan-seq-v1 (SHA-256 seed, ChaCha20 keystream), RustCrypto (S1.05).
+    "chacha20"
+    "sha2"
   ];
   commonDeps = lib.concatMap lib.attrNames (
     depTables [ "dependencies" "build-dependencies" ] manifests.skein-common
