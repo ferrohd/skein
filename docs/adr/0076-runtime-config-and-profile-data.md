@@ -1,4 +1,4 @@
-# ADR-076 Runtime profile data, provisioning and node.toml handling
+# ADR-076 Runtime profile data, provisioning and node.toml handling **[Amended by ADR-077]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-18
@@ -17,7 +17,7 @@ Owner decisions taken while designing the runtime configuration (S1.04).
    limits in Rust). Runtime checks cover only what Nix cannot see: node settings (A1, A4 mounting, A6 on `node.toml`,
    A14), the loaded regdb (A11) and driver read-back (A12).
 2. **Shape agreement instead of rule parity.** A fixture (`crates/skein-common/tests/fixtures/profiles.json`) is
-   parsed by the Rust tests; the flake check `profiles-fixture` fails when it differs from the file Nix generates, so
+   parsed by the Rust tests; the flake check `profiles-fixture` (now `rust-fixtures`, ADR-077) fails when it differs from the file Nix generates, so
    a schema change on either side fails CI. Rule parity (T8) remains only where both sides check the same value:
    A6 on the Nix defaults and on `node.toml` (S1.04b).
 3. **Mesh passphrase** lives in its own file `/persist/skein/mesh-passphrase`, readable only by the services that need

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests of the profile parser on the real `profiles.json` written by Nix. The fixture is kept
-//! equal to the file Nix generates by the flake check `profiles-fixture`, so a schema change on
+//! equal to the file Nix generates by the flake check `rust-fixtures`, so a schema change on
 //! either side fails CI.
 
 use std::num::NonZeroU64;

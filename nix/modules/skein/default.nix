@@ -128,6 +128,8 @@ in
       // lib.optionalAttrs (cfg.node.idDefault != null) { id = cfg.node.idDefault; }
       // lib.optionalAttrs (cfg.mounting.default != null) { mounting = cfg.mounting.default; };
       radio = lib.mapAttrs (_: band: {
+        # Image-only key (ADR-077): node.toml cannot set it.
+        enabled = band.enable;
         antenna_gain_dbi = band.antennaGainDbi;
         feed_loss_db = band.feedLossDb;
       }) { inherit (cfg.radios.wifi) mesh24 mesh5; };
