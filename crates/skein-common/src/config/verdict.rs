@@ -1,0 +1,234 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! What the configuration lets each band do (05 §5.4, ADR-076, ADR-077): run with a plan only the
+//! validator can build, or stay down with one reason.
+
+use std::fmt;
+
+use super::values::{MeshId, Passphrase, PassphraseError};
+use crate::regulatory::{Mesh5Band, Mesh24Band, Mounting};
+use crate::units::{Db, Dbi, Dbm};
+
+/// The runtime checks of 05 §4 that the configuration applies (A11 and A12 follow in S3.05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CheckId {
+    /// The mounting is set.
+    A1,
+    /// The mounting allows the band (`uas` ⇒ no `mesh5`).
+    A4,
+    /// Antenna gain ≥ 0 and feed loss ≥ 0.
+    A6,
+    /// The profile requires a callsign ⇒ one is configured (L5).
+    A14,
+}
+
+impl fmt::Display for CheckId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, f)
+    }
+}
+
+/// What is missing for the node to join a mesh (ADR-076).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassphraseProblem {
+    /// `/persist/skein/mesh-passphrase` does not exist.
+    Missing,
+    /// The file exists but is not a valid passphrase.
+    Invalid(PassphraseError),
+}
+
+/// Why the node is not provisioned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unprovisioned {
+    /// `node.toml` has no `[mesh] name`.
+    MeshName,
+    /// No usable passphrase.
+    Passphrase(PassphraseProblem),
+    /// Neither.
+    MeshNameAndPassphrase(PassphraseProblem),
+}
+
+/// Which antenna value fails A6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AntennaFault {
+    /// `antenna_gain_dbi` < 0.
+    NegativeGain,
+    /// `feed_loss_db` < 0.
+    NegativeFeedLoss,
+    /// Both.
+    NegativeGainAndFeedLoss,
+}
+
+/// Why a band stays down. When several apply, the band reports the first in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownReason {
+    /// A configuration file could not be read (`Assessment::error` has the details).
+    Unreadable,
+    /// The image disables the band (`skein.radios.wifi.<band>.enable`, ADR-077).
+    DisabledInImage,
+    /// No mesh name or passphrase yet (first boot, after a factory reset).
+    NotProvisioned(Unprovisioned),
+    /// The profile requires a callsign and none is set (A14).
+    CallsignRequired,
+    /// The mounting is not set (A1); `mesh5` only.
+    MountingUnset,
+    /// The mounting does not allow the band (A4: `uas` ⇒ no `mesh5`, or the profile's table).
+    MountingForbids(Mounting),
+    /// Antenna gain or feed loss below zero (A6).
+    Antenna(AntennaFault),
+}
+
+impl DownReason {
+    /// Stable, low-cardinality label for logs, status and metrics.
+    #[must_use]
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Unreadable => "config-unreadable",
+            Self::DisabledInImage => "disabled-in-image",
+            Self::NotProvisioned(_) => "not-provisioned",
+            Self::CallsignRequired => "callsign-required",
+            Self::MountingUnset => "mounting-unset",
+            Self::MountingForbids(_) => "mounting-forbids-band",
+            Self::Antenna(_) => "antenna-data-invalid",
+        }
+    }
+
+    /// The check of 05 §4 behind the reason, if it is one.
+    #[must_use]
+    pub const fn check(self) -> Option<CheckId> {
+        match self {
+            Self::Unreadable | Self::DisabledInImage | Self::NotProvisioned(_) => None,
+            Self::CallsignRequired => Some(CheckId::A14),
+            Self::MountingUnset => Some(CheckId::A1),
+            Self::MountingForbids(_) => Some(CheckId::A4),
+            Self::Antenna(_) => Some(CheckId::A6),
+        }
+    }
+}
+
+/// What a band may do.
+#[derive(Debug, Clone)]
+pub enum BandVerdict<P> {
+    /// Run with this plan.
+    Run(P),
+    /// Stay down.
+    Down(DownReason),
+}
+
+impl<P> BandVerdict<P> {
+    /// The same verdict borrowing the plan.
+    pub const fn as_ref(&self) -> BandVerdict<&P> {
+        match self {
+            Self::Run(plan) => BandVerdict::Run(plan),
+            Self::Down(reason) => BandVerdict::Down(*reason),
+        }
+    }
+}
+
+/// The mesh a running band joins.
+#[derive(Debug, Clone)]
+pub struct MeshCredentials {
+    pub(super) id: MeshId,
+    pub(super) passphrase: Passphrase,
+}
+
+impl MeshCredentials {
+    /// The mesh ID `skein-<name>`.
+    #[must_use]
+    pub const fn id(&self) -> &MeshId {
+        &self.id
+    }
+
+    /// The SAE passphrase.
+    #[must_use]
+    pub const fn passphrase(&self) -> &Passphrase {
+        &self.passphrase
+    }
+}
+
+/// The node's antenna data and power request for one band, after A6. Feed loss above 3 dB is
+/// kept as configured; the TX power formula clamps it (ADR-060, S1.07).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BandSettings {
+    pub(super) antenna_gain: Dbi,
+    pub(super) feed_loss: Db,
+    pub(super) tx_request: Option<Dbm>,
+}
+
+impl BandSettings {
+    /// Antenna gain (≥ 0).
+    #[must_use]
+    pub const fn antenna_gain(&self) -> Dbi {
+        self.antenna_gain
+    }
+
+    /// Feed-line loss (≥ 0, not yet clamped).
+    #[must_use]
+    pub const fn feed_loss(&self) -> Db {
+        self.feed_loss
+    }
+
+    /// Requested TX power (total of all chains), if any.
+    #[must_use]
+    pub const fn tx_request(&self) -> Option<Dbm> {
+        self.tx_request
+    }
+}
+
+/// Everything `skein-radiod` needs to run `mesh24`. Only the validator builds it.
+#[derive(Debug, Clone)]
+pub struct Mesh24Plan {
+    pub(super) mesh: MeshCredentials,
+    pub(super) rules: Mesh24Band,
+    pub(super) settings: BandSettings,
+}
+
+impl Mesh24Plan {
+    /// The mesh to join.
+    #[must_use]
+    pub const fn mesh(&self) -> &MeshCredentials {
+        &self.mesh
+    }
+
+    /// The profile's rules for the band.
+    #[must_use]
+    pub const fn rules(&self) -> &Mesh24Band {
+        &self.rules
+    }
+
+    /// Antenna data and power request.
+    #[must_use]
+    pub const fn settings(&self) -> BandSettings {
+        self.settings
+    }
+}
+
+/// Everything `skein-radiod` needs to run `mesh5`. Only the validator builds it, and only for a
+/// node whose mounting is `ground` (05 §3.2).
+#[derive(Debug, Clone)]
+pub struct Mesh5Plan {
+    pub(super) mesh: MeshCredentials,
+    pub(super) rules: Mesh5Band,
+    pub(super) settings: BandSettings,
+}
+
+impl Mesh5Plan {
+    /// The mesh to join.
+    #[must_use]
+    pub const fn mesh(&self) -> &MeshCredentials {
+        &self.mesh
+    }
+
+    /// The profile's rules for the band.
+    #[must_use]
+    pub const fn rules(&self) -> &Mesh5Band {
+        &self.rules
+    }
+
+    /// Antenna data and power request.
+    #[must_use]
+    pub const fn settings(&self) -> BandSettings {
+        self.settings
+    }
+}

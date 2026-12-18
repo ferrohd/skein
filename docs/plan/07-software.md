@@ -142,7 +142,9 @@ skein = {
 
 The module writes `/etc/skein/defaults.toml` (read-only, from Nix) and `/etc/skein/profiles.json` (every shipped
 profile; the runtime trusts it — the checks ran at build — and only parses it strictly, ADR-076). Runtime overrides live in
-`/persist/skein/node.toml` (§9).
+`/persist/skein/node.toml` (§9). `defaults.toml` has the `node.toml` layout without `[mesh]` (no build-time mesh,
+ADR-076) plus the image-only key `[radio.<band>] enabled` (from `skein.radios.wifi.<band>.enable`), which `node.toml`
+cannot set (ADR-077).
 Effective config = defaults ⊕ overrides; `skein-common::config` validates the node settings at runtime with the same
 rules the Nix assertions apply to the defaults (T8, T28). Profile data is checked by Nix only (ADR-076). Assertions (data in 05):
 
@@ -570,12 +572,14 @@ mounting = "ground"          # ground | uas; unset → mesh24 only, mesh5 down +
 name = "alpha"               # mesh ID suffix (both bands); the mesh ID hash selects the mesh5 pair sequence (§7.6);
                              # 1–26 bytes UTF-8 without control characters, case-sensitive (ADR-076)
 # The SAE passphrase (also the gossip HMAC key source) is not here: /persist/skein/mesh-passphrase, 8–63
-# printable ASCII characters, readable only by skein-radiod and skein-gossipd (ADR-076).
+# printable ASCII characters (one trailing newline is ignored, ADR-077), readable only by skein-radiod and
+# skein-gossipd (ADR-076).
 
 [radio.mesh24]
 antenna_gain_dbi = 5.0       # default 5 dBi (bundled antennas, verify); >= 0
 feed_loss_db = 0.0           # default 0, capped at 3 dB
-# tx_power_dbm = 17          # optional request; effective = min(request, card max, max EIRP − gain + loss)
+# tx_power_dbm = 17          # optional request, any finite value (ADR-077); effective = min(request, card max,
+                             # max EIRP − gain + loss)
 
 [radio.mesh5]
 antenna_gain_dbi = 5.0

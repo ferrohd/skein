@@ -12,7 +12,10 @@
 use std::fmt;
 use std::str::FromStr;
 
-use thiserror::Error;
+use serde::Deserialize;
+
+pub use crate::name::UnknownName;
+use crate::name::parse_name;
 
 mod freq;
 mod profile;
@@ -23,31 +26,6 @@ pub use profile::{
     LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mountings, PerBand, Profile, ProfileError,
     ProfileFileError, ProfileName, Regdb, Regdomain, RegdomainError, ShippedProfiles,
 };
-
-/// A name that is not one of an enum's text forms.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("unknown {what} {name:?}")]
-pub struct UnknownName {
-    what: &'static str,
-    name: String,
-}
-
-/// Parses `name` against the text forms of `all`, so each enum keeps one list of names for
-/// parsing and printing (AGENTS.md).
-fn parse_name<T: Copy>(
-    what: &'static str,
-    all: &[T],
-    as_str: fn(T) -> &'static str,
-    name: &str,
-) -> Result<T, UnknownName> {
-    all.iter()
-        .copied()
-        .find(|&v| as_str(v) == name)
-        .ok_or_else(|| UnknownName {
-            what,
-            name: name.to_owned(),
-        })
-}
 
 /// A mesh band of the Wi-Fi card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -87,12 +65,49 @@ impl FromStr for Band {
 }
 
 /// Mounting class of a node (ADR-058); set by the operator, no default (05 §2.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
 pub enum Mounting {
     /// Handheld, worn, tripod relay, portable node inside a vehicle.
     Ground,
     /// Drone-mounted.
     Uas,
+}
+
+impl Mounting {
+    /// Every mounting; with [`Self::as_str`] the only list of names (parsing and printing).
+    pub const ALL: [Self; 2] = [Self::Ground, Self::Uas];
+
+    /// The name as written in `node.toml`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ground => "ground",
+            Self::Uas => "uas",
+        }
+    }
+}
+
+impl fmt::Display for Mounting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Mounting {
+    type Err = UnknownName;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        parse_name("mounting", &Self::ALL, Self::as_str, s)
+    }
+}
+
+impl TryFrom<String> for Mounting {
+    type Error = UnknownName;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
 }
 
 #[cfg(test)]

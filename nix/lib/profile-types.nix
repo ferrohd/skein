@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Structural types of a regulatory profile (05 §2.1). Shared by the NixOS module
 # (nix/modules/skein/profiles.nix) and the tests; skein-common parses the resulting profiles.json
-# (shape kept in sync by checks.profiles-fixture, ADR-076). risk:high.
+# (shape kept in sync by checks.rust-fixtures, ADR-076, ADR-077). risk:high.
 { lib }:
 let
   inherit (lib) mkOption types;

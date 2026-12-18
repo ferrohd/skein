@@ -25,6 +25,8 @@ prost-build = "0.14.6"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"
+toml = "1.2.3"
+proptest = "1.12.0"
 
 # Lint policy (AGENTS.md "Rust"). Levels are `warn` so local work is not blocked; the checks deny every warning
 # (CARGO_BUILD_WARNINGS=deny). Per-item exceptions use `#[expect(lint, reason = "…")]`.

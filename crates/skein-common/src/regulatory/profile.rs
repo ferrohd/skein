@@ -18,7 +18,8 @@ use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 
 use super::freq::{Channel24, FreqRange, Pair40};
-use super::{Band, Mounting, UnknownName, parse_name};
+use super::{Band, Mounting};
+use crate::name::{UnknownName, parse_name};
 use crate::units::{Dbm, TimeUnits};
 
 /// The profile names the plan defines (05 §3, §6). v1 ships `etsi` only.

@@ -1,0 +1,417 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The node configuration (07 §4, §9; 05 §5; ADR-076, ADR-077).
+//!
+//! Inputs: `/etc/skein/defaults.toml` (Nix), `/persist/skein/node.toml` (operator, may be missing),
+//! `/persist/skein/mesh-passphrase` (may be missing) and `/etc/skein/profiles.json` (Nix). [`assess`]
+//! works on their content, so the dashboard can check a draft `node.toml` before writing it; [`load`]
+//! reads the files. The result is an [`Assessment`]: the validated [`NodeConfig`] and one
+//! [`BandVerdict`] per band, or the error that keeps both bands down.
+//!
+//! Runtime checks here: A1, A4, A6, A14 (05 §4). Profile data is not re-checked: Nix checked it at
+//! build time (ADR-076).
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+
+mod files;
+mod values;
+mod verdict;
+
+pub use files::Section;
+pub use values::{
+    Callsign, MeshId, MeshName, NodeId, NodeIdError, Passphrase, PassphraseError, TextError,
+};
+pub use verdict::{
+    AntennaFault, BandSettings, BandVerdict, CheckId, DownReason, Mesh5Plan, Mesh24Plan,
+    MeshCredentials, PassphraseProblem, Unprovisioned,
+};
+
+use files::{DefaultsFile, Merged, MergedBand, NodeFile, ServiceSections};
+use toml::Table;
+
+use crate::regulatory::{
+    Band, CallsignId, Mounting, Profile, ProfileFileError, ProfileName, ShippedProfiles,
+};
+
+/// `/etc/skein/defaults.toml` (07 §4).
+pub const DEFAULTS_PATH: &str = "/etc/skein/defaults.toml";
+/// `/persist/skein/node.toml` (07 §9).
+pub const NODE_PATH: &str = "/persist/skein/node.toml";
+/// `/persist/skein/mesh-passphrase` (ADR-076).
+pub const PASSPHRASE_PATH: &str = "/persist/skein/mesh-passphrase";
+/// `/etc/skein/profiles.json` (ADR-076).
+pub const PROFILES_PATH: &str = "/etc/skein/profiles.json";
+
+/// Lowest antenna gain A6 accepts, in dBi (05 §4).
+const A6_MIN_GAIN_DBI: f64 = 0.0;
+/// Lowest feed loss A6 accepts, in dB (05 §4; values above 3 dB are clamped later, ADR-060).
+const A6_MIN_FEED_LOSS_DB: f64 = 0.0;
+
+/// The configuration cannot be read: both bands stay down (ADR-076).
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    /// `defaults.toml` does not match the schema (an image bug).
+    #[error("defaults.toml is not valid")]
+    Defaults(#[source] toml::de::Error),
+    /// `node.toml` has a syntax error, an unknown key, or a value of the wrong type or range.
+    #[error("node.toml is not valid")]
+    Node(#[source] toml::de::Error),
+    /// `profiles.json` does not match the profile types (an image bug).
+    #[error("profiles.json is not valid")]
+    Profiles(#[source] ProfileFileError),
+    /// A value that the merged configuration must have is in neither file.
+    #[error("{0} is missing from both defaults.toml and node.toml")]
+    Missing(&'static str),
+    /// `[node] profile` names a profile that the image does not ship.
+    #[error("profile {0} is not shipped in this image")]
+    ProfileNotShipped(ProfileName),
+    /// A file could not be read.
+    #[error("cannot read {}", path.display())]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// The cause.
+        #[source]
+        source: io::Error,
+    },
+}
+
+impl ConfigError {
+    /// Stable, low-cardinality label for logs, status and metrics.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Defaults(_) => "defaults-toml-invalid",
+            Self::Node(_) => "node-toml-invalid",
+            Self::Profiles(_) => "profiles-json-invalid",
+            Self::Missing(_) => "config-value-missing",
+            Self::ProfileNotShipped(_) => "profile-not-shipped",
+            Self::Io { .. } => "config-io",
+        }
+    }
+}
+
+/// The content of the four inputs. `None` for a file that does not exist.
+#[derive(Debug, Clone, Copy)]
+pub struct Inputs<'a> {
+    /// `defaults.toml`.
+    pub defaults_toml: &'a str,
+    /// `node.toml`; `None` on a fresh node.
+    pub node_toml: Option<&'a str>,
+    /// `mesh-passphrase`; `None` on a fresh node.
+    pub passphrase: Option<&'a [u8]>,
+    /// `profiles.json`.
+    pub profiles_json: &'a str,
+}
+
+/// The node configuration after a successful read: settings and one verdict per band.
+#[derive(Debug, Clone)]
+pub struct NodeConfig {
+    profile: ProfileName,
+    node_id: Option<NodeId>,
+    callsign: Option<Callsign>,
+    mounting: Option<Mounting>,
+    mesh_name: Option<MeshName>,
+    mesh24: BandVerdict<Mesh24Plan>,
+    mesh5: BandVerdict<Mesh5Plan>,
+    sections: ServiceSections,
+}
+
+impl NodeConfig {
+    /// The selected regulatory profile.
+    #[must_use]
+    pub const fn profile(&self) -> ProfileName {
+        self.profile
+    }
+
+    /// Configured node ID; `None`: derived from the hardware (S1.06).
+    #[must_use]
+    pub const fn node_id(&self) -> Option<NodeId> {
+        self.node_id
+    }
+
+    /// Configured callsign; `None`: CoT uses `skein-N` (B5).
+    #[must_use]
+    pub const fn callsign(&self) -> Option<&Callsign> {
+        self.callsign.as_ref()
+    }
+
+    /// Configured mounting; `None` until the operator sets it.
+    #[must_use]
+    pub const fn mounting(&self) -> Option<Mounting> {
+        self.mounting
+    }
+
+    /// Configured mesh name; `None` until the node is provisioned.
+    #[must_use]
+    pub const fn mesh_name(&self) -> Option<&MeshName> {
+        self.mesh_name.as_ref()
+    }
+
+    /// What `mesh24` may do.
+    #[must_use]
+    pub const fn mesh24(&self) -> &BandVerdict<Mesh24Plan> {
+        &self.mesh24
+    }
+
+    /// What `mesh5` may do.
+    #[must_use]
+    pub const fn mesh5(&self) -> &BandVerdict<Mesh5Plan> {
+        &self.mesh5
+    }
+
+    /// A service section, defaults and overrides merged; typed by the service that owns it.
+    #[must_use]
+    pub const fn section(&self, section: Section) -> Option<&Table> {
+        self.sections.get(section)
+    }
+}
+
+/// The outcome of reading the configuration.
+#[derive(Debug)]
+#[must_use]
+pub struct Assessment(Result<NodeConfig, ConfigError>);
+
+impl Assessment {
+    /// The configuration, or why it cannot be read.
+    ///
+    /// # Errors
+    /// [`ConfigError`] when a file cannot be read; both bands are then down.
+    pub const fn config(&self) -> Result<&NodeConfig, &ConfigError> {
+        self.0.as_ref()
+    }
+
+    /// What `mesh24` may do.
+    pub const fn mesh24(&self) -> BandVerdict<&Mesh24Plan> {
+        match &self.0 {
+            Ok(config) => config.mesh24.as_ref(),
+            Err(_) => BandVerdict::Down(DownReason::Unreadable),
+        }
+    }
+
+    /// What `mesh5` may do.
+    pub const fn mesh5(&self) -> BandVerdict<&Mesh5Plan> {
+        match &self.0 {
+            Ok(config) => config.mesh5.as_ref(),
+            Err(_) => BandVerdict::Down(DownReason::Unreadable),
+        }
+    }
+}
+
+/// Validates the configuration from the content of its files (05 §5, ADR-076, ADR-077).
+pub fn assess(inputs: &Inputs<'_>) -> Assessment {
+    Assessment(read(inputs))
+}
+
+/// Where [`load`] reads the four files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paths {
+    /// `defaults.toml`.
+    pub defaults: PathBuf,
+    /// `node.toml`.
+    pub node: PathBuf,
+    /// `mesh-passphrase`.
+    pub passphrase: PathBuf,
+    /// `profiles.json`.
+    pub profiles: PathBuf,
+}
+
+impl Paths {
+    /// The paths on a node.
+    #[must_use]
+    pub fn standard() -> Self {
+        Self {
+            defaults: DEFAULTS_PATH.into(),
+            node: NODE_PATH.into(),
+            passphrase: PASSPHRASE_PATH.into(),
+            profiles: PROFILES_PATH.into(),
+        }
+    }
+}
+
+/// Reads the files and validates them. A missing `node.toml` or passphrase file is a fresh node,
+/// not an error; any other read failure keeps both bands down.
+pub fn load(paths: &Paths) -> Assessment {
+    let read_all = || -> Result<Assessment, ConfigError> {
+        let defaults = read_text(&paths.defaults)?;
+        let profiles = read_text(&paths.profiles)?;
+        let node = read_optional(&paths.node)?
+            .map(|bytes| {
+                String::from_utf8(bytes).map_err(|e| {
+                    io_error(&paths.node, io::Error::new(io::ErrorKind::InvalidData, e))
+                })
+            })
+            .transpose()?;
+        let passphrase = read_optional(&paths.passphrase)?;
+        Ok(assess(&Inputs {
+            defaults_toml: &defaults,
+            node_toml: node.as_deref(),
+            passphrase: passphrase.as_deref(),
+            profiles_json: &profiles,
+        }))
+    };
+    read_all().unwrap_or_else(|e| Assessment(Err(e)))
+}
+
+fn io_error(path: &Path, source: io::Error) -> ConfigError {
+    ConfigError::Io {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+fn read_text(path: &Path) -> Result<String, ConfigError> {
+    std::fs::read_to_string(path).map_err(|e| io_error(path, e))
+}
+
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, ConfigError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_error(path, e)),
+    }
+}
+
+/// The settings of one band, required after the merge.
+struct BandInput {
+    enabled: bool,
+    settings: BandSettings,
+}
+
+fn band_input(band: Band, merged: &MergedBand) -> Result<BandInput, ConfigError> {
+    let missing = |field: &'static [&'static str; 2]| match band {
+        Band::Mesh24 => ConfigError::Missing(field[0]),
+        Band::Mesh5 => ConfigError::Missing(field[1]),
+    };
+    Ok(BandInput {
+        enabled: merged
+            .enabled
+            .ok_or_else(|| missing(&["radio.mesh24.enabled", "radio.mesh5.enabled"]))?,
+        settings: BandSettings {
+            antenna_gain: merged.antenna_gain_dbi.ok_or_else(|| {
+                missing(&[
+                    "radio.mesh24.antenna_gain_dbi",
+                    "radio.mesh5.antenna_gain_dbi",
+                ])
+            })?,
+            feed_loss: merged.feed_loss_db.ok_or_else(|| {
+                missing(&["radio.mesh24.feed_loss_db", "radio.mesh5.feed_loss_db"])
+            })?,
+            tx_request: merged.tx_power_dbm,
+        },
+    })
+}
+
+fn read(inputs: &Inputs<'_>) -> Result<NodeConfig, ConfigError> {
+    let profiles =
+        ShippedProfiles::from_json(inputs.profiles_json).map_err(ConfigError::Profiles)?;
+    let defaults = DefaultsFile::parse(inputs.defaults_toml).map_err(ConfigError::Defaults)?;
+    let overrides = match inputs.node_toml {
+        Some(text) => NodeFile::parse(text).map_err(ConfigError::Node)?,
+        None => NodeFile::default(),
+    };
+    let merged = Merged::new(defaults, overrides);
+    let name = merged
+        .node
+        .profile
+        .ok_or(ConfigError::Missing("node.profile"))?;
+    let profile = profiles
+        .get(name)
+        .ok_or(ConfigError::ProfileNotShipped(name))?;
+    let mesh24 = band_input(Band::Mesh24, merged.radio.get(Band::Mesh24))?;
+    let mesh5 = band_input(Band::Mesh5, merged.radio.get(Band::Mesh5))?;
+
+    let passphrase = match inputs.passphrase {
+        None => Err(PassphraseProblem::Missing),
+        Some(content) => Passphrase::from_file_content(content).map_err(PassphraseProblem::Invalid),
+    };
+    let mesh = match (&merged.mesh.name, passphrase) {
+        (Some(name), Ok(passphrase)) => Ok(MeshCredentials {
+            id: name.mesh_id(),
+            passphrase,
+        }),
+        (Some(_), Err(problem)) => Err(Unprovisioned::Passphrase(problem)),
+        (None, Ok(_)) => Err(Unprovisioned::MeshName),
+        (None, Err(problem)) => Err(Unprovisioned::MeshNameAndPassphrase(problem)),
+    };
+    let node = &merged.node;
+
+    let mesh24 =
+        band_verdict(Band::Mesh24, &mesh24, &mesh, node, profile).map(|(mesh, settings)| {
+            Mesh24Plan {
+                mesh,
+                rules: profile.mesh24().clone(),
+                settings,
+            }
+        });
+    let mesh5 =
+        band_verdict(Band::Mesh5, &mesh5, &mesh, node, profile).map(|(mesh, settings)| Mesh5Plan {
+            mesh,
+            rules: profile.mesh5().clone(),
+            settings,
+        });
+
+    Ok(NodeConfig {
+        profile: name,
+        node_id: node.id,
+        callsign: node.callsign.clone(),
+        mounting: node.mounting,
+        mesh_name: merged.mesh.name.clone(),
+        mesh24: into_verdict(mesh24),
+        mesh5: into_verdict(mesh5),
+        sections: merged.sections,
+    })
+}
+
+fn into_verdict<P>(result: Result<P, DownReason>) -> BandVerdict<P> {
+    match result {
+        Ok(plan) => BandVerdict::Run(plan),
+        Err(reason) => BandVerdict::Down(reason),
+    }
+}
+
+/// The verdict for one band, reasons in the precedence of [`DownReason`].
+fn band_verdict(
+    band: Band,
+    input: &BandInput,
+    mesh: &Result<MeshCredentials, Unprovisioned>,
+    node: &files::NodeSection,
+    profile: &Profile,
+) -> Result<(MeshCredentials, BandSettings), DownReason> {
+    if !input.enabled {
+        return Err(DownReason::DisabledInImage);
+    }
+    let mesh = mesh
+        .as_ref()
+        .map_err(|gap| DownReason::NotProvisioned(*gap))?;
+    match (profile.callsign_id(), &node.callsign) {
+        (CallsignId::Required, None) => return Err(DownReason::CallsignRequired),
+        (CallsignId::Required, Some(_)) | (CallsignId::NotRequired, _) => {}
+    }
+    match (band, node.mounting) {
+        // 05 §5.4: without a mounting, mesh24 runs and mesh5 stays down.
+        (Band::Mesh5, None) => return Err(DownReason::MountingUnset),
+        (Band::Mesh24, None) => {}
+        (band, Some(mounting)) => {
+            if !profile.mountings().allows(mounting, band) {
+                return Err(DownReason::MountingForbids(mounting));
+            }
+        }
+    }
+    let negative_gain = input.settings.antenna_gain.value() < A6_MIN_GAIN_DBI;
+    let negative_loss = input.settings.feed_loss.value() < A6_MIN_FEED_LOSS_DB;
+    match (negative_gain, negative_loss) {
+        (true, true) => return Err(DownReason::Antenna(AntennaFault::NegativeGainAndFeedLoss)),
+        (true, false) => return Err(DownReason::Antenna(AntennaFault::NegativeGain)),
+        (false, true) => return Err(DownReason::Antenna(AntennaFault::NegativeFeedLoss)),
+        (false, false) => {}
+    }
+    Ok((mesh.clone(), input.settings))
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c2580a31b43799362610a58c2339c4b4173e4432f8ac22ad2f5059f626d7a443 # shrinks to d_id = None, o_id = None, d_mount = Some(Uas), o_mount = Some(Ground), o_gain = None, o_loss = None, d_tx = None, o_tx = None
+cc 6347656d99e5aa8bd2734fe4c2aa2f0f12ec3771068213a5d5308a1dad8b2d96 # shrinks to lines = ["[mesh]\nname = \"alpha\"\n"], passphrase = Some([99, 111, 114, 114, 101, 99, 116, 32, 104, 111, 114, 115, 101, 32, 98, 97, 116, 116, 101, 114, 121])

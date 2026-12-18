@@ -35,8 +35,8 @@ pkgs.runCommand "eval-sim-node"
     expected = {
         "node": {"profile": "etsi"},
         "radio": {
-            "mesh24": {"antenna_gain_dbi": 5.0, "feed_loss_db": 0.0},
-            "mesh5": {"antenna_gain_dbi": 5.0, "feed_loss_db": 0.0},
+            "mesh24": {"enabled": True, "antenna_gain_dbi": 5.0, "feed_loss_db": 0.0},
+            "mesh5": {"enabled": True, "antenna_gain_dbi": 5.0, "feed_loss_db": 0.0},
         },
         "cot": {"format": "protobuf"},
         "audio": {"accessory_power": False},

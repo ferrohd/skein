@@ -99,6 +99,8 @@ let
     "serde"
     "serde_json"
     "thiserror"
+    # ADR-077: node.toml and defaults.toml are parsed here (S1.04b).
+    "toml"
   ];
   commonDeps = lib.concatMap lib.attrNames (
     depTables [ "dependencies" "build-dependencies" ] manifests.skein-common

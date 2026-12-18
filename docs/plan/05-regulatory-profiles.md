@@ -348,6 +348,7 @@ channels); `skein-radiod` tears down both mesh interfaces, loads the regdb, appl
 
 | Situation | Behaviour |
 |---|---|
+| Band disabled in the image (`skein.radios.wifi.<band>.enable = false`) | that band is never started (ADR-077) |
 | Mesh name or passphrase missing (first boot, after factory reset) | both bands down; the dashboard (over the EUD port) asks for them (ADR-076) |
 | `node.toml` unreadable (syntax error, unknown key, wrong type or value) | both bands down; error on the dashboard; no fallback to the Nix defaults (ADR-076) |
 | `mounting` unset (e.g. after provisioning) | `mesh24` runs; `mesh5` not started; dashboard banner until the mounting is set |

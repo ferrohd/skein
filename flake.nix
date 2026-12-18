@@ -109,6 +109,35 @@
     {
       formatter = forAllSystems ({ treefmt, ... }: treefmt.config.build.wrapper);
 
+      # `nix run .#update-fixtures` from the repository root rewrites the Rust test fixtures that
+      # are generated from Nix (nix/fixtures.nix, ADR-077).
+      apps.x86_64-linux.update-fixtures =
+        let
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+          fixtures = import ./nix/fixtures.nix {
+            inherit pkgs;
+            nixosConfiguration = self.nixosConfigurations.sim-node;
+          };
+          script = pkgs.writeShellApplication {
+            name = "update-fixtures";
+            text = ''
+              if [ ! -f flake.nix ] || [ ! -d crates/skein-common ]; then
+                echo "update-fixtures: run from the repository root" >&2
+                exit 1
+              fi
+            ''
+            + pkgs.lib.concatMapStrings (f: ''
+              install -m 0644 ${f.generated} ${f.path}
+              echo "updated ${f.path}"
+            '') fixtures;
+          };
+        in
+        {
+          type = "app";
+          program = "${script}/bin/update-fixtures";
+          meta.description = "Rewrite the Rust test fixtures generated from Nix";
+        };
+
       nixosModules.skein = ./nix/modules/skein;
 
       nixosConfigurations.sim-node = nixpkgs.lib.nixosSystem {
@@ -214,9 +243,14 @@
             inherit (pkgs) lib;
             nixosConfiguration = self.nixosConfigurations.sim-node;
           };
-          profiles-fixture = import ./nix/tests/profiles-fixture.nix {
+          rust-fixtures = import ./nix/tests/rust-fixtures.nix {
             inherit pkgs;
-            nixosConfiguration = self.nixosConfigurations.sim-node;
+            inherit (pkgs) lib;
+            src = self;
+            fixtures = import ./nix/fixtures.nix {
+              inherit pkgs;
+              nixosConfiguration = self.nixosConfigurations.sim-node;
+            };
           };
           regdb-dfs = import ./nix/tests/regdb-dfs.nix {
             inherit pkgs;

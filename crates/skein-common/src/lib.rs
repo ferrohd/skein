@@ -10,6 +10,8 @@
 //! and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Code shared by the daemons
 //! (supervision, watchdog, Unix-socket HTTP, metrics) belongs in `skein-runtime`.
 
+pub mod config;
+pub mod name;
 pub mod regulatory;
 pub mod units;
 
