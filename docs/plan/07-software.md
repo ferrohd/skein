@@ -140,9 +140,11 @@ skein = {
 };
 ```
 
-The module writes `/etc/skein/defaults.toml` (read-only, from Nix). Runtime overrides live in `/persist/skein/node.toml` (§9).
-Effective config = defaults ⊕ overrides, validated by `skein-common::config` with the same rules as the Nix
-assertions (T8 checks parity, T28 checks enforcement). Assertions (data in 05):
+The module writes `/etc/skein/defaults.toml` (read-only, from Nix) and `/etc/skein/profiles.json` (every shipped
+profile; the runtime trusts it — the checks ran at build — and only parses it strictly, ADR-076). Runtime overrides live in
+`/persist/skein/node.toml` (§9).
+Effective config = defaults ⊕ overrides; `skein-common::config` validates the node settings at runtime with the same
+rules the Nix assertions apply to the defaults (T8, T28). Profile data is checked by Nix only (ADR-076). Assertions (data in 05):
 
 - `profile == "etsi"` (v1, regdomain `IT` only); `mounting` ∈ {`ground`, `uas`} or unset; per band
   `antenna_gain_dbi ≥ 0` (default 5 dBi, bundled antennas — verify; card antenna-gain limits per V-HW-11; AW7916 FCC
@@ -263,7 +265,7 @@ error in the checks; `unsafe` only in FFI wrappers.
 
 | Crate | Kind | Responsibility |
 |---|---|---|
-| `skein-common` | lib | pure, synchronous code (ADR-075): config schema + validation (etsi/mounting rules, TX power formula; parity with Nix assertions), hashed DFS pair sequence from the mesh ID, node IDs, addresses (`10.73.N.x`) and deterministic MACs, units, secret types; no async runtime, HTTP, protobuf, netlink, GStreamer or systemd dependencies (`checks.crate-deps`) |
+| `skein-common` | lib | pure, synchronous code (ADR-075): profile parser (`profiles.json`, no re-check: profile data is checked by Nix only, ADR-076), node config schema + validation (mounting rules, antenna data; same rules as the Nix assertions on the defaults), TX power formula, hashed DFS pair sequence from the mesh ID, node IDs, addresses (`10.73.N.x`) and deterministic MACs, units, secret types; no async runtime, HTTP, protobuf, netlink, GStreamer or systemd dependencies (`checks.crate-deps`) |
 | `skein-runtime` | lib | shared daemon code (ADR-075, created with S3.01): task supervision and shutdown, main-loop health → systemd watchdog (§8.1), Unix-socket HTTP server (`/status`, `/metrics`, `/events`) and client with retry/backoff (§7), Prometheus registry helpers, journald logging setup |
 | `skein-proto` | lib | protobuf definitions: gossip envelope and messages (§7.5), TAK protobuf (takproto) for cotd |
 | `skein-radiod` | bin | reconciler: profile + mounting → regdb/country, phys, TX power, coverage class, `mesh5` DFS pair (CAC, radar moves), wpa_supplicant configs (`mesh24`, `mesh5`), `mesh_nolearn` via `iw`, MACs, MTU, batman options, bridge (incl. `usb0` mdb entries), anycast service IP, nftables (filters incl. service-IP isolation, DSCP rewrite, container CS1, gateway NAT), tc caps, dnsmasq; gateway uplink health; gateway selection → default route (§7.6); nl80211/cfg80211 only, driver specifics in quirk modules `mt7915e`, `mt7996e`, `ath12k` (driver reload §8.1) |
@@ -548,7 +550,8 @@ prometheus-node-exporter (wifi collector).
 
 ### 8.2 Factory reset
 - Wipes `/persist` (node.toml, SSH host keys, mesh passphrase, node identity) and the `containers` partition; both
-  root slots, ESP and A/B state are kept. Next boot runs on Nix defaults (node ID re-derived; mounting unset).
+  root slots, ESP and A/B state are kept. Next boot runs on Nix defaults (node ID re-derived; mounting unset; no mesh name or
+  passphrase, so both bands stay down until the node is provisioned again, ADR-076).
 - Triggers: dashboard action (with confirmation) and `skeinctl` (USB-C local access is trusted) → reboot → wipe in
   early boot before `/persist` is mounted; a "factory reset" boot-menu entry (systemd-boot) on `evk` and `x86-bench`
   for recovery without network; v2 also the volume knob pressed at power-on.
@@ -558,13 +561,16 @@ prometheus-node-exporter (wifi collector).
 ```toml
 [node]
 id = 7
-# callsign = "IU0XYZ"        # optional in etsi (CoT, RTCP NAME, gossip); unset → CoT callsign `skein-N`
+# callsign = "IU0XYZ"        # optional in etsi (CoT, RTCP NAME, gossip); unset → CoT callsign `skein-N`;
+                             # 1–32 bytes UTF-8 without control characters (ADR-076)
 profile = "etsi"             # only profile in v1
 mounting = "ground"          # ground | uas; unset → mesh24 only, mesh5 down + dashboard banner; uas → mesh5 off (05)
 
 [mesh]
-name = "alpha"               # mesh ID suffix (both bands); the mesh ID hash selects the mesh5 pair sequence (§7.6)
-passphrase = "…"             # SAE; HMAC key source for gossip (salt = mesh ID)
+name = "alpha"               # mesh ID suffix (both bands); the mesh ID hash selects the mesh5 pair sequence (§7.6);
+                             # 1–26 bytes UTF-8 without control characters, case-sensitive (ADR-076)
+# The SAE passphrase (also the gossip HMAC key source) is not here: /persist/skein/mesh-passphrase, 8–63
+# printable ASCII characters, readable only by skein-radiod and skein-gossipd (ADR-076).
 
 [radio.mesh24]
 antenna_gain_dbi = 5.0       # default 5 dBi (bundled antennas, verify); >= 0
@@ -607,6 +613,10 @@ nmea = true                  # NMEA GGA+RMC ≥ 1 Hz to an Android EUD (UDP 4349
                              # GNSS fix; iTAK has no network GPS input
 # Gadget (NCM + ECM fallback, self-powered) and host MAC (24AA02E48 EUI-48) are not configurable (§7.4).
 ```
+
+Without a mesh name and passphrase (first boot, after a factory reset) both bands stay down. A `node.toml` that cannot
+be read (syntax error, unknown key, wrong type or value) keeps both bands down with an error on the dashboard; there is
+no fallback to the Nix defaults (ADR-076). The dashboard only writes validated files.
 
 Channels are not configured per node: no per-node channel or width override in v1. `mesh24` is fixed (1+5); `mesh5`
 follows the mesh ID hash and DFS events (§7.6).

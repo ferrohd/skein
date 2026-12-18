@@ -1,4 +1,4 @@
-# ADR-075 Pure `skein-common`, daemon code in `skein-runtime`
+# ADR-075 Pure `skein-common`, daemon code in `skein-runtime` **[Amended by ADR-076]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-18

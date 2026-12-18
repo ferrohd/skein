@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Build-time regulatory check cases (05 §4, ADR-072; tests T8/T28). Plain data, so the runtime
-# validator (S1.04) can replay the same cases and must reach the same verdicts.
+# Build-time regulatory check cases (05 §4, ADR-072; tests T8/T28). Profile data is checked only here,
+# at build time (ADR-076).
 #
 # Fields:
 #   name          unique case name

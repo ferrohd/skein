@@ -124,16 +124,17 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S1.01 | NixOS module skeleton `skein.*` (07 §4): platform, node, mounting, profile, radios, network, qos, services, ssh; writes `/etc/skein/defaults.toml` | S0.12 | eval test builds a `sim-node` config |
 | S1.02 | `profiles.nix`: `etsi` data (05 §2.1, §3) incl. `allowedPairs`, CAC, power, batman timers, mesh link settings; L5 `fcc`/`ham-us` data (05 §6) | S1.01 | eval tests read expected values |
 | S1.03 | Nix assertions A1–A15 (05 §4) + negative eval tests (T8) | S1.02 | every invalid combo fails evaluation in a test |
-| S1.04 | `skein-common::config`: schema for defaults + `node.toml` overrides (07 §9), merge, validation mirroring A1–A15; property tests | S1.03 | T8 parity test: same verdict as Nix for generated cases |
+| S1.04a | `skein-common::regulatory`: strict parser of `/etc/skein/profiles.json` (written by Nix) into typed profile data; no regulatory re-check at runtime (ADR-076); fixture kept equal to the Nix output | S1.03 | Rust tests parse the fixture to the values of 05; `checks.profiles-fixture` green |
+| S1.04b | `skein-common::config`: `defaults.toml` + `node.toml` schema (node, mesh, radio sections typed; other sections raw until their tasks), merge, mesh passphrase file, node checks A1/A4/A6/A14, per-band verdict incl. unprovisioned and unreadable cases (ADR-076); property tests | S1.04a | T8 parity incl. A6 and node cases; property tests (merge; no band enabled from invalid input) |
 | S1.05 | `chan-seq-v1` (ADR-060) in `skein-common` + golden vectors (mesh IDs → sequences) + uniformity test over many IDs | S0.06 | vectors stable; χ² uniformity test passes |
 | S1.06 | Addressing/identity helpers: node ID derivation (SoC UID / DMI UUID hash, B4), deterministic MACs (04 §9), `10.73.N.x`, anycast IP, MAC→N decoding | S0.06 | unit tests incl. round-trip MAC↔N |
-| S1.07 | TX power formula (05 §2.3, ADR-063 total semantics, B15 clamps, `maxConductedDbm` for L5) | S1.04 | table-driven tests per profile/mounting |
+| S1.07 | TX power formula (05 §2.3, ADR-063 total semantics, B15 clamps, `maxConductedDbm` for L5) | S1.04b | table-driven tests per profile/mounting |
 | S1.08 | `linux-skein` (latest stable) with config fragments: mac80211_hwsim, nftables bridge, sch_fq_codel, act_police, erofs, dm-verity, USB gadget, wave5/CSI-RX (for later), watchdog, PPS | S0.10 | kernel builds; `modinfo mac80211_hwsim` in VM test |
 | S1.09 | batman-adv out-of-tree module package (pinned) loaded via NixOS; in-tree disabled | S1.08 | VM test: `batctl -v` shows pinned version |
 | S1.10 | wpa_supplicant 2.12 with OpenWrt patches 010/011/012/464/301 (ADR-063) | S0.04 | builds; patch list documented |
 | S1.11 | wmediumd Mininet-WiFi fork package (ADR-063) | S0.04 | `wmediumd -h` in VM; wserver socket created |
 | S1.12 | `platform/sim.nix` container node profile (lean: no dashboard by default, shared store) | S1.01 | evaluates; closure size reported |
-| S1.13 | CI: eval/assertion tests job + package builds in `ci.yml`; close M1a | S1.03–S1.12 | CI green |
+| S1.13 | CI: eval/assertion tests job + package builds in `ci.yml`; close M1a | S1.03, S1.04a, S1.04b, S1.05–S1.12 | CI green |
 
 ### S2 — Simulator (`M1b`)
 | ID | Title | Dep | Acceptance |
@@ -159,7 +160,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 ### S3 — Networking core: `skein-radiod` (`M1c`)
 | ID | Title | Dep | Acceptance |
 |---|---|---|---|
-| S3.01 | `skein-runtime` crate (ADR-075: supervision, watchdog, Unix-socket HTTP, metrics) + radiod skeleton: config load (S1.04), desired-state model, reconcile loop, Unix-socket HTTP API (`/status`, `/state`, `/apply`), Prometheus, `sd_notify` + `WatchdogSec` | S2.17 | unit tests; service starts in VM |
+| S3.01 | `skein-runtime` crate (ADR-075: supervision, watchdog, Unix-socket HTTP, metrics) + radiod skeleton: config load (S1.04b), desired-state model, reconcile loop, Unix-socket HTTP API (`/status`, `/state`, `/apply`), Prometheus, `sd_notify` + `WatchdogSec` | S2.17 | unit tests; service starts in VM |
 | S3.02 | nl80211 layer (neli / wl-nl80211): phy discovery, mesh-point interface create, channel/width, txpower (S1.07), coverage class (max of bands), `mesh_nolearn` | S3.01 | VM test on hwsim: interfaces configured as expected |
 | S3.03 | Driver quirk-module trait + implementations: `hwsim`, `mt7915e` (stub), `mt7996e` (stub), `ath12k` (stub) (ADR-063) | S3.02 | trait unit tests; hwsim quirk used in sim |
 | S3.04 | wpa_supplicant config generation per band (04 §4) + supervised processes + ctrl-socket events (peer up/down) | S3.02 | 3-node mesh formed by radiod (replaces S2.03 static mesh) |
@@ -284,7 +285,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | A6.01 | (optional, owner-triggered) Phones in the sim: host USB-C Ethernet adapter bridged into a sim node's EUD namespace; ATAK/iTAK smoke test | A5.01 | manual checklist |
 | A7.01 | Sim acceptance: AT-v1 software steps runnable in sim (PLI, GeoChat, PTT incl. Mumble, video auto entry, failover, gateway, update/rollback in VM); tag `v0.2.0-simapps` | A5.01 | report + owner sign-off |
 
-Totals: S0 12 · S1 13 · S2 17 · S3 15 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **133 issues**
+Totals: S0 12 · S1 14 · S2 17 · S3 15 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **134 issues** (S1.04 split into S1.04a/b, ADR-076)
 (agents may split larger ones; expect ~150–200 after splitting).
 
 ---

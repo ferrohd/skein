@@ -9,7 +9,7 @@ Usage (from the repository root, with an authenticated `gh`):
     tools/gh-backlog --repo owner/name  # target another repository
 
 The script is idempotent: labels are upserted, milestones and issues are created only if missing
-(issues are matched by their "[TASK-ID]" title prefix). Dependencies ("Dep" column) are rendered as
+(issues are matched by their "[TASK-ID]" title prefix; IDs may carry a split suffix, e.g. S1.04a). Dependencies ("Dep" column) are rendered as
 issue references when the referenced issue exists or is created earlier in the same run.
 """
 
@@ -35,11 +35,11 @@ PHASE_AREA = {
     "A5": "area:nix", "A6": "area:sim", "A7": "area:sim",
 }
 AREA_OVERRIDES = {"S4.07": "area:linkd", "S4.08": "area:linkd", "S4.09": "area:linkd", "S4.10": "area:linkd",
-                  "S7.09": "area:ctl", "S0.02": "area:docs", "S0.11": "area:docs", "S1.04": "area:proto",
+                  "S7.09": "area:ctl", "S0.02": "area:docs", "S0.11": "area:docs",
                   "S4.01": "area:proto"}
 # risk:high = kernel, regulatory, security, data loss (AGENTS.md).
 RISK_HIGH_PREFIXES = ("S5.",)
-RISK_HIGH_IDS = {"S1.02", "S1.03", "S1.07", "S3.05", "S3.06", "S4.03", "S8.06", "S8.08"}
+RISK_HIGH_IDS = {"S1.02", "S1.03", "S1.04a", "S1.04b", "S1.07", "S3.05", "S3.06", "S4.03", "S8.06", "S8.08"}
 
 LABELS = {
     "needs-decision": ("d93f0b", "Agent stopped: a value or decision is missing from docs/plan"),
@@ -52,7 +52,7 @@ AREAS = ["nix", "sim", "radiod", "gossipd", "linkd", "batman", "gateway", "dashb
          "cotd", "pttd", "videod", "eudd", "docs", "ci"]
 PHASES = [f"S{i}" for i in range(11)] + [f"A{i}" for i in range(1, 8)] + [f"H{i}" for i in range(11)]
 
-ROW_RE = re.compile(r"^\|\s*([SA]\d+\.\d+)\s*\|")
+ROW_RE = re.compile(r"^\|\s*([SA]\d+\.\d+[a-z]?)\s*\|")
 HEADING_RE = re.compile(r"^###\s+(.*?)\(`(M[^`]*)`\)")
 MILESTONE_RE = re.compile(r"^\|\s*[^|]+\|\s*`(M[^`]+)`\s*\|\s*([^|]+)\|\s*([^|]+)\|")
 
@@ -84,7 +84,7 @@ def expand_deps(text: str) -> list[str]:
             phase, start, _, end = m.group(1), int(m.group(2)), m.group(3), int(m.group(4))
             deps += [f"{phase}.{i:02d}" for i in range(start, end + 1)]
             continue
-        m = re.fullmatch(r"([SA]\d+\.\d+)", token)
+        m = re.fullmatch(r"([SA]\d+\.\d+[a-z]?)", token)
         if m:
             deps.append(m.group(1))
     return deps
@@ -201,7 +201,7 @@ def main() -> int:
                              "--json", "number,title"))
     refs: dict[str, int] = {}
     for it in existing:
-        m = re.match(r"^\[([SA]\d+\.\d+)\]", it["title"])
+        m = re.match(r"^\[([SA]\d+\.\d+[a-z]?)\]", it["title"])
         if m:
             refs[m.group(1)] = it["number"]
     created = 0

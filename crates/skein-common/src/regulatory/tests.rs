@@ -1,0 +1,324 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of the profile parser on the real `profiles.json` written by Nix. The fixture is kept
+//! equal to the file Nix generates by the flake check `profiles-fixture`, so a schema change on
+//! either side fails CI.
+
+use std::num::NonZeroU64;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::units::Dbm;
+
+const FIXTURE: &str = include_str!("../../tests/fixtures/profiles.json");
+
+fn fixture() -> Value {
+    serde_json::from_str(FIXTURE).expect("fixture is JSON")
+}
+
+/// The fixture with the value at `pointer` (JSON pointer) replaced.
+fn with(pointer: &str, value: Value) -> Value {
+    let mut file = fixture();
+    *file
+        .pointer_mut(pointer)
+        .expect("pointer exists in the fixture") = value;
+    file
+}
+
+/// The fixture with a new key `key` in the object at `parent`.
+fn adding(parent: &str, key: &str, value: Value) -> Value {
+    let mut file = fixture();
+    file.pointer_mut(parent)
+        .and_then(Value::as_object_mut)
+        .expect("parent is an object")
+        .insert(key.to_owned(), value);
+    file
+}
+
+/// The fixture with the key at `pointer` removed.
+fn without(pointer: &str) -> Value {
+    let mut file = fixture();
+    let (parent, key) = pointer.rsplit_once('/').expect("pointer has a parent");
+    file.pointer_mut(parent)
+        .and_then(Value::as_object_mut)
+        .expect("parent is an object")
+        .remove(key)
+        .expect("key exists");
+    file
+}
+
+fn parse(file: &Value) -> Result<ShippedProfiles, ProfileFileError> {
+    ShippedProfiles::from_json(&file.to_string())
+}
+
+fn etsi(shipped: &ShippedProfiles) -> &Profile {
+    shipped.get(ProfileName::Etsi).expect("etsi is shipped")
+}
+
+// Expected values are the ones written in 05 §2.1 and §3, not taken from the Nix data.
+#[test]
+fn shipped_etsi_has_the_values_of_the_plan() {
+    let shipped = ShippedProfiles::from_json(FIXTURE).expect("the shipped profiles parse");
+    let p = etsi(&shipped);
+
+    assert_eq!(p.regdomain().as_str(), "IT");
+    assert_eq!(p.regdb(), Regdb::Upstream);
+    assert_eq!(p.security(), LinkSecurity::Sae);
+    assert_eq!(p.callsign_id(), CallsignId::NotRequired);
+    assert_eq!(p.encrypted_traffic(), EncryptedTraffic::Silent);
+    assert_eq!(p.gateway(), Gateway::Allowed);
+
+    assert_eq!(p.mesh24().channel().number(), 1);
+    assert_eq!(p.mesh24().block(), FreqRange::mhz(2402, 2442));
+    assert_eq!(p.mesh24().max_eirp(), Some(Dbm::from_whole(20)));
+    assert_eq!(p.mesh24().max_conducted(), None);
+    assert_eq!(p.mesh24().dfs(), Dfs::Off);
+
+    let pairs: Vec<String> = p
+        .mesh5()
+        .pairs()
+        .as_slice()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(pairs, ["100+104", "108+112", "132+136"]);
+    assert_eq!(p.mesh5().selection(), ChannelSelection::MeshIdHash);
+    assert_eq!(p.mesh5().max_eirp(), Some(Dbm::from_whole(27)));
+    assert_eq!(
+        p.mesh5().dfs(),
+        Dfs::On {
+            cac: Duration::from_secs(60)
+        }
+    );
+
+    assert!(p.mountings().allows(Mounting::Ground, Band::Mesh24));
+    assert!(p.mountings().allows(Mounting::Ground, Band::Mesh5));
+    assert!(p.mountings().allows(Mounting::Uas, Band::Mesh24));
+    assert!(!p.mountings().allows(Mounting::Uas, Band::Mesh5));
+
+    let link = p.link();
+    assert_eq!(
+        link.beacon_interval().as_duration(),
+        Duration::from_micros(204_800)
+    );
+    let rates: Vec<u64> = link.basic_rates_mbps().iter().map(|r| r.get()).collect();
+    assert_eq!(rates, [6, 12, 24]);
+    assert_eq!(link.mcast_rate_mbps().get(), 24);
+    assert_eq!(link.rssi_threshold(Band::Mesh24), Dbm::from_whole(-80));
+    assert_eq!(link.rssi_threshold(Band::Mesh5), Dbm::from_whole(-82));
+    assert_eq!(
+        link.distance_m(Band::Mesh24),
+        NonZeroU64::new(5000).expect("non-zero")
+    );
+    assert_eq!(
+        link.distance_m(Band::Mesh5),
+        NonZeroU64::new(3000).expect("non-zero")
+    );
+    assert_eq!(link.max_peer_links().get(), 16);
+    assert_eq!(link.plink_timeouts().get(), 255);
+    assert_eq!(link.max_inactivity(), Duration::from_secs(30));
+
+    assert_eq!(p.batman().orig_interval(), Duration::from_secs(1));
+    assert_eq!(
+        p.batman().elp_interval(Band::Mesh24),
+        Duration::from_secs(1)
+    );
+    assert_eq!(p.batman().elp_interval(Band::Mesh5), Duration::from_secs(1));
+    assert_eq!(p.gossip_interval(), Duration::from_secs(10));
+}
+
+#[test]
+fn the_shipped_set_is_closed() {
+    let shipped = ShippedProfiles::from_json(FIXTURE).expect("the shipped profiles parse");
+    assert_eq!(
+        shipped.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+        [ProfileName::Etsi]
+    );
+    assert!(shipped.get(ProfileName::Fcc).is_none());
+
+    let mut file = fixture();
+    file["fcc"] = file["etsi"].clone();
+    assert!(parse(&file).is_err(), "fcc is not shipped in v1");
+}
+
+#[test]
+fn malformed_structure_is_rejected() {
+    let cases = [
+        (
+            "unknown key",
+            adding("/etsi/bands/mesh5", "extra", json!(1)),
+        ),
+        (
+            "missing nullable key",
+            without("/etsi/bands/mesh5/maxEirpDbm"),
+        ),
+        ("missing required key", without("/etsi/regdb")),
+        ("width 20", with("/etsi/bands/mesh5/widthMHz", json!(20))),
+        (
+            "fixed selection",
+            with("/etsi/bands/mesh5/channelSelection", json!("fixed")),
+        ),
+        ("lowercase regdomain", with("/etsi/regdomain", json!("it"))),
+        ("unknown regdb", with("/etsi/regdb", json!("custom"))),
+        (
+            "pair of three",
+            with("/etsi/bands/mesh5/allowedPairs", json!([[100, 104, 108]])),
+        ),
+        (
+            "not a 40 MHz pair",
+            with("/etsi/bands/mesh5/allowedPairs", json!([[104, 108]])),
+        ),
+        (
+            "no pairs",
+            with("/etsi/bands/mesh5/allowedPairs", json!([])),
+        ),
+        (
+            "duplicate pair",
+            with(
+                "/etsi/bands/mesh5/allowedPairs",
+                json!([[100, 104], [100, 104]]),
+            ),
+        ),
+        (
+            "2.4 GHz channel 14",
+            with("/etsi/bands/mesh24/channel", json!(14)),
+        ),
+        (
+            "5 GHz channel 201",
+            with("/etsi/bands/mesh5/allowedPairs", json!([[201, 205]])),
+        ),
+        (
+            "fractional CAC",
+            with("/etsi/bands/mesh5/cacS", json!(60.5)),
+        ),
+        ("negative CAC", with("/etsi/bands/mesh5/cacS", json!(-1))),
+        (
+            "zero beacon interval",
+            with("/etsi/mesh/beaconIntTU", json!(0)),
+        ),
+        (
+            "string EIRP",
+            with("/etsi/bands/mesh5/maxEirpDbm", json!("27")),
+        ),
+    ];
+    for (what, file) in cases {
+        assert!(parse(&file).is_err(), "{what} must be rejected");
+    }
+}
+
+#[test]
+fn optional_values_follow_the_nix_types() {
+    // maxConductedDbm has a Nix default (null), so the key may be missing.
+    let file = without("/etsi/bands/mesh24/maxConductedDbm");
+    assert_eq!(
+        etsi(&parse(&file).expect("parses"))
+            .mesh24()
+            .max_conducted(),
+        None
+    );
+
+    // maxEirpDbm may be null (L5 profiles have no EIRP rule on some bands).
+    let file = with("/etsi/bands/mesh5/maxEirpDbm", Value::Null);
+    assert_eq!(
+        etsi(&parse(&file).expect("parses")).mesh5().max_eirp(),
+        None
+    );
+}
+
+#[test]
+fn regulatory_policy_is_not_applied_at_runtime() {
+    // Nix rejects these at build time (05 §4 A2, A3); the parser only checks structure.
+    let file = with("/etsi/bands/mesh5/maxEirpDbm", json!(30));
+    assert!(parse(&file).is_ok());
+    let file = with("/etsi/bands/mesh5/allowedPairs", json!([[116, 120]]));
+    assert!(parse(&file).is_ok());
+}
+
+#[test]
+fn unreadable_files_get_a_stable_kind() {
+    let kind = |text: &str| {
+        ShippedProfiles::from_json(text)
+            .map(|_| ())
+            .map_err(|e| e.kind())
+    };
+    assert_eq!(kind("{"), Err("profile-file-eof"));
+    assert_eq!(kind("{]"), Err("profile-file-syntax"));
+    assert_eq!(kind("{}"), Err("profile-file-data"));
+}
+
+/// Position of each variant in `ALL`. The exhaustive match stops compiling when a variant is
+/// added, so `ALL` and the text forms cannot silently miss it.
+fn profile_name_index(name: ProfileName) -> usize {
+    match name {
+        ProfileName::Etsi => 0,
+        ProfileName::Fcc => 1,
+        ProfileName::HamUs => 2,
+    }
+}
+
+fn regdb_index(regdb: Regdb) -> usize {
+    match regdb {
+        Regdb::Upstream => 0,
+        Regdb::SkeinHam => 1,
+    }
+}
+
+fn channel_selection_index(selection: ChannelSelection) -> usize {
+    match selection {
+        ChannelSelection::MeshIdHash => 0,
+    }
+}
+
+fn band_index(band: Band) -> usize {
+    match band {
+        Band::Mesh24 => 0,
+        Band::Mesh5 => 1,
+    }
+}
+
+#[test]
+fn every_text_enum_round_trips_through_its_names() {
+    for (i, name) in ProfileName::ALL.into_iter().enumerate() {
+        assert_eq!(profile_name_index(name), i, "ProfileName::ALL order");
+        assert_eq!(name.as_str().parse(), Ok(name), "{name}");
+        assert_eq!(
+            serde_json::from_value::<ProfileName>(json!(name.as_str())).ok(),
+            Some(name),
+            "{name}"
+        );
+    }
+    for (i, regdb) in Regdb::ALL.into_iter().enumerate() {
+        assert_eq!(regdb_index(regdb), i, "Regdb::ALL order");
+        assert_eq!(regdb.as_str().parse(), Ok(regdb), "{regdb}");
+        assert_eq!(
+            serde_json::from_value::<Regdb>(json!(regdb.as_str())).ok(),
+            Some(regdb),
+            "{regdb}"
+        );
+    }
+    for (i, selection) in ChannelSelection::ALL.into_iter().enumerate() {
+        assert_eq!(
+            channel_selection_index(selection),
+            i,
+            "ChannelSelection::ALL order"
+        );
+        assert_eq!(selection.as_str().parse(), Ok(selection), "{selection}");
+        let parsed = serde_json::from_value::<ChannelSelection>(json!(selection.as_str())).ok();
+        assert_eq!(parsed, Some(selection), "{selection}");
+    }
+    for (i, band) in Band::ALL.into_iter().enumerate() {
+        assert_eq!(band_index(band), i, "Band::ALL order");
+        assert_eq!(band.as_str().parse(), Ok(band), "{band}");
+    }
+}
+
+#[test]
+fn names_outside_the_lists_are_rejected() {
+    assert!("ETSI".parse::<ProfileName>().is_err());
+    assert!("custom".parse::<Regdb>().is_err());
+    assert!("hash".parse::<ChannelSelection>().is_err());
+    assert!("mesh6".parse::<Band>().is_err());
+}

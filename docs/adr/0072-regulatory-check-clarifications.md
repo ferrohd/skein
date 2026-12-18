@@ -1,4 +1,4 @@
-# ADR-072 Regulatory checks: clarifications for the build-time implementation
+# ADR-072 Regulatory checks: clarifications for the build-time implementation **[Amended by ADR-076]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-18

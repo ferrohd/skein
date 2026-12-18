@@ -24,3 +24,10 @@ path = [".gitignore", "REUSE.toml", ".github/**", "flake.lock", "Cargo.lock"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
 SPDX-License-Identifier = "CC0-1.0"
+
+# Test fixtures generated from the Nix profile data: AGPL-3.0-or-later
+[[annotations]]
+path = ["crates/**/tests/fixtures/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

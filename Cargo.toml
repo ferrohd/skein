@@ -22,6 +22,9 @@ publish = false
 skein-common = { path = "crates/skein-common" }
 clap = { version = "4.6.10", features = ["derive"] }
 prost-build = "0.14.6"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
 
 # Lint policy (AGENTS.md "Rust"). Levels are `warn` so local work is not blocked; the checks deny every warning
 # (CARGO_BUILD_WARNINGS=deny). Per-item exceptions use `#[expect(lint, reason = "…")]`.

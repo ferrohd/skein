@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Build-time regulatory checks (05 §4 as clarified by ADR-072). Pure functions over profile data,
-# used by the NixOS module (assertions) and by the tests in nix/tests/regulatory. The runtime
-# validator in skein-common must reach the same verdicts (T8, S1.04). risk:high.
+# used by the NixOS module (assertions) and by the tests in nix/tests/regulatory. These are the only
+# checks of profile data: the runtime trusts the build-checked profiles.json (ADR-076). risk:high.
 #
 # Every check returns { id, ok, message }; a profile passes when every result is ok.
 { lib }:
