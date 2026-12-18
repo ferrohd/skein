@@ -1,17 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Validated values of the node configuration (07 §9, 04 §9, ADR-076, ADR-077).
+//! Validated values of the node configuration (07 §9, ADR-076, ADR-077); the node ID lives in
+//! [`crate::identity`].
 
 use std::fmt;
 
 use serde::Deserialize;
 use thiserror::Error;
 
-/// Smallest node ID (04 §9).
-const NODE_ID_MIN: u8 = 1;
-/// Largest node ID (04 §9).
-const NODE_ID_MAX: u8 = 254;
 /// Longest callsign in bytes (ADR-076).
 const CALLSIGN_MAX_BYTES: usize = 32;
 /// Prefix of the mesh ID on both bands (04 §4).
@@ -24,41 +21,6 @@ const MESH_NAME_MAX_BYTES: usize = MESH_ID_MAX_BYTES - MESH_ID_PREFIX.len();
 const PASSPHRASE_MIN_CHARS: usize = 8;
 /// Longest mesh passphrase in characters (ADR-076).
 const PASSPHRASE_MAX_CHARS: usize = 63;
-
-/// Node ID N, 1–254 (04 §9): `10.73.N.x` and the `NN` of the deterministic MACs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "i64")]
-pub struct NodeId(u8);
-
-/// A node ID outside 1–254.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("node ID must be {NODE_ID_MIN}–{NODE_ID_MAX}, got {0}")]
-pub struct NodeIdError(i64);
-
-impl NodeId {
-    /// The number N.
-    #[must_use]
-    pub const fn get(self) -> u8 {
-        self.0
-    }
-}
-
-impl TryFrom<i64> for NodeId {
-    type Error = NodeIdError;
-
-    fn try_from(n: i64) -> Result<Self, Self::Error> {
-        match u8::try_from(n) {
-            Ok(id @ NODE_ID_MIN..=NODE_ID_MAX) => Ok(Self(id)),
-            Ok(_) | Err(_) => Err(NodeIdError(n)),
-        }
-    }
-}
-
-impl fmt::Display for NodeId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
 
 /// Free text that is not acceptable as a callsign or mesh name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -236,20 +198,6 @@ impl fmt::Debug for Passphrase {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn node_ids_are_1_to_254() {
-        for (n, ok) in [
-            (0, false),
-            (1, true),
-            (254, true),
-            (255, false),
-            (-1, false),
-            (i64::MAX, false),
-        ] {
-            assert_eq!(NodeId::try_from(n).is_ok(), ok, "node ID {n}");
-        }
-    }
 
     #[test]
     fn mesh_name_limit_leaves_room_for_the_prefix() {

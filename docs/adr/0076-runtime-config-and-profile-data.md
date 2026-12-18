@@ -1,4 +1,4 @@
-# ADR-076 Runtime profile data, provisioning and node.toml handling **[Amended by ADR-077]**
+# ADR-076 Runtime profile data, provisioning and node.toml handling **[Amended by ADR-077; ADR-079: item 4]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-18

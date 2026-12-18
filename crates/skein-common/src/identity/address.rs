@@ -1,0 +1,125 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The address plan (04 §9): mesh subnet, per-node addresses and the anycast service IP.
+
+use std::fmt;
+use std::net::Ipv4Addr;
+
+use super::NodeId;
+
+/// First two octets of every mesh address: `10.73.0.0/16` (04 §9).
+const MESH_OCTET_0: u8 = 10;
+const MESH_OCTET_1: u8 = 73;
+/// Host part of a node's management address `10.73.N.1` (04 §9).
+const MANAGEMENT_HOST: u8 = 1;
+/// First and last host of a node's EUD DHCP pool `10.73.N.100–199` (04 §9).
+const EUD_POOL_FIRST_HOST: u8 = 100;
+const EUD_POOL_LAST_HOST: u8 = 199;
+
+/// The mesh subnet `10.73.0.0/16` (04 §9).
+pub const MESH_SUBNET: Ipv4Prefix =
+    Ipv4Prefix::new(Ipv4Addr::new(MESH_OCTET_0, MESH_OCTET_1, 0, 0), 16);
+
+/// The anycast EUD service IP `10.73.255.254` on `br0` of every node, never on `bat0` (04 §9,
+/// ADR-065). Outside every node's `10.73.N.0/24`, because N ≤ 254.
+pub const SERVICE_IP: Ipv4Addr = Ipv4Addr::new(MESH_OCTET_0, MESH_OCTET_1, 255, 254);
+
+/// An IPv4 prefix: a network address with its host bits zero and a length of 0–32.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ipv4Prefix {
+    network: Ipv4Addr,
+    length: u8,
+}
+
+impl Ipv4Prefix {
+    /// The prefix `network/length`.
+    ///
+    /// # Panics
+    /// If `length` exceeds 32 or `network` has host bits set; only used for constants.
+    #[must_use]
+    pub const fn new(network: Ipv4Addr, length: u8) -> Self {
+        assert!(length <= 32, "IPv4 prefix length above 32");
+        assert!(
+            network.to_bits() & !Self::mask(length) == 0,
+            "host bits set in an IPv4 prefix"
+        );
+        Self { network, length }
+    }
+
+    const fn mask(length: u8) -> u32 {
+        match u32::MAX.checked_shl(32 - length as u32) {
+            Some(mask) => mask,
+            None => 0,
+        }
+    }
+
+    /// The network address.
+    #[must_use]
+    pub const fn network(self) -> Ipv4Addr {
+        self.network
+    }
+
+    /// The prefix length in bits.
+    #[must_use]
+    pub const fn prefix_length(self) -> u8 {
+        self.length
+    }
+
+    /// Whether `address` lies in the prefix.
+    #[must_use]
+    pub const fn contains(self, address: Ipv4Addr) -> bool {
+        address.to_bits() & Self::mask(self.length) == self.network.to_bits()
+    }
+}
+
+impl fmt::Display for Ipv4Prefix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.network, self.length)
+    }
+}
+
+/// A node's EUD DHCP pool `10.73.N.100–199` (04 §9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DhcpPool {
+    node: NodeId,
+}
+
+impl DhcpPool {
+    /// First address of the pool.
+    #[must_use]
+    pub const fn first(self) -> Ipv4Addr {
+        self.node.host(EUD_POOL_FIRST_HOST)
+    }
+
+    /// Last address of the pool (inclusive).
+    #[must_use]
+    pub const fn last(self) -> Ipv4Addr {
+        self.node.host(EUD_POOL_LAST_HOST)
+    }
+
+    /// Whether `address` is in the pool.
+    #[must_use]
+    pub fn contains(self, address: Ipv4Addr) -> bool {
+        (self.first()..=self.last()).contains(&address)
+    }
+}
+
+impl NodeId {
+    /// `10.73.N.host`.
+    const fn host(self, host: u8) -> Ipv4Addr {
+        Ipv4Addr::new(MESH_OCTET_0, MESH_OCTET_1, self.0, host)
+    }
+
+    /// The management address `10.73.N.1` on `br0` (04 §9).
+    #[must_use]
+    pub const fn management_ip(self) -> Ipv4Addr {
+        self.host(MANAGEMENT_HOST)
+    }
+
+    /// The EUD DHCP pool `10.73.N.100–199` (04 §9).
+    #[must_use]
+    pub const fn eud_dhcp_pool(self) -> DhcpPool {
+        DhcpPool { node: self }
+    }
+}

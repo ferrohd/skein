@@ -1,0 +1,84 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Node identity and addressing (03 §8, 04 §9, ADR-079).
+//!
+//! Everything about a node's place in the mesh follows from its [`NodeId`] N: the deterministic
+//! MACs ([`NodeId::mac`]), the management address `10.73.N.1` and the EUD DHCP pool.
+//! The ID itself is set at provisioning (`node.toml` or the image); [`suggest`] only proposes one
+//! derived from the hardware.
+
+use std::fmt;
+
+use serde::Deserialize;
+use thiserror::Error;
+
+mod address;
+mod hardware;
+mod mac;
+
+pub use address::{DhcpPool, Ipv4Prefix, MESH_SUBNET, SERVICE_IP};
+pub use hardware::{
+    HardwareId, MACHINE_ID_PATH, MachineId, MachineIdError, SocUid, SocUidError, read_machine_id,
+    suggest,
+};
+pub use mac::{MacAddress, MacParseError, MacRole};
+
+/// Smallest node ID (04 §9).
+const NODE_ID_MIN: u8 = 1;
+/// Largest node ID (04 §9).
+const NODE_ID_MAX: u8 = 254;
+/// Number of node IDs, the modulus of the suggestion (ADR-079).
+const NODE_ID_COUNT: u8 = NODE_ID_MAX - NODE_ID_MIN + 1;
+
+/// Node ID N, 1–254 (04 §9): `10.73.N.x` and the `NN` of the deterministic MACs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct NodeId(u8);
+
+/// A node ID outside 1–254.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("node ID must be {NODE_ID_MIN}–{NODE_ID_MAX}, got {0}")]
+pub struct NodeIdError(i64);
+
+impl NodeId {
+    /// The node ID `n`, if it is 1–254.
+    #[must_use]
+    pub const fn new(n: u8) -> Option<Self> {
+        match n {
+            NODE_ID_MIN..=NODE_ID_MAX => Some(Self(n)),
+            _ => None,
+        }
+    }
+
+    /// The number N.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+
+    /// Every node ID, ascending.
+    pub fn all() -> impl Iterator<Item = Self> {
+        (NODE_ID_MIN..=NODE_ID_MAX).map(Self)
+    }
+}
+
+impl TryFrom<i64> for NodeId {
+    type Error = NodeIdError;
+
+    fn try_from(n: i64) -> Result<Self, Self::Error> {
+        u8::try_from(n)
+            .ok()
+            .and_then(Self::new)
+            .ok_or(NodeIdError(n))
+    }
+}
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests;

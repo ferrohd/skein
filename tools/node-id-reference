@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Reference implementation of the node-ID suggestion node-id-v1 (ADR-079) and generator of its
+golden vectors.
+
+Independent of the Rust code on purpose: Python standard library only (SHA-256 from hashlib). It
+prints the vectors as JSON (crates/skein-common/tests/fixtures/node-id-v1.json, via
+nix/fixtures.nix).
+"""
+
+import hashlib
+import json
+import sys
+
+DOMAIN = b"skein-node-id-v1"
+NODE_IDS = 254
+
+
+def node_id_v1(hardware):
+    """ADR-079: N = 1 + (first 8 bytes of SHA-256(domain ‖ hardware), big-endian) mod 254."""
+    digest = hashlib.sha256(DOMAIN + hardware).digest()
+    return 1 + int.from_bytes(digest[:8], "big") % NODE_IDS
+
+
+def machine_id_bytes(text):
+    """machine-id(5): 32 lowercase hex digits; the hash takes the 16 bytes they encode."""
+    assert len(text) == 32 and all(c in "0123456789abcdef" for c in text), text
+    return bytes.fromhex(text)
+
+
+def self_test():
+    # FIPS 180-2 B.1: SHA-256("abc").
+    assert hashlib.sha256(b"abc").hexdigest() == (
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    ), "SHA-256"
+    # The reduction by hand: a digest starting with 8 zero bytes gives N = 1.
+    assert 1 + int.from_bytes(bytes(8), "big") % NODE_IDS == 1
+
+
+MACHINE_IDS = [
+    "0123456789abcdef0123456789abcdef",
+    "4c4c4544003910808054b4c04f4b3232",
+    "00000000000000000000000000000001",
+    "ffffffffffffffffffffffffffffffff",
+]
+SOC_UIDS = [
+    "00",
+    "0b54c4ba",
+    "0011223344556677",
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+]
+
+
+def edge_machine_ids():
+    """The first counting machine IDs that give N = 1 and N = 254, so the vectors cover both ends."""
+    found = {}
+    counter = 1
+    while len(found) < 2:
+        text = f"{counter:032x}"
+        n = node_id_v1(machine_id_bytes(text))
+        if n in (1, NODE_IDS) and n not in found:
+            found[n] = text
+        counter += 1
+    return [found[1], found[NODE_IDS]]
+
+
+def case(kind, text, hardware):
+    digest = hashlib.sha256(DOMAIN + hardware).digest()
+    return {
+        "kind": kind,
+        "input": text,
+        "hardwareHex": hardware.hex(),
+        "digest": digest.hex(),
+        "nodeId": node_id_v1(hardware),
+    }
+
+
+def main():
+    self_test()
+    cases = [case("machine-id", t, machine_id_bytes(t)) for t in MACHINE_IDS + edge_machine_ids()]
+    cases += [case("soc-uid", h, bytes.fromhex(h)) for h in SOC_UIDS]
+    assert {c["nodeId"] for c in cases} >= {1, NODE_IDS}, "both ends covered"
+    json.dump({"algorithm": "node-id-v1", "cases": cases}, sys.stdout, indent=2, sort_keys=True)
+    print()
+
+
+if __name__ == "__main__":
+    main()

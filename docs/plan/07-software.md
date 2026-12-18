@@ -55,7 +55,7 @@ Platform modules:
 | Platform | Hardware | Notes |
 |---|---|---|
 | `sim` | systemd-nspawn container inside `simhost` with 2 `mac80211_hwsim` phys (08 §2) | no image/boot; ALSA loopback, `videotestsrc`; EUD = veth namespace instead of USB gadget |
-| `x86-bench` | x86 mini PC + candidate Wi-Fi card (AW7916 and AW7990 benched in WPR.1; WPR, 06) | UEFI → systemd-boot → UKI, same A/B image design; EUD port = Ethernet NIC (phone via USB-C Ethernet adapter); default node ID = hash of DMI `product_uuid`, fallback `machine-id` (persisted in `/persist`); kept as a regression rig after MR |
+| `x86-bench` | x86 mini PC + candidate Wi-Fi card (AW7916 and AW7990 benched in WPR.1; WPR, 06) | UEFI → systemd-boot → UKI, same A/B image design; EUD port = Ethernet NIC (phone via USB-C Ethernet adapter); node ID set at provisioning, suggested from `/etc/machine-id` (persisted in `/persist`; ADR-079); kept as a regression rig after MR |
 | `evk` | AM67A evaluation kit (vendor at G1) | TI boot chain (§5); Wi-Fi card on an externally powered mini-PCIe/M.2 riser (ADR-067); 24AA02E48 EEPROM breakout on I²C (§7.4) |
 | `carrier-reva` | v2 custom carrier | as `evk` + knobs/LED, PD, I2S codec |
 
@@ -96,7 +96,7 @@ Outputs:
 ```nix
 skein = {
   platform = "sim" | "x86-bench" | "evk" | "carrier-reva";
-  node = { idDefault = null; /* derived if null */ hostnamePrefix = "skein"; };
+  node = { idDefault = null; /* null: set at provisioning (ADR-079) */ hostnamePrefix = "skein"; };
   profile.default = "etsi";                  # only profile in v1; fcc / ham-us later (L5)
   profiles = { etsi = { ... }; };            # data + assertions, see 05; profile.data = selected profile (read-only)
                                              # L5 fcc / ham-us reference data: nix/modules/skein/profiles-l5.nix (partial)
@@ -552,8 +552,8 @@ prometheus-node-exporter (wifi collector).
 
 ### 8.2 Factory reset
 - Wipes `/persist` (node.toml, SSH host keys, mesh passphrase, node identity) and the `containers` partition; both
-  root slots, ESP and A/B state are kept. Next boot runs on Nix defaults (node ID re-derived; mounting unset; no mesh name or
-  passphrase, so both bands stay down until the node is provisioned again, ADR-076).
+  root slots, ESP and A/B state are kept. Next boot runs on Nix defaults (mounting unset; no node ID unless the image sets one, no mesh
+  name or passphrase, so both bands stay down until the node is provisioned again, ADR-076, ADR-079).
 - Triggers: dashboard action (with confirmation) and `skeinctl` (USB-C local access is trusted) → reboot → wipe in
   early boot before `/persist` is mounted; a "factory reset" boot-menu entry (systemd-boot) on `evk` and `x86-bench`
   for recovery without network; v2 also the volume knob pressed at power-on.
@@ -618,7 +618,7 @@ nmea = true                  # NMEA GGA+RMC ≥ 1 Hz to an Android EUD (UDP 4349
 # Gadget (NCM + ECM fallback, self-powered) and host MAC (24AA02E48 EUI-48) are not configurable (§7.4).
 ```
 
-Without a mesh name and passphrase (first boot, after a factory reset) both bands stay down. A `node.toml` that cannot
+Without a node ID, a mesh name and a passphrase (first boot, after a factory reset) both bands stay down (ADR-079). A `node.toml` that cannot
 be read (syntax error, unknown key, wrong type or value) keeps both bands down with an error on the dashboard; there is
 no fallback to the Nix defaults (ADR-076). The dashboard only writes validated files.
 

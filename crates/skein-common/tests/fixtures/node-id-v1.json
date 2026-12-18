@@ -1,0 +1,75 @@
+{
+  "algorithm": "node-id-v1",
+  "cases": [
+    {
+      "digest": "9e511381dfed8842046a2888ef0cdf6b00de98bacd77cc9339a46c8295c70da2",
+      "hardwareHex": "0123456789abcdef0123456789abcdef",
+      "input": "0123456789abcdef0123456789abcdef",
+      "kind": "machine-id",
+      "nodeId": 163
+    },
+    {
+      "digest": "8bfa4834d34dd5762e4fe2336f3e97f7415a62144cb71be7ff7942325d7537dc",
+      "hardwareHex": "4c4c4544003910808054b4c04f4b3232",
+      "input": "4c4c4544003910808054b4c04f4b3232",
+      "kind": "machine-id",
+      "nodeId": 99
+    },
+    {
+      "digest": "148933b77fb9e64448f747913bc294fa1605499cb436e9949f9060c8aacd6c2e",
+      "hardwareHex": "00000000000000000000000000000001",
+      "input": "00000000000000000000000000000001",
+      "kind": "machine-id",
+      "nodeId": 139
+    },
+    {
+      "digest": "629e3c7e8b21bd175e8f953ebfbeb02fb70a37d65102e485bb90bb6a45d4ae8e",
+      "hardwareHex": "ffffffffffffffffffffffffffffffff",
+      "input": "ffffffffffffffffffffffffffffffff",
+      "kind": "machine-id",
+      "nodeId": 44
+    },
+    {
+      "digest": "4261b52ef0220576e8fb26bfd2c3655a05c6d958c0bfeb78d6f2e01d883b56fb",
+      "hardwareHex": "00000000000000000000000000000090",
+      "input": "00000000000000000000000000000090",
+      "kind": "machine-id",
+      "nodeId": 1
+    },
+    {
+      "digest": "994f98e8f363c86f8e24405e9ea7d1b36ea46449d4fab6650829f6169826779a",
+      "hardwareHex": "0000000000000000000000000000009a",
+      "input": "0000000000000000000000000000009a",
+      "kind": "machine-id",
+      "nodeId": 254
+    },
+    {
+      "digest": "1b4df0b0d31dace953ab46a186c5f93ef7c369b49edc0332dd25a4c46160ac9b",
+      "hardwareHex": "00",
+      "input": "00",
+      "kind": "soc-uid",
+      "nodeId": 180
+    },
+    {
+      "digest": "4d08e6e28207d113b54ad1b59ad05229f7e0de6ef0e683888b9baa6e3d1c955a",
+      "hardwareHex": "0b54c4ba",
+      "input": "0b54c4ba",
+      "kind": "soc-uid",
+      "nodeId": 244
+    },
+    {
+      "digest": "55df349f91b427336deddb85fa633b173e36c3f666ddabda613460f1e1a663b8",
+      "hardwareHex": "0011223344556677",
+      "input": "0011223344556677",
+      "kind": "soc-uid",
+      "nodeId": 128
+    },
+    {
+      "digest": "7664ff1dc01146e513e9f356f87b1ed63102fd5c2bdf1134998ac5226896833b",
+      "hardwareHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "input": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "kind": "soc-uid",
+      "nodeId": 98
+    }
+  ]
+}

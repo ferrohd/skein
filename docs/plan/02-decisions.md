@@ -586,7 +586,7 @@ Accepted defaults that apply in all documents:
 | B1 | Gateway uplink health | carrier + DHCP lease + ping to 2 configurable targets every 5 s; 3 failures → withdraw gateway (`gw_mode` client), 3 successes → restore; default advertised bandwidth 10/10 Mbit/s (configurable) |
 | B2 | Watchdog | `RuntimeWatchdogSec=30s`, `RebootWatchdogSec=10min`, per-service `WatchdogSec=10s`, `StartLimitBurst=5` in 60 s → reboot; radio firmware hang (no TX/RX progress on a band for 10 s while peers expected, or mt76 "message timeout" in the kernel log) → `skein-radiod` reloads mt7915e, max 3 reloads per 10 min, then reboot (`skein-linkd` detects, `skein-radiod` acts); T27 limits: service recovery ≤ 15 s, radio recovery ≤ 60 s, kernel hang → hardware reset ≤ 60 s |
 | B3 | Factory reset | triggers: dashboard, `skeinctl` (USB-C local access trusted), a "factory reset" boot-menu entry (systemd-boot) on evk/x86; v2 also volume knob pressed at power-on; wipes `/persist` and the containers partition, keeps both root slots |
-| B4 | x86-bench node ID | hash of DMI product_uuid, fallback machine-id (persisted in `/persist`) |
+| B4 | x86-bench node ID | hash of DMI product_uuid, fallback machine-id (persisted in `/persist`) **[Amended by ADR-079 (docs/adr): set at provisioning; `/etc/machine-id` only, as a suggestion]** |
 | B5 | No callsign set | CoT callsign/display name `skein-N` |
 | B6 | CoT format | TAK protobuf mesh format by default; per-node switch to XML |
 | B7 | Camera markers | uid `SKEIN-<N>-CAM-HQ` / `SKEIN-<N>-CAM-LQ`, sent every 30 s and on change, stale 5 min |

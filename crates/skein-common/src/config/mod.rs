@@ -22,17 +22,18 @@ mod values;
 mod verdict;
 
 pub use files::Section;
-pub use values::{
-    Callsign, MeshId, MeshName, NodeId, NodeIdError, Passphrase, PassphraseError, TextError,
-};
+pub use values::{Callsign, MeshId, MeshName, Passphrase, PassphraseError, TextError};
 pub use verdict::{
     AntennaFault, BandSettings, BandVerdict, CheckId, DownReason, Mesh5Plan, Mesh24Plan,
-    MeshCredentials, PassphraseProblem, Unprovisioned,
+    MeshCredentials, MissingItem, PassphraseProblem,
 };
+
+pub use crate::identity::{NodeId, NodeIdError};
 
 use files::{DefaultsFile, Merged, MergedBand, NodeFile, ServiceSections};
 use toml::Table;
 
+use crate::non_empty::{NonEmpty, both};
 use crate::regulatory::{
     Band, CallsignId, Mounting, Profile, ProfileFileError, ProfileName, ShippedProfiles,
 };
@@ -128,7 +129,8 @@ impl NodeConfig {
         self.profile
     }
 
-    /// Configured node ID; `None`: derived from the hardware (S1.06).
+    /// Configured node ID (`node.toml`, else the image); `None` until the node is provisioned:
+    /// no band runs without one (ADR-079). [`crate::identity::suggest`] proposes a value.
     #[must_use]
     pub const fn node_id(&self) -> Option<NodeId> {
         self.node_id
@@ -186,7 +188,7 @@ impl Assessment {
     }
 
     /// What `mesh24` may do.
-    pub const fn mesh24(&self) -> BandVerdict<&Mesh24Plan> {
+    pub fn mesh24(&self) -> BandVerdict<&Mesh24Plan> {
         match &self.0 {
             Ok(config) => config.mesh24.as_ref(),
             Err(_) => BandVerdict::Down(DownReason::Unreadable),
@@ -194,7 +196,7 @@ impl Assessment {
     }
 
     /// What `mesh5` may do.
-    pub const fn mesh5(&self) -> BandVerdict<&Mesh5Plan> {
+    pub fn mesh5(&self) -> BandVerdict<&Mesh5Plan> {
         match &self.0 {
             Ok(config) => config.mesh5.as_ref(),
             Err(_) => BandVerdict::Down(DownReason::Unreadable),
@@ -326,34 +328,28 @@ fn read(inputs: &Inputs<'_>) -> Result<NodeConfig, ConfigError> {
     let mesh5 = band_input(Band::Mesh5, merged.radio.get(Band::Mesh5))?;
 
     let passphrase = match inputs.passphrase {
-        None => Err(PassphraseProblem::Missing),
+        None => Err(PassphraseProblem::NoFile),
         Some(content) => Passphrase::from_file_content(content).map_err(PassphraseProblem::Invalid),
     };
-    let mesh = match (&merged.mesh.name, passphrase) {
-        (Some(name), Ok(passphrase)) => Ok(MeshCredentials {
-            id: name.mesh_id(),
-            passphrase,
-        }),
-        (Some(_), Err(problem)) => Err(Unprovisioned::Passphrase(problem)),
-        (None, Ok(_)) => Err(Unprovisioned::MeshName),
-        (None, Err(problem)) => Err(Unprovisioned::MeshNameAndPassphrase(problem)),
-    };
     let node = &merged.node;
+    let provisioning = provisioning(node.id, merged.mesh.name.as_ref(), passphrase);
 
-    let mesh24 =
-        band_verdict(Band::Mesh24, &mesh24, &mesh, node, profile).map(|(mesh, settings)| {
-            Mesh24Plan {
-                mesh,
-                rules: profile.mesh24().clone(),
-                settings,
-            }
-        });
-    let mesh5 =
-        band_verdict(Band::Mesh5, &mesh5, &mesh, node, profile).map(|(mesh, settings)| Mesh5Plan {
+    let mesh24 = band_verdict(Band::Mesh24, &mesh24, &provisioning, node, profile).map(
+        |(Provisioned { node_id, mesh }, settings)| Mesh24Plan {
+            node_id,
+            mesh,
+            rules: profile.mesh24().clone(),
+            settings,
+        },
+    );
+    let mesh5 = band_verdict(Band::Mesh5, &mesh5, &provisioning, node, profile).map(
+        |(Provisioned { node_id, mesh }, settings)| Mesh5Plan {
+            node_id,
             mesh,
             rules: profile.mesh5().clone(),
             settings,
-        });
+        },
+    );
 
     Ok(NodeConfig {
         profile: name,
@@ -364,6 +360,32 @@ fn read(inputs: &Inputs<'_>) -> Result<NodeConfig, ConfigError> {
         mesh24: into_verdict(mesh24),
         mesh5: into_verdict(mesh5),
         sections: merged.sections,
+    })
+}
+
+/// What a provisioned node has: everything it needs before a band may transmit (ADR-076, ADR-079).
+#[derive(Debug, Clone)]
+struct Provisioned {
+    node_id: NodeId,
+    mesh: MeshCredentials,
+}
+
+/// The provisioned items, or every one that is missing, in the order of [`MissingItem`].
+fn provisioning(
+    node_id: Option<NodeId>,
+    mesh_name: Option<&MeshName>,
+    passphrase: Result<Passphrase, PassphraseProblem>,
+) -> Result<Provisioned, NonEmpty<MissingItem>> {
+    let node_id = node_id.ok_or(NonEmpty::one(MissingItem::NodeId));
+    let mesh_name = mesh_name.ok_or(NonEmpty::one(MissingItem::MeshName));
+    let passphrase = passphrase.map_err(|problem| NonEmpty::one(MissingItem::Passphrase(problem)));
+    let ((node_id, name), passphrase) = both(both(node_id, mesh_name), passphrase)?;
+    Ok(Provisioned {
+        node_id,
+        mesh: MeshCredentials {
+            id: name.mesh_id(),
+            passphrase,
+        },
     })
 }
 
@@ -378,16 +400,16 @@ fn into_verdict<P>(result: Result<P, DownReason>) -> BandVerdict<P> {
 fn band_verdict(
     band: Band,
     input: &BandInput,
-    mesh: &Result<MeshCredentials, Unprovisioned>,
+    provisioning: &Result<Provisioned, NonEmpty<MissingItem>>,
     node: &files::NodeSection,
     profile: &Profile,
-) -> Result<(MeshCredentials, BandSettings), DownReason> {
+) -> Result<(Provisioned, BandSettings), DownReason> {
     if !input.enabled {
         return Err(DownReason::DisabledInImage);
     }
-    let mesh = mesh
+    let provisioned = provisioning
         .as_ref()
-        .map_err(|gap| DownReason::NotProvisioned(*gap))?;
+        .map_err(|missing| DownReason::NotProvisioned(missing.clone()))?;
     match (profile.callsign_id(), &node.callsign) {
         (CallsignId::Required, None) => return Err(DownReason::CallsignRequired),
         (CallsignId::Required, Some(_)) | (CallsignId::NotRequired, _) => {}
@@ -410,7 +432,7 @@ fn band_verdict(
         (false, true) => return Err(DownReason::Antenna(AntennaFault::NegativeFeedLoss)),
         (false, false) => {}
     }
-    Ok((mesh.clone(), input.settings))
+    Ok((provisioned.clone(), input.settings))
 }
 
 #[cfg(test)]

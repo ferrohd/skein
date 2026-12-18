@@ -196,7 +196,7 @@ EU RED conformity assessment of the radio is permanently out of scope; operators
 | REQ-PLT-02 | The same NixOS modules configure simulated and real nodes; only `skein.platform` differs. | M | v1 | CI |
 | REQ-PLT-03 | Public GitHub repository, CI on every push (format, lint, unit tests, small-N simulation tests, aarch64 image build). | M | v1 | CI |
 | REQ-PLT-04 | Licensing per README; REUSE-compliant headers. | S | v1 | CI |
-| REQ-PLT-05 | The `x86-bench` platform (`skein.platform = "x86-bench"`: x86 mini PC + candidate Wi-Fi card, AW7916 / AW7990 benched in WPR; bench box and card decided at WPR.1) runs the same NixOS modules and services as the SoM nodes; its default node ID is derived from a hash of the DMI product_uuid (fallback machine-id, persisted in `/persist`); it stays as a regression rig after MR. | M | v1 | CI, Bench |
+| REQ-PLT-05 | The `x86-bench` platform (`skein.platform = "x86-bench"`: x86 mini PC + candidate Wi-Fi card, AW7916 / AW7990 benched in WPR; bench box and card decided at WPR.1) runs the same NixOS modules and services as the SoM nodes; its node ID is set at provisioning like on every node, and the dashboard suggests one from `/etc/machine-id` (persisted in `/persist`; ADR-079); it stays as a regression rig after MR. | M | v1 | CI, Bench |
 | REQ-PLT-06 | Kernel = latest stable mainline (ADR-062), pinned per Skein release and bumped at each mainline release; CI builds the next kernel early; NixOS 26.11 (`linuxPackages_latest`). Out-of-tree batman-adv (+ fast-repair patch), the wpa_supplicant patches and the Wave5 firmware (`cnm/wave521c_k3_codec_fw.bin`) keep up with every bump. | M | v1 | CI |
 
 ### 5.9 v2 hardware (HW2)
