@@ -15,6 +15,11 @@
     # 07 §3: NixOS 26.11 ("Zokor"), pinned by flake.lock.
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     crane.url = "github:ipetkov/crane";
+    # ADR-074: latest stable Rust from rust-toolchain.toml; flake.lock pins the release.
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -30,6 +35,7 @@
       self,
       nixpkgs,
       crane,
+      rust-overlay,
       treefmt-nix,
       git-hooks,
       ...
@@ -44,9 +50,16 @@
         nixpkgs.lib.genAttrs systems (
           system:
           let
-            pkgs = nixpkgs.legacyPackages.${system};
-            treefmt = treefmt-nix.lib.evalModule pkgs ./nix/treefmt.nix;
+            # The overlay only adds `rust-bin`; nixpkgs' own rustc (kernel, tools) is unchanged.
+            pkgs = import nixpkgs {
+              inherit system;
+              overlays = [ rust-overlay.overlays.default ];
+            };
             rust = import ./nix/rust.nix { inherit pkgs crane; };
+            treefmt = treefmt-nix.lib.evalModule pkgs {
+              imports = [ ./nix/treefmt.nix ];
+              programs.rustfmt.package = rust.toolchain;
+            };
             # 07 §2: pre-commit hooks (treefmt, clippy, reuse lint). Installed by the dev shell;
             # CI runs the same tools as separate checks.
             pre-commit = git-hooks.lib.${system}.run {
@@ -58,7 +71,19 @@
                 };
                 clippy = {
                   enable = true;
-                  packageOverrides = { inherit (pkgs) cargo clippy; };
+                  # The hook may run outside the dev shell: its cargo brings the linker (rust-overlay's rustc,
+                  # unlike nixpkgs' one, uses the `cc` on PATH) and protoc (skein-proto's build script).
+                  packageOverrides = {
+                    cargo = pkgs.symlinkJoin {
+                      name = "cargo-for-hooks";
+                      paths = [
+                        rust.toolchain
+                        pkgs.stdenv.cc
+                        pkgs.protobuf
+                      ];
+                    };
+                    clippy = rust.toolchain;
+                  };
                   settings = {
                     denyWarnings = true;
                     offline = false;
@@ -110,21 +135,19 @@
         {
           pkgs,
           treefmt,
+          rust,
           pre-commit,
           ...
         }:
         {
-          # 07 §2. Rust comes from the pinned nixpkgs (stable, edition 2024 capable).
+          # 07 §2. Rust (cargo, rustc, clippy, rustfmt, rust-analyzer, rust-src) comes from rust-toolchain.toml
+          # (ADR-074); everything else from the pinned nixpkgs.
           default = pkgs.mkShell {
             packages =
               with pkgs;
               [
                 # Rust
-                cargo
-                rustc
-                clippy
-                rustfmt
-                rust-analyzer
+                rust.toolchain
                 cargo-nextest
                 cargo-deny
                 cargo-machete
@@ -146,7 +169,6 @@
                 python3
               ]
               ++ pre-commit.enabledPackages;
-            RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
             shellHook = pre-commit.shellHook;
           };
         }

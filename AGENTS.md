@@ -44,6 +44,7 @@ Available as the corresponding bootstrap tasks land (S0.04–S0.07):
 | Rust tests | `cargo nextest run` |
 | Rust lint | `cargo clippy --all-targets -- -D warnings` |
 | Licence check | `reuse lint` |
+| Bump Rust (ADR-074) | `nix flake update rust-overlay`, then `nix flake check` (set `rust-version` if it fails) |
 | Simulator (from S2) | `nix run .#sim -- <scenario>` |
 
 Run `nix flake check` (or at least the checks relevant to your change) before pushing.

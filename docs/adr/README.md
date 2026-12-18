@@ -16,3 +16,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 |---|---|---|---|
 | [ADR-071](0071-dedicated-ssh-login.md) | Dedicated SSH login, no root login | Accepted | 2026-12-18 |
 | [ADR-072](0072-regulatory-check-clarifications.md) | Regulatory checks: clarifications for the build-time implementation | Accepted | 2026-12-18 |
+| [ADR-074](0074-rust-toolchain-latest-stable.md) | Rust toolchain: latest stable from rust-toolchain.toml | Accepted | 2026-12-18 |

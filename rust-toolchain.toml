@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Rust toolchain for the whole repository: the latest stable release (ADR-074). Nix reads this file through
+# rust-overlay and flake.lock pins the exact release; `nix flake update rust-overlay` moves to the newest one.
+[toolchain]
+channel = "stable"
+profile = "minimal"
+components = ["rustfmt", "clippy", "rust-src", "rust-analyzer"]

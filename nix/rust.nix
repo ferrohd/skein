@@ -4,7 +4,14 @@
 { pkgs, crane }:
 let
   inherit (pkgs) lib;
-  craneLib = crane.mkLib pkgs;
+
+  # ADR-074: the latest stable release, pinned by the rust-overlay revision in flake.lock. A function, so crane can
+  # build it for any package set (cross builds).
+  toolchainFor = p: p.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
+  toolchain = toolchainFor pkgs;
+  craneLib = (crane.mkLib pkgs).overrideToolchain toolchainFor;
+
+  workspace = (lib.importTOML ../Cargo.toml).workspace;
 
   src = lib.fileset.toSource {
     root = ../.;
@@ -20,7 +27,7 @@ let
   commonArgs = {
     inherit src;
     pname = "skein";
-    version = (lib.importTOML ../Cargo.toml).workspace.package.version;
+    inherit (workspace.package) version;
     strictDeps = true;
     nativeBuildInputs = [ pkgs.protobuf ];
   };
@@ -42,8 +49,13 @@ let
   binaries = {
     skeinctl = binary "skeinctl";
   };
+
+  # ADR-074: `rust-version` names the toolchain's minor release, so a crate cannot quietly fall behind it.
+  rustVersion = lib.versions.majorMinor toolchain.version;
 in
 {
+  inherit toolchain;
+
   packages = binaries // {
     # All Skein binaries in one output (used by the aarch64 CI job, S0.08).
     default = pkgs.symlinkJoin {
@@ -69,5 +81,14 @@ in
     );
     # Advisories need network access and run in CI outside the sandbox (S0.07).
     cargo-deny = craneLib.cargoDeny commonArgs;
+    rust-version = pkgs.runCommand "rust-version" { } (
+      if (workspace.package.rust-version or null) == rustVersion then
+        "touch $out"
+      else
+        ''
+          echo 'Cargo.toml: workspace.package.rust-version must be "${rustVersion}" (toolchain ${toolchain.version}, ADR-074).' >&2
+          exit 1
+        ''
+    );
   };
 }

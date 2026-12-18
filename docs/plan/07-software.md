@@ -61,8 +61,12 @@ Platform modules:
 
 ## 2. Development environment
 
-- `nix develop` provides: Rust toolchain (stable, pinned), `cargo-nextest`, `cargo-deny`, `cargo-machete`, `clippy`, `rustfmt`,
-  `treefmt` (rustfmt + nixfmt + taplo), `reuse`, `batctl`, `iw`, `gst-launch-1.0`, `nixos-rebuild`/`nix` tools.
+- `nix develop` provides: the Rust toolchain of `rust-toolchain.toml` (latest stable via `rust-overlay`, the release
+  pinned by `flake.lock`, ADR-074: rustc, cargo, clippy, rustfmt, rust-analyzer, rust-src), `cargo-nextest`,
+  `cargo-deny`, `cargo-machete`, `treefmt` (rustfmt + nixfmt + taplo), `reuse`, `batctl`, `iw`, `gst-launch-1.0`,
+  `nixos-rebuild`/`nix` tools. The same toolchain builds the crates, runs the checks and the pre-commit hooks.
+- Rust bump (manual, ADR-074): `nix flake update rust-overlay`, then `nix flake check`; a new minor release fails
+  `checks.rust-version` until `rust-version` in `Cargo.toml` names it; new clippy findings are fixed in the same PR.
 - Pre-commit hooks via `git-hooks.nix`: treefmt, clippy (fast), reuse lint, DCO sign-off check in CI.
 - Aarch64 builds: Apple Silicon Mac as remote builder (nix-darwin `linux-builder` or a NixOS VM), registered in the
   x86 host's `nix.buildMachines`; CI uses GitHub `ubuntu-24.04-arm` runners. Binary cache: Cachix (free for OSS).
@@ -70,8 +74,8 @@ Platform modules:
 ## 3. Flake
 
 Inputs: `nixpkgs` branch `nixos-26.11` ("Zokor", supported to 2027-06-30; 26.05 ends 2026-12-31), pinned (V-PLT-2
-closed); kernel from `linuxPackages_latest` (§5.1); `crane` (Rust builds), `treefmt-nix`, `git-hooks.nix`. Optional
-`nixpkgs-unstable` overlay for individual packages only.
+closed); kernel from `linuxPackages_latest` (§5.1); `crane` (Rust builds), `rust-overlay` (Rust toolchain, ADR-074),
+`treefmt-nix`, `git-hooks.nix`. Optional `nixpkgs-unstable` overlay for individual packages only.
 
 Outputs:
 | Output | Content |
