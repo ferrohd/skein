@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Eval test (S1.20a, S1.20b, ADR-085): which settings of the skein module evaluate and which fail. Each case
+# Eval test (S1.20a, S1.20b, S1.21; ADR-085, ADR-086): which settings of the skein module evaluate and which fail. Each case
 # is a module added to the reference node; "evaluates" means the system (toplevel derivation) and
 # every skein.* value evaluate. NixOS checks an option's type only when its value is read, and some
 # options have no reader yet (S1.21's warnings read those on every build), so the test reads them
@@ -95,6 +95,22 @@ let
         "wan\t0"
       ]
   ++ [
+    {
+      # ADR-086: the hostname is skein-<N> (skein-common), the address plan a skein-common constant.
+      name = "the removed option node.hostnamePrefix";
+      module.skein.node.hostnamePrefix = "alpha";
+      want = false;
+    }
+    {
+      name = "the removed option network.subnet";
+      module.skein.network.subnet = "10.73.0.0/16";
+      want = false;
+    }
+    {
+      name = "the removed option network.serviceIp";
+      module.skein.network.serviceIp = "10.73.255.254";
+      want = false;
+    }
     {
       name = "an SSH key on one line";
       module.skein.ssh.authorizedKeys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAbc test@skein" ];

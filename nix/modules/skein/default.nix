@@ -4,12 +4,14 @@
 # settings and /etc/skein/defaults.toml are in settings.nix (ADR-085).
 {
   config,
+  options,
   lib,
   ...
 }:
 let
   inherit (lib) mkOption types;
   cfg = config.skein;
+  pending = import ../../lib/pending.nix { inherit lib; };
 in
 {
   imports = [
@@ -33,12 +35,6 @@ in
         "carrier-reva"
       ];
       description = "Hardware platform (07 §1); selects the platform module.";
-    };
-
-    node.hostnamePrefix = mkOption {
-      type = types.str;
-      default = "skein";
-      description = "Prefix of the runtime hostname (<prefix>-<N>).";
     };
 
     gossip.hmac = mkOption {
@@ -72,6 +68,9 @@ in
     # A Skein node boots linux-skein and loads the pinned batman-adv (07 §5.1, §5.2).
     skein.kernel.enable = lib.mkDefault true;
     skein.batman.enable = lib.mkDefault true;
+
+    # Options set but not implemented yet (nix/lib/pending.nix).
+    warnings = pending.warnings options config;
 
     services.openssh = {
       enable = true;
