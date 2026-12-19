@@ -11,10 +11,5 @@
 pkgs.testers.runNixOSTest {
   name = "smoke";
   nodes.machine.imports = [ kernelModule ];
-  testScript = ''
-    machine.wait_for_unit("multi-user.target")
-    virt = machine.succeed("systemd-detect-virt || true").strip()
-    print(f"guest virtualisation: {virt}")
-    ${pkgs.lib.optionalString requireKvm ''assert virt == "kvm", f"expected KVM acceleration, got {virt!r}"''}
-  '';
+  testScript = import ./script.nix ./smoke.py { require_kvm = requireKvm; };
 }

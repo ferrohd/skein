@@ -1,0 +1,106 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""VM test wpa-supplicant (S1.10, ADR-084): Skein's wpa_supplicant forms the meshes of 04 §4 on mac80211_hwsim radios
+(channels=1, as DFS needs). Node A uses the radios in the root namespace, node B the ones moved into the namespace `b`,
+so traffic crosses the simulated air.
+
+params: version (the pinned wpa_supplicant release); the configurations mesh5, mesh24, obss_mesh and the access points
+neighbour_ap, obss_ap (store paths, written by wpa-supplicant.nix).
+"""
+
+
+def start(ns, iface, config):
+    prefix = f"ip netns exec {ns} " if ns else ""
+    machine.succeed(f"{prefix}wpa_supplicant -B -dd -D nl80211 -i {iface} -c {config} -f /tmp/{iface}.log")
+
+
+def info(ns, iface):
+    prefix = f"ip netns exec {ns} " if ns else ""
+    return machine.succeed(f"{prefix}iw dev {iface} info")
+
+
+machine.wait_for_unit("multi-user.target")
+
+with subtest("Skein's wpa_supplicant is the pinned release"):
+    assert machine.succeed("wpa_supplicant -v").splitlines()[0] == f"wpa_supplicant v{params['version']}"
+
+with subtest("hwsim radios with DFS support, two in namespace b"):
+    machine.succeed("modprobe mac80211_hwsim radios=7 channels=1", "iw reg set IT", "ip netns add b")
+    machine.wait_until_succeeds("iw reg get | grep -q 'country IT: DFS-ETSI'", timeout=30)
+    # wlan1 (mesh5) and wlan3 (mesh24) belong to node B.
+    for iface in ("wlan1", "wlan3"):
+        phy = machine.succeed(f"cat /sys/class/net/{iface}/phy80211/name").strip()
+        machine.succeed(f"iw phy {phy} set netns name b")
+
+# nixpkgs' unprivileged-daemon patch puts wpa_cli's client socket in /run/wpa_supplicant/client
+# (created by NixOS's wireless service, which Skein does not use) and changes wpa_cli's default
+# control directory, so both are given here.
+machine.succeed("mkdir -p /run/wpa_supplicant/client")
+
+
+def cli(iface):
+    return f"wpa_cli -p /run/wpa_supplicant -i {iface}"
+
+
+with subtest("mesh5 and mesh24 start on both nodes"):
+    # nixpkgs' hostapd has no debug-file option (-f): wait for the interface to become an AP.
+    machine.succeed(f"hostapd -B {params['neighbour_ap']}")
+    machine.wait_until_succeeds("iw dev wlan6 info | grep -q 'type AP'", timeout=30)
+    start(None, "wlan0", params["mesh5"])
+    start("b", "wlan1", params["mesh5"])
+    start(None, "wlan2", params["mesh24"])
+    start("b", "wlan3", params["mesh24"])
+    for iface in ("wlan2", "wlan3"):
+        machine.wait_until_succeeds(f"{cli(iface)} ping | grep -q PONG", timeout=30)
+        machine.succeed(f"{cli(iface)} scan")
+        machine.wait_until_succeeds(f"{cli(iface)} scan_results | grep -q neighbour", timeout=30)
+        machine.succeed(f"{cli(iface)} enable_network 0")
+
+with subtest("mesh24: HE40 on channels 1+5 with noscan despite a neighbour network, SAE peers"):
+    for ns, iface in ((None, "wlan2"), ("b", "wlan3")):
+        machine.wait_until_succeeds(f"grep -q MESH-PEER-CONNECTED /tmp/{iface}.log", timeout=30)
+        dev = info(ns, iface)
+        assert "channel 1 (2412 MHz), width: 40 MHz, center1: 2422 MHz" in dev, dev
+    machine.succeed(
+        "ip addr add 198.51.100.1/24 dev wlan2",
+        "ip -n b addr add 198.51.100.2/24 dev wlan3",
+        "ip -n b link set lo up",
+    )
+
+with subtest("mcast_rate=24 is passed at the mesh join and used on the air"):
+    machine.succeed("grep -q 'mcast_rate=24.0' /tmp/wlan2.log")
+    machine.succeed("ip link set hwsim0 up")
+    machine.succeed(
+        "timeout 20 tcpdump -i hwsim0 -e -n -c 1 -w /tmp/bcast.pcap"
+        " 'type data and wlan addr1 ff:ff:ff:ff:ff:ff' >/dev/null 2>&1 &"
+    )
+    machine.sleep(1)
+    # The first ping sends an ARP request: a broadcast data frame at the multicast rate.
+    machine.wait_until_succeeds("ping -c 1 -W 1 198.51.100.2", timeout=30)
+    machine.wait_until_succeeds("test -s /tmp/bcast.pcap", timeout=20)
+    frame = machine.succeed("tcpdump -r /tmp/bcast.pcap -e -n 2>/dev/null")
+    assert "24.0 Mb/s" in frame, frame
+
+with subtest("mesh5: CAC on the DFS pair 100+104, then SAE peers at 40 MHz"):
+    for iface in ("wlan0", "wlan1"):
+        machine.wait_until_succeeds(f"grep -q 'DFS-CAC-START freq=5500' /tmp/{iface}.log", timeout=30)
+    # The CAC lasts 60 s (ETSI, non-weather-radar channel).
+    for ns, iface in ((None, "wlan0"), ("b", "wlan1")):
+        machine.wait_until_succeeds(f"grep -q 'DFS-CAC-COMPLETED success=1' /tmp/{iface}.log", timeout=90)
+        machine.wait_until_succeeds(f"grep -q MESH-PEER-CONNECTED /tmp/{iface}.log", timeout=30)
+        dev = info(ns, iface)
+        assert "channel 100 (5500 MHz), width: 40 MHz, center1: 5510 MHz" in dev, dev
+    machine.succeed("ip addr add 192.0.2.1/24 dev wlan0", "ip -n b addr add 192.0.2.2/24 dev wlan1")
+    machine.wait_until_succeeds("ping -c 1 -W 1 192.0.2.2", timeout=30)
+
+with subtest("fixed_freq=1 keeps the primary channel despite an access point on the secondary"):
+    machine.succeed(f"hostapd -B {params['obss_ap']}")
+    machine.wait_until_succeeds("iw dev wlan5 info | grep -q 'type AP'", timeout=30)
+    start(None, "wlan4", params["obss_mesh"])
+    machine.wait_until_succeeds(f"{cli('wlan4')} ping | grep -q PONG", timeout=30)
+    machine.succeed(f"{cli('wlan4')} scan")
+    machine.wait_until_succeeds(f"{cli('wlan4')} scan_results | grep -q obss", timeout=30)
+    machine.succeed(f"{cli('wlan4')} enable_network 0")
+    machine.wait_until_succeeds("grep -q MESH-GROUP-STARTED /tmp/wlan4.log", timeout=30)
+    dev = info(None, "wlan4")
+    assert "channel 36 (5180 MHz), width: 40 MHz, center1: 5190 MHz" in dev, dev

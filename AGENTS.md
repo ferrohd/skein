@@ -28,7 +28,7 @@ Work is driven by GitHub Issues generated from `docs/plan/12-execution.md`. One 
 |---|---|
 | `docs/plan/` | The plan: scope/requirements (01), decisions/ADRs (02), architecture (03), networking (04), regulatory (05), hardware (06), software (07), simulation/testing (08), roadmap (09), risks/verification (10), glossary (11), execution backlog (12) |
 | `docs/adr/` | New ADRs after bootstrap (one file each) |
-| `flake.nix`, `nix/` | Nix flake (inputs; outputs as flake-parts modules in `nix/flake`), NixOS modules (`nix/modules/skein`), packages (`nix/pkgs`, all wired in its package scope `default.nix`), VM tests (`nix/tests`) — from S0.04 |
+| `flake.nix`, `nix/` | Nix flake (inputs; outputs as flake-parts modules in `nix/flake`), NixOS modules (`nix/modules/skein`), packages (`nix/pkgs`, all wired in its package scope `default.nix`), eval tests (`nix/tests`), VM tests (`nix/tests/vm`) — from S0.04 |
 | `crates/` | Rust workspace — from S0.06 |
 | `hosts/` | NixOS configurations (sim-node, simhost, x86-bench, evk-*, carrier-reva) |
 | `sim/` | Simulator scenarios and report summaries |
@@ -52,7 +52,7 @@ Available as the corresponding bootstrap tasks land (S0.04–S0.07):
 Run `nix flake check` (or at least the checks relevant to your change) before pushing.
 
 ## Test levels
-Unit (`cargo nextest`) · NixOS VM tests (3–5 nodes, `nix/tests`) · simulator scenarios (`sim/scenarios`, nightly ~20
+Unit (`cargo nextest`) · NixOS VM tests (3–5 nodes, `nix/tests/vm`) · simulator scenarios (`sim/scenarios`, nightly ~20
 nodes, 50 nodes locally) · later: x86 RF bench, conducted bench, field. Networked behaviour needs a VM or sim test,
 not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation-testing.md`.
 
@@ -62,8 +62,9 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 - Nix: `nixfmt`, `deadnix` and `statix` clean (`nix fmt` applies their fixes); options under `skein.*`; Nix assertions
   are the only check of profile data (ADR-076); rules that apply to node settings too (e.g. A6) are the same in Nix and
   in `skein-common`.
-- Python (scripts of the Nix checks): in `.py` files, not inline in Nix strings, so `ruff` (`ruff.toml`) checks and
-  formats them; NixOS VM test scripts are checked by the test driver.
+- Python (scripts of the Nix checks and NixOS VM tests): in `.py` files, never inline in Nix strings, so `ruff`
+  (`ruff.toml`) checks and formats them. A VM test script gets its Nix values as the dict `params`
+  (`nix/tests/vm/script.nix`); the test driver also lints and type-checks it.
 - Commits: Conventional Commits, DCO sign-off (`git commit -s`), reference the task ID (e.g. `S1.04`) in the body.
 - Licensing: REUSE. New source files carry SPDX headers
   (`SPDX-FileCopyrightText: 2026 Alessandro Ferrara` + `SPDX-License-Identifier: AGPL-3.0-or-later`;
