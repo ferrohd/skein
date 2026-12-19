@@ -410,7 +410,7 @@ and `containers` and keeps both root slots.
   (ADR-079). The dashboard suggests `node-id-v1`, a hash of the SoC unique ID (x86-bench and sim: `/etc/machine-id`);
   duplicate detection via gossip (conflict flag, never reboot) + ARP probe on `10.73.N.1`.
 - **Addresses:** `10.73.N.1` (management, `br0`), EUD scope `10.73.N.100–199`; **MACs** deterministic (§4).
-- **Hostname** `skein-N` / `skein-N.mesh`; **callsign** optional free text (radio CoT, RTCP NAME, gossip; required
+- **Hostname** `skein-N` / `skein-N.mesh`, set by `skein-radiod` once N is known (`skein` before; ADR-086); **callsign** optional free text (radio CoT, RTCP NAME, gossip; required
   only in the later ham profile, L5); without a callsign, CoT uses `skein-N` as callsign/display name.
 - **Mounting** `ground` | `uas`, no default: while unset, `mesh24` runs, `mesh5` stays down and the dashboard shows
   a banner; `uas` keeps `mesh5` off (`04-networking.md` §15).

@@ -137,8 +137,8 @@ skein = {
   };
 
   # Image options. Those marked "warns" do nothing yet: a value other than the default gives a build warning naming
-  # the task that implements it (ADR-085).
-  node.hostnamePrefix = "skein";             # runtime hostname <prefix>-<N>; warns (open: which task sets it, ADR-079)
+  # the task that implements it (ADR-085). Not options: the address plan (10.73.0.0/16, service IP 10.73.255.254)
+  # and the hostname skein-<N> are constants of skein-common, applied by skein-radiod (ADR-086).
   profiles = { etsi = { ... }; };            # read-only data + assertions, see 05; profile.data = profile of settings.node.profile
                                              # L5 fcc / ham-us reference data: nix/modules/skein/profiles-l5.nix (partial)
   radios.wifi.card = "aw7916-npd";           # provisional reference until WPR.1 (ADR-061); or "aw7916-aed"; other
@@ -147,11 +147,6 @@ skein = {
   batman = { origIntervalMs = 1000; elpIntervalMs = { mesh24 = 1000; mesh5 = 1000; }; fastRepair = true; };
                                              # timers default to the profile's batman data (05 §2.1); ADR-038 Part A, 04;
                                              # timers warn until S3.07, fastRepair until S5.03
-  network = {
-    subnet = "10.73.0.0/16";                 # warns (open: option or the skein-common constant, ADR-079)
-    serviceIp = "10.73.255.254";             # anycast EUD service IP on br0 of every node, kept off bat0 (ADR-065);
-                                             # warns (open: as subnet)
-  };
   gateway = {
     uplink.interface = "eth0";               # WAN interface name; warns until S6.02
     health = { intervalS = 5; failures = 3; successes = 3; };   # warns until S6.04
@@ -334,7 +329,7 @@ Every service tolerates the others being down (retry with backoff). DSCP is set 
 
 | Service | Runs as / caps | Inputs | Outputs | Key API |
 |---|---|---|---|---|
-| radiod | root (network config) | effective config (profile, mounting, mesh ID, antenna data, gateway, EUD toggle, talkgroups), hardware presence (card → quirk module), regdb/DFS events (CAC, radar), linkd per-band health, batman gateway list, gossip node table | wpa_supplicant configs/units, regdb/country, `mesh5` pair, TX power, coverage class, `mesh_nolearn`, MACs/MTU, batman/bridge/mdb/nft/tc/dnsmasq state, service IP on `br0`, gateway withdraw/restore, default route, chrony sources, driver reloads, persisted `node.toml` | `POST /apply`, `GET /state` |
+| radiod | root (network config) | effective config (profile, mounting, mesh ID, antenna data, gateway, EUD toggle, talkgroups), hardware presence (card → quirk module), regdb/DFS events (CAC, radar), linkd per-band health, batman gateway list, gossip node table | wpa_supplicant configs/units, regdb/country, `mesh5` pair, TX power, coverage class, `mesh_nolearn`, MACs/MTU, batman/bridge/mdb/nft/tc/dnsmasq state, service IP on `br0`, transient hostname `skein-<N>` (ADR-086), gateway withdraw/restore, default route, chrony sources, driver reloads, persisted `node.toml` | `POST /apply`, `GET /state` |
 | linkd | `CAP_NET_ADMIN` | nl80211 station/survey, batman genl, wpa_supplicant ctrl (MESH-PEER events), kernel log (driver patterns from the quirk module, e.g. mt76 "message timeout") | peer removal (→ fast repair sees the neighbour dead at the next ELP run), gray-zone blocks, per-band health incl. firmware hang, congestion hints, link summaries | `GET /path/{N}`, `GET /links`, `GET /events` |
 | gossipd | unprivileged | local status from radiod, linkd, eudd, cotd (merged position), videod, pttd; mesh passphrase + mesh ID (HMAC key) | multicast gossip (AF41), node table, conflict/mismatch flags | `GET /nodes`, `GET /events` |
 | pttd | `audio` + `input` groups | ALSA, hidraw/evdev (CM108 GPIO: NATO 6-pin PTT), multicast RTP/RTCP, umurmur | RTP/RTCP (CS6), audio out, tones, talker events, accessory power on/off | `GET/PUT /talkgroups`, `POST /ptt` (test hook) |
