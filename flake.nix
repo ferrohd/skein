@@ -141,6 +141,8 @@
       nixosModules.skein = ./nix/modules/skein;
       # The kernel alone, for systems that are not Skein nodes (simhost, VM tests).
       nixosModules.linux-skein = ./nix/modules/linux-skein.nix;
+      # The pinned batman-adv module and batctl, for systems that are not Skein nodes (simhost, VM tests).
+      nixosModules.batman-adv = ./nix/modules/batman-adv.nix;
 
       nixosConfigurations.sim-node = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
@@ -247,6 +249,13 @@
           vm-kernel = import ./nix/tests/kernel.nix {
             inherit pkgs;
             kernelModule = self.nixosModules.linux-skein;
+          };
+          vm-batman = import ./nix/tests/batman.nix {
+            inherit pkgs;
+            modules = [
+              self.nixosModules.linux-skein
+              self.nixosModules.batman-adv
+            ];
           };
           eval-sim-node = import ./nix/tests/eval-sim-node.nix {
             inherit pkgs;

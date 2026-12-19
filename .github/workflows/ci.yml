@@ -48,7 +48,7 @@ jobs:
         run: nix flake check -L --keep-going
 
   aarch64:
-    name: crates + kernel config (aarch64-linux)
+    name: crates + kernel config + batman-adv (aarch64-linux)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -59,13 +59,15 @@ jobs:
         with:
           name: skein
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - name: Build all crates, clippy and unit tests; check the kernel configuration
+      - name: Build all crates, clippy and unit tests; check the kernel configuration; build batman-adv
         run: >-
           nix build -L --no-link
           .#packages.aarch64-linux.default
           .#checks.aarch64-linux.cargo-clippy
           .#checks.aarch64-linux.cargo-nextest
           .#checks.aarch64-linux.kernel-config
+          .#checks.aarch64-linux.batman-adv
+          .#checks.aarch64-linux.batctl
 
   advisories:
     name: cargo-deny advisories
