@@ -8,6 +8,7 @@ and series (of the linux-skein the VM must boot).
 """
 
 import runpy
+from datetime import timedelta
 
 # The checker of checks.kernel-config (its functions; its main does not run).
 kernel_check = runpy.run_path(params["check_py"])
@@ -31,7 +32,7 @@ with subtest("mac80211_hwsim (S1.08 acceptance)"):
 
 with subtest("the signed regulatory database loads (05 §5.1)"):
     machine.succeed("iw reg set IT")
-    machine.wait_until_succeeds("iw reg get | grep -q 'country IT: DFS-ETSI'", timeout=30)
+    machine.wait_until_succeeds("iw reg get | grep -q 'country IT: DFS-ETSI'", timeout=timedelta(seconds=30))
     regdb = machine.succeed("iw reg get")
     print(regdb)
     rule = [line for line in regdb.splitlines() if "(5470 - 5725" in line]
@@ -109,10 +110,10 @@ with subtest("USB gadget: NCM in configuration 1, ECM fallback (07 §7.4), on du
     assert machine.succeed(f"cat {gadget}/functions/ncm.usb0/ifname").strip() == "usb0"
     machine.succeed("ip link show usb0")
     # The host side of dummy_hcd enumerates the gadget in configuration 1 and binds cdc_ncm.
-    machine.wait_until_succeeds("ls /sys/bus/usb/drivers/cdc_ncm | grep -q ':'", timeout=30)
+    machine.wait_until_succeeds("ls /sys/bus/usb/drivers/cdc_ncm | grep -q ':'", timeout=timedelta(seconds=30))
 
 with subtest("watchdog: QEMU's i6300ESB (T27-VM)"):
-    machine.wait_until_succeeds("test -e /sys/class/watchdog/watchdog0/identity", timeout=30)
+    machine.wait_until_succeeds("test -e /sys/class/watchdog/watchdog0/identity", timeout=timedelta(seconds=30))
     identity = machine.succeed("cat /sys/class/watchdog/watchdog0/identity").strip()
     assert identity == "i6300ESB timer", identity
 

@@ -9,6 +9,8 @@ params: version (the pinned wmediumd), stations (a, b, c: their interface MACs),
 wmediumd configuration files), wserver (the client script, wserver.py).
 """
 
+from datetime import timedelta
+
 A = params["stations"]["a"]
 B = params["stations"]["b"]
 C = params["stations"]["c"]
@@ -27,14 +29,16 @@ def update(mode: str, request: tuple[object, ...], logged: str) -> None:
     """Sends a wserver update that must succeed and finds wmediumd's log line for it. The line shows the values wmediumd
     read, so a wrong byte order or encoding is caught even where the link would still go down and up."""
     assert wserver(*request) == "success", request
-    machine.wait_until_succeeds(f"journalctl -o cat -u wmediumd-{mode} | grep -qF '{logged}'", timeout=30)
+    machine.wait_until_succeeds(
+        f"journalctl -o cat -u wmediumd-{mode} | grep -qF '{logged}'", timeout=timedelta(seconds=30)
+    )
 
 
 def start_wmediumd(mode: str) -> None:
     # A marker in the kernel log, so each mode's checks read only the messages logged since it started.
     machine.succeed(f"echo skein-wmediumd-{mode} > /dev/kmsg")
     machine.succeed(f"systemd-run --unit=wmediumd-{mode} wmediumd -s -l 5 -c {params['configs'][mode]}")
-    machine.wait_until_succeeds(f"test -S {SOCKET}", timeout=30)
+    machine.wait_until_succeeds(f"test -S {SOCKET}", timeout=timedelta(seconds=30))
 
 
 def kernel_log_since(mode: str) -> str:
@@ -45,16 +49,16 @@ def stop_wmediumd(mode: str) -> None:
     # SIGINT is the fork's clean shutdown: it removes the socket (SIGTERM leaves it behind).
     assert FALLBACK not in kernel_log_since(mode), f"the medium fell back while wmediumd ran ({mode})"
     machine.succeed(f"systemctl kill --signal=INT wmediumd-{mode}")
-    machine.wait_until_fails(f"systemctl is-active --quiet wmediumd-{mode}", timeout=30)
+    machine.wait_until_fails(f"systemctl is-active --quiet wmediumd-{mode}", timeout=timedelta(seconds=30))
     machine.succeed(f"test ! -e {SOCKET}")
 
 
 def link_up() -> None:
-    machine.wait_until_succeeds("ping -c 1 -W 1 192.0.2.2", timeout=30)
+    machine.wait_until_succeeds("ping -c 1 -W 1 192.0.2.2", timeout=timedelta(seconds=30))
 
 
 def link_down() -> None:
-    machine.wait_until_fails("ping -c 2 -W 1 192.0.2.2", timeout=30)
+    machine.wait_until_fails("ping -c 2 -W 1 192.0.2.2", timeout=timedelta(seconds=30))
 
 
 def mesh_point(ns: str | None, iface: str, address: str, freq: int, ip: str) -> None:
