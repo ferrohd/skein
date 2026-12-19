@@ -14,11 +14,11 @@ let
   regulatory = import ../../lib/regulatory.nix { inherit lib; };
   cases = import ./cases.nix;
   shipped = nixosConfiguration.config.skein;
-  radios = { inherit (shipped.radios.wifi) mesh24 mesh5; };
+  radio = { inherit (shipped.settings.radio) mesh24 mesh5; };
 
   profileOf = c: c.profile or "etsi";
   dataOf = c: lib.recursiveUpdate shipped.profiles.etsi (c.set or { });
-  radiosOf = c: lib.recursiveUpdate radios (c.radios or { });
+  radioOf = c: lib.recursiveUpdate radio (c.radio or { });
 
   try =
     x:
@@ -35,7 +35,7 @@ let
     try (
       regulatory.failedIds (
         regulatory.checkProfile (profileOf c) (dataOf c)
-        ++ regulatory.checkRadioDefaults { ${profileOf c} = dataOf c; } (radiosOf c)
+        ++ regulatory.checkRadioDefaults { ${profileOf c} = dataOf c; } (radioOf c)
       )
     );
 
@@ -64,7 +64,7 @@ let
               # Profile data is read-only (ADR-085 item 4): the case replaces the shipped data module.
               disabledModules = [ { key = "skein/profiles-data"; } ];
               skein.profiles.etsi = dataOf c;
-              skein.radios.wifi = lib.mapAttrs (_: lib.mapAttrs (_: lib.mkForce)) (c.radios or { });
+              skein.settings.radio = lib.mapAttrs (_: lib.mapAttrs (_: lib.mkForce)) (c.radio or { });
             }
           ];
         })

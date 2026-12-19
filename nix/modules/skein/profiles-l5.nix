@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# L5 reference data (05 §6, ADR-068). Not selectable in v1: skein.profile.default accepts etsi only.
+# L5 reference data (05 §6, ADR-068). Not selectable in v1: skein.settings.node.profile accepts etsi only.
 # Partial on purpose — 05 §6 does not set: the mesh link settings, batman timers and gossip interval
 # of either profile, the fcc mesh5 channelSelection (single pair), and the ham-us regdomain and mesh5
 # CAC ("DFS kept as a courtesy"). They are decided by an ADR at L5 before these profiles become

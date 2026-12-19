@@ -2,18 +2,18 @@
   {
     "expect": [],
     "name": "feed-loss-above-3-db-is-clamped-not-rejected",
-    "radios": {
+    "radio": {
       "mesh24": {
-        "feedLossDb": 4.5
+        "feed_loss_db": 4.5
       }
     }
   },
   {
     "expect": [],
     "name": "antenna-gain-zero",
-    "radios": {
+    "radio": {
       "mesh5": {
-        "antennaGainDbi": 0.0
+        "antenna_gain_dbi": 0.0
       }
     }
   },
@@ -22,9 +22,9 @@
       "A6"
     ],
     "name": "a6-negative-antenna-gain",
-    "radios": {
+    "radio": {
       "mesh24": {
-        "antennaGainDbi": -1.0
+        "antenna_gain_dbi": -1.0
       }
     }
   },
@@ -33,38 +33,38 @@
       "A6"
     ],
     "name": "a6-negative-feed-loss",
-    "radios": {
+    "radio": {
       "mesh5": {
-        "feedLossDb": -0.5
+        "feed_loss_db": -0.5
       }
     }
   },
   {
     "expect": [],
     "name": "a16-mesh24-gain-equal-to-the-eirp-limit-gives-0-dbm",
-    "radios": {
+    "radio": {
       "mesh24": {
-        "antennaGainDbi": 20.0
+        "antenna_gain_dbi": 20.0
       }
     }
   },
   {
     "expect": [],
     "name": "a16-decimals-are-exact-20-minus-20.1-plus-0.1-is-0",
-    "radios": {
+    "radio": {
       "mesh24": {
-        "antennaGainDbi": 20.1,
-        "feedLossDb": 0.1
+        "antenna_gain_dbi": 20.1,
+        "feed_loss_db": 0.1
       }
     }
   },
   {
     "expect": [],
     "name": "a16-mesh5-27.5-dbi-with-0.5-db-loss-gives-0-dbm",
-    "radios": {
+    "radio": {
       "mesh5": {
-        "antennaGainDbi": 27.5,
-        "feedLossDb": 0.5
+        "antenna_gain_dbi": 27.5,
+        "feed_loss_db": 0.5
       }
     }
   },
@@ -73,9 +73,9 @@
       "A16"
     ],
     "name": "a16-mesh24-gain-just-above-the-eirp-limit",
-    "radios": {
+    "radio": {
       "mesh24": {
-        "antennaGainDbi": 20.01
+        "antenna_gain_dbi": 20.01
       }
     }
   },
@@ -84,9 +84,9 @@
       "A16"
     ],
     "name": "a16-a-finer-gain-rounds-up",
-    "radios": {
+    "radio": {
       "mesh24": {
-        "antennaGainDbi": 20.001
+        "antenna_gain_dbi": 20.001
       }
     }
   },
@@ -95,10 +95,10 @@
       "A16"
     ],
     "name": "a16-feed-loss-above-3-db-counts-as-3",
-    "radios": {
+    "radio": {
       "mesh5": {
-        "antennaGainDbi": 30.01,
-        "feedLossDb": 5.0
+        "antenna_gain_dbi": 30.01,
+        "feed_loss_db": 5.0
       }
     }
   }

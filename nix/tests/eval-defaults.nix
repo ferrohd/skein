@@ -18,13 +18,28 @@ let
     rootKeys = config.users.users.root.openssh.authorizedKeys.keys;
     inherit (config.security.sudo) wheelNeedsPassword;
   };
+  # Values set in skein.settings reach defaults.toml under the same names (ADR-085).
+  customised =
+    (nixosConfiguration.extendModules {
+      modules = [
+        {
+          skein.settings = {
+            node = {
+              id = 7;
+              mounting = "ground";
+            };
+            cot.format = "xml";
+          };
+        }
+      ];
+    }).config.environment.etc."skein/defaults.toml".source;
 in
 pkgs.runCommand "eval-defaults"
   {
     nativeBuildInputs = [ pkgs.python3 ];
     toplevel = config.system.build.toplevel;
     defaults = config.environment.etc."skein/defaults.toml".source;
-    inherit ssh;
+    inherit ssh customised;
   }
   ''
     test "$(readlink -f "$toplevel/etc/skein/defaults.toml")" = "$(readlink -f "$defaults")"
