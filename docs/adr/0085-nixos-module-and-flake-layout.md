@@ -5,7 +5,7 @@
 - **Amends / supersedes:** amends ADR-059 (clarification "a gateway requires `bridgeEth0 = false`"), ADR-072 item 2,
   ADR-077 item 2 and ADR-079 item 1 (option names); 03 §4/§6.4/§8, 04 §7/§11, 05 §5.4, 07 §1/§3/§4/§7.1/§7.2/§7.6,
   12 §5 (S1.11–S1.13, S2.02, S6.02; new tasks S1.14–S1.21)
-- **Issue / PR:** owner request, no backlog task
+- **Issue / PR:** owner request, no backlog task (#168)
 
 ## Decision
 Owner decisions after a review of the Nix code (flake, modules, checks). Items 1–5 change the `skein.*` options of
@@ -142,7 +142,7 @@ Owner decisions after a review of the Nix code (flake, modules, checks). Items 1
     those that need KVM) instead of a hand-written list.
   - S2.02 sets `settings.node.id`; S6.02 drops `bridgeEth0`.
   - The issues of S1.11–S1.13 (#24–#26), S2.02 (#28) and S6.02 (#77) are synced after merge.
-- **Open** (`needs-decision` issues): which task sets the runtime hostname `<hostnamePrefix>-<N>`; whether
+- **Open** (`needs-decision` issues): which task sets the runtime hostname `<hostnamePrefix>-<N>` (#169); whether
   `network.subnet` and `network.serviceIp` stay options next to the `skein-common` constants (ADR-022, ADR-065,
-  ADR-079).
+  ADR-079; #170).
 - **Until S1.19–S1.21 land,** the module keeps the option names of 07 §4 before this ADR.
