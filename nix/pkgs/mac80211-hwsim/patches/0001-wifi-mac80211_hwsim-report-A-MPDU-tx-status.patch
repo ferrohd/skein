@@ -1,0 +1,69 @@
+From f5abcc4e65cfe928e3729daa9870743b5d87c5a1 Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Sun, 20 Dec 2026 00:06:45 +0100
+Subject: [PATCH] wifi: mac80211_hwsim: report A-MPDU tx status
+
+hwsim sends every frame on its own, also those mac80211 hands it for an
+A-MPDU once a Block Ack session is up (IEEE80211_TX_CTL_AMPDU). Their tx
+status lacks IEEE80211_TX_STAT_AMPDU, so minstrel_ht drops it ("This
+packet was aggregated but doesn't carry status info") and
+ieee80211_tx_get_rates() clears its rates: rate control stops learning
+when the first Block Ack session starts and keeps the rate it had.
+
+Report such a frame as a one-frame A-MPDU, as drivers that send MPDUs
+singly do (mt76): IEEE80211_TX_STAT_AMPDU, ampdu_len 1 and ampdu_ack_len
+1 if acked. Both the in-kernel medium and the wmediumd path need it.
+
+Measured with two radios in an SAE mesh (HT40, 2412 MHz) through
+wmediumd at 40 dB SNR, iperf3 TCP for 15 s: without the patch rate
+control stays at HT MCS 0 (0.98 Mbit/s); with it, it reaches HT40 MCS 7
+(11.3 Mbit/s; wmediumd's legacy rate model caps the rest).
+
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ .../net/wireless/virtual/mac80211_hwsim_main.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/drivers/net/wireless/virtual/mac80211_hwsim_main.c b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+index ea56b87..148e282 100644
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -2101,6 +2101,22 @@ static int mac80211_hwsim_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+ 	return 0;
+ }
+ 
++/*
++ * hwsim sends every frame on its own, also those mac80211 hands it for an
++ * A-MPDU. Report such a frame as a one-frame A-MPDU, as drivers that send
++ * MPDUs singly do: rate control drops the status of a frame flagged
++ * IEEE80211_TX_CTL_AMPDU unless IEEE80211_TX_STAT_AMPDU is set.
++ */
++static void hwsim_tx_status_ampdu(struct ieee80211_tx_info *txi)
++{
++	if (!(txi->flags & IEEE80211_TX_CTL_AMPDU))
++		return;
++
++	txi->flags |= IEEE80211_TX_STAT_AMPDU;
++	txi->status.ampdu_len = 1;
++	txi->status.ampdu_ack_len = !!(txi->flags & IEEE80211_TX_STAT_ACK);
++}
++
+ static void mac80211_hwsim_tx(struct ieee80211_hw *hw,
+ 			      struct ieee80211_tx_control *control,
+ 			      struct sk_buff *skb)
+@@ -2286,6 +2302,7 @@ static void mac80211_hwsim_tx(struct ieee80211_hw *hw,
+ 
+ 	if (!(txi->flags & IEEE80211_TX_CTL_NO_ACK) && ack)
+ 		txi->flags |= IEEE80211_TX_STAT_ACK;
++	hwsim_tx_status_ampdu(txi);
+ 
+ 	if (tx_link_id >= 0) {
+ 		txi->status.link_valid = 1;
+@@ -6475,6 +6492,7 @@ static int hwsim_tx_info_frame_received_nl(struct sk_buff *skb_2,
+ 						   hdr->addr2);
+ 		txi->flags |= IEEE80211_TX_STAT_ACK;
+ 	}
++	hwsim_tx_status_ampdu(txi);
+ 
+ 	if (hwsim_flags & HWSIM_TX_CTL_NO_ACK)
+ 		txi->flags |= IEEE80211_TX_STAT_NOACK_TRANSMITTED;

@@ -29,6 +29,7 @@
             batctl
             wpa-supplicant
             wmediumd
+            mac80211-hwsim
             ;
           wpa-supplicant-patches = pkgs.callPackage ../pkgs/wpa-supplicant/provenance.nix { };
           kernel-config = skeinPkgs.linuxSkein.check;
@@ -71,7 +72,10 @@
           vm-wmediumd = import ../tests/vm/wmediumd.nix {
             inherit pkgs;
             inherit (skeinPkgs) wmediumd;
-            kernelModule = self.nixosModules.linux-skein;
+            modules = [
+              self.nixosModules.linux-skein
+              self.nixosModules.mac80211-hwsim
+            ];
           };
           eval-disabled = import ../tests/eval-disabled.nix {
             inherit pkgs;

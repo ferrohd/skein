@@ -1,4 +1,4 @@
-# ADR-087 Skein's patches to the wmediumd fork: one-way SNR, HT/VHT rates, no Block Ack
+# ADR-087 Skein's patches to the wmediumd fork: one-way SNR, HT/VHT rates, no Block Ack **[Amended by ADR-088: item 5]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-19

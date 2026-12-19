@@ -34,6 +34,11 @@ lib.makeScope pkgs.newScope (
 
     # wmediumd, the Mininet-WiFi fork: the simulator's medium (ADR-063).
     wmediumd = self.callPackage ./wmediumd { };
+
+    # The simulator's patched mac80211_hwsim (ADR-088), built for a kernel package set like batman-adv;
+    # `mac80211-hwsim` is the one for linux-skein.
+    hwsimFor = kernelPackages: kernelPackages.callPackage ./mac80211-hwsim { };
+    mac80211-hwsim = self.hwsimFor self.linuxSkein.packages;
   }
   // lib.optionalAttrs (crane != null) {
     # The Rust workspace (07 §3): binaries in release, the workspace checks in dev profile.
