@@ -32,7 +32,7 @@ pkgs.testers.runNixOSTest {
       ];
       # Kernel features of the rules in 04 §7 and §11 (illustrative there, final in WP2): bridge
       # prerouting DSCP rewrite, DHCP and mDNS limits, ARP match, cgroup match, conntrack, the MSS
-      # clamp and NAT masquerade. The chains are named `forward`: `fwd`, as in 04, is an nft keyword.
+      # clamp and NAT masquerade. The chains are named `forward`, as in 04 since #160 (`fwd` is an nft keyword).
       environment.etc."kernel-test/skein.nft".text = ''
         table bridge skein {
           chain pre {
