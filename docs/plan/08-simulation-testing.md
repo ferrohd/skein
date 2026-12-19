@@ -233,6 +233,7 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 | `qos-dscp` | DSCP at sources, EUD DSCP rewrite, UP per hop in the hwsim monitor capture | T13 |
 | `gateway-2` | two gateways + client: selection, uplink pulled / unreachable → withdrawal, default route and DNS follow | T23 |
 | `eud-services` | service IP `10.73.255.254` on every node, ARP/IP for it never on `bat0`; EUD namespace reaches its own node's RTSP, CoT TCP :8087, NTP, dashboard, Mumble; CoT TCP ↔ SA/GeoChat bridging without echo; DHCP without options 3/6 (option 3 with the toggle) | T17, T31 |
+| `kernel` | the VM boots `linux-skein` and its running configuration meets the fragments (ADR-082); `mac80211_hwsim` radios, signed regdb, nftables and tc features of 04 §7/§11, bridge snooping + mdb, netns/veth, erofs on dm-verity, NCM + ECM gadget on `dummy_hcd`, i6300ESB watchdog, PPS | T8 (kernel part), T28 (regdb) |
 
 ## 5. x86 RF bench (WPR)
 

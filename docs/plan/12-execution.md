@@ -130,7 +130,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S1.06 | Addressing/identity helpers: node ID suggestion `node-id-v1` (SoC UID / machine-id hash, ADR-079), deterministic MACs (04 §9), `10.73.N.x`, anycast IP, MAC→N decoding | S0.06 | unit tests incl. round-trip MAC↔N |
 | S1.07 | TX power formula (05 §2.3, ADR-063 total semantics, B15 clamps, `maxConductedDbm` for L5) | S1.04b | table-driven tests per profile/mounting |
 | S1.08 | `linux-skein` (latest stable) with config fragments: mac80211_hwsim, nftables bridge, sch_fq_codel, act_police, erofs, dm-verity, USB gadget, wave5/CSI-RX (for later), watchdog, PPS | S0.10 | kernel builds; `modinfo mac80211_hwsim` in VM test |
-| S1.09 | batman-adv out-of-tree module package (pinned) loaded via NixOS; in-tree disabled | S1.08 | VM test: `batctl -v` shows pinned version |
+| S1.09 | batman-adv out-of-tree module package (pinned) loaded via NixOS; in-tree module shadowed (ADR-082) | S1.08 | VM test: `batctl -v` shows pinned version; the loaded module comes from `updates/` |
 | S1.10 | wpa_supplicant 2.12 with OpenWrt patches 010/011/012/464/301 (ADR-063) | S0.04 | builds; patch list documented |
 | S1.11 | wmediumd Mininet-WiFi fork package (ADR-063) | S0.04 | `wmediumd -h` in VM; wserver socket created |
 | S1.12 | `platform/sim.nix` container node profile (lean: no dashboard by default, shared store) | S1.01 | evaluates; closure size reported |

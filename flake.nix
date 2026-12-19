@@ -139,6 +139,8 @@
         };
 
       nixosModules.skein = ./nix/modules/skein;
+      # The kernel alone, for systems that are not Skein nodes (simhost, VM tests).
+      nixosModules.linux-skein = ./nix/modules/linux-skein.nix;
 
       nixosConfigurations.sim-node = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";
@@ -151,11 +153,15 @@
       packages = forAllSystems (
         { pkgs, rust, ... }:
         let
-          linuxPackages = import ./nix/kernel.nix pkgs;
+          linuxSkein = import ./nix/pkgs/linux-skein {
+            inherit pkgs;
+            inherit (pkgs) lib;
+          };
         in
         rust.packages
         // {
-          batman-adv = linuxPackages.callPackage ./nix/pkgs/batman-adv { };
+          linux-skein = linuxSkein.kernel;
+          batman-adv = linuxSkein.packages.callPackage ./nix/pkgs/batman-adv { };
           batctl = pkgs.callPackage ./nix/pkgs/batman-adv/batctl.nix { };
         }
       );
@@ -214,7 +220,15 @@
         // {
           devshell = self.devShells.${system}.default;
           inherit (self.packages.${system}) batman-adv batctl;
-          vm-smoke = import ./nix/tests/smoke.nix { inherit pkgs; };
+          kernel-config =
+            (import ./nix/pkgs/linux-skein {
+              inherit pkgs;
+              inherit (pkgs) lib;
+            }).check;
+          vm-smoke = import ./nix/tests/smoke.nix {
+            inherit pkgs;
+            kernelModule = self.nixosModules.linux-skein;
+          };
           formatting = treefmt.config.build.check self;
           # Internal links and anchors in all Markdown files (S0.11); external links are not fetched.
           docs-links = pkgs.runCommand "docs-links" { nativeBuildInputs = [ pkgs.lychee ]; } ''
@@ -230,6 +244,10 @@
           '';
         }
         // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          vm-kernel = import ./nix/tests/kernel.nix {
+            inherit pkgs;
+            kernelModule = self.nixosModules.linux-skein;
+          };
           eval-sim-node = import ./nix/tests/eval-sim-node.nix {
             inherit pkgs;
             nixosConfiguration = self.nixosConfigurations.sim-node;

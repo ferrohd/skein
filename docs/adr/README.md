@@ -25,3 +25,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-079](0079-node-id-provisioning.md) | Node ID set at provisioning; `node-id-v1` only suggests one | Accepted | 2026-12-18 |
 | [ADR-080](0080-tx-power-arithmetic-and-a16.md) | TX power formula: exact arithmetic, whole-dBm setting, check A16 | Accepted | 2026-12-19 |
 | [ADR-081](0081-prefer-vetted-crates.md) | Prefer a vetted crate over own code | Accepted | 2026-12-19 |
+| [ADR-082](0082-linux-skein-stock-kernel-checked-fragments.md) | `linux-skein`: stock latest-stable kernel with checked config fragments | Accepted | 2026-12-19 |

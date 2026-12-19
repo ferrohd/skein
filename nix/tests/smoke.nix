@@ -5,11 +5,12 @@
 # TCG emulation (the documented fallback).
 {
   pkgs,
+  kernelModule,
   requireKvm ? true,
 }:
 pkgs.testers.runNixOSTest {
   name = "smoke";
-  nodes.machine = { };
+  nodes.machine.imports = [ kernelModule ];
   testScript = ''
     machine.wait_for_unit("multi-user.target")
     virt = machine.succeed("systemd-detect-virt || true").strip()

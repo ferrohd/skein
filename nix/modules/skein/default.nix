@@ -15,6 +15,7 @@ let
 in
 {
   imports = [
+    ../linux-skein.nix
     ./profiles.nix
     ./radios.nix
     ./network.nix
