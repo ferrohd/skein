@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Eval test (S1.01): the sim-node configuration builds, /etc/skein/defaults.toml carries the
+# Eval test (S1.01): the reference node (ADR-085) builds, /etc/skein/defaults.toml carries the
 # 07 §4 defaults in the node.toml schema (07 §9), and SSH uses the dedicated login (ADR-071).
 { pkgs, nixosConfiguration }:
 let
@@ -19,7 +19,7 @@ let
     inherit (config.security.sudo) wheelNeedsPassword;
   };
 in
-pkgs.runCommand "eval-sim-node"
+pkgs.runCommand "eval-defaults"
   {
     nativeBuildInputs = [ pkgs.python3 ];
     toplevel = config.system.build.toplevel;
@@ -28,6 +28,6 @@ pkgs.runCommand "eval-sim-node"
   }
   ''
     test "$(readlink -f "$toplevel/etc/skein/defaults.toml")" = "$(readlink -f "$defaults")"
-    python3 ${./eval-sim-node.py}
+    python3 ${./eval-defaults.py}
     touch $out
   ''

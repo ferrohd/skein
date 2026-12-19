@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # `nix run .#update-fixtures` from the repository root rewrites the Rust test fixtures that are
 # generated from Nix (nix/fixtures.nix, ADR-077). x86_64 only: the fixtures come from the x86_64
-# sim-node.
-{ self, lib, ... }:
+# reference node (nix/tests/reference-node.nix).
+{ lib, referenceNode, ... }:
 {
   perSystem =
     { pkgs, system, ... }:
@@ -13,7 +13,7 @@
           let
             fixtures = import ../fixtures.nix {
               inherit pkgs;
-              nixosConfiguration = self.nixosConfigurations.sim-node;
+              nixosConfiguration = referenceNode;
             };
             script = pkgs.writeShellApplication {
               name = "update-fixtures";

@@ -47,6 +47,7 @@
         ./nix/flake/formatting.nix
         ./nix/flake/devshell.nix
         ./nix/flake/packages.nix
+        ./nix/flake/reference-node.nix
         ./nix/flake/checks.nix
         ./nix/flake/apps.nix
         ./nix/flake/hosts.nix

@@ -2,7 +2,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # `nix flake check` (07 §3, 08 §4): the Rust checks, package builds, kernel configuration, VM and
 # eval tests, Markdown links and REUSE. `checks.treefmt` comes from nix/flake/formatting.nix.
-{ self, lib, ... }:
+{
+  self,
+  lib,
+  referenceNode,
+  ...
+}:
 {
   perSystem =
     {
@@ -38,7 +43,7 @@
             touch $out
           '';
         }
-        # VM tests need KVM; the eval tests read the x86_64 sim-node.
+        # VM tests need KVM; the eval tests read the x86_64 reference node.
         // lib.optionalAttrs (system == "x86_64-linux") {
           vm-kernel = import ../tests/kernel.nix {
             inherit pkgs;
@@ -57,25 +62,25 @@
             kernelModule = self.nixosModules.linux-skein;
             wpaSupplicant = skeinPkgs.wpa-supplicant;
           };
-          eval-sim-node = import ../tests/eval-sim-node.nix {
+          eval-defaults = import ../tests/eval-defaults.nix {
             inherit pkgs;
-            nixosConfiguration = self.nixosConfigurations.sim-node;
+            nixosConfiguration = referenceNode;
           };
           eval-profiles = import ../tests/eval-profiles.nix {
             inherit pkgs;
-            nixosConfiguration = self.nixosConfigurations.sim-node;
+            nixosConfiguration = referenceNode;
           };
           regulatory-checks = import ../tests/regulatory {
             inherit pkgs;
             inherit (pkgs) lib;
-            nixosConfiguration = self.nixosConfigurations.sim-node;
+            nixosConfiguration = referenceNode;
           };
           rust-fixtures = import ../tests/rust-fixtures.nix {
             inherit pkgs;
             src = self;
             fixtures = import ../fixtures.nix {
               inherit pkgs;
-              nixosConfiguration = self.nixosConfigurations.sim-node;
+              nixosConfiguration = referenceNode;
             };
           };
           regdb-dfs = import ../tests/regdb-dfs.nix {
