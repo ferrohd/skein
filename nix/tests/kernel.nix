@@ -4,12 +4,13 @@
 # requirements in nix/pkgs/linux-skein/fragments, and each area works: mac80211_hwsim (the task's
 # acceptance), the signed regulatory database, the nftables and tc features of 04 §7/§11, bridge
 # multicast snooping, erofs on dm-verity, an NCM + ECM USB gadget, the VM watchdog and PPS.
-{ pkgs, kernelModule }:
+# `linuxSkein` (the package scope's, nix/pkgs) is what the VM must boot; `kernelModule` selects it.
+{
+  pkgs,
+  linuxSkein,
+  kernelModule,
+}:
 let
-  linuxSkein = import ../pkgs/linux-skein {
-    inherit pkgs;
-    inherit (pkgs) lib;
-  };
   requirements = pkgs.writeText "linux-skein-requirements.json" (
     builtins.toJSON linuxSkein.requirements
   );

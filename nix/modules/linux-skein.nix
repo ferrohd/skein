@@ -10,6 +10,6 @@
 }:
 {
   config = lib.mkIf (!config.boot.isContainer) {
-    boot.kernelPackages = lib.mkDefault (import ../pkgs/linux-skein { inherit lib pkgs; }).packages;
+    boot.kernelPackages = lib.mkDefault (import ../pkgs { inherit pkgs; }).linuxSkein.packages;
   };
 }
