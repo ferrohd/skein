@@ -1,5 +1,10 @@
-# PR/push CI (docs/plan/12-execution.md §3): nix flake check (fmt, clippy, nextest, cargo-deny,
-# reuse, eval and NixOS VM tests with KVM), aarch64 crate build, cargo-deny advisories, DCO sign-off.
+# PR/push CI (docs/plan/12-execution.md §3). The build sets come from the flake
+# (legacyPackages.<system>.ci, nix/flake/ci.nix): every package, and every check split by whether
+# it needs KVM, so a new check or package runs without editing this file.
+# - x86_64-linux: lint + eval (every output evaluated, every check without KVM built), VM tests
+#   (the KVM checks), packages.
+# - aarch64-linux: every check without KVM, and every package.
+# - cargo-deny advisories; DCO sign-off on pull requests.
 # The nightly schedule runs only the advisories job, so a new advisory against an unchanged
 # Cargo.lock is still reported.
 name: ci
@@ -21,8 +26,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  flake-check:
-    name: nix flake check (x86_64-linux)
+  lint-eval:
+    name: lint + eval (x86_64-linux)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - uses: cachix/cachix-action@v18
+        with:
+          name: skein
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Evaluate every output (both systems, hosts included)
+        run: nix flake check --no-build --all-systems
+      - name: Build every check that needs no KVM
+        run: nix build -L --keep-going --no-link .#legacyPackages.x86_64-linux.ci.checks-no-kvm
+
+  vm-tests:
+    name: VM tests (x86_64-linux)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -44,11 +66,26 @@ jobs:
         with:
           name: skein
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - name: nix flake check
-        run: nix flake check -L --keep-going
+      - name: Build every check that needs KVM
+        run: nix build -L --keep-going --no-link .#legacyPackages.x86_64-linux.ci.checks-kvm
+
+  packages:
+    name: packages (x86_64-linux)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - uses: cachix/cachix-action@v18
+        with:
+          name: skein
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Build every package
+        run: nix build -L --keep-going --no-link .#legacyPackages.x86_64-linux.ci.packages
 
   aarch64:
-    name: crates + kernel config + packages (aarch64-linux)
+    name: checks + packages (aarch64-linux)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -59,17 +96,11 @@ jobs:
         with:
           name: skein
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - name: Build all crates, clippy and unit tests; check the kernel configuration; build the packages
+      - name: Build every check that needs no KVM, and every package
         run: >-
-          nix build -L --no-link
-          .#packages.aarch64-linux.default
-          .#checks.aarch64-linux.cargo-clippy
-          .#checks.aarch64-linux.cargo-nextest
-          .#checks.aarch64-linux.kernel-config
-          .#checks.aarch64-linux.batman-adv
-          .#checks.aarch64-linux.batctl
-          .#checks.aarch64-linux.wpa-supplicant
-          .#checks.aarch64-linux.wmediumd
+          nix build -L --keep-going --no-link
+          .#legacyPackages.aarch64-linux.ci.checks-no-kvm
+          .#legacyPackages.aarch64-linux.ci.packages
 
   advisories:
     name: cargo-deny advisories

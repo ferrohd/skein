@@ -51,6 +51,7 @@
         ./nix/flake/checks.nix
         ./nix/flake/apps.nix
         ./nix/flake/hosts.nix
+        ./nix/flake/ci.nix
       ];
     };
 }

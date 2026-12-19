@@ -96,6 +96,7 @@ Outputs:
 | `packages.<system>.*` | every crate; images and update artefacts per platform (`skein-<version>-<platform>-mt7916`, §5.4); `linux-skein`; patched `batman-adv`; `wpa-supplicant` (2.12.2 + mesh patches, ADR-084); `wmediumd` (Mininet-WiFi fork); pinned stock `wireless-regdb`; pinned firmware; release bundle (image + artefacts + `SHA256SUMS` + `BUILD_INFO.json`) |
 | `checks.<system>.*` | fmt, clippy, nextest (incl. decision-vector tests), doc tests, cargo-deny, `rust-version` = toolchain (ADR-074), reuse, NixOS VM tests (08 §4), profile/mounting assertion tests (T8, T28) |
 | `apps.x86_64-linux.sim` | run the simulator host VM with a scenario |
+| `legacyPackages.<system>.ci` | CI build sets: `checks-no-kvm`, `checks-kvm`, `packages` (`ci.yml` builds these, S1.13) |
 | `devShells.default` | §2 |
 
 ## 4. NixOS module options (`skein.*`)

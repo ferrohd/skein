@@ -42,6 +42,7 @@ Available as the corresponding bootstrap tasks land (S0.04–S0.07):
 | Dev shell | `nix develop` |
 | Format | `nix fmt` |
 | All checks (CI equivalent: fmt, lint, unit, eval and VM tests) | `nix flake check` |
+| One CI build set (as `ci.yml`: `checks-no-kvm`, `checks-kvm`, `packages`) | `nix build .#legacyPackages.<system>.ci.<set>` |
 | Rust tests | `cargo nextest run` |
 | Rust lint (as CI: rustc, clippy and Cargo lints) | `CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets` |
 | Rust doc tests (nextest skips them) | `cargo test --doc --workspace` |
