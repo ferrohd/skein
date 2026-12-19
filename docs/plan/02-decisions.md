@@ -387,7 +387,7 @@ Consequences: REQ-NET-14; T16 (convergence), T30 (spoofed/unsigned packets rejec
 Rejected: always showing the radio marker next to its EUD (two icons per person).
 Consequences: REQ-SA-01, REQ-SA-04; V-SA-1 now checks type `a-f-G-U-U-S-R`.
 
-**ADR-048 Reuse-first software.** **[Amended by ADR-063, ADR-064]** Use proven components and libraries; custom code is only thin glue.
+**ADR-048 Reuse-first software.** **[Amended by ADR-063, ADR-064, ADR-081]** Use proven components and libraries; custom code is only thin glue.
 `skein-radiod` stays a custom reconciler (user decision) but uses libraries (netlink, nftables JSON,
 wpa_supplicant control interface).
 

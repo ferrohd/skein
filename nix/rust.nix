@@ -93,8 +93,8 @@ let
   );
 
   # ADR-075: skein-common stays pure and synchronous (no async runtime, HTTP, protobuf, netlink, GStreamer or
-  # systemd), so its direct dependencies are on this list. Adding a crate here is the reviewed decision;
-  # transitive dependencies come only through these.
+  # systemd), so its direct dependencies are on this list. Adding a crate here is reviewed in its PR with the ADR-081
+  # vetting (an ADR only where ADR-081 item 4 asks for one); transitive dependencies come only through these.
   commonAllowedDeps = [
     "serde"
     "serde_json"
