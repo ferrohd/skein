@@ -59,8 +59,11 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 ## Conventions
 - Rust: latest stable (ADR-074), edition 2024, `tokio`, `tracing`, `serde`/`toml`, `thiserror`/`anyhow`, `prost`,
   `axum` (the base stack, not a closed list: ADR-081); warnings are errors in CI; see **Rust** below.
-- Nix: `nixfmt`; options under `skein.*`; Nix assertions are the only check of profile data (ADR-076); rules that
-  apply to node settings too (e.g. A6) are the same in Nix and in `skein-common`.
+- Nix: `nixfmt`, `deadnix` and `statix` clean (`nix fmt` applies their fixes); options under `skein.*`; Nix assertions
+  are the only check of profile data (ADR-076); rules that apply to node settings too (e.g. A6) are the same in Nix and
+  in `skein-common`.
+- Python (scripts of the Nix checks): in `.py` files, not inline in Nix strings, so `ruff` (`ruff.toml`) checks and
+  formats them; NixOS VM test scripts are checked by the test driver.
 - Commits: Conventional Commits, DCO sign-off (`git commit -s`), reference the task ID (e.g. `S1.04`) in the body.
 - Licensing: REUSE. New source files carry SPDX headers
   (`SPDX-FileCopyrightText: 2026 Alessandro Ferrara` + `SPDX-License-Identifier: AGPL-3.0-or-later`;

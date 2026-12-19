@@ -11,7 +11,7 @@ let
   toolchain = toolchainFor pkgs;
   craneLib = (crane.mkLib pkgs).overrideToolchain toolchainFor;
 
-  workspace = (lib.importTOML ../Cargo.toml).workspace;
+  inherit (lib.importTOML ../Cargo.toml) workspace;
 
   src = lib.fileset.toSource {
     root = ../.;

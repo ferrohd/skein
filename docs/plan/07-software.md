@@ -65,7 +65,8 @@ Platform modules:
 
 - `nix develop` provides: the Rust toolchain of `rust-toolchain.toml` (latest stable via `rust-overlay`, the release
   pinned by `flake.lock`, ADR-074: rustc, cargo, clippy, rustfmt, rust-analyzer, rust-src), `cargo-nextest`,
-  `cargo-deny`, `treefmt` (rustfmt + nixfmt + taplo), `reuse`, `batctl`, `iw`, `gst-launch-1.0`, `nixos-rebuild`/`nix`
+  `cargo-deny`, `treefmt` (rustfmt + nixfmt + taplo; Nix lint deadnix + statix; ruff for the Python scripts of the
+  checks, `ruff.toml`), `reuse`, `batctl`, `iw`, `gst-launch-1.0`, `nixos-rebuild`/`nix`
   tools. The same toolchain builds the crates, runs the checks and the pre-commit hooks. Unused dependencies are
   reported by Cargo's own lints (`cargo::unused_dependencies`, Rust 1.100), which the checks treat as errors.
 - Rust checks (`nix flake check`) build in the dev profile, like a local `cargo nextest run` (overflow checks and

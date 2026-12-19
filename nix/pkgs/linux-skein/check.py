@@ -90,9 +90,7 @@ def in_series(version, series):
 
 def self_test():
     m, y, n = ({"tristate": t, "optional": False} for t in ("m", "y", "n"))
-    config = parse_config(
-        'CONFIG_M=m\nCONFIG_Y=y\n# CONFIG_N is not set\nCONFIG_S="skein"\nCONFIG_I=7\n'
-    )
+    config = parse_config('CONFIG_M=m\nCONFIG_Y=y\n# CONFIG_N is not set\nCONFIG_S="skein"\nCONFIG_I=7\n')
     for requirement, option, expected in [
         (m, "M", True),
         (m, "Y", True),

@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ruff (S1.14): lint and format for the Python scripts of the Nix checks. treefmt runs it on
+# *.py files (nix/treefmt.nix).
+line-length = 120
+# The pinned nixpkgs' python3 (nixos-26.11).
+target-version = "py314"

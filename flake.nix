@@ -206,7 +206,7 @@
                 python3
               ]
               ++ pre-commit.enabledPackages;
-            shellHook = pre-commit.shellHook;
+            inherit (pre-commit) shellHook;
           };
         }
       );
@@ -279,7 +279,6 @@
           };
           rust-fixtures = import ./nix/tests/rust-fixtures.nix {
             inherit pkgs;
-            inherit (pkgs) lib;
             src = self;
             fixtures = import ./nix/fixtures.nix {
               inherit pkgs;

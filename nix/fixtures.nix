@@ -15,8 +15,7 @@ let
         passAsFile = [ "json" ];
       }
       ''
-        python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1])), indent=2, sort_keys=True))' \
-          "$jsonPath" > $out
+        python3 ${./pretty-json.py} "$jsonPath" > $out
       '';
   # The cases of the build-time checks on the radio defaults (A6, A16), replayed by the Rust
   # validator (T8).
