@@ -73,7 +73,7 @@ pub enum AntennaFault {
 pub enum DownReason {
     /// A configuration file could not be read (`Assessment::error` has the details).
     Unreadable,
-    /// The image disables the band (`skein.radios.wifi.<band>.enable`, ADR-077).
+    /// The image disables the band (`skein.settings.radio.<band>.enabled`, ADR-077, ADR-085).
     DisabledInImage,
     /// Node ID, mesh name or passphrase missing (first boot, after a factory reset): every
     /// missing item, at least one.

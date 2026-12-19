@@ -19,8 +19,8 @@ let
       '';
   # The cases of the build-time checks on the radio defaults (A6, A16), replayed by the Rust
   # validator (T8).
-  radioCases = map (c: { inherit (c) name radios expect; }) (
-    builtins.filter (c: c ? radios) (import ./tests/regulatory/cases.nix)
+  radioCases = map (c: { inherit (c) name radio expect; }) (
+    builtins.filter (c: c ? radio) (import ./tests/regulatory/cases.nix)
   );
   # The power fields of every profile, shipped (etsi) and L5 reference data (05 §6), for the tables
   # of the TX power formula.

@@ -8,7 +8,7 @@
 #   profile       name the data is checked as (default "etsi"); other names exercise the checks that
 #                 apply to every profile and can only be tested on the pure functions (v1 ships etsi only)
 #   set           deep-merged into the shipped etsi profile data (lists are replaced)
-#   radios        deep-merged into the per-band node defaults (skein.radios.wifi.<band>)
+#   radio         deep-merged into the per-band node settings (skein.settings.radio.<band>, node.toml names)
 #   expect        IDs of the checks that must fail, sorted as strings ([ ] = valid)
 #   typeRejected  the NixOS option types already reject the value, before any check runs
 [
@@ -19,12 +19,12 @@
   }
   {
     name = "feed-loss-above-3-db-is-clamped-not-rejected";
-    radios.mesh24.feedLossDb = 4.5;
+    radio.mesh24.feed_loss_db = 4.5;
     expect = [ ];
   }
   {
     name = "antenna-gain-zero";
-    radios.mesh5.antennaGainDbi = 0.0;
+    radio.mesh5.antenna_gain_dbi = 0.0;
     expect = [ ];
   }
   {
@@ -223,12 +223,12 @@
   # A6: node defaults (feed loss above 3 dB is valid, see above)
   {
     name = "a6-negative-antenna-gain";
-    radios.mesh24.antennaGainDbi = -1.0;
+    radio.mesh24.antenna_gain_dbi = -1.0;
     expect = [ "A6" ];
   }
   {
     name = "a6-negative-feed-loss";
-    radios.mesh5.feedLossDb = -0.5;
+    radio.mesh5.feed_loss_db = -0.5;
     expect = [ "A6" ];
   }
 
@@ -236,42 +236,42 @@
   # hundredths of a dB on both sides (the Rust validator replays these cases)
   {
     name = "a16-mesh24-gain-equal-to-the-eirp-limit-gives-0-dbm";
-    radios.mesh24.antennaGainDbi = 20.0;
+    radio.mesh24.antenna_gain_dbi = 20.0;
     expect = [ ];
   }
   {
     # Floating point gives 20 − 20.1 + 0.1 = −1.4e-15 and would fail this case.
     name = "a16-decimals-are-exact-20-minus-20.1-plus-0.1-is-0";
-    radios.mesh24 = {
-      antennaGainDbi = 20.1;
-      feedLossDb = 0.1;
+    radio.mesh24 = {
+      antenna_gain_dbi = 20.1;
+      feed_loss_db = 0.1;
     };
     expect = [ ];
   }
   {
     name = "a16-mesh5-27.5-dbi-with-0.5-db-loss-gives-0-dbm";
-    radios.mesh5 = {
-      antennaGainDbi = 27.5;
-      feedLossDb = 0.5;
+    radio.mesh5 = {
+      antenna_gain_dbi = 27.5;
+      feed_loss_db = 0.5;
     };
     expect = [ ];
   }
   {
     name = "a16-mesh24-gain-just-above-the-eirp-limit";
-    radios.mesh24.antennaGainDbi = 20.01;
+    radio.mesh24.antenna_gain_dbi = 20.01;
     expect = [ "A16" ];
   }
   {
     # Finer than 0.01 dB: the gain rounds up to 20.01 dBi, towards less TX power.
     name = "a16-a-finer-gain-rounds-up";
-    radios.mesh24.antennaGainDbi = 20.001;
+    radio.mesh24.antenna_gain_dbi = 20.001;
     expect = [ "A16" ];
   }
   {
     name = "a16-feed-loss-above-3-db-counts-as-3";
-    radios.mesh5 = {
-      antennaGainDbi = 30.01;
-      feedLossDb = 5.0;
+    radio.mesh5 = {
+      antenna_gain_dbi = 30.01;
+      feed_loss_db = 5.0;
     };
     expect = [ "A16" ];
   }

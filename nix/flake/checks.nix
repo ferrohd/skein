@@ -76,6 +76,11 @@
             inherit pkgs;
             nixosConfiguration = referenceNode;
           };
+          eval-options = import ../tests/eval-options.nix {
+            inherit pkgs;
+            inherit (pkgs) lib;
+            nixosConfiguration = referenceNode;
+          };
           eval-profiles-readonly = import ../tests/eval-profiles-readonly.nix {
             inherit pkgs;
             inherit (pkgs) lib;

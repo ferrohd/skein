@@ -445,18 +445,14 @@ fn radio_cases_of_the_nix_checks_give_the_same_verdict() {
             .find(|id| expect.contains(&id.to_string().as_str()));
         let mut defaults: Table = toml::from_str(DEFAULTS).expect("fixture is TOML");
         let mut touched = Vec::new();
-        for (band, values) in case["radios"].as_object().expect("radios") {
+        // node.toml key names (ADR-085): the cases merge into [radio.<band>] as they are.
+        for (band, values) in case["radio"].as_object().expect("radio") {
             for (key, value) in values.as_object().expect("band values") {
-                let key = match key.as_str() {
-                    "antennaGainDbi" => "antenna_gain_dbi",
-                    "feedLossDb" => "feed_loss_db",
-                    other => panic!("{name}: unexpected key {other}"),
-                };
                 let value = toml::Value::Float(value.as_f64().expect("number"));
                 defaults["radio"][band.as_str()]
                     .as_table_mut()
                     .expect("band")
-                    .insert(key.to_owned(), value);
+                    .insert(key.clone(), value);
             }
             touched.push(band.parse::<Band>().expect("band name"));
         }
