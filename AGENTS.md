@@ -13,7 +13,8 @@ Work is driven by GitHub Issues generated from `docs/plan/12-execution.md`. One 
 - **Never guess values** that are not in `docs/plan/` (channels, power, timers, ports, addresses, thresholds).
   If something is missing or contradictory: stop, label the issue `needs-decision`, and propose options.
 - **Decisions are ADRs.** Never change an existing ADR in `docs/plan/02-decisions.md` silently; add a new ADR
-  (`docs/adr/`, or the next ADR number in 02) that supersedes or amends it.
+  (`docs/adr/`, or the next ADR number in 02) that supersedes or amends it. A new crate needs an ADR only where
+  ADR-081 item 4 says so (security, wire formats, runtime or framework, `risk:high`).
 - **Regulatory limits and assertions** (`05-regulatory-profiles.md`, profile data, Nix assertions, TX power formula)
   are `risk:high`: change them only with an explicit owner decision referenced in the PR.
 - **Kernel code** (batman-adv patch, kernel config) is `risk:high` and GPL-2.0-only.
@@ -57,7 +58,7 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 
 ## Conventions
 - Rust: latest stable (ADR-074), edition 2024, `tokio`, `tracing`, `serde`/`toml`, `thiserror`/`anyhow`, `prost`,
-  `axum`; warnings are errors in CI; see **Rust** below.
+  `axum` (the base stack, not a closed list: ADR-081); warnings are errors in CI; see **Rust** below.
 - Nix: `nixfmt`; options under `skein.*`; Nix assertions are the only check of profile data (ADR-076); rules that
   apply to node settings too (e.g. A6) are the same in Nix and in `skein-common`.
 - Commits: Conventional Commits, DCO sign-off (`git commit -s`), reference the task ID (e.g. `S1.04`) in the body.
@@ -65,7 +66,8 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   (`SPDX-FileCopyrightText: 2026 Alessandro Ferrara` + `SPDX-License-Identifier: AGPL-3.0-or-later`;
   kernel/DT code `GPL-2.0-only`; docs `CC-BY-SA-4.0` via `REUSE.toml`). Add a licence text to `LICENSES/` with the
   first file that uses it (`reuse download <SPDX-ID>`).
-- PR description: what/why, linked issue (`Closes #N`), how it was tested, docs touched, risk notes.
+- PR description: what/why, linked issue (`Closes #N`), how it was tested, new dependencies (ADR-081), docs touched,
+  risk notes.
 
 ## Rust
 - **Load the `rust-skills` skill before writing, reviewing or refactoring Rust** (`*.rs`, `Cargo.toml`, `build.rs`).
@@ -98,6 +100,12 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 - **Constants** come from `docs/plan` as named `const`s whose doc comment cites the section (see *Never guess values*).
 
 **Code conventions.**
+- **Crates before own code** (ADR-081, ADR-048): `std`, then a crate the workspace already uses, then a new crate, then
+  own code. A new crate first proves it is useful: it does exactly the job (the PR's tests run it against our own
+  cases), it promises what we rely on (e.g. the same output across releases where nodes must agree, ADR-078), its types
+  stay behind our boundary, it is healthy (`cargo-deny`, maintained, known) and it costs less than the code we would
+  own (`cargo tree`). Fill in the PR's *New dependencies* section; an ADR only where ADR-081 item 4 asks for one. Own
+  code where a vetted crate would do needs a reason in the PR.
 - **Dependencies** (`proj-workspace-deps`): every dependency of every crate, internal or external, is declared once in
   the root `Cargo.toml` `[workspace.dependencies]`, so the workspace has one version of each; a crate writes
   `name.workspace = true` (adding `features` if needed), never its own version (`checks.workspace-deps`).

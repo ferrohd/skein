@@ -6,6 +6,10 @@ Closes #
 ## How it was tested
 <!-- Commands run and their result: nix flake check, cargo nextest, VM test names, sim scenarios. -->
 
+## New dependencies
+<!-- "None", or per new crate (ADR-081): purpose · alternatives, incl. own code · our cases it was tried against ·
+guarantees relied on · health (cargo-deny, maintenance) · crates it adds to Cargo.lock (cargo tree). -->
+
 ## Docs and decisions
 - [ ] Docs updated in this PR (or not needed)
 - [ ] New/changed decision recorded as an ADR (or not needed)
