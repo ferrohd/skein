@@ -107,7 +107,8 @@ LAN / WAN ───────────┤ further Ethernet port, if the box
   corresponding services stay disabled.
 - iPhone 15+ (iOS 17) and Android accept the RTL8153 adapter plug-and-play; the EUD port gets the same bridge-port
   settings and filters as `usb0` (static mdb entries, DSCP rewrite, DHCP scope).
-- Node ID on x86-bench: hash of DMI product_uuid, fallback machine-id (persisted in `/persist`).
+- Node ID on x86-bench: set at provisioning; the dashboard suggests one from `/etc/machine-id` (persisted in
+  `/persist`; ADR-079).
 - Slot power and fit of the chosen mini PC: V-HW-9.
 
 ### 2.3 v2 node (custom carrier)
@@ -405,9 +406,9 @@ and `containers` and keeps both root slots.
 
 ## 8. Identity
 
-- **Node ID** `N` ∈ 1–254, default derived from a hash of the SoC unique ID (x86-bench: hash of DMI product_uuid,
-  fallback machine-id, persisted in `/persist`), editable in the dashboard; duplicate detection via gossip (conflict
-  flag, never reboot) + ARP probe on `10.73.N.1`.
+- **Node ID** `N` ∈ 1–254, set at provisioning (`node.toml`, or the image's `idDefault`); no band runs without one
+  (ADR-079). The dashboard suggests `node-id-v1`, a hash of the SoC unique ID (x86-bench and sim: `/etc/machine-id`);
+  duplicate detection via gossip (conflict flag, never reboot) + ARP probe on `10.73.N.1`.
 - **Addresses:** `10.73.N.1` (management, `br0`), EUD scope `10.73.N.100–199`; **MACs** deterministic (§4).
 - **Hostname** `skein-N` / `skein-N.mesh`; **callsign** optional free text (radio CoT, RTCP NAME, gossip; required
   only in the later ham profile, L5); without a callsign, CoT uses `skein-N` as callsign/display name.

@@ -127,7 +127,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S1.04a | `skein-common::regulatory`: strict parser of `/etc/skein/profiles.json` (written by Nix) into typed profile data; no regulatory re-check at runtime (ADR-076); fixture kept equal to the Nix output | S1.03 | Rust tests parse the fixture to the values of 05; `checks.profiles-fixture` (now `rust-fixtures`, ADR-077) green |
 | S1.04b | `skein-common::config`: `defaults.toml` + `node.toml` schema (node, mesh, radio sections typed; other sections raw until their tasks), merge, mesh passphrase file, node checks A1/A4/A6/A14, per-band verdict incl. unprovisioned and unreadable cases (ADR-076); property tests | S1.04a | T8 parity incl. A6 and node cases; property tests (merge; no band enabled from invalid input) |
 | S1.05 | `chan-seq-v1` (ADR-060) in `skein-common` + golden vectors (mesh IDs → sequences) + uniformity test over many IDs | S0.06 | vectors stable; χ² uniformity test passes |
-| S1.06 | Addressing/identity helpers: node ID derivation (SoC UID / DMI UUID hash, B4), deterministic MACs (04 §9), `10.73.N.x`, anycast IP, MAC→N decoding | S0.06 | unit tests incl. round-trip MAC↔N |
+| S1.06 | Addressing/identity helpers: node ID suggestion `node-id-v1` (SoC UID / machine-id hash, ADR-079), deterministic MACs (04 §9), `10.73.N.x`, anycast IP, MAC→N decoding | S0.06 | unit tests incl. round-trip MAC↔N |
 | S1.07 | TX power formula (05 §2.3, ADR-063 total semantics, B15 clamps, `maxConductedDbm` for L5) | S1.04b | table-driven tests per profile/mounting |
 | S1.08 | `linux-skein` (latest stable) with config fragments: mac80211_hwsim, nftables bridge, sch_fq_codel, act_police, erofs, dm-verity, USB gadget, wave5/CSI-RX (for later), watchdog, PPS | S0.10 | kernel builds; `modinfo mac80211_hwsim` in VM test |
 | S1.09 | batman-adv out-of-tree module package (pinned) loaded via NixOS; in-tree disabled | S1.08 | VM test: `batctl -v` shows pinned version |
@@ -140,7 +140,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | ID | Title | Dep | Acceptance |
 |---|---|---|---|
 | S2.01 | `simhost` NixOS VM: kernel with hwsim (`radios=2N`, `channels=1`), wmediumd fork service, nspawn support | S1.13 | VM boots; `iw phy` lists 2N radios |
-| S2.02 | Node containers: N systemd-nspawn instances from `platform/sim.nix`; move 2 phys per node into its netns, rename `mesh24`/`mesh5`; EUD veth namespace per node | S2.01 | 3 containers each see exactly their 2 radios + EUD veth |
+| S2.02 | Node containers: N systemd-nspawn instances from `platform/sim.nix`, each with its own node ID (`idDefault`, ADR-079); move 2 phys per node into its netns, rename `mesh24`/`mesh5`; EUD veth namespace per node | S2.01 | 3 containers each see exactly their 2 radios + EUD veth |
 | S2.03 | Static mesh (temporary Nix-generated wpa_supplicant + batman + br0, no radiod) on 3 nodes | S2.02 | multi-hop ping between EUD namespaces |
 | S2.04 | NixOS VM test `mesh-3` in CI | S2.03 | green in PR CI |
 | S2.05 | `skein-sim`: scenario TOML schema + parser + validation (08 §2.4: nodes, mounting, trajectories, events, traffic, asserts, mesh) | S0.06 | unit tests on example scenarios |
@@ -220,7 +220,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S7.04 | Topology view (server-rendered SVG from LinkSummary/batman) | S7.03 | snapshot test |
 | S7.05 | Links page (linkd: states, throughput, signal, gray-zone) | S7.04 | renders |
 | S7.06 | Map page (positions from gossip; simple SVG, no tiles in v1) | S7.03 | renders positions from sim |
-| S7.07 | Config editing (node.toml fields 07 §9) with `skein-common` validation; apply via radiod; confirmation dialogs (mounting/profile/mesh name) | S7.02 | VM: edit → radiod state changes; invalid input rejected |
+| S7.07 | Config editing (node.toml fields 07 §9) with `skein-common` validation; provisioning asks for node ID (suggested by `node-id-v1`), mesh name and passphrase (ADR-079); apply via radiod; confirmation dialogs (mounting/profile/mesh name) | S7.02 | VM: edit → radiod state changes; invalid input rejected |
 | S7.08 | Actions: update upload (stub until S8.05), factory reset (B3) | S7.07 | buttons call APIs; tests |
 | S7.09 | `skeinctl`: status, nodes, links, path, profile, apply, dump, update, factory-reset | S7.08 | integration tests |
 | S7.10 | Close M1g: VM test editing config end-to-end | S7.09 | green |
@@ -252,7 +252,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 ### S10 — Hardware hand-over package (`M1x`)
 | ID | Title | Dep | Acceptance |
 |---|---|---|---|
-| S10.01 | Platform contract: what a `skein.platform` module must provide (kernel/DT, interface naming, PCIe card + power, USB gadget controller, I²C EEPROM, audio, GNSS UART/PPS, watchdog, storage layout, boot chain) + template module `platform/template.nix` | A7.01 | doc + template eval test |
+| S10.01 | Platform contract: what a `skein.platform` module must provide (kernel/DT, interface naming, PCIe card + power, USB gadget controller, I²C EEPROM, audio, GNSS UART/PPS, watchdog, storage layout, boot chain) + template module `platform/template.nix`; source of the SoC unique ID for the node-ID suggestion (ADR-079) | A7.01 | doc + template eval test |
 | S10.02 | Hardware requirements spec (from 06, REQ-HW2, ADR-061/066/067): blocks, interfaces, power budget, connectors, RF ports, thermal, test points, open choices (card at WPR.1, SDI at WP5.1) | S10.01 | doc reviewed by owner |
 | S10.03 | Bring-up images (x86-bench + generic aarch64) with per-block test services: console, storage, PCIe card enumerate + mesh up, USB gadget, I²C EEPROM MAC, CSI capture, audio loop, GNSS/PPS, watchdog | S10.01 | images build; each test prints PASS/FAIL |
 | S10.04 | Bring-up checklists per block with pass criteria + G1 kit evaluation checklist (06 §2) | S10.03 | docs merged; close M1x |

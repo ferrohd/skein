@@ -39,7 +39,7 @@ in
       idDefault = mkOption {
         type = types.nullOr (types.ints.between 1 254);
         default = null;
-        description = "Node ID N (10.73.N.x). null: derived at runtime from the SoC UID / DMI UUID (04 §9).";
+        description = "Node ID N (10.73.N.x). null: set at provisioning in node.toml; no band runs without one (ADR-079).";
       };
       hostnamePrefix = mkOption {
         type = types.str;

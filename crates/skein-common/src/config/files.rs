@@ -12,7 +12,8 @@ use std::str::FromStr;
 use serde::Deserialize;
 use toml::{Table, Value};
 
-use super::values::{Callsign, MeshName, NodeId};
+use super::values::{Callsign, MeshName};
+use crate::identity::NodeId;
 use crate::name::{UnknownName, parse_name};
 use crate::regulatory::{Band, Mounting, ProfileName};
 use crate::units::{Db, Dbi, Dbm};

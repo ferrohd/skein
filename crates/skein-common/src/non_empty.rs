@@ -21,6 +21,11 @@ impl<T> NonEmpty<T> {
         Self { head, tail }
     }
 
+    /// The list of one element.
+    pub const fn one(head: T) -> Self {
+        Self::new(head, Vec::new())
+    }
+
     /// The list, if `items` has an element.
     pub fn from_vec(items: Vec<T>) -> Option<Self> {
         let mut items = items.into_iter();
@@ -66,6 +71,24 @@ impl<T> NonEmpty<T> {
             _ if low == high => {}
             (0, high) => std::mem::swap(&mut self.head, &mut self.tail[high - 1]),
             (low, high) => self.tail.swap(low - 1, high - 1),
+        }
+    }
+}
+
+/// Both values, or every error of the two in order: checks that report all their failures at once.
+///
+/// # Errors
+/// The errors of `a` followed by those of `b`, if either failed.
+pub fn both<A, B, E>(
+    a: Result<A, NonEmpty<E>>,
+    b: Result<B, NonEmpty<E>>,
+) -> Result<(A, B), NonEmpty<E>> {
+    match (a, b) {
+        (Ok(a), Ok(b)) => Ok((a, b)),
+        (Err(errors), Ok(_)) | (Ok(_), Err(errors)) => Err(errors),
+        (Err(mut errors), Err(more)) => {
+            errors.tail.extend(more);
+            Err(errors)
         }
     }
 }
@@ -126,6 +149,24 @@ mod tests {
                 expected,
                 "swap({a}, {b})"
             );
+        }
+    }
+
+    #[test]
+    fn both_keeps_every_error_in_order() {
+        type Checked = Result<u8, NonEmpty<char>>;
+        let ok = |n| -> Checked { Ok(n) };
+        let err =
+            |e: &[char]| -> Checked { Err(NonEmpty::from_vec(e.to_vec()).expect("non-empty")) };
+        for (a, b, expected) in [
+            (ok(1), ok(2), Ok((1, 2))),
+            (err(&['a']), ok(2), Err(vec!['a'])),
+            (ok(1), err(&['b', 'c']), Err(vec!['b', 'c'])),
+            (err(&['a', 'b']), err(&['c']), Err(vec!['a', 'b', 'c'])),
+        ] {
+            let case = format!("{a:?} and {b:?}");
+            let errors = |e: NonEmpty<char>| e.into_iter().collect::<Vec<_>>();
+            assert_eq!(both(a, b).map_err(errors), expected, "{case}");
         }
     }
 

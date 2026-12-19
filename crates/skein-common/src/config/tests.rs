@@ -16,6 +16,12 @@ const PROFILES: &str = include_str!("../../tests/fixtures/profiles.json");
 const A6_CASES: &str = include_str!("../../tests/fixtures/a6-cases.json");
 const PASSPHRASE: &[u8] = b"correct horse battery\n";
 const MESH: &str = "[mesh]\nname = \"alpha\"\n";
+/// The node ID of the test node, set in `node.toml`.
+const ID: u8 = 7;
+/// `[node]` with only the node ID.
+const NODE: &str = "[node]\nid = 7\n";
+/// `[node]` with the node ID and `mounting = ground`.
+const GROUND: &str = "[node]\nid = 7\nmounting = \"ground\"\n";
 
 fn assess_all(
     defaults: &str,
@@ -35,7 +41,7 @@ fn assess_node(node: Option<&str>, passphrase: Option<&[u8]>) -> Assessment {
     assess_all(DEFAULTS, node, passphrase, PROFILES)
 }
 
-/// A provisioned node with `extra` appended to its `node.toml`.
+/// A node with a mesh name and a passphrase, `extra` appended to its `node.toml`.
 fn provisioned(extra: &str) -> Assessment {
     assess_node(Some(&format!("{MESH}{extra}")), Some(PASSPHRASE))
 }
@@ -43,14 +49,24 @@ fn provisioned(extra: &str) -> Assessment {
 /// A verdict without its plan, for table tests.
 type Outcome = Result<(), DownReason>;
 
-/// A verdict-table row: case, `node.toml`, passphrase file, expected `mesh24`, expected `mesh5`.
-type Row<'a> = (&'a str, Option<String>, Option<&'a [u8]>, Outcome, Outcome);
+/// A verdict-table row: case, `node.toml`, passphrase file, expected (`mesh24`, `mesh5`).
+type Row<'a> = (
+    &'a str,
+    Option<String>,
+    Option<&'a [u8]>,
+    (Outcome, Outcome),
+);
 
 fn outcome<P>(verdict: &BandVerdict<P>) -> Outcome {
     match verdict {
         BandVerdict::Run(_) => Ok(()),
-        BandVerdict::Down(reason) => Err(*reason),
+        BandVerdict::Down(reason) => Err(reason.clone()),
     }
+}
+
+/// The reason of a node that lacks `items`.
+fn not_provisioned(items: &[MissingItem]) -> DownReason {
+    DownReason::NotProvisioned(NonEmpty::from_vec(items.to_vec()).expect("at least one item"))
 }
 
 fn outcomes(a: &Assessment) -> (Outcome, Outcome) {
@@ -71,128 +87,130 @@ fn defaults_with(band: &str, key: &str, value: toml::Value) -> String {
 #[expect(clippy::too_many_lines, reason = "one table with a row per verdict")]
 fn every_verdict_row_of_the_plan() {
     use AntennaFault::{NegativeFeedLoss, NegativeGain, NegativeGainAndFeedLoss};
-    use DownReason::{Antenna, MountingForbids, MountingUnset, NotProvisioned};
-    use PassphraseProblem::{Invalid, Missing};
-    let ground = "[node]\nmounting = \"ground\"\n";
-    let rows: [Row<'_>; 13] = [
+    use DownReason::{Antenna, MountingForbids, MountingUnset};
+    use MissingItem::{MeshName, NodeId as Id, Passphrase};
+    use PassphraseProblem::{Invalid, NoFile};
+    let both = |reason: DownReason| (Err(reason.clone()), Err(reason));
+    let rows: [Row<'_>; 16] = [
         (
             "fresh node",
             None,
             None,
-            Err(NotProvisioned(Unprovisioned::MeshNameAndPassphrase(
-                Missing,
-            ))),
-            Err(NotProvisioned(Unprovisioned::MeshNameAndPassphrase(
-                Missing,
-            ))),
+            both(not_provisioned(&[Id, MeshName, Passphrase(NoFile)])),
         ),
         (
-            "mesh name without passphrase",
+            "mesh name only",
             Some(MESH.into()),
             None,
-            Err(NotProvisioned(Unprovisioned::Passphrase(Missing))),
-            Err(NotProvisioned(Unprovisioned::Passphrase(Missing))),
+            both(not_provisioned(&[Id, Passphrase(NoFile)])),
         ),
         (
-            "passphrase without mesh name",
+            "passphrase only",
             None,
             Some(PASSPHRASE),
-            Err(NotProvisioned(Unprovisioned::MeshName)),
-            Err(NotProvisioned(Unprovisioned::MeshName)),
+            both(not_provisioned(&[Id, MeshName])),
+        ),
+        (
+            "node ID only",
+            Some(NODE.into()),
+            None,
+            both(not_provisioned(&[MeshName, Passphrase(NoFile)])),
+        ),
+        (
+            "mesh name and passphrase without node ID",
+            Some(format!("{MESH}[node]\nmounting = \"ground\"\n")),
+            Some(PASSPHRASE),
+            both(not_provisioned(&[Id])),
+        ),
+        (
+            "node ID and passphrase without mesh name",
+            Some(GROUND.into()),
+            Some(PASSPHRASE),
+            both(not_provisioned(&[MeshName])),
         ),
         (
             "short passphrase",
-            Some(MESH.into()),
+            Some(format!("{MESH}{GROUND}")),
             Some(b"short"),
-            Err(NotProvisioned(Unprovisioned::Passphrase(Invalid(
+            both(not_provisioned(&[Passphrase(Invalid(
                 PassphraseError::WrongLength(5),
-            )))),
-            Err(NotProvisioned(Unprovisioned::Passphrase(Invalid(
-                PassphraseError::WrongLength(5),
-            )))),
+            ))])),
         ),
         (
             "provisioned, mounting unset",
-            Some(MESH.into()),
+            Some(format!("{MESH}{NODE}")),
             Some(PASSPHRASE),
-            Ok(()),
-            Err(MountingUnset),
+            (Ok(()), Err(MountingUnset)),
         ),
         (
             "ground",
-            Some(format!("{MESH}{ground}")),
+            Some(format!("{MESH}{GROUND}")),
             Some(PASSPHRASE),
-            Ok(()),
-            Ok(()),
+            (Ok(()), Ok(())),
         ),
         (
             "uas",
-            Some(format!("{MESH}[node]\nmounting = \"uas\"\n")),
+            Some(format!("{MESH}[node]\nid = 7\nmounting = \"uas\"\n")),
             Some(PASSPHRASE),
-            Ok(()),
-            Err(MountingForbids(Mounting::Uas)),
+            (Ok(()), Err(MountingForbids(Mounting::Uas))),
         ),
         (
             "negative mesh24 gain",
             Some(format!(
-                "{MESH}{ground}[radio.mesh24]\nantenna_gain_dbi = -1.0\n"
+                "{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = -1.0\n"
             )),
             Some(PASSPHRASE),
-            Err(Antenna(NegativeGain)),
-            Ok(()),
+            (Err(Antenna(NegativeGain)), Ok(())),
         ),
         (
             "negative mesh5 feed loss",
             Some(format!(
-                "{MESH}{ground}[radio.mesh5]\nfeed_loss_db = -0.5\n"
+                "{MESH}{GROUND}[radio.mesh5]\nfeed_loss_db = -0.5\n"
             )),
             Some(PASSPHRASE),
-            Ok(()),
-            Err(Antenna(NegativeFeedLoss)),
+            (Ok(()), Err(Antenna(NegativeFeedLoss))),
         ),
         (
             "both negative on mesh24",
             Some(format!(
-                "{MESH}{ground}[radio.mesh24]\nantenna_gain_dbi = -1.0\nfeed_loss_db = -1.0\n"
+                "{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = -1.0\nfeed_loss_db = -1.0\n"
             )),
             Some(PASSPHRASE),
-            Err(Antenna(NegativeGainAndFeedLoss)),
-            Ok(()),
+            (Err(Antenna(NegativeGainAndFeedLoss)), Ok(())),
         ),
         (
             "feed loss above 3 dB is clamped later, not rejected",
             Some(format!(
-                "{MESH}{ground}[radio.mesh24]\nfeed_loss_db = 4.5\n"
+                "{MESH}{GROUND}[radio.mesh24]\nfeed_loss_db = 4.5\n"
             )),
             Some(PASSPHRASE),
-            Ok(()),
-            Ok(()),
+            (Ok(()), Ok(())),
         ),
         (
             "provisioning comes before antenna data",
-            Some(format!("{ground}[radio.mesh24]\nantenna_gain_dbi = -1.0\n")),
+            Some(format!("{GROUND}[radio.mesh24]\nantenna_gain_dbi = -1.0\n")),
             Some(PASSPHRASE),
-            Err(NotProvisioned(Unprovisioned::MeshName)),
-            Err(NotProvisioned(Unprovisioned::MeshName)),
+            both(not_provisioned(&[MeshName])),
         ),
         (
             "mounting comes before antenna data",
-            Some(format!("{MESH}[radio.mesh5]\nantenna_gain_dbi = -1.0\n")),
+            Some(format!(
+                "{MESH}{NODE}[radio.mesh5]\nantenna_gain_dbi = -1.0\n"
+            )),
             Some(PASSPHRASE),
-            Ok(()),
-            Err(MountingUnset),
+            (Ok(()), Err(MountingUnset)),
         ),
     ];
-    for (what, node, passphrase, mesh24, mesh5) in rows {
+    for (what, node, passphrase, expected) in rows {
         let a = assess_node(node.as_deref(), passphrase);
-        assert_eq!(outcomes(&a), (mesh24, mesh5), "{what}");
+        assert_eq!(outcomes(&a), expected, "{what}");
     }
 }
 
 #[test]
 fn a_band_disabled_in_the_image_stays_down_before_anything_else() {
     let defaults = defaults_with("mesh5", "enabled", false.into());
-    let ground = format!("{MESH}[node]\nmounting = \"ground\"\n");
+    let ground = format!("{MESH}{GROUND}");
     let a = assess_all(&defaults, Some(&ground), Some(PASSPHRASE), PROFILES);
     assert_eq!(outcomes(&a), (Ok(()), Err(DownReason::DisabledInImage)));
     let fresh = assess_all(&defaults, None, None, PROFILES);
@@ -204,10 +222,9 @@ fn a_profile_requiring_a_callsign_needs_one_on_both_bands() {
     let mut profiles: Json = serde_json::from_str(PROFILES).expect("fixture is JSON");
     profiles["etsi"]["callsignId"] = Json::Bool(true);
     let profiles = profiles.to_string();
-    let ground = "[node]\nmounting = \"ground\"\n";
     let without = assess_all(
         DEFAULTS,
-        Some(&format!("{MESH}{ground}")),
+        Some(&format!("{MESH}{GROUND}")),
         Some(PASSPHRASE),
         &profiles,
     );
@@ -221,9 +238,7 @@ fn a_profile_requiring_a_callsign_needs_one_on_both_bands() {
     assert_eq!(DownReason::CallsignRequired.check(), Some(CheckId::A14));
     let with = assess_all(
         DEFAULTS,
-        Some(&format!(
-            "{MESH}[node]\nmounting = \"ground\"\ncallsign = \"IU0XYZ\"\n"
-        )),
+        Some(&format!("{MESH}{GROUND}callsign = \"IU0XYZ\"\n")),
         Some(PASSPHRASE),
         &profiles,
     );
@@ -351,7 +366,7 @@ fn config_errors_keep_their_cause() {
 fn a6_cases_of_the_nix_checks_give_the_same_verdict() {
     let cases: Vec<Json> = serde_json::from_str(A6_CASES).expect("fixture is JSON");
     assert_ne!(cases, Vec::<Json>::new(), "the fixture has cases");
-    let ground = format!("{MESH}[node]\nmounting = \"ground\"\n");
+    let ground = format!("{MESH}{GROUND}");
     for case in cases {
         let name = case["name"].as_str().expect("name");
         let fails_a6 = case["expect"]
@@ -383,7 +398,7 @@ fn a6_cases_of_the_nix_checks_give_the_same_verdict() {
                 Band::Mesh24 => outcome(&a.mesh24()),
                 Band::Mesh5 => outcome(&a.mesh5()),
             };
-            let down_by_a6 = matches!(verdict, Err(reason) if reason.check() == Some(CheckId::A6));
+            let down_by_a6 = matches!(&verdict, Err(reason) if reason.check() == Some(CheckId::A6));
             assert_eq!(
                 down_by_a6,
                 fails_a6 && touched.contains(&band),
@@ -398,12 +413,13 @@ fn a6_cases_of_the_nix_checks_give_the_same_verdict() {
 
 #[test]
 fn a_running_band_carries_the_mesh_and_the_merged_settings() {
-    let a = provisioned(
-        "[node]\nmounting = \"ground\"\n[radio.mesh5]\nantenna_gain_dbi = 8.0\ntx_power_dbm = 17\n",
-    );
+    let a = provisioned(&format!(
+        "{GROUND}[radio.mesh5]\nantenna_gain_dbi = 8.0\ntx_power_dbm = 17\n"
+    ));
     let BandVerdict::Run(mesh5) = a.mesh5() else {
         panic!("mesh5 runs")
     };
+    assert_eq!(mesh5.node_id().get(), ID);
     assert_eq!(mesh5.mesh().id().as_str(), "skein-alpha");
     assert_eq!(
         mesh5.mesh().passphrase().expose_secret(),
@@ -426,6 +442,7 @@ fn a_running_band_carries_the_mesh_and_the_merged_settings() {
     let BandVerdict::Run(mesh24) = a.mesh24() else {
         panic!("mesh24 runs")
     };
+    assert_eq!(mesh24.node_id().get(), ID);
     assert_eq!(mesh24.settings().antenna_gain().value(), 5.0, "default");
     assert_eq!(mesh24.rules().channel().number(), 1);
 
@@ -433,7 +450,38 @@ fn a_running_band_carries_the_mesh_and_the_merged_settings() {
     assert_eq!(config.profile(), ProfileName::Etsi);
     assert_eq!(config.mounting(), Some(Mounting::Ground));
     assert_eq!(config.mesh_name().map(MeshName::as_str), Some("alpha"));
-    assert_eq!(config.node_id(), None);
+    assert_eq!(config.node_id().map(NodeId::get), Some(ID));
+}
+
+#[test]
+fn the_node_id_comes_from_node_toml_else_the_image() {
+    let image = |id: u8| DEFAULTS.replacen("[node]\n", &format!("[node]\nid = {id}\n"), 1);
+    for (what, defaults, node, expected) in [
+        ("image only", image(3), MESH.to_owned(), Some(3)),
+        (
+            "node.toml wins",
+            image(3),
+            format!("{MESH}{NODE}"),
+            Some(ID),
+        ),
+        (
+            "node.toml only",
+            DEFAULTS.to_owned(),
+            format!("{MESH}{NODE}"),
+            Some(ID),
+        ),
+        ("neither", DEFAULTS.to_owned(), MESH.to_owned(), None),
+    ] {
+        let a = assess_all(&defaults, Some(&node), Some(PASSPHRASE), PROFILES);
+        let config = a.config().expect("readable");
+        assert_eq!(config.node_id().map(NodeId::get), expected, "{what}");
+        let mesh24 = match a.mesh24() {
+            BandVerdict::Run(plan) => Ok(plan.node_id().get()),
+            BandVerdict::Down(reason) => Err(reason),
+        };
+        let expected = expected.ok_or_else(|| not_provisioned(&[MissingItem::NodeId]));
+        assert_eq!(mesh24, expected, "{what}");
+    }
 }
 
 #[test]
@@ -477,9 +525,11 @@ fn load_treats_missing_operator_files_as_a_fresh_node() {
     let fresh = load(&paths);
     assert_eq!(
         outcome(&fresh.mesh24()),
-        Err(DownReason::NotProvisioned(
-            Unprovisioned::MeshNameAndPassphrase(PassphraseProblem::Missing)
-        ))
+        Err(not_provisioned(&[
+            MissingItem::NodeId,
+            MissingItem::MeshName,
+            MissingItem::Passphrase(PassphraseProblem::NoFile)
+        ]))
     );
     let broken = load(&Paths {
         defaults: dir.join("missing.toml"),
@@ -574,7 +624,8 @@ proptest! {
         lines in prop::collection::vec(prop::sample::select(vec![
             "[mesh]\nname = \"alpha\"\n", "[mesh]\nname = \"\"\n",
             "[node]\nmounting = \"ground\"\n", "[node]\nmounting = \"uas\"\n", "[node]\nmounting = \"air\"\n",
-            "[node]\nid = 7\n", "[node]\nid = 300\n", "[node]\nprofile = \"fcc\"\n",
+            "[node]\nid = 7\n", "[node]\nid = 7\nmounting = \"ground\"\n", "[node]\nid = 300\n",
+            "[node]\nprofile = \"fcc\"\n",
             "[radio.mesh24]\nantenna_gain_dbi = -2.0\n", "[radio.mesh24]\nantenna_gain_dbi = 9.0\n",
             "[radio.mesh5]\nfeed_loss_db = -1.0\n", "[radio.mesh5]\nfeed_loss_db = 7.0\n",
             "[radio.mesh5]\nenabled = false\n", "[radio.mesh5]\ntx_power_dbm = 40\n",
@@ -592,11 +643,12 @@ proptest! {
         }
         let config = a.config().ok();
         let plans = [
-            match a.mesh24() { BandVerdict::Run(p) => Some((Band::Mesh24, p.mesh().clone(), p.settings())), BandVerdict::Down(_) => None },
-            match a.mesh5() { BandVerdict::Run(p) => Some((Band::Mesh5, p.mesh().clone(), p.settings())), BandVerdict::Down(_) => None },
+            match a.mesh24() { BandVerdict::Run(p) => Some((Band::Mesh24, p.node_id(), p.mesh().clone(), p.settings())), BandVerdict::Down(_) => None },
+            match a.mesh5() { BandVerdict::Run(p) => Some((Band::Mesh5, p.node_id(), p.mesh().clone(), p.settings())), BandVerdict::Down(_) => None },
         ];
-        for (band, mesh, settings) in plans.into_iter().flatten() {
+        for (band, node_id, mesh, settings) in plans.into_iter().flatten() {
             let config = config.expect("a running band implies a readable configuration");
+            prop_assert_eq!(config.node_id(), Some(node_id), "{}: node ID", band);
             prop_assert!(settings.antenna_gain().value() >= 0.0, "{band}: A6 gain");
             prop_assert!(settings.feed_loss().value() >= 0.0, "{band}: A6 loss");
             let secret = mesh.passphrase().expose_secret();

@@ -1,0 +1,392 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of node identity and addressing: the 04 §9 address plan, the deterministic MACs, and the
+//! `node-id-v1` suggestion against golden vectors from the independent Python reference
+//! (`tools/node-id-reference`, kept current by `checks.rust-fixtures`).
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::net::Ipv4Addr;
+
+use proptest::prelude::*;
+use serde_json::Value as Json;
+
+use super::*;
+
+const VECTORS: &str = include_str!("../../tests/fixtures/node-id-v1.json");
+
+fn node(n: u8) -> NodeId {
+    NodeId::new(n).expect("test node ID in range")
+}
+
+fn mac(text: &str) -> MacAddress {
+    text.parse().expect("test MAC parses")
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        write!(out, "{byte:02x}").expect("writing to a String cannot fail");
+        out
+    })
+}
+
+fn bytes_of_hex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+        .collect()
+}
+
+#[test]
+fn node_ids_are_1_to_254() {
+    for (n, ok) in [
+        (0, false),
+        (1, true),
+        (254, true),
+        (255, false),
+        (-1, false),
+        (i64::MAX, false),
+    ] {
+        assert_eq!(NodeId::try_from(n).is_ok(), ok, "node ID {n}");
+    }
+    let all: Vec<u8> = NodeId::all().map(NodeId::get).collect();
+    assert_eq!(all, (1..=254).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_address_plan_matches_04_section_9() {
+    for (n, management, first, last) in [
+        (1, [10, 73, 1, 1], [10, 73, 1, 100], [10, 73, 1, 199]),
+        (
+            254,
+            [10, 73, 254, 1],
+            [10, 73, 254, 100],
+            [10, 73, 254, 199],
+        ),
+    ] {
+        let id = node(n);
+        assert_eq!(id.management_ip(), Ipv4Addr::from(management), "N = {n}");
+        assert_eq!(id.eud_dhcp_pool().first(), Ipv4Addr::from(first), "N = {n}");
+        assert_eq!(id.eud_dhcp_pool().last(), Ipv4Addr::from(last), "N = {n}");
+    }
+    assert_eq!(MESH_SUBNET.to_string(), "10.73.0.0/16");
+    assert_eq!(SERVICE_IP, Ipv4Addr::new(10, 73, 255, 254));
+}
+
+#[test]
+fn every_node_address_is_in_the_mesh_subnet_and_none_is_the_service_ip() {
+    let mut seen = BTreeSet::new();
+    for id in NodeId::all() {
+        let pool = id.eud_dhcp_pool();
+        for address in [id.management_ip(), pool.first(), pool.last()] {
+            assert!(MESH_SUBNET.contains(address), "{id}: {address}");
+            assert_ne!(address, SERVICE_IP, "{id}");
+        }
+        assert!(!pool.contains(id.management_ip()), "{id}");
+        assert!(!pool.contains(SERVICE_IP), "{id}");
+        assert!(
+            seen.insert(id.management_ip()),
+            "{id}: management IP unique"
+        );
+    }
+    assert!(MESH_SUBNET.contains(SERVICE_IP));
+}
+
+#[test]
+fn the_pool_holds_hosts_100_to_199() {
+    let pool = node(7).eud_dhcp_pool();
+    for (host, inside) in [
+        (99, false),
+        (100, true),
+        (150, true),
+        (199, true),
+        (200, false),
+    ] {
+        assert_eq!(
+            pool.contains(Ipv4Addr::new(10, 73, 7, host)),
+            inside,
+            "host {host}"
+        );
+    }
+    assert!(
+        !pool.contains(Ipv4Addr::new(10, 73, 8, 150)),
+        "another node's pool"
+    );
+}
+
+#[test]
+fn prefixes_contain_exactly_their_range() {
+    for (address, inside) in [
+        ([10, 73, 0, 0], true),
+        ([10, 73, 255, 255], true),
+        ([10, 72, 255, 255], false),
+        ([10, 74, 0, 0], false),
+        ([11, 73, 0, 1], false),
+    ] {
+        let address = Ipv4Addr::from(address);
+        assert_eq!(MESH_SUBNET.contains(address), inside, "{address}");
+    }
+    let everything = Ipv4Prefix::new(Ipv4Addr::UNSPECIFIED, 0);
+    assert!(everything.contains(Ipv4Addr::BROADCAST));
+    let host = Ipv4Prefix::new(SERVICE_IP, 32);
+    assert!(host.contains(SERVICE_IP));
+    assert!(!host.contains(Ipv4Addr::new(10, 73, 255, 253)));
+    assert_eq!(MESH_SUBNET.network(), Ipv4Addr::new(10, 73, 0, 0));
+    assert_eq!(MESH_SUBNET.prefix_length(), 16);
+}
+
+#[test]
+#[should_panic(expected = "host bits set")]
+fn a_prefix_with_host_bits_is_refused() {
+    let _ = Ipv4Prefix::new(Ipv4Addr::new(10, 73, 0, 1), 16);
+}
+
+#[test]
+#[should_panic(expected = "length above 32")]
+fn a_prefix_longer_than_32_bits_is_refused() {
+    let _ = Ipv4Prefix::new(Ipv4Addr::UNSPECIFIED, 33);
+}
+
+/// Position of each variant in `ALL`; the exhaustive match stops compiling when one is added.
+fn role_index(role: MacRole) -> usize {
+    match role {
+        MacRole::Mesh24 => 0,
+        MacRole::Mesh5 => 1,
+        MacRole::Bridge => 2,
+        MacRole::UsbDevice => 3,
+        MacRole::UsbHostFallback => 4,
+    }
+}
+
+#[test]
+fn the_macs_match_04_section_9() {
+    let id = node(0x2a);
+    for (role, text) in [
+        (MacRole::Mesh24, "02:73:00:2a:00:24"),
+        (MacRole::Mesh5, "02:73:00:2a:00:05"),
+        (MacRole::Bridge, "02:73:00:2a:00:01"),
+        (MacRole::UsbDevice, "02:73:00:2a:00:0e"),
+        (MacRole::UsbHostFallback, "02:73:00:2a:00:0f"),
+    ] {
+        assert_eq!(id.mac(role).to_string(), text, "{role:?}");
+    }
+    for (i, role) in MacRole::ALL.into_iter().enumerate() {
+        assert_eq!(role_index(role), i, "MacRole::ALL order");
+    }
+}
+
+#[test]
+fn every_skein_mac_decodes_to_its_node_and_role() {
+    let mut seen = BTreeSet::new();
+    for id in NodeId::all() {
+        for role in MacRole::ALL {
+            let address = id.mac(role);
+            assert_eq!(address.decode(), Some((id, role)), "{address}");
+            assert!(address.is_locally_administered(), "{address}");
+            assert!(!address.is_multicast(), "{address}");
+            assert!(seen.insert(address), "{address} unique");
+        }
+    }
+    assert_eq!(seen.len(), 254 * MacRole::ALL.len());
+}
+
+#[test]
+fn foreign_macs_do_not_decode() {
+    for text in [
+        "03:73:00:07:00:24", // multicast
+        "00:73:00:07:00:24", // globally administered
+        "02:74:00:07:00:24", // other prefix
+        "02:73:01:07:00:24", // other prefix
+        "02:73:00:00:00:24", // node 0
+        "02:73:00:ff:00:24", // node 255
+        "02:73:00:07:01:24", // fifth octet not zero
+        "02:73:00:07:00:06", // unknown role
+        "ff:ff:ff:ff:ff:ff",
+    ] {
+        assert_eq!(mac(text).decode(), None, "{text}");
+    }
+}
+
+#[test]
+fn only_mesh_macs_name_an_originator() {
+    let id = node(9);
+    for role in MacRole::ALL {
+        let expected = match role {
+            MacRole::Mesh24 | MacRole::Mesh5 => Some(id),
+            MacRole::Bridge | MacRole::UsbDevice | MacRole::UsbHostFallback => None,
+        };
+        assert_eq!(NodeId::from_originator(id.mac(role)), expected, "{role:?}");
+    }
+    assert_eq!(NodeId::from_originator(mac("00:11:22:33:44:55")), None);
+}
+
+#[test]
+fn mac_bits_follow_ieee_802() {
+    for (text, multicast, local) in [
+        ("00:11:22:33:44:55", false, false),
+        ("02:11:22:33:44:55", false, true),
+        ("01:00:5e:00:00:01", true, false),
+        ("ff:ff:ff:ff:ff:ff", true, true),
+    ] {
+        let address = mac(text);
+        assert_eq!(address.is_multicast(), multicast, "{text}");
+        assert_eq!(address.is_locally_administered(), local, "{text}");
+    }
+}
+
+#[test]
+fn mac_text_is_six_pairs_of_hex_digits() {
+    assert_eq!(
+        mac("0A:bC:00:ff:10:2d").octets(),
+        [0x0a, 0xbc, 0x00, 0xff, 0x10, 0x2d]
+    );
+    for text in [
+        "",
+        "02:73:00:07:00",
+        "02:73:00:07:00:24:01",
+        "02:73:00:07:00:24:",
+        "2:73:00:07:00:24",
+        "002:73:00:07:00:24",
+        "02-73-00-07-00-24",
+        "0273.0007.0024",
+        "02:73:00:07:00:g4",
+        "02:73:00:07:00:+4",
+        " 02:73:00:07:00:24",
+    ] {
+        assert!(text.parse::<MacAddress>().is_err(), "{text:?}");
+    }
+}
+
+#[test]
+fn machine_ids_are_32_lowercase_hex_digits() {
+    let valid = "0123456789abcdef0123456789abcdef";
+    for (content, expected) in [
+        (valid.to_owned(), Ok(())),
+        (format!("{valid}\n"), Ok(())),
+        (format!("{valid}\n\n"), Err("machine-id-malformed")),
+        (format!("{valid}\r\n"), Err("machine-id-malformed")),
+        (format!(" {valid}"), Err("machine-id-malformed")),
+        (valid.to_uppercase(), Err("machine-id-malformed")),
+        (valid[..31].to_owned(), Err("machine-id-malformed")),
+        (format!("{valid}0"), Err("machine-id-malformed")),
+        (
+            "01234567-89ab-cdef-0123-456789abcdef".to_owned(),
+            Err("machine-id-malformed"),
+        ),
+        (format!("{}g", &valid[..31]), Err("machine-id-malformed")),
+        (String::new(), Err("machine-id-malformed")),
+        (
+            "uninitialized\n".to_owned(),
+            Err("machine-id-uninitialized"),
+        ),
+        ("uninitialized".to_owned(), Err("machine-id-uninitialized")),
+        ("0".repeat(32), Err("machine-id-zero")),
+    ] {
+        let parsed = MachineId::from_file_content(content.as_bytes());
+        assert_eq!(
+            parsed.as_ref().map(|_| ()).map_err(MachineIdError::kind),
+            expected,
+            "{content:?}"
+        );
+    }
+    let id: MachineId = valid.parse().expect("valid");
+    assert_eq!(hex(id.bytes()), valid);
+}
+
+#[test]
+fn read_machine_id_reads_the_file_and_keeps_io_errors() {
+    let dir = std::env::temp_dir().join(format!("skein-identity-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("machine-id");
+    std::fs::write(&path, "4c4c4544003910808054b4c04f4b3232\n").expect("write");
+    let id = read_machine_id(&path).expect("valid file");
+    assert_eq!(hex(id.bytes()), "4c4c4544003910808054b4c04f4b3232");
+    let missing = read_machine_id(&dir.join("absent")).expect_err("no file");
+    assert_eq!(missing.kind(), "machine-id-io");
+    assert!(std::error::Error::source(&missing).is_some());
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn soc_uids_are_never_empty() {
+    assert_eq!(SocUid::try_from(Vec::new()), Err(SocUidError));
+    let uid = SocUid::try_from(vec![0x0b, 0x54]).expect("non-empty");
+    assert_eq!(uid.bytes(), [0x0b, 0x54]);
+}
+
+#[test]
+fn golden_vectors_of_the_python_reference_match() {
+    let vectors: Json = serde_json::from_str(VECTORS).expect("fixture is JSON");
+    assert_eq!(vectors["algorithm"], "node-id-v1");
+    let cases = vectors["cases"].as_array().expect("cases");
+    let mut ends = BTreeSet::new();
+    for case in cases {
+        let input = case["input"].as_str().expect("input");
+        let hardware = match case["kind"].as_str().expect("kind") {
+            "machine-id" => HardwareId::Machine(input.parse().expect("valid machine ID")),
+            "soc-uid" => HardwareId::Soc(SocUid::try_from(bytes_of_hex(input)).expect("non-empty")),
+            other => panic!("unknown kind {other}"),
+        };
+        let expected = u8::try_from(case["nodeId"].as_u64().expect("nodeId")).expect("u8");
+        assert_eq!(
+            hex(hardware.bytes()),
+            case["hardwareHex"].as_str().expect("hardwareHex"),
+            "{input}"
+        );
+        assert_eq!(suggest(&hardware).get(), expected, "{input}");
+        ends.insert(expected);
+    }
+    assert!(
+        ends.contains(&1) && ends.contains(&254),
+        "the vectors cover both ends"
+    );
+}
+
+/// χ² critical value for 253 degrees of freedom at α = 0.001 (Wilson–Hilferty: 328.3).
+const CHI2_CRITICAL_DF253: f64 = 328.3;
+
+#[test]
+fn suggestions_are_uniform_over_many_machine_ids() {
+    const PER_ID: u32 = 200;
+    let samples = 254 * PER_ID;
+    let mut counts = [0u32; 254];
+    for i in 0..samples {
+        let id: MachineId = format!("{:032x}", 0x5eed_0000_u64 + u64::from(i))
+            .parse()
+            .expect("valid machine ID");
+        counts[usize::from(suggest(&HardwareId::Machine(id)).get() - 1)] += 1;
+    }
+    let expected = f64::from(PER_ID);
+    let chi2: f64 = counts
+        .iter()
+        .map(|&c| (f64::from(c) - expected).powi(2) / expected)
+        .sum();
+    assert!(chi2 < CHI2_CRITICAL_DF253, "χ² = {chi2:.1}");
+}
+
+proptest! {
+    #[test]
+    fn mac_text_round_trips(octets: [u8; 6], upper: bool) {
+        let address = MacAddress::new(octets);
+        let text = address.to_string();
+        let text = if upper { text.to_uppercase() } else { text };
+        prop_assert_eq!(text.parse::<MacAddress>(), Ok(address));
+    }
+
+    #[test]
+    fn decoding_inverts_encoding(octets: [u8; 6]) {
+        let address = MacAddress::new(octets);
+        if let Some((id, role)) = address.decode() {
+            prop_assert_eq!(id.mac(role), address);
+        }
+    }
+
+    #[test]
+    fn machine_id_text_round_trips(bytes: [u8; 16]) {
+        prop_assume!(bytes != [0; 16]);
+        let text = hex(&bytes);
+        let id: MachineId = text.parse().expect("valid");
+        prop_assert_eq!(id.bytes(), &bytes);
+    }
+}

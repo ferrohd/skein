@@ -515,7 +515,7 @@ only to nodes whose MediaMTX joined.
 | Item | Value |
 |---|---|
 | Mesh subnet | `10.73.0.0/16` |
-| Node ID N | 1–254 (default from SoC unique-ID hash; x86-bench: hash of DMI product_uuid, fallback machine-id, persisted in `/persist`; editable; duplicates detected via gossip + ARP probe) |
+| Node ID N | 1–254, set at provisioning, no band runs without one (ADR-079); the dashboard suggests `node-id-v1` (hash of the SoC unique ID; x86-bench and sim: `/etc/machine-id`); editable; duplicates detected via gossip + ARP probe |
 | Node management address | `10.73.N.1` (on `br0`) |
 | EUD DHCP scope (node N) | `10.73.N.100`–`10.73.N.199` (one EUD expected) |
 | Anycast service IP | `10.73.255.254` on `br0` of every node; serves only the local EUD; ARP and IP for it are dropped on `bat0`, so it never crosses the mesh (§7, ADR-065) |

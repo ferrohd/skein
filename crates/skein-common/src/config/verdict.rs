@@ -8,6 +8,8 @@ use std::fmt;
 
 use super::values::{MeshId, Passphrase, PassphraseError};
 use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
+use crate::identity::NodeId;
+use crate::non_empty::NonEmpty;
 use crate::regulatory::{Mesh5Band, Mesh24Band, Mounting};
 use crate::units::{Db, Dbi, Dbm};
 
@@ -30,24 +32,25 @@ impl fmt::Display for CheckId {
     }
 }
 
-/// What is missing for the node to join a mesh (ADR-076).
+/// Why the passphrase cannot be used (ADR-076).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PassphraseProblem {
     /// `/persist/skein/mesh-passphrase` does not exist.
-    Missing,
+    NoFile,
     /// The file exists but is not a valid passphrase.
     Invalid(PassphraseError),
 }
 
-/// Why the node is not provisioned.
+/// One item a node needs before it may transmit (ADR-076, ADR-079). A node that is not provisioned
+/// reports a non-empty list of them, in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unprovisioned {
+pub enum MissingItem {
+    /// No node ID in `node.toml` or the image (the dashboard suggests one, ADR-079).
+    NodeId,
     /// `node.toml` has no `[mesh] name`.
     MeshName,
     /// No usable passphrase.
     Passphrase(PassphraseProblem),
-    /// Neither.
-    MeshNameAndPassphrase(PassphraseProblem),
 }
 
 /// Which antenna value fails A6.
@@ -62,14 +65,15 @@ pub enum AntennaFault {
 }
 
 /// Why a band stays down. When several apply, the band reports the first in this order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownReason {
     /// A configuration file could not be read (`Assessment::error` has the details).
     Unreadable,
     /// The image disables the band (`skein.radios.wifi.<band>.enable`, ADR-077).
     DisabledInImage,
-    /// No mesh name or passphrase yet (first boot, after a factory reset).
-    NotProvisioned(Unprovisioned),
+    /// Node ID, mesh name or passphrase missing (first boot, after a factory reset): every
+    /// missing item, at least one.
+    NotProvisioned(NonEmpty<MissingItem>),
     /// The profile requires a callsign and none is set (A14).
     CallsignRequired,
     /// The mounting is not set (A1); `mesh5` only.
@@ -83,7 +87,7 @@ pub enum DownReason {
 impl DownReason {
     /// Stable, low-cardinality label for logs, status and metrics.
     #[must_use]
-    pub const fn kind(self) -> &'static str {
+    pub const fn kind(&self) -> &'static str {
         match self {
             Self::Unreadable => "config-unreadable",
             Self::DisabledInImage => "disabled-in-image",
@@ -97,7 +101,7 @@ impl DownReason {
 
     /// The check of 05 §4 behind the reason, if it is one.
     #[must_use]
-    pub const fn check(self) -> Option<CheckId> {
+    pub const fn check(&self) -> Option<CheckId> {
         match self {
             Self::Unreadable | Self::DisabledInImage | Self::NotProvisioned(_) => None,
             Self::CallsignRequired => Some(CheckId::A14),
@@ -119,10 +123,10 @@ pub enum BandVerdict<P> {
 
 impl<P> BandVerdict<P> {
     /// The same verdict borrowing the plan.
-    pub const fn as_ref(&self) -> BandVerdict<&P> {
+    pub fn as_ref(&self) -> BandVerdict<&P> {
         match self {
             Self::Run(plan) => BandVerdict::Run(plan),
-            Self::Down(reason) => BandVerdict::Down(*reason),
+            Self::Down(reason) => BandVerdict::Down(reason.clone()),
         }
     }
 }
@@ -180,12 +184,19 @@ impl BandSettings {
 /// Everything `skein-radiod` needs to run `mesh24`. Only the validator builds it.
 #[derive(Debug, Clone)]
 pub struct Mesh24Plan {
+    pub(super) node_id: NodeId,
     pub(super) mesh: MeshCredentials,
     pub(super) rules: Mesh24Band,
     pub(super) settings: BandSettings,
 }
 
 impl Mesh24Plan {
+    /// The node's ID; its MACs are `node_id().mac(role)` (04 §9).
+    #[must_use]
+    pub const fn node_id(&self) -> NodeId {
+        self.node_id
+    }
+
     /// The mesh to join.
     #[must_use]
     pub const fn mesh(&self) -> &MeshCredentials {
@@ -209,6 +220,7 @@ impl Mesh24Plan {
 /// node whose mounting is `ground` (05 §3.2).
 #[derive(Debug, Clone)]
 pub struct Mesh5Plan {
+    pub(super) node_id: NodeId,
     pub(super) mesh: MeshCredentials,
     pub(super) rules: Mesh5Band,
     pub(super) settings: BandSettings,
@@ -220,6 +232,12 @@ impl Mesh5Plan {
     #[must_use]
     pub fn pair_sequence(&self) -> PairSequence {
         pair_sequence(ChanSeqAlgorithm::V1, self.mesh.id(), self.rules.pairs())
+    }
+
+    /// The node's ID; its MACs are `node_id().mac(role)` (04 §9).
+    #[must_use]
+    pub const fn node_id(&self) -> NodeId {
+        self.node_id
     }
 
     /// The mesh to join.

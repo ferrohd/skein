@@ -22,3 +22,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-076](0076-runtime-config-and-profile-data.md) | Runtime profile data, provisioning and node.toml handling | Accepted | 2026-12-18 |
 | [ADR-077](0077-node-configuration-details.md) | Node configuration details | Accepted | 2026-12-18 |
 | [ADR-078](0078-chan-seq-v1-exact-specification.md) | `chan-seq-v1`: exact specification | Accepted | 2026-12-18 |
+| [ADR-079](0079-node-id-provisioning.md) | Node ID set at provisioning; `node-id-v1` only suggests one | Accepted | 2026-12-18 |

@@ -49,4 +49,12 @@ in
       python3 ${../tools/chan-seq-reference} > $out
     '';
   }
+  {
+    # Golden vectors of the node-ID suggestion node-id-v1 from the independent Python reference (ADR-079).
+    path = "crates/skein-common/tests/fixtures/node-id-v1.json";
+    format = "json";
+    generated = pkgs.runCommand "node-id-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      python3 ${../tools/node-id-reference} > $out
+    '';
+  }
 ]

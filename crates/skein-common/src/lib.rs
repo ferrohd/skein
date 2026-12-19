@@ -12,6 +12,7 @@
 
 pub mod chan_seq;
 pub mod config;
+pub mod identity;
 pub mod name;
 pub mod non_empty;
 pub mod regulatory;
