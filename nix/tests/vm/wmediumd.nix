@@ -1,14 +1,16 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# VM test `wmediumd` (S1.11, ADR-063, ADR-087): the pinned Mininet-WiFi fork of wmediumd, with Skein's
-# patches, is the medium of mac80211_hwsim radios (channels=1, as in the simulator, 08 §2.1), and its
-# wserver socket changes a link at runtime in each of its three modes: SNR_UPDATE and
-# ONE_WAY_SNR_UPDATE (S2.18), ERRPROB_UPDATE and POSITION_UPDATE (08 §2.3).
-# Nodes A and B form an open 802.11s mesh on channel 1 from two network namespaces, so their frames
-# cross the medium; node C is on channel 6. Script: wmediumd.py; wserver client: wserver.py.
+# VM test `wmediumd` (S1.11, S2.18, S2.20; ADR-063, ADR-087, ADR-088): the simulator's medium. The
+# pinned Mininet-WiFi fork of wmediumd, with Skein's patches, mediates the frames of the simulator's
+# patched mac80211_hwsim radios (channels=1, 08 §2.1). Its wserver socket changes a link at runtime in
+# each of its three modes: SNR_UPDATE and ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE
+# (08 §2.3). hwsim reports A-MPDU tx status, so rate control keeps learning under Block Ack sessions.
+# Nodes A and B form an open HT 802.11s mesh on channel 1 from two network namespaces, so their
+# frames cross the medium; node C is on channel 6. Script: wmediumd.py; wserver client: wserver.py.
 {
   pkgs,
-  kernelModule,
+  # linux-skein and the simulator's mac80211_hwsim.
+  modules,
   wmediumd,
 }:
 let
@@ -52,19 +54,27 @@ in
 pkgs.testers.runNixOSTest {
   name = "wmediumd";
   nodes.machine = {
-    imports = [ kernelModule ];
-    skein.kernel.enable = true;
+    imports = modules;
+    skein = {
+      kernel.enable = true;
+      hwsim.enable = true;
+    };
     environment.systemPackages = [
       wmediumd
       pkgs.iw
+      pkgs.iperf3
       pkgs.python3
     ];
   };
 
-  testScript = import ./script.nix ./wmediumd.py {
-    inherit (wmediumd.passthru.pin) version;
-    inherit stations;
-    configs = builtins.mapAttrs (_: config: "${config}") configs;
-    wserver = "${./wserver.py}";
-  };
+  testScript =
+    { nodes, ... }:
+    import ./script.nix ./wmediumd.py {
+      inherit (wmediumd.passthru.pin) version;
+      inherit stations;
+      configs = builtins.mapAttrs (_: config: "${config}") configs;
+      wserver = "${./wserver.py}";
+      # The kernel the machine boots, whichever module selects it.
+      kernel_release = nodes.machine.boot.kernelPackages.kernel.modDirVersion;
+    };
 }

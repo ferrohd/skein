@@ -45,6 +45,13 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
 SPDX-License-Identifier = "GPL-2.0-or-later"
 
+# Skein's patch to mac80211_hwsim (ADR-088), kernel code, GPL-2.0-only like the file it changes.
+[[annotations]]
+path = ["nix/pkgs/mac80211-hwsim/patches/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
+SPDX-License-Identifier = "GPL-2.0-only"
+
 # Repository metadata and configuration files: CC0-1.0
 [[annotations]]
 path = [".gitignore", "REUSE.toml", ".github/**", "flake.lock", "Cargo.lock"]
