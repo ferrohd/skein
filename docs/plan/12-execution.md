@@ -131,7 +131,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S1.07 | TX power formula (05 §2.3, ADR-063 total semantics, B15 clamps, `maxConductedDbm` for L5) | S1.04b | table-driven tests per profile/mounting |
 | S1.08 | `linux-skein` (latest stable) with config fragments: mac80211_hwsim, nftables bridge, sch_fq_codel, act_police, erofs, dm-verity, USB gadget, wave5/CSI-RX (for later), watchdog, PPS | S0.10 | kernel builds; `modinfo mac80211_hwsim` in VM test |
 | S1.09 | batman-adv out-of-tree module package (pinned) loaded via NixOS; in-tree module shadowed (ADR-082) | S1.08 | VM test: `batctl -v` shows pinned version; the loaded module comes from `updates/` |
-| S1.10 | wpa_supplicant 2.12 with OpenWrt patches 010/011/012/464/301 (ADR-063) | S0.04 | builds; patch list documented |
+| S1.10 | wpa_supplicant 2.12.2 with the mesh patches: hostap backport `1e07a2ade`, OpenWrt 010/011/012/013/212/300/301/460/463/464 (ADR-063, ADR-084) | S0.04 | builds; patch list documented with sources and a provenance check; VM test: DFS mesh after CAC, HE40 mesh on 2.4 GHz, `mcast_rate`, `fixed_freq` |
 | S1.11 | wmediumd Mininet-WiFi fork package (ADR-063) | S0.04 | `wmediumd -h` in VM; wserver socket created |
 | S1.12 | `platform/sim.nix` container node profile (lean: no dashboard by default, shared store) | S1.01 | evaluates; closure size reported |
 | S1.13 | CI: eval/assertion tests job + package builds in `ci.yml`; close M1a | S1.03, S1.04a, S1.04b, S1.05–S1.12 | CI green |

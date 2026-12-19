@@ -31,7 +31,7 @@ skein/
 │   │   ├── linux-skein/                  # latest stable kernel (ADR-062) + SoM DT/patches, config fragments (§5.1)
 │   │   ├── batman-adv/                   # pinned upstream release (chosen in WP0.2), out-of-tree module
 │   │   │   └── patches/fast-repair/      # local patch (ADR-038, Part A only), not upstreamed
-│   │   ├── wpa-supplicant/               # nixpkgs 2.12 + OpenWrt hostapd patches 010/011/012/464/301 (ADR-063)
+│   │   ├── wpa-supplicant/               # 2.12.2 + mesh patches, provenance check (ADR-063, ADR-084)
 │   │   ├── wireless-regdb (pinned stock, v1); regdb-skein-ham/ later (L5, custom signed)
 │   │   ├── linux-firmware/               # pinned revision (Wi-Fi card firmware, Wave5 firmware)
 │   │   ├── wmediumd/                     # Mininet-WiFi fork (runtime link updates, ADR-063)
@@ -86,7 +86,7 @@ Outputs:
 |---|---|
 | `nixosModules.skein` | all modules under `nix/modules/skein` |
 | `nixosConfigurations.{sim-node,simhost,x86-bench,evk-<vendor>,carrier-reva}` | hosts |
-| `packages.<system>.*` | every crate; images and update artefacts per platform (`skein-<version>-<platform>-mt7916`, §5.4); `linux-skein`; patched `batman-adv`; `wpa-supplicant` (OpenWrt patches 010/011/012/464/301); `wmediumd` (Mininet-WiFi fork); pinned stock `wireless-regdb`; pinned firmware; release bundle (image + artefacts + `SHA256SUMS` + `BUILD_INFO.json`) |
+| `packages.<system>.*` | every crate; images and update artefacts per platform (`skein-<version>-<platform>-mt7916`, §5.4); `linux-skein`; patched `batman-adv`; `wpa-supplicant` (2.12.2 + mesh patches, ADR-084); `wmediumd` (Mininet-WiFi fork); pinned stock `wireless-regdb`; pinned firmware; release bundle (image + artefacts + `SHA256SUMS` + `BUILD_INFO.json`) |
 | `checks.<system>.*` | fmt, clippy, nextest (incl. decision-vector tests), doc tests, cargo-deny, `rust-version` = toolchain (ADR-074), reuse, NixOS VM tests (08 §4), profile/mounting assertion tests (T8, T28) |
 | `apps.x86_64-linux.sim` | run the simulator host VM with a scenario |
 | `devShells.default` | §2 |
@@ -217,7 +217,7 @@ table below. The table is written as config fragments in `nix/pkgs/linux-skein/f
 | Package | Source | Notes |
 |---|---|---|
 | `batman-adv` | pinned upstream release (latest release at bootstrap, chosen in WP0.2; nixpkgs `batman_adv` module) + `patches/fast-repair` | Part A only (Rev 2.1); module parameter `fast_repair`, default 1 in Skein (ADR-038, 04); the same module in sim and on hardware; every batman upgrade re-validates the patch (N5, R22); must build against each new kernel (N17). `nixosModules.batman-adv` builds it for the booted kernel and loads it at boot on every system that boots a kernel (nodes, simhost); it installs to `updates/` and shadows the stock in-tree module (ADR-082); the pinned `batctl` is on every node, sim containers included |
-| `wpa-supplicant` | nixpkgs 2.12 + OpenWrt hostapd patches: 010 (mesh: allow DFS channels), 011 (mesh: deterministic channel on channel switch), 012 (nl80211: set HANDLE_DFS for mesh channel switch), 464 (fix mesh OBSS check), 301 (mesh noscan) | without 010/011/012 a radar hit can split the mesh (verify on WPR, V-NET-9); 301 forces HE40 on 2.4 GHz, no 20/40 coexistence fallback (V-NET-14); mesh does a normal CAC (no background/zero-wait DFS); `mesh_nolearn` is not set by wpa_supplicant → radiod sets it with `iw` (§7.6) |
+| `wpa-supplicant` | release 2.12.2, pinned by Skein (signed tarball; nixpkgs' package and patches, without D-Bus and PC/SC) + hostap backport `1e07a2ade` (HE40 mesh on 2.4 GHz) + OpenWrt hostapd patches: 010 (mesh: allow DFS channels), 011 (mesh: deterministic channel on channel switch), 012 (nl80211: set HANDLE_DFS for mesh channel switch), 013 (nl80211: fail a channel switch that does not fit), 212 (needed by 460), 300 + 301 (mesh noscan), 460 + 463 (`mcast_rate` at mesh join), 464 (fix mesh OBSS check); `checks.wpa-supplicant-patches` compares them with their sources (ADR-084) | without 010/011/012 a radar hit can split the mesh (verify on WPR, V-NET-9); 301 forces HE40 on 2.4 GHz, no 20/40 coexistence fallback (V-NET-14); 010 needs `country=` and 464 needs `fixed_freq=1` in the config (04 §4.1); mesh does a normal CAC (no background/zero-wait DFS); `mesh_nolearn` is not set by wpa_supplicant → radiod sets it with `iw` (§7.6) |
 | `wireless-regdb` (stock, pinned) | upstream; its IT entry covers v1 (ADR-060) | no custom regdb in v1; `regdb-skein-ham` (custom signed) later (L5); runtime regdb switching (V-REG-4) only matters then |
 | `linux-firmware` | pinned revision | AW7916: `mediatek/mt7916_wm.bin`, `mt7916_wa.bin`, `mt7916_rom_patch.bin` (+ `mt7916_eeprom.bin`); AW7990 (MT7990 firmware in linux-firmware checked at WPR.1); WLE7002E25: ath12k firmware + Compex-only `board.bin`/`regdb.bin`; Wave5 `cnm/wave521c_k3_codec_fw.bin`; bump only after a soak run (N1) and with each kernel bump (N17) |
 | `wmediumd` | Mininet-WiFi fork (`ramonfontes/wmediumd`, branch `mininet-wifi`), pinned | upstream wmediumd has no runtime link updates; the fork's wserver socket (`SNR_UPDATE`, `ERRPROB_UPDATE`, `POSITION_UPDATE` …) is driven by `skein-sim` (V-SIM-2 closed, 08 §2.3) |
@@ -253,7 +253,7 @@ return (ADR-064, N16).
 
 | Function | Reuse | Custom |
 |---|---|---|
-| Link/mesh | wpa_supplicant (mesh + SAE; plus OpenWrt patches 010/011/012/464/301), iw/nl80211 via `neli`/`wl-nl80211` crates, batctl JSON / batman genl | `skein-radiod` reconciler (profile/mounting → configs; gateway routes; driver-agnostic nl80211/cfg80211 + per-driver quirk modules) |
+| Link/mesh | wpa_supplicant (mesh + SAE; 2.12.2 plus the mesh patches of §5.2), iw/nl80211 via `neli`/`wl-nl80211` crates, batctl JSON / batman genl | `skein-radiod` reconciler (profile/mounting → configs; gateway routes; driver-agnostic nl80211/cfg80211 + per-driver quirk modules) |
 | Network | systemd-networkd (netdevs, bridge), nftables (JSON API / generated files), tc, dnsmasq | generated config |
 | Telemetry | nl80211, batman netlink, prometheus-node-exporter (wifi collector), `prometheus-client` crate | `skein-linkd` decisions (gray zone, peer removal, per-band health) |
 | Gossip | prost, tokio, hmac/hkdf crates | `skein-gossipd` (own protocol, §7.5) |

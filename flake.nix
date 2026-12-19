@@ -165,6 +165,7 @@
           linux-skein = linuxSkein.kernel;
           batman-adv = linuxSkein.packages.callPackage ./nix/pkgs/batman-adv { };
           batctl = pkgs.callPackage ./nix/pkgs/batman-adv/batctl.nix { };
+          wpa-supplicant = pkgs.callPackage ./nix/pkgs/wpa-supplicant { };
         }
       );
 
@@ -221,7 +222,8 @@
         rust.checks
         // {
           devshell = self.devShells.${system}.default;
-          inherit (self.packages.${system}) batman-adv batctl;
+          inherit (self.packages.${system}) batman-adv batctl wpa-supplicant;
+          wpa-supplicant-patches = pkgs.callPackage ./nix/pkgs/wpa-supplicant/provenance.nix { };
           kernel-config =
             (import ./nix/pkgs/linux-skein {
               inherit pkgs;
@@ -256,6 +258,11 @@
               self.nixosModules.linux-skein
               self.nixosModules.batman-adv
             ];
+          };
+          vm-wpa-supplicant = import ./nix/tests/wpa-supplicant.nix {
+            inherit pkgs;
+            kernelModule = self.nixosModules.linux-skein;
+            wpaSupplicant = self.packages.${system}.wpa-supplicant;
           };
           eval-sim-node = import ./nix/tests/eval-sim-node.nix {
             inherit pkgs;
