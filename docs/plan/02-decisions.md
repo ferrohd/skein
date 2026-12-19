@@ -691,7 +691,7 @@ Consequences: "MT7916"/"AW7916" in older ADRs and documents reads "the chosen ca
 "may serve zero-wait DFS" does not apply to mesh; V-REG-8 and V-REG-13 merge into V-HW-11; risk N13 (H/M); WPR.1
 decides the card (ADR-069).
 
-**ADR-062 Kernel = latest stable mainline, pinned per Skein release.** Amends ADR-011 (supersedes its LTS choice).
+**ADR-062 Kernel = latest stable mainline, pinned per Skein release.** **[Amended by ADR-082 (docs/adr): stock kernel with checked config fragments, series pin]** Amends ADR-011 (supersedes its LTS choice).
 - Track the latest stable mainline kernel; pin it per Skein release; bump at each mainline release; CI builds the
   next kernel early.
 - NixOS 26.11 "Zokor" (branch `nixos-26.11`; `linuxPackages_latest` = 7.3 at time of writing; supported to

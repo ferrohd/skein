@@ -188,10 +188,21 @@ re-checks the out-of-tree batman-adv + fast-repair patch, the wpa_supplicant pat
 DT/patches are minimised (prefer upstream); `x86-bench` uses the same version with a generic x86 config. J722S camera +
 wave5 on the chosen kit: V-PLT-6.
 
+`linux-skein` (ADR-082) is the stock `linuxPackages_latest`, prebuilt by Hydra, as long as its configuration meets the
+table below. The table is written as config fragments in `nix/pkgs/linux-skein/fragments` (GPL-2.0-only).
+- **Checks:**
+  - `checks.kernel-config` verifies them per system (x86_64 in `nix flake check`, aarch64 in the arm CI job). Every
+    option must be known to Kconfig.
+  - It also checks the pinned series (7.3): a new series needs a deliberate bump with the N17 re-checks; point
+    releases arrive with `flake.lock`.
+  - The VM test `kernel` checks the running kernel and exercises each area.
+- **Where it boots:** `nixosModules.linux-skein` boots it on Skein nodes, simhost and every VM test.
+- **Own build:** Skein builds its own kernel only when a fragment must differ from the stock configuration.
+
 | Area | Required |
 |---|---|
-| Wi-Fi | cfg80211 + mac80211; drivers of the candidate cards (ADR-061): `mt7915e` (AW7916/MT7916, PCI `14c3:7906`, mainline since 5.18), `mt7996e` (AW7990: MT7990 + MT7976CN), `ath12k` (WLE7002E25: QCN6224/QCN9274); signed regdb (`CFG80211_REQUIRE_SIGNED_REGDB`, Skein key in `CFG80211_EXTRA_REGDB_KEYDIR`); `mac80211_hwsim` (sim, VM tests); debugfs (radar injection on benches) |
-| Mesh | batman-adv as out-of-tree module (pinned release + fast-repair patch, §5.2); in-tree `BATMAN_ADV` disabled |
+| Wi-Fi | cfg80211 + mac80211; drivers of the candidate cards (ADR-061): `mt7915e` (AW7916/MT7916, PCI `14c3:7906`, mainline since 5.18), `mt7996e` (AW7990: MT7990 + MT7976CN), `ath12k` (WLE7002E25: QCN6224/QCN9274); signed regdb (`CFG80211_REQUIRE_SIGNED_REGDB`, `CFG80211_USE_KERNEL_REGDB_KEYS` for the stock regdb; Skein key in `CFG80211_EXTRA_REGDB_KEYDIR` with the L5 regdb) and no relaxed rules (`CFG80211_REG_RELAX_NO_IR`, `CFG80211_REG_CELLULAR_HINTS` off; ADR-082); `mac80211_hwsim` (sim, VM tests); debugfs (radar injection on benches) |
+| Mesh | batman-adv as out-of-tree module (pinned release + fast-repair patch, §5.2); the stock in-tree `BATMAN_ADV` module is shadowed: depmod prefers `updates/`, where the pinned module installs (ADR-082) |
 | Network | bridge with IGMP/MLD snooping; nftables incl. bridge family and NAT/masquerade (gateway); `sch_fq_codel`, `act_police` |
 | Video | V4L2 Wave5 (`wave5`, firmware `cnm/wave521c_k3_codec_fw.bin`; UYVY input from 7.2), TI CSI-RX (`j721e-csi2rx`, `cdns-csi2rx`; multistream from 7.2), SDI bridge driver (out-of-tree, §5.2) |
 | EUD | USB gadget configfs (NCM, ECM); I²C (24AA02E48 EUI-48 EEPROM, §7.4) |
