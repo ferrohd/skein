@@ -10,6 +10,9 @@
 }:
 pkgs.testers.runNixOSTest {
   name = "smoke";
-  nodes.machine.imports = [ kernelModule ];
+  nodes.machine = {
+    imports = [ kernelModule ];
+    skein.kernel.enable = true;
+  };
   testScript = import ./script.nix ./smoke.py { require_kvm = requireKvm; };
 }

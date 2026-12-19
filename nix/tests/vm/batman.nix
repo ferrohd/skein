@@ -7,7 +7,13 @@
 { pkgs, modules }:
 pkgs.testers.runNixOSTest {
   name = "batman";
-  nodes.machine.imports = modules;
+  nodes.machine = {
+    imports = modules;
+    skein = {
+      kernel.enable = true;
+      batman.enable = true;
+    };
+  };
 
   testScript =
     { nodes, ... }:

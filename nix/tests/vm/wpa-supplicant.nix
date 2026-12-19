@@ -110,6 +110,7 @@ pkgs.testers.runNixOSTest {
   name = "wpa-supplicant";
   nodes.machine = {
     imports = [ kernelModule ];
+    skein.kernel.enable = true;
     # The stock signed wireless-regdb (05 §5.1).
     hardware.wirelessRegulatoryDatabase = true;
     environment.systemPackages = [

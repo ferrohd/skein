@@ -4,6 +4,7 @@
 # eval tests, Markdown links and REUSE. `checks.treefmt` comes from nix/flake/formatting.nix.
 {
   self,
+  inputs,
   lib,
   referenceNode,
   ...
@@ -61,6 +62,11 @@
             inherit pkgs;
             kernelModule = self.nixosModules.linux-skein;
             wpaSupplicant = skeinPkgs.wpa-supplicant;
+          };
+          eval-disabled = import ../tests/eval-disabled.nix {
+            inherit pkgs;
+            inherit (inputs.nixpkgs.lib) nixosSystem;
+            skeinModule = self.nixosModules.skein;
           };
           eval-defaults = import ../tests/eval-defaults.nix {
             inherit pkgs;
