@@ -9,6 +9,7 @@
       config,
       pkgs,
       rust,
+      skeinPkgs,
       system,
       ...
     }:
@@ -17,13 +18,9 @@
         rust.checks
         // {
           devshell = config.devShells.default;
-          inherit (config.packages) batman-adv batctl wpa-supplicant;
+          inherit (skeinPkgs) batman-adv batctl wpa-supplicant;
           wpa-supplicant-patches = pkgs.callPackage ../pkgs/wpa-supplicant/provenance.nix { };
-          kernel-config =
-            (import ../pkgs/linux-skein {
-              inherit pkgs;
-              inherit (pkgs) lib;
-            }).check;
+          kernel-config = skeinPkgs.linuxSkein.check;
           vm-smoke = import ../tests/smoke.nix {
             inherit pkgs;
             kernelModule = self.nixosModules.linux-skein;
@@ -45,6 +42,7 @@
         // lib.optionalAttrs (system == "x86_64-linux") {
           vm-kernel = import ../tests/kernel.nix {
             inherit pkgs;
+            inherit (skeinPkgs) linuxSkein;
             kernelModule = self.nixosModules.linux-skein;
           };
           vm-batman = import ../tests/batman.nix {
@@ -57,7 +55,7 @@
           vm-wpa-supplicant = import ../tests/wpa-supplicant.nix {
             inherit pkgs;
             kernelModule = self.nixosModules.linux-skein;
-            wpaSupplicant = config.packages.wpa-supplicant;
+            wpaSupplicant = skeinPkgs.wpa-supplicant;
           };
           eval-sim-node = import ../tests/eval-sim-node.nix {
             inherit pkgs;
