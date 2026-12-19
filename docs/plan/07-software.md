@@ -57,7 +57,7 @@ Platform modules:
 
 | Platform | Hardware | Notes |
 |---|---|---|
-| `sim` | systemd-nspawn container inside `simhost` with 2 `mac80211_hwsim` phys (08 §2) | no image/boot; ALSA loopback, `videotestsrc`; EUD = veth namespace instead of USB gadget |
+| `sim` | systemd-nspawn container inside `simhost` with 2 `mac80211_hwsim` phys (08 §2) | no image/boot; shares simhost's store, no Nix daemon, dashboard off by default (`platform/sim.nix`, S1.12; closure reported by `checks.sim-node-closure`); ALSA loopback, `videotestsrc`; EUD = veth namespace instead of USB gadget |
 | `x86-bench` | x86 mini PC + candidate Wi-Fi card (AW7916 and AW7990 benched in WPR.1; WPR, 06) | UEFI → systemd-boot → UKI, same A/B image design; EUD port = Ethernet NIC (phone via USB-C Ethernet adapter); node ID set at provisioning, suggested from `/etc/machine-id` (persisted in `/persist`; ADR-079); kept as a regression rig after MR |
 | `evk` | AM67A evaluation kit (vendor at G1) | TI boot chain (§5); Wi-Fi card on an externally powered mini-PCIe/M.2 riser (ADR-067); 24AA02E48 EEPROM breakout on I²C (§7.4) |
 | `carrier-reva` | v2 custom carrier | as `evk` + knobs/LED, PD, I2S codec |
