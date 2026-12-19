@@ -79,7 +79,7 @@ Closed items are listed in §2.8; regulatory assumptions that replace verificati
 | V-NET-3 | MTU 1560 on `mesh24`/`mesh5` with mt76 (else bat0/br0 1460 + MSS clamp + DHCP option 26) | WPR.7 |
 | V-NET-6 | DSCP class → UP → WMM AC preserved on every batman hop (capture) | WP9.3 |
 | V-NET-8 | Peer suppression with SAE/user MPM (`MESH_PEER_REMOVE`, rssi threshold, plink block) | WP2.4 |
-| V-NET-9 | Mesh-DFS OpenWrt hostapd patches identified (010, 011, 012, 464): packaged in Nix on wpa_supplicant 2.12; CAC at boot on every node; on radar the whole mesh moves to the next pair of the hashed sequence without splitting | WPR.6 |
+| V-NET-9 | Mesh-DFS OpenWrt hostapd patches identified (010, 011, 012, 464): packaged in Nix on wpa_supplicant 2.12.2 (ADR-084; CAC and peering on a DFS pair shown in the `wpa-supplicant` VM test); CAC at boot on every node; on radar the whole mesh moves to the next pair of the hashed sequence without splitting | WPR.6 |
 | V-NET-11 | Permanent bridge mdb entries on `usb0` (SA, GeoChat, primary + secondary TGs) + batman MLA behaviour | WPR.5 |
 | V-NET-13 | WMM AC used on air by batman control frames (OGM/ELP, `TC_PRIO_CONTROL`) (capture) | WP9.3 |
 | V-NET-14 | Forced HE40 on 2.4 GHz with patch 301 (mesh noscan, 20/40 coexistence fallback ignored): behaviour and effect on neighbours — test T33 | WPR.2 |

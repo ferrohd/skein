@@ -18,6 +18,25 @@ precedence = "override"
 SPDX-FileCopyrightText = "2025 Leonardo Maldonado"
 SPDX-License-Identifier = "MIT"
 
+# Patches to hostap (wpa_supplicant), BSD-3-Clause like hostap itself: one upstream commit and OpenWrt's hostapd
+# patches (PKG_LICENSE BSD-3-Clause), sources and status in nix/pkgs/wpa-supplicant/patches.nix (ADR-084). Each
+# patch names its author in its From: line; Skein's rebases only adjust context.
+[[annotations]]
+path = ["nix/pkgs/wpa-supplicant/patches/**"]
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "2026 Manish Dharanenthiran <manish.dharanenthiran@oss.qualcomm.com>",
+  "2020 Peter Oh <peter.oh@bowerswilkins.com>",
+  "2020-2026 Markus Theil <markus.theil@tu-ilmenau.de>",
+  "2010-2026 Felix Fietkau <nbd@nbd.name>",
+  "2024 Eneas U de Queiroz <cotequeiroz@gmail.com>",
+  "2018 Daniel Golle <daniel@makrotopia.org>",
+  "2012 Antonio Quartulli <ordex@autistici.org>",
+  "2017 Sven Eckelmann <sven.eckelmann@openmesh.com>",
+  "2026 Alessandro Ferrara",
+]
+SPDX-License-Identifier = "BSD-3-Clause"
+
 # Repository metadata and configuration files: CC0-1.0
 [[annotations]]
 path = [".gitignore", "REUSE.toml", ".github/**", "flake.lock", "Cargo.lock"]

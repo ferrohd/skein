@@ -167,7 +167,7 @@ vehicle 12/24 V │ buck-boost 5–20 V USB-PD source for EUD charging          
 │                   state; (v2) USB-PD policy                                                       │
 │  skein-dashboard  web UI (axum + askama + htmx), config editing, /metrics, update upload          │
 │  skeinctl         CLI for all of the above                                                        │
-│ Third-party: wpa_supplicant 2.12 (+ OpenWrt patches 010/011/012/464/301) · batman-adv (pinned +   │
+│ Third-party: wpa_supplicant 2.12.2 (+ mesh patches, ADR-084) · batman-adv (pinned +               │
 │   fast-repair patch) · batctl · systemd-networkd · nftables · tc · dnsmasq · umurmur · MediaMTX · │
 │   GStreamer · libyuv · gpsd · chrony · prometheus-node-exporter (wifi collector) · podman ·       │
 │   systemd-sysupdate                                                                               │

@@ -166,7 +166,7 @@ Mesh networking
 - batctl manual — https://downloads.open-mesh.org/batman/manpages/batctl.8.html
 - batman-adv multicast packet type patches (2023) — https://lists.openwall.net/netdev/2023/11/15/256
 - Half-duplex penalty RFC (unmerged, 2023) — https://lore-kernel.gnuweeb.org/batman/09c086e5e68055e52d1f92ba17d0e921084107e7.1695904299.git.repk@triplefau.lt/T/
-- OpenWrt hostapd patches (mesh DFS 010/011/012, mesh OBSS 464, mesh noscan 301; ADR-063) — https://github.com/openwrt/openwrt/tree/main/package/network/services/hostapd/patches
+- OpenWrt hostapd patches (mesh DFS 010/011/012/013, mesh OBSS 464, mesh noscan 300/301, `mcast_rate` 460/463; ADR-063, ADR-084) — https://github.com/openwrt/openwrt/tree/main/package/network/services/hostapd/patches
 - alfred README — https://raw.githubusercontent.com/open-mesh-mirror/alfred/main/README.rst
 - OpenMANET repositories — https://github.com/OpenMANET
 - OpenMANET documentation — https://openmanet.github.io/docs/

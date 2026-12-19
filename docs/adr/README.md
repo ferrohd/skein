@@ -27,3 +27,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-081](0081-prefer-vetted-crates.md) | Prefer a vetted crate over own code | Accepted | 2026-12-19 |
 | [ADR-082](0082-linux-skein-stock-kernel-checked-fragments.md) | `linux-skein`: stock latest-stable kernel with checked config fragments | Accepted | 2026-12-19 |
 | [ADR-083](0083-a11-regdb-encoding-and-eirp-in-mw.md) | A11 compares in the regulatory database's encoding; profiles carry the EIRP limit in mW | Accepted | 2026-12-19 |
+| [ADR-084](0084-wpa-supplicant-2-12-2-and-mesh-patch-set.md) | wpa_supplicant 2.12.2 with a pinned, verified mesh patch set | Accepted | 2026-12-19 |
