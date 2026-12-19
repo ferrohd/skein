@@ -74,9 +74,12 @@ arrives earlier, **all A-phases are finished first**, then S10, then H1.
 
 ## 3. CI and test-infrastructure decisions
 
-- PR workflow (`ci.yml`): treefmt check · clippy (warnings denied) · nextest · cargo-deny · reuse lint · `nix flake check`
-  (eval tests + NixOS VM tests with 3–5 nodes, KVM) · aarch64 crate build on `ubuntu-24.04-arm`. A nightly schedule
-  of `ci.yml` runs only the cargo-deny advisories job, so new advisories against an unchanged `Cargo.lock` surface.
+- PR workflow (`ci.yml`), built from the flake's CI sets (`legacyPackages.<system>.ci`: every package, every check
+  split by KVM; S1.13), so a new check or package needs no workflow edit: x86_64 jobs *lint + eval* (every output
+  evaluated; treefmt, clippy with warnings denied, nextest, cargo-deny, reuse lint, eval and assertion tests), *VM tests*
+  (NixOS VM tests with 3–5 nodes, KVM) and *packages*; aarch64 (`ubuntu-24.04-arm`): every check without KVM and every
+  package. A nightly schedule of `ci.yml` runs only the cargo-deny advisories job, so new advisories against an
+  unchanged `Cargo.lock` surface.
 - Nightly (`nightly-sim.yml`): simulator scenario set at ~20 nodes (memory budget ≤ 12 GB on a 16 GB runner); reports
   uploaded as artefacts; failures open an issue automatically.
 - Local (`nix run .#sim -- --nodes 50 <scenario>`): 50-node runs on the owner's machine; results committed under
