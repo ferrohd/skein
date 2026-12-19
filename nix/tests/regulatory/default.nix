@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Eval tests for the build-time regulatory checks (S1.03; T8, T28). Every case in cases.nix runs
 #   1. through the pure functions of nix/lib/regulatory.nix (exact set of failed check IDs), and
-#   2. for etsi cases, through a full NixOS evaluation of sim-node with the case applied: valid cases
+#   2. for etsi cases, through a full NixOS evaluation of the reference node with the case applied: valid cases
 #      must evaluate, invalid ones must fail evaluation with exactly the expected [Ax] assertions
 #      (or be rejected by the option types when the case says so).
 {
