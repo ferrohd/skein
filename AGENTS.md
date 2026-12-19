@@ -62,7 +62,8 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 - Nix: `nixfmt`, `deadnix` and `statix` clean (`nix fmt` applies their fixes); options under `skein.*`, node settings
   under `skein.settings` with the `defaults.toml`/`node.toml` key names (ADR-085); profile data is read-only, defined
   once in `profiles.nix` (ADR-085); Nix assertions are the only check of it (ADR-076); rules that apply to node
-  settings too (e.g. A6) are the same in Nix and in `skein-common`.
+  settings too (e.g. A6) are the same in Nix and in `skein-common`. An option declared before its implementation is a
+  row of `nix/lib/pending.nix` (it warns when set); the implementing task removes the row (ADR-085).
 - Python (scripts of the Nix checks and NixOS VM tests): in `.py` files, never inline in Nix strings, so `ruff`
   (`ruff.toml`) checks and formats them. A VM test script gets its Nix values as the dict `params`
   (`nix/tests/vm/script.nix`); the test driver also lints and type-checks it.

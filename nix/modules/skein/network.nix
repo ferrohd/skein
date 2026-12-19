@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Network image options (07 §4): batman-adv, addressing and the gateway's WAN and health check.
-# Implemented by skein-radiod (S3, S6); this file only declares the options. The gateway switch,
-# its bandwidth and ping targets and the QoS caps are node settings (settings.nix, ADR-085).
+# Network image options (07 §4): batman-adv and the gateway's WAN and health check. Implemented by
+# skein-radiod (S3, S6); this file only declares the options, and they warn until then
+# (nix/lib/pending.nix). The gateway switch, its bandwidth and ping targets and the QoS caps are node
+# settings (settings.nix, ADR-085); the address plan is a constant of skein-common (ADR-086).
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
@@ -36,19 +37,6 @@ in
         type = types.bool;
         default = true;
         description = "Load the fast-repair patch behaviour (ADR-038 Part A).";
-      };
-    };
-
-    network = {
-      subnet = mkOption {
-        type = types.str;
-        default = "10.73.0.0/16";
-        description = "Mesh subnet (04 §9).";
-      };
-      serviceIp = mkOption {
-        type = types.str;
-        default = "10.73.255.254";
-        description = "Anycast EUD service IP on br0 of every node, kept off bat0 (ADR-065).";
       };
     };
 
