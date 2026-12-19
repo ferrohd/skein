@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # treefmt configuration (07 §2): rustfmt, nixfmt, taplo; Nix lint deadnix + statix and Python
-# lint + format ruff (S1.14, ADR-085). `nix fmt` applies their fixes, `checks.formatting` fails on
+# lint + format ruff (S1.14, ADR-085). `nix fmt` applies their fixes, `checks.treefmt` fails on
 # any change or finding.
 _: {
   projectRootFile = "flake.nix";

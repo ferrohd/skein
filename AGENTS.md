@@ -28,7 +28,7 @@ Work is driven by GitHub Issues generated from `docs/plan/12-execution.md`. One 
 |---|---|
 | `docs/plan/` | The plan: scope/requirements (01), decisions/ADRs (02), architecture (03), networking (04), regulatory (05), hardware (06), software (07), simulation/testing (08), roadmap (09), risks/verification (10), glossary (11), execution backlog (12) |
 | `docs/adr/` | New ADRs after bootstrap (one file each) |
-| `flake.nix`, `nix/` | Nix flake, NixOS modules (`nix/modules/skein`), packages (`nix/pkgs`), VM tests (`nix/tests`) — from S0.04 |
+| `flake.nix`, `nix/` | Nix flake (inputs; outputs as flake-parts modules in `nix/flake`), NixOS modules (`nix/modules/skein`), packages (`nix/pkgs`), VM tests (`nix/tests`) — from S0.04 |
 | `crates/` | Rust workspace — from S0.06 |
 | `hosts/` | NixOS configurations (sim-node, simhost, x86-bench, evk-*, carrier-reva) |
 | `sim/` | Simulator scenarios and report summaries |

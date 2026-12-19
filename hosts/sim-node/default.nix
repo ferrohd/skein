@@ -7,6 +7,7 @@
     enable = true;
     platform = "sim";
   };
+  nixpkgs.hostPlatform = "x86_64-linux";
   boot.isContainer = true;
   networking.hostName = "skein-sim";
   system.stateVersion = "26.11";
