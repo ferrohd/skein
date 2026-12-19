@@ -72,10 +72,14 @@ Consequences of the shared simhost kernel:
   and the 30-min non-occupancy apply as on hardware (scenario time).
 - **Not modelled (bench only):** HE (802.11ax) rates, mt76/ath12k firmware and driver behaviour, real radar detection,
   TX power semantics, adaptivity, thermal effects.
-- **HT/VHT rates through wmediumd** (measured in S1.11): wmediumd treats MCS n as legacy rate n for the error
-  probability and the airtime, so an HT mesh stays at MCS 0–1. At SNR 40 dB an HT20 mesh on 5 GHz carried 7 Mb/s
-  at VHT-MCS 1, where a legacy-only one carried 35 Mb/s at 54 Mb/s. Link costs from rate adaptation then span only
-  MCS 0–1. Open: #198.
+- **HT/VHT rate control** (measured in S1.11, #198): an HT mesh through wmediumd stays at its first rates (VHT-MCS 1,
+  7 Mb/s at SNR 40 dB on 5 GHz HT20, where a legacy-only mesh carries 35 Mb/s). There are two causes:
+  - **hwsim reports no A-MPDU status,** so minstrel_ht stops learning once a Block Ack session starts. This happens with
+    and without wmediumd. Traffic on AC_VO, which is never aggregated, reaches VHT-MCS 7.
+  - **wmediumd treats MCS n as legacy rate n** for the error probability and the airtime. VHT MCS 8–9 and every
+    2-stream rate always fail.
+
+  Owner decision: patch the fork (#198, #199).
 - Fidelity: good for routing, timers, control overhead, multicast, QoS logic, failover/fast-repair, gateway selection
   and DFS coordination; not for absolute range/throughput. Link models are calibrated with WPR and conducted-bench
   measurements (HW-M2/M3).
