@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Check rust-fixtures (ADR-077): every fixture in nix/fixtures.nix equals, as data, the file Nix generates.
+
+Usage: rust-fixtures.py <fixtures.json written by rust-fixtures.nix: [{path, format, committed, generated}]>
+"""
+
+import json
+import sys
+import tomllib
+from pathlib import Path
+
+
+def load(path, fmt):
+    with open(path, "rb") as f:
+        return json.load(f) if fmt == "json" else tomllib.load(f)
+
+
+stale = []
+for f in json.loads(Path(sys.argv[1]).read_text()):
+    if load(f["committed"], f["format"]) == load(f["generated"], f["format"]):
+        print(f"ok   {f['path']}")
+    else:
+        print(f"FAIL {f['path']} differs from what Nix generates")
+        stale.append(f["path"])
+if stale:
+    print("Regenerate with: nix run .#update-fixtures (from the repository root), then commit.")
+    sys.exit(1)

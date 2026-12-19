@@ -4,7 +4,7 @@
 # risk:high — change values or checks only with an explicit owner decision (AGENTS.md).
 { config, lib, ... }:
 let
-  inherit (lib) mkOption types;
+  inherit (lib) mkOption;
   cfg = config.skein;
   regulatory = import ../../lib/regulatory.nix { inherit lib; };
   inherit (import ../../lib/profile-types.nix { inherit lib; }) profileType profilesType;

@@ -6,7 +6,7 @@ let
   pin = import ./version.nix;
 in
 batctl.overrideAttrs (_: {
-  version = pin.version;
+  inherit (pin) version;
   src = fetchurl {
     url = "https://downloads.open-mesh.org/batman/releases/batman-adv-${pin.version}/batctl-${pin.version}.tar.gz";
     hash = pin.hashes.batctl;

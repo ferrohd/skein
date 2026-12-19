@@ -152,57 +152,6 @@ let
   report = pkgs.writeText "regulatory-report.json" (builtins.toJSON { inherit results helpers; });
 in
 pkgs.runCommand "regulatory-checks" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-  python3 - ${report} <<'PY'
-  import json, sys
-
-  report = json.load(open(sys.argv[1]))
-  failures = 0
-
-  def verdict(c):
-      want = sorted(c["expect"])
-      problems = []
-      u = c["unit"]
-      if not u["ok"]:
-          problems.append("unit: evaluation error")
-      elif sorted(u["value"]) != want:
-          problems.append(f"unit: failed {sorted(u['value'])}, want {want}")
-      m = c["module"]
-      if m is not None:
-          f = m["failed"]
-          if not want:
-              if not m["evaluates"]:
-                  problems.append("module: valid case does not evaluate")
-              if not f["ok"] or f["value"] != []:
-                  problems.append(f"module: unexpected assertions {f['value']}")
-          elif c["typeRejected"]:
-              if m["evaluates"] or f["ok"]:
-                  problems.append("module: expected the option types to reject the value")
-          else:
-              if m["evaluates"]:
-                  problems.append("module: invalid case evaluates")
-              if not f["ok"]:
-                  problems.append("module: assertions do not evaluate (type error?)")
-              elif sorted(f["value"]) != want:
-                  problems.append(f"module: failed {sorted(f['value'])}, want {want}")
-      return problems
-
-  width = max(len(c["name"]) for c in report["results"])
-  for c in report["results"]:
-      problems = verdict(c)
-      layer = "unit" if c["module"] is None else ("unit+types" if c["typeRejected"] else "unit+module")
-      status = "FAIL" if problems else "ok"
-      print(f"{status:4} {c['name']:{width}}  {layer:11} expect {sorted(c['expect']) or 'valid'}")
-      for p in problems:
-          print(f"       {p}")
-      failures += bool(problems)
-
-  for h in report["helpers"]:
-      ok = h["got"] == h["want"]
-      print(f"{'ok' if ok else 'FAIL':4} {h['name']}: {h['got']['lo']}–{h['got']['hi']} MHz")
-      failures += not ok
-
-  print(f"{len(report['results'])} cases, {len(report['helpers'])} frequency vectors, {failures} failures")
-  sys.exit(1 if failures else 0)
-  PY
+  python3 ${./report.py} ${report}
   touch $out
 ''

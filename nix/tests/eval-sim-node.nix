@@ -28,35 +28,6 @@ pkgs.runCommand "eval-sim-node"
   }
   ''
     test "$(readlink -f "$toplevel/etc/skein/defaults.toml")" = "$(readlink -f "$defaults")"
-    python3 - <<'PY'
-    import os, tomllib
-    with open(os.environ["defaults"], "rb") as f:
-        d = tomllib.load(f)
-    expected = {
-        "node": {"profile": "etsi"},
-        "radio": {
-            "mesh24": {"enabled": True, "antenna_gain_dbi": 5.0, "feed_loss_db": 0.0},
-            "mesh5": {"enabled": True, "antenna_gain_dbi": 5.0, "feed_loss_db": 0.0},
-        },
-        "cot": {"format": "protobuf"},
-        "audio": {"accessory_power": False},
-        "video": {"high_mode": "1080p30"},
-        "qos": {"video_cap_mbps": 5, "bulk_cap_mbps": 2},
-        "gateway": {"uplink_enabled": False, "bandwidth": "10mbit/10mbit", "health_targets": []},
-        "eud": {"default_route": False, "nmea": True},
-    }
-    assert d == expected, f"defaults.toml mismatch:\n{d}\n!=\n{expected}"
-    print("defaults.toml OK")
-
-    # ADR-071: dedicated key-only SSH login, no root login
-    import json
-    s = json.loads(os.environ["ssh"])
-    assert s["user"] == "admin", s
-    assert s["PermitRootLogin"] == "no" and s["AllowUsers"] == ["admin"], s
-    assert s["PasswordAuthentication"] is False and s["KbdInteractiveAuthentication"] is False, s
-    assert s["isNormalUser"] and "wheel" in s["extraGroups"] and s["rootKeys"] == [], s
-    assert s["wheelNeedsPassword"] is False, s
-    print("ssh OK")
-    PY
+    python3 ${./eval-sim-node.py}
     touch $out
   ''
