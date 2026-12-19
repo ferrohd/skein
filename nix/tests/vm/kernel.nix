@@ -4,7 +4,8 @@
 # requirements in nix/pkgs/linux-skein/fragments, and each area works: mac80211_hwsim (the task's
 # acceptance), the signed regulatory database, the nftables and tc features of 04 §7/§11, bridge
 # multicast snooping, erofs on dm-verity, an NCM + ECM USB gadget, the VM watchdog and PPS.
-# `linuxSkein` (the package scope's, nix/pkgs) is what the VM must boot; `kernelModule` selects it.
+# `linuxSkein` (the package scope's, nix/pkgs) is what the VM must boot; `kernelModule`, enabled, selects
+# it.
 # Script: kernel.py.
 {
   pkgs,
@@ -17,6 +18,7 @@ pkgs.testers.runNixOSTest {
     { pkgs, ... }:
     {
       imports = [ kernelModule ];
+      skein.kernel.enable = true;
       # QEMU's i6300ESB, the watchdog of the VM tests (fragments/watchdog.nix).
       virtualisation.qemu.options = [ "-device i6300esb" ];
       # The stock signed wireless-regdb in /lib/firmware (05 §5.1).

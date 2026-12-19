@@ -123,6 +123,10 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # A Skein node boots linux-skein and loads the pinned batman-adv (07 §5.1, §5.2).
+    skein.kernel.enable = lib.mkDefault true;
+    skein.batman.enable = lib.mkDefault true;
+
     skein.defaults = {
       node = {
         profile = cfg.profile.default;

@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Boots linux-skein (07 §5.1, ADR-082) on every system that boots a kernel: Skein nodes, simhost and
-# the VM tests. Containers (sim nodes) share their host's kernel. A platform module may override it.
+# Boots linux-skein (07 §5.1, ADR-082) where `skein.kernel.enable` is set: on Skein nodes by
+# `skein.enable`, on simhost and in the VM tests by hand. Importing the module alone changes nothing
+# (ADR-085). Containers (sim nodes) share their host's kernel. A platform module may override it.
 {
   config,
   lib,
@@ -9,7 +10,9 @@
   ...
 }:
 {
-  config = lib.mkIf (!config.boot.isContainer) {
+  options.skein.kernel.enable = lib.mkEnableOption "linux-skein (07 §5.1) as the booted kernel";
+
+  config = lib.mkIf (config.skein.kernel.enable && !config.boot.isContainer) {
     boot.kernelPackages = lib.mkDefault (import ../pkgs { inherit pkgs; }).linuxSkein.packages;
   };
 }

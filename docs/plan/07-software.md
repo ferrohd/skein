@@ -144,7 +144,9 @@ skein = {
   radios.wifi.card = "aw7916-npd";           # provisional reference until WPR.1 (ADR-061); or "aw7916-aed"; other
                                              # candidates AW7990-NPD/AED (mt7996e), Compex WLE7002E25 (ath12k);
                                              # the card selects the driver quirk module (§7.6); warns until S3.03
-  batman = { origIntervalMs = 1000; elpIntervalMs = { mesh24 = 1000; mesh5 = 1000; }; fastRepair = true; };
+  kernel.enable = true;                      # boot linux-skein (§5.1); set by skein.enable, importing alone changes nothing
+  batman = { enable = true; origIntervalMs = 1000; elpIntervalMs = { mesh24 = 1000; mesh5 = 1000; }; fastRepair = true; };
+                                             # enable: the pinned module + batctl (§5.2), set by skein.enable;
                                              # timers default to the profile's batman data (05 §2.1); ADR-038 Part A, 04;
                                              # timers warn until S3.07, fastRepair until S5.03
   gateway = {
@@ -219,7 +221,8 @@ table below. The table is written as config fragments in `nix/pkgs/linux-skein/f
   - It also checks the pinned series (7.3): a new series needs a deliberate bump with the N17 re-checks; point
     releases arrive with `flake.lock`.
   - The VM test `kernel` checks the running kernel and exercises each area.
-- **Where it boots:** `nixosModules.linux-skein` boots it on Skein nodes, simhost and every VM test.
+- **Where it boots:** `nixosModules.linux-skein` boots it where `skein.kernel.enable` is set: on Skein nodes by
+  `skein.enable`, on simhost and in the VM tests by hand. Importing the module alone changes nothing (ADR-085).
 - **Own build:** Skein builds its own kernel only when a fragment must differ from the stock configuration.
 
 | Area | Required |
@@ -239,7 +242,7 @@ table below. The table is written as config fragments in `nix/pkgs/linux-skein/f
 
 | Package | Source | Notes |
 |---|---|---|
-| `batman-adv` | pinned upstream release (latest release at bootstrap, chosen in WP0.2; nixpkgs `batman_adv` module) + `patches/fast-repair` | Part A only (Rev 2.1); module parameter `fast_repair`, default 1 in Skein (ADR-038, 04); the same module in sim and on hardware; every batman upgrade re-validates the patch (N5, R22); must build against each new kernel (N17). `nixosModules.batman-adv` builds it for the booted kernel and loads it at boot on every system that boots a kernel (nodes, simhost); it installs to `updates/` and shadows the stock in-tree module (ADR-082); the pinned `batctl` is on every node, sim containers included |
+| `batman-adv` | pinned upstream release (latest release at bootstrap, chosen in WP0.2; nixpkgs `batman_adv` module) + `patches/fast-repair` | Part A only (Rev 2.1); module parameter `fast_repair`, default 1 in Skein (ADR-038, 04); the same module in sim and on hardware; every batman upgrade re-validates the patch (N5, R22); must build against each new kernel (N17). `nixosModules.batman-adv` builds it for the booted kernel and loads it at boot where `skein.batman.enable` is set (nodes by `skein.enable`, simhost) and the system boots a kernel; it installs to `updates/` and shadows the stock in-tree module (ADR-082); the pinned `batctl` is on every node, sim containers included |
 | `wpa-supplicant` | release 2.12.2, pinned by Skein (signed tarball; nixpkgs' package and patches, without D-Bus and PC/SC) + hostap backport `1e07a2ade` (HE40 mesh on 2.4 GHz) + OpenWrt hostapd patches: 010 (mesh: allow DFS channels), 011 (mesh: deterministic channel on channel switch), 012 (nl80211: set HANDLE_DFS for mesh channel switch), 013 (nl80211: fail a channel switch that does not fit), 212 (needed by 460), 300 + 301 (mesh noscan), 460 + 463 (`mcast_rate` at mesh join), 464 (fix mesh OBSS check); `checks.wpa-supplicant-patches` compares them with their sources (ADR-084) | without 010/011/012 a radar hit can split the mesh (verify on WPR, V-NET-9); 301 forces HE40 on 2.4 GHz, no 20/40 coexistence fallback (V-NET-14); 010 needs `country=` and 464 needs `fixed_freq=1` in the config (04 §4.1); mesh does a normal CAC (no background/zero-wait DFS); `mesh_nolearn` is not set by wpa_supplicant → radiod sets it with `iw` (§7.6) |
 | `wireless-regdb` (stock, pinned) | upstream; its IT entry covers v1 (ADR-060) | no custom regdb in v1; `regdb-skein-ham` (custom signed) later (L5); runtime regdb switching (V-REG-4) only matters then |
 | `linux-firmware` | pinned revision | AW7916: `mediatek/mt7916_wm.bin`, `mt7916_wa.bin`, `mt7916_rom_patch.bin` (+ `mt7916_eeprom.bin`); AW7990 (MT7990 firmware in linux-firmware checked at WPR.1); WLE7002E25: ath12k firmware + Compex-only `board.bin`/`regdb.bin`; Wave5 `cnm/wave521c_k3_codec_fw.bin`; bump only after a soak run (N1) and with each kernel bump (N17) |
