@@ -26,7 +26,7 @@
           inherit (skeinPkgs) batman-adv batctl wpa-supplicant;
           wpa-supplicant-patches = pkgs.callPackage ../pkgs/wpa-supplicant/provenance.nix { };
           kernel-config = skeinPkgs.linuxSkein.check;
-          vm-smoke = import ../tests/smoke.nix {
+          vm-smoke = import ../tests/vm/smoke.nix {
             inherit pkgs;
             kernelModule = self.nixosModules.linux-skein;
           };
@@ -45,19 +45,19 @@
         }
         # VM tests need KVM; the eval tests read the x86_64 reference node.
         // lib.optionalAttrs (system == "x86_64-linux") {
-          vm-kernel = import ../tests/kernel.nix {
+          vm-kernel = import ../tests/vm/kernel.nix {
             inherit pkgs;
             inherit (skeinPkgs) linuxSkein;
             kernelModule = self.nixosModules.linux-skein;
           };
-          vm-batman = import ../tests/batman.nix {
+          vm-batman = import ../tests/vm/batman.nix {
             inherit pkgs;
             modules = [
               self.nixosModules.linux-skein
               self.nixosModules.batman-adv
             ];
           };
-          vm-wpa-supplicant = import ../tests/wpa-supplicant.nix {
+          vm-wpa-supplicant = import ../tests/vm/wpa-supplicant.nix {
             inherit pkgs;
             kernelModule = self.nixosModules.linux-skein;
             wpaSupplicant = skeinPkgs.wpa-supplicant;

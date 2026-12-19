@@ -41,7 +41,7 @@ skein/
 │   │   ├── sdi-bridge/                   # gs2971a + CrossLink loader (Antmicro, ported)
 │   │   └── umurmur/                      # only if the nixpkgs version is insufficient
 │   ├── lib/                  # helpers (profile/mounting validation, TX power formula, address + MAC calc, hashed DFS pair sequence, option types, warnings for options not implemented yet)
-│   └── tests/                # NixOS VM tests (small-N, 08 §4)
+│   └── tests/                # eval tests, reference node; vm/: NixOS VM tests (small-N, 08 §4), each a .nix + .py
 ├── hosts/                    # nixosConfigurations: sim-node, simhost, x86-bench, evk-<vendor>, carrier-reva
 ├── crates/                   # Rust workspace (§6)
 ├── sim/
