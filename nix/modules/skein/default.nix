@@ -16,6 +16,7 @@ in
 {
   imports = [
     ../linux-skein.nix
+    ../batman-adv.nix
     ./profiles.nix
     ./radios.nix
     ./network.nix
