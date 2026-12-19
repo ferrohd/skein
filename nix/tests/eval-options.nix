@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Eval test (S1.20a, ADR-085): which settings of the skein module evaluate and which fail. Each case
-# is a module added to the reference node; the whole system must evaluate (toplevel derivation) or
-# fail evaluation. Later tasks add their cases to the table.
+# Eval test (S1.20a, S1.20b, ADR-085): which settings of the skein module evaluate and which fail. Each case
+# is a module added to the reference node; "evaluates" means the system (toplevel derivation) and
+# every skein.* value evaluate. NixOS checks an option's type only when its value is read, and some
+# options have no reader yet (S1.21's warnings read those on every build), so the test reads them
+# all. Later tasks add their cases to the table.
 {
   pkgs,
   lib,
@@ -16,7 +18,7 @@ let
         config
         ;
     in
-    (builtins.tryEval config.system.build.toplevel.drvPath).success;
+    (builtins.tryEval (builtins.deepSeq config.skein config.system.build.toplevel.drvPath)).success;
 
   cases = [
     {
@@ -55,6 +57,52 @@ let
       # Renamed to skein.settings.node.id (ADR-085 item 1); no shim.
       name = "the old option name node.idDefault";
       module.skein.node.idDefault = 7;
+      want = false;
+    }
+    {
+      # eth0 is never bridged (ADR-085 item 2).
+      name = "the removed option network.bridgeEth0";
+      module.skein.network.bridgeEth0 = false;
+      want = false;
+    }
+    {
+      name = "a WAN interface name the kernel accepts";
+      module.skein.gateway.uplink.interface = "wan0";
+      want = true;
+    }
+    {
+      name = "a 15-byte WAN interface name";
+      module.skein.gateway.uplink.interface = "abcdefghijklmno";
+      want = true;
+    }
+  ]
+  # Names the kernel refuses (dev_valid_name, net/core/dev.c).
+  ++
+    map
+      (interface: {
+        name = "the WAN interface name ${builtins.toJSON interface}";
+        module.skein.gateway.uplink.interface = interface;
+        want = false;
+      })
+      [
+        ""
+        "abcdefghijklmnop"
+        "."
+        ".."
+        "wan/0"
+        "wan:0"
+        "wan 0"
+        "wan\t0"
+      ]
+  ++ [
+    {
+      name = "an SSH key on one line";
+      module.skein.ssh.authorizedKeys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAbc test@skein" ];
+      want = true;
+    }
+    {
+      name = "an SSH key with a line break";
+      module.skein.ssh.authorizedKeys = [ "ssh-ed25519 AAAA\nssh-ed25519 BBBB" ];
       want = false;
     }
   ];

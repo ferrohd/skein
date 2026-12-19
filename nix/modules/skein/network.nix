@@ -7,6 +7,7 @@
 let
   inherit (lib) mkOption types;
   profileBatman = config.skein.profile.data.batman;
+  skeinTypes = import ../../lib/types.nix { inherit lib; };
 in
 {
   options.skein = {
@@ -44,11 +45,6 @@ in
         default = "10.73.0.0/16";
         description = "Mesh subnet (04 §9).";
       };
-      bridgeEth0 = mkOption {
-        type = types.bool;
-        default = false;
-        description = "Bridge the Ethernet port into br0 (must be false on a gateway).";
-      };
       serviceIp = mkOption {
         type = types.str;
         default = "10.73.255.254";
@@ -58,7 +54,7 @@ in
 
     gateway = {
       uplink.interface = mkOption {
-        type = types.str;
+        type = skeinTypes.interfaceName;
         default = "eth0";
         description = "WAN interface (skein.settings.gateway.uplink_enabled).";
       };
