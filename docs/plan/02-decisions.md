@@ -705,7 +705,7 @@ firmware (`cnm/wave521c_k3_codec_fw.bin`) must keep up with every bump; risk N17
 V-PLT-2 closed, V-PLT-6 new (J722S camera + wave5 on the latest kernel on the chosen kit); WP0.2 sets the kernel
 policy together with the batman-adv release pin.
 
-**ADR-063 Wi-Fi stack details.** **[Amended by ADR-084 (docs/adr): wpa_supplicant 2.12.2, patch set with sources, `country` and `fixed_freq=1` in the config]** Amends ADR-040, ADR-048, ADR-055.
+**ADR-063 Wi-Fi stack details.** **[Amended by ADR-084 (docs/adr): wpa_supplicant 2.12.2, patch set with sources, `country` and `fixed_freq=1` in the config; ADR-087 (docs/adr): Skein's patches to the wmediumd fork]** Amends ADR-040, ADR-048, ADR-055.
 - `mesh_nolearn` is upstream (`NL80211_MESHCONF_NOLEARN`, Linux ≥ 5.9) but wpa_supplicant does not set it →
   `skein-radiod` runs `iw dev <if> set mesh_param mesh_nolearn 1` after the join (with `mesh_fwding=0`).
 - wpa_supplicant 2.12 (nixpkgs) + OpenWrt hostapd patches: 010 (mesh: allow DFS channels), 011 (mesh: deterministic

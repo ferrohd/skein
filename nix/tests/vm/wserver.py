@@ -3,11 +3,12 @@
 """A minimal client of wmediumd's wserver socket (the Mininet-WiFi fork, 08 §2.3), run inside the VM by the test
 `wmediumd`: it sends one update request and prints the result of the reply.
 
-The wire format is the fork's wmediumd/wserver_messages.h at the pinned commit (nix/pkgs/wmediumd/version.nix):
-packed structs in network byte order, starting with a one-byte type. A reply has the request's type + 1, echoes the
-request and appends a one-byte result.
+The wire format is the fork's wmediumd/wserver_messages.h at the pinned commit (nix/pkgs/wmediumd/version.nix) with
+Skein's patches (nix/pkgs/wmediumd/patches.nix): packed structs in network byte order, starting with a one-byte type. A
+reply has the request's type + 1, echoes the request and appends a one-byte result.
 
-Usage: wserver.py snr FROM TO SNR_DB | errprob FROM TO PROBABILITY | position STATION X_M Y_M Z_M
+Usage: wserver.py snr FROM TO SNR_DB | snr-one-way FROM TO SNR_DB | errprob FROM TO PROBABILITY
+                  | position STATION X_M Y_M Z_M
 """
 
 import socket
@@ -21,6 +22,8 @@ SOCKET_PATH = "/var/run/wmediumd.sock"
 SNR_UPDATE = 1
 ERRPROB_UPDATE = 9
 POSITION_UPDATE = 13
+# Skein's patch 0001 (ADR-087).
+ONE_WAY_SNR_UPDATE = 25
 
 # WUPDATE_* results.
 RESULTS = {0: "success", 1: "interface-not-found", 2: "interface-duplicate", 3: "wrong-mode"}
@@ -45,6 +48,8 @@ def request(args: list[str]) -> bytes:
     match args:
         case ["snr", sender, receiver, snr_db]:
             return struct.pack("!B6s6si", SNR_UPDATE, mac(sender), mac(receiver), int(snr_db))
+        case ["snr-one-way", sender, receiver, snr_db]:
+            return struct.pack("!B6s6si", ONE_WAY_SNR_UPDATE, mac(sender), mac(receiver), int(snr_db))
         case ["errprob", sender, receiver, probability]:
             return struct.pack("!B6s6sI", ERRPROB_UPDATE, mac(sender), mac(receiver), fixed_point(float(probability)))
         case ["position", station, x, y, z]:

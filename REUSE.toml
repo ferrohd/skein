@@ -37,6 +37,14 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "BSD-3-Clause"
 
+# Skein's patches to the wmediumd fork (ADR-087), GPL-2.0-or-later like the fork's sources; listed in
+# nix/pkgs/wmediumd/patches.nix.
+[[annotations]]
+path = ["nix/pkgs/wmediumd/patches/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
+SPDX-License-Identifier = "GPL-2.0-or-later"
+
 # Repository metadata and configuration files: CC0-1.0
 [[annotations]]
 path = [".gitignore", "REUSE.toml", ".github/**", "flake.lock", "Cargo.lock"]
