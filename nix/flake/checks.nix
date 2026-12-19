@@ -24,7 +24,12 @@
         rust.checks
         // {
           devshell = config.devShells.default;
-          inherit (skeinPkgs) batman-adv batctl wpa-supplicant;
+          inherit (skeinPkgs)
+            batman-adv
+            batctl
+            wpa-supplicant
+            wmediumd
+            ;
           wpa-supplicant-patches = pkgs.callPackage ../pkgs/wpa-supplicant/provenance.nix { };
           kernel-config = skeinPkgs.linuxSkein.check;
           vm-smoke = import ../tests/vm/smoke.nix {
@@ -62,6 +67,11 @@
             inherit pkgs;
             kernelModule = self.nixosModules.linux-skein;
             wpaSupplicant = skeinPkgs.wpa-supplicant;
+          };
+          vm-wmediumd = import ../tests/vm/wmediumd.nix {
+            inherit pkgs;
+            inherit (skeinPkgs) wmediumd;
+            kernelModule = self.nixosModules.linux-skein;
           };
           eval-disabled = import ../tests/eval-disabled.nix {
             inherit pkgs;

@@ -72,6 +72,10 @@ Consequences of the shared simhost kernel:
   and the 30-min non-occupancy apply as on hardware (scenario time).
 - **Not modelled (bench only):** HE (802.11ax) rates, mt76/ath12k firmware and driver behaviour, real radar detection,
   TX power semantics, adaptivity, thermal effects.
+- **HT/VHT rates through wmediumd** (measured in S1.11): wmediumd treats MCS n as legacy rate n for the error
+  probability and the airtime, so an HT mesh stays at MCS 0–1. At SNR 40 dB an HT20 mesh on 5 GHz carried 7 Mb/s
+  at VHT-MCS 1, where a legacy-only one carried 35 Mb/s at 54 Mb/s. Link costs from rate adaptation then span only
+  MCS 0–1. Open: #198.
 - Fidelity: good for routing, timers, control overhead, multicast, QoS logic, failover/fast-repair, gateway selection
   and DFS coordination; not for absolute range/throughput. Link models are calibrated with WPR and conducted-bench
   measurements (HW-M2/M3).
@@ -80,6 +84,24 @@ Consequences of the shared simhost kernel:
 skein-sim updates per-link SNR at 1–10 Hz through the wserver socket of the Mininet-WiFi wmediumd fork
 (`ramonfontes/wmediumd`, branch `mininet-wifi`; `SNR_UPDATE`, `ERRPROB_UPDATE`, `POSITION_UPDATE` …), packaged in Nix
 (07 §5.2). Upstream wmediumd has no runtime link updates (V-SIM-2 closed, ADR-063).
+
+What the pinned fork does (shown by the VM test `wmediumd`, §4):
+- **Stations are interfaces.** wmediumd knows a station by its interface MAC (the 802.11 transmitter address), not by
+  the hwsim radio. Its station list therefore holds the 04 §9 MACs of `mesh24` and `mesh5`. It drops the frames of an
+  interface it doesn't list.
+- **One mode per run,** set by the configuration file:
+  - SNR matrix: `SNR_UPDATE`;
+  - error probability: `ERRPROB_UPDATE`;
+  - path loss from 3-D positions: `POSITION_UPDATE`.
+
+  An `ERRPROB_UPDATE` in SNR mode is answered "wrong mode"; an unknown station is answered "interface not found".
+- **Updates set both directions of a link.** Only the configuration file can give a link two SNRs (#199).
+- **The socket** is `/var/run/wmediumd.sock`, fixed at build time and reachable by root only, so one wmediumd runs per
+  simhost. SIGINT removes it; after SIGTERM the next start replaces it.
+- **Registration with hwsim.** When the registration ends, hwsim falls back to its perfect medium and logs "switching to
+  perfect channel medium". The fork re-registers every 2 s. The registration held while wserver clients came and
+  went.
+- **Channel isolation.** Frames reach only radios on the same channel.
 
 ### 2.4 Scenario format (TOML)
 
@@ -235,6 +257,7 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 | `eud-services` | service IP `10.73.255.254` on every node, ARP/IP for it never on `bat0`; EUD namespace reaches its own node's RTSP, CoT TCP :8087, NTP, dashboard, Mumble; CoT TCP ↔ SA/GeoChat bridging without echo; DHCP without options 3/6 (option 3 with the toggle) | T17, T31 |
 | `kernel` | the VM boots `linux-skein` and its running configuration meets the fragments (ADR-082); `mac80211_hwsim` radios, signed regdb, nftables and tc features of 04 §7/§11, bridge snooping + mdb, netns/veth, erofs on dm-verity, NCM + ECM gadget on `dummy_hcd`, i6300ESB watchdog, PPS | T8 (kernel part), T28 (regdb) |
 | `wpa-supplicant` | Skein's wpa_supplicant is the pinned 2.12.2; two nodes (network namespaces, hwsim `channels=1`, signed regdb, country IT) with the 04 §4.1 settings: `mesh5` completes the 60-s CAC on 100+104 and peers over SAE at 40 MHz; `mesh24` keeps HE40 on 1+5 next to a 2.4 GHz network on channel 3 (`noscan=1`); broadcast data goes out at `mcast_rate` 24 Mb/s; `fixed_freq=1` keeps primary 36 next to an access point on 40 (ADR-084) | T1 (link part), T33 (width part) |
+| `wmediumd` | the pinned Mininet-WiFi fork (`wmediumd -V`, `-s` in `-h`) is the medium of hwsim radios (`channels=1`); two nodes in network namespaces with 04 §9 MACs peer through it on channel 1, a third on channel 6 never does; the wserver socket is root-only; `SNR_UPDATE`, `ERRPROB_UPDATE` and `POSITION_UPDATE` each cut a link and restore it (one run per mode), wmediumd logs the values sent; an update sets both directions; "interface not found" and "wrong mode" replies; the medium never falls back while wmediumd runs; SIGINT removes the socket (§2.3) | — (the simulator's medium) |
 | `batman` | the pinned batman-adv loads at boot from `updates/`, shadowing the in-tree module; `batctl -v` shows the pinned release for both; two nodes in network namespaces form a B.A.T.M.A.N. V mesh over veth; DAT, BLA, multicast, fragmentation and bonding settings accepted (04 §5) | T1 (module part) |
 
 ## 5. x86 RF bench (WPR)
