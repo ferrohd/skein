@@ -7,6 +7,8 @@ network namespaces form a B.A.T.M.A.N. V mesh over veth.
 params: pin_version (the pinned batman-adv release), kernel_release (of the kernel the machine boots).
 """
 
+from datetime import timedelta
+
 PIN = params["pin_version"]
 KERNEL_RELEASE = params["kernel_release"]
 
@@ -53,10 +55,12 @@ with subtest("two nodes form a B.A.T.M.A.N. V mesh over veth"):
             f"ip -n {ns} address add {address}/24 dev bat0",
         )
     assert "bat0: BATMAN_V" in machine.succeed("ip netns exec a batctl ra")
-    machine.wait_until_succeeds("ip netns exec a batctl meshif bat0 neighbors | grep -q va", timeout=30)
+    machine.wait_until_succeeds(
+        "ip netns exec a batctl meshif bat0 neighbors | grep -q va", timeout=timedelta(seconds=30)
+    )
     # Bridge loop avoidance (on, as in 04 §5) drops broadcasts, ARP included, for three 10-s
     # periods after bat0 starts (#164), so the first ping takes about 30 s.
-    machine.wait_until_succeeds("ip netns exec a ping -c 1 -W 1 192.0.2.2", timeout=60)
+    machine.wait_until_succeeds("ip netns exec a ping -c 1 -W 1 192.0.2.2", timeout=timedelta(seconds=60))
 
 with subtest("the module has the features 04 §5 uses"):
     # A compiled-out feature ignores the setting and is missing when read back, so each one is
