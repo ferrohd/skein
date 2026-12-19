@@ -108,7 +108,7 @@ in
     profile.data = mkOption {
       type = profileType;
       readOnly = true;
-      description = "Data of the selected profile (skein.profile.default).";
+      description = "Data of the selected profile (skein.settings.node.profile).";
     };
   };
 
@@ -125,5 +125,5 @@ in
     text = builtins.toJSON cfg.profiles;
   };
 
-  config.skein.profile.data = config.skein.profiles.${config.skein.profile.default};
+  config.skein.profile.data = config.skein.profiles.${config.skein.settings.node.profile};
 }

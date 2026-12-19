@@ -1,11 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Network options (07 §4): batman-adv, addressing, gateway and QoS caps. Implemented by
-# skein-radiod (S3, S6); this file only declares the options.
+# Network image options (07 §4): batman-adv and the gateway's WAN and health check. Implemented by
+# skein-radiod (S3, S6); this file only declares the options, and they warn until then
+# (nix/lib/pending.nix). The gateway switch, its bandwidth and ping targets and the QoS caps are node
+# settings (settings.nix, ADR-085); the address plan is a constant of skein-common (ADR-086).
 { config, lib, ... }:
 let
   inherit (lib) mkOption types;
   profileBatman = config.skein.profile.data.batman;
+  skeinTypes = import ../../lib/types.nix { inherit lib; };
 in
 {
   options.skein = {
@@ -37,48 +40,13 @@ in
       };
     };
 
-    network = {
-      subnet = mkOption {
-        type = types.str;
-        default = "10.73.0.0/16";
-        description = "Mesh subnet (04 §9).";
-      };
-      bridgeEth0 = mkOption {
-        type = types.bool;
-        default = false;
-        description = "Bridge the Ethernet port into br0 (must be false on a gateway).";
-      };
-      serviceIp = mkOption {
-        type = types.str;
-        default = "10.73.255.254";
-        description = "Anycast EUD service IP on br0 of every node, kept off bat0 (ADR-065).";
-      };
-    };
-
     gateway = {
-      uplink = {
-        enable = mkOption {
-          type = types.bool;
-          default = false;
-          description = "Use the Ethernet port as WAN (DHCP client, NAT, batman gw_mode server).";
-        };
-        interface = mkOption {
-          type = types.str;
-          default = "eth0";
-          description = "WAN interface.";
-        };
-      };
-      bandwidth = mkOption {
-        type = types.str;
-        default = "10mbit/10mbit";
-        description = "Bandwidth advertised by batman gw_mode server.";
+      uplink.interface = mkOption {
+        type = skeinTypes.interfaceName;
+        default = "eth0";
+        description = "WAN interface (skein.settings.gateway.uplink_enabled).";
       };
       health = {
-        targets = mkOption {
-          type = types.listOf types.str;
-          default = [ ];
-          description = "Two ping targets, set per deployment (07 §7.6).";
-        };
         intervalS = mkOption {
           type = types.ints.positive;
           default = 5;
@@ -94,19 +62,6 @@ in
           default = 3;
           description = "Consecutive successes before the gateway is restored.";
         };
-      };
-    };
-
-    qos = {
-      videoCapMbps = mkOption {
-        type = types.ints.positive;
-        default = 5;
-        description = "Video ingress policer in Mb/s (04).";
-      };
-      bulkCapMbps = mkOption {
-        type = types.ints.positive;
-        default = 2;
-        description = "Bulk (CS1) ingress policer in Mb/s (04).";
       };
     };
   };

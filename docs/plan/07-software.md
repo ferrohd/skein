@@ -20,7 +20,8 @@ skein/
 ├── nix/
 │   ├── flake/                # flake-parts modules: packages, checks, dev shell, apps, hosts (ADR-085)
 │   ├── modules/skein/        # NixOS modules (options under `skein.*`, §4)
-│   │   ├── default.nix       # `skein.settings` (= defaults.toml), platform, SSH
+│   │   ├── default.nix       # platform, SSH, image options
+│   │   ├── settings.nix      # `skein.settings` (= defaults.toml) and /etc/skein/defaults.toml
 │   │   ├── profiles.nix      # etsi data (read-only; allowed 5 GHz pairs, mounting rules) + assertions; fcc / ham-us later (L5)
 │   │   ├── network.nix       # bat0 (batman options, fast_repair), br0, nftables, tc, dnsmasq, chrony, gateway
 │   │   ├── radios.nix        # mesh24 / mesh5, wpa_supplicant units, regdb, Wi-Fi card firmware (card per WPR.1)
@@ -100,8 +101,7 @@ Outputs:
 ## 4. NixOS module options (`skein.*`)
 
 Layout of ADR-085: node settings under `skein.settings` with the names of `defaults.toml`, everything else configures
-the image. Implemented by S1.19–S1.21; until then the module still has the earlier names (`node.idDefault`,
-`profile.default`, `mounting.default`, `radios.wifi.<band>.*`, camelCase service options, `network.bridgeEth0`).
+the image. Options that do nothing yet are listed in `nix/lib/pending.nix`.
 
 ```nix
 skein = {

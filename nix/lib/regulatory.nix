@@ -258,39 +258,42 @@ let
     in
     a5 ++ a7 ++ a8 ++ a13 ++ a15 ++ a16 ++ lib.optionals isEtsi (a2 ++ a3 ++ a4 ++ etsiOnly);
 
-  # A6 and A16 on the per-band node defaults set in Nix (written to /etc/skein/defaults.toml). Feed
+  # A6 and A16 on the per-band node settings set in Nix (skein.settings.radio, the [radio.<band>]
+  # sections of /etc/skein/defaults.toml, node.toml's key names, ADR-085). Feed
   # loss above 3 dB is accepted: the TX power formula counts at most 3 dB (ADR-060 item 6). A16
   # (ADR-080): with every shipped profile (node.toml may select any), the EIRP term of the TX power
   # formula, max EIRP − gain + min(loss, 3 dB), is at least 0 dBm; the same rule and arithmetic as
   # skein-common.
   checkRadioDefaults =
-    profiles: wifi:
+    profiles: radio:
     let
       a16 =
         band: name:
         let
           eirp = profiles.${name}.bands.${band}.maxEirpDbm;
-          gain = wifi.${band}.antennaGainDbi;
-          loss = wifi.${band}.feedLossDb;
+          gain = radio.${band}.antenna_gain_dbi;
+          loss = radio.${band}.feed_loss_db;
           term =
             hundredths "down" eirp - hundredths "up" gain
             + lib.min (hundredths "down" loss) feedLossCapHundredths;
         in
         lib.optional (eirp != null) (
           result "A16" (term >= minSettableHundredths)
-            "skein.radios.wifi.${band}: with profile ${name}, ${toJSON eirp} dBm EIRP − ${toJSON gain} dBi + ${toJSON loss} dB feed loss (at most 3 dB counted) leaves ${fmtHundredths term} dBm, below 0 dBm, the lowest TX power mac80211 sets"
+            "skein.settings.radio.${band}: with profile ${name}, ${toJSON eirp} dBm EIRP − ${toJSON gain} dBi + ${toJSON loss} dB feed loss (at most 3 dB counted) leaves ${fmtHundredths term} dBm, below 0 dBm, the lowest TX power mac80211 sets"
         );
     in
     concatMap
       (
         band:
         [
+          (result "A6" (radio.${band}.antenna_gain_dbi >= 0)
+            "skein.settings.radio.${band}.antenna_gain_dbi must be ≥ 0 (is ${
+              toJSON radio.${band}.antenna_gain_dbi
+            })"
+          )
           (result "A6" (
-            wifi.${band}.antennaGainDbi >= 0
-          ) "skein.radios.wifi.${band}.antennaGainDbi must be ≥ 0 (is ${toJSON wifi.${band}.antennaGainDbi})")
-          (result "A6" (
-            wifi.${band}.feedLossDb >= 0
-          ) "skein.radios.wifi.${band}.feedLossDb must be ≥ 0 (is ${toJSON wifi.${band}.feedLossDb})")
+            radio.${band}.feed_loss_db >= 0
+          ) "skein.settings.radio.${band}.feed_loss_db must be ≥ 0 (is ${toJSON radio.${band}.feed_loss_db})")
         ]
         ++ concatMap (a16 band) (attrNames profiles)
       )
