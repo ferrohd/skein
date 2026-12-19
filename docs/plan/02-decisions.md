@@ -578,7 +578,7 @@ Rejected: one attenuator network for both bands (cannot fade one band alone).
 Consequences: rig BOM and budget in `06-hardware.md`; AT-v1 cables both bands through diplexers; ADR-052's "no
 diplexers unless the card needs them" concerns the v2 carrier and is unchanged.
 
-**ADR-059 Operational defaults (Rev 2.1 B-list).** **[Amended by ADR-060: B28 MAC coverage; ADR-063: B2, B26; ADR-064: B8, B9; ADR-065: B5–B7]** Amends ADR-046 (gossip wire format, B28).
+**ADR-059 Operational defaults (Rev 2.1 B-list).** **[Amended by ADR-060: B28 MAC coverage; ADR-063: B2, B26; ADR-064: B8, B9; ADR-065: B5–B7; ADR-085 (docs/adr): gateway clarification]** Amends ADR-046 (gossip wire format, B28).
 Accepted defaults that apply in all documents:
 
 | B | Topic | Default |

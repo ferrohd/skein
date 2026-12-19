@@ -18,9 +18,10 @@ skein/
 │   ├── plan/                 # this document set
 │   └── adr/                  # new ADRs after bootstrap (one file each)
 ├── nix/
+│   ├── flake/                # flake-parts modules: packages, checks, dev shell, apps, hosts (ADR-085)
 │   ├── modules/skein/        # NixOS modules (options under `skein.*`, §4)
-│   │   ├── default.nix       # node identity, platform, profile + mounting selection
-│   │   ├── profiles.nix      # etsi data (allowed 5 GHz pairs, mounting rules) + assertions; fcc / ham-us later (L5)
+│   │   ├── default.nix       # `skein.settings` (= defaults.toml), platform, SSH
+│   │   ├── profiles.nix      # etsi data (read-only; allowed 5 GHz pairs, mounting rules) + assertions; fcc / ham-us later (L5)
 │   │   ├── network.nix       # bat0 (batman options, fast_repair), br0, nftables, tc, dnsmasq, chrony, gateway
 │   │   ├── radios.nix        # mesh24 / mesh5, wpa_supplicant units, regdb, Wi-Fi card firmware (card per WPR.1)
 │   │   ├── services.nix      # skein-* systemd units, sockets, users, capabilities, watchdogs
@@ -28,6 +29,7 @@ skein/
 │   │   ├── image.nix         # repart partitions, erofs, verity, A/B, sysupdate, factory reset
 │   │   └── platform/{sim,x86-bench,evk,carrier-reva}.nix
 │   ├── pkgs/
+│   │   ├── default.nix                   # package scope: every Skein package, used by outputs, checks, tests, modules (ADR-085)
 │   │   ├── linux-skein/                  # latest stable kernel (ADR-062) + SoM DT/patches, config fragments (§5.1)
 │   │   ├── batman-adv/                   # pinned upstream release (chosen in WP0.2), out-of-tree module
 │   │   │   └── patches/fast-repair/      # local patch (ADR-038, Part A only), not upstreamed
@@ -38,7 +40,7 @@ skein/
 │   │   ├── ti-boot/                      # tiboot3 / tispl / U-Boot (evk, carrier-reva)
 │   │   ├── sdi-bridge/                   # gs2971a + CrossLink loader (Antmicro, ported)
 │   │   └── umurmur/                      # only if the nixpkgs version is insufficient
-│   ├── lib/                  # helpers (profile/mounting validation, TX power formula, address + MAC calc, hashed DFS pair sequence)
+│   ├── lib/                  # helpers (profile/mounting validation, TX power formula, address + MAC calc, hashed DFS pair sequence, option types, warnings for options not implemented yet)
 │   └── tests/                # NixOS VM tests (small-N, 08 §4)
 ├── hosts/                    # nixosConfigurations: sim-node, simhost, x86-bench, evk-<vendor>, carrier-reva
 ├── crates/                   # Rust workspace (§6)
@@ -78,8 +80,11 @@ Platform modules:
 ## 3. Flake
 
 Inputs: `nixpkgs` branch `nixos-26.11` ("Zokor", supported to 2027-06-30; 26.05 ends 2026-12-31), pinned (V-PLT-2
-closed); kernel from `linuxPackages_latest` (§5.1); `crane` (Rust builds), `rust-overlay` (Rust toolchain, ADR-074),
-`treefmt-nix`, `git-hooks.nix`. Optional `nixpkgs-unstable` overlay for individual packages only.
+closed); kernel from `linuxPackages_latest` (§5.1); `flake-parts` (outputs as modules in `nix/flake/`, ADR-085),
+`crane` (Rust builds), `rust-overlay` (Rust toolchain, ADR-074), `treefmt-nix`, `git-hooks.nix` (both wired by their
+flake-parts modules). Optional `nixpkgs-unstable` overlay for individual packages only. Skein's own packages come from
+one package scope (`nix/pkgs/default.nix`), not an overlay, so nixpkgs' packages of the same name stay untouched for
+other consumers (ADR-085).
 
 Outputs:
 | Output | Content |
@@ -93,58 +98,81 @@ Outputs:
 
 ## 4. NixOS module options (`skein.*`)
 
+Layout of ADR-085: node settings under `skein.settings` with the names of `defaults.toml`, everything else configures
+the image. Implemented by S1.19–S1.21; until then the module still has the earlier names (`node.idDefault`,
+`profile.default`, `mounting.default`, `radios.wifi.<band>.*`, camelCase service options, `network.bridgeEth0`).
+
 ```nix
 skein = {
   platform = "sim" | "x86-bench" | "evk" | "carrier-reva";
-  node = { idDefault = null; /* null: set at provisioning (ADR-079) */ hostnamePrefix = "skein"; };
-  profile.default = "etsi";                  # only profile in v1; fcc / ham-us later (L5)
-  profiles = { etsi = { ... }; };            # data + assertions, see 05; profile.data = selected profile (read-only)
-                                             # L5 fcc / ham-us reference data: nix/modules/skein/profiles-l5.nix (partial)
-  mounting.default = null;                   # "ground" | "uas"; operator sets it (node.toml/dashboard); unset → mesh5 down
-  radios.wifi = {
-    card = "aw7916-npd";                     # provisional reference until WPR.1 (ADR-061); or "aw7916-aed"; other
-                                             # candidates AW7990-NPD/AED (mt7996e), Compex WLE7002E25 (ath12k);
-                                             # the card selects the driver quirk module (§7.6)
-    mesh24.enable = true;                    # 2.4 GHz ch 1+5, HE40 forced (patch 301), batman primary hard-if; all nodes
-    mesh5.enable = true;                     # 5 GHz DFS mesh, `ground` only; pair from the mesh ID hash (§7.6)
+
+  # Node settings: exactly the keys of /etc/skein/defaults.toml (§9), closed schema (an unknown key fails the build).
+  # node.toml can override each one except radio.<band>.enabled (image-only, ADR-077); null = not written.
+  settings = {
+    node = {
+      id = null;                             # 1–254; null: set at provisioning (ADR-079); images for one node may set it
+      profile = "etsi";                      # only profile in v1; fcc / ham-us later (L5)
+      mounting = null;                       # "ground" | "uas"; operator sets it (node.toml/dashboard); unset → mesh5 down
+    };
+    radio = {
+      mesh24 = { enabled = true; antenna_gain_dbi = 5.0; feed_loss_db = 0.0; };
+                                             # 2.4 GHz ch 1+5, HE40 forced (patch 301), batman primary hard-if; all nodes
+      mesh5 = { enabled = true; antenna_gain_dbi = 5.0; feed_loss_db = 0.0; };
+                                             # 5 GHz DFS mesh, `ground` only; pair from the mesh ID hash (§7.6)
+    };
+    cot.format = "protobuf";                 # TAK protobuf mesh format; per-node switch to "xml"
+    audio.accessory_power = false;           # 3.3 V current-limited NATO 6-pin accessory power (ADR-066); off by default (ADR-070 D4)
+    video.high_mode = "1080p30";             # per source: "1080p30" | "720p60", both 3 Mb/s; LQ fixed (ADR-064, §7.2)
+    qos = { video_cap_mbps = 5; bulk_cap_mbps = 2; };
+    gateway = {
+      uplink_enabled = false;                # Ethernet port = WAN (DHCP client, NAT), batman gw_mode server; eth0 is never bridged
+      bandwidth = "10mbit/10mbit";           # advertised by gw_mode server (default 10/10 Mbit/s, configurable)
+      health_targets = [ ];                  # 2 ping targets, set per deployment
+    };
+    eud = {
+      default_route = false;                 # off: DHCP without options 3 and 6; on: option 3 only (§7.4)
+      nmea = true;                           # Android only: ATAK Network GPS, UDP 4349 (iTAK has no network GPS input)
+    };
   };
+
+  # Image options. Those marked "warns" do nothing yet: a value other than the default gives a build warning naming
+  # the task that implements it (ADR-085).
+  node.hostnamePrefix = "skein";             # runtime hostname <prefix>-<N>; warns (open: which task sets it, ADR-079)
+  profiles = { etsi = { ... }; };            # read-only data + assertions, see 05; profile.data = profile of settings.node.profile
+                                             # L5 fcc / ham-us reference data: nix/modules/skein/profiles-l5.nix (partial)
+  radios.wifi.card = "aw7916-npd";           # provisional reference until WPR.1 (ADR-061); or "aw7916-aed"; other
+                                             # candidates AW7990-NPD/AED (mt7996e), Compex WLE7002E25 (ath12k);
+                                             # the card selects the driver quirk module (§7.6); warns until S3.03
   batman = { origIntervalMs = 1000; elpIntervalMs = { mesh24 = 1000; mesh5 = 1000; }; fastRepair = true; };
-                                             # timers default to the profile's batman data (05 §2.1); ADR-038 Part A, 04
+                                             # timers default to the profile's batman data (05 §2.1); ADR-038 Part A, 04;
+                                             # timers warn until S3.07, fastRepair until S5.03
   network = {
-    subnet = "10.73.0.0/16"; bridgeEth0 = false;
-    serviceIp = "10.73.255.254";             # anycast EUD service IP on br0 of every node, kept off bat0 (ADR-065)
+    subnet = "10.73.0.0/16";                 # warns (open: option or the skein-common constant, ADR-079)
+    serviceIp = "10.73.255.254";             # anycast EUD service IP on br0 of every node, kept off bat0 (ADR-065);
+                                             # warns (open: as subnet)
   };
   gateway = {
-    uplink.enable = false;                   # Ethernet port = WAN (DHCP client, NAT), batman gw_mode server
-    uplink.interface = "eth0";
-    bandwidth = "10mbit/10mbit";             # advertised by gw_mode server (default 10/10 Mbit/s, configurable)
-    health = { targets = [ ]; intervalS = 5; failures = 3; successes = 3; };   # 2 ping targets, set per deployment
+    uplink.interface = "eth0";               # WAN interface name; warns until S6.02
+    health = { intervalS = 5; failures = 3; successes = 3; };   # warns until S6.04
   };
-  eud = {
-    defaultRoute = false;                    # off: DHCP without options 3 and 6; on: option 3 only (§7.4)
-    nmea = true;                             # Android only: ATAK Network GPS, UDP 4349 (iTAK has no network GPS input)
-  };
-  cot = {
-    format = "protobuf";                     # TAK protobuf mesh format; per-node switch to "xml"
-    tcpPort = 8087;                          # CoT TCP streaming on the service IP: iTAK always (TAK server), ATAK optional
-  };
-  video.highMode = "1080p30";                # per source: "1080p30" | "720p60", both 3 Mb/s; LQ fixed (ADR-064, §7.2)
-  audio.accessoryPower = false;              # 3.3 V current-limited NATO 6-pin accessory power (ADR-066); off by default (ADR-070 D4)
-  qos = { videoCapMbps = 5; bulkCapMbps = 2; };
-  gossip.hmac = true;                        # disabled only in ham profiles (L5)
+  cot.tcpPort = 8087;                        # CoT TCP streaming on the service IP: iTAK always (TAK server), ATAK optional;
+                                             # warns until A1.04
+  gossip.hmac = true;                        # disabled only in ham profiles (L5); warns until S4.03
   services = { radiod.enable = true; linkd.enable = true; gossipd.enable = true; pttd.enable = true;
                videod.enable = true; cotd.enable = true; eudd.enable = true; dashboard.enable = true;
                umurmur.enable = true; mediamtx.enable = true; containers.enable = true; };
+                                             # each unit arrives with its daemon's first task (no warning)
   ssh = { user = "admin"; authorizedKeys = [ ... ]; };   # dedicated key-only login, wheel + passwordless sudo;
                                              # no root login over SSH (ADR-071)
 };
 ```
 
-The module writes `/etc/skein/defaults.toml` (read-only, from Nix) and `/etc/skein/profiles.json` (every shipped
-profile; the runtime trusts it — the checks ran at build — and only parses it strictly, ADR-076). Runtime overrides live in
-`/persist/skein/node.toml` (§9). `defaults.toml` has the `node.toml` layout without `[mesh]` (no build-time mesh,
-ADR-076) plus the image-only key `[radio.<band>] enabled` (from `skein.radios.wifi.<band>.enable`), which `node.toml`
-cannot set (ADR-077).
+The module writes `/etc/skein/defaults.toml` from `skein.settings` (read-only, from Nix; unset keys left out) and
+`/etc/skein/profiles.json` (every shipped profile; the runtime trusts it — the checks ran at build — and only parses it
+strictly, ADR-076). Profile data is read-only: no host can override it, `lib.mkForce` included (ADR-085). Runtime
+overrides live in `/persist/skein/node.toml` (§9). `defaults.toml` has the `node.toml` layout without `[mesh]` (no
+build-time mesh, ADR-076) plus the image-only key `[radio.<band>] enabled` (from `skein.settings.radio.<band>.enabled`),
+which `node.toml` cannot set (ADR-077).
 Effective config = defaults ⊕ overrides; `skein-common::config` validates the node settings at runtime with the same
 rules the Nix assertions apply to the defaults (T8, T28). Profile data is checked by Nix only (ADR-076). Assertions (data in 05):
 
@@ -155,9 +183,8 @@ rules the Nix assertions apply to the defaults (T8, T28). Profile data is checke
 - `mesh5` (`ground`): 40 MHz pair from the allowed set 100+104, 108+112, 132+136 (inside 5470–5725 MHz), `dfs = true`,
   CAC 60 s, ≤ 27 dBm EIRP; weather-radar pairs 116+120 / 124+128 never (assumption A-REG-3, ADR-068); 5150–5350 MHz and
   140+144 never. `uas`: `mesh5` off.
-- `video.highMode` ∈ {`1080p30`, `720p60`}.
+- `video.high_mode` ∈ {`1080p30`, `720p60`}.
 - No per-node channel or width override in v1.
-- `gateway.uplink.enable` ⇒ `network.bridgeEth0 == false` (the Ethernet port is the WAN).
 - Runtime: `mounting` unset → `mesh24` runs, `mesh5` down, dashboard banner; a failed regulatory validation takes down
   only the affected band.
 
@@ -332,7 +359,7 @@ Every service tolerates the others being down (retry with backoff). DSCP is set 
   Constant Able NATO) into the NATO 6-pin adapter: CM108-class USB audio + 40–60 dB low-noise mic preamp (dynamic
   5–150 Ω, no DC bias) + earphone amp (10 Ω–1 kΩ); PTT on pin C (to ground) → CM108 GPIO (or SoC GPIO), debounced;
   U-174 wiring variants jumper-selectable. 3.3 V current-limited accessory power (pin E or F, V-HW-10) switched by
-  pttd from the dashboard (`audio.accessoryPower`) (v1: CM108 GPIO2 drives a current-limited load switch on the adapter; v2: SoC GPIO; ADR-070 D4). v2: same front
+  pttd from the dashboard (`audio.accessory_power`) (v1: CM108 GPIO2 drives a current-limited load switch on the adapter; v2: SoC GPIO; ADR-070 D4). v2: same front
   end with the I2S codec.
 - Talker ID: RTCP SDES NAME + gossip TalkerEvent → dashboard.
 - Mumble: `umurmur` per node on :64738, reachable at the service IP (`10.73.255.254`); pttd runs a bridge client (Rust
@@ -369,7 +396,7 @@ audiomixer (+ tones, Mumble bridge) ! alsasink (CM108)
 
 | Rendition | Format | Bitrate | Notes |
 |---|---|---|---|
-| HQ | per source (`video.highMode`): 1080p30 (default) or 720p60 | 3 Mb/s | H.264 High, no B-frames, GOP 1 s; Wave5 encodes UYVY directly (zero-copy) |
+| HQ | per source (`video.high_mode`): 1080p30 (default) or 720p60 | 3 Mb/s | H.264 High, no B-frames, GOP 1 s; Wave5 encodes UYVY directly (zero-copy) |
 | LQ | 640×360 @ 15 fps (exact 3:1 from 1080p) | 0.5 Mb/s | GOP 1 s; scaled on the CPU (libyuv NEON: UYVY→I420 + downscale) |
 
 - Wave5 alignment (V-VID-1 closed): `W5_ENC_RAW_STEP_HEIGHT` = 16, so 1080 rounds to 1088: capture buffers
@@ -524,7 +551,7 @@ Protocol in `04-networking.md` (gossip section); summary:
   then join).
 - MTU: 1560 on `mesh24`/`mesh5` so `bat0` carries 1500 unfragmented (V-NET-3); fallback `bat0`/`br0` 1460 + MSS clamp
   + DHCP option 26. MSS clamping on the gateway WAN regardless. T25.
-- Gateway node (`gateway.uplink_enabled`, requires `bridgeEth0 = false`): Ethernet port = WAN (systemd-networkd DHCP
+- Gateway node (`gateway.uplink_enabled`; `eth0` is never bridged): Ethernet port = WAN (systemd-networkd DHCP
   client), nftables NAT masquerade `br0` → WAN, WAN input policy drop (established/related only), no forwarding
   WAN → mesh, MSS clamp; batman `gw_mode server` with the configured bandwidth (default 10/10 Mbit/s).
 - Uplink health: carrier + DHCP lease + ping to 2 configurable targets every 5 s; 3 failures → withdraw the gateway

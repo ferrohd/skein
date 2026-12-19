@@ -209,7 +209,7 @@ wpa_supplicant patches and the Wave5 firmware must keep up (risk N17).
 | `bat0` | batman-adv soft interface | `02:73:00:NN:00:01` | port of `br0` |
 | `br0` | bridge `bat0` + `usb0` | `02:73:00:NN:00:01` | `10.73.N.1/16`; DHCP scope `10.73.N.100–199`; anycast service IP `10.73.255.254` (same on every node; ARP and IP for it are dropped on `bat0`, so it never crosses the mesh; ADR-065) |
 | `usb0` | USB-C Ethernet gadget (EUD): NCM in configuration 1 + ECM fallback, self-powered | device side `02:73:00:NN:00:0E` (unchanged) | host-side (EUD) MAC = factory EUI-48 from the Microchip 24AA02E48 EEPROM (I²C; breakout on v1 eval kits, on-board on v2), globally administered so Android names the link `eth*` (ADR-065); permanent mdb entries for SA, GeoChat, primary + secondary TG |
-| `eth0` | Ethernet: dev access, or WAN on gateways | hardware MAC | WAN: DHCP client, never bridged (`network.bridgeEth0 = false`) |
+| `eth0` | Ethernet: dev access, or WAN on gateways | hardware MAC | WAN (`gateway.uplink_enabled`): DHCP client; never bridged |
 
 - Names are fixed by udev/systemd-networkd rules generated from Nix.
 - The gateway originator MAC maps directly to a node ID and address: `02:73:00:GG:00:24` → G → `10.73.G.1`
@@ -352,7 +352,7 @@ network; node-local unicast — RTSP video, dashboard, Mumla — needs it; V-EUD
             default route via 10.73.1.1 on br0              NAT masquerade br0 → eth0, WAN input drop, MSS clamp
             dnsmasq upstream = 10.73.1.1                     no forwarding WAN → mesh
 ```
-1. Gateway (`network.bridgeEth0 = false`, Ethernet = WAN): `skein-radiod` configures WAN DHCP client, NAT, WAN
+1. Gateway (`gateway.uplink_enabled`, Ethernet = WAN): `skein-radiod` configures WAN DHCP client, NAT, WAN
    input drop (established/related only), MSS clamp and batman `gw_mode server` with the advertised uplink bandwidth
    (default 10/10 Mbit/s, configurable). Uplink health: carrier + DHCP lease + ping to 2 configurable targets every
    5 s; 3 failures → withdraw the gateway (`gw_mode client`), 3 successes → restore.
@@ -406,7 +406,7 @@ and `containers` and keeps both root slots.
 
 ## 8. Identity
 
-- **Node ID** `N` ∈ 1–254, set at provisioning (`node.toml`, or the image's `idDefault`); no band runs without one
+- **Node ID** `N` ∈ 1–254, set at provisioning (`node.toml`, or the image's `skein.settings.node.id`); no band runs without one
   (ADR-079). The dashboard suggests `node-id-v1`, a hash of the SoC unique ID (x86-bench and sim: `/etc/machine-id`);
   duplicate detection via gossip (conflict flag, never reboot) + ARP probe on `10.73.N.1`.
 - **Addresses:** `10.73.N.1` (management, `br0`), EUD scope `10.73.N.100–199`; **MACs** deterministic (§4).

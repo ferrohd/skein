@@ -132,15 +132,23 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S1.08 | `linux-skein` (latest stable) with config fragments: mac80211_hwsim, nftables bridge, sch_fq_codel, act_police, erofs, dm-verity, USB gadget, wave5/CSI-RX (for later), watchdog, PPS | S0.10 | kernel builds; `modinfo mac80211_hwsim` in VM test |
 | S1.09 | batman-adv out-of-tree module package (pinned) loaded via NixOS; in-tree module shadowed (ADR-082) | S1.08 | VM test: `batctl -v` shows pinned version; the loaded module comes from `updates/` |
 | S1.10 | wpa_supplicant 2.12.2 with the mesh patches: hostap backport `1e07a2ade`, OpenWrt 010/011/012/013/212/300/301/460/463/464 (ADR-063, ADR-084) | S0.04 | builds; patch list documented with sources and a provenance check; VM test: DFS mesh after CAC, HE40 mesh on 2.4 GHz, `mcast_rate`, `fixed_freq` |
-| S1.11 | wmediumd Mininet-WiFi fork package (ADR-063) | S0.04 | `wmediumd -h` in VM; wserver socket created |
-| S1.12 | `platform/sim.nix` container node profile (lean: no dashboard by default, shared store) | S1.01 | evaluates; closure size reported |
-| S1.13 | CI: eval/assertion tests job + package builds in `ci.yml`; close M1a | S1.03, S1.04a, S1.04b, S1.05–S1.12 | CI green |
+| S1.11 | wmediumd Mininet-WiFi fork package (ADR-063), in the package scope (ADR-085) | S0.04, S1.16 | `wmediumd -h` in VM; wserver socket created |
+| S1.12 | `platform/sim.nix` container node profile (lean: no dashboard by default, shared store); platform modules always imported, guarded by `mkIf` on `skein.platform` (ADR-085) | S1.01, S1.18, S1.20 | evaluates; closure size reported |
+| S1.13 | CI: eval/assertion tests job + package builds in `ci.yml`; the aarch64 job builds the checks the flake lists for aarch64 except those needing KVM, not a hand-written list (ADR-085); close M1a | S1.03, S1.04a, S1.04b, S1.05–S1.12, S1.14–S1.21 | CI green; a new aarch64 check runs without editing `ci.yml` |
+| S1.14 | Nix lint: deadnix and statix (`repeated_keys` off) in treefmt, findings fixed; the Python of the `runCommand` checks moved to `.py` files and checked by ruff (VM test scripts are already checked by the test driver) | S0.05 | `nix fmt` and `checks.formatting` clean; the moved checks give the same results |
+| S1.15 | flake-parts: `flake.nix` keeps inputs, outputs move to `nix/flake/*.nix`; treefmt-nix and git-hooks.nix via their flake modules; hosts set `nixpkgs.hostPlatform` (ADR-085 item 6) | S1.14 | `nix flake show` lists the same outputs (formatter check renamed by treefmt-nix); `nix flake check` green |
+| S1.16 | Package scope `nix/pkgs/default.nix` (linux-skein, batman-adv, batctl, wpa-supplicant, crates) used by the flake outputs, checks, VM tests and modules; VM tests read the kernel release from `nodes.machine` (ADR-085 item 7) | S1.15 | each package is wired in one place; `nix flake check` green with the same derivations |
+| S1.17 | Enable options for the `linux-skein` and `batman-adv` NixOS modules, set by `skein.enable` (ADR-085 item 7) | S1.16 | eval test: importing `nixosModules.skein` with `skein.enable = false` leaves the kernel and kernel modules unchanged; VM tests `kernel`, `batman` green |
+| S1.18 | Reference node for the eval tests and fixtures, separate from `sim-node` (ADR-085 item 8) | S1.15 | `eval-*`, `regulatory-checks`, `rust-fixtures` evaluate the reference node; fixtures unchanged |
+| S1.19 | Read-only profile data: keyed data module in `profiles.nix`, tests replace it with `disabledModules`, check that the key is disabled only in `nix/tests/` (ADR-085 item 4) | S1.18 | eval test: a host definition of any `skein.profiles` field, `mkForce` included, fails evaluation; `regulatory-checks` green with unchanged cases; `profiles.json` unchanged |
+| S1.20 | `skein.settings` mirrors `defaults.toml` (closed schema); `network.bridgeEth0` removed; typed image options (`nix/lib/types.nix`) (ADR-085 items 1–3) | S1.19 | `defaults.toml` unchanged as data; an unknown settings key fails evaluation (eval test); radio cases and their fixture use the `node.toml` key names and the Rust test reads them without a name mapping; T8/T28 checks green |
+| S1.21 | Warnings for options not implemented yet (`nix/lib/pending.nix`, the table of ADR-085 item 5); `services.*` descriptions name the task that adds each unit | S1.20 | the reference node evaluates without warnings; an eval test sets each listed option and finds its warning naming the task |
 
 ### S2 — Simulator (`M1b`)
 | ID | Title | Dep | Acceptance |
 |---|---|---|---|
 | S2.01 | `simhost` NixOS VM: kernel with hwsim (`radios=2N`, `channels=1`), wmediumd fork service, nspawn support | S1.13 | VM boots; `iw phy` lists 2N radios |
-| S2.02 | Node containers: N systemd-nspawn instances from `platform/sim.nix`, each with its own node ID (`idDefault`, ADR-079); move 2 phys per node into its netns, rename `mesh24`/`mesh5`; EUD veth namespace per node | S2.01 | 3 containers each see exactly their 2 radios + EUD veth |
+| S2.02 | Node containers: N systemd-nspawn instances from `platform/sim.nix`, each with its own node ID (`skein.settings.node.id`, ADR-079, ADR-085); move 2 phys per node into its netns, rename `mesh24`/`mesh5`; EUD veth namespace per node | S2.01 | 3 containers each see exactly their 2 radios + EUD veth |
 | S2.03 | Static mesh (temporary Nix-generated wpa_supplicant + batman + br0, no radiod) on 3 nodes | S2.02 | multi-hop ping between EUD namespaces |
 | S2.04 | NixOS VM test `mesh-3` in CI | S2.03 | green in PR CI |
 | S2.05 | `skein-sim`: scenario TOML schema + parser + validation (08 §2.4: nodes, mounting, trajectories, events, traffic, asserts, mesh) | S0.06 | unit tests on example scenarios |
@@ -205,7 +213,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | ID | Title | Dep | Acceptance |
 |---|---|---|---|
 | S6.01 | Sim uplink: WAN namespace per gateway node with fake internet + DNS; `uplink_unreachable` event becomes real | S5.06 | scenario can cut/restore a gateway's internet |
-| S6.02 | Gateway node: eth WAN DHCP client (`bridgeEth0=false`), NAT, WAN input drop, MSS clamp, `gw_mode server` + bandwidth (default 10/10) | S6.01 | VM: EUD behind node reaches fake internet via gateway |
+| S6.02 | Gateway node (`gateway.uplink_enabled`): eth WAN DHCP client, NAT, WAN input drop, MSS clamp, `gw_mode server` + bandwidth (default 10/10) | S6.01 | VM: EUD behind node reaches fake internet via gateway |
 | S6.03 | Client nodes: `gw_mode client`; selected gateway (genl) → N → default route 10.73.G.1; DNS forward to gateway | S6.02 | route follows batman selection |
 | S6.04 | Uplink health (carrier + lease + 2 pings/5 s; 3 fail withdraw, 3 ok restore) (B1) | S6.03 | withdraw/restore observed |
 | S6.05 | EUD default-route toggle: DHCP option 3, forwarding, CS1 + cap | S6.04 | toggle on/off verified in VM |
