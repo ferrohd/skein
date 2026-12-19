@@ -59,9 +59,9 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 ## Conventions
 - Rust: latest stable (ADR-074), edition 2024, `tokio`, `tracing`, `serde`/`toml`, `thiserror`/`anyhow`, `prost`,
   `axum` (the base stack, not a closed list: ADR-081); warnings are errors in CI; see **Rust** below.
-- Nix: `nixfmt`, `deadnix` and `statix` clean (`nix fmt` applies their fixes); options under `skein.*`; Nix assertions
-  are the only check of profile data (ADR-076); rules that apply to node settings too (e.g. A6) are the same in Nix and
-  in `skein-common`.
+- Nix: `nixfmt`, `deadnix` and `statix` clean (`nix fmt` applies their fixes); options under `skein.*`; profile data is
+  read-only, defined once in `profiles.nix` (ADR-085); Nix assertions are the only check of it (ADR-076); rules that
+  apply to node settings too (e.g. A6) are the same in Nix and in `skein-common`.
 - Python (scripts of the Nix checks and NixOS VM tests): in `.py` files, never inline in Nix strings, so `ruff`
   (`ruff.toml`) checks and formats them. A VM test script gets its Nix values as the dict `params`
   (`nix/tests/vm/script.nix`); the test driver also lints and type-checks it.

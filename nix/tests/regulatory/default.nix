@@ -61,7 +61,9 @@ let
         (nixosConfiguration.extendModules {
           modules = [
             {
-              skein.profiles.etsi = lib.mkForce (dataOf c);
+              # Profile data is read-only (ADR-085 item 4): the case replaces the shipped data module.
+              disabledModules = [ { key = "skein/profiles-data"; } ];
+              skein.profiles.etsi = dataOf c;
               skein.radios.wifi = lib.mapAttrs (_: lib.mapAttrs (_: lib.mkForce)) (c.radios or { });
             }
           ];
