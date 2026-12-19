@@ -48,13 +48,15 @@ skein.profiles.etsi = {
 
   bands.mesh24 = {                   # every node incl. uas; batman primary hard interface
     channel = 1; widthMHz = 40;      # HE40: channels 1+5 = 2402–2442 MHz
-    maxEirpDbm = 20; maxConductedDbm = null; dfs = false; cacS = 0;   # null: no conducted cap (EU limits are EIRP)
+    maxEirpDbm = 20; maxEirpMw = 100;                                 # EN 300 328: 20 dBm = 100 mW (from S3.05, ADR-083)
+    maxConductedDbm = null; dfs = false; cacS = 0;   # null: no conducted cap (EU limits are EIRP)
   };
   bands.mesh5 = {                    # ground nodes only; one 5 GHz DFS mesh per mesh ID
     allowedPairs     = [ [ 100 104 ] [ 108 112 ] [ 132 136 ] ];   # 5490–5530, 5530–5570, 5650–5690 MHz
     channelSelection = "hash(meshId)";   # per-mesh order of allowedPairs (§3.4)
     widthMHz         = 40;
-    maxEirpDbm       = 27;           # 500 mW: 1 W limit − 3 dB, Linux/mt76 has no TPC
+    maxEirpDbm       = 27;           # 500 mW: 1 W limit − 3 dB, Linux/mt76 has no TPC (EN 301 893 Table 2: 27 dBm)
+    maxEirpMw        = 500;          # the same limit as the EU decision and the regdb write it (from S3.05, ADR-083)
     maxConductedDbm  = null;
     dfs = true; cacS = 60;
   };
@@ -82,6 +84,10 @@ skein.profiles.etsi = {
   A-REG-3) and 140+144 (exceeds 5725 MHz).
 - `maxConductedDbm` (per band, optional; `null` = no cap): conducted power cap at the card port. `etsi` limits are EIRP
   only; `fcc` sets 30 dBm (§6.1, ADR-068).
+- `maxEirpDbm` and `maxEirpMw` (per band; both set or both `null`): the EIRP limit in dBm, as the harmonised standards
+  state it and the TX power formula uses it (§2.3), and in mW, as the EU decision and the regulatory database write it.
+  A11 compares the loaded regdb with the mW form; A17 checks that the two agree to the whole dB (ADR-083; the field
+  arrives with S3.05).
 - `mesh.distanceM` sets the coverage class (`iw phy set distance`, supported on mt7915e; only ACK/CCA timeouts change).
   It applies to both bands of the card, so `skein-radiod` sets one value per node: the max of the two band settings
   (5000 m with the values above) (ADR-063; V-NET-2 closed).
@@ -306,12 +312,13 @@ and spans its two 20 MHz channels; "touching" or "overlapping" a range means sha
 | A8 | No channel reaching 6 GHz (from 5925 MHz; all profiles); `etsi`: no channel in 5150–5350 or 5725–5875 MHz | ✓ | — |
 | A9 | `etsi`: `crypto = true` (always on in v1) | ✓ | — |
 | A10 | `etsi`: `regdomain = "IT"` (v1) | ✓ | — |
-| A11 | Channel, width and power permitted by the loaded regdb (ceiling) | — | ✓ |
+| A11 | Channel and width permitted by the loaded regdb (ceiling); every regdb rule covering a band allows at least the band's `maxEirpMw` as the regdb encodes it, ⌊100 · 10·log10(mW)⌋ mBm, read exactly through nl80211 (`etsi`: `mesh24` 2000 mBm, `mesh5` 2698 mBm; ADR-083) | — | ✓ |
 | A12 | Read-back from the driver: channel, width and `tx_total` as computed (§2.3); estimated EIRP ≤ `max_EIRP`; `tx_total ≤ maxConductedDbm` when set | — | ✓ |
 | A13 (L5) | `regdb = "skein-ham"` ⇒ `crypto = false` and `callsignId = true` | ✓ | — |
 | A14 (L5) | `callsignId` ⇒ node callsign configured | — | ✓ |
 | A15 (L5) | `fcc` ⇒ `regdb = "upstream"` (stock US regdb) | ✓ | — |
 | A16 | Per band: the TX power formula without `card_max` (§2.3) is ≥ 0 dBm, the lowest power mac80211 sets; fails for a negative `tx_power_dbm` or an antenna gain above `max_EIRP` + counted feed loss (ADR-080). Build: `maxConductedDbm` ≥ 0 when set, and the per-band defaults set in Nix against every shipped profile; runtime: the values from `node.toml` | ✓ | ✓ |
+| A17 | Per band: `maxEirpMw` and `maxEirpDbm` are both `null` or both set, and 10·log10(`maxEirpMw`) rounds to `maxEirpDbm` (ADR-083; from S3.05) | ✓ | — |
 
 ## 5. Implementation
 
@@ -325,8 +332,9 @@ and spans its two 20 MHz channels; "touching" or "overlapping" a range means sha
 
 - Built in Nix; Skein variants are signed with a Skein project key; the kernel is built with
   `CONFIG_CFG80211_REQUIRE_SIGNED_REGDB` and the key in `CONFIG_CFG80211_EXTRA_REGDB_KEYDIR`.
-- The loaded IT entry must permit 5470–5725 MHz with DFS at ≥ 27 dBm EIRP for all `allowedPairs` and 2400–2483.5 MHz at
-  20 dBm (A11 checks this at runtime).
+- The loaded IT entry must permit 5470–5725 MHz with DFS for all `allowedPairs` at ≥ 500 mW EIRP and 2400–2483.5 MHz at
+  ≥ 100 mW, compared as the regdb encodes them: the stock entry stores 2698 mBm (26.98 dBm) and 2000 mBm (A11 checks this
+  at runtime, ADR-083). The kernel applies the rule to TX power in whole dBm (26 and 20 dBm).
 - Selection: kernel parameter `firmware_class.path=/run/skein/firmware`; `skein-radiod` places the selected
   `regulatory.db` there and runs `iw reg reload` before setting the country (verify mechanism, V-REG-4). v1 ships one
   variant; switching variants at runtime matters from L5 on.
@@ -388,7 +396,7 @@ Kept as reference only; not built in v1. Values set by ADR-068.
 | Channels | 1+5 (HE40) | 149+153 (UNII-3, 5735–5775 MHz) |
 | Mountings | `ground`, `uas` | any, incl. `uas` |
 | Power | 30 dBm conducted / 36 dBm EIRP | 30 dBm conducted / 36 dBm EIRP |
-| Profile fields | `maxConductedDbm = 30`, `maxEirpDbm = 36` | `maxConductedDbm = 30`, `maxEirpDbm = 36` |
+| Profile fields | `maxConductedDbm = 30`, `maxEirpDbm = 36`, `maxEirpMw = 4000` | `maxConductedDbm = 30`, `maxEirpDbm = 36`, `maxEirpMw = 4000` |
 | DFS | no | no |
 | Crypto | SAE | SAE |
 | Regdb | stock US (`upstream`) | stock US (`upstream`) |
@@ -414,7 +422,7 @@ Notes:
 | Mountings | no mounting rules | no mounting rules; `uas` allowed (verify Part 97 airborne operation, V-REG-16) |
 | Crypto | **none** (whole mesh; payload crosses ham links) | **none** |
 
-- `mesh5` sets neither `maxEirpDbm` nor `maxConductedDbm`, so the formula reduces to min(requested, card_max); the
+- `mesh5` sets neither `maxEirpDbm`/`maxEirpMw` nor `maxConductedDbm`, so the formula reduces to min(requested, card_max); the
   operator keeps power to the minimum necessary (`tx_power_dbm`).
 - Callsign ID in clear every ≤ 10 min and in every gossip packet (envelope `callsign` field); gossip HMAC disabled.
 - `hamTrafficWarning = true`: encrypted user traffic → warning only, never blocked.
