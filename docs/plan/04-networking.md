@@ -390,7 +390,7 @@ create transient loops, and B.A.T.M.A.N. V OGMs carry no previous-hop field to f
 ## 7. Bridge, DHCP, filtering
 
 ```
-br0 = bat0 + usb0      (eth0 is never bridged, network.bridgeEth0 = false: dev port, or WAN on gateways)
+br0 = bat0 + usb0      (eth0 is never bridged: dev port, or WAN on gateways)
 br0   MAC 02:73:00:NN:00:01, 10.73.N.1/16 + anycast service IP 10.73.255.254 (ADR-065), MTU 1500,
       multicast snooping on, IGMP/MLD querier on (one active per mesh by election)
 usb0  MAC 02:73:00:NN:00:0E (device side); host side (EUD) = EUI-48 from the 24AA02E48 EEPROM (§9);
@@ -586,7 +586,7 @@ Notes:
             dnsmasq upstream 10.73.1.1                       no forwarding WAN → mesh
 ```
 
-**Gateway node** (Ethernet port = WAN; requires `network.bridgeEth0 = false`):
+**Gateway node** (`gateway.uplink_enabled`; Ethernet port = WAN):
 - DHCP client on `eth0`; NAT masquerade `br0` → WAN; WAN input policy drop (established/related only); no forwarding
   WAN → mesh; MSS clamp.
 - batman `gw_mode server` with the advertised uplink bandwidth: default 10/10 Mbit/s, configurable (set real values).
