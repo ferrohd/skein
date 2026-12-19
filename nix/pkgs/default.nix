@@ -31,6 +31,9 @@ lib.makeScope pkgs.newScope (
 
     # wpa_supplicant 2.12.2 with the mesh patch set (ADR-084).
     wpa-supplicant = self.callPackage ./wpa-supplicant { };
+
+    # wmediumd, the Mininet-WiFi fork: the simulator's medium (ADR-063).
+    wmediumd = self.callPackage ./wmediumd { };
   }
   // lib.optionalAttrs (crane != null) {
     # The Rust workspace (07 §3): binaries in release, the workspace checks in dev profile.
