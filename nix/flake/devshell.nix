@@ -1,0 +1,80 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The dev shell (07 §2) and its pre-commit hooks (treefmt, clippy, reuse lint) through git-hooks.nix's
+# flake module. The hooks add no flake check: CI runs the same tools as separate checks, and the
+# clippy hook fetches crates.
+{ inputs, ... }:
+{
+  imports = [ inputs.git-hooks.flakeModule ];
+
+  perSystem =
+    {
+      config,
+      pkgs,
+      rust,
+      ...
+    }:
+    {
+      pre-commit = {
+        check.enable = false;
+        settings.hooks = {
+          # Runs the treefmt-nix wrapper of nix/flake/formatting.nix (wired by the flake module).
+          treefmt.enable = true;
+          clippy = {
+            enable = true;
+            # The hook may run outside the dev shell: its cargo brings the linker (rust-overlay's rustc,
+            # unlike nixpkgs' one, uses the `cc` on PATH) and protoc (skein-proto's build script).
+            packageOverrides = {
+              cargo = pkgs.symlinkJoin {
+                name = "cargo-for-hooks";
+                paths = [
+                  rust.toolchain
+                  pkgs.stdenv.cc
+                  pkgs.protobuf
+                ];
+              };
+              clippy = rust.toolchain;
+            };
+            settings = {
+              denyWarnings = true;
+              offline = false;
+              extraArgs = "--workspace --all-targets";
+            };
+            files = "\\.rs$|Cargo\\.(toml|lock)$";
+          };
+          reuse.enable = true;
+        };
+      };
+
+      # 07 §2. Rust (cargo, rustc, clippy, rustfmt, rust-analyzer, rust-src) comes from rust-toolchain.toml
+      # (ADR-074); everything else from the pinned nixpkgs.
+      devShells.default = pkgs.mkShell {
+        packages =
+          with pkgs;
+          [
+            # Rust
+            rust.toolchain
+            cargo-nextest
+            cargo-deny
+            protobuf
+            pkg-config
+            # Formatting and licensing (treefmt with the repository configuration)
+            config.treefmt.build.wrapper
+            nixfmt
+            taplo
+            reuse
+            # Networking and media tools
+            batctl
+            iw
+            gst_all_1.gstreamer
+            # Nix tooling
+            nixos-rebuild
+            # Repository tooling (tools/gh-backlog)
+            gh
+            python3
+          ]
+          ++ config.pre-commit.settings.enabledPackages;
+        inherit (config.pre-commit) shellHook;
+      };
+    };
+}
