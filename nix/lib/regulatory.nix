@@ -96,6 +96,38 @@ let
 
   result = id: ok: message: { inherit id ok message; };
 
+  # Whole hundredths of a dB, as skein-common counts (ADR-080): a value with at most two decimals
+  # as written is exact (the nearest hundredth, divided by 100, gives the same number back); a
+  # finer one is rounded towards less TX power: gain up ("up"), limits and losses down ("down").
+  # Rust rounds the exact binary value of a finer number, Nix the product × 100; the two differ
+  # only below 1e-12 dB.
+  hundredths =
+    direction: x:
+    let
+      nearest = builtins.floor (x * 100 + 0.5);
+    in
+    if nearest / 100.0 == x then
+      nearest
+    else if direction == "up" then
+      builtins.ceil (x * 100)
+    else
+      builtins.floor (x * 100);
+
+  # 05 §2.3, ADR-060 item 6: the formula counts at most 3 dB of feed loss.
+  feedLossCapHundredths = 300;
+
+  # The lowest TX power mac80211 sets (ADR-080): ieee80211_set_tx_power refuses negative dBm.
+  minSettableHundredths = 0;
+
+  fmtHundredths =
+    h:
+    let
+      magnitude = if h < 0 then -h else h;
+    in
+    "${lib.optionalString (h < 0) "-"}${toString (magnitude / 100)}.${
+      lib.fixedWidthString 2 "0" (toString (lib.mod magnitude 100))
+    }";
+
   checkProfile =
     name: p:
     let
@@ -197,6 +229,17 @@ let
         ) blocks.${band}
       ) (attrNames blocks);
 
+      # A16, profile part: a conducted-power cap below 0 dBm could never be set.
+      a16 = map (
+        band:
+        let
+          cap = p.bands.${band}.maxConductedDbm;
+        in
+        result "A16" (
+          cap == null || hundredths "down" cap >= minSettableHundredths
+        ) "${at band}: maxConductedDbm ${toJSON cap} is below 0 dBm, the lowest TX power mac80211 sets"
+      ) (attrNames blocks);
+
       etsiOnly = [
         (result "A9" (p.crypto == true) "${at "crypto"}: must be true (SAE + CCMP + PMF always on in v1)")
         (result "A10" (p.regdomain == "IT") "${at "regdomain"}: must be IT in v1 (is ${p.regdomain})")
@@ -213,21 +256,44 @@ let
         ) "profile ${name}: fcc must use the stock regdb (regdb = \"upstream\")")
       ];
     in
-    a5 ++ a7 ++ a8 ++ a13 ++ a15 ++ lib.optionals isEtsi (a2 ++ a3 ++ a4 ++ etsiOnly);
+    a5 ++ a7 ++ a8 ++ a13 ++ a15 ++ a16 ++ lib.optionals isEtsi (a2 ++ a3 ++ a4 ++ etsiOnly);
 
-  # A6 on the per-band node defaults set in Nix (written to /etc/skein/defaults.toml). Feed loss
-  # above 3 dB is accepted: the TX power formula clamps it to 3 dB (ADR-060 item 6).
+  # A6 and A16 on the per-band node defaults set in Nix (written to /etc/skein/defaults.toml). Feed
+  # loss above 3 dB is accepted: the TX power formula counts at most 3 dB (ADR-060 item 6). A16
+  # (ADR-080): with every shipped profile (node.toml may select any), the EIRP term of the TX power
+  # formula, max EIRP − gain + min(loss, 3 dB), is at least 0 dBm; the same rule and arithmetic as
+  # skein-common.
   checkRadioDefaults =
-    wifi:
+    profiles: wifi:
+    let
+      a16 =
+        band: name:
+        let
+          eirp = profiles.${name}.bands.${band}.maxEirpDbm;
+          gain = wifi.${band}.antennaGainDbi;
+          loss = wifi.${band}.feedLossDb;
+          term =
+            hundredths "down" eirp - hundredths "up" gain
+            + lib.min (hundredths "down" loss) feedLossCapHundredths;
+        in
+        lib.optional (eirp != null) (
+          result "A16" (term >= minSettableHundredths)
+            "skein.radios.wifi.${band}: with profile ${name}, ${toJSON eirp} dBm EIRP − ${toJSON gain} dBi + ${toJSON loss} dB feed loss (at most 3 dB counted) leaves ${fmtHundredths term} dBm, below 0 dBm, the lowest TX power mac80211 sets"
+        );
+    in
     concatMap
-      (band: [
-        (result "A6" (
-          wifi.${band}.antennaGainDbi >= 0
-        ) "skein.radios.wifi.${band}.antennaGainDbi must be ≥ 0 (is ${toJSON wifi.${band}.antennaGainDbi})")
-        (result "A6" (
-          wifi.${band}.feedLossDb >= 0
-        ) "skein.radios.wifi.${band}.feedLossDb must be ≥ 0 (is ${toJSON wifi.${band}.feedLossDb})")
-      ])
+      (
+        band:
+        [
+          (result "A6" (
+            wifi.${band}.antennaGainDbi >= 0
+          ) "skein.radios.wifi.${band}.antennaGainDbi must be ≥ 0 (is ${toJSON wifi.${band}.antennaGainDbi})")
+          (result "A6" (
+            wifi.${band}.feedLossDb >= 0
+          ) "skein.radios.wifi.${band}.feedLossDb must be ≥ 0 (is ${toJSON wifi.${band}.feedLossDb})")
+        ]
+        ++ concatMap (a16 band) (attrNames profiles)
+      )
       [
         "mesh24"
         "mesh5"
@@ -246,6 +312,7 @@ in
     is40MHzPair
     checkProfile
     checkRadioDefaults
+    hundredths
     ;
 
   checkProfiles = profiles: concatMap (name: checkProfile name profiles.${name}) (attrNames profiles);

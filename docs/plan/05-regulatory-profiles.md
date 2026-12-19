@@ -135,8 +135,16 @@ tx_total_dBm = min( requested, card_max, max_conducted, max_EIRP − antenna_gai
   chains** (mt76 subtracts the per-path delta itself), so `skein-radiod` sets `tx_total` directly (ADR-063; V-REG-10
   closed).
 - TX beamforming is off on mesh interfaces (ADR-037), so no beamforming gain is added.
-- The result is rounded down to the driver's power step. `skein-radiod` publishes per band: `tx_total`, the estimated
-  EIRP (`tx_total + gain − loss`) and which term limited it (dashboard, `/metrics`).
+- Arithmetic is exact in hundredths of a dB, the kernel's mBm/mBi: a value with at most two decimals is taken as
+  written, a finer one is rounded towards less TX power (gain up; loss, request and limits down) (ADR-080).
+- The result is rounded down to a whole dBm: mac80211 sets only whole, non-negative dBm, so the driver's power step is
+  1 dB (ADR-080). If the formula without `card_max` gives less than 0 dBm (a negative request, or an antenna gain above
+  `max_EIRP` + counted feed loss), the band stays down (A16, §4).
+- `skein-radiod` publishes per band: `tx_total`, the estimated EIRP (`tx_total + gain − loss`, with the counted loss)
+  and which term limited it (dashboard, `/metrics`). On ties the regulatory term is reported first: `max_EIRP`,
+  `max_conducted`, `card_max`, `requested` (ADR-080).
+- The validator computes everything except `card_max` when it reads the configuration; `skein-radiod` adds the
+  channel's maximum from nl80211 (ADR-080).
 
 **Worked example** — `etsi`, `mesh24` on the AW7916 (2.4 GHz 2T2R), default antenna values (5 dBi, 0 dB feed loss),
 no request:
@@ -276,7 +284,7 @@ the operator carries the residual risk (§3.7, N9).
 
 ## 4. Assertions
 
-Build = Nix assertion on the profile data (and, for A6, on the per-band defaults set in Nix); Runtime =
+Build = Nix assertion on the profile data (and, for A6 and A16, on the per-band defaults set in Nix); Runtime =
 `skein-radiod` validation of what Nix cannot see: node settings (`node.toml`), the loaded regdb and driver read-back.
 Profile data is checked **only at build time**: every profile shipped in the image is checked (`node.toml` selects
 the profile at runtime), and the runtime trusts `/etc/skein/profiles.json`, parsing it strictly but not re-checking it
@@ -303,6 +311,7 @@ and spans its two 20 MHz channels; "touching" or "overlapping" a range means sha
 | A13 (L5) | `regdb = "skein-ham"` ⇒ `crypto = false` and `callsignId = true` | ✓ | — |
 | A14 (L5) | `callsignId` ⇒ node callsign configured | — | ✓ |
 | A15 (L5) | `fcc` ⇒ `regdb = "upstream"` (stock US regdb) | ✓ | — |
+| A16 | Per band: the TX power formula without `card_max` (§2.3) is ≥ 0 dBm, the lowest power mac80211 sets; fails for a negative `tx_power_dbm` or an antenna gain above `max_EIRP` + counted feed loss (ADR-080). Build: `maxConductedDbm` ≥ 0 when set, and the per-band defaults set in Nix against every shipped profile; runtime: the values from `node.toml` | ✓ | ✓ |
 
 ## 5. Implementation
 

@@ -11,6 +11,7 @@ use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
 use crate::identity::NodeId;
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{Mesh5Band, Mesh24Band, Mounting};
+use crate::tx_power::{BelowMinimum, TxCeiling};
 use crate::units::{Db, Dbi, Dbm};
 
 /// The runtime checks of 05 §4 that the configuration applies (A11 and A12 follow in S3.05).
@@ -24,6 +25,9 @@ pub enum CheckId {
     A6,
     /// The profile requires a callsign ⇒ one is configured (L5).
     A14,
+    /// The TX power formula without the card's maximum gives at least 0 dBm, the lowest power
+    /// mac80211 sets (ADR-080).
+    A16,
 }
 
 impl fmt::Display for CheckId {
@@ -82,6 +86,9 @@ pub enum DownReason {
     MountingForbids(Mounting),
     /// Antenna gain or feed loss below zero (A6).
     Antenna(AntennaFault),
+    /// The TX power formula gives less than 0 dBm (A16): a negative request, or an antenna gain
+    /// above the EIRP limit plus the counted feed loss.
+    TxPowerBelowMinimum(BelowMinimum),
 }
 
 impl DownReason {
@@ -96,6 +103,7 @@ impl DownReason {
             Self::MountingUnset => "mounting-unset",
             Self::MountingForbids(_) => "mounting-forbids-band",
             Self::Antenna(_) => "antenna-data-invalid",
+            Self::TxPowerBelowMinimum(_) => "tx-power-below-minimum",
         }
     }
 
@@ -108,6 +116,7 @@ impl DownReason {
             Self::MountingUnset => Some(CheckId::A1),
             Self::MountingForbids(_) => Some(CheckId::A4),
             Self::Antenna(_) => Some(CheckId::A6),
+            Self::TxPowerBelowMinimum(_) => Some(CheckId::A16),
         }
     }
 }
@@ -168,7 +177,8 @@ impl BandSettings {
         self.antenna_gain
     }
 
-    /// Feed-line loss (≥ 0, not yet clamped).
+    /// Feed-line loss as declared (≥ 0); the formula counts at most 3 dB
+    /// ([`crate::tx_power::FEED_LOSS_CAP`]).
     #[must_use]
     pub const fn feed_loss(&self) -> Db {
         self.feed_loss
@@ -188,6 +198,7 @@ pub struct Mesh24Plan {
     pub(super) mesh: MeshCredentials,
     pub(super) rules: Mesh24Band,
     pub(super) settings: BandSettings,
+    pub(super) tx_ceiling: TxCeiling,
 }
 
 impl Mesh24Plan {
@@ -214,6 +225,13 @@ impl Mesh24Plan {
     pub const fn settings(&self) -> BandSettings {
         self.settings
     }
+
+    /// The TX power formula without the card's maximum (05 §2.3); at least 0 dBm (A16).
+    /// `skein-radiod` completes it with [`TxCeiling::with_card_max`].
+    #[must_use]
+    pub const fn tx_ceiling(&self) -> &TxCeiling {
+        &self.tx_ceiling
+    }
 }
 
 /// Everything `skein-radiod` needs to run `mesh5`. Only the validator builds it, and only for a
@@ -224,6 +242,7 @@ pub struct Mesh5Plan {
     pub(super) mesh: MeshCredentials,
     pub(super) rules: Mesh5Band,
     pub(super) settings: BandSettings,
+    pub(super) tx_ceiling: TxCeiling,
 }
 
 impl Mesh5Plan {
@@ -256,5 +275,12 @@ impl Mesh5Plan {
     #[must_use]
     pub const fn settings(&self) -> BandSettings {
         self.settings
+    }
+
+    /// The TX power formula without the card's maximum (05 §2.3); at least 0 dBm (A16).
+    /// `skein-radiod` completes it with [`TxCeiling::with_card_max`].
+    #[must_use]
+    pub const fn tx_ceiling(&self) -> &TxCeiling {
+        &self.tx_ceiling
     }
 }

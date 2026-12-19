@@ -232,6 +232,55 @@
     expect = [ "A6" ];
   }
 
+  # A16: the TX power formula's EIRP term with the defaults is at least 0 dBm (ADR-080), in exact
+  # hundredths of a dB on both sides (the Rust validator replays these cases)
+  {
+    name = "a16-mesh24-gain-equal-to-the-eirp-limit-gives-0-dbm";
+    radios.mesh24.antennaGainDbi = 20.0;
+    expect = [ ];
+  }
+  {
+    # Floating point gives 20 − 20.1 + 0.1 = −1.4e-15 and would fail this case.
+    name = "a16-decimals-are-exact-20-minus-20.1-plus-0.1-is-0";
+    radios.mesh24 = {
+      antennaGainDbi = 20.1;
+      feedLossDb = 0.1;
+    };
+    expect = [ ];
+  }
+  {
+    name = "a16-mesh5-27.5-dbi-with-0.5-db-loss-gives-0-dbm";
+    radios.mesh5 = {
+      antennaGainDbi = 27.5;
+      feedLossDb = 0.5;
+    };
+    expect = [ ];
+  }
+  {
+    name = "a16-mesh24-gain-just-above-the-eirp-limit";
+    radios.mesh24.antennaGainDbi = 20.01;
+    expect = [ "A16" ];
+  }
+  {
+    # Finer than 0.01 dB: the gain rounds up to 20.01 dBi, towards less TX power.
+    name = "a16-a-finer-gain-rounds-up";
+    radios.mesh24.antennaGainDbi = 20.001;
+    expect = [ "A16" ];
+  }
+  {
+    name = "a16-feed-loss-above-3-db-counts-as-3";
+    radios.mesh5 = {
+      antennaGainDbi = 30.01;
+      feedLossDb = 5.0;
+    };
+    expect = [ "A16" ];
+  }
+  {
+    name = "a16-negative-conducted-cap";
+    set.bands.mesh24.maxConductedDbm = -1;
+    expect = [ "A16" ];
+  }
+
   # A7 (and A10): DFS data for the regdomain
   {
     name = "a7-a10-regdomain-without-dfs-data";

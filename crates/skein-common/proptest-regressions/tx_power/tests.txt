@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 855f9613edabeb86c0570e9051957229b756a3b9a73fa92b437bcbff0f33c47b # shrinks to gain = 0, extra_gain = 0, loss = 400
+cc 57d24a4d0b9180eea090765cffa98d222b4aa22b7c9bc5cbc66545c3c9463945 # shrinks to max_eirp = None, max_conducted = None, gain = 0, loss = 301, request = None, card = 0
+cc fcede0e00e267667062006e771a0b90402b5c1927ded6dbe154fa501e65f2637 # shrinks to max_eirp = None, max_conducted = Some(0), gain = 0, loss = 0, request = None, card = 0
+cc 25ee00169e1ca8ad2a2068eed44401f5d04696fcd9ae1ec568d8961a467c22c5 # shrinks to max_eirp = Some(0), max_conducted = None, gain = 27, loss = 73, request = None, card = 1

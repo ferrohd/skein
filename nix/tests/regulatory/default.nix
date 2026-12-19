@@ -34,7 +34,8 @@ let
     c:
     try (
       regulatory.failedIds (
-        regulatory.checkProfile (profileOf c) (dataOf c) ++ regulatory.checkRadioDefaults (radiosOf c)
+        regulatory.checkProfile (profileOf c) (dataOf c)
+        ++ regulatory.checkRadioDefaults { ${profileOf c} = dataOf c; } (radiosOf c)
       )
     );
 

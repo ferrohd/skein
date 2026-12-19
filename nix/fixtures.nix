@@ -18,10 +18,16 @@ let
         python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1])), indent=2, sort_keys=True))' \
           "$jsonPath" > $out
       '';
-  # The A6 cases of the build-time checks, replayed by the Rust validator (T8).
-  a6Cases = map (c: { inherit (c) name radios expect; }) (
+  # The cases of the build-time checks on the radio defaults (A6, A16), replayed by the Rust
+  # validator (T8).
+  radioCases = map (c: { inherit (c) name radios expect; }) (
     builtins.filter (c: c ? radios) (import ./tests/regulatory/cases.nix)
   );
+  # The power fields of every profile, shipped (etsi) and L5 reference data (05 §6), for the tables
+  # of the TX power formula.
+  powerLimits = builtins.mapAttrs (
+    _: p: builtins.mapAttrs (_: b: { inherit (b) maxEirpDbm maxConductedDbm; }) p.bands
+  ) (nixosConfiguration.config.skein.profiles // import ./modules/skein/profiles-l5.nix);
 in
 [
   {
@@ -37,9 +43,14 @@ in
     generated = environment.etc."skein/defaults.toml".source;
   }
   {
-    path = "crates/skein-common/tests/fixtures/a6-cases.json";
+    path = "crates/skein-common/tests/fixtures/radio-cases.json";
     format = "json";
-    generated = prettyJson "a6-cases.json" a6Cases;
+    generated = prettyJson "radio-cases.json" radioCases;
+  }
+  {
+    path = "crates/skein-common/tests/fixtures/power-limits.json";
+    format = "json";
+    generated = prettyJson "power-limits.json" powerLimits;
   }
   {
     # Golden vectors of chan-seq-v1 from the independent Python reference (ADR-078).
