@@ -8,36 +8,14 @@ let
   cfg = config.skein;
   regulatory = import ../../lib/regulatory.nix { inherit lib; };
   inherit (import ../../lib/profile-types.nix { inherit lib; }) profileType profilesType;
-in
-{
-  options.skein = {
-    # A closed set: v1 ships etsi only; fcc and ham-us are added here at L5 (05 §6).
-    profiles = mkOption {
-      type = profilesType;
-      description = "Regulatory profiles shipped in the image (05). Every one is checked at build time.";
-    };
-    profile.data = mkOption {
-      type = profileType;
-      readOnly = true;
-      description = "Data of the selected profile (skein.profile.default).";
-    };
-  };
 
-  # The runtime may select any shipped profile (node.toml), so all of them are checked.
-  config.assertions = lib.mkIf cfg.enable (
-    map (r: {
-      assertion = r.ok;
-      message = "[${r.id}] ${r.message}";
-    }) (regulatory.checkProfiles cfg.profiles)
-  );
-
-  # The runtime reads the shipped (build-checked) profiles from here; it does not re-check them (ADR-076).
-  config.environment.etc."skein/profiles.json" = lib.mkIf cfg.enable {
-    text = builtins.toJSON cfg.profiles;
-  };
-
-  config.skein = {
-    profiles.etsi = {
+  # The shipped profile data, defined once (ADR-085 item 4). `skein.profiles` is read-only, so any
+  # other definition fails evaluation, `lib.mkForce` included: no host can change a profile. The
+  # regulatory eval tests replace this module with `disabledModules = [ { key = "skein/profiles-data"; } ]`;
+  # checks.profile-data-sealed fails if the key appears in any other Nix file.
+  shipped = {
+    key = "skein/profiles-data";
+    config.skein.profiles.etsi = {
       regdomain = "IT";
       regdb = "upstream";
       crypto = true;
@@ -115,7 +93,37 @@ in
       };
       gossipIntervalS = 10;
     };
-
-    profile.data = config.skein.profiles.${config.skein.profile.default};
   };
+in
+{
+  imports = [ shipped ];
+
+  options.skein = {
+    # A closed set: v1 ships etsi only; fcc and ham-us are added here at L5 (05 §6).
+    profiles = mkOption {
+      type = profilesType;
+      readOnly = true;
+      description = "Regulatory profiles shipped in the image (05). Read-only: defined once, here (ADR-085). Every one is checked at build time.";
+    };
+    profile.data = mkOption {
+      type = profileType;
+      readOnly = true;
+      description = "Data of the selected profile (skein.profile.default).";
+    };
+  };
+
+  # The runtime may select any shipped profile (node.toml), so all of them are checked.
+  config.assertions = lib.mkIf cfg.enable (
+    map (r: {
+      assertion = r.ok;
+      message = "[${r.id}] ${r.message}";
+    }) (regulatory.checkProfiles cfg.profiles)
+  );
+
+  # The runtime reads the shipped (build-checked) profiles from here; it does not re-check them (ADR-076).
+  config.environment.etc."skein/profiles.json" = lib.mkIf cfg.enable {
+    text = builtins.toJSON cfg.profiles;
+  };
+
+  config.skein.profile.data = config.skein.profiles.${config.skein.profile.default};
 }
