@@ -9,7 +9,7 @@
 //! reads the files. The result is an [`Assessment`]: the validated [`NodeConfig`] and one
 //! [`BandVerdict`] per band, or the error that keeps both bands down.
 //!
-//! Runtime checks here: A1, A4, A6, A14 (05 §4). Profile data is not re-checked: Nix checked it at
+//! Runtime checks here: A1, A4, A6, A14, A16 (05 §4). Profile data is not re-checked: Nix checked it at
 //! build time (ADR-076).
 
 use std::io;
@@ -37,6 +37,8 @@ use crate::non_empty::{NonEmpty, both};
 use crate::regulatory::{
     Band, CallsignId, Mounting, Profile, ProfileFileError, ProfileName, ShippedProfiles,
 };
+use crate::tx_power::{self, TxCeiling};
+use crate::units::{Db, Dbi};
 
 /// `/etc/skein/defaults.toml` (07 §4).
 pub const DEFAULTS_PATH: &str = "/etc/skein/defaults.toml";
@@ -47,10 +49,10 @@ pub const PASSPHRASE_PATH: &str = "/persist/skein/mesh-passphrase";
 /// `/etc/skein/profiles.json` (ADR-076).
 pub const PROFILES_PATH: &str = "/etc/skein/profiles.json";
 
-/// Lowest antenna gain A6 accepts, in dBi (05 §4).
-const A6_MIN_GAIN_DBI: f64 = 0.0;
-/// Lowest feed loss A6 accepts, in dB (05 §4; values above 3 dB are clamped later, ADR-060).
-const A6_MIN_FEED_LOSS_DB: f64 = 0.0;
+/// Lowest antenna gain A6 accepts (05 §4).
+const A6_MIN_GAIN: Dbi = Dbi::ZERO;
+/// Lowest feed loss A6 accepts (05 §4; the formula counts at most 3 dB, ADR-060).
+const A6_MIN_FEED_LOSS: Db = Db::ZERO;
 
 /// The configuration cannot be read: both bands stay down (ADR-076).
 #[derive(Debug, Error)]
@@ -335,19 +337,21 @@ fn read(inputs: &Inputs<'_>) -> Result<NodeConfig, ConfigError> {
     let provisioning = provisioning(node.id, merged.mesh.name.as_ref(), passphrase);
 
     let mesh24 = band_verdict(Band::Mesh24, &mesh24, &provisioning, node, profile).map(
-        |(Provisioned { node_id, mesh }, settings)| Mesh24Plan {
+        |(Provisioned { node_id, mesh }, settings, tx_ceiling)| Mesh24Plan {
             node_id,
             mesh,
             rules: profile.mesh24().clone(),
             settings,
+            tx_ceiling,
         },
     );
     let mesh5 = band_verdict(Band::Mesh5, &mesh5, &provisioning, node, profile).map(
-        |(Provisioned { node_id, mesh }, settings)| Mesh5Plan {
+        |(Provisioned { node_id, mesh }, settings, tx_ceiling)| Mesh5Plan {
             node_id,
             mesh,
             rules: profile.mesh5().clone(),
             settings,
+            tx_ceiling,
         },
     );
 
@@ -403,7 +407,7 @@ fn band_verdict(
     provisioning: &Result<Provisioned, NonEmpty<MissingItem>>,
     node: &files::NodeSection,
     profile: &Profile,
-) -> Result<(Provisioned, BandSettings), DownReason> {
+) -> Result<(Provisioned, BandSettings, TxCeiling), DownReason> {
     if !input.enabled {
         return Err(DownReason::DisabledInImage);
     }
@@ -424,15 +428,27 @@ fn band_verdict(
             }
         }
     }
-    let negative_gain = input.settings.antenna_gain.value() < A6_MIN_GAIN_DBI;
-    let negative_loss = input.settings.feed_loss.value() < A6_MIN_FEED_LOSS_DB;
+    let settings = input.settings;
+    let negative_gain = settings.antenna_gain < A6_MIN_GAIN;
+    let negative_loss = settings.feed_loss < A6_MIN_FEED_LOSS;
     match (negative_gain, negative_loss) {
         (true, true) => return Err(DownReason::Antenna(AntennaFault::NegativeGainAndFeedLoss)),
         (true, false) => return Err(DownReason::Antenna(AntennaFault::NegativeGain)),
         (false, true) => return Err(DownReason::Antenna(AntennaFault::NegativeFeedLoss)),
         (false, false) => {}
     }
-    Ok((provisioned.clone(), input.settings))
+    let limits = match band {
+        Band::Mesh24 => profile.mesh24().power_limits(),
+        Band::Mesh5 => profile.mesh5().power_limits(),
+    };
+    let tx_ceiling = tx_power::ceiling(
+        limits,
+        settings.antenna_gain,
+        settings.feed_loss,
+        settings.tx_request,
+    )
+    .map_err(DownReason::TxPowerBelowMinimum)?;
+    Ok((provisioned.clone(), settings, tx_ceiling))
 }
 
 #[cfg(test)]

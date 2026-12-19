@@ -23,3 +23,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-077](0077-node-configuration-details.md) | Node configuration details | Accepted | 2026-12-18 |
 | [ADR-078](0078-chan-seq-v1-exact-specification.md) | `chan-seq-v1`: exact specification | Accepted | 2026-12-18 |
 | [ADR-079](0079-node-id-provisioning.md) | Node ID set at provisioning; `node-id-v1` only suggests one | Accepted | 2026-12-18 |
+| [ADR-080](0080-tx-power-arithmetic-and-a16.md) | TX power formula: exact arithmetic, whole-dBm setting, check A16 | Accepted | 2026-12-19 |

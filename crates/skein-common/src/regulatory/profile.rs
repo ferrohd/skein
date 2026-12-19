@@ -20,6 +20,7 @@ use super::freq::{Channel24, FreqRange, Pair40};
 use super::{Band, Mounting};
 use crate::name::{UnknownName, parse_name};
 use crate::non_empty::NonEmpty;
+use crate::tx_power::PowerLimits;
 use crate::units::{Dbm, TimeUnits};
 
 /// The profile names the plan defines (05 §3, §6). v1 ships `etsi` only.
@@ -403,6 +404,12 @@ impl Mesh24Band {
         self.max_conducted
     }
 
+    /// The limits of the TX power formula (05 §2.3).
+    #[must_use]
+    pub const fn power_limits(&self) -> PowerLimits {
+        PowerLimits::new(self.max_eirp, self.max_conducted)
+    }
+
     /// DFS behaviour.
     #[must_use]
     pub const fn dfs(&self) -> Dfs {
@@ -529,6 +536,12 @@ impl Mesh5Band {
     #[must_use]
     pub const fn max_conducted(&self) -> Option<Dbm> {
         self.max_conducted
+    }
+
+    /// The limits of the TX power formula (05 §2.3).
+    #[must_use]
+    pub const fn power_limits(&self) -> PowerLimits {
+        PowerLimits::new(self.max_eirp, self.max_conducted)
     }
 
     /// DFS behaviour.

@@ -1,0 +1,32 @@
+{
+  "etsi": {
+    "mesh24": {
+      "maxConductedDbm": null,
+      "maxEirpDbm": 20
+    },
+    "mesh5": {
+      "maxConductedDbm": null,
+      "maxEirpDbm": 27
+    }
+  },
+  "fcc": {
+    "mesh24": {
+      "maxConductedDbm": 30,
+      "maxEirpDbm": 36
+    },
+    "mesh5": {
+      "maxConductedDbm": 30,
+      "maxEirpDbm": 36
+    }
+  },
+  "ham-us": {
+    "mesh24": {
+      "maxConductedDbm": 30,
+      "maxEirpDbm": 36
+    },
+    "mesh5": {
+      "maxConductedDbm": null,
+      "maxEirpDbm": null
+    }
+  }
+}

@@ -16,6 +16,7 @@ pub mod identity;
 pub mod name;
 pub mod non_empty;
 pub mod regulatory;
+pub mod tx_power;
 pub mod units;
 
 /// Version of the Skein software, shared by all crates (07 §10).

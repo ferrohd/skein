@@ -41,11 +41,12 @@ in
     mesh5 = band "5 GHz DFS (mesh5)";
   };
 
-  # A6 at build time (ADR-072): the per-band defaults written to /etc/skein/defaults.toml.
+  # A6 and A16 at build time (ADR-072, ADR-080): the per-band defaults written to
+  # /etc/skein/defaults.toml, A16 against every shipped profile.
   config.assertions = lib.mkIf config.skein.enable (
     map (r: {
       assertion = r.ok;
       message = "[${r.id}] ${r.message}";
-    }) (regulatory.checkRadioDefaults config.skein.radios.wifi)
+    }) (regulatory.checkRadioDefaults config.skein.profiles config.skein.radios.wifi)
   );
 }

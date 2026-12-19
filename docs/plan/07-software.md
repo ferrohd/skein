@@ -579,7 +579,7 @@ name = "alpha"               # mesh ID suffix (both bands); the mesh ID hash sel
 antenna_gain_dbi = 5.0       # default 5 dBi (bundled antennas, verify); >= 0
 feed_loss_db = 0.0           # default 0, capped at 3 dB
 # tx_power_dbm = 17          # optional request, any finite value (ADR-077); effective = min(request, card max,
-                             # max EIRP − gain + loss)
+                             # max EIRP − gain + loss), whole dBm rounded down; below 0 dBm → band down (A16, ADR-080)
 
 [radio.mesh5]
 antenna_gain_dbi = 5.0

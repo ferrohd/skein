@@ -1,4 +1,4 @@
-# ADR-077 Node configuration details
+# ADR-077 Node configuration details **[Amended by ADR-080: item 3]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-18

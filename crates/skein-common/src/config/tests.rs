@@ -10,10 +10,12 @@ use toml::Table;
 
 use super::*;
 use crate::regulatory::Mounting;
+use crate::tx_power::{self, Limit, PowerLimits, TxLevel};
+use crate::units::{Db, Dbi, Dbm};
 
 const DEFAULTS: &str = include_str!("../../tests/fixtures/defaults.toml");
 const PROFILES: &str = include_str!("../../tests/fixtures/profiles.json");
-const A6_CASES: &str = include_str!("../../tests/fixtures/a6-cases.json");
+const RADIO_CASES: &str = include_str!("../../tests/fixtures/radio-cases.json");
 const PASSPHRASE: &[u8] = b"correct horse battery\n";
 const MESH: &str = "[mesh]\nname = \"alpha\"\n";
 /// The node ID of the test node, set in `node.toml`.
@@ -69,6 +71,19 @@ fn not_provisioned(items: &[MissingItem]) -> DownReason {
     DownReason::NotProvisioned(NonEmpty::from_vec(items.to_vec()).expect("at least one item"))
 }
 
+/// The A16 reason of a band with these limits, gain (dBi), no feed loss and this request (dBm).
+fn below_minimum(limits: PowerLimits, gain: i16, request: Option<i16>) -> DownReason {
+    DownReason::TxPowerBelowMinimum(
+        tx_power::ceiling(
+            limits,
+            Dbi::from_whole(gain),
+            Db::ZERO,
+            request.map(Dbm::from_whole),
+        )
+        .expect_err("below 0 dBm"),
+    )
+}
+
 fn outcomes(a: &Assessment) -> (Outcome, Outcome) {
     (outcome(&a.mesh24()), outcome(&a.mesh5()))
 }
@@ -91,7 +106,12 @@ fn every_verdict_row_of_the_plan() {
     use MissingItem::{MeshName, NodeId as Id, Passphrase};
     use PassphraseProblem::{Invalid, NoFile};
     let both = |reason: DownReason| (Err(reason.clone()), Err(reason));
-    let rows: [Row<'_>; 16] = [
+    // etsi limits (05 §3.2): mesh24 20 dBm EIRP, mesh5 27 dBm EIRP.
+    let (mesh24, mesh5) = (
+        PowerLimits::new(Some(Dbm::from_whole(20)), None),
+        PowerLimits::new(Some(Dbm::from_whole(27)), None),
+    );
+    let rows: [Row<'_>; 19] = [
         (
             "fresh node",
             None,
@@ -200,11 +220,55 @@ fn every_verdict_row_of_the_plan() {
             Some(PASSPHRASE),
             (Ok(()), Err(MountingUnset)),
         ),
+        (
+            "antenna gain above the mesh24 EIRP limit: 20 − 21 < 0 dBm (A16)",
+            Some(format!(
+                "{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = 21.0\n"
+            )),
+            Some(PASSPHRASE),
+            (Err(below_minimum(mesh24, 21, None)), Ok(())),
+        ),
+        (
+            "negative mesh5 request (A16)",
+            Some(format!("{MESH}{GROUND}[radio.mesh5]\ntx_power_dbm = -1\n")),
+            Some(PASSPHRASE),
+            (Ok(()), Err(below_minimum(mesh5, 5, Some(-1)))),
+        ),
+        (
+            "A6 comes before A16",
+            Some(format!(
+                "{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = 25.0\nfeed_loss_db = -1.0\n"
+            )),
+            Some(PASSPHRASE),
+            (Err(Antenna(NegativeFeedLoss)), Ok(())),
+        ),
     ];
     for (what, node, passphrase, expected) in rows {
         let a = assess_node(node.as_deref(), passphrase);
         assert_eq!(outcomes(&a), expected, "{what}");
     }
+}
+
+#[test]
+fn a16_names_the_term_below_0_dbm() {
+    let a = provisioned(&format!(
+        "{GROUND}[radio.mesh24]\nantenna_gain_dbi = 20.5\nfeed_loss_db = 0.25\n"
+    ));
+    let BandVerdict::Down(reason) = a.mesh24() else {
+        panic!("mesh24 is down")
+    };
+    assert_eq!(
+        (reason.kind(), reason.check()),
+        ("tx-power-below-minimum", Some(CheckId::A16))
+    );
+    let DownReason::TxPowerBelowMinimum(below) = reason else {
+        panic!("A16: {reason:?}")
+    };
+    // 20 − 20.5 + 0.25 = −0.25 dBm.
+    assert_eq!(
+        (below.term().power(), below.term().limit()),
+        (Dbm::from_hundredths(-25), Limit::MaxEirp)
+    );
 }
 
 #[test]
@@ -363,17 +427,22 @@ fn config_errors_keep_their_cause() {
 }
 
 #[test]
-fn a6_cases_of_the_nix_checks_give_the_same_verdict() {
-    let cases: Vec<Json> = serde_json::from_str(A6_CASES).expect("fixture is JSON");
+fn radio_cases_of_the_nix_checks_give_the_same_verdict() {
+    let cases: Vec<Json> = serde_json::from_str(RADIO_CASES).expect("fixture is JSON");
     assert_ne!(cases, Vec::<Json>::new(), "the fixture has cases");
     let ground = format!("{MESH}{GROUND}");
     for case in cases {
         let name = case["name"].as_str().expect("name");
-        let fails_a6 = case["expect"]
+        let expect: Vec<&str> = case["expect"]
             .as_array()
             .expect("expect")
             .iter()
-            .any(|id| id == "A6");
+            .map(|id| id.as_str().expect("check ID"))
+            .collect();
+        // A band reports the first failing check (DownReason order: A6 before A16).
+        let failing = [CheckId::A6, CheckId::A16]
+            .into_iter()
+            .find(|id| expect.contains(&id.to_string().as_str()));
         let mut defaults: Table = toml::from_str(DEFAULTS).expect("fixture is TOML");
         let mut touched = Vec::new();
         for (band, values) in case["radios"].as_object().expect("radios") {
@@ -398,13 +467,13 @@ fn a6_cases_of_the_nix_checks_give_the_same_verdict() {
                 Band::Mesh24 => outcome(&a.mesh24()),
                 Band::Mesh5 => outcome(&a.mesh5()),
             };
-            let down_by_a6 = matches!(&verdict, Err(reason) if reason.check() == Some(CheckId::A6));
+            let expected = failing.filter(|_| touched.contains(&band));
             assert_eq!(
-                down_by_a6,
-                fails_a6 && touched.contains(&band),
+                verdict.as_ref().err().and_then(DownReason::check),
+                expected,
                 "{name}: {band}"
             );
-            if !down_by_a6 {
+            if expected.is_none() {
                 assert_eq!(verdict, Ok(()), "{name}: {band}");
             }
         }
@@ -425,11 +494,14 @@ fn a_running_band_carries_the_mesh_and_the_merged_settings() {
         mesh5.mesh().passphrase().expose_secret(),
         "correct horse battery"
     );
-    assert_eq!(mesh5.settings().antenna_gain().value(), 8.0);
-    assert_eq!(mesh5.settings().feed_loss().value(), 0.0, "default kept");
+    assert_eq!(mesh5.settings().antenna_gain(), Dbi::from_whole(8));
+    assert_eq!(mesh5.settings().feed_loss(), Db::ZERO, "default kept");
+    assert_eq!(mesh5.settings().tx_request(), Some(Dbm::from_whole(17)));
+    // 27 − 8 + 0 = 19 dBm EIRP term; the 17 dBm request is lower.
+    let bound = mesh5.tx_ceiling().bound().expect("etsi limits mesh5");
     assert_eq!(
-        mesh5.settings().tx_request().map(crate::units::Dbm::value),
-        Some(17.0)
+        (bound.power(), bound.limit()),
+        (Dbm::from_whole(17), Limit::Requested)
     );
     assert_eq!(mesh5.rules().pairs().count().get(), 3);
     // The golden vector for "skein-alpha" (tools/chan-seq-reference): 100+104, 132+136, 108+112.
@@ -443,7 +515,17 @@ fn a_running_band_carries_the_mesh_and_the_merged_settings() {
         panic!("mesh24 runs")
     };
     assert_eq!(mesh24.node_id().get(), ID);
-    assert_eq!(mesh24.settings().antenna_gain().value(), 5.0, "default");
+    assert_eq!(
+        mesh24.settings().antenna_gain(),
+        Dbi::from_whole(5),
+        "default"
+    );
+    // 05 §2.3 worked example: 20 − 5 + 0 = 15 dBm.
+    let power = mesh24.tx_ceiling().with_card_max(TxLevel::from_dbm(23));
+    assert_eq!(
+        (power.level(), power.limit(), power.eirp_estimate()),
+        (TxLevel::from_dbm(15), Limit::MaxEirp, Dbm::from_whole(20))
+    );
     assert_eq!(mesh24.rules().channel().number(), 1);
 
     let config = a.config().expect("readable");
@@ -611,10 +693,11 @@ proptest! {
         prop_assert_eq!(merged.node.id.map(NodeId::get), o_id.or(d_id));
         prop_assert_eq!(merged.node.mounting, o_mount.or(d_mount));
         let band = merged.radio.get(Band::Mesh24);
-        prop_assert_eq!(band.antenna_gain_dbi.map(crate::units::Dbi::value), Some(o_gain.unwrap_or(5.0)));
-        prop_assert_eq!(band.feed_loss_db.map(crate::units::Db::value), Some(o_loss.unwrap_or(0.0)));
-        prop_assert_eq!(band.tx_power_dbm.map(crate::units::Dbm::value), o_tx.or(d_tx));
-        prop_assert_eq!(merged.radio.get(Band::Mesh5).antenna_gain_dbi.map(crate::units::Dbi::value), Some(5.0));
+        let finite = |v: f64| Dbm::try_from(v).expect("finite");
+        prop_assert_eq!(band.antenna_gain_dbi, Some(o_gain.map_or(Dbi::from_whole(5), |v| Dbi::try_from(v).expect("finite"))));
+        prop_assert_eq!(band.feed_loss_db, Some(o_loss.map_or(Db::ZERO, |v| Db::try_from(v).expect("finite"))));
+        prop_assert_eq!(band.tx_power_dbm, o_tx.or(d_tx).map(finite));
+        prop_assert_eq!(merged.radio.get(Band::Mesh5).antenna_gain_dbi, Some(Dbi::from_whole(5)));
     }
 
     /// Whatever node.toml and the passphrase file contain, a running band never breaks the
@@ -629,6 +712,8 @@ proptest! {
             "[radio.mesh24]\nantenna_gain_dbi = -2.0\n", "[radio.mesh24]\nantenna_gain_dbi = 9.0\n",
             "[radio.mesh5]\nfeed_loss_db = -1.0\n", "[radio.mesh5]\nfeed_loss_db = 7.0\n",
             "[radio.mesh5]\nenabled = false\n", "[radio.mesh5]\ntx_power_dbm = 40\n",
+            "[radio.mesh5]\ntx_power_dbm = -3\n", "[radio.mesh24]\nantenna_gain_dbi = 25.0\n",
+            "[radio.mesh5]\nantenna_gain_dbi = 27.01\nfeed_loss_db = 0.0\n",
             "[cot]\nformat = \"xml\"\n", "[bogus]\nx = 1\n", "garbage ===\n", "",
         ]), 0..6),
         passphrase in prop::sample::select(vec![
@@ -643,14 +728,18 @@ proptest! {
         }
         let config = a.config().ok();
         let plans = [
-            match a.mesh24() { BandVerdict::Run(p) => Some((Band::Mesh24, p.node_id(), p.mesh().clone(), p.settings())), BandVerdict::Down(_) => None },
-            match a.mesh5() { BandVerdict::Run(p) => Some((Band::Mesh5, p.node_id(), p.mesh().clone(), p.settings())), BandVerdict::Down(_) => None },
+            match a.mesh24() { BandVerdict::Run(p) => Some((Band::Mesh24, p.node_id(), p.mesh().clone(), p.settings(), *p.tx_ceiling(), p.rules().max_eirp())), BandVerdict::Down(_) => None },
+            match a.mesh5() { BandVerdict::Run(p) => Some((Band::Mesh5, p.node_id(), p.mesh().clone(), p.settings(), *p.tx_ceiling(), p.rules().max_eirp())), BandVerdict::Down(_) => None },
         ];
-        for (band, node_id, mesh, settings) in plans.into_iter().flatten() {
+        for (band, node_id, mesh, settings, ceiling, eirp_limit) in plans.into_iter().flatten() {
             let config = config.expect("a running band implies a readable configuration");
             prop_assert_eq!(config.node_id(), Some(node_id), "{}: node ID", band);
-            prop_assert!(settings.antenna_gain().value() >= 0.0, "{band}: A6 gain");
-            prop_assert!(settings.feed_loss().value() >= 0.0, "{band}: A6 loss");
+            prop_assert!(settings.antenna_gain() >= Dbi::ZERO, "{band}: A6 gain");
+            prop_assert!(settings.feed_loss() >= Db::ZERO, "{band}: A6 loss");
+            // A16: the ceiling is settable, and with any card the EIRP stays within the limit.
+            prop_assert!(ceiling.bound().is_none_or(|t| t.power() >= Dbm::ZERO), "{band}: A16");
+            let power = ceiling.with_card_max(TxLevel::from_dbm(40));
+            prop_assert!(eirp_limit.is_none_or(|limit| power.eirp_estimate() <= limit), "{band}: EIRP");
             let secret = mesh.passphrase().expose_secret();
             prop_assert!((8..=63).contains(&secret.len()) && secret.bytes().all(|b| (0x20..=0x7e).contains(&b)));
             prop_assert!(config.mesh_name().is_some());
