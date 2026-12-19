@@ -22,6 +22,7 @@ in
     ./radios.nix
     ./network.nix
     ./services.nix
+    ./platform
   ];
 
   options.skein = {

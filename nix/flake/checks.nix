@@ -96,6 +96,17 @@
             inherit (pkgs) lib;
             hosts = self.nixosConfigurations;
           };
+          eval-platforms = import ../tests/eval-platforms.nix {
+            inherit pkgs referenceNode;
+            inherit (pkgs) lib;
+            inherit (inputs.nixpkgs.lib) nixosSystem;
+            skeinModule = self.nixosModules.skein;
+            simNode = self.nixosConfigurations.sim-node;
+          };
+          sim-node-closure = import ../tests/sim-node-closure.nix {
+            inherit pkgs;
+            nixosConfiguration = self.nixosConfigurations.sim-node;
+          };
           eval-profiles-readonly = import ../tests/eval-profiles-readonly.nix {
             inherit pkgs;
             inherit (pkgs) lib;
