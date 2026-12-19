@@ -60,7 +60,7 @@ in
         description = "Dedicated SSH login (ADR-071): key-only, wheel with passwordless sudo; root cannot log in over SSH.";
       };
       authorizedKeys = mkOption {
-        type = types.listOf types.str;
+        type = types.listOf types.singleLineStr;
         default = [ ];
         description = "Public keys allowed to log in as skein.ssh.user.";
       };

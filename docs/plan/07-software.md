@@ -101,8 +101,8 @@ Outputs:
 ## 4. NixOS module options (`skein.*`)
 
 Layout of ADR-085: node settings under `skein.settings` with the names of `defaults.toml`, everything else configures
-the image. Until S1.20b and S1.21 land, the module still has `network.bridgeEth0`, `network.subnet`,
-`network.serviceIp` and `node.hostnamePrefix`, and options that do nothing yet do not warn.
+the image. Until S1.21 lands, the module still has `network.subnet`, `network.serviceIp` and `node.hostnamePrefix`,
+and options that do nothing yet do not warn.
 
 ```nix
 skein = {
