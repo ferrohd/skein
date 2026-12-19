@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# VM test `wmediumd` (S1.11, ADR-063): the pinned Mininet-WiFi fork of wmediumd is the medium of
-# mac80211_hwsim radios (channels=1, as in the simulator, 08 §2.1), and its wserver socket changes a
-# link at runtime in each of its three modes: SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE (08 §2.3).
+# VM test `wmediumd` (S1.11, ADR-063, ADR-087): the pinned Mininet-WiFi fork of wmediumd, with Skein's
+# patches, is the medium of mac80211_hwsim radios (channels=1, as in the simulator, 08 §2.1), and its
+# wserver socket changes a link at runtime in each of its three modes: SNR_UPDATE and
+# ONE_WAY_SNR_UPDATE (S2.18), ERRPROB_UPDATE and POSITION_UPDATE (08 §2.3).
 # Nodes A and B form an open 802.11s mesh on channel 1 from two network namespaces, so their frames
 # cross the medium; node C is on channel 6. Script: wmediumd.py; wserver client: wserver.py.
 {

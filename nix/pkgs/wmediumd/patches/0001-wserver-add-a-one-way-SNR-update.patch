@@ -1,0 +1,317 @@
+From 5184d7b5de24d7ee47a0140cd608d3e70bb179fd Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Sat, 19 Dec 2026 23:15:10 +0100
+Subject: [PATCH] wserver: add a one-way SNR update
+
+SNR_UPDATE sets the SNR of both directions of a link, so a client can't
+change one direction at runtime; only the configuration file can give a
+link two SNRs. Links are not symmetric when the two stations have
+different antenna gains or one of them sees more noise.
+
+Add ONE_WAY_SNR_UPDATE (request 25, reply 26) with the layout of
+SNR_UPDATE: it sets only from_addr -> to_addr. SNR_UPDATE is unchanged;
+both share the station lookup.
+
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ wmediumd/wserver.c                  | 99 +++++++++++++++++++----------
+ wmediumd/wserver.h                  |  8 +++
+ wmediumd/wserver_messages.c         | 20 ++++++
+ wmediumd/wserver_messages.h         | 18 ++++++
+ wmediumd/wserver_messages_network.c | 18 +++++-
+ wmediumd/wserver_messages_network.h |  8 +++
+ 6 files changed, 138 insertions(+), 33 deletions(-)
+
+diff --git a/wmediumd/wserver.c b/wmediumd/wserver.c
+index 0fd331c..1572883 100644
+--- a/wmediumd/wserver.c
++++ b/wmediumd/wserver.c
+@@ -149,42 +149,57 @@ int accept_connection(int listen_soc) {
+     return soc;
+ }
+ 
++/*
++ * Set the SNR of request->from_addr -> request->to_addr and, if both is set,
++ * of the reverse direction as well. Returns a WUPDATE_* result.
++ */
++static u8 set_link_snr(struct request_ctx *ctx, const snr_update_request *request, bool both)
++{
++    const char *kind = both ? "SNR" : "one-way SNR";
++    u8 result;
++
++    if (ctx->ctx->snr_matrix == NULL)
++        return WUPDATE_WRONG_MODE;
++
++    struct station *sender = NULL;
++    struct station *receiver = NULL;
++    struct station *station;
++
++    pthread_rwlock_wrlock(&snr_lock);
++
++    list_for_each_entry(station, &ctx->ctx->stations, list) {
++        if (memcmp(&request->from_addr, station->addr, ETH_ALEN) == 0) {
++            sender = station;
++        }
++        if (memcmp(&request->to_addr, station->addr, ETH_ALEN) == 0) {
++            receiver = station;
++        }
++    }
++
++    if (!sender || !receiver) {
++        w_logf(ctx->ctx, LOG_WARNING,
++               LOG_PREFIX "Could not perform %s update from=" MAC_FMT ", to=" MAC_FMT ", snr=%d; station(s) not found\n",
++               kind, MAC_ARGS(request->from_addr), MAC_ARGS(request->to_addr), request->snr);
++        result = WUPDATE_INTF_NOTFOUND;
++    } else {
++        w_logf(ctx->ctx, LOG_NOTICE, LOG_PREFIX "Performing %s update: from=" MAC_FMT ", to=" MAC_FMT ", snr=%d\n",
++               kind, MAC_ARGS(sender->addr), MAC_ARGS(receiver->addr), request->snr);
++
++        if (both)
++            mirror_link_(ctx, sender->index, receiver->index, request->snr);
++        else
++            ctx->ctx->snr_matrix[ctx->ctx->num_stas * sender->index + receiver->index] = request->snr;
++        result = WUPDATE_SUCCESS;
++    }
++    pthread_rwlock_unlock(&snr_lock);
++    return result;
++}
++
+ int handle_snr_update_request(struct request_ctx *ctx, const snr_update_request *request) {
+     snr_update_response response;
+     response.request = *request;
++    response.update_result = set_link_snr(ctx, request, true);
+ 
+-    if (ctx->ctx->snr_matrix != NULL) {
+-    	struct station *sender = NULL;
+-    	struct station *receiver = NULL;
+-    	struct station *station;
+-
+-        pthread_rwlock_wrlock(&snr_lock);
+-
+-        list_for_each_entry(station, &ctx->ctx->stations, list) {
+-            if (memcmp(&request->from_addr, station->addr, ETH_ALEN) == 0) {
+-                sender = station;
+-            }
+-            if (memcmp(&request->to_addr, station->addr, ETH_ALEN) == 0) {
+-                receiver = station;
+-            }
+-        }
+-
+-        if (!sender || !receiver) {
+-            w_logf(ctx->ctx, LOG_WARNING,
+-                   LOG_PREFIX "Could not perform SNR update from=" MAC_FMT ", to=" MAC_FMT ", snr=%d; station(s) not found\n",
+-                   MAC_ARGS(request->from_addr), MAC_ARGS(request->to_addr), request->snr);
+-            response.update_result = WUPDATE_INTF_NOTFOUND;
+-        } else {
+-            w_logf(ctx->ctx, LOG_NOTICE, LOG_PREFIX "Performing SNR update: from=" MAC_FMT ", to=" MAC_FMT ", snr=%d\n",
+-                   MAC_ARGS(sender->addr), MAC_ARGS(receiver->addr), request->snr);
+-
+-            mirror_link_(ctx, sender->index, receiver->index, request->snr);
+-            response.update_result = WUPDATE_SUCCESS;
+-        }
+-        pthread_rwlock_unlock(&snr_lock);
+-    } else {
+-        response.update_result = WUPDATE_WRONG_MODE;
+-    }
+     int ret = wserver_send_msg(ctx->sock_fd, &response, snr_update_response);
+     if (ret < 0) {
+         w_logf(ctx->ctx, LOG_ERR, "Error on SNR update response: %s\n", strerror(abs(ret)));
+@@ -193,6 +208,19 @@ int handle_snr_update_request(struct request_ctx *ctx, const snr_update_request
+     return ret;
+ }
+ 
++int handle_one_way_snr_update_request(struct request_ctx *ctx, const one_way_snr_update_request *request) {
++    one_way_snr_update_response response;
++    response.request = *request;
++    response.update_result = set_link_snr(ctx, request, false);
++
++    int ret = wserver_send_msg(ctx->sock_fd, &response, one_way_snr_update_response);
++    if (ret < 0) {
++        w_logf(ctx->ctx, LOG_ERR, "Error on one-way SNR update response: %s\n", strerror(abs(ret)));
++        return WACTION_ERROR;
++    }
++    return ret;
++}
++
+ int handle_position_update_request(struct request_ctx *ctx, const position_update_request *request) {
+     position_update_response response;
+     response.request = *request;
+@@ -560,6 +588,13 @@ int receive_handle_request(struct request_ctx *ctx) {
+         } else {
+             return handle_snr_update_request(ctx, &request);
+         }
++    } else if (recv_type == WSERVER_ONE_WAY_SNR_UPDATE_REQUEST_TYPE) {
++        one_way_snr_update_request request;
++        if ((ret = wserver_recv_msg(ctx->sock_fd, &request, one_way_snr_update_request))) {
++            return parse_recv_msg_rest_error(ctx->ctx, ret);
++        } else {
++            return handle_one_way_snr_update_request(ctx, &request);
++        }
+     } else if (recv_type == WSERVER_ERRPROB_UPDATE_REQUEST_TYPE) {
+         errprob_update_request request;
+         if ((ret = wserver_recv_msg(ctx->sock_fd, &request, errprob_update_request))) {
+diff --git a/wmediumd/wserver.h b/wmediumd/wserver.h
+index f331eaf..82873f1 100644
+--- a/wmediumd/wserver.h
++++ b/wmediumd/wserver.h
+@@ -48,6 +48,14 @@ void stop_wserver();
+  */
+ int handle_snr_update_request(struct request_ctx *ctx, const snr_update_request *request);
+ 
++/**
++ * Handle a one_way_snr_update_request and pass it to wmediumd: unlike an
++ * snr_update_request, it sets only the direction from_addr -> to_addr
++ * @param ctx The request_ctx context
++ * @param request The received request
++ */
++int handle_one_way_snr_update_request(struct request_ctx *ctx, const one_way_snr_update_request *request);
++
+ /**
+  * Handle a position_update_request and pass it to wmediumd
+  * @param ctx The request_ctx context
+diff --git a/wmediumd/wserver_messages.c b/wmediumd/wserver_messages.c
+index f1b7eeb..7630d73 100644
+--- a/wmediumd/wserver_messages.c
++++ b/wmediumd/wserver_messages.c
+@@ -127,6 +127,14 @@ int send_medium_update_response(int sock, const medium_update_response *elem) {
+     align_send_msg(sock, elem, medium_update_response , WSERVER_MEDIUM_UPDATE_RESPONSE_TYPE)
+ }
+ 
++int send_one_way_snr_update_request(int sock, const one_way_snr_update_request *elem) {
++    align_send_msg(sock, elem, one_way_snr_update_request, WSERVER_ONE_WAY_SNR_UPDATE_REQUEST_TYPE)
++}
++
++int send_one_way_snr_update_response(int sock, const one_way_snr_update_response *elem) {
++    align_send_msg(sock, elem, one_way_snr_update_response, WSERVER_ONE_WAY_SNR_UPDATE_RESPONSE_TYPE)
++}
++
+ int recv_snr_update_request(int sock, snr_update_request *elem) {
+     align_recv_msg(sock, elem, snr_update_request, WSERVER_SNR_UPDATE_REQUEST_TYPE)
+ }
+@@ -215,6 +223,14 @@ int recv_medium_update_response(int sock, medium_update_response *elem) {
+     align_recv_msg(sock, elem, medium_update_response , WSERVER_MEDIUM_UPDATE_RESPONSE_TYPE)
+ }
+ 
++int recv_one_way_snr_update_request(int sock, one_way_snr_update_request *elem) {
++    align_recv_msg(sock, elem, one_way_snr_update_request, WSERVER_ONE_WAY_SNR_UPDATE_REQUEST_TYPE)
++}
++
++int recv_one_way_snr_update_response(int sock, one_way_snr_update_response *elem) {
++    align_recv_msg(sock, elem, one_way_snr_update_response, WSERVER_ONE_WAY_SNR_UPDATE_RESPONSE_TYPE)
++}
++
+ int wserver_recv_msg_base(int sock_fd, wserver_msg *base, int *recv_type) {
+     int ret = recvfull(sock_fd, base, sizeof(wserver_msg), 0, 0);
+     if (ret) {
+@@ -266,6 +282,10 @@ ssize_t get_msg_size_by_type(int type) {
+             return sizeof(medium_update_request);
+         case WSERVER_MEDIUM_UPDATE_RESPONSE_TYPE:
+             return sizeof(medium_update_response);
++        case WSERVER_ONE_WAY_SNR_UPDATE_REQUEST_TYPE:
++            return sizeof(one_way_snr_update_request);
++        case WSERVER_ONE_WAY_SNR_UPDATE_RESPONSE_TYPE:
++            return sizeof(one_way_snr_update_response);
+         default:
+             return -1;
+     }
+diff --git a/wmediumd/wserver_messages.h b/wmediumd/wserver_messages.h
+index 396a129..218221b 100644
+--- a/wmediumd/wserver_messages.h
++++ b/wmediumd/wserver_messages.h
+@@ -64,6 +64,8 @@
+ #define WSERVER_GAUSSIAN_RANDOM_UPDATE_RESPONSE_TYPE 22
+ #define WSERVER_MEDIUM_UPDATE_REQUEST_TYPE 23
+ #define WSERVER_MEDIUM_UPDATE_RESPONSE_TYPE 24
++#define WSERVER_ONE_WAY_SNR_UPDATE_REQUEST_TYPE 25
++#define WSERVER_ONE_WAY_SNR_UPDATE_RESPONSE_TYPE 26
+ 
+ #define SPECIFIC_MATRIX_MAX_SIZE_IDX (12)
+ #define SPECIFIC_MATRIX_MAX_RATE_IDX (12)
+@@ -103,6 +105,14 @@ typedef struct __packed {
+     u8 update_result;
+ } snr_update_response;
+ 
++/*
++ * A one-way SNR update sets the SNR of from_addr -> to_addr only, where an
++ * snr_update_request sets both directions of the link. Same layout.
++ */
++typedef snr_update_request one_way_snr_update_request;
++
++typedef snr_update_response one_way_snr_update_response;
++
+ typedef struct __packed {
+     wserver_msg base;
+     u8 sta_addr[ETH_ALEN];
+@@ -322,6 +332,10 @@ int send_medium_update_request(int sock, const medium_update_request *elem);
+ 
+ int send_medium_update_response(int sock, const medium_update_response *elem);
+ 
++int send_one_way_snr_update_request(int sock, const one_way_snr_update_request *elem);
++
++int send_one_way_snr_update_response(int sock, const one_way_snr_update_response *elem);
++
+ int recv_snr_update_request(int sock, snr_update_request *elem);
+ 
+ int recv_snr_update_response(int sock, snr_update_response *elem);
+@@ -370,6 +384,10 @@ int recv_medium_update_request(int sock, medium_update_request *elem);
+ 
+ int recv_medium_update_response(int sock, medium_update_response *elem);
+ 
++int recv_one_way_snr_update_request(int sock, one_way_snr_update_request *elem);
++
++int recv_one_way_snr_update_response(int sock, one_way_snr_update_response *elem);
++
+ double custom_fixed_point_to_floating_point(u32 fixed_point);
+ 
+ u32 custom_floating_point_to_fixed_point(double floating_point);
+diff --git a/wmediumd/wserver_messages_network.c b/wmediumd/wserver_messages_network.c
+index 267e507..b6066bb 100644
+--- a/wmediumd/wserver_messages_network.c
++++ b/wmediumd/wserver_messages_network.c
+@@ -309,4 +309,20 @@ void ntoh_medium_update_request(medium_update_request *elem) {
+ void ntoh_medium_update_response(medium_update_response *elem) {
+     ntoh_base(&elem->base);
+     ntoh_medium_update_request(&elem->request);
+-}
+\ No newline at end of file
++}
++
++void hton_one_way_snr_update_request(one_way_snr_update_request *elem) {
++    hton_snr_update_request(elem);
++}
++
++void hton_one_way_snr_update_response(one_way_snr_update_response *elem) {
++    hton_snr_update_response(elem);
++}
++
++void ntoh_one_way_snr_update_request(one_way_snr_update_request *elem) {
++    ntoh_snr_update_request(elem);
++}
++
++void ntoh_one_way_snr_update_response(one_way_snr_update_response *elem) {
++    ntoh_snr_update_response(elem);
++}
+diff --git a/wmediumd/wserver_messages_network.h b/wmediumd/wserver_messages_network.h
+index f419664..a59f9ef 100644
+--- a/wmediumd/wserver_messages_network.h
++++ b/wmediumd/wserver_messages_network.h
+@@ -107,6 +107,10 @@ void hton_medium_update_request(medium_update_request *elem);
+ 
+ void hton_medium_update_response(medium_update_response *elem);
+ 
++void hton_one_way_snr_update_request(one_way_snr_update_request *elem);
++
++void hton_one_way_snr_update_response(one_way_snr_update_response *elem);
++
+ void ntoh_base(wserver_msg *elem);
+ 
+ void ntoh_snr_update_request(snr_update_request *elem);
+@@ -153,4 +157,8 @@ void ntoh_medium_update_request(medium_update_request *elem);
+ 
+ void ntoh_medium_update_response(medium_update_response *elem);
+ 
++void ntoh_one_way_snr_update_request(one_way_snr_update_request *elem);
++
++void ntoh_one_way_snr_update_response(one_way_snr_update_response *elem);
++
+ #endif //WMEDIUMD_WSERVER_MESSAGES_NETWORK_H

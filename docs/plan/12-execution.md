@@ -157,8 +157,8 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S2.04 | NixOS VM test `mesh-3` in CI | S2.03 | green in PR CI |
 | S2.05 | `skein-sim`: scenario TOML schema + parser + validation (08 §2.4: nodes, mounting, trajectories, events, traffic, asserts, mesh) | S0.06 | unit tests on example scenarios |
 | S2.06 | Mobility models (static, route/GeoJSON, random waypoint) ported from Mininet-WiFi | S2.05 | deterministic tests with seeds |
-| S2.07 | Propagation per band: log-distance + shadowing (placeholders 3.0/3.3, 6/8 dB), antenna gain, EIRP from profile → SNR | S2.05 | unit tests vs hand calculations |
-| S2.08 | wmediumd wserver client (SNR_UPDATE, ERRPROB_UPDATE, POSITION_UPDATE) + runtime update loop 1–10 Hz | S2.07, S1.11 | link appears/disappears in a 3-node VM run |
+| S2.07 | Propagation per band: log-distance + shadowing (placeholders 3.0/3.3, 6/8 dB), antenna gain, EIRP from profile → SNR per direction over 20 MHz (ADR-087) | S2.05, S2.18 | unit tests vs hand calculations |
+| S2.08 | wmediumd wserver client (SNR_UPDATE, ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE, POSITION_UPDATE) + runtime update loop 1–10 Hz | S2.07, S2.18, S2.19 | link appears/disappears in a 3-node VM run |
 | S2.09 | Events: node_down/up, reboot, link_cut/restore, radar (`dfs_simulate_radar` debugfs), uplink_unreachable (placeholder until S6) | S2.08 | each event observable in logs/metrics |
 | S2.10 | Traffic generators in EUD namespaces: 50 pps probe (gap measurement), iperf3 TCP/UDP, multicast sender/receiver (CoT-like, RTP-like) | S2.02 | generator outputs CSV per flow |
 | S2.11 | Metrics scraper: per node `batctl` JSON, `iw` station dump/survey, service `/metrics` → CSV (1 s) | S2.02 | CSV produced for a 3-node run |
@@ -168,6 +168,8 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S2.15 | Scale & memory: lean node profile; target ≤ 12 GB at 20 nodes; local 50-node run documented | S2.14 | memory report; 20 nodes fit CI runner |
 | S2.16 | Nightly workflow (20 nodes) + weekly "next kernel" build job | S2.15 | nightly green; artefacts uploaded |
 | S2.17 | `nix run .#sim` UX + docs (`docs/sim.md`); close M1b | S2.16 | docs reviewed; 50-node local report attached |
+| S2.18 | wmediumd patch: one-way SNR update (`ONE_WAY_SNR_UPDATE`); ADR-087 | S1.11 | VM test `wmediumd`: a one-way update cuts only that direction; `SNR_UPDATE` still sets both |
+| S2.19 | wmediumd patch: HT/VHT rates (error probability and airtime per MCS from `HWSIM_ATTR_TX_INFO_FLAGS`, SNR over 20 MHz, legacy receive rate); ADDBA requests dropped until hwsim reports A-MPDU status (#202) (ADR-087) | S2.18 | VM test: rate control follows the SNR up to 2-stream MCS; no Block Ack session |
 
 ### S3 — Networking core: `skein-radiod` (`M1c`)
 | ID | Title | Dep | Acceptance |
@@ -298,7 +300,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | A6.01 | (optional, owner-triggered) Phones in the sim: host USB-C Ethernet adapter bridged into a sim node's EUD namespace; ATAK/iTAK smoke test | A5.01 | manual checklist |
 | A7.01 | Sim acceptance: AT-v1 software steps runnable in sim (PLI, GeoChat, PTT incl. Mumble, video auto entry, failover, gateway, update/rollback in VM); tag `v0.2.0-simapps` | A5.01 | report + owner sign-off |
 
-Totals: S0 12 · S1 14 · S2 17 · S3 15 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **134 issues** (S1.04 split into S1.04a/b, ADR-076)
+Totals: S0 12 · S1 23 · S2 19 · S3 16 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **146 issues** (S1.04 and S1.20 split into a/b; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S3.01b from ADR-086)
 (agents may split larger ones; expect ~150–200 after splitting).
 
 ---

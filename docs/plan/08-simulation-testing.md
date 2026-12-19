@@ -79,7 +79,9 @@ Consequences of the shared simhost kernel:
   - **wmediumd treats MCS n as legacy rate n** for the error probability and the airtime. VHT MCS 8–9 and every
     2-stream rate always fail.
 
-  Owner decision: patch the fork (#198, #199).
+  Fixed by S2.19 (ADR-087). wmediumd learns HT/VHT rates, with the SNR taken over 20 MHz and 3 dB less per doubling of
+  width or streams. It drops ADDBA requests until hwsim reports A-MPDU status (#202), so the simulator has no Block Ack
+  sessions.
 - Fidelity: good for routing, timers, control overhead, multicast, QoS logic, failover/fast-repair, gateway selection
   and DFS coordination; not for absolute range/throughput. Link models are calibrated with WPR and conducted-bench
   measurements (HW-M2/M3).
@@ -99,7 +101,10 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
   - path loss from 3-D positions: `POSITION_UPDATE`.
 
   An `ERRPROB_UPDATE` in SNR mode is answered "wrong mode"; an unknown station is answered "interface not found".
-- **Updates set both directions of a link.** Only the configuration file can give a link two SNRs (#199).
+- **`SNR_UPDATE` sets both directions of a link;** Skein's `ONE_WAY_SNR_UPDATE` (S2.18, ADR-087) sets one. skein-sim
+  sends an SNR per direction, measured over 20 MHz (ADR-087).
+- **Unicast management frames ignore the link:** they reach their destination whatever its SNR (measured: an HWMP
+  action frame delivered at −101 dBm). Open: #205.
 - **The socket** is `/var/run/wmediumd.sock`, fixed at build time and reachable by root only, so one wmediumd runs per
   simhost. SIGINT removes it; after SIGTERM the next start replaces it.
 - **Registration with hwsim.** When the registration ends, hwsim falls back to its perfect medium and logs "switching to
