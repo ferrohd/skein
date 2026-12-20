@@ -92,6 +92,7 @@ Outputs:
 | Output | Content |
 |---|---|
 | `nixosModules.skein` | all modules under `nix/modules/skein` |
+| `nixosModules.{linux-skein,batman-adv,mac80211-hwsim,simhost}` | for systems that are not Skein nodes: the kernel, batman-adv and the patched hwsim on their own (VM tests), and `simhost`, the machine the simulator runs on (08 §2.1, ADR-090) |
 | `nixosConfigurations.{sim-node,simhost,x86-bench,evk-<vendor>,carrier-reva}` | hosts |
 | `packages.<system>.*` | every crate; images and update artefacts per platform (`skein-<version>-<platform>-mt7916`, §5.4); `linux-skein`; patched `batman-adv`; `wpa-supplicant` (2.12.2 + mesh patches, ADR-084); `wmediumd` (Mininet-WiFi fork); pinned stock `wireless-regdb`; pinned firmware; release bundle (image + artefacts + `SHA256SUMS` + `BUILD_INFO.json`) |
 | `checks.<system>.*` | fmt, clippy, nextest (incl. decision-vector tests), doc tests, cargo-deny, `rust-version` = toolchain (ADR-074), reuse, NixOS VM tests (08 §4), profile/mounting assertion tests (T8, T28) |
@@ -152,6 +153,11 @@ skein = {
                                              # timers warn until S3.07, fastRepair until S5.03
   hwsim.enable = false;                      # the simulator's patched mac80211_hwsim (ADR-088): simhost and VM tests
                                              # only (nixosModules.mac80211-hwsim); skein.enable never sets it
+  simhost = { enable = false; radios = 0; wmediumd.package = skeinPkgs.wmediumd; };
+                                             # the machine the simulator runs on (nixosModules.simhost, ADR-090):
+                                             # linux-skein, batman-adv, the patched hwsim (channels=1), country IT,
+                                             # the wmediumd unit skein-sim starts, containers; radios = what hwsim
+                                             # makes at load (skein-sim makes each scenario's), set by VM tests
   gateway = {
     uplink.interface = "eth0";               # WAN interface name; warns until S6.02
     health = { intervalS = 5; failures = 3; successes = 3; };   # warns until S6.04

@@ -78,6 +78,11 @@
               self.nixosModules.mac80211-hwsim
             ];
           };
+          vm-simhost = import ../tests/vm/simhost.nix {
+            inherit pkgs;
+            inherit (skeinPkgs) linuxSkein;
+            simhostModule = self.nixosModules.simhost;
+          };
           eval-disabled = import ../tests/eval-disabled.nix {
             inherit pkgs;
             inherit (inputs.nixpkgs.lib) nixosSystem;

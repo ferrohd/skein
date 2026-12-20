@@ -151,10 +151,10 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 ### S2 — Simulator (`M1b`)
 | ID | Title | Dep | Acceptance |
 |---|---|---|---|
-| S2.01 | `simhost` NixOS VM: kernel with hwsim (`radios=2N`, `channels=1`), wmediumd fork service, nspawn support | S1.13 | VM boots; `iw phy` lists 2N radios |
-| S2.02 | Node containers: N systemd-nspawn instances from `platform/sim.nix`, each with its own node ID (`skein.settings.node.id`, ADR-079, ADR-085); move 2 phys per node into its netns, rename `mesh24`/`mesh5`; EUD veth namespace per node | S2.01 | 3 containers each see exactly their 2 radios + EUD veth |
-| S2.03 | Static mesh (temporary Nix-generated wpa_supplicant + batman + br0, no radiod) on 3 nodes; addresses from `skein-common`, not a Nix copy (ADR-086) | S2.02 | multi-hop ping between EUD namespaces |
-| S2.04 | NixOS VM test `mesh-3` in CI | S2.03 | green in PR CI |
+| S2.01 | `simhost` NixOS VM (ADR-090): linux-skein, the pinned batman-adv, the patched hwsim (`channels=1`; skein-sim creates each scenario's radios), regdb country IT, the wmediumd unit skein-sim starts, container support | S1.13 | VM test `simhost`: with `skein.simhost.radios = 2N` `iw phy` lists 2N radios; wmediumd takes over the medium with the configuration written for it; a container starts from a system path |
+| S2.02 | skein-sim testbed (ADR-090): per scenario node, two hwsim radios created over netlink and moved, with an EUD veth, into the node's network namespace before its container boots; the container runs the one `sim-node` system with its own `/persist/skein/node.toml` (node ID, mounting; ADR-079, ADR-085); wmediumd's configuration written and the unit started; teardown | S2.01, S2.05 | 3 containers each see exactly their 2 radios + EUD veth; a second run starts from fresh radios |
+| S2.03 | Static mesh (temporary, in the `sim-node` system, no radiod): wpa_supplicant + batman + br0 from the node's `node.toml`; addresses from `skein-common`, not a Nix copy (ADR-086) | S2.02 | multi-hop ping between EUD namespaces |
+| S2.04 | NixOS VM test `mesh-3` in CI: skein-sim runs a 3-node scenario on a small simhost | S2.03 | green in PR CI |
 | S2.05 | `skein-sim`: scenario TOML schema + parser + validation (08 §2.4: nodes, mounting, trajectories, events, traffic, asserts, mesh) | S0.06 | unit tests on example scenarios |
 | S2.06 | Mobility models (static, route/GeoJSON, random waypoint) ported from Mininet-WiFi | S2.05 | deterministic tests with seeds |
 | S2.07 | Propagation per band: log-distance + shadowing (placeholders 3.0/3.3, 6/8 dB), antenna gain, EIRP from profile → SNR per direction over 20 MHz (ADR-087) | S2.05, S2.18 | unit tests vs hand calculations |

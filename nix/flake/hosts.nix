@@ -12,13 +12,23 @@
       batman-adv = ../modules/batman-adv.nix;
       # The simulator's patched mac80211_hwsim (ADR-088), for simhost and the VM tests of its medium.
       mac80211-hwsim = ../modules/mac80211-hwsim.nix;
+      # The machine the simulator runs on (ADR-090), for the simhost host and the VM tests.
+      simhost = ../modules/simhost.nix;
     };
 
-    nixosConfigurations.sim-node = inputs.nixpkgs.lib.nixosSystem {
-      modules = [
-        self.nixosModules.skein
-        ../../hosts/sim-node
-      ];
+    nixosConfigurations = {
+      sim-node = inputs.nixpkgs.lib.nixosSystem {
+        modules = [
+          self.nixosModules.skein
+          ../../hosts/sim-node
+        ];
+      };
+      simhost = inputs.nixpkgs.lib.nixosSystem {
+        modules = [
+          self.nixosModules.simhost
+          ../../hosts/simhost
+        ];
+      };
     };
   };
 }

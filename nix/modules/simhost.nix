@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# simhost (08 §2.1, ADR-090): the machine the simulator runs on, where `skein.simhost.enable` is set.
+# It boots linux-skein with the pinned batman-adv and the simulator's patched mac80211_hwsim, sets the
+# regulatory domain, and provides the wmediumd unit and container support. It knows nothing of a
+# scenario: skein-sim creates each scenario's radios, writes wmediumd's configuration and starts the
+# unit, and starts the node containers. Importing the module alone changes nothing (ADR-085).
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  inherit (lib) mkOption types;
+  cfg = config.skein.simhost;
+  skeinPkgs = import ../pkgs { inherit pkgs; };
+  # skein-sim writes the scenario's configuration here before it starts wmediumd (ADR-090).
+  wmediumdConfig = "/run/wmediumd/wmediumd.cfg";
+in
+{
+  imports = [
+    ./linux-skein.nix
+    ./batman-adv.nix
+    ./mac80211-hwsim.nix
+  ];
+
+  options.skein.simhost = {
+    enable = lib.mkEnableOption "simhost, the machine the simulator runs on (08 §2.1)";
+
+    radios = mkOption {
+      type = types.ints.unsigned;
+      default = 0;
+      description = ''
+        Radios mac80211_hwsim creates when it loads. skein-sim creates each scenario's radios at run
+        time (ADR-090), so simhost needs none; VM tests that run without skein-sim set it.
+      '';
+    };
+
+    wmediumd.package = lib.mkPackageOption skeinPkgs "wmediumd" { pkgsText = "skeinPkgs"; };
+  };
+
+  config = lib.mkIf cfg.enable {
+    skein = {
+      kernel.enable = true;
+      batman.enable = true;
+      hwsim.enable = true;
+    };
+
+    boot.kernelModules = [ "mac80211_hwsim" ];
+    # channels=1: no channel contexts, which hwsim's radar simulation needs (08 §2.2). It is also the
+    # default of the radios skein-sim creates. Country IT, as on hardware (08 §2.1).
+    boot.extraModprobeConfig = ''
+      options mac80211_hwsim radios=${toString cfg.radios} channels=1
+      options cfg80211 ieee80211_regdom=IT
+    '';
+    # The stock signed wireless-regdb (05 §5.1).
+    hardware.wirelessRegulatoryDatabase = true;
+
+    # Its default is "only if `containers` is set", and skein-sim's containers are not declared here.
+    boot.enableContainers = true;
+
+    environment.systemPackages = [
+      pkgs.iw
+      cfg.wmediumd.package
+    ];
+
+    systemd.tmpfiles.rules = [ "d ${dirOf wmediumdConfig} 0700 root root -" ];
+
+    # Started by skein-sim, never at boot: the configuration lists the scenario's stations (ADR-090).
+    systemd.services.wmediumd = {
+      description = "wmediumd, the simulator's wireless medium (08 §2.3)";
+      after = [ "systemd-modules-load.service" ];
+      # Starting without a configuration fails at once, instead of a unit that dies after starting.
+      unitConfig.AssertPathExists = wmediumdConfig;
+      serviceConfig = {
+        # Log level 5 (notice): the fork's default, 6, logs every dropped multicast frame.
+        ExecStart = "${lib.getExe cfg.wmediumd.package} -s -l 5 -c ${wmediumdConfig}";
+        # SIGINT is the fork's clean shutdown: it removes the socket (08 §2.3).
+        KillSignal = "SIGINT";
+        # A restart would leave the radios on hwsim's perfect medium in between: a run where wmediumd
+        # fails must fail, not go on with links the scenario didn't set.
+        Restart = "no";
+        UMask = "0077";
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        # The wserver socket, /var/run/wmediumd.sock (fixed at build time).
+        ReadWritePaths = [ "/run" ];
+        ProtectHome = true;
+        PrivateTmp = true;
+        # hwsim's generic netlink commands need CAP_NET_ADMIN.
+        CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_NETLINK"
+        ];
+      };
+    };
+  };
+}
