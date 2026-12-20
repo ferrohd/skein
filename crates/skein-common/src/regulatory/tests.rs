@@ -75,6 +75,7 @@ fn shipped_etsi_has_the_values_of_the_plan() {
 
     assert_eq!(p.mesh24().channel().number(), 1);
     assert_eq!(p.mesh24().block(), FreqRange::mhz(2402, 2442));
+    assert_eq!(p.mesh24().channel().centre(), Khz::from_mhz(2412));
     assert_eq!(p.mesh24().max_eirp(), Some(Dbm::from_whole(20)));
     assert_eq!(p.mesh24().max_conducted(), None);
     assert_eq!(p.mesh24().dfs(), Dfs::Off);

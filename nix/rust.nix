@@ -1,13 +1,19 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Rust workspace build with crane: one package per binary crate, workspace-wide checks (07 §3).
-{ pkgs, crane }:
+# `crane` and `mkRustBin` (rust-overlay's toolchain builder) are flake inputs, which the flake passes
+# in (ADR-099).
+{
+  pkgs,
+  crane,
+  mkRustBin,
+}:
 let
   inherit (pkgs) lib;
 
   # ADR-074: the latest stable release, pinned by the rust-overlay revision in flake.lock. A function, so crane can
-  # build it for any package set (cross builds).
-  toolchainFor = p: p.rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
+  # build it for any package set (cross builds); mkRustBin makes it without an overlay on nixpkgs (ADR-099).
+  toolchainFor = p: (mkRustBin { } p).fromRustupToolchainFile ../rust-toolchain.toml;
   toolchain = toolchainFor pkgs;
   craneLib = (crane.mkLib pkgs).overrideToolchain toolchainFor;
 
@@ -62,6 +68,8 @@ let
   binaries = {
     skeinctl = binary "skeinctl";
     skein-sim = binary "skein-sim";
+    # Temporary: the static mesh of the sim nodes until skein-radiod (ADR-100).
+    skein-static-mesh = binary "skein-static-mesh";
   };
 
   # ADR-074: `rust-version` names the toolchain's minor release, so a crate cannot quietly fall behind it.

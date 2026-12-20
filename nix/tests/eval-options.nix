@@ -11,6 +11,11 @@
   nixosConfiguration,
 }:
 let
+  # A package option evaluates to its derivation's path: forcing a derivation deeply would walk all
+  # of nixpkgs.
+  values = lib.mapAttrsRecursiveCond (value: !lib.isDerivation value) (
+    _: value: if lib.isDerivation value then value.drvPath else value
+  );
   evaluates =
     module:
     let
@@ -18,7 +23,8 @@ let
         config
         ;
     in
-    (builtins.tryEval (builtins.deepSeq config.skein config.system.build.toplevel.drvPath)).success;
+    (builtins.tryEval (builtins.deepSeq (values config.skein) config.system.build.toplevel.drvPath))
+    .success;
 
   cases = [
     {

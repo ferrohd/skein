@@ -86,7 +86,10 @@ closed); kernel from `linuxPackages_latest` (§5.1); `flake-parts` (outputs as m
 `crane` (Rust builds), `rust-overlay` (Rust toolchain, ADR-074), `treefmt-nix`, `git-hooks.nix` (both wired by their
 flake-parts modules). Optional `nixpkgs-unstable` overlay for individual packages only. Skein's own packages come from
 one package scope (`nix/pkgs/default.nix`), not an overlay, so nixpkgs' packages of the same name stay untouched for
-other consumers (ADR-085).
+other consumers (ADR-085). The crates need two flake inputs (crane, rust-overlay's `mkRustBin`); the flake passes them
+to its own scope and, with `lib.modules.importApply`, to `nixosModules.skein`, which builds the crates from the
+configuration's own nixpkgs (ADR-099). The check `node-rust-packages` keeps a node's binaries the very derivations of
+`packages.<system>`.
 
 Outputs:
 | Output | Content |
@@ -329,6 +332,7 @@ wrappers.
 | `skein-dashboard` | bin | web UI pages: status, node table, map, topology, links, talkgroups, video sources, warnings (mounting unset, DFS/radar state, no 5 GHz pair available); config editing incl. mounting (with confirmation), antenna gain/feed loss, EUD default-route toggle, HQ mode per source, accessory power switch; aggregated `/metrics`; update upload; factory reset |
 | `skeinctl` | bin | CLI: status, links, paths, talkgroups, profile/mounting, update, factory reset, debug dumps |
 | `skein-sim` | lib + bin | scenario runner: scenario files (08 §2.4, ADR-091; `skein-sim check`); the testbed on simhost (ADR-093, ADR-096, ADR-098; `skein-sim run`, `skein-sim clean`); mobility + propagation (ported from Mininet-WiFi) → SNR → wmediumd (Mininet-WiFi fork, wserver socket); events; traffic; assertions; reports (08 §2) |
+| `skein-static-mesh` | bin | **temporary** (S2.03 → S3.04/S3.07/S3.08, ADR-100): a sim node's static mesh from its own configuration: each running band's wpa_supplicant configuration and the setup values (radios, MACs, `10.73.N.1/16`); removed once radiod configures the node |
 | `skein-bench` | bin | conducted-rig driver (programmable attenuators) reusing `skein-sim` scenarios; bench recorders (08 §5–6) |
 
 v2 adds `skein-uid` (knobs + status LED, WP10.5).

@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "skein-static-mesh"
+description = "Skein's temporary static mesh on simulator nodes, until skein-radiod (ADR-100)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+skein-common.workspace = true
+strum.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

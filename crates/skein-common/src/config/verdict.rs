@@ -10,7 +10,7 @@ use super::values::{MeshId, Passphrase, PassphraseError};
 use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
 use crate::identity::NodeId;
 use crate::non_empty::NonEmpty;
-use crate::regulatory::{Mesh5Band, Mesh24Band, Mounting};
+use crate::regulatory::{LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mounting, Regdomain};
 use crate::tx_power::{BelowMinimum, TxCeiling};
 use crate::units::{Db, Dbi, Dbm};
 
@@ -161,6 +161,35 @@ impl MeshCredentials {
     }
 }
 
+/// What the profile sets for the link of every band (05 §2.1): the regdomain, the link security and
+/// the 802.11s settings, which the `wpa_supplicant` configuration of each band carries (04 §4.1).
+#[derive(Debug, Clone)]
+pub struct LinkProfile {
+    pub(super) regdomain: Regdomain,
+    pub(super) security: LinkSecurity,
+    pub(super) settings: LinkSettings,
+}
+
+impl LinkProfile {
+    /// The regdomain to set in cfg80211.
+    #[must_use]
+    pub const fn regdomain(&self) -> Regdomain {
+        self.regdomain
+    }
+
+    /// The link security.
+    #[must_use]
+    pub const fn security(&self) -> LinkSecurity {
+        self.security
+    }
+
+    /// The 802.11s settings.
+    #[must_use]
+    pub const fn settings(&self) -> &LinkSettings {
+        &self.settings
+    }
+}
+
 /// The node's antenna data and power request for one band, after A6. Feed loss above 3 dB is
 /// kept as configured; the TX power formula clamps it (ADR-060, S1.07).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +225,7 @@ impl BandSettings {
 pub struct Mesh24Plan {
     pub(super) node_id: NodeId,
     pub(super) mesh: MeshCredentials,
+    pub(super) link: LinkProfile,
     pub(super) rules: Mesh24Band,
     pub(super) settings: BandSettings,
     pub(super) tx_ceiling: TxCeiling,
@@ -212,6 +242,12 @@ impl Mesh24Plan {
     #[must_use]
     pub const fn mesh(&self) -> &MeshCredentials {
         &self.mesh
+    }
+
+    /// What the profile sets for the link.
+    #[must_use]
+    pub const fn link(&self) -> &LinkProfile {
+        &self.link
     }
 
     /// The profile's rules for the band.
@@ -240,6 +276,7 @@ impl Mesh24Plan {
 pub struct Mesh5Plan {
     pub(super) node_id: NodeId,
     pub(super) mesh: MeshCredentials,
+    pub(super) link: LinkProfile,
     pub(super) rules: Mesh5Band,
     pub(super) settings: BandSettings,
     pub(super) tx_ceiling: TxCeiling,
@@ -263,6 +300,12 @@ impl Mesh5Plan {
     #[must_use]
     pub const fn mesh(&self) -> &MeshCredentials {
         &self.mesh
+    }
+
+    /// What the profile sets for the link.
+    #[must_use]
+    pub const fn link(&self) -> &LinkProfile {
+        &self.link
     }
 
     /// The profile's rules for the band.

@@ -5,11 +5,12 @@
 # nixpkgs. A scope, not an overlay: nixpkgs' packages of the same name (e.g. `wpa_supplicant`) stay
 # untouched for every other consumer.
 #
-# The crates need crane, a flake input: the flake passes it (`rust`); NixOS modules, which get no
-# flake inputs, use the scope without them.
+# The crates need two flake inputs, crane and rust-overlay's `mkRustBin` (`rustInputs`): the flake
+# passes them to its own scope and, through `lib.modules.importApply`, to `nixosModules.skein`, which
+# builds the crates from the configuration's nixpkgs (ADR-099). Without them the scope has no `rust`.
 {
   pkgs,
-  crane ? null,
+  rustInputs ? null,
 }:
 let
   inherit (pkgs) lib;
@@ -40,8 +41,11 @@ lib.makeScope pkgs.newScope (
     hwsimFor = kernelPackages: kernelPackages.callPackage ./mac80211-hwsim { };
     mac80211-hwsim = self.hwsimFor self.linuxSkein.packages;
   }
-  // lib.optionalAttrs (crane != null) {
+  // lib.optionalAttrs (rustInputs != null) {
     # The Rust workspace (07 §3): binaries in release, the workspace checks in dev profile.
-    rust = import ../rust.nix { inherit pkgs crane; };
+    rust = import ../rust.nix {
+      inherit pkgs;
+      inherit (rustInputs) crane mkRustBin;
+    };
   }
 )

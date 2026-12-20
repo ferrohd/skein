@@ -1,0 +1,149 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of the rendered files, from plans the node's checks build with `skein-common`'s fixtures
+//! (the Nix output, `checks.rust-fixtures`).
+
+use skein_common::config::{self, BandVerdict, Inputs, NodeConfig};
+
+use super::*;
+
+const DEFAULTS: &str = include_str!("../../../skein-common/tests/fixtures/defaults.toml");
+const PROFILES: &str = include_str!("../../../skein-common/tests/fixtures/profiles.json");
+/// Node 7 of the mesh `alpha`.
+const GROUND: &str = "[node]\nid = 7\nmounting = \"ground\"\n[mesh]\nname = \"alpha\"\n";
+
+fn node(node_toml: &str, profiles_json: &str) -> NodeConfig {
+    config::assess(&Inputs {
+        defaults_toml: DEFAULTS,
+        node_toml: Some(node_toml),
+        passphrase: Some(b"correct horse battery"),
+        profiles_json,
+    })
+    .into_config()
+    .expect("readable")
+}
+
+fn mesh24(config: &NodeConfig) -> RunningBand<'_> {
+    let BandVerdict::Run(plan) = config.mesh24() else {
+        panic!("mesh24 runs")
+    };
+    RunningBand::mesh24(plan)
+}
+
+fn mesh5(config: &NodeConfig) -> RunningBand<'_> {
+    let BandVerdict::Run(plan) = config.mesh5() else {
+        panic!("mesh5 runs")
+    };
+    RunningBand::mesh5(plan)
+}
+
+/// The settings of 04 §4.1 with the etsi values, then a band's own lines.
+fn expected(frequency: &str, noscan: &str, rssi: &str, security: &str) -> String {
+    format!(
+        "ctrl_interface=/run/wpa_supplicant\n\
+         country=IT\n\
+         user_mpm=1\n\
+         max_peer_links=16\n\
+         mesh_max_inactivity=30\n\
+         network={{\n\
+         \x20   ssid=736b65696e2d616c706861\n\
+         \x20   mode=5\n\
+         \x20   frequency={frequency}\n\
+         \x20   fixed_freq=1\n\
+         \x20   ht40=1\n\
+         \x20   he=1\n\
+         \x20   max_oper_chwidth=0\n\
+         {noscan}\
+         \x20   beacon_int=200\n\
+         \x20   mesh_basic_rates=60 120 240\n\
+         \x20   mcast_rate=24\n\
+         \x20   mesh_fwding=0\n\
+         \x20   mesh_rssi_threshold={rssi}\n\
+         \x20   dot11MeshRetryTimeout=255\n\
+         \x20   dot11MeshConfirmTimeout=255\n\
+         \x20   dot11MeshHoldingTimeout=255\n\
+         {security}\
+         }}\n"
+    )
+}
+
+/// SAE with the passphrase "correct horse battery" in hex.
+const SAE: &str = "    key_mgmt=SAE\n\
+                   \x20   sae_password=636f727265637420686f7273652062617474657279\n\
+                   \x20   pairwise=CCMP\n\
+                   \x20   group=CCMP\n\
+                   \x20   ieee80211w=2\n";
+
+#[test]
+fn mesh24_joins_skein_alpha_on_channel_1_with_the_settings_of_04_section_4_1() {
+    let config = node(GROUND, PROFILES);
+    let band = mesh24(&config);
+    assert_eq!(
+        band.wpa_config().to_string(),
+        expected("2412", "    noscan=1\n", "-80", SAE)
+    );
+    assert_eq!(
+        (band.interface(), band.address().to_string()),
+        ("mesh24", "02:73:00:07:00:24".to_owned())
+    );
+}
+
+#[test]
+fn mesh5_joins_on_the_primary_of_the_meshs_first_pair() {
+    let config = node(GROUND, PROFILES);
+    let band = mesh5(&config);
+    // "skein-alpha" starts on 100+104 (the golden vector of tools/chan-seq-reference): 5500 MHz.
+    assert_eq!(
+        band.wpa_config().to_string(),
+        expected("5500", "", "-82", SAE)
+    );
+    assert_eq!(
+        (band.interface(), band.address().to_string()),
+        ("mesh5", "02:73:00:07:00:05".to_owned())
+    );
+}
+
+#[test]
+fn mesh5_follows_the_meshs_own_order_not_the_lowest_pair() {
+    // "skein-a" starts on 132+136 (tools/chan-seq-reference): 5660 MHz.
+    let config = node(
+        "[node]\nid = 7\nmounting = \"ground\"\n[mesh]\nname = \"a\"\n",
+        PROFILES,
+    );
+    let text = mesh5(&config).wpa_config().to_string();
+    assert!(text.contains("\n    frequency=5660\n"), "{text}");
+    assert!(text.contains("\n    ssid=736b65696e2d61\n"), "{text}");
+}
+
+#[test]
+fn an_open_profile_joins_without_sae() {
+    let open = PROFILES.replacen("\"crypto\": true", "\"crypto\": false", 1);
+    assert_ne!(open, PROFILES, "the fixture sets crypto");
+    let config = node(GROUND, &open);
+    assert_eq!(
+        mesh24(&config).wpa_config().to_string(),
+        expected("2412", "    noscan=1\n", "-80", "    key_mgmt=NONE\n")
+    );
+}
+
+#[test]
+fn the_setup_values_are_the_bands_radios_and_the_04_section_9_addresses() {
+    let config = node(GROUND, PROFILES);
+    let bands = [
+        (mesh24(&config), "skein-7-mesh24".to_owned()),
+        (mesh5(&config), "skein-7-mesh5".to_owned()),
+    ];
+    assert_eq!(
+        SetupEnv { bands: &bands }.to_string(),
+        "BANDS=\"mesh24 mesh5\"\n\
+         PHY_mesh24=skein-7-mesh24\n\
+         MAC_mesh24=02:73:00:07:00:24\n\
+         PHY_mesh5=skein-7-mesh5\n\
+         MAC_mesh5=02:73:00:07:00:05\n\
+         MESH_MTU=1560\n\
+         BRIDGE_MAC=02:73:00:07:00:01\n\
+         BRIDGE_ADDRESS=10.73.7.1/16\n"
+    );
+    assert_eq!(SetupEnv { bands: &[] }.to_string(), "BANDS=\"\"\n");
+}

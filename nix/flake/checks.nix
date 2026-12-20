@@ -89,6 +89,19 @@
             simhostModule = self.nixosModules.simhost;
             nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
           };
+          vm-mesh-3 = import ../tests/vm/mesh-3.nix {
+            inherit pkgs;
+            skeinSim = skeinPkgs.rust.packages.skein-sim;
+            simhostModule = self.nixosModules.simhost;
+            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
+          };
+          # ADR-099: a node builds the crates from its own nixpkgs, which here is the flake's, so its
+          # binaries are the very derivations CI builds and caches.
+          node-rust-packages = import ../tests/node-rust-packages.nix {
+            inherit pkgs;
+            node = self.nixosConfigurations.sim-node.config.skein.staticMesh.package;
+            flake = skeinPkgs.rust.packages.skein-static-mesh;
+          };
           eval-disabled = import ../tests/eval-disabled.nix {
             inherit pkgs;
             inherit (inputs.nixpkgs.lib) nixosSystem;
