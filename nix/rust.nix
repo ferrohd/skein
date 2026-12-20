@@ -146,6 +146,14 @@ in
         cargoTestExtraArgs = "--workspace";
       }
     );
+    # Links in doc comments, private items' included: a link that does not resolve, or public docs that link a private
+    # item, is a rustdoc warning and fails the check (CARGO_BUILD_WARNINGS covers rustdoc too).
+    cargo-doc = craneLib.cargoDoc (
+      strictCheckArgs
+      // {
+        cargoDocExtraArgs = "--workspace --no-deps --document-private-items";
+      }
+    );
     # Advisories need network access and run in CI outside the sandbox (S0.07).
     cargo-deny = craneLib.cargoDeny commonArgs;
     rust-version = pkgs.runCommand "rust-version" { } (
