@@ -163,7 +163,7 @@ impl MeshCredentials {
 
 /// The node's antenna data and power request for one band, after A6. Feed loss above 3 dB is
 /// kept as configured; the TX power formula clamps it (ADR-060, S1.07).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BandSettings {
     pub(super) antenna_gain: Dbi,
     pub(super) feed_loss: Db,

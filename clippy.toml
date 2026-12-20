@@ -2,3 +2,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Product and protocol names that clippy::doc_markdown would otherwise want in backticks; ".." keeps clippy's own list.
 doc-valid-idents = ["GStreamer", "CoT", "ChaCha20", "SoC", "GeoJSON", ".."]
+# unwrap/expect are fine in tests, where a panic is the failure report (Cargo.toml, unwrap_used/expect_used).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+# Unit types whose operators saturate (crates/skein-common/src/units.rs), so their arithmetic is explicit already;
+# clippy names a type by its path inside its own crate and by its full path from the others.
+arithmetic-side-effects-allowed = [
+  "units::Decibels",
+  "skein_common::units::Decibels",
+]

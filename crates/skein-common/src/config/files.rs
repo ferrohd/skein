@@ -236,7 +236,7 @@ impl DefaultsFile {
         toml::from_str(text)
     }
 
-    fn sections(&mut self) -> ServiceSections {
+    const fn sections(&mut self) -> ServiceSections {
         ServiceSections {
             cot: self.cot.take(),
             ptt: self.ptt.take(),
@@ -254,7 +254,7 @@ impl NodeFile {
         toml::from_str(text)
     }
 
-    fn sections(&mut self) -> ServiceSections {
+    const fn sections(&mut self) -> ServiceSections {
         ServiceSections {
             cot: self.cot.take(),
             ptt: self.ptt.take(),

@@ -96,7 +96,12 @@ impl FromStr for MacAddress {
                 .next()
                 .filter(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
                 .ok_or_else(error)?;
-            *octet = u8::from_str_radix(part, 16).map_err(|_| error())?;
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "two hex digits always parse; the error names the text"
+            )]
+            let value = u8::from_str_radix(part, 16).map_err(|_| error())?;
+            *octet = value;
         }
         match parts.next() {
             None => Ok(Self(octets)),

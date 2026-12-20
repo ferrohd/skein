@@ -12,7 +12,7 @@
 //! uniform_below(b): draw words until x < 2^32 − (2^32 mod b); return x mod b
 //! ```
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use chacha20::ChaCha20;
 use chacha20::cipher::{KeyIvInit, StreamCipher};
@@ -99,7 +99,8 @@ impl WordSource for Keystream {
             self.refill();
         }
         let word = self.words[self.next];
-        self.next += 1;
+        // At most WORDS_PER_BLOCK: refilled above when it gets there.
+        self.next = self.next.saturating_add(1);
         word
     }
 }
@@ -107,7 +108,8 @@ impl WordSource for Keystream {
 /// A uniformly distributed integer below `bound`: words at or above the largest multiple of
 /// `bound` that fits in 2^32 are rejected, so every result is exactly equally likely.
 pub(super) fn uniform_below(bound: NonZeroU32, source: &mut impl WordSource) -> u32 {
-    let limit = WORD_SPAN - WORD_SPAN % u64::from(bound.get());
+    // The remainder is below `bound` ≤ 2^32 = WORD_SPAN, so the subtraction never saturates.
+    let limit = WORD_SPAN.saturating_sub(WORD_SPAN % NonZeroU64::from(bound));
     loop {
         let word = source.next_word();
         if u64::from(word) < limit {
@@ -118,13 +120,27 @@ pub(super) fn uniform_below(bound: NonZeroU32, source: &mut impl WordSource) -> 
 
 /// Durstenfeld's Fisher–Yates shuffle from the last position down.
 pub(super) fn shuffle<T>(items: &mut NonEmpty<T>, source: &mut impl WordSource) {
+    #[expect(
+        clippy::expect_used,
+        reason = "an invariant: at most 18 distinct 40 MHz pairs exist"
+    )]
     let count = u32::try_from(items.count().get()).expect(
         "chan-seq-v1 draws positions from 32-bit words; at most 18 distinct 40 MHz pairs exist",
     );
     for i in (1..count).rev() {
         let j = uniform_below(NonZeroU32::MIN.saturating_add(i), source);
-        items.swap(i as usize, j as usize);
+        items.swap(position(i), position(j));
     }
+}
+
+/// A drawn position as a list index.
+#[expect(
+    clippy::as_conversions,
+    reason = "u32 to usize widens (asserted below); std has no From for it"
+)]
+const fn position(n: u32) -> usize {
+    const { assert!(usize::BITS >= u32::BITS) };
+    n as usize
 }
 
 /// The `chan-seq-v1` order of `pairs` for `mesh_id`.

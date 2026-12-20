@@ -261,7 +261,7 @@ pub(super) struct Seconds(Duration);
 /// A number of seconds that is negative, not finite, or too large for a `Duration`.
 #[derive(Debug, Clone, Copy, PartialEq, Error)]
 #[error("{0} is not a number of seconds, 0 or more")]
-pub struct SecondsError(f64);
+pub(super) struct SecondsError(f64);
 
 impl Seconds {
     /// No time.
@@ -272,9 +272,12 @@ impl TryFrom<f64> for Seconds {
     type Error = SecondsError;
 
     fn try_from(s: f64) -> Result<Self, Self::Error> {
-        Duration::try_from_secs_f64(s)
-            .map(Self)
-            .map_err(|_| SecondsError(s))
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the error holds the value; Duration's says only which bound it misses"
+        )]
+        let duration = Duration::try_from_secs_f64(s).map_err(|_| SecondsError(s))?;
+        Ok(Self(duration))
     }
 }
 
@@ -292,7 +295,7 @@ pub(super) struct PositiveSeconds(Duration);
 /// A number of seconds that is not above 0, or too large for a `Duration`.
 #[derive(Debug, Clone, Copy, PartialEq, Error)]
 #[error("{0} is not a number of seconds above 0")]
-pub struct PositiveSecondsError(f64);
+pub(super) struct PositiveSecondsError(f64);
 
 impl TryFrom<f64> for PositiveSeconds {
     type Error = PositiveSecondsError;

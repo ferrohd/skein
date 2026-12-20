@@ -101,6 +101,10 @@ impl<'de> Deserialize<'de> for Destination {
                 f.write_str("a node ID, or \"internet\"")
             }
 
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "serde's errors take no source; invalid_value names the value and what is expected"
+            )]
             fn visit_i64<E: de::Error>(self, n: i64) -> Result<Destination, E> {
                 NodeId::try_from(n)
                     .map(Destination::Node)

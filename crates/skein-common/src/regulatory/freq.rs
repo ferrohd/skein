@@ -132,6 +132,10 @@ const HALF_CHANNEL: Khz = Khz::from_mhz(10);
 
 /// Centre of channel `n` above `base`. Saturates instead of wrapping; with the channel ranges of
 /// the types (≤ 200) the largest value is 6000 MHz.
+#[expect(
+    clippy::as_conversions,
+    reason = "u8 to u32 widens; From is not callable in a const fn"
+)]
 const fn centre(base: Khz, n: u8) -> Khz {
     Khz(base.0.saturating_add(SPACING.0.saturating_mul(n as u32)))
 }
@@ -219,8 +223,8 @@ impl TryFrom<u64> for Channel5 {
 
 /// Lower channel of a 5 GHz 40 MHz channel: 36 + 8k (36–140) or 149 + 8k (149–173).
 const fn is_on_raster_40(n: u8) -> bool {
-    (n >= 36 && n <= 140 && (n - 36).is_multiple_of(8))
-        || (n >= 149 && n <= 173 && (n - 149).is_multiple_of(8))
+    (n >= 36 && n <= 140 && n.abs_diff(36).is_multiple_of(8))
+        || (n >= 149 && n <= 173 && n.abs_diff(149).is_multiple_of(8))
 }
 
 /// A 5 GHz 40 MHz pair `[n, n + 4]` on the 802.11 raster, primary below secondary (`ht40=1`,

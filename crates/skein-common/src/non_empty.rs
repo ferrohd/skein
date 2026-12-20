@@ -67,10 +67,13 @@ impl<T> NonEmpty<T> {
             "position {high} outside a list of {}",
             self.count()
         );
-        match (low, high) {
+        // Position 0 is `head`; position n > 0 is `tail[n - 1]`.
+        match (low.checked_sub(1), high.checked_sub(1)) {
             _ if low == high => {}
-            (0, high) => std::mem::swap(&mut self.head, &mut self.tail[high - 1]),
-            (low, high) => self.tail.swap(low - 1, high - 1),
+            (None, Some(high)) => std::mem::swap(&mut self.head, &mut self.tail[high]),
+            (Some(low), Some(high)) => self.tail.swap(low, high),
+            // `high` is 0 only when `low` is too, which the first arm takes.
+            (_, None) => {}
         }
     }
 }

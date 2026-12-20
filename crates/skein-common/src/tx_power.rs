@@ -142,17 +142,8 @@ impl TxLevel {
     /// The highest level at or below `mbm` hundredths of a dBm, e.g. a channel's maximum from
     /// nl80211 (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER`); saturates at 255 dBm.
     #[must_use]
-    pub const fn from_mbm_floor(mbm: u32) -> Self {
-        let dbm = mbm / MBM_PER_DBM;
-        if dbm > u8::MAX as u32 {
-            Self(u8::MAX)
-        } else {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "checked against u8::MAX above"
-            )]
-            Self(dbm as u8)
-        }
+    pub fn from_mbm_floor(mbm: u32) -> Self {
+        Self(u8::try_from(mbm / MBM_PER_DBM).unwrap_or(u8::MAX))
     }
 
     /// The level in dBm.
@@ -163,14 +154,15 @@ impl TxLevel {
 
     /// The level in mBm, as nl80211 takes it (`NL80211_ATTR_WIPHY_TX_POWER_LEVEL`).
     #[must_use]
-    pub const fn mbm(self) -> u32 {
-        self.0 as u32 * MBM_PER_DBM
+    pub fn mbm(self) -> u32 {
+        // At most 255 × 100.
+        u32::from(self.0).saturating_mul(MBM_PER_DBM)
     }
 
     /// The level as a power.
     #[must_use]
-    pub const fn power(self) -> Dbm {
-        Dbm::from_whole(self.0 as i16)
+    pub fn power(self) -> Dbm {
+        Dbm::from_whole(i16::from(self.0))
     }
 }
 

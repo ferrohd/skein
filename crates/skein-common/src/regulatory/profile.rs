@@ -247,7 +247,7 @@ pub enum Dfs {
 
 impl Dfs {
     /// From the profile fields `dfs` and `cacS`; `cacS` has no meaning without DFS.
-    fn from_fields(dfs: bool, cac_s: u64) -> Self {
+    const fn from_fields(dfs: bool, cac_s: u64) -> Self {
         if dfs {
             Self::On {
                 cac: Duration::from_secs(cac_s),
@@ -337,7 +337,7 @@ impl Mountings {
 }
 
 /// `mesh24`: one fixed HE40 channel pair (05 §2.1).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(from = "RawMesh24")]
 pub struct Mesh24Band {
     channel: Channel24,
@@ -467,7 +467,7 @@ impl AllowedPairs {
 }
 
 /// `mesh5`: allowed pairs and how the operating one is chosen (05 §2.1).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(from = "RawMesh5")]
 pub struct Mesh5Band {
     pairs: AllowedPairs,
@@ -559,7 +559,7 @@ struct RawBands {
 }
 
 /// 802.11s link settings that are profile data (05 §2.1, ADR-040).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(from = "RawMeshLink")]
 pub struct LinkSettings {
     beacon_interval: TimeUnits,
@@ -710,7 +710,7 @@ struct RawProfile {
 }
 
 /// One regulatory profile as shipped in the image, checked by Nix at build time (05 §4).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(from = "RawProfile")]
 pub struct Profile {
     regdomain: Regdomain,
@@ -855,7 +855,7 @@ impl ProfileFileError {
 }
 
 /// The profiles shipped in the image: a closed set, `etsi` in v1 (05 §6 adds `fcc` and `ham-us`).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShippedProfiles {
     etsi: Profile,

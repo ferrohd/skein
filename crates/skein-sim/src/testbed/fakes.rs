@@ -74,7 +74,7 @@ pub(super) struct FakeRadios {
 impl Radios for FakeRadios {
     fn create(&mut self, radio: Radio) -> impl Future<Output = Result<Wiphy, PortError>> + Send {
         let wiphy = Wiphy(self.next);
-        self.next += 1;
+        self.next = self.next.checked_add(1).expect("fewer than 2^32 radios");
         ready(
             self.recorder
                 .record(Call::CreateRadio(radio))

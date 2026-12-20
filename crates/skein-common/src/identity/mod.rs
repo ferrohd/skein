@@ -9,6 +9,7 @@
 //! derived from the hardware.
 
 use std::fmt;
+use std::num::NonZeroU8;
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -29,7 +30,10 @@ const NODE_ID_MIN: u8 = 1;
 /// Largest node ID (04 §9).
 const NODE_ID_MAX: u8 = 254;
 /// Number of node IDs, the modulus of the suggestion (ADR-079).
-const NODE_ID_COUNT: u8 = NODE_ID_MAX - NODE_ID_MIN + 1;
+const NODE_ID_COUNT: NonZeroU8 = match NonZeroU8::new(NODE_ID_MAX - NODE_ID_MIN + 1) {
+    Some(count) => count,
+    None => panic!("there are node IDs"),
+};
 
 /// Node ID N, 1–254 (04 §9): `10.73.N.x` and the `NN` of the deterministic MACs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]

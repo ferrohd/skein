@@ -47,6 +47,10 @@ nix = { version = "0.31.4", default-features = false }
 # `deny`, not `forbid`: an FFI wrapper may lift it locally, with a reason (AGENTS.md).
 unsafe_code = "deny"
 missing_docs = "warn"
+# `pub` only where it leaves the crate; `pub(crate)` or narrower otherwise (proj-pub-crate-internal).
+unreachable_pub = "warn"
+# Every type can be logged and asserted on (api-common-traits).
+missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -59,6 +63,19 @@ allow_attributes_without_reason = "deny"
 undocumented_unsafe_blocks = "deny"
 # No `_` arm that would hide a new variant (pat-exhaustive-enum).
 wildcard_enum_match_arm = "warn"
+# Unit arithmetic is explicit (AGENTS.md, num-overflow-explicit): `checked_`/`saturating_`, so no result depends on
+# the build profile's overflow checks; and numbers convert with `From`/`TryFrom`, not `as` (num-cast-try-from).
+arithmetic_side_effects = "warn"
+as_conversions = "warn"
+# `unwrap`/`expect` only in tests (clippy.toml) or on an invariant stated in an `#[expect]` reason
+# (err-no-unwrap-prod, err-expect-bugs-only).
+unwrap_used = "warn"
+expect_used = "warn"
+# An error keeps its source (AGENTS.md "Errors", err-source-chain): `map_err(|_| …)` drops it.
+map_err_ignore = "warn"
+# Two nursery lints with no false positives here (lint-clippy-nursery-selected).
+missing_const_for_fn = "warn"
+derive_partial_eq_without_eq = "warn"
 
 # File and line in panic backtraces, without the types and variables only a debugger reads: smaller and faster dev
 # and check builds. Raise it per package (`[profile.dev.package.<name>] debug = 2`) when stepping through code.

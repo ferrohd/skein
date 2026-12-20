@@ -118,8 +118,11 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   the root `Cargo.toml` `[workspace.dependencies]`, so the workspace has one version of each; a crate writes
   `name.workspace = true` (adding `features` if needed), never its own version (`checks.workspace-deps`).
 - **Lints** live in `[workspace.lints]` (`Cargo.toml`, incl. `clippy::pedantic`); the checks fail on any warning,
-  including Cargo's own lints such as unused dependencies. Override one item with `#[expect(lint, reason = "…")]`
-  (`lint-expect-over-allow`); `#[allow(…, reason = "…")]` only for generated code.
+  including Cargo's own lints such as unused dependencies. Some rules here are lints too: `arithmetic_side_effects`
+  and `as_conversions` (*Unit arithmetic is explicit*), `unwrap_used`/`expect_used` outside tests
+  (`err-no-unwrap-prod`), `map_err_ignore` (*Errors*: keep the source), `unreachable_pub`. Override one item with
+  `#[expect(lint, reason = "…")]` (`lint-expect-over-allow`): an invariant, a bounded count, an error with nothing to
+  keep; `#[allow(…, reason = "…")]` only for generated code.
 - **Errors** (`err-thiserror-lib`, `err-source-chain`): `thiserror` enums; keep the source (`#[source]`/`#[from]`),
   never turn an error into a string inside another error; `anyhow` only in `main` and development tools. Errors that
   reach logs or metrics have `fn kind(&self) -> &'static str`, a stable low-cardinality label.

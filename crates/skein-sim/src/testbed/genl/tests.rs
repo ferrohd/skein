@@ -12,7 +12,8 @@ use super::*;
 
 /// An attribute's header: length with the 4-byte header, and type.
 fn header(value_len: u16, kind: u16) -> Vec<u8> {
-    [(value_len + 4).to_ne_bytes(), kind.to_ne_bytes()].concat()
+    let len = value_len.checked_add(4).expect("a short attribute");
+    [len.to_ne_bytes(), kind.to_ne_bytes()].concat()
 }
 
 fn emitted<F>(message: &Message<F>) -> Vec<u8> {

@@ -132,6 +132,10 @@ async fn connect_in(path: PathBuf) -> Result<(rtnetlink::Handle, JoinHandle<()>)
         .await
         .map_err(PortError::Task)?
     };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a thread's panic payload is not an error; the panic hook has printed it"
+    )]
     let (connection, handle, _) = made
         .map_err(|_| failed("connecting in", io::Error::other("its thread panicked")))?
         .map_err(|e| failed("connecting in", e))?;

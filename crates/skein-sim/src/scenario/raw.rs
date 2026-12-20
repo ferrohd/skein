@@ -84,7 +84,7 @@ pub(super) enum Trajectory {
 }
 
 /// `offset_s` when not given: the route starts at its first point.
-fn zero_seconds() -> Seconds {
+const fn zero_seconds() -> Seconds {
     Seconds::ZERO
 }
 

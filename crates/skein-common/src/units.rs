@@ -98,9 +98,13 @@ impl<U: Unit> Decibels<U> {
 
     /// A whole number of decibels (for constants from the plan).
     #[must_use]
+    #[expect(
+        clippy::as_conversions,
+        reason = "i16 to i32 widens; From is not callable in a const fn"
+    )]
     pub const fn from_whole(decibels: i16) -> Self {
-        // Lossless: |i16| × 100 fits in i32.
-        Self::from_hundredths(decibels as i32 * HUNDREDTHS)
+        // Never saturates: |i16| × 100 fits in i32.
+        Self::from_hundredths((decibels as i32).saturating_mul(HUNDREDTHS))
     }
 
     /// A value in hundredths of a decibel (mBm, mBi, mB).
@@ -198,6 +202,7 @@ fn to_hundredths(value: f64, rounding: Rounding) -> i32 {
     if exact {
         #[expect(
             clippy::cast_possible_truncation,
+            clippy::as_conversions,
             reason = "float-to-integer `as` saturates, which is the intended overflow behaviour"
         )]
         return nearest as i32;
@@ -207,6 +212,11 @@ fn to_hundredths(value: f64, rounding: Rounding) -> i32 {
 
 /// Hundredths in the exact binary value of the finite `value`, rounded in `rounding`'s direction,
 /// computed on its integer mantissa and exponent so no floating-point rounding is involved.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "bounded by binary64's fields: an 11-bit exponent, a 53-bit mantissa × 100 in u128, \
+              a magnitude at most i64::MAX"
+)]
 fn directed_hundredths(value: f64, rounding: Rounding) -> i32 {
     const FRACTION_BITS: u32 = 52;
     const EXPONENT_MASK: u64 = 0x7ff;
@@ -214,6 +224,7 @@ fn directed_hundredths(value: f64, rounding: Rounding) -> i32 {
     let bits = value.to_bits();
     let negative = value.is_sign_negative();
     let fraction = bits & ((1 << FRACTION_BITS) - 1);
+    #[expect(clippy::expect_used, reason = "an invariant: the mask keeps 11 bits")]
     let biased = i32::try_from((bits >> FRACTION_BITS) & EXPONENT_MASK)
         .expect("an 11-bit exponent fits in i32");
     // |value| = mantissa × 2^exponent (IEEE 754 binary64).
@@ -254,7 +265,7 @@ impl TimeUnits {
 
     /// The same time as a [`Duration`] (saturating at [`Duration::MAX`]).
     #[must_use]
-    pub fn as_duration(self) -> Duration {
+    pub const fn as_duration(self) -> Duration {
         Duration::from_micros(self.0.get().saturating_mul(1024))
     }
 }

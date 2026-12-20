@@ -155,7 +155,8 @@ impl Nla for Attribute {
             Self::U32(..) => size_of::<u32>(),
             Self::Flag(_) => 0,
             Self::Bytes(_, bytes) => bytes.len(),
-            Self::Text(_, text) => text.len() + 1,
+            // The terminating NUL.
+            Self::Text(_, text) => text.len().saturating_add(1),
             Self::Other(nla) => nla.value_len(),
         }
     }
@@ -249,6 +250,10 @@ impl Genl {
 
     /// Sends `request` and waits for the kernel's acknowledgement, whose code is returned: 0, or
     /// what a command returns on success (hwsim's `NEW_RADIO` returns the radio's ID).
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a negative code is the errno, which `to_io` keeps"
+    )]
     async fn acknowledged<F: Family>(&mut self, request: Message<F>) -> Result<u32, PortError> {
         let mut message = NetlinkMessage::from(GenlMessage::from_payload(request));
         message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
@@ -290,10 +295,10 @@ impl Radios for Genl {
         }
         let path = dir.join("index");
         let index = read(&path).await?;
-        let index = index.parse().map_err(|_| {
+        let index = index.parse().map_err(|e| {
             PortError::io(
-                format!("reading {}", path.display()),
-                io::Error::new(io::ErrorKind::InvalidData, index),
+                format!("reading {} ({index:?})", path.display()),
+                io::Error::new(io::ErrorKind::InvalidData, e),
             )
         })?;
         Ok(Wiphy(index))
@@ -304,8 +309,11 @@ impl Radios for Genl {
         let file = File::open(&path)
             .await
             .map_err(|e| PortError::io(format!("opening {}", path.display()), e))?;
-        let fd = u32::try_from(file.as_raw_fd()).map_err(|_| {
-            PortError::io(format!("moving {radio}"), io::Error::other("negative fd"))
+        let fd = u32::try_from(file.as_raw_fd()).map_err(|e| {
+            PortError::io(
+                format!("moving {radio}: the namespace's file descriptor is negative"),
+                io::Error::other(e),
+            )
         })?;
         self.acknowledged(set_wiphy_netns(wiphy, fd)).await?;
         drop(file);

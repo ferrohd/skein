@@ -203,10 +203,14 @@ fn log_to_stderr() {
 fn run_failure(error: &RunError) -> Failure {
     let mut text = chain(error);
     let undone: Vec<&dyn Error> = match error {
-        RunError::Setup(failed) => failed.rollback.iter().map(|e| e as &dyn Error).collect(),
-        RunError::Teardown(failed) => failed.0.iter().map(|e| e as &dyn Error).collect(),
+        RunError::Setup(failed) => failed
+            .rollback
+            .iter()
+            .map(|e| -> &dyn Error { e })
+            .collect(),
+        RunError::Teardown(failed) => failed.0.iter().map(|e| -> &dyn Error { e }).collect(),
         RunError::Clean(skein_sim::testbed::CleanFailed::Remove(failures)) => {
-            failures.iter().map(|e| e as &dyn Error).collect()
+            failures.iter().map(|e| -> &dyn Error { e }).collect()
         }
         RunError::Lock(_) | RunError::Connect(_) | RunError::Clean(_) => Vec::new(),
     };

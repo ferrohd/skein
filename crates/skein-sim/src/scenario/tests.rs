@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests of scenario parsing and expansion on scenario texts.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "line numbers and the property's own count of group shares, on small values; an \
+              overflow would fail the test"
+)]
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;

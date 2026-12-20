@@ -4,6 +4,10 @@
 //! Tests of `chan-seq-v1`: RFC 8439 keystream layout, golden vectors from the independent Python
 //! reference (`tools/chan-seq-reference`, kept current by `checks.rust-fixtures`), exact
 //! uniformity of the shuffle, and χ² uniformity over many mesh IDs (V-REG-14, A-REG-2).
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "counts of test samples; an overflow would fail the test"
+)]
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -344,7 +348,7 @@ fn the_uniformity_test_detects_a_biased_shuffle() {
         let mut words = Keystream::new(&Seed::derive(id));
         let bound = NonZeroU32::new(3).expect("non-zero");
         for i in 0..items.len() {
-            let j = uniform_below(bound, &mut words) as usize;
+            let j = usize::try_from(uniform_below(bound, &mut words)).expect("below 3");
             items.swap(i, j);
         }
         items

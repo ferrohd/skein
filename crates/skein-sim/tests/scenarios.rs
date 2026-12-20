@@ -3,6 +3,10 @@
 
 //! The example scenarios in `tests/scenarios/` (S2.05a and S2.05b acceptance), loaded from their
 //! files, and the `skein-sim check` command on them.
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside a #[test], which clippy.toml's allow-expect-in-tests does not cover"
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,7 +38,7 @@ fn count(n: u8) -> NodeCount {
     NodeCount::try_from(i64::from(n)).expect("test node count")
 }
 
-fn id(n: u8) -> NodeId {
+const fn id(n: u8) -> NodeId {
     NodeId::new(n).expect("test node ID")
 }
 
