@@ -6,15 +6,13 @@
 //! keys rejected, so an error names the file; then they are merged field by field, `node.toml`
 //! winning. Required values are checked after the merge (`super::assess`).
 
-use std::fmt;
-use std::str::FromStr;
-
 use serde::Deserialize;
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use toml::{Table, Value};
 
 use super::values::{Callsign, MeshName};
 use crate::identity::NodeId;
-use crate::name::{UnknownName, parse_name};
+use crate::name::{TextForm, UnknownName};
 use crate::regulatory::{Band, Mounting, ProfileName};
 use crate::units::{Db, Dbi, Dbm};
 
@@ -76,64 +74,38 @@ impl<T> Radios<T> {
 }
 
 /// The `node.toml` sections that belong to other services. They stay raw tables until the task
-/// that implements each service types them (ADR-076).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// that implements each service types them (ADR-076). The text form is the section name in the TOML
+/// files.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 pub enum Section {
     /// `[cot]`, `skein-cotd`.
+    #[strum(to_string = "cot")]
     Cot,
     /// `[ptt]`, `skein-pttd`.
+    #[strum(to_string = "ptt")]
     Ptt,
     /// `[audio]`, `skein-pttd` (NATO 6-pin accessory power).
+    #[strum(to_string = "audio")]
     Audio,
     /// `[video]`, `skein-videod`.
+    #[strum(to_string = "video")]
     Video,
     /// `[qos]`, `skein-radiod` (tc caps).
+    #[strum(to_string = "qos")]
     Qos,
     /// `[gateway]`, `skein-radiod` (gateway).
+    #[strum(to_string = "gateway")]
     Gateway,
     /// `[eud]`, `skein-eudd` and `skein-cotd`.
+    #[strum(to_string = "eud")]
     Eud,
 }
 
-impl Section {
-    /// Every section; with [`Self::as_str`] the only list of names (parsing and printing).
-    pub const ALL: [Self; 7] = [
-        Self::Cot,
-        Self::Ptt,
-        Self::Audio,
-        Self::Video,
-        Self::Qos,
-        Self::Gateway,
-        Self::Eud,
-    ];
-
-    /// The section name in the TOML files.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Cot => "cot",
-            Self::Ptt => "ptt",
-            Self::Audio => "audio",
-            Self::Video => "video",
-            Self::Qos => "qos",
-            Self::Gateway => "gateway",
-            Self::Eud => "eud",
-        }
-    }
-}
-
-impl fmt::Display for Section {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for Section {
-    type Err = UnknownName;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        parse_name("section", &Self::ALL, Self::as_str, s)
-    }
+impl TextForm for Section {
+    const WHAT: &'static str = "section";
 }
 
 /// The raw service sections of one file or of the merge. Listed in each file struct rather than

@@ -3,6 +3,8 @@
 
 //! Tests of the names and addresses of the testbed (ADR-093, 04 §9).
 
+use strum::VariantArray;
+
 use super::*;
 
 fn id(n: u8) -> NodeId {
@@ -77,7 +79,7 @@ fn an_attached_eud_is_up_and_a_node_without_an_eud_has_one_namespace_and_no_link
 #[test]
 fn a_radio_tells_its_node_and_band_by_its_address() {
     for node in NodeId::all() {
-        for band in Band::ALL {
+        for &band in Band::VARIANTS {
             let radio = Radio::new(node, band);
             let role = match band {
                 Band::Mesh24 => MacRole::Mesh24,
@@ -94,7 +96,7 @@ fn every_name_fits_the_kernel_and_every_namespace_name_parses_back() {
         for netns in [Netns::Node(node), Netns::Eud(node)] {
             assert_eq!(Netns::parse(&netns.to_string()), Some(netns), "{netns}");
         }
-        for band in Band::ALL {
+        for &band in Band::VARIANTS {
             let name = Radio::new(node, band).to_string();
             assert!(name.len() <= WIPHY_NAME_MAX, "{name}");
             // cfg80211 refuses `phy<N>` names (cfg80211_dev_check_name).

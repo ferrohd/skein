@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Text forms of enums: each enum keeps one list of variants that drives parsing and printing
-//! (AGENTS.md "Enums with a text form").
+//! Text forms of enums (AGENTS.md "Enums with a text form", ADR-094): strum derives parsing
+//! (`EnumString`) and printing (`Display`, `IntoStaticStr`) from each variant's `to_string`
+//! attribute, the one list of names, and `VariantArray` lists the variants for the round-trip
+//! tests. A failed parse is an [`UnknownName`] that says what was being parsed (`TextForm`).
 
 use thiserror::Error;
 
@@ -14,18 +16,39 @@ pub struct UnknownName {
     name: String,
 }
 
-/// Parses `name` against the text forms of `all`.
-pub(crate) fn parse_name<T: Copy>(
-    what: &'static str,
-    all: &[T],
-    as_str: fn(T) -> &'static str,
-    name: &str,
-) -> Result<T, UnknownName> {
-    all.iter()
-        .copied()
-        .find(|&v| as_str(v) == name)
-        .ok_or_else(|| UnknownName {
-            what,
+impl UnknownName {
+    /// `name` is not a `T`: strum's `parse_err_fn` of every enum with a text form.
+    pub(crate) fn of<T: TextForm>(name: &str) -> Self {
+        Self {
+            what: T::WHAT,
             name: name.to_owned(),
-        })
+        }
+    }
+}
+
+/// An enum with a text form.
+pub(crate) trait TextForm {
+    /// What its values are, in [`UnknownName`]: `unknown mounting "x"`.
+    const WHAT: &'static str;
+}
+
+/// The check every enum with a text form runs in its round-trip test.
+#[cfg(test)]
+pub(crate) fn assert_text_forms<T>(texts: &[&str])
+where
+    T: strum::VariantArray
+        + Copy
+        + std::fmt::Debug
+        + std::fmt::Display
+        + PartialEq
+        + std::str::FromStr<Err = UnknownName>
+        + Into<&'static str>,
+{
+    let printed: Vec<String> = T::VARIANTS.iter().map(ToString::to_string).collect();
+    assert_eq!(printed, texts, "{}", std::any::type_name::<T>());
+    for &variant in T::VARIANTS {
+        let text: &'static str = variant.into();
+        assert_eq!(text, variant.to_string(), "{variant:?}");
+        assert_eq!(text.parse::<T>(), Ok(variant), "{variant:?}");
+    }
 }

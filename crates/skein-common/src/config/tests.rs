@@ -6,9 +6,11 @@
 
 use proptest::prelude::*;
 use serde_json::Value as Json;
+use strum::VariantArray;
 use toml::Table;
 
 use super::*;
+use crate::name::assert_text_forms;
 use crate::regulatory::Mounting;
 use crate::tx_power::{self, Limit, PowerLimits, TxLevel};
 use crate::units::{Db, Dbi, Dbm};
@@ -544,7 +546,7 @@ fn radio_cases_of_the_nix_checks_give_the_same_verdict() {
         }
         let defaults = toml::to_string(&defaults).expect("serialisable");
         let a = assess_all(&defaults, Some(&ground), Some(PASSPHRASE), PROFILES);
-        for band in Band::ALL {
+        for &band in Band::VARIANTS {
             let verdict = match band {
                 Band::Mesh24 => outcome(&a.mesh24()),
                 Band::Mesh5 => outcome(&a.mesh5()),
@@ -706,7 +708,7 @@ fn load_treats_missing_operator_files_as_a_fresh_node() {
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 
-/// Position of each variant in `ALL`; the exhaustive match stops compiling when one is added.
+/// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
 fn mounting_index(m: Mounting) -> usize {
     match m {
         Mounting::Ground => 0,
@@ -728,14 +730,14 @@ fn section_index(s: Section) -> usize {
 
 #[test]
 fn mounting_and_section_names_round_trip() {
-    for (i, m) in Mounting::ALL.into_iter().enumerate() {
-        assert_eq!(mounting_index(m), i, "Mounting::ALL order");
-        assert_eq!(m.as_str().parse(), Ok(m), "{m}");
+    for (i, &m) in Mounting::VARIANTS.iter().enumerate() {
+        assert_eq!(mounting_index(m), i, "Mounting::VARIANTS order");
     }
-    for (i, s) in Section::ALL.into_iter().enumerate() {
-        assert_eq!(section_index(s), i, "Section::ALL order");
-        assert_eq!(s.as_str().parse(), Ok(s), "{s}");
+    assert_text_forms::<Mounting>(&["ground", "uas"]);
+    for (i, &s) in Section::VARIANTS.iter().enumerate() {
+        assert_eq!(section_index(s), i, "Section::VARIANTS order");
     }
+    assert_text_forms::<Section>(&["cot", "ptt", "audio", "video", "qos", "gateway", "eud"]);
     assert!("Ground".parse::<Mounting>().is_err());
 }
 
@@ -749,8 +751,8 @@ proptest! {
     #[test]
     fn merge_takes_the_override_else_the_default(
         d_id in proptest::option::of(1u8..=254), o_id in proptest::option::of(1u8..=254),
-        d_mount in proptest::option::of(prop::sample::select(Mounting::ALL.to_vec())),
-        o_mount in proptest::option::of(prop::sample::select(Mounting::ALL.to_vec())),
+        d_mount in proptest::option::of(prop::sample::select(Mounting::VARIANTS)),
+        o_mount in proptest::option::of(prop::sample::select(Mounting::VARIANTS)),
         o_gain in proptest::option::of(-5.0f64..20.0), o_loss in proptest::option::of(-1.0f64..6.0),
         d_tx in proptest::option::of(0.0f64..30.0), o_tx in proptest::option::of(0.0f64..30.0),
     ) {

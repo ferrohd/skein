@@ -11,6 +11,7 @@ use std::net::Ipv4Addr;
 
 use proptest::prelude::*;
 use serde_json::Value as Json;
+use strum::VariantArray;
 
 use super::*;
 
@@ -150,7 +151,7 @@ fn a_prefix_longer_than_32_bits_is_refused() {
     let _ = Ipv4Prefix::new(Ipv4Addr::UNSPECIFIED, 33);
 }
 
-/// Position of each variant in `ALL`; the exhaustive match stops compiling when one is added.
+/// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
 fn role_index(role: MacRole) -> usize {
     match role {
         MacRole::Mesh24 => 0,
@@ -173,8 +174,8 @@ fn the_macs_match_04_section_9() {
     ] {
         assert_eq!(id.mac(role).to_string(), text, "{role:?}");
     }
-    for (i, role) in MacRole::ALL.into_iter().enumerate() {
-        assert_eq!(role_index(role), i, "MacRole::ALL order");
+    for (i, &role) in MacRole::VARIANTS.iter().enumerate() {
+        assert_eq!(role_index(role), i, "MacRole::VARIANTS order");
     }
 }
 
@@ -182,7 +183,7 @@ fn the_macs_match_04_section_9() {
 fn every_skein_mac_decodes_to_its_node_and_role() {
     let mut seen = BTreeSet::new();
     for id in NodeId::all() {
-        for role in MacRole::ALL {
+        for &role in MacRole::VARIANTS {
             let address = id.mac(role);
             assert_eq!(address.decode(), Some((id, role)), "{address}");
             assert!(address.is_locally_administered(), "{address}");
@@ -190,7 +191,7 @@ fn every_skein_mac_decodes_to_its_node_and_role() {
             assert!(seen.insert(address), "{address} unique");
         }
     }
-    assert_eq!(seen.len(), 254 * MacRole::ALL.len());
+    assert_eq!(seen.len(), 254 * MacRole::VARIANTS.len());
 }
 
 #[test]
@@ -213,7 +214,7 @@ fn foreign_macs_do_not_decode() {
 #[test]
 fn only_mesh_macs_name_an_originator() {
     let id = node(9);
-    for role in MacRole::ALL {
+    for &role in MacRole::VARIANTS {
         let expected = match role {
             MacRole::Mesh24 | MacRole::Mesh5 => Some(id),
             MacRole::Bridge | MacRole::UsbDevice | MacRole::UsbHostFallback => None,

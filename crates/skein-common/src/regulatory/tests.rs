@@ -9,8 +9,10 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use strum::VariantArray;
 
 use super::*;
+use crate::name::assert_text_forms;
 use crate::units::Dbm;
 
 const FIXTURE: &str = include_str!("../../tests/fixtures/profiles.json");
@@ -276,8 +278,8 @@ fn unreadable_files_get_a_stable_kind() {
     assert_eq!(kind("{}"), Err("profile-file-data"));
 }
 
-/// Position of each variant in `ALL`. The exhaustive match stops compiling when a variant is
-/// added, so `ALL` and the text forms cannot silently miss it.
+/// Position of each variant in `VARIANTS`. The exhaustive match stops compiling when a variant is
+/// added, so this test and its table of text forms must name it.
 fn profile_name_index(name: ProfileName) -> usize {
     match name {
         ProfileName::Etsi => 0,
@@ -308,38 +310,32 @@ fn band_index(band: Band) -> usize {
 
 #[test]
 fn every_text_enum_round_trips_through_its_names() {
-    for (i, name) in ProfileName::ALL.into_iter().enumerate() {
-        assert_eq!(profile_name_index(name), i, "ProfileName::ALL order");
-        assert_eq!(name.as_str().parse(), Ok(name), "{name}");
-        assert_eq!(
-            serde_json::from_value::<ProfileName>(json!(name.as_str())).ok(),
-            Some(name),
-            "{name}"
-        );
+    for (i, &name) in ProfileName::VARIANTS.iter().enumerate() {
+        assert_eq!(profile_name_index(name), i, "ProfileName::VARIANTS order");
+        let parsed = serde_json::from_value::<ProfileName>(json!(name.to_string())).ok();
+        assert_eq!(parsed, Some(name), "{name}");
     }
-    for (i, regdb) in Regdb::ALL.into_iter().enumerate() {
-        assert_eq!(regdb_index(regdb), i, "Regdb::ALL order");
-        assert_eq!(regdb.as_str().parse(), Ok(regdb), "{regdb}");
-        assert_eq!(
-            serde_json::from_value::<Regdb>(json!(regdb.as_str())).ok(),
-            Some(regdb),
-            "{regdb}"
-        );
+    assert_text_forms::<ProfileName>(&["etsi", "fcc", "ham-us"]);
+    for (i, &regdb) in Regdb::VARIANTS.iter().enumerate() {
+        assert_eq!(regdb_index(regdb), i, "Regdb::VARIANTS order");
+        let parsed = serde_json::from_value::<Regdb>(json!(regdb.to_string())).ok();
+        assert_eq!(parsed, Some(regdb), "{regdb}");
     }
-    for (i, selection) in ChannelSelection::ALL.into_iter().enumerate() {
+    assert_text_forms::<Regdb>(&["upstream", "skein-ham"]);
+    for (i, &selection) in ChannelSelection::VARIANTS.iter().enumerate() {
         assert_eq!(
             channel_selection_index(selection),
             i,
-            "ChannelSelection::ALL order"
+            "ChannelSelection::VARIANTS order"
         );
-        assert_eq!(selection.as_str().parse(), Ok(selection), "{selection}");
-        let parsed = serde_json::from_value::<ChannelSelection>(json!(selection.as_str())).ok();
+        let parsed = serde_json::from_value::<ChannelSelection>(json!(selection.to_string())).ok();
         assert_eq!(parsed, Some(selection), "{selection}");
     }
-    for (i, band) in Band::ALL.into_iter().enumerate() {
-        assert_eq!(band_index(band), i, "Band::ALL order");
-        assert_eq!(band.as_str().parse(), Ok(band), "{band}");
+    assert_text_forms::<ChannelSelection>(&["hash(meshId)"]);
+    for (i, &band) in Band::VARIANTS.iter().enumerate() {
+        assert_eq!(band_index(band), i, "Band::VARIANTS order");
     }
+    assert_text_forms::<Band>(&["mesh24", "mesh5"]);
 }
 
 #[test]

@@ -14,9 +14,10 @@
 //! is exact in hundredths of a dB ([`crate::units`]).
 
 use std::fmt;
-use std::str::FromStr;
 
-use crate::name::{UnknownName, parse_name};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+
+use crate::name::{TextForm, UnknownName};
 use crate::units::{Db, Dbi, Dbm};
 
 /// The highest feed loss the formula counts (B15, ADR-060 item 6, 05 §2.2): an overstated loss
@@ -57,52 +58,40 @@ impl PowerLimits {
 }
 
 /// A term of the formula. The order of the variants is the order reported when terms tie:
-/// regulatory limits first, so the operator learns what cannot be raised (ADR-080).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// regulatory limits first, so the operator learns what cannot be raised (ADR-080). The text form
+/// is e.g. a metrics label.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 pub enum Limit {
     /// `max_EIRP − antenna_gain + feed_loss`.
+    #[strum(to_string = "max-eirp")]
     MaxEirp,
     /// The profile's conducted-power cap.
+    #[strum(to_string = "max-conducted")]
     MaxConducted,
     /// The highest power the card allows on the channel.
+    #[strum(to_string = "card-max")]
     CardMax,
     /// `tx_power_dbm` in `node.toml`.
+    #[strum(to_string = "requested")]
     Requested,
 }
 
-impl Limit {
-    /// Every term in tie order; with [`Self::as_str`] the only list of text forms.
-    pub const ALL: [Self; 4] = [
-        Self::MaxEirp,
-        Self::MaxConducted,
-        Self::CardMax,
-        Self::Requested,
-    ];
-
-    /// The text form, e.g. a metrics label.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::MaxEirp => "max-eirp",
-            Self::MaxConducted => "max-conducted",
-            Self::CardMax => "card-max",
-            Self::Requested => "requested",
-        }
-    }
-}
-
-impl fmt::Display for Limit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for Limit {
-    type Err = UnknownName;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        parse_name("TX power limit", &Self::ALL, Self::as_str, s)
-    }
+impl TextForm for Limit {
+    const WHAT: &'static str = "TX power limit";
 }
 
 /// The power a term allows and which term it is. The derived order is the formula's: lower power

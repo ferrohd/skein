@@ -14,8 +14,10 @@ use std::collections::BTreeMap;
 
 use proptest::prelude::*;
 use serde::Deserialize;
+use strum::VariantArray;
 
 use super::*;
+use crate::name::assert_text_forms;
 
 const POWER_LIMITS: &str = include_str!("../../tests/fixtures/power-limits.json");
 
@@ -437,7 +439,7 @@ fn tx_levels_are_whole_non_negative_dbm() {
     assert_eq!(level.to_string(), "22 dBm");
 }
 
-/// Position of each variant in `ALL`; the exhaustive match stops compiling when one is added.
+/// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
 fn limit_index(limit: Limit) -> usize {
     match limit {
         Limit::MaxEirp => 0,
@@ -449,11 +451,14 @@ fn limit_index(limit: Limit) -> usize {
 
 #[test]
 fn limit_names_round_trip_and_all_is_the_tie_order() {
-    for (i, limit) in Limit::ALL.into_iter().enumerate() {
-        assert_eq!(limit_index(limit), i, "Limit::ALL order");
-        assert_eq!(limit.as_str().parse(), Ok(limit), "{limit}");
+    for (i, &limit) in Limit::VARIANTS.iter().enumerate() {
+        assert_eq!(limit_index(limit), i, "Limit::VARIANTS order");
     }
-    assert!(Limit::ALL.is_sorted(), "the derived order is the tie order");
+    assert_text_forms::<Limit>(&["max-eirp", "max-conducted", "card-max", "requested"]);
+    assert!(
+        Limit::VARIANTS.is_sorted(),
+        "the derived order is the tie order"
+    );
     assert!("eirp".parse::<Limit>().is_err());
 }
 
