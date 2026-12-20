@@ -15,26 +15,25 @@
       file = "0002-per-complete-the-free-distances-drop-the-unused-4-5-.patch";
       issue = 198;
       purpose = "the free distance of the 5/6 code, which per() read past its array; the dead 4/5 code dropped";
-      # The fork's pull request, once offered.
-      upstream = null;
+      upstream = "https://github.com/ramonfontes/wmediumd/pull/23";
     }
     {
       file = "0003-Use-the-HT-and-VHT-rate-of-each-attempt.patch";
       issue = 198;
       purpose = "HT/VHT rates: error probability, airtime and receive rate per MCS, SNR over 20 MHz (08 §2.2)";
-      upstream = null;
+      upstream = "https://github.com/ramonfontes/wmediumd/pull/23";
     }
     {
       file = "0004-Apply-the-link-to-unicast-management-frames.patch";
       issue = 205;
       purpose = "unicast management frames get ACKs, retries and the link's error probability (08 §2.3)";
-      upstream = null;
+      upstream = "https://github.com/ramonfontes/wmediumd/pull/24";
     }
     {
       file = "0005-Zero-new-stations.patch";
       issue = 209;
       purpose = "stations start zeroed: path-loss SNRs no longer read an uninitialised frequency (08 §2.3)";
-      upstream = null;
+      upstream = "https://github.com/ramonfontes/wmediumd/pull/25";
     }
   ];
 }
