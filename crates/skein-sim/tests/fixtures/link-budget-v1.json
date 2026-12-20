@@ -1,0 +1,415 @@
+{
+  "algorithm": "sim-rng-v1",
+  "budgets": [
+    {
+      "distanceM": 0.0,
+      "exponent": 3.0,
+      "frequencyKhz": 2412000,
+      "pathLossDb": 40.09532929124565,
+      "receivedDbm": -15.095329291245648,
+      "rxFeedLossDb": 0.0,
+      "rxGainDbi": 5.0,
+      "rxPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "shadowingDb": 6.0,
+      "snrDb": 76,
+      "txFeedLossDb": 0.0,
+      "txGainDbi": 5.0,
+      "txPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "txPowerDbm": 15.0,
+      "z": 0.0
+    },
+    {
+      "distanceM": 0.5,
+      "exponent": 3.0,
+      "frequencyKhz": 2412000,
+      "pathLossDb": 40.09532929124565,
+      "receivedDbm": -15.095329291245648,
+      "rxFeedLossDb": 0.0,
+      "rxGainDbi": 5.0,
+      "rxPosition": [
+        0.5,
+        0.0,
+        1.5
+      ],
+      "shadowingDb": 6.0,
+      "snrDb": 76,
+      "txFeedLossDb": 0.0,
+      "txGainDbi": 5.0,
+      "txPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "txPowerDbm": 15.0,
+      "z": 0.0
+    },
+    {
+      "distanceM": 1.0,
+      "exponent": 3.0,
+      "frequencyKhz": 2412000,
+      "pathLossDb": 40.09532929124565,
+      "receivedDbm": -15.095329291245648,
+      "rxFeedLossDb": 0.0,
+      "rxGainDbi": 5.0,
+      "rxPosition": [
+        1.0,
+        0.0,
+        1.5
+      ],
+      "shadowingDb": 6.0,
+      "snrDb": 76,
+      "txFeedLossDb": 0.0,
+      "txGainDbi": 5.0,
+      "txPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "txPowerDbm": 15.0,
+      "z": 0.0
+    },
+    {
+      "distanceM": 10.0,
+      "exponent": 3.0,
+      "frequencyKhz": 2412000,
+      "pathLossDb": 70.09532929124565,
+      "receivedDbm": -37.59532929124565,
+      "rxFeedLossDb": 0.0,
+      "rxGainDbi": 5.0,
+      "rxPosition": [
+        10.0,
+        0.0,
+        1.5
+      ],
+      "shadowingDb": 6.0,
+      "snrDb": 53,
+      "txFeedLossDb": 0.0,
+      "txGainDbi": 5.0,
+      "txPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "txPowerDbm": 15.0,
+      "z": -1.25
+    },
+    {
+      "distanceM": 150.0,
+      "exponent": 3.0,
+      "frequencyKhz": 2412000,
+      "pathLossDb": 105.37806706291609,
+      "receivedDbm": -84.45498989342435,
+      "rxFeedLossDb": 0.0,
+      "rxGainDbi": 5.0,
+      "rxPosition": [
+        150.0,
+        0.0,
+        1.5
+      ],
+      "shadowingDb": 6.0,
+      "snrDb": 7,
+      "txFeedLossDb": 0.0,
+      "txGainDbi": 5.0,
+      "txPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "txPowerDbm": 15.0,
+      "z": 0.6794871384180443
+    },
+    {
+      "distanceM": 0.0,
+      "exponent": 3.3,
+      "frequencyKhz": 5500000,
+      "pathLossDb": 47.25503701176825,
+      "receivedDbm": -15.255037011768252,
+      "rxFeedLossDb": 0.0,
+      "rxGainDbi": 5.0,
+      "rxPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "shadowingDb": 8.0,
+      "snrDb": 76,
+      "txFeedLossDb": 0.0,
+      "txGainDbi": 5.0,
+      "txPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "txPowerDbm": 22.0,
+      "z": 0.0
+    },
+    {
+      "distanceM": 0.5,
+      "exponent": 3.3,
+      "frequencyKhz": 5500000,
+      "pathLossDb": 47.25503701176825,
+      "receivedDbm": -15.255037011768252,
+      "rxFeedLossDb": 0.0,
+      "rxGainDbi": 5.0,
+      "rxPosition": [
+        0.5,
+        0.0,
+        1.5
+      ],
+      "shadowingDb": 8.0,
+      "snrDb": 76,
+      "txFeedLossDb": 0.0,
+      "txGainDbi": 5.0,
+      "txPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "txPowerDbm": 22.0,
+      "z": 0.0
+    },
+    {
+      "distanceM": 1.0,
+      "exponent": 3.3,
+      "frequencyKhz": 5500000,
+      "pathLossDb": 47.25503701176825,
+      "receivedDbm": -15.255037011768252,
+      "rxFeedLossDb": 0.0,
+      "rxGainDbi": 5.0,
+      "rxPosition": [
+        1.0,
+        0.0,
+        1.5
+      ],
+      "shadowingDb": 8.0,
+      "snrDb": 76,
+      "txFeedLossDb": 0.0,
+      "txGainDbi": 5.0,
+      "txPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "txPowerDbm": 22.0,
+      "z": 0.0
+    },
+    {
+      "distanceM": 10.0,
+      "exponent": 3.3,
+      "frequencyKhz": 5500000,
+      "pathLossDb": 80.25503701176825,
+      "receivedDbm": -38.25503701176825,
+      "rxFeedLossDb": 0.0,
+      "rxGainDbi": 5.0,
+      "rxPosition": [
+        10.0,
+        0.0,
+        1.5
+      ],
+      "shadowingDb": 8.0,
+      "snrDb": 53,
+      "txFeedLossDb": 0.0,
+      "txGainDbi": 5.0,
+      "txPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "txPowerDbm": 22.0,
+      "z": -1.25
+    },
+    {
+      "distanceM": 150.0,
+      "exponent": 3.3,
+      "frequencyKhz": 5500000,
+      "pathLossDb": 119.06604856060574,
+      "receivedDbm": -92.5019456679501,
+      "rxFeedLossDb": 0.0,
+      "rxGainDbi": 5.0,
+      "rxPosition": [
+        150.0,
+        0.0,
+        1.5
+      ],
+      "shadowingDb": 8.0,
+      "snrDb": -2,
+      "txFeedLossDb": 0.0,
+      "txGainDbi": 5.0,
+      "txPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "txPowerDbm": 22.0,
+      "z": 0.6794871384180443
+    },
+    {
+      "distanceM": 716.5584414407523,
+      "exponent": 3.0,
+      "frequencyKhz": 2412000,
+      "pathLossDb": 125.75287778894209,
+      "receivedDbm": -95.5536627198151,
+      "rxFeedLossDb": 1.5,
+      "rxGainDbi": 8.0,
+      "rxPosition": [
+        0.0,
+        0.0,
+        4.0
+      ],
+      "shadowingDb": 6.0,
+      "snrDb": -5,
+      "txFeedLossDb": 0.0,
+      "txGainDbi": 5.0,
+      "txPosition": [
+        500.0,
+        500.0,
+        120.0
+      ],
+      "txPowerDbm": 15.0,
+      "z": -0.6165358448544985
+    },
+    {
+      "distanceM": 100.0,
+      "exponent": 3.3,
+      "frequencyKhz": 5660000,
+      "pathLossDb": 113.50411184564881,
+      "receivedDbm": -102.15411184564883,
+      "rxFeedLossDb": 0.3,
+      "rxGainDbi": 2.15,
+      "rxPosition": [
+        80.0,
+        60.0,
+        1.5
+      ],
+      "shadowingDb": 8.0,
+      "snrDb": -11,
+      "txFeedLossDb": 4.5,
+      "txGainDbi": 8.0,
+      "txPosition": [
+        0.0,
+        0.0,
+        1.5
+      ],
+      "txPowerDbm": 22.0,
+      "z": 2.0
+    }
+  ],
+  "streams": [
+    {
+      "normal": -1.101493950177433,
+      "parts": [
+        1,
+        2
+      ],
+      "purpose": "shadowing",
+      "seed": 0,
+      "uniformSteps": [
+        7967305265793915,
+        3052729822859466,
+        137650048844700
+      ],
+      "words": [
+        3799105976,
+        3492760443,
+        1455655515,
+        212848842,
+        65637613,
+        641975196,
+        2777355381,
+        2700218503,
+        1864597508,
+        2049816889,
+        4104897051,
+        1492377087,
+        3154704353,
+        2279222779,
+        3510033885,
+        176048462,
+        1390976145,
+        4226670542,
+        1349613153,
+        1568114101
+      ]
+    },
+    {
+      "normal": 0.6794871384180443,
+      "parts": [
+        1,
+        4
+      ],
+      "purpose": "shadowing",
+      "seed": 7,
+      "uniformSteps": [
+        2265373897847093,
+        670229303854860,
+        7152117725407402
+      ],
+      "words": [
+        1080214184,
+        1987506485,
+        319588909,
+        3952281356,
+        3410395504,
+        745154730,
+        1331465707,
+        3200241215,
+        3411806617,
+        694446529,
+        829392637,
+        247701564,
+        717330215,
+        2653497644,
+        2749208419,
+        2318655713,
+        833496053,
+        2496314458,
+        937162017,
+        1305016739
+      ]
+    },
+    {
+      "normal": -1.441400976847753,
+      "parts": [
+        253,
+        254
+      ],
+      "purpose": "shadowing",
+      "seed": 18446744073709551615,
+      "uniformSteps": [
+        6720546183723108,
+        3765886762361635,
+        3687409143364422
+      ],
+      "words": [
+        3204607206,
+        402274404,
+        1795713593,
+        3602653987,
+        1758293273,
+        3626089286,
+        1895129564,
+        1091186396,
+        2215810998,
+        4219780759,
+        4165225013,
+        1366655545,
+        3311112821,
+        4047426925,
+        1729342426,
+        296464163,
+        3522730239,
+        580928464,
+        436161959,
+        3459556021
+      ]
+    }
+  ]
+}

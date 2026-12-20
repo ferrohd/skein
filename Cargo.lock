@@ -1042,6 +1042,7 @@ dependencies = [
 name = "skein-sim"
 version = "0.0.0"
 dependencies = [
+ "chacha20",
  "clap",
  "futures",
  "genetlink",
@@ -1053,6 +1054,8 @@ dependencies = [
  "rtnetlink",
  "rustix",
  "serde",
+ "serde_json",
+ "sha2",
  "skein-common",
  "strum",
  "tempfile",

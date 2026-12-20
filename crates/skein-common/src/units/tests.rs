@@ -126,6 +126,20 @@ fn the_formula_arithmetic_works_in_hundredths_and_saturates() {
 }
 
 #[test]
+fn two_powers_differ_by_a_ratio() {
+    let received = Dbm::try_from(-75.09).expect("finite");
+    assert_eq!(
+        received - Dbm::from_whole(-91),
+        Db::try_from(15.91).expect("finite"),
+        "an SNR"
+    );
+    assert_eq!(
+        Dbm::from_hundredths(i32::MIN) - Dbm::from_whole(1),
+        Db::from_hundredths(i32::MIN)
+    );
+}
+
+#[test]
 fn json_integers_and_fractions_parse() {
     let whole: Dbm = serde_json::from_str("27").expect("integer dBm parses");
     let half: Dbm = serde_json::from_str("20.5").expect("fractional dBm parses");

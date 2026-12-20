@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Reference implementation of the simulator's link budget and of sim-rng-v1 (ADR-101), and generator of their
+golden vectors.
+
+Independent of the Rust code on purpose: Python standard library only, SHA-256 from hashlib and ChaCha20 written from
+RFC 8439. It checks itself against RFC 8439's test vectors and a hand calculation, then prints the vectors as JSON
+(crates/skein-sim/tests/fixtures/link-budget-v1.json, via nix/fixtures.nix).
+
+Link budget, per direction (ADR-101):
+    path loss = FSPL(1 m, f) + 10·n·log10(max(d, 1 m) / 1 m),   FSPL(d, f) = 20·log10(4π·d·f / c)
+    received  = (P_tx + G_tx − L_tx) − (path loss + σ·z) + (G_rx − L_rx)
+    SNR       = received − (−91 dBm), over 20 MHz; whole dB, halves away from zero
+"""
+
+import hashlib
+import json
+import math
+import struct
+import sys
+
+DOMAIN = b"skein-sim-rng-v1"
+MASK = 0xFFFFFFFF
+SPEED_OF_LIGHT = 299792458.0
+# wmediumd's NOISE_LEVEL (wmediumd.h).
+NOISE_LEVEL_DBM = -91
+
+
+def rotl(value, count):
+    return ((value << count) & MASK) | (value >> (32 - count))
+
+
+def quarter_round(state, a, b, c, d):
+    state[a] = (state[a] + state[b]) & MASK
+    state[d] = rotl(state[d] ^ state[a], 16)
+    state[c] = (state[c] + state[d]) & MASK
+    state[b] = rotl(state[b] ^ state[c], 12)
+    state[a] = (state[a] + state[b]) & MASK
+    state[d] = rotl(state[d] ^ state[a], 8)
+    state[c] = (state[c] + state[d]) & MASK
+    state[b] = rotl(state[b] ^ state[c], 7)
+
+
+def chacha20_block(key, counter, nonce):
+    """RFC 8439 §2.3: 64 bytes of keystream for one block."""
+    constants = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574]
+    state = constants + list(struct.unpack("<8I", key)) + [counter] + list(struct.unpack("<3I", nonce))
+    working = list(state)
+    for _ in range(10):
+        quarter_round(working, 0, 4, 8, 12)
+        quarter_round(working, 1, 5, 9, 13)
+        quarter_round(working, 2, 6, 10, 14)
+        quarter_round(working, 3, 7, 11, 15)
+        quarter_round(working, 0, 5, 10, 15)
+        quarter_round(working, 1, 6, 11, 12)
+        quarter_round(working, 2, 7, 8, 13)
+        quarter_round(working, 3, 4, 9, 14)
+    return struct.pack("<16I", *((w + s) & MASK for w, s in zip(working, state)))
+
+
+class Stream:
+    """sim-rng-v1: one purpose, one thing it concerns, one run seed."""
+
+    def __init__(self, seed, purpose, parts):
+        hasher = hashlib.sha256()
+        for piece in (DOMAIN, b"\0", purpose.encode("ascii"), b"\0", struct.pack("<Q", seed), bytes(parts)):
+            hasher.update(piece)
+        self.key = hasher.digest()
+        self.counter = 0
+        self.words = []
+
+    def next_word(self):
+        if not self.words:
+            self.words = list(struct.unpack("<16I", chacha20_block(self.key, self.counter, bytes(12))))
+            self.counter += 1
+        return self.words.pop(0)
+
+    def uniform_steps(self):
+        """The uniform as its whole number of 2^-53 steps, exact in JSON."""
+        high = self.next_word() >> 11
+        low = self.next_word()
+        return high * 2**32 + low
+
+    def uniform(self):
+        return self.uniform_steps() * 2.0**-53
+
+    def standard_normal(self):
+        radius = math.sqrt(-2.0 * math.log(1.0 - self.uniform()))
+        return radius * math.cos(2.0 * math.pi * self.uniform())
+
+
+def link_draw(seed, a, b):
+    """A link's shadowing draw: the same for both directions."""
+    return Stream(seed, "shadowing", sorted((a, b))).standard_normal()
+
+
+def path_loss(frequency_khz, exponent, distance_m):
+    frequency_hz = frequency_khz * 1000.0
+    reference = 20.0 * math.log10(4.0 * math.pi * frequency_hz / SPEED_OF_LIGHT)
+    return reference + 10.0 * exponent * math.log10(max(distance_m, 1.0))
+
+
+def hundredths(value):
+    return round(value * 100)
+
+
+def away_from_zero(value):
+    return int(math.copysign(math.floor(abs(value) + 0.5), value))
+
+
+def budget(case):
+    tx, rx = case["txPosition"], case["rxPosition"]
+    distance = math.sqrt((tx[0] - rx[0]) ** 2 + (tx[1] - rx[1]) ** 2 + (tx[2] - rx[2]) ** 2)
+    loss = path_loss(case["frequencyKhz"], case["exponent"], distance)
+    eirp = (hundredths(case["txPowerDbm"]) + hundredths(case["txGainDbi"]) - hundredths(case["txFeedLossDb"])) / 100
+    rx_net = (hundredths(case["rxGainDbi"]) - hundredths(case["rxFeedLossDb"])) / 100
+    received = eirp - (loss + case["shadowingDb"] * case["z"]) + rx_net
+    return {
+        **case,
+        "distanceM": distance,
+        "pathLossDb": loss,
+        "receivedDbm": received,
+        "snrDb": away_from_zero(received - NOISE_LEVEL_DBM),
+    }
+
+
+def self_test():
+    key = bytes(range(32))
+    block = chacha20_block(key, 1, bytes.fromhex("000000090000004a00000000"))
+    assert block.hex() == (
+        "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e"
+        "d2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e"
+    ), "RFC 8439 §2.3.2"
+    # By hand: FSPL(1 m, 2412 MHz) = 20·log10(4π · 2.412e9 / 299792458) = 40.10 dB, so 100 m with n = 3 costs
+    # 100.10 dB; 20 dBm EIRP and a 5-dBi receiver give −75.10 dBm, 15.90 dB over −91 dBm: 16 dB.
+    assert abs(path_loss(2412000, 3.0, 100.0) - 100.0953) < 1e-4, path_loss(2412000, 3.0, 100.0)
+    hand = budget(
+        {
+            "frequencyKhz": 2412000,
+            "exponent": 3.0,
+            "shadowingDb": 0.0,
+            "z": 0.0,
+            "txPosition": [0.0, 0.0, 1.5],
+            "rxPosition": [100.0, 0.0, 1.5],
+            "txPowerDbm": 15.0,
+            "txGainDbi": 5.0,
+            "txFeedLossDb": 0.0,
+            "rxGainDbi": 5.0,
+            "rxFeedLossDb": 0.0,
+        }
+    )
+    assert hand["snrDb"] == 16, hand
+    # A uniform is a multiple of 2^-53 in [0, 1); the draws of a link are reciprocal.
+    assert 0.0 <= Stream(1, "shadowing", [1, 2]).uniform() < 1.0
+    assert link_draw(7, 4, 1) == link_draw(7, 1, 4)
+
+
+def stream_case(seed, parts):
+    words = Stream(seed, "shadowing", parts)
+    uniforms = Stream(seed, "shadowing", parts)
+    normal = Stream(seed, "shadowing", parts)
+    return {
+        "seed": seed,
+        "purpose": "shadowing",
+        "parts": parts,
+        "words": [words.next_word() for _ in range(20)],
+        "uniformSteps": [uniforms.uniform_steps() for _ in range(3)],
+        "normal": normal.standard_normal(),
+    }
+
+
+def budget_cases():
+    """Both bands at etsi's defaults, short and long links, a uas relay, feed losses and shadowing."""
+    cases = []
+    for frequency, exponent, sigma, power in ((2412000, 3.0, 6.0, 15.0), (5500000, 3.3, 8.0, 22.0)):
+        for distance, z in ((0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (10.0, -1.25), (150.0, link_draw(7, 1, 4))):
+            cases.append(
+                {
+                    "frequencyKhz": frequency,
+                    "exponent": exponent,
+                    "shadowingDb": sigma,
+                    "z": z,
+                    "txPosition": [0.0, 0.0, 1.5],
+                    "rxPosition": [distance, 0.0, 1.5],
+                    "txPowerDbm": power,
+                    "txGainDbi": 5.0,
+                    "txFeedLossDb": 0.0,
+                    "rxGainDbi": 5.0,
+                    "rxFeedLossDb": 0.0,
+                }
+            )
+    # A uas relay 700 m away and 118.5 m up, with a 1.5-dB cable on the ground node and 8 dBi on the tripod.
+    cases.append(
+        {
+            "frequencyKhz": 2412000,
+            "exponent": 3.0,
+            "shadowingDb": 6.0,
+            "z": link_draw(3, 1, 200),
+            "txPosition": [500.0, 500.0, 120.0],
+            "rxPosition": [0.0, 0.0, 4.0],
+            "txPowerDbm": 15.0,
+            "txGainDbi": 5.0,
+            "txFeedLossDb": 0.0,
+            "rxGainDbi": 8.0,
+            "rxFeedLossDb": 1.5,
+        }
+    )
+    # A feed loss above the formula's 3-dB cap counts in full here (physics, not the regulatory formula).
+    cases.append(
+        {
+            "frequencyKhz": 5660000,
+            "exponent": 3.3,
+            "shadowingDb": 8.0,
+            "z": 2.0,
+            "txPosition": [0.0, 0.0, 1.5],
+            "rxPosition": [80.0, 60.0, 1.5],
+            "txPowerDbm": 22.0,
+            "txGainDbi": 8.0,
+            "txFeedLossDb": 4.5,
+            "rxGainDbi": 2.15,
+            "rxFeedLossDb": 0.3,
+        }
+    )
+    return [budget(case) for case in cases]
+
+
+def main():
+    self_test()
+    streams = [stream_case(seed, parts) for seed, parts in ((0, [1, 2]), (7, [1, 4]), (2**64 - 1, [253, 254]))]
+    json.dump(
+        {"algorithm": "sim-rng-v1", "streams": streams, "budgets": budget_cases()},
+        sys.stdout,
+        indent=2,
+        sort_keys=True,
+    )
+    print()
+
+
+if __name__ == "__main__":
+    main()

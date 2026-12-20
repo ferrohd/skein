@@ -15,6 +15,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+chacha20.workspace = true
 clap.workspace = true
 futures.workspace = true
 genetlink.workspace = true
@@ -25,6 +26,7 @@ nix = { workspace = true, features = ["fs", "mount", "sched"] }
 rtnetlink.workspace = true
 rustix.workspace = true
 serde.workspace = true
+sha2.workspace = true
 skein-common.workspace = true
 strum.workspace = true
 thiserror.workspace = true
@@ -45,6 +47,7 @@ zbus.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+serde_json.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

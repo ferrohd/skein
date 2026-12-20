@@ -114,7 +114,19 @@ Consequences of the shared simhost kernel:
 - Propagation and mobility models are ported from Mininet-WiFi into `skein-sim` (ADR-049); propagation parameters per
   band (path-loss exponent placeholders 3.0 at 2.4 GHz / 3.3 at 5 GHz, shadowing 6 / 8 dB, calibrated by WPR; they
   are skein-sim's defaults, ADR-091); obstacles per scenario (extra dB). Per-link SNR uses each node's EIRP (band limit, antenna gain, TX power formula)
-  and position.
+  and position. The link budget (ADR-101), per band and direction:
+  - **Path loss:** log-distance from the free-space loss at 1 m and the link's frequency, over the 3-D distance
+    between the antennas (nearer than 1 m counts as 1 m).
+  - **Ends:** the transmitter's TX power from its own formula, with the `card_max` its radio reports (S2.08), plus its
+    antenna gain; each end's declared feed loss counts in full.
+  - **Shadowing:** σ times one standard normal per pair of nodes, fixed for the run, the same in both directions and
+    on both bands, from the run's seed (`sim-rng-v1`).
+  - **SNR:** the received power over wmediumd's noise level (−91 dBm), so a node's RSSI is the received power; whole
+    dB.
+  - **Airborne links:** the same model as every other link. With the placeholders a `uas` relay loses about 126 dB
+    at 700 m, where a line of sight to the air is close to free space (97 dB); an air-to-ground model is open (#236).
+
+  `skein-sim check --node-config DIR --links` prints every link at t = 0.
 - DFS: radar events are injected through hwsim debugfs `dfs_simulate_radar`, which requires the hwsim default
   `channels=1` (no channel contexts); hostap's `test_mesh_peer_connected_dfs` is the reference. Every `ground` node is a
   DFS master and runs the same patched wpa_supplicant (07 §5.2) as hardware; CAC (60 s)

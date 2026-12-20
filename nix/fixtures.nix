@@ -67,4 +67,13 @@ in
       python3 ${../tools/node-id-reference} > $out
     '';
   }
+  {
+    # Golden vectors of the simulator's link budget and sim-rng-v1 from the independent Python
+    # reference (ADR-101).
+    path = "crates/skein-sim/tests/fixtures/link-budget-v1.json";
+    format = "json";
+    generated = pkgs.runCommand "link-budget-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      python3 ${../tools/link-budget-reference} > $out
+    '';
+  }
 ]

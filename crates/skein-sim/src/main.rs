@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `skein-sim`, the simulator's command line (08 §2). `check` validates a scenario and prints the
-//! nodes of a run; `run` runs it on simhost (ADR-093); `clean` removes what a killed run left.
+//! nodes of a run, and their links with `--links`; `run` runs it on simhost (ADR-093); `clean`
+//! removes what a killed run left.
 
 use std::error::Error;
 use std::fmt::Write as _;
@@ -13,6 +14,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use skein_common::config::BandVerdict;
+use skein_sim::link::{LinkTable, Outcome};
 use skein_sim::scenario::{ImageConfig, LoadError, NodeCount, Run, Scenario, Trajectory};
 use skein_sim::testbed::session::{self, Ending, Paths, RunError};
 use tokio::signal::unix::{SignalKind, signal};
@@ -37,6 +39,9 @@ enum Command {
         /// own checks and print what its bands would do.
         #[arg(long, value_name = "DIR")]
         node_config: Option<PathBuf>,
+        /// Also print every link at t = 0: the SNR over 20 MHz per band and direction (ADR-101).
+        #[arg(long, requires = "node_config")]
+        links: bool,
     },
     /// Runs a scenario on simhost: runs every node's own checks with the node system's
     /// configuration, starts wmediumd, builds the testbed and boots the node containers, holds it
@@ -60,7 +65,8 @@ fn main() -> ExitCode {
             scenario,
             nodes,
             node_config,
-        } => check(&scenario, nodes, node_config.as_deref()),
+            links,
+        } => check(&scenario, nodes, node_config.as_deref(), links),
         Command::Run { scenario, nodes } => run(&scenario, nodes),
         Command::Clean => clean(),
     };
@@ -100,6 +106,7 @@ fn check(
     path: &Path,
     nodes: Option<NodeCount>,
     node_config: Option<&Path>,
+    links: bool,
 ) -> Result<String, Failure> {
     let scenario = Scenario::load(path).map_err(Failure::Load)?;
     let run = scenario.expand(nodes)?;
@@ -113,7 +120,7 @@ fn check(
         run.duration().as_secs_f64(),
         run.seed()
     )?;
-    match image {
+    match &image {
         None => {
             for (id, node) in run.nodes() {
                 writeln!(
@@ -125,7 +132,10 @@ fn check(
                 )?;
             }
         }
-        Some(image) => write_with_verdicts(&mut out, &run, &image)?,
+        Some(image) => write_with_verdicts(&mut out, &run, image)?,
+    }
+    if let (true, Some(image)) = (links, &image) {
+        write_links(&mut out, &run, &LinkTable::at_start(&run, image))?;
     }
     if !run.events().is_empty() {
         writeln!(out, "events:")?;
@@ -262,6 +272,37 @@ fn write_with_verdicts(
             verdict(&assessment.mesh5()),
             describe(node.trajectory())
         )?;
+    }
+    Ok(())
+}
+
+/// Every link at t = 0, one direction per line.
+fn write_links(out: &mut String, run: &Run, table: &LinkTable) -> Result<(), Box<dyn Error>> {
+    writeln!(
+        out,
+        "links at t = 0 (SNR over 20 MHz; shadowing from seed {}; no card limit, as without radios):",
+        run.seed()
+    )?;
+    for row in &table.rows {
+        let outcome = match row.outcome {
+            Outcome::Budget(budget) => format!(
+                "{:>12}  {:>6}",
+                budget.received.to_string(),
+                budget.snr.to_string()
+            ),
+            Outcome::TxPowerAtRunTime => "TX power: the card's limit, known at run time".to_owned(),
+            Outcome::OtherChannel => "another channel: no link".to_owned(),
+        };
+        writeln!(
+            out,
+            "  {:<6}  {:>3} -> {:<3}  {outcome}",
+            row.band.to_string(),
+            row.from.get(),
+            row.to.get()
+        )?;
+    }
+    for node in &table.unplaced {
+        writeln!(out, "  node {node}: on a route, placed from S2.06")?;
     }
     Ok(())
 }
