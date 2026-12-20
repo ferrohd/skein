@@ -1,4 +1,4 @@
-# ADR-079 Node ID set at provisioning; `node-id-v1` only suggests one **[Amended by ADR-085: item 1; ADR-086: hostname]**
+# ADR-079 Node ID set at provisioning; `node-id-v1` only suggests one **[Amended by ADR-085: item 1; ADR-086: hostname; ADR-090: sim node IDs]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-18

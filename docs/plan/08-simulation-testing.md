@@ -31,20 +31,25 @@ to the milestone exit issue as verification evidence.
 ```
 x86_64 host (KVM, 64 GB+, 16+ threads)
 └─ NixOS VM "simhost" (≈ 48 GB RAM, 14 vCPU)
-   ├─ kernel: mac80211_hwsim radios=2N channels=1   (per node: 2.4 GHz phy → mesh24, 5 GHz phy → mesh5; native
-   │          bands; channels=1 = no channel contexts, required for radar simulation; Skein's patched module, which
-   │          reports A-MPDU tx status, ADR-088)
+   ├─ kernel: mac80211_hwsim channels=1   (two radios per node, created per scenario by skein-sim, ADR-090:
+   │          2.4 GHz phy → mesh24, 5 GHz phy → mesh5; native bands; channels=1 = no channel contexts, required for
+   │          radar simulation; Skein's patched module, which reports A-MPDU tx status, ADR-088)
    │          + the same patched batman-adv module as hardware (fast_repair, 07 §5.2)
    ├─ stock wireless-regdb, country IT     (same channel/DFS rules as hardware)
    ├─ wmediumd, Mininet-WiFi fork        (per-link SNR / error model; frames reach only radios on the same channel;
-   │                                      runtime updates over the wserver socket, §2.3)
-   ├─ skein-sim                          (mobility → propagation → per-link SNR → wmediumd; events; traffic; assertions; report)
+   │                                      configuration written per scenario by skein-sim; runtime updates over the
+   │                                      wserver socket, §2.3)
+   ├─ skein-sim                          (per scenario: radios, node namespaces, containers, wmediumd configuration;
+   │                                      mobility → propagation → per-link SNR → wmediumd; events; traffic;
+   │                                      assertions; report)
    ├─ metrics scraper in skein-sim       (1 s interval → CSV) + airtime accounting per frame type (hwsim monitor)
    ├─ "internet" namespace               (upstream DHCP/DNS, NAT target, TLS test server for gateway nodes)
-   └─ N NixOS containers (systemd-nspawn, privateNetwork) = sim nodes
-        - two hwsim phys moved into the container netns (`iw phy <phy> set netns <pid>`)
-        - same `nixosModules.skein` with `skein.platform = "sim"`; mounting per scenario node
-          (`ground` → `mesh5` on the hashed DFS pair after CAC; `uas` → `mesh24` only)
+   └─ N NixOS containers (systemd-nspawn) = sim nodes, started per scenario from the one `sim-node` system
+        - a network namespace of its own, which holds the node's two hwsim phys (`iw phy <phy> set netns`) and its
+          EUD veth before the container boots
+        - same `nixosModules.skein` with `skein.platform = "sim"`; its own `/persist/skein/node.toml` with the scenario
+          node's settings: node ID, mounting (`ground` → `mesh5` on the hashed DFS pair after CAC; `uas` → `mesh24`
+          only), …
         - pttd: ALSA loopback + synthetic PTT via API; videod: videotestsrc + software H.264 (low res), MediaMTX
         - cotd: positions from skein-sim (gpsd fake); eudd gadget off
         - service IP 10.73.255.254 on every container's br0 (kept off bat0, 07 §7.6)
@@ -53,6 +58,11 @@ x86_64 host (KVM, 64 GB+, 16+ threads)
       DHCP client, CoT test clients (multicast and CoT TCP :8087), RTP, RTSP video client, optional
       "never sends IGMP" mode
 ```
+
+simhost knows no scenario (ADR-090, `nixosModules.simhost`): hwsim loads with no radios, and the wmediumd unit waits for
+the configuration skein-sim writes to `/run/wmediumd/wmediumd.cfg`. For each scenario skein-sim creates the radios over
+hwsim's generic netlink, fills each node's namespace, writes each node's `node.toml`, starts wmediumd and the
+containers, and removes it all at the end, so every scenario starts from fresh radios (DFS state lives in each wiphy).
 
 Consequences of the shared simhost kernel:
 - `fast_repair` is global to all simulated nodes; with/without comparisons (T3, T12) run the scenario once per setting.
@@ -290,6 +300,7 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 | `eud-services` | service IP `10.73.255.254` on every node, ARP/IP for it never on `bat0`; EUD namespace reaches its own node's RTSP, CoT TCP :8087, NTP, dashboard, Mumble; CoT TCP ↔ SA/GeoChat bridging without echo; DHCP without options 3/6 (option 3 with the toggle) | T17, T31 |
 | `kernel` | the VM boots `linux-skein` and its running configuration meets the fragments (ADR-082); `mac80211_hwsim` radios, signed regdb, nftables and tc features of 04 §7/§11, bridge snooping + mdb, netns/veth, erofs on dm-verity, NCM + ECM gadget on `dummy_hcd`, i6300ESB watchdog, PPS | T8 (kernel part), T28 (regdb) |
 | `wpa-supplicant` | Skein's wpa_supplicant is the pinned 2.12.2; two nodes (network namespaces, hwsim `channels=1`, signed regdb, country IT) with the 04 §4.1 settings: `mesh5` completes the 60-s CAC on 100+104 and peers over SAE at 40 MHz; `mesh24` keeps HE40 on 1+5 next to a 2.4 GHz network on channel 3 (`noscan=1`); broadcast data goes out at `mcast_rate` 24 Mb/s; `fixed_freq=1` keeps primary 36 next to an access point on 40 (ADR-084) | T1 (link part), T33 (width part) |
+| `simhost` | the machine the simulator runs on (ADR-090): it boots `linux-skein` with the pinned batman-adv and the patched hwsim from `updates/`; hwsim makes the radios `skein.simhost.radios` asks for, with `channels=1`; country IT from the stock regdb; the wmediumd unit doesn't start at boot or without a configuration, runs the one written for it, takes over the medium with a root-only socket, removes the socket on stop and is never restarted behind skein-sim's back; a NixOS container starts from a system path in a network namespace of its own | — (the simulator's host) |
 | `wmediumd` | the pinned Mininet-WiFi fork with Skein's patches (`wmediumd -V`, `-s` in `-h`) is the medium of hwsim radios (`channels=1`), with seven stations (04 §9 MACs) in each mode; two nodes in network namespaces peer through it in an HT mesh on channel 11, a third on channel 6 never does; the wserver socket is root-only; `SNR_UPDATE`, `ERRPROB_UPDATE` and `POSITION_UPDATE` each cut a link and restore it (one run per mode), wmediumd logs the values sent; `SNR_UPDATE` sets both directions, `ONE_WAY_SNR_UPDATE` one (S2.18); no frame crosses a one-way cut, though A sends path replies (unicast management frames) across it (#205); "interface not found" and "wrong mode" replies; the medium never falls back while wmediumd runs; SIGINT removes the socket (§2.3); the loaded `mac80211_hwsim` is the patched one (`updates/`, tainted `O`), and in an HT mesh rate control takes the status of every frame under a Block Ack session, through wmediumd and on hwsim's own medium (ADR-088); two nodes with the 04 §4.1 configuration settle at one of the model's two best rates (`tools/wifi-rates-reference`): `mesh24` (HT40) at 40 and 14 dB, `mesh5` (VHT40 on 100+104) at 40 and 35 dB (§2.2, ADR-089) | — (the simulator's medium) |
 | `batman` | the pinned batman-adv loads at boot from `updates/`, shadowing the in-tree module; `batctl -v` shows the pinned release for both; two nodes in network namespaces form a B.A.T.M.A.N. V mesh over veth; DAT, BLA, multicast, fragmentation and bonding settings accepted (04 §5) | T1 (module part) |
 
