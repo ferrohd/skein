@@ -35,3 +35,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-089](0089-wmediumd-rate-model-details.md) | wmediumd's rate model in S2.19: 802.11's codes, legacy receive rates, contention kept, zeroed stations | Accepted | 2026-12-20 |
 | [ADR-090](0090-simulator-runtime-setup.md) | The simulator sets up each scenario at run time | Accepted | 2026-12-20 |
 | [ADR-091](0091-scenario-format.md) | Scenario format: node.toml settings, groups that scale, fields added by the tasks that use them | Accepted | 2026-12-20 |
+| [ADR-092](0092-scenario-events-and-traffic.md) | Scenario events and traffic: every kind with its targets, timelines checked, asserts with S2.13 | Accepted | 2026-12-20 |

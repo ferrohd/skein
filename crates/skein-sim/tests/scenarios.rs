@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The example scenarios in `tests/scenarios/` (S2.05a acceptance), loaded from their files, and the
-//! `skein-sim check` command on them.
+//! The example scenarios in `tests/scenarios/` (S2.05a and S2.05b acceptance), loaded from their
+//! files, and the `skein-sim check` command on them.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -145,7 +145,9 @@ fn every_problem_of_a_file_is_shown_on_its_own_line_at_its_place() {
         "problems",
         "name = \"x\"\nduration_s = 1\nseed = 0\nnode_count = 2\n\
          [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.0 }\n\
-         [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [1.0, 0.0], height_m = 1.0 }\n",
+         [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [1.0, 0.0], height_m = 1.0 }\n\
+         [[events]]\nat_s = 0.9\nkind = \"node_up\"\nnode = 1\n\
+         [[events]]\nat_s = 0.5\nkind = \"node_up\"\nnode = 1\n",
     );
     let error = Scenario::load(&path).expect_err("invalid");
     let LoadError::Invalid(invalid) = &error else {
@@ -155,9 +157,12 @@ fn every_problem_of_a_file_is_shown_on_its_own_line_at_its_place() {
     let file = path.display();
     assert_eq!(
         error.to_string(),
+        // In the file's order, not in the order of the checks or of the timeline.
         format!(
-            "{file}:9:6: node ID 1 is used twice\n\
-             {file}:4:14: node_count needs [[groups]]: without them a run has exactly the [[nodes]]"
+            "{file}:4:14: node_count needs [[groups]]: without them a run has exactly the [[nodes]]\n\
+             {file}:9:6: node ID 1 is used twice\n\
+             {file}:11:1: node_up: node 1 is running\n\
+             {file}:15:1: node_up: node 1 is running"
         )
     );
 }
@@ -199,11 +204,31 @@ fn check_prints_the_run_or_the_problems_and_exits_accordingly() {
         "{out}"
     );
 
-    let (code, _, err) = check(&[
-        example("gateway-failover").to_str().expect("UTF-8"),
-        "--nodes",
-        "5",
-    ]);
+    let failover = example("gateway-failover");
+    let failover = failover.to_str().expect("UTF-8 path");
+    let (code, out, err) = check(&[failover]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines.get(4..),
+        Some(
+            &[
+                "events:",
+                "  200 s: uplink_down on node 1",
+                "  300 s: radar on node 1",
+                "  400 s: link_cut 4–7 on mesh5",
+                "  450 s: jam_band on node 7, mesh24, for 30 s",
+                "traffic:",
+                "  internet from node 7",
+                "  ptt on TG1: talkers 1, 7, 5 s every 30 s",
+                "  video_source on node 4",
+                "  video_subscribe: node 7 watches node 4",
+            ][..]
+        ),
+        "{out}"
+    );
+
+    let (code, _, err) = check(&[failover, "--nodes", "5"]);
     assert_eq!(code, Some(1));
     assert!(err.contains("has no [[groups]]"), "{err}");
 

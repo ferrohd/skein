@@ -259,6 +259,15 @@ pub enum EudLink {
     Detached,
 }
 
+impl fmt::Display for EudLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Attached => "attached",
+            Self::Detached => "detached",
+        })
+    }
+}
+
 /// Whether an EUD sends IGMP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Igmp {

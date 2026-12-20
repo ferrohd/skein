@@ -107,6 +107,18 @@ fn check(
         }
         Some(image) => write_with_verdicts(&mut out, &run, &image)?,
     }
+    if !run.events().is_empty() {
+        writeln!(out, "events:")?;
+        for event in run.events() {
+            writeln!(out, "  {event}")?;
+        }
+    }
+    if !run.traffic().is_empty() {
+        writeln!(out, "traffic:")?;
+        for flow in run.traffic() {
+            writeln!(out, "  {flow}")?;
+        }
+    }
     Ok(out)
 }
 

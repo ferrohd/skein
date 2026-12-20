@@ -9,15 +9,16 @@ use serde::Deserialize;
 use skein_common::config::NodeId;
 use toml::Spanned;
 
+use super::events::RawEvent;
 use super::model::{Eud, GroupCount, Placement, PropagationModel};
 use super::settings::Settings;
+use super::traffic::RawTraffic;
 use super::values::{
     Height, NodeCount, PathLossExponent, Point, PositiveSeconds, ScenarioName, Seconds, Seed,
     Shadowing, Speed,
 };
 
-/// The whole file. `[[events]]`, `[[traffic]]` and `[[assert]]` arrive with S2.05b; until then they
-/// are unknown keys.
+/// The whole file. `[[assert]]` arrives with S2.13; until then it is an unknown key.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Scenario {
@@ -33,6 +34,10 @@ pub(super) struct Scenario {
     pub(super) nodes: Vec<Node>,
     #[serde(default)]
     pub(super) groups: Vec<Spanned<Group>>,
+    #[serde(default)]
+    pub(super) events: Vec<Spanned<RawEvent>>,
+    #[serde(default)]
+    pub(super) traffic: Vec<Spanned<RawTraffic>>,
 }
 
 /// `[bands]`: each band's propagation, every key optional (08 §2.2 placeholders otherwise).

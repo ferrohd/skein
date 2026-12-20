@@ -156,15 +156,15 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S2.03 | Static mesh (temporary, in the `sim-node` system, no radiod): wpa_supplicant + batman + br0 from the node's `node.toml`; addresses from `skein-common`, not a Nix copy (ADR-086) | S2.02 | multi-hop ping between EUD namespaces |
 | S2.04 | NixOS VM test `mesh-3` in CI: skein-sim runs a 3-node scenario on a small simhost | S2.03 | green in PR CI |
 | S2.05a | `skein-sim`: scenario format, parser and validation (08 §2.4, ADR-091): header, bands, `[[nodes]]` and `[[groups]]` with one size (`node_count`, `--nodes`), settings in `node.toml`'s layout checked by the node's parser, `static`/`route` trajectories, chain/grid placements; `skein-sim check` | S0.06 | unit tests on example scenarios, at 5, 20 and 50 nodes where they scale; `skein-sim check` |
-| S2.05b | `skein-sim` scenarios: `[[events]]`, `[[traffic]]`, `[[assert]]` with the kinds 08 §2.4 lists and the fields it defines; event targets checked against the run's nodes (ADR-091) | S2.05a | unit tests on example scenarios |
+| S2.05b | `skein-sim` scenarios: `[[events]]` and `[[traffic]]`, every kind 08 §2.4 lists with its targets (ADR-092); targets are `[[nodes]]`; timelines checked (power, uplink, EUD, link and jammer states) and flows checked (EUDs, gateway, video source); `skein-sim check` prints them | S2.05a | unit tests on example scenarios; every refusal reported at its table |
 | S2.06 | Mobility models (static, route/GeoJSON, random waypoint) ported from Mininet-WiFi | S2.05a | deterministic tests with seeds |
 | S2.07 | Propagation per band: log-distance + shadowing (placeholders 3.0/3.3, 6/8 dB), antenna gain, EIRP from profile → SNR per direction over 20 MHz (ADR-087) | S2.05a, S2.18 | unit tests vs hand calculations |
 | S2.08 | wmediumd wserver client (SNR_UPDATE, ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE, POSITION_UPDATE) + runtime update loop 1–10 Hz | S2.07, S2.18, S2.19, S2.20 | link appears/disappears in a 3-node VM run |
-| S2.09 | Events: node_down/up, reboot, link_cut/restore, radar (`dfs_simulate_radar` debugfs), uplink_unreachable (placeholder until S6) | S2.08, S2.05b | each event observable in logs/metrics |
-| S2.10 | Traffic generators in EUD namespaces: 50 pps probe (gap measurement), iperf3 TCP/UDP, multicast sender/receiver (CoT-like, RTP-like) | S2.02, S2.05b | generator outputs CSV per flow |
+| S2.09 | Events on the testbed, every kind of ADR-092: node_down/up, crash, reboot, link_cut/restore/degrade, jam_band, radar (`dfs_simulate_radar` debugfs), eud_attach/detach, uplink_down/up/unreachable (placeholders until S6.01); adds the strengths of `link_degrade` and `jam_band` | S2.08, S2.05b | each event observable in logs/metrics |
+| S2.10 | Traffic generators in EUD namespaces for the flows of ADR-092, adding their rates, sizes and timing: 50 pps probe (gap measurement), iperf3 TCP/UDP, multicast sender/receiver (CoT-like, RTP-like) | S2.02, S2.05b | generator outputs CSV per flow |
 | S2.11 | Metrics scraper: per node `batctl` JSON, `iw` station dump/survey, service `/metrics` → CSV (1 s) | S2.02 | CSV produced for a 3-node run |
 | S2.12 | Airtime accounting from the hwsim monitor (`hwsim0`): classify beacon / peering / ELP / OGM / gossip / multicast / data, compute airtime with rate+preamble → control-airtime % per band | S2.10 | numbers match a hand-checked capture |
-| S2.13 | Assertions engine + Markdown report with plots (`sim/reports/<scenario>/<ts>/`) | S2.11, S2.12, S2.05b | report generated; failing assert → non-zero exit |
+| S2.13 | Assertions engine with the scenario's `[[assert]]` and its metrics (ADR-092) + Markdown report with plots (`sim/reports/<scenario>/<ts>/`) | S2.11, S2.12, S2.05b | report generated; failing assert → non-zero exit |
 | S2.14 | Scenario library v1: cold-start, chain-k (single vs dual band), grid-walk, partition-merge, node-churn, gray-zone, degraded-not-dead, dense-N, dfs-radar | S2.13 | each runs at 5 nodes |
 | S2.15 | Scale & memory: lean node profile; target ≤ 12 GB at 20 nodes; local 50-node run documented | S2.14 | memory report; 20 nodes fit CI runner |
 | S2.16 | Nightly workflow (20 nodes) + weekly "next kernel" build job | S2.15 | nightly green; artefacts uploaded |
@@ -221,7 +221,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 ### S6 — Gateway (`M1f`)
 | ID | Title | Dep | Acceptance |
 |---|---|---|---|
-| S6.01 | Sim uplink: WAN namespace per gateway node with fake internet + DNS; `uplink_unreachable` event becomes real | S5.06 | scenario can cut/restore a gateway's internet |
+| S6.01 | Sim uplink: WAN namespace per gateway node with fake internet + DNS; uplink events (`uplink_down`/`uplink_up`/`uplink_unreachable`) become real | S5.06 | scenario can cut/restore a gateway's internet |
 | S6.02 | Gateway node (`gateway.uplink_enabled`): eth WAN DHCP client, NAT, WAN input drop, MSS clamp, `gw_mode server` + bandwidth (default 10/10) | S6.01 | VM: EUD behind node reaches fake internet via gateway |
 | S6.03 | Client nodes: `gw_mode client`; selected gateway (genl) → N → default route 10.73.G.1; DNS forward to gateway | S6.02 | route follows batman selection |
 | S6.04 | Uplink health (carrier + lease + 2 pings/5 s; 3 fail withdraw, 3 ok restore) (B1) | S6.03 | withdraw/restore observed |

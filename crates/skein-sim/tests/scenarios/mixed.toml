@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# A tripod gateway, a drone relay and two grids sharing the rest: settings at three levels.
+# A tripod gateway, a drone relay and two grids sharing the rest: settings at three levels. The relay crashes and
+# comes back, its link to the tripod degrades, and the tripod's EUD watches its camera.
 name = "mixed"
 duration_s = 120
 seed = 3
@@ -40,3 +41,68 @@ placement = { kind = "grid", origin = [
 eud = { attached = false, igmp = false }
 [groups.settings]
 radio.mesh5.antenna_gain_dbi = 3.0
+
+[[events]]
+at_s = 10
+kind = "eud_detach"
+node = 1
+
+[[events]]
+at_s = 20
+kind = "link_degrade"
+nodes = [200, 1]
+band = "mesh24"
+
+[[events]]
+at_s = 30
+kind = "eud_attach"
+node = 1
+
+[[events]]
+at_s = 40
+kind = "crash"
+node = 200
+
+[[events]]
+at_s = 50
+kind = "node_up"
+node = 200
+
+[[events]]
+at_s = 60
+kind = "link_restore"
+nodes = [1, 200]
+band = "mesh24"
+
+[[events]]
+at_s = 70
+kind = "uplink_unreachable"
+node = 1
+
+[[events]]
+at_s = 80
+kind = "uplink_up"
+node = 1
+
+[[events]]
+at_s = 90
+kind = "reboot"
+node = 200
+
+[[traffic]]
+kind = "video_source"
+node = 200
+
+[[traffic]]
+kind = "video_subscribe"
+node = 1
+source = 200
+
+[[traffic]]
+kind = "cot"
+from = [1]
+
+[[traffic]]
+kind = "tcp_tls"
+from = 1
+to = "internet"
