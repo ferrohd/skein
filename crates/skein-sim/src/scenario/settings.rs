@@ -6,6 +6,7 @@
 
 use serde::Deserialize;
 use skein_common::config::{NodeId, NodeToml, NodeTomlError};
+use skein_common::regulatory::Mounting;
 use thiserror::Error;
 use toml::{Table, Value};
 
@@ -62,7 +63,7 @@ impl Settings {
     /// [`SettingsError`] if the merged file is not a valid `node.toml`. Each part is valid on its own
     /// and none sets the node ID, so this would be a bug in the merge.
     pub fn node_toml(&self, over: &Self, id: NodeId) -> Result<NodeToml, SettingsError> {
-        let mut table = merge(self.0.clone(), &over.0);
+        let Self(mut table) = self.merged(over);
         let node = table
             .entry("node")
             .or_insert_with(|| Value::Table(Table::new()));
@@ -70,6 +71,37 @@ impl Settings {
             node.insert("id".to_owned(), Value::Integer(i64::from(id.get())));
         }
         NodeToml::parse(write(&table)?).map_err(SettingsError::NotNodeToml)
+    }
+}
+
+/// `[gateway]`'s switch (07 §9). `skein-common` keeps `[gateway]` a raw table until the gateway
+/// task types it (S6.02).
+const GATEWAY: &str = "gateway";
+const UPLINK_ENABLED: &str = "uplink_enabled";
+
+impl Settings {
+    /// These settings with `over` merged in, as [`Self::node_toml`] merges them.
+    pub(super) fn merged(&self, over: &Self) -> Self {
+        Self(merge(self.0.clone(), &over.0))
+    }
+
+    /// `node.mounting`, if set. The node's parser has checked the name.
+    pub(super) fn mounting(&self) -> Option<Mounting> {
+        node_section(&self.0)?
+            .get("mounting")?
+            .as_str()?
+            .parse()
+            .ok()
+    }
+
+    /// Whether `gateway.uplink_enabled` is `true`: the node is a gateway (07 §9).
+    pub(super) fn is_gateway(&self) -> bool {
+        self.0
+            .get(GATEWAY)
+            .and_then(Value::as_table)
+            .and_then(|gateway| gateway.get(UPLINK_ENABLED))
+            .and_then(Value::as_bool)
+            == Some(true)
     }
 }
 

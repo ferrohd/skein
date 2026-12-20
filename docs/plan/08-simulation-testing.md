@@ -148,8 +148,8 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
 
 ### 2.4 Scenario format (TOML)
 
-A scenario (ADR-091); `skein-sim check <file> [--nodes N] [--node-config DIR]` validates it and prints the nodes of a
-run:
+A scenario (ADR-091, ADR-092); `skein-sim check <file> [--nodes N] [--node-config DIR]` validates it and prints the
+nodes, events and traffic of a run:
 
 ```toml
 name = "gateway-failover"          # lowercase words joined by hyphens: names the report directory (§2.6)
@@ -195,18 +195,31 @@ eud.default_route = true
 count = "rest"                     # or a fixed number; groups with "rest" share it evenly
 placement = { kind = "grid", origin = [100.0, 0.0], spacing_m = 150.0, height_m = 1.5 }   # or chain
 
-[[events]]                         # S2.05b
+[[events]]                         # at_s from the start of the run; events name [[nodes]] only
 at_s = 200
-kind = "uplink_down"   # node_down | node_up | crash | reboot | link_cut | link_restore | link_degrade
-node = 1               # | jam_band | radar | uplink_down | uplink_up | uplink_unreachable | eud_attach | eud_detach
+kind = "uplink_down"   # node_down | node_up | crash | reboot | radar | uplink_down | uplink_up | uplink_unreachable
+node = 1               # | eud_attach | eud_detach: on one node
 
 [[events]]
 at_s = 300
 kind = "radar"         # injected on the node's current mesh5 pair; the whole mesh moves to the next hashed pair
 node = 1
 
-[[traffic]]                        # S2.05b
-kind = "internet"      # ptt | cot | geochat | video_source | video_subscribe | bulk | internet | tcp_tls
+[[events]]
+at_s = 400
+kind = "link_cut"                  # link_cut | link_restore | link_degrade: both directions
+nodes = [4, 7]
+band = "mesh5"                     # optional: both bands otherwise
+
+[[events]]
+at_s = 450
+kind = "jam_band"                  # a jammer near node 7's receiver
+node = 7
+band = "mesh24"
+duration_s = 30                    # optional: until the end of the run otherwise
+
+[[traffic]]                        # flows between [[nodes]]
+kind = "internet"                  # from node 7's EUD, through a gateway
 from = 7
 
 [[traffic]]
@@ -216,25 +229,39 @@ talkers = [1, 7]
 burst_s = 5
 every_s = 30
 
-[[assert]]                         # S2.05b
-metric = "default_route_switch_s_max"
-max = 30
+[[traffic]]
+kind = "video_source"              # node 4's camera
+node = 4
+
+[[traffic]]
+kind = "video_subscribe"           # node 7's EUD opens skein-4
+node = 7
+source = 4
 ```
 
-How the parts fit (ADR-091):
+How the parts fit (ADR-091, ADR-092):
 - **Size:** `[[nodes]]` keep their IDs, and `[[groups]]` fill the run up to N nodes. A group has a fixed `count` or
   takes a share of the `"rest"`. Placements: `chain` (eastwards) and `grid` (rows eastwards, stacked northwards;
   ⌈√members⌉ columns unless `columns` is given).
 - **Settings:** a node's `node.toml` is `[settings]`, then its node's or group's `settings`, then its ID. The node's
   own parser checks every key (an unknown key fails the scenario), and `node.id` comes only from the scenario.
   `check --node-config` also runs the node's checks of 05 §4 and reports what each band would do.
+- **Events and traffic** (ADR-092) name `[[nodes]]` only, so every size of a scenario can run them.
+  - **Timeline:** events are taken in time order (file order within one time). Each must fit its targets' state then:
+    - a node goes down, crashes, reboots or detects radar only while running, and comes up only after;
+    - uplink events need a gateway, EUD events an `eud`, radar a `ground` node;
+    - a link is restored only after a cut or degradation;
+    - jammers on one node and band never overlap.
+  - **Flows:** besides those shown, `cot` and `geochat` (`from = [nodes]`), `bulk` (`from`, `to`) and `tcp_tls`
+    (`from`, `to` = a node or `"internet"`). Flows at an EUD (all but `ptt` and `video_source`) need an `eud` on
+    their nodes; `internet` and `tcp_tls` to `"internet"` need a gateway; a subscription's `source` needs a
+    `video_source`.
 - **Defaults:** a route starts at `offset_s = 0` unless given, and an EUD sends IGMP unless `igmp = false`. The mesh
   passphrase is never in a scenario: the testbed makes one per run (S2.02). t = 0 is the start of the run.
-- **Arriving later:** anything not shown here is refused as unknown until its task adds it:
-  - events, traffic and asserts with the fields shown: S2.05b;
-  - the parameters of `link_degrade` and `jam_band`: S2.09;
-  - the other traffic kinds' fields: S2.10;
-  - assert metrics: S2.13;
+- **Arriving later:** anything not described here is refused as unknown until its task adds it:
+  - the strengths of `link_degrade` and `jam_band`: S2.09;
+  - traffic rates, sizes and timing: S2.10;
+  - `[[assert]]` and its metrics: S2.13;
   - `model` trajectories and random placement: S2.06;
   - further propagation models: S2.07;
   - obstacles: with the first scenario that needs them.

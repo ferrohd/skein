@@ -12,18 +12,18 @@ use toml::Table;
 use super::*;
 
 /// The keys every scenario needs.
-const HEAD: &str = "name = \"test\"\nduration_s = 60\nseed = 1\n";
+pub(super) const HEAD: &str = "name = \"test\"\nduration_s = 60\nseed = 1\n";
 
-fn parse(text: &str) -> Result<Scenario, ScenarioError> {
+pub(super) fn parse(text: &str) -> Result<Scenario, ScenarioError> {
     Scenario::parse(text, Path::new("/scenarios")).map(|parsed| parsed.scenario)
 }
 
 /// An error label and the 1-based line it is reported at.
-type Located = (&'static str, Option<usize>);
+pub(super) type Located = (&'static str, Option<usize>);
 /// A table row: case, scenario text, expected errors.
 type Case = (&'static str, String, Vec<Located>);
 
-fn id(n: u8) -> NodeId {
+pub(super) fn id(n: u8) -> NodeId {
     NodeId::new(n).expect("test node ID")
 }
 
@@ -32,14 +32,25 @@ fn count(n: u8) -> NodeCount {
 }
 
 /// A static node `n` at `(x, 0)`.
-fn node(n: u8, x: f64) -> String {
+pub(super) fn node(n: u8, x: f64) -> String {
     format!(
         "[[nodes]]\nid = {n}\ntrajectory = {{ kind = \"static\", pos = [{x:?}, 0.0], height_m = 1.5 }}\n"
     )
 }
 
+/// A scenario of [`HEAD`], `base` and these tables, and the 1-based line of each table's header.
+pub(super) fn with_tables(base: &str, tables: &[String]) -> (String, Vec<usize>) {
+    let mut text = format!("{HEAD}{base}");
+    let mut lines = Vec::new();
+    for table in tables {
+        lines.push(text.lines().count() + 1);
+        text.push_str(table);
+    }
+    (text, lines)
+}
+
 /// The label and 1-based line of each error of a scenario text, in order.
-fn errors(text: &str) -> Vec<Located> {
+pub(super) fn errors(text: &str) -> Vec<Located> {
     let line = |span: Option<Range<usize>>| span.map(|s| report::line_column(text, s.start).0);
     match parse(text) {
         Ok(_) => Vec::new(),
@@ -49,6 +60,29 @@ fn errors(text: &str) -> Vec<Located> {
             .map(|p| (p.kind().kind(), line(p.span())))
             .collect(),
     }
+}
+
+/// The label of each error of a scenario text from [`with_tables`] and the index of the table it
+/// is in, in order. The parser reports an error at its value; the checks across values report at
+/// the header of the table (asserted).
+pub(super) fn errors_by_table(text: &str, headers: &[usize]) -> Vec<(&'static str, usize)> {
+    errors(text)
+        .into_iter()
+        .map(|(label, line)| {
+            let line = line.unwrap_or_else(|| panic!("{label} has no line"));
+            let index = headers
+                .iter()
+                .rposition(|&header| header <= line)
+                .unwrap_or_else(|| panic!("{label} at line {line}, before the tables:\n{text}"));
+            if label != "toml" {
+                assert_eq!(
+                    line, headers[index],
+                    "{label} at its table's header:\n{text}"
+                );
+            }
+            (label, index)
+        })
+        .collect()
 }
 
 /// The `node.toml` of node `n` in `run`, as a table.
@@ -86,8 +120,8 @@ fn every_invalid_value_is_reported_at_its_line() {
     let cases: Vec<Case> = vec![
         // The parser: one error, at its value.
         (
-            "events before S2.05b",
-            format!("{HEAD}{n}[[events]]\nat_s = 1\n"),
+            "an assert before S2.13",
+            format!("{HEAD}{n}[[assert]]\nmetric = \"default_route_switch_s_max\"\nmax = 30\n"),
             vec![("toml", Some(7))],
         ),
         (
@@ -259,8 +293,9 @@ fn every_invalid_value_is_reported_at_its_line() {
             "two problems",
             format!("{HEAD}node_count = 3\n{}{}", node(1, 0.0), node(1, 1.0)),
             vec![
-                ("duplicate-node-id", Some(9)),
+                // In the file's order.
                 ("node-count-without-groups", Some(4)),
+                ("duplicate-node-id", Some(9)),
             ],
         ),
     ];

@@ -16,8 +16,10 @@ use skein_common::config::{self, Assessment, Inputs, NodeId, NodeToml};
 use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
+use super::events::Event;
 use super::model::{Bands, Eud, GroupCount, Placement, Position, Trajectory};
 use super::settings::SettingsError;
+use super::traffic::Traffic;
 use super::values::{Meters, NodeCount, Point, ScenarioName, Seed};
 use super::{Group, Scenario, Size};
 
@@ -212,6 +214,8 @@ pub struct Run {
     seed: Seed,
     bands: Bands,
     nodes: BTreeMap<NodeId, RunNode>,
+    events: Vec<Event>,
+    traffic: Vec<Traffic>,
 }
 
 impl Run {
@@ -243,6 +247,19 @@ impl Run {
     #[must_use]
     pub const fn nodes(&self) -> &BTreeMap<NodeId, RunNode> {
         &self.nodes
+    }
+
+    /// Its events, in time order (file order within a time). They name only `[[nodes]]`, which
+    /// every run has.
+    #[must_use]
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+
+    /// Its flows, between `[[nodes]]` like the events.
+    #[must_use]
+    pub fn traffic(&self) -> &[Traffic] {
+        &self.traffic
     }
 
     /// Runs the node's own checks (05 §4) on every node with an image's configuration: what each
@@ -322,6 +339,8 @@ impl Scenario {
             seed: self.seed,
             bands: self.bands,
             nodes,
+            events: self.events.clone(),
+            traffic: self.traffic.clone(),
         })
     }
 

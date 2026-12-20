@@ -1,16 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Scenario files (08 §2.4, ADR-091).
+//! Scenario files (08 §2.4, ADR-091, ADR-092).
 //!
 //! [`Scenario::load`] reads a file; [`Scenario::parse`] works on its text. A scenario is valid
 //! once parsed: every value is in range, node IDs are unique, its default size fits its nodes and
-//! groups, and every node's settings are `node.toml` settings the node's parser accepts.
+//! groups, every node's settings are `node.toml` settings the node's parser accepts, its events
+//! make a possible timeline and its flows run between nodes that can carry them.
 //! [`Scenario::expand`] gives the [`Run`] of a size: N nodes with their IDs, trajectories and
-//! `node.toml` files.
+//! `node.toml` files, and the events and flows, which name only `[[nodes]]`.
 //!
 //! The parser stops at the first value that is out of range or of the wrong type, and reports it
-//! at its position. The checks across values then report every problem they find.
+//! at its position. The checks across values then report every problem they find, in the file's
+//! order.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -22,22 +24,29 @@ use std::time::Duration;
 
 use skein_common::config::NodeId;
 use skein_common::non_empty::NonEmpty;
-use skein_common::regulatory::Band;
+use skein_common::regulatory::{Band, Mounting};
 use thiserror::Error;
 
+mod events;
 mod model;
 mod raw;
 mod report;
 mod run;
 mod settings;
+mod traffic;
 mod values;
 
+pub use events::{
+    Action, EudChange, Event, EventProblem, Link, LinkChange, LinkState, OnBands, Power,
+    PowerChange, Uplink, UplinkChange,
+};
 pub use model::{
     Bands, Eud, EudLink, GroupCount, Igmp, Placement, Position, Propagation, Route, Trajectory,
 };
 pub use report::{InvalidScenario, LoadError};
 pub use run::{CountError, ExpandError, ImageConfig, ImageConfigError, Origin, Run, RunNode};
 pub use settings::{Settings, SettingsError};
+pub use traffic::{Destination, NodeSet, Talkgroup, TalkgroupError, Traffic, TrafficProblem};
 pub use values::{
     Height, Meters, NodeCount, NodeCountError, PathLossExponent, Point, RealError, ScenarioName,
     ScenarioNameError, Seed, Shadowing, Spacing, Speed,
@@ -53,6 +62,8 @@ pub struct Scenario {
     settings: Settings,
     nodes: BTreeMap<NodeId, NodeSpec>,
     size: Size,
+    events: Vec<Event>,
+    traffic: Vec<Traffic>,
 }
 
 /// A node with a fixed ID (`[[nodes]]`).
@@ -154,6 +165,12 @@ pub enum ProblemKind {
     /// `node_count` does not fit the nodes and groups.
     #[error("node_count does not fit the nodes and groups")]
     NodeCountDoesNotFit(#[source] CountError),
+    /// An event that cannot happen where and when the scenario puts it.
+    #[error(transparent)]
+    Event(EventProblem),
+    /// A flow that cannot run as the scenario has it.
+    #[error(transparent)]
+    Traffic(TrafficProblem),
     /// A route file that cannot be read.
     #[error("route file {}", .file.display())]
     RouteFile {
@@ -175,6 +192,8 @@ impl ProblemKind {
             Self::NodeCountWithoutGroups => "node-count-without-groups",
             Self::GroupsWithoutNodeCount => "groups-without-node-count",
             Self::NodeCountDoesNotFit(_) => "node-count-does-not-fit",
+            Self::Event(problem) => problem.kind(),
+            Self::Traffic(problem) => problem.kind(),
             Self::RouteFile { .. } => "route-file-unreadable",
         }
     }
@@ -213,32 +232,48 @@ impl Scenario {
         let raw: raw::Scenario = toml::from_str(text).map_err(ScenarioError::Toml)?;
         let mut problems = Vec::new();
         let (nodes, routes) = explicit_nodes(raw.nodes, dir, &mut problems);
-        match size(&nodes, raw.groups, raw.node_count) {
-            Ok(size) => {
-                if let Some(problems) = NonEmpty::from_vec(problems) {
-                    return Err(ScenarioError::Invalid(problems));
-                }
-                let propagation = |band, raw: Option<raw::Propagation>| {
-                    raw.map_or(Propagation::placeholder(band), |p| {
-                        Propagation::with(band, p.model, p.pathloss_exponent, p.shadowing_db)
-                    })
-                };
-                let scenario = Self {
-                    name: raw.name,
-                    duration: raw.duration_s.into(),
-                    seed: raw.seed,
-                    bands: Bands::new(
-                        propagation(Band::Mesh24, raw.bands.mesh24),
-                        propagation(Band::Mesh5, raw.bands.mesh5),
-                    ),
-                    settings: raw.settings,
-                    nodes,
-                    size,
-                };
-                Ok(Parsed { scenario, routes })
-            }
-            Err(problem) => Err(ScenarioError::Invalid(then(problems, problem))),
+        let duration: Duration = raw.duration_s.into();
+        let capabilities = capabilities(&raw.settings, &nodes);
+        let events = timeline(raw.events, duration, &capabilities, &mut problems);
+        let (traffic, traffic_problems) = traffic::check_traffic(
+            raw.traffic
+                .into_iter()
+                .map(|t| (t.span(), t.into_inner()))
+                .collect(),
+            &capabilities,
+        );
+        problems.extend(
+            traffic_problems
+                .into_iter()
+                .map(|(span, p)| Problem::at(span, ProblemKind::Traffic(p))),
+        );
+        let size = size(&nodes, raw.groups, raw.node_count).map_err(|p| problems.push(p));
+        if let Some(problems) = NonEmpty::from_vec(in_file_order(problems)) {
+            return Err(ScenarioError::Invalid(problems));
         }
+        let Ok(size) = size else {
+            unreachable!("a size problem was pushed among the problems, which are none");
+        };
+        let propagation = |band, raw: Option<raw::Propagation>| {
+            raw.map_or(Propagation::placeholder(band), |p| {
+                Propagation::with(band, p.model, p.pathloss_exponent, p.shadowing_db)
+            })
+        };
+        let scenario = Self {
+            name: raw.name,
+            duration,
+            seed: raw.seed,
+            bands: Bands::new(
+                propagation(Band::Mesh24, raw.bands.mesh24),
+                propagation(Band::Mesh5, raw.bands.mesh5),
+            ),
+            settings: raw.settings,
+            nodes,
+            size,
+            events,
+            traffic,
+        };
+        Ok(Parsed { scenario, routes })
     }
 
     /// The scenario's name.
@@ -275,6 +310,18 @@ impl Scenario {
         }
     }
 
+    /// The events, in time order (file order within a time).
+    #[must_use]
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+
+    /// The flows.
+    #[must_use]
+    pub fn traffic(&self) -> &[Traffic] {
+        &self.traffic
+    }
+
     /// Whether a run can ask for another size: the scenario has groups.
     #[must_use]
     pub const fn is_scalable(&self) -> bool {
@@ -282,13 +329,55 @@ impl Scenario {
     }
 }
 
-/// `problems`, then `last`.
-fn then(problems: Vec<Problem>, last: Problem) -> NonEmpty<Problem> {
-    let mut problems = problems.into_iter();
-    match problems.next() {
-        None => NonEmpty::one(last),
-        Some(first) => NonEmpty::new(first, problems.chain([last]).collect()),
+/// `problems` in the order of their positions in the file; problems without one first.
+fn in_file_order(mut problems: Vec<Problem>) -> Vec<Problem> {
+    problems.sort_by_key(|p| p.span.as_ref().map(|span| span.start));
+    problems
+}
+
+/// What each `[[nodes]]` entry can do, from its settings merged over the scenario's.
+fn capabilities(
+    scenario: &Settings,
+    nodes: &BTreeMap<NodeId, NodeSpec>,
+) -> BTreeMap<NodeId, events::Capabilities> {
+    nodes
+        .iter()
+        .map(|(&id, spec)| {
+            let settings = scenario.merged(&spec.settings);
+            let capabilities = events::Capabilities {
+                gateway: settings.is_gateway(),
+                ground: settings.mounting() == Some(Mounting::Ground),
+                eud: spec.eud.map(|eud| eud.link),
+            };
+            (id, capabilities)
+        })
+        .collect()
+}
+
+/// The events in time order (file order within a time), checked as a timeline.
+fn timeline(
+    raw: Vec<toml::Spanned<events::RawEvent>>,
+    end: Duration,
+    nodes: &BTreeMap<NodeId, events::Capabilities>,
+    problems: &mut Vec<Problem>,
+) -> Vec<Event> {
+    let mut events = Vec::new();
+    for raw in raw {
+        let span = raw.span();
+        match Event::try_from(raw.into_inner()) {
+            Ok(event) => events.push((span, event)),
+            Err(events::SameNodeTwice(node)) => problems.push(Problem::at(
+                span,
+                ProblemKind::Event(EventProblem::LinkToItself(node)),
+            )),
+        }
     }
+    // A stable sort keeps the file's order among events at the same time.
+    events.sort_by_key(|(_, event)| event.at);
+    for (span, problem) in events::check_timeline(&events, end, nodes) {
+        problems.push(Problem::at(span, ProblemKind::Event(problem)));
+    }
+    events.into_iter().map(|(_, event)| event).collect()
 }
 
 /// A parsed scenario and the route files [`Scenario::load`] checks.

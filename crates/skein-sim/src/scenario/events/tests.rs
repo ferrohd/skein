@@ -1,0 +1,584 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of events: the state tables over every pair, and timelines in scenario texts.
+
+use std::fmt::Debug;
+
+use proptest::prelude::*;
+
+use super::*;
+use crate::scenario::tests::{errors, errors_by_table, id, node, parse, with_tables};
+
+/// Asserts `after` against `table` for every (state, change) pair, each pair in one row.
+fn assert_every_pair<S, C>(
+    states: &[S],
+    changes: &[C],
+    table: &[(S, C, Option<S>)],
+    after: impl Fn(S, C) -> Option<S>,
+) where
+    S: Copy + PartialEq + Debug,
+    C: Copy + PartialEq + Debug,
+{
+    assert_eq!(
+        table.len(),
+        states.len() * changes.len(),
+        "one row per pair"
+    );
+    for &state in states {
+        for &change in changes {
+            let row = table
+                .iter()
+                .find(|(s, c, _)| *s == state && *c == change)
+                .unwrap_or_else(|| panic!("no row for {state:?}, {change:?}"));
+            assert_eq!(after(state, change), row.2, "{state:?} after {change:?}");
+        }
+    }
+}
+
+#[test]
+fn a_node_goes_down_crashes_or_reboots_only_while_running_and_comes_up_only_after() {
+    use Power::{Crashed, Down, Running};
+    use PowerChange as C;
+    assert_every_pair(
+        &[Running, Down, Crashed],
+        &[C::Down, C::Up, C::Crash, C::Reboot],
+        &[
+            (Running, C::Down, Some(Down)),
+            (Running, C::Up, None),
+            (Running, C::Crash, Some(Crashed)),
+            (Running, C::Reboot, Some(Running)),
+            (Down, C::Down, None),
+            (Down, C::Up, Some(Running)),
+            (Down, C::Crash, None),
+            (Down, C::Reboot, None),
+            (Crashed, C::Down, None),
+            (Crashed, C::Up, Some(Running)),
+            (Crashed, C::Crash, None),
+            (Crashed, C::Reboot, None),
+        ],
+        Power::after,
+    );
+}
+
+#[test]
+fn an_uplink_goes_down_from_anything_else_becomes_unreachable_only_while_up_and_comes_back() {
+    use Uplink::{Down, Unreachable, Up};
+    use UplinkChange as C;
+    assert_every_pair(
+        &[Up, Down, Unreachable],
+        &[C::Down, C::Up, C::Unreachable],
+        &[
+            (Up, C::Down, Some(Down)),
+            (Up, C::Up, None),
+            (Up, C::Unreachable, Some(Unreachable)),
+            (Down, C::Down, None),
+            (Down, C::Up, Some(Up)),
+            (Down, C::Unreachable, None),
+            (Unreachable, C::Down, Some(Down)),
+            (Unreachable, C::Up, Some(Up)),
+            (Unreachable, C::Unreachable, None),
+        ],
+        Uplink::after,
+    );
+}
+
+#[test]
+fn an_eud_is_attached_only_when_detached_and_the_reverse() {
+    use EudLink::{Attached, Detached};
+    assert_every_pair(
+        &[Attached, Detached],
+        &[EudChange::Attach, EudChange::Detach],
+        &[
+            (Attached, EudChange::Attach, None),
+            (Attached, EudChange::Detach, Some(Detached)),
+            (Detached, EudChange::Attach, Some(Attached)),
+            (Detached, EudChange::Detach, None),
+        ],
+        eud_after,
+    );
+}
+
+#[test]
+fn a_link_is_cut_or_degraded_unless_cut_and_restored_unless_normal() {
+    use LinkChange as C;
+    use LinkState::{Cut, Degraded, Normal};
+    assert_every_pair(
+        &[Normal, Cut, Degraded],
+        &[C::Cut, C::Restore, C::Degrade],
+        &[
+            (Normal, C::Cut, Some(Cut)),
+            (Normal, C::Restore, None),
+            (Normal, C::Degrade, Some(Degraded)),
+            (Cut, C::Cut, None),
+            (Cut, C::Restore, Some(Normal)),
+            (Cut, C::Degrade, None),
+            (Degraded, C::Cut, Some(Cut)),
+            (Degraded, C::Restore, Some(Normal)),
+            (Degraded, C::Degrade, Some(Degraded)),
+        ],
+        LinkState::after,
+    );
+}
+
+#[test]
+fn a_link_is_the_same_from_either_end_and_never_from_a_node_to_itself() {
+    let link = Link::new(id(4), id(1)).expect("two nodes");
+    assert_eq!(Link::new(id(1), id(4)), Some(link));
+    assert_eq!(link.nodes(), [id(1), id(4)]);
+    assert_eq!(link.to_string(), "1–4");
+    assert_eq!(Link::new(id(3), id(3)), None);
+}
+
+#[test]
+fn a_link_event_without_a_band_acts_on_both() {
+    assert_eq!(
+        OnBands::Both.bands().collect::<Vec<_>>(),
+        [Band::Mesh24, Band::Mesh5]
+    );
+    for band in Band::ALL {
+        assert_eq!(OnBands::One(band).bands().collect::<Vec<_>>(), [band]);
+    }
+}
+
+/// Three `[[nodes]]` for a run of 60 s:
+/// - 1: a ground gateway with an attached EUD;
+/// - 2: a uas node without an EUD;
+/// - 3: a ground node with a detached EUD.
+fn nodes() -> String {
+    format!(
+        "[settings]\nnode.mounting = \"ground\"\n\
+         {}eud = {{ attached = true }}\n[nodes.settings]\ngateway.uplink_enabled = true\n\
+         {}[nodes.settings]\nnode.mounting = \"uas\"\n\
+         {}eud = {{ attached = false }}\n",
+        node(1, 0.0),
+        node(2, 100.0),
+        node(3, 200.0),
+    )
+}
+
+fn on_node(at: f64, kind: &str, node: u8) -> String {
+    format!("[[events]]\nat_s = {at:?}\nkind = \"{kind}\"\nnode = {node}\n")
+}
+
+fn on_link(at: f64, kind: &str, [a, b]: [u8; 2], band: Option<&str>) -> String {
+    let band = band.map_or_else(String::new, |band| format!("band = \"{band}\"\n"));
+    format!("[[events]]\nat_s = {at:?}\nkind = \"{kind}\"\nnodes = [{a}, {b}]\n{band}")
+}
+
+fn jam(at: f64, node: u8, band: &str, duration: Option<f64>) -> String {
+    let duration = duration.map_or_else(String::new, |d| format!("duration_s = {d:?}\n"));
+    format!(
+        "[[events]]\nat_s = {at:?}\nkind = \"jam_band\"\nnode = {node}\nband = \"{band}\"\n{duration}"
+    )
+}
+
+/// A table row: case, events, and the expected problems as (label, index of the event).
+type Case = (&'static str, Vec<String>, Vec<(&'static str, usize)>);
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table with a row per way for a timeline to be possible or not"
+)]
+fn every_impossible_event_is_reported_at_its_table() {
+    let cases: Vec<Case> = vec![
+        // Power.
+        (
+            "down, up, crash, up, reboot, down",
+            vec![
+                on_node(1.0, "node_down", 3),
+                on_node(2.0, "node_up", 3),
+                on_node(3.0, "crash", 3),
+                on_node(4.0, "node_up", 3),
+                on_node(5.0, "reboot", 3),
+                on_node(6.0, "node_down", 3),
+            ],
+            vec![],
+        ),
+        (
+            "a running node brought up",
+            vec![on_node(1.0, "node_up", 1)],
+            vec![("power-state", 0)],
+        ),
+        (
+            "a node down twice",
+            vec![on_node(1.0, "node_down", 1), on_node(2.0, "node_down", 1)],
+            vec![("power-state", 1)],
+        ),
+        (
+            "a crashed node rebooted",
+            vec![on_node(1.0, "crash", 1), on_node(2.0, "reboot", 1)],
+            vec![("power-state", 1)],
+        ),
+        (
+            "a refused event changes nothing",
+            vec![on_node(1.0, "node_up", 1), on_node(2.0, "node_down", 1)],
+            vec![("power-state", 0)],
+        ),
+        (
+            "another node's power is its own",
+            vec![on_node(1.0, "node_down", 1), on_node(2.0, "node_down", 3)],
+            vec![],
+        ),
+        // Time.
+        (
+            "events at one time in the file's order",
+            vec![on_node(5.0, "node_down", 1), on_node(5.0, "node_up", 1)],
+            vec![],
+        ),
+        (
+            "events at one time against the file's order",
+            vec![on_node(5.0, "node_up", 1), on_node(5.0, "node_down", 1)],
+            vec![("power-state", 0)],
+        ),
+        (
+            "events at different times in any order of the file",
+            vec![on_node(9.0, "node_up", 1), on_node(5.0, "node_down", 1)],
+            vec![],
+        ),
+        (
+            "an event at t = 0 and one just before the end",
+            vec![on_node(0.0, "node_down", 1), on_node(59.5, "node_up", 1)],
+            vec![],
+        ),
+        (
+            "an event at the end",
+            vec![on_node(60.0, "node_down", 1)],
+            vec![("event-after-the-end", 0)],
+        ),
+        (
+            "an event after the end never happens",
+            vec![on_node(70.0, "node_down", 1), on_node(30.0, "node_up", 1)],
+            vec![("event-after-the-end", 0), ("power-state", 1)],
+        ),
+        // Targets.
+        (
+            "a node of a group or of no one",
+            vec![on_node(1.0, "crash", 9)],
+            vec![("not-a-node", 0)],
+        ),
+        (
+            "radar on running ground nodes",
+            vec![on_node(1.0, "radar", 1), on_node(2.0, "radar", 3)],
+            vec![],
+        ),
+        (
+            "radar on a uas node",
+            vec![on_node(1.0, "radar", 2)],
+            vec![("no-mesh5", 0)],
+        ),
+        (
+            "radar on a crashed node",
+            vec![on_node(1.0, "crash", 1), on_node(2.0, "radar", 1)],
+            vec![("power-state", 1)],
+        ),
+        // Uplink.
+        (
+            "unreachable, down, up, down, up",
+            vec![
+                on_node(1.0, "uplink_unreachable", 1),
+                on_node(2.0, "uplink_down", 1),
+                on_node(3.0, "uplink_up", 1),
+                on_node(4.0, "uplink_down", 1),
+                on_node(5.0, "uplink_up", 1),
+            ],
+            vec![],
+        ),
+        (
+            "an uplink up while up, unreachable while down",
+            vec![
+                on_node(1.0, "uplink_up", 1),
+                on_node(2.0, "uplink_down", 1),
+                on_node(3.0, "uplink_unreachable", 1),
+            ],
+            vec![("uplink-state", 0), ("uplink-state", 2)],
+        ),
+        (
+            "unreachable twice",
+            vec![
+                on_node(1.0, "uplink_unreachable", 1),
+                on_node(2.0, "uplink_unreachable", 1),
+            ],
+            vec![("uplink-state", 1)],
+        ),
+        (
+            "an uplink of a node that is not a gateway",
+            vec![on_node(1.0, "uplink_down", 3)],
+            vec![("not-a-gateway", 0)],
+        ),
+        // EUD.
+        (
+            "an EUD attached at t = 0 detached, a detached one attached",
+            vec![
+                on_node(1.0, "eud_detach", 1),
+                on_node(1.0, "eud_attach", 3),
+                on_node(2.0, "eud_attach", 1),
+                on_node(2.0, "eud_detach", 3),
+            ],
+            vec![],
+        ),
+        (
+            "an attached EUD attached",
+            vec![on_node(1.0, "eud_attach", 1)],
+            vec![("eud-state", 0)],
+        ),
+        (
+            "a detached EUD detached",
+            vec![on_node(1.0, "eud_detach", 3)],
+            vec![("eud-state", 0)],
+        ),
+        (
+            "an EUD event on a node without one",
+            vec![on_node(1.0, "eud_attach", 2)],
+            vec![("no-eud", 0)],
+        ),
+        // Links.
+        (
+            "degrade, degrade, cut, restore, either end first",
+            vec![
+                on_link(1.0, "link_degrade", [1, 2], None),
+                on_link(2.0, "link_degrade", [2, 1], Some("mesh24")),
+                on_link(3.0, "link_cut", [1, 2], None),
+                on_link(4.0, "link_restore", [2, 1], None),
+            ],
+            vec![],
+        ),
+        (
+            "a link restored before it was cut",
+            vec![on_link(1.0, "link_restore", [1, 2], None)],
+            vec![("link-state", 0)],
+        ),
+        (
+            "a cut link cut again from its other end",
+            vec![
+                on_link(1.0, "link_cut", [1, 2], None),
+                on_link(2.0, "link_cut", [2, 1], Some("mesh5")),
+            ],
+            vec![("link-state", 1)],
+        ),
+        (
+            "a cut link degraded",
+            vec![
+                on_link(1.0, "link_cut", [1, 2], Some("mesh24")),
+                on_link(2.0, "link_degrade", [1, 2], Some("mesh24")),
+            ],
+            vec![("link-state", 1)],
+        ),
+        (
+            "bands are separate",
+            vec![
+                on_link(1.0, "link_cut", [1, 2], Some("mesh5")),
+                on_link(2.0, "link_degrade", [1, 2], Some("mesh24")),
+                on_link(3.0, "link_restore", [1, 2], Some("mesh5")),
+            ],
+            vec![],
+        ),
+        (
+            "a refused link event changes neither band",
+            vec![
+                on_link(1.0, "link_cut", [1, 2], Some("mesh5")),
+                on_link(2.0, "link_cut", [1, 2], None),
+                on_link(3.0, "link_restore", [1, 2], Some("mesh24")),
+            ],
+            vec![("link-state", 1), ("link-state", 2)],
+        ),
+        (
+            "links are separate",
+            vec![
+                on_link(1.0, "link_cut", [1, 2], None),
+                on_link(2.0, "link_cut", [1, 3], None),
+                on_link(3.0, "link_cut", [2, 3], None),
+            ],
+            vec![],
+        ),
+        (
+            "a link from a node to itself",
+            vec![on_link(1.0, "link_cut", [3, 3], None)],
+            vec![("link-to-itself", 0)],
+        ),
+        (
+            "a link to a node of a group",
+            vec![on_link(1.0, "link_cut", [1, 9], None)],
+            vec![("not-a-node", 0)],
+        ),
+        // Jammers.
+        (
+            "a jam after the last one ended, and on other bands and nodes",
+            vec![
+                jam(1.0, 1, "mesh24", Some(10.0)),
+                jam(5.0, 1, "mesh5", None),
+                jam(5.0, 3, "mesh24", None),
+                jam(11.0, 1, "mesh24", Some(1.0)),
+            ],
+            vec![],
+        ),
+        (
+            "a jam while one lasts",
+            vec![
+                jam(1.0, 1, "mesh24", Some(10.0)),
+                jam(10.5, 1, "mesh24", Some(1.0)),
+            ],
+            vec![("jam-overlap", 1)],
+        ),
+        (
+            "a jam after one that lasts until the end",
+            vec![jam(1.0, 1, "mesh5", None), jam(50.0, 1, "mesh5", Some(1.0))],
+            vec![("jam-overlap", 1)],
+        ),
+        (
+            "a jam near a node of a group",
+            vec![jam(1.0, 9, "mesh5", None)],
+            vec![("not-a-node", 0)],
+        ),
+        // The parser: an unknown kind, key or value.
+        (
+            "an unknown kind",
+            vec![on_node(1.0, "earthquake", 1)],
+            vec![("toml", 0)],
+        ),
+        (
+            "a key of another kind",
+            vec![on_node(1.0, "crash", 1) + "band = \"mesh5\"\n"],
+            vec![("toml", 0)],
+        ),
+        (
+            "a degradation's strength before S2.09",
+            vec![on_link(1.0, "link_degrade", [1, 2], None) + "snr_db = 10\n"],
+            vec![("toml", 0)],
+        ),
+        (
+            "an unknown band",
+            vec![on_link(1.0, "link_cut", [1, 2], Some("mesh6"))],
+            vec![("toml", 0)],
+        ),
+        (
+            "a link of three nodes",
+            vec![on_link(1.0, "link_cut", [1, 2], None).replace("[1, 2]", "[1, 2, 3]")],
+            vec![("toml", 0)],
+        ),
+        (
+            "a jam without a band",
+            vec![jam(1.0, 1, "mesh5", None).replace("band = \"mesh5\"\n", "")],
+            vec![("toml", 0)],
+        ),
+        (
+            "a jam of no time",
+            vec![jam(1.0, 1, "mesh5", Some(0.0))],
+            vec![("toml", 0)],
+        ),
+        (
+            "a negative time",
+            vec![on_node(-1.0, "crash", 1)],
+            vec![("toml", 0)],
+        ),
+        (
+            "an event without a time",
+            vec![on_node(1.0, "crash", 1).replace("at_s = 1.0\n", "")],
+            vec![("toml", 0)],
+        ),
+    ];
+    let base = nodes();
+    for (case, events, expected) in cases {
+        let (text, lines) = with_tables(&base, &events);
+        assert_eq!(errors_by_table(&text, &lines), expected, "{case}:\n{text}");
+    }
+}
+
+#[test]
+fn every_event_kind_reads_into_its_action_in_time_order() {
+    let events = [
+        on_node(9.0, "node_up", 3),
+        on_node(8.0, "node_down", 3),
+        on_node(10.0, "crash", 3),
+        on_node(11.0, "node_up", 3),
+        on_node(12.0, "reboot", 3),
+        on_node(1.0, "radar", 1),
+        on_node(2.0, "uplink_unreachable", 1),
+        on_node(3.0, "uplink_down", 1),
+        on_node(4.0, "uplink_up", 1),
+        on_node(5.0, "eud_detach", 1),
+        on_node(6.0, "eud_attach", 1),
+        on_link(7.0, "link_degrade", [2, 1], Some("mesh5")),
+        on_link(7.5, "link_cut", [1, 2], None),
+        on_link(7.5, "link_restore", [1, 2], None),
+        jam(13.0, 2, "mesh24", Some(2.5)),
+        jam(13.0, 2, "mesh5", None),
+    ];
+    let (text, _) = with_tables(&nodes(), &events);
+    let scenario = parse(&text).unwrap_or_else(|e| panic!("{e:?}"));
+    let shown: Vec<String> = scenario.events().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        [
+            "1 s: radar on node 1",
+            "2 s: uplink_unreachable on node 1",
+            "3 s: uplink_down on node 1",
+            "4 s: uplink_up on node 1",
+            "5 s: eud_detach on node 1",
+            "6 s: eud_attach on node 1",
+            "7 s: link_degrade 1–2 on mesh5",
+            "7.5 s: link_cut 1–2 on both bands",
+            "7.5 s: link_restore 1–2 on both bands",
+            "8 s: node_down on node 3",
+            "9 s: node_up on node 3",
+            "10 s: crash on node 3",
+            "11 s: node_up on node 3",
+            "12 s: reboot on node 3",
+            "13 s: jam_band on node 2, mesh24, for 2.5 s",
+            "13 s: jam_band on node 2, mesh5, until the end",
+        ]
+    );
+    let run = scenario.expand(None).expect("run");
+    assert_eq!(run.events(), scenario.events());
+}
+
+#[test]
+fn a_group_node_is_no_target_even_when_a_run_would_have_it() {
+    let text = format!(
+        "{}node_count = 5\n{}[[groups]]\ncount = \"rest\"\n\
+         placement = {{ kind = \"chain\", start = [0.0, 0.0], spacing_m = 100.0, height_m = 1.5 }}\n\
+         [[events]]\nat_s = 1\nkind = \"crash\"\nnode = 2\n",
+        crate::scenario::tests::HEAD,
+        node(1, 0.0)
+    );
+    assert_eq!(errors(&text), [("not-a-node", Some(11))]);
+}
+
+/// Power events on nodes 1–3 at distinct times (deciseconds below the end).
+fn power_events() -> impl Strategy<Value = Vec<(u16, u8, &'static str)>> {
+    let kinds = prop::sample::select(vec!["node_down", "node_up", "crash", "reboot"]);
+    prop::collection::btree_map(0..600_u16, (1..=3_u8, kinds), 0..24).prop_map(|events| {
+        events
+            .into_iter()
+            .map(|(at, (node, kind))| (at, node, kind))
+            .collect()
+    })
+}
+
+proptest! {
+    #[test]
+    fn the_order_of_the_file_matters_only_among_events_at_one_time(
+        (events, shuffled) in power_events()
+            .prop_flat_map(|events| (Just(events.clone()), Just(events).prop_shuffle())),
+    ) {
+        // The times of the refused events: the same whatever the file's order.
+        let refused = |events: &[(u16, u8, &str)]| {
+            let tables: Vec<String> = events
+                .iter()
+                .map(|&(at, node, kind)| on_node(f64::from(at) / 10.0, kind, node))
+                .collect();
+            let (text, lines) = with_tables(&nodes(), &tables);
+            let mut times: Vec<u16> = errors_by_table(&text, &lines)
+                .into_iter()
+                .map(|(label, index)| {
+                    assert_eq!(label, "power-state", "{text}");
+                    events[index].0
+                })
+                .collect();
+            times.sort_unstable();
+            times
+        };
+        prop_assert_eq!(refused(&events), refused(&shuffled));
+    }
+}

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# The example of 08 §2.4 in the format of ADR-091, without the events, traffic and asserts S2.05b adds.
+# The example of 08 §2.4 (ADR-091, ADR-092) without its groups: a scenario of exactly its [[nodes]].
 name = "gateway-failover"
 duration_s = 600
 seed = 42
@@ -36,3 +36,46 @@ trajectory = { kind = "static", pos = [1200.0, 300.0], height_m = 1.5 }
 eud = { attached = true, igmp = false }
 [nodes.settings]
 eud.default_route = true
+
+[[events]]
+at_s = 200
+kind = "uplink_down"
+node = 1
+
+[[events]]
+at_s = 300
+kind = "radar"
+node = 1
+
+[[events]]
+at_s = 400
+kind = "link_cut"
+nodes = [4, 7]
+band = "mesh5"
+
+[[events]]
+at_s = 450
+kind = "jam_band"
+node = 7
+band = "mesh24"
+duration_s = 30
+
+[[traffic]]
+kind = "internet"
+from = 7
+
+[[traffic]]
+kind = "ptt"
+talkgroup = 1
+talkers = [1, 7]
+burst_s = 5
+every_s = 30
+
+[[traffic]]
+kind = "video_source"
+node = 4
+
+[[traffic]]
+kind = "video_subscribe"
+node = 7
+source = 4
