@@ -99,8 +99,6 @@ pkgs.testers.runNixOSTest {
   name = "wmediumd";
   nodes.machine = {
     imports = modules;
-    # Two iperf3 flows at once beside wmediumd: enough CPUs that the medium, not the CPU, limits them.
-    virtualisation.cores = 4;
     skein = {
       kernel.enable = true;
       hwsim.enable = true;
