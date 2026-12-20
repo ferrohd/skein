@@ -83,6 +83,11 @@
             inherit (skeinPkgs) linuxSkein;
             simhostModule = self.nixosModules.simhost;
           };
+          vm-sim-testbed = import ../tests/vm/sim-testbed.nix {
+            inherit pkgs;
+            skeinSim = skeinPkgs.rust.packages.skein-sim;
+            simhostModule = self.nixosModules.simhost;
+          };
           eval-disabled = import ../tests/eval-disabled.nix {
             inherit pkgs;
             inherit (inputs.nixpkgs.lib) nixosSystem;

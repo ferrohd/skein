@@ -11,6 +11,7 @@ use std::process::Command;
 use skein_common::config::{BandVerdict, DownReason, NodeId};
 use skein_common::regulatory::Mounting;
 use skein_sim::scenario::{ImageConfig, LoadError, NodeCount, Scenario};
+use skein_sim::testbed::{Netns, Plan};
 
 /// The node image's configuration the node checks run with: `skein-common`'s fixtures, written by
 /// Nix (`checks.rust-fixtures`, ADR-077).
@@ -116,6 +117,31 @@ fn each_node_runs_the_bands_its_settings_allow() {
             );
         }
     }
+}
+
+#[test]
+fn the_testbed_of_a_run_gives_each_node_two_radios_and_an_eud_link_where_it_has_an_eud() {
+    let run = Scenario::load(&example("mixed"))
+        .expect("valid")
+        .expand(None)
+        .expect("run");
+    let plan = Plan::of(&run);
+    let ids: Vec<NodeId> = plan.nodes().iter().map(|n| n.id()).collect();
+    assert_eq!(ids, run.nodes().keys().copied().collect::<Vec<_>>());
+    // mixed.toml: node 1's EUD is plugged in, node 200 and the first grid have none, the second
+    // grid's 9 are unplugged.
+    let (mut attached, mut detached, mut none) = (Vec::new(), 0, 0);
+    for node in plan.nodes() {
+        assert_eq!(node.radios().len(), 2);
+        match node.eud_link() {
+            Some(link) if link.eud_end().up => attached.push(node.id()),
+            Some(_) => detached += 1,
+            None => none += 1,
+        }
+        let namespaces: Vec<Netns> = node.namespaces().collect();
+        assert_eq!(namespaces.len(), 1 + usize::from(node.eud_link().is_some()));
+    }
+    assert_eq!((attached, detached, none), (vec![id(1)], 9, 10));
 }
 
 #[test]

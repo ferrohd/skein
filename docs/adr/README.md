@@ -36,3 +36,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-090](0090-simulator-runtime-setup.md) | The simulator sets up each scenario at run time | Accepted | 2026-12-20 |
 | [ADR-091](0091-scenario-format.md) | Scenario format: node.toml settings, groups that scale, fields added by the tasks that use them | Accepted | 2026-12-20 |
 | [ADR-092](0092-scenario-events-and-traffic.md) | Scenario events and traffic: every kind with its targets, timelines checked, asserts with S2.13 | Accepted | 2026-12-20 |
+| [ADR-093](0093-sim-testbed.md) | skein-sim's testbed: names and addresses, radios told apart by address, one run at a time, rust-netlink | Accepted | 2026-12-20 |

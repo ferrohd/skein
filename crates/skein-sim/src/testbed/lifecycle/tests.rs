@@ -1,0 +1,245 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of building and removing the testbed, on fake ports.
+
+use proptest::prelude::*;
+use skein_common::regulatory::Band;
+
+use super::*;
+use crate::scenario::EudLink;
+use crate::testbed::fakes::{Call, FakeNamespaces, Recorder, ports};
+
+fn id(n: u8) -> NodeId {
+    NodeId::new(n).expect("test node ID")
+}
+
+fn radio(n: u8, band: Band) -> Radio {
+    Radio::new(id(n), band)
+}
+
+/// Node 1 with an attached EUD, node 4 without one.
+fn two_nodes() -> Plan {
+    Plan::of_nodes([(id(4), None), (id(1), Some(EudLink::Attached))])
+}
+
+/// The calls that build [`two_nodes`], in order, written from ADR-093's order: per node in ID
+/// order, its namespaces, its radios each moved in at once, its EUD link.
+fn building_two_nodes() -> Vec<Call> {
+    use Call::{AddEudLink, AddNamespace, CreateRadio, MoveRadio};
+    let (node1, node4) = (Netns::Node(id(1)), Netns::Node(id(4)));
+    vec![
+        AddNamespace(node1),
+        AddNamespace(Netns::Eud(id(1))),
+        CreateRadio(radio(1, Band::Mesh24)),
+        MoveRadio(radio(1, Band::Mesh24), node1),
+        CreateRadio(radio(1, Band::Mesh5)),
+        MoveRadio(radio(1, Band::Mesh5), node1),
+        AddEudLink(id(1)),
+        AddNamespace(node4),
+        CreateRadio(radio(4, Band::Mesh24)),
+        MoveRadio(radio(4, Band::Mesh24), node4),
+        CreateRadio(radio(4, Band::Mesh5)),
+        MoveRadio(radio(4, Band::Mesh5), node4),
+    ]
+}
+
+/// Runs a future of these tests to completion.
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime")
+        .block_on(future)
+}
+
+#[test]
+fn up_builds_node_after_node_and_down_removes_the_radios_then_the_namespaces_in_reverse() {
+    let recorder = Recorder::default();
+    let up = block_on(up(&two_nodes(), ports(&recorder))).expect("up");
+    assert_eq!(recorder.calls(), building_two_nodes());
+    block_on(up.down()).expect("down");
+    let removal = &recorder.calls()[building_two_nodes().len()..];
+    assert_eq!(
+        removal,
+        [
+            Call::DestroyRadios,
+            Call::DeleteNamespace(Netns::Node(id(4))),
+            Call::DeleteNamespace(Netns::Eud(id(1))),
+            Call::DeleteNamespace(Netns::Node(id(1))),
+        ]
+    );
+}
+
+/// What removing the testbed after `built` calls must do: destroy the radios, then remove the
+/// namespaces made in reverse. A namespace whose creation failed was not made.
+fn undoing(built: &[Call], failed: Call) -> Vec<Call> {
+    let made = built
+        .iter()
+        .filter(|&&call| call != failed)
+        .filter_map(|call| {
+            if let Call::AddNamespace(netns) = call {
+                Some(Call::DeleteNamespace(*netns))
+            } else {
+                None
+            }
+        });
+    let mut undo: Vec<Call> = made.collect();
+    undo.reverse();
+    undo.insert(0, Call::DestroyRadios);
+    undo
+}
+
+#[test]
+fn a_failure_at_any_step_removes_exactly_what_was_built_before_it() {
+    let steps = building_two_nodes();
+    for (k, &failing) in steps.iter().enumerate() {
+        let recorder = Recorder::failing([failing]);
+        let Err(failed) = block_on(up(&two_nodes(), ports(&recorder))) else {
+            panic!("step {k} ({failing:?}) failed, yet the testbed came up");
+        };
+        let expected_step = match failing {
+            Call::AddNamespace(netns) => Step::AddNamespace(netns),
+            Call::CreateRadio(radio) => Step::CreateRadio(radio),
+            Call::MoveRadio(radio, _) => Step::MoveRadio(radio),
+            Call::AddEudLink(node) => Step::AddEudLink(node),
+            Call::DeleteNamespace(_) | Call::ListNamespaces | Call::DestroyRadios => {
+                unreachable!("not a building step")
+            }
+        };
+        assert_eq!(failed.step, expected_step, "step {k}");
+        assert!(
+            failed.rollback.is_empty(),
+            "step {k}: {:?}",
+            failed.rollback
+        );
+        let calls = recorder.calls();
+        assert_eq!(
+            calls[..=k],
+            steps[..=k],
+            "step {k}: built up to the failure"
+        );
+        assert_eq!(
+            calls[k + 1..],
+            undoing(&steps[..=k], failing),
+            "step {k}: then undone"
+        );
+    }
+}
+
+#[test]
+fn a_rollback_that_fails_is_reported_with_the_failure_it_undoes() {
+    let recorder = Recorder::failing([
+        Call::CreateRadio(radio(4, Band::Mesh5)),
+        Call::DeleteNamespace(Netns::Eud(id(1))),
+    ]);
+    let Err(failed) = block_on(up(&two_nodes(), ports(&recorder))) else {
+        panic!("came up");
+    };
+    assert_eq!(failed.step, Step::CreateRadio(radio(4, Band::Mesh5)));
+    let rollback: Vec<Removal> = failed.rollback.iter().map(|f| f.step).collect();
+    assert_eq!(rollback, [Removal::Namespace(Netns::Eud(id(1)))]);
+    // The namespaces after the one that failed were removed all the same.
+    assert_eq!(
+        recorder.calls().last(),
+        Some(&Call::DeleteNamespace(Netns::Node(id(1))))
+    );
+}
+
+#[test]
+fn removal_goes_on_past_steps_that_fail_and_reports_each() {
+    for failing in [
+        vec![Call::DestroyRadios],
+        vec![Call::DeleteNamespace(Netns::Node(id(4)))],
+        vec![
+            Call::DestroyRadios,
+            Call::DeleteNamespace(Netns::Node(id(1))),
+        ],
+    ] {
+        let recorder = Recorder::failing(failing.clone());
+        let up = block_on(up(&two_nodes(), ports(&recorder))).expect("up");
+        let Err(TeardownFailed(failures)) = block_on(up.down()) else {
+            panic!("{failing:?}: removal succeeded");
+        };
+        let reported: Vec<Removal> = failures.iter().map(|f| f.step).collect();
+        let expected: Vec<Removal> = failing
+            .iter()
+            .map(|call| match call {
+                Call::DestroyRadios => Removal::Radios,
+                Call::DeleteNamespace(netns) => Removal::Namespace(*netns),
+                other @ (Call::AddNamespace(_)
+                | Call::ListNamespaces
+                | Call::CreateRadio(_)
+                | Call::MoveRadio(..)
+                | Call::AddEudLink(_)) => unreachable!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(reported, expected, "{failing:?}");
+        let removal = &recorder.calls()[building_two_nodes().len()..];
+        assert_eq!(
+            removal.len(),
+            4,
+            "{failing:?}: every step tried: {removal:?}"
+        );
+    }
+}
+
+#[test]
+fn clean_removes_every_leftover_it_finds_and_reports_those_it_cannot() {
+    let leftovers = vec![Netns::Node(id(3)), Netns::Eud(id(3)), Netns::Node(id(9))];
+    let recorder = Recorder::default();
+    let mut namespaces = FakeNamespaces::new(&recorder, leftovers.clone());
+    assert_eq!(block_on(clean(&mut namespaces)).expect("clean"), leftovers);
+    let deleted: Vec<Call> = leftovers
+        .iter()
+        .map(|&n| Call::DeleteNamespace(n))
+        .collect();
+    assert_eq!(recorder.calls()[1..], deleted);
+
+    let recorder = Recorder::failing([Call::DeleteNamespace(Netns::Eud(id(3)))]);
+    let mut namespaces = FakeNamespaces::new(&recorder, leftovers.clone());
+    let Err(CleanFailed::Remove(failures)) = block_on(clean(&mut namespaces)) else {
+        panic!("clean succeeded");
+    };
+    assert_eq!(failures.first().step, Removal::Namespace(Netns::Eud(id(3))));
+    assert_eq!(failures.count().get(), 1);
+    assert_eq!(recorder.calls()[1..], deleted, "the others still removed");
+}
+
+/// Plans of up to 6 nodes among the first 20 IDs, each with no EUD, an attached or a detached one.
+fn plans() -> impl Strategy<Value = Plan> {
+    let eud = prop_oneof![
+        Just(None),
+        Just(Some(EudLink::Attached)),
+        Just(Some(EudLink::Detached))
+    ];
+    prop::collection::btree_map(1..=20_u8, eud, 1..=6)
+        .prop_map(|nodes| Plan::of_nodes(nodes.into_iter().map(|(n, eud)| (id(n), eud))))
+}
+
+proptest! {
+    #[test]
+    fn whatever_step_fails_nothing_built_is_left(plan in plans(), pick in any::<prop::sample::Index>()) {
+        let built = Recorder::default();
+        let testbed = block_on(up(&plan, ports(&built))).expect("up");
+        let steps = built.calls();
+        block_on(testbed.down()).expect("down");
+        let failing = steps[pick.index(steps.len())];
+
+        let recorder = Recorder::failing([failing]);
+        prop_assert!(block_on(up(&plan, ports(&recorder))).is_err());
+        let calls = recorder.calls();
+        let mut added: Vec<Netns> = calls
+            .iter()
+            .filter(|&&c| c != failing)
+            .filter_map(|c| if let Call::AddNamespace(n) = c { Some(*n) } else { None })
+            .collect();
+        let mut deleted: Vec<Netns> = calls
+            .iter()
+            .filter_map(|c| if let Call::DeleteNamespace(n) = c { Some(*n) } else { None })
+            .collect();
+        added.sort_unstable();
+        deleted.sort_unstable();
+        prop_assert_eq!(added, deleted, "every namespace made is removed, and only those");
+        prop_assert!(calls.contains(&Call::DestroyRadios), "radios left");
+    }
+}

@@ -2,16 +2,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `skein-sim`, the simulator's command line (08 §2). `check` validates a scenario and prints the
-//! nodes of a run.
+//! nodes of a run; `run` runs it on simhost (ADR-093); `clean` removes what a killed run left.
 
 use std::error::Error;
 use std::fmt::Write as _;
+use std::future::Future;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use skein_common::config::BandVerdict;
 use skein_sim::scenario::{ImageConfig, LoadError, NodeCount, Run, Scenario, Trajectory};
+use skein_sim::testbed::session::{self, Ending, Paths, RunError};
+use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Debug, Parser)]
 #[command(version, about = "The Skein simulator (08 §2)")]
@@ -34,6 +38,18 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         node_config: Option<PathBuf>,
     },
+    /// Runs a scenario on simhost: builds its testbed, holds it for the scenario's duration or
+    /// until SIGINT or SIGTERM, then removes it. One run at a time.
+    Run {
+        /// The scenario file.
+        scenario: PathBuf,
+        /// The run's size; the scenario's `node_count` by default.
+        #[arg(long)]
+        nodes: Option<NodeCount>,
+    },
+    /// Removes what an earlier run left on simhost: the network namespaces of a run that was
+    /// killed.
+    Clean,
 }
 
 fn main() -> ExitCode {
@@ -43,6 +59,8 @@ fn main() -> ExitCode {
             nodes,
             node_config,
         } => check(&scenario, nodes, node_config.as_deref()),
+        Command::Run { scenario, nodes } => run(&scenario, nodes),
+        Command::Clean => clean(),
     };
     match result {
         Ok(report) => {
@@ -120,6 +138,83 @@ fn check(
         }
     }
     Ok(out)
+}
+
+/// `run`: the scenario's run on simhost; the report says how it ended.
+fn run(path: &Path, nodes: Option<NodeCount>) -> Result<String, Failure> {
+    let scenario = Scenario::load(path).map_err(Failure::Load)?;
+    let run = scenario.expand(nodes)?;
+    log_to_stderr();
+    let ending = runtime()?.block_on(async {
+        // Before the testbed is built, so a signal during setup ends the hold at once instead of
+        // killing the process with the testbed up.
+        let stop = stop_signal()?;
+        session::run(&run, &Paths::simhost(), stop)
+            .await
+            .map_err(|e| run_failure(&e))
+    })?;
+    let ending = match ending {
+        Ending::Elapsed => "the scenario's duration elapsed",
+        Ending::Stopped => "stopped",
+    };
+    Ok(format!("{}: {ending}; testbed removed\n", run.name()))
+}
+
+/// `clean`: removes an earlier run's leftovers and lists them.
+fn clean() -> Result<String, Failure> {
+    log_to_stderr();
+    let removed = runtime()?
+        .block_on(session::clean(&Paths::simhost()))
+        .map_err(|e| run_failure(&e))?;
+    let mut out = String::new();
+    for netns in removed {
+        writeln!(out, "removed network namespace {netns}")?;
+    }
+    Ok(out)
+}
+
+/// The runtime of `run` and `clean`: one thread is enough for a few netlink sockets.
+fn runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+}
+
+/// Completes on the first SIGINT or SIGTERM after it is made.
+fn stop_signal() -> io::Result<impl Future<Output = ()>> {
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+    })
+}
+
+fn log_to_stderr() {
+    tracing_subscriber::fmt()
+        .with_writer(io::stderr)
+        .with_max_level(tracing::Level::INFO)
+        .init();
+}
+
+/// A run's failure with each step that failed, one per line.
+fn run_failure(error: &RunError) -> Failure {
+    let mut text = chain(error);
+    let undone: Vec<&dyn Error> = match error {
+        RunError::Setup(failed) => failed.rollback.iter().map(|e| e as &dyn Error).collect(),
+        RunError::Teardown(failed) => failed.0.iter().map(|e| e as &dyn Error).collect(),
+        RunError::Clean(skein_sim::testbed::CleanFailed::Remove(failures)) => {
+            failures.iter().map(|e| e as &dyn Error).collect()
+        }
+        RunError::Lock(_) | RunError::Connect(_) | RunError::Clean(_) => Vec::new(),
+    };
+    for failure in undone {
+        text.push_str("\n  also failed: ");
+        text.push_str(&chain(failure));
+    }
+    Failure::Other(text.into())
 }
 
 /// One line per node with what each band would do. A node that could not read its `node.toml` is
