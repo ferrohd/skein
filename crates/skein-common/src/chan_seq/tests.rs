@@ -213,7 +213,7 @@ fn rejected_words_are_skipped_and_others_used_modulo_the_bound() {
 #[test]
 fn every_choice_of_positions_gives_a_distinct_order() {
     for n in [3usize, 4] {
-        let start = NonEmpty::from_vec((0..n).collect::<Vec<_>>()).expect("non-empty");
+        let start = NonEmpty::try_from_vec((0..n).collect::<Vec<_>>()).expect("non-empty");
         // Draws happen for bounds n, n−1, …, 2; word w is used as w (no rejection below 2^32 − 4).
         let mut choices: Vec<Vec<u32>> = vec![Vec::new()];
         for bound in (2..=u32::try_from(n).expect("small n")).rev() {
@@ -373,7 +373,7 @@ proptest! {
         items in prop::collection::vec(any::<u16>(), 1..12),
         words in prop::collection::vec(any::<u32>(), 1..32),
     ) {
-        let list = NonEmpty::from_vec(items.clone()).expect("non-empty");
+        let list = NonEmpty::try_from_vec(items.clone()).expect("non-empty");
         let run = || {
             let mut shuffled = list.clone();
             shuffle(&mut shuffled, &mut Cycle(words.clone().into_iter().cycle()));

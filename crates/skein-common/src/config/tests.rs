@@ -70,7 +70,7 @@ fn outcome<P>(verdict: &BandVerdict<P>) -> Outcome {
 
 /// The reason of a node that lacks `items`.
 fn not_provisioned(items: &[MissingItem]) -> DownReason {
-    DownReason::NotProvisioned(NonEmpty::from_vec(items.to_vec()).expect("at least one item"))
+    DownReason::NotProvisioned(NonEmpty::try_from_vec(items.to_vec()).expect("at least one item"))
 }
 
 /// The A16 reason of a band with these limits, gain (dBi), no feed loss and this request (dBm).

@@ -124,7 +124,7 @@ pub(super) fn shuffle<T>(items: &mut NonEmpty<T>, source: &mut impl WordSource) 
         clippy::expect_used,
         reason = "an invariant: at most 18 distinct 40 MHz pairs exist"
     )]
-    let count = u32::try_from(items.count().get()).expect(
+    let count = u32::try_from(items.len()).expect(
         "chan-seq-v1 draws positions from 32-bit words; at most 18 distinct 40 MHz pairs exist",
     );
     for i in (1..count).rev() {

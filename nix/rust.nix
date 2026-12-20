@@ -107,6 +107,8 @@ let
     "sha2"
     # ADR-094: text forms of enums, a compile-time derive.
     "strum"
+    # ADR-095: lists with at least one element.
+    "vec1"
   ];
   commonDeps = lib.concatMap lib.attrNames (
     depTables [ "dependencies" "build-dependencies" ] manifests.skein-common

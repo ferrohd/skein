@@ -432,9 +432,9 @@ fn provisioning(
     mesh_name: Option<&MeshName>,
     passphrase: Result<Passphrase, PassphraseProblem>,
 ) -> Result<Provisioned, NonEmpty<MissingItem>> {
-    let node_id = node_id.ok_or(NonEmpty::one(MissingItem::NodeId));
-    let mesh_name = mesh_name.ok_or(NonEmpty::one(MissingItem::MeshName));
-    let passphrase = passphrase.map_err(|problem| NonEmpty::one(MissingItem::Passphrase(problem)));
+    let node_id = node_id.ok_or(NonEmpty::new(MissingItem::NodeId));
+    let mesh_name = mesh_name.ok_or(NonEmpty::new(MissingItem::MeshName));
+    let passphrase = passphrase.map_err(|problem| NonEmpty::new(MissingItem::Passphrase(problem)));
     let ((node_id, name), passphrase) = both(both(node_id, mesh_name), passphrase)?;
     Ok(Provisioned {
         node_id,

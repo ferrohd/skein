@@ -119,7 +119,7 @@ where
     /// [`TeardownFailed`] with every step that failed.
     pub async fn down(self) -> Result<(), TeardownFailed> {
         let report = remove(self.ports, self.namespaces).await;
-        match NonEmpty::from_vec(report) {
+        match NonEmpty::try_from_vec(report).ok() {
             None => {
                 info!("testbed down");
                 Ok(())
@@ -176,7 +176,7 @@ pub async fn clean<N: Namespaces + Send>(namespaces: &mut N) -> Result<Vec<Netns
             });
         }
     }
-    match NonEmpty::from_vec(failures) {
+    match NonEmpty::try_from_vec(failures).ok() {
         None => Ok(leftovers),
         Some(failures) => Err(CleanFailed::Remove(failures)),
     }
@@ -252,7 +252,7 @@ pub struct SetupFailed {
 
 /// Removing the testbed failed in some steps; the others were done.
 #[derive(Debug, Error)]
-#[error("{} step(s) of removing the testbed failed", .0.count())]
+#[error("{} step(s) of removing the testbed failed", .0.len())]
 pub struct TeardownFailed(pub NonEmpty<RemovalFailed>);
 
 /// The leftovers of an earlier run could not all be removed.
@@ -262,7 +262,7 @@ pub enum CleanFailed {
     #[error("listing network namespaces")]
     List(#[source] PortError),
     /// Some could not be removed.
-    #[error("{} leftover(s) could not be removed", .0.count())]
+    #[error("{} leftover(s) could not be removed", .0.len())]
     Remove(NonEmpty<RemovalFailed>),
 }
 
