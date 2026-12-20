@@ -32,3 +32,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-086](0086-node-identity-values-in-skein-common.md) | Node identity values live in `skein-common`; `skein-radiod` sets the hostname | Accepted | 2026-12-19 |
 | [ADR-087](0087-wmediumd-patches.md) | Skein's patches to the wmediumd fork: one-way SNR, HT/VHT rates, no Block Ack | Accepted | 2026-12-19 |
 | [ADR-088](0088-simulator-patched-mac80211-hwsim.md) | The simulator runs a patched mac80211_hwsim that reports A-MPDU tx status | Accepted | 2026-12-20 |
+| [ADR-089](0089-wmediumd-rate-model-details.md) | wmediumd's rate model in S2.19: 802.11's codes, legacy receive rates, contention kept, zeroed stations | Accepted | 2026-12-20 |

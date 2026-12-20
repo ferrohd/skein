@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Reference model of the 802.11 rates of Skein's wmediumd patches (ADR-087, S2.19) and generator of their test
+vectors.
+
+Independent of the C code (nix/pkgs/wmediumd/patches/0003) on purpose: Python standard library only, everything
+derived from IEEE 802.11-2020 (section numbers below refer to it).
+- The distance spectra of 802.11's convolutional code are computed from its generators and puncturing patterns, not
+  copied; the error model is the one of wmediumd's per.c (M-QAM bit error rate, union bound over the spectrum).
+- Data rates come from N_DBPS and are checked against values of the standard's MCS tables; TXTIME against durations
+  worked out by hand.
+
+It checks itself, then prints the vectors as JSON: for each case (rate index and flags as mac80211_hwsim reports
+them, frequency, frame length, SNR over 20 MHz) whether the rate exists, its duration, the legacy receive rate index
+and the frame error probability. nix/pkgs/wmediumd/check runs the C code on them in the package's check phase.
+"""
+
+import json
+import math
+import sys
+from collections import defaultdict
+from itertools import product
+
+# MAC80211_HWSIM_TX_RC_* (mac80211_hwsim.h)
+SHORT_PREAMBLE = 1 << 2
+MCS_FLAG = 1 << 3
+WIDTH_40 = 1 << 5
+SHORT_GI = 1 << 7
+VHT_FLAG = 1 << 8
+WIDTH_80 = 1 << 9
+WIDTH_160 = 1 << 10
+
+# --- convolutional code: K = 7, generators 133 and 171 (octal), 17.3.5.6 ---
+GENERATORS = (0o133, 0o171)
+# Puncturing per input bit: which of the two coded bits (A, B) are sent (17.3.5.6; 5/6: 19.3.11.6).
+PUNCTURING = {
+    (1, 2): [(1, 1)],
+    (2, 3): [(1, 1), (1, 0)],
+    (3, 4): [(1, 1), (1, 0), (0, 1)],
+    (5, 6): [(1, 1), (1, 0), (0, 1), (1, 0), (0, 1)],
+}
+SPECTRUM_TERMS = 10
+
+
+def encode(state, bit):
+    register = (bit << 6) | state
+    return tuple((register & g).bit_count() & 1 for g in GENERATORS), register >> 1
+
+
+def distance_spectrum(pattern, terms):
+    """Free distance and the number of error events at d_free + i, summed over the puncturing phases (the form of
+    per.c's tables): first events that leave the zero state and come back to it."""
+    period = len(pattern)
+    counts = defaultdict(int)
+    # The free distance of every 802.11 code is at most 10 (rate 1/2), so 10 + terms bounds the search.
+    limit = 10 + terms
+    for phase in range(period):
+        out, state = encode(0, 1)
+        weight = sum(o for o, sent in zip(out, pattern[phase]) if sent)
+        frontier = {(state, (phase + 1) % period, weight): 1}
+        while frontier:
+            following = defaultdict(int)
+            for (state, at, weight), paths in frontier.items():
+                for bit in (0, 1):
+                    out, nxt = encode(state, bit)
+                    total = weight + sum(o for o, sent in zip(out, pattern[at]) if sent)
+                    if total > limit:
+                        continue
+                    if nxt == 0:
+                        counts[total] += paths
+                    else:
+                        following[(nxt, (at + 1) % period, total)] += paths
+            frontier = following
+    d_free = min(counts)
+    return d_free, [counts[d_free + i] for i in range(terms)]
+
+
+SPECTRA = {rate: distance_spectrum(pattern, SPECTRUM_TERMS) for rate, pattern in PUNCTURING.items()}
+
+# --- rates ---
+# DSSS and CCK: rate [100 kb/s]; for the error model, the modulation and coding of per.c's closest OFDM rate.
+DSSS = [(10, 2, (1, 2)), (20, 2, (1, 2)), (55, 2, (1, 2)), (110, 4, (1, 2))]
+# OFDM 6-54 Mb/s: N_DBPS, modulation, coding (Table 17-4)
+OFDM = [
+    (24, 2, (1, 2)),
+    (36, 2, (3, 4)),
+    (48, 4, (1, 2)),
+    (72, 4, (3, 4)),
+    (96, 16, (1, 2)),
+    (144, 16, (3, 4)),
+    (192, 64, (2, 3)),
+    (216, 64, (3, 4)),
+]
+# HT MCS 0-7 of a stream (19.5), VHT MCS 0-9 (21.5)
+MCS = [(2, (1, 2)), (4, (1, 2)), (4, (3, 4)), (16, (1, 2)), (16, (3, 4)), (64, (2, 3)), (64, (3, 4)), (64, (5, 6))]
+MCS += [(256, (3, 4)), (256, (5, 6))]
+DATA_SUBCARRIERS = {20: 52, 40: 108, 80: 234, 160: 468}  # 19.3.7, 21.3.7
+HT_LTFS = [1, 2, 4, 4]  # Table 19-13
+VHT_LTFS = [1, 2, 4, 4, 6, 6, 8, 8]  # Table 21-13
+
+
+def two_ghz(freq):
+    return freq < 3000
+
+
+def decode(idx, flags, freq):
+    """The rate of a hwsim attempt, or None where 802.11 or the band has none."""
+    if idx < 0:
+        return None
+    if not flags & (MCS_FLAG | VHT_FLAG):
+        if two_ghz(freq) and idx < len(DSSS):
+            rate100k, mqam, fec = DSSS[idx]
+            return {
+                "phy": "dsss",
+                "index": idx,
+                "mqam": mqam,
+                "fec": fec,
+                "rate100k": rate100k,
+                "short": idx > 0 and bool(flags & SHORT_PREAMBLE),
+                "nss": 1,
+                "width": 20,
+            }
+        ofdm = idx - len(DSSS) if two_ghz(freq) else idx
+        if ofdm >= len(OFDM):
+            return None
+        dbps, mqam, fec = OFDM[ofdm]
+        return {
+            "phy": "ofdm",
+            "index": ofdm,
+            "mqam": mqam,
+            "fec": fec,
+            "dbps": dbps,
+            "nss": 1,
+            "width": 20,
+            "sgi": False,
+        }
+    if flags & VHT_FLAG:
+        phy, mcs, nss = "vht", idx & 0xF, (idx >> 4) + 1
+        if mcs > 9 or nss > 8:
+            return None
+    else:
+        phy, mcs, nss = "ht", idx % 8, idx // 8 + 1
+        if nss > 4:
+            return None
+    width = 160 if flags & WIDTH_160 else 80 if flags & WIDTH_80 else 40 if flags & WIDTH_40 else 20
+    mqam, (num, den) = MCS[mcs]
+    coded = DATA_SUBCARRIERS[width] * int(math.log2(mqam)) * nss * num
+    if coded % den:
+        return None  # 802.11 leaves out MCS with a fractional N_DBPS
+    return {
+        "phy": phy,
+        "mcs": mcs,
+        "mqam": mqam,
+        "fec": (num, den),
+        "dbps": coded // den,
+        "nss": nss,
+        "width": width,
+        "sgi": bool(flags & SHORT_GI),
+    }
+
+
+def data_rate(rate):
+    """Mb/s"""
+    if rate["phy"] == "dsss":
+        return rate["rate100k"] / 10
+    return rate["dbps"] / (3.6 if rate["sgi"] else 4.0)
+
+
+def duration(rate, length, freq):
+    """TXTIME [us]: 15.3.6/16.2.4 (DSSS), 17.4.3 (OFDM), 19.4.3 (HT-mixed), 21.4.3 (VHT)."""
+    if rate["phy"] == "dsss":
+        return (96 if rate["short"] else 192) + math.ceil(80 * length / rate["rate100k"])
+    preamble = 16 + 4  # L-STF + L-LTF, L-SIG
+    if rate["phy"] == "ht":
+        preamble += 8 + 4 + 4 * HT_LTFS[rate["nss"] - 1]
+    elif rate["phy"] == "vht":
+        preamble += 8 + 4 + 4 * VHT_LTFS[rate["nss"] - 1] + 4
+        length = math.ceil((length + 4) / 4) * 4  # a VHT PSDU is an A-MPDU: delimiter, padding to 4 octets
+    symbols = math.ceil((16 + 8 * length + 6) / rate["dbps"])  # SERVICE, PSDU, tail of one BCC encoder
+    data = 4 * math.ceil(3.6 * symbols / 4 - 1e-9) if rate["sgi"] else 4 * symbols
+    return preamble + data + (6 if two_ghz(freq) else 0)  # 2.4 GHz signal extension
+
+
+def rx_index(rate, freq):
+    """The band's legacy rate index the kernel receives the frame at: same modulation and coding, else the next slower
+    one."""
+    offset = len(DSSS) if two_ghz(freq) else 0
+    if rate["phy"] == "dsss":
+        return rate["index"]
+    if rate["phy"] == "ofdm":
+        return offset + rate["index"]
+    for i in reversed(range(len(OFDM))):
+        if OFDM[i][1:] == (rate["mqam"], rate["fec"]):
+            return offset + i
+    for i in reversed(range(len(OFDM))):
+        mqam, (num, den) = OFDM[i][1:]
+        if mqam <= rate["mqam"] and num * rate["fec"][1] <= rate["fec"][0] * den:
+            return offset + i
+    return offset
+
+
+def bit_error_rate(mqam, snr_db):
+    """per.c: BPSK, and square M-QAM from its symbol error rate."""
+    snr = 10 ** (snr_db / 10)
+    if mqam == 2:
+        return 0.5 * math.erfc(math.sqrt(snr))
+    e = math.erfc(math.sqrt(snr / ((2 / 3) * (mqam - 1))))
+    root = math.sqrt(mqam)
+    symbol = 2 * (1 - 1 / root) * e - (1 - 2 / root + 1 / mqam) * e * e
+    return symbol / math.log2(mqam)
+
+
+def error_probability(rate, snr, length):
+    """ADR-087: the link SNR is over 20 MHz; the frame sees it less 10 log10(width / 20) and 10 log10(streams). Then
+    per.c's model: the union bound over the code's distance spectrum."""
+    snr -= 10 * math.log10(rate["width"] / 20) + 10 * math.log10(rate["nss"])
+    if snr <= 0:
+        return 1.0
+    ber = bit_error_rate(rate["mqam"], snr)
+    d_free, spectrum = SPECTRA[rate["fec"]]
+    uncorrected = 0.0
+    for i, events in enumerate(spectrum):
+        d = d_free + i
+        wrong = sum(math.comb(d, k) * ber**k * (1 - ber) ** (d - k) for k in range(d // 2 + 1, d + 1))
+        if d % 2 == 0:
+            wrong += 0.5 * math.comb(d, d // 2) * ber ** (d // 2) * (1 - ber) ** (d // 2)
+        uncorrected += events * wrong
+    return 1.0 - (1.0 - min(uncorrected, 1.0)) ** (8 * length)
+
+
+def self_check():
+    # Free distance and first coefficients as ns-3's YansErrorRateModel has them (dFree, adFree, adFreePlusOne).
+    for rate, expected in {
+        (1, 2): (10, [11, 0]),
+        (2, 3): (6, [1, 16]),
+        (3, 4): (5, [8, 31]),
+        (5, 6): (4, [14, 69]),
+    }.items():
+        d_free, spectrum = SPECTRA[rate]
+        assert (d_free, spectrum[:2]) == expected, (rate, d_free, spectrum[:2])
+
+    def mbps(idx, flags, freq=5180):
+        rate = decode(idx, flags, freq)
+        return None if rate is None else round(data_rate(rate), 1)
+
+    # Values of the standard's tables: 17-4 (OFDM), 19-27/19-28 (HT), 21-30/21-31/21-32 (VHT).
+    for idx, flags, expected in [
+        (7, 0, 54.0),
+        (0, 0, 6.0),
+        (7, MCS_FLAG, 65.0),
+        (7, MCS_FLAG | SHORT_GI, 72.2),
+        (2, MCS_FLAG | SHORT_GI, 21.7),
+        (4, MCS_FLAG | SHORT_GI, 43.3),
+        (7, MCS_FLAG | WIDTH_40 | SHORT_GI, 150.0),
+        (15, MCS_FLAG | WIDTH_40 | SHORT_GI, 300.0),
+        (8, VHT_FLAG, 78.0),
+        (9, VHT_FLAG, None),
+        (0x19, VHT_FLAG | WIDTH_40 | SHORT_GI, 400.0),
+        (9, VHT_FLAG | WIDTH_80 | SHORT_GI, 433.3),
+    ]:
+        assert mbps(idx, flags) == expected, (idx, flags, mbps(idx, flags), expected)
+
+    # TXTIME worked out by hand from the equations (1500 bytes unless noted).
+    for idx, flags, freq, length, expected in [
+        (7, 0, 5180, 1500, 244),  # 54 Mb/s: 20 + 4 ceil(12022 / 216)
+        (0, 0, 5180, 14, 44),  # an ACK at 6 Mb/s: 20 + 4 ceil(134 / 24)
+        (4, 0, 2412, 14, 50),  # the same on 2.4 GHz: + 6 signal extension
+        (0, 0, 2412, 14, 304),  # 1 Mb/s, long preamble: 192 + 112
+        (3, SHORT_PREAMBLE, 2412, 1500, 1187),  # 11 Mb/s, short preamble: 96 + ceil(12000 / 11)
+        (7, MCS_FLAG, 5180, 1500, 224),  # HT20 MCS 7: 36 + 4 ceil(12022 / 260)
+        (15, MCS_FLAG | WIDTH_40 | SHORT_GI, 2412, 1500, 90),  # 40 + 4 ceil(0.9 ceil(12022 / 1080)) + 6
+        (0x19, VHT_FLAG | WIDTH_40 | SHORT_GI, 5180, 1500, 80),  # 44 + 4 ceil(0.9 ceil(12054 / 1440))
+    ]:
+        got = duration(decode(idx, flags, freq), length, freq)
+        assert got == expected, (idx, flags, freq, length, got, expected)
+
+    # Receive rates: HT MCS 0 -> 6 Mb/s, 64-QAM 5/6 and 256-QAM -> 54 Mb/s, offset by the four DSSS rates on 2.4 GHz.
+    assert rx_index(decode(0, MCS_FLAG, 5180), 5180) == 0
+    assert rx_index(decode(7, MCS_FLAG, 2412), 2412) == 11
+    assert rx_index(decode(0x19, VHT_FLAG | WIDTH_40, 5180), 5180) == 7
+
+
+def cases():
+    lengths = [14, 128, 1500]
+    snrs = [-5.0, 0.0, 3.0, 7.0, 12.0, 18.0, 25.0, 33.0, 40.0]
+    rates = []
+    for freq in (2412, 5180):
+        legacy = 12 if two_ghz(freq) else 8
+        rates += [(idx, flags, freq) for idx in range(legacy + 1) for flags in (0, SHORT_PREAMBLE)]
+        widths = [0, WIDTH_40]
+        rates += [(idx, MCS_FLAG | w | gi, freq) for idx in range(33) for w in widths for gi in (0, SHORT_GI)]
+    vht_widths = [0, WIDTH_40, WIDTH_80, WIDTH_160]
+    rates += [
+        ((nss << 4) | mcs, VHT_FLAG | w | gi, 5180)
+        for nss, mcs, w, gi in product(range(4), range(11), vht_widths, (0, SHORT_GI))
+    ]
+    for (idx, flags, freq), length, snr in product(rates, lengths, snrs):
+        rate = decode(idx, flags, freq)
+        case = {"idx": idx, "flags": flags, "freq": freq, "len": length, "snr": snr, "valid": rate is not None}
+        if rate is not None:
+            case |= {
+                "duration": duration(rate, length, freq),
+                "rx_index": rx_index(rate, freq),
+                "error_prob": error_probability(rate, snr, length),
+            }
+        yield case
+
+
+if __name__ == "__main__":
+    self_check()
+    json.dump(list(cases()), sys.stdout)

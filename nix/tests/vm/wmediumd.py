@@ -1,24 +1,27 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""VM test wmediumd (S1.11, S2.18, S2.20; ADR-063, ADR-087, ADR-088): the simulator's medium. The pinned Mininet-WiFi
+"""VM test wmediumd (S1.11, S2.18-S2.20; ADR-063, ADR-087, ADR-088, ADR-089): the simulator's medium. The pinned Mininet-WiFi
 fork of wmediumd, with Skein's patches, mediates the frames of the simulator's patched mac80211_hwsim radios
 (channels=1, 08 §2.1). Its wserver socket changes a link at runtime in each of its three modes: SNR_UPDATE and
-ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE (08 §2.3). hwsim reports A-MPDU tx status, so rate control keeps
-learning under Block Ack sessions. Nodes A and B form an open 802.11s mesh on channel 1 from two network namespaces,
-so their frames cross the medium; node C is on channel 6. The mesh is legacy until the last subtests, which rejoin A and
-B as HT.
+ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE (08 §2.3). Rate control follows the SNR at HT and VHT rates in
+the 04 §4.1 configuration, keeps learning under Block Ack sessions, and unicast management frames follow the link.
 
-params: version (the pinned wmediumd), stations (a, b, c: their interface MACs), configs (snr, errprob, path_loss:
-wmediumd configuration files), wserver (the client script, wserver.py), kernel_release (of the kernel the machine
-boots).
+Nodes A and B form an open HT 802.11s mesh on channel 11 from two network namespaces, so their frames cross the medium;
+node C is on channel 6. Nodes D and E (namespace e) run Skein's wpa_supplicant with the 04 §4.1 configuration: mesh24
+on 1+5 and mesh5 on the DFS pair 100+104.
+
+params: version (the pinned wmediumd), stations (a, b, c, d24, e24, d5, e5: their interface MACs), configs (snr,
+errprob, path_loss: wmediumd configuration files), meshes (mesh24, mesh5: wpa_supplicant configuration files), wserver
+(the client script, wserver.py), kernel_release (of the kernel the machine boots).
 """
 
 import re
 from datetime import timedelta
+from typing import NamedTuple
 
-A = params["stations"]["a"]
-B = params["stations"]["b"]
-C = params["stations"]["c"]
+STATIONS = params["stations"]
+A, B, C = STATIONS["a"], STATIONS["b"], STATIONS["c"]
+D24, E24, D5, E5 = STATIONS["d24"], STATIONS["e24"], STATIONS["d5"], STATIONS["e5"]
 # A MAC no station has.
 UNKNOWN = "02:73:00:fe:00:24"
 SOCKET = "/var/run/wmediumd.sock"
@@ -29,6 +32,32 @@ STATION_B = f"/sys/kernel/debug/ieee80211/phy*/netdev:wlan0/stations/{B}"
 # Status reports rate control must take during a 10-s iperf3 run. A frozen rate control takes none
 # once the Block Ack session is up (a few dozen in all); a working one, one per frame (thousands).
 LEARNING = 1000
+
+
+class Rate(NamedTuple):
+    """A rate as minstrel_ht's rc_stats_csv names it."""
+
+    phy: str  # HT, VHT, OFDM or CCK
+    width: int  # MHz
+    mcs: int  # -1 for OFDM and CCK
+    nss: int
+
+
+# The model's best two rates for 1500-byte frames at each SNR of the rate checks, by tools/wifi-rates-reference, with
+# their Mb/s at short GI. hwsim's radios have two HT and eight VHT streams; minstrel_ht uses up to four. At 14 and
+# 35 dB a model without the width or the stream penalty (ADR-087) makes faster rates best: HT MCS 10 (90 Mb/s), VHT
+# MCS 8 or 9 on four streams (720, 800). At 14 dB the 04 §4.1 multicast rate (24 Mb/s), which ARP needs, still loses
+# no frames; at 10 dB it loses 87 %.
+BEST_RATES = {
+    ("mesh24", 40): {Rate("HT", 40, 15, 2), Rate("HT", 40, 14, 2)},  # 300, 270
+    ("mesh24", 14): {Rate("HT", 40, 9, 2), Rate("HT", 40, 2, 1)},  # 60, 45
+    ("mesh5", 40): {Rate("VHT", 40, 9, 4), Rate("VHT", 40, 8, 4)},  # 800, 720
+    ("mesh5", 35): {Rate("VHT", 40, 7, 4), Rate("VHT", 40, 6, 4)},  # 600, 540
+}
+
+
+def ns_prefix(ns: str | None) -> str:
+    return f"ip netns exec {ns} " if ns else ""
 
 
 def wserver(*args: object) -> str:
@@ -44,11 +73,15 @@ def update(mode: str, request: tuple[object, ...], logged: str) -> None:
     )
 
 
-def start_wmediumd(mode: str, config: str | None = None) -> None:
-    """Starts wmediumd as the unit wmediumd-<mode>, with the configuration of that mode or the one given."""
+def set_snr(sender: str, receiver: str, snr: int) -> None:
+    update("snr", ("snr", sender, receiver, snr), f"Performing SNR update: from={sender}, to={receiver}, snr={snr}")
+
+
+def start_wmediumd(mode: str) -> None:
+    """Starts wmediumd as the unit wmediumd-<mode>, with the configuration of that mode."""
     # A marker in the kernel log, so each mode's checks read only the messages logged since it started.
     machine.succeed(f"echo skein-wmediumd-{mode} > /dev/kmsg")
-    machine.succeed(f"systemd-run --unit=wmediumd-{mode} wmediumd -s -l 5 -c {params['configs'][config or mode]}")
+    machine.succeed(f"systemd-run --unit=wmediumd-{mode} wmediumd -s -l 5 -c {params['configs'][mode]}")
     machine.wait_until_succeeds(f"test -S {SOCKET}", timeout=timedelta(seconds=30))
 
 
@@ -64,8 +97,8 @@ def stop_wmediumd(mode: str) -> None:
     machine.succeed(f"test ! -e {SOCKET}")
 
 
-def link_up() -> None:
-    machine.wait_until_succeeds("ping -c 1 -W 1 192.0.2.2", timeout=timedelta(seconds=30))
+def link_up(address: str = "192.0.2.2") -> None:
+    machine.wait_until_succeeds(f"ping -c 1 -W 1 {address}", timeout=timedelta(seconds=30))
 
 
 def link_down() -> None:
@@ -73,10 +106,8 @@ def link_down() -> None:
 
 
 def data_received(ns: str | None, iface: str) -> int:
-    """The data frames iface has passed up: its only peer is the other mesh point. Management frames don't count
-    (wmediumd delivers unicast ones whatever the link's SNR)."""
-    prefix = f"ip netns exec {ns} " if ns else ""
-    return int(machine.succeed(f"{prefix}cat /sys/class/net/{iface}/statistics/rx_packets"))
+    """The data frames iface has passed up: its only peer is the other mesh point."""
+    return int(machine.succeed(f"{ns_prefix(ns)}cat /sys/class/net/{iface}/statistics/rx_packets"))
 
 
 def rate_control_reports() -> int:
@@ -106,16 +137,67 @@ def rate_control_learns(seconds: int) -> None:
     assert taken >= LEARNING, f"rate control took {taken} status reports in {seconds} s"
 
 
+def best_rate(iface: str, peer: str) -> Rate:
+    """minstrel_ht's best-throughput rate from iface to peer (max_tp_rate[0], flag A in rc_stats_csv)."""
+    stats = machine.succeed(f"cat /sys/kernel/debug/ieee80211/phy*/netdev:{iface}/stations/{peer}/rc_stats_csv")
+    for line in stats.splitlines():
+        group, _guard, streams, flags, name = line.split(",")[:5]
+        if "A" not in flags:
+            continue
+        if group.startswith(("HT", "VHT")):
+            # HT40 MCS15, VHT40 MCS9/4
+            return Rate(group[:-2], int(group[-2:]), int(name.removeprefix("MCS").split("/")[0]), int(streams))
+        return Rate(group, 20, -1, 1)
+    raise AssertionError(f"no best rate in\n{stats}")
+
+
+def lower_snr(sender: str, receiver: str, snr: int, address: str) -> None:
+    set_snr(sender, receiver, snr)
+    # minstrel_ht still trusts the rates that worked before the drop and gives each up only after enough frames fail at
+    # it, while TCP backs off as nothing gets through. A flood that doesn't wait for replies sends those frames, as
+    # steady traffic would.
+    machine.execute(f"ping -i 0.01 -c 400 -W 1 {address}")
+    link_up(address)
+
+
+def settles_at_best_rate(mesh: str, snr: int, iface: str, peer: str, address: str) -> None:
+    """10 s of best-effort traffic to the peer; then rate control's best rate is one of the model's best two."""
+    machine.succeed(f"iperf3 -c {address} -t 10")
+    rate = best_rate(iface, peer)
+    print(f"{mesh} at {snr} dB: {rate}")
+    assert rate in BEST_RATES[mesh, snr], f"{mesh} at {snr} dB: {rate}, not one of {BEST_RATES[mesh, snr]}"
+
+
+def capture(name: str, ns: str | None, iface: str, pcap: str, expression: str) -> None:
+    """Captures for 10 s the frames on iface that match expression, as the unit capture-<name>."""
+    machine.succeed(
+        f'systemd-run --unit=capture-{name} --setenv=PATH="$PATH" {ns_prefix(ns)}timeout 10'
+        f" tcpdump -i {iface} -n -w {pcap} '{expression}'"
+    )
+
+
 def mesh_point(ns: str | None, iface: str, address: str, freq: int, ip: str) -> None:
-    prefix = f"ip netns exec {ns} " if ns else ""
+    prefix = ns_prefix(ns)
     machine.succeed(
         f"{prefix}ip link set {iface} down",
         f"{prefix}iw dev {iface} set type mp",
         f"{prefix}ip link set {iface} address {address}",
         f"{prefix}ip link set {iface} up",
-        f"{prefix}iw dev {iface} mesh join skein-test freq {freq}",
+        # HT, so the peers set up Block Ack sessions as on hardware.
+        f"{prefix}iw dev {iface} mesh join skein-open freq {freq} HT20",
         f"{prefix}ip addr add {ip}/24 dev {iface}",
     )
+
+
+def skein_mesh(ns: str | None, iface: str, address: str, config: str) -> None:
+    """Skein's wpa_supplicant with a 04 §4.1 configuration, on the station's 04 §9 MAC."""
+    prefix = ns_prefix(ns)
+    machine.succeed(f"{prefix}ip link set {iface} down", f"{prefix}ip link set {iface} address {address}")
+    machine.succeed(f"{prefix}wpa_supplicant -B -D nl80211 -i {iface} -c {config} -f /tmp/{iface}.log")
+
+
+def peered(iface: str) -> None:
+    machine.wait_until_succeeds(f"grep -q MESH-PEER-CONNECTED /tmp/{iface}.log", timeout=timedelta(seconds=30))
 
 
 machine.wait_for_unit("multi-user.target")
@@ -127,7 +209,8 @@ with subtest("wmediumd is the pinned Mininet-WiFi fork (S1.11 acceptance: wmediu
     assert "start the server on a socket" in machine.succeed("wmediumd -h")
 
 with subtest("the simulator's patched mac80211_hwsim is the one loaded, from updates/ (S2.20)"):
-    machine.succeed("modprobe mac80211_hwsim radios=3 channels=1")
+    machine.succeed("modprobe mac80211_hwsim radios=7 channels=1", "iw reg set IT")
+    machine.wait_until_succeeds("iw reg get | grep -q 'country IT: DFS-ETSI'", timeout=timedelta(seconds=30))
     path = machine.succeed("modinfo -n mac80211_hwsim").strip()
     assert f"/lib/modules/{params['kernel_release']}/updates/" in path, path
     # The kernel taints a module built out of tree with O; the in-tree hwsim never carries it.
@@ -138,27 +221,41 @@ with subtest("the simulator's patched mac80211_hwsim is the one loaded, from upd
         f"/run/booted-system/kernel-modules/lib/modules/{params['kernel_release']}/kernel/drivers/net/wireless/virtual"
     )
     assert machine.succeed(f"find {tree} -name 'mac80211_hwsim.ko*'").strip(), "in-tree module present"
+    # B's radio in namespace b, E's two in namespace e.
+    machine.succeed("ip netns add b", "ip netns add e")
+    for iface, ns in (("wlan1", "b"), ("wlan4", "e"), ("wlan6", "e")):
+        phy = machine.succeed(f"cat /sys/class/net/{iface}/phy80211/name").strip()
+        machine.succeed(f"iw phy {phy} set netns name {ns}")
 
 with subtest("SNR mode: the wserver socket is created, root only (S1.11 acceptance)"):
     start_wmediumd("snr")
     owner, mode = machine.succeed(f"stat -L -c '%U %a' {SOCKET}").split()
     assert owner == "root" and int(mode, 8) & 0o022 == 0, (owner, mode)
 
-with subtest("A and B peer on channel 1 through wmediumd, from two network namespaces"):
-    machine.succeed("ip netns add b")
-    phy = machine.succeed("cat /sys/class/net/wlan1/phy80211/name").strip()
-    machine.succeed(f"iw phy {phy} set netns name b")
+with subtest("D and E start mesh5 (04 §4.1) on the DFS pair 100+104; its 60-s CAC runs meanwhile"):
+    skein_mesh(None, "wlan5", D5, params["meshes"]["mesh5"])
+    skein_mesh("e", "wlan6", E5, params["meshes"]["mesh5"])
+    for iface in ("wlan5", "wlan6"):
+        machine.wait_until_succeeds(
+            f"grep -q 'DFS-CAC-START freq=5500' /tmp/{iface}.log", timeout=timedelta(seconds=30)
+        )
+
+with subtest("A and B peer on channel 11 through wmediumd, from two network namespaces"):
     # Test addresses from TEST-NET-1 (RFC 5737).
-    mesh_point(None, "wlan0", A, 2412, "192.0.2.1")
-    mesh_point("b", "wlan1", B, 2412, "192.0.2.2")
+    mesh_point(None, "wlan0", A, 2462, "192.0.2.1")
+    mesh_point("b", "wlan1", B, 2462, "192.0.2.2")
     mesh_point(None, "wlan2", C, 2437, "192.0.2.3")
     link_up()
 
+with subtest("through wmediumd, rate control keeps learning under a Block Ack session (S2.20)"):
+    machine.succeed("ip netns exec b iperf3 -s -D")
+    rate_control_learns(10)
+
 with subtest("SNR_UPDATE cuts and restores the link; one update sets both directions"):
-    update("snr", ("snr", A, B, -10), f"Performing SNR update: from={A}, to={B}, snr=-10")
+    set_snr(A, B, -10)
     link_down()
     # Only B -> A is raised, yet the link works again: the fork writes both directions (08 §2.3).
-    update("snr", ("snr", B, A, 30), f"Performing SNR update: from={B}, to={A}, snr=30")
+    set_snr(B, A, 30)
     link_up()
 
 with subtest("ONE_WAY_SNR_UPDATE cuts one direction only (S2.18)"):
@@ -173,6 +270,30 @@ with subtest("ONE_WAY_SNR_UPDATE cuts one direction only (S2.18)"):
     update("snr", ("snr-one-way", A, B, 30), f"Performing one-way SNR update: from={A}, to={B}, snr=30")
     link_up()
 
+with subtest("no frame crosses a cut link, management frames included (S2.19, #205)"):
+    # A -> B cut, B -> A up, as in the measurement of #205: B's path requests (broadcast) reach A, and A answers each
+    # with a path reply, a unicast action frame, which B received before S2.19.
+    update("snr", ("snr-one-way", A, B, -10), f"Performing one-way SNR update: from={A}, to={B}, snr=-10")
+    phy = machine.succeed("ip netns exec b cat /sys/class/net/wlan1/phy80211/name").strip()
+    machine.succeed(f"ip netns exec b iw phy {phy} interface add monb type monitor", "ip -n b link set monb up")
+    # hwsim0 shows every frame a radio sends, before the medium decides who receives it.
+    machine.succeed("ip link set hwsim0 up")
+    # Past the frames in flight at the cut.
+    machine.sleep(duration=timedelta(seconds=1))
+    capture("sent", None, "hwsim0", "/tmp/sent.pcap", f"wlan addr2 {A} and wlan addr1 {B} and type mgt")
+    capture("heard", "b", "monb", "/tmp/heard.pcap", f"wlan addr2 {A}")
+    machine.execute("ip netns exec b ping -c 8 -W 1 192.0.2.1")
+    for unit in ("sent", "heard"):
+        machine.wait_until_fails(f"systemctl is-active --quiet capture-{unit}", timeout=timedelta(seconds=30))
+    sent = machine.succeed("tcpdump -r /tmp/sent.pcap -n -e 2>/dev/null")
+    print(f"A sent B:\n{sent}")
+    assert sent.strip(), "A sent B no management frame, so the capture on B shows nothing"
+    heard = machine.succeed("tcpdump -r /tmp/heard.pcap -n -e 2>/dev/null")
+    assert heard.strip() == "", f"B heard A across the cut link:\n{heard}"
+    machine.succeed("ip netns exec b iw dev monb del", "ip link set hwsim0 down")
+    update("snr", ("snr-one-way", A, B, 30), f"Performing one-way SNR update: from={A}, to={B}, snr=30")
+    link_up()
+
 with subtest("wserver replies: unknown station, update of another mode"):
     assert wserver("snr", A, UNKNOWN, 30) == "interface-not-found"
     assert wserver("snr-one-way", UNKNOWN, B, 30) == "interface-not-found"
@@ -182,12 +303,44 @@ with subtest("frames reach only radios on the same channel"):
     assert B in machine.succeed("iw dev wlan0 station dump")
     assert machine.succeed("iw dev wlan2 station dump").strip() == ""
 
+with subtest("mesh24 (04 §4.1, HT40 on 1+5): at 40 dB rate control reaches HT MCS 14-15 (S2.19)"):
+    skein_mesh(None, "wlan3", D24, params["meshes"]["mesh24"])
+    skein_mesh("e", "wlan4", E24, params["meshes"]["mesh24"])
+    peered("wlan3")
+    peered("wlan4")
+    # Test addresses from TEST-NET-2 (RFC 5737).
+    machine.succeed("ip addr add 198.51.100.1/24 dev wlan3", "ip -n e addr add 198.51.100.2/24 dev wlan4")
+    machine.succeed("ip -n e link set lo up", "ip netns exec e iperf3 -s -D")
+    link_up("198.51.100.2")
+    settles_at_best_rate("mesh24", 40, "wlan3", E24, "198.51.100.2")
+
+with subtest("mesh24: at 14 dB rate control settles at HT MCS 9 or 2 (S2.19)"):
+    lower_snr(D24, E24, 14, "198.51.100.2")
+    settles_at_best_rate("mesh24", 14, "wlan3", E24, "198.51.100.2")
+
+with subtest("mesh5 (04 §4.1, VHT40 on 100+104): at 40 dB rate control reaches VHT MCS 8-9 on 4 streams (S2.19)"):
+    for iface in ("wlan5", "wlan6"):
+        machine.wait_until_succeeds(
+            f"grep -q 'DFS-CAC-COMPLETED success=1' /tmp/{iface}.log", timeout=timedelta(seconds=120)
+        )
+        peered(iface)
+    # Test addresses from TEST-NET-3 (RFC 5737).
+    machine.succeed("ip addr add 203.0.113.1/24 dev wlan5", "ip -n e addr add 203.0.113.2/24 dev wlan6")
+    link_up("203.0.113.2")
+    settles_at_best_rate("mesh5", 40, "wlan5", E5, "203.0.113.2")
+
+with subtest("mesh5: at 35 dB rate control settles at VHT MCS 6-7 on 4 streams (S2.19)"):
+    lower_snr(D5, E5, 35, "203.0.113.2")
+    settles_at_best_rate("mesh5", 35, "wlan5", E5, "203.0.113.2")
+
 with subtest("stopping wmediumd removes the socket and hands the radios to the perfect medium"):
     # stop_wmediumd also checks that the medium never fell back while clients came and went.
     stop_wmediumd("snr")
     assert FALLBACK in kernel_log_since("snr")
 
-with subtest("error-probability mode: ERRPROB_UPDATE cuts and restores the link"):
+with subtest("error-probability mode, HT mesh: ERRPROB_UPDATE cuts and restores the link"):
+    # No rate fails here, so rate control reaches 2-stream MCS 12-15, which the kernel received only once S2.19 gave it a
+    # legacy rate it has (#198).
     start_wmediumd("errprob")
     link_up()
     update("errprob", ("errprob", A, B, 1.0), f"Performing ERRPROB update: from={A}, to={B}, errprob=1.000000")
@@ -197,6 +350,8 @@ with subtest("error-probability mode: ERRPROB_UPDATE cuts and restores the link"
     stop_wmediumd("errprob")
 
 with subtest("path-loss mode: POSITION_UPDATE moves B out of range and back"):
+    # With seven stations A and B never heard each other before S2.19: the SNRs at load read an uninitialised station
+    # frequency (#209).
     start_wmediumd("path_loss")
     link_up()
     update("path_loss", ("position", B, 100000, 0, 0), f"for={B}, position=100000.000000,0.000000,0.000000")
@@ -205,23 +360,6 @@ with subtest("path-loss mode: POSITION_UPDATE moves B out of range and back"):
     link_up()
     stop_wmediumd("path_loss")
 
-with subtest("HT mesh through wmediumd: rate control keeps learning under a Block Ack session (S2.20)"):
-    # The subtests above use a legacy mesh. Until S2.19 (#198), wmediumd hands the kernel an HT rate index as a legacy
-    # receive rate, and the kernel drops a frame whose index is past the band's 12 legacy rates (2-stream MCS 12-15).
-    # Rate control reaches those rates where the medium doesn't fail them (error-probability mode); in SNR mode
-    # wmediumd fails them, so rate control stays below.
-    start_wmediumd("ht", "snr")
-    for ns, iface in ((None, "wlan0"), ("b", "wlan1")):
-        prefix = f"ip netns exec {ns} " if ns else ""
-        # HT, so the peers set up Block Ack sessions as on hardware.
-        machine.succeed(
-            f"{prefix}iw dev {iface} mesh leave", f"{prefix}iw dev {iface} mesh join skein-test freq 2412 HT20"
-        )
-    link_up()
-    machine.succeed("ip netns exec b iperf3 -s -D")
-    rate_control_learns(10)
-    stop_wmediumd("ht")
-
-with subtest("HT mesh on hwsim's own medium: rate control keeps learning under a Block Ack session (S2.20)"):
+with subtest("on hwsim's own medium, rate control keeps learning under a Block Ack session (S2.20)"):
     link_up()
     rate_control_learns(5)
