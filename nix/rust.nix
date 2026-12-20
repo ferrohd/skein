@@ -61,6 +61,7 @@ let
 
   binaries = {
     skeinctl = binary "skeinctl";
+    skein-sim = binary "skein-sim";
   };
 
   # ADR-074: `rust-version` names the toolchain's minor release, so a crate cannot quietly fall behind it.

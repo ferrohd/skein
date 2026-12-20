@@ -152,18 +152,19 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | ID | Title | Dep | Acceptance |
 |---|---|---|---|
 | S2.01 | `simhost` NixOS VM (ADR-090): linux-skein, the pinned batman-adv, the patched hwsim (`channels=1`; skein-sim creates each scenario's radios), regdb country IT, the wmediumd unit skein-sim starts, container support | S1.13 | VM test `simhost`: with `skein.simhost.radios = 2N` `iw phy` lists 2N radios; wmediumd takes over the medium with the configuration written for it; a container starts from a system path |
-| S2.02 | skein-sim testbed (ADR-090): per scenario node, two hwsim radios created over netlink and moved, with an EUD veth, into the node's network namespace before its container boots; the container runs the one `sim-node` system with its own `/persist/skein/node.toml` (node ID, mounting; ADR-079, ADR-085); wmediumd's configuration written and the unit started; teardown | S2.01, S2.05 | 3 containers each see exactly their 2 radios + EUD veth; a second run starts from fresh radios |
+| S2.02 | skein-sim testbed (ADR-090): per scenario node, two hwsim radios created over netlink and moved, with an EUD veth, into the node's network namespace before its container boots; the container runs the one `sim-node` system with its own `/persist/skein/node.toml` (node ID, mounting; ADR-079, ADR-085); wmediumd's configuration written and the unit started; teardown | S2.01, S2.05a | 3 containers each see exactly their 2 radios + EUD veth; a second run starts from fresh radios |
 | S2.03 | Static mesh (temporary, in the `sim-node` system, no radiod): wpa_supplicant + batman + br0 from the node's `node.toml`; addresses from `skein-common`, not a Nix copy (ADR-086) | S2.02 | multi-hop ping between EUD namespaces |
 | S2.04 | NixOS VM test `mesh-3` in CI: skein-sim runs a 3-node scenario on a small simhost | S2.03 | green in PR CI |
-| S2.05 | `skein-sim`: scenario TOML schema + parser + validation (08 §2.4: nodes, mounting, trajectories, events, traffic, asserts, mesh) | S0.06 | unit tests on example scenarios |
-| S2.06 | Mobility models (static, route/GeoJSON, random waypoint) ported from Mininet-WiFi | S2.05 | deterministic tests with seeds |
-| S2.07 | Propagation per band: log-distance + shadowing (placeholders 3.0/3.3, 6/8 dB), antenna gain, EIRP from profile → SNR per direction over 20 MHz (ADR-087) | S2.05, S2.18 | unit tests vs hand calculations |
+| S2.05a | `skein-sim`: scenario format, parser and validation (08 §2.4, ADR-091): header, bands, `[[nodes]]` and `[[groups]]` with one size (`node_count`, `--nodes`), settings in `node.toml`'s layout checked by the node's parser, `static`/`route` trajectories, chain/grid placements; `skein-sim check` | S0.06 | unit tests on example scenarios, at 5, 20 and 50 nodes where they scale; `skein-sim check` |
+| S2.05b | `skein-sim` scenarios: `[[events]]`, `[[traffic]]`, `[[assert]]` with the kinds 08 §2.4 lists and the fields it defines; event targets checked against the run's nodes (ADR-091) | S2.05a | unit tests on example scenarios |
+| S2.06 | Mobility models (static, route/GeoJSON, random waypoint) ported from Mininet-WiFi | S2.05a | deterministic tests with seeds |
+| S2.07 | Propagation per band: log-distance + shadowing (placeholders 3.0/3.3, 6/8 dB), antenna gain, EIRP from profile → SNR per direction over 20 MHz (ADR-087) | S2.05a, S2.18 | unit tests vs hand calculations |
 | S2.08 | wmediumd wserver client (SNR_UPDATE, ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE, POSITION_UPDATE) + runtime update loop 1–10 Hz | S2.07, S2.18, S2.19, S2.20 | link appears/disappears in a 3-node VM run |
-| S2.09 | Events: node_down/up, reboot, link_cut/restore, radar (`dfs_simulate_radar` debugfs), uplink_unreachable (placeholder until S6) | S2.08 | each event observable in logs/metrics |
-| S2.10 | Traffic generators in EUD namespaces: 50 pps probe (gap measurement), iperf3 TCP/UDP, multicast sender/receiver (CoT-like, RTP-like) | S2.02 | generator outputs CSV per flow |
+| S2.09 | Events: node_down/up, reboot, link_cut/restore, radar (`dfs_simulate_radar` debugfs), uplink_unreachable (placeholder until S6) | S2.08, S2.05b | each event observable in logs/metrics |
+| S2.10 | Traffic generators in EUD namespaces: 50 pps probe (gap measurement), iperf3 TCP/UDP, multicast sender/receiver (CoT-like, RTP-like) | S2.02, S2.05b | generator outputs CSV per flow |
 | S2.11 | Metrics scraper: per node `batctl` JSON, `iw` station dump/survey, service `/metrics` → CSV (1 s) | S2.02 | CSV produced for a 3-node run |
 | S2.12 | Airtime accounting from the hwsim monitor (`hwsim0`): classify beacon / peering / ELP / OGM / gossip / multicast / data, compute airtime with rate+preamble → control-airtime % per band | S2.10 | numbers match a hand-checked capture |
-| S2.13 | Assertions engine + Markdown report with plots (`sim/reports/<scenario>/<ts>/`) | S2.11, S2.12 | report generated; failing assert → non-zero exit |
+| S2.13 | Assertions engine + Markdown report with plots (`sim/reports/<scenario>/<ts>/`) | S2.11, S2.12, S2.05b | report generated; failing assert → non-zero exit |
 | S2.14 | Scenario library v1: cold-start, chain-k (single vs dual band), grid-walk, partition-merge, node-churn, gray-zone, degraded-not-dead, dense-N, dfs-radar | S2.13 | each runs at 5 nodes |
 | S2.15 | Scale & memory: lean node profile; target ≤ 12 GB at 20 nodes; local 50-node run documented | S2.14 | memory report; 20 nodes fit CI runner |
 | S2.16 | Nightly workflow (20 nodes) + weekly "next kernel" build job | S2.15 | nightly green; artefacts uploaded |
@@ -301,7 +302,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | A6.01 | (optional, owner-triggered) Phones in the sim: host USB-C Ethernet adapter bridged into a sim node's EUD namespace; ATAK/iTAK smoke test | A5.01 | manual checklist |
 | A7.01 | Sim acceptance: AT-v1 software steps runnable in sim (PLI, GeoChat, PTT incl. Mumble, video auto entry, failover, gateway, update/rollback in VM); tag `v0.2.0-simapps` | A5.01 | report + owner sign-off |
 
-Totals: S0 12 · S1 23 · S2 20 · S3 16 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **147 issues** (S1.04 and S1.20 split into a/b; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S3.01b from ADR-086)
+Totals: S0 12 · S1 23 · S2 21 · S3 16 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **148 issues** (S1.04, S1.20 and S2.05 split into a/b; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S3.01b from ADR-086)
 (agents may split larger ones; expect ~150–200 after splitting).
 
 ---

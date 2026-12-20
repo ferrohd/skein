@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The example of 08 §2.4 in the format of ADR-091, without the events, traffic and asserts S2.05b adds.
+name = "gateway-failover"
+duration_s = 600
+seed = 42
+
+[settings] # every node's node.toml (07 §9)
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "alpha"
+
+[bands.mesh24] # the 08 §2.2 placeholders, stated
+model = "log_normal_shadowing"
+pathloss_exponent = 3.0
+shadowing_db = 6
+
+[[nodes]]
+id = 1
+trajectory = { kind = "static", pos = [0.0, 0.0], height_m = 6.0 }
+[nodes.settings]
+radio.mesh24.antenna_gain_dbi = 5.0
+radio.mesh5.antenna_gain_dbi = 5.0
+gateway.uplink_enabled = true
+gateway.bandwidth = "10mbit/10mbit"
+
+[[nodes]]
+id = 4                                                                                        # portable node carried in a vehicle cabin
+trajectory = { kind = "route", file = "routes/convoy.geojson", speed_kmh = 60, offset_s = 0 }
+[nodes.settings]
+gateway.uplink_enabled = true
+
+[[nodes]]
+id = 7
+trajectory = { kind = "static", pos = [1200.0, 300.0], height_m = 1.5 }
+eud = { attached = true, igmp = false }
+[nodes.settings]
+eud.default_route = true

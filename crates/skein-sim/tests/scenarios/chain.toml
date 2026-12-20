@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# A chain of N nodes 150 m apart (`--nodes N`, k = N - 1 hops), every node `ground`.
+name = "chain"
+duration_s = 300
+seed = 7
+node_count = 5
+
+[settings]
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "chain"
+
+[[groups]]
+count = "rest"
+placement = { kind = "chain", start = [
+  0.0,
+  0.0,
+], spacing_m = 150.0, height_m = 1.5 }

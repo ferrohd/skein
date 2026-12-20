@@ -1,0 +1,217 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The example scenarios in `tests/scenarios/` (S2.05a acceptance), loaded from their files, and the
+//! `skein-sim check` command on them.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use skein_common::config::{BandVerdict, DownReason, NodeId};
+use skein_common::regulatory::Mounting;
+use skein_sim::scenario::{ImageConfig, LoadError, NodeCount, Scenario};
+
+/// The node image's configuration the node checks run with: `skein-common`'s fixtures, written by
+/// Nix (`checks.rust-fixtures`, ADR-077).
+fn image() -> ImageConfig {
+    ImageConfig::new(
+        include_str!("../../skein-common/tests/fixtures/defaults.toml").to_owned(),
+        include_str!("../../skein-common/tests/fixtures/profiles.json").to_owned(),
+    )
+}
+
+fn scenarios_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scenarios")
+}
+
+fn example(name: &str) -> PathBuf {
+    scenarios_dir().join(format!("{name}.toml"))
+}
+
+fn count(n: u8) -> NodeCount {
+    NodeCount::try_from(i64::from(n)).expect("test node count")
+}
+
+fn id(n: u8) -> NodeId {
+    NodeId::new(n).expect("test node ID")
+}
+
+/// A scenario file in a fresh directory of the target's temporary directory.
+fn scenario_file(test_name: &str, text: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test_name);
+    fs::create_dir_all(&dir).expect("test directory");
+    let path = dir.join("scenario.toml");
+    fs::write(&path, text).expect("test scenario");
+    path
+}
+
+#[test]
+fn every_example_scenario_loads_runs_at_its_sizes_and_passes_the_node_checks() {
+    let mut examples: Vec<PathBuf> = fs::read_dir(scenarios_dir())
+        .expect("tests/scenarios")
+        .map(|entry| entry.expect("directory entry").path())
+        .filter(|path| path.extension().is_some_and(|e| e == "toml"))
+        .collect();
+    examples.sort();
+    assert_eq!(examples.len(), 3, "{examples:?}");
+    let image = image();
+    for path in examples {
+        let scenario = Scenario::load(&path).unwrap_or_else(|e| panic!("{e}"));
+        let sizes: Vec<Option<NodeCount>> = if scenario.is_scalable() {
+            vec![None, Some(count(5)), Some(count(20)), Some(count(50))]
+        } else {
+            vec![None]
+        };
+        for size in sizes {
+            let run = scenario
+                .expand(size)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let expected = size.unwrap_or_else(|| scenario.default_size());
+            assert_eq!(
+                run.nodes().len(),
+                usize::from(expected.get()),
+                "{}",
+                path.display()
+            );
+            for (node, assessment) in run.assess(&image) {
+                let config = assessment.config();
+                assert!(config.is_ok(), "{} node {node}: {config:?}", path.display());
+            }
+        }
+    }
+}
+
+#[test]
+fn each_node_runs_the_bands_its_settings_allow() {
+    let run = Scenario::load(&example("mixed"))
+        .expect("valid")
+        .expand(None)
+        .expect("run");
+    let assessments: Vec<_> = run.assess(&image()).collect();
+    assert_eq!(assessments.len(), 20);
+    for (node, assessment) in assessments {
+        let config = assessment.config().expect("readable");
+        assert_eq!(config.node_id(), Some(node));
+        assert!(
+            matches!(assessment.mesh24(), BandVerdict::Run(_)),
+            "node {node}"
+        );
+        let mesh5 = assessment.mesh5();
+        if node == id(200) {
+            // The drone relay: uas forbids mesh5 (05, A4).
+            assert_eq!(config.mounting(), Some(Mounting::Uas));
+            assert!(
+                matches!(
+                    mesh5,
+                    BandVerdict::Down(DownReason::MountingForbids(Mounting::Uas))
+                ),
+                "{mesh5:?}"
+            );
+        } else {
+            assert_eq!(config.mounting(), Some(Mounting::Ground), "node {node}");
+            assert!(
+                matches!(mesh5, BandVerdict::Run(_)),
+                "node {node}: {mesh5:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_missing_route_file_is_reported_at_its_trajectory() {
+    let path = scenario_file(
+        "missing-route",
+        "name = \"x\"\nduration_s = 1\nseed = 0\n\
+         [[nodes]]\nid = 1\n\
+         trajectory = { kind = \"route\", file = \"routes/nowhere.geojson\", speed_kmh = 5 }\n",
+    );
+    let error = Scenario::load(&path).expect_err("no route file");
+    assert_eq!(error.kind(), "scenario-invalid");
+    let shown = error.to_string();
+    assert!(
+        shown.starts_with(&format!("{}:6:14: route file ", path.display())),
+        "{shown}"
+    );
+    assert!(
+        shown.ends_with("routes/nowhere.geojson: No such file or directory (os error 2)"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn every_problem_of_a_file_is_shown_on_its_own_line_at_its_place() {
+    let path = scenario_file(
+        "problems",
+        "name = \"x\"\nduration_s = 1\nseed = 0\nnode_count = 2\n\
+         [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.0 }\n\
+         [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [1.0, 0.0], height_m = 1.0 }\n",
+    );
+    let error = Scenario::load(&path).expect_err("invalid");
+    let LoadError::Invalid(invalid) = &error else {
+        panic!("read error: {error}");
+    };
+    assert_eq!(invalid.path(), path);
+    let file = path.display();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "{file}:9:6: node ID 1 is used twice\n\
+             {file}:4:14: node_count needs [[groups]]: without them a run has exactly the [[nodes]]"
+        )
+    );
+}
+
+#[test]
+fn check_prints_the_run_or_the_problems_and_exits_accordingly() {
+    let check = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
+            .arg("check")
+            .args(args)
+            .output()
+            .expect("skein-sim runs");
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).expect("UTF-8"),
+            String::from_utf8(out.stderr).expect("UTF-8"),
+        )
+    };
+    let chain = example("chain");
+    let chain = chain.to_str().expect("UTF-8 path");
+
+    let (code, out, err) = check(&[chain, "--nodes", "3"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.first(), Some(&"chain: 3 nodes, 300 s, seed 7"));
+    assert_eq!(lines.len(), 4, "{out}");
+    assert!(
+        lines[3].contains("group 1 #2") && lines[3].contains("(300, 0)"),
+        "{out}"
+    );
+
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skein-common/tests/fixtures");
+    let (code, out, _) = check(&[chain, "--node-config", config.to_str().expect("UTF-8")]);
+    assert_eq!(code, Some(0));
+    assert!(
+        out.lines()
+            .skip(1)
+            .all(|l| l.contains("mesh24 run") && l.contains("mesh5 run")),
+        "{out}"
+    );
+
+    let (code, _, err) = check(&[
+        example("gateway-failover").to_str().expect("UTF-8"),
+        "--nodes",
+        "5",
+    ]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("has no [[groups]]"), "{err}");
+
+    let bad = scenario_file("check-bad", "name = \"x\"\nduration_s = 0\nseed = 0\n");
+    let (code, _, err) = check(&[bad.to_str().expect("UTF-8")]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.starts_with(&format!("{}:2:14:", bad.display())),
+        "{err}"
+    );
+}

@@ -328,7 +328,7 @@ wrappers.
 | `skein-eudd` | bin | USB gadget (NCM + ECM fallback, self-powered), host MAC from the 24AA02E48 EEPROM, EUD attached state; v2: PD policy via `tipd`/typec sysfs (§7.4) |
 | `skein-dashboard` | bin | web UI pages: status, node table, map, topology, links, talkgroups, video sources, warnings (mounting unset, DFS/radar state, no 5 GHz pair available); config editing incl. mounting (with confirmation), antenna gain/feed loss, EUD default-route toggle, HQ mode per source, accessory power switch; aggregated `/metrics`; update upload; factory reset |
 | `skeinctl` | bin | CLI: status, links, paths, talkgroups, profile/mounting, update, factory reset, debug dumps |
-| `skein-sim` | bin | scenario runner: mobility + propagation (ported from Mininet-WiFi) → SNR → wmediumd (Mininet-WiFi fork, wserver socket); events; traffic; assertions; reports (08 §2) |
+| `skein-sim` | lib + bin | scenario runner: scenario files (08 §2.4, ADR-091; `skein-sim check`); mobility + propagation (ported from Mininet-WiFi) → SNR → wmediumd (Mininet-WiFi fork, wserver socket); events; traffic; assertions; reports (08 §2) |
 | `skein-bench` | bin | conducted-rig driver (programmable attenuators) reusing `skein-sim` scenarios; bench recorders (08 §5–6) |
 
 v2 adds `skein-uid` (knobs + status LED, WP10.5).

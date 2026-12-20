@@ -1,0 +1,312 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! What a scenario is made of: propagation per band, trajectories, placements, EUDs.
+
+use std::fmt;
+use std::num::NonZeroU8;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde::de::{self, Deserializer, Unexpected, Visitor};
+use skein_common::regulatory::Band;
+
+use super::values::{Height, PathLossExponent, Point, Shadowing, Spacing, Speed};
+
+/// The path-loss exponents of 08 §2.2, placeholders until the x86 RF bench calibrates them (HW-M2).
+const PLACEHOLDER_EXPONENT: [PathLossExponent; 2] = [
+    PathLossExponent::constant(3.0), // mesh24
+    PathLossExponent::constant(3.3), // mesh5
+];
+/// The shadowing standard deviations of 08 §2.2, placeholders like the exponents: 6 and 8 dB.
+const PLACEHOLDER_SHADOWING: [Shadowing; 2] = [
+    Shadowing::constant(6.0), // mesh24
+    Shadowing::constant(8.0), // mesh5
+];
+
+/// How a band's signal fades with distance. S2.07 computes the SNR from it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Propagation {
+    /// Log-distance path loss with a Gaussian shadowing term (ported from Mininet-WiFi, ADR-049).
+    LogNormalShadowing {
+        /// Path-loss exponent.
+        exponent: PathLossExponent,
+        /// Standard deviation of the shadowing, dB.
+        shadowing: Shadowing,
+    },
+}
+
+impl Propagation {
+    /// 08 §2.2's placeholder for `band`.
+    #[must_use]
+    pub const fn placeholder(band: Band) -> Self {
+        let i = match band {
+            Band::Mesh24 => 0,
+            Band::Mesh5 => 1,
+        };
+        Self::LogNormalShadowing {
+            exponent: PLACEHOLDER_EXPONENT[i],
+            shadowing: PLACEHOLDER_SHADOWING[i],
+        }
+    }
+
+    /// The placeholder of `band` with the parts a scenario sets replaced.
+    pub(super) fn with(
+        band: Band,
+        model: Option<PropagationModel>,
+        exponent: Option<PathLossExponent>,
+        shadowing: Option<Shadowing>,
+    ) -> Self {
+        match (
+            model.unwrap_or(PropagationModel::LogNormalShadowing),
+            Self::placeholder(band),
+        ) {
+            (
+                PropagationModel::LogNormalShadowing,
+                Self::LogNormalShadowing {
+                    exponent: e,
+                    shadowing: s,
+                },
+            ) => Self::LogNormalShadowing {
+                exponent: exponent.unwrap_or(e),
+                shadowing: shadowing.unwrap_or(s),
+            },
+        }
+    }
+}
+
+/// The text form of a propagation model (`[bands.<band>] model`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum PropagationModel {
+    /// [`Propagation::LogNormalShadowing`].
+    LogNormalShadowing,
+}
+
+/// The propagation of each band.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bands {
+    mesh24: Propagation,
+    mesh5: Propagation,
+}
+
+impl Bands {
+    pub(super) const fn new(mesh24: Propagation, mesh5: Propagation) -> Self {
+        Self { mesh24, mesh5 }
+    }
+
+    /// The propagation of `band`.
+    #[must_use]
+    pub const fn get(&self, band: Band) -> Propagation {
+        match band {
+            Band::Mesh24 => self.mesh24,
+            Band::Mesh5 => self.mesh5,
+        }
+    }
+}
+
+/// Where a node stands: a point and the antenna's height above ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Position {
+    /// The point in the scenario's frame.
+    pub point: Point,
+    /// Antenna height above ground.
+    pub height: Height,
+}
+
+impl fmt::Display for Position {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at {}", self.point, self.height)
+    }
+}
+
+/// How a node moves. `model` (a ported Mininet-WiFi mobility model) arrives with S2.06.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Trajectory {
+    /// Standing still.
+    Static(Position),
+    /// Following a route.
+    Route(Route),
+}
+
+/// A GeoJSON route a node follows (08 §2.4); S2.06 reads the file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Route {
+    file: PathBuf,
+    speed: Speed,
+    offset: Duration,
+}
+
+impl Route {
+    pub(super) const fn new(file: PathBuf, speed: Speed, offset: Duration) -> Self {
+        Self {
+            file,
+            speed,
+            offset,
+        }
+    }
+
+    /// The route file, resolved against the scenario file's directory.
+    #[must_use]
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// The speed along the route.
+    #[must_use]
+    pub const fn speed(&self) -> Speed {
+        self.speed
+    }
+
+    /// When the node starts along the route, from the start of the run.
+    #[must_use]
+    pub const fn offset(&self) -> Duration {
+        self.offset
+    }
+}
+
+/// How a group places its nodes: member k (from 0, in ID order) at a point of the pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Placement {
+    /// In a line eastwards: member k at `start` + k × `spacing` east.
+    Chain {
+        /// Where member 0 stands.
+        start: Point,
+        /// Distance between neighbours.
+        #[serde(rename = "spacing_m")]
+        spacing: Spacing,
+        /// Antenna height of every member.
+        #[serde(rename = "height_m")]
+        height: Height,
+    },
+    /// In rows eastwards, rows stacked northwards: member k at column k mod `columns`, row
+    /// k div `columns`.
+    Grid {
+        /// Where member 0 stands.
+        origin: Point,
+        /// Distance between neighbours in a row and between rows.
+        #[serde(rename = "spacing_m")]
+        spacing: Spacing,
+        /// Members per row; when not given, the smallest square that holds the group's members of
+        /// the run (⌈√members⌉).
+        columns: Option<NonZeroU8>,
+        /// Antenna height of every member.
+        #[serde(rename = "height_m")]
+        height: Height,
+    },
+}
+
+/// How many nodes a group has in a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupCount {
+    /// Always this many.
+    Exactly(NonZeroU8),
+    /// A share of the nodes of the run left after the fixed ones (`"rest"`): the groups that take
+    /// the rest split it evenly, earlier groups taking one more where it does not divide.
+    Rest,
+}
+
+impl<'de> Deserialize<'de> for GroupCount {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct CountVisitor;
+
+        impl Visitor<'_> for CountVisitor {
+            type Value = GroupCount;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a number of nodes above 0, or \"rest\"")
+            }
+
+            fn visit_i64<E: de::Error>(self, n: i64) -> Result<GroupCount, E> {
+                u8::try_from(n)
+                    .ok()
+                    .and_then(NonZeroU8::new)
+                    .map(GroupCount::Exactly)
+                    .ok_or_else(|| E::invalid_value(Unexpected::Signed(n), &self))
+            }
+
+            fn visit_str<E: de::Error>(self, s: &str) -> Result<GroupCount, E> {
+                match s {
+                    "rest" => Ok(GroupCount::Rest),
+                    _ => Err(E::invalid_value(Unexpected::Str(s), &self)),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(CountVisitor)
+    }
+}
+
+/// The end-user device attached to a node's EUD port: a network namespace in the simulator
+/// (08 §2.1). `eud = { attached = …, igmp = … }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(from = "RawEud")]
+pub struct Eud {
+    /// Whether it is plugged in when the run starts.
+    pub link: EudLink,
+    /// Whether it joins multicast groups.
+    pub igmp: Igmp,
+}
+
+/// Whether an EUD is plugged in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EudLink {
+    /// Plugged in.
+    Attached,
+    /// Not plugged in.
+    Detached,
+}
+
+/// Whether an EUD sends IGMP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Igmp {
+    /// It joins the groups it listens to, as an EUD normally does.
+    Joins,
+    /// It never sends IGMP: the optional mode of 08 §2.1 (T22).
+    Never,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEud {
+    attached: bool,
+    /// Sending IGMP is the normal case; "never" is the optional mode of 08 §2.1.
+    #[serde(default = "sends_igmp")]
+    igmp: bool,
+}
+
+const fn sends_igmp() -> bool {
+    true
+}
+
+impl From<RawEud> for Eud {
+    fn from(raw: RawEud) -> Self {
+        Self {
+            link: if raw.attached {
+                EudLink::Attached
+            } else {
+                EudLink::Detached
+            },
+            igmp: if raw.igmp { Igmp::Joins } else { Igmp::Never },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_placeholders_are_those_of_08_section_2_2() {
+        let expected = [(Band::Mesh24, 3.0, 6.0), (Band::Mesh5, 3.3, 8.0)];
+        for (band, exponent, shadowing) in expected {
+            let Propagation::LogNormalShadowing {
+                exponent: e,
+                shadowing: s,
+            } = Propagation::placeholder(band);
+            assert_eq!((e.get(), s.get()), (exponent, shadowing), "{band:?}");
+        }
+    }
+}
