@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use skein_common::config::NodeId;
 use skein_common::regulatory::Band;
+use strum::VariantArray;
 
 use super::model::EudLink;
 use super::values::{PositiveSeconds, Seconds};
@@ -179,8 +180,9 @@ pub enum OnBands {
 impl OnBands {
     /// The bands.
     pub fn bands(self) -> impl Iterator<Item = Band> {
-        Band::ALL
-            .into_iter()
+        Band::VARIANTS
+            .iter()
+            .copied()
             .filter(move |&b| matches!(self, Self::Both) || self == Self::One(b))
     }
 }

@@ -10,58 +10,52 @@
 
 use std::fmt;
 use std::num::{NonZeroU64, NonZeroUsize};
-use std::str::FromStr;
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::freq::{Channel24, FreqRange, Pair40};
 use super::{Band, Mounting};
-use crate::name::{UnknownName, parse_name};
+use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
 use crate::tx_power::PowerLimits;
 use crate::units::{Dbm, TimeUnits};
 
-/// The profile names the plan defines (05 §3, §6). v1 ships `etsi` only.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+/// The profile names the plan defines (05 §3, §6). v1 ships `etsi` only. The text form is the name
+/// in Nix and in `node.toml`.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Deserialize,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 #[serde(try_from = "String")]
 pub enum ProfileName {
     /// EU, Italy as reference (05 §3).
+    #[strum(to_string = "etsi")]
     Etsi,
     /// United States, unlicensed (L5, 05 §6.1).
+    #[strum(to_string = "fcc")]
     Fcc,
     /// United States, amateur (L5, 05 §6.2).
+    #[strum(to_string = "ham-us")]
     HamUs,
 }
 
-impl ProfileName {
-    /// Every profile name; with [`Self::as_str`] the only list of names (parsing and printing).
-    pub const ALL: [Self; 3] = [Self::Etsi, Self::Fcc, Self::HamUs];
-
-    /// The name as written in Nix and in `node.toml`.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Etsi => "etsi",
-            Self::Fcc => "fcc",
-            Self::HamUs => "ham-us",
-        }
-    }
-}
-
-impl fmt::Display for ProfileName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for ProfileName {
-    type Err = UnknownName;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        parse_name("profile", &Self::ALL, Self::as_str, s)
-    }
+impl TextForm for ProfileName {
+    const WHAT: &'static str = "profile";
 }
 
 impl TryFrom<String> for ProfileName {
@@ -108,42 +102,33 @@ impl fmt::Display for Regdomain {
     }
 }
 
-/// Regulatory database variant (05 §5.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+/// Regulatory database variant (05 §5.1). The text form is the name in the profile data.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Deserialize,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 #[serde(try_from = "String")]
 pub enum Regdb {
     /// Stock upstream wireless-regdb (v1).
+    #[strum(to_string = "upstream")]
     Upstream,
     /// Custom signed database for `ham-us` (L5).
+    #[strum(to_string = "skein-ham")]
     SkeinHam,
 }
 
-impl Regdb {
-    /// Every variant; with [`Self::as_str`] the only list of names (parsing and printing).
-    pub const ALL: [Self; 2] = [Self::Upstream, Self::SkeinHam];
-
-    /// The name as written in the profile data.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Upstream => "upstream",
-            Self::SkeinHam => "skein-ham",
-        }
-    }
-}
-
-impl fmt::Display for Regdb {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for Regdb {
-    type Err = UnknownName;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        parse_name("regdb", &Self::ALL, Self::as_str, s)
-    }
+impl TextForm for Regdb {
+    const WHAT: &'static str = "regdb";
 }
 
 impl TryFrom<String> for Regdb {
@@ -154,39 +139,31 @@ impl TryFrom<String> for Regdb {
     }
 }
 
-/// How the operating `mesh5` pair is chosen (05 §3.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+/// How the operating `mesh5` pair is chosen (05 §3.4). The text form is the name in the profile
+/// data.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Deserialize,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 #[serde(try_from = "String")]
 pub enum ChannelSelection {
     /// `chan-seq-v1`: order of the allowed pairs from a hash of the mesh ID (ADR-060).
+    #[strum(to_string = "hash(meshId)")]
     MeshIdHash,
 }
 
-impl ChannelSelection {
-    /// Every variant; with [`Self::as_str`] the only list of names (parsing and printing).
-    pub const ALL: [Self; 1] = [Self::MeshIdHash];
-
-    /// The name as written in the profile data.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::MeshIdHash => "hash(meshId)",
-        }
-    }
-}
-
-impl fmt::Display for ChannelSelection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for ChannelSelection {
-    type Err = UnknownName;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        parse_name("channel selection", &Self::ALL, Self::as_str, s)
-    }
+impl TextForm for ChannelSelection {
+    const WHAT: &'static str = "channel selection";
 }
 
 impl TryFrom<String> for ChannelSelection {

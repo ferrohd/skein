@@ -105,6 +105,8 @@ let
     # ADR-078: chan-seq-v1 (SHA-256 seed, ChaCha20 keystream), RustCrypto (S1.05).
     "chacha20"
     "sha2"
+    # ADR-094: text forms of enums, a compile-time derive.
+    "strum"
   ];
   commonDeps = lib.concatMap lib.attrNames (
     depTables [ "dependencies" "build-dependencies" ] manifests.skein-common

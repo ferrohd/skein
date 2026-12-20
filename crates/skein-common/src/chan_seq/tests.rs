@@ -15,10 +15,12 @@ use std::num::NonZeroU32;
 
 use proptest::prelude::*;
 use serde_json::Value as Json;
+use strum::VariantArray;
 
 use super::v1::{Keystream, Seed, WordSource, shuffle, uniform_below};
 use super::*;
 use crate::config::MeshName;
+use crate::name::assert_text_forms;
 use crate::regulatory::Channel5;
 
 const VECTORS: &str = include_str!("../../tests/fixtures/chan-seq-v1.json");
@@ -130,7 +132,7 @@ fn rfc_8439_zero_key_vectors_fix_the_keystream_layout() {
 #[test]
 fn golden_vectors_of_the_python_reference_match() {
     let vectors: Json = serde_json::from_str(VECTORS).expect("fixture is JSON");
-    assert_eq!(vectors["algorithm"], ChanSeqAlgorithm::V1.as_str());
+    assert_eq!(vectors["algorithm"], ChanSeqAlgorithm::V1.to_string());
     let cases = vectors["cases"].as_array().expect("cases");
     assert_ne!(cases, &Vec::<Json>::new(), "the fixture has cases");
     for case in cases {
@@ -253,7 +255,7 @@ fn the_sequence_reorders_the_allowed_pairs() {
     assert_eq!(sorted, allowed.iter().collect::<Vec<_>>());
 }
 
-/// Position of each variant in `ALL`; the exhaustive match stops compiling when one is added.
+/// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
 fn algorithm_index(algorithm: ChanSeqAlgorithm) -> usize {
     match algorithm {
         ChanSeqAlgorithm::V1 => 0,
@@ -262,10 +264,14 @@ fn algorithm_index(algorithm: ChanSeqAlgorithm) -> usize {
 
 #[test]
 fn algorithm_names_round_trip() {
-    for (i, algorithm) in ChanSeqAlgorithm::ALL.into_iter().enumerate() {
-        assert_eq!(algorithm_index(algorithm), i, "ChanSeqAlgorithm::ALL order");
-        assert_eq!(algorithm.as_str().parse(), Ok(algorithm), "{algorithm}");
+    for (i, &algorithm) in ChanSeqAlgorithm::VARIANTS.iter().enumerate() {
+        assert_eq!(
+            algorithm_index(algorithm),
+            i,
+            "ChanSeqAlgorithm::VARIANTS order"
+        );
     }
+    assert_text_forms::<ChanSeqAlgorithm>(&["chan-seq-v1"]);
     assert!("chan-seq-v2".parse::<ChanSeqAlgorithm>().is_err());
 }
 

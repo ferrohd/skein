@@ -138,7 +138,9 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 - **Unit arithmetic is explicit** (`num-overflow-explicit`): `checked_`/`saturating_` operations inside the unit types,
   so results never depend on the build profile's overflow checks.
 - **Enums with a text form** (config, JSON, wire): one list of variants drives parsing and printing, with a round-trip
-  test over every variant.
+  test over every variant. strum derives it (ADR-094): `Display`, `EnumString`, `IntoStaticStr` and `VariantArray`, an
+  explicit `#[strum(to_string = "…")]` on every variant, `UnknownName::of::<Self>` as the parse error; the test calls
+  `assert_text_forms` with every text. Error `kind()` labels stay an exhaustive `match`.
 - **External systems behind ports:** netlink, wpa_supplicant, nftables, systemd and GStreamer sit behind narrow traits,
   one per consumer, with `impl Future<Output = …> + Send` methods, used through generics, not `dyn`
   (`async-fn-in-trait`, `trait-dyn-vs-generic`). Tests use hand-written fakes that record their calls and replay

@@ -139,7 +139,7 @@ fn a_link_event_without_a_band_acts_on_both() {
         OnBands::Both.bands().collect::<Vec<_>>(),
         [Band::Mesh24, Band::Mesh5]
     );
-    for band in Band::ALL {
+    for &band in Band::VARIANTS {
         assert_eq!(OnBands::One(band).bands().collect::<Vec<_>>(), [band]);
     }
 }

@@ -6,6 +6,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use strum::VariantArray;
 use thiserror::Error;
 
 use super::NodeId;
@@ -110,8 +111,9 @@ impl FromStr for MacAddress {
     }
 }
 
-/// What a Skein MAC belongs to, encoded in its last octet (04 §9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// What a Skein MAC belongs to, encoded in its last octet (04 §9). `VariantArray` lists every role
+/// for decoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
 pub enum MacRole {
     /// `mesh24`: also the batman-adv originator while `mesh24` is the primary hard interface.
     Mesh24,
@@ -126,16 +128,7 @@ pub enum MacRole {
 }
 
 impl MacRole {
-    /// Every role; with [`Self::suffix`] the only table of last octets (encoding and decoding).
-    pub const ALL: [Self; 5] = [
-        Self::Mesh24,
-        Self::Mesh5,
-        Self::Bridge,
-        Self::UsbDevice,
-        Self::UsbHostFallback,
-    ];
-
-    /// The last octet of the role's MAC (04 §9).
+    /// The last octet of the role's MAC (04 §9): the only table of them, for encoding and decoding.
     #[must_use]
     pub const fn suffix(self) -> u8 {
         match self {
@@ -148,7 +141,10 @@ impl MacRole {
     }
 
     fn from_suffix(suffix: u8) -> Option<Self> {
-        Self::ALL.into_iter().find(|role| role.suffix() == suffix)
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|role| role.suffix() == suffix)
     }
 }
 

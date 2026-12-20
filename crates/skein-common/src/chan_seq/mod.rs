@@ -8,49 +8,30 @@
 //! allowed pair with equal probability (A-REG-2). The algorithm is frozen; a new one gets a new
 //! [`ChanSeqAlgorithm`] variant, announced in gossip (ADR-060).
 
-use std::fmt;
 use std::num::NonZeroUsize;
-use std::str::FromStr;
+
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::config::MeshId;
-use crate::name::{UnknownName, parse_name};
+use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{AllowedPairs, Pair40};
 
 mod v1;
 
-/// A pair-sequence algorithm.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// A pair-sequence algorithm. The text form is the algorithm ID, as announced in gossip.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 pub enum ChanSeqAlgorithm {
     /// `chan-seq-v1` (ADR-060, ADR-078).
+    #[strum(to_string = "chan-seq-v1")]
     V1,
 }
 
-impl ChanSeqAlgorithm {
-    /// Every algorithm; with [`Self::as_str`] the only list of names (parsing and printing).
-    pub const ALL: [Self; 1] = [Self::V1];
-
-    /// The algorithm ID, as announced in gossip.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::V1 => "chan-seq-v1",
-        }
-    }
-}
-
-impl fmt::Display for ChanSeqAlgorithm {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for ChanSeqAlgorithm {
-    type Err = UnknownName;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        parse_name("pair-sequence algorithm", &Self::ALL, Self::as_str, s)
-    }
+impl TextForm for ChanSeqAlgorithm {
+    const WHAT: &'static str = "pair-sequence algorithm";
 }
 
 /// The allowed pairs of a mesh in the order the mesh uses them: a reordering of the
