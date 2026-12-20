@@ -130,12 +130,12 @@ fn describe(problem: &Problem) -> String {
 /// The 1-based line and column (in characters) of byte `offset` of `text`.
 pub(super) fn line_column(text: &str, offset: usize) -> (usize, usize) {
     let before = text.get(..offset).unwrap_or(text);
-    let line = before.matches('\n').count() + 1;
+    let line = before.matches('\n').count().saturating_add(1);
     let column = before
         .rsplit('\n')
         .next()
         .map_or(0, |last| last.chars().count())
-        + 1;
+        .saturating_add(1);
     (line, column)
 }
 

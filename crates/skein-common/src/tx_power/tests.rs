@@ -4,6 +4,11 @@
 //! Tests of the TX power formula: the worked examples of 05 §2.3, tables per profile and band with
 //! hand-computed results (limits from the Nix profile data, `etsi` and the L5 reference profiles,
 //! kept current by `checks.rust-fixtures`), A16, and properties of the result.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "the properties recompute the formula with plain i32 arithmetic on bounded inputs, \
+              independently of the unit types; an overflow would fail the test"
+)]
 
 use std::collections::BTreeMap;
 

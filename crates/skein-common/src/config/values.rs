@@ -132,7 +132,7 @@ impl MeshId {
 
     /// The mesh ID bytes (written hex-encoded into the `wpa_supplicant` configuration, ADR-076).
     #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
+    pub const fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()
     }
 }
@@ -177,9 +177,13 @@ impl Passphrase {
             return Err(PassphraseError::WrongLength(content.len()));
         }
         // Printable ASCII is valid UTF-8.
-        String::from_utf8(content.to_vec())
-            .map(Self)
-            .map_err(|_| PassphraseError::NotPrintableAscii)
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the UTF-8 error would carry the secret's bytes; the check above rules it out"
+        )]
+        let secret =
+            String::from_utf8(content.to_vec()).map_err(|_| PassphraseError::NotPrintableAscii)?;
+        Ok(Self(secret))
     }
 
     /// The secret, for the `wpa_supplicant` configuration and the gossip key derivation only.

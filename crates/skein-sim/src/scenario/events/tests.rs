@@ -22,7 +22,10 @@ fn assert_every_pair<S, C>(
 {
     assert_eq!(
         table.len(),
-        states.len() * changes.len(),
+        states
+            .len()
+            .checked_mul(changes.len())
+            .expect("a small table"),
         "one row per pair"
     );
     for &state in states {

@@ -109,7 +109,7 @@ pub(super) fn member_counts(
             GroupCount::Rest => 0,
         })
         .sum();
-    let needed = explicit + fixed;
+    let needed = explicit.saturating_add(fixed);
     let total = usize::from(count.get());
     let rest = total
         .checked_sub(needed)
@@ -118,7 +118,7 @@ pub(super) fn member_counts(
         .iter()
         .filter(|g| g.count == GroupCount::Rest)
         .count();
-    if sharing == 0 {
+    let Some(sharing) = NonZeroUsize::new(sharing) else {
         return if rest == 0 {
             Ok(groups
                 .iter()
@@ -133,16 +133,17 @@ pub(super) fn member_counts(
                 exact: needed,
             })
         };
-    }
+    };
     let (share, extra) = (rest / sharing, rest % sharing);
-    let mut taken = 0;
+    // `taken` counts at most the groups, and a share is at most the run's size.
+    let mut taken = 0_usize;
     Ok(groups
         .iter()
         .map(|g| match g.count {
             GroupCount::Exactly(n) => usize::from(n.get()),
             GroupCount::Rest => {
-                taken += 1;
-                share + usize::from(taken <= extra)
+                taken = taken.saturating_add(1);
+                share.saturating_add(usize::from(taken <= extra))
             }
         })
         .collect())
@@ -365,7 +366,7 @@ fn place(placement: Placement, member: usize, members: usize) -> Option<Position
             columns,
             height,
         } => {
-            let columns = columns.map_or_else(|| ceil_sqrt(members), |c| usize::from(c.get()));
+            let columns = columns.map_or_else(|| ceil_sqrt(members), NonZeroUsize::from);
             (origin, spacing, height, member % columns, member / columns)
         }
     };
@@ -379,9 +380,12 @@ fn place(placement: Placement, member: usize, members: usize) -> Option<Position
 }
 
 /// The smallest c with c² ≥ n, and 1 for n = 0: the side of the smallest square holding n.
-fn ceil_sqrt(n: usize) -> usize {
+fn ceil_sqrt(n: usize) -> NonZeroUsize {
     // c = n qualifies for every n ≥ 1, so the search ends within 1..=n.
-    (1..=n).find(|c| c * c >= n).unwrap_or(1)
+    (1..=n)
+        .filter_map(NonZeroUsize::new)
+        .find(|c| c.checked_mul(*c).is_none_or(|square| square.get() >= n))
+        .unwrap_or(NonZeroUsize::MIN)
 }
 
 /// What the node checks need of a node image: its `defaults.toml` and `profiles.json` (ADR-076).

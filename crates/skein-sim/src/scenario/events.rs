@@ -304,7 +304,7 @@ pub enum EudChange {
 
 /// The state of an EUD's link after `change`; `None` when the change cannot happen in `link`.
 #[must_use]
-pub const fn eud_after(link: EudLink, change: EudChange) -> Option<EudLink> {
+pub(crate) const fn eud_after(link: EudLink, change: EudChange) -> Option<EudLink> {
     match (link, change) {
         (EudLink::Detached, EudChange::Attach) => Some(EudLink::Attached),
         (EudLink::Attached, EudChange::Detach) => Some(EudLink::Detached),

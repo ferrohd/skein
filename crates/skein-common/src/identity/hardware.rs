@@ -6,6 +6,7 @@
 //! setting it, because 254 IDs collide often between nodes (5.8 % for 6 nodes, 54 % for 20).
 
 use std::io;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -74,6 +75,10 @@ impl MachineId {
         if text == UNINITIALIZED {
             return Err(MachineIdError::Uninitialized);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the slice error says only that the length is wrong, as Malformed does"
+        )]
         let text: &[u8; 32] = text.try_into().map_err(|_| MachineIdError::Malformed)?;
         let mut bytes = [0u8; 16];
         for (byte, &[high, low]) in bytes.iter_mut().zip(text.as_chunks::<2>().0) {
@@ -98,8 +103,8 @@ impl MachineId {
 /// Value of a lowercase hex digit (machine-id(5) allows no uppercase).
 const fn lower_hex(digit: u8) -> Option<u8> {
     match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
+        b'0'..=b'9' => Some(digit.abs_diff(b'0')),
+        b'a'..=b'f' => Some(digit.abs_diff(b'a').saturating_add(10)),
         _ => None,
     }
 }
@@ -190,11 +195,14 @@ pub fn suggest(hardware: &HardwareId) -> NodeId {
         .finalize()
         .into();
     let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = digest;
-    let index = u64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7]) % u64::from(NODE_ID_COUNT);
+    let index =
+        u64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7]) % NonZeroU64::from(NODE_ID_COUNT);
     #[expect(
         clippy::cast_possible_truncation,
+        clippy::as_conversions,
         reason = "a remainder of a division by 254 fits in u8"
     )]
     let index = index as u8;
-    NodeId(NODE_ID_MIN + index)
+    // At most NODE_ID_MIN + 253 = NODE_ID_MAX.
+    NodeId(NODE_ID_MIN.saturating_add(index))
 }

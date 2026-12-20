@@ -153,7 +153,7 @@ proptest! {
     #[test]
     fn finer_values_are_bracketed(value in -1e7f64..1e7) {
         let (down, up) = (to_hundredths(value, Rounding::Down), to_hundredths(value, Rounding::Up));
-        prop_assert!(up == down || up == down + 1, "{} → {}, {}", value, down, up);
+        prop_assert!(up == down || Some(up) == down.checked_add(1), "{} → {}, {}", value, down, up);
         prop_assert!(f64::from(down) / 100.0 <= value, "{} ≥ {}", value, down);
         prop_assert!(value <= f64::from(up) / 100.0, "{} ≤ {}", value, up);
     }

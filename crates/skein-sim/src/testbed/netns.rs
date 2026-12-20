@@ -49,6 +49,10 @@ impl NetnsFiles {
 }
 
 impl Namespaces for NetnsFiles {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a thread's panic payload is not an error; the panic hook has printed it"
+    )]
     async fn add(&mut self, netns: Netns) -> Result<(), PortError> {
         let dir = self.dir.clone();
         let file = path(&self.dir, netns);

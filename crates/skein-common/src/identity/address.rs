@@ -47,8 +47,13 @@ impl Ipv4Prefix {
         Self { network, length }
     }
 
+    #[expect(
+        clippy::as_conversions,
+        reason = "u8 to u32 widens; From is not callable in a const fn"
+    )]
     const fn mask(length: u8) -> u32 {
-        match u32::MAX.checked_shl(32 - length as u32) {
+        // A shift of 32 (length 0) is None: no network bits.
+        match u32::MAX.checked_shl(u32::BITS.saturating_sub(length as u32)) {
             Some(mask) => mask,
             None => 0,
         }
