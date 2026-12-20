@@ -420,6 +420,92 @@ fn an_unreadable_configuration_keeps_both_bands_down() {
 }
 
 #[test]
+fn node_toml_accepts_what_the_node_can_read_and_nothing_else() {
+    // Each text and whether the node reads it: valid ones, then one per way to be unreadable.
+    let cases = [
+        ("empty file", String::new(), true),
+        ("node ID", NODE.to_owned(), true),
+        ("mounting", GROUND.to_owned(), true),
+        ("mesh name", MESH.to_owned(), true),
+        (
+            "radio and service sections",
+            "[radio.mesh24]\nantenna_gain_dbi = 5.0\n[gateway]\nuplink_enabled = true\n".to_owned(),
+            true,
+        ),
+        ("syntax error", "[node\n".to_owned(), false),
+        ("unknown section", "[radios]\nx = 1\n".to_owned(), false),
+        (
+            "unknown key",
+            "[node]\nmountng = \"ground\"\n".to_owned(),
+            false,
+        ),
+        (
+            "image-only key",
+            "[radio.mesh5]\nenabled = true\n".to_owned(),
+            false,
+        ),
+        ("node ID 0", "[node]\nid = 0\n".to_owned(), false),
+        (
+            "mesh name too long",
+            format!("[mesh]\nname = \"{}\"\n", "m".repeat(27)),
+            false,
+        ),
+        (
+            "gain not a number",
+            "[radio.mesh24]\nantenna_gain_dbi = nan\n".to_owned(),
+            false,
+        ),
+        (
+            "unknown profile",
+            "[node]\nprofile = \"nope\"\n".to_owned(),
+            false,
+        ),
+    ];
+    for (what, text, readable) in cases {
+        let assessed = assess_node(Some(&text), Some(PASSPHRASE));
+        let node_unreadable = matches!(assessed.config(), Err(ConfigError::Node(_)));
+        assert_eq!(!node_unreadable, readable, "{what}: assess");
+        match NodeToml::parse(text.clone()) {
+            Ok(node_toml) => {
+                assert!(readable, "{what}: NodeToml accepted an unreadable file");
+                assert_eq!(node_toml.as_str(), text, "{what}");
+            }
+            Err(error) => {
+                assert!(!readable, "{what}: NodeToml refused a readable file");
+                assert_eq!(error.kind(), "node-toml-invalid", "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn node_toml_leaves_the_checks_that_need_the_image_to_assess() {
+    // A profile the image does not ship parses, but the node cannot run it.
+    let text = "[node]\nprofile = \"fcc\"\n";
+    assert!(NodeToml::parse(text.to_owned()).is_ok());
+    let assessed = assess_node(Some(text), Some(PASSPHRASE));
+    assert_eq!(
+        assessed.config().map(|_| ()).map_err(ConfigError::kind),
+        Err("profile-not-shipped")
+    );
+}
+
+#[test]
+fn a_node_toml_error_points_into_the_text_and_keeps_its_cause() {
+    let text = "[node]\nid = 7\nmountng = \"ground\"\n";
+    let error = NodeToml::parse(text.to_owned()).expect_err("unknown key");
+    let span = error.span().expect("the parser knows where");
+    assert_eq!(&text[span], "mountng", "the span covers the unknown key");
+    assert!(error.message().contains("mountng"), "{}", error.message());
+    assert!(
+        !error.message().contains("line"),
+        "message without position: {}",
+        error.message()
+    );
+    assert!(std::error::Error::source(&error).is_some());
+}
+
+#[test]
 fn config_errors_keep_their_cause() {
     let a = assess_node(Some("[node\n"), None);
     let error = a.config().expect_err("syntax error");

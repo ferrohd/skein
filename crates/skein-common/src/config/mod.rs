@@ -13,6 +13,7 @@
 //! build time (ADR-076).
 
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
@@ -95,6 +96,57 @@ impl ConfigError {
             Self::ProfileNotShipped(_) => "profile-not-shipped",
             Self::Io { .. } => "config-io",
         }
+    }
+}
+
+/// A `node.toml` that the node's parser accepts: known sections and keys, values of the right type
+/// and in range (07 §9). The check needs no image, so a tool that writes `node.toml` files (the
+/// simulator, ADR-090) can hold one of these for each file it writes. The A-checks need the image's
+/// defaults and profiles: they run in [`assess`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeToml(String);
+
+impl NodeToml {
+    /// Checks `text` with the parser [`assess`] and [`load`] use for `node.toml`.
+    ///
+    /// # Errors
+    /// [`NodeTomlError`] when `text` is not a valid `node.toml`; [`assess`] would find it
+    /// unreadable and keep both bands down.
+    pub fn parse(text: String) -> Result<Self, NodeTomlError> {
+        NodeFile::parse(&text).map_err(NodeTomlError)?;
+        Ok(Self(text))
+    }
+
+    /// The text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A text that is not a valid `node.toml`.
+#[derive(Debug, Error)]
+#[error("node.toml is not valid")]
+pub struct NodeTomlError(#[source] toml::de::Error);
+
+impl NodeTomlError {
+    /// Stable, low-cardinality label for logs, status and metrics: the one of
+    /// [`ConfigError::Node`].
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        "node-toml-invalid"
+    }
+
+    /// What is wrong, without its position: for a caller that reports it at its own source.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        self.0.message()
+    }
+
+    /// Where in the text, as a byte range, when the parser knows.
+    #[must_use]
+    pub fn span(&self) -> Option<Range<usize>> {
+        self.0.span()
     }
 }
 
