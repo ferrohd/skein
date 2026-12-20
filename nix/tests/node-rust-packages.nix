@@ -8,9 +8,15 @@
   node,
   flake,
 }:
-if node.drvPath == flake.drvPath then
+let
+  # The paths are compared, not built: without their context, the check depends on neither
+  # derivation, so it evaluates where they are not instantiated (`nix flake check --no-build`).
+  nodeDrv = builtins.unsafeDiscardStringContext node.drvPath;
+  flakeDrv = builtins.unsafeDiscardStringContext flake.drvPath;
+in
+if nodeDrv == flakeDrv then
   pkgs.runCommand "node-rust-packages" { } ''
-    echo "the node's ${node.name} is the flake's: ${node.drvPath}" > $out
+    echo "the node's ${node.name} is the flake's: ${nodeDrv}" > $out
   ''
 else
-  throw "the node's ${node.name} (${node.drvPath}) is not the flake's (${flake.drvPath})"
+  throw "the node's ${node.name} (${nodeDrv}) is not the flake's (${flakeDrv})"
