@@ -25,8 +25,8 @@ mod verdict;
 pub use files::Section;
 pub use values::{Callsign, MeshId, MeshName, Passphrase, PassphraseError, TextError};
 pub use verdict::{
-    AntennaFault, BandSettings, BandVerdict, CheckId, DownReason, Mesh5Plan, Mesh24Plan,
-    MeshCredentials, MissingItem, PassphraseProblem,
+    AntennaFault, BandSettings, BandVerdict, CheckId, DownReason, LinkProfile, Mesh5Plan,
+    Mesh24Plan, MeshCredentials, MissingItem, PassphraseProblem,
 };
 
 pub use crate::identity::{NodeId, NodeIdError};
@@ -395,11 +395,17 @@ fn read(inputs: &Inputs<'_>) -> Result<NodeConfig, ConfigError> {
     };
     let node = &merged.node;
     let provisioning = provisioning(node.id, merged.mesh.name.as_ref(), passphrase);
+    let link = LinkProfile {
+        regdomain: profile.regdomain(),
+        security: profile.security(),
+        settings: profile.link().clone(),
+    };
 
     let mesh24 = band_verdict(Band::Mesh24, &mesh24, &provisioning, node, profile).map(
         |(Provisioned { node_id, mesh }, settings, tx_ceiling)| Mesh24Plan {
             node_id,
             mesh,
+            link: link.clone(),
             rules: profile.mesh24().clone(),
             settings,
             tx_ceiling,
@@ -409,6 +415,7 @@ fn read(inputs: &Inputs<'_>) -> Result<NodeConfig, ConfigError> {
         |(Provisioned { node_id, mesh }, settings, tx_ceiling)| Mesh5Plan {
             node_id,
             mesh,
+            link,
             rules: profile.mesh5().clone(),
             settings,
             tx_ceiling,

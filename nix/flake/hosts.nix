@@ -1,11 +1,19 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # NixOS modules and hosts (07 §3). Each host sets its own `nixpkgs.hostPlatform` (ADR-085).
-{ self, inputs, ... }:
+{
+  self,
+  inputs,
+  lib,
+  skeinRustInputs,
+  ...
+}:
 {
   flake = {
     nixosModules = {
-      skein = ../modules/skein;
+      # With the flake inputs the crates need, so the module builds them from the configuration's own
+      # nixpkgs (ADR-099).
+      skein = lib.modules.importApply ../modules/skein { rustInputs = skeinRustInputs; };
       # The kernel alone, for systems that are not Skein nodes (simhost, VM tests).
       linux-skein = ../modules/linux-skein.nix;
       # The pinned batman-adv module and batctl, for systems that are not Skein nodes (simhost, VM tests).

@@ -5,5 +5,8 @@
 # (nix/tests/reference-node.nix) disables them by this key, so it stays the skein module's defaults.
 {
   key = "skein/platforms";
-  imports = [ ./sim.nix ];
+  imports = [
+    ./sim.nix
+    ./sim-static-mesh.nix
+  ];
 }

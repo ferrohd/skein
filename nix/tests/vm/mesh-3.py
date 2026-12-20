@@ -1,0 +1,200 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""VM test mesh-3 (S2.03; 08 §4, ADR-100): skein-sim runs a 3-node scenario, and each node's static mesh forms both
+bands from its node.toml.
+
+Each node runs mesh24 and mesh5 as mesh points on its own radios with its 04 §9 MACs and MTU 1560, both in bat0 with
+mesh24 first, and br0 = bat0 + usb0 with 10.73.N.1/16 (04 §7, §9); mesh_nolearn is set once each band has joined.
+mesh24 peers at once; mesh5 after the 60-s CAC on 132+136, the first pair of the mesh "a" (not the lowest one). With
+link 1–7 cut on both bands, node 1 reaches node 7 through node 4, and EUD 1 pings EUD 7.
+
+params: scenario (the run, held until the test stops it), wserver (the wserver client), nodes (the node IDs).
+"""
+
+import re
+import shlex
+from collections.abc import Callable
+from datetime import timedelta
+
+UNIT = "skein-sim-run"
+NODES: list[int] = params["nodes"]
+FIRST, MIDDLE, LAST = NODES
+# A link cut, as in the VM test wmediumd: far below what any rate decodes.
+CUT_DB = -10
+# mesh5's CAC (60 s, 04 §4.4) and the join after it.
+CAC = timedelta(seconds=180)
+
+
+def mac(node: int, suffix: str) -> str:
+    """The 04 §9 MAC of node N: 02:73:00:NN:00:XX."""
+    return f"02:73:00:{node:02x}:00:{suffix}"
+
+
+def in_container(node: int, command: str) -> str:
+    return f"nixos-container run skein-{node} -- /run/current-system/sw/bin/sh -c " + shlex.quote(
+        f"PATH=/run/current-system/sw/bin; {command}"
+    )
+
+
+def inside(node: int, command: str) -> str:
+    """Runs a shell command in a node's container, with its own tools; it must succeed."""
+    return machine.succeed(in_container(node, command))
+
+
+def maybe_inside(node: int, command: str) -> str:
+    """The output of a command in a node's container, or nothing if it fails."""
+    status, out = machine.execute(in_container(node, command))
+    return out if status == 0 else ""
+
+
+MAC = r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}"
+
+
+def originators(node: int) -> dict[str, str]:
+    """batman's originator table on a node: originator -> next hop of its best route."""
+    table: dict[str, str] = {}
+    for line in maybe_inside(node, "batctl meshif bat0 originators -H").splitlines():
+        # " * 02:73:00:04:00:24    0.420s (   300.0) 02:73:00:04:00:24 [    mesh24]"
+        if line.lstrip().startswith("*"):
+            originator, *_, next_hop = re.findall(MAC, line)
+            table[originator] = next_hop
+    return table
+
+
+def neighbours(node: int, band: str) -> set[str]:
+    """batman's neighbours of a node over one band."""
+    found = set()
+    for line in maybe_inside(node, "batctl meshif bat0 neighbors -H").splitlines():
+        # B.A.T.M.A.N. V: "02:73:00:04:00:05    0.120s (     300.0) [     mesh5]" (batctl, neighbors.c).
+        match = re.match(rf"\s*({MAC})\s.*\[\s*(\S+)\]\s*$", line)
+        if match and match.group(2) == band:
+            found.add(match.group(1))
+    return found
+
+
+def nolearn(node: int, band: str) -> bool:
+    return maybe_inside(node, f"iw dev {band} get mesh_param mesh_nolearn").strip().startswith("1")
+
+
+def state() -> str:
+    """What every node's mesh looks like, for a wait that times out."""
+    commands = (
+        "batctl meshif bat0 originators -H",
+        "batctl meshif bat0 neighbors -H",
+        "iw dev mesh24 station dump | grep -E 'Station|plink|signal:'",
+        "iw dev mesh5 station dump | grep -E 'Station|plink|signal:'",
+        "journalctl -o cat -u skein-static-mesh -u skein-static-wpa-mesh24 -u skein-static-wpa-mesh5 | tail -20",
+    )
+    return "\n".join(
+        f"--- node {node}: {command}\n{maybe_inside(node, command)}" for node in NODES for command in commands
+    )
+
+
+def wait_for(condition: Callable[[], bool], timeout: timedelta) -> None:
+    """Waits until `condition()` holds; on a timeout, logs every node's mesh before failing."""
+    try:
+        retry(lambda _: condition(), timeout=timeout)
+    except Exception:
+        machine.log(state())
+        raise
+
+
+def eud_reaches(source: int, target: int) -> bool:
+    status, _ = machine.execute(f"ip netns exec skein-{source}-eud ping -c 1 -W 1 10.73.{target}.100")
+    return status == 0
+
+
+def wserver(*args: object) -> str:
+    return machine.succeed(f"python3 {params['wserver']} {' '.join(map(str, args))}").strip()
+
+
+machine.wait_for_unit("multi-user.target")
+
+with subtest("a run boots three nodes, each with its static mesh up"):
+    machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
+    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
+    for node in NODES:
+        inside(node, "systemctl is-active --quiet skein-static-mesh skein-static-wpa-mesh24 skein-static-wpa-mesh5")
+
+with subtest("each band is a mesh point on its own radio, with its 04 §9 MAC and MTU 1560, in bat0 with mesh24 first"):
+    for node in NODES:
+        for band, suffix in (("mesh24", "24"), ("mesh5", "05")):
+            info = inside(node, f"iw dev {band} info")
+            assert "type mesh point" in info, info
+            assert f"addr {mac(node, suffix)}" in info, info
+            assert "mtu 1560" in inside(node, f"ip link show {band}"), band
+            # The radio the simulator made for that band (ADR-093).
+            phy = inside(node, f"cat /sys/class/net/{band}/phy80211/name").strip()
+            assert phy == f"skein-{node}-{band}", phy
+        interfaces = [line.split(":")[0] for line in inside(node, "batctl meshif bat0 interface").splitlines()]
+        assert interfaces == ["mesh24", "mesh5"], interfaces
+        # mesh24 is primary: the node's originator address is its mesh24 MAC (04 §5).
+        header = inside(node, "batctl meshif bat0 originators").splitlines()[0]
+        assert f"MainIF/MAC: mesh24/{mac(node, '24')}" in header, header
+        # The wpa_supplicant configurations hold the passphrase: root's alone.
+        for band in ("mesh24", "mesh5"):
+            assert inside(node, f"stat -c %a /run/skein/wpa_supplicant-{band}.conf").strip() == "600"
+
+with subtest("br0 bridges bat0 and the EUD port, with the node's 04 §9 address and MAC"):
+    for node in NODES:
+        bridge = inside(node, "ip -o -4 address show dev br0")
+        assert f"inet 10.73.{node}.1/16" in bridge, bridge
+        assert f"link/ether {mac(node, '01')}" in inside(node, "ip link show br0")
+        ports = set(inside(node, "ls /sys/class/net/br0/brif").split())
+        assert ports == ({"bat0", "usb0"} if node != MIDDLE else {"bat0"}), (node, ports)
+
+with subtest("mesh24 forms: every node has the other two as originators, and mesh_nolearn is set"):
+    for node in NODES:
+        others = {mac(other, "24") for other in NODES if other != node}
+        wait_for(lambda node=node, others=others: set(originators(node)) == others, timeout=timedelta(seconds=60))
+        wait_for(lambda node=node: nolearn(node, "mesh24"), timeout=timedelta(seconds=30))
+
+with subtest("mesh5 forms on 132+136, the mesh's first pair, after its CAC, and mesh_nolearn is set there too"):
+    for node in NODES:
+        others = {mac(other, "05") for other in NODES if other != node}
+        wait_for(lambda node=node, others=others: neighbours(node, "mesh5") == others, timeout=CAC)
+        info = inside(node, "iw dev mesh5 info")
+        assert "channel 132 (5660 MHz), width: 40 MHz" in info, info
+        wait_for(lambda node=node: nolearn(node, "mesh5"), timeout=timedelta(seconds=30))
+
+with subtest("with link 1–7 cut on both bands, node 1 reaches node 7 through node 4"):
+    for suffix in ("24", "05"):
+        assert wserver("snr", mac(FIRST, suffix), mac(LAST, suffix), CUT_DB) == "success"
+    through_middle = {mac(MIDDLE, "24"), mac(MIDDLE, "05")}
+    wait_for(lambda: originators(FIRST).get(mac(LAST, "24")) in through_middle, timeout=timedelta(seconds=120))
+    route = inside(FIRST, f"batctl meshif bat0 traceroute {mac(LAST, '24')}")
+    hops = re.findall(r"^\s*(\d+): ([0-9a-f:]{17})", route, re.MULTILINE)
+    assert hops == [("1", mac(MIDDLE, "24")), ("2", mac(LAST, "24"))], route
+
+with subtest("EUD 1 pings EUD 7 across the two hops"):
+    # Static addresses from each node's EUD pool (04 §9) until DHCP (S3.11).
+    for node in (FIRST, LAST):
+        machine.succeed(f"ip -n skein-{node}-eud address add 10.73.{node}.100/16 dev eth0")
+    # Bridge loop avoidance holds back broadcasts, ARP included, for about 30 s after bat0 starts (#164).
+    wait_for(lambda: eud_reaches(FIRST, LAST), timeout=timedelta(seconds=90))
+    machine.succeed(f"ip netns exec skein-{FIRST}-eud ping -c 5 -i 0.2 -W 1 10.73.{LAST}.100")
+    # And each EUD reaches the far node's management address.
+    machine.succeed(f"ip netns exec skein-{LAST}-eud ping -c 1 -W 1 10.73.{FIRST}.1")
+
+with subtest("node 4 reboots: its namespace kept the last boot's interfaces, and the mesh comes back through it"):
+
+    def invocation() -> str:
+        return machine.succeed(f"systemctl show -p InvocationID --value container@skein-{MIDDLE}").strip()
+
+    # A reboot ends nspawn with 133, and the container template starts it again.
+    before = invocation()
+    machine.succeed(f"machinectl reboot skein-{MIDDLE}")
+    retry(lambda _: invocation() not in ("", before), timeout=timedelta(seconds=60))
+    machine.wait_until_succeeds(
+        in_container(MIDDLE, "systemctl is-active --quiet skein-static-mesh skein-static-wpa-mesh24"),
+        timeout=timedelta(seconds=60),
+    )
+    wait_for(lambda: originators(FIRST).get(mac(LAST, "24")) in through_middle, timeout=timedelta(seconds=120))
+    wait_for(lambda: eud_reaches(FIRST, LAST), timeout=timedelta(seconds=90))
+
+with subtest("stopping the run removes the testbed"):
+    machine.succeed(f"systemctl stop {UNIT}")
+    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
+    assert "stopped; testbed removed" in journal, journal
+    assert machine.succeed("ls /run/netns 2>/dev/null || true").split() == []
+    assert machine.succeed("machinectl list --no-legend").strip() == ""

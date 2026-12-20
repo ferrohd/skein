@@ -91,6 +91,11 @@ Once every node is built, skein-sim boots the node containers, all at once, and 
 Before it touches simhost, `skein-sim run` runs each node's own checks (05 §4) with that system's configuration and
 logs what each band would do; a node that cannot read its configuration ends the run.
 
+Until `skein-radiod` configures the node (S3.04, S3.07, S3.08), each container runs a temporary static mesh from its own
+configuration (ADR-100): a mesh point on each running band's radio, Skein's wpa_supplicant with the 04 §4.1 settings,
+`bat0` (`mesh24` first) and `br0` = `bat0` + `usb0` with `10.73.N.1/16`. `mesh5` joins after its CAC on the mesh's first
+pair.
+
 One run holds simhost at a time. It holds the testbed for the scenario's duration or until SIGINT or SIGTERM, then
 removes it: the containers first, then the radios and namespaces, then wmediumd. If wmediumd stops during a run, hwsim
 gives every radio its perfect medium, so the run ends at once with an error. A killed run leaves no radios; the next
@@ -381,7 +386,7 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 
 | Test | Checks | Tests |
 |---|---|---|
-| `mesh-3` | formation on both bands + multi-hop ping; patched batman with `fast_repair=1`; `mesh_nolearn=1` set by radiod via `iw` | T1 (small) |
+| `mesh-3` | skein-sim runs 3 nodes; formation on both bands (`mesh5` after its CAC on the mesh's first pair), each band a mesh point on its own radio in `bat0` with `mesh24` first, `br0` with the 04 §9 address; `mesh_nolearn=1` after the join; with link 1–7 cut over the wserver socket, a two-hop path and EUD to EUD ping; a node that reboots joins again (S2.03, by the static mesh of ADR-100; by radiod from S3.04, with `fast_repair=1` from S5) | T1 (small) |
 | `dhcp-isolation` | DHCP never crosses `bat0`, also with a batman gw client | T4 |
 | `ptt-loop` | synthetic audio across 3 nodes through the GStreamer pipeline; floor control | T5 (logic) |
 | `profiles` | Nix assertions on profile data and defaults, runtime validator of node settings, mounting rules (unset / `ground` / `uas`), allowed 5 GHz pairs and hashed selection, TX power formula, `feed_loss_db` cap (evaluation + unit, no VM needed) | T8, T28 |

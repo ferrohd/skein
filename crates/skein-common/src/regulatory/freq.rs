@@ -160,6 +160,12 @@ impl Channel24 {
         self.0
     }
 
+    /// Centre frequency: 2407 + 5n MHz.
+    #[must_use]
+    pub const fn centre(self) -> Khz {
+        centre(BASE_24, self.0)
+    }
+
     /// The HE40 block of this primary channel and the channel 4 above (05 §2.1, HT40+).
     #[must_use]
     pub fn he40_block(self) -> FreqRange {

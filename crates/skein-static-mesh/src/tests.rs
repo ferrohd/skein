@@ -1,0 +1,158 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of a whole run: a node's files and radios in a temporary directory.
+
+use tempfile::TempDir;
+
+use super::*;
+
+const DEFAULTS: &str = include_str!("../../skein-common/tests/fixtures/defaults.toml");
+const PROFILES: &str = include_str!("../../skein-common/tests/fixtures/profiles.json");
+const GROUND: &str = "[node]\nid = 7\nmounting = \"ground\"\n[mesh]\nname = \"alpha\"\n";
+const UAS: &str = "[node]\nid = 7\nmounting = \"uas\"\n[mesh]\nname = \"alpha\"\n";
+
+/// A node: its files, its radios (node 7's, and node 9's that it must not take, named as on
+/// hardware, so only their addresses tell them apart) and an output directory.
+struct Node {
+    dir: TempDir,
+    paths: Paths,
+}
+
+impl Node {
+    fn new(node_toml: &str) -> Self {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let file = |name: &str, text: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, text).expect("test file");
+            path
+        };
+        let paths = Paths {
+            defaults: file("defaults.toml", DEFAULTS),
+            node: file("node.toml", node_toml),
+            passphrase: file("mesh-passphrase", "correct horse battery\n"),
+            profiles: file("profiles.json", PROFILES),
+        };
+        for (name, address) in [
+            ("phy0", "02:73:00:09:00:24"),
+            ("phy1", "02:73:00:07:00:05"),
+            ("phy2", "02:73:00:07:00:24"),
+        ] {
+            let radio = dir.path().join("ieee80211").join(name);
+            fs::create_dir_all(&radio).expect("radio");
+            fs::write(radio.join("macaddress"), format!("{address}\n")).expect("address");
+        }
+        fs::create_dir(dir.path().join("out")).expect("output directory");
+        Self { dir, paths }
+    }
+
+    fn run(&self) -> Result<String, Error> {
+        run(
+            &self.paths,
+            &self.dir.path().join("ieee80211"),
+            &self.out(""),
+        )
+    }
+
+    fn out(&self, name: &str) -> PathBuf {
+        self.dir.path().join("out").join(name)
+    }
+
+    fn written(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.out(""))
+            .expect("output directory")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).expect("metadata").permissions().mode() & 0o777
+}
+
+#[test]
+fn a_ground_node_runs_both_bands_on_its_own_radios() {
+    let node = Node::new(GROUND);
+    let report = node.run().expect("written");
+    assert_eq!(
+        report,
+        "mesh24: runs on phy2 at 2412 MHz\nmesh5: runs on phy1 at 5500 MHz\n"
+    );
+    assert_eq!(
+        node.written(),
+        [
+            "static-mesh.env",
+            "wpa_supplicant-mesh24.conf",
+            "wpa_supplicant-mesh5.conf"
+        ]
+    );
+    for config in ["wpa_supplicant-mesh24.conf", "wpa_supplicant-mesh5.conf"] {
+        assert_eq!(
+            mode(&node.out(config)),
+            0o600,
+            "{config} holds the passphrase"
+        );
+    }
+    assert_eq!(mode(&node.out("static-mesh.env")), 0o644);
+    let env = fs::read_to_string(node.out("static-mesh.env")).expect("env");
+    assert!(
+        env.starts_with("BANDS=\"mesh24 mesh5\"\nPHY_mesh24=phy2\nMAC_mesh24=02:73:00:07:00:24\nPHY_mesh5=phy1\n"),
+        "{env}"
+    );
+}
+
+#[test]
+fn a_band_that_stops_running_loses_its_configuration() {
+    let node = Node::new(GROUND);
+    node.run().expect("both bands");
+    fs::write(&node.paths.node, UAS).expect("now uas");
+    let report = node.run().expect("mesh24 only");
+    assert_eq!(
+        report,
+        "mesh24: runs on phy2 at 2412 MHz\nmesh5: down (mounting-forbids-band)\n"
+    );
+    assert_eq!(
+        node.written(),
+        ["static-mesh.env", "wpa_supplicant-mesh24.conf"]
+    );
+}
+
+#[test]
+fn a_node_that_is_not_provisioned_sets_up_nothing() {
+    let node = Node::new("[node]\nid = 7\nmounting = \"ground\"\n");
+    // No radio is needed when no band runs.
+    fs::remove_dir_all(node.dir.path().join("ieee80211")).expect("radios");
+    let report = node.run().expect("written");
+    assert_eq!(
+        report,
+        "mesh24: down (not-provisioned)\nmesh5: down (not-provisioned)\n"
+    );
+    assert_eq!(node.written(), ["static-mesh.env"]);
+    assert_eq!(
+        fs::read_to_string(node.out("static-mesh.env")).expect("env"),
+        "BANDS=\"\"\n"
+    );
+}
+
+#[test]
+fn a_running_band_without_its_radio_is_an_error() {
+    let node = Node::new(GROUND);
+    fs::remove_dir_all(node.dir.path().join("ieee80211/phy1")).expect("radio");
+    let error = node.run().expect_err("no mesh5 radio");
+    assert_eq!(
+        error.to_string(),
+        "no radio has the address of mesh5, 02:73:00:07:00:05"
+    );
+    assert_eq!(error.kind(), "no-radio");
+    assert_eq!(node.written(), Vec::<String>::new(), "nothing written");
+}
+
+#[test]
+fn a_node_that_cannot_read_its_configuration_runs_nothing() {
+    let node = Node::new("[node]\nno_such_key = 1\n");
+    let error = node.run().expect_err("unreadable");
+    assert_eq!(error.kind(), "node-toml-invalid");
+    assert!(chain(&error).starts_with("the node cannot read its configuration: node.toml"));
+}

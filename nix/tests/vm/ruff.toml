@@ -3,5 +3,6 @@
 # ruff for the NixOS VM test scripts: the repository settings, plus the names their code uses without
 # defining them.
 extend = "../../../ruff.toml"
-# Defined by the NixOS test driver (one global per node, `subtest`) and by script.nix (`params`).
-builtins = ["machine", "subtest", "params"]
+# Defined by the NixOS test driver (one global per node, `subtest`, `retry`) and by script.nix
+# (`params`).
+builtins = ["machine", "subtest", "retry", "params"]

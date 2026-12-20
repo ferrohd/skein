@@ -11,7 +11,7 @@ use toml::Table;
 
 use super::*;
 use crate::name::assert_text_forms;
-use crate::regulatory::Mounting;
+use crate::regulatory::{LinkSecurity, Mounting};
 use crate::tx_power::{self, Limit, PowerLimits, TxLevel};
 use crate::units::{Db, Dbi, Dbm};
 
@@ -611,6 +611,16 @@ fn a_running_band_carries_the_mesh_and_the_merged_settings() {
         (TxLevel::from_dbm(15), Limit::MaxEirp, Dbm::from_whole(20))
     );
     assert_eq!(mesh24.rules().channel().number(), 1);
+    // Both bands carry what the profile sets for the link (the etsi fixture).
+    for link in [mesh24.link(), mesh5.link()] {
+        assert_eq!(link.regdomain().as_str(), "IT");
+        assert_eq!(link.security(), LinkSecurity::Sae);
+        assert_eq!(link.settings().beacon_interval().count().get(), 200);
+        assert_eq!(
+            link.settings().rssi_threshold(Band::Mesh5),
+            Dbm::from_whole(-82)
+        );
+    }
 
     let config = a.config().expect("readable");
     assert_eq!(config.profile(), ProfileName::Etsi);

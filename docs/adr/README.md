@@ -42,3 +42,5 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-096](0096-wmediumd-per-run.md) | wmediumd per run: one medium per band, started before the radios, a run ends if it stops | Accepted | 2026-12-20 |
 | [ADR-097](0097-sim-systemd-over-dbus.md) | skein-sim controls systemd over D-Bus, with zbus and its own proxy | Accepted | 2026-12-20 |
 | [ADR-098](0098-sim-node-containers.md) | Sim node containers: NixOS's template in the node's namespace, booted together, a passphrase per run | Accepted | 2026-12-20 |
+| [ADR-099](0099-node-modules-build-the-crates.md) | Node modules build Skein's crates from their own nixpkgs, with the flake inputs passed by `importApply` | Accepted | 2026-12-20 |
+| [ADR-100](0100-sim-static-mesh.md) | A temporary static mesh on sim nodes, from each node's own configuration | Accepted | 2026-12-20 |

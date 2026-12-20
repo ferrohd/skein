@@ -1,4 +1,4 @@
-# ADR-085 NixOS module and flake layout **[Amended by ADR-086: item 5; ADR-090: S2.02's node ID]**
+# ADR-085 NixOS module and flake layout **[Amended by ADR-086: item 5; ADR-090: S2.02's node ID; ADR-099: item 7, the crates in modules]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-19
