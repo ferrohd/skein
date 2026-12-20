@@ -189,6 +189,15 @@ impl Sub<Db> for Dbm {
     }
 }
 
+/// The ratio of two powers in dB, e.g. a received power over the noise level: an SNR.
+impl Sub for Dbm {
+    type Output = Db;
+
+    fn sub(self, other: Self) -> Db {
+        Db::from_hundredths(self.0.saturating_sub(other.0))
+    }
+}
+
 /// Whole hundredths in the finite `value`.
 fn to_hundredths(value: f64, rounding: Rounding) -> i32 {
     // A decimal with at most two places (TOML, JSON) parses to the binary number nearest to it,

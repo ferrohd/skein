@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use skein_common::config::{BandVerdict, DownReason, NodeId};
-use skein_common::regulatory::Mounting;
+use skein_common::regulatory::{Band, Mounting};
+use skein_sim::link::{LinkTable, Outcome};
 use skein_sim::scenario::{ImageConfig, LoadError, NodeCount, Scenario};
 use skein_sim::testbed::session::{self, Paths, RunError};
 use skein_sim::testbed::{Netns, NodeBed};
@@ -338,5 +339,147 @@ fn check_prints_the_run_or_the_problems_and_exits_accordingly() {
     assert!(
         err.starts_with(&format!("{}:2:14:", bad.display())),
         "{err}"
+    );
+}
+
+#[test]
+fn check_prints_every_link_with_the_references_budget() {
+    // Nodes 1 and 4, 150 m apart, in the run of seed 7 and the mesh "alpha": the inputs of the
+    // 150-m cases of tools/link-budget-reference, which give 7 dB on mesh24 and −2 dB on mesh5
+    // (5500 MHz, the first pair of "alpha").
+    let path = scenario_file(
+        "links",
+        "name = \"links\"\nduration_s = 60\nseed = 7\n\
+         [settings]\nnode.profile = \"etsi\"\nnode.mounting = \"ground\"\nmesh.name = \"alpha\"\n\
+         [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
+         [[nodes]]\nid = 4\ntrajectory = { kind = \"static\", pos = [150.0, 0.0], height_m = 1.5 }\n",
+    );
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skein-common/tests/fixtures");
+    let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
+        .args([
+            "check",
+            path.to_str().expect("UTF-8"),
+            "--links",
+            "--node-config",
+        ])
+        .arg(&config)
+        .output()
+        .expect("skein-sim runs");
+    assert_eq!(out.status.code(), Some(0));
+    let out = String::from_utf8(out.stdout).expect("UTF-8");
+    let links: Vec<(String, String)> = out
+        .lines()
+        .skip_while(|line| !line.starts_with("links at t = 0"))
+        .skip(1)
+        .map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            (
+                format!("{} {}->{}", fields[0], fields[1], fields[3]),
+                format!("{} {}", fields[fields.len() - 2], fields[fields.len() - 1]),
+            )
+        })
+        .collect();
+    let expect = |link: &str, snr: &str| (link.to_owned(), snr.to_owned());
+    assert_eq!(
+        links,
+        [
+            expect("mesh24 1->4", "7 dB"),
+            expect("mesh24 4->1", "7 dB"),
+            expect("mesh5 1->4", "-2 dB"),
+            expect("mesh5 4->1", "-2 dB"),
+        ],
+        "{out}"
+    );
+
+    // Without the node image's configuration there is no TX power to compute.
+    let refused = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
+        .args(["check", path.to_str().expect("UTF-8"), "--links"])
+        .output()
+        .expect("skein-sim runs");
+    assert_eq!(refused.status.code(), Some(2), "a usage error");
+}
+
+#[test]
+fn the_link_table_tells_other_channels_unplaced_nodes_and_unknown_card_limits() {
+    // Node 1 is in the mesh "alpha" (mesh5 on 100+104); node 4 in `node4_mesh`; node 7 drives a
+    // route, whose positions come with S2.06.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("link-table");
+    fs::create_dir_all(dir.join("routes")).expect("test directory");
+    fs::copy(
+        scenarios_dir().join("routes/convoy.geojson"),
+        dir.join("routes/convoy.geojson"),
+    )
+    .expect("route");
+    let run = |node4_mesh: &str| {
+        let path = dir.join(format!("scenario-{node4_mesh}.toml"));
+        fs::write(
+            &path,
+            format!(
+                "name = \"link-table\"\nduration_s = 60\nseed = 7\n\
+                 [settings]\nnode.profile = \"etsi\"\nnode.mounting = \"ground\"\n\
+                 mesh.name = \"alpha\"\n\
+                 [[nodes]]\nid = 1\n\
+                 trajectory = {{ kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }}\n\
+                 [[nodes]]\nid = 4\n\
+                 trajectory = {{ kind = \"static\", pos = [50.0, 0.0], height_m = 1.5 }}\n\
+                 [nodes.settings]\nmesh.name = \"{node4_mesh}\"\n\
+                 [[nodes]]\nid = 7\n\
+                 trajectory = {{ kind = \"route\", file = \"routes/convoy.geojson\", speed_kmh = 30 }}\n"
+            ),
+        )
+        .expect("scenario");
+        Scenario::load(&path)
+            .expect("valid")
+            .expand(None)
+            .expect("run")
+    };
+    let outcomes = |table: &LinkTable| -> Vec<(Band, u8, u8, &'static str)> {
+        table
+            .rows
+            .iter()
+            .map(|row| {
+                let outcome = match row.outcome {
+                    Outcome::Budget(_) => "budget",
+                    Outcome::TxPowerAtRunTime => "at run time",
+                    Outcome::OtherChannel => "other channel",
+                };
+                (row.band, row.from.get(), row.to.get(), outcome)
+            })
+            .collect()
+    };
+
+    // "a" starts mesh5 on 132+136: no mesh5 link between the two.
+    let table = LinkTable::at_start(&run("a"), &image());
+    assert_eq!(table.unplaced, [id(7)]);
+    assert_eq!(
+        outcomes(&table),
+        [
+            (Band::Mesh24, 1, 4, "budget"),
+            (Band::Mesh24, 4, 1, "budget"),
+            (Band::Mesh5, 1, 4, "other channel"),
+            (Band::Mesh5, 4, 1, "other channel"),
+        ]
+    );
+
+    // A profile without an EIRP term on mesh5 (as the ham profiles): only the card limits mesh5,
+    // and the card is known at run time.
+    let profiles = include_str!("../../skein-common/tests/fixtures/profiles.json").replacen(
+        "\"maxEirpDbm\": 27",
+        "\"maxEirpDbm\": null",
+        1,
+    );
+    let unlimited = ImageConfig::new(
+        include_str!("../../skein-common/tests/fixtures/defaults.toml").to_owned(),
+        profiles,
+    );
+    let table = LinkTable::at_start(&run("alpha"), &unlimited);
+    assert_eq!(
+        outcomes(&table),
+        [
+            (Band::Mesh24, 1, 4, "budget"),
+            (Band::Mesh24, 4, 1, "budget"),
+            (Band::Mesh5, 1, 4, "at run time"),
+            (Band::Mesh5, 4, 1, "at run time"),
+        ]
     );
 }
