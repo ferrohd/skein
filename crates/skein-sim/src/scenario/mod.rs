@@ -3,8 +3,7 @@
 
 //! Scenario files (08 §2.4, ADR-091, ADR-092).
 //!
-//! [`Scenario::load`] reads a file; [`Scenario::parse`] works on its text. A scenario is valid
-//! once parsed: every value is in range, node IDs are unique, its default size fits its nodes and
+//! [`Scenario::load`] reads a file and checks it. A scenario is valid once loaded: every value is in range, node IDs are unique, its default size fits its nodes and
 //! groups, every node's settings are `node.toml` settings the node's parser accepts, its events
 //! make a possible timeline and its flows run between nodes that can carry them.
 //! [`Scenario::expand`] gives the [`Run`] of a size: N nodes with their IDs, trajectories and
