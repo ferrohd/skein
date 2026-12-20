@@ -1,0 +1,518 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of scenario parsing and expansion on scenario texts.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use proptest::prelude::*;
+use toml::Table;
+
+use super::*;
+
+/// The keys every scenario needs.
+const HEAD: &str = "name = \"test\"\nduration_s = 60\nseed = 1\n";
+
+fn parse(text: &str) -> Result<Scenario, ScenarioError> {
+    Scenario::parse(text, Path::new("/scenarios")).map(|parsed| parsed.scenario)
+}
+
+/// An error label and the 1-based line it is reported at.
+type Located = (&'static str, Option<usize>);
+/// A table row: case, scenario text, expected errors.
+type Case = (&'static str, String, Vec<Located>);
+
+fn id(n: u8) -> NodeId {
+    NodeId::new(n).expect("test node ID")
+}
+
+fn count(n: u8) -> NodeCount {
+    NodeCount::try_from(i64::from(n)).expect("test node count")
+}
+
+/// A static node `n` at `(x, 0)`.
+fn node(n: u8, x: f64) -> String {
+    format!(
+        "[[nodes]]\nid = {n}\ntrajectory = {{ kind = \"static\", pos = [{x:?}, 0.0], height_m = 1.5 }}\n"
+    )
+}
+
+/// The label and 1-based line of each error of a scenario text, in order.
+fn errors(text: &str) -> Vec<Located> {
+    let line = |span: Option<Range<usize>>| span.map(|s| report::line_column(text, s.start).0);
+    match parse(text) {
+        Ok(_) => Vec::new(),
+        Err(ScenarioError::Toml(e)) => vec![("toml", line(e.span()))],
+        Err(ScenarioError::Invalid(problems)) => problems
+            .iter()
+            .map(|p| (p.kind().kind(), line(p.span())))
+            .collect(),
+    }
+}
+
+/// The `node.toml` of node `n` in `run`, as a table.
+fn node_toml(run: &Run, n: u8) -> Table {
+    run.nodes()[&id(n)]
+        .node_toml()
+        .as_str()
+        .parse()
+        .expect("node.toml is TOML")
+}
+
+#[test]
+fn a_scenario_with_one_node_runs_that_node_with_its_id_in_its_node_toml() {
+    let scenario = parse(&format!("{HEAD}{}", node(7, 0.0))).expect("valid");
+    assert_eq!(scenario.name().as_str(), "test");
+    assert_eq!(scenario.duration(), Duration::from_secs(60));
+    assert_eq!(scenario.seed().get(), 1);
+    assert_eq!(scenario.default_size().get(), 1);
+    assert!(!scenario.is_scalable());
+    let run = scenario.expand(None).expect("run");
+    assert_eq!(run.nodes().keys().copied().collect::<Vec<_>>(), [id(7)]);
+    let expected: Table = "node.id = 7\n".parse().expect("TOML");
+    assert_eq!(node_toml(&run, 7), expected);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table with a row per way to be invalid"
+)]
+fn every_invalid_value_is_reported_at_its_line() {
+    let n = node(1, 0.0);
+    let groups = "[[groups]]\ncount = \"rest\"\n\
+                  placement = { kind = \"chain\", start = [0.0, 0.0], spacing_m = 100.0, height_m = 1.5 }\n";
+    let cases: Vec<Case> = vec![
+        // The parser: one error, at its value.
+        (
+            "events before S2.05b",
+            format!("{HEAD}{n}[[events]]\nat_s = 1\n"),
+            vec![("toml", Some(7))],
+        ),
+        (
+            "name with a capital",
+            format!("name = \"Test\"\nduration_s = 60\nseed = 1\n{n}"),
+            vec![("toml", Some(1))],
+        ),
+        (
+            "zero duration",
+            format!("name = \"test\"\nduration_s = 0\nseed = 1\n{n}"),
+            vec![("toml", Some(2))],
+        ),
+        (
+            "negative seed",
+            format!("name = \"test\"\nduration_s = 60\nseed = -1\n{n}"),
+            vec![("toml", Some(3))],
+        ),
+        (
+            "missing seed",
+            format!("name = \"test\"\nduration_s = 60\n{n}"),
+            // A missing key is reported at the table that lacks it: here the file.
+            vec![("toml", Some(1))],
+        ),
+        (
+            "node ID 0",
+            format!("{HEAD}{}", node(1, 0.0).replace("id = 1", "id = 0")),
+            vec![("toml", Some(5))],
+        ),
+        (
+            "node ID 255",
+            format!("{HEAD}{}", node(1, 0.0).replace("id = 1", "id = 255")),
+            vec![("toml", Some(5))],
+        ),
+        (
+            "a coordinate that is not finite",
+            format!("{HEAD}{}", node(1, 0.0).replace("[0.0, 0.0]", "[nan, 0.0]")),
+            vec![("toml", Some(6))],
+        ),
+        (
+            "a position with three coordinates",
+            format!(
+                "{HEAD}{}",
+                node(1, 0.0).replace("[0.0, 0.0]", "[0.0, 0.0, 0.0]")
+            ),
+            vec![("toml", Some(6))],
+        ),
+        (
+            "a negative height",
+            format!(
+                "{HEAD}{}",
+                node(1, 0.0).replace("height_m = 1.5", "height_m = -1.0")
+            ),
+            vec![("toml", Some(6))],
+        ),
+        (
+            "a trajectory kind of S2.06",
+            format!("{HEAD}[[nodes]]\nid = 1\ntrajectory = {{ kind = \"model\" }}\n"),
+            vec![("toml", Some(6))],
+        ),
+        (
+            "an unknown trajectory key",
+            format!(
+                "{HEAD}{}",
+                node(1, 0.0).replace("height_m = 1.5", "height_m = 1.5, speed = 1")
+            ),
+            vec![("toml", Some(6))],
+        ),
+        (
+            "a route at standstill",
+            format!(
+                "{HEAD}[[nodes]]\nid = 1\n\
+                 trajectory = {{ kind = \"route\", file = \"r.geojson\", speed_kmh = 0 }}\n"
+            ),
+            vec![("toml", Some(6))],
+        ),
+        (
+            "a settings typo",
+            format!("{HEAD}{n}[nodes.settings]\nnode.mountng = \"ground\"\n"),
+            vec![("toml", Some(7))],
+        ),
+        (
+            "the node ID in settings",
+            format!("{HEAD}[settings]\nnode.id = 3\n{n}"),
+            vec![("toml", Some(4))],
+        ),
+        (
+            "an image-only setting",
+            format!("{HEAD}[settings]\nradio.mesh5.enabled = false\n{n}"),
+            vec![("toml", Some(4))],
+        ),
+        (
+            "an unknown EUD key",
+            format!("{HEAD}{n}eud = {{ attached = true, default_route = true }}\n"),
+            vec![("toml", Some(7))],
+        ),
+        (
+            "an unknown band",
+            format!("{HEAD}{n}[bands.mesh6]\nshadowing_db = 1\n"),
+            vec![("toml", Some(7))],
+        ),
+        (
+            "an unknown propagation model",
+            format!("{HEAD}{n}[bands.mesh24]\nmodel = \"friis\"\n"),
+            vec![("toml", Some(8))],
+        ),
+        (
+            "a group of no nodes",
+            format!(
+                "{HEAD}node_count = 2\n{n}{}",
+                groups.replace("\"rest\"", "0")
+            ),
+            vec![("toml", Some(9))],
+        ),
+        (
+            "a group count that is a word other than rest",
+            format!(
+                "{HEAD}node_count = 2\n{n}{}",
+                groups.replace("\"rest\"", "\"all\"")
+            ),
+            vec![("toml", Some(9))],
+        ),
+        (
+            "a placement of S2.06",
+            format!(
+                "{HEAD}node_count = 2\n{n}[[groups]]\ncount = \"rest\"\n\
+                 placement = {{ kind = \"area\" }}\n"
+            ),
+            vec![("toml", Some(10))],
+        ),
+        (
+            "a spacing of 0",
+            format!(
+                "{HEAD}node_count = 2\n{n}{}",
+                groups.replace("100.0", "0.0")
+            ),
+            vec![("toml", Some(10))],
+        ),
+        (
+            "a node count of 255",
+            format!("{HEAD}node_count = 255\n{n}{groups}"),
+            vec![("toml", Some(4))],
+        ),
+        // The checks across values: every problem, at its place.
+        (
+            "nodes twice",
+            format!("{HEAD}{}{}{}", node(1, 0.0), node(2, 1.0), node(1, 2.0)),
+            vec![("duplicate-node-id", Some(11))],
+        ),
+        ("no nodes", HEAD.to_owned(), vec![("no-nodes", None)]),
+        (
+            "a node count without groups",
+            format!("{HEAD}node_count = 3\n{n}"),
+            vec![("node-count-without-groups", Some(4))],
+        ),
+        (
+            "groups without a node count",
+            format!("{HEAD}{n}{groups}"),
+            vec![("groups-without-node-count", Some(7))],
+        ),
+        (
+            "a node count below the fixed nodes",
+            format!(
+                "{HEAD}node_count = 3\n{n}{}",
+                groups.replace("\"rest\"", "3")
+            ),
+            vec![("node-count-does-not-fit", Some(4))],
+        ),
+        (
+            "two problems",
+            format!("{HEAD}node_count = 3\n{}{}", node(1, 0.0), node(1, 1.0)),
+            vec![
+                ("duplicate-node-id", Some(9)),
+                ("node-count-without-groups", Some(4)),
+            ],
+        ),
+    ];
+    for (what, text, expected) in cases {
+        assert_eq!(errors(&text), expected, "{what}:\n{text}");
+    }
+}
+
+#[test]
+fn groups_take_the_lowest_free_ids_and_place_their_members() {
+    let text = format!(
+        "{HEAD}node_count = 7\n{}{}\
+         [[groups]]\ncount = 2\n\
+         placement = {{ kind = \"chain\", start = [0.0, 100.0], spacing_m = 50.0, height_m = 2.0 }}\n\
+         [[groups]]\ncount = \"rest\"\n\
+         placement = {{ kind = \"grid\", origin = [0.0, 0.0], spacing_m = 10.0, height_m = 1.0 }}\n",
+        node(2, 0.0),
+        node(4, 0.0)
+    );
+    let run = parse(&text).expect("valid").expand(None).expect("run");
+    let at = |n: u8| match run.nodes()[&id(n)].trajectory() {
+        Trajectory::Static(p) => (p.point.x.get(), p.point.y.get(), p.height.get()),
+        Trajectory::Route(_) => panic!("node {n} follows a route"),
+    };
+    // Explicit nodes keep 2 and 4; the chain takes 1 and 3, the grid of 3 the next free 5, 6, 7.
+    assert_eq!(
+        run.nodes().keys().map(|i| i.get()).collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5, 6, 7]
+    );
+    assert_eq!((at(1), at(3)), ((0.0, 100.0, 2.0), (50.0, 100.0, 2.0)));
+    // Three members: ⌈√3⌉ = 2 columns.
+    assert_eq!(
+        (at(5), at(6), at(7)),
+        ((0.0, 0.0, 1.0), (10.0, 0.0, 1.0), (0.0, 10.0, 1.0))
+    );
+    let origin = |n: u8| run.nodes()[&id(n)].origin().to_string();
+    assert_eq!(
+        [origin(2), origin(3), origin(7)],
+        ["node", "group 1 #1", "group 2 #2"]
+    );
+}
+
+#[test]
+fn the_groups_that_take_the_rest_share_it_evenly_earlier_ones_first() {
+    let rest = "[[groups]]\ncount = \"rest\"\n\
+                placement = { kind = \"chain\", start = [0.0, 0.0], spacing_m = 1.0, height_m = 1.0 }\n";
+    let text = format!("{HEAD}node_count = 3\n{rest}{rest}{rest}");
+    let scenario = parse(&text).expect("valid");
+    for (size, expected) in [
+        (3, [1, 1, 1]),
+        (4, [2, 1, 1]),
+        (5, [2, 2, 1]),
+        (9, [3, 3, 3]),
+    ] {
+        let run = scenario.expand(Some(count(size))).expect("run");
+        let mut members = [0; 3];
+        for node in run.nodes().values() {
+            if let Origin::Group { group, .. } = node.origin() {
+                members[group.get() - 1] += 1;
+            }
+        }
+        assert_eq!(members, expected, "{size} nodes");
+    }
+}
+
+#[test]
+fn a_size_that_does_not_fit_is_refused() {
+    let fixed = parse(&format!("{HEAD}{}", node(1, 0.0))).expect("valid");
+    let grouped = parse(&format!(
+        "{HEAD}node_count = 3\n{}[[groups]]\ncount = 2\n\
+         placement = {{ kind = \"chain\", start = [0.0, 0.0], spacing_m = 1.0, height_m = 1.0 }}\n",
+        node(1, 0.0)
+    ))
+    .expect("valid");
+    let cases = [
+        (
+            "a size for a scenario without groups",
+            &fixed,
+            1,
+            "not-scalable",
+        ),
+        ("fewer than the fixed nodes", &grouped, 2, "too-few-nodes"),
+        (
+            "more than the fixed nodes, no rest",
+            &grouped,
+            4,
+            "no-group-takes-the-rest",
+        ),
+    ];
+    for (what, scenario, size, kind) in cases {
+        let result = scenario.expand(Some(count(size)));
+        assert_eq!(
+            result.map(|_| ()).map_err(|e| e.kind()),
+            Err(kind),
+            "{what}"
+        );
+    }
+    assert_eq!(
+        grouped.expand(Some(count(3))).map(|r| r.nodes().len()).ok(),
+        Some(3)
+    );
+}
+
+#[test]
+fn every_node_gets_the_scenarios_settings_merged_with_its_own() {
+    let text = format!(
+        "{HEAD}node_count = 3\n\
+         [settings]\nnode.profile = \"etsi\"\nnode.mounting = \"ground\"\nmesh.name = \"alpha\"\n\
+         {}[nodes.settings]\ngateway.uplink_enabled = true\n\
+         [[groups]]\ncount = \"rest\"\n\
+         placement = {{ kind = \"chain\", start = [0.0, 0.0], spacing_m = 1.0, height_m = 1.0 }}\n\
+         [groups.settings]\nnode.mounting = \"uas\"\n",
+        node(9, 0.0)
+    );
+    let run = parse(&text).expect("valid").expand(None).expect("run");
+    let gateway: Table = "node.profile = \"etsi\"\nnode.mounting = \"ground\"\nnode.id = 9\n\
+         mesh.name = \"alpha\"\ngateway.uplink_enabled = true\n"
+        .parse()
+        .expect("TOML");
+    let drone: Table = "node.profile = \"etsi\"\nnode.mounting = \"uas\"\nnode.id = 1\n\
+         mesh.name = \"alpha\"\n"
+        .parse()
+        .expect("TOML");
+    assert_eq!(node_toml(&run, 9), gateway);
+    assert_eq!(node_toml(&run, 1), drone);
+}
+
+#[test]
+fn propagation_defaults_to_the_placeholders_and_a_scenario_overrides_key_by_key() {
+    let scenario = parse(&format!(
+        "{HEAD}{}[bands.mesh5]\nshadowing_db = 10\n",
+        node(1, 0.0)
+    ))
+    .expect("valid");
+    assert_eq!(
+        scenario.bands().get(Band::Mesh24),
+        Propagation::placeholder(Band::Mesh24)
+    );
+    let Propagation::LogNormalShadowing {
+        exponent,
+        shadowing,
+    } = scenario.bands().get(Band::Mesh5);
+    assert_eq!((exponent.get(), shadowing.get()), (3.3, 10.0));
+}
+
+#[test]
+fn an_eud_sends_igmp_unless_told_otherwise_and_a_route_resolves_against_the_scenario() {
+    let text = format!(
+        "{HEAD}[[nodes]]\nid = 1\n\
+         trajectory = {{ kind = \"route\", file = \"routes/convoy.geojson\", speed_kmh = 60 }}\n\
+         eud = {{ attached = true }}\n\
+         [[nodes]]\nid = 2\n\
+         trajectory = {{ kind = \"static\", pos = [0.0, 0.0], height_m = 1.0 }}\n\
+         eud = {{ attached = false, igmp = false }}\n"
+    );
+    let Parsed { scenario, routes } = Scenario::parse(&text, Path::new("/s")).expect("valid");
+    let run = scenario.expand(None).expect("run");
+    assert_eq!(
+        run.nodes()[&id(1)].eud(),
+        Some(Eud {
+            link: EudLink::Attached,
+            igmp: Igmp::Joins
+        })
+    );
+    assert_eq!(
+        run.nodes()[&id(2)].eud(),
+        Some(Eud {
+            link: EudLink::Detached,
+            igmp: Igmp::Never
+        })
+    );
+    let Trajectory::Route(route) = run.nodes()[&id(1)].trajectory() else {
+        panic!("node 1 follows a route");
+    };
+    assert_eq!(route.file(), Path::new("/s/routes/convoy.geojson"));
+    assert_eq!(
+        (route.speed().get(), route.offset()),
+        (60.0, Duration::ZERO)
+    );
+    // `load` checks the files `parse` resolved, at the trajectory's line.
+    let lines: Vec<usize> = routes
+        .iter()
+        .map(|route| report::line_column(&text, route.span.start).0)
+        .collect();
+    assert_eq!(lines, [6]);
+}
+
+/// Scenario texts with explicit nodes and groups, and a size.
+fn scenarios() -> impl Strategy<Value = (String, BTreeSet<u8>, Vec<Option<u8>>, u8)> {
+    (
+        prop::collection::btree_set(1..=254_u8, 0..6),
+        prop::collection::vec(prop::option::of(1..=5_u8), 1..4),
+        1..=254_u8,
+    )
+        .prop_map(|(explicit, groups, size)| {
+            let mut text = format!("{HEAD}node_count = {size}\n");
+            for n in &explicit {
+                text.push_str(&node(*n, f64::from(*n)));
+            }
+            for g in &groups {
+                let count = g.map_or_else(|| "\"rest\"".to_owned(), |n| n.to_string());
+                writeln!(
+                    text,
+                    "[[groups]]\ncount = {count}\nplacement = {{ kind = \"grid\", \
+                     origin = [0.0, 0.0], spacing_m = 10.0, height_m = 1.0 }}"
+                )
+                .expect("writing to a String");
+            }
+            (text, explicit, groups, size)
+        })
+}
+
+proptest! {
+    #[test]
+    fn a_run_has_its_size_keeps_the_explicit_ids_and_gives_each_group_its_share(
+        (text, explicit, groups, size) in scenarios()
+    ) {
+        let fixed: usize = explicit.len() + groups.iter().flatten().map(|&n| usize::from(n)).sum::<usize>();
+        let sharing = groups.iter().filter(|g| g.is_none()).count();
+        let fits = usize::from(size) >= fixed && (sharing > 0 || usize::from(size) == fixed);
+        match parse(&text) {
+            Ok(scenario) => {
+                prop_assert!(fits, "accepted a size that does not fit");
+                let run = scenario.expand(None).expect("the default size was checked");
+                prop_assert_eq!(run.nodes().len(), usize::from(size));
+                for n in &explicit {
+                    prop_assert_eq!(run.nodes()[&id(*n)].origin(), Origin::Node);
+                }
+                let mut members = vec![0_usize; groups.len()];
+                for node in run.nodes().values() {
+                    if let Origin::Group { group, .. } = node.origin() {
+                        members[group.get() - 1] += 1;
+                    }
+                }
+                let rest = usize::from(size) - fixed;
+                let mut taken = 0;
+                for (g, got) in groups.iter().zip(&members) {
+                    let expected = g.map_or_else(
+                        || {
+                            taken += 1;
+                            rest / sharing + usize::from(taken <= rest % sharing)
+                        },
+                        usize::from,
+                    );
+                    prop_assert_eq!(*got, expected);
+                }
+            }
+            Err(ScenarioError::Invalid(problems)) => {
+                prop_assert!(!fits, "refused a size that fits");
+                prop_assert_eq!(problems.first().kind().kind(), "node-count-does-not-fit");
+            }
+            Err(ScenarioError::Toml(e)) => prop_assert!(false, "not a scenario: {e}"),
+        }
+    }
+}

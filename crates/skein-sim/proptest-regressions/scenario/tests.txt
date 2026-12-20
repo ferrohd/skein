@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c397f4f49bc53136005974c968709f9bd0598679d4f5d422cd849a275110c9f9 # shrinks to (text, explicit, groups, size) = ("name = \"test\"\nduration_s = 60\nseed = 1\nnode_count = 14\n[[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [1.0, 0.0], height_m = 1.5 }\n[[nodes]]\nid = 2\ntrajectory = { kind = \"static\", pos = [2.0, 0.0], height_m = 1.5 }\n[[nodes]]\nid = 3\ntrajectory = { kind = \"static\", pos = [3.0, 0.0], height_m = 1.5 }\n[[nodes]]\nid = 4\ntrajectory = { kind = \"static\", pos = [4.0, 0.0], height_m = 1.5 }\n[[groups]]\ncount = \"rest\"\nplacement = { kind = \"grid\", origin = [0.0, 0.0], spacing_m = 10.0, height_m = 1.0 }\n[[groups]]\ncount = \"rest\"\nplacement = { kind = \"grid\", origin = [0.0, 0.0], spacing_m = 10.0, height_m = 1.0 }\n[[groups]]\ncount = \"rest\"\nplacement = { kind = \"grid\", origin = [0.0, 0.0], spacing_m = 10.0, height_m = 1.0 }\n", {1, 2, 3, 4}, [None, None, None], 14)

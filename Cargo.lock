@@ -732,6 +732,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "skein-sim"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "proptest",
+ "serde",
+ "skein-common",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "skeinctl"
 version = "0.0.0"
 dependencies = [

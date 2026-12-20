@@ -1,0 +1,395 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The values of a scenario file, each valid by construction: deserializing one runs its check,
+//! so the TOML parser reports a bad value at its position.
+
+use std::fmt;
+use std::num::NonZeroU8;
+use std::str::FromStr;
+use std::time::Duration;
+
+use serde::Deserialize;
+use skein_common::config::NodeId;
+use thiserror::Error;
+
+/// Longest scenario name: one path component of the report directory (08 §2.6), `NAME_MAX` on
+/// Linux.
+const NAME_MAX_BYTES: usize = 255;
+
+/// The scenario's name: lowercase letters and digits in words joined by single hyphens, at most 255
+/// bytes. It names the report directory `sim/reports/<name>/` (08 §2.6).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ScenarioName(String);
+
+/// A scenario name that is not a lowercase, hyphenated word list of at most 255 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "a scenario name is lowercase letters and digits in words joined by single hyphens, \
+     at most {NAME_MAX_BYTES} bytes: {0:?}"
+)]
+pub struct ScenarioNameError(String);
+
+impl ScenarioName {
+    /// The name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ScenarioName {
+    type Error = ScenarioNameError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        let word = |w: &str| {
+            !w.is_empty()
+                && w.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        };
+        if name.len() <= NAME_MAX_BYTES && name.split('-').all(word) {
+            Ok(Self(name))
+        } else {
+            Err(ScenarioNameError(name))
+        }
+    }
+}
+
+impl fmt::Display for ScenarioName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The scenario's seed: every random choice of a run derives from it, so a run repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(transparent)]
+pub struct Seed(u64);
+
+impl Seed {
+    /// The seed.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for Seed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// The number of nodes of a run, 1 to the number of node IDs (254, 04 §9): each node has its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct NodeCount(NonZeroU8);
+
+/// A node count below 1 or above the number of node IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("a run has 1–{max} nodes, one per node ID, got {0}", max = node_ids())]
+pub struct NodeCountError(i64);
+
+/// How many node IDs there are (04 §9).
+fn node_ids() -> usize {
+    NodeId::all().count()
+}
+
+impl NodeCount {
+    /// The count.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0.get()
+    }
+
+    /// The count of `len` things, if it is a node count.
+    pub(super) fn of_len(len: usize) -> Option<Self> {
+        i64::try_from(len).ok().and_then(|n| Self::try_from(n).ok())
+    }
+}
+
+impl TryFrom<i64> for NodeCount {
+    type Error = NodeCountError;
+
+    fn try_from(n: i64) -> Result<Self, Self::Error> {
+        u8::try_from(n)
+            .ok()
+            .filter(|&n| usize::from(n) <= node_ids())
+            .and_then(NonZeroU8::new)
+            .map(Self)
+            .ok_or(NodeCountError(n))
+    }
+}
+
+impl FromStr for NodeCount {
+    type Err = NodeCountError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        // A number too large for i64 is out of range too.
+        Self::try_from(s.parse::<i64>().unwrap_or(i64::MAX))
+    }
+}
+
+impl fmt::Display for NodeCount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// A floating-point value outside the range its quantity allows.
+#[derive(Debug, Clone, Copy, PartialEq, Error)]
+#[error("{value} is not {rule}")]
+pub struct RealError {
+    value: f64,
+    rule: &'static str,
+}
+
+/// A quantity held as a finite `f64` within a range, checked on construction.
+macro_rules! real {
+    ($(#[$doc:meta])* $name:ident, $unit:literal, $rule:literal, |$v:ident| $in_range:expr) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+        #[serde(try_from = "f64")]
+        pub struct $name(f64);
+
+        impl $name {
+            /// The value, in its unit.
+            #[must_use]
+            pub const fn get(self) -> f64 {
+                self.0
+            }
+
+            /// A constant of the code; a value out of range fails the build.
+            #[allow(dead_code, reason = "generated for every quantity; used by those with constants")]
+            pub(super) const fn constant($v: f64) -> Self {
+                assert!($v.is_finite() && $in_range, $rule);
+                Self($v)
+            }
+        }
+
+        impl TryFrom<f64> for $name {
+            type Error = RealError;
+
+            fn try_from($v: f64) -> Result<Self, Self::Error> {
+                if $v.is_finite() && $in_range {
+                    Ok(Self($v))
+                } else {
+                    Err(RealError { value: $v, rule: $rule })
+                }
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{} {}", self.0, $unit)
+            }
+        }
+    };
+}
+
+real!(
+    /// A coordinate in metres, in the scenario's local frame: x east, y north.
+    Meters,
+    "m",
+    "a finite number of metres",
+    |v| true
+);
+real!(
+    /// Antenna height above ground, metres.
+    Height,
+    "m",
+    "a height of 0 m or more",
+    |v| v >= 0.0
+);
+real!(
+    /// Distance between neighbours of a placement, metres.
+    Spacing,
+    "m",
+    "a spacing above 0 m",
+    |v| v > 0.0
+);
+real!(
+    /// Speed along a route, km/h.
+    Speed,
+    "km/h",
+    "a speed above 0 km/h",
+    |v| v > 0.0
+);
+real!(
+    /// Path-loss exponent of a propagation model.
+    PathLossExponent,
+    "",
+    "an exponent above 0",
+    |v| v > 0.0
+);
+real!(
+    /// Standard deviation of the shadowing term, dB.
+    Shadowing,
+    "dB",
+    "a standard deviation of 0 dB or more",
+    |v| v >= 0.0
+);
+
+/// A point in the scenario's local frame (metres: x east, y north). TOML: `[x, y]`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(from = "[Meters; 2]")]
+pub struct Point {
+    /// East.
+    pub x: Meters,
+    /// North.
+    pub y: Meters,
+}
+
+impl From<[Meters; 2]> for Point {
+    fn from([x, y]: [Meters; 2]) -> Self {
+        Self { x, y }
+    }
+}
+
+impl fmt::Display for Point {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "({}, {})", self.x.get(), self.y.get())
+    }
+}
+
+/// A time in seconds: a finite number, 0 or more. TOML fields `*_s`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "f64")]
+pub(super) struct Seconds(Duration);
+
+/// A number of seconds that is negative, not finite, or too large for a `Duration`.
+#[derive(Debug, Clone, Copy, PartialEq, Error)]
+#[error("{0} is not a number of seconds, 0 or more")]
+pub struct SecondsError(f64);
+
+impl Seconds {
+    /// No time.
+    pub(super) const ZERO: Self = Self(Duration::ZERO);
+}
+
+impl TryFrom<f64> for Seconds {
+    type Error = SecondsError;
+
+    fn try_from(s: f64) -> Result<Self, Self::Error> {
+        Duration::try_from_secs_f64(s)
+            .map(Self)
+            .map_err(|_| SecondsError(s))
+    }
+}
+
+impl From<Seconds> for Duration {
+    fn from(Seconds(d): Seconds) -> Self {
+        d
+    }
+}
+
+/// A time in seconds above 0. TOML fields `*_s` that cannot be 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "f64")]
+pub(super) struct PositiveSeconds(Duration);
+
+/// A number of seconds that is not above 0, or too large for a `Duration`.
+#[derive(Debug, Clone, Copy, PartialEq, Error)]
+#[error("{0} is not a number of seconds above 0")]
+pub struct PositiveSecondsError(f64);
+
+impl TryFrom<f64> for PositiveSeconds {
+    type Error = PositiveSecondsError;
+
+    fn try_from(s: f64) -> Result<Self, Self::Error> {
+        Duration::try_from_secs_f64(s)
+            .ok()
+            .filter(|d| !d.is_zero())
+            .map(Self)
+            .ok_or(PositiveSecondsError(s))
+    }
+}
+
+impl From<PositiveSeconds> for Duration {
+    fn from(PositiveSeconds(d): PositiveSeconds) -> Self {
+        d
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scenario_names_are_hyphenated_lowercase_words() {
+        for (name, valid) in [
+            ("gateway-failover", true),
+            ("chain", true),
+            ("dense-50", true),
+            ("x", true),
+            ("", false),
+            ("Chain", false),
+            ("chain-", false),
+            ("-chain", false),
+            ("chain--k", false),
+            ("chain k", false),
+            ("chain_k", false),
+            ("chaîne", false),
+            ("../x", false),
+        ] {
+            assert_eq!(
+                ScenarioName::try_from(name.to_owned()).is_ok(),
+                valid,
+                "{name:?}"
+            );
+        }
+        let longest = "a".repeat(NAME_MAX_BYTES);
+        assert!(ScenarioName::try_from(longest.clone()).is_ok());
+        assert!(ScenarioName::try_from(longest + "a").is_err());
+    }
+
+    #[test]
+    fn a_node_count_is_one_to_the_number_of_node_ids() {
+        for (n, valid) in [
+            (1, true),
+            (50, true),
+            (254, true),
+            (0, false),
+            (255, false),
+            (-1, false),
+        ] {
+            assert_eq!(NodeCount::try_from(n).is_ok(), valid, "{n}");
+        }
+        assert_eq!("20".parse::<NodeCount>().map(NodeCount::get), Ok(20));
+        assert!("twenty".parse::<NodeCount>().is_err());
+        assert!("99999999999999999999".parse::<NodeCount>().is_err());
+    }
+
+    #[test]
+    fn quantities_reject_non_finite_values_and_values_out_of_range() {
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(Meters::try_from(v).is_err(), "{v}");
+        }
+        assert!(Meters::try_from(-12.5).is_ok());
+        assert!(Height::try_from(0.0).is_ok());
+        assert!(Height::try_from(-0.1).is_err());
+        assert!(Spacing::try_from(0.0).is_err());
+        assert!(Speed::try_from(0.0).is_err());
+        assert!(PathLossExponent::try_from(0.0).is_err());
+        assert!(Shadowing::try_from(0.0).is_ok());
+        assert!(Shadowing::try_from(-1.0).is_err());
+    }
+
+    #[test]
+    fn seconds_are_finite_and_not_negative_and_positive_seconds_not_zero() {
+        assert_eq!(
+            Seconds::try_from(0.0).map(Duration::from),
+            Ok(Duration::ZERO)
+        );
+        assert_eq!(
+            Seconds::try_from(2.5).map(Duration::from),
+            Ok(Duration::from_millis(2500))
+        );
+        for s in [-1.0, f64::NAN, f64::INFINITY, 1e300] {
+            assert!(Seconds::try_from(s).is_err(), "{s}");
+        }
+        assert!(PositiveSeconds::try_from(0.0).is_err());
+        assert!(PositiveSeconds::try_from(600.0).is_ok());
+    }
+}

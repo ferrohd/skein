@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# A tripod gateway, a drone relay and two grids sharing the rest: settings at three levels.
+name = "mixed"
+duration_s = 120
+seed = 3
+node_count = 20
+
+[settings]
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "mixed"
+
+[[nodes]]
+id = 1                                                             # tripod gateway
+trajectory = { kind = "static", pos = [0.0, 0.0], height_m = 4.0 }
+eud = { attached = true }
+[nodes.settings]
+gateway.uplink_enabled = true
+
+[[nodes]]
+id = 200                                                                 # drone relay: mesh24 only (05)
+trajectory = { kind = "static", pos = [500.0, 500.0], height_m = 120.0 }
+[nodes.settings]
+node.mounting = "uas"
+
+[[groups]]
+count = "rest"
+placement = { kind = "grid", origin = [
+  100.0,
+  0.0,
+], spacing_m = 80.0, height_m = 1.5 }
+
+[[groups]]
+count = "rest"
+placement = { kind = "grid", origin = [
+  100.0,
+  1000.0,
+], spacing_m = 80.0, columns = 4, height_m = 1.5 }
+eud = { attached = false, igmp = false }
+[groups.settings]
+radio.mesh5.antenna_gain_dbi = 3.0

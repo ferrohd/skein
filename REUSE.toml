@@ -66,6 +66,13 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
+# GeoJSON routes of simulator scenarios (JSON has no comments): AGPL-3.0-or-later
+[[annotations]]
+path = ["crates/**/tests/scenarios/routes/**", "sim/scenarios/routes/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
 # proptest regression seeds (generated, committed per AGENTS.md): CC0-1.0
 [[annotations]]
 path = ["crates/**/proptest-regressions/**"]

@@ -74,8 +74,8 @@ Consequences of the shared simhost kernel:
   100+104, 108+112, 132+136, after a 60 s CAC. All `ground` nodes form one 5 GHz mesh; `uas` nodes have no `mesh5`,
   exactly as on hardware.
 - Propagation and mobility models are ported from Mininet-WiFi into `skein-sim` (ADR-049); propagation parameters per
-  band (path-loss exponent placeholders 3.0 at 2.4 GHz / 3.3 at 5 GHz, shadowing 6 / 8 dB, calibrated by WPR);
-  obstacles per scenario (extra dB). Per-link SNR uses each node's EIRP (band limit, antenna gain, TX power formula)
+  band (path-loss exponent placeholders 3.0 at 2.4 GHz / 3.3 at 5 GHz, shadowing 6 / 8 dB, calibrated by WPR; they
+  are skein-sim's defaults, ADR-091); obstacles per scenario (extra dB). Per-link SNR uses each node's EIRP (band limit, antenna gain, TX power formula)
   and position.
 - DFS: radar events are injected through hwsim debugfs `dfs_simulate_radar`, which requires the hwsim default
   `channels=1` (no channel contexts); hostap's `test_mesh_peer_connected_dfs` is the reference. Every `ground` node is a
@@ -148,42 +148,54 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
 
 ### 2.4 Scenario format (TOML)
 
-```toml
-name = "gateway-failover"
-duration_s = 600
-seed = 42
-profile = "etsi"
-mesh = "alpha"                     # mesh ID suffix; its hash selects the mesh5 pair sequence (07 §7.6)
+A scenario (ADR-091); `skein-sim check <file> [--nodes N] [--node-config DIR]` validates it and prints the nodes of a
+run:
 
-[bands.mesh24]
+```toml
+name = "gateway-failover"          # lowercase words joined by hyphens: names the report directory (§2.6)
+duration_s = 600
+seed = 42                          # every random choice of a run derives from it
+node_count = 20                    # the size by default; `--nodes N` overrides it; needs [[groups]]
+
+[settings]                         # every node's node.toml, with its sections and keys (07 §9)
+node.profile = "etsi"
+node.mounting = "ground"           # ground | uas (uas → mesh24 only); unset → mesh5 down
+mesh.name = "alpha"                # mesh ID suffix; its hash selects the mesh5 pair sequence (07 §7.6)
+
+[bands.mesh24]                     # optional: the §2.2 placeholders otherwise
 model = "log_normal_shadowing"     # ported Mininet-WiFi propagation model
 pathloss_exponent = 3.0            # placeholder until calibrated by WPR (HW-M2)
 shadowing_db = 6
 [bands.mesh5]
-model = "log_normal_shadowing"
-pathloss_exponent = 3.3            # placeholder until calibrated by WPR (HW-M2)
 shadowing_db = 8
 
-[[nodes]]
+[[nodes]]                          # a node with a role, at a fixed ID
 id = 1
-mounting = "ground"                # ground | uas (uas → mesh24 only); omitted = unset → mesh5 down
-trajectory = { kind = "static", pos = [0.0, 0.0], height_m = 6.0 }
-antenna_gain_dbi = { mesh24 = 5.0, mesh5 = 5.0 }
-gateway = { uplink = true, bandwidth = "10mbit/10mbit" }
+trajectory = { kind = "static", pos = [0.0, 0.0], height_m = 6.0 }    # metres: x east, y north
+[nodes.settings]                   # this node's node.toml over [settings], key by key
+radio.mesh24.antenna_gain_dbi = 5.0
+radio.mesh5.antenna_gain_dbi = 5.0
+gateway.uplink_enabled = true
+gateway.bandwidth = "10mbit/10mbit"
 
 [[nodes]]
-id = 4
-mounting = "ground"                # portable node carried in a vehicle cabin
+id = 4                             # portable node carried in a vehicle cabin
 trajectory = { kind = "route", file = "routes/convoy.geojson", speed_kmh = 60, offset_s = 0 }
-gateway = { uplink = true }
+[nodes.settings]
+gateway.uplink_enabled = true
 
 [[nodes]]
 id = 7
-mounting = "ground"
 trajectory = { kind = "static", pos = [1200.0, 300.0], height_m = 1.5 }
-eud = { attached = true, igmp = false, default_route = true }
+eud = { attached = true, igmp = false }   # the EUD namespace: plugged in at t = 0, never sends IGMP
+[nodes.settings]
+eud.default_route = true
 
-[[events]]
+[[groups]]                         # the rest of the run, at the lowest free IDs: 2, 3, 5, 6, 8, …
+count = "rest"                     # or a fixed number; groups with "rest" share it evenly
+placement = { kind = "grid", origin = [100.0, 0.0], spacing_m = 150.0, height_m = 1.5 }   # or chain
+
+[[events]]                         # S2.05b
 at_s = 200
 kind = "uplink_down"   # node_down | node_up | crash | reboot | link_cut | link_restore | link_degrade
 node = 1               # | jam_band | radar | uplink_down | uplink_up | uplink_unreachable | eud_attach | eud_detach
@@ -193,7 +205,7 @@ at_s = 300
 kind = "radar"         # injected on the node's current mesh5 pair; the whole mesh moves to the next hashed pair
 node = 1
 
-[[traffic]]
+[[traffic]]                        # S2.05b
 kind = "internet"      # ptt | cot | geochat | video_source | video_subscribe | bulk | internet | tcp_tls
 from = 7
 
@@ -204,10 +216,28 @@ talkers = [1, 7]
 burst_s = 5
 every_s = 30
 
-[[assert]]
+[[assert]]                         # S2.05b
 metric = "default_route_switch_s_max"
 max = 30
 ```
+
+How the parts fit (ADR-091):
+- **Size:** `[[nodes]]` keep their IDs, and `[[groups]]` fill the run up to N nodes. A group has a fixed `count` or
+  takes a share of the `"rest"`. Placements: `chain` (eastwards) and `grid` (rows eastwards, stacked northwards;
+  ⌈√members⌉ columns unless `columns` is given).
+- **Settings:** a node's `node.toml` is `[settings]`, then its node's or group's `settings`, then its ID. The node's
+  own parser checks every key (an unknown key fails the scenario), and `node.id` comes only from the scenario.
+  `check --node-config` also runs the node's checks of 05 §4 and reports what each band would do.
+- **Defaults:** a route starts at `offset_s = 0` unless given, and an EUD sends IGMP unless `igmp = false`. The mesh
+  passphrase is never in a scenario: the testbed makes one per run (S2.02). t = 0 is the start of the run.
+- **Arriving later:** anything not shown here is refused as unknown until its task adds it:
+  - events, traffic and asserts with the fields shown: S2.05b;
+  - the parameters of `link_degrade` and `jam_band`: S2.09;
+  - the other traffic kinds' fields: S2.10;
+  - assert metrics: S2.13;
+  - `model` trajectories and random placement: S2.06;
+  - further propagation models: S2.07;
+  - obstacles: with the first scenario that needs them.
 
 Trajectory kinds: `static`, `route` (GeoJSON replay), `model` (a ported Mininet-WiFi mobility model with its
 parameters). `link_degrade` lowers SNR/raises loss on a link without killing the station; `link_cut`, `crash` and

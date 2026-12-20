@@ -1,0 +1,10 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The Skein simulator (08 §2): scenario files and the runs they describe.
+//!
+//! A [`Scenario`](scenario::Scenario) is a parsed and validated scenario file (08 §2.4, ADR-091). It
+//! expands into a [`Run`](scenario::Run) of N nodes, each with its trajectory and the `node.toml`
+//! the testbed writes for it (ADR-090).
+
+pub mod scenario;
