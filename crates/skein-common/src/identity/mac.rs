@@ -2,6 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! MAC addresses and the deterministic Skein MACs `02:73:00:NN:00:XX` (04 §9).
+//!
+//! The text form is the kernel's (sysfs `address`, `iw`): six colon-separated pairs of hex
+//! digits, printed in lower case, parsed in either case and nothing else. It is our own code
+//! (ADR-081 item 1): the crates vetted in #223, `macaddr` 1.0.1, `eui48` 1.1.0, `mac_address` 1.2.2
+//! and `advmac` 1.0.3, also accept `-` separators, Cisco dots or bare hex digits (`eui48` and
+//! `mac_address` also a sign, `eui48` a non-hex digit) and print upper case or dashes.
 
 use std::fmt;
 use std::str::FromStr;
