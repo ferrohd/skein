@@ -1,0 +1,62 @@
+From aa708e5830bf8b9c0beff252c617612b970d80bd Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Sun, 20 Dec 2026 01:03:28 +0100
+Subject: [PATCH 4/4] Apply the link to unicast management frames
+
+queue_frame() treated every management frame as sent without an ACK: it
+counted as delivered on the first attempt, before its error probability
+was checked, and deliver_frame() hands a unicast frame to its
+destination without a check of its own. So authentication, mesh peering
+and HWMP action frames crossed links of any SNR: after a link was cut to
+-10 dB, its far end still received a mesh action frame at -101 dBm.
+
+Decide "no ACK" by the flag mac80211_hwsim passes (HWSIM_TX_CTL_NO_ACK)
+and by the destination: a group-addressed frame is still lost or not per
+receiver, at delivery. Every other frame gets ACKs, retries and the
+link's error probability; a unicast frame sent without an ACK goes out
+once and is lost with that probability.
+
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ wmediumd/wmediumd.c | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/wmediumd/wmediumd.c b/wmediumd/wmediumd.c
+index f4fe0fa..f7f200c 100644
+--- a/wmediumd/wmediumd.c
++++ b/wmediumd/wmediumd.c
+@@ -637,13 +637,20 @@ void queue_frame(struct wmediumd *ctx, struct station *station,
+ 	}
+ 	frame->signal = snr + NOISE_LEVEL;
+ 
+-	noack = frame_is_mgmt(frame) || is_multicast_ether_addr(dest);
++	/*
++	 * A frame mac80211 sends without an ACK goes out once. A group
++	 * addressed one is lost or not per receiver, at delivery; any other
++	 * frame, management frames included, follows the link.
++	 */
++	noack = (frame->flags & HWSIM_TX_CTL_NO_ACK) ||
++		is_multicast_ether_addr(dest);
+ 	double choice = -3.14;
+ 
+ 	if (use_fixed_random_value(ctx))
+ 		choice = drand48();
+ 
+-	for (i = 0; i < frame->tx_rates_count && !is_acked; i++) {
++	for (i = 0; i < frame->tx_rates_count && !is_acked && !(noack && i > 0);
++	     i++) {
+ 
+ 		/* no more rates in MRR */
+ 		if (frame->tx_rates[i].idx < 0)
+@@ -661,7 +668,10 @@ void queue_frame(struct wmediumd *ctx, struct station *station,
+ 
+ 			/* skip ack/backoff/retries for noack frames */
+ 			if (noack) {
+-				is_acked = true;
++				if (!use_fixed_random_value(ctx))
++					choice = drand48();
++				is_acked = is_multicast_ether_addr(dest) ||
++					   choice > error_prob;
+ 				break;
+ 			}
+ 

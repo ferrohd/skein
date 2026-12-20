@@ -1,0 +1,54 @@
+From fc30479e5495f1de9b01944172de5ea8dbaf72c2 Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Sun, 20 Dec 2026 02:08:18 +0100
+Subject: [PATCH] Zero new stations
+
+load_config() and add_station() allocate a station with malloc() and set
+only some of its fields. The path-loss models compute the free-space loss
+at 1 m from the sender's freq, which is set only when the station first
+transmits; they fall back to 2412 MHz only when it is 0. So every link
+SNR computed at load, and on a position update of a station that has not
+sent yet, depended on whatever the heap held: in a configuration of
+seven stations two stations 10 m apart came out below the CCA threshold
+and never heard each other, while valgrind reported an uninitialised
+read in calc_path_loss_log_distance() for each of the 42 links.
+
+Allocate stations with calloc(), so a field the code does not set is 0
+and the models use their 2412 MHz fallback until a frame gives the
+station its frequency.
+
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ wmediumd/config.c           | 2 +-
+ wmediumd/wmediumd_dynamic.c | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/wmediumd/config.c b/wmediumd/config.c
+index 42c9cd1..1bf84b5 100644
+--- a/wmediumd/config.c
++++ b/wmediumd/config.c
+@@ -784,7 +784,7 @@ int load_config(struct wmediumd *ctx, const char *file, const char *per_file, bo
+ 		const char *str =  config_setting_get_string_elem(ids, i);
+ 		string_to_mac_address(str, addr);
+ 
+-		station = malloc(sizeof(*station));
++		station = calloc(1, sizeof(*station));
+ 		if (!station) {
+ 			w_flogf(ctx, LOG_ERR, stderr, "Out of memory!\n");
+ 			return -ENOMEM;
+diff --git a/wmediumd/wmediumd_dynamic.c b/wmediumd/wmediumd_dynamic.c
+index 350a6af..e363460 100644
+--- a/wmediumd/wmediumd_dynamic.c
++++ b/wmediumd/wmediumd_dynamic.c
+@@ -112,7 +112,7 @@ int add_station(struct wmediumd *ctx, const u8 addr[]) {
+ 
+     // Init new station object
+     struct station *station;
+-    station = malloc(sizeof(*station));
++    station = calloc(1, sizeof(*station));
+     if (!station) {
+         ret = -ENOMEM;
+         goto out;
+-- 
+2.56.1
+

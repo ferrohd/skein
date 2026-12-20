@@ -1,32 +1,52 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# VM test `wmediumd` (S1.11, S2.18, S2.20; ADR-063, ADR-087, ADR-088): the simulator's medium. The
+# VM test `wmediumd` (S1.11, S2.18–S2.20; ADR-063, ADR-087, ADR-088, ADR-089): the simulator's medium. The
 # pinned Mininet-WiFi fork of wmediumd, with Skein's patches, mediates the frames of the simulator's
 # patched mac80211_hwsim radios (channels=1, 08 §2.1). Its wserver socket changes a link at runtime in
 # each of its three modes: SNR_UPDATE and ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE
-# (08 §2.3). hwsim reports A-MPDU tx status, so rate control keeps learning under Block Ack sessions.
-# Nodes A and B form an open HT 802.11s mesh on channel 1 from two network namespaces, so their
-# frames cross the medium; node C is on channel 6. Script: wmediumd.py; wserver client: wserver.py.
+# (08 §2.3). Rate control follows the SNR at HT and VHT rates in the 04 §4.1 configuration, keeps
+# learning under Block Ack sessions, and unicast management frames follow the link.
+# Nodes A and B form an open HT 802.11s mesh on channel 11 from two network namespaces, so their frames
+# cross the medium; node C is on channel 6. Nodes D and E run Skein's wpa_supplicant with the 04 §4.1
+# configuration: mesh24 on 1+5 and mesh5 on the DFS pair 100+104. Script: wmediumd.py; wserver
+# client: wserver.py.
 {
   pkgs,
   # linux-skein and the simulator's mac80211_hwsim.
   modules,
   wmediumd,
+  wpaSupplicant,
 }:
 let
-  # wmediumd knows a station by its interface MAC: the 04 §9 MACs of mesh24 on nodes 1, 2 and 3.
+  inherit (pkgs) lib;
+  # wmediumd knows a station by its interface MAC: the 04 §9 MACs of nodes 1-5.
   stations = {
     a = "02:73:00:01:00:24";
     b = "02:73:00:02:00:24";
     c = "02:73:00:03:00:24";
+    d24 = "02:73:00:04:00:24";
+    e24 = "02:73:00:05:00:24";
+    d5 = "02:73:00:04:00:05";
+    e5 = "02:73:00:05:00:05";
   };
-  ids = ''ids = [ "${stations.a}", "${stations.b}", "${stations.c}" ];'';
+  # Their order in wmediumd's station list.
+  order = [
+    "a"
+    "b"
+    "c"
+    "d24"
+    "e24"
+    "d5"
+    "e5"
+  ];
+  ids = "ids = [ ${lib.concatMapStringsSep ", " (name: ''"${stations.${name}}"'') order} ];";
   # One configuration per mode; the mode decides which updates wmediumd accepts.
   configs = {
+    # A-B and its neighbour C at 30 dB, the 04 §4.1 meshes of D and E at 40 dB.
     snr = pkgs.writeText "wmediumd-snr.cfg" ''
       ifaces : {
         ${ids}
-        links = ( (0, 1, 30), (0, 2, 30), (1, 2, 30) );
+        links = ( (0, 1, 30), (0, 2, 30), (1, 2, 30), (3, 4, 40), (5, 6, 40) );
       };
     '';
     errprob = pkgs.writeText "wmediumd-errprob.cfg" ''
@@ -42,13 +62,26 @@ let
       ifaces : { ${ids} };
       model : {
         type = "path_loss";
-        positions = ( (0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (0.0, 10.0, 0.0) );
-        tx_powers = ( 20.0, 20.0, 20.0 );
+        positions = ( (0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (0.0, 10.0, 0.0), (0.0, 0.0, 1.0),
+          (10.0, 0.0, 1.0), (0.0, 0.0, 2.0), (10.0, 0.0, 2.0) );
+        tx_powers = ( 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0 );
         model_name = "log_distance";
         path_loss_exp = 3.0;
         xg = 0.0;
       };
     '';
+  };
+  meshConfig = import ./mesh-config.nix { inherit pkgs; };
+  meshes = {
+    mesh24 = meshConfig {
+      frequency = 2412;
+      rssi = -80;
+      extra = [ "noscan=1" ];
+    };
+    mesh5 = meshConfig {
+      frequency = 5500;
+      rssi = -82;
+    };
   };
 in
 pkgs.testers.runNixOSTest {
@@ -59,11 +92,15 @@ pkgs.testers.runNixOSTest {
       kernel.enable = true;
       hwsim.enable = true;
     };
+    # The stock signed wireless-regdb (05 §5.1), for country IT and its DFS rules.
+    hardware.wirelessRegulatoryDatabase = true;
     environment.systemPackages = [
       wmediumd
+      wpaSupplicant
       pkgs.iw
       pkgs.iperf3
       pkgs.python3
+      pkgs.tcpdump
     ];
   };
 
@@ -73,6 +110,7 @@ pkgs.testers.runNixOSTest {
       inherit (wmediumd.passthru.pin) version;
       inherit stations;
       configs = builtins.mapAttrs (_: config: "${config}") configs;
+      meshes = builtins.mapAttrs (_: config: "${config}") meshes;
       wserver = "${./wserver.py}";
       # The kernel the machine boots, whichever module selects it.
       kernel_release = nodes.machine.boot.kernelPackages.kernel.modDirVersion;

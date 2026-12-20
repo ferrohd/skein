@@ -169,7 +169,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S2.16 | Nightly workflow (20 nodes) + weekly "next kernel" build job | S2.15 | nightly green; artefacts uploaded |
 | S2.17 | `nix run .#sim` UX + docs (`docs/sim.md`); close M1b | S2.16 | docs reviewed; 50-node local report attached |
 | S2.18 | wmediumd patch: one-way SNR update (`ONE_WAY_SNR_UPDATE`); ADR-087 | S1.11 | VM test `wmediumd`: a one-way update cuts only that direction; `SNR_UPDATE` still sets both |
-| S2.19 | wmediumd patch: HT/VHT rates (error probability and airtime per MCS from `HWSIM_ATTR_TX_INFO_FLAGS`, SNR over 20 MHz, legacy receive rate); unicast management frames follow the link (#205) (ADR-087, ADR-088) | S2.18, S2.20 | VM test in the 04 §4.1 SAE mesh: rate control follows the SNR up to 2-stream MCS; no management frames cross a cut link |
+| S2.19 | wmediumd patch: HT/VHT rates (error probability and airtime per MCS from `HWSIM_ATTR_TX_INFO_FLAGS`, SNR over 20 MHz, legacy receive rate); unicast management frames follow the link (#205); zeroed stations (#209) (ADR-087, ADR-088, ADR-089) | S2.18, S2.20 | VM test in the 04 §4.1 SAE meshes: rate control settles at the model's best rates, up to 2-stream HT MCS 15 and 4-stream VHT MCS 9; no management frames cross a cut link; the rate model matches an independent reference (unit test) |
 | S2.20 | Simulator-only `mac80211_hwsim` with Skein's patch reporting A-MPDU tx status, out of tree in `updates/`, `skein.hwsim.enable` (ADR-088) | S1.11 | VM test `wmediumd`: the patched module is loaded; rate control learns under a Block Ack session through wmediumd and on hwsim's own medium |
 
 ### S3 — Networking core: `skein-radiod` (`M1c`)

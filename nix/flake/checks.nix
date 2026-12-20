@@ -72,6 +72,7 @@
           vm-wmediumd = import ../tests/vm/wmediumd.nix {
             inherit pkgs;
             inherit (skeinPkgs) wmediumd;
+            wpaSupplicant = skeinPkgs.wpa-supplicant;
             modules = [
               self.nixosModules.linux-skein
               self.nixosModules.mac80211-hwsim
