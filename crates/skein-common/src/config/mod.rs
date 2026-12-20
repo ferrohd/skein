@@ -241,6 +241,14 @@ impl Assessment {
         self.0.as_ref()
     }
 
+    /// The configuration, or why it cannot be read, for a caller that keeps the error.
+    ///
+    /// # Errors
+    /// [`ConfigError`] when a file cannot be read; both bands are then down.
+    pub fn into_config(self) -> Result<NodeConfig, ConfigError> {
+        self.0
+    }
+
     /// What `mesh24` may do.
     pub fn mesh24(&self) -> BandVerdict<&Mesh24Plan> {
         match &self.0 {

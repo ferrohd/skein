@@ -38,9 +38,10 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         node_config: Option<PathBuf>,
     },
-    /// Runs a scenario on simhost: starts wmediumd and builds the testbed, holds it for the
-    /// scenario's duration or until SIGINT or SIGTERM, then removes it; fails if wmediumd stops
-    /// first. One run at a time.
+    /// Runs a scenario on simhost: runs every node's own checks with the node system's
+    /// configuration, starts wmediumd, builds the testbed and boots the node containers, holds it
+    /// for the scenario's duration or until SIGINT or SIGTERM, then removes it; fails if wmediumd
+    /// stops first. One run at a time.
     Run {
         /// The scenario file.
         scenario: PathBuf,
@@ -48,8 +49,8 @@ enum Command {
         #[arg(long)]
         nodes: Option<NodeCount>,
     },
-    /// Removes what an earlier run left on simhost: the network namespaces and the wmediumd of a
-    /// run that was killed.
+    /// Removes what an earlier run left on simhost: the node containers, the network namespaces and
+    /// the wmediumd of a run that was killed.
     Clean,
 }
 
@@ -146,11 +147,13 @@ fn run(path: &Path, nodes: Option<NodeCount>) -> Result<String, Failure> {
     let scenario = Scenario::load(path).map_err(Failure::Load)?;
     let run = scenario.expand(nodes)?;
     log_to_stderr();
+    let paths = Paths::simhost();
+    let plan = session::prepare(&run, &paths).map_err(|e| run_failure(&e))?;
     let ending = runtime()?.block_on(async {
         // Before the testbed is built, so a signal during setup ends the hold at once instead of
         // killing the process with the testbed up.
         let stop = stop_signal()?;
-        session::run(&run, &Paths::simhost(), stop)
+        session::run(&plan, &paths, run.duration(), stop)
             .await
             .map_err(|e| run_failure(&e))
     })?;
@@ -168,6 +171,9 @@ fn clean() -> Result<String, Failure> {
         .block_on(session::clean(&Paths::simhost()))
         .map_err(|e| run_failure(&e))?;
     let mut out = String::new();
+    for node in removed.containers {
+        writeln!(out, "removed the container of node {node}")?;
+    }
     for netns in removed.namespaces {
         writeln!(out, "removed network namespace {netns}")?;
     }
@@ -219,7 +225,11 @@ fn run_failure(error: &RunError) -> Failure {
         RunError::Clean(skein_sim::testbed::CleanFailed::Remove(failures)) => {
             failures.iter().map(|e| -> &dyn Error { e }).collect()
         }
-        RunError::Lock(_)
+        RunError::NodeSystem(_)
+        | RunError::Image(_)
+        | RunError::NodeConfig { .. }
+        | RunError::Random(_)
+        | RunError::Lock(_)
         | RunError::Connect(_)
         | RunError::Clean(_)
         | RunError::MediumStopped { teardown: None } => Vec::new(),

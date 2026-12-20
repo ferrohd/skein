@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of the containers' files, in a temporary directory laid out like simhost's.
+
+use tempfile::TempDir;
+
+use super::*;
+use crate::testbed::plan::{Plan, TEST_PASSPHRASE};
+
+fn id(n: u8) -> NodeId {
+    NodeId::new(n).expect("test node ID")
+}
+
+/// simhost's layout under `dir`.
+fn paths(dir: &TempDir) -> ContainerPaths {
+    ContainerPaths {
+        config: dir.path().join("etc/nixos-containers"),
+        state: dir.path().join("var/lib/nixos-containers"),
+        profiles: dir.path().join("nix/var/nix/profiles/per-container"),
+        gcroots: dir.path().join("nix/var/nix/gcroots/per-container"),
+    }
+}
+
+/// Writes the files of every container of `plan`, with the namespaces at `/run/netns`.
+fn write(plan: &Plan, paths: &ContainerPaths) -> Result<(), PortError> {
+    plan.containers()
+        .try_for_each(|c| ContainerFiles::of(c, Path::new("/run/netns")).write(paths))
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).expect("metadata").permissions().mode() & 0o7777
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).expect("readable")
+}
+
+/// Every file and directory under `dir`, relative to it, sorted.
+fn tree(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_owned()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).expect("listable") {
+            let path = entry.expect("entry").path();
+            let relative = path.strip_prefix(dir).expect("below").display().to_string();
+            if path.is_dir() {
+                pending.push(path);
+            }
+            found.push(relative);
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_container_is_the_instance_of_the_template_named_like_its_namespace() {
+    assert_eq!(unit(id(7)), "container@skein-7.service");
+    assert_eq!(name(id(254)), "skein-254");
+    for (file, node) in [
+        ("skein-7", Some(id(7))),
+        ("skein-7-eud", None),
+        ("skein-07", None),
+        ("probe", None),
+    ] {
+        assert_eq!(node_named(file), node, "{file}");
+    }
+}
+
+#[test]
+fn a_container_gets_its_configuration_and_a_fresh_root_with_its_persist_files() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let paths = paths(&dir);
+    write(&Plan::of_nodes([(id(7), None)]), &paths).expect("written");
+
+    let config = paths.config.join("skein-7.conf");
+    assert_eq!(
+        read(&config),
+        "SYSTEM_PATH=/nix/store/test-nixos-system-skein-sim\n\
+         PRIVATE_NETWORK=1\n\
+         NETWORK_NAMESPACE_PATH=/run/netns/skein-7\n\
+         EXTRA_NSPAWN_FLAGS=--link-journal=no\n"
+    );
+    let root = paths.state.join("skein-7");
+    let persist = root.join("persist/skein");
+    assert_eq!(read(&persist.join("node.toml")), "[node]\nid = 7\n");
+    assert_eq!(
+        read(&persist.join("mesh-passphrase")).as_bytes(),
+        TEST_PASSPHRASE,
+        "no trailing newline: the node keeps every other byte (ADR-077)"
+    );
+    for (path, expected) in [
+        (config.as_path(), 0o644),
+        (paths.state.as_path(), 0o700),
+        (root.as_path(), 0o755),
+        (&root.join("persist"), 0o755),
+        (persist.as_path(), 0o755),
+        (&persist.join("node.toml"), 0o644),
+        (&persist.join("mesh-passphrase"), 0o600),
+    ] {
+        assert_eq!(mode(path), expected, "{}", path.display());
+    }
+    assert_eq!(
+        tree(&root),
+        [
+            "persist",
+            "persist/skein",
+            "persist/skein/mesh-passphrase",
+            "persist/skein/node.toml"
+        ]
+    );
+}
+
+#[test]
+fn a_root_an_earlier_run_left_is_not_reused() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let paths = paths(&dir);
+    let stale = paths.state.join("skein-7/var/lib");
+    fs::create_dir_all(&stale).expect("stale root");
+    let Err(PortError::Io { source, .. }) = write(&Plan::of_nodes([(id(7), None)]), &paths) else {
+        panic!("a stale root was reused");
+    };
+    assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
+    assert!(stale.exists(), "left as it was, for the rollback to remove");
+}
+
+#[test]
+fn removal_takes_every_file_of_its_container_and_no_other() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let paths = paths(&dir);
+    write(&Plan::of_nodes([(id(3), None), (id(4), None)]), &paths).expect("written");
+    // What the template and the container's boot add.
+    for node in ["skein-3", "skein-4"] {
+        for made in [
+            paths.profiles.join(node),
+            paths.gcroots.join(node),
+            paths.state.join(node).join("var/empty"),
+            paths.state.join(node).join("var/log/journal/0123"),
+        ] {
+            fs::create_dir_all(made).expect("made by the template");
+        }
+    }
+    let before = tree(dir.path());
+
+    remove_files(&paths, id(3)).expect("removed");
+    let left: Vec<String> = before
+        .iter()
+        .filter(|path| !path.contains("skein-3"))
+        .cloned()
+        .collect();
+    assert_eq!(tree(dir.path()), left);
+
+    remove_files(&paths, id(3)).expect("nothing left to remove");
+    remove_files(&paths, id(9)).expect("never made");
+    assert_eq!(tree(dir.path()), left);
+}
+
+#[test]
+fn a_root_that_cannot_be_removed_keeps_its_configuration_so_the_container_stays_a_leftover() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let paths = paths(&dir);
+    write(&Plan::of_nodes([(id(5), None)]), &paths).expect("written");
+    // A file where the root is: removing it as a directory fails, whoever runs the test.
+    let root = paths.state.join("skein-5");
+    fs::remove_dir_all(&root).expect("root");
+    fs::write(&root, "").expect("a file in its place");
+    fs::create_dir_all(paths.profiles.join("skein-5")).expect("profile directory");
+
+    let Err(PortError::Io { what, .. }) = remove_files(&paths, id(5)) else {
+        panic!("removed a root that is not a directory");
+    };
+    assert!(what.starts_with("removing"), "{what}");
+    assert!(
+        paths.profiles.join("skein-5").exists(),
+        "nothing after the root removed"
+    );
+    assert_eq!(list(&paths).expect("listed"), [id(5)]);
+}
+
+#[test]
+fn the_leftovers_are_the_containers_whose_configuration_exists() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let paths = paths(&dir);
+    assert_eq!(list(&paths).expect("no directory yet"), []);
+    write(&Plan::of_nodes([(id(12), None), (id(3), None)]), &paths).expect("written");
+    for other in ["probe.conf", "skein-3-eud.conf", "skein-05.conf", "skein-8"] {
+        fs::write(paths.config.join(other), "").expect("another file");
+    }
+    // A root whose configuration is gone was removed before it, so it is no leftover of its own.
+    fs::create_dir(paths.state.join("skein-6")).expect("root");
+    assert_eq!(list(&paths).expect("listed"), [id(3), id(12)]);
+}

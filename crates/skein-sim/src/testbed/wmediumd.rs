@@ -19,7 +19,7 @@ use skein_common::identity::MacAddress;
 use skein_common::regulatory::Band;
 use strum::VariantArray as _;
 
-use super::plan::{Plan, Radio};
+use super::plan::{NodeBed, Plan, Radio};
 
 /// What wmediumd reads: the run's radios, in its station order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +33,7 @@ impl WmediumdConfig {
     #[must_use]
     pub fn of(plan: &Plan) -> Self {
         Self {
-            stations: plan.nodes().iter().flat_map(|node| node.radios()).collect(),
+            stations: plan.nodes().iter().flat_map(NodeBed::radios).collect(),
         }
     }
 

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Fakes of the ports: they record every call, in order, in one log they share, and fail the calls
-//! they are told to.
+//! they are told to. The containers' fake records a call when its future first runs, as the real
+//! port acts only then: of containers started together, those not waited for record nothing.
 
 use std::future::{Future, ready};
 use std::io;
@@ -11,8 +12,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use skein_common::config::NodeId;
 
 use super::lifecycle::Ports;
-use super::plan::{EudVeth, Netns, Radio};
-use super::ports::{Links, Medium, MediumAlarm, MediumWatch, Namespaces, PortError, Radios, Wiphy};
+use super::plan::{EudVeth, Netns, NodeContainer, Radio};
+use super::ports::{
+    Containers, Links, Medium, MediumAlarm, MediumWatch, Namespaces, PortError, Radios, Wiphy,
+};
 use super::wmediumd::WmediumdConfig;
 
 /// A call to a port.
@@ -29,6 +32,9 @@ pub(super) enum Call {
     StartMedium(usize),
     StopMedium,
     CleanMedium,
+    StartContainer(NodeId),
+    RemoveContainer(NodeId),
+    ListContainers,
 }
 
 /// The log of the calls, the calls that fail, and the alarm of the medium started last.
@@ -210,10 +216,56 @@ impl Medium for FakeMedium {
     }
 }
 
+/// Fake containers: `list` finds `existing`.
+#[derive(Debug)]
+pub(super) struct FakeContainers {
+    recorder: Recorder,
+    existing: Vec<NodeId>,
+}
+
+impl FakeContainers {
+    pub(super) fn new(recorder: &Recorder, existing: Vec<NodeId>) -> Self {
+        Self {
+            recorder: recorder.clone(),
+            existing,
+        }
+    }
+
+    /// Records `call` when the future runs.
+    fn lazily(&self, call: Call) -> impl Future<Output = Result<(), PortError>> + Send + use<> {
+        let recorder = self.recorder.clone();
+        async move { recorder.record(call) }
+    }
+}
+
+impl Containers for FakeContainers {
+    fn start(
+        &self,
+        container: NodeContainer<'_>,
+    ) -> impl Future<Output = Result<(), PortError>> + Send {
+        self.lazily(Call::StartContainer(container.node()))
+    }
+
+    fn remove(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send {
+        self.lazily(Call::RemoveContainer(node))
+    }
+
+    fn list(&self) -> impl Future<Output = Result<Vec<NodeId>, PortError>> + Send {
+        let existing = self.existing.clone();
+        ready(
+            self.recorder
+                .record(Call::ListContainers)
+                .map(|()| existing),
+        )
+    }
+}
+
+/// The fake ports.
+pub(super) type FakePorts =
+    Ports<FakeRadios, FakeNamespaces, FakeLinks, FakeMedium, FakeContainers>;
+
 /// Fake ports recording into `recorder`.
-pub(super) fn ports(
-    recorder: &Recorder,
-) -> Ports<FakeRadios, FakeNamespaces, FakeLinks, FakeMedium> {
+pub(super) fn ports(recorder: &Recorder) -> FakePorts {
     Ports {
         radios: FakeRadios {
             recorder: recorder.clone(),
@@ -224,5 +276,6 @@ pub(super) fn ports(
             recorder: recorder.clone(),
         },
         medium: FakeMedium::new(recorder, false),
+        containers: FakeContainers::new(recorder, Vec::new()),
     }
 }

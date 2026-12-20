@@ -22,7 +22,8 @@ const IFNAME_MAX: usize = 15;
 
 #[test]
 fn node_7_gets_its_names_and_the_04_section_9_addresses() {
-    let node = Plan::of_nodes([(id(7), Some(EudLink::Detached))]).nodes()[0];
+    let plan = Plan::of_nodes([(id(7), Some(EudLink::Detached))]);
+    let node = &plan.nodes()[0];
     assert_eq!(node.netns().to_string(), "skein-7");
     assert_eq!(
         node.namespaces().map(|n| n.to_string()).collect::<Vec<_>>(),
@@ -74,6 +75,38 @@ fn an_attached_eud_is_up_and_a_node_without_an_eud_has_one_namespace_and_no_link
         second.namespaces().collect::<Vec<_>>(),
         [Netns::Node(id(2))]
     );
+}
+
+#[test]
+fn every_container_boots_the_runs_system_and_passphrase_with_its_own_node_toml() {
+    let plan = Plan::of_nodes([(id(9), None), (id(3), Some(EudLink::Attached))]);
+    let containers: Vec<(NodeId, &str)> = plan
+        .containers()
+        .map(|c| (c.node(), c.node_toml().as_str()))
+        .collect();
+    assert_eq!(
+        containers,
+        [(id(3), "[node]\nid = 3\n"), (id(9), "[node]\nid = 9\n")],
+        "in ID order"
+    );
+    for container in plan.containers() {
+        assert_eq!(
+            container.system().path(),
+            std::path::Path::new("/nix/store/test-nixos-system-skein-sim")
+        );
+        assert_eq!(
+            container.passphrase().expose_secret().as_bytes(),
+            TEST_PASSPHRASE
+        );
+    }
+}
+
+#[test]
+fn a_plan_never_shows_its_passphrase() {
+    let plan = Plan::of_nodes([(id(1), None)]);
+    let shown = format!("{plan:?} {:?}", plan.containers().next());
+    let secret = std::str::from_utf8(TEST_PASSPHRASE).expect("ASCII");
+    assert!(!shown.contains(secret), "{shown}");
 }
 
 #[test]

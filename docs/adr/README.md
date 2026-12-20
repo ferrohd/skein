@@ -41,3 +41,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-095](0095-vec1-non-empty-lists.md) | Lists with at least one element are `vec1::Vec1` | Accepted | 2026-12-20 |
 | [ADR-096](0096-wmediumd-per-run.md) | wmediumd per run: one medium per band, started before the radios, a run ends if it stops | Accepted | 2026-12-20 |
 | [ADR-097](0097-sim-systemd-over-dbus.md) | skein-sim controls systemd over D-Bus, with zbus and its own proxy | Accepted | 2026-12-20 |
+| [ADR-098](0098-sim-node-containers.md) | Sim node containers: NixOS's template in the node's namespace, booted together, a passphrase per run | Accepted | 2026-12-20 |

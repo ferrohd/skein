@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What the testbed builds for a run (ADR-093): every name and address follows from a node's ID, so
-//! the plan holds node IDs and derives the rest.
+//! What the testbed builds for a run (ADR-093, ADR-098): every name and address follows from a
+//! node's ID, so the plan holds node IDs and derives the rest. Each node's container also gets its
+//! `node.toml`, and every container boots the run's node system with the run's passphrase.
 
 use std::fmt;
 
-use skein_common::config::NodeId;
+use skein_common::config::{NodeId, NodeToml, Passphrase};
 use skein_common::identity::{MacAddress, MacRole};
 use skein_common::regulatory::Band;
 
+use super::node_system::NodeSystem;
 use crate::scenario::{EudLink, Run};
 
 /// The prefix of every name skein-sim gives in simhost (ADR-093), so it finds what an earlier run
@@ -23,25 +25,35 @@ pub const NODE_EUD_PORT: &str = "usb0";
 /// The EUD's end of the link, in the EUD's namespace (ADR-093).
 pub const EUD_INTERFACE: &str = "eth0";
 
-/// The radios of a run, their namespaces and EUD links: one [`NodeBed`] per node, in ID order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the testbed builds for a run: one [`NodeBed`] per node, in ID order, and what every
+/// node's container boots with.
+#[derive(Debug, Clone)]
 pub struct Plan {
     nodes: Vec<NodeBed>,
+    /// The system every container boots.
+    system: NodeSystem,
+    /// The run's mesh passphrase, the same on every node.
+    passphrase: Passphrase,
 }
 
 impl Plan {
-    /// The plan of `run`.
+    /// The plan of `run`, whose nodes boot `system` with `passphrase`.
     #[must_use]
-    pub fn of(run: &Run) -> Self {
+    pub fn of(run: &Run, system: NodeSystem, passphrase: Passphrase) -> Self {
         let nodes = run
             .nodes()
             .iter()
             .map(|(&id, node)| NodeBed {
                 id,
                 eud: node.eud().map(|eud| eud.link),
+                node_toml: node.node_toml().clone(),
             })
             .collect();
-        Self { nodes }
+        Self {
+            nodes,
+            system,
+            passphrase,
+        }
     }
 
     /// The nodes, in ID order.
@@ -50,43 +62,69 @@ impl Plan {
         &self.nodes
     }
 
-    /// A plan of these nodes, for tests that need no scenario.
+    /// The nodes' containers, in ID order.
+    pub fn containers(&self) -> impl Iterator<Item = NodeContainer<'_>> {
+        self.nodes.iter().map(|node| NodeContainer {
+            node: node.id,
+            system: &self.system,
+            node_toml: &node.node_toml,
+            passphrase: &self.passphrase,
+        })
+    }
+
+    /// A plan of these nodes, for tests that need no scenario: each node's `node.toml` sets its ID,
+    /// and the system and the passphrase are made up.
     #[cfg(test)]
     pub(super) fn of_nodes(nodes: impl IntoIterator<Item = (NodeId, Option<EudLink>)>) -> Self {
         let mut nodes: Vec<NodeBed> = nodes
             .into_iter()
-            .map(|(id, eud)| NodeBed { id, eud })
+            .map(|(id, eud)| NodeBed {
+                id,
+                eud,
+                node_toml: NodeToml::parse(format!("[node]\nid = {id}\n")).expect("node.toml"),
+            })
             .collect();
         nodes.sort_by_key(|node| node.id);
-        Self { nodes }
+        Self {
+            nodes,
+            system: NodeSystem::new("/nix/store/test-nixos-system-skein-sim".into())
+                .expect("system"),
+            passphrase: Passphrase::from_file_content(TEST_PASSPHRASE).expect("passphrase"),
+        }
     }
 }
 
+/// The passphrase of [`Plan::of_nodes`].
+#[cfg(test)]
+pub(super) const TEST_PASSPHRASE: &[u8] = b"plan-of-nodes-passphrase";
+
 /// A node's part of the testbed: its namespace with two radios and, if it has an EUD, the EUD's
-/// namespace and the link between them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// namespace and the link between them; and its container.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeBed {
     id: NodeId,
     /// Its EUD's link at the start, if it has an EUD.
     eud: Option<EudLink>,
+    /// Its settings, which its container gets as `/persist/skein/node.toml`.
+    node_toml: NodeToml,
 }
 
 impl NodeBed {
     /// The node.
     #[must_use]
-    pub const fn id(self) -> NodeId {
+    pub const fn id(&self) -> NodeId {
         self.id
     }
 
     /// The namespace the node's container runs in.
     #[must_use]
-    pub const fn netns(self) -> Netns {
+    pub const fn netns(&self) -> Netns {
         Netns::Node(self.id)
     }
 
     /// Its radios: `mesh24`, then `mesh5`.
     #[must_use]
-    pub const fn radios(self) -> [Radio; 2] {
+    pub const fn radios(&self) -> [Radio; 2] {
         [
             Radio::new(self.id, Band::Mesh24),
             Radio::new(self.id, Band::Mesh5),
@@ -95,7 +133,7 @@ impl NodeBed {
 
     /// Its EUD link, if it has an EUD.
     #[must_use]
-    pub const fn eud_link(self) -> Option<EudVeth> {
+    pub const fn eud_link(&self) -> Option<EudVeth> {
         match self.eud {
             Some(link) => Some(EudVeth {
                 node: self.id,
@@ -106,10 +144,47 @@ impl NodeBed {
     }
 
     /// The namespaces it needs: its own, then its EUD's.
-    pub fn namespaces(self) -> impl Iterator<Item = Netns> {
+    pub fn namespaces(&self) -> impl Iterator<Item = Netns> + use<> {
         [Some(self.netns()), self.eud.map(|_| Netns::Eud(self.id))]
             .into_iter()
             .flatten()
+    }
+}
+
+/// A node's container (ADR-090, ADR-098): `skein-<N>`, like its namespace. It boots the run's node
+/// system in the node's namespace, with the node's `node.toml` and the run's passphrase in
+/// `/persist/skein`.
+#[derive(Debug, Clone, Copy)]
+pub struct NodeContainer<'a> {
+    node: NodeId,
+    system: &'a NodeSystem,
+    node_toml: &'a NodeToml,
+    passphrase: &'a Passphrase,
+}
+
+impl<'a> NodeContainer<'a> {
+    /// The node.
+    #[must_use]
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// The system it boots.
+    #[must_use]
+    pub const fn system(&self) -> &'a NodeSystem {
+        self.system
+    }
+
+    /// Its `node.toml`.
+    #[must_use]
+    pub const fn node_toml(&self) -> &'a NodeToml {
+        self.node_toml
+    }
+
+    /// The run's passphrase.
+    #[must_use]
+    pub const fn passphrase(&self) -> &'a Passphrase {
+        self.passphrase
     }
 }
 

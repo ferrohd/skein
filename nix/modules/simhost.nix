@@ -4,7 +4,8 @@
 # It boots linux-skein with the pinned batman-adv and the simulator's patched mac80211_hwsim, sets the
 # regulatory domain, and provides the wmediumd unit and container support. It knows nothing of a
 # scenario: skein-sim creates each scenario's radios, writes wmediumd's configuration and starts the
-# unit, and starts the node containers. Importing the module alone changes nothing (ADR-085).
+# unit, and starts the node containers from the node system linked at /etc/skein-sim/node-system
+# (ADR-098). Importing the module alone changes nothing (ADR-085).
 {
   config,
   lib,
@@ -49,6 +50,26 @@ in
     };
 
     wmediumd.package = lib.mkPackageOption skeinPkgs "wmediumd" { pkgsText = "skeinPkgs"; };
+
+    package = mkOption {
+      type = types.nullOr types.package;
+      default = null;
+      description = ''
+        skein-sim, put on simhost's PATH. The module cannot build it (the crates need the flake's
+        crane input), so the flake sets it for `nixosConfigurations.simhost`.
+      '';
+    };
+
+    nodeSystem = mkOption {
+      type = types.nullOr types.package;
+      default = null;
+      description = ''
+        The NixOS system every node container boots (ADR-090, ADR-098): the `sim-node` system's
+        `config.system.build.toplevel`. Linked at /etc/skein-sim/node-system, where `skein-sim run`
+        reads it, and kept in simhost's closure so no garbage collection removes it during a run.
+        `skein-sim run` refuses to start without it.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -74,7 +95,12 @@ in
     environment.systemPackages = [
       pkgs.iw
       cfg.wmediumd.package
-    ];
+    ]
+    ++ lib.optional (cfg.package != null) cfg.package;
+
+    environment.etc = lib.mkIf (cfg.nodeSystem != null) {
+      "skein-sim/node-system".source = cfg.nodeSystem;
+    };
 
     systemd.tmpfiles.rules = [ "d ${dirOf wmediumdConfig} 0700 root root -" ];
 

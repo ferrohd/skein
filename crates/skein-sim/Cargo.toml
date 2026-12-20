@@ -18,10 +18,12 @@ workspace = true
 clap.workspace = true
 futures.workspace = true
 genetlink.workspace = true
+getrandom.workspace = true
 netlink-packet-core.workspace = true
 netlink-packet-generic.workspace = true
 nix = { workspace = true, features = ["fs", "mount", "sched"] }
 rtnetlink.workspace = true
+rustix.workspace = true
 serde.workspace = true
 skein-common.workspace = true
 strum.workspace = true
@@ -44,4 +46,5 @@ zbus.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

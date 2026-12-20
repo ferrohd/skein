@@ -78,10 +78,24 @@ N's part of the testbed (ADR-093):
 - **EUD link,** for a node with an `eud`: its EUD port `usb0` (`02:73:00:NN:00:0E`) is a veth whose other end is
   `eth0` (`02:73:00:NN:00:0F`) in the namespace `skein-<N>-eud`, up while the EUD is attached.
 
+Once every node is built, skein-sim boots the node containers, all at once, and waits until each has booted
+(ADR-098):
+- **System:** each `container@skein-<N>` (NixOS's container template) boots the `sim-node` system that simhost links at
+  `/etc/skein-sim/node-system` (`skein.simhost.nodeSystem`), resolved once per run.
+- **Network:** the container joins the node's namespace as a private-network container, so it sees exactly its
+  radios and its EUD port, with `CAP_NET_ADMIN` and its own network sysctls.
+- **Files:** a fresh root per run holds `/persist/skein/node.toml`, with the node's settings, and
+  `/persist/skein/mesh-passphrase`, with the run's passphrase: 32 letters and digits, new each run, the same on every
+  node, never logged.
+
+Before it touches simhost, `skein-sim run` runs each node's own checks (05 §4) with that system's configuration and
+logs what each band would do; a node that cannot read its configuration ends the run.
+
 One run holds simhost at a time. It holds the testbed for the scenario's duration or until SIGINT or SIGTERM, then
-removes it and stops wmediumd. If wmediumd stops during a run, hwsim gives every radio its perfect medium, so the run
-ends at once with an error. A killed run leaves no radios; the next run, or `skein-sim clean`, removes its namespaces
-and stops its wmediumd. skein-sim controls the units over D-Bus (ADR-097).
+removes it: the containers first, then the radios and namespaces, then wmediumd. If wmediumd stops during a run, hwsim
+gives every radio its perfect medium, so the run ends at once with an error. A killed run leaves no radios; the next
+run, or `skein-sim clean`, removes its containers and namespaces and stops its wmediumd. skein-sim controls the units
+over D-Bus (ADR-097).
 
 Consequences of the shared simhost kernel:
 - `fast_repair` is global to all simulated nodes; with/without comparisons (T3, T12) run the scenario once per setting.

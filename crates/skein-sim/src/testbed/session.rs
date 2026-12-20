@@ -1,27 +1,33 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A run on simhost (ADR-093, ADR-096): `skein-sim run` takes the run lock, removes what an earlier
-//! run left, builds the testbed, holds it for the scenario's duration, until it is told to stop or
+//! A run on simhost (ADR-093, ADR-096, ADR-098). `skein-sim run` first prepares the run's plan
+//! without touching simhost: the node system the containers boot, every node's own checks with its
+//! configuration, and the run's passphrase. Then it takes the run lock, removes what an earlier run
+//! left, builds the testbed, holds it for the scenario's duration, until it is told to stop or
 //! until its medium stops, and removes it. `skein-sim clean` removes the leftovers alone.
 
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use skein_common::config::{BandVerdict, ConfigError, NodeId};
 use thiserror::Error;
 use tracing::{error, info};
 
+use super::containers::{ContainerPaths, NodeContainers};
 use super::genl::Genl;
 use super::lifecycle::{self, CleanFailed, Leftovers, Ports, SetupFailed, TeardownFailed};
 use super::links::Rtnl;
 use super::lock::{LOCK_FILE, LockError, RunLock};
 use super::medium::{WMEDIUMD_CONFIG, WMEDIUMD_SOCKET, Wmediumd};
 use super::netns::{NETNS_DIR, NetnsFiles};
+use super::node_system::{NODE_SYSTEM, NodeSystem, NodeSystemError};
+use super::passphrase;
 use super::plan::Plan;
-use super::ports::{Links, Medium, MediumWatch, Namespaces, PortError, Radios};
+use super::ports::{Containers, Links, Medium, MediumWatch, Namespaces, PortError, Radios};
 use super::systemd::Systemd;
-use crate::scenario::Run;
+use crate::scenario::{ImageConfig, ImageConfigError, Run};
 
 /// Where a run keeps its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,10 +40,15 @@ pub struct Paths {
     pub wmediumd_config: PathBuf,
     /// wmediumd's wserver socket.
     pub wmediumd_socket: PathBuf,
+    /// The link to the node system.
+    pub node_system: PathBuf,
+    /// The containers' files.
+    pub containers: ContainerPaths,
 }
 
 impl Paths {
-    /// simhost's: [`LOCK_FILE`], [`NETNS_DIR`], [`WMEDIUMD_CONFIG`], [`WMEDIUMD_SOCKET`].
+    /// simhost's: [`LOCK_FILE`], [`NETNS_DIR`], [`WMEDIUMD_CONFIG`], [`WMEDIUMD_SOCKET`],
+    /// [`NODE_SYSTEM`] and [`ContainerPaths::simhost`].
     #[must_use]
     pub fn simhost() -> Self {
         Self {
@@ -45,7 +56,45 @@ impl Paths {
             netns: PathBuf::from(NETNS_DIR),
             wmediumd_config: PathBuf::from(WMEDIUMD_CONFIG),
             wmediumd_socket: PathBuf::from(WMEDIUMD_SOCKET),
+            node_system: PathBuf::from(NODE_SYSTEM),
+            containers: ContainerPaths::simhost(),
         }
+    }
+}
+
+/// The plan of `run` on simhost, made without changing anything there: its nodes boot the node
+/// system `paths.node_system` links to, with a new passphrase. Every node's own checks (05 §4) run
+/// first with that system's configuration, as the node runs them when it boots; what each band
+/// would do is logged. The run's passphrase is valid by its type, so the checks take the stand-in
+/// of [`Run::assess`].
+///
+/// # Errors
+/// [`RunError::NodeSystem`] if there is no usable node system, [`RunError::Image`] if its
+/// configuration cannot be read, [`RunError::NodeConfig`] for the first node, in ID order, that
+/// cannot read its configuration, [`RunError::Random`] if the OS has no random bytes.
+pub fn prepare(run: &Run, paths: &Paths) -> Result<Plan, RunError> {
+    let system = NodeSystem::resolve(&paths.node_system)?;
+    let image = ImageConfig::load(&system.config_dir())?;
+    for (node, assessment) in run.assess(&image) {
+        info!(
+            %node,
+            mesh24 = verdict(&assessment.mesh24()),
+            mesh5 = verdict(&assessment.mesh5()),
+            "node checks"
+        );
+        assessment
+            .into_config()
+            .map_err(|source| RunError::NodeConfig { node, source })?;
+    }
+    let passphrase = passphrase::generate(getrandom::fill).map_err(RunError::Random)?;
+    Ok(Plan::of(run, system, passphrase))
+}
+
+/// What a band would do: `run`, or why it stays down.
+const fn verdict<P>(verdict: &BandVerdict<P>) -> &'static str {
+    match verdict {
+        BandVerdict::Run(_) => "run",
+        BandVerdict::Down(reason) => reason.kind(),
     }
 }
 
@@ -87,9 +136,9 @@ pub async fn hold(
 /// # Errors
 /// [`RunError::Setup`] if it cannot be built (what was built is removed), [`RunError::MediumStopped`]
 /// if the medium stopped during the hold, [`RunError::Teardown`] if it cannot all be removed.
-pub async fn drive<R, N, L, M>(
+pub async fn drive<R, N, L, M, C>(
     plan: &Plan,
-    ports: Ports<R, N, L, M>,
+    ports: Ports<R, N, L, M, C>,
     duration: Duration,
     stop: impl Future<Output = ()>,
 ) -> Result<Ending, RunError>
@@ -98,6 +147,7 @@ where
     N: Namespaces + Send,
     L: Links + Send,
     M: Medium + Send,
+    C: Containers + Sync,
 {
     let mut up = lifecycle::up(plan, ports).await?;
     let held = hold(duration, stop, up.medium_watch()).await;
@@ -115,28 +165,32 @@ where
     }
 }
 
-/// Runs `run` on simhost: the lock, the leftovers of an earlier run, then [`drive`] with the
-/// kernel's and systemd's ports.
+/// Runs `plan` on simhost for `duration`: the lock, the leftovers of an earlier run, then [`drive`]
+/// with the kernel's and systemd's ports.
 ///
 /// # Errors
 /// [`RunError`]: the lock is held, leftovers cannot be removed, a connection cannot be opened, or
 /// [`drive`] fails.
 pub async fn run(
-    run: &Run,
+    plan: &Plan,
     paths: &Paths,
+    duration: Duration,
     stop: impl Future<Output = ()>,
 ) -> Result<Ending, RunError> {
     let _lock = RunLock::acquire(&paths.lock)?;
+    let systemd = connect().await?;
     let mut namespaces = NetnsFiles::new(&paths.netns);
-    let mut medium = wmediumd(paths).await?;
-    lifecycle::clean(&mut namespaces, &mut medium).await?;
+    let mut medium = wmediumd(systemd.clone(), paths);
+    let containers = NodeContainers::new(systemd, paths.containers.clone(), &paths.netns);
+    lifecycle::clean(&containers, &mut namespaces, &mut medium).await?;
     let ports = Ports {
         radios: Genl::connect(&paths.netns).map_err(RunError::Connect)?,
         namespaces,
         links: Rtnl::connect(&paths.netns).map_err(RunError::Connect)?,
         medium,
+        containers,
     };
-    drive(&Plan::of(run), ports, run.duration(), stop).await
+    drive(plan, ports, duration, stop).await
 }
 
 /// Removes what an earlier run left, under the run lock.
@@ -146,25 +200,46 @@ pub async fn run(
 /// [`RunError::Clean`] if leftovers cannot be removed.
 pub async fn clean(paths: &Paths) -> Result<Leftovers, RunError> {
     let _lock = RunLock::acquire(&paths.lock)?;
-    let mut medium = wmediumd(paths).await?;
-    Ok(lifecycle::clean(&mut NetnsFiles::new(&paths.netns), &mut medium).await?)
+    let systemd = connect().await?;
+    let mut medium = wmediumd(systemd.clone(), paths);
+    let containers = NodeContainers::new(systemd, paths.containers.clone(), &paths.netns);
+    Ok(lifecycle::clean(&containers, &mut NetnsFiles::new(&paths.netns), &mut medium).await?)
 }
 
-/// simhost's wmediumd, through systemd.
-async fn wmediumd(paths: &Paths) -> Result<Wmediumd, RunError> {
-    let systemd = Systemd::connect()
+/// A connection to systemd, which every unit of a run shares.
+async fn connect() -> Result<Systemd, RunError> {
+    Systemd::connect()
         .await
-        .map_err(|e| RunError::Connect(e.into()))?;
-    Ok(Wmediumd::new(
-        systemd,
-        &paths.wmediumd_config,
-        &paths.wmediumd_socket,
-    ))
+        .map_err(|e| RunError::Connect(e.into()))
+}
+
+/// simhost's wmediumd, through `systemd`.
+fn wmediumd(systemd: Systemd, paths: &Paths) -> Wmediumd {
+    Wmediumd::new(systemd, &paths.wmediumd_config, &paths.wmediumd_socket)
 }
 
 /// Why a run failed.
 #[derive(Debug, Error)]
 pub enum RunError {
+    /// There is no node system the containers can boot.
+    #[error("the node system")]
+    NodeSystem(#[from] NodeSystemError),
+    /// The node system's configuration cannot be read.
+    #[error("the node system's configuration")]
+    Image(#[from] ImageConfigError),
+    /// A node cannot read its configuration with the node system's: both its bands would stay
+    /// down (ADR-076).
+    #[error("node {node} cannot read its configuration")]
+    NodeConfig {
+        /// The node.
+        node: NodeId,
+        /// Why.
+        #[source]
+        source: ConfigError,
+    },
+    /// The OS gave no random bytes for the run's passphrase.
+    #[error("making the run's passphrase")]
+    Random(#[source] getrandom::Error),
     /// The run lock could not be taken.
     #[error(transparent)]
     Lock(#[from] LockError),
@@ -192,8 +267,12 @@ pub enum RunError {
 impl RunError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         match self {
+            Self::NodeSystem(e) => e.kind(),
+            Self::Image(e) => e.kind(),
+            Self::NodeConfig { source, .. } => source.kind(),
+            Self::Random(_) => "random-failed",
             Self::Lock(e) => e.kind(),
             Self::Clean(_) => "clean-failed",
             Self::Connect(_) => "connect-failed",
@@ -313,10 +392,11 @@ mod tests {
         );
         assert_eq!(start.elapsed(), Duration::from_secs(10));
         let calls = recorder.calls();
-        let removal = &calls[calls.len().saturating_sub(4)..];
+        let removal = &calls[calls.len().saturating_sub(5)..];
         assert_eq!(
             removal,
             [
+                Call::RemoveContainer(NodeId::new(3).expect("ID")),
                 Call::DestroyRadios,
                 Call::DeleteNamespace(Netns::Eud(NodeId::new(3).expect("ID"))),
                 Call::DeleteNamespace(Netns::Node(NodeId::new(3).expect("ID"))),
@@ -330,6 +410,7 @@ mod tests {
         for failing in [
             Call::StartMedium(2),
             Call::AddEudLink(NodeId::new(3).expect("ID")),
+            Call::StartContainer(NodeId::new(3).expect("ID")),
         ] {
             let recorder = Recorder::failing([failing]);
             let start = Instant::now();
