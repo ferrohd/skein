@@ -1,4 +1,4 @@
-# ADR-090 The simulator sets up each scenario at run time **[Amended by ADR-093: netlink crates]**
+# ADR-090 The simulator sets up each scenario at run time **[Amended by ADR-093: netlink crates; ADR-096: wmediumd]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

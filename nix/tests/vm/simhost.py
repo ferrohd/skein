@@ -21,8 +21,8 @@ MARKER = "skein-simhost-wmediumd"
 
 
 def start_wmediumd() -> None:
-    machine.succeed("systemctl start wmediumd")
-    machine.wait_until_succeeds(f"test -S {SOCKET}", timeout=timedelta(seconds=30))
+    # The start job ends only once wmediumd listens (ADR-096): the socket is there at once.
+    machine.succeed("systemctl start wmediumd", f"test -S {SOCKET}")
 
 
 def kernel_log_since_marker() -> str:
@@ -57,6 +57,11 @@ with subtest("wmediumd waits for skein-sim: not started at boot, and no start wi
     machine.fail("systemctl is-active --quiet wmediumd")
     machine.fail("systemctl start wmediumd")
     assert machine.succeed("systemctl show -p AssertResult --value wmediumd").strip() == "no"
+
+with subtest("a configuration wmediumd refuses fails the start instead of a unit that dies after it (ADR-096)"):
+    machine.succeed(f"echo 'ifaces : {{' > {CONFIG}", f"chmod 0600 {CONFIG}")
+    machine.fail("systemctl start wmediumd")
+    machine.succeed("systemctl reset-failed wmediumd", f"rm {CONFIG}")
 
 with subtest("with its configuration written, wmediumd takes over the medium; its socket is root's alone"):
     machine.succeed(f"install -m 0600 {params['wmediumd_config']} {CONFIG}")

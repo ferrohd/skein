@@ -38,8 +38,9 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         node_config: Option<PathBuf>,
     },
-    /// Runs a scenario on simhost: builds its testbed, holds it for the scenario's duration or
-    /// until SIGINT or SIGTERM, then removes it. One run at a time.
+    /// Runs a scenario on simhost: starts wmediumd and builds the testbed, holds it for the
+    /// scenario's duration or until SIGINT or SIGTERM, then removes it; fails if wmediumd stops
+    /// first. One run at a time.
     Run {
         /// The scenario file.
         scenario: PathBuf,
@@ -47,8 +48,8 @@ enum Command {
         #[arg(long)]
         nodes: Option<NodeCount>,
     },
-    /// Removes what an earlier run left on simhost: the network namespaces of a run that was
-    /// killed.
+    /// Removes what an earlier run left on simhost: the network namespaces and the wmediumd of a
+    /// run that was killed.
     Clean,
 }
 
@@ -167,8 +168,11 @@ fn clean() -> Result<String, Failure> {
         .block_on(session::clean(&Paths::simhost()))
         .map_err(|e| run_failure(&e))?;
     let mut out = String::new();
-    for netns in removed {
+    for netns in removed.namespaces {
         writeln!(out, "removed network namespace {netns}")?;
+    }
+    if removed.medium {
+        writeln!(out, "stopped wmediumd and removed its configuration")?;
     }
     Ok(out)
 }
@@ -208,11 +212,17 @@ fn run_failure(error: &RunError) -> Failure {
             .iter()
             .map(|e| -> &dyn Error { e })
             .collect(),
-        RunError::Teardown(failed) => failed.0.iter().map(|e| -> &dyn Error { e }).collect(),
+        RunError::Teardown(failed)
+        | RunError::MediumStopped {
+            teardown: Some(failed),
+        } => failed.0.iter().map(|e| -> &dyn Error { e }).collect(),
         RunError::Clean(skein_sim::testbed::CleanFailed::Remove(failures)) => {
             failures.iter().map(|e| -> &dyn Error { e }).collect()
         }
-        RunError::Lock(_) | RunError::Connect(_) | RunError::Clean(_) => Vec::new(),
+        RunError::Lock(_)
+        | RunError::Connect(_)
+        | RunError::Clean(_)
+        | RunError::MediumStopped { teardown: None } => Vec::new(),
     };
     for failure in undone {
         text.push_str("\n  also failed: ");

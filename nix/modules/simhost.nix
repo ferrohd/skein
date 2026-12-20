@@ -17,6 +17,17 @@ let
   skeinPkgs = import ../pkgs { inherit pkgs; };
   # skein-sim writes the scenario's configuration here before it starts wmediumd (ADR-090).
   wmediumdConfig = "/run/wmediumd/wmediumd.cfg";
+  # The wserver socket, fixed when the fork is built (08 §2.3).
+  wmediumdSocket = "/var/run/wmediumd.sock";
+  # The start job ends once wmediumd listens on its socket (ADR-096). It opens the socket only after
+  # it registered with hwsim (wmediumd.c, main), so radios made afterwards go through it. A
+  # wmediumd that exits first, e.g. on a configuration it refuses, fails the start.
+  wmediumdReady = pkgs.writeShellScript "wmediumd-ready" ''
+    while [ ! -S ${wmediumdSocket} ]; do
+      kill -0 "$MAINPID" 2>/dev/null || exit 1
+      sleep 0.1
+    done
+  '';
 in
 {
   imports = [
@@ -76,6 +87,7 @@ in
       serviceConfig = {
         # Log level 5 (notice): the fork's default, 6, logs every dropped multicast frame.
         ExecStart = "${lib.getExe cfg.wmediumd.package} -s -l 5 -c ${wmediumdConfig}";
+        ExecStartPost = wmediumdReady;
         # SIGINT is the fork's clean shutdown: it removes the socket (08 §2.3).
         KillSignal = "SIGINT";
         # A restart would leave the radios on hwsim's perfect medium in between: a run where wmediumd
@@ -84,7 +96,7 @@ in
         UMask = "0077";
         NoNewPrivileges = true;
         ProtectSystem = "strict";
-        # The wserver socket, /var/run/wmediumd.sock (fixed at build time).
+        # The wserver socket (wmediumdSocket).
         ReadWritePaths = [ "/run" ];
         ProtectHome = true;
         PrivateTmp = true;

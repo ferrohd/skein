@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# VM test `wmediumd` (S1.11, S2.18–S2.20; ADR-063, ADR-087, ADR-088, ADR-089): the simulator's medium. The
+# VM test `wmediumd` (S1.11, S2.18–S2.20, S2.02b; ADR-063, ADR-087–ADR-089, ADR-096): the simulator's medium. The
 # pinned Mininet-WiFi fork of wmediumd, with Skein's patches, mediates the frames of the simulator's
 # patched mac80211_hwsim radios (channels=1, 08 §2.1). Its wserver socket changes a link at runtime in
 # each of its three modes: SNR_UPDATE and ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE
 # (08 §2.3). Rate control follows the SNR at HT and VHT rates in the 04 §4.1 configuration, keeps
-# learning under Block Ack sessions, and unicast management frames follow the link.
+# learning under Block Ack sessions, and unicast management frames follow the link. With one medium
+# per band a busy mesh5 link no longer delays mesh24's frames (#211).
 # Nodes A and B form an open HT 802.11s mesh on channel 11 from two network namespaces, so their frames
 # cross the medium; node C is on channel 6. Nodes D and E run Skein's wpa_supplicant with the 04 §4.1
 # configuration: mesh24 on 1+5 and mesh5 on the DFS pair 100+104. Script: wmediumd.py; wserver
@@ -40,13 +41,23 @@ let
     "e5"
   ];
   ids = "ids = [ ${lib.concatMapStringsSep ", " (name: ''"${stations.${name}}"'') order} ];";
+  # A-B and its neighbour C at 30 dB, the 04 §4.1 meshes of D and E at 40 dB.
+  links = "( (0, 1, 30), (0, 2, 30), (1, 2, 30), (3, 4, 40), (5, 6, 40) )";
   # One configuration per mode; the mode decides which updates wmediumd accepts.
   configs = {
-    # A-B and its neighbour C at 30 dB, the 04 §4.1 meshes of D and E at 40 dB.
     snr = pkgs.writeText "wmediumd-snr.cfg" ''
       ifaces : {
         ${ids}
-        links = ( (0, 1, 30), (0, 2, 30), (1, 2, 30), (3, 4, 40), (5, 6, 40) );
+        links = ${links};
+      };
+    '';
+    # The same with one medium per band, as skein-sim writes it (ADR-096): 2.4 GHz a, b, c, d24, e24;
+    # 5 GHz d5, e5.
+    snr-bands = pkgs.writeText "wmediumd-snr-bands.cfg" ''
+      ifaces : {
+        ${ids}
+        links = ${links};
+        medium_array = ( (0, 1, 2, 3, 4), (5, 6) );
       };
     '';
     errprob = pkgs.writeText "wmediumd-errprob.cfg" ''
