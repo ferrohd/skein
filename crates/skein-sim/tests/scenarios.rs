@@ -14,6 +14,7 @@ use std::process::Command;
 
 use skein_common::config::{BandVerdict, DownReason, NodeId};
 use skein_common::regulatory::{Band, Mounting};
+use skein_common::units::Dbm;
 use skein_sim::link::{LinkTable, Outcome};
 use skein_sim::scenario::{ImageConfig, LoadError, NodeCount, Scenario};
 use skein_sim::testbed::session::{self, Paths, RunError};
@@ -482,4 +483,31 @@ fn the_link_table_tells_other_channels_unplaced_nodes_and_unknown_card_limits() 
             (Band::Mesh5, 4, 1, "at run time"),
         ]
     );
+}
+
+#[test]
+fn the_mixed_relay_reaches_its_tripod_over_the_peering_threshold() {
+    // mesh24's mesh_rssi_threshold (04 §4.1): the relay 717 m away and 120 m up peers with the
+    // tripod only through mixed's free-space exponent (ADR-102).
+    const MESH24_RSSI_THRESHOLD: Dbm = Dbm::from_whole(-80);
+    let run = Scenario::load(&example("mixed"))
+        .expect("valid")
+        .expand(None)
+        .expect("run");
+    let table = LinkTable::at_start(&run, &image());
+    for (from, to) in [(id(1), id(200)), (id(200), id(1))] {
+        let row = table
+            .rows
+            .iter()
+            .find(|row| row.band == Band::Mesh24 && row.from == from && row.to == to)
+            .expect("a mesh24 link");
+        let Outcome::Budget(budget) = row.outcome else {
+            panic!("{from} -> {to}: {:?}", row.outcome);
+        };
+        assert!(
+            budget.received >= MESH24_RSSI_THRESHOLD,
+            "{from} -> {to}: {}",
+            budget.received
+        );
+    }
 }

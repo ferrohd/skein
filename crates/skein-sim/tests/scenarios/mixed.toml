@@ -12,6 +12,9 @@ node.profile = "etsi"
 node.mounting = "ground"
 mesh.name = "mixed"
 
+[bands.mesh24]
+pathloss_exponent = 2.0 # free space: the relay is in line of sight (ADR-102)
+
 [[nodes]]
 id = 1                                                             # tripod gateway
 trajectory = { kind = "static", pos = [0.0, 0.0], height_m = 4.0 }

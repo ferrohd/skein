@@ -124,7 +124,9 @@ Consequences of the shared simhost kernel:
   - **SNR:** the received power over wmediumd's noise level (−91 dBm), so a node's RSSI is the received power; whole
     dB.
   - **Airborne links:** the same model as every other link. With the placeholders a `uas` relay loses about 126 dB
-    at 700 m, where a line of sight to the air is close to free space (97 dB); an air-to-ground model is open (#236).
+    at 700 m, where a line of sight to the air is close to free space (97 dB). A scenario with an airborne relay sets
+    the band's exponent in `[bands.<band>]` for all its links, citing the value's source (ADR-102): `mixed` uses
+    free space (2.0) on `mesh24`.
 
   `skein-sim check --node-config DIR --links` prints every link at t = 0.
 - DFS: radar events are injected through hwsim debugfs `dfs_simulate_radar`, which requires the hwsim default
