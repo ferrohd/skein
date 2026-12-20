@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 63ef91b56400a15b8fab98e1066e76bdebc200f41b99b78fe791f4e88dbc9d37 # shrinks to plan = Plan { nodes: [NodeBed { id: NodeId(1), eud: None }] }, pick = Index(0)

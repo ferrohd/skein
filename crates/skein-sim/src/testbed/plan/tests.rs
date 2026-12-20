@@ -1,0 +1,126 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of the names and addresses of the testbed (ADR-093, 04 §9).
+
+use super::*;
+
+fn id(n: u8) -> NodeId {
+    NodeId::new(n).expect("test node ID")
+}
+
+fn mac(text: &str) -> MacAddress {
+    text.parse().expect("test MAC")
+}
+
+/// `NL80211_WIPHY_NAME_MAXLEN` (`include/uapi/linux/nl80211.h`): longer radio names are refused.
+const WIPHY_NAME_MAX: usize = 64;
+/// `IFNAMSIZ` less its NUL (`include/uapi/linux/if.h`).
+const IFNAME_MAX: usize = 15;
+
+#[test]
+fn node_7_gets_its_names_and_the_04_section_9_addresses() {
+    let node = Plan::of_nodes([(id(7), Some(EudLink::Detached))]).nodes()[0];
+    assert_eq!(node.netns().to_string(), "skein-7");
+    assert_eq!(
+        node.namespaces().map(|n| n.to_string()).collect::<Vec<_>>(),
+        ["skein-7", "skein-7-eud"]
+    );
+    let radios: Vec<(String, MacAddress)> = node
+        .radios()
+        .into_iter()
+        .map(|r| (r.to_string(), r.address()))
+        .collect();
+    assert_eq!(
+        radios,
+        [
+            ("skein-7-mesh24".to_owned(), mac("02:73:00:07:00:24")),
+            ("skein-7-mesh5".to_owned(), mac("02:73:00:07:00:05")),
+        ]
+    );
+    let link = node.eud_link().expect("an EUD");
+    assert_eq!(
+        link.node_end(),
+        VethEnd {
+            netns: Netns::Node(id(7)),
+            name: "usb0",
+            address: mac("02:73:00:07:00:0e"),
+            up: false,
+        }
+    );
+    assert_eq!(
+        link.eud_end(),
+        VethEnd {
+            netns: Netns::Eud(id(7)),
+            name: "eth0",
+            address: mac("02:73:00:07:00:0f"),
+            up: false,
+        }
+    );
+}
+
+#[test]
+fn an_attached_eud_is_up_and_a_node_without_an_eud_has_one_namespace_and_no_link() {
+    let plan = Plan::of_nodes([(id(2), None), (id(1), Some(EudLink::Attached))]);
+    let [first, second] = plan.nodes() else {
+        panic!("two nodes: {plan:?}");
+    };
+    assert_eq!((first.id(), second.id()), (id(1), id(2)), "in ID order");
+    assert!(first.eud_link().expect("an EUD").eud_end().up);
+    assert_eq!(second.eud_link(), None);
+    assert_eq!(
+        second.namespaces().collect::<Vec<_>>(),
+        [Netns::Node(id(2))]
+    );
+}
+
+#[test]
+fn a_radio_tells_its_node_and_band_by_its_address() {
+    for node in NodeId::all() {
+        for band in Band::ALL {
+            let radio = Radio::new(node, band);
+            let role = match band {
+                Band::Mesh24 => MacRole::Mesh24,
+                Band::Mesh5 => MacRole::Mesh5,
+            };
+            assert_eq!(radio.address().decode(), Some((node, role)), "{radio}");
+        }
+    }
+}
+
+#[test]
+fn every_name_fits_the_kernel_and_every_namespace_name_parses_back() {
+    for node in NodeId::all() {
+        for netns in [Netns::Node(node), Netns::Eud(node)] {
+            assert_eq!(Netns::parse(&netns.to_string()), Some(netns), "{netns}");
+        }
+        for band in Band::ALL {
+            let name = Radio::new(node, band).to_string();
+            assert!(name.len() <= WIPHY_NAME_MAX, "{name}");
+            // cfg80211 refuses `phy<N>` names (cfg80211_dev_check_name).
+            assert!(!name.starts_with("phy"), "{name}");
+        }
+    }
+    assert!(NODE_EUD_PORT.len() <= IFNAME_MAX && EUD_INTERFACE.len() <= IFNAME_MAX);
+}
+
+#[test]
+fn only_names_skein_sim_gives_are_its_leftovers() {
+    for name in [
+        "skein-0",
+        "skein-255",
+        "skein-07",
+        "skein-+7",
+        "skein- 7",
+        "skein-",
+        "skein--eud",
+        "skein-7-eud-eud",
+        "skein-7-EUD",
+        "skein-7-mesh24",
+        "Skein-7",
+        "skein-7x",
+        "ns1",
+    ] {
+        assert_eq!(Netns::parse(name), None, "{name}");
+    }
+}

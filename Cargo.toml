@@ -29,6 +29,17 @@ toml = "1.2.3"
 chacha20 = "0.10.2"
 sha2 = "0.11.3"
 proptest = "1.12.0"
+# skein-sim's testbed (S2.02a, ADR-093): the async runtime of the base stack (AGENTS.md), tracing, and the
+# rust-netlink crates (07 §6.2) for hwsim, nl80211 and links; `nix` for network namespaces.
+tokio = { version = "1.54.2", default-features = false }
+futures = "0.3.34"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false }
+genetlink = "0.3.1"
+netlink-packet-core = "0.9.0"
+netlink-packet-generic = "0.5.0"
+rtnetlink = "0.24.0"
+nix = { version = "0.31.4", default-features = false }
 
 # Lint policy (AGENTS.md "Rust"). Levels are `warn` so local work is not blocked; the checks deny every warning
 # (CARGO_BUILD_WARNINGS=deny). Per-item exceptions use `#[expect(lint, reason = "…")]`.

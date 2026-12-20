@@ -45,8 +45,8 @@ x86_64 host (KVM, 64 GB+, 16+ threads)
    ├─ metrics scraper in skein-sim       (1 s interval → CSV) + airtime accounting per frame type (hwsim monitor)
    ├─ "internet" namespace               (upstream DHCP/DNS, NAT target, TLS test server for gateway nodes)
    └─ N NixOS containers (systemd-nspawn) = sim nodes, started per scenario from the one `sim-node` system
-        - a network namespace of its own, which holds the node's two hwsim phys (`iw phy <phy> set netns`) and its
-          EUD veth before the container boots
+        - a network namespace of its own, `skein-<N>`, which holds the node's two hwsim radios and its EUD veth
+          before the container boots (ADR-093)
         - same `nixosModules.skein` with `skein.platform = "sim"`; its own `/persist/skein/node.toml` with the scenario
           node's settings: node ID, mounting (`ground` → `mesh5` on the hashed DFS pair after CAC; `uas` → `mesh24`
           only), …
@@ -63,6 +63,17 @@ simhost knows no scenario (ADR-090, `nixosModules.simhost`): hwsim loads with no
 the configuration skein-sim writes to `/run/wmediumd/wmediumd.cfg`. For each scenario skein-sim creates the radios over
 hwsim's generic netlink, fills each node's namespace, writes each node's `node.toml`, starts wmediumd and the
 containers, and removes it all at the end, so every scenario starts from fresh radios (DFS state lives in each wiphy).
+
+`skein-sim run <scenario> [--nodes N]` builds node N's part of the testbed (ADR-093):
+- **Namespace:** `skein-<N>`.
+- **Radios:** `skein-<N>-mesh24` and `skein-<N>-mesh5`. Each radio's permanent address is the band's 04 §9 MAC,
+  which is how the node tells them apart, since hwsim radios support every band. They have one channel and no
+  interface, and are destroyed with skein-sim's netlink socket.
+- **EUD link,** for a node with an `eud`: its EUD port `usb0` (`02:73:00:NN:00:0E`) is a veth whose other end is
+  `eth0` (`02:73:00:NN:00:0F`) in the namespace `skein-<N>-eud`, up while the EUD is attached.
+
+One run holds simhost at a time. It holds the testbed for the scenario's duration or until SIGINT or SIGTERM, then
+removes it; a killed run leaves no radios, and the next run, or `skein-sim clean`, removes its namespaces.
 
 Consequences of the shared simhost kernel:
 - `fast_repair` is global to all simulated nodes; with/without comparisons (T3, T12) run the scenario once per setting.
