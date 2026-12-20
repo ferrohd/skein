@@ -45,3 +45,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-099](0099-node-modules-build-the-crates.md) | Node modules build Skein's crates from their own nixpkgs, with the flake inputs passed by `importApply` | Accepted | 2026-12-20 |
 | [ADR-100](0100-sim-static-mesh.md) | A temporary static mesh on sim nodes, from each node's own configuration | Accepted | 2026-12-20 |
 | [ADR-101](0101-sim-link-budget.md) | The simulator's link budget: log-distance per band, wmediumd's noise level, shadowing per link, `sim-rng-v1` | Accepted | 2026-12-20 |
+| [ADR-102](0102-airborne-links-scenario-exponent.md) | Airborne links keep the band's model; a relay scenario lowers the band's exponent | Accepted | 2026-12-21 |
