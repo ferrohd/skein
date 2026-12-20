@@ -1,13 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# VM test `sim-testbed` (S2.02a; ADR-090, ADR-093): skein-sim builds a run's testbed on simhost. For
-# each node, a network namespace holds its two hwsim radios and, for a node with an EUD, its EUD
-# port, with the EUD's own namespace on the other end. Teardown leaves nothing, a killed run leaves
-# no radios, and every run starts from fresh radios. Script: sim-testbed.py.
+# VM test `sim-testbed` (S2.02; ADR-090, ADR-093, ADR-096, ADR-098): skein-sim builds a run's
+# testbed on simhost. For each node, a network namespace holds its two hwsim radios and, for a node
+# with an EUD, its EUD port, with the EUD's own namespace on the other end; the node's container
+# boots `nodeSystem` (the flake's `sim-node`) in it. Teardown leaves nothing, a killed run leaves no
+# radios, and every run starts from fresh radios and fresh containers. Script: sim-testbed.py.
 {
   pkgs,
   skeinSim,
   simhostModule,
+  nodeSystem,
 }:
 let
   node = id: x: extra: ''
@@ -34,8 +36,13 @@ pkgs.testers.runNixOSTest {
   name = "sim-testbed";
   nodes.machine = {
     imports = [ simhostModule ];
-    skein.simhost.enable = true;
-    environment.systemPackages = [ skeinSim ];
+    skein.simhost = {
+      enable = true;
+      package = skeinSim;
+      inherit nodeSystem;
+    };
+    # lsattr, to see the flag NixOS sets on each container root's /var/empty.
+    environment.systemPackages = [ pkgs.e2fsprogs ];
   };
 
   testScript = import ./script.nix ./sim-testbed.py {

@@ -3,17 +3,18 @@
 
 //! The systems the testbed drives, one trait each (AGENTS.md: external systems behind ports): hwsim
 //! and nl80211 for radios, the namespace files for network namespaces, rtnetlink for links,
-//! wmediumd for the medium.
+//! wmediumd for the medium, and NixOS's containers for the nodes.
 
 use std::error::Error as StdError;
 use std::fmt;
 use std::future::Future;
 use std::io;
 
+use skein_common::config::NodeId;
 use thiserror::Error;
 use tokio::sync::oneshot;
 
-use super::plan::{EudVeth, Netns, Radio};
+use super::plan::{EudVeth, Netns, NodeContainer, Radio};
 use super::systemd::SystemdError;
 use super::wmediumd::WmediumdConfig;
 
@@ -79,6 +80,23 @@ pub trait Medium {
     /// Stops a medium an earlier run left running and removes its configuration; returns whether
     /// there was anything to remove.
     fn clean(&mut self) -> impl Future<Output = Result<bool, PortError>> + Send;
+}
+
+/// The nodes' containers (ADR-098). Its methods take `&self`, so the testbed starts and stops every
+/// container at once.
+pub trait Containers {
+    /// Writes the container's files, starts it, and waits until it has booted.
+    fn start(
+        &self,
+        container: NodeContainer<'_>,
+    ) -> impl Future<Output = Result<(), PortError>> + Send;
+
+    /// Stops the node's container, waits until it has stopped, then removes its files. A container
+    /// that does not run, and files that do not exist, are left as they are.
+    fn remove(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send;
+
+    /// The nodes whose containers' files exist: what an earlier run left.
+    fn list(&self) -> impl Future<Output = Result<Vec<NodeId>, PortError>> + Send;
 }
 
 /// Completes when the medium stops: [`MediumWatch::stopped`]. The other end, a [`MediumAlarm`],

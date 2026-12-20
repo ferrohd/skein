@@ -15,7 +15,8 @@ use std::process::Command;
 use skein_common::config::{BandVerdict, DownReason, NodeId};
 use skein_common::regulatory::Mounting;
 use skein_sim::scenario::{ImageConfig, LoadError, NodeCount, Scenario};
-use skein_sim::testbed::{Netns, Plan};
+use skein_sim::testbed::session::{self, Paths, RunError};
+use skein_sim::testbed::{Netns, NodeBed};
 
 /// The node image's configuration the node checks run with: `skein-common`'s fixtures, written by
 /// Nix (`checks.rust-fixtures`, ADR-077).
@@ -41,6 +42,32 @@ fn count(n: u8) -> NodeCount {
 const fn id(n: u8) -> NodeId {
     NodeId::new(n).expect("test node ID")
 }
+
+/// A node system as simhost links it, in a fresh directory of the target's temporary directory: a
+/// directory whose `etc/skein` holds `defaults_toml` and `skein-common`'s `profiles.json`, and
+/// the link to it, which simhost's other paths go with.
+fn node_system(test_name: &str, defaults_toml: &str) -> Paths {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test_name);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("an earlier run's directory");
+    }
+    let config = dir.join("nixos-system/etc/skein");
+    fs::create_dir_all(&config).expect("test node system");
+    fs::write(config.join("defaults.toml"), defaults_toml).expect("defaults.toml");
+    fs::write(
+        config.join("profiles.json"),
+        include_str!("../../skein-common/tests/fixtures/profiles.json"),
+    )
+    .expect("profiles.json");
+    let link = dir.join("node-system");
+    std::os::unix::fs::symlink(dir.join("nixos-system"), &link).expect("link");
+    Paths {
+        node_system: link,
+        ..Paths::simhost()
+    }
+}
+
+const DEFAULTS_TOML: &str = include_str!("../../skein-common/tests/fixtures/defaults.toml");
 
 /// A scenario file in a fresh directory of the target's temporary directory.
 fn scenario_file(test_name: &str, text: &str) -> PathBuf {
@@ -124,14 +151,35 @@ fn each_node_runs_the_bands_its_settings_allow() {
 }
 
 #[test]
-fn the_testbed_of_a_run_gives_each_node_two_radios_and_an_eud_link_where_it_has_an_eud() {
+fn a_prepared_run_gives_each_node_two_radios_an_eud_link_where_it_has_an_eud_and_a_container() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
         .expand(None)
         .expect("run");
-    let plan = Plan::of(&run);
-    let ids: Vec<NodeId> = plan.nodes().iter().map(|n| n.id()).collect();
+    let paths = node_system("prepared-run", DEFAULTS_TOML);
+    let plan = session::prepare(&run, &paths).expect("prepared");
+    let ids: Vec<NodeId> = plan.nodes().iter().map(NodeBed::id).collect();
     assert_eq!(ids, run.nodes().keys().copied().collect::<Vec<_>>());
+    // Every container boots the linked system with its own node.toml and the run's passphrase.
+    let system = paths.node_system.canonicalize().expect("linked");
+    let passphrase = plan
+        .containers()
+        .next()
+        .expect("nodes")
+        .passphrase()
+        .expose_secret();
+    assert!(
+        passphrase.len() == 32 && passphrase.bytes().all(|b| b.is_ascii_alphanumeric()),
+        "32 letters and digits"
+    );
+    for container in plan.containers() {
+        assert_eq!(container.system().path(), system);
+        assert_eq!(
+            container.node_toml(),
+            run.nodes()[&container.node()].node_toml()
+        );
+        assert_eq!(container.passphrase().expose_secret(), passphrase);
+    }
     // mixed.toml: node 1's EUD is plugged in, node 200 and the first grid have none, the second
     // grid's 9 are unplugged.
     let (mut attached, mut detached, mut none) = (Vec::new(), 0, 0);
@@ -146,6 +194,28 @@ fn the_testbed_of_a_run_gives_each_node_two_radios_and_an_eud_link_where_it_has_
         assert_eq!(namespaces.len(), 1 + usize::from(node.eud_link().is_some()));
     }
     assert_eq!((attached, detached, none), (vec![id(1)], 9, 10));
+}
+
+#[test]
+fn a_run_needs_a_node_system_whose_configuration_every_node_can_read() {
+    let run = Scenario::load(&example("mixed"))
+        .expect("valid")
+        .expand(None)
+        .expect("run");
+    let paths = Paths {
+        node_system: Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-node-system"),
+        ..Paths::simhost()
+    };
+    let missing = session::prepare(&run, &paths).expect_err("no node system");
+    assert_eq!(missing.kind(), "node-system-missing");
+
+    let paths = node_system("unreadable-defaults", "[node]\nno_such_key = 1\n");
+    let unreadable = session::prepare(&run, &paths).expect_err("unreadable defaults");
+    assert!(
+        matches!(unreadable, RunError::NodeConfig { node, .. } if node == id(1)),
+        "the first node: {unreadable:?}"
+    );
+    assert_eq!(unreadable.kind(), "defaults-toml-invalid");
 }
 
 #[test]

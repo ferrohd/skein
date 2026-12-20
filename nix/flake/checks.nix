@@ -87,6 +87,7 @@
             inherit pkgs;
             skeinSim = skeinPkgs.rust.packages.skein-sim;
             simhostModule = self.nixosModules.simhost;
+            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
           };
           eval-disabled = import ../tests/eval-disabled.nix {
             inherit pkgs;

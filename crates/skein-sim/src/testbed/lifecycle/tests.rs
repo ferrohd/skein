@@ -3,12 +3,14 @@
 
 //! Tests of building and removing the testbed, on fake ports.
 
+use std::collections::BTreeSet;
+
 use proptest::prelude::*;
 use skein_common::regulatory::Band;
 
 use super::*;
 use crate::scenario::EudLink;
-use crate::testbed::fakes::{Call, FakeMedium, FakeNamespaces, Recorder, ports};
+use crate::testbed::fakes::{Call, FakeContainers, FakeMedium, FakeNamespaces, Recorder, ports};
 
 fn id(n: u8) -> NodeId {
     NodeId::new(n).expect("test node ID")
@@ -23,11 +25,11 @@ fn two_nodes() -> Plan {
     Plan::of_nodes([(id(4), None), (id(1), Some(EudLink::Attached))])
 }
 
-/// The calls that build [`two_nodes`], in order, written from ADR-093's and ADR-096's order: the
-/// medium with the 4 radios' stations, then per node in ID order, its namespaces, its radios each
-/// moved in at once, its EUD link.
+/// The calls that build [`two_nodes`], in order, written from ADR-093's, ADR-096's and ADR-098's
+/// order: the medium with the 4 radios' stations, then per node in ID order, its namespaces, its
+/// radios each moved in at once, its EUD link; then the containers.
 fn building_two_nodes() -> Vec<Call> {
-    use Call::{AddEudLink, AddNamespace, CreateRadio, MoveRadio, StartMedium};
+    use Call::{AddEudLink, AddNamespace, CreateRadio, MoveRadio, StartContainer, StartMedium};
     let (node1, node4) = (Netns::Node(id(1)), Netns::Node(id(4)));
     vec![
         StartMedium(4),
@@ -43,6 +45,8 @@ fn building_two_nodes() -> Vec<Call> {
         MoveRadio(radio(4, Band::Mesh24), node4),
         CreateRadio(radio(4, Band::Mesh5)),
         MoveRadio(radio(4, Band::Mesh5), node4),
+        StartContainer(id(1)),
+        StartContainer(id(4)),
     ]
 }
 
@@ -55,7 +59,7 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 }
 
 #[test]
-fn up_starts_the_medium_builds_node_after_node_and_down_removes_it_all_in_reverse() {
+fn up_starts_the_medium_builds_node_after_node_boots_them_and_down_removes_it_all_in_reverse() {
     let recorder = Recorder::default();
     let up = block_on(up(&two_nodes(), ports(&recorder))).expect("up");
     assert_eq!(recorder.calls(), building_two_nodes());
@@ -64,6 +68,8 @@ fn up_starts_the_medium_builds_node_after_node_and_down_removes_it_all_in_revers
     assert_eq!(
         removal,
         [
+            Call::RemoveContainer(id(1)),
+            Call::RemoveContainer(id(4)),
             Call::DestroyRadios,
             Call::DeleteNamespace(Netns::Node(id(4))),
             Call::DeleteNamespace(Netns::Eud(id(1))),
@@ -73,10 +79,22 @@ fn up_starts_the_medium_builds_node_after_node_and_down_removes_it_all_in_revers
     );
 }
 
-/// What removing the testbed after `built` calls must do: destroy the radios, then remove the
-/// namespaces made in reverse, then stop the medium. A namespace whose creation failed was not
-/// made; a medium whose start failed is stopped all the same, in case it started half way.
+/// What removing the testbed after `built` calls must do: remove every container if any was asked
+/// to start, since they start together; destroy the radios, then remove the namespaces made in
+/// reverse, then stop the medium. A namespace whose creation failed was not made; a medium whose
+/// start failed is stopped all the same, in case it started half way.
 fn undoing(built: &[Call], failed: Call) -> Vec<Call> {
+    let started = built.iter().any(|c| matches!(c, Call::StartContainer(_)));
+    let containers = building_two_nodes()
+        .into_iter()
+        .filter(|_| started)
+        .filter_map(|call| {
+            if let Call::StartContainer(node) = call {
+                Some(Call::RemoveContainer(node))
+            } else {
+                None
+            }
+        });
     let made = built
         .iter()
         .filter(|&&call| call != failed)
@@ -87,11 +105,13 @@ fn undoing(built: &[Call], failed: Call) -> Vec<Call> {
                 None
             }
         });
-    let mut undo: Vec<Call> = made.collect();
-    undo.reverse();
-    undo.insert(0, Call::DestroyRadios);
-    undo.push(Call::StopMedium);
-    undo
+    let mut namespaces: Vec<Call> = made.collect();
+    namespaces.reverse();
+    containers
+        .chain([Call::DestroyRadios])
+        .chain(namespaces)
+        .chain([Call::StopMedium])
+        .collect()
 }
 
 #[test]
@@ -108,11 +128,14 @@ fn a_failure_at_any_step_removes_exactly_what_was_built_before_it() {
             Call::CreateRadio(radio) => Step::CreateRadio(radio),
             Call::MoveRadio(radio, _) => Step::MoveRadio(radio),
             Call::AddEudLink(node) => Step::AddEudLink(node),
+            Call::StartContainer(node) => Step::StartContainer(node),
             Call::DeleteNamespace(_)
             | Call::ListNamespaces
             | Call::DestroyRadios
             | Call::StopMedium
-            | Call::CleanMedium => unreachable!("not a building step"),
+            | Call::CleanMedium
+            | Call::RemoveContainer(_)
+            | Call::ListContainers => unreachable!("not a building step"),
         };
         assert_eq!(failed.step, expected_step, "step {k}");
         assert!(
@@ -157,10 +180,12 @@ fn a_rollback_that_fails_is_reported_with_the_failure_it_undoes() {
 #[test]
 fn removal_goes_on_past_steps_that_fail_and_reports_each() {
     for failing in [
+        vec![Call::RemoveContainer(id(4))],
         vec![Call::DestroyRadios],
         vec![Call::DeleteNamespace(Netns::Node(id(4)))],
         vec![Call::StopMedium],
         vec![
+            Call::RemoveContainer(id(1)),
             Call::DestroyRadios,
             Call::DeleteNamespace(Netns::Node(id(1))),
             Call::StopMedium,
@@ -175,6 +200,7 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
         let expected: Vec<Removal> = failing
             .iter()
             .map(|call| match call {
+                Call::RemoveContainer(node) => Removal::Container(*node),
                 Call::DestroyRadios => Removal::Radios,
                 Call::DeleteNamespace(netns) => Removal::Namespace(*netns),
                 Call::StopMedium => Removal::Medium,
@@ -184,14 +210,16 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
                 | Call::MoveRadio(..)
                 | Call::AddEudLink(_)
                 | Call::StartMedium(_)
-                | Call::CleanMedium) => unreachable!("{other:?}"),
+                | Call::CleanMedium
+                | Call::StartContainer(_)
+                | Call::ListContainers) => unreachable!("{other:?}"),
             })
             .collect();
         assert_eq!(reported, expected, "{failing:?}");
         let removal = &recorder.calls()[building_two_nodes().len()..];
         assert_eq!(
             removal.len(),
-            5,
+            7,
             "{failing:?}: every step tried: {removal:?}"
         );
     }
@@ -199,33 +227,37 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
 
 #[test]
 fn clean_removes_every_leftover_it_finds_and_reports_those_it_cannot() {
+    let containers = vec![id(3), id(9)];
     let leftovers = vec![Netns::Node(id(3)), Netns::Eud(id(3)), Netns::Node(id(9))];
-    let deleted: Vec<Call> = leftovers
-        .iter()
-        .map(|&n| Call::DeleteNamespace(n))
+    // Both listed first, then the containers removed before the namespaces they run in.
+    let removing: Vec<Call> = [Call::ListContainers, Call::ListNamespaces]
+        .into_iter()
+        .chain(containers.iter().map(|&n| Call::RemoveContainer(n)))
+        .chain(leftovers.iter().map(|&n| Call::DeleteNamespace(n)))
+        .chain([Call::CleanMedium])
         .collect();
-    let removing = |medium_left: bool| {
-        let mut calls = vec![Call::ListNamespaces];
-        calls.extend(deleted.iter().copied());
-        calls.push(Call::CleanMedium);
-        (calls, medium_left)
+    let clean_with = |recorder: &Recorder, medium_left: bool| {
+        let containers = FakeContainers::new(recorder, containers.clone());
+        let mut namespaces = FakeNamespaces::new(recorder, leftovers.clone());
+        let mut medium = FakeMedium::new(recorder, medium_left);
+        block_on(clean(&containers, &mut namespaces, &mut medium))
     };
     for medium_left in [false, true] {
         let recorder = Recorder::default();
-        let mut namespaces = FakeNamespaces::new(&recorder, leftovers.clone());
-        let mut medium = FakeMedium::new(&recorder, medium_left);
-        let found = block_on(clean(&mut namespaces, &mut medium)).expect("clean");
+        let found = clean_with(&recorder, medium_left).expect("clean");
         assert_eq!(
             found,
             Leftovers {
+                containers: containers.clone(),
                 namespaces: leftovers.clone(),
                 medium: medium_left,
             }
         );
-        assert_eq!((recorder.calls(), medium_left), removing(medium_left));
+        assert_eq!(recorder.calls(), removing, "medium left: {medium_left}");
     }
 
     for (failing, expected) in [
+        (Call::RemoveContainer(id(9)), Removal::Container(id(9))),
         (
             Call::DeleteNamespace(Netns::Eud(id(3))),
             Removal::Namespace(Netns::Eud(id(3))),
@@ -233,18 +265,33 @@ fn clean_removes_every_leftover_it_finds_and_reports_those_it_cannot() {
         (Call::CleanMedium, Removal::Medium),
     ] {
         let recorder = Recorder::failing([failing]);
-        let mut namespaces = FakeNamespaces::new(&recorder, leftovers.clone());
-        let mut medium = FakeMedium::new(&recorder, true);
-        let Err(CleanFailed::Remove(failures)) = block_on(clean(&mut namespaces, &mut medium))
-        else {
+        let Err(CleanFailed::Remove(failures)) = clean_with(&recorder, true) else {
             panic!("{failing:?}: clean succeeded");
         };
         assert_eq!(failures.first().step, expected);
         assert_eq!(failures.len(), 1);
         assert_eq!(
             recorder.calls(),
-            removing(true).0,
+            removing,
             "{failing:?}: the others still removed"
+        );
+    }
+
+    for (failing, listed) in [(Call::ListContainers, 1), (Call::ListNamespaces, 2)] {
+        let recorder = Recorder::failing([failing]);
+        let failed = clean_with(&recorder, true);
+        assert!(
+            matches!(
+                (&failed, failing),
+                (Err(CleanFailed::ListContainers(_)), Call::ListContainers)
+                    | (Err(CleanFailed::ListNamespaces(_)), Call::ListNamespaces)
+            ),
+            "{failing:?}: {failed:?}"
+        );
+        assert_eq!(
+            recorder.calls(),
+            removing[..listed],
+            "{failing:?}: nothing removed"
         );
     }
 }
@@ -285,5 +332,15 @@ proptest! {
         deleted.sort_unstable();
         prop_assert_eq!(added, deleted, "every namespace made is removed, and only those");
         prop_assert!(calls.contains(&Call::DestroyRadios), "radios left");
+        let removed: BTreeSet<NodeId> = calls
+            .iter()
+            .filter_map(|c| if let Call::RemoveContainer(n) = c { Some(*n) } else { None })
+            .collect();
+        let expected: BTreeSet<NodeId> = if calls.iter().any(|c| matches!(c, Call::StartContainer(_))) {
+            plan.nodes().iter().map(NodeBed::id).collect()
+        } else {
+            BTreeSet::new()
+        };
+        prop_assert_eq!(removed, expected, "every container is removed once one was started");
     }
 }

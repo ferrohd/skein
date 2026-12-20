@@ -1,14 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""VM test sim-testbed (S2.02a, S2.02b; ADR-090, ADR-093, ADR-096): skein-sim builds a run's testbed on simhost.
+"""VM test sim-testbed (S2.02a-c; ADR-090, ADR-093, ADR-096, ADR-098): skein-sim builds a run's testbed on simhost.
 
 wmediumd runs first, its stations the radios' 04 §9 MACs and one medium per band; a run ends with an error if it stops.
 
 Each node's network namespace `skein-<N>` holds its two hwsim radios, `skein-<N>-mesh24` and `skein-<N>-mesh5`, whose
 permanent addresses are the band's 04 §9 MAC, with one channel (no channel contexts) and no interface. A node with an
 EUD also holds its EUD port `usb0`, a veth whose other end is `eth0` in the namespace `skein-<N>-eud`, up while the EUD
-is attached. One run holds the testbed at a time; its teardown, or its death, leaves no radios, and every run starts
-from fresh ones.
+is attached. Each node's container `skein-<N>` boots the node system in that namespace, with its `node.toml` and the
+run's passphrase in `/persist/skein`. One run holds the testbed at a time; its teardown, or its death, leaves no
+radios, and every run starts from fresh radios and fresh containers.
 
 params: held (a scenario held until the test stops it), short (one of 5 s), nodes (node ID: attached, detached or
 none).
@@ -16,6 +17,8 @@ none).
 
 import json
 import re
+import shlex
+import time
 from datetime import timedelta
 
 UNIT = "skein-sim-run"
@@ -26,6 +29,14 @@ NODES = {int(node): eud for node, eud in params["nodes"].items()}
 DEBUGFS = "/sys/kernel/debug/ieee80211"
 UP = "testbed up"
 WMEDIUMD_CONFIG = "/run/wmediumd/wmediumd.cfg"
+# NixOS's container template (nixos-containers.nix) and what its start script makes.
+CONTAINER_FILES = (
+    "/etc/nixos-containers",
+    "/var/lib/nixos-containers",
+    "/nix/var/nix/profiles/per-container",
+    "/nix/var/nix/gcroots/per-container",
+)
+PASSPHRASE = "/persist/skein/mesh-passphrase"
 
 
 def mac(node: int, suffix: str) -> str:
@@ -63,13 +74,43 @@ def links_in(ns: str) -> dict[str, dict]:
     return {link["ifname"]: link for link in json.loads(machine.succeed(f"ip -n {ns} -j link show"))}
 
 
-def start(scenario: str) -> None:
+def start(scenario: str) -> float:
+    """Starts a run and waits until its testbed is up, containers booted; returns how long that took."""
+    began = time.monotonic()
     machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {scenario}")
     # This run's lines alone: the unit's journal also holds the earlier runs'.
     invocation = machine.succeed(f"systemctl show -p InvocationID --value {UNIT}").strip()
     machine.wait_until_succeeds(
-        f"journalctl _SYSTEMD_INVOCATION_ID={invocation} -o cat | grep -q '{UP}'", timeout=timedelta(seconds=60)
+        f"journalctl _SYSTEMD_INVOCATION_ID={invocation} -o cat | grep -q '{UP}'", timeout=timedelta(seconds=180)
     )
+    return time.monotonic() - began
+
+
+def inside(node: int, command: str) -> str:
+    """Runs a shell command in a node's container (nsenter into every namespace of its init), with its own tools."""
+    script = shlex.quote(f"PATH=/run/current-system/sw/bin; {command}")
+    return machine.succeed(f"nixos-container run skein-{node} -- /run/current-system/sw/bin/sh -c {script}")
+
+
+def containers() -> set[str]:
+    """The containers that run: machined's machines, and the template's units that are not stopped."""
+    machines = {line.split()[0] for line in machine.succeed("machinectl list --no-legend").splitlines() if line}
+    units = {
+        unit
+        for unit, _load, active, *_ in (
+            line.split()
+            for line in machine.succeed("systemctl list-units --all --plain --no-legend 'container@*'").splitlines()
+            if line
+        )
+        if active != "inactive"
+    }
+    return skein_names(" ".join(machines)) | units
+
+
+def container_files() -> set[str]:
+    return {
+        f"{d}/{name}" for d in CONTAINER_FILES for name in skein_names(machine.succeed(f"ls {d} 2>/dev/null || true"))
+    }
 
 
 def medium_running() -> bool:
@@ -78,6 +119,10 @@ def medium_running() -> bool:
 
 
 def nothing_left() -> None:
+    assert containers() == set(), containers()
+    assert container_files() == set(), container_files()
+    # The containers' journals stayed in their roots: no link into simhost's journal.
+    assert machine.succeed("find /var/log/journal -type l 2>/dev/null || true") == "", "journal links left"
     assert radios_anywhere() == set(), radios_anywhere()
     assert namespaces() == set(), namespaces()
     assert skein_names(machine.succeed("ls /sys/class/ieee80211")) == set()
@@ -97,7 +142,8 @@ with subtest("simhost starts with no radios and no namespaces of skein-sim's"):
     nothing_left()
 
 with subtest("a run builds every node's namespace with its two radios, and its EUD port if it has an EUD"):
-    start(HELD)
+    booted = start(HELD)
+    print(f"testbed of {len(NODES)} nodes up, containers booted, in {booted:.1f} s")
     assert namespaces() == {f"skein-{n}" for n in NODES} | {
         f"skein-{n}-eud" for n, eud in NODES.items() if eud != "none"
     }
@@ -141,6 +187,33 @@ with subtest("a run builds every node's namespace with its two radios, and its E
     root_links = {link["ifname"]: link.get("address", "") for link in json.loads(machine.succeed("ip -j link show"))}
     assert not any(address.startswith("02:73:00:") for address in root_links.values()), root_links
 
+with subtest("every node's container boots in its namespace and sees exactly its radios and its EUD port"):
+    running = containers()
+    assert running == {f"skein-{n}" for n in NODES} | {f"container@skein-{n}.service" for n in NODES}, running
+    passphrases: set[str] = set()
+    for node, eud in NODES.items():
+        machine.succeed(f"systemctl is-active --quiet container@skein-{node}")
+        radios = set(inside(node, "ls /sys/class/ieee80211").split())
+        assert radios == {f"skein-{node}-mesh24", f"skein-{node}-mesh5"}, (node, radios)
+        links = {link["ifname"] for link in json.loads(inside(node, "ip -j link show"))}
+        assert links == ({"lo"} if eud == "none" else {"lo", "usb0"}), (node, links)
+        node_toml = inside(node, "cat /persist/skein/node.toml")
+        assert node_toml == f"[node]\nid = {node}\n", (node, node_toml)
+        owner = inside(node, f"stat -c '%a %U' {PASSPHRASE}").strip()
+        assert owner == "600 root", (node, owner)
+        # The node may configure its network: CAP_NET_ADMIN (bit 12) in its bounding set, and its
+        # namespace's sysctls writable.
+        bounding = int(inside(node, "sed -n 's/^CapBnd:\\t//p' /proc/1/status"), 16)
+        assert bounding & (1 << 12), (node, hex(bounding))
+        inside(node, "cat /proc/sys/net/ipv4/ip_forward > /proc/sys/net/ipv4/ip_forward")
+        passphrases.add(inside(node, f"cat {PASSPHRASE}"))
+        # NixOS made the root's /var/empty immutable, which the teardown clears to remove the root.
+        assert "i" in machine.succeed(f"lsattr -d /var/lib/nixos-containers/skein-{node}/var/empty").split()[0]
+    (first_passphrase,) = passphrases
+    assert re.fullmatch(r"[A-Za-z0-9]{32}", first_passphrase), "32 letters and digits, the same on every node"
+    journal = machine.succeed("journalctl -u skein-sim-run -o cat")
+    assert first_passphrase not in journal, "the passphrase is never logged"
+
 with subtest("one run at a time"):
     refused = machine.fail(f"skein-sim run {SHORT} 2>&1")
     assert "another skein-sim run is active" in refused, refused
@@ -151,19 +224,25 @@ with subtest("stopping the run removes its testbed"):
     assert "stopped; testbed removed" in journal, journal
     nothing_left()
 
-with subtest("the next run starts from fresh radios"):
+with subtest("the next run starts from fresh radios, and its nodes get a new passphrase"):
     start(HELD)
     second_indexes = {index for node in NODES for _, index in radios_in(f"skein-{node}").values()}
     assert len(second_indexes) == 2 * len(NODES)
     assert first_indexes.isdisjoint(second_indexes), (first_indexes, second_indexes)
+    second_passphrase = inside(min(NODES), f"cat {PASSPHRASE}")
+    assert second_passphrase != first_passphrase
 
-with subtest("a killed run leaves no radios; the next run removes the namespaces and stops the wmediumd it left"):
+with subtest(
+    "a killed run leaves no radios; the next run removes its containers and namespaces, and stops its wmediumd"
+):
     killed(UNIT)
     # hwsim destroys a radio when the socket that made it closes.
     assert radios_anywhere() == set(), radios_anywhere()
+    assert containers() != set(), "a killed run cannot stop its containers"
     assert namespaces() != set(), "a killed run cannot remove its namespaces"
     assert medium_running(), "a killed run cannot stop its wmediumd"
     out = machine.succeed(f"skein-sim run {SHORT} 2>&1")
+    assert "removing a container an earlier run left" in out, out
     assert "removing a namespace an earlier run left" in out, out
     assert "stopping the medium an earlier run left" in out, out
     assert "the scenario's duration elapsed; testbed removed" in out, out
@@ -175,7 +254,10 @@ with subtest("clean removes what a killed run left"):
     left = namespaces()
     out = machine.succeed("skein-sim clean").splitlines()
     assert "stopped wmediumd and removed its configuration" in out, out
-    removed = {line.removeprefix("removed network namespace ") for line in out if line.startswith("removed ")}
+    assert [line for line in out if line.startswith("removed the container")] == [
+        f"removed the container of node {n}" for n in sorted(NODES)
+    ], out
+    removed = {line.removeprefix("removed network namespace ") for line in out if line.startswith("removed network")}
     assert removed == left, (out, left)
     nothing_left()
 

@@ -186,7 +186,8 @@ impl Passphrase {
         Ok(Self(secret))
     }
 
-    /// The secret, for the `wpa_supplicant` configuration and the gossip key derivation only.
+    /// The secret, for the `wpa_supplicant` configuration, the gossip key derivation and the
+    /// simulator's passphrase files (ADR-098) only.
     #[must_use]
     pub fn expose_secret(&self) -> &str {
         &self.0

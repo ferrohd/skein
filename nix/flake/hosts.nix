@@ -27,6 +27,17 @@
         modules = [
           self.nixosModules.simhost
           ../../hosts/simhost
+          # skein-sim and the system its node containers boot (ADR-098): the module cannot build
+          # either, so the flake passes them.
+          (
+            { config, ... }:
+            {
+              skein.simhost = {
+                package = self.packages.${config.nixpkgs.hostPlatform.system}.skein-sim;
+                nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
+              };
+            }
+          )
         ];
       };
     };
