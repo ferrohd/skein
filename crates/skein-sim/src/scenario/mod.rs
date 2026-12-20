@@ -101,7 +101,7 @@ pub enum ScenarioError {
     #[error("not a scenario file: {}", .0.message())]
     Toml(#[source] toml::de::Error),
     /// The values do not fit together; every problem found.
-    #[error("{} problem(s) in the scenario", .0.count())]
+    #[error("{} problem(s) in the scenario", .0.len())]
     Invalid(NonEmpty<Problem>),
 }
 
@@ -216,7 +216,8 @@ impl Scenario {
                 .into_iter()
                 .filter_map(RouteRef::check)
                 .collect();
-            NonEmpty::from_vec(problems)
+            NonEmpty::try_from_vec(problems)
+                .ok()
                 .map_or(Ok(parsed.scenario), |p| Err(ScenarioError::Invalid(p)))
         });
         checked.map_err(|error| LoadError::invalid(path, text, error))
@@ -247,7 +248,7 @@ impl Scenario {
                 .map(|(span, p)| Problem::at(span, ProblemKind::Traffic(p))),
         );
         let size = size(&nodes, raw.groups, raw.node_count).map_err(|p| problems.push(p));
-        if let Some(problems) = NonEmpty::from_vec(in_file_order(problems)) {
+        if let Ok(problems) = NonEmpty::try_from_vec(in_file_order(problems)) {
             return Err(ScenarioError::Invalid(problems));
         }
         let Ok(size) = size else {
@@ -468,7 +469,7 @@ fn size(
     node_count: Option<toml::Spanned<NodeCount>>,
 ) -> Result<Size, Problem> {
     let first_group = groups.first().map(toml::Spanned::span);
-    let groups = NonEmpty::from_vec(
+    let groups = NonEmpty::try_from_vec(
         groups
             .into_iter()
             .map(|g| {
@@ -481,7 +482,8 @@ fn size(
                 }
             })
             .collect(),
-    );
+    )
+    .ok();
     match (groups, node_count) {
         (None, None) => NodeCount::of_len(nodes.len())
             .map(|count| Size::Fixed { count })

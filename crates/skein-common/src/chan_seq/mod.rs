@@ -51,20 +51,21 @@ impl PairSequence {
 
     /// The operating pair: where the mesh starts and returns to (05 §3.4).
     #[must_use]
-    pub const fn operating(&self) -> Pair40 {
+    pub fn operating(&self) -> Pair40 {
         *self.pairs.first()
     }
 
     /// The radar move targets after the operating pair, in order.
     #[must_use]
     pub fn moves(&self) -> &[Pair40] {
-        self.pairs.rest()
+        // Never out of range: a sequence has at least one pair.
+        &self.pairs[1..]
     }
 
     /// The number of pairs.
     #[must_use]
-    pub const fn count(&self) -> NonZeroUsize {
-        self.pairs.count()
+    pub fn count(&self) -> NonZeroUsize {
+        self.pairs.len_nonzero()
     }
 
     /// All pairs in order, the operating pair first.

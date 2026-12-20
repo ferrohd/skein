@@ -201,7 +201,7 @@ fn clean_removes_every_leftover_it_finds_and_reports_those_it_cannot() {
         panic!("clean succeeded");
     };
     assert_eq!(failures.first().step, Removal::Namespace(Netns::Eud(id(3))));
-    assert_eq!(failures.count().get(), 1);
+    assert_eq!(failures.len(), 1);
     assert_eq!(recorder.calls()[1..], deleted, "the others still removed");
 }
 

@@ -38,3 +38,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-092](0092-scenario-events-and-traffic.md) | Scenario events and traffic: every kind with its targets, timelines checked, asserts with S2.13 | Accepted | 2026-12-20 |
 | [ADR-093](0093-sim-testbed.md) | skein-sim's testbed: names and addresses, radios told apart by address, one run at a time, rust-netlink | Accepted | 2026-12-20 |
 | [ADR-094](0094-strum-text-forms.md) | Text forms of enums derived with strum | Accepted | 2026-12-20 |
+| [ADR-095](0095-vec1-non-empty-lists.md) | Lists with at least one element are `vec1::Vec1` | Accepted | 2026-12-20 |

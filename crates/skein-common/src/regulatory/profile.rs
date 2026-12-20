@@ -413,7 +413,8 @@ impl TryFrom<Vec<Pair40>> for AllowedPairs {
         {
             return Err(ProfileError::DuplicatePair(dup));
         }
-        NonEmpty::from_vec(pairs)
+        NonEmpty::try_from_vec(pairs)
+            .ok()
             .map(Self)
             .ok_or(ProfileError::NoPairs)
     }
@@ -422,14 +423,14 @@ impl TryFrom<Vec<Pair40>> for AllowedPairs {
 impl AllowedPairs {
     /// The lowest pair.
     #[must_use]
-    pub const fn first(&self) -> Pair40 {
+    pub fn first(&self) -> Pair40 {
         *self.0.first()
     }
 
     /// The number of pairs.
     #[must_use]
-    pub const fn count(&self) -> NonZeroUsize {
-        self.0.count()
+    pub fn count(&self) -> NonZeroUsize {
+        self.0.len_nonzero()
     }
 
     /// The pairs in canonical order.
