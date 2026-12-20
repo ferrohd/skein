@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The systems the testbed drives, one trait each (AGENTS.md: external systems behind ports): hwsim
-//! and nl80211 for radios, the namespace files for network namespaces, rtnetlink for links.
+//! and nl80211 for radios, the namespace files for network namespaces, rtnetlink for links,
+//! wmediumd for the medium.
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -10,8 +11,11 @@ use std::future::Future;
 use std::io;
 
 use thiserror::Error;
+use tokio::sync::oneshot;
 
 use super::plan::{EudVeth, Netns, Radio};
+use super::systemd::SystemdError;
+use super::wmediumd::WmediumdConfig;
 
 /// A radio's wiphy index, which nl80211 names it by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,6 +64,55 @@ pub trait Links {
     -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
+/// The medium between the radios: wmediumd (08 §2.3).
+pub trait Medium {
+    /// Starts the medium with `config`. The watch completes if the medium stops before
+    /// [`Self::stop`] stops it.
+    fn start(
+        &mut self,
+        config: &WmediumdConfig,
+    ) -> impl Future<Output = Result<MediumWatch, PortError>> + Send;
+
+    /// Stops the medium and removes its configuration; a medium that does not run is left as it is.
+    fn stop(&mut self) -> impl Future<Output = Result<(), PortError>> + Send;
+
+    /// Stops a medium an earlier run left running and removes its configuration; returns whether
+    /// there was anything to remove.
+    fn clean(&mut self) -> impl Future<Output = Result<bool, PortError>> + Send;
+}
+
+/// Completes when the medium stops: [`MediumWatch::stopped`]. The other end, a [`MediumAlarm`],
+/// tells it; so does dropping the alarm.
+#[derive(Debug)]
+#[must_use = "the watch is how a run learns that its medium stopped"]
+pub struct MediumWatch(oneshot::Receiver<()>);
+
+/// Tells a [`MediumWatch`] that its medium stopped.
+#[derive(Debug)]
+pub struct MediumAlarm(oneshot::Sender<()>);
+
+impl MediumWatch {
+    /// A watch and its alarm.
+    pub fn new() -> (MediumAlarm, Self) {
+        let (alarm, watch) = oneshot::channel();
+        (MediumAlarm(alarm), Self(watch))
+    }
+
+    /// Waits until the medium stops.
+    pub async fn stopped(&mut self) {
+        // A dropped alarm means the same: nothing watches the medium any more.
+        let _ = (&mut self.0).await;
+    }
+}
+
+impl MediumAlarm {
+    /// The medium stopped.
+    pub fn ring(self) {
+        // A watch that is gone has nobody to tell.
+        let _ = self.0.send(());
+    }
+}
+
 /// Why a port could not do what it was asked.
 #[derive(Debug, Error)]
 pub enum PortError {
@@ -88,6 +141,12 @@ pub enum PortError {
     /// does so without an error).
     #[error("the name {0} is taken")]
     NameTaken(Radio),
+    /// systemd did not do what it was asked.
+    #[error("systemd")]
+    Systemd(#[from] SystemdError),
+    /// A unit that should be stopped runs: something other than skein-sim started it.
+    #[error("{0} is already running")]
+    AlreadyRunning(&'static str),
 }
 
 impl PortError {
@@ -101,6 +160,8 @@ impl PortError {
             Self::Task(_) => "task",
             Self::NoReply => "no-reply",
             Self::NameTaken(_) => "name-taken",
+            Self::Systemd(e) => e.kind(),
+            Self::AlreadyRunning(_) => "already-running",
         }
     }
 

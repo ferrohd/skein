@@ -64,7 +64,13 @@ the configuration skein-sim writes to `/run/wmediumd/wmediumd.cfg`. For each sce
 hwsim's generic netlink, fills each node's namespace, writes each node's `node.toml`, starts wmediumd and the
 containers, and removes it all at the end, so every scenario starts from fresh radios (DFS state lives in each wiphy).
 
-`skein-sim run <scenario> [--nodes N]` builds node N's part of the testbed (ADR-093):
+`skein-sim run <scenario> [--nodes N]` first starts wmediumd (ADR-096):
+- **Stations:** the radios' 04 §9 MACs, node by node.
+- **Media:** one per band, so one band's airtime never delays the other's frames.
+- **Links:** none yet; every link starts at wmediumd's default SNR until S2.08 sets it.
+
+The unit's start ends once wmediumd listens on its socket, so the radios made next go through it. Then it builds node
+N's part of the testbed (ADR-093):
 - **Namespace:** `skein-<N>`.
 - **Radios:** `skein-<N>-mesh24` and `skein-<N>-mesh5`. Each radio's permanent address is the band's 04 §9 MAC,
   which is how the node tells them apart, since hwsim radios support every band. They have one channel and no
@@ -73,7 +79,9 @@ containers, and removes it all at the end, so every scenario starts from fresh r
   `eth0` (`02:73:00:NN:00:0F`) in the namespace `skein-<N>-eud`, up while the EUD is attached.
 
 One run holds simhost at a time. It holds the testbed for the scenario's duration or until SIGINT or SIGTERM, then
-removes it; a killed run leaves no radios, and the next run, or `skein-sim clean`, removes its namespaces.
+removes it and stops wmediumd. If wmediumd stops during a run, hwsim gives every radio its perfect medium, so the run
+ends at once with an error. A killed run leaves no radios; the next run, or `skein-sim clean`, removes its namespaces
+and stops its wmediumd. skein-sim controls the units over D-Bus (ADR-097).
 
 Consequences of the shared simhost kernel:
 - `fast_repair` is global to all simulated nodes; with/without comparisons (T3, T12) run the scenario once per setting.
@@ -118,9 +126,11 @@ Consequences of the shared simhost kernel:
   - **No HE rates** (above).
   - **Contention:** every attempt costs DIFS plus its airtime. A failed attempt adds an ACK, a retry adds a backoff,
     and a successful frame pays neither, so throughput is above hardware's.
-  - **One airtime per medium:** a frame starts after the queued frames of every station of its medium. The
-    configuration groups stations into media (`ifaces.medium_array`); without it, every station of every channel and
-    band shares one medium.
+  - **One airtime per medium:** a frame starts after the queued frames of every station of its medium, whatever
+    their distance. skein-sim gives each band its own medium (ADR-096, #211); without the grouping every station of
+    every channel and band would share one. Within a band there is no spatial reuse, and no hidden-terminal
+    collisions. A scenario whose nodes have different mesh names, and so perhaps different `mesh5` pairs, still
+    shares one `mesh5` medium.
 - Fidelity: good for routing, timers, control overhead, multicast, QoS logic, failover/fast-repair, gateway selection
   and DFS coordination; not for absolute range/throughput. Link models are calibrated with WPR and conducted-bench
   measurements (HW-M2/M3).

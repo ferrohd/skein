@@ -42,6 +42,11 @@ netlink-packet-core = "0.9.0"
 netlink-packet-generic = "0.5.0"
 rtnetlink = "0.24.0"
 nix = { version = "0.31.4", default-features = false }
+# systemd over D-Bus (S2.02b, ADR-097): skein-sim starts and stops units through its own proxy.
+zbus = { version = "6.8.0", default-features = false, features = [
+  "proxy",
+  "tokio",
+] }
 
 # Lint policy (AGENTS.md "Rust"). Levels are `warn` so local work is not blocked; the checks deny every warning
 # (CARGO_BUILD_WARNINGS=deny). Per-item exceptions use `#[expect(lint, reason = "…")]`.

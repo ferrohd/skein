@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 63ef91b56400a15b8fab98e1066e76bdebc200f41b99b78fe791f4e88dbc9d37 # shrinks to plan = Plan { nodes: [NodeBed { id: NodeId(1), eud: None }] }, pick = Index(0)
+cc edba612209d0ea6809e92bfc47f28aa62e968dda8d6130f3064258bfb06d4d02 # shrinks to plan = Plan { nodes: [NodeBed { id: NodeId(1), eud: None }] }, pick = Index(8384883669867978008)

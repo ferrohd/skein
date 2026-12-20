@@ -12,7 +12,8 @@ use skein_common::config::NodeId;
 
 use super::lifecycle::Ports;
 use super::plan::{EudVeth, Netns, Radio};
-use super::ports::{Links, Namespaces, PortError, Radios, Wiphy};
+use super::ports::{Links, Medium, MediumAlarm, MediumWatch, Namespaces, PortError, Radios, Wiphy};
+use super::wmediumd::WmediumdConfig;
 
 /// A call to a port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,13 +25,18 @@ pub(super) enum Call {
     MoveRadio(Radio, Netns),
     DestroyRadios,
     AddEudLink(NodeId),
+    /// With the number of stations of the configuration.
+    StartMedium(usize),
+    StopMedium,
+    CleanMedium,
 }
 
-/// The log of the calls, and the calls that fail.
+/// The log of the calls, the calls that fail, and the alarm of the medium started last.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Recorder {
     calls: Arc<Mutex<Vec<Call>>>,
     failing: Arc<Vec<Call>>,
+    alarm: Arc<Mutex<Option<MediumAlarm>>>,
 }
 
 impl Recorder {
@@ -39,6 +45,19 @@ impl Recorder {
         Self {
             calls: Arc::default(),
             failing: Arc::new(failing.into_iter().collect()),
+            alarm: Arc::default(),
+        }
+    }
+
+    /// The medium stops by itself, as a killed wmediumd does.
+    pub(super) fn stop_medium(&self) {
+        if let Some(alarm) = self
+            .alarm
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            alarm.ring();
         }
     }
 
@@ -146,8 +165,55 @@ impl Links for FakeLinks {
     }
 }
 
+/// Fake wmediumd: `clean` finds `leftover`.
+#[derive(Debug)]
+pub(super) struct FakeMedium {
+    recorder: Recorder,
+    leftover: bool,
+}
+
+impl FakeMedium {
+    pub(super) fn new(recorder: &Recorder, leftover: bool) -> Self {
+        Self {
+            recorder: recorder.clone(),
+            leftover,
+        }
+    }
+}
+
+impl Medium for FakeMedium {
+    fn start(
+        &mut self,
+        config: &WmediumdConfig,
+    ) -> impl Future<Output = Result<MediumWatch, PortError>> + Send {
+        let started = self
+            .recorder
+            .record(Call::StartMedium(config.stations().count()));
+        ready(started.map(|()| {
+            let (alarm, watch) = MediumWatch::new();
+            *self
+                .recorder
+                .alarm
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(alarm);
+            watch
+        }))
+    }
+
+    fn stop(&mut self) -> impl Future<Output = Result<(), PortError>> + Send {
+        ready(self.recorder.record(Call::StopMedium))
+    }
+
+    fn clean(&mut self) -> impl Future<Output = Result<bool, PortError>> + Send {
+        let leftover = self.leftover;
+        ready(self.recorder.record(Call::CleanMedium).map(|()| leftover))
+    }
+}
+
 /// Fake ports recording into `recorder`.
-pub(super) fn ports(recorder: &Recorder) -> Ports<FakeRadios, FakeNamespaces, FakeLinks> {
+pub(super) fn ports(
+    recorder: &Recorder,
+) -> Ports<FakeRadios, FakeNamespaces, FakeLinks, FakeMedium> {
     Ports {
         radios: FakeRadios {
             recorder: recorder.clone(),
@@ -157,5 +223,6 @@ pub(super) fn ports(recorder: &Recorder) -> Ports<FakeRadios, FakeNamespaces, Fa
         links: FakeLinks {
             recorder: recorder.clone(),
         },
+        medium: FakeMedium::new(recorder, false),
     }
 }

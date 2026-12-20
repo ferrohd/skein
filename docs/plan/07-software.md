@@ -304,7 +304,7 @@ return (ADR-064, N16).
 
 ### 6.2 Common stack
 tokio, tracing (+ journald), serde/toml, prost, axum + askama + htmx, prometheus-client, clap, thiserror/anyhow,
-netlink crates (`neli`, `wl-nl80211`, `netlink-packet-*`, `genetlink`, `rtnetlink`) plus a small batman-adv generic-netlink module,
+netlink crates (`neli`, `wl-nl80211`, `netlink-packet-*`, `genetlink`, `rtnetlink`), `zbus` (skein-sim's systemd control, ADR-097) plus a small batman-adv generic-netlink module,
 nftables JSON, wpa_supplicant control-socket client, gstreamer-rs, libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf,
 quick-xml, sd-notify (watchdog). This is the starting point, not a closed list: further crates are added once they
 pass the ADR-081 vetting (fit, guarantees, boundary, health, cost). Every dependency is declared once in the root

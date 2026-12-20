@@ -8,7 +8,7 @@ use skein_common::regulatory::Band;
 
 use super::*;
 use crate::scenario::EudLink;
-use crate::testbed::fakes::{Call, FakeNamespaces, Recorder, ports};
+use crate::testbed::fakes::{Call, FakeMedium, FakeNamespaces, Recorder, ports};
 
 fn id(n: u8) -> NodeId {
     NodeId::new(n).expect("test node ID")
@@ -23,12 +23,14 @@ fn two_nodes() -> Plan {
     Plan::of_nodes([(id(4), None), (id(1), Some(EudLink::Attached))])
 }
 
-/// The calls that build [`two_nodes`], in order, written from ADR-093's order: per node in ID
-/// order, its namespaces, its radios each moved in at once, its EUD link.
+/// The calls that build [`two_nodes`], in order, written from ADR-093's and ADR-096's order: the
+/// medium with the 4 radios' stations, then per node in ID order, its namespaces, its radios each
+/// moved in at once, its EUD link.
 fn building_two_nodes() -> Vec<Call> {
-    use Call::{AddEudLink, AddNamespace, CreateRadio, MoveRadio};
+    use Call::{AddEudLink, AddNamespace, CreateRadio, MoveRadio, StartMedium};
     let (node1, node4) = (Netns::Node(id(1)), Netns::Node(id(4)));
     vec![
+        StartMedium(4),
         AddNamespace(node1),
         AddNamespace(Netns::Eud(id(1))),
         CreateRadio(radio(1, Band::Mesh24)),
@@ -53,7 +55,7 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 }
 
 #[test]
-fn up_builds_node_after_node_and_down_removes_the_radios_then_the_namespaces_in_reverse() {
+fn up_starts_the_medium_builds_node_after_node_and_down_removes_it_all_in_reverse() {
     let recorder = Recorder::default();
     let up = block_on(up(&two_nodes(), ports(&recorder))).expect("up");
     assert_eq!(recorder.calls(), building_two_nodes());
@@ -66,12 +68,14 @@ fn up_builds_node_after_node_and_down_removes_the_radios_then_the_namespaces_in_
             Call::DeleteNamespace(Netns::Node(id(4))),
             Call::DeleteNamespace(Netns::Eud(id(1))),
             Call::DeleteNamespace(Netns::Node(id(1))),
+            Call::StopMedium,
         ]
     );
 }
 
 /// What removing the testbed after `built` calls must do: destroy the radios, then remove the
-/// namespaces made in reverse. A namespace whose creation failed was not made.
+/// namespaces made in reverse, then stop the medium. A namespace whose creation failed was not
+/// made; a medium whose start failed is stopped all the same, in case it started half way.
 fn undoing(built: &[Call], failed: Call) -> Vec<Call> {
     let made = built
         .iter()
@@ -86,6 +90,7 @@ fn undoing(built: &[Call], failed: Call) -> Vec<Call> {
     let mut undo: Vec<Call> = made.collect();
     undo.reverse();
     undo.insert(0, Call::DestroyRadios);
+    undo.push(Call::StopMedium);
     undo
 }
 
@@ -98,13 +103,16 @@ fn a_failure_at_any_step_removes_exactly_what_was_built_before_it() {
             panic!("step {k} ({failing:?}) failed, yet the testbed came up");
         };
         let expected_step = match failing {
+            Call::StartMedium(_) => Step::StartMedium,
             Call::AddNamespace(netns) => Step::AddNamespace(netns),
             Call::CreateRadio(radio) => Step::CreateRadio(radio),
             Call::MoveRadio(radio, _) => Step::MoveRadio(radio),
             Call::AddEudLink(node) => Step::AddEudLink(node),
-            Call::DeleteNamespace(_) | Call::ListNamespaces | Call::DestroyRadios => {
-                unreachable!("not a building step")
-            }
+            Call::DeleteNamespace(_)
+            | Call::ListNamespaces
+            | Call::DestroyRadios
+            | Call::StopMedium
+            | Call::CleanMedium => unreachable!("not a building step"),
         };
         assert_eq!(failed.step, expected_step, "step {k}");
         assert!(
@@ -138,10 +146,11 @@ fn a_rollback_that_fails_is_reported_with_the_failure_it_undoes() {
     assert_eq!(failed.step, Step::CreateRadio(radio(4, Band::Mesh5)));
     let rollback: Vec<Removal> = failed.rollback.iter().map(|f| f.step).collect();
     assert_eq!(rollback, [Removal::Namespace(Netns::Eud(id(1)))]);
-    // The namespaces after the one that failed were removed all the same.
+    // The namespaces after the one that failed were removed all the same, then the medium stopped.
+    let calls = recorder.calls();
     assert_eq!(
-        recorder.calls().last(),
-        Some(&Call::DeleteNamespace(Netns::Node(id(1))))
+        calls[calls.len().saturating_sub(2)..],
+        [Call::DeleteNamespace(Netns::Node(id(1))), Call::StopMedium]
     );
 }
 
@@ -150,9 +159,11 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
     for failing in [
         vec![Call::DestroyRadios],
         vec![Call::DeleteNamespace(Netns::Node(id(4)))],
+        vec![Call::StopMedium],
         vec![
             Call::DestroyRadios,
             Call::DeleteNamespace(Netns::Node(id(1))),
+            Call::StopMedium,
         ],
     ] {
         let recorder = Recorder::failing(failing.clone());
@@ -166,18 +177,21 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
             .map(|call| match call {
                 Call::DestroyRadios => Removal::Radios,
                 Call::DeleteNamespace(netns) => Removal::Namespace(*netns),
+                Call::StopMedium => Removal::Medium,
                 other @ (Call::AddNamespace(_)
                 | Call::ListNamespaces
                 | Call::CreateRadio(_)
                 | Call::MoveRadio(..)
-                | Call::AddEudLink(_)) => unreachable!("{other:?}"),
+                | Call::AddEudLink(_)
+                | Call::StartMedium(_)
+                | Call::CleanMedium) => unreachable!("{other:?}"),
             })
             .collect();
         assert_eq!(reported, expected, "{failing:?}");
         let removal = &recorder.calls()[building_two_nodes().len()..];
         assert_eq!(
             removal.len(),
-            4,
+            5,
             "{failing:?}: every step tried: {removal:?}"
         );
     }
@@ -186,23 +200,53 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
 #[test]
 fn clean_removes_every_leftover_it_finds_and_reports_those_it_cannot() {
     let leftovers = vec![Netns::Node(id(3)), Netns::Eud(id(3)), Netns::Node(id(9))];
-    let recorder = Recorder::default();
-    let mut namespaces = FakeNamespaces::new(&recorder, leftovers.clone());
-    assert_eq!(block_on(clean(&mut namespaces)).expect("clean"), leftovers);
     let deleted: Vec<Call> = leftovers
         .iter()
         .map(|&n| Call::DeleteNamespace(n))
         .collect();
-    assert_eq!(recorder.calls()[1..], deleted);
-
-    let recorder = Recorder::failing([Call::DeleteNamespace(Netns::Eud(id(3)))]);
-    let mut namespaces = FakeNamespaces::new(&recorder, leftovers.clone());
-    let Err(CleanFailed::Remove(failures)) = block_on(clean(&mut namespaces)) else {
-        panic!("clean succeeded");
+    let removing = |medium_left: bool| {
+        let mut calls = vec![Call::ListNamespaces];
+        calls.extend(deleted.iter().copied());
+        calls.push(Call::CleanMedium);
+        (calls, medium_left)
     };
-    assert_eq!(failures.first().step, Removal::Namespace(Netns::Eud(id(3))));
-    assert_eq!(failures.len(), 1);
-    assert_eq!(recorder.calls()[1..], deleted, "the others still removed");
+    for medium_left in [false, true] {
+        let recorder = Recorder::default();
+        let mut namespaces = FakeNamespaces::new(&recorder, leftovers.clone());
+        let mut medium = FakeMedium::new(&recorder, medium_left);
+        let found = block_on(clean(&mut namespaces, &mut medium)).expect("clean");
+        assert_eq!(
+            found,
+            Leftovers {
+                namespaces: leftovers.clone(),
+                medium: medium_left,
+            }
+        );
+        assert_eq!((recorder.calls(), medium_left), removing(medium_left));
+    }
+
+    for (failing, expected) in [
+        (
+            Call::DeleteNamespace(Netns::Eud(id(3))),
+            Removal::Namespace(Netns::Eud(id(3))),
+        ),
+        (Call::CleanMedium, Removal::Medium),
+    ] {
+        let recorder = Recorder::failing([failing]);
+        let mut namespaces = FakeNamespaces::new(&recorder, leftovers.clone());
+        let mut medium = FakeMedium::new(&recorder, true);
+        let Err(CleanFailed::Remove(failures)) = block_on(clean(&mut namespaces, &mut medium))
+        else {
+            panic!("{failing:?}: clean succeeded");
+        };
+        assert_eq!(failures.first().step, expected);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(
+            recorder.calls(),
+            removing(true).0,
+            "{failing:?}: the others still removed"
+        );
+    }
 }
 
 /// Plans of up to 6 nodes among the first 20 IDs, each with no EUD, an attached or a detached one.

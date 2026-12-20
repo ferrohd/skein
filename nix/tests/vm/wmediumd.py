@@ -1,17 +1,19 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""VM test wmediumd (S1.11, S2.18-S2.20; ADR-063, ADR-087, ADR-088, ADR-089): the simulator's medium. The pinned Mininet-WiFi
-fork of wmediumd, with Skein's patches, mediates the frames of the simulator's patched mac80211_hwsim radios
-(channels=1, 08 §2.1). Its wserver socket changes a link at runtime in each of its three modes: SNR_UPDATE and
-ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE (08 §2.3). Rate control follows the SNR at HT and VHT rates in
-the 04 §4.1 configuration, keeps learning under Block Ack sessions, and unicast management frames follow the link.
+"""VM test wmediumd (S1.11, S2.18-S2.20, S2.02b; ADR-063, ADR-087-ADR-089, ADR-096): the simulator's medium.
+
+The pinned Mininet-WiFi fork of wmediumd, with Skein's patches, mediates the frames of the simulator's patched
+mac80211_hwsim radios (channels=1, 08 §2.1). Its wserver socket changes a link at runtime in each of its three modes:
+SNR_UPDATE and ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE (08 §2.3). Rate control follows the SNR at HT and
+VHT rates in the 04 §4.1 configuration, keeps learning under Block Ack sessions, and unicast management frames follow
+the link. With one medium per band a busy mesh5 link no longer delays mesh24's frames (#211).
 
 Nodes A and B form an open HT 802.11s mesh on channel 11 from two network namespaces, so their frames cross the medium;
 node C is on channel 6. Nodes D and E (namespace e) run Skein's wpa_supplicant with the 04 §4.1 configuration: mesh24
 on 1+5 and mesh5 on the DFS pair 100+104.
 
 params: version (the pinned wmediumd), stations (a, b, c, d24, e24, d5, e5: their interface MACs), configs (snr,
-errprob, path_loss: wmediumd configuration files), meshes (mesh24, mesh5: wpa_supplicant configuration files), wserver
+snr-bands, errprob, path_loss: wmediumd configuration files), meshes (mesh24, mesh5: wpa_supplicant configuration files), wserver
 (the client script, wserver.py), kernel_release (of the kernel the machine boots).
 """
 
@@ -54,6 +56,13 @@ BEST_RATES = {
     ("mesh5", 40): {Rate("VHT", 40, 9, 4), Rate("VHT", 40, 8, 4)},  # 800, 720
     ("mesh5", 35): {Rate("VHT", 40, 7, 4), Rate("VHT", 40, 6, 4)},  # 600, 540
 }
+
+
+# E's addresses on D -> E's two links; mesh5's iperf3 server listens on a port of its own.
+MESH24_E, MESH5_E, MESH5_PORT = "198.51.100.2", "203.0.113.2", 5202
+# How much a busy mesh5 may lengthen mesh24's round trip. Measured 2026-12-20: 0.70 -> 45 ms in one medium, 0.65 ->
+# 0.53 ms in one medium per band; the bounds leave room on both sides.
+SLOWED, UNCHANGED = 10, 2
 
 
 def ns_prefix(ns: str | None) -> str:
@@ -166,6 +175,35 @@ def settles_at_best_rate(mesh: str, snr: int, iface: str, peer: str, address: st
     rate = best_rate(iface, peer)
     print(f"{mesh} at {snr} dB: {rate}")
     assert rate in BEST_RATES[mesh, snr], f"{mesh} at {snr} dB: {rate}, not one of {BEST_RATES[mesh, snr]}"
+
+
+def rtt(address: str) -> float:
+    """The median round trip of 40 pings from D to E's `address`, 0.1 s apart, in ms."""
+    out = machine.succeed(f"ping -c 40 -i 0.1 -W 2 {address}")
+    times = sorted(float(t) for t in re.findall(r"time=([0-9.]+) ms", out))
+    assert len(times) >= 30, out
+    return times[len(times) // 2]
+
+
+def mesh5_rates(rates: str) -> None:
+    """Sets D's and E's mesh5 rate mask; none resets it."""
+    machine.succeed(f"iw dev wlan5 set bitrates {rates}", f"ip netns exec e iw dev wlan6 set bitrates {rates}")
+
+
+def mesh24_beside_busy_mesh5() -> tuple[float, float]:
+    """mesh24's round trip alone, then while mesh5 fills its airtime (#211), in ms. mesh5 sends at 6 Mb/s OFDM alone:
+    few frames, ~2 ms each, which fill the airtime and leave wmediumd's CPU alone. In the VM that CPU, not airtime,
+    limits a fast link's throughput (11 Mb/s at HT MCS 15, measured 2026-12-20), so the throughput of a bulk flow
+    shows wmediumd's load, not the medium; a frame's wait behind another band's airtime shows in its round trip."""
+    alone = rtt(MESH24_E)
+    mesh5_rates("legacy-5 6 ht-mcs-5 vht-mcs-5")
+    machine.succeed(f"systemd-run --unit=mesh5-load --collect iperf3 -c {MESH5_E} -p {MESH5_PORT} -t 10")
+    machine.sleep(2)
+    beside = rtt(MESH24_E)
+    machine.wait_until_fails("systemctl is-active --quiet mesh5-load", timeout=timedelta(seconds=30))
+    mesh5_rates("")
+    print(f"mesh24 round trip: {alone:.2f} ms alone, {beside:.2f} ms beside a busy mesh5")
+    return alone, beside
 
 
 def capture(name: str, ns: str | None, iface: str, pcap: str, expression: str) -> None:
@@ -333,10 +371,23 @@ with subtest("mesh5: at 35 dB rate control settles at VHT MCS 6-7 on 4 streams (
     lower_snr(D5, E5, 35, "203.0.113.2")
     settles_at_best_rate("mesh5", 35, "wlan5", E5, "203.0.113.2")
 
+with subtest("one medium for every station (no medium_array): a busy mesh5 link slows mesh24 (#211)"):
+    set_snr(D24, E24, 40)
+    set_snr(D5, E5, 40)
+    machine.succeed(f"ip netns exec e iperf3 -s -D -p {MESH5_PORT}")
+    shared = mesh24_beside_busy_mesh5()
+    assert shared[1] > SLOWED * shared[0], shared
+
 with subtest("stopping wmediumd removes the socket and hands the radios to the perfect medium"):
     # stop_wmediumd also checks that the medium never fell back while clients came and went.
     stop_wmediumd("snr")
     assert FALLBACK in kernel_log_since("snr")
+
+with subtest("one medium per band (ADR-096): a busy mesh5 link leaves mesh24 as it was (#211)"):
+    start_wmediumd("snr-bands")
+    bands = mesh24_beside_busy_mesh5()
+    stop_wmediumd("snr-bands")
+    assert bands[1] < UNCHANGED * bands[0], bands
 
 with subtest("error-probability mode, HT mesh: ERRPROB_UPDATE cuts and restores the link"):
     # No rate fails here, so rate control reaches 2-stream MCS 12-15, which the kernel received only once S2.19 gave it a
