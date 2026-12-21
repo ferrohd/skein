@@ -51,6 +51,9 @@ let
   strictCheckArgs = checkArgs // {
     cargoArtifacts = craneLib.buildDepsOnly checkArgs;
     CARGO_BUILD_WARNINGS = "deny";
+    # Nothing builds on a check's target directory, so it is not installed: installed, it made each output reference
+    # the toolchain and the dependency build, a closure of about 1.6 GiB for an output of a few MiB.
+    doInstallCargoArtifacts = false;
   };
 
   binary =
