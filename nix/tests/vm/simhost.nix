@@ -37,7 +37,10 @@ in
 pkgs.testers.runNixOSTest {
   name = "simhost";
   nodes.machine = {
-    imports = [ simhostModule ];
+    imports = [
+      simhostModule
+      ./simhost-size.nix
+    ];
     skein.simhost = {
       enable = true;
       inherit radios;

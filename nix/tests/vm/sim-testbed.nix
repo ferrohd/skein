@@ -35,7 +35,10 @@ in
 pkgs.testers.runNixOSTest {
   name = "sim-testbed";
   nodes.machine = {
-    imports = [ simhostModule ];
+    imports = [
+      simhostModule
+      ./simhost-size.nix
+    ];
     skein.simhost = {
       enable = true;
       package = skeinSim;
