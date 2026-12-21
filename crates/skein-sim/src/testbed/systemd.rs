@@ -8,8 +8,9 @@
 //! for `Type=notify`, its readiness).
 
 use std::fmt;
+use std::pin::pin;
 
-use futures::StreamExt as _;
+use futures::{Stream, StreamExt as _};
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -128,32 +129,19 @@ impl Systemd {
 
     async fn job(&self, unit: &str, job: Job) -> Result<(), SystemdError> {
         // Listening first, so the signal of a job that ends at once is not missed.
-        let mut removed = self.manager.receive_job_removed().await?;
+        let removed = self.manager.receive_job_removed().await?;
         let path = match job {
             Job::Start => self.manager.start_unit(unit, JOB_MODE).await?,
             Job::Stop => self.manager.stop_unit(unit, JOB_MODE).await?,
         };
-        while let Some(signal) = removed.next().await {
+        let signals = removed.map(|signal| {
             let args = signal.args()?;
-            if *args.job() != path {
-                continue;
-            }
-            let result = args.result().clone();
-            if result == DONE {
-                return Ok(());
-            }
-            let unit_result = self.service_result(unit).await.ok();
-            return Err(SystemdError::Job {
-                job,
-                unit: unit.to_owned(),
-                result,
-                unit_result,
-            });
-        }
-        Err(SystemdError::NoJobResult {
-            job,
-            unit: unit.to_owned(),
+            Ok((args.job().clone(), args.result().clone()))
+        });
+        job_ended(job, unit, &path, signals, async || {
+            self.service_result(unit).await.ok()
         })
+        .await
     }
 
     /// Why a service last stopped, to explain a job that failed.
@@ -167,6 +155,44 @@ impl Systemd {
             .result()
             .await?)
     }
+}
+
+/// How `job` of `unit` ended, from the manager's `JobRemoved` signals (`(job, result)`), `path`
+/// being the job's object. A job that did not end `done` is explained by `explain`, which is awaited
+/// only once the signals are dropped: zbus queues at most 64 messages per stream and its reader
+/// waits for room (zbus 6.8, `Connection`), so signals left unread while another reply is awaited
+/// hold that reply back, and with it every reply on the connection.
+async fn job_ended(
+    job: Job,
+    unit: &str,
+    path: &OwnedObjectPath,
+    signals: impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>>,
+    explain: impl AsyncFnOnce() -> Option<String>,
+) -> Result<(), SystemdError> {
+    let result = {
+        let mut signals = pin!(signals);
+        loop {
+            let Some(signal) = signals.next().await else {
+                return Err(SystemdError::NoJobResult {
+                    job,
+                    unit: unit.to_owned(),
+                });
+            };
+            let (ended, result) = signal?;
+            if ended == *path {
+                break result;
+            }
+        }
+    };
+    if result == DONE {
+        return Ok(());
+    }
+    Err(SystemdError::Job {
+        job,
+        unit: unit.to_owned(),
+        result,
+        unit_result: explain().await,
+    })
 }
 
 /// A job skein-sim asks systemd for.
@@ -289,7 +315,98 @@ impl SystemdError {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
+
+    fn job_path(id: u32) -> OwnedObjectPath {
+        OwnedObjectPath::try_from(format!("/org/freedesktop/systemd1/job/{id}")).expect("a path")
+    }
+
+    /// Sets its flag when dropped.
+    struct Dropped(Arc<AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// `JobRemoved` signals of these jobs and results; `dropped` is set when the stream is dropped.
+    fn signals(
+        ended: &[(u32, &str)],
+        dropped: &Arc<AtomicBool>,
+    ) -> impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>> + use<> {
+        let items: Vec<_> = ended
+            .iter()
+            .map(|&(id, result)| Ok((job_path(id), result.to_owned())))
+            .collect();
+        let flag = Dropped(Arc::clone(dropped));
+        futures::stream::iter(items).map(move |item| {
+            let _ = &flag;
+            item
+        })
+    }
+
+    #[tokio::test]
+    async fn a_job_ends_with_its_own_signal_whatever_the_others_say() {
+        for (ended, expected) in [
+            (vec![(41, "failed"), (42, "done"), (43, "failed")], Ok(())),
+            (vec![(41, "done")], Err("no-job-result")),
+            (vec![], Err("no-job-result")),
+        ] {
+            let dropped = Arc::new(AtomicBool::new(false));
+            let outcome = job_ended(
+                Job::Start,
+                "wmediumd.service",
+                &job_path(42),
+                signals(&ended, &dropped),
+                async || unreachable!("a job that is done needs no explanation"),
+            )
+            .await;
+            assert_eq!(outcome.map_err(|e| e.kind()), expected, "{ended:?}");
+            assert!(dropped.load(Ordering::SeqCst), "{ended:?}: signals dropped");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_job_is_explained_only_once_its_signals_are_dropped() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let outcome = job_ended(
+            Job::Stop,
+            "container@skein-3.service",
+            &job_path(7),
+            signals(&[(7, "timeout"), (8, "done")], &dropped),
+            async || {
+                // While the signals live, zbus could not read this reply (`job_ended`).
+                assert!(
+                    dropped.load(Ordering::SeqCst),
+                    "signals held while explaining"
+                );
+                Some("timeout".to_owned())
+            },
+        )
+        .await;
+        let Err(SystemdError::Job {
+            job,
+            unit,
+            result,
+            unit_result,
+        }) = outcome
+        else {
+            panic!("a timeout is not done: {outcome:?}");
+        };
+        assert_eq!(
+            (job, unit.as_str(), result.as_str(), unit_result.as_deref()),
+            (
+                Job::Stop,
+                "container@skein-3.service",
+                "timeout",
+                Some("timeout")
+            )
+        );
+    }
 
     #[test]
     fn every_state_reads_back_from_systemds_name_and_only_stopped_ones_are_not_running() {

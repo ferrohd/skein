@@ -25,7 +25,7 @@ use netlink_packet_core::{
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 use skein_common::identity::MacAddress;
 use tokio::fs::File;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 
 use super::netns;
 use super::plan::{Netns, Radio};
@@ -327,11 +327,17 @@ impl Radios for Genl {
         drop(handle);
         // The socket closes with the connection; hwsim then destroys every radio made through it.
         connection.abort();
-        match connection.await {
-            Ok(()) => Ok(()),
-            Err(e) if e.is_cancelled() => Ok(()),
-            Err(e) => Err(PortError::Netlink(Box::new(e))),
-        }
+        closed(connection.await)
+    }
+}
+
+/// How the connection's task ended once aborted: cancelled as asked, or with a panic, which is the
+/// task's failure.
+fn closed(ended: Result<(), JoinError>) -> Result<(), PortError> {
+    match ended {
+        Ok(()) => Ok(()),
+        Err(e) if e.is_cancelled() => Ok(()),
+        Err(e) => Err(PortError::Task(e)),
     }
 }
 

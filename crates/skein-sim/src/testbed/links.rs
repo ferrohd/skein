@@ -10,7 +10,6 @@
 //! device into a namespace closes it. A netlink socket stays in the namespace it was made in, so a
 //! thread that entered the namespace makes one.
 
-use std::io;
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 
@@ -21,7 +20,7 @@ use rtnetlink::{LinkMessageBuilder, LinkUnspec, LinkVeth};
 use tokio::fs::File;
 use tokio::task::JoinHandle;
 
-use super::netns;
+use super::netns::{self, on_own_thread};
 use super::plan::{EudVeth, VethEnd};
 use super::ports::{Links, PortError};
 
@@ -116,28 +115,16 @@ fn refused(e: rtnetlink::Error) -> PortError {
 /// entered the namespace and ends afterwards; the connection runs on the current runtime.
 async fn connect_in(path: PathBuf) -> Result<(rtnetlink::Handle, JoinHandle<()>), PortError> {
     let runtime = tokio::runtime::Handle::current();
-    let failed = |what: &str, e: io::Error| PortError::io(format!("{what} {}", path.display()), e);
-    let made = {
-        let path = path.clone();
-        tokio::task::spawn_blocking(move || {
-            std::thread::spawn(move || {
-                let file = std::fs::File::open(&path)?;
-                setns(&file, CloneFlags::CLONE_NEWNET)?;
-                // The socket registers with the runtime's reactor.
-                let _entered = runtime.enter();
-                rtnetlink::new_connection()
-            })
-            .join()
-        })
-        .await
-        .map_err(PortError::Task)?
-    };
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "a thread's panic payload is not an error; the panic hook has printed it"
-    )]
-    let (connection, handle, _) = made
-        .map_err(|_| failed("connecting in", io::Error::other("its thread panicked")))?
-        .map_err(|e| failed("connecting in", e))?;
+    let name = format!("netns {}", path.display());
+    let (connection, handle, _) = on_own_thread(name, move || {
+        let entered = std::fs::File::open(&path).and_then(|file| {
+            setns(&file, CloneFlags::CLONE_NEWNET)?;
+            // The socket registers with the runtime's reactor.
+            let _entered = runtime.enter();
+            rtnetlink::new_connection()
+        });
+        entered.map_err(|e| PortError::io(format!("connecting in {}", path.display()), e))
+    })
+    .await?;
     Ok((handle, tokio::spawn(connection)))
 }

@@ -69,6 +69,16 @@ fn a_radio_moves_by_its_wiphy_index_into_the_namespace_of_a_file_descriptor() {
     assert_eq!(<Message<Nl80211> as GenlFamily>::family_name(), "nl80211");
 }
 
+#[tokio::test]
+async fn a_connection_aborted_as_asked_is_closed_and_one_that_panicked_is_a_failed_task() {
+    let aborted = tokio::spawn(std::future::pending::<()>());
+    aborted.abort();
+    assert!(closed(aborted.await).is_ok(), "aborted");
+    assert!(closed(Ok(())).is_ok(), "ended by itself");
+    let panicked = tokio::spawn(async { panic!("the connection panicked") }).await;
+    assert_eq!(closed(panicked).map_err(|e| e.kind()), Err("task"));
+}
+
 #[test]
 fn a_reply_keeps_its_command_and_attributes() {
     let sent = set_wiphy_netns(Wiphy(3), 9);

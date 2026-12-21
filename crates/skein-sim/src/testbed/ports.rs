@@ -100,10 +100,10 @@ pub trait Containers {
 }
 
 /// Completes when the medium stops: [`MediumWatch::stopped`]. The other end, a [`MediumAlarm`],
-/// tells it; so does dropping the alarm.
+/// tells it; so does dropping the alarm. Once it has, it stays stopped.
 #[derive(Debug)]
 #[must_use = "the watch is how a run learns that its medium stopped"]
-pub struct MediumWatch(oneshot::Receiver<()>);
+pub struct MediumWatch(Option<oneshot::Receiver<()>>);
 
 /// Tells a [`MediumWatch`] that its medium stopped.
 #[derive(Debug)]
@@ -113,13 +113,17 @@ impl MediumWatch {
     /// A watch and its alarm.
     pub fn new() -> (MediumAlarm, Self) {
         let (alarm, watch) = oneshot::channel();
-        (MediumAlarm(alarm), Self(watch))
+        (MediumAlarm(alarm), Self(Some(watch)))
     }
 
-    /// Waits until the medium stops.
+    /// Waits until the medium stops; once it has, returns at once.
     pub async fn stopped(&mut self) {
-        // A dropped alarm means the same: nothing watches the medium any more.
-        let _ = (&mut self.0).await;
+        if let Some(alarm) = &mut self.0 {
+            // A dropped alarm means the same: nothing watches the medium any more.
+            let _ = alarm.await;
+            // tokio's receiver panics if awaited again once it completed.
+            self.0 = None;
+        }
     }
 }
 
@@ -188,6 +192,24 @@ impl PortError {
         Self::Io {
             what: what.into(),
             source,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_medium_that_stopped_stays_stopped_however_often_it_is_asked() {
+        let ring: fn(MediumAlarm) = MediumAlarm::ring;
+        for (how, end) in [("rung", ring), ("dropped", drop)] {
+            let (alarm, mut watch) = MediumWatch::new();
+            end(alarm);
+            for _ in 0..3 {
+                watch.stopped().await;
+            }
+            assert!(watch.0.is_none(), "{how}: the alarm is let go");
         }
     }
 }
