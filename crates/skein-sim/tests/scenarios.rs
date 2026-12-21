@@ -90,7 +90,7 @@ fn every_example_scenario_loads_runs_at_its_sizes_and_passes_the_node_checks() {
         .filter(|path| path.extension().is_some_and(|e| e == "toml"))
         .collect();
     examples.sort();
-    assert_eq!(examples.len(), 3, "{examples:?}");
+    assert_eq!(examples.len(), 4, "{examples:?}");
     let image = image();
     for path in examples {
         let scenario = Scenario::load(&path).unwrap_or_else(|e| panic!("{e}"));
@@ -624,4 +624,49 @@ fn check_places_a_route_node_where_its_track_is_at_the_time_asked() {
     );
     let (code, _, _) = check(&["--at", "60"]);
     assert_eq!(code, Some(2), "--at without --links is a usage error");
+}
+
+#[test]
+fn check_describes_walkers_and_their_links_change_as_they_walk() {
+    let walk = example("walk");
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skein-common/tests/fixtures");
+    let check = |extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
+            .arg("check")
+            .arg(&walk)
+            .args(["--nodes", "5", "--node-config"])
+            .arg(&config)
+            .args(extra)
+            .output()
+            .expect("skein-sim runs");
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        String::from_utf8(out.stdout).expect("UTF-8")
+    };
+    let out = check(&[]);
+    let nodes: Vec<&str> = out.lines().collect();
+    assert!(
+        nodes[1].ends_with(
+            "random waypoint from (500, 500) at 1.5 m in (0, 0)–(1000, 1000), 3–6 km/h, pauses 0–60 s"
+        ),
+        "{out}"
+    );
+    assert!(
+        nodes[2..6]
+            .iter()
+            .all(|l| l.contains("group 1 #") && l.contains("random waypoint from (")),
+        "{out}"
+    );
+    // The links, at t = 0 and 5 minutes later: band, direction, received power, SNR.
+    let links = |at: &str| -> Vec<String> {
+        check(&["--links", "--at", at])
+            .lines()
+            .skip_while(|l| !l.starts_with("links at"))
+            .skip(1)
+            .map(str::to_owned)
+            .collect()
+    };
+    let (start, later) = (links("0"), links("300"));
+    assert_eq!(start.len(), 2 * 5 * 4, "both bands, every ordered pair");
+    assert_ne!(start, later, "they walked");
+    assert_eq!(later, links("300"), "the same walks every time");
 }

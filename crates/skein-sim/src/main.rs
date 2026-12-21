@@ -428,6 +428,14 @@ fn describe(trajectory: &Trajectory) -> String {
             route.track().end().as_secs_f64(),
             route.height()
         ),
+        Trajectory::RandomWaypoint { start, model } => format!(
+            "random waypoint from {start} in {}, {}–{} km/h, pauses {}–{} s",
+            model.area,
+            model.speed.low().get(),
+            model.speed.high().get(),
+            model.pause.low().as_secs_f64(),
+            model.pause.high().as_secs_f64()
+        ),
     }
 }
 

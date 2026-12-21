@@ -207,7 +207,9 @@ impl RoutePath {
     }
 }
 
-/// The distance between two points along the ground, metres.
+/// The distance between two points along the ground, metres. √(dx² + dy²) rather than `hypot`,
+/// whose last bit differs between libraries: `tools/mobility-reference` must compute the same.
 pub(super) fn ground_distance(a: Point, b: Point) -> f64 {
-    (b.x.get() - a.x.get()).hypot(b.y.get() - a.y.get())
+    let (dx, dy) = (b.x.get() - a.x.get(), b.y.get() - a.y.get());
+    (dx * dx + dy * dy).sqrt()
 }

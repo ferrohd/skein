@@ -14,7 +14,7 @@ use super::route::{RoutePath, ground_distance};
 use crate::scenario::{Height, Position, Speed};
 
 /// Kilometres per hour in one metre per second (exact).
-const KMH_PER_MPS: f64 = 3.6;
+pub(super) const KMH_PER_MPS: f64 = 3.6;
 
 /// Where a node is at one time.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,7 +70,7 @@ impl Track {
     /// Adds `next` after the last waypoint. One at the last one's time (to the nanosecond,
     /// `Duration`'s resolution) moves the last waypoint to its position instead: a node covers at
     /// most micrometres in a nanosecond.
-    fn push(&mut self, next: Waypoint) {
+    pub(super) fn push(&mut self, next: Waypoint) {
         let last = self.waypoints.last_mut();
         if next.at > last.at {
             self.waypoints.push(next);
@@ -110,7 +110,8 @@ impl Track {
     }
 }
 
-/// `secs` seconds, at most `Duration::MAX`: a route too long or too slow to end in any run.
-fn seconds(secs: f64) -> Duration {
+/// `secs` seconds, to the nearest nanosecond (ties to even), at most `Duration::MAX`: a trip too
+/// long or too slow to end in any run.
+pub(super) fn seconds(secs: f64) -> Duration {
     Duration::try_from_secs_f64(secs).unwrap_or(Duration::MAX)
 }

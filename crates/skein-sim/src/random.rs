@@ -44,6 +44,10 @@ const UNIFORM_STEP: f64 = 1.0 / 9_007_199_254_740_992.0;
 pub enum Purpose {
     /// A link's shadowing draw (ADR-101): its two nodes, lower ID first (item 5).
     Shadowing(Link),
+    /// A node's random place in its group's area (ADR-104 item 3): its ID.
+    Placement(NodeId),
+    /// A node's random-waypoint trips (ADR-104 item 3): its ID.
+    Mobility(NodeId),
 }
 
 /// A purpose without what it concerns. The text form is its tag in the key hash.
@@ -55,6 +59,12 @@ pub enum PurposeKind {
     /// [`Purpose::Shadowing`].
     #[strum(to_string = "shadowing")]
     Shadowing,
+    /// [`Purpose::Placement`].
+    #[strum(to_string = "placement")]
+    Placement,
+    /// [`Purpose::Mobility`].
+    #[strum(to_string = "mobility")]
+    Mobility,
 }
 
 impl TextForm for PurposeKind {
@@ -67,13 +77,34 @@ impl Purpose {
     pub const fn kind(self) -> PurposeKind {
         match self {
             Self::Shadowing(_) => PurposeKind::Shadowing,
+            Self::Placement(_) => PurposeKind::Placement,
+            Self::Mobility(_) => PurposeKind::Mobility,
         }
     }
 
     /// What it concerns, as the last bytes of the key hash.
-    fn parts(self) -> [u8; 2] {
+    fn parts(self) -> KeyParts {
         match self {
-            Self::Shadowing(link) => link.nodes().map(NodeId::get),
+            Self::Shadowing(link) => KeyParts::Link(link.nodes().map(NodeId::get)),
+            Self::Placement(node) | Self::Mobility(node) => KeyParts::Node([node.get()]),
+        }
+    }
+}
+
+/// The bytes a purpose adds to the key hash: one node ID, or a link's two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyParts {
+    /// A node's ID.
+    Node([u8; 1]),
+    /// A link's two IDs, lower first.
+    Link([u8; 2]),
+}
+
+impl AsRef<[u8]> for KeyParts {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Node(id) => id,
+            Self::Link(ids) => ids,
         }
     }
 }

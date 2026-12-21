@@ -135,7 +135,14 @@ Consequences of the shared simhost kernel:
   - **Routes:** one GeoJSON LineString, driven at constant speed from `offset_s`; the node stops at its last point.
   - **Local frame:** the plane tangent to the WGS84 ellipsoid at the scenario's `geo_origin` (x east, y north; under
     1 cm of error within 10 km). The Earth's curvature is dropped, as the ground is flat.
-  - **Ported:** Mininet-WiFi's models, not its wall-clock ticks.
+  - **Random waypoint** (ADR-104): trips in a straight line to destinations uniform in an area, at speeds and with
+    pauses uniform in their intervals, from the node's placement at t = 0; random placement is uniform in an area.
+    Both draw from the run's seed by node ID (`sim-rng-v1`). What the model does:
+    - **Speed:** the time-averaged speed is (max − min) / ln(max / min), below the interval's middle (Yoon, Liu &
+      Noble 2003); speeds are above 0, as a minimum of 0 makes it decay to 0.
+    - **Density:** nodes gather towards the middle of the area (Bettstetter, Resta & Santi 2003).
+    - **Start-up:** the first trips leave from the placements, not from the model's long-run distribution.
+  - **Ported:** Mininet-WiFi's models, not its wall-clock ticks. Group movement (squads, convoys) is open (#241).
 - DFS: radar events are injected through hwsim debugfs `dfs_simulate_radar`, which requires the hwsim default
   `channels=1` (no channel contexts); hostap's `test_mesh_peer_connected_dfs` is the reference. Every `ground` node is a
   DFS master and runs the same patched wpa_supplicant (07 §5.2) as hardware; CAC (60 s)
@@ -255,7 +262,9 @@ eud.default_route = true
 
 [[groups]]                         # the rest of the run, at the lowest free IDs: 2, 3, 5, 6, 8, …
 count = "rest"                     # or a fixed number; groups with "rest" share it evenly
-placement = { kind = "grid", origin = [100.0, 0.0], spacing_m = 150.0, height_m = 1.5 }   # or chain
+placement = { kind = "grid", origin = [100.0, 0.0], spacing_m = 150.0, height_m = 1.5 }   # or chain, or random
+# mobility = { kind = "random_waypoint", area = { min = [0.0, 0.0], max = [2000.0, 2000.0] },
+#              speed_kmh = [3.0, 6.0], pause_s = [0.0, 60.0] }   # walkers, from their placements
 
 [[events]]                         # at_s from the start of the run; events name [[nodes]] only
 at_s = 200
@@ -303,9 +312,12 @@ source = 4
 
 How the parts fit (ADR-091, ADR-092):
 - **Size:** `[[nodes]]` keep their IDs, and `[[groups]]` fill the run up to N nodes. A group has a fixed `count` or
-  takes a share of the `"rest"`. Placements: `chain` (eastwards) and `grid` (rows eastwards, stacked northwards;
-  ⌈√members⌉ columns unless `columns` is given). The file is checked once for every size: its default size fits, and
-  each placement keeps the farthest member any run can have (253 steps, one node per ID) at finite coordinates.
+  takes a share of the `"rest"`. Placements: `chain` (eastwards), `grid` (rows eastwards, stacked northwards;
+  ⌈√members⌉ columns unless `columns` is given) and `random` (uniform in an `area`). A group's `mobility` moves its
+  members from there. The file is checked once for every size: its default size fits, and each placement keeps the
+  farthest member any run can have (253 steps, one node per ID) at finite coordinates. Random-waypoint walks stay
+  within the trip limit (ADR-104): a `[[nodes]]` walk and the default run's are checked when the file loads; a run of
+  another size whose group walk exceeds it is refused, naming the node.
 - **Settings:** a node's `node.toml` is `[settings]`, then its node's or group's `settings`, then its ID. The node's
   own parser checks every key (an unknown key fails the scenario), and `node.id` comes only from the scenario.
   `check --node-config` also runs the node's checks of 05 §4 and reports what each band would do.
@@ -326,13 +338,13 @@ How the parts fit (ADR-091, ADR-092):
   - the strengths of `link_degrade` and `jam_band`: S2.09;
   - traffic rates, sizes and timing: S2.10;
   - `[[assert]]` and its metrics: S2.13;
-  - random-waypoint trajectories and random placement: S2.06b;
   - further propagation models: S2.07;
   - obstacles: with the first scenario that needs them.
 
 Trajectory kinds: `static`; `route` (ADR-103), one GeoJSON LineString in the route file (resolved against the
 scenario's directory), driven at `speed_kmh` from `offset_s` with the antenna at `height_m`, and stopping at its last
-point; and, with S2.06b, random waypoint. `link_degrade` lowers SNR/raises loss on a link without killing the station; `link_cut`, `crash` and
+point; and `random_waypoint` (ADR-104), from `pos` at `height_m`, with destinations in `area`
+(`{ min = [x, y], max = [x, y] }`, each side at least 1 m), `speed_kmh = [low, high]` and `pause_s = [low, high]`. `link_degrade` lowers SNR/raises loss on a link without killing the station; `link_cut`, `crash` and
 `node_down` kill it (both cases exercise fast-repair Part A). `uplink_unreachable` keeps carrier and DHCP lease but
 makes the gateway's ping targets fail (uplink health, 07 §7.6). `video_subscribe` = the EUD namespace opens the
 node-local RTSP URL `rtsp://10.73.255.254:8554/skein-<S>` (07 §7.2).

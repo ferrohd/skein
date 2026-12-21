@@ -42,13 +42,16 @@ fn stream(case: &Json) -> Stream {
         (PurposeKind::Shadowing, &[a, b]) => {
             let purpose = Purpose::Shadowing(link(a, b));
             assert_eq!(
-                purpose.parts(),
+                purpose.parts().as_ref(),
                 [a, b],
                 "the fixture lists the lower ID first"
             );
             purpose
         }
         (PurposeKind::Shadowing, other) => panic!("a link's parts are two IDs: {other:?}"),
+        (PurposeKind::Placement | PurposeKind::Mobility, other) => {
+            panic!("the link budget's fixture has only shadowing streams: {other:?}")
+        }
     };
     Stream::new(Seed::from(case["seed"].as_u64().expect("seed")), purpose)
 }
@@ -138,9 +141,14 @@ fn draws_are_spread_as_a_standard_normal() {
 
 #[test]
 fn a_purpose_is_named_in_the_key_by_its_text_form() {
-    assert_text_forms::<PurposeKind>(&["shadowing"]);
+    assert_text_forms::<PurposeKind>(&["shadowing", "placement", "mobility"]);
     assert_eq!(
         Purpose::Shadowing(link(3, 1)).kind(),
         PurposeKind::Shadowing
     );
+    assert_eq!(Purpose::Placement(node(7)).kind(), PurposeKind::Placement);
+    assert_eq!(Purpose::Mobility(node(7)).kind(), PurposeKind::Mobility);
+    // A node's purposes key on its ID alone; a link's on its two.
+    assert_eq!(Purpose::Mobility(node(7)).parts().as_ref(), [7]);
+    assert_eq!(Purpose::Shadowing(link(3, 1)).parts().as_ref(), [1, 3]);
 }

@@ -14,8 +14,8 @@ use super::model::{Eud, GroupCount, Placement, PropagationModel};
 use super::settings::Settings;
 use super::traffic::RawTraffic;
 use super::values::{
-    Height, NodeCount, PathLossExponent, Point, PositiveSeconds, ScenarioName, Seconds, Seed,
-    Shadowing, Speed,
+    Area, Height, Interval, NodeCount, PathLossExponent, Point, PositiveSeconds, ScenarioName,
+    Seconds, Seed, Shadowing, Speed,
 };
 use crate::mobility::GeoPoint;
 
@@ -71,7 +71,7 @@ pub(super) struct Node {
     pub(super) settings: Settings,
 }
 
-/// A node's `trajectory`. Random waypoint arrives with S2.06b.
+/// A node's `trajectory`.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Trajectory {
@@ -86,6 +86,26 @@ pub(super) enum Trajectory {
         offset_s: Seconds,
         height_m: Height,
     },
+    /// Random waypoint from `pos` (ADR-104).
+    RandomWaypoint {
+        pos: Point,
+        height_m: Height,
+        area: Area,
+        speed_kmh: Interval<Speed>,
+        pause_s: Interval<Seconds>,
+    },
+}
+
+/// A group's `mobility`: how its members move from their placements.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Mobility {
+    /// Random waypoint (ADR-104).
+    RandomWaypoint {
+        area: Area,
+        speed_kmh: Interval<Speed>,
+        pause_s: Interval<Seconds>,
+    },
 }
 
 /// `offset_s` when not given: the route starts at its first point.
@@ -99,6 +119,7 @@ const fn zero_seconds() -> Seconds {
 pub(super) struct Group {
     pub(super) count: GroupCount,
     pub(super) placement: Placement,
+    pub(super) mobility: Option<Mobility>,
     pub(super) eud: Option<Eud>,
     #[serde(default)]
     pub(super) settings: Settings,
