@@ -16,7 +16,9 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use skein_common::config::BandVerdict;
 use skein_sim::link::{LinkTable, Outcome};
-use skein_sim::scenario::{ImageConfig, LoadError, NodeCount, Run, Scenario, Trajectory};
+use skein_sim::scenario::{
+    ImageConfig, LoadError, NodeCount, Run, Scenario, SizeError, Trajectory,
+};
 use skein_sim::testbed::session::{self, Ending, Paths, RunError};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -129,7 +131,7 @@ fn check(
     links: Option<Duration>,
 ) -> Result<String, Failure> {
     let scenario = Scenario::load(path).map_err(Failure::Load)?;
-    let run = scenario.expand(nodes)?;
+    let run = sized(&scenario, nodes)?;
     if let Some(at) = links.filter(|&at| at > run.duration()) {
         return Err(format!(
             "--at {} s is after the end of the run ({} s)",
@@ -183,7 +185,7 @@ fn check(
 /// `run`: the scenario's run on simhost; the report says how it ended.
 fn run(path: &Path, nodes: Option<NodeCount>) -> Result<String, Failure> {
     let scenario = Scenario::load(path).map_err(Failure::Load)?;
-    let run = scenario.expand(nodes)?;
+    let run = sized(&scenario, nodes)?;
     log_to_stderr();
     let paths = Paths::simhost();
     let plan = session::prepare(&run, &paths).map_err(|e| run_failure(&e))?;
@@ -200,6 +202,11 @@ fn run(path: &Path, nodes: Option<NodeCount>) -> Result<String, Failure> {
         Ending::Stopped => "stopped",
     };
     Ok(format!("{}: {ending}; testbed removed\n", run.name()))
+}
+
+/// The run of the size asked for, else of the scenario's default size.
+fn sized(scenario: &Scenario, nodes: Option<NodeCount>) -> Result<Run, SizeError> {
+    nodes.map_or_else(|| Ok(scenario.default_run()), |n| scenario.run_of(n))
 }
 
 /// `clean`: removes an earlier run's leftovers and lists them.

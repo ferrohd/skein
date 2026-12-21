@@ -532,7 +532,7 @@ fn every_event_kind_reads_into_its_action_in_time_order() {
             "13 s: jam_band on node 2, mesh5, until the end",
         ]
     );
-    let run = scenario.expand(None).expect("run");
+    let run = scenario.default_run();
     assert_eq!(run.events(), scenario.events());
 }
 

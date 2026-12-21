@@ -303,6 +303,6 @@ fn every_traffic_kind_reads_into_its_flow_in_file_order() {
             "tcp_tls from node 3 to the internet",
         ]
     );
-    let run = scenario.expand(None).expect("run");
+    let run = scenario.default_run();
     assert_eq!(run.traffic(), scenario.traffic());
 }

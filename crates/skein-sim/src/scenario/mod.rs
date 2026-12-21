@@ -7,9 +7,10 @@
 //! range, node IDs are unique, its default size fits its nodes and groups, every node's settings
 //! are `node.toml` settings the node's parser accepts, its events make a possible timeline, its
 //! flows run between nodes that can carry them, and its routes are read and placed in its local
-//! frame (ADR-103).
-//! [`Scenario::expand`] gives the [`Run`] of a size: N nodes with their IDs, trajectories and
-//! `node.toml` files, and the events and flows, which name only `[[nodes]]`.
+//! frame (ADR-103); its placements keep every member any run can have within the frame.
+//! [`Scenario::default_run`] gives the [`Run`] of its default size, [`Scenario::run_of`] that of
+//! another size: N nodes with their IDs, trajectories and `node.toml` files, and the events and
+//! flows, which name only `[[nodes]]`.
 //!
 //! The parser stops at the first value that is out of range or of the wrong type, and reports it
 //! at its position. The checks across values then report every problem they find, in the file's
@@ -23,8 +24,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use skein_common::config::NodeId;
-use skein_common::non_empty::NonEmpty;
+use skein_common::config::{NodeId, NodeToml};
+use skein_common::non_empty::{NonEmpty, both};
 use skein_common::regulatory::{Band, Mounting};
 use thiserror::Error;
 
@@ -47,7 +48,8 @@ pub use model::{
     Bands, Eud, EudLink, GroupCount, Igmp, Placement, Position, Propagation, Route, Trajectory,
 };
 pub use report::{InvalidScenario, LoadError};
-pub use run::{CountError, ExpandError, ImageConfig, ImageConfigError, Origin, Run, RunNode};
+pub use run::{CountError, ImageConfig, ImageConfigError, Origin, Run, RunNode, SizeError};
+use settings::NodeSettings;
 pub use settings::{Settings, SettingsError};
 pub use traffic::{Destination, NodeSet, Talkgroup, TalkgroupError, Traffic, TrafficProblem};
 pub use values::{
@@ -62,28 +64,28 @@ pub struct Scenario {
     duration: Duration,
     seed: Seed,
     bands: Bands,
-    settings: Settings,
     nodes: BTreeMap<NodeId, NodeSpec>,
     size: Size,
     events: Vec<Event>,
     traffic: Vec<Traffic>,
 }
 
-/// A node with a fixed ID (`[[nodes]]`).
+/// A node with a fixed ID (`[[nodes]]`), with the `node.toml` of its settings.
 #[derive(Debug, Clone)]
 struct NodeSpec {
     trajectory: Trajectory,
     eud: Option<Eud>,
-    settings: Settings,
+    node_toml: NodeToml,
 }
 
-/// Nodes placed by a pattern (`[[groups]]`).
+/// Nodes placed by a pattern (`[[groups]]`): a placement that keeps every member any run can have
+/// within the frame (`placement_fits`), and their settings.
 #[derive(Debug, Clone)]
 struct Group {
     count: GroupCount,
     placement: Placement,
     eud: Option<Eud>,
-    settings: Settings,
+    settings: NodeSettings,
 }
 
 /// How big a run is.
@@ -91,9 +93,10 @@ struct Group {
 enum Size {
     /// The `[[nodes]]` alone: `count` of them.
     Fixed { count: NodeCount },
-    /// The `[[nodes]]` and the groups, `default` nodes unless a run asks for another count.
+    /// The `[[nodes]]` and the groups, `default` nodes unless a run asks for another count; each
+    /// group with its members in a run of `default` nodes.
     Groups {
-        groups: NonEmpty<Group>,
+        groups: NonEmpty<(Group, usize)>,
         default: NodeCount,
     },
 }
@@ -102,7 +105,7 @@ enum Size {
 #[derive(Debug, Error)]
 pub enum ScenarioError {
     /// A syntax error, an unknown key, or a value of the wrong type or out of range.
-    #[error("not a scenario file: {}", .0.message())]
+    #[error("not a scenario file")]
     Toml(#[source] toml::de::Error),
     /// The values do not fit together; every problem found.
     #[error("{} problem(s) in the scenario", .0.len())]
@@ -120,13 +123,24 @@ impl ScenarioError {
     }
 }
 
-/// Something about values that do not fit together, and where.
-#[derive(Debug, Error)]
-#[error("{kind}")]
+/// Something about values that do not fit together, and where. It reads as its [`ProblemKind`],
+/// whose causes are its own.
+#[derive(Debug)]
 pub struct Problem {
     span: Option<Range<usize>>,
-    #[source]
     kind: ProblemKind,
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.kind, f)
+    }
+}
+
+impl std::error::Error for Problem {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.kind.source()
+    }
 }
 
 impl Problem {
@@ -186,6 +200,12 @@ pub enum ProblemKind {
     /// A route in a scenario without `geo_origin`.
     #[error("a route needs geo_origin, the place of the scenario's (0, 0) on the map")]
     RouteWithoutGeoOrigin,
+    /// A node's or group's settings do not make a `node.toml` with the scenario's.
+    #[error("its settings, merged with the scenario's")]
+    Settings(#[source] SettingsError),
+    /// A group's placement puts a member that a run can have beyond any finite coordinate.
+    #[error("the placement puts members beyond any finite coordinate")]
+    PlacementOutOfFrame,
 }
 
 impl ProblemKind {
@@ -202,6 +222,8 @@ impl ProblemKind {
             Self::Traffic(problem) => problem.kind(),
             Self::RouteFile { source, .. } => source.kind(),
             Self::RouteWithoutGeoOrigin => "route-without-geo-origin",
+            Self::Settings(error) => error.kind(),
+            Self::PlacementOutOfFrame => "placement-out-of-frame",
         }
     }
 }
@@ -235,9 +257,16 @@ impl Scenario {
         let raw: raw::Scenario = toml::from_str(text).map_err(ScenarioError::Toml)?;
         let mut problems = Vec::new();
         let frame = raw.geo_origin.map(LocalFrame::new);
-        let nodes = explicit_nodes(raw.nodes, dir, frame.as_ref(), read, &mut problems);
+        let nodes = explicit_nodes(
+            raw.nodes,
+            &raw.settings,
+            dir,
+            frame.as_ref(),
+            read,
+            &mut problems,
+        );
         let duration: Duration = raw.duration_s.into();
-        let capabilities = capabilities(&raw.settings, &nodes);
+        let capabilities = capabilities(&nodes);
         let events = timeline(raw.events, duration, &capabilities, &mut problems);
         let (traffic, traffic_problems) = traffic::check_traffic(
             raw.traffic
@@ -251,13 +280,11 @@ impl Scenario {
                 .into_iter()
                 .map(|(span, p)| Problem::at(span, ProblemKind::Traffic(p))),
         );
-        let size = size(&nodes, raw.groups, raw.node_count).map_err(|p| problems.push(p));
-        if let Ok(problems) = NonEmpty::try_from_vec(in_file_order(problems)) {
-            return Err(ScenarioError::Invalid(problems));
-        }
-        let Ok(size) = size else {
-            unreachable!("a size problem was pushed among the problems, which are none");
-        };
+        let groups = groups(raw.groups, &raw.settings, &mut problems);
+        let size = size(nodes.len(), groups, raw.node_count);
+        let others = NonEmpty::try_from_vec(problems).map_or(Ok(()), Err);
+        let ((), size) = both(others, size)
+            .map_err(|problems| ScenarioError::Invalid(in_file_order(problems)))?;
         let propagation = |band, raw: Option<raw::Propagation>| {
             raw.map_or(Propagation::placeholder(band), |p| {
                 Propagation::with(band, p.model, p.pathloss_exponent, p.shadowing_db)
@@ -271,7 +298,6 @@ impl Scenario {
                 propagation(Band::Mesh24, raw.bands.mesh24),
                 propagation(Band::Mesh5, raw.bands.mesh5),
             ),
-            settings: raw.settings,
             nodes,
             size,
             events,
@@ -333,23 +359,20 @@ impl Scenario {
 }
 
 /// `problems` in the order of their positions in the file; problems without one first.
-fn in_file_order(mut problems: Vec<Problem>) -> Vec<Problem> {
+fn in_file_order(mut problems: NonEmpty<Problem>) -> NonEmpty<Problem> {
+    // A stable sort keeps the order of the checks among problems at one place.
     problems.sort_by_key(|p| p.span.as_ref().map(|span| span.start));
     problems
 }
 
-/// What each `[[nodes]]` entry can do, from its settings merged over the scenario's.
-fn capabilities(
-    scenario: &Settings,
-    nodes: &BTreeMap<NodeId, NodeSpec>,
-) -> BTreeMap<NodeId, events::Capabilities> {
+/// What each `[[nodes]]` entry can do, from its `node.toml`.
+fn capabilities(nodes: &BTreeMap<NodeId, NodeSpec>) -> BTreeMap<NodeId, events::Capabilities> {
     nodes
         .iter()
         .map(|(&id, spec)| {
-            let settings = scenario.merged(&spec.settings);
             let capabilities = events::Capabilities {
-                gateway: settings.is_gateway(),
-                ground: settings.mounting() == Some(Mounting::Ground),
+                gateway: settings::uplink_enabled(&spec.node_toml),
+                ground: spec.node_toml.mounting() == Some(Mounting::Ground),
                 eud: spec.eud.map(|eud| eud.link),
             };
             (id, capabilities)
@@ -383,10 +406,11 @@ fn timeline(
     events.into_iter().map(|(_, event)| event).collect()
 }
 
-/// The `[[nodes]]` by ID, with their routes read and placed in `frame`. A node ID used again is a
-/// problem; its node is left out.
+/// The `[[nodes]]` by ID, with their routes read and placed in `frame` and their `node.toml` from
+/// their settings over `scenario`'s. A node ID used again is a problem; its node is left out.
 fn explicit_nodes(
     raw: Vec<raw::Node>,
+    scenario: &Settings,
     dir: &Path,
     frame: Option<&LocalFrame>,
     read: &mut impl FnMut(&Path) -> io::Result<String>,
@@ -446,61 +470,107 @@ fn explicit_nodes(
                 }
             }
         };
+        let node_toml = match NodeSettings::merge(scenario, &node.settings) {
+            Ok(settings) => settings.node_toml(id),
+            Err(error) => {
+                problems.push(Problem::at(node.id.span(), ProblemKind::Settings(error)));
+                continue;
+            }
+        };
         let spec = NodeSpec {
             trajectory,
             eud: node.eud,
-            settings: node.settings,
+            node_toml,
         };
         nodes.insert(id, spec);
     }
     nodes
 }
 
-/// The size of the scenario's runs, from its nodes, groups and `node_count`.
-fn size(
-    nodes: &BTreeMap<NodeId, NodeSpec>,
-    groups: Vec<toml::Spanned<raw::Group>>,
-    node_count: Option<toml::Spanned<NodeCount>>,
-) -> Result<Size, Problem> {
-    let first_group = groups.first().map(toml::Spanned::span);
-    let groups = NonEmpty::try_from_vec(
-        groups
-            .into_iter()
-            .map(|g| {
-                let g = g.into_inner();
+/// The farthest step of any group member from the placement's start, east or north: a run has at
+/// most one node per node ID, 254 (04 §9), so a member's column or row is at most 253.
+const MAX_STEPS: u32 = 253;
+
+/// Whether `placement` keeps every member a run can have within the frame: its farthest is.
+fn placement_fits(placement: Placement) -> bool {
+    match placement {
+        Placement::Chain { start, spacing, .. } => start.stepped(MAX_STEPS, 0, spacing).is_some(),
+        Placement::Grid {
+            origin, spacing, ..
+        } => origin.stepped(MAX_STEPS, MAX_STEPS, spacing).is_some(),
+    }
+}
+
+/// The `[[groups]]` with their settings over `scenario`'s. A group whose settings do not make a
+/// `node.toml` is a problem, and is left out.
+fn groups(
+    raw: Vec<toml::Spanned<raw::Group>>,
+    scenario: &Settings,
+    problems: &mut Vec<Problem>,
+) -> Vec<toml::Spanned<Group>> {
+    let mut groups = Vec::new();
+    for group in raw {
+        let span = group.span();
+        let raw::Group {
+            count,
+            placement,
+            eud,
+            settings,
+        } = group.into_inner();
+        if !placement_fits(placement) {
+            problems.push(Problem::at(span.clone(), ProblemKind::PlacementOutOfFrame));
+        }
+        match NodeSettings::merge(scenario, &settings) {
+            Ok(settings) => groups.push(toml::Spanned::new(
+                span,
                 Group {
-                    count: g.count,
-                    placement: g.placement,
-                    eud: g.eud,
-                    settings: g.settings,
-                }
-            })
-            .collect(),
-    )
-    .ok();
-    match (groups, node_count) {
-        (None, None) => NodeCount::of_len(nodes.len())
-            .map(|count| Size::Fixed { count })
-            .ok_or(Problem {
-                span: None,
-                kind: ProblemKind::NoNodes,
-            }),
-        (None, Some(count)) => Err(Problem::at(
-            count.span(),
-            ProblemKind::NodeCountWithoutGroups,
-        )),
-        (Some(_), None) => Err(Problem {
+                    count,
+                    placement,
+                    eud,
+                    settings,
+                },
+            )),
+            Err(error) => problems.push(Problem::at(span, ProblemKind::Settings(error))),
+        }
+    }
+    groups
+}
+
+/// The size of the scenario's runs, from its number of `[[nodes]]`, its groups and `node_count`.
+fn size(
+    explicit: usize,
+    groups: Vec<toml::Spanned<Group>>,
+    node_count: Option<toml::Spanned<NodeCount>>,
+) -> Result<Size, NonEmpty<Problem>> {
+    let first_group = groups.first().map(toml::Spanned::span);
+    let groups =
+        NonEmpty::try_from_vec(groups.into_iter().map(toml::Spanned::into_inner).collect()).ok();
+    let problem = match (groups, node_count) {
+        (None, None) => {
+            return NodeCount::of_len(explicit)
+                .map(|count| Size::Fixed { count })
+                .ok_or_else(|| {
+                    NonEmpty::new(Problem {
+                        span: None,
+                        kind: ProblemKind::NoNodes,
+                    })
+                });
+        }
+        (None, Some(count)) => Problem::at(count.span(), ProblemKind::NodeCountWithoutGroups),
+        (Some(_), None) => Problem {
             span: first_group,
             kind: ProblemKind::GroupsWithoutNodeCount,
-        }),
+        },
         (Some(groups), Some(count)) => {
             let span = count.span();
             let default = count.into_inner();
-            run::member_counts(nodes.len(), &groups, default)
-                .map(|_| Size::Groups { groups, default })
-                .map_err(|e| Problem::at(span, ProblemKind::NodeCountDoesNotFit(e)))
+            match run::member_counts(explicit, groups, default) {
+                Ok(groups) => return Ok(Size::Groups { groups, default }),
+                Err(e) => Problem::at(span, ProblemKind::NodeCountDoesNotFit(e)),
+            }
         }
-    }
+    };
+    Err(NonEmpty::new(problem))
 }
 
 impl fmt::Display for Scenario {

@@ -10,21 +10,28 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Unexpected, Visitor};
-use skein_common::regulatory::Band;
+use skein_common::config::NodeId;
+use skein_common::name::{TextForm, UnknownName};
+use skein_common::regulatory::{Band, PerBand};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
-use super::values::{Distance, Height, PathLossExponent, Point, Shadowing, Spacing, Speed};
+use super::values::{
+    Distance, Height, NodeCount, PathLossExponent, Point, Shadowing, Spacing, Speed,
+};
 use crate::mobility::{RoutePath, Track};
 
-/// The path-loss exponents of 08 §2.2, placeholders until the x86 RF bench calibrates them (HW-M2).
-const PLACEHOLDER_EXPONENT: [PathLossExponent; 2] = [
-    PathLossExponent::constant(3.0), // mesh24
-    PathLossExponent::constant(3.3), // mesh5
-];
-/// The shadowing standard deviations of 08 §2.2, placeholders like the exponents: 6 and 8 dB.
-const PLACEHOLDER_SHADOWING: [Shadowing; 2] = [
-    Shadowing::constant(6.0), // mesh24
-    Shadowing::constant(8.0), // mesh5
-];
+/// The propagation of each band in 08 §2.2: placeholders until the x86 RF bench calibrates them
+/// (HW-M2). Path-loss exponents 3.0 and 3.3; shadowing 6 and 8 dB.
+const PLACEHOLDERS: PerBand<Propagation> = PerBand::new(
+    Propagation::LogNormalShadowing {
+        exponent: PathLossExponent::constant(3.0),
+        shadowing: Shadowing::constant(6.0),
+    },
+    Propagation::LogNormalShadowing {
+        exponent: PathLossExponent::constant(3.3),
+        shadowing: Shadowing::constant(8.0),
+    },
+);
 
 /// How a band's signal fades with distance. S2.07 computes the SNR from it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,14 +49,7 @@ impl Propagation {
     /// 08 §2.2's placeholder for `band`.
     #[must_use]
     pub const fn placeholder(band: Band) -> Self {
-        let i = match band {
-            Band::Mesh24 => 0,
-            Band::Mesh5 => 1,
-        };
-        Self::LogNormalShadowing {
-            exponent: PLACEHOLDER_EXPONENT[i],
-            shadowing: PLACEHOLDER_SHADOWING[i],
-        }
+        *PLACEHOLDERS.get(band)
     }
 
     /// The placeholder of `band` with the parts a scenario sets replaced.
@@ -77,35 +77,32 @@ impl Propagation {
     }
 }
 
-/// The text form of a propagation model (`[bands.<band>] model`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// A propagation model by name (`[bands.<band>] model`). The text form is the name in a scenario.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Deserialize, Display, EnumString, IntoStaticStr, VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[serde(try_from = "String")]
 pub(super) enum PropagationModel {
     /// [`Propagation::LogNormalShadowing`].
+    #[strum(to_string = "log_normal_shadowing")]
     LogNormalShadowing,
 }
 
+impl TextForm for PropagationModel {
+    const WHAT: &'static str = "propagation model";
+}
+
+impl TryFrom<String> for PropagationModel {
+    type Error = UnknownName;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
 /// The propagation of each band.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Bands {
-    mesh24: Propagation,
-    mesh5: Propagation,
-}
-
-impl Bands {
-    pub(super) const fn new(mesh24: Propagation, mesh5: Propagation) -> Self {
-        Self { mesh24, mesh5 }
-    }
-
-    /// The propagation of `band`.
-    #[must_use]
-    pub const fn get(&self, band: Band) -> Propagation {
-        match band {
-            Band::Mesh24 => self.mesh24,
-            Band::Mesh5 => self.mesh5,
-        }
-    }
-}
+pub type Bands = PerBand<Propagation>;
 
 /// Where a node stands: a point and the antenna's height above ground.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -263,8 +260,8 @@ pub enum Placement {
 /// How many nodes a group has in a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupCount {
-    /// Always this many.
-    Exactly(NonZeroU8),
+    /// Always this many: no more than a run can have.
+    Exactly(NodeCount),
     /// A share of the nodes of the run left after the fixed ones (`"rest"`): the groups that take
     /// the rest split it evenly, earlier groups taking one more where it does not divide.
     Rest,
@@ -278,13 +275,13 @@ impl<'de> Deserialize<'de> for GroupCount {
             type Value = GroupCount;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a number of nodes above 0, or \"rest\"")
+                // One node per node ID (04 §9), as `NodeCount`.
+                write!(f, "1–{} nodes, or \"rest\"", NodeId::all().count())
             }
 
             fn visit_i64<E: de::Error>(self, n: i64) -> Result<GroupCount, E> {
-                u8::try_from(n)
+                NodeCount::try_from(n)
                     .ok()
-                    .and_then(NonZeroU8::new)
                     .map(GroupCount::Exactly)
                     .ok_or_else(|| E::invalid_value(Unexpected::Signed(n), &self))
             }

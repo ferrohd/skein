@@ -3,6 +3,7 @@
 
 //! A run: a scenario at one size, every node with its ID, trajectory, track and `node.toml`.
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -18,9 +19,8 @@ use thiserror::Error;
 
 use super::events::Event;
 use super::model::{Bands, Eud, GroupCount, Placement, Position, Trajectory};
-use super::settings::SettingsError;
 use super::traffic::Traffic;
-use super::values::{Meters, NodeCount, Point, ScenarioName, Seed};
+use super::values::{NodeCount, ScenarioName, Seed};
 use super::{Group, Scenario, Size};
 use crate::mobility::Track;
 
@@ -53,8 +53,8 @@ pub enum CountError {
 }
 
 /// Why a scenario has no run of a size.
-#[derive(Debug, Error)]
-pub enum ExpandError {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum SizeError {
     /// A size asked of a scenario without groups.
     #[error("the scenario has no [[groups]]: a run has its {nodes} [[nodes]], not {asked}")]
     NotScalable {
@@ -66,24 +66,9 @@ pub enum ExpandError {
     /// The size does not fit the nodes and groups.
     #[error(transparent)]
     Count(#[from] CountError),
-    /// A node's merged settings are not a `node.toml` (a bug: each part was checked).
-    #[error("node {id}: its settings do not make a node.toml")]
-    Settings {
-        /// The node.
-        id: NodeId,
-        /// Why.
-        #[source]
-        source: SettingsError,
-    },
-    /// A group member's place is beyond any finite coordinate.
-    #[error("node {id}: its placement is beyond any finite coordinate")]
-    OutOfFrame {
-        /// The node.
-        id: NodeId,
-    },
 }
 
-impl ExpandError {
+impl SizeError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
@@ -91,25 +76,31 @@ impl ExpandError {
             Self::NotScalable { .. } => "not-scalable",
             Self::Count(CountError::TooFew { .. }) => "too-few-nodes",
             Self::Count(CountError::NoGroupTakesTheRest { .. }) => "no-group-takes-the-rest",
-            Self::Settings { .. } => "node-settings",
-            Self::OutOfFrame { .. } => "out-of-frame",
         }
     }
 }
 
-/// The members of each group in a run of `count` nodes with `explicit` `[[nodes]]`.
-pub(super) fn member_counts(
+impl GroupCount {
+    /// The members it has in every run: its count, or none for a share of the rest.
+    fn fixed(self) -> usize {
+        match self {
+            Self::Exactly(n) => usize::from(n.get()),
+            Self::Rest => 0,
+        }
+    }
+}
+
+/// Each group of `groups` with its members in a run of `count` nodes with `explicit` `[[nodes]]`.
+pub(super) fn member_counts<G: Borrow<Group>>(
     explicit: usize,
-    groups: &NonEmpty<Group>,
+    groups: NonEmpty<G>,
     count: NodeCount,
-) -> Result<Vec<usize>, CountError> {
-    let fixed: usize = groups
+) -> Result<NonEmpty<(G, usize)>, CountError> {
+    // At most 254 per group (NodeCount): no sum here comes near usize::MAX.
+    let fixed = groups
         .iter()
-        .map(|g| match g.count {
-            GroupCount::Exactly(n) => usize::from(n.get()),
-            GroupCount::Rest => 0,
-        })
-        .sum();
+        .map(|g| Borrow::<Group>::borrow(g).count.fixed())
+        .fold(0, usize::saturating_add);
     let needed = explicit.saturating_add(fixed);
     let total = usize::from(count.get());
     let rest = total
@@ -117,37 +108,31 @@ pub(super) fn member_counts(
         .ok_or(CountError::TooFew { count, needed })?;
     let sharing = groups
         .iter()
-        .filter(|g| g.count == GroupCount::Rest)
+        .filter(|g| Borrow::<Group>::borrow(*g).count == GroupCount::Rest)
         .count();
-    let Some(sharing) = NonZeroUsize::new(sharing) else {
-        return if rest == 0 {
-            Ok(groups
-                .iter()
-                .map(|g| match g.count {
-                    GroupCount::Exactly(n) => usize::from(n.get()),
-                    GroupCount::Rest => 0,
-                })
-                .collect())
-        } else {
-            Err(CountError::NoGroupTakesTheRest {
+    let (share, extra) = match NonZeroUsize::new(sharing) {
+        Some(sharing) => (rest / sharing, rest % sharing),
+        // No group takes a share, and none is left over.
+        None if rest == 0 => (0, 0),
+        None => {
+            return Err(CountError::NoGroupTakesTheRest {
                 count,
                 exact: needed,
-            })
-        };
+            });
+        }
     };
-    let (share, extra) = (rest / sharing, rest % sharing);
-    // `taken` counts at most the groups, and a share is at most the run's size.
     let mut taken = 0_usize;
-    Ok(groups
-        .iter()
-        .map(|g| match g.count {
+    Ok(groups.mapped(|g| {
+        let members = match Borrow::<Group>::borrow(&g).count {
             GroupCount::Exactly(n) => usize::from(n.get()),
             GroupCount::Rest => {
+                // At most the number of groups.
                 taken = taken.saturating_add(1);
                 share.saturating_add(usize::from(taken <= extra))
             }
-        })
-        .collect())
+        };
+        (g, members)
+    }))
 }
 
 /// Where a node of a run comes from.
@@ -290,12 +275,37 @@ impl Run {
 }
 
 impl Scenario {
-    /// The run of `size` nodes, or of [`Self::default_size`].
+    /// The run of [`Self::default_size`]: checked when the scenario loaded, so it always exists.
+    #[must_use]
+    pub fn default_run(&self) -> Run {
+        match &self.size {
+            Size::Fixed { .. } => self.run(iter::empty()),
+            Size::Groups { groups, .. } => {
+                self.run(groups.iter().map(|(group, members)| (group, *members)))
+            }
+        }
+    }
+
+    /// The run of `size` nodes.
     ///
     /// # Errors
-    /// [`ExpandError`] when the scenario has no groups and a size is given, or the size does not fit
-    /// its nodes and groups.
-    pub fn expand(&self, size: Option<NodeCount>) -> Result<Run, ExpandError> {
+    /// [`SizeError`] when the scenario has no groups, so only its default size, or `size` does not
+    /// fit its nodes and groups.
+    pub fn run_of(&self, size: NodeCount) -> Result<Run, SizeError> {
+        match &self.size {
+            Size::Fixed { count } => Err(SizeError::NotScalable {
+                asked: size,
+                nodes: *count,
+            }),
+            Size::Groups { groups, .. } => {
+                let members = member_counts(self.nodes.len(), groups.mapped_ref(|(g, _)| g), size)?;
+                Ok(self.run(members.into_iter()))
+            }
+        }
+    }
+
+    /// The run with these groups' members.
+    fn run<'g>(&self, members: impl Iterator<Item = (&'g Group, usize)>) -> Run {
         let mut nodes = BTreeMap::new();
         for (&id, spec) in &self.nodes {
             let node = RunNode {
@@ -303,48 +313,32 @@ impl Scenario {
                 trajectory: spec.trajectory.clone(),
                 track: spec.trajectory.track(),
                 eud: spec.eud,
-                node_toml: self.node_toml(&spec.settings, id)?,
+                node_toml: spec.node_toml.clone(),
             };
             nodes.insert(id, node);
         }
-        match &self.size {
-            Size::Fixed { count } => {
-                if let Some(asked) = size {
-                    return Err(ExpandError::NotScalable {
-                        asked,
-                        nodes: *count,
-                    });
-                }
-            }
-            Size::Groups { groups, default } => {
-                let counts = member_counts(self.nodes.len(), groups, size.unwrap_or(*default))?;
-                let numbers = iter::successors(Some(NonZeroUsize::MIN), |n| n.checked_add(1));
-                let members = groups.iter().zip(numbers).zip(counts).flat_map(
-                    |((group, number), members)| {
-                        (0..members).map(move |member| (group, number, member, members))
-                    },
-                );
-                // A run has at most as many nodes as there are node IDs (NodeCount), so there are
-                // enough free IDs for every group member.
-                let free = NodeId::all().filter(|id| !self.nodes.contains_key(id));
-                for ((group, number, member, members), id) in members.zip(free) {
-                    let position = place(group.placement, member, members)
-                        .ok_or(ExpandError::OutOfFrame { id })?;
-                    let node = RunNode {
-                        origin: Origin::Group {
-                            group: number,
-                            member,
-                        },
-                        trajectory: Trajectory::Static(position),
-                        track: Track::still(position),
-                        eud: group.eud,
-                        node_toml: self.node_toml(&group.settings, id)?,
-                    };
-                    nodes.insert(id, node);
-                }
-            }
+        let numbers = iter::successors(Some(NonZeroUsize::MIN), |n| n.checked_add(1));
+        let members = members.zip(numbers).flat_map(|((group, members), number)| {
+            (0..members).map(move |member| (group, number, member, members))
+        });
+        // A run has at most as many nodes as there are node IDs (NodeCount), so there are enough
+        // free IDs for every group member.
+        let free = NodeId::all().filter(|id| !self.nodes.contains_key(id));
+        for ((group, number, member, members), id) in members.zip(free) {
+            let position = place(group.placement, member, members);
+            let node = RunNode {
+                origin: Origin::Group {
+                    group: number,
+                    member,
+                },
+                trajectory: Trajectory::Static(position),
+                track: Track::still(position),
+                eud: group.eud,
+                node_toml: group.settings.node_toml(id),
+            };
+            nodes.insert(id, node);
         }
-        Ok(Run {
+        Run {
             name: self.name.clone(),
             duration: self.duration,
             seed: self.seed,
@@ -352,18 +346,12 @@ impl Scenario {
             nodes,
             events: self.events.clone(),
             traffic: self.traffic.clone(),
-        })
-    }
-
-    fn node_toml(&self, settings: &super::Settings, id: NodeId) -> Result<NodeToml, ExpandError> {
-        self.settings
-            .node_toml(settings, id)
-            .map_err(|source| ExpandError::Settings { id, source })
+        }
     }
 }
 
-/// Member `member` of `members` placed by `placement`; `None` if beyond any finite coordinate.
-fn place(placement: Placement, member: usize, members: usize) -> Option<Position> {
+/// Member `member` of `members` placed by `placement`, which `super::placement_fits` checked.
+fn place(placement: Placement, member: usize, members: usize) -> Position {
     let (start, spacing, height, column, row) = match placement {
         Placement::Chain {
             start,
@@ -380,22 +368,28 @@ fn place(placement: Placement, member: usize, members: usize) -> Option<Position
             (origin, spacing, height, member % columns, member / columns)
         }
     };
-    // Members are at most 254 (one per node ID): the steps convert to f64 exactly.
-    let steps = |n: usize| u32::try_from(n).map_or(f64::INFINITY, f64::from);
-    let point = Point {
-        x: Meters::try_from(start.x.get() + steps(column) * spacing.get()).ok()?,
-        y: Meters::try_from(start.y.get() + steps(row) * spacing.get()).ok()?,
-    };
-    Some(Position { point, height })
+    #[expect(
+        clippy::expect_used,
+        reason = "an invariant: a member's column and row are below the number of node IDs, and \
+                  the scenario checked the placement at the farthest of them (placement_fits)"
+    )]
+    let point = u32::try_from(column)
+        .ok()
+        .zip(u32::try_from(row).ok())
+        .and_then(|(east, north)| start.stepped(east, north, spacing))
+        .expect("a checked placement keeps every member within the frame");
+    Position { point, height }
 }
 
 /// The smallest c with c² ≥ n, and 1 for n = 0: the side of the smallest square holding n.
 fn ceil_sqrt(n: usize) -> NonZeroUsize {
-    // c = n qualifies for every n ≥ 1, so the search ends within 1..=n.
-    (1..=n)
-        .filter_map(NonZeroUsize::new)
-        .find(|c| c.checked_mul(*c).is_none_or(|square| square.get() >= n))
-        .unwrap_or(NonZeroUsize::MIN)
+    let root = n.isqrt();
+    let side = if root.checked_mul(root).is_some_and(|square| square < n) {
+        root.saturating_add(1)
+    } else {
+        root
+    };
+    NonZeroUsize::new(side).unwrap_or(NonZeroUsize::MIN)
 }
 
 /// What the node checks need of a node image: its `defaults.toml` and `profiles.json` (ADR-076).
