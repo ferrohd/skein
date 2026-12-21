@@ -184,9 +184,9 @@ pub async fn run(
     let containers = NodeContainers::new(systemd, paths.containers.clone(), &paths.netns);
     lifecycle::clean(&containers, &mut namespaces, &mut medium).await?;
     let ports = Ports {
-        radios: Genl::connect(&paths.netns).map_err(RunError::Connect)?,
+        radios: Genl::connect().map_err(RunError::Connect)?,
         namespaces,
-        links: Rtnl::connect(&paths.netns).map_err(RunError::Connect)?,
+        links: Rtnl::connect().map_err(RunError::Connect)?,
         medium,
         containers,
     };
@@ -274,11 +274,11 @@ impl RunError {
             Self::NodeConfig { source, .. } => source.kind(),
             Self::Random(_) => "random-failed",
             Self::Lock(e) => e.kind(),
-            Self::Clean(_) => "clean-failed",
+            Self::Clean(e) => e.kind(),
             Self::Connect(_) => "connect-failed",
             Self::Setup(e) => e.kind(),
             Self::MediumStopped { .. } => "medium-stopped",
-            Self::Teardown(_) => "teardown-failed",
+            Self::Teardown(e) => e.kind(),
         }
     }
 }
@@ -410,7 +410,8 @@ mod tests {
         for failing in [
             Call::StartMedium(2),
             Call::AddEudLink(NodeId::new(3).expect("ID")),
-            Call::StartContainer(NodeId::new(3).expect("ID")),
+            Call::PrepareContainer(NodeId::new(3).expect("ID")),
+            Call::BootContainer(NodeId::new(3).expect("ID")),
         ] {
             let recorder = Recorder::failing([failing]);
             let start = Instant::now();

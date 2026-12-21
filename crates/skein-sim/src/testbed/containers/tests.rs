@@ -56,7 +56,10 @@ fn tree(dir: &Path) -> Vec<String> {
 
 #[test]
 fn a_container_is_the_instance_of_the_template_named_like_its_namespace() {
-    assert_eq!(unit(id(7)), "container@skein-7.service");
+    assert_eq!(
+        Unit::Container(id(7)).to_string(),
+        "container@skein-7.service"
+    );
     assert_eq!(name(id(254)), "skein-254");
     for (file, node) in [
         ("skein-7", Some(id(7))),
@@ -113,16 +116,100 @@ fn a_container_gets_its_configuration_and_a_fresh_root_with_its_persist_files() 
 }
 
 #[test]
-fn a_root_an_earlier_run_left_is_not_reused() {
+fn a_root_an_earlier_run_left_is_not_reused_nor_removed() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let paths = paths(&dir);
     let stale = paths.state.join("skein-7/var/lib");
     fs::create_dir_all(&stale).expect("stale root");
-    let Err(PortError::Io { source, .. }) = write(&Plan::of_nodes([(id(7), None)]), &paths) else {
+    let Err(PortError::File { source, .. }) = write(&Plan::of_nodes([(id(7), None)]), &paths)
+    else {
         panic!("a stale root was reused");
     };
     assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
-    assert!(stale.exists(), "left as it was, for the rollback to remove");
+    assert!(stale.exists(), "left as it was: this write did not make it");
+    assert!(
+        !paths.config.join("skein-7.conf").exists(),
+        "the configuration this write made is removed"
+    );
+}
+
+#[test]
+fn a_container_whose_files_cannot_all_be_written_leaves_none() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let paths = paths(&dir);
+    // The template's directory of configurations, shared by every container, and a file where
+    // the roots' directory goes: the root cannot be made, whoever runs the test.
+    fs::create_dir_all(&paths.config).expect("configurations");
+    fs::create_dir_all(paths.state.parent().expect("a parent")).expect("parent");
+    fs::write(&paths.state, "").expect("a file in its place");
+    let before = tree(dir.path());
+    let Err(PortError::File { action, .. }) = write(&Plan::of_nodes([(id(7), None)]), &paths)
+    else {
+        panic!("written without a roots' directory");
+    };
+    assert_eq!(action, FileAction::Create);
+    assert_eq!(tree(dir.path()), before);
+}
+
+#[test]
+fn a_write_that_failed_is_undone_root_first_and_its_configuration_stays_with_a_root_that_does() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let paths = paths(&dir);
+    write(&Plan::of_nodes([(id(3), None), (id(4), None)]), &paths).expect("written");
+    unwrite(&paths.config_file(id(3)), Some(&paths.root(id(3))));
+    assert!(!paths.root(id(3)).exists() && !paths.config_file(id(3)).exists());
+
+    // A root that cannot be removed as a directory, whoever runs the test.
+    fs::remove_dir_all(paths.root(id(4))).expect("root");
+    fs::write(paths.root(id(4)), "").expect("a file in its place");
+    unwrite(&paths.config_file(id(4)), Some(&paths.root(id(4))));
+    assert_eq!(
+        list(&paths).expect("listed"),
+        [id(4)],
+        "a leftover clean finds"
+    );
+}
+
+#[test]
+fn the_immutable_directory_is_looked_for_inside_the_root_alone() {
+    /// What a root holds where its `var/empty` goes.
+    #[derive(Debug, Clone, Copy)]
+    enum Var {
+        /// A directory of its own.
+        Own,
+        /// `var` links to a directory outside the root that has an `empty`.
+        LinkOut,
+        /// Nothing.
+        Missing,
+    }
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(outside.join("empty")).expect("a directory outside the root");
+    for (n, (var, found)) in [
+        (Var::Own, true),
+        (Var::LinkOut, false),
+        (Var::Missing, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = dir.path().join(format!("root-{n}"));
+        fs::create_dir(&root).expect("root");
+        match var {
+            Var::Own => fs::create_dir_all(root.join(IMMUTABLE_DIR)).expect("var/empty"),
+            Var::LinkOut => {
+                std::os::unix::fs::symlink(&outside, root.join("var")).expect("var link");
+            }
+            Var::Missing => {}
+        }
+        let opened = open_inside(&root, IMMUTABLE_DIR).expect("opened or absent");
+        assert_eq!(opened.is_some(), found, "{var:?}");
+    }
+    assert!(
+        open_inside(&dir.path().join("no-root"), IMMUTABLE_DIR)
+            .expect("absent")
+            .is_none()
+    );
 }
 
 #[test]
@@ -167,10 +254,10 @@ fn a_root_that_cannot_be_removed_keeps_its_configuration_so_the_container_stays_
     fs::write(&root, "").expect("a file in its place");
     fs::create_dir_all(paths.profiles.join("skein-5")).expect("profile directory");
 
-    let Err(PortError::Io { what, .. }) = remove_files(&paths, id(5)) else {
+    let Err(PortError::File { action, .. }) = remove_files(&paths, id(5)) else {
         panic!("removed a root that is not a directory");
     };
-    assert!(what.starts_with("removing"), "{what}");
+    assert_eq!(action, FileAction::Remove);
     assert!(
         paths.profiles.join("skein-5").exists(),
         "nothing after the root removed"

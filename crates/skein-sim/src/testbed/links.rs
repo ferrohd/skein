@@ -10,48 +10,36 @@
 //! device into a namespace closes it. A netlink socket stays in the namespace it was made in, so a
 //! thread that entered the namespace makes one.
 
-use std::os::fd::AsRawFd as _;
-use std::path::{Path, PathBuf};
+use std::os::fd::{AsFd as _, AsRawFd as _};
 
 use nix::sched::{CloneFlags, setns};
-
 use rtnetlink::packet_route::link::{InfoData, InfoKind, InfoVeth};
 use rtnetlink::{LinkMessageBuilder, LinkUnspec, LinkVeth};
-use tokio::fs::File;
 use tokio::task::JoinHandle;
 
-use super::netns::{self, on_own_thread};
-use super::plan::{EudVeth, VethEnd};
-use super::ports::{Links, PortError};
+use super::netns::{NetnsFd, on_own_thread};
+use super::plan::{EudVeth, LinkState, VethEnd};
+use super::ports::{Links, NetlinkSocket, PortError};
 
 /// The links port over rtnetlink.
 #[derive(Debug)]
 pub struct Rtnl {
     handle: rtnetlink::Handle,
     connection: JoinHandle<()>,
-    netns_dir: PathBuf,
 }
 
 impl Rtnl {
-    /// Opens the socket; the namespaces links go into are in `netns_dir`.
+    /// Opens the socket.
     ///
     /// # Errors
-    /// [`PortError::Io`] if the socket cannot be opened.
-    pub fn connect(netns_dir: &Path) -> Result<Self, PortError> {
-        let (connection, handle, _) = rtnetlink::new_connection()
-            .map_err(|e| PortError::io("opening an rtnetlink socket", e))?;
+    /// [`PortError::Socket`] if the socket cannot be opened.
+    pub fn connect() -> Result<Self, PortError> {
+        let (connection, handle, _) =
+            rtnetlink::new_connection().map_err(|e| PortError::Socket(NetlinkSocket::Route, e))?;
         Ok(Self {
             handle,
             connection: tokio::spawn(connection),
-            netns_dir: netns_dir.to_owned(),
         })
-    }
-
-    async fn open(&self, end: &VethEnd) -> Result<File, PortError> {
-        let path = netns::path(&self.netns_dir, end.netns);
-        File::open(&path)
-            .await
-            .map_err(|e| PortError::io(format!("opening {}", path.display()), e))
     }
 }
 
@@ -62,15 +50,19 @@ impl Drop for Rtnl {
 }
 
 impl Links for Rtnl {
-    async fn add_eud_link(&mut self, link: EudVeth) -> Result<(), PortError> {
-        let (node, eud) = (link.node_end(), link.eud_end());
-        let node_netns = self.open(&node).await?;
-        let eud_netns = self.open(&eud).await?;
-        let peer = end(LinkMessageBuilder::<LinkUnspec>::new(), &eud, &eud_netns).build();
+    async fn add_eud_link(
+        &mut self,
+        link: EudVeth,
+        node: &NetnsFd,
+        eud: &NetnsFd,
+    ) -> Result<(), PortError> {
+        let ends = [(link.node_end(), node), (link.eud_end(), eud)];
+        let [(node_end, node), (eud_end, eud)] = ends;
+        let peer = end(LinkMessageBuilder::<LinkUnspec>::new(), eud_end, eud).build();
         let message = end(
             LinkMessageBuilder::<LinkVeth>::new_with_info_kind(InfoKind::Veth),
-            &node,
-            &node_netns,
+            node_end,
+            node,
         )
         .set_info_data(InfoData::Veth(InfoVeth::Peer(peer)))
         .build();
@@ -80,50 +72,60 @@ impl Links for Rtnl {
             .execute()
             .await
             .map_err(refused)?;
-        for end in [node, eud].into_iter().filter(|end| end.up) {
-            let path = netns::path(&self.netns_dir, end.netns);
-            let (handle, connection) = connect_in(path).await?;
-            let up = handle
-                .link()
-                .set(LinkUnspec::new_with_name(end.name).up().build())
-                .execute()
-                .await;
-            connection.abort();
-            up.map_err(refused)?;
+        for (end, netns) in ends {
+            match end.state() {
+                LinkState::Up => bring_up(end, netns).await?,
+                LinkState::Down => {}
+            }
         }
         Ok(())
     }
 }
 
-/// `builder` for the veth end `end`, made in the namespace open as `netns`, down.
-fn end<T>(builder: LinkMessageBuilder<T>, end: &VethEnd, netns: &File) -> LinkMessageBuilder<T> {
+/// `builder` for the veth end `end`, made in the namespace `netns`, down.
+fn end<T>(builder: LinkMessageBuilder<T>, end: VethEnd, netns: &NetnsFd) -> LinkMessageBuilder<T> {
     builder
-        .name(end.name)
-        .address(end.address.octets().to_vec())
-        .setns_by_fd(netns.as_raw_fd())
+        .name(end.name().as_str())
+        .address(end.address().octets().to_vec())
+        .setns_by_fd(netns.as_fd().as_raw_fd())
+}
+
+/// Brings `end` up, over a connection made in its namespace `netns`.
+async fn bring_up(end: VethEnd, netns: &NetnsFd) -> Result<(), PortError> {
+    let (handle, connection) = connect_in(netns).await?;
+    let up = handle
+        .link()
+        .set(LinkUnspec::new_with_name(end.name().as_str()).up().build())
+        .execute()
+        .await;
+    connection.abort();
+    up.map_err(refused)
 }
 
 fn refused(e: rtnetlink::Error) -> PortError {
     if let rtnetlink::Error::NetlinkError(message) = &e {
         PortError::Refused(message.to_io())
     } else {
-        PortError::Netlink(Box::new(e))
+        PortError::Rtnetlink(e)
     }
 }
 
-/// An rtnetlink connection in the namespace of the file `path`, its socket made by a thread that
-/// entered the namespace and ends afterwards; the connection runs on the current runtime.
-async fn connect_in(path: PathBuf) -> Result<(rtnetlink::Handle, JoinHandle<()>), PortError> {
+/// An rtnetlink connection in `netns`, its socket made by a thread that entered the namespace and
+/// ends afterwards; the connection runs on the current runtime.
+async fn connect_in(netns: &NetnsFd) -> Result<(rtnetlink::Handle, JoinHandle<()>), PortError> {
     let runtime = tokio::runtime::Handle::current();
-    let name = format!("netns {}", path.display());
-    let (connection, handle, _) = on_own_thread(name, move || {
-        let entered = std::fs::File::open(&path).and_then(|file| {
-            setns(&file, CloneFlags::CLONE_NEWNET)?;
-            // The socket registers with the runtime's reactor.
-            let _entered = runtime.enter();
-            rtnetlink::new_connection()
-        });
-        entered.map_err(|e| PortError::io(format!("connecting in {}", path.display()), e))
+    let name = netns.netns();
+    let entered = move |source| PortError::Enter {
+        netns: name,
+        source,
+    };
+    // The thread outlives this borrow, so it enters through a descriptor of its own.
+    let fd = netns.as_fd().try_clone_to_owned().map_err(entered)?;
+    let (connection, handle, _) = on_own_thread(format!("netns {name}"), move || {
+        setns(&fd, CloneFlags::CLONE_NEWNET).map_err(|errno| entered(errno.into()))?;
+        // The socket registers with the runtime's reactor.
+        let _entered = runtime.enter();
+        rtnetlink::new_connection().map_err(|e| PortError::Socket(NetlinkSocket::Route, e))
     })
     .await?;
     Ok((handle, tokio::spawn(connection)))

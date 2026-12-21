@@ -17,8 +17,6 @@ fn mac(text: &str) -> MacAddress {
 
 /// `NL80211_WIPHY_NAME_MAXLEN` (`include/uapi/linux/nl80211.h`): longer radio names are refused.
 const WIPHY_NAME_MAX: usize = 64;
-/// `IFNAMSIZ` less its NUL (`include/uapi/linux/if.h`).
-const IFNAME_MAX: usize = 15;
 
 #[test]
 fn node_7_gets_its_names_and_the_04_section_9_addresses() {
@@ -46,18 +44,18 @@ fn node_7_gets_its_names_and_the_04_section_9_addresses() {
         link.node_end(),
         VethEnd {
             netns: Netns::Node(id(7)),
-            name: "usb0",
+            name: IfName::new("usb0"),
             address: mac("02:73:00:07:00:0e"),
-            up: false,
+            state: LinkState::Down,
         }
     );
     assert_eq!(
         link.eud_end(),
         VethEnd {
             netns: Netns::Eud(id(7)),
-            name: "eth0",
+            name: IfName::new("eth0"),
             address: mac("02:73:00:07:00:0f"),
-            up: false,
+            state: LinkState::Down,
         }
     );
 }
@@ -69,7 +67,10 @@ fn an_attached_eud_is_up_and_a_node_without_an_eud_has_one_namespace_and_no_link
         panic!("two nodes: {plan:?}");
     };
     assert_eq!((first.id(), second.id()), (id(1), id(2)), "in ID order");
-    assert!(first.eud_link().expect("an EUD").eud_end().up);
+    assert_eq!(
+        first.eud_link().expect("an EUD").eud_end().state(),
+        LinkState::Up
+    );
     assert_eq!(second.eud_link(), None);
     assert_eq!(
         second.namespaces().collect::<Vec<_>>(),
@@ -136,7 +137,32 @@ fn every_name_fits_the_kernel_and_every_namespace_name_parses_back() {
             assert!(!name.starts_with("phy"), "{name}");
         }
     }
-    assert!(NODE_EUD_PORT.len() <= IFNAME_MAX && EUD_INTERFACE.len() <= IFNAME_MAX);
+}
+
+#[test]
+fn an_interface_name_is_what_the_kernel_takes_in_ascii() {
+    for (name, valid) in [
+        ("usb0", true),
+        ("eth0", true),
+        ("fifteen-bytes-x", true),
+        ("...", true),
+        ("sixteen-bytes-xx", false),
+        ("", false),
+        (".", false),
+        ("..", false),
+        ("a/b", false),
+        ("a:b", false),
+        ("a b", false),
+        ("a\tb", false),
+        ("a\0b", false),
+        ("bàd", false),
+    ] {
+        assert_eq!(is_interface_name(name.as_bytes()), valid, "{name:?}");
+    }
+    assert_eq!(
+        (NODE_EUD_PORT.as_str(), EUD_INTERFACE.to_string().as_str()),
+        ("usb0", "eth0")
+    );
 }
 
 #[test]

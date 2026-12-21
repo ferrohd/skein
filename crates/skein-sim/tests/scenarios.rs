@@ -20,7 +20,7 @@ use skein_common::units::Dbm;
 use skein_sim::link::{LinkTable, Outcome};
 use skein_sim::scenario::{ImageConfig, LoadError, NodeCount, Scenario};
 use skein_sim::testbed::session::{self, Paths, RunError};
-use skein_sim::testbed::{Netns, NodeBed};
+use skein_sim::testbed::{LinkState, Netns, NodeBed};
 
 /// The node image's configuration the node checks run with: `skein-common`'s fixtures, written by
 /// Nix (`checks.rust-fixtures`, ADR-077).
@@ -192,9 +192,9 @@ fn a_prepared_run_gives_each_node_two_radios_an_eud_link_where_it_has_an_eud_and
     let (mut attached, mut detached, mut none) = (Vec::new(), 0, 0);
     for node in plan.nodes() {
         assert_eq!(node.radios().len(), 2);
-        match node.eud_link() {
-            Some(link) if link.eud_end().up => attached.push(node.id()),
-            Some(_) => detached += 1,
+        match node.eud_link().map(|link| link.eud_end().state()) {
+            Some(LinkState::Up) => attached.push(node.id()),
+            Some(LinkState::Down) => detached += 1,
             None => none += 1,
         }
         let namespaces: Vec<Netns> = node.namespaces().collect();
