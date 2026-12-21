@@ -7,10 +7,11 @@ Usage (from the repository root; `nix run .#ci --` runs it with the flake's Pyth
     tools/ci.py jobs                      # every job of every system, as ci.yml's build matrix (JSON)
     tools/ci.py build <system> <job>      # what one runner of ci.yml does
 
-`build` evaluates the job and builds only the derivations with an output that is neither in the local store nor in
-a binary cache: a cached one is neither built nor downloaded, so a job whose derivations are all cached ends after its
-evaluation. Nix's dry run names the outputs it would fetch; if its report cannot be read, every derivation counts as
-uncached, which is slower but never skips one. With `GITHUB_STEP_SUMMARY` set, the job's table is appended to it.
+`build` evaluates the job's derivations, each in a dry run of its own, and builds only those with an output that is
+neither in the local store nor in a binary cache: a cached one is neither built nor downloaded, so a job whose
+derivations are all cached ends after its evaluation. Nix's dry run names the outputs it would fetch; if its report
+cannot be read, every derivation counts as uncached, which is slower but never skips one. A derivation that fails to
+evaluate fails the job after the others are built. With `GITHUB_STEP_SUMMARY` set, the job's table is appended to it.
 """
 
 from __future__ import annotations
@@ -20,7 +21,11 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
+# Evaluations at a time: the vCPUs of GitHub's hosted runners; one takes 1.3–3 GiB of their 16 GB (measured
+# 2026-12-21, the eval tests the most).
+EVALUATIONS = 4
 JOB_NAMES = "systems: builtins.mapAttrs (_: perSystem: builtins.attrNames perSystem.ci.jobs) systems"
 DERIVATION_NAMES = 'job: builtins.attrNames (removeAttrs job [ "recurseForDerivations" ])'
 
@@ -63,28 +68,40 @@ def summary(system: str, job: str, status: dict[str, str]) -> None:
         out.write(f"### {job} ({system})\n\n| derivation | |\n|---|---|\n{rows}\n")
 
 
+def dry_run(installable: str) -> subprocess.CompletedProcess[str]:
+    """Evaluates the installable: stdout holds its outputs (JSON), stderr what Nix would build and fetch."""
+    command = ["nix", "build", "--dry-run", "--json", "--no-link", installable]
+    return subprocess.run(command, check=False, capture_output=True, text=True)
+
+
 def build(system: str, job: str) -> int:
     attribute = f"legacyPackages.{system}.ci.jobs.{job}"
     installables = {name: f".#{attribute}.{name}" for name in nix_eval(attribute, DERIVATION_NAMES)}
-    # One evaluation of the whole job: stdout lists each installable's outputs, in order; stderr, what Nix would
-    # build and fetch.
-    command = ["nix", "build", "--dry-run", "--json", "--no-link", *installables.values()]
-    dry_run = subprocess.run(command, check=False, capture_output=True, text=True)
-    if dry_run.returncode != 0:
-        print(dry_run.stderr, file=sys.stderr)
-        return dry_run.returncode
-    results = json.loads(dry_run.stdout)
-    outputs = {name: set(result["outputs"].values()) for name, result in zip(installables, results, strict=True)}
-    missing = not_in_store(set().union(*outputs.values())) - fetched(dry_run.stderr)
-    status = {name: "uncached" if paths & missing else "cached" for name, paths in outputs.items()}
+    # Evaluation is most of a cached job's time: a process per derivation, several at a time, instead of one
+    # evaluating them in turn.
+    with ThreadPoolExecutor(max_workers=EVALUATIONS) as pool:
+        runs = dict(zip(installables, pool.map(dry_run, installables.values()), strict=True))
+    outputs: dict[str, set[str]] = {}
+    for name, run in runs.items():
+        if run.returncode == 0:
+            outputs[name] = set(json.loads(run.stdout)[0]["outputs"].values())
+        else:
+            print(run.stderr, file=sys.stderr)
+    to_fetch = set().union(*(fetched(run.stderr) for run in runs.values()))
+    missing = not_in_store(set().union(*outputs.values())) - to_fetch
+    status = {
+        name: "evaluation failed" if name not in outputs else "uncached" if outputs[name] & missing else "cached"
+        for name in installables
+    }
     summary(system, job, status)
     for name, state in status.items():
         print(f"{state:8} {name}", file=sys.stderr)
     uncached = [installables[name] for name, state in status.items() if state == "uncached"]
-    if not uncached:
-        return 0
-    command = ["nix", "build", "--print-build-logs", "--keep-going", "--no-link", *uncached]
-    return subprocess.run(command, check=False).returncode
+    if uncached:
+        command = ["nix", "build", "--print-build-logs", "--keep-going", "--no-link", *uncached]
+        if subprocess.run(command, check=False).returncode != 0:
+            return 1
+    return 0 if len(outputs) == len(installables) else 1
 
 
 def main() -> int:

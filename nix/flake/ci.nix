@@ -75,16 +75,16 @@ in
         ) systems
       );
 
-      checks =
-        lib.filterAttrs (name: check: builtHere name check && !isPackage name check) config.checks
-        // lib.optionalAttrs primary { inherit flake-outputs; };
-      jobs =
-        lib.mapAttrs (_: lib.listToAttrs) (
-          lib.groupBy (check: jobName check.name check.value) (lib.attrsToList checks)
-        )
-        // {
-          inherit (config) packages;
-        };
+      checks = lib.filterAttrs (name: check: builtHere name check && !isPackage name check) config.checks;
+      grouped = lib.mapAttrs (_: lib.listToAttrs) (
+        lib.groupBy (check: jobName check.name check.value) (lib.attrsToList checks)
+      );
+      # flake-outputs joins `checks` by name: grouping looks at a check's value, which for this one is
+      # the evaluation of every output it names, in every process that evaluates a job.
+      jobs = grouped // {
+        inherit (config) packages;
+        checks = grouped.checks or { } // lib.optionalAttrs primary { inherit flake-outputs; };
+      };
     in
     {
       legacyPackages.ci.jobs = lib.mapAttrs (_: lib.recurseIntoAttrs) jobs;

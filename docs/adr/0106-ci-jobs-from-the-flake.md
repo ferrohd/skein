@@ -48,7 +48,7 @@ Measured on 2026-12-21, before this ADR (six jobs: lint + eval, VM tests, packag
   contention (run 50874489980, `mesh-3` the longest), and the one red run of the review stack (#258) was `mesh-3`'s
   reboot subtest missing its 90 s timeout by 1.3 s. That job set a Rust PR's critical path (5.7 min).
 - **Runners are free, jobs are capped:** the repository is public, so hosted runners cost nothing; the Free plan allows
-  20 concurrent jobs across both architectures. Grouping keeps a run at 15 build jobs today; a VM test gets its own.
+  20 concurrent jobs across both architectures. Grouping keeps a run at 16 build jobs today; a VM test gets its own.
 - **Evaluation is the cost of a cached job, and it does not parallelise centrally:** three eval tests dominate it
   (locally: `regulatory-checks` ~18 s, `eval-pending` ~10 s, `eval-options` ~6 s, on a ~3.7 s base; the whole flake
   41 s). nix-eval-jobs (also under nix-fast-build) turns the garbage collector off in its workers (`GC_DONT_GC`): one
