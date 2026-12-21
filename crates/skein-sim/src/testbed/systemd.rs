@@ -11,16 +11,22 @@ use std::fmt;
 use std::pin::pin;
 
 use futures::{Stream, StreamExt as _};
+use skein_common::config::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use zbus::proxy::CacheProperties;
 use zbus::{Connection, OwnedObjectPath};
 
+use super::plan::Netns;
+
 /// The job mode of every job skein-sim asks for: `systemctl`'s default.
 const JOB_MODE: &str = "replace";
-/// The result of a job that did what it was asked.
-const DONE: &str = "done";
+/// simhost's wmediumd unit (`nixosModules.simhost`).
+const WMEDIUMD_UNIT: &str = "wmediumd.service";
+/// NixOS's container template (`nixos-containers.nix`); `container@<name>.service` is a
+/// container's.
+const CONTAINER_TEMPLATE: &str = "container@";
 
 #[zbus::proxy(
     interface = "org.freedesktop.systemd1.Manager",
@@ -95,16 +101,18 @@ impl Systemd {
     /// Starts `unit` and waits until it has started.
     ///
     /// # Errors
-    /// [`SystemdError::Job`] if the start did not succeed, or a bus error.
-    pub async fn start(&self, unit: &str) -> Result<(), SystemdError> {
+    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
+    /// or a bus error.
+    pub async fn start(&self, unit: Unit) -> Result<(), SystemdError> {
         self.job(unit, Job::Start).await
     }
 
     /// Stops `unit` and waits until it has stopped.
     ///
     /// # Errors
-    /// [`SystemdError::Job`] if the stop did not succeed, or a bus error.
-    pub async fn stop(&self, unit: &str) -> Result<(), SystemdError> {
+    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
+    /// or a bus error.
+    pub async fn stop(&self, unit: Unit) -> Result<(), SystemdError> {
         self.job(unit, Job::Stop).await
     }
 
@@ -112,8 +120,8 @@ impl Systemd {
     ///
     /// # Errors
     /// A bus error, or [`SystemdError::UnknownState`] for a state this systemd added.
-    pub async fn state(&self, unit: &str) -> Result<ActiveState, SystemdError> {
-        let path = self.manager.load_unit(unit).await?;
+    pub async fn state(&self, unit: Unit) -> Result<ActiveState, SystemdError> {
+        let path = self.manager.load_unit(&unit.to_string()).await?;
         let state = UnitProxy::builder(&self.connection)
             .path(path)
             .cache_properties(CacheProperties::No)
@@ -121,18 +129,18 @@ impl Systemd {
             .await?
             .active_state()
             .await?;
-        state.parse().map_err(|source| SystemdError::UnknownState {
-            unit: unit.to_owned(),
-            source,
-        })
+        state
+            .parse()
+            .map_err(|source| SystemdError::UnknownState { unit, source })
     }
 
-    async fn job(&self, unit: &str, job: Job) -> Result<(), SystemdError> {
+    async fn job(&self, unit: Unit, job: Job) -> Result<(), SystemdError> {
         // Listening first, so the signal of a job that ends at once is not missed.
         let removed = self.manager.receive_job_removed().await?;
+        let name = unit.to_string();
         let path = match job {
-            Job::Start => self.manager.start_unit(unit, JOB_MODE).await?,
-            Job::Stop => self.manager.stop_unit(unit, JOB_MODE).await?,
+            Job::Start => self.manager.start_unit(&name, JOB_MODE).await?,
+            Job::Stop => self.manager.stop_unit(&name, JOB_MODE).await?,
         };
         let signals = removed.map(|signal| {
             let args = signal.args()?;
@@ -145,8 +153,8 @@ impl Systemd {
     }
 
     /// Why a service last stopped, to explain a job that failed.
-    async fn service_result(&self, unit: &str) -> Result<String, SystemdError> {
-        let path = self.manager.load_unit(unit).await?;
+    async fn service_result(&self, unit: Unit) -> Result<String, SystemdError> {
+        let path = self.manager.load_unit(&unit.to_string()).await?;
         Ok(ServiceProxy::builder(&self.connection)
             .path(path)
             .cache_properties(CacheProperties::No)
@@ -164,7 +172,7 @@ impl Systemd {
 /// hold that reply back, and with it every reply on the connection.
 async fn job_ended(
     job: Job,
-    unit: &str,
+    unit: Unit,
     path: &OwnedObjectPath,
     signals: impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>>,
     explain: impl AsyncFnOnce() -> Option<String>,
@@ -173,10 +181,7 @@ async fn job_ended(
         let mut signals = pin!(signals);
         loop {
             let Some(signal) = signals.next().await else {
-                return Err(SystemdError::NoJobResult {
-                    job,
-                    unit: unit.to_owned(),
-                });
+                return Err(SystemdError::NoJobResult { job, unit });
             };
             let (ended, result) = signal?;
             if ended == *path {
@@ -184,15 +189,107 @@ async fn job_ended(
             }
         }
     };
-    if result == DONE {
-        return Ok(());
+    match result.parse() {
+        Ok(JobResult::Done) => Ok(()),
+        Ok(
+            result @ (JobResult::Canceled
+            | JobResult::Timeout
+            | JobResult::Failed
+            | JobResult::Dependency
+            | JobResult::Skipped
+            | JobResult::Invalid
+            | JobResult::Assert
+            | JobResult::Unsupported
+            | JobResult::Collected
+            | JobResult::Once
+            | JobResult::Frozen
+            | JobResult::Concurrency),
+        ) => Err(SystemdError::Job {
+            job,
+            unit,
+            result,
+            unit_result: explain().await,
+        }),
+        // Not `done` either: a failure, which says what systemd said.
+        Err(source) => Err(SystemdError::UnknownJobResult {
+            job,
+            unit,
+            source,
+            unit_result: explain().await,
+        }),
     }
-    Err(SystemdError::Job {
-        job,
-        unit: unit.to_owned(),
-        result,
-        unit_result: explain().await,
-    })
+}
+
+/// A unit skein-sim starts and stops; it displays as systemd names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    /// simhost's wmediumd (ADR-096).
+    Wmediumd,
+    /// A node's container: the instance of NixOS's container template named like the node's
+    /// namespace, `container@skein-<N>.service` (ADR-098).
+    Container(NodeId),
+}
+
+impl fmt::Display for Unit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Wmediumd => f.write_str(WMEDIUMD_UNIT),
+            Self::Container(node) => {
+                write!(f, "{CONTAINER_TEMPLATE}{}.service", Netns::Node(*node))
+            }
+        }
+    }
+}
+
+/// How a job ended, as its `JobRemoved` signal says: systemd's `job_result_table` (`src/core/job.c`,
+/// v262), of which `org.freedesktop.systemd1(5)` lists the first six. Its text form is systemd's
+/// (ADR-094).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub enum JobResult {
+    /// It did what it was asked.
+    #[strum(to_string = "done")]
+    Done,
+    /// Cancelled before it finished.
+    #[strum(to_string = "canceled")]
+    Canceled,
+    /// Its timeout elapsed.
+    #[strum(to_string = "timeout")]
+    Timeout,
+    /// It failed.
+    #[strum(to_string = "failed")]
+    Failed,
+    /// A job it depended on failed.
+    #[strum(to_string = "dependency")]
+    Dependency,
+    /// It did not apply to the unit's state.
+    #[strum(to_string = "skipped")]
+    Skipped,
+    /// A reload of a unit that does not run.
+    #[strum(to_string = "invalid")]
+    Invalid,
+    /// An assertion of the unit did not hold.
+    #[strum(to_string = "assert")]
+    Assert,
+    /// The unit's type is not supported here.
+    #[strum(to_string = "unsupported")]
+    Unsupported,
+    /// Collected: nothing needed it any more.
+    #[strum(to_string = "collected")]
+    Collected,
+    /// The unit was started before and starts only once.
+    #[strum(to_string = "once")]
+    Once,
+    /// The unit is frozen.
+    #[strum(to_string = "frozen")]
+    Frozen,
+    /// The unit's slice reached its concurrency limit.
+    #[strum(to_string = "concurrency")]
+    Concurrency,
+}
+
+impl TextForm for JobResult {
+    const WHAT: &'static str = "job result";
 }
 
 /// A job skein-sim asks systemd for.
@@ -270,15 +367,28 @@ pub enum SystemdError {
     #[error("D-Bus")]
     Bus(#[from] zbus::Error),
     /// A job ended without doing what it was asked.
-    #[error("{job} {unit}: job {result}{}", .unit_result.as_ref().map_or_default(|r| format!(" (the service's result: {r})")))]
+    #[error("{job} {unit}: job {result}{}", explained(.unit_result.as_deref()))]
     Job {
         /// The job.
         job: Job,
         /// The unit.
-        unit: String,
-        /// The job's result, as systemd names it (`failed`, `timeout`, `dependency`, …).
-        result: String,
-        /// Why the service stopped, when it is a service.
+        unit: Unit,
+        /// How it ended: anything but [`JobResult::Done`].
+        result: JobResult,
+        /// Why the service stopped, as systemd says, when it is a service.
+        unit_result: Option<String>,
+    },
+    /// A job ended with a result this systemd has and skein-sim does not know, which is not `done`.
+    #[error("{job} {unit}: a job result skein-sim does not know{}", explained(.unit_result.as_deref()))]
+    UnknownJobResult {
+        /// The job.
+        job: Job,
+        /// The unit.
+        unit: Unit,
+        /// The result's name.
+        #[source]
+        source: UnknownName,
+        /// Why the service stopped, as systemd says, when it is a service.
         unit_result: Option<String>,
     },
     /// The signals ended before the job's.
@@ -287,13 +397,13 @@ pub enum SystemdError {
         /// The job.
         job: Job,
         /// The unit.
-        unit: String,
+        unit: Unit,
     },
     /// A state this systemd has and skein-sim does not know.
     #[error("{unit} is in a state skein-sim does not know")]
     UnknownState {
         /// The unit.
-        unit: String,
+        unit: Unit,
         /// The state's name.
         #[source]
         source: UnknownName,
@@ -307,10 +417,16 @@ impl SystemdError {
         match self {
             Self::Bus(_) => "dbus",
             Self::Job { .. } => "job-failed",
+            Self::UnknownJobResult { .. } => "unknown-job-result",
             Self::NoJobResult { .. } => "no-job-result",
             Self::UnknownState { .. } => "unknown-unit-state",
         }
     }
+}
+
+/// What a failed job's message adds: why the service stopped, if systemd said.
+fn explained(unit_result: Option<&str>) -> String {
+    unit_result.map_or_default(|r| format!(" (the service's result: {r})"))
 }
 
 #[cfg(test)]
@@ -319,6 +435,10 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    fn node(n: u8) -> NodeId {
+        NodeId::new(n).expect("test node ID")
+    }
 
     fn job_path(id: u32) -> OwnedObjectPath {
         OwnedObjectPath::try_from(format!("/org/freedesktop/systemd1/job/{id}")).expect("a path")
@@ -359,7 +479,7 @@ mod tests {
             let dropped = Arc::new(AtomicBool::new(false));
             let outcome = job_ended(
                 Job::Start,
-                "wmediumd.service",
+                Unit::Wmediumd,
                 &job_path(42),
                 signals(&ended, &dropped),
                 async || unreachable!("a job that is done needs no explanation"),
@@ -375,7 +495,7 @@ mod tests {
         let dropped = Arc::new(AtomicBool::new(false));
         let outcome = job_ended(
             Job::Stop,
-            "container@skein-3.service",
+            Unit::Container(node(3)),
             &job_path(7),
             signals(&[(7, "timeout"), (8, "done")], &dropped),
             async || {
@@ -398,14 +518,66 @@ mod tests {
             panic!("a timeout is not done: {outcome:?}");
         };
         assert_eq!(
-            (job, unit.as_str(), result.as_str(), unit_result.as_deref()),
+            (job, unit, result, unit_result.as_deref()),
             (
                 Job::Stop,
-                "container@skein-3.service",
-                "timeout",
+                Unit::Container(node(3)),
+                JobResult::Timeout,
                 Some("timeout")
             )
         );
+    }
+
+    #[tokio::test]
+    async fn a_job_result_skein_sim_does_not_know_is_a_failure_that_says_what_systemd_said() {
+        let outcome = job_ended(
+            Job::Start,
+            Unit::Wmediumd,
+            &job_path(9),
+            signals(&[(9, "hibernated")], &Arc::new(AtomicBool::new(false))),
+            async || Some("exit-code".to_owned()),
+        )
+        .await;
+        let Err(error @ SystemdError::UnknownJobResult { .. }) = outcome else {
+            panic!("an unknown result is not done: {outcome:?}");
+        };
+        assert_eq!(
+            error.to_string(),
+            "starting wmediumd.service: a job result skein-sim does not know \
+             (the service's result: exit-code)"
+        );
+        let source = std::error::Error::source(&error).map(ToString::to_string);
+        assert_eq!(source.as_deref(), Some("unknown job result \"hibernated\""));
+    }
+
+    #[test]
+    fn units_are_named_as_systemd_names_them() {
+        for (unit, name) in [
+            (Unit::Wmediumd, "wmediumd.service"),
+            (Unit::Container(node(7)), "container@skein-7.service"),
+            (Unit::Container(node(254)), "container@skein-254.service"),
+        ] {
+            assert_eq!(unit.to_string(), name, "{unit:?}");
+        }
+    }
+
+    #[test]
+    fn every_job_result_reads_back_from_systemds_name() {
+        skein_common::name::assert_text_forms::<JobResult>(&[
+            "done",
+            "canceled",
+            "timeout",
+            "failed",
+            "dependency",
+            "skipped",
+            "invalid",
+            "assert",
+            "unsupported",
+            "collected",
+            "once",
+            "frozen",
+            "concurrency",
+        ]);
     }
 
     #[test]
@@ -436,8 +608,8 @@ mod tests {
     fn a_failed_job_says_what_failed_and_why_the_service_stopped() {
         let error = SystemdError::Job {
             job: Job::Start,
-            unit: "wmediumd.service".to_owned(),
-            result: "failed".to_owned(),
+            unit: Unit::Wmediumd,
+            result: JobResult::Failed,
             unit_result: Some("exit-code".to_owned()),
         };
         assert_eq!(

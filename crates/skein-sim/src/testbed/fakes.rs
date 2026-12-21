@@ -3,7 +3,8 @@
 
 //! Fakes of the ports: they record every call, in order, in one log they share, and fail the calls
 //! they are told to. The containers' fake records a call when its future first runs, as the real
-//! port acts only then: of containers started together, those not waited for record nothing.
+//! port acts only then: of containers booted together, those not waited for record nothing. What
+//! a fake returns for a step to undo is a token of its own, which only it makes.
 
 use std::future::{Future, ready};
 use std::io;
@@ -12,9 +13,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use skein_common::config::NodeId;
 
 use super::lifecycle::Ports;
+use super::netns::NetnsFd;
 use super::plan::{EudVeth, Netns, NodeContainer, Radio};
 use super::ports::{
-    Containers, Links, Medium, MediumAlarm, MediumWatch, Namespaces, PortError, Radios, Wiphy,
+    Containers, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch, Namespaces, PortError,
+    Radios,
 };
 use super::wmediumd::WmediumdConfig;
 
@@ -32,7 +35,8 @@ pub(super) enum Call {
     StartMedium(usize),
     StopMedium,
     CleanMedium,
-    StartContainer(NodeId),
+    PrepareContainer(NodeId),
+    BootContainer(NodeId),
     RemoveContainer(NodeId),
     ListContainers,
 }
@@ -89,31 +93,36 @@ impl Recorder {
     }
 }
 
-/// Fake hwsim: wiphy indexes count up from 0.
+/// Fake hwsim.
 #[derive(Debug)]
 pub(super) struct FakeRadios {
     recorder: Recorder,
-    next: u32,
 }
 
+/// A radio [`FakeRadios`] created.
+#[derive(Debug)]
+pub(super) struct FakeRadio(Radio);
+
 impl Radios for FakeRadios {
-    fn create(&mut self, radio: Radio) -> impl Future<Output = Result<Wiphy, PortError>> + Send {
-        let wiphy = Wiphy(self.next);
-        self.next = self.next.checked_add(1).expect("fewer than 2^32 radios");
+    type Created = FakeRadio;
+
+    fn create(
+        &mut self,
+        radio: Radio,
+    ) -> impl Future<Output = Result<FakeRadio, PortError>> + Send {
         ready(
             self.recorder
                 .record(Call::CreateRadio(radio))
-                .map(|()| wiphy),
+                .map(|()| FakeRadio(radio)),
         )
     }
 
     fn move_to(
         &mut self,
-        radio: Radio,
-        _: Wiphy,
-        netns: Netns,
+        radio: FakeRadio,
+        into: &NetnsFd,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
-        ready(self.recorder.record(Call::MoveRadio(radio, netns)))
+        ready(self.recorder.record(Call::MoveRadio(radio.0, into.netns())))
     }
 
     fn destroy_all(self) -> impl Future<Output = Result<(), PortError>> + Send {
@@ -121,7 +130,7 @@ impl Radios for FakeRadios {
     }
 }
 
-/// Fake namespace files: `list` finds `existing`.
+/// Fake namespace files: `list` finds `existing`. Its namespaces are held open as `/dev/null`.
 #[derive(Debug)]
 pub(super) struct FakeNamespaces {
     recorder: Recorder,
@@ -138,12 +147,16 @@ impl FakeNamespaces {
 }
 
 impl Namespaces for FakeNamespaces {
-    fn add(&mut self, netns: Netns) -> impl Future<Output = Result<(), PortError>> + Send {
-        ready(self.recorder.record(Call::AddNamespace(netns)))
+    fn add(&mut self, netns: Netns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send {
+        ready(
+            self.recorder
+                .record(Call::AddNamespace(netns))
+                .map(|()| NetnsFd::fake(netns)),
+        )
     }
 
-    fn delete(&mut self, netns: Netns) -> impl Future<Output = Result<(), PortError>> + Send {
-        ready(self.recorder.record(Call::DeleteNamespace(netns)))
+    fn delete(&mut self, netns: NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send {
+        ready(self.recorder.record(Call::DeleteNamespace(netns.netns())))
     }
 
     fn list(&mut self) -> impl Future<Output = Result<Vec<Netns>, PortError>> + Send {
@@ -153,6 +166,13 @@ impl Namespaces for FakeNamespaces {
                 .record(Call::ListNamespaces)
                 .map(|()| existing),
         )
+    }
+
+    fn delete_leftover(
+        &mut self,
+        netns: Netns,
+    ) -> impl Future<Output = Result<(), PortError>> + Send {
+        ready(self.recorder.record(Call::DeleteNamespace(netns)))
     }
 }
 
@@ -166,7 +186,14 @@ impl Links for FakeLinks {
     fn add_eud_link(
         &mut self,
         link: EudVeth,
+        node: &NetnsFd,
+        eud: &NetnsFd,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
+        assert_eq!(
+            (node.netns(), eud.netns()),
+            (link.node_end().netns(), link.eud_end().netns()),
+            "each end goes into its own namespace"
+        );
         ready(self.recorder.record(Call::AddEudLink(link.node())))
     }
 }
@@ -175,11 +202,15 @@ impl Links for FakeLinks {
 #[derive(Debug)]
 pub(super) struct FakeMedium {
     recorder: Recorder,
-    leftover: bool,
+    leftover: MediumLeftover,
 }
 
+/// A medium [`FakeMedium`] started.
+#[derive(Debug)]
+pub(super) struct FakeStarted;
+
 impl FakeMedium {
-    pub(super) fn new(recorder: &Recorder, leftover: bool) -> Self {
+    pub(super) fn new(recorder: &Recorder, leftover: MediumLeftover) -> Self {
         Self {
             recorder: recorder.clone(),
             leftover,
@@ -188,10 +219,12 @@ impl FakeMedium {
 }
 
 impl Medium for FakeMedium {
+    type Started = FakeStarted;
+
     fn start(
         &mut self,
         config: &WmediumdConfig,
-    ) -> impl Future<Output = Result<MediumWatch, PortError>> + Send {
+    ) -> impl Future<Output = Result<(FakeStarted, MediumWatch), PortError>> + Send {
         let started = self
             .recorder
             .record(Call::StartMedium(config.stations().count()));
@@ -202,15 +235,15 @@ impl Medium for FakeMedium {
                 .alarm
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(alarm);
-            watch
+            (FakeStarted, watch)
         }))
     }
 
-    fn stop(&mut self) -> impl Future<Output = Result<(), PortError>> + Send {
+    fn stop(&mut self, _: FakeStarted) -> impl Future<Output = Result<(), PortError>> + Send {
         ready(self.recorder.record(Call::StopMedium))
     }
 
-    fn clean(&mut self) -> impl Future<Output = Result<bool, PortError>> + Send {
+    fn clean(&mut self) -> impl Future<Output = Result<MediumLeftover, PortError>> + Send {
         let leftover = self.leftover;
         ready(self.recorder.record(Call::CleanMedium).map(|()| leftover))
     }
@@ -222,6 +255,10 @@ pub(super) struct FakeContainers {
     recorder: Recorder,
     existing: Vec<NodeId>,
 }
+
+/// A container [`FakeContainers`] prepared.
+#[derive(Debug)]
+pub(super) struct FakePrepared(NodeId);
 
 impl FakeContainers {
     pub(super) fn new(recorder: &Recorder, existing: Vec<NodeId>) -> Self {
@@ -239,15 +276,26 @@ impl FakeContainers {
 }
 
 impl Containers for FakeContainers {
-    fn start(
+    type Prepared = FakePrepared;
+
+    fn prepare(
         &self,
         container: NodeContainer<'_>,
-    ) -> impl Future<Output = Result<(), PortError>> + Send {
-        self.lazily(Call::StartContainer(container.node()))
+    ) -> impl Future<Output = Result<FakePrepared, PortError>> + Send {
+        let node = container.node();
+        let recorded = self.lazily(Call::PrepareContainer(node));
+        async move { recorded.await.map(|()| FakePrepared(node)) }
     }
 
-    fn remove(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send {
-        self.lazily(Call::RemoveContainer(node))
+    fn boot(&self, container: &FakePrepared) -> impl Future<Output = Result<(), PortError>> + Send {
+        self.lazily(Call::BootContainer(container.0))
+    }
+
+    fn remove(
+        &self,
+        container: FakePrepared,
+    ) -> impl Future<Output = Result<(), PortError>> + Send {
+        self.lazily(Call::RemoveContainer(container.0))
     }
 
     fn list(&self) -> impl Future<Output = Result<Vec<NodeId>, PortError>> + Send {
@@ -257,6 +305,10 @@ impl Containers for FakeContainers {
                 .record(Call::ListContainers)
                 .map(|()| existing),
         )
+    }
+
+    fn remove_leftover(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send {
+        self.lazily(Call::RemoveContainer(node))
     }
 }
 
@@ -269,13 +321,12 @@ pub(super) fn ports(recorder: &Recorder) -> FakePorts {
     Ports {
         radios: FakeRadios {
             recorder: recorder.clone(),
-            next: 0,
         },
         namespaces: FakeNamespaces::new(recorder, Vec::new()),
         links: FakeLinks {
             recorder: recorder.clone(),
         },
-        medium: FakeMedium::new(recorder, false),
+        medium: FakeMedium::new(recorder, MediumLeftover::Nothing),
         containers: FakeContainers::new(recorder, Vec::new()),
     }
 }

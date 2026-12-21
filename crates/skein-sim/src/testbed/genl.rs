@@ -13,8 +13,7 @@
 use std::fmt;
 use std::io;
 use std::marker::PhantomData;
-use std::os::fd::AsRawFd as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use futures::StreamExt as _;
 use genetlink::GenetlinkHandle;
@@ -24,12 +23,11 @@ use netlink_packet_core::{
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 use skein_common::identity::MacAddress;
-use tokio::fs::File;
 use tokio::task::{JoinError, JoinHandle};
 
-use super::netns;
-use super::plan::{Netns, Radio};
-use super::ports::{PortError, Radios, Wiphy};
+use super::netns::NetnsFd;
+use super::plan::Radio;
+use super::ports::{FileAction, NetlinkSocket, PortError, Radios};
 
 /// hwsim's generic netlink family and its version (`hwsim_genl_family`).
 const HWSIM_FAMILY: &str = "MAC80211_HWSIM";
@@ -63,6 +61,17 @@ const CHANNELS: u32 = 1;
 
 /// Where the kernel lists the wiphys of skein-sim's namespace, by name.
 const SYSFS_WIPHYS: &str = "/sys/class/ieee80211";
+
+/// A radio's wiphy index, which nl80211 names it by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Wiphy(u32);
+
+/// A radio [`Genl`] created, still in simhost's namespace: its wiphy index, which
+/// [`Radios::move_to`] moves it by.
+#[derive(Debug)]
+pub struct NewRadio {
+    wiphy: Wiphy,
+}
 
 /// A generic netlink family skein-sim sends requests to.
 pub(super) trait Family: fmt::Debug {
@@ -110,7 +119,7 @@ impl<F> Message<F> {
 
 /// `HWSIM_CMD_NEW_RADIO` for `radio`: its name and permanent address, one channel, no default
 /// interface (the node creates its own, as `skein-radiod` does), destroyed with the socket.
-pub(super) fn new_radio(radio: Radio) -> Message<Hwsim> {
+fn new_radio(radio: Radio) -> Message<Hwsim> {
     Message::new(
         HWSIM_CMD_NEW_RADIO,
         vec![
@@ -124,7 +133,7 @@ pub(super) fn new_radio(radio: Radio) -> Message<Hwsim> {
 }
 
 /// `NL80211_CMD_SET_WIPHY_NETNS`: moves `wiphy` into the namespace open as `netns_fd`.
-pub(super) fn set_wiphy_netns(wiphy: Wiphy, netns_fd: u32) -> Message<Nl80211> {
+fn set_wiphy_netns(wiphy: Wiphy, netns_fd: u32) -> Message<Nl80211> {
     Message::new(
         NL80211_CMD_SET_WIPHY_NETNS,
         vec![
@@ -226,17 +235,16 @@ impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
 pub struct Genl {
     handle: GenetlinkHandle,
     connection: JoinHandle<()>,
-    netns_dir: PathBuf,
 }
 
 impl Genl {
-    /// Opens the socket; the namespaces radios move into are in `netns_dir`.
+    /// Opens the socket.
     ///
     /// # Errors
-    /// [`PortError::Io`] if the socket cannot be opened.
-    pub fn connect(netns_dir: &Path) -> Result<Self, PortError> {
+    /// [`PortError::Socket`] if the socket cannot be opened.
+    pub fn connect() -> Result<Self, PortError> {
         let (mut connection, handle, _) = genetlink::new_connection()
-            .map_err(|e| PortError::io("opening a generic netlink socket", e))?;
+            .map_err(|e| PortError::Socket(NetlinkSocket::Generic, e))?;
         // Every request gets its acknowledgement: the first radio's ID is 0, so `NEW_RADIO`'s ack
         // is a plain one, which netlink-proto would otherwise drop (measured in the VM test
         // `sim-testbed`, 2026-12-20).
@@ -244,7 +252,6 @@ impl Genl {
         Ok(Self {
             handle,
             connection: tokio::spawn(connection),
-            netns_dir: netns_dir.to_owned(),
         })
     }
 
@@ -261,9 +268,9 @@ impl Genl {
             .handle
             .request(message)
             .await
-            .map_err(|e| PortError::Netlink(Box::new(e)))?;
+            .map_err(PortError::Genetlink)?;
         while let Some(reply) = replies.next().await {
-            let reply = reply.map_err(|e| PortError::Netlink(Box::new(e)))?;
+            let reply = reply.map_err(PortError::Reply)?;
             if let NetlinkPayload::Error(error) = reply.payload {
                 return match error.code {
                     None => Ok(0),
@@ -278,14 +285,16 @@ impl Genl {
 }
 
 impl Radios for Genl {
-    async fn create(&mut self, radio: Radio) -> Result<Wiphy, PortError> {
+    type Created = NewRadio;
+
+    async fn create(&mut self, radio: Radio) -> Result<NewRadio, PortError> {
         self.acknowledged(new_radio(radio)).await?;
         // The kernel names a radio whose name is taken `phy<N>` without an error, so the radio of
         // this name must be the one just made: it has this radio's address.
         let dir = Path::new(SYSFS_WIPHYS).join(radio.to_string());
         let address = match read(&dir.join("macaddress")).await {
             Ok(address) => address,
-            Err(PortError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            Err(PortError::File { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
                 return Err(PortError::NameTaken(radio));
             }
             Err(e) => return Err(e),
@@ -294,29 +303,18 @@ impl Radios for Genl {
             return Err(PortError::NameTaken(radio));
         }
         let path = dir.join("index");
-        let index = read(&path).await?;
-        let index = index.parse().map_err(|e| {
-            PortError::io(
-                format!("reading {} ({index:?})", path.display()),
-                io::Error::new(io::ErrorKind::InvalidData, e),
-            )
-        })?;
-        Ok(Wiphy(index))
+        let text = read(&path).await?;
+        match text.parse() {
+            Ok(index) => Ok(NewRadio {
+                wiphy: Wiphy(index),
+            }),
+            Err(source) => Err(PortError::WiphyIndex { path, text, source }),
+        }
     }
 
-    async fn move_to(&mut self, radio: Radio, wiphy: Wiphy, netns: Netns) -> Result<(), PortError> {
-        let path = netns::path(&self.netns_dir, netns);
-        let file = File::open(&path)
-            .await
-            .map_err(|e| PortError::io(format!("opening {}", path.display()), e))?;
-        let fd = u32::try_from(file.as_raw_fd()).map_err(|e| {
-            PortError::io(
-                format!("moving {radio}: the namespace's file descriptor is negative"),
-                io::Error::other(e),
-            )
-        })?;
-        self.acknowledged(set_wiphy_netns(wiphy, fd)).await?;
-        drop(file);
+    async fn move_to(&mut self, radio: NewRadio, into: &NetnsFd) -> Result<(), PortError> {
+        self.acknowledged(set_wiphy_netns(radio.wiphy, into.number()))
+            .await?;
         Ok(())
     }
 
@@ -346,7 +344,7 @@ async fn read(path: &Path) -> Result<String, PortError> {
     tokio::fs::read_to_string(path)
         .await
         .map(|text| text.trim_end().to_owned())
-        .map_err(|e| PortError::io(format!("reading {}", path.display()), e))
+        .map_err(|e| PortError::file(FileAction::Read, path, e))
 }
 
 #[cfg(test)]

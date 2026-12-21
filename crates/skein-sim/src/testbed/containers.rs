@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The containers port with NixOS's `container@` template (ADR-090, ADR-098). Per node: the
-//! template's configuration and a fresh root holding the node's `/persist/skein` files, then the
-//! instance started over D-Bus (ADR-097); on removal the instance stopped, then its files removed.
+//! template's configuration and a fresh root holding the node's `/persist/skein` files, written in
+//! full or not at all; then the instance started over D-Bus (ADR-097); on removal the instance
+//! stopped, then its files removed.
 //!
 //! The template (`nixos/modules/virtualisation/nixos-containers.nix`) reads `<config>/<name>.conf`
 //! as the environment of `container@<name>` and runs `systemd-nspawn` on the root `<state>/<name>`.
@@ -20,18 +21,19 @@
 
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Write as _};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{IFlags, Mode, OFlags};
+use rustix::fs::{IFlags, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 use skein_common::config::{NODE_PATH, NodeId, PASSPHRASE_PATH, Passphrase};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::node_system::NodeSystem;
 use super::plan::{Netns, NodeContainer};
-use super::ports::{Containers, PortError};
-use super::systemd::Systemd;
+use super::ports::{Containers, FileAction, PortError};
+use super::systemd::{Systemd, Unit};
 
 /// Where the template reads each container's configuration (`nixos-containers.nix`: `nixos-`
 /// prefixed from `system.stateVersion` 22.05).
@@ -43,8 +45,6 @@ pub const CONTAINER_PROFILES_DIR: &str = "/nix/var/nix/profiles/per-container";
 /// Where the template's start script makes each container's GC roots (`nixos-containers.nix`).
 pub const CONTAINER_GCROOTS_DIR: &str = "/nix/var/nix/gcroots/per-container";
 
-/// The template's unit; `container@<name>.service` is a container's.
-const UNIT_TEMPLATE: &str = "container@";
 /// The suffix of a configuration's file name.
 const CONFIG_SUFFIX: &str = ".conf";
 /// nspawn's flags after the template's own. The journal stays in the root: the template's
@@ -130,39 +130,56 @@ impl NodeContainers {
             netns: netns.to_owned(),
         }
     }
+
+    /// Stops the node's container, then removes its files.
+    async fn stop_and_remove(&self, node: NodeId) -> Result<(), PortError> {
+        self.systemd.stop(Unit::Container(node)).await?;
+        let paths = self.paths.clone();
+        blocking(move || remove_files(&paths, node)).await
+    }
+}
+
+/// A container whose files [`NodeContainers`] wrote.
+#[derive(Debug)]
+pub struct PreparedContainer {
+    node: NodeId,
 }
 
 impl Containers for NodeContainers {
-    async fn start(&self, container: NodeContainer<'_>) -> Result<(), PortError> {
+    type Prepared = PreparedContainer;
+
+    async fn prepare(&self, container: NodeContainer<'_>) -> Result<PreparedContainer, PortError> {
         let node = container.node();
         let files = ContainerFiles::of(container, &self.netns);
         let paths = self.paths.clone();
         blocking(move || files.write(&paths)).await?;
-        self.systemd.start(&unit(node)).await?;
+        Ok(PreparedContainer { node })
+    }
+
+    async fn boot(&self, container: &PreparedContainer) -> Result<(), PortError> {
+        let node = container.node;
+        self.systemd.start(Unit::Container(node)).await?;
         debug!(%node, "container booted");
         Ok(())
     }
 
-    async fn remove(&self, node: NodeId) -> Result<(), PortError> {
-        self.systemd.stop(&unit(node)).await?;
-        let paths = self.paths.clone();
-        blocking(move || remove_files(&paths, node)).await
+    async fn remove(&self, container: PreparedContainer) -> Result<(), PortError> {
+        self.stop_and_remove(container.node).await
     }
 
     async fn list(&self) -> Result<Vec<NodeId>, PortError> {
         let paths = self.paths.clone();
         blocking(move || list(&paths)).await
     }
+
+    async fn remove_leftover(&self, node: NodeId) -> Result<(), PortError> {
+        self.stop_and_remove(node).await
+    }
 }
 
 /// A node's container's name: its namespace's, `skein-<N>` (ADR-098).
 fn name(node: NodeId) -> String {
     Netns::Node(node).to_string()
-}
-
-/// A node's container's unit.
-fn unit(node: NodeId) -> String {
-    format!("{UNIT_TEMPLATE}{}.service", name(node))
 }
 
 /// The node whose container `name` names, if skein-sim gives that name.
@@ -211,28 +228,48 @@ impl ContainerFiles {
         }
     }
 
-    /// Writes the configuration, then the root with `/persist/skein`. The root must not exist, so
-    /// every run's node starts from a fresh one.
+    /// Writes the configuration, then the root with `/persist/skein`; or nothing, as what a write
+    /// that fails made is removed. The root must not exist, so every run's node starts from a
+    /// fresh one; one that exists is not this write's, and stays.
     fn write(&self, paths: &ContainerPaths) -> Result<(), PortError> {
         create_parent(&paths.config, DIR_MODE)?;
-        write_new(
-            &paths.config_file(self.node),
-            self.config.as_bytes(),
-            READABLE_MODE,
-        )?;
-        create_parent(&paths.state, STATE_DIR_MODE)?;
+        let config = paths.config_file(self.node);
+        write_new(&config, self.config.as_bytes(), READABLE_MODE)?;
         let root = paths.root(self.node);
-        make_dir(&root)?;
-        let node_toml = in_root(&root, NODE_PATH);
-        make_dirs_below(&root, &node_toml)?;
+        if let Err(e) = create_parent(&paths.state, STATE_DIR_MODE).and_then(|()| make_dir(&root)) {
+            unwrite(&config, None);
+            return Err(e);
+        }
+        self.write_persist(&root)
+            .inspect_err(|_| unwrite(&config, Some(&root)))
+    }
+
+    /// Writes `/persist/skein` in the root `root`.
+    fn write_persist(&self, root: &Path) -> Result<(), PortError> {
+        let node_toml = in_root(root, NODE_PATH);
+        make_dirs_below(root, &node_toml)?;
         write_new(&node_toml, self.node_toml.as_bytes(), READABLE_MODE)?;
-        let passphrase = in_root(&root, PASSPHRASE_PATH);
-        make_dirs_below(&root, &passphrase)?;
+        let passphrase = in_root(root, PASSPHRASE_PATH);
+        make_dirs_below(root, &passphrase)?;
         write_new(
             &passphrase,
             self.passphrase.expose_secret().as_bytes(),
             SECRET_MODE,
         )
+    }
+}
+
+/// Removes what a write that failed made: the root `root`, if it made it, then the configuration
+/// `config`, which stays if the root does, so the container stays a leftover that `clean` finds.
+fn unwrite(config: &Path, root: Option<&Path>) {
+    if let Some(root) = root
+        && let Err(e) = fs::remove_dir_all(root)
+    {
+        warn!(root = %root.display(), error = %e, "cannot remove a container's root half written");
+        return;
+    }
+    if let Err(e) = fs::remove_file(config) {
+        warn!(config = %config.display(), error = %e, "cannot remove a container's configuration");
     }
 }
 
@@ -260,7 +297,7 @@ fn make_dir(dir: &Path) -> Result<(), PortError> {
         .mode(DIR_MODE)
         .create(dir)
         .and_then(|()| fs::set_permissions(dir, Permissions::from_mode(DIR_MODE)))
-        .map_err(|e| PortError::io(format!("creating {}", dir.display()), e))
+        .map_err(|e| PortError::file(FileAction::Create, dir, e))
 }
 
 /// Makes `dir` and its parents if they do not exist, with `mode`; one that exists is left as it is.
@@ -269,7 +306,7 @@ fn create_parent(dir: &Path, mode: u32) -> Result<(), PortError> {
         .recursive(true)
         .mode(mode)
         .create(dir)
-        .map_err(|e| PortError::io(format!("creating {}", dir.display()), e))
+        .map_err(|e| PortError::file(FileAction::Create, dir, e))
 }
 
 /// Writes a file that must not exist yet, with `mode` whatever the umask.
@@ -283,43 +320,35 @@ fn write_new(path: &Path, content: &[u8], mode: u32) -> Result<(), PortError> {
         file.set_permissions(Permissions::from_mode(mode))?;
         file.write_all(content)
     };
-    write().map_err(|e| PortError::io(format!("writing {}", path.display()), e))
+    write().map_err(|e| PortError::file(FileAction::Write, path, e))
 }
 
 /// Removes a stopped container's files: the root, its profile and GC root directories, then its
 /// configuration. What does not exist is skipped.
 fn remove_files(paths: &ContainerPaths, node: NodeId) -> Result<(), PortError> {
     let root = paths.root(node);
-    let immutable = root.join(IMMUTABLE_DIR);
-    clear_immutable(&immutable).map_err(|e| {
-        PortError::io(
-            format!("clearing the immutable flag of {}", immutable.display()),
-            e,
-        )
-    })?;
+    clear_immutable(&root)
+        .map_err(|e| PortError::file(FileAction::ClearImmutable, root.join(IMMUTABLE_DIR), e))?;
     for dir in [root, paths.profile(node), paths.gcroot(node)] {
         match fs::remove_dir_all(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(PortError::io(format!("removing {}", dir.display()), e)),
+            Err(e) => return Err(PortError::file(FileAction::Remove, dir, e)),
         }
     }
     let config = paths.config_file(node);
     match fs::remove_file(&config) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(PortError::io(format!("removing {}", config.display()), e)),
+        Err(e) => Err(PortError::file(FileAction::Remove, config, e)),
     }
 }
 
-/// Clears the immutable flag of the directory `dir`, if it is one and has the flag.
-fn clear_immutable(dir: &Path) -> io::Result<()> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let fd = match rustix::fs::open(dir, flags, Mode::empty()) {
-        Ok(fd) => fd,
-        // Nothing there, or not a directory of its own: nothing to clear.
-        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => return Ok(()),
-        Err(e) => return Err(e.into()),
+/// Clears the immutable flag of the root's [`IMMUTABLE_DIR`], if it is a directory of its own and
+/// has the flag.
+fn clear_immutable(root: &Path) -> io::Result<()> {
+    let Some(fd) = open_inside(root, IMMUTABLE_DIR)? else {
+        return Ok(());
     };
     let flags = match rustix::fs::ioctl_getflags(&fd) {
         Ok(flags) => flags,
@@ -333,9 +362,28 @@ fn clear_immutable(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The directory `path` inside the directory `root`, open: resolved as if `root` were `/`, through
+/// no symbolic link (`openat2`), so a root whose `var` links elsewhere cannot make skein-sim, as
+/// root, change a directory outside it. `None` if there is no such directory.
+fn open_inside(root: &Path, path: &str) -> io::Result<Option<OwnedFd>> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let root = match rustix::fs::open(root, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let inside = ResolveFlags::IN_ROOT | ResolveFlags::NO_SYMLINKS;
+    match rustix::fs::openat2(&root, path, flags, Mode::empty(), inside) {
+        Ok(fd) => Ok(Some(fd)),
+        // Nothing there, not a directory, or reached through a symbolic link.
+        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// The nodes whose containers' configurations exist.
 fn list(paths: &ContainerPaths) -> Result<Vec<NodeId>, PortError> {
-    let failed = |e| PortError::io(format!("listing {}", paths.config.display()), e);
+    let failed = |e| PortError::file(FileAction::List, &paths.config, e);
     let entries = match fs::read_dir(&paths.config) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),

@@ -17,14 +17,12 @@ use tokio::fs::{self, DirBuilder, OpenOptions};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
-use tracing::warn;
+use tracing::{error, warn};
 
-use super::ports::{Medium, MediumAlarm, MediumWatch, PortError};
-use super::systemd::Systemd;
+use super::ports::{FileAction, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError};
+use super::systemd::{Systemd, Unit};
 use super::wmediumd::WmediumdConfig;
 
-/// simhost's wmediumd unit (`nixosModules.simhost`).
-pub const WMEDIUMD_UNIT: &str = "wmediumd.service";
 /// Where the unit reads its configuration (`nixosModules.simhost`).
 pub const WMEDIUMD_CONFIG: &str = "/run/wmediumd/wmediumd.cfg";
 /// wmediumd's wserver socket, fixed when the fork is built (08 §2.3).
@@ -36,7 +34,6 @@ pub struct Wmediumd {
     systemd: Systemd,
     config: PathBuf,
     socket: PathBuf,
-    watcher: Watcher,
 }
 
 impl Wmediumd {
@@ -48,72 +45,92 @@ impl Wmediumd {
             systemd,
             config: config.to_owned(),
             socket: socket.to_owned(),
-            watcher: Watcher::default(),
         }
     }
+
+    /// Starts the unit, then connects to its socket.
+    async fn run(&self) -> Result<UnixStream, PortError> {
+        self.systemd.start(Unit::Wmediumd).await?;
+        UnixStream::connect(&self.socket)
+            .await
+            .map_err(|e| PortError::file(FileAction::Connect, &self.socket, e))
+    }
+
+    /// Stops the unit, then removes its configuration.
+    async fn halt(&self) -> Result<(), PortError> {
+        self.systemd.stop(Unit::Wmediumd).await?;
+        remove_config(&self.config).await.map(|_| ())
+    }
+}
+
+/// A wmediumd that [`Wmediumd`] started, and the watch of its socket, which ends with it.
+#[derive(Debug)]
+pub struct StartedWmediumd {
+    watcher: Watcher,
 }
 
 impl Medium for Wmediumd {
-    async fn start(&mut self, config: &WmediumdConfig) -> Result<MediumWatch, PortError> {
+    type Started = StartedWmediumd;
+
+    async fn start(
+        &mut self,
+        config: &WmediumdConfig,
+    ) -> Result<(StartedWmediumd, MediumWatch), PortError> {
         // Under the run lock only a run that was killed can have left it running, and the run
-        // removed that one: a running wmediumd has its stations from elsewhere.
-        if self.systemd.state(WMEDIUMD_UNIT).await?.is_running() {
-            return Err(PortError::AlreadyRunning(WMEDIUMD_UNIT));
+        // removed that one: a running wmediumd has its stations from elsewhere, and is left alone.
+        if self.systemd.state(Unit::Wmediumd).await?.is_running() {
+            return Err(PortError::AlreadyRunning(Unit::Wmediumd));
         }
         write_config(&self.config, &config.to_string()).await?;
-        self.systemd.start(WMEDIUMD_UNIT).await?;
-        let stream = UnixStream::connect(&self.socket)
-            .await
-            .map_err(|e| PortError::io(format!("connecting to {}", self.socket.display()), e))?;
-        let (alarm, watch) = MediumWatch::new();
-        self.watcher
-            .replace(tokio::spawn(watch_socket(stream, alarm)));
-        Ok(watch)
+        match self.run().await {
+            Ok(stream) => {
+                let (alarm, watch) = MediumWatch::new();
+                let watcher = Watcher(tokio::spawn(watch_socket(stream, alarm)));
+                Ok((StartedWmediumd { watcher }, watch))
+            }
+            Err(e) => {
+                // A start is all or nothing, so one that failed half way is undone here.
+                if let Err(undo) = self.halt().await {
+                    let undo: &(dyn std::error::Error + 'static) = &undo;
+                    error!(
+                        error = undo,
+                        "cannot undo a start of wmediumd that failed; `skein-sim clean` stops it"
+                    );
+                }
+                Err(e)
+            }
+        }
     }
 
-    async fn stop(&mut self) -> Result<(), PortError> {
-        self.watcher.stop();
-        self.systemd.stop(WMEDIUMD_UNIT).await?;
-        remove_config(&self.config).await.map(|_| ())
+    async fn stop(&mut self, started: StartedWmediumd) -> Result<(), PortError> {
+        // The watch ends first: the stop is not the medium dying.
+        let StartedWmediumd { watcher } = started;
+        drop(watcher);
+        self.halt().await
     }
 
-    async fn clean(&mut self) -> Result<bool, PortError> {
-        let running = self.systemd.state(WMEDIUMD_UNIT).await?.is_running();
+    async fn clean(&mut self) -> Result<MediumLeftover, PortError> {
+        let running = self.systemd.state(Unit::Wmediumd).await?.is_running();
         if running {
-            warn!(
-                unit = WMEDIUMD_UNIT,
-                "stopping the medium an earlier run left"
-            );
-            self.systemd.stop(WMEDIUMD_UNIT).await?;
+            warn!(unit = %Unit::Wmediumd, "stopping the medium an earlier run left");
+            self.systemd.stop(Unit::Wmediumd).await?;
         }
-        let removed = remove_config(&self.config).await?;
-        Ok(running || removed)
+        let configured = remove_config(&self.config).await?;
+        Ok(match (running, configured) {
+            (true, _) => MediumLeftover::Running,
+            (false, true) => MediumLeftover::Configuration,
+            (false, false) => MediumLeftover::Nothing,
+        })
     }
 }
 
-/// The task that watches wmediumd's socket: at most one, and none once the port is gone.
-#[derive(Debug, Default)]
-struct Watcher(Option<JoinHandle<()>>);
-
-impl Watcher {
-    /// Watches with `task`, ending the watch before it.
-    fn replace(&mut self, task: JoinHandle<()>) {
-        if let Some(old) = self.0.replace(task) {
-            old.abort();
-        }
-    }
-
-    /// Ends the watch, if there is one.
-    fn stop(&mut self) {
-        if let Some(task) = self.0.take() {
-            task.abort();
-        }
-    }
-}
+/// The task that watches wmediumd's socket; it ends when this is dropped.
+#[derive(Debug)]
+struct Watcher(JoinHandle<()>);
 
 impl Drop for Watcher {
     fn drop(&mut self) {
-        self.stop();
+        self.0.abort();
     }
 }
 
@@ -133,7 +150,7 @@ async fn watch_socket(mut stream: UnixStream, alarm: MediumAlarm) {
 /// Writes the configuration readable by root alone, in full or not at all: a new file, removed if
 /// it cannot be put in place, renamed over the old one.
 async fn write_config(path: &Path, text: &str) -> Result<(), PortError> {
-    let failed = |e| PortError::io(format!("writing {}", path.display()), e);
+    let failed = |e| PortError::file(FileAction::Write, path, e);
     if let Some(dir) = path.parent() {
         DirBuilder::new()
             .recursive(true)
@@ -185,7 +202,7 @@ async fn remove_if_there(file: &Path) -> Result<bool, PortError> {
     match fs::remove_file(file).await {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(PortError::io(format!("removing {}", file.display()), e)),
+        Err(e) => Err(PortError::file(FileAction::Remove, file, e)),
     }
 }
 
@@ -231,10 +248,11 @@ mod tests {
         // A directory that is not empty where the configuration goes: the rename fails, whoever
         // runs the test.
         std::fs::create_dir_all(path.join("taken")).expect("in the way");
-        let Err(PortError::Io { what, .. }) = write_config(&path, "ifaces : {};\n").await else {
+        let Err(PortError::File { action, .. }) = write_config(&path, "ifaces : {};\n").await
+        else {
             panic!("renamed over a directory");
         };
-        assert!(what.starts_with("writing"), "{what}");
+        assert_eq!(action, FileAction::Write);
         assert!(
             !staged(&path).exists(),
             "the half-written configuration is removed"
@@ -259,18 +277,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_new_watch_ends_the_one_before_and_a_dropped_port_ends_its_watch() {
-        let mut watcher = Watcher::default();
-        let (first, mut first_ended) = task();
-        watcher.replace(first);
-        let (second, mut second_ended) = task();
-        watcher.replace(second);
-        assert!(ends(&mut first_ended).await, "the watch before ended");
-        assert!(!ends(&mut second_ended).await, "the new watch runs");
-        drop(watcher);
+    async fn the_watch_of_a_started_medium_ends_with_it() {
+        let (task, mut ended) = task();
+        let started = StartedWmediumd {
+            watcher: Watcher(task),
+        };
         assert!(
-            ends(&mut second_ended).await,
-            "a dropped port's watch ended"
+            !ends(&mut ended).await,
+            "the watch runs while the medium does"
         );
+        drop(started);
+        assert!(ends(&mut ended).await, "the watch ended with the medium");
     }
 }

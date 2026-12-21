@@ -13,7 +13,7 @@
 //! The configuration sets no links: wmediumd then starts in SNR mode with its default SNR on every
 //! link (`SNR_DEFAULT`), until skein-sim sets them over the wserver socket (S2.08).
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use skein_common::identity::MacAddress;
 use skein_common::regulatory::Band;
@@ -68,28 +68,20 @@ impl fmt::Display for WmediumdConfig {
              # No links: each starts at wmediumd's default SNR until skein-sim sets it.\n\
              ifaces :\n{\n  ids = [\n",
         )?;
-        let ids: Vec<String> = self
-            .stations()
-            .map(|mac| format!("    \"{mac}\""))
-            .collect();
-        writeln!(f, "{}", ids.join(",\n"))?;
-        f.write_str("  ];\n  medium_array = (\n")?;
-        let media: Vec<String> = self
-            .media()
-            .iter()
-            .map(|medium| {
-                let mut line = String::from("    (");
-                for (i, index) in medium.iter().enumerate() {
-                    let separator = if i == 0 { " " } else { ", " };
-                    // Writing to a String cannot fail.
-                    let _ = write!(line, "{separator}{index}");
-                }
-                line.push_str(" )");
-                line
-            })
-            .collect();
-        writeln!(f, "{}", media.join(",\n"))?;
-        f.write_str("  );\n};\n")
+        for (i, mac) in self.stations().enumerate() {
+            let separator = if i == 0 { "" } else { ",\n" };
+            write!(f, "{separator}    \"{mac}\"")?;
+        }
+        f.write_str("\n  ];\n  medium_array = (\n")?;
+        for (m, medium) in self.media().iter().enumerate() {
+            f.write_str(if m == 0 { "    (" } else { ",\n    (" })?;
+            for (i, index) in medium.iter().enumerate() {
+                let separator = if i == 0 { " " } else { ", " };
+                write!(f, "{separator}{index}")?;
+            }
+            f.write_str(" )")?;
+        }
+        f.write_str("\n  );\n};\n")
     }
 }
 

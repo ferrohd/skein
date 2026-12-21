@@ -19,6 +19,7 @@ use skein_sim::link::{LinkTable, Outcome};
 use skein_sim::scenario::{
     ImageConfig, ImageConfigError, LoadError, NodeCount, Run, Scenario, SizeError, Trajectory,
 };
+use skein_sim::testbed::MediumLeftover;
 use skein_sim::testbed::session::{self, Ending, Paths, RunError};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -280,8 +281,10 @@ fn clean() -> Result<String, Failure> {
     for netns in removed.namespaces {
         writeln!(out, "removed network namespace {netns}")?;
     }
-    if removed.medium {
-        writeln!(out, "stopped wmediumd and removed its configuration")?;
+    match removed.medium {
+        MediumLeftover::Nothing => {}
+        MediumLeftover::Running => writeln!(out, "stopped wmediumd and removed its configuration")?,
+        MediumLeftover::Configuration => writeln!(out, "removed wmediumd's configuration")?,
     }
     Ok(out)
 }

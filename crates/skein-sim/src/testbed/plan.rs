@@ -21,9 +21,12 @@ const PREFIX: &str = "skein-";
 const EUD_SUFFIX: &str = "-eud";
 
 /// The node's end of its EUD link: its EUD port, as on hardware (04 §9).
-pub const NODE_EUD_PORT: &str = "usb0";
+pub const NODE_EUD_PORT: IfName = IfName::new("usb0");
 /// The EUD's end of the link, in the EUD's namespace (ADR-093).
-pub const EUD_INTERFACE: &str = "eth0";
+pub const EUD_INTERFACE: IfName = IfName::new("eth0");
+
+/// `IFNAMSIZ` (`include/uapi/linux/if.h`): an interface name's bytes and their NUL.
+const IFNAMSIZ: usize = 16;
 
 /// What the testbed builds for a run: one [`NodeBed`] per node, in ID order, and what every
 /// node's container boots with.
@@ -289,14 +292,14 @@ impl EudVeth {
     }
 
     /// The node's end, [`NODE_EUD_PORT`]: in the node's namespace, with the address of the EUD
-    /// port's device side (04 §9).
+    /// port's device side (04 §9), left down for the node to bring up.
     #[must_use]
     pub const fn node_end(self) -> VethEnd {
         VethEnd {
             netns: Netns::Node(self.node),
             name: NODE_EUD_PORT,
             address: self.node.mac(MacRole::UsbDevice),
-            up: false,
+            state: LinkState::Down,
         }
     }
 
@@ -309,7 +312,10 @@ impl EudVeth {
             netns: Netns::Eud(self.node),
             name: EUD_INTERFACE,
             address: self.node.mac(MacRole::UsbHostFallback),
-            up: matches!(self.link, EudLink::Attached),
+            state: match self.link {
+                EudLink::Attached => LinkState::Up,
+                EudLink::Detached => LinkState::Down,
+            },
         }
     }
 }
@@ -317,14 +323,97 @@ impl EudVeth {
 /// One end of a veth pair, as it is created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VethEnd {
+    netns: Netns,
+    name: IfName,
+    address: MacAddress,
+    state: LinkState,
+}
+
+impl VethEnd {
     /// The namespace it is created in.
-    pub netns: Netns,
+    #[must_use]
+    pub const fn netns(self) -> Netns {
+        self.netns
+    }
+
     /// Its interface name.
-    pub name: &'static str,
+    #[must_use]
+    pub const fn name(self) -> IfName {
+        self.name
+    }
+
     /// Its address.
-    pub address: MacAddress,
-    /// Whether it is brought up once made; the node's own end is left to the node.
-    pub up: bool,
+    #[must_use]
+    pub const fn address(self) -> MacAddress {
+        self.address
+    }
+
+    /// Whether it is brought up once made.
+    #[must_use]
+    pub const fn state(self) -> LinkState {
+        self.state
+    }
+}
+
+/// Whether a veth end is brought up once made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkState {
+    /// Brought up.
+    Up,
+    /// Left down: the node's own end, which the node brings up, or a detached EUD's.
+    Down,
+}
+
+/// A network interface's name: what the kernel's `dev_valid_name` (`net/core/dev.c`) accepts, but
+/// ASCII only: 1 to `IFNAMSIZ` − 1 printable ASCII bytes without `/` or `:`, and not `.` or `..`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IfName(&'static str);
+
+impl IfName {
+    /// The name `name`. In a constant, a name the kernel would refuse does not compile:
+    ///
+    /// ```compile_fail,E0080
+    /// use skein_sim::testbed::IfName;
+    /// const TOO_LONG: IfName = IfName::new("sixteen-bytes-xx");
+    /// ```
+    ///
+    /// # Panics
+    /// If `name` is not an interface name.
+    #[must_use]
+    pub const fn new(name: &'static str) -> Self {
+        assert!(
+            is_interface_name(name.as_bytes()),
+            "not an interface name (dev_valid_name)"
+        );
+        Self(name)
+    }
+
+    /// The name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl fmt::Display for IfName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// Whether `name` is an [`IfName`].
+const fn is_interface_name(name: &[u8]) -> bool {
+    if name.is_empty() || name.len() >= IFNAMSIZ || matches!(name, [b'.'] | [b'.', b'.']) {
+        return false;
+    }
+    let mut rest = name;
+    while let [byte, tail @ ..] = rest {
+        if !byte.is_ascii_graphic() || *byte == b'/' || *byte == b':' {
+            return false;
+        }
+        rest = tail;
+    }
+    true
 }
 
 #[cfg(test)]

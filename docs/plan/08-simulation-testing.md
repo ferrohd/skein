@@ -78,8 +78,8 @@ N's part of the testbed (ADR-093):
 - **EUD link,** for a node with an `eud`: its EUD port `usb0` (`02:73:00:NN:00:0E`) is a veth whose other end is
   `eth0` (`02:73:00:NN:00:0F`) in the namespace `skein-<N>-eud`, up while the EUD is attached.
 
-Once every node is built, skein-sim boots the node containers, all at once, and waits until each has booted
-(ADR-098):
+Once every node is built, skein-sim writes every node container's files, then boots the containers all at once and
+waits until each has booted (ADR-098):
 - **System:** each `container@skein-<N>` (NixOS's container template) boots the `sim-node` system that simhost links at
   `/etc/skein-sim/node-system` (`skein.simhost.nodeSystem`), resolved once per run.
 - **Network:** the container joins the node's namespace as a private-network container, so it sees exactly its
@@ -97,7 +97,8 @@ configuration (ADR-100): a mesh point on each running band's radio, Skein's wpa_
 pair.
 
 One run holds simhost at a time. It holds the testbed for the scenario's duration or until SIGINT or SIGTERM, then
-removes it: the containers first, then the radios and namespaces, then wmediumd. If wmediumd stops during a run, hwsim
+removes it: the containers first, then the radios and namespaces, then wmediumd. A setup that fails removes exactly what
+it made, so a wmediumd that already ran is refused and left as it was. If wmediumd stops during a run, hwsim
 gives every radio its perfect medium, so the run ends at once with an error. A killed run leaves no radios; the next
 run, or `skein-sim clean`, removes its containers and namespaces and stops its wmediumd. skein-sim controls the units
 over D-Bus (ADR-097).

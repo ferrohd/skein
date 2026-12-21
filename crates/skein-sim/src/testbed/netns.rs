@@ -8,10 +8,12 @@
 //!
 //! The namespace is entered with `unshare` by a thread made for it, which ends once the namespace is
 //! mounted: `unshare` changes the calling thread's namespace, and on a pool thread of the runtime it
-//! would leave later work in the node's namespace.
+//! would leave later work in the node's namespace. The namespace is then held open as a
+//! [`NetnsFd`], which radios and interfaces are moved into, and which only its removal takes.
 
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +21,7 @@ use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use nix::sched::{CloneFlags, unshare};
 
 use super::plan::Netns;
-use super::ports::{Namespaces, PortError};
+use super::ports::{FileAction, Namespaces, PortError};
 
 /// Where named namespaces are, as `ip netns` keeps them.
 pub const NETNS_DIR: &str = "/run/netns";
@@ -28,8 +30,47 @@ pub const NETNS_DIR: &str = "/run/netns";
 const THREAD_NETNS: &str = "/proc/thread-self/ns/net";
 
 /// The file of `netns` in `dir`.
-pub(super) fn path(dir: &Path, netns: Netns) -> PathBuf {
+fn path(dir: &Path, netns: Netns) -> PathBuf {
     dir.join(netns.to_string())
+}
+
+/// A network namespace this run made, held open: the proof that it exists, and the file descriptor
+/// the kernel takes to move a radio or an interface into it, or to enter it. Only
+/// [`NetnsFiles`]'s [`Namespaces::add`] makes one, and only [`Namespaces::delete`] takes it.
+#[derive(Debug)]
+pub struct NetnsFd {
+    netns: Netns,
+    fd: OwnedFd,
+}
+
+impl NetnsFd {
+    /// The namespace.
+    #[must_use]
+    pub const fn netns(&self) -> Netns {
+        self.netns
+    }
+
+    /// The descriptor's number, as a netlink attribute carries it.
+    pub(super) fn number(&self) -> u32 {
+        // An open descriptor is never negative.
+        self.fd.as_raw_fd().cast_unsigned()
+    }
+
+    /// A namespace that is not one, for the fakes: its descriptor is `/dev/null`'s.
+    #[cfg(test)]
+    pub(super) fn fake(netns: Netns) -> Self {
+        let file = File::open("/dev/null").expect("/dev/null");
+        Self {
+            netns,
+            fd: file.into(),
+        }
+    }
+}
+
+impl AsFd for NetnsFd {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
 }
 
 /// The namespaces port: namespace files in a directory, [`NETNS_DIR`] on simhost.
@@ -46,6 +87,14 @@ impl NetnsFiles {
             dir: dir.to_owned(),
         }
     }
+
+    /// Unmounts and removes the file of `netns`.
+    async fn remove(&self, netns: Netns) -> Result<(), PortError> {
+        let file = path(&self.dir, netns);
+        tokio::task::spawn_blocking(move || delete(&file))
+            .await
+            .map_err(PortError::Task)?
+    }
 }
 
 /// Runs `work` on a thread made for it, which ends with it: `unshare` and `setns` change the calling
@@ -59,7 +108,7 @@ pub(super) async fn on_own_thread<T: Send + 'static>(
         let thread = std::thread::Builder::new()
             .name(name)
             .spawn(work)
-            .map_err(|e| PortError::io("starting a thread of its own", e))?;
+            .map_err(PortError::Thread)?;
         // The panic hook has printed the panic; it goes on in the task, which reports it.
         thread
             .join()
@@ -70,33 +119,28 @@ pub(super) async fn on_own_thread<T: Send + 'static>(
 }
 
 impl Namespaces for NetnsFiles {
-    async fn add(&mut self, netns: Netns) -> Result<(), PortError> {
+    async fn add(&mut self, netns: Netns) -> Result<NetnsFd, PortError> {
         let dir = self.dir.clone();
         let file = path(&self.dir, netns);
-        on_own_thread(format!("netns {netns}"), move || add(&dir, &file)).await
+        let fd = on_own_thread(format!("netns {netns}"), move || add(&dir, &file)).await?;
+        Ok(NetnsFd { netns, fd })
     }
 
-    async fn delete(&mut self, netns: Netns) -> Result<(), PortError> {
-        let file = path(&self.dir, netns);
-        tokio::task::spawn_blocking(move || delete(&file))
-            .await
-            .map_err(PortError::Task)?
+    async fn delete(&mut self, netns: NetnsFd) -> Result<(), PortError> {
+        let NetnsFd { netns, fd } = netns;
+        drop(fd);
+        self.remove(netns).await
     }
 
     async fn list(&mut self) -> Result<Vec<Netns>, PortError> {
+        let listing = |e| PortError::file(FileAction::List, &self.dir, e);
         let mut entries = match tokio::fs::read_dir(&self.dir).await {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => {
-                return Err(PortError::io(format!("listing {}", self.dir.display()), e));
-            }
+            Err(e) => return Err(listing(e)),
         };
         let mut found = Vec::new();
-        while let Some(entry) = entries
-            .next_entry()
-            .await
-            .map_err(|e| PortError::io(format!("listing {}", self.dir.display()), e))?
-        {
+        while let Some(entry) = entries.next_entry().await.map_err(listing)? {
             if let Some(netns) = entry.file_name().to_str().and_then(Netns::parse) {
                 found.push(netns);
             }
@@ -104,10 +148,15 @@ impl Namespaces for NetnsFiles {
         found.sort_unstable();
         Ok(found)
     }
+
+    async fn delete_leftover(&mut self, netns: Netns) -> Result<(), PortError> {
+        self.remove(netns).await
+    }
 }
 
-/// Makes the namespace `file` in `dir`, on the calling thread, which it leaves in the namespace.
-fn add(dir: &Path, file: &Path) -> Result<(), PortError> {
+/// Makes the namespace `file` in `dir`, on the calling thread, which it leaves in the namespace,
+/// and opens it; or makes nothing.
+fn add(dir: &Path, file: &Path) -> Result<OwnedFd, PortError> {
     shared_mount_point(dir)?;
     // Mode 0 and never an existing file, as `ip netns add`.
     OpenOptions::new()
@@ -115,7 +164,7 @@ fn add(dir: &Path, file: &Path) -> Result<(), PortError> {
         .create_new(true)
         .mode(0o000)
         .open(file)
-        .map_err(|e| PortError::io(format!("creating {}", file.display()), e))?;
+        .map_err(|e| PortError::file(FileAction::Create, file, e))?;
     let entered = unshare(CloneFlags::CLONE_NEWNET).and_then(|()| {
         mount(
             Some(THREAD_NETNS),
@@ -125,21 +174,31 @@ fn add(dir: &Path, file: &Path) -> Result<(), PortError> {
             None::<&str>,
         )
     });
-    entered.map_err(|errno| {
+    if let Err(errno) = entered {
         // Nothing is mounted on the file yet, so removing it is all there is to undo.
         if let Err(e) = fs::remove_file(file) {
             tracing::warn!(file = %file.display(), error = %e, "cannot remove a namespace file half made");
         }
-        PortError::io(format!("making network namespace {}", file.display()), errno.into())
+        return Err(PortError::file(
+            FileAction::MountNamespace,
+            file,
+            errno.into(),
+        ));
+    }
+    File::open(file).map(OwnedFd::from).map_err(|e| {
+        if let Err(undo) = delete(file) {
+            let error: &(dyn std::error::Error + 'static) = &undo;
+            tracing::warn!(error, "cannot remove a namespace that cannot be opened");
+        }
+        PortError::file(FileAction::Open, file, e)
     })
 }
 
 /// Makes `dir` a shared mount point, so a namespace mounted in it is seen by every mount namespace
 /// that copied it, and an unmount reaches them all.
 fn shared_mount_point(dir: &Path) -> Result<(), PortError> {
-    let failed =
-        |e: io::Error| PortError::io(format!("making {} a shared mount point", dir.display()), e);
-    fs::create_dir_all(dir).map_err(failed)?;
+    let failed = |action, e: io::Error| PortError::file(action, dir, e);
+    fs::create_dir_all(dir).map_err(|e| failed(FileAction::Create, e))?;
     let share = || {
         mount(
             Some(""),
@@ -160,8 +219,8 @@ fn shared_mount_point(dir: &Path) -> Result<(), PortError> {
             None::<&str>,
         )
         .and_then(|()| share())
-        .map_err(|errno| failed(errno.into())),
-        Err(errno) => Err(failed(errno.into())),
+        .map_err(|errno| failed(FileAction::Share, errno.into())),
+        Err(errno) => Err(failed(FileAction::Share, errno.into())),
     }
 }
 
@@ -173,7 +232,7 @@ fn delete(file: &Path) -> Result<(), PortError> {
     if let Err(errno) = umount2(file, MntFlags::MNT_DETACH) {
         tracing::debug!(file = %file.display(), %errno, "not mounted");
     }
-    fs::remove_file(file).map_err(|e| PortError::io(format!("removing {}", file.display()), e))
+    fs::remove_file(file).map_err(|e| PortError::file(FileAction::Remove, file, e))
 }
 
 #[cfg(test)]

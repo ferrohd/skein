@@ -10,7 +10,8 @@
 //! [`Plan::of`] derives every name and address from the run's node IDs, [`WmediumdConfig::of`] the
 //! medium's configuration from the plan. [`up`] builds a plan with [`Ports`] (hwsim and nl80211 over
 //! generic netlink, the namespace files, rtnetlink, wmediumd and NixOS's containers through systemd
-//! over D-Bus) and returns an [`Up`], which [`Up::down`] removes. [`session`] wraps it for
+//! over D-Bus), each of whose steps returns what it made, and returns an [`Up`], which
+//! [`Up::down`] removes by giving each back. [`session`] wraps it for
 //! `skein-sim run`: the plan prepared with the node system and a new passphrase, one run per
 //! simhost, an earlier run's leftovers removed, the testbed held for the scenario's duration.
 
@@ -31,25 +32,27 @@ mod wmediumd;
 
 pub use containers::{
     CONTAINER_CONFIG_DIR, CONTAINER_GCROOTS_DIR, CONTAINER_PROFILES_DIR, CONTAINER_STATE_DIR,
-    ContainerPaths, NodeContainers,
+    ContainerPaths, NodeContainers, PreparedContainer,
 };
-pub use genl::Genl;
+pub use genl::{Genl, NewRadio};
 pub use lifecycle::{
     CleanFailed, Leftovers, Ports, Removal, RemovalFailed, SetupFailed, Step, TeardownFailed, Up,
     clean, up,
 };
 pub use links::Rtnl;
 pub use lock::{LOCK_FILE, LockError, RunLock};
-pub use medium::{WMEDIUMD_CONFIG, WMEDIUMD_SOCKET, WMEDIUMD_UNIT, Wmediumd};
-pub use netns::{NETNS_DIR, NetnsFiles};
+pub use medium::{StartedWmediumd, WMEDIUMD_CONFIG, WMEDIUMD_SOCKET, Wmediumd};
+pub use netns::{NETNS_DIR, NetnsFd, NetnsFiles};
 pub use node_system::{NODE_SYSTEM, NodeSystem, NodeSystemError};
 pub use plan::{
-    EUD_INTERFACE, EudVeth, NODE_EUD_PORT, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd,
+    EUD_INTERFACE, EudVeth, IfName, LinkState, NODE_EUD_PORT, Netns, NodeBed, NodeContainer, Plan,
+    Radio, VethEnd,
 };
 pub use ports::{
-    Containers, Links, Medium, MediumAlarm, MediumWatch, Namespaces, PortError, Radios, Wiphy,
+    Containers, FileAction, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch, Namespaces,
+    NetlinkSocket, PortError, Radios,
 };
-pub use systemd::{ActiveState, Job, Systemd, SystemdError};
+pub use systemd::{ActiveState, Job, JobResult, Systemd, SystemdError, Unit};
 pub use wmediumd::WmediumdConfig;
 
 #[cfg(test)]
