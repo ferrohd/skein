@@ -43,6 +43,7 @@ tokio = { workspace = true, features = [
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
+wl-nl80211.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]

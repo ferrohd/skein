@@ -5,9 +5,10 @@
 //! [`Plan`] in full or removes what it built; only it makes an [`Up`], which [`Up::down`] removes.
 //!
 //! The medium comes first: wmediumd runs before any radio exists, so every radio goes through it.
-//! The containers come last, once every node's radios and EUD link are in its namespace, as a
-//! node's hardware is there before it boots: every container's files first, then every boot at
-//! once. Removal stops the containers first, then destroys the radios, wherever they are, then the
+//! Each radio's `card_max` is read when it is created, before it leaves simhost's namespace, and
+//! every link's SNR is set once every radio exists (ADR-105). The containers come last, once every
+//! node's radios and EUD link are in its namespace, as a node's hardware is there before it boots:
+//! every container's files first, then every boot at once. Removal stops the containers first, then destroys the radios, wherever they are, then the
 //! namespaces with the interfaces in them, then stops the medium. The radios cannot be removed one
 //! by one: hwsim deletes a radio only from the namespace it is in (`hwsim_del_radio_nl`), so they
 //! are created to die with the port's socket.
@@ -17,20 +18,29 @@
 //! undoes exactly what was done: a medium that refused to start is not stopped, and a container
 //! whose files were never written is not removed.
 
+use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fmt;
+use std::future::Future;
+use std::time::Duration;
 
 use futures::future::{join_all, try_join_all};
 use skein_common::config::NodeId;
 use skein_common::non_empty::NonEmpty;
+use skein_common::regulatory::Khz;
+use skein_common::tx_power::TxLevel;
 use thiserror::Error;
+use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
+use super::air::{LinkUpdates, follow};
 use super::netns::NetnsFd;
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
-    Containers, Links, Medium, MediumLeftover, MediumWatch, Namespaces, PortError, Radios,
+    Air as _, Containers, Links, Medium, MediumLeftover, MediumWatch, Namespaces, PortError, Radios,
 };
 use super::wmediumd::WmediumdConfig;
+use crate::link::CardMax;
 
 /// The systems the testbed drives.
 #[derive(Debug)]
@@ -47,9 +57,9 @@ pub struct Ports<R, N, L, M, C> {
     pub containers: C,
 }
 
-/// A testbed that is up: the medium runs, every node's namespaces, radios and EUD link exist, and
-/// every node's container has booted. Dropped without [`Up::down`], it logs an error: what it
-/// built stays until `skein-sim clean` removes it.
+/// A testbed that is up: the medium runs with every link set, every node's namespaces, radios and
+/// EUD link exist, and every node's container has booted. Dropped without [`Up::down`], it logs an
+/// error: what it built stays until `skein-sim clean` removes it.
 #[derive(Debug)]
 #[must_use = "the testbed stays up until `down` removes it"]
 pub struct Up<R, N, L, M: Medium, C: Containers> {
@@ -57,6 +67,8 @@ pub struct Up<R, N, L, M: Medium, C: Containers> {
     built: Built<M::Started, C::Prepared>,
     /// Completes if the medium stops.
     medium: MediumWatch,
+    /// The links as set at t = 0, which follow the nodes from then on.
+    links: LinkUpdates,
     not_down: NotDown,
 }
 
@@ -80,8 +92,9 @@ impl Drop for NotDown {
 }
 
 /// Builds `plan`: the medium with the plan's [`WmediumdConfig`], then for each node, in ID order,
-/// its namespaces, then its radios, moved into its namespace, then its EUD link; then every node's
-/// container's files, then every container's boot at once.
+/// its namespaces, then its radios, each with its `card_max` read and moved into its namespace,
+/// then its EUD link; then every link's SNR at t = 0 (ADR-105); then every node's container's
+/// files, then every container's boot at once.
 ///
 /// # Errors
 /// [`SetupFailed`] at the first step that fails, after removing everything built before it. All
@@ -118,8 +131,20 @@ where
         namespaces: Vec::new(),
         containers: Vec::new(),
     };
+    let channels: BTreeMap<Radio, Khz> = plan
+        .links()
+        .channels()
+        .map(|(node, band, frequency)| (Radio::new(node, band), frequency))
+        .collect();
+    let mut cards = BTreeMap::new();
     for node in plan.nodes() {
-        if let Err((step, source)) = build_node(node, &mut ports, &mut built.namespaces).await {
+        let mut radios = RadioCards {
+            channels: &channels,
+            cards: &mut cards,
+        };
+        if let Err((step, source)) =
+            build_node(node, &mut ports, &mut built.namespaces, &mut radios).await
+        {
             return Err(SetupFailed {
                 step,
                 source,
@@ -128,6 +153,20 @@ where
         }
         debug!(node = %node.id(), "node built");
     }
+    let mut links = LinkUpdates::new(plan.links().clone().with_cards(|node, band| {
+        cards
+            .get(&Radio::new(node, band))
+            .map_or(CardMax::Unknown, |&level| CardMax::Reported(level))
+    }));
+    let initial = links.changes_at(Duration::ZERO);
+    if let Err(source) = built.medium.set(&initial).await {
+        return Err(SetupFailed {
+            step: Step::SetLinks,
+            source,
+            rollback: remove(ports, built).await,
+        });
+    }
+    info!(links = initial.len(), "links set");
     if let Err((step, source)) =
         prepare_and_boot(plan, &ports.containers, &mut built.containers).await
     {
@@ -142,15 +181,24 @@ where
         ports,
         built,
         medium: watch,
+        links,
         not_down: NotDown,
     })
 }
 
-/// Builds one node, recording each namespace it makes in `namespaces`, the node's own first.
+/// The radios whose `card_max` is read, with the frequency of each, and the levels read so far.
+struct RadioCards<'a> {
+    channels: &'a BTreeMap<Radio, Khz>,
+    cards: &'a mut BTreeMap<Radio, TxLevel>,
+}
+
+/// Builds one node, recording each namespace it makes in `namespaces`, the node's own first, and
+/// each `card_max` it reads in `radios`.
 async fn build_node<R, N, L, M, C>(
     node: &NodeBed,
     ports: &mut Ports<R, N, L, M, C>,
     namespaces: &mut Vec<NetnsFd>,
+    radios: &mut RadioCards<'_>,
 ) -> Result<(), (Step, PortError)>
 where
     R: Radios + Send,
@@ -168,7 +216,7 @@ where
             }
         },
     };
-    let filled = fill_node(node, ports, &own, eud.as_ref()).await;
+    let filled = fill_node(node, ports, &own, eud.as_ref(), radios).await;
     namespaces.push(own);
     namespaces.extend(eud.map(|(_, netns)| netns));
     filled
@@ -184,12 +232,14 @@ async fn add_namespace<N: Namespaces + Send>(
         .map_err(|e| (Step::AddNamespace(netns), e))
 }
 
-/// Gives a node whose namespaces exist its radios, moved into `own`, and its EUD link to `eud`.
+/// Gives a node whose namespaces exist its radios, moved into `own` once the `card_max` of those
+/// in `radios` is read, and its EUD link to `eud`.
 async fn fill_node<R, N, L, M, C>(
     node: &NodeBed,
     ports: &mut Ports<R, N, L, M, C>,
     own: &NetnsFd,
     eud: Option<&(EudVeth, NetnsFd)>,
+    radios: &mut RadioCards<'_>,
 ) -> Result<(), (Step, PortError)>
 where
     R: Radios + Send,
@@ -201,6 +251,16 @@ where
             .create(radio)
             .await
             .map_err(|e| (Step::CreateRadio(radio), e))?;
+        // A band that is down has no channel, and its radio no link.
+        if let Some(&frequency) = radios.channels.get(&radio) {
+            let level = ports
+                .radios
+                .card_max(&created, frequency)
+                .await
+                .map_err(|e| (Step::ReadCardMax(radio), e))?;
+            info!(%radio, mhz = %frequency, card_max = %level, "card_max");
+            radios.cards.insert(radio, level);
+        }
         ports
             .radios
             .move_to(created, own)
@@ -261,9 +321,23 @@ where
     M: Medium + Send,
     C: Containers + Sync,
 {
-    /// What completes if the medium stops while the testbed is up.
-    pub const fn medium_watch(&mut self) -> &mut MediumWatch {
-        &mut self.medium
+    /// What completes if the medium stops while the testbed is up, and the loop that keeps the
+    /// links following the nodes from `start`, the run's t = 0 (ADR-105), which returns only if an
+    /// update fails ([`follow`]).
+    pub fn hold_from(
+        &mut self,
+        start: Instant,
+    ) -> (
+        &mut MediumWatch,
+        impl Future<Output = Result<Infallible, PortError>> + Send + '_,
+    ) {
+        let Self {
+            built,
+            medium,
+            links,
+            ..
+        } = self;
+        (medium, follow(&mut built.medium, links, start))
     }
 
     /// Removes the testbed: the containers, all at once, then the radios, then the namespaces in
@@ -280,6 +354,7 @@ where
             ports,
             built,
             medium: _,
+            links: _,
             not_down,
         } = self;
         // Removed: nothing to log when the guard goes.
@@ -440,10 +515,14 @@ pub enum Step {
     AddNamespace(Netns),
     /// Creating a radio.
     CreateRadio(Radio),
+    /// Reading a radio's `card_max`.
+    ReadCardMax(Radio),
     /// Moving a radio into its node's namespace.
     MoveRadio(Radio),
     /// Creating a node's EUD link.
     AddEudLink(NodeId),
+    /// Setting every link's SNR at t = 0 in the medium.
+    SetLinks,
     /// Writing a node's container's files.
     PrepareContainer(NodeId),
     /// Booting a node's container.
@@ -456,10 +535,12 @@ impl fmt::Display for Step {
             Self::StartMedium => f.write_str("starting the medium (wmediumd)"),
             Self::AddNamespace(netns) => write!(f, "creating network namespace {netns}"),
             Self::CreateRadio(radio) => write!(f, "creating radio {radio}"),
+            Self::ReadCardMax(radio) => write!(f, "reading the card_max of radio {radio}"),
             Self::MoveRadio(radio) => {
                 write!(f, "moving radio {radio} into {}", Netns::Node(radio.node()))
             }
             Self::AddEudLink(node) => write!(f, "creating the EUD link of node {node}"),
+            Self::SetLinks => f.write_str("setting every link's SNR in the medium"),
             Self::PrepareContainer(node) => {
                 write!(f, "writing the files of the container of node {node}")
             }
@@ -582,8 +663,10 @@ impl SetupFailed {
             Step::StartMedium => "start-medium",
             Step::AddNamespace(_) => "add-namespace",
             Step::CreateRadio(_) => "create-radio",
+            Step::ReadCardMax(_) => "read-card-max",
             Step::MoveRadio(_) => "move-radio",
             Step::AddEudLink(_) => "add-eud-link",
+            Step::SetLinks => "set-links",
             Step::PrepareContainer(_) => "prepare-container",
             Step::BootContainer(_) => "boot-container",
         }

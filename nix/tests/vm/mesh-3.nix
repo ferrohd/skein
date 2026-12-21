@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # VM test `mesh-3` (S2.03; 08 §4, ADR-100): skein-sim runs a 3-node scenario on simhost, and every
-# node's static mesh forms both bands from its node.toml. With link 1–7 cut over wmediumd's wserver
-# socket (every link starts at wmediumd's default SNR until S2.08), node 1 reaches node 7 through
-# node 4, and EUD 1 pings EUD 7. Script: mesh-3.py; wserver client: wserver.py.
+# node's static mesh forms both bands from its node.toml. The nodes stand in line, 150 m apart, and
+# skein-sim sets every link from the link budget (ADR-105): node 1 reaches node 7 through node 4,
+# and EUD 1 pings EUD 7. Script: mesh-3.py.
 {
   pkgs,
   skeinSim,
@@ -43,13 +43,10 @@ pkgs.testers.runNixOSTest {
       package = skeinSim;
       inherit nodeSystem;
     };
-    # wserver.py.
-    environment.systemPackages = [ pkgs.python3 ];
   };
 
   testScript = import ./script.nix ./mesh-3.py {
     scenario = "${scenario}";
-    wserver = "${./wserver.py}";
     nodes = [
       1
       4

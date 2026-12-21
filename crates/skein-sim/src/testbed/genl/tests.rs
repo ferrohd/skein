@@ -122,3 +122,116 @@ fn a_reply_keeps_its_command_and_attributes() {
     );
     assert_eq!(emitted(&parsed), bytes);
 }
+
+mod card_max {
+    use wl_nl80211::{Nl80211Band, Nl80211BandType, Nl80211Command};
+
+    use super::*;
+
+    /// A channel at `mhz` with `extra` attributes.
+    fn channel(index: u16, mhz: u32, extra: Vec<Nl80211FrequencyInfo>) -> Nl80211Frequency {
+        let mut info = vec![Nl80211FrequencyInfo::Freq(mhz)];
+        info.extend(extra);
+        Nl80211Frequency { index, info }
+    }
+
+    /// One message of a split wiphy dump: a band with these channels.
+    fn message(kind: Nl80211BandType, channels: Vec<Nl80211Frequency>) -> Nl80211Message {
+        Nl80211Message {
+            cmd: Nl80211Command::NewWiphy,
+            attributes: vec![
+                Nl80211Attr::Wiphy(3),
+                Nl80211Attr::WiphyBands(vec![Nl80211Band {
+                    kind,
+                    info: vec![Nl80211BandInfo::Freqs(channels)],
+                }]),
+            ],
+        }
+    }
+
+    fn power(mbm: u32) -> Nl80211FrequencyInfo {
+        Nl80211FrequencyInfo::MaxTxPower(mbm)
+    }
+
+    /// A dump as hwsim's under the IT regdb (simhost): 2.4 GHz split over two messages at 20 dBm,
+    /// 5 GHz at 27 dBm with 5660 MHz a DFS channel, and 2484 MHz disabled.
+    fn dump() -> Vec<Nl80211Message> {
+        vec![
+            Nl80211Message {
+                cmd: Nl80211Command::NewWiphy,
+                attributes: vec![
+                    Nl80211Attr::Wiphy(3),
+                    Nl80211Attr::WiphyName("skein-1-mesh24".into()),
+                ],
+            },
+            message(
+                Nl80211BandType::Band2GHz,
+                vec![
+                    channel(0, 2412, vec![power(2000)]),
+                    channel(1, 2417, vec![power(2000)]),
+                ],
+            ),
+            message(
+                Nl80211BandType::Band2GHz,
+                vec![
+                    channel(2, 2472, vec![power(2000)]),
+                    channel(3, 2484, vec![Nl80211FrequencyInfo::Disabled, power(2000)]),
+                ],
+            ),
+            message(
+                Nl80211BandType::Band5GHz,
+                vec![
+                    channel(0, 5500, vec![Nl80211FrequencyInfo::Radar, power(2700)]),
+                    channel(1, 5660, vec![Nl80211FrequencyInfo::Radar, power(2750)]),
+                    channel(2, 5700, vec![Nl80211FrequencyInfo::Radar]),
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_channels_power_is_found_in_whichever_message_lists_it_in_whole_dbm_rounded_down() {
+        let dump = dump();
+        for (mhz, expected) in [
+            (2412, Some(20)),
+            (2472, Some(20)),
+            (5500, Some(27)),
+            // 27.5 dBm: the card allows no more than 27.
+            (5660, Some(27)),
+            // Disabled, without a power, or not listed: nothing.
+            (2484, None),
+            (5700, None),
+            (5180, None),
+        ] {
+            assert_eq!(
+                card_max(&dump, Khz::from_mhz(mhz)).map(TxLevel::dbm),
+                expected,
+                "{mhz} MHz"
+            );
+        }
+    }
+
+    #[test]
+    fn a_channel_off_the_mhz_grid_is_another_channel_and_a_huge_power_saturates() {
+        let dump = vec![message(
+            Nl80211BandType::Band2GHz,
+            vec![
+                channel(
+                    0,
+                    2412,
+                    vec![Nl80211FrequencyInfo::Offset(500), power(1000)],
+                ),
+                channel(1, 2417, vec![power(u32::MAX)]),
+            ],
+        )];
+        assert_eq!(card_max(&dump, Khz::from_mhz(2412)), None);
+        assert_eq!(
+            card_max(&dump, Khz::from_khz(2_412_500)).map(TxLevel::dbm),
+            Some(10)
+        );
+        assert_eq!(
+            card_max(&dump, Khz::from_mhz(2417)).map(TxLevel::dbm),
+            Some(255)
+        );
+    }
+}

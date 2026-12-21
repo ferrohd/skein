@@ -15,6 +15,7 @@
 //! `skein-sim run`: the plan prepared with the node system and a new passphrase, one run per
 //! simhost, an earlier run's leftovers removed, the testbed held for the scenario's duration.
 
+mod air;
 mod containers;
 mod genl;
 mod lifecycle;
@@ -29,7 +30,9 @@ mod ports;
 pub mod session;
 mod systemd;
 mod wmediumd;
+mod wserver;
 
+pub use air::{LinkUpdates, UPDATE_PERIOD, follow};
 pub use containers::{
     CONTAINER_CONFIG_DIR, CONTAINER_GCROOTS_DIR, CONTAINER_PROFILES_DIR, CONTAINER_STATE_DIR,
     ContainerPaths, NodeContainers, PreparedContainer,
@@ -49,11 +52,12 @@ pub use plan::{
     Radio, VethEnd,
 };
 pub use ports::{
-    Containers, FileAction, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch, Namespaces,
-    NetlinkSocket, PortError, Radios,
+    Air, Containers, FileAction, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch,
+    Namespaces, NetlinkSocket, PortError, Radios,
 };
 pub use systemd::{ActiveState, Job, JobResult, Systemd, SystemdError, Unit, Units};
 pub use wmediumd::WmediumdConfig;
+pub use wserver::{SnrUpdate, Wserver, WserverError};
 
 #[cfg(test)]
 mod fakes;

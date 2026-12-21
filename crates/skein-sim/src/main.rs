@@ -327,6 +327,10 @@ fn run_failure(error: &RunError) -> Failure {
         RunError::Teardown(failed)
         | RunError::MediumStopped {
             teardown: Some(failed),
+        }
+        | RunError::Links {
+            teardown: Some(failed),
+            ..
         } => failed.0.iter().map(|e| -> &dyn Error { e }).collect(),
         RunError::Clean(skein_sim::testbed::CleanFailed::Remove(failures)) => {
             failures.iter().map(|e| -> &dyn Error { e }).collect()
@@ -338,7 +342,8 @@ fn run_failure(error: &RunError) -> Failure {
         | RunError::Lock(_)
         | RunError::Connect(_)
         | RunError::Clean(_)
-        | RunError::MediumStopped { teardown: None } => Vec::new(),
+        | RunError::MediumStopped { teardown: None }
+        | RunError::Links { teardown: None, .. } => Vec::new(),
     };
     for failure in undone {
         text.push_str("\n  also failed: ");

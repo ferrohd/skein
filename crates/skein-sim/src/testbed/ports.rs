@@ -3,7 +3,8 @@
 
 //! The systems the testbed drives, one trait each (AGENTS.md: external systems behind ports): hwsim
 //! and nl80211 for radios, the namespace files for network namespaces, rtnetlink for links,
-//! wmediumd for the medium, and NixOS's containers for the nodes.
+//! wmediumd for the medium and, once started, its links' SNRs ([`Air`]), and NixOS's containers for
+//! the nodes.
 //!
 //! Each operation that builds is all or nothing, and returns what only it makes: a started medium,
 //! a namespace held open ([`NetnsFd`]), a created radio, a prepared container. The operation that
@@ -16,6 +17,8 @@ use std::num::ParseIntError;
 use std::path::PathBuf;
 
 use skein_common::config::NodeId;
+use skein_common::regulatory::Khz;
+use skein_common::tx_power::TxLevel;
 use thiserror::Error;
 use tokio::sync::oneshot;
 
@@ -23,6 +26,7 @@ use super::netns::NetnsFd;
 use super::plan::{EudVeth, Netns, NodeContainer, Radio};
 use super::systemd::{SystemdError, Unit};
 use super::wmediumd::WmediumdConfig;
+use super::wserver::{SnrUpdate, WserverError};
 
 /// hwsim radios (generic netlink: `MAC80211_HWSIM`, `nl80211`).
 pub trait Radios {
@@ -34,6 +38,14 @@ pub trait Radios {
         &mut self,
         radio: Radio,
     ) -> impl Future<Output = Result<Self::Created, PortError>> + Send;
+
+    /// The highest TX power a created radio allows on the channel at `frequency`: 05 §2.3's
+    /// `card_max`, which the kernel reports already capped by the regdb (ADR-101, ADR-105).
+    fn card_max(
+        &mut self,
+        radio: &Self::Created,
+        frequency: Khz,
+    ) -> impl Future<Output = Result<TxLevel, PortError>> + Send;
 
     /// Moves a radio into a namespace.
     fn move_to(
@@ -79,8 +91,8 @@ pub trait Links {
 
 /// The medium between the radios: wmediumd (08 §2.3).
 pub trait Medium {
-    /// A medium [`Self::start`] started, which [`Self::stop`] takes.
-    type Started: fmt::Debug + Send;
+    /// A medium [`Self::start`] started, which [`Self::stop`] takes; its links are its [`Air`].
+    type Started: Air + fmt::Debug + Send;
 
     /// Starts the medium with `config`. The watch completes if the medium stops before
     /// [`Self::stop`] stops it.
@@ -97,6 +109,13 @@ pub trait Medium {
 
     /// Stops a medium an earlier run left running and removes its configuration.
     fn clean(&mut self) -> impl Future<Output = Result<MediumLeftover, PortError>> + Send;
+}
+
+/// A started medium's links: the SNR of each direction between two radios (wmediumd's wserver
+/// socket, 08 §2.3, ADR-105).
+pub trait Air {
+    /// Sets each direction's SNR, in order.
+    fn set(&mut self, updates: &[SnrUpdate]) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
 /// The nodes' containers (ADR-098). Its methods take `&self`, so the testbed prepares, boots and
@@ -225,6 +244,20 @@ pub enum PortError {
     /// A generic netlink request could not be sent.
     #[error("a generic netlink request")]
     Genetlink(#[source] genetlink::GenetlinkError),
+    /// An nl80211 request failed.
+    #[error("an nl80211 request")]
+    Nl80211(#[source] wl_nl80211::Nl80211Error),
+    /// A radio reports no TX power for a channel.
+    #[error("radio {radio} reports no TX power on {frequency} MHz")]
+    NoCardMax {
+        /// The radio.
+        radio: Radio,
+        /// The channel's centre.
+        frequency: Khz,
+    },
+    /// wmediumd did not take a link's SNR.
+    #[error("setting a link's SNR in wmediumd")]
+    Wserver(#[from] WserverError),
     /// A netlink reply could not be read.
     #[error("a netlink reply")]
     Reply(#[source] netlink_packet_core::DecodeError),
@@ -260,7 +293,11 @@ impl PortError {
             Self::Socket(..) => "socket",
             Self::Thread(_) => "thread",
             Self::WiphyIndex { .. } => "wiphy-index",
-            Self::Genetlink(_) | Self::Reply(_) | Self::Rtnetlink(_) => "netlink",
+            Self::Genetlink(_) | Self::Nl80211(_) | Self::Reply(_) | Self::Rtnetlink(_) => {
+                "netlink"
+            }
+            Self::NoCardMax { .. } => "no-card-max",
+            Self::Wserver(e) => e.kind(),
             Self::Task(_) => "task",
             Self::NoReply => "no-reply",
             Self::NameTaken(_) => "name-taken",

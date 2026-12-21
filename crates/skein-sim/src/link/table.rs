@@ -3,18 +3,21 @@
 
 //! A run's links at one time (ADR-101): for each band, every ordered pair of nodes that run it,
 //! where their tracks put them, with what the link budget gives. `skein-sim check --links` prints
-//! it; S2.08 sets the links at t = 0 in wmediumd before the containers boot.
+//! it; the testbed sets the links in wmediumd from it, at t = 0 before the containers boot and
+//! then as the nodes move (ADR-105). A [`LinkPlan`] holds what stays fixed for the run.
 
 use std::time::Duration;
 
-use skein_common::config::{BandPlan, BandVerdict, DownReason, NodeId};
+use skein_common::config::{BandVerdict, DownReason, NodeId};
 use skein_common::regulatory::{Band, Khz};
 use skein_common::tx_power::{TxCeiling, TxLevel, TxPower};
+use skein_common::units::{Db, Dbi};
 use strum::VariantArray as _;
 
 use super::budget::{Antenna, Budget, NotFinite, Transmitter, budget};
 use super::shadowing::link_draw;
-use crate::scenario::{ImageConfig, Link, Position, Run};
+use crate::mobility::Track;
+use crate::scenario::{Bands, ImageConfig, Link, Run, Seed};
 
 /// What the card allows on the channel: 05 §2.3's `card_max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,76 +73,125 @@ pub struct LinkTable {
     pub unreadable: Vec<NodeId>,
 }
 
-/// A node's radio on a band, as the link budget needs it.
-#[derive(Debug, Clone, Copy)]
-struct Radio {
+/// A run's radios as the link budget sees them (ADR-101, ADR-105): what stays fixed for the run,
+/// each node's track and each radio's antenna, TX power and frequency, so the links at any time
+/// need only where the tracks put the nodes.
+#[derive(Debug, Clone)]
+pub struct LinkPlan {
+    /// Band by band, node by node in ID order: the radios whose band runs.
+    radios: Vec<PlannedRadio>,
+    /// Nodes that cannot read their configuration.
+    unreadable: Vec<NodeId>,
+    bands: Bands,
+    seed: Seed,
+}
+
+/// A node's radio on a band whose band runs, as the link budget needs it.
+#[derive(Debug, Clone)]
+struct PlannedRadio {
     node: NodeId,
-    antenna: Antenna,
-    power: Option<TxPower>,
+    band: Band,
+    track: Track,
+    gain: Dbi,
+    feed_loss: Db,
+    ceiling: TxCeiling,
+    card: CardMax,
     frequency: Khz,
 }
 
-impl Radio {
-    fn new(node: NodeId, position: Position, plan: &BandPlan<'_>, card: CardMax) -> Self {
-        let settings = plan.settings();
-        Self {
-            node,
-            antenna: Antenna {
-                position,
-                gain: settings.antenna_gain(),
-                feed_loss: settings.feed_loss(),
-            },
-            power: tx_power(plan.tx_ceiling(), card),
-            frequency: plan.frequency(),
-        }
-    }
-}
-
-impl LinkTable {
-    /// The links of `run` at `t` from its start, with the node image's configuration, whose
-    /// radios' cards are [`CardMax::Unknown`].
+impl LinkPlan {
+    /// The radios of `run` with the node image's configuration, whose cards are
+    /// [`CardMax::Unknown`] until [`Self::with_cards`].
     #[must_use]
-    pub fn at(run: &Run, image: &ImageConfig, t: Duration) -> Self {
-        let mut radios: Vec<(Band, Radio)> = Vec::new();
+    pub fn new(run: &Run, image: &ImageConfig) -> Self {
+        let mut radios = Vec::new();
         let mut unreadable = Vec::new();
-        for (node, run_node, assessment) in run.assess(image) {
-            let position = run_node.track().position_at(t);
-            for &band in Band::VARIANTS {
+        let nodes: Vec<_> = run.assess(image).collect();
+        for &band in Band::VARIANTS {
+            for (node, run_node, assessment) in &nodes {
                 match assessment.band(band) {
                     BandVerdict::Run(plan) => {
-                        radios.push((band, Radio::new(node, position, &plan, CardMax::Unknown)));
+                        let settings = plan.settings();
+                        radios.push(PlannedRadio {
+                            node: *node,
+                            band,
+                            track: run_node.track().clone(),
+                            gain: settings.antenna_gain(),
+                            feed_loss: settings.feed_loss(),
+                            ceiling: *plan.tx_ceiling(),
+                            card: CardMax::Unknown,
+                            frequency: plan.frequency(),
+                        });
                     }
                     // Both bands say so; the node is listed once.
                     BandVerdict::Down(DownReason::Unreadable) if band == Band::Mesh24 => {
-                        unreadable.push(node);
+                        unreadable.push(*node);
                     }
                     BandVerdict::Down(_) => {}
                 }
             }
         }
+        Self {
+            radios,
+            unreadable,
+            bands: *run.bands(),
+            seed: run.seed(),
+        }
+    }
+
+    /// No radios: the plan of a testbed's tests that need no links.
+    #[cfg(test)]
+    pub(crate) fn none() -> Self {
+        Self {
+            radios: Vec::new(),
+            unreadable: Vec::new(),
+            bands: Bands::new(
+                crate::scenario::Propagation::placeholder(Band::Mesh24),
+                crate::scenario::Propagation::placeholder(Band::Mesh5),
+            ),
+            seed: Seed::from(0),
+        }
+    }
+
+    /// The radios whose band runs, with the frequency each uses: those whose `card_max`
+    /// (05 §2.3) matters.
+    pub fn channels(&self) -> impl Iterator<Item = (NodeId, Band, Khz)> + '_ {
+        self.radios
+            .iter()
+            .map(|radio| (radio.node, radio.band, radio.frequency))
+    }
+
+    /// The same plan with each radio's `card_max` as `card` gives it.
+    #[must_use]
+    pub fn with_cards(mut self, card: impl Fn(NodeId, Band) -> CardMax) -> Self {
+        for radio in &mut self.radios {
+            radio.card = card(radio.node, radio.band);
+        }
+        self
+    }
+
+    /// The links at `t` from the start of the run.
+    #[must_use]
+    pub fn at(&self, t: Duration) -> LinkTable {
         let mut rows = Vec::new();
         for &band in Band::VARIANTS {
-            let propagation = run.bands()[band];
-            let on_band = || {
-                radios
-                    .iter()
-                    .filter(move |(b, _)| *b == band)
-                    .map(|(_, radio)| radio)
-            };
+            let propagation = self.bands[band];
+            let on_band = || self.radios.iter().filter(move |radio| radio.band == band);
             for tx in on_band() {
+                let from = tx.antenna(t);
                 for rx in on_band() {
                     let Some(link) = Link::new(tx.node, rx.node) else {
                         continue;
                     };
                     let outcome = if tx.frequency != rx.frequency {
                         Outcome::OtherChannel
-                    } else if let Some(power) = tx.power {
+                    } else if let Some(power) = tx_power(&tx.ceiling, tx.card) {
                         let transmitter = Transmitter {
-                            antenna: tx.antenna,
+                            antenna: from,
                             power: power.level().power(),
                         };
-                        let z = link_draw(run.seed(), link);
-                        match budget(propagation, tx.frequency, &transmitter, &rx.antenna, z) {
+                        let z = link_draw(self.seed, link);
+                        match budget(propagation, tx.frequency, &transmitter, &rx.antenna(t), z) {
                             Ok(budget) => Outcome::Budget(budget),
                             Err(NotFinite) => Outcome::NotFinite,
                         }
@@ -155,6 +207,29 @@ impl LinkTable {
                 }
             }
         }
-        Self { rows, unreadable }
+        LinkTable {
+            rows,
+            unreadable: self.unreadable.clone(),
+        }
+    }
+}
+
+impl PlannedRadio {
+    /// Its antenna where the node's track puts it at `t`.
+    fn antenna(&self, t: Duration) -> Antenna {
+        Antenna {
+            position: self.track.position_at(t),
+            gain: self.gain,
+            feed_loss: self.feed_loss,
+        }
+    }
+}
+
+impl LinkTable {
+    /// The links of `run` at `t` from its start, with the node image's configuration, whose
+    /// radios' cards are [`CardMax::Unknown`].
+    #[must_use]
+    pub fn at(run: &Run, image: &ImageConfig, t: Duration) -> Self {
+        LinkPlan::new(run, image).at(t)
     }
 }

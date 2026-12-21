@@ -3,7 +3,8 @@
 
 //! The medium port with wmediumd (ADR-096): the configuration written where simhost's unit reads
 //! it, the unit started and stopped over D-Bus (ADR-097), and a connection to wmediumd's wserver
-//! socket held while a run holds the medium.
+//! socket held while a run holds the medium. A second connection sets the links' SNRs (ADR-105):
+//! the first stays idle, so a read on it can only be wmediumd closing it.
 //!
 //! The unit's start job ends once wmediumd listens on its socket, which it opens only after it
 //! registered with hwsim (`wmediumd.c`, `main`), so radios made afterwards go through it. wmediumd
@@ -19,9 +20,10 @@ use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 use tracing::{error, warn};
 
-use super::ports::{FileAction, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError};
+use super::ports::{Air, FileAction, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError};
 use super::systemd::{Unit, Units};
 use super::wmediumd::WmediumdConfig;
+use super::wserver::{SnrUpdate, Wserver};
 
 /// Where the unit reads its configuration (`nixosModules.simhost`).
 pub const WMEDIUMD_CONFIG: &str = "/run/wmediumd/wmediumd.cfg";
@@ -48,12 +50,13 @@ impl<U: Units + Sync> Wmediumd<U> {
         }
     }
 
-    /// Starts the unit, then connects to its socket.
-    async fn run(&self) -> Result<UnixStream, PortError> {
+    /// Starts the unit, then connects to its socket twice: to watch it, and to set links.
+    async fn run(&self) -> Result<(UnixStream, Wserver), PortError> {
         self.units.start(Unit::Wmediumd).await?;
-        UnixStream::connect(&self.socket)
+        let watched = UnixStream::connect(&self.socket)
             .await
-            .map_err(|e| PortError::file(FileAction::Connect, &self.socket, e))
+            .map_err(|e| PortError::file(FileAction::Connect, &self.socket, e))?;
+        Ok((watched, Wserver::connect(&self.socket).await?))
     }
 
     /// Stops the unit, then removes its configuration.
@@ -63,10 +66,18 @@ impl<U: Units + Sync> Wmediumd<U> {
     }
 }
 
-/// A wmediumd that [`Wmediumd`] started, and the watch of its socket, which ends with it.
+/// A wmediumd that [`Wmediumd`] started, the watch of its socket, which ends with it, and the
+/// connection that sets its links.
 #[derive(Debug)]
 pub struct StartedWmediumd {
     watcher: Watcher,
+    wserver: Wserver,
+}
+
+impl Air for StartedWmediumd {
+    async fn set(&mut self, updates: &[SnrUpdate]) -> Result<(), PortError> {
+        Ok(self.wserver.send(updates).await?)
+    }
 }
 
 impl<U: Units + Send + Sync> Medium for Wmediumd<U> {
@@ -83,10 +94,10 @@ impl<U: Units + Send + Sync> Medium for Wmediumd<U> {
         }
         write_config(&self.config, &config.to_string()).await?;
         match self.run().await {
-            Ok(stream) => {
+            Ok((stream, wserver)) => {
                 let (alarm, watch) = MediumWatch::new();
                 let watcher = Watcher(tokio::spawn(watch_socket(stream, alarm)));
-                Ok((StartedWmediumd { watcher }, watch))
+                Ok((StartedWmediumd { watcher, wserver }, watch))
             }
             Err(e) => {
                 // A start is all or nothing, so one that failed half way is undone here.
@@ -104,8 +115,9 @@ impl<U: Units + Send + Sync> Medium for Wmediumd<U> {
 
     async fn stop(&mut self, started: StartedWmediumd) -> Result<(), PortError> {
         // The watch ends first: the stop is not the medium dying.
-        let StartedWmediumd { watcher } = started;
+        let StartedWmediumd { watcher, wserver } = started;
         drop(watcher);
+        drop(wserver);
         self.halt().await
     }
 
@@ -428,8 +440,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_watch_of_a_started_medium_ends_with_it() {
         let (task, mut ended) = task();
+        let (stream, _other) = UnixStream::pair().expect("a socket pair");
         let started = StartedWmediumd {
             watcher: Watcher(task),
+            wserver: Wserver::over(stream),
         };
         assert!(
             !ends(&mut ended).await,

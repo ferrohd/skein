@@ -1,0 +1,145 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""VM test sim-links (S2.08; 08 §2.3, ADR-105): skein-sim sets every link in wmediumd from the link budget before the
+containers boot, and the links follow the nodes as they move.
+
+Nodes 1 and 4 stand 100 m apart on the ground. Node 7 flies (`uas`: mesh24 alone) 100 m east of node 4 until t = 60 s,
+then drives 2 km east at 150 km/h and back, out of range from t ≈ 76 s to 140 s: longer than the 30 s after which a mesh
+peer that sends nothing is dropped (mesh_max_inactivity, 04 §4.1).
+- Each running radio's card_max is read over nl80211 before its node boots: the IT regdb's 100 mW on mesh24, 20 dBm,
+  and 500 mW on mesh5, 26.99 dBm, rounded down to 26 dBm; both above etsi's TX power formula (15 and 22 dBm), so the
+  links are those of `skein-sim check --links`.
+- The signal a node's station shows is the budget's SNR plus wmediumd's noise level, -91 dBm (ADR-101), on both bands.
+- Node 7's link to node 4 is there, goes once node 7 is out of range, and comes back with it.
+
+params: scenario (the run, held until the test stops it), nodeConfig (the node system's /etc/skein, for check).
+"""
+
+import re
+import shlex
+from collections.abc import Callable
+from datetime import timedelta
+
+UNIT = "skein-sim-run"
+NODES = (1, 4, 7)
+# wmediumd's NOISE_LEVEL (wmediumd.h): a frame's signal is its link's SNR plus it.
+NOISE_LEVEL_DBM = -91
+
+
+def mac(node: int, suffix: str) -> str:
+    """The 04 §9 MAC of node N: 02:73:00:NN:00:XX."""
+    return f"02:73:00:{node:02x}:00:{suffix}"
+
+
+def in_container(node: int, command: str) -> str:
+    return f"nixos-container run skein-{node} -- /run/current-system/sw/bin/sh -c " + shlex.quote(
+        f"PATH=/run/current-system/sw/bin; {command}"
+    )
+
+
+def maybe_inside(node: int, command: str) -> str:
+    """The output of a command in a node's container, or nothing if it fails."""
+    status, out = machine.execute(in_container(node, command))
+    return out if status == 0 else ""
+
+
+def stations(node: int, band: str) -> dict[str, tuple[str, int]]:
+    """A node's mesh peers on a band: MAC -> (plink state, signal in dBm)."""
+    found: dict[str, tuple[str, int]] = {}
+    for block in maybe_inside(node, f"iw dev {band} station dump").split("Station ")[1:]:
+        station = block.split()[0]
+        plink = re.search(r"mesh plink:\s+(\S+)", block)
+        signal = re.search(r"signal:\s+(-?\d+)", block)
+        if plink and signal:
+            found[station] = (plink.group(1), int(signal.group(1)))
+    return found
+
+
+def peer_signal(node: int, band: str, other: int) -> int | None:
+    """The signal of `other` at `node` on a band, if they are peers (ESTAB)."""
+    suffix = "24" if band == "mesh24" else "05"
+    plink, signal = stations(node, band).get(mac(other, suffix), ("", 0))
+    return signal if plink == "ESTAB" else None
+
+
+def budget_snr(band: str, sender: int, receiver: int) -> int:
+    """The SNR of `sender` -> `receiver` at t = 0, as `skein-sim check --links` gives it."""
+    out = machine.succeed(f"skein-sim check {params['scenario']} --node-config {params['nodeConfig']} --links")
+    line = re.search(rf"^\s*{band}\s+{sender} -> {receiver}\s+.*\s(-?\d+) dB$", out, re.MULTILINE)
+    assert line, out
+    return int(line.group(1))
+
+
+def state() -> str:
+    """What every node's mesh looks like, for a wait that times out."""
+    commands = (
+        "iw dev mesh24 station dump | grep -E 'Station|plink|signal:|inactive'",
+        "iw dev mesh5 station dump | grep -E 'Station|plink|signal:|inactive'",
+    )
+    return "\n".join(
+        f"--- node {node}: {command}\n{maybe_inside(node, command)}" for node in NODES for command in commands
+    )
+
+
+def wait_for(condition: Callable[[], bool], timeout: timedelta) -> None:
+    """Waits until `condition()` holds; on a timeout, logs every node's mesh before failing."""
+    try:
+        retry(lambda _: condition(), timeout=timeout)
+    except Exception:
+        machine.log(state())
+        raise
+
+
+machine.wait_for_unit("multi-user.target")
+
+with subtest("a run reads each running radio's card_max, sets every link, then boots the nodes"):
+    machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
+    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
+    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
+    cards = {
+        match.group(1): match.group(2)
+        for match in re.finditer(r"card_max radio=(skein-\d+-mesh\d+) .*card_max=(\d+) dBm", journal)
+    }
+    # Node 7 flies: its mesh5 is down, so its radio has no channel and no card_max.
+    assert cards == {
+        "skein-1-mesh24": "20",
+        "skein-1-mesh5": "26",
+        "skein-4-mesh24": "20",
+        "skein-4-mesh5": "26",
+        "skein-7-mesh24": "20",
+    }, journal
+    # 2 directions between each pair on mesh24, 2 on mesh5 between the two ground nodes.
+    assert re.search(r"links set links=8\b", journal), journal
+    assert journal.index("links set") < journal.index("testbed up"), journal
+
+with subtest("nodes 1 and 4 hear each other on mesh24 at the budget's signal"):
+    for sender, receiver in ((4, 1), (1, 4)):
+        expected = budget_snr("mesh24", sender, receiver) + NOISE_LEVEL_DBM
+        wait_for(
+            lambda s=sender, r=receiver, e=expected: peer_signal(r, "mesh24", s) == e,
+            timeout=timedelta(seconds=60),
+        )
+
+with subtest("node 7 peers with node 4 at the budget's signal while it waits"):
+    expected = budget_snr("mesh24", 7, 4) + NOISE_LEVEL_DBM
+    wait_for(lambda: peer_signal(4, "mesh24", 7) == expected, timeout=timedelta(seconds=55))
+
+with subtest("node 7 drives out of range: its link goes"):
+    wait_for(lambda: mac(7, "24") not in stations(4, "mesh24"), timeout=timedelta(seconds=150))
+
+with subtest("node 7 comes back: its link comes back, at the signal of t = 0"):
+    expected = budget_snr("mesh24", 7, 4) + NOISE_LEVEL_DBM
+    wait_for(lambda: peer_signal(4, "mesh24", 7) == expected, timeout=timedelta(seconds=150))
+
+with subtest("after the CAC, nodes 1 and 4 hear each other on mesh5 at the budget's signal"):
+    for sender, receiver in ((4, 1), (1, 4)):
+        expected = budget_snr("mesh5", sender, receiver) + NOISE_LEVEL_DBM
+        wait_for(
+            lambda s=sender, r=receiver, e=expected: peer_signal(r, "mesh5", s) == e,
+            timeout=timedelta(seconds=120),
+        )
+
+with subtest("stopping the run removes the testbed"):
+    machine.succeed(f"systemctl stop {UNIT}")
+    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
+    assert "stopped; testbed removed" in journal, journal

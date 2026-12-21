@@ -17,7 +17,7 @@ pub use budget::{
     Antenna, Budget, NOISE_LEVEL, NotFinite, Snr, Transmitter, budget, distance, path_loss,
 };
 pub use shadowing::{StandardNormal, link_draw};
-pub use table::{CardMax, LinkRow, LinkTable, Outcome, tx_power};
+pub use table::{CardMax, LinkPlan, LinkRow, LinkTable, Outcome, tx_power};
 
 #[cfg(test)]
 mod tests;
