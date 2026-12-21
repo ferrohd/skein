@@ -62,10 +62,14 @@ Measured on 2026-12-21, before this ADR (six jobs: lint + eval, VM tests, packag
   processes as with two, each evaluation slower with four (runs 50908029128, 50908050680): two halve the memory. The
   eval and assertion tests were two thirds of that job's evaluation (107 of 157 s), so they have a runner of their
   own.
-- **Measured with this ADR** (PR #267): before the eval tests got their own job, a run with every derivation cached
-  took about 3 min (second attempts of runs 50900181874 and 50906192564: plan 25–40 s, most jobs 25–60 s, the checks
-  job's evaluation the rest). Each VM test on its own runner
-  at one vCPU (run 50905679355): `mesh-3` 143 s, `sim-testbed` 105 s, `simhost` 30 s.
+- **Measured with this ADR** (PR #267, 17 jobs):
+  - every derivation cached (run 50909502073, second attempt): 2:25; plan 25 s, most jobs 25–50 s, `eval-tests`
+    1:49 (`regulatory-checks` evaluates in 48 s);
+  - a comment added to a crate (run 50910624419): 6:12. Most jobs end within 2 min; the simhost VM tests build
+    skein-sim and the node system (about 2 min), then run: `vm-sim-links` 199 s (its scenario runs to t ≈ 140 s),
+    `vm-mesh-3` 139 s;
+  - each VM test on its own runner at one vCPU (run 50905679355): `mesh-3` 143 s, `sim-testbed` 105 s, `simhost`
+    30 s.
 - **Architecture:** formatting, lints, docs, licences and the eval tests give one answer on both systems; compiled
   code (nextest's floating point in `sim-rng`, doc tests), packages and the kernel configuration can differ.
 
@@ -87,4 +91,5 @@ Measured on 2026-12-21, before this ADR (six jobs: lint + eval, VM tests, packag
 - **Code:** `nix/flake/ci.nix` (`ci.jobs`, `apps.<system>.ci`); `tools/ci.py`.
 - **Docs:** 12 §3; 07 §3 (outputs); `AGENTS.md` (commands); ADR-085 is marked.
 - **Follow-ups:** the simhost VM tests at 2 vCPU and 2 GiB (#270); smaller outputs of the Rust checks
-  (`doInstallCargoArtifacts`, #268); S2.16's nightly and next-kernel workflows reuse `nix run .#ci`.
+  (`doInstallCargoArtifacts`, #268); S2.16's nightly and next-kernel workflows reuse `nix run .#ci`;
+  a cheaper evaluation of `regulatory-checks` and `eval-pending` would shorten every cached run.
