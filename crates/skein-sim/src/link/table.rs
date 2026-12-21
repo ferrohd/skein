@@ -7,15 +7,14 @@
 
 use std::time::Duration;
 
-use skein_common::config::{BandSettings, BandVerdict, NodeId};
+use skein_common::config::{BandPlan, BandVerdict, DownReason, NodeId};
 use skein_common::regulatory::{Band, Khz};
-use skein_common::tx_power::{TxCeiling, TxLevel};
-use skein_common::units::Dbm;
+use skein_common::tx_power::{TxCeiling, TxLevel, TxPower};
 use strum::VariantArray as _;
 
-use super::budget::{Antenna, Budget, Transmitter, budget};
+use super::budget::{Antenna, Budget, NotFinite, Transmitter, budget};
 use super::shadowing::link_draw;
-use crate::scenario::{ImageConfig, Position, Run};
+use crate::scenario::{ImageConfig, Link, Position, Run};
 
 /// What the card allows on the channel: 05 §2.3's `card_max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,19 +25,14 @@ pub enum CardMax {
     Unknown,
 }
 
-/// The TX power a node sets on a band (05 §2.3), whole dBm as radiod sets it; `None` when only
-/// the card limits it and its limit is [`CardMax::Unknown`].
+/// The TX power a node sets on a band (05 §2.3), with the term that sets it; `None` when only the
+/// card would limit it and its limit is [`CardMax::Unknown`].
 #[must_use]
-pub fn tx_power(ceiling: &TxCeiling, card: CardMax) -> Option<Dbm> {
-    let card = match card {
-        CardMax::Reported(level) => level,
-        CardMax::Unknown => {
-            ceiling.bound()?;
-            // Above every term the formula can have, so the others decide.
-            TxLevel::from_dbm(u8::MAX)
-        }
-    };
-    Some(ceiling.with_card_max(card).level().power())
+pub fn tx_power(ceiling: &TxCeiling, card: CardMax) -> Option<TxPower> {
+    match card {
+        CardMax::Reported(level) => Some(ceiling.with_card_max(level)),
+        CardMax::Unknown => ceiling.without_card_max(),
+    }
 }
 
 /// One direction of a link on a band.
@@ -61,15 +55,19 @@ pub enum Outcome {
     Budget(Budget),
     /// Only the card limits the transmitter's power, and the card is not known yet.
     TxPowerAtRunTime,
-    /// The two nodes use different channels (different mesh names): no link.
+    /// The two radios are on different channels: no link.
     OtherChannel,
+    /// The budget is not a finite number (inputs at the edge of `f64`).
+    NotFinite,
 }
 
-/// A run's links at one time.
+/// A run's links at one time, and the nodes left out of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkTable {
     /// Band by band, transmitter by transmitter, receiver by receiver, in ID order.
     pub rows: Vec<LinkRow>,
+    /// Nodes that cannot read their configuration: no band runs, so they have no rows.
+    pub unreadable: Vec<NodeId>,
 }
 
 /// A node's radio on a band, as the link budget needs it.
@@ -77,19 +75,13 @@ pub struct LinkTable {
 struct Radio {
     node: NodeId,
     antenna: Antenna,
-    power: Option<Dbm>,
+    power: Option<TxPower>,
     frequency: Khz,
 }
 
 impl Radio {
-    fn new(
-        node: NodeId,
-        position: Position,
-        settings: BandSettings,
-        ceiling: &TxCeiling,
-        card: CardMax,
-        frequency: Khz,
-    ) -> Self {
+    fn new(node: NodeId, position: Position, plan: &BandPlan<'_>, card: CardMax) -> Self {
+        let settings = plan.settings();
         Self {
             node,
             antenna: Antenna {
@@ -97,8 +89,8 @@ impl Radio {
                 gain: settings.antenna_gain(),
                 feed_loss: settings.feed_loss(),
             },
-            power: tx_power(ceiling, card),
-            frequency,
+            power: tx_power(plan.tx_ceiling(), card),
+            frequency: plan.frequency(),
         }
     }
 }
@@ -109,32 +101,20 @@ impl LinkTable {
     #[must_use]
     pub fn at(run: &Run, image: &ImageConfig, t: Duration) -> Self {
         let mut radios: Vec<(Band, Radio)> = Vec::new();
-        for ((&node, run_node), (_, assessment)) in run.nodes().iter().zip(run.assess(image)) {
+        let mut unreadable = Vec::new();
+        for (node, run_node, assessment) in run.assess(image) {
             let position = run_node.track().position_at(t);
-            let card = CardMax::Unknown;
-            if let BandVerdict::Run(plan) = assessment.mesh24() {
-                let frequency = plan.rules().channel().centre();
-                let radio = Radio::new(
-                    node,
-                    position,
-                    plan.settings(),
-                    plan.tx_ceiling(),
-                    card,
-                    frequency,
-                );
-                radios.push((Band::Mesh24, radio));
-            }
-            if let BandVerdict::Run(plan) = assessment.mesh5() {
-                let frequency = plan.pair_sequence().operating().primary().centre();
-                let radio = Radio::new(
-                    node,
-                    position,
-                    plan.settings(),
-                    plan.tx_ceiling(),
-                    card,
-                    frequency,
-                );
-                radios.push((Band::Mesh5, radio));
+            for &band in Band::VARIANTS {
+                match assessment.band(band) {
+                    BandVerdict::Run(plan) => {
+                        radios.push((band, Radio::new(node, position, &plan, CardMax::Unknown)));
+                    }
+                    // Both bands say so; the node is listed once.
+                    BandVerdict::Down(DownReason::Unreadable) if band == Band::Mesh24 => {
+                        unreadable.push(node);
+                    }
+                    BandVerdict::Down(_) => {}
+                }
             }
         }
         let mut rows = Vec::new();
@@ -147,22 +127,22 @@ impl LinkTable {
                     .map(|(_, radio)| radio)
             };
             for tx in on_band() {
-                for rx in on_band().filter(|rx| rx.node != tx.node) {
+                for rx in on_band() {
+                    let Some(link) = Link::new(tx.node, rx.node) else {
+                        continue;
+                    };
                     let outcome = if tx.frequency != rx.frequency {
                         Outcome::OtherChannel
                     } else if let Some(power) = tx.power {
                         let transmitter = Transmitter {
                             antenna: tx.antenna,
-                            power,
+                            power: power.level().power(),
                         };
-                        let z = link_draw(run.seed(), tx.node, rx.node);
-                        Outcome::Budget(budget(
-                            propagation,
-                            tx.frequency,
-                            &transmitter,
-                            &rx.antenna,
-                            z,
-                        ))
+                        let z = link_draw(run.seed(), link);
+                        match budget(propagation, tx.frequency, &transmitter, &rx.antenna, z) {
+                            Ok(budget) => Outcome::Budget(budget),
+                            Err(NotFinite) => Outcome::NotFinite,
+                        }
                     } else {
                         Outcome::TxPowerAtRunTime
                     };
@@ -175,6 +155,6 @@ impl LinkTable {
                 }
             }
         }
-        Self { rows }
+        Self { rows, unreadable }
     }
 }

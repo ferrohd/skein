@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The simulator's seeded random numbers, `sim-rng-v1` (ADR-101): the same draws for the same run
-//! seed in every release, so a scenario repeats exactly. Each draw has its own stream, keyed by
-//! what it is for and what it concerns, so a link's draw depends only on its two nodes, not on how
-//! many other nodes the run has or the order it draws in.
+//! seed in every release, so a scenario repeats. Words and uniforms are exact; a normal draw uses
+//! the platform's `ln` and `cos`, so it is the same to 1e-12 (the golden vectors' tolerance), not
+//! to the bit. Each draw has its own stream, keyed by what it is for and what it concerns, so a
+//! link's draw depends only on its two nodes, not on how many other nodes the run has or the
+//! order it draws in.
 //!
 //! ```text
 //! key     = SHA-256(b"skein-sim-rng-v1" ‖ 0x00 ‖ purpose ‖ 0x00 ‖ run seed, u64 LE ‖ parts)
@@ -17,20 +19,18 @@
 
 use std::f64::consts::TAU;
 
-use chacha20::ChaCha20;
-use chacha20::cipher::{KeyIvInit as _, StreamCipher as _};
 use sha2::{Digest as _, Sha256};
+use skein_common::config::NodeId;
+use skein_common::keystream::Keystream;
+use skein_common::name::{TextForm, UnknownName};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
-use crate::scenario::Seed;
+use crate::scenario::{Link, Seed};
 
 /// Domain separation of the key hash, and the version of the algorithm.
 const DOMAIN: &[u8] = b"skein-sim-rng-v1";
 /// Ends the domain and the purpose in the key hash, which neither contains.
 const SEPARATOR: &[u8] = &[0];
-/// The ChaCha20 nonce: 12 zero bytes.
-const NONCE: [u8; 12] = [0; 12];
-/// Words in one 64-byte ChaCha20 block.
-const WORDS_PER_BLOCK: usize = 16;
 /// The bits of the first word a uniform keeps: 53 bits in all, an `f64`'s precision.
 const HIGH_BITS_SHIFT: u32 = 11;
 /// 2^32, the weight of the first word's bits.
@@ -38,70 +38,70 @@ const WORD_SPAN: f64 = 4_294_967_296.0;
 /// 2^−53, the step between uniforms.
 const UNIFORM_STEP: f64 = 1.0 / 9_007_199_254_740_992.0;
 
-/// What a stream is for: each purpose has its own streams, so adding one never shifts another's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a stream is for, with what it concerns: each purpose has its own streams, keyed by parts of
+/// its own type, so adding one never shifts another's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Purpose {
-    /// A link's shadowing draw (ADR-101).
+    /// A link's shadowing draw (ADR-101): its two nodes, lower ID first (item 5).
+    Shadowing(Link),
+}
+
+/// A purpose without what it concerns. The text form is its tag in the key hash.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub enum PurposeKind {
+    /// [`Purpose::Shadowing`].
+    #[strum(to_string = "shadowing")]
     Shadowing,
 }
 
+impl TextForm for PurposeKind {
+    const WHAT: &'static str = "random stream purpose";
+}
+
 impl Purpose {
-    /// The purpose's bytes in the key hash.
-    const fn tag(self) -> &'static [u8] {
+    /// Which purpose it is.
+    #[must_use]
+    pub const fn kind(self) -> PurposeKind {
         match self {
-            Self::Shadowing => b"shadowing",
+            Self::Shadowing(_) => PurposeKind::Shadowing,
+        }
+    }
+
+    /// What it concerns, as the last bytes of the key hash.
+    fn parts(self) -> [u8; 2] {
+        match self {
+            Self::Shadowing(link) => link.nodes().map(NodeId::get),
         }
     }
 }
 
 /// The random numbers of one purpose and one thing it concerns.
-pub struct Stream {
-    cipher: ChaCha20,
-    words: [u32; WORDS_PER_BLOCK],
-    next: usize,
-}
-
-impl std::fmt::Debug for Stream {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Stream").finish_non_exhaustive()
-    }
-}
+#[derive(Debug)]
+pub struct Stream(Keystream);
 
 impl Stream {
-    /// The stream of `purpose` for `parts` (e.g. a link's two node IDs) in the run of `seed`.
+    /// The stream of `purpose` in the run of `seed`.
     #[must_use]
-    pub fn new(seed: Seed, purpose: Purpose, parts: &[u8]) -> Self {
+    pub fn new(seed: Seed, purpose: Purpose) -> Self {
+        let tag: &'static str = purpose.kind().into();
         let key: [u8; 32] = Sha256::new()
             .chain_update(DOMAIN)
             .chain_update(SEPARATOR)
-            .chain_update(purpose.tag())
+            .chain_update(tag.as_bytes())
             .chain_update(SEPARATOR)
             .chain_update(seed.get().to_le_bytes())
-            .chain_update(parts)
+            .chain_update(purpose.parts())
             .finalize()
             .into();
-        Self {
-            cipher: ChaCha20::new(&key.into(), &NONCE.into()),
-            words: [0; WORDS_PER_BLOCK],
-            next: WORDS_PER_BLOCK,
-        }
+        Self(Keystream::new(&key))
     }
 
     /// The next keystream word.
     pub fn next_word(&mut self) -> u32 {
-        if self.next == WORDS_PER_BLOCK {
-            // The 32-bit block counter would only wrap after 256 GiB of keystream.
-            let mut block = [0_u8; 4 * WORDS_PER_BLOCK];
-            self.cipher.apply_keystream(&mut block);
-            for (word, bytes) in self.words.iter_mut().zip(block.as_chunks::<4>().0) {
-                *word = u32::from_le_bytes(*bytes);
-            }
-            self.next = 0;
-        }
-        let word = self.words[self.next];
-        // At most WORDS_PER_BLOCK: refilled above when it gets there.
-        self.next = self.next.saturating_add(1);
-        word
+        self.0.next_word()
     }
 
     /// A uniform number in [0, 1), a multiple of 2^−53: exact in any `f64` arithmetic.

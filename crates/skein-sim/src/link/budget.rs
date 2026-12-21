@@ -13,20 +13,22 @@
 //! d is the 3-D distance between the antennas, f the frequency the link uses, n and σ the band's
 //! propagation, z the link's shadowing draw. L is each node's declared feed loss in full: the 3-dB
 //! cap of the TX power formula (05 §2.3) is a regulatory limit on what it counts, not a property of
-//! the cable.
+//! the cable. A budget whose arithmetic overflows to no finite number is [`NotFinite`], not a
+//! made-up power.
 
 use std::f64::consts::PI;
 use std::fmt;
 
 use skein_common::regulatory::Khz;
 use skein_common::units::{Db, Dbi, Dbm};
+use thiserror::Error;
 
-use crate::scenario::{Position, Propagation};
+use crate::scenario::{Distance, PathLossExponent, Position, Propagation};
 
 use super::shadowing::StandardNormal;
 
 /// wmediumd's noise level (`NOISE_LEVEL`, `wmediumd.h` of the pinned fork). wmediumd hands hwsim a
-/// frame's signal as SNR + this level, so the node's RSSI is the received power computed here.
+/// frame's signal as SNR + this level, so the node's RSSI is [`Budget::rssi`].
 pub const NOISE_LEVEL: Dbm = Dbm::from_whole(-91);
 /// The speed of light in vacuum, m/s (exact, SI).
 const SPEED_OF_LIGHT: f64 = 299_792_458.0;
@@ -64,59 +66,89 @@ impl Transmitter {
     }
 }
 
-/// What a link's direction gets: the received power and the SNR wmediumd takes.
+/// What a link's direction gets: the received power and the SNR wmediumd takes, each rounded
+/// from the same unrounded value (ADR-101).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {
-    /// The power at the receiver's card, to the hundredth of a dB.
-    pub received: Dbm,
-    /// The SNR over 20 MHz.
-    pub snr: Snr,
+    received: Dbm,
+    snr: Snr,
 }
+
+impl Budget {
+    /// The power at the receiver's card, to the hundredth of a dB.
+    #[must_use]
+    pub const fn received(&self) -> Dbm {
+        self.received
+    }
+
+    /// The SNR over 20 MHz, in whole dB, as wmediumd takes it.
+    #[must_use]
+    pub const fn snr(&self) -> Snr {
+        self.snr
+    }
+
+    /// The RSSI the node's radio reports, in whole dBm: the SNR + [`NOISE_LEVEL`], as wmediumd
+    /// hands it to hwsim. This, not [`Self::received`], is what `mesh_rssi_threshold` compares
+    /// (04 §4.1).
+    #[must_use]
+    pub fn rssi(&self) -> Dbm {
+        NOISE_LEVEL + Db::from_hundredths(self.snr.0.saturating_mul(100))
+    }
+}
+
+/// A link budget that is not a finite number: inputs in range whose arithmetic overflows, such as
+/// a path-loss exponent near the largest `f64` or coordinates far beyond any map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("the link budget is not a finite number")]
+pub struct NotFinite;
 
 /// The direction `tx` → `rx` of a link with shadowing draw `z`, at `frequency` through
 /// `propagation`.
-#[must_use]
+///
+/// # Errors
+/// [`NotFinite`] when the distance, the path loss or the received power is not a finite number.
 pub fn budget(
     propagation: Propagation,
     frequency: Khz,
     tx: &Transmitter,
     rx: &Antenna,
     z: StandardNormal,
-) -> Budget {
-    let distance = distance(tx.antenna.position, rx.position);
+) -> Result<Budget, NotFinite> {
+    let distance = distance(tx.antenna.position, rx.position).ok_or(NotFinite)?;
     let attenuation = match propagation {
         Propagation::LogNormalShadowing {
             exponent,
             shadowing,
-        } => path_loss(frequency, exponent.get(), distance) + shadowing.get() * z.get(),
+        } => path_loss(frequency, exponent, distance) + shadowing.get() * z.get(),
     };
     // The receiver's net gain: its antenna's gain less its cable's loss.
-    let rx_gain = rx
-        .gain
-        .hundredths()
-        .saturating_sub(rx.feed_loss.hundredths());
-    let received = decibels(tx.eirp().hundredths()) - attenuation + decibels(rx_gain);
-    Budget {
-        received: Dbm::from_hundredths(nearest(received * HUNDREDTHS)),
-        snr: Snr(nearest(received - decibels(NOISE_LEVEL.hundredths()))),
-    }
+    let rx_gain = rx.gain - rx.feed_loss;
+    let received = decibels(tx.eirp().hundredths()) - attenuation + decibels(rx_gain.hundredths());
+    Ok(Budget {
+        received: Dbm::from_hundredths(nearest(received * HUNDREDTHS).ok_or(NotFinite)?),
+        snr: Snr(nearest(received - decibels(NOISE_LEVEL.hundredths())).ok_or(NotFinite)?),
+    })
 }
 
-/// The log-distance path loss at `distance` metres, dB.
+/// The log-distance path loss at `distance`, dB. Never NaN: the distance term is finite, and
+/// the exponent multiplies it last, so a huge exponent gives at most an infinite loss.
 #[must_use]
-pub fn path_loss(frequency: Khz, exponent: f64, distance: f64) -> f64 {
+pub fn path_loss(frequency: Khz, exponent: PathLossExponent, distance: Distance) -> f64 {
     let hertz = f64::from(frequency.as_khz()) * 1000.0;
     let reference = 20.0 * (4.0 * PI * REFERENCE_DISTANCE * hertz / SPEED_OF_LIGHT).log10();
-    reference + 10.0 * exponent * (distance.max(REFERENCE_DISTANCE) / REFERENCE_DISTANCE).log10()
+    let decades = (distance.get().max(REFERENCE_DISTANCE) / REFERENCE_DISTANCE).log10();
+    reference + exponent.get() * (10.0 * decades)
 }
 
-/// The 3-D distance between two antennas, metres, over flat ground.
+/// The 3-D distance between two antennas over flat ground; `None` when it is beyond any finite
+/// number of metres.
 #[must_use]
-pub fn distance(a: Position, b: Position) -> f64 {
+pub fn distance(a: Position, b: Position) -> Option<Distance> {
     let dx = a.point.x.get() - b.point.x.get();
     let dy = a.point.y.get() - b.point.y.get();
     let dh = a.height.get() - b.height.get();
-    (dx * dx + dy * dy + dh * dh).sqrt()
+    // `sqrt` is correctly rounded on every platform; `hypot` comes from the platform's libm.
+    Distance::try_from((dx * dx + dy * dy + dh * dh).sqrt()).ok()
 }
 
 /// A value in hundredths of a decibel as decibels.
@@ -124,16 +156,19 @@ fn decibels(hundredths: i32) -> f64 {
     f64::from(hundredths) / HUNDREDTHS
 }
 
-/// The whole number nearest to `value`, halves away from zero; saturates at the range of `i32`.
+/// The whole number nearest to `value`, halves away from zero, saturating at the range of `i32`;
+/// `None` when `value` is not finite.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
-    reason = "rounded and clamped to the range of i32 first, so the cast is exact"
+    reason = "finite, rounded and clamped to the range of i32 first, so the cast is exact"
 )]
-pub(super) fn nearest(value: f64) -> i32 {
-    value
-        .round()
-        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+pub(super) fn nearest(value: f64) -> Option<i32> {
+    value.is_finite().then(|| {
+        value
+            .round()
+            .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+    })
 }
 
 /// An SNR over a 20-MHz noise bandwidth (ADR-087), in whole dB as wmediumd's updates take it.

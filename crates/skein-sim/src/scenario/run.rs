@@ -257,11 +257,11 @@ impl Run {
     }
 
     /// Runs the node's own checks (05 §4) on every node with an image's configuration: what each
-    /// node would do with its `node.toml`, band by band.
-    pub fn assess<'a>(
-        &'a self,
-        image: &'a ImageConfig,
-    ) -> impl Iterator<Item = (NodeId, Assessment)> + 'a {
+    /// node would do with its `node.toml`, band by band. In ID order, each with its node.
+    pub fn assess<'r, 'i>(
+        &'r self,
+        image: &'i ImageConfig,
+    ) -> impl Iterator<Item = (NodeId, &'r RunNode, Assessment)> + use<'r, 'i> {
         self.nodes.iter().map(|(&id, node)| {
             let assessment = config::assess(&Inputs {
                 defaults_toml: &image.defaults_toml,
@@ -269,7 +269,7 @@ impl Run {
                 passphrase: Some(CHECK_PASSPHRASE),
                 profiles_json: &image.profiles_json,
             });
-            (id, assessment)
+            (id, node, assessment)
         })
     }
 }

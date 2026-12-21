@@ -114,7 +114,7 @@ fn every_example_scenario_loads_runs_at_its_sizes_and_passes_the_node_checks() {
                 "{}",
                 path.display()
             );
-            for (node, assessment) in run.assess(&image) {
+            for (node, _, assessment) in run.assess(&image) {
                 let config = assessment.config();
                 assert!(config.is_ok(), "{} node {node}: {config:?}", path.display());
             }
@@ -129,7 +129,7 @@ fn each_node_runs_the_bands_its_settings_allow() {
         .default_run();
     let assessments: Vec<_> = run.assess(&image()).collect();
     assert_eq!(assessments.len(), 20);
-    for (node, assessment) in assessments {
+    for (node, _, assessment) in assessments {
         let config = assessment.config().expect("readable");
         assert_eq!(config.node_id(), Some(node));
         assert!(
@@ -436,6 +436,7 @@ fn the_link_table_tells_other_channels_and_unknown_card_limits() {
                     Outcome::Budget(_) => "budget",
                     Outcome::TxPowerAtRunTime => "at run time",
                     Outcome::OtherChannel => "other channel",
+                    Outcome::NotFinite => "not finite",
                 };
                 (row.band, row.from.get(), row.to.get(), outcome)
             })
@@ -478,6 +479,24 @@ fn the_link_table_tells_other_channels_and_unknown_card_limits() {
 }
 
 #[test]
+fn a_node_that_cannot_read_its_configuration_is_listed_and_has_no_links() {
+    let run = Scenario::load(&example("mixed"))
+        .expect("valid")
+        .default_run();
+    let broken = ImageConfig::new(
+        include_str!("../../skein-common/tests/fixtures/defaults.toml").to_owned(),
+        "{}".to_owned(),
+    );
+    let table = LinkTable::at(&run, &broken, Duration::ZERO);
+    assert_eq!(table.rows, []);
+    assert_eq!(
+        table.unreadable,
+        run.nodes().keys().copied().collect::<Vec<_>>()
+    );
+    assert_eq!(LinkTable::at(&run, &image(), Duration::ZERO).unreadable, []);
+}
+
+#[test]
 fn the_mixed_relay_reaches_its_tripod_over_the_peering_threshold() {
     // mesh24's mesh_rssi_threshold (04 §4.1): the relay 717 m away and 120 m up peers with the
     // tripod only through mixed's free-space exponent (ADR-102).
@@ -495,10 +514,11 @@ fn the_mixed_relay_reaches_its_tripod_over_the_peering_threshold() {
         let Outcome::Budget(budget) = row.outcome else {
             panic!("{from} -> {to}: {:?}", row.outcome);
         };
+        // The node compares the RSSI its radio reports, in whole dBm.
         assert!(
-            budget.received >= MESH24_RSSI_THRESHOLD,
+            budget.rssi() >= MESH24_RSSI_THRESHOLD,
             "{from} -> {to}: {}",
-            budget.received
+            budget.rssi()
         );
     }
 }

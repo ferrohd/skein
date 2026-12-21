@@ -4,6 +4,8 @@
 //! Tests of `sim-rng-v1` against the golden vectors of `tools/link-budget-reference`.
 
 use serde_json::Value as Json;
+use skein_common::config::NodeId;
+use skein_common::name::assert_text_forms;
 
 use super::*;
 
@@ -15,19 +17,40 @@ fn vectors() -> Vec<Json> {
     json["streams"].as_array().expect("streams").clone()
 }
 
+fn node(n: u8) -> NodeId {
+    NodeId::new(n).expect("node ID")
+}
+
+fn link(a: u8, b: u8) -> Link {
+    Link::new(node(a), node(b)).expect("two nodes")
+}
+
 fn stream(case: &Json) -> Stream {
-    assert_eq!(case["purpose"], "shadowing");
+    let kind: PurposeKind = case["purpose"]
+        .as_str()
+        .expect("purpose")
+        .parse()
+        .expect("a purpose");
     let parts: Vec<u8> = case["parts"]
         .as_array()
         .expect("parts")
         .iter()
         .map(|p| u8::try_from(p.as_u64().expect("part")).expect("a byte"))
         .collect();
-    Stream::new(
-        Seed::from(case["seed"].as_u64().expect("seed")),
-        Purpose::Shadowing,
-        &parts,
-    )
+    let purpose = match (kind, parts.as_slice()) {
+        // ADR-101 item 5: the link's two node IDs, lower first.
+        (PurposeKind::Shadowing, &[a, b]) => {
+            let purpose = Purpose::Shadowing(link(a, b));
+            assert_eq!(
+                purpose.parts(),
+                [a, b],
+                "the fixture lists the lower ID first"
+            );
+            purpose
+        }
+        (PurposeKind::Shadowing, other) => panic!("a link's parts are two IDs: {other:?}"),
+    };
+    Stream::new(Seed::from(case["seed"].as_u64().expect("seed")), purpose)
 }
 
 #[test]
@@ -79,17 +102,17 @@ fn a_normal_draw_matches_the_reference() {
 }
 
 #[test]
-fn every_purpose_seed_and_part_has_a_stream_of_its_own() {
-    let first = |seed: u64, parts: &[u8]| {
-        Stream::new(Seed::from(seed), Purpose::Shadowing, parts).next_word()
-    };
+fn every_purpose_seed_and_link_has_a_stream_of_its_own() {
+    let first =
+        |seed: u64, link: Link| Stream::new(Seed::from(seed), Purpose::Shadowing(link)).next_word();
     let words = [
-        first(7, &[1, 4]),
-        first(8, &[1, 4]),
-        first(7, &[4, 1]),
-        first(7, &[1, 5]),
-        first(7, &[1]),
+        first(7, link(1, 4)),
+        first(8, link(1, 4)),
+        first(7, link(1, 5)),
+        first(7, link(2, 4)),
     ];
+    // A link is the same from either end.
+    assert_eq!(first(7, link(4, 1)), words[0]);
     for (i, a) in words.iter().enumerate() {
         for b in &words[i + 1..] {
             assert_ne!(a, b);
@@ -102,7 +125,7 @@ fn draws_are_spread_as_a_standard_normal() {
     // 10 000 draws from as many streams: the sample mean is within 4 standard errors of 0 (0.04),
     // the standard deviation within 0.03 of 1, and about 15.9 % fall below -1.
     let draws: Vec<f64> = (0..10_000_u64)
-        .map(|seed| Stream::new(Seed::from(seed), Purpose::Shadowing, &[1, 2]).standard_normal())
+        .map(|seed| Stream::new(Seed::from(seed), Purpose::Shadowing(link(1, 2))).standard_normal())
         .collect();
     let n = 10_000.0;
     let mean = draws.iter().sum::<f64>() / n;
@@ -111,4 +134,13 @@ fn draws_are_spread_as_a_standard_normal() {
     assert!(mean.abs() < 0.04, "{mean}");
     assert!((deviation - 1.0).abs() < 0.03, "{deviation}");
     assert!((1_450..1_730).contains(&below), "{below}");
+}
+
+#[test]
+fn a_purpose_is_named_in_the_key_by_its_text_form() {
+    assert_text_forms::<PurposeKind>(&["shadowing"]);
+    assert_eq!(
+        Purpose::Shadowing(link(3, 1)).kind(),
+        PurposeKind::Shadowing
+    );
 }

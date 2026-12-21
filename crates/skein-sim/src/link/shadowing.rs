@@ -6,10 +6,8 @@
 //! the same on both bands, each scaling it by its own σ. It does not change while the nodes move:
 //! spatially correlated shadowing waits for a calibrated decorrelation distance (HW-M2).
 
-use skein_common::config::NodeId;
-
 use crate::random::{Purpose, Stream};
-use crate::scenario::Seed;
+use crate::scenario::{Link, Seed};
 
 /// A draw from the standard normal distribution (mean 0, standard deviation 1).
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
@@ -32,12 +30,8 @@ impl StandardNormal {
     }
 }
 
-/// The shadowing draw of the link between `a` and `b` in the run of `seed`: the same whichever
-/// end comes first.
+/// The shadowing draw of `link` in the run of `seed`: a link is the same from either end.
 #[must_use]
-pub fn link_draw(seed: Seed, a: NodeId, b: NodeId) -> StandardNormal {
-    let (low, high) = if a <= b { (a, b) } else { (b, a) };
-    StandardNormal(
-        Stream::new(seed, Purpose::Shadowing, &[low.get(), high.get()]).standard_normal(),
-    )
+pub fn link_draw(seed: Seed, link: Link) -> StandardNormal {
+    StandardNormal(Stream::new(seed, Purpose::Shadowing(link)).standard_normal())
 }

@@ -15,7 +15,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-chacha20.workspace = true
 clap.workspace = true
 futures.workspace = true
 genetlink.workspace = true
