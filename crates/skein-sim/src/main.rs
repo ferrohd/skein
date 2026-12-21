@@ -6,9 +6,9 @@
 //! removes what a killed run left.
 
 use std::error::Error;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::future::Future;
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -17,7 +17,7 @@ use clap::{Parser, Subcommand};
 use skein_common::config::BandVerdict;
 use skein_sim::link::{LinkTable, Outcome};
 use skein_sim::scenario::{
-    ImageConfig, LoadError, NodeCount, Run, Scenario, SizeError, Trajectory,
+    ImageConfig, ImageConfigError, LoadError, NodeCount, Run, Scenario, SizeError, Trajectory,
 };
 use skein_sim::testbed::session::{self, Ending, Paths, RunError};
 use tokio::signal::unix::{SignalKind, signal};
@@ -74,20 +74,13 @@ fn main() -> ExitCode {
             node_config,
             links,
             at,
-        } => check(
-            &scenario,
-            nodes,
-            node_config.as_deref(),
-            links.then_some(at),
-        ),
+        } => Report::from_args(node_config.as_deref(), links, at)
+            .and_then(|report| check(&scenario, nodes, &report)),
         Command::Run { scenario, nodes } => run(&scenario, nodes),
         Command::Clean => clean(),
     };
     match result {
-        Ok(report) => {
-            print!("{report}");
-            ExitCode::SUCCESS
-        }
+        Ok(report) => print(&report),
         Err(Failure::Load(error)) => {
             // Its display already has every problem at its position; its causes would repeat them.
             eprintln!("{error}");
@@ -100,17 +93,85 @@ fn main() -> ExitCode {
     }
 }
 
+/// Writes `report` to stdout. A reader that stops early (`skein-sim check … | head`) ends the
+/// output, not the command: Rust ignores SIGPIPE, so a closed pipe is an error here, which
+/// `print!` would turn into a panic.
+fn print(report: &str) -> ExitCode {
+    match io::stdout().lock().write_all(report.as_bytes()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("skein-sim: writing the report: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// Why a command failed.
+#[derive(Debug)]
 enum Failure {
-    /// The scenario file.
+    /// The scenario file: its display has every problem at its place.
     Load(LoadError),
-    /// Anything else.
+    /// Anything else, printed with its causes.
     Other(Box<dyn Error>),
 }
 
-impl<E: Into<Box<dyn Error>>> From<E> for Failure {
-    fn from(error: E) -> Self {
-        Self::Other(error.into())
+impl From<LoadError> for Failure {
+    fn from(error: LoadError) -> Self {
+        Self::Load(error)
+    }
+}
+
+/// The errors a command passes on with `?`, each by name: no catch-all, so a scenario error can
+/// only become [`Failure::Load`].
+macro_rules! other_failures {
+    ($($error:ty),* $(,)?) => {
+        $(impl From<$error> for Failure {
+            fn from(error: $error) -> Self {
+                Self::Other(error.into())
+            }
+        })*
+    };
+}
+
+other_failures!(
+    SizeError,
+    ImageConfigError,
+    io::Error,
+    fmt::Error,
+    String,
+    Box<dyn Error>,
+);
+
+/// What `check` prints after the run's header: the arguments, read once.
+#[derive(Debug)]
+enum Report {
+    /// Each node with its trajectory.
+    Nodes,
+    /// Each node with what its bands would do with an image's configuration.
+    Verdicts(ImageConfig),
+    /// The verdicts, then every link at a time of the run.
+    Links {
+        /// The image's configuration.
+        image: ImageConfig,
+        /// The time, from the start of the run.
+        at: Duration,
+    },
+}
+
+impl Report {
+    /// The report `--node-config`, `--links` and `--at` ask for.
+    fn from_args(node_config: Option<&Path>, links: bool, at: Duration) -> Result<Self, Failure> {
+        match (node_config, links) {
+            (None, false) => Ok(Self::Nodes),
+            // clap refuses it first (`requires`).
+            (None, true) => Err("--links needs --node-config".to_owned().into()),
+            (Some(dir), false) => Ok(Self::Verdicts(ImageConfig::load(dir)?)),
+            (Some(dir), true) => Ok(Self::Links {
+                image: ImageConfig::load(dir)?,
+                at,
+            }),
+        }
     }
 }
 
@@ -122,17 +183,14 @@ fn seconds(text: &str) -> Result<Duration, String> {
         .ok_or_else(|| format!("{text:?} is not a number of seconds, 0 or more"))
 }
 
-/// The report of `check`: the scenario, then one line per node of the run, then its links at
-/// `links` if asked.
-fn check(
-    path: &Path,
-    nodes: Option<NodeCount>,
-    node_config: Option<&Path>,
-    links: Option<Duration>,
-) -> Result<String, Failure> {
-    let scenario = Scenario::load(path).map_err(Failure::Load)?;
+/// The report of `check`: the scenario, then one line per node of the run as `report` asks, then
+/// the run's events and flows.
+fn check(path: &Path, nodes: Option<NodeCount>, report: &Report) -> Result<String, Failure> {
+    let scenario = Scenario::load(path)?;
     let run = sized(&scenario, nodes)?;
-    if let Some(at) = links.filter(|&at| at > run.duration()) {
+    if let Report::Links { at, .. } = report
+        && *at > run.duration()
+    {
         return Err(format!(
             "--at {} s is after the end of the run ({} s)",
             at.as_secs_f64(),
@@ -140,7 +198,6 @@ fn check(
         )
         .into());
     }
-    let image = node_config.map(ImageConfig::load).transpose()?;
     let mut out = String::new();
     writeln!(
         out,
@@ -150,8 +207,8 @@ fn check(
         run.duration().as_secs_f64(),
         run.seed()
     )?;
-    match &image {
-        None => {
+    match report {
+        Report::Nodes => {
             for (id, node) in run.nodes() {
                 writeln!(
                     out,
@@ -162,10 +219,11 @@ fn check(
                 )?;
             }
         }
-        Some(image) => write_with_verdicts(&mut out, &run, image)?,
-    }
-    if let (Some(at), Some(image)) = (links, &image) {
-        write_links(&mut out, &run, at, &LinkTable::at(&run, image, at))?;
+        Report::Verdicts(image) => write_with_verdicts(&mut out, &run, image)?,
+        Report::Links { image, at } => {
+            write_with_verdicts(&mut out, &run, image)?;
+            write_links(&mut out, &run, *at, &LinkTable::at(&run, image, *at))?;
+        }
     }
     if !run.events().is_empty() {
         writeln!(out, "events:")?;
@@ -184,7 +242,7 @@ fn check(
 
 /// `run`: the scenario's run on simhost; the report says how it ended.
 fn run(path: &Path, nodes: Option<NodeCount>) -> Result<String, Failure> {
-    let scenario = Scenario::load(path).map_err(Failure::Load)?;
+    let scenario = Scenario::load(path)?;
     let run = sized(&scenario, nodes)?;
     log_to_stderr();
     let paths = Paths::simhost();
