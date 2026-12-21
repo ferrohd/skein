@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A run: a scenario at one size, every node with its ID, trajectory and `node.toml`.
+//! A run: a scenario at one size, every node with its ID, trajectory, track and `node.toml`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -22,6 +22,7 @@ use super::settings::SettingsError;
 use super::traffic::Traffic;
 use super::values::{Meters, NodeCount, Point, ScenarioName, Seed};
 use super::{Group, Scenario, Size};
+use crate::mobility::Track;
 
 /// The passphrase the node checks run with: `assess` judges the bands only for a provisioned node.
 /// A run's real passphrase is made per run by the testbed (S2.02) and is never in a scenario.
@@ -177,6 +178,7 @@ impl fmt::Display for Origin {
 pub struct RunNode {
     origin: Origin,
     trajectory: Trajectory,
+    track: Track,
     eud: Option<Eud>,
     node_toml: NodeToml,
 }
@@ -188,10 +190,16 @@ impl RunNode {
         self.origin
     }
 
-    /// How it moves.
+    /// How it moves, as the scenario has it.
     #[must_use]
     pub const fn trajectory(&self) -> &Trajectory {
         &self.trajectory
+    }
+
+    /// Its movement through the run: where it is at any time (ADR-103).
+    #[must_use]
+    pub const fn track(&self) -> &Track {
+        &self.track
     }
 
     /// Its end-user device, if any.
@@ -293,6 +301,7 @@ impl Scenario {
             let node = RunNode {
                 origin: Origin::Node,
                 trajectory: spec.trajectory.clone(),
+                track: spec.trajectory.track(),
                 eud: spec.eud,
                 node_toml: self.node_toml(&spec.settings, id)?,
             };
@@ -327,6 +336,7 @@ impl Scenario {
                             member,
                         },
                         trajectory: Trajectory::Static(position),
+                        track: Track::still(position),
                         eud: group.eud,
                         node_toml: self.node_toml(&group.settings, id)?,
                     };

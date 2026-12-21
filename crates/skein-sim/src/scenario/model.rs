@@ -12,7 +12,8 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, Unexpected, Visitor};
 use skein_common::regulatory::Band;
 
-use super::values::{Height, PathLossExponent, Point, Shadowing, Spacing, Speed};
+use super::values::{Distance, Height, PathLossExponent, Point, Shadowing, Spacing, Speed};
+use crate::mobility::{RoutePath, Track};
 
 /// The path-loss exponents of 08 §2.2, placeholders until the x86 RF bench calibrates them (HW-M2).
 const PLACEHOLDER_EXPONENT: [PathLossExponent; 2] = [
@@ -115,35 +116,72 @@ pub struct Position {
     pub height: Height,
 }
 
+impl Position {
+    /// The position a `fraction` (0–1) of the way from `self` to `to`, on the straight line.
+    #[must_use]
+    pub fn lerp(self, to: Self, fraction: f64) -> Self {
+        Self {
+            point: Point {
+                x: self.point.x.lerp(to.point.x, fraction),
+                y: self.point.y.lerp(to.point.y, fraction),
+            },
+            height: self.height.lerp(to.height, fraction),
+        }
+    }
+}
+
 impl fmt::Display for Position {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} at {}", self.point, self.height)
     }
 }
 
-/// How a node moves. `model` (a ported Mininet-WiFi mobility model) arrives with S2.06.
+/// How a node moves. Random waypoint arrives with S2.06b.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Trajectory {
     /// Standing still.
     Static(Position),
-    /// Following a route.
+    /// Driving a route.
     Route(Route),
 }
 
-/// A GeoJSON route a node follows (08 §2.4); S2.06 reads the file.
+impl Trajectory {
+    /// Its movement through a run (ADR-103).
+    #[must_use]
+    pub fn track(&self) -> Track {
+        match self {
+            Self::Static(position) => Track::still(*position),
+            Self::Route(route) => route.track(),
+        }
+    }
+}
+
+/// A route a node drives (08 §2.4, ADR-103): from a GeoJSON file, in the scenario's local frame.
+/// The node waits at its first point until `offset`, drives it at constant speed, and stops at its
+/// last point.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Route {
     file: PathBuf,
+    path: RoutePath,
     speed: Speed,
     offset: Duration,
+    height: Height,
 }
 
 impl Route {
-    pub(super) const fn new(file: PathBuf, speed: Speed, offset: Duration) -> Self {
+    pub(super) const fn new(
+        file: PathBuf,
+        path: RoutePath,
+        speed: Speed,
+        offset: Duration,
+        height: Height,
+    ) -> Self {
         Self {
             file,
+            path,
             speed,
             offset,
+            height,
         }
     }
 
@@ -151,6 +189,18 @@ impl Route {
     #[must_use]
     pub fn file(&self) -> &Path {
         &self.file
+    }
+
+    /// Its points in the scenario's local frame.
+    #[must_use]
+    pub const fn path(&self) -> &RoutePath {
+        &self.path
+    }
+
+    /// Its length along the ground.
+    #[must_use]
+    pub fn length(&self) -> Distance {
+        self.path.length()
     }
 
     /// The speed along the route.
@@ -163,6 +213,18 @@ impl Route {
     #[must_use]
     pub const fn offset(&self) -> Duration {
         self.offset
+    }
+
+    /// The antenna's height above the ground, all along.
+    #[must_use]
+    pub const fn height(&self) -> Height {
+        self.height
+    }
+
+    /// Its movement through a run.
+    #[must_use]
+    pub fn track(&self) -> Track {
+        Track::along(&self.path, self.height, self.speed, self.offset)
     }
 }
 

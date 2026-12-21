@@ -1,4 +1,4 @@
-# ADR-091 Scenario format: node.toml settings, groups that scale, fields added by the tasks that use them **[Amended by ADR-092: items 4 and 7]**
+# ADR-091 Scenario format: node.toml settings, groups that scale, fields added by the tasks that use them **[Amended by ADR-092: items 4 and 7; ADR-103: routes, `geo_origin`]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

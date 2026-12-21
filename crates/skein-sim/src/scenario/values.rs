@@ -223,6 +223,27 @@ real!(
     |v| v > 0.0
 );
 real!(
+    /// A distance, metres: a route's length.
+    Distance,
+    "m",
+    "a distance of 0 m or more",
+    |v| v >= 0.0
+);
+real!(
+    /// A latitude on the WGS84 ellipsoid, degrees north.
+    Latitude,
+    "°",
+    "a latitude of -90° to 90°",
+    |v| v.abs() <= 90.0
+);
+real!(
+    /// A longitude on the WGS84 ellipsoid, degrees east.
+    Longitude,
+    "°",
+    "a longitude of -180° to 180°",
+    |v| v.abs() <= 180.0
+);
+real!(
     /// Path-loss exponent of a propagation model.
     PathLossExponent,
     "",
@@ -237,6 +258,32 @@ real!(
     |v| v >= 0.0
 );
 
+impl Meters {
+    /// The coordinate a `fraction` of the way from `self` to `to`.
+    pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
+        Self(lerp(self.0, to.0, fraction))
+    }
+}
+
+impl Height {
+    /// The height a `fraction` of the way from `self` to `to`.
+    pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
+        Self(lerp(self.0, to.0, fraction))
+    }
+}
+
+/// The value a `fraction` (clamped to 0–1) of the way from `a` to `b`: finite, and between them,
+/// so it keeps every range check the two ends passed.
+fn lerp(a: f64, b: f64, fraction: f64) -> f64 {
+    let f = if fraction.is_nan() {
+        0.0
+    } else {
+        fraction.clamp(0.0, 1.0)
+    };
+    // Each term is finite; their sum may round past either end, or overflow, but not to NaN.
+    (a * (1.0 - f) + b * f).clamp(a.min(b), a.max(b))
+}
+
 /// A point in the scenario's local frame (metres: x east, y north). TOML: `[x, y]`.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(from = "[Meters; 2]")]
@@ -245,6 +292,14 @@ pub struct Point {
     pub x: Meters,
     /// North.
     pub y: Meters,
+}
+
+impl Point {
+    /// The local frame's (0, 0).
+    pub(super) const ORIGIN: Self = Self {
+        x: Meters::constant(0.0),
+        y: Meters::constant(0.0),
+    };
 }
 
 impl From<[Meters; 2]> for Point {
@@ -383,6 +438,32 @@ mod tests {
         assert!(PathLossExponent::try_from(0.0).is_err());
         assert!(Shadowing::try_from(0.0).is_ok());
         assert!(Shadowing::try_from(-1.0).is_err());
+        assert!(Distance::try_from(0.0).is_ok());
+        assert!(Distance::try_from(-0.1).is_err());
+        for (lat, valid) in [(-90.0, true), (90.0, true), (41.9, true), (90.1, false)] {
+            assert_eq!(Latitude::try_from(lat).is_ok(), valid, "{lat}");
+        }
+        for (lon, valid) in [(-180.0, true), (180.0, true), (12.5, true), (-180.1, false)] {
+            assert_eq!(Longitude::try_from(lon).is_ok(), valid, "{lon}");
+        }
+    }
+
+    #[test]
+    fn a_value_between_two_ends_stays_between_them() {
+        let m = |v: f64| Meters::try_from(v).expect("finite");
+        for (a, b, f, expected) in [
+            (0.0, 10.0, 0.25, 2.5),
+            (10.0, 0.0, 0.25, 7.5),
+            (-5.0, 5.0, 0.5, 0.0),
+            (1.0, 2.0, -1.0, 1.0),
+            (1.0, 2.0, 2.0, 2.0),
+            (1.0, 2.0, f64::NAN, 1.0),
+            (-f64::MAX, f64::MAX, 1.0, f64::MAX),
+        ] {
+            assert_eq!(m(a).lerp(m(b), f).get(), expected, "{a} to {b} at {f}");
+        }
+        let h = |v: f64| Height::try_from(v).expect("not negative");
+        assert_eq!(h(0.0).lerp(h(120.0), 0.5).get(), 60.0);
     }
 
     #[test]

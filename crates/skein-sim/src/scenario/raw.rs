@@ -17,6 +17,7 @@ use super::values::{
     Height, NodeCount, PathLossExponent, Point, PositiveSeconds, ScenarioName, Seconds, Seed,
     Shadowing, Speed,
 };
+use crate::mobility::GeoPoint;
 
 /// The whole file. `[[assert]]` arrives with S2.13; until then it is an unknown key.
 #[derive(Debug, Deserialize)]
@@ -26,6 +27,8 @@ pub(super) struct Scenario {
     pub(super) duration_s: PositiveSeconds,
     pub(super) seed: Seed,
     pub(super) node_count: Option<Spanned<NodeCount>>,
+    /// Where the local frame's (0, 0) is on the map; routes need it.
+    pub(super) geo_origin: Option<GeoPoint>,
     #[serde(default)]
     pub(super) settings: Settings,
     #[serde(default)]
@@ -68,18 +71,20 @@ pub(super) struct Node {
     pub(super) settings: Settings,
 }
 
-/// A node's `trajectory`. `model` (a ported Mininet-WiFi mobility model) arrives with S2.06.
+/// A node's `trajectory`. Random waypoint arrives with S2.06b.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Trajectory {
     /// Standing at `pos`.
     Static { pos: Point, height_m: Height },
-    /// Following a GeoJSON route, resolved against the scenario file's directory.
+    /// Driving a GeoJSON route, resolved against the scenario file's directory, with the antenna at
+    /// `height_m` all along.
     Route {
         file: String,
         speed_kmh: Speed,
         #[serde(default = "zero_seconds")]
         offset_s: Seconds,
+        height_m: Height,
     },
 }
 

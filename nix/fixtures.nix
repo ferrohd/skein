@@ -76,4 +76,20 @@ in
       python3 ${../tools/link-budget-reference} > $out
     '';
   }
+  {
+    # Golden vectors of the simulator's local frame from GeographicLib's CartConvert (ADR-103).
+    path = "crates/skein-sim/tests/fixtures/local-frame-v1.json";
+    format = "json";
+    generated =
+      pkgs.runCommand "local-frame-v1.json"
+        {
+          nativeBuildInputs = [
+            pkgs.python3
+            pkgs.geographiclib
+          ];
+        }
+        ''
+          python3 ${../tools/local-frame-reference} > $out
+        '';
+  }
 ]
