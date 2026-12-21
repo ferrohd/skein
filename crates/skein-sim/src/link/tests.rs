@@ -10,8 +10,16 @@ use skein_common::config::NodeId;
 use skein_common::regulatory::Khz;
 use skein_common::units::{Db, Dbi, Dbm};
 
+use std::time::Duration;
+
+use skein_common::regulatory::Band;
+
+use super::budget::power_sum;
 use super::*;
-use crate::scenario::{Distance, Link, PathLossExponent, Position, Propagation, Seed};
+use crate::scenario::{
+    Action, Attenuation, Distance, Event, JamLength, Link, LinkChange, OnBands, PathLossExponent,
+    Position, PositiveSeconds, Propagation, Seed, Timeline,
+};
 
 const VECTORS: &str = include_str!("../../tests/fixtures/link-budget-v1.json");
 const MESH24: Khz = Khz::from_mhz(2412);
@@ -77,6 +85,7 @@ fn a_100_m_link_on_channel_1_by_hand() {
         &tx,
         &rx,
         StandardNormal::ZERO,
+        Impairment::NONE,
     ));
     assert_eq!(got.received(), Dbm::from_hundredths(-7510));
     assert_eq!(got.snr().db(), 16);
@@ -90,6 +99,7 @@ fn a_100_m_link_on_channel_1_by_hand() {
         &tx,
         &rx,
         StandardNormal::new(1.0),
+        Impairment::NONE,
     ));
     assert_eq!(shadowed.snr().db(), 10);
 }
@@ -108,6 +118,7 @@ fn a_budget_beyond_any_finite_number_is_not_finite_not_a_made_up_power() {
         &tx(0.0),
         &rx(0.5),
         StandardNormal::ZERO,
+        Impairment::NONE,
     );
     assert!(near.is_ok(), "{near:?}");
     // The same exponent at 100 m: an infinite loss.
@@ -117,6 +128,7 @@ fn a_budget_beyond_any_finite_number_is_not_finite_not_a_made_up_power() {
         &tx(0.0),
         &rx(100.0),
         StandardNormal::ZERO,
+        Impairment::NONE,
     );
     assert_eq!(far, Err(NotFinite));
     // Antennas farther apart than any finite distance.
@@ -126,6 +138,7 @@ fn a_budget_beyond_any_finite_number_is_not_finite_not_a_made_up_power() {
         &tx(-1e308),
         &rx(1e308),
         StandardNormal::ZERO,
+        Impairment::NONE,
     );
     assert_eq!(apart, Err(NotFinite));
     assert_eq!(
@@ -168,7 +181,7 @@ fn every_budget_matches_the_reference() {
         );
         let model = propagation(number(case, "exponent"), number(case, "shadowingDb"));
         let z = StandardNormal::new(number(case, "z"));
-        let got = finite(budget(model, frequency, &tx, &rx, z));
+        let got = finite(budget(model, frequency, &tx, &rx, z, Impairment::NONE));
 
         let label = format!("{frequency} kHz, {:.2} m", number(case, "distanceM"));
         let d = distance(tx.antenna.position, rx.position).expect("finite");
@@ -227,9 +240,25 @@ fn feed_losses_count_in_full_on_both_ends() {
     let rx = |feed_loss: f64| antenna(position(80.0, 60.0, 1.5), 2.0, feed_loss);
     let model = propagation(3.3, 8.0);
     let at = Khz::from_mhz(5660);
-    let base = finite(budget(model, at, &tx(0.0), &rx(0.0), StandardNormal::ZERO)).received();
+    let base = finite(budget(
+        model,
+        at,
+        &tx(0.0),
+        &rx(0.0),
+        StandardNormal::ZERO,
+        Impairment::NONE,
+    ))
+    .received();
     // 4.5 dB of cable: above the TX power formula's 3-dB cap, all of it lost here.
-    let lossy = finite(budget(model, at, &tx(4.5), &rx(1.5), StandardNormal::ZERO)).received();
+    let lossy = finite(budget(
+        model,
+        at,
+        &tx(4.5),
+        &rx(1.5),
+        StandardNormal::ZERO,
+        Impairment::NONE,
+    ))
+    .received();
     assert_eq!(base - lossy, Db::from_whole(6));
 }
 
@@ -252,6 +281,176 @@ fn snrs_round_to_the_nearest_db_and_halves_away_from_zero() {
     }
 }
 
+#[test]
+fn powers_add_in_milliwatts() {
+    // 10·log10(2) = 3.0103 dB; 10·log10(1.1) = 0.4139 dB; a power 109 dB below adds 5e-11 dB.
+    for (a, b, sum) in [
+        (-91.0, -91.0, -87.989_700_043_360_19),
+        (-91.0, -81.0, -80.586_073_148_417_75),
+        (-81.0, -91.0, -80.586_073_148_417_75),
+        (-91.0, -200.0, -91.0),
+        (30.0, -91.0, 30.0),
+    ] {
+        assert!(
+            (power_sum(a, b) - sum).abs() < 1e-9,
+            "{a} ⊕ {b}: {}",
+            power_sum(a, b)
+        );
+    }
+}
+
+#[test]
+fn an_attenuation_lowers_the_received_power_and_a_jammer_only_the_snr() {
+    // The 100-m link on channel 1 by hand: −75.0954 dBm, 15.90 dB over −91 dBm.
+    let tx = Transmitter {
+        antenna: antenna(position(0.0, 0.0, 1.5), 5.0, 0.0),
+        power: Dbm::from_whole(15),
+    };
+    let rx = antenna(position(100.0, 0.0, 1.5), 5.0, 0.0);
+    let at = |attenuation: Option<f64>, interference: Option<i16>| {
+        finite(budget(
+            propagation(3.0, 6.0),
+            MESH24,
+            &tx,
+            &rx,
+            StandardNormal::ZERO,
+            Impairment {
+                attenuation: attenuation.map(|db| Attenuation::try_from(db).expect("above 0")),
+                interference: interference.map(Dbm::from_whole),
+            },
+        ))
+    };
+    // Noise with a jammer at −85 dBm: −91 ⊕ −85 = −84.0270 dBm, so 8.93 dB; at −91 dBm,
+    // −87.9897 dBm and 12.89 dB.
+    for (attenuation, interference, received, snr) in [
+        (None, None, -7510, 16),
+        (Some(10.0), None, -8510, 6),
+        (Some(2.5), None, -7760, 13),
+        (None, Some(-85), -7510, 9),
+        (None, Some(-91), -7510, 13),
+        (Some(10.0), Some(-85), -8510, -1),
+    ] {
+        let got = at(attenuation, interference);
+        let case = format!("{attenuation:?} dB, jammer {interference:?} dBm");
+        assert_eq!(got.received(), Dbm::from_hundredths(received), "{case}");
+        assert_eq!(got.snr().db(), snr, "{case}");
+        assert_eq!(
+            got.impairment().attenuation.map(Attenuation::get),
+            attenuation.map(|db| Db::try_from(db).expect("finite")),
+            "{case}"
+        );
+    }
+}
+
+fn degrade(at: u64, [a, b]: [u8; 2], bands: OnBands, db: f64) -> Event {
+    Event {
+        at: Duration::from_secs(at),
+        action: Action::Link {
+            link: link(a, b),
+            bands,
+            change: LinkChange::Degrade(Attenuation::try_from(db).expect("above 0")),
+        },
+    }
+}
+
+fn on_link(at: u64, [a, b]: [u8; 2], change: LinkChange) -> Event {
+    Event {
+        at: Duration::from_secs(at),
+        action: Action::Link {
+            link: link(a, b),
+            bands: OnBands::Both,
+            change,
+        },
+    }
+}
+
+fn jam(at: u64, node: u8, band: Band, dbm: i16, seconds: Option<f64>) -> Event {
+    Event {
+        at: Duration::from_secs(at),
+        action: Action::Jam {
+            node: id(node),
+            band,
+            interference: Dbm::from_whole(dbm),
+            length: seconds.map_or(JamLength::UntilTheEnd, |s| {
+                JamLength::For(PositiveSeconds::try_from(s).expect("above 0"))
+            }),
+        },
+    }
+}
+
+#[test]
+fn the_events_in_force_at_a_time_act_on_each_direction_of_a_link() {
+    let timeline = Timeline::unchecked([
+        degrade(10, [4, 1], OnBands::One(Band::Mesh24), 6.0),
+        jam(15, 4, Band::Mesh24, -85, Some(10.0)),
+        on_link(20, [1, 4], LinkChange::Cut),
+        on_link(20, [9, 4], LinkChange::Cut),
+        on_link(30, [4, 1], LinkChange::Restore),
+        jam(40, 7, Band::Mesh5, -90, None),
+        degrade(40, [1, 7], OnBands::Both, 3.0),
+        degrade(45, [1, 7], OnBands::Both, 9.0),
+        Event {
+            at: Duration::from_secs(50),
+            action: Action::Link {
+                link: link(7, 1),
+                bands: OnBands::One(Band::Mesh24),
+                change: LinkChange::Restore,
+            },
+        },
+    ]);
+    let none = Effect::Budget(Impairment::NONE);
+    let impaired = |attenuation: Option<f64>, interference: Option<i16>| {
+        Effect::Budget(Impairment {
+            attenuation: attenuation.map(|db| Attenuation::try_from(db).expect("above 0")),
+            interference: interference.map(Dbm::from_whole),
+        })
+    };
+    let (m24, m5) = (Band::Mesh24, Band::Mesh5);
+    for (t, band, from, to, expected) in [
+        (0.0, m24, 1, 4, none),
+        (9.9, m24, 1, 4, none),
+        (10.0, m24, 1, 4, impaired(Some(6.0), None)),
+        (10.0, m24, 4, 1, impaired(Some(6.0), None)),
+        (10.0, m5, 1, 4, none),
+        // The jammer near node 4: the links into it, and only those.
+        (15.0, m24, 1, 4, impaired(Some(6.0), Some(-85))),
+        (15.0, m24, 4, 1, impaired(Some(6.0), None)),
+        (15.0, m24, 7, 4, impaired(None, Some(-85))),
+        (15.0, m24, 4, 7, none),
+        (15.0, m5, 7, 4, none),
+        (20.0, m24, 1, 4, Effect::Cut),
+        (20.0, m5, 4, 1, Effect::Cut),
+        (24.9, m24, 7, 4, impaired(None, Some(-85))),
+        // The jammer's end is excluded; the cut lasts until its restore, which ends the
+        // degradation too.
+        (25.0, m24, 7, 4, none),
+        (25.0, m24, 1, 4, Effect::Cut),
+        (30.0, m24, 1, 4, none),
+        (30.0, m5, 4, 1, none),
+        // Another link's cut stays.
+        (30.0, m24, 4, 9, Effect::Cut),
+        (30.0, m5, 9, 4, Effect::Cut),
+        (40.0, m5, 1, 7, impaired(Some(3.0), Some(-90))),
+        (40.0, m5, 7, 1, impaired(Some(3.0), None)),
+        (40.0, m24, 1, 7, impaired(Some(3.0), None)),
+        // A degradation of a degraded link takes its place; a jammer without an end lasts.
+        (45.0, m5, 1, 7, impaired(Some(9.0), Some(-90))),
+        // A degraded link restored on one band.
+        (50.0, m24, 1, 7, none),
+        (50.0, m24, 7, 1, none),
+        (50.0, m5, 1, 7, impaired(Some(9.0), Some(-90))),
+        (3600.0, m5, 1, 7, impaired(Some(9.0), Some(-90))),
+        (3600.0, m24, 4, 9, Effect::Cut),
+    ] {
+        let now = Impairments::at(&timeline, Duration::from_secs_f64(t));
+        assert_eq!(
+            now.on(band, id(from), id(to)),
+            expected,
+            "{t} s, {band} {from} -> {to}"
+        );
+    }
+}
+
 proptest! {
     #[test]
     fn farther_never_receives_more(
@@ -265,7 +464,7 @@ proptest! {
             power: Dbm::from_whole(20),
         };
         let at = |d: f64| {
-            finite(budget(model, MESH24, &tx, &antenna(position(d, 0.0, 1.5), 5.0, 0.0), StandardNormal::ZERO))
+            finite(budget(model, MESH24, &tx, &antenna(position(d, 0.0, 1.5), 5.0, 0.0), StandardNormal::ZERO, Impairment::NONE))
         };
         let (a, b) = (at(near), at(near + extra));
         prop_assert!(b.received() <= a.received());
@@ -285,8 +484,8 @@ proptest! {
         let ends = [position(0.0, 0.0, 1.5), position(x, y, 1.5)];
         let tx = |i: usize| Transmitter { antenna: antenna(ends[i], 5.0, 0.0), power: Dbm::from_whole(15) };
         let model = propagation(3.0, 6.0);
-        let there = finite(budget(model, MESH24, &tx(0), &tx(1).antenna, z));
-        let back = finite(budget(model, MESH24, &tx(1), &tx(0).antenna, z));
+        let there = finite(budget(model, MESH24, &tx(0), &tx(1).antenna, z, Impairment::NONE));
+        let back = finite(budget(model, MESH24, &tx(1), &tx(0).antenna, z, Impairment::NONE));
         prop_assert_eq!(there, back);
     }
 }

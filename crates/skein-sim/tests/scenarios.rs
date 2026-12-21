@@ -204,6 +204,34 @@ fn a_prepared_run_gives_each_node_two_radios_an_eud_link_where_it_has_an_eud_and
 }
 
 #[test]
+fn a_run_with_a_nodes_power_events_is_refused_before_it_touches_simhost() {
+    let run = Scenario::load(&example("mixed"))
+        .expect("valid")
+        .default_run();
+    let prepared = node_system("power-events", DEFAULTS_TOML);
+    let paths = Paths {
+        lock: prepared.node_system.with_file_name("run.lock"),
+        ..prepared
+    };
+    let plan = session::prepare(&run, &paths).expect("prepared");
+    let refused = futures::executor::block_on(session::run(
+        &plan,
+        &paths,
+        Duration::from_secs(1),
+        std::future::pending(),
+    ));
+    let Err(error @ RunError::NotYet(_)) = refused else {
+        panic!("not refused: {refused:?}");
+    };
+    assert_eq!(error.kind(), "event-not-yet");
+    assert_eq!(
+        error.to_string(),
+        "40 s: crash on node 200: the testbed runs a node's power events from S2.09b"
+    );
+    assert!(!paths.lock.exists(), "the run lock was never taken");
+}
+
+#[test]
 fn a_run_needs_a_node_system_whose_configuration_every_node_can_read() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
@@ -354,7 +382,7 @@ fn check_prints_the_run_or_the_problems_and_exits_accordingly() {
                 "  200 s: uplink_down on node 1",
                 "  300 s: radar on node 1",
                 "  400 s: link_cut 4–7 on mesh5",
-                "  450 s: jam_band on node 7, mesh24, for 30 s",
+                "  450 s: jam_band on node 7, mesh24, at -75 dBm, for 30 s",
                 "traffic:",
                 "  internet from node 7",
                 "  ptt on TG1: talkers 1, 7, 5 s every 30 s",
@@ -436,6 +464,76 @@ fn check_prints_every_link_with_the_references_budget() {
 }
 
 #[test]
+fn check_shows_what_the_events_in_force_do_to_each_link() {
+    // The reference's 150-m link (seed 7, mesh "alpha"): −84.45 dBm and 6.55 dB on mesh24.
+    let path = scenario_file(
+        "link-events",
+        "name = \"link-events\"\nduration_s = 60\nseed = 7\n\
+         [settings]\nnode.profile = \"etsi\"\nnode.mounting = \"ground\"\nmesh.name = \"alpha\"\n\
+         [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
+         [[nodes]]\nid = 4\ntrajectory = { kind = \"static\", pos = [150.0, 0.0], height_m = 1.5 }\n\
+         [[events]]\nat_s = 10\nkind = \"link_degrade\"\nnodes = [1, 4]\nband = \"mesh24\"\n\
+         attenuation_db = 3\n\
+         [[events]]\nat_s = 20\nkind = \"jam_band\"\nnode = 4\nband = \"mesh24\"\n\
+         interference_dbm = -91\nduration_s = 10\n\
+         [[events]]\nat_s = 20\nkind = \"link_cut\"\nnodes = [4, 1]\nband = \"mesh5\"\n",
+    );
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skein-common/tests/fixtures");
+    let links_at = |at: &str| -> Vec<String> {
+        let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
+            .arg("check")
+            .arg(&path)
+            .args(["--links", "--at", at, "--node-config"])
+            .arg(&config)
+            .output()
+            .expect("skein-sim runs");
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8(out.stdout)
+            .expect("UTF-8")
+            .lines()
+            .skip_while(|line| !line.starts_with("links at t ="))
+            .skip(1)
+            .take_while(|line| line.starts_with("  "))
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    assert_eq!(
+        links_at("0"),
+        [
+            "mesh24 1 -> 4 -84.45 dBm 7 dB",
+            "mesh24 4 -> 1 -84.45 dBm 7 dB",
+            "mesh5 1 -> 4 -92.5 dBm -2 dB",
+            "mesh5 4 -> 1 -92.5 dBm -2 dB",
+        ]
+    );
+    // 3 dB more loss both ways: 3.55 dB.
+    assert_eq!(
+        links_at("10")[..2],
+        [
+            "mesh24 1 -> 4 -87.45 dBm 4 dB (degraded by 3 dB)",
+            "mesh24 4 -> 1 -87.45 dBm 4 dB (degraded by 3 dB)",
+        ]
+    );
+    // The jammer near node 4 doubles its noise (−91 ⊕ −91 = −87.99 dBm): 0.53 dB into node 4.
+    assert_eq!(
+        links_at("20"),
+        [
+            "mesh24 1 -> 4 -87.45 dBm 1 dB (degraded by 3 dB, jammed at -91 dBm)",
+            "mesh24 4 -> 1 -87.45 dBm 4 dB (degraded by 3 dB)",
+            "mesh5 1 -> 4 cut: -10 dB",
+            "mesh5 4 -> 1 cut: -10 dB",
+        ]
+    );
+    assert_eq!(
+        links_at("30")[..2],
+        [
+            "mesh24 1 -> 4 -87.45 dBm 4 dB (degraded by 3 dB)",
+            "mesh24 4 -> 1 -87.45 dBm 4 dB (degraded by 3 dB)",
+        ]
+    );
+}
+
+#[test]
 fn the_link_table_tells_other_channels_and_unknown_card_limits() {
     // Node 1 is in the mesh "alpha" (mesh5 on 100+104); node 4 in `node4_mesh`.
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("link-table");
@@ -465,6 +563,7 @@ fn the_link_table_tells_other_channels_and_unknown_card_limits() {
             .map(|row| {
                 let outcome = match row.outcome {
                     Outcome::Budget(_) => "budget",
+                    Outcome::Cut => "cut",
                     Outcome::TxPowerAtRunTime => "at run time",
                     Outcome::OtherChannel => "other channel",
                     Outcome::NotFinite => "not finite",

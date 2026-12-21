@@ -8,7 +8,8 @@
 //! An end that is to be up is brought up afterwards, from its own namespace: while the pair is being
 //! made its peer is not linked yet, so opening it fails (`veth_open`: `ENOTCONN`), and moving a
 //! device into a namespace closes it. A netlink socket stays in the namespace it was made in, so a
-//! thread that entered the namespace makes one.
+//! thread that entered the namespace makes one. An EUD plugged in or out later is its end brought
+//! up or down the same way.
 
 use std::os::fd::{AsFd as _, AsRawFd as _};
 
@@ -74,11 +75,15 @@ impl Links for Rtnl {
             .map_err(refused)?;
         for (end, netns) in ends {
             match end.state() {
-                LinkState::Up => bring_up(end, netns).await?,
+                LinkState::Up => set_state(end, netns).await?,
                 LinkState::Down => {}
             }
         }
         Ok(())
+    }
+
+    async fn set_state(&mut self, end: VethEnd, netns: &NetnsFd) -> Result<(), PortError> {
+        set_state(end, netns).await
     }
 }
 
@@ -90,16 +95,17 @@ fn end<T>(builder: LinkMessageBuilder<T>, end: VethEnd, netns: &NetnsFd) -> Link
         .setns_by_fd(netns.as_fd().as_raw_fd())
 }
 
-/// Brings `end` up, over a connection made in its namespace `netns`.
-async fn bring_up(end: VethEnd, netns: &NetnsFd) -> Result<(), PortError> {
+/// Brings `end` up or down as its state says, over a connection made in its namespace `netns`.
+async fn set_state(end: VethEnd, netns: &NetnsFd) -> Result<(), PortError> {
     let (handle, connection) = connect_in(netns).await?;
-    let up = handle
-        .link()
-        .set(LinkUnspec::new_with_name(end.name().as_str()).up().build())
-        .execute()
-        .await;
+    let link = LinkUnspec::new_with_name(end.name().as_str());
+    let link = match end.state() {
+        LinkState::Up => link.up(),
+        LinkState::Down => link.down(),
+    };
+    let set = handle.link().set(link.build()).execute().await;
     connection.abort();
-    up.map_err(refused)
+    set.map_err(refused)
 }
 
 fn refused(e: rtnetlink::Error) -> PortError {

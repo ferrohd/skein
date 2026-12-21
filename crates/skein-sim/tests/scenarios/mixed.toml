@@ -55,6 +55,7 @@ at_s = 20
 kind = "link_degrade"
 nodes = [200, 1]
 band = "mesh24"
+attenuation_db = 6
 
 [[events]]
 at_s = 30

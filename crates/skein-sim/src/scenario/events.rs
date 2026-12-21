@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Events (08 §2.4, ADR-092): what happens to nodes, links and bands during a run, and the checks
-//! that make a timeline possible: a node goes down only while it runs, an uplink comes back only
-//! after it went, a link is restored only after it was cut or degraded.
+//! Events (08 §2.4, ADR-092, ADR-107): what happens to nodes, links and bands during a run, and
+//! the checks that make a timeline possible: a node goes down only while it runs, an uplink comes
+//! back only after it went, a link is restored only after it was cut or degraded.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -14,10 +14,11 @@ use serde::Deserialize;
 use skein_common::config::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::regulatory::{Band, Mounting};
+use skein_common::units::Dbm;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use super::model::EudLink;
-use super::values::{PositiveSeconds, Seconds};
+use super::values::{Attenuation, PositiveSeconds, Seconds};
 
 /// An event kind. The text form is its name in a scenario file (`kind = "…"`).
 #[derive(
@@ -93,8 +94,7 @@ pub struct Event {
     pub action: Action,
 }
 
-/// What an event does. Strengths (how much a link degrades, how loud a jammer is) arrive with
-/// S2.09.
+/// What an event does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     /// A node's power: `node_down`, `node_up`, `crash`, `reboot`.
@@ -132,12 +132,16 @@ pub enum Action {
         /// The change.
         change: LinkChange,
     },
-    /// A jammer near a node's receiver on one band (`jam_band`).
+    /// A jammer near a node's receiver on one band (`jam_band`): every link into the node on the
+    /// band, and only those, lose what the jammer adds to the noise (ADR-107).
     Jam {
         /// The node whose receiver is jammed.
         node: NodeId,
         /// The band.
         band: Band,
+        /// The jammer's power at the node's receiver over 20 MHz, the bandwidth of the SNR
+        /// (ADR-087): `interference_dbm`.
+        interference: Dbm,
         /// How long.
         length: JamLength,
     },
@@ -154,7 +158,8 @@ pub enum JamLength {
 
 impl JamLength {
     /// The end of a jammer that starts at `start`; `None`: the end of the run.
-    const fn end(self, start: Duration) -> Option<Duration> {
+    #[must_use]
+    pub const fn end(self, start: Duration) -> Option<Duration> {
         match self {
             Self::For(length) => Some(start.saturating_add(length.get())),
             Self::UntilTheEnd => None,
@@ -186,7 +191,7 @@ impl Action {
             Self::Link { change, .. } => match change {
                 LinkChange::Cut => EventKind::LinkCut,
                 LinkChange::Restore => EventKind::LinkRestore,
-                LinkChange::Degrade => EventKind::LinkDegrade,
+                LinkChange::Degrade(_) => EventKind::LinkDegrade,
             },
             Self::Jam { .. } => EventKind::JamBand,
         }
@@ -201,9 +206,24 @@ impl fmt::Display for Action {
             | Self::Radar { node }
             | Self::Uplink { node, .. }
             | Self::Eud { node, .. } => write!(f, "{kind} on node {node}"),
-            Self::Link { link, bands, .. } => write!(f, "{kind} {link} on {bands}"),
-            Self::Jam { node, band, length } => {
-                write!(f, "{kind} on node {node}, {band}")?;
+            Self::Link {
+                link,
+                bands,
+                change,
+            } => {
+                write!(f, "{kind} {link} on {bands}")?;
+                match change {
+                    LinkChange::Degrade(attenuation) => write!(f, " by {attenuation}"),
+                    LinkChange::Cut | LinkChange::Restore => Ok(()),
+                }
+            }
+            Self::Jam {
+                node,
+                band,
+                interference,
+                length,
+            } => {
+                write!(f, "{kind} on node {node}, {band}, at {interference}")?;
                 match length {
                     JamLength::For(d) => write!(f, ", for {} s", d.get().as_secs_f64()),
                     JamLength::UntilTheEnd => f.write_str(", until the end"),
@@ -229,6 +249,14 @@ impl Deref for Timeline {
 
     fn deref(&self) -> &[Event] {
         &self.0
+    }
+}
+
+#[cfg(test)]
+impl Timeline {
+    /// `events` in time order and their order within a time, unchecked: for tests.
+    pub(crate) fn unchecked(events: impl IntoIterator<Item = Event>) -> Self {
+        Sorted::new(events.into_iter().map(|event| ((), event)).collect()).into()
     }
 }
 
@@ -447,8 +475,10 @@ pub enum LinkChange {
     Cut,
     /// Back to what propagation gives.
     Restore,
-    /// Weaker, the stations still alive (08 §2.4); by how much: S2.09.
-    Degrade,
+    /// Weaker, the stations still alive (08 §2.4): this much more loss on the path, in both
+    /// directions, while the link still follows the nodes (`attenuation_db`, ADR-107). A link
+    /// already degraded takes the new attenuation in place of the old.
+    Degrade(Attenuation),
 }
 
 /// A link on a band during a run.
@@ -478,9 +508,9 @@ impl LinkState {
     pub const fn after(self, change: LinkChange) -> Option<Self> {
         match (self, change) {
             (Self::Normal | Self::Degraded, LinkChange::Cut) => Some(Self::Cut),
-            (Self::Normal | Self::Degraded, LinkChange::Degrade) => Some(Self::Degraded),
+            (Self::Normal | Self::Degraded, LinkChange::Degrade(_)) => Some(Self::Degraded),
             (Self::Cut | Self::Degraded, LinkChange::Restore) => Some(Self::Normal),
-            (Self::Cut, LinkChange::Cut | LinkChange::Degrade)
+            (Self::Cut, LinkChange::Cut | LinkChange::Degrade(_))
             | (Self::Normal, LinkChange::Restore) => None,
         }
     }
@@ -503,7 +533,7 @@ pub(super) enum RawEvent {
     EudDetach(OnNode),
     LinkCut(OnLink),
     LinkRestore(OnLink),
-    LinkDegrade(OnLink),
+    LinkDegrade(OnDegrade),
     JamBand(OnBand),
 }
 
@@ -524,6 +554,16 @@ pub(super) struct OnLink {
     band: Option<Band>,
 }
 
+/// A link's degradation: an event on a link, with its strength.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OnDegrade {
+    at_s: Seconds,
+    nodes: [NodeId; 2],
+    band: Option<Band>,
+    attenuation_db: Attenuation,
+}
+
 /// A jammer near a node on a band.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -531,6 +571,7 @@ pub(super) struct OnBand {
     at_s: Seconds,
     node: NodeId,
     band: Band,
+    interference_dbm: Dbm,
     duration_s: Option<PositiveSeconds>,
 }
 
@@ -544,12 +585,11 @@ impl TryFrom<RawEvent> for Event {
                 action: action(e.node),
             }
         }
-        let on_link = |e: OnLink, change| {
-            let [a, b] = e.nodes;
+        let on_link = |at_s: Seconds, [a, b]: [NodeId; 2], band: Option<Band>, change| {
             let link = Link::new(a, b).ok_or(EventProblem::LinkToItself(a))?;
-            let bands = e.band.map_or(OnBands::Both, OnBands::One);
+            let bands = band.map_or(OnBands::Both, OnBands::One);
             Ok(Self {
-                at: e.at_s.into(),
+                at: at_s.into(),
                 action: Action::Link {
                     link,
                     bands,
@@ -584,14 +624,20 @@ impl TryFrom<RawEvent> for Event {
                 node,
                 change: EudChange::Detach,
             }),
-            RawEvent::LinkCut(e) => on_link(e, LinkChange::Cut)?,
-            RawEvent::LinkRestore(e) => on_link(e, LinkChange::Restore)?,
-            RawEvent::LinkDegrade(e) => on_link(e, LinkChange::Degrade)?,
+            RawEvent::LinkCut(e) => on_link(e.at_s, e.nodes, e.band, LinkChange::Cut)?,
+            RawEvent::LinkRestore(e) => on_link(e.at_s, e.nodes, e.band, LinkChange::Restore)?,
+            RawEvent::LinkDegrade(e) => on_link(
+                e.at_s,
+                e.nodes,
+                e.band,
+                LinkChange::Degrade(e.attenuation_db),
+            )?,
             RawEvent::JamBand(e) => Self {
                 at: e.at_s.into(),
                 action: Action::Jam {
                     node: e.node,
                     band: e.band,
+                    interference: e.interference_dbm,
                     length: e.duration_s.map_or(JamLength::UntilTheEnd, JamLength::For),
                 },
             },
@@ -638,9 +684,14 @@ pub enum EventProblem {
         /// Its power then.
         state: Power,
     },
-    /// Radar on a node without `mesh5`.
-    #[error("radar: node {0} runs no mesh5; its settings need node.mounting = \"ground\"")]
-    NoMesh5(NodeId),
+    /// Radar, or a link event or jammer on `mesh5`, at a node without `mesh5`.
+    #[error("{action}: node {node} runs no mesh5; its settings need node.mounting = \"ground\"")]
+    NoMesh5 {
+        /// The event.
+        action: EventKind,
+        /// The node.
+        node: NodeId,
+    },
     /// An uplink event on a node that is not a gateway.
     #[error(
         "{action}: node {node} is not a gateway; its settings need gateway.uplink_enabled = true"
@@ -710,7 +761,7 @@ impl EventProblem {
             Self::NotANode(_) => "not-a-node",
             Self::LinkToItself(_) => "link-to-itself",
             Self::Power { .. } => "power-state",
-            Self::NoMesh5(_) => "no-mesh5",
+            Self::NoMesh5 { .. } => "no-mesh5",
             Self::NotAGateway { .. } => "not-a-gateway",
             Self::Uplink { .. } => "uplink-state",
             Self::NoEud { .. } => "no-eud",
@@ -797,10 +848,7 @@ impl World {
             }
             Action::Radar { node } => {
                 let n = self.node(node)?;
-                match n.mounting {
-                    Some(Mounting::Ground) => {}
-                    Some(Mounting::Uas) | None => return Err(EventProblem::NoMesh5(node)),
-                }
+                n.runs(Band::Mesh5, action, node)?;
                 if n.power != Power::Running {
                     return Err(EventProblem::Power {
                         action,
@@ -835,7 +883,10 @@ impl World {
                 change,
             } => {
                 for node in link.nodes() {
-                    self.node(node)?;
+                    let n = self.node(node)?;
+                    if let OnBands::One(band) = bands {
+                        n.runs(band, action, node)?;
+                    }
                 }
                 // Every band first, so a refused event changes none.
                 let mut next = Vec::new();
@@ -855,8 +906,10 @@ impl World {
                 }
                 self.links.extend(next);
             }
-            Action::Jam { node, band, length } => {
-                self.node(node)?;
+            Action::Jam {
+                node, band, length, ..
+            } => {
+                self.node(node)?.runs(band, action, node)?;
                 let jammed = self
                     .jams
                     .get(&(node, band))
@@ -875,6 +928,18 @@ impl World {
         self.nodes
             .get_mut(&node)
             .ok_or(EventProblem::NotANode(node))
+    }
+}
+
+impl NodeState {
+    /// Whether the node, `node`, can run `band` for `action`: `mesh5` only on the ground (05).
+    const fn runs(&self, band: Band, action: EventKind, node: NodeId) -> Result<(), EventProblem> {
+        match (band, self.mounting) {
+            (Band::Mesh24, _) | (Band::Mesh5, Some(Mounting::Ground)) => Ok(()),
+            (Band::Mesh5, Some(Mounting::Uas) | None) => {
+                Err(EventProblem::NoMesh5 { action, node })
+            }
+        }
     }
 }
 

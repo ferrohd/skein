@@ -9,14 +9,16 @@
 //!
 //! [`Plan::of`] derives every name and address from the run's node IDs, [`WmediumdConfig::of`] the
 //! medium's configuration from the plan. [`up`] builds a plan with [`Ports`] (hwsim and nl80211 over
-//! generic netlink, the namespace files, rtnetlink, wmediumd and NixOS's containers through systemd
-//! over D-Bus), each of whose steps returns what it made, and returns an [`Up`], which
-//! [`Up::down`] removes by giving each back. [`session`] wraps it for
-//! `skein-sim run`: the plan prepared with the node system and a new passphrase, one run per
-//! simhost, an earlier run's leftovers removed, the testbed held for the scenario's duration.
+//! generic netlink, the namespace files, rtnetlink, wmediumd, NixOS's containers through systemd
+//! over D-Bus, and hwsim's debugfs for radar), each of whose steps returns what it made, and
+//! returns an [`Up`], which [`play`]s the run's links and events and which [`Up::down`] removes by
+//! giving each back. [`session`] wraps it for `skein-sim run`: the plan prepared with the node
+//! system and a new passphrase, one run per simhost, an earlier run's leftovers removed, the
+//! testbed held for the scenario's duration.
 
 mod air;
 mod containers;
+mod events;
 mod genl;
 mod lifecycle;
 mod links;
@@ -27,16 +29,18 @@ mod node_system;
 mod passphrase;
 mod plan;
 mod ports;
+mod radar;
 pub mod session;
 mod systemd;
 mod wmediumd;
 mod wserver;
 
-pub use air::{LinkUpdates, UPDATE_PERIOD, follow};
+pub use air::{LinkUpdates, UPDATE_PERIOD};
 pub use containers::{
     CONTAINER_CONFIG_DIR, CONTAINER_GCROOTS_DIR, CONTAINER_PROFILES_DIR, CONTAINER_STATE_DIR,
     ContainerPaths, NodeContainers, PreparedContainer,
 };
+pub use events::{PlayError, Targets, not_yet_played, play};
 pub use genl::{Genl, NewRadio};
 pub use lifecycle::{
     CleanFailed, Leftovers, Ports, Removal, RemovalFailed, SetupFailed, Step, TeardownFailed, Up,
@@ -53,8 +57,9 @@ pub use plan::{
 };
 pub use ports::{
     Air, Containers, FileAction, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch,
-    Namespaces, NetlinkSocket, PortError, Radios,
+    Namespaces, NetlinkSocket, PortError, Radar, Radios,
 };
+pub use radar::{DEBUGFS, HwsimDebugfs};
 pub use systemd::{ActiveState, Job, JobResult, Systemd, SystemdError, Unit, Units};
 pub use wmediumd::WmediumdConfig;
 pub use wserver::{SnrUpdate, Wserver, WserverError};

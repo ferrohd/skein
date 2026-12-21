@@ -50,3 +50,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-104](0104-sim-random-waypoint.md) | Random waypoint and random placement: Mininet-WiFi's model as tracks, draws per node ID, a 1-m area floor, a trip limit | Accepted | 2026-12-21 |
 | [ADR-105](0105-sim-link-updates.md) | The simulator's links follow the nodes: one-way SNRs at 10 Hz, set before the boot, card_max over nl80211 | Accepted | 2026-12-21 |
 | [ADR-106](0106-ci-jobs-from-the-flake.md) | CI: a runner per job of the flake, cached derivations skipped, one gate check | Accepted | 2026-12-21 |
+| [ADR-107](0107-sim-events-on-the-testbed.md) | Events on the simulator's testbed: link events in the medium at their time, strengths, the cut, power events in S2.09b | Accepted | 2026-12-22 |

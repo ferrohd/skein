@@ -201,6 +201,21 @@ How a run sets them (ADR-105):
   - **No "cut" value:** a low SNR removes a link. A node's RSSI is the SNR − 91 dBm, wmediumd's noise level.
   - **A failed update** ends the run with an error.
 - **Mode:** the run is in SNR mode, so `ERRPROB_UPDATE` and `POSITION_UPDATE` are not used.
+- **Events** (§2.4, ADR-107):
+  - **What they do to links is part of the link plan at each time:**
+    - **Cut:** a link cut at −10 dB, 10 dB below the SNR at which wmediumd loses every frame (0 dB);
+    - **Degraded:** a link with its attenuation on the path;
+    - **Jammed:** the links into a jammed receiver with the jammer's power added to their noise.
+
+    Their links are set at the event's own time, not at the next tick, and a jammer's end has a time of its own.
+    Events at 0 s are in the links set before the boot, and `check --links --at` shows them.
+  - **EUD events** bring the EUD's end of its link up or down, so the node's EUD port gets or loses its carrier.
+  - **`radar`** writes to the `mesh5` radio's `dfs_simulate_radar` in hwsim's debugfs.
+  - **Uplink events** are logged placeholders until S6.01.
+  - **A node's power** (`node_down`, `node_up`, `crash`, `reboot`): S2.09b. Until then `skein-sim run` refuses a
+    scenario with any of them.
+  - **The log:** skein-sim's journal has a line per event once done, with the run's time and how late it came. An
+    event that fails ends the run.
 
 What the pinned fork does (shown by the VM test `wmediumd`, §4):
 - **Stations are interfaces.** wmediumd knows a station by its interface MAC (the 802.11 transmitter address), not by
@@ -294,7 +309,7 @@ node = 1
 [[events]]
 at_s = 400
 kind = "link_cut"                  # link_cut | link_restore | link_degrade: both directions
-nodes = [4, 7]
+nodes = [4, 7]                     # (link_degrade: + attenuation_db, the loss it adds)
 band = "mesh5"                     # optional: both bands otherwise
 
 [[events]]
@@ -302,6 +317,7 @@ at_s = 450
 kind = "jam_band"                  # a jammer near node 7's receiver
 node = 7
 band = "mesh24"
+interference_dbm = -75             # its power at the receiver, over 20 MHz
 duration_s = 30                    # optional: until the end of the run otherwise
 
 [[traffic]]                        # flows between [[nodes]]
@@ -339,7 +355,8 @@ How the parts fit (ADR-091, ADR-092):
 - **Events and traffic** (ADR-092) name `[[nodes]]` only, so every size of a scenario can run them.
   - **Timeline:** events are taken in time order (file order within one time). Each must fit its targets' state then:
     - a node goes down, crashes, reboots or detects radar only while running, and comes up only after;
-    - uplink events need a gateway, EUD events an `eud`, radar a `ground` node;
+    - uplink events need a gateway, EUD events an `eud`; radar, and link events and jammers on `mesh5`, a `ground`
+      node;
     - a link is restored only after a cut or degradation;
     - jammers on one node and band never overlap.
   - **Flows:** besides those shown, `cot` and `geochat` (`from = [nodes]`), `bulk` (`from`, `to`) and `tcp_tls`
@@ -350,7 +367,6 @@ How the parts fit (ADR-091, ADR-092):
 - **Defaults:** a route starts at `offset_s = 0` unless given, and an EUD sends IGMP unless `igmp = false`. The mesh
   passphrase is never in a scenario: the testbed makes one per run (S2.02). t = 0 is the start of the run.
 - **Arriving later:** anything not described here is refused as unknown until its task adds it:
-  - the strengths of `link_degrade` and `jam_band`: S2.09;
   - traffic rates, sizes and timing: S2.10;
   - `[[assert]]` and its metrics: S2.13;
   - further propagation models: S2.07;
@@ -359,8 +375,15 @@ How the parts fit (ADR-091, ADR-092):
 Trajectory kinds: `static`; `route` (ADR-103), one GeoJSON LineString in the route file (resolved against the
 scenario's directory), driven at `speed_kmh` from `offset_s` with the antenna at `height_m`, and stopping at its last
 point; and `random_waypoint` (ADR-104), from `pos` at `height_m`, with destinations in `area`
-(`{ min = [x, y], max = [x, y] }`, each side at least 1 m), `speed_kmh = [low, high]` and `pause_s = [low, high]`. `link_degrade` lowers SNR/raises loss on a link without killing the station; `link_cut`, `crash` and
-`node_down` kill it (both cases exercise fast-repair Part A). `uplink_unreachable` keeps carrier and DHCP lease but
+(`{ min = [x, y], max = [x, y] }`, each side at least 1 m), `speed_kmh = [low, high]` and `pause_s = [low, high]`.
+
+Events (ADR-092, ADR-107):
+- **`link_degrade`** adds `attenuation_db` (above 0 dB) to the path loss of both directions of a link, which still
+  follows the nodes: it lowers the SNR and raises the loss without killing the station, unless the attenuation is that
+  large. A second one replaces the first.
+- **`jam_band`** adds a jammer at `interference_dbm` (finite, at the node's receiver over 20 MHz) to the noise of the
+  links into the node on the band, and only those; −81 dBm costs 10.4 dB.
+- **`link_cut`, `crash` and `node_down`** kill the station (both cases exercise fast-repair Part A). `uplink_unreachable` keeps carrier and DHCP lease but
 makes the gateway's ping targets fail (uplink health, 07 §7.6). `video_subscribe` = the EUD namespace opens the
 node-local RTSP URL `rtsp://10.73.255.254:8554/skein-<S>` (07 §7.2).
 
@@ -440,6 +463,7 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 |---|---|---|
 | `mesh-3` | skein-sim runs 3 nodes; formation on both bands (`mesh5` after its CAC on the mesh's first pair), each band a mesh point on its own radio in `bat0` with `mesh24` first, `br0` with the 04 §9 address; `mesh_nolearn=1` after the join; nodes 150 m apart in line, whose links skein-sim sets from the budget, so the ends hear only the middle: a two-hop path and EUD to EUD ping; a node that reboots joins again (S2.03, by the static mesh of ADR-100; by radiod from S3.04, with `fast_repair=1` from S5) | T1 (small) |
 | `sim-links` | skein-sim sets every link before the boot, with each radio's `card_max` read over nl80211 (20 dBm on `mesh24`, 26 on `mesh5` under IT); a station's signal is the budget's SNR − 91 dBm on both bands; a node that drives out of range and back loses its link within `mesh_max_inactivity` and gets it again (S2.08, ADR-105) | — (the simulator) |
+| `sim-events` | skein-sim plays a 2-node scenario's events, each at its time and logged: a degradation lowers both directions by its attenuation and a jammer only the links into its node (station signals as `check --links --at` gives them); an EUD unplugged and plugged in (the node's EUD port loses and gets its carrier); the uplink placeholders; a cut stops ping, its restore brings it back; radar after the CAC is detected by the node's wpa_supplicant (S2.09a, ADR-107) | — (the simulator) |
 | `dhcp-isolation` | DHCP never crosses `bat0`, also with a batman gw client | T4 |
 | `ptt-loop` | synthetic audio across 3 nodes through the GStreamer pipeline; floor control | T5 (logic) |
 | `profiles` | Nix assertions on profile data and defaults, runtime validator of node settings, mounting rules (unset / `ground` / `uas`), allowed 5 GHz pairs and hashed selection, TX power formula, `feed_loss_db` cap (evaluation + unit, no VM needed) | T8, T28 |
