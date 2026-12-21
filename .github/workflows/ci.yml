@@ -1,12 +1,14 @@
-# PR/push CI (docs/plan/12-execution.md §3). The build sets come from the flake
-# (legacyPackages.<system>.ci, nix/flake/ci.nix): every package, and every check split by whether
-# it needs KVM, so a new check or package runs without editing this file.
-# - x86_64-linux: lint + eval (every output evaluated, every check without KVM built), VM tests
-#   (the KVM checks), packages.
-# - aarch64-linux: every check without KVM, and every package.
-# - cargo-deny advisories; DCO sign-off on pull requests.
-# The nightly schedule runs only the advisories job, so a new advisory against an unchanged
-# Cargo.lock is still reported.
+# PR/push CI (docs/plan/12-execution.md §3, ADR-106). The jobs come from the flake
+# (legacyPackages.<system>.ci.jobs, nix/flake/ci.nix), so a new check or package runs without
+# editing this file:
+# - plan lists every job of every system (`nix run .#ci -- jobs`, tools/ci.py);
+# - build runs each job on a runner of its own system (`nix run .#ci -- build <system> <job>`): it
+#   evaluates the job and builds only what no binary cache holds, so a job whose derivations are all
+#   cached ends after its evaluation, without downloading them;
+# - gate passes when every other job passed or was skipped, so a ruleset needs to require only it.
+# cargo-deny advisories run when a pull request changes Cargo.lock or deny.toml, on every push to main
+# and nightly, so a new advisory against an unchanged Cargo.lock is still reported. DCO sign-off on
+# pull requests.
 name: ci
 
 on:
@@ -26,32 +28,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint-eval:
-    name: lint + eval (x86_64-linux)
+  plan:
+    name: plan
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 15
+    outputs:
+      jobs: ${{ steps.jobs.outputs.jobs }}
+      advisories: ${{ steps.advisories.outputs.run }}
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
-      - uses: cachix/cachix-action@v18
         with:
-          name: skein
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - name: Evaluate every output (both systems, hosts included)
-        run: nix flake check --no-build --all-systems
-      - name: Build every check that needs no KVM
-        run: nix build -L --keep-going --no-link .#legacyPackages.x86_64-linux.ci.checks-no-kvm
+          # A pull request's merge commit and its first parent, the base branch.
+          fetch-depth: 2
+      - uses: cachix/install-nix-action@v32
+      - name: List the jobs
+        id: jobs
+        run: echo "jobs=$(nix run .#ci -- jobs)" >> "$GITHUB_OUTPUT"
+      - name: Do the advisories run?
+        id: advisories
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ] || ! git diff --quiet HEAD^1 HEAD -- Cargo.lock deny.toml; then
+            echo run=true >> "$GITHUB_OUTPUT"
+          else
+            echo run=false >> "$GITHUB_OUTPUT"
+          fi
 
-  vm-tests:
-    name: VM tests (x86_64-linux)
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-24.04
+  build:
+    name: ${{ matrix.job }} (${{ matrix.system }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    runs-on: ${{ matrix.system == 'aarch64-linux' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
-      # Hosted runners expose /dev/kvm but only to root; open it for the Nix build users (E-1).
+      # Hosted x86_64 runners expose /dev/kvm but only to root; open it for the Nix build users (E-1).
+      # aarch64 runners have none.
       - name: Enable KVM
+        if: matrix.system == 'x86_64-linux'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -60,50 +79,26 @@ jobs:
           ls -l /dev/kvm
       - uses: cachix/install-nix-action@v32
         with:
+          # Substitute even the outputs of trivial builders (writeText, symlinkJoin), which Nix
+          # otherwise rebuilds, so a job counts them as cached too.
           extra_nix_config: |
-            system-features = nixos-test benchmark big-parallel kvm
+            always-allow-substitutes = true
+            ${{ matrix.system == 'x86_64-linux' && 'system-features = nixos-test benchmark big-parallel kvm' || '' }}
       - uses: cachix/cachix-action@v18
         with:
           name: skein
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - name: Build every check that needs KVM
-        run: nix build -L --keep-going --no-link .#legacyPackages.x86_64-linux.ci.checks-kvm
-
-  packages:
-    name: packages (x86_64-linux)
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
-      - uses: cachix/cachix-action@v18
-        with:
-          name: skein
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - name: Build every package
-        run: nix build -L --keep-going --no-link .#legacyPackages.x86_64-linux.ci.packages
-
-  aarch64:
-    name: checks + packages (aarch64-linux)
-    if: github.event_name != 'schedule'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
-      - uses: cachix/cachix-action@v18
-        with:
-          name: skein
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - name: Build every check that needs no KVM, and every package
-        run: >-
-          nix build -L --keep-going --no-link
-          .#legacyPackages.aarch64-linux.ci.checks-no-kvm
-          .#legacyPackages.aarch64-linux.ci.packages
+      - name: Build what no cache holds
+        env:
+          SYSTEM: ${{ matrix.system }}
+          JOB: ${{ matrix.job }}
+        run: nix run .#ci -- build "$SYSTEM" "$JOB"
 
   advisories:
     name: cargo-deny advisories
+    needs: plan
+    # The nightly run has no plan.
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.plan.outputs.advisories == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -138,3 +133,17 @@ jobs:
             fi
           done
           exit $missing
+
+  gate:
+    name: gate
+    if: ${{ always() && github.event_name != 'schedule' }}
+    needs: [plan, build, advisories, dco]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$RESULTS" > /dev/null
