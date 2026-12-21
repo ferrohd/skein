@@ -75,7 +75,7 @@ impl Paths {
 pub fn prepare(run: &Run, paths: &Paths) -> Result<Plan, RunError> {
     let system = NodeSystem::resolve(&paths.node_system)?;
     let image = ImageConfig::load(&system.config_dir())?;
-    for (node, assessment) in run.assess(&image) {
+    for (node, _, assessment) in run.assess(&image) {
         info!(
             %node,
             mesh24 = verdict(&assessment.mesh24()),

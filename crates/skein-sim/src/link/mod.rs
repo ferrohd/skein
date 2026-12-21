@@ -13,7 +13,9 @@ mod budget;
 mod shadowing;
 mod table;
 
-pub use budget::{Antenna, Budget, NOISE_LEVEL, Snr, Transmitter, budget, distance, path_loss};
+pub use budget::{
+    Antenna, Budget, NOISE_LEVEL, NotFinite, Snr, Transmitter, budget, distance, path_loss,
+};
 pub use shadowing::{StandardNormal, link_draw};
 pub use table::{CardMax, LinkRow, LinkTable, Outcome, tx_power};
 

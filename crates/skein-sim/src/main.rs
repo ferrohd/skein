@@ -293,11 +293,10 @@ fn write_with_verdicts(
     run: &Run,
     image: &ImageConfig,
 ) -> Result<(), Box<dyn Error>> {
-    for (id, assessment) in run.assess(image) {
+    for (id, node, assessment) in run.assess(image) {
         if let Err(error) = assessment.config() {
             return Err(format!("node {id}: {}", chain(error)).into());
         }
-        let node = &run.nodes()[&id];
         writeln!(
             out,
             "{:>3}  {:<14}  mesh24 {:<30}  mesh5 {:<30}  {}",
@@ -324,15 +323,19 @@ fn write_links(
         at.as_secs_f64(),
         run.seed()
     )?;
+    for node in &table.unreadable {
+        writeln!(out, "  node {node} cannot read its configuration: no links")?;
+    }
     for row in &table.rows {
         let outcome = match row.outcome {
             Outcome::Budget(budget) => format!(
                 "{:>12}  {:>6}",
-                budget.received.to_string(),
-                budget.snr.to_string()
+                budget.received().to_string(),
+                budget.snr().to_string()
             ),
             Outcome::TxPowerAtRunTime => "TX power: the card's limit, known at run time".to_owned(),
             Outcome::OtherChannel => "another channel: no link".to_owned(),
+            Outcome::NotFinite => "no finite budget: inputs at the edge of f64".to_owned(),
         };
         writeln!(
             out,
