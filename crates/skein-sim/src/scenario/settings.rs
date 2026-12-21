@@ -4,17 +4,15 @@
 //! Node settings in a scenario: `node.toml`'s own sections and keys (07 §9, ADR-091), so a scenario
 //! sets a node the way an operator does and the node's parser checks every key.
 
-use serde::Deserialize;
-use skein_common::config::{NodeId, NodeToml, NodeTomlError};
-use skein_common::regulatory::Mounting;
+use serde::de::{self, Deserialize, Deserializer};
+use skein_common::config::{NodeId, NodeToml, NodeTomlError, Section};
 use thiserror::Error;
 use toml::{Table, Value};
 
 /// Settings for some nodes of a scenario: a part of a `node.toml` without `node.id`, which the
-/// scenario gives each node itself. Merging the scenario's settings with a node's and the node's ID
-/// gives the node's `node.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(try_from = "Table")]
+/// scenario gives each node itself. Merged with the scenario's settings, a node's give its
+/// `node.toml`.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings(Table);
 
 /// Settings that are not part of a valid `node.toml`, or that set the node ID.
@@ -24,7 +22,7 @@ pub enum SettingsError {
     #[error("node.id comes from the scenario: the node's `id`, or its group")]
     NodeId,
     /// The node's parser refuses the settings.
-    #[error("not node.toml settings: {}", .0.message())]
+    #[error("not node.toml settings")]
     NotNodeToml(#[source] NodeTomlError),
     /// The settings cannot be written as TOML text.
     #[error("the settings cannot be written as TOML")]
@@ -55,54 +53,74 @@ impl TryFrom<Table> for Settings {
     }
 }
 
-impl Settings {
-    /// The `node.toml` of node `id`: these settings, then `over` key by key (nested tables merge,
-    /// other values and arrays are replaced), then the node ID.
+impl<'de> Deserialize<'de> for Settings {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let table = Table::deserialize(deserializer)?;
+        // serde keeps a message alone, so the cause goes into it: the parser's message, without
+        // a position in a text the scenario's author never sees.
+        Self::try_from(table).map_err(|error| match &error {
+            SettingsError::NotNodeToml(source) => {
+                de::Error::custom(format_args!("{error}: {}", source.message()))
+            }
+            SettingsError::Unwritable(source) => {
+                de::Error::custom(format_args!("{error}: {source}"))
+            }
+            SettingsError::NodeId => de::Error::custom(&error),
+        })
+    }
+}
+
+/// The settings of a node, or of a group's members: the scenario's with the node's or group's
+/// merged in, checked once when the scenario loads to make a valid `node.toml` with any node ID.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct NodeSettings(Table);
+
+impl NodeSettings {
+    /// `scenario`'s settings with `own` merged in key by key (nested tables merge, other values
+    /// and arrays are replaced).
     ///
     /// # Errors
-    /// [`SettingsError`] if the merged file is not a valid `node.toml`. Each part is valid on its own
-    /// and none sets the node ID, so this would be a bug in the merge.
-    pub fn node_toml(&self, over: &Self, id: NodeId) -> Result<NodeToml, SettingsError> {
-        let Self(mut table) = self.merged(over);
+    /// [`SettingsError`] if the merge is not a valid `node.toml`. Each part is one on its own and
+    /// neither sets the node ID, so this would be a bug in the merge.
+    pub(super) fn merge(scenario: &Settings, own: &Settings) -> Result<Self, SettingsError> {
+        let table = merge(scenario.0.clone(), &own.0);
+        NodeToml::parse(write(&table)?).map_err(SettingsError::NotNodeToml)?;
+        Ok(Self(table))
+    }
+
+    /// The `node.toml` of node `id`: these settings, then the node ID.
+    pub(super) fn node_toml(&self, id: NodeId) -> NodeToml {
+        let mut table = self.0.clone();
         let node = table
             .entry("node")
             .or_insert_with(|| Value::Table(Table::new()));
         if let Value::Table(node) = node {
             node.insert("id".to_owned(), Value::Integer(i64::from(id.get())));
         }
-        NodeToml::parse(write(&table)?).map_err(SettingsError::NotNodeToml)
+        #[expect(
+            clippy::expect_used,
+            reason = "an invariant: the settings parsed as a node.toml without node.id (merge), \
+                      where `node` is a table if present, and an ID of 1–254 is a value the \
+                      parser takes"
+        )]
+        write(&table)
+            .ok()
+            .and_then(|text| NodeToml::parse(text).ok())
+            .expect("checked settings with a node ID are a node.toml")
     }
 }
 
 /// `[gateway]`'s switch (07 §9). `skein-common` keeps `[gateway]` a raw table until the gateway
 /// task types it (S6.02).
-const GATEWAY: &str = "gateway";
 const UPLINK_ENABLED: &str = "uplink_enabled";
 
-impl Settings {
-    /// These settings with `over` merged in, as [`Self::node_toml`] merges them.
-    pub(super) fn merged(&self, over: &Self) -> Self {
-        Self(merge(self.0.clone(), &over.0))
-    }
-
-    /// `node.mounting`, if set. The node's parser has checked the name.
-    pub(super) fn mounting(&self) -> Option<Mounting> {
-        node_section(&self.0)?
-            .get("mounting")?
-            .as_str()?
-            .parse()
-            .ok()
-    }
-
-    /// Whether `gateway.uplink_enabled` is `true`: the node is a gateway (07 §9).
-    pub(super) fn is_gateway(&self) -> bool {
-        self.0
-            .get(GATEWAY)
-            .and_then(Value::as_table)
-            .and_then(|gateway| gateway.get(UPLINK_ENABLED))
-            .and_then(Value::as_bool)
-            == Some(true)
-    }
+/// Whether `node_toml` sets `gateway.uplink_enabled = true`.
+pub(super) fn uplink_enabled(node_toml: &NodeToml) -> bool {
+    node_toml
+        .section(Section::Gateway)
+        .and_then(|gateway| gateway.get(UPLINK_ENABLED))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 fn node_section(table: &Table) -> Option<&Table> {
@@ -197,27 +215,60 @@ mod tests {
              gateway.health_targets = [\"c\"]\n",
         )
         .expect("node settings");
-        let merged: Table = scenario
-            .node_toml(&node, id(7))
+        let merged = NodeSettings::merge(&scenario, &node)
             .expect("merged")
-            .as_str()
-            .parse()
-            .expect("TOML");
+            .node_toml(id(7));
+        assert_eq!(
+            merged.mounting(),
+            Some(skein_common::regulatory::Mounting::Uas)
+        );
+        let toml: Table = merged.as_str().parse().expect("TOML");
         let expected: Table = "node.profile = \"etsi\"\nnode.mounting = \"uas\"\nnode.id = 7\n\
              mesh.name = \"alpha\"\nradio.mesh24.antenna_gain_dbi = 3.0\n\
              radio.mesh24.feed_loss_db = 1.0\ngateway.health_targets = [\"c\"]\n"
             .parse()
             .expect("TOML");
-        assert_eq!(merged, expected);
+        assert_eq!(toml, expected);
     }
 
     #[test]
     fn a_node_without_settings_gets_a_node_toml_with_its_id_alone() {
-        let merged = Settings::default()
-            .node_toml(&Settings::default(), id(254))
-            .expect("merged");
+        let merged = NodeSettings::merge(&Settings::default(), &Settings::default())
+            .expect("merged")
+            .node_toml(id(254));
         let table: Table = merged.as_str().parse().expect("TOML");
         let expected: Table = "node.id = 254\n".parse().expect("TOML");
         assert_eq!(table, expected);
+    }
+
+    #[test]
+    fn a_gateway_is_one_whose_uplink_is_enabled() {
+        for (text, gateway) in [
+            ("gateway.uplink_enabled = true\n", true),
+            ("gateway.uplink_enabled = false\n", false),
+            ("gateway.health_targets = []\n", false),
+            ("", false),
+        ] {
+            let merged = NodeSettings::merge(&Settings::default(), &settings(text).expect("valid"))
+                .expect("merged")
+                .node_toml(id(1));
+            assert_eq!(uplink_enabled(&merged), gateway, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_settings_error_in_a_scenario_names_the_parsers_message_once() {
+        let error =
+            toml::from_str::<Settings>("node.mountng = \"ground\"\n").expect_err("unknown key");
+        let message = error.message();
+        assert!(
+            message.starts_with("not node.toml settings: unknown field `mountng`"),
+            "{message}"
+        );
+        assert_eq!(
+            message.matches("not node.toml settings").count(),
+            1,
+            "{message}"
+        );
     }
 }

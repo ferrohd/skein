@@ -135,7 +135,7 @@ fn a_scenario_with_one_node_runs_that_node_with_its_id_in_its_node_toml() {
     assert_eq!(scenario.seed().get(), 1);
     assert_eq!(scenario.default_size().get(), 1);
     assert!(!scenario.is_scalable());
-    let run = scenario.expand(None).expect("run");
+    let run = scenario.default_run();
     assert_eq!(run.nodes().keys().copied().collect::<Vec<_>>(), [id(7)]);
     let expected: Table = "node.id = 7\n".parse().expect("TOML");
     assert_eq!(node_toml(&run, 7), expected);
@@ -335,6 +335,14 @@ fn every_invalid_value_is_reported_at_its_line() {
             format!("{HEAD}node_count = 255\n{n}{groups}"),
             vec![("toml", Some(4))],
         ),
+        (
+            "a group of more nodes than a run can have",
+            format!(
+                "{HEAD}node_count = 2\n{n}{}",
+                groups.replace("\"rest\"", "255")
+            ),
+            vec![("toml", Some(9))],
+        ),
         // The checks across values: every problem, at its place.
         (
             "nodes twice",
@@ -369,6 +377,29 @@ fn every_invalid_value_is_reported_at_its_line() {
                 ("duplicate-node-id", Some(9)),
             ],
         ),
+        (
+            "a placement whose farthest member is beyond any finite coordinate",
+            format!(
+                "{HEAD}node_count = 2\n{n}{}",
+                groups
+                    .replace("start = [0.0, 0.0]", "start = [1e308, 0.0]")
+                    .replace("spacing_m = 100.0", "spacing_m = 1e306")
+            ),
+            vec![("placement-out-of-frame", Some(8))],
+        ),
+        (
+            "a placement problem and a size problem",
+            format!(
+                "{HEAD}node_count = 1\n{n}{}",
+                groups
+                    .replace("\"rest\"", "1")
+                    .replace("spacing_m = 100.0", "spacing_m = 1e306")
+            ),
+            vec![
+                ("node-count-does-not-fit", Some(4)),
+                ("placement-out-of-frame", Some(8)),
+            ],
+        ),
     ];
     for (what, text, expected) in cases {
         assert_eq!(errors(&text), expected, "{what}:\n{text}");
@@ -386,7 +417,7 @@ fn groups_take_the_lowest_free_ids_and_place_their_members() {
         node(2, 0.0),
         node(4, 0.0)
     );
-    let run = parse(&text).expect("valid").expand(None).expect("run");
+    let run = parse(&text).expect("valid").default_run();
     let at = |n: u8| match run.nodes()[&id(n)].trajectory() {
         Trajectory::Static(p) => (p.point.x.get(), p.point.y.get(), p.height.get()),
         Trajectory::Route(_) => panic!("node {n} follows a route"),
@@ -421,7 +452,7 @@ fn the_groups_that_take_the_rest_share_it_evenly_earlier_ones_first() {
         (5, [2, 2, 1]),
         (9, [3, 3, 3]),
     ] {
-        let run = scenario.expand(Some(count(size))).expect("run");
+        let run = scenario.run_of(count(size)).expect("run");
         let mut members = [0; 3];
         for node in run.nodes().values() {
             if let Origin::Group { group, .. } = node.origin() {
@@ -457,7 +488,7 @@ fn a_size_that_does_not_fit_is_refused() {
         ),
     ];
     for (what, scenario, size, kind) in cases {
-        let result = scenario.expand(Some(count(size)));
+        let result = scenario.run_of(count(size));
         assert_eq!(
             result.map(|_| ()).map_err(|e| e.kind()),
             Err(kind),
@@ -465,9 +496,59 @@ fn a_size_that_does_not_fit_is_refused() {
         );
     }
     assert_eq!(
-        grouped.expand(Some(count(3))).map(|r| r.nodes().len()).ok(),
+        grouped.run_of(count(3)).map(|r| r.nodes().len()).ok(),
         Some(3)
     );
+}
+
+#[test]
+fn the_farthest_step_is_one_less_than_the_number_of_node_ids() {
+    let ids = NodeId::all().count();
+    assert_eq!(usize::try_from(super::MAX_STEPS).expect("small") + 1, ids);
+}
+
+#[test]
+fn every_run_of_a_loaded_scenario_places_its_members_within_the_frame() {
+    // 253 steps of 1e305 m from the start stay finite, so every size runs; 1e306 would not.
+    let text = format!(
+        "{HEAD}node_count = 2\n{}[[groups]]\ncount = \"rest\"\n\
+         placement = {{ kind = \"chain\", start = [1e307, 0.0], spacing_m = 1e305, height_m = 1.0 }}\n",
+        node(1, 0.0)
+    );
+    let scenario = parse(&text).expect("valid");
+    for size in [2, 100, 254] {
+        let run = scenario.run_of(count(size)).expect("fits");
+        assert_eq!(run.nodes().len(), usize::from(size));
+    }
+    assert_eq!(scenario.default_run().nodes().len(), 2);
+}
+
+#[test]
+fn a_problem_reads_as_its_kind_and_keeps_its_causes() {
+    let text = format!(
+        "{HEAD}{GEO_ORIGIN}{}",
+        route_node(1, "routes/nowhere.geojson")
+    );
+    let Err(ScenarioError::Invalid(problems)) = parse(&text) else {
+        panic!("invalid")
+    };
+    let problem = problems.first();
+    assert_eq!(problem.to_string(), problem.kind().to_string());
+    let causes = std::iter::successors(std::error::Error::source(problem), |e| e.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    assert!(!causes.is_empty(), "the route error's causes");
+    assert!(
+        causes.iter().all(|c| *c != problem.to_string()),
+        "no message twice: {causes:?}"
+    );
+}
+
+#[test]
+fn a_propagation_model_is_named_as_in_a_scenario() {
+    skein_common::name::assert_text_forms::<super::model::PropagationModel>(&[
+        "log_normal_shadowing",
+    ]);
 }
 
 #[test]
@@ -481,7 +562,7 @@ fn every_node_gets_the_scenarios_settings_merged_with_its_own() {
          [groups.settings]\nnode.mounting = \"uas\"\n",
         node(9, 0.0)
     );
-    let run = parse(&text).expect("valid").expand(None).expect("run");
+    let run = parse(&text).expect("valid").default_run();
     let gateway: Table = "node.profile = \"etsi\"\nnode.mounting = \"ground\"\nnode.id = 9\n\
          mesh.name = \"alpha\"\ngateway.uplink_enabled = true\n"
         .parse()
@@ -502,13 +583,13 @@ fn propagation_defaults_to_the_placeholders_and_a_scenario_overrides_key_by_key(
     ))
     .expect("valid");
     assert_eq!(
-        scenario.bands().get(Band::Mesh24),
+        scenario.bands()[Band::Mesh24],
         Propagation::placeholder(Band::Mesh24)
     );
     let Propagation::LogNormalShadowing {
         exponent,
         shadowing,
-    } = scenario.bands().get(Band::Mesh5);
+    } = scenario.bands()[Band::Mesh5];
     assert_eq!((exponent.get(), shadowing.get()), (3.3, 10.0));
 }
 
@@ -529,7 +610,7 @@ fn an_eud_sends_igmp_unless_told_otherwise_and_a_route_resolves_against_the_scen
     })
     .expect("valid");
     assert_eq!(read, [Path::new("/s/routes/convoy.geojson")]);
-    let run = scenario.expand(None).expect("run");
+    let run = scenario.default_run();
     assert_eq!(
         run.nodes()[&id(1)].eud(),
         Some(Eud {
@@ -561,7 +642,7 @@ fn a_route_node_drives_from_geo_origin_to_where_geographiclib_puts_the_routes_en
         route_node(4, "routes/convoy.geojson")
             .replace("speed_kmh = 60", "speed_kmh = 60, offset_s = 30")
     );
-    let run = parse(&text).expect("valid").expand(None).expect("run");
+    let run = parse(&text).expect("valid").default_run();
     let track = run.nodes()[&id(4)].track();
     let at = |t: Duration| {
         let p = track.position_at(t);
@@ -622,7 +703,7 @@ proptest! {
         match parse(&text) {
             Ok(scenario) => {
                 prop_assert!(fits, "accepted a size that does not fit");
-                let run = scenario.expand(None).expect("the default size was checked");
+                let run = scenario.default_run();
                 prop_assert_eq!(run.nodes().len(), usize::from(size));
                 for n in &explicit {
                     prop_assert_eq!(run.nodes()[&id(*n)].origin(), Origin::Node);
@@ -633,18 +714,21 @@ proptest! {
                         members[group.get() - 1] += 1;
                     }
                 }
+                // Fixed groups get their count; the groups of the rest share it out: all of it,
+                // evenly to within one member, earlier groups never fewer than later ones.
                 let rest = usize::from(size) - fixed;
-                let mut taken = 0;
-                for (g, got) in groups.iter().zip(&members) {
-                    let expected = g.map_or_else(
-                        || {
-                            taken += 1;
-                            rest / sharing + usize::from(taken <= rest % sharing)
-                        },
-                        usize::from,
-                    );
-                    prop_assert_eq!(*got, expected);
+                let mut shares = Vec::new();
+                for (g, &got) in groups.iter().zip(&members) {
+                    match g {
+                        Some(n) => prop_assert_eq!(got, usize::from(*n)),
+                        None => shares.push(got),
+                    }
                 }
+                prop_assert_eq!(shares.iter().sum::<usize>(), rest);
+                if let (Some(most), Some(least)) = (shares.iter().max(), shares.iter().min()) {
+                    prop_assert!(most - least <= 1, "{:?}", shares);
+                }
+                prop_assert!(shares.is_sorted_by(|a, b| a >= b), "{:?}", shares);
             }
             Err(ScenarioError::Invalid(problems)) => {
                 prop_assert!(!fits, "refused a size that fits");

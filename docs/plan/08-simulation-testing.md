@@ -303,7 +303,8 @@ source = 4
 How the parts fit (ADR-091, ADR-092):
 - **Size:** `[[nodes]]` keep their IDs, and `[[groups]]` fill the run up to N nodes. A group has a fixed `count` or
   takes a share of the `"rest"`. Placements: `chain` (eastwards) and `grid` (rows eastwards, stacked northwards;
-  ⌈√members⌉ columns unless `columns` is given).
+  ⌈√members⌉ columns unless `columns` is given). The file is checked once for every size: its default size fits, and
+  each placement keeps the farthest member any run can have (253 steps, one node per ID) at finite coordinates.
 - **Settings:** a node's `node.toml` is `[settings]`, then its node's or group's `settings`, then its ID. The node's
   own parser checks every key (an unknown key fails the scenario), and `node.id` comes only from the scenario.
   `check --node-config` also runs the node's checks of 05 §4 and reports what each band would do.

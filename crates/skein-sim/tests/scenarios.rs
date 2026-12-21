@@ -99,9 +99,14 @@ fn every_example_scenario_loads_runs_at_its_sizes_and_passes_the_node_checks() {
             vec![None]
         };
         for size in sizes {
-            let run = scenario
-                .expand(size)
-                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let run = size.map_or_else(
+                || scenario.default_run(),
+                |size| {
+                    scenario
+                        .run_of(size)
+                        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+                },
+            );
             let expected = size.unwrap_or_else(|| scenario.default_size());
             assert_eq!(
                 run.nodes().len(),
@@ -121,8 +126,7 @@ fn every_example_scenario_loads_runs_at_its_sizes_and_passes_the_node_checks() {
 fn each_node_runs_the_bands_its_settings_allow() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
-        .expand(None)
-        .expect("run");
+        .default_run();
     let assessments: Vec<_> = run.assess(&image()).collect();
     assert_eq!(assessments.len(), 20);
     for (node, assessment) in assessments {
@@ -157,8 +161,7 @@ fn each_node_runs_the_bands_its_settings_allow() {
 fn a_prepared_run_gives_each_node_two_radios_an_eud_link_where_it_has_an_eud_and_a_container() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
-        .expand(None)
-        .expect("run");
+        .default_run();
     let paths = node_system("prepared-run", DEFAULTS_TOML);
     let plan = session::prepare(&run, &paths).expect("prepared");
     let ids: Vec<NodeId> = plan.nodes().iter().map(NodeBed::id).collect();
@@ -203,8 +206,7 @@ fn a_prepared_run_gives_each_node_two_radios_an_eud_link_where_it_has_an_eud_and
 fn a_run_needs_a_node_system_whose_configuration_every_node_can_read() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
-        .expand(None)
-        .expect("run");
+        .default_run();
     let paths = Paths {
         node_system: Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-node-system"),
         ..Paths::simhost()
@@ -423,10 +425,7 @@ fn the_link_table_tells_other_channels_and_unknown_card_limits() {
             ),
         )
         .expect("scenario");
-        Scenario::load(&path)
-            .expect("valid")
-            .expand(None)
-            .expect("run")
+        Scenario::load(&path).expect("valid").default_run()
     };
     let outcomes = |table: &LinkTable| -> Vec<(Band, u8, u8, &'static str)> {
         table
@@ -485,8 +484,7 @@ fn the_mixed_relay_reaches_its_tripod_over_the_peering_threshold() {
     const MESH24_RSSI_THRESHOLD: Dbm = Dbm::from_whole(-80);
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
-        .expand(None)
-        .expect("run");
+        .default_run();
     let table = LinkTable::at(&run, &image(), Duration::ZERO);
     for (from, to) in [(id(1), id(200)), (id(200), id(1))] {
         let row = table

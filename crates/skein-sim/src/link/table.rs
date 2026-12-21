@@ -139,7 +139,7 @@ impl LinkTable {
         }
         let mut rows = Vec::new();
         for &band in Band::VARIANTS {
-            let propagation = run.bands().get(band);
+            let propagation = run.bands()[band];
             let on_band = || {
                 radios
                     .iter()

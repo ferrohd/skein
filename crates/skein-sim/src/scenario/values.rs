@@ -5,7 +5,7 @@
 //! so the TOML parser reports a bad value at its position.
 
 use std::fmt;
-use std::num::NonZeroU8;
+use std::num::{IntErrorKind, NonZeroU8, ParseIntError};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -92,10 +92,16 @@ impl fmt::Display for Seed {
 #[serde(try_from = "i64")]
 pub struct NodeCount(NonZeroU8);
 
-/// A node count below 1 or above the number of node IDs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("a run has 1–{max} nodes, one per node ID, got {0}", max = node_ids())]
-pub struct NodeCountError(i64);
+/// Text or a number that is not a node count.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum NodeCountError {
+    /// A whole number below 1 or above the number of node IDs, as written.
+    #[error("a run has 1–{max} nodes, one per node ID, got {0}", max = node_ids())]
+    OutOfRange(String),
+    /// Not a whole number.
+    #[error("{0:?} is not a whole number")]
+    NotANumber(String, #[source] ParseIntError),
+}
 
 /// How many node IDs there are (04 §9).
 fn node_ids() -> usize {
@@ -109,9 +115,17 @@ impl NodeCount {
         self.0.get()
     }
 
+    /// The count `n`, if a run can have that many nodes: as many as there are node IDs at most.
+    const fn new(n: u8) -> Option<Self> {
+        match (NodeId::new(n), NonZeroU8::new(n)) {
+            (Some(_), Some(n)) => Some(Self(n)),
+            (None, _) | (Some(_), None) => None,
+        }
+    }
+
     /// The count of `len` things, if it is a node count.
     pub(super) fn of_len(len: usize) -> Option<Self> {
-        i64::try_from(len).ok().and_then(|n| Self::try_from(n).ok())
+        u8::try_from(len).ok().and_then(Self::new)
     }
 }
 
@@ -121,10 +135,8 @@ impl TryFrom<i64> for NodeCount {
     fn try_from(n: i64) -> Result<Self, Self::Error> {
         u8::try_from(n)
             .ok()
-            .filter(|&n| usize::from(n) <= node_ids())
-            .and_then(NonZeroU8::new)
-            .map(Self)
-            .ok_or(NodeCountError(n))
+            .and_then(Self::new)
+            .ok_or_else(|| NodeCountError::OutOfRange(n.to_string()))
     }
 }
 
@@ -132,8 +144,19 @@ impl FromStr for NodeCount {
     type Err = NodeCountError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        // A number too large for i64 is out of range too.
-        Self::try_from(s.parse::<i64>().unwrap_or(i64::MAX))
+        match s.parse::<i64>() {
+            Ok(n) => Self::try_from(n),
+            // Too many digits for i64: out of range all the same.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    IntErrorKind::PosOverflow | IntErrorKind::NegOverflow
+                ) =>
+            {
+                Err(NodeCountError::OutOfRange(s.to_owned()))
+            }
+            Err(e) => Err(NodeCountError::NotANumber(s.to_owned(), e)),
+        }
     }
 }
 
@@ -188,7 +211,11 @@ macro_rules! real {
 
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{} {}", self.0, $unit)
+                if $unit.is_empty() {
+                    write!(f, "{}", self.0)
+                } else {
+                    write!(f, "{} {}", self.0, $unit)
+                }
             }
         }
     };
@@ -300,6 +327,17 @@ impl Point {
         x: Meters::constant(0.0),
         y: Meters::constant(0.0),
     };
+
+    /// The point `east` steps of `spacing` east and `north` steps north of `self`; `None` beyond any
+    /// finite coordinate. Rounding is monotonic, so when the farthest steps are finite, so is every
+    /// nearer one.
+    pub(super) fn stepped(self, east: u32, north: u32, spacing: Spacing) -> Option<Self> {
+        let step = |c: Meters, n: u32| Meters::try_from(c.0 + f64::from(n) * spacing.0).ok();
+        Some(Self {
+            x: step(self.x, east)?,
+            y: step(self.y, north)?,
+        })
+    }
 }
 
 impl From<[Meters; 2]> for Point {
@@ -406,6 +444,48 @@ mod tests {
         let longest = "a".repeat(NAME_MAX_BYTES);
         assert!(ScenarioName::try_from(longest.clone()).is_ok());
         assert!(ScenarioName::try_from(longest + "a").is_err());
+    }
+
+    #[test]
+    fn a_count_that_is_not_a_number_says_so() {
+        for (text, message) in [
+            ("twenty", "\"twenty\" is not a whole number"),
+            ("1.5", "\"1.5\" is not a whole number"),
+            ("", "\"\" is not a whole number"),
+            ("0", "a run has 1–254 nodes, one per node ID, got 0"),
+            ("-1", "a run has 1–254 nodes, one per node ID, got -1"),
+            (
+                "99999999999999999999",
+                "a run has 1–254 nodes, one per node ID, got 99999999999999999999",
+            ),
+        ] {
+            let error = text.parse::<NodeCount>().expect_err(text);
+            assert_eq!(error.to_string(), message, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn quantities_without_a_unit_print_the_number_alone() {
+        assert_eq!(PathLossExponent::constant(3.3).to_string(), "3.3");
+        assert_eq!(Shadowing::constant(6.0).to_string(), "6 dB");
+    }
+
+    #[test]
+    fn a_step_beyond_any_finite_coordinate_is_none() {
+        let spacing = Spacing::constant(150.0);
+        assert_eq!(
+            Point::ORIGIN.stepped(2, 1, spacing),
+            Some(Point::from([
+                Meters::constant(300.0),
+                Meters::constant(150.0)
+            ]))
+        );
+        let far = Point::from([Meters::constant(1e308), Meters::constant(0.0)]);
+        assert_eq!(
+            far.stepped(0, 100, Spacing::constant(1e306)).map(|p| p.x),
+            Some(far.x)
+        );
+        assert_eq!(far.stepped(1, 0, Spacing::constant(1e308)), None);
     }
 
     #[test]
