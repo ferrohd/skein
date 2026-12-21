@@ -44,6 +44,17 @@ pub(super) fn parse(text: &str) -> Result<Scenario, ScenarioError> {
 }
 
 /// Node `n` driving `file` at 60 km/h with its antenna at 1.5 m.
+/// `area = …` of 1 km² from (0, 0).
+const SQUARE_KM: &str = "area = { min = [0.0, 0.0], max = [1000.0, 1000.0] }";
+
+/// Node `n` walking from (0, 0) at 1.5 m: `rest` holds its area, speeds and pauses.
+fn walker(n: u8, rest: &str) -> String {
+    format!(
+        "[[nodes]]\nid = {n}\n\
+         trajectory = {{ kind = \"random_waypoint\", pos = [0.0, 0.0], height_m = 1.5, {rest} }}\n"
+    )
+}
+
 fn route_node(n: u8, file: &str) -> String {
     format!(
         "[[nodes]]\nid = {n}\n\
@@ -210,9 +221,83 @@ fn every_invalid_value_is_reported_at_its_line() {
             vec![("toml", Some(6))],
         ),
         (
-            "a trajectory kind of S2.06b",
-            format!("{HEAD}[[nodes]]\nid = 1\ntrajectory = {{ kind = \"random_waypoint\" }}\n"),
+            "an unknown trajectory kind",
+            format!("{HEAD}[[nodes]]\nid = 1\ntrajectory = {{ kind = \"gauss_markov\" }}\n"),
             vec![("toml", Some(6))],
+        ),
+        (
+            "a random waypoint without its pauses",
+            format!(
+                "{HEAD}{}",
+                walker(1, &format!("{SQUARE_KM}, speed_kmh = [3.0, 6.0]"))
+            ),
+            vec![("toml", Some(6))],
+        ),
+        (
+            "an area under 1 m across",
+            format!(
+                "{HEAD}{}",
+                walker(
+                    1,
+                    "area = { min = [0.0, 0.0], max = [0.5, 1000.0] }, \
+                     speed_kmh = [3.0, 6.0], pause_s = [0.0, 30.0]"
+                )
+            ),
+            vec![("toml", Some(6))],
+        ),
+        (
+            "an area with its corners swapped",
+            format!(
+                "{HEAD}{}",
+                walker(
+                    1,
+                    "area = { min = [1000.0, 1000.0], max = [0.0, 0.0] }, \
+                     speed_kmh = [3.0, 6.0], pause_s = [0.0, 30.0]"
+                )
+            ),
+            vec![("toml", Some(6))],
+        ),
+        (
+            "speeds from high to low",
+            format!(
+                "{HEAD}{}",
+                walker(
+                    1,
+                    &format!("{SQUARE_KM}, speed_kmh = [6.0, 3.0], pause_s = [0.0, 30.0]")
+                )
+            ),
+            vec![("toml", Some(6))],
+        ),
+        (
+            "a speed of 0",
+            format!(
+                "{HEAD}{}",
+                walker(
+                    1,
+                    &format!("{SQUARE_KM}, speed_kmh = [0.0, 3.0], pause_s = [0.0, 30.0]")
+                )
+            ),
+            vec![("toml", Some(6))],
+        ),
+        (
+            "a negative pause",
+            format!(
+                "{HEAD}{}",
+                walker(
+                    1,
+                    &format!("{SQUARE_KM}, speed_kmh = [3.0, 6.0], pause_s = [-1.0, 30.0]")
+                )
+            ),
+            vec![("toml", Some(6))],
+        ),
+        (
+            "an unknown group mobility",
+            format!(
+                "{HEAD}node_count = 2\n{n}[[groups]]\ncount = \"rest\"\n\
+                 placement = {{ kind = \"random\", {SQUARE_KM}, height_m = 1.5 }}\n\
+                 mobility = {{ kind = \"reference_point\" }}\n"
+            ),
+            vec![("toml", Some(11))],
         ),
         (
             "a route without geo_origin",
@@ -315,7 +400,7 @@ fn every_invalid_value_is_reported_at_its_line() {
             vec![("toml", Some(9))],
         ),
         (
-            "a placement of S2.06b",
+            "an unknown placement kind",
             format!(
                 "{HEAD}node_count = 2\n{n}[[groups]]\ncount = \"rest\"\n\
                  placement = {{ kind = \"area\" }}\n"
@@ -420,7 +505,7 @@ fn groups_take_the_lowest_free_ids_and_place_their_members() {
     let run = parse(&text).expect("valid").default_run();
     let at = |n: u8| match run.nodes()[&id(n)].trajectory() {
         Trajectory::Static(p) => (p.point.x.get(), p.point.y.get(), p.height.get()),
-        Trajectory::Route(_) => panic!("node {n} follows a route"),
+        Trajectory::Route(_) | Trajectory::RandomWaypoint { .. } => panic!("node {n} moves"),
     };
     // Explicit nodes keep 2 and 4; the chain takes 1 and 3, the grid of 3 the next free 5, 6, 7.
     assert_eq!(
@@ -664,6 +749,110 @@ fn a_route_node_drives_from_geo_origin_to_where_geographiclib_puts_the_routes_en
         (track.end().as_secs_f64() - 112.98).abs() < 0.01,
         "{:?}",
         track.end()
+    );
+}
+
+#[test]
+fn walkers_and_random_places_depend_on_the_seed_and_the_node_id_not_on_the_runs_size() {
+    // Node 1 walks; the group takes the rest at random places in 1 km² and walks from there.
+    let text = |seed: u64| {
+        format!(
+            "name = \"walk\"\nduration_s = 600\nseed = {seed}\nnode_count = 20\n{}\
+             [[groups]]\ncount = \"rest\"\n\
+             placement = {{ kind = \"random\", {SQUARE_KM}, height_m = 1.5 }}\n\
+             mobility = {{ kind = \"random_waypoint\", {SQUARE_KM}, speed_kmh = [3.0, 6.0], pause_s = [0.0, 30.0] }}\n",
+            walker(
+                1,
+                &format!("{SQUARE_KM}, speed_kmh = [3.0, 6.0], pause_s = [0.0, 30.0]")
+            )
+        )
+    };
+    let scenario = parse(&text(42)).expect("valid");
+    let small = scenario.run_of(count(5)).expect("5 nodes");
+    let large = scenario.default_run();
+    for n in 1..=5 {
+        assert_eq!(
+            small.nodes()[&id(n)].track(),
+            large.nodes()[&id(n)].track(),
+            "node {n}"
+        );
+    }
+    let area = Area::new(
+        Point::ORIGIN,
+        Point {
+            x: Meters::try_from(1000.0).expect("metres"),
+            y: Meters::try_from(1000.0).expect("metres"),
+        },
+    )
+    .expect("1 km²");
+    let starts: Vec<Point> = (2..=20)
+        .map(|n| large.nodes()[&id(n)].track().waypoints()[0].position.point)
+        .collect();
+    assert!(starts.iter().all(|&p| area.contains(p)), "{starts:?}");
+    assert!(
+        starts.windows(2).all(|w| w[0] != w[1]),
+        "every member has its own place"
+    );
+    for n in 1..=20 {
+        let track = large.nodes()[&id(n)].track();
+        assert!(
+            track.end() >= Duration::from_secs(600),
+            "node {n} walks to the end"
+        );
+    }
+    // Each node walks on the stream of purpose `mobility` keyed by its own ID (ADR-104).
+    for n in [1, 2, 20] {
+        let Trajectory::RandomWaypoint { start, model } = large.nodes()[&id(n)].trajectory() else {
+            panic!("node {n} walks");
+        };
+        let stream =
+            crate::random::Stream::new(Seed::from(42), crate::random::Purpose::Mobility(id(n)));
+        assert_eq!(
+            large.nodes()[&id(n)].track(),
+            &crate::mobility::walk(*start, model, stream, Duration::from_secs(600))
+                .expect("a walk"),
+            "node {n}"
+        );
+    }
+    // Another seed, other walks and places.
+    let other = parse(&text(43)).expect("valid").default_run();
+    assert_ne!(other.nodes()[&id(1)].track(), large.nodes()[&id(1)].track());
+    assert_ne!(other.nodes()[&id(2)].track(), large.nodes()[&id(2)].track());
+}
+
+#[test]
+fn a_walk_with_too_many_trips_cannot_run() {
+    // 1 m² at 150 km/h without pauses for an hour: about 290 000 trips (ADR-104: at most 100 000).
+    let crawl = "area = { min = [0.0, 0.0], max = [1.0, 1.0] }, speed_kmh = [150.0, 150.0], \
+                 pause_s = [0.0, 0.0]";
+    let hour = |text: String| text.replace("duration_s = 60", "duration_s = 3600");
+
+    // A [[nodes]] walker: the scenario does not load, the problem at its trajectory.
+    let text = hour(format!("{HEAD}{}", walker(9, crawl)));
+    assert_eq!(errors(&text), [("too-many-trips", Some(6))]);
+
+    // A group's walkers: the default run (no member: node 1 takes the one node) loads; a larger
+    // run gives its first member's walk over the limit.
+    let text = hour(format!(
+        "{HEAD}node_count = 1\n{}[[groups]]\ncount = \"rest\"\n\
+         placement = {{ kind = \"random\", {SQUARE_KM}, height_m = 1.5 }}\n\
+         mobility = {{ kind = \"random_waypoint\", {crawl} }}\n",
+        node(1, 0.0)
+    ));
+    let scenario = parse(&text).expect("valid at its default size");
+    let error = scenario.run_of(count(3)).expect_err("too many trips");
+    assert_eq!(error.kind(), "too-many-trips");
+    assert!(
+        matches!(error, SizeError::TooManyTrips { node, .. } if node == id(2)),
+        "{error:?}"
+    );
+
+    // With a member in the default run, the scenario does not load, the problem at the group.
+    let text = text.replace("node_count = 1", "node_count = 2");
+    assert_eq!(
+        errors(&text),
+        [("too-many-trips", Some(8))],
+        "at the [[groups]] header"
     );
 }
 

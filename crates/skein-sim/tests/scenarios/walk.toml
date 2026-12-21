@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Walkers (ADR-104), a small form of 08 §2.5's grid-walk: node 1 walks from the middle of a square kilometre, the
+# rest stand at random places in it at t = 0 and walk from there.
+name = "walk"
+duration_s = 600
+seed = 11
+node_count = 20
+
+[settings]
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "walk"
+
+[[nodes]]
+id = 1
+[nodes.trajectory]
+kind = "random_waypoint"
+pos = [500.0, 500.0]
+height_m = 1.5
+area = { min = [0.0, 0.0], max = [1000.0, 1000.0] }
+speed_kmh = [3.0, 6.0]
+pause_s = [0.0, 60.0]
+
+[[groups]]
+count = "rest"
+[groups.placement]
+kind = "random"
+area = { min = [0.0, 0.0], max = [1000.0, 1000.0] }
+height_m = 1.5
+[groups.mobility]
+kind = "random_waypoint"
+area = { min = [0.0, 0.0], max = [1000.0, 1000.0] }
+speed_kmh = [3.0, 6.0]
+pause_s = [0.0, 60.0]

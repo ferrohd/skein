@@ -92,4 +92,13 @@ in
           python3 ${../tools/local-frame-reference} > $out
         '';
   }
+  {
+    # Golden vectors of random waypoint and random placement from the independent Python reference
+    # (ADR-104).
+    path = "crates/skein-sim/tests/fixtures/mobility-v1.json";
+    format = "json";
+    generated = pkgs.runCommand "mobility-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      python3 ${../tools/mobility-reference} > $out
+    '';
+  }
 ]

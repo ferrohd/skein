@@ -16,6 +16,9 @@ use thiserror::Error;
 /// Longest scenario name: one path component of the report directory (08 §2.6), `NAME_MAX` on
 /// Linux.
 const NAME_MAX_BYTES: usize = 255;
+/// The shortest side of an area, metres (ADR-104): the link budget's reference distance (ADR-101),
+/// within which moving changes no link.
+const MIN_AREA_SIDE: f64 = 1.0;
 
 /// The scenario's name: lowercase letters and digits in words joined by single hyphens, at most 255
 /// bytes. It names the report directory `sim/reports/<name>/` (08 §2.6).
@@ -299,9 +302,17 @@ impl Height {
     }
 }
 
+impl Speed {
+    /// The speed a `fraction` of the way from `self` to `to`.
+    pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
+        Self(lerp(self.0, to.0, fraction))
+    }
+}
+
 /// The value a `fraction` (clamped to 0–1) of the way from `a` to `b`: finite, and between them,
-/// so it keeps every range check the two ends passed.
-fn lerp(a: f64, b: f64, fraction: f64) -> f64 {
+/// so it keeps every range check the two ends passed. `tools/mobility-reference` computes it the
+/// same way, operation by operation.
+pub(crate) fn lerp(a: f64, b: f64, fraction: f64) -> f64 {
     let f = if fraction.is_nan() {
         0.0
     } else {
@@ -347,13 +358,24 @@ impl From<[Meters; 2]> for Point {
 }
 
 impl fmt::Display for Point {
+    /// To the centimetre, without trailing zeros: "(926.96, 453.68)", "(150, 0)".
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "({}, {})", self.x.get(), self.y.get())
+        let metres = |v: f64| {
+            let text = format!("{v:.2}");
+            let text = text.trim_end_matches('0').trim_end_matches('.');
+            // -0.001 rounds to "-0.00": the sign of nothing.
+            if text == "-0" {
+                "0".to_owned()
+            } else {
+                text.to_owned()
+            }
+        };
+        write!(f, "({}, {})", metres(self.x.get()), metres(self.y.get()))
     }
 }
 
 /// A time in seconds: a finite number, 0 or more. TOML fields `*_s`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(try_from = "f64")]
 pub(super) struct Seconds(Duration);
 
@@ -383,6 +405,145 @@ impl TryFrom<f64> for Seconds {
 impl From<Seconds> for Duration {
     fn from(Seconds(d): Seconds) -> Self {
         d
+    }
+}
+
+/// A closed interval: `low` to `high`, `low ≤ high`. TOML: `[low, high]`; a fixed value is
+/// `[v, v]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(
+    try_from = "[T; 2]",
+    bound = "T: Deserialize<'de> + PartialOrd + fmt::Debug"
+)]
+pub struct Interval<T> {
+    low: T,
+    high: T,
+}
+
+/// An interval whose low end is above its high end.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("an interval [low, high] needs low ≤ high, got [{low}, {high}]")]
+pub struct IntervalError {
+    low: String,
+    high: String,
+}
+
+impl<T: PartialOrd + fmt::Debug> TryFrom<[T; 2]> for Interval<T> {
+    type Error = IntervalError;
+
+    fn try_from([low, high]: [T; 2]) -> Result<Self, Self::Error> {
+        if low <= high {
+            Ok(Self { low, high })
+        } else {
+            Err(IntervalError {
+                low: format!("{low:?}"),
+                high: format!("{high:?}"),
+            })
+        }
+    }
+}
+
+impl<T: Copy> Interval<T> {
+    /// The low end.
+    #[must_use]
+    pub const fn low(&self) -> T {
+        self.low
+    }
+
+    /// The high end.
+    #[must_use]
+    pub const fn high(&self) -> T {
+        self.high
+    }
+
+    /// The same interval with each end converted.
+    pub(super) fn map<U>(self, f: impl Fn(T) -> U) -> Interval<U> {
+        Interval {
+            low: f(self.low),
+            high: f(self.high),
+        }
+    }
+}
+
+/// A rectangle of the local frame, sides along its axes, each at least 1 m (ADR-104). TOML:
+/// `{ min = [x, y], max = [x, y] }`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(try_from = "RawArea")]
+pub struct Area {
+    min: Point,
+    max: Point,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawArea {
+    min: Point,
+    max: Point,
+}
+
+/// An area with a side shorter than 1 m, or its corners swapped.
+#[derive(Debug, Clone, Copy, PartialEq, Error)]
+#[error(
+    "an area's max is at least {MIN_AREA_SIDE} m east and north of its min, got {min} to {max}"
+)]
+pub struct AreaError {
+    min: Point,
+    max: Point,
+}
+
+impl TryFrom<RawArea> for Area {
+    type Error = AreaError;
+
+    fn try_from(RawArea { min, max }: RawArea) -> Result<Self, Self::Error> {
+        Self::new(min, max)
+    }
+}
+
+impl Area {
+    /// The area from `min` to `max`.
+    ///
+    /// # Errors
+    /// [`AreaError`] when `max` is less than 1 m east or north of `min`.
+    pub fn new(min: Point, max: Point) -> Result<Self, AreaError> {
+        let side = |a: Meters, b: Meters| b.get() - a.get() >= MIN_AREA_SIDE;
+        if side(min.x, max.x) && side(min.y, max.y) {
+            Ok(Self { min, max })
+        } else {
+            Err(AreaError { min, max })
+        }
+    }
+
+    /// Its south-west corner.
+    #[must_use]
+    pub const fn min(&self) -> Point {
+        self.min
+    }
+
+    /// Its north-east corner.
+    #[must_use]
+    pub const fn max(&self) -> Point {
+        self.max
+    }
+
+    /// The point a fraction `east` of the way across and `north` of the way up.
+    pub(crate) fn at(&self, east: f64, north: f64) -> Point {
+        Point {
+            x: self.min.x.lerp(self.max.x, east),
+            y: self.min.y.lerp(self.max.y, north),
+        }
+    }
+
+    /// Whether `point` is in it, edges included.
+    #[must_use]
+    pub fn contains(&self, point: Point) -> bool {
+        (self.min.x.get()..=self.max.x.get()).contains(&point.x.get())
+            && (self.min.y.get()..=self.max.y.get()).contains(&point.y.get())
+    }
+}
+
+impl fmt::Display for Area {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}–{}", self.min, self.max)
     }
 }
 
@@ -533,6 +694,23 @@ mod tests {
         }
         for (lon, valid) in [(-180.0, true), (180.0, true), (12.5, true), (-180.1, false)] {
             assert_eq!(Longitude::try_from(lon).is_ok(), valid, "{lon}");
+        }
+    }
+
+    #[test]
+    fn points_show_to_the_centimetre_without_trailing_zeros() {
+        for ((x, y), shown) in [
+            ((0.0, 0.0), "(0, 0)"),
+            ((150.0, -300.0), "(150, -300)"),
+            ((926.961_962, 453.678_629), "(926.96, 453.68)"),
+            ((262.471_733, 422.095_313), "(262.47, 422.1)"),
+            ((-0.001, 12.5), "(0, 12.5)"),
+        ] {
+            let point = Point {
+                x: Meters::try_from(x).expect("metres"),
+                y: Meters::try_from(y).expect("metres"),
+            };
+            assert_eq!(point.to_string(), shown);
         }
     }
 

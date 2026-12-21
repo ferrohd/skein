@@ -7,7 +7,8 @@
 //! range, node IDs are unique, its default size fits its nodes and groups, every node's settings
 //! are `node.toml` settings the node's parser accepts, its events make a possible timeline, its
 //! flows run between nodes that can carry them, and its routes are read and placed in its local
-//! frame (ADR-103); its placements keep every member any run can have within the frame.
+//! frame (ADR-103); its placements keep every member any run can have within the frame; and the
+//! random waypoints of its default run stay within the trip limit (ADR-104).
 //! [`Scenario::default_run`] gives the [`Run`] of its default size, [`Scenario::run_of`] that of
 //! another size: N nodes with their IDs, trajectories and `node.toml` files, and the events and
 //! flows, which name only `[[nodes]]`.
@@ -29,7 +30,7 @@ use skein_common::non_empty::{NonEmpty, both};
 use skein_common::regulatory::Band;
 use thiserror::Error;
 
-use crate::mobility::{GeoLine, LocalFrame, RouteError, RoutePath};
+use crate::mobility::{GeoLine, LocalFrame, RouteError, RoutePath, TooManyTrips, Track};
 
 mod events;
 mod model;
@@ -45,7 +46,8 @@ pub use events::{
     OnBands, Power, PowerChange, Timeline, Uplink, UplinkChange,
 };
 pub use model::{
-    Bands, Eud, EudLink, GroupCount, Igmp, Placement, Position, Propagation, Route, Trajectory,
+    Bands, Eud, EudLink, GroupCount, Igmp, Mobility, Placement, Position, Propagation,
+    RandomWaypoint, Route, Trajectory,
 };
 pub use report::{InvalidScenario, LoadError};
 pub use run::{CountError, ImageConfig, ImageConfigError, Origin, Run, RunNode, SizeError};
@@ -55,10 +57,11 @@ pub use traffic::{
     Directed, NodeSet, PttTiming, Talkgroup, TalkgroupError, TlsSessions, Traffic, TrafficKind,
     TrafficProblem,
 };
+pub(crate) use values::lerp;
 pub use values::{
-    Distance, Height, Latitude, Longitude, Meters, NodeCount, NodeCountError, PathLossExponent,
-    Point, PositiveSeconds, PositiveSecondsError, RealError, ScenarioName, ScenarioNameError, Seed,
-    Shadowing, Spacing, Speed,
+    Area, AreaError, Distance, Height, Interval, IntervalError, Latitude, Longitude, Meters,
+    NodeCount, NodeCountError, PathLossExponent, Point, PositiveSeconds, PositiveSecondsError,
+    RealError, ScenarioName, ScenarioNameError, Seed, Shadowing, Spacing, Speed,
 };
 
 /// A valid scenario: what to simulate, for how long, at which size by default.
@@ -74,20 +77,23 @@ pub struct Scenario {
     traffic: Vec<Traffic>,
 }
 
-/// A node with a fixed ID (`[[nodes]]`), with the `node.toml` of its settings.
+/// A node with a fixed ID (`[[nodes]]`), with its track, the same in every run, and the
+/// `node.toml` of its settings.
 #[derive(Debug, Clone)]
 struct NodeSpec {
     trajectory: Trajectory,
+    track: Track,
     eud: Option<Eud>,
     node_toml: NodeToml,
 }
 
 /// Nodes placed by a pattern (`[[groups]]`): a placement that keeps every member any run can have
-/// within the frame (`placement_fits`), and their settings.
+/// within the frame (`placement_fits`), how they move from there, and their settings.
 #[derive(Debug, Clone)]
 struct Group {
     count: GroupCount,
     placement: Placement,
+    mobility: Option<Mobility>,
     eud: Option<Eud>,
     settings: NodeSettings,
 }
@@ -210,6 +216,16 @@ pub enum ProblemKind {
     /// A group's placement puts a member that a run can have beyond any finite coordinate.
     #[error("the placement puts members beyond any finite coordinate")]
     PlacementOutOfFrame,
+    /// A node's random waypoint, alone or as a member of a group in the default run, needs more
+    /// trips than the limit (ADR-104).
+    #[error("node {node}")]
+    TooManyTrips {
+        /// The node.
+        node: NodeId,
+        /// Why.
+        #[source]
+        source: TooManyTrips,
+    },
 }
 
 impl ProblemKind {
@@ -228,6 +244,7 @@ impl ProblemKind {
             Self::RouteWithoutGeoOrigin => "route-without-geo-origin",
             Self::Settings(error) => error.kind(),
             Self::PlacementOutOfFrame => "placement-out-of-frame",
+            Self::TooManyTrips { .. } => "too-many-trips",
         }
     }
 }
@@ -261,18 +278,23 @@ impl Scenario {
         let raw: raw::Scenario = toml::from_str(text).map_err(ScenarioError::Toml)?;
         let mut problems = Vec::new();
         let frame = raw.geo_origin.map(LocalFrame::new);
+        let duration: Duration = raw.duration_s.into();
         let nodes = explicit_nodes(
             raw.nodes,
             &raw.settings,
-            dir,
-            frame.as_ref(),
+            Context {
+                dir,
+                frame: frame.as_ref(),
+                seed: raw.seed,
+                duration,
+            },
             read,
             &mut problems,
         );
-        let duration: Duration = raw.duration_s.into();
         let capabilities = capabilities(&nodes);
         let events = timeline(raw.events, duration, &capabilities, &mut problems);
         let groups = groups(raw.groups, &raw.settings, &mut problems);
+        let group_spans: Vec<Range<usize>> = groups.iter().map(toml::Spanned::span).collect();
         let gateways = gateways(&capabilities, &groups);
         let (traffic, traffic_problems) = traffic::check_traffic(
             raw.traffic
@@ -296,7 +318,7 @@ impl Scenario {
                 Propagation::with(band, p.model, p.pathloss_exponent, p.shadowing_db)
             })
         };
-        Ok(Self {
+        let scenario = Self {
             name: raw.name,
             duration,
             seed: raw.seed,
@@ -308,7 +330,23 @@ impl Scenario {
             size,
             events,
             traffic,
-        })
+        };
+        // The default run cannot fail (`default_run`): its group members' walks are within the
+        // trip limit, checked here once. `[[nodes]]` were checked with their tracks.
+        match scenario.walk_default_run() {
+            Ok(_) => Ok(scenario),
+            Err(walk) => {
+                let span = group_spans.get(walk.group.get().saturating_sub(1)).cloned();
+                let kind = ProblemKind::TooManyTrips {
+                    node: walk.node,
+                    source: walk.source,
+                };
+                Err(ScenarioError::Invalid(NonEmpty::new(Problem {
+                    span,
+                    kind,
+                })))
+            }
+        }
     }
 
     /// The scenario's name.
@@ -429,13 +467,26 @@ fn timeline(
     events.into()
 }
 
-/// The `[[nodes]]` by ID, with their routes read and placed in `frame` and their `node.toml` from
-/// their settings over `scenario`'s. A node ID used again is a problem; its node is left out.
+/// What the `[[nodes]]` need of the scenario for their tracks.
+#[derive(Debug, Clone, Copy)]
+struct Context<'a> {
+    /// The scenario's directory, which route files are resolved against.
+    dir: &'a Path,
+    /// The local frame, if the scenario has a `geo_origin`.
+    frame: Option<&'a LocalFrame>,
+    /// The run's seed, of random waypoints.
+    seed: Seed,
+    /// The run's duration, until which tracks go.
+    duration: Duration,
+}
+
+/// The `[[nodes]]` by ID, with their routes read and placed in the frame, their tracks, and their
+/// `node.toml` from their settings over `scenario`'s. A node ID used again is a problem; its node is
+/// left out.
 fn explicit_nodes(
     raw: Vec<raw::Node>,
     scenario: &Settings,
-    dir: &Path,
-    frame: Option<&LocalFrame>,
+    context: Context<'_>,
     read: &mut impl FnMut(&Path) -> io::Result<String>,
     problems: &mut Vec<Problem>,
 ) -> BTreeMap<NodeId, NodeSpec> {
@@ -450,49 +501,20 @@ fn explicit_nodes(
             continue;
         }
         let span = node.trajectory.span();
-        let trajectory = match node.trajectory.into_inner() {
-            raw::Trajectory::Static { pos, height_m } => Trajectory::Static(Position {
-                point: pos,
-                height: height_m,
-            }),
-            raw::Trajectory::Route {
-                file,
-                speed_kmh,
-                offset_s,
-                height_m,
-            } => {
-                let file = dir.join(file);
-                let line = read(&file)
-                    .map_err(RouteError::Read)
-                    .and_then(|text| GeoLine::from_geojson(&text));
-                if frame.is_none() {
-                    problems.push(Problem::at(
-                        span.clone(),
-                        ProblemKind::RouteWithoutGeoOrigin,
-                    ));
-                }
-                match (line, frame) {
-                    (Ok(line), Some(frame)) => Trajectory::Route(Route::new(
-                        file,
-                        RoutePath::new(&line, frame),
-                        speed_kmh,
-                        offset_s.into(),
-                        height_m,
-                    )),
-                    (line, _) => {
-                        if let Err(source) = line {
-                            problems
-                                .push(Problem::at(span, ProblemKind::RouteFile { file, source }));
-                        }
-                        // Never leaves `parse`: a problem was pushed, so the scenario is invalid.
-                        Trajectory::Static(Position {
-                            point: Point::ORIGIN,
-                            height: height_m,
-                        })
-                    }
-                }
-            }
-        };
+        let trajectory = trajectory(node.trajectory.into_inner(), &span, context, read, problems);
+        let track = trajectory
+            .track(id, context.seed, context.duration)
+            .unwrap_or_else(|source| {
+                problems.push(Problem::at(
+                    span,
+                    ProblemKind::TooManyTrips { node: id, source },
+                ));
+                // Never leaves `parse`: a problem was pushed, so the scenario is invalid.
+                Track::still(Position {
+                    point: Point::ORIGIN,
+                    height: Height::constant(0.0),
+                })
+            });
         let node_toml = match NodeSettings::merge(scenario, &node.settings) {
             Ok(settings) => settings.node_toml(id),
             Err(error) => {
@@ -502,12 +524,86 @@ fn explicit_nodes(
         };
         let spec = NodeSpec {
             trajectory,
+            track,
             eud: node.eud,
             node_toml,
         };
         nodes.insert(id, spec);
     }
     nodes
+}
+
+/// A `[[nodes]]` entry's trajectory, at `span`: a route read and placed in the frame. A route that
+/// cannot be is a problem, and a placeholder that never leaves `parse` stands in for it.
+fn trajectory(
+    raw: raw::Trajectory,
+    span: &Range<usize>,
+    context: Context<'_>,
+    read: &mut impl FnMut(&Path) -> io::Result<String>,
+    problems: &mut Vec<Problem>,
+) -> Trajectory {
+    match raw {
+        raw::Trajectory::Static { pos, height_m } => Trajectory::Static(Position {
+            point: pos,
+            height: height_m,
+        }),
+        raw::Trajectory::RandomWaypoint {
+            pos,
+            height_m,
+            area,
+            speed_kmh,
+            pause_s,
+        } => Trajectory::RandomWaypoint {
+            start: Position {
+                point: pos,
+                height: height_m,
+            },
+            model: RandomWaypoint {
+                area,
+                speed: speed_kmh,
+                pause: pause_s.map(Duration::from),
+            },
+        },
+        raw::Trajectory::Route {
+            file,
+            speed_kmh,
+            offset_s,
+            height_m,
+        } => {
+            let file = context.dir.join(file);
+            let line = read(&file)
+                .map_err(RouteError::Read)
+                .and_then(|text| GeoLine::from_geojson(&text));
+            if context.frame.is_none() {
+                problems.push(Problem::at(
+                    span.clone(),
+                    ProblemKind::RouteWithoutGeoOrigin,
+                ));
+            }
+            match (line, context.frame) {
+                (Ok(line), Some(frame)) => Trajectory::Route(Route::new(
+                    file,
+                    RoutePath::new(&line, frame),
+                    speed_kmh,
+                    offset_s.into(),
+                    height_m,
+                )),
+                (line, _) => {
+                    if let Err(source) = line {
+                        problems.push(Problem::at(
+                            span.clone(),
+                            ProblemKind::RouteFile { file, source },
+                        ));
+                    }
+                    // Never leaves `parse`: a problem was pushed, so the scenario is invalid.
+                    Trajectory::Static(Position {
+                        point: Point::ORIGIN,
+                        height: height_m,
+                    })
+                }
+            }
+        }
+    }
 }
 
 /// The farthest step of any group member from the placement's start, east or north: a run has at
@@ -521,6 +617,8 @@ fn placement_fits(placement: Placement) -> bool {
         Placement::Grid {
             origin, spacing, ..
         } => origin.stepped(MAX_STEPS, MAX_STEPS, spacing).is_some(),
+        // Between two finite corners.
+        Placement::Random { .. } => true,
     }
 }
 
@@ -537,9 +635,21 @@ fn groups(
         let raw::Group {
             count,
             placement,
+            mobility,
             eud,
             settings,
         } = group.into_inner();
+        let mobility = mobility.map(|m| match m {
+            raw::Mobility::RandomWaypoint {
+                area,
+                speed_kmh,
+                pause_s,
+            } => Mobility::RandomWaypoint(RandomWaypoint {
+                area,
+                speed: speed_kmh,
+                pause: pause_s.map(Duration::from),
+            }),
+        });
         if !placement_fits(placement) {
             problems.push(Problem::at(span.clone(), ProblemKind::PlacementOutOfFrame));
         }
@@ -549,6 +659,7 @@ fn groups(
                 Group {
                     count,
                     placement,
+                    mobility,
                     eud,
                     settings,
                 },

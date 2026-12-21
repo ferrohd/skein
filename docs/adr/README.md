@@ -47,3 +47,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-101](0101-sim-link-budget.md) | The simulator's link budget: log-distance per band, wmediumd's noise level, shadowing per link, `sim-rng-v1` | Accepted | 2026-12-20 |
 | [ADR-102](0102-airborne-links-scenario-exponent.md) | Airborne links keep the band's model; a relay scenario lowers the band's exponent | Accepted | 2026-12-21 |
 | [ADR-103](0103-sim-tracks-and-routes.md) | Mobility: every trajectory is a track; GeoJSON routes on the scenario's `geo_origin` | Accepted | 2026-12-21 |
+| [ADR-104](0104-sim-random-waypoint.md) | Random waypoint and random placement: Mininet-WiFi's model as tracks, draws per node ID, a 1-m area floor, a trip limit | Accepted | 2026-12-21 |

@@ -16,9 +16,11 @@ use skein_common::regulatory::{Band, PerBand};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use super::values::{
-    Distance, Height, NodeCount, PathLossExponent, Point, Shadowing, Spacing, Speed,
+    Area, Distance, Height, Interval, NodeCount, PathLossExponent, Point, Seed, Shadowing, Spacing,
+    Speed,
 };
-use crate::mobility::{RoutePath, Track};
+use crate::mobility::{RoutePath, TooManyTrips, Track, walk};
+use crate::random::{Purpose, Stream};
 
 /// The propagation of each band in 08 §2.2: placeholders until the x86 RF bench calibrates them
 /// (HW-M2). Path-loss exponents 3.0 and 3.3; shadowing 6 and 8 dB.
@@ -140,17 +142,53 @@ pub enum Trajectory {
     Static(Position),
     /// Driving a route.
     Route(Route),
+    /// Random waypoint from `start` (ADR-104), with the antenna at `start`'s height all along.
+    RandomWaypoint {
+        /// Where it is at t = 0, leaving at once for its first destination.
+        start: Position,
+        /// Its area, speeds and pauses.
+        model: RandomWaypoint,
+    },
 }
 
 impl Trajectory {
-    /// Its movement through a run (ADR-103).
-    #[must_use]
-    pub fn track(&self) -> Track {
+    /// Its movement through a run of `seed` until `until`, as node `node` (ADR-103, ADR-104).
+    ///
+    /// # Errors
+    /// [`TooManyTrips`] when a random waypoint needs more trips than [`crate::mobility::MAX_TRIPS`]
+    /// before `until`.
+    pub fn track(&self, node: NodeId, seed: Seed, until: Duration) -> Result<Track, TooManyTrips> {
         match self {
-            Self::Static(position) => Track::still(*position),
-            Self::Route(route) => route.track(),
+            Self::Static(position) => Ok(Track::still(*position)),
+            Self::Route(route) => Ok(route.track()),
+            Self::RandomWaypoint { start, model } => walk(
+                *start,
+                model,
+                Stream::new(seed, Purpose::Mobility(node)),
+                until,
+            ),
         }
     }
+}
+
+/// Random waypoint's parameters (Johnson & Maltz 1996, as Mininet-WiFi's; ADR-104). Each trip goes
+/// in a straight line to a destination uniform in `area`, at a speed uniform in `speed`, then
+/// pauses for a time uniform in `pause`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RandomWaypoint {
+    /// Where destinations are.
+    pub area: Area,
+    /// The speeds of the trips.
+    pub speed: Interval<Speed>,
+    /// The pauses after each trip.
+    pub pause: Interval<Duration>,
+}
+
+/// How a group's members move from their placements.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mobility {
+    /// Random waypoint.
+    RandomWaypoint(RandomWaypoint),
 }
 
 /// A route a node drives (08 §2.4, ADR-103): from a GeoJSON file, in the scenario's local frame.
@@ -225,7 +263,8 @@ impl Route {
     }
 }
 
-/// How a group places its nodes: member k (from 0, in ID order) at a point of the pattern.
+/// How a group places its nodes: member k (from 0, in ID order) at a point of the pattern, or each
+/// at random.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Placement {
@@ -251,6 +290,15 @@ pub enum Placement {
         /// Members per row; when not given, the smallest square that holds the group's members of
         /// the run (⌈√members⌉).
         columns: Option<NonZeroU8>,
+        /// Antenna height of every member.
+        #[serde(rename = "height_m")]
+        height: Height,
+    },
+    /// Each member at a place uniform in `area`, independent of the others (ADR-104), from the
+    /// run's seed and its node ID.
+    Random {
+        /// Where members stand.
+        area: Area,
         /// Antenna height of every member.
         #[serde(rename = "height_m")]
         height: Height,

@@ -18,11 +18,11 @@ use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
 use super::events::Timeline;
-use super::model::{Bands, Eud, GroupCount, Placement, Position, Trajectory};
+use super::model::{Bands, Eud, GroupCount, Mobility, Placement, Position, Trajectory};
 use super::traffic::Traffic;
 use super::values::{NodeCount, ScenarioName, Seed};
 use super::{Group, Scenario, Size};
-use crate::mobility::Track;
+use crate::mobility::{TooManyTrips, Track, random_place};
 
 /// The passphrase the node checks run with: `assess` judges the bands only for a provisioned node.
 /// A run's real passphrase is made per run by the testbed (S2.02) and is never in a scenario.
@@ -66,6 +66,23 @@ pub enum SizeError {
     /// The size does not fit the nodes and groups.
     #[error(transparent)]
     Count(#[from] CountError),
+    /// A group member's random waypoint at this size needs more trips than the limit (ADR-104).
+    #[error("node {node}")]
+    TooManyTrips {
+        /// The node.
+        node: NodeId,
+        /// Why.
+        #[source]
+        source: TooManyTrips,
+    },
+}
+
+/// A group member's walk over the trip limit: the group, counted from 1, and the node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct GroupWalk {
+    pub(super) group: NonZeroUsize,
+    pub(super) node: NodeId,
+    pub(super) source: TooManyTrips,
 }
 
 impl SizeError {
@@ -76,6 +93,7 @@ impl SizeError {
             Self::NotScalable { .. } => "not-scalable",
             Self::Count(CountError::TooFew { .. }) => "too-few-nodes",
             Self::Count(CountError::NoGroupTakesTheRest { .. }) => "no-group-takes-the-rest",
+            Self::TooManyTrips { .. } => "too-many-trips",
         }
     }
 }
@@ -276,8 +294,22 @@ impl Run {
 
 impl Scenario {
     /// The run of [`Self::default_size`]: checked when the scenario loaded, so it always exists.
+    ///
+    /// # Panics
+    /// Never: loading walked this run's random waypoints, within the trip limit.
     #[must_use]
     pub fn default_run(&self) -> Run {
+        #[expect(
+            clippy::expect_used,
+            reason = "an invariant: the scenario walked its default run when it loaded (parse)"
+        )]
+        self.walk_default_run()
+            .expect("a loaded scenario's default run is within the trip limit")
+    }
+
+    /// The run of [`Self::default_size`], or the first group member whose walk needs too many
+    /// trips; `parse` checks it once, so [`Self::default_run`] cannot fail.
+    pub(super) fn walk_default_run(&self) -> Result<Run, GroupWalk> {
         match &self.size {
             Size::Fixed { .. } => self.run(iter::empty()),
             Size::Groups { groups, .. } => {
@@ -289,8 +321,8 @@ impl Scenario {
     /// The run of `size` nodes.
     ///
     /// # Errors
-    /// [`SizeError`] when the scenario has no groups, so only its default size, or `size` does not
-    /// fit its nodes and groups.
+    /// [`SizeError`] when the scenario has no groups, so only its default size, `size` does not
+    /// fit its nodes and groups, or a group member's walk at this size needs too many trips.
     pub fn run_of(&self, size: NodeCount) -> Result<Run, SizeError> {
         match &self.size {
             Size::Fixed { count } => Err(SizeError::NotScalable {
@@ -299,19 +331,23 @@ impl Scenario {
             }),
             Size::Groups { groups, .. } => {
                 let members = member_counts(self.nodes.len(), groups.mapped_ref(|(g, _)| g), size)?;
-                Ok(self.run(members.into_iter()))
+                self.run(members.into_iter())
+                    .map_err(|walk| SizeError::TooManyTrips {
+                        node: walk.node,
+                        source: walk.source,
+                    })
             }
         }
     }
 
-    /// The run with these groups' members.
-    fn run<'g>(&self, members: impl Iterator<Item = (&'g Group, usize)>) -> Run {
+    /// The run with these groups' members, or the first member whose walk needs too many trips.
+    fn run<'g>(&self, members: impl Iterator<Item = (&'g Group, usize)>) -> Result<Run, GroupWalk> {
         let mut nodes = BTreeMap::new();
         for (&id, spec) in &self.nodes {
             let node = RunNode {
                 origin: Origin::Node,
                 trajectory: spec.trajectory.clone(),
-                track: spec.trajectory.track(),
+                track: spec.track.clone(),
                 eud: spec.eud,
                 node_toml: spec.node_toml.clone(),
             };
@@ -325,20 +361,34 @@ impl Scenario {
         // free IDs for every group member.
         let free = NodeId::all().filter(|id| !self.nodes.contains_key(id));
         for ((group, number, member, members), id) in members.zip(free) {
-            let position = place(group.placement, member, members);
+            let position = place(group.placement, member, members, self.seed, id);
+            let trajectory = match group.mobility {
+                None => Trajectory::Static(position),
+                Some(Mobility::RandomWaypoint(model)) => Trajectory::RandomWaypoint {
+                    start: position,
+                    model,
+                },
+            };
+            let track = trajectory
+                .track(id, self.seed, self.duration)
+                .map_err(|source| GroupWalk {
+                    group: number,
+                    node: id,
+                    source,
+                })?;
             let node = RunNode {
                 origin: Origin::Group {
                     group: number,
                     member,
                 },
-                trajectory: Trajectory::Static(position),
-                track: Track::still(position),
+                trajectory,
+                track,
                 eud: group.eud,
                 node_toml: group.settings.node_toml(id),
             };
             nodes.insert(id, node);
         }
-        Run {
+        Ok(Run {
             name: self.name.clone(),
             duration: self.duration,
             seed: self.seed,
@@ -346,13 +396,15 @@ impl Scenario {
             nodes,
             events: self.events.clone(),
             traffic: self.traffic.clone(),
-        }
+        })
     }
 }
 
-/// Member `member` of `members` placed by `placement`, which `super::placement_fits` checked.
-fn place(placement: Placement, member: usize, members: usize) -> Position {
+/// Node `id`, member `member` of `members`, placed by `placement` in the run of `seed`; a chain or a
+/// grid that `super::placement_fits` checked.
+fn place(placement: Placement, member: usize, members: usize, seed: Seed, id: NodeId) -> Position {
     let (start, spacing, height, column, row) = match placement {
+        Placement::Random { area, height } => return random_place(&area, height, seed, id),
         Placement::Chain {
             start,
             spacing,

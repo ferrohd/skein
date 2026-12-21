@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Reference implementation of the simulator's random waypoint and random placement (ADR-104), and
+generator of their golden vectors.
+
+Independent of the Rust code on purpose: Python standard library only, SHA-256 from hashlib and
+ChaCha20 written from RFC 8439, sim-rng-v1 as ADR-101 defines it. It repeats the Rust code's
+floating-point operations one by one (IEEE 754 rounds each the same way) and Rust's Duration
+arithmetic in whole nanoseconds, so times match exactly. Prints JSON
+(crates/skein-sim/tests/fixtures/mobility-v1.json, via nix/fixtures.nix).
+
+Random waypoint, per trip, four uniforms in this order from the node's stream (purpose "mobility",
+parts = its node ID):
+    destination = (lerp(min.x, max.x, u1), lerp(min.y, max.y, u2))
+    speed       = lerp(low, high, u3) km/h
+    pause       = lerp(low, high, u4) s
+    arrival     = now + seconds(distance / (speed / 3.6)),  then pause
+Random placement: (lerp(min.x, max.x, u1), lerp(min.y, max.y, u2)) from purpose "placement".
+"""
+
+import hashlib
+import itertools
+import json
+import math
+import struct
+import sys
+from fractions import Fraction
+
+DOMAIN = b"skein-sim-rng-v1"
+MASK = 0xFFFFFFFF
+NANOS = 10**9
+# Duration::MAX: u64::MAX seconds and 999 999 999 nanoseconds.
+MAX_NS = (2**64 - 1) * NANOS + NANOS - 1
+KMH_PER_MPS = 3.6
+MAX_TRIPS = 100_000
+
+
+def rotl(value, count):
+    return ((value << count) & MASK) | (value >> (32 - count))
+
+
+def quarter_round(state, a, b, c, d):
+    state[a] = (state[a] + state[b]) & MASK
+    state[d] = rotl(state[d] ^ state[a], 16)
+    state[c] = (state[c] + state[d]) & MASK
+    state[b] = rotl(state[b] ^ state[c], 12)
+    state[a] = (state[a] + state[b]) & MASK
+    state[d] = rotl(state[d] ^ state[a], 8)
+    state[c] = (state[c] + state[d]) & MASK
+    state[b] = rotl(state[b] ^ state[c], 7)
+
+
+def chacha20_block(key, counter, nonce):
+    """RFC 8439 §2.3: 64 bytes of keystream for one block."""
+    constants = [0x61707865, 0x3320646E, 0x79622D32, 0x6B206574]
+    state = constants + list(struct.unpack("<8I", key)) + [counter] + list(struct.unpack("<3I", nonce))
+    working = list(state)
+    for _ in range(10):
+        quarter_round(working, 0, 4, 8, 12)
+        quarter_round(working, 1, 5, 9, 13)
+        quarter_round(working, 2, 6, 10, 14)
+        quarter_round(working, 3, 7, 11, 15)
+        quarter_round(working, 0, 5, 10, 15)
+        quarter_round(working, 1, 6, 11, 12)
+        quarter_round(working, 2, 7, 8, 13)
+        quarter_round(working, 3, 4, 9, 14)
+    return struct.pack("<16I", *((w + s) & MASK for w, s in zip(working, state)))
+
+
+class Stream:
+    """sim-rng-v1: one purpose, one thing it concerns, one run seed (ADR-101)."""
+
+    def __init__(self, seed, purpose, parts):
+        hasher = hashlib.sha256()
+        for piece in (DOMAIN, b"\0", purpose.encode("ascii"), b"\0", struct.pack("<Q", seed), bytes(parts)):
+            hasher.update(piece)
+        self.key = hasher.digest()
+        self.counter = 0
+        self.words = []
+
+    def next_word(self):
+        if not self.words:
+            self.words = list(struct.unpack("<16I", chacha20_block(self.key, self.counter, bytes(12))))
+            self.counter += 1
+        return self.words.pop(0)
+
+    def uniform(self):
+        high = self.next_word() >> 11
+        low = self.next_word()
+        return (high * 2.0**32 + low) * 2.0**-53
+
+
+def lerp(a, b, fraction):
+    """The value a fraction of the way from a to b, as skein-sim's values::lerp."""
+    f = 0.0 if math.isnan(fraction) else min(max(fraction, 0.0), 1.0)
+    return min(max(a * (1.0 - f) + b * f, min(a, b)), max(a, b))
+
+
+def seconds(secs):
+    """Duration::try_from_secs_f64 in nanoseconds: the exact binary value rounded to the nearest
+    nanosecond, ties to even (Python's round of a Fraction), and Duration::MAX when out of range."""
+    if math.isnan(secs) or secs < 0 or math.isinf(secs):
+        return MAX_NS
+    ns = round(Fraction(secs) * NANOS)
+    return min(ns, MAX_NS)
+
+
+def as_secs_f64(ns):
+    """Duration::as_secs_f64: whole seconds plus nanoseconds / 10^9, each step an f64 operation."""
+    secs, nanos = divmod(ns, NANOS)
+    return float(secs) + float(nanos) / float(NANOS)
+
+
+def saturating_add(a, b):
+    return min(a + b, MAX_NS)
+
+
+def ground_distance(a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    return math.sqrt(dx * dx + dy * dy)
+
+
+def walk(seed, node, start, area, speed_kmh, pause_s, until_s):
+    """The waypoints [ns, x, y] of a random waypoint, as skein_sim::mobility::walk."""
+    stream = Stream(seed, "mobility", [node])
+    (x0, y0), (x1, y1) = area
+    pause_low, pause_high = (as_secs_f64(seconds(p)) for p in pause_s)
+    until = seconds(until_s)
+    waypoints = [[0, start[0], start[1]]]
+
+    def push(at, point):
+        if at > waypoints[-1][0]:
+            waypoints.append([at, point[0], point[1]])
+        else:
+            waypoints[-1][1:] = [point[0], point[1]]
+
+    here, now, trips = start, 0, 0
+    while now < until:
+        assert trips < MAX_TRIPS, "too many trips"
+        trips += 1
+        east, north, speed, pause = (stream.uniform() for _ in range(4))
+        to = (lerp(x0, x1, east), lerp(y0, y1, north))
+        kmh = lerp(speed_kmh[0], speed_kmh[1], speed)
+        arrival = saturating_add(now, seconds(ground_distance(here, to) / (kmh / KMH_PER_MPS)))
+        push(arrival, to)
+        now = saturating_add(arrival, seconds(lerp(pause_low, pause_high, pause)))
+        push(now, to)
+        here = to
+    return trips, waypoints
+
+
+def place(seed, node, area):
+    stream = Stream(seed, "placement", [node])
+    (x0, y0), (x1, y1) = area
+    east, north = stream.uniform(), stream.uniform()
+    return [lerp(x0, x1, east), lerp(y0, y1, north)]
+
+
+def self_test():
+    key = bytes(range(32))
+    block = chacha20_block(key, 1, bytes.fromhex("000000090000004a00000000"))
+    assert block.hex() == (
+        "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e"
+        "d2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e"
+    ), "RFC 8439 §2.3.2"
+    # The same generator as tools/link-budget-reference: its first shadowing word for seed 0, 1–2.
+    assert Stream(0, "shadowing", [1, 2]).next_word() == 3799105976
+    # Duration's rounding: 0.999 ns is 1 ns; 1/1024 s is exactly 976 562.5 ns and 3/1024 s
+    # 2 929 687.5 ns: ties go to the even neighbour.
+    assert [seconds(0.999e-9), seconds(1 / 1024), seconds(3 / 1024)] == [1, 976_562, 2_929_688]
+    # By hand: at 3.6 km/h (1 m/s) with fixed 2-s pauses, every trip takes its length in seconds.
+    _, points = walk(5, 1, (0.0, 0.0), ((0.0, 0.0), (10.0, 10.0)), (3.6, 3.6), (2.0, 2.0), 30.0)
+    for (t0, *a), (t1, *b) in itertools.pairwise(points):
+        assert t1 - t0 == (2 * NANOS if a == b else seconds(ground_distance(a, b))), (a, b)
+
+
+def main():
+    self_test()
+    walks = []
+    for name, seed, node, start, area, speed_kmh, pause_s, until_s in [
+        ("walkers", 42, 7, (500.0, 500.0), ((0.0, 0.0), (1000.0, 1000.0)), (3.0, 6.0), (0.0, 30.0), 600.0),
+        ("vehicle", 42, 8, (-1500.0, 0.0), ((-1000.0, -250.0), (1000.0, 250.0)), (20.0, 60.0), (0.0, 0.0), 300.0),
+        ("one-metre", 1, 1, (0.5, 0.5), ((0.0, 0.0), (1.0, 1.0)), (5.0, 5.0), (0.25, 0.25), 20.0),
+        (
+            "largest-seed",
+            2**64 - 1,
+            254,
+            (100.0, 100.0),
+            ((100.0, 100.0), (2100.0, 1100.0)),
+            (1.0, 150.0),
+            (0.5, 120.25),
+            3600.0,
+        ),
+    ]:
+        trips, waypoints = walk(seed, node, start, area, speed_kmh, pause_s, until_s)
+        walks.append(
+            {
+                "name": name,
+                "seed": seed,
+                "node": node,
+                "start": list(start),
+                "area": [list(area[0]), list(area[1])],
+                "speedKmh": list(speed_kmh),
+                "pauseS": list(pause_s),
+                "untilS": until_s,
+                "trips": trips,
+                "waypoints": waypoints,
+            }
+        )
+    placements = [
+        {"seed": seed, "node": node, "area": [list(area[0]), list(area[1])], "point": place(seed, node, area)}
+        for seed, node, area in [
+            (0, 1, ((-500.0, -500.0), (500.0, 500.0))),
+            (42, 7, ((-500.0, -500.0), (500.0, 500.0))),
+            (42, 8, ((-500.0, -500.0), (500.0, 500.0))),
+            (2**64 - 1, 254, ((1000.0, 2000.0), (1001.0, 2001.0))),
+        ]
+    ]
+    json.dump(
+        {"algorithm": "sim-rng-v1", "walks": walks, "placements": placements}, sys.stdout, indent=2, sort_keys=True
+    )
+    print()
+
+
+if __name__ == "__main__":
+    main()
