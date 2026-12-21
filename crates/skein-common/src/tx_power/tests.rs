@@ -422,6 +422,34 @@ fn the_ceiling_reports_its_bound_before_the_card_is_known() {
 }
 
 #[test]
+fn without_the_card_the_other_terms_set_the_power_or_none_does() {
+    let etsi = ceiling(limits_of("etsi", "mesh24"), dbi(5.5), db(1.0), None).expect("settable");
+    let power = etsi.without_card_max().expect("etsi has an EIRP limit");
+    // 20 − 5.5 + 1 = 15.5 dBm, rounded down; the EIRP estimate is 15 + 5.5 − 1.
+    assert_eq!(
+        (power.level(), power.limit(), power.eirp_estimate()),
+        (TxLevel::from_dbm(15), Limit::MaxEirp, dbm(19.5))
+    );
+    let requested = ceiling(
+        limits_of("etsi", "mesh24"),
+        dbi(2.0),
+        db(0.0),
+        Some(dbm(10.7)),
+    )
+    .expect("settable");
+    assert_eq!(
+        requested.without_card_max().map(|p| (p.level(), p.limit())),
+        Some((TxLevel::from_dbm(10), Limit::Requested))
+    );
+    let open = ceiling(limits_of("ham-us", "mesh5"), dbi(5.0), db(0.0), None).expect("settable");
+    assert_eq!(
+        open.without_card_max(),
+        None,
+        "only the card would limit it"
+    );
+}
+
+#[test]
 fn tx_levels_are_whole_non_negative_dbm() {
     for (mbm, dbm) in [
         (0, 0),
@@ -497,6 +525,15 @@ proptest! {
             (Err(below), None) => prop_assert!(false, "{:?} without terms", below),
             (Ok(ceiling), smallest) => {
                 prop_assert!(smallest.is_none_or(|(power, _)| power >= 0));
+                // Without the card, the same terms but the card's decide.
+                let alone = ceiling.without_card_max();
+                prop_assert_eq!(alone.is_some(), !terms.is_empty());
+                if let Some(alone) = alone {
+                    let other = terms.iter().min_by_key(|(t, l)| (*t, *l)).copied().expect("a term");
+                    // The highest whole dBm within it; mac80211's levels end at 255 dBm.
+                    prop_assert_eq!(i32::from(alone.level().dbm()), other.0.min(25_500) / 100);
+                    prop_assert_eq!(alone.limit(), other.1);
+                }
                 let power = ceiling.with_card_max(TxLevel::from_dbm(card));
                 let level = i32::from(power.level().dbm()) * 100;
                 let card_term = (i32::from(card) * 100, Limit::CardMax);

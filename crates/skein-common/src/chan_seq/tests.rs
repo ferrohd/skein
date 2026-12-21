@@ -124,7 +124,7 @@ fn rfc_8439_zero_key_vectors_fix_the_keystream_layout() {
         0x1f0a_e1ac,
         0x6f4d_794b,
     ];
-    let mut keystream = Keystream::new(&Seed::from_bytes([0; 32]));
+    let mut keystream = Keystream::new(Seed::from_bytes([0; 32]).as_bytes());
     let words: Vec<u32> = (0..32).map(|_| keystream.next_word()).collect();
     assert_eq!(words, expected);
 }
@@ -147,7 +147,7 @@ fn golden_vectors_of_the_python_reference_match() {
         let seed = Seed::derive(&id);
         assert_eq!(hex(seed.as_bytes()), case["seed"], "{name}: seed");
 
-        let mut keystream = Keystream::new(&seed);
+        let mut keystream = Keystream::new(seed.as_bytes());
         let first_words: Vec<Json> = (0..8).map(|_| Json::from(keystream.next_word())).collect();
         assert_eq!(
             Json::from(first_words),
@@ -351,7 +351,7 @@ fn the_uniformity_test_detects_a_biased_shuffle() {
     let allowed = pairs(&ETSI);
     let (orders, _) = tally(|id| {
         let mut items: Vec<Pair40> = allowed.iter().collect();
-        let mut words = Keystream::new(&Seed::derive(id));
+        let mut words = Keystream::new(Seed::derive(id).as_bytes());
         let bound = NonZeroU32::new(3).expect("non-zero");
         for i in 0..items.len() {
             let j = usize::try_from(uniform_below(bound, &mut words)).expect("below 3");

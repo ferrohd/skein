@@ -14,24 +14,19 @@
 
 use std::num::{NonZeroU32, NonZeroU64};
 
-use chacha20::ChaCha20;
-use chacha20::cipher::{KeyIvInit, StreamCipher};
 use sha2::{Digest, Sha256};
 
 use crate::config::MeshId;
+pub(super) use crate::keystream::Keystream;
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{AllowedPairs, Pair40};
 
 /// Domain separation of the seed hash (ADR-060).
 const DOMAIN: &[u8] = b"skein-chan-v1";
-/// The ChaCha20 nonce: 12 zero bytes (ADR-078).
-const NONCE: [u8; 12] = [0; 12];
 /// Size of the space a keystream word covers: 2^32.
 const WORD_SPAN: u64 = 1 << 32;
-/// Words in one 64-byte ChaCha20 block.
-const WORDS_PER_BLOCK: usize = 16;
 
-/// The 32-byte seed of a mesh.
+/// The 32-byte seed of a mesh: the key of its keystream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Seed([u8; 32]);
 
@@ -52,7 +47,7 @@ impl Seed {
         Self(bytes)
     }
 
-    #[cfg(test)]
+    /// The seed's bytes, the keystream's key.
     pub(super) const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
@@ -65,43 +60,10 @@ pub(super) trait WordSource {
     fn next_word(&mut self) -> u32;
 }
 
-/// The ChaCha20 keystream of a seed, as little-endian words.
-pub(super) struct Keystream {
-    cipher: ChaCha20,
-    words: [u32; WORDS_PER_BLOCK],
-    next: usize,
-}
-
-impl Keystream {
-    pub(super) fn new(seed: &Seed) -> Self {
-        Self {
-            cipher: ChaCha20::new(&seed.0.into(), &NONCE.into()),
-            words: [0; WORDS_PER_BLOCK],
-            next: WORDS_PER_BLOCK,
-        }
-    }
-
-    /// Fetches the next 64-byte block. The 32-bit block counter would only overflow after 256 GiB
-    /// of keystream; a sequence needs a few words.
-    fn refill(&mut self) {
-        let mut block = [0u8; 4 * WORDS_PER_BLOCK];
-        self.cipher.apply_keystream(&mut block);
-        for (word, bytes) in self.words.iter_mut().zip(block.as_chunks::<4>().0) {
-            *word = u32::from_le_bytes(*bytes);
-        }
-        self.next = 0;
-    }
-}
-
+/// The ChaCha20 keystream of a seed (ADR-078): little-endian words, nonce of 12 zero bytes.
 impl WordSource for Keystream {
     fn next_word(&mut self) -> u32 {
-        if self.next == WORDS_PER_BLOCK {
-            self.refill();
-        }
-        let word = self.words[self.next];
-        // At most WORDS_PER_BLOCK: refilled above when it gets there.
-        self.next = self.next.saturating_add(1);
-        word
+        Self::next_word(self)
     }
 }
 
@@ -146,6 +108,9 @@ const fn position(n: u32) -> usize {
 /// The `chan-seq-v1` order of `pairs` for `mesh_id`.
 pub(super) fn order(mesh_id: &MeshId, pairs: &AllowedPairs) -> NonEmpty<Pair40> {
     let mut ordered = pairs.to_non_empty();
-    shuffle(&mut ordered, &mut Keystream::new(&Seed::derive(mesh_id)));
+    shuffle(
+        &mut ordered,
+        &mut Keystream::new(Seed::derive(mesh_id).as_bytes()),
+    );
     ordered
 }

@@ -17,7 +17,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::freq::{Channel24, FreqRange, Pair40};
-use super::{Band, Mounting};
+use super::{Band, Mounting, PerBand};
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
 use crate::tx_power::PowerLimits;
@@ -264,32 +264,6 @@ fn width_40<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> 
     match u64::deserialize(deserializer)? {
         40 => Ok(()),
         other => Err(serde::de::Error::custom(ProfileError::Width(other))),
-    }
-}
-
-/// One value per mesh band.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PerBand<T> {
-    mesh24: T,
-    mesh5: T,
-}
-
-impl<T> PerBand<T> {
-    /// The value for `band`.
-    #[must_use]
-    pub const fn get(&self, band: Band) -> &T {
-        match band {
-            Band::Mesh24 => &self.mesh24,
-            Band::Mesh5 => &self.mesh5,
-        }
-    }
-
-    fn map<U>(self, f: impl Fn(T) -> U) -> PerBand<U> {
-        PerBand {
-            mesh24: f(self.mesh24),
-            mesh5: f(self.mesh5),
-        }
     }
 }
 

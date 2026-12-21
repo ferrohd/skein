@@ -189,6 +189,16 @@ impl Sub<Db> for Dbm {
     }
 }
 
+/// An antenna's gain less the loss of its cable: the gain seen from the card's port, e.g. a
+/// receiver's in a link budget.
+impl Sub<Db> for Dbi {
+    type Output = Self;
+
+    fn sub(self, loss: Db) -> Self {
+        Self::from_hundredths(self.0.saturating_sub(loss.0))
+    }
+}
+
 /// The ratio of two powers in dB, e.g. a received power over the noise level: an SNR.
 impl Sub for Dbm {
     type Output = Db;

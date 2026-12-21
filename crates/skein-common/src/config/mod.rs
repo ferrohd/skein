@@ -12,10 +12,12 @@
 //! Runtime checks here: A1, A4, A6, A14, A16 (05 §4). Profile data is not re-checked: Nix checked it at
 //! build time (ADR-076).
 
+use std::fmt;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 mod files;
@@ -25,8 +27,8 @@ mod verdict;
 pub use files::Section;
 pub use values::{Callsign, MeshId, MeshName, Passphrase, PassphraseError, TextError};
 pub use verdict::{
-    AntennaFault, BandSettings, BandVerdict, CheckId, DownReason, LinkProfile, Mesh5Plan,
-    Mesh24Plan, MeshCredentials, MissingItem, PassphraseProblem,
+    AntennaFault, BandPlan, BandSettings, BandVerdict, CheckId, DownReason, Ground, LinkProfile,
+    Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, PassphraseProblem,
 };
 
 pub use crate::identity::{NodeId, NodeIdError};
@@ -34,6 +36,7 @@ pub use crate::identity::{NodeId, NodeIdError};
 use files::{DefaultsFile, Merged, MergedBand, NodeFile, ServiceSections};
 use toml::Table;
 
+use crate::name::{TextForm, UnknownName};
 use crate::non_empty::{NonEmpty, both};
 use crate::regulatory::{
     Band, CallsignId, Mounting, Profile, ProfileFileError, ProfileName, ShippedProfiles,
@@ -69,7 +72,7 @@ pub enum ConfigError {
     Profiles(#[source] ProfileFileError),
     /// A value that the merged configuration must have is in neither file.
     #[error("{0} is missing from both defaults.toml and node.toml")]
-    Missing(&'static str),
+    Missing(Setting),
     /// `[node] profile` names a profile that the image does not ship.
     #[error("profile {0} is not shipped in this image")]
     ProfileNotShipped(ProfileName),
@@ -99,12 +102,55 @@ impl ConfigError {
     }
 }
 
+/// A value the merged configuration must have. The text form is its key, e.g.
+/// `radio.mesh24.enabled`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Setting {
+    /// `[node] profile`.
+    Profile,
+    /// A key of `[radio.<band>]`.
+    Radio(Band, RadioKey),
+}
+
+impl fmt::Display for Setting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Profile => f.write_str("node.profile"),
+            Self::Radio(band, key) => write!(f, "radio.{band}.{key}"),
+        }
+    }
+}
+
+/// A key of `[radio.<band>]` that the merged configuration must have. The text form is the key.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub enum RadioKey {
+    /// `enabled`, the image's band switch (ADR-077).
+    #[strum(to_string = "enabled")]
+    Enabled,
+    /// `antenna_gain_dbi`.
+    #[strum(to_string = "antenna_gain_dbi")]
+    AntennaGainDbi,
+    /// `feed_loss_db`.
+    #[strum(to_string = "feed_loss_db")]
+    FeedLossDb,
+}
+
+impl TextForm for RadioKey {
+    const WHAT: &'static str = "radio key";
+}
+
 /// A `node.toml` that the node's parser accepts: known sections and keys, values of the right type
 /// and in range (07 §9). The check needs no image, so a tool that writes `node.toml` files (the
 /// simulator, ADR-090) can hold one of these for each file it writes. The A-checks need the image's
 /// defaults and profiles: they run in [`assess`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NodeToml(String);
+#[derive(Debug, Clone)]
+pub struct NodeToml {
+    text: String,
+    file: NodeFile,
+}
 
 impl NodeToml {
     /// Checks `text` with the parser [`assess`] and [`load`] use for `node.toml`.
@@ -113,16 +159,37 @@ impl NodeToml {
     /// [`NodeTomlError`] when `text` is not a valid `node.toml`; [`assess`] would find it
     /// unreadable and keep both bands down.
     pub fn parse(text: String) -> Result<Self, NodeTomlError> {
-        NodeFile::parse(&text).map_err(NodeTomlError)?;
-        Ok(Self(text))
+        let file = NodeFile::parse(&text).map_err(NodeTomlError)?;
+        Ok(Self { text, file })
     }
 
     /// The text.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
+    }
+
+    /// `[node] mounting`, if the file sets it.
+    #[must_use]
+    pub const fn mounting(&self) -> Option<Mounting> {
+        self.file.mounting()
+    }
+
+    /// A service section as the file has it, if it has one; typed by the service that owns it.
+    #[must_use]
+    pub const fn section(&self, section: Section) -> Option<&Table> {
+        self.file.section(section)
     }
 }
+
+/// Two files are equal when their texts are: everything else is parsed from the text.
+impl PartialEq for NodeToml {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Eq for NodeToml {}
 
 /// A text that is not a valid `node.toml`.
 #[derive(Debug, Error)]
@@ -220,6 +287,14 @@ impl NodeConfig {
         &self.mesh5
     }
 
+    /// What `band` may do, as far as every band has it: for code that treats both bands alike.
+    pub fn band(&self, band: Band) -> BandVerdict<BandPlan<'_>> {
+        match band {
+            Band::Mesh24 => self.mesh24.as_ref().map(Mesh24Plan::band_plan),
+            Band::Mesh5 => self.mesh5.as_ref().map(Mesh5Plan::band_plan),
+        }
+    }
+
     /// A service section, defaults and overrides merged; typed by the service that owns it.
     #[must_use]
     pub const fn section(&self, section: Section) -> Option<&Table> {
@@ -261,6 +336,14 @@ impl Assessment {
     pub fn mesh5(&self) -> BandVerdict<&Mesh5Plan> {
         match &self.0 {
             Ok(config) => config.mesh5.as_ref(),
+            Err(_) => BandVerdict::Down(DownReason::Unreadable),
+        }
+    }
+
+    /// What `band` may do, as far as every band has it ([`NodeConfig::band`]).
+    pub fn band(&self, band: Band) -> BandVerdict<BandPlan<'_>> {
+        match &self.0 {
+            Ok(config) => config.band(band),
             Err(_) => BandVerdict::Down(DownReason::Unreadable),
         }
     }
@@ -347,24 +430,16 @@ struct BandInput {
 }
 
 fn band_input(band: Band, merged: &MergedBand) -> Result<BandInput, ConfigError> {
-    let missing = |field: &'static [&'static str; 2]| match band {
-        Band::Mesh24 => ConfigError::Missing(field[0]),
-        Band::Mesh5 => ConfigError::Missing(field[1]),
-    };
+    let missing = |key| ConfigError::Missing(Setting::Radio(band, key));
     Ok(BandInput {
-        enabled: merged
-            .enabled
-            .ok_or_else(|| missing(&["radio.mesh24.enabled", "radio.mesh5.enabled"]))?,
+        enabled: merged.enabled.ok_or_else(|| missing(RadioKey::Enabled))?,
         settings: BandSettings {
-            antenna_gain: merged.antenna_gain_dbi.ok_or_else(|| {
-                missing(&[
-                    "radio.mesh24.antenna_gain_dbi",
-                    "radio.mesh5.antenna_gain_dbi",
-                ])
-            })?,
-            feed_loss: merged.feed_loss_db.ok_or_else(|| {
-                missing(&["radio.mesh24.feed_loss_db", "radio.mesh5.feed_loss_db"])
-            })?,
+            antenna_gain: merged
+                .antenna_gain_dbi
+                .ok_or_else(|| missing(RadioKey::AntennaGainDbi))?,
+            feed_loss: merged
+                .feed_loss_db
+                .ok_or_else(|| missing(RadioKey::FeedLossDb))?,
             tx_request: merged.tx_power_dbm,
         },
     })
@@ -382,12 +457,12 @@ fn read(inputs: &Inputs<'_>) -> Result<NodeConfig, ConfigError> {
     let name = merged
         .node
         .profile
-        .ok_or(ConfigError::Missing("node.profile"))?;
+        .ok_or(ConfigError::Missing(Setting::Profile))?;
     let profile = profiles
         .get(name)
         .ok_or(ConfigError::ProfileNotShipped(name))?;
-    let mesh24 = band_input(Band::Mesh24, merged.radio.get(Band::Mesh24))?;
-    let mesh5 = band_input(Band::Mesh5, merged.radio.get(Band::Mesh5))?;
+    let mesh24 = band_input(Band::Mesh24, &merged.radio[Band::Mesh24])?;
+    let mesh5 = band_input(Band::Mesh5, &merged.radio[Band::Mesh5])?;
 
     let passphrase = match inputs.passphrase {
         None => Err(PassphraseProblem::NoFile),
@@ -401,8 +476,21 @@ fn read(inputs: &Inputs<'_>) -> Result<NodeConfig, ConfigError> {
         settings: profile.link().clone(),
     };
 
-    let mesh24 = band_verdict(Band::Mesh24, &mesh24, &provisioning, node, profile).map(
-        |(Provisioned { node_id, mesh }, settings, tx_ceiling)| Mesh24Plan {
+    let mesh24 = band_verdict(
+        Band::Mesh24,
+        &mesh24,
+        &provisioning,
+        node,
+        profile,
+        |mounting| mesh24_mounting(mounting, profile),
+    )
+    .map(
+        |Checked {
+             provisioned: Provisioned { node_id, mesh },
+             settings,
+             tx_ceiling,
+             mounting: (),
+         }| Mesh24Plan {
             node_id,
             mesh,
             link: link.clone(),
@@ -411,11 +499,25 @@ fn read(inputs: &Inputs<'_>) -> Result<NodeConfig, ConfigError> {
             tx_ceiling,
         },
     );
-    let mesh5 = band_verdict(Band::Mesh5, &mesh5, &provisioning, node, profile).map(
-        |(Provisioned { node_id, mesh }, settings, tx_ceiling)| Mesh5Plan {
+    let mesh5 = band_verdict(
+        Band::Mesh5,
+        &mesh5,
+        &provisioning,
+        node,
+        profile,
+        |mounting| mesh5_mounting(mounting, profile),
+    )
+    .map(
+        |Checked {
+             provisioned: Provisioned { node_id, mesh },
+             settings,
+             tx_ceiling,
+             mounting: ground,
+         }| Mesh5Plan {
             node_id,
             mesh,
             link,
+            ground,
             rules: profile.mesh5().clone(),
             settings,
             tx_ceiling,
@@ -467,14 +569,25 @@ fn into_verdict<P>(result: Result<P, DownReason>) -> BandVerdict<P> {
     }
 }
 
-/// The verdict for one band, reasons in the precedence of [`DownReason`].
-fn band_verdict(
+/// What a band passed: everything its plan needs from the checks, and `W`, what the band's
+/// mounting check gives.
+struct Checked<W> {
+    provisioned: Provisioned,
+    settings: BandSettings,
+    tx_ceiling: TxCeiling,
+    mounting: W,
+}
+
+/// The verdict for one band, reasons in the precedence of [`DownReason`]; `mounting` is the band's
+/// own mounting check (A1, A4).
+fn band_verdict<W>(
     band: Band,
     input: &BandInput,
     provisioning: &Result<Provisioned, NonEmpty<MissingItem>>,
     node: &files::NodeSection,
     profile: &Profile,
-) -> Result<(Provisioned, BandSettings, TxCeiling), DownReason> {
+    mounting: impl FnOnce(Option<Mounting>) -> Result<W, DownReason>,
+) -> Result<Checked<W>, DownReason> {
     if !input.enabled {
         return Err(DownReason::DisabledInImage);
     }
@@ -485,16 +598,7 @@ fn band_verdict(
         (CallsignId::Required, None) => return Err(DownReason::CallsignRequired),
         (CallsignId::Required, Some(_)) | (CallsignId::NotRequired, _) => {}
     }
-    match (band, node.mounting) {
-        // 05 §5.4: without a mounting, mesh24 runs and mesh5 stays down.
-        (Band::Mesh5, None) => return Err(DownReason::MountingUnset),
-        (Band::Mesh24, None) => {}
-        (band, Some(mounting)) => {
-            if !profile.mountings().allows(mounting, band) {
-                return Err(DownReason::MountingForbids(mounting));
-            }
-        }
-    }
+    let mounting = mounting(node.mounting)?;
     let settings = input.settings;
     let negative_gain = settings.antenna_gain < A6_MIN_GAIN;
     let negative_loss = settings.feed_loss < A6_MIN_FEED_LOSS;
@@ -515,7 +619,38 @@ fn band_verdict(
         settings.tx_request,
     )
     .map_err(DownReason::TxPowerBelowMinimum)?;
-    Ok((provisioned.clone(), settings, tx_ceiling))
+    Ok(Checked {
+        provisioned: provisioned.clone(),
+        settings,
+        tx_ceiling,
+        mounting,
+    })
+}
+
+/// A4 for `mesh24`: without a mounting it runs (05 §5.4); with one, the profile's table decides.
+const fn mesh24_mounting(mounting: Option<Mounting>, profile: &Profile) -> Result<(), DownReason> {
+    match mounting {
+        None => Ok(()),
+        Some(mounting) if profile.mountings().allows(mounting, Band::Mesh24) => Ok(()),
+        Some(mounting) => Err(DownReason::MountingForbids(mounting)),
+    }
+}
+
+/// A1 and A4 for `mesh5`: it runs on a `ground` node only (05 §5 step 3), and only if the profile's
+/// table allows it there. The [`Ground`] it gives is the only way to one.
+const fn mesh5_mounting(
+    mounting: Option<Mounting>,
+    profile: &Profile,
+) -> Result<Ground, DownReason> {
+    match mounting {
+        None => Err(DownReason::MountingUnset),
+        // 5470–5725 MHz: "use for UAS ... not permitted" (05 §3.2), whatever a profile's table says.
+        Some(Mounting::Uas) => Err(DownReason::MountingForbids(Mounting::Uas)),
+        Some(Mounting::Ground) if profile.mountings().allows(Mounting::Ground, Band::Mesh5) => {
+            Ok(Ground::new())
+        }
+        Some(Mounting::Ground) => Err(DownReason::MountingForbids(Mounting::Ground)),
+    }
 }
 
 #[cfg(test)]
