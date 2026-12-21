@@ -386,15 +386,23 @@ impl From<Seconds> for Duration {
     }
 }
 
-/// A time in seconds above 0. TOML fields `*_s` that cannot be 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// A time above 0. TOML fields `*_s` that cannot be 0, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "f64")]
-pub(super) struct PositiveSeconds(Duration);
+pub struct PositiveSeconds(Duration);
 
 /// A number of seconds that is not above 0, or too large for a `Duration`.
 #[derive(Debug, Clone, Copy, PartialEq, Error)]
 #[error("{0} is not a number of seconds above 0")]
-pub(super) struct PositiveSecondsError(f64);
+pub struct PositiveSecondsError(f64);
+
+impl PositiveSeconds {
+    /// The time.
+    #[must_use]
+    pub const fn get(self) -> Duration {
+        self.0
+    }
+}
 
 impl TryFrom<f64> for PositiveSeconds {
     type Error = PositiveSecondsError;

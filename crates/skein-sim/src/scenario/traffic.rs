@@ -12,10 +12,59 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Unexpected, Visitor};
 use skein_common::config::NodeId;
+use skein_common::name::{TextForm, UnknownName};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::events::Capabilities;
 use super::values::PositiveSeconds;
+
+/// A traffic kind. The text form is its name in a scenario file (`kind = "…"`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub enum TrafficKind {
+    /// [`Traffic::Ptt`].
+    #[strum(to_string = "ptt")]
+    Ptt,
+    /// [`Traffic::Cot`].
+    #[strum(to_string = "cot")]
+    Cot,
+    /// [`Traffic::Geochat`].
+    #[strum(to_string = "geochat")]
+    Geochat,
+    /// [`Traffic::VideoSource`].
+    #[strum(to_string = "video_source")]
+    VideoSource,
+    /// [`Traffic::VideoSubscribe`].
+    #[strum(to_string = "video_subscribe")]
+    VideoSubscribe,
+    /// [`Traffic::Bulk`].
+    #[strum(to_string = "bulk")]
+    Bulk,
+    /// [`Traffic::Internet`].
+    #[strum(to_string = "internet")]
+    Internet,
+    /// [`Traffic::TcpTls`].
+    #[strum(to_string = "tcp_tls")]
+    TcpTls,
+}
+
+impl TextForm for TrafficKind {
+    const WHAT: &'static str = "traffic kind";
+}
 
 /// Lowest talkgroup (04 §9: talkgroup n → RTP 239.73.16.n).
 const TALKGROUP_MIN: u8 = 1;
@@ -81,9 +130,9 @@ impl fmt::Display for NodeSet {
     }
 }
 
-/// Where a TLS session goes.
+/// Where a TLS session goes, as a scenario writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Destination {
+pub(super) enum Destination {
     /// A node's EUD.
     Node(NodeId),
     /// The TLS test server of the "internet" namespace (08 §2.1), through a gateway.
@@ -123,11 +172,83 @@ impl<'de> Deserialize<'de> for Destination {
     }
 }
 
-impl fmt::Display for Destination {
+/// How a PTT flow talks: bursts of `burst`, one starting every `every`, which is longer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PttTiming {
+    burst: PositiveSeconds,
+    every: PositiveSeconds,
+}
+
+impl PttTiming {
+    /// Bursts of `burst` every `every`; `None` unless the burst is the shorter.
+    #[must_use]
+    pub fn new(burst: PositiveSeconds, every: PositiveSeconds) -> Option<Self> {
+        (burst < every).then_some(Self { burst, every })
+    }
+
+    /// How long each burst lasts.
+    #[must_use]
+    pub const fn burst(self) -> Duration {
+        self.burst.get()
+    }
+
+    /// How often a burst starts.
+    #[must_use]
+    pub const fn every(self) -> Duration {
+        self.every.get()
+    }
+}
+
+/// A flow from one node's EUD to another's: two different nodes, in this direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Directed {
+    from: NodeId,
+    to: NodeId,
+}
+
+impl Directed {
+    /// From `from` to `to`; `None` if they are the same node.
+    #[must_use]
+    pub fn new(from: NodeId, to: NodeId) -> Option<Self> {
+        (from != to).then_some(Self { from, to })
+    }
+
+    /// The sending end.
+    #[must_use]
+    pub const fn from_node(self) -> NodeId {
+        self.from
+    }
+
+    /// The receiving end.
+    #[must_use]
+    pub const fn to_node(self) -> NodeId {
+        self.to
+    }
+}
+
+impl fmt::Display for Directed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "from node {} to node {}", self.from, self.to)
+    }
+}
+
+/// TCP + TLS sessions (T25): to another node's EUD, or to the internet through a gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsSessions {
+    /// Between two EUDs.
+    ToNode(Directed),
+    /// To the TLS test server of the "internet" namespace (08 §2.1).
+    ToInternet {
+        /// The client.
+        from: NodeId,
+    },
+}
+
+impl fmt::Display for TlsSessions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Node(node) => write!(f, "node {node}"),
-            Self::Internet => f.write_str("the internet"),
+            Self::ToNode(directed) => write!(f, "{directed}"),
+            Self::ToInternet { from } => write!(f, "from node {from} to the internet"),
         }
     }
 }
@@ -141,10 +262,8 @@ pub enum Traffic {
         talkgroup: Talkgroup,
         /// Who talks.
         talkers: NodeSet,
-        /// How long each burst lasts.
-        burst: Duration,
-        /// How often a burst starts; longer than a burst.
-        every: Duration,
+        /// How long and how often.
+        timing: PttTiming,
     },
     /// CoT situational awareness from these nodes' EUDs.
     Cot {
@@ -169,39 +288,29 @@ pub enum Traffic {
         source: NodeId,
     },
     /// Bulk data from one EUD to another (CS1, capped).
-    Bulk {
-        /// The sender.
-        from: NodeId,
-        /// The receiver.
-        to: NodeId,
-    },
+    Bulk(Directed),
     /// An EUD's internet traffic through a gateway.
     Internet {
         /// The sender.
         from: NodeId,
     },
     /// TCP + TLS sessions (T25).
-    TcpTls {
-        /// The client.
-        from: NodeId,
-        /// The server.
-        to: Destination,
-    },
+    TcpTls(TlsSessions),
 }
 
 impl Traffic {
-    /// The traffic kind's name in a scenario file.
+    /// The flow's kind.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub const fn kind(&self) -> TrafficKind {
         match self {
-            Self::Ptt { .. } => "ptt",
-            Self::Cot { .. } => "cot",
-            Self::Geochat { .. } => "geochat",
-            Self::VideoSource { .. } => "video_source",
-            Self::VideoSubscribe { .. } => "video_subscribe",
-            Self::Bulk { .. } => "bulk",
-            Self::Internet { .. } => "internet",
-            Self::TcpTls { .. } => "tcp_tls",
+            Self::Ptt { .. } => TrafficKind::Ptt,
+            Self::Cot { .. } => TrafficKind::Cot,
+            Self::Geochat { .. } => TrafficKind::Geochat,
+            Self::VideoSource { .. } => TrafficKind::VideoSource,
+            Self::VideoSubscribe { .. } => TrafficKind::VideoSubscribe,
+            Self::Bulk(_) => TrafficKind::Bulk,
+            Self::Internet { .. } => TrafficKind::Internet,
+            Self::TcpTls(_) => TrafficKind::TcpTls,
         }
     }
 }
@@ -213,27 +322,27 @@ impl fmt::Display for Traffic {
             Self::Ptt {
                 talkgroup,
                 talkers,
-                burst,
-                every,
+                timing,
             } => write!(
                 f,
                 "{kind} on {talkgroup}: talkers {talkers}, {} s every {} s",
-                burst.as_secs_f64(),
-                every.as_secs_f64()
+                timing.burst().as_secs_f64(),
+                timing.every().as_secs_f64()
             ),
             Self::Cot { from } | Self::Geochat { from } => write!(f, "{kind} from {from}"),
             Self::VideoSource { node } => write!(f, "{kind} on node {node}"),
             Self::VideoSubscribe { node, source } => {
                 write!(f, "{kind}: node {node} watches node {source}")
             }
-            Self::Bulk { from, to } => write!(f, "{kind} from node {from} to node {to}"),
+            Self::Bulk(directed) => write!(f, "{kind} {directed}"),
             Self::Internet { from } => write!(f, "{kind} from node {from}"),
-            Self::TcpTls { from, to } => write!(f, "{kind} from node {from} to {to}"),
+            Self::TcpTls(sessions) => write!(f, "{kind} {sessions}"),
         }
     }
 }
 
-/// A `[[traffic]]` table as serde reads it: the kind, then the fields of that kind.
+/// A `[[traffic]]` table as serde reads it: the kind, then the fields of that kind. The names are
+/// [`TrafficKind`]'s text forms (a test reads every kind).
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum RawTraffic {
@@ -303,12 +412,12 @@ pub enum TrafficProblem {
     NotANode(NodeId),
     /// A list of nodes that is empty.
     #[error("{0}: the list of nodes is empty")]
-    NoNodes(&'static str),
+    NoNodes(TrafficKind),
     /// A node twice in one list.
     #[error("{kind}: node {node} is listed twice")]
     Repeated {
         /// The traffic kind.
-        kind: &'static str,
+        kind: TrafficKind,
         /// The node.
         node: NodeId,
     },
@@ -316,7 +425,7 @@ pub enum TrafficProblem {
     #[error("{kind}: from node {node} to itself")]
     ToItself {
         /// The traffic kind.
-        kind: &'static str,
+        kind: TrafficKind,
         /// The node.
         node: NodeId,
     },
@@ -327,13 +436,16 @@ pub enum TrafficProblem {
     #[error("{kind}: node {node} has no eud")]
     NoEud {
         /// The traffic kind.
-        kind: &'static str,
+        kind: TrafficKind,
         /// The node.
         node: NodeId,
     },
-    /// Internet traffic in a scenario without a gateway.
-    #[error("{0}: the scenario has no gateway (gateway.uplink_enabled = true)")]
-    NoGateway(&'static str),
+    /// Internet traffic in a scenario without a gateway in every run.
+    #[error(
+        "{0}: the scenario has no gateway in every run (gateway.uplink_enabled = true on a \
+         [[nodes]] entry or a group of a fixed count)"
+    )]
+    NoGateway(TrafficKind),
     /// A subscription to a node that is not a video source.
     #[error("video_subscribe: node {0} is not a video_source")]
     NotAVideoSource(NodeId),
@@ -360,13 +472,22 @@ impl TrafficProblem {
     }
 }
 
+/// Whether every run of the scenario has a gateway, which flows to the internet need (ADR-092).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Gateways {
+    /// A `[[nodes]]` entry or a group of a fixed count is one: every run has it.
+    InEveryRun,
+    /// None, or only in groups that take a share of the rest, which may be none.
+    NotInEveryRun,
+}
+
 /// Turns raw flows into flows, checked against the scenario's nodes. Each flow comes with an
 /// index of the caller's (its span); every problem is returned with its flow's index.
 pub(super) fn check_traffic<I: Clone>(
     raw: Vec<(I, RawTraffic)>,
     nodes: &BTreeMap<NodeId, Capabilities>,
+    gateways: Gateways,
 ) -> (Vec<Traffic>, Vec<(I, TrafficProblem)>) {
-    let gateway = nodes.values().any(|c| c.gateway);
     let mut sources = BTreeSet::new();
     let mut flows = Vec::new();
     let mut problems = Vec::new();
@@ -376,7 +497,7 @@ pub(super) fn check_traffic<I: Clone>(
             nodes,
             problems: Vec::new(),
         };
-        let flow = check.flow(raw, gateway, &mut sources);
+        let flow = check.flow(raw, gateways, &mut sources);
         if let Some(Traffic::VideoSubscribe { source, .. }) = &flow {
             subscriptions.push((index.clone(), *source));
         }
@@ -392,6 +513,15 @@ pub(super) fn check_traffic<I: Clone>(
     (flows, problems)
 }
 
+/// Where a flow's node takes part: on the node itself, or at its EUD, which it then needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum At {
+    /// On the node (PTT, a camera).
+    Node,
+    /// At the node's EUD, for a flow of this kind (08 §2.1).
+    Eud(TrafficKind),
+}
+
 /// The checks of one flow, collecting its problems.
 struct Check<'a> {
     nodes: &'a BTreeMap<NodeId, Capabilities>,
@@ -403,31 +533,30 @@ impl Check<'_> {
     fn flow(
         &mut self,
         raw: RawTraffic,
-        gateway: bool,
+        gateways: Gateways,
         sources: &mut BTreeSet<NodeId>,
     ) -> Option<Traffic> {
         let flow = match raw {
             RawTraffic::Ptt(p) => {
-                let talkers = self.set("ptt", p.talkers, false)?;
-                let (burst, every) = (Duration::from(p.burst_s), Duration::from(p.every_s));
-                if burst >= every {
+                let talkers = self.set(TrafficKind::Ptt, p.talkers, At::Node);
+                let timing = PttTiming::new(p.burst_s, p.every_s);
+                if timing.is_none() {
                     self.problems.push(TrafficProblem::BurstNotShorter);
                 }
                 Traffic::Ptt {
                     talkgroup: p.talkgroup,
-                    talkers,
-                    burst,
-                    every,
+                    talkers: talkers?,
+                    timing: timing?,
                 }
             }
             RawTraffic::Cot(c) => Traffic::Cot {
-                from: self.set("cot", c.from, true)?,
+                from: self.set(TrafficKind::Cot, c.from, At::Eud(TrafficKind::Cot))?,
             },
             RawTraffic::Geochat(c) => Traffic::Geochat {
-                from: self.set("geochat", c.from, true)?,
+                from: self.set(TrafficKind::Geochat, c.from, At::Eud(TrafficKind::Geochat))?,
             },
             RawTraffic::VideoSource(v) => {
-                self.node(v.node, None);
+                self.node(v.node, At::Node);
                 if !sources.insert(v.node) {
                     self.problems
                         .push(TrafficProblem::SecondVideoSource(v.node));
@@ -435,76 +564,74 @@ impl Check<'_> {
                 Traffic::VideoSource { node: v.node }
             }
             RawTraffic::VideoSubscribe(s) => {
-                self.node(s.node, Some("video_subscribe"));
-                self.node(s.source, None);
+                self.node(s.node, At::Eud(TrafficKind::VideoSubscribe));
+                self.node(s.source, At::Node);
                 Traffic::VideoSubscribe {
                     node: s.node,
                     source: s.source,
                 }
             }
-            RawTraffic::Bulk(b) => {
-                self.pair("bulk", b.from, b.to);
-                Traffic::Bulk {
-                    from: b.from,
-                    to: b.to,
-                }
-            }
+            RawTraffic::Bulk(b) => Traffic::Bulk(self.directed(TrafficKind::Bulk, b.from, b.to)?),
             RawTraffic::Internet(i) => {
-                self.node(i.from, Some("internet"));
-                if !gateway {
-                    self.problems.push(TrafficProblem::NoGateway("internet"));
-                }
+                self.internet(TrafficKind::Internet, i.from, gateways);
                 Traffic::Internet { from: i.from }
             }
-            RawTraffic::TcpTls(s) => {
-                match s.to {
-                    Destination::Node(to) => self.pair("tcp_tls", s.from, to),
-                    Destination::Internet => {
-                        self.node(s.from, Some("tcp_tls"));
-                        if !gateway {
-                            self.problems.push(TrafficProblem::NoGateway("tcp_tls"));
-                        }
-                    }
+            RawTraffic::TcpTls(s) => Traffic::TcpTls(match s.to {
+                Destination::Node(to) => {
+                    TlsSessions::ToNode(self.directed(TrafficKind::TcpTls, s.from, to)?)
                 }
-                Traffic::TcpTls {
-                    from: s.from,
-                    to: s.to,
+                Destination::Internet => {
+                    self.internet(TrafficKind::TcpTls, s.from, gateways);
+                    TlsSessions::ToInternet { from: s.from }
                 }
-            }
+            }),
         };
         Some(flow)
     }
 
-    /// Checks that `node` is one of the `[[nodes]]` and, for a flow at its EUD (`eud_kind`), has
-    /// an EUD.
-    fn node(&mut self, node: NodeId, eud_kind: Option<&'static str>) {
-        match (self.nodes.get(&node), eud_kind) {
+    /// Checks that `node` is one of the `[[nodes]]` and, for a flow at its EUD, has an EUD.
+    fn node(&mut self, node: NodeId, at: At) {
+        match (self.nodes.get(&node), at) {
             (None, _) => self.problems.push(TrafficProblem::NotANode(node)),
-            (Some(c), Some(kind)) if c.eud.is_none() => {
+            (Some(c), At::Eud(kind)) if c.eud.is_none() => {
                 self.problems.push(TrafficProblem::NoEud { kind, node });
             }
-            (Some(_), _) => {}
+            (Some(_), At::Eud(_) | At::Node) => {}
         }
     }
 
-    /// Checks a flow between two EUDs.
-    fn pair(&mut self, kind: &'static str, from: NodeId, to: NodeId) {
-        if from == to {
+    /// A flow from an EUD to the internet: it needs a gateway in every run.
+    fn internet(&mut self, kind: TrafficKind, from: NodeId, gateways: Gateways) {
+        self.node(from, At::Eud(kind));
+        match gateways {
+            Gateways::InEveryRun => {}
+            Gateways::NotInEveryRun => self.problems.push(TrafficProblem::NoGateway(kind)),
+        }
+    }
+
+    /// A flow between two EUDs; `None` from a node to itself, which is checked once.
+    fn directed(&mut self, kind: TrafficKind, from: NodeId, to: NodeId) -> Option<Directed> {
+        let Some(directed) = Directed::new(from, to) else {
             self.problems
                 .push(TrafficProblem::ToItself { kind, node: from });
-        }
-        self.node(from, Some(kind));
-        self.node(to, Some(kind));
+            self.node(from, At::Eud(kind));
+            return None;
+        };
+        self.node(from, At::Eud(kind));
+        self.node(to, At::Eud(kind));
+        Some(directed)
     }
 
-    /// A list of distinct nodes, at least one, each at its EUD if `at_eud`.
-    fn set(&mut self, kind: &'static str, nodes: Vec<NodeId>, at_eud: bool) -> Option<NodeSet> {
+    /// A list of distinct nodes, at least one, each taking part `at`. A node listed again is
+    /// reported once, as listed twice.
+    fn set(&mut self, kind: TrafficKind, nodes: Vec<NodeId>, at: At) -> Option<NodeSet> {
         let mut set = BTreeSet::new();
         for node in nodes {
             if !set.insert(node) {
                 self.problems.push(TrafficProblem::Repeated { kind, node });
+                continue;
             }
-            self.node(node, at_eud.then_some(kind));
+            self.node(node, at);
         }
         if set.is_empty() {
             self.problems.push(TrafficProblem::NoNodes(kind));

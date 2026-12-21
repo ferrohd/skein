@@ -316,8 +316,9 @@ How the parts fit (ADR-091, ADR-092):
     - jammers on one node and band never overlap.
   - **Flows:** besides those shown, `cot` and `geochat` (`from = [nodes]`), `bulk` (`from`, `to`) and `tcp_tls`
     (`from`, `to` = a node or `"internet"`). Flows at an EUD (all but `ptt` and `video_source`) need an `eud` on
-    their nodes; `internet` and `tcp_tls` to `"internet"` need a gateway; a subscription's `source` needs a
-    `video_source`.
+    their nodes; `internet` and `tcp_tls` to `"internet"` need a gateway in every run (a `[[nodes]]` entry or a
+    group of a fixed `count` with `gateway.uplink_enabled = true`, which must be a boolean); a subscription's
+    `source` needs a `video_source`.
 - **Defaults:** a route starts at `offset_s = 0` unless given, and an EUD sends IGMP unless `igmp = false`. The mesh
   passphrase is never in a scenario: the testbed makes one per run (S2.02). t = 0 is the start of the run.
 - **Arriving later:** anything not described here is refused as unknown until its task adds it:

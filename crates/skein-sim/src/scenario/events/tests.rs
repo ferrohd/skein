@@ -98,7 +98,7 @@ fn an_eud_is_attached_only_when_detached_and_the_reverse() {
             (Detached, EudChange::Attach, Some(Attached)),
             (Detached, EudChange::Detach, None),
         ],
-        eud_after,
+        EudLink::after,
     );
 }
 
@@ -534,6 +534,132 @@ fn every_event_kind_reads_into_its_action_in_time_order() {
     );
     let run = scenario.default_run();
     assert_eq!(run.events(), scenario.events());
+    // Every kind's text form is the name the file used for it.
+    let kinds: Vec<String> = scenario
+        .events()
+        .iter()
+        .map(|e| e.action.kind().to_string())
+        .collect();
+    let mut read: Vec<&str> = events
+        .iter()
+        .map(|table| {
+            table
+                .lines()
+                .find_map(|line| line.strip_prefix("kind = \""))
+                .and_then(|rest| rest.strip_suffix('"'))
+                .expect("a kind line")
+        })
+        .collect();
+    let mut kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+    read.sort_unstable();
+    kinds.sort_unstable();
+    assert_eq!(kinds, read);
+}
+
+/// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
+fn event_kind_index(kind: EventKind) -> usize {
+    match kind {
+        EventKind::NodeDown => 0,
+        EventKind::NodeUp => 1,
+        EventKind::Crash => 2,
+        EventKind::Reboot => 3,
+        EventKind::Radar => 4,
+        EventKind::UplinkDown => 5,
+        EventKind::UplinkUp => 6,
+        EventKind::UplinkUnreachable => 7,
+        EventKind::EudAttach => 8,
+        EventKind::EudDetach => 9,
+        EventKind::LinkCut => 10,
+        EventKind::LinkRestore => 11,
+        EventKind::LinkDegrade => 12,
+        EventKind::JamBand => 13,
+    }
+}
+
+#[test]
+fn every_event_kind_is_read_by_its_name_and_printed_with_it() {
+    for (i, &kind) in EventKind::VARIANTS.iter().enumerate() {
+        assert_eq!(event_kind_index(kind), i, "EventKind::VARIANTS order");
+    }
+    skein_common::name::assert_text_forms::<EventKind>(&[
+        "node_down",
+        "node_up",
+        "crash",
+        "reboot",
+        "radar",
+        "uplink_down",
+        "uplink_up",
+        "uplink_unreachable",
+        "eud_attach",
+        "eud_detach",
+        "link_cut",
+        "link_restore",
+        "link_degrade",
+        "jam_band",
+    ]);
+    // The parser's names (serde) are the same: each kind's minimal table reads into its kind.
+    for &kind in EventKind::VARIANTS {
+        let table = match kind {
+            EventKind::LinkCut | EventKind::LinkRestore | EventKind::LinkDegrade => {
+                format!("kind = \"{kind}\"\nat_s = 1\nnodes = [1, 2]\n")
+            }
+            EventKind::JamBand => {
+                format!("kind = \"{kind}\"\nat_s = 1\nnode = 1\nband = \"mesh5\"\n")
+            }
+            EventKind::NodeDown
+            | EventKind::NodeUp
+            | EventKind::Crash
+            | EventKind::Reboot
+            | EventKind::Radar
+            | EventKind::UplinkDown
+            | EventKind::UplinkUp
+            | EventKind::UplinkUnreachable
+            | EventKind::EudAttach
+            | EventKind::EudDetach => format!("kind = \"{kind}\"\nat_s = 1\nnode = 1\n"),
+        };
+        let raw: RawEvent = toml::from_str(&table).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        let event = Event::try_from(raw).expect("valid");
+        assert_eq!(event.action.kind(), kind);
+    }
+}
+
+#[test]
+fn a_jammer_lasts_more_than_no_time_or_until_the_end() {
+    let start = Duration::from_secs(10);
+    let length = PositiveSeconds::try_from(2.5).expect("above 0");
+    assert_eq!(
+        JamLength::For(length).end(start),
+        Some(Duration::from_millis(12_500))
+    );
+    assert_eq!(JamLength::UntilTheEnd.end(start), None);
+    assert!(PositiveSeconds::try_from(0.0).is_err());
+}
+
+#[test]
+fn a_timeline_is_in_time_order_and_file_order_within_a_time() {
+    let event = |at: u64, node: u8| Event {
+        at: Duration::from_secs(at),
+        action: Action::Radar { node: id(node) },
+    };
+    let sorted = Sorted::new(vec![
+        ("a", event(5, 1)),
+        ("b", event(1, 2)),
+        ("c", event(5, 3)),
+        ("d", event(0, 4)),
+    ]);
+    let timeline = Timeline::from(sorted);
+    let nodes: Vec<u8> = timeline
+        .iter()
+        .map(|e| match e.action {
+            Action::Radar { node } => node.get(),
+            Action::Power { .. }
+            | Action::Uplink { .. }
+            | Action::Eud { .. }
+            | Action::Link { .. }
+            | Action::Jam { .. } => unreachable!("only radar here"),
+        })
+        .collect();
+    assert_eq!(nodes, [4, 2, 1, 3]);
 }
 
 #[test]

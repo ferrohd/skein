@@ -7,15 +7,82 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Deref;
 use std::time::Duration;
 
 use serde::Deserialize;
 use skein_common::config::NodeId;
-use skein_common::regulatory::Band;
-use strum::VariantArray;
+use skein_common::name::{TextForm, UnknownName};
+use skein_common::regulatory::{Band, Mounting};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use super::model::EudLink;
 use super::values::{PositiveSeconds, Seconds};
+
+/// An event kind. The text form is its name in a scenario file (`kind = "…"`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub enum EventKind {
+    /// [`PowerChange::Down`].
+    #[strum(to_string = "node_down")]
+    NodeDown,
+    /// [`PowerChange::Up`].
+    #[strum(to_string = "node_up")]
+    NodeUp,
+    /// [`PowerChange::Crash`].
+    #[strum(to_string = "crash")]
+    Crash,
+    /// [`PowerChange::Reboot`].
+    #[strum(to_string = "reboot")]
+    Reboot,
+    /// [`Action::Radar`].
+    #[strum(to_string = "radar")]
+    Radar,
+    /// [`UplinkChange::Down`].
+    #[strum(to_string = "uplink_down")]
+    UplinkDown,
+    /// [`UplinkChange::Up`].
+    #[strum(to_string = "uplink_up")]
+    UplinkUp,
+    /// [`UplinkChange::Unreachable`].
+    #[strum(to_string = "uplink_unreachable")]
+    UplinkUnreachable,
+    /// [`EudChange::Attach`].
+    #[strum(to_string = "eud_attach")]
+    EudAttach,
+    /// [`EudChange::Detach`].
+    #[strum(to_string = "eud_detach")]
+    EudDetach,
+    /// [`LinkChange::Cut`].
+    #[strum(to_string = "link_cut")]
+    LinkCut,
+    /// [`LinkChange::Restore`].
+    #[strum(to_string = "link_restore")]
+    LinkRestore,
+    /// [`LinkChange::Degrade`].
+    #[strum(to_string = "link_degrade")]
+    LinkDegrade,
+    /// [`Action::Jam`].
+    #[strum(to_string = "jam_band")]
+    JamBand,
+}
+
+impl TextForm for EventKind {
+    const WHAT: &'static str = "event kind";
+}
 
 /// Something that happens at a time of the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,38 +138,57 @@ pub enum Action {
         node: NodeId,
         /// The band.
         band: Band,
-        /// How long; `None`: until the run ends.
-        duration: Option<Duration>,
+        /// How long.
+        length: JamLength,
     },
 }
 
+/// How long a jammer lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JamLength {
+    /// This long, more than no time.
+    For(PositiveSeconds),
+    /// Until the run ends.
+    UntilTheEnd,
+}
+
+impl JamLength {
+    /// The end of a jammer that starts at `start`; `None`: the end of the run.
+    const fn end(self, start: Duration) -> Option<Duration> {
+        match self {
+            Self::For(length) => Some(start.saturating_add(length.get())),
+            Self::UntilTheEnd => None,
+        }
+    }
+}
+
 impl Action {
-    /// The event kind's name in a scenario file.
+    /// The event's kind.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub const fn kind(&self) -> EventKind {
         match self {
             Self::Power { change, .. } => match change {
-                PowerChange::Down => "node_down",
-                PowerChange::Up => "node_up",
-                PowerChange::Crash => "crash",
-                PowerChange::Reboot => "reboot",
+                PowerChange::Down => EventKind::NodeDown,
+                PowerChange::Up => EventKind::NodeUp,
+                PowerChange::Crash => EventKind::Crash,
+                PowerChange::Reboot => EventKind::Reboot,
             },
-            Self::Radar { .. } => "radar",
+            Self::Radar { .. } => EventKind::Radar,
             Self::Uplink { change, .. } => match change {
-                UplinkChange::Down => "uplink_down",
-                UplinkChange::Up => "uplink_up",
-                UplinkChange::Unreachable => "uplink_unreachable",
+                UplinkChange::Down => EventKind::UplinkDown,
+                UplinkChange::Up => EventKind::UplinkUp,
+                UplinkChange::Unreachable => EventKind::UplinkUnreachable,
             },
             Self::Eud { change, .. } => match change {
-                EudChange::Attach => "eud_attach",
-                EudChange::Detach => "eud_detach",
+                EudChange::Attach => EventKind::EudAttach,
+                EudChange::Detach => EventKind::EudDetach,
             },
             Self::Link { change, .. } => match change {
-                LinkChange::Cut => "link_cut",
-                LinkChange::Restore => "link_restore",
-                LinkChange::Degrade => "link_degrade",
+                LinkChange::Cut => EventKind::LinkCut,
+                LinkChange::Restore => EventKind::LinkRestore,
+                LinkChange::Degrade => EventKind::LinkDegrade,
             },
-            Self::Jam { .. } => "jam_band",
+            Self::Jam { .. } => EventKind::JamBand,
         }
     }
 }
@@ -116,15 +202,11 @@ impl fmt::Display for Action {
             | Self::Uplink { node, .. }
             | Self::Eud { node, .. } => write!(f, "{kind} on node {node}"),
             Self::Link { link, bands, .. } => write!(f, "{kind} {link} on {bands}"),
-            Self::Jam {
-                node,
-                band,
-                duration,
-            } => {
+            Self::Jam { node, band, length } => {
                 write!(f, "{kind} on node {node}, {band}")?;
-                match duration {
-                    Some(d) => write!(f, ", for {} s", d.as_secs_f64()),
-                    None => f.write_str(", until the end"),
+                match length {
+                    JamLength::For(d) => write!(f, ", for {} s", d.get().as_secs_f64()),
+                    JamLength::UntilTheEnd => f.write_str(", until the end"),
                 }
             }
         }
@@ -134,6 +216,48 @@ impl fmt::Display for Action {
 impl fmt::Display for Event {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} s: {}", self.at.as_secs_f64(), self.action)
+    }
+}
+
+/// A run's events in time order, file order within a time: sorted when made, from the checked
+/// list of the scenario's events.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Timeline(Vec<Event>);
+
+impl Deref for Timeline {
+    type Target = [Event];
+
+    fn deref(&self) -> &[Event] {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a Timeline {
+    type Item = &'a Event;
+    type IntoIter = std::slice::Iter<'a, Event>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+/// Events, each with an index of the caller's (its span), in time order and file order within a
+/// time: what [`check_timeline`] reads.
+#[derive(Debug)]
+pub(super) struct Sorted<I>(Vec<(I, Event)>);
+
+impl<I> Sorted<I> {
+    /// `events`, in file order, put in time order.
+    pub(super) fn new(mut events: Vec<(I, Event)>) -> Self {
+        // A stable sort keeps the file's order among events at the same time.
+        events.sort_by_key(|(_, event)| event.at);
+        Self(events)
+    }
+}
+
+impl<I> From<Sorted<I>> for Timeline {
+    fn from(Sorted(events): Sorted<I>) -> Self {
+        Self(events.into_iter().map(|(_, event)| event).collect())
     }
 }
 
@@ -304,13 +428,15 @@ pub enum EudChange {
     Detach,
 }
 
-/// The state of an EUD's link after `change`; `None` when the change cannot happen in `link`.
-#[must_use]
-pub(crate) const fn eud_after(link: EudLink, change: EudChange) -> Option<EudLink> {
-    match (link, change) {
-        (EudLink::Detached, EudChange::Attach) => Some(EudLink::Attached),
-        (EudLink::Attached, EudChange::Detach) => Some(EudLink::Detached),
-        (EudLink::Attached, EudChange::Attach) | (EudLink::Detached, EudChange::Detach) => None,
+impl EudLink {
+    /// The state after `change`; `None` when the change cannot happen in this state.
+    #[must_use]
+    pub const fn after(self, change: EudChange) -> Option<Self> {
+        match (self, change) {
+            (Self::Detached, EudChange::Attach) => Some(Self::Attached),
+            (Self::Attached, EudChange::Detach) => Some(Self::Detached),
+            (Self::Attached, EudChange::Attach) | (Self::Detached, EudChange::Detach) => None,
+        }
     }
 }
 
@@ -360,20 +486,8 @@ impl LinkState {
     }
 }
 
-/// A band by its name in a scenario file.
-#[derive(Debug, Clone, Copy, Deserialize)]
-#[serde(try_from = "String")]
-pub(super) struct BandName(pub(super) Band);
-
-impl TryFrom<String> for BandName {
-    type Error = skein_common::name::UnknownName;
-
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        name.parse().map(Self)
-    }
-}
-
-/// An `[[events]]` table as serde reads it: the kind, then the fields of that kind.
+/// An `[[events]]` table as serde reads it: the kind, then the fields of that kind. The names are
+/// [`EventKind`]'s text forms (a test reads every kind).
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum RawEvent {
@@ -407,7 +521,7 @@ pub(super) struct OnNode {
 pub(super) struct OnLink {
     at_s: Seconds,
     nodes: [NodeId; 2],
-    band: Option<BandName>,
+    band: Option<Band>,
 }
 
 /// A jammer near a node on a band.
@@ -416,16 +530,12 @@ pub(super) struct OnLink {
 pub(super) struct OnBand {
     at_s: Seconds,
     node: NodeId,
-    band: BandName,
+    band: Band,
     duration_s: Option<PositiveSeconds>,
 }
 
-/// An event's raw link names one node twice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct SameNodeTwice(pub(super) NodeId);
-
 impl TryFrom<RawEvent> for Event {
-    type Error = SameNodeTwice;
+    type Error = EventProblem;
 
     fn try_from(raw: RawEvent) -> Result<Self, Self::Error> {
         fn on_node(e: OnNode, action: impl FnOnce(NodeId) -> Action) -> Event {
@@ -436,8 +546,8 @@ impl TryFrom<RawEvent> for Event {
         }
         let on_link = |e: OnLink, change| {
             let [a, b] = e.nodes;
-            let link = Link::new(a, b).ok_or(SameNodeTwice(a))?;
-            let bands = e.band.map_or(OnBands::Both, |b| OnBands::One(b.0));
+            let link = Link::new(a, b).ok_or(EventProblem::LinkToItself(a))?;
+            let bands = e.band.map_or(OnBands::Both, OnBands::One);
             Ok(Self {
                 at: e.at_s.into(),
                 action: Action::Link {
@@ -481,8 +591,8 @@ impl TryFrom<RawEvent> for Event {
                 at: e.at_s.into(),
                 action: Action::Jam {
                     node: e.node,
-                    band: e.band.0,
-                    duration: e.duration_s.map(Into::into),
+                    band: e.band,
+                    length: e.duration_s.map_or(JamLength::UntilTheEnd, JamLength::For),
                 },
             },
         })
@@ -492,10 +602,11 @@ impl TryFrom<RawEvent> for Event {
 /// What a node can do, from the scenario: the targets events and traffic may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Capabilities {
-    /// `gateway.uplink_enabled` in its settings.
-    pub(super) gateway: bool,
-    /// `node.mounting = "ground"` in its settings: it runs `mesh5`.
-    pub(super) ground: bool,
+    /// Its uplink at the start: [`Uplink::Up`] for a gateway (`gateway.uplink_enabled`), `None`
+    /// otherwise.
+    pub(super) uplink: Option<Uplink>,
+    /// `node.mounting` in its settings: `mesh5` (radar) needs `ground`.
+    pub(super) mounting: Option<Mounting>,
     /// Its EUD's link at the start, if it has one.
     pub(super) eud: Option<EudLink>,
 }
@@ -521,7 +632,7 @@ pub enum EventProblem {
     #[error("{action}: node {node} is {state}")]
     Power {
         /// The event.
-        action: &'static str,
+        action: EventKind,
         /// The node.
         node: NodeId,
         /// Its power then.
@@ -536,7 +647,7 @@ pub enum EventProblem {
     )]
     NotAGateway {
         /// The event.
-        action: &'static str,
+        action: EventKind,
         /// The node.
         node: NodeId,
     },
@@ -544,7 +655,7 @@ pub enum EventProblem {
     #[error("{action}: the uplink of node {node} is {state}")]
     Uplink {
         /// The event.
-        action: &'static str,
+        action: EventKind,
         /// The gateway.
         node: NodeId,
         /// Its uplink then.
@@ -554,7 +665,7 @@ pub enum EventProblem {
     #[error("{action}: node {node} has no eud")]
     NoEud {
         /// The event.
-        action: &'static str,
+        action: EventKind,
         /// The node.
         node: NodeId,
     },
@@ -562,7 +673,7 @@ pub enum EventProblem {
     #[error("{action}: the EUD of node {node} is {state}")]
     Eud {
         /// The event.
-        action: &'static str,
+        action: EventKind,
         /// The node.
         node: NodeId,
         /// Its link then.
@@ -572,7 +683,7 @@ pub enum EventProblem {
     #[error("{action}: link {link} is {state} on {band}")]
     Link {
         /// The event.
-        action: &'static str,
+        action: EventKind,
         /// The link.
         link: Link,
         /// The band.
@@ -627,15 +738,14 @@ struct NodeState {
     uplink: Option<Uplink>,
     /// `None`: no EUD.
     eud: Option<EudLink>,
-    /// Whether it runs `mesh5`.
-    ground: bool,
+    /// Its mounting, which does not change.
+    mounting: Option<Mounting>,
 }
 
-/// Checks a timeline: every event's targets exist and can take it at its time. `events` are in
-/// time order, file order within a time; each comes with an index of the caller's (its span).
-/// Returns each problem with its event's index.
+/// Checks a timeline: every event's targets exist and can take it at its time. Returns each
+/// problem with its event's index.
 pub(super) fn check_timeline<I: Clone>(
-    events: &[(I, Event)],
+    events: &Sorted<I>,
     end: Duration,
     nodes: &BTreeMap<NodeId, Capabilities>,
 ) -> Vec<(I, EventProblem)> {
@@ -645,9 +755,9 @@ pub(super) fn check_timeline<I: Clone>(
             .map(|(&id, c)| {
                 let state = NodeState {
                     power: Power::Running,
-                    uplink: c.gateway.then_some(Uplink::Up),
+                    uplink: c.uplink,
                     eud: c.eud,
-                    ground: c.ground,
+                    mounting: c.mounting,
                 };
                 (id, state)
             })
@@ -656,7 +766,7 @@ pub(super) fn check_timeline<I: Clone>(
         jams: BTreeMap::new(),
     };
     let mut problems = Vec::new();
-    for (index, event) in events {
+    for (index, event) in &events.0 {
         if event.at >= end {
             problems.push((
                 index.clone(),
@@ -687,8 +797,9 @@ impl World {
             }
             Action::Radar { node } => {
                 let n = self.node(node)?;
-                if !n.ground {
-                    return Err(EventProblem::NoMesh5(node));
+                match n.mounting {
+                    Some(Mounting::Ground) => {}
+                    Some(Mounting::Uas) | None => return Err(EventProblem::NoMesh5(node)),
                 }
                 if n.power != Power::Running {
                     return Err(EventProblem::Power {
@@ -711,7 +822,7 @@ impl World {
             Action::Eud { node, change } => {
                 let n = self.node(node)?;
                 let state = n.eud.ok_or(EventProblem::NoEud { action, node })?;
-                let next = eud_after(state, change).ok_or(EventProblem::Eud {
+                let next = state.after(change).ok_or(EventProblem::Eud {
                     action,
                     node,
                     state,
@@ -744,11 +855,7 @@ impl World {
                 }
                 self.links.extend(next);
             }
-            Action::Jam {
-                node,
-                band,
-                duration,
-            } => {
+            Action::Jam { node, band, length } => {
                 self.node(node)?;
                 let jammed = self
                     .jams
@@ -757,8 +864,7 @@ impl World {
                 if jammed {
                     return Err(EventProblem::JamOverlap { node, band });
                 }
-                let until = duration.map(|d| event.at.saturating_add(d));
-                self.jams.insert((node, band), until);
+                self.jams.insert((node, band), length.end(event.at));
             }
         }
         Ok(())
