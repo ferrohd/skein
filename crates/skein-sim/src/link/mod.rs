@@ -7,15 +7,18 @@
 //! [`budget()`] computes one direction of a link from the band's [`Propagation`](crate::scenario::Propagation),
 //! the two antennas, the transmitter's power and the link's shadowing draw ([`link_draw`]).
 //! [`LinkTable::at`] applies it to every pair of nodes of a run at one time, where their tracks put
-//! them.
+//! them, with what the scenario's events do to the links then ([`Impairments`], ADR-107).
 
 mod budget;
+mod impairments;
 mod shadowing;
 mod table;
 
 pub use budget::{
-    Antenna, Budget, NOISE_LEVEL, NotFinite, Snr, Transmitter, budget, distance, path_loss,
+    Antenna, Budget, Impairment, NOISE_LEVEL, NotFinite, Snr, Transmitter, budget, distance,
+    path_loss,
 };
+pub use impairments::{CUT_SNR, Effect, Impairments};
 pub use shadowing::{StandardNormal, link_draw};
 pub use table::{CardMax, LinkPlan, LinkRow, LinkTable, Outcome, tx_power};
 

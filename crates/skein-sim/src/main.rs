@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use skein_common::config::BandVerdict;
-use skein_sim::link::{LinkTable, Outcome};
+use skein_sim::link::{CUT_SNR, LinkTable, Outcome};
 use skein_sim::scenario::{
     ImageConfig, ImageConfigError, LoadError, NodeCount, Run, Scenario, SizeError, Trajectory,
 };
@@ -328,14 +328,15 @@ fn run_failure(error: &RunError) -> Failure {
         | RunError::MediumStopped {
             teardown: Some(failed),
         }
-        | RunError::Links {
+        | RunError::Play {
             teardown: Some(failed),
             ..
         } => failed.0.iter().map(|e| -> &dyn Error { e }).collect(),
         RunError::Clean(skein_sim::testbed::CleanFailed::Remove(failures)) => {
             failures.iter().map(|e| -> &dyn Error { e }).collect()
         }
-        RunError::NodeSystem(_)
+        RunError::NotYet(_)
+        | RunError::NodeSystem(_)
         | RunError::Image(_)
         | RunError::NodeConfig { .. }
         | RunError::Random(_)
@@ -343,7 +344,7 @@ fn run_failure(error: &RunError) -> Failure {
         | RunError::Connect(_)
         | RunError::Clean(_)
         | RunError::MediumStopped { teardown: None }
-        | RunError::Links { teardown: None, .. } => Vec::new(),
+        | RunError::Play { teardown: None, .. } => Vec::new(),
     };
     for failure in undone {
         text.push_str("\n  also failed: ");
@@ -385,7 +386,8 @@ fn write_links(
 ) -> Result<(), Box<dyn Error>> {
     writeln!(
         out,
-        "links at t = {} s (SNR over 20 MHz; shadowing from seed {}; no card limit, as without radios):",
+        "links at t = {} s (SNR over 20 MHz; shadowing from seed {}; no card limit, as without \
+         radios; the events in force then):",
         at.as_secs_f64(),
         run.seed()
     )?;
@@ -394,11 +396,26 @@ fn write_links(
     }
     for row in &table.rows {
         let outcome = match row.outcome {
-            Outcome::Budget(budget) => format!(
-                "{:>12}  {:>6}",
-                budget.received().to_string(),
-                budget.snr().to_string()
-            ),
+            Outcome::Budget(budget) => {
+                let mut text = format!(
+                    "{:>12}  {:>6}",
+                    budget.received().to_string(),
+                    budget.snr().to_string()
+                );
+                let impairment = budget.impairment();
+                let events: Vec<String> = [
+                    impairment.attenuation.map(|a| format!("degraded by {a}")),
+                    impairment.interference.map(|i| format!("jammed at {i}")),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                if !events.is_empty() {
+                    write!(text, "  ({})", events.join(", "))?;
+                }
+                text
+            }
+            Outcome::Cut => format!("cut: {CUT_SNR}"),
             Outcome::TxPowerAtRunTime => "TX power: the card's limit, known at run time".to_owned(),
             Outcome::OtherChannel => "another channel: no link".to_owned(),
             Outcome::NotFinite => "no finite budget: inputs at the edge of f64".to_owned(),

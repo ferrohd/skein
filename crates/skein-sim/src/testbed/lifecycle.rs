@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Building the testbed and removing it (ADR-090, ADR-093, ADR-096, ADR-098). [`up`] builds a
-//! [`Plan`] in full or removes what it built; only it makes an [`Up`], which [`Up::down`] removes.
+//! [`Plan`] in full or removes what it built; only it makes an [`Up`], which plays the run's
+//! events ([`Up::hold_from`]) and which [`Up::down`] removes.
 //!
 //! The medium comes first: wmediumd runs before any radio exists, so every radio goes through it.
 //! Each radio's `card_max` is read when it is created, before it leaves simhost's namespace, and
@@ -33,18 +34,21 @@ use thiserror::Error;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
-use super::air::{LinkUpdates, follow};
+use super::air::LinkUpdates;
+use super::events::{PlayError, Targets, play};
 use super::netns::NetnsFd;
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
-    Air as _, Containers, Links, Medium, MediumLeftover, MediumWatch, Namespaces, PortError, Radios,
+    Air as _, Containers, Links, Medium, MediumLeftover, MediumWatch, Namespaces, PortError, Radar,
+    Radios,
 };
 use super::wmediumd::WmediumdConfig;
 use crate::link::CardMax;
+use crate::scenario::Timeline;
 
 /// The systems the testbed drives.
 #[derive(Debug)]
-pub struct Ports<R, N, L, M, C> {
+pub struct Ports<R, N, L, M, C, D> {
     /// hwsim radios.
     pub radios: R,
     /// Network namespaces.
@@ -55,6 +59,8 @@ pub struct Ports<R, N, L, M, C> {
     pub medium: M,
     /// The nodes' containers.
     pub containers: C,
+    /// The radios' radar.
+    pub radar: D,
 }
 
 /// A testbed that is up: the medium runs with every link set, every node's namespaces, radios and
@@ -62,13 +68,15 @@ pub struct Ports<R, N, L, M, C> {
 /// error: what it built stays until `skein-sim clean` removes it.
 #[derive(Debug)]
 #[must_use = "the testbed stays up until `down` removes it"]
-pub struct Up<R, N, L, M: Medium, C: Containers> {
-    ports: Ports<R, N, L, M, C>,
+pub struct Up<R, N, L, M: Medium, C: Containers, D> {
+    ports: Ports<R, N, L, M, C, D>,
     built: Built<M::Started, C::Prepared>,
     /// Completes if the medium stops.
     medium: MediumWatch,
     /// The links as set at t = 0, which follow the nodes from then on.
     links: LinkUpdates,
+    /// The run's events.
+    events: Timeline,
     not_down: NotDown,
 }
 
@@ -104,16 +112,17 @@ impl Drop for NotDown {
 /// # Cancel safety
 /// Not cancel-safe: a setup dropped half way leaves what it built (but the radios, which go with
 /// the port's socket) until `skein-sim clean` removes it. `skein-sim run` never drops one.
-pub async fn up<R, N, L, M, C>(
+pub async fn up<R, N, L, M, C, D>(
     plan: &Plan,
-    mut ports: Ports<R, N, L, M, C>,
-) -> Result<Up<R, N, L, M, C>, SetupFailed>
+    mut ports: Ports<R, N, L, M, C, D>,
+) -> Result<Up<R, N, L, M, C, D>, SetupFailed>
 where
     R: Radios + Send,
     N: Namespaces + Send,
     L: Links + Send,
     M: Medium + Send,
     C: Containers + Sync,
+    D: Radar + Send,
 {
     let (started, watch) = match ports.medium.start(&WmediumdConfig::of(plan)).await {
         Ok(started) => started,
@@ -182,6 +191,7 @@ where
         built,
         medium: watch,
         links,
+        events: plan.events().clone(),
         not_down: NotDown,
     })
 }
@@ -194,9 +204,9 @@ struct RadioCards<'a> {
 
 /// Builds one node, recording each namespace it makes in `namespaces`, the node's own first, and
 /// each `card_max` it reads in `radios`.
-async fn build_node<R, N, L, M, C>(
+async fn build_node<R, N, L, M, C, D>(
     node: &NodeBed,
-    ports: &mut Ports<R, N, L, M, C>,
+    ports: &mut Ports<R, N, L, M, C, D>,
     namespaces: &mut Vec<NetnsFd>,
     radios: &mut RadioCards<'_>,
 ) -> Result<(), (Step, PortError)>
@@ -234,9 +244,9 @@ async fn add_namespace<N: Namespaces + Send>(
 
 /// Gives a node whose namespaces exist its radios, moved into `own` once the `card_max` of those
 /// in `radios` is read, and its EUD link to `eud`.
-async fn fill_node<R, N, L, M, C>(
+async fn fill_node<R, N, L, M, C, D>(
     node: &NodeBed,
-    ports: &mut Ports<R, N, L, M, C>,
+    ports: &mut Ports<R, N, L, M, C, D>,
     own: &NetnsFd,
     eud: Option<&(EudVeth, NetnsFd)>,
     radios: &mut RadioCards<'_>,
@@ -313,31 +323,40 @@ async fn prepare_and_boot<C: Containers + Sync>(
     try_join_all(boots).await.map(drop)
 }
 
-impl<R, N, L, M, C> Up<R, N, L, M, C>
+impl<R, N, L, M, C, D> Up<R, N, L, M, C, D>
 where
     R: Radios + Send,
     N: Namespaces + Send,
     L: Links + Send,
     M: Medium + Send,
     C: Containers + Sync,
+    D: Radar + Send,
 {
-    /// What completes if the medium stops while the testbed is up, and the loop that keeps the
-    /// links following the nodes from `start`, the run's t = 0 (ADR-105), which returns only if an
-    /// update fails ([`follow`]).
+    /// What completes if the medium stops while the testbed is up, and the play of the run from
+    /// `start`, its t = 0 (ADR-105): the links following the nodes and the events at their times,
+    /// which returns only if an update or an event fails ([`play`]).
     pub fn hold_from(
         &mut self,
         start: Instant,
     ) -> (
         &mut MediumWatch,
-        impl Future<Output = Result<Infallible, PortError>> + Send + '_,
+        impl Future<Output = Result<Infallible, PlayError>> + Send + '_,
     ) {
         let Self {
+            ports,
             built,
             medium,
             links,
+            events,
             ..
         } = self;
-        (medium, follow(&mut built.medium, links, start))
+        let targets = Targets {
+            links: &mut ports.links,
+            radar: &mut ports.radar,
+            namespaces: &built.namespaces,
+        };
+        let played = play(&mut built.medium, links, events, targets, start);
+        (medium, played)
     }
 
     /// Removes the testbed: the containers, all at once, then the radios, then the namespaces in
@@ -355,6 +374,7 @@ where
             built,
             medium: _,
             links: _,
+            events: _,
             not_down,
         } = self;
         // Removed: nothing to log when the guard goes.
@@ -372,8 +392,8 @@ where
 
 /// Removes what `built` holds: its containers at once, then the radios, then its namespaces in
 /// reverse, then its medium; returns the steps that failed.
-async fn remove<R, N, L, M, C>(
-    ports: Ports<R, N, L, M, C>,
+async fn remove<R, N, L, M, C, D>(
+    ports: Ports<R, N, L, M, C, D>,
     built: Built<M::Started, C::Prepared>,
 ) -> Vec<RemovalFailed>
 where
@@ -388,6 +408,7 @@ where
         links: _,
         mut medium,
         containers,
+        radar: _,
     } = ports;
     let containers = &containers;
     let removals = built

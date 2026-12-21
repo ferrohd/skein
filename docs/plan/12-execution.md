@@ -167,12 +167,13 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S2.06b | Random waypoint (`[[nodes]]` trajectories, `[[groups]]` mobility) and random placement, ported from Mininet-WiFi (ADR-103); random choices from `sim-rng-v1` (ADR-101) | S2.06a | deterministic tests with seeds |
 | S2.07 | Propagation per band: log-distance + shadowing (placeholders 3.0/3.3, 6/8 dB), antenna gain, EIRP from profile → SNR per direction over 20 MHz (ADR-087) | S2.05a, S2.18 | unit tests vs hand calculations |
 | S2.08 | wmediumd wserver client (`ONE_WAY_SNR_UPDATE`; the run's SNR mode answers `ERRPROB_UPDATE` and `POSITION_UPDATE` with "wrong mode") + runtime update loop at 10 Hz, changed links only; every link's SNR set before the containers boot (ADR-096), from S2.07's budget with each radio's `card_max` read over nl80211 (ADR-101, ADR-105) | S2.06a, S2.07, S2.18, S2.19, S2.20 | link appears/disappears in a 3-node VM run |
-| S2.09 | Events on the testbed, every kind of ADR-092: node_down/up, crash, reboot, link_cut/restore/degrade, jam_band, radar (`dfs_simulate_radar` debugfs), eud_attach/detach, uplink_down/up/unreachable (placeholders until S6.01); adds the strengths of `link_degrade` and `jam_band` | S2.08, S2.05b | each event observable in logs/metrics |
+| S2.09a | Events on the testbed (ADR-092, ADR-107): link_cut/restore/degrade and jam_band in the medium at their time, with the strengths of `link_degrade` (`attenuation_db`) and `jam_band` (`interference_dbm`); radar (`dfs_simulate_radar` debugfs); eud_attach/detach; uplink_down/up/unreachable (placeholders until S6.01); each event logged | S2.08, S2.05b | each event observable in logs/metrics; VM test `sim-events` |
+| S2.09b | A node's power events on the testbed: node_down/up, crash, reboot (ADR-107) | S2.09a | each event observable in logs/metrics |
 | S2.10 | Traffic generators in EUD namespaces for the flows of ADR-092, adding their rates, sizes and timing: 50 pps probe (gap measurement), iperf3 TCP/UDP, multicast sender/receiver (CoT-like, RTP-like) | S2.02c, S2.05b | generator outputs CSV per flow |
 | S2.11 | Metrics scraper: per node `batctl` JSON, `iw` station dump/survey, service `/metrics` → CSV (1 s) | S2.02c | CSV produced for a 3-node run |
 | S2.12 | Airtime accounting from the hwsim monitor (`hwsim0`): classify beacon / peering / ELP / OGM / gossip / multicast / data, compute airtime with rate+preamble → control-airtime % per band | S2.10 | numbers match a hand-checked capture |
 | S2.13 | Assertions engine with the scenario's `[[assert]]` and its metrics (ADR-092) + Markdown report with plots (`sim/reports/<scenario>/<ts>/`) | S2.11, S2.12, S2.05b | report generated; failing assert → non-zero exit |
-| S2.14 | Scenario library v1: cold-start, chain-k (single vs dual band), grid-walk, partition-merge, node-churn, gray-zone, degraded-not-dead, dense-N, dfs-radar | S2.13 | each runs at 5 nodes |
+| S2.14 | Scenario library v1: cold-start, chain-k (single vs dual band), grid-walk, partition-merge, node-churn, gray-zone, degraded-not-dead, dense-N, dfs-radar | S2.13, S2.09b | each runs at 5 nodes |
 | S2.15 | Scale & memory: lean node profile; target ≤ 12 GB at 20 nodes; local 50-node run documented; container boots at scale against the template's 1-minute start timeout (ADR-098) | S2.14 | memory report; 20 nodes fit CI runner |
 | S2.16 | Nightly workflow (20 nodes) + weekly "next kernel" build job | S2.15 | nightly green; artefacts uploaded |
 | S2.17 | `nix run .#sim` UX + docs (`docs/sim.md`); close M1b | S2.16 | docs reviewed; 50-node local report attached |
@@ -309,7 +310,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | A6.01 | (optional, owner-triggered) Phones in the sim: host USB-C Ethernet adapter bridged into a sim node's EUD namespace; ATAK/iTAK smoke test | A5.01 | manual checklist |
 | A7.01 | Sim acceptance: AT-v1 software steps runnable in sim (PLI, GeoChat, PTT incl. Mumble, video auto entry, failover, gateway, update/rollback in VM); tag `v0.2.0-simapps` | A5.01 | report + owner sign-off |
 
-Totals: S0 12 · S1 23 · S2 24 · S3 16 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **151 issues** (S1.04, S1.20, S2.05 and S2.06 split into a/b, S2.02 into a/b/c; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S3.01b from ADR-086)
+Totals: S0 12 · S1 23 · S2 25 · S3 16 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **152 issues** (S1.04, S1.20, S2.05, S2.06 and S2.09 split into a/b, S2.02 into a/b/c; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S3.01b from ADR-086)
 (agents may split larger ones; expect ~150–200 after splitting).
 
 ---

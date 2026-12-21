@@ -21,10 +21,10 @@ use skein_common::tx_power::TxLevel;
 
 use super::lifecycle::Ports;
 use super::netns::NetnsFd;
-use super::plan::{EudVeth, Netns, NodeContainer, Radio};
+use super::plan::{EudVeth, LinkState, Netns, NodeContainer, Radio, VethEnd};
 use super::ports::{
     Air, Containers, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch, Namespaces,
-    PortError, Radios,
+    PortError, Radar, Radios,
 };
 use super::systemd::{ActiveState, Job, JobResult, SystemdError, Unit, Units};
 use super::wmediumd::WmediumdConfig;
@@ -56,6 +56,22 @@ pub(super) fn run(nodes: &str) -> Run {
     Scenario::load(&path).expect("valid").default_run()
 }
 
+/// A `[[nodes]]` table: node `id` standing at (`x`, 0), 1.5 m up.
+pub(super) fn still(id: u8, x: f64) -> String {
+    format!(
+        "[[nodes]]\nid = {id}\ntrajectory = {{ kind = \"static\", pos = [{x:?}, 0.0], height_m = 1.5 }}\n"
+    )
+}
+
+/// A `[[nodes]]` table: node `id` walking at 30–60 km/h without pauses in a 400-m square.
+pub(super) fn walker(id: u8) -> String {
+    format!(
+        "[[nodes]]\nid = {id}\ntrajectory = {{ kind = \"random_waypoint\", pos = [50.0, 0.0], \
+         height_m = 1.5, area = {{ min = [0.0, 0.0], max = [400.0, 400.0] }}, \
+         speed_kmh = [30.0, 60.0], pause_s = [0.0, 0.0] }}\n"
+    )
+}
+
 /// How many times a slow call lets the others run before it completes.
 const SLOW_YIELDS: usize = 3;
 
@@ -80,6 +96,9 @@ pub(super) enum Call {
     BootContainer(NodeId),
     RemoveContainer(NodeId),
     ListContainers,
+    /// A veth end brought up or down, in the namespace given.
+    SetLinkState(Netns, LinkState),
+    SimulateRadar(Radio),
 }
 
 /// The log of the calls, the calls that fail, those held back, and the alarm of the medium
@@ -298,6 +317,37 @@ impl Links for FakeLinks {
         );
         ready(self.recorder.record(Call::AddEudLink(link.node())))
     }
+
+    fn set_state(
+        &mut self,
+        end: VethEnd,
+        netns: &NetnsFd,
+    ) -> impl Future<Output = Result<(), PortError>> + Send {
+        assert_eq!(
+            netns.netns(),
+            end.netns(),
+            "an end is set in its own namespace"
+        );
+        ready(
+            self.recorder
+                .record(Call::SetLinkState(end.netns(), end.state())),
+        )
+    }
+}
+
+/// Fake debugfs.
+#[derive(Debug)]
+pub(super) struct FakeRadar {
+    recorder: Recorder,
+}
+
+impl Radar for FakeRadar {
+    fn simulate_radar(
+        &mut self,
+        radio: Radio,
+    ) -> impl Future<Output = Result<(), PortError>> + Send {
+        ready(self.recorder.record(Call::SimulateRadar(radio)))
+    }
 }
 
 /// Fake wmediumd: `clean` finds `leftover`.
@@ -458,7 +508,7 @@ impl Containers for FakeContainers {
 
 /// The fake ports.
 pub(super) type FakePorts =
-    Ports<FakeRadios, FakeNamespaces, FakeLinks, FakeMedium, FakeContainers>;
+    Ports<FakeRadios, FakeNamespaces, FakeLinks, FakeMedium, FakeContainers, FakeRadar>;
 
 /// Fake ports recording into `recorder`.
 pub(super) fn ports(recorder: &Recorder) -> FakePorts {
@@ -472,6 +522,9 @@ pub(super) fn ports(recorder: &Recorder) -> FakePorts {
         },
         medium: FakeMedium::new(recorder, MediumLeftover::Nothing),
         containers: FakeContainers::new(recorder, Vec::new()),
+        radar: FakeRadar {
+            recorder: recorder.clone(),
+        },
     }
 }
 

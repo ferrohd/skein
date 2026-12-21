@@ -4,7 +4,8 @@
 //! What the testbed builds for a run (ADR-093, ADR-098): every name and address follows from a
 //! node's ID, so the plan holds node IDs and derives the rest. Each node's container also gets its
 //! `node.toml`, and every container boots the run's node system with the run's passphrase. The
-//! links between the radios follow the run's link plan (ADR-105).
+//! links between the radios follow the run's link plan (ADR-105), and the run's events happen on
+//! the testbed (ADR-107).
 
 use std::fmt;
 
@@ -14,7 +15,7 @@ use skein_common::regulatory::Band;
 
 use super::node_system::NodeSystem;
 use crate::link::LinkPlan;
-use crate::scenario::{EudLink, Run};
+use crate::scenario::{EudLink, Run, Timeline};
 
 /// The prefix of every name skein-sim gives in simhost (ADR-093), so it finds what an earlier run
 /// left.
@@ -41,6 +42,8 @@ pub struct Plan {
     passphrase: Passphrase,
     /// The run's radios as the link budget sees them.
     links: LinkPlan,
+    /// The run's events.
+    events: Timeline,
 }
 
 impl Plan {
@@ -62,7 +65,14 @@ impl Plan {
             system,
             passphrase,
             links,
+            events: run.events().clone(),
         }
+    }
+
+    /// The run's events.
+    #[must_use]
+    pub const fn events(&self) -> &Timeline {
+        &self.events
     }
 
     /// The run's radios as the link budget sees them, whose `card_max` the testbed reads.
@@ -106,6 +116,7 @@ impl Plan {
                 .expect("system"),
             passphrase: Passphrase::from_file_content(TEST_PASSPHRASE).expect("passphrase"),
             links: LinkPlan::none(),
+            events: Timeline::default(),
         }
     }
 
@@ -310,6 +321,12 @@ pub struct EudVeth {
 }
 
 impl EudVeth {
+    /// Node `node`'s EUD link, its EUD plugged in or not as `link` says.
+    #[must_use]
+    pub const fn new(node: NodeId, link: EudLink) -> Self {
+        Self { node, link }
+    }
+
     /// The node.
     #[must_use]
     pub const fn node(self) -> NodeId {

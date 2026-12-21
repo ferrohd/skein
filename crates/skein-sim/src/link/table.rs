@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A run's links at one time (ADR-101): for each band, every ordered pair of nodes that run it,
-//! where their tracks put them, with what the link budget gives. `skein-sim check --links` prints
-//! it; the testbed sets the links in wmediumd from it, at t = 0 before the containers boot and
-//! then as the nodes move (ADR-105). A [`LinkPlan`] holds what stays fixed for the run.
+//! where their tracks put them, with what the link budget gives and what the scenario's events do
+//! to it then (ADR-107). `skein-sim check --links` prints it; the testbed sets the links in
+//! wmediumd from it, at t = 0 before the containers boot, then as the nodes move and at each
+//! event (ADR-105). A [`LinkPlan`] holds what stays fixed for the run.
 
 use std::time::Duration;
 
@@ -15,9 +16,10 @@ use skein_common::units::{Db, Dbi};
 use strum::VariantArray as _;
 
 use super::budget::{Antenna, Budget, NotFinite, Transmitter, budget};
+use super::impairments::{Effect, Impairments};
 use super::shadowing::link_draw;
 use crate::mobility::Track;
-use crate::scenario::{Bands, ImageConfig, Link, Run, Seed};
+use crate::scenario::{Bands, ImageConfig, Link, Run, Seed, Timeline};
 
 /// What the card allows on the channel: 05 §2.3's `card_max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,8 +56,10 @@ pub struct LinkRow {
 /// What a direction of a link gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Its budget.
+    /// Its budget, with what the events add to it.
     Budget(Budget),
+    /// An event cut it: [`CUT_SNR`](super::CUT_SNR).
+    Cut,
     /// Only the card limits the transmitter's power, and the card is not known yet.
     TxPowerAtRunTime,
     /// The two radios are on different channels: no link.
@@ -74,8 +78,8 @@ pub struct LinkTable {
 }
 
 /// A run's radios as the link budget sees them (ADR-101, ADR-105): what stays fixed for the run,
-/// each node's track and each radio's antenna, TX power and frequency, so the links at any time
-/// need only where the tracks put the nodes.
+/// each node's track and each radio's antenna, TX power and frequency, and the run's events, so
+/// the links at any time need only where the tracks put the nodes and what the events do then.
 #[derive(Debug, Clone)]
 pub struct LinkPlan {
     /// Band by band, node by node in ID order: the radios whose band runs.
@@ -84,6 +88,7 @@ pub struct LinkPlan {
     unreadable: Vec<NodeId>,
     bands: Bands,
     seed: Seed,
+    events: Timeline,
 }
 
 /// A node's radio on a band whose band runs, as the link budget needs it.
@@ -136,6 +141,7 @@ impl LinkPlan {
             unreadable,
             bands: *run.bands(),
             seed: run.seed(),
+            events: run.events().clone(),
         }
     }
 
@@ -150,6 +156,7 @@ impl LinkPlan {
                 crate::scenario::Propagation::placeholder(Band::Mesh5),
             ),
             seed: Seed::from(0),
+            events: Timeline::default(),
         }
     }
 
@@ -173,6 +180,7 @@ impl LinkPlan {
     /// The links at `t` from the start of the run.
     #[must_use]
     pub fn at(&self, t: Duration) -> LinkTable {
+        let impairments = Impairments::at(&self.events, t);
         let mut rows = Vec::new();
         for &band in Band::VARIANTS {
             let propagation = self.bands[band];
@@ -183,20 +191,33 @@ impl LinkPlan {
                     let Some(link) = Link::new(tx.node, rx.node) else {
                         continue;
                     };
+                    let effect = impairments.on(band, tx.node, rx.node);
                     let outcome = if tx.frequency != rx.frequency {
                         Outcome::OtherChannel
-                    } else if let Some(power) = tx_power(&tx.ceiling, tx.card) {
-                        let transmitter = Transmitter {
-                            antenna: from,
-                            power: power.level().power(),
-                        };
-                        let z = link_draw(self.seed, link);
-                        match budget(propagation, tx.frequency, &transmitter, &rx.antenna(t), z) {
-                            Ok(budget) => Outcome::Budget(budget),
-                            Err(NotFinite) => Outcome::NotFinite,
+                    } else if let Effect::Budget(impairment) = effect {
+                        if let Some(power) = tx_power(&tx.ceiling, tx.card) {
+                            let transmitter = Transmitter {
+                                antenna: from,
+                                power: power.level().power(),
+                            };
+                            let z = link_draw(self.seed, link);
+                            let rx = rx.antenna(t);
+                            match budget(
+                                propagation,
+                                tx.frequency,
+                                &transmitter,
+                                &rx,
+                                z,
+                                impairment,
+                            ) {
+                                Ok(budget) => Outcome::Budget(budget),
+                                Err(NotFinite) => Outcome::NotFinite,
+                            }
+                        } else {
+                            Outcome::TxPowerAtRunTime
                         }
                     } else {
-                        Outcome::TxPowerAtRunTime
+                        Outcome::Cut
                     };
                     rows.push(LinkRow {
                         band,
@@ -227,7 +248,7 @@ impl PlannedRadio {
 
 impl LinkTable {
     /// The links of `run` at `t` from its start, with the node image's configuration, whose
-    /// radios' cards are [`CardMax::Unknown`].
+    /// radios' cards are [`CardMax::Unknown`], and what its events do to them then.
     #[must_use]
     pub fn at(run: &Run, image: &ImageConfig, t: Duration) -> Self {
         LinkPlan::new(run, image).at(t)

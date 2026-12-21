@@ -1,11 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of the links following the nodes: what changes, what is left, and the loop's ticks on a
-//! paused clock.
+//! Tests of the links following the nodes and the events: what changes, and what is left.
 
 use std::collections::BTreeMap;
-use std::io;
 
 use skein_common::identity::MacAddress;
 use skein_common::tx_power::TxLevel;
@@ -13,46 +11,39 @@ use skein_common::tx_power::TxLevel;
 use super::*;
 use crate::link::{CardMax, LinkTable};
 use crate::scenario::Run;
-use crate::testbed::fakes::{image, run};
-
-fn still(id: u8, x: f64) -> String {
-    format!(
-        "[[nodes]]\nid = {id}\ntrajectory = {{ kind = \"static\", pos = [{x:?}, 0.0], height_m = 1.5 }}\n"
-    )
-}
-
-fn walker(id: u8) -> String {
-    format!(
-        "[[nodes]]\nid = {id}\ntrajectory = {{ kind = \"random_waypoint\", pos = [50.0, 0.0], \
-         height_m = 1.5, area = {{ min = [0.0, 0.0], max = [400.0, 400.0] }}, \
-         speed_kmh = [30.0, 60.0], pause_s = [0.0, 0.0] }}\n"
-    )
-}
+use crate::testbed::fakes::{image, run, still, walker};
 
 /// The plan of `run`, every radio's card allowing 20 dBm (simhost's regdb on mesh24).
-fn plan(run: &Run) -> LinkPlan {
+pub(in crate::testbed) fn plan(run: &Run) -> LinkPlan {
     LinkPlan::new(run, &image()).with_cards(|_, _| CardMax::Reported(TxLevel::from_dbm(20)))
 }
 
-/// Every direction the table gives a budget, as wmediumd would hold it.
-fn expected(table: &LinkTable) -> BTreeMap<(MacAddress, MacAddress), i32> {
+/// Every direction the table gives a budget or cuts, as wmediumd would hold it.
+pub(in crate::testbed) fn expected(table: &LinkTable) -> BTreeMap<(MacAddress, MacAddress), i32> {
     table
         .rows
         .iter()
-        .filter_map(|row| match row.outcome {
-            Outcome::Budget(budget) => Some((
-                (
-                    Radio::new(row.from, row.band).address(),
-                    Radio::new(row.to, row.band).address(),
-                ),
-                budget.snr().db(),
-            )),
-            Outcome::TxPowerAtRunTime | Outcome::OtherChannel | Outcome::NotFinite => None,
+        .filter_map(|row| {
+            let snr = match row.outcome {
+                Outcome::Budget(budget) => budget.snr(),
+                Outcome::Cut => CUT_SNR,
+                Outcome::TxPowerAtRunTime | Outcome::OtherChannel | Outcome::NotFinite => {
+                    return None;
+                }
+            };
+            let ends = (
+                Radio::new(row.from, row.band).address(),
+                Radio::new(row.to, row.band).address(),
+            );
+            Some((ends, snr.db()))
         })
         .collect()
 }
 
-fn apply(held: &mut BTreeMap<(MacAddress, MacAddress), i32>, updates: &[SnrUpdate]) {
+pub(in crate::testbed) fn apply(
+    held: &mut BTreeMap<(MacAddress, MacAddress), i32>,
+    updates: &[SnrUpdate],
+) {
     for update in updates {
         held.insert((update.from, update.to), update.snr.db());
     }
@@ -138,64 +129,84 @@ fn a_card_that_allows_less_lowers_the_snr() {
     assert_eq!(snr(20), snr(15));
 }
 
-/// An air that records each set with the time it came, or refuses every set.
-#[derive(Debug, Default)]
-struct RecordingAir {
-    sets: Vec<(Instant, usize)>,
-    refuse: bool,
+/// Node `n`'s radio on `band`.
+fn radio(n: u8, band: Band) -> MacAddress {
+    Radio::new(NodeId::new(n).expect("ID"), band).address()
 }
 
-impl Air for RecordingAir {
-    fn set(
-        &mut self,
-        updates: &[SnrUpdate],
-    ) -> impl std::future::Future<Output = Result<(), PortError>> + Send {
-        let result = if self.refuse {
-            Err(PortError::Refused(io::Error::other("refused")))
-        } else {
-            self.sets.push((Instant::now(), updates.len()));
-            Ok(())
-        };
-        std::future::ready(result)
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_loop_follows_a_walker_every_tenth_of_a_second_and_stops_at_a_failure() {
-    let run = run(&[still(1, 0.0), walker(9)].concat());
+#[test]
+fn the_events_cut_degrade_and_jam_the_links_wmediumd_holds() {
+    let events = "[[events]]\nat_s = 10\nkind = \"link_degrade\"\nnodes = [1, 4]\n\
+                  band = \"mesh24\"\nattenuation_db = 6\n\
+                  [[events]]\nat_s = 20\nkind = \"jam_band\"\nnode = 4\nband = \"mesh24\"\n\
+                  interference_dbm = -85\nduration_s = 5\n\
+                  [[events]]\nat_s = 30\nkind = \"link_cut\"\nnodes = [4, 1]\n\
+                  [[events]]\nat_s = 40\nkind = \"link_restore\"\nnodes = [1, 4]\n";
+    let run = run(&[
+        still(1, 0.0),
+        still(4, 100.0),
+        still(7, 200.0),
+        events.to_owned(),
+    ]
+    .concat());
     let mut links = LinkUpdates::new(plan(&run));
-    links.changes_at(Duration::ZERO);
-    let mut air = RecordingAir::default();
-    let start = Instant::now();
-    tokio::select! {
-        result = follow(&mut air, &mut links, start) => panic!("the loop ended: {result:?}"),
-        () = tokio::time::sleep(Duration::from_secs(30)) => {}
-    }
-    assert!(!air.sets.is_empty(), "the walker's links changed in 30 s");
-    for &(at, count) in &air.sets {
-        let since = at.duration_since(start);
-        assert!(count > 0, "only changes are sent");
-        assert_eq!(since.as_millis() % 100, 0, "on a tick: {since:?}");
-        assert!(since >= UPDATE_PERIOD, "t = 0 was set before the boot");
-    }
-
-    let mut refusing = RecordingAir {
-        refuse: true,
-        ..RecordingAir::default()
+    let mut held = BTreeMap::new();
+    apply(&mut held, &links.changes_at(Duration::ZERO));
+    let base = held.clone();
+    let (m24, m5) = (Band::Mesh24, Band::Mesh5);
+    let at = |s: u64| Duration::from_secs(s);
+    let changed = |updates: &[SnrUpdate]| -> Vec<(MacAddress, MacAddress)> {
+        updates.iter().map(|u| (u.from, u.to)).collect()
     };
-    let failed = follow(&mut refusing, &mut links, Instant::now()).await;
-    assert!(matches!(failed, Err(PortError::Refused(_))), "{failed:?}");
-}
+    let drop = |held: &BTreeMap<_, i32>, from, to| base[&(from, to)] - held[&(from, to)];
 
-#[tokio::test(start_paused = true)]
-async fn a_still_run_sends_nothing_after_t_0() {
-    let run = run(&[still(1, 0.0), still(4, 150.0)].concat());
-    let mut links = LinkUpdates::new(plan(&run));
-    links.changes_at(Duration::ZERO);
-    let mut air = RecordingAir::default();
-    tokio::select! {
-        result = follow(&mut air, &mut links, Instant::now()) => panic!("the loop ended: {result:?}"),
-        () = tokio::time::sleep(Duration::from_secs(60)) => {}
-    }
-    assert_eq!(air.sets, []);
+    // The degradation: both directions of 1–4 on mesh24, by its whole 6 dB.
+    let updates = links.changes_at(at(10));
+    assert_eq!(
+        changed(&updates),
+        [
+            (radio(1, m24), radio(4, m24)),
+            (radio(4, m24), radio(1, m24))
+        ]
+    );
+    apply(&mut held, &updates);
+    assert_eq!(drop(&held, radio(1, m24), radio(4, m24)), 6);
+    assert_eq!(drop(&held, radio(4, m24), radio(1, m24)), 6);
+
+    // The jammer near node 4 adds 6.97 dB of noise (−91 ⊕ −85 dBm) to the links into it on mesh24.
+    let updates = links.changes_at(at(20));
+    assert_eq!(
+        changed(&updates),
+        [
+            (radio(1, m24), radio(4, m24)),
+            (radio(7, m24), radio(4, m24))
+        ]
+    );
+    apply(&mut held, &updates);
+    assert!(
+        [6, 7].contains(&drop(&held, radio(7, m24), radio(4, m24))),
+        "{held:?}"
+    );
+    assert!([12, 13].contains(&drop(&held, radio(1, m24), radio(4, m24))));
+    assert_eq!(
+        drop(&held, radio(4, m24), radio(7, m24)),
+        0,
+        "out of node 4"
+    );
+    assert_eq!(links.changes_at(at(24)), []);
+
+    // Its end, after 5 s.
+    apply(&mut held, &links.changes_at(at(25)));
+    assert_eq!(drop(&held, radio(7, m24), radio(4, m24)), 0);
+    assert_eq!(drop(&held, radio(1, m24), radio(4, m24)), 6);
+
+    // The cut: both directions on both bands at the cut's SNR; the restore ends the degradation.
+    let updates = links.changes_at(at(30));
+    assert_eq!(updates.len(), 4);
+    assert!(updates.iter().all(|u| u.snr == CUT_SNR), "{updates:?}");
+    apply(&mut held, &updates);
+    assert_eq!(held[&(radio(4, m5), radio(1, m5))], -10);
+    assert_eq!(links.changes_at(at(35)), []);
+    apply(&mut held, &links.changes_at(at(40)));
+    assert_eq!(held, base);
 }

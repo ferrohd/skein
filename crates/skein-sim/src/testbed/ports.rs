@@ -3,8 +3,8 @@
 
 //! The systems the testbed drives, one trait each (AGENTS.md: external systems behind ports): hwsim
 //! and nl80211 for radios, the namespace files for network namespaces, rtnetlink for links,
-//! wmediumd for the medium and, once started, its links' SNRs ([`Air`]), and NixOS's containers for
-//! the nodes.
+//! wmediumd for the medium and, once started, its links' SNRs ([`Air`]), NixOS's containers for
+//! the nodes, and hwsim's debugfs for radar ([`Radar`]).
 //!
 //! Each operation that builds is all or nothing, and returns what only it makes: a started medium,
 //! a namespace held open ([`NetnsFd`]), a created radio, a prepared container. The operation that
@@ -23,7 +23,7 @@ use thiserror::Error;
 use tokio::sync::oneshot;
 
 use super::netns::NetnsFd;
-use super::plan::{EudVeth, Netns, NodeContainer, Radio};
+use super::plan::{EudVeth, Netns, NodeContainer, Radio, VethEnd};
 use super::systemd::{SystemdError, Unit};
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, WserverError};
@@ -87,6 +87,14 @@ pub trait Links {
         node: &NetnsFd,
         eud: &NetnsFd,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
+
+    /// Brings a veth end that exists up or down, as [`VethEnd::state`] says, in its namespace
+    /// `netns`: an EUD plugged in or out (`eud_attach`, `eud_detach`).
+    fn set_state(
+        &mut self,
+        end: VethEnd,
+        netns: &NetnsFd,
+    ) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
 /// The medium between the radios: wmediumd (08 §2.3).
@@ -116,6 +124,16 @@ pub trait Medium {
 pub trait Air {
     /// Sets each direction's SNR, in order.
     fn set(&mut self, updates: &[SnrUpdate]) -> impl Future<Output = Result<(), PortError>> + Send;
+}
+
+/// Radar pulses on a radio (08 §2.2, T24): hwsim's `dfs_simulate_radar`, which makes the radio
+/// report radar on the channel it operates on, as a detector would.
+pub trait Radar {
+    /// A radar pulse on `radio`'s channel.
+    fn simulate_radar(
+        &mut self,
+        radio: Radio,
+    ) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
 /// The nodes' containers (ADR-098). Its methods take `&self`, so the testbed prepares, boots and

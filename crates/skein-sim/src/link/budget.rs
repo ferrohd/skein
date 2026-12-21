@@ -6,8 +6,8 @@
 //!
 //! ```text
 //! path loss = FSPL(1 m, f) + 10·n·log10(max(d, 1 m) / 1 m),   FSPL(d, f) = 20·log10(4π·d·f / c)
-//! received  = (P_tx + G_tx − L_tx) − (path loss + σ·z) + (G_rx − L_rx)
-//! SNR       = received − NOISE_LEVEL, over 20 MHz (ADR-087), in whole dB
+//! received  = (P_tx + G_tx − L_tx) − (path loss + σ·z + A) + (G_rx − L_rx)
+//! SNR       = received − (NOISE_LEVEL ⊕ I), over 20 MHz (ADR-087), in whole dB
 //! ```
 //!
 //! d is the 3-D distance between the antennas, f the frequency the link uses, n and σ the band's
@@ -15,6 +15,10 @@
 //! cap of the TX power formula (05 §2.3) is a regulatory limit on what it counts, not a property of
 //! the cable. A budget whose arithmetic overflows to no finite number is [`NotFinite`], not a
 //! made-up power.
+//!
+//! The scenario's events add to it ([`Impairment`], ADR-107): a degraded link's attenuation A, and
+//! a jammer's power I at the receiver, which adds to the noise as powers add (⊕: the sum in mW, in
+//! dBm). Without them, A is 0 dB and the noise wmediumd's level alone.
 
 use std::f64::consts::PI;
 use std::fmt;
@@ -23,7 +27,7 @@ use skein_common::regulatory::Khz;
 use skein_common::units::{Db, Dbi, Dbm};
 use thiserror::Error;
 
-use crate::scenario::{Distance, PathLossExponent, Position, Propagation};
+use crate::scenario::{Attenuation, Distance, PathLossExponent, Position, Propagation};
 
 use super::shadowing::StandardNormal;
 
@@ -66,22 +70,47 @@ impl Transmitter {
     }
 }
 
+/// What the scenario's events add to one direction of a link (ADR-107).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Impairment {
+    /// More loss on the path: a degraded link's attenuation, in both of its directions.
+    pub attenuation: Option<Attenuation>,
+    /// A jammer's power at the receiver over 20 MHz, which adds to the noise.
+    pub interference: Option<Dbm>,
+}
+
+impl Impairment {
+    /// Nothing: the link as propagation gives it.
+    pub const NONE: Self = Self {
+        attenuation: None,
+        interference: None,
+    };
+}
+
 /// What a link's direction gets: the received power and the SNR wmediumd takes, each rounded
-/// from the same unrounded value (ADR-101).
+/// from the same unrounded value (ADR-101), and what the events added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Budget {
     received: Dbm,
     snr: Snr,
+    impairment: Impairment,
 }
 
 impl Budget {
+    /// What the scenario's events added to it.
+    #[must_use]
+    pub const fn impairment(&self) -> Impairment {
+        self.impairment
+    }
+
     /// The power at the receiver's card, to the hundredth of a dB.
     #[must_use]
     pub const fn received(&self) -> Dbm {
         self.received
     }
 
-    /// The SNR over 20 MHz, in whole dB, as wmediumd takes it.
+    /// The SNR over 20 MHz, in whole dB, as wmediumd takes it: with a jammer, the signal over the
+    /// noise and the interference.
     #[must_use]
     pub const fn snr(&self) -> Snr {
         self.snr
@@ -89,7 +118,8 @@ impl Budget {
 
     /// The RSSI the node's radio reports, in whole dBm: the SNR + [`NOISE_LEVEL`], as wmediumd
     /// hands it to hwsim. This, not [`Self::received`], is what `mesh_rssi_threshold` compares
-    /// (04 §4.1).
+    /// (04 §4.1). A jammer lowers it with the SNR, which a real radio's RSSI would not show:
+    /// wmediumd has a single number per link (ADR-107).
     #[must_use]
     pub fn rssi(&self) -> Dbm {
         NOISE_LEVEL + Db::from_hundredths(self.snr.0.saturating_mul(100))
@@ -103,7 +133,7 @@ impl Budget {
 pub struct NotFinite;
 
 /// The direction `tx` → `rx` of a link with shadowing draw `z`, at `frequency` through
-/// `propagation`.
+/// `propagation`, with what the scenario's events add to it.
 ///
 /// # Errors
 /// [`NotFinite`] when the distance, the path loss or the received power is not a finite number.
@@ -113,6 +143,7 @@ pub fn budget(
     tx: &Transmitter,
     rx: &Antenna,
     z: StandardNormal,
+    impairment: Impairment,
 ) -> Result<Budget, NotFinite> {
     let distance = distance(tx.antenna.position, rx.position).ok_or(NotFinite)?;
     let attenuation = match propagation {
@@ -120,14 +151,29 @@ pub fn budget(
             exponent,
             shadowing,
         } => path_loss(frequency, exponent, distance) + shadowing.get() * z.get(),
-    };
+    } + impairment
+        .attenuation
+        .map_or(0.0, |a| decibels(a.get().hundredths()));
     // The receiver's net gain: its antenna's gain less its cable's loss.
     let rx_gain = rx.gain - rx.feed_loss;
     let received = decibels(tx.eirp().hundredths()) - attenuation + decibels(rx_gain.hundredths());
+    let noise = decibels(NOISE_LEVEL.hundredths());
+    let noise = impairment
+        .interference
+        .map_or(noise, |i| power_sum(noise, decibels(i.hundredths())));
     Ok(Budget {
         received: Dbm::from_hundredths(nearest(received * HUNDREDTHS).ok_or(NotFinite)?),
-        snr: Snr(nearest(received - decibels(NOISE_LEVEL.hundredths())).ok_or(NotFinite)?),
+        snr: Snr(nearest(received - noise).ok_or(NotFinite)?),
+        impairment,
     })
+}
+
+/// The sum of two powers in dBm, as powers add: 10·log10(10^(a/10) + 10^(b/10)), computed from
+/// the larger so that neither overflows.
+#[must_use]
+pub(crate) fn power_sum(a: f64, b: f64) -> f64 {
+    let (high, low) = if a >= b { (a, b) } else { (b, a) };
+    high + 10.0 * (10.0_f64.powf((low - high) / 10.0)).ln_1p() / std::f64::consts::LN_10
 }
 
 /// The log-distance path loss at `distance`, dB. Never NaN: the distance term is finite, and

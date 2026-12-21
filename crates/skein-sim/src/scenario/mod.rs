@@ -59,9 +59,10 @@ pub use traffic::{
 };
 pub(crate) use values::lerp;
 pub use values::{
-    Area, AreaError, Distance, Height, Interval, IntervalError, Latitude, Longitude, Meters,
-    NodeCount, NodeCountError, PathLossExponent, Point, PositiveSeconds, PositiveSecondsError,
-    RealError, ScenarioName, ScenarioNameError, Seed, Shadowing, Spacing, Speed,
+    Area, AreaError, Attenuation, AttenuationError, Distance, Height, Interval, IntervalError,
+    Latitude, Longitude, Meters, NodeCount, NodeCountError, PathLossExponent, Point,
+    PositiveSeconds, PositiveSecondsError, RealError, ScenarioName, ScenarioNameError, Seed,
+    Shadowing, Spacing, Speed,
 };
 
 /// A valid scenario: what to simulate, for how long, at which size by default.

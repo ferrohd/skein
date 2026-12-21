@@ -106,19 +106,20 @@ fn an_eud_is_attached_only_when_detached_and_the_reverse() {
 fn a_link_is_cut_or_degraded_unless_cut_and_restored_unless_normal() {
     use LinkChange as C;
     use LinkState::{Cut, Degraded, Normal};
+    let degrade = C::Degrade(Attenuation::try_from(6.0).expect("above 0 dB"));
     assert_every_pair(
         &[Normal, Cut, Degraded],
-        &[C::Cut, C::Restore, C::Degrade],
+        &[C::Cut, C::Restore, degrade],
         &[
             (Normal, C::Cut, Some(Cut)),
             (Normal, C::Restore, None),
-            (Normal, C::Degrade, Some(Degraded)),
+            (Normal, degrade, Some(Degraded)),
             (Cut, C::Cut, None),
             (Cut, C::Restore, Some(Normal)),
-            (Cut, C::Degrade, None),
+            (Cut, degrade, None),
             (Degraded, C::Cut, Some(Cut)),
             (Degraded, C::Restore, Some(Normal)),
-            (Degraded, C::Degrade, Some(Degraded)),
+            (Degraded, degrade, Some(Degraded)),
         ],
         LinkState::after,
     );
@@ -164,15 +165,23 @@ fn on_node(at: f64, kind: &str, node: u8) -> String {
     format!("[[events]]\nat_s = {at:?}\nkind = \"{kind}\"\nnode = {node}\n")
 }
 
+/// A link event; a degradation by 10 dB.
 fn on_link(at: f64, kind: &str, [a, b]: [u8; 2], band: Option<&str>) -> String {
     let band = band.map_or_else(String::new, |band| format!("band = \"{band}\"\n"));
-    format!("[[events]]\nat_s = {at:?}\nkind = \"{kind}\"\nnodes = [{a}, {b}]\n{band}")
+    let strength = if kind == "link_degrade" {
+        "attenuation_db = 10\n"
+    } else {
+        ""
+    };
+    format!("[[events]]\nat_s = {at:?}\nkind = \"{kind}\"\nnodes = [{a}, {b}]\n{band}{strength}")
 }
 
+/// A jammer at −81 dBm.
 fn jam(at: f64, node: u8, band: &str, duration: Option<f64>) -> String {
     let duration = duration.map_or_else(String::new, |d| format!("duration_s = {d:?}\n"));
     format!(
-        "[[events]]\nat_s = {at:?}\nkind = \"jam_band\"\nnode = {node}\nband = \"{band}\"\n{duration}"
+        "[[events]]\nat_s = {at:?}\nkind = \"jam_band\"\nnode = {node}\nband = \"{band}\"\n\
+         interference_dbm = -81\n{duration}"
     )
 }
 
@@ -272,6 +281,26 @@ fn every_impossible_event_is_reported_at_its_table() {
             vec![("no-mesh5", 0)],
         ),
         (
+            "link events and jammers on mesh5 at a uas node, from either end",
+            vec![
+                on_link(1.0, "link_cut", [1, 2], Some("mesh5")),
+                on_link(2.0, "link_degrade", [2, 3], Some("mesh5")),
+                jam(3.0, 2, "mesh5", None),
+            ],
+            vec![("no-mesh5", 0), ("no-mesh5", 1), ("no-mesh5", 2)],
+        ),
+        (
+            "link events and jammers at a uas node on mesh24 or on both bands",
+            vec![
+                on_link(1.0, "link_cut", [1, 2], Some("mesh24")),
+                on_link(2.0, "link_restore", [2, 1], Some("mesh24")),
+                on_link(3.0, "link_degrade", [2, 3], None),
+                jam(4.0, 2, "mesh24", None),
+                on_link(5.0, "link_cut", [1, 3], Some("mesh5")),
+            ],
+            vec![],
+        ),
+        (
             "radar on a crashed node",
             vec![on_node(1.0, "crash", 1), on_node(2.0, "radar", 1)],
             vec![("power-state", 1)],
@@ -355,8 +384,8 @@ fn every_impossible_event_is_reported_at_its_table() {
         (
             "a cut link cut again from its other end",
             vec![
-                on_link(1.0, "link_cut", [1, 2], None),
-                on_link(2.0, "link_cut", [2, 1], Some("mesh5")),
+                on_link(1.0, "link_cut", [1, 3], None),
+                on_link(2.0, "link_cut", [3, 1], Some("mesh5")),
             ],
             vec![("link-state", 1)],
         ),
@@ -371,18 +400,18 @@ fn every_impossible_event_is_reported_at_its_table() {
         (
             "bands are separate",
             vec![
-                on_link(1.0, "link_cut", [1, 2], Some("mesh5")),
-                on_link(2.0, "link_degrade", [1, 2], Some("mesh24")),
-                on_link(3.0, "link_restore", [1, 2], Some("mesh5")),
+                on_link(1.0, "link_cut", [1, 3], Some("mesh5")),
+                on_link(2.0, "link_degrade", [1, 3], Some("mesh24")),
+                on_link(3.0, "link_restore", [1, 3], Some("mesh5")),
             ],
             vec![],
         ),
         (
             "a refused link event changes neither band",
             vec![
-                on_link(1.0, "link_cut", [1, 2], Some("mesh5")),
-                on_link(2.0, "link_cut", [1, 2], None),
-                on_link(3.0, "link_restore", [1, 2], Some("mesh24")),
+                on_link(1.0, "link_cut", [1, 3], Some("mesh5")),
+                on_link(2.0, "link_cut", [1, 3], None),
+                on_link(3.0, "link_restore", [1, 3], Some("mesh24")),
             ],
             vec![("link-state", 1), ("link-state", 2)],
         ),
@@ -446,8 +475,33 @@ fn every_impossible_event_is_reported_at_its_table() {
             vec![("toml", 0)],
         ),
         (
-            "a degradation's strength before S2.09",
+            "a degradation's strength under another name",
             vec![on_link(1.0, "link_degrade", [1, 2], None) + "snr_db = 10\n"],
+            vec![("toml", 0)],
+        ),
+        (
+            "a degradation without its strength",
+            vec![on_link(1.0, "link_degrade", [1, 2], None).replace("attenuation_db = 10\n", "")],
+            vec![("toml", 0)],
+        ),
+        (
+            "a degradation of no loss",
+            vec![on_link(1.0, "link_degrade", [1, 2], None).replace("= 10\n", "= 0\n")],
+            vec![("toml", 0)],
+        ),
+        (
+            "a cut with a strength",
+            vec![on_link(1.0, "link_cut", [1, 2], None) + "attenuation_db = 10\n"],
+            vec![("toml", 0)],
+        ),
+        (
+            "a jam without its strength",
+            vec![jam(1.0, 1, "mesh24", None).replace("interference_dbm = -81\n", "")],
+            vec![("toml", 0)],
+        ),
+        (
+            "a jam of no finite power",
+            vec![jam(1.0, 1, "mesh24", None).replace("= -81\n", "= nan\n")],
             vec![("toml", 0)],
         ),
         (
@@ -502,11 +556,11 @@ fn every_event_kind_reads_into_its_action_in_time_order() {
         on_node(4.0, "uplink_up", 1),
         on_node(5.0, "eud_detach", 1),
         on_node(6.0, "eud_attach", 1),
-        on_link(7.0, "link_degrade", [2, 1], Some("mesh5")),
+        on_link(7.0, "link_degrade", [3, 1], Some("mesh5")),
         on_link(7.5, "link_cut", [1, 2], None),
         on_link(7.5, "link_restore", [1, 2], None),
         jam(13.0, 2, "mesh24", Some(2.5)),
-        jam(13.0, 2, "mesh5", None),
+        jam(13.0, 3, "mesh5", None),
     ];
     let (text, _) = with_tables(&nodes(), &events);
     let scenario = parse(&text).unwrap_or_else(|e| panic!("{e:?}"));
@@ -520,7 +574,7 @@ fn every_event_kind_reads_into_its_action_in_time_order() {
             "4 s: uplink_up on node 1",
             "5 s: eud_detach on node 1",
             "6 s: eud_attach on node 1",
-            "7 s: link_degrade 1–2 on mesh5",
+            "7 s: link_degrade 1–3 on mesh5 by 10 dB",
             "7.5 s: link_cut 1–2 on both bands",
             "7.5 s: link_restore 1–2 on both bands",
             "8 s: node_down on node 3",
@@ -528,8 +582,8 @@ fn every_event_kind_reads_into_its_action_in_time_order() {
             "10 s: crash on node 3",
             "11 s: node_up on node 3",
             "12 s: reboot on node 3",
-            "13 s: jam_band on node 2, mesh24, for 2.5 s",
-            "13 s: jam_band on node 2, mesh5, until the end",
+            "13 s: jam_band on node 2, mesh24, at -81 dBm, for 2.5 s",
+            "13 s: jam_band on node 3, mesh5, at -81 dBm, until the end",
         ]
     );
     let run = scenario.default_run();
@@ -600,12 +654,15 @@ fn every_event_kind_is_read_by_its_name_and_printed_with_it() {
     // The parser's names (serde) are the same: each kind's minimal table reads into its kind.
     for &kind in EventKind::VARIANTS {
         let table = match kind {
-            EventKind::LinkCut | EventKind::LinkRestore | EventKind::LinkDegrade => {
+            EventKind::LinkCut | EventKind::LinkRestore => {
                 format!("kind = \"{kind}\"\nat_s = 1\nnodes = [1, 2]\n")
             }
-            EventKind::JamBand => {
-                format!("kind = \"{kind}\"\nat_s = 1\nnode = 1\nband = \"mesh5\"\n")
+            EventKind::LinkDegrade => {
+                format!("kind = \"{kind}\"\nat_s = 1\nnodes = [1, 2]\nattenuation_db = 3\n")
             }
+            EventKind::JamBand => format!(
+                "kind = \"{kind}\"\nat_s = 1\nnode = 1\nband = \"mesh5\"\ninterference_dbm = -90\n"
+            ),
             EventKind::NodeDown
             | EventKind::NodeUp
             | EventKind::Crash

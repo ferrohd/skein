@@ -59,6 +59,7 @@ at_s = 450
 kind = "jam_band"
 node = 7
 band = "mesh24"
+interference_dbm = -75
 duration_s = 30
 
 [[traffic]]

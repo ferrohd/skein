@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use skein_common::config::NodeId;
+use skein_common::units::Db;
 use thiserror::Error;
 
 /// Longest scenario name: one path component of the report directory (08 §2.6), `NAME_MAX` on
@@ -583,6 +584,43 @@ impl From<PositiveSeconds> for Duration {
     }
 }
 
+/// A degraded link's extra loss, above 0 dB (`attenuation_db`, ADR-107), in the hundredths of a
+/// decibel of `skein-common`'s units; a finer value rounds down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "f64")]
+pub struct Attenuation(Db);
+
+/// An attenuation that is not above 0 dB once rounded to a hundredth, or not finite.
+#[derive(Debug, Clone, Copy, PartialEq, Error)]
+#[error("{0} is not an attenuation above 0 dB")]
+pub struct AttenuationError(f64);
+
+impl Attenuation {
+    /// The loss.
+    #[must_use]
+    pub const fn get(self) -> Db {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for Attenuation {
+    type Error = AttenuationError;
+
+    fn try_from(db: f64) -> Result<Self, Self::Error> {
+        Db::try_from(db)
+            .ok()
+            .filter(|loss| loss.hundredths() > 0)
+            .map(Self)
+            .ok_or(AttenuationError(db))
+    }
+}
+
+impl fmt::Display for Attenuation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -747,5 +785,29 @@ mod tests {
         }
         assert!(PositiveSeconds::try_from(0.0).is_err());
         assert!(PositiveSeconds::try_from(600.0).is_ok());
+    }
+
+    #[test]
+    fn an_attenuation_is_above_0_db_to_the_hundredth() {
+        for (db, shown) in [
+            (10.0, Some("10 dB")),
+            (0.01, Some("0.01 dB")),
+            (2.5, Some("2.5 dB")),
+            (3.456, Some("3.45 dB")),
+            (0.009, None),
+            (0.0, None),
+            (-3.0, None),
+            (f64::NAN, None),
+            (f64::INFINITY, None),
+        ] {
+            assert_eq!(
+                Attenuation::try_from(db)
+                    .ok()
+                    .map(|a| a.to_string())
+                    .as_deref(),
+                shown,
+                "{db}"
+            );
+        }
     }
 }
