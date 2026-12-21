@@ -214,7 +214,7 @@ async fn connect() -> Result<Systemd, RunError> {
 }
 
 /// simhost's wmediumd, through `systemd`.
-fn wmediumd(systemd: Systemd, paths: &Paths) -> Wmediumd {
+fn wmediumd(systemd: Systemd, paths: &Paths) -> Wmediumd<Systemd> {
     Wmediumd::new(systemd, &paths.wmediumd_config, &paths.wmediumd_socket)
 }
 

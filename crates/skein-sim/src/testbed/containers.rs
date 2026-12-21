@@ -33,7 +33,7 @@ use tracing::{debug, warn};
 use super::node_system::NodeSystem;
 use super::plan::{Netns, NodeContainer};
 use super::ports::{Containers, FileAction, PortError};
-use super::systemd::{Systemd, Unit};
+use super::systemd::{Unit, Units};
 
 /// Where the template reads each container's configuration (`nixos-containers.nix`: `nixos-`
 /// prefixed from `system.stateVersion` 22.05).
@@ -110,22 +110,23 @@ impl ContainerPaths {
     }
 }
 
-/// The containers port: an instance of simhost's `container@` template per node.
+/// The containers port: an instance of simhost's `container@` template per node, controlled
+/// through `U`.
 #[derive(Debug)]
-pub struct NodeContainers {
-    systemd: Systemd,
+pub struct NodeContainers<U> {
+    units: U,
     paths: ContainerPaths,
     /// Where the node namespaces are.
     netns: PathBuf,
 }
 
-impl NodeContainers {
-    /// The containers, controlled through `systemd`, with their files at `paths`, run in the node
+impl<U: Units + Sync> NodeContainers<U> {
+    /// The containers, controlled through `units`, with their files at `paths`, run in the node
     /// namespaces at `netns`.
     #[must_use]
-    pub fn new(systemd: Systemd, paths: ContainerPaths, netns: &Path) -> Self {
+    pub fn new(units: U, paths: ContainerPaths, netns: &Path) -> Self {
         Self {
-            systemd,
+            units,
             paths,
             netns: netns.to_owned(),
         }
@@ -133,7 +134,7 @@ impl NodeContainers {
 
     /// Stops the node's container, then removes its files.
     async fn stop_and_remove(&self, node: NodeId) -> Result<(), PortError> {
-        self.systemd.stop(Unit::Container(node)).await?;
+        self.units.stop(Unit::Container(node)).await?;
         let paths = self.paths.clone();
         blocking(move || remove_files(&paths, node)).await
     }
@@ -145,7 +146,7 @@ pub struct PreparedContainer {
     node: NodeId,
 }
 
-impl Containers for NodeContainers {
+impl<U: Units + Sync> Containers for NodeContainers<U> {
     type Prepared = PreparedContainer;
 
     async fn prepare(&self, container: NodeContainer<'_>) -> Result<PreparedContainer, PortError> {
@@ -158,7 +159,7 @@ impl Containers for NodeContainers {
 
     async fn boot(&self, container: &PreparedContainer) -> Result<(), PortError> {
         let node = container.node;
-        self.systemd.start(Unit::Container(node)).await?;
+        self.units.start(Unit::Container(node)).await?;
         debug!(%node, "container booted");
         Ok(())
     }

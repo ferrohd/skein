@@ -52,7 +52,7 @@ pub use ports::{
     Containers, FileAction, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch, Namespaces,
     NetlinkSocket, PortError, Radios,
 };
-pub use systemd::{ActiveState, Job, JobResult, Systemd, SystemdError, Unit};
+pub use systemd::{ActiveState, Job, JobResult, Systemd, SystemdError, Unit, Units};
 pub use wmediumd::WmediumdConfig;
 
 #[cfg(test)]

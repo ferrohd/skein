@@ -5,9 +5,10 @@
 //! uses, and jobs waited for as `systemctl` waits for them. It listens for the manager's
 //! `JobRemoved` signals before it asks for the job, then waits for the signal of its job, whose
 //! result is `done` only if the unit got where it was sent (for a start, past `ExecStartPost` and,
-//! for `Type=notify`, its readiness).
+//! for `Type=notify`, its readiness). The testbed's adapters use it through the [`Units`] port.
 
 use std::fmt;
+use std::future::Future;
 use std::pin::pin;
 
 use futures::{Stream, StreamExt as _};
@@ -76,6 +77,30 @@ trait Service {
     fn result(&self) -> zbus::Result<String>;
 }
 
+/// systemd's units, as the testbed's adapters start, stop and look at them (AGENTS.md: external
+/// systems behind ports): [`Systemd`] over D-Bus.
+pub trait Units {
+    /// Starts `unit` and waits until it has started.
+    ///
+    /// # Errors
+    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
+    /// or a bus error.
+    fn start(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send;
+
+    /// Stops `unit` and waits until it has stopped.
+    ///
+    /// # Errors
+    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
+    /// or a bus error.
+    fn stop(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send;
+
+    /// The state `unit` is in.
+    ///
+    /// # Errors
+    /// A bus error, or [`SystemdError::UnknownState`] for a state this systemd added.
+    fn state(&self, unit: Unit) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send;
+}
+
 /// A connection to systemd on the system bus.
 #[derive(Debug, Clone)]
 pub struct Systemd {
@@ -96,42 +121,6 @@ impl Systemd {
             connection,
             manager,
         })
-    }
-
-    /// Starts `unit` and waits until it has started.
-    ///
-    /// # Errors
-    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
-    /// or a bus error.
-    pub async fn start(&self, unit: Unit) -> Result<(), SystemdError> {
-        self.job(unit, Job::Start).await
-    }
-
-    /// Stops `unit` and waits until it has stopped.
-    ///
-    /// # Errors
-    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
-    /// or a bus error.
-    pub async fn stop(&self, unit: Unit) -> Result<(), SystemdError> {
-        self.job(unit, Job::Stop).await
-    }
-
-    /// The state `unit` is in.
-    ///
-    /// # Errors
-    /// A bus error, or [`SystemdError::UnknownState`] for a state this systemd added.
-    pub async fn state(&self, unit: Unit) -> Result<ActiveState, SystemdError> {
-        let path = self.manager.load_unit(&unit.to_string()).await?;
-        let state = UnitProxy::builder(&self.connection)
-            .path(path)
-            .cache_properties(CacheProperties::No)
-            .build()
-            .await?
-            .active_state()
-            .await?;
-        state
-            .parse()
-            .map_err(|source| SystemdError::UnknownState { unit, source })
     }
 
     async fn job(&self, unit: Unit, job: Job) -> Result<(), SystemdError> {
@@ -162,6 +151,30 @@ impl Systemd {
             .await?
             .result()
             .await?)
+    }
+}
+
+impl Units for Systemd {
+    async fn start(&self, unit: Unit) -> Result<(), SystemdError> {
+        self.job(unit, Job::Start).await
+    }
+
+    async fn stop(&self, unit: Unit) -> Result<(), SystemdError> {
+        self.job(unit, Job::Stop).await
+    }
+
+    async fn state(&self, unit: Unit) -> Result<ActiveState, SystemdError> {
+        let path = self.manager.load_unit(&unit.to_string()).await?;
+        let state = UnitProxy::builder(&self.connection)
+            .path(path)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?
+            .active_state()
+            .await?;
+        state
+            .parse()
+            .map_err(|source| SystemdError::UnknownState { unit, source })
     }
 }
 
@@ -488,6 +501,74 @@ mod tests {
             assert_eq!(outcome.map_err(|e| e.kind()), expected, "{ended:?}");
             assert!(dropped.load(Ordering::SeqCst), "{ended:?}: signals dropped");
         }
+    }
+
+    /// `JobRemoved` signals as systemd sent them: (job ID, unit, result). Recorded on 2026-12-21 in a
+    /// NixOS VM of the flake's nixpkgs (systemd 262.2) with `busctl monitor --json=short`, while
+    /// `systemctl` started at once `rec-ok@1..3` (`Type=notify`, ready after a moment), `rec-fail`
+    /// (exits 1) and `rec-timeout` (never ready, `TimeoutStartSec=3`), as a run boots its
+    /// containers; then stopped `rec-ok@1..3` and `rec-ok@9`, which never ran, at once; then
+    /// stopped `rec-slow`, whose start was still pending. Jobs end out of order, among a job of
+    /// another unit (the instances' slice).
+    const RECORDED: &[(u32, &str, &str)] = &[
+        (525, "system-rec\\x2dok.slice", "done"),
+        (593, "rec-fail.service", "failed"),
+        (524, "rec-ok@1.service", "done"),
+        (591, "rec-ok@2.service", "done"),
+        (592, "rec-ok@3.service", "done"),
+        (594, "rec-timeout.service", "failed"),
+        (599, "rec-ok@9.service", "done"),
+        (596, "rec-ok@1.service", "done"),
+        (597, "rec-ok@2.service", "done"),
+        (598, "rec-ok@3.service", "done"),
+        (600, "rec-slow.service", "canceled"),
+        (666, "rec-slow.service", "done"),
+    ];
+
+    #[tokio::test]
+    async fn each_job_of_a_recorded_transcript_ends_with_its_own_signal() {
+        let recorded: Vec<(u32, &str)> = RECORDED
+            .iter()
+            .map(|&(id, _unit, result)| (id, result))
+            .collect();
+        // What each job did, as `systemctl` reported it during the recording: a start that
+        // timed out fails its job, and the start a stop replaced is cancelled.
+        for (job, expected) in [
+            (524, None),
+            (591, None),
+            (592, None),
+            (593, Some(JobResult::Failed)),
+            (594, Some(JobResult::Failed)),
+            (596, None),
+            (599, None),
+            (600, Some(JobResult::Canceled)),
+            (666, None),
+        ] {
+            let outcome = job_ended(
+                Job::Start,
+                Unit::Wmediumd,
+                &job_path(job),
+                signals(&recorded, &Arc::new(AtomicBool::new(false))),
+                async || None,
+            )
+            .await;
+            let ended = match outcome {
+                Ok(()) => None,
+                Err(SystemdError::Job { result, .. }) => Some(result),
+                Err(other) => panic!("job {job}: {other:?}"),
+            };
+            assert_eq!(ended, expected, "job {job}");
+        }
+        // A job whose signal is not among them, as when the bus closes first.
+        let missing = job_ended(
+            Job::Stop,
+            Unit::Wmediumd,
+            &job_path(595),
+            signals(&recorded, &Arc::new(AtomicBool::new(false))),
+            async || None,
+        )
+        .await;
+        assert_eq!(missing.map_err(|e| e.kind()), Err("no-job-result"));
     }
 
     #[tokio::test]
