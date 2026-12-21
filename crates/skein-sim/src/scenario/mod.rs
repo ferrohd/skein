@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use skein_common::config::{NodeId, NodeToml};
 use skein_common::non_empty::{NonEmpty, both};
-use skein_common::regulatory::{Band, Mounting};
+use skein_common::regulatory::Band;
 use thiserror::Error;
 
 use crate::mobility::{GeoLine, LocalFrame, RouteError, RoutePath};
@@ -41,8 +41,8 @@ mod traffic;
 mod values;
 
 pub use events::{
-    Action, EudChange, Event, EventProblem, Link, LinkChange, LinkState, OnBands, Power,
-    PowerChange, Uplink, UplinkChange,
+    Action, EudChange, Event, EventKind, EventProblem, JamLength, Link, LinkChange, LinkState,
+    OnBands, Power, PowerChange, Timeline, Uplink, UplinkChange,
 };
 pub use model::{
     Bands, Eud, EudLink, GroupCount, Igmp, Placement, Position, Propagation, Route, Trajectory,
@@ -51,10 +51,14 @@ pub use report::{InvalidScenario, LoadError};
 pub use run::{CountError, ImageConfig, ImageConfigError, Origin, Run, RunNode, SizeError};
 use settings::NodeSettings;
 pub use settings::{Settings, SettingsError};
-pub use traffic::{Destination, NodeSet, Talkgroup, TalkgroupError, Traffic, TrafficProblem};
+pub use traffic::{
+    Directed, NodeSet, PttTiming, Talkgroup, TalkgroupError, TlsSessions, Traffic, TrafficKind,
+    TrafficProblem,
+};
 pub use values::{
     Distance, Height, Latitude, Longitude, Meters, NodeCount, NodeCountError, PathLossExponent,
-    Point, RealError, ScenarioName, ScenarioNameError, Seed, Shadowing, Spacing, Speed,
+    Point, PositiveSeconds, PositiveSecondsError, RealError, ScenarioName, ScenarioNameError, Seed,
+    Shadowing, Spacing, Speed,
 };
 
 /// A valid scenario: what to simulate, for how long, at which size by default.
@@ -66,7 +70,7 @@ pub struct Scenario {
     bands: Bands,
     nodes: BTreeMap<NodeId, NodeSpec>,
     size: Size,
-    events: Vec<Event>,
+    events: Timeline,
     traffic: Vec<Traffic>,
 }
 
@@ -268,19 +272,21 @@ impl Scenario {
         let duration: Duration = raw.duration_s.into();
         let capabilities = capabilities(&nodes);
         let events = timeline(raw.events, duration, &capabilities, &mut problems);
+        let groups = groups(raw.groups, &raw.settings, &mut problems);
+        let gateways = gateways(&capabilities, &groups);
         let (traffic, traffic_problems) = traffic::check_traffic(
             raw.traffic
                 .into_iter()
                 .map(|t| (t.span(), t.into_inner()))
                 .collect(),
             &capabilities,
+            gateways,
         );
         problems.extend(
             traffic_problems
                 .into_iter()
                 .map(|(span, p)| Problem::at(span, ProblemKind::Traffic(p))),
         );
-        let groups = groups(raw.groups, &raw.settings, &mut problems);
         let size = size(nodes.len(), groups, raw.node_count);
         let others = NonEmpty::try_from_vec(problems).map_or(Ok(()), Err);
         let ((), size) = both(others, size)
@@ -341,7 +347,7 @@ impl Scenario {
 
     /// The events, in time order (file order within a time).
     #[must_use]
-    pub fn events(&self) -> &[Event] {
+    pub const fn events(&self) -> &Timeline {
         &self.events
     }
 
@@ -371,13 +377,34 @@ fn capabilities(nodes: &BTreeMap<NodeId, NodeSpec>) -> BTreeMap<NodeId, events::
         .iter()
         .map(|(&id, spec)| {
             let capabilities = events::Capabilities {
-                gateway: settings::uplink_enabled(&spec.node_toml),
-                ground: spec.node_toml.mounting() == Some(Mounting::Ground),
+                uplink: settings::uplink_enabled(&spec.node_toml).then_some(Uplink::Up),
+                mounting: spec.node_toml.mounting(),
                 eud: spec.eud.map(|eud| eud.link),
             };
             (id, capabilities)
         })
         .collect()
+}
+
+/// Whether every run has a gateway: a `[[nodes]]` entry, or a member of a group of a fixed count.
+/// A group that takes a share of the rest may have no member in a run.
+fn gateways(
+    nodes: &BTreeMap<NodeId, events::Capabilities>,
+    groups: &[toml::Spanned<Group>],
+) -> traffic::Gateways {
+    let explicit = nodes.values().any(|c| c.uplink.is_some());
+    let fixed_group = groups
+        .iter()
+        .map(toml::Spanned::get_ref)
+        .any(|g| match g.count {
+            GroupCount::Exactly(_) => g.settings.is_gateway(),
+            GroupCount::Rest => false,
+        });
+    if explicit || fixed_group {
+        traffic::Gateways::InEveryRun
+    } else {
+        traffic::Gateways::NotInEveryRun
+    }
 }
 
 /// The events in time order (file order within a time), checked as a timeline.
@@ -386,24 +413,20 @@ fn timeline(
     end: Duration,
     nodes: &BTreeMap<NodeId, events::Capabilities>,
     problems: &mut Vec<Problem>,
-) -> Vec<Event> {
+) -> Timeline {
     let mut events = Vec::new();
     for raw in raw {
         let span = raw.span();
         match Event::try_from(raw.into_inner()) {
             Ok(event) => events.push((span, event)),
-            Err(events::SameNodeTwice(node)) => problems.push(Problem::at(
-                span,
-                ProblemKind::Event(EventProblem::LinkToItself(node)),
-            )),
+            Err(problem) => problems.push(Problem::at(span, ProblemKind::Event(problem))),
         }
     }
-    // A stable sort keeps the file's order among events at the same time.
-    events.sort_by_key(|(_, event)| event.at);
+    let events = events::Sorted::new(events);
     for (span, problem) in events::check_timeline(&events, end, nodes) {
         problems.push(Problem::at(span, ProblemKind::Event(problem)));
     }
-    events.into_iter().map(|(_, event)| event).collect()
+    events.into()
 }
 
 /// The `[[nodes]]` by ID, with their routes read and placed in `frame` and their `node.toml` from

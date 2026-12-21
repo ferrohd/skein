@@ -17,7 +17,7 @@ use skein_common::config::{self, Assessment, Inputs, NodeId, NodeToml};
 use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
-use super::events::Event;
+use super::events::Timeline;
 use super::model::{Bands, Eud, GroupCount, Placement, Position, Trajectory};
 use super::traffic::Traffic;
 use super::values::{NodeCount, ScenarioName, Seed};
@@ -208,7 +208,7 @@ pub struct Run {
     seed: Seed,
     bands: Bands,
     nodes: BTreeMap<NodeId, RunNode>,
-    events: Vec<Event>,
+    events: Timeline,
     traffic: Vec<Traffic>,
 }
 
@@ -246,7 +246,7 @@ impl Run {
     /// Its events, in time order (file order within a time). They name only `[[nodes]]`, which
     /// every run has.
     #[must_use]
-    pub fn events(&self) -> &[Event] {
+    pub const fn events(&self) -> &Timeline {
         &self.events
     }
 

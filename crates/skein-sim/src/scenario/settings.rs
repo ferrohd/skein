@@ -21,6 +21,10 @@ pub enum SettingsError {
     /// `node.id` is set: the scenario numbers its nodes (`id`, or the lowest free IDs of a group).
     #[error("node.id comes from the scenario: the node's `id`, or its group")]
     NodeId,
+    /// `gateway.uplink_enabled`, which the scenario reads, is not `true` or `false` (07 §9).
+    /// `skein-common` keeps `[gateway]` a raw table until S6.02 types it.
+    #[error("gateway.uplink_enabled is true or false")]
+    UplinkEnabled,
     /// The node's parser refuses the settings.
     #[error("not node.toml settings")]
     NotNodeToml(#[source] NodeTomlError),
@@ -35,6 +39,7 @@ impl SettingsError {
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::NodeId => "settings-node-id",
+            Self::UplinkEnabled => "settings-uplink-enabled",
             Self::NotNodeToml(_) => "settings-not-node-toml",
             Self::Unwritable(_) => "settings-unwritable",
         }
@@ -47,6 +52,13 @@ impl TryFrom<Table> for Settings {
     fn try_from(table: Table) -> Result<Self, Self::Error> {
         if node_section(&table).is_some_and(|node| node.contains_key("id")) {
             return Err(SettingsError::NodeId);
+        }
+        let uplink_enabled = table
+            .get(GATEWAY)
+            .and_then(Value::as_table)
+            .and_then(|gateway| gateway.get(UPLINK_ENABLED));
+        if uplink_enabled.is_some_and(|value| !value.is_bool()) {
+            return Err(SettingsError::UplinkEnabled);
         }
         NodeToml::parse(write(&table)?).map_err(SettingsError::NotNodeToml)?;
         Ok(Self(table))
@@ -65,7 +77,7 @@ impl<'de> Deserialize<'de> for Settings {
             SettingsError::Unwritable(source) => {
                 de::Error::custom(format_args!("{error}: {source}"))
             }
-            SettingsError::NodeId => de::Error::custom(&error),
+            SettingsError::NodeId | SettingsError::UplinkEnabled => de::Error::custom(&error),
         })
     }
 }
@@ -73,7 +85,10 @@ impl<'de> Deserialize<'de> for Settings {
 /// The settings of a node, or of a group's members: the scenario's with the node's or group's
 /// merged in, checked once when the scenario loads to make a valid `node.toml` with any node ID.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct NodeSettings(Table);
+pub(super) struct NodeSettings {
+    table: Table,
+    checked: NodeToml,
+}
 
 impl NodeSettings {
     /// `scenario`'s settings with `own` merged in key by key (nested tables merge, other values
@@ -84,13 +99,18 @@ impl NodeSettings {
     /// neither sets the node ID, so this would be a bug in the merge.
     pub(super) fn merge(scenario: &Settings, own: &Settings) -> Result<Self, SettingsError> {
         let table = merge(scenario.0.clone(), &own.0);
-        NodeToml::parse(write(&table)?).map_err(SettingsError::NotNodeToml)?;
-        Ok(Self(table))
+        let checked = NodeToml::parse(write(&table)?).map_err(SettingsError::NotNodeToml)?;
+        Ok(Self { table, checked })
+    }
+
+    /// Whether `gateway.uplink_enabled` is `true`: its nodes are gateways (07 §9).
+    pub(super) fn is_gateway(&self) -> bool {
+        uplink_enabled(&self.checked)
     }
 
     /// The `node.toml` of node `id`: these settings, then the node ID.
     pub(super) fn node_toml(&self, id: NodeId) -> NodeToml {
-        let mut table = self.0.clone();
+        let mut table = self.table.clone();
         let node = table
             .entry("node")
             .or_insert_with(|| Value::Table(Table::new()));
@@ -110,8 +130,9 @@ impl NodeSettings {
     }
 }
 
-/// `[gateway]`'s switch (07 §9). `skein-common` keeps `[gateway]` a raw table until the gateway
-/// task types it (S6.02).
+/// `[gateway]` and its switch (07 §9). `skein-common` keeps `[gateway]` a raw table until the
+/// gateway task types it (S6.02).
+const GATEWAY: &str = "gateway";
 const UPLINK_ENABLED: &str = "uplink_enabled";
 
 /// Whether `node_toml` sets `gateway.uplink_enabled = true`.
@@ -191,6 +212,16 @@ mod tests {
                 "image-only key",
                 "radio.mesh5.enabled = false\n",
                 Err("settings-not-node-toml"),
+            ),
+            (
+                "the gateway switch as text",
+                "gateway.uplink_enabled = \"true\"\n",
+                Err("settings-uplink-enabled"),
+            ),
+            (
+                "the gateway switch as a number",
+                "gateway.uplink_enabled = 1\n",
+                Err("settings-uplink-enabled"),
             ),
         ];
         for (what, text, expected) in cases {
