@@ -67,7 +67,7 @@ containers, and removes it all at the end, so every scenario starts from fresh r
 `skein-sim run <scenario> [--nodes N]` first starts wmediumd (ADR-096):
 - **Stations:** the radios' 04 §9 MACs, node by node.
 - **Media:** one per band, so one band's airtime never delays the other's frames.
-- **Links:** none yet; every link starts at wmediumd's default SNR until S2.08 sets it.
+- **Links:** none in the configuration; every link starts at wmediumd's default SNR (30 dB) until skein-sim sets it.
 
 The unit's start ends once wmediumd listens on its socket, so the radios made next go through it. Then it builds node
 N's part of the testbed (ADR-093):
@@ -186,6 +186,21 @@ Consequences of the shared simhost kernel:
 skein-sim updates per-link SNR at 1–10 Hz through the wserver socket of the Mininet-WiFi wmediumd fork
 (`ramonfontes/wmediumd`, branch `mininet-wifi`; `SNR_UPDATE`, `ERRPROB_UPDATE`, `POSITION_UPDATE` …), packaged in Nix
 (07 §5.2). Upstream wmediumd has no runtime link updates (V-SIM-2 closed, ADR-063).
+
+How a run sets them (ADR-105):
+- **Before the boot:** once every radio exists, skein-sim reads each running radio's `card_max` over nl80211 (the
+  channel's maximum TX power, rounded down to whole dBm). It then sets each direction of every pair whose bands run on
+  the same channel with `ONE_WAY_SNR_UPDATE`, at the t = 0 positions.
+  - **Simhost's IT regdb:** 20 dBm on `mesh24`, 26 dBm on `mesh5` (500 mW), above etsi's formula, so the links are
+    those of `skein-sim check --links`.
+  - **Left at the default SNR:** other pairs. hwsim keeps frames on their channel, and a band that is down has no
+    interface.
+- **t = 0** is when every container has booted: the scenario's duration and the nodes' movement count from there.
+- **During the run:** every 100 ms (10 Hz) it computes every link and sends only the directions whose whole-dB SNR
+  changed; a static scenario sends nothing more.
+  - **No "cut" value:** a low SNR removes a link. A node's RSSI is the SNR − 91 dBm, wmediumd's noise level.
+  - **A failed update** ends the run with an error.
+- **Mode:** the run is in SNR mode, so `ERRPROB_UPDATE` and `POSITION_UPDATE` are not used.
 
 What the pinned fork does (shown by the VM test `wmediumd`, §4):
 - **Stations are interfaces.** wmediumd knows a station by its interface MAC (the 802.11 transmitter address), not by
@@ -423,7 +438,8 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 
 | Test | Checks | Tests |
 |---|---|---|
-| `mesh-3` | skein-sim runs 3 nodes; formation on both bands (`mesh5` after its CAC on the mesh's first pair), each band a mesh point on its own radio in `bat0` with `mesh24` first, `br0` with the 04 §9 address; `mesh_nolearn=1` after the join; with link 1–7 cut over the wserver socket, a two-hop path and EUD to EUD ping; a node that reboots joins again (S2.03, by the static mesh of ADR-100; by radiod from S3.04, with `fast_repair=1` from S5) | T1 (small) |
+| `mesh-3` | skein-sim runs 3 nodes; formation on both bands (`mesh5` after its CAC on the mesh's first pair), each band a mesh point on its own radio in `bat0` with `mesh24` first, `br0` with the 04 §9 address; `mesh_nolearn=1` after the join; nodes 150 m apart in line, whose links skein-sim sets from the budget, so the ends hear only the middle: a two-hop path and EUD to EUD ping; a node that reboots joins again (S2.03, by the static mesh of ADR-100; by radiod from S3.04, with `fast_repair=1` from S5) | T1 (small) |
+| `sim-links` | skein-sim sets every link before the boot, with each radio's `card_max` read over nl80211 (20 dBm on `mesh24`, 26 on `mesh5` under IT); a station's signal is the budget's SNR − 91 dBm on both bands; a node that drives out of range and back loses its link within `mesh_max_inactivity` and gets it again (S2.08, ADR-105) | — (the simulator) |
 | `dhcp-isolation` | DHCP never crosses `bat0`, also with a batman gw client | T4 |
 | `ptt-loop` | synthetic audio across 3 nodes through the GStreamer pipeline; floor control | T5 (logic) |
 | `profiles` | Nix assertions on profile data and defaults, runtime validator of node settings, mounting rules (unset / `ground` / `uas`), allowed 5 GHz pairs and hashed selection, TX power formula, `feed_loss_db` cap (evaluation + unit, no VM needed) | T8, T28 |

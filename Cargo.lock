@@ -1077,6 +1077,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "wl-nl80211",
  "zbus",
 ]
 
@@ -1480,6 +1481,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "wl-nl80211"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ec36aa764fc6715a1c2a778e4187c35b7f12e84a3129ea8a25bfec7ac9cfdd4"
+dependencies = [
+ "bitflags",
+ "futures",
+ "genetlink",
+ "log",
+ "netlink-packet-core",
+ "netlink-packet-generic",
+ "netlink-proto",
+ "netlink-sys",
+ "zerocopy",
 ]
 
 [[package]]

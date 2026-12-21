@@ -5,10 +5,11 @@ bands from its node.toml.
 
 Each node runs mesh24 and mesh5 as mesh points on its own radios with its 04 §9 MACs and MTU 1560, both in bat0 with
 mesh24 first, and br0 = bat0 + usb0 with 10.73.N.1/16 (04 §7, §9); mesh_nolearn is set once each band has joined.
-mesh24 peers at once; mesh5 after the 60-s CAC on 132+136, the first pair of the mesh "a" (not the lowest one). With
-link 1–7 cut on both bands, node 1 reaches node 7 through node 4, and EUD 1 pings EUD 7.
+mesh24 peers at once; mesh5 after the 60-s CAC on 132+136, the first pair of the mesh "a" (not the lowest one). The
+nodes stand 150 m apart in a line, and skein-sim sets every link from the link budget (ADR-101, ADR-105): node 1 hears
+node 4 on both bands but not node 7, so it reaches node 7 through node 4, and EUD 1 pings EUD 7.
 
-params: scenario (the run, held until the test stops it), wserver (the wserver client), nodes (the node IDs).
+params: scenario (the run, held until the test stops it), nodes (the node IDs, in line).
 """
 
 import re
@@ -19,8 +20,9 @@ from datetime import timedelta
 UNIT = "skein-sim-run"
 NODES: list[int] = params["nodes"]
 FIRST, MIDDLE, LAST = NODES
-# A link cut, as in the VM test wmediumd: far below what any rate decodes.
-CUT_DB = -10
+# The neighbours in line: each node's next ones (seed 1, 150 m apart: 1–4 and 4–7 above both bands' peering thresholds,
+# 1–7 below them; `skein-sim check --links`).
+LINED_UP = {FIRST: {MIDDLE}, MIDDLE: {FIRST, LAST}, LAST: {MIDDLE}}
 # mesh5's CAC (60 s, 04 §4.4) and the join after it.
 CAC = timedelta(seconds=180)
 
@@ -104,10 +106,6 @@ def eud_reaches(source: int, target: int) -> bool:
     return status == 0
 
 
-def wserver(*args: object) -> str:
-    return machine.succeed(f"python3 {params['wserver']} {' '.join(map(str, args))}").strip()
-
-
 machine.wait_for_unit("multi-user.target")
 
 with subtest("a run boots three nodes, each with its static mesh up"):
@@ -151,15 +149,16 @@ with subtest("mesh24 forms: every node has the other two as originators, and mes
 
 with subtest("mesh5 forms on 132+136, the mesh's first pair, after its CAC, and mesh_nolearn is set there too"):
     for node in NODES:
-        others = {mac(other, "05") for other in NODES if other != node}
+        others = {mac(other, "05") for other in LINED_UP[node]}
         wait_for(lambda node=node, others=others: neighbours(node, "mesh5") == others, timeout=CAC)
         info = inside(node, "iw dev mesh5 info")
         assert "channel 132 (5660 MHz), width: 40 MHz" in info, info
         wait_for(lambda node=node: nolearn(node, "mesh5"), timeout=timedelta(seconds=30))
 
-with subtest("with link 1–7 cut on both bands, node 1 reaches node 7 through node 4"):
-    for suffix in ("24", "05"):
-        assert wserver("snr", mac(FIRST, suffix), mac(LAST, suffix), CUT_DB) == "success"
+with subtest("in line, the ends hear only the middle, so node 1 reaches node 7 through node 4"):
+    for node in NODES:
+        others = {mac(other, "24") for other in LINED_UP[node]}
+        wait_for(lambda node=node, others=others: neighbours(node, "mesh24") == others, timeout=timedelta(seconds=60))
     through_middle = {mac(MIDDLE, "24"), mac(MIDDLE, "05")}
     wait_for(lambda: originators(FIRST).get(mac(LAST, "24")) in through_middle, timeout=timedelta(seconds=120))
     route = inside(FIRST, f"batctl meshif bat0 traceroute {mac(LAST, '24')}")

@@ -3,7 +3,8 @@
 
 //! What the testbed builds for a run (ADR-093, ADR-098): every name and address follows from a
 //! node's ID, so the plan holds node IDs and derives the rest. Each node's container also gets its
-//! `node.toml`, and every container boots the run's node system with the run's passphrase.
+//! `node.toml`, and every container boots the run's node system with the run's passphrase. The
+//! links between the radios follow the run's link plan (ADR-105).
 
 use std::fmt;
 
@@ -12,6 +13,7 @@ use skein_common::identity::{MacAddress, MacRole};
 use skein_common::regulatory::Band;
 
 use super::node_system::NodeSystem;
+use crate::link::LinkPlan;
 use crate::scenario::{EudLink, Run};
 
 /// The prefix of every name skein-sim gives in simhost (ADR-093), so it finds what an earlier run
@@ -37,12 +39,15 @@ pub struct Plan {
     system: NodeSystem,
     /// The run's mesh passphrase, the same on every node.
     passphrase: Passphrase,
+    /// The run's radios as the link budget sees them.
+    links: LinkPlan,
 }
 
 impl Plan {
-    /// The plan of `run`, whose nodes boot `system` with `passphrase`.
+    /// The plan of `run`, whose nodes boot `system` with `passphrase`, and whose radios' links
+    /// follow `links`.
     #[must_use]
-    pub fn of(run: &Run, system: NodeSystem, passphrase: Passphrase) -> Self {
+    pub fn of(run: &Run, system: NodeSystem, passphrase: Passphrase, links: LinkPlan) -> Self {
         let nodes = run
             .nodes()
             .iter()
@@ -56,7 +61,14 @@ impl Plan {
             nodes,
             system,
             passphrase,
+            links,
         }
+    }
+
+    /// The run's radios as the link budget sees them, whose `card_max` the testbed reads.
+    #[must_use]
+    pub const fn links(&self) -> &LinkPlan {
+        &self.links
     }
 
     /// The nodes, in ID order.
@@ -93,7 +105,20 @@ impl Plan {
             system: NodeSystem::new("/nix/store/test-nixos-system-skein-sim".into())
                 .expect("system"),
             passphrase: Passphrase::from_file_content(TEST_PASSPHRASE).expect("passphrase"),
+            links: LinkPlan::none(),
         }
+    }
+
+    /// The plan of `run` with the node image's configuration `image`, for tests: the system and
+    /// the passphrase are made up.
+    #[cfg(test)]
+    pub(super) fn of_run(run: &Run, image: &crate::scenario::ImageConfig) -> Self {
+        Self::of(
+            run,
+            NodeSystem::new("/nix/store/test-nixos-system-skein-sim".into()).expect("system"),
+            Passphrase::from_file_content(TEST_PASSPHRASE).expect("passphrase"),
+            LinkPlan::new(run, image),
+        )
     }
 }
 

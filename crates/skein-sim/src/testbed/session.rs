@@ -4,15 +4,18 @@
 //! A run on simhost (ADR-093, ADR-096, ADR-098). `skein-sim run` first prepares the run's plan
 //! without touching simhost: the node system the containers boot, every node's own checks with its
 //! configuration, and the run's passphrase. Then it takes the run lock, removes what an earlier run
-//! left, builds the testbed, holds it for the scenario's duration, until it is told to stop or
-//! until its medium stops, and removes it. `skein-sim clean` removes the leftovers alone.
+//! left, builds the testbed, holds it for the scenario's duration, until it is told to stop, until
+//! its medium stops or until its links cannot follow the nodes, and removes it. The hold's start is
+//! the run's t = 0 (ADR-105). `skein-sim clean` removes the leftovers alone.
 
+use std::convert::Infallible;
 use std::future::Future;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use skein_common::config::{BandVerdict, ConfigError, NodeId};
 use thiserror::Error;
+use tokio::time::Instant;
 use tracing::{error, info};
 
 use super::containers::{ContainerPaths, NodeContainers};
@@ -27,6 +30,7 @@ use super::passphrase;
 use super::plan::Plan;
 use super::ports::{Containers, Links, Medium, MediumWatch, Namespaces, PortError, Radios};
 use super::systemd::Systemd;
+use crate::link::LinkPlan;
 use crate::scenario::{ImageConfig, ImageConfigError, Run};
 
 /// Where a run keeps its files.
@@ -87,7 +91,12 @@ pub fn prepare(run: &Run, paths: &Paths) -> Result<Plan, RunError> {
             .map_err(|source| RunError::NodeConfig { node, source })?;
     }
     let passphrase = passphrase::generate(getrandom::fill).map_err(RunError::Random)?;
-    Ok(Plan::of(run, system, passphrase))
+    Ok(Plan::of(
+        run,
+        system,
+        passphrase,
+        LinkPlan::new(run, &image),
+    ))
 }
 
 /// What a band would do: `run`, or why it stays down.
@@ -108,25 +117,33 @@ pub enum Ending {
 }
 
 /// How a hold ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Held {
     /// As a run ends: [`Ending`].
     Ended(Ending),
     /// The medium stopped: hwsim then gives every radio a perfect medium, so the run cannot go on.
     MediumStopped,
+    /// A link's update failed: the medium no longer follows the nodes.
+    LinksFailed(PortError),
 }
 
-/// Holds for `duration`, until `stop` completes, or until the medium stops. A stop that came before
-/// the hold (a signal during setup, kept by its handler) ends it at once.
+/// Holds for `duration` while `links` keep the medium's links following the nodes, until `stop`
+/// completes, the medium stops, or an update fails. A stop that came before the hold (a signal
+/// during setup, kept by its handler) ends it at once.
 pub async fn hold(
     duration: Duration,
     stop: impl Future<Output = ()>,
     medium: &mut MediumWatch,
+    links: impl Future<Output = Result<Infallible, PortError>>,
 ) -> Held {
     tokio::select! {
         biased;
         () = stop => Held::Ended(Ending::Stopped),
         () = medium.stopped() => Held::MediumStopped,
+        failed = links => match failed {
+            Err(e) => Held::LinksFailed(e),
+            Ok(never) => match never {},
+        },
         () = tokio::time::sleep(duration) => Held::Ended(Ending::Elapsed),
     }
 }
@@ -135,7 +152,8 @@ pub async fn hold(
 ///
 /// # Errors
 /// [`RunError::Setup`] if it cannot be built (what was built is removed), [`RunError::MediumStopped`]
-/// if the medium stopped during the hold, [`RunError::Teardown`] if it cannot all be removed.
+/// if the medium stopped during the hold, [`RunError::Links`] if a link's update failed,
+/// [`RunError::Teardown`] if it cannot all be removed.
 pub async fn drive<R, N, L, M, C>(
     plan: &Plan,
     ports: Ports<R, N, L, M, C>,
@@ -150,14 +168,29 @@ where
     C: Containers + Sync,
 {
     let mut up = lifecycle::up(plan, ports).await?;
-    let held = hold(duration, stop, up.medium_watch()).await;
-    match held {
+    // t = 0 of the run: its duration, and the nodes' movement, count from here.
+    let held = {
+        let (medium, links) = up.hold_from(Instant::now());
+        hold(duration, stop, medium, links).await
+    };
+    match &held {
         Held::MediumStopped => error!("the medium stopped during the run; removing the testbed"),
+        Held::LinksFailed(e) => {
+            let error: &(dyn std::error::Error + 'static) = e;
+            error!(
+                error,
+                "the links cannot follow the nodes; removing the testbed"
+            );
+        }
         Held::Ended(ending) => info!(?ending, "removing the testbed"),
     }
     let removed = up.down().await;
     match (held, removed) {
         (Held::MediumStopped, removed) => Err(RunError::MediumStopped {
+            teardown: removed.err(),
+        }),
+        (Held::LinksFailed(source), removed) => Err(RunError::Links {
+            source,
             teardown: removed.err(),
         }),
         (Held::Ended(_), Err(failed)) => Err(RunError::Teardown(failed)),
@@ -259,6 +292,16 @@ pub enum RunError {
         /// The removal steps that failed, if any did.
         teardown: Option<TeardownFailed>,
     },
+    /// A link's update failed during the run; the testbed was removed, in full unless `teardown`
+    /// says otherwise.
+    #[error("the links could not follow the nodes")]
+    Links {
+        /// The update's failure.
+        #[source]
+        source: PortError,
+        /// The removal steps that failed, if any did.
+        teardown: Option<TeardownFailed>,
+    },
     /// The testbed could not all be removed.
     #[error("removing the testbed")]
     Teardown(#[from] TeardownFailed),
@@ -278,6 +321,7 @@ impl RunError {
             Self::Connect(_) => "connect-failed",
             Self::Setup(e) => e.kind(),
             Self::MediumStopped { .. } => "medium-stopped",
+            Self::Links { .. } => "links-failed",
             Self::Teardown(e) => e.kind(),
         }
     }
@@ -292,7 +336,7 @@ mod tests {
 
     use super::*;
     use crate::scenario::EudLink;
-    use crate::testbed::fakes::{Call, Recorder, ports};
+    use crate::testbed::fakes::{Call, Recorder, image, ports, run};
     use crate::testbed::plan::Netns;
 
     const MINUTE: Duration = Duration::from_secs(60);
@@ -305,17 +349,13 @@ mod tests {
     async fn the_hold_lasts_the_duration_unless_told_to_stop_and_a_stop_before_it_ends_it_at_once()
     {
         for (stop_after, ending, lasted) in [
-            (None, Held::Ended(Ending::Elapsed), MINUTE),
+            (None, Ending::Elapsed, MINUTE),
             (
                 Some(Duration::from_secs(5)),
-                Held::Ended(Ending::Stopped),
+                Ending::Stopped,
                 Duration::from_secs(5),
             ),
-            (
-                Some(Duration::ZERO),
-                Held::Ended(Ending::Stopped),
-                Duration::ZERO,
-            ),
+            (Some(Duration::ZERO), Ending::Stopped, Duration::ZERO),
         ] {
             let (_alarm, mut medium) = MediumWatch::new();
             let start = Instant::now();
@@ -325,10 +365,10 @@ mod tests {
                     None => future::pending().await,
                 }
             };
-            assert_eq!(
-                hold(MINUTE, stop, &mut medium).await,
-                ending,
-                "stop after {stop_after:?}"
+            let held = hold(MINUTE, stop, &mut medium, future::pending()).await;
+            assert!(
+                matches!(held, Held::Ended(e) if e == ending),
+                "stop after {stop_after:?}: {held:?}"
             );
             assert_eq!(start.elapsed(), lasted, "stop after {stop_after:?}");
         }
@@ -344,11 +384,80 @@ mod tests {
             future::pending::<()>().await;
         };
         let ending = tokio::select! {
-            ending = hold(MINUTE, future::pending(), &mut medium) => ending,
+            ending = hold(MINUTE, future::pending(), &mut medium, future::pending()) => ending,
             () = ring => unreachable!("rings, then waits forever"),
         };
-        assert_eq!(ending, Held::MediumStopped);
+        assert!(matches!(ending, Held::MediumStopped), "{ending:?}");
         assert_eq!(start.elapsed(), Duration::from_secs(7));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_hold_ends_when_the_links_cannot_follow() {
+        let (_alarm, mut medium) = MediumWatch::new();
+        let start = Instant::now();
+        let links = async {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            Err(PortError::Refused(std::io::Error::other("refused")))
+        };
+        let held = hold(MINUTE, future::pending(), &mut medium, links).await;
+        assert!(
+            matches!(held, Held::LinksFailed(PortError::Refused(_))),
+            "{held:?}"
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(3));
+    }
+
+    /// Node 1 stands still, node 9 walks around it at 30–60 km/h without pauses.
+    fn walking() -> Plan {
+        let run = run(
+            "[[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
+             [[nodes]]\nid = 9\ntrajectory = { kind = \"random_waypoint\", pos = [50.0, 0.0], \
+             height_m = 1.5, area = { min = [0.0, 0.0], max = [400.0, 400.0] }, \
+             speed_kmh = [30.0, 60.0], pause_s = [0.0, 0.0] }\n",
+        );
+        Plan::of_run(&run, &image())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_keeps_the_links_following_the_nodes_once_the_containers_booted() {
+        let recorder = Recorder::default();
+        let ended = drive(&walking(), ports(&recorder), MINUTE, future::pending())
+            .await
+            .expect("run");
+        assert_eq!(ended, Ending::Elapsed);
+        let calls = recorder.calls();
+        let sets: Vec<usize> = calls
+            .iter()
+            .enumerate()
+            .filter_map(|(i, call)| matches!(call, Call::SetLinks(_)).then_some(i))
+            .collect();
+        let booted = calls
+            .iter()
+            .rposition(|call| matches!(call, Call::BootContainer(_)))
+            .expect("booted");
+        // Every link at t = 0 before the boot, then the walker's as it walks.
+        assert_eq!(calls[sets[0]], Call::SetLinks(4));
+        assert!(sets[0] < booted, "{calls:?}");
+        assert!(sets.len() > 2, "the walker's links follow it: {calls:?}");
+        assert!(sets[1..].iter().all(|&i| i > booted), "{calls:?}");
+        assert_eq!(calls.last(), Some(&Call::StopMedium));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_whose_links_cannot_follow_fails_and_removes_its_testbed() {
+        let recorder = Recorder::default().refusing_sets_after(1);
+        let result = drive(&walking(), ports(&recorder), MINUTE, future::pending()).await;
+        assert!(
+            matches!(
+                result,
+                Err(RunError::Links {
+                    source: PortError::Refused(_),
+                    teardown: None
+                })
+            ),
+            "{result:?}"
+        );
+        assert_eq!(recorder.calls().last(), Some(&Call::StopMedium));
     }
 
     #[tokio::test(start_paused = true)]

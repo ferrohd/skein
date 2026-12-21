@@ -4,7 +4,8 @@
 //! hwsim radios over generic netlink (ADR-090, ADR-093): created with `HWSIM_CMD_NEW_RADIO`, moved
 //! with nl80211's `NL80211_CMD_SET_WIPHY_NETNS`. Numbers are those of the kernel's
 //! `drivers/net/wireless/virtual/mac80211_hwsim.h` and `include/uapi/linux/nl80211.h` (7.3.9,
-//! checked by compiling against them).
+//! checked by compiling against them). A radio's `card_max` comes from nl80211's wiphy dump, sent
+//! on the same socket with `wl-nl80211`'s messages (ADR-105).
 //!
 //! Every radio is created to be destroyed when the socket that created it closes
 //! (`HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE`): [`Genl::destroy_all`] closes it, and so does the kernel if
@@ -15,7 +16,7 @@ use std::io;
 use std::marker::PhantomData;
 use std::path::Path;
 
-use futures::StreamExt as _;
+use futures::{StreamExt as _, TryStreamExt as _};
 use genetlink::GenetlinkHandle;
 use netlink_packet_core::{
     DecodeError, DefaultNla, Emitable, ErrorMessage, NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage,
@@ -23,7 +24,13 @@ use netlink_packet_core::{
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 use skein_common::identity::MacAddress;
+use skein_common::regulatory::Khz;
+use skein_common::tx_power::TxLevel;
 use tokio::task::{JoinError, JoinHandle};
+use wl_nl80211::{
+    Nl80211Attr, Nl80211BandInfo, Nl80211Frequency, Nl80211FrequencyInfo, Nl80211Handle,
+    Nl80211Message,
+};
 
 use super::netns::NetnsFd;
 use super::plan::Radio;
@@ -70,7 +77,77 @@ struct Wiphy(u32);
 /// [`Radios::move_to`] moves it by.
 #[derive(Debug)]
 pub struct NewRadio {
+    radio: Radio,
     wiphy: Wiphy,
+}
+
+/// mBm in a dBm (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER` is in mBm).
+const MBM_PER_DBM: u32 = 100;
+/// kHz in a MHz (`NL80211_FREQUENCY_ATTR_FREQ` is in MHz, `_OFFSET` in kHz).
+const KHZ_PER_MHZ: u32 = 1000;
+
+/// What a wiphy dump's `messages` say the channel at `frequency` allows: its
+/// `NL80211_FREQUENCY_ATTR_MAX_TX_POWER`, rounded down to whole dBm, since the card allows no
+/// more. `None` when no message lists the channel with a power, or it is disabled. A split dump
+/// spreads a band's channels over several messages, so every message is searched.
+fn card_max<'m>(
+    messages: impl IntoIterator<Item = &'m Nl80211Message>,
+    frequency: Khz,
+) -> Option<TxLevel> {
+    // wl-nl80211's enums grow with the kernel's attributes: `if let` takes the one wanted.
+    messages
+        .into_iter()
+        .flat_map(|message| &message.attributes)
+        .filter_map(|attribute| {
+            if let Nl80211Attr::WiphyBands(bands) = attribute {
+                Some(bands)
+            } else {
+                None
+            }
+        })
+        .flatten()
+        .flat_map(|band| &band.info)
+        .filter_map(|info| {
+            if let Nl80211BandInfo::Freqs(channels) = info {
+                Some(channels)
+            } else {
+                None
+            }
+        })
+        .flatten()
+        .find(|channel| centre(channel) == Some(frequency))
+        .and_then(allowed)
+}
+
+/// A channel's centre: its MHz and its kHz offset.
+fn centre(channel: &Nl80211Frequency) -> Option<Khz> {
+    let mut mhz = None;
+    let mut offset = 0;
+    for info in &channel.info {
+        if let Nl80211FrequencyInfo::Freq(f) = info {
+            mhz = Some(*f);
+        } else if let Nl80211FrequencyInfo::Offset(khz) = info {
+            offset = *khz;
+        }
+    }
+    mhz.and_then(|mhz| mhz.checked_mul(KHZ_PER_MHZ)?.checked_add(offset))
+        .map(Khz::from_khz)
+}
+
+/// What a channel allows: none if it is disabled, else its power in whole dBm.
+fn allowed(channel: &Nl80211Frequency) -> Option<TxLevel> {
+    let disabled = channel
+        .info
+        .iter()
+        .any(|info| matches!(info, Nl80211FrequencyInfo::Disabled));
+    let mbm = channel.info.iter().find_map(|info| {
+        if let Nl80211FrequencyInfo::MaxTxPower(mbm) = info {
+            Some(*mbm)
+        } else {
+            None
+        }
+    })?;
+    (!disabled).then(|| TxLevel::from_dbm(u8::try_from(mbm / MBM_PER_DBM).unwrap_or(u8::MAX)))
 }
 
 /// A generic netlink family skein-sim sends requests to.
@@ -309,10 +386,32 @@ impl Radios for Genl {
         let text = read(&path).await?;
         match text.parse() {
             Ok(index) => Ok(NewRadio {
+                radio,
                 wiphy: Wiphy(index),
             }),
             Err(source) => Err(PortError::WiphyIndex { path, text, source }),
         }
+    }
+
+    async fn card_max(&mut self, radio: &NewRadio, frequency: Khz) -> Result<TxLevel, PortError> {
+        let nl80211 = Nl80211Handle {
+            handle: self.handle.clone(),
+        };
+        let replies: Vec<_> = nl80211
+            .wireless_physic()
+            .get()
+            .wiphy_index(radio.wiphy.0)
+            .execute()
+            .await
+            .try_collect()
+            .await
+            .map_err(PortError::Nl80211)?;
+        card_max(replies.iter().map(|reply| &reply.payload), frequency).ok_or(
+            PortError::NoCardMax {
+                radio: radio.radio,
+                frequency,
+            },
+        )
     }
 
     async fn move_to(&mut self, radio: NewRadio, into: &NetnsFd) -> Result<(), PortError> {

@@ -11,7 +11,9 @@ use skein_common::regulatory::Band;
 
 use super::*;
 use crate::scenario::EudLink;
-use crate::testbed::fakes::{Call, FakeContainers, FakeMedium, FakeNamespaces, Recorder, ports};
+use crate::testbed::fakes::{
+    Call, FakeContainers, FakeMedium, FakeNamespaces, Recorder, image, ports, run,
+};
 
 fn id(n: u8) -> NodeId {
     NodeId::new(n).expect("test node ID")
@@ -21,34 +23,48 @@ fn radio(n: u8, band: Band) -> Radio {
     Radio::new(id(n), band)
 }
 
-/// Node 1 with an attached EUD, node 4 without one.
+/// Node 1 with an attached EUD, node 4 100 m east without one, both on the ground in the mesh
+/// "a": mesh24 on channel 1, mesh5 on 132+136.
 fn two_nodes() -> Plan {
-    Plan::of_nodes([(id(4), None), (id(1), Some(EudLink::Attached))])
+    let run = run(
+        "[[nodes]]\nid = 4\ntrajectory = { kind = \"static\", pos = [100.0, 0.0], height_m = 1.5 }\n\
+         [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
+         eud = { attached = true }\n",
+    );
+    Plan::of_run(&run, &image())
 }
 
-/// The calls that build [`two_nodes`], in order, written from ADR-093's, ADR-096's and ADR-098's
-/// order: the medium with the 4 radios' stations, then per node in ID order, its namespaces, its
-/// radios each moved in at once, its EUD link; then every container's files, then every boot.
+/// The calls that build [`two_nodes`], in order, written from ADR-093's, ADR-096's, ADR-098's and
+/// ADR-105's order: the medium with the 4 radios' stations, then per node in ID order, its
+/// namespaces, its radios each created, its `card_max` read on its channel and moved in at once,
+/// its EUD link; then the 4 directions' links at t = 0 (both bands); then every container's files,
+/// then every boot.
 fn building_two_nodes() -> Vec<Call> {
     use Call::{
         AddEudLink, AddNamespace, BootContainer, CreateRadio, MoveRadio, PrepareContainer,
-        StartMedium,
+        ReadCardMax, SetLinks, StartMedium,
     };
     let (node1, node4) = (Netns::Node(id(1)), Netns::Node(id(4)));
+    let (mesh24, mesh5) = (Khz::from_mhz(2412), Khz::from_mhz(5660));
     vec![
         StartMedium(4),
         AddNamespace(node1),
         AddNamespace(Netns::Eud(id(1))),
         CreateRadio(radio(1, Band::Mesh24)),
+        ReadCardMax(radio(1, Band::Mesh24), mesh24),
         MoveRadio(radio(1, Band::Mesh24), node1),
         CreateRadio(radio(1, Band::Mesh5)),
+        ReadCardMax(radio(1, Band::Mesh5), mesh5),
         MoveRadio(radio(1, Band::Mesh5), node1),
         AddEudLink(id(1)),
         AddNamespace(node4),
         CreateRadio(radio(4, Band::Mesh24)),
+        ReadCardMax(radio(4, Band::Mesh24), mesh24),
         MoveRadio(radio(4, Band::Mesh24), node4),
         CreateRadio(radio(4, Band::Mesh5)),
+        ReadCardMax(radio(4, Band::Mesh5), mesh5),
         MoveRadio(radio(4, Band::Mesh5), node4),
+        SetLinks(4),
         PrepareContainer(id(1)),
         PrepareContainer(id(4)),
         BootContainer(id(1)),
@@ -83,6 +99,32 @@ fn up_starts_the_medium_builds_node_after_node_prepares_then_boots_them_and_down
             Call::StopMedium,
         ]
     );
+}
+
+#[test]
+fn the_links_are_set_with_what_each_radios_card_allows() {
+    // etsi's formula: 20 dBm EIRP less 5 dBi on mesh24, 15 dBm; 27 less 5 on mesh5, 22 dBm. The
+    // fake's card of 20 dBm leaves mesh24 at 15 and holds mesh5 to 20; a card of 5 dBm takes 10 dB
+    // off every mesh24 link and 15 dB off every mesh5 one.
+    let snrs = |recorder: Recorder| {
+        let up = block_on(up(&two_nodes(), ports(&recorder))).expect("up");
+        block_on(up.down()).expect("down");
+        recorder.updates()
+    };
+    let (open, tight) = (
+        snrs(Recorder::default()),
+        snrs(Recorder::default().with_card_max(TxLevel::from_dbm(5))),
+    );
+    assert_eq!(open.len(), 4);
+    let mesh24 = [
+        radio(1, Band::Mesh24).address(),
+        radio(4, Band::Mesh24).address(),
+    ];
+    for (a, b) in open.iter().zip(&tight) {
+        assert_eq!((a.from, a.to), (b.from, b.to));
+        let lower = if mesh24.contains(&a.from) { 10 } else { 15 };
+        assert_eq!(a.snr.db() - b.snr.db(), lower, "{a:?} vs {b:?}");
+    }
 }
 
 /// The calls of a setup of [`two_nodes`] in which `failed` fails, written from the ports'
@@ -134,7 +176,9 @@ fn step_of(call: Call) -> Step {
         Call::StartMedium(_) => Step::StartMedium,
         Call::AddNamespace(netns) => Step::AddNamespace(netns),
         Call::CreateRadio(radio) => Step::CreateRadio(radio),
+        Call::ReadCardMax(radio, _) => Step::ReadCardMax(radio),
         Call::MoveRadio(radio, _) => Step::MoveRadio(radio),
+        Call::SetLinks(_) => Step::SetLinks,
         Call::AddEudLink(node) => Step::AddEudLink(node),
         Call::PrepareContainer(node) => Step::PrepareContainer(node),
         Call::BootContainer(node) => Step::BootContainer(node),
@@ -337,7 +381,9 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
                 other @ (Call::AddNamespace(_)
                 | Call::ListNamespaces
                 | Call::CreateRadio(_)
+                | Call::ReadCardMax(..)
                 | Call::MoveRadio(..)
+                | Call::SetLinks(_)
                 | Call::AddEudLink(_)
                 | Call::StartMedium(_)
                 | Call::CleanMedium

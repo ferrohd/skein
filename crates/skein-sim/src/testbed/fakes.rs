@@ -16,16 +16,45 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use skein_common::config::NodeId;
 use skein_common::name::UnknownName;
+use skein_common::regulatory::Khz;
+use skein_common::tx_power::TxLevel;
 
 use super::lifecycle::Ports;
 use super::netns::NetnsFd;
 use super::plan::{EudVeth, Netns, NodeContainer, Radio};
 use super::ports::{
-    Containers, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch, Namespaces, PortError,
-    Radios,
+    Air, Containers, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch, Namespaces,
+    PortError, Radios,
 };
 use super::systemd::{ActiveState, Job, JobResult, SystemdError, Unit, Units};
 use super::wmediumd::WmediumdConfig;
+use super::wserver::SnrUpdate;
+use crate::scenario::{ImageConfig, Run, Scenario};
+
+/// The node image's configuration of the tests: `skein-common`'s fixtures.
+pub(super) fn image() -> ImageConfig {
+    ImageConfig::new(
+        include_str!("../../../skein-common/tests/fixtures/defaults.toml").to_owned(),
+        include_str!("../../../skein-common/tests/fixtures/profiles.json").to_owned(),
+    )
+}
+
+/// The default run of a scenario of `nodes` (`[[nodes]]` tables) in the etsi profile, every node
+/// on the ground in the mesh "a" (mesh5 on 132+136), seed 3.
+pub(super) fn run(nodes: &str) -> Run {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("scenario.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "name = \"test\"\nduration_s = 600\nseed = 3\n\
+             [settings]\nnode.profile = \"etsi\"\nnode.mounting = \"ground\"\nmesh.name = \"a\"\n\
+             {nodes}"
+        ),
+    )
+    .expect("the scenario");
+    Scenario::load(&path).expect("valid").default_run()
+}
 
 /// How many times a slow call lets the others run before it completes.
 const SLOW_YIELDS: usize = 3;
@@ -37,11 +66,14 @@ pub(super) enum Call {
     DeleteNamespace(Netns),
     ListNamespaces,
     CreateRadio(Radio),
+    ReadCardMax(Radio, Khz),
     MoveRadio(Radio, Netns),
     DestroyRadios,
     AddEudLink(NodeId),
     /// With the number of stations of the configuration.
     StartMedium(usize),
+    /// With the number of directions set.
+    SetLinks(usize),
     StopMedium,
     CleanMedium,
     PrepareContainer(NodeId),
@@ -59,6 +91,12 @@ pub(super) struct Recorder {
     slow: Arc<Vec<Call>>,
     pending: Arc<Vec<Call>>,
     alarm: Arc<Mutex<Option<MediumAlarm>>>,
+    /// How many link sets the medium takes before it refuses every other.
+    sets_taken: Option<usize>,
+    /// What every radio's card allows; [`FAKE_CARD_MAX`] if not given.
+    card_max: Option<TxLevel>,
+    /// Every update the medium took, in order.
+    updates: Arc<Mutex<Vec<SnrUpdate>>>,
 }
 
 impl Recorder {
@@ -82,6 +120,31 @@ impl Recorder {
             pending: Arc::new(pending.into_iter().collect()),
             ..self
         }
+    }
+
+    /// The same, whose medium takes `sets` link sets and refuses the others, as a wmediumd that
+    /// lost its stations would.
+    pub(super) fn refusing_sets_after(self, sets: usize) -> Self {
+        Self {
+            sets_taken: Some(sets),
+            ..self
+        }
+    }
+
+    /// The same, whose radios' cards allow `level`.
+    pub(super) fn with_card_max(self, level: TxLevel) -> Self {
+        Self {
+            card_max: Some(level),
+            ..self
+        }
+    }
+
+    /// Every update the medium took, in order.
+    pub(super) fn updates(&self) -> Vec<SnrUpdate> {
+        self.updates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The medium stops by itself, as a killed wmediumd does.
@@ -139,6 +202,20 @@ impl Radios for FakeRadios {
             self.recorder
                 .record(Call::CreateRadio(radio))
                 .map(|()| FakeRadio(radio)),
+        )
+    }
+
+    /// Every card allows what the recorder says, [`FAKE_CARD_MAX`] by default.
+    fn card_max(
+        &mut self,
+        radio: &FakeRadio,
+        frequency: Khz,
+    ) -> impl Future<Output = Result<TxLevel, PortError>> + Send {
+        let level = self.recorder.card_max.unwrap_or(FAKE_CARD_MAX);
+        ready(
+            self.recorder
+                .record(Call::ReadCardMax(radio.0, frequency))
+                .map(|()| level),
         )
     }
 
@@ -230,9 +307,39 @@ pub(super) struct FakeMedium {
     leftover: MediumLeftover,
 }
 
+/// What every radio's card allows: simhost's regdb on mesh24, 20 dBm.
+pub(super) const FAKE_CARD_MAX: TxLevel = TxLevel::from_dbm(20);
+
 /// A medium [`FakeMedium`] started.
 #[derive(Debug)]
-pub(super) struct FakeStarted;
+pub(super) struct FakeStarted(Recorder);
+
+impl Air for FakeStarted {
+    fn set(&mut self, updates: &[SnrUpdate]) -> impl Future<Output = Result<(), PortError>> + Send {
+        let earlier = self
+            .0
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, Call::SetLinks(_)))
+            .count();
+        let recorded = self.0.record(Call::SetLinks(updates.len()));
+        let refused = self.0.sets_taken.is_some_and(|taken| earlier >= taken);
+        ready(recorded.and_then(|()| {
+            if refused {
+                Err(PortError::Refused(io::Error::other(
+                    "wmediumd refuses the set",
+                )))
+            } else {
+                self.0
+                    .updates
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend_from_slice(updates);
+                Ok(())
+            }
+        }))
+    }
+}
 
 impl FakeMedium {
     pub(super) fn new(recorder: &Recorder, leftover: MediumLeftover) -> Self {
@@ -260,7 +367,7 @@ impl Medium for FakeMedium {
                 .alarm
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = Some(alarm);
-            (FakeStarted, watch)
+            (FakeStarted(self.recorder.clone()), watch)
         }))
     }
 
