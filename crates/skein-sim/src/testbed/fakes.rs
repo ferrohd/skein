@@ -3,14 +3,19 @@
 
 //! Fakes of the ports: they record every call, in order, in one log they share, and fail the calls
 //! they are told to. The containers' fake records a call when its future first runs, as the real
-//! port acts only then: of containers booted together, those not waited for record nothing. What
-//! a fake returns for a step to undo is a token of its own, which only it makes.
+//! port acts only then: of containers booted together, those not waited for record nothing; and
+//! it can hold a call back for a while, or for ever, as a slow write or a boot that never ends.
+//! What a fake returns for a step to undo is a token of its own, which only it makes. [`FakeUnits`]
+//! stands for systemd under the adapters.
 
-use std::future::{Future, ready};
+use std::future::{self, Future, ready};
 use std::io;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use skein_common::config::NodeId;
+use skein_common::name::UnknownName;
 
 use super::lifecycle::Ports;
 use super::netns::NetnsFd;
@@ -19,7 +24,11 @@ use super::ports::{
     Containers, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch, Namespaces, PortError,
     Radios,
 };
+use super::systemd::{ActiveState, Job, JobResult, SystemdError, Unit, Units};
 use super::wmediumd::WmediumdConfig;
+
+/// How many times a slow call lets the others run before it completes.
+const SLOW_YIELDS: usize = 3;
 
 /// A call to a port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,11 +50,14 @@ pub(super) enum Call {
     ListContainers,
 }
 
-/// The log of the calls, the calls that fail, and the alarm of the medium started last.
+/// The log of the calls, the calls that fail, those held back, and the alarm of the medium
+/// started last.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Recorder {
     calls: Arc<Mutex<Vec<Call>>>,
     failing: Arc<Vec<Call>>,
+    slow: Arc<Vec<Call>>,
+    pending: Arc<Vec<Call>>,
     alarm: Arc<Mutex<Option<MediumAlarm>>>,
 }
 
@@ -53,9 +65,22 @@ impl Recorder {
     /// A recorder whose `failing` calls fail.
     pub(super) fn failing(failing: impl IntoIterator<Item = Call>) -> Self {
         Self {
-            calls: Arc::default(),
             failing: Arc::new(failing.into_iter().collect()),
-            alarm: Arc::default(),
+            ..Self::default()
+        }
+    }
+
+    /// The same, whose containers' `slow` calls let the others run a few times before they are
+    /// made, and whose `pending` calls never end once made.
+    pub(super) fn holding_back(
+        self,
+        slow: impl IntoIterator<Item = Call>,
+        pending: impl IntoIterator<Item = Call>,
+    ) -> Self {
+        Self {
+            slow: Arc::new(slow.into_iter().collect()),
+            pending: Arc::new(pending.into_iter().collect()),
+            ..self
         }
     }
 
@@ -268,10 +293,22 @@ impl FakeContainers {
         }
     }
 
-    /// Records `call` when the future runs.
+    /// Records `call` when the future runs: after a few turns if it is slow, and then never ends
+    /// if it is pending.
     fn lazily(&self, call: Call) -> impl Future<Output = Result<(), PortError>> + Send + use<> {
         let recorder = self.recorder.clone();
-        async move { recorder.record(call) }
+        async move {
+            if recorder.slow.contains(&call) {
+                for _ in 0..SLOW_YIELDS {
+                    tokio::task::yield_now().await;
+                }
+            }
+            let result = recorder.record(call);
+            if recorder.pending.contains(&call) {
+                future::pending::<()>().await;
+            }
+            result
+        }
     }
 }
 
@@ -328,5 +365,129 @@ pub(super) fn ports(recorder: &Recorder) -> FakePorts {
         },
         medium: FakeMedium::new(recorder, MediumLeftover::Nothing),
         containers: FakeContainers::new(recorder, Vec::new()),
+    }
+}
+
+/// Each call to systemd's units, and which watched files existed when it was made.
+pub(super) type Seen = Vec<(UnitCall, Vec<bool>)>;
+
+/// A call to systemd's units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UnitCall {
+    Start(Unit),
+    Stop(Unit),
+    State(Unit),
+}
+
+/// Fake systemd: it records every call with which of its `watched` files existed when the call was
+/// made, answers `state` with `state`, and fails the calls it is told to. A start of wmediumd
+/// listens on its socket, as wmediumd's readiness does (ADR-096).
+#[derive(Debug, Clone)]
+pub(super) struct FakeUnits {
+    log: Arc<Mutex<Seen>>,
+    watched: Arc<Vec<PathBuf>>,
+    state: ActiveState,
+    failing: Arc<Vec<UnitCall>>,
+    socket: Option<PathBuf>,
+    listener: Arc<Mutex<Option<UnixListener>>>,
+}
+
+impl FakeUnits {
+    /// Units in `state`, recording whether each of `watched` exists at each call.
+    pub(super) fn new(state: ActiveState, watched: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self {
+            log: Arc::default(),
+            watched: Arc::new(watched.into_iter().collect()),
+            state,
+            failing: Arc::default(),
+            socket: None,
+            listener: Arc::default(),
+        }
+    }
+
+    /// The same, whose `failing` calls fail.
+    pub(super) fn failing(self, failing: impl IntoIterator<Item = UnitCall>) -> Self {
+        Self {
+            failing: Arc::new(failing.into_iter().collect()),
+            ..self
+        }
+    }
+
+    /// The same, whose wmediumd listens on `socket` once started.
+    pub(super) fn listening_on(self, socket: &Path) -> Self {
+        Self {
+            socket: Some(socket.to_owned()),
+            ..self
+        }
+    }
+
+    /// The calls so far, and which watched files existed at each.
+    pub(super) fn seen(&self) -> Seen {
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The calls so far.
+    pub(super) fn calls(&self) -> Vec<UnitCall> {
+        self.seen().into_iter().map(|(call, _)| call).collect()
+    }
+
+    /// The listener of wmediumd's socket, once a start made it.
+    pub(super) fn listener(&self) -> Option<UnixListener> {
+        self.listener
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn record(&self, call: UnitCall) -> Result<(), SystemdError> {
+        let existing = self.watched.iter().map(|path| path.exists()).collect();
+        self.log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((call, existing));
+        if !self.failing.contains(&call) {
+            return Ok(());
+        }
+        Err(match call {
+            UnitCall::Start(unit) => failed(Job::Start, unit),
+            UnitCall::Stop(unit) => failed(Job::Stop, unit),
+            UnitCall::State(unit) => SystemdError::UnknownState {
+                unit,
+                source: UnknownName::of::<ActiveState>("broken"),
+            },
+        })
+    }
+}
+
+/// A job that failed.
+fn failed(job: Job, unit: Unit) -> SystemdError {
+    SystemdError::Job {
+        job,
+        unit,
+        result: JobResult::Failed,
+        unit_result: Some("exit-code".to_owned()),
+    }
+}
+
+impl Units for FakeUnits {
+    fn start(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send {
+        let started = self.record(UnitCall::Start(unit));
+        if let (Ok(()), Unit::Wmediumd, Some(socket)) = (&started, unit, &self.socket) {
+            let listener = UnixListener::bind(socket).expect("wmediumd's socket");
+            *self.listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
+        }
+        ready(started)
+    }
+
+    fn stop(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send {
+        ready(self.record(UnitCall::Stop(unit)))
+    }
+
+    fn state(&self, unit: Unit) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send {
+        let state = self.state;
+        ready(self.record(UnitCall::State(unit)).map(|()| state))
     }
 }

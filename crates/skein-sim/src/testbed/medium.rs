@@ -20,7 +20,7 @@ use tokio::task::JoinHandle;
 use tracing::{error, warn};
 
 use super::ports::{FileAction, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError};
-use super::systemd::{Systemd, Unit};
+use super::systemd::{Unit, Units};
 use super::wmediumd::WmediumdConfig;
 
 /// Where the unit reads its configuration (`nixosModules.simhost`).
@@ -28,21 +28,21 @@ pub const WMEDIUMD_CONFIG: &str = "/run/wmediumd/wmediumd.cfg";
 /// wmediumd's wserver socket, fixed when the fork is built (08 §2.3).
 pub const WMEDIUMD_SOCKET: &str = "/var/run/wmediumd.sock";
 
-/// The medium port: simhost's wmediumd unit.
+/// The medium port: simhost's wmediumd unit, controlled through `U`.
 #[derive(Debug)]
-pub struct Wmediumd {
-    systemd: Systemd,
+pub struct Wmediumd<U> {
+    units: U,
     config: PathBuf,
     socket: PathBuf,
 }
 
-impl Wmediumd {
-    /// The unit, controlled through `systemd`, reading its configuration at `config` and listening
+impl<U: Units + Sync> Wmediumd<U> {
+    /// The unit, controlled through `units`, reading its configuration at `config` and listening
     /// at `socket`.
     #[must_use]
-    pub fn new(systemd: Systemd, config: &Path, socket: &Path) -> Self {
+    pub fn new(units: U, config: &Path, socket: &Path) -> Self {
         Self {
-            systemd,
+            units,
             config: config.to_owned(),
             socket: socket.to_owned(),
         }
@@ -50,7 +50,7 @@ impl Wmediumd {
 
     /// Starts the unit, then connects to its socket.
     async fn run(&self) -> Result<UnixStream, PortError> {
-        self.systemd.start(Unit::Wmediumd).await?;
+        self.units.start(Unit::Wmediumd).await?;
         UnixStream::connect(&self.socket)
             .await
             .map_err(|e| PortError::file(FileAction::Connect, &self.socket, e))
@@ -58,7 +58,7 @@ impl Wmediumd {
 
     /// Stops the unit, then removes its configuration.
     async fn halt(&self) -> Result<(), PortError> {
-        self.systemd.stop(Unit::Wmediumd).await?;
+        self.units.stop(Unit::Wmediumd).await?;
         remove_config(&self.config).await.map(|_| ())
     }
 }
@@ -69,7 +69,7 @@ pub struct StartedWmediumd {
     watcher: Watcher,
 }
 
-impl Medium for Wmediumd {
+impl<U: Units + Send + Sync> Medium for Wmediumd<U> {
     type Started = StartedWmediumd;
 
     async fn start(
@@ -78,7 +78,7 @@ impl Medium for Wmediumd {
     ) -> Result<(StartedWmediumd, MediumWatch), PortError> {
         // Under the run lock only a run that was killed can have left it running, and the run
         // removed that one: a running wmediumd has its stations from elsewhere, and is left alone.
-        if self.systemd.state(Unit::Wmediumd).await?.is_running() {
+        if self.units.state(Unit::Wmediumd).await?.is_running() {
             return Err(PortError::AlreadyRunning(Unit::Wmediumd));
         }
         write_config(&self.config, &config.to_string()).await?;
@@ -110,10 +110,10 @@ impl Medium for Wmediumd {
     }
 
     async fn clean(&mut self) -> Result<MediumLeftover, PortError> {
-        let running = self.systemd.state(Unit::Wmediumd).await?.is_running();
+        let running = self.units.state(Unit::Wmediumd).await?.is_running();
         if running {
             warn!(unit = %Unit::Wmediumd, "stopping the medium an earlier run left");
-            self.systemd.stop(Unit::Wmediumd).await?;
+            self.units.stop(Unit::Wmediumd).await?;
         }
         let configured = remove_config(&self.config).await?;
         Ok(match (running, configured) {
@@ -212,9 +212,158 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::time::Duration;
 
+    use skein_common::config::NodeId;
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::testbed::fakes::{FakeUnits, UnitCall};
+    use crate::testbed::plan::Plan;
+    use crate::testbed::systemd::ActiveState;
+
+    /// A medium of a run of two nodes in `dir`, its configuration's and socket's paths, and the
+    /// configuration.
+    fn medium_in(
+        dir: &tempfile::TempDir,
+        units: impl FnOnce(&Path, &Path) -> FakeUnits,
+    ) -> (Wmediumd<FakeUnits>, FakeUnits, PathBuf, WmediumdConfig) {
+        let config = dir.path().join("wmediumd/wmediumd.cfg");
+        let socket = dir.path().join("wmediumd.sock");
+        let units = units(&config, &socket);
+        let plan = Plan::of_nodes([1, 2].map(|n| (NodeId::new(n).expect("ID"), None)));
+        let medium = Wmediumd::new(units.clone(), &config, &socket);
+        (medium, units, config, WmediumdConfig::of(&plan))
+    }
+
+    #[tokio::test]
+    async fn wmediumd_starts_once_its_configuration_is_in_place_and_is_watched_once_it_listens() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let (mut medium, units, path, config) = medium_in(&dir, |config, socket| {
+            FakeUnits::new(ActiveState::Inactive, [config.to_owned()]).listening_on(socket)
+        });
+        let (started, _watch) = medium.start(&config).await.expect("started");
+        // The state first; the configuration in place when the unit starts.
+        assert_eq!(
+            units.seen(),
+            [
+                (UnitCall::State(Unit::Wmediumd), vec![false]),
+                (UnitCall::Start(Unit::Wmediumd), vec![true]),
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("configuration"),
+            config.to_string()
+        );
+        // Connected once it listens: the connection waits to be accepted.
+        let listener = units.listener().expect("wmediumd listens");
+        listener.set_nonblocking(true).expect("non-blocking");
+        assert!(listener.accept().is_ok(), "connected to wmediumd's socket");
+
+        medium.stop(started).await.expect("stopped");
+        assert_eq!(
+            units.seen().last(),
+            Some(&(UnitCall::Stop(Unit::Wmediumd), vec![true]))
+        );
+        assert!(!path.exists(), "the configuration goes once it stopped");
+    }
+
+    #[tokio::test]
+    async fn a_wmediumd_that_already_runs_is_refused_and_left_as_it_is() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let (mut medium, units, path, config) = medium_in(&dir, |config, _| {
+            FakeUnits::new(ActiveState::Active, [config.to_owned()])
+        });
+        let Err(refused) = medium.start(&config).await else {
+            panic!("started beside a running wmediumd");
+        };
+        assert_eq!(refused.kind(), "already-running");
+        assert_eq!(units.calls(), [UnitCall::State(Unit::Wmediumd)]);
+        assert!(!path.exists(), "its configuration is not touched");
+    }
+
+    #[tokio::test]
+    async fn a_start_that_fails_half_way_stops_the_unit_and_removes_the_configuration() {
+        for (failing, listening, kind) in [
+            (vec![UnitCall::Start(Unit::Wmediumd)], true, "job-failed"),
+            // Started, but nothing listens: the connection fails.
+            (vec![], false, "io"),
+        ] {
+            let dir = tempfile::tempdir().expect("temporary directory");
+            let (mut medium, units, path, config) = medium_in(&dir, |config, socket| {
+                let units = FakeUnits::new(ActiveState::Inactive, [config.to_owned()])
+                    .failing(failing.clone());
+                if listening {
+                    units.listening_on(socket)
+                } else {
+                    units
+                }
+            });
+            let Err(failed) = medium.start(&config).await else {
+                panic!("{failing:?}: started");
+            };
+            assert_eq!(failed.kind(), kind, "{failing:?}");
+            assert_eq!(
+                units.calls(),
+                [
+                    UnitCall::State(Unit::Wmediumd),
+                    UnitCall::Start(Unit::Wmediumd),
+                    UnitCall::Stop(Unit::Wmediumd),
+                ],
+                "{failing:?}"
+            );
+            assert!(!path.exists(), "{failing:?}: the configuration is removed");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_watch_completes_once_wmediumd_closes_its_socket() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let (mut medium, units, _, config) = medium_in(&dir, |config, socket| {
+            FakeUnits::new(ActiveState::Inactive, [config.to_owned()]).listening_on(socket)
+        });
+        let (_started, mut watch) = medium.start(&config).await.expect("started");
+        let listener = units.listener().expect("wmediumd listens");
+        let (connection, _) = listener.accept().expect("the watch's connection");
+        drop(connection);
+        tokio::time::timeout(Duration::from_secs(10), watch.stopped())
+            .await
+            .expect("the watch completes");
+    }
+
+    #[tokio::test]
+    async fn clean_stops_a_wmediumd_left_running_and_removes_any_configuration() {
+        for (state, configured, leftover, stopped) in [
+            (ActiveState::Inactive, false, MediumLeftover::Nothing, false),
+            (
+                ActiveState::Failed,
+                true,
+                MediumLeftover::Configuration,
+                false,
+            ),
+            (ActiveState::Active, true, MediumLeftover::Running, true),
+            (
+                ActiveState::Activating,
+                false,
+                MediumLeftover::Running,
+                true,
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("temporary directory");
+            let (mut medium, units, path, config) =
+                medium_in(&dir, |config, _| FakeUnits::new(state, [config.to_owned()]));
+            if configured {
+                write_config(&path, &config.to_string())
+                    .await
+                    .expect("left");
+            }
+            assert_eq!(medium.clean().await.expect("cleaned"), leftover, "{state}");
+            let expected: Vec<UnitCall> = [UnitCall::State(Unit::Wmediumd)]
+                .into_iter()
+                .chain(stopped.then_some(UnitCall::Stop(Unit::Wmediumd)))
+                .collect();
+            assert_eq!(units.calls(), expected, "{state}");
+            assert!(!path.exists(), "{state}");
+        }
+    }
 
     #[tokio::test]
     async fn the_configuration_is_written_for_root_alone_and_removed_with_a_half_written_one() {

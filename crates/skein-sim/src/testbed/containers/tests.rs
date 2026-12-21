@@ -6,7 +6,9 @@
 use tempfile::TempDir;
 
 use super::*;
+use crate::testbed::fakes::{FakeUnits, UnitCall};
 use crate::testbed::plan::{Plan, TEST_PASSPHRASE};
+use crate::testbed::systemd::ActiveState;
 
 fn id(n: u8) -> NodeId {
     NodeId::new(n).expect("test node ID")
@@ -277,4 +279,61 @@ fn the_leftovers_are_the_containers_whose_configuration_exists() {
     // A root whose configuration is gone was removed before it, so it is no leftover of its own.
     fs::create_dir(paths.state.join("skein-6")).expect("root");
     assert_eq!(list(&paths).expect("listed"), [id(3), id(12)]);
+}
+
+#[tokio::test]
+async fn a_container_boots_once_its_files_are_written_and_is_stopped_before_they_go() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let paths = paths(&dir);
+    let watched = [paths.config_file(id(7)), paths.root(id(7))];
+    let units = FakeUnits::new(ActiveState::Inactive, watched);
+    let containers = NodeContainers::new(units.clone(), paths.clone(), Path::new("/run/netns"));
+    let plan = Plan::of_nodes([(id(7), None)]);
+    let container = plan.containers().next().expect("a container");
+
+    let prepared = containers.prepare(container).await.expect("prepared");
+    assert_eq!(units.calls(), [], "writing its files asks systemd nothing");
+    containers.boot(&prepared).await.expect("booted");
+    containers.remove(prepared).await.expect("removed");
+    // Booted with its files there; stopped while they are, and they go after.
+    assert_eq!(
+        units.seen(),
+        [
+            (UnitCall::Start(Unit::Container(id(7))), vec![true, true]),
+            (UnitCall::Stop(Unit::Container(id(7))), vec![true, true]),
+        ]
+    );
+    assert!(!paths.config_file(id(7)).exists() && !paths.root(id(7)).exists());
+}
+
+#[tokio::test]
+async fn a_container_that_does_not_stop_keeps_its_files_and_stays_a_leftover() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let paths = paths(&dir);
+    let units =
+        FakeUnits::new(ActiveState::Active, []).failing([UnitCall::Stop(Unit::Container(id(7)))]);
+    let containers = NodeContainers::new(units.clone(), paths.clone(), Path::new("/run/netns"));
+    let plan = Plan::of_nodes([(id(7), None)]);
+    let prepared = containers
+        .prepare(plan.containers().next().expect("a container"))
+        .await
+        .expect("prepared");
+
+    let Err(failed) = containers.remove(prepared).await else {
+        panic!("removed a container that did not stop");
+    };
+    assert_eq!(failed.kind(), "job-failed");
+    assert!(paths.root(id(7)).exists(), "its root stays");
+    assert_eq!(containers.list().await.expect("listed"), [id(7)]);
+
+    // The next run's clean finds it, and removes it the same way.
+    let Err(again) = containers.remove_leftover(id(7)).await else {
+        panic!("removed a container that did not stop");
+    };
+    assert_eq!(again.kind(), "job-failed");
+    assert_eq!(
+        units.calls(),
+        [UnitCall::Stop(Unit::Container(id(7))); 2],
+        "stopped before anything is removed"
+    );
 }

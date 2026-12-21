@@ -233,6 +233,61 @@ fn a_failed_write_or_boot_removes_exactly_the_prepared_containers() {
 }
 
 #[test]
+fn every_containers_files_are_written_before_a_failed_write_ends_the_setup() {
+    // Node 1's files fail at once; node 4's take a while, and are waited for, then removed.
+    let recorder = Recorder::failing([Call::PrepareContainer(id(1))])
+        .holding_back([Call::PrepareContainer(id(4))], []);
+    let Err(failed) = block_on(up(&two_nodes(), ports(&recorder))) else {
+        panic!("came up");
+    };
+    assert_eq!(failed.step, Step::PrepareContainer(id(1)));
+    let calls = recorder.calls();
+    let built = building_two_nodes()
+        .iter()
+        .position(|&c| c == Call::PrepareContainer(id(1)))
+        .expect("prepared");
+    assert_eq!(
+        calls[built..built.saturating_add(3)],
+        [
+            Call::PrepareContainer(id(1)),
+            Call::PrepareContainer(id(4)),
+            Call::RemoveContainer(id(4)),
+        ]
+    );
+    assert!(!calls.iter().any(|c| matches!(c, Call::BootContainer(_))));
+}
+
+#[test]
+fn a_boot_given_up_when_another_fails_is_removed_with_its_container() {
+    // Node 1's boot never ends; node 4's fails, which ends the wait for node 1's.
+    let recorder = Recorder::failing([Call::BootContainer(id(4))])
+        .holding_back([], [Call::BootContainer(id(1))]);
+    let Err(failed) = block_on(up(&two_nodes(), ports(&recorder))) else {
+        panic!("came up");
+    };
+    assert_eq!(failed.step, Step::BootContainer(id(4)));
+    let calls = recorder.calls();
+    let booting = building_two_nodes()
+        .iter()
+        .position(|&c| c == Call::BootContainer(id(1)))
+        .expect("booted");
+    assert_eq!(
+        calls[booting..],
+        [
+            Call::BootContainer(id(1)),
+            Call::BootContainer(id(4)),
+            Call::RemoveContainer(id(1)),
+            Call::RemoveContainer(id(4)),
+            Call::DestroyRadios,
+            Call::DeleteNamespace(Netns::Node(id(4))),
+            Call::DeleteNamespace(Netns::Eud(id(1))),
+            Call::DeleteNamespace(Netns::Node(id(1))),
+            Call::StopMedium,
+        ]
+    );
+}
+
+#[test]
 fn a_rollback_that_fails_is_reported_with_the_failure_it_undoes() {
     let recorder = Recorder::failing([
         Call::CreateRadio(radio(4, Band::Mesh5)),

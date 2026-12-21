@@ -69,6 +69,29 @@ fn a_radio_moves_by_its_wiphy_index_into_the_namespace_of_a_file_descriptor() {
     assert_eq!(<Message<Nl80211> as GenlFamily>::family_name(), "nl80211");
 }
 
+#[test]
+fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_refusal() {
+    // `netlink_ack` (net/netlink/af_netlink.c) sends the command's return value as the code: 0
+    // (no code) or hwsim's radio ID on success, a negative errno on failure.
+    for (code, expected) in [
+        (0, Ok(0)),
+        (1, Ok(1)),
+        (41, Ok(41)),
+        (-17, Err(Some(17))),
+        (-1, Err(Some(1))),
+    ] {
+        let mut ack = ErrorMessage::default();
+        ack.code = std::num::NonZeroI32::new(code);
+        let outcome = acknowledgement(&ack).map_err(|e| {
+            let PortError::Refused(source) = e else {
+                panic!("{code}: not a refusal: {e:?}");
+            };
+            source.raw_os_error()
+        });
+        assert_eq!(outcome, expected, "{code}");
+    }
+}
+
 #[tokio::test]
 async fn a_connection_aborted_as_asked_is_closed_and_one_that_panicked_is_a_failed_task() {
     let aborted = tokio::spawn(std::future::pending::<()>());

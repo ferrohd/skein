@@ -18,8 +18,8 @@ use std::path::Path;
 use futures::StreamExt as _;
 use genetlink::GenetlinkHandle;
 use netlink_packet_core::{
-    DecodeError, DefaultNla, Emitable, NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload,
-    Nla, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
+    DecodeError, DefaultNla, Emitable, ErrorMessage, NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage,
+    NetlinkPayload, Nla, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 use skein_common::identity::MacAddress;
@@ -255,12 +255,7 @@ impl Genl {
         })
     }
 
-    /// Sends `request` and waits for the kernel's acknowledgement, whose code is returned: 0, or
-    /// what a command returns on success (hwsim's `NEW_RADIO` returns the radio's ID).
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "a negative code is the errno, which `to_io` keeps"
-    )]
+    /// Sends `request` and waits for the kernel's acknowledgement: [`acknowledgement`].
     async fn acknowledged<F: Family>(&mut self, request: Message<F>) -> Result<u32, PortError> {
         let mut message = NetlinkMessage::from(GenlMessage::from_payload(request));
         message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
@@ -272,15 +267,23 @@ impl Genl {
         while let Some(reply) = replies.next().await {
             let reply = reply.map_err(PortError::Reply)?;
             if let NetlinkPayload::Error(error) = reply.payload {
-                return match error.code {
-                    None => Ok(0),
-                    Some(code) => {
-                        u32::try_from(code.get()).map_err(|_| PortError::Refused(error.to_io()))
-                    }
-                };
+                return acknowledgement(&error);
             }
         }
         Err(PortError::NoReply)
+    }
+}
+
+/// What an acknowledgement says: 0, or what a command returns on success (hwsim's `NEW_RADIO`
+/// returns the radio's ID); or, for a negative code, the errno of the kernel's refusal.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a negative code is the errno, which `to_io` keeps"
+)]
+fn acknowledgement(error: &ErrorMessage) -> Result<u32, PortError> {
+    match error.code {
+        None => Ok(0),
+        Some(code) => u32::try_from(code.get()).map_err(|_| PortError::Refused(error.to_io())),
     }
 }
 
