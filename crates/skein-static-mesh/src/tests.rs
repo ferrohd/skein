@@ -150,6 +150,48 @@ fn a_running_band_without_its_radio_is_an_error() {
 }
 
 #[test]
+fn a_missing_radio_names_the_radios_left_out() {
+    let node = Node::new(GROUND);
+    fs::write(node.dir.path().join("ieee80211/phy1/macaddress"), "zz\n").expect("address");
+    let error = node.run().expect_err("no mesh5 radio");
+    assert_eq!(
+        error.to_string(),
+        "no radio has the address of mesh5, 02:73:00:07:00:05; left out: phy1's address: \
+         not a MAC address (xx:xx:xx:xx:xx:xx): \"zz\""
+    );
+}
+
+#[test]
+fn files_are_replaced_whole_and_a_symlink_at_their_path_is_not_followed() {
+    let node = Node::new(GROUND);
+    let elsewhere = node.dir.path().join("elsewhere");
+    fs::write(&elsewhere, "untouched").expect("target");
+    std::os::unix::fs::symlink(&elsewhere, node.out("wpa_supplicant-mesh24.conf"))
+        .expect("symlink");
+    node.run().expect("written");
+    assert_eq!(
+        fs::read_to_string(&elsewhere).expect("target"),
+        "untouched",
+        "the passphrase never went through the link"
+    );
+    let config = node.out("wpa_supplicant-mesh24.conf");
+    assert!(
+        !fs::symlink_metadata(&config).expect("config").is_symlink(),
+        "replaced by a file"
+    );
+    assert_eq!(mode(&config), 0o600);
+    assert_eq!(
+        node.written(),
+        [
+            "static-mesh.env",
+            "wpa_supplicant-mesh24.conf",
+            "wpa_supplicant-mesh5.conf"
+        ],
+        "no temporary file is left"
+    );
+}
+
+#[test]
 fn a_node_that_cannot_read_its_configuration_runs_nothing() {
     let node = Node::new("[node]\nno_such_key = 1\n");
     let error = node.run().expect_err("unreadable");

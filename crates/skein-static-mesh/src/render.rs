@@ -7,9 +7,11 @@
 
 use std::fmt::{self, Write as _};
 
-use skein_common::config::{LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, NodeId};
+use skein_common::config::BandPlan;
 use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole};
 use skein_common::regulatory::{Band, Khz, LinkSecurity};
+
+use crate::radios::WiphyName;
 
 /// The MTU of `mesh24` and `mesh5`, so `bat0` carries 1500-byte frames (04 §4.3, ADR-053).
 pub(crate) const MESH_MTU: u16 = 1560;
@@ -18,60 +20,32 @@ const CTRL_INTERFACE: &str = "/run/wpa_supplicant";
 /// `wpa_supplicant`'s `mesh_basic_rates` are in units of 100 kb/s.
 const RATE_UNITS_PER_MBPS: u64 = 10;
 
-/// A band the node runs, with what its configuration needs.
-#[derive(Debug, Clone)]
-pub(crate) struct RunningBand<'a> {
-    band: Band,
-    node: NodeId,
-    /// The primary channel's centre: the mesh's frequency.
-    frequency: Khz,
-    mesh: &'a MeshCredentials,
-    link: &'a LinkProfile,
-}
+/// A band the node runs: its plan, which the node's checks built. `mesh24` is on the profile's
+/// channel (05 §2.1); `mesh5` on the operating pair of the mesh's `chan-seq-v1` order, whose
+/// primary channel carries the mesh (04 §4.4).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RunningBand<'a>(BandPlan<'a>);
 
 impl<'a> RunningBand<'a> {
-    /// `mesh24` on the profile's channel (05 §2.1).
-    pub(crate) const fn mesh24(plan: &'a Mesh24Plan) -> Self {
-        Self {
-            band: Band::Mesh24,
-            node: plan.node_id(),
-            frequency: plan.rules().channel().centre(),
-            mesh: plan.mesh(),
-            link: plan.link(),
-        }
-    }
-
-    /// `mesh5` on the operating pair of the mesh's `chan-seq-v1` order (04 §4.4); its primary
-    /// channel carries the mesh.
-    pub(crate) fn mesh5(plan: &'a Mesh5Plan) -> Self {
-        Self {
-            band: Band::Mesh5,
-            node: plan.node_id(),
-            frequency: plan.pair_sequence().operating().primary().centre(),
-            mesh: plan.mesh(),
-            link: plan.link(),
-        }
+    /// The band of `plan`.
+    pub(crate) const fn new(plan: BandPlan<'a>) -> Self {
+        Self(plan)
     }
 
     /// The band.
     pub(crate) const fn band(&self) -> Band {
-        self.band
-    }
-
-    /// The node.
-    pub(crate) const fn node(&self) -> NodeId {
-        self.node
+        self.0.band()
     }
 
     /// Its interface, named after the band (04 §4).
     pub(crate) fn interface(&self) -> &'static str {
-        self.band.into()
+        self.band().into()
     }
 
     /// Its address, which is also its radio's permanent address in the simulator (04 §9,
     /// ADR-093).
     pub(crate) const fn address(&self) -> MacAddress {
-        self.node.mac(match self.band {
+        self.0.node_id().mac(match self.band() {
             Band::Mesh24 => MacRole::Mesh24,
             Band::Mesh5 => MacRole::Mesh5,
         })
@@ -79,7 +53,7 @@ impl<'a> RunningBand<'a> {
 
     /// The mesh's frequency.
     pub(crate) const fn frequency(&self) -> Khz {
-        self.frequency
+        self.0.frequency()
     }
 
     /// Its `wpa_supplicant` configuration.
@@ -95,13 +69,9 @@ pub(crate) struct WpaConfig<'a>(&'a RunningBand<'a>);
 
 impl fmt::Display for WpaConfig<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let RunningBand {
-            band,
-            frequency,
-            mesh,
-            link,
-            ..
-        } = self.0;
+        let plan = &self.0.0;
+        let (band, frequency, mesh, link) =
+            (plan.band(), plan.frequency(), plan.mesh(), plan.link());
         let settings = link.settings();
         let plink_timeouts = settings.plink_timeouts();
         writeln!(f, "ctrl_interface={CTRL_INTERFACE}")?;
@@ -139,7 +109,7 @@ impl fmt::Display for WpaConfig<'_> {
         writeln!(
             f,
             "    mesh_rssi_threshold={}",
-            settings.rssi_threshold(*band).dbm()
+            settings.rssi_threshold(band).dbm()
         )?;
         writeln!(f, "    dot11MeshRetryTimeout={plink_timeouts}")?;
         writeln!(f, "    dot11MeshConfirmTimeout={plink_timeouts}")?;
@@ -177,7 +147,7 @@ impl fmt::Display for Hex<'_> {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SetupEnv<'a> {
     /// The running bands, `mesh24` first, each with its radio's wiphy name.
-    pub(crate) bands: &'a [(RunningBand<'a>, String)],
+    pub(crate) bands: &'a [(RunningBand<'a>, WiphyName)],
 }
 
 impl fmt::Display for SetupEnv<'_> {
@@ -196,7 +166,7 @@ impl fmt::Display for SetupEnv<'_> {
             writeln!(f, "PHY_{interface}={phy}")?;
             writeln!(f, "MAC_{interface}={}", band.address())?;
         }
-        let node = first.node();
+        let node = first.0.node_id();
         writeln!(f, "MESH_MTU={MESH_MTU}")?;
         writeln!(f, "BRIDGE_MAC={}", node.mac(MacRole::Bridge))?;
         writeln!(

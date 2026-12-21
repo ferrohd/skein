@@ -11,21 +11,22 @@ mod radios;
 mod render;
 
 use std::error::Error as StdError;
-use std::fmt::Write as _;
-use std::fs::{self, OpenOptions, Permissions};
+use std::fmt::{self, Write as _};
+use std::fs::{self, Permissions};
 use std::io::{self, Write as _};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
-use skein_common::config::{self, BandVerdict, ConfigError, DownReason, Paths};
+use skein_common::config::{self, BandVerdict, ConfigError, Paths};
 use skein_common::identity::MacAddress;
 use skein_common::regulatory::Band;
 use strum::VariantArray as _;
+use tempfile::NamedTempFile;
 use thiserror::Error;
 
-use crate::radios::RADIOS_DIR;
+use crate::radios::{LeftOut, ListError, Listing, RADIOS_DIR};
 use crate::render::{RunningBand, SetupEnv};
 
 /// The file the setup script reads.
@@ -63,48 +64,45 @@ fn main() -> ExitCode {
 /// `radios`, into `out`; returns what each band does, one line each.
 fn run(paths: &Paths, radios: &Path, out: &Path) -> Result<String, Error> {
     let config = config::load(paths).into_config().map_err(Error::Config)?;
-    let verdicts: Vec<(Band, Result<RunningBand<'_>, &DownReason>)> = Band::VARIANTS
+    let verdicts: Vec<BandVerdict<RunningBand<'_>>> = Band::VARIANTS
         .iter()
-        .map(|&band| {
-            let verdict = match band {
-                Band::Mesh24 => match config.mesh24() {
-                    BandVerdict::Run(plan) => Ok(RunningBand::mesh24(plan)),
-                    BandVerdict::Down(reason) => Err(reason),
-                },
-                Band::Mesh5 => match config.mesh5() {
-                    BandVerdict::Run(plan) => Ok(RunningBand::mesh5(plan)),
-                    BandVerdict::Down(reason) => Err(reason),
-                },
-            };
-            (band, verdict)
-        })
+        .map(|&band| config.band(band).map(RunningBand::new))
         .collect();
     // No radio is needed when no band runs.
-    let listed = if verdicts.iter().any(|(_, verdict)| verdict.is_ok()) {
-        radios::list(radios).map_err(|(path, source)| Error::io("reading", &path, source))?
+    let listing = if verdicts.iter().any(|v| matches!(v, BandVerdict::Run(_))) {
+        radios::list(radios).map_err(|ListError { path, source }| Error::Io {
+            what: "reading",
+            path,
+            source,
+        })?
     } else {
-        Vec::new()
+        Listing::default()
     };
     let mut report = String::new();
     let mut placed = Vec::new();
-    for (band, verdict) in verdicts {
+    for (&band, verdict) in Band::VARIANTS.iter().zip(verdicts) {
         match verdict {
-            Ok(running) => {
+            BandVerdict::Run(running) => {
                 let address = running.address();
-                let radio = listed
+                let radio = listing
+                    .radios
                     .iter()
                     .find(|r| r.address == address)
-                    .ok_or(Error::NoRadio { band, address })?;
-                let _ = writeln!(
+                    .ok_or_else(|| Error::NoRadio {
+                        band,
+                        address,
+                        left_out: LeftOutNote(listing.left_out.clone()),
+                    })?;
+                writeln!(
                     report,
                     "{band}: runs on {} at {} MHz",
                     radio.name,
                     running.frequency()
-                );
+                )?;
                 placed.push((running, radio.name.clone()));
             }
-            Err(reason) => {
-                let _ = writeln!(report, "{band}: down ({})", reason.kind());
+            BandVerdict::Down(reason) => {
+                writeln!(report, "{band}: down ({})", reason.kind())?;
             }
         }
     }
@@ -122,17 +120,20 @@ fn run(paths: &Paths, radios: &Path, out: &Path) -> Result<String, Error> {
     Ok(report)
 }
 
-/// Writes `text` to `path`, replacing what was there, with `mode` whatever the umask.
+/// Replaces `path` with a file holding `text`, readable with `mode` whatever the umask. The text
+/// goes to a new file in the same directory, synced, then renamed over `path`: a reader sees the
+/// old file or the new one, never a part, and a symlink at `path` is replaced, not followed.
 fn write(path: &Path, text: &str, mode: u32) -> Result<(), Error> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let write = || -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(mode)
-            .open(path)?;
-        file.set_permissions(Permissions::from_mode(mode))?;
-        file.write_all(text.as_bytes())
+        // Created 0600 (tempfile), so the text is never readable by others on the way.
+        let mut file = NamedTempFile::new_in(dir)?;
+        file.as_file()
+            .set_permissions(Permissions::from_mode(mode))?;
+        file.write_all(text.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|e| e.error)?;
+        Ok(())
     };
     write().map_err(|source| Error::io("writing", path, source))
 }
@@ -153,13 +154,18 @@ enum Error {
     #[error("the node cannot read its configuration")]
     Config(#[source] ConfigError),
     /// No radio has the address of a band that runs.
-    #[error("no radio has the address of {band}, {address}")]
+    #[error("no radio has the address of {band}, {address}{left_out}")]
     NoRadio {
         /// The band.
         band: Band,
         /// Its address.
         address: MacAddress,
+        /// The wiphys left out, which may be the one.
+        left_out: LeftOutNote,
     },
+    /// The report could not be written (never, to a `String`).
+    #[error("writing the report")]
+    Report(#[from] fmt::Error),
     /// A file could not be used.
     #[error("{what} {}", path.display())]
     Io {
@@ -179,6 +185,7 @@ impl Error {
         match self {
             Self::Config(e) => e.kind(),
             Self::NoRadio { .. } => "no-radio",
+            Self::Report(_) => "report",
             Self::Io { .. } => "io",
         }
     }
@@ -189,6 +196,20 @@ impl Error {
             path: path.to_owned(),
             source,
         }
+    }
+}
+
+/// The wiphys `radios::list` left out, as a note to an error: nothing when there are none.
+#[derive(Debug)]
+struct LeftOutNote(Vec<LeftOut>);
+
+impl fmt::Display for LeftOutNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, left_out) in self.0.iter().enumerate() {
+            let separator = if i == 0 { "; left out: " } else { ", " };
+            write!(f, "{separator}{}", chain(left_out))?;
+        }
+        Ok(())
     }
 }
 

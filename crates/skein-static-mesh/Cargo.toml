@@ -18,7 +18,5 @@ workspace = true
 clap.workspace = true
 skein-common.workspace = true
 strum.workspace = true
-thiserror.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
+thiserror.workspace = true

@@ -4,6 +4,8 @@
 //! Tests of the rendered files, from plans the node's checks build with `skein-common`'s fixtures
 //! (the Nix output, `checks.rust-fixtures`).
 
+use std::ffi::OsString;
+
 use skein_common::config::{self, BandVerdict, Inputs, NodeConfig};
 
 use super::*;
@@ -24,18 +26,23 @@ fn node(node_toml: &str, profiles_json: &str) -> NodeConfig {
     .expect("readable")
 }
 
-fn mesh24(config: &NodeConfig) -> RunningBand<'_> {
-    let BandVerdict::Run(plan) = config.mesh24() else {
-        panic!("mesh24 runs")
+fn running(config: &NodeConfig, band: Band) -> RunningBand<'_> {
+    let BandVerdict::Run(plan) = config.band(band) else {
+        panic!("{band} runs")
     };
-    RunningBand::mesh24(plan)
+    RunningBand::new(plan)
+}
+
+fn mesh24(config: &NodeConfig) -> RunningBand<'_> {
+    running(config, Band::Mesh24)
 }
 
 fn mesh5(config: &NodeConfig) -> RunningBand<'_> {
-    let BandVerdict::Run(plan) = config.mesh5() else {
-        panic!("mesh5 runs")
-    };
-    RunningBand::mesh5(plan)
+    running(config, Band::Mesh5)
+}
+
+fn wiphy(name: &str) -> WiphyName {
+    WiphyName::try_from(OsString::from(name)).expect("one word")
 }
 
 /// The settings of 04 §4.1 with the etsi values, then a band's own lines.
@@ -131,8 +138,8 @@ fn an_open_profile_joins_without_sae() {
 fn the_setup_values_are_the_bands_radios_and_the_04_section_9_addresses() {
     let config = node(GROUND, PROFILES);
     let bands = [
-        (mesh24(&config), "skein-7-mesh24".to_owned()),
-        (mesh5(&config), "skein-7-mesh5".to_owned()),
+        (mesh24(&config), wiphy("skein-7-mesh24")),
+        (mesh5(&config), wiphy("skein-7-mesh5")),
     ];
     assert_eq!(
         SetupEnv { bands: &bands }.to_string(),
