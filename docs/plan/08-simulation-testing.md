@@ -128,7 +128,13 @@ Consequences of the shared simhost kernel:
     the band's exponent in `[bands.<band>]` for all its links, citing the value's source (ADR-102): `mixed` uses
     free space (2.0) on `mesh24`.
 
-  `skein-sim check --node-config DIR --links` prints every link at t = 0.
+  `skein-sim check --node-config DIR --links [--at SECONDS]` prints every link at t = 0, or at that time of the run.
+- **Mobility** (ADR-103): every trajectory becomes a track, timed waypoints with straight-line movement between them,
+  so a node's position at any time is exact, whatever rate it is sampled at.
+  - **Routes:** one GeoJSON LineString, driven at constant speed from `offset_s`; the node stops at its last point.
+  - **Local frame:** the plane tangent to the WGS84 ellipsoid at the scenario's `geo_origin` (x east, y north; under
+    1 cm of error within 10 km). The Earth's curvature is dropped, as the ground is flat.
+  - **Ported:** Mininet-WiFi's models, not its wall-clock ticks.
 - DFS: radar events are injected through hwsim debugfs `dfs_simulate_radar`, which requires the hwsim default
   `channels=1` (no channel contexts); hostap's `test_mesh_peer_connected_dfs` is the reference. Every `ground` node is a
   DFS master and runs the same patched wpa_supplicant (07 §5.2) as hardware; CAC (60 s)
@@ -210,6 +216,7 @@ name = "gateway-failover"          # lowercase words joined by hyphens: names th
 duration_s = 600
 seed = 42                          # every random choice of a run derives from it
 node_count = 20                    # the size by default; `--nodes N` overrides it; needs [[groups]]
+geo_origin = { lat_deg = 41.9028, lon_deg = 12.4964 }   # the local frame's (0, 0) on the map; routes need it
 
 [settings]                         # every node's node.toml, with its sections and keys (07 §9)
 node.profile = "etsi"
@@ -234,7 +241,7 @@ gateway.bandwidth = "10mbit/10mbit"
 
 [[nodes]]
 id = 4                             # portable node carried in a vehicle cabin
-trajectory = { kind = "route", file = "routes/convoy.geojson", speed_kmh = 60, offset_s = 0 }
+trajectory = { kind = "route", file = "routes/convoy.geojson", speed_kmh = 60, offset_s = 0, height_m = 1.5 }
 [nodes.settings]
 gateway.uplink_enabled = true
 
@@ -316,12 +323,13 @@ How the parts fit (ADR-091, ADR-092):
   - the strengths of `link_degrade` and `jam_band`: S2.09;
   - traffic rates, sizes and timing: S2.10;
   - `[[assert]]` and its metrics: S2.13;
-  - `model` trajectories and random placement: S2.06;
+  - random-waypoint trajectories and random placement: S2.06b;
   - further propagation models: S2.07;
   - obstacles: with the first scenario that needs them.
 
-Trajectory kinds: `static`, `route` (GeoJSON replay), `model` (a ported Mininet-WiFi mobility model with its
-parameters). `link_degrade` lowers SNR/raises loss on a link without killing the station; `link_cut`, `crash` and
+Trajectory kinds: `static`; `route` (ADR-103), one GeoJSON LineString in the route file (resolved against the
+scenario's directory), driven at `speed_kmh` from `offset_s` with the antenna at `height_m`, and stopping at its last
+point; and, with S2.06b, random waypoint. `link_degrade` lowers SNR/raises loss on a link without killing the station; `link_cut`, `crash` and
 `node_down` kill it (both cases exercise fast-repair Part A). `uplink_unreachable` keeps carrier and DHCP lease but
 makes the gateway's ping targets fail (uplink health, 07 §7.6). `video_subscribe` = the EUD namespace opens the
 node-local RTSP URL `rtsp://10.73.255.254:8554/skein-<S>` (07 §7.2).

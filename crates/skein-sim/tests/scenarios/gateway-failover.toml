@@ -4,6 +4,7 @@
 name = "gateway-failover"
 duration_s = 600
 seed = 42
+geo_origin = { lat_deg = 41.9028, lon_deg = 12.4964 } # (0, 0) on the map: where the convoy's route starts
 
 [settings] # every node's node.toml (07 §9)
 node.profile = "etsi"
@@ -25,8 +26,8 @@ gateway.uplink_enabled = true
 gateway.bandwidth = "10mbit/10mbit"
 
 [[nodes]]
-id = 4                                                                                        # portable node carried in a vehicle cabin
-trajectory = { kind = "route", file = "routes/convoy.geojson", speed_kmh = 60, offset_s = 0 }
+id = 4                                                                                                        # portable node carried in a vehicle cabin
+trajectory = { kind = "route", file = "routes/convoy.geojson", speed_kmh = 60, offset_s = 0, height_m = 1.5 }
 [nodes.settings]
 gateway.uplink_enabled = true
 

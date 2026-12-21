@@ -6,7 +6,8 @@
 //!
 //! [`budget()`] computes one direction of a link from the band's [`Propagation`](crate::scenario::Propagation),
 //! the two antennas, the transmitter's power and the link's shadowing draw ([`link_draw`]).
-//! [`LinkTable::at_start`] applies it to every pair of nodes of a run at t = 0.
+//! [`LinkTable::at`] applies it to every pair of nodes of a run at one time, where their tracks put
+//! them.
 
 mod budget;
 mod shadowing;

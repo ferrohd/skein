@@ -19,8 +19,36 @@ use super::*;
 /// The keys every scenario needs.
 pub(super) const HEAD: &str = "name = \"test\"\nduration_s = 60\nseed = 1\n";
 
+/// The example route, from the place of a scenario's `geo_origin` in [`GEO_ORIGIN`].
+pub(super) const CONVOY: &str = include_str!("../../tests/scenarios/routes/convoy.geojson");
+/// `geo_origin` at the start of [`CONVOY`].
+pub(super) const GEO_ORIGIN: &str = "geo_origin = { lat_deg = 41.9028, lon_deg = 12.4964 }\n";
+
+/// Parses a scenario in `/scenarios`, whose route files are `routes/convoy.geojson` ([`CONVOY`])
+/// and `routes/point.geojson`, a Point.
 pub(super) fn parse(text: &str) -> Result<Scenario, ScenarioError> {
-    Scenario::parse(text, Path::new("/scenarios")).map(|parsed| parsed.scenario)
+    Scenario::parse(
+        text,
+        Path::new("/scenarios"),
+        &mut |file| match file.to_str() {
+            Some("/scenarios/routes/convoy.geojson") => Ok(CONVOY.to_owned()),
+            Some("/scenarios/routes/point.geojson") => {
+                Ok(r#"{"type": "Point", "coordinates": [12.4964, 41.9028]}"#.to_owned())
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                file.display().to_string(),
+            )),
+        },
+    )
+}
+
+/// Node `n` driving `file` at 60 km/h with its antenna at 1.5 m.
+fn route_node(n: u8, file: &str) -> String {
+    format!(
+        "[[nodes]]\nid = {n}\n\
+         trajectory = {{ kind = \"route\", file = \"{file}\", speed_kmh = 60, height_m = 1.5 }}\n"
+    )
 }
 
 /// An error label and the 1-based line it is reported at.
@@ -182,9 +210,47 @@ fn every_invalid_value_is_reported_at_its_line() {
             vec![("toml", Some(6))],
         ),
         (
-            "a trajectory kind of S2.06",
-            format!("{HEAD}[[nodes]]\nid = 1\ntrajectory = {{ kind = \"model\" }}\n"),
+            "a trajectory kind of S2.06b",
+            format!("{HEAD}[[nodes]]\nid = 1\ntrajectory = {{ kind = \"random_waypoint\" }}\n"),
             vec![("toml", Some(6))],
+        ),
+        (
+            "a route without geo_origin",
+            format!("{HEAD}{}", route_node(1, "routes/convoy.geojson")),
+            vec![("route-without-geo-origin", Some(6))],
+        ),
+        (
+            "a route file that cannot be read",
+            format!(
+                "{HEAD}{GEO_ORIGIN}{}",
+                route_node(1, "routes/nowhere.geojson")
+            ),
+            vec![("route-file-unreadable", Some(7))],
+        ),
+        (
+            "a route file that is not a route, without geo_origin",
+            format!("{HEAD}{}", route_node(1, "routes/point.geojson")),
+            vec![
+                ("route-without-geo-origin", Some(6)),
+                ("route-not-one-line", Some(6)),
+            ],
+        ),
+        (
+            "a route without the antenna's height",
+            format!(
+                "{HEAD}{GEO_ORIGIN}{}",
+                route_node(1, "routes/convoy.geojson").replace(", height_m = 1.5", "")
+            ),
+            vec![("toml", Some(7))],
+        ),
+        (
+            "geo_origin off the map",
+            format!(
+                "{HEAD}{}{}",
+                GEO_ORIGIN.replace("41.9028", "91.0"),
+                route_node(1, "routes/convoy.geojson")
+            ),
+            vec![("toml", Some(4))],
         ),
         (
             "an unknown trajectory key",
@@ -197,10 +263,10 @@ fn every_invalid_value_is_reported_at_its_line() {
         (
             "a route at standstill",
             format!(
-                "{HEAD}[[nodes]]\nid = 1\n\
-                 trajectory = {{ kind = \"route\", file = \"r.geojson\", speed_kmh = 0 }}\n"
+                "{HEAD}{GEO_ORIGIN}{}",
+                route_node(1, "routes/convoy.geojson").replace("speed_kmh = 60", "speed_kmh = 0")
             ),
-            vec![("toml", Some(6))],
+            vec![("toml", Some(7))],
         ),
         (
             "a settings typo",
@@ -249,7 +315,7 @@ fn every_invalid_value_is_reported_at_its_line() {
             vec![("toml", Some(9))],
         ),
         (
-            "a placement of S2.06",
+            "a placement of S2.06b",
             format!(
                 "{HEAD}node_count = 2\n{n}[[groups]]\ncount = \"rest\"\n\
                  placement = {{ kind = \"area\" }}\n"
@@ -449,14 +515,20 @@ fn propagation_defaults_to_the_placeholders_and_a_scenario_overrides_key_by_key(
 #[test]
 fn an_eud_sends_igmp_unless_told_otherwise_and_a_route_resolves_against_the_scenario() {
     let text = format!(
-        "{HEAD}[[nodes]]\nid = 1\n\
-         trajectory = {{ kind = \"route\", file = \"routes/convoy.geojson\", speed_kmh = 60 }}\n\
+        "{HEAD}{GEO_ORIGIN}[[nodes]]\nid = 1\n\
+         trajectory = {{ kind = \"route\", file = \"routes/convoy.geojson\", speed_kmh = 60, height_m = 1.5 }}\n\
          eud = {{ attached = true }}\n\
          [[nodes]]\nid = 2\n\
          trajectory = {{ kind = \"static\", pos = [0.0, 0.0], height_m = 1.0 }}\n\
          eud = {{ attached = false, igmp = false }}\n"
     );
-    let Parsed { scenario, routes } = Scenario::parse(&text, Path::new("/s")).expect("valid");
+    let mut read = Vec::new();
+    let scenario = Scenario::parse(&text, Path::new("/s"), &mut |file| {
+        read.push(file.to_owned());
+        Ok(CONVOY.to_owned())
+    })
+    .expect("valid");
+    assert_eq!(read, [Path::new("/s/routes/convoy.geojson")]);
     let run = scenario.expand(None).expect("run");
     assert_eq!(
         run.nodes()[&id(1)].eud(),
@@ -477,15 +549,41 @@ fn an_eud_sends_igmp_unless_told_otherwise_and_a_route_resolves_against_the_scen
     };
     assert_eq!(route.file(), Path::new("/s/routes/convoy.geojson"));
     assert_eq!(
-        (route.speed().get(), route.offset()),
-        (60.0, Duration::ZERO)
+        (route.speed().get(), route.offset(), route.height().get()),
+        (60.0, Duration::ZERO, 1.5)
     );
-    // `load` checks the files `parse` resolved, at the trajectory's line.
-    let lines: Vec<usize> = routes
-        .iter()
-        .map(|route| report::line_column(&text, route.span.start).0)
-        .collect();
-    assert_eq!(lines, [6]);
+}
+
+#[test]
+fn a_route_node_drives_from_geo_origin_to_where_geographiclib_puts_the_routes_end() {
+    let text = format!(
+        "{HEAD}{GEO_ORIGIN}{}",
+        route_node(4, "routes/convoy.geojson")
+            .replace("speed_kmh = 60", "speed_kmh = 60, offset_s = 30")
+    );
+    let run = parse(&text).expect("valid").expand(None).expect("run");
+    let track = run.nodes()[&id(4)].track();
+    let at = |t: Duration| {
+        let p = track.position_at(t);
+        (p.point.x.get(), p.point.y.get(), p.height.get())
+    };
+    // It waits at the route's first point, geo_origin, until offset_s.
+    assert_eq!(at(Duration::ZERO), (0.0, 0.0, 1.5));
+    assert_eq!(at(Duration::from_secs(30)), (0.0, 0.0, 1.5));
+    assert_ne!(at(Duration::from_secs(31)), (0.0, 0.0, 1.5));
+    // CartConvert -l 41.9028 12.4964 0 (tools/local-frame-reference): 1128.357 m east, 799.804 m
+    // north, 1383.05 m away; at 60 km/h, 82.98 s after it leaves.
+    let (x, y, h) = at(Duration::from_secs(600));
+    assert!(
+        (x - 1128.357).abs() < 1e-3 && (y - 799.804).abs() < 1e-3,
+        "{x}, {y}"
+    );
+    assert_eq!(h, 1.5);
+    assert!(
+        (track.end().as_secs_f64() - 112.98).abs() < 0.01,
+        "{:?}",
+        track.end()
+    );
 }
 
 /// Scenario texts with explicit nodes and groups, and a size.

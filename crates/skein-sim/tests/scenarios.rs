@@ -11,6 +11,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use skein_common::config::{BandVerdict, DownReason, NodeId};
 use skein_common::regulatory::{Band, Mounting};
@@ -225,14 +226,15 @@ fn a_missing_route_file_is_reported_at_its_trajectory() {
     let path = scenario_file(
         "missing-route",
         "name = \"x\"\nduration_s = 1\nseed = 0\n\
+         geo_origin = { lat_deg = 0.0, lon_deg = 0.0 }\n\
          [[nodes]]\nid = 1\n\
-         trajectory = { kind = \"route\", file = \"routes/nowhere.geojson\", speed_kmh = 5 }\n",
+         trajectory = { kind = \"route\", file = \"routes/nowhere.geojson\", speed_kmh = 5, height_m = 1 }\n",
     );
     let error = Scenario::load(&path).expect_err("no route file");
     assert_eq!(error.kind(), "scenario-invalid");
     let shown = error.to_string();
     assert!(
-        shown.starts_with(&format!("{}:6:14: route file ", path.display())),
+        shown.starts_with(&format!("{}:7:14: route file ", path.display())),
         "{shown}"
     );
     assert!(
@@ -401,16 +403,10 @@ fn check_prints_every_link_with_the_references_budget() {
 }
 
 #[test]
-fn the_link_table_tells_other_channels_unplaced_nodes_and_unknown_card_limits() {
-    // Node 1 is in the mesh "alpha" (mesh5 on 100+104); node 4 in `node4_mesh`; node 7 drives a
-    // route, whose positions come with S2.06.
+fn the_link_table_tells_other_channels_and_unknown_card_limits() {
+    // Node 1 is in the mesh "alpha" (mesh5 on 100+104); node 4 in `node4_mesh`.
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("link-table");
-    fs::create_dir_all(dir.join("routes")).expect("test directory");
-    fs::copy(
-        scenarios_dir().join("routes/convoy.geojson"),
-        dir.join("routes/convoy.geojson"),
-    )
-    .expect("route");
+    fs::create_dir_all(&dir).expect("test directory");
     let run = |node4_mesh: &str| {
         let path = dir.join(format!("scenario-{node4_mesh}.toml"));
         fs::write(
@@ -423,9 +419,7 @@ fn the_link_table_tells_other_channels_unplaced_nodes_and_unknown_card_limits() 
                  trajectory = {{ kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }}\n\
                  [[nodes]]\nid = 4\n\
                  trajectory = {{ kind = \"static\", pos = [50.0, 0.0], height_m = 1.5 }}\n\
-                 [nodes.settings]\nmesh.name = \"{node4_mesh}\"\n\
-                 [[nodes]]\nid = 7\n\
-                 trajectory = {{ kind = \"route\", file = \"routes/convoy.geojson\", speed_kmh = 30 }}\n"
+                 [nodes.settings]\nmesh.name = \"{node4_mesh}\"\n"
             ),
         )
         .expect("scenario");
@@ -450,8 +444,7 @@ fn the_link_table_tells_other_channels_unplaced_nodes_and_unknown_card_limits() 
     };
 
     // "a" starts mesh5 on 132+136: no mesh5 link between the two.
-    let table = LinkTable::at_start(&run("a"), &image());
-    assert_eq!(table.unplaced, [id(7)]);
+    let table = LinkTable::at(&run("a"), &image(), Duration::ZERO);
     assert_eq!(
         outcomes(&table),
         [
@@ -473,7 +466,7 @@ fn the_link_table_tells_other_channels_unplaced_nodes_and_unknown_card_limits() 
         include_str!("../../skein-common/tests/fixtures/defaults.toml").to_owned(),
         profiles,
     );
-    let table = LinkTable::at_start(&run("alpha"), &unlimited);
+    let table = LinkTable::at(&run("alpha"), &unlimited, Duration::ZERO);
     assert_eq!(
         outcomes(&table),
         [
@@ -494,7 +487,7 @@ fn the_mixed_relay_reaches_its_tripod_over_the_peering_threshold() {
         .expect("valid")
         .expand(None)
         .expect("run");
-    let table = LinkTable::at_start(&run, &image());
+    let table = LinkTable::at(&run, &image(), Duration::ZERO);
     for (from, to) in [(id(1), id(200)), (id(200), id(1))] {
         let row = table
             .rows
@@ -510,4 +503,76 @@ fn the_mixed_relay_reaches_its_tripod_over_the_peering_threshold() {
             budget.received
         );
     }
+}
+
+#[test]
+fn check_places_a_route_node_where_its_track_is_at_the_time_asked() {
+    // gateway-failover: node 4 leaves node 1's site (0, 0) at 60 km/h on routes/convoy.geojson and
+    // stops 82.98 s later 1128 m east and 800 m north (GeographicLib), 505 m from node 7.
+    let failover = example("gateway-failover");
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skein-common/tests/fixtures");
+    let check = |extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
+            .arg("check")
+            .arg(&failover)
+            .arg("--node-config")
+            .arg(&config)
+            .args(extra)
+            .output()
+            .expect("skein-sim runs");
+        (
+            out.status.code(),
+            String::from_utf8(out.stdout).expect("UTF-8"),
+            String::from_utf8(out.stderr).expect("UTF-8"),
+        )
+    };
+    // One direction's SNR on mesh24, from the line "  mesh24    1 -> 4    -52.31 dBm   39 dB".
+    let snr = |out: &str, from: u8, to: u8| -> i32 {
+        let prefix = format!("mesh24  {from:>3} -> {to:<3}");
+        let line = out
+            .lines()
+            .find(|l| l.trim_start().starts_with(prefix.trim_start()))
+            .unwrap_or_else(|| panic!("no {prefix} in\n{out}"));
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        fields[fields.len() - 2].parse().expect("whole dB")
+    };
+
+    let (code, out, err) = check(&[]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let route = out
+        .lines()
+        .find(|l| l.contains("route "))
+        .expect("node 4's line");
+    assert!(
+        route.ends_with(
+            "routes/convoy.geojson: 1.38 km at 60 km/h from 0 s, ends at 83.0 s, at 1.5 m"
+        ),
+        "{route}"
+    );
+
+    let (code, start, _) = check(&["--links"]);
+    assert_eq!(code, Some(0));
+    assert!(start.contains("links at t = 0 s"), "{start}");
+    let (code, end, _) = check(&["--links", "--at", "90"]);
+    assert_eq!(code, Some(0));
+    assert!(end.contains("links at t = 90 s"), "{end}");
+    assert!(
+        snr(&end, 1, 4) < snr(&start, 1, 4),
+        "node 4 drove away from node 1"
+    );
+    assert!(snr(&end, 4, 7) > snr(&start, 4, 7), "and towards node 7");
+    assert_eq!(
+        snr(&end, 1, 7),
+        snr(&start, 1, 7),
+        "nodes 1 and 7 stand still"
+    );
+
+    let (code, _, err) = check(&["--links", "--at", "601"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("--at 601 s is after the end of the run (600 s)"),
+        "{err}"
+    );
+    let (code, _, _) = check(&["--at", "60"]);
+    assert_eq!(code, Some(2), "--at without --links is a usage error");
 }

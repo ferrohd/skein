@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Golden vectors of the simulator's local frame (ADR-103), from GeographicLib's CartConvert.
+
+The local frame is the plane tangent to the WGS84 ellipsoid at a scenario's geo_origin: x metres
+east, y metres north. CartConvert -l is GeographicLib's LocalCartesian, an implementation
+independent of Skein's. Every place is on the ellipsoid (height 0); up is the Earth's curvature,
+which the simulator drops (flat ground). Needs CartConvert on PATH; prints JSON
+(crates/skein-sim/tests/fixtures/local-frame-v1.json, via nix/fixtures.nix).
+"""
+
+import json
+import subprocess
+import sys
+
+# (name, origin, places): latitude and longitude in degrees.
+CASES = [
+    (
+        "rome",
+        (41.9028, 12.4964),
+        [
+            (41.9028, 12.4964),
+            (41.9100, 12.5100),  # the end of the example route, routes/convoy.geojson
+            (41.9037, 12.4964),
+            (41.9028, 12.4976),
+            (42.0, 12.62),
+            (42.8, 13.7),
+        ],
+    ),
+    ("equator", (0.0, 0.0), [(0.001, 0.0), (0.0, 0.001), (-0.01, -0.01), (0.9, 0.9)]),
+    ("north", (70.0, 25.0), [(70.01, 25.0), (70.0, 25.05), (69.9, 24.8)]),
+    ("south", (-33.8688, 151.2093), [(-33.85, 151.25), (-34.0, 151.0)]),
+    ("antimeridian", (0.5, 179.99), [(0.5, -179.99), (0.6, -179.95), (0.4, 179.9)]),
+    ("near-the-pole", (89.99, 45.0), [(89.99, -135.0), (89.995, 0.0)]),
+]
+
+
+def local(origin, places):
+    """CartConvert's east, north and up of each place, metres, to the nanometre."""
+    lat0, lon0 = origin
+    text = "".join(f"{lat!r} {lon!r} 0\n" for lat, lon in places)
+    out = subprocess.run(
+        ["CartConvert", "-l", repr(lat0), repr(lon0), "0", "-p", "9"],
+        input=text,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return [tuple(float(v) for v in line.split()) for line in out.splitlines()]
+
+
+def main():
+    cases = []
+    for name, origin, places in CASES:
+        rows = local(origin, places)
+        assert len(rows) == len(places), (name, rows)
+        cases.append(
+            {
+                "name": name,
+                "origin": {"latDeg": origin[0], "lonDeg": origin[1]},
+                "places": [
+                    {"latDeg": lat, "lonDeg": lon, "eastM": east, "northM": north, "upM": up}
+                    for (lat, lon), (east, north, up) in zip(places, rows)
+                ],
+            }
+        )
+    # A thousandth of a degree north at the equator is 110.574 m (WGS84's meridian), east 111.319 m.
+    equator = cases[1]["places"]
+    assert abs(equator[0]["northM"] - 110.574) < 1e-3, equator[0]
+    assert abs(equator[1]["eastM"] - 111.319) < 1e-3, equator[1]
+    json.dump({"frame": "local-tangent-plane-wgs84", "cases": cases}, sys.stdout, indent=2, sort_keys=True)
+    print()
+
+
+if __name__ == "__main__":
+    main()

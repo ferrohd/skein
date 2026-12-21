@@ -3,9 +3,11 @@
 
 //! Scenario files (08 §2.4, ADR-091, ADR-092).
 //!
-//! [`Scenario::load`] reads a file and checks it. A scenario is valid once loaded: every value is in range, node IDs are unique, its default size fits its nodes and
-//! groups, every node's settings are `node.toml` settings the node's parser accepts, its events
-//! make a possible timeline and its flows run between nodes that can carry them.
+//! [`Scenario::load`] reads a file and checks it. A scenario is valid once loaded: every value is in
+//! range, node IDs are unique, its default size fits its nodes and groups, every node's settings
+//! are `node.toml` settings the node's parser accepts, its events make a possible timeline, its
+//! flows run between nodes that can carry them, and its routes are read and placed in its local
+//! frame (ADR-103).
 //! [`Scenario::expand`] gives the [`Run`] of a size: N nodes with their IDs, trajectories and
 //! `node.toml` files, and the events and flows, which name only `[[nodes]]`.
 //!
@@ -25,6 +27,8 @@ use skein_common::config::NodeId;
 use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::{Band, Mounting};
 use thiserror::Error;
+
+use crate::mobility::{GeoLine, LocalFrame, RouteError, RoutePath};
 
 mod events;
 mod model;
@@ -47,8 +51,8 @@ pub use run::{CountError, ExpandError, ImageConfig, ImageConfigError, Origin, Ru
 pub use settings::{Settings, SettingsError};
 pub use traffic::{Destination, NodeSet, Talkgroup, TalkgroupError, Traffic, TrafficProblem};
 pub use values::{
-    Height, Meters, NodeCount, NodeCountError, PathLossExponent, Point, RealError, ScenarioName,
-    ScenarioNameError, Seed, Shadowing, Spacing, Speed,
+    Distance, Height, Latitude, Longitude, Meters, NodeCount, NodeCountError, PathLossExponent,
+    Point, RealError, ScenarioName, ScenarioNameError, Seed, Shadowing, Spacing, Speed,
 };
 
 /// A valid scenario: what to simulate, for how long, at which size by default.
@@ -170,15 +174,18 @@ pub enum ProblemKind {
     /// A flow that cannot run as the scenario has it.
     #[error(transparent)]
     Traffic(TrafficProblem),
-    /// A route file that cannot be read.
+    /// A route file that is not a route.
     #[error("route file {}", .file.display())]
     RouteFile {
         /// The file, resolved against the scenario's directory.
         file: PathBuf,
         /// Why.
         #[source]
-        source: io::Error,
+        source: RouteError,
     },
+    /// A route in a scenario without `geo_origin`.
+    #[error("a route needs geo_origin, the place of the scenario's (0, 0) on the map")]
+    RouteWithoutGeoOrigin,
 }
 
 impl ProblemKind {
@@ -193,45 +200,42 @@ impl ProblemKind {
             Self::NodeCountDoesNotFit(_) => "node-count-does-not-fit",
             Self::Event(problem) => problem.kind(),
             Self::Traffic(problem) => problem.kind(),
-            Self::RouteFile { .. } => "route-file-unreadable",
+            Self::RouteFile { source, .. } => source.kind(),
+            Self::RouteWithoutGeoOrigin => "route-without-geo-origin",
         }
     }
 }
 
 impl Scenario {
-    /// Reads and checks the scenario file at `path`, route files included: they must exist.
+    /// Reads and checks the scenario file at `path`, and the route files it names.
     ///
     /// # Errors
-    /// [`LoadError`] when the file cannot be read or is not a valid scenario, or a route file
-    /// cannot be read.
+    /// [`LoadError`] when the file cannot be read or is not a valid scenario; a route file that
+    /// is not a route makes the scenario invalid.
     pub fn load(path: &Path) -> Result<Self, LoadError> {
         let text = fs::read_to_string(path).map_err(|source| LoadError::Read {
             path: path.to_owned(),
             source,
         })?;
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let checked = Self::parse(&text, dir).and_then(|parsed| {
-            let problems = parsed
-                .routes
-                .into_iter()
-                .filter_map(RouteRef::check)
-                .collect();
-            NonEmpty::try_from_vec(problems)
-                .ok()
-                .map_or(Ok(parsed.scenario), |p| Err(ScenarioError::Invalid(p)))
-        });
-        checked.map_err(|error| LoadError::invalid(path, text, error))
+        Self::parse(&text, dir, &mut |file| fs::read_to_string(file))
+            .map_err(|error| LoadError::invalid(path, text, error))
     }
 
-    /// Checks a scenario's text. Route files are resolved against `dir`, the scenario's directory;
-    /// [`Self::load`] checks that they exist.
+    /// Checks a scenario's text. Route files are resolved against `dir`, the scenario's directory,
+    /// and read with `read`.
     ///
     /// # Errors
     /// [`ScenarioError`] when the text is not a valid scenario.
-    fn parse(text: &str, dir: &Path) -> Result<Parsed, ScenarioError> {
+    fn parse(
+        text: &str,
+        dir: &Path,
+        read: &mut impl FnMut(&Path) -> io::Result<String>,
+    ) -> Result<Self, ScenarioError> {
         let raw: raw::Scenario = toml::from_str(text).map_err(ScenarioError::Toml)?;
         let mut problems = Vec::new();
-        let (nodes, routes) = explicit_nodes(raw.nodes, dir, &mut problems);
+        let frame = raw.geo_origin.map(LocalFrame::new);
+        let nodes = explicit_nodes(raw.nodes, dir, frame.as_ref(), read, &mut problems);
         let duration: Duration = raw.duration_s.into();
         let capabilities = capabilities(&raw.settings, &nodes);
         let events = timeline(raw.events, duration, &capabilities, &mut problems);
@@ -259,7 +263,7 @@ impl Scenario {
                 Propagation::with(band, p.model, p.pathloss_exponent, p.shadowing_db)
             })
         };
-        let scenario = Self {
+        Ok(Self {
             name: raw.name,
             duration,
             seed: raw.seed,
@@ -272,8 +276,7 @@ impl Scenario {
             size,
             events,
             traffic,
-        };
-        Ok(Parsed { scenario, routes })
+        })
     }
 
     /// The scenario's name.
@@ -380,50 +383,16 @@ fn timeline(
     events.into_iter().map(|(_, event)| event).collect()
 }
 
-/// A parsed scenario and the route files [`Scenario::load`] checks.
-struct Parsed {
-    scenario: Scenario,
-    routes: Vec<RouteRef>,
-}
-
-/// A route file a scenario names, and where.
-#[derive(Debug)]
-struct RouteRef {
-    span: Range<usize>,
-    file: PathBuf,
-}
-
-impl RouteRef {
-    /// The problem, if the file is not a readable regular file.
-    fn check(self) -> Option<Problem> {
-        let result = fs::metadata(&self.file).and_then(|meta| {
-            if meta.is_file() {
-                Ok(())
-            } else {
-                Err(io::Error::other("not a regular file"))
-            }
-        });
-        result.err().map(|source| {
-            Problem::at(
-                self.span,
-                ProblemKind::RouteFile {
-                    file: self.file,
-                    source,
-                },
-            )
-        })
-    }
-}
-
-/// The `[[nodes]]` by ID, and their route files. A node ID used again is a problem; its node is
-/// left out.
+/// The `[[nodes]]` by ID, with their routes read and placed in `frame`. A node ID used again is a
+/// problem; its node is left out.
 fn explicit_nodes(
     raw: Vec<raw::Node>,
     dir: &Path,
+    frame: Option<&LocalFrame>,
+    read: &mut impl FnMut(&Path) -> io::Result<String>,
     problems: &mut Vec<Problem>,
-) -> (BTreeMap<NodeId, NodeSpec>, Vec<RouteRef>) {
+) -> BTreeMap<NodeId, NodeSpec> {
     let mut nodes = BTreeMap::new();
-    let mut routes = Vec::new();
     for node in raw {
         let id = *node.id.get_ref();
         if nodes.contains_key(&id) {
@@ -443,13 +412,38 @@ fn explicit_nodes(
                 file,
                 speed_kmh,
                 offset_s,
+                height_m,
             } => {
                 let file = dir.join(file);
-                routes.push(RouteRef {
-                    span,
-                    file: file.clone(),
-                });
-                Trajectory::Route(Route::new(file, speed_kmh, offset_s.into()))
+                let line = read(&file)
+                    .map_err(RouteError::Read)
+                    .and_then(|text| GeoLine::from_geojson(&text));
+                if frame.is_none() {
+                    problems.push(Problem::at(
+                        span.clone(),
+                        ProblemKind::RouteWithoutGeoOrigin,
+                    ));
+                }
+                match (line, frame) {
+                    (Ok(line), Some(frame)) => Trajectory::Route(Route::new(
+                        file,
+                        RoutePath::new(&line, frame),
+                        speed_kmh,
+                        offset_s.into(),
+                        height_m,
+                    )),
+                    (line, _) => {
+                        if let Err(source) = line {
+                            problems
+                                .push(Problem::at(span, ProblemKind::RouteFile { file, source }));
+                        }
+                        // Never leaves `parse`: a problem was pushed, so the scenario is invalid.
+                        Trajectory::Static(Position {
+                            point: Point::ORIGIN,
+                            height: height_m,
+                        })
+                    }
+                }
             }
         };
         let spec = NodeSpec {
@@ -459,7 +453,7 @@ fn explicit_nodes(
         };
         nodes.insert(id, spec);
     }
-    (nodes, routes)
+    nodes
 }
 
 /// The size of the scenario's runs, from its nodes, groups and `node_count`.

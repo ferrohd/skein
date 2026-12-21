@@ -11,6 +11,7 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use skein_common::config::BandVerdict;
@@ -39,9 +40,13 @@ enum Command {
         /// own checks and print what its bands would do.
         #[arg(long, value_name = "DIR")]
         node_config: Option<PathBuf>,
-        /// Also print every link at t = 0: the SNR over 20 MHz per band and direction (ADR-101).
+        /// Also print every link: the SNR over 20 MHz per band and direction (ADR-101).
         #[arg(long, requires = "node_config")]
         links: bool,
+        /// The time of `--links`, seconds from the start of the run: where the nodes' tracks put
+        /// them then (ADR-103).
+        #[arg(long, requires = "links", value_name = "SECONDS", value_parser = seconds, default_value = "0")]
+        at: Duration,
     },
     /// Runs a scenario on simhost: runs every node's own checks with the node system's
     /// configuration, starts wmediumd, builds the testbed and boots the node containers, holds it
@@ -66,7 +71,13 @@ fn main() -> ExitCode {
             nodes,
             node_config,
             links,
-        } => check(&scenario, nodes, node_config.as_deref(), links),
+            at,
+        } => check(
+            &scenario,
+            nodes,
+            node_config.as_deref(),
+            links.then_some(at),
+        ),
         Command::Run { scenario, nodes } => run(&scenario, nodes),
         Command::Clean => clean(),
     };
@@ -101,15 +112,32 @@ impl<E: Into<Box<dyn Error>>> From<E> for Failure {
     }
 }
 
-/// The report of `check`: the scenario, then one line per node of the run.
+/// A time on the command line: seconds, 0 or more.
+fn seconds(text: &str) -> Result<Duration, String> {
+    text.parse::<f64>()
+        .ok()
+        .and_then(|s| Duration::try_from_secs_f64(s).ok())
+        .ok_or_else(|| format!("{text:?} is not a number of seconds, 0 or more"))
+}
+
+/// The report of `check`: the scenario, then one line per node of the run, then its links at
+/// `links` if asked.
 fn check(
     path: &Path,
     nodes: Option<NodeCount>,
     node_config: Option<&Path>,
-    links: bool,
+    links: Option<Duration>,
 ) -> Result<String, Failure> {
     let scenario = Scenario::load(path).map_err(Failure::Load)?;
     let run = scenario.expand(nodes)?;
+    if let Some(at) = links.filter(|&at| at > run.duration()) {
+        return Err(format!(
+            "--at {} s is after the end of the run ({} s)",
+            at.as_secs_f64(),
+            run.duration().as_secs_f64()
+        )
+        .into());
+    }
     let image = node_config.map(ImageConfig::load).transpose()?;
     let mut out = String::new();
     writeln!(
@@ -134,8 +162,8 @@ fn check(
         }
         Some(image) => write_with_verdicts(&mut out, &run, image)?,
     }
-    if let (true, Some(image)) = (links, &image) {
-        write_links(&mut out, &run, &LinkTable::at_start(&run, image))?;
+    if let (Some(at), Some(image)) = (links, &image) {
+        write_links(&mut out, &run, at, &LinkTable::at(&run, image, at))?;
     }
     if !run.events().is_empty() {
         writeln!(out, "events:")?;
@@ -276,11 +304,17 @@ fn write_with_verdicts(
     Ok(())
 }
 
-/// Every link at t = 0, one direction per line.
-fn write_links(out: &mut String, run: &Run, table: &LinkTable) -> Result<(), Box<dyn Error>> {
+/// Every link at `at`, one direction per line.
+fn write_links(
+    out: &mut String,
+    run: &Run,
+    at: Duration,
+    table: &LinkTable,
+) -> Result<(), Box<dyn Error>> {
     writeln!(
         out,
-        "links at t = 0 (SNR over 20 MHz; shadowing from seed {}; no card limit, as without radios):",
+        "links at t = {} s (SNR over 20 MHz; shadowing from seed {}; no card limit, as without radios):",
+        at.as_secs_f64(),
         run.seed()
     )?;
     for row in &table.rows {
@@ -301,9 +335,6 @@ fn write_links(out: &mut String, run: &Run, table: &LinkTable) -> Result<(), Box
             row.to.get()
         )?;
     }
-    for node in &table.unplaced {
-        writeln!(out, "  node {node}: on a route, placed from S2.06")?;
-    }
     Ok(())
 }
 
@@ -318,10 +349,13 @@ fn describe(trajectory: &Trajectory) -> String {
     match trajectory {
         Trajectory::Static(position) => format!("static {position}"),
         Trajectory::Route(route) => format!(
-            "route {} at {} from {} s",
+            "route {}: {:.2} km at {} from {} s, ends at {:.1} s, at {}",
             route.file().display(),
+            route.length().get() / 1000.0,
             route.speed(),
-            route.offset().as_secs_f64()
+            route.offset().as_secs_f64(),
+            route.track().end().as_secs_f64(),
+            route.height()
         ),
     }
 }

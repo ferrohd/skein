@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A run's links at t = 0 (ADR-101): for each band, every ordered pair of nodes that run it, with
-//! what the link budget gives. `skein-sim check --links` prints it; S2.08 sets the same links in
-//! wmediumd before the containers boot.
+//! A run's links at one time (ADR-101): for each band, every ordered pair of nodes that run it,
+//! where their tracks put them, with what the link budget gives. `skein-sim check --links` prints
+//! it; S2.08 sets the links at t = 0 in wmediumd before the containers boot.
+
+use std::time::Duration;
 
 use skein_common::config::{BandSettings, BandVerdict, NodeId};
 use skein_common::regulatory::{Band, Khz};
@@ -13,7 +15,7 @@ use strum::VariantArray as _;
 
 use super::budget::{Antenna, Budget, Transmitter, budget};
 use super::shadowing::link_draw;
-use crate::scenario::{ImageConfig, Position, Run, Trajectory};
+use crate::scenario::{ImageConfig, Position, Run};
 
 /// What the card allows on the channel: 05 §2.3's `card_max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,13 +65,11 @@ pub enum Outcome {
     OtherChannel,
 }
 
-/// A run's links at t = 0, and the nodes whose position at t = 0 is not known yet.
+/// A run's links at one time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkTable {
     /// Band by band, transmitter by transmitter, receiver by receiver, in ID order.
     pub rows: Vec<LinkRow>,
-    /// Nodes on a route: their position comes with S2.06.
-    pub unplaced: Vec<NodeId>,
 }
 
 /// A node's radio on a band, as the link budget needs it.
@@ -104,20 +104,13 @@ impl Radio {
 }
 
 impl LinkTable {
-    /// The links of `run` at t = 0 with the node image's configuration, whose radios' cards are
-    /// [`CardMax::Unknown`].
+    /// The links of `run` at `t` from its start, with the node image's configuration, whose
+    /// radios' cards are [`CardMax::Unknown`].
     #[must_use]
-    pub fn at_start(run: &Run, image: &ImageConfig) -> Self {
-        let mut unplaced = Vec::new();
+    pub fn at(run: &Run, image: &ImageConfig, t: Duration) -> Self {
         let mut radios: Vec<(Band, Radio)> = Vec::new();
         for ((&node, run_node), (_, assessment)) in run.nodes().iter().zip(run.assess(image)) {
-            let position = match run_node.trajectory() {
-                Trajectory::Static(position) => *position,
-                Trajectory::Route(_) => {
-                    unplaced.push(node);
-                    continue;
-                }
-            };
+            let position = run_node.track().position_at(t);
             let card = CardMax::Unknown;
             if let BandVerdict::Run(plan) = assessment.mesh24() {
                 let frequency = plan.rules().channel().centre();
@@ -182,6 +175,6 @@ impl LinkTable {
                 }
             }
         }
-        Self { rows, unplaced }
+        Self { rows }
     }
 }
