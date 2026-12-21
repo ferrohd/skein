@@ -49,3 +49,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-103](0103-sim-tracks-and-routes.md) | Mobility: every trajectory is a track; GeoJSON routes on the scenario's `geo_origin` | Accepted | 2026-12-21 |
 | [ADR-104](0104-sim-random-waypoint.md) | Random waypoint and random placement: Mininet-WiFi's model as tracks, draws per node ID, a 1-m area floor, a trip limit | Accepted | 2026-12-21 |
 | [ADR-105](0105-sim-link-updates.md) | The simulator's links follow the nodes: one-way SNRs at 10 Hz, set before the boot, card_max over nl80211 | Accepted | 2026-12-21 |
+| [ADR-106](0106-ci-jobs-from-the-flake.md) | CI: a runner per job of the flake, cached derivations skipped, one gate check | Accepted | 2026-12-21 |
