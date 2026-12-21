@@ -12,6 +12,7 @@ Owner decision after the CI analysis of 2026-12-21.
    package and every check, grouped:
    - each check that needs KVM (a NixOS VM test) is a job of its own, named after it;
    - `rust-tests` (nextest, doc tests) and `rust-lints` (clippy, rustdoc): each pair shares a dependency build;
+   - `eval-tests`: the eval and assertion tests (`eval-*`, `regulatory-checks`), which evaluate NixOS systems;
    - `packages`: every package; a check that is the same derivation as a package (batman-adv, …) is built here;
    - `checks`: every other check, and on x86_64 `flake-outputs`, which evaluates the outputs no job builds
      (`nixosConfigurations`, dev shells, formatters, apps), so an evaluation error there still fails CI.
@@ -25,11 +26,12 @@ Owner decision after the CI analysis of 2026-12-21.
      `nix run .#ci -- build <system> <job>`;
    - `gate` passes when every other job passed or was skipped: the one check a ruleset needs to require, since the
      matrix's job names follow the flake.
-4. **A job builds only what no cache holds:** `tools/ci.py` evaluates the job's derivations in one dry run and builds
-   those with an output that is neither in the local store nor fetchable from a binary cache. A cached derivation is
-   neither built nor downloaded. If Nix's dry-run report cannot be read, every derivation counts as uncached: slower,
-   never skipped. Build runners set `always-allow-substitutes`, so the outputs of trivial builders count as cached too.
-   Each job writes a table of its derivations to the job summary.
+4. **A job builds only what no cache holds:** `tools/ci.py` evaluates each of the job's derivations in a dry run of its
+   own, two at a time, and builds those with an output that is neither in the local store nor fetchable from a binary
+   cache. A cached derivation is neither built nor downloaded. If Nix's dry-run report cannot be read, every derivation
+   counts as uncached: slower, never skipped. A derivation that fails to evaluate fails the job after the others are
+   built. Build runners set `always-allow-substitutes`, so the outputs of trivial builders count as cached too. Each
+   job writes a table of its derivations, their state and evaluation time to the job summary.
 5. **cargo-deny advisories** run when a pull request changes `Cargo.lock` or `deny.toml`, on every push to `main`, on
    manual runs and nightly. A new advisory against an unchanged `Cargo.lock` no longer fails unrelated pull requests;
    the nightly run and the next push to `main` report it.
@@ -48,13 +50,22 @@ Measured on 2026-12-21, before this ADR (six jobs: lint + eval, VM tests, packag
   contention (run 50874489980, `mesh-3` the longest), and the one red run of the review stack (#258) was `mesh-3`'s
   reboot subtest missing its 90 s timeout by 1.3 s. That job set a Rust PR's critical path (5.7 min).
 - **Runners are free, jobs are capped:** the repository is public, so hosted runners cost nothing; the Free plan allows
-  20 concurrent jobs across both architectures. Grouping keeps a run at 16 build jobs today; a VM test gets its own.
+  20 concurrent jobs across both architectures. Grouping keeps a run at 17 build jobs today; a VM test gets its own.
 - **Evaluation is the cost of a cached job, and it does not parallelise centrally:** three eval tests dominate it
-  (locally: `regulatory-checks` ~18 s, `eval-pending` ~10 s, `eval-options` ~6 s, on a ~3.7 s base; the whole flake
-  41 s). nix-eval-jobs (also under nix-fast-build) turns the garbage collector off in its workers (`GC_DONT_GC`): one
-  worker on `regulatory-checks` grew to 7–14 GiB, beyond a 16 GB runner, and four workers took 52 s, longer than
+  (locally: `regulatory-checks` ~18 s, `eval-pending` ~10 s, `eval-options` ~6 s; the whole flake 41 s).
+  nix-eval-jobs (also under nix-fast-build) turns the garbage collector off in its workers (`GC_DONT_GC`): one worker
+  on `regulatory-checks` grew to 7–14 GiB, beyond a 16 GB runner, and four workers took 52 s, longer than
   `nix flake check --no-build --all-systems`, because workers share no evaluation. Evaluating each job on its own
-  runner spreads the cost instead; listing the jobs takes ~4 s.
+  runner spreads the cost instead; listing the jobs takes about a second.
+- **Within a job, two evaluations at a time:** one `nix build` of several installables evaluates them in turn
+  without sharing work. On a 4-vCPU runner, the checks job (then with the eval tests) took as long with four
+  processes as with two, each evaluation slower with four (runs 50908029128, 50908050680): two halve the memory. The
+  eval and assertion tests were two thirds of that job's evaluation (107 of 157 s), so they have a runner of their
+  own.
+- **Measured with this ADR** (PR #267): before the eval tests got their own job, a run with every derivation cached
+  took about 3 min (second attempts of runs 50900181874 and 50906192564: plan 25–40 s, most jobs 25–60 s, the checks
+  job's evaluation the rest). Each VM test on its own runner
+  at one vCPU (run 50905679355): `mesh-3` 143 s, `sim-testbed` 105 s, `simhost` 30 s.
 - **Architecture:** formatting, lints, docs, licences and the eval tests give one answer on both systems; compiled
   code (nextest's floating point in `sim-rng`, doc tests), packages and the kernel configuration can differ.
 
@@ -75,5 +86,5 @@ Measured on 2026-12-21, before this ADR (six jobs: lint + eval, VM tests, packag
 - **Owner action:** a `main` ruleset requiring `gate` turns "CI must be green" into a rule (repository setting).
 - **Code:** `nix/flake/ci.nix` (`ci.jobs`, `apps.<system>.ci`); `tools/ci.py`.
 - **Docs:** 12 §3; 07 §3 (outputs); `AGENTS.md` (commands); ADR-085 is marked.
-- **Follow-ups:** VM test resources and `mesh-3`'s margins; smaller outputs of the Rust checks
-  (`doInstallCargoArtifacts`); S2.16's nightly and next-kernel workflows reuse `nix run .#ci`.
+- **Follow-ups:** the simhost VM tests at 2 vCPU and 2 GiB (#270); smaller outputs of the Rust checks
+  (`doInstallCargoArtifacts`, #268); S2.16's nightly and next-kernel workflows reuse `nix run .#ci`.

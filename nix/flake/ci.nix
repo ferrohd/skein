@@ -5,7 +5,8 @@
 # what no binary cache holds (`nix run .#ci`, tools/ci.py), so a new check or package runs without
 # editing the workflow.
 # - A check that needs KVM (a NixOS VM test) is a job of its own: VM tests share no runner's CPUs.
-# - `jobOf` gives the Rust checks two jobs; every other check joins the job `checks`.
+# - `jobName` gives the Rust checks two jobs and the eval and assertion tests one; every other
+#   check joins the job `checks`.
 # - aarch64-linux builds the packages and the checks whose result can differ by architecture: its
 #   runners have no KVM (actions/runner-images#14062), and x86_64-linux builds the
 #   `archIndependent` checks once.
@@ -35,13 +36,15 @@ in
         || (check.config.requiredFeatures.kvm or false);
 
       primary = system == "x86_64-linux";
-      # The tests compile and run code; the lints and docs only read it. Each pair shares a
-      # dependency build.
+      # The Rust tests compile and run code, the lints and docs only read it: each pair shares a
+      # dependency build. The eval and assertion tests (`eval-*` and these) evaluate NixOS systems:
+      # two thirds of the other checks' evaluation on a runner (CI run 50908050680, 2026-12-21).
       jobOf = {
         cargo-nextest = "rust-tests";
         cargo-doctest = "rust-tests";
         cargo-clippy = "rust-lints";
         cargo-doc = "rust-lints";
+        regulatory-checks = "eval-tests";
       };
       # The same result on every architecture: formatting, lints, docs, licences, repository rules,
       # and the dev shell (nobody develops on aarch64 yet).
@@ -61,7 +64,12 @@ in
       builtHere = name: check: primary || !(needsKvm check || lib.elem name archIndependent);
       # batman-adv & co. are checks so that `nix flake check` builds them; CI builds them as packages.
       isPackage = name: check: (config.packages.${name} or null) == check;
-      jobName = name: check: if needsKvm check then name else jobOf.${name} or "checks";
+      jobName =
+        name: check:
+        if needsKvm check then
+          name
+        else
+          jobOf.${name} or (if lib.hasPrefix "eval-" name then "eval-tests" else "checks");
 
       # The outputs no job builds but `nix flake check` evaluates: evaluating this check evaluates
       # them, so an error in one fails the job. Its own output names none of them, so it stays

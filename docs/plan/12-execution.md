@@ -78,11 +78,12 @@ arrives earlier, **all A-phases are finished first**, then S10, then H1.
   and every check, grouped; S1.13), so a new check or package needs no workflow edit. *plan* lists the jobs; each runs
   on a runner of its own and builds only the derivations no binary cache holds (`nix run .#ci -- build <system>
   <job>`); *gate* passes when every other job passed or was skipped. x86_64: *checks* (treefmt, cargo-deny, reuse lint,
-  links, eval and assertion tests, the dev shell, and the evaluation of every other output), *rust-lints* (clippy with
-  warnings denied, rustdoc), *rust-tests* (nextest, doc tests), *packages*, and one job per NixOS VM test (3–5 nodes,
-  KVM); aarch64 (`ubuntu-24.04-arm`, no KVM): the packages and the checks whose result can differ by architecture.
-  cargo-deny advisories run when a pull request changes `Cargo.lock` or `deny.toml`, on every push to `main`, and in a
-  nightly schedule of `ci.yml` that runs only them, so new advisories against an unchanged `Cargo.lock` surface.
+  links, the dev shell, and the evaluation of every other output), *eval-tests* (eval and assertion tests),
+  *rust-lints* (clippy with warnings denied, rustdoc), *rust-tests* (nextest, doc tests), *packages*, and one job per
+  NixOS VM test (3–5 nodes, KVM); aarch64 (`ubuntu-24.04-arm`, no KVM): the packages and the checks whose result can
+  differ by architecture. cargo-deny advisories run when a pull request changes `Cargo.lock` or `deny.toml`, on every
+  push to `main`, and in a nightly schedule of `ci.yml` that runs only them, so new advisories against an unchanged
+  `Cargo.lock` surface.
 - Nightly (`nightly-sim.yml`): simulator scenario set at ~20 nodes (memory budget ≤ 12 GB on a 16 GB runner); reports
   uploaded as artefacts; failures open an issue automatically.
 - Local (`nix run .#sim -- --nodes 50 <scenario>`): 50-node runs on the owner's machine; results committed under

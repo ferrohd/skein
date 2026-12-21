@@ -21,11 +21,12 @@ import json
 import os
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 
-# Evaluations at a time: the vCPUs of GitHub's hosted runners; one takes 1.3–3 GiB of their 16 GB (measured
-# 2026-12-21, the eval tests the most).
-EVALUATIONS = 4
+# Evaluations at a time. On GitHub's 4-vCPU runners, the checks job took as long with four as with two, each
+# evaluation slower (CI runs 50908029128 and 50908050680, 2026-12-21); two hold half the memory, at 1.3–3 GiB each.
+EVALUATIONS = 2
 JOB_NAMES = "systems: builtins.mapAttrs (_: perSystem: builtins.attrNames perSystem.ci.jobs) systems"
 DERIVATION_NAMES = 'job: builtins.attrNames (removeAttrs job [ "recurseForDerivations" ])'
 
@@ -59,19 +60,22 @@ def not_in_store(paths: set[str]) -> set[str]:
     return set(subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout.split())
 
 
-def summary(system: str, job: str, status: dict[str, str]) -> None:
+def summary(system: str, job: str, status: dict[str, str], seconds: dict[str, float]) -> None:
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
         return
-    rows = "".join(f"| `{name}` | {state} |\n" for name, state in status.items())
+    rows = "".join(f"| `{name}` | {state} | {seconds[name]:.1f} s |\n" for name, state in status.items())
     with open(path, "a", encoding="utf-8") as out:
-        out.write(f"### {job} ({system})\n\n| derivation | |\n|---|---|\n{rows}\n")
+        out.write(f"### {job} ({system})\n\n| derivation | | evaluation |\n|---|---|---|\n{rows}\n")
 
 
-def dry_run(installable: str) -> subprocess.CompletedProcess[str]:
-    """Evaluates the installable: stdout holds its outputs (JSON), stderr what Nix would build and fetch."""
+def dry_run(installable: str) -> tuple[subprocess.CompletedProcess[str], float]:
+    """Evaluates the installable: stdout holds its outputs (JSON), stderr what Nix would build and fetch. Returns the
+    run and its duration in seconds."""
     command = ["nix", "build", "--dry-run", "--json", "--no-link", installable]
-    return subprocess.run(command, check=False, capture_output=True, text=True)
+    start = time.monotonic()
+    run = subprocess.run(command, check=False, capture_output=True, text=True)
+    return run, time.monotonic() - start
 
 
 def build(system: str, job: str) -> int:
@@ -80,22 +84,23 @@ def build(system: str, job: str) -> int:
     # Evaluation is most of a cached job's time: a process per derivation, several at a time, instead of one
     # evaluating them in turn.
     with ThreadPoolExecutor(max_workers=EVALUATIONS) as pool:
-        runs = dict(zip(installables, pool.map(dry_run, installables.values()), strict=True))
+        evaluations = dict(zip(installables, pool.map(dry_run, installables.values()), strict=True))
     outputs: dict[str, set[str]] = {}
-    for name, run in runs.items():
+    for name, (run, _) in evaluations.items():
         if run.returncode == 0:
             outputs[name] = set(json.loads(run.stdout)[0]["outputs"].values())
         else:
             print(run.stderr, file=sys.stderr)
-    to_fetch = set().union(*(fetched(run.stderr) for run in runs.values()))
+    to_fetch = set().union(*(fetched(run.stderr) for run, _ in evaluations.values()))
     missing = not_in_store(set().union(*outputs.values())) - to_fetch
     status = {
         name: "evaluation failed" if name not in outputs else "uncached" if outputs[name] & missing else "cached"
         for name in installables
     }
-    summary(system, job, status)
+    seconds = {name: duration for name, (_, duration) in evaluations.items()}
+    summary(system, job, status, seconds)
     for name, state in status.items():
-        print(f"{state:8} {name}", file=sys.stderr)
+        print(f"{state:8} {seconds[name]:5.1f} s  {name}", file=sys.stderr)
     uncached = [installables[name] for name, state in status.items() if state == "uncached"]
     if uncached:
         command = ["nix", "build", "--print-build-logs", "--keep-going", "--no-link", *uncached]
