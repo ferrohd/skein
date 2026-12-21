@@ -25,14 +25,16 @@ def verdict(c):
     m = c["module"]
     if m is not None:
         f = m["failed"]
-        if not want:
+        # A value the types reject may pass every check (expect [ ]): then the assertions, which
+        # never read it, evaluate, and only the system's evaluation fails.
+        if c["typeRejected"]:
+            if m["evaluates"] or (want and f["ok"]):
+                problems.append("module: expected the option types to reject the value")
+        elif not want:
             if not m["evaluates"]:
                 problems.append("module: valid case does not evaluate")
             if not f["ok"] or f["value"] != []:
                 problems.append(f"module: unexpected assertions {f['value']}")
-        elif c["typeRejected"]:
-            if m["evaluates"] or f["ok"]:
-                problems.append("module: expected the option types to reject the value")
         else:
             if m["evaluates"]:
                 problems.append("module: invalid case evaluates")

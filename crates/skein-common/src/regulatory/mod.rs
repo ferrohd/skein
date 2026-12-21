@@ -24,7 +24,8 @@ pub use freq::{Channel5, Channel24, ChannelError, FreqRange, Khz, Pair40, PairEr
 pub use profile::{
     AllowedPairs, BatmanTimers, CallsignId, ChannelSelection, Dfs, EncryptedTraffic, Gateway,
     LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mountings, Profile, ProfileError,
-    ProfileFileError, ProfileName, Regdb, Regdomain, RegdomainError, ShippedProfiles,
+    ProfileFileError, ProfileName, Regdb, Regdomain, RegdomainError, RssiThreshold,
+    ShippedProfiles,
 };
 
 /// A mesh band of the Wi-Fi card. The text form is the interface name, also the key in `node.toml`

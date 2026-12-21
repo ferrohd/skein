@@ -109,8 +109,13 @@ fn shipped_etsi_has_the_values_of_the_plan() {
     let rates: Vec<u64> = link.basic_rates_mbps().iter().map(|r| r.get()).collect();
     assert_eq!(rates, [6, 12, 24]);
     assert_eq!(link.mcast_rate_mbps().get(), 24);
-    assert_eq!(link.rssi_threshold(Band::Mesh24), Dbm::from_whole(-80));
-    assert_eq!(link.rssi_threshold(Band::Mesh5), Dbm::from_whole(-82));
+    let threshold = |band| link.rssi_threshold(band);
+    assert_eq!(
+        (threshold(Band::Mesh24).dbm(), threshold(Band::Mesh5).dbm()),
+        (-80, -82)
+    );
+    assert_eq!(threshold(Band::Mesh5).power(), Dbm::from_whole(-82));
+    assert_eq!(threshold(Band::Mesh24).to_string(), "-80 dBm");
     assert_eq!(
         link.distance_m(Band::Mesh24),
         NonZeroU64::new(5000).expect("non-zero")
@@ -204,6 +209,16 @@ fn malformed_structure_is_rejected() {
         (
             "string EIRP",
             with("/etsi/bands/mesh5/maxEirpDbm", json!("27")),
+        ),
+        // Nix: nonEmptyListOf; wpa_supplicant would fall back to rates of its own.
+        (
+            "no basic rates",
+            with("/etsi/mesh/basicRatesMbps", json!([])),
+        ),
+        // Nix: types.int; the node writes whole dBm (04 §4.1).
+        (
+            "fractional RSSI threshold",
+            with("/etsi/mesh/rssiThresholdDbm/mesh5", json!(-82.5)),
         ),
     ];
     for (what, file) in cases {

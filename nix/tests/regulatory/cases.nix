@@ -10,7 +10,8 @@
 #   set           deep-merged into the shipped etsi profile data (lists are replaced)
 #   radio         deep-merged into the per-band node settings (skein.settings.radio.<band>, node.toml names)
 #   expect        IDs of the checks that must fail, sorted as strings ([ ] = valid)
-#   typeRejected  the NixOS option types already reject the value, before any check runs
+#   typeRejected  the NixOS option types already reject the value, before any check runs (with
+#                 expect = [ ]: a structural value no check covers)
 [
   # Valid
   {
@@ -388,5 +389,19 @@
       "A7"
       "A9"
     ];
+  }
+
+  # Structure alone: no check fails, the option types refuse the value (as skein-common's parser)
+  {
+    name = "types-basic-rates-empty";
+    set.mesh.basicRatesMbps = [ ];
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-rssi-threshold-fractional";
+    set.mesh.rssiThresholdDbm.mesh5 = -82.5;
+    expect = [ ];
+    typeRejected = true;
   }
 ]

@@ -92,7 +92,7 @@ let
         type = types.submodule {
           options = {
             beaconIntTU = mkOption { type = types.ints.positive; };
-            basicRatesMbps = mkOption { type = types.listOf types.ints.positive; };
+            basicRatesMbps = mkOption { type = types.nonEmptyListOf types.ints.positive; };
             mcastRateMbps = mkOption { type = types.ints.positive; };
             rssiThresholdDbm = mkOption { type = perBand types.int; };
             distanceM = mkOption { type = perBand types.ints.positive; };

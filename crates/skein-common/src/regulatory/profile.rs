@@ -249,6 +249,17 @@ pub enum ProfileError {
     DuplicatePair(Pair40),
 }
 
+/// A list with at least one element (Nix `nonEmptyListOf`, ADR-095).
+fn non_empty<'de, D, T>(deserializer: D) -> Result<NonEmpty<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    NonEmpty::try_from_vec(Vec::<T>::deserialize(deserializer)?)
+        .ok()
+        .ok_or_else(|| serde::de::Error::invalid_length(0, &"at least one element"))
+}
+
 /// A required field whose value may be `null` (Nix `nullOr` without a default): unlike a plain
 /// `Option`, a missing key is an error.
 fn nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -510,14 +521,40 @@ struct RawBands {
     mesh5: Mesh5Band,
 }
 
+/// A peering RSSI threshold in whole dBm, as the profile gives it (05 §2.1 `rssiThresholdDbm`,
+/// Nix `types.int`) and `wpa_supplicant`'s `mesh_rssi_threshold` takes it (04 §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(transparent)]
+pub struct RssiThreshold(i32);
+
+impl RssiThreshold {
+    /// The threshold in dBm.
+    #[must_use]
+    pub const fn dbm(self) -> i32 {
+        self.0
+    }
+
+    /// The threshold as a power (saturating at the range of [`Dbm`]).
+    #[must_use]
+    pub const fn power(self) -> Dbm {
+        Dbm::from_hundredths(self.0.saturating_mul(100))
+    }
+}
+
+impl fmt::Display for RssiThreshold {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} dBm", self.0)
+    }
+}
+
 /// 802.11s link settings that are profile data (05 §2.1, ADR-040).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(from = "RawMeshLink")]
 pub struct LinkSettings {
     beacon_interval: TimeUnits,
-    basic_rates_mbps: Vec<NonZeroU64>,
+    basic_rates_mbps: NonEmpty<NonZeroU64>,
     mcast_rate_mbps: NonZeroU64,
-    rssi_threshold: PerBand<Dbm>,
+    rssi_threshold: PerBand<RssiThreshold>,
     distance_m: PerBand<NonZeroU64>,
     max_peer_links: NonZeroU64,
     plink_timeouts: NonZeroU64,
@@ -529,9 +566,10 @@ pub struct LinkSettings {
 struct RawMeshLink {
     #[serde(rename = "beaconIntTU")]
     beacon_int_tu: TimeUnits,
-    basic_rates_mbps: Vec<NonZeroU64>,
+    #[serde(deserialize_with = "non_empty")]
+    basic_rates_mbps: NonEmpty<NonZeroU64>,
     mcast_rate_mbps: NonZeroU64,
-    rssi_threshold_dbm: PerBand<Dbm>,
+    rssi_threshold_dbm: PerBand<RssiThreshold>,
     distance_m: PerBand<NonZeroU64>,
     max_peer_links: NonZeroU64,
     plink_timeouts: NonZeroU64,
@@ -560,9 +598,9 @@ impl LinkSettings {
         self.beacon_interval
     }
 
-    /// Basic rates in Mb/s (802.11b rates disabled).
+    /// Basic rates in Mb/s (802.11b rates disabled); at least one.
     #[must_use]
-    pub fn basic_rates_mbps(&self) -> &[NonZeroU64] {
+    pub const fn basic_rates_mbps(&self) -> &NonEmpty<NonZeroU64> {
         &self.basic_rates_mbps
     }
 
@@ -574,7 +612,7 @@ impl LinkSettings {
 
     /// Peering RSSI threshold of `band`.
     #[must_use]
-    pub const fn rssi_threshold(&self, band: Band) -> Dbm {
+    pub const fn rssi_threshold(&self, band: Band) -> RssiThreshold {
         *self.rssi_threshold.get(band)
     }
 
