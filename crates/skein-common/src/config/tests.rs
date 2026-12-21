@@ -616,10 +616,7 @@ fn a_running_band_carries_the_mesh_and_the_merged_settings() {
         assert_eq!(link.regdomain().as_str(), "IT");
         assert_eq!(link.security(), LinkSecurity::Sae);
         assert_eq!(link.settings().beacon_interval().count().get(), 200);
-        assert_eq!(
-            link.settings().rssi_threshold(Band::Mesh5),
-            Dbm::from_whole(-82)
-        );
+        assert_eq!(link.settings().rssi_threshold(Band::Mesh5).dbm(), -82);
     }
 
     let config = a.config().expect("readable");

@@ -10,7 +10,6 @@ use std::fmt::{self, Write as _};
 use skein_common::config::{LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, NodeId};
 use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole};
 use skein_common::regulatory::{Band, Khz, LinkSecurity};
-use skein_common::units::Dbm;
 
 /// The MTU of `mesh24` and `mesh5`, so `bat0` carries 1500-byte frames (04 §4.3, ADR-053).
 pub(crate) const MESH_MTU: u16 = 1560;
@@ -140,7 +139,7 @@ impl fmt::Display for WpaConfig<'_> {
         writeln!(
             f,
             "    mesh_rssi_threshold={}",
-            WholeDbm(settings.rssi_threshold(*band))
+            settings.rssi_threshold(*band).dbm()
         )?;
         writeln!(f, "    dot11MeshRetryTimeout={plink_timeouts}")?;
         writeln!(f, "    dot11MeshConfirmTimeout={plink_timeouts}")?;
@@ -169,16 +168,6 @@ struct Hex<'a>(&'a [u8]);
 impl fmt::Display for Hex<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.iter().try_for_each(|b| write!(f, "{b:02x}"))
-    }
-}
-
-/// A power in whole dBm; the profile gives the thresholds in whole dBm (05 §2.1).
-struct WholeDbm(Dbm);
-
-impl fmt::Display for WholeDbm {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let whole = self.0.hundredths().checked_div(100).unwrap_or_default();
-        write!(f, "{whole}")
     }
 }
 
