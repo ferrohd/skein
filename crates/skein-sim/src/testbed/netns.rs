@@ -48,29 +48,32 @@ impl NetnsFiles {
     }
 }
 
+/// Runs `work` on a thread made for it, which ends with it: `unshare` and `setns` change the calling
+/// thread's namespace, and on a thread of the runtime's pools they would leave later work in it
+/// (ADR-093). A panic in `work` is the task's, as with [`tokio::task::spawn_blocking`].
+pub(super) async fn on_own_thread<T: Send + 'static>(
+    name: String,
+    work: impl FnOnce() -> Result<T, PortError> + Send + 'static,
+) -> Result<T, PortError> {
+    tokio::task::spawn_blocking(move || {
+        let thread = std::thread::Builder::new()
+            .name(name)
+            .spawn(work)
+            .map_err(|e| PortError::io("starting a thread of its own", e))?;
+        // The panic hook has printed the panic; it goes on in the task, which reports it.
+        thread
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+    .await
+    .map_err(PortError::Task)?
+}
+
 impl Namespaces for NetnsFiles {
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "a thread's panic payload is not an error; the panic hook has printed it"
-    )]
     async fn add(&mut self, netns: Netns) -> Result<(), PortError> {
         let dir = self.dir.clone();
         let file = path(&self.dir, netns);
-        let joined = tokio::task::spawn_blocking(move || {
-            std::thread::Builder::new()
-                .name(format!("netns {netns}"))
-                .spawn(move || add(&dir, &file))
-                .map_err(|e| PortError::io("starting the thread that makes a namespace", e))?
-                .join()
-                .map_err(|_| {
-                    PortError::io(
-                        format!("making network namespace {netns}"),
-                        io::Error::other("its thread panicked"),
-                    )
-                })?
-        })
-        .await;
-        joined.map_err(PortError::Task)?
+        on_own_thread(format!("netns {netns}"), move || add(&dir, &file)).await
     }
 
     async fn delete(&mut self, netns: Netns) -> Result<(), PortError> {
@@ -171,4 +174,27 @@ fn delete(file: &Path) -> Result<(), PortError> {
         tracing::debug!(file = %file.display(), %errno, "not mounted");
     }
     fs::remove_file(file).map_err(|e| PortError::io(format!("removing {}", file.display()), e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn work_runs_on_a_thread_of_its_own_and_a_panic_there_is_a_failed_task() {
+        let (name, thread) = on_own_thread("netns skein-3".to_owned(), || {
+            let thread = std::thread::current();
+            Ok((thread.name().map(str::to_owned), thread.id()))
+        })
+        .await
+        .expect("ran");
+        assert_eq!(name.as_deref(), Some("netns skein-3"));
+        assert_ne!(thread, std::thread::current().id());
+
+        let panicked = on_own_thread("netns skein-4".to_owned(), || -> Result<(), PortError> {
+            panic!("the namespace's thread panicked")
+        })
+        .await;
+        assert_eq!(panicked.map_err(|e| e.kind()), Err("task"));
+    }
 }
