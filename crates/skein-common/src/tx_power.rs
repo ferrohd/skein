@@ -263,7 +263,18 @@ impl TxCeiling {
             mbm: card_max.mbm(),
             limit: Limit::CardMax,
         };
-        let binding = self.bound.map_or(card, |bound| bound.min(card));
+        self.power(self.bound.map_or(card, |bound| bound.min(card)))
+    }
+
+    /// The TX power while the card's maximum is not known, as where there is no radio
+    /// (`skein-sim check`): the other terms alone, rounded down to a whole dBm. `None` when the
+    /// card's maximum would be the only term ([`Self::bound`] is `None`).
+    #[must_use]
+    pub fn without_card_max(&self) -> Option<TxPower> {
+        self.bound.map(|bound| self.power(bound))
+    }
+
+    fn power(&self, binding: Settable) -> TxPower {
         let level = TxLevel::from_mbm_floor(binding.mbm);
         TxPower {
             level,

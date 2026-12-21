@@ -4,36 +4,46 @@
 //! What the configuration lets each band do (05 §5.4, ADR-076, ADR-077): run with a plan only the
 //! validator can build, or stay down with one reason.
 
-use std::fmt;
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use super::values::{MeshId, Passphrase, PassphraseError};
 use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
 use crate::identity::NodeId;
+use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
-use crate::regulatory::{LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mounting, Regdomain};
+use crate::regulatory::{
+    Band, Khz, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mounting, Regdomain,
+};
 use crate::tx_power::{BelowMinimum, TxCeiling};
 use crate::units::{Db, Dbi, Dbm};
 
-/// The runtime checks of 05 §4 that the configuration applies (A11 and A12 follow in S3.05).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The runtime checks of 05 §4 that the configuration applies (A11 and A12 follow in S3.05). The
+/// text form is the check's name in 05 §4.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 pub enum CheckId {
     /// The mounting is set.
+    #[strum(to_string = "A1")]
     A1,
     /// The mounting allows the band (`uas` ⇒ no `mesh5`).
+    #[strum(to_string = "A4")]
     A4,
     /// Antenna gain ≥ 0 and feed loss ≥ 0.
+    #[strum(to_string = "A6")]
     A6,
     /// The profile requires a callsign ⇒ one is configured (L5).
+    #[strum(to_string = "A14")]
     A14,
     /// The TX power formula without the card's maximum gives at least 0 dBm, the lowest power
     /// mac80211 sets (ADR-080).
+    #[strum(to_string = "A16")]
     A16,
 }
 
-impl fmt::Display for CheckId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
+impl TextForm for CheckId {
+    const WHAT: &'static str = "check";
 }
 
 /// Why the passphrase cannot be used (ADR-076).
@@ -137,6 +147,88 @@ impl<P> BandVerdict<P> {
             Self::Run(plan) => BandVerdict::Run(plan),
             Self::Down(reason) => BandVerdict::Down(reason.clone()),
         }
+    }
+
+    /// The same verdict with the plan through `f`.
+    pub fn map<Q>(self, f: impl FnOnce(P) -> Q) -> BandVerdict<Q> {
+        match self {
+            Self::Run(plan) => BandVerdict::Run(f(plan)),
+            Self::Down(reason) => BandVerdict::Down(reason),
+        }
+    }
+}
+
+/// Proof that a node's mounting is `ground`, the only one on which `mesh5` may run (05 §3.2, A4).
+/// Only the validator makes one, from the node's configured mounting, and [`Mesh5Plan`] holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ground(());
+
+impl Ground {
+    pub(super) const fn new() -> Self {
+        Self(())
+    }
+
+    /// The mounting it proves.
+    #[must_use]
+    pub const fn mounting(self) -> Mounting {
+        Mounting::Ground
+    }
+}
+
+/// What every running band's plan has, for code that treats both bands alike: built by
+/// [`Mesh24Plan::band_plan`] and [`Mesh5Plan::band_plan`].
+#[derive(Debug, Clone, Copy)]
+pub struct BandPlan<'a> {
+    band: Band,
+    node_id: NodeId,
+    mesh: &'a MeshCredentials,
+    link: &'a LinkProfile,
+    settings: BandSettings,
+    tx_ceiling: &'a TxCeiling,
+    frequency: Khz,
+}
+
+impl<'a> BandPlan<'a> {
+    /// The band.
+    #[must_use]
+    pub const fn band(&self) -> Band {
+        self.band
+    }
+
+    /// The node's ID; its MACs are `node_id().mac(role)` (04 §9).
+    #[must_use]
+    pub const fn node_id(&self) -> NodeId {
+        self.node_id
+    }
+
+    /// The mesh to join.
+    #[must_use]
+    pub const fn mesh(&self) -> &'a MeshCredentials {
+        self.mesh
+    }
+
+    /// What the profile sets for the link.
+    #[must_use]
+    pub const fn link(&self) -> &'a LinkProfile {
+        self.link
+    }
+
+    /// Antenna data and power request.
+    #[must_use]
+    pub const fn settings(&self) -> BandSettings {
+        self.settings
+    }
+
+    /// The TX power formula without the card's maximum (05 §2.3); at least 0 dBm (A16).
+    #[must_use]
+    pub const fn tx_ceiling(&self) -> &'a TxCeiling {
+        self.tx_ceiling
+    }
+
+    /// Where the mesh starts: the centre of the band's primary channel.
+    #[must_use]
+    pub const fn frequency(&self) -> Khz {
+        self.frequency
     }
 }
 
@@ -268,21 +360,70 @@ impl Mesh24Plan {
     pub const fn tx_ceiling(&self) -> &TxCeiling {
         &self.tx_ceiling
     }
+
+    /// The mesh's frequency: the centre of the profile's primary channel, with the HE40 secondary
+    /// above it (05 §2.1).
+    #[must_use]
+    pub const fn frequency(&self) -> Khz {
+        self.rules.channel().centre()
+    }
+
+    /// What this plan shares with every band's.
+    #[must_use]
+    pub const fn band_plan(&self) -> BandPlan<'_> {
+        BandPlan {
+            band: Band::Mesh24,
+            node_id: self.node_id,
+            mesh: &self.mesh,
+            link: &self.link,
+            settings: self.settings,
+            tx_ceiling: &self.tx_ceiling,
+            frequency: self.frequency(),
+        }
+    }
 }
 
 /// Everything `skein-radiod` needs to run `mesh5`. Only the validator builds it, and only for a
-/// node whose mounting is `ground` (05 §3.2).
+/// node whose mounting is `ground` (05 §3.2): it holds the [`Ground`] that proves it.
 #[derive(Debug, Clone)]
 pub struct Mesh5Plan {
     pub(super) node_id: NodeId,
     pub(super) mesh: MeshCredentials,
     pub(super) link: LinkProfile,
+    pub(super) ground: Ground,
     pub(super) rules: Mesh5Band,
     pub(super) settings: BandSettings,
     pub(super) tx_ceiling: TxCeiling,
 }
 
 impl Mesh5Plan {
+    /// The proof that the node is `ground`-mounted.
+    #[must_use]
+    pub const fn ground(&self) -> Ground {
+        self.ground
+    }
+
+    /// Where the mesh starts: the centre of the operating pair's primary channel (04 §4.4,
+    /// 05 §3.4), which carries the mesh. A radar move changes it at run time (`skein-radiod`).
+    #[must_use]
+    pub fn frequency(&self) -> Khz {
+        self.pair_sequence().operating().primary().centre()
+    }
+
+    /// What this plan shares with every band's.
+    #[must_use]
+    pub fn band_plan(&self) -> BandPlan<'_> {
+        BandPlan {
+            band: Band::Mesh5,
+            node_id: self.node_id,
+            mesh: &self.mesh,
+            link: &self.link,
+            settings: self.settings,
+            tx_ceiling: &self.tx_ceiling,
+            frequency: self.frequency(),
+        }
+    }
+
     /// The order in which this mesh uses its pairs (`chan-seq-v1`, ADR-060, ADR-078): the
     /// operating pair first, then the radar move targets.
     #[must_use]

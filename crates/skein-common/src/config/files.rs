@@ -13,7 +13,7 @@ use toml::{Table, Value};
 use super::values::{Callsign, MeshName};
 use crate::identity::NodeId;
 use crate::name::{TextForm, UnknownName};
-use crate::regulatory::{Band, Mounting, ProfileName};
+use crate::regulatory::{Mounting, PerBand, ProfileName};
 use crate::units::{Db, Dbi, Dbm};
 
 /// `[node]` in either file.
@@ -54,22 +54,19 @@ pub(super) struct DefaultsBandSection {
     pub(super) tx_power_dbm: Option<Dbm>,
 }
 
-/// `[radio]`: one section per band.
+/// `[radio]`: one section per band, each optional in the file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Radios<T> {
+struct Radios<T> {
     #[serde(default)]
-    pub(super) mesh24: T,
+    mesh24: T,
     #[serde(default)]
-    pub(super) mesh5: T,
+    mesh5: T,
 }
 
-impl<T> Radios<T> {
-    pub(super) const fn get(&self, band: Band) -> &T {
-        match band {
-            Band::Mesh24 => &self.mesh24,
-            Band::Mesh5 => &self.mesh5,
-        }
+impl<T> From<Radios<T>> for PerBand<T> {
+    fn from(Radios { mesh24, mesh5 }: Radios<T>) -> Self {
+        Self::new(mesh24, mesh5)
     }
 }
 
@@ -226,6 +223,22 @@ impl NodeFile {
         toml::from_str(text)
     }
 
+    pub(super) const fn mounting(&self) -> Option<Mounting> {
+        self.node.mounting
+    }
+
+    pub(super) const fn section(&self, section: Section) -> Option<&Table> {
+        match section {
+            Section::Cot => self.cot.as_ref(),
+            Section::Ptt => self.ptt.as_ref(),
+            Section::Audio => self.audio.as_ref(),
+            Section::Video => self.video.as_ref(),
+            Section::Qos => self.qos.as_ref(),
+            Section::Gateway => self.gateway.as_ref(),
+            Section::Eud => self.eud.as_ref(),
+        }
+    }
+
     const fn sections(&mut self) -> ServiceSections {
         ServiceSections {
             cot: self.cot.take(),
@@ -249,23 +262,30 @@ pub(super) struct MergedBand {
 }
 
 /// Both files merged field by field.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Merged {
     pub(super) node: NodeSection,
     pub(super) mesh: MeshSection,
-    pub(super) radio: Radios<MergedBand>,
+    pub(super) radio: PerBand<MergedBand>,
     pub(super) sections: ServiceSections,
 }
 
 impl Merged {
     pub(super) fn new(mut defaults: DefaultsFile, mut overrides: NodeFile) -> Self {
         let sections = ServiceSections::merge(defaults.sections(), overrides.sections());
-        let band = |d: DefaultsBandSection, o: BandSection| MergedBand {
-            enabled: d.enabled,
-            antenna_gain_dbi: o.antenna_gain_dbi.or(d.antenna_gain_dbi),
-            feed_loss_db: o.feed_loss_db.or(d.feed_loss_db),
-            tx_power_dbm: o.tx_power_dbm.or(d.tx_power_dbm),
-        };
+        let (d_radio, o_radio) = (
+            PerBand::from(defaults.radio),
+            PerBand::from(overrides.radio),
+        );
+        let radio = PerBand::from_fn(|band| {
+            let (d, o) = (d_radio[band], o_radio[band]);
+            MergedBand {
+                enabled: d.enabled,
+                antenna_gain_dbi: o.antenna_gain_dbi.or(d.antenna_gain_dbi),
+                feed_loss_db: o.feed_loss_db.or(d.feed_loss_db),
+                tx_power_dbm: o.tx_power_dbm.or(d.tx_power_dbm),
+            }
+        });
         let (d, o) = (defaults.node, overrides.node);
         Self {
             node: NodeSection {
@@ -275,10 +295,7 @@ impl Merged {
                 mounting: o.mounting.or(d.mounting),
             },
             mesh: overrides.mesh,
-            radio: Radios {
-                mesh24: band(defaults.radio.mesh24, overrides.radio.mesh24),
-                mesh5: band(defaults.radio.mesh5, overrides.radio.mesh5),
-            },
+            radio,
             sections,
         }
     }

@@ -11,7 +11,7 @@ use toml::Table;
 
 use super::*;
 use crate::name::assert_text_forms;
-use crate::regulatory::{LinkSecurity, Mounting};
+use crate::regulatory::{Khz, LinkSecurity, Mounting};
 use crate::tx_power::{self, Limit, PowerLimits, TxLevel};
 use crate::units::{Db, Dbi, Dbm};
 
@@ -630,6 +630,111 @@ fn a_running_band_carries_the_mesh_and_the_merged_settings() {
 }
 
 #[test]
+fn each_band_plan_shows_what_the_band_plan_has() {
+    let a = provisioned(GROUND);
+    let (BandVerdict::Run(mesh24), BandVerdict::Run(mesh5)) = (a.mesh24(), a.mesh5()) else {
+        panic!("both bands run")
+    };
+    // Channel 1 (05 §3.2): 2412 MHz. "skein-alpha" starts on 100+104 (the chan-seq-v1 golden
+    // vector): channel 100's centre, 5500 MHz.
+    assert_eq!(mesh24.frequency(), Khz::from_mhz(2412));
+    assert_eq!(mesh5.frequency(), Khz::from_mhz(5500));
+    assert_eq!(mesh5.ground().mounting(), Mounting::Ground);
+    for &band in Band::VARIANTS {
+        let BandVerdict::Run(plan) = a.band(band) else {
+            panic!("{band} runs")
+        };
+        let (node_id, mesh, settings, ceiling, frequency) = match band {
+            Band::Mesh24 => (
+                mesh24.node_id(),
+                mesh24.mesh(),
+                mesh24.settings(),
+                mesh24.tx_ceiling(),
+                mesh24.frequency(),
+            ),
+            Band::Mesh5 => (
+                mesh5.node_id(),
+                mesh5.mesh(),
+                mesh5.settings(),
+                mesh5.tx_ceiling(),
+                mesh5.frequency(),
+            ),
+        };
+        assert_eq!(plan.band(), band);
+        assert_eq!(plan.node_id(), node_id, "{band}");
+        assert_eq!(plan.mesh().id(), mesh.id(), "{band}");
+        assert_eq!(plan.settings(), settings, "{band}");
+        assert_eq!(plan.tx_ceiling(), ceiling, "{band}");
+        assert_eq!(plan.frequency(), frequency, "{band}");
+        assert_eq!(plan.link().regdomain().as_str(), "IT", "{band}");
+    }
+    let down = provisioned(NODE);
+    assert!(matches!(
+        down.band(Band::Mesh5),
+        BandVerdict::Down(DownReason::MountingUnset)
+    ));
+    let unreadable = assess_all(DEFAULTS, None, None, "{}");
+    for &band in Band::VARIANTS {
+        assert!(matches!(
+            unreadable.band(band),
+            BandVerdict::Down(DownReason::Unreadable)
+        ));
+    }
+}
+
+#[test]
+fn a_uas_node_never_runs_mesh5_whatever_the_profile_table_says() {
+    // Nix refuses such a profile (A4); the validator does not rely on it (05 §5 step 3).
+    let mut profiles: Json = serde_json::from_str(PROFILES).expect("fixture is JSON");
+    profiles["etsi"]["mountings"]["uas"]["mesh5"] = Json::Bool(true);
+    let profiles = profiles.to_string();
+    let uas = format!("{MESH}[node]\nid = 7\nmounting = \"uas\"\n");
+    let a = assess_all(DEFAULTS, Some(&uas), Some(PASSPHRASE), &profiles);
+    assert_eq!(
+        outcomes(&a),
+        (Ok(()), Err(DownReason::MountingForbids(Mounting::Uas)))
+    );
+}
+
+#[test]
+fn the_profile_table_still_decides_for_ground_nodes() {
+    let mut profiles: Json = serde_json::from_str(PROFILES).expect("fixture is JSON");
+    profiles["etsi"]["mountings"]["ground"]["mesh5"] = Json::Bool(false);
+    let a = assess_all(
+        DEFAULTS,
+        Some(&format!("{MESH}{GROUND}")),
+        Some(PASSPHRASE),
+        &profiles.to_string(),
+    );
+    assert_eq!(
+        outcomes(&a),
+        (Ok(()), Err(DownReason::MountingForbids(Mounting::Ground)))
+    );
+}
+
+#[test]
+fn a_node_toml_tells_its_mounting_and_sections() {
+    let toml = NodeToml::parse(
+        "[node]\nmounting = \"uas\"\n[gateway]\nuplink_enabled = true\n".to_owned(),
+    )
+    .expect("valid");
+    assert_eq!(toml.mounting(), Some(Mounting::Uas));
+    let gateway = toml.section(Section::Gateway).expect("gateway section");
+    assert_eq!(
+        gateway.get("uplink_enabled"),
+        Some(&toml::Value::Boolean(true))
+    );
+    assert_eq!(toml.section(Section::Cot), None);
+    let empty = NodeToml::parse(String::new()).expect("valid");
+    assert_eq!(empty.mounting(), None);
+    assert_eq!(
+        empty,
+        NodeToml::parse(String::new()).expect("valid"),
+        "equal texts"
+    );
+}
+
+#[test]
 fn the_node_id_comes_from_node_toml_else_the_image() {
     let image = |id: u8| DEFAULTS.replacen("[node]\n", &format!("[node]\nid = {id}\n"), 1);
     for (what, defaults, node, expected) in [
@@ -738,8 +843,26 @@ fn section_index(s: Section) -> usize {
     }
 }
 
+fn check_index(c: CheckId) -> usize {
+    match c {
+        CheckId::A1 => 0,
+        CheckId::A4 => 1,
+        CheckId::A6 => 2,
+        CheckId::A14 => 3,
+        CheckId::A16 => 4,
+    }
+}
+
+fn radio_key_index(k: RadioKey) -> usize {
+    match k {
+        RadioKey::Enabled => 0,
+        RadioKey::AntennaGainDbi => 1,
+        RadioKey::FeedLossDb => 2,
+    }
+}
+
 #[test]
-fn mounting_and_section_names_round_trip() {
+fn mounting_section_check_and_key_names_round_trip() {
     for (i, &m) in Mounting::VARIANTS.iter().enumerate() {
         assert_eq!(mounting_index(m), i, "Mounting::VARIANTS order");
     }
@@ -748,7 +871,62 @@ fn mounting_and_section_names_round_trip() {
         assert_eq!(section_index(s), i, "Section::VARIANTS order");
     }
     assert_text_forms::<Section>(&["cot", "ptt", "audio", "video", "qos", "gateway", "eud"]);
+    for (i, &c) in CheckId::VARIANTS.iter().enumerate() {
+        assert_eq!(check_index(c), i, "CheckId::VARIANTS order");
+    }
+    assert_text_forms::<CheckId>(&["A1", "A4", "A6", "A14", "A16"]);
+    for (i, &k) in RadioKey::VARIANTS.iter().enumerate() {
+        assert_eq!(radio_key_index(k), i, "RadioKey::VARIANTS order");
+    }
+    assert_text_forms::<RadioKey>(&["enabled", "antenna_gain_dbi", "feed_loss_db"]);
     assert!("Ground".parse::<Mounting>().is_err());
+    assert!("a6".parse::<CheckId>().is_err());
+}
+
+#[test]
+fn a_missing_value_is_named_by_its_key() {
+    assert_eq!(Setting::Profile.to_string(), "node.profile");
+    assert_eq!(
+        Setting::Radio(Band::Mesh5, RadioKey::FeedLossDb).to_string(),
+        "radio.mesh5.feed_loss_db"
+    );
+    for (what, defaults, key) in [
+        (
+            "no profile",
+            DEFAULTS.replacen("profile = \"etsi\"\n", "", 1),
+            "node.profile",
+        ),
+        (
+            "no band switch",
+            DEFAULTS.replacen("enabled = true\n", "", 1),
+            "radio.mesh24.enabled",
+        ),
+    ] {
+        let a = assess_all(&defaults, None, None, PROFILES);
+        let error = a.config().map(|_| ()).expect_err(what);
+        assert_eq!(
+            error.to_string(),
+            format!("{key} is missing from both defaults.toml and node.toml"),
+            "{what}"
+        );
+    }
+    for &band in Band::VARIANTS {
+        for &key in RadioKey::VARIANTS {
+            let mut table: Table = toml::from_str(DEFAULTS).expect("fixture is TOML");
+            table["radio"][band.to_string().as_str()]
+                .as_table_mut()
+                .expect("band table")
+                .remove(<&str>::from(key));
+            let defaults = toml::to_string(&table).expect("serialisable");
+            let error = assess_all(&defaults, None, None, PROFILES)
+                .into_config()
+                .expect_err("missing");
+            assert!(
+                matches!(error, ConfigError::Missing(Setting::Radio(b, k)) if b == band && k == key),
+                "{band} {key}: {error:?}"
+            );
+        }
+    }
 }
 
 /// TOML for an optional value: the key line or nothing.

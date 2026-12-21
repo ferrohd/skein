@@ -140,6 +140,20 @@ fn two_powers_differ_by_a_ratio() {
 }
 
 #[test]
+fn a_cable_loss_lowers_the_antenna_gain_seen_from_the_card() {
+    let gain = Dbi::try_from(5.5).expect("finite");
+    assert_eq!(
+        gain - Db::try_from(1.25).expect("finite"),
+        Dbi::from_hundredths(425)
+    );
+    assert_eq!(Dbi::from_whole(2) - Db::from_whole(3), Dbi::from_whole(-1));
+    assert_eq!(
+        Dbi::from_hundredths(i32::MIN) - Db::from_whole(1),
+        Dbi::from_hundredths(i32::MIN)
+    );
+}
+
+#[test]
 fn json_integers_and_fractions_parse() {
     let whole: Dbm = serde_json::from_str("27").expect("integer dBm parses");
     let half: Dbm = serde_json::from_str("20.5").expect("fractional dBm parses");

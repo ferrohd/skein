@@ -340,6 +340,38 @@ fn every_text_enum_round_trips_through_its_names() {
 }
 
 #[test]
+fn a_value_per_band_is_total_and_keyed_by_band() {
+    let names = PerBand::from_fn(|band| band.to_string());
+    assert_eq!(names[Band::Mesh24], "mesh24");
+    assert_eq!(names.get(Band::Mesh5), "mesh5");
+    let lengths = names.clone().map(|name| name.len());
+    assert_eq!(lengths, PerBand::new(6, 5));
+    let listed: Vec<(Band, usize)> = lengths.iter().map(|(band, &n)| (band, n)).collect();
+    assert_eq!(
+        listed,
+        [(Band::Mesh24, 6), (Band::Mesh5, 5)],
+        "VARIANTS order"
+    );
+    let parsed: PerBand<u8> =
+        serde_json::from_value(json!({ "mesh24": 1, "mesh5": 2 })).expect("both bands");
+    assert_eq!(parsed, PerBand::new(1, 2));
+    for missing_or_extra in [
+        json!({ "mesh24": 1 }),
+        json!({ "mesh24": 1, "mesh5": 2, "mesh6": 3 }),
+    ] {
+        assert!(
+            serde_json::from_value::<PerBand<u8>>(missing_or_extra.clone()).is_err(),
+            "{missing_or_extra}"
+        );
+    }
+    assert_eq!(
+        serde_json::from_value::<Band>(json!("mesh5")).ok(),
+        Some(Band::Mesh5)
+    );
+    assert!(serde_json::from_value::<Band>(json!("mesh6")).is_err());
+}
+
+#[test]
 fn names_outside_the_lists_are_rejected() {
     assert!("ETSI".parse::<ProfileName>().is_err());
     assert!("custom".parse::<Regdb>().is_err());
