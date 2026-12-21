@@ -9,8 +9,9 @@
 )]
 
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use skein_common::config::{BandVerdict, DownReason, NodeId};
@@ -271,6 +272,36 @@ fn every_problem_of_a_file_is_shown_on_its_own_line_at_its_place() {
              {file}:15:1: node_up: node 1 is running"
         )
     );
+}
+
+#[test]
+fn check_ends_quietly_when_its_reader_stops_early() {
+    // `skein-sim check … | head`: 50 nodes of mixed and every link on both bands, about 300 kB,
+    // far more than a pipe holds (64 KiB), so the reader is gone while check still writes.
+    let mixed = example("mixed");
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skein-common/tests/fixtures");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
+        .arg("check")
+        .arg(&mixed)
+        .args(["--nodes", "50", "--links", "--node-config"])
+        .arg(&config)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("skein-sim runs");
+    let mut stdout = child.stdout.take().expect("piped");
+    let mut head = [0_u8; 64];
+    stdout.read_exact(&mut head).expect("the report starts");
+    drop(stdout);
+    let out = child.wait_with_output().expect("skein-sim ends");
+    assert_eq!(
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).as_ref()
+        ),
+        (Some(0), "")
+    );
+    assert!(head.starts_with(b"mixed: 50 nodes"), "{head:?}");
 }
 
 #[test]
