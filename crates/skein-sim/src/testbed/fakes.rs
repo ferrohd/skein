@@ -23,6 +23,7 @@ use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
 use tokio::time::Instant;
 
+use super::events::{EventLog, PlayError};
 use super::lifecycle::Ports;
 use super::netns::NetnsFd;
 use super::plan::{EudVeth, LinkState, Netns, NodeContainer, Radio, VethEnd};
@@ -30,8 +31,9 @@ use super::ports::{
     Air, Containers, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch, Namespaces,
     PortError, Radar, Radios,
 };
+use super::recorder::{self, Recording};
 use super::systemd::{ActiveState, Job, JobResult, SystemdError, Unit, Units};
-use super::traffic::{Running, Traffic, TrafficError};
+use super::traffic::TrafficError;
 use super::wmediumd::WmediumdConfig;
 use super::wserver::SnrUpdate;
 use crate::scenario::{ImageConfig, Run, Scenario};
@@ -110,10 +112,10 @@ pub(super) enum Call {
     ClearNode(Netns, Option<LinkState>),
     ShutDownContainer(NodeId),
     CrashContainer(NodeId),
-    /// The run's traffic started.
-    StartTraffic,
-    /// The run's traffic stopped.
-    StopTraffic,
+    /// The run's recorder started.
+    StartRecording,
+    /// The run's recorder stopped.
+    StopRecording,
 }
 
 /// The log of the calls with their times, the calls that fail, those held back, and the alarm of
@@ -591,14 +593,15 @@ impl Containers for FakeContainers {
     }
 }
 
-/// Fake traffic: it records its start and its stop, and fails `fails_after` its start if told to.
+/// A fake recorder: it records its start and its stop, and fails `fails_after` its start if told
+/// to.
 #[derive(Debug)]
-pub(super) struct FakeTraffic {
+pub(super) struct FakeRecorder {
     recorder: Recorder,
     fails_after: Option<Duration>,
 }
 
-impl FakeTraffic {
+impl FakeRecorder {
     /// The same, which fails `after` its start.
     pub(super) fn failing_after(self, after: Duration) -> Self {
         Self {
@@ -608,53 +611,71 @@ impl FakeTraffic {
     }
 }
 
-/// Traffic [`FakeTraffic`] started.
+/// A recording [`FakeRecorder`] started.
 #[derive(Debug)]
-pub(super) struct FakeRunning {
+pub(super) struct FakeRecording {
     recorder: Recorder,
     fails_at: Option<Instant>,
 }
 
-impl Traffic for FakeTraffic {
-    type Running = FakeRunning;
+/// What a fake recording fails with.
+fn recording_failed() -> PlayError {
+    PlayError::Traffic(TrafficError::WriterGone)
+}
 
-    fn start(&mut self, start: Instant) -> Result<FakeRunning, TrafficError> {
-        self.recorder
-            .record(Call::StartTraffic)
-            .map_err(TrafficError::Socket)?;
-        Ok(FakeRunning {
-            recorder: self.recorder.clone(),
-            fails_at: self.fails_after.and_then(|after| start.checked_add(after)),
-        })
+impl recorder::Recorder for FakeRecorder {
+    type Recording = FakeRecording;
+
+    fn start(
+        &mut self,
+        start: Instant,
+    ) -> impl Future<Output = Result<FakeRecording, PlayError>> + Send {
+        let started = self
+            .recorder
+            .record(Call::StartRecording)
+            .map(|()| FakeRecording {
+                recorder: self.recorder.clone(),
+                fails_at: self.fails_after.and_then(|after| start.checked_add(after)),
+            })
+            .map_err(|_refused| recording_failed());
+        ready(started)
     }
 }
 
-impl Running for FakeRunning {
-    async fn failed(&mut self) -> TrafficError {
+impl Recording for FakeRecording {
+    async fn failed(&mut self) -> PlayError {
         match self.fails_at {
             Some(at) => {
                 tokio::time::sleep_until(at).await;
-                TrafficError::WriterGone
+                recording_failed()
             }
             None => future::pending().await,
         }
     }
 
-    fn stop(self) -> impl Future<Output = Result<(), TrafficError>> + Send {
+    fn stop(self) -> impl Future<Output = Result<(), PlayError>> + Send {
         ready(
             self.recorder
-                .record(Call::StopTraffic)
-                .map_err(TrafficError::Socket),
+                .record(Call::StopRecording)
+                .map_err(|_refused| recording_failed()),
         )
     }
 }
 
-/// Fake traffic recording into `recorder`.
-pub(super) fn traffic(recorder: &Recorder) -> FakeTraffic {
-    FakeTraffic {
+/// A fake recorder recording into `recorder`.
+pub(super) fn fake_recorder(recorder: &Recorder) -> FakeRecorder {
+    FakeRecorder {
         recorder: recorder.clone(),
         fails_after: None,
     }
+}
+
+/// An event log whose rows go nowhere, for a run that does not look at them; its reader runs until
+/// the log is closed.
+pub(super) fn event_log() -> EventLog {
+    let (log, mut rows) = EventLog::channel();
+    tokio::spawn(async move { while rows.recv().await.is_some() {} });
+    log
 }
 
 /// The fake ports.

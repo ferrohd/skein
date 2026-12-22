@@ -17,19 +17,23 @@
 //! testbed held for the scenario's duration.
 
 mod air;
+mod batman;
 mod containers;
+mod csv;
 mod events;
 mod genl;
 mod lifecycle;
 mod links;
 mod lock;
 mod medium;
+pub mod metrics;
 mod netns;
 mod node_system;
 mod passphrase;
 mod plan;
 mod ports;
 mod radar;
+mod recorder;
 pub mod session;
 mod systemd;
 pub mod traffic;
@@ -37,12 +41,13 @@ mod wmediumd;
 mod wserver;
 
 pub use air::{LinkUpdates, UPDATE_PERIOD};
+pub use batman::{BatmanError, Neighbour, Route, Throughput};
 pub use containers::{
     CONTAINER_CONFIG_DIR, CONTAINER_GCROOTS_DIR, CONTAINER_PROFILES_DIR, CONTAINER_STATE_DIR,
     ContainerPaths, NodeContainers, PreparedContainer,
 };
-pub use events::{PlayError, Targets, play};
-pub use genl::{Genl, NewRadio};
+pub use events::{EventLog, EventLogError, PlayError, Targets, play};
+pub use genl::{Genl, NewRadio, ReplyError};
 pub use lifecycle::{
     CleanFailed, Leftovers, Ports, Removal, RemovalFailed, SetupFailed, Step, TeardownFailed, Up,
     clean, up,
@@ -61,6 +66,7 @@ pub use ports::{
     MediumWatch, Namespaces, NetlinkSocket, PortError, Radar, Radios, Sockets,
 };
 pub use radar::{DEBUGFS, HwsimDebugfs};
+pub use recorder::{Recorder, Recording, ThreadFailure, Threaded, WorkError};
 pub use systemd::{ActiveState, Job, JobResult, Systemd, SystemdError, Unit, Units};
 pub use wmediumd::WmediumdConfig;
 pub use wserver::{SnrUpdate, Wserver, WserverError};

@@ -1,0 +1,255 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! What records a run (ADR-110, ADR-111): its traffic and its metrics, each on a thread of its own.
+//! A run starts its recorders at its t = 0, ends if one fails, and stops them before it removes the
+//! testbed, whose namespaces their sockets are in. Two recorders together are one: started in
+//! order, the first stopped again if the second cannot start; stopped both, whatever either does.
+//!
+//! [`Threaded`] runs a recorder's work on a thread of its own, with a runtime of its own, so a busy
+//! recorder never delays the links' updates or the events, and joins it and its files' writer when
+//! it stops.
+
+use std::future::{self, Future};
+use std::io;
+use std::thread::JoinHandle;
+
+use thiserror::Error;
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+use tracing::{debug, error};
+
+use super::csv::{CsvError, Writer};
+use super::events::PlayError;
+
+/// Something that records a run from its t = 0.
+pub trait Recorder {
+    /// The recorder once started.
+    type Recording: Recording + Send;
+
+    /// Starts recording from `start`, the run's t = 0.
+    fn start(
+        &mut self,
+        start: Instant,
+    ) -> impl Future<Output = Result<Self::Recording, PlayError>> + Send;
+}
+
+/// A recorder that started.
+pub trait Recording {
+    /// Completes only if the recording fails, with why; it may be waited for again.
+    fn failed(&mut self) -> impl Future<Output = PlayError> + Send;
+
+    /// Stops recording and waits until what was recorded is written.
+    fn stop(self) -> impl Future<Output = Result<(), PlayError>> + Send;
+}
+
+impl<A, B> Recorder for (A, B)
+where
+    A: Recorder + Send,
+    B: Recorder + Send,
+{
+    type Recording = (A::Recording, B::Recording);
+
+    async fn start(&mut self, start: Instant) -> Result<Self::Recording, PlayError> {
+        let first = self.0.start(start).await?;
+        match self.1.start(start).await {
+            Ok(second) => Ok((first, second)),
+            Err(failed) => {
+                log_unreported(first.stop().await);
+                Err(failed)
+            }
+        }
+    }
+}
+
+impl<A, B> Recording for (A, B)
+where
+    A: Recording + Send,
+    B: Recording + Send,
+{
+    async fn failed(&mut self) -> PlayError {
+        let (first, second) = self;
+        tokio::select! {
+            failed = first.failed() => failed,
+            failed = second.failed() => failed,
+        }
+    }
+
+    async fn stop(self) -> Result<(), PlayError> {
+        let (first, second) = self;
+        let stopped = first.stop().await;
+        let also = second.stop().await;
+        match stopped {
+            Ok(()) => also,
+            Err(failed) => {
+                log_unreported(also);
+                Err(failed)
+            }
+        }
+    }
+}
+
+/// Why a recorder's thread failed, whatever its work.
+#[derive(Debug, Error)]
+pub enum ThreadFailure {
+    /// The thread could not start.
+    #[error("starting a recorder's thread")]
+    Spawn(#[source] io::Error),
+    /// Its runtime could not be built.
+    #[error("building a recorder's runtime")]
+    Runtime(#[source] io::Error),
+    /// Waiting for the threads failed.
+    #[error("waiting for a recorder's threads")]
+    Task(#[source] tokio::task::JoinError),
+    /// The files could not be written.
+    #[error("writing a recorder's files")]
+    Writer(#[source] CsvError),
+}
+
+impl ThreadFailure {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Spawn(_) => "thread",
+            Self::Runtime(_) => "runtime",
+            Self::Task(_) => "task",
+            Self::Writer(e) => e.kind(),
+        }
+    }
+}
+
+/// A recorder's error: its work's own, or its thread's.
+pub trait WorkError: From<ThreadFailure> + Send + 'static {
+    /// Whether the work failed only because its files' writer went away, whose own error then says
+    /// why.
+    fn is_writer_gone(&self) -> bool;
+}
+
+/// A recorder's work on a thread of its own, with a runtime of its own, and its files' writer.
+#[derive(Debug)]
+pub struct Threaded<E> {
+    stop: Option<oneshot::Sender<()>>,
+    /// The work's result, until it is taken.
+    finished: Option<oneshot::Receiver<Result<(), E>>>,
+    threads: Option<(JoinHandle<()>, Writer)>,
+}
+
+impl<E: WorkError> Threaded<E> {
+    /// Runs the future `work` makes on a thread named `name` until it is stopped; the work returns
+    /// only if it fails. `writer` writes its files, and ends once the work's rows' sink is dropped.
+    pub(super) fn spawn<W, F>(name: &str, writer: Writer, work: W) -> Result<Self, ThreadFailure>
+    where
+        W: FnOnce() -> F + Send + 'static,
+        F: Future<Output = E>,
+    {
+        let (stop, stopped) = oneshot::channel::<()>();
+        let (done, finished) = oneshot::channel();
+        let thread = std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || {
+                let ran = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| E::from(ThreadFailure::Runtime(e)))
+                    .and_then(|runtime| {
+                        runtime.block_on(async {
+                            tokio::select! {
+                                biased;
+                                _ = stopped => Ok(()),
+                                failed = work() => Err(failed),
+                            }
+                        })
+                    });
+                // Nobody waits only if the run is gone already.
+                drop(done.send(ran));
+            })
+            .map_err(ThreadFailure::Spawn)?;
+        Ok(Self {
+            stop: Some(stop),
+            finished: Some(finished),
+            threads: Some((thread, writer)),
+        })
+    }
+
+    /// Waits until both threads have ended, and the writer's result.
+    async fn join(&mut self) -> Result<(), E> {
+        let Some((work, writer)) = self.threads.take() else {
+            return Ok(());
+        };
+        tokio::task::spawn_blocking(move || {
+            work.join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            writer.join()
+        })
+        .await
+        .map_err(|e| E::from(ThreadFailure::Task(e)))?
+        .map_err(|e| E::from(ThreadFailure::Writer(e)))
+    }
+
+    /// Completes only if the work fails, with why; it may be waited for again.
+    pub(super) async fn work_failed(&mut self) -> E {
+        let Some(finished) = self.finished.as_mut() else {
+            return future::pending().await;
+        };
+        // Only a failure ends the work before it is stopped.
+        let Ok(Err(error)) = finished.await else {
+            self.finished = None;
+            return future::pending().await;
+        };
+        self.finished = None;
+        if error.is_writer_gone() {
+            // The writer failed first: its own error says why.
+            return self.join().await.err().unwrap_or(error);
+        }
+        error
+    }
+
+    /// Stops the work and waits until its files are written.
+    pub(super) async fn stop_work(mut self) -> Result<(), E> {
+        if let Some(stop) = self.stop.take()
+            && stop.send(()).is_err()
+        {
+            debug!("a recorder's thread had ended on a failure");
+        }
+        let ran = match self.finished.take() {
+            Some(finished) => finished.await.unwrap_or(Ok(())),
+            None => Ok(()),
+        };
+        let written = self.join().await;
+        match ran {
+            Ok(()) => written,
+            Err(error) if error.is_writer_gone() => written,
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl<E> Recording for Threaded<E>
+where
+    E: WorkError,
+    PlayError: From<E>,
+{
+    async fn failed(&mut self) -> PlayError {
+        self.work_failed().await.into()
+    }
+
+    async fn stop(self) -> Result<(), PlayError> {
+        self.stop_work().await.map_err(PlayError::from)
+    }
+}
+
+/// Logs a failure that another one, reported instead, came before.
+fn log_unreported(stopped: Result<(), PlayError>) {
+    if let Err(failed) = stopped {
+        let source: &(dyn std::error::Error + 'static) = &failed;
+        error!(
+            error = source,
+            kind = failed.kind(),
+            "a recorder failed too"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests;

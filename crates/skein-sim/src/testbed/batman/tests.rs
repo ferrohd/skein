@@ -1,0 +1,171 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of batman-adv's replies: the kernel's own, recorded, and made-up ones for what it does not
+//! send every run.
+
+use netlink_packet_core::Nla as _;
+
+use super::*;
+use crate::testbed::genl::recorded;
+
+fn mac(text: &str) -> MacAddress {
+    text.parse().expect("a MAC")
+}
+
+/// Node 1's originators dump in the VM test `sim-events` (2026-12-22, batman-adv 2026.4, captured
+/// with nlmon in its namespace at about t = 139 s): node 4 through its `mesh5`, then the best route,
+/// through its `mesh24`.
+const ORIGINATORS: [&str; 2] = [
+    "08010000 0a000900 02730004 00240000 0a001800 02730004 00050000 0a000700 6d657368 35000000 \
+     08000600 04000000 08001a00 644b0000 08001700 5a010000",
+    "08010000 0a000900 02730004 00240000 0a001800 02730004 00240000 0b000700 6d657368 32340000 \
+     08000600 03000000 08001a00 b4aa0000 08001700 5a010000 04001600",
+];
+
+/// Node 1's neighbours dump of the same second: node 4 on `mesh24`, and on `mesh5`, silent since
+/// the radar moved node 4's `mesh5` away at 105 s.
+const NEIGHBOURS: [&str; 2] = [
+    "09010000 0a001800 02730004 00240000 0b000700 6d657368 32340000 08000600 03000000 08001700 \
+     73000000 08001a00 b4aa0000",
+    "09010000 0a001800 02730004 00050000 0a000700 6d657368 35000000 08000600 04000000 08001700 \
+     c36a0000 08001a00 00000000",
+];
+
+#[test]
+fn the_kernels_originators_dump_gives_the_best_route_to_each_originator() {
+    let replies: Vec<Message<Batadv>> = ORIGINATORS.iter().map(|hex| recorded(hex)).collect();
+    let routes = best_routes(&replies).expect("routes");
+    assert_eq!(
+        routes,
+        [Route {
+            originator: mac("02:73:00:04:00:24"),
+            next_hop: mac("02:73:00:04:00:24"),
+            band: Band::Mesh24,
+            // 43.7 Mb/s: batman's 437 hundreds of kbit/s, times 100.
+            throughput: Throughput::from_kbps(43_700),
+            last_seen: Duration::from_millis(346),
+        }]
+    );
+}
+
+#[test]
+fn the_kernels_neighbours_dump_gives_every_neighbour_with_its_band() {
+    let replies: Vec<Message<Batadv>> = NEIGHBOURS.iter().map(|hex| recorded(hex)).collect();
+    let neighbours = neighbours_of(&replies).expect("neighbours");
+    assert_eq!(
+        neighbours,
+        [
+            Neighbour {
+                address: mac("02:73:00:04:00:24"),
+                band: Band::Mesh24,
+                throughput: Throughput::from_kbps(43_700),
+                last_seen: Duration::from_millis(115),
+            },
+            Neighbour {
+                address: mac("02:73:00:04:00:05"),
+                band: Band::Mesh5,
+                throughput: Throughput::from_kbps(0),
+                last_seen: Duration::from_millis(27_331),
+            },
+        ]
+    );
+}
+
+#[test]
+fn the_requests_ask_for_one_mesh_interface() {
+    for (request, command) in [
+        (originators(7), BATADV_CMD_GET_ORIGINATORS),
+        (neighbours(7), BATADV_CMD_GET_NEIGHBORS),
+    ] {
+        assert_eq!(request.command(), command);
+        assert_eq!(
+            request.attributes(),
+            [Attribute::U32(BATADV_ATTR_MESH_IFINDEX, 7)]
+        );
+    }
+}
+
+/// The recorded best route with the attribute `kind` replaced by `value`, or left out.
+fn best_with(kind: u16, value: Option<Attribute>) -> Message<Batadv> {
+    let reply: Message<Batadv> = recorded(ORIGINATORS[1]);
+    let mut attributes: Vec<Attribute> = reply
+        .attributes()
+        .iter()
+        .filter(|a| a.kind() != kind)
+        .cloned()
+        .collect();
+    attributes.extend(value);
+    Message::new(BATADV_CMD_GET_ORIGINATORS, attributes)
+}
+
+#[test]
+fn a_reply_that_is_not_what_was_asked_is_refused() {
+    let neighbour: Message<Batadv> = recorded(NEIGHBOURS[0]);
+    for (case, reply, kind) in [
+        (
+            "a neighbours entry in an originators dump",
+            Message::new(BATADV_CMD_GET_NEIGHBORS, neighbour.attributes().to_vec()),
+            "batman-reply",
+        ),
+        (
+            "no throughput",
+            best_with(BATADV_ATTR_THROUGHPUT, None),
+            "batman-reply",
+        ),
+        (
+            "no next hop",
+            best_with(BATADV_ATTR_NEIGH_ADDRESS, None),
+            "batman-reply",
+        ),
+        (
+            "a five-byte address",
+            best_with(
+                BATADV_ATTR_ORIG_ADDRESS,
+                Some(Attribute::Bytes(
+                    BATADV_ATTR_ORIG_ADDRESS,
+                    vec![2, 0x73, 0, 4, 0],
+                )),
+            ),
+            "batman-reply",
+        ),
+        (
+            "a two-byte throughput",
+            best_with(
+                BATADV_ATTR_THROUGHPUT,
+                Some(Attribute::Bytes(BATADV_ATTR_THROUGHPUT, vec![1, 2])),
+            ),
+            "batman-reply",
+        ),
+        (
+            "an interface that is not a band's",
+            best_with(
+                BATADV_ATTR_HARD_IFNAME,
+                Some(Attribute::Text(BATADV_ATTR_HARD_IFNAME, "eth0".to_owned())),
+            ),
+            "batman-interface-unknown",
+        ),
+    ] {
+        let refused = best_routes(&[reply]).expect_err(case);
+        assert_eq!(refused.kind(), kind, "{case}: {refused:?}");
+    }
+}
+
+#[test]
+fn a_refusal_names_the_command_and_the_attribute() {
+    let refused = best_routes(&[best_with(BATADV_ATTR_THROUGHPUT, None)]).expect_err("refused");
+    let BatmanError::Reply(reply) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(reply.kind(), "attribute-missing");
+    assert_eq!(reply.to_string(), "command 8's reply lacks attribute 26");
+    let short = best_with(
+        BATADV_ATTR_THROUGHPUT,
+        Some(Attribute::Bytes(BATADV_ATTR_THROUGHPUT, vec![1, 2])),
+    );
+    let refused = best_routes(&[short]).expect_err("refused");
+    assert_eq!(
+        std::error::Error::source(&refused).map(ToString::to_string),
+        Some("command 8's attribute 26 is malformed (2 bytes)".to_owned())
+    );
+}

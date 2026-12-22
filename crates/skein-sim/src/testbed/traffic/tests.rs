@@ -9,8 +9,9 @@ use skein_common::config::NodeId;
 use tokio::time::Instant;
 
 use super::fake_net::FakeNet;
-use super::rows::{DatagramEvent, Message, Row, Rows, StreamEvent};
+use super::rows::{DatagramEvent, Row, StreamEvent};
 use super::*;
+use crate::testbed::csv::{Message, Sink};
 use crate::testbed::fakes::{run, still};
 
 /// Bytes a second of the fake network's connections: 1 Mb/s.
@@ -38,14 +39,14 @@ fn plans(traffic: &str) -> Vec<FlowPlan> {
 /// What a play handed the writer.
 #[derive(Debug, Default)]
 struct Played {
-    rows: Vec<(FlowIndex, Row)>,
+    rows: Vec<(usize, Row)>,
     flushes: usize,
 }
 
 /// Plays `traffic` on `net` for `time` from now, the run's t = 0.
 async fn play_for(traffic: &str, net: &FakeNet, time: Duration) -> Played {
     let plans = plans(traffic);
-    let (rows, mut receiver) = Rows::channel();
+    let (rows, mut receiver) = Sink::channel();
     let collected = tokio::spawn(async move {
         let mut played = Played::default();
         while let Some(message) = receiver.recv().await {

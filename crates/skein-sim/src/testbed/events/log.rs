@@ -1,0 +1,271 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The events as played (08 §2.6, ADR-111): `events.csv` in the run's directory, a row for each
+//! event once done, as its journal line says, and one for each jammer's end:
+//! `t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note`.
+//!
+//! - `t_s` is the event's time in the scenario; `late_ms` how late it started.
+//! - `node`, `peer` and `band` are what it acts on: a link's two nodes, the band of a jammer, a
+//!   radar or a single-band link event.
+//! - `took_ms`, `off_s` and `on_s` are a power event's (ADR-108): how long it took, and when its
+//!   node went off and came on the air, from the run's t = 0.
+//! - `links` is how many link directions an event of the medium set.
+//! - `note` is `end` on a jammer's end, `placeholder` on an event that does nothing yet (the
+//!   uplink events until S6.01).
+//!
+//! Events are few: each row is written out at once.
+
+use std::fs::File;
+use std::path::Path;
+use std::time::Duration;
+
+use serde::Serialize;
+use skein_common::config::NodeId;
+use skein_common::name::{TextForm, UnknownName};
+use skein_common::regulatory::Band;
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use thiserror::Error;
+
+use crate::scenario::{Action, EventKind, OnBands};
+use crate::testbed::csv::{self, CsvError, FileSpec, Record, RunTime, Sink, Writer, WriterGone};
+
+/// The file's columns.
+const COLUMNS: [&str; 11] = [
+    "t_s", "kind", "node", "peer", "band", "late_ms", "took_ms", "off_s", "on_s", "links", "note",
+];
+
+/// What a row is besides an event done. The text form is the `note` column's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub(in crate::testbed) enum Note {
+    /// A jammer's end.
+    #[strum(to_string = "end")]
+    End,
+    /// An event that does nothing yet.
+    #[strum(to_string = "placeholder")]
+    Placeholder,
+}
+
+impl TextForm for Note {
+    const WHAT: &'static str = "event note";
+}
+
+/// A row of `events.csv`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::testbed) struct EventRow {
+    /// The event's time in the scenario.
+    pub(super) at: Duration,
+    /// Its kind.
+    pub(super) kind: EventKind,
+    /// What it acts on.
+    pub(super) node: Option<NodeId>,
+    pub(super) peer: Option<NodeId>,
+    pub(super) band: Option<Band>,
+    /// How late it started.
+    pub(super) late: Duration,
+    /// How long it took, for a power event.
+    pub(super) took: Option<Duration>,
+    /// When its node went off and came on the air, for a power event.
+    pub(super) off: Option<Duration>,
+    pub(super) on: Option<Duration>,
+    /// How many link directions it set, for an event of the medium.
+    pub(super) links: Option<usize>,
+    /// What it is besides an event done.
+    pub(super) note: Option<Note>,
+}
+
+impl EventRow {
+    /// A row of `action` at `at`, late by `late`, with its targets and nothing else.
+    pub(super) const fn of(action: Action, at: Duration, late: Duration) -> Self {
+        let (node, peer, band) = targets(action);
+        Self {
+            at,
+            kind: action.kind(),
+            node,
+            peer,
+            band,
+            late,
+            took: None,
+            off: None,
+            on: None,
+            links: None,
+            note: None,
+        }
+    }
+}
+
+impl EventRow {
+    /// The row of the end of `node`'s jammer on `band` at `at`, late by `late`.
+    pub(super) const fn jam_end(at: Duration, node: NodeId, band: Band, late: Duration) -> Self {
+        Self {
+            at,
+            kind: EventKind::JamBand,
+            node: Some(node),
+            peer: None,
+            band: Some(band),
+            late,
+            took: None,
+            off: None,
+            on: None,
+            links: None,
+            note: None,
+        }
+    }
+}
+
+/// What `action` acts on: its node, a link's other node, and its band.
+const fn targets(action: Action) -> (Option<NodeId>, Option<NodeId>, Option<Band>) {
+    match action {
+        Action::Power { node, .. } | Action::Uplink { node, .. } | Action::Eud { node, .. } => {
+            (Some(node), None, None)
+        }
+        Action::Radar { node } => (Some(node), None, Some(Band::Mesh5)),
+        Action::Link { link, bands, .. } => {
+            let [a, b] = link.nodes();
+            let band = match bands {
+                OnBands::Both => None,
+                OnBands::One(band) => Some(band),
+            };
+            (Some(a), Some(b), band)
+        }
+        Action::Jam { node, band, .. } => (Some(node), None, Some(band)),
+    }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// A row as it is written.
+#[derive(Debug, Serialize)]
+struct EventRecord {
+    t_s: RunTime,
+    kind: &'static str,
+    node: Option<u8>,
+    peer: Option<u8>,
+    band: Option<&'static str>,
+    late_ms: u64,
+    took_ms: Option<u64>,
+    off_s: Option<RunTime>,
+    on_s: Option<RunTime>,
+    links: Option<usize>,
+    note: Option<&'static str>,
+}
+
+impl Record for EventRow {
+    fn write(&self, csv: &mut ::csv::Writer<File>) -> Result<(), ::csv::Error> {
+        csv.serialize(EventRecord {
+            t_s: RunTime(self.at),
+            kind: self.kind.into(),
+            node: self.node.map(NodeId::get),
+            peer: self.peer.map(NodeId::get),
+            band: self.band.map(Into::into),
+            late_ms: millis(self.late),
+            took_ms: self.took.map(millis),
+            off_s: self.off.map(RunTime),
+            on_s: self.on.map(RunTime),
+            links: self.links,
+            note: self.note.map(Into::into),
+        })
+    }
+}
+
+/// The run's `events.csv`, open, and its writer's thread.
+#[derive(Debug)]
+pub struct EventLog {
+    sink: Sink<EventRow>,
+    writer: Option<Writer>,
+}
+
+impl EventLog {
+    /// Makes `events.csv` at `path` with its header and starts its writer.
+    ///
+    /// # Errors
+    /// [`EventLogError::Rows`] if the file cannot be made or its thread cannot start.
+    pub fn start(path: &Path) -> Result<Self, EventLogError> {
+        let spec = FileSpec {
+            path: path.to_owned(),
+            columns: &COLUMNS,
+        };
+        let (sink, writer) = csv::start("event rows", &[Some(spec)])?;
+        Ok(Self {
+            sink,
+            writer: Some(writer),
+        })
+    }
+
+    /// A log whose rows the caller reads: for the tests.
+    #[cfg(test)]
+    pub(in crate::testbed) fn channel()
+    -> (Self, tokio::sync::mpsc::Receiver<csv::Message<EventRow>>) {
+        let (sink, receiver) = Sink::channel();
+        let log = Self { sink, writer: None };
+        (log, receiver)
+    }
+
+    /// Writes `row`, at once.
+    pub(super) async fn record(&mut self, row: EventRow) -> Result<(), EventLogError> {
+        let sent = match self.sink.send(0, row).await {
+            Ok(()) => self.sink.flush().await,
+            Err(gone) => Err(gone),
+        };
+        if let Err(WriterGone) = sent {
+            // The writer failed: its own error says why.
+            let written = join(self.writer.take()).await;
+            return Err(written.err().unwrap_or(EventLogError::WriterGone));
+        }
+        Ok(())
+    }
+
+    /// Closes the log and waits until every row is written.
+    ///
+    /// # Errors
+    /// [`EventLogError`] if the rows could not all be written.
+    pub async fn close(self) -> Result<(), EventLogError> {
+        let Self { sink, writer } = self;
+        // The writer ends once its sink is gone.
+        drop(sink);
+        join(writer).await
+    }
+}
+
+/// Waits until `writer`, if there is one, has ended, and its result.
+async fn join(writer: Option<Writer>) -> Result<(), EventLogError> {
+    let Some(writer) = writer else {
+        return Ok(());
+    };
+    tokio::task::spawn_blocking(move || writer.join())
+        .await
+        .map_err(EventLogError::Task)?
+        .map_err(EventLogError::Rows)
+}
+
+/// Why the events cannot be written.
+#[derive(Debug, Error)]
+pub enum EventLogError {
+    /// The file cannot be made or written.
+    #[error("writing the events")]
+    Rows(#[from] CsvError),
+    /// Waiting for the writer failed.
+    #[error("waiting for the events' writer")]
+    Task(#[source] tokio::task::JoinError),
+    /// The writer stopped without saying why.
+    #[error("the events' writer stopped")]
+    WriterGone,
+}
+
+impl EventLogError {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Rows(e) => e.kind(),
+            Self::Task(_) => "task",
+            Self::WriterGone => "event-writer-gone",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

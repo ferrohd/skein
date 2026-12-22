@@ -42,7 +42,8 @@ x86_64 host (KVM, 64 GB+, 16+ threads)
    ├─ skein-sim                          (per scenario: radios, node namespaces, containers, wmediumd configuration;
    │                                      mobility → propagation → per-link SNR → wmediumd; events; traffic;
    │                                      assertions; report)
-   ├─ metrics scraper in skein-sim       (1 s interval → CSV) + airtime accounting per frame type (hwsim monitor)
+   ├─ metrics scraper in skein-sim       (each second, batman-adv and nl80211 over netlink in each node's namespace
+   │                                      → CSV, ADR-111) + airtime accounting per frame type (hwsim monitor)
    ├─ "internet" namespace               (upstream DHCP/DNS, NAT target, TLS test server for gateway nodes)
    └─ N NixOS containers (systemd-nspawn) = sim nodes, started per scenario from the one `sim-node` system
         - a network namespace of its own, `skein-<N>`, which holds the node's two hwsim radios and its EUD veth
@@ -453,8 +454,21 @@ On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`,
     `received`, so gaps, losses and one-way delays follow exactly (every namespace shares one clock).
   - Stream flows (TCP `bulk`): `t_s,event,sender,receiver,bytes,reason`: `connected`, each second's bytes `received`,
     `closed` with its reason.
+- **`metrics/*.csv`:** every node's state at t = 0 and each second after, read over netlink in its namespace (ADR-111);
+  each row at the time its dump answered, each MAC with its node.
+  - `originators.csv`: the best route to each originator: next hop, band, batman's throughput, last seen.
+  - `neighbours.csv`: each neighbour batman hears (ELP), with its band, throughput and last seen.
+  - `stations.csv`: each mesh station of each band: plink state, signal and its average, expected throughput, tx and
+    rx bitrates, inactive time, and the cumulative tx packets, retries, failures and rx packets.
+  - `interfaces.csv`: each mesh interface's frequency, width and centre frequency.
 
-S2.11 adds the metrics, S2.13 the report.
+  A node off or booting gives no rows; a dump that fails is skipped, counted, and logged once a minute. No survey:
+  hwsim's is invented; the channel's busy time comes from the airtime accounting (S2.12).
+- **`events.csv`:** a row per event once done and per jammer's end (ADR-111):
+  `t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note`: what it acts on, how late it started, a power
+  event's times, the link directions it set; `note` marks a jammer's `end` and a `placeholder`.
+
+S2.13 adds the report.
 
 ## 3. Test catalog
 
@@ -503,10 +517,10 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 
 | Test | Checks | Tests |
 |---|---|---|
-| `mesh-3` | skein-sim runs 3 nodes; formation on both bands (`mesh5` after its CAC on the mesh's first pair), each band a mesh point on its own radio in `bat0` with `mesh24` first, `br0` with the 04 §9 address; `mesh_nolearn=1` after the join; nodes 150 m apart in line, whose links skein-sim sets from the budget, so the ends hear only the middle: a two-hop path and EUD to EUD ping between the addresses skein-sim gives the EUDs (ADR-110); a node that reboots joins again (S2.03, by the static mesh of ADR-100; by radiod from S3.04, with `fast_repair=1` from S5) | T1 (small) |
+| `mesh-3` | skein-sim runs 3 nodes; formation on both bands (`mesh5` after its CAC on the mesh's first pair), each band a mesh point on its own radio in `bat0` with `mesh24` first, `br0` with the 04 §9 address; `mesh_nolearn=1` after the join; nodes 150 m apart in line, whose links skein-sim sets from the budget, so the ends hear only the middle: a two-hop path and EUD to EUD ping between the addresses skein-sim gives the EUDs (ADR-110); the run's metrics give node 1's best route to node 7 through node 4, every node sampled each second (ADR-111); a node that reboots joins again (S2.03, by the static mesh of ADR-100; by radiod from S3.04, with `fast_repair=1` from S5) | T1 (small) |
 | `sim-links` | skein-sim sets every link before the boot, with each radio's `card_max` read over nl80211 (20 dBm on `mesh24`, 26 on `mesh5` under IT); a station's signal is the budget's SNR − 91 dBm on both bands; a node that drives out of range and back loses its link within `mesh_max_inactivity` and gets it again (S2.08, ADR-105) | — (the simulator) |
-| `sim-events` | skein-sim plays a 2-node scenario's events, each at its time and logged: a degradation lowers both directions by its attenuation and a jammer only the links into its node (station signals as `check --links --at` gives them); an EUD unplugged and plugged in (the node's EUD port loses and gets its carrier); the uplink placeholders; a cut stops ping, its restore brings it back; radar after the CAC is detected by the node's wpa_supplicant, and not by its neighbour, whose wiphy keeps the channel available (S2.09a, ADR-107, ADR-109) | — (the simulator) |
-| `sim-power` | skein-sim plays a 3-node scenario's power events, each logged with when its node went off and came on the air: a crash kills the container's processes at once and it stays down; a power-off leaves no radio and no interface but the loopback and the EUD port, down, so the EUD loses its carrier; a `node_down` is a clean stop; a `node_up` makes new wiphys and its neighbours reach the node again; a reboot is a new instance; a node on again joins on `mesh5` only after a CAC of its own, and its neighbours reach it again (S2.09b, ADR-108, ADR-109) | — (the simulator) |
+| `sim-events` | skein-sim plays a 2-node scenario's events, each at its time and logged: a degradation lowers both directions by its attenuation and a jammer only the links into its node (station signals as `check --links --at` gives them); an EUD unplugged and plugged in (the node's EUD port loses and gets its carrier); the uplink placeholders; a cut stops ping, its restore brings it back; radar after the CAC is detected by the node's wpa_supplicant, and not by its neighbour, whose wiphy keeps the channel available; the run's `events.csv` holds each event as played and the jammer's end, and its metrics hold the stations' signals as the budget gives them through the degradation and the jammer, the peer unheard through the cut and heard again after it, and the radar's node on another channel (S2.09a, S2.11, ADR-107, ADR-109, ADR-111) | — (the simulator) |
+| `sim-power` | skein-sim plays a 3-node scenario's power events, each logged with when its node went off and came on the air: a crash kills the container's processes at once and it stays down; a power-off leaves no radio and no interface but the loopback and the EUD port, down, so the EUD loses its carrier; a `node_down` is a clean stop; a `node_up` makes new wiphys and its neighbours reach the node again; a reboot is a new instance; a node on again joins on `mesh5` only after a CAC of its own, and its neighbours reach it again; `events.csv` gives each power event the times its log line gives, and a node off gives no metrics (S2.09b, S2.11, ADR-108, ADR-109, ADR-111) | — (the simulator) |
 | `sim-traffic` | skein-sim runs a 2-node scenario's flows between the EUDs, each at 10.73.N.100/16, and writes the run's directory: the scenario, its record and a file per measured flow; a probe sends 50 datagrams a second, each with a row, and a link cut shows as a gap of at least the cut in its arrivals; TCP bulk connects, carries bytes each second and closes with its window; UDP bulk sends its rate in its datagrams, most received while TCP fills the link the other way; a CoT flow is a placeholder until S2.10b (S2.10a, ADR-110) | T3 (probe gaps) |
 | `dhcp-isolation` | DHCP never crosses `bat0`, also with a batman gw client | T4 |
 | `ptt-loop` | synthetic audio across 3 nodes through the GStreamer pipeline; floor control | T5 (logic) |

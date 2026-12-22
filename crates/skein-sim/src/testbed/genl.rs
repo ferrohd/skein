@@ -26,8 +26,8 @@ use std::path::Path;
 use futures::{StreamExt as _, TryStreamExt as _};
 use genetlink::GenetlinkHandle;
 use netlink_packet_core::{
-    DecodeError, DefaultNla, Emitable, ErrorMessage, NLM_F_ACK, NLM_F_REQUEST, NetlinkMessage,
-    NetlinkPayload, Nla, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
+    DecodeError, DefaultNla, Emitable, ErrorMessage, NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST,
+    NetlinkMessage, NetlinkPayload, Nla, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 use skein_common::config::NodeId;
@@ -40,9 +40,13 @@ use wl_nl80211::{
     Nl80211Message,
 };
 
+pub(super) use self::reply::Reader;
+pub use self::reply::ReplyError;
 use super::netns::NetnsFd;
 use super::plan::Radio;
 use super::ports::{FileAction, NetlinkSocket, PortError, Radios};
+
+mod reply;
 
 /// hwsim's generic netlink family and its version (`hwsim_genl_family`).
 const HWSIM_FAMILY: &str = "MAC80211_HWSIM";
@@ -193,13 +197,51 @@ pub(super) struct Message<F> {
 }
 
 impl<F> Message<F> {
-    const fn new(command: u8, attributes: Vec<Attribute>) -> Self {
+    pub(super) const fn new(command: u8, attributes: Vec<Attribute>) -> Self {
         Self {
             command,
             attributes,
             family: PhantomData,
         }
     }
+
+    /// Its command.
+    pub(super) const fn command(&self) -> u8 {
+        self.command
+    }
+
+    /// Its attributes, in order.
+    pub(super) fn attributes(&self) -> &[Attribute] {
+        &self.attributes
+    }
+}
+
+/// Sends `request` as a dump over `handle` and collects every reply. A refusal is the kernel's
+/// errno ([`PortError::Refused`]).
+pub(super) async fn dump<F: Family>(
+    handle: &mut GenetlinkHandle,
+    request: Message<F>,
+) -> Result<Vec<Message<F>>, PortError> {
+    let mut message = NetlinkMessage::from(GenlMessage::from_payload(request));
+    message.header.flags = NLM_F_REQUEST | NLM_F_DUMP;
+    let mut replies = handle
+        .request(message)
+        .await
+        .map_err(PortError::Genetlink)?;
+    let mut messages = Vec::new();
+    while let Some(reply) = replies.next().await {
+        // Anything else is the dump's end, an acknowledgement, or a payload netlink-packet-core
+        // adds as the protocol grows: none is a reply.
+        let payload = reply.map_err(PortError::Reply)?.payload;
+        if let NetlinkPayload::InnerMessage(genl) = payload {
+            messages.push(genl.payload);
+        } else if let NetlinkPayload::Error(error) = payload
+            && error.code.is_some()
+        {
+            return Err(PortError::Refused(error.to_io()));
+        }
+    }
+    Ok(messages)
 }
 
 /// `HWSIM_CMD_NEW_RADIO` for `radio`: its name and permanent address, one channel, no default
@@ -300,6 +342,26 @@ impl<F> Emitable for Message<F> {
     fn emit(&self, buffer: &mut [u8]) {
         self.attributes.as_slice().emit(buffer);
     }
+}
+
+/// A reply as the kernel sent it, written in hex: its generic netlink header (command, version, two
+/// reserved bytes), then its attributes. For the tests that replay recorded replies.
+#[cfg(test)]
+pub(super) fn recorded<F>(hex: &str) -> Message<F> {
+    let hex: String = hex.split_whitespace().collect();
+    let bytes: Vec<u8> = hex
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let pair = std::str::from_utf8(pair).expect("hex");
+            u8::from_str_radix(pair, 16).expect("hex")
+        })
+        .collect();
+    let header = GenlHeader {
+        cmd: bytes[0],
+        version: bytes[1],
+    };
+    Message::parse_with_param(&bytes[4..], header).expect("a reply")
 }
 
 impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {

@@ -368,6 +368,7 @@ fn run_failure(error: &RunError) -> Failure {
         | RunError::Random(_)
         | RunError::Lock(_)
         | RunError::Connect(_)
+        | RunError::EventLog(_)
         | RunError::Clean(_)
         | RunError::MediumStopped { teardown: None }
         | RunError::Play { teardown: None, .. } => Vec::new(),

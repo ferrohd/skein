@@ -13,16 +13,20 @@ logged it:
 - reboot of 4 at 310 s: a new instance of its container, and its neighbours reach it again.
 A node on again has new radios, so its mesh5 joins only after a CAC of its own: nodes share no DFS state (ADR-109), and
 the new wiphy inherits nothing from its neighbours, which hold the channel available.
+The run's events.csv gives each power event the times its journal line gives (ADR-111), and the metrics have no
+interfaces of node 7 while it is off.
 
 params: scenario (the run, held until the test stops it).
 """
 
+import csv
 import re
 import shlex
 from collections.abc import Callable
 from datetime import timedelta
 
 UNIT = "skein-sim-run"
+RUNS = "/var/lib/skein-sim/runs/sim-power"
 NODES = (1, 4, 7)
 # The current run of a node's mesh5 supplicant.
 MESH5_RUN = "journalctl _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value skein-static-wpa-mesh5) -o cat"
@@ -139,6 +143,10 @@ def mesh5_back(node: int) -> None:
     assert -1 not in marks and marks == sorted(marks), run
 
 
+def rows(path: str) -> list[dict[str, str]]:
+    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+
+
 def run_seconds(line: str, field: str) -> float:
     """A field of skein-sim's log line in seconds of the run."""
     match = re.search(rf"\b{field}=([0-9.]+)", line)
@@ -211,6 +219,27 @@ with subtest("reboot of 4 at 310 s: a new instance of its container, and its nei
     mesh5_back(4)
     wait_for(lambda: reaches(1, 4) and reaches(7, 4), timeout=timedelta(seconds=BACK))
     machine.log(machine.succeed(f"journalctl -u {UNIT} -o cat | grep -E ': event '"))
+
+with subtest("events.csv: each power event's row has its journal line's times; node 7 gave no metrics while off"):
+    (run,) = machine.succeed(f"ls {RUNS}").split()
+    run = f"{RUNS}/{run}"
+    played = {(r["kind"], r["node"]): r for r in rows(f"{run}/events.csv")}
+    for kind, node in (("crash", 7), ("node_up", 7), ("node_down", 1), ("node_up", 1), ("reboot", 4)):
+        line = logged(rf": event .*kind={kind} event={kind} on node {node}")
+        row = played[(kind, str(node))]
+        took = re.search(r"\btook_ms=(\d+)", line)
+        assert took and int(row["took_ms"]) == int(took.group(1)), (row, line)
+        for field in ("off_s", "on_s"):
+            logged_at = re.search(rf"\b{field}=([0-9.]+)", line)
+            if logged_at:
+                assert abs(float(row[field]) - float(logged_at.group(1))) < 1e-6, (field, row, line)
+            else:
+                assert row[field] == "", (field, row, line)
+    # Node 7's radios are gone about 2.5 s after it leaves the air (ADR-108); its interfaces come back once it is on.
+    off, on = float(played[("crash", "7")]["off_s"]), float(played[("node_up", "7")]["on_s"])
+    sampled = [float(r["t_s"]) for r in rows(f"{run}/metrics/interfaces.csv") if r["node"] == "7"]
+    assert not [t for t in sampled if off + 5 <= t < 90], sampled
+    assert [t for t in sampled if t >= on], sampled
 
 with subtest("stopping the run removes the testbed"):
     machine.succeed(f"systemctl stop {UNIT}")

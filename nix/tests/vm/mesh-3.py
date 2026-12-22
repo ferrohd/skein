@@ -12,12 +12,15 @@ node 4 on both bands but not node 7, so it reaches node 7 through node 4, and EU
 params: scenario (the run, held until the test stops it), nodes (the node IDs, in line).
 """
 
+import csv
+import itertools
 import re
 import shlex
 from collections.abc import Callable
 from datetime import timedelta
 
 UNIT = "skein-sim-run"
+RUNS = "/var/lib/skein-sim/runs/mesh-3"
 NODES: list[int] = params["nodes"]
 FIRST, MIDDLE, LAST = NODES
 # The neighbours in line: each node's next ones (seed 1, 150 m apart: 1–4 and 4–7 above both bands' peering thresholds,
@@ -101,6 +104,10 @@ def wait_for(condition: Callable[[], bool], timeout: timedelta) -> None:
         raise
 
 
+def rows(path: str) -> list[dict[str, str]]:
+    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+
+
 def eud_reaches(source: int, target: int) -> bool:
     status, _ = machine.execute(f"ip netns exec skein-{source}-eud ping -c 1 -W 1 10.73.{target}.100")
     return status == 0
@@ -164,6 +171,33 @@ with subtest("in line, the ends hear only the middle, so node 1 reaches node 7 t
     route = inside(FIRST, f"batctl meshif bat0 traceroute {mac(LAST, '24')}")
     hops = re.findall(r"^\s*(\d+): ([0-9a-f:]{17})", route, re.MULTILINE)
     assert hops == [("1", mac(MIDDLE, "24")), ("2", mac(LAST, "24"))], route
+
+with subtest("the run's metrics say the same: node 1's best route to node 7 goes through node 4 (ADR-111)"):
+    (run,) = machine.succeed(f"ls {RUNS}").split()
+    metrics = f"{RUNS}/{run}/metrics"
+    assert sorted(machine.succeed(f"ls {metrics}").split()) == [
+        "interfaces.csv",
+        "neighbours.csv",
+        "originators.csv",
+        "stations.csv",
+    ]
+
+    def latest_route() -> dict[str, str]:
+        """Node 1's latest best route to node 7 in originators.csv, if it has one."""
+        routes = [r for r in rows(f"{metrics}/originators.csv") if (r["node"], r["originator_node"]) == ("1", "7")]
+        return routes[-1] if routes else {}
+
+    # Written out each second.
+    wait_for(lambda: latest_route().get("next_hop_node") == str(MIDDLE), timeout=timedelta(seconds=5))
+    route = latest_route()
+    assert route["originator"] == mac(LAST, "24") and route["next_hop"] in through_middle, route
+    # Every node is sampled each second, on both bands.
+    interfaces = rows(f"{metrics}/interfaces.csv")
+    latest = interfaces[-12:]
+    assert {(r["node"], r["band"]) for r in latest} == {(str(n), b) for n in NODES for b in ("mesh24", "mesh5")}, latest
+    sampled = [float(r["t_s"]) for r in interfaces if (r["node"], r["band"]) == (str(LAST), "mesh5")][-10:]
+    gaps = [b - a for a, b in itertools.pairwise(sampled)]
+    assert len(gaps) == 9 and all(0.9 <= gap <= 1.1 for gap in gaps), sampled
 
 with subtest("EUD 1 pings EUD 7 across the two hops"):
     # skein-sim gives each EUD the first address of its node's pool (04 §9) until DHCP (S3.11, ADR-110).
