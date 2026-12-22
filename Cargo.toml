@@ -57,6 +57,8 @@ rustix = { version = "1.1.6", features = ["fs"] }
 tempfile = "3.27.0"
 # skein-sim's routes (S2.06a, ADR-103): RFC 7946 GeoJSON, read into Skein's own types at load.
 geojson = { version = "1.0.0", default-features = false }
+csv = "1.4.0"
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 
 # Lint policy (AGENTS.md "Rust"). Levels are `warn` so local work is not blocked; the checks deny every warning
 # (CARGO_BUILD_WARNINGS=deny). Per-item exceptions use `#[expect(lint, reason = "…")]`.

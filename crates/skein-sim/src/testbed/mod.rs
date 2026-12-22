@@ -32,6 +32,7 @@ mod ports;
 mod radar;
 pub mod session;
 mod systemd;
+pub mod traffic;
 mod wmediumd;
 mod wserver;
 
@@ -53,11 +54,11 @@ pub use netns::{NETNS_DIR, NetnsFd, NetnsFiles};
 pub use node_system::{NODE_SYSTEM, NodeSystem, NodeSystemError};
 pub use plan::{
     EUD_INTERFACE, EudVeth, IfName, LinkState, NODE_EUD_PORT, Netns, NodeBed, NodeContainer, Plan,
-    Radio, VethEnd,
+    Radio, VethEnd, eud_address,
 };
 pub use ports::{
-    Air, Containers, FileAction, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch,
-    Namespaces, NetlinkSocket, PortError, Radar, Radios,
+    Air, Containers, Datagram, FileAction, Links, Listener, Medium, MediumAlarm, MediumLeftover,
+    MediumWatch, Namespaces, NetlinkSocket, PortError, Radar, Radios, Sockets,
 };
 pub use radar::{DEBUGFS, HwsimDebugfs};
 pub use systemd::{ActiveState, Job, JobResult, Systemd, SystemdError, Unit, Units};

@@ -356,10 +356,10 @@ fn check_prints_the_run_or_the_problems_and_exits_accordingly() {
                 "  400 s: link_cut 4–7 on mesh5",
                 "  450 s: jam_band on node 7, mesh24, at -75 dBm, for 30 s",
                 "traffic:",
-                "  internet from node 7",
-                "  ptt on TG1: talkers 1, 7, 5 s every 30 s",
-                "  video_source on node 4",
-                "  video_subscribe: node 7 watches node 4",
+                "  internet-1: internet from node 7",
+                "  ptt-2: ptt on TG1: talkers 1, 7, 5 s every 30 s",
+                "  video-source-3: video_source on node 4",
+                "  video-subscribe-4: video_subscribe: node 7 watches node 4",
             ][..]
         ),
         "{out}"

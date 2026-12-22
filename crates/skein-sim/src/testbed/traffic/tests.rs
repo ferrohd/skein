@@ -1,0 +1,379 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of the flows on the fake network, on a paused clock.
+
+use std::time::Duration;
+
+use skein_common::config::NodeId;
+use tokio::time::Instant;
+
+use super::fake_net::FakeNet;
+use super::rows::{DatagramEvent, Message, Row, Rows, StreamEvent};
+use super::*;
+use crate::testbed::fakes::{run, still};
+
+/// Bytes a second of the fake network's connections: 1 Mb/s.
+const NET_RATE: u64 = 125_000;
+
+fn node(n: u8) -> NodeId {
+    NodeId::new(n).expect("a node ID")
+}
+
+fn secs(s: f64) -> Duration {
+    Duration::from_secs_f64(s)
+}
+
+/// The plans of `traffic` between nodes 1 and 4, 100 m apart, each with an attached EUD, in a
+/// 600-s run.
+fn plans(traffic: &str) -> Vec<FlowPlan> {
+    let run = run(&format!(
+        "{}eud = {{ attached = true }}\n{}eud = {{ attached = true }}\n{traffic}",
+        still(1, 0.0),
+        still(4, 100.0)
+    ));
+    FlowPlan::of(run.traffic(), run.duration())
+}
+
+/// What a play handed the writer.
+#[derive(Debug, Default)]
+struct Played {
+    rows: Vec<(FlowIndex, Row)>,
+    flushes: usize,
+}
+
+/// Plays `traffic` on `net` for `time` from now, the run's t = 0.
+async fn play_for(traffic: &str, net: &FakeNet, time: Duration) -> Played {
+    let plans = plans(traffic);
+    let (rows, mut receiver) = Rows::channel();
+    let collected = tokio::spawn(async move {
+        let mut played = Played::default();
+        while let Some(message) = receiver.recv().await {
+            match message {
+                Message::Row(flow, row) => played.rows.push((flow, row)),
+                Message::Flush => played.flushes = played.flushes.saturating_add(1),
+            }
+        }
+        played
+    });
+    let start = Instant::now();
+    tokio::select! {
+        error = play(&plans, net, &rows, start) => panic!("the flows failed: {error:?}"),
+        () = tokio::time::sleep(time) => {}
+    }
+    drop(rows);
+    collected.await.expect("collected")
+}
+
+/// The datagram rows of `event`: time, sequence number, bytes and send time.
+fn datagrams(
+    played: &Played,
+    wanted: DatagramEvent,
+) -> Vec<(Duration, u64, u16, Option<Duration>)> {
+    played
+        .rows
+        .iter()
+        .filter_map(|(_, row)| match *row {
+            Row::Datagram {
+                t,
+                event,
+                seq,
+                bytes,
+                sent,
+                ..
+            } if event == wanted => Some((t, seq, bytes, sent)),
+            Row::Datagram { .. } | Row::Stream { .. } => None,
+        })
+        .collect()
+}
+
+/// The stream rows: time, event, bytes and reason.
+fn streams(played: &Played) -> Vec<(Duration, StreamEvent, Option<u64>, Option<&'static str>)> {
+    played
+        .rows
+        .iter()
+        .filter_map(|(_, row)| match *row {
+            Row::Stream {
+                t,
+                event,
+                bytes,
+                reason,
+                ..
+            } => Some((t, event, bytes, reason)),
+            Row::Datagram { .. } => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_probe_sends_50_datagrams_a_second_in_its_window_and_each_arrives_with_its_send_time() {
+    let net = FakeNet::new(NET_RATE);
+    let played = play_for(
+        "[[traffic]]\nkind = \"probe\"\nfrom = 1\nto = 4\nstart_s = 10\nduration_s = 10\n",
+        &net,
+        secs(25.0),
+    )
+    .await;
+    let sent = datagrams(&played, DatagramEvent::Sent);
+    let received = datagrams(&played, DatagramEvent::Received);
+    assert_eq!(sent.len(), 500, "50 a second for 10 s");
+    for (k, &(t, seq, bytes, at)) in (0_u32..).zip(&sent) {
+        let due = secs(10.0) + Duration::from_millis(20) * k;
+        assert_eq!(
+            (t, seq, bytes, at),
+            (due, u64::from(k), 64, None),
+            "datagram {k}"
+        );
+    }
+    // The fake network delivers at once: each arrives when sent, which its header says.
+    let expected: Vec<_> = sent
+        .iter()
+        .map(|&(t, seq, bytes, _)| (t, seq, bytes, Some(t)))
+        .collect();
+    assert_eq!(received, expected);
+    // From node 1's EUD to node 4's: the receiver is made first, then the sender.
+    assert_eq!(net.made(), [Endpoint::eud(node(4)), Endpoint::eud(node(1))]);
+    let ends: Vec<(NodeId, NodeId)> = played
+        .rows
+        .iter()
+        .filter_map(|(_, row)| match *row {
+            Row::Datagram {
+                sender, receiver, ..
+            } => Some((sender, receiver)),
+            Row::Stream { .. } => None,
+        })
+        .collect();
+    assert!(ends.iter().all(|&e| e == (node(1), node(4))), "{ends:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_received_datagram_carries_its_send_time_so_its_row_gives_the_one_way_delay() {
+    let latency = Duration::from_millis(30);
+    let net = FakeNet::new(NET_RATE).with_latency(latency);
+    let played = play_for(
+        "[[traffic]]\nkind = \"probe\"\nfrom = 1\nto = 4\nduration_s = 1\n",
+        &net,
+        secs(2.0),
+    )
+    .await;
+    let sent: Vec<(u64, Duration)> = datagrams(&played, DatagramEvent::Sent)
+        .iter()
+        .map(|&(t, seq, ..)| (seq, t))
+        .collect();
+    let received = datagrams(&played, DatagramEvent::Received);
+    assert_eq!(received.len(), 50);
+    for (t, seq, _, at) in received {
+        let sent_at = sent
+            .iter()
+            .find(|&&(s, _)| s == seq)
+            .map(|&(_, t)| t)
+            .expect("sent");
+        assert_eq!(
+            (at, t),
+            (Some(sent_at), sent_at + latency),
+            "datagram {seq}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cut_leaves_a_gap_in_the_probes_arrivals_but_none_in_its_sends() {
+    let net = FakeNet::new(NET_RATE);
+    let now = Instant::now();
+    net.cut(now + secs(14.0), now + secs(15.0));
+    let played = play_for(
+        "[[traffic]]\nkind = \"probe\"\nfrom = 1\nto = 4\nstart_s = 10\nduration_s = 10\n",
+        &net,
+        secs(25.0),
+    )
+    .await;
+    assert_eq!(datagrams(&played, DatagramEvent::Sent).len(), 500);
+    let arrivals: Vec<Duration> = datagrams(&played, DatagramEvent::Received)
+        .iter()
+        .map(|&(t, ..)| t)
+        .collect();
+    assert_eq!(
+        arrivals.len(),
+        450,
+        "the 50 sent from 14 s to 15 s are lost"
+    );
+    let gap = arrivals
+        .windows(2)
+        .map(|pair| pair[1].saturating_sub(pair[0]))
+        .max()
+        .expect("arrivals");
+    assert_eq!(gap, Duration::from_millis(1020), "from 13.98 s to 15.00 s");
+}
+
+#[tokio::test(start_paused = true)]
+async fn udp_bulk_sends_its_rate_in_datagrams_of_its_size() {
+    let net = FakeNet::new(NET_RATE);
+    // 0.8 Mb/s in 1000-B datagrams: 100 a second.
+    let played = play_for(
+        "[[traffic]]\nkind = \"bulk\"\nfrom = 4\nto = 1\nprotocol = \"udp\"\nrate_mbps = 0.8\n\
+         size_b = 1000\nduration_s = 5\n",
+        &net,
+        secs(8.0),
+    )
+    .await;
+    let sent = datagrams(&played, DatagramEvent::Sent);
+    assert_eq!(sent.len(), 500);
+    assert_eq!(
+        sent.get(1).map(|&(t, ..)| t),
+        Some(Duration::from_millis(10))
+    );
+    assert!(sent.iter().all(|&(.., bytes, _)| bytes == 1000), "{sent:?}");
+    assert_eq!(datagrams(&played, DatagramEvent::Received).len(), 500);
+}
+
+#[tokio::test(start_paused = true)]
+async fn datagrams_an_unplugged_euds_kernel_refuses_have_no_row() {
+    let net = FakeNet::new(NET_RATE);
+    net.unplug(crate::testbed::plan::eud_address(node(1)));
+    let played = play_for(
+        "[[traffic]]\nkind = \"probe\"\nfrom = 1\nto = 4\nduration_s = 2\n",
+        &net,
+        secs(3.0),
+    )
+    .await;
+    assert_eq!(played.rows, [], "never sent, so neither sent nor lost");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_connects_and_counts_the_bytes_of_each_second_until_its_window_closes() {
+    let net = FakeNet::new(NET_RATE);
+    let played = play_for(
+        "[[traffic]]\nkind = \"bulk\"\nfrom = 4\nto = 1\nduration_s = 5\n",
+        &net,
+        secs(9.0),
+    )
+    .await;
+    let rows = streams(&played);
+    let (connected, rest) = rows.split_first().expect("rows");
+    assert_eq!(
+        *connected,
+        (Duration::ZERO, StreamEvent::Connected, None, None)
+    );
+    let (closed, counted) = rest.split_last().expect("rows");
+    assert_eq!(
+        *closed,
+        (secs(5.0), StreamEvent::Closed, None, Some("flow-ended"))
+    );
+    // The network carries a tenth of a second's bytes at a time: a second holds 10 or 11 of them.
+    let seconds: Vec<Duration> = counted.iter().map(|&(t, ..)| t).collect();
+    assert_eq!(
+        seconds,
+        (1..=5).map(|s| secs(f64::from(s))).collect::<Vec<_>>()
+    );
+    for &(t, event, bytes, _) in counted {
+        assert_eq!(event, StreamEvent::Received);
+        let bytes = bytes.expect("bytes");
+        assert!((112_500..=137_500).contains(&bytes), "{bytes} B at {t:?}");
+    }
+    let total: u64 = counted.iter().filter_map(|&(_, _, bytes, _)| bytes).sum();
+    assert!(
+        (612_500..=637_500).contains(&total),
+        "{total} B in 5 s at 1 Mb/s"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_capped_stream_sends_no_more_than_its_cap() {
+    let net = FakeNet::new(NET_RATE);
+    // 0.4 Mb/s: 50 000 B a second, in chunks of 1448 B.
+    let played = play_for(
+        "[[traffic]]\nkind = \"bulk\"\nfrom = 4\nto = 1\nrate_mbps = 0.4\nduration_s = 10\n",
+        &net,
+        secs(11.0),
+    )
+    .await;
+    let counted: Vec<u64> = streams(&played)
+        .iter()
+        .filter(|row| row.1 == StreamEvent::Received)
+        .filter_map(|row| row.2)
+        .collect();
+    assert_eq!(counted.len(), 10);
+    let chunk = u64::from(PACED_CHUNK);
+    for bytes in &counted {
+        assert!(
+            bytes.abs_diff(50_000) <= chunk,
+            "{bytes} B in a second: {counted:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_tries_again_each_second_until_it_connects_and_again_after_a_reset() {
+    let net = FakeNet::new(NET_RATE);
+    let now = Instant::now();
+    // No answer to a SYN until 2.5 s; every connection reset at 6 s.
+    net.cut(now, now + secs(2.5));
+    let resetting = net.clone();
+    let reset = tokio::spawn(async move {
+        tokio::time::sleep_until(now + secs(6.0)).await;
+        resetting.reset_connections();
+    });
+    let played = play_for(
+        "[[traffic]]\nkind = \"bulk\"\nfrom = 4\nto = 1\nduration_s = 20\n",
+        &net,
+        secs(21.0),
+    )
+    .await;
+    reset.await.expect("reset");
+    let opened_and_closed: Vec<(Duration, StreamEvent, Option<&str>)> = streams(&played)
+        .into_iter()
+        .filter(|row| row.1 != StreamEvent::Received)
+        .map(|(t, event, _, reason)| (t, event, reason))
+        .collect();
+    let [
+        (connected, StreamEvent::Connected, None),
+        (reset_at, StreamEvent::Closed, Some("reset")),
+        (again, StreamEvent::Connected, None),
+        (ended, StreamEvent::Closed, Some("flow-ended")),
+    ] = opened_and_closed[..]
+    else {
+        panic!("{opened_and_closed:?}");
+    };
+    // Attempts at 0, 1 and 2 s time out after a second each; the one at 3 s connects.
+    assert_eq!(connected, secs(3.0));
+    // The reset shows at the next write, at most a tenth of a second later; a second after it,
+    // the next connection.
+    assert!((secs(6.0)..=secs(6.1)).contains(&reset_at), "{reset_at:?}");
+    assert_eq!(again, reset_at + RETRY);
+    assert_eq!(ended, secs(20.0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_rows_are_written_out_each_second_whatever_runs() {
+    let net = FakeNet::new(NET_RATE);
+    let played = play_for("", &net, secs(3.5)).await;
+    assert_eq!(played.flushes, 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn placeholders_make_no_socket_and_write_no_row() {
+    let net = FakeNet::new(NET_RATE);
+    let traffic = "[[traffic]]\nkind = \"cot\"\nfrom = [1, 4]\n\
+         [[traffic]]\nkind = \"tcp_tls\"\nfrom = 1\nto = 4\n\
+         [[traffic]]\nkind = \"video_source\"\nnode = 4\n";
+    let played = play_for(traffic, &net, secs(5.0)).await;
+    assert_eq!((played.rows, net.made()), (vec![], vec![]));
+    let measures: Vec<Option<Measure>> = plans(traffic).iter().map(FlowPlan::measure).collect();
+    assert_eq!(measures, [None, None, None]);
+}
+
+#[test]
+fn a_closed_connection_says_why_in_a_stable_word() {
+    for (kind, reason) in [
+        (io::ErrorKind::ConnectionReset, "reset"),
+        (io::ErrorKind::ConnectionAborted, "aborted"),
+        (io::ErrorKind::BrokenPipe, "broken-pipe"),
+        (io::ErrorKind::TimedOut, "timed-out"),
+        (io::ErrorKind::HostUnreachable, "host-unreachable"),
+        (io::ErrorKind::NetworkUnreachable, "network-unreachable"),
+        (io::ErrorKind::WriteZero, "closed-by-peer"),
+        (io::ErrorKind::Other, "io-error"),
+    ] {
+        assert_eq!(close_reason(&kind.into()), reason, "{kind:?}");
+    }
+}

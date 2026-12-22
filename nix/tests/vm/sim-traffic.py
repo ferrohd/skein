@@ -1,0 +1,115 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""VM test sim-traffic (S2.10a; 08 §2.4, §2.6, §4, ADR-110): skein-sim runs a scenario's flows between the EUDs of
+nodes 1 and 4, in skein-sim itself, and writes what each measured into the run's directory:
+- each EUD has the first address of its node's pool, 10.73.N.100/16 (04 §9), until DHCP (S3.11);
+- the run's directory holds the scenario as run, its record and a CSV file per measured flow; the CoT flow is a
+  placeholder until S2.10b, logged and without a file;
+- reroute, a probe from 1 to 4 from 40 s to 100 s: 50 datagrams a second, each with a row; the cut of the link from
+  75 s to 85 s shows as a gap of at least the cut in its arrivals, which resume after the restore;
+- download, TCP bulk from 4 to 1 from 40 s to 70 s: it connects, carries bytes each second, and closes with its window;
+- upload, UDP bulk from 1 to 4 from 40 s to 60 s: 2 Mb/s in 1200-B datagrams, most received while the download fills
+  the link the other way.
+
+params: scenario (the run, held until the test stops it).
+"""
+
+import csv
+import itertools
+import re
+import shlex
+import statistics
+from datetime import timedelta
+
+UNIT = "skein-sim-run"
+RUNS = "/var/lib/skein-sim/runs/sim-traffic"
+# The probe's rate (T3) and window, and the cut (sim-traffic.nix).
+PROBE_PER_SECOND = 50
+PROBE_START, PROBE_END = 40.0, 100.0
+CUT, RESTORE = 75.0, 85.0
+
+
+def logged(pattern: str) -> None:
+    """Waits until skein-sim's journal has a line matching the extended regex `pattern`."""
+    machine.wait_until_succeeds(
+        f"journalctl -u {UNIT} -o cat | grep -qE {shlex.quote(pattern)}", timeout=timedelta(seconds=180)
+    )
+
+
+def rows(path: str) -> list[dict[str, str]]:
+    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+
+
+def times(table: list[dict[str, str]], event: str) -> list[float]:
+    return [float(row["t_s"]) for row in table if row["event"] == event]
+
+
+machine.wait_for_unit("multi-user.target")
+
+with subtest("a run with flows starts, and each EUD has the first address of its node's pool"):
+    machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
+    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
+    for node in (1, 4):
+        addresses = machine.succeed(f"ip -n skein-{node}-eud -4 -o address show dev eth0")
+        assert f"inet 10.73.{node}.100/16" in addresses, addresses
+
+with subtest("the run's directory holds the scenario, the run's record and a file per measured flow"):
+    (run,) = machine.succeed(f"ls {RUNS}").split()
+    assert re.fullmatch(r"\d{8}T\d{6}\.\d{3}Z", run), run
+    run = f"{RUNS}/{run}"
+    machine.succeed(f"cmp {params['scenario']} {run}/scenario.toml")
+    record = machine.succeed(f"cat {run}/run.toml")
+    assert 'scenario = "sim-traffic"' in record and "nodes = 2" in record, record
+    assert re.search(r'^start = "\d{4}-\d\d-\d\dT[\d:.]+Z"$', record, re.MULTILINE), record
+    assert "ending" not in record, record
+    flows = sorted(machine.succeed(f"ls {run}/flows").split())
+    assert flows == ["download.csv", "reroute.csv", "upload.csv"], flows
+
+with subtest("the CoT flow is a placeholder until S2.10b"):
+    logged(r"traffic placeholder.*flow=cot-4.*until=S2\.10b")
+
+with subtest("reroute: 50 datagrams a second, and the cut from 75 s to 85 s is a gap in their arrivals"):
+    logged(r"window closed flow=reroute")
+    # The rows are written out each second.
+    machine.sleep(2)
+    probe = rows(f"{run}/flows/reroute.csv")
+    sent = times(probe, "sent")
+    assert len(sent) == (PROBE_END - PROBE_START) * PROBE_PER_SECOND, len(sent)
+    assert PROBE_START <= sent[0] < PROBE_START + 0.1 and sent[-1] < PROBE_END, (sent[0], sent[-1])
+    arrivals = times(probe, "received")
+    before = [t for t in arrivals if t < CUT]
+    assert len(before) >= 0.95 * (CUT - PROBE_START) * PROBE_PER_SECOND, len(before)
+    gap, at = max((b - a, a) for a, b in itertools.pairwise(arrivals))
+    assert CUT - 1 <= at <= CUT + 1 and RESTORE - CUT <= gap <= RESTORE - CUT + 15, (gap, at)
+    assert arrivals[-1] > RESTORE + 5, arrivals[-1]
+    delays = [float(r["t_s"]) - float(r["sent_s"]) for r in probe if r["event"] == "received"]
+    assert 0 <= statistics.median(delays) < 0.1, statistics.median(delays)
+    machine.log(f"reroute: {len(sent)} sent, {len(arrivals)} received, longest gap {gap:.3f} s from {at:.3f} s")
+
+with subtest("download: TCP from 4 to 1 connects, carries bytes each second, and closes with its window"):
+    stream = rows(f"{run}/flows/download.csv")
+    connected = times(stream, "connected")
+    assert connected and 40 <= connected[0] <= 50, connected
+    seconds = [(float(r["t_s"]), int(r["bytes"])) for r in stream if r["event"] == "received"]
+    carrying = [t for t, b in seconds if b > 0 and t <= 70.5]
+    assert len(carrying) >= 15, seconds
+    closed = [(float(r["t_s"]), r["reason"]) for r in stream if r["event"] == "closed"]
+    assert closed[-1][1] == "flow-ended" and 69.9 <= closed[-1][0] <= 70.5, closed
+    machine.log(f"download: {sum(b for _, b in seconds)} B in {len(carrying)} s")
+
+with subtest("upload: UDP from 1 to 4 at 2 Mb/s in 1200-B datagrams, most received"):
+    datagrams = rows(f"{run}/flows/upload.csv")
+    sent = [r for r in datagrams if r["event"] == "sent"]
+    # 2 Mb/s in 9600-bit datagrams for 20 s: 4166.7.
+    assert abs(len(sent) - 4167) <= 2, len(sent)
+    assert {r["bytes"] for r in sent} == {"1200"}
+    received = [r for r in datagrams if r["event"] == "received"]
+    # The download fills the same link the other way from 40 s to 60 s: 5 % of the datagrams were lost to it here.
+    assert len(received) >= 0.8 * len(sent), (len(received), len(sent))
+    machine.log(f"upload: {len(sent)} sent, {len(received)} received")
+
+with subtest("stopping the run removes the testbed and records how the run ended"):
+    machine.succeed(f"systemctl stop {UNIT}")
+    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
+    assert f"stopped; testbed removed; measured in {run}" in journal, journal
+    assert 'ending = "stopped"' in machine.succeed(f"cat {run}/run.toml")

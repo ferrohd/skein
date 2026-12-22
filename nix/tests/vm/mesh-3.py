@@ -166,9 +166,10 @@ with subtest("in line, the ends hear only the middle, so node 1 reaches node 7 t
     assert hops == [("1", mac(MIDDLE, "24")), ("2", mac(LAST, "24"))], route
 
 with subtest("EUD 1 pings EUD 7 across the two hops"):
-    # Static addresses from each node's EUD pool (04 §9) until DHCP (S3.11).
+    # skein-sim gives each EUD the first address of its node's pool (04 §9) until DHCP (S3.11, ADR-110).
     for node in (FIRST, LAST):
-        machine.succeed(f"ip -n skein-{node}-eud address add 10.73.{node}.100/16 dev eth0")
+        addresses = machine.succeed(f"ip -n skein-{node}-eud -4 -o address show dev eth0")
+        assert f"inet 10.73.{node}.100/16" in addresses, addresses
     # Bridge loop avoidance holds back broadcasts, ARP included, for about 30 s after bat0 starts (#164).
     wait_for(lambda: eud_reaches(FIRST, LAST), timeout=timedelta(seconds=90))
     machine.succeed(f"ip netns exec skein-{FIRST}-eud ping -c 5 -i 0.2 -W 1 10.73.{LAST}.100")

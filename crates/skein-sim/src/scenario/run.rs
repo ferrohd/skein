@@ -19,7 +19,7 @@ use thiserror::Error;
 
 use super::events::Timeline;
 use super::model::{Bands, Eud, GroupCount, Mobility, Placement, Position, Trajectory};
-use super::traffic::Traffic;
+use super::traffic::Flow;
 use super::values::{NodeCount, ScenarioName, Seed};
 use super::{Group, Scenario, Size};
 use crate::mobility::{TooManyTrips, Track, random_place};
@@ -227,7 +227,7 @@ pub struct Run {
     bands: Bands,
     nodes: BTreeMap<NodeId, RunNode>,
     events: Timeline,
-    traffic: Vec<Traffic>,
+    traffic: Vec<Flow>,
 }
 
 impl Run {
@@ -270,7 +270,7 @@ impl Run {
 
     /// Its flows, between `[[nodes]]` like the events.
     #[must_use]
-    pub fn traffic(&self) -> &[Traffic] {
+    pub fn traffic(&self) -> &[Flow] {
         &self.traffic
     }
 

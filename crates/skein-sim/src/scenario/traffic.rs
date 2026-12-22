@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Traffic (08 §2.4, ADR-092): which flows run, between which nodes. Rates, sizes and timing arrive
-//! with the generators (S2.10). Flows that start on an end-user device run in its namespace
-//! (08 §2.1), so their nodes need an `eud`.
+//! Traffic (08 §2.4, ADR-092, ADR-110): which flows run, between which nodes, under which name and
+//! when. Flows that start on an end-user device run in its namespace (08 §2.1), so their nodes
+//! need an `eud`. The generators (S2.10) add each kind's rates, sizes and timing: `probe` and
+//! `bulk` have theirs; `ptt` its bursts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -17,7 +18,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::events::Capabilities;
-use super::values::PositiveSeconds;
+use super::values::{NAME_MAX_BYTES, PositiveSeconds, Rate, Seconds, is_word_list};
 
 /// A traffic kind. The text form is its name in a scenario file (`kind = "…"`).
 #[derive(
@@ -60,10 +61,275 @@ pub enum TrafficKind {
     /// [`Traffic::TcpTls`].
     #[strum(to_string = "tcp_tls")]
     TcpTls,
+    /// [`Traffic::Probe`].
+    #[strum(to_string = "probe")]
+    Probe,
 }
 
 impl TextForm for TrafficKind {
     const WHAT: &'static str = "traffic kind";
+}
+
+/// How often a probe sends: 50 packets a second (T3, 08 §3), one every 20 ms.
+pub const PROBE_INTERVAL: Duration = Duration::from_millis(20);
+/// A probe packet's UDP payload, 64 bytes (ADR-110): small, so the probe barely loads the path it
+/// measures.
+pub const PROBE_SIZE: DatagramSize = DatagramSize(64);
+
+/// The generators' header at the start of every datagram (ADR-110): the smallest datagram.
+pub const DATAGRAM_HEADER_BYTES: u16 = 24;
+/// The largest datagram: one 1500-byte frame on `bat0` (04 §4.3), less the IPv4 (20 B) and UDP
+/// (8 B) headers, so no datagram is fragmented.
+pub const DATAGRAM_MAX_BYTES: u16 = 1472;
+
+/// A UDP datagram's payload, [`DATAGRAM_HEADER_BYTES`] to [`DATAGRAM_MAX_BYTES`] bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct DatagramSize(u16);
+
+/// A datagram size outside [`DATAGRAM_HEADER_BYTES`]–[`DATAGRAM_MAX_BYTES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error(
+    "a datagram is {DATAGRAM_HEADER_BYTES}–{DATAGRAM_MAX_BYTES} bytes (one 1500-byte frame), \
+     got {0}"
+)]
+pub struct DatagramSizeError(i64);
+
+impl DatagramSize {
+    /// The payload's bytes.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+impl TryFrom<i64> for DatagramSize {
+    type Error = DatagramSizeError;
+
+    fn try_from(n: i64) -> Result<Self, Self::Error> {
+        u16::try_from(n)
+            .ok()
+            .filter(|n| (DATAGRAM_HEADER_BYTES..=DATAGRAM_MAX_BYTES).contains(n))
+            .map(Self)
+            .ok_or(DatagramSizeError(n))
+    }
+}
+
+impl fmt::Display for DatagramSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} B", self.0)
+    }
+}
+
+/// The longest flow name: its CSV file `<name>.csv` is one path component, `NAME_MAX` on Linux.
+const FLOW_NAME_MAX_BYTES: usize = NAME_MAX_BYTES - ".csv".len();
+
+/// A flow's name: lowercase letters and digits in words joined by single hyphens, as a scenario's,
+/// at most 251 bytes (`NAME_MAX` less `.csv`). It names the flow's CSV file (ADR-110).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct FlowName(String);
+
+/// A flow name that is not a lowercase, hyphenated word list, or too long.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "a flow name is lowercase letters and digits in words joined by single hyphens, \
+     at most {FLOW_NAME_MAX_BYTES} bytes: {0:?}"
+)]
+pub struct FlowNameError(String);
+
+impl FlowName {
+    /// The name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The name of a flow without one: its kind with hyphens for underscores, and its position
+    /// among the scenario's flows, from 1 (`probe-1`, `tcp-tls-4`).
+    fn default_for(kind: TrafficKind, position: usize) -> Self {
+        let kind: &'static str = kind.into();
+        Self(format!("{}-{position}", kind.replace('_', "-")))
+    }
+}
+
+impl TryFrom<String> for FlowName {
+    type Error = FlowNameError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.len() <= FLOW_NAME_MAX_BYTES && is_word_list(&name) {
+            Ok(Self(name))
+        } else {
+            Err(FlowNameError(name))
+        }
+    }
+}
+
+impl fmt::Display for FlowName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// When a flow runs (ADR-110): from `start`, for a time or until the end of the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlowWindow {
+    start: Duration,
+    length: FlowLength,
+}
+
+/// How long a flow runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowLength {
+    /// Until the end of the run.
+    UntilTheEnd,
+    /// For this long, or until the end of the run if that comes first.
+    For(PositiveSeconds),
+}
+
+impl FlowWindow {
+    /// From `start` for `length`.
+    #[must_use]
+    pub const fn new(start: Duration, length: FlowLength) -> Self {
+        Self { start, length }
+    }
+
+    /// When the flow starts, from the start of the run.
+    #[must_use]
+    pub const fn start(self) -> Duration {
+        self.start
+    }
+
+    /// How long it runs.
+    #[must_use]
+    pub const fn length(self) -> FlowLength {
+        self.length
+    }
+
+    /// When it ends in a run of `duration`: after its length, or with the run.
+    #[must_use]
+    pub fn end(self, duration: Duration) -> Duration {
+        match self.length {
+            FlowLength::UntilTheEnd => duration,
+            FlowLength::For(length) => self.start.saturating_add(length.get()).min(duration),
+        }
+    }
+}
+
+/// Nothing for a whole run; otherwise when it starts and how long it lasts.
+impl fmt::Display for FlowWindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.start.is_zero() {
+            write!(f, ", from {} s", self.start.as_secs_f64())?;
+        }
+        match (self.start.is_zero(), self.length) {
+            (_, FlowLength::UntilTheEnd) => Ok(()),
+            (true, FlowLength::For(length)) => write!(f, ", for {} s", length.get().as_secs_f64()),
+            (false, FlowLength::For(length)) => write!(f, " for {} s", length.get().as_secs_f64()),
+        }
+    }
+}
+
+/// A flow of a run: what runs, under which name, and when (ADR-110).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Flow {
+    name: FlowName,
+    window: FlowWindow,
+    traffic: Traffic,
+}
+
+impl Flow {
+    /// Its name, unique in the scenario.
+    #[must_use]
+    pub const fn name(&self) -> &FlowName {
+        &self.name
+    }
+
+    /// When it runs.
+    #[must_use]
+    pub const fn window(&self) -> FlowWindow {
+        self.window
+    }
+
+    /// What runs.
+    #[must_use]
+    pub const fn traffic(&self) -> &Traffic {
+        &self.traffic
+    }
+}
+
+impl fmt::Display for Flow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}{}", self.name, self.traffic, self.window)
+    }
+}
+
+/// The transport of a bulk flow. The text form is its name in a scenario file
+/// (`protocol = "…"`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Deserialize,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[serde(try_from = "String")]
+pub enum Transport {
+    /// TCP.
+    #[strum(to_string = "tcp")]
+    Tcp,
+    /// UDP.
+    #[strum(to_string = "udp")]
+    Udp,
+}
+
+impl TextForm for Transport {
+    const WHAT: &'static str = "protocol";
+}
+
+impl TryFrom<String> for Transport {
+    type Error = UnknownName;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+/// What a bulk flow sends (ADR-110).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BulkLoad {
+    /// TCP, as fast as it goes, or no faster than `cap`.
+    Tcp {
+        /// The most it sends, if capped.
+        cap: Option<Rate>,
+    },
+    /// UDP datagrams of `size` at `rate`.
+    Udp {
+        /// The rate of its payload.
+        rate: Rate,
+        /// Each datagram's payload.
+        size: DatagramSize,
+    },
+}
+
+// A rate is finite (`Rate`), so the load is equal to itself.
+impl Eq for BulkLoad {}
+
+impl fmt::Display for BulkLoad {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tcp { cap: None } => f.write_str("tcp"),
+            Self::Tcp { cap: Some(cap) } => write!(f, "tcp at most {cap}"),
+            Self::Udp { rate, size } => write!(f, "udp {rate} in datagrams of {size}"),
+        }
+    }
 }
 
 /// Lowest talkgroup (04 §9: talkgroup n → RTP 239.73.16.n).
@@ -253,7 +519,8 @@ impl fmt::Display for TlsSessions {
     }
 }
 
-/// A flow of a run. Rates, sizes and timing arrive with S2.10.
+/// What a flow sends, between which nodes. Each kind's rates, sizes and timing arrive with its
+/// generator (S2.10a: `probe`, `bulk`; S2.10b: `cot`, `geochat`, `ptt`; S2.10c: `tcp_tls`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Traffic {
     /// Voice bursts on a talkgroup, the talkers taking turns (pttd's `POST /ptt` test hook, 07 §7).
@@ -287,8 +554,13 @@ pub enum Traffic {
         /// The node whose camera it watches.
         source: NodeId,
     },
-    /// Bulk data from one EUD to another (CS1, capped).
-    Bulk(Directed),
+    /// Bulk data from one EUD to another.
+    Bulk {
+        /// Between which EUDs.
+        directed: Directed,
+        /// What it sends.
+        load: BulkLoad,
+    },
     /// An EUD's internet traffic through a gateway.
     Internet {
         /// The sender.
@@ -296,6 +568,9 @@ pub enum Traffic {
     },
     /// TCP + TLS sessions (T25).
     TcpTls(TlsSessions),
+    /// [`PROBE_SIZE`] datagrams every [`PROBE_INTERVAL`] from one EUD to another, whose gaps show
+    /// a reroute (T3).
+    Probe(Directed),
 }
 
 impl Traffic {
@@ -308,9 +583,10 @@ impl Traffic {
             Self::Geochat { .. } => TrafficKind::Geochat,
             Self::VideoSource { .. } => TrafficKind::VideoSource,
             Self::VideoSubscribe { .. } => TrafficKind::VideoSubscribe,
-            Self::Bulk(_) => TrafficKind::Bulk,
+            Self::Bulk { .. } => TrafficKind::Bulk,
             Self::Internet { .. } => TrafficKind::Internet,
             Self::TcpTls(_) => TrafficKind::TcpTls,
+            Self::Probe(_) => TrafficKind::Probe,
         }
     }
 }
@@ -334,15 +610,22 @@ impl fmt::Display for Traffic {
             Self::VideoSubscribe { node, source } => {
                 write!(f, "{kind}: node {node} watches node {source}")
             }
-            Self::Bulk(directed) => write!(f, "{kind} {directed}"),
+            Self::Bulk { directed, load } => write!(f, "{kind} {directed}, {load}"),
             Self::Internet { from } => write!(f, "{kind} from node {from}"),
             Self::TcpTls(sessions) => write!(f, "{kind} {sessions}"),
+            Self::Probe(directed) => write!(
+                f,
+                "{kind} {directed}, {PROBE_SIZE} every {} ms",
+                PROBE_INTERVAL.as_millis()
+            ),
         }
     }
 }
 
 /// A `[[traffic]]` table as serde reads it: the kind, then the fields of that kind. The names are
-/// [`TrafficKind`]'s text forms (a test reads every kind).
+/// [`TrafficKind`]'s text forms (a test reads every kind). Every kind also takes `name`,
+/// `start_s` and `duration_s` (ADR-110); each table has them, as each event has its `at_s`, since
+/// serde's `flatten` would let unknown keys through.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum RawTraffic {
@@ -351,14 +634,66 @@ pub(super) enum RawTraffic {
     Geochat(FromMany),
     VideoSource(OnNode),
     VideoSubscribe(Subscribe),
-    Bulk(Between),
+    Bulk(RawBulk),
     Internet(FromOne),
     TcpTls(Session),
+    Probe(Between),
+}
+
+/// The fields every `[[traffic]]` table may have: a flow's name and window.
+#[derive(Debug, Clone)]
+struct RawWindow {
+    name: Option<FlowName>,
+    start_s: Option<Seconds>,
+    duration_s: Option<PositiveSeconds>,
+}
+
+impl RawTraffic {
+    /// The table's kind.
+    const fn kind(&self) -> TrafficKind {
+        match self {
+            Self::Ptt(_) => TrafficKind::Ptt,
+            Self::Cot(_) => TrafficKind::Cot,
+            Self::Geochat(_) => TrafficKind::Geochat,
+            Self::VideoSource(_) => TrafficKind::VideoSource,
+            Self::VideoSubscribe(_) => TrafficKind::VideoSubscribe,
+            Self::Bulk(_) => TrafficKind::Bulk,
+            Self::Internet(_) => TrafficKind::Internet,
+            Self::TcpTls(_) => TrafficKind::TcpTls,
+            Self::Probe(_) => TrafficKind::Probe,
+        }
+    }
+
+    /// The table's name and window fields.
+    fn window(&self) -> RawWindow {
+        macro_rules! of {
+            ($t:expr) => {
+                RawWindow {
+                    name: $t.name.clone(),
+                    start_s: $t.start_s,
+                    duration_s: $t.duration_s,
+                }
+            };
+        }
+        match self {
+            Self::Ptt(t) => of!(t),
+            Self::Cot(t) | Self::Geochat(t) => of!(t),
+            Self::VideoSource(t) => of!(t),
+            Self::VideoSubscribe(t) => of!(t),
+            Self::Bulk(t) => of!(t),
+            Self::Internet(t) => of!(t),
+            Self::TcpTls(t) => of!(t),
+            Self::Probe(t) => of!(t),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RawPtt {
+    name: Option<FlowName>,
+    start_s: Option<Seconds>,
+    duration_s: Option<PositiveSeconds>,
     talkgroup: Talkgroup,
     talkers: Vec<NodeId>,
     burst_s: PositiveSeconds,
@@ -368,24 +703,36 @@ pub(super) struct RawPtt {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FromMany {
+    name: Option<FlowName>,
+    start_s: Option<Seconds>,
+    duration_s: Option<PositiveSeconds>,
     from: Vec<NodeId>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct FromOne {
+    name: Option<FlowName>,
+    start_s: Option<Seconds>,
+    duration_s: Option<PositiveSeconds>,
     from: NodeId,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct OnNode {
+    name: Option<FlowName>,
+    start_s: Option<Seconds>,
+    duration_s: Option<PositiveSeconds>,
     node: NodeId,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Subscribe {
+    name: Option<FlowName>,
+    start_s: Option<Seconds>,
+    duration_s: Option<PositiveSeconds>,
     node: NodeId,
     source: NodeId,
 }
@@ -393,13 +740,32 @@ pub(super) struct Subscribe {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Between {
+    name: Option<FlowName>,
+    start_s: Option<Seconds>,
+    duration_s: Option<PositiveSeconds>,
     from: NodeId,
     to: NodeId,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct RawBulk {
+    name: Option<FlowName>,
+    start_s: Option<Seconds>,
+    duration_s: Option<PositiveSeconds>,
+    from: NodeId,
+    to: NodeId,
+    protocol: Option<Transport>,
+    rate_mbps: Option<Rate>,
+    size_b: Option<DatagramSize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Session {
+    name: Option<FlowName>,
+    start_s: Option<Seconds>,
+    duration_s: Option<PositiveSeconds>,
     from: NodeId,
     to: Destination,
 }
@@ -452,6 +818,30 @@ pub enum TrafficProblem {
     /// A second video source on one node.
     #[error("video_source: node {0} is already a video_source")]
     SecondVideoSource(NodeId),
+    /// A flow that starts at or after the end of the run: it never runs.
+    #[error(
+        "starts at {} s, not before the end of the run ({} s)",
+        start.as_secs_f64(),
+        end.as_secs_f64()
+    )]
+    StartsAfterTheEnd {
+        /// When.
+        start: Duration,
+        /// The run's duration.
+        end: Duration,
+    },
+    /// A flow name that an earlier flow has, given or by default.
+    #[error("flow name {0} is taken by an earlier flow")]
+    NameTaken(FlowName),
+    /// UDP bulk without its rate.
+    #[error("bulk over udp needs rate_mbps")]
+    UdpWithoutRate,
+    /// UDP bulk without its datagram size.
+    #[error("bulk over udp needs size_b, the datagram's payload")]
+    UdpWithoutSize,
+    /// A datagram size on TCP bulk, which has no datagrams.
+    #[error("bulk over tcp sends a stream: size_b is only for udp")]
+    SizeWithTcp,
 }
 
 impl TrafficProblem {
@@ -468,6 +858,11 @@ impl TrafficProblem {
             Self::NoGateway(_) => "no-gateway",
             Self::NotAVideoSource(_) => "not-a-video-source",
             Self::SecondVideoSource(_) => "second-video-source",
+            Self::StartsAfterTheEnd { .. } => "flow-starts-after-the-end",
+            Self::NameTaken(_) => "flow-name-taken",
+            Self::UdpWithoutRate => "udp-without-rate",
+            Self::UdpWithoutSize => "udp-without-size",
+            Self::SizeWithTcp => "size-with-tcp",
         }
     }
 }
@@ -481,28 +876,55 @@ pub(super) enum Gateways {
     NotInEveryRun,
 }
 
-/// Turns raw flows into flows, checked against the scenario's nodes. Each flow comes with an
-/// index of the caller's (its span); every problem is returned with its flow's index.
+/// Turns raw flows into flows, checked against the scenario's nodes and its duration, `end`. Each
+/// flow comes with an index of the caller's (its span); every problem is returned with its flow's
+/// index. A flow without a name gets its default ([`FlowName`]); names are unique.
 pub(super) fn check_traffic<I: Clone>(
     raw: Vec<(I, RawTraffic)>,
     nodes: &BTreeMap<NodeId, Capabilities>,
     gateways: Gateways,
-) -> (Vec<Traffic>, Vec<(I, TrafficProblem)>) {
+    end: Duration,
+) -> (Vec<Flow>, Vec<(I, TrafficProblem)>) {
     let mut sources = BTreeSet::new();
+    let mut names = BTreeSet::new();
     let mut flows = Vec::new();
     let mut problems = Vec::new();
     let mut subscriptions = Vec::new();
-    for (index, raw) in raw {
+    for (position, (index, raw)) in (1..).zip(raw) {
         let mut check = Check {
             nodes,
             problems: Vec::new(),
         };
-        let flow = check.flow(raw, gateways, &mut sources);
-        if let Some(Traffic::VideoSubscribe { source, .. }) = &flow {
+        let RawWindow {
+            name,
+            start_s,
+            duration_s,
+        } = raw.window();
+        let start: Duration = start_s.unwrap_or(Seconds::ZERO).into();
+        if start >= end {
+            check
+                .problems
+                .push(TrafficProblem::StartsAfterTheEnd { start, end });
+        }
+        let window = FlowWindow::new(
+            start,
+            duration_s.map_or(FlowLength::UntilTheEnd, FlowLength::For),
+        );
+        let kind = raw.kind();
+        let traffic = check.flow(raw, gateways, &mut sources);
+        let name = name.unwrap_or_else(|| FlowName::default_for(kind, position));
+        if !names.insert(name.clone()) {
+            check.problems.push(TrafficProblem::NameTaken(name.clone()));
+        }
+        if let Some(Traffic::VideoSubscribe { source, .. }) = &traffic {
             subscriptions.push((index.clone(), *source));
         }
         problems.extend(check.problems.into_iter().map(|p| (index.clone(), p)));
-        flows.extend(flow);
+        flows.extend(traffic.map(|traffic| Flow {
+            name,
+            window,
+            traffic,
+        }));
     }
     // A source may come after its subscribers in the file.
     for (index, source) in subscriptions {
@@ -571,7 +993,13 @@ impl Check<'_> {
                     source: s.source,
                 }
             }
-            RawTraffic::Bulk(b) => Traffic::Bulk(self.directed(TrafficKind::Bulk, b.from, b.to)?),
+            RawTraffic::Bulk(b) => {
+                let load = self.bulk_load(b.protocol, b.rate_mbps, b.size_b);
+                Traffic::Bulk {
+                    directed: self.directed(TrafficKind::Bulk, b.from, b.to)?,
+                    load: load?,
+                }
+            }
             RawTraffic::Internet(i) => {
                 self.internet(TrafficKind::Internet, i.from, gateways);
                 Traffic::Internet { from: i.from }
@@ -585,8 +1013,40 @@ impl Check<'_> {
                     TlsSessions::ToInternet { from: s.from }
                 }
             }),
+            RawTraffic::Probe(p) => {
+                Traffic::Probe(self.directed(TrafficKind::Probe, p.from, p.to)?)
+            }
         };
         Some(flow)
+    }
+
+    /// What a bulk flow sends: TCP unless `protocol` says UDP, which needs a rate and a size.
+    fn bulk_load(
+        &mut self,
+        protocol: Option<Transport>,
+        rate: Option<Rate>,
+        size: Option<DatagramSize>,
+    ) -> Option<BulkLoad> {
+        match protocol.unwrap_or(Transport::Tcp) {
+            Transport::Tcp => {
+                if size.is_some() {
+                    self.problems.push(TrafficProblem::SizeWithTcp);
+                }
+                Some(BulkLoad::Tcp { cap: rate })
+            }
+            Transport::Udp => {
+                if rate.is_none() {
+                    self.problems.push(TrafficProblem::UdpWithoutRate);
+                }
+                if size.is_none() {
+                    self.problems.push(TrafficProblem::UdpWithoutSize);
+                }
+                Some(BulkLoad::Udp {
+                    rate: rate?,
+                    size: size?,
+                })
+            }
+        }
     }
 
     /// Checks that `node` is one of the `[[nodes]]` and, for a flow at its EUD, has an EUD.

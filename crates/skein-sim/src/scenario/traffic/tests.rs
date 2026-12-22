@@ -237,6 +237,159 @@ fn every_impossible_flow_is_reported_at_its_table() {
             vec![flow("tcp_tls", "from = 1\nto = 0")],
             vec![("toml", 0)],
         ),
+        // Probe: between EUDs.
+        (
+            "a probe between EUDs, attached or not",
+            vec![flow("probe", "from = 3\nto = 1")],
+            vec![],
+        ),
+        (
+            "a probe from a node without an EUD",
+            vec![flow("probe", "from = 2\nto = 1")],
+            vec![("no-eud", 0)],
+        ),
+        (
+            "a probe to itself",
+            vec![flow("probe", "from = 1\nto = 1")],
+            vec![("flow-to-itself", 0)],
+        ),
+        (
+            "a probe with a rate of its own",
+            vec![flow("probe", "from = 1\nto = 3\nrate_mbps = 1")],
+            vec![("toml", 0)],
+        ),
+        // Bulk loads.
+        (
+            "bulk over tcp, greedy and capped, and over udp",
+            vec![
+                flow("bulk", "from = 1\nto = 3\nprotocol = \"tcp\""),
+                flow("bulk", "from = 1\nto = 3\nrate_mbps = 2.5"),
+                flow(
+                    "bulk",
+                    "from = 3\nto = 1\nprotocol = \"udp\"\nrate_mbps = 2\nsize_b = 1472",
+                ),
+            ],
+            vec![],
+        ),
+        (
+            "bulk over udp without a rate",
+            vec![flow(
+                "bulk",
+                "from = 1\nto = 3\nprotocol = \"udp\"\nsize_b = 1200",
+            )],
+            vec![("udp-without-rate", 0)],
+        ),
+        (
+            "bulk over udp without a size",
+            vec![flow(
+                "bulk",
+                "from = 1\nto = 3\nprotocol = \"udp\"\nrate_mbps = 1",
+            )],
+            vec![("udp-without-size", 0)],
+        ),
+        (
+            "bulk over udp without either, from a node without an EUD",
+            vec![flow("bulk", "from = 2\nto = 3\nprotocol = \"udp\"")],
+            vec![
+                ("udp-without-rate", 0),
+                ("udp-without-size", 0),
+                ("no-eud", 0),
+            ],
+        ),
+        (
+            "bulk over tcp with a datagram size",
+            vec![flow("bulk", "from = 1\nto = 3\nsize_b = 1200")],
+            vec![("size-with-tcp", 0)],
+        ),
+        (
+            "a datagram smaller than the header",
+            vec![flow(
+                "bulk",
+                "from = 1\nto = 3\nprotocol = \"udp\"\nrate_mbps = 1\nsize_b = 23",
+            )],
+            vec![("toml", 0)],
+        ),
+        (
+            "a datagram larger than a frame",
+            vec![flow(
+                "bulk",
+                "from = 1\nto = 3\nprotocol = \"udp\"\nrate_mbps = 1\nsize_b = 1473",
+            )],
+            vec![("toml", 0)],
+        ),
+        (
+            "a rate of 0",
+            vec![flow("bulk", "from = 1\nto = 3\nrate_mbps = 0")],
+            vec![("toml", 0)],
+        ),
+        (
+            "an unknown protocol",
+            vec![flow("bulk", "from = 1\nto = 3\nprotocol = \"sctp\"")],
+            vec![("toml", 0)],
+        ),
+        // Windows: every kind, within the run (60 s).
+        (
+            "windows of every shape",
+            vec![
+                flow("probe", "from = 1\nto = 3\nstart_s = 59.5"),
+                flow("cot", "from = [1]\nduration_s = 600"),
+                ptt("[2]", 5, 30) + "start_s = 0\nduration_s = 10\n",
+            ],
+            vec![],
+        ),
+        (
+            "a flow that starts at the end of the run",
+            vec![flow("internet", "from = 1\nstart_s = 60")],
+            vec![("flow-starts-after-the-end", 0)],
+        ),
+        (
+            "a flow of no time",
+            vec![flow("video_source", "node = 2\nduration_s = 0")],
+            vec![("toml", 0)],
+        ),
+        (
+            "a flow that starts before the run",
+            vec![flow("probe", "from = 1\nto = 3\nstart_s = -1")],
+            vec![("toml", 0)],
+        ),
+        // Names: given or `<kind>-<n>`, unique.
+        (
+            "names given and by default",
+            vec![
+                flow("probe", "from = 1\nto = 3\nname = \"reroute\""),
+                flow("probe", "from = 3\nto = 1"),
+            ],
+            vec![],
+        ),
+        (
+            "a name given twice",
+            vec![
+                flow("probe", "from = 1\nto = 3\nname = \"p\""),
+                flow("bulk", "from = 3\nto = 1\nname = \"p\""),
+            ],
+            vec![("flow-name-taken", 1)],
+        ),
+        (
+            "a given name that a later flow has by default",
+            vec![
+                flow("bulk", "from = 1\nto = 3\nname = \"bulk-2\""),
+                flow("bulk", "from = 3\nto = 1"),
+            ],
+            vec![("flow-name-taken", 1)],
+        ),
+        (
+            "a name that is not a hyphenated word list",
+            vec![flow("probe", "from = 1\nto = 3\nname = \"probe_1\"")],
+            vec![("toml", 0)],
+        ),
+        (
+            "a name too long for its file",
+            vec![flow(
+                "probe",
+                &format!("from = 1\nto = 3\nname = \"{}\"", "a".repeat(252)),
+            )],
+            vec![("toml", 0)],
+        ),
         // The parser.
         (
             "an unknown kind",
@@ -318,6 +471,7 @@ fn traffic_kind_index(kind: TrafficKind) -> usize {
         TrafficKind::Bulk => 5,
         TrafficKind::Internet => 6,
         TrafficKind::TcpTls => 7,
+        TrafficKind::Probe => 8,
     }
 }
 
@@ -335,6 +489,7 @@ fn every_traffic_kind_is_read_by_its_name_and_printed_with_it() {
         "bulk",
         "internet",
         "tcp_tls",
+        "probe",
     ]);
     // The parser's names (serde) are the same: each kind's minimal table reads into its kind.
     let nodes: BTreeMap<NodeId, Capabilities> = [1, 2]
@@ -354,13 +509,18 @@ fn every_traffic_kind_is_read_by_its_name_and_printed_with_it() {
             TrafficKind::Cot | TrafficKind::Geochat => "from = [1]",
             TrafficKind::VideoSource => "node = 1",
             TrafficKind::VideoSubscribe => "node = 1\nsource = 2",
-            TrafficKind::Bulk | TrafficKind::TcpTls => "from = 1\nto = 2",
+            TrafficKind::Bulk | TrafficKind::TcpTls | TrafficKind::Probe => "from = 1\nto = 2",
             TrafficKind::Internet => "from = 1",
         };
         let raw: RawTraffic = toml::from_str(&format!("kind = \"{kind}\"\n{fields}\n"))
             .unwrap_or_else(|e| panic!("{kind}: {e}"));
-        let (flows, _) = check_traffic(vec![((), raw)], &nodes, Gateways::InEveryRun);
-        assert_eq!(flows.first().map(Traffic::kind), Some(kind));
+        let (flows, _) = check_traffic(
+            vec![((), raw)],
+            &nodes,
+            Gateways::InEveryRun,
+            Duration::from_secs(60),
+        );
+        assert_eq!(flows.first().map(|f| f.traffic().kind()), Some(kind));
     }
 }
 
@@ -395,6 +555,16 @@ fn every_traffic_kind_reads_into_its_flow_in_file_order() {
         flow("internet", "from = 3"),
         flow("tcp_tls", "from = 1\nto = 3"),
         flow("tcp_tls", "from = 3\nto = \"internet\""),
+        flow(
+            "probe",
+            "from = 1\nto = 3\nname = \"reroute\"\nstart_s = 20",
+        ),
+        flow("bulk", "from = 1\nto = 3\nrate_mbps = 2\nduration_s = 30"),
+        flow(
+            "bulk",
+            "from = 3\nto = 1\nprotocol = \"udp\"\nrate_mbps = 0.5\nsize_b = 1200\n\
+             start_s = 10\nduration_s = 5",
+        ),
     ];
     let (text, _) = with_tables(&nodes(), &flows);
     let scenario = parse(&text).unwrap_or_else(|e| panic!("{e:?}"));
@@ -402,17 +572,101 @@ fn every_traffic_kind_reads_into_its_flow_in_file_order() {
     assert_eq!(
         shown,
         [
-            "ptt on TG16: talkers 1, 3, 2.5 s every 20 s",
-            "cot from 1, 3",
-            "geochat from 1",
-            "video_subscribe: node 3 watches node 2",
-            "video_source on node 2",
-            "bulk from node 3 to node 1",
-            "internet from node 3",
-            "tcp_tls from node 1 to node 3",
-            "tcp_tls from node 3 to the internet",
+            "ptt-1: ptt on TG16: talkers 1, 3, 2.5 s every 20 s",
+            "cot-2: cot from 1, 3",
+            "geochat-3: geochat from 1",
+            "video-subscribe-4: video_subscribe: node 3 watches node 2",
+            "video-source-5: video_source on node 2",
+            "bulk-6: bulk from node 3 to node 1, tcp",
+            "internet-7: internet from node 3",
+            "tcp-tls-8: tcp_tls from node 1 to node 3",
+            "tcp-tls-9: tcp_tls from node 3 to the internet",
+            "reroute: probe from node 1 to node 3, 64 B every 20 ms, from 20 s",
+            "bulk-11: bulk from node 1 to node 3, tcp at most 2 Mb/s, for 30 s",
+            "bulk-12: bulk from node 3 to node 1, udp 0.5 Mb/s in datagrams of 1200 B, \
+             from 10 s for 5 s",
         ]
     );
     let run = scenario.default_run();
     assert_eq!(run.traffic(), scenario.traffic());
+}
+
+#[test]
+fn a_flow_ends_after_its_length_or_with_the_run() {
+    let run = Duration::from_secs(60);
+    let seconds = |s: f64| PositiveSeconds::try_from(s).expect("above 0");
+    for (start, length, end) in [
+        (0, FlowLength::UntilTheEnd, 60.0),
+        (20, FlowLength::UntilTheEnd, 60.0),
+        (20, FlowLength::For(seconds(5.5)), 25.5),
+        (20, FlowLength::For(seconds(40.0)), 60.0),
+        (20, FlowLength::For(seconds(1e9)), 60.0),
+    ] {
+        let window = FlowWindow::new(Duration::from_secs(start), length);
+        assert_eq!(
+            window.end(run).as_secs_f64(),
+            end,
+            "from {start} s, {length:?}"
+        );
+    }
+}
+
+#[test]
+fn a_datagram_carries_the_header_and_fits_one_frame() {
+    for (n, valid) in [
+        (-1, false),
+        (23, false),
+        (24, true),
+        (64, true),
+        (1472, true),
+        (1473, false),
+        (70_000, false),
+    ] {
+        assert_eq!(
+            DatagramSize::try_from(n).map(DatagramSize::get).ok(),
+            valid.then(|| u16::try_from(n).expect("small")),
+            "{n} B"
+        );
+    }
+    assert!(
+        PROBE_SIZE.get() >= DATAGRAM_HEADER_BYTES,
+        "a probe holds the header"
+    );
+}
+
+#[test]
+fn a_flow_name_is_a_hyphenated_word_list_that_fits_a_file_name() {
+    for (name, valid) in [
+        ("reroute", true),
+        ("probe-1", true),
+        ("a1-b2-c3", true),
+        (&*"a".repeat(251), true),
+        (&*"a".repeat(252), false),
+        ("", false),
+        ("Probe", false),
+        ("probe_1", false),
+        ("probe--1", false),
+        ("-probe", false),
+        ("probe.csv", false),
+        ("a/b", false),
+    ] {
+        assert_eq!(
+            FlowName::try_from(name.to_owned()).is_ok(),
+            valid,
+            "{name:?}"
+        );
+    }
+    // Every kind's default name is a name.
+    for &kind in TrafficKind::VARIANTS {
+        let name = FlowName::default_for(kind, 253);
+        assert!(
+            FlowName::try_from(name.as_str().to_owned()).is_ok(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn every_protocol_is_read_by_its_name_and_printed_with_it() {
+    skein_common::name::assert_text_forms::<Transport>(&["tcp", "udp"]);
 }

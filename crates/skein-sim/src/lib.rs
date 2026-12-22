@@ -12,6 +12,7 @@
 
 pub mod link;
 pub mod mobility;
+pub mod output;
 pub mod random;
 pub mod scenario;
 pub mod testbed;

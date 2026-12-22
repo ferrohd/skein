@@ -54,14 +54,16 @@ pub use run::{CountError, ImageConfig, ImageConfigError, Origin, Run, RunNode, S
 use settings::NodeSettings;
 pub use settings::{Settings, SettingsError};
 pub use traffic::{
-    Directed, NodeSet, PttTiming, Talkgroup, TalkgroupError, TlsSessions, Traffic, TrafficKind,
-    TrafficProblem,
+    BulkLoad, DATAGRAM_HEADER_BYTES, DATAGRAM_MAX_BYTES, DatagramSize, DatagramSizeError, Directed,
+    Flow, FlowLength, FlowName, FlowNameError, FlowWindow, NodeSet, PROBE_INTERVAL, PROBE_SIZE,
+    PttTiming, Talkgroup, TalkgroupError, TlsSessions, Traffic, TrafficKind, TrafficProblem,
+    Transport,
 };
 pub(crate) use values::lerp;
 pub use values::{
     Area, AreaError, Attenuation, AttenuationError, Distance, Height, Interval, IntervalError,
     Latitude, Longitude, Meters, NodeCount, NodeCountError, PathLossExponent, Point,
-    PositiveSeconds, PositiveSecondsError, RealError, ScenarioName, ScenarioNameError, Seed,
+    PositiveSeconds, PositiveSecondsError, Rate, RealError, ScenarioName, ScenarioNameError, Seed,
     Shadowing, Spacing, Speed,
 };
 
@@ -75,7 +77,7 @@ pub struct Scenario {
     nodes: BTreeMap<NodeId, NodeSpec>,
     size: Size,
     events: Timeline,
-    traffic: Vec<Traffic>,
+    traffic: Vec<Flow>,
 }
 
 /// A node with a fixed ID (`[[nodes]]`), with its track, the same in every run, and the
@@ -304,6 +306,7 @@ impl Scenario {
                 .collect(),
             &capabilities,
             gateways,
+            duration,
         );
         problems.extend(
             traffic_problems
@@ -390,9 +393,9 @@ impl Scenario {
         &self.events
     }
 
-    /// The flows.
+    /// The flows, in file order.
     #[must_use]
-    pub fn traffic(&self) -> &[Traffic] {
+    pub fn traffic(&self) -> &[Flow] {
         &self.traffic
     }
 
