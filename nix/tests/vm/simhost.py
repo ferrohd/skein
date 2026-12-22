@@ -31,12 +31,14 @@ def kernel_log_since_marker() -> str:
 
 machine.wait_for_unit("multi-user.target")
 
-with subtest("simhost boots linux-skein with the pinned batman-adv and the patched hwsim, from updates/"):
+with subtest(
+    "simhost boots linux-skein with the pinned batman-adv, Skein's cfg80211 and the patched hwsim, from updates/"
+):
     release = machine.succeed("uname -r").strip()
     assert release == params["kernel_release"], release
     booted = machine.succeed("readlink -f /run/booted-system/kernel").strip()
     assert booted.startswith(params["kernel"] + "/"), f"booted {booted}, not linux-skein"
-    for module in ("batman_adv", "mac80211_hwsim"):
+    for module in ("batman_adv", "cfg80211", "mac80211_hwsim"):
         path = machine.succeed(f"modinfo -n {module}").strip()
         assert f"/lib/modules/{release}/updates/" in path, (module, path)
         # The kernel taints a module built out of tree with O; the in-tree modules never carry it.

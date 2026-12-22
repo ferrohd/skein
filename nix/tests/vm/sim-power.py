@@ -7,13 +7,12 @@ Nodes 1 (with an EUD), 4 and 7 stand 100 m apart in line. Each event is checked 
 logged it:
 - crash of 7 at 60 s: its container's init is killed, and with it every process in it (systemd-nspawn reports it
   terminated by signal KILL), and it stays down, the template's restart cancelled; its namespace holds no radio and no interface but the loopback; node 4 no longer reaches it;
-- node_up of 7 at 90 s: its radios are new wiphys of the same names; it boots and node 4 reaches it again. Its mesh5
-  joins without a CAC: cfg80211 gives a new wiphy the DFS state of the kernel's other wiphys (`reg.c`,
-  wiphy_all_share_dfs_chan_state), and nodes 1 and 4 hold the channel available, a gap of simhost's shared kernel
-  (ADR-108) that this pins;
-- node_down of 1 at 160 s: a clean stop, then off the air; its EUD port is down, so its EUD has no carrier;
-- node_up of 1 at 190 s: its EUD gets its carrier back, and node 4 reaches it again;
-- reboot of 4 at 260 s: a new instance of its container, and its neighbours reach it again.
+- node_up of 7 at 90 s: its radios are new wiphys of the same names; it boots and node 4 reaches it again;
+- node_down of 1 at 180 s: a clean stop, then off the air; its EUD port is down, so its EUD has no carrier;
+- node_up of 1 at 210 s: its EUD gets its carrier back, and node 4 reaches it again;
+- reboot of 4 at 310 s: a new instance of its container, and its neighbours reach it again.
+A node on again has new radios, so its mesh5 joins only after a CAC of its own: nodes share no DFS state (ADR-109), and
+the new wiphy inherits nothing from its neighbours, which hold the channel available.
 
 params: scenario (the run, held until the test stops it).
 """
@@ -25,9 +24,17 @@ from datetime import timedelta
 
 UNIT = "skein-sim-run"
 NODES = (1, 4, 7)
-# How long a node that booted again takes to be reached: its batman restarts its broadcast sequence numbers, and its
-# peers drop its broadcasts (ARP requests among them) until their reset protection ends, 30 s
-# (BATADV_RESET_PROTECTION_MS), as with a real node that reboots within the 200-s originator timeout.
+# The current run of a node's mesh5 supplicant.
+MESH5_RUN = "journalctl _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value skein-static-wpa-mesh5) -o cat"
+# How long a node on again takes to join on mesh5: its boot, then a CAC of its own, 60 s (ADR-109).
+MESH5_BACK = timedelta(seconds=90)
+# How long a node on again takes to be reached once its mesh5 is back, as with a real node that reboots within the 200-s
+# originator timeout:
+# - its batman restarts its broadcast sequence numbers, and its peers drop its broadcasts (ARP requests among them) until
+#   their reset protection ends, 30 s (BATADV_RESET_PROTECTION_MS);
+# - a peer whose best route to it went over its mesh5 keeps that dead route until its mesh5 is back. Stock batman V
+#   leaves a router only for an OGM 5 sequence numbers newer (04 §2.1), and the node's restarted ones are older; fast
+#   repair (S5, 04 §6) ends that.
 BACK = 60
 
 
@@ -124,6 +131,14 @@ def wait_for(condition: Callable[[], bool], timeout: timedelta) -> None:
         raise
 
 
+def mesh5_back(node: int) -> None:
+    """Waits until the current run of a node's mesh5 supplicant joined, which it does after a CAC of its own."""
+    wait_for(lambda: "MESH-GROUP-STARTED" in maybe_inside(node, MESH5_RUN), timeout=MESH5_BACK)
+    run = maybe_inside(node, MESH5_RUN)
+    marks = [run.find(mark) for mark in ("DFS-CAC-START", "DFS-CAC-COMPLETED success=1", "MESH-GROUP-STARTED")]
+    assert -1 not in marks and marks == sorted(marks), run
+
+
 def run_seconds(line: str, field: str) -> float:
     """A field of skein-sim's log line in seconds of the run."""
     match = re.search(rf"\b{field}=([0-9.]+)", line)
@@ -155,7 +170,7 @@ with subtest("crash of 7 at 60 s: off the air at once, its container killed and 
     machine.sleep(5)
     assert is_active(7) == "inactive", is_active(7)
 
-with subtest("node_up of 7 at 90 s: new radios, a boot, and back on the air; mesh5 inherits the kernel's DFS state"):
+with subtest("node_up of 7 at 90 s: new radios, a boot, and back on the air; mesh5 joins after a CAC of its own"):
     line = logged(r": event .*kind=node_up event=node_up on node 7")
     # On the air once booted.
     assert run_seconds(line, "on_s") > 90.0, line
@@ -163,16 +178,13 @@ with subtest("node_up of 7 at 90 s: new radios, a boot, and back on the air; mes
     assert sorted(renewed) == sorted(radios_of_7), renewed
     assert all(renewed[name] != radios_of_7[name] for name in renewed), (radios_of_7, renewed)
     assert is_active(7) == "active", is_active(7)
+    mesh5_back(7)
     wait_for(lambda: reaches(4, 7), timeout=timedelta(seconds=BACK))
-    # The current run of its mesh5 supplicant: joined, with no CAC.
-    mesh5 = "journalctl _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value skein-static-wpa-mesh5) -o cat"
-    wait_for(lambda: "MESH-GROUP-STARTED" in maybe_inside(7, mesh5), timeout=timedelta(seconds=10))
-    assert "DFS-CAC-START" not in maybe_inside(7, mesh5), maybe_inside(7, mesh5)
 
-with subtest("node_down of 1 at 160 s: a clean stop, then off the air; its EUD loses its carrier"):
+with subtest("node_down of 1 at 180 s: a clean stop, then off the air; its EUD loses its carrier"):
     line = logged(r": event .*kind=node_down event=node_down on node 1")
     # Off the air once stopped.
-    assert run_seconds(line, "off_s") > 160.0, line
+    assert run_seconds(line, "off_s") > 180.0, line
     journal = unit_journal(1)
     assert "terminated by signal" not in journal and "Deactivated successfully" in journal, journal
     assert is_active(1) == "inactive", is_active(1)
@@ -183,18 +195,20 @@ with subtest("node_down of 1 at 160 s: a clean stop, then off the air; its EUD l
     assert "NO-CARRIER" in machine.succeed("ip -n skein-1-eud -o link show eth0")
     wait_for(lambda: unreachable(4, 1), timeout=timedelta(seconds=10))
 
-with subtest("node_up of 1 at 190 s: its EUD gets its carrier back, and node 4 reaches it again"):
+with subtest("node_up of 1 at 210 s: its EUD gets its carrier back, and node 4 reaches it again"):
     logged(r": event .*kind=node_up event=node_up on node 1")
     wait_for(
         lambda: "NO-CARRIER" not in machine.succeed("ip -n skein-1-eud -o link show eth0"),
         timeout=timedelta(seconds=10),
     )
+    mesh5_back(1)
     wait_for(lambda: reaches(4, 1), timeout=timedelta(seconds=BACK))
 
-with subtest("reboot of 4 at 260 s: a new instance of its container, and its neighbours reach it again"):
+with subtest("reboot of 4 at 310 s: a new instance of its container, and its neighbours reach it again"):
     line = logged(r": event .*kind=reboot event=reboot on node 4")
-    assert 260.0 < run_seconds(line, "off_s") < run_seconds(line, "on_s"), line
+    assert 310.0 < run_seconds(line, "off_s") < run_seconds(line, "on_s"), line
     assert invocation(4) not in ("", instance_of_4), invocation(4)
+    mesh5_back(4)
     wait_for(lambda: reaches(1, 4) and reaches(7, 4), timeout=timedelta(seconds=BACK))
     machine.log(machine.succeed(f"journalctl -u {UNIT} -o cat | grep -E ': event '"))
 

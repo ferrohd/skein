@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # VM test `kernel` (S1.08, ADR-082): the VM boots linux-skein, its running configuration meets the
 # requirements in nix/pkgs/linux-skein/fragments, and each area works: mac80211_hwsim (the task's
-# acceptance), the signed regulatory database, the nftables and tc features of 04 §7/§11, bridge
+# acceptance), Skein's cfg80211 from updates/ (ADR-109), the signed regulatory database, the nftables and tc features of 04 §7/§11, bridge
 # multicast snooping, erofs on dm-verity, an NCM + ECM USB gadget, the VM watchdog and PPS.
 # `linuxSkein` (the package scope's, nix/pkgs) is what the VM must boot; `kernelModule`, enabled, selects
 # it.

@@ -3,7 +3,7 @@
 # VM test `sim-events` (S2.09a; 08 §2.4, §4, ADR-107): skein-sim plays a scenario's events on the
 # testbed, each at its time from the run's t = 0, and logs each: a link degraded, a jammer near one
 # receiver, an EUD unplugged and plugged in again, the uplink placeholders, a link cut and restored,
-# and radar on a node's mesh5. Script: sim-events.py.
+# and radar on a node's mesh5, which stays on that node (ADR-109). Script: sim-events.py.
 {
   pkgs,
   skeinSim,

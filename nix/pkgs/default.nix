@@ -40,6 +40,12 @@ lib.makeScope pkgs.newScope (
     # `mac80211-hwsim` is the one for linux-skein.
     hwsimFor = kernelPackages: kernelPackages.callPackage ./mac80211-hwsim { };
     mac80211-hwsim = self.hwsimFor self.linuxSkein.packages;
+
+    # cfg80211 with Skein's patch keeping DFS state per network namespace (ADR-109), built for a
+    # kernel package set like batman-adv; the linux-skein module loads it wherever linux-skein boots.
+    # `cfg80211` is the one for linux-skein.
+    cfg80211For = kernelPackages: kernelPackages.callPackage ./cfg80211 { };
+    cfg80211 = self.cfg80211For self.linuxSkein.packages;
   }
   // lib.optionalAttrs (rustInputs != null) {
     # The Rust workspace (07 §3): binaries in release, the workspace checks in dev profile.

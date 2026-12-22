@@ -27,6 +27,7 @@
           inherit (skeinPkgs)
             batman-adv
             batctl
+            cfg80211
             wpa-supplicant
             wmediumd
             mac80211-hwsim

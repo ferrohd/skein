@@ -222,7 +222,8 @@ Kernel policy (ADR-062, supersedes the LTS choice of ADR-011): latest stable mai
 from `nixos-26.11` (7.3 at time of writing), pinned per Skein release and bumped at each mainline release; CI builds the
 next kernel early (risk N17). Reason: wave5 packed 4:2:2 input (UYVY/YUYV) and TI CSI-RX multistream from 7.2,
 BeagleY-AI camera overlays from 7.3, J722S GPU node in master; LTS 6.18 lacks them (V-PLT-1 closed). Every bump
-re-checks the out-of-tree batman-adv + fast-repair patch, the wpa_supplicant patches and the Wave5 firmware. SoM
+re-checks the out-of-tree batman-adv + fast-repair patch, Skein's cfg80211 patch, the wpa_supplicant patches and the
+Wave5 firmware. SoM
 DT/patches are minimised (prefer upstream); `x86-bench` uses the same version with a generic x86 config. J722S camera +
 wave5 on the chosen kit: V-PLT-6.
 
@@ -236,11 +237,12 @@ table below. The table is written as config fragments in `nix/pkgs/linux-skein/f
   - The VM test `kernel` checks the running kernel and exercises each area.
 - **Where it boots:** `nixosModules.linux-skein` boots it where `skein.kernel.enable` is set: on Skein nodes by
   `skein.enable`, on simhost and in the VM tests by hand. Importing the module alone changes nothing (ADR-085).
+- **cfg80211:** the module adds Skein's cfg80211 (§5.2, ADR-109) beside the stock kernel; it shadows the in-tree one.
 - **Own build:** Skein builds its own kernel only when a fragment must differ from the stock configuration.
 
 | Area | Required |
 |---|---|
-| Wi-Fi | cfg80211 + mac80211; drivers of the candidate cards (ADR-061): `mt7915e` (AW7916/MT7916, PCI `14c3:7906`, mainline since 5.18), `mt7996e` (AW7990: MT7990 + MT7976CN), `ath12k` (WLE7002E25: QCN6224/QCN9274); signed regdb (`CFG80211_REQUIRE_SIGNED_REGDB`, `CFG80211_USE_KERNEL_REGDB_KEYS` for the stock regdb; Skein key in `CFG80211_EXTRA_REGDB_KEYDIR` with the L5 regdb) and no relaxed rules (`CFG80211_REG_RELAX_NO_IR`, `CFG80211_REG_CELLULAR_HINTS` off; ADR-082); `mac80211_hwsim` (sim, VM tests); debugfs (radar injection on benches) |
+| Wi-Fi | cfg80211 (Skein's, out of tree, §5.2) + mac80211; drivers of the candidate cards (ADR-061): `mt7915e` (AW7916/MT7916, PCI `14c3:7906`, mainline since 5.18), `mt7996e` (AW7990: MT7990 + MT7976CN), `ath12k` (WLE7002E25: QCN6224/QCN9274); signed regdb (`CFG80211_REQUIRE_SIGNED_REGDB`, `CFG80211_USE_KERNEL_REGDB_KEYS` for the stock regdb; Skein key in `CFG80211_EXTRA_REGDB_KEYDIR` with the L5 regdb) and no relaxed rules (`CFG80211_REG_RELAX_NO_IR`, `CFG80211_REG_CELLULAR_HINTS` off; ADR-082); `mac80211_hwsim` (sim, VM tests); debugfs (radar injection on benches) |
 | Mesh | batman-adv as out-of-tree module (pinned release + fast-repair patch, §5.2); the stock in-tree `BATMAN_ADV` module is shadowed: depmod prefers `updates/`, where the pinned module installs (ADR-082) |
 | Network | bridge with IGMP/MLD snooping; nftables incl. bridge family and NAT/masquerade (gateway); `sch_fq_codel`, `act_police` |
 | Video | V4L2 Wave5 (`wave5`, firmware `cnm/wave521c_k3_codec_fw.bin`; UYVY input from 7.2), TI CSI-RX (`j721e-csi2rx`, `cdns-csi2rx`; multistream from 7.2), SDI bridge driver (out-of-tree, §5.2) |
@@ -256,6 +258,7 @@ table below. The table is written as config fragments in `nix/pkgs/linux-skein/f
 | Package | Source | Notes |
 |---|---|---|
 | `batman-adv` | pinned upstream release (latest release at bootstrap, chosen in WP0.2; nixpkgs `batman_adv` module) + `patches/fast-repair` | Part A only (Rev 2.1); module parameter `fast_repair`, default 1 in Skein (ADR-038, 04); the same module in sim and on hardware; every batman upgrade re-validates the patch (N5, R22); must build against each new kernel (N17). `nixosModules.batman-adv` builds it for the booted kernel and loads it at boot where `skein.batman.enable` is set (nodes by `skein.enable`, simhost) and the system boots a kernel; it installs to `updates/` and shadows the stock in-tree module (ADR-082); the pinned `batctl` is on every node, sim containers included |
+| `cfg80211` | the `cfg80211` of the booted kernel, from its own source, with Skein's patch that shares DFS state only among the wiphys of one network namespace (ADR-109); installed to `updates/`, shadowing the in-tree module; added by `nixosModules.linux-skein`, so nodes, simhost and the VM tests run the same one | in the simulator one node's radar or CAC no longer reaches the others (08 §2.2); a node's own radios share one namespace, so nothing changes for them; the patch applies without fuzz and is re-checked with each kernel series (N17); not offered to Linux for now (#277) |
 | `wpa-supplicant` | release 2.12.2, pinned by Skein (signed tarball; nixpkgs' package and patches, without D-Bus and PC/SC) + hostap backport `1e07a2ade` (HE40 mesh on 2.4 GHz) + OpenWrt hostapd patches: 010 (mesh: allow DFS channels), 011 (mesh: deterministic channel on channel switch), 012 (nl80211: set HANDLE_DFS for mesh channel switch), 013 (nl80211: fail a channel switch that does not fit), 212 (needed by 460), 300 + 301 (mesh noscan), 460 + 463 (`mcast_rate` at mesh join), 464 (fix mesh OBSS check); `checks.wpa-supplicant-patches` compares them with their sources (ADR-084) | without 010/011/012 a radar hit can split the mesh (verify on WPR, V-NET-9); 301 forces HE40 on 2.4 GHz, no 20/40 coexistence fallback (V-NET-14); 010 needs `country=` and 464 needs `fixed_freq=1` in the config (04 §4.1); mesh does a normal CAC (no background/zero-wait DFS); `mesh_nolearn` is not set by wpa_supplicant → radiod sets it with `iw` (§7.6) |
 | `wireless-regdb` (stock, pinned) | upstream; its IT entry covers v1 (ADR-060) | no custom regdb in v1; `regdb-skein-ham` (custom signed) later (L5); runtime regdb switching (V-REG-4) only matters then |
 | `linux-firmware` | pinned revision | AW7916: `mediatek/mt7916_wm.bin`, `mt7916_wa.bin`, `mt7916_rom_patch.bin` (+ `mt7916_eeprom.bin`); AW7990 (MT7990 firmware in linux-firmware checked at WPR.1); WLE7002E25: ath12k firmware + Compex-only `board.bin`/`regdb.bin`; Wave5 `cnm/wave521c_k3_codec_fw.bin`; bump only after a soak run (N1) and with each kernel bump (N17) |
