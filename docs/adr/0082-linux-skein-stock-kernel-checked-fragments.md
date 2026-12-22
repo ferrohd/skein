@@ -1,4 +1,4 @@
-# ADR-082 `linux-skein`: stock latest-stable kernel with checked config fragments
+# ADR-082 `linux-skein`: stock latest-stable kernel with checked config fragments **[Amended by ADR-109: items 1 and 2, an out-of-tree cfg80211]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-19

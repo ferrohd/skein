@@ -4,10 +4,15 @@
 (channels=1, as DFS needs). Node A uses the radios in the root namespace, node B the ones moved into the namespace `b`,
 so traffic crosses the simulated air.
 
+A radar on node A's mesh5 radio stays in A's namespace: Skein's cfg80211 shares DFS state only among the wiphys of one
+network namespace (ADR-109), so node B neither detects it nor has the channel marked unavailable, while A's other radio
+has.
+
 params: version (the pinned wpa_supplicant release); the configurations mesh5, mesh24, obss_mesh and the access points
 neighbour_ap, obss_ap (store paths, written by wpa-supplicant.nix).
 """
 
+import re
 from datetime import timedelta
 
 
@@ -19,6 +24,21 @@ def start(ns, iface, config):
 def info(ns, iface):
     prefix = f"ip netns exec {ns} " if ns else ""
     return machine.succeed(f"{prefix}iw dev {iface} info")
+
+
+def phy_of(ns, iface):
+    prefix = f"ip netns exec {ns} " if ns else ""
+    return machine.succeed(f"{prefix}cat /sys/class/net/{iface}/phy80211/name").strip()
+
+
+def dfs_state(ns, phy, mhz):
+    """The DFS state of the channel at `mhz` on a wiphy, as `iw phy … channels` gives it: usable, available, …"""
+    prefix = f"ip netns exec {ns} " if ns else ""
+    channels = machine.succeed(f"{prefix}iw phy {phy} channels")
+    block = channels.split(f"* {mhz} MHz", 1)[1].split("* ", 1)[0]
+    state = re.search(r"DFS state: (\w+)", block)
+    assert state, block
+    return state.group(1)
 
 
 machine.wait_for_unit("multi-user.target")
@@ -98,6 +118,20 @@ with subtest("mesh5: CAC on the DFS pair 100+104, then SAE peers at 40 MHz"):
         assert "channel 100 (5500 MHz), width: 40 MHz, center1: 5510 MHz" in dev, dev
     machine.succeed("ip addr add 192.0.2.1/24 dev wlan0", "ip -n b addr add 192.0.2.2/24 dev wlan1")
     machine.wait_until_succeeds("ping -c 1 -W 1 192.0.2.2", timeout=timedelta(seconds=30))
+
+with subtest("a radar on node A's mesh5 stays in A's namespace: A's other radio has the channel unavailable, B not"):
+    # Both CACs completed: each node's wiphys hold the channel available, A's other radio (wlan2's) by sharing.
+    a_phy, a_other, b_phy = phy_of(None, "wlan0"), phy_of(None, "wlan2"), phy_of("b", "wlan1")
+    assert dfs_state(None, a_other, 5500) == "available", dfs_state(None, a_other, 5500)
+    assert dfs_state("b", b_phy, 5500) == "available", dfs_state("b", b_phy, 5500)
+    machine.succeed(f"echo 1 > /sys/kernel/debug/ieee80211/{a_phy}/hwsim/dfs_simulate_radar")
+    machine.wait_until_succeeds("grep -q 'DFS-RADAR-DETECTED freq=5500' /tmp/wlan0.log", timeout=timedelta(seconds=10))
+    # Shared within A's namespace, by a work item that follows the event.
+    retry(lambda _: dfs_state(None, a_other, 5500) == "unavailable", timeout=timedelta(seconds=10))
+    # Not across namespaces: B does not hear of it. It may still follow A's channel switch over the air, as a mesh peer.
+    machine.sleep(5)
+    machine.fail("grep -q DFS-RADAR-DETECTED /tmp/wlan1.log")
+    assert dfs_state("b", b_phy, 5500) == "available", dfs_state("b", b_phy, 5500)
 
 with subtest("fixed_freq=1 keeps the primary channel despite an access point on the secondary"):
     machine.succeed(f"hostapd -B {params['obss_ap']}")

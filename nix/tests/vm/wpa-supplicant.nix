@@ -7,7 +7,9 @@
 # - mesh24: HE40 on channels 1+5 with noscan=1 despite a 2.4-GHz network inside the 40-MHz channel,
 #   where the 20/40 coexistence rules would fall back to 20 MHz (backport 005 + patches 300/301);
 # - mcast_rate=24 passed at mesh join and used on the air (patches 460/463);
-# - fixed_freq=1 keeps the primary channel despite an access point on the secondary (patch 464).
+# - fixed_freq=1 keeps the primary channel despite an access point on the secondary (patch 464);
+# - a radar on A's mesh5 stays in A's namespace: Skein's cfg80211 (ADR-109) marks the channel
+#   unavailable on A's other radio, not on B's, and B does not detect it.
 # The radar move (011/012/013) is exercised by the dfs-radar scenario (S3.06).
 # Script: wpa-supplicant.py.
 {

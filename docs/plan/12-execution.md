@@ -173,13 +173,14 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S2.11 | Metrics scraper: per node `batctl` JSON, `iw` station dump/survey, service `/metrics` → CSV (1 s) | S2.02c | CSV produced for a 3-node run |
 | S2.12 | Airtime accounting from the hwsim monitor (`hwsim0`): classify beacon / peering / ELP / OGM / gossip / multicast / data, compute airtime with rate+preamble → control-airtime % per band | S2.10 | numbers match a hand-checked capture |
 | S2.13 | Assertions engine with the scenario's `[[assert]]` and its metrics (ADR-092) + Markdown report with plots (`sim/reports/<scenario>/<ts>/`) | S2.11, S2.12, S2.05b | report generated; failing assert → non-zero exit |
-| S2.14 | Scenario library v1: cold-start, chain-k (single vs dual band), grid-walk, partition-merge, node-churn, gray-zone, degraded-not-dead, dense-N, dfs-radar | S2.13, S2.09b | each runs at 5 nodes |
+| S2.14 | Scenario library v1: cold-start, chain-k (single vs dual band), grid-walk, partition-merge, node-churn, gray-zone, degraded-not-dead, dense-N, dfs-radar | S2.13, S2.09b, S2.21 | each runs at 5 nodes |
 | S2.15 | Scale & memory: lean node profile; target ≤ 12 GB at 20 nodes; local 50-node run documented; container boots at scale against the template's 1-minute start timeout (ADR-098) | S2.14 | memory report; 20 nodes fit CI runner |
 | S2.16 | Nightly workflow (20 nodes) + weekly "next kernel" build job | S2.15 | nightly green; artefacts uploaded |
 | S2.17 | `nix run .#sim` UX + docs (`docs/sim.md`); close M1b | S2.16 | docs reviewed; 50-node local report attached |
 | S2.18 | wmediumd patch: one-way SNR update (`ONE_WAY_SNR_UPDATE`); ADR-087 | S1.11 | VM test `wmediumd`: a one-way update cuts only that direction; `SNR_UPDATE` still sets both |
 | S2.19 | wmediumd patch: HT/VHT rates (error probability and airtime per MCS from `HWSIM_ATTR_TX_INFO_FLAGS`, SNR over 20 MHz, legacy receive rate); unicast management frames follow the link (#205); zeroed stations (#209) (ADR-087, ADR-088, ADR-089) | S2.18, S2.20 | VM test in the 04 §4.1 SAE meshes: rate control settles at the model's best rates, up to 2-stream HT MCS 15 and 4-stream VHT MCS 9; no management frames cross a cut link; the rate model matches an independent reference (unit test) |
 | S2.20 | Simulator-only `mac80211_hwsim` with Skein's patch reporting A-MPDU tx status, out of tree in `updates/`, `skein.hwsim.enable` (ADR-088) | S1.11 | VM test `wmediumd`: the patched module is loaded; rate control learns under a Block Ack session through wmediumd and on hwsim's own medium |
+| S2.21 | Skein's cfg80211: DFS state shared only within a network namespace, out of tree in `updates/` with linux-skein (ADR-109) | S2.09b | VM tests `kernel` and `simhost`: the loaded cfg80211 is from `updates/`; `wpa-supplicant`: a radar on one node's `mesh5` makes the channel unavailable on its other radio, not on the other node's; `sim-events`: the neighbour does not detect the radar; `sim-power`: a node's new `mesh5` joins after a CAC of its own |
 
 ### S3 — Networking core: `skein-radiod` (`M1c`)
 | ID | Title | Dep | Acceptance |
@@ -310,7 +311,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | A6.01 | (optional, owner-triggered) Phones in the sim: host USB-C Ethernet adapter bridged into a sim node's EUD namespace; ATAK/iTAK smoke test | A5.01 | manual checklist |
 | A7.01 | Sim acceptance: AT-v1 software steps runnable in sim (PLI, GeoChat, PTT incl. Mumble, video auto entry, failover, gateway, update/rollback in VM); tag `v0.2.0-simapps` | A5.01 | report + owner sign-off |
 
-Totals: S0 12 · S1 23 · S2 25 · S3 16 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **152 issues** (S1.04, S1.20, S2.05, S2.06 and S2.09 split into a/b, S2.02 into a/b/c; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S3.01b from ADR-086)
+Totals: S0 12 · S1 23 · S2 26 · S3 16 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **153 issues** (S1.04, S1.20, S2.05, S2.06 and S2.09 split into a/b, S2.02 into a/b/c; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S2.21 from ADR-109; S3.01b from ADR-086)
 (agents may split larger ones; expect ~150–200 after splitting).
 
 ---

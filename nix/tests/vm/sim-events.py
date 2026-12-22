@@ -11,7 +11,8 @@ logged it, and before the next one changes it:
 - eud_detach at 50 s and eud_attach at 60 s: node 1's EUD port loses its carrier and gets it back;
 - uplink_unreachable, uplink_down, uplink_up at 65-67 s: logged as placeholders until S6.01;
 - link_cut at 75 s and link_restore at 90 s: node 1 no longer reaches node 4, then does again;
-- radar at 105 s, after mesh5's CAC: node 4's wpa_supplicant detects radar on its mesh5 channel.
+- radar at 105 s, after mesh5's CAC: node 4's wpa_supplicant detects radar on its mesh5 channel; node 1, which shares
+  no DFS state with it (ADR-109), neither detects it nor has the channel marked unavailable.
 A station's signal is the SNR skein-sim sets plus wmediumd's noise level, -91 dBm (ADR-101): the SNRs are those of
 `skein-sim check --links --at`, which applies the events in force then.
 
@@ -172,13 +173,17 @@ with subtest("link_cut at 75 s: node 1 no longer reaches node 4; link_restore at
     logged(r": event .*kind=link_restore .*on both bands .*links=4")
     wait_for(lambda: succeeds_inside(1, f"ping -c 1 -W 1 {NODE_4}"), timeout=timedelta(seconds=30))
 
-with subtest("radar at 105 s: node 4's wpa_supplicant detects radar on mesh5's channel, 132 (5660 MHz)"):
+with subtest("radar at 105 s: node 4 detects radar on mesh5's channel, 132 (5660 MHz); node 1 does not"):
+    mesh5 = "journalctl -u skein-static-wpa-mesh5 -o cat"
     wait_for(lambda: peer_signal(4, "mesh5", 1) is not None, timeout=timedelta(seconds=30))
     logged(r": event .*kind=radar .*radio=skein-4-mesh5")
-    wait_for(
-        lambda: "DFS-RADAR-DETECTED freq=5660" in maybe_inside(4, "journalctl -u skein-static-wpa-mesh5 -o cat"),
-        timeout=timedelta(seconds=10),
-    )
+    wait_for(lambda: "DFS-RADAR-DETECTED freq=5660" in maybe_inside(4, mesh5), timeout=timedelta(seconds=10))
+    # cfg80211 would have told node 1 within milliseconds, had it shared the state. Node 1 may still follow node 4's
+    # channel switch over the air, as a mesh peer.
+    machine.sleep(5)
+    assert "DFS-RADAR-DETECTED" not in maybe_inside(1, mesh5), state()
+    channels = machine.succeed("ip netns exec skein-1 iw phy skein-1-mesh5 channels")
+    assert re.search(r"\* 5660 MHz [^*]*DFS state: available", channels), channels
     machine.log(state())
 
 with subtest("stopping the run removes the testbed"):

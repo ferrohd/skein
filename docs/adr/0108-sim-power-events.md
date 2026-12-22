@@ -1,4 +1,4 @@
-# ADR-108 A node's power on the simulator's testbed: off the air and cleared, built and booted again, one turn per node
+# ADR-108 A node's power on the simulator's testbed: off the air and cleared, built and booted again, one turn per node **[Amended by ADR-109: item 9, fixed]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-22

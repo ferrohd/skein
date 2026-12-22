@@ -45,9 +45,9 @@ let
 
     ${power 60 "crash" 7}
     ${power 90 "node_up" 7}
-    ${power 160 "node_down" 1}
-    ${power 190 "node_up" 1}
-    ${power 260 "reboot" 4}
+    ${power 180 "node_down" 1}
+    ${power 210 "node_up" 1}
+    ${power 310 "reboot" 4}
   '';
 in
 pkgs.testers.runNixOSTest {

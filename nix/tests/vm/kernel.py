@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """VM test kernel (S1.08, ADR-082): the VM boots linux-skein, its running configuration meets the requirements in
-nix/pkgs/linux-skein/fragments, and each area works.
+nix/pkgs/linux-skein/fragments, and each area works. Its cfg80211 is Skein's (ADR-109), from updates/, so the regulatory
+checks run on it.
 
 params: check_py (nix/pkgs/linux-skein/check.py), requirements (the fragments, as check.py reads them), kernel_release
 and series (of the linux-skein the VM must boot).
@@ -29,6 +30,13 @@ with subtest("mac80211_hwsim (S1.08 acceptance)"):
     machine.succeed("modprobe mac80211_hwsim radios=2")
     phys = machine.succeed("ls /sys/class/ieee80211").split()
     assert len(phys) == 2, phys
+
+with subtest("the loaded cfg80211 is Skein's, from updates/, out of tree (ADR-109)"):
+    path = machine.succeed("modinfo -n cfg80211").strip()
+    assert f"/lib/modules/{params['kernel_release']}/updates/" in path, path
+    # The kernel taints a module built out of tree with O; the in-tree modules never carry it.
+    taint = machine.succeed("cat /sys/module/cfg80211/taint").strip()
+    assert "O" in taint, f"cfg80211 is not the out-of-tree module (taint {taint!r})"
 
 with subtest("the signed regulatory database loads (05 §5.1)"):
     machine.succeed("iw reg set IT")
