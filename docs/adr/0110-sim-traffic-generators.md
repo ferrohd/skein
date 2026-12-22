@@ -1,4 +1,4 @@
-# ADR-110 Traffic in the simulator: generators in skein-sim, flows with names and windows, measured into the run's directory
+# ADR-110 Traffic in the simulator: generators in skein-sim, flows with names and windows, measured into the run's directory **[Amended by ADR-111: item 8, the metrics and the events]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-22

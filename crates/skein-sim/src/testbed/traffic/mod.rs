@@ -41,15 +41,17 @@ use jiff::Timestamp;
 use skein_common::config::NodeId;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use tokio::sync::oneshot;
 use tokio::time::{Instant, MissedTickBehavior, sleep_until, timeout};
 use tracing::{debug, info};
 
 use self::packet::Header;
-use self::rows::{DatagramEvent, Row, Rows, StreamEvent, Writer, WriterGone};
+use self::rows::{DatagramEvent, Row, Rows, StreamEvent};
 use self::schedule::Schedule;
+use super::csv::{CsvError, WriterGone};
+use super::events::PlayError;
 use super::plan::{Netns, eud_address};
 use super::ports::{Datagram, Listener, PortError, Sockets};
+use super::recorder::{Recorder, ThreadFailure, Threaded, WorkError};
 use crate::output::{OutputError, RunDir};
 use crate::scenario::{
     BulkLoad, Flow, FlowName, PROBE_INTERVAL, PROBE_SIZE, Rate, TlsSessions, Traffic as Kind,
@@ -61,7 +63,6 @@ mod rows;
 mod schedule;
 mod sockets;
 
-pub use rows::RowsError;
 pub use sockets::{NetnsSockets, TcpListen, UdpDatagram};
 
 /// How long a TCP connection may take to open before it is tried again.
@@ -87,6 +88,11 @@ struct FlowIndex(u32);
 impl FlowIndex {
     const fn get(self) -> u32 {
         self.0
+    }
+
+    /// The index of the flow's file among the run's flows.
+    fn file(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
     }
 }
 
@@ -397,7 +403,7 @@ async fn send_datagrams<D: Datagram>(
                     bytes: size,
                     sent: None,
                 };
-                rows.send(flow.index, row).await?;
+                rows.send(flow.index.file(), row).await?;
             }
             Err(error) => {
                 refused = refused.saturating_add(1);
@@ -440,7 +446,7 @@ async fn receive_datagrams<D: Datagram>(
             bytes: u16::try_from(length).unwrap_or(u16::MAX),
             sent: Some(header.sent),
         };
-        rows.send(flow.index, row).await?;
+        rows.send(flow.index.file(), row).await?;
     }
 }
 
@@ -530,7 +536,7 @@ async fn count_each_second(
             bytes: Some(bytes),
             reason: None,
         };
-        rows.send(flow.index, row).await?;
+        rows.send(flow.index.file(), row).await?;
     }
 }
 
@@ -566,7 +572,7 @@ async fn send_stream<S: Sockets>(
         };
         let retry_from = match connected {
             Ok(Ok(mut stream)) => {
-                rows.send(flow.index, row(StreamEvent::Connected, None))
+                rows.send(flow.index.file(), row(StreamEvent::Connected, None))
                     .await?;
                 let reason = tokio::select! {
                     error = write_until_failure(&mut stream, cap) => close_reason(&error),
@@ -576,7 +582,7 @@ async fn send_stream<S: Sockets>(
                         "flow-ended"
                     }
                 };
-                rows.send(flow.index, row(StreamEvent::Closed, Some(reason)))
+                rows.send(flow.index.file(), row(StreamEvent::Closed, Some(reason)))
                     .await?;
                 if reason == "flow-ended" {
                     return Ok(());
@@ -647,27 +653,6 @@ fn close_reason(error: &io::Error) -> &'static str {
     }
 }
 
-/// The run's traffic, which a run starts at its t = 0 and stops before its testbed is removed.
-pub trait Traffic {
-    /// The traffic once started.
-    type Running: Running + Send;
-
-    /// Starts the flows from `start`, the run's t = 0.
-    ///
-    /// # Errors
-    /// [`TrafficError`] if they cannot start.
-    fn start(&mut self, start: Instant) -> Result<Self::Running, TrafficError>;
-}
-
-/// The run's traffic, running.
-pub trait Running {
-    /// Completes only if a flow fails, with why; it may be waited for again.
-    fn failed(&mut self) -> impl Future<Output = TrafficError> + Send;
-
-    /// Stops every flow and waits until what they measured is written.
-    fn stop(self) -> impl Future<Output = Result<(), TrafficError>> + Send;
-}
-
 /// The run's flows on a thread of their own, with a runtime of its own (ADR-110), their sockets
 /// made in the namespaces under `netns`, their rows in the run's directory, whose record gets the
 /// run's t = 0.
@@ -690,110 +675,30 @@ impl ThreadedTraffic {
     }
 }
 
-impl Traffic for ThreadedTraffic {
-    type Running = FlowsThread;
+impl Recorder for ThreadedTraffic {
+    type Recording = Threaded<TrafficError>;
 
-    fn start(&mut self, start: Instant) -> Result<FlowsThread, TrafficError> {
+    fn start(
+        &mut self,
+        start: Instant,
+    ) -> impl Future<Output = Result<Threaded<TrafficError>, PlayError>> + Send {
+        future::ready(self.spawn(start).map_err(PlayError::Traffic))
+    }
+}
+
+impl ThreadedTraffic {
+    /// Records the run's t = 0, makes the flows' files and starts their thread.
+    fn spawn(&self, start: Instant) -> Result<Threaded<TrafficError>, TrafficError> {
         self.dir
             .record_start(Timestamp::now())
             .map_err(TrafficError::Output)?;
         let (rows, writer) = rows::start(&self.dir.flows(), &self.flows)?;
-        let (stop, stopped) = oneshot::channel::<()>();
-        let (done, finished) = oneshot::channel();
         let flows = self.flows.clone();
         let sockets = NetnsSockets::new(&self.netns);
         let start = start.into_std();
-        let thread = std::thread::Builder::new()
-            .name("flows".to_owned())
-            .spawn(move || {
-                let played = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(TrafficError::Runtime)
-                    .and_then(|runtime| {
-                        runtime.block_on(async {
-                            let start = Instant::from_std(start);
-                            tokio::select! {
-                                biased;
-                                _ = stopped => Ok(()),
-                                e = play(&flows, &sockets, &rows, start) => Err(e),
-                            }
-                        })
-                    });
-                // The rows' channel closes here: the writer writes what is left and ends.
-                drop(rows);
-                // Nobody waits only if the run is gone already.
-                drop(done.send(played));
-            })
-            .map_err(TrafficError::Thread)?;
-        Ok(FlowsThread {
-            stop: Some(stop),
-            finished: Some(finished),
-            threads: Some((thread, writer)),
-        })
-    }
-}
-
-/// The flows' thread and the rows' writer, running.
-#[derive(Debug)]
-pub struct FlowsThread {
-    stop: Option<oneshot::Sender<()>>,
-    /// The flows' result, until it is taken.
-    finished: Option<oneshot::Receiver<Result<(), TrafficError>>>,
-    threads: Option<(std::thread::JoinHandle<()>, Writer)>,
-}
-
-impl FlowsThread {
-    /// Waits until both threads have ended, and the writer's result.
-    async fn join(&mut self) -> Result<(), TrafficError> {
-        let Some((flows, writer)) = self.threads.take() else {
-            return Ok(());
-        };
-        tokio::task::spawn_blocking(move || {
-            flows
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            writer.join()
-        })
-        .await
-        .map_err(TrafficError::Task)?
-        .map_err(TrafficError::Rows)
-    }
-}
-
-impl Running for FlowsThread {
-    async fn failed(&mut self) -> TrafficError {
-        let Some(finished) = self.finished.as_mut() else {
-            return future::pending().await;
-        };
-        // Only a failure ends the flows before they are stopped.
-        let Ok(Err(error)) = finished.await else {
-            self.finished = None;
-            return future::pending().await;
-        };
-        self.finished = None;
-        if matches!(error, TrafficError::WriterGone) {
-            // The writer failed first: its own error says why.
-            return self.join().await.err().unwrap_or(error);
-        }
-        error
-    }
-
-    async fn stop(mut self) -> Result<(), TrafficError> {
-        if let Some(stop) = self.stop.take()
-            && stop.send(()).is_err()
-        {
-            debug!("the flows' thread had ended on a failure");
-        }
-        let played = match self.finished.take() {
-            Some(finished) => finished.await.unwrap_or(Ok(())),
-            None => Ok(()),
-        };
-        let written = self.join().await;
-        match played {
-            Err(TrafficError::WriterGone) | Ok(()) => written,
-            Err(error) => Err(error),
-        }
+        Ok(Threaded::spawn("flows", writer, move || async move {
+            play(&flows, &sockets, &rows, Instant::from_std(start)).await
+        })?)
     }
 }
 
@@ -826,19 +731,30 @@ pub enum TrafficError {
     WriterGone,
     /// The flows' rows could not be written.
     #[error("writing the flows' rows")]
-    Rows(#[source] RowsError),
+    Rows(#[source] CsvError),
     /// The run's record could not be written.
     #[error("recording the run's start")]
     Output(#[source] OutputError),
-    /// The flows' thread could not start.
-    #[error("starting the flows' thread")]
-    Thread(#[source] io::Error),
-    /// The flows' runtime could not be built.
-    #[error("building the flows' runtime")]
-    Runtime(#[source] io::Error),
-    /// Waiting for the threads failed.
-    #[error("waiting for the flows' threads")]
-    Task(#[source] tokio::task::JoinError),
+    /// The flows' thread failed.
+    #[error("the flows' thread")]
+    Thread(#[source] ThreadFailure),
+}
+
+impl From<ThreadFailure> for TrafficError {
+    fn from(failure: ThreadFailure) -> Self {
+        match failure {
+            ThreadFailure::Writer(e) => Self::Rows(e),
+            failure @ (ThreadFailure::Spawn(_)
+            | ThreadFailure::Runtime(_)
+            | ThreadFailure::Task(_)) => Self::Thread(failure),
+        }
+    }
+}
+
+impl WorkError for TrafficError {
+    fn is_writer_gone(&self) -> bool {
+        matches!(self, Self::WriterGone)
+    }
 }
 
 impl From<WriterGone> for TrafficError {
@@ -847,8 +763,8 @@ impl From<WriterGone> for TrafficError {
     }
 }
 
-impl From<RowsError> for TrafficError {
-    fn from(error: RowsError) -> Self {
+impl From<CsvError> for TrafficError {
+    fn from(error: CsvError) -> Self {
         Self::Rows(error)
     }
 }
@@ -864,9 +780,7 @@ impl TrafficError {
             Self::WriterGone => "rows-writer-gone",
             Self::Rows(e) => e.kind(),
             Self::Output(e) => e.kind(),
-            Self::Thread(_) => "thread",
-            Self::Runtime(_) => "runtime",
-            Self::Task(_) => "task",
+            Self::Thread(e) => e.kind(),
         }
     }
 }

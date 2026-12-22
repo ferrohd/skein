@@ -29,8 +29,9 @@
 //! Each event is logged once done, with the run's time and how late it started; a power event also
 //! with how long it took and when its node went off and came on the air. What link events do is a
 //! function of the time, so link events at one time take effect together: the first of them sets
-//! the links they all change, and logs how many. An event that fails ends the play, as a failed
-//! link update does.
+//! the links they all change, and logs how many. The same goes into the run's `events.csv`, a row
+//! per event and per jammer's end ([`EventLog`], ADR-111). An event that fails ends the play, as a
+//! failed link update or a row that cannot be written does.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
@@ -52,6 +53,11 @@ use super::ports::{Air, Containers, Links, PortError, Radar, Radios};
 use crate::scenario::{
     Action, EudChange, EudLink, Event, EventKind, JamLength, PowerChange, Timeline,
 };
+
+pub use self::log::{EventLog, EventLogError};
+use self::log::{EventRow, Note};
+
+mod log;
 
 /// What the events act on besides the medium: the radios, the EUD links, the radar, the
 /// containers, and the testbed's namespaces and nodes.
@@ -185,16 +191,17 @@ fn cues(timeline: &Timeline) -> Vec<Cue> {
 
 /// Plays `timeline` from `start`, the run's t = 0: every [`UPDATE_PERIOD`] the links' changes,
 /// and each event at its time, or at its node's turn. A tick missed while the loop was busy is
-/// skipped, not made up; an event that comes late is done at once. Returns only when an update or
-/// an event fails.
+/// skipped, not made up; an event that comes late is done at once. Each event done, and each
+/// jammer's end, is a row of `log`. Returns only when an update, an event or a row fails.
 ///
 /// # Errors
-/// [`PlayError`]: the first link update or event that fails.
+/// [`PlayError`]: the first link update, event or row that fails.
 pub async fn play<A, R, L, D, C>(
     air: &mut A,
     links: &mut LinkUpdates,
     timeline: &Timeline,
     targets: Targets<'_, R, L, D, C>,
+    log: &mut EventLog,
     start: Instant,
 ) -> Result<Infallible, PlayError>
 where
@@ -221,6 +228,7 @@ where
         radar,
         namespaces,
         nodes,
+        log,
         start,
         waiting: BTreeMap::new(),
         underway: BTreeMap::new(),
@@ -295,6 +303,7 @@ struct Stage<'a, A, R, L, D> {
     radar: &'a mut D,
     namespaces: &'a [NetnsFd],
     nodes: &'a [NodeBed],
+    log: &'a mut EventLog,
     start: Instant,
     /// The events waiting for their node's turn, in the order they came.
     waiting: BTreeMap<NodeId, VecDeque<Event>>,
@@ -329,12 +338,19 @@ where
 
     /// Does `cue`; returns the job it started, if it did.
     async fn cue(&mut self, cue: Cue) -> Result<Started, PlayError> {
-        let late_ms = self.now().saturating_sub(cue.at()).as_millis();
+        let late = self.now().saturating_sub(cue.at());
+        let late_ms = late.as_millis();
         let event = match cue {
             Cue::JamEnds { at, node, band } => {
                 let links = self.set_links_at(at).await.map_err(PlayError::Links)?;
                 let t_s = at.as_secs_f64();
                 info!(t_s, late_ms, kind = %EventKind::JamBand, %node, %band, links, "jammer ends");
+                let row = EventRow {
+                    links: Some(links),
+                    note: Some(Note::End),
+                    ..EventRow::jam_end(at, node, band, late)
+                };
+                self.record(row).await?;
                 return Ok(None);
             }
             Cue::Event(event) => event,
@@ -349,10 +365,15 @@ where
         let t_s = event.at.as_secs_f64();
         let kind = event.action.kind();
         let failed = |source| PlayError::Event { event, source };
-        match event.action {
+        let row = EventRow::of(event.action, event.at, late);
+        let row = match event.action {
             Action::Link { .. } | Action::Jam { .. } => {
                 let links = self.set_links_at(event.at).await.map_err(failed)?;
                 info!(t_s, late_ms, %kind, event = %event.action, links, "event");
+                EventRow {
+                    links: Some(links),
+                    ..row
+                }
             }
             Action::Eud { node, change } => {
                 let link = match change {
@@ -363,6 +384,7 @@ where
                 let end = EudVeth::new(node, link).eud_end();
                 self.eud_links.set_state(end, netns).await.map_err(failed)?;
                 info!(t_s, late_ms, %kind, event = %event.action, "event");
+                row
             }
             Action::Uplink { .. } => {
                 info!(
@@ -373,11 +395,21 @@ where
                     placeholder = "the gateways have no WAN until S6.01",
                     "event"
                 );
+                EventRow {
+                    note: Some(Note::Placeholder),
+                    ..row
+                }
             }
             // They take their turn on their node.
-            Action::Power { .. } | Action::Radar { .. } => {}
-        }
+            Action::Power { .. } | Action::Radar { .. } => return Ok(None),
+        };
+        self.record(row).await?;
         Ok(None)
+    }
+
+    /// Writes `row` into the run's `events.csv`.
+    async fn record(&mut self, row: EventRow) -> Result<(), PlayError> {
+        self.log.record(row).await.map_err(PlayError::EventLog)
     }
 
     /// The end of `node`'s job: its turn goes on, or the job's failure ends the play.
@@ -418,7 +450,7 @@ where
                 continue;
             };
             let Some((&step, rest)) = underway.steps.split_first() else {
-                self.log_done(&underway);
+                self.log_done(&underway).await?;
                 continue;
             };
             underway.steps = rest;
@@ -489,28 +521,39 @@ where
         Ok(at)
     }
 
-    /// Logs an event that took its turn, once done.
-    fn log_done(&self, underway: &Underway) {
+    /// Logs an event that took its turn, once done, and writes its row.
+    async fn log_done(&mut self, underway: &Underway) -> Result<(), PlayError> {
         let event = underway.event;
         let t_s = event.at.as_secs_f64();
-        let late_ms = underway.began.saturating_sub(event.at).as_millis();
+        let late = underway.began.saturating_sub(event.at);
+        let late_ms = late.as_millis();
         let kind = event.action.kind();
-        match event.action {
+        let row = EventRow::of(event.action, event.at, late);
+        let row = match event.action {
             Action::Radar { node } => {
                 let radio = Radio::new(node, Band::Mesh5);
                 info!(t_s, late_ms, %kind, event = %event.action, %radio, "event");
+                row
             }
             Action::Power { .. }
             | Action::Uplink { .. }
             | Action::Eud { .. }
             | Action::Link { .. }
             | Action::Jam { .. } => {
-                let took_ms = self.now().saturating_sub(underway.began).as_millis();
+                let took = self.now().saturating_sub(underway.began);
+                let took_ms = took.as_millis();
                 let off_s = underway.off.map(|off| off.as_secs_f64());
                 let on_s = underway.on.map(|on| on.as_secs_f64());
                 info!(t_s, late_ms, took_ms, off_s, on_s, %kind, event = %event.action, "event");
+                EventRow {
+                    took: Some(took),
+                    off: underway.off,
+                    on: underway.on,
+                    ..row
+                }
             }
-        }
+        };
+        self.record(row).await
     }
 
     /// Sets the links that changed by `t`; returns how many directions it set.
@@ -564,7 +607,13 @@ pub enum PlayError {
     },
     /// The run's traffic failed (ADR-110).
     #[error("the run's traffic")]
-    Traffic(#[source] super::traffic::TrafficError),
+    Traffic(#[from] super::traffic::TrafficError),
+    /// The run's metrics failed (ADR-111).
+    #[error("the run's metrics")]
+    Metrics(#[from] super::metrics::MetricsError),
+    /// The run's events could not be written (ADR-111).
+    #[error("the run's events")]
+    EventLog(#[source] EventLogError),
 }
 
 impl PlayError {
@@ -576,6 +625,8 @@ impl PlayError {
             Self::NotInTheTestbed(_) => "event-target-missing",
             Self::Event { .. } => "event-failed",
             Self::Traffic(_) => "traffic-failed",
+            Self::Metrics(_) => "metrics-failed",
+            Self::EventLog(_) => "event-log-failed",
         }
     }
 }

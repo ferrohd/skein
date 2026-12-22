@@ -16,15 +16,21 @@ logged it, and before the next one changes it:
 A station's signal is the SNR skein-sim sets plus wmediumd's noise level, -91 dBm (ADR-101): the SNRs are those of
 `skein-sim check --links --at`, which applies the events in force then.
 
+The run's directory shows the same (ADR-111): events.csv holds each event as played, and the metrics hold the stations'
+signals through the degradation and the jammer, node 4 unheard at node 1 through the cut, and node 4's mesh5 on another
+channel after the radar.
+
 params: scenario (the run, held until the test stops it), nodeConfig (the node system's /etc/skein, for check).
 """
 
+import csv
 import re
 import shlex
 from collections.abc import Callable
 from datetime import timedelta
 
 UNIT = "skein-sim-run"
+RUNS = "/var/lib/skein-sim/runs/sim-events"
 NODES = (1, 4)
 # wmediumd's NOISE_LEVEL (wmediumd.h): a frame's signal is its link's SNR plus it.
 NOISE_LEVEL_DBM = -91
@@ -122,6 +128,10 @@ def signals(expected: dict[tuple[int, int], int]) -> Callable[[], bool]:
     )
 
 
+def rows(path: str) -> list[dict[str, str]]:
+    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+
+
 def carrier(node: int) -> str:
     """The carrier of a node's EUD port: "1", "0", or nothing when it cannot be read."""
     return maybe_inside(node, "cat /sys/class/net/usb0/carrier").strip()
@@ -134,6 +144,8 @@ with subtest("a run with events starts, and both nodes peer on mesh24 at the bud
     machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
     plain = {(1, 4): snr("mesh24", 1, 4, 0), (4, 1): snr("mesh24", 4, 1, 0)}
     wait_for(signals(plain), timeout=timedelta(seconds=19))
+    (run,) = machine.succeed(f"ls {RUNS}").split()
+    run = f"{RUNS}/{run}"
 
 with subtest("link_degrade at 20 s: both directions of 1–4 on mesh24 lose its 10 dB"):
     degraded = {(1, 4): snr("mesh24", 1, 4, 20), (4, 1): snr("mesh24", 4, 1, 20)}
@@ -185,6 +197,77 @@ with subtest("radar at 105 s: node 4 detects radar on mesh5's channel, 132 (5660
     channels = machine.succeed("ip netns exec skein-1 iw phy skein-1-mesh5 channels")
     assert re.search(r"\* 5660 MHz [^*]*DFS state: available", channels), channels
     machine.log(state())
+
+with subtest("events.csv: a row per event as played, and one for the jammer's end (ADR-111)"):
+    played = [
+        (r["t_s"], r["kind"], r["node"], r["peer"], r["band"], r["links"], r["note"]) for r in rows(f"{run}/events.csv")
+    ]
+    assert played == [
+        ("20.000000", "link_degrade", "1", "4", "mesh24", "2", ""),
+        ("30.000000", "link_restore", "1", "4", "mesh24", "2", ""),
+        # The restore set the jammer's links too: link events at one time take effect together (ADR-107).
+        ("30.000000", "jam_band", "1", "", "mesh24", "0", ""),
+        ("45.000000", "jam_band", "1", "", "mesh24", "1", "end"),
+        ("50.000000", "eud_detach", "1", "", "", "", ""),
+        ("60.000000", "eud_attach", "1", "", "", "", ""),
+        ("65.000000", "uplink_unreachable", "1", "", "", "", "placeholder"),
+        ("66.000000", "uplink_down", "1", "", "", "", "placeholder"),
+        ("67.000000", "uplink_up", "1", "", "", "", "placeholder"),
+        ("75.000000", "link_cut", "1", "4", "", "4", ""),
+        ("90.000000", "link_restore", "1", "4", "", "4", ""),
+        ("105.000000", "radar", "4", "", "mesh5", "", ""),
+    ], played
+    assert all(int(r["late_ms"]) < 1000 for r in rows(f"{run}/events.csv")), machine.succeed(f"cat {run}/events.csv")
+
+with subtest("the metrics: each mesh24 station's signal is the budget's through the degradation and the jammer"):
+    station_rows = rows(f"{run}/metrics/stations.csv")
+
+    def signals_between(start: float, end: float) -> dict[tuple[int, int], set[int]]:
+        """The signals of each (sender, receiver) on mesh24 in the rows from `start` to `end` s, peers alone."""
+        seen: dict[tuple[int, int], set[int]] = {}
+        for r in station_rows:
+            if r["band"] == "mesh24" and r["plink"] == "ESTAB" and start <= float(r["t_s"]) < end:
+                seen.setdefault((int(r["station_node"]), int(r["node"])), set()).add(int(r["signal_dbm"]))
+        return seen
+
+    # A second's margin after each change: a station's signal is that of the last frame it sent.
+    for (start, end), expected in (((8, 20), plain), ((22, 30), degraded), ((32, 45), jammed), ((47, 50), plain)):
+        seen = signals_between(start, end)
+        wanted = {link: {snr + NOISE_LEVEL_DBM} for link, snr in expected.items()}
+        assert seen == wanted, (start, end, seen, wanted)
+
+with subtest("the metrics: through the cut node 4 goes unheard at node 1, and is heard again after the restore"):
+
+    def unheard(start: float, end: float) -> tuple[list[int], list[int]]:
+        """Node 4 at node 1 on mesh24 from `start` to `end` s: batman's last seen, mac80211's inactive time (ms)."""
+        last_seen = [
+            int(r["last_seen_ms"])
+            for r in rows(f"{run}/metrics/neighbours.csv")
+            if (r["node"], r["neighbour_node"], r["band"]) == ("1", "4", "mesh24") and start <= float(r["t_s"]) < end
+        ]
+        inactive = [
+            int(r["inactive_ms"])
+            for r in station_rows
+            if (r["node"], r["station_node"], r["band"]) == ("1", "4", "mesh24") and start <= float(r["t_s"]) < end
+        ]
+        return last_seen, inactive
+
+    # Cut from 75 s to 90 s: at its end, nothing heard for about 14 s; mesh_max_inactivity (30 s) keeps the station.
+    for unheard_for in unheard(88, 90):
+        assert unheard_for and min(unheard_for) >= 10_000, unheard(70, 100)
+    for heard in unheard(93, 100):
+        assert heard and max(heard) < 3_000, unheard(70, 100)
+
+with subtest("the metrics: the radar moves node 4's mesh5 off 5660 MHz"):
+    channels = [
+        (float(r["t_s"]), int(r["frequency_mhz"]))
+        for r in rows(f"{run}/metrics/interfaces.csv")
+        if (r["node"], r["band"]) == ("4", "mesh5") and r["frequency_mhz"]
+    ]
+    assert {mhz for t, mhz in channels if 60 <= t < 105} == {5660}, channels
+    after = {mhz for t, mhz in channels if t >= 107}
+    assert after and 5660 not in after and all(5170 <= mhz <= 5730 for mhz in after), channels
+    machine.log(f"node 4's mesh5 after the radar: {sorted(after)} MHz")
 
 with subtest("stopping the run removes the testbed"):
     machine.succeed(f"systemctl stop {UNIT}")

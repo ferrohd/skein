@@ -36,7 +36,7 @@ use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
 use super::air::LinkUpdates;
-use super::events::{PlayError, Targets, play};
+use super::events::{EventLog, PlayError, Targets, play};
 use super::netns::NetnsFd;
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
@@ -338,13 +338,15 @@ where
 {
     /// What completes if the medium stops while the testbed is up, and the play of the run from
     /// `start`, its t = 0 (ADR-105): the links following the nodes and the events at their times,
-    /// which returns only if an update or an event fails ([`play`]).
-    pub fn hold_from(
-        &mut self,
+    /// each written into `log`, which returns only if an update, an event or a row fails
+    /// ([`play`]).
+    pub fn hold_from<'a>(
+        &'a mut self,
         start: Instant,
+        log: &'a mut EventLog,
     ) -> (
-        &mut MediumWatch,
-        impl Future<Output = Result<Infallible, PlayError>> + Send + '_,
+        &'a mut MediumWatch,
+        impl Future<Output = Result<Infallible, PlayError>> + Send + 'a,
     ) {
         let Self {
             ports,
@@ -364,7 +366,7 @@ where
             namespaces: &built.namespaces,
             nodes,
         };
-        let played = play(&mut built.medium, links, events, targets, start);
+        let played = play(&mut built.medium, links, events, targets, log, start);
         (medium, played)
     }
 

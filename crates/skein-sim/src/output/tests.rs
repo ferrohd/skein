@@ -74,7 +74,7 @@ fn the_start_and_the_ending_are_added_to_the_record_and_nothing_is_left_aside() 
         })
         .collect();
     files.sort();
-    assert_eq!(files, ["flows", "run.toml", "scenario.toml"]);
+    assert_eq!(files, ["flows", "metrics", "run.toml", "scenario.toml"]);
 }
 
 #[test]

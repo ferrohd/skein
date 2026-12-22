@@ -50,7 +50,7 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
             sent: Some(ms(10_000)),
         },
     ] {
-        rows.send(FlowIndex(0), row).await.expect("taken");
+        rows.send(0, row).await.expect("taken");
     }
     rows.flush().await.expect("taken");
     for row in [
@@ -79,7 +79,7 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
             reason: Some("reset"),
         },
     ] {
-        rows.send(FlowIndex(1), row).await.expect("taken");
+        rows.send(1, row).await.expect("taken");
     }
     drop(rows);
     writer.join().expect("written");
@@ -120,7 +120,7 @@ fn a_file_that_exists_is_never_written_over() {
     fs::write(&earlier, "an earlier run's").expect("written");
     let refused = start(dir.path(), &plans());
     assert!(
-        matches!(&refused, Err(RowsError::Io { path, .. }) if *path == earlier),
+        matches!(&refused, Err(CsvError::Io { path, .. }) if *path == earlier),
         "{refused:?}"
     );
     assert_eq!(

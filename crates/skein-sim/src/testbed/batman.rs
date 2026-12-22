@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! batman-adv over generic netlink (07 §6.2, ADR-111): the best route to each originator and the
+//! neighbours of a mesh interface, read-only. The numbers are those of batman-adv's
+//! `include/uapi/linux/batman_adv.h` (the pinned 2026.4, checked by compiling against it). Skein
+//! runs `BATMAN_V` (04 §5): a throughput is batman's estimate, which it keeps in multiples of
+//! 100 kbit/s and puts in its replies in kbit/s (`batadv_v_neigh_dump_neigh`,
+//! `batadv_v_orig_dump_subentry`: `throughput * 100`). A reply is checked once, here, and becomes
+//! typed values; a hard interface's name is a band's, as Skein names its mesh interfaces (07,
+//! ADR-085).
+//!
+//! This module becomes a crate of its own when the first daemon needs batman-adv's netlink too.
+
+use std::time::Duration;
+
+use skein_common::identity::MacAddress;
+use skein_common::name::UnknownName;
+use skein_common::regulatory::Band;
+use thiserror::Error;
+
+use super::genl::{Attribute, Family, Message, Reader, ReplyError};
+
+/// batman-adv's generic netlink family and its version (`batadv_netlink_family`).
+const BATADV_FAMILY: &str = "batadv";
+const BATADV_VERSION: u8 = 1;
+/// `BATADV_CMD_GET_ORIGINATORS`.
+const BATADV_CMD_GET_ORIGINATORS: u8 = 8;
+/// `BATADV_CMD_GET_NEIGHBORS`.
+const BATADV_CMD_GET_NEIGHBORS: u8 = 9;
+/// `BATADV_ATTR_MESH_IFINDEX` (u32): the mesh interface asked about.
+const BATADV_ATTR_MESH_IFINDEX: u16 = 3;
+/// `BATADV_ATTR_HARD_IFNAME` (string): the interface an entry goes out of.
+const BATADV_ATTR_HARD_IFNAME: u16 = 7;
+/// `BATADV_ATTR_ORIG_ADDRESS` (6 bytes).
+const BATADV_ATTR_ORIG_ADDRESS: u16 = 9;
+/// `BATADV_ATTR_FLAG_BEST` (flag): the route batman uses.
+const BATADV_ATTR_FLAG_BEST: u16 = 22;
+/// `BATADV_ATTR_LAST_SEEN_MSECS` (u32).
+const BATADV_ATTR_LAST_SEEN_MSECS: u16 = 23;
+/// `BATADV_ATTR_NEIGH_ADDRESS` (6 bytes).
+const BATADV_ATTR_NEIGH_ADDRESS: u16 = 24;
+/// `BATADV_ATTR_THROUGHPUT` (u32, kbit/s).
+const BATADV_ATTR_THROUGHPUT: u16 = 26;
+
+/// `batadv`.
+#[derive(Debug)]
+pub(super) struct Batadv;
+
+impl Family for Batadv {
+    const NAME: &'static str = BATADV_FAMILY;
+    const VERSION: u8 = BATADV_VERSION;
+}
+
+/// A throughput as batman estimates it, in kbit/s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Throughput(u32);
+
+impl Throughput {
+    /// From batman's value, in kbit/s.
+    #[must_use]
+    pub const fn from_kbps(kbps: u32) -> Self {
+        Self(kbps)
+    }
+
+    /// In kbit/s.
+    #[must_use]
+    pub const fn kbps(self) -> u32 {
+        self.0
+    }
+}
+
+/// The best route to an originator: through which neighbour, out of which band's interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Route {
+    /// The originator: a node's primary address.
+    pub originator: MacAddress,
+    /// The neighbour it goes through.
+    pub next_hop: MacAddress,
+    /// The interface it goes out of.
+    pub band: Band,
+    /// batman's estimate of its throughput.
+    pub throughput: Throughput,
+    /// How long ago the originator was last heard through this neighbour.
+    pub last_seen: Duration,
+}
+
+/// A neighbour batman hears (ELP), on one interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Neighbour {
+    /// Its address on that band.
+    pub address: MacAddress,
+    /// The interface it is heard on.
+    pub band: Band,
+    /// batman's estimate of the throughput to it.
+    pub throughput: Throughput,
+    /// How long ago it was last heard.
+    pub last_seen: Duration,
+}
+
+/// `BATADV_CMD_GET_ORIGINATORS` of the mesh interface at `mesh` (a dump).
+pub(super) fn originators(mesh: u32) -> Message<Batadv> {
+    Message::new(
+        BATADV_CMD_GET_ORIGINATORS,
+        vec![Attribute::U32(BATADV_ATTR_MESH_IFINDEX, mesh)],
+    )
+}
+
+/// `BATADV_CMD_GET_NEIGHBORS` of the mesh interface at `mesh` (a dump).
+pub(super) fn neighbours(mesh: u32) -> Message<Batadv> {
+    Message::new(
+        BATADV_CMD_GET_NEIGHBORS,
+        vec![Attribute::U32(BATADV_ATTR_MESH_IFINDEX, mesh)],
+    )
+}
+
+/// The best routes of an originators dump's `replies`, in their order; the other entries are left
+/// out.
+pub(super) fn best_routes(replies: &[Message<Batadv>]) -> Result<Vec<Route>, BatmanError> {
+    let mut routes = Vec::new();
+    for reply in replies {
+        let entry = Reader::of(reply, BATADV_CMD_GET_ORIGINATORS)?;
+        if !entry.has(BATADV_ATTR_FLAG_BEST) {
+            continue;
+        }
+        routes.push(Route {
+            originator: entry.required(BATADV_ATTR_ORIG_ADDRESS, Reader::address)?,
+            next_hop: entry.required(BATADV_ATTR_NEIGH_ADDRESS, Reader::address)?,
+            band: band(&entry)?,
+            throughput: throughput(&entry)?,
+            last_seen: last_seen(&entry)?,
+        });
+    }
+    Ok(routes)
+}
+
+/// The neighbours of a neighbours dump's `replies`, in their order.
+pub(super) fn neighbours_of(replies: &[Message<Batadv>]) -> Result<Vec<Neighbour>, BatmanError> {
+    replies
+        .iter()
+        .map(|reply| {
+            let entry = Reader::of(reply, BATADV_CMD_GET_NEIGHBORS)?;
+            Ok(Neighbour {
+                address: entry.required(BATADV_ATTR_NEIGH_ADDRESS, Reader::address)?,
+                band: band(&entry)?,
+                throughput: throughput(&entry)?,
+                last_seen: last_seen(&entry)?,
+            })
+        })
+        .collect()
+}
+
+/// Why a batman-adv reply is not what the request asked for.
+#[derive(Debug, Error)]
+pub enum BatmanError {
+    /// A reply that lacks something, or holds it in another form.
+    #[error("batman-adv's reply")]
+    Reply(#[from] ReplyError),
+    /// A hard interface whose name is not a band's.
+    #[error("a hard interface that is not a band's")]
+    Interface(#[source] UnknownName),
+}
+
+impl BatmanError {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Reply(_) => "batman-reply",
+            Self::Interface(_) => "batman-interface-unknown",
+        }
+    }
+}
+
+/// The band of an entry's hard interface, whose name is the band's.
+fn band(entry: &Reader<'_>) -> Result<Band, BatmanError> {
+    let name = entry.required(BATADV_ATTR_HARD_IFNAME, Reader::text)?;
+    name.parse().map_err(BatmanError::Interface)
+}
+
+fn last_seen(entry: &Reader<'_>) -> Result<Duration, BatmanError> {
+    let ms = entry.required(BATADV_ATTR_LAST_SEEN_MSECS, Reader::u32)?;
+    Ok(Duration::from_millis(u64::from(ms)))
+}
+
+fn throughput(entry: &Reader<'_>) -> Result<Throughput, BatmanError> {
+    Ok(Throughput(
+        entry.required(BATADV_ATTR_THROUGHPUT, Reader::u32)?,
+    ))
+}
+
+#[cfg(test)]
+mod tests;

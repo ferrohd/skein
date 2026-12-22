@@ -8,7 +8,9 @@
 //! - `scenario.toml`: the scenario file as run;
 //! - `run.toml`: the run's scenario, seed, size and duration, skein-sim's version, when its t = 0
 //!   was (UTC), and how it ended; the last two are added when they happen;
-//! - `flows/<name>.csv`: each flow's rows (ADR-110).
+//! - `flows/<name>.csv`: each flow's rows (ADR-110);
+//! - `metrics/*.csv`: every node's state each second (ADR-111);
+//! - `events.csv`: the events as played (ADR-111).
 //!
 //! A directory that exists and is not empty is refused, so a run never writes over another's.
 //! `run.toml` is replaced whole each time (written aside, then renamed), so a reader never sees
@@ -29,6 +31,10 @@ pub const RUNS_DIR: &str = "/var/lib/skein-sim/runs";
 
 /// The flows' CSV files, in the run's directory.
 const FLOWS: &str = "flows";
+/// The metrics' CSV files.
+const METRICS: &str = "metrics";
+/// The events as played.
+const EVENTS: &str = "events.csv";
 /// The run's record.
 const RUN_TOML: &str = "run.toml";
 /// The scenario as run.
@@ -84,8 +90,9 @@ impl RunDir {
             Err(source) => return Err(OutputError::io("read", &path, source)),
         }
         let dir = Self { path };
-        let flows = dir.flows();
-        fs::create_dir_all(&flows).map_err(|e| OutputError::io("create", &flows, e))?;
+        for sub in [dir.flows(), dir.metrics()] {
+            fs::create_dir_all(&sub).map_err(|e| OutputError::io("create", &sub, e))?;
+        }
         let copy = dir.path.join(SCENARIO_TOML);
         fs::copy(scenario, &copy).map_err(|e| OutputError::io("copy the scenario to", &copy, e))?;
         dir.write(&RunRecord {
@@ -110,6 +117,18 @@ impl RunDir {
     #[must_use]
     pub fn flows(&self) -> PathBuf {
         self.path.join(FLOWS)
+    }
+
+    /// Where the metrics' CSV files go.
+    #[must_use]
+    pub fn metrics(&self) -> PathBuf {
+        self.path.join(METRICS)
+    }
+
+    /// The file of the events as played.
+    #[must_use]
+    pub fn events(&self) -> PathBuf {
+        self.path.join(EVENTS)
     }
 
     /// Records the run's t = 0, `start`, in `run.toml`.
