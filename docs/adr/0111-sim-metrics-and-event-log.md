@@ -21,8 +21,9 @@ Owner decisions while planning S2.11, and item 2's stations while implementing i
      `batman_adv.h`. It moves into a crate of its own when the first daemon needs it.
    - **Stations:** `NL80211_CMD_GET_STATION`'s dump and the attributes the files hold. `wl-nl80211` (0.9, and
      `netlink-packet-nl80211` up to 1.0.0-rc4) reads `NL80211_STA_INFO_AIRTIME_LINK_METRIC` as a u16, where the kernel
-     puts a u32 (`nl80211_send_station`), so it refuses every mesh station. The fix is offered upstream; skein-sim goes
-     back to the crate once a release it can use reads mesh stations.
+     puts a u32 (`nl80211_send_station`), so it refuses every mesh station. The fix is offered upstream
+     ([rust-netlink/netlink-packet-nl80211#9](https://github.com/rust-netlink/netlink-packet-nl80211/pull/9)); skein-sim
+     goes back to the crate once a release it can use reads mesh stations.
 3. **No survey in the simulator:** hwsim's is invented (`mac80211_hwsim_get_survey`: noise −92 dBm, an eighth of the
    time busy). A channel's busy time comes from the airtime accounting (S2.12).
 4. **The services' `/metrics` come with the first service that serves them,** radiod with S3.01 (#283), not in S2.11:
@@ -120,5 +121,6 @@ Owner decisions while planning S2.11, and item 2's stations while implementing i
     `events.csv`; `mesh-3` checks node 1's route to node 7 through node 4; `sim-power` checks the power events'
     times in `events.csv`.
 - **Upstream:** a fix for `netlink-packet-nl80211`: `NL80211_STA_INFO_AIRTIME_LINK_METRIC` read as a u32, with a test
-  from the captured mesh station.
+  from the captured mesh station
+  ([rust-netlink/netlink-packet-nl80211#9](https://github.com/rust-netlink/netlink-packet-nl80211/pull/9)).
 - **Docs:** 08 §2.1, §2.6, §4; 12 §5 (S2.11); ADR-110 is marked.
