@@ -4,7 +4,11 @@
 //! The containers port with NixOS's `container@` template (ADR-090, ADR-098). Per node: the
 //! template's configuration and a fresh root holding the node's `/persist/skein` files, written in
 //! full or not at all; then the instance started over D-Bus (ADR-097); on removal the instance
-//! stopped, then its files removed.
+//! stopped, then its files removed. During a run (ADR-108) a node shuts down as a stop of its
+//! instance, and crashes as a kill of every process in its container: the template restarts an
+//! instance that fails (`Restart=on-failure`), so the kill is followed by a stop, which cancels
+//! that restart, and by a reset of its failed state, so its start rate limit never refuses the
+//! next boot.
 //!
 //! The template (`nixos/modules/virtualisation/nixos-containers.nix`) reads `<config>/<name>.conf`
 //! as the environment of `container@<name>` and runs `systemd-nspawn` on the root `<state>/<name>`.
@@ -161,6 +165,22 @@ impl<U: Units + Sync> Containers for NodeContainers<U> {
         let node = container.node;
         self.units.start(Unit::Container(node)).await?;
         debug!(%node, "container booted");
+        Ok(())
+    }
+
+    async fn shut_down(&self, container: &PreparedContainer) -> Result<(), PortError> {
+        let node = container.node;
+        self.units.stop(Unit::Container(node)).await?;
+        debug!(%node, "container shut down");
+        Ok(())
+    }
+
+    async fn crash(&self, container: &PreparedContainer) -> Result<(), PortError> {
+        let unit = Unit::Container(container.node);
+        self.units.kill_container(container.node).await?;
+        self.units.stop(unit).await?;
+        self.units.reset_failed(unit).await?;
+        debug!(node = %container.node, "container crashed");
         Ok(())
     }
 

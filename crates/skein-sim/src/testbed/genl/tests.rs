@@ -93,6 +93,26 @@ fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_
 }
 
 #[tokio::test]
+async fn each_nodes_radios_have_a_socket_of_their_own_which_their_destruction_closes() {
+    let node = |n| NodeId::new(n).expect("test node ID");
+    let mut genl = Genl::default();
+    let opened = |genl: &Genl| genl.sockets.keys().copied().collect::<Vec<_>>();
+    assert_eq!(
+        opened(&genl),
+        [],
+        "a socket opens with its node's first radio"
+    );
+    for n in [4, 1, 4] {
+        genl.socket(node(n)).expect("a generic netlink socket");
+    }
+    assert_eq!(opened(&genl), [node(1), node(4)]);
+    genl.destroy(node(1)).await.expect("closed");
+    assert_eq!(opened(&genl), [node(4)], "another node's radios stay");
+    genl.destroy(node(1)).await.expect("nothing left to close");
+    genl.destroy_all().await.expect("every socket closed");
+}
+
+#[tokio::test]
 async fn a_connection_aborted_as_asked_is_closed_and_one_that_panicked_is_a_failed_task() {
     let aborted = tokio::spawn(std::future::pending::<()>());
     aborted.abort();

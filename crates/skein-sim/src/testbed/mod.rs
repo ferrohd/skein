@@ -40,7 +40,7 @@ pub use containers::{
     CONTAINER_CONFIG_DIR, CONTAINER_GCROOTS_DIR, CONTAINER_PROFILES_DIR, CONTAINER_STATE_DIR,
     ContainerPaths, NodeContainers, PreparedContainer,
 };
-pub use events::{PlayError, Targets, not_yet_played, play};
+pub use events::{PlayError, Targets, play};
 pub use genl::{Genl, NewRadio};
 pub use lifecycle::{
     CleanFailed, Leftovers, Ports, Removal, RemovalFailed, SetupFailed, Step, TeardownFailed, Up,

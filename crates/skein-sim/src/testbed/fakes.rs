@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Fakes of the ports: they record every call, in order, in one log they share, and fail the calls
-//! they are told to. The containers' fake records a call when its future first runs, as the real
-//! port acts only then: of containers booted together, those not waited for record nothing; and
-//! it can hold a call back for a while, or for ever, as a slow write or a boot that never ends.
+//! they are told to, each with the time it came (tokio's clock, paused in the tests that need it).
+//! The containers' fake records a call when its future first runs, as the real port acts only
+//! then: of containers booted together, those not waited for record nothing; and it can hold a
+//! call back for a few turns, for a time, or for ever, as a slow write, a boot that takes seconds,
+//! or one that never ends.
 //! What a fake returns for a step to undo is a token of its own, which only it makes. [`FakeUnits`]
 //! stands for systemd under the adapters.
 
@@ -13,11 +15,13 @@ use std::io;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use skein_common::config::NodeId;
 use skein_common::name::UnknownName;
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
+use tokio::time::Instant;
 
 use super::lifecycle::Ports;
 use super::netns::NetnsFd;
@@ -99,16 +103,26 @@ pub(super) enum Call {
     /// A veth end brought up or down, in the namespace given.
     SetLinkState(Netns, LinkState),
     SimulateRadar(Radio),
+    /// A node's radios destroyed.
+    DestroyNodeRadios(NodeId),
+    /// A node's namespace cleared, with the state of the EUD port it kept, if it has one.
+    ClearNode(Netns, Option<LinkState>),
+    ShutDownContainer(NodeId),
+    CrashContainer(NodeId),
 }
 
-/// The log of the calls, the calls that fail, those held back, and the alarm of the medium
-/// started last.
+/// The log of the calls with their times, the calls that fail, those held back, and the alarm of
+/// the medium started last.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Recorder {
-    calls: Arc<Mutex<Vec<Call>>>,
+    calls: Arc<Mutex<Vec<(Instant, Call)>>>,
     failing: Arc<Vec<Call>>,
     slow: Arc<Vec<Call>>,
     pending: Arc<Vec<Call>>,
+    /// The containers' calls that take a while, and how long, once the clock is past the time
+    /// they were given.
+    lasting: Arc<Vec<(Call, Duration)>>,
+    lasting_after: Option<Instant>,
     alarm: Arc<Mutex<Option<MediumAlarm>>>,
     /// How many link sets the medium takes before it refuses every other.
     sets_taken: Option<usize>,
@@ -137,6 +151,16 @@ impl Recorder {
         Self {
             slow: Arc::new(slow.into_iter().collect()),
             pending: Arc::new(pending.into_iter().collect()),
+            ..self
+        }
+    }
+
+    /// The same, whose containers' `lasting` calls made from now on take their time once made;
+    /// on a paused clock, a setup made at once, now, is not held up.
+    pub(super) fn lasting(self, lasting: impl IntoIterator<Item = (Call, Duration)>) -> Self {
+        Self {
+            lasting: Arc::new(lasting.into_iter().collect()),
+            lasting_after: Some(Instant::now()),
             ..self
         }
     }
@@ -180,6 +204,14 @@ impl Recorder {
 
     /// The calls so far.
     pub(super) fn calls(&self) -> Vec<Call> {
+        self.timed_calls()
+            .into_iter()
+            .map(|(_, call)| call)
+            .collect()
+    }
+
+    /// The calls so far, each with the time it came.
+    pub(super) fn timed_calls(&self) -> Vec<(Instant, Call)> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -190,7 +222,7 @@ impl Recorder {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(call);
+            .push((Instant::now(), call));
         if self.failing.contains(&call) {
             return Err(PortError::Refused(io::Error::other(format!(
                 "{call:?} fails"
@@ -244,6 +276,10 @@ impl Radios for FakeRadios {
         into: &NetnsFd,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
         ready(self.recorder.record(Call::MoveRadio(radio.0, into.netns())))
+    }
+
+    fn destroy(&mut self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send {
+        ready(self.recorder.record(Call::DestroyNodeRadios(node)))
     }
 
     fn destroy_all(self) -> impl Future<Output = Result<(), PortError>> + Send {
@@ -331,6 +367,24 @@ impl Links for FakeLinks {
         ready(
             self.recorder
                 .record(Call::SetLinkState(end.netns(), end.state())),
+        )
+    }
+
+    fn clear_node(
+        &mut self,
+        node: &NetnsFd,
+        eud: Option<VethEnd>,
+    ) -> impl Future<Output = Result<(), PortError>> + Send {
+        if let Some(end) = eud {
+            assert_eq!(
+                (end.netns(), end.state()),
+                (node.netns(), LinkState::Down),
+                "the node's EUD port is kept, down"
+            );
+        }
+        ready(
+            self.recorder
+                .record(Call::ClearNode(node.netns(), eud.map(VethEnd::state))),
         )
     }
 }
@@ -442,6 +496,13 @@ pub(super) struct FakeContainers {
 #[derive(Debug)]
 pub(super) struct FakePrepared(NodeId);
 
+impl FakePrepared {
+    /// Node `node`'s container, as if prepared.
+    pub(super) const fn new(node: NodeId) -> Self {
+        Self(node)
+    }
+}
+
 impl FakeContainers {
     pub(super) fn new(recorder: &Recorder, existing: Vec<NodeId>) -> Self {
         Self {
@@ -450,8 +511,8 @@ impl FakeContainers {
         }
     }
 
-    /// Records `call` when the future runs: after a few turns if it is slow, and then never ends
-    /// if it is pending.
+    /// Records `call` when the future runs: after a few turns if it is slow; then it takes its
+    /// time if it lasts, and never ends if it is pending.
     fn lazily(&self, call: Call) -> impl Future<Output = Result<(), PortError>> + Send + use<> {
         let recorder = self.recorder.clone();
         async move {
@@ -461,6 +522,11 @@ impl FakeContainers {
                 }
             }
             let result = recorder.record(call);
+            let lasts = recorder.lasting.iter().find(|(c, _)| *c == call);
+            let after = recorder.lasting_after.is_some_and(|t| Instant::now() > t);
+            if let Some(&(_, time)) = lasts.filter(|_| after) {
+                tokio::time::sleep(time).await;
+            }
             if recorder.pending.contains(&call) {
                 future::pending::<()>().await;
             }
@@ -483,6 +549,20 @@ impl Containers for FakeContainers {
 
     fn boot(&self, container: &FakePrepared) -> impl Future<Output = Result<(), PortError>> + Send {
         self.lazily(Call::BootContainer(container.0))
+    }
+
+    fn shut_down(
+        &self,
+        container: &FakePrepared,
+    ) -> impl Future<Output = Result<(), PortError>> + Send {
+        self.lazily(Call::ShutDownContainer(container.0))
+    }
+
+    fn crash(
+        &self,
+        container: &FakePrepared,
+    ) -> impl Future<Output = Result<(), PortError>> + Send {
+        self.lazily(Call::CrashContainer(container.0))
     }
 
     fn remove(
@@ -537,6 +617,8 @@ pub(super) enum UnitCall {
     Start(Unit),
     Stop(Unit),
     State(Unit),
+    KillContainer(NodeId),
+    ResetFailed(Unit),
 }
 
 /// Fake systemd: it records every call with which of its `watched` files existed when the call was
@@ -618,6 +700,9 @@ impl FakeUnits {
                 unit,
                 source: UnknownName::of::<ActiveState>("broken"),
             },
+            UnitCall::KillContainer(_) | UnitCall::ResetFailed(_) => {
+                SystemdError::Bus(zbus::Error::Failure(format!("{call:?} fails")))
+            }
         })
     }
 }
@@ -649,5 +734,16 @@ impl Units for FakeUnits {
     fn state(&self, unit: Unit) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send {
         let state = self.state;
         ready(self.record(UnitCall::State(unit)).map(|()| state))
+    }
+
+    fn kill_container(
+        &self,
+        node: NodeId,
+    ) -> impl Future<Output = Result<(), SystemdError>> + Send {
+        ready(self.record(UnitCall::KillContainer(node)))
+    }
+
+    fn reset_failed(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send {
+        ready(self.record(UnitCall::ResetFailed(unit)))
     }
 }

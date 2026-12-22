@@ -5,7 +5,10 @@
 //! uses, and jobs waited for as `systemctl` waits for them. It listens for the manager's
 //! `JobRemoved` signals before it asks for the job, then waits for the signal of its job, whose
 //! result is `done` only if the unit got where it was sent (for a start, past `ExecStartPost` and,
-//! for `Type=notify`, its readiness). The testbed's adapters use it through the [`Units`] port.
+//! for `Type=notify`, its readiness). A node's crash kills its container's init through machined
+//! (`org.freedesktop.machine1`'s `KillMachine`), and resets its unit's failed state
+//! (`ResetFailedUnit`, ADR-108), which are no jobs. The testbed's adapters use it through the
+//! [`Units`] port.
 
 use std::fmt;
 use std::future::Future;
@@ -23,6 +26,10 @@ use super::plan::Netns;
 
 /// The job mode of every job skein-sim asks for: `systemctl`'s default.
 const JOB_MODE: &str = "replace";
+/// `KillMachine`'s target: the machine's leader, its init, as `machinectl kill --kill-whom=leader`.
+const KILL_WHOM: &str = "leader";
+/// `SIGKILL`: 9 on every Linux architecture (`signal(7)`).
+const SIGKILL: i32 = 9;
 /// simhost's wmediumd unit (`nixosModules.simhost`).
 const WMEDIUMD_UNIT: &str = "wmediumd.service";
 /// NixOS's container template (`nixos-containers.nix`); `container@<name>.service` is a
@@ -45,6 +52,9 @@ trait Manager {
 
     fn stop_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
 
+    /// Resets the unit's failed state, and with it its start rate limit.
+    fn reset_failed_unit(&self, name: &str) -> zbus::Result<()>;
+
     /// A job ended, with `result`.
     #[zbus(signal)]
     fn job_removed(
@@ -54,6 +64,16 @@ trait Manager {
         unit: String,
         result: String,
     ) -> zbus::Result<()>;
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.machine1.Manager",
+    default_service = "org.freedesktop.machine1",
+    default_path = "/org/freedesktop/machine1"
+)]
+trait Machines {
+    /// Sends `signal` to the machine's processes `whom` names.
+    fn kill_machine(&self, name: &str, whom: &str, signal: i32) -> zbus::Result<()>;
 }
 
 #[zbus::proxy(
@@ -99,6 +119,23 @@ pub trait Units {
     /// # Errors
     /// A bus error, or [`SystemdError::UnknownState`] for a state this systemd added.
     fn state(&self, unit: Unit) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send;
+
+    /// Kills every process in `node`'s container at once, waiting for nothing: `SIGKILL` to its
+    /// init, whose death takes every other process of its PID namespace. systemd-nspawn, which
+    /// runs it, survives it, cleans up and exits; killed itself, it would leave its runtime
+    /// directory, and the next boot of the container would refuse to start (measured in the VM
+    /// test `sim-power`, 2026-12-22).
+    ///
+    /// # Errors
+    /// A bus error, as when the container does not run.
+    fn kill_container(&self, node: NodeId)
+    -> impl Future<Output = Result<(), SystemdError>> + Send;
+
+    /// Resets `unit`'s failed state and its start rate limit, as `systemctl reset-failed`.
+    ///
+    /// # Errors
+    /// A bus error.
+    fn reset_failed(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send;
 }
 
 /// A connection to systemd on the system bus.
@@ -106,6 +143,7 @@ pub trait Units {
 pub struct Systemd {
     connection: Connection,
     manager: ManagerProxy<'static>,
+    machines: MachinesProxy<'static>,
 }
 
 impl Systemd {
@@ -117,9 +155,11 @@ impl Systemd {
         let connection = Connection::system().await?;
         let manager = ManagerProxy::new(&connection).await?;
         manager.subscribe().await?;
+        let machines = MachinesProxy::new(&connection).await?;
         Ok(Self {
             connection,
             manager,
+            machines,
         })
     }
 
@@ -175,6 +215,19 @@ impl Units for Systemd {
         state
             .parse()
             .map_err(|source| SystemdError::UnknownState { unit, source })
+    }
+
+    async fn kill_container(&self, node: NodeId) -> Result<(), SystemdError> {
+        // The template names the machine after its instance (`--machine`): the node's namespace.
+        let machine = Netns::Node(node).to_string();
+        Ok(self
+            .machines
+            .kill_machine(&machine, KILL_WHOM, SIGKILL)
+            .await?)
+    }
+
+    async fn reset_failed(&self, unit: Unit) -> Result<(), SystemdError> {
+        Ok(self.manager.reset_failed_unit(&unit.to_string()).await?)
     }
 }
 

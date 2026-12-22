@@ -54,9 +54,12 @@ pub trait Radios {
         into: &NetnsFd,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 
-    /// Destroys every radio this port created, wherever it is: a radio cannot be removed by itself
-    /// once it left simhost's namespace (ADR-093), so this is the undo of every [`Self::create`],
-    /// one that failed half way too.
+    /// Destroys the radios this port created for `node`, wherever they are, as a power-off does
+    /// (ADR-108): a node's radios die with a socket of its own; then they can be created again.
+    fn destroy(&mut self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send;
+
+    /// Destroys every radio this port created, wherever it is: the undo of every
+    /// [`Self::create`], one that failed half way too.
     fn destroy_all(self) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
@@ -94,6 +97,15 @@ pub trait Links {
         &mut self,
         end: VethEnd,
         netns: &NetnsFd,
+    ) -> impl Future<Output = Result<(), PortError>> + Send;
+
+    /// Returns a node's namespace `node` to what the setup made in it, as a power-off leaves it
+    /// (ADR-108): every interface removed but the loopback and the node's end of its EUD link,
+    /// `eud`, which goes down as made. Its radios, gone with their interfaces, are not this port's.
+    fn clear_node(
+        &mut self,
+        node: &NetnsFd,
+        eud: Option<VethEnd>,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
@@ -151,6 +163,20 @@ pub trait Containers {
 
     /// Boots a prepared container and waits until it has booted.
     fn boot(
+        &self,
+        container: &Self::Prepared,
+    ) -> impl Future<Output = Result<(), PortError>> + Send;
+
+    /// Shuts a booted container down, as `node_down` (ADR-108): its system's own shutdown, waited
+    /// for. Its files stay, for its next boot.
+    fn shut_down(
+        &self,
+        container: &Self::Prepared,
+    ) -> impl Future<Output = Result<(), PortError>> + Send;
+
+    /// Stops a container at once, as `crash` (ADR-108): every process killed, with no shutdown,
+    /// and nothing restarting it. Its files stay, for its next boot.
+    fn crash(
         &self,
         container: &Self::Prepared,
     ) -> impl Future<Output = Result<(), PortError>> + Send;

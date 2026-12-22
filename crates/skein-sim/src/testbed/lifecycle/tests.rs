@@ -190,7 +190,11 @@ fn step_of(call: Call) -> Step {
         | Call::RemoveContainer(_)
         | Call::ListContainers
         | Call::SetLinkState(..)
-        | Call::SimulateRadar(_) => unreachable!("not a building step: {call:?}"),
+        | Call::SimulateRadar(_)
+        | Call::DestroyNodeRadios(_)
+        | Call::ClearNode(..)
+        | Call::ShutDownContainer(_)
+        | Call::CrashContainer(_) => unreachable!("not a building step: {call:?}"),
     }
 }
 
@@ -393,7 +397,11 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
                 | Call::BootContainer(_)
                 | Call::ListContainers
                 | Call::SetLinkState(..)
-                | Call::SimulateRadar(_)) => unreachable!("{other:?}"),
+                | Call::SimulateRadar(_)
+                | Call::DestroyNodeRadios(_)
+                | Call::ClearNode(..)
+                | Call::ShutDownContainer(_)
+                | Call::CrashContainer(_)) => unreachable!("{other:?}"),
             })
             .collect();
         assert_eq!(reported, expected, "{failing:?}");

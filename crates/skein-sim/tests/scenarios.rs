@@ -204,34 +204,6 @@ fn a_prepared_run_gives_each_node_two_radios_an_eud_link_where_it_has_an_eud_and
 }
 
 #[test]
-fn a_run_with_a_nodes_power_events_is_refused_before_it_touches_simhost() {
-    let run = Scenario::load(&example("mixed"))
-        .expect("valid")
-        .default_run();
-    let prepared = node_system("power-events", DEFAULTS_TOML);
-    let paths = Paths {
-        lock: prepared.node_system.with_file_name("run.lock"),
-        ..prepared
-    };
-    let plan = session::prepare(&run, &paths).expect("prepared");
-    let refused = futures::executor::block_on(session::run(
-        &plan,
-        &paths,
-        Duration::from_secs(1),
-        std::future::pending(),
-    ));
-    let Err(error @ RunError::NotYet(_)) = refused else {
-        panic!("not refused: {refused:?}");
-    };
-    assert_eq!(error.kind(), "event-not-yet");
-    assert_eq!(
-        error.to_string(),
-        "40 s: crash on node 200: the testbed runs a node's power events from S2.09b"
-    );
-    assert!(!paths.lock.exists(), "the run lock was never taken");
-}
-
-#[test]
 fn a_run_needs_a_node_system_whose_configuration_every_node_can_read() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")

@@ -3,12 +3,11 @@
 
 //! A run on simhost (ADR-093, ADR-096, ADR-098). `skein-sim run` first prepares the run's plan
 //! without touching simhost: the node system the containers boot, every node's own checks with its
-//! configuration, and the run's passphrase. A run with events the testbed does not run yet is
-//! refused before simhost is touched. Then it takes the run lock, removes what an earlier run left,
-//! builds the testbed, and
-//! holds it while it plays the run (ADR-107): for the scenario's duration, until it is told to
-//! stop, until its medium stops, or until its links or an event fail. Then it removes it. The
-//! hold's start is the run's t = 0 (ADR-105). `skein-sim clean` removes the leftovers alone.
+//! configuration, and the run's passphrase. Then it takes the run lock, removes what an earlier run
+//! left, builds the testbed, and holds it while it plays the run (ADR-107, ADR-108): for the
+//! scenario's duration, until it is told to stop, until its medium stops, or until its links or an
+//! event fail. Then it removes it. The hold's start is the run's t = 0 (ADR-105). `skein-sim clean`
+//! removes the leftovers alone.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -21,7 +20,7 @@ use tokio::time::Instant;
 use tracing::{error, info};
 
 use super::containers::{ContainerPaths, NodeContainers};
-use super::events::{PlayError, not_yet_played};
+use super::events::PlayError;
 use super::genl::Genl;
 use super::lifecycle::{self, CleanFailed, Leftovers, Ports, SetupFailed, TeardownFailed};
 use super::links::Rtnl;
@@ -35,7 +34,7 @@ use super::ports::{Containers, Links, Medium, MediumWatch, Namespaces, PortError
 use super::radar::{DEBUGFS, HwsimDebugfs};
 use super::systemd::Systemd;
 use crate::link::LinkPlan;
-use crate::scenario::{Event, ImageConfig, ImageConfigError, Run};
+use crate::scenario::{ImageConfig, ImageConfigError, Run};
 
 /// Where a run keeps its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,7 +210,6 @@ where
 /// with the kernel's and systemd's ports.
 ///
 /// # Errors
-/// [`RunError::NotYet`] for the first event the testbed does not run yet, before anything else;
 /// [`RunError`]: the lock is held, leftovers cannot be removed, a connection cannot be opened, or
 /// [`drive`] fails.
 pub async fn run(
@@ -220,9 +218,6 @@ pub async fn run(
     duration: Duration,
     stop: impl Future<Output = ()>,
 ) -> Result<Ending, RunError> {
-    if let Some(&event) = not_yet_played(plan.events()) {
-        return Err(RunError::NotYet(event));
-    }
     let _lock = RunLock::acquire(&paths.lock)?;
     let systemd = connect().await?;
     let mut namespaces = NetnsFiles::new(&paths.netns);
@@ -230,7 +225,7 @@ pub async fn run(
     let containers = NodeContainers::new(systemd, paths.containers.clone(), &paths.netns);
     lifecycle::clean(&containers, &mut namespaces, &mut medium).await?;
     let ports = Ports {
-        radios: Genl::connect().map_err(RunError::Connect)?,
+        radios: Genl::default(),
         namespaces,
         links: Rtnl::connect().map_err(RunError::Connect)?,
         medium,
@@ -268,9 +263,6 @@ fn wmediumd(systemd: Systemd, paths: &Paths) -> Wmediumd<Systemd> {
 /// Why a run failed.
 #[derive(Debug, Error)]
 pub enum RunError {
-    /// The run has an event the testbed does not run yet.
-    #[error("{0}: the testbed runs a node's power events from S2.09b")]
-    NotYet(Event),
     /// There is no node system the containers can boot.
     #[error("the node system")]
     NodeSystem(#[from] NodeSystemError),
@@ -329,7 +321,6 @@ impl RunError {
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::NotYet(_) => "event-not-yet",
             Self::NodeSystem(e) => e.kind(),
             Self::Image(e) => e.kind(),
             Self::NodeConfig { source, .. } => source.kind(),
@@ -544,6 +535,47 @@ mod tests {
         assert_eq!(error.kind(), "event-failed");
         assert_eq!(start.elapsed(), Duration::from_secs(6));
         assert_eq!(recorder.calls().last(), Some(&Call::StopMedium));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
+        let node = |n: u8| NodeId::new(n).expect("ID");
+        let plan = with_events(
+            "[[events]]\nat_s = 5\nkind = \"crash\"\nnode = 4\n\
+             [[events]]\nat_s = 50\nkind = \"node_up\"\nnode = 4\n",
+        );
+        // The setup's boot, at once; node 4's boot after its crash, longer than the run.
+        let recorder = Recorder::default()
+            .lasting([(Call::BootContainer(node(4)), Duration::from_secs(3600))]);
+        let ended = drive(&plan, ports(&recorder), MINUTE, future::pending())
+            .await
+            .expect("run");
+        assert_eq!(ended, Ending::Elapsed);
+        let calls = recorder.calls();
+        let boot = calls
+            .iter()
+            .rposition(|call| *call == Call::BootContainer(node(4)))
+            .expect("booting");
+        let mut removal = calls[boot + 1..].to_vec();
+        // The containers are removed at once, in no set order.
+        removal[..2].sort_by_key(|call| {
+            let Call::RemoveContainer(n) = call else {
+                panic!("not a container's removal: {call:?}");
+            };
+            *n
+        });
+        assert_eq!(
+            removal,
+            [
+                Call::RemoveContainer(node(1)),
+                Call::RemoveContainer(node(4)),
+                Call::DestroyRadios,
+                Call::DeleteNamespace(Netns::Node(node(4))),
+                Call::DeleteNamespace(Netns::Eud(node(1))),
+                Call::DeleteNamespace(Netns::Node(node(1))),
+                Call::StopMedium,
+            ]
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -74,7 +74,7 @@ N's part of the testbed (ADR-093):
 - **Namespace:** `skein-<N>`.
 - **Radios:** `skein-<N>-mesh24` and `skein-<N>-mesh5`. Each radio's permanent address is the band's 04 §9 MAC,
   which is how the node tells them apart, since hwsim radios support every band. They have one channel and no
-  interface, and are destroyed with skein-sim's netlink socket.
+  interface, and are destroyed with a netlink socket of their node's, which skein-sim holds (ADR-108).
 - **EUD link,** for a node with an `eud`: its EUD port `usb0` (`02:73:00:NN:00:0E`) is a veth whose other end is
   `eth0` (`02:73:00:NN:00:0F`) in the namespace `skein-<N>-eud`, up while the EUD is attached.
 
@@ -147,6 +147,15 @@ Consequences of the shared simhost kernel:
   `channels=1` (no channel contexts); hostap's `test_mesh_peer_connected_dfs` is the reference. Every `ground` node is a
   DFS master and runs the same patched wpa_supplicant (07 §5.2) as hardware; CAC (60 s)
   and the 30-min non-occupancy apply as on hardware (scenario time).
+
+  But cfg80211 shares a DFS channel's state among every wiphy of simhost's one kernel, whatever namespace it is in
+  (`net/wireless/reg.c`; ADR-108, #275):
+  - a radar on one node reaches every node, which moves on by itself;
+  - one node's CAC ends the others';
+  - a node's new radio inherits the channel's state, so a node that boots again skips its CAC while another node holds
+    the channel available.
+
+  Until #275 changes it, T24's whole-mesh move and a rebooted node's CAC are tested on the bench only.
 - **Not modelled (bench only):** HE (802.11ax) rates, mt76/ath12k firmware and driver behaviour, real radar detection,
   TX power semantics, adaptivity, thermal effects.
 - **HT/VHT rate control** (measured in S1.11, #198): an HT mesh through wmediumd stayed at its first rates (VHT-MCS 1,
@@ -212,10 +221,22 @@ How a run sets them (ADR-105):
   - **EUD events** bring the EUD's end of its link up or down, so the node's EUD port gets or loses its carrier.
   - **`radar`** writes to the `mesh5` radio's `dfs_simulate_radar` in hwsim's debugfs.
   - **Uplink events** are logged placeholders until S6.01.
-  - **A node's power** (`node_down`, `node_up`, `crash`, `reboot`): S2.09b. Until then `skein-sim run` refuses a
-    scenario with any of them.
-  - **The log:** skein-sim's journal has a line per event once done, with the run's time and how late it came. An
-    event that fails ends the run.
+  - **A node's power** (ADR-108):
+    - **Off:** a node that is off is off the air: its links are cut, since wmediumd would acknowledge frames to a radio
+      that is gone. Its EUD port goes down (its EUD loses its carrier), and its namespace is cleared to what the setup
+      made in it: its radios destroyed, every interface but the loopback and the EUD port removed.
+    - **On:** a node is built and booted as the setup did, and its links are set again once it has booted, as its
+      peers would otherwise get acknowledgements while it has no interface.
+    - **The events:**
+      - **`crash`:** off at once, then every process in its container killed;
+      - **`node_down`:** a clean shutdown first, then off;
+      - **`node_up`:** on;
+      - **`reboot`:** off, then on.
+    - **Order:** a node's power events and its `radar` take their turn on it, each after the one before is done; no
+      other event waits for them.
+  - **The log:** skein-sim's journal has a line per event once done, with the run's time and how late it came; a power
+    event's also with how long it took and when its node went off and came back on the air. An event that fails ends
+    the run.
 
 What the pinned fork does (shown by the VM test `wmediumd`, §4):
 - **Stations are interfaces.** wmediumd knows a station by its interface MAC (the 802.11 transmitter address), not by
@@ -383,7 +404,8 @@ Events (ADR-092, ADR-107):
   large. A second one replaces the first.
 - **`jam_band`** adds a jammer at `interference_dbm` (finite, at the node's receiver over 20 MHz) to the noise of the
   links into the node on the band, and only those; −81 dBm costs 10.4 dB.
-- **`link_cut`, `crash` and `node_down`** kill the station (both cases exercise fast-repair Part A). `uplink_unreachable` keeps carrier and DHCP lease but
+- **`link_cut`, `crash` and `node_down`** kill the station (both cases exercise fast-repair Part A); a `crash` is
+  silent at once, a `node_down` shuts the node down first (ADR-108). `uplink_unreachable` keeps carrier and DHCP lease but
 makes the gateway's ping targets fail (uplink health, 07 §7.6). `video_subscribe` = the EUD namespace opens the
 node-local RTSP URL `rtsp://10.73.255.254:8554/skein-<S>` (07 §7.2).
 
@@ -464,6 +486,7 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 | `mesh-3` | skein-sim runs 3 nodes; formation on both bands (`mesh5` after its CAC on the mesh's first pair), each band a mesh point on its own radio in `bat0` with `mesh24` first, `br0` with the 04 §9 address; `mesh_nolearn=1` after the join; nodes 150 m apart in line, whose links skein-sim sets from the budget, so the ends hear only the middle: a two-hop path and EUD to EUD ping; a node that reboots joins again (S2.03, by the static mesh of ADR-100; by radiod from S3.04, with `fast_repair=1` from S5) | T1 (small) |
 | `sim-links` | skein-sim sets every link before the boot, with each radio's `card_max` read over nl80211 (20 dBm on `mesh24`, 26 on `mesh5` under IT); a station's signal is the budget's SNR − 91 dBm on both bands; a node that drives out of range and back loses its link within `mesh_max_inactivity` and gets it again (S2.08, ADR-105) | — (the simulator) |
 | `sim-events` | skein-sim plays a 2-node scenario's events, each at its time and logged: a degradation lowers both directions by its attenuation and a jammer only the links into its node (station signals as `check --links --at` gives them); an EUD unplugged and plugged in (the node's EUD port loses and gets its carrier); the uplink placeholders; a cut stops ping, its restore brings it back; radar after the CAC is detected by the node's wpa_supplicant (S2.09a, ADR-107) | — (the simulator) |
+| `sim-power` | skein-sim plays a 3-node scenario's power events, each logged with when its node went off and came on the air: a crash kills the container's processes at once and it stays down; a power-off leaves no radio and no interface but the loopback and the EUD port, down, so the EUD loses its carrier; a `node_down` is a clean stop; a `node_up` makes new wiphys and its neighbours reach the node again; a reboot is a new instance; a node's new `mesh5` inherits the kernel's DFS state and joins without a CAC (#275) (S2.09b, ADR-108) | — (the simulator) |
 | `dhcp-isolation` | DHCP never crosses `bat0`, also with a batman gw client | T4 |
 | `ptt-loop` | synthetic audio across 3 nodes through the GStreamer pipeline; floor control | T5 (logic) |
 | `profiles` | Nix assertions on profile data and defaults, runtime validator of node settings, mounting rules (unset / `ground` / `uas`), allowed 5 GHz pairs and hashed selection, TX power formula, `feed_loss_db` cap (evaluation + unit, no VM needed) | T8, T28 |

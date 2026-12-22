@@ -1,0 +1,205 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""VM test sim-power (S2.09b; 08 §2.4, §4, ADR-108): skein-sim plays a node's power events on the testbed, each logged
+once done with when its node went off and came back on the air.
+
+Nodes 1 (with an EUD), 4 and 7 stand 100 m apart in line. Each event is checked by what it does, once skein-sim has
+logged it:
+- crash of 7 at 60 s: its container's init is killed, and with it every process in it (systemd-nspawn reports it
+  terminated by signal KILL), and it stays down, the template's restart cancelled; its namespace holds no radio and no interface but the loopback; node 4 no longer reaches it;
+- node_up of 7 at 90 s: its radios are new wiphys of the same names; it boots and node 4 reaches it again. Its mesh5
+  joins without a CAC: cfg80211 gives a new wiphy the DFS state of the kernel's other wiphys (`reg.c`,
+  wiphy_all_share_dfs_chan_state), and nodes 1 and 4 hold the channel available, a gap of simhost's shared kernel
+  (ADR-108) that this pins;
+- node_down of 1 at 160 s: a clean stop, then off the air; its EUD port is down, so its EUD has no carrier;
+- node_up of 1 at 190 s: its EUD gets its carrier back, and node 4 reaches it again;
+- reboot of 4 at 260 s: a new instance of its container, and its neighbours reach it again.
+
+params: scenario (the run, held until the test stops it).
+"""
+
+import re
+import shlex
+from collections.abc import Callable
+from datetime import timedelta
+
+UNIT = "skein-sim-run"
+NODES = (1, 4, 7)
+# How long a node that booted again takes to be reached: its batman restarts its broadcast sequence numbers, and its
+# peers drop its broadcasts (ARP requests among them) until their reset protection ends, 30 s
+# (BATADV_RESET_PROTECTION_MS), as with a real node that reboots within the 200-s originator timeout.
+BACK = 60
+
+
+def address(node: int) -> str:
+    """Node N's br0 address (04 §9)."""
+    return f"10.73.{node}.1"
+
+
+def in_container(node: int, command: str) -> str:
+    return f"nixos-container run skein-{node} -- /run/current-system/sw/bin/sh -c " + shlex.quote(
+        f"PATH=/run/current-system/sw/bin; {command}"
+    )
+
+
+def maybe_inside(node: int, command: str) -> str:
+    """The output of a command in a node's container, or nothing if it fails."""
+    status, out = machine.execute(in_container(node, command))
+    return out if status == 0 else ""
+
+
+def reaches(source: int, target: int) -> bool:
+    """Whether node `source` gets a reply from node `target`'s br0."""
+    status, _ = machine.execute(in_container(source, f"ping -c 1 -W 1 {address(target)}"))
+    return status == 0
+
+
+def unreachable(source: int, target: int) -> bool:
+    """Whether node `source` gets no reply from node `target` in three tries."""
+    status, _ = machine.execute(in_container(source, f"ping -c 3 -W 1 {address(target)}"))
+    return status != 0
+
+
+def wiphys(node: int) -> dict[str, str]:
+    """The wiphys in a node's namespace: name -> index."""
+    found: dict[str, str] = {}
+    listing = machine.succeed(f"ip netns exec skein-{node} ls /sys/class/ieee80211").split()
+    for name in listing:
+        found[name] = machine.succeed(f"ip netns exec skein-{node} cat /sys/class/ieee80211/{name}/index").strip()
+    return found
+
+
+def links(node: int) -> dict[str, str]:
+    """The interfaces in a node's namespace: name -> `ip -o link` line."""
+    lines = machine.succeed(f"ip -n skein-{node} -o link show").splitlines()
+    return {line.split(": ")[1].split("@")[0]: line for line in lines}
+
+
+def unit_journal(node: int) -> str:
+    return machine.succeed(f"journalctl -u container@skein-{node}.service -o cat")
+
+
+def is_active(node: int) -> str:
+    _, out = machine.execute(f"systemctl is-active container@skein-{node}.service")
+    return out.strip()
+
+
+def invocation(node: int) -> str:
+    return machine.succeed(f"systemctl show -p InvocationID --value container@skein-{node}.service").strip()
+
+
+def logged(pattern: str) -> str:
+    """Waits until skein-sim's journal has a line matching the extended regex `pattern`; returns the line."""
+    machine.wait_until_succeeds(
+        f"journalctl -u {UNIT} -o cat | grep -qE {shlex.quote(pattern)}", timeout=timedelta(seconds=180)
+    )
+    return machine.succeed(f"journalctl -u {UNIT} -o cat | grep -E {shlex.quote(pattern)}").strip()
+
+
+def state() -> str:
+    """What every node looks like, for a wait that times out."""
+    parts = []
+    for node in NODES:
+        parts.append(f"--- node {node}: {is_active(node)}, links {list(links(node))}, wiphys {wiphys(node)}")
+        parts.append(maybe_inside(node, "batctl meshif bat0 neighbors; batctl meshif bat0 originators"))
+        _, pinged = machine.execute(
+            in_container(node, f"ping -c 1 -W 1 {address(4 if node != 4 else 1)}; ip neigh; ip -br addr")
+        )
+        parts.append(pinged)
+        parts.append(
+            maybe_inside(
+                node, "journalctl --list-boots; journalctl -u skein-static-wpa-mesh5 -o short-monotonic | tail -n 12"
+            )
+        )
+    parts.append("--- skein-sim\n" + machine.succeed(f"journalctl -u {UNIT} -o cat | grep -E 'event|kind=' || true"))
+    return "\n".join(parts)
+
+
+def wait_for(condition: Callable[[], bool], timeout: timedelta) -> None:
+    """Waits until `condition()` holds; on a timeout, logs every node before failing."""
+    try:
+        retry(lambda _: condition(), timeout=timeout)
+    except Exception:
+        machine.log(state())
+        raise
+
+
+def run_seconds(line: str, field: str) -> float:
+    """A field of skein-sim's log line in seconds of the run."""
+    match = re.search(rf"\b{field}=([0-9.]+)", line)
+    assert match, line
+    return float(match.group(1))
+
+
+machine.wait_for_unit("multi-user.target")
+
+with subtest("a run with power events starts, and each node reaches its neighbours"):
+    machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
+    machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
+    wait_for(lambda: reaches(1, 4) and reaches(4, 7), timeout=timedelta(seconds=55))
+    radios_of_7 = wiphys(7)
+    assert sorted(radios_of_7) == ["skein-7-mesh24", "skein-7-mesh5"], radios_of_7
+    instance_of_4 = invocation(4)
+
+with subtest("crash of 7 at 60 s: off the air at once, its container killed and left down, its namespace emptied"):
+    line = logged(r": event .*kind=crash event=crash on node 7")
+    # Off the air at its time, then the kill.
+    assert 60.0 <= run_seconds(line, "off_s") < 60.5, line
+    assert "on_s=" not in line, line
+    assert "terminated by signal KILL" in unit_journal(7), unit_journal(7)
+    assert is_active(7) == "inactive", is_active(7)
+    assert wiphys(7) == {}, wiphys(7)
+    assert list(links(7)) == ["lo"], links(7)
+    wait_for(lambda: unreachable(4, 7), timeout=timedelta(seconds=10))
+    # The template's restart was cancelled: still down.
+    machine.sleep(5)
+    assert is_active(7) == "inactive", is_active(7)
+
+with subtest("node_up of 7 at 90 s: new radios, a boot, and back on the air; mesh5 inherits the kernel's DFS state"):
+    line = logged(r": event .*kind=node_up event=node_up on node 7")
+    # On the air once booted.
+    assert run_seconds(line, "on_s") > 90.0, line
+    renewed = wiphys(7)
+    assert sorted(renewed) == sorted(radios_of_7), renewed
+    assert all(renewed[name] != radios_of_7[name] for name in renewed), (radios_of_7, renewed)
+    assert is_active(7) == "active", is_active(7)
+    wait_for(lambda: reaches(4, 7), timeout=timedelta(seconds=BACK))
+    # The current run of its mesh5 supplicant: joined, with no CAC.
+    mesh5 = "journalctl _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value skein-static-wpa-mesh5) -o cat"
+    wait_for(lambda: "MESH-GROUP-STARTED" in maybe_inside(7, mesh5), timeout=timedelta(seconds=10))
+    assert "DFS-CAC-START" not in maybe_inside(7, mesh5), maybe_inside(7, mesh5)
+
+with subtest("node_down of 1 at 160 s: a clean stop, then off the air; its EUD loses its carrier"):
+    line = logged(r": event .*kind=node_down event=node_down on node 1")
+    # Off the air once stopped.
+    assert run_seconds(line, "off_s") > 160.0, line
+    journal = unit_journal(1)
+    assert "terminated by signal" not in journal and "Deactivated successfully" in journal, journal
+    assert is_active(1) == "inactive", is_active(1)
+    assert wiphys(1) == {}, wiphys(1)
+    node_links = links(1)
+    assert sorted(node_links) == ["lo", "usb0"], node_links
+    assert "state DOWN" in node_links["usb0"], node_links
+    assert "NO-CARRIER" in machine.succeed("ip -n skein-1-eud -o link show eth0")
+    wait_for(lambda: unreachable(4, 1), timeout=timedelta(seconds=10))
+
+with subtest("node_up of 1 at 190 s: its EUD gets its carrier back, and node 4 reaches it again"):
+    logged(r": event .*kind=node_up event=node_up on node 1")
+    wait_for(
+        lambda: "NO-CARRIER" not in machine.succeed("ip -n skein-1-eud -o link show eth0"),
+        timeout=timedelta(seconds=10),
+    )
+    wait_for(lambda: reaches(4, 1), timeout=timedelta(seconds=BACK))
+
+with subtest("reboot of 4 at 260 s: a new instance of its container, and its neighbours reach it again"):
+    line = logged(r": event .*kind=reboot event=reboot on node 4")
+    assert 260.0 < run_seconds(line, "off_s") < run_seconds(line, "on_s"), line
+    assert invocation(4) not in ("", instance_of_4), invocation(4)
+    wait_for(lambda: reaches(1, 4) and reaches(7, 4), timeout=timedelta(seconds=BACK))
+    machine.log(machine.succeed(f"journalctl -u {UNIT} -o cat | grep -E ': event '"))
+
+with subtest("stopping the run removes the testbed"):
+    machine.succeed(f"systemctl stop {UNIT}")
+    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
+    assert "stopped; testbed removed" in journal, journal
+    assert machine.succeed("ls /run/netns 2>/dev/null || true").split() == []

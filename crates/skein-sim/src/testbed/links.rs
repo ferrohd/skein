@@ -9,12 +9,13 @@
 //! made its peer is not linked yet, so opening it fails (`veth_open`: `ENOTCONN`), and moving a
 //! device into a namespace closes it. A netlink socket stays in the namespace it was made in, so a
 //! thread that entered the namespace makes one. An EUD plugged in or out later is its end brought
-//! up or down the same way.
+//! up or down the same way, and a node's power-off clears its namespace over such a connection.
 
 use std::os::fd::{AsFd as _, AsRawFd as _};
 
+use futures::TryStreamExt as _;
 use nix::sched::{CloneFlags, setns};
-use rtnetlink::packet_route::link::{InfoData, InfoKind, InfoVeth};
+use rtnetlink::packet_route::link::{InfoData, InfoKind, InfoVeth, LinkAttribute, LinkMessage};
 use rtnetlink::{LinkMessageBuilder, LinkUnspec, LinkVeth};
 use tokio::task::JoinHandle;
 
@@ -85,6 +86,53 @@ impl Links for Rtnl {
     async fn set_state(&mut self, end: VethEnd, netns: &NetnsFd) -> Result<(), PortError> {
         set_state(end, netns).await
     }
+
+    async fn clear_node(&mut self, node: &NetnsFd, eud: Option<VethEnd>) -> Result<(), PortError> {
+        let (handle, connection) = connect_in(node).await?;
+        let cleared = clear(&handle, eud).await;
+        connection.abort();
+        cleared?;
+        match eud {
+            Some(end) => set_state(end, node).await,
+            None => Ok(()),
+        }
+    }
+}
+
+/// The loopback, which every namespace has from its start.
+const LOOPBACK: &str = "lo";
+
+/// Removes every link of `handle`'s namespace but the loopback and `eud`.
+async fn clear(handle: &rtnetlink::Handle, eud: Option<VethEnd>) -> Result<(), PortError> {
+    let links: Vec<LinkMessage> = handle
+        .link()
+        .get()
+        .execute()
+        .try_collect()
+        .await
+        .map_err(refused)?;
+    let keep = |name: &str| name == LOOPBACK || eud.is_some_and(|end| end.name().as_str() == name);
+    for link in links {
+        // The attributes grow with the kernel's: `if let` takes the one wanted.
+        let named = link.attributes.iter().find_map(|attribute| {
+            if let LinkAttribute::IfName(name) = attribute {
+                Some(name.as_str())
+            } else {
+                None
+            }
+        });
+        if named.is_some_and(keep) {
+            continue;
+        }
+        match handle.link().del(link.header.index).execute().await {
+            Ok(()) => {}
+            // Gone with one removed before it, such as a veth's peer.
+            Err(rtnetlink::Error::NetlinkError(message))
+                if message.to_io().raw_os_error() == Some(nix::libc::ENODEV) => {}
+            Err(e) => return Err(refused(e)),
+        }
+    }
+    Ok(())
 }
 
 /// `builder` for the veth end `end`, made in the namespace `netns`, down.
