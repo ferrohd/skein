@@ -8,14 +8,15 @@
 //! the testbed (ADR-107).
 
 use std::fmt;
+use std::net::Ipv4Addr;
 
 use skein_common::config::{NodeId, NodeToml, Passphrase};
-use skein_common::identity::{MacAddress, MacRole};
+use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole};
 use skein_common::regulatory::Band;
 
 use super::node_system::NodeSystem;
 use crate::link::LinkPlan;
-use crate::scenario::{EudLink, Run, Timeline};
+use crate::scenario::{EudLink, Flow, Run, Timeline};
 
 /// The prefix of every name skein-sim gives in simhost (ADR-093), so it finds what an earlier run
 /// left.
@@ -31,6 +32,13 @@ pub const EUD_INTERFACE: IfName = IfName::new("eth0");
 /// `IFNAMSIZ` (`include/uapi/linux/if.h`): an interface name's bytes and their NUL.
 const IFNAMSIZ: usize = 16;
 
+/// A node's EUD's address until DHCP gives it one (S3.11, ADR-110): the first of the node's EUD
+/// pool, `10.73.N.100` (04 §9), in the mesh subnet ([`MESH_SUBNET`]).
+#[must_use]
+pub const fn eud_address(node: NodeId) -> Ipv4Addr {
+    node.eud_dhcp_pool().first()
+}
+
 /// What the testbed builds for a run: one [`NodeBed`] per node, in ID order, and what every
 /// node's container boots with.
 #[derive(Debug, Clone)]
@@ -44,6 +52,8 @@ pub struct Plan {
     links: LinkPlan,
     /// The run's events.
     events: Timeline,
+    /// The run's flows.
+    flows: Vec<Flow>,
 }
 
 impl Plan {
@@ -66,7 +76,14 @@ impl Plan {
             passphrase,
             links,
             events: run.events().clone(),
+            flows: run.traffic().to_vec(),
         }
+    }
+
+    /// The run's flows, which the run's traffic runs (ADR-110).
+    #[must_use]
+    pub fn flows(&self) -> &[Flow] {
+        &self.flows
     }
 
     /// The run's events.
@@ -117,6 +134,7 @@ impl Plan {
             passphrase: Passphrase::from_file_content(TEST_PASSPHRASE).expect("passphrase"),
             links: LinkPlan::none(),
             events: Timeline::default(),
+            flows: Vec::new(),
         }
     }
 
@@ -341,19 +359,22 @@ impl EudVeth {
             netns: Netns::Node(self.node),
             name: NODE_EUD_PORT,
             address: self.node.mac(MacRole::UsbDevice),
+            ip: None,
             state: LinkState::Down,
         }
     }
 
     /// The EUD's end, [`EUD_INTERFACE`]: in the EUD's namespace, with the address a node gives the
-    /// EUD when it has no EEPROM to read one from, as the simulator has none (04 §9, ADR-070 D6).
-    /// It is up while the EUD is attached, so the node's port has a carrier exactly then.
+    /// EUD when it has no EEPROM to read one from, as the simulator has none (04 §9, ADR-070 D6),
+    /// and the EUD's [`eud_address`]. It is up while the EUD is attached, so the node's port has a
+    /// carrier exactly then.
     #[must_use]
     pub const fn eud_end(self) -> VethEnd {
         VethEnd {
             netns: Netns::Eud(self.node),
             name: EUD_INTERFACE,
             address: self.node.mac(MacRole::UsbHostFallback),
+            ip: Some(eud_address(self.node)),
             state: match self.link {
                 EudLink::Attached => LinkState::Up,
                 EudLink::Detached => LinkState::Down,
@@ -368,6 +389,7 @@ pub struct VethEnd {
     netns: Netns,
     name: IfName,
     address: MacAddress,
+    ip: Option<Ipv4Addr>,
     state: LinkState,
 }
 
@@ -388,6 +410,18 @@ impl VethEnd {
     #[must_use]
     pub const fn address(self) -> MacAddress {
         self.address
+    }
+
+    /// Its IPv4 address in the mesh subnet, if it gets one when it is made: the EUD's end does.
+    #[must_use]
+    pub const fn ip(self) -> Option<Ipv4Addr> {
+        self.ip
+    }
+
+    /// The length of the prefix of [`Self::ip`]: the mesh subnet's, `/16` (04 §9).
+    #[must_use]
+    pub const fn prefix_length(self) -> u8 {
+        MESH_SUBNET.prefix_length()
     }
 
     /// Whether it is brought up once made.

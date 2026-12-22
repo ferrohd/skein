@@ -46,6 +46,7 @@ fn node_7_gets_its_names_and_the_04_section_9_addresses() {
             netns: Netns::Node(id(7)),
             name: IfName::new("usb0"),
             address: mac("02:73:00:07:00:0e"),
+            ip: None,
             state: LinkState::Down,
         }
     );
@@ -55,9 +56,13 @@ fn node_7_gets_its_names_and_the_04_section_9_addresses() {
             netns: Netns::Eud(id(7)),
             name: IfName::new("eth0"),
             address: mac("02:73:00:07:00:0f"),
+            ip: Some(std::net::Ipv4Addr::new(10, 73, 7, 100)),
             state: LinkState::Down,
         }
     );
+    // The first address of the node's EUD pool, in the mesh subnet, until DHCP (S3.11).
+    assert_eq!(link.eud_end().prefix_length(), 16);
+    assert_eq!(eud_address(id(7)), std::net::Ipv4Addr::new(10, 73, 7, 100));
 }
 
 #[test]

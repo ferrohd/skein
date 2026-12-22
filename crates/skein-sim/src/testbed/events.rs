@@ -562,6 +562,9 @@ pub enum PlayError {
         #[source]
         source: PortError,
     },
+    /// The run's traffic failed (ADR-110).
+    #[error("the run's traffic")]
+    Traffic(#[source] super::traffic::TrafficError),
 }
 
 impl PlayError {
@@ -572,6 +575,7 @@ impl PlayError {
             Self::Links(_) => "links-failed",
             Self::NotInTheTestbed(_) => "event-target-missing",
             Self::Event { .. } => "event-failed",
+            Self::Traffic(_) => "traffic-failed",
         }
     }
 }

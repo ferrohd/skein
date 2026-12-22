@@ -1,0 +1,136 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of the flows' files.
+
+use std::fs;
+
+use super::*;
+use crate::testbed::fakes::{run, still};
+
+fn node(n: u8) -> NodeId {
+    NodeId::new(n).expect("a node ID")
+}
+
+/// A probe, TCP bulk and a CoT placeholder between nodes 1 and 4, which have EUDs.
+fn plans() -> Vec<FlowPlan> {
+    let run = run(&format!(
+        "{}eud = {{ attached = true }}\n{}eud = {{ attached = true }}\n\
+         [[traffic]]\nkind = \"probe\"\nfrom = 1\nto = 4\n\
+         [[traffic]]\nkind = \"bulk\"\nfrom = 4\nto = 1\nname = \"download\"\n\
+         [[traffic]]\nkind = \"cot\"\nfrom = [1]\n",
+        still(1, 0.0),
+        still(4, 100.0)
+    ));
+    FlowPlan::of(run.traffic(), run.duration())
+}
+
+#[tokio::test]
+async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microsecond() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (rows, writer) = start(dir.path(), &plans()).expect("started");
+    let ms = Duration::from_millis;
+    for row in [
+        Row::Datagram {
+            t: ms(10_000),
+            event: DatagramEvent::Sent,
+            sender: node(1),
+            receiver: node(4),
+            seq: 0,
+            bytes: 64,
+            sent: None,
+        },
+        Row::Datagram {
+            t: Duration::from_nanos(10_000_123_456),
+            event: DatagramEvent::Received,
+            sender: node(1),
+            receiver: node(4),
+            seq: 0,
+            bytes: 64,
+            sent: Some(ms(10_000)),
+        },
+    ] {
+        rows.send(FlowIndex(0), row).await.expect("taken");
+    }
+    rows.flush().await.expect("taken");
+    for row in [
+        Row::Stream {
+            t: ms(1500),
+            event: StreamEvent::Connected,
+            sender: node(4),
+            receiver: node(1),
+            bytes: None,
+            reason: None,
+        },
+        Row::Stream {
+            t: ms(2500),
+            event: StreamEvent::Received,
+            sender: node(4),
+            receiver: node(1),
+            bytes: Some(1_250_000),
+            reason: None,
+        },
+        Row::Stream {
+            t: ms(3000),
+            event: StreamEvent::Closed,
+            sender: node(4),
+            receiver: node(1),
+            bytes: None,
+            reason: Some("reset"),
+        },
+    ] {
+        rows.send(FlowIndex(1), row).await.expect("taken");
+    }
+    drop(rows);
+    writer.join().expect("written");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("probe-1.csv")).expect("the probe's file"),
+        "t_s,event,sender,receiver,seq,bytes,sent_s\n\
+         10.000000,sent,1,4,0,64,\n\
+         10.000123,received,1,4,0,64,10.000000\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("download.csv")).expect("the stream's file"),
+        "t_s,event,sender,receiver,bytes,reason\n\
+         1.500000,connected,4,1,,\n\
+         2.500000,received,4,1,1250000,\n\
+         3.000000,closed,4,1,,reset\n"
+    );
+    let mut files: Vec<String> = fs::read_dir(dir.path())
+        .expect("the directory")
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        ["download.csv", "probe-1.csv"],
+        "a placeholder has no file"
+    );
+}
+
+#[test]
+fn a_file_that_exists_is_never_written_over() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let earlier = dir.path().join("download.csv");
+    fs::write(&earlier, "an earlier run's").expect("written");
+    let refused = start(dir.path(), &plans());
+    assert!(
+        matches!(&refused, Err(RowsError::Io { path, .. }) if *path == earlier),
+        "{refused:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&earlier).expect("kept"),
+        "an earlier run's"
+    );
+}
+
+#[test]
+fn every_event_is_read_by_its_name_and_written_with_it() {
+    skein_common::name::assert_text_forms::<DatagramEvent>(&["sent", "received"]);
+    skein_common::name::assert_text_forms::<StreamEvent>(&["connected", "received", "closed"]);
+}

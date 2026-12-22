@@ -31,6 +31,7 @@ use super::ports::{
     PortError, Radar, Radios,
 };
 use super::systemd::{ActiveState, Job, JobResult, SystemdError, Unit, Units};
+use super::traffic::{Running, Traffic, TrafficError};
 use super::wmediumd::WmediumdConfig;
 use super::wserver::SnrUpdate;
 use crate::scenario::{ImageConfig, Run, Scenario};
@@ -109,6 +110,10 @@ pub(super) enum Call {
     ClearNode(Netns, Option<LinkState>),
     ShutDownContainer(NodeId),
     CrashContainer(NodeId),
+    /// The run's traffic started.
+    StartTraffic,
+    /// The run's traffic stopped.
+    StopTraffic,
 }
 
 /// The log of the calls with their times, the calls that fail, those held back, and the alarm of
@@ -583,6 +588,72 @@ impl Containers for FakeContainers {
 
     fn remove_leftover(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send {
         self.lazily(Call::RemoveContainer(node))
+    }
+}
+
+/// Fake traffic: it records its start and its stop, and fails `fails_after` its start if told to.
+#[derive(Debug)]
+pub(super) struct FakeTraffic {
+    recorder: Recorder,
+    fails_after: Option<Duration>,
+}
+
+impl FakeTraffic {
+    /// The same, which fails `after` its start.
+    pub(super) fn failing_after(self, after: Duration) -> Self {
+        Self {
+            fails_after: Some(after),
+            ..self
+        }
+    }
+}
+
+/// Traffic [`FakeTraffic`] started.
+#[derive(Debug)]
+pub(super) struct FakeRunning {
+    recorder: Recorder,
+    fails_at: Option<Instant>,
+}
+
+impl Traffic for FakeTraffic {
+    type Running = FakeRunning;
+
+    fn start(&mut self, start: Instant) -> Result<FakeRunning, TrafficError> {
+        self.recorder
+            .record(Call::StartTraffic)
+            .map_err(TrafficError::Socket)?;
+        Ok(FakeRunning {
+            recorder: self.recorder.clone(),
+            fails_at: self.fails_after.and_then(|after| start.checked_add(after)),
+        })
+    }
+}
+
+impl Running for FakeRunning {
+    async fn failed(&mut self) -> TrafficError {
+        match self.fails_at {
+            Some(at) => {
+                tokio::time::sleep_until(at).await;
+                TrafficError::WriterGone
+            }
+            None => future::pending().await,
+        }
+    }
+
+    fn stop(self) -> impl Future<Output = Result<(), TrafficError>> + Send {
+        ready(
+            self.recorder
+                .record(Call::StopTraffic)
+                .map_err(TrafficError::Socket),
+        )
+    }
+}
+
+/// Fake traffic recording into `recorder`.
+pub(super) fn traffic(recorder: &Recorder) -> FakeTraffic {
+    FakeTraffic {
+        recorder: recorder.clone(),
+        fails_after: None,
     }
 }
 

@@ -3,7 +3,8 @@
 
 //! EUD links over rtnetlink: one `RTM_NEWLINK` makes the veth pair with each end already in its
 //! namespace, named and addressed (as `ip link add … netns … type veth peer … netns …`), so the
-//! ends' names never meet in simhost's namespace.
+//! ends' names never meet in simhost's namespace. The EUD's end then gets its IPv4 address
+//! (ADR-110), from its own namespace, before it comes up.
 //!
 //! An end that is to be up is brought up afterwards, from its own namespace: while the pair is being
 //! made its peer is not linked yet, so opening it fails (`veth_open`: `ENOTCONN`), and moving a
@@ -11,6 +12,7 @@
 //! thread that entered the namespace makes one. An EUD plugged in or out later is its end brought
 //! up or down the same way, and a node's power-off clears its namespace over such a connection.
 
+use std::net::IpAddr;
 use std::os::fd::{AsFd as _, AsRawFd as _};
 
 use futures::TryStreamExt as _;
@@ -74,6 +76,11 @@ impl Links for Rtnl {
             .execute()
             .await
             .map_err(refused)?;
+        for (end, netns) in ends {
+            if end.ip().is_some() {
+                add_ip(end, netns).await?;
+            }
+        }
         for (end, netns) in ends {
             match end.state() {
                 LinkState::Up => set_state(end, netns).await?,
@@ -141,6 +148,34 @@ fn end<T>(builder: LinkMessageBuilder<T>, end: VethEnd, netns: &NetnsFd) -> Link
         .name(end.name().as_str())
         .address(end.address().octets().to_vec())
         .setns_by_fd(netns.as_fd().as_raw_fd())
+}
+
+/// Gives `end` its IPv4 address, over a connection made in its namespace `netns`.
+async fn add_ip(end: VethEnd, netns: &NetnsFd) -> Result<(), PortError> {
+    let Some(ip) = end.ip() else {
+        return Ok(());
+    };
+    let (handle, connection) = connect_in(netns).await?;
+    let added = async {
+        let link = handle
+            .link()
+            .get()
+            .match_name(end.name().as_str().to_owned())
+            .execute()
+            .try_next()
+            .await
+            .map_err(refused)?
+            .ok_or(PortError::NoReply)?;
+        handle
+            .address()
+            .add(link.header.index, IpAddr::V4(ip), end.prefix_length())
+            .execute()
+            .await
+            .map_err(refused)
+    }
+    .await;
+    connection.abort();
+    added
 }
 
 /// Brings `end` up or down as its state says, over a connection made in its namespace `netns`.

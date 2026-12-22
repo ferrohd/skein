@@ -1,0 +1,339 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A network for the flows' tests, in memory, on tokio's clock (paused in the tests):
+//! - **Datagrams** arrive after the network's latency (none by default), unless the network is cut
+//!   when they are sent: then they are lost, as on a dead link. An unplugged EUD's kernel refuses
+//!   to send.
+//! - **Connections** open at once to a listener, and hang while the network is cut, as a SYN that
+//!   gets no answer. Their bytes flow at a fixed rate, so a greedy writer lets the clock run; the
+//!   network can reset every open one.
+
+use std::collections::HashMap;
+use std::future::{self, Future};
+use std::io;
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, ready};
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::time::{Instant, Sleep};
+
+use super::Endpoint;
+use crate::testbed::ports::{Datagram, Listener, PortError, Sockets};
+
+/// The first port the network gives.
+const FIRST_PORT: u16 = 40_000;
+/// A connection's buffer.
+const STREAM_BUFFER: usize = 256 * 1024;
+
+/// The network, shared by every socket it makes.
+#[derive(Debug, Clone)]
+pub(super) struct FakeNet {
+    state: Arc<Mutex<State>>,
+}
+
+#[derive(Debug)]
+struct State {
+    next_port: u16,
+    datagrams: HashMap<SocketAddrV4, mpsc::UnboundedSender<Vec<u8>>>,
+    listeners: HashMap<SocketAddrV4, mpsc::UnboundedSender<FakeStream>>,
+    /// When nothing gets through: from, until.
+    cuts: Vec<(Instant, Instant)>,
+    /// EUDs whose kernel refuses to send.
+    unplugged: Vec<Ipv4Addr>,
+    /// Each connection's bytes per second.
+    stream_rate: u64,
+    /// How long a datagram takes.
+    latency: Duration,
+    /// Connections opened before this reset are reset.
+    resets: u64,
+    /// Where a socket was made, in order.
+    made: Vec<Endpoint>,
+}
+
+impl FakeNet {
+    /// A network whose connections carry `stream_rate` bytes a second.
+    pub(super) fn new(stream_rate: u64) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State {
+                next_port: FIRST_PORT,
+                datagrams: HashMap::new(),
+                listeners: HashMap::new(),
+                cuts: Vec::new(),
+                unplugged: Vec::new(),
+                stream_rate,
+                latency: Duration::ZERO,
+                resets: 0,
+                made: Vec::new(),
+            })),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The same, whose datagrams take `latency`.
+    pub(super) fn with_latency(self, latency: Duration) -> Self {
+        self.state().latency = latency;
+        self
+    }
+
+    /// Nothing gets through from `from` until `until`.
+    pub(super) fn cut(&self, from: Instant, until: Instant) {
+        self.state().cuts.push((from, until));
+    }
+
+    /// `eud`'s kernel refuses to send, as when it is unplugged.
+    pub(super) fn unplug(&self, eud: Ipv4Addr) {
+        self.state().unplugged.push(eud);
+    }
+
+    /// Resets every open connection.
+    pub(super) fn reset_connections(&self) {
+        let mut state = self.state();
+        state.resets = state.resets.saturating_add(1);
+    }
+
+    /// Where sockets were made, in order.
+    pub(super) fn made(&self) -> Vec<Endpoint> {
+        self.state().made.clone()
+    }
+
+    fn is_cut(&self) -> bool {
+        let now = Instant::now();
+        self.state()
+            .cuts
+            .iter()
+            .any(|&(from, until)| from <= now && now < until)
+    }
+
+    /// A new port at `at`.
+    fn bind(&self, at: Endpoint) -> SocketAddrV4 {
+        let mut state = self.state();
+        let port = state.next_port;
+        state.next_port = port.saturating_add(1);
+        state.made.push(at);
+        SocketAddrV4::new(at.address(), port)
+    }
+}
+
+/// A UDP socket of the fake network.
+#[derive(Debug)]
+pub(super) struct FakeDatagram {
+    net: FakeNet,
+    address: SocketAddrV4,
+    inbox: AsyncMutex<mpsc::UnboundedReceiver<Vec<u8>>>,
+}
+
+/// A TCP listener of the fake network.
+#[derive(Debug)]
+pub(super) struct FakeListener {
+    address: SocketAddrV4,
+    queue: AsyncMutex<mpsc::UnboundedReceiver<FakeStream>>,
+}
+
+/// A connection's end: the client's writes flow at the network's rate.
+#[derive(Debug)]
+pub(super) struct FakeStream {
+    inner: DuplexStream,
+    /// The client's end: the network, the reset it opened after, its rate, and its pause.
+    client: Option<Client>,
+}
+
+#[derive(Debug)]
+struct Client {
+    net: FakeNet,
+    opened_after: u64,
+    rate: u64,
+    pause: Option<Pin<Box<Sleep>>>,
+}
+
+impl Sockets for FakeNet {
+    type Datagram = FakeDatagram;
+    type Listener = FakeListener;
+    type Stream = FakeStream;
+
+    fn datagram(
+        &self,
+        at: Endpoint,
+    ) -> impl Future<Output = Result<FakeDatagram, PortError>> + Send {
+        let address = self.bind(at);
+        let (sender, inbox) = mpsc::unbounded_channel();
+        self.state().datagrams.insert(address, sender);
+        future::ready(Ok(FakeDatagram {
+            net: self.clone(),
+            address,
+            inbox: AsyncMutex::new(inbox),
+        }))
+    }
+
+    fn listen(&self, at: Endpoint) -> impl Future<Output = Result<FakeListener, PortError>> + Send {
+        let address = self.bind(at);
+        let (sender, queue) = mpsc::unbounded_channel();
+        self.state().listeners.insert(address, sender);
+        future::ready(Ok(FakeListener {
+            address,
+            queue: AsyncMutex::new(queue),
+        }))
+    }
+
+    fn connect(
+        &self,
+        _from: Endpoint,
+        to: SocketAddrV4,
+    ) -> impl Future<Output = io::Result<FakeStream>> + Send {
+        let net = self.clone();
+        async move {
+            if net.is_cut() {
+                // No answer to the SYN: the caller's timeout ends it.
+                return future::pending().await;
+            }
+            let (client, server) = tokio::io::duplex(STREAM_BUFFER);
+            let (listener, rate, resets) = {
+                let state = net.state();
+                (
+                    state.listeners.get(&to).cloned(),
+                    state.stream_rate,
+                    state.resets,
+                )
+            };
+            let listener = listener.ok_or(io::ErrorKind::ConnectionRefused)?;
+            let server = FakeStream {
+                inner: server,
+                client: None,
+            };
+            if listener.send(server).is_err() {
+                // The listener is gone: nobody answers.
+                return Err(io::ErrorKind::ConnectionRefused.into());
+            }
+            Ok(FakeStream {
+                inner: client,
+                client: Some(Client {
+                    net: net.clone(),
+                    opened_after: resets,
+                    rate,
+                    pause: None,
+                }),
+            })
+        }
+    }
+}
+
+impl Datagram for FakeDatagram {
+    fn port(&self) -> u16 {
+        self.address.port()
+    }
+
+    fn send_to(
+        &self,
+        payload: &[u8],
+        to: SocketAddrV4,
+    ) -> impl Future<Output = io::Result<()>> + Send {
+        let unplugged = self.net.state().unplugged.contains(self.address.ip());
+        let sent = if unplugged {
+            Err(io::Error::from(io::ErrorKind::NetworkUnreachable))
+        } else {
+            let (inbox, latency) = {
+                let state = self.net.state();
+                (state.datagrams.get(&to).cloned(), state.latency)
+            };
+            if !self.net.is_cut()
+                && let Some(inbox) = inbox
+            {
+                let datagram = payload.to_vec();
+                tokio::spawn(async move {
+                    tokio::time::sleep(latency).await;
+                    // A receiver that is gone loses it, as a closed port would.
+                    drop(inbox.send(datagram));
+                });
+            }
+            Ok(())
+        };
+        future::ready(sent)
+    }
+
+    async fn recv(&self, buffer: &mut [u8]) -> io::Result<usize> {
+        let datagram = self
+            .inbox
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or(io::ErrorKind::NotConnected)?;
+        let length = datagram.len().min(buffer.len());
+        buffer[..length].copy_from_slice(&datagram[..length]);
+        Ok(length)
+    }
+}
+
+impl Listener for FakeListener {
+    type Stream = FakeStream;
+
+    fn port(&self) -> u16 {
+        self.address.port()
+    }
+
+    async fn accept(&self) -> io::Result<FakeStream> {
+        self.queue
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or_else(|| io::ErrorKind::NotConnected.into())
+    }
+}
+
+impl AsyncRead for FakeStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for FakeStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = &mut *self;
+        let Some(client) = this.client.as_mut() else {
+            return Pin::new(&mut this.inner).poll_write(cx, buf);
+        };
+        if client.net.state().resets > client.opened_after {
+            return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
+        }
+        if let Some(pause) = client.pause.as_mut() {
+            ready!(pause.as_mut().poll(cx));
+            client.pause = None;
+        }
+        // A tenth of a second's bytes at a time, then the time they take.
+        let slice = usize::try_from(client.rate / 10)
+            .unwrap_or(usize::MAX)
+            .max(1);
+        let written =
+            ready!(Pin::new(&mut this.inner).poll_write(cx, &buf[..buf.len().min(slice)]))?;
+        let takes = Duration::from_secs_f64(
+            f64::from(u32::try_from(written).unwrap_or(u32::MAX))
+                / f64::from(u32::try_from(client.rate).unwrap_or(u32::MAX)),
+        );
+        client.pause = Some(Box::pin(tokio::time::sleep(takes)));
+        Poll::Ready(Ok(written))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}

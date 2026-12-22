@@ -194,7 +194,9 @@ fn step_of(call: Call) -> Step {
         | Call::DestroyNodeRadios(_)
         | Call::ClearNode(..)
         | Call::ShutDownContainer(_)
-        | Call::CrashContainer(_) => unreachable!("not a building step: {call:?}"),
+        | Call::CrashContainer(_)
+        | Call::StartTraffic
+        | Call::StopTraffic => unreachable!("not a building step: {call:?}"),
     }
 }
 
@@ -401,7 +403,9 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
                 | Call::DestroyNodeRadios(_)
                 | Call::ClearNode(..)
                 | Call::ShutDownContainer(_)
-                | Call::CrashContainer(_)) => unreachable!("{other:?}"),
+                | Call::CrashContainer(_)
+                | Call::StartTraffic
+                | Call::StopTraffic) => unreachable!("{other:?}"),
             })
             .collect();
         assert_eq!(reported, expected, "{failing:?}");

@@ -14,8 +14,10 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use jiff::Timestamp;
 use skein_common::config::BandVerdict;
 use skein_sim::link::{CUT_SNR, LinkTable, Outcome};
+use skein_sim::output::{OutputError, RunDir};
 use skein_sim::scenario::{
     ImageConfig, ImageConfigError, LoadError, NodeCount, Run, Scenario, SizeError, Trajectory,
 };
@@ -53,14 +55,19 @@ enum Command {
     },
     /// Runs a scenario on simhost: runs every node's own checks with the node system's
     /// configuration, starts wmediumd, builds the testbed and boots the node containers, holds it
-    /// for the scenario's duration or until SIGINT or SIGTERM, then removes it; fails if wmediumd
-    /// stops first. One run at a time.
+    /// for the scenario's duration or until SIGINT or SIGTERM while its flows run, then removes it;
+    /// fails if wmediumd stops first. One run at a time. What the run measured goes into its
+    /// directory (ADR-110).
     Run {
         /// The scenario file.
         scenario: PathBuf,
         /// The run's size; the scenario's `node_count` by default.
         #[arg(long)]
         nodes: Option<NodeCount>,
+        /// The run's directory, which must not hold anything; by default
+        /// /var/lib/skein-sim/runs/<scenario>/<UTC start>.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
     },
     /// Removes what an earlier run left on simhost: the node containers, the network namespaces and
     /// the wmediumd of a run that was killed.
@@ -77,7 +84,11 @@ fn main() -> ExitCode {
             at,
         } => Report::from_args(node_config.as_deref(), links, at)
             .and_then(|report| check(&scenario, nodes, &report)),
-        Command::Run { scenario, nodes } => run(&scenario, nodes),
+        Command::Run {
+            scenario,
+            nodes,
+            out,
+        } => run(&scenario, nodes, out),
         Command::Clean => clean(),
     };
     match result {
@@ -138,6 +149,7 @@ macro_rules! other_failures {
 other_failures!(
     SizeError,
     ImageConfigError,
+    OutputError,
     io::Error,
     fmt::Error,
     String,
@@ -241,26 +253,41 @@ fn check(path: &Path, nodes: Option<NodeCount>, report: &Report) -> Result<Strin
     Ok(out)
 }
 
-/// `run`: the scenario's run on simhost; the report says how it ended.
-fn run(path: &Path, nodes: Option<NodeCount>) -> Result<String, Failure> {
+/// `run`: the scenario's run on simhost, measured into its directory, `out` or the default one;
+/// the report says how it ended and where its measurements are.
+fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<String, Failure> {
     let scenario = Scenario::load(path)?;
     let run = sized(&scenario, nodes)?;
     log_to_stderr();
     let paths = Paths::simhost();
     let plan = session::prepare(&run, &paths).map_err(|e| run_failure(&e))?;
-    let ending = runtime()?.block_on(async {
+    let out = out.unwrap_or_else(|| RunDir::default_path(run.name(), Timestamp::now()));
+    let dir = RunDir::create(out, path, &run)?;
+    tracing::info!(dir = %dir.path().display(), "the run's directory");
+    let ended = runtime()?.block_on(async {
         // Before the testbed is built, so a signal during setup ends the hold at once instead of
         // killing the process with the testbed up.
         let stop = stop_signal()?;
-        session::run(&plan, &paths, run.duration(), stop)
-            .await
-            .map_err(|e| run_failure(&e))
+        Ok::<_, io::Error>(session::run(&plan, &paths, run.duration(), stop, dir.clone()).await)
     })?;
-    let ending = match ending {
+    let recorded = match &ended {
+        Ok(Ending::Elapsed) => "elapsed",
+        Ok(Ending::Stopped) => "stopped",
+        Err(error) => error.kind(),
+    };
+    if let Err(error) = dir.record_end(recorded) {
+        let source: &(dyn Error + 'static) = &error;
+        tracing::warn!(error = source, "the run's ending is not recorded");
+    }
+    let ending = match ended.map_err(|e| run_failure(&e))? {
         Ending::Elapsed => "the scenario's duration elapsed",
         Ending::Stopped => "stopped",
     };
-    Ok(format!("{}: {ending}; testbed removed\n", run.name()))
+    Ok(format!(
+        "{}: {ending}; testbed removed; measured in {}\n",
+        run.name(),
+        dir.path().display()
+    ))
 }
 
 /// The run of the size asked for, else of the scenario's default size.

@@ -4,7 +4,8 @@
 //! The systems the testbed drives, one trait each (AGENTS.md: external systems behind ports): hwsim
 //! and nl80211 for radios, the namespace files for network namespaces, rtnetlink for links,
 //! wmediumd for the medium and, once started, its links' SNRs ([`Air`]), NixOS's containers for
-//! the nodes, and hwsim's debugfs for radar ([`Radar`]).
+//! the nodes, hwsim's debugfs for radar ([`Radar`]), and sockets in the namespaces for the flows
+//! ([`Sockets`]).
 //!
 //! Each operation that builds is all or nothing, and returns what only it makes: a started medium,
 //! a namespace held open ([`NetnsFd`]), a created radio, a prepared container. The operation that
@@ -13,6 +14,7 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
+use std::net::SocketAddrV4;
 use std::num::ParseIntError;
 use std::path::PathBuf;
 
@@ -20,11 +22,13 @@ use skein_common::config::NodeId;
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
 use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
 
 use super::netns::NetnsFd;
 use super::plan::{EudVeth, Netns, NodeContainer, Radio, VethEnd};
 use super::systemd::{SystemdError, Unit};
+use super::traffic::Endpoint;
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, WserverError};
 
@@ -195,6 +199,66 @@ pub trait Containers {
     fn remove_leftover(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
+/// Sockets in the run's namespaces, for its flows (ADR-110). Each is made in its endpoint's
+/// namespace and stays there; it is bound to the endpoint's address and a port of the kernel's
+/// choosing, which the flow's other end is told.
+pub trait Sockets {
+    /// A UDP socket.
+    type Datagram: Datagram + Send + Sync;
+    /// A TCP listener.
+    type Listener: Listener<Stream = Self::Stream> + Send + Sync;
+    /// A TCP connection.
+    type Stream: AsyncRead + AsyncWrite + Unpin + Send;
+
+    /// A UDP socket at `at`.
+    fn datagram(
+        &self,
+        at: Endpoint,
+    ) -> impl Future<Output = Result<Self::Datagram, PortError>> + Send;
+
+    /// A TCP listener at `at`.
+    fn listen(
+        &self,
+        at: Endpoint,
+    ) -> impl Future<Output = Result<Self::Listener, PortError>> + Send;
+
+    /// A TCP connection from `from` to `to`. Its error is the network's (no route yet, refused,
+    /// reset), which a flow retries; a socket that cannot be made at all is one too.
+    fn connect(
+        &self,
+        from: Endpoint,
+        to: SocketAddrV4,
+    ) -> impl Future<Output = io::Result<Self::Stream>> + Send;
+}
+
+/// A UDP socket of [`Sockets`].
+pub trait Datagram {
+    /// The port it is bound to.
+    fn port(&self) -> u16;
+
+    /// Sends `payload` to `to`; the error is the network's (no route, interface down).
+    fn send_to(
+        &self,
+        payload: &[u8],
+        to: SocketAddrV4,
+    ) -> impl Future<Output = io::Result<()>> + Send;
+
+    /// Waits for a datagram and puts it in `buffer`; its length.
+    fn recv(&self, buffer: &mut [u8]) -> impl Future<Output = io::Result<usize>> + Send;
+}
+
+/// A TCP listener of [`Sockets`].
+pub trait Listener {
+    /// The connections it takes.
+    type Stream;
+
+    /// The port it is bound to.
+    fn port(&self) -> u16;
+
+    /// Waits for a connection.
+    fn accept(&self) -> impl Future<Output = io::Result<Self::Stream>> + Send;
+}
+
 /// What an earlier run left of its medium, which [`Medium::clean`] removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediumLeftover {
@@ -324,6 +388,9 @@ pub enum PortError {
     /// A unit that should be stopped runs: something other than skein-sim started it.
     #[error("{0} is already running")]
     AlreadyRunning(Unit),
+    /// A flow's socket could not be made or bound at its endpoint.
+    #[error("a socket for a flow at {0}")]
+    FlowSocket(Endpoint, #[source] io::Error),
 }
 
 impl PortError {
@@ -347,6 +414,7 @@ impl PortError {
             Self::NameTaken(_) => "name-taken",
             Self::Systemd(e) => e.kind(),
             Self::AlreadyRunning(_) => "already-running",
+            Self::FlowSocket(..) => "flow-socket",
         }
     }
 

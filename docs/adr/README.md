@@ -53,3 +53,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-107](0107-sim-events-on-the-testbed.md) | Events on the simulator's testbed: link events in the medium at their time, strengths, the cut, power events in S2.09b | Accepted | 2026-12-22 |
 | [ADR-108](0108-sim-power-events.md) | A node's power on the simulator's testbed: off the air and cleared, built and booted again, one turn per node | Accepted | 2026-12-22 |
 | [ADR-109](0109-cfg80211-dfs-state-per-namespace.md) | Skein's cfg80211 shares DFS state only within a network namespace, out of tree with linux-skein | Accepted | 2026-12-22 |
+| [ADR-110](0110-sim-traffic-generators.md) | Traffic in the simulator: generators in skein-sim, flows with names and windows, measured into the run's directory | Accepted | 2026-12-22 |

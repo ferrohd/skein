@@ -55,8 +55,9 @@ x86_64 host (KVM, 64 GB+, 16+ threads)
         - service IP 10.73.255.254 on every container's br0 (kept off bat0, 07 §7.6)
         - gateway nodes: veth `eth0` into the "internet" namespace (uplink up/down/unreachable events)
    └─ "EUD" network namespaces attached via veth as the node's EUD port (configured like usb0):
-      DHCP client, CoT test clients (multicast and CoT TCP :8087), RTP, RTSP video client, optional
-      "never sends IGMP" mode
+      10.73.N.100/16 until a DHCP client replaces it (S3.11); skein-sim's generators and receivers
+      (ADR-110: probe, bulk, CoT, GeoChat); later a CoT TCP :8087 client and an RTSP video client;
+      optional "never sends IGMP" mode
 ```
 
 simhost knows no scenario (ADR-090, `nixosModules.simhost`): hwsim loads with no radios, and the wmediumd unit waits for
@@ -380,15 +381,21 @@ How the parts fit (ADR-091, ADR-092):
       node;
     - a link is restored only after a cut or degradation;
     - jammers on one node and band never overlap.
-  - **Flows:** besides those shown, `cot` and `geochat` (`from = [nodes]`), `bulk` (`from`, `to`) and `tcp_tls`
-    (`from`, `to` = a node or `"internet"`). Flows at an EUD (all but `ptt` and `video_source`) need an `eud` on
-    their nodes; `internet` and `tcp_tls` to `"internet"` need a gateway in every run (a `[[nodes]]` entry or a
-    group of a fixed `count` with `gateway.uplink_enabled = true`, which must be a boolean); a subscription's
+  - **Flows:** besides those shown, `cot` and `geochat` (`from = [nodes]`), `bulk` and `probe` (`from`, `to`) and
+    `tcp_tls` (`from`, `to` = a node or `"internet"`). Flows at an EUD (all but `ptt` and `video_source`) need an
+    `eud` on their nodes; `internet` and `tcp_tls` to `"internet"` need a gateway in every run (a `[[nodes]]` entry
+    or a group of a fixed `count` with `gateway.uplink_enabled = true`, which must be a boolean); a subscription's
     `source` needs a `video_source`.
+  - **Names and windows** (ADR-110): every flow may have a `name` (lowercase words joined by hyphens, unique; else
+    `<kind>-<n>`, n its position among the flows), a `start_s` (default 0, before the end) and a `duration_s` (else
+    until the end).
+  - **Rates and sizes** (ADR-110): a `probe` sends 50 datagrams a second of 64 B (T3). `bulk` is TCP unless
+    `protocol = "udp"`: TCP as fast as it goes or up to `rate_mbps`; UDP at `rate_mbps` in datagrams of `size_b`
+    (24–1472 B), both required.
 - **Defaults:** a route starts at `offset_s = 0` unless given, and an EUD sends IGMP unless `igmp = false`. The mesh
   passphrase is never in a scenario: the testbed makes one per run (S2.02). t = 0 is the start of the run.
 - **Arriving later:** anything not described here is refused as unknown until its task adds it:
-  - traffic rates, sizes and timing: S2.10;
+  - the rates, sizes and timing of `cot`, `geochat` (S2.10b) and `tcp_tls` (S2.10c);
   - `[[assert]]` and its metrics: S2.13;
   - further propagation models: S2.07;
   - obstacles: with the first scenario that needs them.
@@ -435,6 +442,19 @@ Per run: CSV of metrics, event log (incl. `mesh5` pair, CAC and radar state per 
 (beacons, ELP broadcast/unicast, OGM, peering, rebroadcasts, gossip), optional pcap from the hwsim monitor, pass/fail
 per assertion, flake revision and `fast_repair` setting, Markdown report with plots in
 `sim/reports/<scenario>/<timestamp>/`.
+
+On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`, by default
+`/var/lib/skein-sim/runs/<scenario>/<UTC time to the millisecond>/`, which must not hold anything.
+- **`scenario.toml`:** the scenario as run.
+- **`run.toml`:** the scenario, seed, node count, duration and skein-sim's version, then the run's t = 0 (UTC) and how
+  it ended.
+- **`flows/<name>.csv`:** what each flow measured, times in seconds from t = 0 to the microsecond.
+  - Datagram flows (`probe`, UDP `bulk`): `t_s,event,sender,receiver,seq,bytes,sent_s`, a row per datagram `sent` and
+    `received`, so gaps, losses and one-way delays follow exactly (every namespace shares one clock).
+  - Stream flows (TCP `bulk`): `t_s,event,sender,receiver,bytes,reason`: `connected`, each second's bytes `received`,
+    `closed` with its reason.
+
+S2.11 adds the metrics, S2.13 the report.
 
 ## 3. Test catalog
 
@@ -483,10 +503,11 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 
 | Test | Checks | Tests |
 |---|---|---|
-| `mesh-3` | skein-sim runs 3 nodes; formation on both bands (`mesh5` after its CAC on the mesh's first pair), each band a mesh point on its own radio in `bat0` with `mesh24` first, `br0` with the 04 §9 address; `mesh_nolearn=1` after the join; nodes 150 m apart in line, whose links skein-sim sets from the budget, so the ends hear only the middle: a two-hop path and EUD to EUD ping; a node that reboots joins again (S2.03, by the static mesh of ADR-100; by radiod from S3.04, with `fast_repair=1` from S5) | T1 (small) |
+| `mesh-3` | skein-sim runs 3 nodes; formation on both bands (`mesh5` after its CAC on the mesh's first pair), each band a mesh point on its own radio in `bat0` with `mesh24` first, `br0` with the 04 §9 address; `mesh_nolearn=1` after the join; nodes 150 m apart in line, whose links skein-sim sets from the budget, so the ends hear only the middle: a two-hop path and EUD to EUD ping between the addresses skein-sim gives the EUDs (ADR-110); a node that reboots joins again (S2.03, by the static mesh of ADR-100; by radiod from S3.04, with `fast_repair=1` from S5) | T1 (small) |
 | `sim-links` | skein-sim sets every link before the boot, with each radio's `card_max` read over nl80211 (20 dBm on `mesh24`, 26 on `mesh5` under IT); a station's signal is the budget's SNR − 91 dBm on both bands; a node that drives out of range and back loses its link within `mesh_max_inactivity` and gets it again (S2.08, ADR-105) | — (the simulator) |
 | `sim-events` | skein-sim plays a 2-node scenario's events, each at its time and logged: a degradation lowers both directions by its attenuation and a jammer only the links into its node (station signals as `check --links --at` gives them); an EUD unplugged and plugged in (the node's EUD port loses and gets its carrier); the uplink placeholders; a cut stops ping, its restore brings it back; radar after the CAC is detected by the node's wpa_supplicant, and not by its neighbour, whose wiphy keeps the channel available (S2.09a, ADR-107, ADR-109) | — (the simulator) |
 | `sim-power` | skein-sim plays a 3-node scenario's power events, each logged with when its node went off and came on the air: a crash kills the container's processes at once and it stays down; a power-off leaves no radio and no interface but the loopback and the EUD port, down, so the EUD loses its carrier; a `node_down` is a clean stop; a `node_up` makes new wiphys and its neighbours reach the node again; a reboot is a new instance; a node on again joins on `mesh5` only after a CAC of its own, and its neighbours reach it again (S2.09b, ADR-108, ADR-109) | — (the simulator) |
+| `sim-traffic` | skein-sim runs a 2-node scenario's flows between the EUDs, each at 10.73.N.100/16, and writes the run's directory: the scenario, its record and a file per measured flow; a probe sends 50 datagrams a second, each with a row, and a link cut shows as a gap of at least the cut in its arrivals; TCP bulk connects, carries bytes each second and closes with its window; UDP bulk sends its rate in its datagrams, most received while TCP fills the link the other way; a CoT flow is a placeholder until S2.10b (S2.10a, ADR-110) | T3 (probe gaps) |
 | `dhcp-isolation` | DHCP never crosses `bat0`, also with a batman gw client | T4 |
 | `ptt-loop` | synthetic audio across 3 nodes through the GStreamer pipeline; floor control | T5 (logic) |
 | `profiles` | Nix assertions on profile data and defaults, runtime validator of node settings, mounting rules (unset / `ground` / `uas`), allowed 5 GHz pairs and hashed selection, TX power formula, `feed_loss_db` cap (evaluation + unit, no VM needed) | T8, T28 |

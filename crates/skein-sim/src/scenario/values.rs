@@ -16,7 +16,7 @@ use thiserror::Error;
 
 /// Longest scenario name: one path component of the report directory (08 §2.6), `NAME_MAX` on
 /// Linux.
-const NAME_MAX_BYTES: usize = 255;
+pub(super) const NAME_MAX_BYTES: usize = 255;
 /// The shortest side of an area, metres (ADR-104): the link budget's reference distance (ADR-101),
 /// within which moving changes no link.
 const MIN_AREA_SIDE: f64 = 1.0;
@@ -47,17 +47,22 @@ impl TryFrom<String> for ScenarioName {
     type Error = ScenarioNameError;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        let word = |w: &str| {
-            !w.is_empty()
-                && w.bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        };
-        if name.len() <= NAME_MAX_BYTES && name.split('-').all(word) {
+        if name.len() <= NAME_MAX_BYTES && is_word_list(&name) {
             Ok(Self(name))
         } else {
             Err(ScenarioNameError(name))
         }
     }
+}
+
+/// Whether `name` is lowercase letters and digits in words joined by single hyphens: a name that
+/// is safe in a path and reads the same everywhere.
+pub(super) fn is_word_list(name: &str) -> bool {
+    name.split('-').all(|w| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
 }
 
 impl fmt::Display for ScenarioName {
@@ -287,6 +292,13 @@ real!(
     "dB",
     "a standard deviation of 0 dB or more",
     |v| v >= 0.0
+);
+real!(
+    /// A data rate, megabits per second (10⁶ bit/s): a flow's `rate_mbps`.
+    Rate,
+    "Mb/s",
+    "a rate above 0 Mb/s",
+    |v| v > 0.0
 );
 
 impl Meters {
