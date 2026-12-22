@@ -210,3 +210,52 @@ fn the_events_cut_degrade_and_jam_the_links_wmediumd_holds() {
     apply(&mut held, &links.changes_at(at(40)));
     assert_eq!(held, base);
 }
+
+#[test]
+fn an_off_nodes_links_stay_cut_whatever_else_changes_until_it_is_on_again() {
+    let events = "[[events]]\nat_s = 10\nkind = \"link_degrade\"\nnodes = [1, 4]\n\
+                  band = \"mesh24\"\nattenuation_db = 6\n";
+    let run = run(&[
+        still(1, 0.0),
+        still(4, 100.0),
+        still(7, 200.0),
+        events.to_owned(),
+    ]
+    .concat());
+    let mut links = LinkUpdates::new(plan(&run));
+    let mut held = BTreeMap::new();
+    apply(&mut held, &links.changes_at(Duration::ZERO));
+    let base = held.clone();
+    let at = |s: u64| Duration::from_secs(s);
+    let node4 = NodeId::new(4).expect("ID");
+
+    // Node 4's links to 1 and 7, both ways, both bands.
+    links.power_off(node4);
+    let cut = links.changes_at(at(5));
+    assert_eq!(cut.len(), 8);
+    let four = [radio(4, Band::Mesh24), radio(4, Band::Mesh5)];
+    for update in &cut {
+        assert!(
+            four.contains(&update.from) || four.contains(&update.to),
+            "{update:?}"
+        );
+        assert_eq!(update.snr, CUT_SNR, "{update:?}");
+    }
+    apply(&mut held, &cut);
+    // The degradation of 1–4 changes nothing while node 4 is off.
+    assert_eq!(links.changes_at(at(10)), []);
+    links.power_off(node4);
+    assert_eq!(links.changes_at(at(11)), [], "off twice is off");
+
+    // Back on: what the plan gives then, the degradation included.
+    links.power_on(node4);
+    let back = links.changes_at(at(20));
+    assert_eq!(back.len(), 8);
+    apply(&mut held, &back);
+    assert_eq!(held, expected(&plan(&run).at(at(20))));
+    let m24 = Band::Mesh24;
+    assert_eq!(
+        base[&(radio(1, m24), radio(4, m24))] - held[&(radio(1, m24), radio(4, m24))],
+        6
+    );
+}

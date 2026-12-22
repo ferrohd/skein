@@ -9,10 +9,11 @@
 //! Each radio's `card_max` is read when it is created, before it leaves simhost's namespace, and
 //! every link's SNR is set once every radio exists (ADR-105). The containers come last, once every
 //! node's radios and EUD link are in its namespace, as a node's hardware is there before it boots:
-//! every container's files first, then every boot at once. Removal stops the containers first, then destroys the radios, wherever they are, then the
-//! namespaces with the interfaces in them, then stops the medium. The radios cannot be removed one
-//! by one: hwsim deletes a radio only from the namespace it is in (`hwsim_del_radio_nl`), so they
-//! are created to die with the port's socket.
+//! every container's files first, then every boot at once. Removal stops the containers first,
+//! then destroys the radios, wherever they are, then the namespaces with the interfaces in them,
+//! then stops the medium. hwsim deletes a radio by name only from the namespace it is in
+//! (`hwsim_del_radio_nl`), so radios are created to die with a socket of their node's (ADR-108):
+//! closing them all destroys every radio, and a power-off closes its node's alone.
 //!
 //! Each port operation is all or nothing and returns what it made (ports.rs); a setup keeps those
 //! in its ledger, and its removal gives each back to the operation that undoes it. So a removal
@@ -77,6 +78,8 @@ pub struct Up<R, N, L, M: Medium, C: Containers, D> {
     links: LinkUpdates,
     /// The run's events.
     events: Timeline,
+    /// The nodes, which a power-on builds again.
+    nodes: Vec<NodeBed>,
     not_down: NotDown,
 }
 
@@ -111,7 +114,7 @@ impl Drop for NotDown {
 ///
 /// # Cancel safety
 /// Not cancel-safe: a setup dropped half way leaves what it built (but the radios, which go with
-/// the port's socket) until `skein-sim clean` removes it. `skein-sim run` never drops one.
+/// the radios port's sockets) until `skein-sim clean` removes it. `skein-sim run` never drops one.
 pub async fn up<R, N, L, M, C, D>(
     plan: &Plan,
     mut ports: Ports<R, N, L, M, C, D>,
@@ -192,6 +195,7 @@ where
         medium: watch,
         links,
         events: plan.events().clone(),
+        nodes: plan.nodes().to_vec(),
         not_down: NotDown,
     })
 }
@@ -348,12 +352,17 @@ where
             medium,
             links,
             events,
+            nodes,
             ..
         } = self;
         let targets = Targets {
+            radios: &mut ports.radios,
             links: &mut ports.links,
             radar: &mut ports.radar,
+            containers: &ports.containers,
+            prepared: &built.containers,
             namespaces: &built.namespaces,
+            nodes,
         };
         let played = play(&mut built.medium, links, events, targets, start);
         (medium, played)
@@ -375,6 +384,7 @@ where
             medium: _,
             links: _,
             events: _,
+            nodes: _,
             not_down,
         } = self;
         // Removed: nothing to log when the guard goes.

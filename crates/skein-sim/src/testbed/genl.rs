@@ -8,9 +8,16 @@
 //! on the same socket with `wl-nl80211`'s messages (ADR-105).
 //!
 //! Every radio is created to be destroyed when the socket that created it closes
-//! (`HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE`): [`Genl::destroy_all`] closes it, and so does the kernel if
+//! (`HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE`), wherever the radio is then: hwsim destroys the radios of
+//! a released socket's port that were created in the socket's namespace (`remove_user_radios`),
+//! and a radio moved into a node's namespace keeps the netgroup of the one it was created in. Each
+//! node has a socket of its own (ADR-108), so a power-off destroys that node's radios alone
+//! ([`Radios::destroy`]); a radio cannot be deleted by name from simhost's namespace once it left
+//! it (`hwsim_del_radio_nl`). [`Genl::destroy_all`] closes every socket, and so does the kernel if
 //! skein-sim dies, so a run leaves no radios behind.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fmt;
 use std::io;
 use std::marker::PhantomData;
@@ -23,6 +30,7 @@ use netlink_packet_core::{
     NetlinkPayload, Nla, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
+use skein_common::config::NodeId;
 use skein_common::identity::MacAddress;
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
@@ -306,20 +314,34 @@ impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
     }
 }
 
-/// The radios port over generic netlink: one socket for hwsim and nl80211. The radios live as long
-/// as it does.
-#[derive(Debug)]
+/// The radios port over generic netlink: a socket for hwsim and nl80211 per node, opened with its
+/// node's first radio. A node's radios live as long as its socket does.
+#[derive(Debug, Default)]
 pub struct Genl {
+    sockets: BTreeMap<NodeId, Socket>,
+}
+
+/// A generic netlink socket: the handle requests go through, and the task running its connection,
+/// which owns the socket.
+#[derive(Debug)]
+struct Socket {
     handle: GenetlinkHandle,
     connection: JoinHandle<()>,
 }
 
 impl Genl {
-    /// Opens the socket.
-    ///
-    /// # Errors
-    /// [`PortError::Socket`] if the socket cannot be opened.
-    pub fn connect() -> Result<Self, PortError> {
+    /// The socket of `node`'s radios, opened if it is not.
+    fn socket(&mut self, node: NodeId) -> Result<&mut Socket, PortError> {
+        match self.sockets.entry(node) {
+            Entry::Occupied(socket) => Ok(socket.into_mut()),
+            Entry::Vacant(free) => Ok(free.insert(Socket::open()?)),
+        }
+    }
+}
+
+impl Socket {
+    /// Opens a socket.
+    fn open() -> Result<Self, PortError> {
         let (mut connection, handle, _) = genetlink::new_connection()
             .map_err(|e| PortError::Socket(NetlinkSocket::Generic, e))?;
         // Every request gets its acknowledgement: the first radio's ID is 0, so `NEW_RADIO`'s ack
@@ -330,6 +352,15 @@ impl Genl {
             handle,
             connection: tokio::spawn(connection),
         })
+    }
+
+    /// Closes the socket; hwsim then destroys every radio made through it, wherever it is.
+    async fn close(self) -> Result<(), PortError> {
+        let Self { handle, connection } = self;
+        drop(handle);
+        // The socket closes with the connection, which owns it.
+        connection.abort();
+        closed(connection.await)
     }
 
     /// Sends `request` and waits for the kernel's acknowledgement: [`acknowledgement`].
@@ -368,7 +399,9 @@ impl Radios for Genl {
     type Created = NewRadio;
 
     async fn create(&mut self, radio: Radio) -> Result<NewRadio, PortError> {
-        self.acknowledged(new_radio(radio)).await?;
+        self.socket(radio.node())?
+            .acknowledged(new_radio(radio))
+            .await?;
         // The kernel names a radio whose name is taken `phy<N>` without an error, so the radio of
         // this name must be the one just made: it has this radio's address.
         let dir = Path::new(SYSFS_WIPHYS).join(radio.to_string());
@@ -395,7 +428,7 @@ impl Radios for Genl {
 
     async fn card_max(&mut self, radio: &NewRadio, frequency: Khz) -> Result<TxLevel, PortError> {
         let nl80211 = Nl80211Handle {
-            handle: self.handle.clone(),
+            handle: self.socket(radio.radio.node())?.handle.clone(),
         };
         let replies: Vec<_> = nl80211
             .wireless_physic()
@@ -415,19 +448,29 @@ impl Radios for Genl {
     }
 
     async fn move_to(&mut self, radio: NewRadio, into: &NetnsFd) -> Result<(), PortError> {
-        self.acknowledged(set_wiphy_netns(radio.wiphy, into.number()))
+        self.socket(radio.radio.node())?
+            .acknowledged(set_wiphy_netns(radio.wiphy, into.number()))
             .await?;
         Ok(())
     }
 
+    async fn destroy(&mut self, node: NodeId) -> Result<(), PortError> {
+        match self.sockets.remove(&node) {
+            Some(socket) => socket.close().await,
+            None => Ok(()),
+        }
+    }
+
     async fn destroy_all(self) -> Result<(), PortError> {
-        let Self {
-            handle, connection, ..
-        } = self;
-        drop(handle);
-        // The socket closes with the connection; hwsim then destroys every radio made through it.
-        connection.abort();
-        closed(connection.await)
+        // Every socket is closed, even after one fails; the first failure is reported.
+        let mut failed = Ok(());
+        for socket in self.sockets.into_values() {
+            let closed = socket.close().await;
+            if failed.is_ok() {
+                failed = closed;
+            }
+        }
+        failed
     }
 }
 

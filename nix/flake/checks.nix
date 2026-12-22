@@ -107,6 +107,12 @@
             simhostModule = self.nixosModules.simhost;
             nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
           };
+          vm-sim-power = import ../tests/vm/sim-power.nix {
+            inherit pkgs;
+            skeinSim = skeinPkgs.rust.packages.skein-sim;
+            simhostModule = self.nixosModules.simhost;
+            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
+          };
           # ADR-099: a node builds the crates from its own nixpkgs, which here is the flake's, so its
           # binaries are the very derivations CI builds and caches.
           node-rust-packages = import ../tests/node-rust-packages.nix {

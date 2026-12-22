@@ -337,3 +337,45 @@ async fn a_container_that_does_not_stop_keeps_its_files_and_stays_a_leftover() {
         "stopped before anything is removed"
     );
 }
+
+#[tokio::test]
+async fn a_node_shuts_down_as_a_stop_and_crashes_as_a_kill_whose_restart_is_stopped_and_both_keep_its_files()
+ {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let paths = paths(&dir);
+    let watched = [paths.config_file(id(7)), paths.root(id(7))];
+    let units = FakeUnits::new(ActiveState::Active, watched);
+    let containers = NodeContainers::new(units.clone(), paths.clone(), Path::new("/run/netns"));
+    let plan = Plan::of_nodes([(id(7), None)]);
+    let prepared = containers
+        .prepare(plan.containers().next().expect("a container"))
+        .await
+        .expect("prepared");
+    let unit = Unit::Container(id(7));
+
+    containers.shut_down(&prepared).await.expect("shut down");
+    containers.boot(&prepared).await.expect("booted again");
+    containers.crash(&prepared).await.expect("crashed");
+    // The kill of its init first; then the stop, which cancels the restart the template makes of a
+    // unit that failed; then the reset, so its start rate limit never refuses the next boot. Its files stay
+    // for that boot.
+    let both = vec![true, true];
+    assert_eq!(
+        units.seen(),
+        [
+            (UnitCall::Stop(unit), both.clone()),
+            (UnitCall::Start(unit), both.clone()),
+            (UnitCall::KillContainer(id(7)), both.clone()),
+            (UnitCall::Stop(unit), both.clone()),
+            (UnitCall::ResetFailed(unit), both),
+        ]
+    );
+
+    // A kill that fails stops the crash there.
+    let refusing =
+        FakeUnits::new(ActiveState::Active, []).failing([UnitCall::KillContainer(id(7))]);
+    let containers = NodeContainers::new(refusing.clone(), paths, Path::new("/run/netns"));
+    let failed = containers.crash(&prepared).await;
+    assert_eq!(failed.map_err(|e| e.kind()), Err("dbus"));
+    assert_eq!(refusing.calls(), [UnitCall::KillContainer(id(7))]);
+}

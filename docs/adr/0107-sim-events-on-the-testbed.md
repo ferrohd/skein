@@ -1,4 +1,4 @@
-# ADR-107 Events on the simulator's testbed: link events in the medium at their time, strengths, the cut, power events in S2.09b
+# ADR-107 Events on the simulator's testbed: link events in the medium at their time, strengths, the cut, power events in S2.09b **[Amended by ADR-108: item 1, power events played]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-22

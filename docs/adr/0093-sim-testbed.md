@@ -1,4 +1,4 @@
-# ADR-093 skein-sim's testbed: names and addresses, radios told apart by address, one run at a time, rust-netlink
+# ADR-093 skein-sim's testbed: names and addresses, radios told apart by address, one run at a time, rust-netlink **[Amended by ADR-108: a socket per node's radios]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

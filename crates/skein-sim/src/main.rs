@@ -335,8 +335,7 @@ fn run_failure(error: &RunError) -> Failure {
         RunError::Clean(skein_sim::testbed::CleanFailed::Remove(failures)) => {
             failures.iter().map(|e| -> &dyn Error { e }).collect()
         }
-        RunError::NotYet(_)
-        | RunError::NodeSystem(_)
+        RunError::NodeSystem(_)
         | RunError::Image(_)
         | RunError::NodeConfig { .. }
         | RunError::Random(_)
