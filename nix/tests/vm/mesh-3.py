@@ -176,6 +176,8 @@ with subtest("the run's metrics say the same: node 1's best route to node 7 goes
     (run,) = machine.succeed(f"ls {RUNS}").split()
     metrics = f"{RUNS}/{run}/metrics"
     assert sorted(machine.succeed(f"ls {metrics}").split()) == [
+        "airtime.csv",
+        "channel.csv",
         "interfaces.csv",
         "neighbours.csv",
         "originators.csv",

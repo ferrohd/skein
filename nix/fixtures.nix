@@ -93,6 +93,15 @@ in
         '';
   }
   {
+    # TXTIME of every PHY's rates from the independent Python reference of wmediumd's rate model
+    # (ADR-112, ADR-087).
+    path = "crates/skein-sim/tests/fixtures/wifi-txtime-v1.json";
+    format = "json";
+    generated = pkgs.runCommand "wifi-txtime-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+      python3 ${../tools/wifi-rates-reference} --txtime > $out
+    '';
+  }
+  {
     # Golden vectors of random waypoint and random placement from the independent Python reference
     # (ADR-104).
     path = "crates/skein-sim/tests/fixtures/mobility-v1.json";

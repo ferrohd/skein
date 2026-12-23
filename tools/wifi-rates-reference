@@ -14,6 +14,9 @@ derived from IEEE 802.11-2020 (section numbers below refer to it).
 It checks itself, then prints the vectors as JSON: for each case (rate index and flags as mac80211_hwsim reports
 them, frequency, frame length, SNR over 20 MHz) whether the rate exists, its duration, the legacy receive rate index
 and the frame error probability. nix/pkgs/wmediumd/check runs the C code on them in the package's check phase.
+
+With --txtime it prints only durations, of a grid that covers every PHY and preamble: skein-sim's airtime accounting
+(ADR-112) replays them (crates/skein-sim/tests/fixtures/wifi-txtime-v1.json, nix/fixtures.nix).
 """
 
 import json
@@ -307,6 +310,40 @@ def cases():
         yield case
 
 
+def txtime_cases():
+    """Durations of every legacy rate, HT and VHT rates across streams, widths and guard intervals (rates the band or
+    802.11 leaves out among them, with a null duration), at an ACK's 14 bytes and a full 1500."""
+    rates = []
+    for freq in (2412, 5180):
+        legacy = 12 if two_ghz(freq) else 8
+        rates += [(idx, flags, freq, length) for idx in range(legacy + 1) for flags in (0, SHORT_PREAMBLE) for length in (14, 1500)]
+        rates += [
+            (idx, MCS_FLAG | w | gi, freq, 1500)
+            for idx in (0, 7, 8, 15, 31, 32)
+            for w in (0, WIDTH_40)
+            for gi in (0, SHORT_GI)
+        ]
+    rates += [
+        ((nss - 1) << 4 | mcs, VHT_FLAG | w | gi, 5180, 1500)
+        for nss, mcs in ((1, 0), (1, 8), (1, 9), (2, 9), (3, 9), (4, 9))
+        for w in (0, WIDTH_40, WIDTH_80, WIDTH_160)
+        for gi in (0, SHORT_GI)
+    ]
+    for idx, flags, freq, length in rates:
+        rate = decode(idx, flags, freq)
+        yield {
+            "idx": idx,
+            "flags": flags,
+            "freq": freq,
+            "len": length,
+            "duration": None if rate is None else duration(rate, length, freq),
+        }
+
+
 if __name__ == "__main__":
     self_check()
-    json.dump(list(cases()), sys.stdout)
+    if sys.argv[1:] == ["--txtime"]:
+        json.dump({"model": "wifi-txtime-v1", "cases": list(txtime_cases())}, sys.stdout, indent=2, sort_keys=True)
+        print()
+    else:
+        json.dump(list(cases()), sys.stdout)

@@ -1,0 +1,286 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of a frame's airtime, worked out by hand, and of the seconds.
+
+use skein_common::identity::MacRole;
+
+use super::*;
+use crate::testbed::airtime::frame::classify;
+use crate::testbed::airtime::testing::{ACKED, BEACON, QOS_DATA, RecordBytes, broadcast, frame};
+
+fn node(n: u8) -> NodeId {
+    NodeId::new(n).expect("a node ID")
+}
+
+/// Skein's basic rates, 6, 12 and 24 Mb/s (04 §4.1).
+fn skein() -> BasicRates {
+    BasicRates::of_mbps([6, 12, 24]).expect("basic rates")
+}
+
+fn cost(record: &RecordBytes) -> (Transmission, Frame, Airtime) {
+    let transmission = Transmission::parse(&record.bytes()).expect("a record");
+    let frame = classify(&transmission.prefix).expect("a frame");
+    let airtime = airtime(&transmission, frame, &skein());
+    (transmission, frame, airtime)
+}
+
+const HT40: u16 = (1 << 3) | (1 << 5);
+
+fn unicast(flags: u32, txtimes: [u32; 2]) -> RecordBytes {
+    let me = node(1).mac(MacRole::Mesh5);
+    RecordBytes {
+        flags,
+        // HT40 MCS 15 twice, then MCS 7.
+        attempts: vec![(15, 2, HT40, txtimes[0]), (7, 1, HT40, txtimes[1])],
+        ..RecordBytes::new(
+            me,
+            0,
+            frame(QOS_DATA, node(4).mac(MacRole::Mesh5), me, &[0; 8]),
+            1500,
+        )
+    }
+}
+
+#[test]
+fn a_frames_airtime_is_each_tries_ppdu_with_its_fcs_and_an_acknowledged_ones_ack() {
+    let me = node(1).mac(MacRole::Mesh5);
+    let beacon = |freq, index| RecordBytes {
+        freq,
+        attempts: vec![(index, 1, 0, 0)],
+        ..RecordBytes::new(me, 0, frame(BEACON, broadcast(), me, &[0; 12]), 200)
+    };
+    for (case, record, tries, micros) in [
+        // 20 + 4 ⌈(16 + 8 · 204 + 6) / 24⌉; no ACK to a group.
+        ("a 200-byte beacon at 6 Mb/s", beacon(5180, 0), 1, 296),
+        // + 6 signal extension; 6 Mb/s is 2.4 GHz's fifth rate.
+        ("the same on 2.4 GHz", beacon(2412, 4), 1, 302),
+        // MCS 15: 40 + 4 ⌈12054 / 1080⌉ = 88, twice; MCS 7: 36 + 4 ⌈12054 / 540⌉ = 128; then
+        // SIFS 16 and the ACK at 24 Mb/s (MCS 7's reference, 54, at most): 20 + 4 ⌈134 / 96⌉ = 28.
+        (
+            "an acknowledged unicast after two retries",
+            unicast(ACKED, [88, 128]),
+            3,
+            348,
+        ),
+        ("the same, unacknowledged", unicast(0, [88, 128]), 3, 304),
+        // MCS 7: 128; then MCS 1 (QPSK 1/2, 108 bits a symbol): 36 + 4 ⌈12054 / 108⌉ = 484; SIFS 16
+        // and the ACK at 12 Mb/s, MCS 1's reference rate: 20 + 4 ⌈134 / 48⌉ = 32. The ACK answers the
+        // last try.
+        (
+            "an ACK at the rate of the last try",
+            RecordBytes {
+                attempts: vec![(7, 1, HT40, 128), (1, 1, HT40, 484)],
+                ..unicast(ACKED, [0, 0])
+            },
+            2,
+            660,
+        ),
+        (
+            "a broadcast wmediumd marks acknowledged has no ACK",
+            RecordBytes {
+                flags: ACKED,
+                ..RecordBytes::new(me, 0, frame(QOS_DATA, broadcast(), me, &[0; 8]), 200)
+            },
+            1,
+            296,
+        ),
+    ] {
+        let (_, _, airtime) = cost(&record);
+        assert_eq!(
+            (airtime.tries, airtime.time),
+            (tries, Duration::from_micros(micros)),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_txtime_that_is_not_wmediumds_is_the_first_mismatch() {
+    let (_, _, matching) = cost(&unicast(ACKED, [88, 128]));
+    assert_eq!(matching.mismatch, None);
+    for (case, txtimes, ours, wmediumd) in [
+        ("the last try's", [88, 132], 128, 132),
+        ("both tries'", [90, 132], 88, 90),
+    ] {
+        let (_, _, off) = cost(&unicast(ACKED, txtimes));
+        let mismatch = off.mismatch.expect(case);
+        assert_eq!(
+            (mismatch.length, mismatch.ours, mismatch.wmediumd),
+            (
+                1500,
+                Duration::from_micros(ours),
+                Duration::from_micros(wmediumd)
+            ),
+            "{case}"
+        );
+    }
+}
+
+/// The run's t = 0 on `CLOCK_MONOTONIC`.
+const ZERO: Duration = Duration::from_secs(1000);
+
+/// A beacon of node `n` at `at` from t = 0, with `lost` records lost before it.
+fn beacon_at(n: u8, at: Duration, lost: u32) -> RecordBytes {
+    let me = node(n).mac(MacRole::Mesh5);
+    let start = u64::try_from(ZERO.saturating_add(at).as_nanos()).expect("nanoseconds");
+    RecordBytes {
+        lost,
+        ..RecordBytes::new(me, start, frame(BEACON, broadcast(), me, &[0; 12]), 200)
+    }
+}
+
+fn add(seconds: &mut Seconds, record: &RecordBytes) {
+    let (transmission, frame, airtime) = cost(record);
+    let node = transmission.transmitter.decode().map(|(n, _)| n);
+    seconds.add(&transmission, node, frame, airtime);
+}
+
+fn ms(ms: u64) -> Duration {
+    Duration::from_millis(ms)
+}
+
+#[test]
+fn a_second_is_written_lag_after_it_ends_with_a_row_for_every_band() {
+    let mut seconds = Seconds::new(ZERO);
+    add(&mut seconds, &beacon_at(1, ms(500), 0));
+    add(&mut seconds, &beacon_at(4, ms(700), 0));
+    add(&mut seconds, &beacon_at(1, ms(1200), 0));
+    // From before t = 0: not the run's.
+    let mut before = beacon_at(1, ms(0), 0);
+    before.start_ns = 999_000_000_000;
+    add(&mut seconds, &before);
+    assert_eq!(
+        seconds.ready(ms(2999)),
+        [],
+        "second 0 ends at 1 s, ready at 3 s"
+    );
+    let ready = seconds.ready(ms(3000));
+    let [(0, second)] = ready.as_slice() else {
+        panic!("{ready:?}");
+    };
+    let beacons = Totals {
+        frames: 1,
+        tries: 1,
+        bytes: 200,
+        time: Duration::from_micros(296),
+    };
+    assert_eq!(
+        second.airtime,
+        BTreeMap::from([
+            ((Band::Mesh5, Some(node(1)), Category::Beacon), beacons),
+            ((Band::Mesh5, Some(node(4)), Category::Beacon), beacons),
+        ])
+    );
+    assert_eq!(
+        second.channels,
+        BTreeMap::from([
+            (Band::Mesh24, Channel::default()),
+            (
+                Band::Mesh5,
+                Channel {
+                    frames: 2,
+                    busy: Duration::from_micros(592),
+                    missed: 0,
+                }
+            ),
+        ])
+    );
+    // The rest: second 1, with node 1's other beacon.
+    let rest = seconds.rest();
+    assert_eq!(
+        rest.iter()
+            .map(|(at, s)| (*at, s.airtime.len()))
+            .collect::<Vec<_>>(),
+        [(1, 1)]
+    );
+    assert_eq!(seconds.rest(), []);
+}
+
+#[test]
+fn lost_records_and_late_frames_count_as_missed_in_the_second_being_written() {
+    let mut seconds = Seconds::new(ZERO);
+    add(&mut seconds, &beacon_at(1, ms(100), 0));
+    assert_eq!(seconds.ready(ms(3000)).len(), 1);
+    // Late: second 0 is written. Its band's 2 lost records too.
+    add(&mut seconds, &beacon_at(4, ms(900), 2));
+    // In time, with 3 lost before it.
+    add(&mut seconds, &beacon_at(1, ms(1500), 3));
+    let ready = seconds.ready(ms(4000));
+    let [(1, second)] = ready.as_slice() else {
+        panic!("{ready:?}");
+    };
+    let mesh5 = second.channels.get(&Band::Mesh5).expect("mesh5");
+    assert_eq!((mesh5.frames, mesh5.missed), (1, 1 + 2 + 3));
+}
+
+#[test]
+fn seconds_without_a_frame_have_their_rows_too() {
+    let mut seconds = Seconds::new(ZERO);
+    add(&mut seconds, &beacon_at(1, ms(3500), 0));
+    let ready = seconds.ready(ms(6000));
+    let written: Vec<(u64, usize, usize)> = ready
+        .iter()
+        .map(|(at, s)| (*at, s.airtime.len(), s.channels.len()))
+        .collect();
+    assert_eq!(written, [(0, 0, 2), (1, 0, 2), (2, 0, 2), (3, 1, 2)]);
+}
+
+/// Records wmediumd sent in the VM test `wmediumd` (2026-12-23, Skein's patch 0006): A's beacon, A's
+/// mesh action frame to B, and B's ARP to A in their open HT mesh on channel 11 (2462 MHz).
+const RECORDED: [(&str, Category, u64, u64); 3] = [
+    (
+        "534b46520100380070efbf01050000002a060000000000009e09000006000000c3ffffff027300010024a90001\
+         00a900000100000806000080000000ffffffffffff02730001002402730001002400001421480100000000e8\
+         0300000000010882040b160c12182403010b05040102000032043048606c2d1afe131bffff00000000000000\
+         00000001000000000000000000003d160b0000000000ffff0000000000000000000000000000720a736b6569\
+         6e2d6f70656e710701010001000209ff16230170801a400002bf000000000000000000fafffaffff0724f03f\
+         0180ffff",
+        Category::Beacon,
+        1,
+        // 169 bytes at 1 Mb/s, long preamble: 192 + 8 · (169 + 4).
+        1576,
+    ),
+    (
+        "534b465201003800939384ba05000000ba020000000000009e09000004000000c3ffffff0273000100243b00\
+         01003b000001000098020000d0003a0102730002002402730001002402730001002470010d01831f00001f02\
+         730001002402000000121300000000000002730002002402000000",
+        Category::Management,
+        1,
+        // 59 bytes at 1 Mb/s: 192 + 8 · 63 = 696; SIFS 10; the ACK at the frame's own DSSS rate,
+        // every one mandatory: 192 + 8 · 14 = 304.
+        1010,
+    ),
+    (
+        "534b4652010038003a6babba050000005c000000000000009e09000004000000c3ffffff0273000200244a00\
+         01004a000b0108003a0000008803000002730001002402730002002402730001002430000273000200240001\
+         001f0b000000aaaa0300000008060001080006040001027300020024c0000202000000000000c0000201",
+        Category::UnicastData,
+        1,
+        // 74 bytes at HT20 MCS 11 (two streams of 16-QAM 1/2, 208 bits a symbol): 40 + 4 ⌈646 / 208⌉
+        // + 6 = 62; SIFS 10; the ACK at 24 Mb/s (MCS 3's reference rate, a basic one):
+        // 20 + 4 ⌈134 / 96⌉ + 6 = 34.
+        106,
+    ),
+];
+
+#[test]
+fn the_frames_wmediumd_recorded_cost_the_airtime_worked_out_by_hand() {
+    for (hex, category, tries, micros) in RECORDED {
+        let datagram: Vec<u8> = hex
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex")
+            })
+            .collect();
+        let transmission = Transmission::parse(&datagram).expect("a record");
+        let frame = classify(&transmission.prefix).expect("a frame");
+        let cost = airtime(&transmission, frame, &skein());
+        assert_eq!(
+            (frame.category, cost.tries, cost.time, cost.mismatch),
+            (category, tries, Duration::from_micros(micros), None),
+            "{category}"
+        );
+    }
+}

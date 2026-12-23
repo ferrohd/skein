@@ -17,6 +17,7 @@
 //! testbed held for the scenario's duration.
 
 mod air;
+pub mod airtime;
 mod batman;
 mod containers;
 mod csv;
@@ -66,7 +67,7 @@ pub use ports::{
     MediumWatch, Namespaces, NetlinkSocket, PortError, Radar, Radios, Sockets,
 };
 pub use radar::{DEBUGFS, HwsimDebugfs};
-pub use recorder::{Recorder, Recording, ThreadFailure, Threaded, WorkError};
+pub use recorder::{Recorder, Recording, Stop, ThreadFailure, Threaded, WorkError};
 pub use systemd::{ActiveState, Job, JobResult, Systemd, SystemdError, Unit, Units};
 pub use wmediumd::WmediumdConfig;
 pub use wserver::{SnrUpdate, Wserver, WserverError};

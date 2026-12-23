@@ -123,6 +123,7 @@ pkgs.testers.runNixOSTest {
       configs = builtins.mapAttrs (_: config: "${config}") configs;
       meshes = builtins.mapAttrs (_: config: "${config}") meshes;
       wserver = "${./wserver.py}";
+      frames = "${./frames.py}";
       # The kernel the machine boots, whichever module selects it.
       kernel_release = nodes.machine.boot.kernelPackages.kernel.modDirVersion;
     };

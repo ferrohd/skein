@@ -20,6 +20,8 @@ let
   wmediumdConfig = "/run/wmediumd/wmediumd.cfg";
   # The wserver socket, fixed when the fork is built (08 §2.3).
   wmediumdSocket = "/var/run/wmediumd.sock";
+  # wmediumd sends a record of each frame here (`-f`, ADR-112); skein-sim binds it for a run.
+  wmediumdFrames = "/run/wmediumd/frames.sock";
   # The start job ends once wmediumd listens on its socket (ADR-096). It opens the socket only after
   # it registered with hwsim (wmediumd.c, main), so radios made afterwards go through it. A
   # wmediumd that exits first, e.g. on a configuration it refuses, fails the start.
@@ -104,6 +106,11 @@ in
 
     systemd.tmpfiles.rules = [ "d ${dirOf wmediumdConfig} 0700 root root -" ];
 
+    # The records waiting for skein-sim (ADR-112): wmediumd never waits for it, so a full queue loses
+    # records. 512 by default, some 50 ms of frames of a busy run; 16384 matches the send buffer
+    # wmediumd sets (`FRAMES_SNDBUF`).
+    boot.kernel.sysctl."net.unix.max_dgram_qlen" = 16384;
+
     # Started by skein-sim, never at boot: the configuration lists the scenario's stations (ADR-090).
     systemd.services.wmediumd = {
       description = "wmediumd, the simulator's wireless medium (08 §2.3)";
@@ -112,7 +119,7 @@ in
       unitConfig.AssertPathExists = wmediumdConfig;
       serviceConfig = {
         # Log level 5 (notice): the fork's default, 6, logs every dropped multicast frame.
-        ExecStart = "${lib.getExe cfg.wmediumd.package} -s -l 5 -c ${wmediumdConfig}";
+        ExecStart = "${lib.getExe cfg.wmediumd.package} -s -l 5 -f ${wmediumdFrames} -c ${wmediumdConfig}";
         ExecStartPost = wmediumdReady;
         # SIGINT is the fork's clean shutdown: it removes the socket (08 §2.3).
         KillSignal = "SIGINT";
