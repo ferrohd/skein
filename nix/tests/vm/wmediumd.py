@@ -311,13 +311,13 @@ with subtest("wmediumd reports each frame it queues to the socket of -f, with ea
         machine.log(f"frame record {record['transmitter']} {record['freq']} MHz: {record['raw']}")
     assert len(records) == 300, len(records)
     for record in records:
-        assert (record["magic"], record["version"]) == ("SKFR", 1), record
+        assert (record["magic"], record["version"]) == ("SKFR", 2), record
         assert record["header"] == 48 + 8 * len(record["attempts"]) and record["attempts"], record
         assert all(attempt["tries"] >= 1 for attempt in record["attempts"]), record
         # The transmitter is the frame's second address, and the bytes are the frame's first.
         frame = bytes.fromhex(record["prefix"])
         assert frame[10:16].hex(":") == record["transmitter"], record
-        assert len(frame) == min(record["length"], 256), record
+        assert len(frame) == min(record["length"], 512), record
     # A and B's mesh; D's and E's mesh5 too when the records last past the end of its CAC.
     by_transmitter = {record["transmitter"] for record in records}
     assert {A, B} <= by_transmitter, by_transmitter

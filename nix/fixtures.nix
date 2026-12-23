@@ -102,6 +102,18 @@ in
     '';
   }
   {
+    # Protected mesh data frames from the independent Python reference of CCMP (ADR-113), which
+    # checks itself against the standard's test vector.
+    path = "crates/skein-sim/tests/fixtures/ccmp-v1.json";
+    format = "json";
+    generated =
+      pkgs.runCommand "ccmp-v1.json"
+        { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.cryptography ])) ]; }
+        ''
+          python3 ${../tools/ccmp-reference} > $out
+        '';
+  }
+  {
     # Golden vectors of random waypoint and random placement from the independent Python reference
     # (ADR-104).
     path = "crates/skein-sim/tests/fixtures/mobility-v1.json";

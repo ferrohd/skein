@@ -108,7 +108,11 @@ fn a_datagram_that_is_no_record_of_a_frame_is_refused() {
     for (case, datagram, kind) in [
         ("shorter than a header", good[..47].to_vec(), "record-short"),
         ("another magic", with(0, b"SKFX"), "record-magic"),
-        ("version 2", with(4, &2_u16.to_le_bytes()), "record-version"),
+        (
+            "version 1, 256 bytes at most",
+            with(4, &1_u16.to_le_bytes()),
+            "record-version",
+        ),
         (
             "a header for one attempt with two",
             with(6, &56_u16.to_le_bytes()),
@@ -151,6 +155,16 @@ fn a_datagram_that_is_no_record_of_a_frame_is_refused() {
             "cut short of its bytes",
             good[..good.len() - 1].to_vec(),
             "record-short",
+        ),
+        (
+            "513 bytes of a longer frame",
+            RecordBytes {
+                length: 1500,
+                prefix: vec![0; MAX_PREFIX + 1],
+                ..unicast()
+            }
+            .bytes(),
+            "record-prefix",
         ),
     ] {
         let refused = Transmission::parse(&datagram).expect_err(case);
@@ -206,4 +220,15 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
         let parsed = Transmission::parse(&record.bytes()).expect(case);
         assert_eq!((parsed.band, parsed.spectrum), (band, spectrum), "{case}");
     }
+}
+
+#[test]
+fn a_record_carries_up_to_a_frames_first_512_bytes() {
+    let record = RecordBytes {
+        length: 1500,
+        prefix: vec![0x88; MAX_PREFIX],
+        ..unicast()
+    };
+    let parsed = Transmission::parse(&record.bytes()).expect("512 bytes");
+    assert_eq!(parsed.prefix.len(), 512);
 }

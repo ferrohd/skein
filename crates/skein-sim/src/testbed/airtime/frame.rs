@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What a frame is (ADR-112), from its 802.11 header (9.2.4), which stays in the clear: CCMP
-//! encrypts a data frame's body alone (12.5.3), so a data frame is told only by its receiver, a
-//! group or one station. Telling batman-adv's packets apart in the body is S2.12b's.
+//! What a frame is (ADR-112, ADR-113), from its 802.11 header (9.2.4), which stays in the clear:
+//! CCMP encrypts a data frame's body alone (12.5.3), and [`super::payload`] tells a data frame by
+//! what its body carries.
 
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
@@ -55,12 +55,37 @@ pub enum Category {
     /// Any other management frame.
     #[strum(to_string = "management")]
     Management,
-    /// A data frame to a group: batman-adv's broadcasts (S2.12b tells them apart).
-    #[strum(to_string = "group-data")]
-    GroupData,
-    /// A data frame to one station: batman-adv's unicast packets and ELP probes.
-    #[strum(to_string = "unicast-data")]
-    UnicastData,
+    /// batman-adv's ELP to a group.
+    #[strum(to_string = "elp")]
+    Elp,
+    /// batman-adv's ELP probe to one neighbour: an ELP padded to 200 bytes.
+    #[strum(to_string = "elp-probe")]
+    ElpProbe,
+    /// batman-adv's originator messages.
+    #[strum(to_string = "ogm")]
+    Ogm,
+    /// The gossip (04 §14), in any batman-adv packet.
+    #[strum(to_string = "gossip")]
+    Gossip,
+    /// A batman-adv broadcast: each of its 3 sends on a wireless interface.
+    #[strum(to_string = "flood")]
+    Flood,
+    /// A packet to a group: batman-adv's multicast packet, or a unicast copy of one.
+    #[strum(to_string = "multicast")]
+    Multicast,
+    /// A packet to one station: batman-adv's unicast packets and their fragments.
+    #[strum(to_string = "data")]
+    Data,
+    /// Any other batman-adv packet: ICMP, unicast TVLVs (translation tables, roaming), DAT.
+    #[strum(to_string = "batman-other")]
+    BatmanOther,
+    /// A data frame that is not batman-adv's: another `EtherType`.
+    #[strum(to_string = "non-batman")]
+    NonBatman,
+    /// A protected data frame no key of its transmitter decrypts, or whose transmitter is no
+    /// node's radio.
+    #[strum(to_string = "undecrypted")]
+    Undecrypted,
     /// A control frame, or a data frame without data.
     #[strum(to_string = "other")]
     Other,
@@ -70,11 +95,54 @@ impl TextForm for Category {
     const WHAT: &'static str = "airtime category";
 }
 
-/// A frame's category, and whether its receiver acknowledges it.
+/// The share of a band's airtime a category counts in (ADR-113): `channel.csv`'s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Share {
+    /// Control traffic (REQ-NET-06): beacons and peering, ELP and its probes, OGMs, gossip.
+    Control,
+    /// batman-adv's floods, beside the control share (T11).
+    Flood,
+    /// The rest.
+    Rest,
+}
+
+impl Category {
+    /// The share the category counts in.
+    #[must_use]
+    pub const fn share(self) -> Share {
+        match self {
+            Self::Beacon
+            | Self::Peering
+            | Self::Elp
+            | Self::ElpProbe
+            | Self::Ogm
+            | Self::Gossip => Share::Control,
+            Self::Flood => Share::Flood,
+            Self::Management
+            | Self::Multicast
+            | Self::Data
+            | Self::BatmanOther
+            | Self::NonBatman
+            | Self::Undecrypted
+            | Self::Other => Share::Rest,
+        }
+    }
+}
+
+/// What a frame's header tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The frame's category.
+    Known(Category),
+    /// A data frame with data: its body tells its category ([`super::payload`]).
+    Data,
+}
+
+/// What a frame's header tells, and whether its receiver acknowledges it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frame {
-    /// What its airtime counts as.
-    pub category: Category,
+    /// Its category, or that its body tells it.
+    pub kind: Kind,
     /// Whether it is a management or data frame to one station: one its receiver acknowledges.
     pub acknowledged: bool,
 }
@@ -95,7 +163,7 @@ pub fn classify(prefix: &[u8]) -> Result<Frame, ShortFrame> {
     let receiver = prefix.get(RECEIVER).ok_or(short)?;
     let individual = receiver.first().is_some_and(|first| first & GROUP == 0);
     let subtype = control >> SUBTYPE_SHIFT;
-    let (category, acknowledged) = match control & TYPE_MASK {
+    let (kind, acknowledged) = match control & TYPE_MASK {
         MANAGEMENT => {
             let category = match subtype {
                 BEACON => Category::Beacon,
@@ -105,18 +173,14 @@ pub fn classify(prefix: &[u8]) -> Result<Frame, ShortFrame> {
                 }
                 _ => Category::Management,
             };
-            (category, individual)
+            (Kind::Known(category), individual)
         }
-        DATA if subtype & NO_DATA != 0 => (Category::Other, individual),
-        DATA if individual => (Category::UnicastData, true),
-        DATA => (Category::GroupData, false),
+        DATA if subtype & NO_DATA != 0 => (Kind::Known(Category::Other), individual),
+        DATA => (Kind::Data, individual),
         // Control and extension frames.
-        _ => (Category::Other, false),
+        _ => (Kind::Known(Category::Other), false),
     };
-    Ok(Frame {
-        category,
-        acknowledged,
-    })
+    Ok(Frame { kind, acknowledged })
 }
 
 #[cfg(test)]

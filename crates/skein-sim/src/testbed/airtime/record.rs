@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! wmediumd's frame records (ADR-112; Skein's patch 0006, `frames.h`): one datagram per frame the
+//! wmediumd's frame records (ADR-112, ADR-113; Skein's patch 0006, `frames.h`): one datagram per frame the
 //! medium queues, checked once, here, into a [`Transmission`]. Every field is little-endian:
 //!
 //! | offset | size | field |
 //! |---|---|---|
 //! | 0 | 4 | magic `SKFR` |
-//! | 4 | 2 | version, 1 |
+//! | 4 | 2 | version, 2 |
 //! | 6 | 2 | header length, 48 + 8 n |
 //! | 8 | 8 | start on the medium, `CLOCK_MONOTONIC` (ns) |
 //! | 16 | 4 | the time wmediumd charges the medium (µs) |
@@ -19,7 +19,7 @@
 //! | 42 | 2 | frame length (bytes) |
 //! | 44 | 1 | n, attempts |
 //! | 45 | 1 | 0 |
-//! | 46 | 2 | bytes of the frame that follow the attempts, at most 256 |
+//! | 46 | 2 | bytes of the frame that follow the attempts, at most 512 |
 //! | 48 | 8 n | each attempt: rate index (i8), tries (u8), `MAC80211_HWSIM_TX_RC_*` flags (u16), TXTIME of a try (µs) (u32) |
 //! | 48 + 8 n | | the frame's first bytes |
 
@@ -33,13 +33,15 @@ use thiserror::Error;
 use super::phy::{Rate, Spectrum, UnknownRate};
 
 const MAGIC: &[u8; 4] = b"SKFR";
-const VERSION: u16 = 1;
+/// Version 2: version 1's fields, with up to 512 bytes of the frame (ADR-113).
+const VERSION: u16 = 2;
 /// The header before the attempts, and each attempt (bytes).
 const HEADER: usize = 48;
 const ATTEMPT: usize = 8;
-/// The most attempts and frame bytes a record carries (`IEEE80211_TX_MAX_RATES`, `frames.h`).
+/// The most attempts a record carries (`IEEE80211_TX_MAX_RATES`, `frames.h`).
 const MAX_ATTEMPTS: usize = 4;
-const MAX_PREFIX: usize = 256;
+/// The most bytes of a frame a record carries (`frames.h`).
+pub const MAX_PREFIX: usize = 512;
 /// `HWSIM_TX_CTL_NO_ACK`: sent without asking for an ACK.
 const NO_ACK: u32 = 1 << 1;
 /// `HWSIM_TX_STAT_ACK`: acknowledged; wmediumd sets it on every group-addressed frame too.

@@ -7,11 +7,15 @@ use skein_common::identity::MacRole;
 use tokio::net::UnixDatagram;
 use tokio::sync::mpsc;
 
+use super::ccmp::{KeyId, TemporalKey};
 use super::frame::Category;
+use super::keys::InstalledKey;
+use super::recorded;
 use super::rows::AirtimeRow;
-use super::testing::{BEACON, QOS_DATA, RecordBytes, broadcast, frame};
+use super::testing::{BEACON, FakeKeys, NoKeys, QOS_DATA, RecordBytes, broadcast, frame};
 use super::*;
 use crate::testbed::csv::Message;
+use crate::testbed::plan::Radio;
 
 fn node(n: u8) -> NodeId {
     NodeId::new(n).expect("a node ID")
@@ -86,7 +90,7 @@ async fn watched(datagrams: &[Vec<u8>], run: Duration) -> Written {
         zero: ZERO,
     };
     let basic = BasicRatesOf::new();
-    let watching = watch(&skein_sim, &basic, &rows, clock, stop);
+    let watching = watch(&skein_sim, &basic, KeyRing::new(NoKeys), &rows, clock, stop);
     let stopping = async {
         tokio::time::sleep(run).await;
         tell.send(()).expect("told");
@@ -153,8 +157,8 @@ async fn a_datagram_that_is_no_record_is_left_out_a_frame_cut_short_is_missed_an
     );
 }
 
-/// An acknowledged 100-byte data frame from node `n`'s `mesh5` to node 4 at 54 Mb/s, with
-/// wmediumd's TXTIME: 20 + 4 ⌈(16 + 800 + 6) / 216⌉ = 36 µs.
+/// An acknowledged 100-byte data frame in the clear from node `n`'s `mesh5` to node 4 at 54 Mb/s,
+/// with wmediumd's TXTIME: 20 + 4 ⌈(16 + 800 + 6) / 216⌉ = 36 µs. It carries no mesh frame.
 fn data_at_54(n: u8) -> Vec<u8> {
     let me = node(n).mac(MacRole::Mesh5);
     RecordBytes {
@@ -169,8 +173,8 @@ fn data_at_54(n: u8) -> Vec<u8> {
     .bytes()
 }
 
-#[test]
-fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_mandatory_ones() {
+#[tokio::test(start_paused = true)]
+async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_mandatory_ones() {
     let basic = basic_rates([
         (node(1), Band::Mesh5, &[6][..]),
         (node(1), Band::Mesh24, &[12][..]),
@@ -178,8 +182,15 @@ fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_mandatory
     .expect("read");
     let mut seconds = Seconds::new(ZERO);
     let mut problems = Problems::default();
+    let mut ring = KeyRing::new(NoKeys);
     for n in [1, 2] {
-        account(&data_at_54(n), &basic, &mut seconds, &mut problems);
+        let mut accounts = Accounts {
+            basic: &basic,
+            ring: &mut ring,
+            seconds: &mut seconds,
+            problems: &mut problems,
+        };
+        accounts.account(&data_at_54(n), Instant::now()).await;
     }
     assert!(problems.by_kind.is_empty(), "{:?}", problems.by_kind);
     let rest = seconds.rest();
@@ -190,7 +201,7 @@ fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_mandatory
     // at 6 Mb/s, mesh5's one basic rate, 20 + 4 ⌈134 / 24⌉ = 44; node 2, unknown here, at
     // 24 Mb/s, the highest mandatory rate at or below 54: 20 + 4 ⌈134 / 96⌉ = 28.
     for (n, micros) in [(1, 96), (2, 80)] {
-        let totals = second.airtime[&(Band::Mesh5, Some(node(n)), Category::UnicastData)];
+        let totals = second.airtime[&(Band::Mesh5, Some(node(n)), Category::NonBatman)];
         assert_eq!(totals.time, Duration::from_micros(micros), "node {n}");
     }
 }
@@ -225,4 +236,108 @@ fn each_nodes_basic_rates_are_read_and_one_that_is_no_legacy_rate_is_refused() {
     assert_eq!(read.keys().count(), 2);
     let refused = basic_rates([(node(1), Band::Mesh24, &[6, 7][..])]).expect_err("refused");
     assert_eq!(refused.kind(), "basic-rate-unknown");
+}
+
+/// The record of node 1's recorded ELP on `mesh24` (`recorded`), at `at_ms`, as wmediumd sends it:
+/// 76 bytes at 24 Mb/s, 20 + 4 ⌈(16 + 608 + 6) / 96⌉ + 6 = 54 µs.
+fn recorded_elp(at_ms: u64) -> Vec<u8> {
+    let (_, _, hex) = recorded::FRAMES
+        .iter()
+        .find(|(case, ..)| case.starts_with("ELP, mesh24"))
+        .expect("the ELP");
+    let prefix: Vec<u8> = hex
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex"))
+        .collect();
+    let length = u16::try_from(prefix.len()).expect("a short frame");
+    RecordBytes {
+        freq: 2462,
+        flags: 0,
+        attempts: vec![(8, 1, 0, 54)],
+        ..RecordBytes::new(node(1).mac(MacRole::Mesh24), at(at_ms), prefix, length)
+    }
+    .bytes()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_problem_is_kept() {
+    let basic = BasicRatesOf::new();
+    let mut seconds = Seconds::new(ZERO);
+    let mut problems = Problems::default();
+    let keys = FakeKeys::default();
+    let mut ring = KeyRing::new(keys.clone());
+    let radio = Radio::new(node(1), Band::Mesh24);
+    // Node 1's group key, ID 1, as recorded.
+    let group_key = recorded::KEYS
+        .iter()
+        .find(|(n, band, id, peer, _)| {
+            *n == 1 && *band == Band::Mesh24 && *id == 1 && peer.is_none()
+        })
+        .map(|&(_, _, _, _, key)| InstalledKey {
+            id: KeyId::new(1).expect("an ID"),
+            peer: None,
+            key: TemporalKey::from_hex(key).expect("a key"),
+        })
+        .expect("node 1's group key");
+    let me = node(1).mac(MacRole::Mesh24);
+    // 100 bytes at 24 Mb/s: 20 + 4 ⌈(16 + 800 + 6) / 96⌉ + 6 = 62 µs.
+    let cut_short = RecordBytes {
+        freq: 2462,
+        attempts: vec![(8, 1, 0, 62)],
+        ..RecordBytes::new(
+            me,
+            at(400),
+            vec![
+                QOS_DATA, 0x42, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2,
+            ],
+            100,
+        )
+    }
+    .bytes();
+    for (datagram, now_ms) in [
+        // Before the keys: none opens it.
+        (recorded_elp(100), 100),
+        (cut_short, 150),
+    ] {
+        let mut accounts = Accounts {
+            basic: &basic,
+            ring: &mut ring,
+            seconds: &mut seconds,
+            problems: &mut problems,
+        };
+        accounts
+            .account(&datagram, Instant::now() + Duration::from_millis(now_ms))
+            .await;
+    }
+    keys.set(radio, vec![group_key]);
+    let mut accounts = Accounts {
+        basic: &basic,
+        ring: &mut ring,
+        seconds: &mut seconds,
+        problems: &mut problems,
+    };
+    // Read again past 100 ms: it opens.
+    accounts
+        .account(
+            &recorded_elp(500),
+            Instant::now() + Duration::from_millis(500),
+        )
+        .await;
+    let counts: Vec<(&str, u64)> = problems
+        .by_kind
+        .iter()
+        .map(|(kind, (count, _))| (*kind, *count))
+        .collect();
+    assert_eq!(counts, [("data-short", 1), ("key-missing", 1)]);
+    let rest = seconds.rest();
+    let [(0, second)] = rest.as_slice() else {
+        panic!("{rest:?}");
+    };
+    let frames: Vec<(Category, u64)> = second
+        .airtime
+        .iter()
+        .map(|((_, _, category), totals)| (*category, totals.frames))
+        .collect();
+    assert_eq!(frames, [(Category::Elp, 1), (Category::Undecrypted, 2)]);
 }

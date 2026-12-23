@@ -6,7 +6,8 @@
 use skein_common::identity::MacRole;
 
 use super::*;
-use crate::testbed::airtime::frame::classify;
+use crate::testbed::airtime::frame::{Kind, classify};
+use crate::testbed::airtime::payload::{self, Body, DataFrame};
 use crate::testbed::airtime::testing::{ACKED, BEACON, QOS_DATA, RecordBytes, broadcast, frame};
 
 fn node(n: u8) -> NodeId {
@@ -131,9 +132,30 @@ fn beacon_at(n: u8, at: Duration, lost: u32) -> RecordBytes {
 }
 
 fn add(seconds: &mut Seconds, record: &RecordBytes) {
-    let (transmission, frame, airtime) = cost(record);
+    let (transmission, frame, _) = cost(record);
+    add_as(seconds, record, clear_category(&transmission.prefix, frame));
+}
+
+/// Counts `record` as `category`.
+fn add_as(seconds: &mut Seconds, record: &RecordBytes, category: Category) {
+    let (transmission, _, airtime) = cost(record);
     let node = transmission.transmitter.decode().map(|(n, _)| n);
-    seconds.add(&transmission, node, frame, airtime);
+    seconds.add(&transmission, node, category, airtime);
+}
+
+/// The category of a frame in the clear, as the accounting tells it.
+fn clear_category(prefix: &[u8], frame: Frame) -> Category {
+    match frame.kind {
+        Kind::Known(category) => category,
+        Kind::Data => {
+            let data = DataFrame::parse(prefix).expect("a data frame");
+            let Body::Clear(plain) = data.body else {
+                panic!("a frame in the clear");
+            };
+            let carried = payload::parse(plain, data.msdus, data.mesh).expect("a plaintext");
+            payload::category(carried, data.receiver)
+        }
+    }
 }
 
 fn ms(ms: u64) -> Duration {
@@ -181,6 +203,8 @@ fn a_second_is_written_lag_after_it_ends_with_a_row_for_every_band() {
                 Channel {
                     frames: 2,
                     busy: Duration::from_micros(592),
+                    control: Duration::from_micros(592),
+                    flood: Duration::ZERO,
                     missed: 0,
                 }
             ),
@@ -227,10 +251,12 @@ fn seconds_without_a_frame_have_their_rows_too() {
 }
 
 /// Records wmediumd sent in the VM test `wmediumd` (2026-12-23, Skein's patch 0006): A's beacon, A's
-/// mesh action frame to B, and B's ARP to A in their open HT mesh on channel 11 (2462 MHz).
+/// mesh action frame to B, and B's ARP to A in their open HT mesh on channel 11 (2462 MHz), without
+/// batman-adv. Recorded as version 1, whose fields version 2 keeps: their version is changed here
+/// (`0100` to `0200` after the magic), nothing else.
 const RECORDED: [(&str, Category, u64, u64); 3] = [
     (
-        "534b46520100380070efbf01050000002a060000000000009e09000006000000c3ffffff027300010024a90001\
+        "534b46520200380070efbf01050000002a060000000000009e09000006000000c3ffffff027300010024a90001\
          00a900000100000806000080000000ffffffffffff02730001002402730001002400001421480100000000e8\
          0300000000010882040b160c12182403010b05040102000032043048606c2d1afe131bffff00000000000000\
          00000001000000000000000000003d160b0000000000ffff0000000000000000000000000000720a736b6569\
@@ -242,7 +268,7 @@ const RECORDED: [(&str, Category, u64, u64); 3] = [
         1576,
     ),
     (
-        "534b465201003800939384ba05000000ba020000000000009e09000004000000c3ffffff0273000100243b00\
+        "534b465202003800939384ba05000000ba020000000000009e09000004000000c3ffffff0273000100243b00\
          01003b000001000098020000d0003a0102730002002402730001002402730001002470010d01831f00001f02\
          730001002402000000121300000000000002730002002402000000",
         Category::Management,
@@ -252,10 +278,10 @@ const RECORDED: [(&str, Category, u64, u64); 3] = [
         1010,
     ),
     (
-        "534b4652010038003a6babba050000005c000000000000009e09000004000000c3ffffff0273000200244a00\
+        "534b4652020038003a6babba050000005c000000000000009e09000004000000c3ffffff0273000200244a00\
          01004a000b0108003a0000008803000002730001002402730002002402730001002430000273000200240001\
          001f0b000000aaaa0300000008060001080006040001027300020024c0000202000000000000c0000201",
-        Category::UnicastData,
+        Category::NonBatman,
         1,
         // 74 bytes at HT20 MCS 11 (two streams of 16-QAM 1/2, 208 bits a symbol): 40 + 4 ⌈646 / 208⌉
         // + 6 = 62; SIFS 10; the ACK at 24 Mb/s (MCS 3's reference rate, a basic one):
@@ -278,9 +304,41 @@ fn the_frames_wmediumd_recorded_cost_the_airtime_worked_out_by_hand() {
         let frame = classify(&transmission.prefix).expect("a frame");
         let cost = airtime(&transmission, frame, &skein());
         assert_eq!(
-            (frame.category, cost.tries, cost.time, cost.mismatch),
+            (
+                clear_category(&transmission.prefix, frame),
+                cost.tries,
+                cost.time,
+                cost.mismatch
+            ),
             (category, tries, Duration::from_micros(micros), None),
             "{category}"
         );
     }
+}
+
+#[test]
+fn each_band_sums_its_control_and_its_floods_beside_its_busy_time() {
+    let mut seconds = Seconds::new(ZERO);
+    // Node 1's beacon, then the same frame as others: 296 µs each, 200 bytes at 6 Mb/s, no ACK.
+    let data = |at: u64| beacon_at(1, ms(at), 0);
+    add(&mut seconds, &data(100));
+    add_as(&mut seconds, &data(200), Category::Gossip);
+    add_as(&mut seconds, &data(300), Category::Flood);
+    add_as(&mut seconds, &data(400), Category::Flood);
+    add_as(&mut seconds, &data(500), Category::Data);
+    add_as(&mut seconds, &data(600), Category::Undecrypted);
+    let rest = seconds.rest();
+    let [(0, second)] = rest.as_slice() else {
+        panic!("{rest:?}");
+    };
+    let mesh5 = second.channels.get(&Band::Mesh5).expect("mesh5");
+    assert_eq!(
+        (mesh5.frames, mesh5.busy, mesh5.control, mesh5.flood),
+        (
+            6,
+            Duration::from_micros(6 * 296),
+            Duration::from_micros(2 * 296),
+            Duration::from_micros(2 * 296)
+        )
+    );
 }

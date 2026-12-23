@@ -3,7 +3,16 @@
 
 //! Records and frames for the tests, written byte by byte as wmediumd and the kernel write them.
 
+use std::collections::HashMap;
+use std::future::{self, Future};
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
 use skein_common::identity::MacAddress;
+
+use super::keys::{InstalledKey, InstalledKeys, KeysError};
+use crate::testbed::plan::Radio;
 
 /// A frame record (`frames.h`).
 #[derive(Debug, Clone)]
@@ -53,7 +62,7 @@ impl RecordBytes {
         let header = 8_u16.saturating_mul(u16::from(attempts)).saturating_add(48);
         let mut out = Vec::new();
         out.extend_from_slice(b"SKFR");
-        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&2_u16.to_le_bytes());
         out.extend_from_slice(&header.to_le_bytes());
         out.extend_from_slice(&self.start_ns.to_le_bytes());
         out.extend_from_slice(&self.charge_us.to_le_bytes());
@@ -112,3 +121,60 @@ pub(super) const QOS_DATA: u8 = 0x88;
 pub(super) const QOS_NULL: u8 = 0xc8;
 /// A Block Ack Request (control, subtype 8).
 pub(super) const BLOCK_ACK_REQUEST: u8 = 0x84;
+
+/// The keys of frames in the clear: none is ever read.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct NoKeys;
+
+impl InstalledKeys for NoKeys {
+    async fn keys(&self, radio: Radio) -> Result<Vec<InstalledKey>, KeysError> {
+        unimplemented!("not reachable from frames in the clear: {radio}")
+    }
+}
+
+/// Each radio's keys as a test sets them, or why they cannot be read.
+type Scripted = HashMap<Radio, Result<Vec<InstalledKey>, String>>;
+
+/// The radios' keys as a test sets them: a radio missing has none; each read is recorded.
+#[derive(Debug, Clone, Default)]
+pub(super) struct FakeKeys {
+    keys: Arc<Mutex<Scripted>>,
+    reads: Arc<Mutex<Vec<Radio>>>,
+}
+
+impl FakeKeys {
+    /// `radio`'s keys from now on.
+    pub(super) fn set(&self, radio: Radio, keys: Vec<InstalledKey>) {
+        self.keys.lock().expect("the keys").insert(radio, Ok(keys));
+    }
+
+    /// `radio`'s keys cannot be read from now on.
+    pub(super) fn fail(&self, radio: Radio) {
+        self.keys
+            .lock()
+            .expect("the keys")
+            .insert(radio, Err(format!("{radio}'s keys are gone")));
+    }
+
+    /// The radios whose keys were read, in order.
+    pub(super) fn reads(&self) -> Vec<Radio> {
+        self.reads.lock().expect("the reads").clone()
+    }
+}
+
+impl InstalledKeys for FakeKeys {
+    fn keys(
+        &self,
+        radio: Radio,
+    ) -> impl Future<Output = Result<Vec<InstalledKey>, KeysError>> + Send {
+        self.reads.lock().expect("the reads").push(radio);
+        future::ready(match self.keys.lock().expect("the keys").get(&radio) {
+            None => Ok(Vec::new()),
+            Some(Ok(keys)) => Ok(keys.clone()),
+            Some(Err(why)) => Err(KeysError::Read {
+                path: PathBuf::from(format!("/sys/kernel/debug/ieee80211/{radio}/keys")),
+                source: io::Error::other(why.clone()),
+            }),
+        })
+    }
+}

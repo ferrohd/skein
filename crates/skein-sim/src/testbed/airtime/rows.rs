@@ -1,16 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The airtime's files (ADR-112), in the run's `metrics/`, a row set per second of the run: `t_s`
+//! The airtime's files (ADR-112, ADR-113), in the run's `metrics/`, a row set per second of the run: `t_s`
 //! is the second's start, as the other files write times.
 //!
 //! - `airtime.csv`: `t_s,band,node,category,frames,tries,bytes,airtime_us`, for each band,
 //!   transmitting node (empty for an address no node has) and category with a frame in the
 //!   second. `bytes` are the frames' lengths without FCS; `airtime_us` the time they kept the
 //!   medium.
-//! - `channel.csv`: `t_s,band,frames,busy_us,busy_pct,missed`, for every band each second:
-//!   `busy_us` the airtime of every frame, `busy_pct` its share of the second (exact to its
-//!   µs), `missed` the frames not accounted.
+//! - `channel.csv`: `t_s,band,frames,busy_us,busy_pct,control_us,control_pct,flood_us,flood_pct,
+//!   missed`, for every band each second: `busy_us` the airtime of every frame, `control_us` of
+//!   the control traffic (REQ-NET-06) and `flood_us` of batman-adv's floods ([`Share`]), each
+//!   share of the second exact to its µs; `missed` the frames not accounted.
+//!
+//! [`Share`]: super::frame::Share
 
 use std::fs::File;
 use std::path::Path;
@@ -38,7 +41,18 @@ const AIRTIME_COLUMNS: [&str; 8] = [
     "bytes",
     "airtime_us",
 ];
-const CHANNEL_COLUMNS: [&str; 6] = ["t_s", "band", "frames", "busy_us", "busy_pct", "missed"];
+const CHANNEL_COLUMNS: [&str; 10] = [
+    "t_s",
+    "band",
+    "frames",
+    "busy_us",
+    "busy_pct",
+    "control_us",
+    "control_pct",
+    "flood_us",
+    "flood_pct",
+    "missed",
+];
 
 /// A row of one of the airtime's files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +147,10 @@ struct ChannelRecord {
     frames: u64,
     busy_us: u64,
     busy_pct: Percent,
+    control_us: u64,
+    control_pct: Percent,
+    flood_us: u64,
+    flood_pct: Percent,
     missed: u64,
 }
 
@@ -160,13 +178,18 @@ impl Record for AirtimeRow {
                 band,
                 channel,
             } => {
-                let busy = micros(channel.busy);
+                let [busy, control, flood] =
+                    [channel.busy, channel.control, channel.flood].map(micros);
                 csv.serialize(ChannelRecord {
                     t_s: RunTime(Duration::from_secs(second)),
                     band: band.into(),
                     frames: channel.frames,
                     busy_us: busy,
                     busy_pct: Percent(busy),
+                    control_us: control,
+                    control_pct: Percent(control),
+                    flood_us: flood,
+                    flood_pct: Percent(flood),
                     missed: channel.missed,
                 })
             }

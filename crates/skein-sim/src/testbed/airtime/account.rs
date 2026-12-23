@@ -20,7 +20,7 @@ use skein_common::config::NodeId;
 use skein_common::regulatory::Band;
 use strum::VariantArray as _;
 
-use super::frame::{Category, Frame};
+use super::frame::{Category, Frame, Share};
 use super::phy::{ACK_LENGTH, BasicRates, Rate, sifs};
 use super::record::{Outcome, Transmission};
 
@@ -111,6 +111,10 @@ pub struct Channel {
     pub frames: u64,
     /// Their airtime: the time the medium was busy.
     pub busy: Duration,
+    /// The airtime of control traffic (REQ-NET-06).
+    pub control: Duration,
+    /// The airtime of batman-adv's floods.
+    pub flood: Duration,
     /// Frames not accounted: lost by wmediumd, or late.
     pub missed: u64,
 }
@@ -151,13 +155,13 @@ impl Seconds {
         }
     }
 
-    /// Counts `transmission`, which is `frame` and cost `airtime`; a frame from before t = 0 is
+    /// Counts `transmission`, of `category`, which cost `airtime`; a frame from before t = 0 is
     /// not the run's.
     pub fn add(
         &mut self,
         transmission: &Transmission,
         node: Option<NodeId>,
-        frame: Frame,
+        category: Category,
         airtime: Airtime,
     ) {
         let Some(at) = transmission.start.checked_sub(self.start) else {
@@ -172,10 +176,7 @@ impl Seconds {
             return;
         }
         let open = self.open.entry(second).or_default();
-        let totals = open
-            .airtime
-            .entry((band, node, frame.category))
-            .or_default();
+        let totals = open.airtime.entry((band, node, category)).or_default();
         totals.frames = totals.frames.saturating_add(1);
         totals.tries = totals.tries.saturating_add(airtime.tries);
         totals.bytes = totals.bytes.saturating_add(transmission.length);
@@ -183,6 +184,11 @@ impl Seconds {
         let channel = open.channel(band);
         channel.frames = channel.frames.saturating_add(1);
         channel.busy = channel.busy.saturating_add(airtime.time);
+        match category.share() {
+            Share::Control => channel.control = channel.control.saturating_add(airtime.time),
+            Share::Flood => channel.flood = channel.flood.saturating_add(airtime.time),
+            Share::Rest => {}
+        }
         channel.missed = channel.missed.saturating_add(u64::from(transmission.lost));
     }
 
