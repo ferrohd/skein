@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Eval tests for the build-time regulatory checks (S1.03; T8, T28). Every case in cases.nix runs
-#   1. through the pure functions of nix/lib/regulatory.nix (exact set of failed check IDs), and
-#   2. for etsi cases, through a full NixOS evaluation of the reference node with the case applied: valid cases
+#   1. through the pure functions of nix/lib/regulatory.nix (exact set of failed check IDs),
+#   2. through the profile type alone, under the case's profile name: it must reject exactly the
+#      typeRejected cases (the only layer that sees the types of a profile v1 does not ship), and
+#   3. for etsi cases, through a full NixOS evaluation of the reference node with the case applied: valid cases
 #      must evaluate, invalid ones must fail evaluation with exactly the expected [Ax] assertions
 #      (or be rejected by the option types when the case says so).
 {
@@ -12,6 +14,7 @@
 }:
 let
   regulatory = import ../../lib/regulatory.nix { inherit lib; };
+  inherit (import ../../lib/profile-types.nix { inherit lib; }) profileType;
   cases = import ./cases.nix;
   shipped = nixosConfiguration.config.skein;
   radio = { inherit (shipped.settings.radio) mesh24 mesh5; };
@@ -38,6 +41,20 @@ let
         ++ regulatory.checkRadioDefaults { ${profileOf c} = dataOf c; } (radioOf c)
       )
     );
+
+  # Every shipped profile has profileType (profile-types.nix), whatever its name.
+  typesAccept =
+    c:
+    (try
+      (lib.evalModules {
+        modules = [
+          {
+            options.profiles = lib.mkOption { type = lib.types.attrsOf profileType; };
+            config.profiles.${profileOf c} = dataOf c;
+          }
+        ];
+      }).config.profiles
+    ).ok;
 
   # Messages of passing NixOS assertions may not evaluate, so only failed ones are read.
   skeinFailedIds =
@@ -81,6 +98,7 @@ let
     profile = profileOf c;
     typeRejected = c.typeRejected or false;
     unit = unit c;
+    typesAccept = typesAccept c;
     module = if profileOf c == "etsi" then module c else null;
   }) cases;
 
