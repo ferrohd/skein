@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Eval test (S1.01): the reference node (ADR-085) builds, /etc/skein/defaults.toml carries the
-# 07 §4 defaults in the node.toml schema (07 §9), and SSH uses the dedicated login (ADR-071).
+# 07 §4 defaults in the node.toml schema (07 §9), and SSH uses the dedicated login (ADR-071). The
+# built /etc links /etc/skein/profiles.json to the sealed file (ADR-128).
 { pkgs, nixosConfiguration }:
 let
   inherit (nixosConfiguration) config;
@@ -39,10 +40,12 @@ pkgs.runCommand "eval-defaults"
     nativeBuildInputs = [ pkgs.python3 ];
     toplevel = config.system.build.toplevel;
     defaults = config.environment.etc."skein/defaults.toml".source;
+    profiles = config.environment.etc."skein/profiles.json".source;
     inherit ssh customised;
   }
   ''
     test "$(readlink -f "$toplevel/etc/skein/defaults.toml")" = "$(readlink -f "$defaults")"
+    test "$(readlink -f "$toplevel/etc/skein/profiles.json")" = "$(readlink -f "$profiles")"
     python3 ${./eval-defaults.py}
     touch $out
   ''

@@ -6,6 +6,7 @@
   config,
   options,
   lib,
+  pkgs,
   ...
 }:
 let
@@ -44,6 +45,60 @@ let
       throw "Profile data is sealed (ADR-085 item 4, ADR-122): ${name} may be defined only in ${definers.text}, but it is defined in: ${list strangers}"
     else
       value;
+
+  # The file the runtime reads (07 §4, ADR-076), as nixpkgs' etc module makes it from the entry's
+  # text: pkgs.writeText, named after the entry. The same call here is the same derivation.
+  fileName = "skein/profiles.json";
+  json = builtins.toJSON cfg.profiles;
+  file = pkgs.writeText ("etc-" + lib.replaceStrings [ "/" ] [ "-" ] fileName) json;
+
+  # The file's seal (ADR-128). The runtime parses the file, never skein.profiles, and /etc is built
+  # from the final value of environment.etc: that value can only be read if the file's entry is
+  # on, linked (mode "symlink") to the file built from the sealed data, and no other entry reaches
+  # its path. The etc builder puts a target under its output's etc/ and, of two entries at one
+  # path, keeps one and only logs the clash; a directory or glob above the path shadows the file,
+  # and an entry below makes it a directory. So targets are compared by their path components; a
+  # `..` above the output's root stays at the root, which refuses rather than misses.
+  components =
+    target:
+    lib.foldl' (
+      parts: part:
+      if part == "" || part == "." then
+        parts
+      else if part == ".." then
+        lib.dropEnd 1 parts
+      else
+        parts ++ [ part ]
+    ) [ ] (lib.splitString "/" "etc/${target}");
+  sealFile =
+    etc:
+    let
+      path = components fileName;
+      reaches =
+        target:
+        let
+          there = components target;
+        in
+        lib.lists.hasPrefix path there || lib.lists.hasPrefix there path;
+      entry = etc.${fileName};
+      faults =
+        if etc ? ${fileName} then
+          lib.optional (!entry.enable) "its entry is disabled"
+          ++ lib.optional (entry.target != fileName) "its entry's target is ${entry.target}"
+          ++ lib.optional (entry.mode != "symlink") "its entry is copied with mode ${entry.mode}"
+          ++ lib.optional (entry.text != json) "its entry's text differs"
+          ++ lib.optional ("${entry.source}" != "${file}") "its entry's source is ${entry.source}"
+        else
+          [ "it has no entry" ];
+      others = lib.mapAttrsToList (
+        name: other: "environment.etc.\"${name}\" reaches it (target ${other.target})"
+      ) (lib.filterAttrs (name: other: name != fileName && other.enable && reaches other.target) etc);
+      problems = faults ++ others;
+    in
+    if !cfg.enable || problems == [ ] then
+      etc
+    else
+      throw "Profile data is sealed (ADR-122, ADR-128): /etc/${fileName} must be the file built from `skein.profiles' (${file}), but ${lib.concatStringsSep "; " problems}";
 
   # The shipped profile data, defined once (ADR-085 item 4). `skein.profiles` is read-only, so any
   # other definition fails evaluation, `lib.mkForce` included: no host can change a profile. The
@@ -151,6 +206,10 @@ in
     };
   };
 
+  # nixpkgs declares the option without an `apply`; this declaration adds one, and the module
+  # system refuses any other declaration that brings its own.
+  options.environment.etc = mkOption { apply = sealFile; };
+
   # The runtime may select any shipped profile (node.toml), so all of them are checked.
   config.assertions = lib.mkIf cfg.enable (
     map (r: {
@@ -159,10 +218,9 @@ in
     }) (regulatory.checkProfiles cfg.profiles)
   );
 
-  # The runtime reads the shipped (build-checked) profiles from here; it does not re-check them (ADR-076).
-  config.environment.etc."skein/profiles.json" = lib.mkIf cfg.enable {
-    text = builtins.toJSON cfg.profiles;
-  };
+  # The runtime reads the shipped (build-checked) profiles from here; it does not re-check them
+  # (ADR-076). sealFile keeps the file as written here (ADR-128).
+  config.environment.etc.${fileName} = lib.mkIf cfg.enable { text = json; };
 
   config.skein.profile.data = config.skein.profiles.${config.skein.settings.node.profile};
 }
