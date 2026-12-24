@@ -1,4 +1,4 @@
-# ADR-110 Traffic in the simulator: generators in skein-sim, flows with names and windows, measured into the run's directory **[Amended by ADR-111: item 8, the metrics and the events; ADR-112: item 8, the airtime; ADR-120: item 8, the scenario as loaded and its routes; ADR-121: items 9–11, the multicast flows; ADR-126: items 9 and 11, the TLS sessions; ADR-127: item 8, the report and a stopped run's time]**
+# ADR-110 Traffic in the simulator: generators in skein-sim, flows with names and windows, measured into the run's directory **[Amended by ADR-111: item 8, the metrics and the events; ADR-112: item 8, the airtime; ADR-120: item 8, the scenario as loaded and its routes; ADR-121: items 9–11, the multicast flows; ADR-126: items 9 and 11, the TLS sessions; ADR-127: item 8, the report and a stopped run's time; ADR-132: item 3, the EUDs announce themselves]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-22

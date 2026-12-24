@@ -33,6 +33,55 @@ const NEIGHBOURS: [&str; 2] = [
      c36a0000 08001a00 00000000",
 ];
 
+/// Node 4's local translations dump in a sim-traffic run (2026-12-24, batman-adv 2026.4,
+/// captured with nlmon in its namespace at about t = 33 s, once its EUD had announced itself,
+/// ADR-132): its EUD, then its bridge's own address, untagged and on VLAN 1.
+const LOCAL_TRANSLATIONS: [&str; 3] = [
+    "06010000 0a001000 02730004 000f0000 08001300 27bf78ac 06001400 00000000 08001500 00000000 \
+     08001700 de030000",
+    "06010000 0a001000 02730004 00010000 08001300 27bf78ac 06001400 00000000 08001500 00010000",
+    "06010000 0a001000 02730004 00010000 08001300 c8f185b3 06001400 01800000 08001500 00010000",
+];
+
+#[test]
+fn the_kernels_local_translations_dump_gives_each_client_of_each_vlan() {
+    let replies: Vec<Message<Batadv>> =
+        LOCAL_TRANSLATIONS.iter().map(|hex| recorded(hex)).collect();
+    let clients = local_clients(&replies).expect("clients");
+    assert_eq!(
+        clients,
+        [
+            mac("02:73:00:04:00:0f"),
+            mac("02:73:00:04:00:01"),
+            mac("02:73:00:04:00:01"),
+        ]
+    );
+}
+
+#[test]
+fn a_local_translation_without_its_address_or_of_another_dump_is_refused() {
+    let entry: Message<Batadv> = recorded(LOCAL_TRANSLATIONS[0]);
+    let without: Vec<Attribute> = entry
+        .attributes()
+        .iter()
+        .filter(|a| a.kind() != BATADV_ATTR_TT_ADDRESS)
+        .cloned()
+        .collect();
+    for (case, reply) in [
+        (
+            "no address",
+            Message::new(BATADV_CMD_GET_TRANSTABLE_LOCAL, without),
+        ),
+        (
+            "an originators entry",
+            Message::new(BATADV_CMD_GET_ORIGINATORS, entry.attributes().to_vec()),
+        ),
+    ] {
+        let refused = local_clients(&[reply]).expect_err(case);
+        assert_eq!(refused.kind(), "batman-reply", "{case}: {refused:?}");
+    }
+}
+
 #[test]
 fn the_kernels_originators_dump_gives_the_best_route_to_each_originator() {
     let replies: Vec<Message<Batadv>> = ORIGINATORS.iter().map(|hex| recorded(hex)).collect();
@@ -78,6 +127,7 @@ fn the_requests_ask_for_one_mesh_interface() {
     for (request, command) in [
         (originators(7), BATADV_CMD_GET_ORIGINATORS),
         (neighbours(7), BATADV_CMD_GET_NEIGHBORS),
+        (local_translations(7), BATADV_CMD_GET_TRANSTABLE_LOCAL),
     ] {
         assert_eq!(request.command(), command);
         assert_eq!(
@@ -179,17 +229,21 @@ fn replies_of(command: u8, bytes: &[Vec<u8>]) -> Vec<Message<Batadv>> {
         .collect()
 }
 
-/// What every dump read holds, whatever it was read from: at most a route an entry, and a
-/// neighbour each.
+/// What every dump read holds, whatever it was read from: at most a route an entry, a neighbour
+/// each, and a client each.
 fn refused_or_read(
     originators: &[Message<Batadv>],
     neighbours: &[Message<Batadv>],
+    translations: &[Message<Batadv>],
 ) -> Result<(), TestCaseError> {
     if let Ok(routes) = best_routes(originators) {
         prop_assert!(routes.len() <= originators.len());
     }
     if let Ok(read) = neighbours_of(neighbours) {
         prop_assert_eq!(read.len(), neighbours.len());
+    }
+    if let Ok(clients) = local_clients(translations) {
+        prop_assert_eq!(clients.len(), translations.len());
     }
     Ok(())
 }
@@ -206,6 +260,7 @@ fn entries(command: u8) -> impl Strategy<Value = Message<Batadv>> {
                 BATADV_ATTR_LAST_SEEN_MSECS,
                 BATADV_ATTR_FLAG_BEST,
                 BATADV_ATTR_HARD_IFNAME,
+                BATADV_ATTR_TT_ADDRESS,
             ]),
             prop::collection::vec(any::<u8>(), 0..10),
         )
@@ -227,6 +282,7 @@ proptest! {
         refused_or_read(
             &replies_of(BATADV_CMD_GET_ORIGINATORS, &bytes),
             &replies_of(BATADV_CMD_GET_NEIGHBORS, &bytes),
+            &replies_of(BATADV_CMD_GET_TRANSTABLE_LOCAL, &bytes),
         )?;
     }
 
@@ -234,10 +290,12 @@ proptest! {
     fn the_kernels_entries_changed_are_no_attributes_or_refused_or_read(
         originator in changed(recorded_bytes(ORIGINATORS[1])[4..].to_vec()),
         neighbour in changed(recorded_bytes(NEIGHBOURS[0])[4..].to_vec()),
+        translation in changed(recorded_bytes(LOCAL_TRANSLATIONS[0])[4..].to_vec()),
     ) {
         refused_or_read(
             &replies_of(BATADV_CMD_GET_ORIGINATORS, &[originator]),
             &replies_of(BATADV_CMD_GET_NEIGHBORS, &[neighbour]),
+            &replies_of(BATADV_CMD_GET_TRANSTABLE_LOCAL, &[translation]),
         )?;
     }
 
@@ -245,7 +303,8 @@ proptest! {
     fn entries_with_any_attributes_of_any_length_are_refused_or_read(
         originators in prop::collection::vec(entries(BATADV_CMD_GET_ORIGINATORS), 0..3),
         neighbours in prop::collection::vec(entries(BATADV_CMD_GET_NEIGHBORS), 0..3),
+        translations in prop::collection::vec(entries(BATADV_CMD_GET_TRANSTABLE_LOCAL), 0..3),
     ) {
-        refused_or_read(&originators, &neighbours)?;
+        refused_or_read(&originators, &neighbours, &translations)?;
     }
 }

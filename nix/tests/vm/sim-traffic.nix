@@ -3,8 +3,9 @@
 # VM test `sim-traffic` (S2.10a, S2.13a; 08 §2.4, §2.6, §4, ADR-110, ADR-127): skein-sim runs a
 # scenario's flows between the EUDs of two nodes, a probe, TCP bulk and UDP bulk, and writes what
 # each measured into the run's directory; a cut of their link shows as a gap in the probe's
-# arrivals, and nothing is lost before the medium (ADR-129). When the run ends, its asserts are
-# judged, one of them built to fail. Script: sim-traffic.py.
+# arrivals; nothing is lost before the medium (ADR-129), and the mesh knows each EUD before the
+# flows (ADR-132). When the run ends, its asserts are judged, one of them built to fail. Script:
+# sim-traffic.py.
 {
   pkgs,
   skeinSim,
@@ -80,9 +81,10 @@ let
     ${asserts}
   '';
   # Each holds with room in this run but `no-gap`, which the cut breaks: a gap of at least 10 s.
-  # The bounds are loose: the download fills the link from 40 s to 70 s, which delays and drops
-  # the probe's datagrams (a run on 2026-12-24: 96.9 % delivered before the cut, a p(95) delay of
-  # 96 ms) and the upload's, more so under load (#381).
+  # The bounds are loose: the download fills the link from 40 s to 70 s, which delays the probe's
+  # datagrams and the upload's. Runs on 2026-12-24 lost none before the cut once nothing was lost
+  # before the medium (ADR-129) nor to the EUDs' first ARP (ADR-132), with a p(95) delay of 20 ms;
+  # before, 96.9 % and 96 ms. The bounds are re-derived from CI's runs (#381).
   holding = ''
     [[assert]]
     name = "probe-delivered"

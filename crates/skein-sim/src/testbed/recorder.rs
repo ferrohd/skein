@@ -3,8 +3,10 @@
 
 //! What records a run (ADR-110, ADR-111): its traffic and its metrics, each on a thread of its own.
 //! A run starts its recorders at its t = 0, ends if one fails, and stops them before it removes the
-//! testbed, whose namespaces their sockets are in. Two recorders together are one: started in
-//! order, the first stopped again if the second cannot start; stopped both, whatever either does.
+//! testbed, whose namespaces their sockets are in. The EUDs' announcer (ADR-132) runs as one, on
+//! the run's runtime: it records nothing, but starts, runs and stops as they do. Two recorders
+//! together are one: started in order, the first stopped again if the second cannot start; stopped
+//! both, whatever either does.
 //!
 //! [`Threaded`] runs a recorder's work on a thread of its own, with a runtime of its own, so a busy
 //! recorder never delays the links' updates or the events, and joins it and its files' writer when

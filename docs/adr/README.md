@@ -75,3 +75,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-129](0129-wmediumd-netlink-receive-buffer.md) | wmediumd's socket to hwsim: a 16 MiB receive buffer without auto-ACK, so no frame is lost before the medium | Accepted | 2026-12-24 |
 | [ADR-130](0130-sim-links-never-set-cut.md) | The simulator's wmediumd configuration cuts every link skein-sim never sets, each with its reason | Accepted | 2026-12-24 |
 | [ADR-131](0131-cfg80211-mesh-igtk.md) | Skein's cfg80211 accepts a mesh point's IGTKs, which Linux 7.3 refuses, until a stable kernel has the fix | Accepted | 2026-12-24 |
+| [ADR-132](0132-sim-euds-announce-themselves.md) | EUDs announce themselves in the simulator: a gratuitous ARP reply until their node's translation table holds them | Accepted | 2026-12-24 |

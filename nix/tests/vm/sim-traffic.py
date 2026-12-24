@@ -7,8 +7,10 @@ between the EUDs of nodes 1 and 4, in skein-sim itself, and writes what each mea
   placeholder until A3, logged and without a file;
 - reroute, a probe from 1 to 4 from 40 s to 100 s: 50 datagrams a second, each with a row; the cut of the link from
   75 s to 85 s shows as a gap of at least the cut in its arrivals, which resume after the restore;
+- each EUD announces itself, and its node's translation table holds it before the flows (ADR-132);
+- the run's loss counters from t = 0 to the flows' end, and each flow's datagrams lost per second, are logged (#381);
 - nothing is lost before the medium (ADR-129): wmediumd's netlink socket drops no message, and hwsim hands it every
-  frame of every radio (d_tx_failed);
+  frame of every radio (d_tx_failed); no datagram waits for ARP until it is dropped (ADR-132);
 - download, TCP bulk from 4 to 1 from 40 s to 70 s: it connects, carries bytes each second, and closes with its window;
 - upload, UDP bulk from 1 to 4 from 40 s to 60 s: 2 Mb/s in 1200-B datagrams, most received while the download fills
   the link the other way;
@@ -22,10 +24,12 @@ params: scenario (the run, which ends by itself), holding (the same without the 
 
 import csv
 import itertools
+import json
 import math
 import re
 import shlex
 import statistics
+from collections import Counter
 from datetime import timedelta
 
 UNIT = "skein-sim-run"
@@ -38,6 +42,8 @@ CUT, RESTORE = 75.0, 85.0
 BROKEN, FAILED = 1, 2
 # NETLINK_GENERIC (include/uapi/linux/netlink.h): the protocol of wmediumd's socket to hwsim, /proc/net/netlink's Eth.
 NETLINK_GENERIC = "16"
+# The run's namespaces: the nodes' and their EUDs'.
+NAMESPACES = ("skein-1", "skein-4", "skein-1-eud", "skein-4-eud")
 
 
 def logged(pattern: str) -> None:
@@ -84,7 +90,6 @@ def lost_before_the_medium() -> dict[str, int]:
         radios = machine.succeed(
             f"ip netns exec skein-{node} sh -c 'for d in /sys/class/net/*/phy80211; do basename ${{d%/phy80211}}; done'"
         ).split()
-        assert sorted(radios) == ["mesh24", "mesh5"], (node, radios)
         for radio in radios:
             stats = machine.succeed(f"ip netns exec skein-{node} ethtool -S {radio}")
             (failed,) = re.findall(r"^\s*d_tx_failed: (\d+)$", stats, re.MULTILINE)
@@ -92,11 +97,50 @@ def lost_before_the_medium() -> dict[str, int]:
     return lost
 
 
+def per_cpu(text: str, column: str) -> int:
+    """The sum over the CPUs of `column` of a kernel statistics table in hex, one CPU a row under its header."""
+    header, *cpus = text.splitlines()
+    at = header.split().index(column)
+    return sum(int(cpu.split()[at], 16) for cpu in cpus if cpu.strip())
+
+
+def counters() -> dict[str, int]:
+    """The run's loss counters (#381), by name: what never reached the medium (lost_before_the_medium), the packets
+    the kernel's backlogs dropped (/proc/net/softnet_stat), each interface's drops in every namespace of the run (bat0
+    among them), the EUDs' UDP datagrams dropped for a full receive buffer, and the packets ARP dropped while their
+    neighbour was unresolved (/proc/net/stat/arp_cache, every namespace's)."""
+    found = {f"{where} lost before the medium": n for where, n in lost_before_the_medium().items()}
+    # One row a CPU, the second column dropped (softnet_seq_show); no header.
+    softnet = machine.succeed("cat /proc/net/softnet_stat").splitlines()
+    found["softnet dropped"] = sum(int(cpu.split()[1], 16) for cpu in softnet)
+    for netns in NAMESPACES:
+        for link in json.loads(machine.succeed(f"ip -n {netns} -j -s link show")):
+            for way in ("rx", "tx"):
+                found[f"{netns} {link['ifname']} {way}_dropped"] = link["stats64"][way]["dropped"]
+    for node in (1, 4):
+        snmp = machine.succeed(f"ip netns exec skein-{node}-eud cat /proc/net/snmp").splitlines()
+        names, values = [line.split()[1:] for line in snmp if line.startswith("Udp:")]
+        udp = dict(zip(names, values, strict=True))
+        found[f"EUD {node} Udp RcvbufErrors"] = int(udp["RcvbufErrors"])
+    arp = machine.succeed("cat /proc/net/stat/arp_cache")
+    found["arp_cache unresolved_discards"] = per_cpu(arp, "unresolved_discards")
+    return found
+
+
+def lost_per_second(table: list[dict[str, str]]) -> dict[int, int]:
+    """A datagram flow's datagrams never received, by the second they were sent in."""
+    got = {r["seq"] for r in table if r["event"] == "received"}
+    lost = Counter(int(float(r["t_s"])) for r in table if r["event"] == "sent" and r["seq"] not in got)
+    return dict(sorted(lost.items()))
+
+
 machine.wait_for_unit("multi-user.target")
 
 with subtest("a run with flows starts, and each EUD has the first address of its node's pool"):
     machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
     machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
+    # At t = 0.
+    at_start = counters()
     for node in (1, 4):
         addresses = machine.succeed(f"ip -n skein-{node}-eud -4 -o address show dev eth0")
         assert f"inet 10.73.{node}.100/16" in addresses, addresses
@@ -116,10 +160,35 @@ with subtest("the run's directory holds the scenario, the run's record and a fil
 with subtest("the video flow is a placeholder until A3"):
     logged(r"traffic placeholder.*flow=video-source-4.*until=A3")
 
-with subtest("reroute: 50 datagrams a second, and the cut from 75 s to 85 s is a gap in their arrivals"):
+with subtest("each EUD announces itself, and its node's translation table holds it before the flows"):
+    # batman-adv's bridge loop avoidance drops the announcements for about 30 s after bat0 starts (#164).
+    for node in (1, 4):
+        logged(rf"EUD heard: .* node={node} ")
+        (line,) = [
+            line
+            for line in machine.succeed(f"journalctl -u {UNIT} -o cat").splitlines()
+            if "EUD heard" in line and f" node={node} " in line
+        ]
+        found = re.search(r" t_s=([\d.]+)", line)
+        assert found, line
+        heard = float(found.group(1))
+        assert heard < PROBE_START, (node, line)
+        machine.log(f"EUD {node} heard at {heard:.3f} s: {line}")
+
+with subtest("the run's loss counters from t = 0 to the flows' end, and each flow's losses by second, are logged"):
     logged(r"window closed flow=reroute")
+    # While the testbed is up (until 110 s), after every flow. Each counter that starts at 0 with the run's wmediumd
+    # and radios (ADR-096) holds what the run lost so far.
+    at_end = counters()
+    changed = {name: n - at_start.get(name, 0) for name, n in at_end.items() if n != at_start.get(name, 0)}
+    machine.log(f"loss counters at the flows' end: {at_end}")
+    machine.log(f"loss counters changed since t = 0: {changed}")
     # The rows are written out each second.
     machine.sleep(2)
+    for flow in ("reroute", "upload"):
+        machine.log(f"{flow}: datagrams lost by second sent: {lost_per_second(rows(f'{run}/flows/{flow}.csv'))}")
+
+with subtest("reroute: 50 datagrams a second, and the cut from 75 s to 85 s is a gap in their arrivals"):
     probe = rows(f"{run}/flows/reroute.csv")
     sent = times(probe, "sent")
     assert len(sent) == (PROBE_END - PROBE_START) * PROBE_PER_SECOND, len(sent)
@@ -135,11 +204,14 @@ with subtest("reroute: 50 datagrams a second, and the cut from 75 s to 85 s is a
     machine.log(f"reroute: {len(sent)} sent, {len(arrivals)} received, longest gap {gap:.3f} s from {at:.3f} s")
 
 with subtest("nothing is lost before the medium: wmediumd's socket drops nothing, and hwsim hands it every frame"):
-    # While the testbed is up (until 110 s), after every flow. Each counter starts at 0 with the run's wmediumd and
-    # radios (ADR-096), so it holds what the run lost so far.
-    lost = lost_before_the_medium()
+    lost = {name: n for name, n in at_end.items() if name.endswith(" lost before the medium")}
+    radios = [f"{node}/{band} lost before the medium" for node in (1, 4) for band in ("mesh24", "mesh5")]
+    assert sorted(lost) == sorted(["wmediumd lost before the medium", *radios]), lost
     assert set(lost.values()) == {0}, lost
-    machine.log(f"lost before the medium: {lost}")
+
+with subtest("no datagram waits for ARP until it is dropped: the mesh knew both EUDs before the flows"):
+    unresolved = at_end["arp_cache unresolved_discards"] - at_start["arp_cache unresolved_discards"]
+    assert unresolved == 0, (unresolved, changed)
 
 with subtest("download: TCP from 4 to 1 connects, carries bytes each second, and closes with its window"):
     stream = rows(f"{run}/flows/download.csv")
@@ -159,7 +231,9 @@ with subtest("upload: UDP from 1 to 4 at 2 Mb/s in 1200-B datagrams, most receiv
     assert abs(len(sent) - 4167) <= 2, len(sent)
     assert {r["bytes"] for r in sent} == {"1200"}
     received = [r for r in datagrams if r["event"] == "received"]
-    # The download fills the same link the other way from 40 s to 60 s: 5 % of the datagrams were lost to it here.
+    # The download fills the same link the other way from 40 s to 60 s, but nothing is lost before the medium
+    # (ADR-129) nor to the EUDs' first ARP (ADR-132): runs on 2026-12-24 received every datagram, alone and with
+    # simhost's vCPUs loaded. The bar stays at 80 % until CI's runs re-derive it (#381).
     assert len(received) >= 0.8 * len(sent), (len(received), len(sent))
     machine.log(f"upload: {len(sent)} sent, {len(received)} received")
 

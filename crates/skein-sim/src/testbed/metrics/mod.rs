@@ -30,7 +30,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use self::netlink::NetnsStates;
+pub(crate) use self::netlink::{NetnsState, NetnsStates};
 use self::rows::{MetricRow, Rows};
 use super::batman::{BatmanError, Neighbour, Route};
 use super::csv::{CsvError, WriterGone};

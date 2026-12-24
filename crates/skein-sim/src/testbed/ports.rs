@@ -4,8 +4,9 @@
 //! The systems the testbed drives, one trait per system and consumer (AGENTS.md: external systems
 //! behind ports): hwsim and nl80211 for radios, the namespace files for network namespaces,
 //! rtnetlink for links, wmediumd for the medium and, once started, its links' SNRs ([`Air`]), NixOS's
-//! containers for the nodes, hwsim's debugfs for radar ([`Radar`]), and sockets in the namespaces
-//! for the flows ([`Sockets`]).
+//! containers for the nodes, hwsim's debugfs for radar ([`Radar`]), sockets in the namespaces
+//! for the flows ([`Sockets`]), and the EUDs' announcements with their nodes' translation tables
+//! ([`Announcements`]).
 //!
 //! Each system's consumers are the setup and its teardown ([`Radios`], [`Namespaces`], [`Links`],
 //! [`Medium`], [`Containers`]), the play of a run's events ([`RadioPower`], [`LinkEvents`],
@@ -33,8 +34,9 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
 
+use super::announce::AnnounceProblem;
 use super::netns::{InNetns, Misplaced, NetnsFd, Placed, PlacedVeth};
-use super::plan::{Netns, NodeBed, NodeContainer, Radio, VethEnd};
+use super::plan::{EudVeth, Netns, NodeBed, NodeContainer, Radio, VethEnd};
 use super::systemd::{SystemdError, Unit};
 use super::traffic::{Endpoint, Marking, Membership};
 use super::wmediumd::WmediumdConfig;
@@ -149,6 +151,30 @@ pub(crate) trait LinkEvents {
         &self,
         node: Placed<'_, &NodeBed>,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
+}
+
+/// The EUDs announcing themselves (ADR-132): a gratuitous ARP reply from an EUD's end, in its
+/// namespace, and whether its node's batman-adv translation table holds it.
+pub(crate) trait Announcements {
+    /// Whether the translation table of `eud`'s node holds the EUD's MAC as a local client; not
+    /// while the node has no mesh interface (off, or booting).
+    fn holds(&mut self, eud: EudVeth)
+    -> impl Future<Output = Result<bool, AnnounceProblem>> + Send;
+
+    /// Sends one announcement of `eud` from its end ([`EudVeth::eud_end`]), in its namespace.
+    fn announce(
+        &mut self,
+        eud: EudVeth,
+    ) -> impl Future<Output = Result<Announced, PortError>> + Send;
+}
+
+/// What came of an announcement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Announced {
+    /// It went out of the EUD's end.
+    Sent,
+    /// The EUD is unplugged: its end is down, and nothing went out.
+    Unplugged,
 }
 
 /// The medium between the radios, wmediumd (08 §2.3), as the setup starts it and its teardown stops
@@ -479,6 +505,9 @@ pub enum PortError {
     /// A flow's socket could not be made or bound at its endpoint.
     #[error("a socket for a flow at {0}")]
     FlowSocket(Endpoint, #[source] io::Error),
+    /// A node's EUD could not announce itself (ADR-132).
+    #[error("node {0}'s EUD announcing itself")]
+    Announce(NodeId, #[source] io::Error),
     /// What the port would act on is not in the namespace it was given.
     #[error("the wrong network namespace")]
     Misplaced(#[from] Misplaced),
@@ -506,6 +535,7 @@ impl PortError {
             Self::Systemd(e) => e.kind(),
             Self::AlreadyRunning(_) => "already-running",
             Self::FlowSocket(..) => "flow-socket",
+            Self::Announce(..) => "announce",
             Self::Misplaced(_) => "misplaced",
         }
     }

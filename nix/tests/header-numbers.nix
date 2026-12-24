@@ -56,6 +56,7 @@ let
   # Every header a constant may cite; one that no constant cites fails the check.
   headers = [
     (uapi "include/uapi/linux/if.h")
+    (uapi "include/uapi/linux/if_arp.h")
     (uapi "include/uapi/linux/if_ether.h")
     (uapi "include/uapi/linux/in.h")
     (uapi "include/uapi/linux/limits.h")
