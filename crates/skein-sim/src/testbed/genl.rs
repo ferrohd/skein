@@ -42,8 +42,8 @@ use wl_nl80211::{
 
 pub(super) use self::reply::Reader;
 pub(crate) use self::reply::ReplyError;
-use super::netns::NetnsFd;
-use super::plan::Radio;
+use super::netns::{InNetns, Placed};
+use super::plan::{Netns, Radio};
 use super::ports::{FileAction, NetlinkSocket, PortError, Radios};
 
 mod reply;
@@ -86,11 +86,17 @@ const SYSFS_WIPHYS: &str = "/sys/class/ieee80211";
 struct Wiphy(u32);
 
 /// A radio [`Genl`] created, still in simhost's namespace: its wiphy index, which
-/// [`Radios::move_to`] moves it by.
+/// [`Radios::move_to`] moves it by into its node's namespace.
 #[derive(Debug)]
 pub(crate) struct NewRadio {
     radio: Radio,
     wiphy: Wiphy,
+}
+
+impl InNetns for NewRadio {
+    fn netns(&self) -> Netns {
+        self.radio.netns()
+    }
 }
 
 /// mBm in a dBm (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER` is in mBm).
@@ -519,7 +525,8 @@ impl Radios for Genl {
         )
     }
 
-    async fn move_to(&self, radio: NewRadio, into: &NetnsFd) -> Result<(), PortError> {
+    async fn move_to(&self, radio: Placed<'_, NewRadio>) -> Result<(), PortError> {
+        let (radio, into) = radio.into_parts();
         let handle = self.socket(radio.radio.node())?;
         acknowledged(handle, set_wiphy_netns(radio.wiphy, into.number())).await?;
         Ok(())

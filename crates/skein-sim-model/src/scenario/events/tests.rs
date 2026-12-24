@@ -9,7 +9,7 @@ use std::fmt::Debug;
 use proptest::prelude::*;
 use skein_common::regulatory::Mounting;
 
-use super::check::{Capabilities, EventProblem, Sorted, link_bands};
+use super::check::{Capabilities, EventProblem, Sorted, check_timeline, link_bands};
 use super::state::{LinkState, Power, Uplink};
 use super::*;
 use crate::scenario::model::EudLink;
@@ -774,19 +774,34 @@ fn a_jammer_lasts_more_than_no_time_or_until_the_end() {
     assert!(PositiveSeconds::try_from(0.0).is_err());
 }
 
-#[test]
-fn a_timeline_is_in_time_order_and_file_order_within_a_time() {
-    let event = |at: u64, node: u8| Event {
+/// A radar on `node` at `at` seconds.
+fn radar(at: u64, node: u8) -> Event {
+    Event {
         at: Duration::from_secs(at),
         action: Action::Radar { node: id(node) },
+    }
+}
+
+/// Nodes 1 to 4 on the ground: each runs mesh5, and so takes radar.
+fn on_the_ground() -> BTreeMap<NodeId, Capabilities> {
+    let ground = Capabilities {
+        uplink: None,
+        mounting: Some(Mounting::Ground),
+        eud: None,
     };
+    (1..=4).map(|n| (id(n), ground)).collect()
+}
+
+#[test]
+fn a_timeline_is_in_time_order_and_file_order_within_a_time() {
     let sorted = Sorted::new(vec![
-        ("a", event(5, 1)),
-        ("b", event(1, 2)),
-        ("c", event(5, 3)),
-        ("d", event(0, 4)),
+        ("a", radar(5, 1)),
+        ("b", radar(1, 2)),
+        ("c", radar(5, 3)),
+        ("d", radar(0, 4)),
     ]);
-    let timeline = Timeline::from(sorted);
+    let timeline = check_timeline(sorted, Duration::from_secs(60), &on_the_ground())
+        .expect("every radar can happen");
     let nodes: Vec<u8> = timeline
         .iter()
         .map(|e| match e.action {
@@ -799,6 +814,23 @@ fn a_timeline_is_in_time_order_and_file_order_within_a_time() {
         })
         .collect();
     assert_eq!(nodes, [4, 2, 1, 3]);
+}
+
+#[test]
+fn a_timeline_with_a_refused_event_is_never_made_and_its_problems_come_in_time_order() {
+    let sorted = Sorted::new(vec![
+        ("late", radar(90, 1)),
+        ("fine", radar(1, 2)),
+        ("unknown", radar(2, 9)),
+    ]);
+    let Err(problems) = check_timeline(sorted, Duration::from_secs(60), &on_the_ground()) else {
+        panic!("a timeline with two refused events");
+    };
+    let labels: Vec<(&str, &str)> = problems.iter().map(|(i, p)| (*i, p.kind())).collect();
+    assert_eq!(
+        labels,
+        [("unknown", "not-a-node"), ("late", "event-after-the-end")]
+    );
 }
 
 #[test]

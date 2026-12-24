@@ -28,8 +28,8 @@ use tokio::time::Instant;
 
 use super::events::{EventLog, PlayError};
 use super::lifecycle::Ports;
-use super::netns::NetnsFd;
-use super::plan::{EudVeth, LinkState, Netns, NodeContainer, Radio, VethEnd};
+use super::netns::{InNetns, NetnsFd, Placed, PlacedVeth};
+use super::plan::{LinkState, Netns, NodeBed, NodeContainer, Radio, VethEnd};
 use super::ports::{
     Air, Containers, Links, Medium, MediumAlarm, MediumLeftover, MediumWatch, Namespaces,
     PortError, Radar, Radios,
@@ -271,6 +271,12 @@ pub(super) struct FakeRadios {
 #[derive(Debug)]
 pub(super) struct FakeRadio(Radio);
 
+impl InNetns for FakeRadio {
+    fn netns(&self) -> Netns {
+        self.0.netns()
+    }
+}
+
 impl Radios for FakeRadios {
     type Created = FakeRadio;
 
@@ -295,10 +301,10 @@ impl Radios for FakeRadios {
 
     fn move_to(
         &self,
-        radio: FakeRadio,
-        into: &NetnsFd,
+        radio: Placed<'_, FakeRadio>,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
-        self.recorder.lazily(Call::MoveRadio(radio.0, into.netns()))
+        let (FakeRadio(radio), into) = radio.into_parts();
+        self.recorder.lazily(Call::MoveRadio(radio, into.netns()))
     }
 
     fn destroy(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send {
@@ -365,48 +371,26 @@ pub(super) struct FakeLinks {
 impl Links for FakeLinks {
     fn add_eud_link(
         &self,
-        link: EudVeth,
-        node: &NetnsFd,
-        eud: &NetnsFd,
+        link: PlacedVeth<'_>,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
-        assert_eq!(
-            (node.netns(), eud.netns()),
-            (link.node_end().netns(), link.eud_end().netns()),
-            "each end goes into its own namespace"
-        );
         ready(self.recorder.record(Call::AddEudLink(link.node())))
     }
 
     fn set_state(
         &self,
-        end: VethEnd,
-        netns: &NetnsFd,
+        end: Placed<'_, VethEnd>,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
-        assert_eq!(
-            netns.netns(),
-            end.netns(),
-            "an end is set in its own namespace"
-        );
-        ready(
-            self.recorder
-                .record(Call::SetLinkState(end.netns(), end.state())),
-        )
+        let call = Call::SetLinkState(end.netns().netns(), end.get().state());
+        ready(self.recorder.record(call))
     }
 
     fn clear_node(
         &self,
-        node: &NetnsFd,
-        eud: Option<VethEnd>,
+        node: Placed<'_, &NodeBed>,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
-        if let Some(end) = eud {
-            assert_eq!(
-                (end.netns(), end.state()),
-                (node.netns(), LinkState::Down),
-                "the node's EUD port is kept, down"
-            );
-        }
+        let kept = node.eud_port().map(|port| port.get().state());
         self.recorder
-            .lazily(Call::ClearNode(node.netns(), eud.map(VethEnd::state)))
+            .lazily(Call::ClearNode(node.netns().netns(), kept))
     }
 }
 

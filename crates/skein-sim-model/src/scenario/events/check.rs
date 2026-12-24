@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
+use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::{Band, Mounting};
 
 use super::state::{LinkState, Power, Uplink};
@@ -21,7 +22,7 @@ use crate::scenario::raw::events::{OnNode, RawEvent};
 use crate::units::Seconds;
 
 /// Events, each with an index of the caller's (its span), in time order and file order within a
-/// time: what [`check_timeline`] reads.
+/// time: what [`check_timeline`] reads, and turns into a [`Timeline`] only if every event passes.
 #[derive(Debug)]
 pub(crate) struct Sorted<I>(Vec<(I, Event)>);
 
@@ -34,17 +35,12 @@ impl<I> Sorted<I> {
     }
 }
 
-impl<I> From<Sorted<I>> for Timeline {
-    fn from(Sorted(events): Sorted<I>) -> Self {
-        Self(events.into_iter().map(|(_, event)| event).collect())
-    }
-}
-
 #[cfg(test)]
 impl Timeline {
     /// `events` in time order and their order within a time, unchecked: for tests.
     pub(crate) fn unchecked(events: impl IntoIterator<Item = Event>) -> Self {
-        Sorted::new(events.into_iter().map(|event| ((), event)).collect()).into()
+        let Sorted(events) = Sorted::new(events.into_iter().map(|event| ((), event)).collect());
+        Self(events.into_iter().map(|((), event)| event).collect())
     }
 }
 
@@ -321,13 +317,16 @@ struct NodeState {
     mounting: Option<Mounting>,
 }
 
-/// Checks a timeline: every event's targets exist and can take it at its time. Returns each
-/// problem with its event's index.
-pub(crate) fn check_timeline<I: Clone>(
-    events: &Sorted<I>,
+/// Checks a timeline: every event's targets exist and can take it at its time. Only this makes a
+/// [`Timeline`] with events, so a run's events have always passed it.
+///
+/// # Errors
+/// Every problem, each with its event's index, in the timeline's order.
+pub(crate) fn check_timeline<I>(
+    events: Sorted<I>,
     end: Duration,
     nodes: &BTreeMap<NodeId, Capabilities>,
-) -> Vec<(I, EventProblem)> {
+) -> Result<Timeline, NonEmpty<(I, EventProblem)>> {
     let mut world = World {
         nodes: nodes
             .iter()
@@ -344,20 +343,20 @@ pub(crate) fn check_timeline<I: Clone>(
         links: BTreeMap::new(),
         jams: BTreeMap::new(),
     };
+    let Sorted(events) = events;
+    let mut timeline = Vec::with_capacity(events.len());
     let mut problems = Vec::new();
-    for (index, event) in &events.0 {
+    for (index, event) in events {
         if event.at >= end {
-            problems.push((
-                index.clone(),
-                EventProblem::AfterTheEnd { at: event.at, end },
-            ));
+            problems.push((index, EventProblem::AfterTheEnd { at: event.at, end }));
             continue;
         }
-        if let Err(problem) = world.apply(*event) {
-            problems.push((index.clone(), problem));
+        match world.apply(event) {
+            Ok(()) => timeline.push(event),
+            Err(problem) => problems.push((index, problem)),
         }
     }
-    problems
+    NonEmpty::try_from_vec(problems).map_or(Ok(Timeline(timeline)), Err)
 }
 
 impl World {

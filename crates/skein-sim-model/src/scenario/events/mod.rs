@@ -236,8 +236,8 @@ impl fmt::Display for Event {
     }
 }
 
-/// A run's events in time order, file order within a time: sorted when made, from the checked
-/// list of the scenario's events.
+/// A run's events in time order, file order within a time: only the timeline's check makes one
+/// with events, once every one of the scenario's events passed it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Timeline(Vec<Event>);
 

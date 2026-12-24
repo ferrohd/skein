@@ -72,11 +72,11 @@ impl Scenario {
             &mut problems,
         );
         let capabilities = capabilities(&nodes);
-        let events = timeline(raw.events, duration, &capabilities, &mut problems);
+        let events = timeline(raw.events, duration, &capabilities);
         let groups = groups(raw.groups, &raw.settings, &mut problems);
         let group_spans: Vec<Range<usize>> = groups.iter().map(toml::Spanned::span).collect();
         let gateways = gateways(&capabilities, &groups);
-        let (traffic, traffic_problems) = check_traffic(
+        let traffic = check_traffic(
             raw.traffic
                 .into_iter()
                 .map(|t| (t.span(), t.into_inner()))
@@ -84,15 +84,15 @@ impl Scenario {
             &capabilities,
             gateways,
             duration,
-        );
-        problems.extend(
-            traffic_problems
-                .into_iter()
-                .map(|(span, p)| Problem::at(span, ProblemKind::Traffic(p))),
-        );
+        )
+        .map_err(|problems| {
+            problems.mapped(|(span, p)| Problem::at(span, ProblemKind::Traffic(p)))
+        });
         let size = size(nodes.len(), groups, raw.node_count);
         let others = NonEmpty::try_from_vec(problems).map_or(Ok(()), Err);
-        let ((), size) = both(others, size)
+        // Put in the file's order (`in_file_order`) whatever their order here: each part's problems
+        // are at tables of its own.
+        let (((), events), (traffic, size)) = both(both(others, events), both(traffic, size))
             .map_err(|problems| ScenarioError::Invalid(in_file_order(problems)))?;
         let propagation = |band, raw: Option<raw::Propagation>| {
             raw.map_or(Propagation::placeholder(band), |p| {
@@ -173,25 +173,28 @@ fn gateways(nodes: &BTreeMap<NodeId, Capabilities>, groups: &[toml::Spanned<Grou
 
 /// The events, read against the `[[nodes]]`, in time order (file order within a time), checked as
 /// a timeline.
+///
+/// # Errors
+/// The events that cannot be read, in file order, then those the timeline's check refuses.
 fn timeline(
     raw: Vec<toml::Spanned<raw::events::RawEvent>>,
     end: Duration,
     nodes: &BTreeMap<NodeId, Capabilities>,
-    problems: &mut Vec<Problem>,
-) -> Timeline {
+) -> Result<Timeline, NonEmpty<Problem>> {
+    let at = |span, problem| Problem::at(span, ProblemKind::Event(problem));
     let mut events = Vec::new();
+    let mut unread = Vec::new();
     for raw in raw {
         let span = raw.span();
         match Event::read(raw.into_inner(), nodes) {
             Ok(event) => events.push((span, event)),
-            Err(problem) => problems.push(Problem::at(span, ProblemKind::Event(problem))),
+            Err(problem) => unread.push(at(span, problem)),
         }
     }
-    let events = Sorted::new(events);
-    for (span, problem) in check_timeline(&events, end, nodes) {
-        problems.push(Problem::at(span, ProblemKind::Event(problem)));
-    }
-    events.into()
+    let unread = NonEmpty::try_from_vec(unread).map_or(Ok(()), Err);
+    let checked = check_timeline(Sorted::new(events), end, nodes)
+        .map_err(|problems| problems.mapped(|(span, problem)| at(span, problem)));
+    both(unread, checked).map(|((), timeline)| timeline)
 }
 
 /// What the `[[nodes]]` need of the scenario for their tracks.

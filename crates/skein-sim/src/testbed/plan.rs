@@ -347,13 +347,6 @@ impl EudVeth {
         Self { node, link }
     }
 
-    /// The node.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn node(self) -> NodeId {
-        self.node
-    }
-
     /// The node's end, [`NODE_EUD_PORT`]: in the node's namespace, with the address of the EUD
     /// port's device side (04 §9), left down for the node to bring up.
     #[must_use]

@@ -104,6 +104,7 @@ fn walking() -> Plan {
 async fn a_run_keeps_the_links_following_the_nodes_once_the_containers_booted() {
     let recorder = Recorder::default();
     let ended = drive(
+        &RunLock::fake(),
         &walking(),
         ports(&recorder),
         fake_recorder(&recorder),
@@ -136,6 +137,7 @@ async fn a_run_keeps_the_links_following_the_nodes_once_the_containers_booted() 
 async fn a_run_whose_links_cannot_follow_fails_and_removes_its_testbed() {
     let recorder = Recorder::default().refusing_sets_after(1);
     let result = drive(
+        &RunLock::fake(),
         &walking(),
         ports(&recorder),
         fake_recorder(&recorder),
@@ -177,6 +179,7 @@ async fn a_run_plays_its_events_once_the_containers_booted() {
     );
     let recorder = Recorder::default();
     let ended = drive(
+        &RunLock::fake(),
         &plan,
         ports(&recorder),
         fake_recorder(&recorder),
@@ -217,6 +220,7 @@ async fn the_traffic_starts_at_t_0_and_stops_at_the_end_before_the_testbed_is_re
     let recorder = Recorder::default();
     let start = Instant::now();
     drive(
+        &RunLock::fake(),
         &plan(),
         ports(&recorder),
         fake_recorder(&recorder),
@@ -249,6 +253,7 @@ async fn a_recorder_slow_to_start_does_not_lengthen_the_hold() {
     let recorder = Recorder::default();
     let start = Instant::now();
     let ended = drive(
+        &RunLock::fake(),
         &plan(),
         ports(&recorder),
         fake_recorder(&recorder).slow_to_start(Duration::from_secs(5)),
@@ -289,6 +294,7 @@ async fn a_run_whose_traffic_fails_ends_with_it_and_stops_it_before_removing_its
     let start = Instant::now();
     let traffic = fake_recorder(&recorder).failing_after(Duration::from_secs(6));
     let result = drive(
+        &RunLock::fake(),
         &plan(),
         ports(&recorder),
         traffic,
@@ -316,6 +322,7 @@ async fn a_run_whose_traffic_cannot_start_removes_its_testbed_at_once() {
     let recorder = Recorder::failing([Call::StartRecording]);
     let start = Instant::now();
     let result = drive(
+        &RunLock::fake(),
         &plan(),
         ports(&recorder),
         fake_recorder(&recorder),
@@ -344,6 +351,7 @@ async fn a_run_whose_event_fails_ends_with_it_and_removes_its_testbed() {
     let recorder = Recorder::failing([radar]);
     let start = Instant::now();
     let result = drive(
+        &RunLock::fake(),
         &plan,
         ports(&recorder),
         fake_recorder(&recorder),
@@ -371,6 +379,7 @@ async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
     let recorder =
         Recorder::default().lasting([(Call::BootContainer(node(4)), Duration::from_secs(3600))]);
     let ended = drive(
+        &RunLock::fake(),
         &plan,
         ports(&recorder),
         fake_recorder(&recorder),
@@ -415,6 +424,7 @@ async fn a_link_cut_at_t_0_is_cut_in_the_links_set_before_the_boot() {
     let plan = with_events("[[events]]\nat_s = 0\nkind = \"link_cut\"\nnodes = [1, 4]\n");
     let recorder = Recorder::default();
     drive(
+        &RunLock::fake(),
         &plan,
         ports(&recorder),
         fake_recorder(&recorder),
@@ -448,6 +458,7 @@ async fn a_run_removes_its_testbed_however_the_hold_ends() {
             }
         };
         let ended = drive(
+            &RunLock::fake(),
             &plan(),
             ports(&recorder),
             fake_recorder(&recorder),
@@ -474,9 +485,9 @@ async fn a_run_whose_medium_stops_fails_and_removes_its_testbed() {
         }
     };
     let start = Instant::now();
-    let plan = plan();
+    let (lock, plan) = (RunLock::fake(), plan());
     let result = tokio::select! {
-        result = drive(&plan, ports(&recorder), fake_recorder(&recorder),
+        result = drive(&lock, &plan, ports(&recorder), fake_recorder(&recorder),
         event_log(), MINUTE, future::pending()) => result,
         () = medium_dies => unreachable!("stops the medium, then waits forever"),
     };
@@ -510,6 +521,7 @@ async fn a_testbed_that_cannot_be_built_is_not_held() {
         let recorder = Recorder::failing([failing]);
         let start = Instant::now();
         let result = drive(
+            &RunLock::fake(),
             &plan(),
             ports(&recorder),
             fake_recorder(&recorder),

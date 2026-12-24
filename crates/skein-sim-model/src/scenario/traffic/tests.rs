@@ -511,6 +511,10 @@ fn every_traffic_kind_is_read_by_its_name_and_printed_with_it() {
             (NodeId::new(n).expect("node ID"), capabilities)
         })
         .collect();
+    let raw = |kind: TrafficKind, fields: &str| -> RawTraffic {
+        toml::from_str(&format!("kind = \"{kind}\"\n{fields}\n"))
+            .unwrap_or_else(|e| panic!("{kind}: {e}"))
+    };
     for &kind in TrafficKind::VARIANTS {
         let fields = match kind {
             TrafficKind::Ptt => "talkgroup = 1\ntalkers = [1]\nburst_s = 1\nevery_s = 2",
@@ -520,16 +524,49 @@ fn every_traffic_kind_is_read_by_its_name_and_printed_with_it() {
             TrafficKind::Bulk | TrafficKind::TcpTls | TrafficKind::Probe => "from = 1\nto = 2",
             TrafficKind::Internet => "from = 1",
         };
-        let raw: RawTraffic = toml::from_str(&format!("kind = \"{kind}\"\n{fields}\n"))
-            .unwrap_or_else(|e| panic!("{kind}: {e}"));
-        let (flows, _) = check_traffic(
-            vec![((), raw)],
+        // After node 2's video source, which a subscription needs: only checked flows are made.
+        let source = raw(TrafficKind::VideoSource, "node = 2");
+        let flows = check_traffic(
+            vec![((), source), ((), raw(kind, fields))],
             &nodes,
             Gateways::InEveryRun,
             Duration::from_secs(60),
-        );
-        assert_eq!(flows.first().map(|f| f.traffic().kind()), Some(kind));
+        )
+        .unwrap_or_else(|problems| panic!("{kind}: {problems:?}"));
+        assert_eq!(flows.last().map(|f| f.traffic().kind()), Some(kind));
     }
+}
+
+#[test]
+fn flows_with_a_problem_are_never_made_and_each_problem_comes_with_its_flow() {
+    let eud = Capabilities {
+        uplink: None,
+        mounting: None,
+        eud: Some(crate::scenario::EudLink::Attached),
+    };
+    let nodes = BTreeMap::from([(NodeId::new(1).expect("node ID"), eud)]);
+    let raw = |text: &str| -> RawTraffic { toml::from_str(text).expect("a flow") };
+    let flows = vec![
+        ("fine", raw("kind = \"cot\"\nfrom = [1]\n")),
+        (
+            "no source",
+            raw("kind = \"video_subscribe\"\nnode = 1\nsource = 1\n"),
+        ),
+        ("stranger", raw("kind = \"bulk\"\nfrom = 1\nto = 9\n")),
+    ];
+    let Err(problems) = check_traffic(flows, &nodes, Gateways::InEveryRun, Duration::from_secs(60))
+    else {
+        panic!("flows with two problems");
+    };
+    let labels: Vec<(&str, &str)> = problems.iter().map(|(i, p)| (*i, p.kind())).collect();
+    // The subscriptions' sources last: a source may come after its subscribers.
+    assert_eq!(
+        labels,
+        [
+            ("stranger", "not-a-node"),
+            ("no source", "not-a-video-source")
+        ]
+    );
 }
 
 #[test]

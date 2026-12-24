@@ -9,7 +9,8 @@
 //!
 //! Each operation that builds is all or nothing, and returns what only it makes: a started medium,
 //! a namespace held open ([`NetnsFd`]), a created radio, a prepared container. The operation that
-//! undoes it takes it back, so a rollback can undo only what was done.
+//! undoes it takes it back, so a rollback can undo only what was done. What acts in a namespace
+//! takes what it acts on [`Placed`] in its own namespace, or a [`PlacedVeth`].
 
 use std::fmt;
 use std::future::Future;
@@ -25,8 +26,8 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
 
-use super::netns::NetnsFd;
-use super::plan::{EudVeth, Netns, NodeContainer, Radio, VethEnd};
+use super::netns::{InNetns, Misplaced, NetnsFd, Placed, PlacedVeth};
+use super::plan::{Netns, NodeBed, NodeContainer, Radio, VethEnd};
 use super::systemd::{SystemdError, Unit};
 use super::traffic::Endpoint;
 use super::wmediumd::WmediumdConfig;
@@ -35,8 +36,9 @@ use super::wserver::{SnrUpdate, WserverError};
 /// hwsim radios (generic netlink: `MAC80211_HWSIM`, `nl80211`). Its methods take `&self`, so the
 /// play destroys and makes nodes' radios while it goes on (ADR-108 item 7).
 pub(crate) trait Radios {
-    /// A radio [`Self::create`] made, which [`Self::move_to`] takes.
-    type Created: fmt::Debug + Send;
+    /// A radio [`Self::create`] made, which [`Self::move_to`] takes: it goes in its node's
+    /// namespace.
+    type Created: InNetns + fmt::Debug + Send;
 
     /// Creates `radio` in simhost's namespace, where wmediumd runs (ADR-090).
     fn create(&self, radio: Radio)
@@ -50,11 +52,10 @@ pub(crate) trait Radios {
         frequency: Khz,
     ) -> impl Future<Output = Result<TxLevel, PortError>> + Send;
 
-    /// Moves a radio into a namespace.
+    /// Moves a radio into its namespace.
     fn move_to(
         &self,
-        radio: Self::Created,
-        into: &NetnsFd,
+        radio: Placed<'_, Self::Created>,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 
     /// Destroys the radios this port created for `node`, wherever they are, as a power-off does
@@ -87,29 +88,26 @@ pub(crate) trait Namespaces {
 /// Network interfaces (rtnetlink). Its methods take `&self`, so the play clears a node's namespace
 /// while it goes on (ADR-108 item 7).
 pub(crate) trait Links {
-    /// Creates a node's EUD link: a veth pair, its node's end in `node`, its EUD's end in `eud`.
+    /// Creates a node's EUD link: a veth pair, each end in its namespace.
     fn add_eud_link(
         &self,
-        link: EudVeth,
-        node: &NetnsFd,
-        eud: &NetnsFd,
+        link: PlacedVeth<'_>,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 
-    /// Brings a veth end that exists up or down, as [`VethEnd::state`] says, in its namespace
-    /// `netns`: an EUD plugged in or out (`eud_attach`, `eud_detach`).
+    /// Brings a veth end that exists up or down, as [`VethEnd::state`] says, in its namespace: an
+    /// EUD plugged in or out (`eud_attach`, `eud_detach`), a node's EUD port at its power-off.
     fn set_state(
         &self,
-        end: VethEnd,
-        netns: &NetnsFd,
+        end: Placed<'_, VethEnd>,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 
-    /// Returns a node's namespace `node` to what the setup made in it, as a power-off leaves it
-    /// (ADR-108): every interface removed but the loopback and the node's end of its EUD link,
-    /// `eud`, which goes down as made. Its radios, gone with their interfaces, are not this port's.
+    /// Returns a node's namespace to what the setup made in it, as a power-off leaves it
+    /// (ADR-108): every interface removed but the loopback and the node's EUD port
+    /// ([`Placed::eud_port`]), which goes down as made. Its radios, gone with their interfaces,
+    /// are not this port's.
     fn clear_node(
         &self,
-        node: &NetnsFd,
-        eud: Option<VethEnd>,
+        node: Placed<'_, &NodeBed>,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
@@ -391,6 +389,9 @@ pub enum PortError {
     /// A flow's socket could not be made or bound at its endpoint.
     #[error("a socket for a flow at {0}")]
     FlowSocket(Endpoint, #[source] io::Error),
+    /// What the port would act on is not in the namespace it was given.
+    #[error("the wrong network namespace")]
+    Misplaced(#[from] Misplaced),
 }
 
 impl PortError {
@@ -415,6 +416,7 @@ impl PortError {
             Self::Systemd(e) => e.kind(),
             Self::AlreadyRunning(_) => "already-running",
             Self::FlowSocket(..) => "flow-socket",
+            Self::Misplaced(_) => "misplaced",
         }
     }
 
