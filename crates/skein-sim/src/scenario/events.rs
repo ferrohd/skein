@@ -188,11 +188,7 @@ impl Action {
                 EudChange::Attach => EventKind::EudAttach,
                 EudChange::Detach => EventKind::EudDetach,
             },
-            Self::Link { change, .. } => match change {
-                LinkChange::Cut => EventKind::LinkCut,
-                LinkChange::Restore => EventKind::LinkRestore,
-                LinkChange::Degrade(_) => EventKind::LinkDegrade,
-            },
+            Self::Link { change, .. } => change.kind(),
             Self::Jam { .. } => EventKind::JamBand,
         }
     }
@@ -320,12 +316,15 @@ impl fmt::Display for Link {
     }
 }
 
-/// The bands a link event acts on.
+/// The bands a link event acts on, as the scenario's check reads them: the band it names, or
+/// without `band` the bands both its nodes run (ADR-107), `mesh5` only between `ground` nodes (05).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnBands {
-    /// Both bands: the default, a link dead or degraded as a whole (T3, T12).
+    /// Both bands: an event without `band` between two nodes that run both, a link dead or
+    /// degraded as a whole (T3, T12).
     Both,
-    /// One band.
+    /// One band: the one the event names, or `mesh24` for an event without `band` at a node that
+    /// runs no `mesh5`.
     One(Band),
 }
 
@@ -481,6 +480,17 @@ pub enum LinkChange {
     Degrade(Attenuation),
 }
 
+impl LinkChange {
+    /// The event's kind.
+    const fn kind(self) -> EventKind {
+        match self {
+            Self::Cut => EventKind::LinkCut,
+            Self::Restore => EventKind::LinkRestore,
+            Self::Degrade(_) => EventKind::LinkDegrade,
+        }
+    }
+}
+
 /// A link on a band during a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkState {
@@ -575,19 +585,25 @@ pub(super) struct OnBand {
     duration_s: Option<PositiveSeconds>,
 }
 
-impl TryFrom<RawEvent> for Event {
-    type Error = EventProblem;
-
-    fn try_from(raw: RawEvent) -> Result<Self, Self::Error> {
+impl Event {
+    /// The event of an `[[events]]` table. A link event's targets are read against `nodes`, the
+    /// `[[nodes]]`, once: its two nodes are two of them, and its bands are the one it names, which
+    /// both run, or without `band` the bands both run ([`OnBands`]). The timeline's check, the
+    /// links' [`Impairments`](crate::link::Impairments) and the testbed take those bands as they
+    /// are.
+    pub(super) fn read(
+        raw: RawEvent,
+        nodes: &BTreeMap<NodeId, Capabilities>,
+    ) -> Result<Self, EventProblem> {
         fn on_node(e: OnNode, action: impl FnOnce(NodeId) -> Action) -> Event {
             Event {
                 at: e.at_s.into(),
                 action: action(e.node),
             }
         }
-        let on_link = |at_s: Seconds, [a, b]: [NodeId; 2], band: Option<Band>, change| {
+        let on_link = |at_s: Seconds, [a, b]: [NodeId; 2], band, change: LinkChange| {
             let link = Link::new(a, b).ok_or(EventProblem::LinkToItself(a))?;
-            let bands = band.map_or(OnBands::Both, OnBands::One);
+            let bands = link_bands(link, band, change.kind(), nodes)?;
             Ok(Self {
                 at: at_s.into(),
                 action: Action::Link {
@@ -645,13 +661,62 @@ impl TryFrom<RawEvent> for Event {
     }
 }
 
+/// The bands `link`'s event `action` acts on: `band`, the one it names, which both nodes must run,
+/// or without one the bands both run (ADR-107). Its nodes are checked lower ID first.
+fn link_bands(
+    link: Link,
+    band: Option<Band>,
+    action: EventKind,
+    nodes: &BTreeMap<NodeId, Capabilities>,
+) -> Result<OnBands, EventProblem> {
+    let mut mesh5 = true;
+    for node in link.nodes() {
+        let mounting = nodes
+            .get(&node)
+            .ok_or(EventProblem::NotANode(node))?
+            .mounting;
+        if let Some(band) = band {
+            runs(mounting, band, action, node)?;
+        }
+        mesh5 = mesh5 && runs_mesh5(mounting);
+    }
+    Ok(match band {
+        Some(band) => OnBands::One(band),
+        None if mesh5 => OnBands::Both,
+        None => OnBands::One(Band::Mesh24),
+    })
+}
+
+/// Whether a node of `mounting` runs `mesh5`: only on the ground (05), so not without a mounting
+/// (A1). Every node runs `mesh24`.
+const fn runs_mesh5(mounting: Option<Mounting>) -> bool {
+    match mounting {
+        Some(Mounting::Ground) => true,
+        Some(Mounting::Uas) | None => false,
+    }
+}
+
+/// Whether a node of `mounting`, `node`, runs `band` for `action`.
+const fn runs(
+    mounting: Option<Mounting>,
+    band: Band,
+    action: EventKind,
+    node: NodeId,
+) -> Result<(), EventProblem> {
+    match band {
+        Band::Mesh24 => Ok(()),
+        Band::Mesh5 if runs_mesh5(mounting) => Ok(()),
+        Band::Mesh5 => Err(EventProblem::NoMesh5 { action, node }),
+    }
+}
+
 /// What a node can do, from the scenario: the targets events and traffic may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Capabilities {
     /// Its uplink at the start: [`Uplink::Up`] for a gateway (`gateway.uplink_enabled`), `None`
     /// otherwise.
     pub(super) uplink: Option<Uplink>,
-    /// `node.mounting` in its settings: `mesh5` (radar) needs `ground`.
+    /// `node.mounting` in its settings: `mesh5` (radar, link events, jammers) needs `ground`.
     pub(super) mounting: Option<Mounting>,
     /// Its EUD's link at the start, if it has one.
     pub(super) eud: Option<EudLink>,
@@ -882,13 +947,8 @@ impl World {
                 bands,
                 change,
             } => {
-                for node in link.nodes() {
-                    let n = self.node(node)?;
-                    if let OnBands::One(band) = bands {
-                        n.runs(band, action, node)?;
-                    }
-                }
-                // Every band first, so a refused event changes none.
+                // Its nodes and bands were read against the [[nodes]] (`Event::read`). Every band
+                // first, so a refused event changes none.
                 let mut next = Vec::new();
                 for band in bands.bands() {
                     let state = self
@@ -934,12 +994,7 @@ impl World {
 impl NodeState {
     /// Whether the node, `node`, can run `band` for `action`: `mesh5` only on the ground (05).
     const fn runs(&self, band: Band, action: EventKind, node: NodeId) -> Result<(), EventProblem> {
-        match (band, self.mounting) {
-            (Band::Mesh24, _) | (Band::Mesh5, Some(Mounting::Ground)) => Ok(()),
-            (Band::Mesh5, Some(Mounting::Uas) | None) => {
-                Err(EventProblem::NoMesh5 { action, node })
-            }
-        }
+        runs(self.mounting, band, action, node)
     }
 }
 

@@ -339,7 +339,7 @@ node = 1
 at_s = 400
 kind = "link_cut"                  # link_cut | link_restore | link_degrade: both directions
 nodes = [4, 7]                     # (link_degrade: + attenuation_db, the loss it adds)
-band = "mesh5"                     # optional: both bands otherwise
+band = "mesh5"                     # optional: the bands both nodes run otherwise (ADR-107)
 
 [[events]]
 at_s = 450

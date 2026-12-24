@@ -135,13 +135,62 @@ fn a_link_is_the_same_from_either_end_and_never_from_a_node_to_itself() {
 }
 
 #[test]
-fn a_link_event_without_a_band_acts_on_both() {
+fn on_both_bands_is_on_mesh24_and_mesh5_and_on_one_band_is_on_it() {
     assert_eq!(
         OnBands::Both.bands().collect::<Vec<_>>(),
         [Band::Mesh24, Band::Mesh5]
     );
     for &band in Band::VARIANTS {
         assert_eq!(OnBands::One(band).bands().collect::<Vec<_>>(), [band]);
+    }
+}
+
+#[test]
+fn a_link_event_acts_on_the_band_it_names_or_on_the_bands_both_nodes_run() {
+    let (ground, uas) = (Some(Mounting::Ground), Some(Mounting::Uas));
+    let (m24, m5) = (Some(Band::Mesh24), Some(Band::Mesh5));
+    let on = |band| Ok(OnBands::One(band));
+    let no_mesh5 = |node: u8| {
+        Err(EventProblem::NoMesh5 {
+            action: EventKind::LinkCut,
+            node: id(node),
+        })
+    };
+    let capabilities = |mounting| Capabilities {
+        uplink: None,
+        mounting,
+        eud: None,
+    };
+    let link = Link::new(id(2), id(1)).expect("two nodes");
+    for (mountings, band, expected) in [
+        // Without a band: mesh5 only between ground nodes (ADR-107; 05 A4; A1 without a mounting).
+        ([ground, ground], None, Ok(OnBands::Both)),
+        ([ground, uas], None, on(Band::Mesh24)),
+        ([uas, ground], None, on(Band::Mesh24)),
+        ([uas, uas], None, on(Band::Mesh24)),
+        ([None, ground], None, on(Band::Mesh24)),
+        // The band it names, which both must run; the lower ID's refusal first.
+        ([uas, uas], m24, on(Band::Mesh24)),
+        ([ground, ground], m5, on(Band::Mesh5)),
+        ([ground, uas], m5, no_mesh5(2)),
+        ([uas, None], m5, no_mesh5(1)),
+    ] {
+        let [low, high] = mountings.map(capabilities);
+        let nodes = BTreeMap::from([(id(1), low), (id(2), high)]);
+        assert_eq!(
+            link_bands(link, band, EventKind::LinkCut, &nodes),
+            expected,
+            "{mountings:?}, {band:?}"
+        );
+    }
+    let only_1 = BTreeMap::from([(id(1), capabilities(ground))]);
+    let to_9 = Link::new(id(1), id(9)).expect("two nodes");
+    for band in [None, m24, m5] {
+        assert_eq!(
+            link_bands(to_9, band, EventKind::LinkCut, &only_1),
+            Err(EventProblem::NotANode(id(9))),
+            "{band:?}"
+        );
     }
 }
 
@@ -290,7 +339,7 @@ fn every_impossible_event_is_reported_at_its_table() {
             vec![("no-mesh5", 0), ("no-mesh5", 1), ("no-mesh5", 2)],
         ),
         (
-            "link events and jammers at a uas node on mesh24 or on both bands",
+            "link events and jammers at a uas node on mesh24 or without a band",
             vec![
                 on_link(1.0, "link_cut", [1, 2], Some("mesh24")),
                 on_link(2.0, "link_restore", [2, 1], Some("mesh24")),
@@ -414,6 +463,32 @@ fn every_impossible_event_is_reported_at_its_table() {
                 on_link(3.0, "link_restore", [1, 3], Some("mesh24")),
             ],
             vec![("link-state", 1), ("link-state", 2)],
+        ),
+        (
+            "without a band, a link to a uas node is restored on mesh24 alone after a cut there",
+            vec![
+                on_link(1.0, "link_cut", [1, 2], Some("mesh24")),
+                on_link(2.0, "link_restore", [1, 2], None),
+            ],
+            vec![],
+        ),
+        (
+            "without a band, a link to a uas node is cut on mesh24 alone, again after a restore there",
+            vec![
+                on_link(1.0, "link_cut", [1, 2], None),
+                on_link(2.0, "link_restore", [2, 1], Some("mesh24")),
+                on_link(3.0, "link_cut", [1, 2], None),
+            ],
+            vec![],
+        ),
+        (
+            "without a band, a link between ground nodes is cut on both: mesh5 stays cut",
+            vec![
+                on_link(1.0, "link_cut", [1, 3], None),
+                on_link(2.0, "link_restore", [3, 1], Some("mesh24")),
+                on_link(3.0, "link_cut", [1, 3], None),
+            ],
+            vec![("link-state", 2)],
         ),
         (
             "links are separate",
@@ -559,6 +634,7 @@ fn every_event_kind_reads_into_its_action_in_time_order() {
         on_link(7.0, "link_degrade", [3, 1], Some("mesh5")),
         on_link(7.5, "link_cut", [1, 2], None),
         on_link(7.5, "link_restore", [1, 2], None),
+        on_link(7.5, "link_cut", [3, 1], None),
         jam(13.0, 2, "mesh24", Some(2.5)),
         jam(13.0, 3, "mesh5", None),
     ];
@@ -575,8 +651,10 @@ fn every_event_kind_reads_into_its_action_in_time_order() {
             "5 s: eud_detach on node 1",
             "6 s: eud_attach on node 1",
             "7 s: link_degrade 1–3 on mesh5 by 10 dB",
-            "7.5 s: link_cut 1–2 on both bands",
-            "7.5 s: link_restore 1–2 on both bands",
+            // Without a band: the bands both nodes run (ADR-107), mesh24 alone with the uas node 2.
+            "7.5 s: link_cut 1–2 on mesh24",
+            "7.5 s: link_restore 1–2 on mesh24",
+            "7.5 s: link_cut 1–3 on both bands",
             "8 s: node_down on node 3",
             "9 s: node_up on node 3",
             "10 s: crash on node 3",
@@ -651,7 +729,14 @@ fn every_event_kind_is_read_by_its_name_and_printed_with_it() {
         "link_degrade",
         "jam_band",
     ]);
-    // The parser's names (serde) are the same: each kind's minimal table reads into its kind.
+    // The parser's names (serde) are the same: each kind's minimal table reads into its kind, on
+    // nodes 1 and 2 on the ground.
+    let ground = Capabilities {
+        uplink: None,
+        mounting: Some(Mounting::Ground),
+        eud: None,
+    };
+    let nodes = BTreeMap::from([(id(1), ground), (id(2), ground)]);
     for &kind in EventKind::VARIANTS {
         let table = match kind {
             EventKind::LinkCut | EventKind::LinkRestore => {
@@ -675,7 +760,7 @@ fn every_event_kind_is_read_by_its_name_and_printed_with_it() {
             | EventKind::EudDetach => format!("kind = \"{kind}\"\nat_s = 1\nnode = 1\n"),
         };
         let raw: RawEvent = toml::from_str(&table).unwrap_or_else(|e| panic!("{kind}: {e}"));
-        let event = Event::try_from(raw).expect("valid");
+        let event = Event::read(raw, &nodes).expect("valid");
         assert_eq!(event.action.kind(), kind);
     }
 }
