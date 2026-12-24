@@ -30,7 +30,7 @@ netlink-packet-core.workspace = true
 netlink-packet-generic.workspace = true
 nix = { workspace = true, features = ["fs", "mount", "sched"] }
 rtnetlink.workspace = true
-rustix = { workspace = true, features = ["time"] }
+rustix = { workspace = true, features = ["net", "time"] }
 serde.workspace = true
 skein-common.workspace = true
 skein-sim-model.workspace = true

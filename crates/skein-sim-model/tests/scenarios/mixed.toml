@@ -105,6 +105,8 @@ source = 200
 [[traffic]]
 kind = "cot"
 from = [1]
+every_s = 30 # ATAK's stationary rate on multicast, an ATAK self-position report in XML (ADR-121)
+size_b = 578
 
 [[traffic]]
 kind = "tcp_tls"

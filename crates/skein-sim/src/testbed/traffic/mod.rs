@@ -8,10 +8,12 @@
 //! stops, so a datagram that arrives after the window still counts. Its sockets are made in its
 //! EUDs' namespaces, bound to the EUDs' addresses (10.73.N.100, until DHCP in S3.11) and to ports
 //! the kernel chooses; the sender learns the receiver's port in the process, so no port is set
-//! aside for them. Every datagram carries its flow, its sequence number and its send time
+//! aside for them. A multicast flow's are bound to its group's port instead, and PTT's are in the
+//! nodes' namespaces, at their management addresses (10.73.N.1), as pttd's will be (ADR-121).
+//! Every datagram carries its flow, its sequence number among its sender's and its send time
 //! (`packet`), and every namespace shares simhost's one clock: the receiver knows each
-//! datagram's one-way delay exactly. Nothing marks the packets' DSCP: an EUD sends unmarked, as a
-//! phone does, and its node classes what it forwards (S3.10).
+//! datagram's one-way delay exactly. Only PTT is marked, CS6 as pttd marks it (07 §7.1): an EUD
+//! sends unmarked, as a phone does, and its node classes what it forwards (S3.10).
 //!
 //! - **`probe`:** [`PROBE_SIZE`] datagrams every [`PROBE_INTERVAL`] (T3).
 //! - **`bulk` over UDP:** datagrams of its size at its rate.
@@ -19,6 +21,12 @@
 //!   [`PACED_CHUNK`] at the cap's rate. A connection that cannot open, or that closes, is tried
 //!   again a second after ([`RETRY`]), each attempt given [`CONNECT_TIMEOUT`]; the receiver counts
 //!   the bytes of each second.
+//! - **`cot` and `geochat`:** each sender's EUD sends a datagram of the flow's size to ATAK's SA or
+//!   chat group every period, the first at its phase in the period, which the run draws
+//!   ([`report_phase`]); every EUD of the run receives, joining the group or, if it never sends
+//!   IGMP, reading what reaches it (`multicast`).
+//! - **`ptt`:** the talkers take turns in their order, one a period, each turn a burst of RTP
+//!   frames from the talker's node to the talkgroup (`multicast`); every node of the run receives.
 //! - **Other kinds** are placeholders until their task: each logs when its window opens.
 //!
 //! [`ThreadedTraffic`] runs the flows on a thread of their own with a runtime of its own, so a busy
@@ -39,8 +47,10 @@ use futures::future::try_join_all;
 use futures::stream::FuturesUnordered;
 use jiff::Timestamp;
 use skein_common::identity::NodeId;
+use skein_sim_model::ids::Seed;
 use skein_sim_model::scenario::{
-    BulkLoad, Flow, FlowName, PROBE_INTERVAL, PROBE_SIZE, TlsSessions, Traffic as Kind, TrafficKind,
+    BulkLoad, Flow, FlowName, Igmp, PROBE_INTERVAL, PROBE_SIZE, PttTiming, Reports, RtpStart,
+    TlsSessions, Traffic as Kind, TrafficKind, report_phase, rtp_start,
 };
 use skein_sim_model::units::Rate;
 use thiserror::Error;
@@ -48,21 +58,27 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until, timeout};
 use tracing::{debug, info};
 
+use self::multicast::{
+    CHAT_GROUP, FRAME, FRAMES_PER_REPORT, OPUS_PAYLOAD, RTP_DATAGRAM, RTP_HEADER, Report, Rtp,
+    SA_GROUP, Talkspurt, rtp_timestamp,
+};
 use self::packet::Header;
-use self::rows::{CloseReason, DatagramEvent, Row, Rows, StreamEvent};
+use self::rows::{CloseReason, DatagramEvent, Destination, Row, Rows, StreamEvent};
 use self::schedule::Schedule;
 use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
 use super::plan::{Netns, eud_address};
-use super::ports::{Datagram, Listener, PortError, Sockets};
+use super::ports::{Datagram, Group, Listener, PortError, Sockets};
 use super::recorder::{Recorder, ThreadFailure, Threaded, WorkError};
 use crate::output::{OutputError, RunDir};
 
+mod multicast;
 mod packet;
 mod rows;
 mod schedule;
 mod sockets;
 
+pub(crate) use multicast::{Marking, Membership};
 pub(crate) use sockets::NetnsSockets;
 
 /// How long a TCP connection may take to open before it is tried again.
@@ -113,6 +129,15 @@ impl Endpoint {
         }
     }
 
+    /// Node `node` itself: its namespace, and its management address on `br0` (04 §9).
+    #[must_use]
+    pub(crate) const fn node(node: NodeId) -> Self {
+        Self {
+            netns: Netns::Node(node),
+            address: node.management_ip(),
+        }
+    }
+
     /// The namespace.
     #[must_use]
     pub(crate) const fn netns(self) -> Netns {
@@ -141,6 +166,70 @@ enum Measure {
     Stream,
 }
 
+/// What a run's flows need of the run besides themselves: its length, its seed, which they draw
+/// from (ADR-121), and its nodes.
+#[derive(Debug, Clone)]
+pub(crate) struct Setting {
+    /// The run's length.
+    duration: Duration,
+    /// The run's seed.
+    seed: Seed,
+    /// Every node, in ID order, with its EUD's IGMP if it has an EUD.
+    nodes: Vec<(NodeId, Option<Igmp>)>,
+}
+
+impl Setting {
+    /// A run of `duration` and `seed`, of `nodes`, each with its EUD's IGMP if it has an EUD.
+    #[must_use]
+    pub(crate) fn new(
+        duration: Duration,
+        seed: Seed,
+        nodes: impl IntoIterator<Item = (NodeId, Option<Igmp>)>,
+    ) -> Self {
+        let mut nodes: Vec<_> = nodes.into_iter().collect();
+        nodes.sort_by_key(|&(node, _)| node);
+        Self {
+            duration,
+            seed,
+            nodes,
+        }
+    }
+
+    /// The setting of `run`, for tests.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn of(run: &skein_sim_model::scenario::Run) -> Self {
+        Self::new(
+            run.duration(),
+            run.seed(),
+            run.nodes()
+                .iter()
+                .map(|(&id, node)| (id, node.eud().map(|eud| eud.igmp))),
+        )
+    }
+
+    /// Every EUD of the run, and how it receives a group's datagrams.
+    fn euds(&self) -> Vec<(NodeId, Membership)> {
+        self.nodes
+            .iter()
+            .filter_map(|&(node, igmp)| Some((node, membership(igmp?))))
+            .collect()
+    }
+
+    /// Every node of the run.
+    fn nodes(&self) -> Vec<NodeId> {
+        self.nodes.iter().map(|&(node, _)| node).collect()
+    }
+}
+
+/// How an EUD receives a group's datagrams, given whether it sends IGMP.
+const fn membership(igmp: Igmp) -> Membership {
+    match igmp {
+        Igmp::Joins => Membership::Joins,
+        Igmp::Never => Membership::Listens,
+    }
+}
+
 /// A flow of the run as the generators run it: its window from the run's t = 0, and its job.
 #[derive(Debug, Clone)]
 pub(crate) struct FlowPlan {
@@ -152,7 +241,7 @@ pub(crate) struct FlowPlan {
 }
 
 /// What a flow's generator does.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Job {
     /// Datagrams of `size` on `schedule`, from `from`'s EUD to `to`'s.
     Datagrams {
@@ -167,6 +256,10 @@ enum Job {
         to: NodeId,
         cap: Option<Rate>,
     },
+    /// `cot` or `geochat`.
+    Reports(GroupReports),
+    /// `ptt`.
+    Talk(Talks),
     /// Not generated yet: the task that adds it.
     Placeholder {
         kind: TrafficKind,
@@ -174,18 +267,49 @@ enum Job {
     },
 }
 
+/// What the EUDs of a `cot` or `geochat` flow send (ADR-121): each sender's EUD a datagram of
+/// `size` to `group` every `every`, the first at its phase after the window opens; every EUD of
+/// the run receives.
+#[derive(Debug, Clone)]
+struct GroupReports {
+    group: SocketAddrV4,
+    /// Each sender, and its phase.
+    senders: Vec<(NodeId, Duration)>,
+    every: Duration,
+    size: u16,
+    /// Each EUD of the run, and how it receives.
+    receivers: Vec<(NodeId, Membership)>,
+}
+
+/// How a `ptt` flow talks (ADR-121): turn k starts k periods after the window opens and is talker
+/// k mod n's, a burst of frames from its node to the talkgroup's `rtp` group, with its reports to
+/// `rtcp`; every node of the run receives.
+#[derive(Debug, Clone)]
+struct Talks {
+    rtp: SocketAddrV4,
+    rtcp: SocketAddrV4,
+    /// Each talker, in the order they take turns, and where its RTP starts.
+    talkers: Vec<(NodeId, RtpStart)>,
+    timing: PttTiming,
+    /// Every node of the run.
+    listeners: Vec<NodeId>,
+}
+
 impl FlowPlan {
-    /// The plans of `flows`, in a run of `duration`.
+    /// The plans of `flows`, in a run of `setting`.
     #[must_use]
-    pub(crate) fn of(flows: &[Flow], duration: Duration) -> Vec<Self> {
+    pub(crate) fn of(flows: &[Flow], setting: &Setting) -> Vec<Self> {
         (0..=u32::MAX)
             .zip(flows)
-            .map(|(index, flow)| Self {
-                index: FlowIndex(index),
-                name: flow.name().clone(),
-                start: flow.window().start(),
-                end: flow.window().end(duration),
-                job: Job::of(flow.traffic()),
+            .map(|(index, flow)| {
+                let index = FlowIndex(index);
+                Self {
+                    index,
+                    name: flow.name().clone(),
+                    start: flow.window().start(),
+                    end: flow.window().end(setting.duration),
+                    job: Job::of(flow.traffic(), index, setting),
+                }
             })
             .collect()
     }
@@ -198,7 +322,7 @@ impl FlowPlan {
     /// What its file holds; `None` for a placeholder, which has none.
     const fn measure(&self) -> Option<Measure> {
         match self.job {
-            Job::Datagrams { .. } => Some(Measure::Datagrams),
+            Job::Datagrams { .. } | Job::Reports(_) | Job::Talk(_) => Some(Measure::Datagrams),
             Job::Stream { .. } => Some(Measure::Stream),
             Job::Placeholder { .. } => None,
         }
@@ -206,12 +330,32 @@ impl FlowPlan {
 }
 
 impl Job {
-    fn of(traffic: &Kind) -> Self {
+    /// What flow `index` of a run of `setting` does to send `traffic`.
+    fn of(traffic: &Kind, index: FlowIndex, setting: &Setting) -> Self {
         let placeholder = |until| Self::Placeholder {
             kind: traffic.kind(),
             until,
         };
         match *traffic {
+            Kind::Cot(ref reports) => Self::reports(SA_GROUP, reports, index, setting),
+            Kind::Geochat(ref reports) => Self::reports(CHAT_GROUP, reports, index, setting),
+            Kind::Ptt {
+                talkgroup,
+                ref talkers,
+                timing,
+            } => {
+                let (media, control) = multicast::talkgroup(talkgroup.get());
+                Self::Talk(Talks {
+                    rtp: media,
+                    rtcp: control,
+                    talkers: talkers
+                        .iter()
+                        .map(|node| (node, rtp_start(setting.seed, index.get(), node)))
+                        .collect(),
+                    timing,
+                    listeners: setting.nodes(),
+                })
+            }
             Kind::Probe(directed) => Self::Datagrams {
                 from: directed.sender(),
                 to: directed.receiver(),
@@ -235,13 +379,33 @@ impl Job {
                 to: directed.receiver(),
                 cap,
             },
-            Kind::Ptt { .. } | Kind::Cot { .. } | Kind::Geochat { .. } => placeholder("S2.10b"),
             Kind::TcpTls(TlsSessions::ToNode(_)) => placeholder("S2.10c"),
             Kind::TcpTls(TlsSessions::ToInternet { .. }) | Kind::Internet { .. } => {
                 placeholder("S6.02")
             }
             Kind::VideoSource { .. } | Kind::VideoSubscribe { .. } => placeholder("A3"),
         }
+    }
+
+    /// Flow `index`'s `reports` to `group`, in a run of `setting`.
+    fn reports(
+        group: SocketAddrV4,
+        reports: &Reports,
+        index: FlowIndex,
+        setting: &Setting,
+    ) -> Self {
+        let every = reports.every();
+        Self::Reports(GroupReports {
+            group,
+            senders: reports
+                .from()
+                .iter()
+                .map(|node| (node, report_phase(setting.seed, index.get(), node, every)))
+                .collect(),
+            every,
+            size: reports.size().get(),
+            receivers: setting.euds(),
+        })
     }
 }
 
@@ -317,11 +481,23 @@ async fn run<S: Sockets>(
         Job::Stream { from, to, cap } => {
             stream(flow, Ends { from, to }, cap, sockets, rows, start).await
         }
+        Job::Reports(ref job) => reports(flow, job, sockets, rows, start).await,
+        Job::Talk(ref job) => talk(flow, job, sockets, rows, start).await,
         Job::Placeholder { kind, until } => {
             info!(flow = %flow.name, %kind, %until, "traffic placeholder: not generated yet");
             future::pending().await
         }
     }
+}
+
+/// Runs `each` together until one fails; never returns otherwise, even when there are none, or
+/// when all end.
+async fn until_failure<T, F>(each: impl IntoIterator<Item = F>) -> Result<Infallible, TrafficError>
+where
+    F: Future<Output = Result<T, TrafficError>>,
+{
+    try_join_all(each).await?;
+    future::pending().await
 }
 
 /// A flow's sending and receiving nodes.
@@ -349,26 +525,40 @@ async fn datagrams<S: Sockets>(
         .datagram(Endpoint::eud(ends.from))
         .await
         .map_err(TrafficError::Socket)?;
-    let target = SocketAddrV4::new(eud_address(ends.to), receiver.port());
-    let receive = receive_datagrams(flow, ends, &receiver, rows, start);
-    let send = async {
-        send_datagrams(flow, ends, schedule, size, (&sender, target), rows, start).await?;
-        future::pending::<Result<Infallible, TrafficError>>().await
+    let sending = Sending {
+        from: ends.from,
+        to: Destination::Node(ends.to),
+        target: SocketAddrV4::new(eud_address(ends.to), receiver.port()),
+        first: flow.start,
     };
+    let receive = receive_datagrams(flow, ends, &receiver, rows, start);
+    let send = until_failure([send_datagrams(
+        flow, sending, schedule, size, &sender, rows, start,
+    )]);
     tokio::try_join!(receive, send).map(|(never, _)| never)
 }
 
-/// Sends the flow's datagrams on `schedule` from the window's start until its end.
+/// Where a sender of a datagram flow sends: from `from`, to `target`, which is `to`'s, the first
+/// datagram `first` after the run's t = 0.
+#[derive(Debug, Clone, Copy)]
+struct Sending {
+    from: NodeId,
+    to: Destination,
+    target: SocketAddrV4,
+    first: Duration,
+}
+
+/// Sends a sender's datagrams on `schedule` from its first until the window's end.
 async fn send_datagrams<D: Datagram>(
     flow: &FlowPlan,
-    ends: Ends,
+    sending: Sending,
     schedule: Schedule,
     size: u16,
-    (socket, target): (&D, SocketAddrV4),
+    socket: &D,
     rows: &Rows,
     start: Instant,
 ) -> Result<(), TrafficError> {
-    let first = at(start, flow.start);
+    let first = at(start, sending.first);
     let end = at(start, flow.end);
     let mut payload = vec![0; usize::from(size)];
     let (mut sent, mut late, mut refused) = (0_u64, 0_u64, 0_u64);
@@ -391,14 +581,13 @@ async fn send_datagrams<D: Datagram>(
             sent: t,
         }
         .write(&mut payload);
-        match socket.send_to(&payload, target).await {
+        match socket.send_to(&payload, sending.target).await {
             Ok(()) => {
                 sent = sent.saturating_add(1);
                 let row = Row::Datagram {
                     t,
-                    event: DatagramEvent::Sent,
-                    sender: ends.from,
-                    receiver: ends.to,
+                    event: DatagramEvent::Sent { to: sending.to },
+                    sender: sending.from,
                     seq,
                     bytes: size,
                 };
@@ -406,11 +595,14 @@ async fn send_datagrams<D: Datagram>(
             }
             Err(error) => {
                 refused = refused.saturating_add(1);
-                debug!(flow = %flow.name, seq, %error, "datagram refused");
+                debug!(flow = %flow.name, sender = %sending.from, seq, %error, "datagram refused");
             }
         }
     }
-    info!(flow = %flow.name, sent, late, refused, "the flow's window closed");
+    info!(
+        flow = %flow.name, sender = %sending.from, sent, late, refused,
+        "the flow's window closed"
+    );
     Ok(())
 }
 
@@ -438,13 +630,322 @@ async fn receive_datagrams<D: Datagram>(
         };
         let row = Row::Datagram {
             t,
-            event: DatagramEvent::Received { sent: header.sent },
+            event: DatagramEvent::Received {
+                by: ends.to,
+                sent: header.sent,
+            },
             sender: ends.from,
-            receiver: ends.to,
             seq: header.seq,
             bytes: u16::try_from(length).unwrap_or(u16::MAX),
         };
         rows.send(flow.index.file(), row).await?;
+    }
+}
+
+/// A `cot` or `geochat` flow: its receivers, then its senders, which send in the window.
+async fn reports<S: Sockets>(
+    flow: &FlowPlan,
+    job: &GroupReports,
+    sockets: &S,
+    rows: &Rows,
+    start: Instant,
+) -> Result<Infallible, TrafficError> {
+    let receivers = try_join_all(
+        job.receivers
+            .iter()
+            .map(|&(node, membership)| sockets.group(Endpoint::eud(node), job.group, membership)),
+    )
+    .await
+    .map_err(TrafficError::Socket)?;
+    let senders = try_join_all(
+        job.senders
+            .iter()
+            .map(|&(node, _)| sockets.multicast(Endpoint::eud(node), Marking::Unmarked)),
+    )
+    .await
+    .map_err(TrafficError::Socket)?;
+    let from: Vec<(NodeId, Ipv4Addr)> = job
+        .senders
+        .iter()
+        .map(|&(node, _)| (node, eud_address(node)))
+        .collect();
+    let receive = until_failure(receivers.iter().zip(&job.receivers).map(
+        |(socket, &(node, _))| {
+            let receiving = Receiving {
+                by: node,
+                framing: Framing::Bare,
+                from: &from,
+            };
+            receive_group(flow, receiving, socket, rows, start)
+        },
+    ));
+    let send = until_failure(
+        senders
+            .iter()
+            .zip(&job.senders)
+            .map(|(socket, &(node, phase))| {
+                let sending = Sending {
+                    from: node,
+                    to: Destination::Group,
+                    target: job.group,
+                    first: flow.start.saturating_add(phase),
+                };
+                let schedule = Schedule::every(job.every);
+                send_datagrams(flow, sending, schedule, job.size, socket, rows, start)
+            }),
+    );
+    tokio::try_join!(receive, send).map(|(never, _)| never)
+}
+
+/// Where a group's datagram carries the flow's header.
+#[derive(Debug, Clone, Copy)]
+enum Framing {
+    /// At its start.
+    Bare,
+    /// After its RTP header.
+    Rtp,
+}
+
+impl Framing {
+    /// Where the header starts.
+    const fn header_at(self) -> usize {
+        match self {
+            Self::Bare => 0,
+            Self::Rtp => RTP_HEADER,
+        }
+    }
+}
+
+/// How a group's receiver records what it gets: as `by`'s, framed so, from one of the senders
+/// `from`, each with its address.
+#[derive(Debug, Clone, Copy)]
+struct Receiving<'a> {
+    by: NodeId,
+    framing: Framing,
+    from: &'a [(NodeId, Ipv4Addr)],
+}
+
+/// Records every datagram of the flow that reaches a group's receiver from one of its senders,
+/// until the run stops.
+async fn receive_group<G: Group>(
+    flow: &FlowPlan,
+    receiving: Receiving<'_>,
+    socket: &G,
+    rows: &Rows,
+    start: Instant,
+) -> Result<Infallible, TrafficError> {
+    let mut buffer = vec![0; DATAGRAM_ROOM];
+    loop {
+        let (length, source) =
+            socket
+                .recv_from(&mut buffer)
+                .await
+                .map_err(|source| TrafficError::Receive {
+                    flow: flow.name.clone(),
+                    source,
+                })?;
+        let t = since(start);
+        let Some(&(sender, _)) = receiving.from.iter().find(|&&(_, at)| at == source) else {
+            continue;
+        };
+        let header = buffer
+            .get(receiving.framing.header_at()..length)
+            .and_then(Header::read)
+            .filter(|h| h.flow == flow.index);
+        let Some(header) = header else {
+            continue;
+        };
+        let row = Row::Datagram {
+            t,
+            event: DatagramEvent::Received {
+                by: receiving.by,
+                sent: header.sent,
+            },
+            sender,
+            seq: header.seq,
+            bytes: u16::try_from(length).unwrap_or(u16::MAX),
+        };
+        rows.send(flow.index.file(), row).await?;
+    }
+}
+
+/// A `ptt` flow: its listeners, then its talkers, who talk in the window.
+async fn talk<S: Sockets>(
+    flow: &FlowPlan,
+    job: &Talks,
+    sockets: &S,
+    rows: &Rows,
+    start: Instant,
+) -> Result<Infallible, TrafficError> {
+    let listeners = try_join_all(
+        job.listeners
+            .iter()
+            .map(|&node| sockets.group(Endpoint::node(node), job.rtp, Membership::Joins)),
+    )
+    .await
+    .map_err(TrafficError::Socket)?;
+    let sockets = try_join_all(
+        job.talkers
+            .iter()
+            .map(|&(node, _)| sockets.multicast(Endpoint::node(node), Marking::Cs6)),
+    )
+    .await
+    .map_err(TrafficError::Socket)?;
+    let from: Vec<(NodeId, Ipv4Addr)> = job
+        .talkers
+        .iter()
+        .map(|&(node, _)| (node, node.management_ip()))
+        .collect();
+    let receive = until_failure(listeners.iter().zip(&job.listeners).map(|(socket, &node)| {
+        let receiving = Receiving {
+            by: node,
+            framing: Framing::Rtp,
+            from: &from,
+        };
+        receive_group(flow, receiving, socket, rows, start)
+    }));
+    let talkers = job
+        .talkers
+        .iter()
+        .zip(&sockets)
+        .map(|(&(node, rtp), socket)| Talker {
+            node,
+            socket,
+            rtp,
+            frames: 0,
+            packets: 0,
+        })
+        .collect();
+    let send = until_failure([send_talkspurts(flow, job, talkers, rows, start)]);
+    tokio::try_join!(receive, send).map(|(never, _)| never)
+}
+
+/// A talker as it talks: its node, its socket, where its RTP starts, the frames it has sent and
+/// the packets of them its kernel took.
+#[derive(Debug)]
+struct Talker<'a, D> {
+    node: NodeId,
+    socket: &'a D,
+    rtp: RtpStart,
+    frames: u32,
+    packets: u32,
+}
+
+/// Sends the flow's talkspurts from the window's start until its end (ADR-121): turn k, k periods
+/// after the window opens, is talker k mod n's, a burst of frames every [`FRAME`], with a report
+/// after its first frame and after every [`FRAMES_PER_REPORT`]th.
+async fn send_talkspurts<D: Datagram>(
+    flow: &FlowPlan,
+    job: &Talks,
+    mut talkers: Vec<Talker<'_, D>>,
+    rows: &Rows,
+    start: Instant,
+) -> Result<(), TrafficError> {
+    let turns = Schedule::every(job.timing.every());
+    let frames = Schedule::every(FRAME);
+    let mut datagram = vec![0; usize::from(RTP_DATAGRAM)];
+    let (mut sent, mut late, mut refused) = (0_u64, 0_u64, 0_u64);
+    let count = talkers.len();
+    for turn in 0..=u32::MAX {
+        let Some(turn_at) = turns
+            .due(turn)
+            .filter(|&at| flow.start.saturating_add(at) < flow.end)
+        else {
+            break;
+        };
+        let talker = usize::try_from(turn)
+            .ok()
+            .and_then(|turn| turn.checked_rem(count))
+            .and_then(|i| talkers.get_mut(i));
+        let Some(talker) = talker else {
+            break;
+        };
+        for frame in 0..=u32::MAX {
+            let Some(offset) = frames
+                .due(frame)
+                .filter(|&offset| offset < job.timing.burst())
+            else {
+                break;
+            };
+            let since_flow = turn_at.saturating_add(offset);
+            let Some(due) = Some(flow.start.saturating_add(since_flow))
+                .filter(|&due| due < flow.end)
+                .and_then(|due| at(start, due))
+            else {
+                break;
+            };
+            sleep_until(due).await;
+            if Instant::now().saturating_duration_since(due) > FRAME {
+                late = late.saturating_add(1);
+            }
+            let t = since(start);
+            let [low, high, ..] = talker.frames.to_le_bytes();
+            Rtp {
+                talkspurt: if frame == 0 {
+                    Talkspurt::Starts
+                } else {
+                    Talkspurt::Goes
+                },
+                sequence: talker
+                    .rtp
+                    .sequence
+                    .wrapping_add(u16::from_le_bytes([low, high])),
+                timestamp: rtp_timestamp(talker.rtp.timestamp, since_flow),
+                ssrc: talker.rtp.ssrc,
+            }
+            .write(&mut datagram);
+            let seq = u64::from(talker.frames);
+            if let Some(payload) = datagram.get_mut(RTP_HEADER..) {
+                Header {
+                    flow: flow.index,
+                    seq,
+                    sent: t,
+                }
+                .write(payload);
+            }
+            talker.frames = talker.frames.saturating_add(1);
+            match talker.socket.send_to(&datagram, job.rtp).await {
+                Ok(()) => {
+                    sent = sent.saturating_add(1);
+                    talker.packets = talker.packets.saturating_add(1);
+                    let row = Row::Datagram {
+                        t,
+                        event: DatagramEvent::Sent {
+                            to: Destination::Group,
+                        },
+                        sender: talker.node,
+                        seq,
+                        bytes: RTP_DATAGRAM,
+                    };
+                    rows.send(flow.index.file(), row).await?;
+                }
+                Err(error) => {
+                    refused = refused.saturating_add(1);
+                    debug!(flow = %flow.name, sender = %talker.node, seq, %error, "frame refused");
+                }
+            }
+            if frame.checked_rem(FRAMES_PER_REPORT) == Some(0) {
+                report(flow, job, talker, start).await;
+            }
+        }
+    }
+    info!(flow = %flow.name, sent, late, refused, "the flow's window closed");
+    Ok(())
+}
+
+/// Sends `talker`'s RTCP report to the talkgroup, now.
+async fn report<D: Datagram>(flow: &FlowPlan, job: &Talks, talker: &Talker<'_, D>, start: Instant) {
+    let now = since(start);
+    let report = Report {
+        ssrc: talker.rtp.ssrc,
+        node: talker.node,
+        at: now,
+        timestamp: rtp_timestamp(talker.rtp.timestamp, now.saturating_sub(flow.start)),
+        packets: talker.packets,
+        octets: talker.packets.saturating_mul(u32::from(OPUS_PAYLOAD)),
+    };
+    if let Err(error) = talker.socket.send_to(&report.packet(), job.rtcp).await {
+        debug!(flow = %flow.name, sender = %talker.node, %error, "report refused");
     }
 }
 
@@ -657,11 +1158,11 @@ pub(crate) struct ThreadedTraffic {
 }
 
 impl ThreadedTraffic {
-    /// `flows`, of a run of `duration`, in the namespaces under `netns`, written into `dir`.
+    /// `flows`, of a run of `setting`, in the namespaces under `netns`, written into `dir`.
     #[must_use]
-    pub(crate) fn new(flows: &[Flow], duration: Duration, netns: &Path, dir: RunDir) -> Self {
+    pub(crate) fn new(flows: &[Flow], setting: &Setting, netns: &Path, dir: RunDir) -> Self {
         Self {
-            flows: FlowPlan::of(flows, duration),
+            flows: FlowPlan::of(flows, setting),
             netns: netns.to_owned(),
             dir,
         }

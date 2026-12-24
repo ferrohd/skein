@@ -49,15 +49,17 @@ pub use events::{
     Action, EudChange, Event, EventKind, JamLength, LinkChange, OnBands, PowerChange, Timeline,
     UplinkChange,
 };
-pub use model::{Eud, EudLink, Route, Trajectory};
+pub use model::{Eud, EudLink, Igmp, Route, Trajectory};
 pub(crate) use model::{GroupCount, Mobility, Placement};
 pub use report::{InvalidScenario, LoadError};
 pub use run::{CountError, ImageConfig, ImageConfigError, Origin, Run, RunNode, SizeError};
 use settings::NodeSettings;
 pub(crate) use settings::SettingsError;
 pub(crate) use traffic::check::TrafficProblem;
+pub use traffic::draws::{RtpStart, report_phase, rtp_start};
 pub use traffic::{
-    BulkLoad, Directed, Flow, FlowWindow, NodeSet, PROBE_INTERVAL, PttTiming, TlsSessions, Traffic,
+    BulkLoad, Directed, Flow, FlowWindow, NodeSet, PROBE_INTERVAL, PttTiming, Reports, TlsSessions,
+    Traffic,
 };
 pub use values::{
     DATAGRAM_HEADER_BYTES, DATAGRAM_MAX_BYTES, DatagramSize, DatagramSizeError, FlowName,

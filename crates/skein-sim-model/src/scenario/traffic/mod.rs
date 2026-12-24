@@ -4,9 +4,9 @@
 //! Traffic (08 §2.4, ADR-092, ADR-110): which flows run, between which nodes, under which name and
 //! when. Flows that start on an end-user device run in its namespace (08 §2.1), so their nodes
 //! need an `eud`. The generators (S2.10) add each kind's rates, sizes and timing: `probe` and
-//! `bulk` have theirs; `ptt` its bursts.
+//! `bulk` have theirs; `ptt` its bursts; `cot` and `geochat` the period and size each scenario
+//! gives them (ADR-121).
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use super::values::{DatagramSize, FlowName, PROBE_SIZE, Talkgroup, TrafficKind};
 use crate::units::{PositiveSeconds, Rate};
 
 pub(super) mod check;
+pub(super) mod draws;
 
 /// How often a probe sends: 50 packets a second (T3, 08 §3), one every 20 ms.
 pub const PROBE_INTERVAL: Duration = Duration::from_millis(20);
@@ -137,9 +138,17 @@ impl fmt::Display for BulkLoad {
     }
 }
 
-/// Distinct nodes, at least one.
+/// Distinct nodes, at least one, in the scenario's order: a PTT flow's talkers take their turns in
+/// it (ADR-121).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NodeSet(BTreeSet<NodeId>);
+pub struct NodeSet(Vec<NodeId>);
+
+impl NodeSet {
+    /// The nodes, in the scenario's order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = NodeId> + '_ {
+        self.0.iter().copied()
+    }
+}
 
 impl fmt::Display for NodeSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -150,6 +159,50 @@ impl fmt::Display for NodeSet {
             write!(f, "{node}")?;
         }
         Ok(())
+    }
+}
+
+/// What each EUD of a `cot` or `geochat` flow sends (ADR-121): a datagram of `size` every `every`.
+/// The scenario sets both, since the plan sets no rate or size for an EUD's SA or chat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reports {
+    /// The senders.
+    pub(crate) from: NodeSet,
+    /// How often each sends.
+    pub(crate) every: PositiveSeconds,
+    /// Each datagram's payload.
+    pub(crate) size: DatagramSize,
+}
+
+impl Reports {
+    /// The senders.
+    #[must_use]
+    pub const fn from(&self) -> &NodeSet {
+        &self.from
+    }
+
+    /// How often each sends.
+    #[must_use]
+    pub const fn every(&self) -> Duration {
+        self.every.get()
+    }
+
+    /// Each datagram's payload.
+    #[must_use]
+    pub const fn size(&self) -> DatagramSize {
+        self.size
+    }
+}
+
+impl fmt::Display for Reports {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "from {}, {} every {} s",
+            self.from,
+            self.size,
+            self.every.get().as_secs_f64()
+        )
     }
 }
 
@@ -169,13 +222,13 @@ impl PttTiming {
 
     /// How long each burst lasts.
     #[must_use]
-    pub(crate) const fn burst(self) -> Duration {
+    pub const fn burst(self) -> Duration {
         self.burst.get()
     }
 
     /// How often a burst starts.
     #[must_use]
-    pub(crate) const fn every(self) -> Duration {
+    pub const fn every(self) -> Duration {
         self.every.get()
     }
 }
@@ -247,16 +300,10 @@ pub enum Traffic {
         /// How long and how often.
         timing: PttTiming,
     },
-    /// CoT situational awareness from these nodes' EUDs.
-    Cot {
-        /// The senders.
-        from: NodeSet,
-    },
-    /// `GeoChat` messages from these nodes' EUDs.
-    Geochat {
-        /// The senders.
-        from: NodeSet,
-    },
+    /// CoT situational awareness from these nodes' EUDs, to ATAK's SA group (04 §9).
+    Cot(Reports),
+    /// `GeoChat` messages from these nodes' EUDs, to ATAK's chat group (04 §9).
+    Geochat(Reports),
     /// The node's camera (videod; `videotestsrc` in the simulator).
     VideoSource {
         /// The node.
@@ -295,8 +342,8 @@ impl Traffic {
     pub const fn kind(&self) -> TrafficKind {
         match self {
             Self::Ptt { .. } => TrafficKind::Ptt,
-            Self::Cot { .. } => TrafficKind::Cot,
-            Self::Geochat { .. } => TrafficKind::Geochat,
+            Self::Cot(_) => TrafficKind::Cot,
+            Self::Geochat(_) => TrafficKind::Geochat,
             Self::VideoSource { .. } => TrafficKind::VideoSource,
             Self::VideoSubscribe { .. } => TrafficKind::VideoSubscribe,
             Self::Bulk { .. } => TrafficKind::Bulk,
@@ -321,7 +368,7 @@ impl fmt::Display for Traffic {
                 timing.burst().as_secs_f64(),
                 timing.every().as_secs_f64()
             ),
-            Self::Cot { from } | Self::Geochat { from } => write!(f, "{kind} from {from}"),
+            Self::Cot(reports) | Self::Geochat(reports) => write!(f, "{kind} {reports}"),
             Self::VideoSource { node } => write!(f, "{kind} on node {node}"),
             Self::VideoSubscribe { node, source } => {
                 write!(f, "{kind}: node {node} watches node {source}")

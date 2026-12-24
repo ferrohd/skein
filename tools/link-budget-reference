@@ -8,6 +8,11 @@ Independent of the Rust code on purpose: Python standard library only, SHA-256 f
 RFC 8439. It checks itself against RFC 8439's test vectors and a hand calculation, then prints the vectors as JSON
 (crates/skein-sim-model/tests/fixtures/link-budget-v1.json, via nix/fixtures.nix).
 
+The traffic's draws (ADR-121), each from its flow's node's stream, purpose "traffic", parts the flow's index (u32 LE)
+and the node's ID:
+    a cot or geochat sender's phase = (word0 · 2^32 + word1) mod its period's nanoseconds
+    a ptt talker's RTP              = SSRC word0, first sequence number word1 & 0xffff, first timestamp word2
+
 Link budget, per direction (ADR-101):
     path loss = FSPL(1 m, f) + 10·n·log10(max(d, 1 m) / 1 m),   FSPL(d, f) = 20·log10(4π·d·f / c)
     received  = (P_tx + G_tx − L_tx) − (path loss + σ·z) + (G_rx − L_rx)
@@ -156,17 +161,38 @@ def self_test():
     assert link_draw(7, 4, 1) == link_draw(7, 1, 4)
 
 
-def stream_case(seed, parts):
-    words = Stream(seed, "shadowing", parts)
-    uniforms = Stream(seed, "shadowing", parts)
-    normal = Stream(seed, "shadowing", parts)
+def stream_case(seed, parts, purpose="shadowing"):
+    words = Stream(seed, purpose, parts)
+    uniforms = Stream(seed, purpose, parts)
+    normal = Stream(seed, purpose, parts)
     return {
         "seed": seed,
-        "purpose": "shadowing",
+        "purpose": purpose,
         "parts": parts,
         "words": [words.next_word() for _ in range(20)],
         "uniformSteps": [uniforms.uniform_steps() for _ in range(3)],
         "normal": normal.standard_normal(),
+    }
+
+
+def traffic_parts(flow, node):
+    """A traffic stream's parts: the flow's index, u32 little-endian, then the node's ID."""
+    return list(struct.pack("<I", flow)) + [node]
+
+
+def traffic_case(seed, flow, node, period_ns):
+    """A flow's node's draws: a report sender's phase in its period, and a talker's RTP start."""
+    phase = Stream(seed, "traffic", traffic_parts(flow, node))
+    high, low = phase.next_word(), phase.next_word()
+    rtp = Stream(seed, "traffic", traffic_parts(flow, node))
+    ssrc, sequence, timestamp = rtp.next_word(), rtp.next_word() & 0xFFFF, rtp.next_word()
+    return {
+        "seed": seed,
+        "flow": flow,
+        "node": node,
+        "periodNs": period_ns,
+        "phaseNs": (high * 2**32 + low) % period_ns,
+        "rtp": {"ssrc": ssrc, "sequence": sequence, "timestamp": timestamp},
     }
 
 
@@ -228,8 +254,19 @@ def budget_cases():
 def main():
     self_test()
     streams = [stream_case(seed, parts) for seed, parts in ((0, [1, 2]), (7, [1, 4]), (2**64 - 1, [253, 254]))]
+    streams.append(stream_case(7, traffic_parts(2, 4), "traffic"))
+    traffic = [
+        traffic_case(seed, flow, node, period_ns)
+        for seed, flow, node, period_ns in (
+            (1, 0, 1, 30 * 10**9),
+            (1, 0, 4, 30 * 10**9),
+            (1, 3, 1, 30 * 10**9),
+            (2**64 - 1, 2**32 - 1, 254, 7),
+            (42, 1, 7, 5_000_000_001),
+        )
+    ]
     json.dump(
-        {"algorithm": "sim-rng-v1", "streams": streams, "budgets": budget_cases()},
+        {"algorithm": "sim-rng-v1", "streams": streams, "traffic": traffic, "budgets": budget_cases()},
         sys.stdout,
         indent=2,
         sort_keys=True,

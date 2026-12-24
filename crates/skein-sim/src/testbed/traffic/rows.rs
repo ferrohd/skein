@@ -5,10 +5,12 @@
 //! `flows/`, made with its header when the run starts. Times are seconds from the run's t = 0, to
 //! the microsecond; nodes are node IDs.
 //!
-//! - **Datagram flows** (`probe`, UDP `bulk`): `t_s,event,sender,receiver,seq,bytes,sent_s`, a
-//!   row for each datagram `sent` and each `received`; `sent_s` is when a received datagram was
-//!   sent, as its header says, and empty on a `sent` row. A datagram the sender's kernel refused
-//!   (its EUD unplugged) has no row: it was never sent.
+//! - **Datagram flows** (`probe`, UDP `bulk`, `cot`, `geochat`, `ptt`):
+//!   `t_s,event,sender,receiver,seq,bytes,sent_s`, a row for each datagram `sent` and each
+//!   `received`, by each receiver; `seq` counts the sender's datagrams in the flow, from 0;
+//!   `sent_s` is when a received datagram was sent, as its header says, and empty on a `sent` row,
+//!   as is the receiver of one sent to a multicast group (ADR-121). A datagram the sender's kernel
+//!   refused (its EUD unplugged) has no row: it was never sent.
 //! - **Stream flows** (TCP `bulk`): `t_s,event,sender,receiver,bytes,reason`: `connected` when a
 //!   connection opens, `received` each second with the bytes of that second, `closed` with why.
 //!
@@ -37,10 +39,15 @@ const STREAM_COLUMNS: [&str; 6] = ["t_s", "event", "sender", "receiver", "bytes"
 /// What happened to a datagram, with what its row says of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DatagramEvent {
-    /// The sender's kernel took it.
-    Sent,
-    /// The receiver got it.
+    /// The sender's kernel took it, for `to`.
+    Sent {
+        /// Whom it is for.
+        to: Destination,
+    },
+    /// A receiver got it.
     Received {
+        /// The receiver's node.
+        by: NodeId,
         /// When it was sent, from the run's t = 0, as its header says.
         sent: Duration,
     },
@@ -50,10 +57,33 @@ impl DatagramEvent {
     /// Its kind, which the `event` column names.
     pub(super) const fn kind(self) -> DatagramEventKind {
         match self {
-            Self::Sent => DatagramEventKind::Sent,
+            Self::Sent { .. } => DatagramEventKind::Sent,
             Self::Received { .. } => DatagramEventKind::Received,
         }
     }
+
+    /// The node in the `receiver` column: the one it is for or the one that got it, or none for a
+    /// datagram sent to a group.
+    pub(super) const fn receiver(self) -> Option<NodeId> {
+        match self {
+            Self::Sent {
+                to: Destination::Node(node),
+            }
+            | Self::Received { by: node, .. } => Some(node),
+            Self::Sent {
+                to: Destination::Group,
+            } => None,
+        }
+    }
+}
+
+/// Whom a datagram is sent to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Destination {
+    /// A node's EUD.
+    Node(NodeId),
+    /// A multicast group: every receiver of the flow (ADR-121).
+    Group,
 }
 
 /// The kind of a [`DatagramEvent`]. The text form is the `event` column's.
@@ -161,13 +191,11 @@ pub(super) enum Row {
     Datagram {
         /// When, from the run's t = 0.
         t: Duration,
-        /// What happened.
+        /// What happened, and to whom.
         event: DatagramEvent,
         /// The sending node.
         sender: NodeId,
-        /// The receiving node.
-        receiver: NodeId,
-        /// The datagram's sequence number.
+        /// The datagram's sequence number among its sender's.
         seq: u64,
         /// Its payload.
         bytes: u16,
@@ -191,7 +219,7 @@ struct DatagramRecord {
     t_s: RunTime,
     event: &'static str,
     sender: u8,
-    receiver: u8,
+    receiver: Option<u8>,
     seq: u64,
     bytes: u16,
     sent_s: Option<RunTime>,
@@ -218,19 +246,18 @@ impl Record for Row {
                 t,
                 event,
                 sender,
-                receiver,
                 seq,
                 bytes,
             } => csv.serialize(DatagramRecord {
                 t_s: RunTime(t),
                 event: event.kind().into(),
                 sender: sender.get(),
-                receiver: receiver.get(),
+                receiver: event.receiver().map(NodeId::get),
                 seq,
                 bytes,
                 sent_s: match event {
-                    DatagramEvent::Sent => None,
-                    DatagramEvent::Received { sent } => Some(RunTime(sent)),
+                    DatagramEvent::Sent { .. } => None,
+                    DatagramEvent::Received { sent, .. } => Some(RunTime(sent)),
                 },
             }),
             Self::Stream {

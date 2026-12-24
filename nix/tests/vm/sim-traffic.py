@@ -3,8 +3,8 @@
 """VM test sim-traffic (S2.10a; 08 §2.4, §2.6, §4, ADR-110): skein-sim runs a scenario's flows between the EUDs of
 nodes 1 and 4, in skein-sim itself, and writes what each measured into the run's directory:
 - each EUD has the first address of its node's pool, 10.73.N.100/16 (04 §9), until DHCP (S3.11);
-- the run's directory holds the scenario as run, its record and a CSV file per measured flow; the CoT flow is a
-  placeholder until S2.10b, logged and without a file;
+- the run's directory holds the scenario as run, its record and a CSV file per measured flow; the TLS flow is a
+  placeholder until S2.10c, logged and without a file;
 - reroute, a probe from 1 to 4 from 40 s to 100 s: 50 datagrams a second, each with a row; the cut of the link from
   75 s to 85 s shows as a gap of at least the cut in its arrivals, which resume after the restore;
 - download, TCP bulk from 4 to 1 from 40 s to 70 s: it connects, carries bytes each second, and closes with its window;
@@ -65,8 +65,8 @@ with subtest("the run's directory holds the scenario, the run's record and a fil
     flows = sorted(machine.succeed(f"ls {run}/flows").split())
     assert flows == ["download.csv", "reroute.csv", "upload.csv"], flows
 
-with subtest("the CoT flow is a placeholder until S2.10b"):
-    logged(r"traffic placeholder.*flow=cot-4.*until=S2\.10b")
+with subtest("the TLS flow is a placeholder until S2.10c"):
+    logged(r"traffic placeholder.*flow=tcp-tls-4.*until=S2\.10c")
 
 with subtest("reroute: 50 datagrams a second, and the cut from 75 s to 85 s is a gap in their arrivals"):
     logged(r"window closed flow=reroute")

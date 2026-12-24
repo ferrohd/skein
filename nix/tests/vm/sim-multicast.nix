@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# VM test `sim-multicast` (S2.10b; 08 §2.4, ADR-121): skein-sim runs a scenario's multicast flows,
+# SA and chat between the EUDs of three nodes in a line and PTT between the nodes, and writes what
+# each measured into the run's directory; captures show what went on the wire. Script:
+# sim-multicast.py.
+{
+  pkgs,
+  skeinSim,
+  simhostModule,
+  nodeSystem,
+}:
+let
+  node = id: x: eud: ''
+    [[nodes]]
+    id = ${toString id}
+    trajectory = { kind = "static", pos = [${x}, 0.0], height_m = 1.5 }
+    eud = ${eud}
+  '';
+  # Nodes 1, 4 and 7, 150 m apart in a line (seed 1, `skein-sim check --links`): 1–4 and 4–7 above
+  # both bands' peering thresholds, 1–7 below them (−87 dBm on mesh24, −95 dBm on mesh5, against
+  # −80 and −82, 04 §4.1), so what goes between 1 and 7 crosses node 4. Node 7's EUD never sends
+  # IGMP (08 §2.1, T22). The flows start at 40 s, once the EUDs reach each other: bridge loop
+  # avoidance holds back broadcasts for about 30 s after bat0 starts (#164). Their periods are
+  # short, for a short test.
+  scenario = pkgs.writeText "sim-multicast.toml" ''
+    name = "sim-multicast"
+    duration_s = 3600
+    seed = 1
+
+    [settings]
+    node.profile = "etsi"
+    node.mounting = "ground"
+    mesh.name = "a"
+
+    ${node 1 "0.0" "{ attached = true }"}
+    ${node 4 "150.0" "{ attached = true }"}
+    ${node 7 "300.0" "{ attached = true, igmp = false }"}
+
+    [[traffic]]
+    kind = "cot"
+    from = [1, 7]
+    every_s = 2
+    size_b = 578
+    start_s = 40
+    duration_s = 40
+
+    [[traffic]]
+    kind = "geochat"
+    from = [4]
+    every_s = 5
+    size_b = 141
+    start_s = 40
+    duration_s = 40
+
+    [[traffic]]
+    kind = "ptt"
+    talkgroup = 1
+    talkers = [1, 7]
+    burst_s = 2
+    every_s = 5
+    start_s = 40
+    duration_s = 40
+  '';
+in
+pkgs.testers.runNixOSTest {
+  name = "sim-multicast";
+  nodes.machine = {
+    imports = [
+      simhostModule
+      ./simhost-size.nix
+    ];
+    skein.simhost = {
+      enable = true;
+      package = skeinSim;
+      inherit nodeSystem;
+    };
+    environment.systemPackages = [ pkgs.tcpdump ];
+  };
+
+  testScript = import ./script.nix ./sim-multicast.py {
+    scenario = "${scenario}";
+  };
+}
