@@ -32,35 +32,34 @@ use super::traffic::Endpoint;
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, WserverError};
 
-/// hwsim radios (generic netlink: `MAC80211_HWSIM`, `nl80211`).
+/// hwsim radios (generic netlink: `MAC80211_HWSIM`, `nl80211`). Its methods take `&self`, so the
+/// play destroys and makes nodes' radios while it goes on (ADR-108 item 7).
 pub trait Radios {
     /// A radio [`Self::create`] made, which [`Self::move_to`] takes.
     type Created: fmt::Debug + Send;
 
     /// Creates `radio` in simhost's namespace, where wmediumd runs (ADR-090).
-    fn create(
-        &mut self,
-        radio: Radio,
-    ) -> impl Future<Output = Result<Self::Created, PortError>> + Send;
+    fn create(&self, radio: Radio)
+    -> impl Future<Output = Result<Self::Created, PortError>> + Send;
 
     /// The highest TX power a created radio allows on the channel at `frequency`: 05 §2.3's
     /// `card_max`, which the kernel reports already capped by the regdb (ADR-101, ADR-105).
     fn card_max(
-        &mut self,
+        &self,
         radio: &Self::Created,
         frequency: Khz,
     ) -> impl Future<Output = Result<TxLevel, PortError>> + Send;
 
     /// Moves a radio into a namespace.
     fn move_to(
-        &mut self,
+        &self,
         radio: Self::Created,
         into: &NetnsFd,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 
     /// Destroys the radios this port created for `node`, wherever they are, as a power-off does
     /// (ADR-108): a node's radios die with a socket of its own; then they can be created again.
-    fn destroy(&mut self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send;
+    fn destroy(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send;
 
     /// Destroys every radio this port created, wherever it is: the undo of every
     /// [`Self::create`], one that failed half way too.
@@ -85,11 +84,12 @@ pub trait Namespaces {
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
-/// Network interfaces (rtnetlink).
+/// Network interfaces (rtnetlink). Its methods take `&self`, so the play clears a node's namespace
+/// while it goes on (ADR-108 item 7).
 pub trait Links {
     /// Creates a node's EUD link: a veth pair, its node's end in `node`, its EUD's end in `eud`.
     fn add_eud_link(
-        &mut self,
+        &self,
         link: EudVeth,
         node: &NetnsFd,
         eud: &NetnsFd,
@@ -98,7 +98,7 @@ pub trait Links {
     /// Brings a veth end that exists up or down, as [`VethEnd::state`] says, in its namespace
     /// `netns`: an EUD plugged in or out (`eud_attach`, `eud_detach`).
     fn set_state(
-        &mut self,
+        &self,
         end: VethEnd,
         netns: &NetnsFd,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
@@ -107,7 +107,7 @@ pub trait Links {
     /// (ADR-108): every interface removed but the loopback and the node's end of its EUD link,
     /// `eud`, which goes down as made. Its radios, gone with their interfaces, are not this port's.
     fn clear_node(
-        &mut self,
+        &self,
         node: &NetnsFd,
         eud: Option<VethEnd>,
     ) -> impl Future<Output = Result<(), PortError>> + Send;

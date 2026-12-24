@@ -192,9 +192,9 @@ pub async fn drive<R, N, L, M, C, D, T>(
     stop: impl Future<Output = ()>,
 ) -> Result<Ending, RunError>
 where
-    R: Radios + Send,
+    R: Radios + Send + Sync,
     N: Namespaces + Send,
-    L: Links + Send,
+    L: Links + Send + Sync,
     M: Medium + Send,
     C: Containers + Sync,
     D: Radar + Send,

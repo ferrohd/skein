@@ -22,6 +22,7 @@ use std::fmt;
 use std::io;
 use std::marker::PhantomData;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use futures::{StreamExt as _, TryStreamExt as _};
 use genetlink::GenetlinkHandle;
@@ -377,10 +378,11 @@ impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
 }
 
 /// The radios port over generic netlink: a socket for hwsim and nl80211 per node, opened with its
-/// node's first radio. A node's radios live as long as its socket does.
+/// node's first radio. A node's radios live as long as its socket does. The sockets are behind a
+/// lock held for no request, so one node's radios are made or destroyed while another's are.
 #[derive(Debug, Default)]
 pub struct Genl {
-    sockets: BTreeMap<NodeId, Socket>,
+    sockets: Mutex<BTreeMap<NodeId, Socket>>,
 }
 
 /// A generic netlink socket: the handle requests go through, and the task running its connection,
@@ -392,12 +394,21 @@ struct Socket {
 }
 
 impl Genl {
-    /// The socket of `node`'s radios, opened if it is not.
-    fn socket(&mut self, node: NodeId) -> Result<&mut Socket, PortError> {
-        match self.sockets.entry(node) {
-            Entry::Occupied(socket) => Ok(socket.into_mut()),
-            Entry::Vacant(free) => Ok(free.insert(Socket::open()?)),
-        }
+    /// The sockets. A panic while they were locked left them whole: a socket is put in or taken
+    /// out in one step.
+    fn sockets(&self) -> MutexGuard<'_, BTreeMap<NodeId, Socket>> {
+        self.sockets.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A handle to the socket of `node`'s radios, opened if it is not; its clones share the
+    /// socket.
+    fn socket(&self, node: NodeId) -> Result<GenetlinkHandle, PortError> {
+        let mut sockets = self.sockets();
+        let socket = match sockets.entry(node) {
+            Entry::Occupied(socket) => socket.into_mut(),
+            Entry::Vacant(free) => free.insert(Socket::open()?),
+        };
+        Ok(socket.handle.clone())
     }
 }
 
@@ -424,24 +435,26 @@ impl Socket {
         connection.abort();
         closed(connection.await)
     }
+}
 
-    /// Sends `request` and waits for the kernel's acknowledgement: [`acknowledgement`].
-    async fn acknowledged<F: Family>(&mut self, request: Message<F>) -> Result<u32, PortError> {
-        let mut message = NetlinkMessage::from(GenlMessage::from_payload(request));
-        message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
-        let mut replies = self
-            .handle
-            .request(message)
-            .await
-            .map_err(PortError::Genetlink)?;
-        while let Some(reply) = replies.next().await {
-            let reply = reply.map_err(PortError::Reply)?;
-            if let NetlinkPayload::Error(error) = reply.payload {
-                return acknowledgement(&error);
-            }
+/// Sends `request` over `handle` and waits for the kernel's acknowledgement: [`acknowledgement`].
+async fn acknowledged<F: Family>(
+    mut handle: GenetlinkHandle,
+    request: Message<F>,
+) -> Result<u32, PortError> {
+    let mut message = NetlinkMessage::from(GenlMessage::from_payload(request));
+    message.header.flags = NLM_F_REQUEST | NLM_F_ACK;
+    let mut replies = handle
+        .request(message)
+        .await
+        .map_err(PortError::Genetlink)?;
+    while let Some(reply) = replies.next().await {
+        let reply = reply.map_err(PortError::Reply)?;
+        if let NetlinkPayload::Error(error) = reply.payload {
+            return acknowledgement(&error);
         }
-        Err(PortError::NoReply)
     }
+    Err(PortError::NoReply)
 }
 
 /// What an acknowledgement says: 0, or what a command returns on success (hwsim's `NEW_RADIO`
@@ -460,10 +473,8 @@ fn acknowledgement(error: &ErrorMessage) -> Result<u32, PortError> {
 impl Radios for Genl {
     type Created = NewRadio;
 
-    async fn create(&mut self, radio: Radio) -> Result<NewRadio, PortError> {
-        self.socket(radio.node())?
-            .acknowledged(new_radio(radio))
-            .await?;
+    async fn create(&self, radio: Radio) -> Result<NewRadio, PortError> {
+        acknowledged(self.socket(radio.node())?, new_radio(radio)).await?;
         // The kernel names a radio whose name is taken `phy<N>` without an error, so the radio of
         // this name must be the one just made: it has this radio's address.
         let dir = Path::new(SYSFS_WIPHYS).join(radio.to_string());
@@ -488,9 +499,9 @@ impl Radios for Genl {
         }
     }
 
-    async fn card_max(&mut self, radio: &NewRadio, frequency: Khz) -> Result<TxLevel, PortError> {
+    async fn card_max(&self, radio: &NewRadio, frequency: Khz) -> Result<TxLevel, PortError> {
         let nl80211 = Nl80211Handle {
-            handle: self.socket(radio.radio.node())?.handle.clone(),
+            handle: self.socket(radio.radio.node())?,
         };
         let replies: Vec<_> = nl80211
             .wireless_physic()
@@ -509,24 +520,29 @@ impl Radios for Genl {
         )
     }
 
-    async fn move_to(&mut self, radio: NewRadio, into: &NetnsFd) -> Result<(), PortError> {
-        self.socket(radio.radio.node())?
-            .acknowledged(set_wiphy_netns(radio.wiphy, into.number()))
-            .await?;
+    async fn move_to(&self, radio: NewRadio, into: &NetnsFd) -> Result<(), PortError> {
+        let handle = self.socket(radio.radio.node())?;
+        acknowledged(handle, set_wiphy_netns(radio.wiphy, into.number())).await?;
         Ok(())
     }
 
-    async fn destroy(&mut self, node: NodeId) -> Result<(), PortError> {
-        match self.sockets.remove(&node) {
+    async fn destroy(&self, node: NodeId) -> Result<(), PortError> {
+        // Taken out before the wait, so the lock is not held for it.
+        let socket = self.sockets().remove(&node);
+        match socket {
             Some(socket) => socket.close().await,
             None => Ok(()),
         }
     }
 
     async fn destroy_all(self) -> Result<(), PortError> {
+        let sockets = self
+            .sockets
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
         // Every socket is closed, even after one fails; the first failure is reported.
         let mut failed = Ok(());
-        for socket in self.sockets.into_values() {
+        for socket in sockets.into_values() {
             let closed = socket.close().await;
             if failed.is_ok() {
                 failed = closed;
