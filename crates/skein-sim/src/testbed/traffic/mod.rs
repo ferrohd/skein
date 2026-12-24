@@ -38,14 +38,18 @@ use futures::StreamExt as _;
 use futures::future::try_join_all;
 use futures::stream::FuturesUnordered;
 use jiff::Timestamp;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
+use skein_sim_model::scenario::{
+    BulkLoad, Flow, FlowName, PROBE_INTERVAL, PROBE_SIZE, TlsSessions, Traffic as Kind, TrafficKind,
+};
+use skein_sim_model::units::Rate;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until, timeout};
 use tracing::{debug, info};
 
 use self::packet::Header;
-use self::rows::{DatagramEvent, Row, Rows, StreamEvent};
+use self::rows::{CloseReason, DatagramEvent, Row, Rows, StreamEvent};
 use self::schedule::Schedule;
 use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
@@ -53,25 +57,21 @@ use super::plan::{Netns, eud_address};
 use super::ports::{Datagram, Listener, PortError, Sockets};
 use super::recorder::{Recorder, ThreadFailure, Threaded, WorkError};
 use crate::output::{OutputError, RunDir};
-use crate::scenario::{
-    BulkLoad, Flow, FlowName, PROBE_INTERVAL, PROBE_SIZE, Rate, TlsSessions, Traffic as Kind,
-    TrafficKind,
-};
 
 mod packet;
 mod rows;
 mod schedule;
 mod sockets;
 
-pub use sockets::{NetnsSockets, TcpListen, UdpDatagram};
+pub(crate) use sockets::NetnsSockets;
 
 /// How long a TCP connection may take to open before it is tried again.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long after a failed or closed connection the next is tried.
-pub const RETRY: Duration = Duration::from_secs(1);
+pub(crate) const RETRY: Duration = Duration::from_secs(1);
 /// What a capped stream writes at a time: one segment's payload at an MTU of 1500 (1500 B less
 /// 20 B of IPv4 and 32 B of TCP with timestamps).
-pub const PACED_CHUNK: u16 = 1448;
+pub(crate) const PACED_CHUNK: u16 = 1448;
 /// What a greedy stream writes at a time.
 const GREEDY_CHUNK: usize = 64 * 1024;
 /// A received datagram's room: more than the largest a flow sends.
@@ -106,7 +106,7 @@ pub struct Endpoint {
 impl Endpoint {
     /// Node `node`'s EUD: its namespace, and its address ([`eud_address`]).
     #[must_use]
-    pub const fn eud(node: NodeId) -> Self {
+    pub(crate) const fn eud(node: NodeId) -> Self {
         Self {
             netns: Netns::Eud(node),
             address: eud_address(node),
@@ -115,13 +115,13 @@ impl Endpoint {
 
     /// The namespace.
     #[must_use]
-    pub const fn netns(self) -> Netns {
+    pub(crate) const fn netns(self) -> Netns {
         self.netns
     }
 
     /// The address.
     #[must_use]
-    pub const fn address(self) -> Ipv4Addr {
+    pub(crate) const fn address(self) -> Ipv4Addr {
         self.address
     }
 }
@@ -143,7 +143,7 @@ enum Measure {
 
 /// A flow of the run as the generators run it: its window from the run's t = 0, and its job.
 #[derive(Debug, Clone)]
-pub struct FlowPlan {
+pub(crate) struct FlowPlan {
     index: FlowIndex,
     name: FlowName,
     start: Duration,
@@ -177,7 +177,7 @@ enum Job {
 impl FlowPlan {
     /// The plans of `flows`, in a run of `duration`.
     #[must_use]
-    pub fn of(flows: &[Flow], duration: Duration) -> Vec<Self> {
+    pub(crate) fn of(flows: &[Flow], duration: Duration) -> Vec<Self> {
         (0..=u32::MAX)
             .zip(flows)
             .map(|(index, flow)| Self {
@@ -213,8 +213,8 @@ impl Job {
         };
         match *traffic {
             Kind::Probe(directed) => Self::Datagrams {
-                from: directed.from_node(),
-                to: directed.to_node(),
+                from: directed.sender(),
+                to: directed.receiver(),
                 schedule: Schedule::every(PROBE_INTERVAL),
                 size: PROBE_SIZE.get(),
             },
@@ -222,8 +222,8 @@ impl Job {
                 directed,
                 load: BulkLoad::Udp { rate, size },
             } => Self::Datagrams {
-                from: directed.from_node(),
-                to: directed.to_node(),
+                from: directed.sender(),
+                to: directed.receiver(),
                 schedule: Schedule::at_rate(rate, size.get()),
                 size: size.get(),
             },
@@ -231,8 +231,8 @@ impl Job {
                 directed,
                 load: BulkLoad::Tcp { cap },
             } => Self::Stream {
-                from: directed.from_node(),
-                to: directed.to_node(),
+                from: directed.sender(),
+                to: directed.receiver(),
                 cap,
             },
             Kind::Ptt { .. } | Kind::Cot { .. } | Kind::Geochat { .. } => placeholder("S2.10b"),
@@ -401,7 +401,6 @@ async fn send_datagrams<D: Datagram>(
                     receiver: ends.to,
                     seq,
                     bytes: size,
-                    sent: None,
                 };
                 rows.send(flow.index.file(), row).await?;
             }
@@ -439,12 +438,11 @@ async fn receive_datagrams<D: Datagram>(
         };
         let row = Row::Datagram {
             t,
-            event: DatagramEvent::Received,
+            event: DatagramEvent::Received { sent: header.sent },
             sender: ends.from,
             receiver: ends.to,
             seq: header.seq,
             bytes: u16::try_from(length).unwrap_or(u16::MAX),
-            sent: Some(header.sent),
         };
         rows.send(flow.index.file(), row).await?;
     }
@@ -530,11 +528,9 @@ async fn count_each_second(
         }
         let row = Row::Stream {
             t,
-            event: StreamEvent::Received,
+            event: StreamEvent::Received { bytes },
             sender: ends.from,
             receiver: ends.to,
-            bytes: Some(bytes),
-            reason: None,
         };
         rows.send(flow.index.file(), row).await?;
     }
@@ -553,13 +549,11 @@ async fn send_stream<S: Sockets>(
 ) -> Result<(), TrafficError> {
     let end = at(start, flow.end);
     let from = Endpoint::eud(ends.from);
-    let row = |event, reason| Row::Stream {
+    let row = |event| Row::Stream {
         t: since(start),
         event,
         sender: ends.from,
         receiver: ends.to,
-        bytes: None,
-        reason,
     };
     loop {
         let tried = Instant::now();
@@ -572,21 +566,20 @@ async fn send_stream<S: Sockets>(
         };
         let retry_from = match connected {
             Ok(Ok(mut stream)) => {
-                rows.send(flow.index.file(), row(StreamEvent::Connected, None))
+                rows.send(flow.index.file(), row(StreamEvent::Connected))
                     .await?;
-                let reason = tokio::select! {
-                    error = write_until_failure(&mut stream, cap) => close_reason(&error),
+                let failure = tokio::select! {
+                    error = write_until_failure(&mut stream, cap) => error,
                     () = sleep_until_or_never(end) => {
-                        // The window closed: the connection ends cleanly.
+                        // The window closed: the connection ends cleanly, and so does the flow.
                         drop(stream.shutdown().await);
-                        "flow-ended"
+                        let closed = row(StreamEvent::Closed(CloseReason::FlowEnded));
+                        rows.send(flow.index.file(), closed).await?;
+                        return Ok(());
                     }
                 };
-                rows.send(flow.index.file(), row(StreamEvent::Closed, Some(reason)))
-                    .await?;
-                if reason == "flow-ended" {
-                    return Ok(());
-                }
+                let closed = row(StreamEvent::Closed(close_reason(&failure)));
+                rows.send(flow.index.file(), closed).await?;
                 Instant::now()
             }
             Ok(Err(error)) => {
@@ -635,21 +628,21 @@ async fn write_until_failure<W: AsyncWrite + Unpin>(
     }
 }
 
-/// A closed connection's reason, as its row gives it: a stable label.
+/// Why a connection closed whose write failed with `error`.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "io::ErrorKind is std's and grows; any other kind is an io-error"
 )]
-fn close_reason(error: &io::Error) -> &'static str {
+fn close_reason(error: &io::Error) -> CloseReason {
     match error.kind() {
-        io::ErrorKind::ConnectionReset => "reset",
-        io::ErrorKind::ConnectionAborted => "aborted",
-        io::ErrorKind::BrokenPipe => "broken-pipe",
-        io::ErrorKind::TimedOut => "timed-out",
-        io::ErrorKind::HostUnreachable => "host-unreachable",
-        io::ErrorKind::NetworkUnreachable => "network-unreachable",
-        io::ErrorKind::WriteZero => "closed-by-peer",
-        _ => "io-error",
+        io::ErrorKind::ConnectionReset => CloseReason::Reset,
+        io::ErrorKind::ConnectionAborted => CloseReason::Aborted,
+        io::ErrorKind::BrokenPipe => CloseReason::BrokenPipe,
+        io::ErrorKind::TimedOut => CloseReason::TimedOut,
+        io::ErrorKind::HostUnreachable => CloseReason::HostUnreachable,
+        io::ErrorKind::NetworkUnreachable => CloseReason::NetworkUnreachable,
+        io::ErrorKind::WriteZero => CloseReason::ClosedByPeer,
+        _ => CloseReason::IoError,
     }
 }
 
@@ -657,7 +650,7 @@ fn close_reason(error: &io::Error) -> &'static str {
 /// made in the namespaces under `netns`, their rows in the run's directory, whose record gets the
 /// run's t = 0.
 #[derive(Debug)]
-pub struct ThreadedTraffic {
+pub(crate) struct ThreadedTraffic {
     flows: Vec<FlowPlan>,
     netns: PathBuf,
     dir: RunDir,
@@ -666,7 +659,7 @@ pub struct ThreadedTraffic {
 impl ThreadedTraffic {
     /// `flows`, of a run of `duration`, in the namespaces under `netns`, written into `dir`.
     #[must_use]
-    pub fn new(flows: &[Flow], duration: Duration, netns: &Path, dir: RunDir) -> Self {
+    pub(crate) fn new(flows: &[Flow], duration: Duration, netns: &Path, dir: RunDir) -> Self {
         Self {
             flows: FlowPlan::of(flows, duration),
             netns: netns.to_owned(),
@@ -731,24 +724,13 @@ pub enum TrafficError {
     WriterGone,
     /// The flows' rows could not be written.
     #[error("writing the flows' rows")]
-    Rows(#[source] CsvError),
+    Rows(#[from] CsvError),
     /// The run's record could not be written.
     #[error("recording the run's start")]
     Output(#[source] OutputError),
     /// The flows' thread failed.
     #[error("the flows' thread")]
-    Thread(#[source] ThreadFailure),
-}
-
-impl From<ThreadFailure> for TrafficError {
-    fn from(failure: ThreadFailure) -> Self {
-        match failure {
-            ThreadFailure::Writer(e) => Self::Rows(e),
-            failure @ (ThreadFailure::Spawn(_)
-            | ThreadFailure::Runtime(_)
-            | ThreadFailure::Task(_)) => Self::Thread(failure),
-        }
-    }
+    Thread(#[from] ThreadFailure),
 }
 
 impl WorkError for TrafficError {
@@ -763,16 +745,11 @@ impl From<WriterGone> for TrafficError {
     }
 }
 
-impl From<CsvError> for TrafficError {
-    fn from(error: CsvError) -> Self {
-        Self::Rows(error)
-    }
-}
-
 impl TrafficError {
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Socket(e) => e.kind(),
             Self::Receive { .. } => "flow-receive-failed",

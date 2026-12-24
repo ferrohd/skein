@@ -1147,12 +1147,12 @@ name = "skein-sim"
 version = "0.0.0"
 dependencies = [
  "aes",
+ "anyhow",
  "clap",
  "csv",
  "ctr",
  "futures",
  "genetlink",
- "geojson",
  "getrandom",
  "jiff",
  "netlink-packet-core",
@@ -1163,8 +1163,8 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2",
  "skein-common",
+ "skein-sim-model",
  "strum",
  "tempfile",
  "thiserror",
@@ -1177,9 +1177,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "skein-sim-model"
+version = "0.0.0"
+dependencies = [
+ "geojson",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "skein-common",
+ "skein-sim-model",
+ "strum",
+ "tempfile",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "skein-static-mesh"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
  "clap",
  "skein-common",
  "strum",

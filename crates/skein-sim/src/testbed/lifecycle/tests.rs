@@ -4,16 +4,17 @@
 //! Tests of building and removing the testbed, on fake ports.
 
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use proptest::prelude::*;
 use skein_common::regulatory::Band;
+use skein_sim_model::scenario::EudLink;
 
 use super::*;
-use crate::scenario::EudLink;
 use crate::testbed::fakes::{
-    Call, FakeContainers, FakeMedium, FakeNamespaces, Recorder, image, ports, run,
+    Call, CallLog, FAKE_CARD_MAX, FakeLeftoverContainers, FakeLeftoverMedium,
+    FakeLeftoverNamespaces, Rule, image, logged, ports, run,
 };
+use crate::testbed::lock::LockError;
 
 fn id(n: u8) -> NodeId {
     NodeId::new(n).expect("test node ID")
@@ -82,11 +83,12 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 
 #[test]
 fn up_starts_the_medium_builds_node_after_node_prepares_then_boots_them_and_down_removes_it_all() {
-    let recorder = Recorder::default();
-    let up = block_on(up(&two_nodes(), ports(&recorder))).expect("up");
-    assert_eq!(recorder.calls(), building_two_nodes());
+    let log = CallLog::default();
+    let lock = RunLock::fake();
+    let (up, _) = block_on(up(&lock, &two_nodes(), ports(&log))).expect("up");
+    assert_eq!(log.calls(), building_two_nodes());
     block_on(up.down()).expect("down");
-    let removal = &recorder.calls()[building_two_nodes().len()..];
+    let removal = &log.calls()[building_two_nodes().len()..];
     assert_eq!(
         removal,
         [
@@ -102,19 +104,49 @@ fn up_starts_the_medium_builds_node_after_node_prepares_then_boots_them_and_down
 }
 
 #[test]
+fn a_testbed_is_up_under_the_runs_lock_which_no_second_run_takes_until_it_is_down() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("lock");
+    let lock = RunLock::acquire(&path).expect("free");
+    let (up, _) = block_on(up(&lock, &two_nodes(), ports(&CallLog::default()))).expect("up");
+    assert!(
+        matches!(RunLock::acquire(&path), Err(LockError::Held(_))),
+        "a second run while the testbed is up"
+    );
+    block_on(up.down()).expect("down");
+    drop(lock);
+    let _next = RunLock::acquire(&path).expect("free once the testbed is down");
+}
+
+/// A script is played once: it is not `Clone`, so once [`Up::hold_from`] took it a second hold has
+/// none to take (E0382). This does not compile if it is: both impls would apply.
+const _: () = {
+    trait AmbiguousIfClone<A> {
+        const PLAYED_ONCE: () = ();
+    }
+    impl<T> AmbiguousIfClone<()> for T {}
+    impl<T: Clone> AmbiguousIfClone<u8> for T {}
+    let () = <Script as AmbiguousIfClone<_>>::PLAYED_ONCE;
+};
+
+#[test]
 fn the_links_are_set_with_what_each_radios_card_allows() {
     // etsi's formula: 20 dBm EIRP less 5 dBi on mesh24, 15 dBm; 27 less 5 on mesh5, 22 dBm. The
     // fake's card of 20 dBm leaves mesh24 at 15 and holds mesh5 to 20; a card of 5 dBm takes 10 dB
     // off every mesh24 link and 15 dB off every mesh5 one.
-    let snrs = |recorder: Recorder| {
-        let up = block_on(up(&two_nodes(), ports(&recorder))).expect("up");
+    let snrs = |card_max: TxLevel| {
+        let fakes = ports(&CallLog::default());
+        let medium = fakes.medium.clone();
+        let ports = Ports {
+            radios: fakes.radios.with_card_max(card_max),
+            ..fakes
+        };
+        let lock = RunLock::fake();
+        let (up, _) = block_on(up(&lock, &two_nodes(), ports)).expect("up");
         block_on(up.down()).expect("down");
-        recorder.updates()
+        medium.updates()
     };
-    let (open, tight) = (
-        snrs(Recorder::default()),
-        snrs(Recorder::default().with_card_max(TxLevel::from_dbm(5))),
-    );
+    let (open, tight) = (snrs(FAKE_CARD_MAX), snrs(TxLevel::from_dbm(5)));
     assert_eq!(open.len(), 4);
     let mesh24 = [
         radio(1, Band::Mesh24).address(),
@@ -203,8 +235,8 @@ fn step_of(call: Call) -> Step {
 #[test]
 fn a_failure_at_any_step_removes_exactly_what_was_built_before_it() {
     for failing in building_two_nodes() {
-        let recorder = Recorder::failing([failing]);
-        let Err(failed) = block_on(up(&two_nodes(), ports(&recorder))) else {
+        let log = CallLog::with([Rule::fail(failing)]);
+        let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
             panic!("{failing:?} failed, yet the testbed came up");
         };
         assert_eq!(failed.step, step_of(failing), "{failing:?}");
@@ -213,18 +245,18 @@ fn a_failure_at_any_step_removes_exactly_what_was_built_before_it() {
             "{failing:?}: {:?}",
             failed.rollback
         );
-        assert_eq!(recorder.calls(), failing_setup(failing), "{failing:?}");
+        assert_eq!(log.calls(), failing_setup(failing), "{failing:?}");
     }
 }
 
 #[test]
 fn a_medium_that_refused_to_start_is_neither_stopped_nor_followed_by_anything() {
-    let recorder = Recorder::failing([Call::StartMedium(4)]);
-    let Err(failed) = block_on(up(&two_nodes(), ports(&recorder))) else {
+    let log = CallLog::with([Rule::fail(Call::StartMedium(4))]);
+    let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
         panic!("came up without a medium");
     };
     assert_eq!(failed.kind(), "start-medium");
-    assert_eq!(recorder.calls(), [Call::StartMedium(4)]);
+    assert_eq!(log.calls(), [Call::StartMedium(4)]);
 }
 
 #[test]
@@ -256,12 +288,12 @@ fn a_failed_write_or_boot_removes_exactly_the_prepared_containers() {
             vec![id(1), id(4)],
         ),
     ] {
-        let recorder = Recorder::failing(failing.clone());
-        let Err(failed) = block_on(up(&two_nodes(), ports(&recorder))) else {
+        let log = CallLog::with(failing.iter().copied().map(Rule::fail));
+        let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
             panic!("{failing:?}: came up");
         };
         assert_eq!(failed.step, step, "{failing:?}");
-        let calls = recorder.calls();
+        let calls = log.calls();
         let removals: Vec<NodeId> = calls
             .iter()
             .filter_map(|c| {
@@ -287,13 +319,15 @@ fn a_failed_write_or_boot_removes_exactly_the_prepared_containers() {
 #[test]
 fn every_containers_files_are_written_before_a_failed_write_ends_the_setup() {
     // Node 1's files fail at once; node 4's take a while, and are waited for, then removed.
-    let recorder = Recorder::failing([Call::PrepareContainer(id(1))])
-        .holding_back([Call::PrepareContainer(id(4))], []);
-    let Err(failed) = block_on(up(&two_nodes(), ports(&recorder))) else {
+    let log = CallLog::with([
+        Rule::fail(Call::PrepareContainer(id(1))),
+        Rule::slow(Call::PrepareContainer(id(4))),
+    ]);
+    let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
         panic!("came up");
     };
     assert_eq!(failed.step, Step::PrepareContainer(id(1)));
-    let calls = recorder.calls();
+    let calls = log.calls();
     let built = building_two_nodes()
         .iter()
         .position(|&c| c == Call::PrepareContainer(id(1)))
@@ -312,13 +346,15 @@ fn every_containers_files_are_written_before_a_failed_write_ends_the_setup() {
 #[test]
 fn a_boot_given_up_when_another_fails_is_removed_with_its_container() {
     // Node 1's boot never ends; node 4's fails, which ends the wait for node 1's.
-    let recorder = Recorder::failing([Call::BootContainer(id(4))])
-        .holding_back([], [Call::BootContainer(id(1))]);
-    let Err(failed) = block_on(up(&two_nodes(), ports(&recorder))) else {
+    let log = CallLog::with([
+        Rule::fail(Call::BootContainer(id(4))),
+        Rule::pending(Call::BootContainer(id(1))),
+    ]);
+    let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
         panic!("came up");
     };
     assert_eq!(failed.step, Step::BootContainer(id(4)));
-    let calls = recorder.calls();
+    let calls = log.calls();
     let booting = building_two_nodes()
         .iter()
         .position(|&c| c == Call::BootContainer(id(1)))
@@ -341,18 +377,18 @@ fn a_boot_given_up_when_another_fails_is_removed_with_its_container() {
 
 #[test]
 fn a_rollback_that_fails_is_reported_with_the_failure_it_undoes() {
-    let recorder = Recorder::failing([
-        Call::CreateRadio(radio(4, Band::Mesh5)),
-        Call::DeleteNamespace(Netns::Eud(id(1))),
+    let log = CallLog::with([
+        Rule::fail(Call::CreateRadio(radio(4, Band::Mesh5))),
+        Rule::fail(Call::DeleteNamespace(Netns::Eud(id(1)))),
     ]);
-    let Err(failed) = block_on(up(&two_nodes(), ports(&recorder))) else {
+    let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
         panic!("came up");
     };
     assert_eq!(failed.step, Step::CreateRadio(radio(4, Band::Mesh5)));
     let rollback: Vec<Removal> = failed.rollback.iter().map(|f| f.step).collect();
     assert_eq!(rollback, [Removal::Namespace(Netns::Eud(id(1)))]);
     // The namespaces after the one that failed were removed all the same, then the medium stopped.
-    let calls = recorder.calls();
+    let calls = log.calls();
     assert_eq!(
         calls[calls.len().saturating_sub(2)..],
         [Call::DeleteNamespace(Netns::Node(id(1))), Call::StopMedium]
@@ -373,8 +409,9 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
             Call::StopMedium,
         ],
     ] {
-        let recorder = Recorder::failing(failing.clone());
-        let up = block_on(up(&two_nodes(), ports(&recorder))).expect("up");
+        let log = CallLog::with(failing.iter().copied().map(Rule::fail));
+        let lock = RunLock::fake();
+        let (up, _) = block_on(up(&lock, &two_nodes(), ports(&log))).expect("up");
         let Err(TeardownFailed(failures)) = block_on(up.down()) else {
             panic!("{failing:?}: removal succeeded");
         };
@@ -409,7 +446,7 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
             })
             .collect();
         assert_eq!(reported, expected, "{failing:?}");
-        let removal = &recorder.calls()[building_two_nodes().len()..];
+        let removal = &log.calls()[building_two_nodes().len()..];
         assert_eq!(
             removal.len(),
             7,
@@ -451,46 +488,14 @@ fn a_failed_step_is_labelled_by_what_it_did_and_a_teardown_by_its_first_failure(
     assert_eq!(CleanFailed::Remove(teardown.0).kind(), "destroy-radios");
 }
 
-/// Log lines, written by a subscriber of [`logged`].
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// What `work` logs at warning level and above.
-fn logged(work: impl FnOnce()) -> String {
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
-        .with_writer({
-            let logs = logs.clone();
-            move || logs.clone()
-        })
-        .finish();
-    tracing::subscriber::with_default(subscriber, work);
-    let bytes = logs.0.lock().unwrap_or_else(PoisonError::into_inner);
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
 #[test]
 fn a_testbed_dropped_without_being_removed_says_so_and_one_removed_does_not() {
-    let dropped = block_on(up(&two_nodes(), ports(&Recorder::default()))).expect("up");
+    let lock = RunLock::fake();
+    let (dropped, _) = block_on(up(&lock, &two_nodes(), ports(&CallLog::default()))).expect("up");
     let log = logged(|| drop(dropped));
     assert!(log.contains("dropped without being removed"), "{log}");
 
-    let removed = block_on(up(&two_nodes(), ports(&Recorder::default()))).expect("up");
+    let (removed, _) = block_on(up(&lock, &two_nodes(), ports(&CallLog::default()))).expect("up");
     let log = logged(|| block_on(removed.down()).expect("down"));
     assert_eq!(log, "");
 }
@@ -506,19 +511,24 @@ fn clean_removes_every_leftover_it_finds_and_reports_those_it_cannot() {
         .chain(leftovers.iter().map(|&n| Call::DeleteNamespace(n)))
         .chain([Call::CleanMedium])
         .collect();
-    let clean_with = |recorder: &Recorder, medium_left: MediumLeftover| {
-        let containers = FakeContainers::new(recorder, containers.clone());
-        let mut namespaces = FakeNamespaces::new(recorder, leftovers.clone());
-        let mut medium = FakeMedium::new(recorder, medium_left);
-        block_on(clean(&containers, &mut namespaces, &mut medium))
+    let clean_with = |log: &CallLog, medium_left: MediumLeftover| {
+        let containers = FakeLeftoverContainers::new(log, containers.clone());
+        let mut namespaces = FakeLeftoverNamespaces::new(log, leftovers.clone());
+        let mut medium = FakeLeftoverMedium::new(log, medium_left);
+        block_on(clean(
+            &RunLock::fake(),
+            &containers,
+            &mut namespaces,
+            &mut medium,
+        ))
     };
     for medium_left in [
         MediumLeftover::Nothing,
         MediumLeftover::Running,
         MediumLeftover::Configuration,
     ] {
-        let recorder = Recorder::default();
-        let found = clean_with(&recorder, medium_left).expect("clean");
+        let log = CallLog::default();
+        let found = clean_with(&log, medium_left).expect("clean");
         assert_eq!(
             found,
             Leftovers {
@@ -527,7 +537,7 @@ fn clean_removes_every_leftover_it_finds_and_reports_those_it_cannot() {
                 medium: medium_left,
             }
         );
-        assert_eq!(recorder.calls(), removing, "medium left: {medium_left:?}");
+        assert_eq!(log.calls(), removing, "medium left: {medium_left:?}");
     }
 
     for (failing, expected) in [
@@ -538,23 +548,22 @@ fn clean_removes_every_leftover_it_finds_and_reports_those_it_cannot() {
         ),
         (Call::CleanMedium, Removal::Medium),
     ] {
-        let recorder = Recorder::failing([failing]);
-        let Err(CleanFailed::Remove(failures)) = clean_with(&recorder, MediumLeftover::Running)
-        else {
+        let log = CallLog::with([Rule::fail(failing)]);
+        let Err(CleanFailed::Remove(failures)) = clean_with(&log, MediumLeftover::Running) else {
             panic!("{failing:?}: clean succeeded");
         };
         assert_eq!(failures.first().step, expected);
         assert_eq!(failures.len(), 1);
         assert_eq!(
-            recorder.calls(),
+            log.calls(),
             removing,
             "{failing:?}: the others still removed"
         );
     }
 
     for (failing, listed) in [(Call::ListContainers, 1), (Call::ListNamespaces, 2)] {
-        let recorder = Recorder::failing([failing]);
-        let failed = clean_with(&recorder, MediumLeftover::Running);
+        let log = CallLog::with([Rule::fail(failing)]);
+        let failed = clean_with(&log, MediumLeftover::Running);
         assert!(
             matches!(
                 (&failed, failing),
@@ -564,7 +573,7 @@ fn clean_removes_every_leftover_it_finds_and_reports_those_it_cannot() {
             "{failing:?}: {failed:?}"
         );
         assert_eq!(
-            recorder.calls(),
+            log.calls(),
             removing[..listed],
             "{failing:?}: nothing removed"
         );
@@ -595,15 +604,16 @@ proptest! {
         plan in plans(),
         pick in any::<prop::sample::Index>(),
     ) {
-        let built = Recorder::default();
-        let testbed = block_on(up(&plan, ports(&built))).expect("up");
+        let built = CallLog::default();
+        let lock = RunLock::fake();
+        let (testbed, _) = block_on(up(&lock, &plan, ports(&built))).expect("up");
         let steps = built.calls();
         block_on(testbed.down()).expect("down");
         let failing = steps[pick.index(steps.len())];
 
-        let recorder = Recorder::failing([failing]);
-        prop_assert!(block_on(up(&plan, ports(&recorder))).is_err());
-        let calls = recorder.calls();
+        let log = CallLog::with([Rule::fail(failing)]);
+        prop_assert!(block_on(up(&RunLock::fake(), &plan, ports(&log))).is_err());
+        let calls = log.calls();
         let made: Vec<Call> = calls.iter().copied().filter(|&c| c != failing).collect();
         prop_assert_eq!(
             sorted(&made, |c| if let Call::AddNamespace(n) = c { Some(n) } else { None }),

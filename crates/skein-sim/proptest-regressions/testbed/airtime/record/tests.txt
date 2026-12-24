@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e362f47d7bbc304d7b87dd8fcc63157891d9325469452b3fb5a373591971c831 # shrinks to datagram = [83, 75, 70, 82, 2, 0, 64, 0, 123, 242, 5, 42, 1, 0, 0, 0, 78, 0, 0, 0, 0, 0, 0, 0, 60, 20, 0, 0, 4, 0, 0, 0, 196, 255, 255, 255, 2, 115, 0, 1, 0, 36, 106, 0, 2, 0, 106, 0, 15, 2, 40, 0, 0, 92, 0, 0, 0, 7, 1, 8, 0, 132, 0, 0, 0, 136, 67, 0, 0, 2, 115, 0, 4, 0, 36, 2, 115, 0, 1, 0, 36, 2, 115, 0, 4, 0, 36, 224, 0, 2, 115, 0, 1, 0, 36, 0, 1, 17, 0, 0, 32, 0, 0, 0, 0, 214, 37, 119, 145, 165, 254, 43, 51, 230, 249, 71, 91, 111, 227, 78, 76, 199, 39, 215, 155, 113, 110, 30, 177, 226, 118, 116, 159, 141, 187, 177, 25, 172, 187, 100, 122, 100, 202, 97, 143, 186, 89, 86, 179, 64, 136, 215, 194, 212, 211, 208, 78, 220, 199, 229, 154, 227, 82, 26, 66, 227, 125, 57, 60, 173, 155]

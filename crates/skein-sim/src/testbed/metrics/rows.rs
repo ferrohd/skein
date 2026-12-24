@@ -15,14 +15,15 @@
 //!   rx_packets`; the counters cumulative, as the kernel keeps them.
 //! - `interfaces.csv`: `t_s,node,band,frequency_mhz,width,center1_mhz`; empty channel columns
 //!   for an interface on no channel.
+//!
+//! A column the kernel left out of a reply is empty.
 
 use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
 
 use serde::{Serialize, Serializer};
-use skein_common::config::NodeId;
-use skein_common::identity::MacAddress;
+use skein_common::identity::{MacAddress, NodeId};
 use skein_common::regulatory::Band;
 
 use super::{Interface, Station};
@@ -208,7 +209,7 @@ struct InterfaceRecord {
     node: u8,
     band: &'static str,
     frequency_mhz: Option<u32>,
-    width: Option<String>,
+    width: Option<&'static str>,
     center1_mhz: Option<u32>,
 }
 
@@ -287,7 +288,7 @@ impl Record for MetricRow {
                     node: node.get(),
                     band: interface.band().into(),
                     frequency_mhz: channel.map(|c| c.frequency_mhz),
-                    width: channel.map(|c| c.width.to_string()),
+                    width: channel.and_then(|c| c.width).map(Into::into),
                     center1_mhz: channel.and_then(|c| c.center1_mhz),
                 })
             }

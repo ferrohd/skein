@@ -3,16 +3,21 @@
 
 //! Tests of the airtime's loop on a paused clock, fed through a socket pair.
 
-use skein_common::identity::MacRole;
+use proptest::prelude::*;
+use skein_common::identity::{MacAddress, MacRole};
 use tokio::net::UnixDatagram;
 use tokio::sync::mpsc;
 
 use super::ccmp::{KeyId, TemporalKey};
 use super::frame::Category;
 use super::keys::InstalledKey;
+use super::record::MAX_PREFIX;
 use super::recorded;
 use super::rows::AirtimeRow;
-use super::testing::{BEACON, FakeKeys, NoKeys, QOS_DATA, RecordBytes, broadcast, frame};
+use super::testing::{
+    BEACON, FakeKeys, NoKeys, QOS_DATA, RecordBytes, broadcast, frame, mutated, recorded_frames,
+    recorded_keys,
+};
 use super::*;
 use crate::testbed::csv::Message;
 use crate::testbed::plan::Radio;
@@ -241,7 +246,7 @@ async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_man
     ])
     .expect("read");
     let mut seconds = Seconds::new(ZERO);
-    let mut problems = Problems::default();
+    let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
     let mut ring = KeyRing::new(NoKeys);
     for n in [1, 2] {
         let mut accounts = Accounts {
@@ -252,7 +257,7 @@ async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_man
         };
         accounts.account(&data_at_54(n), Instant::now()).await;
     }
-    assert!(problems.by_kind.is_empty(), "{:?}", problems.by_kind);
+    assert_eq!(problems.counts(), []);
     let rest = seconds.rest();
     let [(0, second)] = rest.as_slice() else {
         panic!("second 0 alone: {rest:?}");
@@ -268,22 +273,17 @@ async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_man
 
 #[test]
 fn problems_are_counted_by_kind_and_cleared_when_logged() {
-    let mut problems = Problems::default();
+    let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
     problems.add(Problem::Record(RecordError::Magic));
     problems.add(Problem::Record(RecordError::Magic));
     problems.add(Problem::Frame(ShortFrame(3)));
-    let counts: Vec<(&str, u64)> = problems
-        .by_kind
-        .iter()
-        .map(|(kind, (count, _))| (*kind, *count))
-        .collect();
-    assert_eq!(counts, [("frame-short", 1), ("record-magic", 2)]);
+    assert_eq!(problems.counts(), [("frame-short", 1), ("record-magic", 2)]);
     for _ in 1..PROBLEMS_LOGGED_EVERY {
         problems.tick();
     }
-    assert_eq!(problems.by_kind.len(), 2);
+    assert_eq!(problems.counts().len(), 2);
     problems.tick();
-    assert!(problems.by_kind.is_empty() && problems.periods == 0);
+    assert!(problems.counts().is_empty() && problems.ticks() == 0);
 }
 
 #[test]
@@ -324,7 +324,7 @@ fn recorded_elp(at_ms: u64) -> Vec<u8> {
 async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_problem_is_kept() {
     let basic = BasicRatesOf::new();
     let mut seconds = Seconds::new(ZERO);
-    let mut problems = Problems::default();
+    let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
     let keys = FakeKeys::default();
     let mut ring = KeyRing::new(keys.clone());
     let radio = Radio::new(node(1), Band::Mesh24);
@@ -384,12 +384,7 @@ async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_probl
             Instant::now() + Duration::from_millis(500),
         )
         .await;
-    let counts: Vec<(&str, u64)> = problems
-        .by_kind
-        .iter()
-        .map(|(kind, (count, _))| (*kind, *count))
-        .collect();
-    assert_eq!(counts, [("data-short", 1), ("key-missing", 1)]);
+    assert_eq!(problems.counts(), [("data-short", 1), ("key-missing", 1)]);
     let rest = seconds.rest();
     let [(0, second)] = rest.as_slice() else {
         panic!("{rest:?}");
@@ -400,4 +395,113 @@ async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_probl
         .map(|((_, _, category), totals)| (*category, totals.frames))
         .collect();
     assert_eq!(frames, [(Category::Elp, 1), (Category::Undecrypted, 2)]);
+}
+
+#[tokio::test]
+async fn a_datagram_longer_than_the_longest_record_is_cut_by_the_buffer_and_refused_for_its_length()
+{
+    let me = node(1).mac(MacRole::Mesh5);
+    let longest = RecordBytes {
+        attempts: vec![(0, 1, 0, 44); 4],
+        prefix: vec![0; MAX_PREFIX],
+        ..RecordBytes::new(me, at(100), Vec::new(), 1500)
+    }
+    .bytes();
+    let longer = [&longest[..], &[0; 100]].concat();
+    let (wmediumd, skein_sim) = UnixDatagram::pair().expect("a socket pair");
+    for datagram in [&longest, &longer] {
+        wmediumd.send(datagram).await.expect("sent");
+    }
+    let mut buffer = vec![0; DATAGRAM];
+    let length = skein_sim.recv(&mut buffer).await.expect("received");
+    assert_eq!(length, MAX_RECORD, "the longest record, whole");
+    Transmission::parse(&buffer[..length]).expect("a record");
+    let length = skein_sim.recv(&mut buffer).await.expect("received");
+    assert_eq!(length, DATAGRAM, "cut to the buffer");
+    let refused = Transmission::parse(&buffer[..length]).expect_err("cut");
+    assert_eq!(refused.kind(), "record-length");
+}
+
+/// A record wmediumd would send of each recorded frame, at 100 ms, at the rate its band's records
+/// carry: 24 Mb/s on 2.4 GHz, then HT MCS 7; 6 Mb/s on 5 GHz.
+fn recorded_records() -> Vec<Vec<u8>> {
+    recorded_frames()
+        .into_iter()
+        .map(|prefix| {
+            let transmitter = MacAddress::new(prefix[10..16].try_into().expect("an address"));
+            let length = u16::try_from(prefix.len()).expect("a short frame");
+            let mesh24 = transmitter.decode().map(|(_, role)| role) == Some(MacRole::Mesh24);
+            let (freq, attempts) = if mesh24 {
+                (2462, vec![(8, 1, 0, 0), (7, 2, 1 << 3, 0)])
+            } else {
+                (5180, vec![(0, 1, 0, 0)])
+            };
+            RecordBytes {
+                freq,
+                attempts,
+                ..RecordBytes::new(transmitter, at(100), prefix, length)
+            }
+            .bytes()
+        })
+        .collect()
+}
+
+/// Accounts `datagram` as the loop does, with the recorded keys.
+fn account(datagram: &[u8]) -> (Problems, Seconds) {
+    let basic = BasicRatesOf::new();
+    let mut seconds = Seconds::new(ZERO);
+    let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
+    let mut ring = KeyRing::new(recorded_keys());
+    let mut accounts = Accounts {
+        basic: &basic,
+        ring: &mut ring,
+        seconds: &mut seconds,
+        problems: &mut problems,
+    };
+    futures::executor::block_on(accounts.account(datagram, Instant::now()));
+    (problems, seconds)
+}
+
+#[test]
+fn every_recorded_frames_record_is_accounted_in_its_category_without_a_problem() {
+    for (datagram, &(case, category, _)) in recorded_records().iter().zip(&recorded::FRAMES) {
+        let (problems, mut seconds) = account(datagram);
+        let counts = problems.counts();
+        assert!(
+            counts.iter().all(|(kind, _)| *kind == "txtime-mismatch"),
+            "{case}: {counts:?}"
+        );
+        let rest = seconds.rest();
+        let [(0, second)] = rest.as_slice() else {
+            panic!("{case}: {rest:?}");
+        };
+        let categories: Vec<Category> = second.airtime.keys().map(|&(.., c)| c).collect();
+        assert_eq!(categories, [category], "{case}");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    #[test]
+    fn a_recorded_frames_record_changed_is_counted_once_as_a_frame_or_a_problem(
+        datagram in mutated(recorded_records(), 48 + 2 * 8 + 40),
+    ) {
+        let (problems, seconds) = account(&datagram);
+        let counted = seconds.counted();
+        let kinds: Vec<&str> = problems.counts().iter().map(|&(kind, _)| kind).collect();
+        let Ok(transmission) = Transmission::parse(&datagram) else {
+            prop_assert_eq!(counted, (0, 0), "a datagram that is no record: {:?}", kinds);
+            return Ok(());
+        };
+        let lost = u64::from(transmission.lost());
+        if frame::classify(transmission.prefix()).is_err() {
+            prop_assert_eq!(counted, (0, lost.saturating_add(1)), "a frame cut short");
+            prop_assert_eq!(kinds, ["frame-short"]);
+        } else if transmission.start() < ZERO {
+            prop_assert_eq!(counted, (0, 0), "a frame before the run");
+        } else {
+            prop_assert_eq!(counted, (1, lost), "a frame: {:?}", kinds);
+        }
+    }
 }

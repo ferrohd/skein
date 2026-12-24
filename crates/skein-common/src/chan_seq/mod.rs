@@ -12,7 +12,7 @@ use std::num::NonZeroUsize;
 
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
-use crate::config::MeshId;
+use crate::identity::MeshId;
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{AllowedPairs, Pair40};

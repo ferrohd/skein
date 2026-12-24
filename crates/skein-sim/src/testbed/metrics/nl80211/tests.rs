@@ -4,11 +4,13 @@
 //! Tests of nl80211's replies: the kernel's own, recorded, and made-up ones for what it does not
 //! send every run.
 
+use proptest::prelude::*;
 use skein_common::identity::MacAddress;
+use strum::VariantArray as _;
 use wl_nl80211::Nl80211Command;
 
 use super::*;
-use crate::testbed::genl::recorded;
+use crate::testbed::genl::{changed, recorded, recorded_bytes, reply_of};
 
 fn reply(attributes: Vec<Nl80211Attr>) -> Nl80211Message {
     Nl80211Message {
@@ -46,13 +48,53 @@ fn only_interfaces_named_for_a_band_count_with_their_channels() {
                 5,
                 Some(Channel {
                     frequency_mhz: 5660,
-                    width: Width::Mhz(40),
+                    width: Some(Width::Mhz40),
                     center1_mhz: Some(5670),
                 })
             ),
             Interface::new(Band::Mesh24, 4, None),
         ]
     );
+}
+
+/// The width of a `mesh24` on 2412 MHz whose reply holds `width`, if any.
+fn width_of(width: Option<Nl80211ChannelWidth>) -> Option<Width> {
+    let mut attributes = vec![
+        Nl80211Attr::IfIndex(4),
+        Nl80211Attr::IfName("mesh24".to_owned()),
+        Nl80211Attr::WiphyFreq(2412),
+    ];
+    attributes.extend(width.map(Nl80211Attr::ChannelWidth));
+    let [interface] = interfaces(&[reply(attributes)])[..] else {
+        panic!("one interface");
+    };
+    interface.channel().expect("on a channel").width
+}
+
+#[test]
+fn each_of_nl80211s_widths_is_read_into_its_own() {
+    // `enum nl80211_chan_width`'s numbers, in `Width`'s order.
+    for (number, &width) in (0_u32..).zip(Width::VARIANTS) {
+        let given = Nl80211ChannelWidth::from(number);
+        assert_eq!(width_of(Some(given)), Some(width), "{number}: {given:?}");
+    }
+}
+
+#[test]
+fn a_width_the_kernel_left_out_or_this_code_does_not_know_is_none() {
+    for (case, width) in [
+        ("left out", None),
+        (
+            "a number nl80211 does not have yet",
+            Some(Nl80211ChannelWidth::Other(14)),
+        ),
+        (
+            "MHz nl80211 has no width of",
+            Some(Nl80211ChannelWidth::Mhz(60)),
+        ),
+    ] {
+        assert_eq!(width_of(width), None, "{case}");
+    }
 }
 
 /// Node 1's station dump of its `mesh24` in the VM test `sim-events` (2026-12-22, kernel 7.3.9,
@@ -293,5 +335,106 @@ fn a_station_entry_that_is_not_what_was_asked_is_refused() {
     ] {
         let refused = stations(&[reply]).expect_err(case);
         assert_eq!(refused.kind(), kind, "{case}: {refused:?}");
+    }
+}
+
+/// What every station read holds, whatever it was read from: the address it has, 6 bytes.
+fn refused_or_read(reply: &Message<Nl80211>) -> Result<(), TestCaseError> {
+    if let Ok(read) = stations(std::slice::from_ref(reply)) {
+        prop_assert_eq!(read.len(), 1);
+        let entry = Reader::of(reply, NL80211_CMD_NEW_STATION).expect("a station entry");
+        prop_assert_eq!(
+            entry.address(NL80211_ATTR_MAC).ok().flatten(),
+            Some(read[0].address)
+        );
+    }
+    Ok(())
+}
+
+/// Attributes of `kinds`, each with any value of up to `length` bytes.
+fn attributes(kinds: Vec<u16>, length: usize) -> impl Strategy<Value = Vec<Attribute>> {
+    let attribute = (
+        prop::sample::select(kinds),
+        prop::collection::vec(any::<u8>(), 0..=length),
+    )
+        .prop_map(|(kind, value)| Attribute::Bytes(kind, value));
+    prop::collection::vec(attribute, 0..12)
+}
+
+/// Station entries of any command, with the attributes the kernel puts, each of any length: a rate
+/// nested, the station information nested with them.
+fn entries() -> impl Strategy<Value = Message<Nl80211>> {
+    let rate = attributes(vec![NL80211_RATE_INFO_BITRATE32, 1, 2], 6).prop_map(|rate| nest(&rate));
+    let measure = attributes(
+        vec![
+            NL80211_STA_INFO_INACTIVE_TIME,
+            NL80211_STA_INFO_PLINK_STATE,
+            NL80211_STA_INFO_SIGNAL,
+            NL80211_STA_INFO_RX_PACKETS,
+            NL80211_STA_INFO_TX_PACKETS,
+            NL80211_STA_INFO_TX_RETRIES,
+            NL80211_STA_INFO_TX_FAILED,
+            NL80211_STA_INFO_SIGNAL_AVG,
+            NL80211_STA_INFO_EXPECTED_THROUGHPUT,
+        ],
+        6,
+    );
+    let rates = prop::collection::vec(
+        (
+            prop::sample::select(vec![
+                NL80211_STA_INFO_TX_BITRATE,
+                NL80211_STA_INFO_RX_BITRATE,
+            ]),
+            prop_oneof![rate, prop::collection::vec(any::<u8>(), 0..8)],
+        ),
+        0..3,
+    );
+    let info = (measure, rates).prop_map(|(mut info, rates)| {
+        info.extend(
+            rates
+                .into_iter()
+                .map(|(kind, rate)| Attribute::Bytes(kind, rate)),
+        );
+        nest(&info)
+    });
+    (
+        prop::sample::select(vec![NL80211_CMD_NEW_STATION, NL80211_CMD_GET_STATION]),
+        prop::option::of(prop::collection::vec(any::<u8>(), 0..8)),
+        prop::option::of(info),
+    )
+        .prop_map(|(command, address, info)| {
+            let mut attributes: Vec<Attribute> = address
+                .map(|octets| Attribute::Bytes(NL80211_ATTR_MAC, octets))
+                .into_iter()
+                .collect();
+            attributes.extend(info.map(|info| Attribute::Bytes(NL80211_ATTR_STA_INFO, info)));
+            Message::new(command, attributes)
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    #[test]
+    fn any_bytes_are_no_attributes_or_a_station_entry_refused_or_read(
+        bytes in prop::collection::vec(any::<u8>(), 0..256),
+    ) {
+        if let Some(reply) = reply_of(NL80211_CMD_NEW_STATION, &bytes) {
+            refused_or_read(&reply)?;
+        }
+    }
+
+    #[test]
+    fn the_kernels_station_entry_changed_is_no_attributes_or_refused_or_read(
+        bytes in changed(recorded_bytes(STATION)[4..].to_vec()),
+    ) {
+        if let Some(reply) = reply_of(NL80211_CMD_NEW_STATION, &bytes) {
+            refused_or_read(&reply)?;
+        }
+    }
+
+    #[test]
+    fn a_station_entry_with_any_attributes_of_any_length_is_refused_or_read(entry in entries()) {
+        refused_or_read(&entry)?;
     }
 }

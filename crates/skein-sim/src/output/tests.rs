@@ -3,8 +3,9 @@
 
 //! Tests of a run's directory.
 
+use skein_sim_model::scenario::Scenario;
+
 use super::*;
-use crate::scenario::Scenario;
 
 const SCENARIO: &str = "name = \"two-nodes\"\nduration_s = 90\nseed = 7\n\
     [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
@@ -40,7 +41,7 @@ fn a_run_directory_holds_the_scenario_its_record_and_an_empty_flows_directory() 
     assert_eq!(
         record(&dir),
         RunRecord {
-            scenario: "two-nodes".to_owned(),
+            scenario: ScenarioName::try_from("two-nodes".to_owned()).expect("a name"),
             seed: 7,
             nodes: 2,
             duration_s: 90.0,
@@ -58,11 +59,19 @@ fn the_start_and_the_ending_are_added_to_the_record_and_nothing_is_left_aside() 
     let dir = RunDir::create(tmp.path().join("run"), &file, &run).expect("made");
     let start: Timestamp = "2026-12-22T18:30:05.25Z".parse().expect("a time");
     dir.record_start(start).expect("recorded");
-    dir.record_end("elapsed").expect("recorded");
+    dir.record_end(RunEnding::Elapsed).expect("recorded");
     let written = record(&dir);
     assert_eq!(
-        (written.start.as_deref(), written.ending.as_deref()),
-        (Some("2026-12-22T18:30:05.25Z"), Some("elapsed"))
+        (written.start, written.ending.as_deref()),
+        (Some(start), Some("elapsed"))
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join(RUN_TOML)).expect("run.toml"),
+        format!(
+            "scenario = \"two-nodes\"\nseed = 7\nnodes = 2\nduration_s = 90.0\n\
+             skein_sim = \"{}\"\nstart = \"2026-12-22T18:30:05.25Z\"\nending = \"elapsed\"\n",
+            env!("CARGO_PKG_VERSION")
+        )
     );
     let mut files: Vec<String> = fs::read_dir(dir.path())
         .expect("the directory")
@@ -110,5 +119,20 @@ fn a_run_goes_by_default_under_its_scenario_at_its_utc_start_to_the_millisecond(
             RunDir::default_path(&name, now),
             Path::new("/var/lib/skein-sim/runs/chain-k").join(dir)
         );
+    }
+}
+
+#[test]
+fn an_ending_is_recorded_as_elapsed_stopped_or_the_failures_kind() {
+    for (ending, text) in [
+        (RunEnding::Elapsed, "elapsed"),
+        (RunEnding::Stopped, "stopped"),
+        (RunEnding::Failed("medium-stopped"), "medium-stopped"),
+    ] {
+        let tmp = tempfile::tempdir().expect("a directory");
+        let (file, run) = scenario(tmp.path());
+        let dir = RunDir::create(tmp.path().join("run"), &file, &run).expect("made");
+        dir.record_end(ending).expect("recorded");
+        assert_eq!(record(&dir).ending.as_deref(), Some(text), "{ending:?}");
     }
 }

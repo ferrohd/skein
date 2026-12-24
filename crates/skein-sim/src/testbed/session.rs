@@ -10,16 +10,22 @@
 //! the traffic and the metrics, whose sockets are in the testbed's namespaces, closes the run's
 //! `events.csv`, and removes the testbed. The hold's start is the run's t = 0 (ADR-105).
 //! `skein-sim clean` removes the leftovers alone.
+//!
+//! Each phase of a run runs in a span of its own: `clean`, `up`, then `hold` from t = 0 until the
+//! recorders stopped, the recorders' threads too, then `down`.
 
 use std::convert::Infallible;
 use std::future::{self, Future};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use skein_common::config::{BandVerdict, ConfigError, NodeId};
+use skein_common::config::{BandVerdict, ConfigError};
+use skein_common::identity::NodeId;
+use skein_sim_model::link::LinkPlan;
+use skein_sim_model::scenario::{ImageConfig, ImageConfigError, Run};
 use thiserror::Error;
 use tokio::time::Instant;
-use tracing::{error, info};
+use tracing::{Instrument as _, error, info, info_span};
 
 use super::airtime::keys::DebugfsKeys;
 use super::airtime::{self, AirtimeError, ThreadedAirtime, WMEDIUMD_FRAMES};
@@ -35,14 +41,12 @@ use super::netns::{NETNS_DIR, NetnsFiles};
 use super::node_system::{NODE_SYSTEM, NodeSystem, NodeSystemError};
 use super::passphrase;
 use super::plan::{NodeBed, Plan};
-use super::ports::{Containers, Links, Medium, MediumWatch, Namespaces, PortError, Radar, Radios};
+use super::ports::{MediumWatch, PortError, PortSet};
 use super::radar::{DEBUGFS, HwsimDebugfs};
 use super::recorder::{Recorder, Recording as _};
 use super::systemd::Systemd;
 use super::traffic::ThreadedTraffic;
-use crate::link::LinkPlan;
 use crate::output::RunDir;
-use crate::scenario::{ImageConfig, ImageConfigError, Run};
 
 /// Where a run keeps its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,8 +70,8 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// simhost's: [`LOCK_FILE`], [`NETNS_DIR`], [`WMEDIUMD_CONFIG`], [`WMEDIUMD_SOCKET`],
-    /// [`NODE_SYSTEM`], [`ContainerPaths::simhost`], [`DEBUGFS`] and [`WMEDIUMD_FRAMES`].
+    /// simhost's: `LOCK_FILE`, `NETNS_DIR`, `WMEDIUMD_CONFIG`, `WMEDIUMD_SOCKET`, `NODE_SYSTEM`,
+    /// `ContainerPaths::simhost`, `DEBUGFS` and `WMEDIUMD_FRAMES`.
     #[must_use]
     pub fn simhost() -> Self {
         Self {
@@ -135,7 +139,7 @@ pub enum Ending {
 
 /// How a hold ended.
 #[derive(Debug)]
-pub enum Held {
+pub(crate) enum Held {
     /// As a run ends: [`Ending`].
     Ended(Ending),
     /// The medium stopped: hwsim then gives every radio a perfect medium, so the run cannot go on.
@@ -148,7 +152,7 @@ pub enum Held {
 /// following the nodes and does the run's events, until `stop` completes, the medium stops, or an
 /// update or an event fails. A stop that came before the hold (a signal during setup, kept by its
 /// handler) ends it at once.
-pub async fn hold(
+pub(crate) async fn hold(
     start: Instant,
     duration: Duration,
     stop: impl Future<Output = ()>,
@@ -176,35 +180,46 @@ pub async fn hold(
     }
 }
 
-/// Builds `plan` with `ports`, holds it while `recorder` records it and the events go into `log`,
-/// then stops the recorder, closes the log and removes the testbed.
+/// simhost's ports: hwsim and nl80211 over generic netlink, the namespace files, rtnetlink,
+/// wmediumd and the containers through systemd, and hwsim's debugfs.
+#[derive(Debug)]
+pub(crate) enum Simhost {}
+
+impl PortSet for Simhost {
+    type Radios = Genl;
+    type Namespaces = NetnsFiles;
+    type Links = Rtnl;
+    type Medium = Wmediumd<Systemd>;
+    type Containers = NodeContainers<Systemd>;
+    type Radar = HwsimDebugfs;
+}
+
+/// Builds `plan` with `ports` under the run's `lock`, holds it while `recorder` records it and the
+/// events go into `log`, then stops the recorder, closes the log and removes the testbed.
 ///
 /// # Errors
 /// [`RunError::Setup`] if it cannot be built (what was built is removed), [`RunError::MediumStopped`]
 /// if the medium stopped during the hold, [`RunError::Play`] if a link's update, an event, the
 /// recorder or the log failed, [`RunError::Teardown`] if it cannot all be removed.
-pub async fn drive<R, N, L, M, C, D, T>(
+pub(crate) async fn drive<P: PortSet, T: Recorder>(
+    lock: &RunLock,
     plan: &Plan,
-    ports: Ports<R, N, L, M, C, D>,
+    ports: Ports<P>,
     mut recorder: T,
     mut log: EventLog,
     duration: Duration,
     stop: impl Future<Output = ()>,
-) -> Result<Ending, RunError>
-where
-    R: Radios + Send + Sync,
-    N: Namespaces + Send,
-    L: Links + Send + Sync,
-    M: Medium + Send,
-    C: Containers + Sync,
-    D: Radar + Send,
-    T: Recorder,
-{
-    let mut up = lifecycle::up(plan, ports).await?;
+) -> Result<Ending, RunError> {
+    let (mut up, script) = lifecycle::up(lock, plan, ports).await?;
     // t = 0 of the run: its duration, the nodes' movement, its events, its flows and its metrics
     // count from here.
     let start = Instant::now();
-    let mut recording = match recorder.start(start).await {
+    let holding = info_span!("hold");
+    // Started in the hold's span, the recorders' threads too, which a start may spawn at once.
+    let started = async { recorder.start(start).await }
+        .instrument(holding.clone())
+        .await;
+    let mut recording = match started {
         Ok(recording) => recording,
         Err(error) => {
             let source: &(dyn std::error::Error + 'static) = &error;
@@ -221,17 +236,21 @@ where
         }
     };
     let held = {
-        let (medium, played) = up.hold_from(start, &mut log);
+        let (medium, played) = up.hold_from(script, start, &mut log);
         let played = async {
             tokio::select! {
                 failed = played => failed,
                 failed = recording.failed() => Err(failed),
             }
         };
-        hold(start, duration, stop, medium, played).await
+        hold(start, duration, stop, medium, played)
+            .instrument(holding.clone())
+            .await
     };
     // Before the testbed goes: the recorders' sockets are in its namespaces.
-    let stopped = stopped_and_closed(recording.stop().await, log.close().await);
+    let stopped = async { stopped_and_closed(recording.stop().await, log.close().await) }
+        .instrument(holding)
+        .await;
     match &held {
         Held::MediumStopped => error!("the medium stopped during the run; removing the testbed"),
         Held::PlayFailed(e) => {
@@ -297,14 +316,14 @@ fn log_unreported(stopped: Result<(), PlayError>) {
     }
 }
 
-/// Runs `plan` on simhost for `duration`: the lock, the leftovers of an earlier run, then [`drive`]
-/// with the kernel's and systemd's ports, the plan's flows ([`ThreadedTraffic`]) and its nodes'
-/// metrics ([`ThreadedMetrics`]) each on a thread of their own, which write what they measure
-/// into `dir`, as the events go into its `events.csv`.
+/// Runs `plan` on simhost for `duration`: the lock, the leftovers of an earlier run, then `drive`
+/// with the kernel's and systemd's ports, the plan's flows (`ThreadedTraffic`) and its nodes'
+/// metrics (`ThreadedMetrics`) each on a thread of their own, which write what they measure into
+/// `dir`, as the events go into its `events.csv`.
 ///
 /// # Errors
 /// [`RunError`]: the lock is held, leftovers cannot be removed, a connection cannot be opened, or
-/// [`drive`] fails.
+/// `drive` fails.
 pub async fn run(
     plan: &Plan,
     paths: &Paths,
@@ -315,13 +334,13 @@ pub async fn run(
     let basic = airtime::basic_rates(plan.links().basic_rates()).map_err(RunError::Airtime)?;
     let keys = DebugfsKeys::new(&paths.debugfs);
     let airtime = ThreadedAirtime::new(&paths.wmediumd_frames, dir.clone(), basic, keys);
-    let _lock = RunLock::acquire(&paths.lock)?;
+    let lock = RunLock::acquire(&paths.lock)?;
     let systemd = connect().await?;
     let mut namespaces = NetnsFiles::new(&paths.netns);
     let mut medium = wmediumd(systemd.clone(), paths);
     let containers = NodeContainers::new(systemd, paths.containers.clone(), &paths.netns);
-    lifecycle::clean(&containers, &mut namespaces, &mut medium).await?;
-    let ports = Ports {
+    lifecycle::clean(&lock, &containers, &mut namespaces, &mut medium).await?;
+    let ports = Ports::<Simhost> {
         radios: Genl::default(),
         namespaces,
         links: Rtnl::connect().map_err(RunError::Connect)?,
@@ -334,6 +353,7 @@ pub async fn run(
     let metrics = ThreadedMetrics::new(nodes, &paths.netns, dir.clone());
     let traffic = ThreadedTraffic::new(plan.flows(), duration, &paths.netns, dir);
     drive(
+        &lock,
         plan,
         ports,
         ((traffic, metrics), airtime),
@@ -350,11 +370,12 @@ pub async fn run(
 /// [`RunError::Lock`] if a run is active, [`RunError::Connect`] if systemd cannot be reached,
 /// [`RunError::Clean`] if leftovers cannot be removed.
 pub async fn clean(paths: &Paths) -> Result<Leftovers, RunError> {
-    let _lock = RunLock::acquire(&paths.lock)?;
+    let lock = RunLock::acquire(&paths.lock)?;
     let systemd = connect().await?;
     let mut medium = wmediumd(systemd.clone(), paths);
     let containers = NodeContainers::new(systemd, paths.containers.clone(), &paths.netns);
-    Ok(lifecycle::clean(&containers, &mut NetnsFiles::new(&paths.netns), &mut medium).await?)
+    let mut namespaces = NetnsFiles::new(&paths.netns);
+    Ok(lifecycle::clean(&lock, &containers, &mut namespaces, &mut medium).await?)
 }
 
 /// A connection to systemd, which every unit of a run shares.
@@ -454,529 +475,4 @@ impl RunError {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::future;
-
-    use skein_common::config::NodeId;
-    use tokio::time::Instant;
-
-    use skein_common::regulatory::Band;
-
-    use super::*;
-    use crate::link::CUT_SNR;
-    use crate::scenario::EudLink;
-    use crate::testbed::fakes::{
-        Call, Recorder, event_log, fake_recorder, image, ports, run, still,
-    };
-    use crate::testbed::plan::{LinkState, Netns, Radio};
-
-    const MINUTE: Duration = Duration::from_secs(60);
-
-    fn plan() -> Plan {
-        Plan::of_nodes([(NodeId::new(3).expect("ID"), Some(EudLink::Attached))])
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_hold_lasts_the_duration_unless_told_to_stop_and_a_stop_before_it_ends_it_at_once()
-    {
-        for (stop_after, ending, lasted) in [
-            (None, Ending::Elapsed, MINUTE),
-            (
-                Some(Duration::from_secs(5)),
-                Ending::Stopped,
-                Duration::from_secs(5),
-            ),
-            (Some(Duration::ZERO), Ending::Stopped, Duration::ZERO),
-        ] {
-            let (_alarm, mut medium) = MediumWatch::new();
-            let start = Instant::now();
-            let stop = async move {
-                match stop_after {
-                    Some(after) => tokio::time::sleep(after).await,
-                    None => future::pending().await,
-                }
-            };
-            let held = hold(start, MINUTE, stop, &mut medium, future::pending()).await;
-            assert!(
-                matches!(held, Held::Ended(e) if e == ending),
-                "stop after {stop_after:?}: {held:?}"
-            );
-            assert_eq!(start.elapsed(), lasted, "stop after {stop_after:?}");
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_hold_ends_when_the_medium_stops() {
-        let (alarm, mut medium) = MediumWatch::new();
-        let start = Instant::now();
-        let ring = async move {
-            tokio::time::sleep(Duration::from_secs(7)).await;
-            alarm.ring();
-            future::pending::<()>().await;
-        };
-        let ending = tokio::select! {
-            ending = hold(start, MINUTE, future::pending(), &mut medium, future::pending()) => ending,
-            () = ring => unreachable!("rings, then waits forever"),
-        };
-        assert!(matches!(ending, Held::MediumStopped), "{ending:?}");
-        assert_eq!(start.elapsed(), Duration::from_secs(7));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_hold_ends_when_the_links_cannot_follow() {
-        let (_alarm, mut medium) = MediumWatch::new();
-        let start = Instant::now();
-        let links = async {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            Err(PlayError::Links(PortError::Refused(std::io::Error::other(
-                "refused",
-            ))))
-        };
-        let held = hold(start, MINUTE, future::pending(), &mut medium, links).await;
-        assert!(
-            matches!(
-                held,
-                Held::PlayFailed(PlayError::Links(PortError::Refused(_)))
-            ),
-            "{held:?}"
-        );
-        assert_eq!(start.elapsed(), Duration::from_secs(3));
-    }
-
-    /// Node 1 stands still, node 9 walks around it at 30–60 km/h without pauses.
-    fn walking() -> Plan {
-        let run = run(
-            "[[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
-             [[nodes]]\nid = 9\ntrajectory = { kind = \"random_waypoint\", pos = [50.0, 0.0], \
-             height_m = 1.5, area = { min = [0.0, 0.0], max = [400.0, 400.0] }, \
-             speed_kmh = [30.0, 60.0], pause_s = [0.0, 0.0] }\n",
-        );
-        Plan::of_run(&run, &image())
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_run_keeps_the_links_following_the_nodes_once_the_containers_booted() {
-        let recorder = Recorder::default();
-        let ended = drive(
-            &walking(),
-            ports(&recorder),
-            fake_recorder(&recorder),
-            event_log(),
-            MINUTE,
-            future::pending(),
-        )
-        .await
-        .expect("run");
-        assert_eq!(ended, Ending::Elapsed);
-        let calls = recorder.calls();
-        let sets: Vec<usize> = calls
-            .iter()
-            .enumerate()
-            .filter_map(|(i, call)| matches!(call, Call::SetLinks(_)).then_some(i))
-            .collect();
-        let booted = calls
-            .iter()
-            .rposition(|call| matches!(call, Call::BootContainer(_)))
-            .expect("booted");
-        // Every link at t = 0 before the boot, then the walker's as it walks.
-        assert_eq!(calls[sets[0]], Call::SetLinks(4));
-        assert!(sets[0] < booted, "{calls:?}");
-        assert!(sets.len() > 2, "the walker's links follow it: {calls:?}");
-        assert!(sets[1..].iter().all(|&i| i > booted), "{calls:?}");
-        assert_eq!(calls.last(), Some(&Call::StopMedium));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_run_whose_links_cannot_follow_fails_and_removes_its_testbed() {
-        let recorder = Recorder::default().refusing_sets_after(1);
-        let result = drive(
-            &walking(),
-            ports(&recorder),
-            fake_recorder(&recorder),
-            event_log(),
-            MINUTE,
-            future::pending(),
-        )
-        .await;
-        let Err(RunError::Play {
-            source,
-            teardown: None,
-        }) = result
-        else {
-            panic!("{result:?}");
-        };
-        assert!(
-            matches!(*source, PlayError::Links(PortError::Refused(_))),
-            "{source:?}"
-        );
-        assert_eq!(recorder.calls().last(), Some(&Call::StopMedium));
-    }
-
-    /// Nodes 1, with an EUD, and 4, 100 m apart, and `events`.
-    fn with_events(events: &str) -> Plan {
-        let run = run(&format!(
-            "{}eud = {{ attached = true }}\n{}{events}",
-            still(1, 0.0),
-            still(4, 100.0)
-        ));
-        Plan::of_run(&run, &image())
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_run_plays_its_events_once_the_containers_booted() {
-        let plan = with_events(
-            "[[events]]\nat_s = 5\nkind = \"eud_detach\"\nnode = 1\n\
-             [[events]]\nat_s = 6\nkind = \"radar\"\nnode = 4\n\
-             [[events]]\nat_s = 7\nkind = \"link_cut\"\nnodes = [1, 4]\n",
-        );
-        let recorder = Recorder::default();
-        let ended = drive(
-            &plan,
-            ports(&recorder),
-            fake_recorder(&recorder),
-            event_log(),
-            MINUTE,
-            future::pending(),
-        )
-        .await
-        .expect("run");
-        assert_eq!(ended, Ending::Elapsed);
-        let calls = recorder.calls();
-        let booted = calls
-            .iter()
-            .rposition(|call| matches!(call, Call::BootContainer(_)))
-            .expect("booted");
-        let node = |n: u8| NodeId::new(n).expect("ID");
-        let played: Vec<Call> = calls[booted + 1..]
-            .iter()
-            .copied()
-            .take_while(|call| !matches!(call, Call::RemoveContainer(_)))
-            .collect();
-        assert_eq!(
-            played,
-            [
-                // The traffic runs from t = 0 until the testbed is removed.
-                Call::StartRecording,
-                Call::SetLinkState(Netns::Eud(node(1)), LinkState::Down),
-                Call::SimulateRadar(Radio::new(node(4), Band::Mesh5)),
-                // The cut, both directions on both bands.
-                Call::SetLinks(4),
-                Call::StopRecording,
-            ]
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_traffic_starts_at_t_0_and_stops_at_the_end_before_the_testbed_is_removed() {
-        let recorder = Recorder::default();
-        let start = Instant::now();
-        drive(
-            &plan(),
-            ports(&recorder),
-            fake_recorder(&recorder),
-            event_log(),
-            MINUTE,
-            future::pending(),
-        )
-        .await
-        .expect("run");
-        let calls = recorder.timed_calls();
-        let at = |wanted: Call| {
-            calls
-                .iter()
-                .position(|&(_, call)| call == wanted)
-                .unwrap_or_else(|| panic!("{wanted:?} in {calls:?}"))
-        };
-        let (started, stopped) = (at(Call::StartRecording), at(Call::StopRecording));
-        let booted = at(Call::BootContainer(NodeId::new(3).expect("ID")));
-        let removed = at(Call::RemoveContainer(NodeId::new(3).expect("ID")));
-        assert!(
-            booted < started && started < stopped && stopped < removed,
-            "{calls:?}"
-        );
-        assert_eq!(calls[started].0, start, "at t = 0");
-        assert_eq!(calls[stopped].0, start + MINUTE, "at the end");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_recorder_slow_to_start_does_not_lengthen_the_hold() {
-        let recorder = Recorder::default();
-        let start = Instant::now();
-        let ended = drive(
-            &plan(),
-            ports(&recorder),
-            fake_recorder(&recorder).slow_to_start(Duration::from_secs(5)),
-            event_log(),
-            MINUTE,
-            future::pending(),
-        )
-        .await
-        .expect("run");
-        assert_eq!(ended, Ending::Elapsed);
-        let calls = recorder.timed_calls();
-        let stopped = calls
-            .iter()
-            .find(|&&(_, call)| call == Call::StopRecording)
-            .unwrap_or_else(|| panic!("stopped in {calls:?}"));
-        // The duration counts from t = 0, when the recorder is told to start (ADR-105 item 4).
-        assert_eq!(stopped.0, start + MINUTE, "{calls:?}");
-    }
-
-    #[test]
-    fn a_recorder_that_fails_to_stop_is_reported_before_an_event_log_that_fails_to_close() {
-        let recorder = || Err(PlayError::Links(PortError::NoReply));
-        let log = || Err(EventLogError::WriterGone);
-        for (case, stopped, closed, expected) in [
-            ("both fine", Ok(()), Ok(()), None),
-            ("the recorder", recorder(), Ok(()), Some("links-failed")),
-            ("the log", Ok(()), log(), Some("event-log-failed")),
-            ("both", recorder(), log(), Some("links-failed")),
-        ] {
-            let reported = stopped_and_closed(stopped, closed).err();
-            assert_eq!(reported.as_ref().map(PlayError::kind), expected, "{case}");
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_run_whose_traffic_fails_ends_with_it_and_stops_it_before_removing_its_testbed() {
-        let recorder = Recorder::default();
-        let start = Instant::now();
-        let traffic = fake_recorder(&recorder).failing_after(Duration::from_secs(6));
-        let result = drive(
-            &plan(),
-            ports(&recorder),
-            traffic,
-            event_log(),
-            MINUTE,
-            future::pending(),
-        )
-        .await;
-        let Err(error @ RunError::Play { teardown: None, .. }) = result else {
-            panic!("{result:?}");
-        };
-        assert_eq!(error.kind(), "traffic-failed");
-        assert_eq!(start.elapsed(), Duration::from_secs(6));
-        let calls = recorder.calls();
-        let stopped = calls.iter().position(|c| *c == Call::StopRecording);
-        let removed = calls
-            .iter()
-            .position(|c| matches!(c, Call::RemoveContainer(_)));
-        assert!(stopped.is_some() && stopped < removed, "{calls:?}");
-        assert_eq!(calls.last(), Some(&Call::StopMedium));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_run_whose_traffic_cannot_start_removes_its_testbed_at_once() {
-        let recorder = Recorder::failing([Call::StartRecording]);
-        let start = Instant::now();
-        let result = drive(
-            &plan(),
-            ports(&recorder),
-            fake_recorder(&recorder),
-            event_log(),
-            MINUTE,
-            future::pending(),
-        )
-        .await;
-        let Err(error @ RunError::Play { teardown: None, .. }) = result else {
-            panic!("{result:?}");
-        };
-        assert_eq!(error.kind(), "traffic-failed");
-        assert_eq!(start.elapsed(), Duration::ZERO);
-        let calls = recorder.calls();
-        assert!(
-            !calls.contains(&Call::StopRecording),
-            "never running: {calls:?}"
-        );
-        assert_eq!(calls.last(), Some(&Call::StopMedium));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_run_whose_event_fails_ends_with_it_and_removes_its_testbed() {
-        let plan = with_events("[[events]]\nat_s = 6\nkind = \"radar\"\nnode = 4\n");
-        let radar = Call::SimulateRadar(Radio::new(NodeId::new(4).expect("ID"), Band::Mesh5));
-        let recorder = Recorder::failing([radar]);
-        let start = Instant::now();
-        let result = drive(
-            &plan,
-            ports(&recorder),
-            fake_recorder(&recorder),
-            event_log(),
-            MINUTE,
-            future::pending(),
-        )
-        .await;
-        let Err(error @ RunError::Play { teardown: None, .. }) = result else {
-            panic!("{result:?}");
-        };
-        assert_eq!(error.kind(), "event-failed");
-        assert_eq!(start.elapsed(), Duration::from_secs(6));
-        assert_eq!(recorder.calls().last(), Some(&Call::StopMedium));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
-        let node = |n: u8| NodeId::new(n).expect("ID");
-        let plan = with_events(
-            "[[events]]\nat_s = 5\nkind = \"crash\"\nnode = 4\n\
-             [[events]]\nat_s = 50\nkind = \"node_up\"\nnode = 4\n",
-        );
-        // The setup's boot, at once; node 4's boot after its crash, longer than the run.
-        let recorder = Recorder::default()
-            .lasting([(Call::BootContainer(node(4)), Duration::from_secs(3600))]);
-        let ended = drive(
-            &plan,
-            ports(&recorder),
-            fake_recorder(&recorder),
-            event_log(),
-            MINUTE,
-            future::pending(),
-        )
-        .await
-        .expect("run");
-        assert_eq!(ended, Ending::Elapsed);
-        let calls = recorder.calls();
-        let boot = calls
-            .iter()
-            .rposition(|call| *call == Call::BootContainer(node(4)))
-            .expect("booting");
-        // The traffic stops first: its sockets are in the testbed's namespaces.
-        assert_eq!(calls.get(boot + 1), Some(&Call::StopRecording), "{calls:?}");
-        let mut removal = calls[boot + 2..].to_vec();
-        // The containers are removed at once, in no set order.
-        removal[..2].sort_by_key(|call| {
-            let Call::RemoveContainer(n) = call else {
-                panic!("not a container's removal: {call:?}");
-            };
-            *n
-        });
-        assert_eq!(
-            removal,
-            [
-                Call::RemoveContainer(node(1)),
-                Call::RemoveContainer(node(4)),
-                Call::DestroyRadios,
-                Call::DeleteNamespace(Netns::Node(node(4))),
-                Call::DeleteNamespace(Netns::Eud(node(1))),
-                Call::DeleteNamespace(Netns::Node(node(1))),
-                Call::StopMedium,
-            ]
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_link_cut_at_t_0_is_cut_in_the_links_set_before_the_boot() {
-        let plan = with_events("[[events]]\nat_s = 0\nkind = \"link_cut\"\nnodes = [1, 4]\n");
-        let recorder = Recorder::default();
-        drive(
-            &plan,
-            ports(&recorder),
-            fake_recorder(&recorder),
-            event_log(),
-            MINUTE,
-            future::pending(),
-        )
-        .await
-        .expect("run");
-        // The four directions, both bands, set once, before the boot; the cue at t = 0 finds
-        // nothing left to set.
-        let updates = recorder.updates();
-        assert_eq!(updates.len(), 4, "{updates:?}");
-        assert!(updates.iter().all(|u| u.snr == CUT_SNR), "{updates:?}");
-        let sets: Vec<Call> = recorder
-            .calls()
-            .into_iter()
-            .filter(|call| matches!(call, Call::SetLinks(_)))
-            .collect();
-        assert_eq!(sets, [Call::SetLinks(4)]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_run_removes_its_testbed_however_the_hold_ends() {
-        for (stop, ending) in [(None, Ending::Elapsed), (Some(()), Ending::Stopped)] {
-            let recorder = Recorder::default();
-            let stop = async move {
-                match stop {
-                    Some(()) => {}
-                    None => future::pending().await,
-                }
-            };
-            let ended = drive(
-                &plan(),
-                ports(&recorder),
-                fake_recorder(&recorder),
-                event_log(),
-                MINUTE,
-                stop,
-            )
-            .await
-            .expect("run");
-            assert_eq!(ended, ending);
-            assert_eq!(recorder.calls().last(), Some(&Call::StopMedium));
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_run_whose_medium_stops_fails_and_removes_its_testbed() {
-        let recorder = Recorder::default();
-        let medium_dies = {
-            let recorder = recorder.clone();
-            async move {
-                tokio::time::sleep(Duration::from_secs(10)).await;
-                recorder.stop_medium();
-                future::pending::<()>().await;
-            }
-        };
-        let start = Instant::now();
-        let plan = plan();
-        let result = tokio::select! {
-            result = drive(&plan, ports(&recorder), fake_recorder(&recorder),
-            event_log(), MINUTE, future::pending()) => result,
-            () = medium_dies => unreachable!("stops the medium, then waits forever"),
-        };
-        assert!(
-            matches!(result, Err(RunError::MediumStopped { teardown: None })),
-            "{result:?}"
-        );
-        assert_eq!(start.elapsed(), Duration::from_secs(10));
-        let calls = recorder.calls();
-        let removal = &calls[calls.len().saturating_sub(5)..];
-        assert_eq!(
-            removal,
-            [
-                Call::RemoveContainer(NodeId::new(3).expect("ID")),
-                Call::DestroyRadios,
-                Call::DeleteNamespace(Netns::Eud(NodeId::new(3).expect("ID"))),
-                Call::DeleteNamespace(Netns::Node(NodeId::new(3).expect("ID"))),
-                Call::StopMedium,
-            ]
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_testbed_that_cannot_be_built_is_not_held() {
-        for failing in [
-            Call::StartMedium(2),
-            Call::AddEudLink(NodeId::new(3).expect("ID")),
-            Call::PrepareContainer(NodeId::new(3).expect("ID")),
-            Call::BootContainer(NodeId::new(3).expect("ID")),
-        ] {
-            let recorder = Recorder::failing([failing]);
-            let start = Instant::now();
-            let result = drive(
-                &plan(),
-                ports(&recorder),
-                fake_recorder(&recorder),
-                event_log(),
-                MINUTE,
-                future::pending(),
-            )
-            .await;
-            assert!(
-                matches!(result, Err(RunError::Setup(_))),
-                "{failing:?}: {result:?}"
-            );
-            assert_eq!(start.elapsed(), Duration::ZERO, "{failing:?}");
-        }
-    }
-}
+mod tests;

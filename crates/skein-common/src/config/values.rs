@@ -1,65 +1,28 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Validated values of the node configuration (07 §9, ADR-076, ADR-077); the node ID lives in
-//! [`crate::identity`].
+//! Validated values of the node configuration (07 §9, ADR-076, ADR-077); the node ID and the mesh
+//! name live in [`crate::identity`].
 
 use std::fmt;
 
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::identity::{TextError, check_text};
+
 /// Longest callsign in bytes (ADR-076).
 const CALLSIGN_MAX_BYTES: usize = 32;
-/// Prefix of the mesh ID on both bands (04 §4).
-const MESH_ID_PREFIX: &str = "skein-";
-/// Longest 802.11 mesh ID in bytes (IEEE 802.11-2020 Mesh ID element: 0–32 octets).
-const MESH_ID_MAX_BYTES: usize = 32;
-/// Longest mesh name: what is left of the mesh ID after the prefix (ADR-076: 26 bytes).
-const MESH_NAME_MAX_BYTES: usize = MESH_ID_MAX_BYTES - MESH_ID_PREFIX.len();
 /// Shortest mesh passphrase in characters (ADR-076).
 const PASSPHRASE_MIN_CHARS: usize = 8;
 /// Longest mesh passphrase in characters (ADR-076).
 const PASSPHRASE_MAX_CHARS: usize = 63;
 
-/// Free text that is not acceptable as a callsign or mesh name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub enum TextError {
-    /// The text is empty.
-    #[error("must not be empty")]
-    Empty,
-    /// The text is longer than allowed.
-    #[error("is {bytes} bytes long, at most {max} allowed")]
-    TooLong {
-        /// Length of the text in bytes.
-        bytes: usize,
-        /// Largest allowed length in bytes.
-        max: usize,
-    },
-    /// The text contains a control character.
-    #[error("must not contain control characters")]
-    ControlCharacter,
-}
-
-/// Checks free text: 1–`max_bytes` bytes of UTF-8 without control characters (ADR-076).
-fn check_text(text: &str, max_bytes: usize) -> Result<(), TextError> {
-    if text.is_empty() {
-        Err(TextError::Empty)
-    } else if text.len() > max_bytes {
-        Err(TextError::TooLong {
-            bytes: text.len(),
-            max: max_bytes,
-        })
-    } else if text.chars().any(char::is_control) {
-        Err(TextError::ControlCharacter)
-    } else {
-        Ok(())
-    }
-}
-
 /// The node's callsign: free text, 1–32 bytes of UTF-8 without control characters (ADR-076
 /// item 6). Unset → CoT uses `skein-N` (B5). Compared byte for byte like a [`MeshName`]: not
 /// normalised, and format characters (category Cf, e.g. U+200B) are accepted.
+///
+/// [`MeshName`]: crate::identity::MeshName
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Callsign(String);
@@ -81,68 +44,6 @@ impl TryFrom<String> for Callsign {
 }
 
 impl fmt::Display for Callsign {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// The mesh name: 1–26 bytes of UTF-8 without control characters, case-sensitive (ADR-076
-/// item 6). Compared byte for byte, without Unicode normalisation: the NFC and NFD forms of one
-/// name ("é" as U+00E9 or as "e" + U+0301) are different mesh IDs, each with its own
-/// `chan-seq-v1` order, so their nodes never mesh. Only control characters (category Cc) are
-/// refused: format characters (Cf, e.g. U+200B) are accepted.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub struct MeshName(String);
-
-impl MeshName {
-    /// The name text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// The mesh ID `skein-<name>` used on both bands.
-    #[must_use]
-    pub fn mesh_id(&self) -> MeshId {
-        MeshId(format!("{MESH_ID_PREFIX}{}", self.0))
-    }
-}
-
-impl TryFrom<String> for MeshName {
-    type Error = TextError;
-
-    fn try_from(text: String) -> Result<Self, Self::Error> {
-        check_text(&text, MESH_NAME_MAX_BYTES).map(|()| Self(text))
-    }
-}
-
-impl fmt::Display for MeshName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// The mesh ID `skein-<name>` on both bands (04 §4): at most 32 bytes, also the input of the
-/// `chan-seq-v1` hash and the gossip HMAC salt.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct MeshId(String);
-
-impl MeshId {
-    /// The mesh ID text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// The mesh ID bytes (written hex-encoded into the `wpa_supplicant` configuration, ADR-076).
-    #[must_use]
-    pub const fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
-    }
-}
-
-impl fmt::Display for MeshId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -217,17 +118,7 @@ impl fmt::Debug for Redacted {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mesh_name_limit_leaves_room_for_the_prefix() {
-        let longest = "a".repeat(26);
-        let name = MeshName::try_from(longest).expect("26 bytes is allowed");
-        assert_eq!(name.mesh_id().as_bytes().len(), 32);
-        assert!(MeshName::try_from("a".repeat(27)).is_err());
-        // Multi-byte UTF-8 counts in bytes: 13 × "é" (2 bytes each) = 26 bytes.
-        assert!(MeshName::try_from("é".repeat(13)).is_ok());
-        assert!(MeshName::try_from("é".repeat(14)).is_err());
-    }
+    use crate::identity::MeshName;
 
     #[test]
     fn free_text_rules_apply_to_callsigns_and_mesh_names() {
@@ -254,13 +145,6 @@ mod tests {
             Callsign::try_from("x".repeat(33)).map(|_| ()),
             Err(TextError::TooLong { bytes: 33, max: 32 })
         );
-    }
-
-    #[test]
-    fn the_nfc_and_nfd_forms_of_one_name_are_different_meshes() {
-        let nfc = MeshName::try_from("caf\u{E9}".to_owned()).expect("NFC is accepted");
-        let nfd = MeshName::try_from("cafe\u{301}".to_owned()).expect("NFD is accepted");
-        assert_ne!(nfc.mesh_id(), nfd.mesh_id());
     }
 
     #[test]

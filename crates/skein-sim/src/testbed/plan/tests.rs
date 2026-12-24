@@ -40,25 +40,34 @@ fn node_7_gets_its_names_and_the_04_section_9_addresses() {
         ]
     );
     let link = node.eud_link().expect("an EUD");
+    let end = |end: VethEnd| {
+        (
+            end.netns(),
+            end.name(),
+            end.address(),
+            end.ip(),
+            end.state(),
+        )
+    };
     assert_eq!(
-        link.node_end(),
-        VethEnd {
-            netns: Netns::Node(id(7)),
-            name: IfName::new("usb0"),
-            address: mac("02:73:00:07:00:0e"),
-            ip: None,
-            state: LinkState::Down,
-        }
+        end(link.node_end()),
+        (
+            Netns::Node(id(7)),
+            IfName::new("usb0"),
+            mac("02:73:00:07:00:0e"),
+            None,
+            LinkState::Down,
+        )
     );
     assert_eq!(
-        link.eud_end(),
-        VethEnd {
-            netns: Netns::Eud(id(7)),
-            name: IfName::new("eth0"),
-            address: mac("02:73:00:07:00:0f"),
-            ip: Some(std::net::Ipv4Addr::new(10, 73, 7, 100)),
-            state: LinkState::Down,
-        }
+        end(link.eud_end()),
+        (
+            Netns::Eud(id(7)),
+            IfName::new("eth0"),
+            mac("02:73:00:07:00:0f"),
+            Some(std::net::Ipv4Addr::new(10, 73, 7, 100)),
+            LinkState::Down,
+        )
     );
     // The first address of the node's EUD pool, in the mesh subnet, until DHCP (S3.11).
     assert_eq!(link.eud_end().prefix_length(), 16);
@@ -72,9 +81,11 @@ fn an_attached_eud_is_up_and_a_node_without_an_eud_has_one_namespace_and_no_link
         panic!("two nodes: {plan:?}");
     };
     assert_eq!((first.id(), second.id()), (id(1), id(2)), "in ID order");
+    let link = first.eud_link().expect("an EUD");
     assert_eq!(
-        first.eud_link().expect("an EUD").eud_end().state(),
-        LinkState::Up
+        (link.eud_end().state(), link.node_end().state()),
+        (LinkState::Up, LinkState::Down),
+        "the node brings its own end up"
     );
     assert_eq!(second.eud_link(), None);
     assert_eq!(
@@ -120,11 +131,11 @@ fn a_radio_tells_its_node_and_band_by_its_address() {
     for node in NodeId::all() {
         for &band in Band::VARIANTS {
             let radio = Radio::new(node, band);
-            let role = match band {
-                Band::Mesh24 => MacRole::Mesh24,
-                Band::Mesh5 => MacRole::Mesh5,
-            };
-            assert_eq!(radio.address().decode(), Some((node, role)), "{radio}");
+            let decoded = radio
+                .address()
+                .decode()
+                .map(|(node, role)| (node, role.band()));
+            assert_eq!(decoded, Some((node, Some(band))), "{radio}");
         }
     }
 }

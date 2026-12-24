@@ -3,12 +3,11 @@
 
 //! Tests of a whole run: a node's files and radios in a temporary directory.
 
+use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use tempfile::TempDir;
 
 use super::*;
 
-const DEFAULTS: &str = include_str!("../../skein-common/tests/fixtures/defaults.toml");
-const PROFILES: &str = include_str!("../../skein-common/tests/fixtures/profiles.json");
 const GROUND: &str = "[node]\nid = 7\nmounting = \"ground\"\n[mesh]\nname = \"alpha\"\n";
 const UAS: &str = "[node]\nid = 7\nmounting = \"uas\"\n[mesh]\nname = \"alpha\"\n";
 
@@ -28,10 +27,10 @@ impl Node {
             path
         };
         let paths = Paths {
-            defaults: file("defaults.toml", DEFAULTS),
+            defaults: file("defaults.toml", DEFAULTS_TOML),
             node: file("node.toml", node_toml),
             passphrase: file("mesh-passphrase", "correct horse battery\n"),
-            profiles: file("profiles.json", PROFILES),
+            profiles: file("profiles.json", PROFILES_JSON),
         };
         for (name, address) in [
             ("phy0", "02:73:00:09:00:24"),
@@ -196,5 +195,14 @@ fn a_node_that_cannot_read_its_configuration_runs_nothing() {
     let node = Node::new("[node]\nno_such_key = 1\n");
     let error = node.run().expect_err("unreadable");
     assert_eq!(error.kind(), "node-toml-invalid");
-    assert!(chain(&error).starts_with("the node cannot read its configuration: node.toml"));
+    let printed = format!("{:#}", anyhow::Error::new(error));
+    assert!(
+        printed.starts_with("the node cannot read its configuration: node.toml is not valid: "),
+        "{printed}"
+    );
+    assert_eq!(
+        printed.matches("node.toml is not valid").count(),
+        1,
+        "{printed}"
+    );
 }

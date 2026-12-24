@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The Skein simulator's model (08 §2, ADR-114): scenario files, the runs they describe, how the
+//! nodes move and the links between them.
+//!
+//! A [`Scenario`](scenario::Scenario) is a parsed and validated scenario file (08 §2.4, ADR-091). It
+//! expands into a [`Run`](scenario::Run) of N nodes, each with its trajectory, its [`mobility`]
+//! track (ADR-103) and the `node.toml` the testbed writes for it (ADR-090). [`link`] gives what
+//! each node receives from each other on a band (ADR-101), with the run's seeded random numbers.
+//! `skein-sim` builds a run on simhost and writes its directory.
+//!
+//! Pure and synchronous, as `skein-common` (ADR-075): no async runtime, netlink, D-Bus, namespaces
+//! or run output, and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`).
+//!
+//! The modules are layers, each using only those of the layers before it:
+//!
+//! 1. [`ids`], the run's seed and the links between nodes; [`units`], the quantities.
+//! 2. [`geo`], places on the map and in the local frame; `random`, `sim-rng-v1` (ADR-101);
+//!    `propagation`, each band's propagation model.
+//! 3. [`mobility`]: tracks, routes and random waypoint (ADR-103, ADR-104).
+//! 4. [`scenario`]: scenario files and their runs.
+//! 5. [`link`]: the link budget, and a run's links at a time with what its events do to them.
+//!
+//! Other crates' tests take the example scenarios from `examples` (feature `test-util`).
+
+#[cfg(any(test, feature = "test-util"))]
+pub mod examples;
+pub mod geo;
+pub mod ids;
+pub mod link;
+pub mod mobility;
+mod propagation;
+mod random;
+pub mod scenario;
+pub mod units;

@@ -5,13 +5,13 @@
 
 use std::os::unix::fs::symlink;
 
-use skein_common::config::NodeId;
+use skein_common::identity::{MacRole, NodeId};
 use skein_common::regulatory::Band;
 
 use super::*;
 use crate::testbed::airtime::frame::Category;
 use crate::testbed::airtime::recorded;
-use crate::testbed::airtime::testing::FakeKeys;
+use crate::testbed::airtime::testing::{FakeKeys, installed, recorded_keys};
 
 fn node(n: u8) -> NodeId {
     NodeId::new(n).expect("a node ID")
@@ -22,14 +22,6 @@ fn bytes(hex: &str) -> Vec<u8> {
         .chunks(2)
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex"))
         .collect()
-}
-
-fn installed(id: u8, peer: Option<&str>, key: &str) -> InstalledKey {
-    InstalledKey {
-        id: KeyId::new(id).expect("an ID"),
-        peer: peer.map(|peer| peer.parse().expect("a MAC")),
-        key: TemporalKey::from_hex(key).expect("a key"),
-    }
 }
 
 /// A key's directory as `ieee80211_debugfs_key_add` makes it, with its files' text.
@@ -172,22 +164,6 @@ async fn keys_that_debugfs_does_not_hold_as_mac80211_writes_them_are_an_error() 
         .await
         .expect_err("no radio");
     assert_eq!(missing.kind(), "keys-read");
-}
-
-/// The keys of the recorded run.
-fn recorded_keys() -> FakeKeys {
-    let fake = FakeKeys::default();
-    for band in [Band::Mesh24, Band::Mesh5] {
-        for n in [1, 4] {
-            let keys = recorded::KEYS
-                .iter()
-                .filter(|(of, on, ..)| *of == n && *on == band)
-                .map(|&(_, _, id, peer, key)| installed(id, peer, key))
-                .collect();
-            fake.set(Radio::new(node(n), band), keys);
-        }
-    }
-    fake
 }
 
 #[tokio::test(start_paused = true)]

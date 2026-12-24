@@ -3,16 +3,17 @@
 
 //! hwsim radios over generic netlink (ADR-090, ADR-093): created with `HWSIM_CMD_NEW_RADIO`, moved
 //! with nl80211's `NL80211_CMD_SET_WIPHY_NETNS`. Numbers are those of the kernel's
-//! `drivers/net/wireless/virtual/mac80211_hwsim.h` and `include/uapi/linux/nl80211.h` (7.3.9,
-//! checked by compiling against them). A radio's `card_max` comes from nl80211's wiphy dump, sent
-//! on the same socket with `wl-nl80211`'s messages (ADR-105).
+//! `drivers/net/wireless/virtual/mac80211_hwsim.h` (the patched module's, ADR-088) and
+//! `include/uapi/linux/nl80211.h`: each is a constant whose doc comment starts with its C name, and
+//! `checks.netlink-numbers` asserts it against linux-skein's headers. A radio's `card_max` comes
+//! from nl80211's wiphy dump, sent on the same socket with `wl-nl80211`'s messages (ADR-105).
 //!
 //! Every radio is created to be destroyed when the socket that created it closes
 //! (`HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE`), wherever the radio is then: hwsim destroys the radios of
 //! a released socket's port that were created in the socket's namespace (`remove_user_radios`),
 //! and a radio moved into a node's namespace keeps the netgroup of the one it was created in. Each
 //! node has a socket of its own (ADR-108), so a power-off destroys that node's radios alone
-//! ([`Radios::destroy`]); a radio cannot be deleted by name from simhost's namespace once it left
+//! ([`RadioPower::destroy`]); a radio cannot be deleted by name from simhost's namespace once it left
 //! it (`hwsim_del_radio_nl`). [`Genl::destroy_all`] closes every socket, and so does the kernel if
 //! skein-sim dies, so a run leaves no radios behind.
 
@@ -31,8 +32,7 @@ use netlink_packet_core::{
     NetlinkMessage, NetlinkPayload, Nla, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
-use skein_common::config::NodeId;
-use skein_common::identity::MacAddress;
+use skein_common::identity::{MacAddress, NodeId};
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
 use tokio::task::{JoinError, JoinHandle};
@@ -42,10 +42,10 @@ use wl_nl80211::{
 };
 
 pub(super) use self::reply::Reader;
-pub use self::reply::ReplyError;
-use super::netns::NetnsFd;
-use super::plan::Radio;
-use super::ports::{FileAction, NetlinkSocket, PortError, Radios};
+pub(crate) use self::reply::ReplyError;
+use super::netns::{InNetns, Placed};
+use super::plan::{Netns, Radio};
+use super::ports::{FileAction, NetlinkSocket, PortError, RadioPower, Radios};
 
 mod reply;
 
@@ -87,11 +87,17 @@ const SYSFS_WIPHYS: &str = "/sys/class/ieee80211";
 struct Wiphy(u32);
 
 /// A radio [`Genl`] created, still in simhost's namespace: its wiphy index, which
-/// [`Radios::move_to`] moves it by.
+/// [`Radios::move_to`] moves it by into its node's namespace.
 #[derive(Debug)]
-pub struct NewRadio {
+pub(crate) struct NewRadio {
     radio: Radio,
     wiphy: Wiphy,
+}
+
+impl InNetns for NewRadio {
+    fn netns(&self) -> Netns {
+        self.radio.netns()
+    }
 }
 
 /// mBm in a dBm (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER` is in mBm).
@@ -349,20 +355,55 @@ impl<F> Emitable for Message<F> {
 /// reserved bytes), then its attributes. For the tests that replay recorded replies.
 #[cfg(test)]
 pub(super) fn recorded<F>(hex: &str) -> Message<F> {
-    let hex: String = hex.split_whitespace().collect();
-    let bytes: Vec<u8> = hex
-        .as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            let pair = std::str::from_utf8(pair).expect("hex");
-            u8::from_str_radix(pair, 16).expect("hex")
-        })
-        .collect();
+    let bytes = recorded_bytes(hex);
     let header = GenlHeader {
         cmd: bytes[0],
         version: bytes[1],
     };
     Message::parse_with_param(&bytes[4..], header).expect("a reply")
+}
+
+/// The bytes of a reply written in hex as [`recorded`] takes it.
+#[cfg(test)]
+pub(super) fn recorded_bytes(hex: &str) -> Vec<u8> {
+    let hex: String = hex.split_whitespace().collect();
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let pair = std::str::from_utf8(pair).expect("hex");
+            u8::from_str_radix(pair, 16).expect("hex")
+        })
+        .collect()
+}
+
+/// The reply to `command` whose attributes are `bytes`, what follows its generic netlink header;
+/// `None` if they are no attributes.
+#[cfg(test)]
+pub(super) fn reply_of<F>(command: u8, bytes: &[u8]) -> Option<Message<F>> {
+    let header = GenlHeader {
+        cmd: command,
+        version: 1,
+    };
+    Message::parse_with_param(bytes, header).ok()
+}
+
+/// `bytes` with a few of them changed, and maybe cut: a reply almost as the kernel sent it.
+#[cfg(test)]
+pub(super) fn changed(bytes: Vec<u8>) -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
+    use proptest::prelude::*;
+    let length = bytes.len();
+    (
+        prop::collection::vec((0..length, any::<u8>()), 1..8),
+        prop::option::of(0..length),
+    )
+        .prop_map(move |(changes, cut)| {
+            let mut changed = bytes.clone();
+            for (at, byte) in changes {
+                changed[at] = byte;
+            }
+            changed.truncate(cut.unwrap_or(length));
+            changed
+        })
 }
 
 impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
@@ -381,7 +422,7 @@ impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
 /// node's first radio. A node's radios live as long as its socket does. The sockets are behind a
 /// lock held for no request, so one node's radios are made or destroyed while another's are.
 #[derive(Debug, Default)]
-pub struct Genl {
+pub(crate) struct Genl {
     sockets: Mutex<BTreeMap<NodeId, Socket>>,
 }
 
@@ -520,19 +561,11 @@ impl Radios for Genl {
         )
     }
 
-    async fn move_to(&self, radio: NewRadio, into: &NetnsFd) -> Result<(), PortError> {
+    async fn move_to(&self, radio: Placed<'_, NewRadio>) -> Result<(), PortError> {
+        let (radio, into) = radio.into_parts();
         let handle = self.socket(radio.radio.node())?;
         acknowledged(handle, set_wiphy_netns(radio.wiphy, into.number())).await?;
         Ok(())
-    }
-
-    async fn destroy(&self, node: NodeId) -> Result<(), PortError> {
-        // Taken out before the wait, so the lock is not held for it.
-        let socket = self.sockets().remove(&node);
-        match socket {
-            Some(socket) => socket.close().await,
-            None => Ok(()),
-        }
     }
 
     async fn destroy_all(self) -> Result<(), PortError> {
@@ -549,6 +582,17 @@ impl Radios for Genl {
             }
         }
         failed
+    }
+}
+
+impl RadioPower for Genl {
+    async fn destroy(&self, node: NodeId) -> Result<(), PortError> {
+        // Taken out before the wait, so the lock is not held for it.
+        let socket = self.sockets().remove(&node);
+        match socket {
+            Some(socket) => socket.close().await,
+            None => Ok(()),
+        }
     }
 }
 

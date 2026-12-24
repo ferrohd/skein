@@ -13,6 +13,8 @@
 
 pub mod chan_seq;
 pub mod config;
+#[cfg(any(test, feature = "test-util"))]
+pub mod fixtures;
 pub mod identity;
 pub mod keystream;
 pub mod name;

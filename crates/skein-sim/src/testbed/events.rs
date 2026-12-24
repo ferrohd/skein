@@ -6,8 +6,7 @@
 //! time from the run's t = 0:
 //! - **link events and jammers:** the links they change are set at once, at the event's time, not
 //!   at the next tick; a jammer's end is a cue of its own. What they do is part of the link plan
-//!   ([`Impairments`](crate::link::Impairments)), so events at t = 0 are already in the links set
-//!   before the boot;
+//!   (`Impairments`), so events at t = 0 are already in the links set before the boot;
 //! - **`eud_attach`, `eud_detach`:** the EUD's end of its link up or down, so the node's EUD port
 //!   gets or loses its carrier, as when the EUD was plugged in at the start;
 //! - **a node's power** ([`Step`], ADR-108): off, the node leaves the air (its links cut, its EUD
@@ -33,6 +32,10 @@
 //! the links they all change, and logs how many. The same goes into the run's `events.csv`, a row
 //! per event and per jammer's end ([`EventLog`], ADR-111). An event that fails ends the play, as a
 //! failed link update or a row that cannot be written does.
+//!
+//! Each event runs in a span of its own (`event`, `jam_end`) with its kind and what it acts on, and
+//! each step of a node's turn in one inside it (`step`), the work that runs while the play goes on
+//! too, so what a port logs names them. The ticks have none.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
@@ -41,43 +44,46 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
-use thiserror::Error;
-use tokio::time::{Instant, MissedTickBehavior};
-use tracing::{debug, info};
-
-use super::air::{LinkUpdates, UPDATE_PERIOD};
-use super::netns::NetnsFd;
-use super::plan::{EudVeth, Netns, NodeBed, Radio};
-use super::ports::{Air, Containers, Links, PortError, Radar, Radios};
-use crate::scenario::{
+use skein_sim_model::scenario::{
     Action, EudChange, EudLink, Event, EventKind, JamLength, PowerChange, Timeline,
 };
+use thiserror::Error;
+use tokio::time::{Instant, MissedTickBehavior};
+use tracing::{Instrument as _, Span, debug, info, info_span};
 
-pub use self::log::{EventLog, EventLogError};
-use self::log::{EventRow, Note};
+use super::air::{LinkUpdates, UPDATE_PERIOD};
+use super::netns::{NetnsFd, Placed, place_among};
+use super::plan::{EudVeth, NodeBed, Radio};
+use super::ports::{
+    Air, ContainerPower, LinkEvents, PortError, PortSet, Prepared, Radar, RadioPower, Radios,
+};
+
+pub(crate) use self::log::EventLog;
+pub use self::log::EventLogError;
+use self::log::{Detail, EventRow};
 
 mod log;
 
-/// What the events act on besides the medium: the radios, the EUD links, the radar, the
-/// containers, and the testbed's namespaces and nodes.
+/// What the events act on besides the medium, of the port set `P`: the radios, the EUD links, the
+/// radar, the containers, and the testbed's namespaces and nodes.
 #[derive(Debug)]
-pub struct Targets<'a, R, L, D, C: Containers> {
+pub(crate) struct Targets<'a, P: PortSet> {
     /// The radios.
-    pub radios: &'a R,
+    pub(crate) radios: &'a P::Radios,
     /// The EUD links and the nodes' namespaces.
-    pub links: &'a L,
+    pub(crate) links: &'a P::Links,
     /// The radios' radar.
-    pub radar: &'a mut D,
+    pub(crate) radar: &'a mut P::Radar,
     /// The containers.
-    pub containers: &'a C,
+    pub(crate) containers: &'a P::Containers,
     /// Each node's prepared container.
-    pub prepared: &'a [(NodeId, C::Prepared)],
+    pub(crate) prepared: &'a [(NodeId, Prepared<P>)],
     /// The testbed's namespaces.
-    pub namespaces: &'a [NetnsFd],
+    pub(crate) namespaces: &'a [NetnsFd],
     /// The nodes, in ID order.
-    pub nodes: &'a [NodeBed],
+    pub(crate) nodes: &'a [NodeBed],
 }
 
 /// A step of an event that takes its turn on its node (ADR-108).
@@ -99,6 +105,27 @@ enum Step {
     Radar,
 }
 
+impl Step {
+    /// Stable, low-cardinality label for logs and metrics: what the step does.
+    const fn kind(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Clear => "clear",
+            Self::Build => "build",
+            Self::On => "on",
+            Self::Job(Job::ShutDown) => "shut-down",
+            Self::Job(Job::Crash) => "crash",
+            Self::Job(Job::Boot) => "boot",
+            Self::Radar => "radar",
+        }
+    }
+
+    /// The span it runs in, in its event's `event`.
+    fn span(self, event: &Span) -> Span {
+        info_span!(parent: event, "step", kind = %self.kind())
+    }
+}
+
 /// A job of a node's container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Job {
@@ -116,10 +143,10 @@ enum Job {
 enum Work<'a, P> {
     /// A job of its container.
     Job(Job, &'a P),
-    /// Its clear ([`Step::Clear`]): its part of the testbed, and its namespace.
-    Clear(&'a NodeBed, &'a NetnsFd),
-    /// Its build ([`Step::Build`]): its part of the testbed, and its namespace.
-    Build(&'a NodeBed, &'a NetnsFd),
+    /// Its clear ([`Step::Clear`]): its part of the testbed, in its namespace.
+    Clear(Placed<'a, &'a NodeBed>),
+    /// Its build ([`Step::Build`]): its part of the testbed, in its namespace.
+    Build(Placed<'a, &'a NodeBed>),
 }
 
 /// The node an event takes its turn on, and its steps; `None` for an event that takes no turn.
@@ -170,6 +197,20 @@ impl Cue {
     }
 }
 
+/// The span an event runs in: its kind, its time, and the node or the link it acts on.
+fn event_span(event: Event) -> Span {
+    let kind = event.action.kind();
+    let t_s = event.at.as_secs_f64();
+    match event.action {
+        Action::Power { node, .. }
+        | Action::Radar { node }
+        | Action::Uplink { node, .. }
+        | Action::Eud { node, .. }
+        | Action::Jam { node, .. } => info_span!("event", %kind, t_s, %node),
+        Action::Link { link, .. } => info_span!("event", %kind, t_s, %link),
+    }
+}
+
 /// The cues of `timeline` in time order: at one time, the jammers that end, then the events in
 /// the timeline's order.
 fn cues(timeline: &Timeline) -> Vec<Cue> {
@@ -209,21 +250,14 @@ fn cues(timeline: &Timeline) -> Vec<Cue> {
 ///
 /// # Errors
 /// [`PlayError`]: the first link update, event or row that fails.
-pub async fn play<A, R, L, D, C>(
+pub(crate) async fn play<A: Air + Send, P: PortSet>(
     air: &mut A,
     links: &mut LinkUpdates,
     timeline: &Timeline,
-    targets: Targets<'_, R, L, D, C>,
+    targets: Targets<'_, P>,
     log: &mut EventLog,
     start: Instant,
-) -> Result<Infallible, PlayError>
-where
-    A: Air + Send,
-    R: Radios + Sync,
-    L: Links + Sync,
-    D: Radar + Send,
-    C: Containers + Sync,
-{
+) -> Result<Infallible, PlayError> {
     let Targets {
         radios,
         links: eud_links,
@@ -233,7 +267,7 @@ where
         namespaces,
         nodes,
     } = targets;
-    let mut stage = Stage {
+    let mut stage: Stage<'_, A, P> = Stage {
         air,
         links,
         eud_links,
@@ -279,14 +313,14 @@ where
                 None
             }
         };
-        if let Some((node, work)) = next {
-            jobs.push(run(containers, radios, eud_links, node, work));
+        if let Some(Started { node, work, span }) = next {
+            jobs.push(run(containers, radios, eud_links, node, work).instrument(span));
         }
     }
 }
 
 /// `work` of `node`, with the node it is for.
-async fn run<R: Radios + Sync, L: Links + Sync, C: Containers + Sync>(
+async fn run<R: RadioPower, L: LinkEvents, C: ContainerPower>(
     containers: &C,
     radios: &R,
     links: &L,
@@ -299,46 +333,49 @@ async fn run<R: Radios + Sync, L: Links + Sync, C: Containers + Sync>(
             Job::Crash => containers.crash(container).await,
             Job::Boot => containers.boot(container).await,
         },
-        Work::Clear(bed, netns) => clear(radios, links, bed, netns).await,
-        Work::Build(bed, netns) => build(radios, bed, netns).await,
+        Work::Clear(bed) => clear(radios, links, bed).await,
+        Work::Build(bed) => build(radios, bed).await,
     };
     (node, done)
 }
 
-/// Clears `bed`'s node: its radios destroyed, its namespace `netns` cleared to what the setup made
-/// in it, its EUD port left down.
-async fn clear<R: Radios, L: Links>(
+/// Clears `bed`'s node: its radios destroyed, its namespace cleared to what the setup made in it,
+/// its EUD port left down.
+async fn clear<R: RadioPower, L: LinkEvents>(
     radios: &R,
     links: &L,
-    bed: &NodeBed,
-    netns: &NetnsFd,
+    bed: Placed<'_, &NodeBed>,
 ) -> Result<(), PortError> {
-    radios.destroy(bed.id()).await?;
-    let eud = bed.eud_link().map(EudVeth::node_end);
-    links.clear_node(netns, eud).await
+    radios.destroy(bed.get().id()).await?;
+    links.clear_node(bed).await
 }
 
-/// Makes `bed`'s radios and moves them into its namespace `netns`, as the setup did. Their
-/// `card_max` is not read again: the regdb does not change during a run.
-async fn build<R: Radios>(radios: &R, bed: &NodeBed, netns: &NetnsFd) -> Result<(), PortError> {
-    for radio in bed.radios() {
+/// Makes `bed`'s radios and moves them into its namespace, as the setup did. Their `card_max` is
+/// not read again: the regdb does not change during a run.
+async fn build<R: Radios>(radios: &R, bed: Placed<'_, &NodeBed>) -> Result<(), PortError> {
+    for radio in bed.get().radios() {
         let created = radios.create(radio).await?;
-        radios.move_to(created, netns).await?;
+        radios.move_to(bed.netns().place(created)?).await?;
     }
     Ok(())
 }
 
-/// The work a node's turn waits for, with the node.
-type Started<'a, P> = Option<(NodeId, Work<'a, P>)>;
+/// The work a node's turn waits for: the node, the work, and the span it runs in, its step's in its
+/// event's.
+struct Started<'a, C> {
+    node: NodeId,
+    work: Work<'a, C>,
+    span: Span,
+}
 
 /// What a play acts on, and the events that take their turns on the nodes.
-struct Stage<'a, A, L, D, P> {
+struct Stage<'a, A, P: PortSet> {
     air: &'a mut A,
     links: &'a mut LinkUpdates,
-    eud_links: &'a L,
-    radar: &'a mut D,
+    eud_links: &'a P::Links,
+    radar: &'a mut P::Radar,
     /// Each node's prepared container.
-    prepared: &'a [(NodeId, P)],
+    prepared: &'a [(NodeId, Prepared<P>)],
     namespaces: &'a [NetnsFd],
     nodes: &'a [NodeBed],
     log: &'a mut EventLog,
@@ -350,7 +387,7 @@ struct Stage<'a, A, L, D, P> {
 }
 
 /// A node's event under way.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Underway {
     event: Event,
     /// Its steps not done yet.
@@ -360,34 +397,26 @@ struct Underway {
     /// When it took the node off the air, and on, if it did.
     off: Option<Duration>,
     on: Option<Duration>,
+    /// The span it runs in, from its start to its end.
+    span: Span,
 }
 
-impl<'a, A, L, D, P> Stage<'a, A, L, D, P>
-where
-    A: Air + Send,
-    L: Links + Sync,
-    D: Radar + Send,
-{
+/// What a cue starts: the work of a node's turn, if it does.
+type Cued<'a, P> = Result<Option<Started<'a, Prepared<P>>>, PlayError>;
+
+impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
     /// The run's time now.
     fn now(&self) -> Duration {
         Instant::now().saturating_duration_since(self.start)
     }
 
     /// Does `cue`; returns the work it started, if it did.
-    async fn cue(&mut self, cue: Cue) -> Result<Started<'a, P>, PlayError> {
+    async fn cue(&mut self, cue: Cue) -> Cued<'a, P> {
         let late = self.now().saturating_sub(cue.at());
-        let late_ms = late.as_millis();
         let event = match cue {
             Cue::JamEnds { at, node, band } => {
-                let links = self.set_links_at(at).await.map_err(PlayError::Links)?;
-                let t_s = at.as_secs_f64();
-                info!(t_s, late_ms, kind = %EventKind::JamBand, %node, %band, links, "jammer ends");
-                let row = EventRow {
-                    links: Some(links),
-                    note: Some(Note::End),
-                    ..EventRow::jam_end(at, node, band, late)
-                };
-                self.record(row).await?;
+                let span = info_span!("jam_end", %node, %band);
+                self.jam_ends(at, node, band, late).instrument(span).await?;
                 return Ok(None);
             }
             Cue::Event(event) => event,
@@ -399,29 +428,49 @@ where
             }
             return self.advance(node).await;
         }
+        self.act(event, late).instrument(event_span(event)).await?;
+        Ok(None)
+    }
+
+    /// Ends the jammer on `node`'s `band` that ends at `at`, `late`.
+    async fn jam_ends(
+        &mut self,
+        at: Duration,
+        node: NodeId,
+        band: Band,
+        late: Duration,
+    ) -> Result<(), PlayError> {
+        let links = self.set_links_at(at).await.map_err(PlayError::Links)?;
+        let t_s = at.as_secs_f64();
+        let late_ms = late.as_millis();
+        info!(t_s, late_ms, kind = %EventKind::JamBand, %node, %band, links, "jammer ends");
+        self.record(EventRow::jam_end(at, node, band, late, links))
+            .await
+    }
+
+    /// Does `event`, which takes no turn on a node, `late`.
+    async fn act(&mut self, event: Event, late: Duration) -> Result<(), PlayError> {
+        let late_ms = late.as_millis();
         let t_s = event.at.as_secs_f64();
         let kind = event.action.kind();
         let failed = |source| PlayError::Event { event, source };
-        let row = EventRow::of(event.action, event.at, late);
-        let row = match event.action {
+        let detail = match event.action {
             Action::Link { .. } | Action::Jam { .. } => {
                 let links = self.set_links_at(event.at).await.map_err(failed)?;
                 info!(t_s, late_ms, %kind, event = %event.action, links, "event");
-                EventRow {
-                    links: Some(links),
-                    ..row
-                }
+                Detail::Medium { links }
             }
             Action::Eud { node, change } => {
                 let link = match change {
                     EudChange::Attach => EudLink::Attached,
                     EudChange::Detach => EudLink::Detached,
                 };
-                let netns = netns(self.namespaces, Netns::Eud(node), event)?;
                 let end = EudVeth::new(node, link).eud_end();
-                self.eud_links.set_state(end, netns).await.map_err(failed)?;
+                let end =
+                    place_among(self.namespaces, end).ok_or(PlayError::NotInTheTestbed(event))?;
+                self.eud_links.set_state(end).await.map_err(failed)?;
                 info!(t_s, late_ms, %kind, event = %event.action, "event");
-                row
+                Detail::Plain
             }
             Action::Uplink { .. } => {
                 info!(
@@ -432,16 +481,13 @@ where
                     placeholder = "the gateways have no WAN until S6.01",
                     "event"
                 );
-                EventRow {
-                    note: Some(Note::Placeholder),
-                    ..row
-                }
+                Detail::Placeholder
             }
             // They take their turn on their node.
-            Action::Power { .. } | Action::Radar { .. } => return Ok(None),
+            Action::Power { .. } | Action::Radar { .. } => return Ok(()),
         };
-        self.record(row).await?;
-        Ok(None)
+        self.record(EventRow::of(event.action, event.at, late, detail))
+            .await
     }
 
     /// Writes `row` into the run's `events.csv`.
@@ -450,11 +496,7 @@ where
     }
 
     /// The end of `node`'s work: its turn goes on, or the work's failure ends the play.
-    async fn job_done(
-        &mut self,
-        node: NodeId,
-        done: Result<(), PortError>,
-    ) -> Result<Started<'a, P>, PlayError> {
+    async fn job_done(&mut self, node: NodeId, done: Result<(), PortError>) -> Cued<'a, P> {
         if let Err(source) = done {
             let event = self.underway.get(&node).map(|underway| underway.event);
             return Err(match event {
@@ -470,7 +512,7 @@ where
     /// of the next one waiting, up to the next that takes a while, whose work it returns. The
     /// quick ones are done here, at their moment: off and on are the moments the log gives
     /// (ADR-108 item 8), and they set the links the ticks set.
-    async fn advance(&mut self, node: NodeId) -> Result<Started<'a, P>, PlayError> {
+    async fn advance(&mut self, node: NodeId) -> Cued<'a, P> {
         loop {
             let Some(mut underway) = self.underway.remove(&node) else {
                 let Some(event) = self.waiting.get_mut(&node).and_then(VecDeque::pop_front) else {
@@ -484,44 +526,51 @@ where
                     began,
                     off: None,
                     on: None,
+                    span: event_span(event),
                 };
                 self.underway.insert(node, underway);
                 continue;
             };
             let Some((&step, rest)) = underway.steps.split_first() else {
-                self.log_done(&underway).await?;
+                let span = underway.span.clone();
+                self.log_done(&underway).instrument(span).await?;
                 continue;
             };
             underway.steps = rest;
             let event = underway.event;
             let failed = |source| PlayError::Event { event, source };
+            let in_step = step.span(&underway.span);
             let work = match step {
                 Step::Off => {
-                    underway.off = Some(self.off(node, event).await?);
+                    underway.off = Some(self.off(node, event).instrument(in_step.clone()).await?);
                     None
                 }
-                Step::Clear => {
-                    let (bed, netns) = bed(self.nodes, self.namespaces, node, event)?;
-                    Some(Work::Clear(bed, netns))
-                }
-                Step::Build => {
-                    let (bed, netns) = bed(self.nodes, self.namespaces, node, event)?;
-                    Some(Work::Build(bed, netns))
-                }
+                Step::Clear => Some(Work::Clear(bed(self.nodes, self.namespaces, node, event)?)),
+                Step::Build => Some(Work::Build(bed(self.nodes, self.namespaces, node, event)?)),
                 Step::On => {
-                    underway.on = Some(self.on(node).await.map_err(failed)?);
+                    let on = self.on(node).instrument(in_step.clone()).await;
+                    underway.on = Some(on.map_err(failed)?);
                     None
                 }
                 Step::Job(job) => Some(Work::Job(job, container(self.prepared, node, event)?)),
                 Step::Radar => {
                     let radio = Radio::new(node, Band::Mesh5);
-                    self.radar.simulate_radar(radio).await.map_err(failed)?;
+                    let pulsed = self
+                        .radar
+                        .simulate_radar(radio)
+                        .instrument(in_step.clone())
+                        .await;
+                    pulsed.map_err(failed)?;
                     None
                 }
             };
             self.underway.insert(node, underway);
             if let Some(work) = work {
-                return Ok(Some((node, work)));
+                return Ok(Some(Started {
+                    node,
+                    work,
+                    span: in_step,
+                }));
             }
         }
     }
@@ -530,15 +579,12 @@ where
     /// loses its carrier. Returns the run's time of the cut.
     async fn off(&mut self, node: NodeId, event: Event) -> Result<Duration, PlayError> {
         let failed = |source| PlayError::Event { event, source };
-        let (bed, netns) = bed(self.nodes, self.namespaces, node, event)?;
+        let bed = bed(self.nodes, self.namespaces, node, event)?;
         let at = self.now();
         self.links.power_off(node);
         self.set_links_at(at).await.map_err(failed)?;
-        if let Some(link) = bed.eud_link() {
-            self.eud_links
-                .set_state(link.node_end(), netns)
-                .await
-                .map_err(failed)?;
+        if let Some(port) = bed.eud_port() {
+            self.eud_links.set_state(port).await.map_err(failed)?;
         }
         Ok(at)
     }
@@ -558,12 +604,11 @@ where
         let late = underway.began.saturating_sub(event.at);
         let late_ms = late.as_millis();
         let kind = event.action.kind();
-        let row = EventRow::of(event.action, event.at, late);
-        let row = match event.action {
+        let detail = match event.action {
             Action::Radar { node } => {
                 let radio = Radio::new(node, Band::Mesh5);
                 info!(t_s, late_ms, %kind, event = %event.action, %radio, "event");
-                row
+                Detail::Plain
             }
             Action::Power { .. }
             | Action::Uplink { .. }
@@ -575,15 +620,15 @@ where
                 let off_s = underway.off.map(|off| off.as_secs_f64());
                 let on_s = underway.on.map(|on| on.as_secs_f64());
                 info!(t_s, late_ms, took_ms, off_s, on_s, %kind, event = %event.action, "event");
-                EventRow {
-                    took: Some(took),
+                Detail::Power {
+                    took,
                     off: underway.off,
                     on: underway.on,
-                    ..row
                 }
             }
         };
-        self.record(row).await
+        self.record(EventRow::of(event.action, event.at, late, detail))
+            .await
     }
 
     /// Sets the links that changed by `t`; returns how many directions it set.
@@ -596,16 +641,18 @@ where
     }
 }
 
-/// `node`'s part of the testbed among `nodes`, and its namespace among `namespaces`, which `event`
+/// `node`'s part of the testbed among `nodes`, in its namespace among `namespaces`, which `event`
 /// acts on.
 fn bed<'a>(
     nodes: &'a [NodeBed],
     namespaces: &'a [NetnsFd],
     node: NodeId,
     event: Event,
-) -> Result<(&'a NodeBed, &'a NetnsFd), PlayError> {
-    let bed = nodes.iter().find(|bed| bed.id() == node);
-    bed.zip(netns(namespaces, Netns::Node(node), event).ok())
+) -> Result<Placed<'a, &'a NodeBed>, PlayError> {
+    nodes
+        .iter()
+        .find(|bed| bed.id() == node)
+        .and_then(|bed| place_among(namespaces, bed))
         .ok_or(PlayError::NotInTheTestbed(event))
 }
 
@@ -614,14 +661,6 @@ fn container<P>(prepared: &[(NodeId, P)], node: NodeId, event: Event) -> Result<
     prepared
         .iter()
         .find_map(|(n, container)| (*n == node).then_some(container))
-        .ok_or(PlayError::NotInTheTestbed(event))
-}
-
-/// The namespace `netns` among `namespaces`, which `event` acts on.
-fn netns(namespaces: &[NetnsFd], netns: Netns, event: Event) -> Result<&NetnsFd, PlayError> {
-    namespaces
-        .iter()
-        .find(|n| n.netns() == netns)
         .ok_or(PlayError::NotInTheTestbed(event))
 }
 
@@ -660,7 +699,7 @@ pub enum PlayError {
 impl PlayError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Links(_) => "links-failed",
             Self::NotInTheTestbed(_) => "event-target-missing",

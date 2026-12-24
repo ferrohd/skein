@@ -7,17 +7,16 @@
 use std::ffi::OsString;
 
 use skein_common::config::{self, BandVerdict, Inputs, NodeConfig};
+use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 
 use super::*;
 
-const DEFAULTS: &str = include_str!("../../../skein-common/tests/fixtures/defaults.toml");
-const PROFILES: &str = include_str!("../../../skein-common/tests/fixtures/profiles.json");
 /// Node 7 of the mesh `alpha`.
 const GROUND: &str = "[node]\nid = 7\nmounting = \"ground\"\n[mesh]\nname = \"alpha\"\n";
 
 fn node(node_toml: &str, profiles_json: &str) -> NodeConfig {
     config::assess(&Inputs {
-        defaults_toml: DEFAULTS,
+        defaults_toml: DEFAULTS_TOML,
         node_toml: Some(node_toml),
         passphrase: Some(b"correct horse battery"),
         profiles_json,
@@ -84,7 +83,7 @@ const SAE: &str = "    key_mgmt=SAE\n\
 
 #[test]
 fn mesh24_joins_skein_alpha_on_channel_1_with_the_settings_of_04_section_4_1() {
-    let config = node(GROUND, PROFILES);
+    let config = node(GROUND, PROFILES_JSON);
     let band = mesh24(&config);
     assert_eq!(
         band.wpa_config().to_string(),
@@ -98,7 +97,7 @@ fn mesh24_joins_skein_alpha_on_channel_1_with_the_settings_of_04_section_4_1() {
 
 #[test]
 fn mesh5_joins_on_the_primary_of_the_meshs_first_pair() {
-    let config = node(GROUND, PROFILES);
+    let config = node(GROUND, PROFILES_JSON);
     let band = mesh5(&config);
     // "skein-alpha" starts on 100+104 (the golden vector of tools/chan-seq-reference): 5500 MHz.
     assert_eq!(
@@ -116,7 +115,7 @@ fn mesh5_follows_the_meshs_own_order_not_the_lowest_pair() {
     // "skein-a" starts on 132+136 (tools/chan-seq-reference): 5660 MHz.
     let config = node(
         "[node]\nid = 7\nmounting = \"ground\"\n[mesh]\nname = \"a\"\n",
-        PROFILES,
+        PROFILES_JSON,
     );
     let text = mesh5(&config).wpa_config().to_string();
     assert!(text.contains("\n    frequency=5660\n"), "{text}");
@@ -125,8 +124,8 @@ fn mesh5_follows_the_meshs_own_order_not_the_lowest_pair() {
 
 #[test]
 fn an_open_profile_joins_without_sae() {
-    let open = PROFILES.replacen("\"crypto\": true", "\"crypto\": false", 1);
-    assert_ne!(open, PROFILES, "the fixture sets crypto");
+    let open = PROFILES_JSON.replacen("\"crypto\": true", "\"crypto\": false", 1);
+    assert_ne!(open, PROFILES_JSON, "the fixture sets crypto");
     let config = node(GROUND, &open);
     assert_eq!(
         mesh24(&config).wpa_config().to_string(),
@@ -136,7 +135,7 @@ fn an_open_profile_joins_without_sae() {
 
 #[test]
 fn the_setup_values_are_the_bands_radios_and_the_04_section_9_addresses() {
-    let config = node(GROUND, PROFILES);
+    let config = node(GROUND, PROFILES_JSON);
     let bands = [
         (mesh24(&config), wiphy("skein-7-mesh24")),
         (mesh5(&config), wiphy("skein-7-mesh5")),

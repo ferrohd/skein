@@ -19,11 +19,10 @@ use strum::VariantArray;
 
 use super::v1::{Keystream, Seed, WordSource, shuffle, uniform_below};
 use super::*;
-use crate::config::MeshName;
+use crate::fixtures::CHAN_SEQ_V1_JSON;
+use crate::identity::MeshName;
 use crate::name::assert_text_forms;
 use crate::regulatory::Channel5;
-
-const VECTORS: &str = include_str!("../../tests/fixtures/chan-seq-v1.json");
 
 /// A word source that replays the given words, for tests of the sampler and the shuffle.
 struct Scripted<'a>(std::iter::Copied<std::slice::Iter<'a, u32>>);
@@ -131,7 +130,7 @@ fn rfc_8439_zero_key_vectors_fix_the_keystream_layout() {
 
 #[test]
 fn golden_vectors_of_the_python_reference_match() {
-    let vectors: Json = serde_json::from_str(VECTORS).expect("fixture is JSON");
+    let vectors: Json = serde_json::from_str(CHAN_SEQ_V1_JSON).expect("fixture is JSON");
     assert_eq!(vectors["algorithm"], ChanSeqAlgorithm::V1.to_string());
     let cases = vectors["cases"].as_array().expect("cases");
     assert_ne!(cases, &Vec::<Json>::new(), "the fixture has cases");

@@ -5,11 +5,13 @@
 
 use std::time::Duration;
 
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use tokio::time::Instant;
 
 use super::fake_net::FakeNet;
-use super::rows::{DatagramEvent, Row, StreamEvent};
+use super::rows::{
+    CloseReason, DatagramEvent, DatagramEventKind, Row, StreamEvent, StreamEventKind,
+};
 use super::*;
 use crate::testbed::csv::{Message, Sink};
 use crate::testbed::fakes::{run, still};
@@ -66,11 +68,11 @@ async fn play_for(traffic: &str, net: &FakeNet, time: Duration) -> Played {
     collected.await.expect("collected")
 }
 
-/// The datagram rows of `event`: time, sequence number, bytes and send time.
+/// The datagram rows of `wanted`'s kind: time, sequence number, bytes and event.
 fn datagrams(
     played: &Played,
-    wanted: DatagramEvent,
-) -> Vec<(Duration, u64, u16, Option<Duration>)> {
+    wanted: DatagramEventKind,
+) -> Vec<(Duration, u64, u16, DatagramEvent)> {
     played
         .rows
         .iter()
@@ -80,30 +82,31 @@ fn datagrams(
                 event,
                 seq,
                 bytes,
-                sent,
                 ..
-            } if event == wanted => Some((t, seq, bytes, sent)),
+            } if event.kind() == wanted => Some((t, seq, bytes, event)),
             Row::Datagram { .. } | Row::Stream { .. } => None,
         })
         .collect()
 }
 
-/// The stream rows: time, event, bytes and reason.
-fn streams(played: &Played) -> Vec<(Duration, StreamEvent, Option<u64>, Option<&'static str>)> {
+/// The stream rows: time and event.
+fn streams(played: &Played) -> Vec<(Duration, StreamEvent)> {
     played
         .rows
         .iter()
         .filter_map(|(_, row)| match *row {
-            Row::Stream {
-                t,
-                event,
-                bytes,
-                reason,
-                ..
-            } => Some((t, event, bytes, reason)),
+            Row::Stream { t, event, .. } => Some((t, event)),
             Row::Datagram { .. } => None,
         })
         .collect()
+}
+
+/// The bytes of a `received` stream row.
+const fn received(event: StreamEvent) -> Option<u64> {
+    match event {
+        StreamEvent::Received { bytes } => Some(bytes),
+        StreamEvent::Connected | StreamEvent::Closed(_) => None,
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -115,21 +118,21 @@ async fn a_probe_sends_50_datagrams_a_second_in_its_window_and_each_arrives_with
         secs(25.0),
     )
     .await;
-    let sent = datagrams(&played, DatagramEvent::Sent);
-    let received = datagrams(&played, DatagramEvent::Received);
+    let sent = datagrams(&played, DatagramEventKind::Sent);
+    let received = datagrams(&played, DatagramEventKind::Received);
     assert_eq!(sent.len(), 500, "50 a second for 10 s");
-    for (k, &(t, seq, bytes, at)) in (0_u32..).zip(&sent) {
+    for (k, &(t, seq, bytes, event)) in (0_u32..).zip(&sent) {
         let due = secs(10.0) + Duration::from_millis(20) * k;
         assert_eq!(
-            (t, seq, bytes, at),
-            (due, u64::from(k), 64, None),
+            (t, seq, bytes, event),
+            (due, u64::from(k), 64, DatagramEvent::Sent),
             "datagram {k}"
         );
     }
     // The fake network delivers at once: each arrives when sent, which its header says.
     let expected: Vec<_> = sent
         .iter()
-        .map(|&(t, seq, bytes, _)| (t, seq, bytes, Some(t)))
+        .map(|&(t, seq, bytes, _)| (t, seq, bytes, DatagramEvent::Received { sent: t }))
         .collect();
     assert_eq!(received, expected);
     // From node 1's EUD to node 4's: the receiver is made first, then the sender.
@@ -157,21 +160,21 @@ async fn a_received_datagram_carries_its_send_time_so_its_row_gives_the_one_way_
         secs(2.0),
     )
     .await;
-    let sent: Vec<(u64, Duration)> = datagrams(&played, DatagramEvent::Sent)
+    let sent: Vec<(u64, Duration)> = datagrams(&played, DatagramEventKind::Sent)
         .iter()
         .map(|&(t, seq, ..)| (seq, t))
         .collect();
-    let received = datagrams(&played, DatagramEvent::Received);
+    let received = datagrams(&played, DatagramEventKind::Received);
     assert_eq!(received.len(), 50);
-    for (t, seq, _, at) in received {
+    for (t, seq, _, event) in received {
         let sent_at = sent
             .iter()
             .find(|&&(s, _)| s == seq)
             .map(|&(_, t)| t)
             .expect("sent");
         assert_eq!(
-            (at, t),
-            (Some(sent_at), sent_at + latency),
+            (event, t),
+            (DatagramEvent::Received { sent: sent_at }, sent_at + latency),
             "datagram {seq}"
         );
     }
@@ -188,8 +191,8 @@ async fn a_cut_leaves_a_gap_in_the_probes_arrivals_but_none_in_its_sends() {
         secs(25.0),
     )
     .await;
-    assert_eq!(datagrams(&played, DatagramEvent::Sent).len(), 500);
-    let arrivals: Vec<Duration> = datagrams(&played, DatagramEvent::Received)
+    assert_eq!(datagrams(&played, DatagramEventKind::Sent).len(), 500);
+    let arrivals: Vec<Duration> = datagrams(&played, DatagramEventKind::Received)
         .iter()
         .map(|&(t, ..)| t)
         .collect();
@@ -217,14 +220,14 @@ async fn udp_bulk_sends_its_rate_in_datagrams_of_its_size() {
         secs(8.0),
     )
     .await;
-    let sent = datagrams(&played, DatagramEvent::Sent);
+    let sent = datagrams(&played, DatagramEventKind::Sent);
     assert_eq!(sent.len(), 500);
     assert_eq!(
         sent.get(1).map(|&(t, ..)| t),
         Some(Duration::from_millis(10))
     );
     assert!(sent.iter().all(|&(.., bytes, _)| bytes == 1000), "{sent:?}");
-    assert_eq!(datagrams(&played, DatagramEvent::Received).len(), 500);
+    assert_eq!(datagrams(&played, DatagramEventKind::Received).len(), 500);
 }
 
 #[tokio::test(start_paused = true)]
@@ -251,27 +254,26 @@ async fn a_stream_connects_and_counts_the_bytes_of_each_second_until_its_window_
     .await;
     let rows = streams(&played);
     let (connected, rest) = rows.split_first().expect("rows");
-    assert_eq!(
-        *connected,
-        (Duration::ZERO, StreamEvent::Connected, None, None)
-    );
+    assert_eq!(*connected, (Duration::ZERO, StreamEvent::Connected));
     let (closed, counted) = rest.split_last().expect("rows");
     assert_eq!(
         *closed,
-        (secs(5.0), StreamEvent::Closed, None, Some("flow-ended"))
+        (secs(5.0), StreamEvent::Closed(CloseReason::FlowEnded))
     );
     // The network carries a tenth of a second's bytes at a time: a second holds 10 or 11 of them.
-    let seconds: Vec<Duration> = counted.iter().map(|&(t, ..)| t).collect();
+    let seconds: Vec<Duration> = counted.iter().map(|&(t, _)| t).collect();
     assert_eq!(
         seconds,
         (1..=5).map(|s| secs(f64::from(s))).collect::<Vec<_>>()
     );
-    for &(t, event, bytes, _) in counted {
-        assert_eq!(event, StreamEvent::Received);
-        let bytes = bytes.expect("bytes");
+    for &(t, event) in counted {
+        let bytes = received(event).unwrap_or_else(|| panic!("{event:?} at {t:?}"));
         assert!((112_500..=137_500).contains(&bytes), "{bytes} B at {t:?}");
     }
-    let total: u64 = counted.iter().filter_map(|&(_, _, bytes, _)| bytes).sum();
+    let total: u64 = counted
+        .iter()
+        .filter_map(|&(_, event)| received(event))
+        .sum();
     assert!(
         (612_500..=637_500).contains(&total),
         "{total} B in 5 s at 1 Mb/s"
@@ -290,8 +292,7 @@ async fn a_capped_stream_sends_no_more_than_its_cap() {
     .await;
     let counted: Vec<u64> = streams(&played)
         .iter()
-        .filter(|row| row.1 == StreamEvent::Received)
-        .filter_map(|row| row.2)
+        .filter_map(|&(_, event)| received(event))
         .collect();
     assert_eq!(counted.len(), 10);
     let chunk = u64::from(PACED_CHUNK);
@@ -321,16 +322,15 @@ async fn a_stream_tries_again_each_second_until_it_connects_and_again_after_a_re
     )
     .await;
     reset.await.expect("reset");
-    let opened_and_closed: Vec<(Duration, StreamEvent, Option<&str>)> = streams(&played)
+    let opened_and_closed: Vec<(Duration, StreamEvent)> = streams(&played)
         .into_iter()
-        .filter(|row| row.1 != StreamEvent::Received)
-        .map(|(t, event, _, reason)| (t, event, reason))
+        .filter(|&(_, event)| event.kind() != StreamEventKind::Received)
         .collect();
     let [
-        (connected, StreamEvent::Connected, None),
-        (reset_at, StreamEvent::Closed, Some("reset")),
-        (again, StreamEvent::Connected, None),
-        (ended, StreamEvent::Closed, Some("flow-ended")),
+        (connected, StreamEvent::Connected),
+        (reset_at, StreamEvent::Closed(CloseReason::Reset)),
+        (again, StreamEvent::Connected),
+        (ended, StreamEvent::Closed(CloseReason::FlowEnded)),
     ] = opened_and_closed[..]
     else {
         panic!("{opened_and_closed:?}");
@@ -365,15 +365,19 @@ async fn placeholders_make_no_socket_and_write_no_row() {
 
 #[test]
 fn a_closed_connection_says_why_in_a_stable_word() {
+    // The words are `CloseReason`'s text forms, pinned with them.
     for (kind, reason) in [
-        (io::ErrorKind::ConnectionReset, "reset"),
-        (io::ErrorKind::ConnectionAborted, "aborted"),
-        (io::ErrorKind::BrokenPipe, "broken-pipe"),
-        (io::ErrorKind::TimedOut, "timed-out"),
-        (io::ErrorKind::HostUnreachable, "host-unreachable"),
-        (io::ErrorKind::NetworkUnreachable, "network-unreachable"),
-        (io::ErrorKind::WriteZero, "closed-by-peer"),
-        (io::ErrorKind::Other, "io-error"),
+        (io::ErrorKind::ConnectionReset, CloseReason::Reset),
+        (io::ErrorKind::ConnectionAborted, CloseReason::Aborted),
+        (io::ErrorKind::BrokenPipe, CloseReason::BrokenPipe),
+        (io::ErrorKind::TimedOut, CloseReason::TimedOut),
+        (io::ErrorKind::HostUnreachable, CloseReason::HostUnreachable),
+        (
+            io::ErrorKind::NetworkUnreachable,
+            CloseReason::NetworkUnreachable,
+        ),
+        (io::ErrorKind::WriteZero, CloseReason::ClosedByPeer),
+        (io::ErrorKind::Other, CloseReason::IoError),
     ] {
         assert_eq!(close_reason(&kind.into()), reason, "{kind:?}");
     }

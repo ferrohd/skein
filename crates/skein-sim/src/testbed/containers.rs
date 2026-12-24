@@ -31,23 +31,24 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{IFlags, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
-use skein_common::config::{NODE_PATH, NodeId, PASSPHRASE_PATH, Passphrase};
-use tracing::{debug, warn};
+use skein_common::config::{NODE_PATH, PASSPHRASE_PATH, Passphrase};
+use skein_common::identity::NodeId;
+use tracing::{Span, debug, warn};
 
 use super::node_system::NodeSystem;
 use super::plan::{Netns, NodeContainer};
-use super::ports::{Containers, FileAction, PortError};
+use super::ports::{ContainerPower, Containers, FileAction, LeftoverContainers, PortError};
 use super::systemd::{Unit, Units};
 
 /// Where the template reads each container's configuration (`nixos-containers.nix`: `nixos-`
 /// prefixed from `system.stateVersion` 22.05).
-pub const CONTAINER_CONFIG_DIR: &str = "/etc/nixos-containers";
+pub(crate) const CONTAINER_CONFIG_DIR: &str = "/etc/nixos-containers";
 /// Where the template keeps each container's root (`nixos-containers.nix`).
-pub const CONTAINER_STATE_DIR: &str = "/var/lib/nixos-containers";
+pub(crate) const CONTAINER_STATE_DIR: &str = "/var/lib/nixos-containers";
 /// Where the template's start script makes each container's Nix profiles (`nixos-containers.nix`).
-pub const CONTAINER_PROFILES_DIR: &str = "/nix/var/nix/profiles/per-container";
+pub(crate) const CONTAINER_PROFILES_DIR: &str = "/nix/var/nix/profiles/per-container";
 /// Where the template's start script makes each container's GC roots (`nixos-containers.nix`).
-pub const CONTAINER_GCROOTS_DIR: &str = "/nix/var/nix/gcroots/per-container";
+pub(crate) const CONTAINER_GCROOTS_DIR: &str = "/nix/var/nix/gcroots/per-container";
 
 /// The suffix of a configuration's file name.
 const CONFIG_SUFFIX: &str = ".conf";
@@ -75,20 +76,20 @@ const STATE_DIR_MODE: u32 = 0o700;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainerPaths {
     /// The configurations: `<config>/skein-<N>.conf`.
-    pub config: PathBuf,
+    pub(crate) config: PathBuf,
     /// The roots: `<state>/skein-<N>`.
-    pub state: PathBuf,
+    pub(crate) state: PathBuf,
     /// The containers' Nix profile directories: `<profiles>/skein-<N>`.
-    pub profiles: PathBuf,
+    pub(crate) profiles: PathBuf,
     /// The containers' GC root directories: `<gcroots>/skein-<N>`.
-    pub gcroots: PathBuf,
+    pub(crate) gcroots: PathBuf,
 }
 
 impl ContainerPaths {
     /// simhost's: [`CONTAINER_CONFIG_DIR`], [`CONTAINER_STATE_DIR`], [`CONTAINER_PROFILES_DIR`],
     /// [`CONTAINER_GCROOTS_DIR`].
     #[must_use]
-    pub fn simhost() -> Self {
+    pub(crate) fn simhost() -> Self {
         Self {
             config: PathBuf::from(CONTAINER_CONFIG_DIR),
             state: PathBuf::from(CONTAINER_STATE_DIR),
@@ -117,7 +118,7 @@ impl ContainerPaths {
 /// The containers port: an instance of simhost's `container@` template per node, controlled
 /// through `U`.
 #[derive(Debug)]
-pub struct NodeContainers<U> {
+pub(crate) struct NodeContainers<U> {
     units: U,
     paths: ContainerPaths,
     /// Where the node namespaces are.
@@ -128,7 +129,7 @@ impl<U: Units + Sync> NodeContainers<U> {
     /// The containers, controlled through `units`, with their files at `paths`, run in the node
     /// namespaces at `netns`.
     #[must_use]
-    pub fn new(units: U, paths: ContainerPaths, netns: &Path) -> Self {
+    pub(crate) fn new(units: U, paths: ContainerPaths, netns: &Path) -> Self {
         Self {
             units,
             paths,
@@ -146,7 +147,7 @@ impl<U: Units + Sync> NodeContainers<U> {
 
 /// A container whose files [`NodeContainers`] wrote.
 #[derive(Debug)]
-pub struct PreparedContainer {
+pub(crate) struct PreparedContainer {
     node: NodeId,
 }
 
@@ -168,6 +169,12 @@ impl<U: Units + Sync> Containers for NodeContainers<U> {
         Ok(())
     }
 
+    async fn remove(&self, container: PreparedContainer) -> Result<(), PortError> {
+        self.stop_and_remove(container.node).await
+    }
+}
+
+impl<U: Units + Sync> ContainerPower for NodeContainers<U> {
     async fn shut_down(&self, container: &PreparedContainer) -> Result<(), PortError> {
         let node = container.node;
         self.units.stop(Unit::Container(node)).await?;
@@ -183,11 +190,9 @@ impl<U: Units + Sync> Containers for NodeContainers<U> {
         debug!(node = %container.node, "container crashed");
         Ok(())
     }
+}
 
-    async fn remove(&self, container: PreparedContainer) -> Result<(), PortError> {
-        self.stop_and_remove(container.node).await
-    }
-
+impl<U: Units + Sync> LeftoverContainers for NodeContainers<U> {
     async fn list(&self) -> Result<Vec<NodeId>, PortError> {
         let paths = self.paths.clone();
         blocking(move || list(&paths)).await
@@ -221,11 +226,13 @@ fn config_text(system: &NodeSystem, netns: &Path) -> String {
     )
 }
 
-/// Runs file work off the runtime's thread.
+/// Runs file work off the runtime's thread, in the current span, so what it logs names the step it
+/// is part of.
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, PortError> + Send + 'static,
 ) -> Result<T, PortError> {
-    tokio::task::spawn_blocking(work)
+    let span = Span::current();
+    tokio::task::spawn_blocking(move || span.in_scope(work))
         .await
         .map_err(PortError::Task)?
 }

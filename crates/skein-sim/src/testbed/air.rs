@@ -17,21 +17,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
+use skein_sim_model::link::{CUT_SNR, LinkPlan, Outcome, Snr};
 
 use super::plan::Radio;
 use super::wserver::SnrUpdate;
-use crate::link::{CUT_SNR, LinkPlan, Outcome, Snr};
 
 /// How often the links follow the nodes: 10 Hz, the top of 08 §2.3's 1–10 Hz (ADR-105). A node at
 /// 100 km/h moves 2.8 m between two updates.
-pub const UPDATE_PERIOD: Duration = Duration::from_millis(100);
+pub(crate) const UPDATE_PERIOD: Duration = Duration::from_millis(100);
 
 /// What the testbed sets in wmediumd: each direction's SNR as the link plan gives it at a time,
 /// with the nodes that are off cut, and what it last sent.
 #[derive(Debug, Clone)]
-pub struct LinkUpdates {
+pub(crate) struct LinkUpdates {
     plan: LinkPlan,
     sent: BTreeMap<(Band, NodeId, NodeId), Snr>,
     /// The nodes that are off, whose links are cut.
@@ -42,7 +42,7 @@ impl LinkUpdates {
     /// Nothing sent yet, every node on: the first [`Self::changes_at`] gives every direction the
     /// budget gives.
     #[must_use]
-    pub const fn new(plan: LinkPlan) -> Self {
+    pub(crate) const fn new(plan: LinkPlan) -> Self {
         Self {
             plan,
             sent: BTreeMap::new(),
@@ -51,18 +51,18 @@ impl LinkUpdates {
     }
 
     /// `node` is off: its links are cut from the next [`Self::changes_at`].
-    pub fn power_off(&mut self, node: NodeId) {
+    pub(crate) fn power_off(&mut self, node: NodeId) {
         self.off.insert(node);
     }
 
     /// `node` is on again: its links follow the plan from the next [`Self::changes_at`].
-    pub fn power_on(&mut self, node: NodeId) {
+    pub(crate) fn power_on(&mut self, node: NodeId) {
         self.off.remove(&node);
     }
 
     /// The directions whose SNR at `t` from the start of the run is not the one last given, which
     /// are taken as sent.
-    pub fn changes_at(&mut self, t: Duration) -> Vec<SnrUpdate> {
+    pub(crate) fn changes_at(&mut self, t: Duration) -> Vec<SnrUpdate> {
         let mut changes = Vec::new();
         for row in self.plan.at(t).rows {
             let snr = match row.outcome {

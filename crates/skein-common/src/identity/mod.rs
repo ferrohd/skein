@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Node identity and addressing (03 §8, 04 §9, ADR-079).
+//! Node identity and addressing (03 §8, 04 §9, ADR-079), and the mesh's identity (04 §4).
 //!
 //! Everything about a node's place in the mesh follows from its [`NodeId`] N: the deterministic
 //! MACs ([`NodeId::mac`]), the management address `10.73.N.1` and the EUD DHCP pool.
 //! The ID itself is set at provisioning (`node.toml` or the image); [`suggest`] only proposes one
-//! derived from the hardware.
+//! derived from the hardware. The mesh is its [`MeshName`], also set at provisioning, and the
+//! [`MeshId`] that follows from it.
 
 use std::fmt;
 use std::num::NonZeroU8;
@@ -17,13 +18,16 @@ use thiserror::Error;
 mod address;
 mod hardware;
 mod mac;
+mod mesh;
 
-pub use address::{DhcpPool, Ipv4Prefix, MESH_SUBNET, SERVICE_IP};
+pub use address::{DhcpPool, Ipv4Interface, Ipv4Prefix, MESH_SUBNET, SERVICE_IP};
 pub use hardware::{
     HardwareId, MACHINE_ID_PATH, MachineId, MachineIdError, SocUid, SocUidError, read_machine_id,
     suggest,
 };
 pub use mac::{MacAddress, MacParseError, MacRole};
+pub(crate) use mesh::check_text;
+pub use mesh::{MeshId, MeshName, TextError};
 
 /// Smallest node ID (04 §9).
 const NODE_ID_MIN: u8 = 1;

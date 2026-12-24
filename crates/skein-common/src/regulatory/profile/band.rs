@@ -1,0 +1,280 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The data of each band: the `mesh24` channel, the allowed `mesh5` pairs and how one is chosen,
+//! power limits and DFS (05 §2.1).
+
+use std::num::NonZeroUsize;
+use std::time::Duration;
+
+use serde::Deserialize;
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use thiserror::Error;
+
+use super::raw::{RawMesh5, RawMesh24};
+use crate::name::{TextForm, UnknownName};
+use crate::non_empty::NonEmpty;
+use crate::regulatory::{Channel24, FreqRange, Pair40};
+use crate::tx_power::{MaxConducted, MaxEirp, PowerLimits};
+use crate::units::Dbm;
+
+/// How the operating `mesh5` pair is chosen (05 §3.4). The text form is the name in the profile
+/// data.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Deserialize,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[serde(try_from = "String")]
+pub enum ChannelSelection {
+    /// `chan-seq-v1`: order of the allowed pairs from a hash of the mesh ID (ADR-060).
+    #[strum(to_string = "hash(meshId)")]
+    MeshIdHash,
+}
+
+impl TextForm for ChannelSelection {
+    const WHAT: &'static str = "channel selection";
+}
+
+impl TryFrom<String> for ChannelSelection {
+    type Error = UnknownName;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+/// Whether a band waits for radar detection before transmitting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Dfs {
+    /// No DFS.
+    Off,
+    /// DFS with a channel availability check of `cac` before transmitting.
+    On {
+        /// Channel availability check duration.
+        cac: Duration,
+    },
+}
+
+impl Dfs {
+    /// From the profile fields `dfs` and `cacS`; `cacS` has no meaning without DFS.
+    const fn from_fields(dfs: bool, cac_s: u64) -> Self {
+        if dfs {
+            Self::On {
+                cac: Duration::from_secs(cac_s),
+            }
+        } else {
+            Self::Off
+        }
+    }
+}
+
+/// A malformed profile value that serde alone cannot reject.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ProfileError {
+    /// The channel width is not 40 MHz.
+    #[error("width must be 40 MHz, got {0}")]
+    Width(u64),
+    /// `allowedPairs` is empty.
+    #[error("allowedPairs is empty")]
+    NoPairs,
+    /// A pair appears twice in `allowedPairs`.
+    #[error("allowedPairs contains {0} twice")]
+    DuplicatePair(Pair40),
+}
+
+/// `mesh24`: one fixed HE40 channel pair (05 §2.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mesh24Band {
+    channel: Channel24,
+    limits: PowerLimits,
+    dfs: Dfs,
+}
+
+impl From<RawMesh24> for Mesh24Band {
+    fn from(raw: RawMesh24) -> Self {
+        let RawMesh24 {
+            channel,
+            width: (),
+            max_eirp_dbm,
+            max_conducted_dbm,
+            dfs,
+            cac_s,
+        } = raw;
+        Self {
+            channel,
+            limits: PowerLimits::new(
+                max_eirp_dbm.map(MaxEirp),
+                max_conducted_dbm.map(MaxConducted),
+            ),
+            dfs: Dfs::from_fields(dfs, cac_s),
+        }
+    }
+}
+
+impl Mesh24Band {
+    /// Primary 20 MHz channel; the HE40 pair is this channel and the one 4 above.
+    #[must_use]
+    pub const fn channel(&self) -> Channel24 {
+        self.channel
+    }
+
+    /// The HE40 block.
+    #[must_use]
+    pub fn block(&self) -> FreqRange {
+        self.channel.he40_block()
+    }
+
+    /// Maximum EIRP (`None`: no EIRP rule, L5 only).
+    #[must_use]
+    pub const fn max_eirp(&self) -> Option<Dbm> {
+        self.limits.max_eirp()
+    }
+
+    /// Conducted power cap at the card port, if any.
+    #[must_use]
+    pub const fn max_conducted(&self) -> Option<Dbm> {
+        self.limits.max_conducted()
+    }
+
+    /// The limits of the TX power formula (05 §2.3).
+    #[must_use]
+    pub const fn power_limits(&self) -> PowerLimits {
+        self.limits
+    }
+
+    /// DFS behaviour.
+    #[must_use]
+    pub const fn dfs(&self) -> Dfs {
+        self.dfs
+    }
+}
+
+/// The allowed `mesh5` pairs: never empty, no duplicates, in canonical order (ascending primary
+/// channel, ADR-078), whatever order the profile data lists them in. This is the input of
+/// `chan-seq-v1`, so the order is part of the type rather than a convention.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "Vec<Pair40>")]
+pub struct AllowedPairs(NonEmpty<Pair40>);
+
+impl TryFrom<Vec<Pair40>> for AllowedPairs {
+    type Error = ProfileError;
+
+    fn try_from(mut pairs: Vec<Pair40>) -> Result<Self, Self::Error> {
+        // Pair40 orders by primary channel, the canonical order.
+        pairs.sort_unstable();
+        if let Some(dup) = pairs
+            .windows(2)
+            .find_map(|w| (w[0] == w[1]).then_some(w[0]))
+        {
+            return Err(ProfileError::DuplicatePair(dup));
+        }
+        NonEmpty::try_from_vec(pairs)
+            .ok()
+            .map(Self)
+            .ok_or(ProfileError::NoPairs)
+    }
+}
+
+impl AllowedPairs {
+    /// The lowest pair.
+    #[must_use]
+    pub fn first(&self) -> Pair40 {
+        *self.0.first()
+    }
+
+    /// The number of pairs.
+    #[must_use]
+    pub fn count(&self) -> NonZeroUsize {
+        self.0.len_nonzero()
+    }
+
+    /// The pairs in canonical order.
+    pub fn iter(&self) -> impl Iterator<Item = Pair40> + '_ {
+        self.0.iter().copied()
+    }
+
+    /// The pairs in canonical order, as a list to reorder (`chan-seq`).
+    pub(crate) fn to_non_empty(&self) -> NonEmpty<Pair40> {
+        self.0.clone()
+    }
+}
+
+/// `mesh5`: allowed pairs and how the operating one is chosen (05 §2.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mesh5Band {
+    pairs: AllowedPairs,
+    selection: ChannelSelection,
+    limits: PowerLimits,
+    dfs: Dfs,
+}
+
+impl From<RawMesh5> for Mesh5Band {
+    fn from(raw: RawMesh5) -> Self {
+        let RawMesh5 {
+            allowed_pairs,
+            channel_selection,
+            width: (),
+            max_eirp_dbm,
+            max_conducted_dbm,
+            dfs,
+            cac_s,
+        } = raw;
+        Self {
+            pairs: allowed_pairs,
+            selection: channel_selection,
+            limits: PowerLimits::new(
+                max_eirp_dbm.map(MaxEirp),
+                max_conducted_dbm.map(MaxConducted),
+            ),
+            dfs: Dfs::from_fields(dfs, cac_s),
+        }
+    }
+}
+
+impl Mesh5Band {
+    /// The allowed pairs.
+    #[must_use]
+    pub const fn pairs(&self) -> &AllowedPairs {
+        &self.pairs
+    }
+
+    /// How the operating pair is chosen.
+    #[must_use]
+    pub const fn selection(&self) -> ChannelSelection {
+        self.selection
+    }
+
+    /// Maximum EIRP (`None`: no EIRP rule, L5 only).
+    #[must_use]
+    pub const fn max_eirp(&self) -> Option<Dbm> {
+        self.limits.max_eirp()
+    }
+
+    /// Conducted power cap at the card port, if any.
+    #[must_use]
+    pub const fn max_conducted(&self) -> Option<Dbm> {
+        self.limits.max_conducted()
+    }
+
+    /// The limits of the TX power formula (05 §2.3).
+    #[must_use]
+    pub const fn power_limits(&self) -> PowerLimits {
+        self.limits
+    }
+
+    /// DFS behaviour.
+    #[must_use]
+    pub const fn dfs(&self) -> Dfs {
+        self.dfs
+    }
+}

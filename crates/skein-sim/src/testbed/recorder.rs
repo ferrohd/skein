@@ -8,8 +8,10 @@
 //!
 //! [`Threaded`] runs a recorder's work on a thread of its own, with a runtime of its own, so a busy
 //! recorder never delays the links' updates or the events, and joins it and its files' writer when
-//! it stops.
+//! it stops. [`ByKind`] counts the problems a recorder logs instead of failing on.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::future::{self, Future};
 use std::io;
 use std::pin::Pin;
@@ -19,13 +21,13 @@ use std::thread::JoinHandle;
 use thiserror::Error;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
-use tracing::{debug, error};
+use tracing::{Instrument as _, Span, debug, error, warn};
 
 use super::csv::{CsvError, Writer};
 use super::events::PlayError;
 
 /// Something that records a run from its t = 0.
-pub trait Recorder {
+pub(crate) trait Recorder {
     /// The recorder once started.
     type Recording: Recording + Send;
 
@@ -37,7 +39,7 @@ pub trait Recorder {
 }
 
 /// A recorder that started.
-pub trait Recording {
+pub(crate) trait Recording {
     /// Completes only if the recording fails, with why; it may be waited for again.
     fn failed(&mut self) -> impl Future<Output = PlayError> + Send;
 
@@ -103,26 +105,22 @@ pub enum ThreadFailure {
     /// Waiting for the threads failed.
     #[error("waiting for a recorder's threads")]
     Task(#[source] tokio::task::JoinError),
-    /// The files could not be written.
-    #[error("writing a recorder's files")]
-    Writer(#[source] CsvError),
 }
 
 impl ThreadFailure {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Spawn(_) => "thread",
             Self::Runtime(_) => "runtime",
             Self::Task(_) => "task",
-            Self::Writer(e) => e.kind(),
         }
     }
 }
 
-/// A recorder's error: its work's own, or its thread's.
-pub trait WorkError: From<ThreadFailure> + Send + 'static {
+/// A recorder's error: its work's own, its thread's, or its files' writer's.
+pub(crate) trait WorkError: From<ThreadFailure> + From<CsvError> + Send + 'static {
     /// Whether the work failed only because its files' writer went away, whose own error then says
     /// why.
     fn is_writer_gone(&self) -> bool;
@@ -130,7 +128,7 @@ pub trait WorkError: From<ThreadFailure> + Send + 'static {
 
 /// A recorder's work on a thread of its own, with a runtime of its own, and its files' writer.
 #[derive(Debug)]
-pub struct Threaded<E> {
+pub(crate) struct Threaded<E> {
     stop: Option<oneshot::Sender<()>>,
     /// The work's result, until it is taken.
     finished: Option<oneshot::Receiver<Result<(), E>>>,
@@ -157,7 +155,8 @@ impl<E: WorkError> Threaded<E> {
 
     /// Runs the future `work` makes on a thread named `name`: the work ends by itself once its
     /// [`Stop`] completes, after it finished what it had, or when it fails. `writer` writes its
-    /// files, and ends once the work's rows' sink is dropped.
+    /// files, and ends once the work's rows' sink is dropped. The work runs in the current span, so
+    /// what it logs names the run's phase.
     pub(super) fn spawn_until<W, F>(
         name: &str,
         writer: Writer,
@@ -169,6 +168,7 @@ impl<E: WorkError> Threaded<E> {
     {
         let (stop, stopped) = oneshot::channel::<()>();
         let (done, finished) = oneshot::channel();
+        let span = Span::current();
         let thread = std::thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || {
@@ -176,7 +176,7 @@ impl<E: WorkError> Threaded<E> {
                     .enable_all()
                     .build()
                     .map_err(|e| E::from(ThreadFailure::Runtime(e)))
-                    .and_then(|runtime| runtime.block_on(work(Stop(stopped))));
+                    .and_then(|runtime| runtime.block_on(work(Stop(stopped)).instrument(span)));
                 // Nobody waits only if the run is gone already.
                 drop(done.send(ran));
             })
@@ -200,7 +200,7 @@ impl<E: WorkError> Threaded<E> {
         })
         .await
         .map_err(|e| E::from(ThreadFailure::Task(e)))?
-        .map_err(|e| E::from(ThreadFailure::Writer(e)))
+        .map_err(E::from)
     }
 
     /// Completes only if the work fails or its thread panics, with why; it may be waited for
@@ -267,7 +267,7 @@ where
 
 /// Completes once its recorder is told to stop, or the recorder is gone.
 #[derive(Debug)]
-pub struct Stop(oneshot::Receiver<()>);
+pub(crate) struct Stop(oneshot::Receiver<()>);
 
 impl Stop {
     /// A stop and the sender that triggers it: for the tests.
@@ -284,6 +284,96 @@ impl Future for Stop {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         // A sender dropped without a word is a recorder gone: stop too.
         Pin::new(&mut self.0).poll(cx).map(|_told_or_gone| ())
+    }
+}
+
+/// A problem a recorder counts instead of failing: a dump that failed, a record it cannot read.
+pub(super) trait Counted: std::error::Error + 'static {
+    /// What the log line says of them.
+    const LOGGED_AS: &'static str;
+
+    /// Stable, low-cardinality label: what they are counted by.
+    fn kind(&self) -> &'static str;
+}
+
+/// A recorder's problems by kind since they were last logged, each kind with its count and its
+/// last problem, and the ticks since (ADR-111 item 7, ADR-112 item 7). They are logged every
+/// `every` ticks, once a minute, and what is left when the counts go, so a recorder that stops or
+/// fails keeps none of them back.
+#[derive(Debug)]
+pub(super) struct ByKind<E: Counted> {
+    kinds: BTreeMap<&'static str, (u64, E)>,
+    ticks: u32,
+    every: u32,
+}
+
+impl<E: Counted> ByKind<E> {
+    /// No problems yet, to be logged every `every` ticks.
+    pub(super) const fn new(every: u32) -> Self {
+        Self {
+            kinds: BTreeMap::new(),
+            ticks: 0,
+            every,
+        }
+    }
+
+    /// Counts `problem` under its kind, as the last one of it.
+    pub(super) fn add(&mut self, problem: E) {
+        match self.kinds.entry(problem.kind()) {
+            Entry::Vacant(first) => {
+                first.insert((1, problem));
+            }
+            Entry::Occupied(mut more) => {
+                let (count, last) = more.get_mut();
+                *count = count.saturating_add(1);
+                *last = problem;
+            }
+        }
+    }
+
+    /// One more tick: after `every`, the problems are logged.
+    pub(super) fn tick(&mut self) {
+        self.ticks = self.ticks.saturating_add(1);
+        if self.ticks >= self.every {
+            self.log();
+        }
+    }
+
+    /// Each kind's count, by kind: for the tests.
+    #[cfg(test)]
+    pub(super) fn counts(&self) -> Vec<(&'static str, u64)> {
+        self.kinds
+            .iter()
+            .map(|(&kind, &(count, _))| (kind, count))
+            .collect()
+    }
+
+    /// The ticks since the problems were last logged: for the tests.
+    #[cfg(test)]
+    pub(super) const fn ticks(&self) -> u32 {
+        self.ticks
+    }
+
+    fn log(&mut self) {
+        for (kind, (count, last)) in std::mem::take(&mut self.kinds) {
+            let error: &(dyn std::error::Error + 'static) = &last;
+            warn!(%kind, count, error, "{}", E::LOGGED_AS);
+        }
+        self.ticks = 0;
+    }
+}
+
+impl<E: Counted> Extend<E> for ByKind<E> {
+    fn extend<I: IntoIterator<Item = E>>(&mut self, problems: I) {
+        for problem in problems {
+            self.add(problem);
+        }
+    }
+}
+
+impl<E: Counted> Drop for ByKind<E> {
+    fn drop(&mut self) {
+        self.log();
     }
 }
 

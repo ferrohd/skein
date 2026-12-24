@@ -5,8 +5,9 @@
 
 use std::fs;
 
+use skein_sim_model::scenario::Run;
+
 use super::*;
-use crate::scenario::Run;
 use crate::testbed::fakes::{run, still};
 
 fn node(n: u8) -> NodeId {
@@ -38,14 +39,14 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
         panic!("three events");
     };
     let ms = Duration::from_millis;
-    log.record(EventRow {
-        took: Some(ms(7_012)),
+    let power = Detail::Power {
+        took: ms(7_012),
         off: Some(Duration::from_micros(8_000_123)),
         on: Some(ms(12_005)),
-        ..EventRow::of(reboot, ms(5_000), ms(3))
-    })
-    .await
-    .expect("recorded");
+    };
+    log.record(EventRow::of(reboot, ms(5_000), ms(3), power))
+        .await
+        .expect("recorded");
     // Written out while the log is open: the writer flushes each row it is asked to.
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while read().lines().count() < 2 {
@@ -59,20 +60,18 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
         read().lines().last(),
         Some("5.000000,reboot,4,,,3,7012,8.000123,12.005000,,")
     );
-    log.record(EventRow {
-        links: Some(4),
-        ..EventRow::of(cut, ms(6_000), Duration::ZERO)
-    })
+    let cut = EventRow::of(cut, ms(6_000), Duration::ZERO, Detail::Medium { links: 4 });
+    log.record(cut).await.expect("recorded");
+    log.record(EventRow::jam_end(
+        ms(9_000),
+        node(1),
+        Band::Mesh24,
+        ms(1),
+        2,
+    ))
     .await
     .expect("recorded");
-    log.record(EventRow {
-        links: Some(2),
-        note: Some(Note::End),
-        ..EventRow::jam_end(ms(9_000), node(1), Band::Mesh24, ms(1))
-    })
-    .await
-    .expect("recorded");
-    log.record(EventRow::of(jam, ms(7_000), Duration::ZERO))
+    log.record(EventRow::of(jam, ms(7_000), Duration::ZERO, Detail::Plain))
         .await
         .expect("recorded");
     log.close().await.expect("closed");
@@ -83,6 +82,56 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
          6.000000,link_cut,1,4,mesh5,0,,,,4,\n\
          9.000000,jam_band,1,,mesh24,1,,,,2,end\n\
          7.000000,jam_band,1,,mesh24,0,,,,,\n"
+    );
+}
+
+#[tokio::test]
+async fn each_detail_fills_its_columns_and_leaves_the_others_empty() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("events.csv");
+    let mut log = EventLog::start(&path).expect("started");
+    // Node 4 a gateway, for its uplink's event.
+    let [crash, up, uplink] = actions(
+        "[nodes.settings]\ngateway.uplink_enabled = true\n\
+         [[events]]\nat_s = 1\nkind = \"crash\"\nnode = 1\n\
+         [[events]]\nat_s = 2\nkind = \"node_up\"\nnode = 1\n\
+         [[events]]\nat_s = 3\nkind = \"uplink_down\"\nnode = 4\n",
+    )[..] else {
+        panic!("three events");
+    };
+    let s = Duration::from_secs;
+    for row in [
+        EventRow::of(
+            crash,
+            s(1),
+            Duration::ZERO,
+            Detail::Power {
+                took: s(3),
+                off: Some(s(1)),
+                on: None,
+            },
+        ),
+        EventRow::of(
+            up,
+            s(2),
+            Duration::ZERO,
+            Detail::Power {
+                took: s(5),
+                off: None,
+                on: Some(s(7)),
+            },
+        ),
+        EventRow::of(uplink, s(3), Duration::ZERO, Detail::Placeholder),
+    ] {
+        log.record(row).await.expect("recorded");
+    }
+    log.close().await.expect("closed");
+    assert_eq!(
+        fs::read_to_string(&path).expect("the file"),
+        "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n\
+         1.000000,crash,1,,,0,3000,1.000000,,,\n\
+         2.000000,node_up,1,,,0,5000,,7.000000,,\n\
+         3.000000,uplink_down,4,,,0,,,,,placeholder\n"
     );
 }
 

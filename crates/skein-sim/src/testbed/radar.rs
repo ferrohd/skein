@@ -16,18 +16,18 @@ use super::plan::Radio;
 use super::ports::{FileAction, PortError, Radar};
 
 /// Where simhost mounts debugfs (systemd's `sys-kernel-debug.mount`).
-pub const DEBUGFS: &str = "/sys/kernel/debug";
+pub(crate) const DEBUGFS: &str = "/sys/kernel/debug";
 
 /// The radar port: hwsim's debugfs under `root`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HwsimDebugfs {
+pub(crate) struct HwsimDebugfs {
     root: PathBuf,
 }
 
 impl HwsimDebugfs {
     /// hwsim's files in the debugfs mounted at `root`.
     #[must_use]
-    pub fn new(root: &Path) -> Self {
+    pub(crate) fn new(root: &Path) -> Self {
         Self {
             root: root.to_owned(),
         }
@@ -56,7 +56,7 @@ impl Radar for HwsimDebugfs {
 
 #[cfg(test)]
 mod tests {
-    use skein_common::config::NodeId;
+    use skein_common::identity::NodeId;
     use skein_common::regulatory::Band;
 
     use super::*;

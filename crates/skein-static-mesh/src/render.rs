@@ -8,7 +8,7 @@
 use std::fmt::{self, Write as _};
 
 use skein_common::config::BandPlan;
-use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole};
+use skein_common::identity::{MacAddress, MacRole};
 use skein_common::regulatory::{Band, Khz, LinkSecurity};
 
 use crate::radios::WiphyName;
@@ -45,10 +45,7 @@ impl<'a> RunningBand<'a> {
     /// Its address, which is also its radio's permanent address in the simulator (04 §9,
     /// ADR-093).
     pub(crate) const fn address(&self) -> MacAddress {
-        self.0.node_id().mac(match self.band() {
-            Band::Mesh24 => MacRole::Mesh24,
-            Band::Mesh5 => MacRole::Mesh5,
-        })
+        self.0.mac()
     }
 
     /// The mesh's frequency.
@@ -169,12 +166,7 @@ impl fmt::Display for SetupEnv<'_> {
         let node = first.0.node_id();
         writeln!(f, "MESH_MTU={MESH_MTU}")?;
         writeln!(f, "BRIDGE_MAC={}", node.mac(MacRole::Bridge))?;
-        writeln!(
-            f,
-            "BRIDGE_ADDRESS={}/{}",
-            node.management_ip(),
-            MESH_SUBNET.prefix_length()
-        )
+        writeln!(f, "BRIDGE_ADDRESS={}", node.bridge_address())
     }
 }
 

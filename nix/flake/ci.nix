@@ -60,6 +60,7 @@ in
         "docs-links"
         "reuse"
         "wpa-supplicant-patches"
+        "netlink-numbers"
       ];
       builtHere = name: check: primary || !(needsKvm check || lib.elem name archIndependent);
       # batman-adv & co. are checks so that `nix flake check` builds them; CI builds them as packages.

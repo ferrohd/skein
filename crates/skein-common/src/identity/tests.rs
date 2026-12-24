@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of node identity and addressing: the 04 §9 address plan, the deterministic MACs, and the
+//! Tests of node identity and addressing: the 04 §9 address plan, the deterministic MACs, the
 //! `node-id-v1` suggestion against golden vectors from the independent Python reference
-//! (`tools/node-id-reference`, kept current by `checks.rust-fixtures`).
+//! (`tools/node-id-reference`, kept current by `checks.rust-fixtures`), and the mesh name.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -14,8 +14,8 @@ use serde_json::Value as Json;
 use strum::VariantArray;
 
 use super::*;
-
-const VECTORS: &str = include_str!("../../tests/fixtures/node-id-v1.json");
+use crate::fixtures::NODE_ID_V1_JSON;
+use crate::regulatory::Band;
 
 fn node(n: u8) -> NodeId {
     NodeId::new(n).expect("test node ID in range")
@@ -75,6 +75,20 @@ fn the_address_plan_matches_04_section_9() {
     }
     assert_eq!(MESH_SUBNET.to_string(), "10.73.0.0/16");
     assert_eq!(SERVICE_IP, Ipv4Addr::new(10, 73, 255, 254));
+}
+
+#[test]
+fn the_bridge_has_the_management_address_with_the_mesh_subnets_prefix() {
+    for (n, text) in [
+        (1, "10.73.1.1/16"),
+        (7, "10.73.7.1/16"),
+        (254, "10.73.254.1/16"),
+    ] {
+        let bridge = node(n).bridge_address();
+        assert_eq!(bridge.to_string(), text, "N = {n}");
+        assert_eq!(bridge.address(), node(n).management_ip(), "N = {n}");
+        assert_eq!(bridge.prefix_length(), 16, "N = {n}");
+    }
 }
 
 #[test]
@@ -214,6 +228,32 @@ fn foreign_macs_do_not_decode() {
 }
 
 #[test]
+fn each_band_has_its_mesh_role_and_only_the_mesh_roles_have_a_band() {
+    for (role, band) in [
+        (MacRole::Mesh24, Some(Band::Mesh24)),
+        (MacRole::Mesh5, Some(Band::Mesh5)),
+        (MacRole::Bridge, None),
+        (MacRole::UsbDevice, None),
+        (MacRole::UsbHostFallback, None),
+    ] {
+        assert_eq!(role.band(), band, "{role:?}");
+        if let Some(band) = band {
+            assert_eq!(MacRole::mesh(band), role, "{band}");
+        }
+    }
+    for (band, text) in [
+        (Band::Mesh24, "02:73:00:2a:00:24"),
+        (Band::Mesh5, "02:73:00:2a:00:05"),
+    ] {
+        assert_eq!(
+            node(0x2a).mac(MacRole::mesh(band)).to_string(),
+            text,
+            "{band}"
+        );
+    }
+}
+
+#[test]
 fn only_mesh_macs_name_an_originator() {
     let id = node(9);
     for &role in MacRole::VARIANTS {
@@ -324,7 +364,7 @@ fn soc_uids_are_never_empty() {
 
 #[test]
 fn golden_vectors_of_the_python_reference_match() {
-    let vectors: Json = serde_json::from_str(VECTORS).expect("fixture is JSON");
+    let vectors: Json = serde_json::from_str(NODE_ID_V1_JSON).expect("fixture is JSON");
     assert_eq!(vectors["algorithm"], "node-id-v1");
     let cases = vectors["cases"].as_array().expect("cases");
     let mut ends = BTreeSet::new();
@@ -370,6 +410,24 @@ fn suggestions_are_uniform_over_many_machine_ids() {
         .map(|&c| (f64::from(c) - expected).powi(2) / expected)
         .sum();
     assert!(chi2 < CHI2_CRITICAL_DF253, "χ² = {chi2:.1}");
+}
+
+#[test]
+fn mesh_name_limit_leaves_room_for_the_prefix() {
+    let longest = "a".repeat(26);
+    let name = MeshName::try_from(longest).expect("26 bytes is allowed");
+    assert_eq!(name.mesh_id().as_bytes().len(), 32);
+    assert!(MeshName::try_from("a".repeat(27)).is_err());
+    // Multi-byte UTF-8 counts in bytes: 13 × "é" (2 bytes each) = 26 bytes.
+    assert!(MeshName::try_from("é".repeat(13)).is_ok());
+    assert!(MeshName::try_from("é".repeat(14)).is_err());
+}
+
+#[test]
+fn the_nfc_and_nfd_forms_of_one_name_are_different_meshes() {
+    let nfc = MeshName::try_from("caf\u{E9}".to_owned()).expect("NFC is accepted");
+    let nfd = MeshName::try_from("cafe\u{301}".to_owned()).expect("NFD is accepted");
+    assert_ne!(nfc.mesh_id(), nfd.mesh_id());
 }
 
 proptest! {

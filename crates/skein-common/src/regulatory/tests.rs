@@ -12,13 +12,12 @@ use serde_json::{Value, json};
 use strum::VariantArray;
 
 use super::*;
+use crate::fixtures::PROFILES_JSON;
 use crate::name::assert_text_forms;
 use crate::units::Dbm;
 
-const FIXTURE: &str = include_str!("../../tests/fixtures/profiles.json");
-
 fn fixture() -> Value {
-    serde_json::from_str(FIXTURE).expect("fixture is JSON")
+    serde_json::from_str(PROFILES_JSON).expect("fixture is JSON")
 }
 
 /// The fixture with the value at `pointer` (JSON pointer) replaced.
@@ -63,7 +62,7 @@ fn etsi(shipped: &ShippedProfiles) -> &Profile {
 // Expected values are the ones written in 05 §2.1 and §3, not taken from the Nix data.
 #[test]
 fn shipped_etsi_has_the_values_of_the_plan() {
-    let shipped = ShippedProfiles::from_json(FIXTURE).expect("the shipped profiles parse");
+    let shipped = ShippedProfiles::from_json(PROFILES_JSON).expect("the shipped profiles parse");
     let p = etsi(&shipped);
 
     assert_eq!(p.regdomain().as_str(), "IT");
@@ -139,7 +138,7 @@ fn shipped_etsi_has_the_values_of_the_plan() {
 
 #[test]
 fn the_shipped_set_is_closed() {
-    let shipped = ShippedProfiles::from_json(FIXTURE).expect("the shipped profiles parse");
+    let shipped = ShippedProfiles::from_json(PROFILES_JSON).expect("the shipped profiles parse");
     assert_eq!(
         shipped.iter().map(|(name, _)| name).collect::<Vec<_>>(),
         [ProfileName::Etsi]

@@ -38,16 +38,14 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
             receiver: node(4),
             seq: 0,
             bytes: 64,
-            sent: None,
         },
         Row::Datagram {
             t: Duration::from_nanos(10_000_123_456),
-            event: DatagramEvent::Received,
+            event: DatagramEvent::Received { sent: ms(10_000) },
             sender: node(1),
             receiver: node(4),
             seq: 0,
             bytes: 64,
-            sent: Some(ms(10_000)),
         },
     ] {
         rows.send(0, row).await.expect("taken");
@@ -59,24 +57,18 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
             event: StreamEvent::Connected,
             sender: node(4),
             receiver: node(1),
-            bytes: None,
-            reason: None,
         },
         Row::Stream {
             t: ms(2500),
-            event: StreamEvent::Received,
+            event: StreamEvent::Received { bytes: 1_250_000 },
             sender: node(4),
             receiver: node(1),
-            bytes: Some(1_250_000),
-            reason: None,
         },
         Row::Stream {
             t: ms(3000),
-            event: StreamEvent::Closed,
+            event: StreamEvent::Closed(CloseReason::Reset),
             sender: node(4),
             receiver: node(1),
-            bytes: None,
-            reason: Some("reset"),
         },
     ] {
         rows.send(1, row).await.expect("taken");
@@ -131,6 +123,21 @@ fn a_file_that_exists_is_never_written_over() {
 
 #[test]
 fn every_event_is_read_by_its_name_and_written_with_it() {
-    skein_common::name::assert_text_forms::<DatagramEvent>(&["sent", "received"]);
-    skein_common::name::assert_text_forms::<StreamEvent>(&["connected", "received", "closed"]);
+    skein_common::name::assert_text_forms::<DatagramEventKind>(&["sent", "received"]);
+    skein_common::name::assert_text_forms::<StreamEventKind>(&["connected", "received", "closed"]);
+}
+
+#[test]
+fn every_close_reason_is_read_by_its_name_and_written_with_it() {
+    skein_common::name::assert_text_forms::<CloseReason>(&[
+        "flow-ended",
+        "reset",
+        "aborted",
+        "broken-pipe",
+        "timed-out",
+        "host-unreachable",
+        "network-unreachable",
+        "closed-by-peer",
+        "io-error",
+    ]);
 }

@@ -1,0 +1,341 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Traffic (08 §2.4, ADR-092, ADR-110): which flows run, between which nodes, under which name and
+//! when. Flows that start on an end-user device run in its namespace (08 §2.1), so their nodes
+//! need an `eud`. The generators (S2.10) add each kind's rates, sizes and timing: `probe` and
+//! `bulk` have theirs; `ptt` its bursts.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::time::Duration;
+
+use skein_common::identity::NodeId;
+
+use super::values::{DatagramSize, FlowName, PROBE_SIZE, Talkgroup, TrafficKind};
+use crate::units::{PositiveSeconds, Rate};
+
+pub(super) mod check;
+
+/// How often a probe sends: 50 packets a second (T3, 08 §3), one every 20 ms.
+pub const PROBE_INTERVAL: Duration = Duration::from_millis(20);
+
+/// When a flow runs (ADR-110): from `start`, for a time or until the end of the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlowWindow {
+    start: Duration,
+    length: FlowLength,
+}
+
+/// How long a flow runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FlowLength {
+    /// Until the end of the run.
+    UntilTheEnd,
+    /// For this long, or until the end of the run if that comes first.
+    For(PositiveSeconds),
+}
+
+impl FlowWindow {
+    /// From `start` for `length`.
+    #[must_use]
+    pub(crate) const fn new(start: Duration, length: FlowLength) -> Self {
+        Self { start, length }
+    }
+
+    /// When the flow starts, from the start of the run.
+    #[must_use]
+    pub const fn start(self) -> Duration {
+        self.start
+    }
+
+    /// When it ends in a run of `duration`: after its length, or with the run.
+    #[must_use]
+    pub fn end(self, duration: Duration) -> Duration {
+        match self.length {
+            FlowLength::UntilTheEnd => duration,
+            FlowLength::For(length) => self.start.saturating_add(length.get()).min(duration),
+        }
+    }
+}
+
+/// Nothing for a whole run; otherwise when it starts and how long it lasts.
+impl fmt::Display for FlowWindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.start.is_zero() {
+            write!(f, ", from {} s", self.start.as_secs_f64())?;
+        }
+        match (self.start.is_zero(), self.length) {
+            (_, FlowLength::UntilTheEnd) => Ok(()),
+            (true, FlowLength::For(length)) => write!(f, ", for {} s", length.get().as_secs_f64()),
+            (false, FlowLength::For(length)) => write!(f, " for {} s", length.get().as_secs_f64()),
+        }
+    }
+}
+
+/// A flow of a run: what runs, under which name, and when (ADR-110).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Flow {
+    name: FlowName,
+    window: FlowWindow,
+    traffic: Traffic,
+}
+
+impl Flow {
+    /// Its name, unique in the scenario.
+    #[must_use]
+    pub const fn name(&self) -> &FlowName {
+        &self.name
+    }
+
+    /// When it runs.
+    #[must_use]
+    pub const fn window(&self) -> FlowWindow {
+        self.window
+    }
+
+    /// What runs.
+    #[must_use]
+    pub const fn traffic(&self) -> &Traffic {
+        &self.traffic
+    }
+}
+
+impl fmt::Display for Flow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}{}", self.name, self.traffic, self.window)
+    }
+}
+
+/// What a bulk flow sends (ADR-110).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BulkLoad {
+    /// TCP, as fast as it goes, or no faster than `cap`.
+    Tcp {
+        /// The most it sends, if capped.
+        cap: Option<Rate>,
+    },
+    /// UDP datagrams of `size` at `rate`.
+    Udp {
+        /// The rate of its payload.
+        rate: Rate,
+        /// Each datagram's payload.
+        size: DatagramSize,
+    },
+}
+
+// A rate is finite (`Rate`), so the load is equal to itself.
+impl Eq for BulkLoad {}
+
+impl fmt::Display for BulkLoad {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tcp { cap: None } => f.write_str("tcp"),
+            Self::Tcp { cap: Some(cap) } => write!(f, "tcp at most {cap}"),
+            Self::Udp { rate, size } => write!(f, "udp {rate} in datagrams of {size}"),
+        }
+    }
+}
+
+/// Distinct nodes, at least one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeSet(BTreeSet<NodeId>);
+
+impl fmt::Display for NodeSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, node) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{node}")?;
+        }
+        Ok(())
+    }
+}
+
+/// How a PTT flow talks: bursts of `burst`, one starting every `every`, which is longer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PttTiming {
+    burst: PositiveSeconds,
+    every: PositiveSeconds,
+}
+
+impl PttTiming {
+    /// Bursts of `burst` every `every`; `None` unless the burst is the shorter.
+    #[must_use]
+    pub(crate) fn new(burst: PositiveSeconds, every: PositiveSeconds) -> Option<Self> {
+        (burst < every).then_some(Self { burst, every })
+    }
+
+    /// How long each burst lasts.
+    #[must_use]
+    pub(crate) const fn burst(self) -> Duration {
+        self.burst.get()
+    }
+
+    /// How often a burst starts.
+    #[must_use]
+    pub(crate) const fn every(self) -> Duration {
+        self.every.get()
+    }
+}
+
+/// A flow from one node's EUD to another's: two different nodes, in this direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Directed {
+    from: NodeId,
+    to: NodeId,
+}
+
+impl Directed {
+    /// From `from` to `to`; `None` if they are the same node.
+    #[must_use]
+    pub(crate) fn new(from: NodeId, to: NodeId) -> Option<Self> {
+        (from != to).then_some(Self { from, to })
+    }
+
+    /// The sending end.
+    #[must_use]
+    pub const fn sender(self) -> NodeId {
+        self.from
+    }
+
+    /// The receiving end.
+    #[must_use]
+    pub const fn receiver(self) -> NodeId {
+        self.to
+    }
+}
+
+impl fmt::Display for Directed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "from node {} to node {}", self.from, self.to)
+    }
+}
+
+/// TCP + TLS sessions (T25): to another node's EUD, or to the internet through a gateway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsSessions {
+    /// Between two EUDs.
+    ToNode(Directed),
+    /// To the TLS test server of the "internet" namespace (08 §2.1).
+    ToInternet {
+        /// The client.
+        from: NodeId,
+    },
+}
+
+impl fmt::Display for TlsSessions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ToNode(directed) => write!(f, "{directed}"),
+            Self::ToInternet { from } => write!(f, "from node {from} to the internet"),
+        }
+    }
+}
+
+/// What a flow sends, between which nodes. Each kind's rates, sizes and timing arrive with its
+/// generator (S2.10a: `probe`, `bulk`; S2.10b: `cot`, `geochat`, `ptt`; S2.10c: `tcp_tls`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Traffic {
+    /// Voice bursts on a talkgroup, the talkers taking turns (pttd's `POST /ptt` test hook, 07 §7).
+    Ptt {
+        /// The talkgroup.
+        talkgroup: Talkgroup,
+        /// Who talks.
+        talkers: NodeSet,
+        /// How long and how often.
+        timing: PttTiming,
+    },
+    /// CoT situational awareness from these nodes' EUDs.
+    Cot {
+        /// The senders.
+        from: NodeSet,
+    },
+    /// `GeoChat` messages from these nodes' EUDs.
+    Geochat {
+        /// The senders.
+        from: NodeSet,
+    },
+    /// The node's camera (videod; `videotestsrc` in the simulator).
+    VideoSource {
+        /// The node.
+        node: NodeId,
+    },
+    /// A node's EUD opens `rtsp://10.73.255.254:8554/skein-<source>` (07 §7.2).
+    VideoSubscribe {
+        /// The viewer.
+        node: NodeId,
+        /// The node whose camera it watches.
+        source: NodeId,
+    },
+    /// Bulk data from one EUD to another.
+    Bulk {
+        /// Between which EUDs.
+        directed: Directed,
+        /// What it sends.
+        load: BulkLoad,
+    },
+    /// An EUD's internet traffic through a gateway.
+    Internet {
+        /// The sender.
+        from: NodeId,
+    },
+    /// TCP + TLS sessions (T25).
+    TcpTls(TlsSessions),
+    /// [`PROBE_SIZE`] datagrams every [`PROBE_INTERVAL`] from one EUD to another, whose gaps show
+    /// a reroute (T3).
+    Probe(Directed),
+}
+
+impl Traffic {
+    /// The flow's kind.
+    #[must_use]
+    pub const fn kind(&self) -> TrafficKind {
+        match self {
+            Self::Ptt { .. } => TrafficKind::Ptt,
+            Self::Cot { .. } => TrafficKind::Cot,
+            Self::Geochat { .. } => TrafficKind::Geochat,
+            Self::VideoSource { .. } => TrafficKind::VideoSource,
+            Self::VideoSubscribe { .. } => TrafficKind::VideoSubscribe,
+            Self::Bulk { .. } => TrafficKind::Bulk,
+            Self::Internet { .. } => TrafficKind::Internet,
+            Self::TcpTls(_) => TrafficKind::TcpTls,
+            Self::Probe(_) => TrafficKind::Probe,
+        }
+    }
+}
+
+impl fmt::Display for Traffic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.kind();
+        match self {
+            Self::Ptt {
+                talkgroup,
+                talkers,
+                timing,
+            } => write!(
+                f,
+                "{kind} on {talkgroup}: talkers {talkers}, {} s every {} s",
+                timing.burst().as_secs_f64(),
+                timing.every().as_secs_f64()
+            ),
+            Self::Cot { from } | Self::Geochat { from } => write!(f, "{kind} from {from}"),
+            Self::VideoSource { node } => write!(f, "{kind} on node {node}"),
+            Self::VideoSubscribe { node, source } => {
+                write!(f, "{kind}: node {node} watches node {source}")
+            }
+            Self::Bulk { directed, load } => write!(f, "{kind} {directed}, {load}"),
+            Self::Internet { from } => write!(f, "{kind} from node {from}"),
+            Self::TcpTls(sessions) => write!(f, "{kind} {sessions}"),
+            Self::Probe(directed) => write!(
+                f,
+                "{kind} {directed}, {PROBE_SIZE} every {} ms",
+                PROBE_INTERVAL.as_millis()
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

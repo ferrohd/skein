@@ -14,11 +14,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use skein_common::identity::MacAddress;
+use skein_sim_model::link::Snr;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
-
-use crate::link::Snr;
 
 /// `WSERVER_ONE_WAY_SNR_UPDATE_REQUEST_TYPE` (patch 0001).
 const ONE_WAY_SNR_UPDATE_REQUEST: u8 = 25;
@@ -38,19 +37,19 @@ const WRONG_MODE: u8 = 3;
 
 /// One direction of a link in wmediumd: frames from `from`'s station to `to`'s get `snr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SnrUpdate {
+pub(crate) struct SnrUpdate {
     /// The transmitting station: a radio's 04 §9 MAC.
-    pub from: MacAddress,
+    pub(crate) from: MacAddress,
     /// The receiving station.
-    pub to: MacAddress,
+    pub(crate) to: MacAddress,
     /// The SNR over 20 MHz (ADR-087).
-    pub snr: Snr,
+    pub(crate) snr: Snr,
 }
 
 impl SnrUpdate {
     /// The request.
     #[must_use]
-    pub fn request(&self) -> [u8; REQUEST_LEN] {
+    pub(crate) fn request(&self) -> [u8; REQUEST_LEN] {
         let mut bytes = [0_u8; REQUEST_LEN];
         bytes[0] = ONE_WAY_SNR_UPDATE_REQUEST;
         bytes[1..7].copy_from_slice(&self.from.octets());
@@ -106,7 +105,7 @@ pub enum WserverError {
 impl WserverError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::StationNotFound => "wserver-station-not-found",
             Self::WrongMode => "wserver-wrong-mode",
@@ -119,7 +118,7 @@ impl WserverError {
 
 /// A connection to wmediumd's wserver socket that sends updates, each waiting for its reply.
 #[derive(Debug)]
-pub struct Wserver {
+pub(crate) struct Wserver {
     socket: PathBuf,
     stream: UnixStream,
 }
@@ -129,7 +128,7 @@ impl Wserver {
     ///
     /// # Errors
     /// [`WserverError::Io`] when it cannot.
-    pub async fn connect(socket: &Path) -> Result<Self, WserverError> {
+    pub(crate) async fn connect(socket: &Path) -> Result<Self, WserverError> {
         let stream = UnixStream::connect(socket)
             .await
             .map_err(|source| WserverError::Io {
@@ -155,7 +154,7 @@ impl Wserver {
     ///
     /// # Errors
     /// [`WserverError`] at the first update wmediumd does not take, or when the connection fails.
-    pub async fn send(&mut self, updates: &[SnrUpdate]) -> Result<(), WserverError> {
+    pub(crate) async fn send(&mut self, updates: &[SnrUpdate]) -> Result<(), WserverError> {
         for update in updates {
             let request = update.request();
             let mut reply = [0_u8; REPLY_LEN];

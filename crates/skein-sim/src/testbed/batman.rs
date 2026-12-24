@@ -3,14 +3,18 @@
 
 //! batman-adv over generic netlink (07 §6.2, ADR-111): the best route to each originator and the
 //! neighbours of a mesh interface, read-only. The numbers are those of batman-adv's
-//! `include/uapi/linux/batman_adv.h` (the pinned 2026.4, checked by compiling against it). Skein
-//! runs `BATMAN_V` (04 §5): a throughput is batman's estimate, which it keeps in multiples of
-//! 100 kbit/s and puts in its replies in kbit/s (`batadv_v_neigh_dump_neigh`,
-//! `batadv_v_orig_dump_subentry`: `throughput * 100`). A reply is checked once, here, and becomes
-//! typed values; a hard interface's name is a band's, as Skein names its mesh interfaces (07,
-//! ADR-085).
+//! `include/uapi/linux/batman_adv.h`, asserted against the pinned release's by
+//! `checks.netlink-numbers`. Skein runs `BATMAN_V` (04 §5): a throughput is batman's estimate,
+//! which it keeps in multiples of 100 kbit/s and puts in its replies in kbit/s
+//! (`batadv_v_neigh_dump_neigh`, `batadv_v_orig_dump_subentry`: `throughput * 100`). A reply is
+//! checked once, here, and becomes typed values; a hard interface's name is a band's, as Skein
+//! names its mesh interfaces (07, ADR-085).
 //!
 //! This module becomes a crate of its own when the first daemon needs batman-adv's netlink too.
+
+// Production code reads the kernel's replies with checked access; a test's out-of-range index is
+// its failure report.
+#![cfg_attr(not(test), warn(clippy::indexing_slicing))]
 
 use std::time::Duration;
 
@@ -54,48 +58,49 @@ impl Family for Batadv {
 
 /// A throughput as batman estimates it, in kbit/s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Throughput(u32);
+pub(crate) struct Throughput(u32);
 
 impl Throughput {
     /// From batman's value, in kbit/s.
+    #[cfg(test)]
     #[must_use]
-    pub const fn from_kbps(kbps: u32) -> Self {
+    pub(crate) const fn from_kbps(kbps: u32) -> Self {
         Self(kbps)
     }
 
     /// In kbit/s.
     #[must_use]
-    pub const fn kbps(self) -> u32 {
+    pub(crate) const fn kbps(self) -> u32 {
         self.0
     }
 }
 
 /// The best route to an originator: through which neighbour, out of which band's interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Route {
+pub(crate) struct Route {
     /// The originator: a node's primary address.
-    pub originator: MacAddress,
+    pub(crate) originator: MacAddress,
     /// The neighbour it goes through.
-    pub next_hop: MacAddress,
+    pub(crate) next_hop: MacAddress,
     /// The interface it goes out of.
-    pub band: Band,
+    pub(crate) band: Band,
     /// batman's estimate of its throughput.
-    pub throughput: Throughput,
+    pub(crate) throughput: Throughput,
     /// How long ago the originator was last heard through this neighbour.
-    pub last_seen: Duration,
+    pub(crate) last_seen: Duration,
 }
 
 /// A neighbour batman hears (ELP), on one interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Neighbour {
+pub(crate) struct Neighbour {
     /// Its address on that band.
-    pub address: MacAddress,
+    pub(crate) address: MacAddress,
     /// The interface it is heard on.
-    pub band: Band,
+    pub(crate) band: Band,
     /// batman's estimate of the throughput to it.
-    pub throughput: Throughput,
+    pub(crate) throughput: Throughput,
     /// How long ago it was last heard.
-    pub last_seen: Duration,
+    pub(crate) last_seen: Duration,
 }
 
 /// `BATADV_CMD_GET_ORIGINATORS` of the mesh interface at `mesh` (a dump).
@@ -152,7 +157,7 @@ pub(super) fn neighbours_of(replies: &[Message<Batadv>]) -> Result<Vec<Neighbour
 
 /// Why a batman-adv reply is not what the request asked for.
 #[derive(Debug, Error)]
-pub enum BatmanError {
+pub(crate) enum BatmanError {
     /// A reply that lacks something, or holds it in another form.
     #[error("batman-adv's reply")]
     Reply(#[from] ReplyError),
@@ -164,7 +169,7 @@ pub enum BatmanError {
 impl BatmanError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Reply(_) => "batman-reply",
             Self::Interface(_) => "batman-interface-unknown",

@@ -24,34 +24,34 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use skein_common::identity::{MacAddress, MacParseError, MacRole};
-use skein_common::regulatory::Band;
+use skein_common::identity::{MacAddress, MacParseError};
 use thiserror::Error;
 use tokio::time::Instant;
 
 use super::ccmp::{self, KeyId, Nonce, NotAKey, TemporalKey};
-use super::payload::{self, Body, DataFrame, Payload};
+use super::frame::{Body, DataFrame};
+use super::payload::{self, Payload};
 use crate::testbed::plan::Radio;
 
 /// CCMP-128's cipher suite as debugfs's `algorithm` writes it: OUI 00-0f-ac, type 4 (Table 9-180).
 const CCMP_128: &str = "00-0f-ac:4";
 /// How soon a radio's keys are read again when none of them opens one of its frames: soon enough
 /// for a new peering's first frames, seldom enough that a radio without keys costs little.
-pub const REREAD_AFTER: Duration = Duration::from_millis(100);
+pub(crate) const REREAD_AFTER: Duration = Duration::from_millis(100);
 
 /// A radio's CCMP-128 key.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstalledKey {
+pub(crate) struct InstalledKey {
     /// Its ID.
-    pub id: KeyId,
+    pub(crate) id: KeyId,
     /// The peer of a station's key; `None` for the radio's own group key.
-    pub peer: Option<MacAddress>,
+    pub(crate) peer: Option<MacAddress>,
     /// The key.
-    pub key: TemporalKey,
+    pub(crate) key: TemporalKey,
 }
 
 /// The radios' keys (ADR-113).
-pub trait InstalledKeys {
+pub(crate) trait InstalledKeys {
     /// `radio`'s CCMP-128 keys, as they are now.
     fn keys(
         &self,
@@ -61,7 +61,7 @@ pub trait InstalledKeys {
 
 /// A radio's keys that cannot be read.
 #[derive(Debug, Error)]
-pub enum KeysError {
+pub(crate) enum KeysError {
     /// A directory or file of debugfs that cannot be read.
     #[error("reading {}", path.display())]
     Read {
@@ -105,7 +105,7 @@ pub enum KeysError {
 impl KeysError {
     /// A stable label for logs.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Read { .. } => "keys-read",
             Self::Key { .. } => "keys-key",
@@ -118,14 +118,14 @@ impl KeysError {
 
 /// The keys in mac80211's debugfs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DebugfsKeys {
+pub(crate) struct DebugfsKeys {
     root: PathBuf,
 }
 
 impl DebugfsKeys {
     /// The keys in the debugfs mounted at `root`.
     #[must_use]
-    pub fn new(root: &Path) -> Self {
+    pub(crate) fn new(root: &Path) -> Self {
         Self {
             root: root.to_owned(),
         }
@@ -211,7 +211,7 @@ fn read_key(dir: &Path) -> Result<Option<InstalledKey>, KeysError> {
 
 /// A protected frame that no key opens.
 #[derive(Debug, Error)]
-pub enum Unopened {
+pub(crate) enum Unopened {
     /// Its transmitter is no node's radio.
     #[error("{0} is no node's radio")]
     NoRadio(MacAddress),
@@ -236,7 +236,7 @@ pub enum Unopened {
 impl Unopened {
     /// A stable label for logs.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::NoRadio(_) => "key-no-radio",
             Self::NoKey { .. } => "key-missing",
@@ -248,7 +248,7 @@ impl Unopened {
 
 /// The radios' keys as last read, and when.
 #[derive(Debug)]
-pub struct KeyRing<K> {
+pub(crate) struct KeyRing<K> {
     port: K,
     radios: HashMap<Radio, Read>,
 }
@@ -262,7 +262,7 @@ struct Read {
 impl<K: InstalledKeys> KeyRing<K> {
     /// None read yet, from `port`.
     #[must_use]
-    pub fn new(port: K) -> Self {
+    pub(crate) fn new(port: K) -> Self {
         Self {
             port,
             radios: HashMap::new(),
@@ -274,7 +274,11 @@ impl<K: InstalledKeys> KeyRing<K> {
     ///
     /// # Errors
     /// [`Unopened`] for a protected frame no key of its transmitter opens.
-    pub async fn open(&mut self, frame: &DataFrame<'_>, now: Instant) -> Result<Payload, Unopened> {
+    pub(crate) async fn open(
+        &mut self,
+        frame: &DataFrame<'_>,
+        now: Instant,
+    ) -> Result<Payload, Unopened> {
         let (ccmp, ciphertext) = match frame.body {
             // Not a mesh frame's start: nothing batman-adv sent.
             Body::Clear(plain) => {
@@ -330,12 +334,7 @@ impl<K: InstalledKeys> KeyRing<K> {
         nonce: Nonce,
         ciphertext: &[u8],
     ) -> Result<Payload, Unopened> {
-        let group = frame
-            .receiver
-            .octets()
-            .first()
-            .is_some_and(|first| first & 1 != 0);
-        let peer = (!group).then_some(frame.receiver);
+        let peer = (!frame.receiver.is_multicast()).then_some(frame.receiver);
         let mut candidates = self
             .radios
             .get(&radio)
@@ -362,12 +361,7 @@ impl<K: InstalledKeys> KeyRing<K> {
 /// The radio whose permanent address is `address` (04 §9, ADR-093).
 fn radio_of(address: MacAddress) -> Option<Radio> {
     let (node, role) = address.decode()?;
-    let band = match role {
-        MacRole::Mesh24 => Band::Mesh24,
-        MacRole::Mesh5 => Band::Mesh5,
-        MacRole::Bridge | MacRole::UsbDevice | MacRole::UsbHostFallback => return None,
-    };
-    Some(Radio::new(node, band))
+    Some(Radio::new(node, role.band()?))
 }
 
 #[cfg(test)]

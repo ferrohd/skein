@@ -25,7 +25,7 @@ strum.workspace = true
 vec1.workspace = true
 
 [features]
-# Test helpers for other crates' tests: `name::assert_text_forms`.
+# Test helpers for other crates' tests: `name::assert_text_forms`, the fixtures in `fixtures`.
 test-util = []
 
 [dev-dependencies]

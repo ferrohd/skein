@@ -9,21 +9,19 @@
 //! asked. A mesh interface or a wireless interface that is not there (`ENODEV`) is a node that is
 //! off or booting: no rows, not a failure.
 
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use futures::TryStreamExt as _;
 use genetlink::GenetlinkHandle;
-use nix::sched::{CloneFlags, setns};
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use tokio::task::JoinHandle;
 use wl_nl80211::Nl80211Handle;
 
 use super::{Interface, NodeState, NodeStates, ScrapeError, Station, nl80211};
 use crate::testbed::batman::{self, Neighbour, Route};
 use crate::testbed::genl;
-use crate::testbed::netns::on_own_thread;
+use crate::testbed::netns::{Entrance, in_netns};
 use crate::testbed::plan::Netns;
 use crate::testbed::ports::{NetlinkSocket, PortError};
 
@@ -65,15 +63,11 @@ impl NodeStates for NetnsStates {
     type State = NetnsState;
 
     async fn open(&self, node: NodeId) -> Result<NetnsState, PortError> {
-        let netns = Netns::Node(node);
-        let path = self.dir.join(netns.to_string());
-        let entered = move |source| PortError::Enter { netns, source };
-        let runtime = tokio::runtime::Handle::current();
-        let (route, generic) = on_own_thread(format!("netns {netns}"), move || {
-            let file = File::open(&path).map_err(entered)?;
-            setns(&file, CloneFlags::CLONE_NEWNET).map_err(|errno| entered(errno.into()))?;
-            // The sockets register with the runtime's reactor.
-            let _entered = runtime.enter();
+        let entrance = Entrance::Named {
+            dir: &self.dir,
+            netns: Netns::Node(node),
+        };
+        let (route, generic) = in_netns(entrance, || {
             let route = rtnetlink::new_connection()
                 .map_err(|e| PortError::Socket(NetlinkSocket::Route, e))?;
             let generic = genetlink::new_connection()

@@ -24,8 +24,11 @@
 //! [`ThreadedAirtime`] runs on a thread of its own, with a runtime of its own, as the flows and the
 //! metrics.
 
+// Production code reads untrusted bytes with checked access; a test's out-of-range index is its
+// failure report.
+#![cfg_attr(not(test), warn(clippy::indexing_slicing))]
+
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 use std::fs;
 use std::future::{self, Future};
 use std::io;
@@ -33,31 +36,30 @@ use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
 use thiserror::Error;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing::warn;
 
 use self::account::{Mismatch, Seconds};
-use self::frame::{Category, Kind, ShortFrame};
+use self::frame::{Category, DataFrame, Kind, NoDataHeader, ShortFrame};
 use self::keys::{InstalledKeys, KeyRing, Unopened};
-use self::payload::{DataFrame, NoDataHeader};
 use self::phy::{BasicRates, UnknownBasicRate};
-use self::record::{RecordError, Transmission};
+use self::record::{MAX_RECORD, RecordError, Transmission};
 use self::rows::Rows;
 use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
-use super::recorder::{Recorder, Stop, ThreadFailure, Threaded, WorkError};
+use super::recorder::{ByKind, Counted, Recorder, Stop, ThreadFailure, Threaded, WorkError};
 use crate::output::RunDir;
 
-pub mod account;
-pub mod ccmp;
-pub mod frame;
-pub mod keys;
-pub mod payload;
-pub mod phy;
-pub mod record;
+pub(crate) mod account;
+pub(crate) mod ccmp;
+pub(crate) mod frame;
+pub(crate) mod keys;
+pub(crate) mod payload;
+pub(crate) mod phy;
+pub(crate) mod record;
 #[cfg(test)]
 mod recorded;
 mod rows;
@@ -65,23 +67,23 @@ mod rows;
 mod testing;
 
 /// Where simhost's wmediumd sends its frame records (`-f`, `nix/modules/simhost.nix`).
-pub const WMEDIUMD_FRAMES: &str = "/run/wmediumd/frames.sock";
+pub(crate) const WMEDIUMD_FRAMES: &str = "/run/wmediumd/frames.sock";
 /// How often the ready seconds are written.
 const PERIOD: Duration = Duration::from_secs(1);
 /// How often problems are logged, by kind, in periods.
 const PROBLEMS_LOGGED_EVERY: u32 = 60;
-/// A buffer above any record: 48 + 4 · 8 + 512 bytes (`frames.h`). A longer datagram is cut, and
-/// refused.
-const DATAGRAM: usize = 1024;
+/// A buffer a byte longer than the longest record: a longer datagram, which `recv` cuts to the
+/// buffer, is refused for its length.
+const DATAGRAM: usize = MAX_RECORD + 1;
 
 /// Each node's basic rates on each band: those its ACKs go at.
-pub type BasicRatesOf = BTreeMap<(NodeId, Band), BasicRates>;
+pub(crate) type BasicRatesOf = BTreeMap<(NodeId, Band), BasicRates>;
 
 /// The run's airtime on a thread of its own, with a runtime of its own (ADR-112): wmediumd's
 /// records received at `socket`, the rows written into the run's directory, the radios' keys
 /// from `K`.
 #[derive(Debug)]
-pub struct ThreadedAirtime<K> {
+pub(crate) struct ThreadedAirtime<K> {
     socket: PathBuf,
     dir: RunDir,
     basic: BasicRatesOf,
@@ -92,7 +94,7 @@ pub struct ThreadedAirtime<K> {
 ///
 /// # Errors
 /// [`AirtimeError::BasicRate`] for a basic rate that is no 802.11 legacy rate.
-pub fn basic_rates<'r>(
+pub(crate) fn basic_rates<'r>(
     rates: impl IntoIterator<Item = (NodeId, Band, &'r [u64])>,
 ) -> Result<BasicRatesOf, AirtimeError> {
     let basic = rates
@@ -106,7 +108,7 @@ impl<K: InstalledKeys + Clone + Send + 'static> ThreadedAirtime<K> {
     /// The airtime of wmediumd's records at `socket`, into `dir`, with each node's `basic` rates
     /// and the radios' `keys`.
     #[must_use]
-    pub fn new(socket: &Path, dir: RunDir, basic: BasicRatesOf, keys: K) -> Self {
+    pub(crate) fn new(socket: &Path, dir: RunDir, basic: BasicRatesOf, keys: K) -> Self {
         Self {
             socket: socket.to_owned(),
             dir,
@@ -203,7 +205,7 @@ async fn watch<K: InstalledKeys>(
     stop: Stop,
 ) -> Result<(), AirtimeError> {
     let mut seconds = Seconds::new(clock.zero);
-    let mut problems = Problems::default();
+    let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
     let mut buffer = vec![0; DATAGRAM];
     let first = clock.start.checked_add(PERIOD).unwrap_or(clock.start);
     let mut ticks = tokio::time::interval_at(first, PERIOD);
@@ -239,8 +241,8 @@ async fn watch<K: InstalledKeys>(
         };
         accounts.account(datagram, Instant::now()).await;
     }
+    // The problems left are logged as `problems` goes.
     rows.write(&seconds.rest()).await?;
-    problems.log();
     Ok(())
 }
 
@@ -260,24 +262,28 @@ impl<K: InstalledKeys> Accounts<'_, K> {
             Ok(transmission) => transmission,
             Err(e) => return self.problems.add(Problem::Record(e)),
         };
-        let frame = match frame::classify(&transmission.prefix) {
+        let frame = match frame::classify(transmission.prefix()) {
             Ok(frame) => frame,
             Err(e) => {
                 // The frame, and the records of its band lost before it, as for a late frame.
-                let missed = u64::from(transmission.lost).saturating_add(1);
-                self.seconds.missed(transmission.band, missed);
+                let missed = u64::from(transmission.lost()).saturating_add(1);
+                self.seconds.missed(transmission.band(), missed);
                 return self.problems.add(Problem::Frame(e));
             }
         };
         let category = match frame.kind {
             Kind::Known(category) => category,
-            Kind::Data => self.data(&transmission.prefix, now).await,
+            Kind::Data(data) => self.data(&data, now).await,
+            Kind::Unreadable(e) => {
+                self.problems.add(Problem::Data(e));
+                Category::Undecrypted
+            }
         };
-        let node = transmission.transmitter.decode().map(|(node, _)| node);
+        let node = transmission.transmitter().decode().map(|(node, _)| node);
         // A node unknown here: the mandatory rates alone.
         let mandatory = BasicRates::default();
         let rates = node
-            .and_then(|node| self.basic.get(&(node, transmission.band)))
+            .and_then(|node| self.basic.get(&(node, transmission.band())))
             .unwrap_or(&mandatory);
         let airtime = account::airtime(&transmission, frame, rates);
         if let Some(mismatch) = airtime.mismatch {
@@ -286,20 +292,15 @@ impl<K: InstalledKeys> Accounts<'_, K> {
         self.seconds.add(&transmission, node, category, airtime);
     }
 
-    /// The category of the data frame whose first bytes are `prefix`: undecrypted, with its
-    /// problem, if its body cannot be read.
-    async fn data(&mut self, prefix: &[u8], now: Instant) -> Category {
-        let opened = match DataFrame::parse(prefix) {
-            Ok(frame) => match self.ring.open(&frame, now).await {
-                Ok(opened) => Ok(payload::category(opened, frame.receiver)),
-                Err(e) => Err(Problem::Unopened(e)),
-            },
-            Err(e) => Err(Problem::Data(e)),
-        };
-        opened.unwrap_or_else(|problem| {
-            self.problems.add(problem);
-            Category::Undecrypted
-        })
+    /// The category of the data frame `data`: undecrypted, with its problem, if no key opens it.
+    async fn data(&mut self, data: &DataFrame<'_>, now: Instant) -> Category {
+        match self.ring.open(data, now).await {
+            Ok(opened) => payload::category(opened, data.receiver),
+            Err(e) => {
+                self.problems.add(Problem::Unopened(e));
+                Category::Undecrypted
+            }
+        }
     }
 }
 
@@ -323,8 +324,10 @@ enum Problem {
     Unopened(#[source] Unopened),
 }
 
-impl Problem {
-    const fn kind(&self) -> &'static str {
+impl Counted for Problem {
+    const LOGGED_AS: &'static str = "airtime records with problems";
+
+    fn kind(&self) -> &'static str {
         match self {
             Self::Record(e) => e.kind(),
             Self::Frame(_) => "frame-short",
@@ -335,43 +338,8 @@ impl Problem {
     }
 }
 
-/// Problems by kind since they were last logged, each with its count and its last one.
-#[derive(Debug, Default)]
-struct Problems {
-    by_kind: BTreeMap<&'static str, (u64, Problem)>,
-    periods: u32,
-}
-
-impl Problems {
-    fn add(&mut self, problem: Problem) {
-        match self.by_kind.entry(problem.kind()) {
-            Entry::Vacant(first) => {
-                first.insert((1, problem));
-            }
-            Entry::Occupied(mut more) => {
-                let (count, last) = more.get_mut();
-                *count = count.saturating_add(1);
-                *last = problem;
-            }
-        }
-    }
-
-    /// One more period: after [`PROBLEMS_LOGGED_EVERY`], the problems are logged.
-    fn tick(&mut self) {
-        self.periods = self.periods.saturating_add(1);
-        if self.periods >= PROBLEMS_LOGGED_EVERY {
-            self.log();
-        }
-    }
-
-    fn log(&mut self) {
-        for (kind, (count, last)) in std::mem::take(&mut self.by_kind) {
-            let error: &(dyn std::error::Error + 'static) = &last;
-            warn!(%kind, count, error, "airtime records with problems");
-        }
-        self.periods = 0;
-    }
-}
+/// The records' problems by kind, logged every [`PROBLEMS_LOGGED_EVERY`] periods.
+type Problems = ByKind<Problem>;
 
 /// Why the run's airtime failed.
 #[derive(Debug, Error)]
@@ -396,32 +364,15 @@ pub enum AirtimeError {
     WriterGone,
     /// The rows could not be written.
     #[error("writing the airtime")]
-    Rows(#[source] CsvError),
+    Rows(#[from] CsvError),
     /// The airtime's thread failed.
     #[error("the airtime's thread")]
-    Thread(#[source] ThreadFailure),
+    Thread(#[from] ThreadFailure),
 }
 
 impl From<WriterGone> for AirtimeError {
     fn from(WriterGone: WriterGone) -> Self {
         Self::WriterGone
-    }
-}
-
-impl From<CsvError> for AirtimeError {
-    fn from(error: CsvError) -> Self {
-        Self::Rows(error)
-    }
-}
-
-impl From<ThreadFailure> for AirtimeError {
-    fn from(failure: ThreadFailure) -> Self {
-        match failure {
-            ThreadFailure::Writer(e) => Self::Rows(e),
-            failure @ (ThreadFailure::Spawn(_)
-            | ThreadFailure::Runtime(_)
-            | ThreadFailure::Task(_)) => Self::Thread(failure),
-        }
     }
 }
 
@@ -434,7 +385,7 @@ impl WorkError for AirtimeError {
 impl AirtimeError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::BasicRate(_) => "basic-rate-unknown",
             Self::Bind { .. } => "frames-bind",

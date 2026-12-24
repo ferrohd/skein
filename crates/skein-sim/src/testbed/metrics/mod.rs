@@ -9,8 +9,8 @@
 //! [`Neighbour`]), the mesh interfaces with their channels, and each interface's mesh stations
 //! (nl80211). Each row carries the run's time its dump answered. A node that is off or booting has
 //! no mesh interface and no wireless interface: it gives no rows, which is not a failure. A dump
-//! that fails is skipped, counted by kind, and logged once a minute with the last of its kind; only
-//! sockets that cannot be made at the start end the run.
+//! that fails is skipped, counted by kind, and logged once a minute with the last of its kind, and
+//! when the metrics stop; only sockets that cannot be made at the start end the run.
 //!
 //! hwsim's survey is invented (noise −92 dBm, 12.5 % busy, `mac80211_hwsim_get_survey`), so none is
 //! read: a channel's busy time in the simulator comes from the airtime accounting (S2.12).
@@ -18,22 +18,17 @@
 //! [`ThreadedMetrics`] runs the sampling on a thread of its own, with a runtime of its own;
 //! `watch` is what runs there, and what the tests run on a paused clock with fake nodes.
 
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
-use std::fmt;
 use std::future::{self, Future};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::future::join_all;
-use skein_common::config::NodeId;
-use skein_common::identity::MacAddress;
+use skein_common::identity::{MacAddress, NodeId};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::regulatory::Band;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tokio::time::{Instant, MissedTickBehavior};
-use tracing::warn;
 
 use self::netlink::NetnsStates;
 use self::rows::{MetricRow, Rows};
@@ -42,7 +37,7 @@ use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
 use super::genl::ReplyError;
 use super::ports::PortError;
-use super::recorder::{Recorder, ThreadFailure, Threaded, WorkError};
+use super::recorder::{ByKind, Counted, Recorder, ThreadFailure, Threaded, WorkError};
 use crate::output::RunDir;
 
 mod netlink;
@@ -50,13 +45,13 @@ mod nl80211;
 mod rows;
 
 /// How often every node is sampled (08 §2.1).
-pub const PERIOD: Duration = Duration::from_secs(1);
+pub(crate) const PERIOD: Duration = Duration::from_secs(1);
 /// How often failed dumps are logged, by kind.
 const FAILURES_LOGGED_EVERY: u32 = 60;
 
 /// A node's mesh interface, named for its band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Interface {
+pub(crate) struct Interface {
     band: Band,
     index: u32,
     channel: Option<Channel>,
@@ -65,7 +60,7 @@ pub struct Interface {
 impl Interface {
     /// The interface of `band` at `index`, on `channel` if it has one.
     #[must_use]
-    pub const fn new(band: Band, index: u32, channel: Option<Channel>) -> Self {
+    pub(crate) const fn new(band: Band, index: u32, channel: Option<Channel>) -> Self {
         Self {
             band,
             index,
@@ -75,54 +70,85 @@ impl Interface {
 
     /// Its band.
     #[must_use]
-    pub const fn band(&self) -> Band {
+    pub(crate) const fn band(&self) -> Band {
         self.band
     }
 
     /// Its interface index, which its stations are dumped by.
     #[must_use]
-    pub const fn index(&self) -> u32 {
+    pub(crate) const fn index(&self) -> u32 {
         self.index
     }
 
     /// Its channel, if it is on one.
     #[must_use]
-    pub const fn channel(&self) -> Option<Channel> {
+    pub(crate) const fn channel(&self) -> Option<Channel> {
         self.channel
     }
 }
 
 /// The channel an interface operates on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Channel {
+pub(crate) struct Channel {
     /// Its primary channel's centre, MHz.
-    pub frequency_mhz: u32,
-    /// Its width.
-    pub width: Width,
+    pub(crate) frequency_mhz: u32,
+    /// Its width, if the kernel gives one this code knows.
+    pub(crate) width: Option<Width>,
     /// The centre of the whole channel, MHz, if the kernel gives it.
-    pub center1_mhz: Option<u32>,
+    pub(crate) center1_mhz: Option<u32>,
 }
 
-/// A channel's width, as nl80211 gives it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Width {
+/// A channel's width: one of nl80211's (`enum nl80211_chan_width`, in its order). The text form is
+/// the `width` column's: the MHz, `20-noht` or `80+80` (ADR-111).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub(crate) enum Width {
     /// 20 MHz without HT.
+    #[strum(to_string = "20-noht")]
     NoHt20,
-    /// This many MHz.
-    Mhz(u32),
+    /// 20 MHz.
+    #[strum(to_string = "20")]
+    Mhz20,
+    /// 40 MHz.
+    #[strum(to_string = "40")]
+    Mhz40,
+    /// 80 MHz.
+    #[strum(to_string = "80")]
+    Mhz80,
     /// 80+80 MHz.
+    #[strum(to_string = "80+80")]
     Mhz80Plus80,
+    /// 160 MHz.
+    #[strum(to_string = "160")]
+    Mhz160,
+    /// 5 MHz.
+    #[strum(to_string = "5")]
+    Mhz5,
+    /// 10 MHz.
+    #[strum(to_string = "10")]
+    Mhz10,
+    /// 1 MHz (S1G).
+    #[strum(to_string = "1")]
+    Mhz1,
+    /// 2 MHz (S1G).
+    #[strum(to_string = "2")]
+    Mhz2,
+    /// 4 MHz (S1G).
+    #[strum(to_string = "4")]
+    Mhz4,
+    /// 8 MHz (S1G).
+    #[strum(to_string = "8")]
+    Mhz8,
+    /// 16 MHz (S1G).
+    #[strum(to_string = "16")]
+    Mhz16,
+    /// 320 MHz.
+    #[strum(to_string = "320")]
+    Mhz320,
 }
 
-/// The text of the `width` column: `20-noht`, the MHz, or `80+80`.
-impl fmt::Display for Width {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoHt20 => f.write_str("20-noht"),
-            Self::Mhz(mhz) => write!(f, "{mhz}"),
-            Self::Mhz80Plus80 => f.write_str("80+80"),
-        }
-    }
+impl TextForm for Width {
+    const WHAT: &'static str = "channel width";
 }
 
 /// A mesh peer link's state. The text form is `iw`'s.
@@ -130,7 +156,7 @@ impl fmt::Display for Width {
     Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
 )]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub enum Plink {
+pub(crate) enum Plink {
     /// No link yet.
     #[strum(to_string = "LISTEN")]
     Listen,
@@ -161,35 +187,35 @@ impl TextForm for Plink {
 /// A mesh station: a peer heard on an interface, as nl80211 reports it. A field the kernel left out
 /// is `None`; the counters are cumulative, as the kernel keeps them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Station {
+pub(crate) struct Station {
     /// The peer's address on the band.
-    pub address: MacAddress,
+    pub(crate) address: MacAddress,
     /// The peer link's state.
-    pub plink: Option<Plink>,
+    pub(crate) plink: Option<Plink>,
     /// The last frame's signal, dBm.
-    pub signal_dbm: Option<i8>,
+    pub(crate) signal_dbm: Option<i8>,
     /// The average signal, dBm.
-    pub signal_avg_dbm: Option<i8>,
+    pub(crate) signal_avg_dbm: Option<i8>,
     /// Rate control's expected throughput, kbit/s.
-    pub expected_kbps: Option<u32>,
+    pub(crate) expected_kbps: Option<u32>,
     /// The last transmit rate, in multiples of 100 kbit/s.
-    pub tx_bitrate: Option<u32>,
+    pub(crate) tx_bitrate: Option<u32>,
     /// The last receive rate, in multiples of 100 kbit/s.
-    pub rx_bitrate: Option<u32>,
+    pub(crate) rx_bitrate: Option<u32>,
     /// How long since the peer was last heard.
-    pub inactive: Option<Duration>,
+    pub(crate) inactive: Option<Duration>,
     /// Frames sent to it.
-    pub tx_packets: Option<u32>,
+    pub(crate) tx_packets: Option<u32>,
     /// Retries of those.
-    pub tx_retries: Option<u32>,
+    pub(crate) tx_retries: Option<u32>,
     /// Frames to it that failed.
-    pub tx_failed: Option<u32>,
+    pub(crate) tx_failed: Option<u32>,
     /// Frames received from it.
-    pub rx_packets: Option<u32>,
+    pub(crate) rx_packets: Option<u32>,
 }
 
 /// One node's state, read from its kernel.
-pub trait NodeState {
+pub(crate) trait NodeState {
     /// The best route to each originator of the node's mesh interface; none without one.
     fn routes(&mut self) -> impl Future<Output = Result<Vec<Route>, ScrapeError>> + Send;
 
@@ -207,7 +233,7 @@ pub trait NodeState {
 }
 
 /// Every node's state: opened once per node, for the run.
-pub trait NodeStates {
+pub(crate) trait NodeStates {
     /// One node's.
     type State: NodeState + Send;
 
@@ -233,7 +259,8 @@ async fn watch<S: NodeStates>(
     }
     let mut ticks = tokio::time::interval_at(start, PERIOD);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut failures = Failures::default();
+    // Dropped with the work when the metrics stop, which logs the failures left.
+    let mut failures = Failures::new(FAILURES_LOGGED_EVERY);
     loop {
         ticks.tick().await;
         let samples = opened
@@ -241,7 +268,7 @@ async fn watch<S: NodeStates>(
             .map(|(node, state)| sample(*node, state, rows, start));
         for sampled in join_all(samples).await {
             match sampled {
-                Ok(failed) => failures.add(failed),
+                Ok(failed) => failures.extend(failed),
                 Err(gone) => return gone.into(),
             }
         }
@@ -317,48 +344,13 @@ async fn sample<S: NodeState>(
     Ok(failed)
 }
 
-/// Failed dumps by kind since they were last logged, each kind with its count and its last
-/// failure, and the samples since.
-#[derive(Debug, Default)]
-struct Failures {
-    by_kind: BTreeMap<&'static str, (u64, ScrapeError)>,
-    samples: u32,
-}
-
-impl Failures {
-    fn add(&mut self, failed: Vec<ScrapeError>) {
-        for error in failed {
-            match self.by_kind.entry(error.kind()) {
-                Entry::Vacant(first) => {
-                    first.insert((1, error));
-                }
-                Entry::Occupied(mut more) => {
-                    let (count, last) = more.get_mut();
-                    *count = count.saturating_add(1);
-                    *last = error;
-                }
-            }
-        }
-    }
-
-    /// One more sample of every node: after [`FAILURES_LOGGED_EVERY`], the failures are logged.
-    fn tick(&mut self) {
-        self.samples = self.samples.saturating_add(1);
-        if self.samples < FAILURES_LOGGED_EVERY {
-            return;
-        }
-        for (kind, (failed, last)) in std::mem::take(&mut self.by_kind) {
-            let error: &(dyn std::error::Error + 'static) = &last;
-            warn!(%kind, failed, error, "metrics dumps failed in the last minute");
-        }
-        self.samples = 0;
-    }
-}
+/// Failed dumps by kind, logged every [`FAILURES_LOGGED_EVERY`] samples of every node.
+type Failures = ByKind<ScrapeError>;
 
 /// The run's metrics on a thread of their own, with a runtime of their own (ADR-111): the nodes'
 /// states read in their namespaces under `netns`, the rows written into the run's directory.
 #[derive(Debug)]
-pub struct ThreadedMetrics {
+pub(crate) struct ThreadedMetrics {
     nodes: Vec<NodeId>,
     netns: PathBuf,
     dir: RunDir,
@@ -367,7 +359,7 @@ pub struct ThreadedMetrics {
 impl ThreadedMetrics {
     /// The metrics of `nodes`, in their namespaces under `netns`, written into `dir`.
     #[must_use]
-    pub fn new(nodes: Vec<NodeId>, netns: &Path, dir: RunDir) -> Self {
+    pub(crate) fn new(nodes: Vec<NodeId>, netns: &Path, dir: RunDir) -> Self {
         Self {
             nodes,
             netns: netns.to_owned(),
@@ -400,7 +392,7 @@ impl Recorder for ThreadedMetrics {
 
 /// Why one dump of a node failed.
 #[derive(Debug, Error)]
-pub enum ScrapeError {
+pub(crate) enum ScrapeError {
     /// The request failed.
     #[error("a dump")]
     Port(#[from] PortError),
@@ -418,13 +410,21 @@ pub enum ScrapeError {
 impl ScrapeError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Port(e) => e.kind(),
             Self::Batman(e) => e.kind(),
             Self::Nl80211(_) => "nl80211-interfaces",
             Self::Stations(_) => "nl80211-stations",
         }
+    }
+}
+
+impl Counted for ScrapeError {
+    const LOGGED_AS: &'static str = "metrics dumps failed in the last minute";
+
+    fn kind(&self) -> &'static str {
+        Self::kind(self)
     }
 }
 
@@ -445,10 +445,10 @@ pub enum MetricsError {
     WriterGone,
     /// The rows could not be written.
     #[error("writing the metrics")]
-    Rows(#[source] CsvError),
+    Rows(#[from] CsvError),
     /// The metrics' thread failed.
     #[error("the metrics' thread")]
-    Thread(#[source] ThreadFailure),
+    Thread(#[from] ThreadFailure),
 }
 
 impl From<WriterGone> for MetricsError {
@@ -457,39 +457,9 @@ impl From<WriterGone> for MetricsError {
     }
 }
 
-impl From<CsvError> for MetricsError {
-    fn from(error: CsvError) -> Self {
-        Self::Rows(error)
-    }
-}
-
-impl From<ThreadFailure> for MetricsError {
-    fn from(failure: ThreadFailure) -> Self {
-        match failure {
-            ThreadFailure::Writer(e) => Self::Rows(e),
-            failure @ (ThreadFailure::Spawn(_)
-            | ThreadFailure::Runtime(_)
-            | ThreadFailure::Task(_)) => Self::Thread(failure),
-        }
-    }
-}
-
 impl WorkError for MetricsError {
     fn is_writer_gone(&self) -> bool {
         matches!(self, Self::WriterGone)
-    }
-}
-
-impl MetricsError {
-    /// Stable, low-cardinality label for logs and metrics.
-    #[must_use]
-    pub const fn kind(&self) -> &'static str {
-        match self {
-            Self::Open { source, .. } => source.kind(),
-            Self::WriterGone => "metrics-writer-gone",
-            Self::Rows(e) => e.kind(),
-            Self::Thread(e) => e.kind(),
-        }
     }
 }
 

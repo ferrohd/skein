@@ -6,15 +6,15 @@
 
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
-use super::values::{MeshId, Passphrase, PassphraseError};
+use super::values::{Passphrase, PassphraseError};
 use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
-use crate::identity::NodeId;
+use crate::identity::{MacAddress, MacRole, MeshId, NodeId};
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{
     Band, Khz, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mounting, Regdomain,
 };
-use crate::tx_power::{BelowMinimum, TxCeiling};
+use crate::tx_power::{Antenna, AntennaFault, BelowMinimum, TxCeiling};
 use crate::units::{Db, Dbi, Dbm};
 
 /// The runtime checks of 05 §4 that the configuration applies (A11 and A12 follow in S3.05). The
@@ -65,17 +65,6 @@ pub enum MissingItem {
     MeshName,
     /// No usable passphrase.
     Passphrase(PassphraseProblem),
-}
-
-/// Which antenna value fails A6.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AntennaFault {
-    /// `antenna_gain_dbi` < 0.
-    NegativeGain,
-    /// `feed_loss_db` < 0.
-    NegativeFeedLoss,
-    /// Both.
-    NegativeGainAndFeedLoss,
 }
 
 /// Why a band stays down. When several apply, the band reports the first in this order.
@@ -160,6 +149,13 @@ impl<P> BandVerdict<P> {
 
 /// Proof that a node's mounting is `ground`, the only one on which `mesh5` may run (05 §3.2, A4).
 /// Only the validator makes one, from the node's configured mounting, and [`Mesh5Plan`] holds it.
+///
+/// Its constructor is private, so no code outside the crate makes one:
+///
+/// ```compile_fail,E0624
+/// use skein_common::config::Ground;
+/// let ground = Ground::new();
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ground(());
 
@@ -199,6 +195,12 @@ impl<'a> BandPlan<'a> {
     #[must_use]
     pub const fn node_id(&self) -> NodeId {
         self.node_id
+    }
+
+    /// The MAC of the band's mesh interface: `02:73:00:NN:00:24` or `02:73:00:NN:00:05` (04 §9).
+    #[must_use]
+    pub const fn mac(&self) -> MacAddress {
+        self.node_id.mac(MacRole::mesh(self.band))
     }
 
     /// The mesh to join.
@@ -282,27 +284,33 @@ impl LinkProfile {
     }
 }
 
-/// The node's antenna data and power request for one band, after A6. Feed loss above 3 dB is
-/// kept as configured; the TX power formula clamps it (ADR-060, S1.07).
+/// The node's antenna data and power request for one band, after A6: it holds an [`Antenna`],
+/// which only A6 builds. Feed loss above 3 dB is kept as configured; the TX power formula clamps
+/// it (ADR-060, S1.07).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BandSettings {
-    pub(super) antenna_gain: Dbi,
-    pub(super) feed_loss: Db,
+    pub(super) antenna: Antenna,
     pub(super) tx_request: Option<Dbm>,
 }
 
 impl BandSettings {
+    /// The antenna data, which passed A6.
+    #[must_use]
+    pub const fn antenna(&self) -> Antenna {
+        self.antenna
+    }
+
     /// Antenna gain (≥ 0).
     #[must_use]
     pub const fn antenna_gain(&self) -> Dbi {
-        self.antenna_gain
+        self.antenna.gain()
     }
 
     /// Feed-line loss as declared (≥ 0); the formula counts at most 3 dB
     /// ([`crate::tx_power::FEED_LOSS_CAP`]).
     #[must_use]
     pub const fn feed_loss(&self) -> Db {
-        self.feed_loss
+        self.antenna.feed_loss()
     }
 
     /// Requested TX power (total of all chains), if any.
@@ -385,6 +393,25 @@ impl Mesh24Plan {
 
 /// Everything `skein-radiod` needs to run `mesh5`. Only the validator builds it, and only for a
 /// node whose mounting is `ground` (05 §3.2): it holds the [`Ground`] that proves it.
+///
+/// Its fields are private, so code outside the crate cannot assemble a plan, not even from the
+/// parts of another one:
+///
+/// ```compile_fail,E0451
+/// use skein_common::config::Mesh5Plan;
+///
+/// fn assemble(plan: &Mesh5Plan) -> Mesh5Plan {
+///     Mesh5Plan {
+///         node_id: plan.node_id(),
+///         mesh: plan.mesh().clone(),
+///         link: plan.link().clone(),
+///         ground: plan.ground(),
+///         rules: plan.rules().clone(),
+///         settings: plan.settings(),
+///         tx_ceiling: *plan.tx_ceiling(),
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone)]
 pub struct Mesh5Plan {
     pub(super) node_id: NodeId,

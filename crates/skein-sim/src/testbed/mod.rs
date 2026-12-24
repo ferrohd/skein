@@ -7,17 +7,17 @@
 //! in it, the node's container, which boots the `sim-node` system with the node's `node.toml` and
 //! the run's passphrase.
 //!
-//! [`Plan::of`] derives every name and address from the run's node IDs, [`WmediumdConfig::of`] the
-//! medium's configuration from the plan. [`up`] builds a plan with [`Ports`] (hwsim and nl80211 over
+//! `Plan::of` derives every name and address from the run's node IDs, `WmediumdConfig::of` the
+//! medium's configuration from the plan. `up` builds a plan with `Ports` (hwsim and nl80211 over
 //! generic netlink, the namespace files, rtnetlink, wmediumd, NixOS's containers through systemd
-//! over D-Bus, and hwsim's debugfs for radar), each of whose steps returns what it made, and
-//! returns an [`Up`], which [`play`]s the run's links and events and which [`Up::down`] removes by
-//! giving each back. [`session`] wraps it for `skein-sim run`: the plan prepared with the node
-//! system and a new passphrase, one run per simhost, an earlier run's leftovers removed, the
-//! testbed held for the scenario's duration.
+//! over D-Bus, and hwsim's debugfs for radar), each of whose steps returns what it made, under the
+//! run's lock, and returns an `Up`, which `Up::down` removes by giving each back, and the run's
+//! `Script`, which `Up::hold_from` plays once: the run's links and events. [`session`] wraps it
+//! for `skein-sim run`: the plan prepared with the node system and a new passphrase, one run per
+//! simhost, an earlier run's leftovers removed, the testbed held for the scenario's duration.
 
 mod air;
-pub mod airtime;
+mod airtime;
 mod batman;
 mod containers;
 mod csv;
@@ -27,7 +27,7 @@ mod lifecycle;
 mod links;
 mod lock;
 mod medium;
-pub mod metrics;
+mod metrics;
 mod netns;
 mod node_system;
 mod passphrase;
@@ -37,40 +37,26 @@ mod radar;
 mod recorder;
 pub mod session;
 mod systemd;
-pub mod traffic;
+mod traffic;
 mod wmediumd;
 mod wserver;
 
-pub use air::{LinkUpdates, UPDATE_PERIOD};
-pub use batman::{BatmanError, Neighbour, Route, Throughput};
-pub use containers::{
-    CONTAINER_CONFIG_DIR, CONTAINER_GCROOTS_DIR, CONTAINER_PROFILES_DIR, CONTAINER_STATE_DIR,
-    ContainerPaths, NodeContainers, PreparedContainer,
-};
-pub use events::{EventLog, EventLogError, PlayError, Targets, play};
-pub use genl::{Genl, NewRadio, ReplyError};
-pub use lifecycle::{
-    CleanFailed, Leftovers, Ports, Removal, RemovalFailed, SetupFailed, Step, TeardownFailed, Up,
-    clean, up,
-};
-pub use links::Rtnl;
-pub use lock::{LOCK_FILE, LockError, RunLock};
-pub use medium::{StartedWmediumd, WMEDIUMD_CONFIG, WMEDIUMD_SOCKET, Wmediumd};
-pub use netns::{NETNS_DIR, NetnsFd, NetnsFiles};
-pub use node_system::{NODE_SYSTEM, NodeSystem, NodeSystemError};
-pub use plan::{
-    EUD_INTERFACE, EudVeth, IfName, LinkState, NODE_EUD_PORT, Netns, NodeBed, NodeContainer, Plan,
-    Radio, VethEnd, eud_address,
-};
-pub use ports::{
-    Air, Containers, Datagram, FileAction, Links, Listener, Medium, MediumAlarm, MediumLeftover,
-    MediumWatch, Namespaces, NetlinkSocket, PortError, Radar, Radios, Sockets,
-};
-pub use radar::{DEBUGFS, HwsimDebugfs};
-pub use recorder::{Recorder, Recording, Stop, ThreadFailure, Threaded, WorkError};
-pub use systemd::{ActiveState, Job, JobResult, Systemd, SystemdError, Unit, Units};
-pub use wmediumd::WmediumdConfig;
-pub use wserver::{SnrUpdate, Wserver, WserverError};
+pub use airtime::AirtimeError;
+pub use airtime::phy::UnknownBasicRate;
+pub use containers::ContainerPaths;
+pub use csv::CsvError;
+pub use events::{EventLogError, PlayError};
+pub use lifecycle::{CleanFailed, Leftovers, Removal, RemovalFailed, SetupFailed, TeardownFailed};
+pub use lock::LockError;
+pub use metrics::MetricsError;
+pub use netns::Misplaced;
+pub use node_system::{NodeSystem, NodeSystemError};
+pub use plan::{EudVeth, IfName, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
+pub use ports::{FileAction, MediumLeftover, NetlinkSocket, PortError};
+pub use recorder::ThreadFailure;
+pub use systemd::{Job, JobResult, SystemdError, Unit};
+pub use traffic::{Endpoint, TrafficError};
+pub use wserver::WserverError;
 
 #[cfg(test)]
 mod fakes;

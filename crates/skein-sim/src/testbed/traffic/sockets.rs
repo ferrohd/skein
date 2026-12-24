@@ -8,28 +8,26 @@
 //! socket is bound there to its source address, and connects from the runtime, so the flow's
 //! timeout applies to it.
 
-use std::fs::File;
 use std::io;
 use std::net::{SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 
-use nix::sched::{CloneFlags, setns};
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 
 use super::Endpoint;
-use crate::testbed::netns::on_own_thread;
+use crate::testbed::netns::{self, Entrance};
 use crate::testbed::ports::{Datagram, Listener, PortError, Sockets};
 
 /// Sockets in the named namespaces under a directory, `/run/netns` on simhost.
 #[derive(Debug, Clone)]
-pub struct NetnsSockets {
+pub(crate) struct NetnsSockets {
     dir: PathBuf,
 }
 
 impl NetnsSockets {
     /// Sockets in the namespaces under `dir`.
     #[must_use]
-    pub fn new(dir: &Path) -> Self {
+    pub(crate) fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
         }
@@ -41,12 +39,11 @@ impl NetnsSockets {
         at: Endpoint,
         make: impl FnOnce() -> io::Result<T> + Send + 'static,
     ) -> Result<T, PortError> {
-        let netns = at.netns();
-        let path = self.dir.join(netns.to_string());
-        let entered = move |source| PortError::Enter { netns, source };
-        on_own_thread(format!("netns {netns}"), move || {
-            let file = File::open(&path).map_err(entered)?;
-            setns(&file, CloneFlags::CLONE_NEWNET).map_err(|errno| entered(errno.into()))?;
+        let entrance = Entrance::Named {
+            dir: &self.dir,
+            netns: at.netns(),
+        };
+        netns::in_netns(entrance, move || {
             make().map_err(|e| PortError::FlowSocket(at, e))
         })
         .await
@@ -55,14 +52,14 @@ impl NetnsSockets {
 
 /// A UDP socket of [`NetnsSockets`].
 #[derive(Debug)]
-pub struct UdpDatagram {
+pub(crate) struct UdpDatagram {
     socket: UdpSocket,
     port: u16,
 }
 
 /// A TCP listener of [`NetnsSockets`].
 #[derive(Debug)]
-pub struct TcpListen {
+pub(crate) struct TcpListen {
     listener: TcpListener,
     port: u16,
 }

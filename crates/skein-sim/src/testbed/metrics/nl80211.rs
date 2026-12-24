@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A node's mesh interfaces and their stations from nl80211's replies, checked once, here. Numbers
-//! are those of the kernel's `include/uapi/linux/nl80211.h` (checked by compiling against it, and
-//! against the kernel's replies recorded in the tests).
+//! are those of the kernel's `include/uapi/linux/nl80211.h` (asserted against linux-skein's by
+//! `checks.netlink-numbers`, and checked against the kernel's replies recorded in the tests).
 //!
 //! - **Interfaces:** `wl-nl80211`'s messages. An interface counts if its name is a band's, as Skein
 //!   names its mesh interfaces (07, ADR-085); any other is left out. wl-nl80211's attributes grow
@@ -11,6 +11,10 @@
 //! - **Stations:** read here, from the dump's own messages. wl-nl80211 (0.9, and its successor
 //!   netlink-packet-nl80211 to 1.0.0-rc4) reads `NL80211_STA_INFO_AIRTIME_LINK_METRIC` as a u16,
 //!   which the kernel puts as a u32 (`nl80211_send_station`), so it refuses every mesh station.
+
+// Production code reads the kernel's replies with checked access; a test's out-of-range index is
+// its failure report.
+#![cfg_attr(not(test), warn(clippy::indexing_slicing))]
 
 use std::time::Duration;
 
@@ -49,18 +53,36 @@ fn interface(reply: &Nl80211Message) -> Option<Interface> {
     }
     let channel = frequency.map(|frequency_mhz| Channel {
         frequency_mhz,
-        width: width.unwrap_or(Width::NoHt20),
+        width,
         center1_mhz: center1,
     });
     Some(Interface::new(band?, index?, channel))
 }
 
-/// nl80211's width; `None` for one this code does not know.
+/// nl80211's width; `None` for one this code does not know, such as one a later kernel adds. That
+/// one goes the way of an attribute this code does not know: it is left out, so its column is
+/// empty, as a column the kernel left out is (ADR-111 item 6), and the interface keeps its row and
+/// its stations.
 const fn width(width: Nl80211ChannelWidth) -> Option<Width> {
     match width {
         Nl80211ChannelWidth::NoHt20 => Some(Width::NoHt20),
-        Nl80211ChannelWidth::Mhz(mhz) => Some(Width::Mhz(mhz)),
         Nl80211ChannelWidth::Mhz80Plus80 => Some(Width::Mhz80Plus80),
+        // wl-nl80211 names each of the others by its MHz.
+        Nl80211ChannelWidth::Mhz(mhz) => match mhz {
+            20 => Some(Width::Mhz20),
+            40 => Some(Width::Mhz40),
+            80 => Some(Width::Mhz80),
+            160 => Some(Width::Mhz160),
+            5 => Some(Width::Mhz5),
+            10 => Some(Width::Mhz10),
+            1 => Some(Width::Mhz1),
+            2 => Some(Width::Mhz2),
+            4 => Some(Width::Mhz4),
+            8 => Some(Width::Mhz8),
+            16 => Some(Width::Mhz16),
+            320 => Some(Width::Mhz320),
+            _ => None,
+        },
         Nl80211ChannelWidth::Other(_) => None,
     }
 }
@@ -99,6 +121,20 @@ const NL80211_STA_INFO_RX_BITRATE: u16 = 14;
 const NL80211_STA_INFO_EXPECTED_THROUGHPUT: u16 = 27;
 /// `NL80211_RATE_INFO_BITRATE32` (u32, multiples of 100 kbit/s).
 const NL80211_RATE_INFO_BITRATE32: u16 = 5;
+/// `NL80211_PLINK_LISTEN`.
+const NL80211_PLINK_LISTEN: u8 = 0;
+/// `NL80211_PLINK_OPN_SNT`.
+const NL80211_PLINK_OPN_SNT: u8 = 1;
+/// `NL80211_PLINK_OPN_RCVD`.
+const NL80211_PLINK_OPN_RCVD: u8 = 2;
+/// `NL80211_PLINK_CNF_RCVD`.
+const NL80211_PLINK_CNF_RCVD: u8 = 3;
+/// `NL80211_PLINK_ESTAB`.
+const NL80211_PLINK_ESTAB: u8 = 4;
+/// `NL80211_PLINK_HOLDING`.
+const NL80211_PLINK_HOLDING: u8 = 5;
+/// `NL80211_PLINK_BLOCKED`.
+const NL80211_PLINK_BLOCKED: u8 = 6;
 
 /// `NL80211_CMD_GET_STATION` of the interface at `interface` (a dump).
 pub(super) fn station_dump(interface: u32) -> Message<Nl80211> {
@@ -143,13 +179,13 @@ fn station(reply: &Message<Nl80211>) -> Result<Station, ReplyError> {
 /// A peer link's state (`enum nl80211_plink_state`); `None` for one past the enum.
 const fn plink(state: u8) -> Option<Plink> {
     match state {
-        0 => Some(Plink::Listen),
-        1 => Some(Plink::OpenSent),
-        2 => Some(Plink::OpenReceived),
-        3 => Some(Plink::ConfirmReceived),
-        4 => Some(Plink::Established),
-        5 => Some(Plink::Holding),
-        6 => Some(Plink::Blocked),
+        NL80211_PLINK_LISTEN => Some(Plink::Listen),
+        NL80211_PLINK_OPN_SNT => Some(Plink::OpenSent),
+        NL80211_PLINK_OPN_RCVD => Some(Plink::OpenReceived),
+        NL80211_PLINK_CNF_RCVD => Some(Plink::ConfirmReceived),
+        NL80211_PLINK_ESTAB => Some(Plink::Established),
+        NL80211_PLINK_HOLDING => Some(Plink::Holding),
+        NL80211_PLINK_BLOCKED => Some(Plink::Blocked),
         _ => None,
     }
 }

@@ -21,13 +21,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::regulatory::Band;
+use skein_sim_model::scenario::{Action, EventKind, OnBands};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
-use crate::scenario::{Action, EventKind, OnBands};
 use crate::testbed::csv::{self, CsvError, FileSpec, Record, RunTime, Sink, Writer, WriterGone};
 
 /// The file's columns.
@@ -38,7 +38,7 @@ const COLUMNS: [&str; 11] = [
 /// What a row is besides an event done. The text form is the `note` column's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub(in crate::testbed) enum Note {
+enum Note {
     /// A jammer's end.
     #[strum(to_string = "end")]
     End,
@@ -64,20 +64,44 @@ pub(in crate::testbed) struct EventRow {
     pub(super) band: Option<Band>,
     /// How late it started.
     pub(super) late: Duration,
-    /// How long it took, for a power event.
-    pub(super) took: Option<Duration>,
-    /// When its node went off and came on the air, for a power event.
-    pub(super) off: Option<Duration>,
-    pub(super) on: Option<Duration>,
-    /// How many link directions it set, for an event of the medium.
-    pub(super) links: Option<usize>,
-    /// What it is besides an event done.
-    pub(super) note: Option<Note>,
+    /// What else the row says, which depends on the event.
+    pub(super) detail: Detail,
+}
+
+/// What a row of `events.csv` says besides its event, its targets and how late it started: the
+/// columns each kind of row fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::testbed) enum Detail {
+    /// Nothing more: an EUD event or a radar.
+    Plain,
+    /// An event of the medium, a link event or a jammer's start: how many link directions it set
+    /// (`links`).
+    Medium {
+        /// The link directions it set.
+        links: usize,
+    },
+    /// A jammer's end: how many link directions it set (`links`), and the note `end`.
+    JamEnd {
+        /// The link directions it set.
+        links: usize,
+    },
+    /// An event that does nothing yet: the note `placeholder`.
+    Placeholder,
+    /// A power event (ADR-108): how long it took (`took_ms`), and when its node went off and came
+    /// on the air, from the run's t = 0 (`off_s`, `on_s`), if it did.
+    Power {
+        /// How long it took.
+        took: Duration,
+        /// When its node went off the air.
+        off: Option<Duration>,
+        /// When its node came on the air.
+        on: Option<Duration>,
+    },
 }
 
 impl EventRow {
-    /// A row of `action` at `at`, late by `late`, with its targets and nothing else.
-    pub(super) const fn of(action: Action, at: Duration, late: Duration) -> Self {
+    /// A row of `action` at `at`, late by `late`, with its targets and `detail`.
+    pub(super) const fn of(action: Action, at: Duration, late: Duration, detail: Detail) -> Self {
         let (node, peer, band) = targets(action);
         Self {
             at,
@@ -86,18 +110,19 @@ impl EventRow {
             peer,
             band,
             late,
-            took: None,
-            off: None,
-            on: None,
-            links: None,
-            note: None,
+            detail,
         }
     }
-}
 
-impl EventRow {
-    /// The row of the end of `node`'s jammer on `band` at `at`, late by `late`.
-    pub(super) const fn jam_end(at: Duration, node: NodeId, band: Band, late: Duration) -> Self {
+    /// The row of the end of `node`'s jammer on `band` at `at`, late by `late`, which set `links`
+    /// link directions.
+    pub(super) const fn jam_end(
+        at: Duration,
+        node: NodeId,
+        band: Band,
+        late: Duration,
+        links: usize,
+    ) -> Self {
         Self {
             at,
             kind: EventKind::JamBand,
@@ -105,11 +130,7 @@ impl EventRow {
             peer: None,
             band: Some(band),
             late,
-            took: None,
-            off: None,
-            on: None,
-            links: None,
-            note: None,
+            detail: Detail::JamEnd { links },
         }
     }
 }
@@ -155,25 +176,40 @@ struct EventRecord {
 
 impl Record for EventRow {
     fn write(&self, csv: &mut ::csv::Writer<File>) -> Result<(), ::csv::Error> {
-        csv.serialize(EventRecord {
+        let mut record = EventRecord {
             t_s: RunTime(self.at),
             kind: self.kind.into(),
             node: self.node.map(NodeId::get),
             peer: self.peer.map(NodeId::get),
             band: self.band.map(Into::into),
             late_ms: millis(self.late),
-            took_ms: self.took.map(millis),
-            off_s: self.off.map(RunTime),
-            on_s: self.on.map(RunTime),
-            links: self.links,
-            note: self.note.map(Into::into),
-        })
+            took_ms: None,
+            off_s: None,
+            on_s: None,
+            links: None,
+            note: None,
+        };
+        match self.detail {
+            Detail::Plain => {}
+            Detail::Medium { links } => record.links = Some(links),
+            Detail::JamEnd { links } => {
+                record.links = Some(links);
+                record.note = Some(Note::End.into());
+            }
+            Detail::Placeholder => record.note = Some(Note::Placeholder.into()),
+            Detail::Power { took, off, on } => {
+                record.took_ms = Some(millis(took));
+                record.off_s = off.map(RunTime);
+                record.on_s = on.map(RunTime);
+            }
+        }
+        csv.serialize(record)
     }
 }
 
 /// The run's `events.csv`, open, and its writer's thread.
 #[derive(Debug)]
-pub struct EventLog {
+pub(crate) struct EventLog {
     sink: Sink<EventRow>,
     writer: Option<Writer>,
 }
@@ -183,7 +219,7 @@ impl EventLog {
     ///
     /// # Errors
     /// [`EventLogError::Rows`] if the file cannot be made or its thread cannot start.
-    pub fn start(path: &Path) -> Result<Self, EventLogError> {
+    pub(crate) fn start(path: &Path) -> Result<Self, EventLogError> {
         let spec = FileSpec {
             path: path.to_owned(),
             columns: &COLUMNS,
@@ -222,7 +258,7 @@ impl EventLog {
     ///
     /// # Errors
     /// [`EventLogError`] if the rows could not all be written.
-    pub async fn close(self) -> Result<(), EventLogError> {
+    pub(crate) async fn close(self) -> Result<(), EventLogError> {
         let Self { sink, writer } = self;
         // The writer ends once its sink is gone.
         drop(sink);
@@ -258,7 +294,7 @@ pub enum EventLogError {
 impl EventLogError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Rows(e) => e.kind(),
             Self::Task(_) => "task",

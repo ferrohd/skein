@@ -70,7 +70,7 @@ in
   {
     # Golden vectors of the simulator's link budget and sim-rng-v1 from the independent Python
     # reference (ADR-101).
-    path = "crates/skein-sim/tests/fixtures/link-budget-v1.json";
+    path = "crates/skein-sim-model/tests/fixtures/link-budget-v1.json";
     format = "json";
     generated = pkgs.runCommand "link-budget-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
       python3 ${../tools/link-budget-reference} > $out
@@ -78,7 +78,7 @@ in
   }
   {
     # Golden vectors of the simulator's local frame from GeographicLib's CartConvert (ADR-103).
-    path = "crates/skein-sim/tests/fixtures/local-frame-v1.json";
+    path = "crates/skein-sim-model/tests/fixtures/local-frame-v1.json";
     format = "json";
     generated =
       pkgs.runCommand "local-frame-v1.json"
@@ -116,7 +116,7 @@ in
   {
     # Golden vectors of random waypoint and random placement from the independent Python reference
     # (ADR-104).
-    path = "crates/skein-sim/tests/fixtures/mobility-v1.json";
+    path = "crates/skein-sim-model/tests/fixtures/mobility-v1.json";
     format = "json";
     generated = pkgs.runCommand "mobility-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
       python3 ${../tools/mobility-reference} > $out

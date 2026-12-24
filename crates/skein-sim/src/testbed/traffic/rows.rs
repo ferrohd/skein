@@ -20,7 +20,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
@@ -34,39 +34,124 @@ const DATAGRAM_COLUMNS: [&str; 7] = [
 /// The columns of a stream flow's file.
 const STREAM_COLUMNS: [&str; 6] = ["t_s", "event", "sender", "receiver", "bytes", "reason"];
 
-/// What happened to a datagram. The text form is the `event` column's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+/// What happened to a datagram, with what its row says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DatagramEvent {
     /// The sender's kernel took it.
-    #[strum(to_string = "sent")]
     Sent,
     /// The receiver got it.
+    Received {
+        /// When it was sent, from the run's t = 0, as its header says.
+        sent: Duration,
+    },
+}
+
+impl DatagramEvent {
+    /// Its kind, which the `event` column names.
+    pub(super) const fn kind(self) -> DatagramEventKind {
+        match self {
+            Self::Sent => DatagramEventKind::Sent,
+            Self::Received { .. } => DatagramEventKind::Received,
+        }
+    }
+}
+
+/// The kind of a [`DatagramEvent`]. The text form is the `event` column's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub(super) enum DatagramEventKind {
+    /// [`DatagramEvent::Sent`].
+    #[strum(to_string = "sent")]
+    Sent,
+    /// [`DatagramEvent::Received`].
     #[strum(to_string = "received")]
     Received,
 }
 
-impl TextForm for DatagramEvent {
+impl TextForm for DatagramEventKind {
     const WHAT: &'static str = "datagram event";
 }
 
-/// What happened to a stream. The text form is the `event` column's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+/// What happened to a stream, with what its row says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StreamEvent {
     /// A connection opened.
-    #[strum(to_string = "connected")]
     Connected,
     /// A second's bytes arrived.
+    Received {
+        /// The bytes of that second.
+        bytes: u64,
+    },
+    /// A connection closed, for this reason.
+    Closed(CloseReason),
+}
+
+impl StreamEvent {
+    /// Its kind, which the `event` column names.
+    pub(super) const fn kind(self) -> StreamEventKind {
+        match self {
+            Self::Connected => StreamEventKind::Connected,
+            Self::Received { .. } => StreamEventKind::Received,
+            Self::Closed(_) => StreamEventKind::Closed,
+        }
+    }
+}
+
+/// The kind of a [`StreamEvent`]. The text form is the `event` column's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub(super) enum StreamEventKind {
+    /// [`StreamEvent::Connected`].
+    #[strum(to_string = "connected")]
+    Connected,
+    /// [`StreamEvent::Received`].
     #[strum(to_string = "received")]
     Received,
-    /// A connection closed.
+    /// [`StreamEvent::Closed`].
     #[strum(to_string = "closed")]
     Closed,
 }
 
-impl TextForm for StreamEvent {
+impl TextForm for StreamEventKind {
     const WHAT: &'static str = "stream event";
+}
+
+/// Why a stream's connection closed: the flow's window ended, or a write failed, of this kind. The
+/// text form is the `reason` column's, a stable label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub(super) enum CloseReason {
+    /// The flow's window closed: the sender shut the connection down cleanly.
+    #[strum(to_string = "flow-ended")]
+    FlowEnded,
+    /// [`std::io::ErrorKind::ConnectionReset`].
+    #[strum(to_string = "reset")]
+    Reset,
+    /// [`std::io::ErrorKind::ConnectionAborted`].
+    #[strum(to_string = "aborted")]
+    Aborted,
+    /// [`std::io::ErrorKind::BrokenPipe`].
+    #[strum(to_string = "broken-pipe")]
+    BrokenPipe,
+    /// [`std::io::ErrorKind::TimedOut`].
+    #[strum(to_string = "timed-out")]
+    TimedOut,
+    /// [`std::io::ErrorKind::HostUnreachable`].
+    #[strum(to_string = "host-unreachable")]
+    HostUnreachable,
+    /// [`std::io::ErrorKind::NetworkUnreachable`].
+    #[strum(to_string = "network-unreachable")]
+    NetworkUnreachable,
+    /// [`std::io::ErrorKind::WriteZero`]: the peer takes no more bytes.
+    #[strum(to_string = "closed-by-peer")]
+    ClosedByPeer,
+    /// Any other kind of failure.
+    #[strum(to_string = "io-error")]
+    IoError,
+}
+
+impl TextForm for CloseReason {
+    const WHAT: &'static str = "close reason";
 }
 
 /// A row of a flow's file.
@@ -86,8 +171,6 @@ pub(super) enum Row {
         seq: u64,
         /// Its payload.
         bytes: u16,
-        /// When it was sent, on a `received` row.
-        sent: Option<Duration>,
     },
     /// Of a stream flow.
     Stream {
@@ -99,10 +182,6 @@ pub(super) enum Row {
         sender: NodeId,
         /// The receiving node.
         receiver: NodeId,
-        /// The bytes of a `received` row's second.
-        bytes: Option<u64>,
-        /// Why a connection closed.
-        reason: Option<&'static str>,
     },
 }
 
@@ -142,31 +221,38 @@ impl Record for Row {
                 receiver,
                 seq,
                 bytes,
-                sent,
             } => csv.serialize(DatagramRecord {
                 t_s: RunTime(t),
-                event: event.into(),
+                event: event.kind().into(),
                 sender: sender.get(),
                 receiver: receiver.get(),
                 seq,
                 bytes,
-                sent_s: sent.map(RunTime),
+                sent_s: match event {
+                    DatagramEvent::Sent => None,
+                    DatagramEvent::Received { sent } => Some(RunTime(sent)),
+                },
             }),
             Self::Stream {
                 t,
                 event,
                 sender,
                 receiver,
-                bytes,
-                reason,
-            } => csv.serialize(StreamRecord {
-                t_s: RunTime(t),
-                event: event.into(),
-                sender: sender.get(),
-                receiver: receiver.get(),
-                bytes,
-                reason,
-            }),
+            } => {
+                let (bytes, reason) = match event {
+                    StreamEvent::Connected => (None, None),
+                    StreamEvent::Received { bytes } => (Some(bytes), None),
+                    StreamEvent::Closed(reason) => (None, Some(reason.into())),
+                };
+                csv.serialize(StreamRecord {
+                    t_s: RunTime(t),
+                    event: event.kind().into(),
+                    sender: sender.get(),
+                    receiver: receiver.get(),
+                    bytes,
+                    reason,
+                })
+            }
         }
     }
 }

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A run's directory (08 §2.6, ADR-110): what a run measured, and what it takes to read it.
-//! `skein-sim run --out DIR` names it; by default it is [`RUNS_DIR`]`/<scenario>/<UTC time>/`, to
+//! `skein-sim run --out DIR` names it; by default it is `RUNS_DIR/<scenario>/<UTC time>/`, to
 //! the millisecond, so two runs of a scenario never get one directory. It
 //! holds:
 //! - `scenario.toml`: the scenario file as run;
@@ -22,12 +22,11 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use skein_sim_model::scenario::{Run, ScenarioName};
 use thiserror::Error;
 
-use crate::scenario::{Run, ScenarioName};
-
 /// Where runs go by default: simhost's state directory for skein-sim.
-pub const RUNS_DIR: &str = "/var/lib/skein-sim/runs";
+pub(crate) const RUNS_DIR: &str = "/var/lib/skein-sim/runs";
 
 /// The flows' CSV files, in the run's directory.
 const FLOWS: &str = "flows";
@@ -50,22 +49,46 @@ pub struct RunDir {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunRecord {
-    scenario: String,
+    scenario: ScenarioName,
     seed: u64,
     nodes: u8,
     duration_s: f64,
     skein_sim: String,
     /// The run's t = 0 (ADR-105), RFC 3339 in UTC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    start: Option<String>,
-    /// How it ended: `elapsed`, `stopped`, or the failure's kind.
+    start: Option<Timestamp>,
+    /// How it ended: [`RunEnding::as_str`]. Text, as it is read back: a failure's kind is any
+    /// error's label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ending: Option<String>,
 }
 
+/// How a run ended, as `run.toml` records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunEnding {
+    /// The scenario's duration elapsed.
+    Elapsed,
+    /// It was told to stop first.
+    Stopped,
+    /// It failed, with an error of this kind (its stable, low-cardinality label).
+    Failed(&'static str),
+}
+
+impl RunEnding {
+    /// Its text in `run.toml`: `elapsed`, `stopped`, or the failure's kind.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Elapsed => "elapsed",
+            Self::Stopped => "stopped",
+            Self::Failed(kind) => kind,
+        }
+    }
+}
+
 impl RunDir {
     /// The directory of a run of `scenario` that starts at `now` when `--out` names none:
-    /// [`RUNS_DIR`]`/<scenario>/<YYYYMMDD>T<HHMMSS.mmm>Z`, in UTC.
+    /// `RUNS_DIR/<scenario>/<YYYYMMDD>T<HHMMSS.mmm>Z`, in UTC.
     #[must_use]
     pub fn default_path(scenario: &ScenarioName, now: Timestamp) -> PathBuf {
         Path::new(RUNS_DIR)
@@ -96,7 +119,7 @@ impl RunDir {
         let copy = dir.path.join(SCENARIO_TOML);
         fs::copy(scenario, &copy).map_err(|e| OutputError::io("copy the scenario to", &copy, e))?;
         dir.write(&RunRecord {
-            scenario: run.name().to_string(),
+            scenario: run.name().clone(),
             seed: run.seed().get(),
             nodes: u8::try_from(run.nodes().len()).unwrap_or(u8::MAX),
             duration_s: run.duration().as_secs_f64(),
@@ -115,19 +138,19 @@ impl RunDir {
 
     /// Where the flows' CSV files go.
     #[must_use]
-    pub fn flows(&self) -> PathBuf {
+    pub(crate) fn flows(&self) -> PathBuf {
         self.path.join(FLOWS)
     }
 
     /// Where the metrics' CSV files go.
     #[must_use]
-    pub fn metrics(&self) -> PathBuf {
+    pub(crate) fn metrics(&self) -> PathBuf {
         self.path.join(METRICS)
     }
 
     /// The file of the events as played.
     #[must_use]
-    pub fn events(&self) -> PathBuf {
+    pub(crate) fn events(&self) -> PathBuf {
         self.path.join(EVENTS)
     }
 
@@ -135,9 +158,9 @@ impl RunDir {
     ///
     /// # Errors
     /// [`OutputError`] if `run.toml` cannot be read or written.
-    pub fn record_start(&self, start: Timestamp) -> Result<(), OutputError> {
+    pub(crate) fn record_start(&self, start: Timestamp) -> Result<(), OutputError> {
         let mut record = self.read()?;
-        record.start = Some(start.to_string());
+        record.start = Some(start);
         self.write(&record)
     }
 
@@ -145,9 +168,9 @@ impl RunDir {
     ///
     /// # Errors
     /// [`OutputError`] if `run.toml` cannot be read or written.
-    pub fn record_end(&self, ending: &str) -> Result<(), OutputError> {
+    pub fn record_end(&self, ending: RunEnding) -> Result<(), OutputError> {
         let mut record = self.read()?;
-        record.ending = Some(ending.to_owned());
+        record.ending = Some(ending.as_str().to_owned());
         self.write(&record)
     }
 
@@ -159,7 +182,7 @@ impl RunDir {
 
     fn write(&self, record: &RunRecord) -> Result<(), OutputError> {
         let path = self.path.join(RUN_TOML);
-        // A record of numbers and plain strings always serializes.
+        // A record of numbers and strings always serializes.
         let text = toml::to_string(record)
             .map_err(|e| OutputError::io("write", &path, io::Error::other(e)))?;
         let aside = self.path.join(format!("{RUN_TOML}.new"));
@@ -205,9 +228,10 @@ impl OutputError {
         }
     }
 
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::NotEmpty(_) => "output-not-empty",
             Self::Io { .. } => "output-failed",

@@ -1,41 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What a data frame carries (ADR-113), from its first bytes, layer by layer:
-//! - its 802.11 header (9.2.4, 9.3.2.1): the receiver and transmitter, the TID, whether it is an
-//!   A-MSDU and has the mesh's Mesh Control, and its body, in the clear or after a CCMP header;
+//! What a data frame carries (ADR-113), from the first bytes of its body, layer by layer:
 //! - in its plaintext ([`super::ccmp`] decrypts it): the Mesh Control field (9.2.4.7.3), LLC/SNAP
 //!   and the `EtherType`, batman-adv's for its packets (`batadv_packet.h`);
 //! - in batman-adv's packet, the Ethernet frame it carries, as far as the gossip's UDP port.
 //!
-//! A frame whose plaintext does not start with Mesh Control and LLC/SNAP was decrypted with the
-//! wrong key: 48 bits of LLC/SNAP make the check.
+//! Its 802.11 header is [`super::frame`]'s. A frame whose plaintext does not start with Mesh
+//! Control and LLC/SNAP was decrypted with the wrong key: 48 bits of LLC/SNAP make the check.
 
 use std::net::Ipv4Addr;
 
 use skein_common::identity::MacAddress;
 use thiserror::Error;
 
-use super::ccmp::{CCMP_HEADER, CcmpHeader, NoCcmpHeader, Priority};
-use super::frame::Category;
+use super::frame::{Category, Mesh, Msdus};
 
-/// Frame control's second byte (9.2.4.1): To DS, From DS, Protected Frame, +HTC/Order.
-const TO_DS: u8 = 1 << 0;
-const FROM_DS: u8 = 1 << 1;
-const PROTECTED: u8 = 1 << 6;
-const ORDER: u8 = 1 << 7;
-/// A data subtype with this bit has `QoS` Control (Table 9-1).
-const QOS: u8 = 0b1000;
-const SUBTYPE_SHIFT: u8 = 4;
-/// The data header (9.3.2.1): 24 bytes; Address 4 when both DS bits are set; `QoS` Control; an HT
-/// Control field in a `QoS` data frame with +HTC set.
-const HEADER: usize = 24;
+/// A MAC address (bytes).
 const ADDRESS: usize = 6;
-const QOS_CONTROL: usize = 2;
-const HT_CONTROL: usize = 4;
-/// `QoS` Control (9.2.4.5): A-MSDU Present (bit 7), Mesh Control Present (bit 8).
-const AMSDU_PRESENT: u8 = 1 << 7;
-const MESH_CONTROL_PRESENT: u8 = 1 << 0;
 /// An A-MSDU subframe's header (9.3.2.2.2): DA, SA and Length.
 const SUBFRAME_HEADER: usize = 14;
 /// The Mesh Control field (9.2.4.7.3): Mesh Flags, Mesh TTL, Mesh Sequence Number, then the
@@ -79,151 +61,13 @@ const UDP: u8 = 17;
 /// The UDP destination port, after the source port.
 const UDP_DESTINATION: std::ops::Range<usize> = 2..4;
 /// The gossip's group (04 §9, §14).
-pub const GOSSIP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 73, 0, 1);
+pub(crate) const GOSSIP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 73, 0, 1);
 /// The gossip's UDP port (04 §9, §14).
-pub const GOSSIP_PORT: u16 = 7373;
-
-/// A data frame with data, by its first bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DataFrame<'p> {
-    /// Its receiver: one station, or a group.
-    pub receiver: MacAddress,
-    /// Its transmitter, the second address: the nonce's.
-    pub transmitter: MacAddress,
-    /// Its priority, the nonce's.
-    pub priority: Priority,
-    /// How its MSDUs are carried.
-    pub msdus: Msdus,
-    /// Whether it carries the mesh's Mesh Control: a mesh BSS's data frames do.
-    pub mesh: Mesh,
-    /// Its body.
-    pub body: Body<'p>,
-}
-
-/// How a frame's MSDUs are carried.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Msdus {
-    /// One MSDU.
-    One,
-    /// An A-MSDU: its first subframe is read.
-    Aggregate,
-}
-
-/// Whether a frame's MSDUs start with Mesh Control.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mesh {
-    /// A mesh BSS's frame.
-    Control,
-    /// Any other.
-    None,
-}
-
-/// A frame's body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Body<'p> {
-    /// In the clear: an open mesh's.
-    Clear(&'p [u8]),
-    /// Protected by CCMP.
-    Protected {
-        /// Its CCMP header.
-        ccmp: CcmpHeader,
-        /// The ciphertext's first bytes.
-        ciphertext: &'p [u8],
-    },
-}
-
-/// A data frame whose headers are not all in its first bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub enum NoDataHeader {
-    /// Too few bytes for its 802.11 header.
-    #[error("{0} bytes: no whole data header")]
-    Short(usize),
-    /// A protected frame without its CCMP header.
-    #[error("a protected data frame")]
-    Ccmp(#[from] NoCcmpHeader),
-}
-
-impl NoDataHeader {
-    /// A stable label for logs.
-    #[must_use]
-    pub const fn kind(&self) -> &'static str {
-        match self {
-            Self::Short(_) => "data-short",
-            Self::Ccmp(_) => "data-ccmp",
-        }
-    }
-}
-
-impl<'p> DataFrame<'p> {
-    /// The data frame whose first bytes are `prefix`.
-    ///
-    /// # Errors
-    /// [`NoDataHeader`] for fewer bytes than its header takes, or a protected frame without its
-    /// CCMP header.
-    pub fn parse(prefix: &'p [u8]) -> Result<Self, NoDataHeader> {
-        let short = NoDataHeader::Short(prefix.len());
-        let (&[control, flags], _) = prefix.split_first_chunk::<2>().ok_or(short)?;
-        let address = |at: usize| {
-            prefix
-                .get(at..at.saturating_add(ADDRESS))
-                .and_then(|octets| <[u8; ADDRESS]>::try_from(octets).ok())
-                .map(MacAddress::new)
-                .ok_or(short)
-        };
-        let receiver = address(4)?;
-        let transmitter = address(10)?;
-        let mut length = HEADER;
-        if flags & (TO_DS | FROM_DS) == TO_DS | FROM_DS {
-            length = length.saturating_add(ADDRESS);
-        }
-        let (priority, msdus, mesh) = if (control >> SUBTYPE_SHIFT) & QOS == 0 {
-            (Priority::NONE, Msdus::One, Mesh::None)
-        } else {
-            let &[first, second] = prefix
-                .get(length..length.saturating_add(QOS_CONTROL))
-                .and_then(|qos| qos.first_chunk::<2>())
-                .ok_or(short)?;
-            length = length.saturating_add(QOS_CONTROL);
-            if flags & ORDER != 0 {
-                length = length.saturating_add(HT_CONTROL);
-            }
-            (
-                Priority::of_qos_control(first),
-                if first & AMSDU_PRESENT == 0 {
-                    Msdus::One
-                } else {
-                    Msdus::Aggregate
-                },
-                if second & MESH_CONTROL_PRESENT == 0 {
-                    Mesh::None
-                } else {
-                    Mesh::Control
-                },
-            )
-        };
-        let rest = prefix.get(length..).ok_or(short)?;
-        let body = if flags & PROTECTED == 0 {
-            Body::Clear(rest)
-        } else {
-            Body::Protected {
-                ccmp: CcmpHeader::parse(rest)?,
-                ciphertext: rest.get(CCMP_HEADER..).unwrap_or_default(),
-            }
-        };
-        Ok(Self {
-            receiver,
-            transmitter,
-            priority,
-            msdus,
-            mesh,
-            body,
-        })
-    }
-}
+pub(crate) const GOSSIP_PORT: u16 = 7373;
 
 /// What a frame's plaintext carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Payload {
+pub(crate) enum Payload {
     /// A batman-adv packet.
     Batman(Packet),
     /// Something else: another `EtherType`, as IPv6 sent on a mesh interface itself.
@@ -232,7 +76,7 @@ pub enum Payload {
 
 /// A batman-adv packet, by its type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Packet {
+pub(crate) enum Packet {
     /// An ELP packet: to a group, ELP; to one neighbour, a probe padded to 200 bytes.
     Elp,
     /// An originator message: batman V's OGM2, or IV's OGM.
@@ -249,7 +93,7 @@ pub enum Packet {
 
 /// The Ethernet frame a batman-adv packet carries, as far as its first bytes show it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Inner {
+pub(crate) enum Inner {
     /// UDP to the gossip's group and port.
     Gossip,
     /// Any other frame to a group.
@@ -263,14 +107,14 @@ pub enum Inner {
 /// A plaintext that does not start as a mesh frame's: the wrong key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("a plaintext without its mesh control and LLC/SNAP")]
-pub struct NotPlaintext;
+pub(crate) struct NotPlaintext;
 
 /// What the plaintext `plain` of a frame whose MSDUs are carried as `msdus`, `mesh`'s, carries.
 ///
 /// # Errors
 /// [`NotPlaintext`] when it does not start with Mesh Control (if `mesh`) and LLC/SNAP: decrypted
 /// with the wrong key, or too short to tell.
-pub fn parse(plain: &[u8], msdus: Msdus, mesh: Mesh) -> Result<Payload, NotPlaintext> {
+pub(crate) fn parse(plain: &[u8], msdus: Msdus, mesh: Mesh) -> Result<Payload, NotPlaintext> {
     let mut at = match msdus {
         Msdus::One => 0,
         Msdus::Aggregate => SUBFRAME_HEADER,
@@ -326,10 +170,10 @@ fn batman(packet: &[u8]) -> Packet {
 
 /// The Ethernet frame whose first bytes are `frame`.
 fn inner(frame: &[u8]) -> Inner {
-    let Some(destination) = frame.first() else {
+    let Some((&destination, _)) = frame.split_first_chunk::<ADDRESS>() else {
         return Inner::Unseen;
     };
-    if destination & 1 == 0 {
+    if !MacAddress::new(destination).is_multicast() {
         return Inner::Individual;
     }
     if is_gossip(frame) {
@@ -380,11 +224,8 @@ fn is_gossip(frame: &[u8]) -> bool {
 
 /// The category of a data frame to `receiver` that carries `payload`.
 #[must_use]
-pub fn category(payload: Payload, receiver: MacAddress) -> Category {
-    let group = receiver
-        .octets()
-        .first()
-        .is_some_and(|first| first & 1 != 0);
+pub(crate) const fn category(payload: Payload, receiver: MacAddress) -> Category {
+    let group = receiver.is_multicast();
     match payload {
         Payload::Other => Category::NonBatman,
         Payload::Batman(Packet::Elp) if group => Category::Elp,

@@ -9,9 +9,14 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use skein_common::identity::MacAddress;
+use proptest::prelude::*;
+use proptest::sample::Index;
+use skein_common::identity::{MacAddress, NodeId};
+use skein_common::regulatory::Band;
 
+use super::ccmp::{KeyId, TemporalKey};
 use super::keys::{InstalledKey, InstalledKeys, KeysError};
+use super::recorded;
 use crate::testbed::plan::Radio;
 
 /// A frame record (`frames.h`).
@@ -177,4 +182,123 @@ impl InstalledKeys for FakeKeys {
             }),
         })
     }
+}
+
+/// `hex`'s bytes, two digits each.
+pub(super) fn unhex(hex: &str) -> Vec<u8> {
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex"))
+        .collect()
+}
+
+/// The first bytes of each recorded frame ([`recorded::FRAMES`]).
+pub(super) fn recorded_frames() -> Vec<Vec<u8>> {
+    recorded::FRAMES
+        .iter()
+        .map(|(_, _, hex)| unhex(hex))
+        .collect()
+}
+
+/// A CCMP-128 key of Key ID `id` with `peer`, `None` for the radio's own group key.
+pub(super) fn installed(id: u8, peer: Option<&str>, key: &str) -> InstalledKey {
+    InstalledKey {
+        id: KeyId::new(id).expect("an ID"),
+        peer: peer.map(|peer| peer.parse().expect("a MAC")),
+        key: TemporalKey::from_hex(key).expect("a key"),
+    }
+}
+
+/// The keys of the recorded run ([`recorded::KEYS`]), each radio's.
+pub(super) fn recorded_keys() -> FakeKeys {
+    let fake = FakeKeys::default();
+    for band in [Band::Mesh24, Band::Mesh5] {
+        for n in [1, 4] {
+            let keys = recorded::KEYS
+                .iter()
+                .filter(|(of, on, ..)| *of == n && *on == band)
+                .map(|&(_, _, id, peer, key)| installed(id, peer, key))
+                .collect();
+            fake.set(Radio::new(NodeId::new(n).expect("a node ID"), band), keys);
+        }
+    }
+    fake
+}
+
+/// Where an edit goes.
+#[derive(Debug, Clone)]
+enum At {
+    /// The byte at this offset, or the last one.
+    Offset(usize),
+    /// Any byte.
+    Anywhere(Index),
+}
+
+impl At {
+    /// The offset in `length` bytes, if there is one.
+    fn of(&self, length: usize) -> Option<usize> {
+        match (self, length.checked_sub(1)) {
+            (_, None) => None,
+            (Self::Offset(at), Some(last)) => Some((*at).min(last)),
+            (Self::Anywhere(index), Some(_)) => Some(index.index(length)),
+        }
+    }
+}
+
+/// A change of a few bytes.
+#[derive(Debug, Clone)]
+enum Edit {
+    /// The byte at one place becomes another.
+    Set(At, u8),
+    /// A byte comes in before one place.
+    Insert(At, u8),
+    /// The byte at one place goes.
+    Remove(At),
+    /// The bytes end before one place.
+    Cut(At),
+}
+
+impl Edit {
+    fn apply(&self, bytes: &mut Vec<u8>) {
+        let length = bytes.len();
+        match self {
+            Self::Set(at, byte) => {
+                if let Some(slot) = at.of(length).and_then(|at| bytes.get_mut(at)) {
+                    *slot = *byte;
+                }
+            }
+            Self::Insert(at, byte) => bytes.insert(at.of(length).unwrap_or(0), *byte),
+            Self::Remove(at) => {
+                if let Some(at) = at.of(length) {
+                    bytes.remove(at);
+                }
+            }
+            Self::Cut(at) => bytes.truncate(at.of(length).unwrap_or(0)),
+        }
+    }
+}
+
+/// One of `seeds` after a few edits, most of them in its first `header` bytes: the inputs a parser
+/// meets that are almost right.
+pub(super) fn mutated(seeds: Vec<Vec<u8>>, header: usize) -> impl Strategy<Value = Vec<u8>> {
+    let at = prop_oneof![
+        3 => (0..header).prop_map(At::Offset),
+        1 => any::<Index>().prop_map(At::Anywhere),
+    ];
+    let edit = prop_oneof![
+        6 => (at.clone(), any::<u8>()).prop_map(|(at, byte)| Edit::Set(at, byte)),
+        1 => (at.clone(), any::<u8>()).prop_map(|(at, byte)| Edit::Insert(at, byte)),
+        1 => at.clone().prop_map(Edit::Remove),
+        1 => at.prop_map(Edit::Cut),
+    ];
+    (
+        prop::sample::select(seeds),
+        prop::collection::vec(edit, 1..6),
+    )
+        .prop_map(|(mut bytes, edits)| {
+            for edit in &edits {
+                edit.apply(&mut bytes);
+            }
+            bytes
+        })
 }

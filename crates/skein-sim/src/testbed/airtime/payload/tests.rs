@@ -8,143 +8,20 @@
     reason = "the builders' lengths and counts, on small values; an overflow would fail the test"
 )]
 
-use skein_common::config::NodeId;
-use skein_common::identity::MacRole;
+use proptest::prelude::*;
+use skein_common::identity::{MacRole, NodeId};
 
 use super::*;
-use crate::testbed::airtime::ccmp::KeyId;
+use crate::testbed::airtime::ccmp::{self, Nonce, TemporalKey};
+use crate::testbed::airtime::frame::{Body, DataFrame};
+use crate::testbed::airtime::recorded;
+use crate::testbed::airtime::testing::{mutated, recorded_frames};
 
 fn mac(n: u8) -> MacAddress {
     NodeId::new(n).expect("a node ID").mac(MacRole::Mesh24)
 }
 
 const BROADCAST: [u8; 6] = [0xff; 6];
-
-/// A data frame's header: frame control `control` and `flags`, three addresses, sequence control,
-/// then `rest` (Address 4, `QoS` Control, HT Control as the case needs).
-fn header(control: u8, flags: u8, receiver: [u8; 6], rest: &[u8]) -> Vec<u8> {
-    let mut out = vec![control, flags, 0, 0];
-    out.extend(receiver);
-    out.extend(mac(1).octets());
-    out.extend(mac(1).octets());
-    out.extend([0x30, 0x00]);
-    out.extend(rest);
-    out
-}
-
-#[test]
-fn a_data_header_says_its_addresses_priority_msdus_mesh_and_body() {
-    let ccmp = [0x91, 0x01, 0, 0x60, 0, 0, 0, 0];
-    let with = |mut frame: Vec<u8>, tail: &[u8]| {
-        frame.extend(tail);
-        frame
-    };
-    let four = mac(4).octets();
-    for (case, frame, receiver, priority, msdus, mesh, body) in [
-        (
-            "a mesh broadcast: From DS, QoS with Mesh Control, protected",
-            with(
-                header(0x88, 0x42, BROADCAST, &[0, 1]),
-                &[ccmp, [7; 8]].concat(),
-            ),
-            MacAddress::new(BROADCAST),
-            Priority::of_qos_control(0),
-            Msdus::One,
-            Mesh::Control,
-            Some(&[7; 8][..]),
-        ),
-        (
-            "a mesh unicast: 4 addresses, TID 6",
-            with(
-                header(0x88, 0x43, four, &[&four[..], &[6, 1]].concat()),
-                &[ccmp, [7; 8]].concat(),
-            ),
-            mac(4),
-            Priority::of_qos_control(6),
-            Msdus::One,
-            Mesh::Control,
-            Some(&[7; 8][..]),
-        ),
-        (
-            "an A-MSDU with +HTC: 4 bytes of HT Control after QoS Control",
-            with(
-                header(0x88, 0xc3, four, &[&four[..], &[0x85, 1], &[9; 4]].concat()),
-                &[ccmp, [7; 8]].concat(),
-            ),
-            mac(4),
-            Priority::of_qos_control(5),
-            Msdus::Aggregate,
-            Mesh::Control,
-            Some(&[7; 8][..]),
-        ),
-        (
-            "a QoS data frame of no mesh: Mesh Control Present clear",
-            with(
-                header(0x88, 0x42, BROADCAST, &[2, 0]),
-                &[ccmp, [7; 8]].concat(),
-            ),
-            MacAddress::new(BROADCAST),
-            Priority::of_qos_control(2),
-            Msdus::One,
-            Mesh::None,
-            Some(&[7; 8][..]),
-        ),
-        (
-            "a data frame without QoS, in the clear",
-            with(header(0x08, 0x02, BROADCAST, &[]), &[1, 2, 3]),
-            MacAddress::new(BROADCAST),
-            Priority::NONE,
-            Msdus::One,
-            Mesh::None,
-            None,
-        ),
-    ] {
-        let parsed = DataFrame::parse(&frame).expect(case);
-        assert_eq!(
-            (
-                parsed.receiver,
-                parsed.transmitter,
-                parsed.priority,
-                parsed.msdus,
-                parsed.mesh
-            ),
-            (receiver, mac(1), priority, msdus, mesh),
-            "{case}"
-        );
-        match (parsed.body, body) {
-            (Body::Protected { ccmp, ciphertext }, Some(expected)) => {
-                assert_eq!(ccmp.key_id, KeyId::new(1).expect("ID"), "{case}");
-                assert_eq!(ccmp.pn, 0x0191, "{case}");
-                assert_eq!(ciphertext, expected, "{case}");
-            }
-            (Body::Clear(plain), None) => assert_eq!(plain, [1, 2, 3], "{case}"),
-            (got, _) => panic!("{case}: {got:?}"),
-        }
-    }
-}
-
-#[test]
-fn a_data_header_cut_short_or_a_protected_frame_without_its_ccmp_header_is_refused() {
-    let full = header(
-        0x88,
-        0x43,
-        BROADCAST,
-        &[&mac(4).octets()[..], &[0, 1]].concat(),
-    );
-    for (case, frame, kind) in [
-        ("no transmitter", full[..12].to_vec(), "data-short"),
-        ("no QoS Control", full[..31].to_vec(), "data-short"),
-        ("no CCMP header", full.clone(), "data-ccmp"),
-        (
-            "WEP's IV, without Ext IV",
-            [&full[..], &[1, 2, 3, 0x40, 0, 0, 0, 0]].concat(),
-            "data-ccmp",
-        ),
-    ] {
-        let refused = DataFrame::parse(&frame).expect_err(case);
-        assert_eq!(refused.kind(), kind, "{case}: {refused}");
-    }
-}
 
 /// Mesh Control with Address Extension Mode `extension` (and `flags`'s other bits), LLC/SNAP and
 /// `ethertype`, then `rest`.
@@ -580,5 +457,111 @@ fn each_payload_counts_in_its_category() {
         ),
     ] {
         assert_eq!(category(payload, receiver), expected, "{case}");
+    }
+}
+
+#[test]
+fn a_frame_cut_within_its_destination_is_unseen() {
+    for (case, inner, expected) in [
+        (
+            "five bytes of a group's address",
+            vec![0x01, 0, 0x5e, 0x49, 0],
+            Inner::Unseen,
+        ),
+        ("its six", vec![0x01, 0, 0x5e, 0x49, 0, 1], Inner::Group),
+        (
+            "one station's",
+            vec![0x02, 0x73, 0, 4, 0, 0x0f],
+            Inner::Individual,
+        ),
+    ] {
+        assert_eq!(
+            batman_packet(&unicast(&inner)),
+            Ok(Payload::Batman(Packet::Unicast(expected))),
+            "{case}"
+        );
+    }
+}
+
+/// The plaintexts of the recorded frames, each opened with the recorded key that gives one, with
+/// how their MSDUs are carried.
+fn recorded_plaintexts() -> Vec<(Vec<u8>, Msdus, Mesh)> {
+    recorded_frames()
+        .iter()
+        .map(|prefix| {
+            let frame = DataFrame::parse(prefix).expect("a data frame");
+            let Body::Protected { ccmp, ciphertext } = frame.body else {
+                panic!("protected");
+            };
+            let nonce = Nonce {
+                priority: frame.priority,
+                transmitter: frame.transmitter,
+                pn: ccmp.pn,
+            };
+            recorded::KEYS
+                .iter()
+                .map(|&(.., key)| {
+                    let key = TemporalKey::from_hex(key).expect("a key");
+                    ccmp::decrypt(&key, nonce, ciphertext)
+                })
+                .find(|plain| parse(plain, frame.msdus, frame.mesh).is_ok())
+                .map(|plain| (plain, frame.msdus, frame.mesh))
+                .expect("a key opens it")
+        })
+        .collect()
+}
+
+fn msdus() -> impl Strategy<Value = Msdus> {
+    prop::sample::select(vec![Msdus::One, Msdus::Aggregate])
+}
+
+fn meshes() -> impl Strategy<Value = Mesh> {
+    prop::sample::select(vec![Mesh::Control, Mesh::None])
+}
+
+/// What every plaintext read holds: a batman-adv packet, or another `EtherType`, behind LLC/SNAP.
+fn read_or_refused(plain: &[u8], msdus: Msdus, mesh: Mesh) -> Result<(), TestCaseError> {
+    if parse(plain, msdus, mesh).is_ok() {
+        prop_assert!(plain.windows(SNAP.len()).any(|window| window == SNAP));
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2048))]
+
+    #[test]
+    fn any_bytes_are_no_plaintext_or_what_they_carry(
+        plain in prop::collection::vec(any::<u8>(), 0..64),
+        msdus in msdus(),
+        mesh in meshes(),
+    ) {
+        read_or_refused(&plain, msdus, mesh)?;
+    }
+
+    #[test]
+    fn a_recorded_plaintext_changed_is_no_plaintext_or_what_it_carries(
+        plain in mutated(recorded_plaintexts().into_iter().map(|(plain, ..)| plain).collect(), 64),
+        msdus in msdus(),
+        mesh in meshes(),
+    ) {
+        read_or_refused(&plain, msdus, mesh)?;
+    }
+}
+
+#[test]
+fn every_recorded_plaintext_is_read_into_its_frames_category() {
+    let categories = recorded::FRAMES.iter().map(|&(_, category, _)| category);
+    let receivers = recorded_frames()
+        .iter()
+        .map(|prefix| DataFrame::parse(prefix).expect("a data frame").receiver)
+        .collect::<Vec<_>>();
+    for (((plain, msdus, mesh), expected), receiver) in recorded_plaintexts()
+        .into_iter()
+        .zip(categories)
+        .zip(receivers)
+    {
+        let carried = parse(&plain, msdus, mesh).expect("a plaintext");
+        assert_eq!(category(carried, receiver), expected);
     }
 }
