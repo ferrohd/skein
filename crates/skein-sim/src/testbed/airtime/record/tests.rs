@@ -130,6 +130,11 @@ fn a_datagram_that_is_no_record_of_a_frame_is_refused() {
             "record-frequency",
         ),
         (
+            "past 6 GHz's channel 233, hwsim's last",
+            with(24, &7116_u32.to_le_bytes()),
+            "record-frequency",
+        ),
+        (
             "a rate past 5 GHz's",
             RecordBytes {
                 attempts: vec![(8, 1, 0, 44)],
@@ -215,11 +220,16 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
     let mesh5 = node(1).mac(MacRole::Mesh5);
     let eud = node(1).mac(MacRole::UsbDevice);
     let other = MacAddress::new([0x0a, 0, 0, 0, 0, 1]);
-    for (case, transmitter, freq, band, spectrum) in [
+    // A legacy rate, HT40 MCS 7 and VHT40 MCS 8 on one stream: index and flags.
+    let ofdm = (4, 0);
+    let ht40 = (7, (1 << 3) | (1 << 5));
+    let vht40 = (0x08, (1 << 8) | (1 << 5));
+    for (case, transmitter, freq, (index, flags), band, spectrum) in [
         (
             "mesh5's scan on 6 GHz",
             mesh5,
             6415,
+            ofdm,
             Band::Mesh5,
             Spectrum::Ghz6,
         ),
@@ -227,6 +237,7 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
             "mesh5's scan on 2.4 GHz",
             mesh5,
             2437,
+            ofdm,
             Band::Mesh5,
             Spectrum::Ghz2_4,
         ),
@@ -234,6 +245,7 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
             "no radio's address on 2.4 GHz",
             other,
             2412,
+            ofdm,
             Band::Mesh24,
             Spectrum::Ghz2_4,
         ),
@@ -241,13 +253,46 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
             "no radio's address on 5 GHz",
             eud,
             5180,
+            ofdm,
+            Band::Mesh5,
+            Spectrum::Ghz5,
+        ),
+        (
+            "HT on 5 GHz's channel 185, hwsim's last",
+            mesh5,
+            5925,
+            ht40,
+            Band::Mesh5,
+            Spectrum::Ghz5,
+        ),
+        (
+            "VHT on 5 GHz's channel 181, hwsim's",
+            mesh5,
+            5905,
+            vht40,
+            Band::Mesh5,
+            Spectrum::Ghz5,
+        ),
+        (
+            "no radio's address on 6 GHz's channel 2, Linux's",
+            other,
+            5935,
+            ofdm,
+            Band::Mesh5,
+            Spectrum::Ghz6,
+        ),
+        (
+            "no radio's address on 5 GHz's channel 184, Linux's 4.9 GHz",
+            other,
+            4920,
+            ofdm,
             Band::Mesh5,
             Spectrum::Ghz5,
         ),
     ] {
         let record = RecordBytes {
             freq,
-            attempts: vec![(4, 1, 0, 0)],
+            attempts: vec![(index, 1, flags, 0)],
             ..RecordBytes::new(
                 transmitter,
                 0,
