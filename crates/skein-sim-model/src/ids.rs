@@ -7,7 +7,7 @@
 use std::fmt;
 
 use serde::Deserialize;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 
 /// The scenario's seed: every random choice of a run derives from it, so a run repeats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]

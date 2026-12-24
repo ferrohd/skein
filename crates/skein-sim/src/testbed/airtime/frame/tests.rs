@@ -3,8 +3,7 @@
 
 //! Tests of the frames' categories.
 
-use skein_common::config::NodeId;
-use skein_common::identity::MacRole;
+use skein_common::identity::{MacRole, NodeId};
 
 use super::*;
 use crate::testbed::airtime::testing::{

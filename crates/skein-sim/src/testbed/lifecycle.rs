@@ -27,7 +27,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use futures::future::{join_all, try_join_all};
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;

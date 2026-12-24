@@ -12,8 +12,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use skein_common::config::{BandVerdict, DownReason, NodeId};
+use skein_common::config::{BandVerdict, DownReason};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
+use skein_common::identity::NodeId;
 use skein_common::regulatory::{Band, Mounting};
 use skein_common::units::Dbm;
 use skein_sim_model::examples;

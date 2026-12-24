@@ -10,8 +10,8 @@
 use std::fmt;
 use std::net::Ipv4Addr;
 
-use skein_common::config::{NodeId, NodeToml, Passphrase};
-use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole};
+use skein_common::config::{NodeToml, Passphrase};
+use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole, NodeId};
 use skein_common::regulatory::Band;
 use skein_sim_model::link::LinkPlan;
 use skein_sim_model::scenario::{EudLink, Flow, Run, Timeline};

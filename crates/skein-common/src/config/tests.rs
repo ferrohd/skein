@@ -12,6 +12,7 @@ use toml::Table;
 use super::*;
 use crate::fixtures::{DEFAULTS_TOML, PROFILES_JSON, RADIO_CASES_JSON};
 use crate::name::assert_text_forms;
+use crate::non_empty::NonEmpty;
 use crate::regulatory::{Khz, LinkSecurity, Mounting};
 use crate::tx_power::{self, Limit, PowerLimits, TxLevel};
 use crate::units::{Db, Dbi, Dbm};

@@ -6,7 +6,7 @@
 
 use proptest::prelude::*;
 use serde_json::Value as Json;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_common::regulatory::Khz;
 use skein_common::units::{Db, Dbi, Dbm};
 

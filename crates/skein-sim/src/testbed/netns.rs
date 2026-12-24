@@ -301,7 +301,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use skein_common::config::NodeId;
+    use skein_common::identity::NodeId;
 
     use super::*;
 

@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use skein_common::config::NodeId;
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
+use skein_common::identity::NodeId;
 use skein_common::name::UnknownName;
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;

@@ -38,7 +38,7 @@ use futures::StreamExt as _;
 use futures::future::try_join_all;
 use futures::stream::FuturesUnordered;
 use jiff::Timestamp;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_sim_model::scenario::{
     BulkLoad, Flow, FlowName, PROBE_INTERVAL, PROBE_SIZE, TlsSessions, Traffic as Kind, TrafficKind,
 };

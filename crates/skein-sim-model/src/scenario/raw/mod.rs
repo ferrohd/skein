@@ -1,18 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The scenario file as serde reads it (08 §2.4, ADR-091). Values check themselves while they are
-//! read; what needs more than one value (unique node IDs, sizes, route files) keeps its span for the
-//! checks in `super`. Nothing here leaves the module: `super` turns it into the domain types.
+//! The scenario file as serde reads it (08 §2.4, ADR-091): the whole file, its nodes and groups
+//! here, an `[[events]]` table in [`events`] and a `[[traffic]]` table in [`traffic`]. Values check
+//! themselves while they are read, each with its own serde form if it has one (as `Eud`); what needs
+//! more than one value (unique node IDs, sizes, route files) keeps its span for the checks in
+//! `super`. Nothing here leaves `super`: the parse, the events and the traffic turn it into the
+//! domain types.
 
 use serde::Deserialize;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use toml::Spanned;
 
-use super::events::RawEvent;
 use super::model::{Eud, GroupCount, Placement};
 use super::settings::Settings;
-use super::traffic::RawTraffic;
 use super::values::{NodeCount, ScenarioName};
 use crate::geo::{Area, GeoPoint, Point};
 use crate::ids::Seed;
@@ -20,6 +21,11 @@ use crate::propagation::PropagationModel;
 use crate::units::{
     Height, Interval, PathLossExponent, PositiveSeconds, Seconds, Shadowing, Speed,
 };
+use events::RawEvent;
+use traffic::RawTraffic;
+
+pub(super) mod events;
+pub(super) mod traffic;
 
 /// The whole file. `[[assert]]` arrives with S2.13; until then it is an unknown key.
 #[derive(Debug, Deserialize)]

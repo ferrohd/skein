@@ -5,8 +5,7 @@
 
 use std::os::unix::fs::symlink;
 
-use skein_common::config::NodeId;
-use skein_common::identity::MacRole;
+use skein_common::identity::{MacRole, NodeId};
 use skein_common::regulatory::Band;
 
 use super::*;

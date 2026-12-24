@@ -32,7 +32,7 @@ use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
 use thiserror::Error;
 use tokio::time::{Instant, MissedTickBehavior};

@@ -4,18 +4,21 @@
 //! The values of a scenario file that only the scenario has, each valid by construction:
 //! deserializing one runs its check, so the TOML parser reports a bad value at its position. The
 //! values it shares with the model are in [`crate::units`], [`crate::geo`] and [`crate::ids`].
+//! The first layer of the scenario: nothing here uses the rest of it.
 
 use std::fmt;
 use std::num::{IntErrorKind, NonZeroU8, ParseIntError};
 use std::str::FromStr;
 
 use serde::Deserialize;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
+use skein_common::name::{TextForm, UnknownName};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 /// Longest scenario name: one path component of the report directory (08 §2.6), `NAME_MAX` on
 /// Linux.
-pub(super) const NAME_MAX_BYTES: usize = 255;
+const NAME_MAX_BYTES: usize = 255;
 
 /// The scenario's name: lowercase letters and digits in words joined by single hyphens, at most 255
 /// bytes. It names the report directory `sim/reports/<name>/` (08 §2.6).
@@ -53,7 +56,7 @@ impl TryFrom<String> for ScenarioName {
 
 /// Whether `name` is lowercase letters and digits in words joined by single hyphens: a name that
 /// is safe in a path and reads the same everywhere.
-pub(super) fn is_word_list(name: &str) -> bool {
+fn is_word_list(name: &str) -> bool {
     name.split('-').all(|w| {
         !w.is_empty()
             && w.bytes()
@@ -143,6 +146,236 @@ impl FromStr for NodeCount {
 impl fmt::Display for NodeCount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
+    }
+}
+
+/// A traffic kind. The text form is its name in a scenario file (`kind = "…"`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub enum TrafficKind {
+    /// [`Traffic::Ptt`](super::Traffic::Ptt).
+    #[strum(to_string = "ptt")]
+    Ptt,
+    /// [`Traffic::Cot`](super::Traffic::Cot).
+    #[strum(to_string = "cot")]
+    Cot,
+    /// [`Traffic::Geochat`](super::Traffic::Geochat).
+    #[strum(to_string = "geochat")]
+    Geochat,
+    /// [`Traffic::VideoSource`](super::Traffic::VideoSource).
+    #[strum(to_string = "video_source")]
+    VideoSource,
+    /// [`Traffic::VideoSubscribe`](super::Traffic::VideoSubscribe).
+    #[strum(to_string = "video_subscribe")]
+    VideoSubscribe,
+    /// [`Traffic::Bulk`](super::Traffic::Bulk).
+    #[strum(to_string = "bulk")]
+    Bulk,
+    /// [`Traffic::Internet`](super::Traffic::Internet).
+    #[strum(to_string = "internet")]
+    Internet,
+    /// [`Traffic::TcpTls`](super::Traffic::TcpTls).
+    #[strum(to_string = "tcp_tls")]
+    TcpTls,
+    /// [`Traffic::Probe`](super::Traffic::Probe).
+    #[strum(to_string = "probe")]
+    Probe,
+}
+
+impl TextForm for TrafficKind {
+    const WHAT: &'static str = "traffic kind";
+}
+
+/// A probe packet's UDP payload, 64 bytes (ADR-110): small, so the probe barely loads the path it
+/// measures.
+pub const PROBE_SIZE: DatagramSize = DatagramSize(64);
+
+/// The generators' header at the start of every datagram (ADR-110): the smallest datagram.
+pub const DATAGRAM_HEADER_BYTES: u16 = 24;
+/// The largest datagram: one 1500-byte frame on `bat0` (04 §4.3), less the IPv4 (20 B) and UDP
+/// (8 B) headers, so no datagram is fragmented.
+pub const DATAGRAM_MAX_BYTES: u16 = 1472;
+
+/// A UDP datagram's payload, [`DATAGRAM_HEADER_BYTES`] to [`DATAGRAM_MAX_BYTES`] bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct DatagramSize(u16);
+
+/// A datagram size outside [`DATAGRAM_HEADER_BYTES`]–[`DATAGRAM_MAX_BYTES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error(
+    "a datagram is {DATAGRAM_HEADER_BYTES}–{DATAGRAM_MAX_BYTES} bytes (one 1500-byte frame), \
+     got {0}"
+)]
+pub struct DatagramSizeError(i64);
+
+impl DatagramSize {
+    /// The payload's bytes.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+impl TryFrom<i64> for DatagramSize {
+    type Error = DatagramSizeError;
+
+    fn try_from(n: i64) -> Result<Self, Self::Error> {
+        u16::try_from(n)
+            .ok()
+            .filter(|n| (DATAGRAM_HEADER_BYTES..=DATAGRAM_MAX_BYTES).contains(n))
+            .map(Self)
+            .ok_or(DatagramSizeError(n))
+    }
+}
+
+impl fmt::Display for DatagramSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} B", self.0)
+    }
+}
+
+/// The longest flow name: its CSV file `<name>.csv` is one path component, `NAME_MAX` on Linux.
+const FLOW_NAME_MAX_BYTES: usize = NAME_MAX_BYTES - ".csv".len();
+
+/// A flow's name: lowercase letters and digits in words joined by single hyphens, as a scenario's,
+/// at most 251 bytes (`NAME_MAX` less `.csv`). It names the flow's CSV file (ADR-110).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct FlowName(String);
+
+/// A flow name that is not a lowercase, hyphenated word list, or too long.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "a flow name is lowercase letters and digits in words joined by single hyphens, \
+     at most {FLOW_NAME_MAX_BYTES} bytes: {0:?}"
+)]
+pub struct FlowNameError(String);
+
+impl FlowName {
+    /// The name.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The name of a flow without one: its kind with hyphens for underscores, and its position
+    /// among the scenario's flows, from 1 (`probe-1`, `tcp-tls-4`).
+    pub(super) fn default_for(kind: TrafficKind, position: usize) -> Self {
+        let kind: &'static str = kind.into();
+        Self(format!("{}-{position}", kind.replace('_', "-")))
+    }
+}
+
+impl TryFrom<String> for FlowName {
+    type Error = FlowNameError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.len() <= FLOW_NAME_MAX_BYTES && is_word_list(&name) {
+            Ok(Self(name))
+        } else {
+            Err(FlowNameError(name))
+        }
+    }
+}
+
+impl fmt::Display for FlowName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The transport of a bulk flow. The text form is its name in a scenario file
+/// (`protocol = "…"`).
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Deserialize,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[serde(try_from = "String")]
+pub(crate) enum Transport {
+    /// TCP.
+    #[strum(to_string = "tcp")]
+    Tcp,
+    /// UDP.
+    #[strum(to_string = "udp")]
+    Udp,
+}
+
+impl TextForm for Transport {
+    const WHAT: &'static str = "protocol";
+}
+
+impl TryFrom<String> for Transport {
+    type Error = UnknownName;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+/// Lowest talkgroup (04 §9: talkgroup n → RTP 239.73.16.n).
+const TALKGROUP_MIN: u8 = 1;
+/// Highest talkgroup (04 §9, 07 §7.1: 16 talkgroups).
+const TALKGROUP_MAX: u8 = 16;
+
+/// A PTT talkgroup, 1–16 (04 §9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct Talkgroup(u8);
+
+/// A talkgroup outside 1–16.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("a talkgroup is {TALKGROUP_MIN}–{TALKGROUP_MAX}, got {0}")]
+pub struct TalkgroupError(i64);
+
+impl Talkgroup {
+    /// The talkgroup's number.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl TryFrom<i64> for Talkgroup {
+    type Error = TalkgroupError;
+
+    fn try_from(n: i64) -> Result<Self, Self::Error> {
+        u8::try_from(n)
+            .ok()
+            .filter(|n| (TALKGROUP_MIN..=TALKGROUP_MAX).contains(n))
+            .map(Self)
+            .ok_or(TalkgroupError(n))
+    }
+}
+
+impl fmt::Display for Talkgroup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TG{}", self.0)
     }
 }
 

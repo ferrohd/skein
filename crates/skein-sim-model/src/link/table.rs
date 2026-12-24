@@ -9,7 +9,8 @@
 
 use std::time::Duration;
 
-use skein_common::config::{BandVerdict, DownReason, NodeId};
+use skein_common::config::{BandVerdict, DownReason};
+use skein_common::identity::NodeId;
 use skein_common::regulatory::{Band, Khz};
 use skein_common::tx_power::{TxCeiling, TxLevel, TxPower};
 use skein_common::units::{Db, Dbi};

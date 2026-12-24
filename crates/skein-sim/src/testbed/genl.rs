@@ -31,8 +31,7 @@ use netlink_packet_core::{
     NetlinkMessage, NetlinkPayload, Nla, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
-use skein_common::config::NodeId;
-use skein_common::identity::MacAddress;
+use skein_common::identity::{MacAddress, NodeId};
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
 use tokio::task::{JoinError, JoinHandle};

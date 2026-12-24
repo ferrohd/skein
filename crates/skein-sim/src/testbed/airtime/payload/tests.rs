@@ -8,8 +8,7 @@
     reason = "the builders' lengths and counts, on small values; an overflow would fail the test"
 )]
 
-use skein_common::config::NodeId;
-use skein_common::identity::MacRole;
+use skein_common::identity::{MacRole, NodeId};
 
 use super::*;
 use crate::testbed::airtime::ccmp::KeyId;

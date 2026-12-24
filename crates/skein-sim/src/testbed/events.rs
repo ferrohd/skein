@@ -40,7 +40,7 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
 use skein_sim_model::scenario::{
     Action, EudChange, EudLink, Event, EventKind, JamLength, PowerChange, Timeline,

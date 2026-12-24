@@ -3,8 +3,16 @@
 
 //! Tests of traffic in scenario texts.
 
+use std::collections::BTreeMap;
+
+use strum::VariantArray;
+
+use super::check::{Gateways, check_traffic};
 use super::*;
+use crate::scenario::events::check::Capabilities;
+use crate::scenario::raw::traffic::RawTraffic;
 use crate::scenario::tests::{errors_by_table, node, parse, with_tables};
+use crate::scenario::values::{DATAGRAM_HEADER_BYTES, Transport};
 
 #[test]
 fn a_talkgroup_is_1_to_16() {

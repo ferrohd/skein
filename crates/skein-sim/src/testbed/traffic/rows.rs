@@ -20,7 +20,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 

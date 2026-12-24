@@ -88,7 +88,7 @@ impl fmt::Display for WmediumdConfig {
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
-    use skein_common::config::NodeId;
+    use skein_common::identity::NodeId;
     use skein_sim_model::scenario::EudLink;
 
     use super::*;

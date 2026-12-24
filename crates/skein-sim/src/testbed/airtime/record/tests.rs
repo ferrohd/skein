@@ -3,8 +3,7 @@
 
 //! Tests of wmediumd's records.
 
-use skein_common::config::NodeId;
-use skein_common::identity::{MacAddress, MacRole};
+use skein_common::identity::{MacAddress, MacRole, NodeId};
 
 use super::*;
 use crate::testbed::airtime::phy::{GuardInterval, Mcs, Ofdm, Spectrum, Width};

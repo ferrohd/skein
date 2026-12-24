@@ -13,7 +13,8 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use skein_common::config::{self, Assessment, Inputs, NodeId, NodeToml};
+use skein_common::config::{self, Assessment, Inputs, NodeToml};
+use skein_common::identity::NodeId;
 use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
@@ -405,7 +406,7 @@ impl Scenario {
 }
 
 /// Node `id`, member `member` of `members`, placed by `placement` in the run of `seed`; a chain or a
-/// grid that `super::placement_fits` checked.
+/// grid that `super::load::placement_fits` checked.
 fn place(placement: Placement, member: usize, members: usize, seed: Seed, id: NodeId) -> Position {
     let (start, spacing, height, column, row) = match placement {
         Placement::Random { area, height } => return random_place(&area, height, seed, id),

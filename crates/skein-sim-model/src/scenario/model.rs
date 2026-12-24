@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Unexpected, Visitor};
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 
 use super::values::NodeCount;
 use crate::geo::{Area, Point, Position};
