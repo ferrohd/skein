@@ -530,6 +530,7 @@ mod tests {
             .collect();
         let flag = Dropped(Arc::clone(dropped));
         futures::stream::iter(items).map(move |item| {
+            // Moves the flag into the closure, so it drops with the stream.
             let _ = &flag;
             item
         })

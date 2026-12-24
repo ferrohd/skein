@@ -199,6 +199,11 @@ macro_rules! real {
             }
 
             /// A constant of the code; a value out of range fails the build.
+            #[expect(
+                clippy::allow_attributes,
+                reason = "`dead_code` fires only for the quantities without constants: an `expect` would be \
+                          unfulfilled for the others"
+            )]
             #[allow(dead_code, reason = "generated for every quantity; used by those with constants")]
             pub(super) const fn constant($v: f64) -> Self {
                 assert!($v.is_finite() && $in_range, $rule);

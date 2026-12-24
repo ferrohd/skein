@@ -142,13 +142,15 @@ fn prefixes_contain_exactly_their_range() {
 #[test]
 #[should_panic(expected = "host bits set")]
 fn a_prefix_with_host_bits_is_refused() {
-    let _ = Ipv4Prefix::new(Ipv4Addr::new(10, 73, 0, 1), 16);
+    let prefix = Ipv4Prefix::new(Ipv4Addr::new(10, 73, 0, 1), 16);
+    unreachable!("{prefix:?} was built");
 }
 
 #[test]
 #[should_panic(expected = "length above 32")]
 fn a_prefix_longer_than_32_bits_is_refused() {
-    let _ = Ipv4Prefix::new(Ipv4Addr::UNSPECIFIED, 33);
+    let prefix = Ipv4Prefix::new(Ipv4Addr::UNSPECIFIED, 33);
+    unreachable!("{prefix:?} was built");
 }
 
 /// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
