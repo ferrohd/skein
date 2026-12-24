@@ -5,6 +5,7 @@
 //! send every run.
 
 use skein_common::identity::MacAddress;
+use strum::VariantArray as _;
 use wl_nl80211::Nl80211Command;
 
 use super::*;
@@ -46,13 +47,53 @@ fn only_interfaces_named_for_a_band_count_with_their_channels() {
                 5,
                 Some(Channel {
                     frequency_mhz: 5660,
-                    width: Width::Mhz(40),
+                    width: Some(Width::Mhz40),
                     center1_mhz: Some(5670),
                 })
             ),
             Interface::new(Band::Mesh24, 4, None),
         ]
     );
+}
+
+/// The width of a `mesh24` on 2412 MHz whose reply holds `width`, if any.
+fn width_of(width: Option<Nl80211ChannelWidth>) -> Option<Width> {
+    let mut attributes = vec![
+        Nl80211Attr::IfIndex(4),
+        Nl80211Attr::IfName("mesh24".to_owned()),
+        Nl80211Attr::WiphyFreq(2412),
+    ];
+    attributes.extend(width.map(Nl80211Attr::ChannelWidth));
+    let [interface] = interfaces(&[reply(attributes)])[..] else {
+        panic!("one interface");
+    };
+    interface.channel().expect("on a channel").width
+}
+
+#[test]
+fn each_of_nl80211s_widths_is_read_into_its_own() {
+    // `enum nl80211_chan_width`'s numbers, in `Width`'s order.
+    for (number, &width) in (0_u32..).zip(Width::VARIANTS) {
+        let given = Nl80211ChannelWidth::from(number);
+        assert_eq!(width_of(Some(given)), Some(width), "{number}: {given:?}");
+    }
+}
+
+#[test]
+fn a_width_the_kernel_left_out_or_this_code_does_not_know_is_none() {
+    for (case, width) in [
+        ("left out", None),
+        (
+            "a number nl80211 does not have yet",
+            Some(Nl80211ChannelWidth::Other(14)),
+        ),
+        (
+            "MHz nl80211 has no width of",
+            Some(Nl80211ChannelWidth::Mhz(60)),
+        ),
+    ] {
+        assert_eq!(width_of(width), None, "{case}");
+    }
 }
 
 /// Node 1's station dump of its `mesh24` in the VM test `sim-events` (2026-12-22, kernel 7.3.9,

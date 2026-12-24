@@ -351,13 +351,7 @@ impl EudVeth {
     /// port's device side (04 §9), left down for the node to bring up.
     #[must_use]
     pub(crate) const fn node_end(self) -> VethEnd {
-        VethEnd {
-            netns: Netns::Node(self.node),
-            name: NODE_EUD_PORT,
-            address: self.node.mac(MacRole::UsbDevice),
-            ip: None,
-            state: LinkState::Down,
-        }
+        VethEnd(End::Node(self.node))
     }
 
     /// The EUD's end, `EUD_INTERFACE`: in the EUD's namespace, with the address a node gives the
@@ -366,52 +360,60 @@ impl EudVeth {
     /// carrier exactly then.
     #[must_use]
     pub const fn eud_end(self) -> VethEnd {
-        VethEnd {
-            netns: Netns::Eud(self.node),
-            name: EUD_INTERFACE,
-            address: self.node.mac(MacRole::UsbHostFallback),
-            ip: Some(eud_address(self.node)),
-            state: match self.link {
-                EudLink::Attached => LinkState::Up,
-                EudLink::Detached => LinkState::Down,
-            },
-        }
+        VethEnd(End::Eud(self))
     }
 }
 
-/// One end of a veth pair, as it is created.
+/// One end of a node's EUD link ([`EudVeth`]), as it is created: everything about it follows from
+/// which end it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VethEnd {
-    netns: Netns,
-    name: IfName,
-    address: MacAddress,
-    ip: Option<Ipv4Addr>,
-    state: LinkState,
+pub struct VethEnd(End);
+
+/// Which end of an EUD link a [`VethEnd`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// The node's, [`EudVeth::node_end`].
+    Node(NodeId),
+    /// The EUD's, [`EudVeth::eud_end`].
+    Eud(EudVeth),
 }
 
 impl VethEnd {
     /// The namespace it is created in.
     #[must_use]
     pub(crate) const fn netns(self) -> Netns {
-        self.netns
+        match self.0 {
+            End::Node(node) => Netns::Node(node),
+            End::Eud(link) => Netns::Eud(link.node),
+        }
     }
 
     /// Its interface name.
     #[must_use]
     pub(crate) const fn name(self) -> IfName {
-        self.name
+        match self.0 {
+            End::Node(_) => NODE_EUD_PORT,
+            End::Eud(_) => EUD_INTERFACE,
+        }
     }
 
     /// Its address.
     #[must_use]
     pub(crate) const fn address(self) -> MacAddress {
-        self.address
+        match self.0 {
+            End::Node(node) => node.mac(MacRole::UsbDevice),
+            End::Eud(link) => link.node.mac(MacRole::UsbHostFallback),
+        }
     }
 
-    /// Its IPv4 address in the mesh subnet, if it gets one when it is made: the EUD's end does.
+    /// Its IPv4 address in the mesh subnet, if it gets one when it is made: the EUD's end gets its
+    /// `eud_address`, the node's none.
     #[must_use]
     pub(crate) const fn ip(self) -> Option<Ipv4Addr> {
-        self.ip
+        match self.0 {
+            End::Node(_) => None,
+            End::Eud(link) => Some(eud_address(link.node)),
+        }
     }
 
     /// The length of the prefix of [`Self::ip`]: the mesh subnet's, `/16` (04 §9).
@@ -427,7 +429,13 @@ impl VethEnd {
     /// Whether it is brought up once made.
     #[must_use]
     pub const fn state(self) -> LinkState {
-        self.state
+        match self.0 {
+            End::Node(_) => LinkState::Down,
+            End::Eud(link) => match link.link {
+                EudLink::Attached => LinkState::Up,
+                EudLink::Detached => LinkState::Down,
+            },
+        }
     }
 }
 

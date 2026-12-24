@@ -120,7 +120,7 @@ impl NodeState for FakeState {
         let on = self.dump("interfaces").await?;
         let channel = Channel {
             frequency_mhz: 2412,
-            width: Width::Mhz(40),
+            width: Some(Width::Mhz40),
             center1_mhz: Some(2422),
         };
         Ok(on
@@ -322,12 +322,8 @@ fn every_peer_link_state_is_read_by_its_iw_name_and_written_with_it() {
 }
 
 #[test]
-fn a_width_is_written_as_iw_would_read_it() {
-    for (width, text) in [
-        (Width::NoHt20, "20-noht"),
-        (Width::Mhz(40), "40"),
-        (Width::Mhz80Plus80, "80+80"),
-    ] {
-        assert_eq!(width.to_string(), text);
-    }
+fn every_width_is_read_by_its_mhz_or_name_and_written_with_it() {
+    skein_common::name::assert_text_forms::<Width>(&[
+        "20-noht", "20", "40", "80", "80+80", "160", "5", "10", "1", "2", "4", "8", "16", "320",
+    ]);
 }

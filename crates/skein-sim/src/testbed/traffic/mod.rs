@@ -49,7 +49,7 @@ use tokio::time::{Instant, MissedTickBehavior, sleep_until, timeout};
 use tracing::{debug, info};
 
 use self::packet::Header;
-use self::rows::{DatagramEvent, Row, Rows, StreamEvent};
+use self::rows::{CloseReason, DatagramEvent, Row, Rows, StreamEvent};
 use self::schedule::Schedule;
 use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
@@ -401,7 +401,6 @@ async fn send_datagrams<D: Datagram>(
                     receiver: ends.to,
                     seq,
                     bytes: size,
-                    sent: None,
                 };
                 rows.send(flow.index.file(), row).await?;
             }
@@ -439,12 +438,11 @@ async fn receive_datagrams<D: Datagram>(
         };
         let row = Row::Datagram {
             t,
-            event: DatagramEvent::Received,
+            event: DatagramEvent::Received { sent: header.sent },
             sender: ends.from,
             receiver: ends.to,
             seq: header.seq,
             bytes: u16::try_from(length).unwrap_or(u16::MAX),
-            sent: Some(header.sent),
         };
         rows.send(flow.index.file(), row).await?;
     }
@@ -530,11 +528,9 @@ async fn count_each_second(
         }
         let row = Row::Stream {
             t,
-            event: StreamEvent::Received,
+            event: StreamEvent::Received { bytes },
             sender: ends.from,
             receiver: ends.to,
-            bytes: Some(bytes),
-            reason: None,
         };
         rows.send(flow.index.file(), row).await?;
     }
@@ -553,13 +549,11 @@ async fn send_stream<S: Sockets>(
 ) -> Result<(), TrafficError> {
     let end = at(start, flow.end);
     let from = Endpoint::eud(ends.from);
-    let row = |event, reason| Row::Stream {
+    let row = |event| Row::Stream {
         t: since(start),
         event,
         sender: ends.from,
         receiver: ends.to,
-        bytes: None,
-        reason,
     };
     loop {
         let tried = Instant::now();
@@ -572,21 +566,20 @@ async fn send_stream<S: Sockets>(
         };
         let retry_from = match connected {
             Ok(Ok(mut stream)) => {
-                rows.send(flow.index.file(), row(StreamEvent::Connected, None))
+                rows.send(flow.index.file(), row(StreamEvent::Connected))
                     .await?;
-                let reason = tokio::select! {
-                    error = write_until_failure(&mut stream, cap) => close_reason(&error),
+                let failure = tokio::select! {
+                    error = write_until_failure(&mut stream, cap) => error,
                     () = sleep_until_or_never(end) => {
-                        // The window closed: the connection ends cleanly.
+                        // The window closed: the connection ends cleanly, and so does the flow.
                         drop(stream.shutdown().await);
-                        "flow-ended"
+                        let closed = row(StreamEvent::Closed(CloseReason::FlowEnded));
+                        rows.send(flow.index.file(), closed).await?;
+                        return Ok(());
                     }
                 };
-                rows.send(flow.index.file(), row(StreamEvent::Closed, Some(reason)))
-                    .await?;
-                if reason == "flow-ended" {
-                    return Ok(());
-                }
+                let closed = row(StreamEvent::Closed(close_reason(&failure)));
+                rows.send(flow.index.file(), closed).await?;
                 Instant::now()
             }
             Ok(Err(error)) => {
@@ -635,21 +628,21 @@ async fn write_until_failure<W: AsyncWrite + Unpin>(
     }
 }
 
-/// A closed connection's reason, as its row gives it: a stable label.
+/// Why a connection closed whose write failed with `error`.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "io::ErrorKind is std's and grows; any other kind is an io-error"
 )]
-fn close_reason(error: &io::Error) -> &'static str {
+fn close_reason(error: &io::Error) -> CloseReason {
     match error.kind() {
-        io::ErrorKind::ConnectionReset => "reset",
-        io::ErrorKind::ConnectionAborted => "aborted",
-        io::ErrorKind::BrokenPipe => "broken-pipe",
-        io::ErrorKind::TimedOut => "timed-out",
-        io::ErrorKind::HostUnreachable => "host-unreachable",
-        io::ErrorKind::NetworkUnreachable => "network-unreachable",
-        io::ErrorKind::WriteZero => "closed-by-peer",
-        _ => "io-error",
+        io::ErrorKind::ConnectionReset => CloseReason::Reset,
+        io::ErrorKind::ConnectionAborted => CloseReason::Aborted,
+        io::ErrorKind::BrokenPipe => CloseReason::BrokenPipe,
+        io::ErrorKind::TimedOut => CloseReason::TimedOut,
+        io::ErrorKind::HostUnreachable => CloseReason::HostUnreachable,
+        io::ErrorKind::NetworkUnreachable => CloseReason::NetworkUnreachable,
+        io::ErrorKind::WriteZero => CloseReason::ClosedByPeer,
+        _ => CloseReason::IoError,
     }
 }
 

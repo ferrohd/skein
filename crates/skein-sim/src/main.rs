@@ -17,7 +17,7 @@ use anyhow::{Context as _, anyhow};
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use skein_common::config::BandVerdict;
-use skein_sim::output::{OutputError, RunDir};
+use skein_sim::output::{OutputError, RunDir, RunEnding};
 use skein_sim::testbed::session::{self, Ending, Paths, RunError};
 use skein_sim::testbed::{CleanFailed, MediumLeftover, RemovalFailed};
 use skein_sim_model::link::{CUT_SNR, LinkTable, Outcome};
@@ -285,9 +285,9 @@ fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<St
         Ok::<_, io::Error>(session::run(&plan, &paths, run.duration(), stop, dir.clone()).await)
     })?;
     let recorded = match &ended {
-        Ok(Ending::Elapsed) => "elapsed",
-        Ok(Ending::Stopped) => "stopped",
-        Err(error) => error.kind(),
+        Ok(Ending::Elapsed) => RunEnding::Elapsed,
+        Ok(Ending::Stopped) => RunEnding::Stopped,
+        Err(error) => RunEnding::Failed(error.kind()),
     };
     if let Err(error) = dir.record_end(recorded) {
         let source: &(dyn Error + 'static) = &error;
