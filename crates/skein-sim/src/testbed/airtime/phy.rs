@@ -52,7 +52,8 @@ const VHT_STREAMS: u8 = 8;
 /// The highest MCS of an HT stream (19.5) and of a VHT rate (21.5).
 const HT_HIGHEST_MCS: u8 = 7;
 const VHT_HIGHEST_MCS: u8 = 9;
-/// The SERVICE field and the tail of one BCC encoder (bits).
+/// The SERVICE field and the tail of one BCC encoder (bits), as the reference and wmediumd count
+/// it: at most one symbol short where 802.11 has more encoders (ADR-117).
 const SERVICE_BITS: u64 = 16;
 const TAIL_BITS: u64 = 6;
 /// An OFDM symbol with the long guard interval (µs).

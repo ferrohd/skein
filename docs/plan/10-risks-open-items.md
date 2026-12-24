@@ -90,6 +90,8 @@ Closed items are listed in §2.8; regulatory assumptions that replace verificati
 | V-REG-4 | Runtime loading/switching of a custom signed regulatory.db (`skein-ham`) via firmware path + `iw reg reload` — needed only in L5 (ADR-060) | L5 |
 | V-REG-9 | CEPT reciprocity in the US for the owner's Italian licence: eligibility, privileges, ID format | L5 |
 | V-REG-16 | `ham-us` `uas` (airborne) operation under Part 97 | L5 |
+| V-REG-17 | A4 at L5: `skein-common` keeps a `uas` node's `mesh5` down whatever a profile's table says, while 05 §6.1 (`fcc`) allows `uas` and `profiles-l5.nix` sets `uas.mesh5 = true`; the L5 ADR decides which governs (#312) | L5 |
+| V-REG-18 | A zero CAC (`dfs = true`, `cacS = 0`, `ham-us` "DFS kept as a courtesy"): valid, or refused by the profile type; the L5 ADR decides (#312) | L5 |
 
 ### 2.4 Simulator
 None open (V-SIM-2 closed in Rev 2.2).

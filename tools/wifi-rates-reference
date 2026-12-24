@@ -180,7 +180,7 @@ def duration(rate, length, freq):
     elif rate["phy"] == "vht":
         preamble += 8 + 4 + 4 * VHT_LTFS[rate["nss"] - 1] + 4
         length = math.ceil((length + 4) / 4) * 4  # a VHT PSDU is an A-MPDU: delimiter, padding to 4 octets
-    symbols = math.ceil((16 + 8 * length + 6) / rate["dbps"])  # SERVICE, PSDU, tail of one BCC encoder
+    symbols = math.ceil((16 + 8 * length + 6) / rate["dbps"])  # SERVICE, PSDU, tail of one BCC encoder (ADR-117)
     data = 4 * math.ceil(3.6 * symbols / 4 - 1e-9) if rate["sgi"] else 4 * symbols
     return preamble + data + (6 if two_ghz(freq) else 0)  # 2.4 GHz signal extension
 

@@ -1,4 +1,4 @@
-# ADR-080 TX power formula: exact arithmetic, whole-dBm setting, check A16
+# ADR-080 TX power formula: exact arithmetic, whole-dBm setting, check A16 **[Amended by ADR-116: item 1, rounding by unit type]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-19

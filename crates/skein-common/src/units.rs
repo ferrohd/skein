@@ -29,7 +29,9 @@ const HUNDREDTHS_F64: f64 = 100.0;
 pub struct NonFiniteError(pub f64);
 
 mod sealed {
-    /// Which way a value finer than 0.01 dB is rounded: towards the lower TX power (ADR-080).
+    /// Which way a value finer than 0.01 dB is rounded: towards the lower TX power (ADR-080), by the
+    /// unit type (ADR-116), so other uses of a unit (an RSSI, an SNR, an impairment) round the same
+    /// way.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Rounding {
         /// Towards −∞.
