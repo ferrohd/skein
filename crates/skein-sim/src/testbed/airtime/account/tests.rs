@@ -213,14 +213,14 @@ fn a_second_is_written_lag_after_it_ends_with_a_row_for_every_band() {
         ])
     );
     // The rest: second 1, with node 1's other beacon.
-    let rest = seconds.rest();
+    let rest = seconds.rest(ms(3000));
     assert_eq!(
         rest.iter()
             .map(|(at, s)| (*at, s.airtime.len()))
             .collect::<Vec<_>>(),
         [(1, 1)]
     );
-    assert_eq!(seconds.rest(), []);
+    assert_eq!(seconds.rest(ms(3000)), []);
 }
 
 #[test]
@@ -238,6 +238,63 @@ fn lost_records_and_late_frames_count_as_missed_in_the_second_being_written() {
     };
     let mesh5 = second.channels.get(&Band::Mesh5).expect("mesh5");
     assert_eq!((mesh5.frames, mesh5.missed), (1, 1 + 2 + 3));
+}
+
+/// A year (365 days).
+const A_YEAR: Duration = Duration::from_hours(365 * 24);
+
+#[test]
+fn at_the_stop_a_frame_after_the_second_lag_past_it_is_not_the_runs_and_counts_as_missed() {
+    // The run stops at 4.5 s: its last second is 6, which holds 6.5 s, LAG past the stop.
+    let stop = ms(4500);
+    for (case, at, last, mesh5) in [
+        ("before the stop", ms(4400), 4, &[(0, 1, 0), (4, 1, 2)][..]),
+        (
+            "in the run's last second",
+            ms(6999),
+            6,
+            &[(0, 1, 0), (6, 1, 2)],
+        ),
+        ("in the second after it", ms(7000), 0, &[(0, 1, 1 + 2)]),
+        ("a year ahead", A_YEAR, 0, &[(0, 1, 1 + 2)]),
+    ] {
+        let mut seconds = Seconds::new(ZERO);
+        add(&mut seconds, &beacon_at(1, ms(100), 0));
+        add(&mut seconds, &beacon_at(4, at, 2));
+        let rest = seconds.rest(stop);
+        let written: Vec<u64> = rest.iter().map(|(second, _)| *second).collect();
+        assert_eq!(written, (0..=last).collect::<Vec<_>>(), "{case}");
+        // Mesh5's frames and missed, in the seconds that have any.
+        let counted: Vec<(u64, u64, u64)> = rest
+            .iter()
+            .map(|(second, s)| (*second, s.channels[&Band::Mesh5]))
+            .filter(|(_, mesh5)| *mesh5 != Channel::default())
+            .map(|(second, mesh5)| (second, mesh5.frames, mesh5.missed))
+            .collect();
+        assert_eq!(counted, mesh5, "{case}");
+        assert_eq!(seconds.counted(), (0, 0), "{case}: nothing is left");
+    }
+}
+
+#[test]
+fn a_frame_a_year_ahead_counts_as_missed_in_the_first_second_the_stop_writes() {
+    let mut seconds = Seconds::new(ZERO);
+    add(&mut seconds, &beacon_at(1, ms(100), 0));
+    add(&mut seconds, &beacon_at(4, A_YEAR, 2));
+    add(&mut seconds, &beacon_at(1, ms(3500), 0));
+    assert_eq!(seconds.ready(ms(4000)).len(), 2, "seconds 0 and 1");
+    let rest = seconds.rest(ms(4500));
+    let written: Vec<(u64, usize, u64, u64)> = rest
+        .iter()
+        .map(|(second, s)| {
+            let mesh5 = s.channels[&Band::Mesh5];
+            (*second, s.airtime.len(), mesh5.frames, mesh5.missed)
+        })
+        .collect();
+    // Second 2 is the next to be written, where a late frame counts too; the year ahead has no
+    // row of its own.
+    assert_eq!(written, [(2, 0, 0, 1 + 2), (3, 1, 1, 0)]);
+    assert_eq!(seconds.counted(), (0, 0), "nothing is left");
 }
 
 #[test]
@@ -324,7 +381,7 @@ fn each_band_sums_its_control_and_its_floods_beside_its_busy_time() {
     add_as(&mut seconds, &data(400), Category::Flood);
     add_as(&mut seconds, &data(500), Category::Data);
     add_as(&mut seconds, &data(600), Category::Undecrypted);
-    let rest = seconds.rest();
+    let rest = seconds.rest(ms(1000));
     let [(0, second)] = rest.as_slice() else {
         panic!("{rest:?}");
     };

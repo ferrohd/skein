@@ -11,7 +11,9 @@
 //!
 //! A frame counts in the second of the run it starts in. A second is written once it is
 //! [`LAG`] past: a record comes when wmediumd queues its frame, at or before its start. A record
-//! after that, and one wmediumd lost, counts as missed in the second being written.
+//! after that, and one wmediumd lost, counts as missed in the second being written. When the run
+//! stops, its seconds end with the one [`LAG`] after the stop falls in; a frame after them counts
+//! as missed too ([`Seconds::rest`]).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -213,8 +215,25 @@ impl Seconds {
         self.take_before(ended)
     }
 
-    /// Every second up to the last one with a frame: the run ended.
-    pub(crate) fn rest(&mut self) -> Vec<(u64, Second)> {
+    /// The run's seconds not written yet, up to the last one with a frame, in order, each with a
+    /// row for every band, the run having stopped at `now` (run time); they are written.
+    ///
+    /// The run's seconds end with the one that holds the instant [`LAG`] after the stop. A later
+    /// second is not the run's (#296, owner decision of 2026-12-24). Its frames, and the records
+    /// lost before them, count as missed in the next second to be written, as a late frame's do.
+    /// So a record dated far ahead adds no second.
+    pub(crate) fn rest(&mut self, now: Duration) -> Vec<(u64, Second)> {
+        // The next second to be written, which they count in, stays the run's.
+        let after = now
+            .saturating_add(LAG)
+            .as_secs()
+            .max(self.next)
+            .saturating_add(1);
+        for second in self.open.split_off(&after).into_values() {
+            for (band, channel) in second.channels {
+                self.missed(band, channel.frames.saturating_add(channel.missed));
+            }
+        }
         let end = self
             .open
             .last_key_value()
@@ -237,16 +256,17 @@ impl Seconds {
     }
 
     fn take_before(&mut self, end: u64) -> Vec<(u64, Second)> {
-        let mut seconds = Vec::new();
-        while self.next < end {
-            let mut second = self.open.remove(&self.next).unwrap_or_default();
-            for &band in Band::VARIANTS {
-                second.channel(band);
-            }
-            seconds.push((self.next, second));
-            self.next = self.next.saturating_add(1);
-        }
-        seconds
+        let first = self.next;
+        self.next = end.max(first);
+        (first..end)
+            .map(|at| {
+                let mut second = self.open.remove(&at).unwrap_or_default();
+                for &band in Band::VARIANTS {
+                    second.channel(band);
+                }
+                (at, second)
+            })
+            .collect()
     }
 }
 

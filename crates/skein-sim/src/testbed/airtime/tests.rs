@@ -28,6 +28,9 @@ fn node(n: u8) -> NodeId {
 
 /// The run's t = 0 on `CLOCK_MONOTONIC`.
 const ZERO: Duration = Duration::from_secs(1000);
+/// When the run stops in the tests that account records without the loop: after their frames,
+/// all in second 0.
+const STOPPED: Duration = Duration::from_secs(1);
 
 /// `ms` from t = 0 on `CLOCK_MONOTONIC` (ns).
 fn at(ms: u64) -> u64 {
@@ -135,6 +138,37 @@ async fn each_second_is_written_two_seconds_after_it_ends_and_the_rest_when_stop
         .map(|row| (row.0, row.2))
         .collect();
     assert_eq!(mesh5, [(0, 2), (1, 1), (2, 0), (3, 1)]);
+    assert_eq!(written.channels.len(), 8, "both bands each second");
+    assert_eq!(written.flushes, 3, "at 3 s, at 4 s, and when stopped");
+}
+
+/// A year (365 days) (ms).
+const A_YEAR_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+
+#[tokio::test(start_paused = true)]
+async fn a_record_a_year_ahead_ends_the_run_at_once_with_its_own_seconds_and_counts_as_missed() {
+    let written = watched(
+        &[
+            beacon(1, 100, 40),
+            beacon(4, A_YEAR_MS, 40),
+            beacon(1, 3500, 40),
+        ],
+        Duration::from_millis(4500),
+    )
+    .await;
+    // The seconds of the same run without it: 0 and 1 at 3 and 4 s, 2 and 3 when stopped. It is
+    // missed in second 2, the first the stop writes.
+    assert_eq!(
+        written.airtime,
+        [(0, Some(node(1)), 1), (3, Some(node(1)), 1)]
+    );
+    let mesh5: Vec<(u64, u64, u64)> = written
+        .channels
+        .iter()
+        .filter(|row| row.1 == Band::Mesh5)
+        .map(|&(second, _, frames, missed)| (second, frames, missed))
+        .collect();
+    assert_eq!(mesh5, [(0, 1, 0), (1, 0, 0), (2, 0, 1), (3, 1, 0)]);
     assert_eq!(written.channels.len(), 8, "both bands each second");
     assert_eq!(written.flushes, 3, "at 3 s, at 4 s, and when stopped");
 }
@@ -258,7 +292,7 @@ async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_man
         accounts.account(&data_at_54(n), Instant::now()).await;
     }
     assert_eq!(problems.counts(), []);
-    let rest = seconds.rest();
+    let rest = seconds.rest(STOPPED);
     let [(0, second)] = rest.as_slice() else {
         panic!("second 0 alone: {rest:?}");
     };
@@ -385,7 +419,7 @@ async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_probl
         )
         .await;
     assert_eq!(problems.counts(), [("data-short", 1), ("key-missing", 1)]);
-    let rest = seconds.rest();
+    let rest = seconds.rest(STOPPED);
     let [(0, second)] = rest.as_slice() else {
         panic!("{rest:?}");
     };
@@ -471,7 +505,7 @@ fn every_recorded_frames_record_is_accounted_in_its_category_without_a_problem()
             counts.iter().all(|(kind, _)| *kind == "txtime-mismatch"),
             "{case}: {counts:?}"
         );
-        let rest = seconds.rest();
+        let rest = seconds.rest(STOPPED);
         let [(0, second)] = rest.as_slice() else {
             panic!("{case}: {rest:?}");
         };
