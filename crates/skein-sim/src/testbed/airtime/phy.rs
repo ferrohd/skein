@@ -3,10 +3,10 @@
 
 //! The PHY of a transmission attempt (ADR-112): its rate as `mac80211_hwsim` reports it, a rate
 //! index with `MAC80211_HWSIM_TX_RC_*` flags, and the time a PPDU at that rate takes on the air,
-//! TXTIME. Section numbers refer to IEEE 802.11-2020. The independent reference is
-//! `tools/wifi-rates-reference`, whose durations the tests replay
-//! (`tests/fixtures/wifi-txtime-v1.json`); wmediumd's patch 0003 computes the same, and each record
-//! carries its value, which [`super`] checks against this one.
+//! TXTIME. Section numbers refer to IEEE 802.11-2020, unless they name 802.11ax-2021, which 6 GHz's
+//! rules come from. The independent reference is `tools/wifi-rates-reference`, whose durations the
+//! tests replay (`tests/fixtures/wifi-txtime-v1.json`); wmediumd's patch 0003 computes the same,
+//! and each record carries its value, which [`super`] checks against this one.
 //!
 //! An acknowledged frame also keeps the medium for a SIFS and the receiver's ACK, sent at the
 //! control response rate (10.6.6.5.2): the highest basic rate at or below the rate of the frame, or
@@ -79,7 +79,7 @@ pub(crate) enum Spectrum {
     Ghz2_4,
     /// 5 GHz: OFDM.
     Ghz5,
-    /// 6 GHz: OFDM.
+    /// 6 GHz: OFDM, with neither HT nor VHT (802.11ax-2021 26.17.2.1).
     Ghz6,
 }
 
@@ -518,9 +518,9 @@ pub(crate) enum Rate {
     Dsss(DsssRate),
     /// OFDM (ERP-OFDM on 2.4 GHz).
     Ofdm(Ofdm),
-    /// HT, mixed format.
+    /// HT, mixed format, not on 6 GHz.
     Ht(HtRate),
-    /// VHT, not on 2.4 GHz.
+    /// VHT, 5 GHz only.
     Vht(VhtRate),
 }
 
@@ -543,8 +543,9 @@ impl Rate {
     ///
     /// # Errors
     /// [`UnknownRate`] for an index the band has no rate for, an MCS 802.11 leaves out (a
-    /// fractional `N_DBPS`, as VHT MCS 9 on one stream at 20 MHz), HT at 80 or 160 MHz, or VHT on
-    /// 2.4 GHz, which VHT leaves out (21.1.1).
+    /// fractional `N_DBPS`, as VHT MCS 9 on one stream at 20 MHz), HT at 80 or 160 MHz, VHT on
+    /// 2.4 GHz, which VHT leaves out (21.1.1), or HT or VHT on 6 GHz, which a 6 GHz STA never sends
+    /// (802.11ax-2021 26.17.2.1).
     pub(crate) fn decode(index: i8, flags: u16, spectrum: Spectrum) -> Result<Self, UnknownRate> {
         let unknown = UnknownRate {
             index,
@@ -556,15 +557,20 @@ impl Rate {
         };
         let width = Width::of_flags(flags);
         let guard = GuardInterval::of_flags(flags);
+        // A 6 GHz STA sends no HT or VHT PPDU (802.11ax-2021 26.17.2.1), and Linux registers no
+        // 6 GHz band that has either (`wiphy_register`, net/wireless/core.c).
         let rate = if flags & VHT_MCS != 0 {
             match spectrum {
-                Spectrum::Ghz2_4 => None,
-                Spectrum::Ghz5 | Spectrum::Ghz6 => {
-                    VhtRate::decode(raw, width, guard).map(Self::Vht)
-                }
+                Spectrum::Ghz5 => VhtRate::decode(raw, width, guard).map(Self::Vht),
+                Spectrum::Ghz2_4 | Spectrum::Ghz6 => None,
             }
         } else if flags & HT_MCS != 0 {
-            HtRate::decode(raw, width, guard).map(Self::Ht)
+            match spectrum {
+                Spectrum::Ghz2_4 | Spectrum::Ghz5 => {
+                    HtRate::decode(raw, width, guard).map(Self::Ht)
+                }
+                Spectrum::Ghz6 => None,
+            }
         } else {
             let mut legacy = usize::from(raw);
             if spectrum == Spectrum::Ghz2_4 {

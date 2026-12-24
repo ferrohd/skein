@@ -99,6 +99,10 @@ fn a_2_4_ghz_record_decodes_its_rates_on_that_band() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table with a row per way to be no record"
+)]
 fn a_datagram_that_is_no_record_of_a_frame_is_refused() {
     let good = unicast().bytes();
     let with = |at: usize, bytes: &[u8]| {
@@ -175,6 +179,16 @@ fn a_datagram_that_is_no_record_of_a_frame_is_refused() {
             "HT at 80 MHz",
             RecordBytes {
                 attempts: vec![(7, 1, (1 << 3) | (1 << 9), 44)],
+                ..unicast()
+            }
+            .bytes(),
+            "record-rate",
+        ),
+        (
+            "HT on 6 GHz",
+            RecordBytes {
+                freq: 6415,
+                attempts: vec![(7, 1, 1 << 3, 44)],
                 ..unicast()
             }
             .bytes(),
