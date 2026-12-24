@@ -45,8 +45,8 @@
     expect = [ ];
   }
 
-  # A2: etsi mesh5 pairs inside 5470–5725 MHz, DFS, CAC, EIRP, selection (the structure of
-  # allowedPairs is the profile type's, see "Structure" below)
+  # A2: etsi mesh5 pairs inside 5470–5725 MHz, DFS, CAC, EIRP (the structure of allowedPairs, the
+  # width and the selection rule are the profile type's, see "Structure" below)
   {
     name = "a2-pair-140-144-exceeds-5725";
     set.bands.mesh5.allowedPairs = [
@@ -95,18 +95,6 @@
     name = "a2-eirp-unset";
     set.bands.mesh5.maxEirpDbm = null;
     expect = [ "A2" ];
-  }
-  {
-    name = "a2-fixed-channel-selection";
-    set.bands.mesh5.channelSelection = "fixed";
-    expect = [ "A2" ];
-    typeRejected = true;
-  }
-  {
-    name = "a2-width-20-mhz";
-    set.bands.mesh5.widthMHz = 20;
-    expect = [ "A2" ];
-    typeRejected = true;
   }
 
   # A3: weather-radar pairs
@@ -346,8 +334,9 @@
   # Structure alone: no check fails, the option types refuse the value (as skein-common's parser)
   #
   # allowedPairs, for every profile: non-empty, no duplicates, 40 MHz pairs [ n, n + 4 ] on the
-  # raster (05 §4 conventions; owner decision on #312, item 2). The fcc cases start from its
-  # pair 149+153 (05 §6.1).
+  # raster (05 §4 conventions; owner decision on #312, item 2). The fcc pair cases start from its
+  # pair 149+153 (05 §6.1). That the list is one definition is checked by the definitions table
+  # in default.nix (ADR-123).
   {
     name = "types-empty-pair-list";
     set.bands.mesh5.allowedPairs = [ ];
@@ -452,6 +441,49 @@
     expect = [ ];
     typeRejected = true;
   }
+
+  # Both bands' width and mesh5's selection rule, for every profile: A2 and A5 do not check them
+  # (05 §4, ADR-123).
+  {
+    name = "types-mesh24-width-20-mhz";
+    set.bands.mesh24.widthMHz = 20;
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-mesh5-width-20-mhz";
+    set.bands.mesh5.widthMHz = 20;
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-fixed-channel-selection";
+    set.bands.mesh5.channelSelection = "fixed";
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-fcc-mesh24-width-20-mhz";
+    profile = "fcc";
+    set.bands.mesh24.widthMHz = 20;
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-fcc-mesh5-width-20-mhz";
+    profile = "fcc";
+    set.bands.mesh5.widthMHz = 20;
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-fcc-fixed-channel-selection";
+    profile = "fcc";
+    set.bands.mesh5.channelSelection = "fixed";
+    expect = [ ];
+    typeRejected = true;
+  }
+
   {
     name = "types-basic-rates-empty";
     set.mesh.basicRatesMbps = [ ];

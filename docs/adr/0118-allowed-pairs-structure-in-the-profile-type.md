@@ -1,4 +1,4 @@
-# ADR-118 The structure of `allowedPairs` is the profile type's, for every profile
+# ADR-118 The structure of `allowedPairs` is the profile type's, for every profile **[Amended by ADR-123: item 2, the width and the selection rule are the type's only; `allowedPairs` has one definition]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-24

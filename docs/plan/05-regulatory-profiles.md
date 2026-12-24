@@ -300,18 +300,20 @@ Conventions (ADR-072): 2.4 GHz channel n is centred at 2407 + 5n MHz, 5 GHz chan
 is `[n, n + 4]` (primary below secondary) with `n` on the 802.11 40 MHz raster (36 + 8k up to 140, 149 + 8k up to 173)
 and spans its two 20 MHz channels; "touching" or "overlapping" a range means sharing more than an edge.
 
-Structure (every profile): the profile type (`nix/lib/profile-types.nix`) admits as `allowedPairs` only a non-empty
-list of 40 MHz pairs without duplicates (a duplicate doubles that pair's chance of coming first and breaks the uniform
-selection, A-REG-2), the rules `skein-common`'s parser applies, so a profile Nix accepts also parses on the node. The
-checks below add the policy (ADR-118, owner decision on #312 item 2).
+Structure (every profile): the profile type (`nix/lib/profile-types.nix`) admits only `widthMHz = 40` on both bands,
+`channelSelection = "hash(meshId)"` on `mesh5`, and as `allowedPairs` only a non-empty list of 40 MHz pairs without
+duplicates (a duplicate doubles that pair's chance of coming first and breaks the uniform selection, A-REG-2), written
+in one definition: definitions that Nix merges could repeat a pair that none of them repeats (ADR-085 item 4). These
+are the rules `skein-common`'s parser applies, so a profile Nix accepts also parses on the node. The checks below add
+the policy and do not repeat the structure (ADR-118, ADR-123).
 
 | # | Check | Build | Runtime |
 |---|---|---|---|
 | A1 | `mounting` is set (`ground` \| `uas`); unset → §5.4 | — | ✓ |
-| A2 | `etsi` `mesh5`: every `allowedPairs` entry inside 5470–5725 MHz (its structure is the profile type's, above); `dfs = true`, `cacS ≥ 60`, `maxEirpDbm` set and `≤ 27`; `channelSelection = "hash(meshId)"` | ✓ | — |
+| A2 | `etsi` `mesh5`: every `allowedPairs` entry inside 5470–5725 MHz; `dfs = true`, `cacS ≥ 60`, `maxEirpDbm` set and `≤ 27` (the structure of `allowedPairs`, the width and the selection rule are the profile type's, above) | ✓ | — |
 | A3 | `etsi` `mesh5`: no pair overlapping 5600–5650 MHz (weather radar: 116+120, 124+128; A-REG-3); 132+136 only shares the 5650 MHz edge and is allowed | ✓ | — |
 | A4 | `mounting = "uas"` ⇒ `mesh5` disabled (not started). Build: the `etsi` data has `mountings.uas.mesh5 = false` (ADR-072); runtime: the node's mounting | ✓ | ✓ |
-| A5 | `mesh24`: the HE40 pair inside 2400–2483.5 MHz (all profiles); `etsi`: `maxEirpDbm` set and `≤ 20` | ✓ | — |
+| A5 | `mesh24`: the HE40 pair `channel` + `channel + 4` inside 2400–2483.5 MHz (all profiles; the width is the profile type's, above); `etsi`: `maxEirpDbm` set and `≤ 20` | ✓ | — |
 | A6 | Per band: `antenna_gain_dbi ≥ 0` (default 5 dBi); `feed_loss_db ≥ 0` (default 0); values above 3 dB are accepted and clamped to 3 dB (ADR-060). Build: the per-band defaults set in Nix (ADR-072); runtime: the values from `node.toml` | ✓ | ✓ |
 | A7 | `dfs = false` ⇒ channel outside the DFS ranges of the regdomain. Build: ranges from a table verified against the pinned wireless-regdb (IT: 5250–5350, 5470–5725 MHz); a regdomain without data fails (ADR-072); at runtime A11 checks the loaded regdb | ✓ | — |
 | A8 | No channel reaching 6 GHz (from 5925 MHz; all profiles); `etsi`: no channel in 5150–5350 or 5725–5875 MHz | ✓ | — |
