@@ -272,6 +272,13 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
 - **Unicast management frames follow the link** (S2.19, #205): they get ACKs, retries and the link's error probability,
   as data frames do. A unicast frame sent without an ACK goes out once. Before S2.19 the fork delivered them whatever
   the SNR (measured: an HWMP action frame delivered at −101 dBm).
+- **ACKs come from the link alone** (ADR-108 item 1): wmediumd decides a unicast frame's ACK from its link, whatever
+  the receiving radio does with the frame.
+  - **A sim gap:** a frame that hwsim refused to deliver (to a radio that is idle, not started or on another channel)
+    is still acknowledged (#389).
+  - **Not a gap:** a rebooted node. On hardware its card ACKs too, with its unchanged MAC (04 §9), so a neighbour's
+    stale peering after a reboot is real, not a simulator artefact (04 §13, #367). The stale `mesh5` router it can
+    leave comes from batman's restarted sequence numbers, not from ACKs (04 §6.1).
 - **Path-loss SNRs at load** (S2.19, #209): the models take the free-space loss at the sender's frequency, which the
   fork learns from the station's first frame. Before S2.19 they read it uninitialised. Now every station starts at
   2412 MHz, 5 GHz ones included, until a position update after its first frame.

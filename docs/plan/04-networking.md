@@ -330,6 +330,19 @@ batadv_update_route(bat_priv, orig_node, if_outgoing, neigh_node);
   black-holed traffic (5 s at 1 s timers).
 - **Degraded router:** the stored path throughput does not reflect the current first-hop link quality, so a
   better alternative is ignored until the router's next OGM refreshes it.
+- **Rebooted originator** (#367): the 5 × orig_interval bound does not hold.
+  - A node's OGM seqno starts at a random value at every boot (`batadv_v_ogm_init`). Its first OGM after the reboot
+    is accepted as a restart (`batadv_window_protected`), over the band that carries it first.
+  - `seq_diff` is a signed 32-bit difference, so in about half the reboots the new seqno looks older than the stale
+    router's: `seq_diff < 5` holds, and the router stays while its stored throughput is ≥ the new path's.
+  - It stays until its band carries the node's OGMs again (`mesh5` only after the node's CAC, ADR-109; never while
+    this node keeps a stale peering with it, §13), or until batman purges it, `BATADV_PURGE_TIMEOUT` (200 s,
+    `main.h`) after its last OGM or ELP over that band (`batadv_purge_orig_neighbors`). Traffic to the node is
+    black-holed meanwhile.
+  - In the other half the new seqno is ≥ 5 newer, and the first OGM over the other band wins at once. So ADR-109's
+    "the node's restarted numbers are older" holds in about half the reboots.
+  - No stock setting shortens it: the timeout is compile-time, and taking the band's interface down or out of `bat0`
+    drops every neighbour on it.
 
 ### 6.2 Design (Part A only)
 
@@ -363,6 +376,14 @@ Effect:
 |---|---|---|
 | cfg80211 station gone (`-ENOENT`) | `skein-linkd` peer removal (§13: ≥ 8 consecutive TX failures, inactive > 3 × ELP interval, or gray-zone BLOCK); mac80211 inactivity (30 s); peering loss | at the next ELP run (≤ 1 elp_interval) |
 | no ELP received for 3 × elp_interval | neighbour vanished silently | after 3 s |
+
+**A rebooted neighbour** (§6.1, #367) is caught by the second source.
+- **Station gone** fires only if this node dropped the old instance's station (its CLOSE, or 30 s of silence while
+  the node was off). If it keeps a stale peering (§13), the station looks alive and this source never fires.
+- **No ELP** fires either way: no ELP from the node arrives over that band until the two peer again. Without a station
+  this node drops its data frames (mac80211 `ieee80211_rx_mesh_check`), and a stale peering holds the old instance's
+  group key, not the new one's (random at every start, wpa_supplicant `__mesh_rsn_auth_init`).
+- So with Part A the reroute after a reboot takes as long as for a silent neighbour, whatever the new seqno.
 
 **No Part B.** An earlier design also re-selected the router immediately on neighbour death, among neighbours whose
 last OGM seqno was within `BATADV_OGM_MAX_ORIGDIFF` of the newest. Dropped: echoed OGMs from downstream neighbours
@@ -726,6 +747,26 @@ Peer suppression with SAE (wpa_supplicant runs peering) needs verification (V-NE
 `MESH_PEER_REMOVE` + temporarily raising `mesh_rssi_threshold`, or mac80211 `plink_action block`. Plink timeouts of
 255 keep a removed peer from being blocked for 300 s by SAE when it is allowed back. Stability target: ≤ 2 route
 changes/min with a marginal link (T15).
+
+**Inactive time, and the stale peer (#367).** A station's inactive time (nl80211) counts from the later of the last
+frame received from the peer, its beacons included (every 200 TU, §4.1), and the last ACK of a frame sent to it
+(mac80211 `ieee80211_sta_last_active`). mac80211 and wpa_supplicant expire a peer by the same clock
+(`mesh_max_inactivity`, 30 s, §4.1). So a station goes inactive only while its peer neither sends nor acknowledges.
+
+A rebooted neighbour, once its band is back, does both with the same MAC (§9). This node may then keep a stale peering
+with it: it kept the old instance's station (no CLOSE processed, no 30 s of silence), and the new instance's peering
+did not reset it (#278). Then:
+- the new card ACKs this node's frames and its beacons refresh the station: inactive time, TX failures and signal look
+  fine, so no criterion in the table fires;
+- the kernel raises a new peer candidate only for a MAC without a station (mac80211 `mesh_sta_info_get`), so the band
+  does not peer again by itself;
+- batman hears no ELP from the node over that band (§6.2), and stock batman keeps the stale router in about half the
+  reboots until its 200-s purge (§6.1).
+
+**Proposed, to be decided with S4.09 (#67) and its ADR:** a peer whose station looks alive while batman has heard no
+ELP from it over that band for 3 × `elp_interval` (the last-seen time in batman's neighbour table; Part A's window,
+§6.2) → `MESH_PEER_REMOVE`. Without the station, the new instance's next beacon raises a peer candidate and the band
+can peer again. This is also #278's survivor-side reset.
 
 ## 14. Gossip protocol (`skein-gossipd`, ADR-046)
 
