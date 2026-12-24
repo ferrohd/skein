@@ -9,16 +9,20 @@ mesh24 peers at once; mesh5 after the 60-s CAC on 132+136, the first pair of the
 nodes stand 150 m apart in a line, and skein-sim sets every link from the link budget (ADR-101, ADR-105): node 1 hears
 node 4 on both bands but not node 7, so it reaches node 7 through node 4, and EUD 1 pings EUD 7.
 
-params: scenario (the run, held until the test stops it), nodes (the node IDs, in line).
+params: scenario (the run, held until the test stops it), nodes (the node IDs, in line), node_state (node_state.py, the
+dump of a wait that times out).
 """
 
 import csv
 import itertools
 import re
+import runpy
 import shlex
 import tomllib
 from collections.abc import Callable
 from datetime import datetime, timedelta
+
+node_state = runpy.run_path(params["node_state"])
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/mesh-3"
@@ -83,17 +87,14 @@ def nolearn(node: int, band: str) -> bool:
 
 
 def state() -> str:
-    """What every node's mesh looks like, for a wait that times out."""
-    commands = (
-        "batctl meshif bat0 originators -H",
-        "batctl meshif bat0 neighbors -H",
-        "iw dev mesh24 station dump | grep -E 'Station|plink|signal:'",
-        "iw dev mesh5 station dump | grep -E 'Station|plink|signal:'",
-        "journalctl -o cat -u skein-static-mesh -u skein-static-wpa-mesh24 -u skein-static-wpa-mesh5 | tail -20",
-    )
-    return "\n".join(
-        f"--- node {node}: {command}\n{maybe_inside(node, command)}" for node in NODES for command in commands
-    )
+    """What every node's mesh looks like, for a wait that times out: its boots, its setup's journal, and its
+    supplicants, stations and batman tables (node_state.py)."""
+    parts = []
+    for node in NODES:
+        command = "journalctl --list-boots; journalctl -o short-monotonic -u skein-static-mesh --no-pager"
+        parts.append(f"--- node {node}: {command}\n{maybe_inside(node, command)}")
+        parts.append(node_state["dump"](machine, node))
+    return "\n".join(parts)
 
 
 def wait_for(condition: Callable[[], bool], timeout: timedelta) -> None:

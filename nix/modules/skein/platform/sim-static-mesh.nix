@@ -37,98 +37,119 @@ in
     package = lib.mkPackageOption skeinPkgs.rust.packages "skein-static-mesh" {
       pkgsText = "skeinPkgs.rust.packages";
     };
+    debug = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Runs each band's wpa_supplicant with `-dd -t`: its debug log, with message dumps and timestamps,
+        into the journal, unthrottled, to investigate peering in the simulator (#278). Without `-K`, so
+        keys and the passphrase stay out of it. Sim nodes only.
+      '';
+    };
   };
 
-  config = lib.mkIf cfg.enable {
-    environment.systemPackages = [ pkgs.iw ];
-
-    systemd.services = {
-      skein-static-mesh = {
-        description = "Skein's static mesh: interfaces, bat0 and br0 (temporary, ADR-100)";
-        wantedBy = [ "multi-user.target" ];
-        path = [
-          cfg.package
-          pkgs.iw
-          pkgs.iproute2
-        ];
-        enableStrictShellChecks = true;
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          RuntimeDirectory = "skein";
-        };
-        script = ''
-          skein-static-mesh ${runDir}
-          # shellcheck source=/dev/null
-          . ${runDir}/static-mesh.env
-          # The node's namespace outlives a container that reboots: start from nothing.
-          for dev in br0 bat0; do ip link del "$dev" 2>/dev/null || true; done
-          for band in ${lib.concatStringsSep " " bands}; do iw dev "$band" del 2>/dev/null || true; done
-          if [ -z "$BANDS" ]; then
-            exit 0
-          fi
-          for band in $BANDS; do
-            phy="PHY_$band"
-            mac="MAC_$band"
-            iw phy "''${!phy}" interface add "$band" type mp
-            ip link set "$band" address "''${!mac}" mtu "$MESH_MTU"
-          done
-          ip link add bat0 type batadv ra BATMAN_V
-          ip link set bat0 address "$BRIDGE_MAC"
-          # batman makes the first active hard interface primary (04 §5). BANDS lists mesh24 first,
-          # and it goes up as it joins bat0, so it is active before wpa_supplicant brings up mesh5.
-          primary=true
-          for band in $BANDS; do
-            ip link set "$band" master bat0
-            if "$primary"; then
-              ip link set "$band" up
-              primary=false
-            fi
-          done
-          ip link set bat0 up
-          ip link add br0 type bridge
-          ip link set br0 address "$BRIDGE_MAC"
-          ip link set bat0 master br0
-          if ip link show usb0 >/dev/null 2>&1; then
-            ip link set usb0 master br0
-            ip link set usb0 up
-          fi
-          ip address add "$BRIDGE_ADDRESS" dev br0
-          ip link set br0 up
-        '';
-      };
+  config = lib.mkMerge [
+    {
+      assertions = [
+        {
+          assertion = !cfg.debug || config.skein.platform == "sim";
+          message = "skein.staticMesh.debug is for sim nodes only (#278).";
+        }
+      ];
     }
-    // lib.listToAttrs (
-      lib.concatMap (band: [
-        (lib.nameValuePair "skein-static-wpa-${band}" {
-          description = "wpa_supplicant of ${band} (static mesh, ADR-100)";
+    (lib.mkIf cfg.enable {
+      environment.systemPackages = [ pkgs.iw ];
+
+      systemd.services = {
+        skein-static-mesh = {
+          description = "Skein's static mesh: interfaces, bat0 and br0 (temporary, ADR-100)";
           wantedBy = [ "multi-user.target" ];
-          requires = [ "skein-static-mesh.service" ];
-          after = [ "skein-static-mesh.service" ];
-          # Written only while the band runs.
-          unitConfig.ConditionPathExists = wpaConfig band;
-          serviceConfig = {
-            ExecStart = "${lib.getExe' config.skein.wpaSupplicant.package "wpa_supplicant"} -D nl80211 -i ${band} -c ${wpaConfig band}";
-            Restart = "on-failure";
-          };
-        })
-        # mesh_nolearn needs a joined mesh, and mesh5 joins after its 60-s CAC: a separate unit that
-        # waits, so the boot doesn't.
-        (lib.nameValuePair "skein-static-nolearn-${band}" {
-          description = "mesh_nolearn on ${band} once it has joined (static mesh, ADR-100)";
-          wantedBy = [ "skein-static-wpa-${band}.service" ];
-          bindsTo = [ "skein-static-wpa-${band}.service" ];
-          after = [ "skein-static-wpa-${band}.service" ];
-          path = [ pkgs.iw ];
+          path = [
+            cfg.package
+            pkgs.iw
+            pkgs.iproute2
+          ];
           enableStrictShellChecks = true;
-          serviceConfig.Type = "exec";
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            RuntimeDirectory = "skein";
+          };
           script = ''
-            until iw dev ${band} set mesh_param mesh_nolearn 1 2>/dev/null; do
-              sleep 1
+            skein-static-mesh ${runDir}
+            # shellcheck source=/dev/null
+            . ${runDir}/static-mesh.env
+            # The node's namespace outlives a container that reboots: start from nothing.
+            for dev in br0 bat0; do ip link del "$dev" 2>/dev/null || true; done
+            for band in ${lib.concatStringsSep " " bands}; do iw dev "$band" del 2>/dev/null || true; done
+            if [ -z "$BANDS" ]; then
+              exit 0
+            fi
+            for band in $BANDS; do
+              phy="PHY_$band"
+              mac="MAC_$band"
+              iw phy "''${!phy}" interface add "$band" type mp
+              ip link set "$band" address "''${!mac}" mtu "$MESH_MTU"
             done
+            ip link add bat0 type batadv ra BATMAN_V
+            ip link set bat0 address "$BRIDGE_MAC"
+            # batman makes the first active hard interface primary (04 §5). BANDS lists mesh24 first,
+            # and it goes up as it joins bat0, so it is active before wpa_supplicant brings up mesh5.
+            primary=true
+            for band in $BANDS; do
+              ip link set "$band" master bat0
+              if "$primary"; then
+                ip link set "$band" up
+                primary=false
+              fi
+            done
+            ip link set bat0 up
+            ip link add br0 type bridge
+            ip link set br0 address "$BRIDGE_MAC"
+            ip link set bat0 master br0
+            if ip link show usb0 >/dev/null 2>&1; then
+              ip link set usb0 master br0
+              ip link set usb0 up
+            fi
+            ip address add "$BRIDGE_ADDRESS" dev br0
+            ip link set br0 up
           '';
-        })
-      ]) bands
-    );
-  };
+        };
+      }
+      // lib.listToAttrs (
+        lib.concatMap (band: [
+          (lib.nameValuePair "skein-static-wpa-${band}" {
+            description = "wpa_supplicant of ${band} (static mesh, ADR-100)";
+            wantedBy = [ "multi-user.target" ];
+            requires = [ "skein-static-mesh.service" ];
+            after = [ "skein-static-mesh.service" ];
+            # Written only while the band runs.
+            unitConfig.ConditionPathExists = wpaConfig band;
+            serviceConfig = {
+              ExecStart = "${lib.getExe' config.skein.wpaSupplicant.package "wpa_supplicant"} -D nl80211 -i ${band} -c ${wpaConfig band}${lib.optionalString cfg.debug " -dd -t"}";
+              Restart = "on-failure";
+            }
+            # journald's default limit (10000 lines in 30 s) would drop lines of the debug log.
+            // lib.optionalAttrs cfg.debug { LogRateLimitIntervalSec = 0; };
+          })
+          # mesh_nolearn needs a joined mesh, and mesh5 joins after its 60-s CAC: a separate unit that
+          # waits, so the boot doesn't.
+          (lib.nameValuePair "skein-static-nolearn-${band}" {
+            description = "mesh_nolearn on ${band} once it has joined (static mesh, ADR-100)";
+            wantedBy = [ "skein-static-wpa-${band}.service" ];
+            bindsTo = [ "skein-static-wpa-${band}.service" ];
+            after = [ "skein-static-wpa-${band}.service" ];
+            path = [ pkgs.iw ];
+            enableStrictShellChecks = true;
+            serviceConfig.Type = "exec";
+            script = ''
+              until iw dev ${band} set mesh_param mesh_nolearn 1 2>/dev/null; do
+                sleep 1
+              done
+            '';
+          })
+        ]) bands
+      );
+    })
+  ];
 }

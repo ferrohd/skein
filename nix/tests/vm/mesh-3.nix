@@ -55,5 +55,6 @@ pkgs.testers.runNixOSTest {
       4
       7
     ];
+    node_state = "${./node_state.py}";
   };
 }

@@ -99,7 +99,10 @@ logs what each band would do; a node that cannot read its configuration ends the
 Until `skein-radiod` configures the node (S3.04, S3.07, S3.08), each container runs a temporary static mesh from its own
 configuration (ADR-100): a mesh point on each running band's radio, Skein's wpa_supplicant with the 04 §4.1 settings,
 `bat0` (`mesh24` first) and `br0` = `bat0` + `usb0` with `10.73.N.1/16`. `mesh5` joins after its CAC on the mesh's first
-pair.
+pair. To investigate peering, `skein.staticMesh.debug` runs each band's wpa_supplicant with `-dd -t`, its debug log
+with message dumps and timestamps, into the journal without journald's rate limit (#278):
+- **No keys:** never `-K`, so wpa_supplicant prints no key material and no passphrase;
+- **Sim nodes only:** an assertion refuses the option on any other platform.
 
 One run holds simhost at a time. It holds the testbed for the scenario's duration or until SIGINT or SIGTERM, then
 removes it: the containers first, then the radios and namespaces, then wmediumd. A setup that fails removes exactly what
@@ -588,6 +591,13 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 | `simhost` | the machine the simulator runs on (ADR-090): it boots `linux-skein` with the pinned batman-adv, Skein's cfg80211 and the patched hwsim from `updates/`; hwsim makes the radios `skein.simhost.radios` asks for, with `channels=1`; country IT from the stock regdb; the wmediumd unit doesn't start at boot or without a configuration, runs the one written for it, takes over the medium with a root-only socket, removes the socket on stop and is never restarted behind skein-sim's back; a NixOS container starts from a system path in a network namespace of its own | — (the simulator's host) |
 | `wmediumd` | the pinned Mininet-WiFi fork with Skein's patches (`wmediumd -V`, `-s` in `-h`) is the medium of hwsim radios (`channels=1`), with seven stations (04 §9 MACs) in each mode; two nodes in network namespaces peer through it in an HT mesh on channel 11, a third on channel 6 never does; the wserver socket is root-only; `SNR_UPDATE`, `ERRPROB_UPDATE` and `POSITION_UPDATE` each cut a link and restore it (one run per mode), wmediumd logs the values sent; `SNR_UPDATE` sets both directions, `ONE_WAY_SNR_UPDATE` one (S2.18); no frame crosses a one-way cut, though A sends path replies (unicast management frames) across it (#205); "interface not found" and "wrong mode" replies; the medium never falls back while wmediumd runs; SIGINT removes the socket (§2.3); the loaded `mac80211_hwsim` is the patched one (`updates/`, tainted `O`), and in an HT mesh rate control takes the status of every frame under a Block Ack session, through wmediumd and on hwsim's own medium (ADR-088); two nodes with the 04 §4.1 configuration settle at one of the model's two best rates (`tools/wifi-rates-reference`): `mesh24` (HT40) at 40 and 14 dB, `mesh5` (VHT40 on 100+104) at 40 and 35 dB (§2.2, ADR-089); it sends a record of each frame it queues, each beacon's TXTIME the standard's (S2.12a, ADR-112) | — (the simulator's medium) |
 | `batman` | the pinned batman-adv loads at boot from `updates/`, shadowing the in-tree module; `batctl -v` shows the pinned release for both; two nodes in network namespaces form a B.A.T.M.A.N. V mesh over veth; DAT, BLA, multicast, fragmentation and bonding settings accepted (04 §5) | T1 (module part) |
+
+Experiments are VM tests too long for CI, `legacyPackages.<system>.experiments` (`nix/flake/experiments.nix`):
+CI evaluates them, so they keep building, and a developer runs one by its driver. `sim-reboot` (#278): node 4 of
+three in line goes off and comes back, a cycle at a time (a reboot, a crash, a reboot whose CLOSE one neighbour
+misses, stalls of its supplicants, SAE's retransmission at once), with the static mesh's debug log; each cycle's
+outcome is recorded: whether both neighbours peer with its new instance again on each band. It becomes a test with
+#278's fix.
 
 ## 5. x86 RF bench (WPR)
 

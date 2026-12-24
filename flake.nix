@@ -49,6 +49,7 @@
         ./nix/flake/packages.nix
         ./nix/flake/reference-node.nix
         ./nix/flake/checks.nix
+        ./nix/flake/experiments.nix
         ./nix/flake/apps.nix
         ./nix/flake/hosts.nix
         ./nix/flake/ci.nix
