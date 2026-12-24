@@ -8,12 +8,36 @@ A radar on node A's mesh5 radio stays in A's namespace: Skein's cfg80211 shares 
 network namespace (ADR-109), so node B neither detects it nor has the channel marked unavailable, while A's other radio
 has.
 
+PMF (04 §4.1): Skein's cfg80211 accepts a mesh point's IGTKs (ADR-131), which Linux 7.3 refuses. So each node holds its
+own IGTK, for TX, and its peer's, for RX, and B verifies the channel switch announcement that A broadcasts, a
+group-addressed robust management frame, by A's IGTK, when A moves its mesh24 (CHAN_SWITCH).
+
 params: version (the pinned wpa_supplicant release); the configurations mesh5, mesh24, obss_mesh and the access points
 neighbour_ap, obss_ap (store paths, written by wpa-supplicant.nix).
 """
 
 import re
 from datetime import timedelta
+from typing import NamedTuple
+
+# wpa_supplicant's key ID of a mesh IGTK (`mesh_rsn.c`).
+IGTK_INDEX = 4
+# BIP-CMAC-128, the group management cipher wpa_supplicant uses by default, as debugfs's `algorithm` writes it: OUI
+# 00-0f-ac, type 6 (IEEE 802.11-2020 Table 9-180).
+BIP_CMAC_128 = "00-0f-ac:6"
+# wpa_supplicant's errors when the kernel refuses to install (NEW_KEY) or to read (GET_KEY) a key.
+KEY_REFUSED = ("kernel reports: key setting validation failed", "Failed to get current TX sequence for a key")
+
+
+class Key(NamedTuple):
+    """A key that mac80211 holds on a radio, as its debugfs shows it (`debugfs_key.c`)."""
+
+    path: str
+    index: int
+    cipher: str
+    peer: str | None  # the station of a peer's key; None for the radio's own
+    tx_pn: int  # the last PN or IPN sent with it
+    rx_pn: int  # the last one received and verified
 
 
 def start(ns, iface, config):
@@ -29,6 +53,32 @@ def info(ns, iface):
 def phy_of(ns, iface):
     prefix = f"ip netns exec {ns} " if ns else ""
     return machine.succeed(f"{prefix}cat /sys/class/net/{iface}/phy80211/name").strip()
+
+
+def address(ns, iface):
+    prefix = f"ip netns exec {ns} " if ns else ""
+    return machine.succeed(f"{prefix}cat /sys/class/net/{iface}/address").strip()
+
+
+def keys(ns, iface):
+    """The keys mac80211 holds on the radio of an interface (its debugfs, which is not per namespace)."""
+    root = f"/sys/kernel/debug/ieee80211/{phy_of(ns, iface)}/keys"
+    listing = machine.succeed(
+        f"for key in {root}/*; do [ -e $key ] || continue;"
+        " echo $key $(cat $key/keyidx $key/algorithm) $(readlink $key/station || echo -)"
+        " $(head -n 1 $key/tx_spec) $(head -n 1 $key/rx_spec); done"
+    )
+    held = []
+    for line in listing.splitlines():
+        path, index, cipher, station, tx_pn, rx_pn = line.split()
+        peer = None if station == "-" else station.rsplit("/", 1)[1]
+        held.append(Key(path, int(index), cipher, peer, int(tx_pn, 16), int(rx_pn, 16)))
+    return held
+
+
+def igtk(ns, iface, peer):
+    """The IGTK on an interface: the node's own (peer None) or a peer's."""
+    return next(key for key in keys(ns, iface) if key.index == IGTK_INDEX and key.peer == peer)
 
 
 def dfs_state(ns, phy, mhz):
@@ -118,6 +168,38 @@ with subtest("mesh5: CAC on the DFS pair 100+104, then SAE peers at 40 MHz"):
         assert "channel 100 (5500 MHz), width: 40 MHz, center1: 5510 MHz" in dev, dev
     machine.succeed("ip addr add 192.0.2.1/24 dev wlan0", "ip -n b addr add 192.0.2.2/24 dev wlan1")
     machine.wait_until_succeeds("ping -c 1 -W 1 192.0.2.2", timeout=timedelta(seconds=30))
+
+with subtest("PMF on both meshes: no key refused, each node's own IGTK and its peer's at key index 4"):
+    for ns, iface, peer_ns, peer_iface in (
+        (None, "wlan2", "b", "wlan3"),
+        ("b", "wlan3", None, "wlan2"),
+        (None, "wlan0", "b", "wlan1"),
+        ("b", "wlan1", None, "wlan0"),
+    ):
+        wpa_log = machine.succeed(f"cat /tmp/{iface}.log")
+        refused = [line for line in wpa_log.splitlines() if any(error in line for error in KEY_REFUSED)]
+        held = keys(ns, iface)
+        assert not refused, f"{iface}: keys refused:\n" + "\n".join(refused) + f"\nmac80211's keys: {held}"
+        # The node's own IGTK, for TX, has no station; its peer's, for RX, is the peer's.
+        igtks = {key.peer: key for key in held if key.index == IGTK_INDEX}
+        assert set(igtks) == {None, address(peer_ns, peer_iface)}, f"{iface}: IGTKs {igtks}, keys {held}"
+        assert all(key.cipher == BIP_CMAC_128 for key in igtks.values()), igtks
+
+with subtest("PMF: B verifies the channel switch announcement that A broadcasts, by A's IGTK"):
+    # A moves its mesh24 to channels 9+13 (CHAN_SWITCH, as wpa_supplicant's DFS does after a radar): its announcement
+    # is a robust action frame (Spectrum Management) to every peer, so it carries an MMIE made with A's IGTK, and B,
+    # which uses MFP with A, accepts it only with a valid MIC and a new IPN; without the IGTKs (Linux 7.3's cfg80211),
+    # A sends it unprotected and B drops it. Not the move after A's radar below: in ETSI, hostapd may pick a DFS
+    # channel for it at random (`hostapd_dfs_start_channel_switch`, DFS_ANY_CHANNEL), and A then restarts its mesh for
+    # a CAC instead, with new keys and no announcement.
+    a_mac = address(None, "wlan2")
+    a_sent, b_verified = igtk(None, "wlan2", None).tx_pn, igtk("b", "wlan3", a_mac).rx_pn
+    machine.succeed(f"{cli('wlan2')} chan_switch 5 2452 sec_channel_offset=1 center_freq1=2462 bandwidth=40 ht he")
+    machine.wait_until_succeeds(
+        "grep -q 'CTRL-EVENT-CHANNEL-SWITCH freq=2452' /tmp/wlan2.log", timeout=timedelta(seconds=10)
+    )
+    retry(lambda _: igtk(None, "wlan2", None).tx_pn > a_sent, timeout=timedelta(seconds=10))
+    retry(lambda _: igtk("b", "wlan3", a_mac).rx_pn > b_verified, timeout=timedelta(seconds=10))
 
 with subtest("a radar on node A's mesh5 stays in A's namespace: A's other radio has the channel unavailable, B not"):
     # Both CACs completed: each node's wiphys hold the channel available, A's other radio (wlan2's) by sharing.

@@ -1,0 +1,66 @@
+From e80930345e7f2f73897f829b33ee99ac4ba359f0 Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Thu, 24 Dec 2026 19:42:26 +0100
+Subject: [PATCH wireless] wifi: cfg80211: allow IGTK key indexes on mesh
+ points
+
+Since commit 8ff047b9c7b2 ("wifi: cfg80211: clarify and tighten key
+checks"), cfg80211_valid_key_idx() accepts only key indexes 0-3 on a
+mesh point. Before it, group key indexes 4 and 5 were valid on any
+interface type of a wiphy that supports a BIP cipher, and RX group keys
+needed WIPHY_FLAG_IBSS_RSN.
+
+This breaks management frame protection in a secured mesh. With PMF
+enabled, wpa_supplicant's mesh RSN installs the station's own IGTK for
+TX (key index 4, no MAC address) and, for each peer, the IGTK that the
+peer sent in the mesh peering, for RX (key index 4, the peer's
+address). NL80211_CMD_NEW_KEY now rejects both with "key setting
+validation failed", and the peering completes without them.
+
+mac80211 still implements BIP on mesh points: it marks mesh keys for
+RX of management frames, takes a group addressed robust management
+frame's key from the transmitter's per-STA keys by the MMIE's key ID,
+and protects such frames it sends with the default management key.
+Without the keys, it sends them unprotected, and peers, which use MFP,
+drop them. One of them is the broadcast Channel Switch Announcement
+action frame that a mesh STA sends when it switches channel, after a
+radar detection for instance: its peers then learn of the switch only
+from its beacons. Seen with mac80211_hwsim and wpa_supplicant 2.12.2
+with ieee80211w=2.
+
+Accept key indexes 4 and 5 on a mesh point when the wiphy supports a
+BIP cipher, as on AP interfaces, both for the own TX key (no MAC
+address) and for the RX keys of the peers (MAC address given). Since
+that commit, per-STA group keys on a mesh point do not depend on
+WIPHY_FLAG_IBSS_RSN, so the peers' IGTKs do not either. Keep rejecting
+BIGTK key indexes: wpa_supplicant distributes no BIGTK in a mesh
+peering, and mac80211 does not protect mesh beacons. Leave IBSS as it
+is, mac80211 has no MFP there.
+
+Fixes: 8ff047b9c7b2 ("wifi: cfg80211: clarify and tighten key checks")
+Cc: stable@vger.kernel.org
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ net/wireless/util.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/net/wireless/util.c b/net/wireless/util.c
+index c510fc6..e8a4918 100644
+--- a/net/wireless/util.c
++++ b/net/wireless/util.c
+@@ -293,10 +293,13 @@ bool cfg80211_valid_key_idx(struct wireless_dev *wdev,
+ 	case NL80211_IFTYPE_ADHOC:
+ 		if (!(wdev->wiphy->flags & WIPHY_FLAG_IBSS_RSN))
+ 			return false;
+-		fallthrough;
+-	case NL80211_IFTYPE_MESH_POINT:
+ 		/* no support for IGTK/BIGTK (yet?) */
+ 		return key_idx < 4;
++	case NL80211_IFTYPE_MESH_POINT:
++		/* IGTK: own one for TX, per peer for RX; no BIGTK (yet?) */
++		if (cfg80211_igtk_cipher_supported(wdev->wiphy))
++			return key_idx <= 5;
++		return key_idx <= 3;
+ 	case NL80211_IFTYPE_NAN_DATA:
+ 		/* these always need to support per-STA GTK */
+ 		return key_idx < 4;
