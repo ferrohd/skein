@@ -1,4 +1,4 @@
-# ADR-105 The simulator's links follow the nodes: one-way SNRs at 10 Hz, set before the boot, card_max over nl80211 **[Amended by ADR-107: item 3, link events; ADR-124: item 3, the time a tick sets]**
+# ADR-105 The simulator's links follow the nodes: one-way SNRs at 10 Hz, set before the boot, card_max over nl80211 **[Amended by ADR-107: item 3, link events; ADR-124: item 3, the time a tick sets; ADR-125: item 2, pairs across bands cut in the configuration]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-21

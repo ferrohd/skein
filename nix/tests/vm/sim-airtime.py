@@ -17,7 +17,9 @@ Nodes 1 and 4 stand 100 m apart, each with an EUD. mesh5 joins after its CAC, at
   gossip frames, and 15 or more multicast ones.
 - 115 to 125: a probe flow from node 1's EUD to node 4's, 50 packets a second: data frames.
 Each band's control and flood shares each second are their categories' airtime, exact to the µs; no data frame stays
-undecrypted, nothing is missed, and no record problem or TXTIME other than wmediumd's is logged.
+undecrypted, nothing is missed, and no record problem or TXTIME other than wmediumd's is logged. From 88 s, with both
+bands up on both nodes, hwsim refuses no copy wmediumd sends it: none crosses bands, as wmediumd's configuration cuts
+those pairs (ADR-125).
 
 params: scenario (the run, held until the test stops it).
 """
@@ -57,6 +59,9 @@ FLOW_PACKETS = 50 * 10 * 9 // 10
 # REQ-NET-06's control traffic, and the floods beside it (ADR-113).
 CONTROL = {"beacon", "peering", "elp", "elp-probe", "ogm", "gossip"}
 FLOOD = {"flood"}
+# What wmediumd logs when hwsim refuses a copy of a frame (HWSIM_CMD_FRAME, 2): EINVAL from
+# hwsim_cloned_frame_received_nl, for a radio on another channel or with no interface on one.
+REFUSED_COPY = "nl: cmd 2, .*: Invalid argument"
 
 
 def in_container(node: int, command: str) -> str:
@@ -114,6 +119,8 @@ with subtest("a run of two nodes starts, and its airtime files fill each second"
     (run,) = machine.succeed(f"ls {RUNS}").split()
     metrics = f"{RUNS}/{run}/metrics"
     written_by(FLOODS[0] - 2)
+    # Both bands run on both nodes from here: mesh5 joined at about 55 s.
+    both_bands = machine.succeed("date +%s").strip()
 
 with subtest("traffic: broadcast pings, gossip and multicast to node 4's groups"):
     machine.succeed(in_container(1, f"ping -b -c {PINGS} -i 0.5 10.73.255.255 || true"))
@@ -180,6 +187,12 @@ with subtest("flow: the probe flow's packets as data"):
     summed = totals(within(airtime, FLOW))
     data = sum(summed[("1", band, "data")]["frames"] for band in BANDS)
     assert data >= FLOW_PACKETS, dict(summed)
+
+with subtest("once both bands run, hwsim refuses no copy wmediumd sends: none crosses bands (ADR-125)"):
+    refused = f"journalctl -u wmediumd -o cat {{}} | grep -cE {shlex.quote(REFUSED_COPY)} || true"
+    machine.log(f"copies refused in the whole run: {machine.succeed(refused.format('')).strip()}")
+    since = machine.succeed(refused.format(f"--since=@{both_bands}")).strip()
+    assert since == "0", f"{since} copies refused since both bands run"
 
 with subtest("channel.csv: each band's busy, control and flood time is its rows' airtime, exact; nothing missed"):
     busy: dict[tuple[str, str], dict[str, int]] = defaultdict(lambda: defaultdict(int))
