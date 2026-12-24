@@ -4,11 +4,12 @@
 //! A run on simhost (ADR-093, ADR-096, ADR-098). `skein-sim run` first prepares the run's plan
 //! without touching simhost: the node system the containers boot, every node's own checks with its
 //! configuration, and the run's passphrase. Then it takes the run lock, removes what an earlier run
-//! left, builds the testbed, and holds it while it plays the run (ADR-107, ADR-108) and runs its
-//! traffic (ADR-110): for the scenario's duration, until it is told to stop, until its medium
-//! stops, or until its links, an event, its traffic or its metrics fail (ADR-111). Then it stops
-//! the traffic and the metrics, whose sockets are in the testbed's namespaces, closes the run's
-//! `events.csv`, and removes the testbed. The hold's start is the run's t = 0 (ADR-105).
+//! left, builds the testbed, and holds it while it plays the run (ADR-107, ADR-108), its EUDs
+//! announce themselves (ADR-132) and it runs its traffic (ADR-110): for the scenario's duration,
+//! until it is told to stop, until its medium stops, or until its links, an event, its traffic or
+//! its metrics fail (ADR-111). Then it stops the announcements, the traffic and the metrics, whose
+//! sockets are in the testbed's namespaces, closes the run's `events.csv`, and removes the
+//! testbed. The hold's start is the run's t = 0 (ADR-105).
 //! `skein-sim clean` removes the leftovers alone.
 //!
 //! Each phase of a run runs in a span of its own: `clean`, `up`, then `hold` from t = 0 until the
@@ -29,6 +30,7 @@ use tracing::{Instrument as _, error, info, info_span};
 
 use super::airtime::keys::DebugfsKeys;
 use super::airtime::{self, AirtimeError, ThreadedAirtime, WMEDIUMD_FRAMES};
+use super::announce::Announcer;
 use super::containers::{ContainerPaths, NodeContainers};
 use super::events::{EventLog, EventLogError, PlayError};
 use super::genl::Genl;
@@ -324,7 +326,8 @@ fn log_unreported(stopped: Result<(), PlayError>) {
 /// Runs `plan` on simhost for `duration`: the lock, the leftovers of an earlier run, then `drive`
 /// with the kernel's and systemd's ports, the plan's flows (`ThreadedTraffic`) and its nodes'
 /// metrics (`ThreadedMetrics`) each on a thread of their own, which write what they measure into
-/// `dir`, as the events go into its `events.csv`.
+/// `dir`, as the events go into its `events.csv`, while its EUDs announce themselves
+/// (`Announcer`, ADR-132).
 ///
 /// # Errors
 /// [`RunError`]: the lock is held, leftovers cannot be removed, a connection cannot be opened, or
@@ -364,11 +367,13 @@ pub async fn run(
             .map(|node| (node.id(), node.eud().map(|eud| eud.igmp))),
     );
     let traffic = ThreadedTraffic::new(plan.flows(), &setting, &paths.netns, dir);
+    let euds = plan.nodes().iter().filter_map(NodeBed::eud_link).collect();
+    let announcer = Announcer::new(euds, &paths.netns);
     drive(
         &lock,
         plan,
         ports,
-        ((traffic, metrics), airtime),
+        (announcer, ((traffic, metrics), airtime)),
         log,
         duration,
         stop,

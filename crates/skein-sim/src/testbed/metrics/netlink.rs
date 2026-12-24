@@ -7,14 +7,15 @@
 //! thread that enters the node's namespace through its file under `/run/netns` makes them, as the
 //! flows' sockets are made (`traffic::sockets`); their connections then run on the runtime that
 //! asked. A mesh interface or a wireless interface that is not there (`ENODEV`) is a node that is
-//! off or booting: no rows, not a failure.
+//! off or booting: no rows, not a failure. The EUDs' announcer reads the nodes' translation tables
+//! through the same sockets (ADR-132).
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use futures::TryStreamExt as _;
 use genetlink::GenetlinkHandle;
-use skein_common::identity::NodeId;
+use skein_common::identity::{MacAddress, NodeId};
 use tokio::task::JoinHandle;
 use wl_nl80211::Nl80211Handle;
 
@@ -30,12 +31,12 @@ const MESH_INTERFACE: &str = "bat0";
 
 /// The nodes' states in the named namespaces under a directory, `/run/netns` on simhost.
 #[derive(Debug, Clone)]
-pub(super) struct NetnsStates {
+pub(crate) struct NetnsStates {
     dir: PathBuf,
 }
 
 impl NetnsStates {
-    pub(super) fn new(dir: &Path) -> Self {
+    pub(crate) fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
         }
@@ -45,7 +46,7 @@ impl NetnsStates {
 /// A node's sockets: rtnetlink, and generic netlink for batman-adv and nl80211; their
 /// connections' tasks, which own the sockets, end with it.
 #[derive(Debug)]
-pub(super) struct NetnsState {
+pub(crate) struct NetnsState {
     rtnl: rtnetlink::Handle,
     genl: GenetlinkHandle,
     connections: [JoinHandle<()>; 2],
@@ -123,6 +124,13 @@ impl NetnsState {
             Err(PortError::Refused(e)) if gone(&e) => Ok(Vec::new()),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// The local clients of the node's translation table: those behind its own bridge, once per
+    /// VLAN; none without a mesh interface.
+    pub(crate) async fn local_clients(&mut self) -> Result<Vec<MacAddress>, ScrapeError> {
+        let replies = self.batman(batman::local_translations).await?;
+        Ok(batman::local_clients(&replies)?)
     }
 
     fn nl80211(&self) -> Nl80211Handle {

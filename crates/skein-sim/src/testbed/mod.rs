@@ -18,6 +18,7 @@
 
 mod air;
 mod airtime;
+mod announce;
 mod batman;
 mod containers;
 mod csv;

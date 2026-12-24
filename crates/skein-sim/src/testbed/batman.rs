@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! batman-adv over generic netlink (07 §6.2, ADR-111): the best route to each originator and the
-//! neighbours of a mesh interface, read-only. The numbers are those of batman-adv's
+//! neighbours of a mesh interface, and its local clients (ADR-132), read-only. The numbers are those of batman-adv's
 //! `include/uapi/linux/batman_adv.h`, asserted against the pinned release's by
 //! `checks.header-numbers`. Skein runs `BATMAN_V` (04 §5): a throughput is batman's estimate,
 //! which it keeps in multiples of 100 kbit/s and puts in its replies in kbit/s
@@ -28,6 +28,8 @@ use super::genl::{Attribute, Family, Message, Reader, ReplyError};
 /// batman-adv's generic netlink family and its version (`batadv_netlink_family`).
 const BATADV_FAMILY: &str = "batadv";
 const BATADV_VERSION: u8 = 1;
+/// `BATADV_CMD_GET_TRANSTABLE_LOCAL`.
+const BATADV_CMD_GET_TRANSTABLE_LOCAL: u8 = 6;
 /// `BATADV_CMD_GET_ORIGINATORS`.
 const BATADV_CMD_GET_ORIGINATORS: u8 = 8;
 /// `BATADV_CMD_GET_NEIGHBORS`.
@@ -38,6 +40,8 @@ const BATADV_ATTR_MESH_IFINDEX: u16 = 3;
 const BATADV_ATTR_HARD_IFNAME: u16 = 7;
 /// `BATADV_ATTR_ORIG_ADDRESS` (6 bytes).
 const BATADV_ATTR_ORIG_ADDRESS: u16 = 9;
+/// `BATADV_ATTR_TT_ADDRESS` (6 bytes): a client's MAC.
+const BATADV_ATTR_TT_ADDRESS: u16 = 16;
 /// `BATADV_ATTR_FLAG_BEST` (flag): the route batman uses.
 const BATADV_ATTR_FLAG_BEST: u16 = 22;
 /// `BATADV_ATTR_LAST_SEEN_MSECS` (u32).
@@ -117,6 +121,27 @@ pub(super) fn neighbours(mesh: u32) -> Message<Batadv> {
         BATADV_CMD_GET_NEIGHBORS,
         vec![Attribute::U32(BATADV_ATTR_MESH_IFINDEX, mesh)],
     )
+}
+
+/// `BATADV_CMD_GET_TRANSTABLE_LOCAL` of the mesh interface at `mesh` (a dump): its translation
+/// table's local clients, those behind its own bridge.
+pub(super) fn local_translations(mesh: u32) -> Message<Batadv> {
+    Message::new(
+        BATADV_CMD_GET_TRANSTABLE_LOCAL,
+        vec![Attribute::U32(BATADV_ATTR_MESH_IFINDEX, mesh)],
+    )
+}
+
+/// The clients of a local translations dump's `replies`, an entry each, in their order: an
+/// address is there once per VLAN it is seen on.
+pub(super) fn local_clients(replies: &[Message<Batadv>]) -> Result<Vec<MacAddress>, BatmanError> {
+    replies
+        .iter()
+        .map(|reply| {
+            let entry = Reader::of(reply, BATADV_CMD_GET_TRANSTABLE_LOCAL)?;
+            Ok(entry.required(BATADV_ATTR_TT_ADDRESS, Reader::address)?)
+        })
+        .collect()
 }
 
 /// The best routes of an originators dump's `replies`, in their order; the other entries are left
