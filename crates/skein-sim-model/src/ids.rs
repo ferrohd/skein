@@ -17,7 +17,7 @@ pub struct Seed(u64);
 impl Seed {
     /// The seed.
     #[must_use]
-    pub(crate) const fn get(self) -> u64 {
+    pub const fn get(self) -> u64 {
         self.0
     }
 }
@@ -36,7 +36,7 @@ impl fmt::Display for Seed {
 
 /// Two different nodes, in ID order: a link is the same from either end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Link {
+pub struct Link {
     low: NodeId,
     high: NodeId,
 }
@@ -54,7 +54,7 @@ impl Link {
 
     /// Its two nodes, lower ID first.
     #[must_use]
-    pub(crate) const fn nodes(self) -> [NodeId; 2] {
+    pub const fn nodes(self) -> [NodeId; 2] {
         [self.low, self.high]
     }
 }

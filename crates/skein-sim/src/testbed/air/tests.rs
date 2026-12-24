@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 
 use skein_common::identity::MacAddress;
 use skein_common::tx_power::TxLevel;
+use skein_sim_model::link::{CardMax, LinkTable};
+use skein_sim_model::scenario::Run;
 
 use super::*;
-use crate::link::{CardMax, LinkTable};
-use crate::scenario::Run;
 use crate::testbed::fakes::{image, run, still, walker};
 
 /// The plan of `run`, every radio's card allowing 20 dBm (simhost's regdb on mesh24).

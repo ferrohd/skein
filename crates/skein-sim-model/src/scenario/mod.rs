@@ -45,21 +45,23 @@ mod settings;
 mod traffic;
 mod values;
 
-pub(crate) use events::{
-    Action, EudChange, EventKind, EventProblem, JamLength, LinkChange, OnBands, PowerChange, Uplink,
+pub use events::{
+    Action, EudChange, Event, EventKind, JamLength, LinkChange, OnBands, PowerChange, Timeline,
+    UplinkChange,
 };
-pub use events::{Event, Timeline};
-pub(crate) use model::{Eud, EudLink, GroupCount, Mobility, Placement};
-pub use model::{Route, Trajectory};
+pub(crate) use events::{EventProblem, Uplink};
+pub use model::{Eud, EudLink, Route, Trajectory};
+pub(crate) use model::{GroupCount, Mobility, Placement};
 pub use report::{InvalidScenario, LoadError};
 pub use run::{CountError, ImageConfig, ImageConfigError, Origin, Run, RunNode, SizeError};
 use settings::NodeSettings;
 pub(crate) use settings::{Settings, SettingsError};
-pub(crate) use traffic::{
-    BulkLoad, DATAGRAM_HEADER_BYTES, PROBE_INTERVAL, PROBE_SIZE, TlsSessions, Traffic, TrafficKind,
-    TrafficProblem,
+pub(crate) use traffic::TrafficProblem;
+pub use traffic::{
+    BulkLoad, DATAGRAM_HEADER_BYTES, DATAGRAM_MAX_BYTES, DatagramSize, DatagramSizeError, Directed,
+    Flow, FlowName, FlowNameError, FlowWindow, NodeSet, PROBE_INTERVAL, PROBE_SIZE, PttTiming,
+    Talkgroup, TalkgroupError, TlsSessions, Traffic, TrafficKind,
 };
-pub use traffic::{Flow, FlowName, FlowNameError};
 pub use values::{NodeCount, NodeCountError, ScenarioName, ScenarioNameError};
 
 /// A valid scenario: what to simulate, for how long, at which size by default.

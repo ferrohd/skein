@@ -14,11 +14,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use skein_common::identity::MacAddress;
+use skein_sim_model::link::Snr;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
-
-use crate::link::Snr;
 
 /// `WSERVER_ONE_WAY_SNR_UPDATE_REQUEST_TYPE` (patch 0001).
 const ONE_WAY_SNR_UPDATE_REQUEST: u8 = 25;

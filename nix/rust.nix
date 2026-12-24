@@ -104,27 +104,50 @@ let
     ) manifests
   );
 
-  # ADR-075: skein-common stays pure and synchronous (no async runtime, HTTP, protobuf, netlink, GStreamer or
-  # systemd), so its direct dependencies are on this list. Adding a crate here is reviewed in its PR with the ADR-081
-  # vetting (an ADR only where ADR-081 item 4 asks for one); transitive dependencies come only through these.
-  commonAllowedDeps = [
-    "serde"
-    "serde_json"
-    "thiserror"
-    # ADR-077: node.toml and defaults.toml are parsed here (S1.04b).
-    "toml"
-    # ADR-078: chan-seq-v1 (SHA-256 seed, ChaCha20 keystream), RustCrypto (S1.05).
-    "chacha20"
-    "sha2"
-    # ADR-094: text forms of enums, a compile-time derive.
-    "strum"
-    # ADR-095: lists with at least one element.
-    "vec1"
-  ];
-  commonDeps = lib.concatMap lib.attrNames (
-    depTables [ "dependencies" "build-dependencies" ] manifests.skein-common
+  # ADR-075 item 4, a list per crate since ADR-114 item 4: each of these crates has its direct dependencies (normal,
+  # build and target-specific) on its list. The pure crates get no async runtime, HTTP, protobuf, netlink, GStreamer
+  # or systemd, and the Skein crates they depend on keep the direction of ADR-075 item 3 and ADR-114 item 3. Adding a
+  # crate to a list is reviewed in its PR with the ADR-081 vetting (an ADR only where ADR-081 item 4 asks for one);
+  # transitive dependencies come only through these.
+  allowedDeps = {
+    # ADR-075: pure and synchronous.
+    skein-common = [
+      "serde"
+      "serde_json"
+      "thiserror"
+      # ADR-077: node.toml and defaults.toml are parsed here (S1.04b).
+      "toml"
+      # ADR-078: chan-seq-v1 (SHA-256 seed, ChaCha20 keystream), RustCrypto (S1.05).
+      "chacha20"
+      "sha2"
+      # ADR-094: text forms of enums, a compile-time derive.
+      "strum"
+      # ADR-095: lists with at least one element.
+      "vec1"
+    ];
+    # ADR-114: the simulator's model, pure and synchronous as skein-common; of the Skein crates, only that one.
+    skein-sim-model = [
+      "skein-common"
+      "serde"
+      "thiserror"
+      # ADR-091: scenario files are TOML.
+      "toml"
+      # ADR-094: text forms of enums.
+      "strum"
+      # ADR-103: routes are GeoJSON.
+      "geojson"
+      # ADR-101: sim-rng-v1 derives its keys with SHA-256.
+      "sha2"
+    ];
+    # ADR-075 item 3: prost types only, and no Skein crate. `prost` joins with the first message (S4.01).
+    skein-proto = [ "prost-build" ];
+  };
+  directDeps =
+    crate:
+    lib.concatMap lib.attrNames (depTables [ "dependencies" "build-dependencies" ] manifests.${crate});
+  extraDeps = lib.filterAttrs (_: extra: extra != [ ]) (
+    lib.mapAttrs (crate: allowed: lib.subtractLists allowed (directDeps crate)) allowedDeps
   );
-  commonExtraDeps = lib.subtractLists commonAllowedDeps commonDeps;
 in
 {
   inherit toolchain;
@@ -194,15 +217,21 @@ in
         ''
     );
     crate-deps = pkgs.runCommand "crate-deps" { } (
-      if commonExtraDeps == [ ] then
-        ''
-          echo 'skein-common: ${toString (lib.length commonDeps)} dependencies, all on the ADR-075 list'
+      if extraDeps == { } then
+        lib.concatMapStrings (crate: ''
+          echo ${lib.escapeShellArg "${crate}: ${toString (lib.length (directDeps crate))} dependencies, all on its list"}
+        '') (lib.attrNames allowedDeps)
+        + ''
           touch $out
         ''
       else
-        ''
-          echo 'crates/skein-common: not on the ADR-075 list in nix/rust.nix: ${toString commonExtraDeps}' >&2
-          echo 'skein-common stays pure; daemon code belongs in skein-runtime or the daemon crates.' >&2
+        lib.concatMapStrings (crate: ''
+          echo ${lib.escapeShellArg "crates/${crate}: not on its list in nix/rust.nix: ${toString extraDeps.${crate}}"} >&2
+        '') (lib.attrNames extraDeps)
+        + ''
+          echo 'Each crate with a list depends only on what it allows (ADR-075, ADR-114): runtime code belongs in' >&2
+          echo 'skein-runtime, the daemon crates or skein-sim. A crate that is needed joins the list in the same PR,' >&2
+          echo 'with the ADR-081 vetting.' >&2
           exit 1
         ''
     );

@@ -22,9 +22,8 @@ use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use skein_sim_model::scenario::{Run, ScenarioName};
 use thiserror::Error;
-
-use crate::scenario::{Run, ScenarioName};
 
 /// Where runs go by default: simhost's state directory for skein-sim.
 pub(crate) const RUNS_DIR: &str = "/var/lib/skein-sim/runs";

@@ -17,13 +17,13 @@ use anyhow::{Context as _, anyhow};
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use skein_common::config::BandVerdict;
-use skein_sim::link::{CUT_SNR, LinkTable, Outcome};
 use skein_sim::output::{OutputError, RunDir};
-use skein_sim::scenario::{
-    ImageConfig, ImageConfigError, LoadError, NodeCount, Run, Scenario, SizeError, Trajectory,
-};
 use skein_sim::testbed::session::{self, Ending, Paths, RunError};
 use skein_sim::testbed::{CleanFailed, MediumLeftover, RemovalFailed};
+use skein_sim_model::link::{CUT_SNR, LinkTable, Outcome};
+use skein_sim_model::scenario::{
+    ImageConfig, ImageConfigError, LoadError, NodeCount, Run, Scenario, SizeError, Trajectory,
+};
 use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Debug, Parser)]

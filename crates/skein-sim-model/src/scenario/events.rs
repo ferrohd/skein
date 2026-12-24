@@ -37,7 +37,7 @@ use crate::units::{Attenuation, PositiveSeconds, Seconds};
     VariantArray,
 )]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub(crate) enum EventKind {
+pub enum EventKind {
     /// [`PowerChange::Down`].
     #[strum(to_string = "node_down")]
     NodeDown,
@@ -90,14 +90,14 @@ impl TextForm for EventKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
     /// When, from the start of the run.
-    pub(crate) at: Duration,
+    pub at: Duration,
     /// What.
-    pub(crate) action: Action,
+    pub action: Action,
 }
 
 /// What an event does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Action {
+pub enum Action {
     /// A node's power: `node_down`, `node_up`, `crash`, `reboot`.
     Power {
         /// The node.
@@ -150,7 +150,7 @@ pub(crate) enum Action {
 
 /// How long a jammer lasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum JamLength {
+pub enum JamLength {
     /// This long, more than no time.
     For(PositiveSeconds),
     /// Until the run ends.
@@ -171,7 +171,7 @@ impl JamLength {
 impl Action {
     /// The event's kind.
     #[must_use]
-    pub(crate) const fn kind(&self) -> EventKind {
+    pub const fn kind(&self) -> EventKind {
         match self {
             Self::Power { change, .. } => match change {
                 PowerChange::Down => EventKind::NodeDown,
@@ -289,7 +289,7 @@ impl<I> From<Sorted<I>> for Timeline {
 /// The bands a link event acts on, as the scenario's check reads them: the band it names, or
 /// without `band` the bands both its nodes run (ADR-107), `mesh5` only between `ground` nodes (05).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OnBands {
+pub enum OnBands {
     /// Both bands: an event without `band` between two nodes that run both, a link dead or
     /// degraded as a whole (T3, T12).
     Both,
@@ -319,7 +319,7 @@ impl fmt::Display for OnBands {
 
 /// A change of a node's power.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PowerChange {
+pub enum PowerChange {
     /// Shut down cleanly.
     Down,
     /// Started.
@@ -371,7 +371,7 @@ impl Power {
 
 /// A change of a gateway's WAN.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UplinkChange {
+pub enum UplinkChange {
     /// Carrier lost (the cable pulled).
     Down,
     /// Back: carrier and the ping targets.
@@ -418,7 +418,7 @@ impl Uplink {
 
 /// A change of an EUD's link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EudChange {
+pub enum EudChange {
     /// Plugged in.
     Attach,
     /// Unplugged.
@@ -439,7 +439,7 @@ impl EudLink {
 
 /// A change of a link on a band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LinkChange {
+pub enum LinkChange {
     /// Cut: the stations lose each other.
     Cut,
     /// Back to what propagation gives.

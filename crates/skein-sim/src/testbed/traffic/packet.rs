@@ -15,7 +15,7 @@
 
 use std::time::Duration;
 
-use crate::scenario::DATAGRAM_HEADER_BYTES;
+use skein_sim_model::scenario::DATAGRAM_HEADER_BYTES;
 
 use super::FlowIndex;
 

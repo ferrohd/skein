@@ -13,10 +13,10 @@ use std::net::Ipv4Addr;
 use skein_common::config::{NodeId, NodeToml, Passphrase};
 use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole};
 use skein_common::regulatory::Band;
+use skein_sim_model::link::LinkPlan;
+use skein_sim_model::scenario::{EudLink, Flow, Run, Timeline};
 
 use super::node_system::NodeSystem;
-use crate::link::LinkPlan;
-use crate::scenario::{EudLink, Flow, Run, Timeline};
 
 /// The prefix of every name skein-sim gives in simhost (ADR-093), so it finds what an earlier run
 /// left.
@@ -146,7 +146,7 @@ impl Plan {
     /// The plan of `run` with the node image's configuration `image`, for tests: the system and
     /// the passphrase are made up.
     #[cfg(test)]
-    pub(super) fn of_run(run: &Run, image: &crate::scenario::ImageConfig) -> Self {
+    pub(super) fn of_run(run: &Run, image: &skein_sim_model::scenario::ImageConfig) -> Self {
         Self::of(
             run,
             NodeSystem::new("/nix/store/test-nixos-system-skein-sim".into()).expect("system"),

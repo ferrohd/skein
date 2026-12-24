@@ -1153,7 +1153,6 @@ dependencies = [
  "ctr",
  "futures",
  "genetlink",
- "geojson",
  "getrandom",
  "jiff",
  "netlink-packet-core",
@@ -1164,8 +1163,8 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2",
  "skein-common",
+ "skein-sim-model",
  "strum",
  "tempfile",
  "thiserror",
@@ -1175,6 +1174,23 @@ dependencies = [
  "tracing-subscriber",
  "wl-nl80211",
  "zbus",
+]
+
+[[package]]
+name = "skein-sim-model"
+version = "0.0.0"
+dependencies = [
+ "geojson",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "skein-common",
+ "skein-sim-model",
+ "strum",
+ "tempfile",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]

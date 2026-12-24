@@ -19,10 +19,10 @@ use std::time::Duration;
 
 use skein_common::config::NodeId;
 use skein_common::regulatory::Band;
+use skein_sim_model::link::{CUT_SNR, LinkPlan, Outcome, Snr};
 
 use super::plan::Radio;
 use super::wserver::SnrUpdate;
-use crate::link::{CUT_SNR, LinkPlan, Outcome, Snr};
 
 /// How often the links follow the nodes: 10 Hz, the top of 08 §2.3's 1–10 Hz (ADR-105). A node at
 /// 100 km/h moves 2.8 m between two updates.

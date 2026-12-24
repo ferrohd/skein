@@ -89,9 +89,9 @@ impl fmt::Display for WmediumdConfig {
 mod tests {
     use proptest::prelude::*;
     use skein_common::config::NodeId;
+    use skein_sim_model::scenario::EudLink;
 
     use super::*;
-    use crate::scenario::EudLink;
 
     fn id(n: u8) -> NodeId {
         NodeId::new(n).expect("test node ID")
