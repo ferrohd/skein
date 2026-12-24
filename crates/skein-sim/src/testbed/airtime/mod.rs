@@ -211,18 +211,20 @@ async fn watch<K: InstalledKeys>(
     tokio::pin!(stop);
     loop {
         tokio::select! {
+            // The tick before the socket: under a flood the socket always has a record, and a
+            // second is still written 2 s after it ends (ADR-112 item 6).
             biased;
             () = &mut stop => break,
+            now = ticks.tick() => {
+                let ready = seconds.ready(now.saturating_duration_since(clock.start));
+                rows.write(&ready).await?;
+                problems.tick();
+            }
             received = socket.recv(&mut buffer) => {
                 let length = received.map_err(AirtimeError::Receive)?;
                 let datagram = buffer.get(..length).unwrap_or_default();
                 let mut accounts = Accounts { basic, ring: &mut ring, seconds: &mut seconds, problems: &mut problems };
                 accounts.account(datagram, Instant::now()).await;
-            }
-            now = ticks.tick() => {
-                let ready = seconds.ready(now.saturating_duration_since(clock.start));
-                rows.write(&ready).await?;
-                problems.tick();
             }
         }
     }
@@ -261,7 +263,9 @@ impl<K: InstalledKeys> Accounts<'_, K> {
         let frame = match frame::classify(&transmission.prefix) {
             Ok(frame) => frame,
             Err(e) => {
-                self.seconds.missed(transmission.band, 1);
+                // The frame, and the records of its band lost before it, as for a late frame.
+                let missed = u64::from(transmission.lost).saturating_add(1);
+                self.seconds.missed(transmission.band, missed);
                 return self.problems.add(Problem::Frame(e));
             }
         };

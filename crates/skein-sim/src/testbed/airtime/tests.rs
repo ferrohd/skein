@@ -134,6 +134,51 @@ async fn each_second_is_written_two_seconds_after_it_ends_and_the_rest_when_stop
     assert_eq!(written.flushes, 3, "at 3 s, at 4 s, and when stopped");
 }
 
+/// How far the clock moves each time wmediumd has filled the socket.
+const FLOOD_STEP: Duration = Duration::from_millis(10);
+
+#[tokio::test(start_paused = true)]
+async fn a_second_is_written_two_seconds_after_it_ends_while_records_keep_coming() {
+    let (wmediumd, skein_sim) = std::os::unix::net::UnixDatagram::pair().expect("a socket pair");
+    for end in [&wmediumd, &skein_sim] {
+        end.set_nonblocking(true).expect("non-blocking");
+    }
+    let skein_sim = UnixDatagram::from_std(skein_sim).expect("registered");
+    let (rows, mut receiver) = Rows::channel();
+    let (tell, stop) = Stop::channel();
+    let start = Instant::now();
+    let flooding = tokio::spawn(async move {
+        let record = beacon(1, 100, 40);
+        let mut written = None;
+        while written.is_none() && start.elapsed() < Duration::from_secs(5) {
+            // As many records as the socket takes, more than the loop reads before tokio's task
+            // budget has it yield: whenever it reads, a record is waiting.
+            while wmediumd.send(&record).is_ok() {}
+            tokio::time::advance(FLOOD_STEP).await;
+            while let Ok(message) = receiver.try_recv() {
+                if let Message::Row(_, AirtimeRow::Channel { second: 0, .. }) = message {
+                    written.get_or_insert(start.elapsed());
+                }
+            }
+        }
+        tell.send(()).expect("told");
+        // The rows written when stopped still have their reader.
+        (written, receiver)
+    });
+    let clock = Clock { start, zero: ZERO };
+    let basic = BasicRatesOf::new();
+    watch(&skein_sim, &basic, KeyRing::new(NoKeys), &rows, clock, stop)
+        .await
+        .expect("watched");
+    let (written, _receiver) = flooding.await.expect("flooded");
+    // Second 0 ends at 1 s, and is written 2 s later (ADR-112 item 6).
+    let due = Duration::from_secs(3);
+    assert!(
+        written.is_some_and(|at| (due..=due + FLOOD_STEP).contains(&at)),
+        "second 0 written at {written:?}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_datagram_that_is_no_record_is_left_out_a_frame_cut_short_is_missed_and_the_others_go_on()
 {
@@ -154,6 +199,21 @@ async fn a_datagram_that_is_no_record_is_left_out_a_frame_cut_short_is_missed_an
     assert_eq!(
         written.channels,
         [(0, Band::Mesh24, 0, 0), (0, Band::Mesh5, 2, 1)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frame_cut_short_is_missed_with_the_records_lost_before_it() {
+    let me = node(1).mac(MacRole::Mesh5);
+    let cut_short = RecordBytes {
+        lost: 2,
+        ..RecordBytes::new(me, at(150), vec![BEACON, 0], 200)
+    }
+    .bytes();
+    let written = watched(&[beacon(1, 100, 40), cut_short], Duration::from_millis(500)).await;
+    assert_eq!(
+        written.channels,
+        [(0, Band::Mesh24, 0, 0), (0, Band::Mesh5, 1, 1 + 2)]
     );
 }
 
