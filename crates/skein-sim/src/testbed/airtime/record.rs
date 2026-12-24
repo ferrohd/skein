@@ -4,7 +4,10 @@
 //! wmediumd's frame records (ADR-112, ADR-113; Skein's patch 0006, `frames.h`): one datagram per frame the
 //! medium queues, checked once, here, into a [`Transmission`]. The numbers from C headers, `frames.h`'s and hwsim's,
 //! are each a constant whose doc comment starts with its C name, asserted against the patched headers by
-//! `checks.header-numbers`. Every field is little-endian:
+//! `checks.header-numbers`. The layout below has no C struct to cite with `sizeof` or `offsetof`: the patch writes
+//! the record field by field, so `FRAMES_HEADER` and `FRAMES_ATTEMPT` check its sizes, and the VM tests `wmediumd`
+//! and `sim-airtime` its fields, end to end (`frames.h`'s `struct frame_attempt` is wmediumd's attempt in memory, not
+//! the record's). Every field is little-endian:
 //!
 //! | offset | size | field |
 //! |---|---|---|

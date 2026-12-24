@@ -2,20 +2,30 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Check header-numbers (ADR-093): every number the crates copy from a C header equals the pinned header's.
 
-A number from a header is a one-line integer `const` whose doc comment starts with the header's name for it, optionally
-followed by the header:
+A number from a header is a one-line integer `const` whose doc comment starts with the header's name for it, or with
+the C expression of a size or an offset, optionally followed by the header:
 
     /// `HWSIM_ATTR_CHANNELS` (u32).
     const HWSIM_ATTR_CHANNELS: u16 = 9;
     /// `IFNAMSIZ` (`include/uapi/linux/if.h`): an interface name's bytes and their NUL.
     const IFNAMSIZ: usize = 16;
+    /// `offsetof(struct batadv_mcast_packet, tvlv_len)`: the TVLVs' length.
+    const MCAST_TVLV_LENGTH: usize = 4;
+    /// `sizeof(one_way_snr_update_request)`: a request.
+    const REQUEST_LEN: usize = 1 + 6 + 6 + 4;
 
-Every `const` under <root>/crates whose doc comment's first line starts with a backticked ALL_CAPS C name cites one.
-The name resolves to the one configured header that defines it, as a `#define` or an enumerator outside comments, and a
-``(`file.h`)`` tag after it names that header (a suffix of its path in its own source tree). Each header gets a C file
-of its own: its prelude, the header and one `_Static_assert` per number, which $CC compiles. The check fails on:
-- a name no configured header defines, or that two define;
+Every `const` under <root>/crates whose doc comment's first line starts with a backticked ALL_CAPS C name, `sizeof` or
+`offsetof` cites one. A name resolves to the one configured header that defines it, as a `#define` or an enumerator.
+A size or an offset is exactly `sizeof(T)` or `offsetof(T, member)`, where `member.member` names a nested member, and
+its constant is a `usize`. As in C, T is `struct NAME` or `union NAME`, which resolves to the one configured header
+that defines the struct or union with its body, or a bare NAME, a typedef, which resolves to the one whose top-level
+`typedef` declares it. Only a header's own text counts, without its comments. A ``(`file.h`)`` tag after
+the citation names that header (a suffix of its path in its own source tree). The value is literals, `<<`, `|`, `+`,
+`*` and the names of the file's other one-line integer constants. Each header gets a C file of its own: <stddef.h>
+(offsetof), its prelude, the header and one `_Static_assert` per number, which $CC compiles. The check fails on:
+- a name or type no configured header defines, or that two define;
 - a tag naming another header;
+- any other `sizeof` or `offsetof` form, or a size or an offset whose constant is not a `usize`;
 - a citing constant it cannot read;
 - a configured header no constant cites;
 - a number that differs.
@@ -48,15 +58,27 @@ typedef uint16_t u16;
 """,
 }
 
+C_NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+# The keywords of a type named by its tag.
+KEYWORDS = ("struct", "union")
+
 # Rust.
 DOC = re.compile(r"^\s*///(?!/)(.*)$")
 ATTRIBUTE = re.compile(r"^\s*#\[")
 STRING = re.compile(r'"(?:\\.|[^"\\])*"')
-CITED = re.compile(r"^\s*`(?P<name>[A-Z][A-Z0-9_]*)`(?:\s*\(`(?P<tag>[^`]+\.h)`\))?")
+HEADER_TAG = r"(?:\s*\(`(?P<tag>[^`]+\.h)`\))?"
+CITED = re.compile(rf"^\s*`(?P<name>[A-Z][A-Z0-9_]*)`{HEADER_TAG}")
+LAYOUT = re.compile(
+    rf"^\s*`(?P<cited>(?P<operator>sizeof|offsetof)\((?P<type>(?:(?:{'|'.join(KEYWORDS)}) )?{C_NAME})"
+    rf"(?:, (?P<member>{C_NAME}(?:\.{C_NAME})*))?\))`{HEADER_TAG}"
+)
+# A doc comment that starts as a size or an offset, which LAYOUT must then read.
+LAYOUT_START = re.compile(r"^\s*`(?:sizeof|offsetof)\b")
+CODE_SPAN = re.compile(r"^\s*`([^`]*)")
 VISIBILITY = r"(?:pub(?:\([^)]*\))?\s+)?"
 ANY_CONST = re.compile(rf"^\s*{VISIBILITY}const\s+\w+\s*:")
 INTEGER_CONST = re.compile(
-    rf"^\s*{VISIBILITY}const\s+(?P<name>[A-Z][A-Z0-9_]*)\s*:\s*[iu](?:8|16|32|64|128|size)\s*"
+    rf"^\s*{VISIBILITY}const\s+(?P<name>[A-Z][A-Z0-9_]*)\s*:\s*(?P<type>[iu](?:8|16|32|64|128|size))\s*"
     r"=\s*(?P<value>[^;]+);\s*(?://.*)?$"
 )
 OPERATORS = {ast.LShift: operator.lshift, ast.BitOr: operator.or_, ast.Add: operator.add, ast.Mult: operator.mul}
@@ -68,6 +90,15 @@ DIRECTIVE = re.compile(r"^[ \t]*#.*$", re.MULTILINE)
 ENUM = re.compile(r"\benum\b[^;{}()]*\{([^{}]*)\}")
 PARENTHESES = re.compile(r"\([^()]*\)")
 ENUMERATOR = re.compile(r"\s*([A-Za-z_]\w*)")
+# GCC's attributes, which may stand between `struct` and its tag, or in a typedef.
+GNU_ATTRIBUTE = r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)"
+TAG_DEFINITION = re.compile(
+    rf"\b({'|'.join(KEYWORDS)})\s+(?:(?:__packed\b|{GNU_ATTRIBUTE})\s*)*(?!__packed\b|__attribute__\b)({C_NAME})\s*\{{"
+)
+BRACE = re.compile(r"[{}]")
+TYPEDEF = re.compile(r"\btypedef\b([^;]*);")
+BRACKETS = re.compile(r"\[[^\]]*\]")
+FUNCTION_POINTER = re.compile(rf"\(\s*\*\s*({C_NAME})")
 
 
 def defined_names(text):
@@ -82,21 +113,80 @@ def defined_names(text):
     return frozenset(names)
 
 
+def declarations(text):
+    """A header's own text without its comments, literals and directives: the C its types are declared in."""
+    return DIRECTIVE.sub("", LITERAL_OR_COMMENT.sub(" ", text.replace("\\\n", "")))
+
+
+def defined_tags(code):
+    """The structs and unions `code` defines with their body, as C names them: `struct NAME` or `union NAME`."""
+    return frozenset(f"{keyword} {name}" for keyword, name in TAG_DEFINITION.findall(code))
+
+
+def outside_braces(code):
+    """`code` without what its braces enclose: struct bodies, enumerators, function bodies."""
+    kept, depth, start = [], 0, 0
+    for brace in BRACE.finditer(code):
+        if depth == 0:
+            kept.append(code[start : brace.start()])
+        depth = depth + 1 if brace[0] == "{" else max(depth - 1, 0)
+        start = brace.end()
+    if depth == 0:
+        kept.append(code[start:])
+    return " ".join(kept)
+
+
+def declarators(text):
+    """A declaration's declarators: its text split at the commas outside parentheses."""
+    parts, depth, start = [], 0, 0
+    for i, char in enumerate(text):
+        if char in "()":
+            depth += 1 if char == "(" else -1
+        elif char == "," and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    return [*parts, text[start:]]
+
+
+def declared_name(declarator):
+    """The name a declarator declares: `name`, `*name`, `name[N]`, `(*name)(…)` or `name(…)`."""
+    declarator = BRACKETS.sub(" ", declarator)
+    if pointer := FUNCTION_POINTER.search(declarator):
+        return pointer[1]
+    names = [name for name in re.findall(C_NAME, declarator.split("(", 1)[0]) if name != "__packed"]
+    return names[-1] if names else None
+
+
+def typedef_names(code):
+    """The names the typedefs at the top level of `code` declare: not those inside a function's body."""
+    names = set()
+    for typedef in TYPEDEF.finditer(outside_braces(code)):
+        names.update(declared_name(d) for d in declarators(re.sub(GNU_ATTRIBUTE, " ", typedef[1])))
+    return frozenset(names - {None})
+
+
 @dataclass(frozen=True, eq=False)
 class Header:
     """A configured header: its path in its own source tree, which a tag names; the file read; the directories searched
-    first for its own `#include <…>`; and the prelude, of what it uses without including it."""
+    first for its own `#include <…>`; and the prelude, of what it uses without including it. Its own text defines its
+    names, the tags of its structs and unions, and its typedefs."""
 
     name: str
     path: str
     includes: list[str] = field(default_factory=list)
     prelude: str = ""
     defines: frozenset[str] = field(init=False)
+    tags: frozenset[str] = field(init=False)
+    typedefs: frozenset[str] = field(init=False)
 
     def __post_init__(self):
         if self.prelude not in PRELUDES:
             raise ValueError(f"{self.name}: unknown prelude {self.prelude!r}")
-        object.__setattr__(self, "defines", defined_names(Path(self.path).read_text(encoding="utf-8")))
+        text = Path(self.path).read_text(encoding="utf-8")
+        code = declarations(text)
+        object.__setattr__(self, "defines", defined_names(text))
+        object.__setattr__(self, "tags", defined_tags(code))
+        object.__setattr__(self, "typedefs", typedef_names(code))
 
     def is_named_by(self, tag):
         return self.name == tag or self.name.endswith(f"/{tag}")
@@ -106,6 +196,7 @@ class Header:
         return "\n".join(
             [
                 f"/* Generated by nix/tests/header-numbers.py: the numbers the crates cite from {self.name}. */",
+                "#include <stddef.h>",
                 PRELUDES[self.prelude],
                 f'#include "{self.path}"',
                 "",
@@ -116,37 +207,106 @@ class Header:
 
 
 @dataclass(frozen=True)
-class Number:
+class Citation:
+    """What a doc comment cites: a C name, a macro's or an enumerator's, or the size of a type or a member's offset in
+    it (`type`: `struct NAME` or `union NAME`, or a typedef's NAME); and the header its tag names, if it has one."""
+
     cited: str
     tag: str | None
+    type: str | None = None
+
+    @classmethod
+    def of(cls, doc):
+        """The citation a doc comment's first line starts with, or None. A ValueError when it starts with `sizeof` or
+        `offsetof` in any other form than theirs."""
+        if name := CITED.match(doc):
+            return cls(name["name"], name["tag"])
+        if layout := LAYOUT.match(doc):
+            if layout["operator"] == "sizeof" and layout["member"]:
+                raise ValueError(f"cites {layout['cited']}, but sizeof takes a type, not a member: offsetof does")
+            if layout["operator"] == "offsetof" and not layout["member"]:
+                raise ValueError(f"cites {layout['cited']}, but offsetof needs a member: offsetof(T, member)")
+            return cls(layout["cited"], layout["tag"], layout["type"])
+        if LAYOUT_START.match(doc):
+            raise ValueError(
+                f"cites {CODE_SPAN.match(doc)[1]}, which is neither sizeof(T) nor offsetof(T, member.member), T being"
+                " `struct NAME`, `union NAME` or a typedef's NAME"
+            )
+        return None
+
+    @property
+    def is_layout(self):
+        return self.type is not None
+
+    @property
+    def keyword(self):
+        """The keyword of a type named by its tag, `struct` or `union`; empty for a typedef or a name."""
+        return (self.type or "").rpartition(" ")[0]
+
+    @property
+    def subject(self):
+        """What a header defines for it, in a problem's words."""
+        if not self.is_layout:
+            return "it"
+        return self.type if self.keyword else f"the typedef {self.type}"
+
+    def is_defined_by(self, header):
+        if not self.is_layout:
+            return self.cited in header.defines
+        return self.type in (header.tags if self.keyword else header.typedefs)
+
+
+@dataclass(frozen=True)
+class Number:
+    citation: Citation
     rust: str
     value: int
     where: str
 
     @property
     def label(self):
-        return self.cited if self.rust == self.cited else f"{self.cited} ({self.rust})"
+        cited = self.citation.cited
+        return cited if self.rust == cited else f"{cited} ({self.rust})"
 
     def assertion(self, header):
         message = f"{self.where}: {self.label} = {self.value} in Rust differs from {header.name}"
-        return f'_Static_assert({self.cited} == {self.value}, "{message}");'
+        return f'_Static_assert({self.citation.cited} == {self.value}, "{message}");'
 
 
-def evaluate(node):
-    """The value of a Rust integer expression of literals, `<<`, `|`, `+` and `*`, which Python spells the same."""
+def expression(text):
+    try:
+        return ast.parse(text, mode="eval").body
+    except SyntaxError as error:
+        raise ValueError(f"cannot read `{text.strip()}`") from error
+
+
+def evaluate(node, constants, outer):
+    """The value of a Rust integer expression of literals, `<<`, `|`, `+`, `*` and the names in `constants`, the
+    file's one-line integer constants (each name's values), which Python spells the same; `outer`, the names being
+    evaluated, which none may depend on."""
     match node:
         case ast.Constant(value=int() as value) if not isinstance(value, bool):
             return value
         case ast.UnaryOp(op=ast.USub(), operand=operand):
-            return -evaluate(operand)
+            return -evaluate(operand, constants, outer)
         case ast.BinOp(left=left, op=op, right=right) if type(op) in OPERATORS:
-            return OPERATORS[type(op)](evaluate(left), evaluate(right))
-    raise ValueError(ast.unparse(node))
+            return OPERATORS[type(op)](evaluate(left, constants, outer), evaluate(right, constants, outer))
+        case ast.Name(id=name) if name in outer:
+            raise ValueError(f"{name} depends on itself")
+        case ast.Name(id=name):
+            match constants.get(name, []):
+                case [value]:
+                    return evaluate(expression(value), constants, (*outer, name))
+                case []:
+                    raise ValueError(f"{name} is not a one-line integer constant of this file")
+                case values:
+                    raise ValueError(f"{name} names {len(values)} one-line integer constants of this file")
+    raise ValueError(f"`{ast.unparse(node)}` is not a literal, a name, `<<`, `|`, `+` or `*`")
 
 
 def cited_numbers(path, where):
-    """The constants of a Rust file that cite a C name, and the problems with those that cite one unreadably."""
-    numbers, problems = [], []
+    """The constants of a Rust file that cite a C name, size or offset, and the problems with those it cannot check."""
+    citing, constants, problems = [], {}, []
     # The first line of the doc comment above the current line, if there is one, and the depth of the brackets of an
     # attribute between them that spans lines.
     doc, attribute = None, 0
@@ -161,34 +321,72 @@ def cited_numbers(path, where):
         if ATTRIBUTE.match(line):
             attribute = brackets.count("[") - brackets.count("]")
             continue
-        cited, doc = CITED.match(doc or ""), None
-        if not (cited and ANY_CONST.match(line)):
+        first, doc = doc or "", None
+        if integer := INTEGER_CONST.match(line):
+            constants.setdefault(integer["name"], []).append(integer["value"])
+        if not ANY_CONST.match(line):
             continue
-        m = INTEGER_CONST.match(line)
         try:
-            value = evaluate(ast.parse(m.group("value"), mode="eval").body) if m else None
-        except SyntaxError, ValueError:
-            value = None
-        if value is None:
+            citation = Citation.of(first)
+        except ValueError as error:
+            problems.append(f"{where}:{lineno}: {error}")
+            continue
+        if citation:
+            citing.append((citation, integer, f"{where}:{lineno}"))
+
+    numbers = []
+    for citation, integer, at in citing:
+        if not integer:
+            problems.append(f"{at}: cites {citation.cited}, but is not a one-line integer constant")
+            continue
+        if citation.is_layout and integer["type"] != "usize":
             problems.append(
-                f"{where}:{lineno}: cites {cited['name']}, but is not a one-line integer constant of literals"
+                f"{at}: cites {citation.cited}, a size or an offset, but is a {integer['type']}, not a usize"
             )
-        else:
-            numbers.append(Number(cited["name"], cited["tag"], m["name"], value, f"{where}:{lineno}"))
+            continue
+        try:
+            value = evaluate(expression(integer["value"]), constants, (integer["name"],))
+        except ValueError as error:
+            problems.append(f"{at}: cites {citation.cited}, but its value is not one it can read: {error}")
+            continue
+        numbers.append(Number(citation, integer["name"], value, at))
     return numbers, problems
 
 
+def keyword_hint(citation, headers):
+    """Where a type no header defines is one, but written without the keyword C names it with, or with one."""
+    if not citation.is_layout:
+        return ""
+    name = citation.type.rpartition(" ")[2]
+    if citation.keyword:
+        found = [f"{h.name} defines {name} as a typedef" for h in headers if name in h.typedefs]
+        advice = f"cite it without `{citation.keyword}`"
+    else:
+        found = [f"{h.name} defines {k} {name}" for h in headers for k in KEYWORDS if f"{k} {name}" in h.tags]
+        advice = "cite it with its keyword"
+    return f": {', '.join(found)}; {advice}, as C does" if found else ""
+
+
 def resolve(number, headers):
-    """The one header that defines the number's C name, or the problem."""
-    defining = [h for h in headers if number.cited in h.defines]
+    """The one header that defines what the number cites, or the problem."""
+    citation = number.citation
+    defining = [h for h in headers if citation.is_defined_by(h)]
     if not defining:
-        return None, f"{number.where}: cites {number.cited}, but no pinned header defines it (header-numbers.nix)"
+        return None, (
+            f"{number.where}: cites {citation.cited}, but no pinned header defines {citation.subject}"
+            f" (header-numbers.nix){keyword_hint(citation, headers)}"
+        )
     if len(defining) > 1:
         names = ", ".join(h.name for h in defining)
-        return None, f"{number.where}: cites {number.cited}, which {len(defining)} pinned headers define: {names}"
+        return None, (
+            f"{number.where}: cites {citation.cited}, but {len(defining)} pinned headers define {citation.subject}:"
+            f" {names}"
+        )
     header = defining[0]
-    if number.tag and not header.is_named_by(number.tag):
-        return None, f"{number.where}: cites {number.cited} from {number.tag}, but {header.name} defines it"
+    if citation.tag and not header.is_named_by(citation.tag):
+        return None, (
+            f"{number.where}: cites {citation.cited} from {citation.tag}, but {header.name} defines {citation.subject}"
+        )
     return header, None
 
 

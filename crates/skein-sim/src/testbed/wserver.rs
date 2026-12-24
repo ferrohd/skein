@@ -6,7 +6,8 @@
 //!
 //! The wire format is the fork's `wmediumd/wserver_messages.h` at the pinned commit with Skein's
 //! patches (`nix/pkgs/wmediumd`): packed structs in network byte order. Its numbers are each a
-//! constant whose doc comment starts with its C name, asserted against that header by
+//! constant whose doc comment starts with its C name, or, for the messages' sizes and their fields'
+//! offsets, with its `sizeof` or `offsetof`, asserted against that header by
 //! `checks.header-numbers`. A request starts with its type; its reply has the type + 1, echoes the
 //! request and ends with a result. The run is in SNR mode, where the fork answers `ERRPROB_UPDATE`
 //! and `POSITION_UPDATE` with "wrong mode", so they are not sent.
@@ -24,10 +25,21 @@ use tokio::net::UnixStream;
 const ONE_WAY_SNR_UPDATE_REQUEST: u8 = 25;
 /// `WSERVER_ONE_WAY_SNR_UPDATE_RESPONSE_TYPE`.
 const ONE_WAY_SNR_UPDATE_RESPONSE: u8 = 26;
-/// A request: its type, the two stations' addresses, the SNR as a 32-bit integer.
+/// `sizeof(one_way_snr_update_request)`: a request (its type, the two stations' addresses, the SNR
+/// as a 32-bit integer).
 const REQUEST_LEN: usize = 1 + 6 + 6 + 4;
-/// A reply: its type, the request, the result.
+/// `offsetof(one_way_snr_update_request, from_addr)`: the transmitting station's address.
+const REQUEST_FROM: usize = 1;
+/// `offsetof(one_way_snr_update_request, to_addr)`: the receiving station's address.
+const REQUEST_TO: usize = 7;
+/// `offsetof(one_way_snr_update_request, snr)`: the SNR.
+const REQUEST_SNR: usize = 13;
+/// `sizeof(one_way_snr_update_response)`: a reply (its type, the request, the result).
 const REPLY_LEN: usize = 1 + REQUEST_LEN + 1;
+/// `offsetof(one_way_snr_update_response, request)`: the request it answers.
+const REPLY_REQUEST: usize = 1;
+/// `offsetof(one_way_snr_update_response, update_result)`: the result.
+const REPLY_RESULT: usize = 18;
 
 /// `WUPDATE_SUCCESS`.
 const SUCCESS: u8 = 0;
@@ -53,9 +65,9 @@ impl SnrUpdate {
     pub(crate) fn request(&self) -> [u8; REQUEST_LEN] {
         let mut bytes = [0_u8; REQUEST_LEN];
         bytes[0] = ONE_WAY_SNR_UPDATE_REQUEST;
-        bytes[1..7].copy_from_slice(&self.from.octets());
-        bytes[7..13].copy_from_slice(&self.to.octets());
-        bytes[13..].copy_from_slice(&self.snr.db().to_be_bytes());
+        bytes[REQUEST_FROM..REQUEST_TO].copy_from_slice(&self.from.octets());
+        bytes[REQUEST_TO..REQUEST_SNR].copy_from_slice(&self.to.octets());
+        bytes[REQUEST_SNR..].copy_from_slice(&self.snr.db().to_be_bytes());
         bytes
     }
 }
@@ -65,8 +77,8 @@ impl SnrUpdate {
 /// # Errors
 /// [`WserverError`] when the reply answers another request, or refuses this one.
 fn check_reply(request: &[u8; REQUEST_LEN], reply: &[u8; REPLY_LEN]) -> Result<(), WserverError> {
-    let (head, result) = reply.split_at(REPLY_LEN - 1);
-    if head[0] != ONE_WAY_SNR_UPDATE_RESPONSE || head[1..] != request[..] {
+    let (head, result) = reply.split_at(REPLY_RESULT);
+    if head[0] != ONE_WAY_SNR_UPDATE_RESPONSE || head[REPLY_REQUEST..] != request[..] {
         return Err(WserverError::Mismatch);
     }
     match result[0] {
