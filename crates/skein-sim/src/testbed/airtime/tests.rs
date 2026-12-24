@@ -3,6 +3,9 @@
 
 //! Tests of the airtime's loop on a paused clock, fed through a socket pair.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use proptest::prelude::*;
 use skein_common::identity::{MacAddress, MacRole};
 use tokio::net::UnixDatagram;
@@ -215,6 +218,190 @@ async fn a_second_is_written_two_seconds_after_it_ends_while_records_keep_coming
     assert!(
         written.is_some_and(|at| (due..=due + FLOOD_STEP).contains(&at)),
         "second 0 written at {written:?}"
+    );
+}
+
+/// wmediumd's end of the socket (patch 0006): unbound, each record sent to the socket's path
+/// without waiting.
+fn wmediumd() -> std::os::unix::net::UnixDatagram {
+    let wmediumd = std::os::unix::net::UnixDatagram::unbound().expect("a socket");
+    wmediumd.set_nonblocking(true).expect("non-blocking");
+    wmediumd
+}
+
+#[test]
+fn a_socket_shut_for_reading_refuses_new_records_and_keeps_those_it_holds() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("frames.sock");
+    let skein_sim = bind(&path).expect("bound");
+    let wmediumd = wmediumd();
+    let record = beacon(1, 100, 40);
+    for n in 1..=3 {
+        wmediumd
+            .send_to(&record, &path)
+            .unwrap_or_else(|e| panic!("record {n}: {e}"));
+    }
+    skein_sim
+        .shutdown(std::net::Shutdown::Read)
+        .expect("shut for reading");
+    // No reader, not a full queue: patch 0006 counts it as no record lost.
+    let refused = wmediumd.send_to(&record, &path).expect_err("refused");
+    assert_eq!(refused.kind(), io::ErrorKind::BrokenPipe, "{refused}");
+    let mut buffer = vec![0; DATAGRAM];
+    for n in 1..=3 {
+        let length = skein_sim
+            .recv(&mut buffer)
+            .unwrap_or_else(|e| panic!("record {n}: {e}"));
+        assert_eq!(buffer[..length], record, "record {n}");
+    }
+    let empty = skein_sim.recv(&mut buffer).expect_err("nothing left");
+    assert_eq!(empty.kind(), io::ErrorKind::WouldBlock, "{empty}");
+}
+
+/// When the run flooded from its stop on stops: after the ticks that write seconds 0 and 1.
+const FLOODED_AT: Duration = Duration::from_millis(4500);
+/// The most records wmediumd's stand-in sends: more than a socket's queue holds
+/// (`net.unix.max_dgram_qlen`, 16384 on simhost, ADR-112 item 2), so a drain that reads them as
+/// they come still ends, and fails the test instead of hanging it.
+const FLOOD_CAP: u64 = 100_000;
+
+/// Why wmediumd's stand-in stopped sending.
+#[derive(Debug)]
+enum Flooded {
+    /// A send failed, other than on a full queue.
+    Refused(io::Error),
+    /// The queue was still full after the loop had ended.
+    Full,
+    /// It sent [`FLOOD_CAP`] records.
+    Capped,
+}
+
+/// Fills the queue of the socket at `path` with `record` from `wmediumd`: how many it took.
+fn fill(wmediumd: &std::os::unix::net::UnixDatagram, path: &Path, record: &[u8]) -> u64 {
+    let mut queued = 0_u64;
+    loop {
+        match wmediumd.send_to(record, path) {
+            Ok(_) => queued = queued.saturating_add(1),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return queued,
+            Err(e) => panic!("after {queued} records: {e}"),
+        }
+    }
+}
+
+/// Sends `record` to `path` from `wmediumd` until a send fails other than on a full queue, as
+/// wmediumd sends until teardown; `ended` says the loop has ended. The records sent, and why it
+/// stopped.
+fn flood(
+    wmediumd: &std::os::unix::net::UnixDatagram,
+    path: &Path,
+    record: &[u8],
+    ended: &AtomicBool,
+) -> (u64, Flooded) {
+    let mut sent = 0_u64;
+    loop {
+        // Read before the send: a queue full after the loop's end is then no stop's.
+        let after_the_loop = ended.load(Ordering::Acquire);
+        match wmediumd.send_to(record, path) {
+            Ok(_) => {
+                sent = sent.saturating_add(1);
+                if sent == FLOOD_CAP {
+                    return (sent, Flooded::Capped);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                if after_the_loop {
+                    return (sent, Flooded::Full);
+                }
+                std::thread::yield_now();
+            }
+            Err(e) => return (sent, Flooded::Refused(e)),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_stop_ends_while_records_keep_coming_and_accounts_those_queued_at_it() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("frames.sock");
+    let skein_sim = UnixDatagram::from_std(bind(&path).expect("bound")).expect("registered");
+    let wmediumd = wmediumd();
+    let ended = Arc::new(AtomicBool::new(false));
+    let (rows, receiver) = Rows::channel();
+    let (tell, stop) = Stop::channel();
+    let clock = Clock {
+        start: Instant::now(),
+        zero: ZERO,
+    };
+    let basic = BasicRatesOf::new();
+    let watching = watch(&skein_sim, &basic, KeyRing::new(NoKeys), &rows, clock, stop);
+    let stopping = async {
+        tokio::time::sleep(FLOODED_AT).await;
+        tell.send(()).expect("told");
+        // Records only from the stop on: a socket that keeps receiving leaves the runtime never
+        // idle, so the paused clock would not get to the stop. The queue is full before the loop
+        // sees the stop, and a thread goes on sending.
+        let record = beacon(1, 4500, 40);
+        let queued = fill(&wmediumd, &path, &record);
+        let flooding = wmediumd.try_clone().expect("wmediumd's end again");
+        let (path, ended) = (path.clone(), Arc::clone(&ended));
+        let thread = std::thread::spawn(move || flood(&flooding, &path, &record, &ended));
+        (queued, thread)
+    };
+    // The loop sees the stop a poll after it is told, once tokio has seen the records come (the
+    // next test has the other order).
+    let (watched, (queued, flooding)) = tokio::join!(biased; watching, stopping);
+    ended.store(true, Ordering::Release);
+    watched.expect("watched");
+    let (sent, flooded) = flooding.join().expect("flooded");
+    drop(rows);
+    let written = written(receiver);
+    assert!(
+        matches!(&flooded, Flooded::Refused(e) if e.kind() == io::ErrorKind::BrokenPipe),
+        "{flooded:?} after {sent} more records"
+    );
+    assert!(queued > 0, "a full queue at the stop");
+    let frames = queued.saturating_add(sent);
+    assert_eq!(written.airtime, [(4, Some(node(1)), frames)]);
+    // Seconds 0 and 1 at 3 and 4 s; the stop writes 2 to 4, the last with a frame.
+    let channels: Vec<_> = (0..4)
+        .flat_map(|second| [(second, Band::Mesh24, 0, 0), (second, Band::Mesh5, 0, 0)])
+        .chain([(4, Band::Mesh24, 0, 0), (4, Band::Mesh5, frames, 0)])
+        .collect();
+    assert_eq!(written.channels, channels, "every band each second");
+    assert_eq!(written.flushes, 3, "at 3 s, at 4 s, and when stopped");
+}
+
+#[tokio::test(start_paused = true)]
+async fn records_queued_at_the_stop_are_accounted_though_tokio_has_not_seen_them_come() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("frames.sock");
+    let skein_sim = UnixDatagram::from_std(bind(&path).expect("bound")).expect("registered");
+    let wmediumd = wmediumd();
+    let (rows, receiver) = Rows::channel();
+    let (tell, stop) = Stop::channel();
+    let clock = Clock {
+        start: Instant::now(),
+        zero: ZERO,
+    };
+    let basic = BasicRatesOf::new();
+    let watching = watch(&skein_sim, &basic, KeyRing::new(NoKeys), &rows, clock, stop);
+    let stopping = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        for ms in [100, 200, 300] {
+            wmediumd.send_to(&beacon(1, ms, 40), &path).expect("queued");
+        }
+        tell.send(()).expect("told");
+    };
+    // The loop sees the stop in the poll the records came in: tokio's I/O driver has not run
+    // since, so its readiness says the socket is empty.
+    let ((), watched) = tokio::join!(biased; stopping, watching);
+    watched.expect("watched");
+    drop(rows);
+    let written = written(receiver);
+    assert_eq!(written.airtime, [(0, Some(node(1)), 3)]);
+    assert_eq!(
+        written.channels,
+        [(0, Band::Mesh24, 0, 0), (0, Band::Mesh5, 3, 0)]
     );
 }
 

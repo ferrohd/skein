@@ -19,8 +19,11 @@
 //! A second is written two seconds after it ends; when the run stops, what came before is, up to
 //! the second two seconds after the stop falls in, and a frame dated later counts as missed.
 //! wmediumd never waits for skein-sim: a record it could not send is lost, and the next one of the
-//! band says how many, `missed` in `channel.csv`. A record that is no frame's, a TXTIME that is not
-//! wmediumd's, or a data frame that cannot be read, is counted by kind and logged once a minute.
+//! band says how many, `missed` in `channel.csv`. At the stop the socket is shut for reading: the
+//! records queued then are the run's last, and wmediumd's later ones are refused (`EPIPE`) and
+//! not counted as missed, as they come after the stop (#352). A record that is no frame's, a
+//! TXTIME that is not wmediumd's, or a data frame that cannot be read, is counted by kind and
+//! logged once a minute.
 //!
 //! [`ThreadedAirtime`] runs on a thread of its own, with a runtime of its own, as the flows and the
 //! metrics.
@@ -33,6 +36,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::future::{self, Future};
 use std::io;
+use std::net::Shutdown;
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -195,8 +199,8 @@ struct Clock {
     zero: Duration,
 }
 
-/// Accounts the records `socket` receives until `stop`, then those it had, writing each second's
-/// rows to `rows` once ready.
+/// Accounts the records `socket` receives until `stop`, then those queued at it, writing each
+/// second's rows to `rows` once ready.
 async fn watch<K: InstalledKeys>(
     socket: &tokio::net::UnixDatagram,
     basic: &BasicRatesOf,
@@ -231,15 +235,31 @@ async fn watch<K: InstalledKeys>(
             }
         }
     };
-    // What came before the stop.
-    while let Ok(length) = socket.try_recv(&mut buffer) {
-        let datagram = buffer.get(..length).unwrap_or_default();
-        let mut accounts = Accounts {
-            basic,
-            ring: &mut ring,
-            seconds: &mut seconds,
-            problems: &mut problems,
+    // The records queued at the stop, however fast wmediumd sends (#352). Shut for reading, the
+    // socket refuses its next ones (`EPIPE`, decided under the lock that queues them in
+    // `unix_dgram_sendmsg`), so the queue only shrinks. A socket that cannot be shut fails the
+    // run as a receive error does, without the stop's seconds: their `missed` would leave out the
+    // records still queued.
+    socket
+        .shutdown(Shutdown::Read)
+        .map_err(AirtimeError::Shutdown)?;
+    // Shut, it stays readable to tokio (`READ_CLOSED` is never cleared): the `WouldBlock` that
+    // ends the drain is the kernel's empty queue, not a readiness tokio has not seen yet. `recv`
+    // could wait forever (tokio#1679).
+    socket.readable().await.map_err(AirtimeError::Receive)?;
+    let mut accounts = Accounts {
+        basic,
+        ring: &mut ring,
+        seconds: &mut seconds,
+        problems: &mut problems,
+    };
+    loop {
+        let length = match socket.try_recv(&mut buffer) {
+            Ok(length) => length,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) => return Err(AirtimeError::Receive(e)),
         };
+        let datagram = buffer.get(..length).unwrap_or_default();
         accounts.account(datagram, Instant::now()).await;
     }
     // The problems left are logged as `problems` goes.
@@ -361,6 +381,9 @@ pub enum AirtimeError {
     /// The socket failed.
     #[error("receiving frame records")]
     Receive(#[source] io::Error),
+    /// The socket could not be shut for reading at the stop.
+    #[error("shutting the frame records' socket for reading")]
+    Shutdown(#[source] io::Error),
     /// The rows' writer stopped; its own error, once known, replaces this.
     #[error("the airtime's writer stopped")]
     WriterGone,
@@ -392,6 +415,7 @@ impl AirtimeError {
             Self::BasicRate(_) => "basic-rate-unknown",
             Self::Bind { .. } => "frames-bind",
             Self::Receive(_) => "frames-receive",
+            Self::Shutdown(_) => "frames-shutdown",
             Self::WriterGone => "airtime-writer-gone",
             Self::Rows(e) => e.kind(),
             Self::Thread(e) => e.kind(),
