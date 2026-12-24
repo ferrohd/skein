@@ -9,9 +9,10 @@
 //!
 //! A missing term is ignored. The result is rounded down to a whole dBm, the only values mac80211
 //! sets, and it is the total across TX chains (ADR-063). [`ceiling`] applies every term except
-//! `card_max` when the configuration is read; a ceiling below 0 dBm keeps the band down (A16).
-//! [`TxCeiling::with_card_max`] adds the card's maximum from nl80211 and cannot fail. The arithmetic
-//! is exact in hundredths of a dB ([`crate::units`]).
+//! `card_max` when the configuration is read, to antenna data that passed A6 ([`Antenna`]); a
+//! ceiling below 0 dBm keeps the band down (A16). [`TxCeiling::with_card_max`] adds the card's
+//! maximum from nl80211 and cannot fail. The arithmetic is exact in hundredths of a dB
+//! ([`crate::units`]).
 
 use std::fmt;
 
@@ -24,20 +25,42 @@ use crate::units::{Db, Dbi, Dbm};
 /// raises TX power one-for-one, so the cap bounds the possible EIRP excess to 3 dB.
 pub const FEED_LOSS_CAP: Db = Db::from_whole(3);
 
+/// Lowest antenna gain A6 accepts (05 §4).
+const A6_MIN_GAIN: Dbi = Dbi::ZERO;
+/// Lowest feed loss A6 accepts (05 §4; the formula counts at most 3 dB, ADR-060).
+const A6_MIN_FEED_LOSS: Db = Db::ZERO;
+
 /// Hundredths of a dBm (mBm) per dBm.
 const MBM_PER_DBM: u32 = 100;
+
+/// A band's EIRP limit (`maxEirpDbm`, 05 §2.1): the name of the first argument of
+/// [`PowerLimits::new`], so the two limits cannot be swapped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MaxEirp(pub Dbm);
+
+/// A band's conducted-power cap at the card port (`maxConductedDbm`, 05 §2.1): the name of the
+/// second argument of [`PowerLimits::new`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MaxConducted(pub Dbm);
 
 /// The power limits a profile sets on a band (05 §2.1); either may be absent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PowerLimits {
-    max_eirp: Option<Dbm>,
-    max_conducted: Option<Dbm>,
+    max_eirp: Option<MaxEirp>,
+    max_conducted: Option<MaxConducted>,
 }
 
 impl PowerLimits {
-    /// Limits from profile data (`maxEirpDbm`, `maxConductedDbm`).
+    /// Limits from profile data (`maxEirpDbm`, `maxConductedDbm`). Each limit is named by its type,
+    /// so a conducted cap passed as the EIRP limit does not compile:
+    ///
+    /// ```compile_fail,E0308
+    /// use skein_common::tx_power::{MaxConducted, PowerLimits};
+    /// use skein_common::units::Dbm;
+    /// let limits = PowerLimits::new(Some(MaxConducted(Dbm::from_whole(30))), None);
+    /// ```
     #[must_use]
-    pub const fn new(max_eirp: Option<Dbm>, max_conducted: Option<Dbm>) -> Self {
+    pub const fn new(max_eirp: Option<MaxEirp>, max_conducted: Option<MaxConducted>) -> Self {
         Self {
             max_eirp,
             max_conducted,
@@ -47,13 +70,78 @@ impl PowerLimits {
     /// The EIRP limit (`maxEirpDbm`), if the profile sets one.
     #[must_use]
     pub const fn max_eirp(self) -> Option<Dbm> {
-        self.max_eirp
+        match self.max_eirp {
+            Some(MaxEirp(dbm)) => Some(dbm),
+            None => None,
+        }
     }
 
     /// The conducted-power cap at the card port (`maxConductedDbm`), if the profile sets one.
     #[must_use]
     pub const fn max_conducted(self) -> Option<Dbm> {
-        self.max_conducted
+        match self.max_conducted {
+            Some(MaxConducted(dbm)) => Some(dbm),
+            None => None,
+        }
+    }
+}
+
+/// Which antenna value fails A6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AntennaFault {
+    /// `antenna_gain_dbi` < 0.
+    NegativeGain,
+    /// `feed_loss_db` < 0.
+    NegativeFeedLoss,
+    /// Both.
+    NegativeGainAndFeedLoss,
+}
+
+/// A band's antenna data that passed A6 (05 §4): antenna gain and feed loss both at least 0. Only
+/// A6, [`Antenna::new`], builds one, so [`ceiling`] never sees a negative gain, which would raise the
+/// TX power. Feed loss above 3 dB is kept as declared; the formula counts at most
+/// [`FEED_LOSS_CAP`] (ADR-060).
+///
+/// The fields are private, so antenna data that skipped A6 cannot be written as a literal outside
+/// the crate:
+///
+/// ```compile_fail,E0451
+/// use skein_common::tx_power::Antenna;
+/// use skein_common::units::{Db, Dbi};
+/// let antenna = Antenna { gain: Dbi::from_whole(-3), feed_loss: Db::ZERO };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Antenna {
+    gain: Dbi,
+    feed_loss: Db,
+}
+
+impl Antenna {
+    /// A6 (05 §4): `antenna_gain_dbi` ≥ 0 and `feed_loss_db` ≥ 0.
+    ///
+    /// # Errors
+    /// [`AntennaFault`] naming the negative value, or both.
+    pub fn new(gain: Dbi, feed_loss: Db) -> Result<Self, AntennaFault> {
+        let negative_gain = gain < A6_MIN_GAIN;
+        let negative_loss = feed_loss < A6_MIN_FEED_LOSS;
+        match (negative_gain, negative_loss) {
+            (true, true) => Err(AntennaFault::NegativeGainAndFeedLoss),
+            (true, false) => Err(AntennaFault::NegativeGain),
+            (false, true) => Err(AntennaFault::NegativeFeedLoss),
+            (false, false) => Ok(Self { gain, feed_loss }),
+        }
+    }
+
+    /// Antenna gain (≥ 0).
+    #[must_use]
+    pub const fn gain(self) -> Dbi {
+        self.gain
+    }
+
+    /// Feed-line loss as declared (≥ 0); the formula counts at most [`FEED_LOSS_CAP`].
+    #[must_use]
+    pub const fn feed_loss(self) -> Db {
+        self.feed_loss
     }
 }
 
@@ -191,22 +279,36 @@ pub struct TxCeiling {
 
 /// The formula without `card_max` (05 §2.3) for a band whose antenna data passed A6.
 ///
+/// # Examples
+/// The worked example of 05 §2.3: `etsi` `mesh24` (20 dBm EIRP), 5 dBi, no feed loss, a 23 dBm
+/// card.
+///
+/// ```
+/// use skein_common::tx_power::{Antenna, MaxEirp, PowerLimits, TxLevel, ceiling};
+/// use skein_common::units::{Db, Dbi, Dbm};
+///
+/// let limits = PowerLimits::new(Some(MaxEirp(Dbm::from_whole(20))), None);
+/// let antenna = Antenna::new(Dbi::from_whole(5), Db::ZERO).expect("passes A6");
+/// let ceiling = ceiling(limits, antenna, None).expect("at least 0 dBm");
+/// assert_eq!(ceiling.with_card_max(TxLevel::from_dbm(23)).level(), TxLevel::from_dbm(15));
+/// ```
+///
 /// # Errors
 /// [`BelowMinimum`] when the smallest term is below 0 dBm (A16): a negative request, or an antenna
 /// gain above the EIRP limit plus the counted feed loss.
 pub fn ceiling(
     limits: PowerLimits,
-    gain: Dbi,
-    feed_loss: Db,
+    antenna: Antenna,
     request: Option<Dbm>,
 ) -> Result<TxCeiling, BelowMinimum> {
-    let feed_loss = feed_loss.min(FEED_LOSS_CAP);
+    let gain = antenna.gain;
+    let feed_loss = antenna.feed_loss.min(FEED_LOSS_CAP);
     let terms = [
-        limits.max_eirp.map(|eirp| Term {
+        limits.max_eirp().map(|eirp| Term {
             power: eirp - gain + feed_loss,
             limit: Limit::MaxEirp,
         }),
-        limits.max_conducted.map(|power| Term {
+        limits.max_conducted().map(|power| Term {
             power,
             limit: Limit::MaxConducted,
         }),

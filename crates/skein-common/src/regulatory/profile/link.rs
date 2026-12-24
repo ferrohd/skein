@@ -41,8 +41,7 @@ impl fmt::Display for RssiThreshold {
 }
 
 /// 802.11s link settings that are profile data (05 §2.1, ADR-040).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "RawMeshLink")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkSettings {
     beacon_interval: TimeUnits,
     basic_rates_mbps: NonEmpty<NonZeroU64>,

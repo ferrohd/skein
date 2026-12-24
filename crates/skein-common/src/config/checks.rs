@@ -2,24 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The runtime checks of one band (05 §4: A1, A4, A6, A14, A16) and the provisioning every band
-//! needs (ADR-076, ADR-079). Profile data is not re-checked: Nix checked it at build time
-//! (ADR-076).
+//! needs (ADR-076, ADR-079). A6 is [`Antenna::new`], the only way to the antenna data the TX power
+//! formula takes. Profile data is not re-checked: Nix checked it at build time (ADR-076).
 
 use super::values::Passphrase;
 use super::verdict::{
-    AntennaFault, BandSettings, DownReason, Ground, MeshCredentials, MissingItem, PassphraseProblem,
+    BandSettings, DownReason, Ground, MeshCredentials, MissingItem, PassphraseProblem,
 };
 use super::{BandInput, files};
 use crate::identity::{MeshName, NodeId};
 use crate::non_empty::{NonEmpty, both};
 use crate::regulatory::{Band, CallsignId, Mounting, Profile};
-use crate::tx_power::{self, TxCeiling};
-use crate::units::{Db, Dbi};
-
-/// Lowest antenna gain A6 accepts (05 §4).
-const A6_MIN_GAIN: Dbi = Dbi::ZERO;
-/// Lowest feed loss A6 accepts (05 §4; the formula counts at most 3 dB, ADR-060).
-const A6_MIN_FEED_LOSS: Db = Db::ZERO;
+use crate::tx_power::{self, Antenna, TxCeiling};
 
 /// What a provisioned node has: everything it needs before a band may transmit (ADR-076, ADR-079).
 #[derive(Debug, Clone)]
@@ -77,26 +71,17 @@ pub(super) fn band_verdict<W>(
         (CallsignId::Required, Some(_)) | (CallsignId::NotRequired, _) => {}
     }
     let mounting = mounting(node.mounting)?;
-    let settings = input.settings;
-    let negative_gain = settings.antenna_gain < A6_MIN_GAIN;
-    let negative_loss = settings.feed_loss < A6_MIN_FEED_LOSS;
-    match (negative_gain, negative_loss) {
-        (true, true) => return Err(DownReason::Antenna(AntennaFault::NegativeGainAndFeedLoss)),
-        (true, false) => return Err(DownReason::Antenna(AntennaFault::NegativeGain)),
-        (false, true) => return Err(DownReason::Antenna(AntennaFault::NegativeFeedLoss)),
-        (false, false) => {}
-    }
+    let antenna = Antenna::new(input.antenna_gain, input.feed_loss).map_err(DownReason::Antenna)?;
+    let settings = BandSettings {
+        antenna,
+        tx_request: input.tx_request,
+    };
     let limits = match band {
         Band::Mesh24 => profile.mesh24().power_limits(),
         Band::Mesh5 => profile.mesh5().power_limits(),
     };
-    let tx_ceiling = tx_power::ceiling(
-        limits,
-        settings.antenna_gain,
-        settings.feed_loss,
-        settings.tx_request,
-    )
-    .map_err(DownReason::TxPowerBelowMinimum)?;
+    let tx_ceiling = tx_power::ceiling(limits, settings.antenna, settings.tx_request)
+        .map_err(DownReason::TxPowerBelowMinimum)?;
     Ok(Checked {
         provisioned: provisioned.clone(),
         settings,
