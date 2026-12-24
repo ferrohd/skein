@@ -177,14 +177,15 @@ pub(crate) async fn hold(
     }
 }
 
-/// Builds `plan` with `ports`, holds it while `recorder` records it and the events go into `log`,
-/// then stops the recorder, closes the log and removes the testbed.
+/// Builds `plan` with `ports` under the run's `lock`, holds it while `recorder` records it and the
+/// events go into `log`, then stops the recorder, closes the log and removes the testbed.
 ///
 /// # Errors
 /// [`RunError::Setup`] if it cannot be built (what was built is removed), [`RunError::MediumStopped`]
 /// if the medium stopped during the hold, [`RunError::Play`] if a link's update, an event, the
 /// recorder or the log failed, [`RunError::Teardown`] if it cannot all be removed.
 pub(crate) async fn drive<R, N, L, M, C, D, T>(
+    lock: &RunLock,
     plan: &Plan,
     ports: Ports<R, N, L, M, C, D>,
     mut recorder: T,
@@ -201,7 +202,7 @@ where
     D: Radar + Send,
     T: Recorder,
 {
-    let mut up = lifecycle::up(plan, ports).await?;
+    let (mut up, script) = lifecycle::up(lock, plan, ports).await?;
     // t = 0 of the run: its duration, the nodes' movement, its events, its flows and its metrics
     // count from here.
     let start = Instant::now();
@@ -222,7 +223,7 @@ where
         }
     };
     let held = {
-        let (medium, played) = up.hold_from(start, &mut log);
+        let (medium, played) = up.hold_from(script, start, &mut log);
         let played = async {
             tokio::select! {
                 failed = played => failed,
@@ -316,12 +317,12 @@ pub async fn run(
     let basic = airtime::basic_rates(plan.links().basic_rates()).map_err(RunError::Airtime)?;
     let keys = DebugfsKeys::new(&paths.debugfs);
     let airtime = ThreadedAirtime::new(&paths.wmediumd_frames, dir.clone(), basic, keys);
-    let _lock = RunLock::acquire(&paths.lock)?;
+    let lock = RunLock::acquire(&paths.lock)?;
     let systemd = connect().await?;
     let mut namespaces = NetnsFiles::new(&paths.netns);
     let mut medium = wmediumd(systemd.clone(), paths);
     let containers = NodeContainers::new(systemd, paths.containers.clone(), &paths.netns);
-    lifecycle::clean(&containers, &mut namespaces, &mut medium).await?;
+    lifecycle::clean(&lock, &containers, &mut namespaces, &mut medium).await?;
     let ports = Ports {
         radios: Genl::default(),
         namespaces,
@@ -335,6 +336,7 @@ pub async fn run(
     let metrics = ThreadedMetrics::new(nodes, &paths.netns, dir.clone());
     let traffic = ThreadedTraffic::new(plan.flows(), duration, &paths.netns, dir);
     drive(
+        &lock,
         plan,
         ports,
         ((traffic, metrics), airtime),
@@ -351,11 +353,12 @@ pub async fn run(
 /// [`RunError::Lock`] if a run is active, [`RunError::Connect`] if systemd cannot be reached,
 /// [`RunError::Clean`] if leftovers cannot be removed.
 pub async fn clean(paths: &Paths) -> Result<Leftovers, RunError> {
-    let _lock = RunLock::acquire(&paths.lock)?;
+    let lock = RunLock::acquire(&paths.lock)?;
     let systemd = connect().await?;
     let mut medium = wmediumd(systemd.clone(), paths);
     let containers = NodeContainers::new(systemd, paths.containers.clone(), &paths.netns);
-    Ok(lifecycle::clean(&containers, &mut NetnsFiles::new(&paths.netns), &mut medium).await?)
+    let mut namespaces = NetnsFiles::new(&paths.netns);
+    Ok(lifecycle::clean(&lock, &containers, &mut namespaces, &mut medium).await?)
 }
 
 /// A connection to systemd, which every unit of a run shares.

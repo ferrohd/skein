@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Building the testbed and removing it (ADR-090, ADR-093, ADR-096, ADR-098). [`up`] builds a
-//! [`Plan`] in full or removes what it built; only it makes an [`Up`], which plays the run's
-//! events ([`Up::hold_from`]) and which [`Up::down`] removes.
+//! [`Plan`] in full or removes what it built, under the run's lock (ADR-093 item 5), which the
+//! testbed borrows while it is up; only it makes an [`Up`], which [`Up::down`] removes, and the
+//! run's [`Script`], which [`Up::hold_from`] takes to play the run's links and events, so the run
+//! is played once. [`clean`] too takes the lock.
 //!
 //! The medium comes first: wmediumd runs before any radio exists, so every radio goes through it.
 //! Each radio's `card_max` is read when it is created, before it leaves simhost's namespace, and
@@ -39,7 +41,8 @@ use tracing::{debug, error, info, warn};
 
 use super::air::LinkUpdates;
 use super::events::{EventLog, PlayError, Targets, play};
-use super::netns::NetnsFd;
+use super::lock::RunLock;
+use super::netns::{NetnsFd, PlacedVeth};
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
     Air as _, Containers, Links, Medium, MediumLeftover, MediumWatch, Namespaces, PortError, Radar,
@@ -65,22 +68,31 @@ pub(crate) struct Ports<R, N, L, M, C, D> {
 }
 
 /// A testbed that is up: the medium runs with every link set, every node's namespaces, radios and
-/// EUD link exist, and every node's container has booted. Dropped without [`Up::down`], it logs an
-/// error: what it built stays until `skein-sim clean` removes it.
+/// EUD link exist, and every node's container has booted. It borrows the run's lock, which stays
+/// taken until the testbed is gone. Dropped without [`Up::down`], it logs an error: what it built
+/// stays until `skein-sim clean` removes it.
 #[derive(Debug)]
 #[must_use = "the testbed stays up until `down` removes it"]
-pub(crate) struct Up<R, N, L, M: Medium, C: Containers, D> {
+pub(crate) struct Up<'l, R, N, L, M: Medium, C: Containers, D> {
+    /// Held, not read: one run per simhost (ADR-093 item 5).
+    _lock: &'l RunLock,
     ports: Ports<R, N, L, M, C, D>,
     built: Built<M::Started, C::Prepared>,
     /// Completes if the medium stops.
     medium: MediumWatch,
-    /// The links as set at t = 0, which follow the nodes from then on.
-    links: LinkUpdates,
-    /// The run's events.
-    events: Timeline,
     /// The nodes, which a power-on builds again.
     nodes: Vec<NodeBed>,
     not_down: NotDown,
+}
+
+/// What a hold plays (ADR-105, ADR-107): the links as set at t = 0, which follow the nodes from
+/// then on, and the run's events. Only [`up`] makes one, and [`Up::hold_from`] takes it: a second
+/// hold, which would play every event again from a new t = 0, has none to take (E0382, so it must
+/// never be `Clone`).
+#[derive(Debug)]
+pub(crate) struct Script {
+    links: LinkUpdates,
+    events: Timeline,
 }
 
 /// What a setup built after its medium started, in order: what each step returned, which its undo
@@ -102,10 +114,11 @@ impl Drop for NotDown {
     }
 }
 
-/// Builds `plan`: the medium with the plan's [`WmediumdConfig`], then for each node, in ID order,
-/// its namespaces, then its radios, each with its `card_max` read and moved into its namespace,
-/// then its EUD link; then every link's SNR at t = 0 (ADR-105); then every node's container's
-/// files, then every container's boot at once.
+/// Builds `plan` under the run's `lock`: the medium with the plan's [`WmediumdConfig`], then for
+/// each node, in ID order, its namespaces, then its radios, each with its `card_max` read and moved
+/// into its namespace, then its EUD link; then every link's SNR at t = 0 (ADR-105); then every
+/// node's container's files, then every container's boot at once. Returns the testbed, and the
+/// script its hold plays.
 ///
 /// # Errors
 /// [`SetupFailed`] at the first step that fails, after removing everything built before it. All
@@ -115,10 +128,11 @@ impl Drop for NotDown {
 /// # Cancel safety
 /// Not cancel-safe: a setup dropped half way leaves what it built (but the radios, which go with
 /// the radios port's sockets) until `skein-sim clean` removes it. `skein-sim run` never drops one.
-pub(crate) async fn up<R, N, L, M, C, D>(
+pub(crate) async fn up<'l, R, N, L, M, C, D>(
+    lock: &'l RunLock,
     plan: &Plan,
     mut ports: Ports<R, N, L, M, C, D>,
-) -> Result<Up<R, N, L, M, C, D>, SetupFailed>
+) -> Result<(Up<'l, R, N, L, M, C, D>, Script), SetupFailed>
 where
     R: Radios + Send,
     N: Namespaces + Send,
@@ -189,15 +203,19 @@ where
         });
     }
     info!(nodes = plan.nodes().len(), "testbed up");
-    Ok(Up {
+    let up = Up {
+        _lock: lock,
         ports,
         built,
         medium: watch,
-        links,
-        events: plan.events().clone(),
         nodes: plan.nodes().to_vec(),
         not_down: NotDown,
-    })
+    };
+    let script = Script {
+        links,
+        events: plan.events().clone(),
+    };
+    Ok((up, script))
 }
 
 /// The radios whose `card_max` is read, with the frequency of each, and the levels read so far.
@@ -275,18 +293,14 @@ where
             info!(%radio, mhz = %frequency, card_max = %level, "card_max");
             radios.cards.insert(radio, level);
         }
-        ports
-            .radios
-            .move_to(created, own)
-            .await
-            .map_err(|e| (Step::MoveRadio(radio), e))?;
+        let moving = |e: PortError| (Step::MoveRadio(radio), e);
+        let placed = own.place(created).map_err(|e| moving(e.into()))?;
+        ports.radios.move_to(placed).await.map_err(moving)?;
     }
     if let Some((link, netns)) = eud {
-        ports
-            .links
-            .add_eud_link(*link, own, netns)
-            .await
-            .map_err(|e| (Step::AddEudLink(node.id()), e))?;
+        let adding = |e: PortError| (Step::AddEudLink(node.id()), e);
+        let placed = PlacedVeth::new(*link, own, netns).map_err(|e| adding(e.into()))?;
+        ports.links.add_eud_link(placed).await.map_err(adding)?;
     }
     Ok(())
 }
@@ -327,7 +341,7 @@ async fn prepare_and_boot<C: Containers + Sync>(
     try_join_all(boots).await.map(drop)
 }
 
-impl<R, N, L, M, C, D> Up<R, N, L, M, C, D>
+impl<R, N, L, M, C, D> Up<'_, R, N, L, M, C, D>
 where
     R: Radios + Send + Sync,
     N: Namespaces + Send,
@@ -336,12 +350,13 @@ where
     C: Containers + Sync,
     D: Radar + Send,
 {
-    /// What completes if the medium stops while the testbed is up, and the play of the run from
-    /// `start`, its t = 0 (ADR-105): the links following the nodes and the events at their times,
-    /// each written into `log`, which returns only if an update, an event or a row fails
-    /// ([`play`]).
+    /// What completes if the medium stops while the testbed is up, and the play of `script` from
+    /// `start`, the run's t = 0 (ADR-105): the links following the nodes and the events at their
+    /// times, each written into `log`, which returns only if an update, an event or a row fails
+    /// ([`play`]). The script is the run's one, so the run is played once.
     pub(crate) fn hold_from<'a>(
         &'a mut self,
+        script: Script,
         start: Instant,
         log: &'a mut EventLog,
     ) -> (
@@ -350,10 +365,13 @@ where
     ) {
         let Self {
             ports,
-            built,
+            built:
+                Built {
+                    medium: air,
+                    namespaces,
+                    containers,
+                },
             medium,
-            links,
-            events,
             nodes,
             ..
         } = self;
@@ -362,11 +380,12 @@ where
             links: &ports.links,
             radar: &mut ports.radar,
             containers: &ports.containers,
-            prepared: &built.containers,
-            namespaces: &built.namespaces,
+            prepared: containers,
+            namespaces,
             nodes,
         };
-        let played = play(&mut built.medium, links, events, targets, log, start);
+        let Script { mut links, events } = script;
+        let played = async move { play(air, &mut links, &events, targets, log, start).await };
         (medium, played)
     }
 
@@ -381,11 +400,10 @@ where
     /// it.
     pub(crate) async fn down(self) -> Result<(), TeardownFailed> {
         let Self {
+            _lock,
             ports,
             built,
             medium: _,
-            links: _,
-            events: _,
             nodes: _,
             not_down,
         } = self;
@@ -470,13 +488,15 @@ pub struct Leftovers {
     pub medium: MediumLeftover,
 }
 
-/// Removes what an earlier run left: a run that was killed cannot stop its containers, remove its
-/// namespaces or stop its medium. Its radios died with it.
+/// Removes what an earlier run left, under the run's lock, so never what a run that is active
+/// holds: a run that was killed cannot stop its containers, remove its namespaces or stop its
+/// medium. Its radios died with it.
 ///
 /// # Errors
 /// [`CleanFailed`] if the containers or the namespaces cannot be listed, or with every leftover that
 /// could not be removed.
 pub(crate) async fn clean<C, N, M>(
+    _lock: &RunLock,
     containers: &C,
     namespaces: &mut N,
     medium: &mut M,

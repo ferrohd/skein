@@ -21,7 +21,7 @@ use crate::testbed::fakes::{
     Call, FakeContainers, FakeLinks, FakePorts, FakePrepared, FakeRadar, FakeRadios, FakeStarted,
     Recorder, image, ports, run, still, walker,
 };
-use crate::testbed::plan::{LinkState, Plan};
+use crate::testbed::plan::{LinkState, Netns, Plan};
 use crate::testbed::ports::Medium as _;
 use crate::testbed::wmediumd::WmediumdConfig;
 use crate::testbed::wserver::SnrUpdate;

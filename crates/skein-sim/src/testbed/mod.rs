@@ -10,11 +10,11 @@
 //! `Plan::of` derives every name and address from the run's node IDs, `WmediumdConfig::of` the
 //! medium's configuration from the plan. `up` builds a plan with `Ports` (hwsim and nl80211 over
 //! generic netlink, the namespace files, rtnetlink, wmediumd, NixOS's containers through systemd
-//! over D-Bus, and hwsim's debugfs for radar), each of whose steps returns what it made, and
-//! returns an `Up`, which `play`s the run's links and events and which `Up::down` removes by
-//! giving each back. [`session`] wraps it for `skein-sim run`: the plan prepared with the node
-//! system and a new passphrase, one run per simhost, an earlier run's leftovers removed, the
-//! testbed held for the scenario's duration.
+//! over D-Bus, and hwsim's debugfs for radar), each of whose steps returns what it made, under the
+//! run's lock, and returns an `Up`, which `Up::down` removes by giving each back, and the run's
+//! `Script`, which `Up::hold_from` plays once: the run's links and events. [`session`] wraps it
+//! for `skein-sim run`: the plan prepared with the node system and a new passphrase, one run per
+//! simhost, an earlier run's leftovers removed, the testbed held for the scenario's duration.
 
 mod air;
 mod airtime;
@@ -49,6 +49,7 @@ pub use events::{EventLogError, PlayError};
 pub use lifecycle::{CleanFailed, Leftovers, Removal, RemovalFailed, SetupFailed, TeardownFailed};
 pub use lock::LockError;
 pub use metrics::MetricsError;
+pub use netns::Misplaced;
 pub use node_system::{NodeSystem, NodeSystemError};
 pub use plan::{EudVeth, IfName, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
 pub use ports::{FileAction, MediumLeftover, NetlinkSocket, PortError};

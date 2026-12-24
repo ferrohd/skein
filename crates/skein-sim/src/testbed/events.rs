@@ -50,8 +50,8 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{debug, info};
 
 use super::air::{LinkUpdates, UPDATE_PERIOD};
-use super::netns::NetnsFd;
-use super::plan::{EudVeth, Netns, NodeBed, Radio};
+use super::netns::{NetnsFd, Placed, place_among};
+use super::plan::{EudVeth, NodeBed, Radio};
 use super::ports::{Air, Containers, Links, PortError, Radar, Radios};
 
 pub(crate) use self::log::EventLog;
@@ -116,10 +116,10 @@ enum Job {
 enum Work<'a, P> {
     /// A job of its container.
     Job(Job, &'a P),
-    /// Its clear ([`Step::Clear`]): its part of the testbed, and its namespace.
-    Clear(&'a NodeBed, &'a NetnsFd),
-    /// Its build ([`Step::Build`]): its part of the testbed, and its namespace.
-    Build(&'a NodeBed, &'a NetnsFd),
+    /// Its clear ([`Step::Clear`]): its part of the testbed, in its namespace.
+    Clear(Placed<'a, &'a NodeBed>),
+    /// Its build ([`Step::Build`]): its part of the testbed, in its namespace.
+    Build(Placed<'a, &'a NodeBed>),
 }
 
 /// The node an event takes its turn on, and its steps; `None` for an event that takes no turn.
@@ -299,31 +299,29 @@ async fn run<R: Radios + Sync, L: Links + Sync, C: Containers + Sync>(
             Job::Crash => containers.crash(container).await,
             Job::Boot => containers.boot(container).await,
         },
-        Work::Clear(bed, netns) => clear(radios, links, bed, netns).await,
-        Work::Build(bed, netns) => build(radios, bed, netns).await,
+        Work::Clear(bed) => clear(radios, links, bed).await,
+        Work::Build(bed) => build(radios, bed).await,
     };
     (node, done)
 }
 
-/// Clears `bed`'s node: its radios destroyed, its namespace `netns` cleared to what the setup made
-/// in it, its EUD port left down.
+/// Clears `bed`'s node: its radios destroyed, its namespace cleared to what the setup made in it,
+/// its EUD port left down.
 async fn clear<R: Radios, L: Links>(
     radios: &R,
     links: &L,
-    bed: &NodeBed,
-    netns: &NetnsFd,
+    bed: Placed<'_, &NodeBed>,
 ) -> Result<(), PortError> {
-    radios.destroy(bed.id()).await?;
-    let eud = bed.eud_link().map(EudVeth::node_end);
-    links.clear_node(netns, eud).await
+    radios.destroy(bed.get().id()).await?;
+    links.clear_node(bed).await
 }
 
-/// Makes `bed`'s radios and moves them into its namespace `netns`, as the setup did. Their
-/// `card_max` is not read again: the regdb does not change during a run.
-async fn build<R: Radios>(radios: &R, bed: &NodeBed, netns: &NetnsFd) -> Result<(), PortError> {
-    for radio in bed.radios() {
+/// Makes `bed`'s radios and moves them into its namespace, as the setup did. Their `card_max` is
+/// not read again: the regdb does not change during a run.
+async fn build<R: Radios>(radios: &R, bed: Placed<'_, &NodeBed>) -> Result<(), PortError> {
+    for radio in bed.get().radios() {
         let created = radios.create(radio).await?;
-        radios.move_to(created, netns).await?;
+        radios.move_to(bed.netns().place(created)?).await?;
     }
     Ok(())
 }
@@ -417,9 +415,10 @@ where
                     EudChange::Attach => EudLink::Attached,
                     EudChange::Detach => EudLink::Detached,
                 };
-                let netns = netns(self.namespaces, Netns::Eud(node), event)?;
                 let end = EudVeth::new(node, link).eud_end();
-                self.eud_links.set_state(end, netns).await.map_err(failed)?;
+                let end =
+                    place_among(self.namespaces, end).ok_or(PlayError::NotInTheTestbed(event))?;
+                self.eud_links.set_state(end).await.map_err(failed)?;
                 info!(t_s, late_ms, %kind, event = %event.action, "event");
                 row
             }
@@ -500,14 +499,8 @@ where
                     underway.off = Some(self.off(node, event).await?);
                     None
                 }
-                Step::Clear => {
-                    let (bed, netns) = bed(self.nodes, self.namespaces, node, event)?;
-                    Some(Work::Clear(bed, netns))
-                }
-                Step::Build => {
-                    let (bed, netns) = bed(self.nodes, self.namespaces, node, event)?;
-                    Some(Work::Build(bed, netns))
-                }
+                Step::Clear => Some(Work::Clear(bed(self.nodes, self.namespaces, node, event)?)),
+                Step::Build => Some(Work::Build(bed(self.nodes, self.namespaces, node, event)?)),
                 Step::On => {
                     underway.on = Some(self.on(node).await.map_err(failed)?);
                     None
@@ -530,15 +523,12 @@ where
     /// loses its carrier. Returns the run's time of the cut.
     async fn off(&mut self, node: NodeId, event: Event) -> Result<Duration, PlayError> {
         let failed = |source| PlayError::Event { event, source };
-        let (bed, netns) = bed(self.nodes, self.namespaces, node, event)?;
+        let bed = bed(self.nodes, self.namespaces, node, event)?;
         let at = self.now();
         self.links.power_off(node);
         self.set_links_at(at).await.map_err(failed)?;
-        if let Some(link) = bed.eud_link() {
-            self.eud_links
-                .set_state(link.node_end(), netns)
-                .await
-                .map_err(failed)?;
+        if let Some(port) = bed.eud_port() {
+            self.eud_links.set_state(port).await.map_err(failed)?;
         }
         Ok(at)
     }
@@ -596,16 +586,18 @@ where
     }
 }
 
-/// `node`'s part of the testbed among `nodes`, and its namespace among `namespaces`, which `event`
+/// `node`'s part of the testbed among `nodes`, in its namespace among `namespaces`, which `event`
 /// acts on.
 fn bed<'a>(
     nodes: &'a [NodeBed],
     namespaces: &'a [NetnsFd],
     node: NodeId,
     event: Event,
-) -> Result<(&'a NodeBed, &'a NetnsFd), PlayError> {
-    let bed = nodes.iter().find(|bed| bed.id() == node);
-    bed.zip(netns(namespaces, Netns::Node(node), event).ok())
+) -> Result<Placed<'a, &'a NodeBed>, PlayError> {
+    nodes
+        .iter()
+        .find(|bed| bed.id() == node)
+        .and_then(|bed| place_among(namespaces, bed))
         .ok_or(PlayError::NotInTheTestbed(event))
 }
 
@@ -614,14 +606,6 @@ fn container<P>(prepared: &[(NodeId, P)], node: NodeId, event: Event) -> Result<
     prepared
         .iter()
         .find_map(|(n, container)| (*n == node).then_some(container))
-        .ok_or(PlayError::NotInTheTestbed(event))
-}
-
-/// The namespace `netns` among `namespaces`, which `event` acts on.
-fn netns(namespaces: &[NetnsFd], netns: Netns, event: Event) -> Result<&NetnsFd, PlayError> {
-    namespaces
-        .iter()
-        .find(|n| n.netns() == netns)
         .ok_or(PlayError::NotInTheTestbed(event))
 }
 

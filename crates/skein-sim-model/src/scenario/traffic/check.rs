@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
+use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
 use super::{
@@ -125,15 +126,20 @@ pub(crate) enum Gateways {
     NotInEveryRun,
 }
 
-/// Turns raw flows into flows, checked against the scenario's nodes and its duration, `end`. Each
-/// flow comes with an index of the caller's (its span); every problem is returned with its flow's
-/// index. A flow without a name gets its default ([`FlowName`]); names are unique.
+/// Turns raw flows into flows, checked against the scenario's nodes and its duration, `end`, each
+/// raw flow with an index of the caller's (its span). A flow without a name gets its default
+/// ([`FlowName`]); names are unique. Only this makes the scenario's flows, and only if every one
+/// passes.
+///
+/// # Errors
+/// Every problem, each with its flow's index: the flows' in their order, then the subscriptions'
+/// to a node that is no video source.
 pub(crate) fn check_traffic<I: Clone>(
     raw: Vec<(I, RawTraffic)>,
     nodes: &BTreeMap<NodeId, Capabilities>,
     gateways: Gateways,
     end: Duration,
-) -> (Vec<Flow>, Vec<(I, TrafficProblem)>) {
+) -> Result<Vec<Flow>, NonEmpty<(I, TrafficProblem)>> {
     let mut sources = BTreeSet::new();
     let mut names = BTreeSet::new();
     let mut flows = Vec::new();
@@ -181,7 +187,7 @@ pub(crate) fn check_traffic<I: Clone>(
             problems.push((index, TrafficProblem::NotAVideoSource(source)));
         }
     }
-    (flows, problems)
+    NonEmpty::try_from_vec(problems).map_or(Ok(flows), Err)
 }
 
 /// Where a flow's node takes part: on the node itself, or at its EUD, which it then needs.

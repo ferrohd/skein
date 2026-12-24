@@ -13,7 +13,9 @@ use thiserror::Error;
 /// The lock file on simhost.
 pub(crate) const LOCK_FILE: &str = "/run/skein-sim/lock";
 
-/// The lock of a run, held until dropped.
+/// The lock of a run, held until dropped: the proof that this process has simhost's run, which
+/// building the testbed and removing an earlier run's leftovers take, and which a testbed that is
+/// up borrows (ADR-093 item 5).
 #[derive(Debug)]
 #[must_use = "the lock is released when dropped"]
 pub(crate) struct RunLock {
@@ -21,6 +23,14 @@ pub(crate) struct RunLock {
 }
 
 impl RunLock {
+    /// A lock that locks nothing, for the tests on fake ports: its file is `/dev/null`, unlocked.
+    #[cfg(test)]
+    pub(super) fn fake() -> Self {
+        Self {
+            _file: File::open("/dev/null").expect("/dev/null"),
+        }
+    }
+
     /// Takes the lock on `path`, creating the file and its directory if needed.
     ///
     /// # Errors
