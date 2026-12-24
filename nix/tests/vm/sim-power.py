@@ -16,14 +16,18 @@ the new wiphy inherits nothing from its neighbours, which hold the channel avail
 The run's events.csv gives each power event the times its journal line gives (ADR-111), and the metrics have no
 interfaces of node 7 while it is off.
 
-params: scenario (the run, held until the test stops it).
+params: scenario (the run, held until the test stops it), node_state (node_state.py, the dump of a wait that times
+out).
 """
 
 import csv
 import re
+import runpy
 import shlex
 from collections.abc import Callable
 from datetime import timedelta
+
+node_state = runpy.run_path(params["node_state"])
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-power"
@@ -108,20 +112,17 @@ def logged(pattern: str) -> str:
 
 
 def state() -> str:
-    """What every node looks like, for a wait that times out."""
+    """What every node looks like, for a wait that times out: its container, its namespace, its addresses, and its
+    supplicants, stations and batman tables (node_state.py)."""
     parts = []
     for node in NODES:
         parts.append(f"--- node {node}: {is_active(node)}, links {list(links(node))}, wiphys {wiphys(node)}")
-        parts.append(maybe_inside(node, "batctl meshif bat0 neighbors; batctl meshif bat0 originators"))
         _, pinged = machine.execute(
             in_container(node, f"ping -c 1 -W 1 {address(4 if node != 4 else 1)}; ip neigh; ip -br addr")
         )
         parts.append(pinged)
-        parts.append(
-            maybe_inside(
-                node, "journalctl --list-boots; journalctl -u skein-static-wpa-mesh5 -o short-monotonic | tail -n 12"
-            )
-        )
+        parts.append(maybe_inside(node, "journalctl --list-boots"))
+        parts.append(node_state["dump"](machine, node))
     parts.append("--- skein-sim\n" + machine.succeed(f"journalctl -u {UNIT} -o cat | grep -E 'event|kind=' || true"))
     return "\n".join(parts)
 

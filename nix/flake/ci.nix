@@ -73,14 +73,18 @@ in
         else
           jobOf.${name} or (if lib.hasPrefix "eval-" name then "eval-tests" else "checks");
 
-      # The outputs no job builds but `nix flake check` evaluates: evaluating this check evaluates
-      # them, so an error in one fails the job. Its own output names none of them, so it stays
-      # cached when they change.
+      # The outputs no job builds but `nix flake check` evaluates, and the experiments, which nothing
+      # else does (experiments.nix): evaluating this check evaluates them, so an error in one fails
+      # the job. Its own output names none of them, so it stays cached when they change.
       flake-outputs = lib.foldr builtins.seq (pkgs.writeText "flake-outputs-evaluated" "") (
         map (host: host.config.system.build.toplevel.drvPath) (lib.attrValues self.nixosConfigurations)
         ++ lib.concatMap (
           s:
-          map (drv: drv.drvPath) ([ self.formatter.${s} ] ++ lib.attrValues self.devShells.${s})
+          map (drv: drv.drvPath) (
+            [ self.formatter.${s} ]
+            ++ lib.attrValues self.devShells.${s}
+            ++ lib.attrValues self.legacyPackages.${s}.experiments
+          )
           ++ map (app: app.program) (lib.attrValues self.apps.${s})
         ) systems
       );

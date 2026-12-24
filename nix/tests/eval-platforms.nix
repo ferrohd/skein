@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Eval test (S1.12, ADR-085): a platform module applies to its own platform only. The sim host is a
 # container without Nix daemon and with the dashboard off by default; a node on another platform,
-# a disabled skein module and the reference node get none of that.
+# a disabled skein module and the reference node get none of that. The static mesh's debug log is
+# for sim nodes only (#278).
 {
   pkgs,
   lib,
@@ -36,6 +37,8 @@ let
     nixDaemon = config.nix.enable;
     dashboard = config.skein.services.dashboard.enable;
   };
+  # Whether the system builds: a failed assertion fails its evaluation.
+  evaluates = config: (builtins.tryEval config.system.build.toplevel.drvPath).success;
   sim = {
     container = true;
     nixDaemon = false;
@@ -88,6 +91,26 @@ let
       got = traits referenceNode.config;
       want = notSim // {
         container = true;
+      };
+    }
+    {
+      # The static mesh's wpa_supplicant debug log (#278) is a simulator's tool.
+      name = "the static mesh's debug log evaluates on a sim node, not on an x86-bench node";
+      got = {
+        sim =
+          evaluates
+            (simNode.extendModules { modules = [ { skein.staticMesh.debug = true; } ]; }).config;
+        x86Bench = evaluates (node {
+          skein = {
+            enable = true;
+            platform = "x86-bench";
+            staticMesh.debug = true;
+          };
+        });
+      };
+      want = {
+        sim = true;
+        x86Bench = false;
       };
     }
   ];
