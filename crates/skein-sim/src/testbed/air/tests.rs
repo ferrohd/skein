@@ -3,7 +3,7 @@
 
 //! Tests of the links following the nodes and the events: what changes, and what is left.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use skein_common::identity::MacAddress;
 use skein_common::tx_power::TxLevel;
@@ -12,13 +12,16 @@ use skein_sim_model::scenario::Run;
 
 use super::*;
 use crate::testbed::fakes::{image, run, still, walker};
+use crate::testbed::plan::Plan;
+use crate::testbed::wmediumd::WmediumdConfig;
 
 /// The plan of `run`, every radio's card allowing 20 dBm (simhost's regdb on mesh24).
 pub(in crate::testbed) fn plan(run: &Run) -> LinkPlan {
     LinkPlan::new(run, &image()).with_cards(|_, _| CardMax::Reported(TxLevel::from_dbm(20)))
 }
 
-/// Every direction the table gives a budget or cuts, as wmediumd would hold it.
+/// Every direction the table gives a budget, cuts or gives no finite budget, as wmediumd would hold
+/// it.
 pub(in crate::testbed) fn expected(table: &LinkTable) -> BTreeMap<(MacAddress, MacAddress), i32> {
     table
         .rows
@@ -26,10 +29,8 @@ pub(in crate::testbed) fn expected(table: &LinkTable) -> BTreeMap<(MacAddress, M
         .filter_map(|row| {
             let snr = match row.outcome {
                 Outcome::Budget(budget) => budget.snr(),
-                Outcome::Cut => CUT_SNR,
-                Outcome::TxPowerAtRunTime | Outcome::OtherChannel | Outcome::NotFinite => {
-                    return None;
-                }
+                Outcome::Cut | Outcome::NotFinite => CUT_SNR,
+                Outcome::TxPowerAtRunTime | Outcome::OtherChannel => return None,
             };
             let ends = (
                 Radio::new(row.from, row.band).address(),
@@ -111,7 +112,7 @@ fn changes_of_an_earlier_time_are_none_and_the_links_stay_those_of_the_later_one
 }
 
 #[test]
-fn links_without_a_budget_keep_wmediumds_default() {
+fn a_band_that_is_down_and_other_channels_are_never_set_as_the_configuration_cuts_them() {
     // Node 2 flies (`uas`: no mesh5); node 3's mesh "b" puts its mesh5 on another channel.
     let run = run(&format!(
         "{}{}[nodes.settings]\nnode.mounting = \"uas\"\n{}[nodes.settings]\nmesh.name = \"b\"\n",
@@ -134,6 +135,54 @@ fn links_without_a_budget_keep_wmediumds_default() {
 }
 
 #[test]
+fn a_budget_that_is_no_finite_number_is_cut_whenever_it_is_one() {
+    // On mesh24 an exponent near the largest f64: a finite loss within 1 m, an infinite one past it.
+    // Node 2 starts 0.5 m from node 1 and walks away; node 3 stands 100 m off.
+    let walker = "[[nodes]]\nid = 2\ntrajectory = { kind = \"random_waypoint\", pos = [0.5, 0.0], \
+                  height_m = 1.5, area = { min = [0.0, 0.0], max = [400.0, 400.0] }, \
+                  speed_kmh = [30.0, 60.0], pause_s = [0.0, 0.0] }\n";
+    let bands = "[bands.mesh24]\npathloss_exponent = 1e308\n";
+    let run = run(&format!(
+        "{}{walker}{}{bands}",
+        still(1, 0.0),
+        still(3, 100.0)
+    ));
+    let plan = plan(&run);
+    let (start, later) = (Duration::ZERO, Duration::from_secs(10));
+    let outcome = |t: Duration, from: u8, to: u8| {
+        let ends = (NodeId::new(from).expect("ID"), NodeId::new(to).expect("ID"));
+        plan.at(t)
+            .rows
+            .into_iter()
+            .find(|row| row.band == Band::Mesh24 && (row.from, row.to) == ends)
+            .map(|row| row.outcome)
+    };
+    assert!(matches!(outcome(start, 1, 2), Some(Outcome::Budget(_))));
+    assert_eq!(outcome(later, 1, 2), Some(Outcome::NotFinite));
+    assert_eq!(outcome(start, 1, 3), Some(Outcome::NotFinite));
+
+    let mut links = LinkUpdates::new(plan.clone());
+    let mut held = BTreeMap::new();
+    let on_mesh24 = |held: &BTreeMap<_, i32>, from, to| {
+        held[&(radio(from, Band::Mesh24), radio(to, Band::Mesh24))]
+    };
+    let first = links.changes_at(start);
+    apply(&mut held, &first);
+    // Every direction of both bands, those of node 3 on mesh24 cut.
+    assert_eq!(first.len(), 2 * 3 * 2);
+    for (from, to) in [(1, 3), (3, 1), (2, 3), (3, 2)] {
+        assert_eq!(on_mesh24(&held, from, to), CUT_SNR.db(), "{from} → {to}");
+    }
+    assert_ne!(on_mesh24(&held, 1, 2), CUT_SNR.db());
+    // Node 2 walks out of the finite budget: its links on mesh24 are cut, not left as they were.
+    apply(&mut held, &links.changes_at(later));
+    for (from, to) in [(1, 2), (2, 1)] {
+        assert_eq!(on_mesh24(&held, from, to), CUT_SNR.db(), "{from} → {to}");
+    }
+    assert_eq!(held, expected(&plan.at(later)));
+}
+
+#[test]
 fn a_card_that_allows_less_lowers_the_snr() {
     let run = run(&[still(1, 0.0), still(4, 100.0)].concat());
     let snr = |dbm: u8| {
@@ -149,12 +198,27 @@ fn a_card_that_allows_less_lowers_the_snr() {
 }
 
 #[test]
-fn no_update_crosses_bands_so_the_configurations_cuts_hold() {
+fn no_update_sets_a_pair_the_configuration_cuts_so_its_cuts_hold() {
+    // Node 2 flies (`uas`: no mesh5), and node 3's mesh "b" puts its mesh5 on another channel.
     let events = "[[events]]\nat_s = 10\nkind = \"link_cut\"\nnodes = [1, 4]\n\
                   [[events]]\nat_s = 20\nkind = \"link_restore\"\nnodes = [1, 4]\n";
-    let run = run(&[still(1, 0.0), still(4, 150.0), walker(9), events.to_owned()].concat());
+    let run = run(&format!(
+        "{}{}{}[nodes.settings]\nnode.mounting = \"uas\"\n{}[nodes.settings]\nmesh.name = \"b\"\n{events}",
+        still(1, 0.0),
+        still(4, 150.0),
+        walker(2),
+        still(3, 100.0),
+    ));
+    let config = WmediumdConfig::of(&Plan::of_run(&run, &image()));
+    let stations: Vec<MacAddress> = config.stations().collect();
+    let cut: BTreeSet<(MacAddress, MacAddress)> = config
+        .cut_links()
+        .map(|(from, to, _)| (stations[from], stations[to]))
+        .collect();
+    let is_cut = |update: &SnrUpdate| {
+        cut.contains(&(update.from, update.to)) || cut.contains(&(update.to, update.from))
+    };
     let mut links = LinkUpdates::new(plan(&run));
-    let band = |address: MacAddress| MacAddress::decode(address).and_then(|(_, role)| role.band());
     let mut sent = 0_usize;
     for tick in 0..=600_u32 {
         match tick {
@@ -164,8 +228,7 @@ fn no_update_crosses_bands_so_the_configurations_cuts_hold() {
         }
         let t = UPDATE_PERIOD * tick;
         for update in links.changes_at(t) {
-            assert!(band(update.from).is_some(), "{t:?}: {update:?}");
-            assert_eq!(band(update.from), band(update.to), "{t:?}: {update:?}");
+            assert!(!is_cut(&update), "{t:?}: {update:?}");
             sent = sent.saturating_add(1);
         }
     }

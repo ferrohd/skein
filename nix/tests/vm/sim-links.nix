@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # VM test `sim-links` (S2.08; 08 §2.3, ADR-105): skein-sim sets every link in wmediumd from the link
 # budget before the containers boot, with each radio's card_max read over nl80211, and the links
-# follow the nodes as they move. Script: sim-links.py.
+# follow the nodes as they move; once mesh5 runs, hwsim refuses no copy, as wmediumd's
+# configuration cuts the pairs of a band that is down (ADR-130). Script: sim-links.py.
 {
   pkgs,
   skeinSim,
