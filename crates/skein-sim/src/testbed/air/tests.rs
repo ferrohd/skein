@@ -92,6 +92,25 @@ fn a_moving_node_changes_only_its_own_links_and_what_was_sent_is_always_the_tabl
 }
 
 #[test]
+fn changes_of_an_earlier_time_are_none_and_the_links_stay_those_of_the_later_one() {
+    // The walker moves between 9 and 10 s, and 1–4 is cut at 9.5 s.
+    let cut = "[[events]]\nat_s = 9.5\nkind = \"link_cut\"\nnodes = [1, 4]\n";
+    let run = run(&[still(1, 0.0), still(4, 150.0), walker(9), cut.to_owned()].concat());
+    let plan = plan(&run);
+    let at = Duration::from_secs;
+    assert_ne!(expected(&plan.at(at(9))), expected(&plan.at(at(10))));
+    let mut links = LinkUpdates::new(plan.clone());
+    let mut held = BTreeMap::new();
+    apply(&mut held, &links.changes_at(Duration::ZERO));
+    apply(&mut held, &links.changes_at(at(10)));
+    assert_eq!(links.changes_at(at(9)), [], "nothing goes back to 9 s");
+    assert_eq!(held, expected(&plan.at(at(10))));
+    // A later time goes on from there.
+    apply(&mut held, &links.changes_at(at(11)));
+    assert_eq!(held, expected(&plan.at(at(11))));
+}
+
+#[test]
 fn links_without_a_budget_keep_wmediumds_default() {
     // Node 2 flies (`uas`: no mesh5); node 3's mesh "b" puts its mesh5 on another channel.
     let run = run(&format!(

@@ -10,7 +10,8 @@
 //!   radar or a single-band link event.
 //! - `took_ms`, `off_s` and `on_s` are a power event's (ADR-108): how long it took, and when its
 //!   node went off and came on the air, from the run's t = 0.
-//! - `links` is how many link directions an event of the medium set.
+//! - `links` is how many link directions an event of the medium set: those its own set sent, none
+//!   if a set before it, at its time or later, sent them already (ADR-124).
 //! - `note` is `end` on a jammer's end, `placeholder` on an event that does nothing yet (the
 //!   uplink events until S6.01).
 //!

@@ -3,8 +3,9 @@
 
 //! What the scenario's events do to the links at a time of the run (ADR-107): links cut or
 //! degraded, receivers jammed. It is a function of the run's timeline and the time alone, so
-//! `skein-sim check --links --at` shows what the testbed sets, and the testbed sets an event's
-//! links at the event's own time.
+//! `skein-sim check --links --at` shows what the testbed sets. The testbed sets an event's links
+//! when it does the event: at the event's own time, or, late, at the time it is done, with every
+//! event in force by then (ADR-124).
 //!
 //! - **Cut** (`link_cut`): both directions at [`CUT_SNR`], until `link_restore`.
 //! - **Degraded** (`link_degrade`): both directions with the attenuation on their path; the link

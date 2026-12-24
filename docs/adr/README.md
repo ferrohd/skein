@@ -67,3 +67,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-121](0121-sim-multicast-flows.md) | Multicast flows in the simulator: SA and chat at each EUD's phase, PTT's stand-in taking turns, receivers that never join | Accepted | 2026-12-24 |
 | [ADR-122](0122-profile-data-sealed-by-declarations.md) | Profile data is sealed: `profiles.nix` alone declares its options, and only it or a test defines them | Accepted | 2026-12-24 |
 | [ADR-123](0123-profile-structure-in-the-type-alone.md) | The profile type alone checks the structure; `allowedPairs` has one definition | Accepted | 2026-12-24 |
+| [ADR-124](0124-sim-links-at-the-time-of-each-set.md) | The simulator's links: each set at the time it is made, never back to an earlier one | Accepted | 2026-12-24 |

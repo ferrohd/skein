@@ -4,9 +4,9 @@
 //! The run's events on the testbed (08 §2.4, ADR-092, ADR-107, ADR-108). [`play`] keeps the links
 //! in wmediumd following the nodes every [`UPDATE_PERIOD`] (ADR-105) and does each event at its
 //! time from the run's t = 0:
-//! - **link events and jammers:** the links they change are set at once, at the event's time, not
-//!   at the next tick; a jammer's end is a cue of its own. What they do is part of the link plan
-//!   (`Impairments`), so events at t = 0 are already in the links set before the boot;
+//! - **link events and jammers:** the links they change are set at once, when the event is done,
+//!   not at the next tick; a jammer's end is a cue of its own. What they do is part of the link
+//!   plan (`Impairments`), so events at t = 0 are already in the links set before the boot;
 //! - **`eud_attach`, `eud_detach`:** the EUD's end of its link up or down, so the node's EUD port
 //!   gets or loses its carrier, as when the EUD was plugged in at the start;
 //! - **a node's power** ([`Step`], ADR-108): off, the node leaves the air (its links cut, its EUD
@@ -26,12 +26,16 @@
 //! its container's jobs (a shutdown, a crash, a boot) and its clear and build, run while the play
 //! goes on, so neither the ticks nor other events are held up (ADR-108 item 7).
 //!
-//! Each event is logged once done, with the run's time and how late it started; a power event also
-//! with how long it took and when its node went off and came on the air. What link events do is a
-//! function of the time, so link events at one time take effect together: the first of them sets
-//! the links they all change, and logs how many. The same goes into the run's `events.csv`, a row
-//! per event and per jammer's end ([`EventLog`], ADR-111). An event that fails ends the play, as a
-//! failed link update or a row that cannot be written does.
+//! Every set of the links, a tick's, an event's, a node's off or on, is the link plan at the run's
+//! time it is made, and none goes back to an earlier time (ADR-124): an event done on time sets the
+//! links of its own time; one done late, those where the nodes are then, with every event due by
+//! then. So events due together take effect together: the first done sets the links they all
+//! change, and logs how many; the others log only what changed since, often none.
+//!
+//! Each event is logged once done, with its time in the scenario and how late it started; a power
+//! event also with how long it took and when its node went off and came on the air. The same goes
+//! into the run's `events.csv`, a row per event and per jammer's end ([`EventLog`], ADR-111). An
+//! event that fails ends the play, as a failed link update or a row that cannot be written does.
 //!
 //! Each event runs in a span of its own (`event`, `jam_end`) with its kind and what it acts on, and
 //! each step of a node's turn in one inside it (`step`), the work that runs while the play goes on
@@ -245,8 +249,9 @@ fn cues(timeline: &Timeline) -> Vec<Cue> {
 
 /// Plays `timeline` from `start`, the run's t = 0: every [`UPDATE_PERIOD`] the links' changes,
 /// and each event at its time, or at its node's turn. A tick missed while the loop was busy is
-/// skipped, not made up; an event that comes late is done at once. Each event done, and each
-/// jammer's end, is a row of `log`. Returns only when an update, an event or a row fails.
+/// skipped, not made up; an event that comes late is done at once, with the links of the time it
+/// is done. Each event done, and each jammer's end, is a row of `log`. Returns only when an update,
+/// an event or a row fails.
 ///
 /// # Errors
 /// [`PlayError`]: the first link update, event or row that fails.
@@ -304,8 +309,10 @@ pub(crate) async fn play<A: Air + Send, P: PortSet>(
                 Some(cue) => stage.cue(cue).await?,
                 None => None,
             },
-            now = ticks.tick() => {
-                let changes = stage.links.changes_at(now.saturating_duration_since(start));
+            // The links of the time it runs: a loop held past a tick's deadline still gets that
+            // deadline, behind the sets made since (ADR-124).
+            _ = ticks.tick() => {
+                let changes = stage.links.changes_at(stage.now());
                 if !changes.is_empty() {
                     debug!(changes = changes.len(), "links follow the nodes");
                     stage.air.set(&changes).await.map_err(PlayError::Links)?;
@@ -412,11 +419,13 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
 
     /// Does `cue`; returns the work it started, if it did.
     async fn cue(&mut self, cue: Cue) -> Cued<'a, P> {
-        let late = self.now().saturating_sub(cue.at());
+        // The time it is done at: late, the links of its own time would take the moving nodes
+        // back, and undo what a tick or an event set since (ADR-124).
+        let now = self.now();
         let event = match cue {
             Cue::JamEnds { at, node, band } => {
                 let span = info_span!("jam_end", %node, %band);
-                self.jam_ends(at, node, band, late).instrument(span).await?;
+                self.jam_ends(at, node, band, now).instrument(span).await?;
                 return Ok(None);
             }
             Cue::Event(event) => event,
@@ -428,19 +437,20 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
             }
             return self.advance(node).await;
         }
-        self.act(event, late).instrument(event_span(event)).await?;
+        self.act(event, now).instrument(event_span(event)).await?;
         Ok(None)
     }
 
-    /// Ends the jammer on `node`'s `band` that ends at `at`, `late`.
+    /// Ends the jammer on `node`'s `band` that ends at `at`, at the run's time `now`.
     async fn jam_ends(
         &mut self,
         at: Duration,
         node: NodeId,
         band: Band,
-        late: Duration,
+        now: Duration,
     ) -> Result<(), PlayError> {
-        let links = self.set_links_at(at).await.map_err(PlayError::Links)?;
+        let late = now.saturating_sub(at);
+        let links = self.set_links_at(now).await.map_err(PlayError::Links)?;
         let t_s = at.as_secs_f64();
         let late_ms = late.as_millis();
         info!(t_s, late_ms, kind = %EventKind::JamBand, %node, %band, links, "jammer ends");
@@ -448,15 +458,16 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
             .await
     }
 
-    /// Does `event`, which takes no turn on a node, `late`.
-    async fn act(&mut self, event: Event, late: Duration) -> Result<(), PlayError> {
+    /// Does `event`, which takes no turn on a node, at the run's time `now`.
+    async fn act(&mut self, event: Event, now: Duration) -> Result<(), PlayError> {
+        let late = now.saturating_sub(event.at);
         let late_ms = late.as_millis();
         let t_s = event.at.as_secs_f64();
         let kind = event.action.kind();
         let failed = |source| PlayError::Event { event, source };
         let detail = match event.action {
             Action::Link { .. } | Action::Jam { .. } => {
-                let links = self.set_links_at(event.at).await.map_err(failed)?;
+                let links = self.set_links_at(now).await.map_err(failed)?;
                 info!(t_s, late_ms, %kind, event = %event.action, links, "event");
                 Detail::Medium { links }
             }
@@ -631,9 +642,10 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
             .await
     }
 
-    /// Sets the links that changed by `t`; returns how many directions it set.
-    async fn set_links_at(&mut self, t: Duration) -> Result<usize, PortError> {
-        let changes = self.links.changes_at(t);
+    /// Sets the links that changed by `now`, the run's time the set is made at (ADR-124); returns
+    /// how many directions it set.
+    async fn set_links_at(&mut self, now: Duration) -> Result<usize, PortError> {
+        let changes = self.links.changes_at(now);
         if !changes.is_empty() {
             self.air.set(&changes).await?;
         }
