@@ -149,6 +149,22 @@ fn a_running_band_without_its_radio_is_an_error() {
 }
 
 #[test]
+fn plink_timeouts_wpa_supplicant_cannot_read_write_nothing() {
+    let node = Node::new(GROUND);
+    let profiles =
+        PROFILES_JSON.replacen("\"plinkTimeouts\": 255", "\"plinkTimeouts\": 2147483648", 1);
+    assert_ne!(profiles, PROFILES_JSON, "the fixture sets plinkTimeouts");
+    fs::write(&node.paths.profiles, profiles).expect("profiles");
+    let error = node.run().expect_err("more than a C int");
+    assert_eq!(error.kind(), "plink-timeout-range");
+    let printed = format!("{:#}", anyhow::Error::new(error));
+    let message = "peer-link timeouts of 2147483648 ms are more than wpa_supplicant reads";
+    assert!(printed.starts_with(message), "{printed}");
+    assert_eq!(printed.matches(message).count(), 1, "{printed}");
+    assert_eq!(node.written(), Vec::<String>::new(), "nothing written");
+}
+
+#[test]
 fn a_missing_radio_names_the_radios_left_out() {
     let node = Node::new(GROUND);
     fs::write(node.dir.path().join("ieee80211/phy1/macaddress"), "zz\n").expect("address");

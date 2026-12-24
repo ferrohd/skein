@@ -49,7 +49,7 @@ pub struct LinkSettings {
     rssi_threshold: PerBand<RssiThreshold>,
     distance_m: PerBand<NonZeroU64>,
     max_peer_links: NonZeroU64,
-    plink_timeouts: NonZeroU64,
+    plink_timeouts: Duration,
     max_inactivity: Duration,
 }
 
@@ -62,7 +62,7 @@ impl From<RawMeshLink> for LinkSettings {
             rssi_threshold: raw.rssi_threshold_dbm,
             distance_m: raw.distance_m,
             max_peer_links: raw.max_peer_links,
-            plink_timeouts: raw.plink_timeouts,
+            plink_timeouts: Duration::from_millis(raw.plink_timeouts_ms.get()),
             max_inactivity: Duration::from_secs(raw.max_inactivity_s.get()),
         }
     }
@@ -105,9 +105,11 @@ impl LinkSettings {
         self.max_peer_links
     }
 
-    /// Value of the peering retry, confirm and holding timeouts (05 §2.1).
+    /// The peering retry, confirm and holding timeouts, one value for the three (05 §2.1
+    /// `plinkTimeouts`): whole milliseconds, never zero, as `wpa_supplicant` reads its
+    /// `dot11Mesh{Retry,Confirm,Holding}Timeout` (2.12.2 `wpa_supplicant/config_ssid.h:594`).
     #[must_use]
-    pub const fn plink_timeouts(&self) -> NonZeroU64 {
+    pub const fn plink_timeouts(&self) -> Duration {
         self.plink_timeouts
     }
 

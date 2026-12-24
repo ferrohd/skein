@@ -5,11 +5,14 @@
 //! the values the setup script reads (ADR-100). Every value comes from the band's plan, which the
 //! node's own checks built (05 §4), and from the address plan of `skein-common` (ADR-086).
 
+use std::ffi::c_int;
 use std::fmt::{self, Write as _};
+use std::num::TryFromIntError;
 
 use skein_common::config::BandPlan;
 use skein_common::identity::{MacAddress, MacRole};
 use skein_common::regulatory::{Band, Khz, LinkSecurity};
+use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::radios::WiphyName;
@@ -55,15 +58,44 @@ impl<'a> RunningBand<'a> {
     }
 
     /// Its `wpa_supplicant` configuration.
-    pub(crate) const fn wpa_config(&self) -> WpaConfig<'_> {
-        WpaConfig(self)
+    ///
+    /// # Errors
+    /// [`PlinkTimeoutRange`] if the profile's peer-link timeouts (05 §2.1 `plinkTimeouts`) are
+    /// more milliseconds than `wpa_supplicant`'s C `int` holds.
+    pub(crate) fn wpa_config(&self) -> Result<WpaConfig<'_>, PlinkTimeoutRange> {
+        // Whole milliseconds, as the profile gives them, so `as_millis` loses nothing.
+        let millis = self.0.link().settings().plink_timeouts().as_millis();
+        let plink_timeouts_ms =
+            c_int::try_from(millis).map_err(|source| PlinkTimeoutRange { millis, source })?;
+        Ok(WpaConfig {
+            band: self,
+            plink_timeouts_ms,
+        })
     }
+}
+
+/// The profile's peer-link timeouts do not fit `wpa_supplicant`, which reads each
+/// `dot11Mesh{Retry,Confirm,Holding}Timeout` into a C `int` of milliseconds (2.12.2
+/// `wpa_supplicant/config.c:2846`, `wpa_supplicant/config_ssid.h:594`).
+#[derive(Debug, Error)]
+#[error("peer-link timeouts of {millis} ms are more than wpa_supplicant reads")]
+pub(crate) struct PlinkTimeoutRange {
+    /// The timeouts in milliseconds.
+    millis: u128,
+    /// Why they do not fit.
+    #[source]
+    source: TryFromIntError,
 }
 
 /// A band's `wpa_supplicant` configuration: the settings of 04 §4.1 with the profile's values.
 /// The mesh ID and the passphrase are written in hex, so no byte of them needs quoting (ADR-100).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct WpaConfig<'a>(&'a RunningBand<'a>);
+pub(crate) struct WpaConfig<'a> {
+    band: &'a RunningBand<'a>,
+    /// The peer-link timeouts in the milliseconds `wpa_supplicant` takes: its `mesh_mpm.c` arms
+    /// each timer with `eloop_register_timeout(t / 1000, (t % 1000) * 1000, …)` (2.12.2, line 506).
+    plink_timeouts_ms: c_int,
+}
 
 impl WpaConfig<'_> {
     /// Its text, which holds the passphrase: wiped when dropped, and written into a buffer sized
@@ -92,11 +124,11 @@ impl fmt::Write for Length {
 
 impl fmt::Display for WpaConfig<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let plan = &self.0.0;
+        let plan = &self.band.0;
         let (band, frequency, mesh, link) =
             (plan.band(), plan.frequency(), plan.mesh(), plan.link());
         let settings = link.settings();
-        let plink_timeouts = settings.plink_timeouts();
+        let plink_timeouts = self.plink_timeouts_ms;
         writeln!(f, "ctrl_interface={CTRL_INTERFACE}")?;
         writeln!(f, "country={}", link.regdomain().as_str())?;
         writeln!(f, "user_mpm=1")?;

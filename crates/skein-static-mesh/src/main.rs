@@ -26,7 +26,7 @@ use tempfile::NamedTempFile;
 use thiserror::Error;
 
 use crate::radios::{LeftOut, ListError, Listing, RADIOS_DIR};
-use crate::render::{RunningBand, SetupEnv};
+use crate::render::{PlinkTimeoutRange, RunningBand, SetupEnv};
 
 /// The file the setup script reads.
 const ENV_FILE: &str = "static-mesh.env";
@@ -113,7 +113,7 @@ fn run(paths: &Paths, radios: &Path, out: &Path) -> Result<String, Error> {
         let path = out.join(format!("wpa_supplicant-{band}.conf"));
         match placed.iter().find(|(running, _)| running.band() == band) {
             Some((running, _)) => {
-                write(&path, &running.wpa_config().render()?, SECRET_MODE)?;
+                write(&path, &running.wpa_config()?.render()?, SECRET_MODE)?;
             }
             None => remove(&path)?,
         }
@@ -166,6 +166,9 @@ enum Error {
         /// The wiphys left out, which may be the one.
         left_out: LeftOutNote,
     },
+    /// The profile's peer-link timeouts do not fit `wpa_supplicant`.
+    #[error(transparent)]
+    PlinkTimeout(#[from] PlinkTimeoutRange),
     /// The report or a configuration could not be formatted (never: both go to a `String`).
     #[error("formatting the report or a configuration")]
     Report(#[from] fmt::Error),
@@ -188,6 +191,7 @@ impl Error {
         match self {
             Self::Config(e) => e.kind(),
             Self::NoRadio { .. } => "no-radio",
+            Self::PlinkTimeout(_) => "plink-timeout-range",
             Self::Report(_) => "report",
             Self::Io { .. } => "io",
         }

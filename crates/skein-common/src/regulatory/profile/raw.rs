@@ -101,7 +101,8 @@ pub(super) struct RawMeshLink {
     pub(super) rssi_threshold_dbm: PerBand<RssiThreshold>,
     pub(super) distance_m: PerBand<NonZeroU64>,
     pub(super) max_peer_links: NonZeroU64,
-    pub(super) plink_timeouts: NonZeroU64,
+    #[serde(rename = "plinkTimeouts")]
+    pub(super) plink_timeouts_ms: NonZeroU64,
     pub(super) max_inactivity_s: NonZeroU64,
 }
 

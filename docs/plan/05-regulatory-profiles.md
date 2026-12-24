@@ -68,7 +68,7 @@ skein.profiles.etsi = {
     rssiThresholdDbm = { mesh24 = -80;  mesh5 = -82;  };
     distanceM        = { mesh24 = 5000; mesh5 = 3000; };  # coverage class: one value per card = max of the two (ADR-063)
     maxPeerLinks     = 16;
-    plinkTimeouts    = 255;          # retry / confirm / holding
+    plinkTimeouts    = 255;          # ms: retry / confirm / holding (wpa_supplicant dot11Mesh*Timeout)
     maxInactivityS   = 30;
   };
   batman = { origIntervalMs = 1000; elpIntervalMs = { mesh24 = 1000; mesh5 = 1000; }; };
