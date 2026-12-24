@@ -1,4 +1,4 @@
-# ADR-111 Metrics in the simulator: every node's kernel state each second over netlink, and the events as played, in the run's directory
+# ADR-111 Metrics in the simulator: every node's kernel state each second over netlink, and the events as played, in the run's directory **[Amended by ADR-124: item 8, a late event's `links`]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-22

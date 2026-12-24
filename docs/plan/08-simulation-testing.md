@@ -210,6 +210,8 @@ How a run sets them (ADR-105):
 - **t = 0** is when every container has booted: the scenario's duration and the nodes' movement count from there.
 - **During the run:** every 100 ms (10 Hz) it computes every link and sends only the directions whose whole-dB SNR
   changed; a static scenario sends nothing more.
+  - **Each set is the links at the time it is made,** a tick's or an event's, and none goes back to an earlier time
+    (ADR-124).
   - **No "cut" value:** a low SNR removes a link. A node's RSSI is the SNR − 91 dBm, wmediumd's noise level.
   - **A failed update** ends the run with an error.
 - **Mode:** the run is in SNR mode, so `ERRPROB_UPDATE` and `POSITION_UPDATE` are not used.
@@ -219,8 +221,10 @@ How a run sets them (ADR-105):
     - **Degraded:** a link with its attenuation on the path;
     - **Jammed:** the links into a jammed receiver with the jammer's power added to their noise.
 
-    Their links are set at the event's own time, not at the next tick, and a jammer's end has a time of its own.
-    Events at 0 s are in the links set before the boot, and `check --links --at` shows them.
+    Their links are set when the event is done, not at the next tick, and a jammer's end has a time of its own. On
+    time, they are the links of the event's own time; late, those of the time it is done, where the nodes are then
+    and with every event due by then (ADR-124). Events at 0 s are in the links set before the boot, and
+    `check --links --at` shows them.
   - **EUD events** bring the EUD's end of its link up or down, so the node's EUD port gets or loses its carrier.
   - **`radar`** writes to the `mesh5` radio's `dfs_simulate_radar` in hwsim's debugfs.
   - **Uplink events** are logged placeholders until S6.01.

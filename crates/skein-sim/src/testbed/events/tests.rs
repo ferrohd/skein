@@ -867,6 +867,180 @@ async fn a_nodes_build_holds_up_no_other_nodes_link_event() {
     );
 }
 
+/// Node 1's EUD unplugged at 5.85 s. The play waits for its veth end, which [`stall`] makes take
+/// 300 ms, so the play stalls until 6.15 s, past the ticks of 5.9, 6.0 and 6.1 s.
+const STALL: &str = "[[events]]\nat_s = 5.85\nkind = \"eud_detach\"\nnode = 1\n";
+
+/// The cut of 1–4 at 5.95 s, during [`STALL`]: it comes 200 ms late.
+const LATE_CUT: &str = "[[events]]\nat_s = 5.95\nkind = \"link_cut\"\nnodes = [1, 4]\n";
+
+/// What makes [`STALL`] stall: node 1's EUD end takes 300 ms to go down.
+fn stall() -> Rule {
+    Rule::lasting(
+        Call::SetLinkState(Netns::Eud(id(1)), LinkState::Down),
+        Duration::from_millis(300),
+    )
+}
+
+/// Checks that after each of `sets` from `from` on, the medium holds `run`'s links at the set's
+/// own time: no set takes a link back to an earlier time. `sets` are all a play's, from t = 0.
+fn assert_each_set_holds_the_links_of_its_time(
+    run: &Run,
+    sets: &[(Duration, Vec<SnrUpdate>)],
+    from: Duration,
+) {
+    let plan = plan(run);
+    let mut held = expected(&plan.at(Duration::ZERO));
+    for (t, updates) in sets {
+        apply(&mut held, updates);
+        if *t >= from {
+            assert_eq!(held, expected(&plan.at(*t)), "after the set at {t:?}");
+        }
+    }
+}
+
+/// The four directions of the cut of 1–4, on both bands.
+fn cut_1_4() -> Vec<SnrUpdate> {
+    [Band::Mesh24, Band::Mesh5]
+        .into_iter()
+        .flat_map(|band| {
+            let radio = |n| Radio::new(id(n), band).address();
+            [(1, 4), (4, 1)].map(|(from, to)| SnrUpdate {
+                from: radio(from),
+                to: radio(to),
+                snr: CUT_SNR,
+            })
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_event_done_late_sets_the_links_of_the_time_it_is_done_and_no_set_goes_back() {
+    // Node 9 walks all along; the cut comes at the end of the stall, before the late tick.
+    let run = line(&[walker(9), STALL.to_owned(), LATE_CUT.to_owned()].concat());
+    let (air, rows) = play_for(&run, &CallLog::with([stall()]), 10).await;
+    // Neither the cut's own 5.95 s nor the late tick's 5.9 s: the walker's links where it is
+    // then, and the cut kept.
+    assert_each_set_holds_the_links_of_its_time(&run, &air.sets, Duration::ZERO);
+    // Nothing during the stall, and at its end a single set: the cut's, with the walker's links
+    // that changed since the tick of 5.8 s.
+    let stalled: Vec<(u128, &[SnrUpdate])> = air
+        .sets
+        .iter()
+        .filter(|(t, _)| (5801..=6150).contains(&t.as_millis()))
+        .map(|(t, updates)| (t.as_millis(), updates.as_slice()))
+        .collect();
+    let [(6150, cut)] = stalled.as_slice() else {
+        panic!("one set at 6.15 s: {stalled:?}");
+    };
+    for direction in cut_1_4() {
+        assert!(cut.contains(&direction), "{direction:?} in {cut:?}");
+    }
+    // Its row: its own time, 200 ms late, and every direction its set sent.
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|row| (row.kind, row.at, row.late, row.detail))
+        .collect();
+    let ms = Duration::from_millis;
+    assert_eq!(
+        rows,
+        [
+            (
+                EventKind::EudDetach,
+                ms(5850),
+                Duration::ZERO,
+                Detail::Plain
+            ),
+            (
+                EventKind::LinkCut,
+                ms(5950),
+                ms(200),
+                Detail::Medium { links: cut.len() }
+            ),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_event_done_late_whose_links_a_node_coming_on_set_logs_none_and_takes_nothing_back()
+{
+    // Node 7 crashes at 1 s and is up again at 5 s; its boot ends at 6 s, during the stall, so
+    // it comes on the air at 6.15 s, before the cut that was due at 5.95 s.
+    let run = line(
+        &[
+            walker(9),
+            power(1, "crash", 7),
+            power(5, "node_up", 7),
+            STALL.to_owned(),
+            LATE_CUT.to_owned(),
+        ]
+        .concat(),
+    );
+    let log = CallLog::with([
+        stall(),
+        Rule::lasting(Call::BootContainer(id(7)), Duration::from_secs(1)),
+    ]);
+    let (air, rows) = play_for(&run, &log, 10).await;
+    let on = Duration::from_millis(6150);
+    // Node 7's links are cut until then, so the medium holds the plan's links from then on.
+    assert_each_set_holds_the_links_of_its_time(&run, &air.sets, on);
+    // Node 7's links and the cut, which is in force then, in one set: the cut sends nothing more.
+    let at_on: Vec<&[SnrUpdate]> = air
+        .sets
+        .iter()
+        .filter(|(t, _)| *t == on)
+        .map(|(_, updates)| updates.as_slice())
+        .collect();
+    let [set] = at_on.as_slice() else {
+        panic!("one set at 6.15 s: {at_on:?}");
+    };
+    for direction in cut_1_4() {
+        assert!(set.contains(&direction), "{direction:?} in {set:?}");
+    }
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|row| (row.kind, row.at, row.late, row.detail))
+        .collect();
+    let ms = Duration::from_millis;
+    assert_eq!(
+        rows,
+        [
+            (
+                EventKind::Crash,
+                ms(1000),
+                Duration::ZERO,
+                Detail::Power {
+                    took: Duration::ZERO,
+                    off: Some(ms(1000)),
+                    on: None,
+                }
+            ),
+            (
+                EventKind::EudDetach,
+                ms(5850),
+                Duration::ZERO,
+                Detail::Plain
+            ),
+            (
+                EventKind::NodeUp,
+                ms(5000),
+                Duration::ZERO,
+                Detail::Power {
+                    took: ms(1150),
+                    off: None,
+                    on: Some(on),
+                }
+            ),
+            (
+                EventKind::LinkCut,
+                ms(5950),
+                ms(200),
+                Detail::Medium { links: 0 }
+            ),
+        ]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_event_whose_row_cannot_be_written_ends_the_play() {
     let run = line(&power(3, "radar", 4));
