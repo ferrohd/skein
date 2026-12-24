@@ -136,6 +136,12 @@
             simhostModule = self.nixosModules.simhost;
             nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
           };
+          vm-sim-tls = import ../tests/vm/sim-tls.nix {
+            inherit pkgs;
+            skeinSim = skeinPkgs.rust.packages.skein-sim;
+            simhostModule = self.nixosModules.simhost;
+            nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
+          };
           vm-sim-traffic = import ../tests/vm/sim-traffic.nix {
             inherit pkgs;
             skeinSim = skeinPkgs.rust.packages.skein-sim;

@@ -5,14 +5,15 @@
 //! when. Flows that start on an end-user device run in its namespace (08 §2.1), so their nodes
 //! need an `eud`. The generators (S2.10) add each kind's rates, sizes and timing: `probe` and
 //! `bulk` have theirs; `ptt` its bursts; `cot` and `geochat` the period and size each scenario
-//! gives them (ADR-121).
+//! gives them (ADR-121); `tcp_tls` the period of its sessions and the size of their responses
+//! (ADR-126).
 
 use std::fmt;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
 
-use super::values::{DatagramSize, FlowName, PROBE_SIZE, Talkgroup, TrafficKind};
+use super::values::{DatagramSize, FlowName, PROBE_SIZE, ResponseSize, Talkgroup, TrafficKind};
 use crate::units::{PositiveSeconds, Rate};
 
 pub(super) mod check;
@@ -266,7 +267,7 @@ impl fmt::Display for Directed {
     }
 }
 
-/// TCP + TLS sessions (T25): to another node's EUD, or to the internet through a gateway.
+/// Where TCP + TLS sessions go (T25): to another node's EUD, or to the internet through a gateway.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TlsSessions {
     /// Between two EUDs.
@@ -284,6 +285,50 @@ impl fmt::Display for TlsSessions {
             Self::ToNode(directed) => write!(f, "{directed}"),
             Self::ToInternet { from } => write!(f, "from node {from} to the internet"),
         }
+    }
+}
+
+/// A `tcp_tls` flow's sessions (ADR-126): where they go, one starting every `every`, each answered
+/// with `size`. The scenario sets both, since the plan sets neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sessions {
+    /// Where they go.
+    pub(crate) to: TlsSessions,
+    /// How often one starts: also how long each may take.
+    pub(crate) every: PositiveSeconds,
+    /// Each response's bytes.
+    pub(crate) size: ResponseSize,
+}
+
+impl Sessions {
+    /// Where they go.
+    #[must_use]
+    pub const fn to(self) -> TlsSessions {
+        self.to
+    }
+
+    /// How often one starts: also how long each may take.
+    #[must_use]
+    pub const fn every(self) -> Duration {
+        self.every.get()
+    }
+
+    /// Each response's bytes.
+    #[must_use]
+    pub const fn size(self) -> ResponseSize {
+        self.size
+    }
+}
+
+impl fmt::Display for Sessions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}, a session every {} s, each answered with {}",
+            self.to,
+            self.every.get().as_secs_f64(),
+            self.size
+        )
     }
 }
 
@@ -330,7 +375,7 @@ pub enum Traffic {
         from: NodeId,
     },
     /// TCP + TLS sessions (T25).
-    TcpTls(TlsSessions),
+    TcpTls(Sessions),
     /// [`PROBE_SIZE`] datagrams every [`PROBE_INTERVAL`] from one EUD to another, whose gaps show
     /// a reroute (T3).
     Probe(Directed),

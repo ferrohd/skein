@@ -30,7 +30,7 @@ use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 use super::Endpoint;
 use super::multicast::{MULTICAST_TTL, Marking, Membership, udp_to};
 use crate::testbed::netns::{self, Entrance};
-use crate::testbed::ports::{Datagram, Group, Listener, PortError, Sockets};
+use crate::testbed::ports::{Connection, Datagram, Group, Listener, PortError, Sockets};
 
 /// Sockets in the named namespaces under a directory, `/run/netns` on simhost.
 #[derive(Debug, Clone)]
@@ -255,6 +255,14 @@ impl Group for GroupSocket {
                 }
             }
         }
+    }
+}
+
+impl Connection for TcpStream {
+    fn max_segment(&self) -> Option<u16> {
+        let segment =
+            nix::sys::socket::getsockopt(self, nix::sys::socket::sockopt::TcpMaxSeg).ok()?;
+        u16::try_from(segment).ok()
     }
 }
 

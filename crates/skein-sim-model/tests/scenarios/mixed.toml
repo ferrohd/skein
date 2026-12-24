@@ -112,3 +112,5 @@ size_b = 578
 kind = "tcp_tls"
 from = 1
 to = "internet"
+every_s = 5
+size_b = 16384   # one of RFC 9411's HTTPS objects (ADR-126)

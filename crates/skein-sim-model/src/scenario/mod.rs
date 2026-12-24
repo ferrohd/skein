@@ -58,13 +58,14 @@ pub(crate) use settings::SettingsError;
 pub(crate) use traffic::check::TrafficProblem;
 pub use traffic::draws::{RtpStart, report_phase, rtp_start};
 pub use traffic::{
-    BulkLoad, Directed, Flow, FlowWindow, NodeSet, PROBE_INTERVAL, PttTiming, Reports, TlsSessions,
-    Traffic,
+    BulkLoad, Directed, Flow, FlowWindow, NodeSet, PROBE_INTERVAL, PttTiming, Reports, Sessions,
+    TlsSessions, Traffic,
 };
 pub use values::{
     DATAGRAM_HEADER_BYTES, DATAGRAM_MAX_BYTES, DatagramSize, DatagramSizeError, FlowName,
-    FlowNameError, NodeCount, NodeCountError, PROBE_SIZE, RouteFile, RouteFileError, ScenarioName,
-    ScenarioNameError, Talkgroup, TalkgroupError, TrafficKind,
+    FlowNameError, NodeCount, NodeCountError, PROBE_SIZE, ResponseSize, ResponseSizeError,
+    RouteFile, RouteFileError, ScenarioName, ScenarioNameError, Talkgroup, TalkgroupError,
+    TrafficKind,
 };
 
 /// A valid scenario: what to simulate, for how long, at which size by default.

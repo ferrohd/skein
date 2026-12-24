@@ -7,8 +7,10 @@
 //!   to send. A datagram to a multicast group reaches each of the group's receivers but those at
 //!   its sender's address, whether they join or listen.
 //! - **Connections** open at once to a listener, and hang while the network is cut, as a SYN that
-//!   gets no answer. Their bytes flow at a fixed rate, so a greedy writer lets the clock run; the
-//!   network can reset every open one.
+//!   gets no answer. Both ends' bytes flow at a fixed rate, so a greedy writer lets the clock run,
+//!   and none get through while the network is cut, as on a dead link; the network can reset
+//!   every open one, which the client's next write learns. Each reports [`FAKE_SEGMENT`] as its
+//!   segment size.
 
 use std::collections::HashMap;
 use std::future::{self, Future};
@@ -25,12 +27,15 @@ use tokio::time::{Instant, Sleep};
 
 use super::Endpoint;
 use super::multicast::{Marking, Membership};
-use crate::testbed::ports::{Datagram, Group, Listener, PortError, Sockets};
+use crate::testbed::ports::{Connection, Datagram, Group, Listener, PortError, Sockets};
 
 /// The first port the network gives.
 const FIRST_PORT: u16 = 40_000;
 /// A connection's buffer.
 const STREAM_BUFFER: usize = 256 * 1024;
+/// The segment size every connection reports: an MTU of 1500 less 20 B of IPv4 and 32 B of TCP
+/// with timestamps.
+pub(super) const FAKE_SEGMENT: u16 = 1448;
 
 /// The network, shared by every socket it makes.
 #[derive(Debug, Clone)]
@@ -131,11 +136,18 @@ impl FakeNet {
     }
 
     fn is_cut(&self) -> bool {
+        self.cut_until().is_some()
+    }
+
+    /// When the cut in force now ends, if one is.
+    fn cut_until(&self) -> Option<Instant> {
         let now = Instant::now();
         self.state()
             .cuts
             .iter()
-            .any(|&(from, until)| from <= now && now < until)
+            .filter(|&&(from, until)| from <= now && now < until)
+            .map(|&(_, until)| until)
+            .max()
     }
 
     /// A new port at `at`, for a socket that is `made`.
@@ -189,20 +201,25 @@ pub(super) struct FakeListener {
     queue: AsyncMutex<mpsc::UnboundedReceiver<FakeStream>>,
 }
 
-/// A connection's end: the client's writes flow at the network's rate.
+/// A connection's end: its writes flow at the network's rate, and not at all while the network is
+/// cut.
 #[derive(Debug)]
 pub(super) struct FakeStream {
     inner: DuplexStream,
-    /// The client's end: the network, the reset it opened after, its rate, and its pause.
+    net: FakeNet,
+    /// Its bytes a second.
+    rate: u64,
+    /// Until its last write's bytes have gone.
+    pause: Option<Pin<Box<Sleep>>>,
+    /// Until a cut in force ends.
+    stalled: Option<Pin<Box<Sleep>>>,
+    /// The client's end: the reset it opened after.
     client: Option<Client>,
 }
 
 #[derive(Debug)]
 struct Client {
-    net: FakeNet,
     opened_after: u64,
-    rate: u64,
-    pause: Option<Pin<Box<Sleep>>>,
 }
 
 impl Sockets for FakeNet {
@@ -277,6 +294,10 @@ impl Sockets for FakeNet {
             let listener = listener.ok_or(io::ErrorKind::ConnectionRefused)?;
             let server = FakeStream {
                 inner: server,
+                net: net.clone(),
+                rate,
+                pause: None,
+                stalled: None,
                 client: None,
             };
             if listener.send(server).is_err() {
@@ -285,11 +306,12 @@ impl Sockets for FakeNet {
             }
             Ok(FakeStream {
                 inner: client,
+                net,
+                rate,
+                pause: None,
+                stalled: None,
                 client: Some(Client {
-                    net: net.clone(),
                     opened_after: resets,
-                    rate,
-                    pause: None,
                 }),
             })
         }
@@ -387,6 +409,12 @@ impl Listener for FakeListener {
     }
 }
 
+impl Connection for FakeStream {
+    fn max_segment(&self) -> Option<u16> {
+        Some(FAKE_SEGMENT)
+    }
+}
+
 impl AsyncRead for FakeStream {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -404,27 +432,32 @@ impl AsyncWrite for FakeStream {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = &mut *self;
-        let Some(client) = this.client.as_mut() else {
-            return Pin::new(&mut this.inner).poll_write(cx, buf);
-        };
-        if client.net.state().resets > client.opened_after {
+        if let Some(until) = this.net.cut_until() {
+            let stalled = this
+                .stalled
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep_until(until)));
+            stalled.as_mut().reset(until);
+            ready!(stalled.as_mut().poll(cx));
+        }
+        this.stalled = None;
+        if let Some(client) = &this.client
+            && this.net.state().resets > client.opened_after
+        {
             return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
         }
-        if let Some(pause) = client.pause.as_mut() {
+        if let Some(pause) = this.pause.as_mut() {
             ready!(pause.as_mut().poll(cx));
-            client.pause = None;
+            this.pause = None;
         }
         // A tenth of a second's bytes at a time, then the time they take.
-        let slice = usize::try_from(client.rate / 10)
-            .unwrap_or(usize::MAX)
-            .max(1);
+        let slice = usize::try_from(this.rate / 10).unwrap_or(usize::MAX).max(1);
         let written =
             ready!(Pin::new(&mut this.inner).poll_write(cx, &buf[..buf.len().min(slice)]))?;
         let takes = Duration::from_secs_f64(
             f64::from(u32::try_from(written).unwrap_or(u32::MAX))
-                / f64::from(u32::try_from(client.rate).unwrap_or(u32::MAX)),
+                / f64::from(u32::try_from(this.rate).unwrap_or(u32::MAX)),
         );
-        client.pause = Some(Box::pin(tokio::time::sleep(takes)));
+        this.pause = Some(Box::pin(tokio::time::sleep(takes)));
         Poll::Ready(Ok(written))
     }
 
