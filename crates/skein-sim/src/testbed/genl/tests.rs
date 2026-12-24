@@ -95,8 +95,8 @@ fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_
 #[tokio::test]
 async fn each_nodes_radios_have_a_socket_of_their_own_which_their_destruction_closes() {
     let node = |n| NodeId::new(n).expect("test node ID");
-    let mut genl = Genl::default();
-    let opened = |genl: &Genl| genl.sockets.keys().copied().collect::<Vec<_>>();
+    let genl = Genl::default();
+    let opened = |genl: &Genl| genl.sockets().keys().copied().collect::<Vec<_>>();
     assert_eq!(
         opened(&genl),
         [],

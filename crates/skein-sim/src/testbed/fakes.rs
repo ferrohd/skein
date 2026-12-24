@@ -3,10 +3,11 @@
 
 //! Fakes of the ports: they record every call, in order, in one log they share, and fail the calls
 //! they are told to, each with the time it came (tokio's clock, paused in the tests that need it).
-//! The containers' fake records a call when its future first runs, as the real port acts only
-//! then: of containers booted together, those not waited for record nothing; and it can hold a
-//! call back for a few turns, for a time, or for ever, as a slow write, a boot that takes seconds,
-//! or one that never ends.
+//! The containers' fake, and the radios' and links' for the calls a power event makes, record a
+//! call when its future first runs, as the real port acts only then: of containers booted
+//! together, those not waited for record nothing; and they can hold a call back for a few turns,
+//! for a time, or for ever, as a slow write, a boot or a node's clear that takes seconds, or one
+//! that never ends.
 //! What a fake returns for a step to undo is a token of its own, which only it makes. [`FakeUnits`]
 //! stands for systemd under the adapters.
 
@@ -126,8 +127,8 @@ pub(super) struct Recorder {
     failing: Arc<Vec<Call>>,
     slow: Arc<Vec<Call>>,
     pending: Arc<Vec<Call>>,
-    /// The containers' calls that take a while, and how long, once the clock is past the time
-    /// they were given.
+    /// The calls that take a while, and how long, once the clock is past the time they were
+    /// given.
     lasting: Arc<Vec<(Call, Duration)>>,
     lasting_after: Option<Instant>,
     alarm: Arc<Mutex<Option<MediumAlarm>>>,
@@ -148,8 +149,8 @@ impl Recorder {
         }
     }
 
-    /// The same, whose containers' `slow` calls let the others run a few times before they are
-    /// made, and whose `pending` calls never end once made.
+    /// The same, whose `slow` calls let the others run a few times before they are made, and
+    /// whose `pending` calls never end once made.
     pub(super) fn holding_back(
         self,
         slow: impl IntoIterator<Item = Call>,
@@ -162,8 +163,8 @@ impl Recorder {
         }
     }
 
-    /// The same, whose containers' `lasting` calls made from now on take their time once made;
-    /// on a paused clock, a setup made at once, now, is not held up.
+    /// The same, whose `lasting` calls made from now on take their time once made; on a paused
+    /// clock, a setup made at once, now, is not held up.
     pub(super) fn lasting(self, lasting: impl IntoIterator<Item = (Call, Duration)>) -> Self {
         Self {
             lasting: Arc::new(lasting.into_iter().collect()),
@@ -237,6 +238,29 @@ impl Recorder {
         }
         Ok(())
     }
+
+    /// Records `call` when the future runs: after a few turns if it is slow; then it takes its
+    /// time if it lasts, and never ends if it is pending.
+    fn lazily(&self, call: Call) -> impl Future<Output = Result<(), PortError>> + Send + use<> {
+        let recorder = self.clone();
+        async move {
+            if recorder.slow.contains(&call) {
+                for _ in 0..SLOW_YIELDS {
+                    tokio::task::yield_now().await;
+                }
+            }
+            let result = recorder.record(call);
+            let lasts = recorder.lasting.iter().find(|(c, _)| *c == call);
+            let after = recorder.lasting_after.is_some_and(|t| Instant::now() > t);
+            if let Some(&(_, time)) = lasts.filter(|_| after) {
+                tokio::time::sleep(time).await;
+            }
+            if recorder.pending.contains(&call) {
+                future::pending::<()>().await;
+            }
+            result
+        }
+    }
 }
 
 /// Fake hwsim.
@@ -252,20 +276,14 @@ pub(super) struct FakeRadio(Radio);
 impl Radios for FakeRadios {
     type Created = FakeRadio;
 
-    fn create(
-        &mut self,
-        radio: Radio,
-    ) -> impl Future<Output = Result<FakeRadio, PortError>> + Send {
-        ready(
-            self.recorder
-                .record(Call::CreateRadio(radio))
-                .map(|()| FakeRadio(radio)),
-        )
+    fn create(&self, radio: Radio) -> impl Future<Output = Result<FakeRadio, PortError>> + Send {
+        let recorded = self.recorder.lazily(Call::CreateRadio(radio));
+        async move { recorded.await.map(|()| FakeRadio(radio)) }
     }
 
     /// Every card allows what the recorder says, [`FAKE_CARD_MAX`] by default.
     fn card_max(
-        &mut self,
+        &self,
         radio: &FakeRadio,
         frequency: Khz,
     ) -> impl Future<Output = Result<TxLevel, PortError>> + Send {
@@ -278,15 +296,15 @@ impl Radios for FakeRadios {
     }
 
     fn move_to(
-        &mut self,
+        &self,
         radio: FakeRadio,
         into: &NetnsFd,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
-        ready(self.recorder.record(Call::MoveRadio(radio.0, into.netns())))
+        self.recorder.lazily(Call::MoveRadio(radio.0, into.netns()))
     }
 
-    fn destroy(&mut self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send {
-        ready(self.recorder.record(Call::DestroyNodeRadios(node)))
+    fn destroy(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send {
+        self.recorder.lazily(Call::DestroyNodeRadios(node))
     }
 
     fn destroy_all(self) -> impl Future<Output = Result<(), PortError>> + Send {
@@ -348,7 +366,7 @@ pub(super) struct FakeLinks {
 
 impl Links for FakeLinks {
     fn add_eud_link(
-        &mut self,
+        &self,
         link: EudVeth,
         node: &NetnsFd,
         eud: &NetnsFd,
@@ -362,7 +380,7 @@ impl Links for FakeLinks {
     }
 
     fn set_state(
-        &mut self,
+        &self,
         end: VethEnd,
         netns: &NetnsFd,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
@@ -378,7 +396,7 @@ impl Links for FakeLinks {
     }
 
     fn clear_node(
-        &mut self,
+        &self,
         node: &NetnsFd,
         eud: Option<VethEnd>,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
@@ -389,10 +407,8 @@ impl Links for FakeLinks {
                 "the node's EUD port is kept, down"
             );
         }
-        ready(
-            self.recorder
-                .record(Call::ClearNode(node.netns(), eud.map(VethEnd::state))),
-        )
+        self.recorder
+            .lazily(Call::ClearNode(node.netns(), eud.map(VethEnd::state)))
     }
 }
 
@@ -517,29 +533,6 @@ impl FakeContainers {
             existing,
         }
     }
-
-    /// Records `call` when the future runs: after a few turns if it is slow; then it takes its
-    /// time if it lasts, and never ends if it is pending.
-    fn lazily(&self, call: Call) -> impl Future<Output = Result<(), PortError>> + Send + use<> {
-        let recorder = self.recorder.clone();
-        async move {
-            if recorder.slow.contains(&call) {
-                for _ in 0..SLOW_YIELDS {
-                    tokio::task::yield_now().await;
-                }
-            }
-            let result = recorder.record(call);
-            let lasts = recorder.lasting.iter().find(|(c, _)| *c == call);
-            let after = recorder.lasting_after.is_some_and(|t| Instant::now() > t);
-            if let Some(&(_, time)) = lasts.filter(|_| after) {
-                tokio::time::sleep(time).await;
-            }
-            if recorder.pending.contains(&call) {
-                future::pending::<()>().await;
-            }
-            result
-        }
-    }
 }
 
 impl Containers for FakeContainers {
@@ -550,33 +543,33 @@ impl Containers for FakeContainers {
         container: NodeContainer<'_>,
     ) -> impl Future<Output = Result<FakePrepared, PortError>> + Send {
         let node = container.node();
-        let recorded = self.lazily(Call::PrepareContainer(node));
+        let recorded = self.recorder.lazily(Call::PrepareContainer(node));
         async move { recorded.await.map(|()| FakePrepared(node)) }
     }
 
     fn boot(&self, container: &FakePrepared) -> impl Future<Output = Result<(), PortError>> + Send {
-        self.lazily(Call::BootContainer(container.0))
+        self.recorder.lazily(Call::BootContainer(container.0))
     }
 
     fn shut_down(
         &self,
         container: &FakePrepared,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
-        self.lazily(Call::ShutDownContainer(container.0))
+        self.recorder.lazily(Call::ShutDownContainer(container.0))
     }
 
     fn crash(
         &self,
         container: &FakePrepared,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
-        self.lazily(Call::CrashContainer(container.0))
+        self.recorder.lazily(Call::CrashContainer(container.0))
     }
 
     fn remove(
         &self,
         container: FakePrepared,
     ) -> impl Future<Output = Result<(), PortError>> + Send {
-        self.lazily(Call::RemoveContainer(container.0))
+        self.recorder.lazily(Call::RemoveContainer(container.0))
     }
 
     fn list(&self) -> impl Future<Output = Result<Vec<NodeId>, PortError>> + Send {
@@ -589,7 +582,7 @@ impl Containers for FakeContainers {
     }
 
     fn remove_leftover(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send {
-        self.lazily(Call::RemoveContainer(node))
+        self.recorder.lazily(Call::RemoveContainer(node))
     }
 }
 

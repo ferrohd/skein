@@ -114,8 +114,8 @@ impl Bench {
 
     fn targets(&mut self) -> Targets<'_, FakeRadios, FakeLinks, FakeRadar, FakeContainers> {
         Targets {
-            radios: &mut self.ports.radios,
-            links: &mut self.ports.links,
+            radios: &self.ports.radios,
+            links: &self.ports.links,
             radar: &mut self.ports.radar,
             containers: &self.ports.containers,
             prepared: &self.prepared,
@@ -680,6 +680,97 @@ async fn a_nodes_events_take_their_turn_and_hold_up_no_other_event() {
             (EventKind::LinkCut, 7, 0),
             (EventKind::Reboot, 5, 0),
             (EventKind::Radar, 6, 6000),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_nodes_clear_holds_up_no_tick_and_no_other_nodes_link_event() {
+    // Node 1 crashes at 5 s and its radios take 2.5 s to go, as a clear does (`Step::Clear`); the
+    // link 4–7 is cut at 6 s, during the clear; node 9 walks all along.
+    let run = line(
+        &[
+            walker(9),
+            power(5, "crash", 1),
+            "[[events]]\nat_s = 6\nkind = \"link_cut\"\nnodes = [4, 7]\n".to_owned(),
+        ]
+        .concat(),
+    );
+    let recorder = Recorder::default()
+        .lasting([(Call::DestroyNodeRadios(id(1)), Duration::from_millis(2500))]);
+    let (calls, rows) = played_and_logged(&run, &recorder, 10).await;
+    let clear: Vec<_> = calls
+        .iter()
+        .copied()
+        .filter(|(_, call)| matches!(call, Call::DestroyNodeRadios(_) | Call::ClearNode(..)))
+        .collect();
+    let node1 = Netns::Node(id(1));
+    assert_eq!(
+        clear,
+        [
+            (5000, Call::DestroyNodeRadios(id(1))),
+            (7500, Call::ClearNode(node1, Some(LinkState::Down))),
+        ]
+    );
+    // The cut at its own time, and the crash done once its node is cleared.
+    let rows: Vec<(EventKind, u64, u128, Option<Duration>)> = rows
+        .iter()
+        .map(|row| (row.kind, row.at.as_secs(), row.late.as_millis(), row.took))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (EventKind::LinkCut, 6, 0, None),
+            (EventKind::Crash, 5, 0, Some(Duration::from_millis(2500))),
+        ]
+    );
+    // The links kept following node 9 during the clear, on the ticks.
+    let ticks: Vec<u128> = calls
+        .iter()
+        .filter(|&&(at, call)| {
+            matches!(call, Call::SetLinks(_)) && at > 5000 && at < 7500 && at != 6000
+        })
+        .map(|&(at, _)| at)
+        .collect();
+    assert!(!ticks.is_empty(), "no tick during the clear: {calls:?}");
+    assert!(ticks.iter().all(|at| at % 100 == 0), "{ticks:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_nodes_build_holds_up_no_other_nodes_link_event() {
+    // Node 7 crashes at 1 s and is up again at 5 s; its first radio takes 2 s to make. The link
+    // 1–4 is cut at 6 s, during the build.
+    let run = line(
+        &[
+            power(1, "crash", 7),
+            power(5, "node_up", 7),
+            "[[events]]\nat_s = 6\nkind = \"link_cut\"\nnodes = [1, 4]\n".to_owned(),
+        ]
+        .concat(),
+    );
+    let first = Radio::new(id(7), Band::Mesh24);
+    let recorder =
+        Recorder::default().lasting([(Call::CreateRadio(first), Duration::from_secs(2))]);
+    let (calls, rows) = played_and_logged(&run, &recorder, 30).await;
+    let mut expected = off(1000, 7, 8);
+    expected.push((1000, Call::CrashContainer(id(7))));
+    expected.extend(cleared(1000, 7));
+    expected.push((5000, Call::CreateRadio(first)));
+    expected.push((6000, Call::SetLinks(4)));
+    expected.extend(built(7000, 7).into_iter().skip(1));
+    expected.push((7000, Call::BootContainer(id(7))));
+    expected.push((7000, Call::SetLinks(8)));
+    assert_eq!(calls, expected);
+    let rows: Vec<(EventKind, u64, u128)> = rows
+        .iter()
+        .map(|row| (row.kind, row.at.as_secs(), row.late.as_millis()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (EventKind::Crash, 1, 0),
+            (EventKind::LinkCut, 6, 0),
+            (EventKind::NodeUp, 5, 0),
         ]
     );
 }

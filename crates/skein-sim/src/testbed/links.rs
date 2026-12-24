@@ -55,7 +55,7 @@ impl Drop for Rtnl {
 
 impl Links for Rtnl {
     async fn add_eud_link(
-        &mut self,
+        &self,
         link: EudVeth,
         node: &NetnsFd,
         eud: &NetnsFd,
@@ -90,11 +90,11 @@ impl Links for Rtnl {
         Ok(())
     }
 
-    async fn set_state(&mut self, end: VethEnd, netns: &NetnsFd) -> Result<(), PortError> {
+    async fn set_state(&self, end: VethEnd, netns: &NetnsFd) -> Result<(), PortError> {
         set_state(end, netns).await
     }
 
-    async fn clear_node(&mut self, node: &NetnsFd, eud: Option<VethEnd>) -> Result<(), PortError> {
+    async fn clear_node(&self, node: &NetnsFd, eud: Option<VethEnd>) -> Result<(), PortError> {
         let (handle, connection) = connect_in(node).await?;
         let cleared = clear(&handle, eud).await;
         connection.abort();

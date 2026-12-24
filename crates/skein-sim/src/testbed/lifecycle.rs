@@ -329,9 +329,9 @@ async fn prepare_and_boot<C: Containers + Sync>(
 
 impl<R, N, L, M, C, D> Up<R, N, L, M, C, D>
 where
-    R: Radios + Send,
+    R: Radios + Send + Sync,
     N: Namespaces + Send,
-    L: Links + Send,
+    L: Links + Send + Sync,
     M: Medium + Send,
     C: Containers + Sync,
     D: Radar + Send,
@@ -358,8 +358,8 @@ where
             ..
         } = self;
         let targets = Targets {
-            radios: &mut ports.radios,
-            links: &mut ports.links,
+            radios: &ports.radios,
+            links: &ports.links,
             radar: &mut ports.radar,
             containers: &ports.containers,
             prepared: &built.containers,
