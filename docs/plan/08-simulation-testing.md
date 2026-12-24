@@ -273,9 +273,10 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
   simhost. SIGINT removes it; after SIGTERM the next start replaces it.
 - **Frame records** (S2.12a, ADR-112, ADR-113): with Skein's `-f PATH`, wmediumd sends a record of each frame it
   queues to the Unix datagram socket `PATH`, without waiting: when the frame starts on the medium, each rate tried with
-  its tries and TXTIME, whether it was acknowledged, and its first 512 bytes. A reader that falls behind loses records, counted in
-  the next record of the band. simhost's unit sends them to `/run/wmediumd/frames.sock`, which skein-sim binds for a
-  run.
+  its tries and TXTIME, whether it was acknowledged, and its first 512 bytes. A reader that falls behind loses records,
+  counted in the next record of their band, by frequency: 2.4 GHz or other. Without a reader (none bound, gone, or shut
+  for reading) records are lost uncounted and the counts are dropped, so a reader that comes later is told only of what
+  it missed itself (#362). simhost's unit sends them to `/run/wmediumd/frames.sock`, which skein-sim binds for a run.
 - **Registration with hwsim.** When the registration ends, hwsim falls back to its perfect medium and logs "switching to
   perfect channel medium". The fork re-registers every 2 s. The registration held while wserver clients came and
   went.
@@ -541,7 +542,8 @@ On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`,
 
   wmediumd sends skein-sim a record of each frame it queues (Skein's patch 0006): when it starts on the medium, each
   rate tried with its tries, whether it was acknowledged, and its first bytes. A frame counts in the second it starts
-  in, on its radio's band (a scan on another band's channel too); seconds are written 2 s after they end.
+  in, on its radio's band (a scan on another band's channel too); records wmediumd lost are missed on their frequency's
+  band, as it counts them (§2.3); seconds are written 2 s after they end.
 - **`events.csv`:** a row per event once done and per jammer's end (ADR-111):
   `t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note`: what it acts on, how late it started, a power
   event's times, the link directions it set; `note` marks a jammer's `end` and a `placeholder`.

@@ -114,6 +114,8 @@ pub(super) fn broadcast() -> MacAddress {
     MacAddress::new([0xff; 6])
 }
 
+/// A probe request (management, subtype 4).
+pub(super) const PROBE_REQUEST: u8 = 0x40;
 /// A beacon (management, subtype 8).
 pub(super) const BEACON: u8 = 0x80;
 /// An authentication frame (management, subtype 11).

@@ -244,7 +244,8 @@ fn a_socket_shut_for_reading_refuses_new_records_and_keeps_those_it_holds() {
     skein_sim
         .shutdown(std::net::Shutdown::Read)
         .expect("shut for reading");
-    // No reader, not a full queue: patch 0006 counts it as no record lost.
+    // No reader, not a full queue: patch 0006 counts it as no record lost, and forgets those it
+    // counted (#362).
     let refused = wmediumd.send_to(&record, &path).expect_err("refused");
     assert_eq!(refused.kind(), io::ErrorKind::BrokenPipe, "{refused}");
     let mut buffer = vec![0; DATAGRAM];
@@ -715,7 +716,7 @@ proptest! {
             prop_assert_eq!(counted, (0, 0), "a datagram that is no record: {:?}", kinds);
             return Ok(());
         };
-        let lost = u64::from(transmission.lost());
+        let lost = u64::from(transmission.lost().records);
         if frame::classify(transmission.prefix()).is_err() {
             prop_assert_eq!(counted, (0, lost.saturating_add(1)), "a frame cut short");
             prop_assert_eq!(kinds, ["frame-short"]);

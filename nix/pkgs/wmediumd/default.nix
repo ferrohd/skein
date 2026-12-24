@@ -3,8 +3,8 @@
 # wmediumd, the Mininet-WiFi fork (07 §5.2, ADR-063), pinned in version.nix, with Skein's patches of
 # patches.nix (ADR-087): the medium of the simulator's mac80211_hwsim radios, driven by skein-sim over
 # its wserver socket (08 §2.3). Only the daemon is built; the fork's tests/ are demo clients. The check
-# phase tests the rate model of patch 0003 against tools/wifi-rates-reference, and loads a configuration
-# of each mode under valgrind (check/).
+# phase tests the rate model of patch 0003 against tools/wifi-rates-reference and the lost records of
+# patch 0006's frame records, and loads a configuration of each mode under valgrind (check/).
 {
   lib,
   stdenv,
@@ -63,7 +63,8 @@ stdenv.mkDerivation {
   ];
   enableParallelBuilding = true;
 
-  # The rate model (rates.o, per.o) against the vectors of the independent reference. Then loading a
+  # The rate model (rates.o, per.o) against the vectors of the independent reference. The frame
+  # records' lost counts (frames.o, #362), their readers on a socket under $TMPDIR. Then loading a
   # configuration reads no uninitialised memory (#209): valgrind exits 99 on an error, and wmediumd
   # without mac80211_hwsim stops after loading, with 1.
   doCheck = true;
@@ -77,6 +78,9 @@ stdenv.mkDerivation {
     $CC -std=gnu11 -O2 -Wall -Wextra -Werror -I wmediumd -o rates-check ${./check/rates-check.c} \
       wmediumd/rates.o wmediumd/per.o -lm
     python3 ${./check/check.py} ./rates-check vectors.json
+    $CC -std=gnu11 -O2 -Wall -Wextra -Werror -I wmediumd -o frames-check ${./check/frames-check.c} \
+      wmediumd/frames.o
+    ./frames-check "$TMPDIR/frames-check.sock"
     for config in ${./check}/*.cfg; do
       status=0
       valgrind -q --error-exitcode=99 wmediumd/wmediumd -c "$config" > /dev/null 2> valgrind.log || status=$?

@@ -11,9 +11,11 @@
 //!
 //! A frame counts in the second of the run it starts in. A second is written once it is
 //! [`LAG`] past: a record comes when wmediumd queues its frame, at or before its start. A record
-//! after that, and one wmediumd lost, counts as missed in the second being written. When the run
-//! stops, its seconds end with the one [`LAG`] after the stop falls in; a frame after them counts
-//! as missed too ([`Seconds::rest`]).
+//! after that counts as missed in the second being written. The records wmediumd lost count as
+//! missed with the next record of their band: their frequency's, as wmediumd counts them, not
+//! their radio's ([`Lost`](super::record::Lost)). When the run stops, its seconds end with the
+//! one [`LAG`] after the stop falls in; a frame after them counts as missed too
+//! ([`Seconds::rest`]).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -172,14 +174,14 @@ impl Seconds {
         let Some(at) = transmission.start().checked_sub(self.start) else {
             return;
         };
-        let band = transmission.band();
         let second = at.as_secs();
         if second < self.next {
             // Late: its second is written.
-            self.missed(band, 1);
-            self.missed(band, u64::from(transmission.lost()));
+            self.miss(transmission);
             return;
         }
+        let band = transmission.band();
+        let lost = transmission.lost();
         let open = self.open.entry(second).or_default();
         let totals = open.airtime.entry((band, node, category)).or_default();
         totals.frames = totals.frames.saturating_add(1);
@@ -194,13 +196,20 @@ impl Seconds {
             Share::Flood => channel.flood = channel.flood.saturating_add(airtime.time),
             Share::Rest => {}
         }
-        channel.missed = channel
-            .missed
-            .saturating_add(u64::from(transmission.lost()));
+        let lost_on = open.channel(lost.band);
+        lost_on.missed = lost_on.missed.saturating_add(u64::from(lost.records));
+    }
+
+    /// Counts the frame of `transmission`, on its band, and the records lost before it, on
+    /// theirs, as missed in the next second to be written.
+    pub(crate) fn miss(&mut self, transmission: &Transmission<'_>) {
+        let lost = transmission.lost();
+        self.missed(transmission.band(), 1);
+        self.missed(lost.band, u64::from(lost.records));
     }
 
     /// Counts `frames` of `band` as missed, in the next second to be written.
-    pub(crate) fn missed(&mut self, band: Band, frames: u64) {
+    fn missed(&mut self, band: Band, frames: u64) {
         if frames == 0 {
             return;
         }

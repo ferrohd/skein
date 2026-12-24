@@ -61,7 +61,10 @@ fn a_record_is_the_frames_start_band_transmitter_outcome_attempts_and_first_byte
             attempts: NonEmpty::try_from_vec(attempts).expect("attempts"),
             length: 1500,
             prefix: &record.prefix,
-            lost: 3,
+            lost: Lost {
+                band: Band::Mesh5,
+                records: 3,
+            },
         }
     );
 }
@@ -216,7 +219,12 @@ fn a_datagram_that_is_no_record_of_a_frame_is_refused() {
 }
 
 #[test]
-fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table with a row per way to decide a frame's band"
+)]
+fn a_frame_counts_on_its_radios_band_its_rules_and_lost_records_go_by_its_frequency() {
+    let mesh24 = node(1).mac(MacRole::Mesh24);
     let mesh5 = node(1).mac(MacRole::Mesh5);
     let eud = node(1).mac(MacRole::UsbDevice);
     let other = MacAddress::new([0x0a, 0, 0, 0, 0, 1]);
@@ -224,7 +232,9 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
     let ofdm = (4, 0);
     let ht40 = (7, (1 << 3) | (1 << 5));
     let vht40 = (0x08, (1 << 8) | (1 << 5));
-    for (case, transmitter, freq, (index, flags), band, spectrum) in [
+    // The records lost before it are of its frequency's band, as wmediumd counts them: 2.4 GHz
+    // or other (`frames.c`).
+    for (case, transmitter, freq, (index, flags), band, spectrum, lost) in [
         (
             "mesh5's scan on 6 GHz",
             mesh5,
@@ -232,6 +242,7 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
             ofdm,
             Band::Mesh5,
             Spectrum::Ghz6,
+            Band::Mesh5,
         ),
         (
             "mesh5's scan on 2.4 GHz",
@@ -240,6 +251,16 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
             ofdm,
             Band::Mesh5,
             Spectrum::Ghz2_4,
+            Band::Mesh24,
+        ),
+        (
+            "mesh24's scan on 5 GHz",
+            mesh24,
+            5180,
+            ofdm,
+            Band::Mesh24,
+            Spectrum::Ghz5,
+            Band::Mesh5,
         ),
         (
             "no radio's address on 2.4 GHz",
@@ -248,6 +269,7 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
             ofdm,
             Band::Mesh24,
             Spectrum::Ghz2_4,
+            Band::Mesh24,
         ),
         (
             "no radio's address on 5 GHz",
@@ -256,6 +278,7 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
             ofdm,
             Band::Mesh5,
             Spectrum::Ghz5,
+            Band::Mesh5,
         ),
         (
             "HT on 5 GHz's channel 185, hwsim's last",
@@ -264,6 +287,7 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
             ht40,
             Band::Mesh5,
             Spectrum::Ghz5,
+            Band::Mesh5,
         ),
         (
             "VHT on 5 GHz's channel 181, hwsim's",
@@ -272,6 +296,7 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
             vht40,
             Band::Mesh5,
             Spectrum::Ghz5,
+            Band::Mesh5,
         ),
         (
             "no radio's address on 6 GHz's channel 2, Linux's",
@@ -280,6 +305,7 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
             ofdm,
             Band::Mesh5,
             Spectrum::Ghz6,
+            Band::Mesh5,
         ),
         (
             "no radio's address on 5 GHz's channel 184, Linux's 4.9 GHz",
@@ -288,10 +314,12 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
             ofdm,
             Band::Mesh5,
             Spectrum::Ghz5,
+            Band::Mesh5,
         ),
     ] {
         let record = RecordBytes {
             freq,
+            lost: 3,
             attempts: vec![(index, 1, flags, 0)],
             ..RecordBytes::new(
                 transmitter,
@@ -303,8 +331,15 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
         let datagram = record.bytes();
         let parsed = Transmission::parse(&datagram).expect(case);
         assert_eq!(
-            (parsed.band(), parsed.spectrum()),
-            (band, spectrum),
+            (parsed.band(), parsed.spectrum(), parsed.lost()),
+            (
+                band,
+                spectrum,
+                Lost {
+                    band: lost,
+                    records: 3
+                }
+            ),
             "{case}"
         );
     }
