@@ -19,11 +19,14 @@
 //! A second is written two seconds after it ends; when the run stops, what came before is, up to
 //! the second two seconds after the stop falls in, and a frame dated later counts as missed.
 //! wmediumd never waits for skein-sim: a record it could not send is lost, and the next one of the
-//! band says how many, `missed` in `channel.csv`. At the stop the socket is shut for reading: the
-//! records queued then are the run's last, and wmediumd's later ones are refused (`EPIPE`) and
-//! not counted as missed, as they come after the stop (#352). A record that is no frame's, a
-//! TXTIME that is not wmediumd's, or a data frame that cannot be read, is counted by kind and
-//! logged once a minute.
+//! band says how many, `missed` in `channel.csv`. wmediumd counts them by frequency, 2.4 GHz or
+//! other, so they are missed on their frequency's band, not on their radio's. At the stop the
+//! socket is shut for reading: the records queued then are the run's last, and wmediumd's later
+//! ones are refused (`EPIPE`) and not counted as missed, as they come after the stop (#352).
+//! Records lost just before the stop are not counted: no later record of the run tells of them,
+//! and wmediumd forgets them once it finds no reader, so no later reader is told either (#362). A
+//! record that is no frame's, a TXTIME that is not wmediumd's, or a data frame that cannot be
+//! read, is counted by kind and logged once a minute.
 //!
 //! [`ThreadedAirtime`] runs on a thread of its own, with a runtime of its own, as the flows and the
 //! metrics.
@@ -289,9 +292,8 @@ impl<K: InstalledKeys> Accounts<'_, K> {
         let frame = match frame::classify(transmission.prefix()) {
             Ok(frame) => frame,
             Err(e) => {
-                // The frame, and the records of its band lost before it, as for a late frame.
-                let missed = u64::from(transmission.lost()).saturating_add(1);
-                self.seconds.missed(transmission.band(), missed);
+                // The frame, and the records lost before it, as for a late frame.
+                self.seconds.miss(&transmission);
                 return self.problems.add(Problem::Frame(e));
             }
         };

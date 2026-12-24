@@ -1,4 +1,4 @@
-From dfb6807bc0f1fb65b9a882af1149e0e241125ca9 Mon Sep 17 00:00:00 2001
+From 33bfcbab95b1f838565c37f453e6e58f664bcd52 Mon Sep 17 00:00:00 2001
 From: Alessandro Ferrara <aleferrara1998@gmail.com>
 Date: Wed, 23 Dec 2026 01:09:01 +0100
 Subject: [PATCH] Send a record of each frame to a Unix socket
@@ -20,16 +20,18 @@ the record.
 
 Records are sent without waiting, so a reader that falls behind loses
 records instead of slowing the medium; the next record of the same band
-says how many were lost. Without a reader nothing is counted.
+says how many were lost. Without a reader nothing is counted, and the
+counts so far are dropped: a reader that comes later, after another one
+or none, is told only of the records it missed itself.
 
 Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
 ---
  wmediumd/Makefile   |   2 +-
- wmediumd/frames.c   | 135 ++++++++++++++++++++++++++++++++++++++++++++
- wmediumd/frames.h   | 104 ++++++++++++++++++++++++++++++++++
+ wmediumd/frames.c   | 142 ++++++++++++++++++++++++++++++++++++++++++++
+ wmediumd/frames.h   | 107 +++++++++++++++++++++++++++++++++
  wmediumd/wmediumd.c |  34 ++++++++++-
  wmediumd/wmediumd.h |   3 +
- 5 files changed, 275 insertions(+), 3 deletions(-)
+ 5 files changed, 285 insertions(+), 3 deletions(-)
  create mode 100644 wmediumd/frames.c
  create mode 100644 wmediumd/frames.h
 
@@ -48,10 +50,10 @@ index 9fb3362..bb8700a 100644
  
 diff --git a/wmediumd/frames.c b/wmediumd/frames.c
 new file mode 100644
-index 0000000..07fa294
+index 0000000..cfc1f34
 --- /dev/null
 +++ b/wmediumd/frames.c
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,142 @@
 +/*
 + *	wmediumd, wireless medium simulator for mac80211_hwsim kernel module
 + *	Frame records: what the medium did with each frame
@@ -182,17 +184,24 @@ index 0000000..07fa294
 +		frames->lost[band] = 0;
 +		return;
 +	}
-+	/* The reader's queue is full: lost, and the next record says so.
-+	 * Anything else is no reader: nobody to tell. */
-+	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)
-+		frames->lost[band]++;
++	/* The reader's queue or the send buffer is full: lost, and the next
++	 * record of the band says so. */
++	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
++		if (frames->lost[band] < UINT32_MAX)
++			frames->lost[band]++;
++		return;
++	}
++	/* Anything else is no reader (none bound, gone, or shut for reading):
++	 * nobody to tell, and a reader that comes later is told only of what
++	 * it missed itself, on every band. */
++	memset(frames->lost, 0, sizeof(frames->lost));
 +}
 diff --git a/wmediumd/frames.h b/wmediumd/frames.h
 new file mode 100644
-index 0000000..7d6aab5
+index 0000000..9bb6cc3
 --- /dev/null
 +++ b/wmediumd/frames.h
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,107 @@
 +/*
 + *	wmediumd, wireless medium simulator for mac80211_hwsim kernel module
 + *	Frame records: what the medium did with each frame
@@ -224,9 +233,12 @@ index 0000000..7d6aab5
 + * every frame's airtime by its type from them.
 + *
 + * Records are sent without waiting. A reader that falls behind loses
-+ * records, and the next record of the same band says how many; no reader
-+ * loses them all, and nothing is counted. The medium never waits. The
-+ * reader's queue holds net.unix.max_dgram_qlen records at most.
++ * records, and the next record of the same band says how many, up to
++ * 2^32 - 1. Without a reader (none bound, gone, or shut for reading) a
++ * record is lost uncounted, and every band's count goes back to 0: a
++ * reader that comes later is told only of what it missed itself. The
++ * medium never waits. The reader's queue holds net.unix.max_dgram_qlen
++ * records at most.
 + *
 + * All fields are little-endian:
 + *
@@ -239,7 +251,7 @@ index 0000000..7d6aab5
 + *                 charges it: each attempt's DIFS and TXTIME, backoff,
 + *                 failed attempts' ACK timeouts [us]
 + *       20     4  records of this frame's band (2.4 GHz or other) lost
-+ *                 since the last one sent
++ *                 since the last one sent, while there was a reader
 + *       24     4  frequency [MHz]
 + *       28     4  HWSIM_TX_CTL_* and HWSIM_TX_STAT_* flags
 + *       32     4  signal at the receiver [dBm], signed; unicast only

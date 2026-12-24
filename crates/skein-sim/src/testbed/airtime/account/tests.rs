@@ -8,7 +8,9 @@ use skein_common::identity::MacRole;
 use super::*;
 use crate::testbed::airtime::frame::{Body, Kind, classify};
 use crate::testbed::airtime::payload;
-use crate::testbed::airtime::testing::{ACKED, BEACON, QOS_DATA, RecordBytes, broadcast, frame};
+use crate::testbed::airtime::testing::{
+    ACKED, BEACON, PROBE_REQUEST, QOS_DATA, RecordBytes, broadcast, frame,
+};
 
 fn node(n: u8) -> NodeId {
     NodeId::new(n).expect("a node ID")
@@ -121,13 +123,22 @@ fn a_txtime_that_is_not_wmediumds_is_the_first_mismatch() {
 /// The run's t = 0 on `CLOCK_MONOTONIC`.
 const ZERO: Duration = Duration::from_secs(1000);
 
+/// `at` from t = 0 on `CLOCK_MONOTONIC` (ns).
+fn start_ns(at: Duration) -> u64 {
+    u64::try_from(ZERO.saturating_add(at).as_nanos()).expect("nanoseconds")
+}
+
 /// A beacon of node `n` at `at` from t = 0, with `lost` records lost before it.
 fn beacon_at(n: u8, at: Duration, lost: u32) -> RecordBytes {
     let me = node(n).mac(MacRole::Mesh5);
-    let start = u64::try_from(ZERO.saturating_add(at).as_nanos()).expect("nanoseconds");
     RecordBytes {
         lost,
-        ..RecordBytes::new(me, start, frame(BEACON, broadcast(), me, &[0; 12]), 200)
+        ..RecordBytes::new(
+            me,
+            start_ns(at),
+            frame(BEACON, broadcast(), me, &[0; 12]),
+            200,
+        )
     }
 }
 
@@ -238,6 +249,77 @@ fn lost_records_and_late_frames_count_as_missed_in_the_second_being_written() {
     };
     let mesh5 = second.channels.get(&Band::Mesh5).expect("mesh5");
     assert_eq!((mesh5.frames, mesh5.missed), (1, 1 + 2 + 3));
+}
+
+#[test]
+fn records_lost_are_missed_on_their_frequencys_band_as_wmediumd_counts_them() {
+    // Node 1's probe requests at 100 ms, in time, and at 900 ms, late, each after 3 lost records.
+    // A scan keeps its radio's medium; the records lost before it are wmediumd's count of its
+    // frequency's band, 2.4 GHz or other (`frames.c`).
+    for (case, radio, freq, in_time, late) in [
+        (
+            "mesh24's scan on 5 GHz",
+            MacRole::Mesh24,
+            5180,
+            [(Band::Mesh24, 1, 0), (Band::Mesh5, 0, 3)],
+            [(Band::Mesh24, 0, 1), (Band::Mesh5, 0, 3)],
+        ),
+        (
+            "mesh5's scan on 2.4 GHz",
+            MacRole::Mesh5,
+            2437,
+            [(Band::Mesh24, 0, 3), (Band::Mesh5, 1, 0)],
+            [(Band::Mesh24, 0, 3), (Band::Mesh5, 0, 1)],
+        ),
+        (
+            "mesh5's scan on 6 GHz",
+            MacRole::Mesh5,
+            6415,
+            [(Band::Mesh24, 0, 0), (Band::Mesh5, 1, 3)],
+            [(Band::Mesh24, 0, 0), (Band::Mesh5, 0, 1 + 3)],
+        ),
+        (
+            "mesh24 on its own band",
+            MacRole::Mesh24,
+            2412,
+            [(Band::Mesh24, 1, 3), (Band::Mesh5, 0, 0)],
+            [(Band::Mesh24, 0, 1 + 3), (Band::Mesh5, 0, 0)],
+        ),
+    ] {
+        let me = node(1).mac(radio);
+        let probe = |at| RecordBytes {
+            freq,
+            lost: 3,
+            ..RecordBytes::new(
+                me,
+                start_ns(ms(at)),
+                frame(PROBE_REQUEST, broadcast(), me, &[]),
+                100,
+            )
+        };
+        let mut seconds = Seconds::new(ZERO);
+        add(&mut seconds, &probe(100));
+        let ready = seconds.ready(ms(3000));
+        let [(0, first)] = ready.as_slice() else {
+            panic!("{case}: {ready:?}");
+        };
+        add(&mut seconds, &probe(900));
+        let rest = seconds.rest(ms(3000));
+        let [(1, then)] = rest.as_slice() else {
+            panic!("{case}: {rest:?}");
+        };
+        assert_eq!(frames_and_missed(first), in_time, "{case}: in time");
+        assert_eq!(frames_and_missed(then), late, "{case}: late");
+    }
+}
+
+/// Each band's frames and missed in `second`.
+fn frames_and_missed(second: &Second) -> Vec<(Band, u64, u64)> {
+    second
+        .channels
+        .iter()
+        .map(|(&band, channel)| (band, channel.frames, channel.missed))
+        .collect()
 }
 
 /// A year (365 days).

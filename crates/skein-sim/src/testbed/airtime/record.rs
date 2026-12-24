@@ -16,7 +16,7 @@
 //! | 6 | 2 | header length, 48 + 8 n |
 //! | 8 | 8 | start on the medium, `CLOCK_MONOTONIC` (ns) |
 //! | 16 | 4 | the time wmediumd charges the medium (µs) |
-//! | 20 | 4 | records of the frame's band lost since the last one sent |
+//! | 20 | 4 | records of the band of the frame's frequency (2.4 GHz or other) lost since the last one sent, while there was a reader |
 //! | 24 | 4 | frequency (MHz) |
 //! | 28 | 4 | `HWSIM_TX_CTL_*` and `HWSIM_TX_STAT_*` flags |
 //! | 32 | 4 | signal (dBm) |
@@ -69,7 +69,17 @@ pub(crate) struct Transmission<'d> {
     attempts: NonEmpty<Attempt>,
     length: u64,
     prefix: &'d [u8],
-    lost: u32,
+    lost: Lost,
+}
+
+/// The records wmediumd lost before a frame's, all of one band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Lost {
+    /// Their band, as wmediumd counts them: of the frame's frequency, 2.4 GHz or other
+    /// (`frames.c`), whatever radio sent them.
+    pub(crate) band: Band,
+    /// How many.
+    pub(crate) records: u32,
 }
 
 /// Tries at one rate.
@@ -307,13 +317,15 @@ impl<'d> Transmission<'d> {
             });
         }
         let spectrum = Spectrum::of_mhz(frequency).ok_or(RecordError::Frequency(frequency))?;
+        // The frequency's band as wmediumd has two: 2.4 GHz, and other (`frames.c`).
+        let of_frequency = match spectrum {
+            Spectrum::Ghz2_4 => Band::Mesh24,
+            Spectrum::Ghz5 | Spectrum::Ghz6 => Band::Mesh5,
+        };
         let band = transmitter
             .decode()
             .and_then(|(_, role)| role.band())
-            .unwrap_or(match spectrum {
-                Spectrum::Ghz2_4 => Band::Mesh24,
-                Spectrum::Ghz5 | Spectrum::Ghz6 => Band::Mesh5,
-            });
+            .unwrap_or(of_frequency);
         let outcome = if flags & NO_ACK != 0 {
             Outcome::NoAck
         } else if flags & STAT_ACK != 0 {
@@ -337,7 +349,10 @@ impl<'d> Transmission<'d> {
             attempts: tried,
             length: u64::from(length),
             prefix,
-            lost,
+            lost: Lost {
+                band: of_frequency,
+                records: lost,
+            },
         })
     }
 
@@ -390,9 +405,9 @@ impl<'d> Transmission<'d> {
         self.prefix
     }
 
-    /// Records of its band wmediumd lost before it: frames not accounted.
+    /// The records of its frequency's band wmediumd lost before it: frames not accounted.
     #[must_use]
-    pub(crate) const fn lost(&self) -> u32 {
+    pub(crate) const fn lost(&self) -> Lost {
         self.lost
     }
 }
