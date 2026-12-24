@@ -49,18 +49,36 @@ fn interface(reply: &Nl80211Message) -> Option<Interface> {
     }
     let channel = frequency.map(|frequency_mhz| Channel {
         frequency_mhz,
-        width: width.unwrap_or(Width::NoHt20),
+        width,
         center1_mhz: center1,
     });
     Some(Interface::new(band?, index?, channel))
 }
 
-/// nl80211's width; `None` for one this code does not know.
+/// nl80211's width; `None` for one this code does not know, such as one a later kernel adds. That
+/// one goes the way of an attribute this code does not know: it is left out, so its column is
+/// empty, as a column the kernel left out is (ADR-111 item 6), and the interface keeps its row and
+/// its stations.
 const fn width(width: Nl80211ChannelWidth) -> Option<Width> {
     match width {
         Nl80211ChannelWidth::NoHt20 => Some(Width::NoHt20),
-        Nl80211ChannelWidth::Mhz(mhz) => Some(Width::Mhz(mhz)),
         Nl80211ChannelWidth::Mhz80Plus80 => Some(Width::Mhz80Plus80),
+        // wl-nl80211 names each of the others by its MHz.
+        Nl80211ChannelWidth::Mhz(mhz) => match mhz {
+            20 => Some(Width::Mhz20),
+            40 => Some(Width::Mhz40),
+            80 => Some(Width::Mhz80),
+            160 => Some(Width::Mhz160),
+            5 => Some(Width::Mhz5),
+            10 => Some(Width::Mhz10),
+            1 => Some(Width::Mhz1),
+            2 => Some(Width::Mhz2),
+            4 => Some(Width::Mhz4),
+            8 => Some(Width::Mhz8),
+            16 => Some(Width::Mhz16),
+            320 => Some(Width::Mhz320),
+            _ => None,
+        },
         Nl80211ChannelWidth::Other(_) => None,
     }
 }

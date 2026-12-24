@@ -18,7 +18,6 @@
 //! [`ThreadedMetrics`] runs the sampling on a thread of its own, with a runtime of its own;
 //! `watch` is what runs there, and what the tests run on a paused clock with fake nodes.
 
-use std::fmt;
 use std::future::{self, Future};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -93,32 +92,63 @@ impl Interface {
 pub(crate) struct Channel {
     /// Its primary channel's centre, MHz.
     pub(crate) frequency_mhz: u32,
-    /// Its width.
-    pub(crate) width: Width,
+    /// Its width, if the kernel gives one this code knows.
+    pub(crate) width: Option<Width>,
     /// The centre of the whole channel, MHz, if the kernel gives it.
     pub(crate) center1_mhz: Option<u32>,
 }
 
-/// A channel's width, as nl80211 gives it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A channel's width: one of nl80211's (`enum nl80211_chan_width`, in its order). The text form is
+/// the `width` column's: the MHz, `20-noht` or `80+80` (ADR-111).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 pub(crate) enum Width {
     /// 20 MHz without HT.
+    #[strum(to_string = "20-noht")]
     NoHt20,
-    /// This many MHz.
-    Mhz(u32),
+    /// 20 MHz.
+    #[strum(to_string = "20")]
+    Mhz20,
+    /// 40 MHz.
+    #[strum(to_string = "40")]
+    Mhz40,
+    /// 80 MHz.
+    #[strum(to_string = "80")]
+    Mhz80,
     /// 80+80 MHz.
+    #[strum(to_string = "80+80")]
     Mhz80Plus80,
+    /// 160 MHz.
+    #[strum(to_string = "160")]
+    Mhz160,
+    /// 5 MHz.
+    #[strum(to_string = "5")]
+    Mhz5,
+    /// 10 MHz.
+    #[strum(to_string = "10")]
+    Mhz10,
+    /// 1 MHz (S1G).
+    #[strum(to_string = "1")]
+    Mhz1,
+    /// 2 MHz (S1G).
+    #[strum(to_string = "2")]
+    Mhz2,
+    /// 4 MHz (S1G).
+    #[strum(to_string = "4")]
+    Mhz4,
+    /// 8 MHz (S1G).
+    #[strum(to_string = "8")]
+    Mhz8,
+    /// 16 MHz (S1G).
+    #[strum(to_string = "16")]
+    Mhz16,
+    /// 320 MHz.
+    #[strum(to_string = "320")]
+    Mhz320,
 }
 
-/// The text of the `width` column: `20-noht`, the MHz, or `80+80`.
-impl fmt::Display for Width {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NoHt20 => f.write_str("20-noht"),
-            Self::Mhz(mhz) => write!(f, "{mhz}"),
-            Self::Mhz80Plus80 => f.write_str("80+80"),
-        }
-    }
+impl TextForm for Width {
+    const WHAT: &'static str = "channel width";
 }
 
 /// A mesh peer link's state. The text form is `iw`'s.

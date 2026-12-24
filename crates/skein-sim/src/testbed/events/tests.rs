@@ -218,35 +218,37 @@ async fn each_link_event_sets_its_links_at_its_own_time_and_a_jammer_also_at_its
         assert_eq!(held, expected(&plan.at(*t)), "{t:?}");
     }
     // A row for each, and one for the jammer's end, with what they act on and the links they set.
-    let row = |at_ms, kind, nodes: (u8, Option<u8>), band, links, note| EventRow {
+    let row = |at_ms, kind, nodes: (u8, Option<u8>), band, detail| EventRow {
         at: Duration::from_millis(at_ms),
         kind,
         node: Some(id(nodes.0)),
         peer: nodes.1.map(id),
         band,
         late: Duration::ZERO,
-        took: None,
-        off: None,
-        on: None,
-        links: Some(links),
-        note,
+        detail,
     };
     let mesh24 = Some(Band::Mesh24);
+    let medium = |links| Detail::Medium { links };
     assert_eq!(
         rows,
         [
-            row(1250, EventKind::LinkDegrade, (1, Some(4)), mesh24, 2, None),
-            row(2050, EventKind::JamBand, (4, None), mesh24, 2, None),
+            row(
+                1250,
+                EventKind::LinkDegrade,
+                (1, Some(4)),
+                mesh24,
+                medium(2)
+            ),
+            row(2050, EventKind::JamBand, (4, None), mesh24, medium(2)),
             row(
                 3050,
                 EventKind::JamBand,
                 (4, None),
                 mesh24,
-                2,
-                Some(Note::End)
+                Detail::JamEnd { links: 2 }
             ),
-            row(4000, EventKind::LinkCut, (1, Some(4)), None, 4, None),
-            row(5550, EventKind::LinkRestore, (1, Some(4)), None, 4, None),
+            row(4000, EventKind::LinkCut, (1, Some(4)), None, medium(4)),
+            row(5550, EventKind::LinkRestore, (1, Some(4)), None, medium(4)),
         ]
     );
 }
@@ -275,12 +277,20 @@ async fn a_link_event_without_a_band_acts_on_the_bands_both_nodes_run() {
         .collect();
     let both_ways = vec![(mesh24(1), mesh24(2)), (mesh24(2), mesh24(1))];
     assert_eq!(sets, [(1000, both_ways.clone()), (2000, both_ways)]);
-    let rows: Vec<_> = rows.iter().map(|r| (r.kind, r.band, r.links)).collect();
+    let rows: Vec<_> = rows.iter().map(|r| (r.kind, r.band, r.detail)).collect();
     assert_eq!(
         rows,
         [
-            (EventKind::LinkCut, Some(Band::Mesh24), Some(2)),
-            (EventKind::LinkRestore, Some(Band::Mesh24), Some(2)),
+            (
+                EventKind::LinkCut,
+                Some(Band::Mesh24),
+                Detail::Medium { links: 2 }
+            ),
+            (
+                EventKind::LinkRestore,
+                Some(Band::Mesh24),
+                Detail::Medium { links: 2 }
+            ),
         ]
     );
 }
@@ -355,20 +365,26 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
     assert_eq!(recorder.calls().len(), 3);
     let rows: Vec<_> = logged(rows)
         .iter()
-        .map(|row| (row.at.as_secs(), row.kind, row.node, row.band, row.note))
+        .map(|row| (row.at.as_secs(), row.kind, row.node, row.band, row.detail))
         .collect();
     assert_eq!(
         rows,
         [
-            (1, EventKind::EudDetach, Some(id(1)), None, None),
-            (2, EventKind::EudAttach, Some(id(1)), None, None),
-            (3, EventKind::Radar, Some(id(4)), Some(Band::Mesh5), None),
+            (1, EventKind::EudDetach, Some(id(1)), None, Detail::Plain),
+            (2, EventKind::EudAttach, Some(id(1)), None, Detail::Plain),
+            (
+                3,
+                EventKind::Radar,
+                Some(id(4)),
+                Some(Band::Mesh5),
+                Detail::Plain
+            ),
             (
                 4,
                 EventKind::UplinkDown,
                 Some(id(1)),
                 None,
-                Some(Note::Placeholder)
+                Detail::Placeholder
             ),
         ]
     );
@@ -659,15 +675,12 @@ async fn a_reboot_is_a_node_down_then_a_node_up() {
     // Its row: from 5 s, off the air at 8 s and on at 12 s; done once on.
     let secs = Duration::from_secs;
     let reboot = run.events().iter().next().expect("the reboot").action;
-    assert_eq!(
-        rows,
-        [EventRow {
-            took: Some(secs(7)),
-            off: Some(secs(8)),
-            on: Some(secs(12)),
-            ..EventRow::of(reboot, secs(5), Duration::ZERO)
-        }]
-    );
+    let power = Detail::Power {
+        took: secs(7),
+        off: Some(secs(8)),
+        on: Some(secs(12)),
+    };
+    assert_eq!(rows, [EventRow::of(reboot, secs(5), Duration::ZERO, power)]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -747,9 +760,20 @@ async fn a_nodes_clear_holds_up_no_tick_and_no_other_nodes_link_event() {
         ]
     );
     // The cut at its own time, and the crash done once its node is cleared.
+    let took = |detail| match detail {
+        Detail::Power { took, .. } => Some(took),
+        Detail::Plain | Detail::Medium { .. } | Detail::JamEnd { .. } | Detail::Placeholder => None,
+    };
     let rows: Vec<(EventKind, u64, u128, Option<Duration>)> = rows
         .iter()
-        .map(|row| (row.kind, row.at.as_secs(), row.late.as_millis(), row.took))
+        .map(|row| {
+            (
+                row.kind,
+                row.at.as_secs(),
+                row.late.as_millis(),
+                took(row.detail),
+            )
+        })
         .collect();
     assert_eq!(
         rows,

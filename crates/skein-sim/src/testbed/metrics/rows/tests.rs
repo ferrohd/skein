@@ -71,7 +71,7 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
                 5,
                 Some(Channel {
                     frequency_mhz: 5660,
-                    width: Width::Mhz(40),
+                    width: Some(Width::Mhz40),
                     center1_mhz: Some(5670),
                 }),
             ),
@@ -108,5 +108,36 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
         "t_s,node,band,frequency_mhz,width,center1_mhz\n\
          12.345678,1,mesh5,5660,40,5670\n\
          12.345678,1,mesh24,,,\n"
+    );
+}
+
+#[tokio::test]
+async fn a_width_the_kernel_left_out_is_an_empty_column() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (rows, writer) = start(dir.path()).expect("started");
+    let t = Duration::from_secs(3);
+    for width in [None, Some(Width::NoHt20), Some(Width::Mhz80Plus80)] {
+        let channel = Channel {
+            frequency_mhz: 2412,
+            width,
+            center1_mhz: Some(2412),
+        };
+        let interface = Interface::new(Band::Mesh24, 4, Some(channel));
+        rows.send(MetricRow::Interface {
+            t,
+            node: node(2),
+            interface,
+        })
+        .await
+        .expect("taken");
+    }
+    drop(rows);
+    writer.join().expect("written");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("interfaces.csv")).expect("a file"),
+        "t_s,node,band,frequency_mhz,width,center1_mhz\n\
+         3.000000,2,mesh24,2412,,2412\n\
+         3.000000,2,mesh24,2412,20-noht,2412\n\
+         3.000000,2,mesh24,2412,80+80,2412\n"
     );
 }

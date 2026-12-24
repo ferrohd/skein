@@ -24,7 +24,7 @@ ctr.workspace = true
 futures.workspace = true
 genetlink.workspace = true
 getrandom.workspace = true
-jiff.workspace = true
+jiff = { workspace = true, features = ["serde"] }
 netlink-packet-core.workspace = true
 netlink-packet-generic.workspace = true
 nix = { workspace = true, features = ["fs", "mount", "sched"] }

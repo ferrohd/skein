@@ -12,7 +12,7 @@
 //! thread that entered the namespace makes one. An EUD plugged in or out later is its end brought
 //! up or down the same way, and a node's power-off clears its namespace over such a connection.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::os::fd::{AsFd as _, AsRawFd as _};
 
 use futures::TryStreamExt as _;
@@ -70,8 +70,8 @@ impl Links for Rtnl {
             .await
             .map_err(refused)?;
         for end in ends {
-            if end.get().ip().is_some() {
-                add_ip(end).await?;
+            if let Some(ip) = end.get().ip() {
+                add_ip(end, ip).await?;
             }
         }
         for end in ends {
@@ -145,12 +145,9 @@ fn end<T>(builder: LinkMessageBuilder<T>, end: Placed<'_, VethEnd>) -> LinkMessa
         .setns_by_fd(netns.as_fd().as_raw_fd())
 }
 
-/// Gives `end` its IPv4 address, over a connection made in its namespace.
-async fn add_ip(end: Placed<'_, VethEnd>) -> Result<(), PortError> {
+/// Gives `end` its IPv4 address, `ip`, over a connection made in its namespace.
+async fn add_ip(end: Placed<'_, VethEnd>, ip: Ipv4Addr) -> Result<(), PortError> {
     let (end, netns) = end.into_parts();
-    let Some(ip) = end.ip() else {
-        return Ok(());
-    };
     let (handle, connection) = connect_in(netns).await?;
     let added = async {
         let link = handle

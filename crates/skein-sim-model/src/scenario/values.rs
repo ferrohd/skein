@@ -10,7 +10,7 @@ use std::fmt;
 use std::num::{IntErrorKind, NonZeroU8, ParseIntError};
 use std::str::FromStr;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
@@ -21,8 +21,9 @@ use thiserror::Error;
 const NAME_MAX_BYTES: usize = 255;
 
 /// The scenario's name: lowercase letters and digits in words joined by single hyphens, at most 255
-/// bytes. It names the report directory `sim/reports/<name>/` (08 §2.6).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+/// bytes. It names the report directory `sim/reports/<name>/` (08 §2.6). It is written as the
+/// name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct ScenarioName(String);
 

@@ -56,7 +56,7 @@ use super::ports::{Air, Containers, Links, PortError, Radar, Radios};
 
 pub(crate) use self::log::EventLog;
 pub use self::log::EventLogError;
-use self::log::{EventRow, Note};
+use self::log::{Detail, EventRow};
 
 mod log;
 
@@ -380,12 +380,8 @@ where
                 let links = self.set_links_at(at).await.map_err(PlayError::Links)?;
                 let t_s = at.as_secs_f64();
                 info!(t_s, late_ms, kind = %EventKind::JamBand, %node, %band, links, "jammer ends");
-                let row = EventRow {
-                    links: Some(links),
-                    note: Some(Note::End),
-                    ..EventRow::jam_end(at, node, band, late)
-                };
-                self.record(row).await?;
+                self.record(EventRow::jam_end(at, node, band, late, links))
+                    .await?;
                 return Ok(None);
             }
             Cue::Event(event) => event,
@@ -400,15 +396,11 @@ where
         let t_s = event.at.as_secs_f64();
         let kind = event.action.kind();
         let failed = |source| PlayError::Event { event, source };
-        let row = EventRow::of(event.action, event.at, late);
-        let row = match event.action {
+        let detail = match event.action {
             Action::Link { .. } | Action::Jam { .. } => {
                 let links = self.set_links_at(event.at).await.map_err(failed)?;
                 info!(t_s, late_ms, %kind, event = %event.action, links, "event");
-                EventRow {
-                    links: Some(links),
-                    ..row
-                }
+                Detail::Medium { links }
             }
             Action::Eud { node, change } => {
                 let link = match change {
@@ -420,7 +412,7 @@ where
                     place_among(self.namespaces, end).ok_or(PlayError::NotInTheTestbed(event))?;
                 self.eud_links.set_state(end).await.map_err(failed)?;
                 info!(t_s, late_ms, %kind, event = %event.action, "event");
-                row
+                Detail::Plain
             }
             Action::Uplink { .. } => {
                 info!(
@@ -431,15 +423,13 @@ where
                     placeholder = "the gateways have no WAN until S6.01",
                     "event"
                 );
-                EventRow {
-                    note: Some(Note::Placeholder),
-                    ..row
-                }
+                Detail::Placeholder
             }
             // They take their turn on their node.
             Action::Power { .. } | Action::Radar { .. } => return Ok(None),
         };
-        self.record(row).await?;
+        self.record(EventRow::of(event.action, event.at, late, detail))
+            .await?;
         Ok(None)
     }
 
@@ -548,12 +538,11 @@ where
         let late = underway.began.saturating_sub(event.at);
         let late_ms = late.as_millis();
         let kind = event.action.kind();
-        let row = EventRow::of(event.action, event.at, late);
-        let row = match event.action {
+        let detail = match event.action {
             Action::Radar { node } => {
                 let radio = Radio::new(node, Band::Mesh5);
                 info!(t_s, late_ms, %kind, event = %event.action, %radio, "event");
-                row
+                Detail::Plain
             }
             Action::Power { .. }
             | Action::Uplink { .. }
@@ -565,15 +554,15 @@ where
                 let off_s = underway.off.map(|off| off.as_secs_f64());
                 let on_s = underway.on.map(|on| on.as_secs_f64());
                 info!(t_s, late_ms, took_ms, off_s, on_s, %kind, event = %event.action, "event");
-                EventRow {
-                    took: Some(took),
+                Detail::Power {
+                    took,
                     off: underway.off,
                     on: underway.on,
-                    ..row
                 }
             }
         };
-        self.record(row).await
+        self.record(EventRow::of(event.action, event.at, late, detail))
+            .await
     }
 
     /// Sets the links that changed by `t`; returns how many directions it set.

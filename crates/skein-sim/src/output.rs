@@ -49,17 +49,41 @@ pub struct RunDir {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunRecord {
-    scenario: String,
+    scenario: ScenarioName,
     seed: u64,
     nodes: u8,
     duration_s: f64,
     skein_sim: String,
     /// The run's t = 0 (ADR-105), RFC 3339 in UTC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    start: Option<String>,
-    /// How it ended: `elapsed`, `stopped`, or the failure's kind.
+    start: Option<Timestamp>,
+    /// How it ended: [`RunEnding::as_str`]. Text, as it is read back: a failure's kind is any
+    /// error's label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ending: Option<String>,
+}
+
+/// How a run ended, as `run.toml` records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunEnding {
+    /// The scenario's duration elapsed.
+    Elapsed,
+    /// It was told to stop first.
+    Stopped,
+    /// It failed, with an error of this kind (its stable, low-cardinality label).
+    Failed(&'static str),
+}
+
+impl RunEnding {
+    /// Its text in `run.toml`: `elapsed`, `stopped`, or the failure's kind.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Elapsed => "elapsed",
+            Self::Stopped => "stopped",
+            Self::Failed(kind) => kind,
+        }
+    }
 }
 
 impl RunDir {
@@ -95,7 +119,7 @@ impl RunDir {
         let copy = dir.path.join(SCENARIO_TOML);
         fs::copy(scenario, &copy).map_err(|e| OutputError::io("copy the scenario to", &copy, e))?;
         dir.write(&RunRecord {
-            scenario: run.name().to_string(),
+            scenario: run.name().clone(),
             seed: run.seed().get(),
             nodes: u8::try_from(run.nodes().len()).unwrap_or(u8::MAX),
             duration_s: run.duration().as_secs_f64(),
@@ -136,7 +160,7 @@ impl RunDir {
     /// [`OutputError`] if `run.toml` cannot be read or written.
     pub(crate) fn record_start(&self, start: Timestamp) -> Result<(), OutputError> {
         let mut record = self.read()?;
-        record.start = Some(start.to_string());
+        record.start = Some(start);
         self.write(&record)
     }
 
@@ -144,9 +168,9 @@ impl RunDir {
     ///
     /// # Errors
     /// [`OutputError`] if `run.toml` cannot be read or written.
-    pub fn record_end(&self, ending: &str) -> Result<(), OutputError> {
+    pub fn record_end(&self, ending: RunEnding) -> Result<(), OutputError> {
         let mut record = self.read()?;
-        record.ending = Some(ending.to_owned());
+        record.ending = Some(ending.as_str().to_owned());
         self.write(&record)
     }
 
@@ -158,7 +182,7 @@ impl RunDir {
 
     fn write(&self, record: &RunRecord) -> Result<(), OutputError> {
         let path = self.path.join(RUN_TOML);
-        // A record of numbers and plain strings always serializes.
+        // A record of numbers and strings always serializes.
         let text = toml::to_string(record)
             .map_err(|e| OutputError::io("write", &path, io::Error::other(e)))?;
         let aside = self.path.join(format!("{RUN_TOML}.new"));
