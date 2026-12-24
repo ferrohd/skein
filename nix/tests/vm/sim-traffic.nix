@@ -3,8 +3,8 @@
 # VM test `sim-traffic` (S2.10a, S2.13a; 08 §2.4, §2.6, §4, ADR-110, ADR-127): skein-sim runs a
 # scenario's flows between the EUDs of two nodes, a probe, TCP bulk and UDP bulk, and writes what
 # each measured into the run's directory; a cut of their link shows as a gap in the probe's
-# arrivals. When the run ends, its asserts are judged, one of them built to fail. Script:
-# sim-traffic.py.
+# arrivals, and nothing is lost before the medium (ADR-129). When the run ends, its asserts are
+# judged, one of them built to fail. Script: sim-traffic.py.
 {
   pkgs,
   skeinSim,
@@ -145,6 +145,8 @@ pkgs.testers.runNixOSTest {
       package = skeinSim;
       inherit nodeSystem;
     };
+    # hwsim's counters of each radio (d_tx_failed).
+    environment.systemPackages = [ pkgs.ethtool ];
   };
 
   testScript = import ./script.nix ./sim-traffic.py {
