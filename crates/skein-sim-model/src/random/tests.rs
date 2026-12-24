@@ -49,8 +49,20 @@ fn stream(case: &Json) -> Stream {
             purpose
         }
         (PurposeKind::Shadowing, other) => panic!("a link's parts are two IDs: {other:?}"),
+        // ADR-121: the flow's index, u32 little-endian, then the node's ID.
+        (PurposeKind::Traffic, &[b0, b1, b2, b3, id]) => {
+            let purpose = Purpose::Traffic {
+                flow: u32::from_le_bytes([b0, b1, b2, b3]),
+                node: node(id),
+            };
+            assert_eq!(purpose.parts().as_ref(), [b0, b1, b2, b3, id]);
+            purpose
+        }
+        (PurposeKind::Traffic, other) => {
+            panic!("a flow's node's parts are five bytes: {other:?}")
+        }
         (PurposeKind::Placement | PurposeKind::Mobility, other) => {
-            panic!("the link budget's fixture has only shadowing streams: {other:?}")
+            panic!("the link budget's fixture has no node streams: {other:?}")
         }
     };
     Stream::new(Seed::from(case["seed"].as_u64().expect("seed")), purpose)
@@ -141,7 +153,7 @@ fn draws_are_spread_as_a_standard_normal() {
 
 #[test]
 fn a_purpose_is_named_in_the_key_by_its_text_form() {
-    assert_text_forms::<PurposeKind>(&["shadowing", "placement", "mobility"]);
+    assert_text_forms::<PurposeKind>(&["shadowing", "placement", "mobility", "traffic"]);
     assert_eq!(
         Purpose::Shadowing(link(3, 1)).kind(),
         PurposeKind::Shadowing

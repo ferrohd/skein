@@ -223,7 +223,7 @@ pub struct Eud {
     /// Whether it is plugged in when the run starts.
     pub link: EudLink,
     /// Whether it joins multicast groups.
-    pub(crate) igmp: Igmp,
+    pub igmp: Igmp,
 }
 
 /// Whether an EUD is plugged in.
@@ -246,7 +246,7 @@ impl fmt::Display for EudLink {
 
 /// Whether an EUD sends IGMP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Igmp {
+pub enum Igmp {
     /// It joins the groups it listens to, as an EUD normally does.
     Joins,
     /// It never sends IGMP: the optional mode of 08 §2.1 (T22).

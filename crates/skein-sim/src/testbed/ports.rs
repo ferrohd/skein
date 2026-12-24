@@ -22,7 +22,7 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::net::SocketAddrV4;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::ParseIntError;
 use std::path::PathBuf;
 
@@ -36,7 +36,7 @@ use tokio::sync::oneshot;
 use super::netns::{InNetns, Misplaced, NetnsFd, Placed, PlacedVeth};
 use super::plan::{Netns, NodeBed, NodeContainer, Radio, VethEnd};
 use super::systemd::{SystemdError, Unit};
-use super::traffic::Endpoint;
+use super::traffic::{Endpoint, Marking, Membership};
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, WserverError};
 
@@ -252,10 +252,13 @@ pub(crate) trait LeftoverContainers {
 
 /// Sockets in the run's namespaces, for its flows (ADR-110). Each is made in its endpoint's
 /// namespace and stays there; it is bound to the endpoint's address and a port of the kernel's
-/// choosing, which the flow's other end is told.
+/// choosing, which the flow's other end is told, or, receiving a multicast group's datagrams, to
+/// the group (ADR-121).
 pub(crate) trait Sockets {
     /// A UDP socket.
     type Datagram: Datagram + Send + Sync;
+    /// A receiver of a multicast group's datagrams.
+    type Group: Group + Send + Sync;
     /// A TCP listener.
     type Listener: Listener<Stream = Self::Stream> + Send + Sync;
     /// A TCP connection.
@@ -266,6 +269,23 @@ pub(crate) trait Sockets {
         &self,
         at: Endpoint,
     ) -> impl Future<Output = Result<Self::Datagram, PortError>> + Send;
+
+    /// A UDP socket at `at` that sends to multicast groups: out of `at`'s address, with TTL 1 and
+    /// no loopback, its packets marked `marking`.
+    fn multicast(
+        &self,
+        at: Endpoint,
+        marking: Marking,
+    ) -> impl Future<Output = Result<Self::Datagram, PortError>> + Send;
+
+    /// A receiver at `at` of the datagrams to `group`: one that joins it on `at`'s address, or one
+    /// that never does and reads what reaches `at`'s namespace (`membership`).
+    fn group(
+        &self,
+        at: Endpoint,
+        group: SocketAddrV4,
+        membership: Membership,
+    ) -> impl Future<Output = Result<Self::Group, PortError>> + Send;
 
     /// A TCP listener at `at`.
     fn listen(
@@ -296,6 +316,16 @@ pub(crate) trait Datagram {
 
     /// Waits for a datagram and puts it in `buffer`; its length.
     fn recv(&self, buffer: &mut [u8]) -> impl Future<Output = io::Result<usize>> + Send;
+}
+
+/// A receiver of a multicast group's datagrams, of [`Sockets`].
+pub(crate) trait Group {
+    /// Waits for a datagram to the group from an address other than its own, and puts its payload
+    /// in `buffer`; its length and its source.
+    fn recv_from(
+        &self,
+        buffer: &mut [u8],
+    ) -> impl Future<Output = io::Result<(usize, Ipv4Addr)>> + Send;
 }
 
 /// A TCP listener of [`Sockets`].

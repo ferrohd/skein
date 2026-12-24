@@ -14,8 +14,9 @@ use std::sync::Arc;
 use skein_common::config::{NodeToml, Passphrase};
 use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole, NodeId};
 use skein_common::regulatory::Band;
+use skein_sim_model::ids::Seed;
 use skein_sim_model::link::LinkPlan;
-use skein_sim_model::scenario::{EudLink, Flow, Run, Timeline};
+use skein_sim_model::scenario::{Eud, EudLink, Flow, Run, Timeline};
 
 use super::node_system::NodeSystem;
 
@@ -56,6 +57,8 @@ pub struct Plan {
     events: Timeline,
     /// The run's flows.
     flows: Vec<Flow>,
+    /// The run's seed, which its flows draw from (ADR-121).
+    seed: Seed,
 }
 
 impl Plan {
@@ -73,7 +76,7 @@ impl Plan {
             .iter()
             .map(|(&id, node)| NodeBed {
                 id,
-                eud: node.eud().map(|eud| eud.link),
+                eud: node.eud(),
                 node_toml: node.node_toml().clone(),
             })
             .collect();
@@ -84,7 +87,14 @@ impl Plan {
             links,
             events: run.events().clone(),
             flows: run.traffic().to_vec(),
+            seed: run.seed(),
         }
+    }
+
+    /// The run's seed.
+    #[must_use]
+    pub(crate) const fn seed(&self) -> Seed {
+        self.seed
     }
 
     /// The run's flows, which the run's traffic runs (ADR-110).
@@ -129,7 +139,10 @@ impl Plan {
             .into_iter()
             .map(|(id, eud)| NodeBed {
                 id,
-                eud,
+                eud: eud.map(|link| Eud {
+                    link,
+                    igmp: skein_sim_model::scenario::Igmp::Joins,
+                }),
                 node_toml: NodeToml::parse(format!("[node]\nid = {id}\n")).expect("node.toml"),
             })
             .collect();
@@ -144,6 +157,7 @@ impl Plan {
             links: LinkPlan::none(),
             events: Timeline::default(),
             flows: Vec::new(),
+            seed: Seed::from(0),
         }
     }
 
@@ -169,8 +183,8 @@ pub(super) const TEST_PASSPHRASE: &[u8] = b"plan-of-nodes-passphrase";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeBed {
     id: NodeId,
-    /// Its EUD's link at the start, if it has an EUD.
-    eud: Option<EudLink>,
+    /// Its EUD, if it has one: its link at the start, and whether it sends IGMP.
+    eud: Option<Eud>,
     /// Its settings, which its container gets as `/persist/skein/node.toml`.
     node_toml: NodeToml,
 }
@@ -201,12 +215,18 @@ impl NodeBed {
     #[must_use]
     pub const fn eud_link(&self) -> Option<EudVeth> {
         match self.eud {
-            Some(link) => Some(EudVeth {
+            Some(eud) => Some(EudVeth {
                 node: self.id,
-                link,
+                link: eud.link,
             }),
             None => None,
         }
+    }
+
+    /// Its EUD, if it has one.
+    #[must_use]
+    pub(crate) const fn eud(&self) -> Option<Eud> {
+        self.eud
     }
 
     /// The namespaces it needs: its own, then its EUD's.

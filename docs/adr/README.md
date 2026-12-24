@@ -64,3 +64,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-118](0118-allowed-pairs-structure-in-the-profile-type.md) | The structure of `allowedPairs` is the profile type's, for every profile | Accepted | 2026-12-24 |
 | [ADR-119](0119-node-checks-preview-without-a-passphrase.md) | A node's checks can be previewed without its passphrase | Accepted | 2026-12-24 |
 | [ADR-120](0120-run-directory-as-loaded.md) | The run's directory holds the scenario as it was loaded, and its route files | Accepted | 2026-12-24 |
+| [ADR-121](0121-sim-multicast-flows.md) | Multicast flows in the simulator: SA and chat at each EUD's phase, PTT's stand-in taking turns, receivers that never join | Accepted | 2026-12-24 |

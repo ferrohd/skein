@@ -20,8 +20,8 @@ use crate::units::{PositiveSeconds, Rate, Seconds};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum RawTraffic {
     Ptt(RawPtt),
-    Cot(FromMany),
-    Geochat(FromMany),
+    Cot(RawReports),
+    Geochat(RawReports),
     VideoSource(OnNode),
     VideoSubscribe(Subscribe),
     Bulk(RawBulk),
@@ -90,13 +90,17 @@ pub(crate) struct RawPtt {
     pub(crate) every_s: PositiveSeconds,
 }
 
+/// A `cot` or `geochat` table: its senders, how often each sends and how much (ADR-121). Both
+/// are required: the plan sets no rate or size for an EUD's SA or chat.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct FromMany {
+pub(crate) struct RawReports {
     pub(crate) name: Option<FlowName>,
     pub(crate) start_s: Option<Seconds>,
     pub(crate) duration_s: Option<PositiveSeconds>,
     pub(crate) from: Vec<NodeId>,
+    pub(crate) every_s: PositiveSeconds,
+    pub(crate) size_b: DatagramSize,
 }
 
 #[derive(Debug, Deserialize)]

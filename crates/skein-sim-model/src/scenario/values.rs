@@ -406,9 +406,8 @@ pub struct TalkgroupError(i64);
 
 impl Talkgroup {
     /// The talkgroup's number.
-    #[cfg(test)]
     #[must_use]
-    pub(crate) const fn get(self) -> u8 {
+    pub const fn get(self) -> u8 {
         self.0
     }
 }

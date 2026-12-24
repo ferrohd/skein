@@ -63,8 +63,9 @@ let
     duration_s = 20
 
     [[traffic]]
-    kind = "cot"
-    from = [1]
+    kind = "tcp_tls"
+    from = 1
+    to = 4
 
     [[events]]
     at_s = 75

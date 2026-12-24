@@ -48,6 +48,14 @@ pub(crate) enum Purpose {
     Placement(NodeId),
     /// A node's random-waypoint trips (ADR-104 item 3): its ID.
     Mobility(NodeId),
+    /// What a node of a flow draws (ADR-121): the flow's index in the scenario's `[[traffic]]`
+    /// tables, from 0, and the node's ID.
+    Traffic {
+        /// The flow's index.
+        flow: u32,
+        /// The node.
+        node: NodeId,
+    },
 }
 
 /// A purpose without what it concerns. The text form is its tag in the key hash.
@@ -65,6 +73,9 @@ pub(crate) enum PurposeKind {
     /// [`Purpose::Mobility`].
     #[strum(to_string = "mobility")]
     Mobility,
+    /// [`Purpose::Traffic`].
+    #[strum(to_string = "traffic")]
+    Traffic,
 }
 
 impl TextForm for PurposeKind {
@@ -79,6 +90,7 @@ impl Purpose {
             Self::Shadowing(_) => PurposeKind::Shadowing,
             Self::Placement(_) => PurposeKind::Placement,
             Self::Mobility(_) => PurposeKind::Mobility,
+            Self::Traffic { .. } => PurposeKind::Traffic,
         }
     }
 
@@ -87,17 +99,24 @@ impl Purpose {
         match self {
             Self::Shadowing(link) => KeyParts::Link(link.nodes().map(NodeId::get)),
             Self::Placement(node) | Self::Mobility(node) => KeyParts::Node([node.get()]),
+            Self::Traffic { flow, node } => {
+                let [a, b, c, d] = flow.to_le_bytes();
+                KeyParts::FlowNode([a, b, c, d, node.get()])
+            }
         }
     }
 }
 
-/// The bytes a purpose adds to the key hash: one node ID, or a link's two.
+/// The bytes a purpose adds to the key hash: one node ID, a link's two, or a flow's index (u32 LE)
+/// and a node ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyParts {
     /// A node's ID.
     Node([u8; 1]),
     /// A link's two IDs, lower first.
     Link([u8; 2]),
+    /// A flow's index and a node's ID.
+    FlowNode([u8; 5]),
 }
 
 impl AsRef<[u8]> for KeyParts {
@@ -105,6 +124,7 @@ impl AsRef<[u8]> for KeyParts {
         match self {
             Self::Node(id) => id,
             Self::Link(ids) => ids,
+            Self::FlowNode(parts) => parts,
         }
     }
 }

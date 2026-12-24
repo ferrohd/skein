@@ -5,6 +5,7 @@
 
 use std::fs;
 
+use super::super::Setting;
 use super::*;
 use crate::testbed::fakes::{run, still};
 
@@ -12,17 +13,18 @@ fn node(n: u8) -> NodeId {
     NodeId::new(n).expect("a node ID")
 }
 
-/// A probe, TCP bulk and a CoT placeholder between nodes 1 and 4, which have EUDs.
+/// A probe, TCP bulk, CoT and a TLS placeholder between nodes 1 and 4, which have EUDs.
 fn plans() -> Vec<FlowPlan> {
     let run = run(&format!(
         "{}eud = {{ attached = true }}\n{}eud = {{ attached = true }}\n\
          [[traffic]]\nkind = \"probe\"\nfrom = 1\nto = 4\n\
          [[traffic]]\nkind = \"bulk\"\nfrom = 4\nto = 1\nname = \"download\"\n\
-         [[traffic]]\nkind = \"cot\"\nfrom = [1]\n",
+         [[traffic]]\nkind = \"cot\"\nfrom = [1]\nevery_s = 30\nsize_b = 578\n\
+         [[traffic]]\nkind = \"tcp_tls\"\nfrom = 1\nto = 4\n",
         still(1, 0.0),
         still(4, 100.0)
     ));
-    FlowPlan::of(run.traffic(), run.duration())
+    FlowPlan::of(run.traffic(), &Setting::of(&run))
 }
 
 #[tokio::test]
@@ -33,17 +35,20 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
     for row in [
         Row::Datagram {
             t: ms(10_000),
-            event: DatagramEvent::Sent,
+            event: DatagramEvent::Sent {
+                to: Destination::Node(node(4)),
+            },
             sender: node(1),
-            receiver: node(4),
             seq: 0,
             bytes: 64,
         },
         Row::Datagram {
             t: Duration::from_nanos(10_000_123_456),
-            event: DatagramEvent::Received { sent: ms(10_000) },
+            event: DatagramEvent::Received {
+                by: node(4),
+                sent: ms(10_000),
+            },
             sender: node(1),
-            receiver: node(4),
             seq: 0,
             bytes: 64,
         },
@@ -100,8 +105,46 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
     files.sort();
     assert_eq!(
         files,
-        ["download.csv", "probe-1.csv"],
+        ["cot-3.csv", "download.csv", "probe-1.csv"],
         "a placeholder has no file"
+    );
+}
+
+#[tokio::test]
+async fn a_datagram_sent_to_a_group_has_no_receiver_in_its_row() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (rows, writer) = start(dir.path(), &plans()).expect("started");
+    let ms = Duration::from_millis;
+    for row in [
+        Row::Datagram {
+            t: ms(12_345),
+            event: DatagramEvent::Sent {
+                to: Destination::Group,
+            },
+            sender: node(1),
+            seq: 3,
+            bytes: 578,
+        },
+        Row::Datagram {
+            t: ms(12_347),
+            event: DatagramEvent::Received {
+                by: node(4),
+                sent: ms(12_345),
+            },
+            sender: node(1),
+            seq: 3,
+            bytes: 578,
+        },
+    ] {
+        rows.send(2, row).await.expect("taken");
+    }
+    drop(rows);
+    writer.join().expect("written");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("cot-3.csv")).expect("the CoT's file"),
+        "t_s,event,sender,receiver,seq,bytes,sent_s\n\
+         12.345000,sent,1,,3,578,\n\
+         12.347000,received,1,4,3,578,12.345000\n"
     );
 }
 

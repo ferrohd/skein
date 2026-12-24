@@ -17,5 +17,13 @@ in
     nix.enable = false;
     networking.useDHCP = lib.mkDefault false;
     skein.services.dashboard.enable = lib.mkDefault false;
+    # The PTT stand-in's talkgroups 1–16 (ADR-121): RTP on 40000 + 2n and RTCP on the port after
+    # (04 §9), which every node listens to, until pttd (A2) and radiod's nftables (S3.09).
+    networking.firewall.allowedUDPPortRanges = [
+      {
+        from = 40002;
+        to = 40033;
+      }
+    ];
   };
 }

@@ -45,7 +45,7 @@ use super::ports::{MediumWatch, PortError, PortSet};
 use super::radar::{DEBUGFS, HwsimDebugfs};
 use super::recorder::{Recorder, Recording as _};
 use super::systemd::Systemd;
-use super::traffic::ThreadedTraffic;
+use super::traffic::{Setting, ThreadedTraffic};
 use crate::output::RunDir;
 
 /// Where a run keeps its files.
@@ -351,7 +351,14 @@ pub async fn run(
     let log = EventLog::start(&dir.events()).map_err(RunError::EventLog)?;
     let nodes = plan.nodes().iter().map(NodeBed::id).collect();
     let metrics = ThreadedMetrics::new(nodes, &paths.netns, dir.clone());
-    let traffic = ThreadedTraffic::new(plan.flows(), duration, &paths.netns, dir);
+    let setting = Setting::new(
+        duration,
+        plan.seed(),
+        plan.nodes()
+            .iter()
+            .map(|node| (node.id(), node.eud().map(|eud| eud.igmp))),
+    );
+    let traffic = ThreadedTraffic::new(plan.flows(), &setting, &paths.netns, dir);
     drive(
         &lock,
         plan,

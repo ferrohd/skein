@@ -7,16 +7,30 @@
 //! not change namespace). The socket then joins the runtime that asked for it. A TCP connection's
 //! socket is bound there to its source address, and connects from the runtime, so the flow's
 //! timeout applies to it.
+//!
+//! A multicast group's receiver that joins is a UDP socket bound to the group's address and port,
+//! which other receivers in its namespace may share (`SO_REUSEADDR`: the kernel gives each of them
+//! every datagram), joined on its endpoint's address. One that never joins is a packet socket of
+//! the IPv4 packets that reach the namespace, without their link-layer headers, from which it
+//! takes the group's UDP datagrams ([`udp_to`]); bound to IPv4, not to every protocol, it gets no
+//! copy of what the namespace sends. Neither gets the namespace's own datagrams, as the senders
+//! turn loopback off; each still leaves out any from its own address.
+//!
+//! tokio's `UdpSocket` carries the packet socket: it only waits on the descriptor and reads it
+//! with `recv(2)`, which a packet socket answers as a UDP socket does, while tokio's own wrapper
+//! of any descriptor, `AsyncFd`, now takes `unsafe` code to make.
 
 use std::io;
-use std::net::{SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 
+use rustix::net::{AddressFamily, SocketFlags, SocketType, eth, sockopt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 
 use super::Endpoint;
+use super::multicast::{MULTICAST_TTL, Marking, Membership, udp_to};
 use crate::testbed::netns::{self, Entrance};
-use crate::testbed::ports::{Datagram, Listener, PortError, Sockets};
+use crate::testbed::ports::{Datagram, Group, Listener, PortError, Sockets};
 
 /// Sockets in the named namespaces under a directory, `/run/netns` on simhost.
 #[derive(Debug, Clone)]
@@ -57,6 +71,26 @@ pub(crate) struct UdpDatagram {
     port: u16,
 }
 
+/// A receiver of a group of [`NetnsSockets`].
+#[derive(Debug)]
+pub(crate) struct GroupSocket {
+    /// How it receives.
+    receiver: GroupReceiver,
+    /// The group.
+    group: SocketAddrV4,
+    /// Its endpoint's address: what it receives from there is its own.
+    own: Ipv4Addr,
+}
+
+/// How a [`GroupSocket`] receives.
+#[derive(Debug)]
+enum GroupReceiver {
+    /// A UDP socket that joined the group.
+    Joined(UdpSocket),
+    /// A packet socket of the namespace's IPv4 packets.
+    Packets(UdpSocket),
+}
+
 /// A TCP listener of [`NetnsSockets`].
 #[derive(Debug)]
 pub(crate) struct TcpListen {
@@ -64,8 +98,44 @@ pub(crate) struct TcpListen {
     port: u16,
 }
 
+/// `socket`, made at `at`, in the runtime.
+fn udp_datagram(at: Endpoint, socket: std::net::UdpSocket) -> Result<UdpDatagram, PortError> {
+    let bound = |e| PortError::FlowSocket(at, e);
+    let port = socket.local_addr().map_err(bound)?.port();
+    let socket = UdpSocket::from_std(socket).map_err(bound)?;
+    Ok(UdpDatagram { socket, port })
+}
+
+/// A UDP socket bound to `group`, which it joins on `interface`.
+fn joined(group: SocketAddrV4, interface: Ipv4Addr) -> io::Result<std::net::UdpSocket> {
+    let socket = rustix::net::socket_with(
+        AddressFamily::INET,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None,
+    )?;
+    sockopt::set_socket_reuseaddr(&socket, true)?;
+    rustix::net::bind(&socket, &group)?;
+    let socket = std::net::UdpSocket::from(socket);
+    socket.join_multicast_v4(group.ip(), &interface)?;
+    Ok(socket)
+}
+
+/// A packet socket of its namespace's IPv4 packets, without their link-layer headers, as a UDP
+/// socket for tokio to carry.
+fn ipv4_packets() -> io::Result<std::net::UdpSocket> {
+    let socket = rustix::net::socket_with(
+        AddressFamily::PACKET,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        Some(eth::IP),
+    )?;
+    Ok(std::net::UdpSocket::from(socket))
+}
+
 impl Sockets for NetnsSockets {
     type Datagram = UdpDatagram;
+    type Group = GroupSocket;
     type Listener = TcpListen;
     type Stream = TcpStream;
 
@@ -77,10 +147,48 @@ impl Sockets for NetnsSockets {
                 Ok(socket)
             })
             .await?;
+        udp_datagram(at, socket)
+    }
+
+    async fn multicast(&self, at: Endpoint, marking: Marking) -> Result<UdpDatagram, PortError> {
+        let socket = self
+            .in_netns(at, move || {
+                let socket = std::net::UdpSocket::bind((at.address(), 0))?;
+                sockopt::set_ip_multicast_if(&socket, &at.address())?;
+                socket.set_multicast_ttl_v4(MULTICAST_TTL)?;
+                socket.set_multicast_loop_v4(false)?;
+                sockopt::set_ip_tos(&socket, marking.tos())?;
+                socket.set_nonblocking(true)?;
+                Ok(socket)
+            })
+            .await?;
+        udp_datagram(at, socket)
+    }
+
+    async fn group(
+        &self,
+        at: Endpoint,
+        group: SocketAddrV4,
+        membership: Membership,
+    ) -> Result<GroupSocket, PortError> {
         let bound = |e| PortError::FlowSocket(at, e);
-        let port = socket.local_addr().map_err(bound)?.port();
-        let socket = UdpSocket::from_std(socket).map_err(bound)?;
-        Ok(UdpDatagram { socket, port })
+        let receiver = match membership {
+            Membership::Joins => {
+                let socket = self
+                    .in_netns(at, move || joined(group, at.address()))
+                    .await?;
+                GroupReceiver::Joined(UdpSocket::from_std(socket).map_err(bound)?)
+            }
+            Membership::Listens => {
+                let socket = self.in_netns(at, ipv4_packets).await?;
+                GroupReceiver::Packets(UdpSocket::from_std(socket).map_err(bound)?)
+            }
+        };
+        Ok(GroupSocket {
+            receiver,
+            group,
+            own: at.address(),
+        })
     }
 
     async fn listen(&self, at: Endpoint) -> Result<TcpListen, PortError> {
@@ -121,6 +229,32 @@ impl Datagram for UdpDatagram {
 
     async fn recv(&self, buffer: &mut [u8]) -> io::Result<usize> {
         self.socket.recv(buffer).await
+    }
+}
+
+impl Group for GroupSocket {
+    async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, Ipv4Addr)> {
+        loop {
+            match &self.receiver {
+                GroupReceiver::Joined(socket) => {
+                    let (length, source) = socket.recv_from(buffer).await?;
+                    if let SocketAddr::V4(source) = source
+                        && *source.ip() != self.own
+                    {
+                        return Ok((length, *source.ip()));
+                    }
+                }
+                GroupReceiver::Packets(socket) => {
+                    let length = socket.recv(buffer).await?;
+                    let packet = buffer.get(..length).unwrap_or_default();
+                    if let Some((source, payload)) = udp_to(packet, self.group, self.own) {
+                        let payload_length = payload.len();
+                        buffer.copy_within(payload, 0);
+                        return Ok((payload_length, source));
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -1,0 +1,302 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of the multicast flows (ADR-121) on the fake network, on a paused clock.
+
+use std::net::Ipv4Addr;
+
+use skein_sim_model::ids::Seed;
+
+use super::super::fake_net::{FakeGroup, Made};
+use super::super::multicast::{CHAT_GROUP, Report, SA_GROUP, talkgroup};
+use super::*;
+
+/// The seed of the fakes' runs.
+const SEED: u64 = 3;
+
+/// Nodes 1, 4 and 7, 150 m apart in a line, each with an attached EUD; node 7's never sends IGMP.
+fn line() -> String {
+    format!(
+        "{}eud = {{ attached = true }}\n{}eud = {{ attached = true }}\n\
+         {}eud = {{ attached = true, igmp = false }}\n",
+        still(1, 0.0),
+        still(4, 150.0),
+        still(7, 300.0)
+    )
+}
+
+/// A datagram row: when, what happened, the sender, its sequence number and its bytes.
+type DatagramRow = (Duration, DatagramEvent, NodeId, u64, u16);
+
+/// Flow `flow`'s datagram rows, in the order they were handed over.
+fn rows_of(played: &Played, flow: usize) -> Vec<DatagramRow> {
+    played
+        .rows
+        .iter()
+        .filter(|&&(f, _)| f == flow)
+        .filter_map(|&(_, row)| match row {
+            Row::Datagram {
+                t,
+                event,
+                sender,
+                seq,
+                bytes,
+            } => Some((t, event, sender, seq, bytes)),
+            Row::Stream { .. } => None,
+        })
+        .collect()
+}
+
+/// The rows of `wanted`'s kind among `rows`.
+fn of_kind(rows: &[DatagramRow], wanted: DatagramEventKind) -> Vec<DatagramRow> {
+    rows.iter()
+        .copied()
+        .filter(|&(_, event, ..)| event.kind() == wanted)
+        .collect()
+}
+
+/// The `received` rows each of `sent` makes at every node of `nodes` but its sender's, at once.
+fn received_by_the_others(sent: &[DatagramRow], nodes: &[u8]) -> Vec<DatagramRow> {
+    let mut expected: Vec<DatagramRow> = sent
+        .iter()
+        .flat_map(|&(t, _, sender, seq, bytes)| {
+            nodes
+                .iter()
+                .map(|&n| node(n))
+                .filter(move |&by| by != sender)
+                .map(move |by| {
+                    (
+                        t,
+                        DatagramEvent::Received { by, sent: t },
+                        sender,
+                        seq,
+                        bytes,
+                    )
+                })
+        })
+        .collect();
+    expected.sort_by_key(sort_key);
+    expected
+}
+
+/// An order of rows that does not depend on the order of deliveries at one instant.
+fn sort_key(row: &DatagramRow) -> (Duration, u8, Option<u8>, u64) {
+    let &(t, event, sender, seq, _) = row;
+    (t, sender.get(), event.receiver().map(NodeId::get), seq)
+}
+
+/// `t` rounded up to the millisecond, as tokio's timers wake.
+fn timer_tick(t: Duration) -> Duration {
+    Duration::from_millis(u64::try_from(t.as_nanos().div_ceil(1_000_000)).expect("short"))
+}
+
+fn sorted(mut rows: Vec<DatagramRow>) -> Vec<DatagramRow> {
+    rows.sort_by_key(sort_key);
+    rows
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_reports_sender_sends_at_its_drawn_phase_to_every_other_eud_of_the_run() {
+    let every = Duration::from_secs(30);
+    for (kind, group) in [("cot", SA_GROUP), ("geochat", CHAT_GROUP)] {
+        let net = FakeNet::new(NET_RATE);
+        // A second flow to the same group, one of whose senders is the first's: the first's
+        // receivers get its datagrams too, and leave them out.
+        let traffic = format!(
+            "[[traffic]]\nkind = \"{kind}\"\nfrom = [4, 1]\nevery_s = 30\nsize_b = 578\n\
+             start_s = 10\nduration_s = 90\n\
+             [[traffic]]\nkind = \"{kind}\"\nfrom = [7, 1]\nevery_s = 30\nsize_b = 101\n"
+        );
+        let played = play_plans(&plans_of(&line(), &traffic), &net, secs(120.0)).await;
+        let rows = rows_of(&played, 0);
+        let mut expected_sent = Vec::new();
+        for sender in [4, 1] {
+            let phase = report_phase(Seed::from(SEED), 0, node(sender), every);
+            // In the window from 10 s to 100 s, at the phase and each 30 s after: three.
+            expected_sent.extend((0..3).map(|k| {
+                let t = timer_tick(secs(10.0) + phase + every * k);
+                let to = Destination::Group;
+                (
+                    t,
+                    DatagramEvent::Sent { to },
+                    node(sender),
+                    u64::from(k),
+                    578,
+                )
+            }));
+        }
+        let sent = sorted(of_kind(&rows, DatagramEventKind::Sent));
+        assert_eq!(sent, sorted(expected_sent), "{kind}");
+        assert_eq!(
+            sorted(of_kind(&rows, DatagramEventKind::Received)),
+            received_by_the_others(&sent, &[1, 4, 7]),
+            "{kind}: every EUD but the sender's, and nothing of the other flow's"
+        );
+        let other = rows_of(&played, 1);
+        assert!(
+            other.iter().all(|&(.., bytes)| bytes == 101),
+            "{kind}: {other:?}"
+        );
+        // Each flow's receivers first, then its senders; the second flow opens first, at 0 s.
+        let receivers = [
+            (
+                Endpoint::eud(node(1)),
+                Made::Group(group, Membership::Joins),
+            ),
+            (
+                Endpoint::eud(node(4)),
+                Made::Group(group, Membership::Joins),
+            ),
+            (
+                Endpoint::eud(node(7)),
+                Made::Group(group, Membership::Listens),
+            ),
+        ];
+        let unmarked = Made::Multicast(Marking::Unmarked);
+        let mut made = receivers.to_vec();
+        made.extend([
+            (Endpoint::eud(node(7)), unmarked),
+            (Endpoint::eud(node(1)), unmarked),
+        ]);
+        made.extend(receivers);
+        made.extend([
+            (Endpoint::eud(node(4)), unmarked),
+            (Endpoint::eud(node(1)), unmarked),
+        ]);
+        assert_eq!(net.made_as(), made, "{kind}");
+    }
+}
+
+/// What a test's own receiver at node 4 got: each datagram and its source.
+async fn joined_at_node_4(net: &FakeNet, group: SocketAddrV4) -> FakeGroup {
+    net.group(Endpoint::node(node(4)), group, Membership::Joins)
+        .await
+        .expect("joined")
+}
+
+#[tokio::test(start_paused = true)]
+async fn ptt_talkers_take_turns_in_their_order_from_their_nodes_with_rtp_and_reports() {
+    let net = FakeNet::new(NET_RATE);
+    let (media, control) = talkgroup(3);
+    // A receiver of the test's own at node 4's address gets what node 4 gets.
+    let heard_media = joined_at_node_4(&net, media).await;
+    let heard_control = joined_at_node_4(&net, control).await;
+    let traffic = "[[traffic]]\nkind = \"ptt\"\ntalkgroup = 3\ntalkers = [7, 1]\nburst_s = 6\n\
+                   every_s = 10\nduration_s = 30\n";
+    let played = play_plans(&plans_of(&line(), traffic), &net, secs(35.0)).await;
+    let rows = rows_of(&played, 0);
+    // Turns at 0 s (node 7), 10 s (node 1) and 20 s (node 7), each 300 frames of 20 ms.
+    let turns = [(0_u32, 7), (10, 1), (20, 7)];
+    let mut expected_sent = Vec::new();
+    let mut frames = [0_u64; 255];
+    for &(at, talker) in &turns {
+        for j in 0..300_u32 {
+            let t = Duration::from_secs(at.into()) + Duration::from_millis(20) * j;
+            let seq = &mut frames[usize::from(talker)];
+            let to = Destination::Group;
+            expected_sent.push((t, DatagramEvent::Sent { to }, node(talker), *seq, 72));
+            *seq += 1;
+        }
+    }
+    let sent = of_kind(&rows, DatagramEventKind::Sent);
+    assert_eq!(sent, expected_sent);
+    assert_eq!(
+        sorted(of_kind(&rows, DatagramEventKind::Received)),
+        received_by_the_others(&sent, &[1, 4, 7]),
+        "every node but the talker's"
+    );
+    let joins = |n, group| {
+        (
+            Endpoint::node(node(n)),
+            Made::Group(group, Membership::Joins),
+        )
+    };
+    let cs6 = |n| (Endpoint::node(node(n)), Made::Multicast(Marking::Cs6));
+    assert_eq!(
+        net.made_as(),
+        [
+            joins(4, media),
+            joins(4, control),
+            joins(1, media),
+            joins(4, media),
+            joins(7, media),
+            cs6(7),
+            cs6(1),
+        ],
+        "the test's two, every node's listener, then the talkers in their order, marked CS6"
+    );
+    assert_rtp(&heard_media.drain(), &sent);
+    // A report after each turn's first frame and 5 s on: the packets sent until then.
+    let reports: Vec<(Vec<u8>, Ipv4Addr)> = [(0, 7, 1), (5, 7, 251), (10, 1, 1), (15, 1, 251)]
+        .into_iter()
+        .chain([(20, 7, 301), (25, 7, 551)])
+        .map(|(at, talker, packets): (u32, u8, u32)| {
+            let start = rtp_start(Seed::from(SEED), 0, node(talker));
+            let report = Report {
+                ssrc: start.ssrc,
+                node: node(talker),
+                at: Duration::from_secs(at.into()),
+                timestamp: start.timestamp.wrapping_add(48_000 * at),
+                packets,
+                octets: 60 * packets,
+            };
+            (report.packet(), node(talker).management_ip())
+        })
+        .collect();
+    assert_eq!(heard_control.drain(), reports);
+}
+
+/// Checks that the RTP datagrams `got` are those of the frames `sent`, in order, a flow that
+/// started at 0 s with turns every 10 s: each from its talker's node, with its SSRC, its sequence
+/// numbers from its first, timestamps at 48 kHz from the flow's start, and the marker on each
+/// turn's first frame; then the frame's header.
+fn assert_rtp(got: &[(Vec<u8>, Ipv4Addr)], sent: &[DatagramRow]) {
+    assert_eq!(got.len(), sent.len());
+    let mut sequence = [0_u16; 255];
+    for ((datagram, source), &(t, _, talker, seq, _)) in got.iter().zip(sent) {
+        let start = rtp_start(Seed::from(SEED), 0, talker);
+        let offset = &mut sequence[usize::from(talker.get())];
+        let ms = u32::try_from(t.as_millis()).expect("short");
+        let mut expected = vec![0; 72];
+        Rtp {
+            talkspurt: if ms % 10_000 == 0 {
+                Talkspurt::Starts
+            } else {
+                Talkspurt::Goes
+            },
+            sequence: start.sequence.wrapping_add(*offset),
+            timestamp: start.timestamp.wrapping_add(ms.wrapping_mul(48)),
+            ssrc: start.ssrc,
+        }
+        .write(&mut expected);
+        Header {
+            flow: FlowIndex(0),
+            seq,
+            sent: t,
+        }
+        .write(&mut expected[12..]);
+        assert_eq!(
+            (datagram, *source),
+            (&expected, talker.management_ip()),
+            "frame {seq} of node {talker} at {t:?}"
+        );
+        *offset = offset.wrapping_add(1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_talkspurt_stops_when_the_window_closes() {
+    let net = FakeNet::new(NET_RATE);
+    let traffic = "[[traffic]]\nkind = \"ptt\"\ntalkgroup = 1\ntalkers = [1, 4]\nburst_s = 6\n\
+                   every_s = 10\nduration_s = 13\n";
+    let played = play_plans(&plans_of(&line(), traffic), &net, secs(20.0)).await;
+    let sent = of_kind(&rows_of(&played, 0), DatagramEventKind::Sent);
+    let per_talker = |n| sent.iter().filter(|&&(_, _, s, ..)| s == node(n)).count();
+    // Node 1's whole turn, then node 4's until 13 s: 3 s of it.
+    assert_eq!((per_talker(1), per_talker(4)), (300, 150));
+    assert!(
+        sent.iter().all(|&(t, ..)| t < secs(13.0)),
+        "{:?}",
+        sent.last()
+    );
+}

@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use super::fake_net::FakeNet;
 use super::rows::{
-    CloseReason, DatagramEvent, DatagramEventKind, Row, StreamEvent, StreamEventKind,
+    CloseReason, DatagramEvent, DatagramEventKind, Destination, Row, StreamEvent, StreamEventKind,
 };
 use super::*;
 use crate::testbed::csv::{Message, Sink};
@@ -27,15 +27,23 @@ fn secs(s: f64) -> Duration {
     Duration::from_secs_f64(s)
 }
 
+/// The plans of `traffic` between `nodes`, `[[nodes]]` tables, in a 600-s run of seed 3.
+fn plans_of(nodes: &str, traffic: &str) -> Vec<FlowPlan> {
+    let run = run(&format!("{nodes}{traffic}"));
+    FlowPlan::of(run.traffic(), &Setting::of(&run))
+}
+
 /// The plans of `traffic` between nodes 1 and 4, 100 m apart, each with an attached EUD, in a
 /// 600-s run.
 fn plans(traffic: &str) -> Vec<FlowPlan> {
-    let run = run(&format!(
-        "{}eud = {{ attached = true }}\n{}eud = {{ attached = true }}\n{traffic}",
-        still(1, 0.0),
-        still(4, 100.0)
-    ));
-    FlowPlan::of(run.traffic(), run.duration())
+    plans_of(
+        &format!(
+            "{}eud = {{ attached = true }}\n{}eud = {{ attached = true }}\n",
+            still(1, 0.0),
+            still(4, 100.0)
+        ),
+        traffic,
+    )
 }
 
 /// What a play handed the writer.
@@ -47,7 +55,11 @@ struct Played {
 
 /// Plays `traffic` on `net` for `time` from now, the run's t = 0.
 async fn play_for(traffic: &str, net: &FakeNet, time: Duration) -> Played {
-    let plans = plans(traffic);
+    play_plans(&plans(traffic), net, time).await
+}
+
+/// Plays `plans` on `net` for `time` from now, the run's t = 0.
+async fn play_plans(plans: &[FlowPlan], net: &FakeNet, time: Duration) -> Played {
     let (rows, mut receiver) = Sink::channel();
     let collected = tokio::spawn(async move {
         let mut played = Played::default();
@@ -61,7 +73,7 @@ async fn play_for(traffic: &str, net: &FakeNet, time: Duration) -> Played {
     });
     let start = Instant::now();
     tokio::select! {
-        error = play(&plans, net, &rows, start) => panic!("the flows failed: {error:?}"),
+        error = play(plans, net, &rows, start) => panic!("the flows failed: {error:?}"),
         () = tokio::time::sleep(time) => {}
     }
     drop(rows);
@@ -123,31 +135,39 @@ async fn a_probe_sends_50_datagrams_a_second_in_its_window_and_each_arrives_with
     assert_eq!(sent.len(), 500, "50 a second for 10 s");
     for (k, &(t, seq, bytes, event)) in (0_u32..).zip(&sent) {
         let due = secs(10.0) + Duration::from_millis(20) * k;
+        let to = Destination::Node(node(4));
         assert_eq!(
             (t, seq, bytes, event),
-            (due, u64::from(k), 64, DatagramEvent::Sent),
+            (due, u64::from(k), 64, DatagramEvent::Sent { to }),
             "datagram {k}"
         );
     }
     // The fake network delivers at once: each arrives when sent, which its header says.
     let expected: Vec<_> = sent
         .iter()
-        .map(|&(t, seq, bytes, _)| (t, seq, bytes, DatagramEvent::Received { sent: t }))
+        .map(|&(t, seq, bytes, _)| {
+            let event = DatagramEvent::Received {
+                by: node(4),
+                sent: t,
+            };
+            (t, seq, bytes, event)
+        })
         .collect();
     assert_eq!(received, expected);
     // From node 1's EUD to node 4's: the receiver is made first, then the sender.
     assert_eq!(net.made(), [Endpoint::eud(node(4)), Endpoint::eud(node(1))]);
-    let ends: Vec<(NodeId, NodeId)> = played
+    let ends: Vec<(NodeId, Option<NodeId>)> = played
         .rows
         .iter()
         .filter_map(|(_, row)| match *row {
-            Row::Datagram {
-                sender, receiver, ..
-            } => Some((sender, receiver)),
+            Row::Datagram { sender, event, .. } => Some((sender, event.receiver())),
             Row::Stream { .. } => None,
         })
         .collect();
-    assert!(ends.iter().all(|&e| e == (node(1), node(4))), "{ends:?}");
+    assert!(
+        ends.iter().all(|&e| e == (node(1), Some(node(4)))),
+        "{ends:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -172,11 +192,11 @@ async fn a_received_datagram_carries_its_send_time_so_its_row_gives_the_one_way_
             .find(|&&(s, _)| s == seq)
             .map(|&(_, t)| t)
             .expect("sent");
-        assert_eq!(
-            (event, t),
-            (DatagramEvent::Received { sent: sent_at }, sent_at + latency),
-            "datagram {seq}"
-        );
+        let expected = DatagramEvent::Received {
+            by: node(4),
+            sent: sent_at,
+        };
+        assert_eq!((event, t), (expected, sent_at + latency), "datagram {seq}");
     }
 }
 
@@ -354,13 +374,12 @@ async fn the_rows_are_written_out_each_second_whatever_runs() {
 #[tokio::test(start_paused = true)]
 async fn placeholders_make_no_socket_and_write_no_row() {
     let net = FakeNet::new(NET_RATE);
-    let traffic = "[[traffic]]\nkind = \"cot\"\nfrom = [1, 4]\n\
-         [[traffic]]\nkind = \"tcp_tls\"\nfrom = 1\nto = 4\n\
+    let traffic = "[[traffic]]\nkind = \"tcp_tls\"\nfrom = 1\nto = 4\n\
          [[traffic]]\nkind = \"video_source\"\nnode = 4\n";
     let played = play_for(traffic, &net, secs(5.0)).await;
     assert_eq!((played.rows, net.made()), (vec![], vec![]));
     let measures: Vec<Option<Measure>> = plans(traffic).iter().map(FlowPlan::measure).collect();
-    assert_eq!(measures, [None, None, None]);
+    assert_eq!(measures, [None, None]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -374,7 +393,7 @@ async fn a_subscription_to_the_viewers_own_node_plays_as_the_video_placeholder()
         .iter()
         .map(|plan| match plan.job {
             Job::Placeholder { kind, until } => Some((kind, until)),
-            Job::Datagrams { .. } | Job::Stream { .. } => None,
+            Job::Datagrams { .. } | Job::Stream { .. } | Job::Reports(_) | Job::Talk(_) => None,
         })
         .collect();
     assert_eq!(
@@ -405,3 +424,5 @@ fn a_closed_connection_says_why_in_a_stable_word() {
         assert_eq!(close_reason(&kind.into()), reason, "{kind:?}");
     }
 }
+
+mod multicast;

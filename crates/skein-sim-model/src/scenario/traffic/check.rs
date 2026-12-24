@@ -12,7 +12,8 @@ use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
 use super::{
-    BulkLoad, Directed, Flow, FlowLength, FlowWindow, NodeSet, PttTiming, TlsSessions, Traffic,
+    BulkLoad, Directed, Flow, FlowLength, FlowWindow, NodeSet, PttTiming, Reports, TlsSessions,
+    Traffic,
 };
 use crate::scenario::events::check::Capabilities;
 use crate::scenario::raw::traffic::{Destination, RawTraffic, RawWindow};
@@ -226,12 +227,16 @@ impl Check<'_> {
                     timing: timing?,
                 }
             }
-            RawTraffic::Cot(c) => Traffic::Cot {
+            RawTraffic::Cot(c) => Traffic::Cot(Reports {
                 from: self.set(TrafficKind::Cot, c.from, At::Eud(TrafficKind::Cot))?,
-            },
-            RawTraffic::Geochat(c) => Traffic::Geochat {
+                every: c.every_s,
+                size: c.size_b,
+            }),
+            RawTraffic::Geochat(c) => Traffic::Geochat(Reports {
                 from: self.set(TrafficKind::Geochat, c.from, At::Eud(TrafficKind::Geochat))?,
-            },
+                every: c.every_s,
+                size: c.size_b,
+            }),
             RawTraffic::VideoSource(v) => {
                 self.node(v.node, At::Node);
                 if !sources.insert(v.node) {
@@ -341,13 +346,15 @@ impl Check<'_> {
     /// A list of distinct nodes, at least one, each taking part `at`. A node listed again is
     /// reported once, as listed twice.
     fn set(&mut self, kind: TrafficKind, nodes: Vec<NodeId>, at: At) -> Option<NodeSet> {
-        let mut set = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut set = Vec::with_capacity(nodes.len());
         for node in nodes {
-            if !set.insert(node) {
+            if !seen.insert(node) {
                 self.problems.push(TrafficProblem::Repeated { kind, node });
                 continue;
             }
             self.node(node, at);
+            set.push(node);
         }
         if set.is_empty() {
             self.problems.push(TrafficProblem::NoNodes(kind));

@@ -50,6 +50,12 @@ fn flow(kind: &str, fields: &str) -> String {
     format!("[[traffic]]\nkind = \"{kind}\"\n{fields}\n")
 }
 
+/// A `cot` or `geochat` flow from `from`: 578 B every 30 s, an ATAK self-position report in XML at
+/// ATAK's stationary mesh rate (ADR-121's references).
+fn reports(kind: &str, from: &str) -> String {
+    flow(kind, &format!("from = {from}\nevery_s = 30\nsize_b = 578"))
+}
+
 fn ptt(talkers: &str, burst_s: u32, every_s: u32) -> String {
     flow(
         "ptt",
@@ -111,27 +117,50 @@ fn every_impossible_flow_is_reported_at_its_table() {
         // CoT and GeoChat: at EUDs.
         (
             "CoT and GeoChat from EUDs, attached or not",
-            vec![flow("cot", "from = [1, 3]"), flow("geochat", "from = [3]")],
+            vec![reports("cot", "[1, 3]"), reports("geochat", "[3]")],
             vec![],
         ),
         (
             "CoT from a node without an EUD",
-            vec![flow("cot", "from = [1, 2]")],
+            vec![reports("cot", "[1, 2]")],
             vec![("no-eud", 0)],
         ),
         (
             "GeoChat from no one",
-            vec![flow("geochat", "from = []")],
+            vec![reports("geochat", "[]")],
             vec![("no-nodes-listed", 0)],
         ),
         (
             "GeoChat from a node twice and one of a group",
-            vec![flow("geochat", "from = [3, 3, 9]")],
+            vec![reports("geochat", "[3, 3, 9]")],
             vec![("node-repeated", 0), ("not-a-node", 0)],
         ),
         (
+            "CoT without its period, GeoChat without its size",
+            vec![
+                flow("cot", "from = [1]\nsize_b = 578"),
+                flow("geochat", "from = [1]\nevery_s = 30"),
+            ],
+            vec![("toml", 0)],
+        ),
+        (
+            "CoT every 0 s",
+            vec![flow("cot", "from = [1]\nevery_s = 0\nsize_b = 578")],
+            vec![("toml", 0)],
+        ),
+        (
+            "GeoChat past one 1500-byte frame",
+            vec![flow("geochat", "from = [1]\nevery_s = 30\nsize_b = 1473")],
+            vec![("toml", 0)],
+        ),
+        (
+            "CoT shorter than the header",
+            vec![flow("cot", "from = [1]\nevery_s = 30\nsize_b = 23")],
+            vec![("toml", 0)],
+        ),
+        (
             "CoT from a node without an EUD, twice: one problem each",
-            vec![flow("cot", "from = [2, 2]")],
+            vec![reports("cot", "[2, 2]")],
             vec![("no-eud", 0), ("node-repeated", 0)],
         ),
         (
@@ -361,7 +390,7 @@ fn every_impossible_flow_is_reported_at_its_table() {
             "windows of every shape",
             vec![
                 flow("probe", "from = 1\nto = 3\nstart_s = 59.5"),
-                flow("cot", "from = [1]\nduration_s = 600"),
+                reports("cot", "[1]") + "duration_s = 600\n",
                 ptt("[2]", 5, 30) + "start_s = 0\nduration_s = 10\n",
             ],
             vec![],
@@ -564,7 +593,7 @@ fn every_traffic_kind_is_read_by_its_name_and_printed_with_it() {
     for &kind in TrafficKind::VARIANTS {
         let fields = match kind {
             TrafficKind::Ptt => "talkgroup = 1\ntalkers = [1]\nburst_s = 1\nevery_s = 2",
-            TrafficKind::Cot | TrafficKind::Geochat => "from = [1]",
+            TrafficKind::Cot | TrafficKind::Geochat => "from = [1]\nevery_s = 30\nsize_b = 578",
             TrafficKind::VideoSource => "node = 1",
             TrafficKind::VideoSubscribe => "node = 1\nsource = 2",
             TrafficKind::Bulk | TrafficKind::TcpTls | TrafficKind::Probe => "from = 1\nto = 2",
@@ -593,7 +622,10 @@ fn flows_with_a_problem_are_never_made_and_each_problem_comes_with_its_flow() {
     let nodes = BTreeMap::from([(NodeId::new(1).expect("node ID"), eud)]);
     let raw = |text: &str| -> RawTraffic { toml::from_str(text).expect("a flow") };
     let flows = vec![
-        ("fine", raw("kind = \"cot\"\nfrom = [1]\n")),
+        (
+            "fine",
+            raw("kind = \"cot\"\nfrom = [1]\nevery_s = 30\nsize_b = 578\n"),
+        ),
         (
             "no source",
             raw("kind = \"video_subscribe\"\nnode = 1\nsource = 1\n"),
@@ -638,8 +670,8 @@ fn every_traffic_kind_reads_into_its_flow_in_file_order() {
             "ptt",
             "talkgroup = 16\ntalkers = [3, 1]\nburst_s = 2.5\nevery_s = 20",
         ),
-        flow("cot", "from = [3, 1]"),
-        flow("geochat", "from = [1]"),
+        reports("cot", "[3, 1]"),
+        reports("geochat", "[1]"),
         flow("video_subscribe", "node = 3\nsource = 2"),
         flow("video_source", "node = 2"),
         flow("bulk", "from = 3\nto = 1"),
@@ -663,9 +695,9 @@ fn every_traffic_kind_reads_into_its_flow_in_file_order() {
     assert_eq!(
         shown,
         [
-            "ptt-1: ptt on TG16: talkers 1, 3, 2.5 s every 20 s",
-            "cot-2: cot from 1, 3",
-            "geochat-3: geochat from 1",
+            "ptt-1: ptt on TG16: talkers 3, 1, 2.5 s every 20 s",
+            "cot-2: cot from 3, 1, 578 B every 30 s",
+            "geochat-3: geochat from 1, 578 B every 30 s",
             "video-subscribe-4: video_subscribe: node 3 watches node 2",
             "video-source-5: video_source on node 2",
             "bulk-6: bulk from node 3 to node 1, tcp",

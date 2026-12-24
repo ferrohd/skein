@@ -388,7 +388,8 @@ How the parts fit (ADR-091, ADR-092):
       node;
     - a link is restored only after a cut or degradation;
     - jammers on one node and band never overlap.
-  - **Flows:** besides those shown, `cot` and `geochat` (`from = [nodes]`), `bulk` and `probe` (`from`, `to`) and
+  - **Flows:** besides those shown, `cot` and `geochat` (`from = [nodes]`, `every_s`, `size_b`), `bulk` and `probe`
+    (`from`, `to`) and
     `tcp_tls` (`from`, `to` = a node or `"internet"`). Flows at an EUD (all but `ptt` and `video_source`) need an
     `eud` on their nodes; `internet` and `tcp_tls` to `"internet"` need a gateway in every run (a `[[nodes]]` entry
     or a group of a fixed `count` with `gateway.uplink_enabled = true`, which must be a boolean); a subscription's
@@ -400,10 +401,15 @@ How the parts fit (ADR-091, ADR-092):
   - **Rates and sizes** (ADR-110): a `probe` sends 50 datagrams a second of 64 B (T3). `bulk` is TCP unless
     `protocol = "udp"`: TCP as fast as it goes or up to `rate_mbps`; UDP at `rate_mbps` in datagrams of `size_b`
     (24–1472 B), both required.
+  - **Multicast** (ADR-121): each EUD of a `cot` or `geochat` flow sends a datagram of `size_b` (24–1472 B) to ATAK's
+    SA or chat group every `every_s`, both required (ADR-121 lists ATAK's rates and sizes for reference), the first
+    at a phase in its period that the run's seed draws; every EUD of the run receives, an `igmp = false` one without
+    joining. A `ptt` flow's talkers take turns in their order, one turn every `every_s` and a burst of `burst_s` in
+    it, from their nodes as pttd sends (RTP and RTCP, 07 §7.1); every node receives.
 - **Defaults:** a route starts at `offset_s = 0` unless given, and an EUD sends IGMP unless `igmp = false`. The mesh
   passphrase is never in a scenario: the testbed makes one per run (S2.02). t = 0 is the start of the run.
 - **Arriving later:** anything not described here is refused as unknown until its task adds it:
-  - the rates, sizes and timing of `cot`, `geochat` (S2.10b) and `tcp_tls` (S2.10c);
+  - the sessions of `tcp_tls` (S2.10c);
   - `[[assert]]` and its metrics: S2.13;
   - further propagation models: S2.07;
   - obstacles: with the first scenario that needs them.
@@ -461,8 +467,10 @@ On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`,
 - **`run.toml`:** the scenario, seed, node count, duration and skein-sim's version, then the run's t = 0 (UTC) and how
   it ended.
 - **`flows/<name>.csv`:** what each flow measured, times in seconds from t = 0 to the microsecond.
-  - Datagram flows (`probe`, UDP `bulk`): `t_s,event,sender,receiver,seq,bytes,sent_s`, a row per datagram `sent` and
-    `received`, so gaps, losses and one-way delays follow exactly (every namespace shares one clock).
+  - Datagram flows (`probe`, UDP `bulk`, `cot`, `geochat`, `ptt`): `t_s,event,sender,receiver,seq,bytes,sent_s`, a row
+    per datagram `sent` and per receiver that `received` it, so gaps, losses and one-way delays follow exactly (every
+    namespace shares one clock). `seq` counts a sender's datagrams in the flow; a datagram sent to a group names no
+    receiver (ADR-121).
   - Stream flows (TCP `bulk`): `t_s,event,sender,receiver,bytes,reason`: `connected`, each second's bytes `received`,
     `closed` with its reason.
 - **`metrics/*.csv`:** every node's state at t = 0 and each second after, read over netlink in its namespace (ADR-111);
@@ -548,7 +556,8 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 | `sim-links` | skein-sim sets every link before the boot, with each radio's `card_max` read over nl80211 (20 dBm on `mesh24`, 26 on `mesh5` under IT); a station's signal is the budget's SNR − 91 dBm on both bands; a node that drives out of range and back loses its link within `mesh_max_inactivity` and gets it again (S2.08, ADR-105) | — (the simulator) |
 | `sim-events` | skein-sim plays a 2-node scenario's events, each at its time and logged: a degradation lowers both directions by its attenuation and a jammer only the links into its node (station signals as `check --links --at` gives them); an EUD unplugged and plugged in (the node's EUD port loses and gets its carrier); the uplink placeholders; a cut stops ping, its restore brings it back; radar after the CAC is detected by the node's wpa_supplicant, and not by its neighbour, whose wiphy keeps the channel available; the run's `events.csv` holds each event as played and the jammer's end, and its metrics hold the stations' signals as the budget gives them through the degradation and the jammer, the peer unheard through the cut and heard again after it, and the radar's node on another channel (S2.09a, S2.11, ADR-107, ADR-109, ADR-111) | — (the simulator) |
 | `sim-power` | skein-sim plays a 3-node scenario's power events, each logged with when its node went off and came on the air: a crash kills the container's processes at once and it stays down; a power-off leaves no radio and no interface but the loopback and the EUD port, down, so the EUD loses its carrier; a `node_down` is a clean stop; a `node_up` makes new wiphys and its neighbours reach the node again; a reboot is a new instance; a node on again joins on `mesh5` only after a CAC of its own, and its neighbours reach it again; `events.csv` gives each power event the times its log line gives, and a node off gives no metrics (S2.09b, S2.11, ADR-108, ADR-109, ADR-111) | — (the simulator) |
-| `sim-traffic` | skein-sim runs a 2-node scenario's flows between the EUDs, each at 10.73.N.100/16, and writes the run's directory: the scenario, its record and a file per measured flow; a probe sends 50 datagrams a second, each with a row, and a link cut shows as a gap of at least the cut in its arrivals; TCP bulk connects, carries bytes each second and closes with its window; UDP bulk sends its rate in its datagrams, most received while TCP fills the link the other way; a CoT flow is a placeholder until S2.10b (S2.10a, ADR-110) | T3 (probe gaps) |
+| `sim-traffic` | skein-sim runs a 2-node scenario's flows between the EUDs, each at 10.73.N.100/16, and writes the run's directory: the scenario, its record and a file per measured flow; a probe sends 50 datagrams a second, each with a row, and a link cut shows as a gap of at least the cut in its arrivals; TCP bulk connects, carries bytes each second and closes with its window; UDP bulk sends its rate in its datagrams, most received while TCP fills the link the other way; a TLS flow is a placeholder until S2.10c (S2.10a, ADR-110) | T3 (probe gaps) |
+| `sim-multicast` | skein-sim runs SA and chat between the EUDs of 3 nodes in a line, whose outer two are no peers, and PTT between the nodes: each EUD's reports at its own phase, nearly all received by every other EUD, the `igmp = false` one included, which sends no IGMP; PTT's talkers take turns, nearly every frame received by every other node; at the middle node, RTP and RTCP from the talkers' nodes marked CS6, payload type 111, one SSRC per talker, sequence numbers and 48-kHz timestamps that advance together, the marker only on a talkspurt's first packet, and reports naming the talker (S2.10b, ADR-121) | T22 (partly) |
 | `sim-airtime` | skein-sim accounts two nodes' frames from wmediumd's records into `airtime.csv` and `channel.csv`, each data frame decrypted with its transmitter's keys: idle, per node and band, beacons at least every 200 TU, ELP, its 262-byte probes and OGMs as the node's intervals give them, each beacon's and ELP's airtime at the multicast rate (24 Mb/s) worked out by hand; each broadcast ping flooded 3 times on each band by its originator alone; datagrams to the gossip's group and port as gossip, to a talkgroup as multicast (the multicast packet type, or unicast copies when too long for it); a probe flow as data; each band's busy, control and flood time the sum of its rows' airtime, exact; nothing undecrypted or missed, no TXTIME other than wmediumd's (S2.12a, S2.12b; ADR-112, ADR-113) | T11 (partly) |
 | `dhcp-isolation` | DHCP never crosses `bat0`, also with a batman gw client | T4 |
 | `ptt-loop` | synthetic audio across 3 nodes through the GStreamer pipeline; floor control | T5 (logic) |
