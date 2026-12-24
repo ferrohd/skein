@@ -266,7 +266,8 @@ pub enum Traffic {
     VideoSubscribe {
         /// The viewer.
         node: NodeId,
-        /// The node whose camera it watches.
+        /// The node whose camera it watches: another node's, or the viewer's own (#312), whose
+        /// stream then stays on the node. Not a [`Directed`] pair, which joins two nodes.
         source: NodeId,
     },
     /// Bulk data from one EUD to another.
