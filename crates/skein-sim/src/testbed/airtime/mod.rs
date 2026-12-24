@@ -16,7 +16,8 @@
 //!   ([`phy`], [`mod@account`]);
 //! - counts it in the second it starts in, under its band, its transmitter's node and its kind.
 //!
-//! A second is written two seconds after it ends; when the run stops, what came before is.
+//! A second is written two seconds after it ends; when the run stops, what came before is, up to
+//! the second two seconds after the stop falls in, and a frame dated later counts as missed.
 //! wmediumd never waits for skein-sim: a record it could not send is lost, and the next one of the
 //! band says how many, `missed` in `channel.csv`. A record that is no frame's, a TXTIME that is not
 //! wmediumd's, or a data frame that cannot be read, is counted by kind and logged once a minute.
@@ -211,12 +212,12 @@ async fn watch<K: InstalledKeys>(
     let mut ticks = tokio::time::interval_at(first, PERIOD);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     tokio::pin!(stop);
-    loop {
+    let stopped = loop {
         tokio::select! {
             // The tick before the socket: under a flood the socket always has a record, and a
             // second is still written 2 s after it ends (ADR-112 item 6).
             biased;
-            () = &mut stop => break,
+            () = &mut stop => break Instant::now(),
             now = ticks.tick() => {
                 let ready = seconds.ready(now.saturating_duration_since(clock.start));
                 rows.write(&ready).await?;
@@ -229,7 +230,7 @@ async fn watch<K: InstalledKeys>(
                 accounts.account(datagram, Instant::now()).await;
             }
         }
-    }
+    };
     // What came before the stop.
     while let Ok(length) = socket.try_recv(&mut buffer) {
         let datagram = buffer.get(..length).unwrap_or_default();
@@ -242,7 +243,8 @@ async fn watch<K: InstalledKeys>(
         accounts.account(datagram, Instant::now()).await;
     }
     // The problems left are logged as `problems` goes.
-    rows.write(&seconds.rest()).await?;
+    let rest = seconds.rest(stopped.saturating_duration_since(clock.start));
+    rows.write(&rest).await?;
     Ok(())
 }
 
