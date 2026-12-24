@@ -70,9 +70,14 @@ containers, and removes it all at the end, so every scenario starts from fresh r
 `skein-sim run <scenario> [--nodes N]` first starts wmediumd (ADR-096):
 - **Stations:** the radios' 04 §9 MACs, node by node.
 - **Media:** one per band, so one band's airtime never delays the other's frames.
-- **Links:** the configuration cuts every pair across bands, a node's own two radios too, at −10 dB (ADR-125).
-  wmediumd's delivery ignores the media, so it would copy each group-addressed frame to the other band's radios, which
-  hwsim refuses. Every other link starts at wmediumd's default SNR (30 dB) until skein-sim sets it.
+- **Links:** the configuration cuts every pair skein-sim never sets, at −10 dB, each with its reason as a comment
+  (ADR-125, ADR-130):
+  - across bands, a node's own two radios too;
+  - with a radio whose band is down, as a `uas` node's `mesh5`, which has no interface;
+  - between radios whose bands run on different channels, as nodes with different mesh names.
+
+  wmediumd's delivery ignores the media and the channels, so it would copy each group-addressed frame to those radios,
+  which hwsim refuses. Every other link starts at wmediumd's default SNR (30 dB) until skein-sim sets it.
 
 The unit's start ends once wmediumd listens on its socket, so the radios made next go through it. Then it builds node
 N's part of the testbed (ADR-093):
@@ -210,15 +215,16 @@ How a run sets them (ADR-105):
   the same channel with `ONE_WAY_SNR_UPDATE`, at the t = 0 positions.
   - **Simhost's IT regdb:** 20 dBm on `mesh24`, 26 dBm on `mesh5` (500 mW), above etsi's formula, so the links are
     those of `skein-sim check --links`.
-  - **Left at the default SNR:** other pairs within a band. hwsim keeps frames on their channel, and a band that is
-    down has no interface; it refuses each copy wmediumd sends such a radio, and wmediumd logs the refusal.
-  - **Never set:** pairs across bands, which the configuration cuts (§2.1, ADR-125).
+  - **Never set:** pairs across bands, pairs with a band that is down, and pairs on different channels, which the
+    configuration cuts for the run (§2.1, ADR-125, ADR-130). The link plan's channels are fixed: after a radar move a
+    node's `mesh5` is on another channel than its peers until they follow, and hwsim refuses the copies between them.
 - **t = 0** is when every container has booted: the scenario's duration and the nodes' movement count from there.
 - **During the run:** every 100 ms (10 Hz) it computes every link and sends only the directions whose whole-dB SNR
   changed; a static scenario sends nothing more.
   - **Each set is the links at the time it is made,** a tick's or an event's, and none goes back to an earlier time
     (ADR-124).
   - **No "cut" value:** a low SNR removes a link. A node's RSSI is the SNR − 91 dBm, wmediumd's noise level.
+  - **A budget that is no finite number** (inputs at the edge of `f64`) is set to −10 dB while it lasts (ADR-130).
   - **A failed update** ends the run with an error.
 - **Mode:** the run is in SNR mode, so `ERRPROB_UPDATE` and `POSITION_UPDATE` are not used.
 - **Events** (§2.4, ADR-107):
@@ -279,11 +285,15 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
   it missed itself (#362). simhost's unit sends them to `/run/wmediumd/frames.sock`, which skein-sim binds for a run.
 - **Registration with hwsim.** When the registration ends, hwsim falls back to its perfect medium and logs "switching to
   perfect channel medium". The fork re-registers every 2 s. The registration held while wserver clients came and
-  went.
+  went. hwsim answers a registration while one holds with `-EBUSY`, which wmediumd logs every 2 s as
+  `nl: cmd 1, …: Device or resource busy`: harmless (ADR-130).
 - **Channel isolation.** Frames reach only radios on the same channel. wmediumd hands a group-addressed frame to every
   station in range, whatever its channel. hwsim drops it for a radio on another channel, and wmediumd logs each drop
-  as `Invalid argument`. skein-sim's configuration cuts every pair across bands, so no copy crosses bands (§2.1,
-  ADR-125).
+  as `Invalid argument`. skein-sim's configuration cuts every pair across bands, with a band that is down, or between
+  planned channels, so no copy goes to such a radio (§2.1, ADR-125, ADR-130). What hwsim still refuses: copies to
+  radios not yet joined during the boot, between channels after a radar move, and to a `mesh24` radio that goes deaf
+  in `sim-power` (#388). Once wmediumd's netlink socket has overrun, libnl drops the error replies, so the log
+  undercounts the refusals (#381).
 
 ### 2.4 Scenario format (TOML)
 
@@ -606,7 +616,7 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 | Test | Checks | Tests |
 |---|---|---|
 | `mesh-3` | skein-sim runs 3 nodes; formation on both bands (`mesh5` after its CAC on the mesh's first pair), each band a mesh point on its own radio in `bat0` with `mesh24` first, `br0` with the 04 §9 address; `mesh_nolearn=1` after the join; nodes 150 m apart in line, whose links skein-sim sets from the budget, so the ends hear only the middle: a two-hop path and EUD to EUD ping between the addresses skein-sim gives the EUDs (ADR-110); the run's metrics give node 1's best route to node 7 through node 4, every node sampled each second, and each interface's frequency, width and centre as `iw` gives them (ADR-111); a node that reboots joins again (S2.03, by the static mesh of ADR-100; by radiod from S3.04, with `fast_repair=1` from S5) | T1 (small) |
-| `sim-links` | skein-sim sets every link before the boot, with each radio's `card_max` read over nl80211 (20 dBm on `mesh24`, 26 on `mesh5` under IT); a station's signal is the budget's SNR − 91 dBm on both bands; a node that drives out of range and back loses its link within `mesh_max_inactivity` and gets it again (S2.08, ADR-105) | — (the simulator) |
+| `sim-links` | skein-sim sets every link before the boot, with each radio's `card_max` read over nl80211 (20 dBm on `mesh24`, 26 on `mesh5` under IT); a station's signal is the budget's SNR − 91 dBm on both bands; a node that drives out of range and back loses its link within `mesh_max_inactivity` and gets it again; once `mesh5` runs, no copy of a frame that hwsim refuses, so none to the `uas` node's `mesh5`, which is down (S2.08, ADR-105, ADR-130) | — (the simulator) |
 | `sim-events` | skein-sim plays a 2-node scenario's events, each at its time and logged: a degradation lowers both directions by its attenuation and a jammer only the links into its node (station signals as `check --links --at` gives them); an EUD unplugged and plugged in (the node's EUD port loses and gets its carrier); the uplink placeholders; a cut stops ping, its restore brings it back; radar after the CAC is detected by the node's wpa_supplicant, and not by its neighbour, whose wiphy keeps the channel available; the run's `events.csv` holds each event as played and the jammer's end, and its metrics hold the stations' signals as the budget gives them through the degradation and the jammer, the peer unheard through the cut and heard again after it, and the radar's node on another channel (S2.09a, S2.11, ADR-107, ADR-109, ADR-111) | — (the simulator) |
 | `sim-power` | skein-sim plays a 3-node scenario's power events, each logged with when its node went off and came on the air: a crash kills the container's processes at once and it stays down; a power-off leaves no radio and no interface but the loopback and the EUD port, down, so the EUD loses its carrier; a `node_down` is a clean stop; a `node_up` makes new wiphys and its neighbours reach the node again; a reboot is a new instance; a node on again joins on `mesh5` only after a CAC of its own, and its neighbours reach it again; `events.csv` gives each power event the times its log line gives, and a node off gives no metrics (S2.09b, S2.11, ADR-108, ADR-109, ADR-111) | — (the simulator) |
 | `sim-traffic` | skein-sim runs a 2-node scenario's flows between the EUDs, each at 10.73.N.100/16, and writes the run's directory: the scenario, its record and a file per measured flow; a probe sends 50 datagrams a second, each with a row, and a link cut shows as a gap of at least the cut in its arrivals; TCP bulk connects, carries bytes each second and closes with its window; UDP bulk sends its rate in its datagrams, most received while TCP fills the link the other way; a video flow is a placeholder until A3 (S2.10a, ADR-110); the run ends by itself and judges its asserts into its report, each value as the test works it out from the files (delivered, delay percentiles, the reroute after the cut, the longest gap), one built to fail making skein-sim exit 1; `skein-sim assess` judges the run again, as it did and by another scenario's asserts (S2.13a, ADR-127) | T3 (probe gaps) |

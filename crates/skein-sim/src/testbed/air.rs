@@ -10,14 +10,17 @@
 //! earlier time (ADR-124): one would take the moving nodes back, and undo the events in force
 //! since, a cut link coming back until the next tick.
 //!
-//! Only the directions the link budget gives are set: both ends' bands run on the same channel.
-//! The others within a band keep wmediumd's default SNR: hwsim keeps frames on their channel
-//! (08 §2.3), and a band that is down has no interface. The pairs across bands, a node's two radios
-//! too, are never set: wmediumd's configuration cuts them for the run ([`WmediumdConfig`], ADR-125).
-//! What the scenario's events do to a link is part of the link plan at each time (ADR-107): a cut
-//! link is set to [`CUT_SNR`]. So is every link of a node that is off (ADR-108), from its
-//! power-off until its power-on: wmediumd decides a frame's acknowledgement from its link alone,
-//! so a link left up to a radio that is gone would acknowledge frames nobody received.
+//! Every direction of a pair of radios whose bands run on one channel is set, and no other: the
+//! pairs across bands, those with a radio whose band is down, and those between channels are cut
+//! for the run by wmediumd's configuration ([`WmediumdConfig`], ADR-125, ADR-130), so they are cut
+//! whatever happens to their nodes. A direction is set to its budget's SNR, or to [`CUT_SNR`]:
+//! - when an event cuts it: what the scenario's events do to a link is part of the link plan at
+//!   each time (ADR-107);
+//! - while either node is off (ADR-108), from its power-off until its power-on: wmediumd decides a
+//!   frame's acknowledgement from its link alone, so a link left up to a radio that is gone would
+//!   acknowledge frames nobody received;
+//! - while its budget is no finite number (ADR-130): where the tracks put the nodes can take it
+//!   there and back during a run, and no signal gets through an infinite loss.
 //!
 //! [`WmediumdConfig`]: super::wmediumd::WmediumdConfig
 
@@ -50,8 +53,8 @@ pub(crate) struct LinkUpdates {
 }
 
 impl LinkUpdates {
-    /// Nothing sent yet, every node on: the first [`Self::changes_at`] gives every direction the
-    /// budget gives.
+    /// Nothing sent yet, every node on: the first [`Self::changes_at`] gives every direction of
+    /// every pair of radios on one channel.
     #[must_use]
     pub(crate) const fn new(plan: LinkPlan) -> Self {
         Self {
@@ -86,15 +89,13 @@ impl LinkUpdates {
         self.at = self.at.max(t);
         let mut changes = Vec::new();
         for row in self.plan.at(self.at).rows {
+            let off = self.off.contains(&row.from) || self.off.contains(&row.to);
             let snr = match row.outcome {
-                Outcome::Budget(_) | Outcome::Cut
-                    if self.off.contains(&row.from) || self.off.contains(&row.to) =>
-                {
-                    CUT_SNR
-                }
-                Outcome::Budget(budget) => budget.snr(),
-                Outcome::Cut => CUT_SNR,
-                Outcome::TxPowerAtRunTime | Outcome::OtherChannel | Outcome::NotFinite => continue,
+                Outcome::Budget(budget) if !off => budget.snr(),
+                Outcome::Budget(_) | Outcome::Cut | Outcome::NotFinite => CUT_SNR,
+                // Other channels are wmediumd's configuration's to cut, for the run; and the setup
+                // reads every running radio's card before the first set.
+                Outcome::OtherChannel | Outcome::TxPowerAtRunTime => continue,
             };
             if self.sent.insert((row.band, row.from, row.to), snr) != Some(snr) {
                 changes.push(SnrUpdate {

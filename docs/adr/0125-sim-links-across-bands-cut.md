@@ -1,4 +1,4 @@
-# ADR-125 The simulator's wmediumd configuration cuts every link across bands
+# ADR-125 The simulator's wmediumd configuration cuts every link across bands **[Amended by ADR-130: items 1 and 2, also the pairs of a band that is down and of other channels]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-24

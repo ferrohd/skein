@@ -11,6 +11,8 @@ peer that sends nothing is dropped (mesh_max_inactivity, 04 §4.1).
   links are those of `skein-sim check --links`.
 - The signal a node's station shows is the budget's SNR plus wmediumd's noise level, -91 dBm (ADR-101), on both bands.
 - Node 7's link to node 4 is there, goes once node 7 is out of range, and comes back with it.
+- Once mesh5 runs on nodes 1 and 4, hwsim refuses no copy wmediumd sends: wmediumd's configuration cuts every pair
+  with node 7's mesh5, whose band is down and whose radio has no interface (ADR-130).
 
 params: scenario (the run, held until the test stops it), nodeConfig (the node system's /etc/skein, for check).
 """
@@ -24,6 +26,9 @@ UNIT = "skein-sim-run"
 NODES = (1, 4, 7)
 # wmediumd's NOISE_LEVEL (wmediumd.h): a frame's signal is its link's SNR plus it.
 NOISE_LEVEL_DBM = -91
+# What wmediumd logs when hwsim refuses a copy of a frame (HWSIM_CMD_FRAME, 2): EINVAL from
+# hwsim_cloned_frame_received_nl, for a radio on another channel or with no interface on one.
+REFUSED_COPY = "nl: cmd 2, .*: Invalid argument"
 
 
 def mac(node: int, suffix: str) -> str:
@@ -60,6 +65,16 @@ def peer_signal(node: int, band: str, other: int) -> int | None:
     suffix = "24" if band == "mesh24" else "05"
     plink, signal = stations(node, band).get(mac(other, suffix), ("", 0))
     return signal if plink == "ESTAB" else None
+
+
+def connected_s(node: int, band: str, other: int) -> int:
+    """How long `node` has known `other` as a station on a band, in seconds (iw's connected time): both radios have
+    run on the band since then."""
+    suffix = "24" if band == "mesh24" else "05"
+    out = maybe_inside(node, f"iw dev {band} station get {mac(other, suffix)}")
+    connected = re.search(r"connected time:\s+(\d+) seconds", out)
+    assert connected, out
+    return int(connected.group(1))
 
 
 def budget_snr(band: str, sender: int, receiver: int) -> int:
@@ -145,6 +160,15 @@ with subtest("after the CAC, nodes 1 and 4 hear each other on mesh5 at the budge
             lambda s=sender, r=receiver, e=expected: peer_signal(r, "mesh5", s) == e,
             timeout=timedelta(seconds=120),
         )
+
+with subtest("once mesh5 runs, hwsim refuses no copy wmediumd sends: none to node 7's mesh5, which is down (ADR-130)"):
+    now = int(machine.succeed("date +%s"))
+    # A second after node 1 first heard node 4 on mesh5: the journal's times are whole seconds.
+    since = now - connected_s(1, "mesh5", 4) + 1
+    refused = f"journalctl -u wmediumd -o cat {{}} | grep -cE {shlex.quote(REFUSED_COPY)} || true"
+    machine.log(f"copies refused in the whole run: {machine.succeed(refused.format('')).strip()}")
+    count = machine.succeed(refused.format(f"--since=@{since}")).strip()
+    assert count == "0", f"{count} copies refused in the {now - since} s since mesh5 runs"
 
 with subtest("stopping the run removes the testbed"):
     machine.succeed(f"systemctl stop {UNIT}")
