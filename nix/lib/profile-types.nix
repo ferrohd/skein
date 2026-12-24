@@ -41,10 +41,20 @@ let
     };
   # Non-empty and without duplicates, in any order (Rust sorts by primary channel, ADR-078). A
   # duplicate would double that pair's chance of coming first in chan-seq-v1 (A-REG-2, ADR-072
-  # item 4). addCheck sees each definition alone; the profile data is one definition (ADR-085 item 4).
-  allowedPairs = types.addCheck (types.nonEmptyListOf pair) lib.allUnique // {
-    description = "non-empty list without duplicates of (${pair.description})";
-  };
+  # item 4). addCheck sees each definition alone, and definitions merged from two modules, a
+  # mkMerge or a declaration merge could repeat a pair that none of them repeats, so the list has
+  # exactly one definition (ADR-085 item 4, ADR-123).
+  allowedPairs =
+    types.unique
+      {
+        message = "A profile's allowedPairs is one list in one definition (ADR-085 item 4, ADR-123): merged definitions could repeat a pair that none of them repeats, and a duplicate biases chan-seq-v1 (A-REG-2).";
+      }
+      (
+        types.addCheck (types.nonEmptyListOf pair) lib.allUnique
+        // {
+          description = "non-empty list without duplicates of (${pair.description})";
+        }
+      );
   perBand =
     t:
     types.submodule {
@@ -54,7 +64,8 @@ let
       };
     };
 
-  # Fields shared by both bands (05 §2.1).
+  # Fields shared by both bands (05 §2.1). The width, like mesh5's selection rule below, is the
+  # type's for every profile, as in skein-common's parser; no check repeats it (05 §4, ADR-123).
   bandCommon = {
     widthMHz = mkOption { type = types.enum [ 40 ]; };
     maxEirpDbm = mkOption { type = nullOrNum; };

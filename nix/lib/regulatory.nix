@@ -143,10 +143,10 @@ let
         "mesh5"
       ];
 
-      # The structure of allowedPairs (non-empty, no duplicates, 40 MHz pairs on the raster) is the
-      # profile type's, for every profile (profile-types.nix); A2 is the etsi policy.
+      # The structure is the profile type's, for every profile (profile-types.nix): allowedPairs
+      # (non-empty, no duplicates, 40 MHz pairs on the raster, one definition), both bands' width
+      # and mesh5's selection rule (05 §4, ADR-123). A2 is the etsi policy.
       a2 = [
-        (result "A2" (b5.widthMHz == 40) "${at "mesh5"}: width must be 40 MHz")
         (result "A2" (b5.dfs == true) "${at "mesh5"}: dfs must be true")
         (result "A2" (
           b5.cacS >= limits.etsiMinCacS
@@ -154,9 +154,6 @@ let
         (result "A2" (b5.maxEirpDbm != null && b5.maxEirpDbm <= limits.etsiMesh5MaxEirpDbm)
           "${at "mesh5"}: maxEirpDbm ${toJSON b5.maxEirpDbm} must be set and at most ${toJSON limits.etsiMesh5MaxEirpDbm} dBm"
         )
-        (result "A2" (
-          b5.channelSelection == "hash(meshId)"
-        ) "${at "mesh5"}: channelSelection must be \"hash(meshId)\"")
       ]
       ++ map (
         pr:
@@ -177,7 +174,7 @@ let
       ];
 
       a5 = [
-        (result "A5" (b24.widthMHz == 40 && inside (block24 b24.channel) limits.band24)
+        (result "A5" (inside (block24 b24.channel) limits.band24)
           "${at "mesh24"}: HE40 pair ${toJSON b24.channel}+${toJSON (b24.channel + 4)} (${fmtRange (block24 b24.channel)}) must be inside 2400–2483.5 MHz"
         )
       ]
