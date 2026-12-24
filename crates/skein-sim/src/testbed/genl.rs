@@ -3,9 +3,10 @@
 
 //! hwsim radios over generic netlink (ADR-090, ADR-093): created with `HWSIM_CMD_NEW_RADIO`, moved
 //! with nl80211's `NL80211_CMD_SET_WIPHY_NETNS`. Numbers are those of the kernel's
-//! `drivers/net/wireless/virtual/mac80211_hwsim.h` and `include/uapi/linux/nl80211.h` (7.3.9,
-//! checked by compiling against them). A radio's `card_max` comes from nl80211's wiphy dump, sent
-//! on the same socket with `wl-nl80211`'s messages (ADR-105).
+//! `drivers/net/wireless/virtual/mac80211_hwsim.h` (the patched module's, ADR-088) and
+//! `include/uapi/linux/nl80211.h`: each is a constant whose doc comment starts with its C name, and
+//! `checks.netlink-numbers` asserts it against linux-skein's headers. A radio's `card_max` comes
+//! from nl80211's wiphy dump, sent on the same socket with `wl-nl80211`'s messages (ADR-105).
 //!
 //! Every radio is created to be destroyed when the socket that created it closes
 //! (`HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE`), wherever the radio is then: hwsim destroys the radios of

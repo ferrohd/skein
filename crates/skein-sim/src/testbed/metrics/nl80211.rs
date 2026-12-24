@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A node's mesh interfaces and their stations from nl80211's replies, checked once, here. Numbers
-//! are those of the kernel's `include/uapi/linux/nl80211.h` (checked by compiling against it, and
-//! against the kernel's replies recorded in the tests).
+//! are those of the kernel's `include/uapi/linux/nl80211.h` (asserted against linux-skein's by
+//! `checks.netlink-numbers`, and checked against the kernel's replies recorded in the tests).
 //!
 //! - **Interfaces:** `wl-nl80211`'s messages. An interface counts if its name is a band's, as Skein
 //!   names its mesh interfaces (07, ADR-085); any other is left out. wl-nl80211's attributes grow
@@ -121,6 +121,20 @@ const NL80211_STA_INFO_RX_BITRATE: u16 = 14;
 const NL80211_STA_INFO_EXPECTED_THROUGHPUT: u16 = 27;
 /// `NL80211_RATE_INFO_BITRATE32` (u32, multiples of 100 kbit/s).
 const NL80211_RATE_INFO_BITRATE32: u16 = 5;
+/// `NL80211_PLINK_LISTEN`.
+const NL80211_PLINK_LISTEN: u8 = 0;
+/// `NL80211_PLINK_OPN_SNT`.
+const NL80211_PLINK_OPN_SNT: u8 = 1;
+/// `NL80211_PLINK_OPN_RCVD`.
+const NL80211_PLINK_OPN_RCVD: u8 = 2;
+/// `NL80211_PLINK_CNF_RCVD`.
+const NL80211_PLINK_CNF_RCVD: u8 = 3;
+/// `NL80211_PLINK_ESTAB`.
+const NL80211_PLINK_ESTAB: u8 = 4;
+/// `NL80211_PLINK_HOLDING`.
+const NL80211_PLINK_HOLDING: u8 = 5;
+/// `NL80211_PLINK_BLOCKED`.
+const NL80211_PLINK_BLOCKED: u8 = 6;
 
 /// `NL80211_CMD_GET_STATION` of the interface at `interface` (a dump).
 pub(super) fn station_dump(interface: u32) -> Message<Nl80211> {
@@ -165,13 +179,13 @@ fn station(reply: &Message<Nl80211>) -> Result<Station, ReplyError> {
 /// A peer link's state (`enum nl80211_plink_state`); `None` for one past the enum.
 const fn plink(state: u8) -> Option<Plink> {
     match state {
-        0 => Some(Plink::Listen),
-        1 => Some(Plink::OpenSent),
-        2 => Some(Plink::OpenReceived),
-        3 => Some(Plink::ConfirmReceived),
-        4 => Some(Plink::Established),
-        5 => Some(Plink::Holding),
-        6 => Some(Plink::Blocked),
+        NL80211_PLINK_LISTEN => Some(Plink::Listen),
+        NL80211_PLINK_OPN_SNT => Some(Plink::OpenSent),
+        NL80211_PLINK_OPN_RCVD => Some(Plink::OpenReceived),
+        NL80211_PLINK_CNF_RCVD => Some(Plink::ConfirmReceived),
+        NL80211_PLINK_ESTAB => Some(Plink::Established),
+        NL80211_PLINK_HOLDING => Some(Plink::Holding),
+        NL80211_PLINK_BLOCKED => Some(Plink::Blocked),
         _ => None,
     }
 }
