@@ -31,7 +31,8 @@ use std::path::{Path, PathBuf};
 
 use rustix::fs::{IFlags, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
-use skein_common::config::{NODE_PATH, NodeId, PASSPHRASE_PATH, Passphrase};
+use skein_common::config::{NODE_PATH, PASSPHRASE_PATH, Passphrase};
+use skein_common::identity::NodeId;
 use tracing::{debug, warn};
 
 use super::node_system::NodeSystem;

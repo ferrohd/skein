@@ -24,8 +24,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::future::join_all;
-use skein_common::config::NodeId;
-use skein_common::identity::MacAddress;
+use skein_common::identity::{MacAddress, NodeId};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::regulatory::Band;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};

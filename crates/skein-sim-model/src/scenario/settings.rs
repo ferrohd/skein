@@ -5,7 +5,8 @@
 //! sets a node the way an operator does and the node's parser checks every key.
 
 use serde::de::{self, Deserialize, Deserializer};
-use skein_common::config::{NodeId, NodeToml, NodeTomlError, Section, merge_tables};
+use skein_common::config::{NodeToml, NodeTomlError, Section, merge_tables};
+use skein_common::identity::NodeId;
 use thiserror::Error;
 use toml::{Table, Value};
 

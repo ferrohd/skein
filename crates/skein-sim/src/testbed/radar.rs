@@ -56,7 +56,7 @@ impl Radar for HwsimDebugfs {
 
 #[cfg(test)]
 mod tests {
-    use skein_common::config::NodeId;
+    use skein_common::identity::NodeId;
     use skein_common::regulatory::Band;
 
     use super::*;

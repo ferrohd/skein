@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use futures::TryStreamExt as _;
 use genetlink::GenetlinkHandle;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use tokio::task::JoinHandle;
 use wl_nl80211::Nl80211Handle;
 

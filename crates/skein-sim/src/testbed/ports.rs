@@ -18,7 +18,7 @@ use std::net::SocketAddrV4;
 use std::num::ParseIntError;
 use std::path::PathBuf;
 
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
 use thiserror::Error;

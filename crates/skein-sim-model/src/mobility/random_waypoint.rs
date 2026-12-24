@@ -20,7 +20,7 @@
 
 use std::time::Duration;
 
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use thiserror::Error;
 
 use super::route::ground_distance;

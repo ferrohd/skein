@@ -13,8 +13,8 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use skein_common::config::NodeId;
 use skein_common::fixtures::{self, DEFAULTS_TOML, PROFILES_JSON};
+use skein_common::identity::NodeId;
 use skein_sim::testbed::session::{self, Paths, RunError};
 use skein_sim::testbed::{LinkState, Netns, NodeBed};
 use skein_sim_model::examples;

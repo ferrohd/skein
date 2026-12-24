@@ -10,12 +10,16 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::io;
+use std::path::Path;
 
 use proptest::prelude::*;
+use skein_common::regulatory::Band;
 use toml::Table;
 
 use super::*;
-use crate::geo::Area;
+use crate::geo::{Area, Point};
+use crate::propagation::Propagation;
 use crate::units::Meters;
 use model::Igmp;
 
@@ -592,7 +596,10 @@ fn a_size_that_does_not_fit_is_refused() {
 #[test]
 fn the_farthest_step_is_one_less_than_the_number_of_node_ids() {
     let ids = NodeId::all().count();
-    assert_eq!(usize::try_from(super::MAX_STEPS).expect("small") + 1, ids);
+    assert_eq!(
+        usize::try_from(super::load::MAX_STEPS).expect("small") + 1,
+        ids
+    );
 }
 
 #[test]

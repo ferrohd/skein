@@ -21,8 +21,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::{Serialize, Serializer};
-use skein_common::config::NodeId;
-use skein_common::identity::MacAddress;
+use skein_common::identity::{MacAddress, NodeId};
 use skein_common::regulatory::Band;
 
 use super::{Interface, Station};

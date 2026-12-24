@@ -20,7 +20,7 @@
 use std::f64::consts::TAU;
 
 use sha2::{Digest as _, Sha256};
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 use skein_common::keystream::Keystream;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};

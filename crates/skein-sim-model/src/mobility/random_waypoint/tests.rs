@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use proptest::prelude::*;
 use serde_json::Value as Json;
-use skein_common::config::NodeId;
+use skein_common::identity::NodeId;
 
 use super::*;
 use crate::geo::Point;
