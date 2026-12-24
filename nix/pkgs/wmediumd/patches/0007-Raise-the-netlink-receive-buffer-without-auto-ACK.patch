@@ -1,0 +1,110 @@
+From ca85ba23c68471f4cfd6f5e108f40401c2ab9887 Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Thu, 24 Dec 2026 19:59:02 +0100
+Subject: [PATCH] Raise the netlink receive buffer, without auto-ACK
+
+hwsim sends each frame to wmediumd over the generic netlink socket, and
+drops a frame that does not fit in its receive buffer (tx_failed in its
+ethtool statistics). wmediumd keeps libnl's default, 32 KiB, which the
+kernel doubles to 64 KiB: about 15 frames of 1500 bytes, some 4 KiB
+each with their socket buffer. A busy link overflows it. In a two-node
+simulation with a TCP download and a 2 Mb/s UDP upload the other way,
+the socket dropped 4,800 messages in 30 s, 1,331 of them frames, and
+the download carried 10.7 Mb/s.
+
+libnl also asks for an ACK of every message wmediumd sends, so each
+frame brings an ACK for its tx status and one for each copy delivered,
+into the same buffer. Once an ACK is lost, libnl's strict sequence
+check drops every later reply, and wmediumd no longer logs the errors
+hwsim reports.
+
+Raise the receive buffer to 16 MiB with SO_RCVBUFFORCE, or SO_RCVBUF up
+to rmem_max without CAP_NET_ADMIN in the initial user namespace, and
+turn auto-ACK off. The kernel still sends errors, and with auto-ACK off
+libnl skips its sequence check, so nl_err_cb logs each. Log an overrun
+(ENOBUFS) once each time one happens.
+
+hwsim keeps up to 200 frames of a radio waiting for their tx status,
+under 1 MiB of the buffer, so 16 MiB, 32 MiB once doubled, holds those
+of 38 radios. Sampled every 10 ms in the same simulation, the queue
+peaked at 785 KB, nothing was dropped, and the download carried
+55 Mb/s.
+
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ wmediumd/wmediumd.c | 38 +++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 37 insertions(+), 1 deletion(-)
+
+diff --git a/wmediumd/wmediumd.c b/wmediumd/wmediumd.c
+index f7d9b88..ff199df 100644
+--- a/wmediumd/wmediumd.c
++++ b/wmediumd/wmediumd.c
+@@ -1327,8 +1327,17 @@ static void net_sock_event_cb(int fd, short what, void *data)
+ static void sock_event_cb(int fd, short what, void *data)
+ {
+ 	struct wmediumd *ctx = data;
++	int ret;
+ 
+-	nl_recvmsgs_default(ctx->sock);
++	ret = nl_recvmsgs_default(ctx->sock);
++	/* ENOBUFS, which libnl reports as NLE_NOMEM, once each time the
++	 * receive buffer overflowed: the kernel dropped what did not fit,
++	 * frames from hwsim included. */
++	if (ret == -NLE_NOMEM)
++		w_flogf(ctx, LOG_ERR, stderr,
++			"nl: receive buffer overrun, frames lost\n");
++	else if (ret < 0)
++		w_flogf(ctx, LOG_ERR, stderr, "nl: %s\n", nl_geterror(ret));
+ }
+ 
+ static struct event ev_reregister;
+@@ -1350,12 +1359,22 @@ static void reregister_cb(int fd, short what, void *data)
+ 	evtimer_add(&ev_reregister, &reregister_iv);
+ }
+ 
++/*
++ * The receive buffer of the hwsim socket. hwsim drops a frame that does not
++ * fit (its tx_failed counter). libnl's default, 32 KiB, which the kernel
++ * doubles, holds about 15 frames of 1500 bytes, some 4 KiB each with their
++ * socket buffer. hwsim keeps up to 200 frames of a radio waiting for their
++ * tx status, under 1 MiB: this, doubled too, holds those of 38 radios.
++ */
++#define NL_RCVBUF (16 * 1024 * 1024)
++
+ /*
+  * Setup netlink socket and callbacks.
+  */
+ static int init_netlink(struct wmediumd *ctx)
+ {
+ 	struct nl_sock *sock;
++	int rcvbuf = NL_RCVBUF;
+ 	int ret;
+ 
+ 	ctx->cb = nl_cb_alloc(NL_CB_CUSTOM);
+@@ -1387,6 +1406,23 @@ static int init_netlink(struct wmediumd *ctx)
+ 	nl_cb_set(ctx->cb, NL_CB_MSG_IN, NL_CB_CUSTOM, process_messages_cb, ctx);
+ 	nl_cb_err(ctx->cb, NL_CB_CUSTOM, nl_err_cb, ctx);
+ 
++	/* Past rmem_max with CAP_NET_ADMIN, which hwsim needs too. In a user
++	 * namespace, which hwsim allows, only up to rmem_max. */
++	if (setsockopt(nl_socket_get_fd(sock), SOL_SOCKET, SO_RCVBUFFORCE,
++		       &rcvbuf, sizeof(rcvbuf)) < 0) {
++		w_logf(ctx, LOG_WARNING,
++		       "SO_RCVBUFFORCE: %s; receive buffer up to rmem_max\n",
++		       strerror(errno));
++		setsockopt(nl_socket_get_fd(sock), SOL_SOCKET, SO_RCVBUF,
++			   &rcvbuf, sizeof(rcvbuf));
++	}
++
++	/* No ACK for every message sent: each would take room in the receive
++	 * buffer, and one lost makes libnl's sequence check drop every later
++	 * reply, errors included. The kernel still sends errors, and nl_err_cb
++	 * logs them. */
++	nl_socket_disable_auto_ack(sock);
++
+ 	return 0;
+ }
+ 
+-- 
+2.56.1
+

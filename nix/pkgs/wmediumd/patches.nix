@@ -41,5 +41,11 @@
       purpose = "frame records (-f): each frame's start, attempts and first bytes, for airtime accounting (08 §2.6)";
       upstream = "https://github.com/ramonfontes/wmediumd/pull/26";
     }
+    {
+      file = "0007-Raise-the-netlink-receive-buffer-without-auto-ACK.patch";
+      issue = 381;
+      purpose = "hwsim's socket: a 16 MiB receive buffer and no auto-ACK, so no frame is lost before the medium (08 §2.3)";
+      upstream = "https://github.com/ramonfontes/wmediumd/pull/27";
+    }
   ];
 }

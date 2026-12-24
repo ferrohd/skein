@@ -7,6 +7,8 @@ between the EUDs of nodes 1 and 4, in skein-sim itself, and writes what each mea
   placeholder until A3, logged and without a file;
 - reroute, a probe from 1 to 4 from 40 s to 100 s: 50 datagrams a second, each with a row; the cut of the link from
   75 s to 85 s shows as a gap of at least the cut in its arrivals, which resume after the restore;
+- nothing is lost before the medium (ADR-129): wmediumd's netlink socket drops no message, and hwsim hands it every
+  frame of every radio (d_tx_failed);
 - download, TCP bulk from 4 to 1 from 40 s to 70 s: it connects, carries bytes each second, and closes with its window;
 - upload, UDP bulk from 1 to 4 from 40 s to 60 s: 2 Mb/s in 1200-B datagrams, most received while the download fills
   the link the other way;
@@ -34,6 +36,8 @@ PROBE_START, PROBE_END = 40.0, 100.0
 CUT, RESTORE = 75.0, 85.0
 # Exit statuses (ADR-127): an assert did not hold, the command failed.
 BROKEN, FAILED = 1, 2
+# NETLINK_GENERIC (include/uapi/linux/netlink.h): the protocol of wmediumd's socket to hwsim, /proc/net/netlink's Eth.
+NETLINK_GENERIC = "16"
 
 
 def logged(pattern: str) -> None:
@@ -65,6 +69,27 @@ def judged(path: str) -> dict[tuple[str, str], dict[str, str]]:
 def close(reported: str, worked_out: float) -> bool:
     """Whether a value of the report is the one worked out here: the same sums in another order of rounding."""
     return math.isclose(float(reported), worked_out, rel_tol=0, abs_tol=1e-9)
+
+
+def lost_before_the_medium() -> dict[str, int]:
+    """What never reached the medium (ADR-129): the messages wmediumd's socket to hwsim dropped (/proc/net/netlink's
+    Drops), and each radio's frames hwsim could not hand wmediumd (ethtool's d_tx_failed), by node and interface."""
+    pid = machine.succeed("systemctl show -p MainPID --value wmediumd").strip()
+    sockets = set(re.findall(r"socket:\[(\d+)\]", machine.succeed(f"ls -l /proc/{pid}/fd")))
+    # sk Eth Pid Groups Rmem Wmem Dump Locks Drops Inode
+    table = [line.split() for line in machine.succeed("cat /proc/net/netlink").splitlines()[1:]]
+    (drops,) = [int(c[8]) for c in table if c[1] == NETLINK_GENERIC and c[9] in sockets]
+    lost = {"wmediumd": drops}
+    for node in (1, 4):
+        radios = machine.succeed(
+            f"ip netns exec skein-{node} sh -c 'for d in /sys/class/net/*/phy80211; do basename ${{d%/phy80211}}; done'"
+        ).split()
+        assert sorted(radios) == ["mesh24", "mesh5"], (node, radios)
+        for radio in radios:
+            stats = machine.succeed(f"ip netns exec skein-{node} ethtool -S {radio}")
+            (failed,) = re.findall(r"^\s*d_tx_failed: (\d+)$", stats, re.MULTILINE)
+            lost[f"{node}/{radio}"] = int(failed)
+    return lost
 
 
 machine.wait_for_unit("multi-user.target")
@@ -108,6 +133,13 @@ with subtest("reroute: 50 datagrams a second, and the cut from 75 s to 85 s is a
     delays = [float(r["t_s"]) - float(r["sent_s"]) for r in probe if r["event"] == "received"]
     assert 0 <= statistics.median(delays) < 0.1, statistics.median(delays)
     machine.log(f"reroute: {len(sent)} sent, {len(arrivals)} received, longest gap {gap:.3f} s from {at:.3f} s")
+
+with subtest("nothing is lost before the medium: wmediumd's socket drops nothing, and hwsim hands it every frame"):
+    # While the testbed is up (until 110 s), after every flow. Each counter starts at 0 with the run's wmediumd and
+    # radios (ADR-096), so it holds what the run lost so far.
+    lost = lost_before_the_medium()
+    assert set(lost.values()) == {0}, lost
+    machine.log(f"lost before the medium: {lost}")
 
 with subtest("download: TCP from 4 to 1 connects, carries bytes each second, and closes with its window"):
     stream = rows(f"{run}/flows/download.csv")
