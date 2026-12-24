@@ -29,7 +29,7 @@ use nix::sched::{CloneFlags, setns, unshare};
 use thiserror::Error;
 
 use super::plan::{EudVeth, Netns, NodeBed, Radio, VethEnd};
-use super::ports::{FileAction, Namespaces, PortError};
+use super::ports::{FileAction, LeftoverNamespaces, Namespaces, PortError};
 
 /// Where named namespaces are, as `ip netns` keeps them.
 pub(crate) const NETNS_DIR: &str = "/run/netns";
@@ -252,15 +252,17 @@ impl NetnsFiles {
 
 /// Runs `work` on a thread made for it, which ends with it: `unshare` and `setns` change the calling
 /// thread's namespace, and on a thread of the runtime's pools they would leave later work in it
-/// (ADR-093). A panic in `work` is the task's, as with [`tokio::task::spawn_blocking`].
+/// (ADR-093). It runs in the current span, so what it logs names the step it is part of. A panic in
+/// `work` is the task's, as with [`tokio::task::spawn_blocking`].
 async fn on_own_thread<T: Send + 'static>(
     name: String,
     work: impl FnOnce() -> Result<T, PortError> + Send + 'static,
 ) -> Result<T, PortError> {
+    let span = tracing::Span::current();
     tokio::task::spawn_blocking(move || {
         let thread = std::thread::Builder::new()
             .name(name)
-            .spawn(work)
+            .spawn(move || span.in_scope(work))
             .map_err(PortError::Thread)?;
         // The panic hook has printed the panic; it goes on in the task, which reports it.
         thread
@@ -342,7 +344,9 @@ impl Namespaces for NetnsFiles {
         drop(fd);
         self.remove(netns).await
     }
+}
 
+impl LeftoverNamespaces for NetnsFiles {
     async fn list(&mut self) -> Result<Vec<Netns>, PortError> {
         let listing = |e| PortError::file(FileAction::List, &self.dir, e);
         let mut entries = match tokio::fs::read_dir(&self.dir).await {

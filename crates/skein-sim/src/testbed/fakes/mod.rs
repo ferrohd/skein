@@ -1,0 +1,162 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Fakes of the ports, one per port and consumer, as the ports are (ports.rs): each records its
+//! calls in the [`CallLog`] they share, so a test sees their order across the ports, when the
+//! call's future first runs, as the real port acts only then. The log's [`Rule`]s make some
+//! occurrences of a call fail, wait a few turns, take a while or never end, as a refusal, a slow
+//! write, a boot or a node's clear that takes seconds, or one that never ends. What a port keeps
+//! of its own (the cards' `card_max`, the medium's links, what an earlier run left) is its fake's.
+//! What a fake returns for a step to undo is a token of its own, which only it makes.
+//!
+//! [`Fakes`] is the port set of the fakes; [`FakeUnits`] stands for systemd under the adapters.
+//! The rest are the tests' fixtures: a run's scenario, its event log, and what it logs.
+
+use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
+use skein_sim_model::scenario::{ImageConfig, Run, Scenario};
+use tracing::Level;
+use tracing_subscriber::Layer as _;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::layer::SubscriberExt as _;
+
+use super::events::EventLog;
+use super::lifecycle::Ports;
+use super::ports::PortSet;
+
+pub(super) use self::call_log::{Call, CallLog, Rule};
+pub(super) use self::containers::{FakeContainers, FakeLeftoverContainers, FakePrepared};
+pub(super) use self::links::FakeLinks;
+pub(super) use self::medium::{FakeLeftoverMedium, FakeMedium, FakeStarted};
+pub(super) use self::namespaces::{FakeLeftoverNamespaces, FakeNamespaces};
+pub(super) use self::radar::FakeRadar;
+pub(super) use self::radios::{FAKE_CARD_MAX, FakeRadios};
+pub(super) use self::recorder::FakeRecorder;
+pub(super) use self::units::{FakeUnits, UnitCall};
+
+mod call_log;
+mod containers;
+mod links;
+mod medium;
+mod namespaces;
+mod radar;
+mod radios;
+mod recorder;
+mod units;
+
+/// The port set of the fakes.
+#[derive(Debug)]
+pub(super) enum Fakes {}
+
+impl PortSet for Fakes {
+    type Radios = FakeRadios;
+    type Namespaces = FakeNamespaces;
+    type Links = FakeLinks;
+    type Medium = FakeMedium;
+    type Containers = FakeContainers;
+    type Radar = FakeRadar;
+}
+
+/// The fake ports.
+pub(super) type FakePorts = Ports<Fakes>;
+
+/// Fake ports whose calls go into `log`.
+pub(super) fn ports(log: &CallLog) -> FakePorts {
+    Ports {
+        radios: FakeRadios::new(log),
+        namespaces: FakeNamespaces::new(log),
+        links: FakeLinks::new(log),
+        medium: FakeMedium::new(log),
+        containers: FakeContainers::new(log),
+        radar: FakeRadar::new(log),
+    }
+}
+
+/// The node image's configuration of the tests: `skein-common`'s fixtures.
+pub(super) fn image() -> ImageConfig {
+    ImageConfig::new(DEFAULTS_TOML.to_owned(), PROFILES_JSON.to_owned())
+}
+
+/// The default run of a scenario of `nodes` (`[[nodes]]` tables) in the etsi profile, every node
+/// on the ground in the mesh "a" (mesh5 on 132+136), seed 3.
+pub(super) fn run(nodes: &str) -> Run {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("scenario.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "name = \"test\"\nduration_s = 600\nseed = 3\n\
+             [settings]\nnode.profile = \"etsi\"\nnode.mounting = \"ground\"\nmesh.name = \"a\"\n\
+             {nodes}"
+        ),
+    )
+    .expect("the scenario");
+    Scenario::load(&path).expect("valid").default_run()
+}
+
+/// A `[[nodes]]` table: node `id` standing at (`x`, 0), 1.5 m up.
+pub(super) fn still(id: u8, x: f64) -> String {
+    format!(
+        "[[nodes]]\nid = {id}\ntrajectory = {{ kind = \"static\", pos = [{x:?}, 0.0], height_m = 1.5 }}\n"
+    )
+}
+
+/// A `[[nodes]]` table: node `id` walking at 30–60 km/h without pauses in a 400-m square.
+pub(super) fn walker(id: u8) -> String {
+    format!(
+        "[[nodes]]\nid = {id}\ntrajectory = {{ kind = \"random_waypoint\", pos = [50.0, 0.0], \
+         height_m = 1.5, area = {{ min = [0.0, 0.0], max = [400.0, 400.0] }}, \
+         speed_kmh = [30.0, 60.0], pause_s = [0.0, 0.0] }}\n"
+    )
+}
+
+/// An event log whose rows go nowhere, for a run that does not look at them; its reader runs until
+/// the log is closed.
+pub(super) fn event_log() -> EventLog {
+    let (log, mut rows) = EventLog::channel();
+    tokio::spawn(async move { while rows.recv().await.is_some() {} });
+    log
+}
+
+/// Log lines, written by the subscriber of [`logged`].
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What `work` logs at warning level and above, each line with the spans it is in, as
+/// `skein-sim`'s subscriber writes it: its spans are those of its level, info and above.
+pub(super) fn logged(work: impl FnOnce()) -> String {
+    let logs = Logs::default();
+    let lines = tracing_subscriber::fmt::layer()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .with_filter(filter_fn(|line| {
+            let least = if line.is_span() {
+                Level::INFO
+            } else {
+                Level::WARN
+            };
+            *line.level() <= least
+        }));
+    let subscriber = tracing_subscriber::registry().with(lines);
+    tracing::subscriber::with_default(subscriber, work);
+    let bytes = logs.0.lock().unwrap_or_else(PoisonError::into_inner);
+    String::from_utf8_lossy(&bytes).into_owned()
+}

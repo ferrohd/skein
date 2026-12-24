@@ -33,11 +33,11 @@ use rustix::fs::{IFlags, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 use skein_common::config::{NODE_PATH, PASSPHRASE_PATH, Passphrase};
 use skein_common::identity::NodeId;
-use tracing::{debug, warn};
+use tracing::{Span, debug, warn};
 
 use super::node_system::NodeSystem;
 use super::plan::{Netns, NodeContainer};
-use super::ports::{Containers, FileAction, PortError};
+use super::ports::{ContainerPower, Containers, FileAction, LeftoverContainers, PortError};
 use super::systemd::{Unit, Units};
 
 /// Where the template reads each container's configuration (`nixos-containers.nix`: `nixos-`
@@ -169,6 +169,12 @@ impl<U: Units + Sync> Containers for NodeContainers<U> {
         Ok(())
     }
 
+    async fn remove(&self, container: PreparedContainer) -> Result<(), PortError> {
+        self.stop_and_remove(container.node).await
+    }
+}
+
+impl<U: Units + Sync> ContainerPower for NodeContainers<U> {
     async fn shut_down(&self, container: &PreparedContainer) -> Result<(), PortError> {
         let node = container.node;
         self.units.stop(Unit::Container(node)).await?;
@@ -184,11 +190,9 @@ impl<U: Units + Sync> Containers for NodeContainers<U> {
         debug!(node = %container.node, "container crashed");
         Ok(())
     }
+}
 
-    async fn remove(&self, container: PreparedContainer) -> Result<(), PortError> {
-        self.stop_and_remove(container.node).await
-    }
-
+impl<U: Units + Sync> LeftoverContainers for NodeContainers<U> {
     async fn list(&self) -> Result<Vec<NodeId>, PortError> {
         let paths = self.paths.clone();
         blocking(move || list(&paths)).await
@@ -222,11 +226,13 @@ fn config_text(system: &NodeSystem, netns: &Path) -> String {
     )
 }
 
-/// Runs file work off the runtime's thread.
+/// Runs file work off the runtime's thread, in the current span, so what it logs names the step it
+/// is part of.
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, PortError> + Send + 'static,
 ) -> Result<T, PortError> {
-    tokio::task::spawn_blocking(work)
+    let span = Span::current();
+    tokio::task::spawn_blocking(move || span.in_scope(work))
         .await
         .map_err(PortError::Task)?
 }

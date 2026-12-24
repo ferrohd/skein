@@ -21,7 +21,7 @@ use std::thread::JoinHandle;
 use thiserror::Error;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
-use tracing::{debug, error, warn};
+use tracing::{Instrument as _, Span, debug, error, warn};
 
 use super::csv::{CsvError, Writer};
 use super::events::PlayError;
@@ -155,7 +155,8 @@ impl<E: WorkError> Threaded<E> {
 
     /// Runs the future `work` makes on a thread named `name`: the work ends by itself once its
     /// [`Stop`] completes, after it finished what it had, or when it fails. `writer` writes its
-    /// files, and ends once the work's rows' sink is dropped.
+    /// files, and ends once the work's rows' sink is dropped. The work runs in the current span, so
+    /// what it logs names the run's phase.
     pub(super) fn spawn_until<W, F>(
         name: &str,
         writer: Writer,
@@ -167,6 +168,7 @@ impl<E: WorkError> Threaded<E> {
     {
         let (stop, stopped) = oneshot::channel::<()>();
         let (done, finished) = oneshot::channel();
+        let span = Span::current();
         let thread = std::thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || {
@@ -174,7 +176,7 @@ impl<E: WorkError> Threaded<E> {
                     .enable_all()
                     .build()
                     .map_err(|e| E::from(ThreadFailure::Runtime(e)))
-                    .and_then(|runtime| runtime.block_on(work(Stop(stopped))));
+                    .and_then(|runtime| runtime.block_on(work(Stop(stopped)).instrument(span)));
                 // Nobody waits only if the run is gone already.
                 drop(done.send(ran));
             })

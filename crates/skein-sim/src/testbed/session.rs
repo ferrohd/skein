@@ -10,6 +10,9 @@
 //! the traffic and the metrics, whose sockets are in the testbed's namespaces, closes the run's
 //! `events.csv`, and removes the testbed. The hold's start is the run's t = 0 (ADR-105).
 //! `skein-sim clean` removes the leftovers alone.
+//!
+//! Each phase of a run runs in a span of its own: `clean`, `up`, then `hold` from t = 0 until the
+//! recorders stopped, the recorders' threads too, then `down`.
 
 use std::convert::Infallible;
 use std::future::{self, Future};
@@ -22,7 +25,7 @@ use skein_sim_model::link::LinkPlan;
 use skein_sim_model::scenario::{ImageConfig, ImageConfigError, Run};
 use thiserror::Error;
 use tokio::time::Instant;
-use tracing::{error, info};
+use tracing::{Instrument as _, error, info, info_span};
 
 use super::airtime::keys::DebugfsKeys;
 use super::airtime::{self, AirtimeError, ThreadedAirtime, WMEDIUMD_FRAMES};
@@ -38,7 +41,7 @@ use super::netns::{NETNS_DIR, NetnsFiles};
 use super::node_system::{NODE_SYSTEM, NodeSystem, NodeSystemError};
 use super::passphrase;
 use super::plan::{NodeBed, Plan};
-use super::ports::{Containers, Links, Medium, MediumWatch, Namespaces, PortError, Radar, Radios};
+use super::ports::{MediumWatch, PortError, PortSet};
 use super::radar::{DEBUGFS, HwsimDebugfs};
 use super::recorder::{Recorder, Recording as _};
 use super::systemd::Systemd;
@@ -177,6 +180,20 @@ pub(crate) async fn hold(
     }
 }
 
+/// simhost's ports: hwsim and nl80211 over generic netlink, the namespace files, rtnetlink,
+/// wmediumd and the containers through systemd, and hwsim's debugfs.
+#[derive(Debug)]
+pub(crate) enum Simhost {}
+
+impl PortSet for Simhost {
+    type Radios = Genl;
+    type Namespaces = NetnsFiles;
+    type Links = Rtnl;
+    type Medium = Wmediumd<Systemd>;
+    type Containers = NodeContainers<Systemd>;
+    type Radar = HwsimDebugfs;
+}
+
 /// Builds `plan` with `ports` under the run's `lock`, holds it while `recorder` records it and the
 /// events go into `log`, then stops the recorder, closes the log and removes the testbed.
 ///
@@ -184,29 +201,25 @@ pub(crate) async fn hold(
 /// [`RunError::Setup`] if it cannot be built (what was built is removed), [`RunError::MediumStopped`]
 /// if the medium stopped during the hold, [`RunError::Play`] if a link's update, an event, the
 /// recorder or the log failed, [`RunError::Teardown`] if it cannot all be removed.
-pub(crate) async fn drive<R, N, L, M, C, D, T>(
+pub(crate) async fn drive<P: PortSet, T: Recorder>(
     lock: &RunLock,
     plan: &Plan,
-    ports: Ports<R, N, L, M, C, D>,
+    ports: Ports<P>,
     mut recorder: T,
     mut log: EventLog,
     duration: Duration,
     stop: impl Future<Output = ()>,
-) -> Result<Ending, RunError>
-where
-    R: Radios + Send + Sync,
-    N: Namespaces + Send,
-    L: Links + Send + Sync,
-    M: Medium + Send,
-    C: Containers + Sync,
-    D: Radar + Send,
-    T: Recorder,
-{
+) -> Result<Ending, RunError> {
     let (mut up, script) = lifecycle::up(lock, plan, ports).await?;
     // t = 0 of the run: its duration, the nodes' movement, its events, its flows and its metrics
     // count from here.
     let start = Instant::now();
-    let mut recording = match recorder.start(start).await {
+    let holding = info_span!("hold");
+    // Started in the hold's span, the recorders' threads too, which a start may spawn at once.
+    let started = async { recorder.start(start).await }
+        .instrument(holding.clone())
+        .await;
+    let mut recording = match started {
         Ok(recording) => recording,
         Err(error) => {
             let source: &(dyn std::error::Error + 'static) = &error;
@@ -230,10 +243,14 @@ where
                 failed = recording.failed() => Err(failed),
             }
         };
-        hold(start, duration, stop, medium, played).await
+        hold(start, duration, stop, medium, played)
+            .instrument(holding.clone())
+            .await
     };
     // Before the testbed goes: the recorders' sockets are in its namespaces.
-    let stopped = stopped_and_closed(recording.stop().await, log.close().await);
+    let stopped = async { stopped_and_closed(recording.stop().await, log.close().await) }
+        .instrument(holding)
+        .await;
     match &held {
         Held::MediumStopped => error!("the medium stopped during the run; removing the testbed"),
         Held::PlayFailed(e) => {
@@ -323,7 +340,7 @@ pub async fn run(
     let mut medium = wmediumd(systemd.clone(), paths);
     let containers = NodeContainers::new(systemd, paths.containers.clone(), &paths.netns);
     lifecycle::clean(&lock, &containers, &mut namespaces, &mut medium).await?;
-    let ports = Ports {
+    let ports = Ports::<Simhost> {
         radios: Genl::default(),
         namespaces,
         links: Rtnl::connect().map_err(RunError::Connect)?,

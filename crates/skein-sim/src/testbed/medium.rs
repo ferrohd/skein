@@ -20,7 +20,9 @@ use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 use tracing::{error, warn};
 
-use super::ports::{Air, FileAction, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError};
+use super::ports::{
+    Air, FileAction, LeftoverMedium, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError,
+};
 use super::systemd::{Unit, Units};
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, Wserver};
@@ -120,7 +122,9 @@ impl<U: Units + Send + Sync> Medium for Wmediumd<U> {
         drop(wserver);
         self.halt().await
     }
+}
 
+impl<U: Units + Send + Sync> LeftoverMedium for Wmediumd<U> {
     async fn clean(&mut self) -> Result<MediumLeftover, PortError> {
         let running = self.units.state(Unit::Wmediumd).await?.is_running();
         if running {

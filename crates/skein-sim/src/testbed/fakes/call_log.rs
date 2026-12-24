@@ -1,0 +1,287 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The log the port fakes share: every call, in order, with the time it came (tokio's clock, paused
+//! in the tests that need it), and the rules that say what becomes of some occurrences of a call.
+
+use std::future::{self, Future};
+use std::io;
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use skein_common::identity::NodeId;
+use skein_common::regulatory::Khz;
+use tokio::time::Instant;
+
+use crate::testbed::plan::{LinkState, Netns, Radio};
+use crate::testbed::ports::PortError;
+
+/// How many times a slow call lets the others run before it is made.
+const SLOW_YIELDS: usize = 3;
+
+/// A call to a port: one transcript for every port, so a test sees their order across the ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::testbed) enum Call {
+    // hwsim.
+    CreateRadio(Radio),
+    ReadCardMax(Radio, Khz),
+    MoveRadio(Radio, Netns),
+    DestroyRadios,
+    /// A node's radios destroyed.
+    DestroyNodeRadios(NodeId),
+    // The namespace files.
+    AddNamespace(Netns),
+    DeleteNamespace(Netns),
+    ListNamespaces,
+    // rtnetlink.
+    AddEudLink(NodeId),
+    /// A veth end brought up or down, in the namespace given.
+    SetLinkState(Netns, LinkState),
+    /// A node's namespace cleared, with the state of the EUD port it kept, if it has one.
+    ClearNode(Netns, Option<LinkState>),
+    // wmediumd.
+    /// With the number of stations of the configuration.
+    StartMedium(usize),
+    /// With the number of directions set.
+    SetLinks(usize),
+    StopMedium,
+    CleanMedium,
+    // The containers.
+    PrepareContainer(NodeId),
+    BootContainer(NodeId),
+    ShutDownContainer(NodeId),
+    CrashContainer(NodeId),
+    RemoveContainer(NodeId),
+    ListContainers,
+    // hwsim's debugfs.
+    SimulateRadar(Radio),
+    // The run's recorder.
+    /// It started.
+    StartRecording,
+    /// It stopped.
+    StopRecording,
+}
+
+/// Which occurrences of its call a [`Rule`] is for, counted from 1 in the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Occurrence {
+    Every,
+    Nth(NonZeroUsize),
+}
+
+impl Occurrence {
+    const fn includes(self, nth: usize) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Nth(n) => n.get() == nth,
+        }
+    }
+}
+
+/// What a [`Rule`] makes of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    /// It fails, as a port that refuses it.
+    Fail,
+    /// It lets the others run a few times before it is made, as a slow write.
+    Slow,
+    /// It takes this long once made, as a boot or a node's clear that takes seconds.
+    Lasts(Duration),
+    /// It never ends once made.
+    Pending,
+}
+
+/// What becomes of some occurrences of a call: it fails ([`Rule::fail`]), is slow to be made
+/// ([`Rule::slow`]), takes a while ([`Rule::lasting`]) or never ends ([`Rule::pending`]); every
+/// occurrence of it, or the nth alone ([`Rule::nth`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::testbed) struct Rule {
+    call: Call,
+    effect: Effect,
+    occurrence: Occurrence,
+}
+
+impl Rule {
+    const fn every(call: Call, effect: Effect) -> Self {
+        Self {
+            call,
+            effect,
+            occurrence: Occurrence::Every,
+        }
+    }
+
+    /// `call` fails, as a port that refuses it.
+    pub(in crate::testbed) const fn fail(call: Call) -> Self {
+        Self::every(call, Effect::Fail)
+    }
+
+    /// `call` lets the others run a few times before it is made, as a slow write.
+    pub(in crate::testbed) const fn slow(call: Call) -> Self {
+        Self::every(call, Effect::Slow)
+    }
+
+    /// `call` takes `time` once made, as a boot or a node's clear that takes seconds.
+    pub(in crate::testbed) const fn lasting(call: Call, time: Duration) -> Self {
+        Self::every(call, Effect::Lasts(time))
+    }
+
+    /// `call` never ends once made.
+    pub(in crate::testbed) const fn pending(call: Call) -> Self {
+        Self::every(call, Effect::Pending)
+    }
+
+    /// The same, for the `n`th occurrence of its call alone, counted from 1.
+    pub(in crate::testbed) const fn nth(self, n: usize) -> Self {
+        let Some(n) = NonZeroUsize::new(n) else {
+            panic!("occurrences count from 1");
+        };
+        Self {
+            occurrence: Occurrence::Nth(n),
+            ..self
+        }
+    }
+}
+
+/// The calls of every port fake, each with the time it came, and the rules for some of them. Its
+/// clones share it.
+#[derive(Debug, Clone, Default)]
+pub(in crate::testbed) struct CallLog {
+    calls: Arc<Mutex<Vec<(Instant, Call)>>>,
+    rules: Arc<Vec<Rule>>,
+}
+
+impl CallLog {
+    /// A log whose calls `rules` are for become what they say; the others are made at once, and
+    /// succeed.
+    pub(in crate::testbed) fn with(rules: impl IntoIterator<Item = Rule>) -> Self {
+        Self {
+            calls: Arc::default(),
+            rules: Arc::new(rules.into_iter().collect()),
+        }
+    }
+
+    /// The calls so far.
+    pub(in crate::testbed) fn calls(&self) -> Vec<Call> {
+        self.locked().iter().map(|&(_, call)| call).collect()
+    }
+
+    /// The calls so far, each with the time it came.
+    pub(in crate::testbed) fn timed_calls(&self) -> Vec<(Instant, Call)> {
+        self.locked().clone()
+    }
+
+    /// Makes `call` when the future first runs, as a real port acts only then: of calls made
+    /// together, those not waited for are never made. As the rules for this occurrence of it say,
+    /// it waits a few turns first, takes its time, never ends, or fails.
+    pub(super) fn call(
+        &self,
+        call: Call,
+    ) -> impl Future<Output = Result<(), PortError>> + Send + use<> {
+        let log = self.clone();
+        async move {
+            let coming = log.made(call).saturating_add(1);
+            if log
+                .effects(call, coming)
+                .any(|effect| effect == Effect::Slow)
+            {
+                for _ in 0..SLOW_YIELDS {
+                    tokio::task::yield_now().await;
+                }
+            }
+            let nth = log.record(call);
+            let (mut fails, mut lasts, mut pending) = (false, None, false);
+            for effect in log.effects(call, nth) {
+                match effect {
+                    Effect::Fail => fails = true,
+                    Effect::Slow => {}
+                    Effect::Lasts(time) => lasts = Some(time),
+                    Effect::Pending => pending = true,
+                }
+            }
+            if let Some(time) = lasts {
+                tokio::time::sleep(time).await;
+            }
+            if pending {
+                future::pending::<()>().await;
+            }
+            if fails {
+                return Err(PortError::Refused(io::Error::other(format!(
+                    "{call:?} fails"
+                ))));
+            }
+            Ok(())
+        }
+    }
+
+    /// The same, answering `value` once made.
+    pub(super) fn answer<T: Send>(
+        &self,
+        call: Call,
+        value: T,
+    ) -> impl Future<Output = Result<T, PortError>> + Send + use<T> {
+        let made = self.call(call);
+        async move { made.await.map(|()| value) }
+    }
+
+    fn locked(&self) -> MutexGuard<'_, Vec<(Instant, Call)>> {
+        self.calls.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many times `call` was made.
+    fn made(&self, call: Call) -> usize {
+        self.locked().iter().filter(|&&(_, c)| c == call).count()
+    }
+
+    /// Records `call` now; returns which occurrence of it this is.
+    fn record(&self, call: Call) -> usize {
+        let mut calls = self.locked();
+        calls.push((Instant::now(), call));
+        calls.iter().filter(|&&(_, c)| c == call).count()
+    }
+
+    /// What the rules make of the `nth` occurrence of `call`.
+    fn effects(&self, call: Call, nth: usize) -> impl Iterator<Item = Effect> + '_ {
+        self.rules
+            .iter()
+            .filter(move |rule| rule.call == call && rule.occurrence.includes(nth))
+            .map(|rule| rule.effect)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures::FutureExt as _;
+
+    use super::*;
+
+    fn node(n: u8) -> NodeId {
+        NodeId::new(n).expect("test node ID")
+    }
+
+    #[test]
+    fn a_rule_for_the_nth_occurrence_of_a_call_leaves_the_others_and_other_calls_alone() {
+        let boot = |n| Call::BootContainer(node(n));
+        let log = CallLog::with([Rule::fail(boot(4)).nth(2), Rule::fail(boot(7))]);
+        let made: Vec<bool> = [boot(4), boot(7), boot(4), boot(4), boot(1)]
+            .into_iter()
+            .map(|call| {
+                let made = log.call(call).now_or_never().expect("made at once");
+                made.is_ok()
+            })
+            .collect();
+        assert_eq!(made, [true, false, false, true, true]);
+        assert_eq!(log.calls(), [boot(4), boot(7), boot(4), boot(4), boot(1)]);
+    }
+
+    #[test]
+    fn a_call_is_made_when_its_future_first_runs_and_one_never_run_is_never_made() {
+        let log = CallLog::default();
+        let never = log.call(Call::StopMedium);
+        let made = log.call(Call::StartMedium(2));
+        assert_eq!(log.calls(), []);
+        made.now_or_never().expect("made at once").expect("made");
+        drop(never);
+        assert_eq!(log.calls(), [Call::StartMedium(2)]);
+    }
+}

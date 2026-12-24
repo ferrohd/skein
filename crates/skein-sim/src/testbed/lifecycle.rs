@@ -21,6 +21,10 @@
 //! in its ledger, and its removal gives each back to the operation that undoes it. So a removal
 //! undoes exactly what was done: a medium that refused to start is not stopped, and a container
 //! whose files were never written is not removed.
+//!
+//! A setup, a removal and `clean` each run in a span of their own (`up`, `down` or `rollback`,
+//! `clean`), each node's part of a setup in one with the node (`node`), and each step in one with
+//! what it does and what it acts on (`step`), so what a port logs names them.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -37,7 +41,7 @@ use skein_sim_model::link::CardMax;
 use skein_sim_model::scenario::Timeline;
 use thiserror::Error;
 use tokio::time::Instant;
-use tracing::{debug, error, info, warn};
+use tracing::{Instrument as _, Span, debug, error, info, info_span, instrument, warn};
 
 use super::air::LinkUpdates;
 use super::events::{EventLog, PlayError, Targets, play};
@@ -45,26 +49,26 @@ use super::lock::RunLock;
 use super::netns::{NetnsFd, PlacedVeth};
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
-    Air as _, Containers, Links, Medium, MediumLeftover, MediumWatch, Namespaces, PortError, Radar,
-    Radios,
+    Air as _, Containers, LeftoverContainers, LeftoverMedium, LeftoverNamespaces, Links, Medium,
+    MediumLeftover, MediumWatch, Namespaces, PortError, PortSet, Prepared, Radios,
 };
 use super::wmediumd::WmediumdConfig;
 
-/// The systems the testbed drives.
+/// The systems the testbed drives, of the port set `P`.
 #[derive(Debug)]
-pub(crate) struct Ports<R, N, L, M, C, D> {
+pub(crate) struct Ports<P: PortSet> {
     /// hwsim radios.
-    pub(crate) radios: R,
+    pub(crate) radios: P::Radios,
     /// Network namespaces.
-    pub(crate) namespaces: N,
+    pub(crate) namespaces: P::Namespaces,
     /// Network interfaces.
-    pub(crate) links: L,
+    pub(crate) links: P::Links,
     /// The medium: wmediumd.
-    pub(crate) medium: M,
+    pub(crate) medium: P::Medium,
     /// The nodes' containers.
-    pub(crate) containers: C,
+    pub(crate) containers: P::Containers,
     /// The radios' radar.
-    pub(crate) radar: D,
+    pub(crate) radar: P::Radar,
 }
 
 /// A testbed that is up: the medium runs with every link set, every node's namespaces, radios and
@@ -73,11 +77,11 @@ pub(crate) struct Ports<R, N, L, M, C, D> {
 /// stays until `skein-sim clean` removes it.
 #[derive(Debug)]
 #[must_use = "the testbed stays up until `down` removes it"]
-pub(crate) struct Up<'l, R, N, L, M: Medium, C: Containers, D> {
+pub(crate) struct Up<'l, P: PortSet> {
     /// Held, not read: one run per simhost (ADR-093 item 5).
     _lock: &'l RunLock,
-    ports: Ports<R, N, L, M, C, D>,
-    built: Built<M::Started, C::Prepared>,
+    ports: Ports<P>,
+    built: Built<P>,
     /// Completes if the medium stops.
     medium: MediumWatch,
     /// The nodes, which a power-on builds again.
@@ -98,10 +102,10 @@ pub(crate) struct Script {
 /// What a setup built after its medium started, in order: what each step returned, which its undo
 /// takes back. The radios are the radios port's own, which destroys them all.
 #[derive(Debug)]
-struct Built<S, P> {
-    medium: S,
+struct Built<P: PortSet> {
+    medium: <P::Medium as Medium>::Started,
     namespaces: Vec<NetnsFd>,
-    containers: Vec<(NodeId, P)>,
+    containers: Vec<(NodeId, Prepared<P>)>,
 }
 
 /// Logs an error when dropped: part of an [`Up`], which only [`Up::down`] lets go of it quietly.
@@ -128,20 +132,19 @@ impl Drop for NotDown {
 /// # Cancel safety
 /// Not cancel-safe: a setup dropped half way leaves what it built (but the radios, which go with
 /// the radios port's sockets) until `skein-sim clean` removes it. `skein-sim run` never drops one.
-pub(crate) async fn up<'l, R, N, L, M, C, D>(
+#[instrument(name = "up", skip_all, fields(nodes = plan.nodes().len()))]
+pub(crate) async fn up<'l, P: PortSet>(
     lock: &'l RunLock,
     plan: &Plan,
-    mut ports: Ports<R, N, L, M, C, D>,
-) -> Result<(Up<'l, R, N, L, M, C, D>, Script), SetupFailed>
-where
-    R: Radios + Send,
-    N: Namespaces + Send,
-    L: Links + Send,
-    M: Medium + Send,
-    C: Containers + Sync,
-    D: Radar + Send,
-{
-    let (started, watch) = match ports.medium.start(&WmediumdConfig::of(plan)).await {
+    mut ports: Ports<P>,
+) -> Result<(Up<'l, P>, Script), SetupFailed> {
+    let config = WmediumdConfig::of(plan);
+    let started = ports
+        .medium
+        .start(&config)
+        .instrument(Step::StartMedium.span())
+        .await;
+    let (started, watch) = match started {
         Ok(started) => started,
         // A start is all or nothing: there is nothing to undo.
         Err(source) => {
@@ -171,11 +174,7 @@ where
         if let Err((step, source)) =
             build_node(node, &mut ports, &mut built.namespaces, &mut radios).await
         {
-            return Err(SetupFailed {
-                step,
-                source,
-                rollback: remove(ports, built).await,
-            });
+            return Err(undo(step, source, ports, built).await);
         }
         debug!(node = %node.id(), "node built");
     }
@@ -185,22 +184,19 @@ where
             .map_or(CardMax::Unknown, |&level| CardMax::Reported(level))
     }));
     let initial = links.changes_at(Duration::ZERO);
-    if let Err(source) = built.medium.set(&initial).await {
-        return Err(SetupFailed {
-            step: Step::SetLinks,
-            source,
-            rollback: remove(ports, built).await,
-        });
+    let set = built
+        .medium
+        .set(&initial)
+        .instrument(Step::SetLinks.span())
+        .await;
+    if let Err(source) = set {
+        return Err(undo(Step::SetLinks, source, ports, built).await);
     }
     info!(links = initial.len(), "links set");
     if let Err((step, source)) =
         prepare_and_boot(plan, &ports.containers, &mut built.containers).await
     {
-        return Err(SetupFailed {
-            step,
-            source,
-            rollback: remove(ports, built).await,
-        });
+        return Err(undo(step, source, ports, built).await);
     }
     info!(nodes = plan.nodes().len(), "testbed up");
     let up = Up {
@@ -218,6 +214,23 @@ where
     Ok((up, script))
 }
 
+/// The failure of `step`, once what `built` holds is removed.
+async fn undo<P: PortSet>(
+    step: Step,
+    source: PortError,
+    ports: Ports<P>,
+    built: Built<P>,
+) -> SetupFailed {
+    let rollback = remove(ports, built)
+        .instrument(info_span!("rollback"))
+        .await;
+    SetupFailed {
+        step,
+        source,
+        rollback,
+    }
+}
+
 /// The radios whose `card_max` is read, with the frequency of each, and the levels read so far.
 struct RadioCards<'a> {
     channels: &'a BTreeMap<Radio, Khz>,
@@ -226,17 +239,13 @@ struct RadioCards<'a> {
 
 /// Builds one node, recording each namespace it makes in `namespaces`, the node's own first, and
 /// each `card_max` it reads in `radios`.
-async fn build_node<R, N, L, M, C, D>(
+#[instrument(name = "node", skip_all, fields(node = %node.id()))]
+async fn build_node<P: PortSet>(
     node: &NodeBed,
-    ports: &mut Ports<R, N, L, M, C, D>,
+    ports: &mut Ports<P>,
     namespaces: &mut Vec<NetnsFd>,
     radios: &mut RadioCards<'_>,
-) -> Result<(), (Step, PortError)>
-where
-    R: Radios + Send,
-    N: Namespaces + Send,
-    L: Links + Send,
-{
+) -> Result<(), (Step, PortError)> {
     let own = add_namespace(&mut ports.namespaces, node.netns()).await?;
     let eud = match node.eud_link() {
         None => None,
@@ -255,52 +264,64 @@ where
 }
 
 /// Makes the namespace `netns`.
-async fn add_namespace<N: Namespaces + Send>(
+async fn add_namespace<N: Namespaces>(
     port: &mut N,
     netns: Netns,
 ) -> Result<NetnsFd, (Step, PortError)> {
+    let step = Step::AddNamespace(netns);
     port.add(netns)
+        .instrument(step.span())
         .await
-        .map_err(|e| (Step::AddNamespace(netns), e))
+        .map_err(|e| (step, e))
 }
 
 /// Gives a node whose namespaces exist its radios, moved into `own` once the `card_max` of those
 /// in `radios` is read, and its EUD link to `eud`.
-async fn fill_node<R, N, L, M, C, D>(
+async fn fill_node<P: PortSet>(
     node: &NodeBed,
-    ports: &mut Ports<R, N, L, M, C, D>,
+    ports: &Ports<P>,
     own: &NetnsFd,
     eud: Option<&(EudVeth, NetnsFd)>,
     radios: &mut RadioCards<'_>,
-) -> Result<(), (Step, PortError)>
-where
-    R: Radios + Send,
-    L: Links + Send,
-{
+) -> Result<(), (Step, PortError)> {
     for radio in node.radios() {
+        let creating = Step::CreateRadio(radio);
         let created = ports
             .radios
             .create(radio)
+            .instrument(creating.span())
             .await
-            .map_err(|e| (Step::CreateRadio(radio), e))?;
+            .map_err(|e| (creating, e))?;
         // A band that is down has no channel, and its radio no link.
         if let Some(&frequency) = radios.channels.get(&radio) {
+            let reading = Step::ReadCardMax(radio);
             let level = ports
                 .radios
                 .card_max(&created, frequency)
+                .instrument(reading.span())
                 .await
-                .map_err(|e| (Step::ReadCardMax(radio), e))?;
+                .map_err(|e| (reading, e))?;
             info!(%radio, mhz = %frequency, card_max = %level, "card_max");
             radios.cards.insert(radio, level);
         }
-        let moving = |e: PortError| (Step::MoveRadio(radio), e);
-        let placed = own.place(created).map_err(|e| moving(e.into()))?;
-        ports.radios.move_to(placed).await.map_err(moving)?;
+        let moving = Step::MoveRadio(radio);
+        let placed = own.place(created).map_err(|e| (moving, e.into()))?;
+        ports
+            .radios
+            .move_to(placed)
+            .instrument(moving.span())
+            .await
+            .map_err(|e| (moving, e))?;
     }
     if let Some((link, netns)) = eud {
-        let adding = |e: PortError| (Step::AddEudLink(node.id()), e);
-        let placed = PlacedVeth::new(*link, own, netns).map_err(|e| adding(e.into()))?;
-        ports.links.add_eud_link(placed).await.map_err(adding)?;
+        let adding = Step::AddEudLink(node.id());
+        let placed = PlacedVeth::new(*link, own, netns).map_err(|e| (adding, e.into()))?;
+        ports
+            .links
+            .add_eud_link(placed)
+            .instrument(adding.span())
+            .await
+            .map_err(|e| (adding, e))?;
     }
     Ok(())
 }
@@ -315,7 +336,8 @@ async fn prepare_and_boot<C: Containers + Sync>(
 ) -> Result<(), (Step, PortError)> {
     let preparing = plan.containers().map(|container| async move {
         let node = container.node();
-        (node, port.prepare(container).await)
+        let span = Step::PrepareContainer(node).span();
+        (node, port.prepare(container).instrument(span).await)
     });
     let mut failed = None;
     for (node, result) in join_all(preparing).await {
@@ -334,22 +356,16 @@ async fn prepare_and_boot<C: Containers + Sync>(
         return Err(failed);
     }
     let boots = prepared.iter().map(|(node, container)| async move {
+        let step = Step::BootContainer(*node);
         port.boot(container)
+            .instrument(step.span())
             .await
-            .map_err(|e| (Step::BootContainer(*node), e))
+            .map_err(|e| (step, e))
     });
     try_join_all(boots).await.map(drop)
 }
 
-impl<R, N, L, M, C, D> Up<'_, R, N, L, M, C, D>
-where
-    R: Radios + Send + Sync,
-    N: Namespaces + Send,
-    L: Links + Send + Sync,
-    M: Medium + Send,
-    C: Containers + Sync,
-    D: Radar + Send,
-{
+impl<P: PortSet> Up<'_, P> {
     /// What completes if the medium stops while the testbed is up, and the play of `script` from
     /// `start`, the run's t = 0 (ADR-105): the links following the nodes and the events at their
     /// times, each written into `log`, which returns only if an update, an event or a row fails
@@ -375,7 +391,7 @@ where
             nodes,
             ..
         } = self;
-        let targets = Targets {
+        let targets: Targets<'_, P> = Targets {
             radios: &ports.radios,
             links: &ports.links,
             radar: &mut ports.radar,
@@ -398,6 +414,7 @@ where
     /// # Cancel safety
     /// Not cancel-safe: a removal dropped half way leaves the rest until `skein-sim clean` removes
     /// it.
+    #[instrument(name = "down", skip_all)]
     pub(crate) async fn down(self) -> Result<(), TeardownFailed> {
         let Self {
             _lock,
@@ -422,16 +439,7 @@ where
 
 /// Removes what `built` holds: its containers at once, then the radios, then its namespaces in
 /// reverse, then its medium; returns the steps that failed.
-async fn remove<R, N, L, M, C, D>(
-    ports: Ports<R, N, L, M, C, D>,
-    built: Built<M::Started, C::Prepared>,
-) -> Vec<RemovalFailed>
-where
-    R: Radios + Send,
-    N: Namespaces + Send,
-    M: Medium + Send,
-    C: Containers + Sync,
-{
+async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFailed> {
     let Ports {
         radios,
         namespaces: mut port,
@@ -445,10 +453,12 @@ where
         .containers
         .into_iter()
         .map(|(node, container)| async move {
+            let step = Removal::Container(node);
             containers
                 .remove(container)
+                .instrument(step.span())
                 .await
-                .map_err(|e| (Removal::Container(node), e))
+                .map_err(|e| (step, e))
         });
     let mut failures: Vec<RemovalFailed> = join_all(removals)
         .await
@@ -456,23 +466,19 @@ where
         .filter_map(Result::err)
         .map(RemovalFailed::from)
         .collect();
-    if let Err(source) = radios.destroy_all().await {
-        failures.push(RemovalFailed {
-            step: Removal::Radios,
-            source,
-        });
+    let step = Removal::Radios;
+    if let Err(source) = radios.destroy_all().instrument(step.span()).await {
+        failures.push(RemovalFailed { step, source });
     }
     for netns in built.namespaces.into_iter().rev() {
         let step = Removal::Namespace(netns.netns());
-        if let Err(source) = port.delete(netns).await {
+        if let Err(source) = port.delete(netns).instrument(step.span()).await {
             failures.push(RemovalFailed { step, source });
         }
     }
-    if let Err(source) = medium.stop(built.medium).await {
-        failures.push(RemovalFailed {
-            step: Removal::Medium,
-            source,
-        });
+    let step = Removal::Medium;
+    if let Err(source) = medium.stop(built.medium).instrument(step.span()).await {
+        failures.push(RemovalFailed { step, source });
     }
     failures
 }
@@ -495,6 +501,7 @@ pub struct Leftovers {
 /// # Errors
 /// [`CleanFailed`] if the containers or the namespaces cannot be listed, or with every leftover that
 /// could not be removed.
+#[instrument(name = "clean", skip_all)]
 pub(crate) async fn clean<C, N, M>(
     _lock: &RunLock,
     containers: &C,
@@ -502,9 +509,9 @@ pub(crate) async fn clean<C, N, M>(
     medium: &mut M,
 ) -> Result<Leftovers, CleanFailed>
 where
-    C: Containers + Sync,
-    N: Namespaces + Send,
-    M: Medium + Send,
+    C: LeftoverContainers + Sync,
+    N: LeftoverNamespaces,
+    M: LeftoverMedium,
 {
     // Both listed before anything is removed, so a listing that fails loses no removal's failure.
     let left_containers = containers
@@ -517,10 +524,12 @@ where
         .map_err(CleanFailed::ListNamespaces)?;
     let removals = left_containers.iter().map(|&node| async move {
         warn!(%node, "removing a container an earlier run left");
+        let step = Removal::Container(node);
         containers
             .remove_leftover(node)
+            .instrument(step.span())
             .await
-            .map_err(|e| (Removal::Container(node), e))
+            .map_err(|e| (step, e))
     });
     let mut failures: Vec<RemovalFailed> = join_all(removals)
         .await
@@ -530,20 +539,20 @@ where
         .collect();
     for &netns in &leftovers {
         warn!(%netns, "removing a namespace an earlier run left");
-        if let Err(source) = namespaces.delete_leftover(netns).await {
-            failures.push(RemovalFailed {
-                step: Removal::Namespace(netns),
-                source,
-            });
+        let step = Removal::Namespace(netns);
+        let deleted = namespaces
+            .delete_leftover(netns)
+            .instrument(step.span())
+            .await;
+        if let Err(source) = deleted {
+            failures.push(RemovalFailed { step, source });
         }
     }
-    let medium = match medium.clean().await {
+    let step = Removal::Medium;
+    let medium = match medium.clean().instrument(step.span()).await {
         Ok(medium) => medium,
         Err(source) => {
-            let failed = RemovalFailed {
-                step: Removal::Medium,
-                source,
-            };
+            let failed = RemovalFailed { step, source };
             return Err(CleanFailed::Remove(NonEmpty::from_vec_push(
                 failures, failed,
             )));
@@ -582,6 +591,38 @@ pub(crate) enum Step {
     BootContainer(NodeId),
 }
 
+impl Step {
+    /// Stable, low-cardinality label for logs and metrics: what the step does.
+    const fn kind(self) -> &'static str {
+        match self {
+            Self::StartMedium => "start-medium",
+            Self::AddNamespace(_) => "add-namespace",
+            Self::CreateRadio(_) => "create-radio",
+            Self::ReadCardMax(_) => "read-card-max",
+            Self::MoveRadio(_) => "move-radio",
+            Self::AddEudLink(_) => "add-eud-link",
+            Self::SetLinks => "set-links",
+            Self::PrepareContainer(_) => "prepare-container",
+            Self::BootContainer(_) => "boot-container",
+        }
+    }
+
+    /// The span it runs in: what it does, and what it acts on.
+    fn span(self) -> Span {
+        let kind = self.kind();
+        match self {
+            Self::StartMedium | Self::SetLinks => info_span!("step", %kind),
+            Self::AddNamespace(netns) => info_span!("step", %kind, %netns),
+            Self::CreateRadio(radio) | Self::ReadCardMax(radio) | Self::MoveRadio(radio) => {
+                info_span!("step", %kind, %radio)
+            }
+            Self::AddEudLink(node) | Self::PrepareContainer(node) | Self::BootContainer(node) => {
+                info_span!("step", %kind, %node)
+            }
+        }
+    }
+}
+
 impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -613,6 +654,28 @@ pub enum Removal {
     Namespace(Netns),
     /// Stopping the medium.
     Medium,
+}
+
+impl Removal {
+    /// Stable, low-cardinality label for logs and metrics: what the step does.
+    const fn kind(self) -> &'static str {
+        match self {
+            Self::Container(_) => "remove-container",
+            Self::Radios => "destroy-radios",
+            Self::Namespace(_) => "remove-namespace",
+            Self::Medium => "stop-medium",
+        }
+    }
+
+    /// The span it runs in: what it does, and what it acts on.
+    fn span(self) -> Span {
+        let kind = self.kind();
+        match self {
+            Self::Container(node) => info_span!("step", %kind, %node),
+            Self::Radios | Self::Medium => info_span!("step", %kind),
+            Self::Namespace(netns) => info_span!("step", %kind, %netns),
+        }
+    }
 }
 
 impl fmt::Display for Removal {
@@ -647,12 +710,7 @@ impl RemovalFailed {
     /// Stable, low-cardinality label for logs and metrics: the step.
     #[must_use]
     pub(crate) const fn kind(&self) -> &'static str {
-        match self.step {
-            Removal::Container(_) => "remove-container",
-            Removal::Radios => "destroy-radios",
-            Removal::Namespace(_) => "remove-namespace",
-            Removal::Medium => "stop-medium",
-        }
+        self.step.kind()
     }
 }
 
@@ -709,20 +767,10 @@ impl CleanFailed {
 }
 
 impl SetupFailed {
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label for logs and metrics: the step.
     #[must_use]
     pub(crate) const fn kind(&self) -> &'static str {
-        match self.step {
-            Step::StartMedium => "start-medium",
-            Step::AddNamespace(_) => "add-namespace",
-            Step::CreateRadio(_) => "create-radio",
-            Step::ReadCardMax(_) => "read-card-max",
-            Step::MoveRadio(_) => "move-radio",
-            Step::AddEudLink(_) => "add-eud-link",
-            Step::SetLinks => "set-links",
-            Step::PrepareContainer(_) => "prepare-container",
-            Step::BootContainer(_) => "boot-container",
-        }
+        self.step.kind()
     }
 }
 

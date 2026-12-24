@@ -1,11 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The systems the testbed drives, one trait each (AGENTS.md: external systems behind ports): hwsim
-//! and nl80211 for radios, the namespace files for network namespaces, rtnetlink for links,
-//! wmediumd for the medium and, once started, its links' SNRs ([`Air`]), NixOS's containers for
-//! the nodes, hwsim's debugfs for radar ([`Radar`]), and sockets in the namespaces for the flows
-//! ([`Sockets`]).
+//! The systems the testbed drives, one trait per system and consumer (AGENTS.md: external systems
+//! behind ports): hwsim and nl80211 for radios, the namespace files for network namespaces,
+//! rtnetlink for links, wmediumd for the medium and, once started, its links' SNRs ([`Air`]), NixOS's
+//! containers for the nodes, hwsim's debugfs for radar ([`Radar`]), and sockets in the namespaces
+//! for the flows ([`Sockets`]).
+//!
+//! Each system's consumers are the setup and its teardown ([`Radios`], [`Namespaces`], [`Links`],
+//! [`Medium`], [`Containers`]), the play of a run's events ([`RadioPower`], [`LinkEvents`],
+//! [`ContainerPower`], [`Radar`]) and `clean`, which removes what an earlier run left
+//! ([`LeftoverNamespaces`], [`LeftoverMedium`], [`LeftoverContainers`]). A play trait that acts on
+//! what the setup made extends the setup's, whose proof it takes. A testbed's ports are one
+//! [`PortSet`].
 //!
 //! Each operation that builds is all or nothing, and returns what only it makes: a started medium,
 //! a namespace held open ([`NetnsFd`]), a created radio, a prepared container. The operation that
@@ -33,8 +40,30 @@ use super::traffic::Endpoint;
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, WserverError};
 
-/// hwsim radios (generic netlink: `MAC80211_HWSIM`, `nl80211`). Its methods take `&self`, so the
-/// play destroys and makes nodes' radios while it goes on (ADR-108 item 7).
+/// The ports of a testbed, one type per system: what a setup builds with, its play acts on and its
+/// teardown removes ([`Ports`](super::lifecycle::Ports)). simhost's are the kernel's and systemd's
+/// ([`Simhost`](super::session::Simhost)); the tests' are fakes.
+pub(crate) trait PortSet {
+    /// hwsim radios: made by the setup, destroyed by its teardown and at a power-off.
+    type Radios: RadioPower + fmt::Debug + Send + Sync;
+    /// Network namespaces.
+    type Namespaces: Namespaces + fmt::Debug + Send;
+    /// Network interfaces: the EUD links, made by the setup and set by the play.
+    type Links: Links + LinkEvents + fmt::Debug + Send + Sync;
+    /// The medium.
+    type Medium: Medium + fmt::Debug + Send;
+    /// The nodes' containers: prepared and booted by the setup, powered by the play.
+    type Containers: ContainerPower + fmt::Debug + Sync;
+    /// The radios' radar.
+    type Radar: Radar + fmt::Debug + Send;
+}
+
+/// What the containers port of the port set `P` prepares.
+pub(crate) type Prepared<P> = <<P as PortSet>::Containers as Containers>::Prepared;
+
+/// hwsim radios as the setup makes them and its teardown destroys them (generic netlink:
+/// `MAC80211_HWSIM`, `nl80211`); a power-on makes a node's again as the setup did. Its methods take
+/// `&self`, so the play makes nodes' radios while it goes on (ADR-108 item 7).
 pub(crate) trait Radios {
     /// A radio [`Self::create`] made, which [`Self::move_to`] takes: it goes in its node's
     /// namespace.
@@ -58,23 +87,30 @@ pub(crate) trait Radios {
         radio: Placed<'_, Self::Created>,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 
-    /// Destroys the radios this port created for `node`, wherever they are, as a power-off does
-    /// (ADR-108): a node's radios die with a socket of its own; then they can be created again.
-    fn destroy(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send;
-
     /// Destroys every radio this port created, wherever it is: the undo of every
     /// [`Self::create`], one that failed half way too.
     fn destroy_all(self) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
-/// Named network namespaces.
+/// A node's radios at its power-off during the play (ADR-108); its power-on makes them again with
+/// [`Radios::create`] and [`Radios::move_to`], as the setup did.
+pub(crate) trait RadioPower: Radios {
+    /// Destroys the radios this port created for `node`, wherever they are, as a power-off does
+    /// (ADR-108): a node's radios die with a socket of its own; then they can be created again.
+    fn destroy(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send;
+}
+
+/// Named network namespaces, as the setup makes them and its teardown removes them.
 pub(crate) trait Namespaces {
     /// Creates a namespace and holds it open.
     fn add(&mut self, netns: Netns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send;
 
     /// Removes a namespace [`Self::add`] made; the interfaces in it go with it.
     fn delete(&mut self, netns: NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send;
+}
 
+/// The network namespaces an earlier run left, which `clean` removes.
+pub(crate) trait LeftoverNamespaces {
     /// The namespaces of skein-sim's names that exist.
     fn list(&mut self) -> impl Future<Output = Result<Vec<Netns>, PortError>> + Send;
 
@@ -85,15 +121,19 @@ pub(crate) trait Namespaces {
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
-/// Network interfaces (rtnetlink). Its methods take `&self`, so the play clears a node's namespace
-/// while it goes on (ADR-108 item 7).
+/// Network interfaces (rtnetlink) as the setup makes them: the nodes' EUD links.
 pub(crate) trait Links {
     /// Creates a node's EUD link: a veth pair, each end in its namespace.
     fn add_eud_link(
         &self,
         link: PlacedVeth<'_>,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
+}
 
+/// Network interfaces (rtnetlink) during the play: EUDs plugged in or out, and nodes' namespaces at
+/// their power-off. Its methods take `&self`, so the play clears a node's namespace while it goes
+/// on (ADR-108 item 7).
+pub(crate) trait LinkEvents {
     /// Brings a veth end that exists up or down, as [`VethEnd::state`] says, in its namespace: an
     /// EUD plugged in or out (`eud_attach`, `eud_detach`), a node's EUD port at its power-off.
     fn set_state(
@@ -111,7 +151,8 @@ pub(crate) trait Links {
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
-/// The medium between the radios: wmediumd (08 §2.3).
+/// The medium between the radios, wmediumd (08 §2.3), as the setup starts it and its teardown stops
+/// it.
 pub(crate) trait Medium {
     /// A medium [`Self::start`] started, which [`Self::stop`] takes; its links are its [`Air`].
     type Started: Air + fmt::Debug + Send;
@@ -128,7 +169,10 @@ pub(crate) trait Medium {
         &mut self,
         started: Self::Started,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
+}
 
+/// The medium an earlier run left, which `clean` stops.
+pub(crate) trait LeftoverMedium {
     /// Stops a medium an earlier run left running and removes its configuration.
     fn clean(&mut self) -> impl Future<Output = Result<MediumLeftover, PortError>> + Send;
 }
@@ -150,8 +194,9 @@ pub(crate) trait Radar {
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
-/// The nodes' containers (ADR-098). Its methods take `&self`, so the testbed prepares, boots and
-/// removes every container at once.
+/// The nodes' containers (ADR-098) as the setup prepares and boots them and its teardown removes
+/// them; a power-on boots one again as the setup did. Its methods take `&self`, so the testbed
+/// prepares, boots and removes every container at once.
 pub(crate) trait Containers {
     /// A container [`Self::prepare`] wrote the files of: [`Self::boot`] boots it, and
     /// [`Self::remove`] takes it back.
@@ -169,6 +214,17 @@ pub(crate) trait Containers {
         container: &Self::Prepared,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 
+    /// Stops a prepared container, waits until it has stopped, then removes its files. A container
+    /// that does not run is left as it is; one that does not stop keeps its files.
+    fn remove(
+        &self,
+        container: Self::Prepared,
+    ) -> impl Future<Output = Result<(), PortError>> + Send;
+}
+
+/// A node's container at its power events during the play (ADR-108), acting on what the setup
+/// prepared; a power-on boots it with [`Containers::boot`], as the setup did.
+pub(crate) trait ContainerPower: Containers {
     /// Shuts a booted container down, as `node_down` (ADR-108): its system's own shutdown, waited
     /// for. Its files stay, for its next boot.
     fn shut_down(
@@ -182,18 +238,15 @@ pub(crate) trait Containers {
         &self,
         container: &Self::Prepared,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
+}
 
-    /// Stops a prepared container, waits until it has stopped, then removes its files. A container
-    /// that does not run is left as it is; one that does not stop keeps its files.
-    fn remove(
-        &self,
-        container: Self::Prepared,
-    ) -> impl Future<Output = Result<(), PortError>> + Send;
-
+/// The containers an earlier run left, which `clean` removes. Its methods take `&self`, so `clean`
+/// removes them all at once.
+pub(crate) trait LeftoverContainers {
     /// The nodes whose containers' files exist: what an earlier run left.
     fn list(&self) -> impl Future<Output = Result<Vec<NodeId>, PortError>> + Send;
 
-    /// Removes the container an earlier run left of `node`, as [`Self::remove`] does.
+    /// Removes the container an earlier run left of `node`, as [`Containers::remove`] does.
     fn remove_leftover(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
@@ -257,7 +310,7 @@ pub(crate) trait Listener {
     fn accept(&self) -> impl Future<Output = io::Result<Self::Stream>> + Send;
 }
 
-/// What an earlier run left of its medium, which `Medium::clean` removed.
+/// What an earlier run left of its medium, which `LeftoverMedium::clean` removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediumLeftover {
     /// Nothing.
