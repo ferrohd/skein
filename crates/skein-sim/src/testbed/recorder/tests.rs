@@ -3,6 +3,7 @@
 
 //! Tests of recorders, together and on their threads.
 
+use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -217,6 +218,157 @@ impl csv::Record for Failing {
     fn write(&self, _: &mut ::csv::Writer<std::fs::File>) -> Result<(), ::csv::Error> {
         Err(::csv::Error::from(io::Error::other("the disk is full")))
     }
+}
+
+/// A runtime whose only blocking thread waits until the sender returned is dropped: a join started
+/// before then waits for it.
+fn one_blocking_thread_held() -> (tokio::runtime::Runtime, std::sync::mpsc::Sender<()>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("a runtime");
+    let (hold, released) = std::sync::mpsc::channel::<()>();
+    // The first blocking task takes the only thread; the ones after it wait in its queue.
+    drop(runtime.spawn_blocking(move || released.recv()));
+    (runtime, hold)
+}
+
+/// Waits for `recording` to fail, each wait cancelled once polled, as the hold's `select!` cancels
+/// it when the hold ends at that moment, until `joining(recording)`.
+async fn cancel_waits_until<R: Recording>(recording: &mut R, joining: impl Fn(&R) -> bool) {
+    future::poll_fn(|cx| {
+        let polled = pin!(recording.failed()).poll(cx);
+        assert!(
+            polled.is_pending(),
+            "the join waits for the blocking thread"
+        );
+        if joining(recording) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// Whether `threaded` is joining its threads.
+fn joining<E>(threaded: &Threaded<E>) -> bool {
+    match threaded.threads {
+        Threads::Running(..) => false,
+        Threads::Joining(_) => true,
+        Threads::Joined => panic!("joined while the blocking thread was held"),
+    }
+}
+
+/// Work whose rows' writer fails on the first row, and which then fails as it finds the writer
+/// gone, with its files in `dir`.
+fn writing_to_a_writer_that_goes(dir: &std::path::Path) -> Threaded<TrafficError> {
+    let (sink, writer) = csv::start::<Failing>(
+        "failing rows",
+        &[Some(FileSpec {
+            path: dir.join("rows.csv"),
+            columns: &["a"],
+        })],
+    )
+    .expect("started");
+    Threaded::spawn("writing", writer, move || async move {
+        // The writer goes once it failed on the first row; a send then fails at once, or once the
+        // writer is gone if it waits for room.
+        loop {
+            if let Err(gone) = sink.send(0, Failing).await {
+                return TrafficError::from(gone);
+            }
+        }
+    })
+    .expect("spawned")
+}
+
+#[test]
+fn a_panic_whose_wait_was_cancelled_while_joining_is_reported_by_the_stop() {
+    let (runtime, hold) = one_blocking_thread_held();
+    let stopped = runtime.block_on(async move {
+        let mut panicked = Threaded::spawn("panicking", idle_writer(), panicking).expect("spawned");
+        cancel_waits_until(&mut panicked, joining).await;
+        drop(hold);
+        panicked.stop_work().await
+    });
+    assert!(
+        matches!(&stopped, Err(TrafficError::Thread(ThreadFailure::Task(e))) if e.is_panic()),
+        "{stopped:?}"
+    );
+}
+
+#[test]
+fn a_writer_gone_whose_wait_was_cancelled_while_joining_is_reported_by_the_stop_with_its_error() {
+    let (runtime, hold) = one_blocking_thread_held();
+    let dir = tempfile::tempdir().expect("a directory");
+    let stopped = runtime.block_on(async move {
+        let mut gone = writing_to_a_writer_that_goes(dir.path());
+        cancel_waits_until(&mut gone, joining).await;
+        drop(hold);
+        gone.stop_work().await
+    });
+    assert!(matches!(stopped, Err(TrafficError::Rows(_))), "{stopped:?}");
+}
+
+#[test]
+fn a_failure_whose_wait_was_cancelled_while_joining_is_reported_by_the_next_wait() {
+    let (runtime, hold) = one_blocking_thread_held();
+    runtime.block_on(async move {
+        let mut panicked = Threaded::spawn("panicking", idle_writer(), panicking).expect("spawned");
+        cancel_waits_until(&mut panicked, joining).await;
+        // Queued after the join, it ends only once the join has.
+        let joined = tokio::task::spawn_blocking(|| ());
+        drop(hold);
+        let failed = tokio::select! {
+            biased;
+            failed = panicked.work_failed() => failed,
+            _ = joined => panic!("the threads were joined, and the failure lost"),
+        };
+        assert!(
+            matches!(&failed, TrafficError::Thread(ThreadFailure::Task(e)) if e.is_panic()),
+            "{failed:?}"
+        );
+        panicked
+            .stop_work()
+            .await
+            .expect("stopped after its failure");
+    });
+}
+
+#[test]
+fn two_recordings_report_on_their_stop_a_failure_one_was_joining_when_the_other_failed() {
+    let (runtime, hold) = one_blocking_thread_held();
+    let stopped = runtime.block_on(async move {
+        let (fail, told) = oneshot::channel::<()>();
+        let failing = Threaded::spawn("failing", idle_writer(), move || async move {
+            drop(told.await);
+            TrafficError::Thread(ThreadFailure::Runtime(io::Error::other("broken")))
+        })
+        .expect("spawned");
+        let panicked = Threaded::spawn("panicking", idle_writer(), panicking).expect("spawned");
+        let mut both = (failing, panicked);
+        cancel_waits_until(&mut both, |(_, panicked)| joining(panicked)).await;
+        fail.send(()).expect("the work waits to be told");
+        let failed = both.failed().await;
+        assert!(
+            matches!(
+                failed,
+                PlayError::Traffic(TrafficError::Thread(ThreadFailure::Runtime(_)))
+            ),
+            "the first failure: {failed:?}"
+        );
+        drop(hold);
+        both.stop().await
+    });
+    assert!(
+        matches!(
+            &stopped,
+            Err(PlayError::Traffic(TrafficError::Thread(ThreadFailure::Task(e)))) if e.is_panic()
+        ),
+        "{stopped:?}"
+    );
 }
 
 /// A problem of the tests: its kind, and its number in the test.
