@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Check regulatory-checks (S1.03; T8, T28): the verdict of every case of cases.nix on both layers (the pure functions
-of nix/lib/regulatory.nix and a full NixOS evaluation), and the frequency vectors.
+"""Check regulatory-checks (S1.03; T8, T28): the verdict of every case of cases.nix on each layer (the pure functions
+of nix/lib/regulatory.nix, the profile type alone and, for etsi, a full NixOS evaluation), and the frequency vectors.
 
 Usage: report.py <regulatory-report.json written by default.nix: {results, helpers}>
 """
@@ -22,6 +22,10 @@ def verdict(c):
         problems.append("unit: evaluation error")
     elif sorted(u["value"]) != want:
         problems.append(f"unit: failed {sorted(u['value'])}, want {want}")
+    if c["typeRejected"] and c["typesAccept"]:
+        problems.append("types: expected the profile type to reject the value")
+    elif not c["typeRejected"] and not c["typesAccept"]:
+        problems.append("types: the profile type rejects the value")
     m = c["module"]
     if m is not None:
         f = m["failed"]
@@ -48,9 +52,13 @@ def verdict(c):
 width = max(len(c["name"]) for c in report["results"])
 for c in report["results"]:
     problems = verdict(c)
-    layer = "unit" if c["module"] is None else ("unit+types" if c["typeRejected"] else "unit+module")
+    layer = "unit+types" if c["module"] is None else "unit+types+module"
+    if c["typeRejected"]:
+        expected = f"type error, checks {sorted(c['expect']) or 'pass'}"
+    else:
+        expected = sorted(c["expect"]) or "valid"
     status = "FAIL" if problems else "ok"
-    print(f"{status:4} {c['name']:{width}}  {layer:11} expect {sorted(c['expect']) or 'valid'}")
+    print(f"{status:4} {c['name']:{width}}  {layer:17} expect {expected}")
     for p in problems:
         print(f"       {p}")
     failures += bool(problems)

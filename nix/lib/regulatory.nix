@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Build-time regulatory checks (05 §4 as clarified by ADR-072). Pure functions over profile data,
-# used by the NixOS module (assertions) and by the tests in nix/tests/regulatory. These are the only
-# checks of profile data: the runtime trusts the build-checked profiles.json (ADR-076). risk:high.
+# used by the NixOS module (assertions) and by the tests in nix/tests/regulatory. With the profile
+# types (profile-types.nix, the structure), these are the only checks of profile data: the runtime
+# trusts the build-checked profiles.json (ADR-076). risk:high.
 #
 # Every check returns { id, ok, message }; a profile passes when every result is ok.
 { lib }:
@@ -46,15 +47,10 @@ let
   overlaps = a: b: a.lo < b.hi && b.lo < a.hi;
   inside = a: r: a.lo >= r.lo && a.hi <= r.hi;
 
-  # 40 MHz raster in 5 GHz (IEEE 802.11-2020 Annex E): the lower 20 MHz channel is 36 + 8k (36–140)
-  # or 149 + 8k (149–173). Pairs are [ lower, lower + 4 ]: primary below secondary (HT40+/HE40,
-  # `ht40=1` in 04 §4).
-  onRaster40 =
-    n:
-    (n >= 36 && n <= 140 && lib.mod (n - 36) 8 == 0)
-    || (n >= 149 && n <= 173 && lib.mod (n - 149) 8 == 0);
+  # The profile types (profile-types.nix) admit only 40 MHz pairs on the raster, for every profile.
+  # The eval tests also call these functions on data the types never saw; a pair that is not two
+  # integers is skipped there instead of failing to evaluate.
   wellFormedPair = p: isList p && length p == 2 && all isInt p;
-  is40MHzPair = p: wellFormedPair p && elemAt p 1 == elemAt p 0 + 4 && onRaster40 (elemAt p 0);
 
   fmtRange = r: "${toJSON r.lo}–${toJSON r.hi} MHz";
   fmtPair =
@@ -147,11 +143,9 @@ let
         "mesh5"
       ];
 
+      # The structure of allowedPairs (non-empty, no duplicates, 40 MHz pairs on the raster) is the
+      # profile type's, for every profile (profile-types.nix); A2 is the etsi policy.
       a2 = [
-        (result "A2" (pairs != [ ]) "${at "mesh5"}: allowedPairs is empty")
-        (result "A2" (
-          length (lib.unique pairs) == length pairs
-        ) "${at "mesh5"}: allowedPairs contains a pair twice (skews the chan-seq-v1 selection, A-REG-2)")
         (result "A2" (b5.widthMHz == 40) "${at "mesh5"}: width must be 40 MHz")
         (result "A2" (b5.dfs == true) "${at "mesh5"}: dfs must be true")
         (result "A2" (
@@ -166,9 +160,9 @@ let
       ]
       ++ map (
         pr:
-        result "A2" (is40MHzPair pr && inside (block5 pr) limits.etsiMesh5Band)
-          "${at "mesh5"}: pair ${fmtPair pr} must be a 40 MHz pair [ n, n + 4 ] on the 802.11 raster inside ${fmtRange limits.etsiMesh5Band}"
-      ) pairs;
+        result "A2" (inside (block5 pr) limits.etsiMesh5Band)
+          "${at "mesh5"}: pair ${fmtPair pr} must lie inside ${fmtRange limits.etsiMesh5Band}"
+      ) goodPairs;
 
       a3 = map (
         pr:
@@ -311,8 +305,6 @@ in
     block24
     block5
     overlaps
-    onRaster40
-    is40MHzPair
     checkProfile
     checkRadioDefaults
     hundredths

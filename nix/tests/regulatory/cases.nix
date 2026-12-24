@@ -6,12 +6,13 @@
 # Fields:
 #   name          unique case name
 #   profile       name the data is checked as (default "etsi"); other names exercise the checks that
-#                 apply to every profile and can only be tested on the pure functions (v1 ships etsi only)
+#                 apply to every profile and can only be tested on the pure functions and the profile
+#                 type (v1 ships etsi only)
 #   set           deep-merged into the shipped etsi profile data (lists are replaced)
 #   radio         deep-merged into the per-band node settings (skein.settings.radio.<band>, node.toml names)
 #   expect        IDs of the checks that must fail, sorted as strings ([ ] = valid)
-#   typeRejected  the NixOS option types already reject the value, before any check runs (with
-#                 expect = [ ]: a structural value no check covers)
+#   typeRejected  the profile type (and for etsi the NixOS option types) already rejects the value,
+#                 before any check runs (with expect = [ ]: a structural value no check covers)
 [
   # Valid
   {
@@ -44,60 +45,8 @@
     expect = [ ];
   }
 
-  # A2: etsi mesh5 pairs, DFS, CAC, EIRP, selection
-  {
-    name = "a2-empty-pair-list";
-    set.bands.mesh5.allowedPairs = [ ];
-    expect = [ "A2" ];
-  }
-  {
-    name = "a2-duplicate-pair";
-    set.bands.mesh5.allowedPairs = [
-      [
-        100
-        104
-      ]
-      [
-        100
-        104
-      ]
-      [
-        108
-        112
-      ]
-    ];
-    expect = [ "A2" ];
-  }
-  {
-    name = "a2-channels-not-adjacent";
-    set.bands.mesh5.allowedPairs = [
-      [
-        100
-        108
-      ]
-    ];
-    expect = [ "A2" ];
-  }
-  {
-    name = "a2-pair-off-40-mhz-raster";
-    set.bands.mesh5.allowedPairs = [
-      [
-        104
-        108
-      ]
-    ];
-    expect = [ "A2" ];
-  }
-  {
-    name = "a2-primary-above-secondary";
-    set.bands.mesh5.allowedPairs = [
-      [
-        104
-        100
-      ]
-    ];
-    expect = [ "A2" ];
-  }
+  # A2: etsi mesh5 pairs inside 5470–5725 MHz, DFS, CAC, EIRP, selection (the structure of
+  # allowedPairs is the profile type's, see "Structure" below)
   {
     name = "a2-pair-140-144-exceeds-5725";
     set.bands.mesh5.allowedPairs = [
@@ -303,6 +252,7 @@
 
   # A8: 6 GHz for every profile; 5150–5350 / 5725–5875 MHz for etsi
   {
+    # 181 is off the raster (no raster pair reaches 6 GHz), so the type rejects the pair as well.
     name = "a8-pair-reaching-6-ghz";
     set.bands.mesh5.allowedPairs = [
       [
@@ -314,6 +264,7 @@
       "A2"
       "A8"
     ];
+    typeRejected = true;
   }
   {
     name = "a8-generic-profile-may-use-5725-5875";
@@ -336,6 +287,7 @@
       ]
     ];
     expect = [ "A8" ];
+    typeRejected = true;
   }
 
   # A9, A13, A15
@@ -392,6 +344,114 @@
   }
 
   # Structure alone: no check fails, the option types refuse the value (as skein-common's parser)
+  #
+  # allowedPairs, for every profile: non-empty, no duplicates, 40 MHz pairs [ n, n + 4 ] on the
+  # raster (05 §4 conventions; owner decision on #312, item 2). The fcc cases start from its
+  # pair 149+153 (05 §6.1).
+  {
+    name = "types-empty-pair-list";
+    set.bands.mesh5.allowedPairs = [ ];
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-duplicate-pair";
+    set.bands.mesh5.allowedPairs = [
+      [
+        100
+        104
+      ]
+      [
+        100
+        104
+      ]
+      [
+        108
+        112
+      ]
+    ];
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-channels-not-adjacent";
+    set.bands.mesh5.allowedPairs = [
+      [
+        100
+        108
+      ]
+    ];
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-pair-off-40-mhz-raster";
+    set.bands.mesh5.allowedPairs = [
+      [
+        104
+        108
+      ]
+    ];
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-primary-above-secondary";
+    set.bands.mesh5.allowedPairs = [
+      [
+        104
+        100
+      ]
+    ];
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-fcc-pair-149-153";
+    profile = "fcc";
+    set.bands.mesh5.allowedPairs = [
+      [
+        149
+        153
+      ]
+    ];
+    expect = [ ];
+  }
+  {
+    name = "types-fcc-empty-pair-list";
+    profile = "fcc";
+    set.bands.mesh5.allowedPairs = [ ];
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-fcc-duplicate-pair";
+    profile = "fcc";
+    set.bands.mesh5.allowedPairs = [
+      [
+        149
+        153
+      ]
+      [
+        149
+        153
+      ]
+    ];
+    expect = [ ];
+    typeRejected = true;
+  }
+  {
+    name = "types-fcc-pair-off-40-mhz-raster";
+    profile = "fcc";
+    set.bands.mesh5.allowedPairs = [
+      [
+        153
+        157
+      ]
+    ];
+    expect = [ ];
+    typeRejected = true;
+  }
   {
     name = "types-basic-rates-empty";
     set.mesh.basicRatesMbps = [ ];
