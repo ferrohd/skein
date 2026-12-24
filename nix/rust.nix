@@ -186,6 +186,20 @@ in
         cargoTestExtraArgs = "--workspace";
       }
     );
+    # Stable rustdoc only checks that a `compile_fail,E0599` doc test fails to compile, not that it fails with E0599,
+    # so a snippet that fails for another reason (a typo, a privacy error) passes cargo-doctest. RUSTC_BOOTSTRAP=1
+    # makes rustdoc compare the codes too (#328; owner decision 2026-12-24: a check of its own, so cargo-doctest keeps
+    # the stable toolchain's behaviour, ADR-074). Only rustdoc (and the rustc it runs on each snippet) gets it, through
+    # cargo's RUSTDOC: set on the whole build, it reached build scripts too, proc-macro2's turned on an unstable feature
+    # and every dependency that uses a proc macro was rebuilt.
+    cargo-doctest-codes = craneLib.cargoDocTest (
+      strictCheckArgs
+      // {
+        pname = "skein-codes";
+        cargoTestExtraArgs = "--workspace";
+        RUSTDOC = pkgs.writeShellScript "rustdoc-codes" ''RUSTC_BOOTSTRAP=1 exec rustdoc "$@"'';
+      }
+    );
     # Links in doc comments, private items' included: a link that does not resolve, or public docs that link a private
     # item, is a rustdoc warning and fails the check (CARGO_BUILD_WARNINGS covers rustdoc too).
     cargo-doc = craneLib.cargoDoc (
