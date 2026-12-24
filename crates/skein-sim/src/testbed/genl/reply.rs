@@ -6,6 +6,10 @@
 //! What a reply lacks or holds in a form the reader does not expect is a [`ReplyError`] that names
 //! the command and the attribute.
 
+// Production code reads the kernel's replies with checked access; a test's out-of-range index is
+// its failure report.
+#![cfg_attr(not(test), warn(clippy::indexing_slicing))]
+
 use std::borrow::Cow;
 use std::fmt;
 

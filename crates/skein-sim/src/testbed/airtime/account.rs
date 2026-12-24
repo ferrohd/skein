@@ -56,36 +56,39 @@ pub(crate) struct Mismatch {
 
 /// The airtime of `frame`, sent as `transmission` says, in a BSS whose basic rates are `basic`.
 #[must_use]
-pub(crate) fn airtime(transmission: &Transmission, frame: Frame, basic: &BasicRates) -> Airtime {
-    let spectrum = transmission.spectrum;
-    let on_air = transmission.length.saturating_add(FCS);
+pub(crate) fn airtime(
+    transmission: &Transmission<'_>,
+    frame: Frame<'_>,
+    basic: &BasicRates,
+) -> Airtime {
+    let spectrum = transmission.spectrum();
+    let length = transmission.length();
+    let on_air = length.saturating_add(FCS);
     let mut cost = Airtime {
         tries: 0,
         time: Duration::ZERO,
         mismatch: None,
     };
-    for attempt in &transmission.attempts {
-        let tries = u64::from(attempt.tries.get());
-        cost.tries = cost.tries.saturating_add(tries);
-        let ppdu = attempt.rate.txtime(on_air, spectrum);
+    for attempt in transmission.attempts() {
+        let tries = attempt.tries().get();
+        cost.tries = cost.tries.saturating_add(u64::from(tries));
+        let ppdu = attempt.rate().txtime(on_air, spectrum);
         cost.time = cost
             .time
-            .saturating_add(ppdu.saturating_mul(u32::from(attempt.tries.get())));
-        let ours = attempt.rate.txtime(transmission.length, spectrum);
-        if ours != attempt.txtime && cost.mismatch.is_none() {
+            .saturating_add(ppdu.saturating_mul(u32::from(tries)));
+        let ours = attempt.rate().txtime(length, spectrum);
+        if ours != attempt.txtime() && cost.mismatch.is_none() {
             cost.mismatch = Some(Mismatch {
-                rate: attempt.rate,
-                length: transmission.length,
+                rate: attempt.rate(),
+                length,
                 ours,
-                wmediumd: attempt.txtime,
+                wmediumd: attempt.txtime(),
             });
         }
     }
-    let last = transmission.attempts.last();
-    if let (true, Outcome::Acknowledged, Some(last)) =
-        (frame.acknowledged, transmission.outcome, last)
-    {
-        let ack = last.rate.response(basic).txtime(ACK_LENGTH, spectrum);
+    if let (true, Outcome::Acknowledged) = (frame.acknowledged, transmission.outcome()) {
+        let last = transmission.attempts().last();
+        let ack = last.rate().response(basic).txtime(ACK_LENGTH, spectrum);
         cost.time = cost.time.saturating_add(sifs(spectrum)).saturating_add(ack);
     }
     cost
@@ -159,27 +162,27 @@ impl Seconds {
     /// not the run's.
     pub(crate) fn add(
         &mut self,
-        transmission: &Transmission,
+        transmission: &Transmission<'_>,
         node: Option<NodeId>,
         category: Category,
         airtime: Airtime,
     ) {
-        let Some(at) = transmission.start.checked_sub(self.start) else {
+        let Some(at) = transmission.start().checked_sub(self.start) else {
             return;
         };
-        let band = transmission.band;
+        let band = transmission.band();
         let second = at.as_secs();
         if second < self.next {
             // Late: its second is written.
             self.missed(band, 1);
-            self.missed(band, u64::from(transmission.lost));
+            self.missed(band, u64::from(transmission.lost()));
             return;
         }
         let open = self.open.entry(second).or_default();
         let totals = open.airtime.entry((band, node, category)).or_default();
         totals.frames = totals.frames.saturating_add(1);
         totals.tries = totals.tries.saturating_add(airtime.tries);
-        totals.bytes = totals.bytes.saturating_add(transmission.length);
+        totals.bytes = totals.bytes.saturating_add(transmission.length());
         totals.time = totals.time.saturating_add(airtime.time);
         let channel = open.channel(band);
         channel.frames = channel.frames.saturating_add(1);
@@ -189,7 +192,9 @@ impl Seconds {
             Share::Flood => channel.flood = channel.flood.saturating_add(airtime.time),
             Share::Rest => {}
         }
-        channel.missed = channel.missed.saturating_add(u64::from(transmission.lost));
+        channel.missed = channel
+            .missed
+            .saturating_add(u64::from(transmission.lost()));
     }
 
     /// Counts `frames` of `band` as missed, in the next second to be written.
@@ -215,6 +220,20 @@ impl Seconds {
             .last_key_value()
             .map_or(self.next, |(&last, _)| last.saturating_add(1));
         self.take_before(end)
+    }
+
+    /// The frames counted and missed in the seconds not written, every band's.
+    #[cfg(test)]
+    pub(crate) fn counted(&self) -> (u64, u64) {
+        self.open
+            .values()
+            .flat_map(|second| second.channels.values())
+            .fold((0, 0), |(frames, missed), channel| {
+                (
+                    frames.saturating_add(channel.frames),
+                    missed.saturating_add(channel.missed),
+                )
+            })
     }
 
     fn take_before(&mut self, end: u64) -> Vec<(u64, Second)> {

@@ -21,6 +21,12 @@ pub(crate) const CCMP_HEADER: usize = 8;
 const EXT_IV: u8 = 1 << 5;
 /// The Key ID's shift in its octet.
 const KEY_ID_SHIFT: u8 = 6;
+/// A packet number's bytes (12.5.3.2).
+const PN_BYTES: usize = 6;
+/// A CCM nonce's bytes (12.5.3.3.4): Nonce Flags, A2 and the PN.
+const NONCE_BYTES: usize = 13;
+/// An AES block, a counter block's bytes (RFC 3610 2.3).
+const BLOCK_BYTES: usize = 16;
 /// The counter blocks' Flags: L' = L − 1 for a 2-byte counter, and nothing else (12.5.3.3.4,
 /// RFC 3610 2.3).
 const COUNTER_FLAGS: u8 = 1;
@@ -92,13 +98,42 @@ impl KeyId {
     }
 }
 
+/// A CCMP packet number (12.5.3.2): 48 bits, PN0 the lowest byte and PN5 the highest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PacketNumber([u8; PN_BYTES]);
+
+impl PacketNumber {
+    /// The packet number of `pn`; `None` from 2^48.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn new(pn: u64) -> Option<Self> {
+        match pn.to_be_bytes() {
+            [0, 0, high @ ..] => Some(Self(high)),
+            _ => None,
+        }
+    }
+
+    /// The packet number of a CCMP header's bytes PN0 to PN5, in their order.
+    const fn of_header([pn0, pn1, pn2, pn3, pn4, pn5]: [u8; PN_BYTES]) -> Self {
+        Self([pn5, pn4, pn3, pn2, pn1, pn0])
+    }
+
+    /// Its value, below 2^48.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn get(self) -> u64 {
+        let [pn5, pn4, pn3, pn2, pn1, pn0] = self.0;
+        u64::from_be_bytes([0, 0, pn5, pn4, pn3, pn2, pn1, pn0])
+    }
+}
+
 /// A frame's CCMP header: its key's ID and its packet number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CcmpHeader {
     /// The key's ID.
     pub(crate) key_id: KeyId,
-    /// The packet number: 48 bits.
-    pub(crate) pn: u64,
+    /// The packet number.
+    pub(crate) pn: PacketNumber,
 }
 
 /// Bytes that are no CCMP header: too few, or without the Ext IV bit.
@@ -107,12 +142,13 @@ pub(crate) struct CcmpHeader {
 pub(crate) struct NoCcmpHeader;
 
 impl CcmpHeader {
-    /// The CCMP header that `bytes` start with.
+    /// The CCMP header that `bytes` start with, and the bytes after it.
     ///
     /// # Errors
     /// [`NoCcmpHeader`] for fewer than 8 bytes, or a Key ID octet without its Ext IV bit.
-    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, NoCcmpHeader> {
-        let Some(&[pn0, pn1, _, key_id, pn2, pn3, pn4, pn5]) = bytes.first_chunk::<CCMP_HEADER>()
+    pub(crate) fn parse(bytes: &[u8]) -> Result<(Self, &[u8]), NoCcmpHeader> {
+        let Some((&[pn0, pn1, _, key_id, pn2, pn3, pn4, pn5], rest)) =
+            bytes.split_first_chunk::<CCMP_HEADER>()
         else {
             return Err(NoCcmpHeader);
         };
@@ -120,10 +156,8 @@ impl CcmpHeader {
             return Err(NoCcmpHeader);
         }
         let key_id = KeyId::new(key_id >> KEY_ID_SHIFT).ok_or(NoCcmpHeader)?;
-        Ok(Self {
-            key_id,
-            pn: u64::from_be_bytes([0, 0, pn5, pn4, pn3, pn2, pn1, pn0]),
-        })
+        let pn = PacketNumber::of_header([pn0, pn1, pn2, pn3, pn4, pn5]);
+        Ok((Self { key_id, pn }, rest))
     }
 }
 
@@ -136,7 +170,30 @@ pub(crate) struct Nonce {
     /// The transmitter.
     pub(crate) transmitter: MacAddress,
     /// The packet number.
-    pub(crate) pn: u64,
+    pub(crate) pn: PacketNumber,
+}
+
+impl Nonce {
+    /// Its 13 bytes (12.5.3.3.4): Nonce Flags, A2, then the PN, PN5 first.
+    const fn bytes(self) -> [u8; NONCE_BYTES] {
+        let [a0, a1, a2, a3, a4, a5] = self.transmitter.octets();
+        let [pn5, pn4, pn3, pn2, pn1, pn0] = self.pn.0;
+        [
+            self.priority.0,
+            a0,
+            a1,
+            a2,
+            a3,
+            a4,
+            a5,
+            pn5,
+            pn4,
+            pn3,
+            pn2,
+            pn1,
+            pn0,
+        ]
+    }
 }
 
 /// A frame's priority in its nonce: a `QoS` data frame's TID (4 bits).
@@ -154,24 +211,38 @@ impl Priority {
     }
 }
 
+/// The first counter block (12.5.3.3.4): Flags, the nonce, then the counter.
+const fn counter_block(nonce: Nonce) -> [u8; BLOCK_BYTES] {
+    let [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12] = nonce.bytes();
+    let [c0, c1] = FIRST_COUNTER.to_be_bytes();
+    [
+        COUNTER_FLAGS,
+        n0,
+        n1,
+        n2,
+        n3,
+        n4,
+        n5,
+        n6,
+        n7,
+        n8,
+        n9,
+        n10,
+        n11,
+        n12,
+        c0,
+        c1,
+    ]
+}
+
 /// The plaintext of `ciphertext`, the start of a frame's data after its CCMP header, sent with
 /// `nonce` under `key`. Bytes of the MIC decrypt to nothing that means anything.
 #[must_use]
 pub(crate) fn decrypt(key: &TemporalKey, nonce: Nonce, ciphertext: &[u8]) -> Vec<u8> {
-    // The counter block (12.5.3.3.4): Flags; the nonce, of the priority, A2 and the PN's 6 bytes
-    // (PN5 first); the counter.
-    let mut counter = [0; 16];
-    let fields = [COUNTER_FLAGS, nonce.priority.0]
-        .into_iter()
-        .chain(nonce.transmitter.octets())
-        .chain(nonce.pn.to_be_bytes().into_iter().skip(2))
-        .chain(FIRST_COUNTER.to_be_bytes());
-    for (slot, byte) in counter.iter_mut().zip(fields) {
-        *slot = byte;
-    }
     let mut plaintext = ciphertext.to_vec();
     // The counter blocks' 2-byte counter never wraps: a frame's at most 2304 bytes take 144.
-    Ctr128BE::<Aes128>::new(&key.0.into(), &counter.into()).apply_keystream(&mut plaintext);
+    Ctr128BE::<Aes128>::new(&key.0.into(), &counter_block(nonce).into())
+        .apply_keystream(&mut plaintext);
     plaintext
 }
 

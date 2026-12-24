@@ -3,11 +3,14 @@
 
 //! Tests of wmediumd's records.
 
+use proptest::prelude::*;
 use skein_common::identity::{MacAddress, MacRole, NodeId};
 
 use super::*;
-use crate::testbed::airtime::phy::{GuardInterval, Mcs, Ofdm, Spectrum, Width};
-use crate::testbed::airtime::testing::{ACKED, NO_ACK, QOS_DATA, RecordBytes, broadcast, frame};
+use crate::testbed::airtime::phy::{Ofdm, Spectrum};
+use crate::testbed::airtime::testing::{
+    ACKED, NO_ACK, QOS_DATA, RecordBytes, broadcast, frame, mutated, recorded_frames,
+};
 
 fn node(n: u8) -> NodeId {
     NodeId::new(n).expect("a node ID")
@@ -31,13 +34,22 @@ fn unicast() -> RecordBytes {
 #[test]
 fn a_record_is_the_frames_start_band_transmitter_outcome_attempts_and_first_bytes() {
     let record = unicast();
-    let transmission = Transmission::parse(&record.bytes()).expect("a record");
-    let ht40 = |mcs, streams| Rate::Ht {
-        mcs: Mcs::new(mcs).expect("an MCS"),
-        streams,
-        width: Width::Mhz40,
-        guard: GuardInterval::Long,
-    };
+    let datagram = record.bytes();
+    let transmission = Transmission::parse(&datagram).expect("a record");
+    // HT40 MCS 7 of each of 2 streams, then of one.
+    let ht40 = |index| Rate::decode(index, (1 << 3) | (1 << 5), Spectrum::Ghz5).expect("HT40");
+    let attempts = vec![
+        Attempt {
+            rate: ht40(15),
+            tries: NonZeroU8::new(2).expect("tries"),
+            txtime: Duration::from_micros(92),
+        },
+        Attempt {
+            rate: ht40(7),
+            tries: NonZeroU8::MIN,
+            txtime: Duration::from_micros(132),
+        },
+    ];
     assert_eq!(
         transmission,
         Transmission {
@@ -46,20 +58,9 @@ fn a_record_is_the_frames_start_band_transmitter_outcome_attempts_and_first_byte
             spectrum: Spectrum::Ghz5,
             transmitter: node(1).mac(MacRole::Mesh5),
             outcome: Outcome::Acknowledged,
-            attempts: vec![
-                Attempt {
-                    rate: ht40(7, 2),
-                    tries: NonZeroU8::new(2).expect("tries"),
-                    txtime: Duration::from_micros(92),
-                },
-                Attempt {
-                    rate: ht40(7, 1),
-                    tries: NonZeroU8::MIN,
-                    txtime: Duration::from_micros(132),
-                },
-            ],
+            attempts: NonEmpty::try_from_vec(attempts).expect("attempts"),
             length: 1500,
-            prefix: record.prefix.clone(),
+            prefix: &record.prefix,
             lost: 3,
         }
     );
@@ -73,9 +74,9 @@ fn the_outcome_is_what_the_flags_say() {
         (NO_ACK, Outcome::NoAck),
         (NO_ACK | ACKED, Outcome::NoAck),
     ] {
-        let record = RecordBytes { flags, ..unicast() };
-        let parsed = Transmission::parse(&record.bytes()).expect("a record");
-        assert_eq!(parsed.outcome, outcome, "flags {flags:#x}");
+        let record = RecordBytes { flags, ..unicast() }.bytes();
+        let parsed = Transmission::parse(&record).expect("a record");
+        assert_eq!(parsed.outcome(), outcome, "flags {flags:#x}");
     }
 }
 
@@ -91,9 +92,10 @@ fn a_2_4_ghz_record_decodes_its_rates_on_that_band() {
             100,
         )
     };
-    let parsed = Transmission::parse(&record.bytes()).expect("a record");
-    assert_eq!(parsed.band, Band::Mesh24);
-    assert_eq!(parsed.attempts[0].rate, Rate::Ofdm(Ofdm::Mbps6));
+    let datagram = record.bytes();
+    let parsed = Transmission::parse(&datagram).expect("a record");
+    assert_eq!(parsed.band(), Band::Mesh24);
+    assert_eq!(parsed.attempts().first().rate(), Rate::Ofdm(Ofdm::Mbps6));
 }
 
 #[test]
@@ -156,6 +158,29 @@ fn a_datagram_that_is_no_record_of_a_frame_is_refused() {
             "record-short",
         ),
         (
+            "a byte past its bytes",
+            [&good[..], &[0]].concat(),
+            "record-length",
+        ),
+        (
+            "no attempt",
+            RecordBytes {
+                attempts: vec![],
+                ..unicast()
+            }
+            .bytes(),
+            "record-no-attempt",
+        ),
+        (
+            "HT at 80 MHz",
+            RecordBytes {
+                attempts: vec![(7, 1, (1 << 3) | (1 << 9), 44)],
+                ..unicast()
+            }
+            .bytes(),
+            "record-rate",
+        ),
+        (
             "513 bytes of a longer frame",
             RecordBytes {
                 length: 1500,
@@ -216,8 +241,13 @@ fn a_frame_counts_on_its_radios_band_and_goes_by_its_frequencys_rules() {
                 100,
             )
         };
-        let parsed = Transmission::parse(&record.bytes()).expect(case);
-        assert_eq!((parsed.band, parsed.spectrum), (band, spectrum), "{case}");
+        let datagram = record.bytes();
+        let parsed = Transmission::parse(&datagram).expect(case);
+        assert_eq!(
+            (parsed.band(), parsed.spectrum()),
+            (band, spectrum),
+            "{case}"
+        );
     }
 }
 
@@ -228,6 +258,83 @@ fn a_record_carries_up_to_a_frames_first_512_bytes() {
         prefix: vec![0x88; MAX_PREFIX],
         ..unicast()
     };
-    let parsed = Transmission::parse(&record.bytes()).expect("512 bytes");
-    assert_eq!(parsed.prefix.len(), 512);
+    let datagram = record.bytes();
+    let parsed = Transmission::parse(&datagram).expect("512 bytes");
+    assert_eq!(parsed.prefix().len(), 512);
+}
+
+#[test]
+fn the_longest_record_has_four_attempts_and_512_bytes_of_its_frame() {
+    let longest = RecordBytes {
+        attempts: vec![(15, 1, (1 << 3) | (1 << 5), 92); MAX_ATTEMPTS],
+        length: 1500,
+        prefix: vec![0x88; MAX_PREFIX],
+        ..unicast()
+    }
+    .bytes();
+    assert_eq!(longest.len(), MAX_RECORD);
+    let parsed = Transmission::parse(&longest).expect("the longest record");
+    assert_eq!(parsed.attempts().len(), MAX_ATTEMPTS);
+}
+
+/// A record wmediumd would send of each recorded frame: on its band, its length its bytes'.
+fn recorded_records() -> Vec<Vec<u8>> {
+    recorded_frames()
+        .into_iter()
+        .map(|prefix| {
+            let transmitter = MacAddress::new(prefix[10..16].try_into().expect("an address"));
+            let length = u16::try_from(prefix.len()).expect("a short frame");
+            RecordBytes {
+                attempts: vec![(15, 2, (1 << 3) | (1 << 5), 92), (7, 1, 1 << 3, 132)],
+                ..RecordBytes::new(transmitter, 5_000_000_123, prefix, length)
+            }
+            .bytes()
+        })
+        .collect()
+}
+
+/// What every record parsed holds, whatever it was parsed from.
+fn holds_a_frame_that_can_exist(datagram: &[u8]) -> Result<(), TestCaseError> {
+    let Ok(parsed) = Transmission::parse(datagram) else {
+        return Ok(());
+    };
+    let carried = parsed.prefix().len();
+    prop_assert!(carried <= MAX_PREFIX);
+    prop_assert!(u64::try_from(carried).is_ok_and(|carried| carried <= parsed.length()));
+    prop_assert!(parsed.attempts().len() <= MAX_ATTEMPTS);
+    prop_assert_eq!(
+        datagram.len(),
+        HEADER
+            .saturating_add(ATTEMPT.saturating_mul(parsed.attempts().len()))
+            .saturating_add(carried),
+        "its length is its header's, its attempts' and its frame bytes'"
+    );
+    prop_assert!(datagram.ends_with(parsed.prefix()));
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2048))]
+
+    #[test]
+    fn any_bytes_are_refused_or_a_frame_that_can_exist(
+        datagram in prop::collection::vec(any::<u8>(), 0..=MAX_RECORD + 1),
+    ) {
+        holds_a_frame_that_can_exist(&datagram)?;
+    }
+
+    #[test]
+    fn a_recorded_frames_record_changed_is_refused_or_a_frame_that_can_exist(
+        datagram in mutated(recorded_records(), HEADER + ATTEMPT * MAX_ATTEMPTS),
+    ) {
+        holds_a_frame_that_can_exist(&datagram)?;
+    }
+}
+
+#[test]
+fn every_recorded_frames_record_parses() {
+    for datagram in recorded_records() {
+        let parsed = Transmission::parse(&datagram).expect("a record");
+        assert_eq!(parsed.attempts().len(), 2);
+    }
 }

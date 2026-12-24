@@ -6,8 +6,8 @@
 use skein_common::identity::MacRole;
 
 use super::*;
-use crate::testbed::airtime::frame::{Kind, classify};
-use crate::testbed::airtime::payload::{self, Body, DataFrame};
+use crate::testbed::airtime::frame::{Body, Kind, classify};
+use crate::testbed::airtime::payload;
 use crate::testbed::airtime::testing::{ACKED, BEACON, QOS_DATA, RecordBytes, broadcast, frame};
 
 fn node(n: u8) -> NodeId {
@@ -19,9 +19,9 @@ fn skein() -> BasicRates {
     BasicRates::of_mbps([6, 12, 24]).expect("basic rates")
 }
 
-fn cost(record: &RecordBytes) -> (Transmission, Frame, Airtime) {
-    let transmission = Transmission::parse(&record.bytes()).expect("a record");
-    let frame = classify(&transmission.prefix).expect("a frame");
+fn cost(datagram: &[u8]) -> (Transmission<'_>, Frame<'_>, Airtime) {
+    let transmission = Transmission::parse(datagram).expect("a record");
+    let frame = classify(transmission.prefix()).expect("a frame");
     let airtime = airtime(&transmission, frame, &skein());
     (transmission, frame, airtime)
 }
@@ -87,7 +87,7 @@ fn a_frames_airtime_is_each_tries_ppdu_with_its_fcs_and_an_acknowledged_ones_ack
             296,
         ),
     ] {
-        let (_, _, airtime) = cost(&record);
+        let (_, _, airtime) = cost(&record.bytes());
         assert_eq!(
             (airtime.tries, airtime.time),
             (tries, Duration::from_micros(micros)),
@@ -98,13 +98,13 @@ fn a_frames_airtime_is_each_tries_ppdu_with_its_fcs_and_an_acknowledged_ones_ack
 
 #[test]
 fn a_txtime_that_is_not_wmediumds_is_the_first_mismatch() {
-    let (_, _, matching) = cost(&unicast(ACKED, [88, 128]));
+    let (_, _, matching) = cost(&unicast(ACKED, [88, 128]).bytes());
     assert_eq!(matching.mismatch, None);
     for (case, txtimes, ours, wmediumd) in [
         ("the last try's", [88, 132], 128, 132),
         ("both tries'", [90, 132], 88, 90),
     ] {
-        let (_, _, off) = cost(&unicast(ACKED, txtimes));
+        let (_, _, off) = cost(&unicast(ACKED, txtimes).bytes());
         let mismatch = off.mismatch.expect(case);
         assert_eq!(
             (mismatch.length, mismatch.ours, mismatch.wmediumd),
@@ -132,29 +132,31 @@ fn beacon_at(n: u8, at: Duration, lost: u32) -> RecordBytes {
 }
 
 fn add(seconds: &mut Seconds, record: &RecordBytes) {
-    let (transmission, frame, _) = cost(record);
-    add_as(seconds, record, clear_category(&transmission.prefix, frame));
+    let datagram = record.bytes();
+    let (_, frame, _) = cost(&datagram);
+    add_as(seconds, record, clear_category(frame));
 }
 
 /// Counts `record` as `category`.
 fn add_as(seconds: &mut Seconds, record: &RecordBytes, category: Category) {
-    let (transmission, _, airtime) = cost(record);
-    let node = transmission.transmitter.decode().map(|(n, _)| n);
+    let datagram = record.bytes();
+    let (transmission, _, airtime) = cost(&datagram);
+    let node = transmission.transmitter().decode().map(|(n, _)| n);
     seconds.add(&transmission, node, category, airtime);
 }
 
 /// The category of a frame in the clear, as the accounting tells it.
-fn clear_category(prefix: &[u8], frame: Frame) -> Category {
+fn clear_category(frame: Frame<'_>) -> Category {
     match frame.kind {
         Kind::Known(category) => category,
-        Kind::Data => {
-            let data = DataFrame::parse(prefix).expect("a data frame");
+        Kind::Data(data) => {
             let Body::Clear(plain) = data.body else {
                 panic!("a frame in the clear");
             };
             let carried = payload::parse(plain, data.msdus, data.mesh).expect("a plaintext");
             payload::category(carried, data.receiver)
         }
+        Kind::Unreadable(e) => panic!("{e}"),
     }
 }
 
@@ -301,15 +303,10 @@ fn the_frames_wmediumd_recorded_cost_the_airtime_worked_out_by_hand() {
             })
             .collect();
         let transmission = Transmission::parse(&datagram).expect("a record");
-        let frame = classify(&transmission.prefix).expect("a frame");
+        let frame = classify(transmission.prefix()).expect("a frame");
         let cost = airtime(&transmission, frame, &skein());
         assert_eq!(
-            (
-                clear_category(&transmission.prefix, frame),
-                cost.tries,
-                cost.time,
-                cost.mismatch
-            ),
+            (clear_category(frame), cost.tries, cost.time, cost.mismatch),
             (category, tries, Duration::from_micros(micros), None),
             "{category}"
         );

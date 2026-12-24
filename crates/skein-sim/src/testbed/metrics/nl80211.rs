@@ -12,6 +12,10 @@
 //!   netlink-packet-nl80211 to 1.0.0-rc4) reads `NL80211_STA_INFO_AIRTIME_LINK_METRIC` as a u16,
 //!   which the kernel puts as a u32 (`nl80211_send_station`), so it refuses every mesh station.
 
+// Production code reads the kernel's replies with checked access; a test's out-of-range index is
+// its failure report.
+#![cfg_attr(not(test), warn(clippy::indexing_slicing))]
+
 use std::time::Duration;
 
 use skein_common::regulatory::Band;

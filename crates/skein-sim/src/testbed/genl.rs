@@ -354,20 +354,55 @@ impl<F> Emitable for Message<F> {
 /// reserved bytes), then its attributes. For the tests that replay recorded replies.
 #[cfg(test)]
 pub(super) fn recorded<F>(hex: &str) -> Message<F> {
-    let hex: String = hex.split_whitespace().collect();
-    let bytes: Vec<u8> = hex
-        .as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            let pair = std::str::from_utf8(pair).expect("hex");
-            u8::from_str_radix(pair, 16).expect("hex")
-        })
-        .collect();
+    let bytes = recorded_bytes(hex);
     let header = GenlHeader {
         cmd: bytes[0],
         version: bytes[1],
     };
     Message::parse_with_param(&bytes[4..], header).expect("a reply")
+}
+
+/// The bytes of a reply written in hex as [`recorded`] takes it.
+#[cfg(test)]
+pub(super) fn recorded_bytes(hex: &str) -> Vec<u8> {
+    let hex: String = hex.split_whitespace().collect();
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let pair = std::str::from_utf8(pair).expect("hex");
+            u8::from_str_radix(pair, 16).expect("hex")
+        })
+        .collect()
+}
+
+/// The reply to `command` whose attributes are `bytes`, what follows its generic netlink header;
+/// `None` if they are no attributes.
+#[cfg(test)]
+pub(super) fn reply_of<F>(command: u8, bytes: &[u8]) -> Option<Message<F>> {
+    let header = GenlHeader {
+        cmd: command,
+        version: 1,
+    };
+    Message::parse_with_param(bytes, header).ok()
+}
+
+/// `bytes` with a few of them changed, and maybe cut: a reply almost as the kernel sent it.
+#[cfg(test)]
+pub(super) fn changed(bytes: Vec<u8>) -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
+    use proptest::prelude::*;
+    let length = bytes.len();
+    (
+        prop::collection::vec((0..length, any::<u8>()), 1..8),
+        prop::option::of(0..length),
+    )
+        .prop_map(move |(changes, cut)| {
+            let mut changed = bytes.clone();
+            for (at, byte) in changes {
+                changed[at] = byte;
+            }
+            changed.truncate(cut.unwrap_or(length));
+            changed
+        })
 }
 
 impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
