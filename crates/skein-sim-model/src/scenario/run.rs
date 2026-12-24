@@ -13,8 +13,8 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use skein_common::config::{self, Assessment, Inputs, NodeToml};
-use skein_common::identity::NodeId;
+use skein_common::config::{self, Assessment, NodeToml, PreviewInputs};
+use skein_common::identity::{MeshId, NodeId};
 use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
@@ -27,10 +27,6 @@ use crate::geo::Position;
 use crate::ids::Seed;
 use crate::mobility::{TooManyTrips, Track, random_place};
 use crate::propagation::Bands;
-
-/// The passphrase the node checks run with: `assess` judges the bands only for a provisioned node.
-/// A run's real passphrase is made per run by the testbed (S2.02) and is never in a scenario.
-const CHECK_PASSPHRASE: &[u8] = b"skein-sim-check";
 
 /// A size that does not fit a scenario's nodes and groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -281,15 +277,17 @@ impl Run {
 
     /// Runs the node's own checks (05 §4) on every node with an image's configuration: what each
     /// node would do with its `node.toml`, band by band. In ID order, each with its node.
+    ///
+    /// The passphrase is assumed ([`config::preview`]): a run's is made per run by the testbed
+    /// (S2.02), valid by its type, and never in a scenario.
     pub fn assess<'r, 'i>(
         &'r self,
         image: &'i ImageConfig,
-    ) -> impl Iterator<Item = (NodeId, &'r RunNode, Assessment)> + use<'r, 'i> {
+    ) -> impl Iterator<Item = (NodeId, &'r RunNode, Assessment<MeshId>)> + use<'r, 'i> {
         self.nodes.iter().map(|(&id, node)| {
-            let assessment = config::assess(&Inputs {
+            let assessment = config::preview(&PreviewInputs {
                 defaults_toml: &image.defaults_toml,
                 node_toml: Some(node.node_toml.as_str()),
-                passphrase: Some(CHECK_PASSPHRASE),
                 profiles_json: &image.profiles_json,
             });
             (id, node, assessment)

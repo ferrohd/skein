@@ -4,6 +4,7 @@
 //! What the configuration lets each band do (05 §5.4, ADR-076, ADR-077): run with a plan only the
 //! validator can build, or stay down with one reason.
 
+use std::fmt;
 use std::sync::Arc;
 
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
@@ -174,19 +175,23 @@ impl Ground {
 }
 
 /// What every running band's plan has, for code that treats both bands alike: built by
-/// [`Mesh24Plan::band_plan`] and [`Mesh5Plan::band_plan`].
-#[derive(Debug, Clone, Copy)]
-pub struct BandPlan<'a> {
+/// [`Mesh24Plan::band_plan`] and [`Mesh5Plan::band_plan`]. `M` is what it has of the mesh
+/// ([`PlanMesh`]).
+#[derive(Debug, Clone)]
+pub struct BandPlan<'a, M: PlanMesh = MeshCredentials> {
     band: Band,
     node_id: NodeId,
-    mesh: &'a MeshCredentials,
+    mesh: &'a M,
     link: &'a LinkProfile,
     settings: BandSettings,
     tx_ceiling: &'a TxCeiling,
     frequency: Khz,
 }
 
-impl<'a> BandPlan<'a> {
+// By hand: a derive would ask for `M: Copy`, but the plan holds `M` by reference.
+impl<M: PlanMesh> Copy for BandPlan<'_, M> {}
+
+impl<'a, M: PlanMesh> BandPlan<'a, M> {
     /// The band.
     #[must_use]
     pub const fn band(&self) -> Band {
@@ -207,7 +212,7 @@ impl<'a> BandPlan<'a> {
 
     /// The mesh to join.
     #[must_use]
-    pub const fn mesh(&self) -> &'a MeshCredentials {
+    pub const fn mesh(&self) -> &'a M {
         self.mesh
     }
 
@@ -255,6 +260,69 @@ impl MeshCredentials {
     #[must_use]
     pub fn passphrase(&self) -> &Passphrase {
         &self.passphrase
+    }
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// What a running band's plan has of the mesh it joins: its [`MeshCredentials`] where
+/// [`assess`](super::assess) read the passphrase, its [`MeshId`] alone where
+/// [`preview`](super::preview) assumed one. So a preview holds no secret, real or made up, and its
+/// plans are not the ones a radio is configured with. Implemented by these two only.
+pub trait PlanMesh: sealed::Sealed + Clone + fmt::Debug {
+    /// The mesh ID `skein-<name>`.
+    fn id(&self) -> &MeshId;
+}
+
+impl sealed::Sealed for MeshCredentials {}
+impl sealed::Sealed for MeshId {}
+
+impl PlanMesh for MeshCredentials {
+    fn id(&self) -> &MeshId {
+        &self.id
+    }
+}
+
+impl PlanMesh for MeshId {
+    fn id(&self) -> &MeshId {
+        self
+    }
+}
+
+/// How the provisioning makes a plan's mesh from the mesh ID and what the evaluation has of the
+/// passphrase (ADR-076, ADR-079). Private to `config`, so no code outside it makes
+/// [`MeshCredentials`].
+pub(super) trait FromProvisioning: PlanMesh {
+    /// The [`Passphrase`] [`assess`](super::assess) read, or the [`Assumed`] one of a
+    /// [`preview`](super::preview).
+    type Secret;
+
+    /// The mesh `id`, joined with `secret`.
+    fn from_provisioning(id: MeshId, secret: Self::Secret) -> Self;
+}
+
+/// The passphrase a [`preview`](super::preview) takes as present: nothing, so there is no secret
+/// to hold.
+pub(super) struct Assumed;
+
+impl FromProvisioning for MeshCredentials {
+    type Secret = Passphrase;
+
+    fn from_provisioning(id: MeshId, passphrase: Passphrase) -> Self {
+        Self {
+            id,
+            passphrase: Arc::new(passphrase),
+        }
+    }
+}
+
+impl FromProvisioning for MeshId {
+    type Secret = Assumed;
+
+    fn from_provisioning(id: MeshId, Assumed: Assumed) -> Self {
+        id
     }
 }
 
@@ -323,18 +391,19 @@ impl BandSettings {
     }
 }
 
-/// Everything `skein-radiod` needs to run `mesh24`. Only the validator builds it.
+/// Everything `skein-radiod` needs to run `mesh24`. Only the validator builds it. `M` is what it has
+/// of the mesh ([`PlanMesh`]).
 #[derive(Debug, Clone)]
-pub struct Mesh24Plan {
+pub struct Mesh24Plan<M: PlanMesh = MeshCredentials> {
     pub(super) node_id: NodeId,
-    pub(super) mesh: MeshCredentials,
+    pub(super) mesh: M,
     pub(super) link: LinkProfile,
     pub(super) rules: Mesh24Band,
     pub(super) settings: BandSettings,
     pub(super) tx_ceiling: TxCeiling,
 }
 
-impl Mesh24Plan {
+impl<M: PlanMesh> Mesh24Plan<M> {
     /// The node's ID; its MACs are `node_id().mac(role)` (04 §9).
     #[must_use]
     pub const fn node_id(&self) -> NodeId {
@@ -343,7 +412,7 @@ impl Mesh24Plan {
 
     /// The mesh to join.
     #[must_use]
-    pub const fn mesh(&self) -> &MeshCredentials {
+    pub const fn mesh(&self) -> &M {
         &self.mesh
     }
 
@@ -381,7 +450,7 @@ impl Mesh24Plan {
 
     /// What this plan shares with every band's.
     #[must_use]
-    pub const fn band_plan(&self) -> BandPlan<'_> {
+    pub const fn band_plan(&self) -> BandPlan<'_, M> {
         BandPlan {
             band: Band::Mesh24,
             node_id: self.node_id,
@@ -395,7 +464,8 @@ impl Mesh24Plan {
 }
 
 /// Everything `skein-radiod` needs to run `mesh5`. Only the validator builds it, and only for a
-/// node whose mounting is `ground` (05 §3.2): it holds the [`Ground`] that proves it.
+/// node whose mounting is `ground` (05 §3.2): it holds the [`Ground`] that proves it. `M` is what
+/// it has of the mesh ([`PlanMesh`]).
 ///
 /// Its fields are private, so code outside the crate cannot assemble a plan, not even from the
 /// parts of another one:
@@ -416,9 +486,9 @@ impl Mesh24Plan {
 /// }
 /// ```
 #[derive(Debug, Clone)]
-pub struct Mesh5Plan {
+pub struct Mesh5Plan<M: PlanMesh = MeshCredentials> {
     pub(super) node_id: NodeId,
-    pub(super) mesh: MeshCredentials,
+    pub(super) mesh: M,
     pub(super) link: LinkProfile,
     pub(super) ground: Ground,
     pub(super) rules: Mesh5Band,
@@ -426,7 +496,7 @@ pub struct Mesh5Plan {
     pub(super) tx_ceiling: TxCeiling,
 }
 
-impl Mesh5Plan {
+impl<M: PlanMesh> Mesh5Plan<M> {
     /// The proof that the node is `ground`-mounted.
     #[must_use]
     pub const fn ground(&self) -> Ground {
@@ -442,7 +512,7 @@ impl Mesh5Plan {
 
     /// What this plan shares with every band's.
     #[must_use]
-    pub fn band_plan(&self) -> BandPlan<'_> {
+    pub fn band_plan(&self) -> BandPlan<'_, M> {
         BandPlan {
             band: Band::Mesh5,
             node_id: self.node_id,
@@ -469,7 +539,7 @@ impl Mesh5Plan {
 
     /// The mesh to join.
     #[must_use]
-    pub const fn mesh(&self) -> &MeshCredentials {
+    pub const fn mesh(&self) -> &M {
         &self.mesh
     }
 

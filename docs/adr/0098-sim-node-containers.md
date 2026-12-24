@@ -1,4 +1,4 @@
-# ADR-098 Sim node containers: NixOS's template in the node's namespace, booted together, a passphrase per run **[Amended by ADR-108: item 9]**
+# ADR-098 Sim node containers: NixOS's template in the node's namespace, booted together, a passphrase per run **[Amended by ADR-108: item 9; ADR-119: item 7, a preview without the passphrase]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20
