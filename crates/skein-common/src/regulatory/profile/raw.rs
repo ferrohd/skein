@@ -1,16 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `profiles.json` as serde reads it: one type for each object Nix writes that needs a conversion,
-//! and the field helpers. Each domain type converts its raw type next to its own definition.
+//! `profiles.json` as serde reads it: one type for each object Nix writes, and the field helpers.
+//! Only these types deserialize, so the domain types, which hold data Nix checked (ADR-076), come
+//! only from [`super::ShippedProfiles::from_json`]. Each domain type converts its raw type next to
+//! its own definition.
 
 use std::num::NonZeroU64;
 
 use serde::{Deserialize, Deserializer};
 
-use super::band::{AllowedPairs, ChannelSelection, Mesh5Band, Mesh24Band, ProfileError};
-use super::link::{LinkSettings, RssiThreshold};
-use super::{Mountings, Regdb, Regdomain};
+use super::band::{AllowedPairs, ChannelSelection, ProfileError};
+use super::link::RssiThreshold;
+use super::{Regdb, Regdomain};
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{Channel24, PerBand};
 use crate::units::{Dbm, TimeUnits};
@@ -76,8 +78,16 @@ pub(super) struct RawMesh5 {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RawBands {
-    pub(super) mesh24: Mesh24Band,
-    pub(super) mesh5: Mesh5Band,
+    pub(super) mesh24: RawMesh24,
+    pub(super) mesh5: RawMesh5,
+}
+
+// `expecting`: serde's messages name the type as they did before the raw layer.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, expecting = "struct Mountings")]
+pub(super) struct RawMountings {
+    pub(super) ground: PerBand<bool>,
+    pub(super) uas: PerBand<bool>,
 }
 
 #[derive(Deserialize)]
@@ -115,9 +125,16 @@ pub(super) struct RawProfile {
     pub(super) callsign_id: bool,
     pub(super) ham_traffic_warning: bool,
     pub(super) gateway_allowed: bool,
-    pub(super) mountings: Mountings,
+    pub(super) mountings: RawMountings,
     pub(super) bands: RawBands,
-    pub(super) mesh: LinkSettings,
+    pub(super) mesh: RawMeshLink,
     pub(super) batman: RawBatman,
     pub(super) gossip_interval_s: NonZeroU64,
+}
+
+// `expecting`: as for `RawMountings`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, expecting = "struct ShippedProfiles")]
+pub(super) struct RawShippedProfiles {
+    pub(super) etsi: RawProfile,
 }

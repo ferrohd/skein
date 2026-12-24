@@ -22,7 +22,7 @@ mod raw;
 pub use band::{AllowedPairs, ChannelSelection, Dfs, Mesh5Band, Mesh24Band, ProfileError};
 pub use link::{BatmanTimers, LinkSettings, RssiThreshold};
 
-use raw::RawProfile;
+use raw::{RawMountings, RawProfile, RawShippedProfiles};
 
 use super::{Band, Mounting, PerBand};
 use crate::name::{TextForm, UnknownName};
@@ -180,11 +180,17 @@ pub enum Gateway {
 }
 
 /// Bands allowed per mounting class (ADR-055).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mountings {
     ground: PerBand<bool>,
     uas: PerBand<bool>,
+}
+
+impl From<RawMountings> for Mountings {
+    fn from(raw: RawMountings) -> Self {
+        let RawMountings { ground, uas } = raw;
+        Self { ground, uas }
+    }
 }
 
 impl Mountings {
@@ -200,8 +206,15 @@ impl Mountings {
 }
 
 /// One regulatory profile as shipped in the image, checked by Nix at build time (05 §4).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "RawProfile")]
+///
+/// The runtime trusts it because Nix checked it (ADR-076), so it comes only from the file Nix
+/// writes, through [`ShippedProfiles::from_json`]; deserializing one directly does not compile:
+///
+/// ```compile_fail,E0277
+/// use skein_common::regulatory::Profile;
+/// let profile: Profile = serde_json::from_str("{}").expect("JSON");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     regdomain: Regdomain,
     regdb: Regdb,
@@ -242,10 +255,10 @@ impl From<RawProfile> for Profile {
             } else {
                 Gateway::Forbidden
             },
-            mountings: raw.mountings,
-            mesh24: raw.bands.mesh24,
-            mesh5: raw.bands.mesh5,
-            link: raw.mesh,
+            mountings: raw.mountings.into(),
+            mesh24: raw.bands.mesh24.into(),
+            mesh5: raw.bands.mesh5.into(),
+            link: raw.mesh.into(),
             batman: raw.batman.into(),
             gossip_interval: Duration::from_secs(raw.gossip_interval_s.get()),
         }
@@ -345,10 +358,24 @@ impl ProfileFileError {
 }
 
 /// The profiles shipped in the image: a closed set, `etsi` in v1 (05 §6 adds `fcc` and `ham-us`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+///
+/// [`Self::from_json`] is the only way to them; deserializing them directly does not compile:
+///
+/// ```compile_fail,E0277
+/// use skein_common::regulatory::ShippedProfiles;
+/// let shipped: ShippedProfiles = serde_json::from_str("{}").expect("JSON");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShippedProfiles {
     etsi: Profile,
+}
+
+impl From<RawShippedProfiles> for ShippedProfiles {
+    fn from(raw: RawShippedProfiles) -> Self {
+        Self {
+            etsi: raw.etsi.into(),
+        }
+    }
 }
 
 impl ShippedProfiles {
@@ -358,7 +385,7 @@ impl ShippedProfiles {
     /// [`ProfileFileError`] if the file does not have the shape Nix writes (unknown or missing
     /// keys, wrong types, values outside their type).
     pub fn from_json(json: &str) -> Result<Self, ProfileFileError> {
-        Ok(serde_json::from_str(json)?)
+        Ok(serde_json::from_str::<RawShippedProfiles>(json)?.into())
     }
 
     /// Every shipped profile with its name.

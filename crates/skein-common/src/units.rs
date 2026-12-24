@@ -86,8 +86,25 @@ impl Unit for Ratio {}
 pub struct Decibels<U: Unit>(i32, PhantomData<U>);
 
 /// A power level in dBm.
+///
+/// Two powers do not add: a sum of decibels is a product of linear values, and milliwatts times
+/// milliwatts is no power, so `Dbm + Dbm` does not compile:
+///
+/// ```compile_fail,E0277
+/// use skein_common::units::Dbm;
+/// let sum = Dbm::from_whole(10) + Dbm::from_whole(10);
+/// ```
 pub type Dbm = Decibels<Milliwatt>;
-/// An antenna gain in dBi; may be negative (A6 is a regulatory check, not a type rule).
+/// An antenna gain in dBi; may be negative (A6 is a regulatory check, not a type rule:
+/// [`crate::tx_power::Antenna`]).
+///
+/// Two gains do not add: each gain adds to a power ([`Dbm`] + [`Dbi`]), so `Dbi + Dbi` does not
+/// compile:
+///
+/// ```compile_fail,E0369
+/// use skein_common::units::Dbi;
+/// let sum = Dbi::from_whole(5) + Dbi::from_whole(5);
+/// ```
 pub type Dbi = Decibels<Isotropic>;
 /// A ratio in dB, e.g. a feed-line loss; may be negative (A6 is a regulatory check).
 pub type Db = Decibels<Ratio>;

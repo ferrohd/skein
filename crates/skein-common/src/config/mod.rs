@@ -30,8 +30,8 @@ pub use node_toml::{NodeToml, NodeTomlError};
 pub use paths::{DEFAULTS_PATH, NODE_PATH, PASSPHRASE_PATH, PROFILES_PATH, Paths, load};
 pub use values::{Callsign, Passphrase, PassphraseError};
 pub use verdict::{
-    AntennaFault, BandPlan, BandSettings, BandVerdict, CheckId, DownReason, Ground, LinkProfile,
-    Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, PassphraseProblem,
+    BandPlan, BandSettings, BandVerdict, CheckId, DownReason, Ground, LinkProfile, Mesh5Plan,
+    Mesh24Plan, MeshCredentials, MissingItem, PassphraseProblem,
 };
 
 use checks::{Checked, Provisioned, band_verdict, mesh5_mounting, mesh24_mounting, provisioning};
@@ -39,6 +39,7 @@ use files::{DefaultsFile, Merged, MergedBand, NodeFile, ServiceSections};
 
 use crate::identity::{MeshName, NodeId};
 use crate::regulatory::{Band, Mounting, ProfileName, ShippedProfiles};
+use crate::units::{Db, Dbi, Dbm};
 
 /// The content of the four inputs. `None` for a file that does not exist. `Debug` redacts the
 /// passphrase.
@@ -195,25 +196,25 @@ pub fn assess(inputs: &Inputs<'_>) -> Assessment {
     Assessment(read(inputs))
 }
 
-/// The settings of one band, required after the merge.
+/// The settings of one band, required after the merge; the antenna data has not passed A6 yet.
 struct BandInput {
     enabled: bool,
-    settings: BandSettings,
+    antenna_gain: Dbi,
+    feed_loss: Db,
+    tx_request: Option<Dbm>,
 }
 
 fn band_input(band: Band, merged: &MergedBand) -> Result<BandInput, ConfigError> {
     let missing = |key| ConfigError::Missing(Setting::Radio(band, key));
     Ok(BandInput {
         enabled: merged.enabled.ok_or_else(|| missing(RadioKey::Enabled))?,
-        settings: BandSettings {
-            antenna_gain: merged
-                .antenna_gain_dbi
-                .ok_or_else(|| missing(RadioKey::AntennaGainDbi))?,
-            feed_loss: merged
-                .feed_loss_db
-                .ok_or_else(|| missing(RadioKey::FeedLossDb))?,
-            tx_request: merged.tx_power_dbm,
-        },
+        antenna_gain: merged
+            .antenna_gain_dbi
+            .ok_or_else(|| missing(RadioKey::AntennaGainDbi))?,
+        feed_loss: merged
+            .feed_loss_db
+            .ok_or_else(|| missing(RadioKey::FeedLossDb))?,
+        tx_request: merged.tx_power_dbm,
     })
 }
 

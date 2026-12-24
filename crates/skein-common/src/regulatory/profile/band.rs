@@ -15,7 +15,7 @@ use super::raw::{RawMesh5, RawMesh24};
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{Channel24, FreqRange, Pair40};
-use crate::tx_power::PowerLimits;
+use crate::tx_power::{MaxConducted, MaxEirp, PowerLimits};
 use crate::units::Dbm;
 
 /// How the operating `mesh5` pair is chosen (05 §3.4). The text form is the name in the profile
@@ -93,12 +93,10 @@ pub enum ProfileError {
 }
 
 /// `mesh24`: one fixed HE40 channel pair (05 §2.1).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "RawMesh24")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mesh24Band {
     channel: Channel24,
-    max_eirp: Option<Dbm>,
-    max_conducted: Option<Dbm>,
+    limits: PowerLimits,
     dfs: Dfs,
 }
 
@@ -114,8 +112,10 @@ impl From<RawMesh24> for Mesh24Band {
         } = raw;
         Self {
             channel,
-            max_eirp: max_eirp_dbm,
-            max_conducted: max_conducted_dbm,
+            limits: PowerLimits::new(
+                max_eirp_dbm.map(MaxEirp),
+                max_conducted_dbm.map(MaxConducted),
+            ),
             dfs: Dfs::from_fields(dfs, cac_s),
         }
     }
@@ -137,19 +137,19 @@ impl Mesh24Band {
     /// Maximum EIRP (`None`: no EIRP rule, L5 only).
     #[must_use]
     pub const fn max_eirp(&self) -> Option<Dbm> {
-        self.max_eirp
+        self.limits.max_eirp()
     }
 
     /// Conducted power cap at the card port, if any.
     #[must_use]
     pub const fn max_conducted(&self) -> Option<Dbm> {
-        self.max_conducted
+        self.limits.max_conducted()
     }
 
     /// The limits of the TX power formula (05 §2.3).
     #[must_use]
     pub const fn power_limits(&self) -> PowerLimits {
-        PowerLimits::new(self.max_eirp, self.max_conducted)
+        self.limits
     }
 
     /// DFS behaviour.
@@ -210,13 +210,11 @@ impl AllowedPairs {
 }
 
 /// `mesh5`: allowed pairs and how the operating one is chosen (05 §2.1).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(from = "RawMesh5")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mesh5Band {
     pairs: AllowedPairs,
     selection: ChannelSelection,
-    max_eirp: Option<Dbm>,
-    max_conducted: Option<Dbm>,
+    limits: PowerLimits,
     dfs: Dfs,
 }
 
@@ -234,8 +232,10 @@ impl From<RawMesh5> for Mesh5Band {
         Self {
             pairs: allowed_pairs,
             selection: channel_selection,
-            max_eirp: max_eirp_dbm,
-            max_conducted: max_conducted_dbm,
+            limits: PowerLimits::new(
+                max_eirp_dbm.map(MaxEirp),
+                max_conducted_dbm.map(MaxConducted),
+            ),
             dfs: Dfs::from_fields(dfs, cac_s),
         }
     }
@@ -257,19 +257,19 @@ impl Mesh5Band {
     /// Maximum EIRP (`None`: no EIRP rule, L5 only).
     #[must_use]
     pub const fn max_eirp(&self) -> Option<Dbm> {
-        self.max_eirp
+        self.limits.max_eirp()
     }
 
     /// Conducted power cap at the card port, if any.
     #[must_use]
     pub const fn max_conducted(&self) -> Option<Dbm> {
-        self.max_conducted
+        self.limits.max_conducted()
     }
 
     /// The limits of the TX power formula (05 §2.3).
     #[must_use]
     pub const fn power_limits(&self) -> PowerLimits {
-        PowerLimits::new(self.max_eirp, self.max_conducted)
+        self.limits
     }
 
     /// DFS behaviour.

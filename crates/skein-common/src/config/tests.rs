@@ -14,7 +14,7 @@ use crate::fixtures::{DEFAULTS_TOML, PROFILES_JSON, RADIO_CASES_JSON};
 use crate::name::assert_text_forms;
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{Khz, LinkSecurity, Mounting};
-use crate::tx_power::{self, Limit, PowerLimits, TxLevel};
+use crate::tx_power::{self, Antenna, AntennaFault, Limit, MaxEirp, PowerLimits, TxLevel};
 use crate::units::{Db, Dbi, Dbm};
 
 const PASSPHRASE: &[u8] = b"correct horse battery\n";
@@ -77,8 +77,7 @@ fn below_minimum(limits: PowerLimits, gain: i16, request: Option<i16>) -> DownRe
     DownReason::TxPowerBelowMinimum(
         tx_power::ceiling(
             limits,
-            Dbi::from_whole(gain),
-            Db::ZERO,
+            Antenna::new(Dbi::from_whole(gain), Db::ZERO).expect("passes A6"),
             request.map(Dbm::from_whole),
         )
         .expect_err("below 0 dBm"),
@@ -109,8 +108,8 @@ fn every_verdict_row_of_the_plan() {
     let both = |reason: DownReason| (Err(reason.clone()), Err(reason));
     // etsi limits (05 §3.2): mesh24 20 dBm EIRP, mesh5 27 dBm EIRP.
     let (mesh24, mesh5) = (
-        PowerLimits::new(Some(Dbm::from_whole(20)), None),
-        PowerLimits::new(Some(Dbm::from_whole(27)), None),
+        PowerLimits::new(Some(MaxEirp(Dbm::from_whole(20))), None),
+        PowerLimits::new(Some(MaxEirp(Dbm::from_whole(27))), None),
     );
     let rows: [Row<'_>; 19] = [
         (

@@ -32,7 +32,10 @@ fn limits_of(profile: &str, band: &str) -> PowerLimits {
     let all: BTreeMap<String, BTreeMap<String, BandData>> =
         serde_json::from_str(POWER_LIMITS_JSON).expect("fixture is JSON");
     let data = &all[profile][band];
-    PowerLimits::new(data.max_eirp_dbm, data.max_conducted_dbm)
+    PowerLimits::new(
+        data.max_eirp_dbm.map(MaxEirp),
+        data.max_conducted_dbm.map(MaxConducted),
+    )
 }
 
 fn dbm(value: f64) -> Dbm {
@@ -47,6 +50,16 @@ fn db(value: f64) -> Db {
     Db::try_from(value).expect("finite")
 }
 
+/// Antenna data with this gain (dBi) and feed loss (dB), which pass A6.
+fn antenna(gain: f64, loss: f64) -> Antenna {
+    Antenna::new(dbi(gain), db(loss)).expect("passes A6")
+}
+
+/// Antenna data with this gain and feed loss in hundredths of a dB, which pass A6.
+fn antenna_hundredths(gain: i32, loss: i32) -> Antenna {
+    Antenna::new(Dbi::from_hundredths(gain), Db::from_hundredths(loss)).expect("passes A6")
+}
+
 /// The formula for a band: (level in dBm, limiting term, EIRP estimate in hundredths of a dBm).
 fn tx(
     limits: PowerLimits,
@@ -55,7 +68,7 @@ fn tx(
     request: Option<f64>,
     card_dbm: u8,
 ) -> Result<(u8, Limit, i32), BelowMinimum> {
-    let ceiling = ceiling(limits, dbi(gain), db(loss), request.map(dbm))?;
+    let ceiling = ceiling(limits, antenna(gain, loss), request.map(dbm))?;
     let power = ceiling.with_card_max(TxLevel::from_dbm(card_dbm));
     Ok((
         power.level().dbm(),
@@ -78,7 +91,7 @@ fn the_worked_examples_of_05_section_2_3() {
         Ok((22, Limit::MaxEirp, 2700))
     );
     // A declared 5 dB feed loss counts as 3 dB: 20 − 5 + 3 = 18 dBm.
-    let capped = ceiling(mesh24, dbi(5.0), db(5.0), None).expect("settable");
+    let capped = ceiling(mesh24, antenna(5.0, 5.0), None).expect("settable");
     assert_eq!(capped.feed_loss(), FEED_LOSS_CAP);
     assert_eq!(
         capped.with_card_max(TxLevel::from_dbm(23)).level(),
@@ -391,7 +404,7 @@ fn a_ceiling_below_0_dbm_is_a16() {
         ),
         (
             "negative conducted cap",
-            PowerLimits::new(None, Some(Dbm::from_whole(-1))),
+            PowerLimits::new(None, Some(MaxConducted(Dbm::from_whole(-1)))),
             0.0,
             0.0,
             None,
@@ -399,7 +412,7 @@ fn a_ceiling_below_0_dbm_is_a16() {
             Limit::MaxConducted,
         ),
     ] {
-        let term = ceiling(limits, dbi(gain), db(loss), request.map(dbm))
+        let term = ceiling(limits, antenna(gain, loss), request.map(dbm))
             .expect_err(what)
             .term();
         assert_eq!(
@@ -411,18 +424,61 @@ fn a_ceiling_below_0_dbm_is_a16() {
 }
 
 #[test]
+fn a6_accepts_zero_and_names_each_negative_value() {
+    use AntennaFault::{NegativeFeedLoss, NegativeGain, NegativeGainAndFeedLoss};
+    for (what, gain, loss, expected) in [
+        ("zero gain and feed loss", 0.0, 0.0, Ok(())),
+        (
+            "feed loss above 3 dB is kept, not refused",
+            5.0,
+            4.5,
+            Ok(()),
+        ),
+        ("slightly negative gain", -0.01, 0.0, Err(NegativeGain)),
+        (
+            "slightly negative feed loss",
+            5.0,
+            -0.01,
+            Err(NegativeFeedLoss),
+        ),
+        ("both negative", -1.0, -1.0, Err(NegativeGainAndFeedLoss)),
+    ] {
+        let result = Antenna::new(dbi(gain), db(loss));
+        assert_eq!(result.map(|_| ()), expected, "{what}");
+        if let Ok(antenna) = result {
+            assert_eq!(
+                (antenna.gain(), antenna.feed_loss()),
+                (dbi(gain), db(loss)),
+                "{what}: kept as declared"
+            );
+        }
+    }
+}
+
+#[test]
+fn power_limits_keep_each_limit_in_its_place() {
+    let limits = PowerLimits::new(Some(MaxEirp(dbm(20.0))), Some(MaxConducted(dbm(30.0))));
+    assert_eq!(
+        (limits.max_eirp(), limits.max_conducted()),
+        (Some(dbm(20.0)), Some(dbm(30.0)))
+    );
+    let none = PowerLimits::new(None, None);
+    assert_eq!((none.max_eirp(), none.max_conducted()), (None, None));
+}
+
+#[test]
 fn the_ceiling_reports_its_bound_before_the_card_is_known() {
-    let etsi = ceiling(limits_of("etsi", "mesh24"), dbi(5.5), db(1.0), None).expect("settable");
+    let etsi = ceiling(limits_of("etsi", "mesh24"), antenna(5.5, 1.0), None).expect("settable");
     let bound = etsi.bound().expect("etsi has an EIRP limit");
     assert_eq!((bound.power(), bound.limit()), (dbm(15.5), Limit::MaxEirp));
     assert_eq!(etsi.gain(), dbi(5.5));
-    let open = ceiling(limits_of("ham-us", "mesh5"), dbi(5.0), db(0.0), None).expect("settable");
+    let open = ceiling(limits_of("ham-us", "mesh5"), antenna(5.0, 0.0), None).expect("settable");
     assert_eq!(open.bound(), None);
 }
 
 #[test]
 fn without_the_card_the_other_terms_set_the_power_or_none_does() {
-    let etsi = ceiling(limits_of("etsi", "mesh24"), dbi(5.5), db(1.0), None).expect("settable");
+    let etsi = ceiling(limits_of("etsi", "mesh24"), antenna(5.5, 1.0), None).expect("settable");
     let power = etsi.without_card_max().expect("etsi has an EIRP limit");
     // 20 − 5.5 + 1 = 15.5 dBm, rounded down; the EIRP estimate is 15 + 5.5 − 1.
     assert_eq!(
@@ -431,8 +487,7 @@ fn without_the_card_the_other_terms_set_the_power_or_none_does() {
     );
     let requested = ceiling(
         limits_of("etsi", "mesh24"),
-        dbi(2.0),
-        db(0.0),
+        antenna(2.0, 0.0),
         Some(dbm(10.7)),
     )
     .expect("settable");
@@ -440,7 +495,7 @@ fn without_the_card_the_other_terms_set_the_power_or_none_does() {
         requested.without_card_max().map(|p| (p.level(), p.limit())),
         Some((TxLevel::from_dbm(10), Limit::Requested))
     );
-    let open = ceiling(limits_of("ham-us", "mesh5"), dbi(5.0), db(0.0), None).expect("settable");
+    let open = ceiling(limits_of("ham-us", "mesh5"), antenna(5.0, 0.0), None).expect("settable");
     assert_eq!(
         open.without_card_max(),
         None,
@@ -506,7 +561,10 @@ proptest! {
         request in proptest::option::of(hundredths(-500..=4000)),
         card in 0u8..=40,
     ) {
-        let limits = PowerLimits::new(max_eirp.map(Dbm::from_hundredths), max_conducted.map(Dbm::from_hundredths));
+        let limits = PowerLimits::new(
+            max_eirp.map(|e| MaxEirp(Dbm::from_hundredths(e))),
+            max_conducted.map(|c| MaxConducted(Dbm::from_hundredths(c))),
+        );
         let counted_loss = loss.min(300);
         let eirp_term = max_eirp.map(|e| e - gain + counted_loss);
         let terms: Vec<(i32, Limit)> = [
@@ -514,7 +572,7 @@ proptest! {
             max_conducted.map(|t| (t, Limit::MaxConducted)),
             request.map(|t| (t, Limit::Requested)),
         ].into_iter().flatten().collect();
-        let result = ceiling(limits, Dbi::from_hundredths(gain), Db::from_hundredths(loss), request.map(Dbm::from_hundredths));
+        let result = ceiling(limits, antenna_hundredths(gain, loss), request.map(Dbm::from_hundredths));
         let smallest = terms.iter().min_by_key(|(power, limit)| (*power, *limit)).copied();
         match (result, smallest) {
             (Err(below), Some((power, limit))) => {
@@ -558,7 +616,7 @@ proptest! {
     ) {
         let limits = limits_of("etsi", "mesh5");
         let level = |gain: i32, loss: i32| {
-            ceiling(limits, Dbi::from_hundredths(gain), Db::from_hundredths(loss), None)
+            ceiling(limits, antenna_hundredths(gain, loss), None)
                 .map(|c| c.with_card_max(TxLevel::from_dbm(40)).level())
         };
         match (level(gain, 0), level(gain + extra_gain, 0)) {
