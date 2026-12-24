@@ -143,6 +143,13 @@ fn a_rate_is_decoded_into_its_phy_streams_width_and_guard() {
             Rate::Ofdm(Ofdm::Mbps24),
         ),
         (
+            "OFDM on 6 GHz",
+            0,
+            0,
+            Spectrum::Ghz6,
+            Rate::Ofdm(Ofdm::Mbps6),
+        ),
+        (
             "HT MCS 13: two streams of MCS 5",
             13,
             HT_MCS | WIDTH_40,
@@ -176,6 +183,8 @@ fn a_rate_is_decoded_into_its_phy_streams_width_and_guard() {
         ("HT at 80 MHz", 7, HT_MCS | WIDTH_80, Spectrum::Ghz5),
         ("HT at 160 MHz", 7, HT_MCS | WIDTH_160, Spectrum::Ghz5),
         ("VHT on 2.4 GHz", 0x08, VHT_MCS | WIDTH_40, Spectrum::Ghz2_4),
+        ("HT on 6 GHz", 7, HT_MCS | WIDTH_40, Spectrum::Ghz6),
+        ("VHT on 6 GHz", 0x08, VHT_MCS | WIDTH_40, Spectrum::Ghz6),
     ] {
         assert_eq!(
             Rate::decode(index, flags, spectrum),
@@ -332,8 +341,9 @@ proptest! {
         };
         match rate {
             Rate::Dsss(_) => prop_assert_eq!(spectrum, Spectrum::Ghz2_4),
-            Rate::Vht(_) => prop_assert_ne!(spectrum, Spectrum::Ghz2_4),
-            Rate::Ofdm(_) | Rate::Ht(_) => {}
+            Rate::Ht(_) => prop_assert_ne!(spectrum, Spectrum::Ghz6),
+            Rate::Vht(_) => prop_assert_eq!(spectrum, Spectrum::Ghz5),
+            Rate::Ofdm(_) => {}
         }
         let txtime = rate.txtime(length, spectrum);
         prop_assert!(txtime >= rate.txtime(length.saturating_sub(1), spectrum));

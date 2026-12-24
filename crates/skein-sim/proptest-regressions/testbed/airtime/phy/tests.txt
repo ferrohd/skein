@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 67a78e45869e01e8ef0a02dbdab79ea9bb2a8e24dd98c89adc1eec8e60dd03b8 # shrinks to index = 16, flags = 15616, spectrum = Ghz6, length = 0, basic = BasicRates { dsss: [], ofdm: [] }
