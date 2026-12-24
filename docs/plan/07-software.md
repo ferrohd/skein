@@ -621,13 +621,14 @@ prometheus-node-exporter (wifi collector).
 [node]
 id = 7
 # callsign = "IU0XYZ"        # optional in etsi (CoT, RTCP NAME, gossip); unset → CoT callsign `skein-N`;
-                             # 1–32 bytes UTF-8 without control characters (ADR-076)
+                             # 1–32 bytes UTF-8 without control characters, not normalised, like the mesh name (ADR-076)
 profile = "etsi"             # only profile in v1
 mounting = "ground"          # ground | uas; unset → mesh24 only, mesh5 down + dashboard banner; uas → mesh5 off (05)
 
 [mesh]
 name = "alpha"               # mesh ID suffix (both bands); the mesh ID hash selects the mesh5 pair sequence (§7.6);
-                             # 1–26 bytes UTF-8 without control characters, case-sensitive (ADR-076)
+                             # 1–26 bytes UTF-8 without control characters (Cc; format characters Cf such as U+200B
+                             # pass), case-sensitive, not normalised: "é" as U+00E9 or e+U+0301 are two meshes (ADR-076)
 # The SAE passphrase (also the gossip HMAC key source) is not here: /persist/skein/mesh-passphrase, 8–63
 # printable ASCII characters (one trailing newline is ignored, ADR-077), readable only by skein-radiod and
 # skein-gossipd (ADR-076).

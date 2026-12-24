@@ -508,6 +508,47 @@ fn a_node_toml_error_points_into_the_text_and_keeps_its_cause() {
 }
 
 #[test]
+fn the_inputs_debug_output_hides_the_passphrase_and_shows_the_rest() {
+    let secret = "zebra quartz plinth";
+    let content = format!("{secret}\n");
+    let provisioned = Inputs {
+        defaults_toml: "defaults text",
+        node_toml: Some("node text"),
+        passphrase: Some(content.as_bytes()),
+        profiles_json: "profiles text",
+    };
+    let fresh = Inputs {
+        passphrase: None,
+        ..provisioned
+    };
+    // A derived `Debug` shows a byte slice as decimals, one per line with `{:#?}`: compared
+    // without whitespace, both forms show this list.
+    let squeeze = |text: &str| text.split_whitespace().collect::<String>();
+    let decimals = squeeze(&format!("{:?}", secret.as_bytes()));
+    let decimals = decimals.trim_start_matches('[').trim_end_matches(']');
+    for (what, shown, passphrase) in [
+        (
+            "{:?}",
+            format!("{provisioned:?}"),
+            "passphrase:Some(<redacted>)",
+        ),
+        (
+            "{:#?}",
+            format!("{provisioned:#?}"),
+            "passphrase:Some(<redacted>,)",
+        ),
+        ("{:?} fresh", format!("{fresh:?}"), "passphrase:None"),
+    ] {
+        assert!(!shown.contains(secret), "{what}: {shown}");
+        assert!(!squeeze(&shown).contains(decimals), "{what}: {shown}");
+        assert!(squeeze(&shown).contains(passphrase), "{what}: {shown}");
+        for field in ["\"defaults text\"", "\"node text\"", "\"profiles text\""] {
+            assert!(shown.contains(field), "{what}: {field} in {shown}");
+        }
+    }
+}
+
+#[test]
 fn config_errors_keep_their_cause() {
     let a = assess_node(Some("[node\n"), None);
     let error = a.config().expect_err("syntax error");

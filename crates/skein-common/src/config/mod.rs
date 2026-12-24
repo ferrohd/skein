@@ -217,8 +217,9 @@ impl NodeTomlError {
     }
 }
 
-/// The content of the four inputs. `None` for a file that does not exist.
-#[derive(Debug, Clone, Copy)]
+/// The content of the four inputs. `None` for a file that does not exist. `Debug` redacts the
+/// passphrase.
+#[derive(Clone, Copy)]
 pub struct Inputs<'a> {
     /// `defaults.toml`.
     pub defaults_toml: &'a str,
@@ -228,6 +229,23 @@ pub struct Inputs<'a> {
     pub passphrase: Option<&'a [u8]>,
     /// `profiles.json`.
     pub profiles_json: &'a str,
+}
+
+impl fmt::Debug for Inputs<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            defaults_toml,
+            node_toml,
+            passphrase,
+            profiles_json,
+        } = self;
+        f.debug_struct("Inputs")
+            .field("defaults_toml", defaults_toml)
+            .field("node_toml", node_toml)
+            .field("passphrase", &passphrase.map(|_| values::Redacted))
+            .field("profiles_json", profiles_json)
+            .finish()
+    }
 }
 
 /// The node configuration after a successful read: settings and one verdict per band.

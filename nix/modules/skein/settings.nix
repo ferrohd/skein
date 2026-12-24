@@ -55,7 +55,7 @@ in
           ]
         );
         default = null;
-        description = "Mounting class (ADR-058). null: not written; mesh5 stays down until the operator sets it.";
+        description = "Mounting class (ADR-055). null: not written; mesh5 stays down until the operator sets it.";
       };
     };
 
