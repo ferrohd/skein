@@ -16,8 +16,9 @@
 //! - `interfaces.csv`: `t_s,node,band,frequency_mhz,width,center1_mhz`; empty channel columns
 //!   for an interface on no channel.
 //!
-//! A column the kernel left out of a reply is empty. [`read_routes`] reads `originators.csv` back,
-//! for the run's asserts (ADR-133).
+//! A column the kernel left out of a reply is empty. [`read_routes`], [`read_stations`] and
+//! [`read_interfaces`] read `originators.csv`, `stations.csv` and `interfaces.csv` back, for the
+//! run's asserts (ADR-133, ADR-134).
 
 use std::fs::File;
 use std::path::Path;
@@ -26,17 +27,20 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize, Serializer};
 use skein_common::identity::{MacAddress, NodeId};
 use skein_common::regulatory::Band;
-use skein_sim_model::records::RouteSample;
+use skein_sim_model::records::{InterfaceSample, RouteSample, StationSample};
 
-use super::{Interface, Station};
+use super::{Interface, Station, Width};
 use crate::testbed::batman::{Neighbour, Route, Throughput};
 use crate::testbed::csv::{
     self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Sink, Writer, WriterGone,
     node,
 };
 
-/// The best routes' file, in the run's `metrics/`.
+/// The files, in the run's `metrics/`.
 const ORIGINATORS_FILE: &str = "originators.csv";
+const NEIGHBOURS_FILE: &str = "neighbours.csv";
+const STATIONS_FILE: &str = "stations.csv";
+const INTERFACES_FILE: &str = "interfaces.csv";
 
 /// The files, in the order of their indices.
 const ORIGINATORS: usize = 0;
@@ -194,19 +198,22 @@ struct NeighbourRecord {
     last_seen_ms: u64,
 }
 
-#[derive(Debug, Serialize)]
-struct StationRecord {
+/// A row of `stations.csv` as it is written (`S`: `&'static str`, `K`: [`Kilos`], `H`:
+/// [`Hundreds`]) and read (`String` each: the rates are not read).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StationRecord<S, K, H> {
     t_s: RunTime,
     node: u8,
-    band: &'static str,
+    band: S,
     station: String,
     station_node: Option<u8>,
-    plink: Option<&'static str>,
+    plink: Option<S>,
     signal_dbm: Option<i8>,
     signal_avg_dbm: Option<i8>,
-    expected_mbps: Option<Kilos>,
-    tx_bitrate_mbps: Option<Hundreds>,
-    rx_bitrate_mbps: Option<Hundreds>,
+    expected_mbps: Option<K>,
+    tx_bitrate_mbps: Option<H>,
+    rx_bitrate_mbps: Option<H>,
     inactive_ms: Option<u64>,
     tx_packets: Option<u32>,
     tx_retries: Option<u32>,
@@ -214,13 +221,15 @@ struct StationRecord {
     rx_packets: Option<u32>,
 }
 
-#[derive(Debug, Serialize)]
-struct InterfaceRecord {
+/// A row of `interfaces.csv` as it is written (`S`: `&'static str`) and read (`String`).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InterfaceRecord<S> {
     t_s: RunTime,
     node: u8,
-    band: &'static str,
+    band: S,
     frequency_mhz: Option<u32>,
-    width: Option<&'static str>,
+    width: Option<S>,
     center1_mhz: Option<u32>,
 }
 
@@ -273,7 +282,7 @@ impl Record for MetricRow {
                 station,
             } => {
                 let (address, station_node) = address(station.address);
-                csv.serialize(StationRecord {
+                csv.serialize(StationRecord::<&str, Kilos, Hundreds> {
                     t_s: RunTime(t),
                     node: node.get(),
                     band: band.into(),
@@ -294,7 +303,7 @@ impl Record for MetricRow {
             }
             Self::Interface { t, node, interface } => {
                 let channel = interface.channel();
-                csv.serialize(InterfaceRecord {
+                csv.serialize(InterfaceRecord::<&str> {
                     t_s: RunTime(t),
                     node: node.get(),
                     band: interface.band().into(),
@@ -340,9 +349,9 @@ pub(super) fn start(dir: &Path) -> Result<(Rows, Writer), CsvError> {
     };
     let files = [
         spec(ORIGINATORS_FILE, &ORIGINATOR_COLUMNS),
-        spec("neighbours.csv", &NEIGHBOUR_COLUMNS),
-        spec("stations.csv", &STATION_COLUMNS),
-        spec("interfaces.csv", &INTERFACE_COLUMNS),
+        spec(NEIGHBOURS_FILE, &NEIGHBOUR_COLUMNS),
+        spec(STATIONS_FILE, &STATION_COLUMNS),
+        spec(INTERFACES_FILE, &INTERFACE_COLUMNS),
     ];
     let (sink, writer) = csv::start("metrics rows", &files)?;
     Ok((Rows(sink), writer))
@@ -369,6 +378,49 @@ pub(crate) fn read_routes(dir: &Path) -> Result<Vec<RouteSample>, ReadError> {
                 originator: node(originator)?,
                 next_hop: node(next_hop)?,
                 band: record.band.parse().map_err(RowProblem::Name)?,
+            }))
+        },
+    )
+}
+
+/// Reads `stations.csv` in `dir`, the run's `metrics/`: each mesh station of each interface, as
+/// each dump gave it, with its peer link's state.
+///
+/// # Errors
+/// [`ReadError`] if it cannot be read, or is not what the metrics' writer writes.
+pub(crate) fn read_stations(dir: &Path) -> Result<Vec<StationSample>, ReadError> {
+    csv::read(
+        &dir.join(STATIONS_FILE),
+        &STATION_COLUMNS,
+        |record: StationRecord<String, String, String>| {
+            Ok(Some(StationSample {
+                t: record.t_s.0,
+                node: node(record.node)?,
+                band: record.band.parse()?,
+                plink: record.plink.as_deref().map(str::parse).transpose()?,
+            }))
+        },
+    )
+}
+
+/// Reads `interfaces.csv` in `dir`, the run's `metrics/`: each node's mesh interfaces, as each
+/// dump gave them, on a channel or on none.
+///
+/// # Errors
+/// [`ReadError`] if it cannot be read, or is not what the metrics' writer writes.
+pub(crate) fn read_interfaces(dir: &Path) -> Result<Vec<InterfaceSample>, ReadError> {
+    csv::read(
+        &dir.join(INTERFACES_FILE),
+        &INTERFACE_COLUMNS,
+        |record: InterfaceRecord<String>| {
+            if let Some(width) = &record.width {
+                width.parse::<Width>()?;
+            }
+            Ok(Some(InterfaceSample {
+                t: record.t_s.0,
+                node: node(record.node)?,
+                band: record.band.parse()?,
+                frequency_mhz: record.frequency_mhz,
             }))
         },
     )

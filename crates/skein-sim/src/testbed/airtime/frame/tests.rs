@@ -253,50 +253,6 @@ fn a_data_frame_whose_headers_cannot_be_read_is_one_still_acknowledged_when_to_o
     }
 }
 
-#[test]
-fn every_category_is_written_and_read_by_its_name() {
-    skein_common::name::assert_text_forms::<Category>(&[
-        "beacon",
-        "peering",
-        "management",
-        "elp",
-        "elp-probe",
-        "ogm",
-        "gossip",
-        "flood",
-        "multicast",
-        "data",
-        "batman-other",
-        "non-batman",
-        "undecrypted",
-        "other",
-    ]);
-}
-
-#[test]
-fn control_is_req_net_06s_list_and_floods_count_beside_it() {
-    let shares = [
-        (Category::Beacon, Share::Control),
-        (Category::Peering, Share::Control),
-        (Category::Management, Share::Rest),
-        (Category::Elp, Share::Control),
-        (Category::ElpProbe, Share::Control),
-        (Category::Ogm, Share::Control),
-        (Category::Gossip, Share::Control),
-        (Category::Flood, Share::Flood),
-        (Category::Multicast, Share::Rest),
-        (Category::Data, Share::Rest),
-        (Category::BatmanOther, Share::Rest),
-        (Category::NonBatman, Share::Rest),
-        (Category::Undecrypted, Share::Rest),
-        (Category::Other, Share::Rest),
-    ];
-    assert_eq!(shares.len(), Category::VARIANTS.len(), "every category");
-    for (category, share) in shares {
-        assert_eq!(category.share(), share, "{category}");
-    }
-}
-
 /// What every frame classified holds, whatever it was classified from: a data frame is the one
 /// [`DataFrame::parse`] reads, and its body is the last of its bytes.
 fn classified_as_it_parses(prefix: &[u8]) -> Result<(), TestCaseError> {

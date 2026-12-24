@@ -77,3 +77,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-131](0131-cfg80211-mesh-igtk.md) | Skein's cfg80211 accepts a mesh point's IGTKs, which Linux 7.3 refuses, until a stable kernel has the fix | Accepted | 2026-12-24 |
 | [ADR-132](0132-sim-euds-announce-themselves.md) | EUDs announce themselves in the simulator: a gratuitous ARP reply until their node's translation table holds them | Accepted | 2026-12-24 |
 | [ADR-133](0133-sim-routing-metrics.md) | Routing metrics for asserts: formation, route switches, route changes and loops from the nodes' best routes | Accepted | 2026-12-24 |
+| [ADR-134](0134-sim-link-channel-airtime-metrics.md) | Link, channel and airtime-category metrics for asserts; fragments and multicast copies in categories of their own | Accepted | 2026-12-24 |

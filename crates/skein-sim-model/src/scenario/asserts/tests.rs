@@ -30,6 +30,12 @@ fn every_metric_comparison_and_selector_is_read_by_its_name_and_written_with_it(
         "route_switch_s",
         "route_changes_per_min",
         "looped",
+        "peers",
+        "on_channel",
+        "channel_mhz",
+        "channel_move_s",
+        "frames",
+        "airtime_pct",
     ]);
     assert_text_forms::<Comparison>(&["<", "<=", ">", ">=", "=="]);
     assert_text_forms::<Selector>(&[
@@ -40,6 +46,7 @@ fn every_metric_comparison_and_selector_is_read_by_its_name_and_written_with_it(
         "originator",
         "event",
         "band",
+        "category",
     ]);
 }
 
@@ -242,10 +249,60 @@ fn every_assert_that_cannot_be_judged_is_reported_at_its_table() {
                 "metric = \"route_switch_s\"\nevent = \"crash\"\nthresholds = [\"max < 30\"]",
                 "metric = \"route_changes_per_min\"\noriginator = 2\nthresholds = [\"max <= 2\"]",
                 "metric = \"looped\"\noriginator = 3\nthresholds = [\"rate == 0\"]",
+                "metric = \"peers\"\nnode = 1\nband = \"mesh5\"\nthresholds = [\"min >= 1\"]",
+                "metric = \"on_channel\"\nband = \"mesh5\"\nthresholds = [\"rate == 1\"]",
+                "metric = \"channel_mhz\"\nband = \"mesh5\"\nnode = 3\nthresholds = [\"max == 5660\"]",
+                "metric = \"channel_move_s\"\nnode = 3\nthresholds = [\"max <= 10\"]",
+                "metric = \"frames\"\ncategory = \"fragment\"\nthresholds = [\"max == 0\"]",
+                "metric = \"airtime_pct\"\ncategory = \"elp\"\nnode = 1\nband = \"mesh24\"\n\
+                 thresholds = [\"p(95) < 5\"]",
             ]
             .map(assert_table)
             .to_vec(),
             vec![],
+        ),
+        (
+            "a channel without its band, and frames without their category",
+            [
+                "metric = \"channel_mhz\"\nthresholds = [\"max == 5660\"]",
+                "metric = \"frames\"\nband = \"mesh24\"\nthresholds = [\"max == 0\"]",
+                "metric = \"airtime_pct\"\nthresholds = [\"max < 5\"]",
+            ]
+            .map(assert_table)
+            .to_vec(),
+            vec![
+                ("selector-needed", 0),
+                ("selector-needed", 1),
+                ("selector-needed", 2),
+            ],
+        ),
+        (
+            "link and airtime metrics with selectors they do not take",
+            [
+                "metric = \"peers\"\noriginator = 2\ncategory = \"elp\"\nthresholds = [\"min >= 1\"]",
+                "metric = \"channel_move_s\"\nband = \"mesh5\"\nevent = \"radar\"\n\
+                 thresholds = [\"max <= 10\"]",
+                "metric = \"frames\"\ncategory = \"flood\"\nflow = \"p\"\nthresholds = [\"max < 9\"]",
+                "metric = \"busy_pct\"\ncategory = \"flood\"\nnode = 1\nthresholds = [\"max < 9\"]",
+            ]
+            .map(assert_table)
+            .to_vec(),
+            vec![
+                ("selector-not-taken", 0),
+                ("selector-not-taken", 0),
+                ("selector-not-taken", 1),
+                ("selector-not-taken", 1),
+                ("selector-not-taken", 2),
+                ("selector-not-taken", 3),
+                ("selector-not-taken", 3),
+            ],
+        ),
+        (
+            "a trend's aggregation of channels on a channel",
+            vec![assert_table(
+                "metric = \"on_channel\"\nthresholds = [\"max == 1\"]",
+            )],
+            vec![("aggregation-not-for-samples", 0)],
         ),
         (
             "a route switch without its event, and after one that takes nothing off routes",
@@ -439,6 +496,7 @@ fn a_value_the_parser_refuses_is_reported_where_it_is() {
         "metric = \"busy_pct\"\nwhen = 3\nthresholds = [\"max < 1\"]",
         "flow = \"p\"\nthresholds = [\"max < 1\"]",
         "metric = \"delay_s\"\nflow = \"p\"",
+        "metric = \"frames\"\ncategory = \"fragments\"\nthresholds = [\"max == 0\"]",
     ] {
         let (text, lines) = with_tables(&base, &[assert_table(fields)]);
         assert_eq!(
@@ -479,6 +537,13 @@ fn an_assert_reads_into_its_metric_window_and_thresholds() {
          thresholds = [\"p(95) <= 1.5\"]",
         "metric = \"route_changes_per_min\"\noriginator = 2\nthresholds = [\"max <= 2\"]",
         "metric = \"looped\"\nthresholds = [\"rate == 0\"]",
+        "metric = \"peers\"\nband = \"mesh5\"\nthresholds = [\"min >= 1\"]",
+        "metric = \"on_channel\"\nnode = 1\nthresholds = [\"rate == 1\"]",
+        "metric = \"channel_mhz\"\nband = \"mesh5\"\nthresholds = [\"max == 5660\"]",
+        "metric = \"channel_move_s\"\nnode = 3\nthresholds = [\"max <= 10\"]",
+        "metric = \"frames\"\ncategory = \"fragment\"\nnode = 1\nband = \"mesh5\"\n\
+         thresholds = [\"max == 0\"]",
+        "metric = \"airtime_pct\"\ncategory = \"multicast-copy\"\nthresholds = [\"max < 5\"]",
     ]
     .map(assert_table);
     let (text, _) = with_tables(&base(), &tables);
@@ -495,6 +560,12 @@ fn an_assert_reads_into_its_metric_window_and_thresholds() {
              p(95) <= 1.5",
             "route-changes-per-min-5: route_changes_per_min of every route to node 2: max <= 2",
             "looped-6: looped towards every node: rate == 0",
+            "peers-7: peers of every node's mesh5: min >= 1",
+            "on-channel-8: on_channel of node 1's interfaces: rate == 1",
+            "channel-mhz-9: channel_mhz of every node's mesh5: max == 5660",
+            "channel-move-s-10: channel_move_s after each radar on node 3: max <= 10",
+            "frames-11: frames of fragment from node 1 on mesh5: max == 0",
+            "airtime-pct-12: airtime_pct of multicast-copy on both bands: max < 5",
         ]
     );
 }

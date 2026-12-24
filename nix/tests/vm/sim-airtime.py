@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""VM test sim-airtime (S2.12a, S2.12b; 08 §2.6, §4, ADR-112, ADR-113): skein-sim accounts each frame's airtime from
+"""VM test sim-airtime (S2.12a, S2.12b, S2.13d; 08 §2.6, §4, ADR-112, ADR-113, ADR-134): skein-sim accounts each frame's airtime from
 wmediumd's frame records into the run's metrics/airtime.csv and channel.csv, each data frame by what it carries,
 decrypted with its transmitter's keys.
 
@@ -14,7 +14,8 @@ Nodes 1 and 4 stand 100 m apart, each with an EUD. mesh5 joins after its CAC, at
   a wireless interface), and none from node 4, whose one neighbour is the originator.
 - from 98: node 4 joins the gossip's group and a PTT talkgroup (04 §9); node 1 sends 10 datagrams to the gossip's
   group and port, 10 to the talkgroup, and 5 of 1300 bytes to it, too long for batman-adv's multicast packet: 10
-  gossip frames, and 15 or more multicast ones.
+  gossip frames; 10 or more in the multicast packet type, which batman-adv takes whenever the packet fits (#289);
+  and 5 or more unicast copies, of the long ones.
 - 115 to 125: a probe flow from node 1's EUD to node 4's, 50 packets a second: data frames.
 Each band's control and flood shares each second are their categories' airtime, exact to the µs; no data frame stays
 undecrypted, nothing is missed, and no record problem or TXTIME other than wmediumd's is logged. From 88 s, with both
@@ -174,14 +175,18 @@ with subtest("floods: each broadcast ping sent 3 times on each band by node 1, n
         assert summed[("4", band, "flood")]["frames"] == 0, (band, floods)
     exact_group_airtime(floods, FLOOD)
 
-with subtest("groups: the gossip in its category, the talkgroup's datagrams as multicast"):
+with subtest("groups: the gossip in its category, the talkgroup's datagrams in the multicast packet or as copies"):
     summed = totals(within(airtime, GROUPS))
     gossip = sum(summed[("1", band, "gossip")]["frames"] for band in BANDS)
     assert gossip == DATAGRAMS, dict(summed)
+    # The short datagrams fit the multicast packet type, which batman-adv takes first (#289).
     multicast = sum(summed[("1", band, "multicast")]["frames"] for band in BANDS)
-    assert multicast >= DATAGRAMS + LONG_DATAGRAMS, dict(summed)
+    assert multicast >= DATAGRAMS, dict(summed)
     # The long datagrams' unicast copies: 1300 bytes of UDP, and the headers around them.
-    assert sum(summed[("1", band, "multicast")]["bytes"] for band in BANDS) >= LONG_DATAGRAMS * 1300, dict(summed)
+    copies = sum(summed[("1", band, "multicast-copy")]["frames"] for band in BANDS)
+    copied = sum(summed[("1", band, "multicast-copy")]["bytes"] for band in BANDS)
+    assert copies >= LONG_DATAGRAMS and copied >= LONG_DATAGRAMS * 1300, dict(summed)
+    machine.log(f"node 1's group datagrams: {multicast} in the multicast packet type, {copies} unicast copies")
 
 with subtest("flow: the probe flow's packets as data"):
     summed = totals(within(airtime, FLOW))

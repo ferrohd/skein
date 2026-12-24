@@ -207,6 +207,22 @@ with subtest("batman-adv fragments nothing, and node 4 forwards the sessions"):
             assert counters["forward"] > 2 * (END - START) / EVERY * SIZE // MTU, counters["forward"]
             machine.log(f"node 4 forwarded {counters['forward']} packets, {counters['forward_bytes']} B")
 
-with subtest("stopping the run removes the testbed"):
+with subtest("stopping the run removes the testbed, and its asserts hold: sessions complete, no fragment on the air"):
     machine.succeed(f"systemctl stop {UNIT}")
-    assert 'ending = "stopped"' in machine.succeed(f"cat {run}/run.toml")
+    record = machine.succeed(f"cat {run}/run.toml")
+    assert 'ending = "stopped"' in record, record
+    journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
+    assert "3 of 3 asserts held" in journal, journal
+    report = {(r["assert"], r["threshold"]): r for r in rows(f"{run}/report/asserts.csv")}
+    assert {key: r["verdict"] for key, r in report.items()} == {
+        ("sessions-there", "rate == 1"): "pass",
+        ("sessions-there", "count == 8"): "pass",
+        ("sessions-back", "rate == 1"): "pass",
+        ("sessions-back", "count == 8"): "pass",
+        ("unfragmented", "max == 0"): "pass",
+    }, report
+    # Every band's second until the stop, as channel.csv has them, and no fragment in airtime.csv.
+    (stopped,) = re.findall(r"^stopped_s = ([\d.]+)$", record, re.MULTILINE)
+    seconds = [r for r in rows(f"{run}/metrics/channel.csv") if float(r["t_s"]) < float(stopped)]
+    fragments = [r for r in rows(f"{run}/metrics/airtime.csv") if r["category"] == "fragment"]
+    assert report[("unfragmented", "max == 0")]["samples"] == str(len(seconds)) and not fragments, (report, fragments)

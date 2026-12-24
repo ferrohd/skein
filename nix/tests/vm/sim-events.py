@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""VM test sim-events (S2.09a; 08 §2.4, §4, ADR-107): skein-sim plays a scenario's events on the testbed, each at its
+"""VM test sim-events (S2.09a, S2.13d; 08 §2.4, §4, ADR-107, ADR-134): skein-sim plays a scenario's events on the testbed, each at its
 time from the run's t = 0, and logs each once done.
 
 Node 1 (a gateway with an EUD) and node 4 stand 100 m apart. Each event is checked by what it does, once skein-sim has
@@ -18,12 +18,15 @@ A station's signal is the SNR skein-sim sets plus wmediumd's noise level, -91 dB
 
 The run's directory shows the same (ADR-111): events.csv holds each event as played, and the metrics hold the stations'
 signals through the degradation and the jammer, node 4 unheard at node 1 through the cut, and node 4's mesh5 on another
-channel after the radar.
+channel after the radar. Stopped, the run judges its asserts (ADR-134), each value as this script works it out from the
+files: the radar's Channel Move Time, the pair before it, mesh5 on its channel, one peer each; the one built to fail,
+node 4 back on 5660 MHz after the radar, makes skein-sim exit 1.
 
 params: scenario (the run, held until the test stops it), nodeConfig (the node system's /etc/skein, for check).
 """
 
 import csv
+import math
 import re
 import shlex
 from collections.abc import Callable
@@ -31,6 +34,12 @@ from datetime import timedelta
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-events"
+# The radar, and the asserts' windows (sim-events.nix): the pair from the end of the CAC, peers once mesh24 runs.
+RADAR = 105.0
+PAIR_FROM = 60.0
+PEERS_FROM = 10.0
+# Exit statuses (ADR-127): an assert did not hold.
+BROKEN = 1
 NODES = (1, 4)
 # wmediumd's NOISE_LEVEL (wmediumd.h): a frame's signal is its link's SNR plus it.
 NOISE_LEVEL_DBM = -91
@@ -269,7 +278,55 @@ with subtest("the metrics: the radar moves node 4's mesh5 off 5660 MHz"):
     assert after and 5660 not in after and all(5170 <= mhz <= 5730 for mhz in after), channels
     machine.log(f"node 4's mesh5 after the radar: {sorted(after)} MHz")
 
-with subtest("stopping the run removes the testbed"):
+with subtest("stopping the run removes the testbed, and judges its asserts: the one built to fail makes it exit 1"):
     machine.succeed(f"systemctl stop {UNIT}")
     journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
     assert "stopped; testbed removed" in journal, journal
+    assert "4 of 5 asserts held" in journal, journal
+    status = machine.succeed(f"systemctl show -p ExecMainStatus --value {UNIT}").strip()
+    assert status == str(BROKEN), status
+    report = {(r["assert"], r["threshold"]): r for r in rows(f"{run}/report/asserts.csv")}
+    machine.log(f"report: {report}")
+    assert {key: r["verdict"] for key, r in report.items()} == {
+        ("radar-moves", "max <= 10"): "pass",
+        ("radar-moves", "count == 1"): "pass",
+        ("pair-before-radar", "min == 5660"): "pass",
+        ("pair-before-radar", "max == 5660"): "pass",
+        ("mesh5-on", "rate == 1"): "pass",
+        ("one-peer", "max == 1"): "pass",
+        ("still-on-5660", "min == 5660"): "fail",
+    }, report
+
+with subtest("each value of the report is the one worked out from the interfaces, stations and events"):
+    stopped = float(re.findall(r"^stopped_s = ([\d.]+)$", machine.succeed(f"cat {run}/run.toml"), re.MULTILINE)[0])
+    every_dump = [
+        (float(r["t_s"]), r["node"], r["band"], int(r["frequency_mhz"]) if r["frequency_mhz"] else None)
+        for r in rows(f"{run}/metrics/interfaces.csv")
+    ]
+    dumps = [dump for dump in every_dump if dump[0] < stopped]
+    (radar,) = [float(r["t_s"]) + int(r["late_ms"]) / 1000 for r in rows(f"{run}/events.csv") if r["kind"] == "radar"]
+    node_4 = sorted((t, mhz) for t, node, band, mhz in dumps if (node, band) == ("4", "mesh5"))
+    before = [mhz for t, mhz in node_4 if t <= radar][-1]
+    moved = next(t for t, mhz in node_4 if t > radar and mhz != before) - radar
+    assert math.isclose(float(report[("radar-moves", "max <= 10")]["value"]), moved, abs_tol=1e-9), (report, moved)
+    pair = [mhz for t, node, band, mhz in dumps if band == "mesh5" and PAIR_FROM <= t < RADAR and mhz]
+    assert report[("pair-before-radar", "min == 5660")]["value"] == str(min(pair)), (report, pair)
+    on = [mhz is not None for t, node, band, mhz in dumps if band == "mesh5" and PAIR_FROM <= t < RADAR]
+    assert report[("mesh5-on", "rate == 1")]["samples"] == str(len(on)) and all(on), (report, on)
+    # Each mesh24 dump's established peers: the stations of its node's dump right after it.
+    established = [
+        (float(r["t_s"]), r["node"])
+        for r in rows(f"{run}/metrics/stations.csv")
+        if r["band"] == "mesh24" and r["plink"] == "ESTAB"
+    ]
+    # Each dump's stations are those before its node's next dump, which may come after the stop.
+    mesh24 = {node: sorted(t for t, n, band, _ in every_dump if (n, band) == (node, "mesh24")) for node in ("1", "4")}
+    peers = []
+    for node, times in mesh24.items():
+        for t, after in zip(times, [*times[1:], math.inf]):
+            if PEERS_FROM <= t < stopped:
+                peers.append(sum(1 for at, n in established if n == node and t <= at < after))
+    assert report[("one-peer", "max == 1")]["samples"] == str(len(peers)) and max(peers) == 1, (report, peers)
+    later = [mhz for t, mhz in node_4 if t >= RADAR + 2 and mhz]
+    assert report[("still-on-5660", "min == 5660")]["value"] == str(min(later)), (report, later)
+    machine.log(f"channel move {moved:.3f} s, pair {set(pair)}, peers at most {max(peers)}, then on {set(later)} MHz")

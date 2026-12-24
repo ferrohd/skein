@@ -72,7 +72,7 @@ pub(crate) mod record;
 mod recorded;
 mod rows;
 
-pub(crate) use rows::read_channel;
+pub(crate) use rows::{read_airtime, read_channel};
 #[cfg(test)]
 mod testing;
 

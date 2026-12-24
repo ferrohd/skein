@@ -25,6 +25,7 @@ use thiserror::Error;
 use super::events::EventKind;
 use super::traffic::FlowWindow;
 use super::values::{FlowName, is_word_list};
+use crate::records::AirtimeCategory;
 
 pub(super) mod check;
 
@@ -183,6 +184,28 @@ pub enum Metric {
         /// Only the loops towards this originator.
         originator: Option<NodeId>,
     },
+    /// The established peers of each mesh interface at each dump: `peers`.
+    Peers(Interfaces),
+    /// Whether each mesh interface is on a channel at each dump: `on_channel` (T24).
+    OnChannel(Interfaces),
+    /// The primary frequency of a band's mesh interfaces at each dump on a channel: `channel_mhz`
+    /// (T24).
+    ChannelMhz {
+        /// Only this node's.
+        node: Option<NodeId>,
+        /// The band.
+        band: Band,
+    },
+    /// How long after each radar its node's `mesh5` stayed on the channel it was on:
+    /// `channel_move_s`, EN 301 893's Channel Move Time (T24).
+    ChannelMove {
+        /// Only the radars on this node.
+        node: Option<NodeId>,
+    },
+    /// A category's frames each band-second: `frames` (T25, T7).
+    Frames(OfCategory),
+    /// A category's share of each band-second's airtime: `airtime_pct` (T11).
+    CategoryAirtime(OfCategory),
 }
 
 impl Metric {
@@ -213,6 +236,12 @@ impl Metric {
             Self::RouteSwitch { .. } => MetricKind::RouteSwitchS,
             Self::RouteChanges(_) => MetricKind::RouteChangesPerMin,
             Self::Looped { .. } => MetricKind::Looped,
+            Self::Peers(_) => MetricKind::Peers,
+            Self::OnChannel(_) => MetricKind::OnChannel,
+            Self::ChannelMhz { .. } => MetricKind::ChannelMhz,
+            Self::ChannelMove { .. } => MetricKind::ChannelMoveS,
+            Self::Frames(_) => MetricKind::Frames,
+            Self::CategoryAirtime(_) => MetricKind::AirtimePct,
         }
     }
 
@@ -228,7 +257,13 @@ impl Metric {
             | Self::Formation { .. }
             | Self::RouteSwitch { .. }
             | Self::RouteChanges(_)
-            | Self::Looped { .. } => None,
+            | Self::Looped { .. }
+            | Self::Peers(_)
+            | Self::OnChannel(_)
+            | Self::ChannelMhz { .. }
+            | Self::ChannelMove { .. }
+            | Self::Frames(_)
+            | Self::CategoryAirtime(_) => None,
         }
     }
 }
@@ -254,6 +289,63 @@ impl fmt::Display for Metric {
                 originator: Some(originator),
             } => write!(f, "{kind} towards node {originator}"),
             Self::Looped { originator: None } => write!(f, "{kind} towards every node"),
+            Self::Peers(of) | Self::OnChannel(of) => write!(f, "{kind} of {of}"),
+            Self::ChannelMhz {
+                node: Some(node),
+                band,
+            } => write!(f, "{kind} of node {node}'s {band}"),
+            Self::ChannelMhz { node: None, band } => write!(f, "{kind} of every node's {band}"),
+            Self::ChannelMove { node: Some(node) } => {
+                write!(f, "{kind} after each radar on node {node}")
+            }
+            Self::ChannelMove { node: None } => write!(f, "{kind} after each radar"),
+            Self::Frames(of) | Self::CategoryAirtime(of) => write!(f, "{kind} of {of}"),
+        }
+    }
+}
+
+/// A node's mesh interface on a band, or every node's, or on both bands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Interfaces {
+    /// Only this node's.
+    pub node: Option<NodeId>,
+    /// Only on this band.
+    pub band: Option<Band>,
+}
+
+impl fmt::Display for Interfaces {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.node {
+            Some(node) => write!(f, "node {node}'s")?,
+            None => f.write_str("every node's")?,
+        }
+        match self.band {
+            Some(band) => write!(f, " {band}"),
+            None => f.write_str(" interfaces"),
+        }
+    }
+}
+
+/// A category's frames on a band, or both, from one transmitter or any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfCategory {
+    /// The category.
+    pub category: AirtimeCategory,
+    /// Only those this node sent.
+    pub node: Option<NodeId>,
+    /// Only on this band.
+    pub band: Option<Band>,
+}
+
+impl fmt::Display for OfCategory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.category)?;
+        if let Some(node) = self.node {
+            write!(f, " from node {node}")?;
+        }
+        match self.band {
+            Some(band) => write!(f, " on {band}"),
+            None => f.write_str(" on both bands"),
         }
     }
 }
@@ -470,6 +562,24 @@ pub enum MetricKind {
     /// [`Metric::Looped`].
     #[strum(to_string = "looped")]
     Looped,
+    /// [`Metric::Peers`].
+    #[strum(to_string = "peers")]
+    Peers,
+    /// [`Metric::OnChannel`].
+    #[strum(to_string = "on_channel")]
+    OnChannel,
+    /// [`Metric::ChannelMhz`].
+    #[strum(to_string = "channel_mhz")]
+    ChannelMhz,
+    /// [`Metric::ChannelMove`].
+    #[strum(to_string = "channel_move_s")]
+    ChannelMoveS,
+    /// [`Metric::Frames`].
+    #[strum(to_string = "frames")]
+    Frames,
+    /// [`Metric::CategoryAirtime`].
+    #[strum(to_string = "airtime_pct")]
+    AirtimePct,
 }
 
 impl TextForm for MetricKind {
@@ -489,7 +599,7 @@ impl MetricKind {
     #[must_use]
     pub const fn nature(self) -> Nature {
         match self {
-            Self::Delivered | Self::Completed | Self::Looped => Nature::Rate,
+            Self::Delivered | Self::Completed | Self::Looped | Self::OnChannel => Nature::Rate,
             Self::DelayS
             | Self::PdvS
             | Self::GapS
@@ -503,7 +613,12 @@ impl MetricKind {
             | Self::BusyPct
             | Self::FormationS
             | Self::RouteSwitchS
-            | Self::RouteChangesPerMin => Nature::Trend,
+            | Self::RouteChangesPerMin
+            | Self::Peers
+            | Self::ChannelMhz
+            | Self::ChannelMoveS
+            | Self::Frames
+            | Self::AirtimePct => Nature::Trend,
         }
     }
 }

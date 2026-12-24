@@ -7,7 +7,11 @@
 //!
 //! - **Flows** (ADR-110): a datagram flow's rows ([`Datagram`]), a stream flow's seconds
 //!   ([`StreamSecond`]), a session flow's sessions ([`Session`], ADR-126).
-//! - **Airtime** (ADR-112, ADR-113): each band's second of `channel.csv` ([`ChannelSecond`]).
+//! - **Airtime** (ADR-112, ADR-113, ADR-134): each band's second of `channel.csv`
+//!   ([`ChannelSecond`]), and its frames and airtime by transmitter and category of `airtime.csv`
+//!   ([`AirtimeSample`]).
+//! - **Interfaces and stations** (ADR-111): each node's mesh interfaces with their channels, and
+//!   their stations, each dump ([`InterfaceSample`], [`StationSample`]).
 //! - **Routes** (ADR-111): each node's best route to each originator, each second, of
 //!   `originators.csv` ([`RouteSample`]).
 //! - **Events** (ADR-111): each event as played, with what it acted on ([`PlayedEvent`]).
@@ -288,6 +292,206 @@ pub struct ChannelSecond {
     pub flood_pct: f64,
 }
 
+/// What a frame's airtime counts as (ADR-112, ADR-113, ADR-134). The text form is `airtime.csv`'s
+/// `category`.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+    serde::Deserialize,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[serde(try_from = "String")]
+pub enum AirtimeCategory {
+    /// A beacon.
+    #[strum(to_string = "beacon")]
+    Beacon,
+    /// Mesh peering: SAE's authentication frames and the self-protected action frames (peering
+    /// open, confirm and close, the mesh group key).
+    #[strum(to_string = "peering")]
+    Peering,
+    /// Any other management frame.
+    #[strum(to_string = "management")]
+    Management,
+    /// batman-adv's ELP to a group.
+    #[strum(to_string = "elp")]
+    Elp,
+    /// batman-adv's ELP probe to one neighbour: an ELP padded to 200 bytes.
+    #[strum(to_string = "elp-probe")]
+    ElpProbe,
+    /// batman-adv's originator messages.
+    #[strum(to_string = "ogm")]
+    Ogm,
+    /// The gossip (04 §14), in any batman-adv packet.
+    #[strum(to_string = "gossip")]
+    Gossip,
+    /// A batman-adv broadcast: each of its 3 sends on a wireless interface.
+    #[strum(to_string = "flood")]
+    Flood,
+    /// A packet to a group in batman-adv's multicast packet, with its destinations.
+    #[strum(to_string = "multicast")]
+    Multicast,
+    /// A unicast copy of a packet to a group, one to each of its destinations.
+    #[strum(to_string = "multicast-copy")]
+    MulticastCopy,
+    /// A packet to one station: batman-adv's unicast packets.
+    #[strum(to_string = "data")]
+    Data,
+    /// A fragment of a batman-adv unicast packet too large for its hop (`BATADV_UNICAST_FRAG`).
+    #[strum(to_string = "fragment")]
+    Fragment,
+    /// Any other batman-adv packet: ICMP, unicast TVLVs (translation tables, roaming), DAT.
+    #[strum(to_string = "batman-other")]
+    BatmanOther,
+    /// A data frame that is not batman-adv's: another `EtherType`.
+    #[strum(to_string = "non-batman")]
+    NonBatman,
+    /// A protected data frame no key of its transmitter decrypts, or whose transmitter is no
+    /// node's radio.
+    #[strum(to_string = "undecrypted")]
+    Undecrypted,
+    /// A control frame, or a data frame without data.
+    #[strum(to_string = "other")]
+    Other,
+}
+
+impl TextForm for AirtimeCategory {
+    const WHAT: &'static str = "airtime category";
+}
+
+impl TryFrom<String> for AirtimeCategory {
+    type Error = UnknownName;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+/// The share of a band's airtime a category counts in (ADR-113): `channel.csv`'s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AirtimeShare {
+    /// Control traffic (REQ-NET-06): beacons and peering, ELP and its probes, OGMs, gossip.
+    Control,
+    /// batman-adv's floods, beside the control share (T11).
+    Flood,
+    /// The rest.
+    Rest,
+}
+
+impl AirtimeCategory {
+    /// The share the category counts in.
+    #[must_use]
+    pub const fn share(self) -> AirtimeShare {
+        match self {
+            Self::Beacon
+            | Self::Peering
+            | Self::Elp
+            | Self::ElpProbe
+            | Self::Ogm
+            | Self::Gossip => AirtimeShare::Control,
+            Self::Flood => AirtimeShare::Flood,
+            Self::Management
+            | Self::Multicast
+            | Self::MulticastCopy
+            | Self::Data
+            | Self::Fragment
+            | Self::BatmanOther
+            | Self::NonBatman
+            | Self::Undecrypted
+            | Self::Other => AirtimeShare::Rest,
+        }
+    }
+}
+
+/// A mesh peer link's state (802.11s's mesh peering management), as nl80211 reports it. The text
+/// form is `iw`'s, and `stations.csv`'s `plink`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub enum PeerLink {
+    /// No link yet.
+    #[strum(to_string = "LISTEN")]
+    Listen,
+    /// An open frame sent.
+    #[strum(to_string = "OPN_SNT")]
+    OpenSent,
+    /// An open frame received.
+    #[strum(to_string = "OPN_RCVD")]
+    OpenReceived,
+    /// A confirm frame received.
+    #[strum(to_string = "CNF_RCVD")]
+    ConfirmReceived,
+    /// Established.
+    #[strum(to_string = "ESTAB")]
+    Established,
+    /// Closing.
+    #[strum(to_string = "HOLDING")]
+    Holding,
+    /// Blocked.
+    #[strum(to_string = "BLOCKED")]
+    Blocked,
+}
+
+impl TextForm for PeerLink {
+    const WHAT: &'static str = "peer link state";
+}
+
+/// A row of `interfaces.csv`: `node`'s mesh interface on `band` at the dump that answered at `t`,
+/// on a channel, whose primary frequency it gives, or on none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterfaceSample {
+    /// When the node's dump answered.
+    pub t: Duration,
+    /// The node.
+    pub node: NodeId,
+    /// The interface's band.
+    pub band: Band,
+    /// Its primary channel's centre, MHz, if it is on a channel.
+    pub frequency_mhz: Option<u32>,
+}
+
+/// A row of `stations.csv`: a mesh station of `node`'s interface on `band`, at the dump of its
+/// stations that answered at `t`, with its peer link's state if the kernel gave it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StationSample {
+    /// When the dump answered.
+    pub t: Duration,
+    /// The node.
+    pub node: NodeId,
+    /// The interface's band.
+    pub band: Band,
+    /// The peer link's state.
+    pub plink: Option<PeerLink>,
+}
+
+/// A row of `airtime.csv`: a band's frames of a category from a transmitter in the second that
+/// starts at `t`, and the airtime they kept the medium.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AirtimeSample {
+    /// When the second started.
+    pub t: Duration,
+    /// The band.
+    pub band: Band,
+    /// The transmitting node, if the address is a node's.
+    pub node: Option<NodeId>,
+    /// The frames' category.
+    pub category: AirtimeCategory,
+    /// How many frames.
+    pub frames: u64,
+    /// Their airtime, to the µs.
+    pub airtime: Duration,
+}
+
 /// A row of `originators.csv`: `node`'s best route to `originator`, as the dump that answered at
 /// `t` gave it. Every row of one dump has its time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,6 +554,12 @@ pub struct Measurements {
     pub channel: Vec<ChannelSecond>,
     /// `originators.csv`'s rows.
     pub routes: Vec<RouteSample>,
+    /// `interfaces.csv`'s rows.
+    pub interfaces: Vec<InterfaceSample>,
+    /// `stations.csv`'s rows.
+    pub stations: Vec<StationSample>,
+    /// `airtime.csv`'s rows.
+    pub airtime: Vec<AirtimeSample>,
     /// `events.csv`'s events.
     pub events: Vec<PlayedEvent>,
 }

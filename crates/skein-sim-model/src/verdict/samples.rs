@@ -33,6 +33,7 @@ use std::time::Duration;
 use skein_common::identity::NodeId;
 
 use super::VerdictError;
+use super::radio;
 use super::routes::{self, Tables};
 use super::statistics::Samples;
 use crate::records::{
@@ -64,6 +65,10 @@ impl Window {
 ///
 /// # Errors
 /// [`VerdictError`] if `measured` lacks the records of the assert's flow, or holds other ones.
+#[expect(
+    clippy::too_many_lines,
+    reason = "an arm per metric, each with its records"
+)]
 pub(super) fn samples(
     assert: &Assert,
     run: &Run,
@@ -148,6 +153,37 @@ pub(super) fn samples(
             *originator,
             window,
         )),
+        Metric::Peers(of) => Ok(Samples::Trend(radio::peers(
+            &measured.interfaces,
+            &measured.stations,
+            *of,
+            window,
+        ))),
+        Metric::OnChannel(of) => Ok(radio::on_channel(&measured.interfaces, *of, window)),
+        Metric::ChannelMhz { node, band } => Ok(Samples::Trend(radio::channel_mhz(
+            &measured.interfaces,
+            *node,
+            *band,
+            window,
+        ))),
+        Metric::ChannelMove { node } => Ok(Samples::Trend(radio::channel_move(
+            &measured.interfaces,
+            &measured.events,
+            *node,
+            window,
+        ))),
+        Metric::Frames(of) => Ok(Samples::Trend(radio::frames(
+            &measured.airtime,
+            &measured.channel,
+            *of,
+            window,
+        ))),
+        Metric::CategoryAirtime(of) => Ok(Samples::Trend(radio::airtime_pct(
+            &measured.airtime,
+            &measured.channel,
+            *of,
+            window,
+        ))),
     }
 }
 

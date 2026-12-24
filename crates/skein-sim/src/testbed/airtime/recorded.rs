@@ -191,7 +191,7 @@ pub(super) const FRAMES: [(&str, Category, &str); 18] = [
     ),
     (
         "a unicast copy of a 1300-byte multicast, mesh24, node 1 (1414 bytes)",
-        Category::Multicast,
+        Category::MulticastCopy,
         "88430000027300040024027300010024027300040024e01a0273000100240001b1010020000000004023ea7c\
          b3757fd0d4a1b65d7cf69fa96233aa531c479eec23fbc18ae2e5ce90eb62b437a147f24cb6f004b20f6c1ce9\
          c29b108e517678593f1ca0416f7c7254c8a96a436448c9de9e1d6b883c49466d00db70dbf86cd1852802f5d8\

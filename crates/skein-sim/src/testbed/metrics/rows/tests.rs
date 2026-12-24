@@ -17,6 +17,10 @@ fn mac(text: &str) -> MacAddress {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "a row of each file written, then the stations' and interfaces' read back"
+)]
 async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node() {
     let dir = tempfile::tempdir().expect("a directory");
     let (rows, writer) = start(dir.path()).expect("started");
@@ -109,6 +113,79 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
          12.345678,1,mesh5,5660,40,5670\n\
          12.345678,1,mesh24,,,\n"
     );
+    // Read back as written, for the asserts.
+    assert_eq!(
+        read_stations(dir.path()).expect("read back"),
+        [StationSample {
+            t,
+            node: node(1),
+            band: Band::Mesh24,
+            plink: Some(Plink::Established),
+        }]
+    );
+    assert_eq!(
+        read_interfaces(dir.path()).expect("read back"),
+        [
+            InterfaceSample {
+                t,
+                node: node(1),
+                band: Band::Mesh5,
+                frequency_mhz: Some(5660),
+            },
+            InterfaceSample {
+                t,
+                node: node(1),
+                band: Band::Mesh24,
+                frequency_mhz: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_stations_or_interfaces_file_that_is_not_what_the_metrics_write_is_refused() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let station = |row: &str| (STATIONS_FILE, STATION_COLUMNS.join(","), row.to_owned());
+    let interface = |row: &str| (INTERFACES_FILE, INTERFACE_COLUMNS.join(","), row.to_owned());
+    for (case, (file, header, row), refusal) in [
+        (
+            "an unknown peer link state",
+            station("1.000000,1,mesh24,02:73:00:04:00:24,4,OPEN,-61,-62,,,,,,,,"),
+            "measurements-row",
+        ),
+        (
+            "a station of node 0",
+            station("1.000000,0,mesh24,02:73:00:04:00:24,4,ESTAB,-61,-62,,,,,,,,"),
+            "measurements-row",
+        ),
+        (
+            "an unknown width",
+            interface("1.000000,1,mesh5,5660,30,5670"),
+            "measurements-row",
+        ),
+        (
+            "an unknown band",
+            interface("1.000000,1,mesh6,5660,40,5670"),
+            "measurements-row",
+        ),
+        (
+            "a frequency that is no number",
+            interface("1.000000,1,mesh5,high,40,5670"),
+            "measurements-unreadable",
+        ),
+    ] {
+        fs::write(dir.path().join(file), format!("{header}\n{row}\n")).expect("written");
+        let refused = if file == STATIONS_FILE {
+            read_stations(dir.path()).map(|_| ())
+        } else {
+            read_interfaces(dir.path()).map(|_| ())
+        };
+        assert_eq!(
+            refused.as_ref().map_err(ReadError::kind).err(),
+            Some(refusal),
+            "{case}: {refused:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -249,3 +249,62 @@ fn a_runs_routes_are_judged_from_its_originators_file() {
     assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
     assert!(out.contains("2 of 2 asserts held"), "{out}");
 }
+
+#[test]
+fn a_runs_links_channels_and_airtime_are_judged_from_its_metrics() {
+    let dir = fresh("assess-radio");
+    let run = run_dir_of(
+        &dir,
+        "[[assert]]\nname = \"peered\"\nmetric = \"peers\"\nband = \"mesh5\"\n\
+         thresholds = [\"min == 1\"]\n\
+         [[assert]]\nname = \"on\"\nmetric = \"on_channel\"\nthresholds = [\"rate == 1\"]\n\
+         [[assert]]\nname = \"pair\"\nmetric = \"channel_mhz\"\nband = \"mesh5\"\n\
+         thresholds = [\"max == 5660\"]\n\
+         [[assert]]\nname = \"moved\"\nmetric = \"channel_move_s\"\nthresholds = [\"count == 1\"]\n\
+         [[assert]]\nname = \"unfragmented\"\nmetric = \"frames\"\ncategory = \"fragment\"\n\
+         thresholds = [\"max == 0\", \"count == 2\"]\n\
+         [[assert]]\nname = \"beacons\"\nmetric = \"frames\"\ncategory = \"beacon\"\nnode = 4\n\
+         thresholds = [\"max == 3\"]\n",
+        Some(RunEnding::Elapsed),
+    );
+    let metrics = run.path().join("metrics");
+    // Node 4 on 5660 MHz with node 1 as its peer, and a radar it does not move from before the
+    // run's end; a fragment-free second on each band.
+    fs::write(
+        metrics.join("interfaces.csv"),
+        "t_s,node,band,frequency_mhz,width,center1_mhz\n\
+         1.000000,4,mesh5,5660,40,5670\n\
+         2.000000,4,mesh5,5660,40,5670\n",
+    )
+    .expect("the interfaces");
+    fs::write(
+        metrics.join("stations.csv"),
+        "t_s,node,band,station,station_node,plink,signal_dbm,signal_avg_dbm,expected_mbps,\
+         tx_bitrate_mbps,rx_bitrate_mbps,inactive_ms,tx_packets,tx_retries,tx_failed,rx_packets\n\
+         1.000100,4,mesh5,02:73:00:01:00:05,1,ESTAB,-61,-62,52.031,144.0,,40,10,1,0,12\n\
+         2.000100,4,mesh5,02:73:00:01:00:05,1,ESTAB,-61,-62,52.031,144.0,,40,10,1,0,12\n",
+    )
+    .expect("the stations");
+    fs::write(
+        run.path().join("events.csv"),
+        "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n\
+         1.500000,radar,4,,mesh5,0,,,,,\n",
+    )
+    .expect("the events");
+    fs::write(
+        metrics.join("channel.csv"),
+        "t_s,band,frames,busy_us,busy_pct,control_us,control_pct,flood_us,flood_pct,missed\n\
+         1.000000,mesh24,3,300,0.0300,300,0.0300,0,0.0000,0\n\
+         1.000000,mesh5,0,0,0.0000,0,0.0000,0,0.0000,0\n",
+    )
+    .expect("the channel");
+    fs::write(
+        metrics.join("airtime.csv"),
+        "t_s,band,node,category,frames,tries,bytes,airtime_us\n\
+         1.000000,mesh24,4,beacon,3,3,600,300\n",
+    )
+    .expect("the airtime");
+    let (code, out, err) = skein_sim(&[Path::new("assess"), run.path()]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert!(out.contains("6 of 6 asserts held"), "{out}");
+}
