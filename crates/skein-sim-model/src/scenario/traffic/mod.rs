@@ -397,6 +397,48 @@ impl Traffic {
             Self::Probe(_) => TrafficKind::Probe,
         }
     }
+
+    /// What its file holds, if the testbed generates it yet: datagrams, a stream's seconds or
+    /// sessions (ADR-110). The others are placeholders without a file.
+    #[must_use]
+    pub const fn measure(&self) -> Option<Measure> {
+        match self {
+            Self::Probe(_)
+            | Self::Bulk {
+                load: BulkLoad::Udp { .. },
+                ..
+            }
+            | Self::Cot(_)
+            | Self::Geochat(_)
+            | Self::Ptt { .. } => Some(Measure::Datagrams),
+            Self::Bulk {
+                load: BulkLoad::Tcp { .. },
+                ..
+            } => Some(Measure::Stream),
+            Self::TcpTls(Sessions {
+                to: TlsSessions::ToNode(_),
+                ..
+            }) => Some(Measure::Sessions),
+            Self::TcpTls(Sessions {
+                to: TlsSessions::ToInternet { .. },
+                ..
+            })
+            | Self::Internet { .. }
+            | Self::VideoSource { .. }
+            | Self::VideoSubscribe { .. } => None,
+        }
+    }
+}
+
+/// What a flow's file holds (ADR-110).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measure {
+    /// A row per datagram sent and per receiver that got it.
+    Datagrams,
+    /// A stream's connections and the bytes of each second.
+    Stream,
+    /// A row per TLS session.
+    Sessions,
 }
 
 impl fmt::Display for Traffic {

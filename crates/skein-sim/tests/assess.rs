@@ -1,0 +1,188 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! `skein-sim assess` (ADR-127) on a run's directory made as `run` leaves it, with a flow's file
+//! written by hand: the verdicts, the report and the exit status.
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside a #[test], which clippy.toml's allow-expect-in-tests does not cover"
+)]
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use skein_sim::output::{RunDir, RunEnding};
+use skein_sim_model::scenario::Scenario;
+
+/// Nodes 1 and 4 with EUDs, a probe from 1 to 4 for the run's 10 s, then `asserts`.
+fn scenario_text(flow: &str, asserts: &str) -> String {
+    format!(
+        "name = \"assessed\"\nduration_s = 10\nseed = 1\n\
+         [[nodes]]\nid = 1\ntrajectory = {{ kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }}\n\
+         eud = {{ attached = true }}\n\
+         [[nodes]]\nid = 4\ntrajectory = {{ kind = \"static\", pos = [100.0, 0.0], height_m = 1.5 }}\n\
+         eud = {{ attached = true }}\n\
+         [[traffic]]\nkind = \"probe\"\nname = \"{flow}\"\nfrom = 1\nto = 4\n{asserts}"
+    )
+}
+
+const ASSERTS: &str = "[[assert]]\nname = \"arrives\"\nmetric = \"delivered\"\nflow = \"p\"\n\
+     thresholds = [\"rate >= 0.9\"]\n\
+     [[assert]]\nname = \"quick\"\nmetric = \"delay_s\"\nflow = \"p\"\n\
+     thresholds = [\"p(95) < 0.05\"]\n";
+
+/// A fresh directory of the target's temporary directory.
+fn fresh(test_name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test_name);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).expect("an earlier run's directory");
+    }
+    fs::create_dir_all(&dir).expect("test directory");
+    dir
+}
+
+/// The directory of a run of [`ASSERTS`]'s scenario in `dir`, as `run` leaves it once it ended so:
+/// the probe's ten datagrams, each received 10 ms after it was sent but the last, which was lost.
+fn run_dir(dir: &Path, ending: Option<RunEnding>) -> RunDir {
+    let file = dir.join("assessed.toml");
+    fs::write(&file, scenario_text("p", ASSERTS)).expect("the scenario");
+    let scenario = Scenario::load(&file).expect("valid");
+    let run_dir =
+        RunDir::create(dir.join("run"), &scenario, &scenario.default_run()).expect("made");
+    let mut rows = String::from("t_s,event,sender,receiver,seq,bytes,sent_s\n");
+    for seq in 0..10 {
+        writeln!(rows, "{seq}.000000,sent,1,4,{seq},64,").expect("a row");
+        if seq < 9 {
+            writeln!(rows, "{seq}.010000,received,1,4,{seq},64,{seq}.000000").expect("a row");
+        }
+    }
+    fs::write(run_dir.path().join("flows/p.csv"), rows).expect("the probe's file");
+    if let Some(ending) = ending {
+        run_dir.record_end(ending).expect("recorded");
+    }
+    run_dir
+}
+
+/// `skein-sim` with `args`: its exit status, stdout and stderr.
+fn skein_sim(args: &[&Path]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
+        .args(args)
+        .output()
+        .expect("skein-sim runs");
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).expect("UTF-8"),
+        String::from_utf8(out.stderr).expect("UTF-8"),
+    )
+}
+
+#[test]
+fn assess_judges_a_runs_asserts_into_its_report_and_exits_0_when_they_hold() {
+    let dir = fresh("assess-holds");
+    let run = run_dir(&dir, Some(RunEnding::Elapsed));
+    let (code, out, err) = skein_sim(&[Path::new("assess"), run.path()]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    let report = run.path().join("report/asserts.csv");
+    assert_eq!(
+        out,
+        format!(
+            "assessed: the scenario's duration elapsed\n\
+             asserts (the scenario's duration elapsed):\n  \
+             pass     arrives  rate = 0.9, >= 0.9  (10 samples)\n  \
+             pass     quick    p(95) = 0.01, < 0.05  (9 samples)\n\
+             2 of 2 asserts held\n\
+             verdicts in {}\n",
+            report.display()
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(&report).expect("the report"),
+        "assert,metric,threshold,value,samples,verdict,reason\n\
+         arrives,delivered,rate >= 0.9,0.9,10,pass,\"rate = 0.9, >= 0.9\"\n\
+         quick,delay_s,p(95) < 0.05,0.01,9,pass,\"p(95) = 0.01, < 0.05\"\n"
+    );
+
+    // A report is never written over: again, into another directory.
+    let (code, _, err) = skein_sim(&[Path::new("assess"), run.path()]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("exists and is not empty"), "{err}");
+    let elsewhere = dir.join("again");
+    let (code, _, err) = skein_sim(&[
+        Path::new("assess"),
+        run.path(),
+        Path::new("--out"),
+        &elsewhere,
+    ]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert!(elsewhere.join("asserts.csv").exists());
+}
+
+#[test]
+fn assess_exits_1_when_another_scenarios_assert_does_not_hold_and_2_when_it_cannot_judge() {
+    let dir = fresh("assess-breaks");
+    let run = run_dir(&dir, Some(RunEnding::Elapsed));
+    let stricter = dir.join("stricter.toml");
+    fs::write(
+        &stricter,
+        scenario_text(
+            "p",
+            "[[assert]]\nmetric = \"delay_s\"\nflow = \"p\"\nthresholds = [\"max < 0.005\"]\n",
+        ),
+    )
+    .expect("written");
+    let (code, out, err) = skein_sim(&[Path::new("check"), &stricter]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert!(
+        out.ends_with("asserts:\n  delay-s-1: delay_s of flow p: max < 0.005\n"),
+        "{out}"
+    );
+    let (code, out, err) = skein_sim(&[
+        Path::new("assess"),
+        run.path(),
+        Path::new("--scenario"),
+        &stricter,
+    ]);
+    assert_eq!((code, err.as_str()), (Some(1), ""), "{out}");
+    assert!(
+        out.contains(
+            "  FAIL     delay-s-1  max = 0.01, not < 0.005  (9 samples)\n0 of 1 asserts held\n"
+        ),
+        "{out}"
+    );
+
+    let renamed = dir.join("renamed.toml");
+    fs::write(&renamed, scenario_text("q", "")).expect("written");
+    let (code, _, err) = skein_sim(&[
+        Path::new("assess"),
+        run.path(),
+        Path::new("--scenario"),
+        &renamed,
+        Path::new("--out"),
+        &dir.join("renamed"),
+    ]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("its flows are not the run's"), "{err}");
+}
+
+#[test]
+fn a_stopped_run_is_judged_until_its_stop_and_one_that_did_not_end_is_not_judged() {
+    let dir = fresh("assess-stopped");
+    let after = std::time::Duration::from_millis(4_500);
+    let run = run_dir(&dir, Some(RunEnding::Stopped { after }));
+    let (code, out, err) = skein_sim(&[Path::new("assess"), run.path()]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    // Sent before 4.5 s: five datagrams, all received.
+    assert!(
+        out.contains("stopped at 4.5 s: no samples after it")
+            && out.contains("rate = 1, >= 0.9  (5 samples)"),
+        "{out}"
+    );
+
+    let dir = fresh("assess-not-ended");
+    let run = run_dir(&dir, None);
+    let (code, _, err) = skein_sim(&[Path::new("assess"), run.path()]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("the run has not ended"), "{err}");
+}

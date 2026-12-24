@@ -15,6 +15,7 @@ use skein_common::identity::NodeId;
 use skein_common::non_empty::{NonEmpty, both};
 use skein_common::regulatory::Band;
 
+use super::asserts::check::check_asserts;
 use super::events::check::{Capabilities, Sorted, check_timeline};
 use super::events::state::Uplink;
 use super::events::{Event, Timeline};
@@ -51,7 +52,7 @@ impl Scenario {
     ///
     /// # Errors
     /// [`ScenarioError`] when the text is not a valid scenario.
-    pub(super) fn parse(
+    pub(crate) fn parse(
         text: &str,
         dir: &Path,
         read: &mut impl FnMut(&Path) -> io::Result<String>,
@@ -89,12 +90,29 @@ impl Scenario {
         .map_err(|problems| {
             problems.mapped(|(span, p)| Problem::at(span, ProblemKind::Traffic(p)))
         });
+        // Asserts name flows: they are checked once the flows are, against them.
+        let asserts = match &traffic {
+            Ok(flows) => check_asserts(
+                raw.asserts
+                    .into_iter()
+                    .map(|a| (a.span(), a.into_inner()))
+                    .collect(),
+                flows,
+                &nodes.keys().copied().collect(),
+                duration,
+            )
+            .map_err(|problems| {
+                problems.mapped(|(span, p)| Problem::at(span, ProblemKind::Assert(p)))
+            }),
+            Err(_) => Ok(Vec::new()),
+        };
         let size = size(nodes.len(), groups, raw.node_count);
         let others = NonEmpty::try_from_vec(problems).map_or(Ok(()), Err);
         // Put in the file's order (`in_file_order`) whatever their order here: each part's problems
         // are at tables of its own.
-        let (((), events), (traffic, size)) = both(both(others, events), both(traffic, size))
-            .map_err(|problems| ScenarioError::Invalid(in_file_order(problems)))?;
+        let (((), events), ((traffic, asserts), size)) =
+            both(both(others, events), both(both(traffic, asserts), size))
+                .map_err(|problems| ScenarioError::Invalid(in_file_order(problems)))?;
         let propagation = |band, raw: Option<raw::Propagation>| {
             raw.map_or(Propagation::placeholder(band), |p| {
                 Propagation::with(band, p.model, p.pathloss_exponent, p.shadowing_db)
@@ -112,6 +130,7 @@ impl Scenario {
             size,
             events,
             traffic,
+            asserts,
             source: text.to_owned(),
             routes: routes.texts,
         };

@@ -1,0 +1,579 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of the verdicts: each metric's samples from hand-made records, worked out by hand.
+
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+
+use skein_common::identity::NodeId;
+use skein_common::regulatory::Band;
+
+use super::*;
+use crate::records::{
+    ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, PlayedEvent, Progress,
+    Session, SessionOutcome, StreamSecond,
+};
+use crate::scenario::{EventKind, Scenario};
+
+/// Nodes 1 and 3 with EUDs, 2 without; a flow of each kind with a file, between them; then
+/// `asserts`, each the fields of an `[[assert]]` table.
+fn run(asserts: &[&str]) -> Run {
+    let node = |n: u8, eud: &str| {
+        format!(
+            "[[nodes]]\nid = {n}\ntrajectory = {{ kind = \"static\", pos = [{}.0, 0.0], \
+             height_m = 1.5 }}\n{eud}",
+            u32::from(n) * 100
+        )
+    };
+    let mut text = format!(
+        "name = \"verdicts\"\nduration_s = 60\nseed = 1\n{}{}{}\
+         [[traffic]]\nkind = \"probe\"\nname = \"p\"\nfrom = 1\nto = 3\nstart_s = 10\n\
+         duration_s = 20\n\
+         [[traffic]]\nkind = \"cot\"\nname = \"c\"\nfrom = [1, 3]\nevery_s = 30\nsize_b = 578\n\
+         [[traffic]]\nkind = \"ptt\"\nname = \"talk\"\ntalkgroup = 1\ntalkers = [1]\n\
+         burst_s = 5\nevery_s = 30\n\
+         [[traffic]]\nkind = \"bulk\"\nname = \"s\"\nfrom = 1\nto = 3\nstart_s = 10\n\
+         duration_s = 5\n\
+         [[traffic]]\nkind = \"bulk\"\nname = \"u\"\nfrom = 3\nto = 1\nprotocol = \"udp\"\n\
+         rate_mbps = 1\nsize_b = 1250\nstart_s = 10\nduration_s = 5\n\
+         [[traffic]]\nkind = \"tcp_tls\"\nname = \"t\"\nfrom = 1\nto = 3\nevery_s = 5\n\
+         size_b = 16384\n",
+        node(1, "eud = { attached = true }\n"),
+        node(2, ""),
+        node(3, "eud = { attached = true }\n"),
+    );
+    for fields in asserts {
+        text.push_str("[[assert]]\n");
+        text.push_str(fields);
+        text.push('\n');
+    }
+    Scenario::parse(&text, Path::new("/"), &mut |_| {
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    })
+    .unwrap_or_else(|e| panic!("{e:?}:\n{text}"))
+    .default_run()
+}
+
+fn id(n: u8) -> NodeId {
+    NodeId::try_from(i64::from(n)).expect("a node ID")
+}
+
+fn ms(t: u64) -> Duration {
+    Duration::from_millis(t)
+}
+
+fn flow(name: &str) -> FlowName {
+    FlowName::try_from(name.to_owned()).expect("a flow name")
+}
+
+/// A datagram of 1250 B that `sender` sent at `t` ms, its `seq`-th, to `to`.
+fn sent(t: u64, sender: u8, seq: u64, to: Destination) -> Datagram {
+    Datagram {
+        t: ms(t),
+        event: DatagramEvent::Sent { to },
+        sender: id(sender),
+        seq,
+        bytes: 1250,
+    }
+}
+
+/// `sender`'s `seq`-th datagram of 1250 B, sent at `at` ms, that `by` got at `t` ms.
+fn got(t: u64, sender: u8, seq: u64, by: u8, at: u64) -> Datagram {
+    Datagram {
+        t: ms(t),
+        event: DatagramEvent::Received {
+            by: id(by),
+            sent: ms(at),
+        },
+        sender: id(sender),
+        seq,
+        bytes: 1250,
+    }
+}
+
+fn to(n: u8) -> Destination {
+    Destination::Node(id(n))
+}
+
+/// A run measured for its whole 60 s, with these flows' records.
+fn measured(flows: Vec<(&str, FlowRecords)>) -> Measurements {
+    Measurements {
+        end: Duration::from_secs(60),
+        flows: flows
+            .into_iter()
+            .map(|(name, records)| (flow(name), records))
+            .collect(),
+        ..Measurements::default()
+    }
+}
+
+/// The verdict of each threshold of each assert, in order, with its count of samples.
+fn verdicts(run: &Run, measured: &Measurements) -> Vec<(u64, Vec<Verdict>)> {
+    judge(run, run.asserts(), measured)
+        .expect("judged")
+        .into_iter()
+        .map(|j| (j.samples, j.verdicts.iter().map(|&(_, v)| v).collect()))
+        .collect()
+}
+
+fn pass(value: f64) -> Verdict {
+    Verdict::Pass { value }
+}
+
+fn fail(value: f64) -> Verdict {
+    Verdict::Fail { value }
+}
+
+#[test]
+fn delivered_counts_each_expected_receiver_of_each_datagram_sent_in_the_window() {
+    let run = run(&[
+        "metric = \"delivered\"\nflow = \"p\"\nthresholds = [\"rate >= 0.75\", \"count == 4\"]",
+        "metric = \"delivered\"\nflow = \"p\"\nstart_s = 10.03\nthresholds = [\"rate > 0.5\"]",
+        "metric = \"delivered\"\nflow = \"p\"\nsender = 3\nthresholds = [\"rate == 1\"]",
+        "metric = \"delivered\"\nflow = \"c\"\nthresholds = [\"rate == 0.5\", \"count == 2\"]",
+        "metric = \"delivered\"\nflow = \"c\"\nreceiver = 3\nthresholds = [\"rate == 1\"]",
+        "metric = \"delivered\"\nflow = \"talk\"\nthresholds = [\"rate == 0.5\", \"count == 2\"]",
+        "metric = \"delivered\"\nflow = \"talk\"\nreceiver = 3\nthresholds = [\"rate == 0\"]",
+    ]);
+    let measured = measured(vec![
+        (
+            "p",
+            // Four sent to node 3, from 10 s; the third lost, the fourth received twice, the
+            // first only after the window's end: delivered whenever it arrives.
+            FlowRecords::Datagrams(vec![
+                sent(10_000, 1, 0, to(3)),
+                sent(10_020, 1, 1, to(3)),
+                got(10_025, 1, 1, 3, 10_020),
+                sent(10_040, 1, 2, to(3)),
+                sent(10_060, 1, 3, to(3)),
+                got(10_064, 1, 3, 3, 10_060),
+                got(10_065, 1, 3, 3, 10_060),
+                got(59_999, 1, 0, 3, 10_000),
+            ]),
+        ),
+        (
+            "c",
+            // Each sender's to the SA group, for the other's EUD; node 2, without one, is not
+            // expected, and what it got counts for nothing.
+            FlowRecords::Datagrams(vec![
+                sent(1_000, 1, 0, Destination::Group),
+                got(1_004, 1, 0, 3, 1_000),
+                got(1_004, 1, 0, 2, 1_000),
+                sent(2_000, 3, 0, Destination::Group),
+            ]),
+        ),
+        (
+            "talk",
+            // The talker's to the talkgroup: for every other node, with or without an EUD.
+            FlowRecords::Datagrams(vec![
+                sent(1_000, 1, 0, Destination::Group),
+                got(1_003, 1, 0, 2, 1_000),
+            ]),
+        ),
+    ]);
+    assert_eq!(
+        verdicts(&run, &measured),
+        [
+            (4, vec![pass(0.75), pass(4.0)]),
+            (2, vec![fail(0.5)]),
+            (0, vec![Verdict::NoData]),
+            (2, vec![pass(0.5), pass(2.0)]),
+            (1, vec![pass(1.0)]),
+            (2, vec![pass(0.5), pass(2.0)]),
+            (1, vec![pass(0.0)]),
+        ]
+    );
+}
+
+#[test]
+fn delay_is_each_arrival_less_its_sending_and_pdv_less_its_pairs_lowest() {
+    let run = run(&[
+        "metric = \"delay_s\"\nflow = \"p\"\nthresholds = [\"min == 0.004\", \"max == 0.01\", \
+         \"med == 0.006\"]",
+        // Sent in [10.01, 10.03) s: the second only.
+        "metric = \"delay_s\"\nflow = \"p\"\nstart_s = 10.01\nduration_s = 0.02\n\
+         thresholds = [\"max == 0.01\", \"count == 1\"]",
+        "metric = \"pdv_s\"\nflow = \"p\"\nthresholds = [\"max == 0.006\", \"min == 0\"]",
+        // Each pair's lowest: 5 ms one way, 20 ms the other.
+        "metric = \"pdv_s\"\nflow = \"c\"\nthresholds = [\"max == 0.002\", \"count == 4\"]",
+        "metric = \"delay_s\"\nflow = \"c\"\nsender = 3\nthresholds = [\"min == 0.02\"]",
+    ]);
+    let measured = measured(vec![
+        (
+            "p",
+            FlowRecords::Datagrams(vec![
+                sent(10_000, 1, 0, to(3)),
+                got(10_004, 1, 0, 3, 10_000),
+                sent(10_020, 1, 1, to(3)),
+                got(10_030, 1, 1, 3, 10_020),
+                sent(10_040, 1, 2, to(3)),
+                got(10_046, 1, 2, 3, 10_040),
+            ]),
+        ),
+        (
+            "c",
+            FlowRecords::Datagrams(vec![
+                got(1_005, 1, 0, 3, 1_000),
+                got(2_007, 1, 1, 3, 2_000),
+                got(1_020, 3, 0, 1, 1_000),
+                got(2_021, 3, 1, 1, 2_000),
+            ]),
+        ),
+    ]);
+    assert_eq!(
+        verdicts(&run, &measured),
+        [
+            (3, vec![pass(0.004), pass(0.01), pass(0.006)]),
+            (1, vec![pass(0.01), pass(1.0)]),
+            (3, vec![pass(0.006), pass(0.0)]),
+            (4, vec![pass(0.002), pass(4.0)]),
+            (2, vec![pass(0.02)]),
+        ]
+    );
+}
+
+#[test]
+fn a_gap_is_the_silence_between_two_arrivals_of_one_pair() {
+    let run = run(&[
+        "metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\", \"count == 4\"]",
+        // Arrivals in [10, 11) s only.
+        "metric = \"gap_s\"\nflow = \"p\"\nstart_s = 10\nduration_s = 1\n\
+         thresholds = [\"max == 0.02\", \"count == 2\"]",
+        // The two pairs' arrivals interleave: no gap spans both.
+        "metric = \"gap_s\"\nflow = \"c\"\nthresholds = [\"max == 2\", \"count == 2\"]",
+    ]);
+    let arrival = |t: u64| got(t, 1, 0, 3, t);
+    let measured = measured(vec![
+        (
+            "p",
+            FlowRecords::Datagrams(
+                [10_000, 10_020, 10_040, 11_040, 11_060]
+                    .map(arrival)
+                    .to_vec(),
+            ),
+        ),
+        (
+            "c",
+            FlowRecords::Datagrams(vec![
+                got(1_000, 1, 0, 3, 1_000),
+                got(2_000, 3, 0, 1, 2_000),
+                got(3_000, 1, 1, 3, 3_000),
+                got(4_000, 3, 1, 1, 4_000),
+            ]),
+        ),
+    ]);
+    assert_eq!(
+        verdicts(&run, &measured),
+        [
+            (4, vec![fail(1.0), pass(4.0)]),
+            (2, vec![pass(0.02), pass(2.0)]),
+            (2, vec![pass(2.0), pass(2.0)]),
+        ]
+    );
+}
+
+#[test]
+fn a_reroute_is_the_longest_silence_from_its_event_to_the_next_and_infinite_without_recovery() {
+    let run = run(&[
+        // The three cuts in the probe's window: 3.5 s, 4 s, and no recovery.
+        "metric = \"reroute_s\"\nflow = \"p\"\nevent = \"link_cut\"\n\
+         thresholds = [\"max < 30\", \"count == 3\", \"min == 3.5\"]",
+        // Only the first cut, until the window's end at 25 s.
+        "metric = \"reroute_s\"\nflow = \"p\"\nevent = \"link_cut\"\nduration_s = 25\n\
+         thresholds = [\"max == 3.5\", \"count == 1\"]",
+        // The second and the third.
+        "metric = \"reroute_s\"\nflow = \"p\"\nevent = \"link_cut\"\nstart_s = 26\n\
+         thresholds = [\"min == 4\", \"count == 2\"]",
+        // The restore, until the window's end: the second cut's silence is in it.
+        "metric = \"reroute_s\"\nflow = \"p\"\nevent = \"link_restore\"\n\
+         thresholds = [\"max == 4\"]",
+        "metric = \"reroute_s\"\nflow = \"p\"\nevent = \"node_down\"\nthresholds = [\"max < 30\"]",
+    ]);
+    // Every 0.5 s from 10 s to the probe's window's end at 30 s, but none from 20 s to 23.5 s,
+    // nor from 25 s to 29 s.
+    let silent = |t: u64| (20_001..23_500).contains(&t) || (25_001..29_000).contains(&t);
+    let arrivals: Vec<Datagram> = (0_u64..40)
+        .map(|i| 10_000 + 500 * i)
+        .filter(|&t| !silent(t))
+        .map(|t| got(t, 1, 0, 3, t))
+        .collect();
+    let mut measured = measured(vec![("p", FlowRecords::Datagrams(arrivals))]);
+    let event = |at: u64, kind| PlayedEvent { at: ms(at), kind };
+    measured.events = vec![
+        // Before the probe's window, and after it: not the probe's.
+        event(5_000, EventKind::LinkCut),
+        event(20_200, EventKind::LinkCut),
+        event(23_700, EventKind::LinkRestore),
+        event(26_000, EventKind::LinkCut),
+        // After the last arrival.
+        event(29_700, EventKind::LinkCut),
+        event(35_000, EventKind::LinkCut),
+    ];
+    assert_eq!(
+        verdicts(&run, &measured),
+        [
+            (3, vec![fail(f64::INFINITY), pass(3.0), pass(3.5)]),
+            (1, vec![pass(3.5), pass(1.0)]),
+            (2, vec![pass(4.0), pass(2.0)]),
+            (1, vec![pass(4.0)]),
+            (0, vec![Verdict::NoData]),
+        ]
+    );
+}
+
+#[test]
+fn throughput_counts_each_whole_second_of_the_flows_window_even_an_empty_one() {
+    let run = run(&[
+        // The UDP bulk's window, [10, 15) s: 0.03, 0, 1, 0.5 and 0 Mbit/s.
+        "metric = \"throughput_mbps\"\nflow = \"u\"\nthresholds = [\"count == 5\", \"max == 1\", \
+         \"min == 0\", \"med == 0.03\"]",
+        // Cut to [12.5, 15): two whole seconds.
+        "metric = \"throughput_mbps\"\nflow = \"u\"\nstart_s = 12.5\n\
+         thresholds = [\"count == 2\"]",
+        "metric = \"throughput_mbps\"\nflow = \"u\"\nreceiver = 3\nthresholds = [\"count == 0\"]",
+        // The TCP bulk's seconds in its window, [10, 15) s; the one after is draining.
+        "metric = \"throughput_mbps\"\nflow = \"s\"\nthresholds = [\"count == 5\", \"min == 0\", \
+         \"max == 8\"]",
+        "metric = \"throughput_mbps\"\nflow = \"s\"\nsender = 3\nthresholds = [\"count == 0\"]",
+    ]);
+    let mut udp = vec![sent(10_000, 3, 0, to(1))];
+    let mut seq = 0..;
+    let mut at = |t: u64| got(t, 3, seq.next().unwrap_or_default(), 1, t);
+    udp.extend([10_000, 10_500, 10_999].map(&mut at));
+    udp.extend((0..100).map(|i| at(12_000 + 5 * i)));
+    udp.extend((0..50).map(|i| at(13_000 + 5 * i)));
+    // After the window.
+    udp.push(at(15_200));
+    let second = |t: u64, bytes| StreamSecond {
+        t: Duration::from_secs(t),
+        bytes,
+    };
+    let measured = measured(vec![
+        ("u", FlowRecords::Datagrams(udp)),
+        (
+            "s",
+            FlowRecords::Stream(vec![
+                second(11, 1_000_000),
+                second(12, 0),
+                second(13, 500_000),
+                second(14, 1_000_000),
+                second(15, 1_000_000),
+                second(16, 250_000),
+            ]),
+        ),
+    ]);
+    assert_eq!(
+        verdicts(&run, &measured),
+        [
+            (5, vec![pass(5.0), pass(1.0), pass(0.0), pass(0.03)]),
+            (2, vec![pass(2.0)]),
+            (0, vec![Verdict::NoData]),
+            (5, vec![pass(5.0), pass(0.0), pass(8.0)]),
+            (0, vec![Verdict::NoData]),
+        ]
+    );
+}
+
+#[test]
+fn a_session_metric_takes_each_session_started_in_the_window_that_got_there() {
+    let run = run(&[
+        "metric = \"completed\"\nflow = \"t\"\nthresholds = [\"rate == 0.5\", \"count == 4\"]",
+        "metric = \"completed\"\nflow = \"t\"\nduration_s = 10\nthresholds = [\"rate == 1\"]",
+        "metric = \"handshake_s\"\nflow = \"t\"\nthresholds = [\"count == 3\", \"max == 0.04\"]",
+        "metric = \"ttfb_s\"\nflow = \"t\"\nthresholds = [\"count == 2\", \"min == 0.05\"]",
+        "metric = \"ttlb_s\"\nflow = \"t\"\nthresholds = [\"count == 2\", \"max == 0.3\"]",
+    ]);
+    let session = |number, started: u64, outcome, progress| Session {
+        number,
+        outcome,
+        started: Duration::from_secs(started),
+        progress,
+        bytes: 16_384,
+        mss: Some(1448),
+    };
+    let answered = |handshake, first_byte, last_byte| Progress::Answered {
+        connect: ms(10),
+        handshake: ms(handshake),
+        first_byte: ms(first_byte),
+        last_byte: ms(last_byte),
+    };
+    let measured = measured(vec![(
+        "t",
+        FlowRecords::Sessions(vec![
+            session(0, 0, SessionOutcome::Completed, answered(30, 50, 250)),
+            session(1, 5, SessionOutcome::Completed, answered(40, 60, 300)),
+            session(
+                2,
+                10,
+                SessionOutcome::TransferTimeout,
+                Progress::Handshaken {
+                    connect: ms(10),
+                    handshake: ms(35),
+                },
+            ),
+            session(3, 15, SessionOutcome::ConnectTimeout, Progress::Connecting),
+        ]),
+    )]);
+    assert_eq!(
+        verdicts(&run, &measured),
+        [
+            (4, vec![pass(0.5), pass(4.0)]),
+            (2, vec![pass(1.0)]),
+            (3, vec![pass(3.0), pass(0.04)]),
+            (2, vec![pass(2.0), pass(0.05)]),
+            (2, vec![pass(2.0), pass(0.3)]),
+        ]
+    );
+}
+
+#[test]
+fn an_airtime_metric_takes_each_bands_second_that_starts_in_the_window() {
+    let run = run(&[
+        "metric = \"control_pct\"\nthresholds = [\"count == 4\", \"max == 4\"]",
+        "metric = \"control_pct\"\nband = \"mesh5\"\nthresholds = [\"max == 2\"]",
+        "metric = \"flood_pct\"\nband = \"mesh24\"\nthresholds = [\"avg == 0.5\"]",
+        "metric = \"busy_pct\"\nstart_s = 1\nthresholds = [\"count == 2\", \"max == 40\"]",
+    ]);
+    let second = |t, band, busy_pct, control_pct, flood_pct| ChannelSecond {
+        t: Duration::from_secs(t),
+        band,
+        busy_pct,
+        control_pct,
+        flood_pct,
+    };
+    let mut measured = measured(Vec::new());
+    measured.channel = vec![
+        second(0, Band::Mesh24, 30.0, 3.0, 1.0),
+        second(0, Band::Mesh5, 10.0, 1.0, 0.0),
+        second(1, Band::Mesh24, 40.0, 4.0, 0.0),
+        second(1, Band::Mesh5, 20.0, 2.0, 0.0),
+    ];
+    assert_eq!(
+        verdicts(&run, &measured),
+        [
+            (4, vec![pass(4.0), pass(4.0)]),
+            (2, vec![pass(2.0)]),
+            (2, vec![pass(0.5)]),
+            (2, vec![pass(2.0), pass(40.0)]),
+        ]
+    );
+}
+
+#[test]
+fn a_run_stopped_early_has_no_samples_after_its_stop() {
+    let run = run(&[
+        "metric = \"busy_pct\"\nthresholds = [\"count == 2\"]",
+        "metric = \"busy_pct\"\nstart_s = 1\nthresholds = [\"count == 1\"]",
+        "metric = \"busy_pct\"\nstart_s = 2\nthresholds = [\"count == 1\"]",
+    ]);
+    let mut measured = measured(Vec::new());
+    measured.end = ms(1_500);
+    measured.channel = [0, 1, 2]
+        .map(|t| ChannelSecond {
+            t: Duration::from_secs(t),
+            band: Band::Mesh24,
+            busy_pct: 1.0,
+            control_pct: 0.0,
+            flood_pct: 0.0,
+        })
+        .to_vec();
+    // [1, 1.5) s holds the second that starts at 1 s; [2, 1.5) s none.
+    assert_eq!(
+        verdicts(&run, &measured),
+        [
+            (2, vec![pass(2.0)]),
+            (1, vec![pass(1.0)]),
+            (0, vec![Verdict::NoData])
+        ]
+    );
+}
+
+#[test]
+fn a_verdict_gives_its_reason_and_its_label() {
+    let threshold: Threshold = "p(95) < 1.5".parse().expect("a threshold");
+    for (verdict, kind, reason) in [
+        (pass(1.25), "pass", "p(95) = 1.25, < 1.5"),
+        (fail(2.0), "fail", "p(95) = 2, not < 1.5"),
+        (fail(f64::INFINITY), "fail", "p(95) = inf, not < 1.5"),
+        (Verdict::NoData, "no-data", "no samples in the window"),
+    ] {
+        assert_eq!(verdict.kind(), kind);
+        assert_eq!(verdict.reason(threshold).to_string(), reason);
+    }
+    assert_eq!(
+        Verdict::of(threshold, &Samples::Trend(vec![1.0])),
+        pass(1.0)
+    );
+}
+
+#[test]
+fn a_flow_without_its_records_or_with_another_kinds_cannot_be_judged() {
+    let run = run(&["metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]"]);
+    for (records, error) in [
+        (Vec::new(), "verdict-no-records"),
+        (
+            vec![("p", FlowRecords::Stream(Vec::new()))],
+            "verdict-other-records",
+        ),
+    ] {
+        assert_eq!(
+            judge(&run, run.asserts(), &measured(records))
+                .map(|j| j.len())
+                .map_err(|e| e.kind()),
+            Err(error)
+        );
+    }
+}
+
+#[test]
+fn another_scenarios_asserts_judge_a_run_of_the_same_nodes_and_flows() {
+    let recorded = run(&[]);
+    let edited = run(&["metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]"]);
+    assert_eq!(fits(&recorded, &edited), Ok(()));
+    let node = |n: u8| {
+        format!(
+            "[[nodes]]\nid = {n}\ntrajectory = {{ kind = \"static\", pos = [0.0, 0.0], \
+             height_m = 1.5 }}\neud = {{ attached = true }}\n"
+        )
+    };
+    let other_of = |nodes: &[u8], kind: &str, flow: &str| {
+        let nodes: String = nodes.iter().map(|&n| node(n)).collect();
+        let text = format!(
+            "name = \"other\"\nduration_s = 30\nseed = 9\n{nodes}\
+             [[traffic]]\nkind = \"{kind}\"\nname = \"{flow}\"\nfrom = 1\nto = 3\n"
+        );
+        Scenario::parse(&text, Path::new("/"), &mut |_| {
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        })
+        .unwrap_or_else(|e| panic!("{e:?}:\n{text}"))
+        .default_run()
+    };
+    let other = |nodes: &[u8], flow: &str| other_of(nodes, "probe", flow);
+    let probe = other(&[1, 2, 3], "p");
+    for (case, run, against, fit) in [
+        ("fewer flows", &recorded, &probe, Err(Misfit::Flows)),
+        ("the same", &probe, &other(&[1, 2, 3], "p"), Ok(())),
+        (
+            "other nodes",
+            &probe,
+            &other(&[1, 3], "p"),
+            Err(Misfit::Nodes),
+        ),
+        (
+            "another name",
+            &probe,
+            &other(&[1, 2, 3], "q"),
+            Err(Misfit::Flows),
+        ),
+        (
+            "another kind",
+            &probe,
+            &other_of(&[1, 2, 3], "bulk", "p"),
+            Err(Misfit::Flows),
+        ),
+    ] {
+        assert_eq!(fits(run, against), fit, "{case}");
+    }
+}

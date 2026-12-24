@@ -1,4 +1,4 @@
-# ADR-092 Scenario events and traffic: every kind with its targets, timelines checked, asserts with S2.13 **[Amended by ADR-107: items 1, 3 and 6; ADR-110: item 1, `probe` and `bulk`]**
+# ADR-092 Scenario events and traffic: every kind with its targets, timelines checked, asserts with S2.13 **[Amended by ADR-107: items 1, 3 and 6; ADR-110: item 1, `probe` and `bulk`; ADR-127: item 5, the asserts]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

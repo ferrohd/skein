@@ -68,6 +68,8 @@ pub(crate) mod record;
 #[cfg(test)]
 mod recorded;
 mod rows;
+
+pub(crate) use rows::read_channel;
 #[cfg(test)]
 mod testing;
 

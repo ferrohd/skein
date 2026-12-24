@@ -35,10 +35,18 @@ async fn the_hold_lasts_the_duration_unless_told_to_stop_and_a_stop_before_it_en
         (None, Ending::Elapsed, MINUTE),
         (
             Some(Duration::from_secs(5)),
-            Ending::Stopped,
+            Ending::Stopped {
+                after: Duration::from_secs(5),
+            },
             Duration::from_secs(5),
         ),
-        (Some(Duration::ZERO), Ending::Stopped, Duration::ZERO),
+        (
+            Some(Duration::ZERO),
+            Ending::Stopped {
+                after: Duration::ZERO,
+            },
+            Duration::ZERO,
+        ),
     ] {
         let (_alarm, mut medium) = MediumWatch::new();
         let start = Instant::now();
@@ -464,7 +472,10 @@ async fn a_link_cut_at_t_0_is_cut_in_the_links_set_before_the_boot() {
 
 #[tokio::test(start_paused = true)]
 async fn a_run_removes_its_testbed_however_the_hold_ends() {
-    for (stop, ending) in [(None, Ending::Elapsed), (Some(()), Ending::Stopped)] {
+    let stopped = Ending::Stopped {
+        after: Duration::ZERO,
+    };
+    for (stop, ending) in [(None, Ending::Elapsed), (Some(()), stopped)] {
         let log = CallLog::default();
         let stop = async move {
             match stop {

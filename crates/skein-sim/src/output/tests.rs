@@ -96,6 +96,7 @@ fn a_run_directory_holds_the_scenario_its_record_and_an_empty_flows_directory() 
             skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
             start: None,
             ending: None,
+            stopped_s: None,
         }
     );
 }
@@ -176,7 +177,9 @@ fn a_route_file_at_one_of_the_directorys_own_names_is_refused_before_anything_is
         ("flows/convoy.geojson", Some(FLOWS)),
         ("metrics/convoy.geojson", Some(METRICS)),
         ("events.csv", Some(EVENTS)),
+        ("report/convoy.geojson", Some(REPORT)),
         ("events.csv.geojson", None),
+        ("reports.geojson", None),
         ("flows.geojson", None),
         ("routes/flows/convoy.geojson", None),
     ] {
@@ -277,16 +280,81 @@ fn a_run_goes_by_default_under_its_scenario_at_its_utc_start_to_the_millisecond(
 }
 
 #[test]
-fn an_ending_is_recorded_as_elapsed_stopped_or_the_failures_kind() {
-    for (ending, text) in [
-        (RunEnding::Elapsed, "elapsed"),
-        (RunEnding::Stopped, "stopped"),
-        (RunEnding::Failed("medium-stopped"), "medium-stopped"),
+fn an_ending_is_recorded_as_elapsed_stopped_with_its_time_or_the_failures_kind_and_read_back() {
+    let after = Duration::from_millis(41_500);
+    for (ending, text, stopped_s, ended) in [
+        (RunEnding::Elapsed, "elapsed", None, Ended::Elapsed),
+        (
+            RunEnding::Stopped { after },
+            "stopped",
+            Some(41.5),
+            Ended::Stopped { after },
+        ),
+        (
+            RunEnding::Failed("medium-stopped"),
+            "medium-stopped",
+            None,
+            Ended::Failed("medium-stopped".to_owned()),
+        ),
     ] {
         let tmp = tempfile::tempdir().expect("a directory");
         let (scenario, run) = scenario(tmp.path());
         let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
+        assert_eq!(
+            dir.recorded().expect("read"),
+            Recorded {
+                nodes: 2,
+                ending: None
+            },
+            "not ended yet"
+        );
         dir.record_end(ending).expect("recorded");
-        assert_eq!(record(&dir).ending.as_deref(), Some(text), "{ending:?}");
+        let written = record(&dir);
+        assert_eq!(
+            (written.ending.as_deref(), written.stopped_s),
+            (Some(text), stopped_s),
+            "{ending:?}"
+        );
+        let opened = RunDir::open(dir.path().to_owned()).expect("opened");
+        assert_eq!(
+            opened.recorded().expect("read"),
+            Recorded {
+                nodes: 2,
+                ending: Some(ended)
+            },
+            "{ending:?}"
+        );
     }
+}
+
+#[test]
+fn a_record_of_an_ending_no_run_has_is_refused() {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let (scenario, run) = scenario(tmp.path());
+    let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
+    let original = fs::read_to_string(dir.path().join(RUN_TOML)).expect("run.toml");
+    for ending in [
+        "ending = \"stopped\"\n",
+        "stopped_s = 3.0\n",
+        "ending = \"elapsed\"\nstopped_s = 3.0\n",
+        "ending = \"medium-stopped\"\nstopped_s = 3.0\n",
+        "ending = \"stopped\"\nstopped_s = -3.0\n",
+    ] {
+        fs::write(dir.path().join(RUN_TOML), format!("{original}{ending}")).expect("written");
+        let refused = dir.recorded();
+        assert!(
+            matches!(&refused, Err(e @ OutputError::Ending(_)) if e.kind() == "output-record-invalid"),
+            "{ending}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn a_directory_without_a_runs_record_is_not_a_runs() {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let opened = RunDir::open(tmp.path().to_owned());
+    assert!(
+        matches!(&opened, Err(e @ OutputError::Io { .. }) if e.kind() == "output-failed"),
+        "{opened:?}"
+    );
 }

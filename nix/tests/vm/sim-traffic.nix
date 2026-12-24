@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# VM test `sim-traffic` (S2.10a; 08 §2.4, §2.6, §4, ADR-110): skein-sim runs a scenario's flows
-# between the EUDs of two nodes, a probe, TCP bulk and UDP bulk, and writes what each measured into
-# the run's directory; a cut of their link shows as a gap in the probe's arrivals. Script:
+# VM test `sim-traffic` (S2.10a, S2.13a; 08 §2.4, §2.6, §4, ADR-110, ADR-127): skein-sim runs a
+# scenario's flows between the EUDs of two nodes, a probe, TCP bulk and UDP bulk, and writes what
+# each measured into the run's directory; a cut of their link shows as a gap in the probe's
+# arrivals. When the run ends, its asserts are judged, one of them built to fail. Script:
 # sim-traffic.py.
 {
   pkgs,
@@ -14,10 +15,10 @@ let
   # Nodes 1 and 4, 100 m apart, each with an EUD: both bands well above their peering thresholds
   # (seed 1, `skein-sim check --links`). The flows start at 40 s, once the EUDs reach each other:
   # bridge loop avoidance holds back broadcasts, ARP included, for about 30 s after bat0 starts
-  # (#164).
-  scenario = pkgs.writeText "sim-traffic.toml" ''
+  # (#164). The run ends by itself at 110 s, after the probe's window.
+  scenarioText = asserts: ''
     name = "sim-traffic"
-    duration_s = 3600
+    duration_s = 110
     seed = 1
 
     [settings]
@@ -75,7 +76,62 @@ let
     at_s = 85
     kind = "link_restore"
     nodes = [1, 4]
+
+    ${asserts}
   '';
+  # Each holds with room in this run but `no-gap`, which the cut breaks: a gap of at least 10 s.
+  # The bounds are loose: the download fills the link from 40 s to 70 s, which delays and drops
+  # the probe's datagrams (a run on 2026-12-24: 96.9 % delivered before the cut, a p(95) delay of
+  # 96 ms) and the upload's, more so under load (#381).
+  holding = ''
+    [[assert]]
+    name = "probe-delivered"
+    metric = "delivered"
+    flow = "reroute"
+    start_s = 40
+    duration_s = 35
+    thresholds = ["rate >= 0.9"]
+
+    [[assert]]
+    name = "probe-delay"
+    metric = "delay_s"
+    flow = "reroute"
+    thresholds = ["med < 0.1", "p(95) < 1", "count >= 2000"]
+
+    [[assert]]
+    name = "cut-heals"
+    metric = "reroute_s"
+    flow = "reroute"
+    event = "link_cut"
+    thresholds = ["max < 30", "count == 1"]
+
+    [[assert]]
+    name = "download-carries"
+    metric = "throughput_mbps"
+    flow = "download"
+    thresholds = ["count >= 25", "med > 0"]
+
+    [[assert]]
+    name = "upload-delivered"
+    metric = "delivered"
+    flow = "upload"
+    thresholds = ["rate >= 0.5"]
+
+    [[assert]]
+    name = "control-airtime"
+    metric = "control_pct"
+    thresholds = ["count >= 100", "max < 50"]
+  '';
+  failing = ''
+    [[assert]]
+    name = "no-gap"
+    metric = "gap_s"
+    flow = "reroute"
+    thresholds = ["max < 1"]
+  '';
+  scenario = pkgs.writeText "sim-traffic.toml" (scenarioText (holding + failing));
+  # The same run without the assert built to fail, for `skein-sim assess --scenario`.
+  holdingOnly = pkgs.writeText "sim-traffic-holding.toml" (scenarioText holding);
 in
 pkgs.testers.runNixOSTest {
   name = "sim-traffic";
@@ -93,5 +149,6 @@ pkgs.testers.runNixOSTest {
 
   testScript = import ./script.nix ./sim-traffic.py {
     scenario = "${scenario}";
+    holding = "${holdingOnly}";
   };
 }

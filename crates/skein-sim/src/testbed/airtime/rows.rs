@@ -13,23 +13,31 @@
 //!   the control traffic (REQ-NET-06) and `flood_us` of batman-adv's floods ([`Share`]), each
 //!   share of the second exact to its µs; `missed` the frames not accounted.
 //!
+//! [`read_channel`] reads `channel.csv` back, for the run's asserts (ADR-127).
+//!
 //! [`Share`]: super::frame::Share
 
 use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
+use skein_sim_model::records::ChannelSecond;
 
 use super::account::{Channel, Second, Totals};
 use super::frame::Category;
-use crate::testbed::csv::{self, CsvError, FileSpec, Record, RunTime, Sink, Writer, WriterGone};
+use crate::testbed::csv::{
+    self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Sink, Writer, WriterGone,
+};
 
 /// The files, in the order of their indices.
 const AIRTIME: usize = 0;
 const CHANNEL: usize = 1;
+/// Their names, in the run's `metrics/`.
+const AIRTIME_FILE: &str = "airtime.csv";
+const CHANNEL_FILE: &str = "channel.csv";
 
 const AIRTIME_COLUMNS: [&str; 8] = [
     "t_s",
@@ -122,9 +130,33 @@ fn micros(duration: Duration) -> u64 {
 #[derive(Debug, Clone, Copy)]
 struct Percent(u64);
 
+/// The digits of a [`Percent`]'s fraction.
+const PERCENT_DIGITS: usize = 4;
+
 impl Serialize for Percent {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(&format_args!("{}.{:04}", self.0 / 10_000, self.0 % 10_000))
+    }
+}
+
+/// A [`Percent`] as it is read back: the number its text is.
+#[derive(Debug, Clone, Copy)]
+struct ReadPercent(f64);
+
+impl<'de> Deserialize<'de> for ReadPercent {
+    /// A share as [`Percent`] writes it, and only so: digits, a point, four digits.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        let written = text.split_once('.').is_some_and(|(whole, fraction)| {
+            digits(whole) && digits(fraction) && fraction.len() == PERCENT_DIGITS
+        });
+        match text.parse() {
+            Ok(share) if written => Ok(Self(share)),
+            Ok(_) | Err(_) => Err(serde::de::Error::custom(format_args!(
+                "a share is a percentage with four decimals: {text:?}"
+            ))),
+        }
     }
 }
 
@@ -140,17 +172,20 @@ struct AirtimeRecord {
     airtime_us: u64,
 }
 
-#[derive(Debug, Serialize)]
-struct ChannelRecord {
+/// A row of `channel.csv` as it is written (`S`: `&'static str`, `P`: [`Percent`]) and read
+/// (`String`, [`ReadPercent`]).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChannelRecord<S, P> {
     t_s: RunTime,
-    band: &'static str,
+    band: S,
     frames: u64,
     busy_us: u64,
-    busy_pct: Percent,
+    busy_pct: P,
     control_us: u64,
-    control_pct: Percent,
+    control_pct: P,
     flood_us: u64,
-    flood_pct: Percent,
+    flood_pct: P,
     missed: u64,
 }
 
@@ -180,7 +215,7 @@ impl Record for AirtimeRow {
             } => {
                 let [busy, control, flood] =
                     [channel.busy, channel.control, channel.flood].map(micros);
-                csv.serialize(ChannelRecord {
+                csv.serialize(ChannelRecord::<&str, Percent> {
                     t_s: RunTime(Duration::from_secs(second)),
                     band: band.into(),
                     frames: channel.frames,
@@ -232,11 +267,31 @@ pub(super) fn start(dir: &Path) -> Result<(Rows, Writer), CsvError> {
         })
     };
     let files = [
-        spec("airtime.csv", &AIRTIME_COLUMNS),
-        spec("channel.csv", &CHANNEL_COLUMNS),
+        spec(AIRTIME_FILE, &AIRTIME_COLUMNS),
+        spec(CHANNEL_FILE, &CHANNEL_COLUMNS),
     ];
     let (sink, writer) = csv::start("airtime rows", &files)?;
     Ok((Rows(sink), writer))
+}
+
+/// Reads `channel.csv` in `dir`, the run's `metrics/`: each band's seconds.
+///
+/// # Errors
+/// [`ReadError`] if it cannot be read, or is not what the airtime's writer writes.
+pub(crate) fn read_channel(dir: &Path) -> Result<Vec<ChannelSecond>, ReadError> {
+    csv::read(
+        &dir.join(CHANNEL_FILE),
+        &CHANNEL_COLUMNS,
+        |record: ChannelRecord<String, ReadPercent>| {
+            Ok(Some(ChannelSecond {
+                t: record.t_s.0,
+                band: record.band.parse().map_err(RowProblem::Name)?,
+                busy_pct: record.busy_pct.0,
+                control_pct: record.control_pct.0,
+                flood_pct: record.flood_pct.0,
+            }))
+        },
+    )
 }
 
 #[cfg(test)]

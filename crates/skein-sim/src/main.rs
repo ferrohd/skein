@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `skein-sim`, the simulator's command line (08 §2). `check` validates a scenario and prints the
-//! nodes of a run, and their links with `--links`; `run` runs it on simhost (ADR-093); `clean`
-//! removes what a killed run left.
+//! nodes of a run, and their links with `--links`; `run` runs it on simhost (ADR-093) and judges
+//! its asserts; `assess` judges an earlier run's asserts again; `clean` removes what a killed run
+//! left.
+//!
+//! The exit status (ADR-127): 0 if every assert held (or there are none), 1 if one did not, 2 if
+//! the command failed.
 
 use std::error::Error;
 use std::fmt::{self, Write as _};
@@ -17,13 +21,15 @@ use anyhow::{Context as _, anyhow};
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use skein_common::config::BandVerdict;
-use skein_sim::output::{OutputError, RunDir, RunEnding};
+use skein_sim::output::{Ended, OutputError, RunDir, RunEnding, report};
 use skein_sim::testbed::session::{self, Ending, Paths, RunError};
-use skein_sim::testbed::{CleanFailed, MediumLeftover, RemovalFailed};
+use skein_sim::testbed::{CleanFailed, MediumLeftover, ReadError, RemovalFailed, measured};
 use skein_sim_model::link::{CUT_SNR, LinkTable, Outcome};
 use skein_sim_model::scenario::{
-    ImageConfig, ImageConfigError, LoadError, NodeCount, Run, Scenario, SizeError, Trajectory,
+    Assert, ImageConfig, ImageConfigError, LoadError, NodeCount, NodeCountError, Run, Scenario,
+    SizeError, Trajectory,
 };
+use skein_sim_model::verdict::{self, Misfit, VerdictError};
 use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Debug, Parser)]
@@ -58,7 +64,8 @@ enum Command {
     /// configuration, starts wmediumd, builds the testbed and boots the node containers, holds it
     /// for the scenario's duration or until SIGINT or SIGTERM while its flows run, then removes it;
     /// fails if wmediumd stops first. One run at a time. What the run measured goes into its
-    /// directory (ADR-110).
+    /// directory (ADR-110); its asserts are judged by it, into the directory's `report/`
+    /// (ADR-127).
     Run {
         /// The scenario file.
         scenario: PathBuf,
@@ -70,10 +77,28 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
     },
+    /// Judges the asserts of an earlier run that ended again, by what it measured: its scenario's,
+    /// or another scenario's of the same nodes and flows.
+    Assess {
+        /// The run's directory.
+        run: PathBuf,
+        /// The report's directory, which must not hold anything; by default the run's `report/`.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// Judge this scenario's asserts instead: its nodes and its flows (names and kinds) must
+        /// be the run's.
+        #[arg(long, value_name = "FILE")]
+        scenario: Option<PathBuf>,
+    },
     /// Removes what an earlier run left on simhost: the node containers, the network namespaces and
     /// the wmediumd of a run that was killed.
     Clean,
 }
+
+/// The exit status when an assert did not hold (ADR-127).
+const BROKEN: u8 = 1;
+/// The exit status when the command failed (ADR-127).
+const FAILED: u8 = 2;
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
@@ -84,29 +109,73 @@ fn main() -> ExitCode {
             links,
             at,
         } => Report::from_args(node_config.as_deref(), links, at)
-            .and_then(|report| check(&scenario, nodes, &report)),
+            .and_then(|report| check(&scenario, nodes, &report))
+            .map(Done::held),
         Command::Run {
             scenario,
             nodes,
             out,
         } => run(&scenario, nodes, out),
-        Command::Clean => clean(),
+        Command::Assess { run, out, scenario } => assess(run, out, scenario.as_deref()),
+        Command::Clean => clean().map(Done::held),
     };
     match result {
-        Ok(report) => print(&report),
+        Ok(done) => match print(&done.report) {
+            Ok(()) => done.verdicts.status(),
+            Err(e) => {
+                eprintln!("skein-sim: writing the report: {e}");
+                ExitCode::from(FAILED)
+            }
+        },
         Err(Failure::Load(error)) => {
             // Its display already has every problem at its position; its causes would repeat them.
             eprintln!("{error}");
-            ExitCode::FAILURE
+            ExitCode::from(FAILED)
         }
         Err(Failure::Run(error)) => {
             let also = also_failed(&error);
             eprintln!("skein-sim: {:#}{also}", anyhow::Error::new(error));
-            ExitCode::FAILURE
+            ExitCode::from(FAILED)
         }
         Err(Failure::Other(error)) => {
             eprintln!("skein-sim: {error:#}");
-            ExitCode::FAILURE
+            ExitCode::from(FAILED)
+        }
+    }
+}
+
+/// What a command that did its work prints, and how the asserts it judged fared.
+#[derive(Debug)]
+struct Done {
+    report: String,
+    verdicts: Verdicts,
+}
+
+impl Done {
+    /// `report`, of a command that judges no asserts.
+    const fn held(report: String) -> Self {
+        Self {
+            report,
+            verdicts: Verdicts::Held,
+        }
+    }
+}
+
+/// How a command's asserts fared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdicts {
+    /// Every assert held, or there were none.
+    Held,
+    /// An assert did not hold: it failed, or had no samples.
+    Broken,
+}
+
+impl Verdicts {
+    /// The exit status that says it.
+    fn status(self) -> ExitCode {
+        match self {
+            Self::Held => ExitCode::SUCCESS,
+            Self::Broken => ExitCode::from(BROKEN),
         }
     }
 }
@@ -114,14 +183,10 @@ fn main() -> ExitCode {
 /// Writes `report` to stdout. A reader that stops early (`skein-sim check … | head`) ends the
 /// output, not the command: Rust ignores SIGPIPE, so a closed pipe is an error here, which
 /// `print!` would turn into a panic.
-fn print(report: &str) -> ExitCode {
+fn print(report: &str) -> io::Result<()> {
     match io::stdout().lock().write_all(report.as_bytes()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("skein-sim: writing the report: {e}");
-            ExitCode::FAILURE
-        }
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        written => written,
     }
 }
 
@@ -165,6 +230,9 @@ other_failures!(
     SizeError,
     ImageConfigError,
     OutputError,
+    ReadError,
+    VerdictError,
+    NodeCountError,
     io::Error,
     fmt::Error,
     anyhow::Error,
@@ -264,12 +332,19 @@ fn check(path: &Path, nodes: Option<NodeCount>, report: &Report) -> Result<Strin
             writeln!(out, "  {flow}")?;
         }
     }
+    if !run.asserts().is_empty() {
+        writeln!(out, "asserts:")?;
+        for assert in run.asserts() {
+            writeln!(out, "  {assert}")?;
+        }
+    }
     Ok(out)
 }
 
-/// `run`: the scenario's run on simhost, measured into its directory, `out` or the default one;
-/// the report says how it ended and where its measurements are.
-fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<String, Failure> {
+/// `run`: the scenario's run on simhost, measured into its directory, `out` or the default one,
+/// then its asserts judged into the directory's `report/`; the report says how it ended, where its
+/// measurements are, and each assert's verdicts.
+fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<Done, Failure> {
     let scenario = Scenario::load(path)?;
     let run = sized(&scenario, nodes)?;
     log_to_stderr();
@@ -286,22 +361,118 @@ fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<St
     })?;
     let recorded = match &ended {
         Ok(Ending::Elapsed) => RunEnding::Elapsed,
-        Ok(Ending::Stopped) => RunEnding::Stopped,
+        Ok(Ending::Stopped { after }) => RunEnding::Stopped { after: *after },
         Err(error) => RunEnding::Failed(error.kind()),
     };
     if let Err(error) = dir.record_end(recorded) {
         let source: &(dyn Error + 'static) = &error;
         tracing::warn!(error = source, "the run's ending is not recorded");
     }
-    let ending = match ended? {
-        Ending::Elapsed => "the scenario's duration elapsed",
-        Ending::Stopped => "stopped",
+    // The first line says how the run ended, as it did before the asserts; their summary says when.
+    let (end, how, ending) = match ended? {
+        Ending::Elapsed => (run.duration(), "the scenario's duration elapsed", elapsed()),
+        Ending::Stopped { after } => (after, "stopped", stopped(after)),
     };
-    Ok(format!(
-        "{}: {ending}; testbed removed; measured in {}\n",
+    let mut report = format!(
+        "{}: {how}; testbed removed; measured in {}\n",
         run.name(),
         dir.path().display()
-    ))
+    );
+    let verdicts = judge(
+        &mut report,
+        &dir,
+        &run,
+        run.asserts(),
+        (end, &ending),
+        &dir.report(),
+    )?;
+    Ok(Done { report, verdicts })
+}
+
+/// How a run whose duration elapsed ended.
+fn elapsed() -> String {
+    "the scenario's duration elapsed".to_owned()
+}
+
+/// How a run stopped `after` its t = 0 ended: its asserts have no samples after it.
+fn stopped(after: Duration) -> String {
+    format!("stopped at {} s: no samples after it", after.as_secs_f64())
+}
+
+/// `assess`: the asserts of the run in `dir`, or of the scenario at `other`, judged again by what
+/// it measured, into `out`, by default the run's `report/`.
+fn assess(dir: PathBuf, out: Option<PathBuf>, other: Option<&Path>) -> Result<Done, Failure> {
+    let dir = RunDir::open(dir)?;
+    let recorded = dir.recorded()?;
+    let run = rebuilt(&Scenario::load(&dir.scenario())?, recorded.nodes)?;
+    let (end, ending) = match recorded.ending {
+        Some(Ended::Elapsed) => (run.duration(), elapsed()),
+        Some(Ended::Stopped { after }) => (after, stopped(after)),
+        Some(Ended::Failed(kind)) => {
+            return Err(anyhow!("the run failed ({kind}): its measurements judge nothing").into());
+        }
+        None => {
+            return Err(anyhow!("the run has not ended: it still runs, or it was killed").into());
+        }
+    };
+    let edited = match other {
+        Some(path) => {
+            let edited = rebuilt(&Scenario::load(path)?, recorded.nodes)?;
+            verdict::fits(&run, &edited).map_err(|misfit: Misfit| {
+                anyhow::Error::new(misfit).context(format!(
+                    "{} cannot judge the run in {}",
+                    path.display(),
+                    dir.path().display()
+                ))
+            })?;
+            Some(edited)
+        }
+        None => None,
+    };
+    let asserts = edited.as_ref().map_or(run.asserts(), Run::asserts);
+    let out = out.unwrap_or_else(|| dir.report());
+    let mut report = format!("{}: {ending}\n", run.name());
+    let verdicts = judge(&mut report, &dir, &run, asserts, (end, &ending), &out)?;
+    Ok(Done { report, verdicts })
+}
+
+/// The run of `scenario` with `nodes` nodes, as a run's `run.toml` records its size.
+fn rebuilt(scenario: &Scenario, nodes: u8) -> Result<Run, Failure> {
+    if scenario.is_scalable() {
+        return Ok(scenario.run_of(NodeCount::try_from(i64::from(nodes))?)?);
+    }
+    let run = scenario.default_run();
+    if run.nodes().len() == usize::from(nodes) {
+        Ok(run)
+    } else {
+        Err(anyhow!(
+            "the run had {nodes} nodes, and its scenario has {}: not the run's scenario",
+            run.nodes().len()
+        )
+        .into())
+    }
+}
+
+/// Judges `asserts` by what `run`, whose directory is `dir`, measured until `end` (its ending
+/// says how it ended), writes the report into `out`, and the verdicts into `text`.
+fn judge(
+    text: &mut String,
+    dir: &RunDir,
+    run: &Run,
+    asserts: &[Assert],
+    (end, ending): (Duration, &str),
+    out: &Path,
+) -> Result<Verdicts, Failure> {
+    let measured = measured::read(dir, run, asserts, end)?;
+    let judgements = verdict::judge(run, asserts, &measured)?;
+    let file = report::write(out, &judgements)?;
+    report::write_summary(text, &judgements, ending)?;
+    writeln!(text, "verdicts in {}", file.display())?;
+    Ok(if judgements.iter().all(verdict::Judgement::passed) {
+        Verdicts::Held
+    } else {
+        Verdicts::Broken
+    })
 }
 
 /// The run of the size asked for, else of the scenario's default size.

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""VM test sim-traffic (S2.10a; 08 §2.4, §2.6, §4, ADR-110): skein-sim runs a scenario's flows between the EUDs of
-nodes 1 and 4, in skein-sim itself, and writes what each measured into the run's directory:
+"""VM test sim-traffic (S2.10a, S2.13a; 08 §2.4, §2.6, §4, ADR-110, ADR-127): skein-sim runs a scenario's flows
+between the EUDs of nodes 1 and 4, in skein-sim itself, and writes what each measured into the run's directory:
 - each EUD has the first address of its node's pool, 10.73.N.100/16 (04 §9), until DHCP (S3.11);
 - the run's directory holds the scenario as run, its record and a CSV file per measured flow; the video flow is a
   placeholder until A3, logged and without a file;
@@ -9,13 +9,18 @@ nodes 1 and 4, in skein-sim itself, and writes what each measured into the run's
   75 s to 85 s shows as a gap of at least the cut in its arrivals, which resume after the restore;
 - download, TCP bulk from 4 to 1 from 40 s to 70 s: it connects, carries bytes each second, and closes with its window;
 - upload, UDP bulk from 1 to 4 from 40 s to 60 s: 2 Mb/s in 1200-B datagrams, most received while the download fills
-  the link the other way.
+  the link the other way;
+- the run ends by itself at 110 s and judges its asserts into its report/asserts.csv, each value as this script works
+  it out from the flows' files on its own (delivered, the 95th percentile of the delay, the reroute and the longest
+  gap); the one built to fail makes skein-sim exit 1, and `skein-sim assess` judges the run again, as it did, or with
+  the asserts of a scenario without that one, which all hold.
 
-params: scenario (the run, held until the test stops it).
+params: scenario (the run, which ends by itself), holding (the same without the assert built to fail).
 """
 
 import csv
 import itertools
+import math
 import re
 import shlex
 import statistics
@@ -27,6 +32,8 @@ RUNS = "/var/lib/skein-sim/runs/sim-traffic"
 PROBE_PER_SECOND = 50
 PROBE_START, PROBE_END = 40.0, 100.0
 CUT, RESTORE = 75.0, 85.0
+# Exit statuses (ADR-127): an assert did not hold, the command failed.
+BROKEN, FAILED = 1, 2
 
 
 def logged(pattern: str) -> None:
@@ -42,6 +49,22 @@ def rows(path: str) -> list[dict[str, str]]:
 
 def times(table: list[dict[str, str]], event: str) -> list[float]:
     return [float(row["t_s"]) for row in table if row["event"] == event]
+
+
+def nearest_rank(values: list[float], percent: int) -> float:
+    """The nearest-rank percentile: the ceil(N·n/100)-th smallest of n values."""
+    ordered = sorted(values)
+    return ordered[max(1, -(-percent * len(ordered) // 100)) - 1]
+
+
+def judged(path: str) -> dict[tuple[str, str], dict[str, str]]:
+    """asserts.csv's rows by assert and threshold."""
+    return {(r["assert"], r["threshold"]): r for r in rows(path)}
+
+
+def close(reported: str, worked_out: float) -> bool:
+    """Whether a value of the report is the one worked out here: the same sums in another order of rounding."""
+    return math.isclose(float(reported), worked_out, rel_tol=0, abs_tol=1e-9)
 
 
 machine.wait_for_unit("multi-user.target")
@@ -108,8 +131,71 @@ with subtest("upload: UDP from 1 to 4 at 2 Mb/s in 1200-B datagrams, most receiv
     assert len(received) >= 0.8 * len(sent), (len(received), len(sent))
     machine.log(f"upload: {len(sent)} sent, {len(received)} received")
 
-with subtest("stopping the run removes the testbed and records how the run ended"):
-    machine.succeed(f"systemctl stop {UNIT}")
+
+with subtest("the run ends by itself, removes its testbed, records its ending and judges its asserts"):
+    machine.wait_until_succeeds(
+        f"systemctl show -p ActiveState --value {UNIT} | grep -qx failed", timeout=timedelta(seconds=120)
+    )
+    status = machine.succeed(f"systemctl show -p ExecMainStatus --value {UNIT}").strip()
+    assert status == str(BROKEN), status
     journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
-    assert f"stopped; testbed removed; measured in {run}" in journal, journal
-    assert 'ending = "stopped"' in machine.succeed(f"cat {run}/run.toml")
+    assert f"the scenario's duration elapsed; testbed removed; measured in {run}" in journal, journal
+    assert "6 of 7 asserts held" in journal, journal
+    assert 'ending = "elapsed"' in machine.succeed(f"cat {run}/run.toml")
+    report = judged(f"{run}/report/asserts.csv")
+    verdicts = {key: r["verdict"] for key, r in report.items()}
+    assert verdicts == {
+        ("probe-delivered", "rate >= 0.9"): "pass",
+        ("probe-delay", "med < 0.1"): "pass",
+        ("probe-delay", "p(95) < 1"): "pass",
+        ("probe-delay", "count >= 2000"): "pass",
+        ("cut-heals", "max < 30"): "pass",
+        ("cut-heals", "count == 1"): "pass",
+        ("download-carries", "count >= 25"): "pass",
+        ("download-carries", "med > 0"): "pass",
+        ("upload-delivered", "rate >= 0.5"): "pass",
+        ("control-airtime", "count >= 100"): "pass",
+        ("control-airtime", "max < 50"): "pass",
+        ("no-gap", "max < 1"): "fail",
+    }, verdicts
+    machine.log(f"report: {report}")
+
+with subtest("each value of the report is the one worked out from the flows' files"):
+    probe = rows(f"{run}/flows/reroute.csv")
+    # delivered from 40 s to 75 s: each datagram sent in the window, received whenever.
+    got = {r["seq"] for r in probe if r["event"] == "received"}
+    window = [r["seq"] for r in probe if r["event"] == "sent" and PROBE_START <= float(r["t_s"]) < CUT]
+    rate = sum(seq in got for seq in window) / len(window)
+    # Both divide two whole numbers, rounded once.
+    assert float(report[("probe-delivered", "rate >= 0.9")]["value"]) == rate, (report, rate)
+    # The delay of every datagram received.
+    delays = [float(r["t_s"]) - float(r["sent_s"]) for r in probe if r["event"] == "received"]
+    delay = report[("probe-delay", "p(95) < 1")]
+    assert close(delay["value"], nearest_rank(delays, 95)), (delay, nearest_rank(delays, 95))
+    assert delay["samples"] == str(len(delays)), (delay, len(delays))
+    # The median is p(50), a sample: not the mean of the middle two.
+    median = report[("probe-delay", "med < 0.1")]
+    assert close(median["value"], nearest_rank(delays, 50)), (median, nearest_rank(delays, 50))
+    # The reroute: from the last arrival before the cut as played (its time, late by late_ms), the longest silence
+    # until the probe's window ends.
+    (cut,) = [float(r["t_s"]) + int(r["late_ms"]) / 1000 for r in rows(f"{run}/events.csv") if r["kind"] == "link_cut"]
+    arrivals = sorted(times(probe, "received"))
+    last = max(t for t in arrivals if t <= cut)
+    after = [t for t in arrivals if last <= t <= PROBE_END]
+    reroute = max(b - a for a, b in itertools.pairwise(after))
+    heals = report[("cut-heals", "max < 30")]
+    assert close(heals["value"], reroute), (heals, reroute)
+    longest = max(b - a for a, b in itertools.pairwise(arrivals))
+    gap = report[("no-gap", "max < 1")]
+    assert close(gap["value"], longest) and longest >= RESTORE - CUT, (gap, longest)
+    assert gap["reason"] == f"max = {gap['value']}, not < 1", gap
+    machine.log(f"delivered {rate}, p(95) delay {nearest_rank(delays, 95)} s, reroute {reroute} s, gap {longest} s")
+
+with subtest("assess judges the run again as it did, and by another scenario's asserts that all hold"):
+    status, out = machine.execute(f"skein-sim assess {run} 2>&1")
+    assert status == FAILED and "exists and is not empty" in out, (status, out)
+    status, out = machine.execute(f"skein-sim assess {run} --out /tmp/again")
+    assert status == BROKEN and "6 of 7 asserts held" in out, (status, out)
+    machine.succeed(f"cmp {run}/report/asserts.csv /tmp/again/asserts.csv")
+    out = machine.succeed(f"skein-sim assess {run} --out /tmp/holding --scenario {params['holding']}")
+    assert "6 of 6 asserts held" in out, out

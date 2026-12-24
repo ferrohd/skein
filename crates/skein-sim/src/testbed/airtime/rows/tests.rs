@@ -68,6 +68,56 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
          12.000000,mesh24,0,0,0.0000,0,0.0000,0,0.0000,0\n\
          12.000000,mesh5,7,2176,0.2176,1480,0.1480,696,0.0696,1\n"
     );
+    let second = |band, busy_pct, control_pct, flood_pct| ChannelSecond {
+        t: Duration::from_secs(12),
+        band,
+        busy_pct,
+        control_pct,
+        flood_pct,
+    };
+    assert_eq!(
+        read_channel(dir.path()).expect("read back"),
+        [
+            second(Band::Mesh24, 0.0, 0.0, 0.0),
+            second(Band::Mesh5, 0.2176, 0.148, 0.0696)
+        ]
+    );
+}
+
+#[test]
+fn a_channel_file_that_is_not_what_the_airtime_writes_is_refused() {
+    let header = CHANNEL_COLUMNS.join(",");
+    let dir = tempfile::tempdir().expect("a directory");
+    for (case, row, refusal) in [
+        (
+            "a share of two decimals",
+            "1.000000,mesh5,0,0,0.00,0,0.0000,0,0.0000,0",
+            "measurements-unreadable",
+        ),
+        (
+            "a share as an exponent",
+            "1.000000,mesh5,0,0,1e1,0,0.0000,0,0.0000,0",
+            "measurements-unreadable",
+        ),
+        (
+            "an infinite share",
+            "1.000000,mesh5,0,0,inf,0,0.0000,0,0.0000,0",
+            "measurements-unreadable",
+        ),
+        (
+            "an unknown band",
+            "1.000000,mesh6,0,0,0.0000,0,0.0000,0,0.0000,0",
+            "measurements-row",
+        ),
+    ] {
+        fs::write(dir.path().join(CHANNEL_FILE), format!("{header}\n{row}\n")).expect("written");
+        let refused = read_channel(dir.path());
+        assert_eq!(
+            refused.as_ref().map_err(ReadError::kind).err(),
+            Some(refusal),
+            "{case}: {refused:?}"
+        );
+    }
 }
 
 #[test]

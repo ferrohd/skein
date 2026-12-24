@@ -6,13 +6,20 @@
 //! the writer's thread over a bounded channel, so a slow disk slows the producers rather than
 //! filling memory; the producers ask for the files to be written out (each second, or after each
 //! row where rows are rare), so a run that fails keeps what it measured until then.
+//!
+//! [`read`] reads a file back, for the run's asserts (ADR-127): its header must be its columns, and
+//! each row is parsed into what it says once, where it is read.
 
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use serde::{Serialize, Serializer};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use skein_common::identity::NodeId;
+use skein_common::name::UnknownName;
 use thiserror::Error;
 use tokio::sync::mpsc;
 
@@ -32,6 +39,40 @@ impl Serialize for RunTime {
         ))
     }
 }
+
+/// Digits in a written time's fraction: microseconds.
+const MICRO_DIGITS: usize = 6;
+
+impl FromStr for RunTime {
+    type Err = RunTimeError;
+
+    /// A time as the files write it, and only so: seconds, a point, six digits.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = || RunTimeError(text.to_owned());
+        let (secs, micros) = text.split_once('.').ok_or_else(invalid)?;
+        let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        if !digits(secs) || !digits(micros) || micros.len() != MICRO_DIGITS {
+            return Err(invalid());
+        }
+        let secs: u64 = secs.parse().map_err(|_digits| invalid())?;
+        let micros: u64 = micros.parse().map_err(|_digits| invalid())?;
+        Ok(Self(
+            Duration::from_secs(secs).saturating_add(Duration::from_micros(micros)),
+        ))
+    }
+}
+
+impl<'de> Deserialize<'de> for RunTime {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// A time that is not seconds with six decimals.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("a time is seconds with six decimals: {0:?}")]
+pub struct RunTimeError(String);
 
 /// A row a writer writes: it knows its columns.
 pub(super) trait Record: Send + 'static {
@@ -199,6 +240,113 @@ fn flush(files: &mut [Option<OpenFile>]) -> Result<(), CsvError> {
         })?;
     }
     Ok(())
+}
+
+/// Reads `path`, a file with `columns`, each row as a `T` that `parse` makes into what it says, or
+/// into nothing for a row that says nothing the caller needs.
+///
+/// # Errors
+/// [`ReadError`]: the file cannot be read, its header is not `columns`, or a row is not a `T`, or
+/// not what `parse` takes.
+pub(super) fn read<T: DeserializeOwned, U>(
+    path: &Path,
+    columns: &[&str],
+    mut parse: impl FnMut(T) -> Result<Option<U>, RowProblem>,
+) -> Result<Vec<U>, ReadError> {
+    let csv_error = |source| ReadError::Csv {
+        path: path.to_owned(),
+        source,
+    };
+    let mut reader = csv::Reader::from_path(path).map_err(csv_error)?;
+    let header = reader.headers().map_err(csv_error)?;
+    if !header.iter().eq(columns.iter().copied()) {
+        return Err(ReadError::Header {
+            path: path.to_owned(),
+            found: header.iter().collect::<Vec<_>>().join(","),
+        });
+    }
+    let mut values = Vec::new();
+    for (index, row) in reader.deserialize().enumerate() {
+        let row: T = row.map_err(csv_error)?;
+        if let Some(value) = parse(row).map_err(|source| ReadError::Row {
+            path: path.to_owned(),
+            row: index,
+            source,
+        })? {
+            values.push(value);
+        }
+    }
+    Ok(values)
+}
+
+/// The node of a file's `node` value, an ID.
+pub(super) fn node(id: u8) -> Result<NodeId, RowProblem> {
+    NodeId::new(id).ok_or(RowProblem::NotANode(id))
+}
+
+/// Why a row read does not say what its file's rows say.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum RowProblem {
+    /// A name that is not one of its column's.
+    #[error(transparent)]
+    Name(#[from] UnknownName),
+    /// A node ID out of 1–254.
+    #[error("{0} is not a node ID")]
+    NotANode(u8),
+    /// A value its kind of row has is missing.
+    #[error("its {0} is missing")]
+    Missing(&'static str),
+    /// A value its kind of row has not is there.
+    #[error("it has a {0}, which its kind of row has not")]
+    Extra(&'static str),
+    /// A session's times that no session has: a step without the one before.
+    #[error("a session's times out of order")]
+    Progress,
+}
+
+/// Why a run's measurements cannot be read.
+#[derive(Debug, Error)]
+pub enum ReadError {
+    /// The file cannot be read, or a row is not one of its rows.
+    #[error("{}", path.display())]
+    Csv {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: csv::Error,
+    },
+    /// Its header is not its columns: a file of another kind, or another version.
+    #[error("{} is not a file of its kind: its header is {found:?}", path.display())]
+    Header {
+        /// The file.
+        path: PathBuf,
+        /// Its header.
+        found: String,
+    },
+    /// A row does not say what its file's rows say.
+    #[error("{}, row {row} after the header", path.display())]
+    Row {
+        /// The file.
+        path: PathBuf,
+        /// The row, from 0.
+        row: usize,
+        /// Why.
+        #[source]
+        source: RowProblem,
+    },
+}
+
+impl ReadError {
+    /// Stable, low-cardinality label.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Csv { .. } => "measurements-unreadable",
+            Self::Header { .. } => "measurements-header",
+            Self::Row { .. } => "measurements-row",
+        }
+    }
 }
 
 /// Why measurements cannot be written.

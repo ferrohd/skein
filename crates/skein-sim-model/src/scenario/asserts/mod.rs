@@ -1,0 +1,659 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A scenario's asserts (ADR-127): what a run must measure, judged when it ends
+//! ([`verdict`](crate::verdict)). Each `[[assert]]` table names a metric, what of it to take
+//! (a flow, its senders or receivers, an event kind, a band) and when (a window, as a flow's), and
+//! bounds on aggregations of its samples, as k6 writes thresholds: `p(95) < 1.5`.
+//!
+//! - **Aggregations:** `avg`, `min`, `max`, `med`, `p(N)` and `count` of a trend (each sample a
+//!   number); `rate` and `count` of a rate (each sample yes or no). `med` is `p(50)`; every `p(N)`
+//!   is the nearest rank: the ⌈N·n/100⌉-th smallest of n samples.
+//! - **Comparisons:** `<`, `<=`, `>`, `>=` and `==`.
+
+use std::fmt;
+use std::str::FromStr;
+
+use skein_common::identity::NodeId;
+use skein_common::name::{TextForm, UnknownName};
+use skein_common::non_empty::NonEmpty;
+use skein_common::regulatory::Band;
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use thiserror::Error;
+
+use super::events::EventKind;
+use super::traffic::FlowWindow;
+use super::values::{FlowName, is_word_list};
+
+pub(super) mod check;
+
+/// An assert: its name, what it measures, when, and the bounds the measure must keep.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assert {
+    pub(crate) name: AssertName,
+    pub(crate) metric: Metric,
+    pub(crate) window: FlowWindow,
+    pub(crate) thresholds: NonEmpty<Threshold>,
+}
+
+impl Assert {
+    /// Its name.
+    #[must_use]
+    pub const fn name(&self) -> &AssertName {
+        &self.name
+    }
+
+    /// What it measures.
+    #[must_use]
+    pub const fn metric(&self) -> &Metric {
+        &self.metric
+    }
+
+    /// When: its samples are those of this window, from the run's t = 0.
+    #[must_use]
+    pub const fn window(&self) -> FlowWindow {
+        self.window
+    }
+
+    /// The bounds, each judged on its own.
+    #[must_use]
+    pub const fn thresholds(&self) -> &NonEmpty<Threshold> {
+        &self.thresholds
+    }
+}
+
+impl fmt::Display for Assert {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}{}: ", self.name, self.metric, self.window)?;
+        for (i, threshold) in self.thresholds.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{threshold}")?;
+        }
+        Ok(())
+    }
+}
+
+/// An assert's name: lowercase letters and digits in words joined by single hyphens, as a flow's.
+/// Without one, an assert is `<metric>-<n>`, the metric with hyphens for underscores, n its
+/// position among the asserts from 1 (`reroute-s-1`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub struct AssertName(String);
+
+/// An assert name that is not a lowercase, hyphenated word list, or too long.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "an assert name is lowercase letters and digits in words joined by single hyphens, at most \
+     {ASSERT_NAME_MAX_BYTES} bytes: {0:?}"
+)]
+pub struct AssertNameError(String);
+
+/// The longest assert name, as a flow's: it may name a file of the report.
+const ASSERT_NAME_MAX_BYTES: usize = 251;
+
+impl AssertName {
+    /// The name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The name of an assert without one.
+    pub(super) fn default_for(metric: MetricKind, position: usize) -> Self {
+        let metric: &'static str = metric.into();
+        Self(format!("{}-{position}", metric.replace('_', "-")))
+    }
+}
+
+impl TryFrom<String> for AssertName {
+    type Error = AssertNameError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.len() <= ASSERT_NAME_MAX_BYTES && is_word_list(&name) {
+            Ok(Self(name))
+        } else {
+            Err(AssertNameError(name))
+        }
+    }
+}
+
+impl fmt::Display for AssertName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// What an assert measures, with what it takes of the run. Each variant takes only what its
+/// metric can select.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Metric {
+    /// A measure of a datagram flow's datagrams.
+    Datagrams {
+        /// Which.
+        measure: DatagramMeasure,
+        /// Of which datagrams.
+        of: Pairs,
+    },
+    /// The longest silence of a datagram flow's arrivals after each event of a kind:
+    /// `reroute_s`, RFC 6412's loss-of-connectivity period.
+    Reroute {
+        /// Of which datagrams.
+        of: Pairs,
+        /// After events of this kind.
+        after: EventKind,
+    },
+    /// What a datagram flow's receivers, or a stream flow's, get each second: `throughput_mbps`.
+    Throughput(Pairs),
+    /// A measure of a session flow's sessions.
+    Sessions {
+        /// Which.
+        measure: SessionMeasure,
+        /// The flow.
+        flow: FlowName,
+    },
+    /// A share of each band's airtime each second.
+    Airtime {
+        /// Which.
+        measure: AirtimeMeasure,
+        /// One band, or both.
+        band: Option<Band>,
+    },
+}
+
+impl Metric {
+    /// Its name in a scenario.
+    #[must_use]
+    pub const fn kind(&self) -> MetricKind {
+        match self {
+            Self::Datagrams { measure, .. } => match measure {
+                DatagramMeasure::Delivered => MetricKind::Delivered,
+                DatagramMeasure::Delay => MetricKind::DelayS,
+                DatagramMeasure::Pdv => MetricKind::PdvS,
+                DatagramMeasure::Gap => MetricKind::GapS,
+            },
+            Self::Reroute { .. } => MetricKind::RerouteS,
+            Self::Throughput(_) => MetricKind::ThroughputMbps,
+            Self::Sessions { measure, .. } => match measure {
+                SessionMeasure::Completed => MetricKind::Completed,
+                SessionMeasure::Handshake => MetricKind::HandshakeS,
+                SessionMeasure::FirstByte => MetricKind::TtfbS,
+                SessionMeasure::LastByte => MetricKind::TtlbS,
+            },
+            Self::Airtime { measure, .. } => match measure {
+                AirtimeMeasure::Control => MetricKind::ControlPct,
+                AirtimeMeasure::Flood => MetricKind::FloodPct,
+                AirtimeMeasure::Busy => MetricKind::BusyPct,
+            },
+        }
+    }
+
+    /// The flow it measures, if it measures one.
+    #[must_use]
+    pub const fn flow(&self) -> Option<&FlowName> {
+        match self {
+            Self::Datagrams { of, .. } | Self::Reroute { of, .. } | Self::Throughput(of) => {
+                Some(&of.flow)
+            }
+            Self::Sessions { flow, .. } => Some(flow),
+            Self::Airtime { .. } => None,
+        }
+    }
+}
+
+impl fmt::Display for Metric {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.kind();
+        match self {
+            Self::Datagrams { of, .. } | Self::Throughput(of) => write!(f, "{kind} of {of}"),
+            Self::Reroute { of, after } => write!(f, "{kind} of {of} after each {after}"),
+            Self::Sessions { flow, .. } => write!(f, "{kind} of flow {flow}"),
+            Self::Airtime {
+                band: Some(band), ..
+            } => write!(f, "{kind} of {band}"),
+            Self::Airtime { band: None, .. } => write!(f, "{kind} of both bands"),
+        }
+    }
+}
+
+/// What a datagram metric measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatagramMeasure {
+    /// Whether each expected receiver got each datagram sent in the window: `delivered`.
+    Delivered,
+    /// Each received datagram's one-way delay: `delay_s`.
+    Delay,
+    /// Each received datagram's delay less the lowest of its sender and receiver in the window:
+    /// `pdv_s`, RFC 5481's packet delay variation.
+    Pdv,
+    /// Each silence between two arrivals at a receiver from a sender: `gap_s`.
+    Gap,
+}
+
+/// What a session metric measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMeasure {
+    /// Whether each session started in the window completed: `completed`.
+    Completed,
+    /// When each session's handshake ended, from its start: `handshake_s`.
+    Handshake,
+    /// When each session's response began to arrive: `ttfb_s`.
+    FirstByte,
+    /// When each session's response arrived whole: `ttlb_s`.
+    LastByte,
+}
+
+/// What an airtime metric measures (`channel.csv`, ADR-113).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AirtimeMeasure {
+    /// The control traffic's share (REQ-NET-06): `control_pct`.
+    Control,
+    /// The floods' share: `flood_pct`.
+    Flood,
+    /// The medium's busy share: `busy_pct`.
+    Busy,
+}
+
+/// A flow's datagrams of one sender, or to one receiver, or all of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pairs {
+    /// The flow.
+    pub flow: FlowName,
+    /// Only its datagrams from this node.
+    pub sender: Option<NodeId>,
+    /// Only those to, or received by, this node.
+    pub receiver: Option<NodeId>,
+}
+
+impl fmt::Display for Pairs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "flow {}", self.flow)?;
+        if let Some(sender) = self.sender {
+            write!(f, " from node {sender}")?;
+        }
+        if let Some(receiver) = self.receiver {
+            write!(f, " to node {receiver}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A metric's name, which a `[[assert]]` table's `metric` gives. The text form is the name; the
+/// unit is in it.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Deserialize,
+    Display,
+    EnumString,
+    IntoStaticStr,
+    VariantArray,
+)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[serde(try_from = "String")]
+pub enum MetricKind {
+    /// [`DatagramMeasure::Delivered`].
+    #[strum(to_string = "delivered")]
+    Delivered,
+    /// [`DatagramMeasure::Delay`].
+    #[strum(to_string = "delay_s")]
+    DelayS,
+    /// [`DatagramMeasure::Pdv`].
+    #[strum(to_string = "pdv_s")]
+    PdvS,
+    /// [`DatagramMeasure::Gap`].
+    #[strum(to_string = "gap_s")]
+    GapS,
+    /// [`Metric::Reroute`].
+    #[strum(to_string = "reroute_s")]
+    RerouteS,
+    /// [`Metric::Throughput`].
+    #[strum(to_string = "throughput_mbps")]
+    ThroughputMbps,
+    /// [`SessionMeasure::Completed`].
+    #[strum(to_string = "completed")]
+    Completed,
+    /// [`SessionMeasure::Handshake`].
+    #[strum(to_string = "handshake_s")]
+    HandshakeS,
+    /// [`SessionMeasure::FirstByte`].
+    #[strum(to_string = "ttfb_s")]
+    TtfbS,
+    /// [`SessionMeasure::LastByte`].
+    #[strum(to_string = "ttlb_s")]
+    TtlbS,
+    /// [`AirtimeMeasure::Control`].
+    #[strum(to_string = "control_pct")]
+    ControlPct,
+    /// [`AirtimeMeasure::Flood`].
+    #[strum(to_string = "flood_pct")]
+    FloodPct,
+    /// [`AirtimeMeasure::Busy`].
+    #[strum(to_string = "busy_pct")]
+    BusyPct,
+}
+
+impl TextForm for MetricKind {
+    const WHAT: &'static str = "metric";
+}
+
+impl TryFrom<String> for MetricKind {
+    type Error = UnknownName;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl MetricKind {
+    /// What its samples are.
+    #[must_use]
+    pub const fn nature(self) -> Nature {
+        match self {
+            Self::Delivered | Self::Completed => Nature::Rate,
+            Self::DelayS
+            | Self::PdvS
+            | Self::GapS
+            | Self::RerouteS
+            | Self::ThroughputMbps
+            | Self::HandshakeS
+            | Self::TtfbS
+            | Self::TtlbS
+            | Self::ControlPct
+            | Self::FloodPct
+            | Self::BusyPct => Nature::Trend,
+        }
+    }
+}
+
+/// What a metric's samples are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nature {
+    /// Numbers, in the metric's unit.
+    Trend,
+    /// Yes or no.
+    Rate,
+}
+
+impl Nature {
+    /// Whether `aggregation` applies to samples of this nature.
+    #[must_use]
+    pub const fn takes(self, aggregation: Aggregation) -> bool {
+        match aggregation {
+            Aggregation::Count => true,
+            Aggregation::Rate => matches!(self, Self::Rate),
+            Aggregation::Avg
+            | Aggregation::Min
+            | Aggregation::Max
+            | Aggregation::Med
+            | Aggregation::Percentile(_) => matches!(self, Self::Trend),
+        }
+    }
+}
+
+/// A bound on an aggregation of a metric's samples, as k6 writes it: `p(95) < 1.5`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Threshold {
+    aggregation: Aggregation,
+    comparison: Comparison,
+    bound: f64,
+}
+
+impl Threshold {
+    /// What of the samples is bounded.
+    #[must_use]
+    pub const fn aggregation(self) -> Aggregation {
+        self.aggregation
+    }
+
+    /// How.
+    #[must_use]
+    pub const fn comparison(self) -> Comparison {
+        self.comparison
+    }
+
+    /// By what: a finite number, in the metric's unit (a rate's from 0 to 1).
+    #[must_use]
+    pub const fn bound(self) -> f64 {
+        self.bound
+    }
+
+    /// Whether `value`, the aggregation of a run's samples, keeps the bound.
+    #[must_use]
+    pub fn holds(self, value: f64) -> bool {
+        match self.comparison {
+            Comparison::Below => value < self.bound,
+            Comparison::AtMost => value <= self.bound,
+            Comparison::Above => value > self.bound,
+            Comparison::AtLeast => value >= self.bound,
+            #[expect(
+                clippy::float_cmp,
+                reason = "`==` is the scenario's, as k6's: meant for counts and exact values"
+            )]
+            Comparison::Equal => value == self.bound,
+        }
+    }
+}
+
+impl fmt::Display for Threshold {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {} {}", self.aggregation, self.comparison, self.bound)
+    }
+}
+
+impl FromStr for Threshold {
+    type Err = ThresholdError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = || ThresholdError::Invalid(text.to_owned());
+        let at = text.find(['<', '>', '=']).ok_or_else(invalid)?;
+        let (aggregation, rest) = text.split_at(at);
+        let operator_length = rest
+            .chars()
+            .take_while(|c| matches!(c, '<' | '>' | '='))
+            .count();
+        let (comparison, bound) = rest.split_at(operator_length);
+        let aggregation: Aggregation = aggregation.trim().parse().map_err(|()| invalid())?;
+        let comparison: Comparison = comparison.parse().map_err(ThresholdError::Comparison)?;
+        let bound: f64 = bound.trim().parse().map_err(ThresholdError::Bound)?;
+        if !bound.is_finite() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            aggregation,
+            comparison,
+            bound,
+        })
+    }
+}
+
+impl TryFrom<String> for Threshold {
+    type Error = ThresholdError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Threshold {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// A threshold that is not `<aggregation> <comparison> <number>`.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ThresholdError {
+    /// Not of the form at all, an unknown aggregation, or a bound that is not finite.
+    #[error(
+        "a threshold is <aggregation> <comparison> <finite number>, the aggregation one of avg, \
+         min, max, med, p(N) with 0 < N <= 100 and at most three decimals, count and rate: \
+         {0:?}"
+    )]
+    Invalid(String),
+    /// Not one of the comparisons.
+    #[error("in a threshold")]
+    Comparison(#[source] UnknownName),
+    /// The bound is not a number.
+    #[error("a threshold's bound")]
+    Bound(#[source] std::num::ParseFloatError),
+}
+
+/// What of a metric's samples a threshold bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Aggregation {
+    /// The mean: `avg`.
+    Avg,
+    /// The smallest: `min`.
+    Min,
+    /// The largest: `max`.
+    Max,
+    /// The median, `p(50)`: `med`.
+    Med,
+    /// A percentile, the nearest rank: `p(N)`.
+    Percentile(Percentile),
+    /// How many samples there are: `count`.
+    Count,
+    /// The share of samples that are yes: `rate`.
+    Rate,
+}
+
+impl fmt::Display for Aggregation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Avg => f.write_str("avg"),
+            Self::Min => f.write_str("min"),
+            Self::Max => f.write_str("max"),
+            Self::Med => f.write_str("med"),
+            Self::Percentile(p) => write!(f, "p({p})"),
+            Self::Count => f.write_str("count"),
+            Self::Rate => f.write_str("rate"),
+        }
+    }
+}
+
+impl FromStr for Aggregation {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "avg" => Ok(Self::Avg),
+            "min" => Ok(Self::Min),
+            "max" => Ok(Self::Max),
+            "med" => Ok(Self::Med),
+            "count" => Ok(Self::Count),
+            "rate" => Ok(Self::Rate),
+            _ => text
+                .strip_prefix("p(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .ok_or(())?
+                .trim()
+                .parse()
+                .map(Self::Percentile),
+        }
+    }
+}
+
+/// A percentile's N: above 0, at most 100, with at most three decimals, held exactly in
+/// thousandths, so its rank is exact whatever the count of samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Percentile(u32);
+
+/// Thousandths in one: N's decimals.
+const THOUSANDTHS: u32 = 1000;
+/// 100 in thousandths.
+const HUNDRED: u32 = 100 * THOUSANDTHS;
+
+impl Percentile {
+    /// The median, `p(50)`, which `med` is.
+    pub const MEDIAN: Self = Self(50 * THOUSANDTHS);
+
+    /// N, in thousandths: 1 to 100 000.
+    #[must_use]
+    pub const fn thousandths(self) -> u32 {
+        self.0
+    }
+
+    /// The nearest rank of N among `n` samples, from 1: ⌈N·n/100⌉, at least 1.
+    #[must_use]
+    pub fn rank(self, n: usize) -> usize {
+        let n = u128::try_from(n).unwrap_or(u128::MAX);
+        let rank = n
+            .saturating_mul(u128::from(self.0))
+            .div_ceil(u128::from(HUNDRED))
+            .max(1);
+        usize::try_from(rank).unwrap_or(usize::MAX)
+    }
+}
+
+impl FromStr for Percentile {
+    type Err = ();
+
+    /// Digits, with at most three decimals after a point: `95`, `99.9`, `0.5`.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+        let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        if !digits(whole) || (text.contains('.') && !digits(fraction)) || fraction.len() > 3 {
+            return Err(());
+        }
+        let whole: u32 = whole.parse().map_err(drop)?;
+        let padded = format!("{fraction:0<3}");
+        let fraction: u32 = padded.parse().map_err(drop)?;
+        let thousandths = whole
+            .checked_mul(THOUSANDTHS)
+            .and_then(|w| w.checked_add(fraction))
+            .ok_or(())?;
+        (1..=HUNDRED)
+            .contains(&thousandths)
+            .then_some(Self(thousandths))
+            .ok_or(())
+    }
+}
+
+impl fmt::Display for Percentile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (whole, fraction) = (self.0 / THOUSANDTHS, self.0 % THOUSANDTHS);
+        if fraction == 0 {
+            write!(f, "{whole}")
+        } else {
+            let decimals = format!("{fraction:03}");
+            write!(f, "{whole}.{}", decimals.trim_end_matches('0'))
+        }
+    }
+}
+
+/// How a threshold bounds its aggregation. The text form is the operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub enum Comparison {
+    /// Below the bound.
+    #[strum(to_string = "<")]
+    Below,
+    /// At most the bound.
+    #[strum(to_string = "<=")]
+    AtMost,
+    /// Above the bound.
+    #[strum(to_string = ">")]
+    Above,
+    /// At least the bound.
+    #[strum(to_string = ">=")]
+    AtLeast,
+    /// Exactly the bound.
+    #[strum(to_string = "==")]
+    Equal,
+}
+
+impl TextForm for Comparison {
+    const WHAT: &'static str = "comparison";
+}
+
+#[cfg(test)]
+mod tests;

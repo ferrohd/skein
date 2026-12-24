@@ -9,10 +9,12 @@
 //! - each route file the scenario names, as it was read, at its path within the scenario's
 //!   directory, so the scenario runs again from this one;
 //! - `run.toml`: the run's scenario, seed, size and duration, skein-sim's version, when its t = 0
-//!   was (UTC), and how it ended; the last two are added when they happen;
+//!   was (UTC), and how it ended (and when, if it was stopped); the last two are added when they
+//!   happen;
 //! - `flows/<name>.csv`: each flow's rows (ADR-110);
 //! - `metrics/*.csv`: every node's state each second (ADR-111);
-//! - `events.csv`: the events as played (ADR-111).
+//! - `events.csv`: the events as played (ADR-111);
+//! - `report/`: the run's report (ADR-127), once it ended: `asserts.csv`, each assert's verdicts.
 //!
 //! A directory that exists and is not empty is refused, so a run never writes over another's; so
 //! is a scenario with a route file at one of the directory's own names, or under one. Files are
@@ -22,6 +24,7 @@
 use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -43,14 +46,17 @@ const RUN_TOML: &str = "run.toml";
 const RUN_TOML_ASIDE: &str = "run.toml.new";
 /// The scenario as run.
 const SCENARIO_TOML: &str = "scenario.toml";
+/// The run's report.
+const REPORT: &str = "report";
 /// The names the directory keeps for its own files: no route file may be at one, or under one.
-const OWN_NAMES: [&str; 6] = [
+const OWN_NAMES: [&str; 7] = [
     SCENARIO_TOML,
     RUN_TOML,
     RUN_TOML_ASIDE,
     FLOWS,
     METRICS,
     EVENTS,
+    REPORT,
 ];
 
 /// A run's directory, made for it.
@@ -75,7 +81,15 @@ struct RunRecord {
     /// error's label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ending: Option<String>,
+    /// When it was stopped, from its t = 0, if it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stopped_s: Option<f64>,
 }
+
+/// The text of [`RunEnding::Elapsed`].
+const ELAPSED: &str = "elapsed";
+/// The text of [`RunEnding::Stopped`].
+const STOPPED: &str = "stopped";
 
 /// How a run ended, as `run.toml` records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +97,10 @@ pub enum RunEnding {
     /// The scenario's duration elapsed.
     Elapsed,
     /// It was told to stop first.
-    Stopped,
+    Stopped {
+        /// When, from its t = 0.
+        after: Duration,
+    },
     /// It failed, with an error of this kind (its stable, low-cardinality label).
     Failed(&'static str),
 }
@@ -93,11 +110,34 @@ impl RunEnding {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Elapsed => "elapsed",
-            Self::Stopped => "stopped",
+            Self::Elapsed => ELAPSED,
+            Self::Stopped { .. } => STOPPED,
             Self::Failed(kind) => kind,
         }
     }
+}
+
+/// A run as its `run.toml` records it, read back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    /// Its size.
+    pub nodes: u8,
+    /// How it ended; `None` if it has not: it runs, or was killed.
+    pub ending: Option<Ended>,
+}
+
+/// How a run ended, as its `run.toml` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// The scenario's duration elapsed.
+    Elapsed,
+    /// It was stopped first, this long after its t = 0.
+    Stopped {
+        /// When.
+        after: Duration,
+    },
+    /// It failed, with an error of this kind.
+    Failed(String),
 }
 
 impl RunDir {
@@ -153,8 +193,54 @@ impl RunDir {
             skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
             start: None,
             ending: None,
+            stopped_s: None,
         })?;
         Ok(dir)
+    }
+
+    /// The directory of an earlier run at `path`, which holds its `run.toml`.
+    ///
+    /// # Errors
+    /// [`OutputError`] if `run.toml` cannot be read, or is not a run's record.
+    pub fn open(path: PathBuf) -> Result<Self, OutputError> {
+        let dir = Self { path };
+        dir.read()?;
+        Ok(dir)
+    }
+
+    /// The run as its `run.toml` records it.
+    ///
+    /// # Errors
+    /// [`OutputError`] if `run.toml` cannot be read, or is not a run's record: one stopped
+    /// without its time, or with a time that is not one.
+    pub fn recorded(&self) -> Result<Recorded, OutputError> {
+        let record = self.read()?;
+        let invalid = || OutputError::Ending(self.path.join(RUN_TOML));
+        let ending = match (record.ending, record.stopped_s) {
+            (None, None) => None,
+            (Some(ending), None) if ending == ELAPSED => Some(Ended::Elapsed),
+            (Some(ending), Some(after)) if ending == STOPPED => Some(Ended::Stopped {
+                after: Duration::try_from_secs_f64(after).map_err(|_negative| invalid())?,
+            }),
+            (Some(ending), None) if ending != STOPPED => Some(Ended::Failed(ending)),
+            (Some(_) | None, _) => return Err(invalid()),
+        };
+        Ok(Recorded {
+            nodes: record.nodes,
+            ending,
+        })
+    }
+
+    /// The scenario as run.
+    #[must_use]
+    pub fn scenario(&self) -> PathBuf {
+        self.path.join(SCENARIO_TOML)
+    }
+
+    /// Where the run's report goes.
+    #[must_use]
+    pub fn report(&self) -> PathBuf {
+        self.path.join(REPORT)
     }
 
     /// The directory.
@@ -198,6 +284,10 @@ impl RunDir {
     pub fn record_end(&self, ending: RunEnding) -> Result<(), OutputError> {
         let mut record = self.read()?;
         record.ending = Some(ending.as_str().to_owned());
+        record.stopped_s = match ending {
+            RunEnding::Stopped { after } => Some(after.as_secs_f64()),
+            RunEnding::Elapsed | RunEnding::Failed(_) => None,
+        };
         self.write(&record)
     }
 
@@ -275,6 +365,10 @@ pub enum OutputError {
         #[source]
         source: toml::de::Error,
     },
+    /// `run.toml`'s ending is not one a run records: stopped without its time, or a time without
+    /// a stop.
+    #[error("{} records an ending no run has", .0.display())]
+    Ending(PathBuf),
 }
 
 impl OutputError {
@@ -294,10 +388,12 @@ impl OutputError {
             Self::NotEmpty(_) => "output-not-empty",
             Self::RouteAtOwnName { .. } => "output-route-at-own-name",
             Self::Io { .. } => "output-failed",
-            Self::Record { .. } => "output-record-invalid",
+            Self::Record { .. } | Self::Ending(_) => "output-record-invalid",
         }
     }
 }
+
+pub mod report;
 
 #[cfg(test)]
 mod tests;
