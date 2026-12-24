@@ -30,7 +30,11 @@ use skein_common::non_empty::{NonEmpty, both};
 use skein_common::regulatory::Band;
 use thiserror::Error;
 
-use crate::mobility::{GeoLine, LocalFrame, RouteError, RoutePath, TooManyTrips, Track};
+use crate::geo::{LocalFrame, Point, Position};
+use crate::ids::Seed;
+use crate::mobility::{GeoLine, RandomWaypoint, RouteError, RoutePath, TooManyTrips, Track};
+use crate::propagation::{Bands, Propagation};
+use crate::units::Height;
 
 mod events;
 mod model;
@@ -42,12 +46,11 @@ mod traffic;
 mod values;
 
 pub(crate) use events::{
-    Action, EudChange, EventKind, EventProblem, JamLength, Link, LinkChange, OnBands, PowerChange,
-    Uplink,
+    Action, EudChange, EventKind, EventProblem, JamLength, LinkChange, OnBands, PowerChange, Uplink,
 };
 pub use events::{Event, Timeline};
-pub(crate) use model::{Bands, Eud, EudLink, GroupCount, Mobility, Placement, Propagation};
-pub use model::{Position, RandomWaypoint, Route, Trajectory};
+pub(crate) use model::{Eud, EudLink, GroupCount, Mobility, Placement};
+pub use model::{Route, Trajectory};
 pub use report::{InvalidScenario, LoadError};
 pub use run::{CountError, ImageConfig, ImageConfigError, Origin, Run, RunNode, SizeError};
 use settings::NodeSettings;
@@ -57,14 +60,7 @@ pub(crate) use traffic::{
     TrafficProblem,
 };
 pub use traffic::{Flow, FlowName, FlowNameError};
-#[cfg(test)]
-pub(crate) use values::PositiveSeconds;
-pub(crate) use values::lerp;
-pub use values::{
-    Area, Attenuation, AttenuationError, Distance, Height, Interval, IntervalError, NodeCount,
-    NodeCountError, RealError, ScenarioName, ScenarioNameError, Seed, Speed,
-};
-pub(crate) use values::{Latitude, Longitude, Meters, PathLossExponent, Point, Rate};
+pub use values::{NodeCount, NodeCountError, ScenarioName, ScenarioNameError};
 
 /// A valid scenario: what to simulate, for how long, at which size by default.
 #[derive(Debug, Clone)]

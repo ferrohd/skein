@@ -11,8 +11,9 @@ use serde_json::Value as Json;
 use skein_common::config::NodeId;
 
 use super::*;
+use crate::geo::Point;
 use crate::random::Purpose;
-use crate::scenario::{Area, Height, Interval, Meters, Point, Seed, Speed};
+use crate::units::Meters;
 
 const VECTORS: &str = include_str!("../../../tests/fixtures/mobility-v1.json");
 

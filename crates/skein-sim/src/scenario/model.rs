@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What a scenario is made of: propagation per band, trajectories, placements, EUDs.
+//! What a scenario is made of: trajectories, placements, EUDs.
 
 use std::fmt;
 use std::num::NonZeroU8;
@@ -11,129 +11,13 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Unexpected, Visitor};
 use skein_common::config::NodeId;
-use skein_common::name::{TextForm, UnknownName};
-use skein_common::regulatory::{Band, PerBand};
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
-use super::values::{
-    Area, Distance, Height, Interval, NodeCount, PathLossExponent, Point, Seed, Shadowing, Spacing,
-    Speed,
-};
-use crate::mobility::{RoutePath, TooManyTrips, Track, walk};
+use super::values::NodeCount;
+use crate::geo::{Area, Point, Position};
+use crate::ids::Seed;
+use crate::mobility::{RandomWaypoint, RoutePath, TooManyTrips, Track, walk};
 use crate::random::{Purpose, Stream};
-
-/// The propagation of each band in 08 §2.2: placeholders until the x86 RF bench calibrates them
-/// (HW-M2). Path-loss exponents 3.0 and 3.3; shadowing 6 and 8 dB.
-const PLACEHOLDERS: PerBand<Propagation> = PerBand::new(
-    Propagation::LogNormalShadowing {
-        exponent: PathLossExponent::constant(3.0),
-        shadowing: Shadowing::constant(6.0),
-    },
-    Propagation::LogNormalShadowing {
-        exponent: PathLossExponent::constant(3.3),
-        shadowing: Shadowing::constant(8.0),
-    },
-);
-
-/// How a band's signal fades with distance. S2.07 computes the SNR from it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Propagation {
-    /// Log-distance path loss with a Gaussian shadowing term (ported from Mininet-WiFi, ADR-049).
-    LogNormalShadowing {
-        /// Path-loss exponent.
-        exponent: PathLossExponent,
-        /// Standard deviation of the shadowing, dB.
-        shadowing: Shadowing,
-    },
-}
-
-impl Propagation {
-    /// 08 §2.2's placeholder for `band`.
-    #[must_use]
-    pub(crate) const fn placeholder(band: Band) -> Self {
-        *PLACEHOLDERS.get(band)
-    }
-
-    /// The placeholder of `band` with the parts a scenario sets replaced.
-    pub(super) fn with(
-        band: Band,
-        model: Option<PropagationModel>,
-        exponent: Option<PathLossExponent>,
-        shadowing: Option<Shadowing>,
-    ) -> Self {
-        match (
-            model.unwrap_or(PropagationModel::LogNormalShadowing),
-            Self::placeholder(band),
-        ) {
-            (
-                PropagationModel::LogNormalShadowing,
-                Self::LogNormalShadowing {
-                    exponent: e,
-                    shadowing: s,
-                },
-            ) => Self::LogNormalShadowing {
-                exponent: exponent.unwrap_or(e),
-                shadowing: shadowing.unwrap_or(s),
-            },
-        }
-    }
-}
-
-/// A propagation model by name (`[bands.<band>] model`). The text form is the name in a scenario.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Deserialize, Display, EnumString, IntoStaticStr, VariantArray,
-)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[serde(try_from = "String")]
-pub(super) enum PropagationModel {
-    /// [`Propagation::LogNormalShadowing`].
-    #[strum(to_string = "log_normal_shadowing")]
-    LogNormalShadowing,
-}
-
-impl TextForm for PropagationModel {
-    const WHAT: &'static str = "propagation model";
-}
-
-impl TryFrom<String> for PropagationModel {
-    type Error = UnknownName;
-
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        s.parse()
-    }
-}
-
-/// The propagation of each band.
-pub(crate) type Bands = PerBand<Propagation>;
-
-/// Where a node stands: a point and the antenna's height above ground.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Position {
-    /// The point in the scenario's frame.
-    pub(crate) point: Point,
-    /// Antenna height above ground.
-    pub(crate) height: Height,
-}
-
-impl Position {
-    /// The position a `fraction` (0–1) of the way from `self` to `to`, on the straight line.
-    #[must_use]
-    pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
-        Self {
-            point: Point {
-                x: self.point.x.lerp(to.point.x, fraction),
-                y: self.point.y.lerp(to.point.y, fraction),
-            },
-            height: self.height.lerp(to.height, fraction),
-        }
-    }
-}
-
-impl fmt::Display for Position {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} at {}", self.point, self.height)
-    }
-}
+use crate::units::{Distance, Height, Spacing, Speed};
 
 /// How a node moves. Random waypoint arrives with S2.06b.
 #[derive(Debug, Clone, PartialEq)]
@@ -173,19 +57,6 @@ impl Trajectory {
             ),
         }
     }
-}
-
-/// Random waypoint's parameters (Johnson & Maltz 1996, as Mininet-WiFi's; ADR-104). Each trip goes
-/// in a straight line to a destination uniform in `area`, at a speed uniform in `speed`, then
-/// pauses for a time uniform in `pause`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RandomWaypoint {
-    /// Where destinations are.
-    pub area: Area,
-    /// The speeds of the trips.
-    pub speed: Interval<Speed>,
-    /// The pauses after each trip.
-    pub pause: Interval<Duration>,
 }
 
 /// How a group's members move from their placements.
@@ -404,23 +275,6 @@ impl From<RawEud> for Eud {
                 EudLink::Detached
             },
             igmp: if raw.igmp { Igmp::Joins } else { Igmp::Never },
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_placeholders_are_those_of_08_section_2_2() {
-        let expected = [(Band::Mesh24, 3.0, 6.0), (Band::Mesh5, 3.3, 8.0)];
-        for (band, exponent, shadowing) in expected {
-            let Propagation::LogNormalShadowing {
-                exponent: e,
-                shadowing: s,
-            } = Propagation::placeholder(band);
-            assert_eq!((e.get(), s.get()), (exponent, shadowing), "{band:?}");
         }
     }
 }

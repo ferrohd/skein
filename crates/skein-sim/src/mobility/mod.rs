@@ -10,13 +10,11 @@
 //! The models are Mininet-WiFi's (ADR-049), not its code: Mininet-WiFi moves nodes in wall-clock
 //! ticks and rounds their positions to centimetres.
 
-mod geo;
 mod random_waypoint;
 mod route;
 mod track;
 
-pub(crate) use geo::{GeoPoint, LocalFrame};
-pub use random_waypoint::TooManyTrips;
+pub use random_waypoint::{RandomWaypoint, TooManyTrips};
 pub(crate) use random_waypoint::{random_place, walk};
 pub(crate) use route::{GeoLine, RouteError, RoutePath};
 pub use track::Track;

@@ -27,9 +27,10 @@ use skein_common::regulatory::Khz;
 use skein_common::units::{Db, Dbi, Dbm};
 use thiserror::Error;
 
-use crate::scenario::{Attenuation, Distance, PathLossExponent, Position, Propagation};
-
 use super::shadowing::StandardNormal;
+use crate::geo::Position;
+use crate::propagation::Propagation;
+use crate::units::{Attenuation, Distance, PathLossExponent};
 
 /// wmediumd's noise level (`NOISE_LEVEL`, `wmediumd.h` of the pinned fork). wmediumd hands hwsim a
 /// frame's signal as SNR + this level, so the node's RSSI is [`Budget::rssi`].

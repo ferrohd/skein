@@ -18,8 +18,10 @@ use strum::VariantArray as _;
 use super::budget::{Antenna, Budget, NotFinite, Transmitter, budget};
 use super::impairments::{Effect, Impairments};
 use super::shadowing::link_draw;
+use crate::ids::{Link, Seed};
 use crate::mobility::Track;
-use crate::scenario::{Bands, ImageConfig, Link, Run, Seed, Timeline};
+use crate::propagation::Bands;
+use crate::scenario::{ImageConfig, Run, Timeline};
 
 /// What the card allows on the channel: 05 §2.3's `card_max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,8 +163,8 @@ impl LinkPlan {
             radios: Vec::new(),
             unreadable: Vec::new(),
             bands: Bands::new(
-                crate::scenario::Propagation::placeholder(Band::Mesh24),
-                crate::scenario::Propagation::placeholder(Band::Mesh5),
+                crate::propagation::Propagation::placeholder(Band::Mesh24),
+                crate::propagation::Propagation::placeholder(Band::Mesh5),
             ),
             seed: Seed::from(0),
             events: Timeline::default(),

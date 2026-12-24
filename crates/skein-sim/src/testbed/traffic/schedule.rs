@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use crate::scenario::Rate;
+use crate::units::Rate;
 
 /// Nanoseconds in a second.
 const NANOS_PER_SECOND: f64 = 1e9;

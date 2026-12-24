@@ -25,8 +25,10 @@ use thiserror::Error;
 
 use super::route::ground_distance;
 use super::track::{KMH_PER_MPS, Track, Waypoint, seconds};
+use crate::geo::{Area, Position};
+use crate::ids::Seed;
 use crate::random::{Purpose, Stream};
-use crate::scenario::{Area, Height, Position, RandomWaypoint, Seed, lerp};
+use crate::units::{Height, Interval, Speed, lerp};
 
 /// The most trips one node's random waypoint may make in a run (ADR-104): a resource limit, far
 /// above any realistic walk, so absurd speeds cannot exhaust memory. 100 000 trips are 200 000
@@ -39,6 +41,19 @@ pub(crate) const MAX_TRIPS: usize = 100_000;
     "its random waypoint needs more than {MAX_TRIPS} trips before the run ends: a larger area or lower speeds"
 )]
 pub struct TooManyTrips;
+
+/// Random waypoint's parameters (Johnson & Maltz 1996, as Mininet-WiFi's; ADR-104). Each trip goes
+/// in a straight line to a destination uniform in `area`, at a speed uniform in `speed`, then
+/// pauses for a time uniform in `pause`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RandomWaypoint {
+    /// Where destinations are.
+    pub area: Area,
+    /// The speeds of the trips.
+    pub speed: Interval<Speed>,
+    /// The pauses after each trip.
+    pub pause: Interval<Duration>,
+}
 
 /// Node `node`'s random place in `area` in the run of `seed` (ADR-104): east, then north, from its
 /// stream of purpose `placement`.

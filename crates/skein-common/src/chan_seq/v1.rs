@@ -16,7 +16,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use sha2::{Digest, Sha256};
 
-use crate::config::MeshId;
+use crate::identity::MeshId;
 pub(super) use crate::keystream::Keystream;
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{AllowedPairs, Pair40};

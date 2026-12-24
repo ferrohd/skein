@@ -19,8 +19,8 @@ use strum::VariantArray;
 
 use super::v1::{Keystream, Seed, WordSource, shuffle, uniform_below};
 use super::*;
-use crate::config::MeshName;
 use crate::fixtures::CHAN_SEQ_V1_JSON;
+use crate::identity::MeshName;
 use crate::name::assert_text_forms;
 use crate::regulatory::Channel5;
 

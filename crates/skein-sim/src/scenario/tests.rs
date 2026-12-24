@@ -15,6 +15,8 @@ use proptest::prelude::*;
 use toml::Table;
 
 use super::*;
+use crate::geo::Area;
+use crate::units::Meters;
 use model::Igmp;
 
 /// The keys every scenario needs.
@@ -628,13 +630,6 @@ fn a_problem_reads_as_its_kind_and_keeps_its_causes() {
         causes.iter().all(|c| *c != problem.to_string()),
         "no message twice: {causes:?}"
     );
-}
-
-#[test]
-fn a_propagation_model_is_named_as_in_a_scenario() {
-    skein_common::name::assert_text_forms::<super::model::PropagationModel>(&[
-        "log_normal_shadowing",
-    ]);
 }
 
 #[test]

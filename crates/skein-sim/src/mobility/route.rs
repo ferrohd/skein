@@ -14,8 +14,8 @@ use geojson::{GeoJson, GeometryValue};
 use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
-use super::geo::{GeoPoint, LocalFrame};
-use crate::scenario::{Distance, Latitude, Longitude, Point, RealError};
+use crate::geo::{GeoPoint, LocalFrame, Point};
+use crate::units::{Distance, Latitude, Longitude, RealError};
 
 /// Why a route file is not a route.
 #[derive(Debug, Error)]
