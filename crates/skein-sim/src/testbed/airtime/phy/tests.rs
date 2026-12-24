@@ -269,19 +269,79 @@ fn the_ack_goes_at_the_highest_basic_rate_at_or_below_the_frames_in_its_class() 
 }
 
 #[test]
-fn sifs_and_the_band_follow_the_frequency() {
-    assert_eq!(sifs(Spectrum::Ghz2_4), Duration::from_micros(10));
-    assert_eq!(sifs(Spectrum::Ghz5), Duration::from_micros(16));
-    assert_eq!(sifs(Spectrum::Ghz6), Duration::from_micros(16));
-    for (mhz, band) in [
-        (2412, Some(Spectrum::Ghz2_4)),
-        (2484, Some(Spectrum::Ghz2_4)),
-        (5180, Some(Spectrum::Ghz5)),
-        (5885, Some(Spectrum::Ghz5)),
-        (6415, Some(Spectrum::Ghz6)),
-        (3000, None),
+fn sifs_is_erps_on_2_4_ghz_and_ofdms_on_5_and_6_ghz() {
+    for (spectrum, micros) in [
+        (Spectrum::Ghz2_4, 10),
+        (Spectrum::Ghz5, 16),
+        (Spectrum::Ghz6, 16),
     ] {
-        assert_eq!(Spectrum::of_mhz(mhz), band, "{mhz} MHz");
+        assert_eq!(
+            sifs(spectrum),
+            Duration::from_micros(micros),
+            "{spectrum:?}"
+        );
+    }
+}
+
+#[test]
+fn a_frequency_is_on_the_band_of_the_channel_table_that_has_it() {
+    use Spectrum::{Ghz2_4, Ghz5, Ghz6};
+    // Each frequency's channel (ch) and its source: hwsim's tables, mac80211_hwsim_main.c's
+    // `hwsim_channels_*`, by their first and last; Linux's numbering, net/wireless/util.c's
+    // `ieee80211_freq_khz_to_channel` and `ieee80211_channel_to_freq_khz`.
+    for (mhz, band, source) in [
+        (902, None, "S1G's first, ch 1 (hwsim)"),
+        (2411, None, "below 2.4 GHz's first, ch 1 (hwsim)"),
+        (2412, Some(Ghz2_4), "2.4 GHz's first, ch 1 (hwsim)"),
+        (2484, Some(Ghz2_4), "2.4 GHz's last, ch 14 (hwsim)"),
+        (2485, None, "past 2.4 GHz's last, ch 14 (hwsim)"),
+        (3000, None, "wmediumd's 2.4 GHz edge (rates.c)"),
+        (4909, None, "below 4.9 GHz's ch 182 (Linux)"),
+        (4910, Some(Ghz5), "4.9 GHz's ch 182 (Linux)"),
+        (4980, Some(Ghz5), "4.9 GHz's ch 196 (Linux)"),
+        (4981, None, "past 4.9 GHz's ch 196 (Linux)"),
+        (5179, None, "below 5 GHz's first, ch 36 (hwsim)"),
+        (5180, Some(Ghz5), "5 GHz's first, ch 36 (hwsim)"),
+        (5885, Some(Ghz5), "5 GHz's ch 177 (hwsim)"),
+        (5900, Some(Ghz5), "5 GHz's ch 180 (hwsim)"),
+        (5901, Some(Ghz5), "between ch 180 and 181 (hwsim)"),
+        (5905, Some(Ghz5), "5 GHz's ch 181 (hwsim)"),
+        (5924, Some(Ghz5), "below 5 GHz's last, ch 185 (hwsim)"),
+        (5925, Some(Ghz5), "5 GHz's last, ch 185 (hwsim)"),
+        (5926, None, "past 5 GHz's last, ch 185 (hwsim)"),
+        (5934, None, "below 6 GHz's ch 2 (Linux)"),
+        (5935, Some(Ghz6), "6 GHz's ch 2 (Linux)"),
+        (5936, None, "past 6 GHz's ch 2 (Linux)"),
+        (5954, None, "below 6 GHz's first, ch 1 (hwsim)"),
+        (5955, Some(Ghz6), "6 GHz's first, ch 1 (hwsim)"),
+        (6415, Some(Ghz6), "6 GHz's ch 93 (hwsim)"),
+        (7115, Some(Ghz6), "6 GHz's last, ch 233 (hwsim)"),
+        (7116, None, "past 6 GHz's last, ch 233 (hwsim)"),
+        (7125, None, "the top of 6 GHz's ch 233 (hwsim)"),
+        (58320, None, "60 GHz's ch 1 (Linux)"),
+    ] {
+        assert_eq!(Spectrum::of_mhz(mhz), band, "{mhz} MHz: {source}");
+    }
+}
+
+/// wmediumd's 2.4 GHz ends below it, and so does the reference's: `band_2ghz` (`rates.c`, patch
+/// 0003) and `two_ghz` (`tools/wifi-rates-reference`), the only band either tells apart.
+const WMEDIUMD_ABOVE_2_4_GHZ_MHZ: u32 = 3000;
+
+#[test]
+fn every_band_is_on_the_side_of_3000_mhz_wmediumd_puts_it() {
+    for mhz in 0..=10_000 {
+        let Some(spectrum) = Spectrum::of_mhz(mhz) else {
+            continue;
+        };
+        let agrees = match spectrum {
+            Spectrum::Ghz2_4 => mhz < WMEDIUMD_ABOVE_2_4_GHZ_MHZ,
+            Spectrum::Ghz5 | Spectrum::Ghz6 => mhz >= WMEDIUMD_ABOVE_2_4_GHZ_MHZ,
+        };
+        assert!(
+            agrees,
+            "{mhz} MHz is {spectrum:?}, but wmediumd and the reference put it on the other band"
+        );
     }
 }
 

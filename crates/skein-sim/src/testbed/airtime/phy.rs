@@ -71,6 +71,28 @@ pub(super) const ACK_LENGTH: u64 = 14;
 const SIFS_2_4_US: u64 = 10;
 const SIFS_OFDM_US: u64 = 16;
 
+/// 2.4 GHz's channel 1 (MHz): the first of hwsim's 2.4 GHz table, `hwsim_channels_2ghz`
+/// (`drivers/net/wireless/virtual/mac80211_hwsim_main.c`).
+const GHZ2_4_FIRST_MHZ: u32 = 2412;
+/// 2.4 GHz's channel 14 (MHz): the last of hwsim's 2.4 GHz table.
+const GHZ2_4_LAST_MHZ: u32 = 2484;
+/// 5 GHz's channel 182 (MHz): the first of 4.9 GHz, which Linux numbers on 5 GHz
+/// (`ieee80211_freq_khz_to_channel`, `net/wireless/util.c`).
+const GHZ4_9_FIRST_MHZ: u32 = 4910;
+/// 5 GHz's channel 196 (MHz): the last of 4.9 GHz, which Linux numbers on 5 GHz.
+const GHZ4_9_LAST_MHZ: u32 = 4980;
+/// 5 GHz's channel 36 (MHz): the first of hwsim's 5 GHz table, `hwsim_channels_5ghz`.
+const GHZ5_FIRST_MHZ: u32 = 5180;
+/// 5 GHz's channel 185 (MHz): the last of hwsim's 5 GHz table, after 5.9 GHz's.
+const GHZ5_LAST_MHZ: u32 = 5925;
+/// 6 GHz's channel 2 (MHz): Linux's (`ieee80211_channel_to_freq_khz`, `net/wireless/util.c`),
+/// which hwsim's 6 GHz table lacks.
+const GHZ6_CHANNEL_2_MHZ: u32 = 5935;
+/// 6 GHz's channel 1 (MHz): the first of hwsim's 6 GHz table, `hwsim_channels_6ghz`.
+const GHZ6_FIRST_MHZ: u32 = 5955;
+/// 6 GHz's channel 233 (MHz): the last of hwsim's 6 GHz table.
+const GHZ6_LAST_MHZ: u32 = 7115;
+
 /// The band a frame went on, by its frequency: what its PHY's rules are. A radio's scans can go on
 /// any band hwsim has, whatever band the radio's interface runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,14 +106,33 @@ pub(crate) enum Spectrum {
 }
 
 impl Spectrum {
-    /// The band of a frame on `mhz`: 2.4 GHz to 2500 MHz, 5 GHz from 4900 to 5900, 6 GHz from 5925
-    /// to 7125; `None` for any other.
+    /// The band of the channel centred on `mhz`; `None` for a frequency outside every band, as
+    /// S1G's and 60 GHz's.
+    ///
+    /// hwsim reports a frame's channel by its centre (`HWSIM_ATTR_FREQ`, `channel->center_freq`),
+    /// and Linux gives a channel the band of the driver's table it is in (`wiphy_register`,
+    /// `net/wireless/core.c`), not one of its frequency. So a band runs from the centre of the
+    /// first channel of hwsim's table to that of its last, with the channels Linux numbers on the
+    /// band outside it:
+    /// - 2.4 GHz: channels 1 to 14, 2412 to 2484 MHz;
+    /// - 5 GHz: 4.9 GHz's channels 182 to 196, 4910 to 4980 MHz, and channels 36 to 185, 5180 to
+    ///   5925 MHz;
+    /// - 6 GHz: channel 2, 5935 MHz, and channels 1 to 233, 5955 to 7115 MHz.
+    ///
+    /// wmediumd and the reference tell only 2.4 GHz, below 3000 MHz, from the rest (`band_2ghz` in
+    /// wmediumd's `rates.c`, `two_ghz` in `tools/wifi-rates-reference`): every band here agrees.
+    ///
+    /// These are bands of the PHY, not 05 A8's regulatory one, which keeps a profile's channels
+    /// clear of 6 GHz from 5925 MHz (`sixGhzStart`, `nix/lib/regulatory.nix`): A8 bounds the
+    /// spectrum a channel occupies, this the rules of a frame sent on one. Channel 185, centred on
+    /// 5925 MHz, is in hwsim's 5 GHz table, so its frames are 5 GHz ones; its 20 MHz reach 5935 MHz,
+    /// so A8 keeps it out of every profile.
     #[must_use]
     pub(crate) const fn of_mhz(mhz: u32) -> Option<Self> {
         match mhz {
-            2400..=2500 => Some(Self::Ghz2_4),
-            4900..=5900 => Some(Self::Ghz5),
-            5925..=7125 => Some(Self::Ghz6),
+            GHZ2_4_FIRST_MHZ..=GHZ2_4_LAST_MHZ => Some(Self::Ghz2_4),
+            GHZ4_9_FIRST_MHZ..=GHZ4_9_LAST_MHZ | GHZ5_FIRST_MHZ..=GHZ5_LAST_MHZ => Some(Self::Ghz5),
+            GHZ6_CHANNEL_2_MHZ | GHZ6_FIRST_MHZ..=GHZ6_LAST_MHZ => Some(Self::Ghz6),
             _ => None,
         }
     }
