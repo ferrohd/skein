@@ -1,4 +1,4 @@
-# ADR-112 Airtime in the simulator: wmediumd's frame records, 802.11's TXTIME, each frame by its transmitter and kind each second **[Amended by ADR-113: items 2, 5, 6]**
+# ADR-112 Airtime in the simulator: wmediumd's frame records, 802.11's TXTIME, each frame by its transmitter and kind each second **[Amended by ADR-113: items 2, 5, 6; ADR-117: item 3, one BCC encoder's tail]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-23

@@ -20,6 +20,8 @@ Work is driven by GitHub Issues generated from `docs/plan/12-execution.md`. One 
 - **Kernel code** (batman-adv patch, kernel config) is `risk:high` and GPL-2.0-only.
 - **Never weaken, skip or delete tests** to make CI pass. Fix the code or explain in the PR why the test is wrong.
 - **No secrets in the Nix store** or in the repository (passphrases, keys). Secrets live in `/persist` at runtime.
+  Keys recorded from a throwaway run, whose passphrase was random and is gone (e.g. `airtime/recorded.rs`), are test
+  data, not secrets (#312).
 - **No `unsafe` Rust** outside clearly marked FFI wrappers.
 - Keep PRs small and focused; update docs in the same PR when behaviour changes.
 
@@ -91,8 +93,9 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 - **Newtypes with private fields and fallible constructors** (`type-newtype-validated`): e.g. `NodeId` holds 1–254
   only (04 §9); MACs, mesh IDs, addresses (`std::net`). Units are distinct types with only the arithmetic that makes
   physical sense (dBm, dBi, dB in the TX power formula, 05 §2.3). Times are `Duration`/`Instant`, never bare integers.
-- **Closed sets are enums, alternatives are enums with data** (`type-enum-states`): `Mounting { Ground, Uas }`; the
-  `mesh5` pair is an enum of the pairs the profile allows (05 §3.2); a type like
+- **Closed sets are enums, alternatives are enums with data** (`type-enum-states`): `Mounting { Ground, Uas }`; a
+  `mesh5` pair is a proof that it is one of the pairs the profile allows (05 §3.2), not an enum, as profiles are data
+  (ADR-076, #312); a type like
   `enum RadioPlan { Mesh24Only, Dual { pair } }` makes `uas` + `mesh5` impossible instead of checking for it. No `bool`
   flags or `Option` fields whose valid combinations depend on each other.
 - **Lifecycles are states** (`api-typestate`): e.g. `mesh5` transmits only after CAC (05 §3.4), so the transmit
