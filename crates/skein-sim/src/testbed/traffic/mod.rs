@@ -51,8 +51,8 @@ use jiff::Timestamp;
 use skein_common::identity::NodeId;
 use skein_sim_model::ids::Seed;
 use skein_sim_model::scenario::{
-    BulkLoad, Flow, FlowName, Igmp, PROBE_INTERVAL, PROBE_SIZE, PttTiming, Reports, RtpStart,
-    Sessions, TlsSessions, Traffic as Kind, TrafficKind, report_phase, rtp_start,
+    BulkLoad, Flow, FlowName, Igmp, Measure, PROBE_INTERVAL, PROBE_SIZE, PttTiming, Reports,
+    RtpStart, Sessions, TlsSessions, Traffic as Kind, TrafficKind, report_phase, rtp_start,
 };
 use skein_sim_model::units::Rate;
 use thiserror::Error;
@@ -85,6 +85,7 @@ mod sockets;
 mod tls;
 
 pub(crate) use multicast::{Marking, Membership};
+pub(crate) use rows::read;
 pub(crate) use sockets::NetnsSockets;
 
 /// How long a TCP connection may take to open before it is tried again.
@@ -161,17 +162,6 @@ impl fmt::Display for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} in {}", self.address, self.netns)
     }
-}
-
-/// What a flow's file holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Measure {
-    /// A row per datagram sent and received.
-    Datagrams,
-    /// Connections and the bytes of each second.
-    Stream,
-    /// A row per TLS session.
-    Sessions,
 }
 
 /// What a run's flows need of the run besides themselves: its length, its seed, which they draw
@@ -329,7 +319,8 @@ impl FlowPlan {
         &self.name
     }
 
-    /// What its file holds; `None` for a placeholder, which has none.
+    /// What its file holds; `None` for a placeholder, which has none. It is what the model says
+    /// the flow's traffic has (`Traffic::measure`), which the asserts read (asserted).
     const fn measure(&self) -> Option<Measure> {
         match self.job {
             Job::Datagrams { .. } | Job::Reports(_) | Job::Talk(_) => Some(Measure::Datagrams),

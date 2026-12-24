@@ -245,8 +245,8 @@ async fn session<S: Sockets>(
     .await
     {
         Some(Ok(stream)) => stream,
-        Some(Err(error)) => return session.ended(outcome(&error, SessionOutcome::ConnectTimeout)),
-        None => return session.ended(SessionOutcome::ConnectTimeout),
+        Some(Err(error)) => return ended(session, outcome(&error, SessionOutcome::ConnectTimeout)),
+        None => return ended(session, SessionOutcome::ConnectTimeout),
     };
     let connect = elapsed();
     session.progress = Progress::Connected { connect };
@@ -255,9 +255,9 @@ async fn session<S: Sockets>(
     let mut tls = match within(deadline, client.connector.connect(server, stream)).await {
         Some(Ok(tls)) => tls,
         Some(Err(error)) => {
-            return session.ended(outcome(&error, SessionOutcome::HandshakeTimeout));
+            return ended(session, outcome(&error, SessionOutcome::HandshakeTimeout));
         }
-        None => return session.ended(SessionOutcome::HandshakeTimeout),
+        None => return ended(session, SessionOutcome::HandshakeTimeout),
     };
     let handshake = elapsed();
     session.progress = Progress::Handshaken { connect, handshake };
@@ -307,15 +307,13 @@ async fn session<S: Sockets>(
         drop(within(deadline, tls.shutdown()).await);
     }
     session.mss = tls.get_ref().0.max_segment().or(session.mss);
-    session.ended(ending)
+    ended(session, ending)
 }
 
-impl Session {
-    /// The session, ended so.
-    const fn ended(mut self, outcome: SessionOutcome) -> Self {
-        self.outcome = outcome;
-        self
-    }
+/// `session`, ended so.
+const fn ended(mut session: Session, outcome: SessionOutcome) -> Session {
+    session.outcome = outcome;
+    session
 }
 
 /// How a session ended whose step failed with `error`; a timeout of the kernel's counts as the

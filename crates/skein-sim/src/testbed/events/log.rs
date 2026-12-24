@@ -15,21 +15,25 @@
 //! - `note` is `end` on a jammer's end, `placeholder` on an event that does nothing yet (the
 //!   uplink events until S6.01).
 //!
-//! Events are few: each row is written out at once.
+//! Events are few: each row is written out at once. [`read`] reads the file back into the events
+//! as played, for the run's asserts (ADR-127).
 
 use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::regulatory::Band;
+use skein_sim_model::records::PlayedEvent;
 use skein_sim_model::scenario::{Action, EventKind, OnBands};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
-use crate::testbed::csv::{self, CsvError, FileSpec, Record, RunTime, Sink, Writer, WriterGone};
+use crate::testbed::csv::{
+    self, CsvError, FileSpec, ReadError, Record, RunTime, Sink, Writer, WriterGone, node,
+};
 
 /// The file's columns.
 const COLUMNS: [&str; 11] = [
@@ -159,25 +163,26 @@ fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// A row as it is written.
-#[derive(Debug, Serialize)]
-struct EventRecord {
+/// A row as it is written (`S`: `&'static str`) and read (`String`).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventRecord<S> {
     t_s: RunTime,
-    kind: &'static str,
+    kind: S,
     node: Option<u8>,
     peer: Option<u8>,
-    band: Option<&'static str>,
+    band: Option<S>,
     late_ms: u64,
     took_ms: Option<u64>,
     off_s: Option<RunTime>,
     on_s: Option<RunTime>,
     links: Option<usize>,
-    note: Option<&'static str>,
+    note: Option<S>,
 }
 
 impl Record for EventRow {
     fn write(&self, csv: &mut ::csv::Writer<File>) -> Result<(), ::csv::Error> {
-        let mut record = EventRecord {
+        let mut record = EventRecord::<&str> {
             t_s: RunTime(self.at),
             kind: self.kind.into(),
             node: self.node.map(NodeId::get),
@@ -206,6 +211,34 @@ impl Record for EventRow {
         }
         csv.serialize(record)
     }
+}
+
+/// Reads `events.csv` at `path`: each event as played, when it started (its time in the scenario,
+/// and how late it started) and its kind. A jammer's end is not an event of its own.
+///
+/// # Errors
+/// [`ReadError`] if it cannot be read, or is not what the events' writer writes.
+pub(crate) fn read(path: &Path) -> Result<Vec<PlayedEvent>, ReadError> {
+    csv::read(path, &COLUMNS, |record: EventRecord<String>| {
+        for id in [record.node, record.peer].into_iter().flatten() {
+            node(id)?;
+        }
+        if let Some(band) = &record.band {
+            band.parse::<Band>()?;
+        }
+        let kind: EventKind = record.kind.parse()?;
+        let note = record.note.as_deref().map(str::parse::<Note>).transpose()?;
+        Ok(match note {
+            Some(Note::End) => None,
+            Some(Note::Placeholder) | None => Some(PlayedEvent {
+                at: record
+                    .t_s
+                    .0
+                    .saturating_add(Duration::from_millis(record.late_ms)),
+                kind,
+            }),
+        })
+    })
 }
 
 /// The run's `events.csv`, open, and its writer's thread.

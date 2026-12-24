@@ -3,9 +3,11 @@
 
 //! Tests of the flows on the fake network, on a paused clock.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
+use strum::VariantArray;
 use tokio::time::Instant;
 
 use super::fake_net::FakeNet;
@@ -380,6 +382,55 @@ async fn placeholders_make_no_socket_and_write_no_row() {
     assert_eq!((played.rows, net.made()), (vec![], vec![]));
     let measures: Vec<Option<Measure>> = plans(traffic).iter().map(FlowPlan::measure).collect();
     assert_eq!(measures, [None, None]);
+}
+
+#[test]
+fn every_flows_file_holds_what_the_model_says_its_asserts_read() {
+    // Node 1 is a gateway, for the flows to the internet; node 4 has a camera.
+    let nodes = format!(
+        "{}eud = {{ attached = true }}\n[nodes.settings]\ngateway.uplink_enabled = true\n\
+         {}eud = {{ attached = true }}\n",
+        still(1, 0.0),
+        still(4, 100.0)
+    );
+    let flow = |kind: &str, fields: &str| format!("[[traffic]]\nkind = \"{kind}\"\n{fields}\n");
+    let traffic = [
+        flow("probe", "from = 1\nto = 4"),
+        flow("bulk", "from = 1\nto = 4"),
+        flow(
+            "bulk",
+            "from = 1\nto = 4\nprotocol = \"udp\"\nrate_mbps = 1\nsize_b = 1200",
+        ),
+        flow("cot", "from = [1, 4]\nevery_s = 30\nsize_b = 578"),
+        flow("geochat", "from = [4]\nevery_s = 30\nsize_b = 578"),
+        flow(
+            "ptt",
+            "talkgroup = 1\ntalkers = [1]\nburst_s = 5\nevery_s = 30",
+        ),
+        flow("tcp_tls", "from = 1\nto = 4\nevery_s = 5\nsize_b = 16384"),
+        flow(
+            "tcp_tls",
+            "from = 4\nto = \"internet\"\nevery_s = 5\nsize_b = 16384",
+        ),
+        flow("internet", "from = 4"),
+        flow("video_source", "node = 4"),
+        flow("video_subscribe", "node = 1\nsource = 4"),
+    ]
+    .concat();
+    let run = run(&format!("{nodes}{traffic}"));
+    let kinds: BTreeSet<TrafficKind> = run.traffic().iter().map(|f| f.traffic().kind()).collect();
+    assert_eq!(
+        kinds.len(),
+        TrafficKind::VARIANTS.len(),
+        "a flow of each kind"
+    );
+    for (flow, plan) in run
+        .traffic()
+        .iter()
+        .zip(FlowPlan::of(run.traffic(), &Setting::of(&run)))
+    {
+        assert_eq!(plan.measure(), flow.traffic().measure(), "{flow}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

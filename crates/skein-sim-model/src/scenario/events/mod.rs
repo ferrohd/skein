@@ -35,8 +35,10 @@ pub(super) mod state;
     EnumString,
     IntoStaticStr,
     VariantArray,
+    serde::Deserialize,
 )]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[serde(try_from = "String")]
 pub enum EventKind {
     /// [`PowerChange::Down`].
     #[strum(to_string = "node_down")]
@@ -80,6 +82,14 @@ pub enum EventKind {
     /// [`Action::Jam`].
     #[strum(to_string = "jam_band")]
     JamBand,
+}
+
+impl TryFrom<String> for EventKind {
+    type Error = UnknownName;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
 }
 
 impl TextForm for EventKind {

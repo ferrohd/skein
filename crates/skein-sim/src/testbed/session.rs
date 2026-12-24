@@ -134,7 +134,10 @@ pub enum Ending {
     /// The scenario's duration elapsed.
     Elapsed,
     /// It was told to stop first.
-    Stopped,
+    Stopped {
+        /// When, from the run's t = 0.
+        after: Duration,
+    },
 }
 
 /// How a hold ended.
@@ -170,7 +173,9 @@ pub(crate) async fn hold(
     };
     tokio::select! {
         biased;
-        () = stop => Held::Ended(Ending::Stopped),
+        () = stop => Held::Ended(Ending::Stopped {
+            after: Instant::now().saturating_duration_since(start),
+        }),
         () = medium.stopped() => Held::MediumStopped,
         failed = play => match failed {
             Err(e) => Held::PlayFailed(e),

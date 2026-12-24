@@ -214,12 +214,12 @@ fn check_prints_the_run_or_the_problems_and_exits_accordingly() {
     );
 
     let (code, _, err) = check(&[failover, "--nodes", "5"]);
-    assert_eq!(code, Some(1));
+    assert_eq!(code, Some(2), "an error (ADR-127)");
     assert!(err.contains("has no [[groups]]"), "{err}");
 
     let bad = scenario_file("check-bad", "name = \"x\"\nduration_s = 0\nseed = 0\n");
     let (code, _, err) = check(&[bad.to_str().expect("UTF-8")]);
-    assert_eq!(code, Some(1));
+    assert_eq!(code, Some(2), "an error (ADR-127)");
     assert!(
         err.starts_with(&format!("{}:2:14:", bad.display())),
         "{err}"
@@ -413,7 +413,7 @@ fn check_places_a_route_node_where_its_track_is_at_the_time_asked() {
     );
 
     let (code, _, err) = check(&["--links", "--at", "601"]);
-    assert_eq!(code, Some(1));
+    assert_eq!(code, Some(2), "an error (ADR-127)");
     assert!(
         err.contains("--at 601 s is after the end of the run (600 s)"),
         "{err}"

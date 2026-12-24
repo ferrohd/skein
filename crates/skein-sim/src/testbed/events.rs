@@ -64,9 +64,9 @@ use super::ports::{
     Air, ContainerPower, LinkEvents, PortError, PortSet, Prepared, Radar, RadioPower, Radios,
 };
 
-pub(crate) use self::log::EventLog;
 pub use self::log::EventLogError;
 use self::log::{Detail, EventRow};
+pub(crate) use self::log::{EventLog, read};
 
 mod log;
 

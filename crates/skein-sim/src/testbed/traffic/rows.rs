@@ -16,26 +16,35 @@
 //! - **Session flows** (`tcp_tls`, ADR-126): a row per session when it ends,
 //!   `t_s,sender,receiver,session,outcome,started_s,connect_s,handshake_s,ttfb_s,ttlb_s,bytes,mss`:
 //!   the sender is the client, `session` counts the flow's sessions from 0, `outcome` is
-//!   `completed` or why not ([`SessionOutcome`]). The four times are from the session's start, as
+//!   `completed` or why not (`SessionOutcome`). The four times are from the session's start, as
 //!   RFC 9411 times TTFB and TTLB from the SYN: the connection open, the handshake done, the
 //!   response's first byte and its last, each empty if the session never got there. `bytes` is
 //!   the response's that arrived, and `mss` the connection's segment size when the session ended
 //!   (`TCP_MAXSEG`), empty without a connection.
 //!
 //! The flows hand their rows to a writer ([`crate::testbed::csv`]), and ask it each second to write
-//! them out.
+//! them out. [`read`] reads a flow's file back into the model's records, for the run's asserts
+//! (ADR-127), with the columns and the records it was written with.
 
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
+use skein_sim_model::records::{Datagram, FlowRecords, StreamSecond};
+pub(super) use skein_sim_model::records::{
+    DatagramEvent, DatagramEventKind, Destination, Progress, Session, SessionOutcome,
+};
+use skein_sim_model::scenario::FlowName;
+
 use super::{FlowPlan, Measure};
-use crate::testbed::csv::{self, CsvError, FileSpec, Record, RunTime, Sink, Writer};
+use crate::testbed::csv::{
+    self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Sink, Writer, node,
+};
 
 /// The columns of a datagram flow's file.
 const DATAGRAM_COLUMNS: [&str; 7] = [
@@ -58,72 +67,6 @@ const SESSION_COLUMNS: [&str; 12] = [
     "bytes",
     "mss",
 ];
-
-/// What happened to a datagram, with what its row says of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DatagramEvent {
-    /// The sender's kernel took it, for `to`.
-    Sent {
-        /// Whom it is for.
-        to: Destination,
-    },
-    /// A receiver got it.
-    Received {
-        /// The receiver's node.
-        by: NodeId,
-        /// When it was sent, from the run's t = 0, as its header says.
-        sent: Duration,
-    },
-}
-
-impl DatagramEvent {
-    /// Its kind, which the `event` column names.
-    pub(super) const fn kind(self) -> DatagramEventKind {
-        match self {
-            Self::Sent { .. } => DatagramEventKind::Sent,
-            Self::Received { .. } => DatagramEventKind::Received,
-        }
-    }
-
-    /// The node in the `receiver` column: the one it is for or the one that got it, or none for a
-    /// datagram sent to a group.
-    pub(super) const fn receiver(self) -> Option<NodeId> {
-        match self {
-            Self::Sent {
-                to: Destination::Node(node),
-            }
-            | Self::Received { by: node, .. } => Some(node),
-            Self::Sent {
-                to: Destination::Group,
-            } => None,
-        }
-    }
-}
-
-/// Whom a datagram is sent to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Destination {
-    /// A node's EUD.
-    Node(NodeId),
-    /// A multicast group: every receiver of the flow (ADR-121).
-    Group,
-}
-
-/// The kind of a [`DatagramEvent`]. The text form is the `event` column's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub(super) enum DatagramEventKind {
-    /// [`DatagramEvent::Sent`].
-    #[strum(to_string = "sent")]
-    Sent,
-    /// [`DatagramEvent::Received`].
-    #[strum(to_string = "received")]
-    Received,
-}
-
-impl TextForm for DatagramEventKind {
-    const WHAT: &'static str = "datagram event";
-}
 
 /// What happened to a stream, with what its row says of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,135 +150,6 @@ impl TextForm for CloseReason {
     const WHAT: &'static str = "close reason";
 }
 
-/// How a TLS session ended (ADR-126). The text form is the `outcome` column's, a stable label.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub(super) enum SessionOutcome {
-    /// The whole response arrived, and the server's `close_notify` after it, in time.
-    #[strum(to_string = "completed")]
-    Completed,
-    /// The connection did not open in time.
-    #[strum(to_string = "connect-timeout")]
-    ConnectTimeout,
-    /// The handshake did not end in time.
-    #[strum(to_string = "handshake-timeout")]
-    HandshakeTimeout,
-    /// The request or the response did not get through in time.
-    #[strum(to_string = "transfer-timeout")]
-    TransferTimeout,
-    /// The server's certificate was refused.
-    #[strum(to_string = "bad-certificate")]
-    BadCertificate,
-    /// The server sent an alert.
-    #[strum(to_string = "tls-alert")]
-    TlsAlert,
-    /// Any other TLS failure.
-    #[strum(to_string = "tls-error")]
-    TlsError,
-    /// The connection closed without the server's `close_notify`.
-    #[strum(to_string = "truncated")]
-    Truncated,
-    /// The response ended cleanly at another length than the flow's.
-    #[strum(to_string = "wrong-length")]
-    WrongLength,
-    /// [`std::io::ErrorKind::ConnectionRefused`].
-    #[strum(to_string = "refused")]
-    Refused,
-    /// [`std::io::ErrorKind::ConnectionReset`].
-    #[strum(to_string = "reset")]
-    Reset,
-    /// [`std::io::ErrorKind::ConnectionAborted`].
-    #[strum(to_string = "aborted")]
-    Aborted,
-    /// [`std::io::ErrorKind::BrokenPipe`].
-    #[strum(to_string = "broken-pipe")]
-    BrokenPipe,
-    /// [`std::io::ErrorKind::HostUnreachable`].
-    #[strum(to_string = "host-unreachable")]
-    HostUnreachable,
-    /// [`std::io::ErrorKind::NetworkUnreachable`].
-    #[strum(to_string = "network-unreachable")]
-    NetworkUnreachable,
-    /// Any other kind of failure.
-    #[strum(to_string = "io-error")]
-    IoError,
-}
-
-impl TextForm for SessionOutcome {
-    const WHAT: &'static str = "session outcome";
-}
-
-/// How far a session got, with when it got there, from its start: each step implies the ones
-/// before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Progress {
-    /// No connection opened.
-    Connecting,
-    /// The connection opened, `connect` after the start.
-    Connected {
-        /// When the connection opened.
-        connect: Duration,
-    },
-    /// The handshake ended too.
-    Handshaken {
-        /// When the connection opened.
-        connect: Duration,
-        /// When the handshake ended.
-        handshake: Duration,
-    },
-    /// Some of the response arrived too.
-    Answered {
-        /// When the connection opened.
-        connect: Duration,
-        /// When the handshake ended.
-        handshake: Duration,
-        /// When its first byte arrived: the TTFB of RFC 9411.
-        first_byte: Duration,
-        /// When its last byte arrived: the TTLB.
-        last_byte: Duration,
-    },
-}
-
-impl Progress {
-    /// The four times of a row, each `None` if the session did not get there.
-    const fn times(self) -> [Option<Duration>; 4] {
-        match self {
-            Self::Connecting => [None; 4],
-            Self::Connected { connect } => [Some(connect), None, None, None],
-            Self::Handshaken { connect, handshake } => [Some(connect), Some(handshake), None, None],
-            Self::Answered {
-                connect,
-                handshake,
-                first_byte,
-                last_byte,
-            } => [
-                Some(connect),
-                Some(handshake),
-                Some(first_byte),
-                Some(last_byte),
-            ],
-        }
-    }
-}
-
-/// A session as its row says it: its number, how it ended and how far it got, when it started,
-/// the response's bytes that arrived and the connection's segment size at the end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Session {
-    /// Its number in the flow, from 0.
-    pub(super) number: u32,
-    /// How it ended.
-    pub(super) outcome: SessionOutcome,
-    /// When it started, from the run's t = 0.
-    pub(super) started: Duration,
-    /// How far it got.
-    pub(super) progress: Progress,
-    /// The response's bytes that arrived.
-    pub(super) bytes: u64,
-    /// The connection's segment size at the end, if it had a connection.
-    pub(super) mss: Option<u16>,
-}
-
 /// A row of a flow's file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Row {
@@ -376,11 +190,12 @@ pub(super) enum Row {
     },
 }
 
-/// A datagram flow's row as it is written.
-#[derive(Debug, Serialize)]
-struct DatagramRecord {
+/// A datagram flow's row as it is written (`S`: `&'static str`) and read (`String`).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DatagramRecord<S> {
     t_s: RunTime,
-    event: &'static str,
+    event: S,
     sender: u8,
     receiver: Option<u8>,
     seq: u64,
@@ -388,25 +203,27 @@ struct DatagramRecord {
     sent_s: Option<RunTime>,
 }
 
-/// A stream flow's row as it is written.
-#[derive(Debug, Serialize)]
-struct StreamRecord {
+/// A stream flow's row as it is written and read.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StreamRecord<S> {
     t_s: RunTime,
-    event: &'static str,
+    event: S,
     sender: u8,
     receiver: u8,
     bytes: Option<u64>,
-    reason: Option<&'static str>,
+    reason: Option<S>,
 }
 
-/// A session flow's row as it is written.
-#[derive(Debug, Serialize)]
-struct SessionRecord {
+/// A session flow's row as it is written and read.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionRecord<S> {
     t_s: RunTime,
     sender: u8,
     receiver: u8,
     session: u32,
-    outcome: &'static str,
+    outcome: S,
     started_s: RunTime,
     connect_s: Option<RunTime>,
     handshake_s: Option<RunTime>,
@@ -428,7 +245,7 @@ impl Record for Row {
                 sender,
                 seq,
                 bytes,
-            } => csv.serialize(DatagramRecord {
+            } => csv.serialize(DatagramRecord::<&str> {
                 t_s: RunTime(t),
                 event: event.kind().into(),
                 sender: sender.get(),
@@ -451,7 +268,7 @@ impl Record for Row {
                     StreamEvent::Received { bytes } => (Some(bytes), None),
                     StreamEvent::Closed(reason) => (None, Some(reason.into())),
                 };
-                csv.serialize(StreamRecord {
+                csv.serialize(StreamRecord::<&str> {
                     t_s: RunTime(t),
                     event: event.kind().into(),
                     sender: sender.get(),
@@ -468,7 +285,7 @@ impl Record for Row {
             } => {
                 let [connected, handshaken, first_byte, last_byte] =
                     session.progress.times().map(|time| time.map(RunTime));
-                csv.serialize(SessionRecord {
+                csv.serialize(SessionRecord::<&str> {
                     t_s: RunTime(t),
                     sender: sender.get(),
                     receiver: receiver.get(),
@@ -494,7 +311,7 @@ pub(super) fn start(dir: &Path, flows: &[FlowPlan]) -> Result<(Rows, Writer), Cs
         .iter()
         .map(|flow| {
             flow.measure().map(|measure| FileSpec {
-                path: dir.join(format!("{}.csv", flow.name())),
+                path: file(dir, flow.name()),
                 columns: match measure {
                     Measure::Datagrams => &DATAGRAM_COLUMNS,
                     Measure::Stream => &STREAM_COLUMNS,
@@ -504,6 +321,116 @@ pub(super) fn start(dir: &Path, flows: &[FlowPlan]) -> Result<(Rows, Writer), Cs
         })
         .collect();
     csv::start("flow rows", &files)
+}
+
+/// Flow `name`'s file in `dir`.
+fn file(dir: &Path, name: &FlowName) -> PathBuf {
+    dir.join(format!("{name}.csv"))
+}
+
+/// Reads the file in `dir` of flow `name`, whose file holds `measure`: a datagram flow's rows, a
+/// stream flow's `received` seconds or a session flow's sessions.
+///
+/// # Errors
+/// [`ReadError`] if it cannot be read, or is not what such a flow writes.
+pub(crate) fn read(
+    dir: &Path,
+    name: &FlowName,
+    measure: Measure,
+) -> Result<FlowRecords, ReadError> {
+    let path = file(dir, name);
+    match measure {
+        Measure::Datagrams => csv::read(&path, &DATAGRAM_COLUMNS, |r| datagram(&r).map(Some))
+            .map(FlowRecords::Datagrams),
+        Measure::Stream => {
+            csv::read(&path, &STREAM_COLUMNS, stream_second).map(FlowRecords::Stream)
+        }
+        Measure::Sessions => {
+            csv::read(&path, &SESSION_COLUMNS, |r| session(&r).map(Some)).map(FlowRecords::Sessions)
+        }
+    }
+}
+
+/// What a datagram flow's row says.
+fn datagram(record: &DatagramRecord<String>) -> Result<Datagram, RowProblem> {
+    let event = match record.event.parse()? {
+        DatagramEventKind::Sent => {
+            if record.sent_s.is_some() {
+                return Err(RowProblem::Extra("sent_s"));
+            }
+            DatagramEvent::Sent {
+                to: record
+                    .receiver
+                    .map_or(Ok(Destination::Group), |n| node(n).map(Destination::Node))?,
+            }
+        }
+        DatagramEventKind::Received => DatagramEvent::Received {
+            by: node(record.receiver.ok_or(RowProblem::Missing("receiver"))?)?,
+            sent: record.sent_s.ok_or(RowProblem::Missing("sent_s"))?.0,
+        },
+    };
+    Ok(Datagram {
+        t: record.t_s.0,
+        event,
+        sender: node(record.sender)?,
+        seq: record.seq,
+        bytes: record.bytes,
+    })
+}
+
+/// The second a stream flow's `received` row says; nothing for a connection's opening or closing.
+fn stream_second(record: StreamRecord<String>) -> Result<Option<StreamSecond>, RowProblem> {
+    node(record.sender)?;
+    node(record.receiver)?;
+    let extra = |given: bool, column| {
+        if given {
+            Err(RowProblem::Extra(column))
+        } else {
+            Ok(())
+        }
+    };
+    match record.event.parse()? {
+        StreamEventKind::Connected => {
+            extra(record.bytes.is_some(), "bytes")?;
+            extra(record.reason.is_some(), "reason")?;
+            Ok(None)
+        }
+        StreamEventKind::Received => {
+            extra(record.reason.is_some(), "reason")?;
+            let bytes = record.bytes.ok_or(RowProblem::Missing("bytes"))?;
+            Ok(Some(StreamSecond {
+                t: record.t_s.0,
+                bytes,
+            }))
+        }
+        StreamEventKind::Closed => {
+            extra(record.bytes.is_some(), "bytes")?;
+            let reason = record.reason.ok_or(RowProblem::Missing("reason"))?;
+            reason.parse::<CloseReason>()?;
+            Ok(None)
+        }
+    }
+}
+
+/// The session a session flow's row says.
+fn session(record: &SessionRecord<String>) -> Result<Session, RowProblem> {
+    node(record.sender)?;
+    node(record.receiver)?;
+    let times = [
+        record.connect_s,
+        record.handshake_s,
+        record.ttfb_s,
+        record.ttlb_s,
+    ]
+    .map(|time| time.map(|t| t.0));
+    Ok(Session {
+        number: record.session,
+        outcome: record.outcome.parse()?,
+        started: record.started_s.0,
+        progress: Progress::of_times(times).ok_or(RowProblem::Progress)?,
+        bytes: record.bytes,
+        mss: record.mss,
+    })
 }
 
 #[cfg(test)]

@@ -21,6 +21,8 @@
 //! 3. [`mobility`]: tracks, routes and random waypoint (ADR-103, ADR-104).
 //! 4. [`scenario`]: scenario files and their runs.
 //! 5. [`link`]: the link budget, and a run's links at a time with what its events do to them.
+//! 6. [`records`]: what a run measured, as its directory's files say it.
+//! 7. [`verdict`]: a run's asserts judged by what it measured (ADR-127).
 //!
 //! Other crates' tests take the example scenarios from `examples` (feature `test-util`).
 
@@ -32,5 +34,7 @@ pub mod link;
 pub mod mobility;
 mod propagation;
 mod random;
+pub mod records;
 pub mod scenario;
 pub mod units;
+pub mod verdict;

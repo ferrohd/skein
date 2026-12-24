@@ -34,6 +34,7 @@ use crate::ids::Seed;
 use crate::mobility::{RouteError, TooManyTrips, Track};
 use crate::propagation::Bands;
 
+mod asserts;
 mod events;
 mod load;
 mod model;
@@ -44,6 +45,11 @@ mod settings;
 mod traffic;
 mod values;
 
+pub(crate) use asserts::check::AssertProblem;
+pub use asserts::{
+    Aggregation, AirtimeMeasure, Assert, AssertName, AssertNameError, Comparison, DatagramMeasure,
+    Metric, MetricKind, Nature, Pairs, Percentile, SessionMeasure, Threshold, ThresholdError,
+};
 pub(crate) use events::check::EventProblem;
 pub use events::{
     Action, EudChange, Event, EventKind, JamLength, LinkChange, OnBands, PowerChange, Timeline,
@@ -58,8 +64,8 @@ pub(crate) use settings::SettingsError;
 pub(crate) use traffic::check::TrafficProblem;
 pub use traffic::draws::{RtpStart, report_phase, rtp_start};
 pub use traffic::{
-    BulkLoad, Directed, Flow, FlowWindow, NodeSet, PROBE_INTERVAL, PttTiming, Reports, Sessions,
-    TlsSessions, Traffic,
+    BulkLoad, Directed, Flow, FlowWindow, Measure, NodeSet, PROBE_INTERVAL, PttTiming, Reports,
+    Sessions, TlsSessions, Traffic,
 };
 pub use values::{
     DATAGRAM_HEADER_BYTES, DATAGRAM_MAX_BYTES, DatagramSize, DatagramSizeError, FlowName,
@@ -79,6 +85,7 @@ pub struct Scenario {
     size: Size,
     events: Timeline,
     traffic: Vec<Flow>,
+    asserts: Vec<Assert>,
     /// The text it was parsed from.
     source: String,
     /// The text of each route file it names, as read; the routes of `nodes` hold their points.
@@ -206,6 +213,9 @@ pub(crate) enum ProblemKind {
     /// A flow that cannot run as the scenario has it.
     #[error(transparent)]
     Traffic(TrafficProblem),
+    /// An assert that cannot be judged as the scenario has it.
+    #[error(transparent)]
+    Assert(AssertProblem),
     /// A route file that is not a route.
     #[error("route file {}", .file.display())]
     RouteFile {
@@ -249,6 +259,7 @@ impl ProblemKind {
             Self::NodeCountDoesNotFit(_) => "node-count-does-not-fit",
             Self::Event(problem) => problem.kind(),
             Self::Traffic(problem) => problem.kind(),
+            Self::Assert(problem) => problem.kind(),
             Self::RouteFile { source, .. } => source.kind(),
             Self::RouteWithoutGeoOrigin => "route-without-geo-origin",
             Self::Settings(error) => error.kind(),
@@ -309,6 +320,12 @@ impl Scenario {
     #[must_use]
     pub(crate) fn traffic(&self) -> &[Flow] {
         &self.traffic
+    }
+
+    /// The asserts, in file order.
+    #[must_use]
+    pub fn asserts(&self) -> &[Assert] {
+        &self.asserts
     }
 
     /// Whether a run can ask for another size: the scenario has groups.

@@ -171,9 +171,17 @@ fn every_invalid_value_is_reported_at_its_line() {
     let cases: Vec<Case> = vec![
         // The parser: one error, at its value.
         (
-            "an assert before S2.13",
+            "an assert in 08's first form, its bound a key of its own (ADR-127: thresholds)",
             format!("{HEAD}{n}[[assert]]\nmetric = \"default_route_switch_s_max\"\nmax = 30\n"),
-            vec![("toml", Some(7))],
+            vec![("toml", Some(9))],
+        ),
+        (
+            "an assert of an unknown metric",
+            format!(
+                "{HEAD}{n}[[assert]]\nmetric = \"default_route_switch_s_max\"\n\
+                 thresholds = [\"max < 30\"]\n"
+            ),
+            vec![("toml", Some(8))],
         ),
         (
             "name with a capital",

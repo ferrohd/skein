@@ -58,7 +58,7 @@ impl TryFrom<String> for ScenarioName {
 
 /// Whether `name` is lowercase letters and digits in words joined by single hyphens: a name that
 /// is safe in a path and reads the same everywhere.
-fn is_word_list(name: &str) -> bool {
+pub(super) fn is_word_list(name: &str) -> bool {
     name.split('-').all(|w| {
         !w.is_empty()
             && w.bytes()

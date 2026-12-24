@@ -83,6 +83,54 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
          9.000000,jam_band,1,,mesh24,1,,,,2,end\n\
          7.000000,jam_band,1,,mesh24,0,,,,,\n"
     );
+    // Read back as played: each started late by its `late_ms`; a jammer's end is no event.
+    let played = |at, kind| PlayedEvent { at, kind };
+    assert_eq!(
+        super::read(&path).expect("read back"),
+        [
+            played(ms(5_003), EventKind::Reboot),
+            played(ms(6_000), EventKind::LinkCut),
+            played(ms(7_000), EventKind::JamBand),
+        ]
+    );
+}
+
+#[test]
+fn an_events_file_that_is_not_what_the_log_writes_is_refused() {
+    let header = COLUMNS.join(",");
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("events.csv");
+    for (case, row, refusal) in [
+        (
+            "an unknown kind",
+            "5.000000,explode,4,,,3,,,,,",
+            "measurements-row",
+        ),
+        (
+            "an unknown note",
+            "5.000000,reboot,4,,,3,,,,,later",
+            "measurements-row",
+        ),
+        ("node 0", "5.000000,reboot,0,,,3,,,,,", "measurements-row"),
+        (
+            "an unknown band",
+            "5.000000,radar,4,,mesh6,3,,,,,",
+            "measurements-row",
+        ),
+        (
+            "a lateness in seconds",
+            "5.000000,reboot,4,,,0.003,,,,,",
+            "measurements-unreadable",
+        ),
+    ] {
+        fs::write(&path, format!("{header}\n{row}\n")).expect("written");
+        let refused = super::read(&path);
+        assert_eq!(
+            refused.as_ref().map_err(ReadError::kind).err(),
+            Some(refusal),
+            "{case}: {refused:?}"
+        );
+    }
 }
 
 #[tokio::test]

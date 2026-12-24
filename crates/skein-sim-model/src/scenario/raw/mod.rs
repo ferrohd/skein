@@ -21,13 +21,15 @@ use crate::propagation::PropagationModel;
 use crate::units::{
     Height, Interval, PathLossExponent, PositiveSeconds, Seconds, Shadowing, Speed,
 };
+use asserts::RawAssert;
 use events::RawEvent;
 use traffic::RawTraffic;
 
+pub(super) mod asserts;
 pub(super) mod events;
 pub(super) mod traffic;
 
-/// The whole file. `[[assert]]` arrives with S2.13; until then it is an unknown key.
+/// The whole file.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Scenario {
@@ -49,6 +51,9 @@ pub(super) struct Scenario {
     pub(super) events: Vec<Spanned<RawEvent>>,
     #[serde(default)]
     pub(super) traffic: Vec<Spanned<RawTraffic>>,
+    /// `[[assert]]` (ADR-127).
+    #[serde(default, rename = "assert")]
+    pub(super) asserts: Vec<Spanned<RawAssert>>,
 }
 
 /// `[bands]`: each band's propagation, every key optional (08 §2.2 placeholders otherwise).

@@ -18,6 +18,7 @@ use skein_common::identity::{MeshId, NodeId};
 use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
+use super::asserts::Assert;
 use super::events::Timeline;
 use super::model::{Eud, GroupCount, Mobility, Placement, Trajectory};
 use super::traffic::Flow;
@@ -229,6 +230,7 @@ pub struct Run {
     nodes: BTreeMap<NodeId, RunNode>,
     events: Timeline,
     traffic: Vec<Flow>,
+    asserts: Vec<Assert>,
 }
 
 impl Run {
@@ -273,6 +275,12 @@ impl Run {
     #[must_use]
     pub fn traffic(&self) -> &[Flow] {
         &self.traffic
+    }
+
+    /// Its asserts (ADR-127), of `[[nodes]]` and flows like the events.
+    #[must_use]
+    pub fn asserts(&self) -> &[Assert] {
+        &self.asserts
     }
 
     /// Runs the node's own checks (05 §4) on every node with an image's configuration: what each
@@ -399,6 +407,7 @@ impl Scenario {
             nodes,
             events: self.events.clone(),
             traffic: self.traffic.clone(),
+            asserts: self.asserts.clone(),
         })
     }
 }
