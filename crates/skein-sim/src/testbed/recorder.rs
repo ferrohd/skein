@@ -203,17 +203,27 @@ impl<E: WorkError> Threaded<E> {
         .map_err(|e| E::from(ThreadFailure::Writer(e)))
     }
 
-    /// Completes only if the work fails, with why; it may be waited for again.
+    /// Completes only if the work fails or its thread panics, with why; it may be waited for
+    /// again.
     pub(super) async fn work_failed(&mut self) -> E {
         let Some(finished) = self.finished.as_mut() else {
             return future::pending().await;
         };
-        // Only a failure ends the work before it is stopped.
-        let Ok(Err(error)) = finished.await else {
-            self.finished = None;
-            return future::pending().await;
-        };
+        let ran = finished.await;
         self.finished = None;
+        let error = match ran {
+            Ok(Err(error)) => error,
+            // Only a failure ends the work before it is stopped.
+            Ok(Ok(())) => return future::pending().await,
+            // The thread ended without the work's result: it panicked, which joining it reports
+            // as `ThreadFailure::Task`.
+            Err(_panicked) => {
+                return match self.join().await {
+                    Err(error) => error,
+                    Ok(()) => future::pending().await,
+                };
+            }
+        };
         if error.is_writer_gone() {
             // The writer failed first: its own error says why.
             return self.join().await.err().unwrap_or(error);

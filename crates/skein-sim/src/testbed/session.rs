@@ -12,7 +12,7 @@
 //! `skein-sim clean` removes the leftovers alone.
 
 use std::convert::Infallible;
-use std::future::Future;
+use std::future::{self, Future};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -144,15 +144,26 @@ pub enum Held {
     PlayFailed(PlayError),
 }
 
-/// Holds for `duration` while `play` keeps the medium's links following the nodes and does the
-/// run's events, until `stop` completes, the medium stops, or an update or an event fails. A stop
-/// that came before the hold (a signal during setup, kept by its handler) ends it at once.
+/// Holds until `duration` after `start`, the run's t = 0, while `play` keeps the medium's links
+/// following the nodes and does the run's events, until `stop` completes, the medium stops, or an
+/// update or an event fails. A stop that came before the hold (a signal during setup, kept by its
+/// handler) ends it at once.
 pub async fn hold(
+    start: Instant,
     duration: Duration,
     stop: impl Future<Output = ()>,
     medium: &mut MediumWatch,
     play: impl Future<Output = Result<Infallible, PlayError>>,
 ) -> Held {
+    // From t = 0, not from the hold's first poll, which the recorders' start delays (ADR-105
+    // item 4).
+    let elapsed = async {
+        match start.checked_add(duration) {
+            Some(end) => tokio::time::sleep_until(end).await,
+            // Beyond any instant: it never elapses.
+            None => future::pending().await,
+        }
+    };
     tokio::select! {
         biased;
         () = stop => Held::Ended(Ending::Stopped),
@@ -161,7 +172,7 @@ pub async fn hold(
             Err(e) => Held::PlayFailed(e),
             Ok(never) => match never {},
         },
-        () = tokio::time::sleep(duration) => Held::Ended(Ending::Elapsed),
+        () = elapsed => Held::Ended(Ending::Elapsed),
     }
 }
 
@@ -217,7 +228,7 @@ where
                 failed = recording.failed() => Err(failed),
             }
         };
-        hold(duration, stop, medium, played).await
+        hold(start, duration, stop, medium, played).await
     };
     // Before the testbed goes: the recorders' sockets are in its namespaces.
     let stopped = stopped_and_closed(recording.stop().await, log.close().await);
@@ -485,7 +496,7 @@ mod tests {
                     None => future::pending().await,
                 }
             };
-            let held = hold(MINUTE, stop, &mut medium, future::pending()).await;
+            let held = hold(start, MINUTE, stop, &mut medium, future::pending()).await;
             assert!(
                 matches!(held, Held::Ended(e) if e == ending),
                 "stop after {stop_after:?}: {held:?}"
@@ -504,7 +515,7 @@ mod tests {
             future::pending::<()>().await;
         };
         let ending = tokio::select! {
-            ending = hold(MINUTE, future::pending(), &mut medium, future::pending()) => ending,
+            ending = hold(start, MINUTE, future::pending(), &mut medium, future::pending()) => ending,
             () = ring => unreachable!("rings, then waits forever"),
         };
         assert!(matches!(ending, Held::MediumStopped), "{ending:?}");
@@ -521,7 +532,7 @@ mod tests {
                 "refused",
             ))))
         };
-        let held = hold(MINUTE, future::pending(), &mut medium, links).await;
+        let held = hold(start, MINUTE, future::pending(), &mut medium, links).await;
         assert!(
             matches!(
                 held,
@@ -685,6 +696,30 @@ mod tests {
         );
         assert_eq!(calls[started].0, start, "at t = 0");
         assert_eq!(calls[stopped].0, start + MINUTE, "at the end");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_recorder_slow_to_start_does_not_lengthen_the_hold() {
+        let recorder = Recorder::default();
+        let start = Instant::now();
+        let ended = drive(
+            &plan(),
+            ports(&recorder),
+            fake_recorder(&recorder).slow_to_start(Duration::from_secs(5)),
+            event_log(),
+            MINUTE,
+            future::pending(),
+        )
+        .await
+        .expect("run");
+        assert_eq!(ended, Ending::Elapsed);
+        let calls = recorder.timed_calls();
+        let stopped = calls
+            .iter()
+            .find(|&&(_, call)| call == Call::StopRecording)
+            .unwrap_or_else(|| panic!("stopped in {calls:?}"));
+        // The duration counts from t = 0, when the recorder is told to start (ADR-105 item 4).
+        assert_eq!(stopped.0, start + MINUTE, "{calls:?}");
     }
 
     #[test]

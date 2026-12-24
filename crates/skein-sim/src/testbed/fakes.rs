@@ -593,11 +593,12 @@ impl Containers for FakeContainers {
     }
 }
 
-/// A fake recorder: it records its start and its stop, and fails `fails_after` its start if told
-/// to.
+/// A fake recorder: it records its start and its stop, takes `starts_in` to start, and fails
+/// `fails_after` its start if told to.
 #[derive(Debug)]
 pub(super) struct FakeRecorder {
     recorder: Recorder,
+    starts_in: Option<Duration>,
     fails_after: Option<Duration>,
 }
 
@@ -606,6 +607,14 @@ impl FakeRecorder {
     pub(super) fn failing_after(self, after: Duration) -> Self {
         Self {
             fails_after: Some(after),
+            ..self
+        }
+    }
+
+    /// The same, whose start takes `took`, as threads and files that take a while to make.
+    pub(super) fn slow_to_start(self, took: Duration) -> Self {
+        Self {
+            starts_in: Some(took),
             ..self
         }
     }
@@ -638,7 +647,13 @@ impl recorder::Recorder for FakeRecorder {
                 fails_at: self.fails_after.and_then(|after| start.checked_add(after)),
             })
             .map_err(|_refused| recording_failed());
-        ready(started)
+        let starts_in = self.starts_in;
+        async move {
+            if let Some(took) = starts_in {
+                tokio::time::sleep(took).await;
+            }
+            started
+        }
     }
 }
 
@@ -666,6 +681,7 @@ impl Recording for FakeRecording {
 pub(super) fn fake_recorder(recorder: &Recorder) -> FakeRecorder {
     FakeRecorder {
         recorder: recorder.clone(),
+        starts_in: None,
         fails_after: None,
     }
 }

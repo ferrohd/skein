@@ -161,6 +161,27 @@ async fn threaded_work_that_fails_reports_why_and_work_stopped_first_stops_clean
     running.stop_work().await.expect("stopped");
 }
 
+/// Work with a bug: it panics.
+async fn panicking() -> TrafficError {
+    panic!("a bug in the work")
+}
+
+#[tokio::test]
+async fn threaded_work_that_panics_fails_at_once_with_its_threads_failure() {
+    let mut panicked = Threaded::spawn("panicking", idle_writer(), panicking).expect("spawned");
+    let failed = tokio::time::timeout(Duration::from_secs(10), panicked.work_failed())
+        .await
+        .expect("the panic is reported before the stop");
+    assert!(
+        matches!(&failed, TrafficError::Thread(ThreadFailure::Task(e)) if e.is_panic()),
+        "{failed:?}"
+    );
+    panicked
+        .stop_work()
+        .await
+        .expect("stopped after its failure");
+}
+
 #[tokio::test]
 async fn work_whose_writer_went_away_reports_the_writers_own_error() {
     let dir = tempfile::tempdir().expect("a directory");
