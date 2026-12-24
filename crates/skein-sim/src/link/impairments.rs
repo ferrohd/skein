@@ -12,7 +12,9 @@
 //! - **Jammed** (`jam_band`): every direction into the node on the band, with the jammer's power
 //!   added to the receiver's noise; the directions out of it keep theirs.
 //!
-//! An event is in force from its own time; a jammer until the time it ends, excluded.
+//! An event is in force from its own time; a jammer until the time it ends, excluded. A link event
+//! acts on the bands the scenario's check read for it ([`OnBands`](crate::scenario::OnBands)):
+//! without `band`, those both its nodes run (ADR-107).
 
 use std::collections::BTreeMap;
 use std::time::Duration;

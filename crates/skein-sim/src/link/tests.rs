@@ -18,7 +18,7 @@ use super::budget::power_sum;
 use super::*;
 use crate::scenario::{
     Action, Attenuation, Distance, Event, JamLength, Link, LinkChange, OnBands, PathLossExponent,
-    Position, PositiveSeconds, Propagation, Seed, Timeline,
+    Position, PositiveSeconds, Propagation, Scenario, Seed, Timeline,
 };
 
 const VECTORS: &str = include_str!("../../tests/fixtures/link-budget-v1.json");
@@ -447,6 +447,71 @@ fn the_events_in_force_at_a_time_act_on_each_direction_of_a_link() {
             now.on(band, id(from), id(to)),
             expected,
             "{t} s, {band} {from} -> {to}"
+        );
+    }
+}
+
+/// The timeline of a scenario with `events` as loading it makes it: nodes 1 and 3 on the ground,
+/// node 2 flying (`uas`: no mesh5, 05 A4).
+fn loaded(events: &str) -> Timeline {
+    let node = |n: u8, x: f64| {
+        format!(
+            "[[nodes]]\nid = {n}\n\
+             trajectory = {{ kind = \"static\", pos = [{x:?}, 0.0], height_m = 1.5 }}\n"
+        )
+    };
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("scenario.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "name = \"test\"\nduration_s = 60\nseed = 1\n[settings]\nnode.mounting = \"ground\"\n\
+             {}{}[nodes.settings]\nnode.mounting = \"uas\"\n{}{events}",
+            node(1, 0.0),
+            node(2, 100.0),
+            node(3, 200.0)
+        ),
+    )
+    .expect("the scenario");
+    Scenario::load(&path)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .events()
+        .clone()
+}
+
+#[test]
+fn a_link_event_without_a_band_acts_on_the_bands_both_nodes_run() {
+    let timeline = loaded(
+        "[[events]]\nat_s = 10\nkind = \"link_cut\"\nnodes = [1, 2]\n\
+         [[events]]\nat_s = 10\nkind = \"link_cut\"\nnodes = [3, 1]\n\
+         [[events]]\nat_s = 10\nkind = \"link_degrade\"\nnodes = [3, 2]\nattenuation_db = 6\n",
+    );
+    let now = Impairments::at(&timeline, Duration::from_secs(10));
+    let none = Effect::Budget(Impairment::NONE);
+    let degraded = Effect::Budget(Impairment {
+        attenuation: Some(Attenuation::try_from(6.0).expect("above 0")),
+        interference: None,
+    });
+    let (m24, m5) = (Band::Mesh24, Band::Mesh5);
+    for (band, from, to, expected) in [
+        // Node 2 runs no mesh5 (ADR-107): its links are cut or degraded on mesh24 alone.
+        (m24, 1, 2, Effect::Cut),
+        (m24, 2, 1, Effect::Cut),
+        (m5, 1, 2, none),
+        (m5, 2, 1, none),
+        (m24, 2, 3, degraded),
+        (m24, 3, 2, degraded),
+        (m5, 2, 3, none),
+        (m5, 3, 2, none),
+        // Nodes 1 and 3 run both.
+        (m24, 1, 3, Effect::Cut),
+        (m5, 1, 3, Effect::Cut),
+        (m5, 3, 1, Effect::Cut),
+    ] {
+        assert_eq!(
+            now.on(band, id(from), id(to)),
+            expected,
+            "{band} {from} -> {to}"
         );
     }
 }

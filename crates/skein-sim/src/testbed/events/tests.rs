@@ -252,6 +252,40 @@ async fn each_link_event_sets_its_links_at_its_own_time_and_a_jammer_also_at_its
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_link_event_without_a_band_acts_on_the_bands_both_nodes_run() {
+    // Node 2 flies (`uas`: no mesh5, 05 A4), so its link to node 1 runs mesh24 alone (ADR-107).
+    let events = "[[events]]\nat_s = 1\nkind = \"link_cut\"\nnodes = [1, 2]\n\
+                  [[events]]\nat_s = 2\nkind = \"link_restore\"\nnodes = [2, 1]\n";
+    let run = run(&[
+        still(1, 0.0),
+        still(2, 100.0),
+        "[nodes.settings]\nnode.mounting = \"uas\"\n".to_owned(),
+        events.to_owned(),
+    ]
+    .concat());
+    let (air, rows) = play_for(&run, &Recorder::default(), 5).await;
+    let mesh24 = |n: u8| Radio::new(id(n), Band::Mesh24).address();
+    let sets: Vec<(u128, Vec<(MacAddress, MacAddress)>)> = air
+        .sets
+        .iter()
+        .map(|(t, updates)| {
+            let ends = updates.iter().map(|u| (u.from, u.to)).collect();
+            (t.as_millis(), ends)
+        })
+        .collect();
+    let both_ways = vec![(mesh24(1), mesh24(2)), (mesh24(2), mesh24(1))];
+    assert_eq!(sets, [(1000, both_ways.clone()), (2000, both_ways)]);
+    let rows: Vec<_> = rows.iter().map(|r| (r.kind, r.band, r.links)).collect();
+    assert_eq!(
+        rows,
+        [
+            (EventKind::LinkCut, Some(Band::Mesh24), Some(2)),
+            (EventKind::LinkRestore, Some(Band::Mesh24), Some(2)),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
     let events = "[[events]]\nat_s = 1\nkind = \"eud_detach\"\nnode = 1\n\
                   [[events]]\nat_s = 2\nkind = \"eud_attach\"\nnode = 1\n\

@@ -449,7 +449,8 @@ fn gateways(
     }
 }
 
-/// The events in time order (file order within a time), checked as a timeline.
+/// The events, read against the `[[nodes]]`, in time order (file order within a time), checked as
+/// a timeline.
 fn timeline(
     raw: Vec<toml::Spanned<events::RawEvent>>,
     end: Duration,
@@ -459,7 +460,7 @@ fn timeline(
     let mut events = Vec::new();
     for raw in raw {
         let span = raw.span();
-        match Event::try_from(raw.into_inner()) {
+        match Event::read(raw.into_inner(), nodes) {
             Ok(event) => events.push((span, event)),
             Err(problem) => problems.push(Problem::at(span, ProblemKind::Event(problem))),
         }
