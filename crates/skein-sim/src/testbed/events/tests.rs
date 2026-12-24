@@ -18,8 +18,8 @@ use super::*;
 use crate::testbed::air::tests::{apply, expected, plan};
 use crate::testbed::csv::Message;
 use crate::testbed::fakes::{
-    Call, FakeContainers, FakeLinks, FakePorts, FakePrepared, FakeRadar, FakeRadios, FakeStarted,
-    Recorder, image, ports, run, still, walker,
+    Call, CallLog, FakePorts, FakePrepared, FakeStarted, Fakes, Rule, image, ports, run, still,
+    walker,
 };
 use crate::testbed::plan::{LinkState, Netns, Plan};
 use crate::testbed::ports::Medium as _;
@@ -64,8 +64,8 @@ impl Air for RecordingAir {
     }
 }
 
-/// What a play of `run` acts on, as its setup leaves it: `recorder`'s fakes, every node's
-/// container prepared, its namespaces made.
+/// What a play of `run` acts on, as its setup leaves it: fakes whose calls go into a log, every
+/// node's container prepared, its namespaces made.
 struct Bench {
     ports: FakePorts,
     config: WmediumdConfig,
@@ -75,11 +75,11 @@ struct Bench {
 }
 
 impl Bench {
-    fn new(run: &Run, recorder: &Recorder) -> Self {
+    fn new(run: &Run, log: &CallLog) -> Self {
         let plan = Plan::of_run(run, &image());
         let nodes = plan.nodes().to_vec();
         Self {
-            ports: ports(recorder),
+            ports: ports(log),
             config: WmediumdConfig::of(&plan),
             prepared: nodes
                 .iter()
@@ -112,7 +112,7 @@ impl Bench {
         started
     }
 
-    fn targets(&mut self) -> Targets<'_, FakeRadios, FakeLinks, FakeRadar, FakeContainers> {
+    fn targets(&mut self) -> Targets<'_, Fakes> {
         Targets {
             radios: &self.ports.radios,
             links: &self.ports.links,
@@ -144,17 +144,18 @@ fn logged(mut rows: mpsc::Receiver<Message<EventRow>>) -> Vec<EventRow> {
     logged
 }
 
-/// Plays `run` from now for `seconds`, with what `recorder` fakes; returns the air and the rows.
-async fn play_for(run: &Run, recorder: &Recorder, seconds: u64) -> (RecordingAir, Vec<EventRow>) {
+/// Plays `run` from now for `seconds`, with fakes whose calls go into `log`; returns the air and
+/// the rows.
+async fn play_for(run: &Run, log: &CallLog, seconds: u64) -> (RecordingAir, Vec<EventRow>) {
     let start = Instant::now();
     let mut links = LinkUpdates::new(plan(run));
     links.changes_at(Duration::ZERO);
     let mut air = RecordingAir::new(start);
-    let mut bench = Bench::new(run, recorder);
+    let mut bench = Bench::new(run, log);
     let targets = bench.targets();
-    let (mut log, rows) = EventLog::channel();
+    let (mut events, rows) = EventLog::channel();
     tokio::select! {
-        result = play(&mut air, &mut links, run.events(), targets, &mut log, start) => {
+        result = play(&mut air, &mut links, run.events(), targets, &mut events, start) => {
             panic!("the play ended: {result:?}");
         }
         () = tokio::time::sleep(Duration::from_secs(seconds)) => {}
@@ -165,7 +166,7 @@ async fn play_for(run: &Run, recorder: &Recorder, seconds: u64) -> (RecordingAir
 #[tokio::test(start_paused = true)]
 async fn the_links_follow_a_walker_every_tenth_of_a_second() {
     let run = run(&[still(1, 0.0), walker(9)].concat());
-    let (air, _) = play_for(&run, &Recorder::default(), 30).await;
+    let (air, _) = play_for(&run, &CallLog::default(), 30).await;
     assert!(!air.sets.is_empty(), "the walker's links changed in 30 s");
     for (t, updates) in &air.sets {
         assert!(!updates.is_empty(), "only changes are sent");
@@ -177,7 +178,7 @@ async fn the_links_follow_a_walker_every_tenth_of_a_second() {
 #[tokio::test(start_paused = true)]
 async fn a_still_run_without_events_sends_nothing_after_t_0() {
     let run = run(&[still(1, 0.0), still(4, 150.0)].concat());
-    let (air, rows) = play_for(&run, &Recorder::default(), 60).await;
+    let (air, rows) = play_for(&run, &CallLog::default(), 60).await;
     assert_eq!(air.sets, []);
     assert_eq!(rows, []);
 }
@@ -198,7 +199,7 @@ async fn each_link_event_sets_its_links_at_its_own_time_and_a_jammer_also_at_its
         events.to_owned(),
     ]
     .concat());
-    let (air, rows) = play_for(&run, &Recorder::default(), 10).await;
+    let (air, rows) = play_for(&run, &CallLog::default(), 10).await;
     let times: Vec<(u128, usize)> = air
         .sets
         .iter()
@@ -265,7 +266,7 @@ async fn a_link_event_without_a_band_acts_on_the_bands_both_nodes_run() {
         events.to_owned(),
     ]
     .concat());
-    let (air, rows) = play_for(&run, &Recorder::default(), 5).await;
+    let (air, rows) = play_for(&run, &CallLog::default(), 5).await;
     let mesh24 = |n: u8| Radio::new(id(n), Band::Mesh24).address();
     let sets: Vec<(u128, Vec<(MacAddress, MacAddress)>)> = air
         .sets
@@ -308,20 +309,20 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
         events.to_owned(),
     ]
     .concat());
-    let recorder = Recorder::default();
+    let log = CallLog::default();
     let start = Instant::now();
     let mut links = LinkUpdates::new(plan(&run));
     links.changes_at(Duration::ZERO);
     let mut air = RecordingAir::new(start);
-    let mut bench = Bench::new(&run, &recorder);
+    let mut bench = Bench::new(&run, &log);
     let targets = bench.targets();
-    let (mut log, rows) = EventLog::channel();
+    let (mut events, rows) = EventLog::channel();
     let mut played = pin!(play(
         &mut air,
         &mut links,
         run.events(),
         targets,
-        &mut log,
+        &mut events,
         start
     ));
     let eud = Netns::Eud(id(1));
@@ -355,14 +356,14 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
             result = &mut played => panic!("the play ended: {result:?}"),
             () = tokio::task::yield_now() => {}
         }
-        assert_eq!(recorder.calls(), calls, "at {until_ms} ms");
+        assert_eq!(log.calls(), calls, "at {until_ms} ms");
     }
     // The uplink's event acts on nothing until S6.01.
     tokio::select! {
         result = &mut played => panic!("the play ended: {result:?}"),
         () = tokio::time::sleep(Duration::from_secs(10)) => {}
     }
-    assert_eq!(recorder.calls().len(), 3);
+    assert_eq!(log.calls().len(), 3);
     let rows: Vec<_> = logged(rows)
         .iter()
         .map(|row| (row.at.as_secs(), row.kind, row.node, row.band, row.detail))
@@ -390,16 +391,16 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
     );
 }
 
-/// Plays `run`'s events with `recorder`'s fakes in `bench` until the play fails, which it must
-/// within a minute.
+/// Plays `run`'s events with the fakes in `bench` until the play fails, which it must within a
+/// minute.
 async fn failure(run: &Run, mut bench: Bench, air: &mut RecordingAir) -> PlayError {
     let mut links = LinkUpdates::new(plan(run));
     links.changes_at(Duration::ZERO);
     let targets = bench.targets();
     let start = air.start;
-    let (mut log, _rows) = EventLog::channel();
+    let (mut events, _rows) = EventLog::channel();
     tokio::select! {
-        result = play(air, &mut links, run.events(), targets, &mut log, start) => match result {
+        result = play(air, &mut links, run.events(), targets, &mut events, start) => match result {
             Err(e) => e,
             Ok(never) => match never {},
         },
@@ -412,8 +413,11 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
     let radar = "[[events]]\nat_s = 3\nkind = \"radar\"\nnode = 4\n";
     let still_run = run(&[still(1, 0.0), still(4, 100.0), radar.to_owned()].concat());
     let start = Instant::now();
-    let recorder = Recorder::failing([Call::SimulateRadar(Radio::new(id(4), Band::Mesh5))]);
-    let bench = Bench::new(&still_run, &recorder);
+    let log = CallLog::with([Rule::fail(Call::SimulateRadar(Radio::new(
+        id(4),
+        Band::Mesh5,
+    )))]);
+    let bench = Bench::new(&still_run, &log);
     let failed = failure(&still_run, bench, &mut RecordingAir::new(start)).await;
     assert!(
         matches!(
@@ -434,7 +438,7 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
         refuse: true,
         ..RecordingAir::new(Instant::now())
     };
-    let bench = Bench::new(&cut_run, &Recorder::default());
+    let bench = Bench::new(&cut_run, &CallLog::default());
     let failed = failure(&cut_run, bench, &mut refusing).await;
     assert!(
         matches!(
@@ -453,7 +457,7 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
         refuse: true,
         ..RecordingAir::new(Instant::now())
     };
-    let bench = Bench::new(&walking, &Recorder::default());
+    let bench = Bench::new(&walking, &CallLog::default());
     let failed = failure(&walking, bench, &mut refusing).await;
     assert!(
         matches!(failed, PlayError::Links(PortError::Refused(_))),
@@ -471,7 +475,7 @@ async fn an_event_on_something_the_testbed_does_not_have_ends_the_play() {
         detach.to_owned(),
     ]
     .concat());
-    let bench = Bench::new(&with_eud, &Recorder::default()).without(Netns::Eud(id(1)));
+    let bench = Bench::new(&with_eud, &CallLog::default()).without(Netns::Eud(id(1)));
     let failed = failure(&with_eud, bench, &mut RecordingAir::new(Instant::now())).await;
     assert!(
         matches!(failed, PlayError::NotInTheTestbed(_)),
@@ -481,7 +485,7 @@ async fn an_event_on_something_the_testbed_does_not_have_ends_the_play() {
 
     let crash = "[[events]]\nat_s = 1\nkind = \"crash\"\nnode = 1\n";
     let crashing = run(&[still(1, 0.0), crash.to_owned()].concat());
-    let bench = Bench::new(&crashing, &Recorder::default()).without(Netns::Node(id(1)));
+    let bench = Bench::new(&crashing, &CallLog::default()).without(Netns::Node(id(1)));
     let failed = failure(&crashing, bench, &mut RecordingAir::new(Instant::now())).await;
     assert!(
         matches!(failed, PlayError::NotInTheTestbed(_)),
@@ -530,37 +534,58 @@ fn power(at: u64, kind: &str, node: u8) -> String {
     format!("[[events]]\nat_s = {at}\nkind = \"{kind}\"\nnode = {node}\n")
 }
 
-/// Plays `run` from now for `seconds` with `recorder`'s fakes on the medium; returns the calls
-/// the play made, each at its run time in ms.
-async fn played(run: &Run, recorder: &Recorder, seconds: u64) -> Vec<(u128, Call)> {
-    played_and_logged(run, recorder, seconds).await.0
+/// What a play did: the calls it made, each at its run time in ms, the rows it wrote, and every
+/// update the medium took.
+type Played = (Vec<(u128, Call)>, Vec<EventRow>, Vec<SnrUpdate>);
+
+/// Plays `run` from now for `seconds` with fakes whose calls go into `log`, on the fake medium;
+/// returns the calls the play made, each at its run time in ms.
+async fn played(run: &Run, log: &CallLog, seconds: u64) -> Vec<(u128, Call)> {
+    play_on_the_medium(run, log, seconds).await.0
 }
 
 /// The same, and the rows the play wrote.
 async fn played_and_logged(
     run: &Run,
-    recorder: &Recorder,
+    log: &CallLog,
     seconds: u64,
 ) -> (Vec<(u128, Call)>, Vec<EventRow>) {
-    let mut bench = Bench::new(run, recorder);
+    let (calls, rows, _) = play_on_the_medium(run, log, seconds).await;
+    (calls, rows)
+}
+
+/// The same, and every update the medium took.
+async fn played_and_set(
+    run: &Run,
+    log: &CallLog,
+    seconds: u64,
+) -> (Vec<(u128, Call)>, Vec<SnrUpdate>) {
+    let (calls, _, updates) = play_on_the_medium(run, log, seconds).await;
+    (calls, updates)
+}
+
+/// Plays `run` from now for `seconds` with fakes whose calls go into `log`, on the fake medium.
+async fn play_on_the_medium(run: &Run, log: &CallLog, seconds: u64) -> Played {
+    let mut bench = Bench::new(run, log);
+    let medium = bench.ports.medium.clone();
     let mut air = bench.medium();
-    let made = recorder.calls().len();
+    let made = log.calls().len();
     let start = Instant::now();
     let mut links = LinkUpdates::new(plan(run));
     links.changes_at(Duration::ZERO);
     let targets = bench.targets();
-    let (mut log, rows) = EventLog::channel();
+    let (mut events, rows) = EventLog::channel();
     tokio::select! {
-        result = play(&mut air, &mut links, run.events(), targets, &mut log, start) => {
+        result = play(&mut air, &mut links, run.events(), targets, &mut events, start) => {
             panic!("the play ended: {result:?}");
         }
         () = tokio::time::sleep(Duration::from_secs(seconds)) => {}
     }
-    let calls = recorder.timed_calls()[made..]
+    let calls = log.timed_calls()[made..]
         .iter()
         .map(|&(at, call)| (at.duration_since(start).as_millis(), call))
         .collect();
-    (calls, logged(rows))
+    (calls, logged(rows), medium.updates())
 }
 
 /// Node `n`'s radios made again in its namespace, as a power-on makes them.
@@ -598,16 +623,17 @@ fn cleared(at: u128, n: u8) -> [(u128, Call); 2] {
 #[tokio::test(start_paused = true)]
 async fn a_crash_takes_its_node_off_the_air_at_once_then_kills_its_container() {
     let run = line(&power(5, "crash", 1));
-    let recorder =
-        Recorder::default().lasting([(Call::CrashContainer(id(1)), Duration::from_secs(1))]);
-    let calls = played(&run, &recorder, 30).await;
+    let log = CallLog::with([Rule::lasting(
+        Call::CrashContainer(id(1)),
+        Duration::from_secs(1),
+    )]);
+    let (calls, cut) = played_and_set(&run, &log, 30).await;
     // Node 1's links to 4 and 7, both ways, both bands: 8 directions, and its EUD port; then the
     // kill, then the radios and the namespace. It stays off.
     let mut expected = off(5000, 1, 8);
     expected.push((5000, Call::CrashContainer(id(1))));
     expected.extend(cleared(6000, 1));
     assert_eq!(calls, expected);
-    let cut = recorder.updates();
     assert!(
         cut[cut.len() - 8..].iter().all(|u| u.snr == CUT_SNR),
         "{cut:?}"
@@ -617,9 +643,11 @@ async fn a_crash_takes_its_node_off_the_air_at_once_then_kills_its_container() {
 #[tokio::test(start_paused = true)]
 async fn a_node_down_shuts_its_container_down_before_its_node_leaves_the_air() {
     let run = line(&power(5, "node_down", 4));
-    let recorder =
-        Recorder::default().lasting([(Call::ShutDownContainer(id(4)), Duration::from_secs(3))]);
-    let calls = played(&run, &recorder, 30).await;
+    let log = CallLog::with([Rule::lasting(
+        Call::ShutDownContainer(id(4)),
+        Duration::from_secs(3),
+    )]);
+    let calls = played(&run, &log, 30).await;
     let mut expected = vec![(5000, Call::ShutDownContainer(id(4)))];
     expected.extend(off(8000, 4, 8));
     expected.extend(cleared(8000, 4));
@@ -629,13 +657,15 @@ async fn a_node_down_shuts_its_container_down_before_its_node_leaves_the_air() {
 #[tokio::test(start_paused = true)]
 async fn a_node_up_builds_its_node_boots_it_and_only_then_puts_it_on_the_air() {
     let run = line(&[power(5, "crash", 7), power(10, "node_up", 7)].concat());
-    let recorder =
-        Recorder::default().lasting([(Call::BootContainer(id(7)), Duration::from_secs(4))]);
+    let log = CallLog::with([Rule::lasting(
+        Call::BootContainer(id(7)),
+        Duration::from_secs(4),
+    )]);
     let first = {
         let mut links = LinkUpdates::new(plan(&run));
         links.changes_at(Duration::ZERO)
     };
-    let calls = played(&run, &recorder, 30).await;
+    let (calls, updates) = played_and_set(&run, &log, 30).await;
     let mut expected = off(5000, 7, 8);
     expected.push((5000, Call::CrashContainer(id(7))));
     expected.extend(cleared(5000, 7));
@@ -644,7 +674,7 @@ async fn a_node_up_builds_its_node_boots_it_and_only_then_puts_it_on_the_air() {
     expected.push((14_000, Call::SetLinks(8)));
     assert_eq!(calls, expected);
     // Back to what the budget gives, as set before the first boot.
-    let back: BTreeMap<_, _> = recorder.updates()[recorder.updates().len() - 8..]
+    let back: BTreeMap<_, _> = updates[updates.len() - 8..]
         .iter()
         .map(|u| ((u.from, u.to), u.snr))
         .collect();
@@ -660,11 +690,11 @@ async fn a_node_up_builds_its_node_boots_it_and_only_then_puts_it_on_the_air() {
 #[tokio::test(start_paused = true)]
 async fn a_reboot_is_a_node_down_then_a_node_up() {
     let run = line(&power(5, "reboot", 1));
-    let recorder = Recorder::default().lasting([
-        (Call::ShutDownContainer(id(1)), Duration::from_secs(3)),
-        (Call::BootContainer(id(1)), Duration::from_secs(4)),
+    let log = CallLog::with([
+        Rule::lasting(Call::ShutDownContainer(id(1)), Duration::from_secs(3)),
+        Rule::lasting(Call::BootContainer(id(1)), Duration::from_secs(4)),
     ]);
-    let (calls, rows) = played_and_logged(&run, &recorder, 30).await;
+    let (calls, rows) = played_and_logged(&run, &log, 30).await;
     let mut expected = vec![(5000, Call::ShutDownContainer(id(1)))];
     expected.extend(off(8000, 1, 8));
     expected.extend(cleared(8000, 1));
@@ -696,11 +726,11 @@ async fn a_nodes_events_take_their_turn_and_hold_up_no_other_event() {
         ]
         .concat(),
     );
-    let recorder = Recorder::default().lasting([
-        (Call::ShutDownContainer(id(1)), Duration::from_secs(3)),
-        (Call::BootContainer(id(1)), Duration::from_secs(4)),
+    let log = CallLog::with([
+        Rule::lasting(Call::ShutDownContainer(id(1)), Duration::from_secs(3)),
+        Rule::lasting(Call::BootContainer(id(1)), Duration::from_secs(4)),
     ]);
-    let (calls, rows) = played_and_logged(&run, &recorder, 30).await;
+    let (calls, rows) = played_and_logged(&run, &log, 30).await;
     let mut expected = vec![(5000, Call::ShutDownContainer(id(1)))];
     // Node 4's links to 1 and 7: 8 directions.
     expected.extend(off(6000, 4, 8));
@@ -743,9 +773,11 @@ async fn a_nodes_clear_holds_up_no_tick_and_no_other_nodes_link_event() {
         ]
         .concat(),
     );
-    let recorder = Recorder::default()
-        .lasting([(Call::DestroyNodeRadios(id(1)), Duration::from_millis(2500))]);
-    let (calls, rows) = played_and_logged(&run, &recorder, 10).await;
+    let log = CallLog::with([Rule::lasting(
+        Call::DestroyNodeRadios(id(1)),
+        Duration::from_millis(2500),
+    )]);
+    let (calls, rows) = played_and_logged(&run, &log, 10).await;
     let clear: Vec<_> = calls
         .iter()
         .copied()
@@ -807,9 +839,11 @@ async fn a_nodes_build_holds_up_no_other_nodes_link_event() {
         .concat(),
     );
     let first = Radio::new(id(7), Band::Mesh24);
-    let recorder =
-        Recorder::default().lasting([(Call::CreateRadio(first), Duration::from_secs(2))]);
-    let (calls, rows) = played_and_logged(&run, &recorder, 30).await;
+    let log = CallLog::with([Rule::lasting(
+        Call::CreateRadio(first),
+        Duration::from_secs(2),
+    )]);
+    let (calls, rows) = played_and_logged(&run, &log, 30).await;
     let mut expected = off(1000, 7, 8);
     expected.push((1000, Call::CrashContainer(id(7))));
     expected.extend(cleared(1000, 7));
@@ -836,19 +870,19 @@ async fn a_nodes_build_holds_up_no_other_nodes_link_event() {
 #[tokio::test(start_paused = true)]
 async fn an_event_whose_row_cannot_be_written_ends_the_play() {
     let run = line(&power(3, "radar", 4));
-    let mut bench = Bench::new(&run, &Recorder::default());
+    let mut bench = Bench::new(&run, &CallLog::default());
     let start = Instant::now();
     let mut air = RecordingAir::new(start);
     let mut links = LinkUpdates::new(plan(&run));
     links.changes_at(Duration::ZERO);
-    let (mut log, rows) = EventLog::channel();
+    let (mut events, rows) = EventLog::channel();
     drop(rows);
     let failed = play(
         &mut air,
         &mut links,
         run.events(),
         bench.targets(),
-        &mut log,
+        &mut events,
         start,
     )
     .await
@@ -868,9 +902,9 @@ async fn an_event_whose_row_cannot_be_written_ends_the_play() {
 #[tokio::test(start_paused = true)]
 async fn a_power_event_whose_job_fails_ends_the_play_with_it() {
     let run = line(&[power(5, "crash", 1), power(10, "node_up", 1)].concat());
-    let recorder = Recorder::failing([Call::BootContainer(id(1))]);
+    let log = CallLog::with([Rule::fail(Call::BootContainer(id(1)))]);
     let start = Instant::now();
-    let bench = Bench::new(&run, &recorder);
+    let bench = Bench::new(&run, &log);
     let failed = failure(&run, bench, &mut RecordingAir::new(start)).await;
     assert_eq!(failed.kind(), "event-failed");
     assert_eq!(failed.to_string(), "10 s: node_up on node 1");

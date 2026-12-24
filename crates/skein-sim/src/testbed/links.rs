@@ -22,7 +22,7 @@ use tokio::task::JoinHandle;
 
 use super::netns::{Entrance, NetnsFd, Placed, PlacedVeth, in_netns};
 use super::plan::{LinkState, NodeBed, VethEnd};
-use super::ports::{Links, NetlinkSocket, PortError};
+use super::ports::{LinkEvents, Links, NetlinkSocket, PortError};
 
 /// The links port over rtnetlink.
 #[derive(Debug)]
@@ -82,7 +82,9 @@ impl Links for Rtnl {
         }
         Ok(())
     }
+}
 
+impl LinkEvents for Rtnl {
     async fn set_state(&self, end: Placed<'_, VethEnd>) -> Result<(), PortError> {
         set_state(end).await
     }

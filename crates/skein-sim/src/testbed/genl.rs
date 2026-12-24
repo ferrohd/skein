@@ -12,7 +12,7 @@
 //! a released socket's port that were created in the socket's namespace (`remove_user_radios`),
 //! and a radio moved into a node's namespace keeps the netgroup of the one it was created in. Each
 //! node has a socket of its own (ADR-108), so a power-off destroys that node's radios alone
-//! ([`Radios::destroy`]); a radio cannot be deleted by name from simhost's namespace once it left
+//! ([`RadioPower::destroy`]); a radio cannot be deleted by name from simhost's namespace once it left
 //! it (`hwsim_del_radio_nl`). [`Genl::destroy_all`] closes every socket, and so does the kernel if
 //! skein-sim dies, so a run leaves no radios behind.
 
@@ -44,7 +44,7 @@ pub(super) use self::reply::Reader;
 pub(crate) use self::reply::ReplyError;
 use super::netns::{InNetns, Placed};
 use super::plan::{Netns, Radio};
-use super::ports::{FileAction, NetlinkSocket, PortError, Radios};
+use super::ports::{FileAction, NetlinkSocket, PortError, RadioPower, Radios};
 
 mod reply;
 
@@ -532,15 +532,6 @@ impl Radios for Genl {
         Ok(())
     }
 
-    async fn destroy(&self, node: NodeId) -> Result<(), PortError> {
-        // Taken out before the wait, so the lock is not held for it.
-        let socket = self.sockets().remove(&node);
-        match socket {
-            Some(socket) => socket.close().await,
-            None => Ok(()),
-        }
-    }
-
     async fn destroy_all(self) -> Result<(), PortError> {
         let sockets = self
             .sockets
@@ -555,6 +546,17 @@ impl Radios for Genl {
             }
         }
         failed
+    }
+}
+
+impl RadioPower for Genl {
+    async fn destroy(&self, node: NodeId) -> Result<(), PortError> {
+        // Taken out before the wait, so the lock is not held for it.
+        let socket = self.sockets().remove(&node);
+        match socket {
+            Some(socket) => socket.close().await,
+            None => Ok(()),
+        }
     }
 }
 
