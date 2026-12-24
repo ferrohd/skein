@@ -180,7 +180,7 @@ impl fmt::Display for Path {
 
 /// Why a generic netlink reply is not what the request asked for.
 #[derive(Debug, Error)]
-pub enum ReplyError {
+pub(crate) enum ReplyError {
     /// A reply to another command.
     #[error("a reply to command {got}, not {expected}")]
     Command {
@@ -235,9 +235,10 @@ pub enum ReplyError {
 }
 
 impl ReplyError {
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Command { .. } => "reply-command",
             Self::Missing { .. } => "attribute-missing",

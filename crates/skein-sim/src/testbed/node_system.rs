@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Where simhost links the node system (`nixosModules.simhost`, `skein.simhost.nodeSystem`).
-pub const NODE_SYSTEM: &str = "/etc/skein-sim/node-system";
+pub(crate) const NODE_SYSTEM: &str = "/etc/skein-sim/node-system";
 
 /// The bytes of a store path besides letters and digits (Nix's `checkName`), and the separator.
 const PATH_PUNCTUATION: &[u8] = b"+-._?=/";
@@ -30,7 +30,7 @@ impl NodeSystem {
     /// # Errors
     /// [`NodeSystemError::Unresolved`] if the link cannot be resolved, as on a simhost without a node
     /// system; [`NodeSystemError::Unusable`] if it resolves to a path [`Self::new`] refuses.
-    pub fn resolve(link: &Path) -> Result<Self, NodeSystemError> {
+    pub(crate) fn resolve(link: &Path) -> Result<Self, NodeSystemError> {
         let path = fs::canonicalize(link).map_err(|source| NodeSystemError::Unresolved {
             link: link.to_owned(),
             source,
@@ -42,7 +42,7 @@ impl NodeSystem {
     ///
     /// # Errors
     /// [`NodeSystemError::Unusable`] if `path` is relative or has a byte a store path does not have.
-    pub fn new(path: PathBuf) -> Result<Self, NodeSystemError> {
+    pub(crate) fn new(path: PathBuf) -> Result<Self, NodeSystemError> {
         let usable = path.is_absolute()
             && path
                 .as_os_str()
@@ -64,7 +64,7 @@ impl NodeSystem {
 
     /// Its `/etc/skein`, with the files the node checks read (ADR-076).
     #[must_use]
-    pub fn config_dir(&self) -> PathBuf {
+    pub(crate) fn config_dir(&self) -> PathBuf {
         self.0.join("etc/skein")
     }
 }
@@ -96,7 +96,7 @@ pub enum NodeSystemError {
 impl NodeSystemError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Unresolved { .. } => "node-system-missing",
             Self::Unusable(_) => "node-system-unusable",

@@ -23,7 +23,7 @@ use crate::scenario::{Bands, ImageConfig, Link, Run, Seed, Timeline};
 
 /// What the card allows on the channel: 05 §2.3's `card_max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CardMax {
+pub(crate) enum CardMax {
     /// What the node's radio reports over nl80211 (hwsim reports the regdb's limit).
     Reported(TxLevel),
     /// Not known, as without radios (`skein-sim check`): the formula's other terms alone.
@@ -33,7 +33,7 @@ pub enum CardMax {
 /// The TX power a node sets on a band (05 §2.3), with the term that sets it; `None` when only the
 /// card would limit it and its limit is [`CardMax::Unknown`].
 #[must_use]
-pub fn tx_power(ceiling: &TxCeiling, card: CardMax) -> Option<TxPower> {
+pub(crate) fn tx_power(ceiling: &TxCeiling, card: CardMax) -> Option<TxPower> {
     match card {
         CardMax::Reported(level) => Some(ceiling.with_card_max(level)),
         CardMax::Unknown => ceiling.without_card_max(),
@@ -81,7 +81,7 @@ pub struct LinkTable {
 /// each node's track and each radio's antenna, TX power and frequency, and the run's events, so
 /// the links at any time need only where the tracks put the nodes and what the events do then.
 #[derive(Debug, Clone)]
-pub struct LinkPlan {
+pub(crate) struct LinkPlan {
     /// Band by band, node by node in ID order: the radios whose band runs.
     radios: Vec<PlannedRadio>,
     /// Nodes that cannot read their configuration.
@@ -110,7 +110,7 @@ impl LinkPlan {
     /// The radios of `run` with the node image's configuration, whose cards are
     /// [`CardMax::Unknown`] until [`Self::with_cards`].
     #[must_use]
-    pub fn new(run: &Run, image: &ImageConfig) -> Self {
+    pub(crate) fn new(run: &Run, image: &ImageConfig) -> Self {
         let mut radios = Vec::new();
         let mut unreadable = Vec::new();
         let nodes: Vec<_> = run.assess(image).collect();
@@ -171,7 +171,7 @@ impl LinkPlan {
 
     /// The radios whose band runs, with the frequency each uses: those whose `card_max`
     /// (05 §2.3) matters.
-    pub fn channels(&self) -> impl Iterator<Item = (NodeId, Band, Khz)> + '_ {
+    pub(crate) fn channels(&self) -> impl Iterator<Item = (NodeId, Band, Khz)> + '_ {
         self.radios
             .iter()
             .map(|radio| (radio.node, radio.band, radio.frequency))
@@ -179,7 +179,7 @@ impl LinkPlan {
 
     /// The radios whose band runs, with the BSS's basic rates (Mb/s) each uses: those its ACKs go
     /// at (ADR-112).
-    pub fn basic_rates(&self) -> impl Iterator<Item = (NodeId, Band, &[u64])> + '_ {
+    pub(crate) fn basic_rates(&self) -> impl Iterator<Item = (NodeId, Band, &[u64])> + '_ {
         self.radios
             .iter()
             .map(|radio| (radio.node, radio.band, radio.basic_rates.as_slice()))
@@ -187,7 +187,7 @@ impl LinkPlan {
 
     /// The same plan with each radio's `card_max` as `card` gives it.
     #[must_use]
-    pub fn with_cards(mut self, card: impl Fn(NodeId, Band) -> CardMax) -> Self {
+    pub(crate) fn with_cards(mut self, card: impl Fn(NodeId, Band) -> CardMax) -> Self {
         for radio in &mut self.radios {
             radio.card = card(radio.node, radio.band);
         }
@@ -196,7 +196,7 @@ impl LinkPlan {
 
     /// The links at `t` from the start of the run.
     #[must_use]
-    pub fn at(&self, t: Duration) -> LinkTable {
+    pub(crate) fn at(&self, t: Duration) -> LinkTable {
         let impairments = Impairments::at(&self.events, t);
         let mut rows = Vec::new();
         for &band in Band::VARIANTS {
@@ -265,7 +265,7 @@ impl PlannedRadio {
 
 impl LinkTable {
     /// The links of `run` at `t` from its start, with the node image's configuration, whose
-    /// radios' cards are [`CardMax::Unknown`], and what its events do to them then.
+    /// radios' cards are `CardMax::Unknown`, and what its events do to them then.
     #[must_use]
     pub fn at(run: &Run, image: &ImageConfig, t: Duration) -> Self {
         LinkPlan::new(run, image).at(t)

@@ -15,6 +15,7 @@ use proptest::prelude::*;
 use toml::Table;
 
 use super::*;
+use model::Igmp;
 
 /// The keys every scenario needs.
 pub(super) const HEAD: &str = "name = \"test\"\nduration_s = 60\nseed = 1\n";

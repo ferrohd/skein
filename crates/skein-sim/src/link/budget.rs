@@ -33,7 +33,7 @@ use super::shadowing::StandardNormal;
 
 /// wmediumd's noise level (`NOISE_LEVEL`, `wmediumd.h` of the pinned fork). wmediumd hands hwsim a
 /// frame's signal as SNR + this level, so the node's RSSI is [`Budget::rssi`].
-pub const NOISE_LEVEL: Dbm = Dbm::from_whole(-91);
+pub(crate) const NOISE_LEVEL: Dbm = Dbm::from_whole(-91);
 /// The speed of light in vacuum, m/s (exact, SI).
 const SPEED_OF_LIGHT: f64 = 299_792_458.0;
 /// The log-distance model's reference distance, metres (Mininet-WiFi's `ref_d`): the path loss
@@ -44,28 +44,28 @@ const HUNDREDTHS: f64 = 100.0;
 
 /// One end of a link: where the node's antenna is, its gain, and its cable's loss.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Antenna {
+pub(crate) struct Antenna {
     /// The antenna's place and height.
-    pub position: Position,
+    pub(crate) position: Position,
     /// Its gain.
-    pub gain: Dbi,
+    pub(crate) gain: Dbi,
     /// The declared loss of the cable to it.
-    pub feed_loss: Db,
+    pub(crate) feed_loss: Db,
 }
 
 /// A transmitting end: its antenna and the power at the card's port (05 §2.3's TX power).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Transmitter {
+pub(crate) struct Transmitter {
     /// The antenna.
-    pub antenna: Antenna,
+    pub(crate) antenna: Antenna,
     /// The TX power, total across chains (ADR-063).
-    pub power: Dbm,
+    pub(crate) power: Dbm,
 }
 
 impl Transmitter {
     /// What it radiates: power + gain − cable loss.
     #[must_use]
-    pub fn eirp(&self) -> Dbm {
+    pub(crate) fn eirp(&self) -> Dbm {
         self.power + self.antenna.gain - self.antenna.feed_loss
     }
 }
@@ -81,7 +81,8 @@ pub struct Impairment {
 
 impl Impairment {
     /// Nothing: the link as propagation gives it.
-    pub const NONE: Self = Self {
+    #[cfg(test)]
+    pub(crate) const NONE: Self = Self {
         attenuation: None,
         interference: None,
     };
@@ -116,7 +117,7 @@ impl Budget {
         self.snr
     }
 
-    /// The RSSI the node's radio reports, in whole dBm: the SNR + [`NOISE_LEVEL`], as wmediumd
+    /// The RSSI the node's radio reports, in whole dBm: the SNR + `NOISE_LEVEL`, as wmediumd
     /// hands it to hwsim. This, not [`Self::received`], is what `mesh_rssi_threshold` compares
     /// (04 §4.1). A jammer lowers it with the SNR, which a real radio's RSSI would not show:
     /// wmediumd has a single number per link (ADR-107).
@@ -130,14 +131,14 @@ impl Budget {
 /// a path-loss exponent near the largest `f64` or coordinates far beyond any map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("the link budget is not a finite number")]
-pub struct NotFinite;
+pub(crate) struct NotFinite;
 
 /// The direction `tx` → `rx` of a link with shadowing draw `z`, at `frequency` through
 /// `propagation`, with what the scenario's events add to it.
 ///
 /// # Errors
 /// [`NotFinite`] when the distance, the path loss or the received power is not a finite number.
-pub fn budget(
+pub(crate) fn budget(
     propagation: Propagation,
     frequency: Khz,
     tx: &Transmitter,
@@ -179,7 +180,7 @@ pub(crate) fn power_sum(a: f64, b: f64) -> f64 {
 /// The log-distance path loss at `distance`, dB. Never NaN: the distance term is finite, and
 /// the exponent multiplies it last, so a huge exponent gives at most an infinite loss.
 #[must_use]
-pub fn path_loss(frequency: Khz, exponent: PathLossExponent, distance: Distance) -> f64 {
+pub(crate) fn path_loss(frequency: Khz, exponent: PathLossExponent, distance: Distance) -> f64 {
     let hertz = f64::from(frequency.as_khz()) * 1000.0;
     let reference = 20.0 * (4.0 * PI * REFERENCE_DISTANCE * hertz / SPEED_OF_LIGHT).log10();
     let decades = (distance.get().max(REFERENCE_DISTANCE) / REFERENCE_DISTANCE).log10();
@@ -189,7 +190,7 @@ pub fn path_loss(frequency: Khz, exponent: PathLossExponent, distance: Distance)
 /// The 3-D distance between two antennas over flat ground; `None` when it is beyond any finite
 /// number of metres.
 #[must_use]
-pub fn distance(a: Position, b: Position) -> Option<Distance> {
+pub(crate) fn distance(a: Position, b: Position) -> Option<Distance> {
     let dx = a.point.x.get() - b.point.x.get();
     let dy = a.point.y.get() - b.point.y.get();
     let dh = a.height.get() - b.height.get();
@@ -224,13 +225,13 @@ pub struct Snr(i32);
 impl Snr {
     /// An SNR of `db` dB: any whole number, as wmediumd takes it.
     #[must_use]
-    pub const fn from_db(db: i32) -> Self {
+    pub(crate) const fn from_db(db: i32) -> Self {
         Self(db)
     }
 
     /// The SNR in dB.
     #[must_use]
-    pub const fn db(self) -> i32 {
+    pub(crate) const fn db(self) -> i32 {
         self.0
     }
 }

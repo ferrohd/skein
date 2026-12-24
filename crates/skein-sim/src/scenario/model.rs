@@ -37,7 +37,7 @@ const PLACEHOLDERS: PerBand<Propagation> = PerBand::new(
 
 /// How a band's signal fades with distance. S2.07 computes the SNR from it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Propagation {
+pub(crate) enum Propagation {
     /// Log-distance path loss with a Gaussian shadowing term (ported from Mininet-WiFi, ADR-049).
     LogNormalShadowing {
         /// Path-loss exponent.
@@ -50,7 +50,7 @@ pub enum Propagation {
 impl Propagation {
     /// 08 §2.2's placeholder for `band`.
     #[must_use]
-    pub const fn placeholder(band: Band) -> Self {
+    pub(crate) const fn placeholder(band: Band) -> Self {
         *PLACEHOLDERS.get(band)
     }
 
@@ -104,21 +104,21 @@ impl TryFrom<String> for PropagationModel {
 }
 
 /// The propagation of each band.
-pub type Bands = PerBand<Propagation>;
+pub(crate) type Bands = PerBand<Propagation>;
 
 /// Where a node stands: a point and the antenna's height above ground.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position {
     /// The point in the scenario's frame.
-    pub point: Point,
+    pub(crate) point: Point,
     /// Antenna height above ground.
-    pub height: Height,
+    pub(crate) height: Height,
 }
 
 impl Position {
     /// The position a `fraction` (0–1) of the way from `self` to `to`, on the straight line.
     #[must_use]
-    pub fn lerp(self, to: Self, fraction: f64) -> Self {
+    pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
         Self {
             point: Point {
                 x: self.point.x.lerp(to.point.x, fraction),
@@ -155,9 +155,13 @@ impl Trajectory {
     /// Its movement through a run of `seed` until `until`, as node `node` (ADR-103, ADR-104).
     ///
     /// # Errors
-    /// [`TooManyTrips`] when a random waypoint needs more trips than [`crate::mobility::MAX_TRIPS`]
-    /// before `until`.
-    pub fn track(&self, node: NodeId, seed: Seed, until: Duration) -> Result<Track, TooManyTrips> {
+    /// [`TooManyTrips`] when a random waypoint needs more trips than `MAX_TRIPS` before `until`.
+    pub(crate) fn track(
+        &self,
+        node: NodeId,
+        seed: Seed,
+        until: Duration,
+    ) -> Result<Track, TooManyTrips> {
         match self {
             Self::Static(position) => Ok(Track::still(*position)),
             Self::Route(route) => Ok(route.track()),
@@ -186,7 +190,7 @@ pub struct RandomWaypoint {
 
 /// How a group's members move from their placements.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Mobility {
+pub(crate) enum Mobility {
     /// Random waypoint.
     RandomWaypoint(RandomWaypoint),
 }
@@ -226,12 +230,6 @@ impl Route {
         &self.file
     }
 
-    /// Its points in the scenario's local frame.
-    #[must_use]
-    pub const fn path(&self) -> &RoutePath {
-        &self.path
-    }
-
     /// Its length along the ground.
     #[must_use]
     pub fn length(&self) -> Distance {
@@ -267,7 +265,7 @@ impl Route {
 /// at random.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Placement {
+pub(crate) enum Placement {
     /// In a line eastwards: member k at `start` + k × `spacing` east.
     Chain {
         /// Where member 0 stands.
@@ -307,7 +305,7 @@ pub enum Placement {
 
 /// How many nodes a group has in a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupCount {
+pub(crate) enum GroupCount {
     /// Always this many: no more than a run can have.
     Exactly(NodeCount),
     /// A share of the nodes of the run left after the fixed ones (`"rest"`): the groups that take
@@ -350,16 +348,16 @@ impl<'de> Deserialize<'de> for GroupCount {
 /// (08 §2.1). `eud = { attached = …, igmp = … }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(from = "RawEud")]
-pub struct Eud {
+pub(crate) struct Eud {
     /// Whether it is plugged in when the run starts.
-    pub link: EudLink,
+    pub(crate) link: EudLink,
     /// Whether it joins multicast groups.
-    pub igmp: Igmp,
+    pub(crate) igmp: Igmp,
 }
 
 /// Whether an EUD is plugged in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EudLink {
+pub(crate) enum EudLink {
     /// Plugged in.
     Attached,
     /// Not plugged in.
@@ -377,7 +375,7 @@ impl fmt::Display for EudLink {
 
 /// Whether an EUD sends IGMP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Igmp {
+pub(crate) enum Igmp {
     /// It joins the groups it listens to, as an EUD normally does.
     Joins,
     /// It never sends IGMP: the optional mode of 08 §2.1 (T22).

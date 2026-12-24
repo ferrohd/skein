@@ -19,7 +19,7 @@ use crate::scenario::{Distance, Latitude, Longitude, Point, RealError};
 
 /// Why a route file is not a route.
 #[derive(Debug, Error)]
-pub enum RouteError {
+pub(crate) enum RouteError {
     /// The file cannot be read.
     #[error(transparent)]
     Read(io::Error),
@@ -44,9 +44,10 @@ pub enum RouteError {
 }
 
 impl RouteError {
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Read(_) => "route-file-unreadable",
             Self::GeoJson(_) => "route-not-geojson",
@@ -60,11 +61,11 @@ impl RouteError {
 /// The GeoJSON parser's reason, kept behind Skein's error type.
 #[derive(Debug, Error)]
 #[error(transparent)]
-pub struct NotGeoJson(geojson::Error);
+pub(crate) struct NotGeoJson(geojson::Error);
 
 /// What a route file holds instead of one LineString.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shape {
+pub(crate) enum Shape {
     /// Another geometry, by its GeoJSON type.
     Geometry(&'static str),
     /// A Feature without a geometry.
@@ -85,7 +86,7 @@ impl fmt::Display for Shape {
 
 /// A route on the map: two or more places.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GeoLine {
+pub(crate) struct GeoLine {
     start: GeoPoint,
     rest: NonEmpty<GeoPoint>,
 }
@@ -96,7 +97,7 @@ impl GeoLine {
     /// # Errors
     /// [`RouteError`] when the text is not GeoJSON, not one LineString, has fewer than two
     /// positions, or a position off the map.
-    pub fn from_geojson(text: &str) -> Result<Self, RouteError> {
+    pub(crate) fn from_geojson(text: &str) -> Result<Self, RouteError> {
         let geometry =
             match GeoJson::from_str(text).map_err(|e| RouteError::GeoJson(NotGeoJson(e)))? {
                 GeoJson::Geometry(geometry) => Some(geometry),
@@ -140,14 +141,15 @@ impl GeoLine {
     }
 
     /// Its places, in order.
-    pub fn places(&self) -> impl Iterator<Item = GeoPoint> + '_ {
+    #[cfg(test)]
+    pub(crate) fn places(&self) -> impl Iterator<Item = GeoPoint> + '_ {
         std::iter::once(self.start).chain(self.rest.iter().copied())
     }
 }
 
 /// A route in the scenario's local frame: two or more points, in order.
 #[derive(Debug, Clone, PartialEq)]
-pub struct RoutePath {
+pub(crate) struct RoutePath {
     start: Point,
     rest: NonEmpty<Point>,
 }
@@ -155,7 +157,7 @@ pub struct RoutePath {
 impl RoutePath {
     /// `line` placed in `frame`.
     #[must_use]
-    pub fn new(line: &GeoLine, frame: &LocalFrame) -> Self {
+    pub(crate) fn new(line: &GeoLine, frame: &LocalFrame) -> Self {
         Self {
             start: frame.place(line.start),
             rest: line.rest.mapped_ref(|&place| frame.place(place)),
@@ -173,18 +175,18 @@ impl RoutePath {
 
     /// Its first point.
     #[must_use]
-    pub const fn start(&self) -> Point {
+    pub(crate) const fn start(&self) -> Point {
         self.start
     }
 
     /// Its other points, in order: at least one.
     #[must_use]
-    pub fn rest(&self) -> &[Point] {
+    pub(crate) fn rest(&self) -> &[Point] {
         &self.rest
     }
 
     /// Its points, in order.
-    pub fn points(&self) -> impl Iterator<Item = Point> + '_ {
+    pub(crate) fn points(&self) -> impl Iterator<Item = Point> + '_ {
         std::iter::once(self.start).chain(self.rest.iter().copied())
     }
 
@@ -193,7 +195,7 @@ impl RoutePath {
     /// # Panics
     /// Never: its points come from places on the ellipsoid, so the sum is finite.
     #[must_use]
-    pub fn length(&self) -> Distance {
+    pub(crate) fn length(&self) -> Distance {
         let metres = self
             .points()
             .zip(self.rest.iter())

@@ -50,13 +50,13 @@ use super::events::PlayError;
 use super::recorder::{ByKind, Counted, Recorder, Stop, ThreadFailure, Threaded, WorkError};
 use crate::output::RunDir;
 
-pub mod account;
-pub mod ccmp;
-pub mod frame;
-pub mod keys;
-pub mod payload;
-pub mod phy;
-pub mod record;
+pub(crate) mod account;
+pub(crate) mod ccmp;
+pub(crate) mod frame;
+pub(crate) mod keys;
+pub(crate) mod payload;
+pub(crate) mod phy;
+pub(crate) mod record;
 #[cfg(test)]
 mod recorded;
 mod rows;
@@ -64,7 +64,7 @@ mod rows;
 mod testing;
 
 /// Where simhost's wmediumd sends its frame records (`-f`, `nix/modules/simhost.nix`).
-pub const WMEDIUMD_FRAMES: &str = "/run/wmediumd/frames.sock";
+pub(crate) const WMEDIUMD_FRAMES: &str = "/run/wmediumd/frames.sock";
 /// How often the ready seconds are written.
 const PERIOD: Duration = Duration::from_secs(1);
 /// How often problems are logged, by kind, in periods.
@@ -74,13 +74,13 @@ const PROBLEMS_LOGGED_EVERY: u32 = 60;
 const DATAGRAM: usize = 1024;
 
 /// Each node's basic rates on each band: those its ACKs go at.
-pub type BasicRatesOf = BTreeMap<(NodeId, Band), BasicRates>;
+pub(crate) type BasicRatesOf = BTreeMap<(NodeId, Band), BasicRates>;
 
 /// The run's airtime on a thread of its own, with a runtime of its own (ADR-112): wmediumd's
 /// records received at `socket`, the rows written into the run's directory, the radios' keys
 /// from `K`.
 #[derive(Debug)]
-pub struct ThreadedAirtime<K> {
+pub(crate) struct ThreadedAirtime<K> {
     socket: PathBuf,
     dir: RunDir,
     basic: BasicRatesOf,
@@ -91,7 +91,7 @@ pub struct ThreadedAirtime<K> {
 ///
 /// # Errors
 /// [`AirtimeError::BasicRate`] for a basic rate that is no 802.11 legacy rate.
-pub fn basic_rates<'r>(
+pub(crate) fn basic_rates<'r>(
     rates: impl IntoIterator<Item = (NodeId, Band, &'r [u64])>,
 ) -> Result<BasicRatesOf, AirtimeError> {
     let basic = rates
@@ -105,7 +105,7 @@ impl<K: InstalledKeys + Clone + Send + 'static> ThreadedAirtime<K> {
     /// The airtime of wmediumd's records at `socket`, into `dir`, with each node's `basic` rates
     /// and the radios' `keys`.
     #[must_use]
-    pub fn new(socket: &Path, dir: RunDir, basic: BasicRatesOf, keys: K) -> Self {
+    pub(crate) fn new(socket: &Path, dir: RunDir, basic: BasicRatesOf, keys: K) -> Self {
         Self {
             socket: socket.to_owned(),
             dir,
@@ -383,7 +383,7 @@ impl WorkError for AirtimeError {
 impl AirtimeError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::BasicRate(_) => "basic-rate-unknown",
             Self::Bind { .. } => "frames-bind",

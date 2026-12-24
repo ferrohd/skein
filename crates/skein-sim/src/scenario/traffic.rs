@@ -36,7 +36,7 @@ use super::values::{NAME_MAX_BYTES, PositiveSeconds, Rate, Seconds, is_word_list
     VariantArray,
 )]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub enum TrafficKind {
+pub(crate) enum TrafficKind {
     /// [`Traffic::Ptt`].
     #[strum(to_string = "ptt")]
     Ptt,
@@ -71,21 +71,21 @@ impl TextForm for TrafficKind {
 }
 
 /// How often a probe sends: 50 packets a second (T3, 08 §3), one every 20 ms.
-pub const PROBE_INTERVAL: Duration = Duration::from_millis(20);
+pub(crate) const PROBE_INTERVAL: Duration = Duration::from_millis(20);
 /// A probe packet's UDP payload, 64 bytes (ADR-110): small, so the probe barely loads the path it
 /// measures.
-pub const PROBE_SIZE: DatagramSize = DatagramSize(64);
+pub(crate) const PROBE_SIZE: DatagramSize = DatagramSize(64);
 
 /// The generators' header at the start of every datagram (ADR-110): the smallest datagram.
-pub const DATAGRAM_HEADER_BYTES: u16 = 24;
+pub(crate) const DATAGRAM_HEADER_BYTES: u16 = 24;
 /// The largest datagram: one 1500-byte frame on `bat0` (04 §4.3), less the IPv4 (20 B) and UDP
 /// (8 B) headers, so no datagram is fragmented.
-pub const DATAGRAM_MAX_BYTES: u16 = 1472;
+pub(crate) const DATAGRAM_MAX_BYTES: u16 = 1472;
 
 /// A UDP datagram's payload, [`DATAGRAM_HEADER_BYTES`] to [`DATAGRAM_MAX_BYTES`] bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "i64")]
-pub struct DatagramSize(u16);
+pub(crate) struct DatagramSize(u16);
 
 /// A datagram size outside [`DATAGRAM_HEADER_BYTES`]–[`DATAGRAM_MAX_BYTES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -93,12 +93,12 @@ pub struct DatagramSize(u16);
     "a datagram is {DATAGRAM_HEADER_BYTES}–{DATAGRAM_MAX_BYTES} bytes (one 1500-byte frame), \
      got {0}"
 )]
-pub struct DatagramSizeError(i64);
+pub(crate) struct DatagramSizeError(i64);
 
 impl DatagramSize {
     /// The payload's bytes.
     #[must_use]
-    pub const fn get(self) -> u16 {
+    pub(crate) const fn get(self) -> u16 {
         self.0
     }
 }
@@ -140,8 +140,9 @@ pub struct FlowNameError(String);
 
 impl FlowName {
     /// The name.
+    #[cfg(test)]
     #[must_use]
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 
@@ -173,14 +174,14 @@ impl fmt::Display for FlowName {
 
 /// When a flow runs (ADR-110): from `start`, for a time or until the end of the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FlowWindow {
+pub(crate) struct FlowWindow {
     start: Duration,
     length: FlowLength,
 }
 
 /// How long a flow runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FlowLength {
+pub(crate) enum FlowLength {
     /// Until the end of the run.
     UntilTheEnd,
     /// For this long, or until the end of the run if that comes first.
@@ -190,25 +191,19 @@ pub enum FlowLength {
 impl FlowWindow {
     /// From `start` for `length`.
     #[must_use]
-    pub const fn new(start: Duration, length: FlowLength) -> Self {
+    pub(crate) const fn new(start: Duration, length: FlowLength) -> Self {
         Self { start, length }
     }
 
     /// When the flow starts, from the start of the run.
     #[must_use]
-    pub const fn start(self) -> Duration {
+    pub(crate) const fn start(self) -> Duration {
         self.start
-    }
-
-    /// How long it runs.
-    #[must_use]
-    pub const fn length(self) -> FlowLength {
-        self.length
     }
 
     /// When it ends in a run of `duration`: after its length, or with the run.
     #[must_use]
-    pub fn end(self, duration: Duration) -> Duration {
+    pub(crate) fn end(self, duration: Duration) -> Duration {
         match self.length {
             FlowLength::UntilTheEnd => duration,
             FlowLength::For(length) => self.start.saturating_add(length.get()).min(duration),
@@ -241,19 +236,19 @@ pub struct Flow {
 impl Flow {
     /// Its name, unique in the scenario.
     #[must_use]
-    pub const fn name(&self) -> &FlowName {
+    pub(crate) const fn name(&self) -> &FlowName {
         &self.name
     }
 
     /// When it runs.
     #[must_use]
-    pub const fn window(&self) -> FlowWindow {
+    pub(crate) const fn window(&self) -> FlowWindow {
         self.window
     }
 
     /// What runs.
     #[must_use]
-    pub const fn traffic(&self) -> &Traffic {
+    pub(crate) const fn traffic(&self) -> &Traffic {
         &self.traffic
     }
 }
@@ -281,7 +276,7 @@ impl fmt::Display for Flow {
 )]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 #[serde(try_from = "String")]
-pub enum Transport {
+pub(crate) enum Transport {
     /// TCP.
     #[strum(to_string = "tcp")]
     Tcp,
@@ -304,7 +299,7 @@ impl TryFrom<String> for Transport {
 
 /// What a bulk flow sends (ADR-110).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum BulkLoad {
+pub(crate) enum BulkLoad {
     /// TCP, as fast as it goes, or no faster than `cap`.
     Tcp {
         /// The most it sends, if capped.
@@ -340,17 +335,18 @@ const TALKGROUP_MAX: u8 = 16;
 /// A PTT talkgroup, 1–16 (04 §9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "i64")]
-pub struct Talkgroup(u8);
+pub(crate) struct Talkgroup(u8);
 
 /// A talkgroup outside 1–16.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("a talkgroup is {TALKGROUP_MIN}–{TALKGROUP_MAX}, got {0}")]
-pub struct TalkgroupError(i64);
+pub(crate) struct TalkgroupError(i64);
 
 impl Talkgroup {
     /// The talkgroup's number.
+    #[cfg(test)]
     #[must_use]
-    pub const fn get(self) -> u8 {
+    pub(crate) const fn get(self) -> u8 {
         self.0
     }
 }
@@ -375,14 +371,7 @@ impl fmt::Display for Talkgroup {
 
 /// Distinct nodes, at least one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NodeSet(BTreeSet<NodeId>);
-
-impl NodeSet {
-    /// The nodes, in ID order.
-    pub fn iter(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.0.iter().copied()
-    }
-}
+pub(crate) struct NodeSet(BTreeSet<NodeId>);
 
 impl fmt::Display for NodeSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -440,7 +429,7 @@ impl<'de> Deserialize<'de> for Destination {
 
 /// How a PTT flow talks: bursts of `burst`, one starting every `every`, which is longer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PttTiming {
+pub(crate) struct PttTiming {
     burst: PositiveSeconds,
     every: PositiveSeconds,
 }
@@ -448,26 +437,26 @@ pub struct PttTiming {
 impl PttTiming {
     /// Bursts of `burst` every `every`; `None` unless the burst is the shorter.
     #[must_use]
-    pub fn new(burst: PositiveSeconds, every: PositiveSeconds) -> Option<Self> {
+    pub(crate) fn new(burst: PositiveSeconds, every: PositiveSeconds) -> Option<Self> {
         (burst < every).then_some(Self { burst, every })
     }
 
     /// How long each burst lasts.
     #[must_use]
-    pub const fn burst(self) -> Duration {
+    pub(crate) const fn burst(self) -> Duration {
         self.burst.get()
     }
 
     /// How often a burst starts.
     #[must_use]
-    pub const fn every(self) -> Duration {
+    pub(crate) const fn every(self) -> Duration {
         self.every.get()
     }
 }
 
 /// A flow from one node's EUD to another's: two different nodes, in this direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Directed {
+pub(crate) struct Directed {
     from: NodeId,
     to: NodeId,
 }
@@ -475,19 +464,19 @@ pub struct Directed {
 impl Directed {
     /// From `from` to `to`; `None` if they are the same node.
     #[must_use]
-    pub fn new(from: NodeId, to: NodeId) -> Option<Self> {
+    pub(crate) fn new(from: NodeId, to: NodeId) -> Option<Self> {
         (from != to).then_some(Self { from, to })
     }
 
     /// The sending end.
     #[must_use]
-    pub const fn from_node(self) -> NodeId {
+    pub(crate) const fn sender(self) -> NodeId {
         self.from
     }
 
     /// The receiving end.
     #[must_use]
-    pub const fn to_node(self) -> NodeId {
+    pub(crate) const fn receiver(self) -> NodeId {
         self.to
     }
 }
@@ -500,7 +489,7 @@ impl fmt::Display for Directed {
 
 /// TCP + TLS sessions (T25): to another node's EUD, or to the internet through a gateway.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TlsSessions {
+pub(crate) enum TlsSessions {
     /// Between two EUDs.
     ToNode(Directed),
     /// To the TLS test server of the "internet" namespace (08 §2.1).
@@ -522,7 +511,7 @@ impl fmt::Display for TlsSessions {
 /// What a flow sends, between which nodes. Each kind's rates, sizes and timing arrive with its
 /// generator (S2.10a: `probe`, `bulk`; S2.10b: `cot`, `geochat`, `ptt`; S2.10c: `tcp_tls`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Traffic {
+pub(crate) enum Traffic {
     /// Voice bursts on a talkgroup, the talkers taking turns (pttd's `POST /ptt` test hook, 07 §7).
     Ptt {
         /// The talkgroup.
@@ -576,7 +565,7 @@ pub enum Traffic {
 impl Traffic {
     /// The flow's kind.
     #[must_use]
-    pub const fn kind(&self) -> TrafficKind {
+    pub(crate) const fn kind(&self) -> TrafficKind {
         match self {
             Self::Ptt { .. } => TrafficKind::Ptt,
             Self::Cot { .. } => TrafficKind::Cot,
@@ -772,7 +761,7 @@ pub(super) struct Session {
 
 /// Why a flow cannot run as the scenario has it.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum TrafficProblem {
+pub(crate) enum TrafficProblem {
     /// A node that is not one of the `[[nodes]]`.
     #[error("node {0} is not one of the [[nodes]]: events and traffic name nodes with a fixed ID")]
     NotANode(NodeId),
@@ -845,9 +834,10 @@ pub enum TrafficProblem {
 }
 
 impl TrafficProblem {
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::NotANode(_) => "not-a-node",
             Self::NoNodes(_) => "no-nodes-listed",

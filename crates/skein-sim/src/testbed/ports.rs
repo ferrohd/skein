@@ -34,7 +34,7 @@ use super::wserver::{SnrUpdate, WserverError};
 
 /// hwsim radios (generic netlink: `MAC80211_HWSIM`, `nl80211`). Its methods take `&self`, so the
 /// play destroys and makes nodes' radios while it goes on (ADR-108 item 7).
-pub trait Radios {
+pub(crate) trait Radios {
     /// A radio [`Self::create`] made, which [`Self::move_to`] takes.
     type Created: fmt::Debug + Send;
 
@@ -67,7 +67,7 @@ pub trait Radios {
 }
 
 /// Named network namespaces.
-pub trait Namespaces {
+pub(crate) trait Namespaces {
     /// Creates a namespace and holds it open.
     fn add(&mut self, netns: Netns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send;
 
@@ -86,7 +86,7 @@ pub trait Namespaces {
 
 /// Network interfaces (rtnetlink). Its methods take `&self`, so the play clears a node's namespace
 /// while it goes on (ADR-108 item 7).
-pub trait Links {
+pub(crate) trait Links {
     /// Creates a node's EUD link: a veth pair, its node's end in `node`, its EUD's end in `eud`.
     fn add_eud_link(
         &self,
@@ -114,7 +114,7 @@ pub trait Links {
 }
 
 /// The medium between the radios: wmediumd (08 §2.3).
-pub trait Medium {
+pub(crate) trait Medium {
     /// A medium [`Self::start`] started, which [`Self::stop`] takes; its links are its [`Air`].
     type Started: Air + fmt::Debug + Send;
 
@@ -137,14 +137,14 @@ pub trait Medium {
 
 /// A started medium's links: the SNR of each direction between two radios (wmediumd's wserver
 /// socket, 08 §2.3, ADR-105).
-pub trait Air {
+pub(crate) trait Air {
     /// Sets each direction's SNR, in order.
     fn set(&mut self, updates: &[SnrUpdate]) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
 /// Radar pulses on a radio (08 §2.2, T24): hwsim's `dfs_simulate_radar`, which makes the radio
 /// report radar on the channel it operates on, as a detector would.
-pub trait Radar {
+pub(crate) trait Radar {
     /// A radar pulse on `radio`'s channel.
     fn simulate_radar(
         &mut self,
@@ -154,7 +154,7 @@ pub trait Radar {
 
 /// The nodes' containers (ADR-098). Its methods take `&self`, so the testbed prepares, boots and
 /// removes every container at once.
-pub trait Containers {
+pub(crate) trait Containers {
     /// A container [`Self::prepare`] wrote the files of: [`Self::boot`] boots it, and
     /// [`Self::remove`] takes it back.
     type Prepared: fmt::Debug + Send + Sync;
@@ -202,7 +202,7 @@ pub trait Containers {
 /// Sockets in the run's namespaces, for its flows (ADR-110). Each is made in its endpoint's
 /// namespace and stays there; it is bound to the endpoint's address and a port of the kernel's
 /// choosing, which the flow's other end is told.
-pub trait Sockets {
+pub(crate) trait Sockets {
     /// A UDP socket.
     type Datagram: Datagram + Send + Sync;
     /// A TCP listener.
@@ -232,7 +232,7 @@ pub trait Sockets {
 }
 
 /// A UDP socket of [`Sockets`].
-pub trait Datagram {
+pub(crate) trait Datagram {
     /// The port it is bound to.
     fn port(&self) -> u16;
 
@@ -248,7 +248,7 @@ pub trait Datagram {
 }
 
 /// A TCP listener of [`Sockets`].
-pub trait Listener {
+pub(crate) trait Listener {
     /// The connections it takes.
     type Stream;
 
@@ -259,7 +259,7 @@ pub trait Listener {
     fn accept(&self) -> impl Future<Output = io::Result<Self::Stream>> + Send;
 }
 
-/// What an earlier run left of its medium, which [`Medium::clean`] removed.
+/// What an earlier run left of its medium, which `Medium::clean` removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediumLeftover {
     /// Nothing.
@@ -274,21 +274,21 @@ pub enum MediumLeftover {
 /// tells it; so does dropping the alarm. Once it has, it stays stopped.
 #[derive(Debug)]
 #[must_use = "the watch is how a run learns that its medium stopped"]
-pub struct MediumWatch(Option<oneshot::Receiver<()>>);
+pub(crate) struct MediumWatch(Option<oneshot::Receiver<()>>);
 
 /// Tells a [`MediumWatch`] that its medium stopped.
 #[derive(Debug)]
-pub struct MediumAlarm(oneshot::Sender<()>);
+pub(crate) struct MediumAlarm(oneshot::Sender<()>);
 
 impl MediumWatch {
     /// A watch and its alarm.
-    pub fn new() -> (MediumAlarm, Self) {
+    pub(crate) fn new() -> (MediumAlarm, Self) {
         let (alarm, watch) = oneshot::channel();
         (MediumAlarm(alarm), Self(Some(watch)))
     }
 
     /// Waits until the medium stops; once it has, returns at once.
-    pub async fn stopped(&mut self) {
+    pub(crate) async fn stopped(&mut self) {
         if let Some(alarm) = &mut self.0 {
             // Rung or dropped, the alarm means the same: nothing watches the medium any more.
             let (Ok(()) | Err(oneshot::error::RecvError { .. })) = alarm.await;
@@ -300,7 +300,7 @@ impl MediumWatch {
 
 impl MediumAlarm {
     /// The medium stopped.
-    pub fn ring(self) {
+    pub(crate) fn ring(self) {
         // A watch that is gone has nobody to tell: the signal comes back unsent.
         let (Ok(()) | Err(())) = self.0.send(());
     }
@@ -396,7 +396,7 @@ pub enum PortError {
 impl PortError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Refused(_) => "refused",
             Self::File { .. } => "io",

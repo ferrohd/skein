@@ -65,12 +65,6 @@ impl InvalidScenario {
     pub fn path(&self) -> &Path {
         &self.path
     }
-
-    /// What is wrong.
-    #[must_use]
-    pub const fn error(&self) -> &ScenarioError {
-        &self.error
-    }
 }
 
 /// A scenario error with its file and text, displayed one problem per line.

@@ -34,7 +34,7 @@ pub const CUT_SNR: Snr = Snr::from_db(-10);
 
 /// What the events do to one direction of a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Effect {
+pub(crate) enum Effect {
     /// Cut: it carries nothing.
     Cut,
     /// Its budget, with what the events add to it, if anything.
@@ -43,7 +43,7 @@ pub enum Effect {
 
 /// The links the events cut or degrade, and the receivers they jam, at one time.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Impairments {
+pub(crate) struct Impairments {
     links: BTreeMap<(Link, Band), LinkEffect>,
     /// The jammer's power at each jammed receiver.
     jams: BTreeMap<(NodeId, Band), Dbm>,
@@ -60,7 +60,7 @@ impl Impairments {
     /// What `timeline`'s events do at `t` from the start of the run: those at or before `t`, in
     /// its order.
     #[must_use]
-    pub fn at(timeline: &Timeline, t: Duration) -> Self {
+    pub(crate) fn at(timeline: &Timeline, t: Duration) -> Self {
         let mut now = Self::default();
         for event in timeline.iter().take_while(|event| event.at <= t) {
             match event.action {
@@ -109,7 +109,7 @@ impl Impairments {
 
     /// What they do to the direction `from` → `to` on `band`.
     #[must_use]
-    pub fn on(&self, band: Band, from: NodeId, to: NodeId) -> Effect {
+    pub(crate) fn on(&self, band: Band, from: NodeId, to: NodeId) -> Effect {
         let link = Link::new(from, to).and_then(|link| self.links.get(&(link, band)));
         let interference = self.jams.get(&(to, band)).copied();
         match link {

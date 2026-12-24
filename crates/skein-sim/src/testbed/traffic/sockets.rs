@@ -20,14 +20,14 @@ use crate::testbed::ports::{Datagram, Listener, PortError, Sockets};
 
 /// Sockets in the named namespaces under a directory, `/run/netns` on simhost.
 #[derive(Debug, Clone)]
-pub struct NetnsSockets {
+pub(crate) struct NetnsSockets {
     dir: PathBuf,
 }
 
 impl NetnsSockets {
     /// Sockets in the namespaces under `dir`.
     #[must_use]
-    pub fn new(dir: &Path) -> Self {
+    pub(crate) fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
         }
@@ -52,14 +52,14 @@ impl NetnsSockets {
 
 /// A UDP socket of [`NetnsSockets`].
 #[derive(Debug)]
-pub struct UdpDatagram {
+pub(crate) struct UdpDatagram {
     socket: UdpSocket,
     port: u16,
 }
 
 /// A TCP listener of [`NetnsSockets`].
 #[derive(Debug)]
-pub struct TcpListen {
+pub(crate) struct TcpListen {
     listener: TcpListener,
     port: u16,
 }

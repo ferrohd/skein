@@ -36,7 +36,7 @@ use super::values::{Attenuation, PositiveSeconds, Seconds};
     VariantArray,
 )]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub enum EventKind {
+pub(crate) enum EventKind {
     /// [`PowerChange::Down`].
     #[strum(to_string = "node_down")]
     NodeDown,
@@ -89,14 +89,14 @@ impl TextForm for EventKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
     /// When, from the start of the run.
-    pub at: Duration,
+    pub(crate) at: Duration,
     /// What.
-    pub action: Action,
+    pub(crate) action: Action,
 }
 
 /// What an event does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
+pub(crate) enum Action {
     /// A node's power: `node_down`, `node_up`, `crash`, `reboot`.
     Power {
         /// The node.
@@ -149,7 +149,7 @@ pub enum Action {
 
 /// How long a jammer lasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JamLength {
+pub(crate) enum JamLength {
     /// This long, more than no time.
     For(PositiveSeconds),
     /// Until the run ends.
@@ -159,7 +159,7 @@ pub enum JamLength {
 impl JamLength {
     /// The end of a jammer that starts at `start`; `None`: the end of the run.
     #[must_use]
-    pub const fn end(self, start: Duration) -> Option<Duration> {
+    pub(crate) const fn end(self, start: Duration) -> Option<Duration> {
         match self {
             Self::For(length) => Some(start.saturating_add(length.get())),
             Self::UntilTheEnd => None,
@@ -170,7 +170,7 @@ impl JamLength {
 impl Action {
     /// The event's kind.
     #[must_use]
-    pub const fn kind(&self) -> EventKind {
+    pub(crate) const fn kind(&self) -> EventKind {
         match self {
             Self::Power { change, .. } => match change {
                 PowerChange::Down => EventKind::NodeDown,
@@ -287,7 +287,7 @@ impl<I> From<Sorted<I>> for Timeline {
 
 /// Two different nodes, in ID order: a link is the same from either end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Link {
+pub(crate) struct Link {
     low: NodeId,
     high: NodeId,
 }
@@ -295,7 +295,7 @@ pub struct Link {
 impl Link {
     /// The link between `a` and `b`; `None` if they are the same node.
     #[must_use]
-    pub fn new(a: NodeId, b: NodeId) -> Option<Self> {
+    pub(crate) fn new(a: NodeId, b: NodeId) -> Option<Self> {
         match a.cmp(&b) {
             std::cmp::Ordering::Less => Some(Self { low: a, high: b }),
             std::cmp::Ordering::Greater => Some(Self { low: b, high: a }),
@@ -305,7 +305,7 @@ impl Link {
 
     /// Its two nodes, lower ID first.
     #[must_use]
-    pub const fn nodes(self) -> [NodeId; 2] {
+    pub(crate) const fn nodes(self) -> [NodeId; 2] {
         [self.low, self.high]
     }
 }
@@ -319,7 +319,7 @@ impl fmt::Display for Link {
 /// The bands a link event acts on, as the scenario's check reads them: the band it names, or
 /// without `band` the bands both its nodes run (ADR-107), `mesh5` only between `ground` nodes (05).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OnBands {
+pub(crate) enum OnBands {
     /// Both bands: an event without `band` between two nodes that run both, a link dead or
     /// degraded as a whole (T3, T12).
     Both,
@@ -330,7 +330,7 @@ pub enum OnBands {
 
 impl OnBands {
     /// The bands.
-    pub fn bands(self) -> impl Iterator<Item = Band> {
+    pub(crate) fn bands(self) -> impl Iterator<Item = Band> {
         Band::VARIANTS
             .iter()
             .copied()
@@ -349,7 +349,7 @@ impl fmt::Display for OnBands {
 
 /// A change of a node's power.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PowerChange {
+pub(crate) enum PowerChange {
     /// Shut down cleanly.
     Down,
     /// Started.
@@ -362,7 +362,7 @@ pub enum PowerChange {
 
 /// A node's power during a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Power {
+pub(crate) enum Power {
     /// Running.
     Running,
     /// Shut down.
@@ -384,7 +384,7 @@ impl fmt::Display for Power {
 impl Power {
     /// The state after `change`; `None` when the change cannot happen in this state.
     #[must_use]
-    pub const fn after(self, change: PowerChange) -> Option<Self> {
+    pub(crate) const fn after(self, change: PowerChange) -> Option<Self> {
         match (self, change) {
             (Self::Running, PowerChange::Down) => Some(Self::Down),
             (Self::Running, PowerChange::Crash) => Some(Self::Crashed),
@@ -401,7 +401,7 @@ impl Power {
 
 /// A change of a gateway's WAN.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UplinkChange {
+pub(crate) enum UplinkChange {
     /// Carrier lost (the cable pulled).
     Down,
     /// Back: carrier and the ping targets.
@@ -412,7 +412,7 @@ pub enum UplinkChange {
 
 /// A gateway's WAN during a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Uplink {
+pub(crate) enum Uplink {
     /// Working.
     Up,
     /// No carrier.
@@ -434,7 +434,7 @@ impl fmt::Display for Uplink {
 impl Uplink {
     /// The state after `change`; `None` when the change cannot happen in this state.
     #[must_use]
-    pub const fn after(self, change: UplinkChange) -> Option<Self> {
+    pub(crate) const fn after(self, change: UplinkChange) -> Option<Self> {
         match (self, change) {
             (Self::Up | Self::Unreachable, UplinkChange::Down) => Some(Self::Down),
             (Self::Up, UplinkChange::Unreachable) => Some(Self::Unreachable),
@@ -448,7 +448,7 @@ impl Uplink {
 
 /// A change of an EUD's link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EudChange {
+pub(crate) enum EudChange {
     /// Plugged in.
     Attach,
     /// Unplugged.
@@ -458,7 +458,7 @@ pub enum EudChange {
 impl EudLink {
     /// The state after `change`; `None` when the change cannot happen in this state.
     #[must_use]
-    pub const fn after(self, change: EudChange) -> Option<Self> {
+    pub(crate) const fn after(self, change: EudChange) -> Option<Self> {
         match (self, change) {
             (Self::Detached, EudChange::Attach) => Some(Self::Attached),
             (Self::Attached, EudChange::Detach) => Some(Self::Detached),
@@ -469,7 +469,7 @@ impl EudLink {
 
 /// A change of a link on a band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkChange {
+pub(crate) enum LinkChange {
     /// Cut: the stations lose each other.
     Cut,
     /// Back to what propagation gives.
@@ -493,7 +493,7 @@ impl LinkChange {
 
 /// A link on a band during a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkState {
+pub(crate) enum LinkState {
     /// As propagation gives it.
     Normal,
     /// Cut.
@@ -515,7 +515,7 @@ impl fmt::Display for LinkState {
 impl LinkState {
     /// The state after `change`; `None` when the change cannot happen in this state.
     #[must_use]
-    pub const fn after(self, change: LinkChange) -> Option<Self> {
+    pub(crate) const fn after(self, change: LinkChange) -> Option<Self> {
         match (self, change) {
             (Self::Normal | Self::Degraded, LinkChange::Cut) => Some(Self::Cut),
             (Self::Normal | Self::Degraded, LinkChange::Degrade(_)) => Some(Self::Degraded),
@@ -589,8 +589,7 @@ impl Event {
     /// The event of an `[[events]]` table. A link event's targets are read against `nodes`, the
     /// `[[nodes]]`, once: its two nodes are two of them, and its bands are the one it names, which
     /// both run, or without `band` the bands both run ([`OnBands`]). The timeline's check, the
-    /// links' [`Impairments`](crate::link::Impairments) and the testbed take those bands as they
-    /// are.
+    /// links' `Impairments` and the testbed take those bands as they are.
     pub(super) fn read(
         raw: RawEvent,
         nodes: &BTreeMap<NodeId, Capabilities>,
@@ -724,7 +723,7 @@ pub(super) struct Capabilities {
 
 /// Why an event cannot happen where and when the scenario puts it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum EventProblem {
+pub(crate) enum EventProblem {
     /// At or after the end of the run: it never happens.
     #[error("at {} s, not before the end of the run ({} s)", at.as_secs_f64(), end.as_secs_f64())]
     AfterTheEnd {
@@ -818,9 +817,10 @@ pub enum EventProblem {
 }
 
 impl EventProblem {
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::AfterTheEnd { .. } => "event-after-the-end",
             Self::NotANode(_) => "not-a-node",

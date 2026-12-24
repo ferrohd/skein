@@ -27,7 +27,7 @@ use super::plan::Netns;
 use super::ports::{FileAction, Namespaces, PortError};
 
 /// Where named namespaces are, as `ip netns` keeps them.
-pub const NETNS_DIR: &str = "/run/netns";
+pub(crate) const NETNS_DIR: &str = "/run/netns";
 
 /// The calling thread's own network namespace.
 const THREAD_NETNS: &str = "/proc/thread-self/ns/net";
@@ -41,7 +41,7 @@ fn path(dir: &Path, netns: Netns) -> PathBuf {
 /// the kernel takes to move a radio or an interface into it, or to enter it. Only
 /// [`NetnsFiles`]'s [`Namespaces::add`] makes one, and only [`Namespaces::delete`] takes it.
 #[derive(Debug)]
-pub struct NetnsFd {
+pub(crate) struct NetnsFd {
     netns: Netns,
     fd: OwnedFd,
 }
@@ -49,7 +49,7 @@ pub struct NetnsFd {
 impl NetnsFd {
     /// The namespace.
     #[must_use]
-    pub const fn netns(&self) -> Netns {
+    pub(crate) const fn netns(&self) -> Netns {
         self.netns
     }
 
@@ -78,14 +78,14 @@ impl AsFd for NetnsFd {
 
 /// The namespaces port: namespace files in a directory, [`NETNS_DIR`] on simhost.
 #[derive(Debug, Clone)]
-pub struct NetnsFiles {
+pub(crate) struct NetnsFiles {
     dir: PathBuf,
 }
 
 impl NetnsFiles {
     /// Namespaces in `dir`.
     #[must_use]
-    pub fn new(dir: &Path) -> Self {
+    pub(crate) fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_owned(),
         }

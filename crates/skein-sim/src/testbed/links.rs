@@ -26,7 +26,7 @@ use super::ports::{Links, NetlinkSocket, PortError};
 
 /// The links port over rtnetlink.
 #[derive(Debug)]
-pub struct Rtnl {
+pub(crate) struct Rtnl {
     handle: rtnetlink::Handle,
     connection: JoinHandle<()>,
 }
@@ -36,7 +36,7 @@ impl Rtnl {
     ///
     /// # Errors
     /// [`PortError::Socket`] if the socket cannot be opened.
-    pub fn connect() -> Result<Self, PortError> {
+    pub(crate) fn connect() -> Result<Self, PortError> {
         let (connection, handle, _) =
             rtnetlink::new_connection().map_err(|e| PortError::Socket(NetlinkSocket::Route, e))?;
         Ok(Self {

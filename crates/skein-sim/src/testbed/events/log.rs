@@ -173,7 +173,7 @@ impl Record for EventRow {
 
 /// The run's `events.csv`, open, and its writer's thread.
 #[derive(Debug)]
-pub struct EventLog {
+pub(crate) struct EventLog {
     sink: Sink<EventRow>,
     writer: Option<Writer>,
 }
@@ -183,7 +183,7 @@ impl EventLog {
     ///
     /// # Errors
     /// [`EventLogError::Rows`] if the file cannot be made or its thread cannot start.
-    pub fn start(path: &Path) -> Result<Self, EventLogError> {
+    pub(crate) fn start(path: &Path) -> Result<Self, EventLogError> {
         let spec = FileSpec {
             path: path.to_owned(),
             columns: &COLUMNS,
@@ -222,7 +222,7 @@ impl EventLog {
     ///
     /// # Errors
     /// [`EventLogError`] if the rows could not all be written.
-    pub async fn close(self) -> Result<(), EventLogError> {
+    pub(crate) async fn close(self) -> Result<(), EventLogError> {
         let Self { sink, writer } = self;
         // The writer ends once its sink is gone.
         drop(sink);
@@ -258,7 +258,7 @@ pub enum EventLogError {
 impl EventLogError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Rows(e) => e.kind(),
             Self::Task(_) => "task",

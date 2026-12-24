@@ -41,7 +41,7 @@ const UNIFORM_STEP: f64 = 1.0 / 9_007_199_254_740_992.0;
 /// What a stream is for, with what it concerns: each purpose has its own streams, keyed by parts of
 /// its own type, so adding one never shifts another's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Purpose {
+pub(crate) enum Purpose {
     /// A link's shadowing draw (ADR-101): its two nodes, lower ID first (item 5).
     Shadowing(Link),
     /// A node's random place in its group's area (ADR-104 item 3): its ID.
@@ -55,7 +55,7 @@ pub enum Purpose {
     Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
 )]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub enum PurposeKind {
+pub(crate) enum PurposeKind {
     /// [`Purpose::Shadowing`].
     #[strum(to_string = "shadowing")]
     Shadowing,
@@ -74,7 +74,7 @@ impl TextForm for PurposeKind {
 impl Purpose {
     /// Which purpose it is.
     #[must_use]
-    pub const fn kind(self) -> PurposeKind {
+    pub(crate) const fn kind(self) -> PurposeKind {
         match self {
             Self::Shadowing(_) => PurposeKind::Shadowing,
             Self::Placement(_) => PurposeKind::Placement,
@@ -111,12 +111,12 @@ impl AsRef<[u8]> for KeyParts {
 
 /// The random numbers of one purpose and one thing it concerns.
 #[derive(Debug)]
-pub struct Stream(Keystream);
+pub(crate) struct Stream(Keystream);
 
 impl Stream {
     /// The stream of `purpose` in the run of `seed`.
     #[must_use]
-    pub fn new(seed: Seed, purpose: Purpose) -> Self {
+    pub(crate) fn new(seed: Seed, purpose: Purpose) -> Self {
         let tag: &'static str = purpose.kind().into();
         let key: [u8; 32] = Sha256::new()
             .chain_update(DOMAIN)
@@ -131,19 +131,19 @@ impl Stream {
     }
 
     /// The next keystream word.
-    pub fn next_word(&mut self) -> u32 {
+    pub(crate) fn next_word(&mut self) -> u32 {
         self.0.next_word()
     }
 
     /// A uniform number in [0, 1), a multiple of 2^−53: exact in any `f64` arithmetic.
-    pub fn uniform(&mut self) -> f64 {
+    pub(crate) fn uniform(&mut self) -> f64 {
         let high = f64::from(self.next_word() >> HIGH_BITS_SHIFT);
         let low = f64::from(self.next_word());
         (high * WORD_SPAN + low) * UNIFORM_STEP
     }
 
     /// A standard normal number (mean 0, standard deviation 1).
-    pub fn standard_normal(&mut self) -> f64 {
+    pub(crate) fn standard_normal(&mut self) -> f64 {
         // 1 − u₁ is in (0, 1], so the logarithm is finite.
         let radius = (-2.0 * (1.0 - self.uniform()).ln()).sqrt();
         radius * (TAU * self.uniform()).cos()

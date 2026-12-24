@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// The lock file on simhost.
-pub const LOCK_FILE: &str = "/run/skein-sim/lock";
+pub(crate) const LOCK_FILE: &str = "/run/skein-sim/lock";
 
 /// The lock of a run, held until dropped.
 #[derive(Debug)]
 #[must_use = "the lock is released when dropped"]
-pub struct RunLock {
+pub(crate) struct RunLock {
     _file: File,
 }
 
@@ -26,7 +26,7 @@ impl RunLock {
     /// # Errors
     /// [`LockError::Held`] if another process holds it, [`LockError::Io`] if the file cannot be
     /// opened or locked.
-    pub fn acquire(path: &Path) -> Result<Self, LockError> {
+    pub(crate) fn acquire(path: &Path) -> Result<Self, LockError> {
         let failed = |source| LockError::Io {
             path: path.to_owned(),
             source,
@@ -68,7 +68,7 @@ pub enum LockError {
 impl LockError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Held(_) => "run-active",
             Self::Io { .. } => "lock-io",

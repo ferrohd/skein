@@ -6,8 +6,7 @@
 //! time from the run's t = 0:
 //! - **link events and jammers:** the links they change are set at once, at the event's time, not
 //!   at the next tick; a jammer's end is a cue of its own. What they do is part of the link plan
-//!   ([`Impairments`](crate::link::Impairments)), so events at t = 0 are already in the links set
-//!   before the boot;
+//!   (`Impairments`), so events at t = 0 are already in the links set before the boot;
 //! - **`eud_attach`, `eud_detach`:** the EUD's end of its link up or down, so the node's EUD port
 //!   gets or loses its carrier, as when the EUD was plugged in at the start;
 //! - **a node's power** ([`Step`], ADR-108): off, the node leaves the air (its links cut, its EUD
@@ -55,7 +54,8 @@ use crate::scenario::{
     Action, EudChange, EudLink, Event, EventKind, JamLength, PowerChange, Timeline,
 };
 
-pub use self::log::{EventLog, EventLogError};
+pub(crate) use self::log::EventLog;
+pub use self::log::EventLogError;
 use self::log::{EventRow, Note};
 
 mod log;
@@ -63,21 +63,21 @@ mod log;
 /// What the events act on besides the medium: the radios, the EUD links, the radar, the
 /// containers, and the testbed's namespaces and nodes.
 #[derive(Debug)]
-pub struct Targets<'a, R, L, D, C: Containers> {
+pub(crate) struct Targets<'a, R, L, D, C: Containers> {
     /// The radios.
-    pub radios: &'a R,
+    pub(crate) radios: &'a R,
     /// The EUD links and the nodes' namespaces.
-    pub links: &'a L,
+    pub(crate) links: &'a L,
     /// The radios' radar.
-    pub radar: &'a mut D,
+    pub(crate) radar: &'a mut D,
     /// The containers.
-    pub containers: &'a C,
+    pub(crate) containers: &'a C,
     /// Each node's prepared container.
-    pub prepared: &'a [(NodeId, C::Prepared)],
+    pub(crate) prepared: &'a [(NodeId, C::Prepared)],
     /// The testbed's namespaces.
-    pub namespaces: &'a [NetnsFd],
+    pub(crate) namespaces: &'a [NetnsFd],
     /// The nodes, in ID order.
-    pub nodes: &'a [NodeBed],
+    pub(crate) nodes: &'a [NodeBed],
 }
 
 /// A step of an event that takes its turn on its node (ADR-108).
@@ -209,7 +209,7 @@ fn cues(timeline: &Timeline) -> Vec<Cue> {
 ///
 /// # Errors
 /// [`PlayError`]: the first link update, event or row that fails.
-pub async fn play<A, R, L, D, C>(
+pub(crate) async fn play<A, R, L, D, C>(
     air: &mut A,
     links: &mut LinkUpdates,
     timeline: &Timeline,
@@ -660,7 +660,7 @@ pub enum PlayError {
 impl PlayError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Links(_) => "links-failed",
             Self::NotInTheTestbed(_) => "event-target-missing",

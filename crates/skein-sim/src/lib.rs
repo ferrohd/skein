@@ -8,11 +8,11 @@
 //! track (ADR-103) and the `node.toml` the testbed writes for it (ADR-090). The [`testbed`] builds a
 //! run on simhost: each node's network namespace with its radios and EUD link (ADR-093). [`link`]
 //! gives what each node receives from each other on a band (ADR-101), with the run's seeded
-//! [`random`] numbers.
+//! random numbers.
 
 pub mod link;
 pub mod mobility;
 pub mod output;
-pub mod random;
+mod random;
 pub mod scenario;
 pub mod testbed;

@@ -16,7 +16,7 @@ use thiserror::Error;
 /// The bytes of a CCMP-128 temporal key.
 const KEY_BYTES: usize = 16;
 /// The CCMP header (12.5.3.2): PN0, PN1, a reserved byte, the Key ID octet, PN2 to PN5.
-pub const CCMP_HEADER: usize = 8;
+pub(crate) const CCMP_HEADER: usize = 8;
 /// The Key ID octet's Ext IV bit, set in every CCMP header (12.5.3.2).
 const EXT_IV: u8 = 1 << 5;
 /// The Key ID's shift in its octet.
@@ -30,7 +30,7 @@ const FIRST_COUNTER: u16 = 1;
 /// A CCMP-128 temporal key. It is never printed: its `Debug` is redacted, and it has no `Display`
 /// or `Serialize`.
 #[derive(Clone, PartialEq, Eq)]
-pub struct TemporalKey([u8; KEY_BYTES]);
+pub(crate) struct TemporalKey([u8; KEY_BYTES]);
 
 impl fmt::Debug for TemporalKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -41,7 +41,7 @@ impl fmt::Debug for TemporalKey {
 /// Text that is no CCMP-128 key in hex. It holds the text's length only, never the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("{length} characters, not 16 bytes in hex")]
-pub struct NotAKey {
+pub(crate) struct NotAKey {
     length: usize,
 }
 
@@ -51,7 +51,7 @@ impl TemporalKey {
     ///
     /// # Errors
     /// [`NotAKey`] for anything but 32 hex digits.
-    pub fn from_hex(text: &str) -> Result<Self, NotAKey> {
+    pub(crate) fn from_hex(text: &str) -> Result<Self, NotAKey> {
         let digits = text.trim_end_matches('\n');
         let not_a_key = NotAKey {
             length: digits.len(),
@@ -75,7 +75,7 @@ impl TemporalKey {
 
 /// A key's ID: the CCMP header's Key ID, mac80211's `keyidx`; 0 to 3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct KeyId(u8);
+pub(crate) struct KeyId(u8);
 
 impl KeyId {
     /// The highest Key ID: the field has 2 bits.
@@ -83,7 +83,7 @@ impl KeyId {
 
     /// Key ID `id`; `None` past 3, as an IGTK's 4 and 5 (12.6.1.1.9).
     #[must_use]
-    pub const fn new(id: u8) -> Option<Self> {
+    pub(crate) const fn new(id: u8) -> Option<Self> {
         if id <= Self::MAX {
             Some(Self(id))
         } else {
@@ -94,24 +94,24 @@ impl KeyId {
 
 /// A frame's CCMP header: its key's ID and its packet number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CcmpHeader {
+pub(crate) struct CcmpHeader {
     /// The key's ID.
-    pub key_id: KeyId,
+    pub(crate) key_id: KeyId,
     /// The packet number: 48 bits.
-    pub pn: u64,
+    pub(crate) pn: u64,
 }
 
 /// Bytes that are no CCMP header: too few, or without the Ext IV bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("no CCMP header")]
-pub struct NoCcmpHeader;
+pub(crate) struct NoCcmpHeader;
 
 impl CcmpHeader {
     /// The CCMP header that `bytes` start with.
     ///
     /// # Errors
     /// [`NoCcmpHeader`] for fewer than 8 bytes, or a Key ID octet without its Ext IV bit.
-    pub fn parse(bytes: &[u8]) -> Result<Self, NoCcmpHeader> {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, NoCcmpHeader> {
         let Some(&[pn0, pn1, _, key_id, pn2, pn3, pn4, pn5]) = bytes.first_chunk::<CCMP_HEADER>()
         else {
             return Err(NoCcmpHeader);
@@ -130,26 +130,26 @@ impl CcmpHeader {
 /// What a frame's nonce is made of (12.5.3.3.4): its priority, its transmitter (its second
 /// address) and its packet number. A data frame's Nonce Flags have the priority alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Nonce {
+pub(crate) struct Nonce {
     /// The priority: a `QoS` data frame's TID, else 0.
-    pub priority: Priority,
+    pub(crate) priority: Priority,
     /// The transmitter.
-    pub transmitter: MacAddress,
+    pub(crate) transmitter: MacAddress,
     /// The packet number.
-    pub pn: u64,
+    pub(crate) pn: u64,
 }
 
 /// A frame's priority in its nonce: a `QoS` data frame's TID (4 bits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Priority(u8);
+pub(crate) struct Priority(u8);
 
 impl Priority {
     /// A frame without `QoS`: 0.
-    pub const NONE: Self = Self(0);
+    pub(crate) const NONE: Self = Self(0);
 
     /// The TID in the first byte of a `QoS` Control field (9.2.4.5.2).
     #[must_use]
-    pub const fn of_qos_control(first: u8) -> Self {
+    pub(crate) const fn of_qos_control(first: u8) -> Self {
         Self(first & 0x0f)
     }
 }
@@ -157,7 +157,7 @@ impl Priority {
 /// The plaintext of `ciphertext`, the start of a frame's data after its CCMP header, sent with
 /// `nonce` under `key`. Bytes of the MIC decrypt to nothing that means anything.
 #[must_use]
-pub fn decrypt(key: &TemporalKey, nonce: Nonce, ciphertext: &[u8]) -> Vec<u8> {
+pub(crate) fn decrypt(key: &TemporalKey, nonce: Nonce, ciphertext: &[u8]) -> Vec<u8> {
     // The counter block (12.5.3.3.4): Flags; the nonce, of the priority, A2 and the PN's 6 bytes
     // (PN5 first); the counter.
     let mut counter = [0; 16];
