@@ -261,9 +261,9 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
   2412 MHz, 5 GHz ones included, until a position update after its first frame.
 - **The socket** is `/var/run/wmediumd.sock`, fixed at build time and reachable by root only, so one wmediumd runs per
   simhost. SIGINT removes it; after SIGTERM the next start replaces it.
-- **Frame records** (S2.12a, ADR-112): with Skein's `-f PATH`, wmediumd sends a record of each frame it queues to the
-  Unix datagram socket `PATH`, without waiting: when the frame starts on the medium, each rate tried with its tries and
-  TXTIME, whether it was acknowledged, and its first 256 bytes. A reader that falls behind loses records, counted in
+- **Frame records** (S2.12a, ADR-112, ADR-113): with Skein's `-f PATH`, wmediumd sends a record of each frame it
+  queues to the Unix datagram socket `PATH`, without waiting: when the frame starts on the medium, each rate tried with
+  its tries and TXTIME, whether it was acknowledged, and its first 512 bytes. A reader that falls behind loses records, counted in
   the next record of the band. simhost's unit sends them to `/run/wmediumd/frames.sock`, which skein-sim binds for a
   run.
 - **Registration with hwsim.** When the registration ends, hwsim falls back to its perfect medium and logs "switching to
@@ -470,11 +470,18 @@ On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`,
 
   A node off or booting gives no rows; a dump that fails is skipped, counted, and logged once a minute. No survey:
   hwsim's is invented; the channel's busy time comes from the airtime accounting (`channel.csv`).
-  - `airtime.csv`: each frame's airtime (ADR-112) each second, per band, transmitting node and category (`beacon`,
-    `peering`, `management`, `group-data`, `unicast-data`, `other`; batman-adv's packets with S2.12b): frames, tries,
-    bytes, airtime in µs. A frame's airtime is each try's PPDU (802.11's TXTIME of the frame and its FCS) and, if
-    acknowledged, a SIFS and the ACK at the control response rate; medium access is not counted.
-  - `channel.csv`: each band each second: frames, busy µs and share, and the frames not accounted (`missed`).
+  - `airtime.csv`: each frame's airtime (ADR-112) each second, per band, transmitting node and category: frames,
+    tries, bytes, airtime in µs. A frame's airtime is each try's PPDU (802.11's TXTIME of the frame and its FCS) and,
+    if acknowledged, a SIFS and the ACK at the control response rate; medium access is not counted.
+    - **From the 802.11 header:** `beacon`, `peering`, `management`, `other` (control frames, data frames without
+      data).
+    - **From what a data frame carries** (ADR-113), decrypted with its transmitter's keys from mac80211's debugfs:
+      `elp`, `elp-probe`, `ogm`, `gossip` (in any batman-adv packet), `flood` (each send of a batman-adv broadcast),
+      `multicast` (the multicast packet type, or a unicast copy), `data`, `batman-other`, `non-batman` and
+      `undecrypted`.
+  - `channel.csv`: each band each second: frames, busy µs and share, the control traffic's µs and share (REQ-NET-06:
+    beacons and peering, ELP and its probes, OGMs, gossip), the floods' µs and share beside it, and the frames not
+    accounted (`missed`).
 
   wmediumd sends skein-sim a record of each frame it queues (Skein's patch 0006): when it starts on the medium, each
   rate tried with its tries, whether it was acknowledged, and its first bytes. A frame counts in the second it starts
@@ -501,7 +508,7 @@ Levels: Unit, CI (Nix evaluation), VM (NixOS VM test), Sim, WPR (x86 RF bench), 
 | T8 | Profile invariants | CI | Nix assertions reject every invalid profile and default (all A-checks with a build part, `nix/tests/regulatory`); the runtime validator applies the same rules where both check a value (A6 and A16 on Nix defaults vs `node.toml`, mounting rules); the shipped `profiles.json` parses in Rust (fixture kept equal to the Nix output) (ADR-076) | 100 % |
 | T9 | ATAK Vx interop | WPR, Bench | audio both ways between Vx and pttd/Mumble; bench capture of Vx (V-PTT-1) | intelligible both ways; receiver tolerant (PT ignored, Opus TOC read at 48 kHz) |
 | T10 | Boot to mesh-up | Bench | seconds from power to first batman neighbour (`mesh24`); `mesh5` up after CAC reported separately | measured (v2 target < 20 s, excluding the 60 s CAC) |
-| T11 | Control overhead | Sim, WPR, Bench | airtime share per band of beacons, ELP (broadcast + unicast probes), OGMs, peering frames, 3× rebroadcast of flooded frames, gossip; vs N and K | ≤ 10 % per band at typical density (K ≤ 8 in mutual range); ≤ 20 % in the dense case (K = 20, N = 50) (REQ-NET-06). Dense-case estimate is 22–32 %; if confirmed, levers: adaptive ELP 2–3 s, `beacon_int` 1000 TU, `max_peer_links` 8 |
+| T11 | Control overhead | Sim, WPR, Bench | airtime share per band of beacons, ELP (broadcast + unicast probes), OGMs, peering frames, gossip; beside it, the 3× rebroadcast of flooded frames (ADR-113); vs N and K | ≤ 10 % per band at typical density (K ≤ 8 in mutual range); ≤ 20 % in the dense case (K = 20, N = 50) (REQ-NET-06). Dense-case estimate is 22–32 %; if confirmed, levers: adaptive ELP 2–3 s, `beacon_int` 1000 TU, `max_peer_links` 8 |
 | T12 | Failover matrix | Sim, WPR, Bench | reroute time p50/p95, route flaps, loops for {stock, fast-repair, fast-repair + linkd} × {dead link, degraded link, node crash} | fast-repair dead-link p95 ≤ 1.5 s (REQ-NET-07) and beats stock; no routing loops |
 | T13 | QoS under saturation | VM, Sim, WPR, Bench | voice latency/jitter with video + bulk saturating; UP/WMM AC per hop from captures; EUD DSCP rewrite | voice ≤ 400 ms; voice (CS6) in AC_VO on every hop; SA (AF41) → AC_VI, video (CS3) → AC_BE, bulk (CS1) → AC_BK (V-NET-6); AC of batman control frames on air recorded (V-NET-13) |
 | T14 | — | — | — | **Removed in Rev 2** (was: EU HaLow duty cycle; HaLow dropped, ADR-037). ID not reused. |
@@ -537,7 +544,7 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 | `sim-events` | skein-sim plays a 2-node scenario's events, each at its time and logged: a degradation lowers both directions by its attenuation and a jammer only the links into its node (station signals as `check --links --at` gives them); an EUD unplugged and plugged in (the node's EUD port loses and gets its carrier); the uplink placeholders; a cut stops ping, its restore brings it back; radar after the CAC is detected by the node's wpa_supplicant, and not by its neighbour, whose wiphy keeps the channel available; the run's `events.csv` holds each event as played and the jammer's end, and its metrics hold the stations' signals as the budget gives them through the degradation and the jammer, the peer unheard through the cut and heard again after it, and the radar's node on another channel (S2.09a, S2.11, ADR-107, ADR-109, ADR-111) | — (the simulator) |
 | `sim-power` | skein-sim plays a 3-node scenario's power events, each logged with when its node went off and came on the air: a crash kills the container's processes at once and it stays down; a power-off leaves no radio and no interface but the loopback and the EUD port, down, so the EUD loses its carrier; a `node_down` is a clean stop; a `node_up` makes new wiphys and its neighbours reach the node again; a reboot is a new instance; a node on again joins on `mesh5` only after a CAC of its own, and its neighbours reach it again; `events.csv` gives each power event the times its log line gives, and a node off gives no metrics (S2.09b, S2.11, ADR-108, ADR-109, ADR-111) | — (the simulator) |
 | `sim-traffic` | skein-sim runs a 2-node scenario's flows between the EUDs, each at 10.73.N.100/16, and writes the run's directory: the scenario, its record and a file per measured flow; a probe sends 50 datagrams a second, each with a row, and a link cut shows as a gap of at least the cut in its arrivals; TCP bulk connects, carries bytes each second and closes with its window; UDP bulk sends its rate in its datagrams, most received while TCP fills the link the other way; a CoT flow is a placeholder until S2.10b (S2.10a, ADR-110) | T3 (probe gaps) |
-| `sim-airtime` | skein-sim accounts two idle nodes' frames from wmediumd's records into `airtime.csv` and `channel.csv`: per node and band, beacons at least every 200 TU, each at the multicast rate (24 Mb/s) for the airtime of its length worked out by hand; batman-adv's ELP and OGM broadcasts as group data and its ELP probes as unicast data, as the node's intervals give them; each band's busy time the sum of its frames' airtime, exact; nothing missed, no TXTIME other than wmediumd's (S2.12a, ADR-112) | T11 (partly) |
+| `sim-airtime` | skein-sim accounts two nodes' frames from wmediumd's records into `airtime.csv` and `channel.csv`, each data frame decrypted with its transmitter's keys: idle, per node and band, beacons at least every 200 TU, ELP, its 262-byte probes and OGMs as the node's intervals give them, each beacon's and ELP's airtime at the multicast rate (24 Mb/s) worked out by hand; each broadcast ping flooded 3 times on each band by its originator alone; datagrams to the gossip's group and port as gossip, to a talkgroup as multicast (the multicast packet type, or unicast copies when too long for it); a probe flow as data; each band's busy, control and flood time the sum of its rows' airtime, exact; nothing undecrypted or missed, no TXTIME other than wmediumd's (S2.12a, S2.12b; ADR-112, ADR-113) | T11 (partly) |
 | `dhcp-isolation` | DHCP never crosses `bat0`, also with a batman gw client | T4 |
 | `ptt-loop` | synthetic audio across 3 nodes through the GStreamer pipeline; floor control | T5 (logic) |
 | `profiles` | Nix assertions on profile data and defaults, runtime validator of node settings, mounting rules (unset / `ground` / `uas`), allowed 5 GHz pairs and hashed selection, TX power formula, `feed_loss_db` cap (evaluation + unit, no VM needed) | T8, T28 |

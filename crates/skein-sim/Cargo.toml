@@ -15,8 +15,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aes.workspace = true
 clap.workspace = true
 csv.workspace = true
+ctr.workspace = true
 futures.workspace = true
 genetlink.workspace = true
 geojson.workspace = true

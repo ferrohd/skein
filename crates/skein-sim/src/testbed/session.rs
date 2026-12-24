@@ -21,6 +21,7 @@ use thiserror::Error;
 use tokio::time::Instant;
 use tracing::{error, info};
 
+use super::airtime::keys::DebugfsKeys;
 use super::airtime::{self, AirtimeError, ThreadedAirtime, WMEDIUMD_FRAMES};
 use super::containers::{ContainerPaths, NodeContainers};
 use super::events::{EventLog, EventLogError, PlayError};
@@ -58,7 +59,7 @@ pub struct Paths {
     pub node_system: PathBuf,
     /// The containers' files.
     pub containers: ContainerPaths,
-    /// Where debugfs is mounted, with hwsim's radar triggers.
+    /// Where debugfs is mounted, with hwsim's radar triggers and mac80211's keys.
     pub debugfs: PathBuf,
     /// The socket wmediumd sends its frame records to.
     pub wmediumd_frames: PathBuf,
@@ -301,7 +302,8 @@ pub async fn run(
     dir: RunDir,
 ) -> Result<Ending, RunError> {
     let basic = airtime::basic_rates(plan.links().basic_rates()).map_err(RunError::Airtime)?;
-    let airtime = ThreadedAirtime::new(&paths.wmediumd_frames, dir.clone(), basic);
+    let keys = DebugfsKeys::new(&paths.debugfs);
+    let airtime = ThreadedAirtime::new(&paths.wmediumd_frames, dir.clone(), basic, keys);
     let _lock = RunLock::acquire(&paths.lock)?;
     let systemd = connect().await?;
     let mut namespaces = NetnsFiles::new(&paths.netns);

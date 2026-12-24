@@ -1,0 +1,194 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of CCMP's counter mode against IEEE 802.11's test vector and the independent reference's
+//! frames.
+
+use serde::Deserialize;
+
+use super::*;
+use crate::testbed::airtime::payload::{self, Body, DataFrame};
+use crate::testbed::airtime::record::MAX_PREFIX;
+
+fn bytes(hex: &str) -> Vec<u8> {
+    hex.split_whitespace()
+        .map(|pair| u8::from_str_radix(pair, 16).expect("hex"))
+        .collect()
+}
+
+/// IEEE Std 802.11-2012 M.6.4's CCMP test vector (802.11-2020 J.6.4, the same; hostap carries its
+/// inputs in `wlantest/test_vectors.c`): a data frame without `QoS` from 50:30:f1:84:44:08, its
+/// header, CCMP header, ciphertext and MIC.
+const VECTOR_KEY: &str = "c97c1f67ce371185514a8a19f2bdd52f";
+const VECTOR_FRAME: &str = "08 48 c3 2c 0f d2 e1 28 a5 7c 50 30 f1 84 44 08 ab ae a5 b8 fc ba 80 33 \
+                            0c e7 00 20 76 97 03 b5 \
+                            f3 d0 a2 fe 9a 3d bf 23 42 a6 43 e4 32 46 e8 0c 3c 04 d0 19 \
+                            78 45 ce 0b 16 f9 76 23";
+const VECTOR_PLAINTEXT: &str = "f8 ba 1a 55 d0 2f 85 ae 96 7b b6 2f b6 cd a8 eb 7e 78 a0 50";
+
+#[test]
+fn the_standards_vector_decrypts_to_its_plaintext_whole_or_its_first_bytes() {
+    let frame = bytes(VECTOR_FRAME);
+    let header = CcmpHeader::parse(frame.get(24..).expect("a CCMP header")).expect("parsed");
+    assert_eq!(
+        header,
+        CcmpHeader {
+            key_id: KeyId::new(0).expect("ID"),
+            pn: 0xb503_9776_e70c,
+        }
+    );
+    let key = TemporalKey::from_hex(VECTOR_KEY).expect("a key");
+    let nonce = Nonce {
+        priority: Priority::NONE,
+        transmitter: MacAddress::new([0x50, 0x30, 0xf1, 0x84, 0x44, 0x08]),
+        pn: header.pn,
+    };
+    let ciphertext = frame.get(32..52).expect("the ciphertext");
+    let plaintext = bytes(VECTOR_PLAINTEXT);
+    assert_eq!(decrypt(&key, nonce, ciphertext), plaintext);
+    // A record's first bytes: the keystream does not depend on what follows.
+    assert_eq!(
+        decrypt(&key, nonce, ciphertext.get(..5).expect("5 bytes")),
+        plaintext.get(..5).expect("5 bytes")
+    );
+    // Another transmitter, PN or priority is another keystream.
+    for (case, other) in [
+        (
+            "transmitter",
+            Nonce {
+                transmitter: MacAddress::new([0x50, 0x30, 0xf1, 0x84, 0x44, 0x09]),
+                ..nonce
+            },
+        ),
+        (
+            "PN",
+            Nonce {
+                pn: nonce.pn.saturating_add(1),
+                ..nonce
+            },
+        ),
+        (
+            "priority",
+            Nonce {
+                priority: Priority::of_qos_control(6),
+                ..nonce
+            },
+        ),
+    ] {
+        assert_ne!(decrypt(&key, other, ciphertext), plaintext, "{case}");
+    }
+}
+
+#[test]
+fn a_ccmp_header_has_ext_iv_and_its_key_id_in_the_fourth_byte() {
+    for (case, header, expected) in [
+        (
+            "key ID 1, PN 0x0191",
+            [0x91, 0x01, 0, 0x60, 0, 0, 0, 0],
+            Ok(CcmpHeader {
+                key_id: KeyId::new(1).expect("ID"),
+                pn: 0x0191,
+            }),
+        ),
+        (
+            "PN5 is the last byte and the highest",
+            [0, 0, 0, 0x20, 0, 0, 0, 0x80],
+            Ok(CcmpHeader {
+                key_id: KeyId::new(0).expect("ID"),
+                pn: 0x8000_0000_0000,
+            }),
+        ),
+        (
+            "no Ext IV: WEP's IV",
+            [1, 2, 3, 0x40, 0, 0, 0, 0],
+            Err(NoCcmpHeader),
+        ),
+    ] {
+        assert_eq!(CcmpHeader::parse(&header), expected, "{case}");
+    }
+    assert_eq!(
+        CcmpHeader::parse(&[0, 0, 0, 0x20]),
+        Err(NoCcmpHeader),
+        "short"
+    );
+}
+
+#[test]
+fn a_key_is_32_hex_digits_and_never_shown() {
+    let key = TemporalKey::from_hex("C97C1F67CE371185514A8A19F2BDD52F\n").expect("debugfs's text");
+    assert_eq!(key, TemporalKey::from_hex(VECTOR_KEY).expect("a key"));
+    assert_eq!(format!("{key:?}"), "TemporalKey(redacted)");
+    for (case, text) in [
+        ("short", "c97c1f67"),
+        ("a sign", "+97c1f67ce371185514a8a19f2bdd52f"),
+        ("not hex", "g97c1f67ce371185514a8a19f2bdd52f"),
+        ("a 32-byte key", &VECTOR_KEY.repeat(2)),
+    ] {
+        let refused = TemporalKey::from_hex(text).expect_err(case);
+        assert!(!refused.to_string().contains("97c1"), "{case}: {refused}");
+    }
+}
+
+#[test]
+fn key_ids_end_at_3() {
+    assert_eq!(KeyId::new(3), Some(KeyId(3)));
+    assert_eq!(KeyId::new(4), None, "an IGTK's");
+}
+
+/// `tools/ccmp-reference` (nix/fixtures.nix keeps it equal).
+const REFERENCE: &str = include_str!("../../../../tests/fixtures/ccmp-v1.json");
+
+#[derive(Debug, Deserialize)]
+struct Reference {
+    cases: Vec<ReferenceFrame>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReferenceFrame {
+    case: String,
+    key: String,
+    frame: String,
+    plaintext: String,
+}
+
+fn unhex(hex: &str) -> Vec<u8> {
+    hex.as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex"))
+        .collect()
+}
+
+#[test]
+fn the_references_frames_decrypt_to_their_plaintexts_from_a_records_first_512_bytes() {
+    let reference: Reference = serde_json::from_str(REFERENCE).expect("the reference's frames");
+    assert_eq!(reference.cases.len(), 7);
+    for ReferenceFrame {
+        case,
+        key,
+        frame,
+        plaintext,
+    } in reference.cases
+    {
+        let frame = unhex(&frame);
+        let prefix = &frame[..frame.len().min(MAX_PREFIX)];
+        let data = DataFrame::parse(prefix).expect(&case);
+        let Body::Protected { ccmp, ciphertext } = data.body else {
+            panic!("{case}: protected");
+        };
+        let nonce = Nonce {
+            priority: data.priority,
+            transmitter: data.transmitter,
+            pn: ccmp.pn,
+        };
+        let key = TemporalKey::from_hex(&key).expect("a key");
+        let decrypted = decrypt(&key, nonce, ciphertext);
+        // A whole frame's last 8 bytes are its MIC.
+        let plaintext = unhex(&plaintext);
+        let length = decrypted.len().min(plaintext.len());
+        assert_eq!(decrypted[..length], plaintext[..length], "{case}");
+        assert!(
+            payload::parse(&decrypted, data.msdus, data.mesh).is_ok(),
+            "{case}: its plaintext's check"
+        );
+    }
+}

@@ -13,7 +13,7 @@ fn node(n: u8) -> NodeId {
 }
 
 #[tokio::test]
-async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_busy_share() {
+async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
     let dir = tempfile::tempdir().expect("a directory");
     let (rows, writer) = start(dir.path()).expect("started");
     let second = Second {
@@ -28,7 +28,7 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_busy_share(
                 },
             ),
             (
-                (Band::Mesh5, None, Category::UnicastData),
+                (Band::Mesh5, None, Category::Flood),
                 Totals {
                     frames: 2,
                     tries: 3,
@@ -44,6 +44,8 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_busy_share(
                 Channel {
                     frames: 7,
                     busy: Duration::from_micros(2176),
+                    control: Duration::from_micros(1480),
+                    flood: Duration::from_micros(696),
                     missed: 1,
                 },
             ),
@@ -57,14 +59,14 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_busy_share(
     assert_eq!(
         read("airtime.csv"),
         "t_s,band,node,category,frames,tries,bytes,airtime_us\n\
-         12.000000,mesh5,,unicast-data,2,3,3000,696\n\
+         12.000000,mesh5,,flood,2,3,3000,696\n\
          12.000000,mesh5,1,beacon,5,5,1000,1480\n"
     );
     assert_eq!(
         read("channel.csv"),
-        "t_s,band,frames,busy_us,busy_pct,missed\n\
-         12.000000,mesh24,0,0,0.0000,0\n\
-         12.000000,mesh5,7,2176,0.2176,1\n"
+        "t_s,band,frames,busy_us,busy_pct,control_us,control_pct,flood_us,flood_pct,missed\n\
+         12.000000,mesh24,0,0,0.0000,0,0.0000,0,0.0000,0\n\
+         12.000000,mesh5,7,2176,0.2176,1480,0.1480,696,0.0696,1\n"
     );
 }
 

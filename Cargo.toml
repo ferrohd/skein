@@ -59,6 +59,10 @@ tempfile = "3.27.0"
 geojson = { version = "1.0.0", default-features = false }
 csv = "1.4.0"
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+# skein-sim's airtime (S2.12b, ADR-113): AES-128 in counter mode, for the first bytes of each
+# CCMP-protected frame.
+aes = { version = "0.9.4", default-features = false }
+ctr = { version = "0.10.1", default-features = false }
 
 # Lint policy (AGENTS.md "Rust"). Levels are `warn` so local work is not blocked; the checks deny every warning
 # (CARGO_BUILD_WARNINGS=deny). Per-item exceptions use `#[expect(lint, reason = "…")]`.

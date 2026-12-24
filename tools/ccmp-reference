@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Reference of CCMP-128 (IEEE 802.11-2020 12.5.3) for skein-sim's airtime accounting (ADR-113), and generator of
+its test frames.
+
+Independent of skein-sim's Rust code on purpose: AES-CCM is the `cryptography` package's (OpenSSL's), and the
+frames, nonces and AADs are built here from the standard (section numbers below refer to 802.11-2020) and from
+batman-adv's packet layouts (batadv_packet.h).
+
+It checks itself against the standard's CCMP test vector (802.11-2012 M.6.4, the same as 802.11-2020's), then prints,
+as JSON, protected mesh data frames of the headers skein-sim must read: QoS data with several TIDs, 3 and 4
+addresses, +HTC, an A-MSDU, PNs with every byte set, and frames longer than a record's 512 bytes. Each case: the
+key, the whole frame (header, CCMP header, ciphertext and MIC), and its plaintext. skein-sim decrypts each frame's
+first 512 bytes, as a record carries them (crates/skein-sim/tests/fixtures/ccmp-v1.json, nix/fixtures.nix).
+"""
+
+import json
+import struct
+
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM
+
+# Frame control (9.2.4.1): data type; QoS subtype bit; second byte's flags.
+DATA = 0x08
+QOS_DATA = 0x88
+TO_DS, FROM_DS, RETRY, POWER_MANAGEMENT, MORE_DATA, PROTECTED, ORDER = 0x01, 0x02, 0x08, 0x10, 0x20, 0x40, 0x80
+# QoS Control (9.2.4.5): A-MSDU Present, bit 7; Mesh Control Present, bit 8.
+AMSDU_PRESENT = 0x0080
+MESH_CONTROL_PRESENT = 0x0100
+MIC = 8
+
+
+def mac(text: str) -> bytes:
+    return bytes.fromhex(text.replace(":", ""))
+
+
+def frame(key: bytes, *, flags: int, a1: str, a2: str, a3: str, a4: str | None, qos: int | None, htc: bool,
+          pn: int, key_id: int, plaintext: bytes) -> bytes:
+    """A protected data frame (9.3.2.1, 12.5.3.2): its header, CCMP header, ciphertext and MIC."""
+    control = QOS_DATA if qos is not None else DATA
+    flags |= PROTECTED | (ORDER if htc else 0)
+    sequence = struct.pack("<H", 0x234 << 4 | 0)
+    header = bytes([control, flags]) + b"\x00\x00" + mac(a1) + mac(a2) + mac(a3) + sequence
+    if a4 is not None:
+        header += mac(a4)
+    if qos is not None:
+        header += struct.pack("<H", qos)
+    if htc:
+        header += b"\x01\x02\x03\x04"
+    pn_bytes = pn.to_bytes(6, "big")
+    priority = qos & 0x0F if qos is not None else 0
+    # The nonce (12.5.3.3.4): Nonce Flags (the priority; Management 0), A2, the PN from PN5.
+    nonce = bytes([priority]) + mac(a2) + pn_bytes
+    # The AAD (12.5.3.3.3): frame control with the subtype's bits 4-6, Retry, Power Management and More Data
+    # masked, Protected set, and +HTC/Order masked in a QoS data frame; A1-A3; sequence control with its sequence
+    # number masked; A4; QoS Control with its TID alone.
+    masked_flags = (flags & ~(RETRY | POWER_MANAGEMENT | MORE_DATA)) | PROTECTED
+    if qos is not None:
+        masked_flags &= ~ORDER
+    aad = bytes([control & ~0x70, masked_flags]) + mac(a1) + mac(a2) + mac(a3) + bytes([sequence[0] & 0x0F, 0])
+    if a4 is not None:
+        aad += mac(a4)
+    if qos is not None:
+        aad += bytes([priority, 0])
+    ccmp = bytes([pn_bytes[5], pn_bytes[4], 0, 0x20 | key_id << 6, pn_bytes[3], pn_bytes[2], pn_bytes[1],
+                  pn_bytes[0]])
+    return header + ccmp + AESCCM(key, tag_length=MIC).encrypt(nonce, plaintext, aad)
+
+
+def self_check() -> None:
+    """The standard's CCMP test vector (802.11-2012 M.6.4): a data frame without QoS, PN 0xB5039776E70C."""
+    key = bytes.fromhex("c97c1f67ce371185514a8a19f2bdd52f")
+    plaintext = bytes.fromhex("f8ba1a55d02f85ae967bb62fb6cda8eb7e78a050")
+    # Its header: 08 48 (Retry set), duration c3 2c, A1-A3, sequence control 80 33.
+    header = bytes.fromhex("0848c32c0fd2e128a57c5030f1844408abaea5b8fcba8033")
+    encrypted = bytes.fromhex(
+        "0848c32c0fd2e128a57c5030f1844408abaea5b8fcba8033"
+        "0ce70020769703b5"
+        "f3d0a2fe9a3dbf2342a643e43246e80c3c04d019"
+        "7845ce0b16f97623"
+    )
+    pn = 0xB5039776E70C
+    nonce = bytes([0]) + header[10:16] + pn.to_bytes(6, "big")
+    aad = bytes([header[0] & ~0x70, (header[1] & ~(RETRY | POWER_MANAGEMENT | MORE_DATA)) | PROTECTED])
+    aad += header[4:22] + bytes([header[22] & 0x0F, 0])
+    ciphertext = AESCCM(key, tag_length=MIC).encrypt(nonce, plaintext, aad)
+    assert header + encrypted[24:32] + ciphertext == encrypted, "the standard's CCMP vector"
+
+
+# --- plaintexts: Mesh Control (9.2.4.7.3), LLC/SNAP, batman-adv's packets (batadv_packet.h) ---
+SNAP = bytes([0xAA, 0xAA, 0x03, 0, 0, 0])
+BATMAN = 0x4305
+
+
+def mesh(extension: int, ethertype: int, body: bytes) -> bytes:
+    """An MSDU with Mesh Control (Address Extension Mode `extension`), LLC/SNAP and `ethertype`."""
+    return bytes([extension, 0x1F]) + struct.pack("<I", 7) + b"\x02" * 6 * extension + SNAP + struct.pack(
+        ">H", ethertype) + body
+
+
+def gossip_frame() -> bytes:
+    """IPv4 UDP to the gossip's group and port, 239.73.0.1:7373 (04 §9, §14), in its Ethernet frame."""
+    ip = bytes([0x45, 0xA0]) + struct.pack(">H", 128) + bytes([0, 0, 0x40, 0, 1, 17, 0, 0]) + bytes(
+        [10, 73, 1, 1, 239, 73, 0, 1])
+    udp = struct.pack(">HHHH", 40000, 7373, 108, 0)
+    return mac("01:00:5e:49:00:01") + mac("02:73:00:01:00:0f") + b"\x08\x00" + ip + udp + b"g" * 100
+
+
+def mcast(destinations: int, inner: bytes) -> bytes:
+    """A multicast packet with its tracker TVLV (type 7, version 1), padded for an even count."""
+    padding = 2 if destinations % 2 == 0 else 0
+    tracker = struct.pack(">H", destinations) + b"".join(
+        mac(f"02:73:00:{n:02x}:00:24") for n in range(2, destinations + 2)) + b"\x00" * padding
+    tvlv = bytes([7, 1]) + struct.pack(">H", len(tracker)) + tracker
+    return bytes([0x05, 15, 50, 0]) + struct.pack(">H", len(tvlv)) + tvlv + inner
+
+
+ELP = bytes([0x03, 15]) + mac("02:73:00:01:00:24") + struct.pack(">II", 7, 1000)
+UNICAST = bytes([0x40, 15, 50, 3]) + mac("02:73:00:04:00:24")
+DATA_FRAME = mac("02:73:00:04:00:0f") + mac("02:73:00:01:00:0f") + b"\x08\x00" + bytes(range(256)) * 6
+
+KEY = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+NODE1, NODE4, BROADCAST = "02:73:00:01:00:24", "02:73:00:04:00:24", "ff:ff:ff:ff:ff:ff"
+
+
+def cases() -> list[dict]:
+    group = {"flags": FROM_DS, "a1": BROADCAST, "a2": NODE1, "a3": NODE1, "a4": None, "htc": False, "key_id": 1}
+    unicast = {"flags": TO_DS | FROM_DS, "a1": NODE4, "a2": NODE1, "a3": NODE4, "a4": NODE1, "htc": False,
+               "key_id": 0}
+    out = []
+    for name, header, qos, pn, plaintext in [
+        ("an ELP to all, TID 0, Key ID 1", group, MESH_CONTROL_PRESENT, 0x0191, mesh(0, BATMAN, ELP)),
+        ("an ELP probe, TID 6, every PN byte set", unicast, MESH_CONTROL_PRESENT | 6, 0x010203040506,
+         mesh(0, BATMAN, ELP + b"\x00" * 184)),
+        ("data at TID 7, +HTC, the highest PNs", {**unicast, "htc": True}, MESH_CONTROL_PRESENT | 7,
+         0xFFFFFFFFFFFE, mesh(0, BATMAN, UNICAST + DATA_FRAME)),
+        ("an A-MSDU at TID 5", unicast, MESH_CONTROL_PRESENT | AMSDU_PRESENT | 5, 0x8000,
+         mac(NODE4) + mac(NODE1) + struct.pack(">H", 60) + mesh(0, BATMAN, UNICAST + DATA_FRAME[:60])),
+        ("address extension mode 2, TID 3", unicast, MESH_CONTROL_PRESENT | 3, 0x40000000,
+         mesh(2, BATMAN, UNICAST + DATA_FRAME[:100])),
+        ("gossip to 49 destinations, TID 4", unicast, MESH_CONTROL_PRESENT | 4, 0x1F00,
+         mesh(0, BATMAN, mcast(49, gossip_frame()))),
+        ("a data frame without QoS", {**group, "flags": FROM_DS | RETRY}, None, 0x2A, mesh(0, BATMAN, ELP)[6:]),
+    ]:
+        encrypted = frame(KEY, qos=qos, pn=pn, plaintext=plaintext, **header)
+        out.append({"case": name, "key": KEY.hex(), "frame": encrypted.hex(), "plaintext": plaintext.hex()})
+    return out
+
+
+def main() -> None:
+    self_check()
+    print(json.dumps({"cases": cases()}, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

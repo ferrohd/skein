@@ -15,70 +15,63 @@ use crate::testbed::airtime::testing::{
 fn each_frame_is_told_by_its_header_and_acknowledged_when_to_one_station() {
     let me = NodeId::new(1).expect("an ID").mac(MacRole::Mesh24);
     let peer = NodeId::new(4).expect("an ID").mac(MacRole::Mesh24);
-    for (case, bytes, category, acknowledged) in [
+    for (case, bytes, kind, acknowledged) in [
         (
             "a beacon",
             frame(BEACON, broadcast(), me, &[0; 12]),
-            Category::Beacon,
+            Kind::Known(Category::Beacon),
             false,
         ),
         (
             "SAE's commit",
             frame(AUTHENTICATION, peer, me, &[3, 0, 1, 0]),
-            Category::Peering,
+            Kind::Known(Category::Peering),
             true,
         ),
         (
             "a peering open",
             frame(ACTION, peer, me, &[15, 1]),
-            Category::Peering,
+            Kind::Known(Category::Peering),
             true,
         ),
         (
             "an HWMP action frame",
             frame(ACTION, peer, me, &[13, 1]),
-            Category::Management,
+            Kind::Known(Category::Management),
             true,
         ),
         (
             "a probe request",
             frame(0x40, broadcast(), me, &[]),
-            Category::Management,
+            Kind::Known(Category::Management),
             false,
         ),
         (
             "a broadcast",
             frame(QOS_DATA, broadcast(), me, &[0; 8]),
-            Category::GroupData,
+            Kind::Data,
             false,
         ),
         (
             "a unicast",
             frame(QOS_DATA, peer, me, &[0; 8]),
-            Category::UnicastData,
+            Kind::Data,
             true,
         ),
         (
             "a QoS Null",
             frame(QOS_NULL, peer, me, &[]),
-            Category::Other,
+            Kind::Known(Category::Other),
             true,
         ),
         (
             "a Block Ack Request",
             frame(BLOCK_ACK_REQUEST, peer, me, &[]),
-            Category::Other,
+            Kind::Known(Category::Other),
             false,
         ),
     ] {
-        assert_eq!(
-            classify(&bytes),
-            Ok(Frame {
-                category,
-                acknowledged
-            }),
-            "{case}"
-        );
+        assert_eq!(classify(&bytes), Ok(Frame { kind, acknowledged }), "{case}");
     }
 }
 
@@ -98,8 +91,40 @@ fn every_category_is_written_and_read_by_its_name() {
         "beacon",
         "peering",
         "management",
-        "group-data",
-        "unicast-data",
+        "elp",
+        "elp-probe",
+        "ogm",
+        "gossip",
+        "flood",
+        "multicast",
+        "data",
+        "batman-other",
+        "non-batman",
+        "undecrypted",
         "other",
     ]);
+}
+
+#[test]
+fn control_is_req_net_06s_list_and_floods_count_beside_it() {
+    let shares = [
+        (Category::Beacon, Share::Control),
+        (Category::Peering, Share::Control),
+        (Category::Management, Share::Rest),
+        (Category::Elp, Share::Control),
+        (Category::ElpProbe, Share::Control),
+        (Category::Ogm, Share::Control),
+        (Category::Gossip, Share::Control),
+        (Category::Flood, Share::Flood),
+        (Category::Multicast, Share::Rest),
+        (Category::Data, Share::Rest),
+        (Category::BatmanOther, Share::Rest),
+        (Category::NonBatman, Share::Rest),
+        (Category::Undecrypted, Share::Rest),
+        (Category::Other, Share::Rest),
+    ];
+    assert_eq!(shares.len(), Category::VARIANTS.len(), "every category");
+    for (category, share) in shares {
+        assert_eq!(category.share(), share, "{category}");
+    }
 }
