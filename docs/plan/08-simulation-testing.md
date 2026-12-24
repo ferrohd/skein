@@ -70,7 +70,9 @@ containers, and removes it all at the end, so every scenario starts from fresh r
 `skein-sim run <scenario> [--nodes N]` first starts wmediumd (ADR-096):
 - **Stations:** the radios' 04 §9 MACs, node by node.
 - **Media:** one per band, so one band's airtime never delays the other's frames.
-- **Links:** none in the configuration; every link starts at wmediumd's default SNR (30 dB) until skein-sim sets it.
+- **Links:** the configuration cuts every pair across bands, a node's own two radios too, at −10 dB (ADR-125).
+  wmediumd's delivery ignores the media, so it would copy each group-addressed frame to the other band's radios, which
+  hwsim refuses. Every other link starts at wmediumd's default SNR (30 dB) until skein-sim sets it.
 
 The unit's start ends once wmediumd listens on its socket, so the radios made next go through it. Then it builds node
 N's part of the testbed (ADR-093):
@@ -205,8 +207,9 @@ How a run sets them (ADR-105):
   the same channel with `ONE_WAY_SNR_UPDATE`, at the t = 0 positions.
   - **Simhost's IT regdb:** 20 dBm on `mesh24`, 26 dBm on `mesh5` (500 mW), above etsi's formula, so the links are
     those of `skein-sim check --links`.
-  - **Left at the default SNR:** other pairs. hwsim keeps frames on their channel, and a band that is down has no
-    interface.
+  - **Left at the default SNR:** other pairs within a band. hwsim keeps frames on their channel, and a band that is
+    down has no interface; it refuses each copy wmediumd sends such a radio, and wmediumd logs the refusal.
+  - **Never set:** pairs across bands, which the configuration cuts (§2.1, ADR-125).
 - **t = 0** is when every container has booted: the scenario's duration and the nodes' movement count from there.
 - **During the run:** every 100 ms (10 Hz) it computes every link and sends only the directions whose whole-dB SNR
   changed; a static scenario sends nothing more.
@@ -275,7 +278,8 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
   went.
 - **Channel isolation.** Frames reach only radios on the same channel. wmediumd hands a group-addressed frame to every
   station in range, whatever its channel. hwsim drops it for a radio on another channel, and wmediumd logs each drop
-  as `Invalid argument`.
+  as `Invalid argument`. skein-sim's configuration cuts every pair across bands, so no copy crosses bands (§2.1,
+  ADR-125).
 
 ### 2.4 Scenario format (TOML)
 
@@ -562,7 +566,7 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 | `sim-power` | skein-sim plays a 3-node scenario's power events, each logged with when its node went off and came on the air: a crash kills the container's processes at once and it stays down; a power-off leaves no radio and no interface but the loopback and the EUD port, down, so the EUD loses its carrier; a `node_down` is a clean stop; a `node_up` makes new wiphys and its neighbours reach the node again; a reboot is a new instance; a node on again joins on `mesh5` only after a CAC of its own, and its neighbours reach it again; `events.csv` gives each power event the times its log line gives, and a node off gives no metrics (S2.09b, S2.11, ADR-108, ADR-109, ADR-111) | — (the simulator) |
 | `sim-traffic` | skein-sim runs a 2-node scenario's flows between the EUDs, each at 10.73.N.100/16, and writes the run's directory: the scenario, its record and a file per measured flow; a probe sends 50 datagrams a second, each with a row, and a link cut shows as a gap of at least the cut in its arrivals; TCP bulk connects, carries bytes each second and closes with its window; UDP bulk sends its rate in its datagrams, most received while TCP fills the link the other way; a TLS flow is a placeholder until S2.10c (S2.10a, ADR-110) | T3 (probe gaps) |
 | `sim-multicast` | skein-sim runs SA and chat between the EUDs of 3 nodes in a line, whose outer two are no peers, and PTT between the nodes: each EUD's reports at its own phase, nearly all received by every other EUD, the `igmp = false` one included, which sends no IGMP; PTT's talkers take turns, nearly every frame received by every other node; at the middle node, RTP and RTCP from the talkers' nodes marked CS6, payload type 111, one SSRC per talker, sequence numbers and 48-kHz timestamps that advance together, the marker only on a talkspurt's first packet, and reports naming the talker (S2.10b, ADR-121) | T22 (partly) |
-| `sim-airtime` | skein-sim accounts two nodes' frames from wmediumd's records into `airtime.csv` and `channel.csv`, each data frame decrypted with its transmitter's keys: idle, per node and band, beacons at least every 200 TU, ELP, its 262-byte probes and OGMs as the node's intervals give them, each beacon's and ELP's airtime at the multicast rate (24 Mb/s) worked out by hand; each broadcast ping flooded 3 times on each band by its originator alone; datagrams to the gossip's group and port as gossip, to a talkgroup as multicast (the multicast packet type, or unicast copies when too long for it); a probe flow as data; each band's busy, control and flood time the sum of its rows' airtime, exact; nothing undecrypted or missed, no TXTIME other than wmediumd's (S2.12a, S2.12b; ADR-112, ADR-113) | T11 (partly) |
+| `sim-airtime` | skein-sim accounts two nodes' frames from wmediumd's records into `airtime.csv` and `channel.csv`, each data frame decrypted with its transmitter's keys: idle, per node and band, beacons at least every 200 TU, ELP, its 262-byte probes and OGMs as the node's intervals give them, each beacon's and ELP's airtime at the multicast rate (24 Mb/s) worked out by hand; each broadcast ping flooded 3 times on each band by its originator alone; datagrams to the gossip's group and port as gossip, to a talkgroup as multicast (the multicast packet type, or unicast copies when too long for it); a probe flow as data; each band's busy, control and flood time the sum of its rows' airtime, exact; nothing undecrypted or missed, no TXTIME other than wmediumd's; once both bands run, no copy of a frame that hwsim refuses, so none across bands (S2.12a, S2.12b; ADR-112, ADR-113, ADR-125) | T11 (partly) |
 | `dhcp-isolation` | DHCP never crosses `bat0`, also with a batman gw client | T4 |
 | `ptt-loop` | synthetic audio across 3 nodes through the GStreamer pipeline; floor control | T5 (logic) |
 | `profiles` | Nix assertions on profile data and defaults, runtime validator of node settings, mounting rules (unset / `ground` / `uas`), allowed 5 GHz pairs and hashed selection, TX power formula, `feed_loss_db` cap (evaluation + unit, no VM needed) | T8, T28 |

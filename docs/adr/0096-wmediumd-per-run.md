@@ -1,4 +1,4 @@
-# ADR-096 wmediumd per run: one medium per band, started before the radios, a run ends if it stops **[Amended by ADR-112: the unit sends frame records]**
+# ADR-096 wmediumd per run: one medium per band, started before the radios, a run ends if it stops **[Amended by ADR-112: the unit sends frame records; ADR-125: item 3, links across bands cut]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

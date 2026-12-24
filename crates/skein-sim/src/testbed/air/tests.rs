@@ -148,6 +148,30 @@ fn a_card_that_allows_less_lowers_the_snr() {
     assert_eq!(snr(20), snr(15));
 }
 
+#[test]
+fn no_update_crosses_bands_so_the_configurations_cuts_hold() {
+    let events = "[[events]]\nat_s = 10\nkind = \"link_cut\"\nnodes = [1, 4]\n\
+                  [[events]]\nat_s = 20\nkind = \"link_restore\"\nnodes = [1, 4]\n";
+    let run = run(&[still(1, 0.0), still(4, 150.0), walker(9), events.to_owned()].concat());
+    let mut links = LinkUpdates::new(plan(&run));
+    let band = |address: MacAddress| MacAddress::decode(address).and_then(|(_, role)| role.band());
+    let mut sent = 0_usize;
+    for tick in 0..=600_u32 {
+        match tick {
+            50 => links.power_off(NodeId::new(4).expect("ID")),
+            150 => links.power_on(NodeId::new(4).expect("ID")),
+            _ => {}
+        }
+        let t = UPDATE_PERIOD * tick;
+        for update in links.changes_at(t) {
+            assert!(band(update.from).is_some(), "{t:?}: {update:?}");
+            assert_eq!(band(update.from), band(update.to), "{t:?}: {update:?}");
+            sent = sent.saturating_add(1);
+        }
+    }
+    assert!(sent > 0);
+}
+
 /// Node `n`'s radio on `band`.
 fn radio(n: u8, band: Band) -> MacAddress {
     Radio::new(NodeId::new(n).expect("ID"), band).address()

@@ -11,12 +11,15 @@
 //! since, a cut link coming back until the next tick.
 //!
 //! Only the directions the link budget gives are set: both ends' bands run on the same channel.
-//! The others keep wmediumd's default SNR: hwsim keeps frames on their channel (08 §2.3), and a
-//! band that is down has no interface. So do the pairs across bands, and a node's two radios.
+//! The others within a band keep wmediumd's default SNR: hwsim keeps frames on their channel
+//! (08 §2.3), and a band that is down has no interface. The pairs across bands, a node's two radios
+//! too, are never set: wmediumd's configuration cuts them for the run ([`WmediumdConfig`], ADR-125).
 //! What the scenario's events do to a link is part of the link plan at each time (ADR-107): a cut
 //! link is set to [`CUT_SNR`]. So is every link of a node that is off (ADR-108), from its
 //! power-off until its power-on: wmediumd decides a frame's acknowledgement from its link alone,
 //! so a link left up to a radio that is gone would acknowledge frames nobody received.
+//!
+//! [`WmediumdConfig`]: super::wmediumd::WmediumdConfig
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
