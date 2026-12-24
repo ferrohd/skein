@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Check (ADR-093): every number the crates copy from a C header equals the pinned source's, one
-# `_Static_assert` each, compiled against the header that defines it (header-numbers.py): the kernel's
+# Check (ADR-093): every number the crates copy from a C header, a name's value or a struct's
+# `sizeof` or `offsetof`, equals the pinned source's, one `_Static_assert` each, compiled against
+# the header that defines the name or the struct (header-numbers.py): the kernel's
 # uapi headers as linux-skein exports them, hwsim's from the patched module's source (ADR-088),
 # batman-adv's from the pinned release, wmediumd's from the patched fork (ADR-087). Nothing is built
 # but the kernel's headers: the other sources are those the packages build, unpacked and patched, and

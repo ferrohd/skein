@@ -7,8 +7,9 @@
 //! - in batman-adv's packet, the Ethernet frame it carries, as far as the gossip's UDP port.
 //!
 //! The numbers from C headers, batman-adv's and the kernel's `if_ether.h` and `in.h`, are each a
-//! constant whose doc comment starts with its C name, asserted against the pinned headers by
-//! `checks.header-numbers`.
+//! constant whose doc comment starts with its C name, or, for the sizes of batman-adv's packet
+//! headers and the offsets in them, with its `sizeof` or `offsetof`, asserted against the pinned
+//! headers by `checks.header-numbers`.
 //!
 //! Its 802.11 header is [`super::frame`]'s. A frame whose plaintext does not start with Mesh
 //! Control and LLC/SNAP was decrypted with the wrong key: 48 bits of LLC/SNAP make the check.
@@ -40,6 +41,7 @@ const BATMAN: u16 = 0x4305;
 const IV_OGM: u8 = 0x00;
 /// `BATADV_BCAST`: a broadcast packet.
 const BCAST: u8 = 0x01;
+/// `sizeof(struct batadv_bcast_packet)`: the broadcast packet's header.
 const BCAST_HEADER: usize = 14;
 /// `BATADV_ELP`: B.A.T.M.A.N. V's echo location packet.
 const ELP: u8 = 0x03;
@@ -47,18 +49,22 @@ const ELP: u8 = 0x03;
 const OGM2: u8 = 0x04;
 /// `BATADV_MCAST`: a multicast packet, to several destinations.
 const MCAST: u8 = 0x05;
-/// The multicast packet's header: its TVLVs' length at bytes 4 and 5, then the TVLVs.
+/// `sizeof(struct batadv_mcast_packet)`: the multicast packet's header, which its TVLVs follow.
 const MCAST_HEADER: usize = 6;
+/// `offsetof(struct batadv_mcast_packet, tvlv_len)`: the TVLVs' length, at bytes 4 and 5.
 const MCAST_TVLV_LENGTH: usize = 4;
 /// `BATADV_UNICAST`: a unicast packet.
 const UNICAST: u8 = 0x40;
+/// `sizeof(struct batadv_unicast_packet)`: the unicast packet's header.
 const UNICAST_HEADER: usize = 10;
 /// `BATADV_UNICAST_FRAG`: a fragment of a unicast packet.
 const UNICAST_FRAG: u8 = 0x41;
 /// `BATADV_UNICAST_4ADDR`: a unicast packet with its sender's originator address.
 const UNICAST_4ADDR: u8 = 0x42;
-/// The 4-address packet's subtype, at byte 16; user data (`BATADV_P_DATA`) follows its 18 bytes.
+/// `offsetof(struct batadv_unicast_4addr_packet, subtype)`: the 4-address packet's subtype.
 const UNICAST_4ADDR_SUBTYPE: usize = 16;
+/// `sizeof(struct batadv_unicast_4addr_packet)`: the 4-address packet's header, which user data
+/// (`BATADV_P_DATA`) follows.
 const UNICAST_4ADDR_HEADER: usize = 18;
 /// `BATADV_P_DATA`: the 4-address packet's subtype of user data.
 const P_DATA: u8 = 0x01;

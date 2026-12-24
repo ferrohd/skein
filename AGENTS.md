@@ -111,9 +111,13 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   wherever it must be handled.
 - **Constants** come from `docs/plan` as named `const`s whose doc comment cites the section (see *Never guess values*). A
   number from a C header of a pinned source (kernel, batman-adv, wmediumd) is a one-line `const` whose doc comment
-  starts with its C name, optionally followed by the header (``/// `IFNAMSIZ` (`include/uapi/linux/if.h`): …``):
+  starts with its C name, optionally followed by the header (``/// `IFNAMSIZ` (`include/uapi/linux/if.h`): …``); a
+  struct's size or a member's offset is a `usize` whose doc comment starts with its C expression instead,
+  `` `sizeof(struct NAME)` `` or `` `offsetof(struct NAME, member.member)` ``, a typedef's NAME without `struct` (as in
+  C). Its value is literals and the file's other one-line integer constants (`1 + REQUEST_LEN + 1`).
   `checks.header-numbers` asserts it against the one header of `nix/tests/header-numbers.nix` that defines it. A
-  `const`'s doc comment that starts with any other backticked ALL_CAPS name fails the check.
+  `const`'s doc comment that starts with any other backticked ALL_CAPS name, or with `sizeof` or `offsetof` in any
+  other form (a sum, a member of a `sizeof`), fails the check.
 
 **Code conventions.**
 - **Crates before own code** (ADR-081, ADR-048): `std`, then a crate the workspace already uses, then a new crate, then
