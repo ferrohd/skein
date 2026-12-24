@@ -16,8 +16,9 @@ import csv
 import itertools
 import re
 import shlex
+import tomllib
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/mesh-3"
@@ -108,6 +109,37 @@ def rows(path: str) -> list[dict[str, str]]:
     return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
 
 
+def run_time(run: str) -> float:
+    """The run's time now, in seconds from its t = 0 as its run.toml records it (UTC)."""
+    start = datetime.fromisoformat(tomllib.loads(machine.succeed(f"cat {run}/run.toml"))["start"])
+    return float(machine.succeed("date +%s.%N")) - start.timestamp()
+
+
+# iw's name of each channel width (iw 6.17, `channel_width_name`) -> interfaces.csv's (ADR-111 item 6). iw names none
+# of S1G's ("unknown"), so a width not here fails the test.
+IW_WIDTHS = {
+    "20 MHz (no HT)": "20-noht",
+    "20 MHz": "20",
+    "40 MHz": "40",
+    "80 MHz": "80",
+    "80+80 MHz": "80+80",
+    "160 MHz": "160",
+    "5 MHz": "5",
+    "10 MHz": "10",
+    "320 MHz": "320",
+}
+
+
+def iw_channel(info: str) -> tuple[str, str, str]:
+    """The channel in `iw dev <if> info` as interfaces.csv writes it: frequency, width, center1 (empty if iw has none).
+    A channel without a width fails the test."""
+    # iw 6.17, `print_channel`: "channel 132 (5660 MHz), width: 40 MHz, center1: 5670 MHz", then center2 and punctured.
+    match = re.search(r"^\s*channel \d+ \((\d+) MHz\), width: ([^,\n]+)(?:, center1: (\d+) MHz)?", info, re.MULTILINE)
+    assert match, info
+    frequency, width, center1 = match.groups(default="")
+    return frequency, IW_WIDTHS[width], center1
+
+
 def eud_reaches(source: int, target: int) -> bool:
     status, _ = machine.execute(f"ip netns exec skein-{source}-eud ping -c 1 -W 1 10.73.{target}.100")
     return status == 0
@@ -172,7 +204,7 @@ with subtest("in line, the ends hear only the middle, so node 1 reaches node 7 t
     hops = re.findall(r"^\s*(\d+): ([0-9a-f:]{17})", route, re.MULTILINE)
     assert hops == [("1", mac(MIDDLE, "24")), ("2", mac(LAST, "24"))], route
 
-with subtest("the run's metrics say the same: node 1's best route to node 7 goes through node 4 (ADR-111)"):
+with subtest("the run's metrics say the same: node 1's route to node 7 through node 4, and iw's channels (ADR-111)"):
     (run,) = machine.succeed(f"ls {RUNS}").split()
     metrics = f"{RUNS}/{run}/metrics"
     assert sorted(machine.succeed(f"ls {metrics}").split()) == [
@@ -200,6 +232,24 @@ with subtest("the run's metrics say the same: node 1's best route to node 7 goes
     sampled = [float(r["t_s"]) for r in interfaces if (r["node"], r["band"]) == (str(LAST), "mesh5")][-10:]
     gaps = [b - a for a, b in itertools.pairwise(sampled)]
     assert len(gaps) == 9 and all(0.9 <= gap <= 1.1 for gap in gaps), sampled
+    # Each interface's channel is the one iw gives (ADR-111 item 6), in its first row sampled after iw read them all.
+    channels = {(n, b): iw_channel(inside(n, f"iw dev {b} info")) for n in NODES for b in ("mesh24", "mesh5")}
+    read_at = run_time(f"{RUNS}/{run}")
+
+    def sampled_after() -> dict[tuple[int, str], dict[str, str]]:
+        """Each interface's first row in interfaces.csv sampled after `read_at`."""
+        first: dict[tuple[int, str], dict[str, str]] = {}
+        for r in rows(f"{metrics}/interfaces.csv"):
+            if float(r["t_s"]) > read_at:
+                first.setdefault((int(r["node"]), r["band"]), r)
+        return first
+
+    wait_for(lambda: sampled_after().keys() == channels.keys(), timeout=timedelta(seconds=5))
+    for (node, band), row in sampled_after().items():
+        assert row["width"], (node, band, row)
+        channel = (row["frequency_mhz"], row["width"], row["center1_mhz"])
+        assert channel == channels[node, band], (node, band, row, channels[node, band])
+    machine.log(f"interfaces.csv after {read_at:.3f} s gives iw's channels: {channels}")
 
 with subtest("EUD 1 pings EUD 7 across the two hops"):
     # skein-sim gives each EUD the first address of its node's pool (04 §9) until DHCP (S3.11, ADR-110).
