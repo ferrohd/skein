@@ -65,3 +65,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-119](0119-node-checks-preview-without-a-passphrase.md) | A node's checks can be previewed without its passphrase | Accepted | 2026-12-24 |
 | [ADR-120](0120-run-directory-as-loaded.md) | The run's directory holds the scenario as it was loaded, and its route files | Accepted | 2026-12-24 |
 | [ADR-121](0121-sim-multicast-flows.md) | Multicast flows in the simulator: SA and chat at each EUD's phase, PTT's stand-in taking turns, receivers that never join | Accepted | 2026-12-24 |
+| [ADR-122](0122-profile-data-sealed-by-declarations.md) | Profile data is sealed: `profiles.nix` alone declares its options, and only it or a test defines them | Accepted | 2026-12-24 |

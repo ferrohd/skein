@@ -180,10 +180,10 @@ skein = {
 
 The module writes `/etc/skein/defaults.toml` from `skein.settings` (read-only, from Nix; unset keys left out) and
 `/etc/skein/profiles.json` (every shipped profile; the runtime trusts it — the checks ran at build — and only parses it
-strictly, ADR-076). Profile data is read-only: no host can override it, `lib.mkForce` included (ADR-085). Runtime
-overrides live in `/persist/skein/node.toml` (§9). `defaults.toml` has the `node.toml` layout without `[mesh]` (no
-build-time mesh, ADR-076) plus the image-only key `[radio.<band>] enabled` (from `skein.settings.radio.<band>.enabled`),
-which `node.toml` cannot set (ADR-077).
+strictly, ADR-076). Profile data is read-only and sealed: no host can override it, `lib.mkForce` or a second
+declaration of the option included (ADR-085, ADR-122). Runtime overrides live in `/persist/skein/node.toml` (§9).
+`defaults.toml` has the `node.toml` layout without `[mesh]` (no build-time mesh, ADR-076) plus the image-only key
+`[radio.<band>] enabled` (from `skein.settings.radio.<band>.enabled`), which `node.toml` cannot set (ADR-077).
 Effective config = defaults ⊕ overrides; `skein-common::config` validates the node settings at runtime with the same
 rules the Nix assertions apply to the defaults (T8, T28). Profile data is checked by Nix only (ADR-076). Assertions (data in 05):
 

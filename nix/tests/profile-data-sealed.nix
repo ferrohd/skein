@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Check (S1.19, ADR-085 item 4): the key of the shipped profile data module appears only where it is
 # defined (nix/modules/skein/profiles.nix) and in the tests (nix/tests/). Disabling the module by
-# its key is the only way to replace read-only profile data, so no host or module may use it. Reads
-# the Nix files only, so other changes do not rerun it.
+# its key is the only way to replace read-only profile data, so no host or module may use it. The
+# seal in profiles.nix applies the same policy at evaluation to the files that define skein.profiles,
+# so a key built from parts is refused too (ADR-122). Reads the Nix files only, so other changes do
+# not rerun it.
 { pkgs, lib }:
 let
   root = ../..;
