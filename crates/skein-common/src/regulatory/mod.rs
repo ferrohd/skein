@@ -122,7 +122,7 @@ impl<T> Index<Band> for PerBand<T> {
     }
 }
 
-/// Mounting class of a node (ADR-058); set by the operator, no default (05 §2.2). The text form is
+/// Mounting class of a node (ADR-055); set by the operator, no default (05 §2.2). The text form is
 /// the name in `node.toml`.
 #[derive(
     Debug,

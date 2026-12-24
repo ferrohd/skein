@@ -57,8 +57,9 @@ fn check_text(text: &str, max_bytes: usize) -> Result<(), TextError> {
     }
 }
 
-/// The node's callsign: free text, 1–32 bytes of UTF-8 without control characters (ADR-076).
-/// Unset → CoT uses `skein-N` (B5).
+/// The node's callsign: free text, 1–32 bytes of UTF-8 without control characters (ADR-076
+/// item 6). Unset → CoT uses `skein-N` (B5). Compared byte for byte like a [`MeshName`]: not
+/// normalised, and format characters (category Cf, e.g. U+200B) are accepted.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Callsign(String);
@@ -85,7 +86,11 @@ impl fmt::Display for Callsign {
     }
 }
 
-/// The mesh name: 1–26 bytes of UTF-8 without control characters, case-sensitive (ADR-076).
+/// The mesh name: 1–26 bytes of UTF-8 without control characters, case-sensitive (ADR-076
+/// item 6). Compared byte for byte, without Unicode normalisation: the NFC and NFD forms of one
+/// name ("é" as U+00E9 or as "e" + U+0301) are different mesh IDs, each with its own
+/// `chan-seq-v1` order, so their nodes never mesh. Only control characters (category Cc) are
+/// refused: format characters (Cf, e.g. U+200B) are accepted.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct MeshName(String);
@@ -196,7 +201,16 @@ impl Passphrase {
 
 impl fmt::Debug for Passphrase {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Passphrase(<redacted>)")
+        write!(f, "Passphrase({Redacted:?})")
+    }
+}
+
+/// What `Debug` shows in place of a secret.
+pub(super) struct Redacted;
+
+impl fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
     }
 }
 
@@ -221,6 +235,7 @@ mod tests {
             ("", Err(TextError::Empty)),
             ("IU0XYZ", Ok(())),
             ("Alpha 1", Ok(())),
+            ("zero\u{200B}width", Ok(())),
             ("tab\there", Err(TextError::ControlCharacter)),
             ("line\nbreak", Err(TextError::ControlCharacter)),
         ] {
@@ -239,6 +254,13 @@ mod tests {
             Callsign::try_from("x".repeat(33)).map(|_| ()),
             Err(TextError::TooLong { bytes: 33, max: 32 })
         );
+    }
+
+    #[test]
+    fn the_nfc_and_nfd_forms_of_one_name_are_different_meshes() {
+        let nfc = MeshName::try_from("caf\u{E9}".to_owned()).expect("NFC is accepted");
+        let nfd = MeshName::try_from("cafe\u{301}".to_owned()).expect("NFD is accepted");
+        assert_ne!(nfc.mesh_id(), nfd.mesh_id());
     }
 
     #[test]

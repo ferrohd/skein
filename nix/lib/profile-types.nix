@@ -78,7 +78,7 @@ let
             uas = mkOption { type = perBand types.bool; };
           };
         };
-        description = "Bands allowed per mounting class (ADR-058).";
+        description = "Bands allowed per mounting class (ADR-055).";
       };
       bands = mkOption {
         type = types.submodule {

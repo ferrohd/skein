@@ -278,7 +278,7 @@ fn width_40<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> 
     }
 }
 
-/// Bands allowed per mounting class (ADR-058).
+/// Bands allowed per mounting class (ADR-055).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mountings {
