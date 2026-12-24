@@ -17,9 +17,8 @@ use serde::Deserialize;
 use strum::VariantArray;
 
 use super::*;
+use crate::fixtures::POWER_LIMITS_JSON;
 use crate::name::assert_text_forms;
-
-const POWER_LIMITS: &str = include_str!("../../tests/fixtures/power-limits.json");
 
 /// `bands.<band>` of a profile, power fields only.
 #[derive(Deserialize)]
@@ -31,7 +30,7 @@ struct BandData {
 
 fn limits_of(profile: &str, band: &str) -> PowerLimits {
     let all: BTreeMap<String, BTreeMap<String, BandData>> =
-        serde_json::from_str(POWER_LIMITS).expect("fixture is JSON");
+        serde_json::from_str(POWER_LIMITS_JSON).expect("fixture is JSON");
     let data = &all[profile][band];
     PowerLimits::new(data.max_eirp_dbm, data.max_conducted_dbm)
 }

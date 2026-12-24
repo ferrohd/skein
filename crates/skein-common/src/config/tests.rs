@@ -10,14 +10,12 @@ use strum::VariantArray;
 use toml::Table;
 
 use super::*;
+use crate::fixtures::{DEFAULTS_TOML, PROFILES_JSON, RADIO_CASES_JSON};
 use crate::name::assert_text_forms;
 use crate::regulatory::{Khz, LinkSecurity, Mounting};
 use crate::tx_power::{self, Limit, PowerLimits, TxLevel};
 use crate::units::{Db, Dbi, Dbm};
 
-const DEFAULTS: &str = include_str!("../../tests/fixtures/defaults.toml");
-const PROFILES: &str = include_str!("../../tests/fixtures/profiles.json");
-const RADIO_CASES: &str = include_str!("../../tests/fixtures/radio-cases.json");
 const PASSPHRASE: &[u8] = b"correct horse battery\n";
 const MESH: &str = "[mesh]\nname = \"alpha\"\n";
 /// The node ID of the test node, set in `node.toml`.
@@ -42,7 +40,7 @@ fn assess_all(
 }
 
 fn assess_node(node: Option<&str>, passphrase: Option<&[u8]>) -> Assessment {
-    assess_all(DEFAULTS, node, passphrase, PROFILES)
+    assess_all(DEFAULTS_TOML, node, passphrase, PROFILES_JSON)
 }
 
 /// A node with a mesh name and a passphrase, `extra` appended to its `node.toml`.
@@ -92,7 +90,7 @@ fn outcomes(a: &Assessment) -> (Outcome, Outcome) {
 
 /// `defaults.toml` with `[radio.<band>] <key> = value`.
 fn defaults_with(band: &str, key: &str, value: toml::Value) -> String {
-    let mut table: Table = toml::from_str(DEFAULTS).expect("fixture is TOML");
+    let mut table: Table = toml::from_str(DEFAULTS_TOML).expect("fixture is TOML");
     table["radio"][band]
         .as_table_mut()
         .expect("band table")
@@ -277,19 +275,19 @@ fn a16_names_the_term_below_0_dbm() {
 fn a_band_disabled_in_the_image_stays_down_before_anything_else() {
     let defaults = defaults_with("mesh5", "enabled", false.into());
     let ground = format!("{MESH}{GROUND}");
-    let a = assess_all(&defaults, Some(&ground), Some(PASSPHRASE), PROFILES);
+    let a = assess_all(&defaults, Some(&ground), Some(PASSPHRASE), PROFILES_JSON);
     assert_eq!(outcomes(&a), (Ok(()), Err(DownReason::DisabledInImage)));
-    let fresh = assess_all(&defaults, None, None, PROFILES);
+    let fresh = assess_all(&defaults, None, None, PROFILES_JSON);
     assert_eq!(outcome(&fresh.mesh5()), Err(DownReason::DisabledInImage));
 }
 
 #[test]
 fn a_profile_requiring_a_callsign_needs_one_on_both_bands() {
-    let mut profiles: Json = serde_json::from_str(PROFILES).expect("fixture is JSON");
+    let mut profiles: Json = serde_json::from_str(PROFILES_JSON).expect("fixture is JSON");
     profiles["etsi"]["callsignId"] = Json::Bool(true);
     let profiles = profiles.to_string();
     let without = assess_all(
-        DEFAULTS,
+        DEFAULTS_TOML,
         Some(&format!("{MESH}{GROUND}")),
         Some(PASSPHRASE),
         &profiles,
@@ -303,7 +301,7 @@ fn a_profile_requiring_a_callsign_needs_one_on_both_bands() {
     );
     assert_eq!(DownReason::CallsignRequired.check(), Some(CheckId::A14));
     let with = assess_all(
-        DEFAULTS,
+        DEFAULTS_TOML,
         Some(&format!("{MESH}{GROUND}callsign = \"IU0XYZ\"\n")),
         Some(PASSPHRASE),
         &profiles,
@@ -384,26 +382,26 @@ fn an_unreadable_configuration_keeps_both_bands_down() {
         (
             "mesh name in the image",
             assess_all(
-                &format!("{DEFAULTS}\n[mesh]\nname = \"alpha\"\n"),
+                &format!("{DEFAULTS_TOML}\n[mesh]\nname = \"alpha\"\n"),
                 None,
                 None,
-                PROFILES,
+                PROFILES_JSON,
             ),
             "defaults-toml-invalid",
         ),
         (
             "image without band switch",
             assess_all(
-                &DEFAULTS.replacen("enabled = true\n", "", 1),
+                &DEFAULTS_TOML.replacen("enabled = true\n", "", 1),
                 None,
                 None,
-                PROFILES,
+                PROFILES_JSON,
             ),
             "config-value-missing",
         ),
         (
             "broken profiles",
-            assess_all(DEFAULTS, None, None, "{}"),
+            assess_all(DEFAULTS_TOML, None, None, "{}"),
             "profiles-json-invalid",
         ),
     ];
@@ -557,7 +555,7 @@ fn config_errors_keep_their_cause() {
 
 #[test]
 fn radio_cases_of_the_nix_checks_give_the_same_verdict() {
-    let cases: Vec<Json> = serde_json::from_str(RADIO_CASES).expect("fixture is JSON");
+    let cases: Vec<Json> = serde_json::from_str(RADIO_CASES_JSON).expect("fixture is JSON");
     assert_ne!(cases, Vec::<Json>::new(), "the fixture has cases");
     let ground = format!("{MESH}{GROUND}");
     for case in cases {
@@ -572,7 +570,7 @@ fn radio_cases_of_the_nix_checks_give_the_same_verdict() {
         let failing = [CheckId::A6, CheckId::A16]
             .into_iter()
             .find(|id| expect.contains(&id.to_string().as_str()));
-        let mut defaults: Table = toml::from_str(DEFAULTS).expect("fixture is TOML");
+        let mut defaults: Table = toml::from_str(DEFAULTS_TOML).expect("fixture is TOML");
         let mut touched = Vec::new();
         // node.toml key names (ADR-085): the cases merge into [radio.<band>] as they are.
         for (band, values) in case["radio"].as_object().expect("radio") {
@@ -586,7 +584,7 @@ fn radio_cases_of_the_nix_checks_give_the_same_verdict() {
             touched.push(band.parse::<Band>().expect("band name"));
         }
         let defaults = toml::to_string(&defaults).expect("serialisable");
-        let a = assess_all(&defaults, Some(&ground), Some(PASSPHRASE), PROFILES);
+        let a = assess_all(&defaults, Some(&ground), Some(PASSPHRASE), PROFILES_JSON);
         for &band in Band::VARIANTS {
             let verdict = match band {
                 Band::Mesh24 => outcome(&a.mesh24()),
@@ -711,7 +709,7 @@ fn each_band_plan_shows_what_the_band_plan_has() {
         down.band(Band::Mesh5),
         BandVerdict::Down(DownReason::MountingUnset)
     ));
-    let unreadable = assess_all(DEFAULTS, None, None, "{}");
+    let unreadable = assess_all(DEFAULTS_TOML, None, None, "{}");
     for &band in Band::VARIANTS {
         assert!(matches!(
             unreadable.band(band),
@@ -723,11 +721,11 @@ fn each_band_plan_shows_what_the_band_plan_has() {
 #[test]
 fn a_uas_node_never_runs_mesh5_whatever_the_profile_table_says() {
     // Nix refuses such a profile (A4); the validator does not rely on it (05 §5 step 3).
-    let mut profiles: Json = serde_json::from_str(PROFILES).expect("fixture is JSON");
+    let mut profiles: Json = serde_json::from_str(PROFILES_JSON).expect("fixture is JSON");
     profiles["etsi"]["mountings"]["uas"]["mesh5"] = Json::Bool(true);
     let profiles = profiles.to_string();
     let uas = format!("{MESH}[node]\nid = 7\nmounting = \"uas\"\n");
-    let a = assess_all(DEFAULTS, Some(&uas), Some(PASSPHRASE), &profiles);
+    let a = assess_all(DEFAULTS_TOML, Some(&uas), Some(PASSPHRASE), &profiles);
     assert_eq!(
         outcomes(&a),
         (Ok(()), Err(DownReason::MountingForbids(Mounting::Uas)))
@@ -736,10 +734,10 @@ fn a_uas_node_never_runs_mesh5_whatever_the_profile_table_says() {
 
 #[test]
 fn the_profile_table_still_decides_for_ground_nodes() {
-    let mut profiles: Json = serde_json::from_str(PROFILES).expect("fixture is JSON");
+    let mut profiles: Json = serde_json::from_str(PROFILES_JSON).expect("fixture is JSON");
     profiles["etsi"]["mountings"]["ground"]["mesh5"] = Json::Bool(false);
     let a = assess_all(
-        DEFAULTS,
+        DEFAULTS_TOML,
         Some(&format!("{MESH}{GROUND}")),
         Some(PASSPHRASE),
         &profiles.to_string(),
@@ -774,7 +772,7 @@ fn a_node_toml_tells_its_mounting_and_sections() {
 
 #[test]
 fn the_node_id_comes_from_node_toml_else_the_image() {
-    let image = |id: u8| DEFAULTS.replacen("[node]\n", &format!("[node]\nid = {id}\n"), 1);
+    let image = |id: u8| DEFAULTS_TOML.replacen("[node]\n", &format!("[node]\nid = {id}\n"), 1);
     for (what, defaults, node, expected) in [
         ("image only", image(3), MESH.to_owned(), Some(3)),
         (
@@ -785,13 +783,13 @@ fn the_node_id_comes_from_node_toml_else_the_image() {
         ),
         (
             "node.toml only",
-            DEFAULTS.to_owned(),
+            DEFAULTS_TOML.to_owned(),
             format!("{MESH}{NODE}"),
             Some(ID),
         ),
-        ("neither", DEFAULTS.to_owned(), MESH.to_owned(), None),
+        ("neither", DEFAULTS_TOML.to_owned(), MESH.to_owned(), None),
     ] {
-        let a = assess_all(&defaults, Some(&node), Some(PASSPHRASE), PROFILES);
+        let a = assess_all(&defaults, Some(&node), Some(PASSPHRASE), PROFILES_JSON);
         let config = a.config().expect("readable");
         assert_eq!(config.node_id().map(NodeId::get), expected, "{what}");
         let mesh24 = match a.mesh24() {
@@ -805,11 +803,11 @@ fn the_node_id_comes_from_node_toml_else_the_image() {
 
 #[test]
 fn service_sections_merge_deeply_and_overrides_win() {
-    let defaults = format!("{DEFAULTS}\n[gateway.nested]\nkeep = 1\nchange = 1\n");
+    let defaults = format!("{DEFAULTS_TOML}\n[gateway.nested]\nkeep = 1\nchange = 1\n");
     let node = format!(
         "{MESH}[cot]\nformat = \"xml\"\n[gateway]\nhealth_targets = [\"10.0.0.1\"]\n[gateway.nested]\nchange = 2\n"
     );
-    let a = assess_all(&defaults, Some(&node), Some(PASSPHRASE), PROFILES);
+    let a = assess_all(&defaults, Some(&node), Some(PASSPHRASE), PROFILES_JSON);
     let config = a.config().expect("readable");
     let cot = config.section(Section::Cot).expect("cot");
     assert_eq!(cot["format"].as_str(), Some("xml"));
@@ -833,8 +831,8 @@ fn service_sections_merge_deeply_and_overrides_win() {
 fn load_treats_missing_operator_files_as_a_fresh_node() {
     let dir = std::env::temp_dir().join(format!("skein-config-load-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    std::fs::write(dir.join("defaults.toml"), DEFAULTS).expect("write");
-    std::fs::write(dir.join("profiles.json"), PROFILES).expect("write");
+    std::fs::write(dir.join("defaults.toml"), DEFAULTS_TOML).expect("write");
+    std::fs::write(dir.join("profiles.json"), PROFILES_JSON).expect("write");
     let paths = Paths {
         defaults: dir.join("defaults.toml"),
         node: dir.join("node.toml"),
@@ -931,16 +929,16 @@ fn a_missing_value_is_named_by_its_key() {
     for (what, defaults, key) in [
         (
             "no profile",
-            DEFAULTS.replacen("profile = \"etsi\"\n", "", 1),
+            DEFAULTS_TOML.replacen("profile = \"etsi\"\n", "", 1),
             "node.profile",
         ),
         (
             "no band switch",
-            DEFAULTS.replacen("enabled = true\n", "", 1),
+            DEFAULTS_TOML.replacen("enabled = true\n", "", 1),
             "radio.mesh24.enabled",
         ),
     ] {
-        let a = assess_all(&defaults, None, None, PROFILES);
+        let a = assess_all(&defaults, None, None, PROFILES_JSON);
         let error = a.config().map(|_| ()).expect_err(what);
         assert_eq!(
             error.to_string(),
@@ -950,13 +948,13 @@ fn a_missing_value_is_named_by_its_key() {
     }
     for &band in Band::VARIANTS {
         for &key in RadioKey::VARIANTS {
-            let mut table: Table = toml::from_str(DEFAULTS).expect("fixture is TOML");
+            let mut table: Table = toml::from_str(DEFAULTS_TOML).expect("fixture is TOML");
             table["radio"][band.to_string().as_str()]
                 .as_table_mut()
                 .expect("band table")
                 .remove(<&str>::from(key));
             let defaults = toml::to_string(&table).expect("serialisable");
-            let error = assess_all(&defaults, None, None, PROFILES)
+            let error = assess_all(&defaults, None, None, PROFILES_JSON)
                 .into_config()
                 .expect_err("missing");
             assert!(

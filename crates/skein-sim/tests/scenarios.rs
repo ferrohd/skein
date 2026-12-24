@@ -15,6 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use skein_common::config::{BandVerdict, DownReason, NodeId};
+use skein_common::fixtures::{self, DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::regulatory::{Band, Mounting};
 use skein_common::units::Dbm;
 use skein_sim::link::{LinkTable, Outcome};
@@ -25,10 +26,7 @@ use skein_sim::testbed::{LinkState, Netns, NodeBed};
 /// The node image's configuration the node checks run with: `skein-common`'s fixtures, written by
 /// Nix (`checks.rust-fixtures`, ADR-077).
 fn image() -> ImageConfig {
-    ImageConfig::new(
-        include_str!("../../skein-common/tests/fixtures/defaults.toml").to_owned(),
-        include_str!("../../skein-common/tests/fixtures/profiles.json").to_owned(),
-    )
+    ImageConfig::new(DEFAULTS_TOML.to_owned(), PROFILES_JSON.to_owned())
 }
 
 fn scenarios_dir() -> PathBuf {
@@ -58,11 +56,7 @@ fn node_system(test_name: &str, defaults_toml: &str) -> Paths {
     let config = dir.join("nixos-system/etc/skein");
     fs::create_dir_all(&config).expect("test node system");
     fs::write(config.join("defaults.toml"), defaults_toml).expect("defaults.toml");
-    fs::write(
-        config.join("profiles.json"),
-        include_str!("../../skein-common/tests/fixtures/profiles.json"),
-    )
-    .expect("profiles.json");
+    fs::write(config.join("profiles.json"), PROFILES_JSON).expect("profiles.json");
     let link = dir.join("node-system");
     std::os::unix::fs::symlink(dir.join("nixos-system"), &link).expect("link");
     Paths {
@@ -70,8 +64,6 @@ fn node_system(test_name: &str, defaults_toml: &str) -> Paths {
         ..Paths::simhost()
     }
 }
-
-const DEFAULTS_TOML: &str = include_str!("../../skein-common/tests/fixtures/defaults.toml");
 
 /// A scenario file in a fresh directory of the target's temporary directory.
 fn scenario_file(test_name: &str, text: &str) -> PathBuf {
@@ -279,12 +271,11 @@ fn check_ends_quietly_when_its_reader_stops_early() {
     // `skein-sim check … | head`: 50 nodes of mixed and every link on both bands, about 300 kB,
     // far more than a pipe holds (64 KiB), so the reader is gone while check still writes.
     let mixed = example("mixed");
-    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skein-common/tests/fixtures");
     let mut child = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
         .arg("check")
         .arg(&mixed)
         .args(["--nodes", "50", "--links", "--node-config"])
-        .arg(&config)
+        .arg(fixtures::dir())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -331,8 +322,8 @@ fn check_prints_the_run_or_the_problems_and_exits_accordingly() {
         "{out}"
     );
 
-    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skein-common/tests/fixtures");
-    let (code, out, _) = check(&[chain, "--node-config", config.to_str().expect("UTF-8")]);
+    let config = fixtures::dir().to_str().expect("UTF-8");
+    let (code, out, _) = check(&[chain, "--node-config", config]);
     assert_eq!(code, Some(0));
     assert!(
         out.lines()
@@ -390,7 +381,6 @@ fn check_prints_every_link_with_the_references_budget() {
          [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
          [[nodes]]\nid = 4\ntrajectory = { kind = \"static\", pos = [150.0, 0.0], height_m = 1.5 }\n",
     );
-    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skein-common/tests/fixtures");
     let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
         .args([
             "check",
@@ -398,7 +388,7 @@ fn check_prints_every_link_with_the_references_budget() {
             "--links",
             "--node-config",
         ])
-        .arg(&config)
+        .arg(fixtures::dir())
         .output()
         .expect("skein-sim runs");
     assert_eq!(out.status.code(), Some(0));
@@ -450,13 +440,12 @@ fn check_shows_what_the_events_in_force_do_to_each_link() {
          interference_dbm = -91\nduration_s = 10\n\
          [[events]]\nat_s = 20\nkind = \"link_cut\"\nnodes = [4, 1]\nband = \"mesh5\"\n",
     );
-    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skein-common/tests/fixtures");
     let links_at = |at: &str| -> Vec<String> {
         let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
             .arg("check")
             .arg(&path)
             .args(["--links", "--at", at, "--node-config"])
-            .arg(&config)
+            .arg(fixtures::dir())
             .output()
             .expect("skein-sim runs");
         assert_eq!(out.status.code(), Some(0));
@@ -559,15 +548,8 @@ fn the_link_table_tells_other_channels_and_unknown_card_limits() {
 
     // A profile without an EIRP term on mesh5 (as the ham profiles): only the card limits mesh5,
     // and the card is known at run time.
-    let profiles = include_str!("../../skein-common/tests/fixtures/profiles.json").replacen(
-        "\"maxEirpDbm\": 27",
-        "\"maxEirpDbm\": null",
-        1,
-    );
-    let unlimited = ImageConfig::new(
-        include_str!("../../skein-common/tests/fixtures/defaults.toml").to_owned(),
-        profiles,
-    );
+    let profiles = PROFILES_JSON.replacen("\"maxEirpDbm\": 27", "\"maxEirpDbm\": null", 1);
+    let unlimited = ImageConfig::new(DEFAULTS_TOML.to_owned(), profiles);
     let table = LinkTable::at(&run("alpha"), &unlimited, Duration::ZERO);
     assert_eq!(
         outcomes(&table),
@@ -585,10 +567,7 @@ fn a_node_that_cannot_read_its_configuration_is_listed_and_has_no_links() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
         .default_run();
-    let broken = ImageConfig::new(
-        include_str!("../../skein-common/tests/fixtures/defaults.toml").to_owned(),
-        "{}".to_owned(),
-    );
+    let broken = ImageConfig::new(DEFAULTS_TOML.to_owned(), "{}".to_owned());
     let table = LinkTable::at(&run, &broken, Duration::ZERO);
     assert_eq!(table.rows, []);
     assert_eq!(
@@ -630,13 +609,12 @@ fn check_places_a_route_node_where_its_track_is_at_the_time_asked() {
     // gateway-failover: node 4 leaves node 1's site (0, 0) at 60 km/h on routes/convoy.geojson and
     // stops 82.98 s later 1128 m east and 800 m north (GeographicLib), 505 m from node 7.
     let failover = example("gateway-failover");
-    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skein-common/tests/fixtures");
     let check = |extra: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
             .arg("check")
             .arg(&failover)
             .arg("--node-config")
-            .arg(&config)
+            .arg(fixtures::dir())
             .args(extra)
             .output()
             .expect("skein-sim runs");
@@ -700,13 +678,12 @@ fn check_places_a_route_node_where_its_track_is_at_the_time_asked() {
 #[test]
 fn check_describes_walkers_and_their_links_change_as_they_walk() {
     let walk = example("walk");
-    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../skein-common/tests/fixtures");
     let check = |extra: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
             .arg("check")
             .arg(&walk)
             .args(["--nodes", "5", "--node-config"])
-            .arg(&config)
+            .arg(fixtures::dir())
             .args(extra)
             .output()
             .expect("skein-sim runs");

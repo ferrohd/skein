@@ -14,8 +14,7 @@ use serde_json::Value as Json;
 use strum::VariantArray;
 
 use super::*;
-
-const VECTORS: &str = include_str!("../../tests/fixtures/node-id-v1.json");
+use crate::fixtures::NODE_ID_V1_JSON;
 
 fn node(n: u8) -> NodeId {
     NodeId::new(n).expect("test node ID in range")
@@ -324,7 +323,7 @@ fn soc_uids_are_never_empty() {
 
 #[test]
 fn golden_vectors_of_the_python_reference_match() {
-    let vectors: Json = serde_json::from_str(VECTORS).expect("fixture is JSON");
+    let vectors: Json = serde_json::from_str(NODE_ID_V1_JSON).expect("fixture is JSON");
     assert_eq!(vectors["algorithm"], "node-id-v1");
     let cases = vectors["cases"].as_array().expect("cases");
     let mut ends = BTreeSet::new();

@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use skein_common::config::NodeId;
+use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::name::UnknownName;
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
@@ -41,10 +42,7 @@ use crate::scenario::{ImageConfig, Run, Scenario};
 
 /// The node image's configuration of the tests: `skein-common`'s fixtures.
 pub(super) fn image() -> ImageConfig {
-    ImageConfig::new(
-        include_str!("../../../skein-common/tests/fixtures/defaults.toml").to_owned(),
-        include_str!("../../../skein-common/tests/fixtures/profiles.json").to_owned(),
-    )
+    ImageConfig::new(DEFAULTS_TOML.to_owned(), PROFILES_JSON.to_owned())
 }
 
 /// The default run of a scenario of `nodes` (`[[nodes]]` tables) in the etsi profile, every node
