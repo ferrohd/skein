@@ -123,6 +123,21 @@ fn mesh5_follows_the_meshs_own_order_not_the_lowest_pair() {
 }
 
 #[test]
+fn a_configuration_is_rendered_into_a_buffer_of_its_own_size() {
+    let config = node(GROUND, PROFILES_JSON);
+    for band in [mesh24(&config), mesh5(&config)] {
+        let what = band.band();
+        let text = band.wpa_config().render().expect("rendered");
+        assert_eq!(*text, band.wpa_config().to_string(), "{what}");
+        assert_eq!(
+            text.capacity(),
+            text.len(),
+            "{what}: grown, leaving a copy behind"
+        );
+    }
+}
+
+#[test]
 fn an_open_profile_joins_without_sae() {
     let open = PROFILES_JSON.replacen("\"crypto\": true", "\"crypto\": false", 1);
     assert_ne!(open, PROFILES_JSON, "the fixture sets crypto");

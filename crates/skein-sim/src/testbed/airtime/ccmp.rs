@@ -12,6 +12,7 @@ use ctr::Ctr128BE;
 use ctr::cipher::{KeyIvInit, StreamCipher};
 use skein_common::identity::MacAddress;
 use thiserror::Error;
+use zeroize::{Zeroize as _, ZeroizeOnDrop};
 
 /// The bytes of a CCMP-128 temporal key.
 const KEY_BYTES: usize = 16;
@@ -34,9 +35,19 @@ const COUNTER_FLAGS: u8 = 1;
 const FIRST_COUNTER: u16 = 1;
 
 /// A CCMP-128 temporal key. It is never printed: its `Debug` is redacted, and it has no `Display`
-/// or `Serialize`.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct TemporalKey([u8; KEY_BYTES]);
+/// or `Serialize`. Its bytes are wiped when it is dropped (ADR-115); they stay in one place on the
+/// heap, so moving the key, or a list of keys that grows, copies only a pointer. Only tests clone
+/// keys, which a fake hands out at each read, and compare them.
+#[cfg_attr(test, derive(Clone, PartialEq, Eq))]
+pub(crate) struct TemporalKey(Box<[u8; KEY_BYTES]>);
+
+impl Drop for TemporalKey {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+impl ZeroizeOnDrop for TemporalKey {}
 
 impl fmt::Debug for TemporalKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -68,14 +79,20 @@ impl TemporalKey {
         {
             return Err(not_a_key);
         }
-        let mut key = [0; KEY_BYTES];
-        for (byte, pair) in key.iter_mut().zip(digits.as_bytes().as_chunks::<2>().0) {
+        // Filled in place, so a key refused halfway is wiped too.
+        let mut key = Self(Box::new([0; KEY_BYTES]));
+        for (byte, pair) in key.0.iter_mut().zip(digits.as_bytes().as_chunks::<2>().0) {
             *byte = std::str::from_utf8(pair)
                 .ok()
                 .and_then(|pair| u8::from_str_radix(pair, 16).ok())
                 .ok_or(not_a_key)?;
         }
-        Ok(Self(key))
+        Ok(key)
+    }
+
+    /// Overwrites the bytes with zeros.
+    fn wipe(&mut self) {
+        self.0.zeroize();
     }
 }
 
@@ -240,8 +257,10 @@ const fn counter_block(nonce: Nonce) -> [u8; BLOCK_BYTES] {
 #[must_use]
 pub(crate) fn decrypt(key: &TemporalKey, nonce: Nonce, ciphertext: &[u8]) -> Vec<u8> {
     let mut plaintext = ciphertext.to_vec();
-    // The counter blocks' 2-byte counter never wraps: a frame's at most 2304 bytes take 144.
-    Ctr128BE::<Aes128>::new(&key.0.into(), &counter_block(nonce).into())
+    // The key is borrowed where it is, not copied. The cipher wipes its key schedule and its
+    // counter as it is dropped (aes's and ctr's `zeroize`, ADR-115). The counter blocks' 2-byte
+    // counter never wraps: a frame's at most 2304 bytes take 144.
+    Ctr128BE::<Aes128>::new((&*key.0).into(), &counter_block(nonce).into())
         .apply_keystream(&mut plaintext);
     plaintext
 }

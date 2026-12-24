@@ -113,7 +113,7 @@ fn run(paths: &Paths, radios: &Path, out: &Path) -> Result<String, Error> {
         let path = out.join(format!("wpa_supplicant-{band}.conf"));
         match placed.iter().find(|(running, _)| running.band() == band) {
             Some((running, _)) => {
-                write(&path, &running.wpa_config().to_string(), SECRET_MODE)?;
+                write(&path, &running.wpa_config().render()?, SECRET_MODE)?;
             }
             None => remove(&path)?,
         }
@@ -166,8 +166,8 @@ enum Error {
         /// The wiphys left out, which may be the one.
         left_out: LeftOutNote,
     },
-    /// The report could not be written (never, to a `String`).
-    #[error("writing the report")]
+    /// The report or a configuration could not be formatted (never: both go to a `String`).
+    #[error("formatting the report or a configuration")]
     Report(#[from] fmt::Error),
     /// A file could not be used.
     #[error("{what} {}", path.display())]

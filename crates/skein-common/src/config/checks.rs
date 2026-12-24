@@ -5,6 +5,8 @@
 //! needs (ADR-076, ADR-079). A6 is [`Antenna::new`], the only way to the antenna data the TX power
 //! formula takes. Profile data is not re-checked: Nix checked it at build time (ADR-076).
 
+use std::sync::Arc;
+
 use super::values::Passphrase;
 use super::verdict::{
     BandSettings, DownReason, Ground, MeshCredentials, MissingItem, PassphraseProblem,
@@ -16,6 +18,7 @@ use crate::regulatory::{Band, CallsignId, Mounting, Profile};
 use crate::tx_power::{self, Antenna, TxCeiling};
 
 /// What a provisioned node has: everything it needs before a band may transmit (ADR-076, ADR-079).
+/// A clone shares the passphrase ([`MeshCredentials`]).
 #[derive(Debug, Clone)]
 pub(super) struct Provisioned {
     pub(super) node_id: NodeId,
@@ -36,7 +39,7 @@ pub(super) fn provisioning(
         node_id,
         mesh: MeshCredentials {
             id: name.mesh_id(),
-            passphrase,
+            passphrase: Arc::new(passphrase),
         },
     })
 }

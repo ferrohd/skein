@@ -4,6 +4,8 @@
 //! What the configuration lets each band do (05 §5.4, ADR-076, ADR-077): run with a plan only the
 //! validator can build, or stay down with one reason.
 
+use std::sync::Arc;
+
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use super::values::{Passphrase, PassphraseError};
@@ -234,11 +236,12 @@ impl<'a> BandPlan<'a> {
     }
 }
 
-/// The mesh a running band joins.
+/// The mesh a running band joins. Its passphrase is held once: both bands' plans and their clones
+/// share it, and it is wiped once the last of them is dropped (ADR-115).
 #[derive(Debug, Clone)]
 pub struct MeshCredentials {
     pub(super) id: MeshId,
-    pub(super) passphrase: Passphrase,
+    pub(super) passphrase: Arc<Passphrase>,
 }
 
 impl MeshCredentials {
@@ -250,7 +253,7 @@ impl MeshCredentials {
 
     /// The SAE passphrase.
     #[must_use]
-    pub const fn passphrase(&self) -> &Passphrase {
+    pub fn passphrase(&self) -> &Passphrase {
         &self.passphrase
     }
 }

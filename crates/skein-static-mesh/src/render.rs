@@ -10,6 +10,7 @@ use std::fmt::{self, Write as _};
 use skein_common::config::BandPlan;
 use skein_common::identity::{MacAddress, MacRole};
 use skein_common::regulatory::{Band, Khz, LinkSecurity};
+use zeroize::Zeroizing;
 
 use crate::radios::WiphyName;
 
@@ -63,6 +64,31 @@ impl<'a> RunningBand<'a> {
 /// The mesh ID and the passphrase are written in hex, so no byte of them needs quoting (ADR-100).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WpaConfig<'a>(&'a RunningBand<'a>);
+
+impl WpaConfig<'_> {
+    /// Its text, which holds the passphrase: wiped when dropped, and written into a buffer sized
+    /// for it first, so it never grows, which would leave a copy behind (ADR-115).
+    ///
+    /// # Errors
+    /// None in practice: both writers take every byte.
+    pub(crate) fn render(self) -> Result<Zeroizing<String>, fmt::Error> {
+        let mut length = Length(0);
+        write!(length, "{self}")?;
+        let mut text = Zeroizing::new(String::with_capacity(length.0));
+        write!(text, "{self}")?;
+        Ok(text)
+    }
+}
+
+/// Counts the bytes written to it, and keeps none.
+struct Length(usize);
+
+impl fmt::Write for Length {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.0 = self.0.saturating_add(s.len());
+        Ok(())
+    }
+}
 
 impl fmt::Display for WpaConfig<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

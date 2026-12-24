@@ -177,10 +177,10 @@ proptest! {
             transmitter: MacAddress::new(transmitter),
             pn: PacketNumber::of_header(pn),
         };
-        let plaintext = decrypt(&TemporalKey(key), nonce, &ciphertext);
+        let plaintext = decrypt(&TemporalKey(Box::new(key)), nonce, &ciphertext);
         prop_assert_eq!(plaintext.len(), ciphertext.len());
         // Counter mode: decrypting the plaintext gives the ciphertext back.
-        prop_assert_eq!(decrypt(&TemporalKey(key), nonce, &plaintext), ciphertext);
+        prop_assert_eq!(decrypt(&TemporalKey(Box::new(key)), nonce, &plaintext), ciphertext);
     }
 }
 
@@ -198,6 +198,13 @@ fn a_key_is_32_hex_digits_and_never_shown() {
         let refused = TemporalKey::from_hex(text).expect_err(case);
         assert!(!refused.to_string().contains("97c1"), "{case}: {refused}");
     }
+}
+
+#[test]
+fn a_key_is_wiped_as_it_is_dropped() {
+    let mut key = TemporalKey::from_hex(VECTOR_KEY).expect("a key");
+    key.wipe();
+    assert_eq!(*key.0, [0; KEY_BYTES]);
 }
 
 #[test]

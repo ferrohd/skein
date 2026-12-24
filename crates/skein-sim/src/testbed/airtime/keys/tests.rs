@@ -105,6 +105,20 @@ async fn a_radios_ccmp_keys_are_read_from_debugfs_and_others_left_out() {
     );
 }
 
+#[test]
+fn a_keys_text_is_read_into_its_buffer_without_growing_it() {
+    let dir = tempfile::tempdir().expect("a directory");
+    fs::write(dir.path().join("key"), "8248149cf7c1846b603645ef975f21ce\n").expect("a file");
+    let mut key = Zeroizing::new(String::with_capacity(KEY_TEXT_BYTES));
+    read_text(dir.path(), "key", &mut key).expect("read");
+    assert_eq!(key.len(), KEY_TEXT_BYTES);
+    assert_eq!(
+        key.capacity(),
+        KEY_TEXT_BYTES,
+        "grown, leaving a copy behind"
+    );
+}
+
 #[tokio::test]
 async fn keys_that_debugfs_does_not_hold_as_mac80211_writes_them_are_an_error() {
     for (case, files, station, kind) in [

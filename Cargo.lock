@@ -11,6 +11,7 @@ dependencies = [
  "cipher",
  "cpubits",
  "cpufeatures",
+ "zeroize",
 ]
 
 [[package]]
@@ -127,6 +128,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "43e7eabd7bc4da18c621ff9b7b3c6709f373bc4894616cdc37a72d4cf98b5e88"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -198,6 +200,7 @@ dependencies = [
  "block-buffer",
  "crypto-common",
  "inout",
+ "zeroize",
 ]
 
 [[package]]
@@ -536,6 +539,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "typenum",
+ "zeroize",
 ]
 
 [[package]]
@@ -1133,6 +1137,7 @@ dependencies = [
  "thiserror",
  "toml",
  "vec1",
+ "zeroize",
 ]
 
 [[package]]
@@ -1174,6 +1179,7 @@ dependencies = [
  "tracing-subscriber",
  "wl-nl80211",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -1203,6 +1209,7 @@ dependencies = [
  "strum",
  "tempfile",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -1693,6 +1700,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zmij"

@@ -102,7 +102,8 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   replay check builds a verified gossip packet (07 §7.5, T30). Downstream code takes the proof type, never the raw one.
 - **No `Default` the plan does not define**: e.g. the mounting is required and has no default (05 §2.2).
 - **Secrets** (mesh passphrase, keys) get a type without `Display`/`Serialize` and with a redacted `Debug`
-  (`obs-no-sensitive-data`).
+  (`obs-no-sensitive-data`), wiped on drop with `zeroize` and not `Clone`: shared by reference or `Arc`; buffers
+  that hold one are `Zeroizing` and sized before they are filled, so they never grow (ADR-115).
 - **Exhaustive matches** on our own enums (`pat-exhaustive-enum`): no `_` arm, so a new variant fails to compile
   wherever it must be handled.
 - **Constants** come from `docs/plan` as named `const`s whose doc comment cites the section (see *Never guess values*). A

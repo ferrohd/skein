@@ -683,6 +683,25 @@ fn a_running_band_carries_the_mesh_and_the_merged_settings() {
 }
 
 #[test]
+fn both_bands_and_a_cloned_configuration_share_one_passphrase() {
+    let a = provisioned(GROUND);
+    let (BandVerdict::Run(mesh24), BandVerdict::Run(mesh5)) = (a.mesh24(), a.mesh5()) else {
+        panic!("both bands run")
+    };
+    let cloned = a.config().expect("readable").clone();
+    let BandVerdict::Run(cloned_mesh5) = cloned.mesh5() else {
+        panic!("mesh5 runs")
+    };
+    let held = mesh24.mesh().passphrase();
+    for (what, other) in [
+        ("mesh5", mesh5.mesh().passphrase()),
+        ("the clone's mesh5", cloned_mesh5.mesh().passphrase()),
+    ] {
+        assert!(std::ptr::eq(held, other), "{what} holds a copy");
+    }
+}
+
+#[test]
 fn a_band_plans_mac_is_its_mesh_interfaces_of_04_section_9() {
     let a = provisioned(GROUND);
     for (band, mac) in [

@@ -21,6 +21,7 @@ skein-common.workspace = true
 strum.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 skein-common = { workspace = true, features = ["test-util"] }

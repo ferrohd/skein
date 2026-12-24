@@ -124,6 +124,8 @@ let
       "strum"
       # ADR-095: lists with at least one element.
       "vec1"
+      # ADR-115: the mesh passphrase is wiped when dropped.
+      "zeroize"
     ];
     # ADR-114: the simulator's model, pure and synchronous as skein-common; of the Skein crates, only that one.
     skein-sim-model = [

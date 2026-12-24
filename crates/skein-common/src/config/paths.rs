@@ -7,6 +7,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use zeroize::Zeroizing;
+
 use super::error::ConfigError;
 use super::{Assessment, Inputs, assess};
 
@@ -58,11 +60,13 @@ pub fn load(paths: &Paths) -> Assessment {
                 })
             })
             .transpose()?;
-        let passphrase = read_optional(&paths.passphrase)?;
+        // Wiped once assessed (ADR-115). `fs::read` sizes the buffer from the file's length, so it
+        // never grows, which would leave a copy behind.
+        let passphrase = read_optional(&paths.passphrase)?.map(Zeroizing::new);
         Ok(assess(&Inputs {
             defaults_toml: &defaults,
             node_toml: node.as_deref(),
-            passphrase: passphrase.as_deref(),
+            passphrase: passphrase.as_deref().map(Vec::as_slice),
             profiles_json: &profiles,
         }))
     };

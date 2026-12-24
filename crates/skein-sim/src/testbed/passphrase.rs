@@ -5,6 +5,7 @@
 //! node. It is never in a scenario, and it is held as a [`Passphrase`], which no log can show.
 
 use skein_common::config::Passphrase;
+use zeroize::Zeroizing;
 
 /// Its characters: letters and digits, which no configuration file or shell needs to quote
 /// (ADR-098).
@@ -17,17 +18,19 @@ const LENGTH: usize = 32;
 const SKIPPED_FROM: usize = 256 - 256 % ALPHABET.len();
 
 /// A new passphrase from `fill`, which fills a buffer with random bytes: [`getrandom::fill`] in a
-/// run.
+/// run. The random bytes and the text made of them are wiped once the passphrase is made, or when
+/// `fill` fails (ADR-115).
 ///
 /// # Errors
 /// The error of `fill`.
 pub(super) fn generate<E>(
     mut fill: impl FnMut(&mut [u8]) -> Result<(), E>,
 ) -> Result<Passphrase, E> {
-    let mut text = Vec::with_capacity(LENGTH);
-    let mut random = [0_u8; LENGTH];
+    // Never past its capacity, so it never grows, which would leave a copy behind.
+    let mut text = Zeroizing::new(Vec::with_capacity(LENGTH));
+    let mut random = Zeroizing::new([0_u8; LENGTH]);
     while text.len() < LENGTH {
-        fill(&mut random)?;
+        fill(random.as_mut_slice())?;
         let missing = LENGTH.saturating_sub(text.len());
         text.extend(random.iter().filter_map(|&b| character(b)).take(missing));
     }
