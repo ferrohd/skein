@@ -8,7 +8,9 @@
 //! - **Flows** (ADR-110): a datagram flow's rows ([`Datagram`]), a stream flow's seconds
 //!   ([`StreamSecond`]), a session flow's sessions ([`Session`], ADR-126).
 //! - **Airtime** (ADR-112, ADR-113): each band's second of `channel.csv` ([`ChannelSecond`]).
-//! - **Events** (ADR-111): each event as played ([`PlayedEvent`]).
+//! - **Routes** (ADR-111): each node's best route to each originator, each second, of
+//!   `originators.csv` ([`RouteSample`]).
+//! - **Events** (ADR-111): each event as played, with what it acted on ([`PlayedEvent`]).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -18,6 +20,7 @@ use skein_common::name::{TextForm, UnknownName};
 use skein_common::regulatory::Band;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
+use crate::ids::Link;
 use crate::scenario::{EventKind, FlowName};
 
 /// A row of a datagram flow's file: a datagram sent, or one a receiver got.
@@ -285,14 +288,43 @@ pub struct ChannelSecond {
     pub flood_pct: f64,
 }
 
-/// An event as `events.csv` says it was played: its kind, and when it started (its time in the
-/// scenario, and how late it started).
+/// A row of `originators.csv`: `node`'s best route to `originator`, as the dump that answered at
+/// `t` gave it. Every row of one dump has its time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteSample {
+    /// When the node's dump answered.
+    pub t: Duration,
+    /// The node whose table it is.
+    pub node: NodeId,
+    /// The route's destination.
+    pub originator: NodeId,
+    /// The neighbour it goes through.
+    pub next_hop: NodeId,
+    /// The band of the interface it goes out of.
+    pub band: Band,
+}
+
+/// An event as `events.csv` says it was played: its kind, when it started (its time in the
+/// scenario, and how late it started), and what it acted on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayedEvent {
     /// When it started.
     pub at: Duration,
     /// Its kind.
     pub kind: EventKind,
+    /// The node or link it acted on.
+    pub on: Acted,
+    /// Its band, if it acted on one band alone.
+    pub band: Option<Band>,
+}
+
+/// What an event acted on: a link's two nodes for a link event, else its node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Acted {
+    /// A node.
+    Node(NodeId),
+    /// A link.
+    Link(Link),
 }
 
 /// A flow's file, read.
@@ -316,6 +348,8 @@ pub struct Measurements {
     pub flows: BTreeMap<FlowName, FlowRecords>,
     /// `channel.csv`'s rows.
     pub channel: Vec<ChannelSecond>,
+    /// `originators.csv`'s rows.
+    pub routes: Vec<RouteSample>,
     /// `events.csv`'s events.
     pub events: Vec<PlayedEvent>,
 }

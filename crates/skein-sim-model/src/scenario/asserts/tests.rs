@@ -7,6 +7,7 @@ use skein_common::name::assert_text_forms;
 
 use super::check::Selector;
 use super::*;
+use crate::scenario::events::EventKind;
 use crate::scenario::tests::{errors_by_table, node, parse, with_tables};
 
 #[test]
@@ -25,9 +26,40 @@ fn every_metric_comparison_and_selector_is_read_by_its_name_and_written_with_it(
         "control_pct",
         "flood_pct",
         "busy_pct",
+        "formation_s",
+        "route_switch_s",
+        "route_changes_per_min",
+        "looped",
     ]);
     assert_text_forms::<Comparison>(&["<", "<=", ">", ">=", "=="]);
-    assert_text_forms::<Selector>(&["flow", "sender", "receiver", "event", "band"]);
+    assert_text_forms::<Selector>(&[
+        "flow",
+        "sender",
+        "receiver",
+        "node",
+        "originator",
+        "event",
+        "band",
+    ]);
+}
+
+#[test]
+fn a_route_switch_follows_the_events_that_take_a_link_or_a_node_off_routes() {
+    for &kind in EventKind::VARIANTS {
+        let cause = SwitchCause::of(kind);
+        let expected = matches!(
+            kind,
+            EventKind::LinkCut
+                | EventKind::LinkDegrade
+                | EventKind::Crash
+                | EventKind::NodeDown
+                | EventKind::Reboot
+        );
+        assert_eq!(cause.is_some(), expected, "{kind}");
+        if let Some(cause) = cause {
+            assert_eq!((cause.kind(), cause.to_string()), (kind, kind.to_string()));
+        }
+    }
 }
 
 #[test]
@@ -203,10 +235,78 @@ fn every_assert_that_cannot_be_judged_is_reported_at_its_table() {
                 "metric = \"control_pct\"\nband = \"mesh24\"\nthresholds = [\"max < 5\"]",
                 "metric = \"flood_pct\"\nthresholds = [\"avg < 1\"]",
                 "metric = \"busy_pct\"\nband = \"mesh5\"\nthresholds = [\"p(95) < 50\"]",
+                "metric = \"formation_s\"\nthresholds = [\"max <= 30\"]",
+                "metric = \"formation_s\"\nnode = 3\nthresholds = [\"max <= 30\"]",
+                "metric = \"route_switch_s\"\nevent = \"link_cut\"\nnode = 1\noriginator = 3\n\
+                 thresholds = [\"p(95) <= 1.5\"]",
+                "metric = \"route_switch_s\"\nevent = \"crash\"\nthresholds = [\"max < 30\"]",
+                "metric = \"route_changes_per_min\"\noriginator = 2\nthresholds = [\"max <= 2\"]",
+                "metric = \"looped\"\noriginator = 3\nthresholds = [\"rate == 0\"]",
             ]
             .map(assert_table)
             .to_vec(),
             vec![],
+        ),
+        (
+            "a route switch without its event, and after one that takes nothing off routes",
+            [
+                "metric = \"route_switch_s\"\nthresholds = [\"max < 30\"]",
+                "metric = \"route_switch_s\"\nevent = \"link_restore\"\nthresholds = [\"max < 30\"]",
+                "metric = \"route_switch_s\"\nevent = \"radar\"\nthresholds = [\"max < 30\"]",
+            ]
+            .map(assert_table)
+            .to_vec(),
+            vec![
+                ("no-event", 0),
+                ("event-not-taken", 1),
+                ("event-not-taken", 2),
+            ],
+        ),
+        (
+            "routing metrics with selectors they do not take",
+            [
+                "metric = \"formation_s\"\nflow = \"p\"\noriginator = 2\nthresholds = [\"max < 30\"]",
+                "metric = \"looped\"\nnode = 1\nthresholds = [\"rate == 0\"]",
+                "metric = \"route_changes_per_min\"\nevent = \"crash\"\nband = \"mesh5\"\n\
+                 thresholds = [\"max <= 2\"]",
+                "metric = \"route_switch_s\"\nevent = \"crash\"\nsender = 1\nthresholds = [\"max < 30\"]",
+                "metric = \"delay_s\"\nflow = \"p\"\nnode = 1\noriginator = 3\nthresholds = [\"max < 1\"]",
+            ]
+            .map(assert_table)
+            .to_vec(),
+            vec![
+                ("selector-not-taken", 0),
+                ("selector-not-taken", 0),
+                ("selector-not-taken", 1),
+                ("selector-not-taken", 2),
+                ("selector-not-taken", 2),
+                ("selector-not-taken", 3),
+                ("selector-not-taken", 4),
+                ("selector-not-taken", 4),
+            ],
+        ),
+        (
+            "a node or an originator that is not one of the [[nodes]]",
+            [
+                "metric = \"formation_s\"\nnode = 9\nthresholds = [\"max < 30\"]",
+                "metric = \"looped\"\noriginator = 9\nthresholds = [\"rate == 0\"]",
+            ]
+            .map(assert_table)
+            .to_vec(),
+            vec![("not-a-node", 0), ("not-a-node", 1)],
+        ),
+        (
+            "a rate's aggregation of a routing trend, and a trend's of loops",
+            [
+                "metric = \"route_switch_s\"\nevent = \"crash\"\nthresholds = [\"rate == 0\"]",
+                "metric = \"looped\"\nthresholds = [\"max == 0\"]",
+            ]
+            .map(assert_table)
+            .to_vec(),
+            vec![
+                ("aggregation-not-for-samples", 0),
+                ("aggregation-not-for-samples", 1),
+            ],
         ),
         (
             "a flow metric without its flow",
@@ -374,6 +474,11 @@ fn an_assert_reads_into_its_metric_window_and_thresholds() {
         "metric = \"reroute_s\"\nflow = \"p\"\nsender = 1\nevent = \"link_cut\"\nstart_s = 5\n\
          duration_s = 30\nthresholds = [\"max < 30\", \"count >= 1\"]",
         "metric = \"busy_pct\"\nthresholds = [\"p(95) < 50\"]",
+        "metric = \"formation_s\"\nthresholds = [\"max <= 30\"]",
+        "metric = \"route_switch_s\"\nevent = \"link_cut\"\nnode = 1\noriginator = 3\n\
+         thresholds = [\"p(95) <= 1.5\"]",
+        "metric = \"route_changes_per_min\"\noriginator = 2\nthresholds = [\"max <= 2\"]",
+        "metric = \"looped\"\nthresholds = [\"rate == 0\"]",
     ]
     .map(assert_table);
     let (text, _) = with_tables(&base(), &tables);
@@ -385,6 +490,11 @@ fn an_assert_reads_into_its_metric_window_and_thresholds() {
             "reroute-s-1: reroute_s of flow p from node 1 after each link_cut, from 5 s for 30 s: \
              max < 30, count >= 1",
             "busy-pct-2: busy_pct of both bands: p(95) < 50",
+            "formation-s-3: formation_s of every node: max <= 30",
+            "route-switch-s-4: route_switch_s of node 1's routes to node 3 after each link_cut: \
+             p(95) <= 1.5",
+            "route-changes-per-min-5: route_changes_per_min of every route to node 2: max <= 2",
+            "looped-6: looped towards every node: rate == 0",
         ]
     );
 }

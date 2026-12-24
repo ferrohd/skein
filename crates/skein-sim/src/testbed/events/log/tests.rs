@@ -83,14 +83,30 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
          9.000000,jam_band,1,,mesh24,1,,,,2,end\n\
          7.000000,jam_band,1,,mesh24,0,,,,,\n"
     );
-    // Read back as played: each started late by its `late_ms`; a jammer's end is no event.
-    let played = |at, kind| PlayedEvent { at, kind };
+    // Read back as played: each started late by its `late_ms`, with what it acted on; a jammer's
+    // end is no event.
+    let link = Link::new(node(4), node(1)).expect("two nodes");
     assert_eq!(
         super::read(&path).expect("read back"),
         [
-            played(ms(5_003), EventKind::Reboot),
-            played(ms(6_000), EventKind::LinkCut),
-            played(ms(7_000), EventKind::JamBand),
+            PlayedEvent {
+                at: ms(5_003),
+                kind: EventKind::Reboot,
+                on: Acted::Node(node(4)),
+                band: None,
+            },
+            PlayedEvent {
+                at: ms(6_000),
+                kind: EventKind::LinkCut,
+                on: Acted::Link(link),
+                band: Some(Band::Mesh5),
+            },
+            PlayedEvent {
+                at: ms(7_000),
+                kind: EventKind::JamBand,
+                on: Acted::Node(node(1)),
+                band: Some(Band::Mesh24),
+            },
         ]
     );
 }
@@ -121,6 +137,22 @@ fn an_events_file_that_is_not_what_the_log_writes_is_refused() {
             "a lateness in seconds",
             "5.000000,reboot,4,,,0.003,,,,,",
             "measurements-unreadable",
+        ),
+        ("no node", "5.000000,reboot,,,,3,,,,,", "measurements-row"),
+        (
+            "a link event without its peer",
+            "5.000000,link_cut,4,,,3,,,,4,",
+            "measurements-row",
+        ),
+        (
+            "a link from a node to itself",
+            "5.000000,link_cut,4,4,,3,,,,4,",
+            "measurements-row",
+        ),
+        (
+            "a node's event with a peer",
+            "5.000000,crash,4,1,,3,,,,,",
+            "measurements-row",
         ),
     ] {
         fs::write(&path, format!("{header}\n{row}\n")).expect("written");

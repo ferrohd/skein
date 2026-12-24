@@ -26,13 +26,15 @@ use serde::{Deserialize, Serialize};
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::regulatory::Band;
-use skein_sim_model::records::PlayedEvent;
+use skein_sim_model::ids::Link;
+use skein_sim_model::records::{Acted, PlayedEvent};
 use skein_sim_model::scenario::{Action, EventKind, OnBands};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use crate::testbed::csv::{
-    self, CsvError, FileSpec, ReadError, Record, RunTime, Sink, Writer, WriterGone, node,
+    self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Sink, Writer, WriterGone,
+    node,
 };
 
 /// The file's columns.
@@ -214,20 +216,26 @@ impl Record for EventRow {
 }
 
 /// Reads `events.csv` at `path`: each event as played, when it started (its time in the scenario,
-/// and how late it started) and its kind. A jammer's end is not an event of its own.
+/// and how late it started), its kind and what it acted on: a link event's link, any other event's
+/// node, and the band it acted on alone. A jammer's end is not an event of its own.
 ///
 /// # Errors
 /// [`ReadError`] if it cannot be read, or is not what the events' writer writes.
 pub(crate) fn read(path: &Path) -> Result<Vec<PlayedEvent>, ReadError> {
     csv::read(path, &COLUMNS, |record: EventRecord<String>| {
-        for id in [record.node, record.peer].into_iter().flatten() {
-            node(id)?;
-        }
-        if let Some(band) = &record.band {
-            band.parse::<Band>()?;
-        }
         let kind: EventKind = record.kind.parse()?;
         let note = record.note.as_deref().map(str::parse::<Note>).transpose()?;
+        let band = record.band.as_deref().map(str::parse::<Band>).transpose()?;
+        let at_node = node(record.node.ok_or(RowProblem::Missing("node"))?)?;
+        let peer = record.peer.map(node).transpose()?;
+        let on = match (on_link(kind), peer) {
+            (true, Some(peer)) => {
+                Acted::Link(Link::new(at_node, peer).ok_or(RowProblem::NotALink(at_node))?)
+            }
+            (false, None) => Acted::Node(at_node),
+            (true, None) => return Err(RowProblem::Missing("peer")),
+            (false, Some(_)) => return Err(RowProblem::Extra("peer")),
+        };
         Ok(match note {
             Some(Note::End) => None,
             Some(Note::Placeholder) | None => Some(PlayedEvent {
@@ -236,9 +244,29 @@ pub(crate) fn read(path: &Path) -> Result<Vec<PlayedEvent>, ReadError> {
                     .0
                     .saturating_add(Duration::from_millis(record.late_ms)),
                 kind,
+                on,
+                band,
             }),
         })
     })
+}
+
+/// Whether an event of `kind` acts on a link, whose other node is its row's `peer`.
+const fn on_link(kind: EventKind) -> bool {
+    match kind {
+        EventKind::LinkCut | EventKind::LinkRestore | EventKind::LinkDegrade => true,
+        EventKind::NodeDown
+        | EventKind::NodeUp
+        | EventKind::Crash
+        | EventKind::Reboot
+        | EventKind::Radar
+        | EventKind::UplinkDown
+        | EventKind::UplinkUp
+        | EventKind::UplinkUnreachable
+        | EventKind::EudAttach
+        | EventKind::EudDetach
+        | EventKind::JamBand => false,
+    }
 }
 
 /// The run's `events.csv`, open, and its writer's thread.

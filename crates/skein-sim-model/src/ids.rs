@@ -44,7 +44,7 @@ pub struct Link {
 impl Link {
     /// The link between `a` and `b`; `None` if they are the same node.
     #[must_use]
-    pub(crate) fn new(a: NodeId, b: NodeId) -> Option<Self> {
+    pub fn new(a: NodeId, b: NodeId) -> Option<Self> {
         match a.cmp(&b) {
             std::cmp::Ordering::Less => Some(Self { low: a, high: b }),
             std::cmp::Ordering::Greater => Some(Self { low: b, high: a }),

@@ -11,9 +11,10 @@ use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
 
 use super::*;
+use crate::ids::Link;
 use crate::records::{
-    ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, PlayedEvent, Progress,
-    Session, SessionOutcome, StreamSecond,
+    Acted, ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, PlayedEvent, Progress,
+    RouteSample, Session, SessionOutcome, StreamSecond,
 };
 use crate::scenario::{EventKind, Scenario};
 
@@ -300,7 +301,13 @@ fn a_reroute_is_the_longest_silence_from_its_event_to_the_next_and_infinite_with
         .map(|t| got(t, 1, 0, 3, t))
         .collect();
     let mut measured = measured(vec![("p", FlowRecords::Datagrams(arrivals))]);
-    let event = |at: u64, kind| PlayedEvent { at: ms(at), kind };
+    // Link events of link 1–3: a reroute takes any event of its kind, whatever it acts on.
+    let event = |at: u64, kind| PlayedEvent {
+        at: ms(at),
+        kind,
+        on: Acted::Link(Link::new(id(1), id(3)).expect("two nodes")),
+        band: None,
+    };
     measured.events = vec![
         // Before the probe's window, and after it: not the probe's.
         event(5_000, EventKind::LinkCut),
@@ -576,4 +583,57 @@ fn another_scenarios_asserts_judge_a_run_of_the_same_nodes_and_flows() {
     ] {
         assert_eq!(fits(run, against), fit, "{case}");
     }
+}
+
+#[test]
+fn the_routing_metrics_are_judged_from_the_routes_rows_and_the_events() {
+    let run = run(&[
+        "metric = \"formation_s\"\nthresholds = [\"count == 3\", \"max == 2\"]",
+        "metric = \"formation_s\"\nnode = 3\nstart_s = 5\nthresholds = [\"max == 1\"]",
+        "metric = \"route_switch_s\"\nevent = \"link_cut\"\nthresholds = [\"max == 3\", \"count == 1\"]",
+        "metric = \"route_changes_per_min\"\nnode = 1\noriginator = 3\nthresholds = [\"max == 2\"]",
+        "metric = \"looped\"\nthresholds = [\"rate == 0\", \"count == 21\"]",
+    ]);
+    let route = |t: u64, node: u8, originator: u8, next_hop: u8| RouteSample {
+        t: Duration::from_secs(t),
+        node: id(node),
+        originator: id(originator),
+        next_hop: id(next_hop),
+        band: Band::Mesh24,
+    };
+    let mut measured = measured(Vec::new());
+    // Nodes 1 and 2 have full tables at 1 s, node 3 at 2 s; at 10 s, the cut of 1–3 moves node 1's
+    // route to 3 through node 2 by 13 s; node 3 never routes to 1 again but directly.
+    measured.routes = vec![
+        route(1, 1, 2, 2),
+        route(1, 1, 3, 3),
+        route(1, 2, 1, 1),
+        route(1, 2, 3, 3),
+        route(1, 3, 2, 2),
+        route(2, 3, 1, 2),
+        route(2, 3, 2, 2),
+        route(6, 3, 1, 2),
+        route(6, 3, 2, 2),
+        route(9, 1, 3, 3),
+        route(11, 1, 3, 3),
+        route(13, 1, 3, 2),
+        route(14, 1, 3, 3),
+    ];
+    measured.events = vec![PlayedEvent {
+        at: Duration::from_secs(10),
+        kind: EventKind::LinkCut,
+        on: Acted::Link(Link::new(id(1), id(3)).expect("two nodes")),
+        band: None,
+    }];
+    assert_eq!(
+        verdicts(&run, &measured),
+        [
+            (3, vec![pass(3.0), pass(2.0)]),
+            (1, vec![pass(1.0)]),
+            (1, vec![pass(3.0), pass(1.0)]),
+            (1, vec![pass(2.0)]),
+            // The seconds with dumps (1, 2, 6, 9, 11, 13, 14), towards each of the 3 nodes.
+            (21, vec![pass(0.0), pass(21.0)]),
+        ]
+    );
 }

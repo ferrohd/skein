@@ -293,6 +293,9 @@ pub enum RowProblem {
     /// A node ID out of 1–254.
     #[error("{0} is not a node ID")]
     NotANode(u8),
+    /// A link from a node to itself.
+    #[error("a link from node {0} to itself")]
+    NotALink(NodeId),
     /// A value its kind of row has is missing.
     #[error("its {0} is missing")]
     Missing(&'static str),

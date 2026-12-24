@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A scenario's asserts (ADR-127): what a run must measure, judged when it ends
+//! A scenario's asserts (ADR-127, ADR-133): what a run must measure, judged when it ends
 //! ([`verdict`](crate::verdict)). Each `[[assert]]` table names a metric, what of it to take
-//! (a flow, its senders or receivers, an event kind, a band) and when (a window, as a flow's), and
-//! bounds on aggregations of its samples, as k6 writes thresholds: `p(95) < 1.5`.
+//! (a flow, its senders or receivers, a node's routes or those to an originator, an event kind, a
+//! band) and when (a window, as a flow's), and bounds on aggregations of its samples, as k6 writes
+//! thresholds: `p(95) < 1.5`.
 //!
 //! - **Aggregations:** `avg`, `min`, `max`, `med`, `p(N)` and `count` of a trend (each sample a
 //!   number); `rate` and `count` of a rate (each sample yes or no). `med` is `p(50)`; every `p(N)`
@@ -160,6 +161,28 @@ pub enum Metric {
         /// One band, or both.
         band: Option<Band>,
     },
+    /// When each node's table first holds a route to every other node of the run:
+    /// `formation_s` (T1).
+    Formation {
+        /// Only this node's table.
+        node: Option<NodeId>,
+    },
+    /// How long each route through an event's link or node kept going through it: `route_switch_s`
+    /// (T3, T12).
+    RouteSwitch {
+        /// Which routes.
+        routes: Routes,
+        /// After events of this kind.
+        after: SwitchCause,
+    },
+    /// How often each route changed its next hop or band, per minute: `route_changes_per_min`
+    /// (T15).
+    RouteChanges(Routes),
+    /// Whether the next hops towards an originator ran in a loop, each second: `looped` (T12).
+    Looped {
+        /// Only the loops towards this originator.
+        originator: Option<NodeId>,
+    },
 }
 
 impl Metric {
@@ -186,6 +209,10 @@ impl Metric {
                 AirtimeMeasure::Flood => MetricKind::FloodPct,
                 AirtimeMeasure::Busy => MetricKind::BusyPct,
             },
+            Self::Formation { .. } => MetricKind::FormationS,
+            Self::RouteSwitch { .. } => MetricKind::RouteSwitchS,
+            Self::RouteChanges(_) => MetricKind::RouteChangesPerMin,
+            Self::Looped { .. } => MetricKind::Looped,
         }
     }
 
@@ -197,7 +224,11 @@ impl Metric {
                 Some(&of.flow)
             }
             Self::Sessions { flow, .. } => Some(flow),
-            Self::Airtime { .. } => None,
+            Self::Airtime { .. }
+            | Self::Formation { .. }
+            | Self::RouteSwitch { .. }
+            | Self::RouteChanges(_)
+            | Self::Looped { .. } => None,
         }
     }
 }
@@ -213,6 +244,95 @@ impl fmt::Display for Metric {
                 band: Some(band), ..
             } => write!(f, "{kind} of {band}"),
             Self::Airtime { band: None, .. } => write!(f, "{kind} of both bands"),
+            Self::Formation { node: Some(node) } => write!(f, "{kind} of node {node}"),
+            Self::Formation { node: None } => write!(f, "{kind} of every node"),
+            Self::RouteSwitch { routes, after } => {
+                write!(f, "{kind} of {routes} after each {after}")
+            }
+            Self::RouteChanges(routes) => write!(f, "{kind} of {routes}"),
+            Self::Looped {
+                originator: Some(originator),
+            } => write!(f, "{kind} towards node {originator}"),
+            Self::Looped { originator: None } => write!(f, "{kind} towards every node"),
+        }
+    }
+}
+
+/// The routes of a node's table to an originator, or of every node, or to every originator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Routes {
+    /// Only this node's routes.
+    pub node: Option<NodeId>,
+    /// Only the routes to this originator.
+    pub originator: Option<NodeId>,
+}
+
+impl fmt::Display for Routes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.node {
+            Some(node) => write!(f, "node {node}'s routes")?,
+            None => f.write_str("every route")?,
+        }
+        match self.originator {
+            Some(originator) => write!(f, " to node {originator}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The kinds of event a route switches after (T12's dead link, degraded link and node crash):
+/// those that take a link or a node off a route. The text form is the event kind's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
+pub enum SwitchCause {
+    /// [`EventKind::LinkCut`]: the routes over the link.
+    LinkCut,
+    /// [`EventKind::LinkDegrade`]: the routes over the link.
+    LinkDegrade,
+    /// [`EventKind::Crash`]: the routes through the node.
+    Crash,
+    /// [`EventKind::NodeDown`]: the routes through the node.
+    NodeDown,
+    /// [`EventKind::Reboot`]: the routes through the node.
+    Reboot,
+}
+
+impl fmt::Display for SwitchCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.kind().fmt(f)
+    }
+}
+
+impl SwitchCause {
+    /// The event kind.
+    #[must_use]
+    pub const fn kind(self) -> EventKind {
+        match self {
+            Self::LinkCut => EventKind::LinkCut,
+            Self::LinkDegrade => EventKind::LinkDegrade,
+            Self::Crash => EventKind::Crash,
+            Self::NodeDown => EventKind::NodeDown,
+            Self::Reboot => EventKind::Reboot,
+        }
+    }
+
+    /// The cause an event of `kind` is, if it takes a link or a node off routes.
+    #[must_use]
+    pub const fn of(kind: EventKind) -> Option<Self> {
+        match kind {
+            EventKind::LinkCut => Some(Self::LinkCut),
+            EventKind::LinkDegrade => Some(Self::LinkDegrade),
+            EventKind::Crash => Some(Self::Crash),
+            EventKind::NodeDown => Some(Self::NodeDown),
+            EventKind::Reboot => Some(Self::Reboot),
+            EventKind::NodeUp
+            | EventKind::Radar
+            | EventKind::UplinkDown
+            | EventKind::UplinkUp
+            | EventKind::UplinkUnreachable
+            | EventKind::EudAttach
+            | EventKind::EudDetach
+            | EventKind::LinkRestore
+            | EventKind::JamBand => None,
         }
     }
 }
@@ -338,6 +458,18 @@ pub enum MetricKind {
     /// [`AirtimeMeasure::Busy`].
     #[strum(to_string = "busy_pct")]
     BusyPct,
+    /// [`Metric::Formation`].
+    #[strum(to_string = "formation_s")]
+    FormationS,
+    /// [`Metric::RouteSwitch`].
+    #[strum(to_string = "route_switch_s")]
+    RouteSwitchS,
+    /// [`Metric::RouteChanges`].
+    #[strum(to_string = "route_changes_per_min")]
+    RouteChangesPerMin,
+    /// [`Metric::Looped`].
+    #[strum(to_string = "looped")]
+    Looped,
 }
 
 impl TextForm for MetricKind {
@@ -357,7 +489,7 @@ impl MetricKind {
     #[must_use]
     pub const fn nature(self) -> Nature {
         match self {
-            Self::Delivered | Self::Completed => Nature::Rate,
+            Self::Delivered | Self::Completed | Self::Looped => Nature::Rate,
             Self::DelayS
             | Self::PdvS
             | Self::GapS
@@ -368,7 +500,10 @@ impl MetricKind {
             | Self::TtlbS
             | Self::ControlPct
             | Self::FloodPct
-            | Self::BusyPct => Nature::Trend,
+            | Self::BusyPct
+            | Self::FormationS
+            | Self::RouteSwitchS
+            | Self::RouteChangesPerMin => Nature::Trend,
         }
     }
 }

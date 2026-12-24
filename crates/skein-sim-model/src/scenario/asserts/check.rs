@@ -15,8 +15,9 @@ use thiserror::Error;
 
 use super::{
     Aggregation, AirtimeMeasure, Assert, AssertName, DatagramMeasure, Metric, MetricKind, Pairs,
-    SessionMeasure,
+    Routes, SessionMeasure, SwitchCause,
 };
+use crate::scenario::events::EventKind;
 use crate::scenario::raw::asserts::RawAssert;
 use crate::scenario::traffic::{Flow, FlowLength, FlowWindow, Measure};
 use crate::scenario::values::FlowName;
@@ -62,9 +63,20 @@ pub(crate) enum AssertProblem {
         /// The selector.
         selector: Selector,
     },
-    /// `reroute_s` without the events it follows.
-    #[error("reroute_s needs event, the kind of event it follows")]
-    NoEvent,
+    /// `reroute_s` or `route_switch_s` without the events it follows.
+    #[error("{0} needs event, the kind of event it follows")]
+    NoEvent(MetricKind),
+    /// An event kind the metric does not follow.
+    #[error(
+        "{metric} follows no {event}: only the events that take a link or a node off routes \
+         (link_cut, link_degrade, crash, node_down, reboot)"
+    )]
+    EventNotTaken {
+        /// The metric.
+        metric: MetricKind,
+        /// The event kind.
+        event: EventKind,
+    },
     /// No thresholds.
     #[error("{0}: the list of thresholds is empty")]
     NoThresholds(MetricKind),
@@ -107,7 +119,8 @@ impl AssertProblem {
             Self::NoFlow(_) => "no-flow",
             Self::WrongFlow { .. } => "wrong-flow",
             Self::NotTaken { .. } => "selector-not-taken",
-            Self::NoEvent => "no-event",
+            Self::NoEvent(_) => "no-event",
+            Self::EventNotTaken { .. } => "event-not-taken",
             Self::NoThresholds(_) => "no-thresholds",
             Self::NotForSamples { .. } => "aggregation-not-for-samples",
             Self::StartsAfterTheEnd { .. } => "assert-starts-after-the-end",
@@ -129,6 +142,12 @@ pub(crate) enum Selector {
     /// `receiver`.
     #[strum(to_string = "receiver")]
     Receiver,
+    /// `node`.
+    #[strum(to_string = "node")]
+    Node,
+    /// `originator`.
+    #[strum(to_string = "originator")]
+    Originator,
     /// `event`.
     #[strum(to_string = "event")]
     Event,
@@ -178,7 +197,10 @@ pub(crate) fn check_asserts<I: Clone>(
             raw.duration_s
                 .map_or(FlowLength::UntilTheEnd, FlowLength::For),
         );
-        for node in [raw.sender, raw.receiver].into_iter().flatten() {
+        for node in [raw.sender, raw.receiver, raw.node, raw.originator]
+            .into_iter()
+            .flatten()
+        {
             if !nodes.contains(&node) {
                 found.push(AssertProblem::NotANode(node));
             }
@@ -220,6 +242,14 @@ enum Subject {
     Sessions,
     /// A band's seconds, or both bands'.
     Bands,
+    /// A node's table, or every node's.
+    Tables,
+    /// A node's routes to an originator, or every node's, or to every originator.
+    Routes,
+    /// The same, after each event of a kind.
+    RoutesAfterEvent,
+    /// The routes towards an originator, or every originator.
+    Originators,
 }
 
 impl Subject {
@@ -237,17 +267,28 @@ impl Subject {
             | MetricKind::TtfbS
             | MetricKind::TtlbS => Self::Sessions,
             MetricKind::ControlPct | MetricKind::FloodPct | MetricKind::BusyPct => Self::Bands,
+            MetricKind::FormationS => Self::Tables,
+            MetricKind::RouteChangesPerMin => Self::Routes,
+            MetricKind::RouteSwitchS => Self::RoutesAfterEvent,
+            MetricKind::Looped => Self::Originators,
         }
     }
 
     /// Whether it takes `selector`.
     const fn takes(self, selector: Selector) -> bool {
         match selector {
-            Selector::Flow => !matches!(self, Self::Bands),
+            Selector::Flow => matches!(self, Self::Pairs | Self::PairsAfterEvent | Self::Sessions),
             Selector::Sender | Selector::Receiver => {
                 matches!(self, Self::Pairs | Self::PairsAfterEvent)
             }
-            Selector::Event => matches!(self, Self::PairsAfterEvent),
+            Selector::Node => matches!(self, Self::Tables | Self::Routes | Self::RoutesAfterEvent),
+            Selector::Originator => {
+                matches!(
+                    self,
+                    Self::Routes | Self::RoutesAfterEvent | Self::Originators
+                )
+            }
+            Selector::Event => matches!(self, Self::PairsAfterEvent | Self::RoutesAfterEvent),
             Selector::Band => matches!(self, Self::Bands),
         }
     }
@@ -265,8 +306,23 @@ const fn fits(metric: MetricKind, measure: Measure) -> bool {
         MetricKind::Completed | MetricKind::HandshakeS | MetricKind::TtfbS | MetricKind::TtlbS => {
             matches!(measure, Measure::Sessions)
         }
-        MetricKind::ControlPct | MetricKind::FloodPct | MetricKind::BusyPct => false,
+        MetricKind::ControlPct
+        | MetricKind::FloodPct
+        | MetricKind::BusyPct
+        | MetricKind::FormationS
+        | MetricKind::RouteSwitchS
+        | MetricKind::RouteChangesPerMin
+        | MetricKind::Looped => false,
     }
+}
+
+/// A metric of a flow, before its flow is known.
+#[derive(Debug, Clone, Copy)]
+enum OfFlow {
+    Datagrams(DatagramMeasure),
+    Reroute,
+    Throughput,
+    Sessions(SessionMeasure),
 }
 
 /// The metric `raw` names, with what it selects; problems go into `found`.
@@ -281,6 +337,8 @@ fn metric(
         (Selector::Flow, raw.flow.is_some()),
         (Selector::Sender, raw.sender.is_some()),
         (Selector::Receiver, raw.receiver.is_some()),
+        (Selector::Node, raw.node.is_some()),
+        (Selector::Originator, raw.originator.is_some()),
         (Selector::Event, raw.event.is_some()),
         (Selector::Band, raw.band.is_some()),
     ] {
@@ -295,21 +353,33 @@ fn metric(
         measure,
         band: raw.band,
     };
-    match kind {
+    let routes = Routes {
+        node: raw.node,
+        originator: raw.originator,
+    };
+    let of_flow = match kind {
         MetricKind::ControlPct => return Some(airtime(AirtimeMeasure::Control)),
         MetricKind::FloodPct => return Some(airtime(AirtimeMeasure::Flood)),
         MetricKind::BusyPct => return Some(airtime(AirtimeMeasure::Busy)),
-        MetricKind::Delivered
-        | MetricKind::DelayS
-        | MetricKind::PdvS
-        | MetricKind::GapS
-        | MetricKind::RerouteS
-        | MetricKind::ThroughputMbps
-        | MetricKind::Completed
-        | MetricKind::HandshakeS
-        | MetricKind::TtfbS
-        | MetricKind::TtlbS => {}
-    }
+        MetricKind::FormationS => return Some(Metric::Formation { node: raw.node }),
+        MetricKind::RouteChangesPerMin => return Some(Metric::RouteChanges(routes)),
+        MetricKind::Looped => {
+            return Some(Metric::Looped {
+                originator: raw.originator,
+            });
+        }
+        MetricKind::RouteSwitchS => return route_switch(raw.event, routes, found),
+        MetricKind::Delivered => OfFlow::Datagrams(DatagramMeasure::Delivered),
+        MetricKind::DelayS => OfFlow::Datagrams(DatagramMeasure::Delay),
+        MetricKind::PdvS => OfFlow::Datagrams(DatagramMeasure::Pdv),
+        MetricKind::GapS => OfFlow::Datagrams(DatagramMeasure::Gap),
+        MetricKind::RerouteS => OfFlow::Reroute,
+        MetricKind::ThroughputMbps => OfFlow::Throughput,
+        MetricKind::Completed => OfFlow::Sessions(SessionMeasure::Completed),
+        MetricKind::HandshakeS => OfFlow::Sessions(SessionMeasure::Handshake),
+        MetricKind::TtfbS => OfFlow::Sessions(SessionMeasure::FirstByte),
+        MetricKind::TtlbS => OfFlow::Sessions(SessionMeasure::LastByte),
+    };
     let Some(flow) = raw.flow.clone() else {
         found.push(AssertProblem::NoFlow(kind));
         return None;
@@ -333,27 +403,35 @@ fn metric(
         sender: raw.sender,
         receiver: raw.receiver,
     };
-    let datagrams = |measure, of| Metric::Datagrams { measure, of };
-    let sessions = |measure, flow| Metric::Sessions { measure, flow };
-    Some(match kind {
-        MetricKind::Delivered => datagrams(DatagramMeasure::Delivered, pairs),
-        MetricKind::DelayS => datagrams(DatagramMeasure::Delay, pairs),
-        MetricKind::PdvS => datagrams(DatagramMeasure::Pdv, pairs),
-        MetricKind::GapS => datagrams(DatagramMeasure::Gap, pairs),
-        MetricKind::RerouteS => {
+    Some(match of_flow {
+        OfFlow::Datagrams(measure) => Metric::Datagrams { measure, of: pairs },
+        OfFlow::Reroute => {
             let Some(after) = raw.event else {
-                found.push(AssertProblem::NoEvent);
+                found.push(AssertProblem::NoEvent(kind));
                 return None;
             };
             Metric::Reroute { of: pairs, after }
         }
-        MetricKind::ThroughputMbps => Metric::Throughput(pairs),
-        MetricKind::Completed => sessions(SessionMeasure::Completed, flow),
-        MetricKind::HandshakeS => sessions(SessionMeasure::Handshake, flow),
-        MetricKind::TtfbS => sessions(SessionMeasure::FirstByte, flow),
-        MetricKind::TtlbS => sessions(SessionMeasure::LastByte, flow),
-        MetricKind::ControlPct => airtime(AirtimeMeasure::Control),
-        MetricKind::FloodPct => airtime(AirtimeMeasure::Flood),
-        MetricKind::BusyPct => airtime(AirtimeMeasure::Busy),
+        OfFlow::Throughput => Metric::Throughput(pairs),
+        OfFlow::Sessions(measure) => Metric::Sessions { measure, flow },
     })
+}
+
+/// `route_switch_s` of `routes` after events of `event`'s kind, which must take a link or a node
+/// off routes; problems go into `found`.
+fn route_switch(
+    event: Option<EventKind>,
+    routes: Routes,
+    found: &mut Vec<AssertProblem>,
+) -> Option<Metric> {
+    let metric = MetricKind::RouteSwitchS;
+    let Some(event) = event else {
+        found.push(AssertProblem::NoEvent(metric));
+        return None;
+    };
+    let Some(after) = SwitchCause::of(event) else {
+        found.push(AssertProblem::EventNotTaken { metric, event });
+        return None;
+    };
+    Some(Metric::RouteSwitch { routes, after })
 }

@@ -44,6 +44,8 @@ mod netlink;
 mod nl80211;
 mod rows;
 
+pub(crate) use rows::read_routes;
+
 /// How often every node is sampled (08 §2.1).
 pub(crate) const PERIOD: Duration = Duration::from_secs(1);
 /// How often failed dumps are logged, by kind.
