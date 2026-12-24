@@ -13,8 +13,9 @@ use skein_common::regulatory::Band;
 use super::*;
 use crate::ids::Link;
 use crate::records::{
-    Acted, ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, PlayedEvent, Progress,
-    RouteSample, Session, SessionOutcome, StreamSecond,
+    Acted, AirtimeCategory, AirtimeSample, ChannelSecond, Datagram, DatagramEvent, Destination,
+    FlowRecords, InterfaceSample, PeerLink, PlayedEvent, Progress, RouteSample, Session,
+    SessionOutcome, StationSample, StreamSecond,
 };
 use crate::scenario::{EventKind, Scenario};
 
@@ -634,6 +635,77 @@ fn the_routing_metrics_are_judged_from_the_routes_rows_and_the_events() {
             (1, vec![pass(2.0)]),
             // The seconds with dumps (1, 2, 6, 9, 11, 13, 14), towards each of the 3 nodes.
             (21, vec![pass(0.0), pass(21.0)]),
+        ]
+    );
+}
+
+#[test]
+fn the_link_channel_and_airtime_metrics_are_judged_from_their_rows() {
+    let run = run(&[
+        "metric = \"peers\"\nnode = 3\nband = \"mesh5\"\nthresholds = [\"count == 3\", \"min == 0\", \"max == 1\"]",
+        "metric = \"on_channel\"\nband = \"mesh5\"\nthresholds = [\"rate == 0.75\"]",
+        "metric = \"channel_mhz\"\nnode = 3\nband = \"mesh5\"\nstart_s = 4\n\
+         thresholds = [\"max == 5500\"]",
+        "metric = \"channel_move_s\"\nthresholds = [\"max == 2\", \"count == 1\"]",
+        "metric = \"frames\"\ncategory = \"fragment\"\nthresholds = [\"count == 2\", \"max == 4\"]",
+        "metric = \"airtime_pct\"\ncategory = \"fragment\"\nband = \"mesh24\"\n\
+         thresholds = [\"max == 0.1\"]",
+    ]);
+    let ms = Duration::from_millis;
+    let interface = |t: u64, node: u8, mhz| InterfaceSample {
+        t: ms(t),
+        node: id(node),
+        band: Band::Mesh5,
+        frequency_mhz: mhz,
+    };
+    let established = |t: u64, node: u8| StationSample {
+        t: ms(t),
+        node: id(node),
+        band: Band::Mesh5,
+        plink: Some(PeerLink::Established),
+    };
+    let mut measured = measured(Vec::new());
+    // Node 3 on 5660 MHz with a peer; the radar at 2.5 s moves it to 5500 MHz by 4.5 s. Node 1's
+    // mesh5 is on no channel.
+    measured.interfaces = vec![
+        interface(2_000, 3, Some(5660)),
+        interface(4_500, 3, Some(5500)),
+        interface(5_000, 3, Some(5500)),
+        interface(2_000, 1, None),
+    ];
+    measured.stations = vec![established(2_010, 3), established(4_510, 3)];
+    measured.events = vec![PlayedEvent {
+        at: ms(2_500),
+        kind: EventKind::Radar,
+        on: Acted::Node(id(3)),
+        band: Some(Band::Mesh5),
+    }];
+    let second = |t: u64, band| ChannelSecond {
+        t: Duration::from_secs(t),
+        band,
+        busy_pct: 0.0,
+        control_pct: 0.0,
+        flood_pct: 0.0,
+    };
+    measured.channel = vec![second(1, Band::Mesh24), second(1, Band::Mesh5)];
+    measured.airtime = vec![AirtimeSample {
+        t: Duration::from_secs(1),
+        band: Band::Mesh24,
+        node: Some(id(1)),
+        category: AirtimeCategory::Fragment,
+        frames: 4,
+        airtime: Duration::from_micros(1_000),
+    }];
+    assert_eq!(
+        verdicts(&run, &measured),
+        [
+            // The dump at 5 s has no stations after it.
+            (3, vec![pass(3.0), pass(0.0), pass(1.0)]),
+            (4, vec![pass(0.75)]),
+            (2, vec![pass(5500.0)]),
+            (1, vec![pass(2.0), pass(1.0)]),
+            (2, vec![pass(2.0), pass(4.0)]),
+            (1, vec![pass(0.1)]),
         ]
     );
 }

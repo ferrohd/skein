@@ -45,6 +45,26 @@ let
     ${node 7 "300.0"}
     ${sessions 1 7}
     ${sessions 7 1}
+
+    # T25, judged when the test stops the run (ADR-127, ADR-134): every session completes, and
+    # batman-adv sends no fragment on the air.
+    [[assert]]
+    name = "sessions-there"
+    metric = "completed"
+    flow = "tcp-tls-1"
+    thresholds = ["rate == 1", "count == 8"]
+
+    [[assert]]
+    name = "sessions-back"
+    metric = "completed"
+    flow = "tcp-tls-2"
+    thresholds = ["rate == 1", "count == 8"]
+
+    [[assert]]
+    name = "unfragmented"
+    metric = "frames"
+    category = "fragment"
+    thresholds = ["max == 0"]
   '';
 in
 pkgs.testers.runNixOSTest {

@@ -4,6 +4,7 @@
 //! Tests of the records' text forms and of a session's progress.
 
 use skein_common::name::assert_text_forms;
+use strum::VariantArray;
 
 use super::*;
 
@@ -57,4 +58,63 @@ fn a_sessions_progress_reads_back_from_its_times_and_a_step_without_the_one_befo
     ] {
         assert_eq!(Progress::of_times(times), None, "{times:?}");
     }
+}
+
+#[test]
+fn every_airtime_category_is_written_and_read_by_its_name() {
+    assert_text_forms::<AirtimeCategory>(&[
+        "beacon",
+        "peering",
+        "management",
+        "elp",
+        "elp-probe",
+        "ogm",
+        "gossip",
+        "flood",
+        "multicast",
+        "multicast-copy",
+        "data",
+        "fragment",
+        "batman-other",
+        "non-batman",
+        "undecrypted",
+        "other",
+    ]);
+}
+
+#[test]
+fn control_is_req_net_06s_list_and_floods_count_beside_it() {
+    let shares = [
+        (AirtimeCategory::Beacon, AirtimeShare::Control),
+        (AirtimeCategory::Peering, AirtimeShare::Control),
+        (AirtimeCategory::Management, AirtimeShare::Rest),
+        (AirtimeCategory::Elp, AirtimeShare::Control),
+        (AirtimeCategory::ElpProbe, AirtimeShare::Control),
+        (AirtimeCategory::Ogm, AirtimeShare::Control),
+        (AirtimeCategory::Gossip, AirtimeShare::Control),
+        (AirtimeCategory::Flood, AirtimeShare::Flood),
+        (AirtimeCategory::Multicast, AirtimeShare::Rest),
+        (AirtimeCategory::MulticastCopy, AirtimeShare::Rest),
+        (AirtimeCategory::Data, AirtimeShare::Rest),
+        (AirtimeCategory::Fragment, AirtimeShare::Rest),
+        (AirtimeCategory::BatmanOther, AirtimeShare::Rest),
+        (AirtimeCategory::NonBatman, AirtimeShare::Rest),
+        (AirtimeCategory::Undecrypted, AirtimeShare::Rest),
+        (AirtimeCategory::Other, AirtimeShare::Rest),
+    ];
+    assert_eq!(
+        shares.len(),
+        AirtimeCategory::VARIANTS.len(),
+        "every category"
+    );
+    for (category, share) in shares {
+        assert_eq!(category.share(), share, "{category}");
+    }
+}
+
+#[test]
+fn every_peer_link_state_is_read_by_its_iw_name_and_written_with_it() {
+    assert_text_forms::<PeerLink>(&[
+        "LISTEN", "OPN_SNT", "OPN_RCVD", "CNF_RCVD", "ESTAB", "HOLDING", "BLOCKED",
+    ]);
 }

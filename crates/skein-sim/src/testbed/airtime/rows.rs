@@ -13,7 +13,8 @@
 //!   the control traffic (REQ-NET-06) and `flood_us` of batman-adv's floods ([`Share`]), each
 //!   share of the second exact to its µs; `missed` the frames not accounted.
 //!
-//! [`read_channel`] reads `channel.csv` back, for the run's asserts (ADR-127).
+//! [`read_channel`] and [`read_airtime`] read `channel.csv` and `airtime.csv` back, for the run's
+//! asserts (ADR-127, ADR-134).
 //!
 //! [`Share`]: super::frame::Share
 
@@ -24,12 +25,13 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
-use skein_sim_model::records::ChannelSecond;
+use skein_sim_model::records::{AirtimeSample, ChannelSecond};
 
 use super::account::{Channel, Second, Totals};
 use super::frame::Category;
 use crate::testbed::csv::{
     self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Sink, Writer, WriterGone,
+    node,
 };
 
 /// The files, in the order of their indices.
@@ -160,12 +162,14 @@ impl<'de> Deserialize<'de> for ReadPercent {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct AirtimeRecord {
+/// A row of `airtime.csv` as it is written (`S`: `&'static str`) and read (`String`).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AirtimeRecord<S> {
     t_s: RunTime,
-    band: &'static str,
+    band: S,
     node: Option<u8>,
-    category: &'static str,
+    category: S,
     frames: u64,
     tries: u64,
     bytes: u64,
@@ -198,7 +202,7 @@ impl Record for AirtimeRow {
                 node,
                 category,
                 totals,
-            } => csv.serialize(AirtimeRecord {
+            } => csv.serialize(AirtimeRecord::<&str> {
                 t_s: RunTime(Duration::from_secs(second)),
                 band: band.into(),
                 node: node.map(NodeId::get),
@@ -289,6 +293,28 @@ pub(crate) fn read_channel(dir: &Path) -> Result<Vec<ChannelSecond>, ReadError> 
                 busy_pct: record.busy_pct.0,
                 control_pct: record.control_pct.0,
                 flood_pct: record.flood_pct.0,
+            }))
+        },
+    )
+}
+
+/// Reads `airtime.csv` in `dir`, the run's `metrics/`: each band's frames and their airtime in each
+/// second, by transmitter and category.
+///
+/// # Errors
+/// [`ReadError`] if it cannot be read, or is not what the airtime's writer writes.
+pub(crate) fn read_airtime(dir: &Path) -> Result<Vec<AirtimeSample>, ReadError> {
+    csv::read(
+        &dir.join(AIRTIME_FILE),
+        &AIRTIME_COLUMNS,
+        |record: AirtimeRecord<String>| {
+            Ok(Some(AirtimeSample {
+                t: record.t_s.0,
+                band: record.band.parse()?,
+                node: record.node.map(node).transpose()?,
+                category: record.category.parse()?,
+                frames: record.frames,
+                airtime: Duration::from_micros(record.airtime_us),
             }))
         },
     )

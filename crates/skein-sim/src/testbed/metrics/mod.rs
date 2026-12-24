@@ -44,7 +44,7 @@ mod netlink;
 mod nl80211;
 mod rows;
 
-pub(crate) use rows::read_routes;
+pub(crate) use rows::{read_interfaces, read_routes, read_stations};
 
 /// How often every node is sampled (08 §2.1).
 pub(crate) const PERIOD: Duration = Duration::from_secs(1);
@@ -153,38 +153,7 @@ impl TextForm for Width {
     const WHAT: &'static str = "channel width";
 }
 
-/// A mesh peer link's state. The text form is `iw`'s.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
-)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub(crate) enum Plink {
-    /// No link yet.
-    #[strum(to_string = "LISTEN")]
-    Listen,
-    /// An open frame sent.
-    #[strum(to_string = "OPN_SNT")]
-    OpenSent,
-    /// An open frame received.
-    #[strum(to_string = "OPN_RCVD")]
-    OpenReceived,
-    /// A confirm frame received.
-    #[strum(to_string = "CNF_RCVD")]
-    ConfirmReceived,
-    /// Established.
-    #[strum(to_string = "ESTAB")]
-    Established,
-    /// Closing.
-    #[strum(to_string = "HOLDING")]
-    Holding,
-    /// Blocked.
-    #[strum(to_string = "BLOCKED")]
-    Blocked,
-}
-
-impl TextForm for Plink {
-    const WHAT: &'static str = "peer link state";
-}
+pub(crate) use skein_sim_model::records::PeerLink as Plink;
 
 /// A mesh station: a peer heard on an interface, as nl80211 reports it. A field the kernel left out
 /// is `None`; the counters are cumulative, as the kernel keeps them.

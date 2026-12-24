@@ -14,8 +14,8 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::{
-    Aggregation, AirtimeMeasure, Assert, AssertName, DatagramMeasure, Metric, MetricKind, Pairs,
-    Routes, SessionMeasure, SwitchCause,
+    Aggregation, AirtimeMeasure, Assert, AssertName, DatagramMeasure, Interfaces, Metric,
+    MetricKind, OfCategory, Pairs, Routes, SessionMeasure, SwitchCause,
 };
 use crate::scenario::events::EventKind;
 use crate::scenario::raw::asserts::RawAssert;
@@ -58,6 +58,14 @@ pub(crate) enum AssertProblem {
     /// A selector the metric does not take.
     #[error("{metric} takes no {selector}")]
     NotTaken {
+        /// The metric.
+        metric: MetricKind,
+        /// The selector.
+        selector: Selector,
+    },
+    /// A metric without a selector it needs.
+    #[error("{metric} needs {selector}")]
+    Needs {
         /// The metric.
         metric: MetricKind,
         /// The selector.
@@ -119,6 +127,7 @@ impl AssertProblem {
             Self::NoFlow(_) => "no-flow",
             Self::WrongFlow { .. } => "wrong-flow",
             Self::NotTaken { .. } => "selector-not-taken",
+            Self::Needs { .. } => "selector-needed",
             Self::NoEvent(_) => "no-event",
             Self::EventNotTaken { .. } => "event-not-taken",
             Self::NoThresholds(_) => "no-thresholds",
@@ -154,6 +163,9 @@ pub(crate) enum Selector {
     /// `band`.
     #[strum(to_string = "band")]
     Band,
+    /// `category`.
+    #[strum(to_string = "category")]
+    Category,
 }
 
 impl TextForm for Selector {
@@ -250,6 +262,14 @@ enum Subject {
     RoutesAfterEvent,
     /// The routes towards an originator, or every originator.
     Originators,
+    /// A node's mesh interface on a band, or every node's, or on both bands.
+    Interfaces,
+    /// A node's mesh interfaces on one band, or every node's.
+    Channels,
+    /// The radars on a node, or on every node.
+    Radars,
+    /// A category's frames on a band, or both, from a node or any.
+    Categories,
 }
 
 impl Subject {
@@ -271,6 +291,10 @@ impl Subject {
             MetricKind::RouteChangesPerMin => Self::Routes,
             MetricKind::RouteSwitchS => Self::RoutesAfterEvent,
             MetricKind::Looped => Self::Originators,
+            MetricKind::Peers | MetricKind::OnChannel => Self::Interfaces,
+            MetricKind::ChannelMhz => Self::Channels,
+            MetricKind::ChannelMoveS => Self::Radars,
+            MetricKind::Frames | MetricKind::AirtimePct => Self::Categories,
         }
     }
 
@@ -281,7 +305,16 @@ impl Subject {
             Selector::Sender | Selector::Receiver => {
                 matches!(self, Self::Pairs | Self::PairsAfterEvent)
             }
-            Selector::Node => matches!(self, Self::Tables | Self::Routes | Self::RoutesAfterEvent),
+            Selector::Node => matches!(
+                self,
+                Self::Tables
+                    | Self::Routes
+                    | Self::RoutesAfterEvent
+                    | Self::Interfaces
+                    | Self::Channels
+                    | Self::Radars
+                    | Self::Categories
+            ),
             Selector::Originator => {
                 matches!(
                     self,
@@ -289,7 +322,11 @@ impl Subject {
                 )
             }
             Selector::Event => matches!(self, Self::PairsAfterEvent | Self::RoutesAfterEvent),
-            Selector::Band => matches!(self, Self::Bands),
+            Selector::Band => matches!(
+                self,
+                Self::Bands | Self::Interfaces | Self::Channels | Self::Categories
+            ),
+            Selector::Category => matches!(self, Self::Categories),
         }
     }
 }
@@ -312,7 +349,13 @@ const fn fits(metric: MetricKind, measure: Measure) -> bool {
         | MetricKind::FormationS
         | MetricKind::RouteSwitchS
         | MetricKind::RouteChangesPerMin
-        | MetricKind::Looped => false,
+        | MetricKind::Looped
+        | MetricKind::Peers
+        | MetricKind::OnChannel
+        | MetricKind::ChannelMhz
+        | MetricKind::ChannelMoveS
+        | MetricKind::Frames
+        | MetricKind::AirtimePct => false,
     }
 }
 
@@ -326,6 +369,10 @@ enum OfFlow {
 }
 
 /// The metric `raw` names, with what it selects; problems go into `found`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "an arm per metric, each building what the metric selects"
+)]
 fn metric(
     raw: &RawAssert,
     flows: &BTreeMap<&FlowName, Option<Measure>>,
@@ -341,6 +388,7 @@ fn metric(
         (Selector::Originator, raw.originator.is_some()),
         (Selector::Event, raw.event.is_some()),
         (Selector::Band, raw.band.is_some()),
+        (Selector::Category, raw.category.is_some()),
     ] {
         if given && !subject.takes(selector) {
             found.push(AssertProblem::NotTaken {
@@ -369,6 +417,24 @@ fn metric(
             });
         }
         MetricKind::RouteSwitchS => return route_switch(raw.event, routes, found),
+        MetricKind::Peers => return Some(Metric::Peers(interfaces(raw))),
+        MetricKind::OnChannel => return Some(Metric::OnChannel(interfaces(raw))),
+        MetricKind::ChannelMhz => {
+            let Some(band) = raw.band else {
+                found.push(AssertProblem::Needs {
+                    metric: kind,
+                    selector: Selector::Band,
+                });
+                return None;
+            };
+            return Some(Metric::ChannelMhz {
+                node: raw.node,
+                band,
+            });
+        }
+        MetricKind::ChannelMoveS => return Some(Metric::ChannelMove { node: raw.node }),
+        MetricKind::Frames => return of_category(raw, found).map(Metric::Frames),
+        MetricKind::AirtimePct => return of_category(raw, found).map(Metric::CategoryAirtime),
         MetricKind::Delivered => OfFlow::Datagrams(DatagramMeasure::Delivered),
         MetricKind::DelayS => OfFlow::Datagrams(DatagramMeasure::Delay),
         MetricKind::PdvS => OfFlow::Datagrams(DatagramMeasure::Pdv),
@@ -414,6 +480,31 @@ fn metric(
         }
         OfFlow::Throughput => Metric::Throughput(pairs),
         OfFlow::Sessions(measure) => Metric::Sessions { measure, flow },
+    })
+}
+
+/// The interfaces `raw` selects.
+const fn interfaces(raw: &RawAssert) -> Interfaces {
+    Interfaces {
+        node: raw.node,
+        band: raw.band,
+    }
+}
+
+/// The category's frames `raw` selects; its category is required, a problem into `found` if
+/// missing.
+fn of_category(raw: &RawAssert, found: &mut Vec<AssertProblem>) -> Option<OfCategory> {
+    let Some(category) = raw.category else {
+        found.push(AssertProblem::Needs {
+            metric: raw.metric,
+            selector: Selector::Category,
+        });
+        return None;
+    };
+    Some(OfCategory {
+        category,
+        node: raw.node,
+        band: raw.band,
     })
 }
 

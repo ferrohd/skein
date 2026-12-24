@@ -315,13 +315,6 @@ fn failures_are_counted_by_kind_and_cleared_each_minute() {
 }
 
 #[test]
-fn every_peer_link_state_is_read_by_its_iw_name_and_written_with_it() {
-    skein_common::name::assert_text_forms::<Plink>(&[
-        "LISTEN", "OPN_SNT", "OPN_RCVD", "CNF_RCVD", "ESTAB", "HOLDING", "BLOCKED",
-    ]);
-}
-
-#[test]
 fn every_width_is_read_by_its_mhz_or_name_and_written_with_it() {
     skein_common::name::assert_text_forms::<Width>(&[
         "20-noht", "20", "40", "80", "80+80", "160", "5", "10", "1", "2", "4", "8", "16", "320",

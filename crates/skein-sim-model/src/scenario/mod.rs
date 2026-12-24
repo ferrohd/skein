@@ -48,8 +48,8 @@ mod values;
 pub(crate) use asserts::check::AssertProblem;
 pub use asserts::{
     Aggregation, AirtimeMeasure, Assert, AssertName, AssertNameError, Comparison, DatagramMeasure,
-    Metric, MetricKind, Nature, Pairs, Percentile, Routes, SessionMeasure, SwitchCause, Threshold,
-    ThresholdError,
+    Interfaces, Metric, MetricKind, Nature, OfCategory, Pairs, Percentile, Routes, SessionMeasure,
+    SwitchCause, Threshold, ThresholdError,
 };
 pub(crate) use events::check::EventProblem;
 pub use events::{

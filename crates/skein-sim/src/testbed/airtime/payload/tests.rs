@@ -276,11 +276,7 @@ fn each_batman_packet_type_is_told_and_the_frame_it_carries_found() {
             Packet::Unicast(Inner::Individual),
         ),
         ("DAT's DHT_PUT", unicast_4addr(0x03, &to_eud), Packet::Other),
-        (
-            "a fragment",
-            vec![0x41, 15, 50, 0],
-            Packet::Unicast(Inner::Unseen),
-        ),
+        ("a fragment", vec![0x41, 15, 50, 0], Packet::Fragment),
         ("ICMP", other(0x43), Packet::Other),
         ("a unicast TVLV", other(0x44), Packet::Other),
         ("network coding", other(0x02), Packet::Other),
@@ -434,7 +430,7 @@ fn each_payload_counts_in_its_category() {
             "a unicast copy of a multicast",
             batman(Packet::Unicast(Inner::Group)),
             one,
-            Category::Multicast,
+            Category::MulticastCopy,
         ),
         (
             "a unicast",
@@ -443,10 +439,16 @@ fn each_payload_counts_in_its_category() {
             Category::Data,
         ),
         (
-            "a fragment",
+            "a unicast past the first bytes",
             batman(Packet::Unicast(Inner::Unseen)),
             one,
             Category::Data,
+        ),
+        (
+            "a fragment",
+            batman(Packet::Fragment),
+            one,
+            Category::Fragment,
         ),
         ("ICMP", batman(Packet::Other), one, Category::BatmanOther),
         (

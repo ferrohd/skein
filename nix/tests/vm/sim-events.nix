@@ -60,6 +60,47 @@ let
     ${event 75 "link_cut" "nodes = [4, 1]"}
     ${event 90 "link_restore" "nodes = [1, 4]"}
     ${event 105 "radar" "node = 4"}
+
+    # Judged when the test stops the run (ADR-127, ADR-134). The radar moves node 4's mesh5 within
+    # EN 301 893's Channel Move Time, 10 s (T24); both nodes are on the pair's 5660 MHz from the
+    # end of the CAC to the radar; each node has one peer. The last is built to fail: node 4 is
+    # never on 5660 MHz again in the test's time.
+    [[assert]]
+    name = "radar-moves"
+    metric = "channel_move_s"
+    node = 4
+    thresholds = ["max <= 10", "count == 1"]
+
+    [[assert]]
+    name = "pair-before-radar"
+    metric = "channel_mhz"
+    band = "mesh5"
+    start_s = 60
+    duration_s = 45
+    thresholds = ["min == 5660", "max == 5660"]
+
+    [[assert]]
+    name = "mesh5-on"
+    metric = "on_channel"
+    band = "mesh5"
+    start_s = 60
+    duration_s = 45
+    thresholds = ["rate == 1"]
+
+    [[assert]]
+    name = "one-peer"
+    metric = "peers"
+    band = "mesh24"
+    start_s = 10
+    thresholds = ["max == 1"]
+
+    [[assert]]
+    name = "still-on-5660"
+    metric = "channel_mhz"
+    node = 4
+    band = "mesh5"
+    start_s = 107
+    thresholds = ["min == 5660"]
   '';
 in
 pkgs.testers.runNixOSTest {

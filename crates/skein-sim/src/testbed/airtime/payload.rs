@@ -109,6 +109,8 @@ pub(crate) enum Packet {
     Multicast(Inner),
     /// A unicast packet with user data: of one destination, or a copy of a multicast packet.
     Unicast(Inner),
+    /// A fragment of a unicast packet, whose first bytes need not be the packet's.
+    Fragment,
     /// Any other: ICMP, unicast TVLVs (translation tables, roaming), DAT, network coding.
     Other,
 }
@@ -181,7 +183,7 @@ fn batman(packet: &[u8]) -> Packet {
                 }),
         ),
         Some(UNICAST) => Packet::Unicast(carried(UNICAST_HEADER)),
-        Some(UNICAST_FRAG) => Packet::Unicast(Inner::Unseen),
+        Some(UNICAST_FRAG) => Packet::Fragment,
         Some(UNICAST_4ADDR) => match packet.get(UNICAST_4ADDR_SUBTYPE).copied() {
             Some(P_DATA) => Packet::Unicast(carried(UNICAST_4ADDR_HEADER)),
             Some(_) | None => Packet::Other,
@@ -261,11 +263,12 @@ pub(crate) const fn category(payload: Payload, receiver: MacAddress) -> Category
         Payload::Batman(Packet::Broadcast(Inner::Group | Inner::Individual | Inner::Unseen)) => {
             Category::Flood
         }
-        Payload::Batman(
-            Packet::Multicast(Inner::Group | Inner::Individual | Inner::Unseen)
-            | Packet::Unicast(Inner::Group),
-        ) => Category::Multicast,
+        Payload::Batman(Packet::Multicast(Inner::Group | Inner::Individual | Inner::Unseen)) => {
+            Category::Multicast
+        }
+        Payload::Batman(Packet::Unicast(Inner::Group)) => Category::MulticastCopy,
         Payload::Batman(Packet::Unicast(Inner::Individual | Inner::Unseen)) => Category::Data,
+        Payload::Batman(Packet::Fragment) => Category::Fragment,
         Payload::Batman(Packet::Other) => Category::BatmanOther,
     }
 }

@@ -76,12 +76,69 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
         flood_pct,
     };
     assert_eq!(
+        read_airtime(dir.path()).expect("read back"),
+        [
+            AirtimeSample {
+                t: Duration::from_secs(12),
+                band: Band::Mesh5,
+                node: None,
+                category: Category::Flood,
+                frames: 2,
+                airtime: Duration::from_micros(696),
+            },
+            AirtimeSample {
+                t: Duration::from_secs(12),
+                band: Band::Mesh5,
+                node: Some(node(1)),
+                category: Category::Beacon,
+                frames: 5,
+                airtime: Duration::from_micros(1480),
+            },
+        ]
+    );
+    assert_eq!(
         read_channel(dir.path()).expect("read back"),
         [
             second(Band::Mesh24, 0.0, 0.0, 0.0),
             second(Band::Mesh5, 0.2176, 0.148, 0.0696)
         ]
     );
+}
+
+#[test]
+fn an_airtime_file_that_is_not_what_the_airtime_writes_is_refused() {
+    let header = AIRTIME_COLUMNS.join(",");
+    let dir = tempfile::tempdir().expect("a directory");
+    for (case, row, refusal) in [
+        (
+            "an unknown category",
+            "1.000000,mesh5,1,fragments,1,1,100,10",
+            "measurements-row",
+        ),
+        (
+            "node 0",
+            "1.000000,mesh5,0,fragment,1,1,100,10",
+            "measurements-row",
+        ),
+        (
+            "an unknown band",
+            "1.000000,mesh6,1,fragment,1,1,100,10",
+            "measurements-row",
+        ),
+        (
+            "an airtime in seconds",
+            "1.000000,mesh5,1,fragment,1,1,100,0.5",
+            "measurements-unreadable",
+        ),
+    ] {
+        fs::write(dir.path().join(AIRTIME_FILE), format!("{header}\n{row}\n")).expect("written");
+        let refused = read_airtime(dir.path());
+        assert_eq!(
+            refused.as_ref().map_err(ReadError::kind).err(),
+            Some(refusal),
+            "{case}: {refused:?}"
+        );
+    }
 }
 
 #[test]

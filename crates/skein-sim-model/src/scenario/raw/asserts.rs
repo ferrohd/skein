@@ -8,6 +8,7 @@ use serde::Deserialize;
 use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
 
+use crate::records::AirtimeCategory;
 use crate::scenario::asserts::{AssertName, MetricKind, Threshold};
 use crate::scenario::events::EventKind;
 use crate::scenario::values::FlowName;
@@ -26,6 +27,7 @@ pub(crate) struct RawAssert {
     pub(crate) originator: Option<NodeId>,
     pub(crate) event: Option<EventKind>,
     pub(crate) band: Option<Band>,
+    pub(crate) category: Option<AirtimeCategory>,
     pub(crate) start_s: Option<Seconds>,
     pub(crate) duration_s: Option<PositiveSeconds>,
     pub(crate) thresholds: Vec<Threshold>,

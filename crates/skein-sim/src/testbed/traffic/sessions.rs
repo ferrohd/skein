@@ -233,7 +233,8 @@ async fn session<S: Sockets>(
     let mut session = Session {
         number,
         outcome: SessionOutcome::Completed,
-        started: since(start),
+        // The instant its times are from: a later reading would put its end after the row's time.
+        started: opened.saturating_duration_since(start),
         progress: Progress::Connecting,
         bytes: 0,
         mss: None,
