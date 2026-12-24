@@ -78,7 +78,9 @@ let
         (nixosConfiguration.extendModules {
           modules = [
             {
-              # Profile data is read-only (ADR-085 item 4): the case replaces the shipped data module.
+              # Profile data is read-only (ADR-085 item 4): the case replaces the shipped data module,
+              # from this file, as the seal requires (ADR-122).
+              _file = ./default.nix;
               disabledModules = [ { key = "skein/profiles-data"; } ];
               skein.profiles.etsi = dataOf c;
               skein.settings.radio = lib.mapAttrs (_: lib.mapAttrs (_: lib.mkForce)) (c.radio or { });
