@@ -42,6 +42,9 @@ use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
 use skein_common::config::NodeId;
 use skein_common::regulatory::Band;
+use skein_sim_model::scenario::{
+    Action, EudChange, EudLink, Event, EventKind, JamLength, PowerChange, Timeline,
+};
 use thiserror::Error;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{debug, info};
@@ -50,9 +53,6 @@ use super::air::{LinkUpdates, UPDATE_PERIOD};
 use super::netns::NetnsFd;
 use super::plan::{EudVeth, Netns, NodeBed, Radio};
 use super::ports::{Air, Containers, Links, PortError, Radar, Radios};
-use crate::scenario::{
-    Action, EudChange, EudLink, Event, EventKind, JamLength, PowerChange, Timeline,
-};
 
 pub(crate) use self::log::EventLog;
 pub use self::log::EventLogError;

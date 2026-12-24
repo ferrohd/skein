@@ -7,7 +7,7 @@ The local frame is the plane tangent to the WGS84 ellipsoid at a scenario's geo_
 east, y metres north. CartConvert -l is GeographicLib's LocalCartesian, an implementation
 independent of Skein's. Every place is on the ellipsoid (height 0); up is the Earth's curvature,
 which the simulator drops (flat ground). Needs CartConvert on PATH; prints JSON
-(crates/skein-sim/tests/fixtures/local-frame-v1.json, via nix/fixtures.nix).
+(crates/skein-sim-model/tests/fixtures/local-frame-v1.json, via nix/fixtures.nix).
 """
 
 import json

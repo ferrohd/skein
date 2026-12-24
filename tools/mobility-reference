@@ -8,7 +8,7 @@ Independent of the Rust code on purpose: Python standard library only, SHA-256 f
 ChaCha20 written from RFC 8439, sim-rng-v1 as ADR-101 defines it. It repeats the Rust code's
 floating-point operations one by one (IEEE 754 rounds each the same way) and Rust's Duration
 arithmetic in whole nanoseconds, so times match exactly. Prints JSON
-(crates/skein-sim/tests/fixtures/mobility-v1.json, via nix/fixtures.nix).
+(crates/skein-sim-model/tests/fixtures/mobility-v1.json, via nix/fixtures.nix).
 
 Random waypoint, per trip, four uniforms in this order from the node's stream (purpose "mobility",
 parts = its node ID):
@@ -92,7 +92,7 @@ class Stream:
 
 
 def lerp(a, b, fraction):
-    """The value a fraction of the way from a to b, as skein-sim's values::lerp."""
+    """The value a fraction of the way from a to b, as skein-sim-model's units::lerp."""
     f = 0.0 if math.isnan(fraction) else min(max(fraction, 0.0), 1.0)
     return min(max(a * (1.0 - f) + b * f, min(a, b)), max(a, b))
 
@@ -122,7 +122,7 @@ def ground_distance(a, b):
 
 
 def walk(seed, node, start, area, speed_kmh, pause_s, until_s):
-    """The waypoints [ns, x, y] of a random waypoint, as skein_sim::mobility::walk."""
+    """The waypoints [ns, x, y] of a random waypoint, as skein_sim_model::mobility::walk."""
     stream = Stream(seed, "mobility", [node])
     (x0, y0), (x1, y1) = area
     pause_low, pause_high = (as_secs_f64(seconds(p)) for p in pause_s)

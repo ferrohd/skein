@@ -219,16 +219,16 @@ impl<'de> Deserialize<'de> for GroupCount {
 /// (08 §2.1). `eud = { attached = …, igmp = … }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(from = "RawEud")]
-pub(crate) struct Eud {
+pub struct Eud {
     /// Whether it is plugged in when the run starts.
-    pub(crate) link: EudLink,
+    pub link: EudLink,
     /// Whether it joins multicast groups.
     pub(crate) igmp: Igmp,
 }
 
 /// Whether an EUD is plugged in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EudLink {
+pub enum EudLink {
     /// Plugged in.
     Attached,
     /// Not plugged in.

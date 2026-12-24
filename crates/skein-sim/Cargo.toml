@@ -3,7 +3,7 @@
 
 [package]
 name = "skein-sim"
-description = "Skein simulator: scenarios and the runs they describe (08 §2)"
+description = "Skein simulator: checks scenarios, runs them on simhost and writes their output (08 §2)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,7 +23,6 @@ csv.workspace = true
 ctr.workspace = true
 futures.workspace = true
 genetlink.workspace = true
-geojson.workspace = true
 getrandom.workspace = true
 jiff.workspace = true
 netlink-packet-core.workspace = true
@@ -32,8 +31,8 @@ nix = { workspace = true, features = ["fs", "mount", "sched"] }
 rtnetlink.workspace = true
 rustix = { workspace = true, features = ["time"] }
 serde.workspace = true
-sha2.workspace = true
 skein-common.workspace = true
+skein-sim-model.workspace = true
 strum.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = [
@@ -56,5 +55,6 @@ zbus.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
+skein-sim-model = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

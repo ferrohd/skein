@@ -3,8 +3,9 @@
 
 //! Tests of a run's directory.
 
+use skein_sim_model::scenario::Scenario;
+
 use super::*;
-use crate::scenario::Scenario;
 
 const SCENARIO: &str = "name = \"two-nodes\"\nduration_s = 90\nseed = 7\n\
     [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\

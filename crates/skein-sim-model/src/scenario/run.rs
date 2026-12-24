@@ -211,7 +211,7 @@ impl RunNode {
 
     /// Its end-user device, if any.
     #[must_use]
-    pub(crate) const fn eud(&self) -> Option<Eud> {
+    pub const fn eud(&self) -> Option<Eud> {
         self.eud
     }
 
@@ -467,7 +467,7 @@ pub struct ImageConfigError {
 impl ImageConfigError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub(crate) fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         if self.source.kind() == io::ErrorKind::NotFound {
             "image-config-missing"
         } else {
@@ -477,7 +477,8 @@ impl ImageConfigError {
 }
 
 impl ImageConfig {
-    /// The configuration from its two files' content.
+    /// The configuration from its two files' content, for tests (feature `test-util`).
+    #[cfg(any(test, feature = "test-util"))]
     #[must_use]
     pub const fn new(defaults_toml: String, profiles_json: String) -> Self {
         Self {
@@ -495,6 +496,9 @@ impl ImageConfig {
             let path = dir.join(name);
             fs::read_to_string(&path).map_err(|source| ImageConfigError { path, source })
         };
-        Ok(Self::new(read("defaults.toml")?, read("profiles.json")?))
+        Ok(Self {
+            defaults_toml: read("defaults.toml")?,
+            profiles_json: read("profiles.json")?,
+        })
     }
 }

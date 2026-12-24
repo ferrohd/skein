@@ -39,6 +39,10 @@ use futures::future::try_join_all;
 use futures::stream::FuturesUnordered;
 use jiff::Timestamp;
 use skein_common::config::NodeId;
+use skein_sim_model::scenario::{
+    BulkLoad, Flow, FlowName, PROBE_INTERVAL, PROBE_SIZE, TlsSessions, Traffic as Kind, TrafficKind,
+};
+use skein_sim_model::units::Rate;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until, timeout};
@@ -53,10 +57,6 @@ use super::plan::{Netns, eud_address};
 use super::ports::{Datagram, Listener, PortError, Sockets};
 use super::recorder::{Recorder, ThreadFailure, Threaded, WorkError};
 use crate::output::{OutputError, RunDir};
-use crate::scenario::{
-    BulkLoad, Flow, FlowName, PROBE_INTERVAL, PROBE_SIZE, TlsSessions, Traffic as Kind, TrafficKind,
-};
-use crate::units::Rate;
 
 mod packet;
 mod rows;

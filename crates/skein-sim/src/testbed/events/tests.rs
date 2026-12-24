@@ -10,11 +10,11 @@ use std::pin::pin;
 
 use futures::FutureExt as _;
 use skein_common::identity::MacAddress;
+use skein_sim_model::link::CUT_SNR;
+use skein_sim_model::scenario::Run;
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::link::CUT_SNR;
-use crate::scenario::Run;
 use crate::testbed::air::tests::{apply, expected, plan};
 use crate::testbed::csv::Message;
 use crate::testbed::fakes::{

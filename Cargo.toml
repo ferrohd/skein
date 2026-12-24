@@ -20,6 +20,7 @@ publish = false
 # unused_workspace_dependencies lint keeps this list to what is used.
 [workspace.dependencies]
 skein-common = { path = "crates/skein-common" }
+skein-sim-model = { path = "crates/skein-sim-model" }
 # The binaries' `main` only (AGENTS.md): an error with its causes on one line, `{:#}`. Without `std`,
 # which only captures backtraces.
 anyhow = { version = "1.0.105", default-features = false }
@@ -59,7 +60,7 @@ zbus = { version = "6.8.0", default-features = false, features = [
 getrandom = "0.4.4"
 rustix = { version = "1.1.6", features = ["fs"] }
 tempfile = "3.27.0"
-# skein-sim's routes (S2.06a, ADR-103): RFC 7946 GeoJSON, read into Skein's own types at load.
+# skein-sim-model's routes (S2.06a, ADR-103): RFC 7946 GeoJSON, read into Skein's own types at load.
 geojson = { version = "1.0.0", default-features = false }
 csv = "1.4.0"
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }

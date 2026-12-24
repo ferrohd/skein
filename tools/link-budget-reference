@@ -6,7 +6,7 @@ golden vectors.
 
 Independent of the Rust code on purpose: Python standard library only, SHA-256 from hashlib and ChaCha20 written from
 RFC 8439. It checks itself against RFC 8439's test vectors and a hand calculation, then prints the vectors as JSON
-(crates/skein-sim/tests/fixtures/link-budget-v1.json, via nix/fixtures.nix).
+(crates/skein-sim-model/tests/fixtures/link-budget-v1.json, via nix/fixtures.nix).
 
 Link budget, per direction (ADR-101):
     path loss = FSPL(1 m, f) + 10·n·log10(max(d, 1 m) / 1 m),   FSPL(d, f) = 20·log10(4π·d·f / c)

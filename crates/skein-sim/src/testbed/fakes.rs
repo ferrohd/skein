@@ -23,6 +23,7 @@ use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::name::UnknownName;
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
+use skein_sim_model::scenario::{ImageConfig, Run, Scenario};
 use tokio::time::Instant;
 
 use super::events::{EventLog, PlayError};
@@ -38,7 +39,6 @@ use super::systemd::{ActiveState, Job, JobResult, SystemdError, Unit, Units};
 use super::traffic::TrafficError;
 use super::wmediumd::WmediumdConfig;
 use super::wserver::SnrUpdate;
-use crate::scenario::{ImageConfig, Run, Scenario};
 
 /// The node image's configuration of the tests: `skein-common`'s fixtures.
 pub(super) fn image() -> ImageConfig {

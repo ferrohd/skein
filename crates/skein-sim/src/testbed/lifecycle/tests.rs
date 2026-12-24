@@ -7,9 +7,9 @@ use std::io;
 
 use proptest::prelude::*;
 use skein_common::regulatory::Band;
+use skein_sim_model::scenario::EudLink;
 
 use super::*;
-use crate::scenario::EudLink;
 use crate::testbed::fakes::{
     Call, FakeContainers, FakeMedium, FakeNamespaces, Recorder, image, logged, ports, run,
 };

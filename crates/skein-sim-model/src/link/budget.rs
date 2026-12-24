@@ -224,15 +224,15 @@ pub(super) fn nearest(value: f64) -> Option<i32> {
 pub struct Snr(i32);
 
 impl Snr {
-    /// An SNR of `db` dB: any whole number, as wmediumd takes it.
+    /// An SNR of `db` dB: any whole number, as wmediumd takes it, so every value is valid.
     #[must_use]
-    pub(crate) const fn from_db(db: i32) -> Self {
+    pub const fn from_db(db: i32) -> Self {
         Self(db)
     }
 
     /// The SNR in dB.
     #[must_use]
-    pub(crate) const fn db(self) -> i32 {
+    pub const fn db(self) -> i32 {
         self.0
     }
 }

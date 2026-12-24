@@ -5,8 +5,9 @@
 
 use std::fs;
 
+use skein_sim_model::scenario::Run;
+
 use super::*;
-use crate::scenario::Run;
 use crate::testbed::fakes::{run, still};
 
 fn node(n: u8) -> NodeId {

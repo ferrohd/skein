@@ -24,10 +24,10 @@ use serde::Serialize;
 use skein_common::config::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::regulatory::Band;
+use skein_sim_model::scenario::{Action, EventKind, OnBands};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
-use crate::scenario::{Action, EventKind, OnBands};
 use crate::testbed::csv::{self, CsvError, FileSpec, Record, RunTime, Sink, Writer, WriterGone};
 
 /// The file's columns.

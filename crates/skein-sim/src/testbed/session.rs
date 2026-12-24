@@ -17,6 +17,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use skein_common::config::{BandVerdict, ConfigError, NodeId};
+use skein_sim_model::link::LinkPlan;
+use skein_sim_model::scenario::{ImageConfig, ImageConfigError, Run};
 use thiserror::Error;
 use tokio::time::Instant;
 use tracing::{error, info};
@@ -40,9 +42,7 @@ use super::radar::{DEBUGFS, HwsimDebugfs};
 use super::recorder::{Recorder, Recording as _};
 use super::systemd::Systemd;
 use super::traffic::ThreadedTraffic;
-use crate::link::LinkPlan;
 use crate::output::RunDir;
-use crate::scenario::{ImageConfig, ImageConfigError, Run};
 
 /// Where a run keeps its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -458,13 +458,13 @@ mod tests {
     use std::future;
 
     use skein_common::config::NodeId;
+    use skein_sim_model::link::CUT_SNR;
+    use skein_sim_model::scenario::EudLink;
     use tokio::time::Instant;
 
     use skein_common::regulatory::Band;
 
     use super::*;
-    use crate::link::CUT_SNR;
-    use crate::scenario::EudLink;
     use crate::testbed::fakes::{
         Call, Recorder, event_log, fake_recorder, image, ports, run, still,
     };

@@ -34,7 +34,7 @@ pub struct ScenarioNameError(String);
 impl ScenarioName {
     /// The name.
     #[must_use]
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }

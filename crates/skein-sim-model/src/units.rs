@@ -141,7 +141,7 @@ real!(
 );
 real!(
     /// A data rate, megabits per second (10⁶ bit/s): a flow's `rate_mbps`.
-    pub(crate) Rate,
+    pub Rate,
     "Mb/s",
     "a rate above 0 Mb/s",
     |v| v > 0.0
@@ -275,17 +275,17 @@ impl<T: Copy> Interval<T> {
 /// A time above 0. TOML fields `*_s` that cannot be 0, in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "f64")]
-pub(crate) struct PositiveSeconds(Duration);
+pub struct PositiveSeconds(Duration);
 
 /// A number of seconds that is not above 0, or too large for a `Duration`.
 #[derive(Debug, Clone, Copy, PartialEq, Error)]
 #[error("{0} is not a number of seconds above 0")]
-pub(crate) struct PositiveSecondsError(f64);
+pub struct PositiveSecondsError(f64);
 
 impl PositiveSeconds {
     /// The time.
     #[must_use]
-    pub(crate) const fn get(self) -> Duration {
+    pub const fn get(self) -> Duration {
         self.0
     }
 }

@@ -31,6 +31,8 @@ use skein_common::config::NodeId;
 use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
+use skein_sim_model::link::CardMax;
+use skein_sim_model::scenario::Timeline;
 use thiserror::Error;
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
@@ -44,8 +46,6 @@ use super::ports::{
     Radios,
 };
 use super::wmediumd::WmediumdConfig;
-use crate::link::CardMax;
-use crate::scenario::Timeline;
 
 /// The systems the testbed drives.
 #[derive(Debug)]
