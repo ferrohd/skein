@@ -16,12 +16,11 @@ use std::net::IpAddr;
 use std::os::fd::{AsFd as _, AsRawFd as _};
 
 use futures::TryStreamExt as _;
-use nix::sched::{CloneFlags, setns};
 use rtnetlink::packet_route::link::{InfoData, InfoKind, InfoVeth, LinkAttribute, LinkMessage};
 use rtnetlink::{LinkMessageBuilder, LinkUnspec, LinkVeth};
 use tokio::task::JoinHandle;
 
-use super::netns::{NetnsFd, on_own_thread};
+use super::netns::{Entrance, NetnsFd, in_netns};
 use super::plan::{EudVeth, LinkState, VethEnd};
 use super::ports::{Links, NetlinkSocket, PortError};
 
@@ -200,20 +199,9 @@ fn refused(e: rtnetlink::Error) -> PortError {
 }
 
 /// An rtnetlink connection in `netns`, its socket made by a thread that entered the namespace and
-/// ends afterwards; the connection runs on the current runtime.
+/// ends afterwards ([`in_netns`]); the connection runs on the current runtime.
 async fn connect_in(netns: &NetnsFd) -> Result<(rtnetlink::Handle, JoinHandle<()>), PortError> {
-    let runtime = tokio::runtime::Handle::current();
-    let name = netns.netns();
-    let entered = move |source| PortError::Enter {
-        netns: name,
-        source,
-    };
-    // The thread outlives this borrow, so it enters through a descriptor of its own.
-    let fd = netns.as_fd().try_clone_to_owned().map_err(entered)?;
-    let (connection, handle, _) = on_own_thread(format!("netns {name}"), move || {
-        setns(&fd, CloneFlags::CLONE_NEWNET).map_err(|errno| entered(errno.into()))?;
-        // The socket registers with the runtime's reactor.
-        let _entered = runtime.enter();
+    let (connection, handle, _) = in_netns(Entrance::Held(netns), || {
         rtnetlink::new_connection().map_err(|e| PortError::Socket(NetlinkSocket::Route, e))
     })
     .await?;

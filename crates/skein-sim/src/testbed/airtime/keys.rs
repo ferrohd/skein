@@ -24,8 +24,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use skein_common::identity::{MacAddress, MacParseError, MacRole};
-use skein_common::regulatory::Band;
+use skein_common::identity::{MacAddress, MacParseError};
 use thiserror::Error;
 use tokio::time::Instant;
 
@@ -362,12 +361,7 @@ impl<K: InstalledKeys> KeyRing<K> {
 /// The radio whose permanent address is `address` (04 §9, ADR-093).
 fn radio_of(address: MacAddress) -> Option<Radio> {
     let (node, role) = address.decode()?;
-    let band = match role {
-        MacRole::Mesh24 => Band::Mesh24,
-        MacRole::Mesh5 => Band::Mesh5,
-        MacRole::Bridge | MacRole::UsbDevice | MacRole::UsbHostFallback => return None,
-    };
-    Some(Radio::new(node, band))
+    Some(Radio::new(node, role.band()?))
 }
 
 #[cfg(test)]

@@ -241,7 +241,7 @@ async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_man
     ])
     .expect("read");
     let mut seconds = Seconds::new(ZERO);
-    let mut problems = Problems::default();
+    let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
     let mut ring = KeyRing::new(NoKeys);
     for n in [1, 2] {
         let mut accounts = Accounts {
@@ -252,7 +252,7 @@ async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_man
         };
         accounts.account(&data_at_54(n), Instant::now()).await;
     }
-    assert!(problems.by_kind.is_empty(), "{:?}", problems.by_kind);
+    assert_eq!(problems.counts(), []);
     let rest = seconds.rest();
     let [(0, second)] = rest.as_slice() else {
         panic!("second 0 alone: {rest:?}");
@@ -268,22 +268,17 @@ async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_man
 
 #[test]
 fn problems_are_counted_by_kind_and_cleared_when_logged() {
-    let mut problems = Problems::default();
+    let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
     problems.add(Problem::Record(RecordError::Magic));
     problems.add(Problem::Record(RecordError::Magic));
     problems.add(Problem::Frame(ShortFrame(3)));
-    let counts: Vec<(&str, u64)> = problems
-        .by_kind
-        .iter()
-        .map(|(kind, (count, _))| (*kind, *count))
-        .collect();
-    assert_eq!(counts, [("frame-short", 1), ("record-magic", 2)]);
+    assert_eq!(problems.counts(), [("frame-short", 1), ("record-magic", 2)]);
     for _ in 1..PROBLEMS_LOGGED_EVERY {
         problems.tick();
     }
-    assert_eq!(problems.by_kind.len(), 2);
+    assert_eq!(problems.counts().len(), 2);
     problems.tick();
-    assert!(problems.by_kind.is_empty() && problems.periods == 0);
+    assert!(problems.counts().is_empty() && problems.ticks() == 0);
 }
 
 #[test]
@@ -324,7 +319,7 @@ fn recorded_elp(at_ms: u64) -> Vec<u8> {
 async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_problem_is_kept() {
     let basic = BasicRatesOf::new();
     let mut seconds = Seconds::new(ZERO);
-    let mut problems = Problems::default();
+    let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
     let keys = FakeKeys::default();
     let mut ring = KeyRing::new(keys.clone());
     let radio = Radio::new(node(1), Band::Mesh24);
@@ -384,12 +379,7 @@ async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_probl
             Instant::now() + Duration::from_millis(500),
         )
         .await;
-    let counts: Vec<(&str, u64)> = problems
-        .by_kind
-        .iter()
-        .map(|(kind, (count, _))| (*kind, *count))
-        .collect();
-    assert_eq!(counts, [("data-short", 1), ("key-missing", 1)]);
+    assert_eq!(problems.counts(), [("data-short", 1), ("key-missing", 1)]);
     let rest = seconds.rest();
     let [(0, second)] = rest.as_slice() else {
         panic!("{rest:?}");

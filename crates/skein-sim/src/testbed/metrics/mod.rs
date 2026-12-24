@@ -9,8 +9,8 @@
 //! [`Neighbour`]), the mesh interfaces with their channels, and each interface's mesh stations
 //! (nl80211). Each row carries the run's time its dump answered. A node that is off or booting has
 //! no mesh interface and no wireless interface: it gives no rows, which is not a failure. A dump
-//! that fails is skipped, counted by kind, and logged once a minute with the last of its kind; only
-//! sockets that cannot be made at the start end the run.
+//! that fails is skipped, counted by kind, and logged once a minute with the last of its kind, and
+//! when the metrics stop; only sockets that cannot be made at the start end the run.
 //!
 //! hwsim's survey is invented (noise −92 dBm, 12.5 % busy, `mac80211_hwsim_get_survey`), so none is
 //! read: a channel's busy time in the simulator comes from the airtime accounting (S2.12).
@@ -18,8 +18,6 @@
 //! [`ThreadedMetrics`] runs the sampling on a thread of its own, with a runtime of its own;
 //! `watch` is what runs there, and what the tests run on a paused clock with fake nodes.
 
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 use std::fmt;
 use std::future::{self, Future};
 use std::path::{Path, PathBuf};
@@ -33,7 +31,6 @@ use skein_common::regulatory::Band;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tokio::time::{Instant, MissedTickBehavior};
-use tracing::warn;
 
 use self::netlink::NetnsStates;
 use self::rows::{MetricRow, Rows};
@@ -42,7 +39,7 @@ use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
 use super::genl::ReplyError;
 use super::ports::PortError;
-use super::recorder::{Recorder, ThreadFailure, Threaded, WorkError};
+use super::recorder::{ByKind, Counted, Recorder, ThreadFailure, Threaded, WorkError};
 use crate::output::RunDir;
 
 mod netlink;
@@ -233,7 +230,8 @@ async fn watch<S: NodeStates>(
     }
     let mut ticks = tokio::time::interval_at(start, PERIOD);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut failures = Failures::default();
+    // Dropped with the work when the metrics stop, which logs the failures left.
+    let mut failures = Failures::new(FAILURES_LOGGED_EVERY);
     loop {
         ticks.tick().await;
         let samples = opened
@@ -241,7 +239,7 @@ async fn watch<S: NodeStates>(
             .map(|(node, state)| sample(*node, state, rows, start));
         for sampled in join_all(samples).await {
             match sampled {
-                Ok(failed) => failures.add(failed),
+                Ok(failed) => failures.extend(failed),
                 Err(gone) => return gone.into(),
             }
         }
@@ -317,43 +315,8 @@ async fn sample<S: NodeState>(
     Ok(failed)
 }
 
-/// Failed dumps by kind since they were last logged, each kind with its count and its last
-/// failure, and the samples since.
-#[derive(Debug, Default)]
-struct Failures {
-    by_kind: BTreeMap<&'static str, (u64, ScrapeError)>,
-    samples: u32,
-}
-
-impl Failures {
-    fn add(&mut self, failed: Vec<ScrapeError>) {
-        for error in failed {
-            match self.by_kind.entry(error.kind()) {
-                Entry::Vacant(first) => {
-                    first.insert((1, error));
-                }
-                Entry::Occupied(mut more) => {
-                    let (count, last) = more.get_mut();
-                    *count = count.saturating_add(1);
-                    *last = error;
-                }
-            }
-        }
-    }
-
-    /// One more sample of every node: after [`FAILURES_LOGGED_EVERY`], the failures are logged.
-    fn tick(&mut self) {
-        self.samples = self.samples.saturating_add(1);
-        if self.samples < FAILURES_LOGGED_EVERY {
-            return;
-        }
-        for (kind, (failed, last)) in std::mem::take(&mut self.by_kind) {
-            let error: &(dyn std::error::Error + 'static) = &last;
-            warn!(%kind, failed, error, "metrics dumps failed in the last minute");
-        }
-        self.samples = 0;
-    }
-}
+/// Failed dumps by kind, logged every [`FAILURES_LOGGED_EVERY`] samples of every node.
+type Failures = ByKind<ScrapeError>;
 
 /// The run's metrics on a thread of their own, with a runtime of their own (ADR-111): the nodes'
 /// states read in their namespaces under `netns`, the rows written into the run's directory.
@@ -428,6 +391,14 @@ impl ScrapeError {
     }
 }
 
+impl Counted for ScrapeError {
+    const LOGGED_AS: &'static str = "metrics dumps failed in the last minute";
+
+    fn kind(&self) -> &'static str {
+        Self::kind(self)
+    }
+}
+
 /// Why the run's metrics failed.
 #[derive(Debug, Error)]
 pub enum MetricsError {
@@ -445,32 +416,15 @@ pub enum MetricsError {
     WriterGone,
     /// The rows could not be written.
     #[error("writing the metrics")]
-    Rows(#[source] CsvError),
+    Rows(#[from] CsvError),
     /// The metrics' thread failed.
     #[error("the metrics' thread")]
-    Thread(#[source] ThreadFailure),
+    Thread(#[from] ThreadFailure),
 }
 
 impl From<WriterGone> for MetricsError {
     fn from(WriterGone: WriterGone) -> Self {
         Self::WriterGone
-    }
-}
-
-impl From<CsvError> for MetricsError {
-    fn from(error: CsvError) -> Self {
-        Self::Rows(error)
-    }
-}
-
-impl From<ThreadFailure> for MetricsError {
-    fn from(failure: ThreadFailure) -> Self {
-        match failure {
-            ThreadFailure::Writer(e) => Self::Rows(e),
-            failure @ (ThreadFailure::Spawn(_)
-            | ThreadFailure::Runtime(_)
-            | ThreadFailure::Task(_)) => Self::Thread(failure),
-        }
     }
 }
 

@@ -24,7 +24,7 @@ mod files;
 mod values;
 mod verdict;
 
-pub use files::Section;
+pub use files::{Section, merge_tables};
 pub use values::{Callsign, MeshId, MeshName, Passphrase, PassphraseError, TextError};
 pub use verdict::{
     AntennaFault, BandPlan, BandSettings, BandVerdict, CheckId, DownReason, Ground, LinkProfile,
@@ -65,8 +65,8 @@ pub enum ConfigError {
     #[error("defaults.toml is not valid")]
     Defaults(#[source] toml::de::Error),
     /// `node.toml` has a syntax error, an unknown key, or a value of the wrong type or range.
-    #[error("node.toml is not valid")]
-    Node(#[source] toml::de::Error),
+    #[error(transparent)]
+    Node(#[from] NodeTomlError),
     /// `profiles.json` does not match the profile types (an image bug).
     #[error("profiles.json is not valid")]
     Profiles(#[source] ProfileFileError),
@@ -93,7 +93,7 @@ impl ConfigError {
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::Defaults(_) => "defaults-toml-invalid",
-            Self::Node(_) => "node-toml-invalid",
+            Self::Node(e) => e.kind(),
             Self::Profiles(_) => "profiles-json-invalid",
             Self::Missing(_) => "config-value-missing",
             Self::ProfileNotShipped(_) => "profile-not-shipped",
@@ -191,14 +191,14 @@ impl PartialEq for NodeToml {
 
 impl Eq for NodeToml {}
 
-/// A text that is not a valid `node.toml`.
+/// A text that is not a valid `node.toml`: what [`NodeToml::parse`] refuses, and the node's own
+/// reading of the file ([`ConfigError::Node`]).
 #[derive(Debug, Error)]
 #[error("node.toml is not valid")]
 pub struct NodeTomlError(#[source] toml::de::Error);
 
 impl NodeTomlError {
-    /// Stable, low-cardinality label for logs, status and metrics: the one of
-    /// [`ConfigError::Node`].
+    /// Stable, low-cardinality label for logs, status and metrics.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         "node-toml-invalid"
@@ -468,7 +468,7 @@ fn read(inputs: &Inputs<'_>) -> Result<NodeConfig, ConfigError> {
         ShippedProfiles::from_json(inputs.profiles_json).map_err(ConfigError::Profiles)?;
     let defaults = DefaultsFile::parse(inputs.defaults_toml).map_err(ConfigError::Defaults)?;
     let overrides = match inputs.node_toml {
-        Some(text) => NodeFile::parse(text).map_err(ConfigError::Node)?,
+        Some(text) => NodeFile::parse(text).map_err(NodeTomlError)?,
         None => NodeFile::default(),
     };
     let merged = Merged::new(defaults, overrides);

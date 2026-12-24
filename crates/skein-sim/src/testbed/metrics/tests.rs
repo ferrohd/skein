@@ -296,22 +296,20 @@ async fn a_node_whose_state_cannot_be_opened_ends_the_metrics() {
 
 #[test]
 fn failures_are_counted_by_kind_and_cleared_each_minute() {
-    let mut failures = Failures::default();
+    let mut failures = Failures::new(FAILURES_LOGGED_EVERY);
     let reply = || ScrapeError::Port(PortError::NoReply);
     let batman = || ScrapeError::Batman(BatmanError::Interface(UnknownName::of::<Band>("eth0")));
-    failures.add(vec![reply(), reply(), batman()]);
+    failures.extend([reply(), reply(), batman()]);
     for _ in 1..FAILURES_LOGGED_EVERY {
         failures.tick();
     }
-    let counts: Vec<(&str, u64)> = failures
-        .by_kind
-        .iter()
-        .map(|(kind, (count, _))| (*kind, *count))
-        .collect();
-    assert_eq!(counts, [("batman-interface-unknown", 1), ("no-reply", 2)]);
+    assert_eq!(
+        failures.counts(),
+        [("batman-interface-unknown", 1), ("no-reply", 2)]
+    );
     failures.tick();
     assert!(
-        failures.by_kind.is_empty() && failures.samples == 0,
+        failures.counts().is_empty() && failures.ticks() == 0,
         "{failures:?}"
     );
 }

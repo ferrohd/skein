@@ -26,7 +26,7 @@
 use std::num::NonZeroU8;
 use std::time::Duration;
 
-use skein_common::identity::{MacAddress, MacRole};
+use skein_common::identity::MacAddress;
 use skein_common::regulatory::Band;
 use thiserror::Error;
 
@@ -220,16 +220,13 @@ impl Transmission {
         let frequency = fields.u32(24);
         let spectrum = Spectrum::of_mhz(frequency).ok_or(RecordError::Frequency(frequency))?;
         let transmitter = MacAddress::new(fields.bytes(36));
-        let band = match transmitter.decode() {
-            Some((_, MacRole::Mesh24)) => Band::Mesh24,
-            Some((_, MacRole::Mesh5)) => Band::Mesh5,
-            Some((_, MacRole::Bridge | MacRole::UsbDevice | MacRole::UsbHostFallback)) | None => {
-                match spectrum {
-                    Spectrum::Ghz2_4 => Band::Mesh24,
-                    Spectrum::Ghz5 | Spectrum::Ghz6 => Band::Mesh5,
-                }
-            }
-        };
+        let band = transmitter
+            .decode()
+            .and_then(|(_, role)| role.band())
+            .unwrap_or(match spectrum {
+                Spectrum::Ghz2_4 => Band::Mesh24,
+                Spectrum::Ghz5 | Spectrum::Ghz6 => Band::Mesh5,
+            });
         let flags = fields.u32(28);
         let outcome = if flags & NO_ACK != 0 {
             Outcome::NoAck

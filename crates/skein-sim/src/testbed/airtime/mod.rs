@@ -25,7 +25,6 @@
 //! metrics.
 
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 use std::fs;
 use std::future::{self, Future};
 use std::io;
@@ -48,7 +47,7 @@ use self::record::{RecordError, Transmission};
 use self::rows::Rows;
 use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
-use super::recorder::{Recorder, Stop, ThreadFailure, Threaded, WorkError};
+use super::recorder::{ByKind, Counted, Recorder, Stop, ThreadFailure, Threaded, WorkError};
 use crate::output::RunDir;
 
 pub mod account;
@@ -203,7 +202,7 @@ async fn watch<K: InstalledKeys>(
     stop: Stop,
 ) -> Result<(), AirtimeError> {
     let mut seconds = Seconds::new(clock.zero);
-    let mut problems = Problems::default();
+    let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
     let mut buffer = vec![0; DATAGRAM];
     let first = clock.start.checked_add(PERIOD).unwrap_or(clock.start);
     let mut ticks = tokio::time::interval_at(first, PERIOD);
@@ -239,8 +238,8 @@ async fn watch<K: InstalledKeys>(
         };
         accounts.account(datagram, Instant::now()).await;
     }
+    // The problems left are logged as `problems` goes.
     rows.write(&seconds.rest()).await?;
-    problems.log();
     Ok(())
 }
 
@@ -323,8 +322,10 @@ enum Problem {
     Unopened(#[source] Unopened),
 }
 
-impl Problem {
-    const fn kind(&self) -> &'static str {
+impl Counted for Problem {
+    const LOGGED_AS: &'static str = "airtime records with problems";
+
+    fn kind(&self) -> &'static str {
         match self {
             Self::Record(e) => e.kind(),
             Self::Frame(_) => "frame-short",
@@ -335,43 +336,8 @@ impl Problem {
     }
 }
 
-/// Problems by kind since they were last logged, each with its count and its last one.
-#[derive(Debug, Default)]
-struct Problems {
-    by_kind: BTreeMap<&'static str, (u64, Problem)>,
-    periods: u32,
-}
-
-impl Problems {
-    fn add(&mut self, problem: Problem) {
-        match self.by_kind.entry(problem.kind()) {
-            Entry::Vacant(first) => {
-                first.insert((1, problem));
-            }
-            Entry::Occupied(mut more) => {
-                let (count, last) = more.get_mut();
-                *count = count.saturating_add(1);
-                *last = problem;
-            }
-        }
-    }
-
-    /// One more period: after [`PROBLEMS_LOGGED_EVERY`], the problems are logged.
-    fn tick(&mut self) {
-        self.periods = self.periods.saturating_add(1);
-        if self.periods >= PROBLEMS_LOGGED_EVERY {
-            self.log();
-        }
-    }
-
-    fn log(&mut self) {
-        for (kind, (count, last)) in std::mem::take(&mut self.by_kind) {
-            let error: &(dyn std::error::Error + 'static) = &last;
-            warn!(%kind, count, error, "airtime records with problems");
-        }
-        self.periods = 0;
-    }
-}
+/// The records' problems by kind, logged every [`PROBLEMS_LOGGED_EVERY`] periods.
+type Problems = ByKind<Problem>;
 
 /// Why the run's airtime failed.
 #[derive(Debug, Error)]
@@ -396,32 +362,15 @@ pub enum AirtimeError {
     WriterGone,
     /// The rows could not be written.
     #[error("writing the airtime")]
-    Rows(#[source] CsvError),
+    Rows(#[from] CsvError),
     /// The airtime's thread failed.
     #[error("the airtime's thread")]
-    Thread(#[source] ThreadFailure),
+    Thread(#[from] ThreadFailure),
 }
 
 impl From<WriterGone> for AirtimeError {
     fn from(WriterGone: WriterGone) -> Self {
         Self::WriterGone
-    }
-}
-
-impl From<CsvError> for AirtimeError {
-    fn from(error: CsvError) -> Self {
-        Self::Rows(error)
-    }
-}
-
-impl From<ThreadFailure> for AirtimeError {
-    fn from(failure: ThreadFailure) -> Self {
-        match failure {
-            ThreadFailure::Writer(e) => Self::Rows(e),
-            failure @ (ThreadFailure::Spawn(_)
-            | ThreadFailure::Runtime(_)
-            | ThreadFailure::Task(_)) => Self::Thread(failure),
-        }
     }
 }
 

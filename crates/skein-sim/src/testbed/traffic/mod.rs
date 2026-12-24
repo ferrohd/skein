@@ -731,24 +731,13 @@ pub enum TrafficError {
     WriterGone,
     /// The flows' rows could not be written.
     #[error("writing the flows' rows")]
-    Rows(#[source] CsvError),
+    Rows(#[from] CsvError),
     /// The run's record could not be written.
     #[error("recording the run's start")]
     Output(#[source] OutputError),
     /// The flows' thread failed.
     #[error("the flows' thread")]
-    Thread(#[source] ThreadFailure),
-}
-
-impl From<ThreadFailure> for TrafficError {
-    fn from(failure: ThreadFailure) -> Self {
-        match failure {
-            ThreadFailure::Writer(e) => Self::Rows(e),
-            failure @ (ThreadFailure::Spawn(_)
-            | ThreadFailure::Runtime(_)
-            | ThreadFailure::Task(_)) => Self::Thread(failure),
-        }
-    }
+    Thread(#[from] ThreadFailure),
 }
 
 impl WorkError for TrafficError {
@@ -760,12 +749,6 @@ impl WorkError for TrafficError {
 impl From<WriterGone> for TrafficError {
     fn from(WriterGone: WriterGone) -> Self {
         Self::WriterGone
-    }
-}
-
-impl From<CsvError> for TrafficError {
-    fn from(error: CsvError) -> Self {
-        Self::Rows(error)
     }
 }
 

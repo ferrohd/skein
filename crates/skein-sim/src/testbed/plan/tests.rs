@@ -120,11 +120,11 @@ fn a_radio_tells_its_node_and_band_by_its_address() {
     for node in NodeId::all() {
         for &band in Band::VARIANTS {
             let radio = Radio::new(node, band);
-            let role = match band {
-                Band::Mesh24 => MacRole::Mesh24,
-                Band::Mesh5 => MacRole::Mesh5,
-            };
-            assert_eq!(radio.address().decode(), Some((node, role)), "{radio}");
+            let decoded = radio
+                .address()
+                .decode()
+                .map(|(node, role)| (node, role.band()));
+            assert_eq!(decoded, Some((node, Some(band))), "{radio}");
         }
     }
 }

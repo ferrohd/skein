@@ -8,8 +8,10 @@
 //!
 //! [`Threaded`] runs a recorder's work on a thread of its own, with a runtime of its own, so a busy
 //! recorder never delays the links' updates or the events, and joins it and its files' writer when
-//! it stops.
+//! it stops. [`ByKind`] counts the problems a recorder logs instead of failing on.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::future::{self, Future};
 use std::io;
 use std::pin::Pin;
@@ -19,7 +21,7 @@ use std::thread::JoinHandle;
 use thiserror::Error;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 
 use super::csv::{CsvError, Writer};
 use super::events::PlayError;
@@ -103,9 +105,6 @@ pub enum ThreadFailure {
     /// Waiting for the threads failed.
     #[error("waiting for a recorder's threads")]
     Task(#[source] tokio::task::JoinError),
-    /// The files could not be written.
-    #[error("writing a recorder's files")]
-    Writer(#[source] CsvError),
 }
 
 impl ThreadFailure {
@@ -116,13 +115,12 @@ impl ThreadFailure {
             Self::Spawn(_) => "thread",
             Self::Runtime(_) => "runtime",
             Self::Task(_) => "task",
-            Self::Writer(e) => e.kind(),
         }
     }
 }
 
-/// A recorder's error: its work's own, or its thread's.
-pub trait WorkError: From<ThreadFailure> + Send + 'static {
+/// A recorder's error: its work's own, its thread's, or its files' writer's.
+pub trait WorkError: From<ThreadFailure> + From<CsvError> + Send + 'static {
     /// Whether the work failed only because its files' writer went away, whose own error then says
     /// why.
     fn is_writer_gone(&self) -> bool;
@@ -200,7 +198,7 @@ impl<E: WorkError> Threaded<E> {
         })
         .await
         .map_err(|e| E::from(ThreadFailure::Task(e)))?
-        .map_err(|e| E::from(ThreadFailure::Writer(e)))
+        .map_err(E::from)
     }
 
     /// Completes only if the work fails or its thread panics, with why; it may be waited for
@@ -284,6 +282,96 @@ impl Future for Stop {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         // A sender dropped without a word is a recorder gone: stop too.
         Pin::new(&mut self.0).poll(cx).map(|_told_or_gone| ())
+    }
+}
+
+/// A problem a recorder counts instead of failing: a dump that failed, a record it cannot read.
+pub(super) trait Counted: std::error::Error + 'static {
+    /// What the log line says of them.
+    const LOGGED_AS: &'static str;
+
+    /// Stable, low-cardinality label: what they are counted by.
+    fn kind(&self) -> &'static str;
+}
+
+/// A recorder's problems by kind since they were last logged, each kind with its count and its
+/// last problem, and the ticks since (ADR-111 item 7, ADR-112 item 7). They are logged every
+/// `every` ticks, once a minute, and what is left when the counts go, so a recorder that stops or
+/// fails keeps none of them back.
+#[derive(Debug)]
+pub(super) struct ByKind<E: Counted> {
+    kinds: BTreeMap<&'static str, (u64, E)>,
+    ticks: u32,
+    every: u32,
+}
+
+impl<E: Counted> ByKind<E> {
+    /// No problems yet, to be logged every `every` ticks.
+    pub(super) const fn new(every: u32) -> Self {
+        Self {
+            kinds: BTreeMap::new(),
+            ticks: 0,
+            every,
+        }
+    }
+
+    /// Counts `problem` under its kind, as the last one of it.
+    pub(super) fn add(&mut self, problem: E) {
+        match self.kinds.entry(problem.kind()) {
+            Entry::Vacant(first) => {
+                first.insert((1, problem));
+            }
+            Entry::Occupied(mut more) => {
+                let (count, last) = more.get_mut();
+                *count = count.saturating_add(1);
+                *last = problem;
+            }
+        }
+    }
+
+    /// One more tick: after `every`, the problems are logged.
+    pub(super) fn tick(&mut self) {
+        self.ticks = self.ticks.saturating_add(1);
+        if self.ticks >= self.every {
+            self.log();
+        }
+    }
+
+    /// Each kind's count, by kind: for the tests.
+    #[cfg(test)]
+    pub(super) fn counts(&self) -> Vec<(&'static str, u64)> {
+        self.kinds
+            .iter()
+            .map(|(&kind, &(count, _))| (kind, count))
+            .collect()
+    }
+
+    /// The ticks since the problems were last logged: for the tests.
+    #[cfg(test)]
+    pub(super) const fn ticks(&self) -> u32 {
+        self.ticks
+    }
+
+    fn log(&mut self) {
+        for (kind, (count, last)) in std::mem::take(&mut self.kinds) {
+            let error: &(dyn std::error::Error + 'static) = &last;
+            warn!(%kind, count, error, "{}", E::LOGGED_AS);
+        }
+        self.ticks = 0;
+    }
+}
+
+impl<E: Counted> Extend<E> for ByKind<E> {
+    fn extend<I: IntoIterator<Item = E>>(&mut self, problems: I) {
+        for problem in problems {
+            self.add(problem);
+        }
+    }
+}
+
+impl<E: Counted> Drop for ByKind<E> {
+    fn drop(&mut self) {
+        self.log();
     }
 }
 
