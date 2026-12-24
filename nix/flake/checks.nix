@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# `nix flake check` (07 §3, 08 §4): the Rust checks, package builds, kernel configuration, VM and
-# eval tests, Markdown links and REUSE. `checks.treefmt` comes from nix/flake/formatting.nix.
+# `nix flake check` (07 §3, 08 §4): the Rust checks, package builds, kernel configuration, netlink
+# numbers against the headers, VM and eval tests, Markdown links and REUSE. `checks.treefmt` comes
+# from nix/flake/formatting.nix.
 {
   self,
   inputs,
@@ -34,6 +35,10 @@
             ;
           wpa-supplicant-patches = pkgs.callPackage ../pkgs/wpa-supplicant/provenance.nix { };
           kernel-config = skeinPkgs.linuxSkein.check;
+          netlink-numbers = import ../tests/netlink-numbers.nix {
+            inherit pkgs;
+            inherit (skeinPkgs) linux-skein mac80211-hwsim batman-adv;
+          };
           vm-smoke = import ../tests/vm/smoke.nix {
             inherit pkgs;
             kernelModule = self.nixosModules.linux-skein;
