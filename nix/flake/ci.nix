@@ -36,12 +36,13 @@ in
         || (check.config.requiredFeatures.kvm or false);
 
       primary = system == "x86_64-linux";
-      # The Rust tests compile and run code, the lints and docs only read it: each pair shares a
+      # The Rust tests compile and run code, the lints and docs only read it: each job shares a
       # dependency build. The eval and assertion tests (`eval-*` and these) evaluate NixOS systems:
       # two thirds of the other checks' evaluation on a runner (CI run 50908050680, 2026-12-21).
       jobOf = {
         cargo-nextest = "rust-tests";
         cargo-doctest = "rust-tests";
+        cargo-doctest-codes = "rust-tests";
         cargo-clippy = "rust-lints";
         cargo-doc = "rust-lints";
         regulatory-checks = "eval-tests";

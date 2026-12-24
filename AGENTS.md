@@ -142,7 +142,8 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 - **State machines:** an enum whose variants carry their state's data, a payload-free `Kind` with one
   `const fn may_advance_to(self, next: Self) -> bool` table, and tests over every pair (a refused transition leaves the
   state unchanged). Where an operation must not exist before a state is reached (`mesh5` before CAC), use typestate
-  and pin the absence with a doc test that names the error code: ```` ```compile_fail,E0599 ````.
+  and pin the absence with a doc test that names the error code: ```` ```compile_fail,E0599 ````. Stable rustdoc does
+  not compare the code; `checks.cargo-doctest-codes` does (#328), and so does a local run with `RUSTC_BOOTSTRAP=1`.
 - **Unit arithmetic is explicit** (`num-overflow-explicit`): `checked_`/`saturating_` operations inside the unit types,
   so results never depend on the build profile's overflow checks.
 - **Enums with a text form** (config, JSON, wire): one list of variants drives parsing and printing, with a round-trip
