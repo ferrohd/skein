@@ -1,4 +1,4 @@
-# ADR-122 Profile data is sealed: `profiles.nix` alone declares its options, and only it or a test defines them
+# ADR-122 Profile data is sealed: `profiles.nix` alone declares its options, and only it or a test defines them **[Amended by ADR-128: its open consequence, `/etc/skein/profiles.json`]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-24
