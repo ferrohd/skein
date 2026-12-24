@@ -97,7 +97,10 @@ let
             rssiThresholdDbm = mkOption { type = perBand types.int; };
             distanceM = mkOption { type = perBand types.ints.positive; };
             maxPeerLinks = mkOption { type = types.ints.positive; };
-            plinkTimeouts = mkOption { type = types.ints.positive; };
+            plinkTimeouts = mkOption {
+              type = types.ints.positive;
+              description = "Peer-link retry, confirm and holding timeouts in milliseconds, one value for the three (wpa_supplicant dot11Mesh*Timeout).";
+            };
             maxInactivityS = mkOption { type = types.ints.positive; };
           };
         };

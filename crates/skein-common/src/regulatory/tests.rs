@@ -124,7 +124,7 @@ fn shipped_etsi_has_the_values_of_the_plan() {
         NonZeroU64::new(3000).expect("non-zero")
     );
     assert_eq!(link.max_peer_links().get(), 16);
-    assert_eq!(link.plink_timeouts().get(), 255);
+    assert_eq!(link.plink_timeouts(), Duration::from_millis(255));
     assert_eq!(link.max_inactivity(), Duration::from_secs(30));
 
     assert_eq!(p.batman().orig_interval(), Duration::from_secs(1));

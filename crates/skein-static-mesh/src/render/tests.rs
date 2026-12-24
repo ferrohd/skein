@@ -86,7 +86,7 @@ fn mesh24_joins_skein_alpha_on_channel_1_with_the_settings_of_04_section_4_1() {
     let config = node(GROUND, PROFILES_JSON);
     let band = mesh24(&config);
     assert_eq!(
-        band.wpa_config().to_string(),
+        band.wpa_config().expect("fits").to_string(),
         expected("2412", "    noscan=1\n", "-80", SAE)
     );
     assert_eq!(
@@ -101,7 +101,7 @@ fn mesh5_joins_on_the_primary_of_the_meshs_first_pair() {
     let band = mesh5(&config);
     // "skein-alpha" starts on 100+104 (the golden vector of tools/chan-seq-reference): 5500 MHz.
     assert_eq!(
-        band.wpa_config().to_string(),
+        band.wpa_config().expect("fits").to_string(),
         expected("5500", "", "-82", SAE)
     );
     assert_eq!(
@@ -117,7 +117,7 @@ fn mesh5_follows_the_meshs_own_order_not_the_lowest_pair() {
         "[node]\nid = 7\nmounting = \"ground\"\n[mesh]\nname = \"a\"\n",
         PROFILES_JSON,
     );
-    let text = mesh5(&config).wpa_config().to_string();
+    let text = mesh5(&config).wpa_config().expect("fits").to_string();
     assert!(text.contains("\n    frequency=5660\n"), "{text}");
     assert!(text.contains("\n    ssid=736b65696e2d61\n"), "{text}");
 }
@@ -127,8 +127,12 @@ fn a_configuration_is_rendered_into_a_buffer_of_its_own_size() {
     let config = node(GROUND, PROFILES_JSON);
     for band in [mesh24(&config), mesh5(&config)] {
         let what = band.band();
-        let text = band.wpa_config().render().expect("rendered");
-        assert_eq!(*text, band.wpa_config().to_string(), "{what}");
+        let text = band.wpa_config().expect("fits").render().expect("rendered");
+        assert_eq!(
+            *text,
+            band.wpa_config().expect("fits").to_string(),
+            "{what}"
+        );
         assert_eq!(
             text.capacity(),
             text.len(),
@@ -143,9 +147,40 @@ fn an_open_profile_joins_without_sae() {
     assert_ne!(open, PROFILES_JSON, "the fixture sets crypto");
     let config = node(GROUND, &open);
     assert_eq!(
-        mesh24(&config).wpa_config().to_string(),
+        mesh24(&config).wpa_config().expect("fits").to_string(),
         expected("2412", "    noscan=1\n", "-80", "    key_mgmt=NONE\n")
     );
+}
+
+#[test]
+fn the_plink_timeouts_are_written_in_milliseconds_up_to_what_a_c_int_holds() {
+    const SHIPPED: &str = "\"plinkTimeouts\": 255";
+    assert!(
+        PROFILES_JSON.contains(SHIPPED),
+        "the fixture sets plinkTimeouts"
+    );
+    for (millis, written) in [
+        ("255", Some("255")),
+        ("2147483647", Some("2147483647")),
+        ("2147483648", None),
+    ] {
+        let profiles = PROFILES_JSON.replacen(SHIPPED, &format!("\"plinkTimeouts\": {millis}"), 1);
+        let config = node(GROUND, &profiles);
+        match (mesh24(&config).wpa_config(), written) {
+            (Ok(wpa), Some(written)) => {
+                let text = wpa.to_string();
+                for timer in ["Retry", "Confirm", "Holding"] {
+                    let line = format!("\n    dot11Mesh{timer}Timeout={written}\n");
+                    assert!(text.contains(&line), "{millis} ms: {text}");
+                }
+            }
+            (Err(error), None) => assert_eq!(
+                error.to_string(),
+                format!("peer-link timeouts of {millis} ms are more than wpa_supplicant reads")
+            ),
+            (result, expected) => panic!("{millis} ms: {result:?}, expected {expected:?}"),
+        }
+    }
 }
 
 #[test]
