@@ -22,7 +22,10 @@ fn main() -> std::io::Result<()> {
     let mut protos = Vec::new();
     collect(Path::new("proto"), &mut protos)?;
     protos.sort();
-    println!("cargo:rerun-if-changed=proto");
+    println!("cargo::rerun-if-changed=proto");
+    // prost-build reads them: the `protoc` it runs and an include directory it adds.
+    println!("cargo::rerun-if-env-changed=PROTOC");
+    println!("cargo::rerun-if-env-changed=PROTOC_INCLUDE");
     prost_build::Config::new()
         .include_file("_includes.rs")
         .compile_protos(&protos, &["proto"])

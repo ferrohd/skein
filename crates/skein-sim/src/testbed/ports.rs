@@ -290,8 +290,8 @@ impl MediumWatch {
     /// Waits until the medium stops; once it has, returns at once.
     pub async fn stopped(&mut self) {
         if let Some(alarm) = &mut self.0 {
-            // A dropped alarm means the same: nothing watches the medium any more.
-            let _ = alarm.await;
+            // Rung or dropped, the alarm means the same: nothing watches the medium any more.
+            let (Ok(()) | Err(oneshot::error::RecvError { .. })) = alarm.await;
             // tokio's receiver panics if awaited again once it completed.
             self.0 = None;
         }
@@ -301,8 +301,8 @@ impl MediumWatch {
 impl MediumAlarm {
     /// The medium stopped.
     pub fn ring(self) {
-        // A watch that is gone has nobody to tell.
-        let _ = self.0.send(());
+        // A watch that is gone has nobody to tell: the signal comes back unsent.
+        let (Ok(()) | Err(())) = self.0.send(());
     }
 }
 
