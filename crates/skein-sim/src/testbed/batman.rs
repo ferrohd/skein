@@ -12,6 +12,10 @@
 //!
 //! This module becomes a crate of its own when the first daemon needs batman-adv's netlink too.
 
+// Production code reads the kernel's replies with checked access; a test's out-of-range index is
+// its failure report.
+#![cfg_attr(not(test), warn(clippy::indexing_slicing))]
+
 use std::time::Duration;
 
 use skein_common::identity::MacAddress;

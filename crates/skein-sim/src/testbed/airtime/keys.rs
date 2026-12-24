@@ -29,7 +29,8 @@ use thiserror::Error;
 use tokio::time::Instant;
 
 use super::ccmp::{self, KeyId, Nonce, NotAKey, TemporalKey};
-use super::payload::{self, Body, DataFrame, Payload};
+use super::frame::{Body, DataFrame};
+use super::payload::{self, Payload};
 use crate::testbed::plan::Radio;
 
 /// CCMP-128's cipher suite as debugfs's `algorithm` writes it: OUI 00-0f-ac, type 4 (Table 9-180).
@@ -333,12 +334,7 @@ impl<K: InstalledKeys> KeyRing<K> {
         nonce: Nonce,
         ciphertext: &[u8],
     ) -> Result<Payload, Unopened> {
-        let group = frame
-            .receiver
-            .octets()
-            .first()
-            .is_some_and(|first| first & 1 != 0);
-        let peer = (!group).then_some(frame.receiver);
+        let peer = (!frame.receiver.is_multicast()).then_some(frame.receiver);
         let mut candidates = self
             .radios
             .get(&radio)

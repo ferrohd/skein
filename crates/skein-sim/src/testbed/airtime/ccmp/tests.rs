@@ -4,10 +4,12 @@
 //! Tests of CCMP's counter mode against IEEE 802.11's test vector and the independent reference's
 //! frames.
 
+use proptest::prelude::*;
 use serde::Deserialize;
 
 use super::*;
-use crate::testbed::airtime::payload::{self, Body, DataFrame};
+use crate::testbed::airtime::frame::{Body, DataFrame};
+use crate::testbed::airtime::payload;
 use crate::testbed::airtime::record::MAX_PREFIX;
 
 fn bytes(hex: &str) -> Vec<u8> {
@@ -29,14 +31,16 @@ const VECTOR_PLAINTEXT: &str = "f8 ba 1a 55 d0 2f 85 ae 96 7b b6 2f b6 cd a8 eb 
 #[test]
 fn the_standards_vector_decrypts_to_its_plaintext_whole_or_its_first_bytes() {
     let frame = bytes(VECTOR_FRAME);
-    let header = CcmpHeader::parse(frame.get(24..).expect("a CCMP header")).expect("parsed");
+    let (header, rest) =
+        CcmpHeader::parse(frame.get(24..).expect("a CCMP header")).expect("parsed");
     assert_eq!(
         header,
         CcmpHeader {
             key_id: KeyId::new(0).expect("ID"),
-            pn: 0xb503_9776_e70c,
+            pn: PacketNumber::new(0xb503_9776_e70c).expect("48 bits"),
         }
     );
+    assert_eq!(rest, frame.get(32..).expect("the ciphertext and MIC"));
     let key = TemporalKey::from_hex(VECTOR_KEY).expect("a key");
     let nonce = Nonce {
         priority: Priority::NONE,
@@ -63,7 +67,7 @@ fn the_standards_vector_decrypts_to_its_plaintext_whole_or_its_first_bytes() {
         (
             "PN",
             Nonce {
-                pn: nonce.pn.saturating_add(1),
+                pn: PacketNumber::new(nonce.pn.get().saturating_add(1)).expect("48 bits"),
                 ..nonce
             },
         ),
@@ -85,18 +89,17 @@ fn a_ccmp_header_has_ext_iv_and_its_key_id_in_the_fourth_byte() {
         (
             "key ID 1, PN 0x0191",
             [0x91, 0x01, 0, 0x60, 0, 0, 0, 0],
-            Ok(CcmpHeader {
-                key_id: KeyId::new(1).expect("ID"),
-                pn: 0x0191,
-            }),
+            Ok((1, 0x0191)),
         ),
         (
             "PN5 is the last byte and the highest",
             [0, 0, 0, 0x20, 0, 0, 0, 0x80],
-            Ok(CcmpHeader {
-                key_id: KeyId::new(0).expect("ID"),
-                pn: 0x8000_0000_0000,
-            }),
+            Ok((0, 0x8000_0000_0000)),
+        ),
+        (
+            "every bit of the PN",
+            [0xff, 0xff, 0xff, 0xe0, 0xff, 0xff, 0xff, 0xff],
+            Ok((3, 0xffff_ffff_ffff)),
         ),
         (
             "no Ext IV: WEP's IV",
@@ -104,13 +107,81 @@ fn a_ccmp_header_has_ext_iv_and_its_key_id_in_the_fourth_byte() {
             Err(NoCcmpHeader),
         ),
     ] {
-        assert_eq!(CcmpHeader::parse(&header), expected, "{case}");
+        let parsed = CcmpHeader::parse(&header).map(|(header, _)| header);
+        let expected = expected.map(|(id, pn)| CcmpHeader {
+            key_id: KeyId::new(id).expect("ID"),
+            pn: PacketNumber::new(pn).expect("48 bits"),
+        });
+        assert_eq!(parsed, expected, "{case}");
     }
     assert_eq!(
         CcmpHeader::parse(&[0, 0, 0, 0x20]),
         Err(NoCcmpHeader),
         "short"
     );
+}
+
+#[test]
+fn a_packet_number_has_48_bits() {
+    assert_eq!(
+        PacketNumber::new((1 << 48) - 1).map(PacketNumber::get),
+        Some((1 << 48) - 1)
+    );
+    assert_eq!(PacketNumber::new(1 << 48), None);
+}
+
+#[test]
+fn the_counter_block_is_flags_the_nonce_and_counter_1() {
+    let nonce = Nonce {
+        priority: Priority::of_qos_control(6),
+        transmitter: MacAddress::new([0x02, 0x73, 0, 4, 0, 0x24]),
+        pn: PacketNumber::new(0x0102_0304_0506).expect("48 bits"),
+    };
+    assert_eq!(
+        counter_block(nonce),
+        [1, 6, 0x02, 0x73, 0, 4, 0, 0x24, 1, 2, 3, 4, 5, 6, 0, 1]
+    );
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2048))]
+
+    #[test]
+    fn any_bytes_are_no_ccmp_header_or_one_of_a_key_id_and_a_48_bit_pn_and_what_follows(
+        bytes in prop::collection::vec(any::<u8>(), 0..32),
+    ) {
+        let Ok((header, rest)) = CcmpHeader::parse(&bytes) else {
+            return Ok(());
+        };
+        prop_assert!(header.pn.get() < 1 << 48);
+        prop_assert_eq!(rest, &bytes[CCMP_HEADER..]);
+        let [pn0, pn1, _, key_id, pn2, pn3, pn4, pn5] =
+            bytes[..CCMP_HEADER].try_into().expect("a header");
+        prop_assert_eq!(KeyId::new(key_id >> KEY_ID_SHIFT), Some(header.key_id));
+        prop_assert_eq!(
+            header.pn.get(),
+            u64::from_le_bytes([pn0, pn1, pn2, pn3, pn4, pn5, 0, 0])
+        );
+    }
+
+    #[test]
+    fn any_key_nonce_and_ciphertext_decrypt_to_as_many_bytes(
+        key in any::<[u8; KEY_BYTES]>(),
+        priority in any::<u8>(),
+        transmitter in any::<[u8; 6]>(),
+        pn in any::<[u8; PN_BYTES]>(),
+        ciphertext in prop::collection::vec(any::<u8>(), 0..=MAX_PREFIX),
+    ) {
+        let nonce = Nonce {
+            priority: Priority::of_qos_control(priority),
+            transmitter: MacAddress::new(transmitter),
+            pn: PacketNumber::of_header(pn),
+        };
+        let plaintext = decrypt(&TemporalKey(key), nonce, &ciphertext);
+        prop_assert_eq!(plaintext.len(), ciphertext.len());
+        // Counter mode: decrypting the plaintext gives the ciphertext back.
+        prop_assert_eq!(decrypt(&TemporalKey(key), nonce, &plaintext), ciphertext);
+    }
 }
 
 #[test]

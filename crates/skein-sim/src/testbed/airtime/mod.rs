@@ -24,6 +24,10 @@
 //! [`ThreadedAirtime`] runs on a thread of its own, with a runtime of its own, as the flows and the
 //! metrics.
 
+// Production code reads untrusted bytes with checked access; a test's out-of-range index is its
+// failure report.
+#![cfg_attr(not(test), warn(clippy::indexing_slicing))]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::future::{self, Future};
@@ -39,11 +43,10 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tracing::warn;
 
 use self::account::{Mismatch, Seconds};
-use self::frame::{Category, Kind, ShortFrame};
+use self::frame::{Category, DataFrame, Kind, NoDataHeader, ShortFrame};
 use self::keys::{InstalledKeys, KeyRing, Unopened};
-use self::payload::{DataFrame, NoDataHeader};
 use self::phy::{BasicRates, UnknownBasicRate};
-use self::record::{RecordError, Transmission};
+use self::record::{MAX_RECORD, RecordError, Transmission};
 use self::rows::Rows;
 use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
@@ -69,9 +72,9 @@ pub(crate) const WMEDIUMD_FRAMES: &str = "/run/wmediumd/frames.sock";
 const PERIOD: Duration = Duration::from_secs(1);
 /// How often problems are logged, by kind, in periods.
 const PROBLEMS_LOGGED_EVERY: u32 = 60;
-/// A buffer above any record: 48 + 4 · 8 + 512 bytes (`frames.h`). A longer datagram is cut, and
-/// refused.
-const DATAGRAM: usize = 1024;
+/// A buffer a byte longer than the longest record: a longer datagram, which `recv` cuts to the
+/// buffer, is refused for its length.
+const DATAGRAM: usize = MAX_RECORD + 1;
 
 /// Each node's basic rates on each band: those its ACKs go at.
 pub(crate) type BasicRatesOf = BTreeMap<(NodeId, Band), BasicRates>;
@@ -259,24 +262,28 @@ impl<K: InstalledKeys> Accounts<'_, K> {
             Ok(transmission) => transmission,
             Err(e) => return self.problems.add(Problem::Record(e)),
         };
-        let frame = match frame::classify(&transmission.prefix) {
+        let frame = match frame::classify(transmission.prefix()) {
             Ok(frame) => frame,
             Err(e) => {
                 // The frame, and the records of its band lost before it, as for a late frame.
-                let missed = u64::from(transmission.lost).saturating_add(1);
-                self.seconds.missed(transmission.band, missed);
+                let missed = u64::from(transmission.lost()).saturating_add(1);
+                self.seconds.missed(transmission.band(), missed);
                 return self.problems.add(Problem::Frame(e));
             }
         };
         let category = match frame.kind {
             Kind::Known(category) => category,
-            Kind::Data => self.data(&transmission.prefix, now).await,
+            Kind::Data(data) => self.data(&data, now).await,
+            Kind::Unreadable(e) => {
+                self.problems.add(Problem::Data(e));
+                Category::Undecrypted
+            }
         };
-        let node = transmission.transmitter.decode().map(|(node, _)| node);
+        let node = transmission.transmitter().decode().map(|(node, _)| node);
         // A node unknown here: the mandatory rates alone.
         let mandatory = BasicRates::default();
         let rates = node
-            .and_then(|node| self.basic.get(&(node, transmission.band)))
+            .and_then(|node| self.basic.get(&(node, transmission.band())))
             .unwrap_or(&mandatory);
         let airtime = account::airtime(&transmission, frame, rates);
         if let Some(mismatch) = airtime.mismatch {
@@ -285,20 +292,15 @@ impl<K: InstalledKeys> Accounts<'_, K> {
         self.seconds.add(&transmission, node, category, airtime);
     }
 
-    /// The category of the data frame whose first bytes are `prefix`: undecrypted, with its
-    /// problem, if its body cannot be read.
-    async fn data(&mut self, prefix: &[u8], now: Instant) -> Category {
-        let opened = match DataFrame::parse(prefix) {
-            Ok(frame) => match self.ring.open(&frame, now).await {
-                Ok(opened) => Ok(payload::category(opened, frame.receiver)),
-                Err(e) => Err(Problem::Unopened(e)),
-            },
-            Err(e) => Err(Problem::Data(e)),
-        };
-        opened.unwrap_or_else(|problem| {
-            self.problems.add(problem);
-            Category::Undecrypted
-        })
+    /// The category of the data frame `data`: undecrypted, with its problem, if no key opens it.
+    async fn data(&mut self, data: &DataFrame<'_>, now: Instant) -> Category {
+        match self.ring.open(data, now).await {
+            Ok(opened) => payload::category(opened, data.receiver),
+            Err(e) => {
+                self.problems.add(Problem::Unopened(e));
+                Category::Undecrypted
+            }
+        }
     }
 }
 

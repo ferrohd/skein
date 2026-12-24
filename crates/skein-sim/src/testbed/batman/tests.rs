@@ -5,9 +5,10 @@
 //! send every run.
 
 use netlink_packet_core::Nla as _;
+use proptest::prelude::*;
 
 use super::*;
-use crate::testbed::genl::recorded;
+use crate::testbed::genl::{changed, recorded, recorded_bytes, reply_of};
 
 fn mac(text: &str) -> MacAddress {
     text.parse().expect("a MAC")
@@ -168,4 +169,83 @@ fn a_refusal_names_the_command_and_the_attribute() {
         std::error::Error::source(&refused).map(ToString::to_string),
         Some("command 8's attribute 26 is malformed (2 bytes)".to_owned())
     );
+}
+
+/// The replies of a dump of `command`, each of `bytes` that are attributes.
+fn replies_of(command: u8, bytes: &[Vec<u8>]) -> Vec<Message<Batadv>> {
+    bytes
+        .iter()
+        .filter_map(|bytes| reply_of(command, bytes))
+        .collect()
+}
+
+/// What every dump read holds, whatever it was read from: at most a route an entry, and a
+/// neighbour each.
+fn refused_or_read(
+    originators: &[Message<Batadv>],
+    neighbours: &[Message<Batadv>],
+) -> Result<(), TestCaseError> {
+    if let Ok(routes) = best_routes(originators) {
+        prop_assert!(routes.len() <= originators.len());
+    }
+    if let Ok(read) = neighbours_of(neighbours) {
+        prop_assert_eq!(read.len(), neighbours.len());
+    }
+    Ok(())
+}
+
+/// An entry of `command` with the attributes batman-adv puts, each of any length, and its hard
+/// interface named any of a few names.
+fn entries(command: u8) -> impl Strategy<Value = Message<Batadv>> {
+    let attribute = prop_oneof![
+        (
+            prop::sample::select(vec![
+                BATADV_ATTR_ORIG_ADDRESS,
+                BATADV_ATTR_NEIGH_ADDRESS,
+                BATADV_ATTR_THROUGHPUT,
+                BATADV_ATTR_LAST_SEEN_MSECS,
+                BATADV_ATTR_FLAG_BEST,
+                BATADV_ATTR_HARD_IFNAME,
+            ]),
+            prop::collection::vec(any::<u8>(), 0..10),
+        )
+            .prop_map(|(kind, value)| Attribute::Bytes(kind, value)),
+        prop::sample::select(vec!["mesh24", "mesh5", "eth0", ""])
+            .prop_map(|name| Attribute::Text(BATADV_ATTR_HARD_IFNAME, name.to_owned())),
+    ];
+    prop::collection::vec(attribute, 0..10)
+        .prop_map(move |attributes| Message::new(command, attributes))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    #[test]
+    fn any_bytes_are_no_attributes_or_an_entry_refused_or_read(
+        bytes in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..128), 1..4),
+    ) {
+        refused_or_read(
+            &replies_of(BATADV_CMD_GET_ORIGINATORS, &bytes),
+            &replies_of(BATADV_CMD_GET_NEIGHBORS, &bytes),
+        )?;
+    }
+
+    #[test]
+    fn the_kernels_entries_changed_are_no_attributes_or_refused_or_read(
+        originator in changed(recorded_bytes(ORIGINATORS[1])[4..].to_vec()),
+        neighbour in changed(recorded_bytes(NEIGHBOURS[0])[4..].to_vec()),
+    ) {
+        refused_or_read(
+            &replies_of(BATADV_CMD_GET_ORIGINATORS, &[originator]),
+            &replies_of(BATADV_CMD_GET_NEIGHBORS, &[neighbour]),
+        )?;
+    }
+
+    #[test]
+    fn entries_with_any_attributes_of_any_length_are_refused_or_read(
+        originators in prop::collection::vec(entries(BATADV_CMD_GET_ORIGINATORS), 0..3),
+        neighbours in prop::collection::vec(entries(BATADV_CMD_GET_NEIGHBORS), 0..3),
+    ) {
+        refused_or_read(&originators, &neighbours)?;
+    }
 }
