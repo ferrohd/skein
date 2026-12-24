@@ -23,7 +23,7 @@ use super::plan::{NodeBed, Plan, Radio};
 
 /// What wmediumd reads: the run's radios, in its station order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WmediumdConfig {
+pub(crate) struct WmediumdConfig {
     /// Node by node in ID order, each node's radios in band order: station `i` is `stations[i]`.
     stations: Vec<Radio>,
 }
@@ -31,21 +31,21 @@ pub struct WmediumdConfig {
 impl WmediumdConfig {
     /// The configuration of `plan`'s radios.
     #[must_use]
-    pub fn of(plan: &Plan) -> Self {
+    pub(crate) fn of(plan: &Plan) -> Self {
         Self {
             stations: plan.nodes().iter().flat_map(NodeBed::radios).collect(),
         }
     }
 
     /// The stations' addresses, in wmediumd's order.
-    pub fn stations(&self) -> impl Iterator<Item = MacAddress> + '_ {
+    pub(crate) fn stations(&self) -> impl Iterator<Item = MacAddress> + '_ {
         self.stations.iter().map(|radio| radio.address())
     }
 
     /// The media, one per band in [`Band::VARIANTS`]' order: the indexes of their stations. Every
     /// station is in exactly one, by construction.
     #[must_use]
-    pub fn media(&self) -> Vec<Vec<usize>> {
+    pub(crate) fn media(&self) -> Vec<Vec<usize>> {
         Band::VARIANTS
             .iter()
             .map(|&band| {

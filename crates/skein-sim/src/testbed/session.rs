@@ -66,8 +66,8 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// simhost's: [`LOCK_FILE`], [`NETNS_DIR`], [`WMEDIUMD_CONFIG`], [`WMEDIUMD_SOCKET`],
-    /// [`NODE_SYSTEM`], [`ContainerPaths::simhost`], [`DEBUGFS`] and [`WMEDIUMD_FRAMES`].
+    /// simhost's: `LOCK_FILE`, `NETNS_DIR`, `WMEDIUMD_CONFIG`, `WMEDIUMD_SOCKET`, `NODE_SYSTEM`,
+    /// `ContainerPaths::simhost`, `DEBUGFS` and `WMEDIUMD_FRAMES`.
     #[must_use]
     pub fn simhost() -> Self {
         Self {
@@ -135,7 +135,7 @@ pub enum Ending {
 
 /// How a hold ended.
 #[derive(Debug)]
-pub enum Held {
+pub(crate) enum Held {
     /// As a run ends: [`Ending`].
     Ended(Ending),
     /// The medium stopped: hwsim then gives every radio a perfect medium, so the run cannot go on.
@@ -148,7 +148,7 @@ pub enum Held {
 /// following the nodes and does the run's events, until `stop` completes, the medium stops, or an
 /// update or an event fails. A stop that came before the hold (a signal during setup, kept by its
 /// handler) ends it at once.
-pub async fn hold(
+pub(crate) async fn hold(
     start: Instant,
     duration: Duration,
     stop: impl Future<Output = ()>,
@@ -183,7 +183,7 @@ pub async fn hold(
 /// [`RunError::Setup`] if it cannot be built (what was built is removed), [`RunError::MediumStopped`]
 /// if the medium stopped during the hold, [`RunError::Play`] if a link's update, an event, the
 /// recorder or the log failed, [`RunError::Teardown`] if it cannot all be removed.
-pub async fn drive<R, N, L, M, C, D, T>(
+pub(crate) async fn drive<R, N, L, M, C, D, T>(
     plan: &Plan,
     ports: Ports<R, N, L, M, C, D>,
     mut recorder: T,
@@ -297,14 +297,14 @@ fn log_unreported(stopped: Result<(), PlayError>) {
     }
 }
 
-/// Runs `plan` on simhost for `duration`: the lock, the leftovers of an earlier run, then [`drive`]
-/// with the kernel's and systemd's ports, the plan's flows ([`ThreadedTraffic`]) and its nodes'
-/// metrics ([`ThreadedMetrics`]) each on a thread of their own, which write what they measure
-/// into `dir`, as the events go into its `events.csv`.
+/// Runs `plan` on simhost for `duration`: the lock, the leftovers of an earlier run, then `drive`
+/// with the kernel's and systemd's ports, the plan's flows (`ThreadedTraffic`) and its nodes'
+/// metrics (`ThreadedMetrics`) each on a thread of their own, which write what they measure into
+/// `dir`, as the events go into its `events.csv`.
 ///
 /// # Errors
 /// [`RunError`]: the lock is held, leftovers cannot be removed, a connection cannot be opened, or
-/// [`drive`] fails.
+/// `drive` fails.
 pub async fn run(
     plan: &Plan,
     paths: &Paths,

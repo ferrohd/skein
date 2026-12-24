@@ -24,18 +24,18 @@ const ECCENTRICITY_SQUARED: f64 = FLATTENING * (2.0 - FLATTENING);
 /// A place on the WGS84 ellipsoid. In a scenario: `{ lat_deg = …, lon_deg = … }`.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct GeoPoint {
+pub(crate) struct GeoPoint {
     /// Latitude.
     #[serde(rename = "lat_deg")]
-    pub lat: Latitude,
+    pub(crate) lat: Latitude,
     /// Longitude.
     #[serde(rename = "lon_deg")]
-    pub lon: Longitude,
+    pub(crate) lon: Longitude,
 }
 
 /// The scenario's local frame, anchored at its `geo_origin`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LocalFrame {
+pub(crate) struct LocalFrame {
     origin: GeoPoint,
     /// The origin in Earth-centred coordinates, metres.
     centre: [f64; 3],
@@ -49,7 +49,7 @@ pub struct LocalFrame {
 impl LocalFrame {
     /// The frame whose (0, 0) is `origin`.
     #[must_use]
-    pub fn new(origin: GeoPoint) -> Self {
+    pub(crate) fn new(origin: GeoPoint) -> Self {
         let (sin_lat, cos_lat) = origin.lat.get().to_radians().sin_cos();
         let (sin_lon, cos_lon) = origin.lon.get().to_radians().sin_cos();
         Self {
@@ -62,18 +62,12 @@ impl LocalFrame {
         }
     }
 
-    /// The place at (0, 0).
-    #[must_use]
-    pub const fn origin(&self) -> GeoPoint {
-        self.origin
-    }
-
     /// Where `place` is in the frame: metres east and north of the origin.
     ///
     /// # Panics
     /// Never: a place on the ellipsoid is within twice its radius of the origin.
     #[must_use]
-    pub fn place(&self, place: GeoPoint) -> Point {
+    pub(crate) fn place(&self, place: GeoPoint) -> Point {
         let [x, y, z] = earth_centred(place);
         let [dx, dy, dz] = [x - self.centre[0], y - self.centre[1], z - self.centre[2]];
         let east = -self.sin_lon * dx + self.cos_lon * dy;

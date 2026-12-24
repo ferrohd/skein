@@ -86,9 +86,10 @@ pub(super) struct GroupWalk {
 }
 
 impl SizeError {
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::NotScalable { .. } => "not-scalable",
             Self::Count(CountError::TooFew { .. }) => "too-few-nodes",
@@ -201,13 +202,13 @@ impl RunNode {
 
     /// Its movement through the run: where it is at any time (ADR-103).
     #[must_use]
-    pub const fn track(&self) -> &Track {
+    pub(crate) const fn track(&self) -> &Track {
         &self.track
     }
 
     /// Its end-user device, if any.
     #[must_use]
-    pub const fn eud(&self) -> Option<Eud> {
+    pub(crate) const fn eud(&self) -> Option<Eud> {
         self.eud
     }
 
@@ -251,7 +252,7 @@ impl Run {
 
     /// Each band's propagation.
     #[must_use]
-    pub const fn bands(&self) -> &Bands {
+    pub(crate) const fn bands(&self) -> &Bands {
         &self.bands
     }
 
@@ -463,7 +464,7 @@ pub struct ImageConfigError {
 impl ImageConfigError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         if self.source.kind() == io::ErrorKind::NotFound {
             "image-config-missing"
         } else {

@@ -54,48 +54,49 @@ impl Family for Batadv {
 
 /// A throughput as batman estimates it, in kbit/s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Throughput(u32);
+pub(crate) struct Throughput(u32);
 
 impl Throughput {
     /// From batman's value, in kbit/s.
+    #[cfg(test)]
     #[must_use]
-    pub const fn from_kbps(kbps: u32) -> Self {
+    pub(crate) const fn from_kbps(kbps: u32) -> Self {
         Self(kbps)
     }
 
     /// In kbit/s.
     #[must_use]
-    pub const fn kbps(self) -> u32 {
+    pub(crate) const fn kbps(self) -> u32 {
         self.0
     }
 }
 
 /// The best route to an originator: through which neighbour, out of which band's interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Route {
+pub(crate) struct Route {
     /// The originator: a node's primary address.
-    pub originator: MacAddress,
+    pub(crate) originator: MacAddress,
     /// The neighbour it goes through.
-    pub next_hop: MacAddress,
+    pub(crate) next_hop: MacAddress,
     /// The interface it goes out of.
-    pub band: Band,
+    pub(crate) band: Band,
     /// batman's estimate of its throughput.
-    pub throughput: Throughput,
+    pub(crate) throughput: Throughput,
     /// How long ago the originator was last heard through this neighbour.
-    pub last_seen: Duration,
+    pub(crate) last_seen: Duration,
 }
 
 /// A neighbour batman hears (ELP), on one interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Neighbour {
+pub(crate) struct Neighbour {
     /// Its address on that band.
-    pub address: MacAddress,
+    pub(crate) address: MacAddress,
     /// The interface it is heard on.
-    pub band: Band,
+    pub(crate) band: Band,
     /// batman's estimate of the throughput to it.
-    pub throughput: Throughput,
+    pub(crate) throughput: Throughput,
     /// How long ago it was last heard.
-    pub last_seen: Duration,
+    pub(crate) last_seen: Duration,
 }
 
 /// `BATADV_CMD_GET_ORIGINATORS` of the mesh interface at `mesh` (a dump).
@@ -152,7 +153,7 @@ pub(super) fn neighbours_of(replies: &[Message<Batadv>]) -> Result<Vec<Neighbour
 
 /// Why a batman-adv reply is not what the request asked for.
 #[derive(Debug, Error)]
-pub enum BatmanError {
+pub(crate) enum BatmanError {
     /// A reply that lacks something, or holds it in another form.
     #[error("batman-adv's reply")]
     Reply(#[from] ReplyError),
@@ -164,7 +165,7 @@ pub enum BatmanError {
 impl BatmanError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Reply(_) => "batman-reply",
             Self::Interface(_) => "batman-interface-unknown",

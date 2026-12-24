@@ -18,11 +18,11 @@ pub(super) const KMH_PER_MPS: f64 = 3.6;
 
 /// Where a node is at one time.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Waypoint {
+pub(crate) struct Waypoint {
     /// When, from the start of the run.
-    pub at: Duration,
+    pub(crate) at: Duration,
     /// Where.
-    pub position: Position,
+    pub(crate) position: Position,
 }
 
 /// A node's movement through a run.
@@ -34,7 +34,7 @@ pub struct Track {
 impl Track {
     /// Standing at `position` for the whole run.
     #[must_use]
-    pub fn still(position: Position) -> Self {
+    pub(crate) fn still(position: Position) -> Self {
         Self {
             waypoints: NonEmpty::new(Waypoint {
                 at: Duration::ZERO,
@@ -46,7 +46,7 @@ impl Track {
     /// Along `path` at `speed`, at `height`: at its first point until `start`, then driving it at
     /// constant speed, then at its last point.
     #[must_use]
-    pub fn along(path: &RoutePath, height: Height, speed: Speed, start: Duration) -> Self {
+    pub(crate) fn along(path: &RoutePath, height: Height, speed: Speed, start: Duration) -> Self {
         let mps = speed.get() / KMH_PER_MPS;
         let at = |point| Position { point, height };
         let mut track = Self {
@@ -80,8 +80,9 @@ impl Track {
     }
 
     /// Its waypoints, in time order.
+    #[cfg(test)]
     #[must_use]
-    pub fn waypoints(&self) -> &[Waypoint] {
+    pub(crate) fn waypoints(&self) -> &[Waypoint] {
         &self.waypoints
     }
 
@@ -93,7 +94,7 @@ impl Track {
 
     /// Where the node is at `t` from the start of the run.
     #[must_use]
-    pub fn position_at(&self, t: Duration) -> Position {
+    pub(crate) fn position_at(&self, t: Duration) -> Position {
         // The waypoints at or before `t`.
         let reached = self.waypoints.partition_point(|w| w.at <= t);
         let Some(from) = reached.checked_sub(1).and_then(|i| self.waypoints.get(i)) else {

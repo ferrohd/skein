@@ -230,7 +230,7 @@ pub enum CsvError {
 impl CsvError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Io { .. } | Self::Csv { .. } => "rows-failed",
             Self::Thread(_) => "thread",

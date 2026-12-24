@@ -44,7 +44,7 @@ const SELF_PROTECTED: u8 = 15;
     VariantArray,
 )]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub enum Category {
+pub(crate) enum Category {
     /// A beacon.
     #[strum(to_string = "beacon")]
     Beacon,
@@ -97,7 +97,7 @@ impl TextForm for Category {
 
 /// The share of a band's airtime a category counts in (ADR-113): `channel.csv`'s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Share {
+pub(crate) enum Share {
     /// Control traffic (REQ-NET-06): beacons and peering, ELP and its probes, OGMs, gossip.
     Control,
     /// batman-adv's floods, beside the control share (T11).
@@ -109,7 +109,7 @@ pub enum Share {
 impl Category {
     /// The share the category counts in.
     #[must_use]
-    pub const fn share(self) -> Share {
+    pub(crate) const fn share(self) -> Share {
         match self {
             Self::Beacon
             | Self::Peering
@@ -131,7 +131,7 @@ impl Category {
 
 /// What a frame's header tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub(crate) enum Kind {
     /// The frame's category.
     Known(Category),
     /// A data frame with data: its body tells its category ([`super::payload`]).
@@ -140,24 +140,24 @@ pub enum Kind {
 
 /// What a frame's header tells, and whether its receiver acknowledges it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Frame {
+pub(crate) struct Frame {
     /// Its category, or that its body tells it.
-    pub kind: Kind,
+    pub(crate) kind: Kind,
     /// Whether it is a management or data frame to one station: one its receiver acknowledges.
-    pub acknowledged: bool,
+    pub(crate) acknowledged: bool,
 }
 
 /// A frame whose header is not all there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("{0} bytes: no whole header")]
-pub struct ShortFrame(pub usize);
+pub(crate) struct ShortFrame(pub(crate) usize);
 
 /// The frame whose first bytes are `prefix`.
 ///
 /// # Errors
 /// [`ShortFrame`] for fewer bytes than its header needs: the receiver, and an action frame's
 /// category.
-pub fn classify(prefix: &[u8]) -> Result<Frame, ShortFrame> {
+pub(crate) fn classify(prefix: &[u8]) -> Result<Frame, ShortFrame> {
     let short = ShortFrame(prefix.len());
     let control = *prefix.first().ok_or(short)?;
     let receiver = prefix.get(RECEIVER).ok_or(short)?;

@@ -36,21 +36,21 @@ use crate::testbed::plan::Radio;
 const CCMP_128: &str = "00-0f-ac:4";
 /// How soon a radio's keys are read again when none of them opens one of its frames: soon enough
 /// for a new peering's first frames, seldom enough that a radio without keys costs little.
-pub const REREAD_AFTER: Duration = Duration::from_millis(100);
+pub(crate) const REREAD_AFTER: Duration = Duration::from_millis(100);
 
 /// A radio's CCMP-128 key.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstalledKey {
+pub(crate) struct InstalledKey {
     /// Its ID.
-    pub id: KeyId,
+    pub(crate) id: KeyId,
     /// The peer of a station's key; `None` for the radio's own group key.
-    pub peer: Option<MacAddress>,
+    pub(crate) peer: Option<MacAddress>,
     /// The key.
-    pub key: TemporalKey,
+    pub(crate) key: TemporalKey,
 }
 
 /// The radios' keys (ADR-113).
-pub trait InstalledKeys {
+pub(crate) trait InstalledKeys {
     /// `radio`'s CCMP-128 keys, as they are now.
     fn keys(
         &self,
@@ -60,7 +60,7 @@ pub trait InstalledKeys {
 
 /// A radio's keys that cannot be read.
 #[derive(Debug, Error)]
-pub enum KeysError {
+pub(crate) enum KeysError {
     /// A directory or file of debugfs that cannot be read.
     #[error("reading {}", path.display())]
     Read {
@@ -104,7 +104,7 @@ pub enum KeysError {
 impl KeysError {
     /// A stable label for logs.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Read { .. } => "keys-read",
             Self::Key { .. } => "keys-key",
@@ -117,14 +117,14 @@ impl KeysError {
 
 /// The keys in mac80211's debugfs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DebugfsKeys {
+pub(crate) struct DebugfsKeys {
     root: PathBuf,
 }
 
 impl DebugfsKeys {
     /// The keys in the debugfs mounted at `root`.
     #[must_use]
-    pub fn new(root: &Path) -> Self {
+    pub(crate) fn new(root: &Path) -> Self {
         Self {
             root: root.to_owned(),
         }
@@ -210,7 +210,7 @@ fn read_key(dir: &Path) -> Result<Option<InstalledKey>, KeysError> {
 
 /// A protected frame that no key opens.
 #[derive(Debug, Error)]
-pub enum Unopened {
+pub(crate) enum Unopened {
     /// Its transmitter is no node's radio.
     #[error("{0} is no node's radio")]
     NoRadio(MacAddress),
@@ -235,7 +235,7 @@ pub enum Unopened {
 impl Unopened {
     /// A stable label for logs.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::NoRadio(_) => "key-no-radio",
             Self::NoKey { .. } => "key-missing",
@@ -247,7 +247,7 @@ impl Unopened {
 
 /// The radios' keys as last read, and when.
 #[derive(Debug)]
-pub struct KeyRing<K> {
+pub(crate) struct KeyRing<K> {
     port: K,
     radios: HashMap<Radio, Read>,
 }
@@ -261,7 +261,7 @@ struct Read {
 impl<K: InstalledKeys> KeyRing<K> {
     /// None read yet, from `port`.
     #[must_use]
-    pub fn new(port: K) -> Self {
+    pub(crate) fn new(port: K) -> Self {
         Self {
             port,
             radios: HashMap::new(),
@@ -273,7 +273,11 @@ impl<K: InstalledKeys> KeyRing<K> {
     ///
     /// # Errors
     /// [`Unopened`] for a protected frame no key of its transmitter opens.
-    pub async fn open(&mut self, frame: &DataFrame<'_>, now: Instant) -> Result<Payload, Unopened> {
+    pub(crate) async fn open(
+        &mut self,
+        frame: &DataFrame<'_>,
+        now: Instant,
+    ) -> Result<Payload, Unopened> {
         let (ccmp, ciphertext) = match frame.body {
             // Not a mesh frame's start: nothing batman-adv sent.
             Body::Clear(plain) => {

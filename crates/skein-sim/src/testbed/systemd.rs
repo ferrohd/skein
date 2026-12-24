@@ -99,7 +99,7 @@ trait Service {
 
 /// systemd's units, as the testbed's adapters start, stop and look at them (AGENTS.md: external
 /// systems behind ports): [`Systemd`] over D-Bus.
-pub trait Units {
+pub(crate) trait Units {
     /// Starts `unit` and waits until it has started.
     ///
     /// # Errors
@@ -140,7 +140,7 @@ pub trait Units {
 
 /// A connection to systemd on the system bus.
 #[derive(Debug, Clone)]
-pub struct Systemd {
+pub(crate) struct Systemd {
     connection: Connection,
     manager: ManagerProxy<'static>,
     machines: MachinesProxy<'static>,
@@ -151,7 +151,7 @@ impl Systemd {
     ///
     /// # Errors
     /// [`SystemdError::Bus`] if the bus cannot be reached.
-    pub async fn connect() -> Result<Self, SystemdError> {
+    pub(crate) async fn connect() -> Result<Self, SystemdError> {
         let connection = Connection::system().await?;
         let manager = ManagerProxy::new(&connection).await?;
         manager.subscribe().await?;
@@ -379,7 +379,7 @@ impl fmt::Display for Job {
 /// A unit's `ActiveState` (`org.freedesktop.systemd1(5)`); its text form is systemd's (ADR-094).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub enum ActiveState {
+pub(crate) enum ActiveState {
     /// Started.
     #[strum(to_string = "active")]
     Active,
@@ -413,7 +413,7 @@ impl TextForm for ActiveState {
 impl ActiveState {
     /// Whether the unit's processes may be running: any state but stopped.
     #[must_use]
-    pub const fn is_running(self) -> bool {
+    pub(crate) const fn is_running(self) -> bool {
         match self {
             Self::Inactive | Self::Failed => false,
             Self::Active
@@ -479,7 +479,7 @@ pub enum SystemdError {
 impl SystemdError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Bus(_) => "dbus",
             Self::Job { .. } => "job-failed",

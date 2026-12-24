@@ -13,11 +13,11 @@ use toml::{Table, Value};
 /// scenario gives each node itself. Merged with the scenario's settings, a node's give its
 /// `node.toml`.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Settings(Table);
+pub(crate) struct Settings(Table);
 
 /// Settings that are not part of a valid `node.toml`, or that set the node ID.
 #[derive(Debug, Error)]
-pub enum SettingsError {
+pub(crate) enum SettingsError {
     /// `node.id` is set: the scenario numbers its nodes (`id`, or the lowest free IDs of a group).
     #[error("node.id comes from the scenario: the node's `id`, or its group")]
     NodeId,
@@ -34,9 +34,10 @@ pub enum SettingsError {
 }
 
 impl SettingsError {
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::NodeId => "settings-node-id",
             Self::UplinkEnabled => "settings-uplink-enabled",

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A run's directory (08 §2.6, ADR-110): what a run measured, and what it takes to read it.
-//! `skein-sim run --out DIR` names it; by default it is [`RUNS_DIR`]`/<scenario>/<UTC time>/`, to
+//! `skein-sim run --out DIR` names it; by default it is `RUNS_DIR/<scenario>/<UTC time>/`, to
 //! the millisecond, so two runs of a scenario never get one directory. It
 //! holds:
 //! - `scenario.toml`: the scenario file as run;
@@ -27,7 +27,7 @@ use thiserror::Error;
 use crate::scenario::{Run, ScenarioName};
 
 /// Where runs go by default: simhost's state directory for skein-sim.
-pub const RUNS_DIR: &str = "/var/lib/skein-sim/runs";
+pub(crate) const RUNS_DIR: &str = "/var/lib/skein-sim/runs";
 
 /// The flows' CSV files, in the run's directory.
 const FLOWS: &str = "flows";
@@ -65,7 +65,7 @@ struct RunRecord {
 
 impl RunDir {
     /// The directory of a run of `scenario` that starts at `now` when `--out` names none:
-    /// [`RUNS_DIR`]`/<scenario>/<YYYYMMDD>T<HHMMSS.mmm>Z`, in UTC.
+    /// `RUNS_DIR/<scenario>/<YYYYMMDD>T<HHMMSS.mmm>Z`, in UTC.
     #[must_use]
     pub fn default_path(scenario: &ScenarioName, now: Timestamp) -> PathBuf {
         Path::new(RUNS_DIR)
@@ -115,19 +115,19 @@ impl RunDir {
 
     /// Where the flows' CSV files go.
     #[must_use]
-    pub fn flows(&self) -> PathBuf {
+    pub(crate) fn flows(&self) -> PathBuf {
         self.path.join(FLOWS)
     }
 
     /// Where the metrics' CSV files go.
     #[must_use]
-    pub fn metrics(&self) -> PathBuf {
+    pub(crate) fn metrics(&self) -> PathBuf {
         self.path.join(METRICS)
     }
 
     /// The file of the events as played.
     #[must_use]
-    pub fn events(&self) -> PathBuf {
+    pub(crate) fn events(&self) -> PathBuf {
         self.path.join(EVENTS)
     }
 
@@ -135,7 +135,7 @@ impl RunDir {
     ///
     /// # Errors
     /// [`OutputError`] if `run.toml` cannot be read or written.
-    pub fn record_start(&self, start: Timestamp) -> Result<(), OutputError> {
+    pub(crate) fn record_start(&self, start: Timestamp) -> Result<(), OutputError> {
         let mut record = self.read()?;
         record.start = Some(start.to_string());
         self.write(&record)
@@ -205,9 +205,10 @@ impl OutputError {
         }
     }
 
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::NotEmpty(_) => "output-not-empty",
             Self::Io { .. } => "output-failed",

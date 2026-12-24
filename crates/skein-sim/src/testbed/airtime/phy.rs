@@ -67,7 +67,7 @@ const SIFS_OFDM_US: u64 = 16;
 /// The band a frame went on, by its frequency: what its PHY's rules are. A radio's scans can go on
 /// any band hwsim has, whatever band the radio's interface runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Spectrum {
+pub(crate) enum Spectrum {
     /// 2.4 GHz: DSSS and ERP-OFDM, with the signal extension.
     Ghz2_4,
     /// 5 GHz: OFDM.
@@ -80,7 +80,7 @@ impl Spectrum {
     /// The band of a frame on `mhz`: 2.4 GHz to 2500 MHz, 5 GHz from 4900 to 5900, 6 GHz from 5925
     /// to 7125; `None` for any other.
     #[must_use]
-    pub const fn of_mhz(mhz: u32) -> Option<Self> {
+    pub(crate) const fn of_mhz(mhz: u32) -> Option<Self> {
         match mhz {
             2400..=2500 => Some(Self::Ghz2_4),
             4900..=5900 => Some(Self::Ghz5),
@@ -92,7 +92,7 @@ impl Spectrum {
 
 /// The DSSS and HR/DSSS rates of 2.4 GHz, hwsim's first four (all mandatory, 16.3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Dsss {
+pub(crate) enum Dsss {
     /// 1 Mb/s.
     Mbps1,
     /// 2 Mb/s.
@@ -119,7 +119,7 @@ impl Dsss {
 
 /// The OFDM rates, 6 to 54 Mb/s (Table 17-4): hwsim's 5 GHz rates, and the next eight on 2.4 GHz.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Ofdm {
+pub(crate) enum Ofdm {
     /// 6 Mb/s (mandatory).
     Mbps6,
     /// 9 Mb/s.
@@ -184,7 +184,7 @@ impl Ofdm {
 
 /// A DSSS PPDU's preamble.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Preamble {
+pub(crate) enum Preamble {
     /// Long (every rate).
     Long,
     /// Short (2 Mb/s and up).
@@ -193,7 +193,7 @@ pub enum Preamble {
 
 /// An HT or VHT PPDU's guard interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GuardInterval {
+pub(crate) enum GuardInterval {
     /// 800 ns: 4-µs symbols.
     Long,
     /// 400 ns: 3.6-µs symbols.
@@ -202,7 +202,7 @@ pub enum GuardInterval {
 
 /// A channel width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Width {
+pub(crate) enum Width {
     /// 20 MHz.
     Mhz20,
     /// 40 MHz.
@@ -228,19 +228,14 @@ impl Width {
 /// An HT or VHT MCS's modulation and coding (19.5, 21.5): MCS 0 to 7 of a stream are HT's, 8
 /// and 9 VHT's alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Mcs(u8);
+pub(crate) struct Mcs(u8);
 
 impl Mcs {
     /// MCS `index`, 0 to 9.
+    #[cfg(test)]
     #[must_use]
-    pub const fn new(index: u8) -> Option<Self> {
+    pub(crate) const fn new(index: u8) -> Option<Self> {
         if index <= 9 { Some(Self(index)) } else { None }
-    }
-
-    /// Its index, 0 to 9.
-    #[must_use]
-    pub const fn index(self) -> u8 {
-        self.0
     }
 
     /// Coded bits per subcarrier, and the code rate's numerator and denominator.
@@ -277,7 +272,7 @@ impl Mcs {
 
 /// The rate of a transmission attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rate {
+pub(crate) enum Rate {
     /// DSSS or HR/DSSS, 2.4 GHz only.
     Dsss {
         /// The rate.
@@ -314,13 +309,13 @@ pub enum Rate {
 /// Why a rate index and flags are no rate of the band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("rate index {index} with flags {flags:#x} on {spectrum:?}")]
-pub struct UnknownRate {
+pub(crate) struct UnknownRate {
     /// The rate index.
-    pub index: i8,
+    pub(crate) index: i8,
     /// The `MAC80211_HWSIM_TX_RC_*` flags.
-    pub flags: u16,
+    pub(crate) flags: u16,
     /// The band.
-    pub spectrum: Spectrum,
+    pub(crate) spectrum: Spectrum,
 }
 
 impl Rate {
@@ -331,7 +326,7 @@ impl Rate {
     /// # Errors
     /// [`UnknownRate`] for an index the band has no rate for, or an MCS 802.11 leaves out (a
     /// fractional `N_DBPS`, as VHT MCS 9 on one stream at 20 MHz).
-    pub fn decode(index: i8, flags: u16, spectrum: Spectrum) -> Result<Self, UnknownRate> {
+    pub(crate) fn decode(index: i8, flags: u16, spectrum: Spectrum) -> Result<Self, UnknownRate> {
         let unknown = UnknownRate {
             index,
             flags,
@@ -434,7 +429,7 @@ impl Rate {
     /// TXTIME of a PPDU carrying an MPDU of `length` bytes at this rate on `spectrum`: 15.3.6 and 16.2.4
     /// (DSSS), 17.4.3 (OFDM), 19.4.3 (HT-mixed), 21.4.3 (VHT), with 2.4 GHz's signal extension.
     #[must_use]
-    pub fn txtime(self, length: u64, spectrum: Spectrum) -> Duration {
+    pub(crate) fn txtime(self, length: u64, spectrum: Spectrum) -> Duration {
         let bits = length.saturating_mul(8);
         let (preamble, guard, length) = match self {
             Self::Dsss { rate, preamble } => {
@@ -488,7 +483,7 @@ impl Rate {
 
     /// The rate of the ACK to a frame at this rate, with `basic` the BSS's basic rates (10.6.6.5.2).
     #[must_use]
-    pub fn response(self, basic: &BasicRates) -> Self {
+    pub(crate) fn response(self, basic: &BasicRates) -> Self {
         match self {
             Self::Dsss { rate, preamble } => {
                 // Every DSSS and HR/DSSS rate is mandatory: one at or below the frame's always is.
@@ -521,7 +516,7 @@ fn ltfs(table: &[u64], streams: u8) -> u64 {
 
 /// SIFS on `spectrum`.
 #[must_use]
-pub const fn sifs(spectrum: Spectrum) -> Duration {
+pub(crate) const fn sifs(spectrum: Spectrum) -> Duration {
     Duration::from_micros(match spectrum {
         Spectrum::Ghz2_4 => SIFS_2_4_US,
         Spectrum::Ghz5 | Spectrum::Ghz6 => SIFS_OFDM_US,
@@ -530,7 +525,7 @@ pub const fn sifs(spectrum: Spectrum) -> Duration {
 
 /// A BSS's basic rates (the profile's `basic_rates_mbps`, 04 §4.1): those a control response may use.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct BasicRates {
+pub(crate) struct BasicRates {
     dsss: Vec<Dsss>,
     ofdm: Vec<Ofdm>,
 }
@@ -538,14 +533,14 @@ pub struct BasicRates {
 /// A basic rate that is no legacy rate of 802.11.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("{0} Mb/s is no 802.11 legacy rate")]
-pub struct UnknownBasicRate(pub u64);
+pub struct UnknownBasicRate(pub(crate) u64);
 
 impl BasicRates {
     /// The basic rates of `mbps`, each in Mb/s.
     ///
     /// # Errors
     /// [`UnknownBasicRate`] for a value that is no 802.11 legacy rate in whole Mb/s.
-    pub fn of_mbps(mbps: impl IntoIterator<Item = u64>) -> Result<Self, UnknownBasicRate> {
+    pub(crate) fn of_mbps(mbps: impl IntoIterator<Item = u64>) -> Result<Self, UnknownBasicRate> {
         let mut rates = Self::default();
         for value in mbps {
             match value {

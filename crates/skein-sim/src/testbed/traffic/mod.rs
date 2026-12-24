@@ -63,15 +63,15 @@ mod rows;
 mod schedule;
 mod sockets;
 
-pub use sockets::{NetnsSockets, TcpListen, UdpDatagram};
+pub(crate) use sockets::NetnsSockets;
 
 /// How long a TCP connection may take to open before it is tried again.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long after a failed or closed connection the next is tried.
-pub const RETRY: Duration = Duration::from_secs(1);
+pub(crate) const RETRY: Duration = Duration::from_secs(1);
 /// What a capped stream writes at a time: one segment's payload at an MTU of 1500 (1500 B less
 /// 20 B of IPv4 and 32 B of TCP with timestamps).
-pub const PACED_CHUNK: u16 = 1448;
+pub(crate) const PACED_CHUNK: u16 = 1448;
 /// What a greedy stream writes at a time.
 const GREEDY_CHUNK: usize = 64 * 1024;
 /// A received datagram's room: more than the largest a flow sends.
@@ -106,7 +106,7 @@ pub struct Endpoint {
 impl Endpoint {
     /// Node `node`'s EUD: its namespace, and its address ([`eud_address`]).
     #[must_use]
-    pub const fn eud(node: NodeId) -> Self {
+    pub(crate) const fn eud(node: NodeId) -> Self {
         Self {
             netns: Netns::Eud(node),
             address: eud_address(node),
@@ -115,13 +115,13 @@ impl Endpoint {
 
     /// The namespace.
     #[must_use]
-    pub const fn netns(self) -> Netns {
+    pub(crate) const fn netns(self) -> Netns {
         self.netns
     }
 
     /// The address.
     #[must_use]
-    pub const fn address(self) -> Ipv4Addr {
+    pub(crate) const fn address(self) -> Ipv4Addr {
         self.address
     }
 }
@@ -143,7 +143,7 @@ enum Measure {
 
 /// A flow of the run as the generators run it: its window from the run's t = 0, and its job.
 #[derive(Debug, Clone)]
-pub struct FlowPlan {
+pub(crate) struct FlowPlan {
     index: FlowIndex,
     name: FlowName,
     start: Duration,
@@ -177,7 +177,7 @@ enum Job {
 impl FlowPlan {
     /// The plans of `flows`, in a run of `duration`.
     #[must_use]
-    pub fn of(flows: &[Flow], duration: Duration) -> Vec<Self> {
+    pub(crate) fn of(flows: &[Flow], duration: Duration) -> Vec<Self> {
         (0..=u32::MAX)
             .zip(flows)
             .map(|(index, flow)| Self {
@@ -213,8 +213,8 @@ impl Job {
         };
         match *traffic {
             Kind::Probe(directed) => Self::Datagrams {
-                from: directed.from_node(),
-                to: directed.to_node(),
+                from: directed.sender(),
+                to: directed.receiver(),
                 schedule: Schedule::every(PROBE_INTERVAL),
                 size: PROBE_SIZE.get(),
             },
@@ -222,8 +222,8 @@ impl Job {
                 directed,
                 load: BulkLoad::Udp { rate, size },
             } => Self::Datagrams {
-                from: directed.from_node(),
-                to: directed.to_node(),
+                from: directed.sender(),
+                to: directed.receiver(),
                 schedule: Schedule::at_rate(rate, size.get()),
                 size: size.get(),
             },
@@ -231,8 +231,8 @@ impl Job {
                 directed,
                 load: BulkLoad::Tcp { cap },
             } => Self::Stream {
-                from: directed.from_node(),
-                to: directed.to_node(),
+                from: directed.sender(),
+                to: directed.receiver(),
                 cap,
             },
             Kind::Ptt { .. } | Kind::Cot { .. } | Kind::Geochat { .. } => placeholder("S2.10b"),
@@ -657,7 +657,7 @@ fn close_reason(error: &io::Error) -> &'static str {
 /// made in the namespaces under `netns`, their rows in the run's directory, whose record gets the
 /// run's t = 0.
 #[derive(Debug)]
-pub struct ThreadedTraffic {
+pub(crate) struct ThreadedTraffic {
     flows: Vec<FlowPlan>,
     netns: PathBuf,
     dir: RunDir,
@@ -666,7 +666,7 @@ pub struct ThreadedTraffic {
 impl ThreadedTraffic {
     /// `flows`, of a run of `duration`, in the namespaces under `netns`, written into `dir`.
     #[must_use]
-    pub fn new(flows: &[Flow], duration: Duration, netns: &Path, dir: RunDir) -> Self {
+    pub(crate) fn new(flows: &[Flow], duration: Duration, netns: &Path, dir: RunDir) -> Self {
         Self {
             flows: FlowPlan::of(flows, duration),
             netns: netns.to_owned(),
@@ -753,9 +753,10 @@ impl From<WriterGone> for TrafficError {
 }
 
 impl TrafficError {
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Socket(e) => e.kind(),
             Self::Receive { .. } => "flow-receive-failed",

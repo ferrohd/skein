@@ -26,13 +26,13 @@ use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, Wserver};
 
 /// Where the unit reads its configuration (`nixosModules.simhost`).
-pub const WMEDIUMD_CONFIG: &str = "/run/wmediumd/wmediumd.cfg";
+pub(crate) const WMEDIUMD_CONFIG: &str = "/run/wmediumd/wmediumd.cfg";
 /// wmediumd's wserver socket, fixed when the fork is built (08 §2.3).
-pub const WMEDIUMD_SOCKET: &str = "/var/run/wmediumd.sock";
+pub(crate) const WMEDIUMD_SOCKET: &str = "/var/run/wmediumd.sock";
 
 /// The medium port: simhost's wmediumd unit, controlled through `U`.
 #[derive(Debug)]
-pub struct Wmediumd<U> {
+pub(crate) struct Wmediumd<U> {
     units: U,
     config: PathBuf,
     socket: PathBuf,
@@ -42,7 +42,7 @@ impl<U: Units + Sync> Wmediumd<U> {
     /// The unit, controlled through `units`, reading its configuration at `config` and listening
     /// at `socket`.
     #[must_use]
-    pub fn new(units: U, config: &Path, socket: &Path) -> Self {
+    pub(crate) fn new(units: U, config: &Path, socket: &Path) -> Self {
         Self {
             units,
             config: config.to_owned(),
@@ -69,7 +69,7 @@ impl<U: Units + Sync> Wmediumd<U> {
 /// A wmediumd that [`Wmediumd`] started, the watch of its socket, which ends with it, and the
 /// connection that sets its links.
 #[derive(Debug)]
-pub struct StartedWmediumd {
+pub(crate) struct StartedWmediumd {
     watcher: Watcher,
     wserver: Wserver,
 }

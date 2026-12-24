@@ -79,30 +79,30 @@ const UDP: u8 = 17;
 /// The UDP destination port, after the source port.
 const UDP_DESTINATION: std::ops::Range<usize> = 2..4;
 /// The gossip's group (04 §9, §14).
-pub const GOSSIP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 73, 0, 1);
+pub(crate) const GOSSIP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 73, 0, 1);
 /// The gossip's UDP port (04 §9, §14).
-pub const GOSSIP_PORT: u16 = 7373;
+pub(crate) const GOSSIP_PORT: u16 = 7373;
 
 /// A data frame with data, by its first bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DataFrame<'p> {
+pub(crate) struct DataFrame<'p> {
     /// Its receiver: one station, or a group.
-    pub receiver: MacAddress,
+    pub(crate) receiver: MacAddress,
     /// Its transmitter, the second address: the nonce's.
-    pub transmitter: MacAddress,
+    pub(crate) transmitter: MacAddress,
     /// Its priority, the nonce's.
-    pub priority: Priority,
+    pub(crate) priority: Priority,
     /// How its MSDUs are carried.
-    pub msdus: Msdus,
+    pub(crate) msdus: Msdus,
     /// Whether it carries the mesh's Mesh Control: a mesh BSS's data frames do.
-    pub mesh: Mesh,
+    pub(crate) mesh: Mesh,
     /// Its body.
-    pub body: Body<'p>,
+    pub(crate) body: Body<'p>,
 }
 
 /// How a frame's MSDUs are carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Msdus {
+pub(crate) enum Msdus {
     /// One MSDU.
     One,
     /// An A-MSDU: its first subframe is read.
@@ -111,7 +111,7 @@ pub enum Msdus {
 
 /// Whether a frame's MSDUs start with Mesh Control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mesh {
+pub(crate) enum Mesh {
     /// A mesh BSS's frame.
     Control,
     /// Any other.
@@ -120,7 +120,7 @@ pub enum Mesh {
 
 /// A frame's body.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Body<'p> {
+pub(crate) enum Body<'p> {
     /// In the clear: an open mesh's.
     Clear(&'p [u8]),
     /// Protected by CCMP.
@@ -134,7 +134,7 @@ pub enum Body<'p> {
 
 /// A data frame whose headers are not all in its first bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub enum NoDataHeader {
+pub(crate) enum NoDataHeader {
     /// Too few bytes for its 802.11 header.
     #[error("{0} bytes: no whole data header")]
     Short(usize),
@@ -146,7 +146,7 @@ pub enum NoDataHeader {
 impl NoDataHeader {
     /// A stable label for logs.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Short(_) => "data-short",
             Self::Ccmp(_) => "data-ccmp",
@@ -160,7 +160,7 @@ impl<'p> DataFrame<'p> {
     /// # Errors
     /// [`NoDataHeader`] for fewer bytes than its header takes, or a protected frame without its
     /// CCMP header.
-    pub fn parse(prefix: &'p [u8]) -> Result<Self, NoDataHeader> {
+    pub(crate) fn parse(prefix: &'p [u8]) -> Result<Self, NoDataHeader> {
         let short = NoDataHeader::Short(prefix.len());
         let (&[control, flags], _) = prefix.split_first_chunk::<2>().ok_or(short)?;
         let address = |at: usize| {
@@ -223,7 +223,7 @@ impl<'p> DataFrame<'p> {
 
 /// What a frame's plaintext carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Payload {
+pub(crate) enum Payload {
     /// A batman-adv packet.
     Batman(Packet),
     /// Something else: another `EtherType`, as IPv6 sent on a mesh interface itself.
@@ -232,7 +232,7 @@ pub enum Payload {
 
 /// A batman-adv packet, by its type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Packet {
+pub(crate) enum Packet {
     /// An ELP packet: to a group, ELP; to one neighbour, a probe padded to 200 bytes.
     Elp,
     /// An originator message: batman V's OGM2, or IV's OGM.
@@ -249,7 +249,7 @@ pub enum Packet {
 
 /// The Ethernet frame a batman-adv packet carries, as far as its first bytes show it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Inner {
+pub(crate) enum Inner {
     /// UDP to the gossip's group and port.
     Gossip,
     /// Any other frame to a group.
@@ -263,14 +263,14 @@ pub enum Inner {
 /// A plaintext that does not start as a mesh frame's: the wrong key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("a plaintext without its mesh control and LLC/SNAP")]
-pub struct NotPlaintext;
+pub(crate) struct NotPlaintext;
 
 /// What the plaintext `plain` of a frame whose MSDUs are carried as `msdus`, `mesh`'s, carries.
 ///
 /// # Errors
 /// [`NotPlaintext`] when it does not start with Mesh Control (if `mesh`) and LLC/SNAP: decrypted
 /// with the wrong key, or too short to tell.
-pub fn parse(plain: &[u8], msdus: Msdus, mesh: Mesh) -> Result<Payload, NotPlaintext> {
+pub(crate) fn parse(plain: &[u8], msdus: Msdus, mesh: Mesh) -> Result<Payload, NotPlaintext> {
     let mut at = match msdus {
         Msdus::One => 0,
         Msdus::Aggregate => SUBFRAME_HEADER,
@@ -380,7 +380,7 @@ fn is_gossip(frame: &[u8]) -> bool {
 
 /// The category of a data frame to `receiver` that carries `payload`.
 #[must_use]
-pub fn category(payload: Payload, receiver: MacAddress) -> Category {
+pub(crate) fn category(payload: Payload, receiver: MacAddress) -> Category {
     let group = receiver
         .octets()
         .first()

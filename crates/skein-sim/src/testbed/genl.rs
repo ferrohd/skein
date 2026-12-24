@@ -42,7 +42,7 @@ use wl_nl80211::{
 };
 
 pub(super) use self::reply::Reader;
-pub use self::reply::ReplyError;
+pub(crate) use self::reply::ReplyError;
 use super::netns::NetnsFd;
 use super::plan::Radio;
 use super::ports::{FileAction, NetlinkSocket, PortError, Radios};
@@ -89,7 +89,7 @@ struct Wiphy(u32);
 /// A radio [`Genl`] created, still in simhost's namespace: its wiphy index, which
 /// [`Radios::move_to`] moves it by.
 #[derive(Debug)]
-pub struct NewRadio {
+pub(crate) struct NewRadio {
     radio: Radio,
     wiphy: Wiphy,
 }
@@ -381,7 +381,7 @@ impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
 /// node's first radio. A node's radios live as long as its socket does. The sockets are behind a
 /// lock held for no request, so one node's radios are made or destroyed while another's are.
 #[derive(Debug, Default)]
-pub struct Genl {
+pub(crate) struct Genl {
     sockets: Mutex<BTreeMap<NodeId, Socket>>,
 }
 

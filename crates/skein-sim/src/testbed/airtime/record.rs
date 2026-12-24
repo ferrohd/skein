@@ -41,49 +41,49 @@ const ATTEMPT: usize = 8;
 /// The most attempts a record carries (`IEEE80211_TX_MAX_RATES`, `frames.h`).
 const MAX_ATTEMPTS: usize = 4;
 /// The most bytes of a frame a record carries (`frames.h`).
-pub const MAX_PREFIX: usize = 512;
+pub(crate) const MAX_PREFIX: usize = 512;
 /// `HWSIM_TX_CTL_NO_ACK`: sent without asking for an ACK.
 const NO_ACK: u32 = 1 << 1;
 /// `HWSIM_TX_STAT_ACK`: acknowledged; wmediumd sets it on every group-addressed frame too.
 const STAT_ACK: u32 = 1 << 2;
 /// A frame on the medium, as wmediumd sent it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Transmission {
+pub(crate) struct Transmission {
     /// When it started on the medium, on `CLOCK_MONOTONIC`.
-    pub start: Duration,
+    pub(crate) start: Duration,
     /// The band of the radio that sent it, whose medium it kept (ADR-096): the band of the
     /// transmitter's 04 §9 address, else of the frequency.
-    pub band: Band,
+    pub(crate) band: Band,
     /// The band it went on, by its frequency.
-    pub spectrum: Spectrum,
+    pub(crate) spectrum: Spectrum,
     /// The radio that sent it.
-    pub transmitter: MacAddress,
+    pub(crate) transmitter: MacAddress,
     /// What came back.
-    pub outcome: Outcome,
+    pub(crate) outcome: Outcome,
     /// The rates it was tried at, in order.
-    pub attempts: Vec<Attempt>,
+    pub(crate) attempts: Vec<Attempt>,
     /// Its length (bytes).
-    pub length: u64,
+    pub(crate) length: u64,
     /// Its first bytes.
-    pub prefix: Vec<u8>,
+    pub(crate) prefix: Vec<u8>,
     /// Records of its band wmediumd lost before it: frames not accounted.
-    pub lost: u32,
+    pub(crate) lost: u32,
 }
 
 /// Tries at one rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Attempt {
+pub(crate) struct Attempt {
     /// The rate.
-    pub rate: Rate,
+    pub(crate) rate: Rate,
     /// How often.
-    pub tries: NonZeroU8,
+    pub(crate) tries: NonZeroU8,
     /// wmediumd's TXTIME of one try.
-    pub txtime: Duration,
+    pub(crate) txtime: Duration,
 }
 
 /// What a frame's sender heard back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
+pub(crate) enum Outcome {
     /// It asked for no ACK (`HWSIM_TX_CTL_NO_ACK`).
     NoAck,
     /// An ACK, at its last try; for a group-addressed frame, which has none, sent.
@@ -94,7 +94,7 @@ pub enum Outcome {
 
 /// Why a datagram is no frame record.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum RecordError {
+pub(crate) enum RecordError {
     /// Shorter than its header says.
     #[error("{length} bytes: shorter than its header")]
     Short {
@@ -137,7 +137,7 @@ pub enum RecordError {
 impl RecordError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Short { .. } => "record-short",
             Self::Magic => "record-magic",
@@ -182,7 +182,7 @@ impl Transmission {
     /// # Errors
     /// [`RecordError`] for a datagram that is no version-1 record, or whose frequency, rates or
     /// tries no frame has.
-    pub fn parse(datagram: &[u8]) -> Result<Self, RecordError> {
+    pub(crate) fn parse(datagram: &[u8]) -> Result<Self, RecordError> {
         let short = RecordError::Short {
             length: datagram.len(),
         };

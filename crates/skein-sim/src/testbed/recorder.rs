@@ -27,7 +27,7 @@ use super::csv::{CsvError, Writer};
 use super::events::PlayError;
 
 /// Something that records a run from its t = 0.
-pub trait Recorder {
+pub(crate) trait Recorder {
     /// The recorder once started.
     type Recording: Recording + Send;
 
@@ -39,7 +39,7 @@ pub trait Recorder {
 }
 
 /// A recorder that started.
-pub trait Recording {
+pub(crate) trait Recording {
     /// Completes only if the recording fails, with why; it may be waited for again.
     fn failed(&mut self) -> impl Future<Output = PlayError> + Send;
 
@@ -110,7 +110,7 @@ pub enum ThreadFailure {
 impl ThreadFailure {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Spawn(_) => "thread",
             Self::Runtime(_) => "runtime",
@@ -120,7 +120,7 @@ impl ThreadFailure {
 }
 
 /// A recorder's error: its work's own, its thread's, or its files' writer's.
-pub trait WorkError: From<ThreadFailure> + From<CsvError> + Send + 'static {
+pub(crate) trait WorkError: From<ThreadFailure> + From<CsvError> + Send + 'static {
     /// Whether the work failed only because its files' writer went away, whose own error then says
     /// why.
     fn is_writer_gone(&self) -> bool;
@@ -128,7 +128,7 @@ pub trait WorkError: From<ThreadFailure> + From<CsvError> + Send + 'static {
 
 /// A recorder's work on a thread of its own, with a runtime of its own, and its files' writer.
 #[derive(Debug)]
-pub struct Threaded<E> {
+pub(crate) struct Threaded<E> {
     stop: Option<oneshot::Sender<()>>,
     /// The work's result, until it is taken.
     finished: Option<oneshot::Receiver<Result<(), E>>>,
@@ -265,7 +265,7 @@ where
 
 /// Completes once its recorder is told to stop, or the recorder is gone.
 #[derive(Debug)]
-pub struct Stop(oneshot::Receiver<()>);
+pub(crate) struct Stop(oneshot::Receiver<()>);
 
 impl Stop {
     /// A stop and the sender that triggers it: for the tests.

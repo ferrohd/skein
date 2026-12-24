@@ -536,7 +536,7 @@ fn a_ptt_burst_is_shorter_than_its_period_and_a_directed_flow_joins_two_nodes() 
     assert_eq!(PttTiming::new(seconds(30.0), seconds(20.0)), None);
     let (a, b) = (NodeId::new(1).expect("1"), NodeId::new(2).expect("2"));
     let directed = Directed::new(a, b).expect("two nodes");
-    assert_eq!((directed.from_node(), directed.to_node()), (a, b));
+    assert_eq!((directed.sender(), directed.receiver()), (a, b));
     assert_eq!(Directed::new(a, a), None);
 }
 

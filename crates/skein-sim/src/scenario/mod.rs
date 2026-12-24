@@ -41,31 +41,30 @@ mod settings;
 mod traffic;
 mod values;
 
-pub use events::{
-    Action, EudChange, Event, EventKind, EventProblem, JamLength, Link, LinkChange, LinkState,
-    OnBands, Power, PowerChange, Timeline, Uplink, UplinkChange,
+pub(crate) use events::{
+    Action, EudChange, EventKind, EventProblem, JamLength, Link, LinkChange, OnBands, PowerChange,
+    Uplink,
 };
-pub use model::{
-    Bands, Eud, EudLink, GroupCount, Igmp, Mobility, Placement, Position, Propagation,
-    RandomWaypoint, Route, Trajectory,
-};
+pub use events::{Event, Timeline};
+pub(crate) use model::{Bands, Eud, EudLink, GroupCount, Mobility, Placement, Propagation};
+pub use model::{Position, RandomWaypoint, Route, Trajectory};
 pub use report::{InvalidScenario, LoadError};
 pub use run::{CountError, ImageConfig, ImageConfigError, Origin, Run, RunNode, SizeError};
 use settings::NodeSettings;
-pub use settings::{Settings, SettingsError};
-pub use traffic::{
-    BulkLoad, DATAGRAM_HEADER_BYTES, DATAGRAM_MAX_BYTES, DatagramSize, DatagramSizeError, Directed,
-    Flow, FlowLength, FlowName, FlowNameError, FlowWindow, NodeSet, PROBE_INTERVAL, PROBE_SIZE,
-    PttTiming, Talkgroup, TalkgroupError, TlsSessions, Traffic, TrafficKind, TrafficProblem,
-    Transport,
+pub(crate) use settings::{Settings, SettingsError};
+pub(crate) use traffic::{
+    BulkLoad, DATAGRAM_HEADER_BYTES, PROBE_INTERVAL, PROBE_SIZE, TlsSessions, Traffic, TrafficKind,
+    TrafficProblem,
 };
+pub use traffic::{Flow, FlowName, FlowNameError};
+#[cfg(test)]
+pub(crate) use values::PositiveSeconds;
 pub(crate) use values::lerp;
 pub use values::{
-    Area, AreaError, Attenuation, AttenuationError, Distance, Height, Interval, IntervalError,
-    Latitude, Longitude, Meters, NodeCount, NodeCountError, PathLossExponent, Point,
-    PositiveSeconds, PositiveSecondsError, Rate, RealError, ScenarioName, ScenarioNameError, Seed,
-    Shadowing, Spacing, Speed,
+    Area, Attenuation, AttenuationError, Distance, Height, Interval, IntervalError, NodeCount,
+    NodeCountError, RealError, ScenarioName, ScenarioNameError, Seed, Speed,
 };
+pub(crate) use values::{Latitude, Longitude, Meters, PathLossExponent, Point, Rate};
 
 /// A valid scenario: what to simulate, for how long, at which size by default.
 #[derive(Debug, Clone)]
@@ -116,7 +115,7 @@ enum Size {
 
 /// Why a scenario text is not a valid scenario.
 #[derive(Debug, Error)]
-pub enum ScenarioError {
+pub(crate) enum ScenarioError {
     /// A syntax error, an unknown key, or a value of the wrong type or out of range.
     #[error("not a scenario file")]
     Toml(#[source] toml::de::Error),
@@ -128,7 +127,7 @@ pub enum ScenarioError {
 impl ScenarioError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Toml(_) => "scenario-toml-invalid",
             Self::Invalid(_) => "scenario-invalid",
@@ -139,7 +138,7 @@ impl ScenarioError {
 /// Something about values that do not fit together, and where. It reads as its [`ProblemKind`],
 /// whose causes are its own.
 #[derive(Debug)]
-pub struct Problem {
+pub(crate) struct Problem {
     span: Option<Range<usize>>,
     kind: ProblemKind,
 }
@@ -166,20 +165,20 @@ impl Problem {
 
     /// Where in the scenario text, as a byte range, when it is about one place.
     #[must_use]
-    pub fn span(&self) -> Option<Range<usize>> {
+    pub(crate) fn span(&self) -> Option<Range<usize>> {
         self.span.clone()
     }
 
     /// What it is.
     #[must_use]
-    pub const fn kind(&self) -> &ProblemKind {
+    pub(crate) const fn kind(&self) -> &ProblemKind {
         &self.kind
     }
 }
 
 /// What is wrong.
 #[derive(Debug, Error)]
-pub enum ProblemKind {
+pub(crate) enum ProblemKind {
     /// Neither `[[nodes]]` nor `[[groups]]`.
     #[error("the scenario has no nodes: add [[nodes]] or [[groups]]")]
     NoNodes,
@@ -232,9 +231,10 @@ pub enum ProblemKind {
 }
 
 impl ProblemKind {
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::NoNodes => "no-nodes",
             Self::DuplicateNodeId(_) => "duplicate-node-id",
@@ -354,26 +354,30 @@ impl Scenario {
     }
 
     /// The scenario's name.
+    #[cfg(test)]
     #[must_use]
-    pub const fn name(&self) -> &ScenarioName {
+    pub(crate) const fn name(&self) -> &ScenarioName {
         &self.name
     }
 
     /// How long a run lasts.
+    #[cfg(test)]
     #[must_use]
-    pub const fn duration(&self) -> Duration {
+    pub(crate) const fn duration(&self) -> Duration {
         self.duration
     }
 
     /// The seed of every random choice of a run.
+    #[cfg(test)]
     #[must_use]
-    pub const fn seed(&self) -> Seed {
+    pub(crate) const fn seed(&self) -> Seed {
         self.seed
     }
 
     /// Each band's propagation.
+    #[cfg(test)]
     #[must_use]
-    pub const fn bands(&self) -> &Bands {
+    pub(crate) const fn bands(&self) -> &Bands {
         &self.bands
     }
 
@@ -388,14 +392,16 @@ impl Scenario {
     }
 
     /// The events, in time order (file order within a time).
+    #[cfg(test)]
     #[must_use]
-    pub const fn events(&self) -> &Timeline {
+    pub(crate) const fn events(&self) -> &Timeline {
         &self.events
     }
 
     /// The flows, in file order.
+    #[cfg(test)]
     #[must_use]
-    pub fn traffic(&self) -> &[Flow] {
+    pub(crate) fn traffic(&self) -> &[Flow] {
         &self.traffic
     }
 

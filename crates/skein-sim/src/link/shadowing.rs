@@ -11,15 +11,16 @@ use crate::scenario::{Link, Seed};
 
 /// A draw from the standard normal distribution (mean 0, standard deviation 1).
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-pub struct StandardNormal(f64);
+pub(crate) struct StandardNormal(f64);
 
 impl StandardNormal {
     /// No shadowing.
-    pub const ZERO: Self = Self(0.0);
+    #[cfg(test)]
+    pub(crate) const ZERO: Self = Self(0.0);
 
     /// The draw.
     #[must_use]
-    pub const fn get(self) -> f64 {
+    pub(crate) const fn get(self) -> f64 {
         self.0
     }
 
@@ -32,6 +33,6 @@ impl StandardNormal {
 
 /// The shadowing draw of `link` in the run of `seed`: a link is the same from either end.
 #[must_use]
-pub fn link_draw(seed: Seed, link: Link) -> StandardNormal {
+pub(crate) fn link_draw(seed: Seed, link: Link) -> StandardNormal {
     StandardNormal(Stream::new(seed, Purpose::Shadowing(link)).standard_normal())
 }

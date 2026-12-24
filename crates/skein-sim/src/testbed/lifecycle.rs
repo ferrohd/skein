@@ -49,19 +49,19 @@ use crate::scenario::Timeline;
 
 /// The systems the testbed drives.
 #[derive(Debug)]
-pub struct Ports<R, N, L, M, C, D> {
+pub(crate) struct Ports<R, N, L, M, C, D> {
     /// hwsim radios.
-    pub radios: R,
+    pub(crate) radios: R,
     /// Network namespaces.
-    pub namespaces: N,
+    pub(crate) namespaces: N,
     /// Network interfaces.
-    pub links: L,
+    pub(crate) links: L,
     /// The medium: wmediumd.
-    pub medium: M,
+    pub(crate) medium: M,
     /// The nodes' containers.
-    pub containers: C,
+    pub(crate) containers: C,
     /// The radios' radar.
-    pub radar: D,
+    pub(crate) radar: D,
 }
 
 /// A testbed that is up: the medium runs with every link set, every node's namespaces, radios and
@@ -69,7 +69,7 @@ pub struct Ports<R, N, L, M, C, D> {
 /// error: what it built stays until `skein-sim clean` removes it.
 #[derive(Debug)]
 #[must_use = "the testbed stays up until `down` removes it"]
-pub struct Up<R, N, L, M: Medium, C: Containers, D> {
+pub(crate) struct Up<R, N, L, M: Medium, C: Containers, D> {
     ports: Ports<R, N, L, M, C, D>,
     built: Built<M::Started, C::Prepared>,
     /// Completes if the medium stops.
@@ -115,7 +115,7 @@ impl Drop for NotDown {
 /// # Cancel safety
 /// Not cancel-safe: a setup dropped half way leaves what it built (but the radios, which go with
 /// the radios port's sockets) until `skein-sim clean` removes it. `skein-sim run` never drops one.
-pub async fn up<R, N, L, M, C, D>(
+pub(crate) async fn up<R, N, L, M, C, D>(
     plan: &Plan,
     mut ports: Ports<R, N, L, M, C, D>,
 ) -> Result<Up<R, N, L, M, C, D>, SetupFailed>
@@ -340,7 +340,7 @@ where
     /// `start`, its t = 0 (ADR-105): the links following the nodes and the events at their times,
     /// each written into `log`, which returns only if an update, an event or a row fails
     /// ([`play`]).
-    pub fn hold_from<'a>(
+    pub(crate) fn hold_from<'a>(
         &'a mut self,
         start: Instant,
         log: &'a mut EventLog,
@@ -379,7 +379,7 @@ where
     /// # Cancel safety
     /// Not cancel-safe: a removal dropped half way leaves the rest until `skein-sim clean` removes
     /// it.
-    pub async fn down(self) -> Result<(), TeardownFailed> {
+    pub(crate) async fn down(self) -> Result<(), TeardownFailed> {
         let Self {
             ports,
             built,
@@ -459,7 +459,7 @@ where
     failures
 }
 
-/// What an earlier run left and [`clean`] removed.
+/// What an earlier run left and [`clean`](super::session::clean) removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Leftovers {
     /// The nodes whose containers it left.
@@ -476,7 +476,7 @@ pub struct Leftovers {
 /// # Errors
 /// [`CleanFailed`] if the containers or the namespaces cannot be listed, or with every leftover that
 /// could not be removed.
-pub async fn clean<C, N, M>(
+pub(crate) async fn clean<C, N, M>(
     containers: &C,
     namespaces: &mut N,
     medium: &mut M,
@@ -541,7 +541,7 @@ where
 
 /// A step of building the testbed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step {
+pub(crate) enum Step {
     /// Starting the medium.
     StartMedium,
     /// Creating a namespace.
@@ -626,7 +626,7 @@ impl From<(Removal, PortError)> for RemovalFailed {
 impl RemovalFailed {
     /// Stable, low-cardinality label for logs and metrics: the step.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self.step {
             Removal::Container(_) => "remove-container",
             Removal::Radios => "destroy-radios",
@@ -641,10 +641,10 @@ impl RemovalFailed {
 #[error("{step}")]
 pub struct SetupFailed {
     /// The step that failed.
-    pub step: Step,
+    pub(crate) step: Step,
     /// Why.
     #[source]
-    pub source: PortError,
+    pub(crate) source: PortError,
     /// The removal steps that failed while undoing the steps before; none if all went.
     pub rollback: Vec<RemovalFailed>,
 }
@@ -657,7 +657,7 @@ pub struct TeardownFailed(pub NonEmpty<RemovalFailed>);
 impl TeardownFailed {
     /// Stable, low-cardinality label for logs and metrics: the first step that failed.
     #[must_use]
-    pub fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         self.0.first().kind()
     }
 }
@@ -679,7 +679,7 @@ pub enum CleanFailed {
 impl CleanFailed {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'static str {
         match self {
             Self::ListContainers(_) => "list-containers",
             Self::ListNamespaces(_) => "list-namespaces",
@@ -691,7 +691,7 @@ impl CleanFailed {
 impl SetupFailed {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self.step {
             Step::StartMedium => "start-medium",
             Step::AddNamespace(_) => "add-namespace",

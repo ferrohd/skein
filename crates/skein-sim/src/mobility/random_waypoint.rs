@@ -31,9 +31,9 @@ use crate::scenario::{Area, Height, Position, RandomWaypoint, Seed, lerp};
 /// The most trips one node's random waypoint may make in a run (ADR-104): a resource limit, far
 /// above any realistic walk, so absurd speeds cannot exhaust memory. 100 000 trips are 200 000
 /// waypoints of 40 bytes, 8 MB.
-pub const MAX_TRIPS: usize = 100_000;
+pub(crate) const MAX_TRIPS: usize = 100_000;
 
-/// A random waypoint that needs more than [`MAX_TRIPS`] trips before the run ends.
+/// A random waypoint that needs more than `MAX_TRIPS` trips before the run ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error(
     "its random waypoint needs more than {MAX_TRIPS} trips before the run ends: a larger area or lower speeds"
@@ -43,7 +43,7 @@ pub struct TooManyTrips;
 /// Node `node`'s random place in `area` in the run of `seed` (ADR-104): east, then north, from its
 /// stream of purpose `placement`.
 #[must_use]
-pub fn random_place(area: &Area, height: Height, seed: Seed, node: NodeId) -> Position {
+pub(crate) fn random_place(area: &Area, height: Height, seed: Seed, node: NodeId) -> Position {
     let mut stream = Stream::new(seed, Purpose::Placement(node));
     let east = stream.uniform();
     let north = stream.uniform();
@@ -57,7 +57,7 @@ pub fn random_place(area: &Area, height: Height, seed: Seed, node: NodeId) -> Po
 ///
 /// # Errors
 /// [`TooManyTrips`] when it needs more than [`MAX_TRIPS`] trips.
-pub fn walk(
+pub(crate) fn walk(
     start: Position,
     model: &RandomWaypoint,
     mut stream: Stream,

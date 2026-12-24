@@ -25,9 +25,9 @@ const PREFIX: &str = "skein-";
 const EUD_SUFFIX: &str = "-eud";
 
 /// The node's end of its EUD link: its EUD port, as on hardware (04 §9).
-pub const NODE_EUD_PORT: IfName = IfName::new("usb0");
+pub(crate) const NODE_EUD_PORT: IfName = IfName::new("usb0");
 /// The EUD's end of the link, in the EUD's namespace (ADR-093).
-pub const EUD_INTERFACE: IfName = IfName::new("eth0");
+pub(crate) const EUD_INTERFACE: IfName = IfName::new("eth0");
 
 /// `IFNAMSIZ` (`include/uapi/linux/if.h`): an interface name's bytes and their NUL.
 const IFNAMSIZ: usize = 16;
@@ -35,7 +35,7 @@ const IFNAMSIZ: usize = 16;
 /// A node's EUD's address until DHCP gives it one (S3.11, ADR-110): the first of the node's EUD
 /// pool, `10.73.N.100` (04 §9), in the mesh subnet ([`MESH_SUBNET`]).
 #[must_use]
-pub const fn eud_address(node: NodeId) -> Ipv4Addr {
+pub(crate) const fn eud_address(node: NodeId) -> Ipv4Addr {
     node.eud_dhcp_pool().first()
 }
 
@@ -60,7 +60,12 @@ impl Plan {
     /// The plan of `run`, whose nodes boot `system` with `passphrase`, and whose radios' links
     /// follow `links`.
     #[must_use]
-    pub fn of(run: &Run, system: NodeSystem, passphrase: Passphrase, links: LinkPlan) -> Self {
+    pub(crate) fn of(
+        run: &Run,
+        system: NodeSystem,
+        passphrase: Passphrase,
+        links: LinkPlan,
+    ) -> Self {
         let nodes = run
             .nodes()
             .iter()
@@ -82,19 +87,19 @@ impl Plan {
 
     /// The run's flows, which the run's traffic runs (ADR-110).
     #[must_use]
-    pub fn flows(&self) -> &[Flow] {
+    pub(crate) fn flows(&self) -> &[Flow] {
         &self.flows
     }
 
     /// The run's events.
     #[must_use]
-    pub const fn events(&self) -> &Timeline {
+    pub(crate) const fn events(&self) -> &Timeline {
         &self.events
     }
 
     /// The run's radios as the link budget sees them, whose `card_max` the testbed reads.
     #[must_use]
-    pub const fn links(&self) -> &LinkPlan {
+    pub(crate) const fn links(&self) -> &LinkPlan {
         &self.links
     }
 
@@ -175,7 +180,7 @@ impl NodeBed {
 
     /// The namespace the node's container runs in.
     #[must_use]
-    pub const fn netns(&self) -> Netns {
+    pub(crate) const fn netns(&self) -> Netns {
         Netns::Node(self.id)
     }
 
@@ -258,7 +263,7 @@ impl Netns {
     /// The namespace named `name`, if skein-sim makes namespaces of that name: a leftover of an
     /// earlier run. Only the names [`Display`](fmt::Display) writes parse.
     #[must_use]
-    pub fn parse(name: &str) -> Option<Self> {
+    pub(crate) fn parse(name: &str) -> Option<Self> {
         let rest = name.strip_prefix(PREFIX)?;
         let (number, eud) = rest
             .strip_suffix(EUD_SUFFIX)
@@ -298,25 +303,25 @@ pub struct Radio {
 impl Radio {
     /// Node `node`'s radio for `band`.
     #[must_use]
-    pub const fn new(node: NodeId, band: Band) -> Self {
+    pub(crate) const fn new(node: NodeId, band: Band) -> Self {
         Self { node, band }
     }
 
     /// The node.
     #[must_use]
-    pub const fn node(self) -> NodeId {
+    pub(crate) const fn node(self) -> NodeId {
         self.node
     }
 
     /// The band.
     #[must_use]
-    pub const fn band(self) -> Band {
+    pub(crate) const fn band(self) -> Band {
         self.band
     }
 
     /// Its permanent address: the band's 04 §9 MAC, `02:73:00:NN:00:24` or `02:73:00:NN:00:05`.
     #[must_use]
-    pub const fn address(self) -> MacAddress {
+    pub(crate) const fn address(self) -> MacAddress {
         self.node.mac(MacRole::mesh(self.band))
     }
 }
@@ -338,20 +343,21 @@ pub struct EudVeth {
 impl EudVeth {
     /// Node `node`'s EUD link, its EUD plugged in or not as `link` says.
     #[must_use]
-    pub const fn new(node: NodeId, link: EudLink) -> Self {
+    pub(crate) const fn new(node: NodeId, link: EudLink) -> Self {
         Self { node, link }
     }
 
     /// The node.
+    #[cfg(test)]
     #[must_use]
-    pub const fn node(self) -> NodeId {
+    pub(crate) const fn node(self) -> NodeId {
         self.node
     }
 
     /// The node's end, [`NODE_EUD_PORT`]: in the node's namespace, with the address of the EUD
     /// port's device side (04 §9), left down for the node to bring up.
     #[must_use]
-    pub const fn node_end(self) -> VethEnd {
+    pub(crate) const fn node_end(self) -> VethEnd {
         VethEnd {
             netns: Netns::Node(self.node),
             name: NODE_EUD_PORT,
@@ -361,9 +367,9 @@ impl EudVeth {
         }
     }
 
-    /// The EUD's end, [`EUD_INTERFACE`]: in the EUD's namespace, with the address a node gives the
+    /// The EUD's end, `EUD_INTERFACE`: in the EUD's namespace, with the address a node gives the
     /// EUD when it has no EEPROM to read one from, as the simulator has none (04 §9, ADR-070 D6),
-    /// and the EUD's [`eud_address`]. It is up while the EUD is attached, so the node's port has a
+    /// and the EUD's `eud_address`. It is up while the EUD is attached, so the node's port has a
     /// carrier exactly then.
     #[must_use]
     pub const fn eud_end(self) -> VethEnd {
@@ -393,31 +399,35 @@ pub struct VethEnd {
 impl VethEnd {
     /// The namespace it is created in.
     #[must_use]
-    pub const fn netns(self) -> Netns {
+    pub(crate) const fn netns(self) -> Netns {
         self.netns
     }
 
     /// Its interface name.
     #[must_use]
-    pub const fn name(self) -> IfName {
+    pub(crate) const fn name(self) -> IfName {
         self.name
     }
 
     /// Its address.
     #[must_use]
-    pub const fn address(self) -> MacAddress {
+    pub(crate) const fn address(self) -> MacAddress {
         self.address
     }
 
     /// Its IPv4 address in the mesh subnet, if it gets one when it is made: the EUD's end does.
     #[must_use]
-    pub const fn ip(self) -> Option<Ipv4Addr> {
+    pub(crate) const fn ip(self) -> Option<Ipv4Addr> {
         self.ip
     }
 
     /// The length of the prefix of [`Self::ip`]: the mesh subnet's, `/16` (04 §9).
+    #[expect(
+        clippy::unused_self,
+        reason = "read with the end's ip(); every end is in the mesh subnet (04 §9)"
+    )]
     #[must_use]
-    pub const fn prefix_length(self) -> u8 {
+    pub(crate) const fn prefix_length(self) -> u8 {
         MESH_SUBNET.prefix_length()
     }
 
@@ -463,7 +473,7 @@ impl IfName {
 
     /// The name.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         self.0
     }
 }

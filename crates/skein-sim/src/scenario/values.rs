@@ -38,7 +38,7 @@ pub struct ScenarioNameError(String);
 impl ScenarioName {
     /// The name.
     #[must_use]
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -79,7 +79,7 @@ pub struct Seed(u64);
 impl Seed {
     /// The seed.
     #[must_use]
-    pub const fn get(self) -> u64 {
+    pub(crate) const fn get(self) -> u64 {
         self.0
     }
 }
@@ -185,16 +185,19 @@ pub struct RealError {
 
 /// A quantity held as a finite `f64` within a range, checked on construction.
 macro_rules! real {
-    ($(#[$doc:meta])* $name:ident, $unit:literal, $rule:literal, |$v:ident| $in_range:expr) => {
+    (
+        $(#[$doc:meta])* $vis:vis $name:ident, $unit:literal, $rule:literal,
+        |$v:ident| $in_range:expr
+    ) => {
         $(#[$doc])*
         #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
         #[serde(try_from = "f64")]
-        pub struct $name(f64);
+        $vis struct $name(f64);
 
         impl $name {
             /// The value, in its unit.
             #[must_use]
-            pub const fn get(self) -> f64 {
+            $vis const fn get(self) -> f64 {
                 self.0
             }
 
@@ -237,70 +240,70 @@ macro_rules! real {
 
 real!(
     /// A coordinate in metres, in the scenario's local frame: x east, y north.
-    Meters,
+    pub(crate) Meters,
     "m",
     "a finite number of metres",
     |v| true
 );
 real!(
     /// Antenna height above ground, metres.
-    Height,
+    pub Height,
     "m",
     "a height of 0 m or more",
     |v| v >= 0.0
 );
 real!(
     /// Distance between neighbours of a placement, metres.
-    Spacing,
+    pub(crate) Spacing,
     "m",
     "a spacing above 0 m",
     |v| v > 0.0
 );
 real!(
     /// Speed along a route, km/h.
-    Speed,
+    pub Speed,
     "km/h",
     "a speed above 0 km/h",
     |v| v > 0.0
 );
 real!(
     /// A distance, metres: a route's length.
-    Distance,
+    pub Distance,
     "m",
     "a distance of 0 m or more",
     |v| v >= 0.0
 );
 real!(
     /// A latitude on the WGS84 ellipsoid, degrees north.
-    Latitude,
+    pub(crate) Latitude,
     "°",
     "a latitude of -90° to 90°",
     |v| v.abs() <= 90.0
 );
 real!(
     /// A longitude on the WGS84 ellipsoid, degrees east.
-    Longitude,
+    pub(crate) Longitude,
     "°",
     "a longitude of -180° to 180°",
     |v| v.abs() <= 180.0
 );
 real!(
     /// Path-loss exponent of a propagation model.
-    PathLossExponent,
+    pub(crate) PathLossExponent,
     "",
     "an exponent above 0",
     |v| v > 0.0
 );
 real!(
     /// Standard deviation of the shadowing term, dB.
-    Shadowing,
+    pub(crate) Shadowing,
     "dB",
     "a standard deviation of 0 dB or more",
     |v| v >= 0.0
 );
 real!(
     /// A data rate, megabits per second (10⁶ bit/s): a flow's `rate_mbps`.
-    Rate,
+    pub(crate) Rate,
     "Mb/s",
     "a rate above 0 Mb/s",
     |v| v > 0.0
@@ -343,11 +346,11 @@ pub(crate) fn lerp(a: f64, b: f64, fraction: f64) -> f64 {
 /// A point in the scenario's local frame (metres: x east, y north). TOML: `[x, y]`.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(from = "[Meters; 2]")]
-pub struct Point {
+pub(crate) struct Point {
     /// East.
-    pub x: Meters,
+    pub(crate) x: Meters,
     /// North.
-    pub y: Meters,
+    pub(crate) y: Meters,
 }
 
 impl Point {
@@ -361,7 +364,7 @@ impl Point {
     /// finite coordinate. Rounding is monotonic, so when the farthest steps are finite, so is every
     /// nearer one.
     pub(super) fn stepped(self, east: u32, north: u32, spacing: Spacing) -> Option<Self> {
-        let step = |c: Meters, n: u32| Meters::try_from(c.0 + f64::from(n) * spacing.0).ok();
+        let step = |c: Meters, n: u32| Meters::try_from(c.0 + f64::from(n) * spacing.get()).ok();
         Some(Self {
             x: step(self.x, east)?,
             y: step(self.y, north)?,
@@ -504,7 +507,7 @@ struct RawArea {
 #[error(
     "an area's max is at least {MIN_AREA_SIDE} m east and north of its min, got {min} to {max}"
 )]
-pub struct AreaError {
+pub(crate) struct AreaError {
     min: Point,
     max: Point,
 }
@@ -522,25 +525,13 @@ impl Area {
     ///
     /// # Errors
     /// [`AreaError`] when `max` is less than 1 m east or north of `min`.
-    pub fn new(min: Point, max: Point) -> Result<Self, AreaError> {
+    pub(crate) fn new(min: Point, max: Point) -> Result<Self, AreaError> {
         let side = |a: Meters, b: Meters| b.get() - a.get() >= MIN_AREA_SIDE;
         if side(min.x, max.x) && side(min.y, max.y) {
             Ok(Self { min, max })
         } else {
             Err(AreaError { min, max })
         }
-    }
-
-    /// Its south-west corner.
-    #[must_use]
-    pub const fn min(&self) -> Point {
-        self.min
-    }
-
-    /// Its north-east corner.
-    #[must_use]
-    pub const fn max(&self) -> Point {
-        self.max
     }
 
     /// The point a fraction `east` of the way across and `north` of the way up.
@@ -552,8 +543,9 @@ impl Area {
     }
 
     /// Whether `point` is in it, edges included.
+    #[cfg(test)]
     #[must_use]
-    pub fn contains(&self, point: Point) -> bool {
+    pub(crate) fn contains(&self, point: Point) -> bool {
         (self.min.x.get()..=self.max.x.get()).contains(&point.x.get())
             && (self.min.y.get()..=self.max.y.get()).contains(&point.y.get())
     }
@@ -568,17 +560,17 @@ impl fmt::Display for Area {
 /// A time above 0. TOML fields `*_s` that cannot be 0, in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "f64")]
-pub struct PositiveSeconds(Duration);
+pub(crate) struct PositiveSeconds(Duration);
 
 /// A number of seconds that is not above 0, or too large for a `Duration`.
 #[derive(Debug, Clone, Copy, PartialEq, Error)]
 #[error("{0} is not a number of seconds above 0")]
-pub struct PositiveSecondsError(f64);
+pub(crate) struct PositiveSecondsError(f64);
 
 impl PositiveSeconds {
     /// The time.
     #[must_use]
-    pub const fn get(self) -> Duration {
+    pub(crate) const fn get(self) -> Duration {
         self.0
     }
 }
@@ -615,7 +607,7 @@ pub struct AttenuationError(f64);
 impl Attenuation {
     /// The loss.
     #[must_use]
-    pub const fn get(self) -> Db {
+    pub(crate) const fn get(self) -> Db {
         self.0
     }
 }
