@@ -36,7 +36,7 @@ pub(crate) enum TrafficProblem {
         /// The node.
         node: NodeId,
     },
-    /// A flow from a node to itself.
+    /// A flow between two EUDs from a node to itself.
     #[error("{kind}: from node {node} to itself")]
     ToItself {
         /// The traffic kind.
@@ -241,6 +241,7 @@ impl Check<'_> {
                 Traffic::VideoSource { node: v.node }
             }
             RawTraffic::VideoSubscribe(s) => {
+                // The source may be the viewer's own node (#312): the camera is not an EUD.
                 self.node(s.node, At::Eud(TrafficKind::VideoSubscribe));
                 self.node(s.source, At::Node);
                 Traffic::VideoSubscribe {

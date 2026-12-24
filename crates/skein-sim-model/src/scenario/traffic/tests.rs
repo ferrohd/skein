@@ -170,6 +170,27 @@ fn every_impossible_flow_is_reported_at_its_table() {
             vec![("not-a-node", 0)],
         ),
         (
+            "a subscription to the viewer's own node's camera (#312)",
+            vec![
+                flow("video_source", "node = 3"),
+                flow("video_subscribe", "node = 3\nsource = 3"),
+            ],
+            vec![],
+        ),
+        (
+            "a subscription to its own node's camera at a node without an EUD",
+            vec![
+                flow("video_source", "node = 2"),
+                flow("video_subscribe", "node = 2\nsource = 2"),
+            ],
+            vec![("no-eud", 1)],
+        ),
+        (
+            "a subscription to its own node without a camera",
+            vec![flow("video_subscribe", "node = 1\nsource = 1")],
+            vec![("not-a-video-source", 0)],
+        ),
+        (
             "two sources on one node",
             vec![
                 flow("video_source", "node = 2"),
@@ -414,6 +435,31 @@ fn every_impossible_flow_is_reported_at_its_table() {
     for (case, flows, expected) in cases {
         let (text, lines) = with_tables(&base, &flows);
         assert_eq!(errors_by_table(&text, &lines), expected, "{case}:\n{text}");
+    }
+}
+
+#[test]
+fn only_a_subscription_may_name_one_node_at_both_ends() {
+    for &kind in TrafficKind::VARIANTS {
+        // Node 3, with an EUD and a camera, at both ends (#312).
+        let (fields, expected) = match kind {
+            TrafficKind::VideoSubscribe => ("node = 3\nsource = 3", vec![]),
+            TrafficKind::Bulk | TrafficKind::TcpTls | TrafficKind::Probe => {
+                ("from = 3\nto = 3", vec![("flow-to-itself", 1)])
+            }
+            // One node, or a list, which names each node once.
+            TrafficKind::Ptt
+            | TrafficKind::Cot
+            | TrafficKind::Geochat
+            | TrafficKind::VideoSource
+            | TrafficKind::Internet => continue,
+        };
+        let flows = [
+            flow("video_source", "node = 3"),
+            flow(&kind.to_string(), fields),
+        ];
+        let (text, lines) = with_tables(&nodes(), &flows);
+        assert_eq!(errors_by_table(&text, &lines), expected, "{kind}:\n{text}");
     }
 }
 

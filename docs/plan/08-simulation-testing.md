@@ -392,7 +392,8 @@ How the parts fit (ADR-091, ADR-092):
     `tcp_tls` (`from`, `to` = a node or `"internet"`). Flows at an EUD (all but `ptt` and `video_source`) need an
     `eud` on their nodes; `internet` and `tcp_tls` to `"internet"` need a gateway in every run (a `[[nodes]]` entry
     or a group of a fixed `count` with `gateway.uplink_enabled = true`, which must be a boolean); a subscription's
-    `source` needs a `video_source`.
+    `source` needs a `video_source`, and may be the subscriber's own node: a viewer at the camera, whose stream stays
+    on the node (#312). `bulk`, `probe` and `tcp_tls` to a node join two different nodes.
   - **Names and windows** (ADR-110): every flow may have a `name` (lowercase words joined by hyphens, unique; else
     `<kind>-<n>`, n its position among the flows), a `start_s` (default 0, before the end) and a `duration_s` (else
     until the end).
