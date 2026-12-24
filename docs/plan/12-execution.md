@@ -218,7 +218,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S4.06 | radiod integration: dnsmasq hosts from gossip; RadarEvent publish/consume → whole mesh follows; safety net (no mesh5 peers 30 s) | S4.05, S3.06 | T24 full (all nodes move together) |
 | S4.07 | linkd telemetry: station dump, survey, batman neighbours/originators (genl), per-band health; path API `/path/{N}`, `/links`, SSE; metrics | S4.04 | values match `iw`/`batctl` in VM |
 | S4.08 | linkd gray-zone state machine (GOOD/MARGINAL/BLOCKED, hysteresis, never-partition, dry-run); resolve V-NET-8 (peer suppression with SAE) in sim | S4.07 | T15 ≤ 2 route changes/min |
-| S4.09 | linkd dead-neighbour detection → peer removal; firmware-hang detection hook (quirk) → radiod reload API (B2) | S4.08 | link_cut scenario: peer removed ≤ 3 × ELP |
+| S4.09 | linkd dead-neighbour detection → peer removal, incl. the stale peer after a neighbour's reboot (04 §13, #367; the criterion's ADR); firmware-hang detection hook (quirk) → radiod reload API (B2) | S4.08 | link_cut scenario: peer removed ≤ 3 × ELP; stale peer (04 §13): removed by the ADR's criterion (proposed: station alive, no ELP from it for 3 × ELP), and the band peers again; decision table test (station present, inactive time, TX failures, batman's last ELP → outcome with reason) |
 | S4.10 | Congestion hints API (channel busy, control-airtime %) | S4.07 | API returns values consistent with S2.12a and S2.12b |
 | S4.11 | Sim tests T15, T16 (20 nodes CI, 50 local), T30; close M1d | S4.10 | reports attached |
 
@@ -228,7 +228,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S5.01 | Baseline: measure stock reroute times (T3/T12) in chain/diamond scenarios | S4.11 | report with stock p50/p95 |
 | S5.02 | Patch Part A (04 §6): ELP "dead" flag; router comparison uses min(stored path, current link throughput); module param `fast_repair` | S5.01 | builds against pinned batman + latest kernel |
 | S5.03 | Nix packaging (`nix/pkgs/batman-adv/patches/`), sim + image use the patched module; CI build | S5.02 | VM shows `fast_repair=1`, `mesh-3` included |
-| S5.04 | Validation: T3/T12 p95 ≤ 1.5 s dual-band; node-churn + gray-zone with loop detection (TTL-exceeded / duplicate counters) | S5.03 | thresholds met; no loops |
+| S5.04 | Validation: T3/T12 p95 ≤ 1.5 s dual-band; node-churn (with ≥ 8 reboots, so that some restarted seqnos look older, about ½ each: 04 §6.1, #367) + gray-zone with loop detection (TTL-exceeded / duplicate counters) | S5.03 | thresholds met; no loops; the reroute after a reboot recorded with stock batman too (baseline: up to the 200-s purge, 04 §6.1) |
 | S5.05 | If p95 > 1.5 s: apply levers (mesh5 ELP lower, then orig 500 ms) and re-run T11 subset; record ADR | S5.04 | decision recorded (or N/A) |
 | S5.06 | Patch documentation (rationale, upstream-readiness notes); close M1e | S5.05 | docs merged |
 

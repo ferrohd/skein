@@ -589,6 +589,11 @@ Protocol in `04-networking.md` (gossip section); summary:
 Behaviour in `04-networking.md` (link manager). Inputs: nl80211, batman netlink, wpa_supplicant events, kernel log.
 Removing a peer (dead or blocked neighbour, `MESH_PEER_REMOVE`, V-NET-8) makes the dead state visible to batman at the
 next ELP run; the fast-repair patch (Part A) then forces that neighbour's link throughput to 0 in route comparison.
+A stale peer (04 §13, #367), a rebooted neighbour whose old station this node kept, passes every nl80211 criterion:
+the new instance's ACKs and beacons keep the station active, while batman hears no ELP from it. The band never peers
+again by itself, and stock batman may route over it until its 200-s purge (04 §6.1). The proposed criterion, decided
+with S4.09 and its ADR (#67): remove a peer whose station looks alive while batman has heard no ELP from it for
+3 × `elp_interval`; it is also #278's survivor-side reset.
 Exposes per-band health (single card = both bands, N8) incl. firmware-hang detection (driver-specific patterns from the
 card's quirk module, §7.6) for the watchdog logic (§8.1),
 congestion hints for cotd/videod, and link summaries for gossip. Generic Wi-Fi metrics also come from
