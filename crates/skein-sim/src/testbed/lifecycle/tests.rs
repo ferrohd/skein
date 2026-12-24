@@ -4,7 +4,6 @@
 //! Tests of building and removing the testbed, on fake ports.
 
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use proptest::prelude::*;
 use skein_common::regulatory::Band;
@@ -12,7 +11,7 @@ use skein_common::regulatory::Band;
 use super::*;
 use crate::scenario::EudLink;
 use crate::testbed::fakes::{
-    Call, FakeContainers, FakeMedium, FakeNamespaces, Recorder, image, ports, run,
+    Call, FakeContainers, FakeMedium, FakeNamespaces, Recorder, image, logged, ports, run,
 };
 
 fn id(n: u8) -> NodeId {
@@ -449,39 +448,6 @@ fn a_failed_step_is_labelled_by_what_it_did_and_a_teardown_by_its_first_failure(
         "list-namespaces"
     );
     assert_eq!(CleanFailed::Remove(teardown.0).kind(), "destroy-radios");
-}
-
-/// Log lines, written by a subscriber of [`logged`].
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// What `work` logs at warning level and above.
-fn logged(work: impl FnOnce()) -> String {
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
-        .with_writer({
-            let logs = logs.clone();
-            move || logs.clone()
-        })
-        .finish();
-    tracing::subscriber::with_default(subscriber, work);
-    let bytes = logs.0.lock().unwrap_or_else(PoisonError::into_inner);
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[test]

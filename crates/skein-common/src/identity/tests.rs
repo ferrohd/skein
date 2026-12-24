@@ -15,6 +15,7 @@ use strum::VariantArray;
 
 use super::*;
 use crate::fixtures::NODE_ID_V1_JSON;
+use crate::regulatory::Band;
 
 fn node(n: u8) -> NodeId {
     NodeId::new(n).expect("test node ID in range")
@@ -74,6 +75,20 @@ fn the_address_plan_matches_04_section_9() {
     }
     assert_eq!(MESH_SUBNET.to_string(), "10.73.0.0/16");
     assert_eq!(SERVICE_IP, Ipv4Addr::new(10, 73, 255, 254));
+}
+
+#[test]
+fn the_bridge_has_the_management_address_with_the_mesh_subnets_prefix() {
+    for (n, text) in [
+        (1, "10.73.1.1/16"),
+        (7, "10.73.7.1/16"),
+        (254, "10.73.254.1/16"),
+    ] {
+        let bridge = node(n).bridge_address();
+        assert_eq!(bridge.to_string(), text, "N = {n}");
+        assert_eq!(bridge.address(), node(n).management_ip(), "N = {n}");
+        assert_eq!(bridge.prefix_length(), 16, "N = {n}");
+    }
 }
 
 #[test]
@@ -209,6 +224,32 @@ fn foreign_macs_do_not_decode() {
         "ff:ff:ff:ff:ff:ff",
     ] {
         assert_eq!(mac(text).decode(), None, "{text}");
+    }
+}
+
+#[test]
+fn each_band_has_its_mesh_role_and_only_the_mesh_roles_have_a_band() {
+    for (role, band) in [
+        (MacRole::Mesh24, Some(Band::Mesh24)),
+        (MacRole::Mesh5, Some(Band::Mesh5)),
+        (MacRole::Bridge, None),
+        (MacRole::UsbDevice, None),
+        (MacRole::UsbHostFallback, None),
+    ] {
+        assert_eq!(role.band(), band, "{role:?}");
+        if let Some(band) = band {
+            assert_eq!(MacRole::mesh(band), role, "{band}");
+        }
+    }
+    for (band, text) in [
+        (Band::Mesh24, "02:73:00:2a:00:24"),
+        (Band::Mesh5, "02:73:00:2a:00:05"),
+    ] {
+        assert_eq!(
+            node(0x2a).mac(MacRole::mesh(band)).to_string(),
+            text,
+            "{band}"
+        );
     }
 }
 

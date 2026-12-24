@@ -317,10 +317,7 @@ impl Radio {
     /// Its permanent address: the band's 04 §9 MAC, `02:73:00:NN:00:24` or `02:73:00:NN:00:05`.
     #[must_use]
     pub const fn address(self) -> MacAddress {
-        self.node.mac(match self.band {
-            Band::Mesh24 => MacRole::Mesh24,
-            Band::Mesh5 => MacRole::Mesh5,
-        })
+        self.node.mac(MacRole::mesh(self.band))
     }
 }
 

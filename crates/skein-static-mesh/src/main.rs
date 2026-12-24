@@ -10,7 +10,6 @@
 mod radios;
 mod render;
 
-use std::error::Error as StdError;
 use std::fmt::{self, Write as _};
 use std::fs::{self, Permissions};
 use std::io::{self, Write as _};
@@ -54,7 +53,11 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("skein-static-mesh: {} [{}]", chain(&error), error.kind());
+            let kind = error.kind();
+            eprintln!(
+                "skein-static-mesh: {:#} [{kind}]",
+                anyhow::Error::new(error)
+            );
             ExitCode::FAILURE
         }
     }
@@ -207,22 +210,10 @@ impl fmt::Display for LeftOutNote {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (i, left_out) in self.0.iter().enumerate() {
             let separator = if i == 0 { "; left out: " } else { ", " };
-            write!(f, "{separator}{}", chain(left_out))?;
+            write!(f, "{separator}{:#}", anyhow::Error::new(left_out.clone()))?;
         }
         Ok(())
     }
-}
-
-/// An error and its causes: "error: cause: cause".
-fn chain(error: &(dyn StdError + 'static)) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(c) = cause {
-        text.push_str(": ");
-        text.push_str(&c.to_string());
-        cause = c.source();
-    }
-    text
 }
 
 #[cfg(test)]

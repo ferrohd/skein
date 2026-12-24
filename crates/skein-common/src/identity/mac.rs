@@ -16,6 +16,7 @@ use strum::VariantArray;
 use thiserror::Error;
 
 use super::NodeId;
+use crate::regulatory::Band;
 
 /// First octet of every Skein MAC: locally administered (bit 1) unicast (bit 0 clear) (04 §9).
 const SKEIN_OCTET_0: u8 = 0x02;
@@ -151,6 +152,25 @@ impl MacRole {
             .iter()
             .copied()
             .find(|role| role.suffix() == suffix)
+    }
+
+    /// The role of `band`'s mesh interface: `mesh24` or `mesh5`, named after its band (04 §4, §9).
+    #[must_use]
+    pub const fn mesh(band: Band) -> Self {
+        match band {
+            Band::Mesh24 => Self::Mesh24,
+            Band::Mesh5 => Self::Mesh5,
+        }
+    }
+
+    /// The band whose mesh interface has this role; `None` for the roles that belong to no band.
+    #[must_use]
+    pub const fn band(self) -> Option<Band> {
+        match self {
+            Self::Mesh24 => Some(Band::Mesh24),
+            Self::Mesh5 => Some(Band::Mesh5),
+            Self::Bridge | Self::UsbDevice | Self::UsbHostFallback => None,
+        }
     }
 }
 

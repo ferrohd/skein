@@ -195,5 +195,14 @@ fn a_node_that_cannot_read_its_configuration_runs_nothing() {
     let node = Node::new("[node]\nno_such_key = 1\n");
     let error = node.run().expect_err("unreadable");
     assert_eq!(error.kind(), "node-toml-invalid");
-    assert!(chain(&error).starts_with("the node cannot read its configuration: node.toml"));
+    let printed = format!("{:#}", anyhow::Error::new(error));
+    assert!(
+        printed.starts_with("the node cannot read its configuration: node.toml is not valid: "),
+        "{printed}"
+    );
+    assert_eq!(
+        printed.matches("node.toml is not valid").count(),
+        1,
+        "{printed}"
+    );
 }

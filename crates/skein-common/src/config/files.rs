@@ -133,35 +133,40 @@ impl ServiceSections {
 
     fn merge(defaults: Self, overrides: Self) -> Self {
         Self {
-            cot: merge_tables(defaults.cot, overrides.cot),
-            ptt: merge_tables(defaults.ptt, overrides.ptt),
-            audio: merge_tables(defaults.audio, overrides.audio),
-            video: merge_tables(defaults.video, overrides.video),
-            qos: merge_tables(defaults.qos, overrides.qos),
-            gateway: merge_tables(defaults.gateway, overrides.gateway),
-            eud: merge_tables(defaults.eud, overrides.eud),
+            cot: merge_section(defaults.cot, overrides.cot),
+            ptt: merge_section(defaults.ptt, overrides.ptt),
+            audio: merge_section(defaults.audio, overrides.audio),
+            video: merge_section(defaults.video, overrides.video),
+            qos: merge_section(defaults.qos, overrides.qos),
+            gateway: merge_section(defaults.gateway, overrides.gateway),
+            eud: merge_section(defaults.eud, overrides.eud),
         }
     }
 }
 
-/// Deep merge: keys of `overrides` win, nested tables merge, arrays are replaced as a whole.
-fn merge_tables(defaults: Option<Table>, overrides: Option<Table>) -> Option<Table> {
+/// A service section of either file, or both merged.
+fn merge_section(defaults: Option<Table>, overrides: Option<Table>) -> Option<Table> {
     match (defaults, overrides) {
-        (None, overrides) => overrides,
-        (defaults, None) => defaults,
-        (Some(mut merged), Some(overrides)) => {
-            for (key, value) in overrides {
-                let value = match (merged.remove(&key), value) {
-                    (Some(Value::Table(base)), Value::Table(over)) => {
-                        Value::Table(merge_tables(Some(base), Some(over)).unwrap_or_default())
-                    }
-                    (_, value) => value,
-                };
-                merged.insert(key, value);
-            }
-            Some(merged)
-        }
+        (Some(defaults), Some(overrides)) => Some(merge_tables(defaults, overrides)),
+        (section, None) | (None, section) => section,
     }
+}
+
+/// `base` with `overrides` merged in, key by key, as `node.toml` overrides `defaults.toml`: where
+/// both have a table, the two merge the same way; any other value of `overrides`, an array
+/// included, replaces `base`'s as a whole.
+#[must_use]
+pub fn merge_tables(mut base: Table, overrides: Table) -> Table {
+    for (key, value) in overrides {
+        let value = match (base.remove(&key), value) {
+            (Some(Value::Table(base)), Value::Table(over)) => {
+                Value::Table(merge_tables(base, over))
+            }
+            (_, value) => value,
+        };
+        base.insert(key, value);
+    }
+    base
 }
 
 /// `/etc/skein/defaults.toml`.

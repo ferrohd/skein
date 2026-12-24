@@ -5,7 +5,7 @@
 //! sets a node the way an operator does and the node's parser checks every key.
 
 use serde::de::{self, Deserialize, Deserializer};
-use skein_common::config::{NodeId, NodeToml, NodeTomlError, Section};
+use skein_common::config::{NodeId, NodeToml, NodeTomlError, Section, merge_tables};
 use thiserror::Error;
 use toml::{Table, Value};
 
@@ -91,14 +91,15 @@ pub(super) struct NodeSettings {
 }
 
 impl NodeSettings {
-    /// `scenario`'s settings with `own` merged in key by key (nested tables merge, other values
-    /// and arrays are replaced).
+    /// `scenario`'s settings with `own` merged in key by key, as `node.toml` overrides
+    /// `defaults.toml` ([`merge_tables`]: nested tables merge, other values and arrays are
+    /// replaced).
     ///
     /// # Errors
     /// [`SettingsError`] if the merge is not a valid `node.toml`. Each part is one on its own and
     /// neither sets the node ID, so this would be a bug in the merge.
     pub(super) fn merge(scenario: &Settings, own: &Settings) -> Result<Self, SettingsError> {
-        let table = merge(scenario.0.clone(), &own.0);
+        let table = merge_tables(scenario.0.clone(), own.0.clone());
         let checked = NodeToml::parse(write(&table)?).map_err(SettingsError::NotNodeToml)?;
         Ok(Self { table, checked })
     }
@@ -150,19 +151,6 @@ fn node_section(table: &Table) -> Option<&Table> {
 
 fn write(table: &Table) -> Result<String, SettingsError> {
     toml::to_string(table).map_err(SettingsError::Unwritable)
-}
-
-/// `base` with `over` merged in: keys of `over` win, nested tables merge, arrays are replaced as a
-/// whole (as `node.toml` merges over `defaults.toml`, ADR-076).
-fn merge(mut base: Table, over: &Table) -> Table {
-    for (key, value) in over {
-        let merged = match (base.remove(key), value) {
-            (Some(Value::Table(base)), Value::Table(over)) => Value::Table(merge(base, over)),
-            (_, value) => value.clone(),
-        };
-        base.insert(key.clone(), merged);
-    }
-    base
 }
 
 #[cfg(test)]

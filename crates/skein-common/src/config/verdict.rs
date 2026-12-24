@@ -8,7 +8,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use super::values::{MeshId, Passphrase, PassphraseError};
 use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
-use crate::identity::NodeId;
+use crate::identity::{MacAddress, MacRole, NodeId};
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{
@@ -199,6 +199,12 @@ impl<'a> BandPlan<'a> {
     #[must_use]
     pub const fn node_id(&self) -> NodeId {
         self.node_id
+    }
+
+    /// The MAC of the band's mesh interface: `02:73:00:NN:00:24` or `02:73:00:NN:00:05` (04 §9).
+    #[must_use]
+    pub const fn mac(&self) -> MacAddress {
+        self.node_id.mac(MacRole::mesh(self.band))
     }
 
     /// The mesh to join.

@@ -18,7 +18,7 @@ mod address;
 mod hardware;
 mod mac;
 
-pub use address::{DhcpPool, Ipv4Prefix, MESH_SUBNET, SERVICE_IP};
+pub use address::{DhcpPool, Ipv4Interface, Ipv4Prefix, MESH_SUBNET, SERVICE_IP};
 pub use hardware::{
     HardwareId, MACHINE_ID_PATH, MachineId, MachineIdError, SocUid, SocUidError, read_machine_id,
     suggest,

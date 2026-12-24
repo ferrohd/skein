@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use anyhow::{Context as _, anyhow};
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use skein_common::config::BandVerdict;
@@ -21,8 +22,8 @@ use skein_sim::output::{OutputError, RunDir};
 use skein_sim::scenario::{
     ImageConfig, ImageConfigError, LoadError, NodeCount, Run, Scenario, SizeError, Trajectory,
 };
-use skein_sim::testbed::MediumLeftover;
 use skein_sim::testbed::session::{self, Ending, Paths, RunError};
+use skein_sim::testbed::{CleanFailed, MediumLeftover, RemovalFailed};
 use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Debug, Parser)]
@@ -98,8 +99,13 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+        Err(Failure::Run(error)) => {
+            let also = also_failed(&error);
+            eprintln!("skein-sim: {:#}{also}", anyhow::Error::new(error));
+            ExitCode::FAILURE
+        }
         Err(Failure::Other(error)) => {
-            eprintln!("skein-sim: {}", chain(error.as_ref()));
+            eprintln!("skein-sim: {error:#}");
             ExitCode::FAILURE
         }
     }
@@ -124,13 +130,22 @@ fn print(report: &str) -> ExitCode {
 enum Failure {
     /// The scenario file: its display has every problem at its place.
     Load(LoadError),
+    /// A run or a clean on simhost: printed with its causes, then each removal step that also
+    /// failed, one per line.
+    Run(RunError),
     /// Anything else, printed with its causes.
-    Other(Box<dyn Error>),
+    Other(anyhow::Error),
 }
 
 impl From<LoadError> for Failure {
     fn from(error: LoadError) -> Self {
         Self::Load(error)
+    }
+}
+
+impl From<RunError> for Failure {
+    fn from(error: RunError) -> Self {
+        Self::Run(error)
     }
 }
 
@@ -152,8 +167,7 @@ other_failures!(
     OutputError,
     io::Error,
     fmt::Error,
-    String,
-    Box<dyn Error>,
+    anyhow::Error,
 );
 
 /// What `check` prints after the run's header: the arguments, read once.
@@ -178,7 +192,7 @@ impl Report {
         match (node_config, links) {
             (None, false) => Ok(Self::Nodes),
             // clap refuses it first (`requires`).
-            (None, true) => Err("--links needs --node-config".to_owned().into()),
+            (None, true) => Err(anyhow!("--links needs --node-config").into()),
             (Some(dir), false) => Ok(Self::Verdicts(ImageConfig::load(dir)?)),
             (Some(dir), true) => Ok(Self::Links {
                 image: ImageConfig::load(dir)?,
@@ -204,7 +218,7 @@ fn check(path: &Path, nodes: Option<NodeCount>, report: &Report) -> Result<Strin
     if let Report::Links { at, .. } = report
         && *at > run.duration()
     {
-        return Err(format!(
+        return Err(anyhow!(
             "--at {} s is after the end of the run ({} s)",
             at.as_secs_f64(),
             run.duration().as_secs_f64()
@@ -260,7 +274,7 @@ fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<St
     let run = sized(&scenario, nodes)?;
     log_to_stderr();
     let paths = Paths::simhost();
-    let plan = session::prepare(&run, &paths).map_err(|e| run_failure(&e))?;
+    let plan = session::prepare(&run, &paths)?;
     let out = out.unwrap_or_else(|| RunDir::default_path(run.name(), Timestamp::now()));
     let dir = RunDir::create(out, path, &run)?;
     tracing::info!(dir = %dir.path().display(), "the run's directory");
@@ -279,7 +293,7 @@ fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<St
         let source: &(dyn Error + 'static) = &error;
         tracing::warn!(error = source, "the run's ending is not recorded");
     }
-    let ending = match ended.map_err(|e| run_failure(&e))? {
+    let ending = match ended? {
         Ending::Elapsed => "the scenario's duration elapsed",
         Ending::Stopped => "stopped",
     };
@@ -298,9 +312,7 @@ fn sized(scenario: &Scenario, nodes: Option<NodeCount>) -> Result<Run, SizeError
 /// `clean`: removes an earlier run's leftovers and lists them.
 fn clean() -> Result<String, Failure> {
     log_to_stderr();
-    let removed = runtime()?
-        .block_on(session::clean(&Paths::simhost()))
-        .map_err(|e| run_failure(&e))?;
+    let removed = runtime()?.block_on(session::clean(&Paths::simhost()))?;
     let mut out = String::new();
     for node in removed.containers {
         writeln!(out, "removed the container of node {node}")?;
@@ -342,15 +354,11 @@ fn log_to_stderr() {
         .init();
 }
 
-/// A run's failure with each step that failed, one per line.
-fn run_failure(error: &RunError) -> Failure {
-    let mut text = chain(error);
-    let undone: Vec<&dyn Error> = match error {
-        RunError::Setup(failed) => failed
-            .rollback
-            .iter()
-            .map(|e| -> &dyn Error { e })
-            .collect(),
+/// The removal steps that also failed in a run's failure, one line each with its causes, as `{:#}`
+/// prints an error: they are the failure's fields, not its causes, so they are borrowed from it.
+fn also_failed(error: &RunError) -> String {
+    let undone: &[RemovalFailed] = match error {
+        RunError::Setup(failed) => &failed.rollback,
         RunError::Teardown(failed)
         | RunError::MediumStopped {
             teardown: Some(failed),
@@ -358,10 +366,8 @@ fn run_failure(error: &RunError) -> Failure {
         | RunError::Play {
             teardown: Some(failed),
             ..
-        } => failed.0.iter().map(|e| -> &dyn Error { e }).collect(),
-        RunError::Clean(skein_sim::testbed::CleanFailed::Remove(failures)) => {
-            failures.iter().map(|e| -> &dyn Error { e }).collect()
-        }
+        } => failed.0.as_slice(),
+        RunError::Clean(CleanFailed::Remove(failures)) => failures.as_slice(),
         RunError::NodeSystem(_)
         | RunError::Image(_)
         | RunError::NodeConfig { .. }
@@ -370,35 +376,35 @@ fn run_failure(error: &RunError) -> Failure {
         | RunError::Connect(_)
         | RunError::EventLog(_)
         | RunError::Airtime(_)
-        | RunError::Clean(_)
+        | RunError::Clean(CleanFailed::ListContainers(_) | CleanFailed::ListNamespaces(_))
         | RunError::MediumStopped { teardown: None }
-        | RunError::Play { teardown: None, .. } => Vec::new(),
+        | RunError::Play { teardown: None, .. } => &[],
     };
+    let mut text = String::new();
     for failure in undone {
-        text.push_str("\n  also failed: ");
-        text.push_str(&chain(failure));
+        text.push_str("\n  also failed");
+        for cause in anyhow::Chain::new(failure) {
+            text.push_str(": ");
+            text.push_str(&cause.to_string());
+        }
     }
-    Failure::Other(text.into())
+    text
 }
 
 /// One line per node with what each band would do. A node that could not read its `node.toml` is
 /// an error; a band it would take down is reported, since a scenario may test exactly that.
-fn write_with_verdicts(
-    out: &mut String,
-    run: &Run,
-    image: &ImageConfig,
-) -> Result<(), Box<dyn Error>> {
+fn write_with_verdicts(out: &mut String, run: &Run, image: &ImageConfig) -> anyhow::Result<()> {
     for (id, node, assessment) in run.assess(image) {
-        if let Err(error) = assessment.config() {
-            return Err(format!("node {id}: {}", chain(error)).into());
-        }
+        let config = assessment
+            .into_config()
+            .with_context(|| format!("node {id}"))?;
         writeln!(
             out,
             "{:>3}  {:<14}  mesh24 {:<30}  mesh5 {:<30}  {}",
             id.get(),
             node.origin().to_string(),
-            verdict(&assessment.mesh24()),
-            verdict(&assessment.mesh5()),
+            verdict(config.mesh24()),
+            verdict(config.mesh5()),
             describe(node.trajectory())
         )?;
     }
@@ -406,12 +412,7 @@ fn write_with_verdicts(
 }
 
 /// Every link at `at`, one direction per line.
-fn write_links(
-    out: &mut String,
-    run: &Run,
-    at: Duration,
-    table: &LinkTable,
-) -> Result<(), Box<dyn Error>> {
+fn write_links(out: &mut String, run: &Run, at: Duration, table: &LinkTable) -> anyhow::Result<()> {
     writeln!(
         out,
         "links at t = {} s (SNR over 20 MHz; shadowing from seed {}; no card limit, as without \
@@ -489,18 +490,6 @@ fn describe(trajectory: &Trajectory) -> String {
     }
 }
 
-/// An error and its causes: "error: cause: cause".
-fn chain(error: &(dyn Error + 'static)) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(c) = cause {
-        text.push_str(": ");
-        text.push_str(&c.to_string());
-        cause = c.source();
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,5 +498,31 @@ mod tests {
     fn the_command_line_is_well_formed() {
         use clap::CommandFactory as _;
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn a_failed_teardown_prints_its_count_then_each_failed_step_with_its_cause() {
+        use skein_common::non_empty::NonEmpty;
+        use skein_sim::testbed::{PortError, Removal, TeardownFailed};
+
+        let failed = |step| RemovalFailed {
+            step,
+            source: PortError::NoReply,
+        };
+        let mut steps = NonEmpty::new(failed(Removal::Radios));
+        steps.push(failed(Removal::Medium));
+        let error = RunError::Teardown(TeardownFailed(steps));
+        let also = also_failed(&error);
+        assert_eq!(
+            format!("{:#}{also}", anyhow::Error::new(error)),
+            "removing the testbed: 2 step(s) of removing the testbed failed\n  \
+             also failed: destroying the radios: the kernel did not reply\n  \
+             also failed: stopping the medium (wmediumd): the kernel did not reply"
+        );
+        assert_eq!(
+            also_failed(&RunError::MediumStopped { teardown: None }),
+            "",
+            "nothing else failed"
+        );
     }
 }

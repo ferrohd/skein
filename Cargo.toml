@@ -20,6 +20,9 @@ publish = false
 # unused_workspace_dependencies lint keeps this list to what is used.
 [workspace.dependencies]
 skein-common = { path = "crates/skein-common" }
+# The binaries' `main` only (AGENTS.md): an error with its causes on one line, `{:#}`. Without `std`,
+# which only captures backtraces.
+anyhow = { version = "1.0.105", default-features = false }
 clap = { version = "4.6.10", features = ["derive"] }
 # Without `format`: it only pretty-prints the code in OUT_DIR, with prettyplease and syn.
 prost-build = { version = "0.14.6", default-features = false }

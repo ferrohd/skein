@@ -10,6 +10,9 @@
 //! mounted: `unshare` changes the calling thread's namespace, and on a pool thread of the runtime it
 //! would leave later work in the node's namespace. The namespace is then held open as a
 //! [`NetnsFd`], which radios and interfaces are moved into, and which only its removal takes.
+//!
+//! Work that needs a socket in a namespace (the flows', the metrics' and the links' sockets) runs
+//! the same way, on a thread that enters the namespace with `setns` and ends ([`in_netns`]).
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -18,7 +21,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
-use nix::sched::{CloneFlags, unshare};
+use nix::sched::{CloneFlags, setns, unshare};
 
 use super::plan::Netns;
 use super::ports::{FileAction, Namespaces, PortError};
@@ -100,7 +103,7 @@ impl NetnsFiles {
 /// Runs `work` on a thread made for it, which ends with it: `unshare` and `setns` change the calling
 /// thread's namespace, and on a thread of the runtime's pools they would leave later work in it
 /// (ADR-093). A panic in `work` is the task's, as with [`tokio::task::spawn_blocking`].
-pub(super) async fn on_own_thread<T: Send + 'static>(
+async fn on_own_thread<T: Send + 'static>(
     name: String,
     work: impl FnOnce() -> Result<T, PortError> + Send + 'static,
 ) -> Result<T, PortError> {
@@ -116,6 +119,64 @@ pub(super) async fn on_own_thread<T: Send + 'static>(
     })
     .await
     .map_err(PortError::Task)?
+}
+
+/// A network namespace as a thread finds it to enter it.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Entrance<'a> {
+    /// Its file in a directory of named namespaces, `/run/netns` on simhost, opened as `ip netns
+    /// exec` opens it.
+    Named {
+        /// The directory.
+        dir: &'a Path,
+        /// The namespace.
+        netns: Netns,
+    },
+    /// The descriptor this run holds.
+    Held(&'a NetnsFd),
+}
+
+impl Entrance<'_> {
+    const fn netns(self) -> Netns {
+        match self {
+            Self::Named { netns, .. } => netns,
+            Self::Held(fd) => fd.netns(),
+        }
+    }
+}
+
+/// Runs `work` on a thread of its own ([`on_own_thread`]) that entered the network namespace at
+/// `entrance` and the current runtime: a socket `work` makes stays in the namespace, and registers
+/// with the runtime's reactor, which runs its connection afterwards.
+pub(super) async fn in_netns<T: Send + 'static>(
+    entrance: Entrance<'_>,
+    work: impl FnOnce() -> Result<T, PortError> + Send + 'static,
+) -> Result<T, PortError> {
+    let netns = entrance.netns();
+    let entered = move |source| PortError::Enter { netns, source };
+    // The thread outlives this borrow, so it enters through what it owns: the file's path, or a
+    // descriptor of its own.
+    let door = match entrance {
+        Entrance::Named { dir, netns } => Door::File(path(dir, netns)),
+        Entrance::Held(fd) => Door::Fd(fd.as_fd().try_clone_to_owned().map_err(entered)?),
+    };
+    let runtime = tokio::runtime::Handle::current();
+    on_own_thread(format!("netns {netns}"), move || {
+        let fd = match door {
+            Door::File(path) => OwnedFd::from(File::open(&path).map_err(entered)?),
+            Door::Fd(fd) => fd,
+        };
+        setns(&fd, CloneFlags::CLONE_NEWNET).map_err(|errno| entered(errno.into()))?;
+        let _runtime = runtime.enter();
+        work()
+    })
+    .await
+}
+
+/// What a thread enters a namespace through.
+enum Door {
+    File(PathBuf),
+    Fd(OwnedFd),
 }
 
 impl Namespaces for NetnsFiles {
@@ -237,7 +298,16 @@ fn delete(file: &Path) -> Result<(), PortError> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use skein_common::config::NodeId;
+
     use super::*;
+
+    fn node(n: u8) -> NodeId {
+        NodeId::new(n).expect("test node ID")
+    }
 
     #[tokio::test]
     async fn work_runs_on_a_thread_of_its_own_and_a_panic_there_is_a_failed_task() {
@@ -255,5 +325,40 @@ mod tests {
         })
         .await;
         assert_eq!(panicked.map_err(|e| e.kind()), Err("task"));
+    }
+
+    #[tokio::test]
+    async fn a_namespace_that_cannot_be_entered_is_named_and_the_work_never_runs() {
+        // Entering one that can be needs CAP_SYS_ADMIN: the VM tests do (vm-sim-testbed).
+        let missing = std::env::temp_dir().join(format!("skein-netns-{}", std::process::id()));
+        let fake = NetnsFd::fake(Netns::Eud(node(4)));
+        for (what, entrance, netns) in [
+            (
+                "no file in the directory",
+                Entrance::Named {
+                    dir: &missing,
+                    netns: Netns::Node(node(3)),
+                },
+                Netns::Node(node(3)),
+            ),
+            (
+                "a descriptor that is no namespace's",
+                Entrance::Held(&fake),
+                Netns::Eud(node(4)),
+            ),
+        ] {
+            let ran = Arc::new(AtomicBool::new(false));
+            let worked = Arc::clone(&ran);
+            let entered = in_netns(entrance, move || {
+                worked.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+            .await;
+            assert!(
+                matches!(entered, Err(PortError::Enter { netns: n, .. }) if n == netns),
+                "{what}: {entered:?}"
+            );
+            assert!(!ran.load(Ordering::SeqCst), "{what}");
+        }
     }
 }

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::testbed::csv::{self, FileSpec};
+use crate::testbed::fakes;
 use crate::testbed::traffic::TrafficError;
 
 /// What a test recorder did, in order, by name.
@@ -215,5 +216,67 @@ struct Failing;
 impl csv::Record for Failing {
     fn write(&self, _: &mut ::csv::Writer<std::fs::File>) -> Result<(), ::csv::Error> {
         Err(::csv::Error::from(io::Error::other("the disk is full")))
+    }
+}
+
+/// A problem of the tests: its kind, and its number in the test.
+#[derive(Debug, Error)]
+#[error("problem {1}")]
+struct Problem(&'static str, u32);
+
+impl Counted for Problem {
+    const LOGGED_AS: &'static str = "test problems";
+
+    fn kind(&self) -> &'static str {
+        self.0
+    }
+}
+
+#[test]
+fn problems_are_counted_by_kind_and_logged_with_the_last_of_each_every_so_many_ticks() {
+    let mut problems = ByKind::new(3);
+    let log = fakes::logged(|| {
+        problems.extend([Problem("a", 1), Problem("b", 2), Problem("a", 3)]);
+        assert_eq!(problems.counts(), [("a", 2), ("b", 1)]);
+        problems.tick();
+        problems.tick();
+    });
+    assert_eq!(log, "", "not before the third tick");
+    let log = fakes::logged(|| problems.tick());
+    for line in [
+        "test problems kind=a count=2 error=problem 3",
+        "test problems kind=b count=1 error=problem 2",
+    ] {
+        assert!(log.contains(line), "{line:?} in {log}");
+    }
+    assert_eq!(problems.counts(), []);
+    // The ticks start again from the log.
+    let log = fakes::logged(|| {
+        problems.add(Problem("c", 4));
+        problems.tick();
+        problems.tick();
+    });
+    assert_eq!((log.as_str(), problems.counts()), ("", vec![("c", 1)]));
+}
+
+#[test]
+fn the_problems_left_are_logged_when_the_counts_go() {
+    for (what, problems, expected) in [
+        ("none", vec![], None),
+        (
+            "one",
+            vec![Problem("a", 1)],
+            Some("test problems kind=a count=1 error=problem 1"),
+        ),
+    ] {
+        let log = fakes::logged(|| {
+            let mut counts = ByKind::new(60);
+            counts.extend(problems);
+            drop(counts);
+        });
+        match expected {
+            None => assert_eq!(log, "", "{what}"),
+            Some(line) => assert!(log.contains(line), "{what}: {line:?} in {log}"),
+        }
     }
 }

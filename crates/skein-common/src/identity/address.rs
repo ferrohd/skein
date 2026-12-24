@@ -84,6 +84,34 @@ impl fmt::Display for Ipv4Prefix {
     }
 }
 
+/// An address on an interface with the length of its network's prefix, as `ip address add` takes
+/// it: `10.73.7.1/16`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ipv4Interface {
+    address: Ipv4Addr,
+    network: Ipv4Prefix,
+}
+
+impl Ipv4Interface {
+    /// The address.
+    #[must_use]
+    pub const fn address(self) -> Ipv4Addr {
+        self.address
+    }
+
+    /// The network's prefix length in bits.
+    #[must_use]
+    pub const fn prefix_length(self) -> u8 {
+        self.network.prefix_length()
+    }
+}
+
+impl fmt::Display for Ipv4Interface {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.address, self.prefix_length())
+    }
+}
+
 /// A node's EUD DHCP pool `10.73.N.100–199` (04 §9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DhcpPool {
@@ -120,6 +148,15 @@ impl NodeId {
     #[must_use]
     pub const fn management_ip(self) -> Ipv4Addr {
         self.host(MANAGEMENT_HOST)
+    }
+
+    /// `br0`'s address: the management address in the mesh subnet, `10.73.N.1/16` (04 §7, §9).
+    #[must_use]
+    pub const fn bridge_address(self) -> Ipv4Interface {
+        Ipv4Interface {
+            address: self.management_ip(),
+            network: MESH_SUBNET,
+        }
     }
 
     /// The EUD DHCP pool `10.73.N.100–199` (04 §9).

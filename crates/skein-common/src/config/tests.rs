@@ -506,6 +506,23 @@ fn a_node_toml_error_points_into_the_text_and_keeps_its_cause() {
 }
 
 #[test]
+fn the_nodes_own_reading_of_node_toml_fails_with_the_same_error() {
+    let text = "[node]\nid = 7\nmountng = \"ground\"\n";
+    let assessed = assess_node(Some(text), Some(PASSPHRASE));
+    let Err(ConfigError::Node(error)) = assessed.config() else {
+        panic!("node.toml is unreadable: {:?}", assessed.config().err());
+    };
+    let span = error.span().expect("the parser knows where");
+    assert_eq!(&text[span], "mountng");
+    let config_error = assessed.config().expect_err("unreadable");
+    assert_eq!(config_error.kind(), "node-toml-invalid");
+    // The node.toml error's own text, once, then its cause.
+    assert_eq!(config_error.to_string(), "node.toml is not valid");
+    let cause = std::error::Error::source(config_error).expect("the parser's error");
+    assert!(cause.to_string().contains("mountng"), "{cause}");
+}
+
+#[test]
 fn the_inputs_debug_output_hides_the_passphrase_and_shows_the_rest() {
     let secret = "zebra quartz plinth";
     let content = format!("{secret}\n");
@@ -663,6 +680,20 @@ fn a_running_band_carries_the_mesh_and_the_merged_settings() {
     assert_eq!(config.mounting(), Some(Mounting::Ground));
     assert_eq!(config.mesh_name().map(MeshName::as_str), Some("alpha"));
     assert_eq!(config.node_id().map(NodeId::get), Some(ID));
+}
+
+#[test]
+fn a_band_plans_mac_is_its_mesh_interfaces_of_04_section_9() {
+    let a = provisioned(GROUND);
+    for (band, mac) in [
+        (Band::Mesh24, "02:73:00:07:00:24"),
+        (Band::Mesh5, "02:73:00:07:00:05"),
+    ] {
+        let BandVerdict::Run(plan) = a.band(band) else {
+            panic!("{band} runs")
+        };
+        assert_eq!(plan.mac().to_string(), mac, "{band}");
+    }
 }
 
 #[test]
@@ -825,6 +856,37 @@ fn service_sections_merge_deeply_and_overrides_win() {
     assert_eq!(gateway["nested"]["keep"].as_integer(), Some(1));
     assert_eq!(gateway["nested"]["change"].as_integer(), Some(2));
     assert!(config.section(Section::Ptt).is_none(), "in neither file");
+}
+
+#[test]
+fn tables_merge_key_by_key_and_every_other_value_is_replaced_whole() {
+    for (what, base, overrides, expected) in [
+        ("nothing over nothing", "", "", ""),
+        ("a key kept", "a = 1\n", "", "a = 1\n"),
+        ("a key added", "a = 1\n", "b = 2\n", "a = 1\nb = 2\n"),
+        ("a value replaced", "a = 1\n", "a = 2\n", "a = 2\n"),
+        (
+            "an array replaced",
+            "a = [1, 2]\n",
+            "a = [3]\n",
+            "a = [3]\n",
+        ),
+        (
+            "nested tables merged",
+            "t.keep = 1\nt.change = 1\nt.u.deep = 1\n",
+            "t.change = 2\nt.u.new = 2\n",
+            "t.keep = 1\nt.change = 2\nt.u.deep = 1\nt.u.new = 2\n",
+        ),
+        ("a table over a value", "t = 1\n", "t.a = 2\n", "t.a = 2\n"),
+        ("a value over a table", "t.a = 1\n", "t = 2\n", "t = 2\n"),
+    ] {
+        let table = |text: &str| text.parse::<Table>().expect("test TOML");
+        assert_eq!(
+            merge_tables(table(base), table(overrides)),
+            table(expected),
+            "{what}"
+        );
+    }
 }
 
 #[test]

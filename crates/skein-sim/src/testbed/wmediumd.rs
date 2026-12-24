@@ -149,11 +149,7 @@ ifaces :
                     let address = addresses.get(index).copied();
                     prop_assert!(address.is_some(), "index {} of {}", index, addresses.len());
                     let (_, role) = address.and_then(MacAddress::decode).expect("a Skein MAC");
-                    let expected = match band {
-                        Band::Mesh24 => skein_common::identity::MacRole::Mesh24,
-                        Band::Mesh5 => skein_common::identity::MacRole::Mesh5,
-                    };
-                    prop_assert_eq!(role, expected);
+                    prop_assert_eq!(role.band(), Some(band));
                     seen[index] = seen[index].saturating_add(1);
                 }
             }
