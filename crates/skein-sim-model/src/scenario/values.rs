@@ -7,7 +7,7 @@
 //! The first layer of the scenario: nothing here uses the rest of it.
 
 use std::fmt;
-use std::num::{IntErrorKind, NonZeroU8, ParseIntError};
+use std::num::{IntErrorKind, NonZeroU8, NonZeroU32, ParseIntError};
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
@@ -245,6 +245,42 @@ impl TryFrom<i64> for DatagramSize {
 }
 
 impl fmt::Display for DatagramSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} B", self.0)
+    }
+}
+
+/// A TLS session's response (ADR-126): what the server sends after the request, 1 byte or more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct ResponseSize(NonZeroU32);
+
+/// A response size below 1 byte, or beyond a `u32`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("a response is 1 to {max} bytes, got {0}", max = u32::MAX)]
+pub struct ResponseSizeError(i64);
+
+impl ResponseSize {
+    /// The response's bytes.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl TryFrom<i64> for ResponseSize {
+    type Error = ResponseSizeError;
+
+    fn try_from(n: i64) -> Result<Self, Self::Error> {
+        u32::try_from(n)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .map(Self)
+            .ok_or(ResponseSizeError(n))
+    }
+}
+
+impl fmt::Display for ResponseSize {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} B", self.0)
     }

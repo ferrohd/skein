@@ -12,8 +12,8 @@ use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
 use super::{
-    BulkLoad, Directed, Flow, FlowLength, FlowWindow, NodeSet, PttTiming, Reports, TlsSessions,
-    Traffic,
+    BulkLoad, Directed, Flow, FlowLength, FlowWindow, NodeSet, PttTiming, Reports, Sessions,
+    TlsSessions, Traffic,
 };
 use crate::scenario::events::check::Capabilities;
 use crate::scenario::raw::traffic::{Destination, RawTraffic, RawWindow};
@@ -265,14 +265,18 @@ impl Check<'_> {
                 self.internet(TrafficKind::Internet, i.from, gateways);
                 Traffic::Internet { from: i.from }
             }
-            RawTraffic::TcpTls(s) => Traffic::TcpTls(match s.to {
-                Destination::Node(to) => {
-                    TlsSessions::ToNode(self.directed(TrafficKind::TcpTls, s.from, to)?)
-                }
-                Destination::Internet => {
-                    self.internet(TrafficKind::TcpTls, s.from, gateways);
-                    TlsSessions::ToInternet { from: s.from }
-                }
+            RawTraffic::TcpTls(s) => Traffic::TcpTls(Sessions {
+                to: match s.to {
+                    Destination::Node(to) => {
+                        TlsSessions::ToNode(self.directed(TrafficKind::TcpTls, s.from, to)?)
+                    }
+                    Destination::Internet => {
+                        self.internet(TrafficKind::TcpTls, s.from, gateways);
+                        TlsSessions::ToInternet { from: s.from }
+                    }
+                },
+                every: s.every_s,
+                size: s.size_b,
             }),
             RawTraffic::Probe(p) => {
                 Traffic::Probe(self.directed(TrafficKind::Probe, p.from, p.to)?)

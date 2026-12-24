@@ -56,6 +56,15 @@ fn reports(kind: &str, from: &str) -> String {
     flow(kind, &format!("from = {from}\nevery_s = 30\nsize_b = 578"))
 }
 
+/// A `tcp_tls` flow from `from` to `to`: a session every 5 s, each answered with 16 KiB, one of
+/// RFC 9411's object sizes (ADR-126's references).
+fn tls(from: &str, to: &str) -> String {
+    flow(
+        "tcp_tls",
+        &format!("from = {from}\nto = {to}\nevery_s = 5\nsize_b = 16384"),
+    )
+}
+
 fn ptt(talkers: &str, burst_s: u32, every_s: u32) -> String {
     flow(
         "ptt",
@@ -230,10 +239,7 @@ fn every_impossible_flow_is_reported_at_its_table() {
         // EUD to EUD.
         (
             "bulk and TLS between EUDs",
-            vec![
-                flow("bulk", "from = 1\nto = 3"),
-                flow("tcp_tls", "from = 3\nto = 1"),
-            ],
+            vec![flow("bulk", "from = 1\nto = 3"), tls("3", "1")],
             vec![],
         ),
         (
@@ -248,7 +254,7 @@ fn every_impossible_flow_is_reported_at_its_table() {
         ),
         (
             "TLS from an EUD to itself",
-            vec![flow("tcp_tls", "from = 3\nto = 3")],
+            vec![tls("3", "3")],
             vec![("flow-to-itself", 0)],
         ),
         (
@@ -258,21 +264,18 @@ fn every_impossible_flow_is_reported_at_its_table() {
         ),
         (
             "TLS from a node of a group to itself",
-            vec![flow("tcp_tls", "from = 9\nto = 9")],
+            vec![tls("9", "9")],
             vec![("flow-to-itself", 0), ("not-a-node", 0)],
         ),
         (
             "TLS to a node of a group",
-            vec![flow("tcp_tls", "from = 3\nto = 9")],
+            vec![tls("3", "9")],
             vec![("not-a-node", 0)],
         ),
         // The internet: from an EUD, through a gateway.
         (
             "internet and TLS to the internet from EUDs",
-            vec![
-                flow("internet", "from = 3"),
-                flow("tcp_tls", "from = 1\nto = \"internet\""),
-            ],
+            vec![flow("internet", "from = 3"), tls("1", "\"internet\"")],
             vec![],
         ),
         (
@@ -282,19 +285,52 @@ fn every_impossible_flow_is_reported_at_its_table() {
         ),
         (
             "TLS to the internet from a node without an EUD",
-            vec![flow("tcp_tls", "from = 2\nto = \"internet\"")],
+            vec![tls("2", "\"internet\"")],
             vec![("no-eud", 0)],
         ),
         (
             "TLS to a place that is neither",
-            vec![flow("tcp_tls", "from = 1\nto = \"intranet\"")],
+            vec![tls("1", "\"intranet\"")],
             vec![("toml", 0)],
         ),
         (
-            "TLS to node 0",
-            vec![flow("tcp_tls", "from = 1\nto = 0")],
+            "TLS without its period, TLS without its size",
+            vec![
+                flow("tcp_tls", "from = 1\nto = 3\nsize_b = 16384"),
+                flow("tcp_tls", "from = 1\nto = 3\nevery_s = 5"),
+            ],
             vec![("toml", 0)],
         ),
+        (
+            "TLS every 0 s",
+            vec![flow("tcp_tls", "from = 1\nto = 3\nevery_s = 0\nsize_b = 1")],
+            vec![("toml", 0)],
+        ),
+        (
+            "TLS answered with nothing",
+            vec![flow("tcp_tls", "from = 1\nto = 3\nevery_s = 5\nsize_b = 0")],
+            vec![("toml", 0)],
+        ),
+        (
+            "TLS answered with more than a u32 of bytes",
+            vec![flow(
+                "tcp_tls",
+                "from = 1\nto = 3\nevery_s = 5\nsize_b = 4294967296",
+            )],
+            vec![("toml", 0)],
+        ),
+        (
+            "TLS answered with one byte, and with the most",
+            vec![
+                flow("tcp_tls", "from = 1\nto = 3\nevery_s = 5\nsize_b = 1"),
+                flow(
+                    "tcp_tls",
+                    "from = 3\nto = 1\nevery_s = 5\nsize_b = 4294967295",
+                ),
+            ],
+            vec![],
+        ),
+        ("TLS to node 0", vec![tls("1", "0")], vec![("toml", 0)]),
         // Probe: between EUDs.
         (
             "a probe between EUDs, attached or not",
@@ -473,9 +509,13 @@ fn only_a_subscription_may_name_one_node_at_both_ends() {
         // Node 3, with an EUD and a camera, at both ends (#312).
         let (fields, expected) = match kind {
             TrafficKind::VideoSubscribe => ("node = 3\nsource = 3", vec![]),
-            TrafficKind::Bulk | TrafficKind::TcpTls | TrafficKind::Probe => {
+            TrafficKind::Bulk | TrafficKind::Probe => {
                 ("from = 3\nto = 3", vec![("flow-to-itself", 1)])
             }
+            TrafficKind::TcpTls => (
+                "from = 3\nto = 3\nevery_s = 5\nsize_b = 16384",
+                vec![("flow-to-itself", 1)],
+            ),
             // One node, or a list, which names each node once.
             TrafficKind::Ptt
             | TrafficKind::Cot
@@ -528,10 +568,7 @@ fn internet_traffic_needs_a_gateway_in_the_scenario_or_its_settings() {
             true,
         ),
     ] {
-        for kind in [
-            flow("internet", "from = 1"),
-            flow("tcp_tls", "from = 1\nto = \"internet\""),
-        ] {
+        for kind in [flow("internet", "from = 1"), tls("1", "\"internet\"")] {
             let (text, lines) = with_tables(&base, &[kind]);
             let expected = if refused {
                 vec![("no-gateway", 0)]
@@ -596,7 +633,8 @@ fn every_traffic_kind_is_read_by_its_name_and_printed_with_it() {
             TrafficKind::Cot | TrafficKind::Geochat => "from = [1]\nevery_s = 30\nsize_b = 578",
             TrafficKind::VideoSource => "node = 1",
             TrafficKind::VideoSubscribe => "node = 1\nsource = 2",
-            TrafficKind::Bulk | TrafficKind::TcpTls | TrafficKind::Probe => "from = 1\nto = 2",
+            TrafficKind::Bulk | TrafficKind::Probe => "from = 1\nto = 2",
+            TrafficKind::TcpTls => "from = 1\nto = 2\nevery_s = 5\nsize_b = 16384",
             TrafficKind::Internet => "from = 1",
         };
         // After node 2's video source, which a subscription needs: only checked flows are made.
@@ -676,8 +714,8 @@ fn every_traffic_kind_reads_into_its_flow_in_file_order() {
         flow("video_source", "node = 2"),
         flow("bulk", "from = 3\nto = 1"),
         flow("internet", "from = 3"),
-        flow("tcp_tls", "from = 1\nto = 3"),
-        flow("tcp_tls", "from = 3\nto = \"internet\""),
+        tls("1", "3"),
+        tls("3", "\"internet\""),
         flow(
             "probe",
             "from = 1\nto = 3\nname = \"reroute\"\nstart_s = 20",
@@ -702,8 +740,10 @@ fn every_traffic_kind_reads_into_its_flow_in_file_order() {
             "video-source-5: video_source on node 2",
             "bulk-6: bulk from node 3 to node 1, tcp",
             "internet-7: internet from node 3",
-            "tcp-tls-8: tcp_tls from node 1 to node 3",
-            "tcp-tls-9: tcp_tls from node 3 to the internet",
+            "tcp-tls-8: tcp_tls from node 1 to node 3, a session every 5 s, each answered with \
+             16384 B",
+            "tcp-tls-9: tcp_tls from node 3 to the internet, a session every 5 s, each answered \
+             with 16384 B",
             "reroute: probe from node 1 to node 3, 64 B every 20 ms, from 20 s",
             "bulk-11: bulk from node 1 to node 3, tcp at most 2 Mb/s, for 30 s",
             "bulk-12: bulk from node 3 to node 1, udp 0.5 Mb/s in datagrams of 1200 B, \

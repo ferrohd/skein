@@ -69,3 +69,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-123](0123-profile-structure-in-the-type-alone.md) | The profile type alone checks the structure; `allowedPairs` has one definition | Accepted | 2026-12-24 |
 | [ADR-124](0124-sim-links-at-the-time-of-each-set.md) | The simulator's links: each set at the time it is made, never back to an earlier one | Accepted | 2026-12-24 |
 | [ADR-125](0125-sim-links-across-bands-cut.md) | The simulator's wmediumd configuration cuts every link across bands | Accepted | 2026-12-24 |
+| [ADR-126](0126-sim-tls-sessions-with-rind.md) | TLS sessions in the simulator: RFC 9411 transactions on rustls, with rind as the provider in skein-sim only | Accepted | 2026-12-24 |

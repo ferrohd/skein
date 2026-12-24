@@ -9,7 +9,9 @@ use serde::Deserialize;
 use serde::de::{self, Deserializer, Unexpected, Visitor};
 use skein_common::identity::NodeId;
 
-use crate::scenario::values::{DatagramSize, FlowName, Talkgroup, TrafficKind, Transport};
+use crate::scenario::values::{
+    DatagramSize, FlowName, ResponseSize, Talkgroup, TrafficKind, Transport,
+};
 use crate::units::{PositiveSeconds, Rate, Seconds};
 
 /// A `[[traffic]]` table as serde reads it: the kind, then the fields of that kind. The names are
@@ -154,6 +156,8 @@ pub(crate) struct RawBulk {
     pub(crate) size_b: Option<DatagramSize>,
 }
 
+/// A `tcp_tls` table: its client, its server, how often a session starts and what each response
+/// holds (ADR-126). Both are required: the plan sets neither.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Session {
@@ -162,6 +166,8 @@ pub(crate) struct Session {
     pub(crate) duration_s: Option<PositiveSeconds>,
     pub(crate) from: NodeId,
     pub(crate) to: Destination,
+    pub(crate) every_s: PositiveSeconds,
+    pub(crate) size_b: ResponseSize,
 }
 
 /// Where a TLS session goes, as a scenario writes it.

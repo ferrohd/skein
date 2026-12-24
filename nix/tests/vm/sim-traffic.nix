@@ -63,9 +63,8 @@ let
     duration_s = 20
 
     [[traffic]]
-    kind = "tcp_tls"
-    from = 1
-    to = 4
+    kind = "video_source"
+    node = 4
 
     [[events]]
     at_s = 75

@@ -262,7 +262,7 @@ pub(crate) trait Sockets {
     /// A TCP listener.
     type Listener: Listener<Stream = Self::Stream> + Send + Sync;
     /// A TCP connection.
-    type Stream: AsyncRead + AsyncWrite + Unpin + Send;
+    type Stream: Connection;
 
     /// A UDP socket at `at`.
     fn datagram(
@@ -326,6 +326,13 @@ pub(crate) trait Group {
         &self,
         buffer: &mut [u8],
     ) -> impl Future<Output = io::Result<(usize, Ipv4Addr)>> + Send;
+}
+
+/// A TCP connection of [`Sockets`].
+pub(crate) trait Connection: AsyncRead + AsyncWrite + Unpin + Send {
+    /// The largest segment it sends now (`TCP_MAXSEG`): its MSS less the options each segment
+    /// carries, lowered if path MTU discovery lowered it; `None` if the kernel does not say.
+    fn max_segment(&self) -> Option<u16>;
 }
 
 /// A TCP listener of [`Sockets`].

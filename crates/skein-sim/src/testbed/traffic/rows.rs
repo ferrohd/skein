@@ -13,6 +13,14 @@
 //!   refused (its EUD unplugged) has no row: it was never sent.
 //! - **Stream flows** (TCP `bulk`): `t_s,event,sender,receiver,bytes,reason`: `connected` when a
 //!   connection opens, `received` each second with the bytes of that second, `closed` with why.
+//! - **Session flows** (`tcp_tls`, ADR-126): a row per session when it ends,
+//!   `t_s,sender,receiver,session,outcome,started_s,connect_s,handshake_s,ttfb_s,ttlb_s,bytes,mss`:
+//!   the sender is the client, `session` counts the flow's sessions from 0, `outcome` is
+//!   `completed` or why not ([`SessionOutcome`]). The four times are from the session's start, as
+//!   RFC 9411 times TTFB and TTLB from the SYN: the connection open, the handshake done, the
+//!   response's first byte and its last, each empty if the session never got there. `bytes` is
+//!   the response's that arrived, and `mss` the connection's segment size when the session ended
+//!   (`TCP_MAXSEG`), empty without a connection.
 //!
 //! The flows hand their rows to a writer ([`crate::testbed::csv`]), and ask it each second to write
 //! them out.
@@ -35,6 +43,21 @@ const DATAGRAM_COLUMNS: [&str; 7] = [
 ];
 /// The columns of a stream flow's file.
 const STREAM_COLUMNS: [&str; 6] = ["t_s", "event", "sender", "receiver", "bytes", "reason"];
+/// The columns of a session flow's file.
+const SESSION_COLUMNS: [&str; 12] = [
+    "t_s",
+    "sender",
+    "receiver",
+    "session",
+    "outcome",
+    "started_s",
+    "connect_s",
+    "handshake_s",
+    "ttfb_s",
+    "ttlb_s",
+    "bytes",
+    "mss",
+];
 
 /// What happened to a datagram, with what its row says of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +207,135 @@ impl TextForm for CloseReason {
     const WHAT: &'static str = "close reason";
 }
 
+/// How a TLS session ended (ADR-126). The text form is the `outcome` column's, a stable label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub(super) enum SessionOutcome {
+    /// The whole response arrived, and the server's `close_notify` after it, in time.
+    #[strum(to_string = "completed")]
+    Completed,
+    /// The connection did not open in time.
+    #[strum(to_string = "connect-timeout")]
+    ConnectTimeout,
+    /// The handshake did not end in time.
+    #[strum(to_string = "handshake-timeout")]
+    HandshakeTimeout,
+    /// The request or the response did not get through in time.
+    #[strum(to_string = "transfer-timeout")]
+    TransferTimeout,
+    /// The server's certificate was refused.
+    #[strum(to_string = "bad-certificate")]
+    BadCertificate,
+    /// The server sent an alert.
+    #[strum(to_string = "tls-alert")]
+    TlsAlert,
+    /// Any other TLS failure.
+    #[strum(to_string = "tls-error")]
+    TlsError,
+    /// The connection closed without the server's `close_notify`.
+    #[strum(to_string = "truncated")]
+    Truncated,
+    /// The response ended cleanly at another length than the flow's.
+    #[strum(to_string = "wrong-length")]
+    WrongLength,
+    /// [`std::io::ErrorKind::ConnectionRefused`].
+    #[strum(to_string = "refused")]
+    Refused,
+    /// [`std::io::ErrorKind::ConnectionReset`].
+    #[strum(to_string = "reset")]
+    Reset,
+    /// [`std::io::ErrorKind::ConnectionAborted`].
+    #[strum(to_string = "aborted")]
+    Aborted,
+    /// [`std::io::ErrorKind::BrokenPipe`].
+    #[strum(to_string = "broken-pipe")]
+    BrokenPipe,
+    /// [`std::io::ErrorKind::HostUnreachable`].
+    #[strum(to_string = "host-unreachable")]
+    HostUnreachable,
+    /// [`std::io::ErrorKind::NetworkUnreachable`].
+    #[strum(to_string = "network-unreachable")]
+    NetworkUnreachable,
+    /// Any other kind of failure.
+    #[strum(to_string = "io-error")]
+    IoError,
+}
+
+impl TextForm for SessionOutcome {
+    const WHAT: &'static str = "session outcome";
+}
+
+/// How far a session got, with when it got there, from its start: each step implies the ones
+/// before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Progress {
+    /// No connection opened.
+    Connecting,
+    /// The connection opened, `connect` after the start.
+    Connected {
+        /// When the connection opened.
+        connect: Duration,
+    },
+    /// The handshake ended too.
+    Handshaken {
+        /// When the connection opened.
+        connect: Duration,
+        /// When the handshake ended.
+        handshake: Duration,
+    },
+    /// Some of the response arrived too.
+    Answered {
+        /// When the connection opened.
+        connect: Duration,
+        /// When the handshake ended.
+        handshake: Duration,
+        /// When its first byte arrived: the TTFB of RFC 9411.
+        first_byte: Duration,
+        /// When its last byte arrived: the TTLB.
+        last_byte: Duration,
+    },
+}
+
+impl Progress {
+    /// The four times of a row, each `None` if the session did not get there.
+    const fn times(self) -> [Option<Duration>; 4] {
+        match self {
+            Self::Connecting => [None; 4],
+            Self::Connected { connect } => [Some(connect), None, None, None],
+            Self::Handshaken { connect, handshake } => [Some(connect), Some(handshake), None, None],
+            Self::Answered {
+                connect,
+                handshake,
+                first_byte,
+                last_byte,
+            } => [
+                Some(connect),
+                Some(handshake),
+                Some(first_byte),
+                Some(last_byte),
+            ],
+        }
+    }
+}
+
+/// A session as its row says it: its number, how it ended and how far it got, when it started,
+/// the response's bytes that arrived and the connection's segment size at the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Session {
+    /// Its number in the flow, from 0.
+    pub(super) number: u32,
+    /// How it ended.
+    pub(super) outcome: SessionOutcome,
+    /// When it started, from the run's t = 0.
+    pub(super) started: Duration,
+    /// How far it got.
+    pub(super) progress: Progress,
+    /// The response's bytes that arrived.
+    pub(super) bytes: u64,
+    /// The connection's segment size at the end, if it had a connection.
+    pub(super) mss: Option<u16>,
+}
+
 /// A row of a flow's file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Row {
@@ -211,6 +363,17 @@ pub(super) enum Row {
         /// The receiving node.
         receiver: NodeId,
     },
+    /// Of a session flow: a session that ended.
+    Session {
+        /// When it ended, from the run's t = 0.
+        t: Duration,
+        /// The client's node.
+        sender: NodeId,
+        /// The server's node.
+        receiver: NodeId,
+        /// The session.
+        session: Session,
+    },
 }
 
 /// A datagram flow's row as it is written.
@@ -234,6 +397,23 @@ struct StreamRecord {
     receiver: u8,
     bytes: Option<u64>,
     reason: Option<&'static str>,
+}
+
+/// A session flow's row as it is written.
+#[derive(Debug, Serialize)]
+struct SessionRecord {
+    t_s: RunTime,
+    sender: u8,
+    receiver: u8,
+    session: u32,
+    outcome: &'static str,
+    started_s: RunTime,
+    connect_s: Option<RunTime>,
+    handshake_s: Option<RunTime>,
+    ttfb_s: Option<RunTime>,
+    ttlb_s: Option<RunTime>,
+    bytes: u64,
+    mss: Option<u16>,
 }
 
 /// The flows' end of the channel to their files' writer.
@@ -280,6 +460,29 @@ impl Record for Row {
                     reason,
                 })
             }
+            Self::Session {
+                t,
+                sender,
+                receiver,
+                session,
+            } => {
+                let [connected, handshaken, first_byte, last_byte] =
+                    session.progress.times().map(|time| time.map(RunTime));
+                csv.serialize(SessionRecord {
+                    t_s: RunTime(t),
+                    sender: sender.get(),
+                    receiver: receiver.get(),
+                    session: session.number,
+                    outcome: session.outcome.into(),
+                    started_s: RunTime(session.started),
+                    connect_s: connected,
+                    handshake_s: handshaken,
+                    ttfb_s: first_byte,
+                    ttlb_s: last_byte,
+                    bytes: session.bytes,
+                    mss: session.mss,
+                })
+            }
         }
     }
 }
@@ -295,6 +498,7 @@ pub(super) fn start(dir: &Path, flows: &[FlowPlan]) -> Result<(Rows, Writer), Cs
                 columns: match measure {
                     Measure::Datagrams => &DATAGRAM_COLUMNS,
                     Measure::Stream => &STREAM_COLUMNS,
+                    Measure::Sessions => &SESSION_COLUMNS,
                 },
             })
         })

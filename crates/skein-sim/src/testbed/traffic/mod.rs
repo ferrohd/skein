@@ -27,6 +27,8 @@
 //!   IGMP, reading what reaches it (`multicast`).
 //! - **`ptt`:** the talkers take turns in their order, one a period, each turn a burst of RTP
 //!   frames from the talker's node to the talkgroup (`multicast`); every node of the run receives.
+//! - **`tcp_tls` between EUDs:** a TLS 1.3 session every period, each a full handshake, a request
+//!   and a response of the flow's size, with the period to complete in (`sessions`, `tls`).
 //! - **Other kinds** are placeholders until their task: each logs when its window opens.
 //!
 //! [`ThreadedTraffic`] runs the flows on a thread of their own with a runtime of its own, so a busy
@@ -50,7 +52,7 @@ use skein_common::identity::NodeId;
 use skein_sim_model::ids::Seed;
 use skein_sim_model::scenario::{
     BulkLoad, Flow, FlowName, Igmp, PROBE_INTERVAL, PROBE_SIZE, PttTiming, Reports, RtpStart,
-    TlsSessions, Traffic as Kind, TrafficKind, report_phase, rtp_start,
+    Sessions, TlsSessions, Traffic as Kind, TrafficKind, report_phase, rtp_start,
 };
 use skein_sim_model::units::Rate;
 use thiserror::Error;
@@ -65,6 +67,8 @@ use self::multicast::{
 use self::packet::Header;
 use self::rows::{CloseReason, DatagramEvent, Destination, Row, Rows, StreamEvent};
 use self::schedule::Schedule;
+use self::sessions::SessionsJob;
+use self::tls::TlsSetupError;
 use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
 use super::plan::{Netns, eud_address};
@@ -76,7 +80,9 @@ mod multicast;
 mod packet;
 mod rows;
 mod schedule;
+mod sessions;
 mod sockets;
+mod tls;
 
 pub(crate) use multicast::{Marking, Membership};
 pub(crate) use sockets::NetnsSockets;
@@ -164,6 +170,8 @@ enum Measure {
     Datagrams,
     /// Connections and the bytes of each second.
     Stream,
+    /// A row per TLS session.
+    Sessions,
 }
 
 /// What a run's flows need of the run besides themselves: its length, its seed, which they draw
@@ -260,6 +268,8 @@ enum Job {
     Reports(GroupReports),
     /// `ptt`.
     Talk(Talks),
+    /// `tcp_tls` between two EUDs.
+    Sessions(SessionsJob),
     /// Not generated yet: the task that adds it.
     Placeholder {
         kind: TrafficKind,
@@ -324,6 +334,7 @@ impl FlowPlan {
         match self.job {
             Job::Datagrams { .. } | Job::Reports(_) | Job::Talk(_) => Some(Measure::Datagrams),
             Job::Stream { .. } => Some(Measure::Stream),
+            Job::Sessions(_) => Some(Measure::Sessions),
             Job::Placeholder { .. } => None,
         }
     }
@@ -379,11 +390,25 @@ impl Job {
                 to: directed.receiver(),
                 cap,
             },
-            Kind::TcpTls(TlsSessions::ToNode(_)) => placeholder("S2.10c"),
-            Kind::TcpTls(TlsSessions::ToInternet { .. }) | Kind::Internet { .. } => {
-                placeholder("S6.02")
+            Kind::TcpTls(sessions) => {
+                Self::sessions(sessions).unwrap_or_else(|| placeholder("S6.02"))
             }
+            Kind::Internet { .. } => placeholder("S6.02"),
             Kind::VideoSource { .. } | Kind::VideoSubscribe { .. } => placeholder("A3"),
+        }
+    }
+
+    /// The sessions of a `tcp_tls` flow between two EUDs; `None` for one to the internet, which
+    /// S6.02 adds.
+    const fn sessions(sessions: Sessions) -> Option<Self> {
+        match sessions.to() {
+            TlsSessions::ToNode(directed) => Some(Self::Sessions(SessionsJob {
+                from: directed.sender(),
+                to: directed.receiver(),
+                every: sessions.every(),
+                size: sessions.size().get(),
+            })),
+            TlsSessions::ToInternet { .. } => None,
         }
     }
 
@@ -483,6 +508,7 @@ async fn run<S: Sockets>(
         }
         Job::Reports(ref job) => reports(flow, job, sockets, rows, start).await,
         Job::Talk(ref job) => talk(flow, job, sockets, rows, start).await,
+        Job::Sessions(job) => sessions::sessions(flow, job, sockets, rows, start).await,
         Job::Placeholder { kind, until } => {
             info!(flow = %flow.name, %kind, %until, "traffic placeholder: not generated yet");
             future::pending().await
@@ -1220,6 +1246,9 @@ pub enum TrafficError {
         #[source]
         source: io::Error,
     },
+    /// A session flow's certificates or configurations could not be made.
+    #[error("a session flow's TLS")]
+    Tls(#[source] TlsSetupError),
     /// The rows' writer stopped; its own error, once known, replaces this.
     #[error("the rows' writer stopped")]
     WriterGone,
@@ -1255,6 +1284,7 @@ impl TrafficError {
             Self::Socket(e) => e.kind(),
             Self::Receive { .. } => "flow-receive-failed",
             Self::Accept { .. } => "flow-accept-failed",
+            Self::Tls(e) => e.kind(),
             Self::WriterGone => "rows-writer-gone",
             Self::Rows(e) => e.kind(),
             Self::Output(e) => e.kind(),

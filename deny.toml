@@ -36,6 +36,20 @@ ignore = true
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
+# ADR-126: rind (pre-1.0, AI-written, not audited) carries skein-sim's TLS test traffic, whose keys protect nothing,
+# and nothing else: only skein-sim may depend on its adapters, and only they on rind itself.
+deny = [
+  { crate = "rind-rustls", wrappers = [
+    "skein-sim",
+  ], reason = "ADR-126: rind only in skein-sim" },
+  { crate = "rind-rcgen", wrappers = [
+    "skein-sim",
+  ], reason = "ADR-126: rind only in skein-sim" },
+  { crate = "rind", wrappers = [
+    "rind-rustls",
+    "rind-rcgen",
+  ], reason = "ADR-126: rind only through its adapters" },
+]
 
 [sources]
 unknown-registry = "deny"

@@ -42,7 +42,7 @@ fn rows_of(played: &Played, flow: usize) -> Vec<DatagramRow> {
                 seq,
                 bytes,
             } => Some((t, event, sender, seq, bytes)),
-            Row::Stream { .. } => None,
+            Row::Stream { .. } | Row::Session { .. } => None,
         })
         .collect()
 }

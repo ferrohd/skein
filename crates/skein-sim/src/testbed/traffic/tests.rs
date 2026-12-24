@@ -96,7 +96,7 @@ fn datagrams(
                 bytes,
                 ..
             } if event.kind() == wanted => Some((t, seq, bytes, event)),
-            Row::Datagram { .. } | Row::Stream { .. } => None,
+            Row::Datagram { .. } | Row::Stream { .. } | Row::Session { .. } => None,
         })
         .collect()
 }
@@ -108,7 +108,7 @@ fn streams(played: &Played) -> Vec<(Duration, StreamEvent)> {
         .iter()
         .filter_map(|(_, row)| match *row {
             Row::Stream { t, event, .. } => Some((t, event)),
-            Row::Datagram { .. } => None,
+            Row::Datagram { .. } | Row::Session { .. } => None,
         })
         .collect()
 }
@@ -161,7 +161,7 @@ async fn a_probe_sends_50_datagrams_a_second_in_its_window_and_each_arrives_with
         .iter()
         .filter_map(|(_, row)| match *row {
             Row::Datagram { sender, event, .. } => Some((sender, event.receiver())),
-            Row::Stream { .. } => None,
+            Row::Stream { .. } | Row::Session { .. } => None,
         })
         .collect();
     assert!(
@@ -374,8 +374,8 @@ async fn the_rows_are_written_out_each_second_whatever_runs() {
 #[tokio::test(start_paused = true)]
 async fn placeholders_make_no_socket_and_write_no_row() {
     let net = FakeNet::new(NET_RATE);
-    let traffic = "[[traffic]]\nkind = \"tcp_tls\"\nfrom = 1\nto = 4\n\
-         [[traffic]]\nkind = \"video_source\"\nnode = 4\n";
+    let traffic = "[[traffic]]\nkind = \"video_source\"\nnode = 4\n\
+         [[traffic]]\nkind = \"video_subscribe\"\nnode = 1\nsource = 4\n";
     let played = play_for(traffic, &net, secs(5.0)).await;
     assert_eq!((played.rows, net.made()), (vec![], vec![]));
     let measures: Vec<Option<Measure>> = plans(traffic).iter().map(FlowPlan::measure).collect();
@@ -393,7 +393,11 @@ async fn a_subscription_to_the_viewers_own_node_plays_as_the_video_placeholder()
         .iter()
         .map(|plan| match plan.job {
             Job::Placeholder { kind, until } => Some((kind, until)),
-            Job::Datagrams { .. } | Job::Stream { .. } | Job::Reports(_) | Job::Talk(_) => None,
+            Job::Datagrams { .. }
+            | Job::Stream { .. }
+            | Job::Reports(_)
+            | Job::Talk(_)
+            | Job::Sessions(_) => None,
         })
         .collect();
     assert_eq!(
