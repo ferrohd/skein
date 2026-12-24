@@ -14,7 +14,7 @@ use toml::Spanned;
 
 use super::model::{Eud, GroupCount, Placement};
 use super::settings::Settings;
-use super::values::{NodeCount, ScenarioName};
+use super::values::{NodeCount, RouteFile, ScenarioName};
 use crate::geo::{Area, GeoPoint, Point};
 use crate::ids::Seed;
 use crate::propagation::PropagationModel;
@@ -88,7 +88,7 @@ pub(super) enum Trajectory {
     /// Driving a GeoJSON route, resolved against the scenario file's directory, with the antenna at
     /// `height_m` all along.
     Route {
-        file: String,
+        file: RouteFile,
         speed_kmh: Speed,
         #[serde(default = "zero_seconds")]
         offset_s: Seconds,

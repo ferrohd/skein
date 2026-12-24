@@ -3,6 +3,9 @@
 
 //! Tests of a run's directory.
 
+use std::fmt::Write as _;
+
+use skein_sim_model::examples;
 use skein_sim_model::scenario::Scenario;
 
 use super::*;
@@ -11,12 +14,57 @@ const SCENARIO: &str = "name = \"two-nodes\"\nduration_s = 90\nseed = 7\n\
     [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
     [[nodes]]\nid = 4\ntrajectory = { kind = \"static\", pos = [100.0, 0.0], height_m = 1.5 }\n";
 
-/// A scenario file in `dir`, and its run.
-fn scenario(dir: &Path) -> (PathBuf, Run) {
+/// A route east from `geo_origin`, with CRLFs and no final newline, which a copy must keep.
+const EAST: &str =
+    "{\"type\": \"LineString\",\r\n  \"coordinates\": [[12.4964, 41.9028], [12.5, 41.9028]]}";
+
+/// A scenario file in `dir`, loaded, and its run.
+fn scenario(dir: &Path) -> (Scenario, Run) {
     let file = dir.join("two-nodes.toml");
     fs::write(&file, SCENARIO).expect("the scenario");
-    let run = Scenario::load(&file).expect("valid").default_run();
-    (file, run)
+    let scenario = Scenario::load(&file).expect("valid");
+    let run = scenario.default_run();
+    (scenario, run)
+}
+
+/// The text of a scenario in which node n drives the route file `files[n - 1]`.
+fn route_scenario_text(files: &[&str]) -> String {
+    let mut text = "name = \"routes\"\nduration_s = 60\nseed = 1\n\
+                    geo_origin = { lat_deg = 41.9028, lon_deg = 12.4964 }\n"
+        .to_owned();
+    for (n, file) in (1_u8..).zip(files) {
+        write!(
+            text,
+            "[[nodes]]\nid = {n}\n\
+             trajectory = {{ kind = \"route\", file = \"{file}\", speed_kmh = 60, height_m = 1.5 }}\n"
+        )
+        .expect("written");
+    }
+    text
+}
+
+/// Writes `text` at `path`, with its parents.
+fn put(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().expect("a parent")).expect("its parents");
+    fs::write(path, text).expect("written");
+}
+
+/// Every file under `dir`, by its path within it, in order.
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_owned()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).expect("a directory") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                found.push(path.strip_prefix(dir).expect("within").to_owned());
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 fn record(dir: &RunDir) -> RunRecord {
@@ -27,8 +75,8 @@ fn record(dir: &RunDir) -> RunRecord {
 #[test]
 fn a_run_directory_holds_the_scenario_its_record_and_an_empty_flows_directory() {
     let tmp = tempfile::tempdir().expect("a directory");
-    let (file, run) = scenario(tmp.path());
-    let dir = RunDir::create(tmp.path().join("runs/two-nodes/1"), &file, &run).expect("made");
+    let (scenario, run) = scenario(tmp.path());
+    let dir = RunDir::create(tmp.path().join("runs/two-nodes/1"), &scenario, &run).expect("made");
     assert_eq!(
         fs::read_to_string(dir.path().join(SCENARIO_TOML)).expect("the copy"),
         SCENARIO
@@ -53,10 +101,116 @@ fn a_run_directory_holds_the_scenario_its_record_and_an_empty_flows_directory() 
 }
 
 #[test]
+fn the_scenario_as_run_is_the_text_loaded_even_if_its_file_changed_since() {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let (scenario, run) = scenario(tmp.path());
+    fs::write(
+        tmp.path().join("two-nodes.toml"),
+        SCENARIO.replace("seed = 7", "seed = 8"),
+    )
+    .expect("edited after loading");
+    let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
+    assert_eq!(
+        fs::read(dir.path().join(SCENARIO_TOML)).expect("the scenario as run"),
+        SCENARIO.as_bytes()
+    );
+}
+
+#[test]
+fn a_route_scenarios_directory_holds_its_routes_as_read_where_the_scenario_names_them() {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let convoy = fs::read_to_string(examples::dir().join("routes/convoy.geojson"))
+        .expect("the example route");
+    let source = tmp.path().join("scenarios");
+    // Nodes 1 and 2 name one file in two ways.
+    let text = route_scenario_text(&[
+        "routes/convoy.geojson",
+        "./routes//convoy.geojson",
+        "east.geojson",
+    ]);
+    put(&source.join("convoy.toml"), &text);
+    put(&source.join("routes/convoy.geojson"), &convoy);
+    put(&source.join("east.geojson"), EAST);
+    let scenario = Scenario::load(&source.join("convoy.toml")).expect("valid");
+    for file in ["convoy.toml", "routes/convoy.geojson", "east.geojson"] {
+        fs::write(source.join(file), "edited after loading").expect("edited");
+    }
+
+    let dir =
+        RunDir::create(tmp.path().join("run"), &scenario, &scenario.default_run()).expect("made");
+    assert_eq!(
+        files(dir.path()),
+        [
+            "east.geojson",
+            "routes/convoy.geojson",
+            "run.toml",
+            "scenario.toml"
+        ]
+        .map(PathBuf::from)
+    );
+    for (file, expected) in [
+        (SCENARIO_TOML, text.as_str()),
+        ("routes/convoy.geojson", &convoy),
+        ("east.geojson", EAST),
+    ] {
+        assert_eq!(
+            fs::read(dir.path().join(file)).expect("a copy"),
+            expected.as_bytes(),
+            "{file}"
+        );
+    }
+    // The directory is the scenario, whole: it runs again from there.
+    let again = Scenario::load(&dir.path().join(SCENARIO_TOML)).expect("valid");
+    assert!(
+        again.routes().eq(scenario.routes()),
+        "the same route files, as read"
+    );
+}
+
+#[test]
+fn a_route_file_at_one_of_the_directorys_own_names_is_refused_before_anything_is_made() {
+    for (file, own) in [
+        ("scenario.toml", Some(SCENARIO_TOML)),
+        ("run.toml", Some(RUN_TOML)),
+        ("run.toml.new", Some(RUN_TOML_ASIDE)),
+        ("flows/convoy.geojson", Some(FLOWS)),
+        ("metrics/convoy.geojson", Some(METRICS)),
+        ("events.csv", Some(EVENTS)),
+        ("events.csv.geojson", None),
+        ("flows.geojson", None),
+        ("routes/flows/convoy.geojson", None),
+    ] {
+        let tmp = tempfile::tempdir().expect("a directory");
+        let source = tmp.path().join("scenarios");
+        put(&source.join("s.toml"), &route_scenario_text(&[file]));
+        put(&source.join(file), EAST);
+        let scenario = Scenario::load(&source.join("s.toml")).expect("valid");
+        let path = tmp.path().join("run");
+        let made = RunDir::create(path.clone(), &scenario, &scenario.default_run());
+        if let Some(own) = own {
+            assert!(
+                matches!(&made, Err(e @ OutputError::RouteAtOwnName { file: f, own: o })
+                    if f.as_path() == Path::new(file) && *o == own
+                        && e.kind() == "output-route-at-own-name"),
+                "{file}: {made:?}"
+            );
+            assert!(!path.exists(), "{file}: nothing made");
+        } else {
+            let dir = made.unwrap_or_else(|e| panic!("{file}: {e}"));
+            assert_eq!(
+                fs::read_to_string(dir.path().join(file)).expect("the copy"),
+                EAST,
+                "{file}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_start_and_the_ending_are_added_to_the_record_and_nothing_is_left_aside() {
     let tmp = tempfile::tempdir().expect("a directory");
-    let (file, run) = scenario(tmp.path());
-    let dir = RunDir::create(tmp.path().join("run"), &file, &run).expect("made");
+    let (scenario, run) = scenario(tmp.path());
+    let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
     let start: Timestamp = "2026-12-22T18:30:05.25Z".parse().expect("a time");
     dir.record_start(start).expect("recorded");
     dir.record_end(RunEnding::Elapsed).expect("recorded");
@@ -89,11 +243,11 @@ fn the_start_and_the_ending_are_added_to_the_record_and_nothing_is_left_aside() 
 #[test]
 fn a_directory_that_holds_anything_is_refused_and_an_empty_one_is_taken() {
     let tmp = tempfile::tempdir().expect("a directory");
-    let (file, run) = scenario(tmp.path());
+    let (scenario, run) = scenario(tmp.path());
     let taken = tmp.path().join("taken");
     fs::create_dir(&taken).expect("made");
     fs::write(taken.join("notes.txt"), "mine").expect("written");
-    let refused = RunDir::create(taken.clone(), &file, &run);
+    let refused = RunDir::create(taken.clone(), &scenario, &run);
     assert!(
         matches!(&refused, Err(e @ OutputError::NotEmpty(p)) if *p == taken && e.kind() == "output-not-empty"),
         "{refused:?}"
@@ -104,7 +258,7 @@ fn a_directory_that_holds_anything_is_refused_and_an_empty_one_is_taken() {
     );
     let empty = tmp.path().join("empty");
     fs::create_dir(&empty).expect("made");
-    assert!(RunDir::create(empty, &file, &run).is_ok());
+    assert!(RunDir::create(empty, &scenario, &run).is_ok());
 }
 
 #[test]
@@ -130,8 +284,8 @@ fn an_ending_is_recorded_as_elapsed_stopped_or_the_failures_kind() {
         (RunEnding::Failed("medium-stopped"), "medium-stopped"),
     ] {
         let tmp = tempfile::tempdir().expect("a directory");
-        let (file, run) = scenario(tmp.path());
-        let dir = RunDir::create(tmp.path().join("run"), &file, &run).expect("made");
+        let (scenario, run) = scenario(tmp.path());
+        let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
         dir.record_end(ending).expect("recorded");
         assert_eq!(record(&dir).ending.as_deref(), Some(text), "{ending:?}");
     }

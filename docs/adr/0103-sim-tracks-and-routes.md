@@ -1,4 +1,4 @@
-# ADR-103 Mobility: every trajectory is a track; GeoJSON routes on the scenario's `geo_origin`
+# ADR-103 Mobility: every trajectory is a track; GeoJSON routes on the scenario's `geo_origin` **[Amended by ADR-120: item 4, a route's file within the scenario's directory]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-21

@@ -125,6 +125,28 @@ fn each_node_runs_the_bands_its_settings_allow() {
 }
 
 #[test]
+fn a_loaded_scenario_keeps_its_file_and_its_route_files_as_read() {
+    let path = example("gateway-failover");
+    let scenario = Scenario::load(&path).expect("valid");
+    assert_eq!(
+        scenario.source(),
+        fs::read_to_string(&path).expect("the scenario")
+    );
+    let routes: Vec<(PathBuf, String)> = scenario
+        .routes()
+        .map(|(file, text)| (file.as_path().to_owned(), text.to_owned()))
+        .collect();
+    let convoy = Path::new("routes/convoy.geojson");
+    assert_eq!(
+        routes,
+        [(
+            convoy.to_owned(),
+            fs::read_to_string(examples::dir().join(convoy)).expect("the route")
+        )]
+    );
+}
+
+#[test]
 fn a_missing_route_file_is_reported_at_its_trajectory() {
     let path = scenario_file(
         "missing-route",

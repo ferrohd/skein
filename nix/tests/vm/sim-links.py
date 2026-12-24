@@ -112,6 +112,13 @@ with subtest("a run reads each running radio's card_max, sets every link, then b
     assert re.search(r"links set links=8\b", journal), journal
     assert journal.index("links set") < journal.index("testbed up"), journal
 
+with subtest("the run's directory holds the scenario as it was loaded and its route file"):
+    (run,) = machine.succeed("ls /var/lib/skein-sim/runs/sim-links").split()
+    run = f"/var/lib/skein-sim/runs/sim-links/{run}"
+    directory = params["scenario"].removesuffix("/scenario.toml")
+    machine.succeed(f"cmp {params['scenario']} {run}/scenario.toml")
+    machine.succeed(f"cmp {directory}/route.geojson {run}/route.geojson")
+
 with subtest("nodes 1 and 4 hear each other on mesh24 at the budget's signal"):
     for sender, receiver in ((4, 1), (1, 4)):
         expected = budget_snr("mesh24", sender, receiver) + NOISE_LEVEL_DBM

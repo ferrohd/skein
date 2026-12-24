@@ -408,9 +408,9 @@ How the parts fit (ADR-091, ADR-092):
   - further propagation models: S2.07;
   - obstacles: with the first scenario that needs them.
 
-Trajectory kinds: `static`; `route` (ADR-103), one GeoJSON LineString in the route file (resolved against the
-scenario's directory), driven at `speed_kmh` from `offset_s` with the antenna at `height_m`, and stopping at its last
-point; and `random_waypoint` (ADR-104), from `pos` at `height_m`, with destinations in `area`
+Trajectory kinds: `static`; `route` (ADR-103), one GeoJSON LineString in the route file (a path within the scenario's
+directory: relative, without `..`), driven at `speed_kmh` from `offset_s` with the antenna at `height_m`, and stopping
+at its last point; and `random_waypoint` (ADR-104), from `pos` at `height_m`, with destinations in `area`
 (`{ min = [x, y], max = [x, y] }`, each side at least 1 m), `speed_kmh = [low, high]` and `pause_s = [low, high]`.
 
 Events (ADR-092, ADR-107):
@@ -453,7 +453,11 @@ per assertion, flake revision and `fast_repair` setting, Markdown report with pl
 
 On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`, by default
 `/var/lib/skein-sim/runs/<scenario>/<UTC time to the millisecond>/`, which must not hold anything.
-- **`scenario.toml`:** the scenario as run.
+- **`scenario.toml`:** the scenario as run: the text skein-sim loaded, whatever its file holds later.
+- **Its route files:** each GeoJSON file the scenario names, as it was read, at its path within the scenario's
+  directory, so the scenario runs again from the run's directory. A route file at one of the run's own names
+  (`scenario.toml`, `run.toml`, `run.toml.new`, `flows`, `metrics`, `events.csv`) or under one is refused before the
+  directory is made.
 - **`run.toml`:** the scenario, seed, node count, duration and skein-sim's version, then the run's t = 0 (UTC) and how
   it ended.
 - **`flows/<name>.csv`:** what each flow measured, times in seconds from t = 0 to the microsecond.

@@ -8,6 +8,7 @@
 
 use std::fmt;
 use std::num::{IntErrorKind, NonZeroU8, ParseIntError};
+use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -300,6 +301,56 @@ impl fmt::Display for FlowName {
     }
 }
 
+/// A route file's path within the scenario's directory, which it is resolved against (08 §2.4,
+/// ADR-103): one or more names, neither absolute nor with `..`, so that a directory joined with it
+/// holds it. A run's directory keeps the file there (08 §2.6). Without the `.` components it was
+/// written with: `./routes/convoy.geojson` is `routes/convoy.geojson`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct RouteFile(PathBuf);
+
+/// A route file's path that is absolute, has `..`, or names no file.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "a route file is a path within the scenario's directory: relative, without `..`, got {0:?}"
+)]
+pub struct RouteFileError(String);
+
+impl RouteFile {
+    /// The path, relative.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for RouteFile {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for RouteFile {
+    type Error = RouteFileError;
+
+    fn try_from(file: String) -> Result<Self, Self::Error> {
+        let mut path = PathBuf::new();
+        for component in Path::new(&file).components() {
+            match component {
+                Component::Normal(name) => path.push(name),
+                Component::CurDir => {}
+                Component::Prefix(_) | Component::RootDir | Component::ParentDir => {
+                    return Err(RouteFileError(file));
+                }
+            }
+        }
+        if path.as_os_str().is_empty() {
+            return Err(RouteFileError(file));
+        }
+        Ok(Self(path))
+    }
+}
+
 /// The transport of a bulk flow. The text form is its name in a scenario file
 /// (`protocol = "…"`).
 #[derive(
@@ -410,6 +461,42 @@ mod tests {
         let longest = "a".repeat(NAME_MAX_BYTES);
         assert!(ScenarioName::try_from(longest.clone()).is_ok());
         assert!(ScenarioName::try_from(longest + "a").is_err());
+    }
+
+    #[test]
+    fn a_route_file_is_a_path_within_the_scenarios_directory() {
+        for (file, kept) in [
+            ("routes/convoy.geojson", Some("routes/convoy.geojson")),
+            ("route.geojson", Some("route.geojson")),
+            ("./routes//convoy.geojson", Some("routes/convoy.geojson")),
+            ("routes/./convoy.geojson", Some("routes/convoy.geojson")),
+            ("routes/", Some("routes")),
+            ("..geojson", Some("..geojson")),
+            ("/srv/routes/convoy.geojson", None),
+            ("//convoy.geojson", None),
+            ("../convoy.geojson", None),
+            ("routes/../convoy.geojson", None),
+            ("routes/..", None),
+            ("", None),
+            (".", None),
+            ("./", None),
+        ] {
+            let route = RouteFile::try_from(file.to_owned());
+            assert_eq!(
+                route.as_ref().ok().map(RouteFile::as_path),
+                kept.map(Path::new),
+                "{file:?}"
+            );
+            if let Err(error) = route {
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "a route file is a path within the scenario's directory: relative, \
+                         without `..`, got {file:?}"
+                    )
+                );
+            }
+        }
     }
 
     #[test]

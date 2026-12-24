@@ -4,10 +4,11 @@
 //! Reading a scenario file: the TOML parser, then the checks across values (08 §2.4, ADR-091).
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fs;
 use std::io;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
@@ -21,7 +22,7 @@ use super::model::{GroupCount, Mobility, Placement, Route, Trajectory};
 use super::report::LoadError;
 use super::settings::{self, NodeSettings, Settings};
 use super::traffic::check::{Gateways, check_traffic};
-use super::values::NodeCount;
+use super::values::{NodeCount, RouteFile};
 use super::{Group, NodeSpec, Problem, ProblemKind, Scenario, ScenarioError, Size, raw, run};
 use crate::geo::{LocalFrame, Point, Position};
 use crate::ids::Seed;
@@ -30,7 +31,7 @@ use crate::propagation::{Bands, Propagation};
 use crate::units::Height;
 
 impl Scenario {
-    /// Reads and checks the scenario file at `path`, and the route files it names.
+    /// Reads and checks the scenario file at `path`, and the route files it names, each once.
     ///
     /// # Errors
     /// [`LoadError`] when the file cannot be read or is not a valid scenario; a route file that
@@ -45,8 +46,8 @@ impl Scenario {
             .map_err(|error| LoadError::invalid(path, text, error))
     }
 
-    /// Checks a scenario's text. Route files are resolved against `dir`, the scenario's directory,
-    /// and read with `read`.
+    /// Checks a scenario's text, and keeps it. Route files are resolved against `dir`, the
+    /// scenario's directory, and read with `read`, each once; the scenario keeps their text too.
     ///
     /// # Errors
     /// [`ScenarioError`] when the text is not a valid scenario.
@@ -59,16 +60,16 @@ impl Scenario {
         let mut problems = Vec::new();
         let frame = raw.geo_origin.map(LocalFrame::new);
         let duration: Duration = raw.duration_s.into();
+        let mut routes = RouteFiles::new(dir, read);
         let nodes = explicit_nodes(
             raw.nodes,
             &raw.settings,
             Context {
-                dir,
                 frame: frame.as_ref(),
                 seed: raw.seed,
                 duration,
             },
-            read,
+            &mut routes,
             &mut problems,
         );
         let capabilities = capabilities(&nodes);
@@ -111,6 +112,8 @@ impl Scenario {
             size,
             events,
             traffic,
+            source: text.to_owned(),
+            routes: routes.texts,
         };
         // The default run cannot fail (`default_run`): its group members' walks are within the
         // trip limit, checked here once. `[[nodes]]` were checked with their tracks.
@@ -200,14 +203,48 @@ fn timeline(
 /// What the `[[nodes]]` need of the scenario for their tracks.
 #[derive(Debug, Clone, Copy)]
 struct Context<'a> {
-    /// The scenario's directory, which route files are resolved against.
-    dir: &'a Path,
     /// The local frame, if the scenario has a `geo_origin`.
     frame: Option<&'a LocalFrame>,
     /// The run's seed, of random waypoints.
     seed: Seed,
     /// The run's duration, until which tracks go.
     duration: Duration,
+}
+
+/// The route files of a scenario in `dir`, read with `read`: each once, however many nodes drive
+/// it, so every node drives the text the scenario keeps.
+struct RouteFiles<'a, R> {
+    dir: &'a Path,
+    read: &'a mut R,
+    /// The files read, by their path within `dir`.
+    texts: BTreeMap<RouteFile, String>,
+}
+
+impl<'a, R: FnMut(&Path) -> io::Result<String>> RouteFiles<'a, R> {
+    const fn new(dir: &'a Path, read: &'a mut R) -> Self {
+        Self {
+            dir,
+            read,
+            texts: BTreeMap::new(),
+        }
+    }
+
+    /// Where `file` is: resolved against the scenario's directory.
+    fn resolve(&self, file: &RouteFile) -> PathBuf {
+        self.dir.join(file)
+    }
+
+    /// The text of `file`, read the first time it is asked for. A file that cannot be read is
+    /// tried again the next time.
+    fn text(&mut self, file: RouteFile) -> io::Result<&str> {
+        match self.texts.entry(file) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => {
+                let text = (self.read)(&self.dir.join(entry.key()))?;
+                Ok(entry.insert(text))
+            }
+        }
+    }
 }
 
 /// The `[[nodes]]` by ID, with their routes read and placed in the frame, their tracks, and their
@@ -217,7 +254,7 @@ fn explicit_nodes(
     raw: Vec<raw::Node>,
     scenario: &Settings,
     context: Context<'_>,
-    read: &mut impl FnMut(&Path) -> io::Result<String>,
+    routes: &mut RouteFiles<'_, impl FnMut(&Path) -> io::Result<String>>,
     problems: &mut Vec<Problem>,
 ) -> BTreeMap<NodeId, NodeSpec> {
     let mut nodes = BTreeMap::new();
@@ -231,7 +268,13 @@ fn explicit_nodes(
             continue;
         }
         let span = node.trajectory.span();
-        let trajectory = trajectory(node.trajectory.into_inner(), &span, context, read, problems);
+        let trajectory = trajectory(
+            node.trajectory.into_inner(),
+            &span,
+            context,
+            routes,
+            problems,
+        );
         let track = trajectory
             .track(id, context.seed, context.duration)
             .unwrap_or_else(|source| {
@@ -269,7 +312,7 @@ fn trajectory(
     raw: raw::Trajectory,
     span: &Range<usize>,
     context: Context<'_>,
-    read: &mut impl FnMut(&Path) -> io::Result<String>,
+    routes: &mut RouteFiles<'_, impl FnMut(&Path) -> io::Result<String>>,
     problems: &mut Vec<Problem>,
 ) -> Trajectory {
     match raw {
@@ -300,10 +343,11 @@ fn trajectory(
             offset_s,
             height_m,
         } => {
-            let file = context.dir.join(file);
-            let line = read(&file)
+            let path = routes.resolve(&file);
+            let line = routes
+                .text(file)
                 .map_err(RouteError::Read)
-                .and_then(|text| GeoLine::from_geojson(&text));
+                .and_then(GeoLine::from_geojson);
             if context.frame.is_none() {
                 problems.push(Problem::at(
                     span.clone(),
@@ -312,7 +356,7 @@ fn trajectory(
             }
             match (line, context.frame) {
                 (Ok(line), Some(frame)) => Trajectory::Route(Route::new(
-                    file,
+                    path,
                     RoutePath::new(&line, frame),
                     speed_kmh,
                     offset_s.into(),
@@ -322,7 +366,7 @@ fn trajectory(
                     if let Err(source) = line {
                         problems.push(Problem::at(
                             span.clone(),
-                            ProblemKind::RouteFile { file, source },
+                            ProblemKind::RouteFile { file: path, source },
                         ));
                     }
                     // Never leaves `parse`: a problem was pushed, so the scenario is invalid.

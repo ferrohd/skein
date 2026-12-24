@@ -5,24 +5,27 @@
 //! `skein-sim run --out DIR` names it; by default it is `RUNS_DIR/<scenario>/<UTC time>/`, to
 //! the millisecond, so two runs of a scenario never get one directory. It
 //! holds:
-//! - `scenario.toml`: the scenario file as run;
+//! - `scenario.toml`: the scenario as run, the text it was loaded from;
+//! - each route file the scenario names, as it was read, at its path within the scenario's
+//!   directory, so the scenario runs again from this one;
 //! - `run.toml`: the run's scenario, seed, size and duration, skein-sim's version, when its t = 0
 //!   was (UTC), and how it ended; the last two are added when they happen;
 //! - `flows/<name>.csv`: each flow's rows (ADR-110);
 //! - `metrics/*.csv`: every node's state each second (ADR-111);
 //! - `events.csv`: the events as played (ADR-111).
 //!
-//! A directory that exists and is not empty is refused, so a run never writes over another's.
-//! `run.toml` is replaced whole each time (written aside, then renamed), so a reader never sees
-//! half of it.
+//! A directory that exists and is not empty is refused, so a run never writes over another's; so
+//! is a scenario with a route file at one of the directory's own names, or under one. Files are
+//! made new, never written over; `run.toml` is replaced whole each time (written aside, then
+//! renamed), so a reader never sees half of it.
 
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use skein_sim_model::scenario::{Run, ScenarioName};
+use skein_sim_model::scenario::{RouteFile, Run, Scenario, ScenarioName};
 use thiserror::Error;
 
 /// Where runs go by default: simhost's state directory for skein-sim.
@@ -36,8 +39,19 @@ const METRICS: &str = "metrics";
 const EVENTS: &str = "events.csv";
 /// The run's record.
 const RUN_TOML: &str = "run.toml";
+/// The run's record while it is written, before it replaces [`RUN_TOML`].
+const RUN_TOML_ASIDE: &str = "run.toml.new";
 /// The scenario as run.
 const SCENARIO_TOML: &str = "scenario.toml";
+/// The names the directory keeps for its own files: no route file may be at one, or under one.
+const OWN_NAMES: [&str; 6] = [
+    SCENARIO_TOML,
+    RUN_TOML,
+    RUN_TOML_ASIDE,
+    FLOWS,
+    METRICS,
+    EVENTS,
+];
 
 /// A run's directory, made for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,13 +110,24 @@ impl RunDir {
             .join(now.strftime("%Y%m%dT%H%M%S%.3fZ").to_string())
     }
 
-    /// Makes the directory of `run` at `path`, with its parents, and writes `scenario.toml` (a
-    /// copy of `scenario`, the file run), `run.toml` and an empty `flows/`.
+    /// Makes the directory of `run`, a run of `scenario`, at `path`, with its parents, and writes
+    /// `scenario.toml` (the text `scenario` was loaded from), its route files as they were read,
+    /// `run.toml`, and an empty `flows/` and `metrics/`.
     ///
     /// # Errors
-    /// [`OutputError::NotEmpty`] if `path` exists and holds anything, [`OutputError::Io`] if a
-    /// file cannot be written.
-    pub fn create(path: PathBuf, scenario: &Path, run: &Run) -> Result<Self, OutputError> {
+    /// [`OutputError::RouteAtOwnName`] if a route file is at one of the directory's own names, and
+    /// nothing is made; [`OutputError::NotEmpty`] if `path` exists and holds anything;
+    /// [`OutputError::Io`] if a file cannot be written.
+    pub fn create(path: PathBuf, scenario: &Scenario, run: &Run) -> Result<Self, OutputError> {
+        if let Some((file, own)) = scenario
+            .routes()
+            .find_map(|(file, _)| own_name(file).map(|own| (file, own)))
+        {
+            return Err(OutputError::RouteAtOwnName {
+                file: file.clone(),
+                own,
+            });
+        }
         match fs::read_dir(&path) {
             Ok(mut entries) => {
                 if entries.next().is_some() {
@@ -116,8 +141,10 @@ impl RunDir {
         for sub in [dir.flows(), dir.metrics()] {
             fs::create_dir_all(&sub).map_err(|e| OutputError::io("create", &sub, e))?;
         }
-        let copy = dir.path.join(SCENARIO_TOML);
-        fs::copy(scenario, &copy).map_err(|e| OutputError::io("copy the scenario to", &copy, e))?;
+        dir.create_file(Path::new(SCENARIO_TOML), scenario.source())?;
+        for (file, text) in scenario.routes() {
+            dir.create_file(file.as_path(), text)?;
+        }
         dir.write(&RunRecord {
             scenario: run.name().clone(),
             seed: run.seed().get(),
@@ -185,10 +212,29 @@ impl RunDir {
         // A record of numbers and strings always serializes.
         let text = toml::to_string(record)
             .map_err(|e| OutputError::io("write", &path, io::Error::other(e)))?;
-        let aside = self.path.join(format!("{RUN_TOML}.new"));
+        let aside = self.path.join(RUN_TOML_ASIDE);
         fs::write(&aside, text).map_err(|e| OutputError::io("write", &aside, e))?;
         fs::rename(&aside, &path).map_err(|e| OutputError::io("replace", &path, e))
     }
+
+    /// Writes `text` into a new file at `relative`, a path within the directory, with its
+    /// parents: never over a file that is there.
+    fn create_file(&self, relative: &Path, text: &str) -> Result<(), OutputError> {
+        let path = self.path.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| OutputError::io("create", parent, e))?;
+        }
+        File::create_new(&path)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .map_err(|e| OutputError::io("write", &path, e))
+    }
+}
+
+/// The directory's own name that `file` is at, or under.
+fn own_name(file: &RouteFile) -> Option<&'static str> {
+    OWN_NAMES
+        .into_iter()
+        .find(|own| file.as_path().starts_with(own))
 }
 
 /// Why a run's directory cannot be made or written.
@@ -197,6 +243,18 @@ pub enum OutputError {
     /// The directory holds another run's files, or others.
     #[error("{} exists and is not empty: a run never writes over another's", .0.display())]
     NotEmpty(PathBuf),
+    /// A route file of the scenario is at a name the directory keeps for its own files, or under
+    /// it: one would be written over the other.
+    #[error(
+        "route file {} is at {own}, which the run's directory keeps for its own",
+        file.as_path().display()
+    )]
+    RouteAtOwnName {
+        /// The route file, within the scenario's directory.
+        file: RouteFile,
+        /// The directory's own name.
+        own: &'static str,
+    },
     /// A file or directory cannot be read or written.
     #[error("cannot {action} {}", path.display())]
     Io {
@@ -234,6 +292,7 @@ impl OutputError {
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::NotEmpty(_) => "output-not-empty",
+            Self::RouteAtOwnName { .. } => "output-route-at-own-name",
             Self::Io { .. } => "output-failed",
             Self::Record { .. } => "output-record-invalid",
         }
