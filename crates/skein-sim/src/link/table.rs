@@ -102,6 +102,8 @@ struct PlannedRadio {
     ceiling: TxCeiling,
     card: CardMax,
     frequency: Khz,
+    /// The BSS's basic rates (Mb/s) (the profile's `basic_rates_mbps`, 04 §4.1).
+    basic_rates: Vec<u64>,
 }
 
 impl LinkPlan {
@@ -126,6 +128,13 @@ impl LinkPlan {
                             ceiling: *plan.tx_ceiling(),
                             card: CardMax::Unknown,
                             frequency: plan.frequency(),
+                            basic_rates: plan
+                                .link()
+                                .settings()
+                                .basic_rates_mbps()
+                                .iter()
+                                .map(|rate| rate.get())
+                                .collect(),
                         });
                     }
                     // Both bands say so; the node is listed once.
@@ -166,6 +175,14 @@ impl LinkPlan {
         self.radios
             .iter()
             .map(|radio| (radio.node, radio.band, radio.frequency))
+    }
+
+    /// The radios whose band runs, with the BSS's basic rates (Mb/s) each uses: those its ACKs go
+    /// at (ADR-112).
+    pub fn basic_rates(&self) -> impl Iterator<Item = (NodeId, Band, &[u64])> + '_ {
+        self.radios
+            .iter()
+            .map(|radio| (radio.node, radio.band, radio.basic_rates.as_slice()))
     }
 
     /// The same plan with each radio's `card_max` as `card` gives it.

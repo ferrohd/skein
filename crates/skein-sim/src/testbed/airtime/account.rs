@@ -1,0 +1,229 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! A frame's airtime, and the run's seconds (ADR-112).
+//!
+//! A frame keeps the medium for each try at each of its rates, a PPDU of its length and the 4-byte
+//! FCS the kernel's frame lacks; an acknowledged one also for a SIFS and the ACK, at the response
+//! rate of its last try ([`Rate::response`]). Medium access (AIFS, backoff) is not counted: it is
+//! no transmission. wmediumd's TXTIME of each try, which leaves the FCS out, is checked against
+//! this one.
+//!
+//! A frame counts in the second of the run it starts in. A second is written once it is
+//! [`LAG`] past: a record comes when wmediumd queues its frame, at or before its start. A record
+//! after that, and one wmediumd lost, counts as missed in the second being written.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use skein_common::config::NodeId;
+use skein_common::regulatory::Band;
+use strum::VariantArray as _;
+
+use super::frame::{Category, Frame};
+use super::phy::{ACK_LENGTH, BasicRates, Rate, sifs};
+use super::record::{Outcome, Transmission};
+
+/// How long after its end a second is written.
+pub const LAG: Duration = Duration::from_secs(2);
+/// The FCS an MPDU carries on the air (9.2.4.8) (bytes).
+const FCS: u64 = 4;
+
+/// What a frame cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Airtime {
+    /// Its tries.
+    pub tries: u64,
+    /// The time it kept the medium.
+    pub time: Duration,
+    /// Its first rate whose TXTIME is not wmediumd's, if one is not.
+    pub mismatch: Option<Mismatch>,
+}
+
+/// A rate whose TXTIME here is not wmediumd's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{rate:?} for {length} bytes: {ours:?} here, {wmediumd:?} in wmediumd")]
+pub struct Mismatch {
+    /// The rate.
+    pub rate: Rate,
+    /// The frame's length, without FCS.
+    pub length: u64,
+    /// This TXTIME.
+    pub ours: Duration,
+    /// wmediumd's.
+    pub wmediumd: Duration,
+}
+
+/// The airtime of `frame`, sent as `transmission` says, in a BSS whose basic rates are `basic`.
+#[must_use]
+pub fn airtime(transmission: &Transmission, frame: Frame, basic: &BasicRates) -> Airtime {
+    let spectrum = transmission.spectrum;
+    let on_air = transmission.length.saturating_add(FCS);
+    let mut cost = Airtime {
+        tries: 0,
+        time: Duration::ZERO,
+        mismatch: None,
+    };
+    for attempt in &transmission.attempts {
+        let tries = u64::from(attempt.tries.get());
+        cost.tries = cost.tries.saturating_add(tries);
+        let ppdu = attempt.rate.txtime(on_air, spectrum);
+        cost.time = cost
+            .time
+            .saturating_add(ppdu.saturating_mul(u32::from(attempt.tries.get())));
+        let ours = attempt.rate.txtime(transmission.length, spectrum);
+        if ours != attempt.txtime && cost.mismatch.is_none() {
+            cost.mismatch = Some(Mismatch {
+                rate: attempt.rate,
+                length: transmission.length,
+                ours,
+                wmediumd: attempt.txtime,
+            });
+        }
+    }
+    let last = transmission.attempts.last();
+    if let (true, Outcome::Acknowledged, Some(last)) =
+        (frame.acknowledged, transmission.outcome, last)
+    {
+        let ack = last.rate.response(basic).txtime(ACK_LENGTH, spectrum);
+        cost.time = cost.time.saturating_add(sifs(spectrum)).saturating_add(ack);
+    }
+    cost
+}
+
+/// The airtime of one band, node and category in a second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Totals {
+    /// Frames.
+    pub frames: u64,
+    /// Their tries.
+    pub tries: u64,
+    /// Their bytes.
+    pub bytes: u64,
+    /// Their airtime.
+    pub time: Duration,
+}
+
+/// A band in a second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Channel {
+    /// Frames.
+    pub frames: u64,
+    /// Their airtime: the time the medium was busy.
+    pub busy: Duration,
+    /// Frames not accounted: lost by wmediumd, or late.
+    pub missed: u64,
+}
+
+/// What a second's rows say.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Second {
+    /// Per band, transmitting node (`None`: an address no node has) and category.
+    pub airtime: BTreeMap<(Band, Option<NodeId>, Category), Totals>,
+    /// Per band, every band.
+    pub channels: BTreeMap<Band, Channel>,
+}
+
+impl Second {
+    fn channel(&mut self, band: Band) -> &mut Channel {
+        self.channels.entry(band).or_default()
+    }
+}
+
+/// The run's seconds not written yet.
+#[derive(Debug)]
+pub struct Seconds {
+    /// The run's t = 0 on `CLOCK_MONOTONIC`.
+    start: Duration,
+    /// Seconds before this one are written.
+    next: u64,
+    open: BTreeMap<u64, Second>,
+}
+
+impl Seconds {
+    /// None yet, of a run whose t = 0 is `start` on `CLOCK_MONOTONIC`.
+    #[must_use]
+    pub const fn new(start: Duration) -> Self {
+        Self {
+            start,
+            next: 0,
+            open: BTreeMap::new(),
+        }
+    }
+
+    /// Counts `transmission`, which is `frame` and cost `airtime`; a frame from before t = 0 is
+    /// not the run's.
+    pub fn add(
+        &mut self,
+        transmission: &Transmission,
+        node: Option<NodeId>,
+        frame: Frame,
+        airtime: Airtime,
+    ) {
+        let Some(at) = transmission.start.checked_sub(self.start) else {
+            return;
+        };
+        let band = transmission.band;
+        let second = at.as_secs();
+        if second < self.next {
+            // Late: its second is written.
+            self.missed(band, 1);
+            self.missed(band, u64::from(transmission.lost));
+            return;
+        }
+        let open = self.open.entry(second).or_default();
+        let totals = open
+            .airtime
+            .entry((band, node, frame.category))
+            .or_default();
+        totals.frames = totals.frames.saturating_add(1);
+        totals.tries = totals.tries.saturating_add(airtime.tries);
+        totals.bytes = totals.bytes.saturating_add(transmission.length);
+        totals.time = totals.time.saturating_add(airtime.time);
+        let channel = open.channel(band);
+        channel.frames = channel.frames.saturating_add(1);
+        channel.busy = channel.busy.saturating_add(airtime.time);
+        channel.missed = channel.missed.saturating_add(u64::from(transmission.lost));
+    }
+
+    /// Counts `frames` of `band` as missed, in the next second to be written.
+    pub fn missed(&mut self, band: Band, frames: u64) {
+        if frames == 0 {
+            return;
+        }
+        let channel = self.open.entry(self.next).or_default().channel(band);
+        channel.missed = channel.missed.saturating_add(frames);
+    }
+
+    /// The seconds that ended [`LAG`] or more before `now` (run time), in order, each with a row
+    /// for every band; they are written.
+    pub fn ready(&mut self, now: Duration) -> Vec<(u64, Second)> {
+        let ended = now.saturating_sub(LAG).as_secs();
+        self.take_before(ended)
+    }
+
+    /// Every second up to the last one with a frame: the run ended.
+    pub fn rest(&mut self) -> Vec<(u64, Second)> {
+        let end = self
+            .open
+            .last_key_value()
+            .map_or(self.next, |(&last, _)| last.saturating_add(1));
+        self.take_before(end)
+    }
+
+    fn take_before(&mut self, end: u64) -> Vec<(u64, Second)> {
+        let mut seconds = Vec::new();
+        while self.next < end {
+            let mut second = self.open.remove(&self.next).unwrap_or_default();
+            for &band in Band::VARIANTS {
+                second.channel(band);
+            }
+            seconds.push((self.next, second));
+            self.next = self.next.saturating_add(1);
+        }
+        seconds
+    }
+}
+
+#[cfg(test)]
+mod tests;

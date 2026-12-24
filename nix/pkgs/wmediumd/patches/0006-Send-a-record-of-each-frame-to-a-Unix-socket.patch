@@ -1,0 +1,415 @@
+From f5b5a7ac1c91456071230f75d65927dbdaac859e Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Wed, 23 Dec 2026 01:09:01 +0100
+Subject: [PATCH] Send a record of each frame to a Unix socket
+
+A simulation that measures airtime needs each frame's attempts: the
+rates it was tried at, how often, and whether it was acknowledged.
+mac80211_hwsim's monitor interface hwsim0 has none of that: it sees a
+frame once, when its tx status comes back, with the rate of its first
+rate-table entry, and with no rate at all for HT and VHT frames.
+wmediumd decides each frame's attempts itself.
+
+With -f PATH, send one datagram to the Unix socket PATH for each frame
+queued: when the frame starts on the medium, the time the medium
+charges for it, its frequency, flags and transmitter, each rate tried
+with its tries, flags and TXTIME, and the frame's first 256 bytes.
+frames.h describes the record.
+
+Records are sent without waiting, so a reader that falls behind loses
+records instead of slowing the medium; the next record of the same band
+says how many were lost. Without a reader nothing is counted.
+
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ wmediumd/Makefile   |   2 +-
+ wmediumd/frames.c   | 135 ++++++++++++++++++++++++++++++++++++++++++++
+ wmediumd/frames.h   | 104 ++++++++++++++++++++++++++++++++++
+ wmediumd/wmediumd.c |  34 ++++++++++-
+ wmediumd/wmediumd.h |   3 +
+ 5 files changed, 275 insertions(+), 3 deletions(-)
+ create mode 100644 wmediumd/frames.c
+ create mode 100644 wmediumd/frames.h
+
+diff --git a/wmediumd/Makefile b/wmediumd/Makefile
+index 9fb3362..bb8700a 100644
+--- a/wmediumd/Makefile
++++ b/wmediumd/Makefile
+@@ -47,7 +47,7 @@ CFLAGS += $(shell $(PKG_CONFIG) --cflags $(NLLIBNAME))
+ 
+ CFLAGS+=-DVERSION_STR=$(VERSION_STR)
+ LDFLAGS+=-lconfig -lpthread
+-OBJECTS=wmediumd.o wserver.o config.o per.o rates.o wmediumd_dynamic.o wserver_messages.o wserver_messages_network.o
++OBJECTS=wmediumd.o wserver.o config.o per.o rates.o frames.o wmediumd_dynamic.o wserver_messages.o wserver_messages_network.o
+ 
+ all: wmediumd 
+ 
+diff --git a/wmediumd/frames.c b/wmediumd/frames.c
+new file mode 100644
+index 0000000..07fa294
+--- /dev/null
++++ b/wmediumd/frames.c
+@@ -0,0 +1,135 @@
++/*
++ *	wmediumd, wireless medium simulator for mac80211_hwsim kernel module
++ *	Frame records: what the medium did with each frame
++ *
++ *	This program is free software; you can redistribute it and/or
++ *	modify it under the terms of the GNU General Public License
++ *	as published by the Free Software Foundation; either version 2
++ *	of the License, or (at your option) any later version.
++ *
++ *	This program is distributed in the hope that it will be useful,
++ *	but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *	GNU General Public License for more details.
++ */
++
++#include <endian.h>
++#include <errno.h>
++#include <stddef.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "frames.h"
++
++void frames_init(struct frames *frames)
++{
++	memset(frames, 0, sizeof(*frames));
++	frames->sock = -1;
++}
++
++int frames_open(struct frames *frames, const char *path)
++{
++	size_t len = strlen(path);
++	int sndbuf = FRAMES_SNDBUF;
++
++	if (len >= sizeof(frames->addr.sun_path)) {
++		errno = ENAMETOOLONG;
++		return -1;
++	}
++
++	frames->sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC,
++			      0);
++	if (frames->sock < 0)
++		return -1;
++
++	/* A record in flight counts against the sender's buffer until it is
++	 * read: the default holds a few hundred. Past wmem_max with
++	 * CAP_NET_ADMIN, which wmediumd has for hwsim anyway. */
++	if (setsockopt(frames->sock, SOL_SOCKET, SO_SNDBUFFORCE, &sndbuf,
++		       sizeof(sndbuf)) < 0)
++		setsockopt(frames->sock, SOL_SOCKET, SO_SNDBUF, &sndbuf,
++			   sizeof(sndbuf));
++
++	frames->addr.sun_family = AF_UNIX;
++	memcpy(frames->addr.sun_path, path, len + 1);
++	frames->addrlen = offsetof(struct sockaddr_un, sun_path) + len + 1;
++	return 0;
++}
++
++static uint8_t *put16(uint8_t *p, uint16_t v)
++{
++	v = htole16(v);
++	memcpy(p, &v, sizeof(v));
++	return p + sizeof(v);
++}
++
++static uint8_t *put32(uint8_t *p, uint32_t v)
++{
++	v = htole32(v);
++	memcpy(p, &v, sizeof(v));
++	return p + sizeof(v);
++}
++
++static uint8_t *put64(uint8_t *p, uint64_t v)
++{
++	v = htole64(v);
++	memcpy(p, &v, sizeof(v));
++	return p + sizeof(v);
++}
++
++void frames_report(struct frames *frames, const struct timespec *start,
++		   int charge, uint32_t freq, int flags, int signal,
++		   const uint8_t *transmitter, const uint8_t *data,
++		   size_t data_len, const struct frame_attempt *attempts,
++		   int n_attempts)
++{
++	uint8_t record[FRAMES_HEADER + FRAMES_ATTEMPT * FRAMES_MAX_ATTEMPTS +
++		       FRAMES_MAX_PREFIX];
++	int band = freq < 3000 ? 0 : 1;
++	size_t prefix;
++	uint8_t *p = record;
++	int i;
++
++	if (frames->sock < 0)
++		return;
++
++	if (n_attempts > FRAMES_MAX_ATTEMPTS)
++		n_attempts = FRAMES_MAX_ATTEMPTS;
++	prefix = data_len < FRAMES_MAX_PREFIX ? data_len : FRAMES_MAX_PREFIX;
++
++	memcpy(p, FRAMES_MAGIC, 4);
++	p += 4;
++	p = put16(p, FRAMES_VERSION);
++	p = put16(p, FRAMES_HEADER + FRAMES_ATTEMPT * n_attempts);
++	p = put64(p, (uint64_t)start->tv_sec * 1000000000ULL +
++		     (uint64_t)start->tv_nsec);
++	p = put32(p, charge);
++	p = put32(p, frames->lost[band]);
++	p = put32(p, freq);
++	p = put32(p, flags);
++	p = put32(p, (uint32_t)signal);
++	memcpy(p, transmitter, 6);
++	p += 6;
++	p = put16(p, data_len);
++	*p++ = n_attempts;
++	*p++ = 0;
++	p = put16(p, prefix);
++	for (i = 0; i < n_attempts; i++) {
++		*p++ = (uint8_t)(int8_t)attempts[i].idx;
++		*p++ = attempts[i].tries;
++		p = put16(p, attempts[i].flags);
++		p = put32(p, attempts[i].txtime);
++	}
++	memcpy(p, data, prefix);
++	p += prefix;
++
++	if (sendto(frames->sock, record, p - record, MSG_DONTWAIT | MSG_NOSIGNAL,
++		   (struct sockaddr *)&frames->addr, frames->addrlen) >= 0) {
++		frames->lost[band] = 0;
++		return;
++	}
++	/* The reader's queue is full: lost, and the next record says so.
++	 * Anything else is no reader: nobody to tell. */
++	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)
++		frames->lost[band]++;
++}
+diff --git a/wmediumd/frames.h b/wmediumd/frames.h
+new file mode 100644
+index 0000000..dc403b0
+--- /dev/null
++++ b/wmediumd/frames.h
+@@ -0,0 +1,104 @@
++/*
++ *	wmediumd, wireless medium simulator for mac80211_hwsim kernel module
++ *	Frame records: what the medium did with each frame
++ *
++ *	This program is free software; you can redistribute it and/or
++ *	modify it under the terms of the GNU General Public License
++ *	as published by the Free Software Foundation; either version 2
++ *	of the License, or (at your option) any later version.
++ *
++ *	This program is distributed in the hope that it will be useful,
++ *	but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *	GNU General Public License for more details.
++ */
++
++#ifndef WMEDIUMD_FRAMES_H_
++#define WMEDIUMD_FRAMES_H_
++
++#include <stdint.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <time.h>
++
++/*
++ * With -f PATH, wmediumd sends one datagram to the Unix socket PATH for
++ * each frame it queues, once it has decided the frame's attempts: when the
++ * frame starts on the medium, at which rates it was tried and how often,
++ * whether it was acknowledged, and its first bytes. A reader can account
++ * every frame's airtime by its type from them.
++ *
++ * Records are sent without waiting. A reader that falls behind loses
++ * records, and the next record of the same band says how many; no reader
++ * loses them all, and nothing is counted. The medium never waits. The
++ * reader's queue holds net.unix.max_dgram_qlen records at most.
++ *
++ * All fields are little-endian:
++ *
++ *   offset  size  field
++ *        0     4  magic "SKFR"
++ *        4     2  version, 1
++ *        6     2  header length: 48 + 8 n
++ *        8     8  start of the frame on the medium, CLOCK_MONOTONIC [ns]
++ *       16     4  the time the medium is busy with it, as wmediumd
++ *                 charges it: each attempt's DIFS and TXTIME, backoff,
++ *                 failed attempts' ACK timeouts [us]
++ *       20     4  records of this frame's band (2.4 GHz or other) lost
++ *                 since the last one sent
++ *       24     4  frequency [MHz]
++ *       28     4  HWSIM_TX_CTL_* and HWSIM_TX_STAT_* flags
++ *       32     4  signal at the receiver [dBm], signed; unicast only
++ *       36     6  transmitter: the station's address, the frame's
++ *                 second address
++ *       42     2  frame length [bytes]
++ *       44     1  n, attempts that follow: rates tried, 0 to 4
++ *       45     1  0
++ *       46     2  bytes of the frame after the attempts: at most 256
++ *       48   8 n  attempts, in the order tried, each:
++ *                   0  1  rate index (HWSIM_ATTR_TX_INFO), signed
++ *                   1  1  tries at that rate, 1 or more
++ *                   2  2  MAC80211_HWSIM_TX_RC_* flags
++ *                   4  4  TXTIME of one try [us]
++ *   48 + 8 n       the frame's first bytes
++ */
++
++#define FRAMES_MAGIC		"SKFR"
++#define FRAMES_VERSION		1
++#define FRAMES_HEADER		48
++#define FRAMES_ATTEMPT		8
++#define FRAMES_MAX_ATTEMPTS	4
++#define FRAMES_MAX_PREFIX	256
++/* The send buffer, which holds the records in flight: about 1 KiB each
++ * with its socket buffer, so some 16000 */
++#define FRAMES_SNDBUF		(16 * 1024 * 1024)
++
++struct frame_attempt {
++	int idx;		/* rate index */
++	unsigned int tries;	/* tries at that rate */
++	uint16_t flags;		/* MAC80211_HWSIM_TX_RC_* */
++	int txtime;		/* [us] */
++};
++
++struct frames {
++	int sock;		/* -1: no records */
++	struct sockaddr_un addr;
++	socklen_t addrlen;
++	uint32_t lost[2];	/* per band: 2.4 GHz, other */
++};
++
++/* No records until frames_open(). */
++void frames_init(struct frames *frames);
++
++/* Records go to the Unix datagram socket at path. Returns 0, or -1 with
++ * errno set. */
++int frames_open(struct frames *frames, const char *path);
++
++/* The record of a frame that starts on the medium at start (CLOCK_MONOTONIC)
++ * and keeps it busy for charge [us]. */
++void frames_report(struct frames *frames, const struct timespec *start,
++		   int charge, uint32_t freq, int flags, int signal,
++		   const uint8_t *transmitter, const uint8_t *data,
++		   size_t data_len, const struct frame_attempt *attempts,
++		   int n_attempts);
++
++#endif /* WMEDIUMD_FRAMES_H_ */
+diff --git a/wmediumd/wmediumd.c b/wmediumd/wmediumd.c
+index f7f200c..f7d9b88 100644
+--- a/wmediumd/wmediumd.c
++++ b/wmediumd/wmediumd.c
+@@ -597,6 +597,9 @@ void queue_frame(struct wmediumd *ctx, struct station *station,
+ 	int difs = 2 * slot_time + sifs;
+ 
+ 	int retries = 0;
++	struct frame_attempt attempts[FRAMES_MAX_ATTEMPTS];
++	int n_attempts = 0;
++	int tries;
+ 
+ 	clock_gettime(CLOCK_MONOTONIC, &now);
+ 
+@@ -661,6 +664,12 @@ void queue_frame(struct wmediumd *ctx, struct station *station,
+ 					    frame->data_len, station, deststa) :
+ 			1.0;
+ 		duration = tx_rate_duration(&rate, frame->data_len, frame->freq);
++		if (n_attempts < FRAMES_MAX_ATTEMPTS)
++			attempts[n_attempts] = (struct frame_attempt) {
++				.idx = frame->tx_rates[i].idx,
++				.flags = frame->tx_rate_flags[i],
++				.txtime = duration,
++			};
+ 		for (j = 0; j < frame->tx_rates[i].count; j++) {
+ 			send_time += difs + duration;
+ 
+@@ -692,6 +701,11 @@ void queue_frame(struct wmediumd *ctx, struct station *station,
+ 			}
+ 			send_time += ack_time_usec;
+ 		}
++		/* the tries at this rate: all, or up to the one that ended
++		 * the frame */
++		tries = j < frame->tx_rates[i].count ? j + 1 : j;
++		if (tries > 0 && n_attempts < FRAMES_MAX_ATTEMPTS)
++			attempts[n_attempts++].tries = tries;
+ 	}
+ 	if (is_acked) {
+ 		frame->tx_rates[i-1].count = j + 1;
+@@ -724,6 +738,10 @@ void queue_frame(struct wmediumd *ctx, struct station *station,
+         }
+     }
+ 
++	frames_report(&ctx->frames, &target, send_time, frame->freq,
++		      frame->flags, frame->signal, station->addr, frame->data,
++		      frame->data_len, attempts, n_attempts);
++
+ 	timespec_add_usec(&target, send_time);
+ 
+ 	frame->duration = send_time;
+@@ -1438,7 +1456,7 @@ out:
+ void print_help(int exval)
+ {
+ 	printf("wmediumd v%s - a wireless medium simulator\n", VERSION_STR);
+-	printf("wmediumd [-h] [-V] [-a AP_ADDR] [-s] [-l LOG_LVL] [-x FILE] -c FILE\n\n");
++	printf("wmediumd [-h] [-V] [-a AP_ADDR] [-s] [-l LOG_LVL] [-x FILE] [-f PATH] -c FILE\n\n");
+ 
+ 	printf("  -h              print this help and exit\n");
+ 	printf("  -V              print version and exit\n\n");
+@@ -1454,6 +1472,8 @@ void print_help(int exval)
+ 	printf("  -s              start the server on a socket\n");
+ 	printf("  -d              use the dynamic complex mode\n");
+ 	printf("                  (server only with matrices for each connection)\n");
++	printf("  -f PATH         send a record of each frame to the Unix datagram\n");
++	printf("                  socket PATH (frames.h)\n");
+ 	printf("  -a AP_ADDR      Set remote operation mode to associate remotely\n");
+ 	printf("                  AP_ADDR: IPv4 address or hostname of AP machine\n");
+ 	printf("                  \"localhost\" if current machine is AP\n");
+@@ -1497,7 +1517,9 @@ int main(int argc, char *argv[])
+ 	bool start_server = false;
+ 	bool full_dynamic = false;
+ 
+-	while ((opt = getopt(argc, argv, "hVc:l:x:sda:")) != -1) {
++	frames_init(&ctx.frames);
++
++	while ((opt = getopt(argc, argv, "hVc:l:x:sda:f:")) != -1) {
+ 		switch (opt) {
+ 		case 'h':
+ 			print_help(EXIT_SUCCESS);
+@@ -1535,6 +1557,14 @@ int main(int argc, char *argv[])
+ 		case 's':
+ 			start_server = true;
+ 			break;
++		case 'f':
++			if (frames_open(&ctx.frames, optarg) < 0) {
++				w_flogf(&ctx, LOG_ERR, stderr,
++					"Frame records to %s: %s\n", optarg,
++					strerror(errno));
++				exit(EXIT_FAILURE);
++			}
++			break;
+ 		case 'a':
+ 			ap_ip = optarg;
+ 			ctx.op_mode = REMOTE;
+diff --git a/wmediumd/wmediumd.h b/wmediumd/wmediumd.h
+index 715fa85..e89ac47 100644
+--- a/wmediumd/wmediumd.h
++++ b/wmediumd/wmediumd.h
+@@ -136,6 +136,7 @@ enum {
+ #include "list.h"
+ #include "ieee80211.h"
+ #include "rates.h"
++#include "frames.h"
+ 
+ typedef uint8_t u8;
+ typedef uint32_t u32;
+@@ -232,6 +233,8 @@ struct wmediumd {
+ 	double pmsr_crlb_alpha;		/* >0: derive LOS sigma from the ToA CRLB */
+ 	double pmsr_brms_ratio;		/* RMS-to-signal bandwidth ratio (B_rms/B) */
+ 	unsigned short pmsr_xsubi[3];	/* private erand48 state */
++
++	struct frames frames;		/* -f: a record of each frame */
+ };
+ 
+ struct hwsim_tx_rate {
+-- 
+2.56.1
+

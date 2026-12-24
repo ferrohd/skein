@@ -6,7 +6,8 @@ The pinned Mininet-WiFi fork of wmediumd, with Skein's patches, mediates the fra
 mac80211_hwsim radios (channels=1, 08 §2.1). Its wserver socket changes a link at runtime in each of its three modes:
 SNR_UPDATE and ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE (08 §2.3). Rate control follows the SNR at HT and
 VHT rates in the 04 §4.1 configuration, keeps learning under Block Ack sessions, and unicast management frames follow
-the link. With one medium per band a busy mesh5 link no longer delays mesh24's frames (#211).
+the link. With one medium per band a busy mesh5 link no longer delays mesh24's frames (#211). wmediumd reports each
+frame it queues to the socket of its -f, with every rate it tried (Skein's patch 0006, ADR-112).
 
 Nodes A and B form an open HT 802.11s mesh on channel 11 from two network namespaces, so their frames cross the medium;
 node C is on channel 6. Nodes D and E (namespace e) run Skein's wpa_supplicant with the 04 §4.1 configuration: mesh24
@@ -14,9 +15,12 @@ on 1+5 and mesh5 on the DFS pair 100+104.
 
 params: version (the pinned wmediumd), stations (a, b, c, d24, e24, d5, e5: their interface MACs), configs (snr,
 snr-bands, errprob, path_loss: wmediumd configuration files), meshes (mesh24, mesh5: wpa_supplicant configuration files), wserver
-(the client script, wserver.py), kernel_release (of the kernel the machine boots).
+(the client script, wserver.py), frames (the frame records' receiver, frames.py), kernel_release (of the kernel the machine
+boots).
 """
 
+import json
+import math
 import re
 from datetime import timedelta
 from typing import NamedTuple
@@ -27,6 +31,8 @@ D24, E24, D5, E5 = STATIONS["d24"], STATIONS["e24"], STATIONS["d5"], STATIONS["e
 # A MAC no station has.
 UNKNOWN = "02:73:00:fe:00:24"
 SOCKET = "/var/run/wmediumd.sock"
+# Where wmediumd sends its frame records (-f, ADR-112); frames.py binds it while it listens.
+FRAMES = "/run/wmediumd-frames.sock"
 # What mac80211_hwsim logs when wmediumd's registration ends and every radio hears every other.
 FALLBACK = "switching to perfect channel medium"
 # A's station entry for B in mac80211's debugfs.
@@ -90,8 +96,20 @@ def start_wmediumd(mode: str) -> None:
     """Starts wmediumd as the unit wmediumd-<mode>, with the configuration of that mode."""
     # A marker in the kernel log, so each mode's checks read only the messages logged since it started.
     machine.succeed(f"echo skein-wmediumd-{mode} > /dev/kmsg")
-    machine.succeed(f"systemd-run --unit=wmediumd-{mode} wmediumd -s -l 5 -c {params['configs'][mode]}")
+    machine.succeed(f"systemd-run --unit=wmediumd-{mode} wmediumd -s -l 5 -f {FRAMES} -c {params['configs'][mode]}")
     machine.wait_until_succeeds(f"test -S {SOCKET}", timeout=timedelta(seconds=30))
+
+
+def legacy_txtime(index: int, length: int, freq: int) -> int:
+    """TXTIME of a frame of length bytes at hwsim's legacy rate index on freq, long preamble, as wmediumd computes it:
+    without the FCS hwsim's frames lack. 2.4 GHz has the DSSS rates first (1, 2, 5.5, 11 Mb/s: 192 us and the bits at
+    the rate, 15.3.6, 16.2.4), then OFDM; 5 GHz OFDM alone. OFDM: 20 us, the 4-us symbols of SERVICE, data and tail
+    (17.4.3), and on 2.4 GHz the 6-us signal extension (18.3.2.4)."""
+    if freq < 3000 and index < 4:
+        return 192 + math.ceil(8 * length / (1, 2, 5.5, 11)[index])
+    ofdm = index - 4 if freq < 3000 else index
+    bits_per_symbol = (24, 36, 48, 72, 96, 144, 192, 216)[ofdm]
+    return 20 + 4 * math.ceil((16 + 8 * length + 6) / bits_per_symbol) + (6 if freq < 3000 else 0)
 
 
 def kernel_log_since(mode: str) -> str:
@@ -284,6 +302,32 @@ with subtest("A and B peer on channel 11 through wmediumd, from two network name
     mesh_point("b", "wlan1", B, 2462, "192.0.2.2")
     mesh_point(None, "wlan2", C, 2437, "192.0.2.3")
     link_up()
+
+with subtest("wmediumd reports each frame it queues to the socket of -f, with each rate it tried (ADR-112)"):
+    out = machine.succeed(f"python3 {params['frames']} {FRAMES} 300 10")
+    records = [json.loads(line) for line in out.splitlines()]
+    # Records for the unit tests, which replay what wmediumd sends (crates/skein-sim/src/testbed/airtime).
+    for record in records[:60]:
+        machine.log(f"frame record {record['transmitter']} {record['freq']} MHz: {record['raw']}")
+    assert len(records) == 300, len(records)
+    for record in records:
+        assert (record["magic"], record["version"]) == ("SKFR", 1), record
+        assert record["header"] == 48 + 8 * len(record["attempts"]) and record["attempts"], record
+        assert all(attempt["tries"] >= 1 for attempt in record["attempts"]), record
+        # The transmitter is the frame's second address, and the bytes are the frame's first.
+        frame = bytes.fromhex(record["prefix"])
+        assert frame[10:16].hex(":") == record["transmitter"], record
+        assert len(frame) == min(record["length"], 256), record
+    # A and B's mesh; D's and E's mesh5 too when the records last past the end of its CAC.
+    by_transmitter = {record["transmitter"] for record in records}
+    assert {A, B} <= by_transmitter, by_transmitter
+    # Beacons go once at a legacy rate: wmediumd's TXTIME is the standard's, without the FCS hwsim's frame lacks.
+    beacons = [record for record in records if record["prefix"].startswith("80")]
+    assert beacons, records
+    for beacon in beacons:
+        [attempt] = beacon["attempts"]
+        assert attempt["tries"] == 1 and attempt["flags"] & 0b1_0000_1000 == 0, beacon
+        assert attempt["txtime_us"] == legacy_txtime(attempt["index"], beacon["length"], beacon["freq"]), beacon
 
 with subtest("through wmediumd, rate control keeps learning under a Block Ack session (S2.20)"):
     machine.succeed("ip netns exec b iperf3 -s -D")

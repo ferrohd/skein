@@ -21,6 +21,7 @@ use thiserror::Error;
 use tokio::time::Instant;
 use tracing::{error, info};
 
+use super::airtime::{self, AirtimeError, ThreadedAirtime, WMEDIUMD_FRAMES};
 use super::containers::{ContainerPaths, NodeContainers};
 use super::events::{EventLog, EventLogError, PlayError};
 use super::genl::Genl;
@@ -59,11 +60,13 @@ pub struct Paths {
     pub containers: ContainerPaths,
     /// Where debugfs is mounted, with hwsim's radar triggers.
     pub debugfs: PathBuf,
+    /// The socket wmediumd sends its frame records to.
+    pub wmediumd_frames: PathBuf,
 }
 
 impl Paths {
     /// simhost's: [`LOCK_FILE`], [`NETNS_DIR`], [`WMEDIUMD_CONFIG`], [`WMEDIUMD_SOCKET`],
-    /// [`NODE_SYSTEM`], [`ContainerPaths::simhost`] and [`DEBUGFS`].
+    /// [`NODE_SYSTEM`], [`ContainerPaths::simhost`], [`DEBUGFS`] and [`WMEDIUMD_FRAMES`].
     #[must_use]
     pub fn simhost() -> Self {
         Self {
@@ -74,6 +77,7 @@ impl Paths {
             node_system: PathBuf::from(NODE_SYSTEM),
             containers: ContainerPaths::simhost(),
             debugfs: PathBuf::from(DEBUGFS),
+            wmediumd_frames: PathBuf::from(WMEDIUMD_FRAMES),
         }
     }
 }
@@ -296,6 +300,8 @@ pub async fn run(
     stop: impl Future<Output = ()>,
     dir: RunDir,
 ) -> Result<Ending, RunError> {
+    let basic = airtime::basic_rates(plan.links().basic_rates()).map_err(RunError::Airtime)?;
+    let airtime = ThreadedAirtime::new(&paths.wmediumd_frames, dir.clone(), basic);
     let _lock = RunLock::acquire(&paths.lock)?;
     let systemd = connect().await?;
     let mut namespaces = NetnsFiles::new(&paths.netns);
@@ -314,7 +320,15 @@ pub async fn run(
     let nodes = plan.nodes().iter().map(NodeBed::id).collect();
     let metrics = ThreadedMetrics::new(nodes, &paths.netns, dir.clone());
     let traffic = ThreadedTraffic::new(plan.flows(), duration, &paths.netns, dir);
-    drive(plan, ports, (traffic, metrics), log, duration, stop).await
+    drive(
+        plan,
+        ports,
+        ((traffic, metrics), airtime),
+        log,
+        duration,
+        stop,
+    )
+    .await
 }
 
 /// Removes what an earlier run left, under the run lock.
@@ -376,6 +390,9 @@ pub enum RunError {
     /// The run's `events.csv` could not be made.
     #[error("making the run's events file")]
     EventLog(#[source] EventLogError),
+    /// The run's airtime cannot be accounted: a node's basic rate is no 802.11 rate.
+    #[error("the run's airtime")]
+    Airtime(#[source] AirtimeError),
     /// The testbed could not be built.
     #[error("building the testbed")]
     Setup(#[from] SetupFailed),
@@ -414,6 +431,7 @@ impl RunError {
             Self::Clean(e) => e.kind(),
             Self::Connect(_) => "connect-failed",
             Self::EventLog(e) => e.kind(),
+            Self::Airtime(e) => e.kind(),
             Self::Setup(e) => e.kind(),
             Self::MediumStopped { .. } => "medium-stopped",
             Self::Play { source, .. } => source.kind(),

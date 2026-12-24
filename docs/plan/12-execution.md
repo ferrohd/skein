@@ -173,8 +173,9 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S2.10b | Multicast flows (ADR-110): `cot` and `geochat` from EUDs with their sizes and rates, received by every EUD, `igmp = false` ones included; `ptt`'s RTP-like stand-in on the talkers' nodes at pttd's parameters (07 §7.1) until A2 | S2.10a | VM test: each flow's rows per sender and receiver; a CSV per flow |
 | S2.10c | `tcp_tls` between EUDs (ADR-110): TLS sessions at MTU 1500 (T25), each session's outcome in its CSV; to the internet with S6.02 | S2.10a | VM test: sessions complete across two hops |
 | S2.11 | Metrics scraper: per node batman-adv originators and neighbours, nl80211 interfaces and stations over netlink → CSV (1 s), and the run's `events.csv` (ADR-111; the services' `/metrics` with the first service that serves them, #283) | S2.02c | CSV produced for a 3-node run |
-| S2.12 | Airtime accounting from the hwsim monitor (`hwsim0`): classify beacon / peering / ELP / OGM / gossip / multicast / data, compute airtime with rate+preamble → control-airtime % per band | S2.10a | numbers match a hand-checked capture |
-| S2.13 | Assertions engine with the scenario's `[[assert]]` and its metrics (ADR-092) + Markdown report with plots (`sim/reports/<scenario>/<ts>/`) | S2.11, S2.12, S2.05b | report generated; failing assert → non-zero exit |
+| S2.12a | Airtime from wmediumd's frame records (ADR-112): Skein's wmediumd patch sends a record of each frame (start, each rate tried, ACK, first bytes); each frame's airtime by 802.11's TXTIME with its ACK; per band, node and category (beacon, peering, management, group and unicast data) each second, and each band's busy time | S2.10a | numbers match a hand-checked capture; VM test `sim-airtime` |
+| S2.12b | Airtime by batman-adv's packets (ADR-112): data frames decrypted with each node's keys from mac80211's debugfs; ELP, ELP probes, OGM, floods, gossip, multicast, data → control-airtime % per band (REQ-NET-06) | S2.12a | `sim-airtime`: each kind's frames and airtime as the timers give them |
+| S2.13 | Assertions engine with the scenario's `[[assert]]` and its metrics (ADR-092) + Markdown report with plots (`sim/reports/<scenario>/<ts>/`) | S2.11, S2.12a, S2.12b, S2.05b | report generated; failing assert → non-zero exit |
 | S2.14 | Scenario library v1: cold-start, chain-k (single vs dual band), grid-walk, partition-merge, node-churn, gray-zone, degraded-not-dead, dense-N, dfs-radar | S2.13, S2.09b, S2.10b, S2.21 | each runs at 5 nodes |
 | S2.15 | Scale & memory: lean node profile; target ≤ 12 GB at 20 nodes; local 50-node run documented; container boots at scale against the template's 1-minute start timeout (ADR-098) | S2.14 | memory report; 20 nodes fit CI runner |
 | S2.16 | Nightly workflow (20 nodes) + weekly "next kernel" build job | S2.15 | nightly green; artefacts uploaded |
@@ -216,7 +217,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S4.07 | linkd telemetry: station dump, survey, batman neighbours/originators (genl), per-band health; path API `/path/{N}`, `/links`, SSE; metrics | S4.04 | values match `iw`/`batctl` in VM |
 | S4.08 | linkd gray-zone state machine (GOOD/MARGINAL/BLOCKED, hysteresis, never-partition, dry-run); resolve V-NET-8 (peer suppression with SAE) in sim | S4.07 | T15 ≤ 2 route changes/min |
 | S4.09 | linkd dead-neighbour detection → peer removal; firmware-hang detection hook (quirk) → radiod reload API (B2) | S4.08 | link_cut scenario: peer removed ≤ 3 × ELP |
-| S4.10 | Congestion hints API (channel busy, control-airtime %) | S4.07 | API returns values consistent with S2.12 |
+| S4.10 | Congestion hints API (channel busy, control-airtime %) | S4.07 | API returns values consistent with S2.12a and S2.12b |
 | S4.11 | Sim tests T15, T16 (20 nodes CI, 50 local), T30; close M1d | S4.10 | reports attached |
 
 ### S5 — batman-adv fast repair (`M1e`) — all `risk:high`
@@ -313,7 +314,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | A6.01 | (optional, owner-triggered) Phones in the sim: host USB-C Ethernet adapter bridged into a sim node's EUD namespace; ATAK/iTAK smoke test | A5.01 | manual checklist |
 | A7.01 | Sim acceptance: AT-v1 software steps runnable in sim (PLI, GeoChat, PTT incl. Mumble, video auto entry, failover, gateway, update/rollback in VM); tag `v0.2.0-simapps` | A5.01 | report + owner sign-off |
 
-Totals: S0 12 · S1 23 · S2 28 · S3 16 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **155 issues** (S1.04, S1.20, S2.05, S2.06 and S2.09 split into a/b, S2.02 and S2.10 into a/b/c; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S2.21 from ADR-109; S3.01b from ADR-086)
+Totals: S0 12 · S1 23 · S2 29 · S3 16 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **156 issues** (S1.04, S1.20, S2.05, S2.06, S2.09 and S2.12 split into a/b, S2.02 and S2.10 into a/b/c; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S2.21 from ADR-109; S3.01b from ADR-086)
 (agents may split larger ones; expect ~150–200 after splitting).
 
 ---

@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of the airtime's files.
+
+use std::collections::BTreeMap;
+use std::fs;
+
+use super::*;
+
+fn node(n: u8) -> NodeId {
+    NodeId::new(n).expect("a node ID")
+}
+
+#[tokio::test]
+async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_busy_share() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (rows, writer) = start(dir.path()).expect("started");
+    let second = Second {
+        airtime: BTreeMap::from([
+            (
+                (Band::Mesh5, Some(node(1)), Category::Beacon),
+                Totals {
+                    frames: 5,
+                    tries: 5,
+                    bytes: 1000,
+                    time: Duration::from_micros(1480),
+                },
+            ),
+            (
+                (Band::Mesh5, None, Category::UnicastData),
+                Totals {
+                    frames: 2,
+                    tries: 3,
+                    bytes: 3000,
+                    time: Duration::from_micros(696),
+                },
+            ),
+        ]),
+        channels: BTreeMap::from([
+            (Band::Mesh24, Channel::default()),
+            (
+                Band::Mesh5,
+                Channel {
+                    frames: 7,
+                    busy: Duration::from_micros(2176),
+                    missed: 1,
+                },
+            ),
+        ]),
+    };
+    rows.write(&[(12, second)]).await.expect("written");
+    rows.write(&[]).await.expect("nothing to write");
+    drop(rows);
+    writer.join().expect("joined");
+    let read = |name: &str| fs::read_to_string(dir.path().join(name)).expect("a file");
+    assert_eq!(
+        read("airtime.csv"),
+        "t_s,band,node,category,frames,tries,bytes,airtime_us\n\
+         12.000000,mesh5,,unicast-data,2,3,3000,696\n\
+         12.000000,mesh5,1,beacon,5,5,1000,1480\n"
+    );
+    assert_eq!(
+        read("channel.csv"),
+        "t_s,band,frames,busy_us,busy_pct,missed\n\
+         12.000000,mesh24,0,0,0.0000,0\n\
+         12.000000,mesh5,7,2176,0.2176,1\n"
+    );
+}
+
+#[test]
+fn a_busy_share_is_exact_to_the_microsecond() {
+    for (micros, text) in [
+        (0, "0.0000"),
+        (1, "0.0001"),
+        (999_999, "99.9999"),
+        (1_000_000, "100.0000"),
+        (1_234_567, "123.4567"),
+    ] {
+        let mut csv = ::csv::WriterBuilder::new()
+            .has_headers(false)
+            .from_writer(Vec::new());
+        csv.serialize([Percent(micros)]).expect("written");
+        let written = String::from_utf8(csv.into_inner().expect("flushed")).expect("text");
+        assert_eq!(written.trim_end(), text, "{micros} µs");
+    }
+}

@@ -35,5 +35,11 @@
       purpose = "stations start zeroed: path-loss SNRs no longer read an uninitialised frequency (08 §2.3)";
       upstream = "https://github.com/ramonfontes/wmediumd/pull/25";
     }
+    {
+      file = "0006-Send-a-record-of-each-frame-to-a-Unix-socket.patch";
+      issue = 38;
+      purpose = "frame records (-f): each frame's start, attempts and first bytes, for airtime accounting (08 §2.6)";
+      upstream = null;
+    }
   ];
 }

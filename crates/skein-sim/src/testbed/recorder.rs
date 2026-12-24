@@ -12,6 +12,8 @@
 
 use std::future::{self, Future};
 use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 
 use thiserror::Error;
@@ -137,11 +139,33 @@ pub struct Threaded<E> {
 
 impl<E: WorkError> Threaded<E> {
     /// Runs the future `work` makes on a thread named `name` until it is stopped; the work returns
-    /// only if it fails. `writer` writes its files, and ends once the work's rows' sink is dropped.
+    /// only if it fails, and is dropped when stopped. `writer` writes its files, and ends once the
+    /// work's rows' sink is dropped.
     pub(super) fn spawn<W, F>(name: &str, writer: Writer, work: W) -> Result<Self, ThreadFailure>
     where
         W: FnOnce() -> F + Send + 'static,
         F: Future<Output = E>,
+    {
+        Self::spawn_until(name, writer, move |stop| async move {
+            tokio::select! {
+                biased;
+                () = stop => Ok(()),
+                failed = work() => Err(failed),
+            }
+        })
+    }
+
+    /// Runs the future `work` makes on a thread named `name`: the work ends by itself once its
+    /// [`Stop`] completes, after it finished what it had, or when it fails. `writer` writes its
+    /// files, and ends once the work's rows' sink is dropped.
+    pub(super) fn spawn_until<W, F>(
+        name: &str,
+        writer: Writer,
+        work: W,
+    ) -> Result<Self, ThreadFailure>
+    where
+        W: FnOnce(Stop) -> F + Send + 'static,
+        F: Future<Output = Result<(), E>>,
     {
         let (stop, stopped) = oneshot::channel::<()>();
         let (done, finished) = oneshot::channel();
@@ -152,15 +176,7 @@ impl<E: WorkError> Threaded<E> {
                     .enable_all()
                     .build()
                     .map_err(|e| E::from(ThreadFailure::Runtime(e)))
-                    .and_then(|runtime| {
-                        runtime.block_on(async {
-                            tokio::select! {
-                                biased;
-                                _ = stopped => Ok(()),
-                                failed = work() => Err(failed),
-                            }
-                        })
-                    });
+                    .and_then(|runtime| runtime.block_on(work(Stop(stopped))));
                 // Nobody waits only if the run is gone already.
                 drop(done.send(ran));
             })
@@ -236,6 +252,28 @@ where
 
     async fn stop(self) -> Result<(), PlayError> {
         self.stop_work().await.map_err(PlayError::from)
+    }
+}
+
+/// Completes once its recorder is told to stop, or the recorder is gone.
+#[derive(Debug)]
+pub struct Stop(oneshot::Receiver<()>);
+
+impl Stop {
+    /// A stop and the sender that triggers it: for the tests.
+    #[cfg(test)]
+    pub(super) fn channel() -> (oneshot::Sender<()>, Self) {
+        let (tell, told) = oneshot::channel();
+        (tell, Self(told))
+    }
+}
+
+impl Future for Stop {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        // A sender dropped without a word is a recorder gone: stop too.
+        Pin::new(&mut self.0).poll(cx).map(|_told_or_gone| ())
     }
 }
 

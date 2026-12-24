@@ -55,3 +55,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-109](0109-cfg80211-dfs-state-per-namespace.md) | Skein's cfg80211 shares DFS state only within a network namespace, out of tree with linux-skein | Accepted | 2026-12-22 |
 | [ADR-110](0110-sim-traffic-generators.md) | Traffic in the simulator: generators in skein-sim, flows with names and windows, measured into the run's directory | Accepted | 2026-12-22 |
 | [ADR-111](0111-sim-metrics-and-event-log.md) | Metrics in the simulator: every node's kernel state each second over netlink, and the events as played, in the run's directory | Accepted | 2026-12-22 |
+| [ADR-112](0112-sim-airtime-from-wmediumd.md) | Airtime in the simulator: wmediumd's frame records, 802.11's TXTIME, each frame by its transmitter and kind each second | Accepted | 2026-12-23 |
