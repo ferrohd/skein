@@ -110,9 +110,10 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 - **Exhaustive matches** on our own enums (`pat-exhaustive-enum`): no `_` arm, so a new variant fails to compile
   wherever it must be handled.
 - **Constants** come from `docs/plan` as named `const`s whose doc comment cites the section (see *Never guess values*). A
-  number from a kernel or batman-adv header (netlink commands, attributes, flags) is a one-line `const` whose doc
-  comment starts with its C name (``/// `HWSIM_ATTR_CHANNELS` (u32).``): `checks.netlink-numbers` asserts it against
-  the pinned headers.
+  number from a C header of a pinned source (kernel, batman-adv, wmediumd) is a one-line `const` whose doc comment
+  starts with its C name, optionally followed by the header (``/// `IFNAMSIZ` (`include/uapi/linux/if.h`): …``):
+  `checks.header-numbers` asserts it against the one header of `nix/tests/header-numbers.nix` that defines it. A
+  `const`'s doc comment that starts with any other backticked ALL_CAPS name fails the check.
 
 **Code conventions.**
 - **Crates before own code** (ADR-081, ADR-048): `std`, then a crate the workspace already uses, then a new crate, then

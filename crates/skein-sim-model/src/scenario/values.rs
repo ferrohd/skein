@@ -17,8 +17,8 @@ use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
-/// Longest scenario name: one path component of the report directory (08 §2.6), `NAME_MAX` on
-/// Linux.
+/// `NAME_MAX` (`include/uapi/linux/limits.h`): the longest scenario name, one path component of the
+/// report directory (08 §2.6).
 const NAME_MAX_BYTES: usize = 255;
 
 /// The scenario's name: lowercase letters and digits in words joined by single hyphens, at most 255

@@ -4,7 +4,7 @@
 //! batman-adv over generic netlink (07 §6.2, ADR-111): the best route to each originator and the
 //! neighbours of a mesh interface, read-only. The numbers are those of batman-adv's
 //! `include/uapi/linux/batman_adv.h`, asserted against the pinned release's by
-//! `checks.netlink-numbers`. Skein runs `BATMAN_V` (04 §5): a throughput is batman's estimate,
+//! `checks.header-numbers`. Skein runs `BATMAN_V` (04 §5): a throughput is batman's estimate,
 //! which it keeps in multiples of 100 kbit/s and puts in its replies in kbit/s
 //! (`batadv_v_neigh_dump_neigh`, `batadv_v_orig_dump_subentry`: `throughput * 100`). A reply is
 //! checked once, here, and becomes typed values; a hard interface's name is a band's, as Skein

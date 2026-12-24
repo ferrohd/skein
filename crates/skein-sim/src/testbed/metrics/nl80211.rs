@@ -3,7 +3,7 @@
 
 //! A node's mesh interfaces and their stations from nl80211's replies, checked once, here. Numbers
 //! are those of the kernel's `include/uapi/linux/nl80211.h` (asserted against linux-skein's by
-//! `checks.netlink-numbers`, and checked against the kernel's replies recorded in the tests).
+//! `checks.header-numbers`, and checked against the kernel's replies recorded in the tests).
 //!
 //! - **Interfaces:** `wl-nl80211`'s messages. An interface counts if its name is a band's, as Skein
 //!   names its mesh interfaces (07, ADR-085); any other is left out. wl-nl80211's attributes grow
