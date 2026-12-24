@@ -15,12 +15,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-aes.workspace = true
+# `zeroize`: the key schedule and the counter state are wiped when dropped (ADR-115).
+aes = { workspace = true, features = ["zeroize"] }
 # main.rs only (AGENTS.md: anyhow in `main` and development tools).
 anyhow.workspace = true
 clap.workspace = true
 csv.workspace = true
-ctr.workspace = true
+ctr = { workspace = true, features = ["zeroize"] }
 futures.workspace = true
 genetlink.workspace = true
 getrandom.workspace = true
@@ -50,6 +51,7 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
 wl-nl80211.workspace = true
 zbus.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

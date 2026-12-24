@@ -28,6 +28,7 @@ use std::io::{self, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rustix::fs::{IFlags, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
@@ -237,12 +238,13 @@ async fn blocking<T: Send + 'static>(
         .map_err(PortError::Task)?
 }
 
-/// A container's files, owned by the task that writes them.
+/// A container's files, owned by the task that writes them. The passphrase is the run's, shared,
+/// not a copy (ADR-115).
 struct ContainerFiles {
     node: NodeId,
     config: String,
     node_toml: String,
-    passphrase: Passphrase,
+    passphrase: Arc<Passphrase>,
 }
 
 impl ContainerFiles {
@@ -252,7 +254,7 @@ impl ContainerFiles {
             node,
             config: config_text(container.system(), &netns_dir.join(name(node))),
             node_toml: container.node_toml().as_str().to_owned(),
-            passphrase: container.passphrase().clone(),
+            passphrase: container.shared_passphrase(),
         }
     }
 

@@ -9,6 +9,7 @@
 
 use std::fmt;
 use std::net::Ipv4Addr;
+use std::sync::Arc;
 
 use skein_common::config::{NodeToml, Passphrase};
 use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole, NodeId};
@@ -46,8 +47,9 @@ pub struct Plan {
     nodes: Vec<NodeBed>,
     /// The system every container boots.
     system: NodeSystem,
-    /// The run's mesh passphrase, the same on every node.
-    passphrase: Passphrase,
+    /// The run's mesh passphrase, the same on every node: held once, shared with the tasks that
+    /// write it into the containers, and wiped once the last of them is dropped (ADR-115).
+    passphrase: Arc<Passphrase>,
     /// The run's radios as the link budget sees them.
     links: LinkPlan,
     /// The run's events.
@@ -78,7 +80,7 @@ impl Plan {
         Self {
             nodes,
             system,
-            passphrase,
+            passphrase: Arc::new(passphrase),
             links,
             events: run.events().clone(),
             flows: run.traffic().to_vec(),
@@ -136,7 +138,9 @@ impl Plan {
             nodes,
             system: NodeSystem::new("/nix/store/test-nixos-system-skein-sim".into())
                 .expect("system"),
-            passphrase: Passphrase::from_file_content(TEST_PASSPHRASE).expect("passphrase"),
+            passphrase: Arc::new(
+                Passphrase::from_file_content(TEST_PASSPHRASE).expect("passphrase"),
+            ),
             links: LinkPlan::none(),
             events: Timeline::default(),
             flows: Vec::new(),
@@ -221,7 +225,7 @@ pub struct NodeContainer<'a> {
     node: NodeId,
     system: &'a NodeSystem,
     node_toml: &'a NodeToml,
-    passphrase: &'a Passphrase,
+    passphrase: &'a Arc<Passphrase>,
 }
 
 impl<'a> NodeContainer<'a> {
@@ -245,8 +249,15 @@ impl<'a> NodeContainer<'a> {
 
     /// The run's passphrase.
     #[must_use]
-    pub const fn passphrase(&self) -> &'a Passphrase {
+    pub fn passphrase(&self) -> &'a Passphrase {
         self.passphrase
+    }
+
+    /// The run's passphrase, shared, for a task that outlives this borrow of the plan: no copy of
+    /// it is made.
+    #[must_use]
+    pub(crate) fn shared_passphrase(&self) -> Arc<Passphrase> {
+        Arc::clone(self.passphrase)
     }
 }
 

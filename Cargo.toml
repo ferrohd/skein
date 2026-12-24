@@ -68,6 +68,9 @@ jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 # CCMP-protected frame.
 aes = { version = "0.9.4", default-features = false }
 ctr = { version = "0.10.1", default-features = false }
+# Secrets are wiped when dropped (ADR-115): the mesh passphrase, skein-sim's CCMP keys and the buffers they are
+# read or rendered through. `alloc` for `String` and `Vec`; no derive macro, the types implement `Drop` themselves.
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 # Lint policy (AGENTS.md "Rust"). Levels are `warn` so local work is not blocked, except the few marked `deny`, such as
 # clippy's `correctness` (code that is outright wrong); the checks deny every warning (CARGO_BUILD_WARNINGS=deny).

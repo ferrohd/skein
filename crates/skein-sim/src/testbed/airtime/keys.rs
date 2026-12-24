@@ -18,15 +18,16 @@
 //! [`REREAD_AFTER`].
 
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
 use std::future::Future;
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use skein_common::identity::{MacAddress, MacParseError};
 use thiserror::Error;
 use tokio::time::Instant;
+use zeroize::Zeroizing;
 
 use super::ccmp::{self, KeyId, Nonce, NotAKey, TemporalKey};
 use super::frame::{Body, DataFrame};
@@ -35,12 +36,16 @@ use crate::testbed::plan::Radio;
 
 /// CCMP-128's cipher suite as debugfs's `algorithm` writes it: OUI 00-0f-ac, type 4 (Table 9-180).
 const CCMP_128: &str = "00-0f-ac:4";
+/// The text of a CCMP-128 key as debugfs's `key` writes it: two hex digits for each of its 16
+/// bytes, then a newline (`key_key_read`).
+const KEY_TEXT_BYTES: usize = 33;
 /// How soon a radio's keys are read again when none of them opens one of its frames: soon enough
 /// for a new peering's first frames, seldom enough that a radio without keys costs little.
 pub(crate) const REREAD_AFTER: Duration = Duration::from_millis(100);
 
-/// A radio's CCMP-128 key.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A radio's CCMP-128 key. Cloned and compared in tests only, as its [`TemporalKey`].
+#[derive(Debug)]
+#[cfg_attr(test, derive(Clone, PartialEq, Eq))]
 pub(crate) struct InstalledKey {
     /// Its ID.
     pub(crate) id: KeyId,
@@ -163,21 +168,18 @@ fn read_keys(dir: &Path) -> Result<Vec<InstalledKey>, KeysError> {
 
 /// The key in `dir`, if it is a CCMP-128 key still there.
 fn read_key(dir: &Path) -> Result<Option<InstalledKey>, KeysError> {
-    let read = |name: &str| {
-        let path = dir.join(name);
-        match fs::read_to_string(&path) {
-            Ok(text) => Ok(Some((path, text))),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(KeysError::Read { path, source }),
-        }
-    };
-    let Some((_, algorithm)) = read("algorithm")? else {
-        return Ok(None);
-    };
-    if algorithm.trim_end() != CCMP_128 {
+    let mut algorithm = String::new();
+    if read_text(dir, "algorithm", &mut algorithm)?.is_none() || algorithm.trim_end() != CCMP_128 {
         return Ok(None);
     }
-    let (Some((index_path, index)), Some((key_path, key))) = (read("keyidx")?, read("key")?) else {
+    let mut index = String::new();
+    // Wiped once parsed (ADR-115), and sized for the key's text, so the read never grows it,
+    // which would leave a copy behind.
+    let mut key = Zeroizing::new(String::with_capacity(KEY_TEXT_BYTES));
+    let (Some(index_path), Some(key_path)) = (
+        read_text(dir, "keyidx", &mut index)?,
+        read_text(dir, "key", &mut key)?,
+    ) else {
         return Ok(None);
     };
     let id = index
@@ -207,6 +209,16 @@ fn read_key(dir: &Path) -> Result<Option<InstalledKey>, KeysError> {
         Err(source) => return Err(KeysError::Read { path: link, source }),
     };
     Ok(Some(InstalledKey { id, peer, key }))
+}
+
+/// Reads the file `name` in `dir` into `text`; its path, or `None` if it is gone.
+fn read_text(dir: &Path, name: &str, text: &mut String) -> Result<Option<PathBuf>, KeysError> {
+    let path = dir.join(name);
+    match File::open(&path).and_then(|mut file| file.read_to_string(text)) {
+        Ok(_) => Ok(Some(path)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(KeysError::Read { path, source }),
+    }
 }
 
 /// A protected frame that no key opens.

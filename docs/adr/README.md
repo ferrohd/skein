@@ -58,3 +58,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-112](0112-sim-airtime-from-wmediumd.md) | Airtime in the simulator: wmediumd's frame records, 802.11's TXTIME, each frame by its transmitter and kind each second | Accepted | 2026-12-23 |
 | [ADR-113](0113-sim-airtime-by-batman-packets.md) | Airtime by batman-adv's packets: data frames decrypted with their transmitter's keys, the control share and the floods beside it | Accepted | 2026-12-23 |
 | [ADR-114](0114-sim-model-crate.md) | `skein-sim-model`: the simulator's pure model as a crate of its own | Accepted | 2026-12-24 |
+| [ADR-115](0115-secrets-wiped-with-zeroize.md) | Secrets are wiped with `zeroize` | Accepted | 2026-12-24 |

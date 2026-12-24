@@ -8,6 +8,7 @@ use std::fmt;
 
 use serde::Deserialize;
 use thiserror::Error;
+use zeroize::{Zeroize as _, ZeroizeOnDrop};
 
 use crate::identity::{TextError, check_text};
 
@@ -62,12 +63,20 @@ pub enum PassphraseError {
 
 /// The mesh SAE passphrase, also the source of the gossip HMAC key (ADR-060): 8–63 printable
 /// ASCII characters (ADR-076). It has no `Display` or `Serialize`, and `Debug` is redacted.
-#[derive(Clone)]
+///
+/// Its text is wiped when it is dropped, and it is not `Clone`, so no copy outlives it unwiped:
+/// code that needs it again borrows it, or shares it in an `Arc` (ADR-115).
+///
+/// ```compile_fail,E0277
+/// fn copied<T: Clone>() {}
+/// copied::<skein_common::config::Passphrase>();
+/// ```
 pub struct Passphrase(String);
 
 impl Passphrase {
     /// Reads the content of `/persist/skein/mesh-passphrase`. Exactly one trailing `\n` or `\r\n`
-    /// is removed, so files written with `echo` work; everything else counts (ADR-077).
+    /// is removed, so files written with `echo` work; everything else counts (ADR-077). The
+    /// caller wipes `content` (ADR-115).
     ///
     /// # Errors
     /// [`PassphraseError`] if the rest is not 8–63 printable ASCII characters.
@@ -82,13 +91,10 @@ impl Passphrase {
         if !(PASSPHRASE_MIN_CHARS..=PASSPHRASE_MAX_CHARS).contains(&content.len()) {
             return Err(PassphraseError::WrongLength(content.len()));
         }
-        // Printable ASCII is valid UTF-8.
-        #[expect(
-            clippy::map_err_ignore,
-            reason = "the UTF-8 error would carry the secret's bytes; the check above rules it out"
-        )]
-        let secret =
-            String::from_utf8(content.to_vec()).map_err(|_| PassphraseError::NotPrintableAscii)?;
+        // A printable ASCII byte is a one-byte character, so the text fills the capacity it starts
+        // with and never moves: a buffer that grows leaves its old copy behind, unwiped.
+        let mut secret = String::with_capacity(content.len());
+        secret.extend(content.iter().copied().map(char::from));
         Ok(Self(secret))
     }
 
@@ -98,7 +104,20 @@ impl Passphrase {
     pub fn expose_secret(&self) -> &str {
         &self.0
     }
+
+    /// Overwrites the text with zeros, its spare capacity too, and empties it.
+    fn wipe(&mut self) {
+        self.0.zeroize();
+    }
 }
+
+impl Drop for Passphrase {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+impl ZeroizeOnDrop for Passphrase {}
 
 impl fmt::Debug for Passphrase {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -173,4 +192,27 @@ mod tests {
         let p = Passphrase::from_file_content(b"correct horse").expect("valid");
         assert_eq!(format!("{p:?}"), "Passphrase(<redacted>)");
     }
+
+    #[test]
+    fn a_passphrase_is_wiped_as_it_is_dropped() {
+        let mut p = Passphrase::from_file_content(b"correct horse\n").expect("valid");
+        assert_eq!(
+            p.0.capacity(),
+            "correct horse".len(),
+            "filled without growing"
+        );
+        p.wipe();
+        assert_eq!(p.expose_secret(), "");
+    }
+
+    /// A passphrase is never copied: it is not `Clone`. This does not compile if it is: both
+    /// impls would apply.
+    const _: () = {
+        trait AmbiguousIfClone<A> {
+            const NEVER_COPIED: () = ();
+        }
+        impl<T> AmbiguousIfClone<()> for T {}
+        impl<T: Clone> AmbiguousIfClone<u8> for T {}
+        let () = <Passphrase as AmbiguousIfClone<_>>::NEVER_COPIED;
+    };
 }
