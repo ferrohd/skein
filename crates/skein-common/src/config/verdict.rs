@@ -6,9 +6,9 @@
 
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
-use super::values::{MeshId, Passphrase, PassphraseError};
+use super::values::{Passphrase, PassphraseError};
 use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
-use crate::identity::{MacAddress, MacRole, NodeId};
+use crate::identity::{MacAddress, MacRole, MeshId, NodeId};
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{

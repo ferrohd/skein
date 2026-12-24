@@ -18,17 +18,18 @@ use super::budget::{Antenna, NotFinite, Transmitter, budget, distance, path_loss
 use super::impairments::{Effect, Impairments};
 use super::shadowing::{StandardNormal, link_draw};
 use super::*;
-use crate::scenario::{
-    Action, Attenuation, Distance, Event, JamLength, Link, LinkChange, OnBands, PathLossExponent,
-    Position, PositiveSeconds, Propagation, Scenario, Seed, Timeline,
-};
+use crate::geo::{Point, Position};
+use crate::ids::{Link, Seed};
+use crate::propagation::Propagation;
+use crate::scenario::{Action, Event, JamLength, LinkChange, OnBands, Scenario, Timeline};
+use crate::units::{Attenuation, Distance, PathLossExponent, PositiveSeconds};
 
 const VECTORS: &str = include_str!("../../tests/fixtures/link-budget-v1.json");
 const MESH24: Khz = Khz::from_mhz(2412);
 
 fn position(x: f64, y: f64, height: f64) -> Position {
     Position {
-        point: crate::scenario::Point {
+        point: Point {
             x: x.try_into().expect("metres"),
             y: y.try_into().expect("metres"),
         },

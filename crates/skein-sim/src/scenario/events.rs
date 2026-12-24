@@ -18,7 +18,8 @@ use skein_common::units::Dbm;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use super::model::EudLink;
-use super::values::{Attenuation, PositiveSeconds, Seconds};
+use crate::ids::Link;
+use crate::units::{Attenuation, PositiveSeconds, Seconds};
 
 /// An event kind. The text form is its name in a scenario file (`kind = "…"`).
 #[derive(
@@ -282,37 +283,6 @@ impl<I> Sorted<I> {
 impl<I> From<Sorted<I>> for Timeline {
     fn from(Sorted(events): Sorted<I>) -> Self {
         Self(events.into_iter().map(|(_, event)| event).collect())
-    }
-}
-
-/// Two different nodes, in ID order: a link is the same from either end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Link {
-    low: NodeId,
-    high: NodeId,
-}
-
-impl Link {
-    /// The link between `a` and `b`; `None` if they are the same node.
-    #[must_use]
-    pub(crate) fn new(a: NodeId, b: NodeId) -> Option<Self> {
-        match a.cmp(&b) {
-            std::cmp::Ordering::Less => Some(Self { low: a, high: b }),
-            std::cmp::Ordering::Greater => Some(Self { low: b, high: a }),
-            std::cmp::Ordering::Equal => None,
-        }
-    }
-
-    /// Its two nodes, lower ID first.
-    #[must_use]
-    pub(crate) const fn nodes(self) -> [NodeId; 2] {
-        [self.low, self.high]
-    }
-}
-
-impl fmt::Display for Link {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}–{}", self.low, self.high)
     }
 }
 

@@ -25,7 +25,7 @@ use skein_common::keystream::Keystream;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
-use crate::scenario::{Link, Seed};
+use crate::ids::{Link, Seed};
 
 /// Domain separation of the key hash, and the version of the algorithm.
 const DOMAIN: &[u8] = b"skein-sim-rng-v1";

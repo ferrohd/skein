@@ -24,7 +24,9 @@ use skein_common::regulatory::Band;
 use skein_common::units::Dbm;
 
 use super::budget::{Impairment, Snr};
-use crate::scenario::{Action, Attenuation, Link, LinkChange, Timeline};
+use crate::ids::Link;
+use crate::scenario::{Action, LinkChange, Timeline};
+use crate::units::Attenuation;
 
 /// The SNR of a cut link (ADR-107): 10 dB below the edge of wmediumd's model, which loses every
 /// frame at an SNR of 0 dB or less (`get_error_prob_from_snr`, `per.c` of the pinned fork) and

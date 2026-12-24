@@ -18,11 +18,14 @@ use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
 use super::events::Timeline;
-use super::model::{Bands, Eud, GroupCount, Mobility, Placement, Position, Trajectory};
+use super::model::{Eud, GroupCount, Mobility, Placement, Trajectory};
 use super::traffic::Flow;
-use super::values::{NodeCount, ScenarioName, Seed};
+use super::values::{NodeCount, ScenarioName};
 use super::{Group, Scenario, Size};
+use crate::geo::Position;
+use crate::ids::Seed;
 use crate::mobility::{TooManyTrips, Track, random_place};
+use crate::propagation::Bands;
 
 /// The passphrase the node checks run with: `assess` judges the bands only for a provisioned node.
 /// A run's real passphrase is made per run by the testbed (S2.02) and is never in a scenario.

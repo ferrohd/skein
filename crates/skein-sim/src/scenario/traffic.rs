@@ -18,7 +18,8 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::events::Capabilities;
-use super::values::{NAME_MAX_BYTES, PositiveSeconds, Rate, Seconds, is_word_list};
+use super::values::{NAME_MAX_BYTES, is_word_list};
+use crate::units::{PositiveSeconds, Rate, Seconds};
 
 /// A traffic kind. The text form is its name in a scenario file (`kind = "…"`).
 #[derive(

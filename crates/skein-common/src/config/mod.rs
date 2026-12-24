@@ -25,7 +25,7 @@ mod values;
 mod verdict;
 
 pub use files::{Section, merge_tables};
-pub use values::{Callsign, MeshId, MeshName, Passphrase, PassphraseError, TextError};
+pub use values::{Callsign, Passphrase, PassphraseError};
 pub use verdict::{
     AntennaFault, BandPlan, BandSettings, BandVerdict, CheckId, DownReason, Ground, LinkProfile,
     Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, PassphraseProblem,
@@ -36,6 +36,7 @@ pub use crate::identity::{NodeId, NodeIdError};
 use files::{DefaultsFile, Merged, MergedBand, NodeFile, ServiceSections};
 use toml::Table;
 
+use crate::identity::MeshName;
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::{NonEmpty, both};
 use crate::regulatory::{

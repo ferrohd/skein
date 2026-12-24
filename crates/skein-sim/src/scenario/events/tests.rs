@@ -126,15 +126,6 @@ fn a_link_is_cut_or_degraded_unless_cut_and_restored_unless_normal() {
 }
 
 #[test]
-fn a_link_is_the_same_from_either_end_and_never_from_a_node_to_itself() {
-    let link = Link::new(id(4), id(1)).expect("two nodes");
-    assert_eq!(Link::new(id(1), id(4)), Some(link));
-    assert_eq!(link.nodes(), [id(1), id(4)]);
-    assert_eq!(link.to_string(), "1–4");
-    assert_eq!(Link::new(id(3), id(3)), None);
-}
-
-#[test]
 fn on_both_bands_is_on_mesh24_and_mesh5_and_on_one_band_is_on_it() {
     assert_eq!(
         OnBands::Both.bands().collect::<Vec<_>>(),

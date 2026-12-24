@@ -10,14 +10,16 @@ use skein_common::config::NodeId;
 use toml::Spanned;
 
 use super::events::RawEvent;
-use super::model::{Eud, GroupCount, Placement, PropagationModel};
+use super::model::{Eud, GroupCount, Placement};
 use super::settings::Settings;
 use super::traffic::RawTraffic;
-use super::values::{
-    Area, Height, Interval, NodeCount, PathLossExponent, Point, PositiveSeconds, ScenarioName,
-    Seconds, Seed, Shadowing, Speed,
+use super::values::{NodeCount, ScenarioName};
+use crate::geo::{Area, GeoPoint, Point};
+use crate::ids::Seed;
+use crate::propagation::PropagationModel;
+use crate::units::{
+    Height, Interval, PathLossExponent, PositiveSeconds, Seconds, Shadowing, Speed,
 };
-use crate::mobility::GeoPoint;
 
 /// The whole file. `[[assert]]` arrives with S2.13; until then it is an unknown key.
 #[derive(Debug, Deserialize)]

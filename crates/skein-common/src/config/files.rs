@@ -10,8 +10,8 @@ use serde::Deserialize;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use toml::{Table, Value};
 
-use super::values::{Callsign, MeshName};
-use crate::identity::NodeId;
+use super::values::Callsign;
+use crate::identity::{MeshName, NodeId};
 use crate::name::{TextForm, UnknownName};
 use crate::regulatory::{Mounting, PerBand, ProfileName};
 use crate::units::{Db, Dbi, Dbm};

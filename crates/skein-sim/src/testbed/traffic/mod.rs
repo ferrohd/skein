@@ -54,9 +54,9 @@ use super::ports::{Datagram, Listener, PortError, Sockets};
 use super::recorder::{Recorder, ThreadFailure, Threaded, WorkError};
 use crate::output::{OutputError, RunDir};
 use crate::scenario::{
-    BulkLoad, Flow, FlowName, PROBE_INTERVAL, PROBE_SIZE, Rate, TlsSessions, Traffic as Kind,
-    TrafficKind,
+    BulkLoad, Flow, FlowName, PROBE_INTERVAL, PROBE_SIZE, TlsSessions, Traffic as Kind, TrafficKind,
 };
+use crate::units::Rate;
 
 mod packet;
 mod rows;

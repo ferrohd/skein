@@ -6,8 +6,8 @@
 //! the same on both bands, each scaling it by its own σ. It does not change while the nodes move:
 //! spatially correlated shadowing waits for a calibrated decorrelation distance (HW-M2).
 
+use crate::ids::{Link, Seed};
 use crate::random::{Purpose, Stream};
-use crate::scenario::{Link, Seed};
 
 /// A draw from the standard normal distribution (mean 0, standard deviation 1).
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]

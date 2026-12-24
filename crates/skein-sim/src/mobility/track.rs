@@ -11,7 +11,8 @@ use std::time::Duration;
 use skein_common::non_empty::NonEmpty;
 
 use super::route::{RoutePath, ground_distance};
-use crate::scenario::{Height, Position, Speed};
+use crate::geo::Position;
+use crate::units::{Height, Speed};
 
 /// Kilometres per hour in one metre per second (exact).
 pub(super) const KMH_PER_MPS: f64 = 3.6;

@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of node identity and addressing: the 04 §9 address plan, the deterministic MACs, and the
+//! Tests of node identity and addressing: the 04 §9 address plan, the deterministic MACs, the
 //! `node-id-v1` suggestion against golden vectors from the independent Python reference
-//! (`tools/node-id-reference`, kept current by `checks.rust-fixtures`).
+//! (`tools/node-id-reference`, kept current by `checks.rust-fixtures`), and the mesh name.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -410,6 +410,24 @@ fn suggestions_are_uniform_over_many_machine_ids() {
         .map(|&c| (f64::from(c) - expected).powi(2) / expected)
         .sum();
     assert!(chi2 < CHI2_CRITICAL_DF253, "χ² = {chi2:.1}");
+}
+
+#[test]
+fn mesh_name_limit_leaves_room_for_the_prefix() {
+    let longest = "a".repeat(26);
+    let name = MeshName::try_from(longest).expect("26 bytes is allowed");
+    assert_eq!(name.mesh_id().as_bytes().len(), 32);
+    assert!(MeshName::try_from("a".repeat(27)).is_err());
+    // Multi-byte UTF-8 counts in bytes: 13 × "é" (2 bytes each) = 26 bytes.
+    assert!(MeshName::try_from("é".repeat(13)).is_ok());
+    assert!(MeshName::try_from("é".repeat(14)).is_err());
+}
+
+#[test]
+fn the_nfc_and_nfd_forms_of_one_name_are_different_meshes() {
+    let nfc = MeshName::try_from("caf\u{E9}".to_owned()).expect("NFC is accepted");
+    let nfd = MeshName::try_from("cafe\u{301}".to_owned()).expect("NFD is accepted");
+    assert_ne!(nfc.mesh_id(), nfd.mesh_id());
 }
 
 proptest! {
