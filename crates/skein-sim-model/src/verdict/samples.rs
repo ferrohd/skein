@@ -33,6 +33,7 @@ use std::time::Duration;
 use skein_common::identity::NodeId;
 
 use super::VerdictError;
+use super::routes::{self, Tables};
 use super::statistics::Samples;
 use crate::records::{
     ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, Measurements, Progress,
@@ -48,13 +49,13 @@ const BITS_PER_MEGABIT: f64 = 1e6;
 
 /// A window of the run: `[start, end)`.
 #[derive(Debug, Clone, Copy)]
-struct Window {
-    start: Duration,
-    end: Duration,
+pub(super) struct Window {
+    pub(super) start: Duration,
+    pub(super) end: Duration,
 }
 
 impl Window {
-    fn contains(self, t: Duration) -> bool {
+    pub(super) fn contains(self, t: Duration) -> bool {
         self.start <= t && t < self.end
     }
 }
@@ -122,6 +123,30 @@ pub(super) fn samples(
                 .filter(|second| band.is_none_or(|band| second.band == band))
                 .map(|second| share(second, *measure))
                 .collect(),
+        )),
+        Metric::Formation { node } => Ok(Samples::Trend(routes::formation(
+            &Tables::of(&measured.routes),
+            &run.nodes().keys().copied().collect(),
+            *node,
+            window,
+        ))),
+        Metric::RouteSwitch { routes, after } => Ok(Samples::Trend(routes::route_switch(
+            &Tables::of(&measured.routes),
+            &measured.events,
+            *after,
+            *routes,
+            window,
+        ))),
+        Metric::RouteChanges(routes) => Ok(Samples::Trend(routes::route_changes(
+            &Tables::of(&measured.routes),
+            *routes,
+            window,
+        ))),
+        Metric::Looped { originator } => Ok(routes::looped(
+            &Tables::of(&measured.routes),
+            &run.nodes().keys().copied().collect(),
+            *originator,
+            window,
         )),
     }
 }

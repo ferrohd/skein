@@ -16,19 +16,27 @@
 //! - `interfaces.csv`: `t_s,node,band,frequency_mhz,width,center1_mhz`; empty channel columns
 //!   for an interface on no channel.
 //!
-//! A column the kernel left out of a reply is empty.
+//! A column the kernel left out of a reply is empty. [`read_routes`] reads `originators.csv` back,
+//! for the run's asserts (ADR-133).
 
 use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use skein_common::identity::{MacAddress, NodeId};
 use skein_common::regulatory::Band;
+use skein_sim_model::records::RouteSample;
 
 use super::{Interface, Station};
 use crate::testbed::batman::{Neighbour, Route, Throughput};
-use crate::testbed::csv::{self, CsvError, FileSpec, Record, RunTime, Sink, Writer, WriterGone};
+use crate::testbed::csv::{
+    self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Sink, Writer, WriterGone,
+    node,
+};
+
+/// The best routes' file, in the run's `metrics/`.
+const ORIGINATORS_FILE: &str = "originators.csv";
 
 /// The files, in the order of their indices.
 const ORIGINATORS: usize = 0;
@@ -159,16 +167,19 @@ const fn mbps(throughput: Throughput) -> Kilos {
     Kilos(throughput.kbps())
 }
 
-#[derive(Debug, Serialize)]
-struct OriginatorRecord {
+/// A row of `originators.csv` as it is written (`S`: `&'static str`, `K`: [`Kilos`]) and read
+/// (`String`, `String`: the throughput is not read).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OriginatorRecord<S, K> {
     t_s: RunTime,
     node: u8,
     originator: String,
     originator_node: Option<u8>,
     next_hop: String,
     next_hop_node: Option<u8>,
-    band: &'static str,
-    throughput_mbps: Kilos,
+    band: S,
+    throughput_mbps: K,
     last_seen_ms: u64,
 }
 
@@ -231,7 +242,7 @@ impl Record for MetricRow {
             Self::Route { t, node, route } => {
                 let (originator, originator_node) = address(route.originator);
                 let (next_hop, next_hop_node) = address(route.next_hop);
-                csv.serialize(OriginatorRecord {
+                csv.serialize(OriginatorRecord::<&str, Kilos> {
                     t_s: RunTime(t),
                     node: node.get(),
                     originator,
@@ -328,13 +339,39 @@ pub(super) fn start(dir: &Path) -> Result<(Rows, Writer), CsvError> {
         })
     };
     let files = [
-        spec("originators.csv", &ORIGINATOR_COLUMNS),
+        spec(ORIGINATORS_FILE, &ORIGINATOR_COLUMNS),
         spec("neighbours.csv", &NEIGHBOUR_COLUMNS),
         spec("stations.csv", &STATION_COLUMNS),
         spec("interfaces.csv", &INTERFACE_COLUMNS),
     ];
     let (sink, writer) = csv::start("metrics rows", &files)?;
     Ok((Rows(sink), writer))
+}
+
+/// Reads `originators.csv` in `dir`, the run's `metrics/`: each node's best route to each
+/// originator, as each dump gave it. A route to or through an address that is no node's is no
+/// route of the run's, and is left out.
+///
+/// # Errors
+/// [`ReadError`] if it cannot be read, or is not what the metrics' writer writes.
+pub(crate) fn read_routes(dir: &Path) -> Result<Vec<RouteSample>, ReadError> {
+    csv::read(
+        &dir.join(ORIGINATORS_FILE),
+        &ORIGINATOR_COLUMNS,
+        |record: OriginatorRecord<String, String>| {
+            let (Some(originator), Some(next_hop)) = (record.originator_node, record.next_hop_node)
+            else {
+                return Ok(None);
+            };
+            Ok(Some(RouteSample {
+                t: record.t_s.0,
+                node: node(record.node)?,
+                originator: node(originator)?,
+                next_hop: node(next_hop)?,
+                band: record.band.parse().map_err(RowProblem::Name)?,
+            }))
+        },
+    )
 }
 
 #[cfg(test)]

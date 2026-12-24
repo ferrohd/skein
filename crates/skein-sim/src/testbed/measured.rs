@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What a run's directory says it measured (08 §2.6), read back for its asserts (ADR-127): the
-//! files of the flows they measure, `metrics/channel.csv` for the airtime's and `events.csv` for
-//! the reroutes', each read with the columns and records it was written with.
+//! What a run's directory says it measured (08 §2.6), read back for its asserts (ADR-127,
+//! ADR-133): the files of the flows they measure, `metrics/channel.csv` for the airtime's,
+//! `metrics/originators.csv` for the routes', and `events.csv` for those that follow events, each
+//! read with the columns and records it was written with.
 
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use skein_sim_model::records::Measurements;
 use skein_sim_model::scenario::{Assert, Metric, Run};
 
 use super::csv::ReadError;
-use super::{airtime, events, traffic};
+use super::{airtime, events, metrics, traffic};
 use crate::output::RunDir;
 
 /// What `run`, whose directory is `dir`, measured that `asserts` need, its measurements ending at
@@ -29,11 +30,15 @@ pub fn read(
         end,
         ..Measurements::default()
     };
-    let (mut channel, mut events) = (false, false);
+    let (mut channel, mut routes, mut events) = (false, false, false);
     for assert in asserts {
         match assert.metric() {
             Metric::Airtime { .. } => channel = true,
             Metric::Reroute { .. } => events = true,
+            Metric::RouteSwitch { .. } => (routes, events) = (true, true),
+            Metric::Formation { .. } | Metric::RouteChanges(_) | Metric::Looped { .. } => {
+                routes = true;
+            }
             Metric::Datagrams { .. } | Metric::Throughput(_) | Metric::Sessions { .. } => {}
         }
         let Some(name) = assert.metric().flow() else {
@@ -55,6 +60,9 @@ pub fn read(
     }
     if channel {
         measured.channel = airtime::read_channel(&dir.metrics())?;
+    }
+    if routes {
+        measured.routes = metrics::read_routes(&dir.metrics())?;
     }
     if events {
         measured.events = events::read(&dir.events())?;

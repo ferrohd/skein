@@ -1,4 +1,4 @@
-# ADR-127 Asserts in the simulator: k6 thresholds on metrics of the run's files, judged when the run ends
+# ADR-127 Asserts in the simulator: k6 thresholds on metrics of the run's files, judged when the run ends **[Amended by ADR-133: items 1 and 2, the routing metrics]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-24

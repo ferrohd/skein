@@ -22,6 +22,8 @@ pub(crate) struct RawAssert {
     pub(crate) flow: Option<FlowName>,
     pub(crate) sender: Option<NodeId>,
     pub(crate) receiver: Option<NodeId>,
+    pub(crate) node: Option<NodeId>,
+    pub(crate) originator: Option<NodeId>,
     pub(crate) event: Option<EventKind>,
     pub(crate) band: Option<Band>,
     pub(crate) start_s: Option<Seconds>,

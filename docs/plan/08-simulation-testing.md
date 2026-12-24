@@ -460,11 +460,12 @@ How the parts fit (ADR-091, ADR-092):
     RFC 9411 §7.8 (a full TLS 1.3 handshake, a request, a response of `size_b` bytes, at least 1), both required
     (ADR-126 cites RFC 9411's 1, 16 and 64 KB objects); each must end before the next is due. To the internet they
     come with S6.02.
-- **Asserts** (ADR-127) are judged when the run ends, by what it measured (§2.6).
-  - **The table:** a `metric`; the `flow` it measures (every metric but the airtime's, of a kind the metric measures);
-    `sender` or `receiver` to take one node's datagrams or seconds (`[[nodes]]` only); `event`, the kind of event a
-    `reroute_s` follows; `band` for the airtime's (both otherwise); a window, `start_s` and `duration_s`, as a flow's;
-    a `name` as a flow's (else `<metric>-<n>`); and `thresholds`. A key its metric does not take is refused.
+- **Asserts** (ADR-127, ADR-133) are judged when the run ends, by what it measured (§2.6).
+  - **The table:** a `metric`; the `flow` it measures (every flow metric, of a kind the metric measures); `sender` or
+    `receiver` to take one node's datagrams or seconds, and `node` or `originator` one node's routes or those to an
+    originator (`[[nodes]]` only); `event`, the kind of event a `reroute_s` or `route_switch_s` follows; `band` for
+    the airtime's (both otherwise); a window, `start_s` and `duration_s`, as a flow's; a `name` as a flow's (else
+    `<metric>-<n>`); and `thresholds`. A key its metric does not take is refused.
   - **Thresholds,** in k6's form: `"<aggregation> <comparison> <number>"`, each judged on its own. Numbers (a trend)
     take `avg`, `min`, `max`, `med`, `p(N)` and `count`; yes or no (a rate), `rate` and `count`. `p(N)` is the
     nearest rank, the ⌈N·n/100⌉-th smallest of n samples (0 < N ≤ 100, at most three decimals); `med` is `p(50)`.
@@ -478,11 +479,19 @@ How the parts fit (ADR-091, ADR-092):
     - `throughput_mbps`: a datagram flow's megabits at each receiver each whole second, empty ones as 0, or a stream
       flow's seconds; `reroute_s` and `throughput_mbps` within the flow's own window too;
     - session flows: `completed` (rate), `handshake_s`, `ttfb_s`, `ttlb_s`, from each session's start;
-    - the airtime of `channel.csv`, each band's second: `control_pct` (REQ-NET-06), `flood_pct`, `busy_pct`.
+    - the airtime of `channel.csv`, each band's second: `control_pct` (REQ-NET-06), `flood_pct`, `busy_pct`;
+    - routes, from each node's dumps of `originators.csv` (ADR-133), as fine as its sampling: `formation_s` (per
+      node, the time to its first table with every other node of the run, T1); `route_switch_s` (after each
+      `link_cut` or `link_degrade` of a–b, a's routes through b and b's through a, on the event's band if it has one;
+      after each `crash`, `node_down` or `reboot` of n, every other node's routes through n to another originator: the
+      time to the first dump with the route another way, until the next such event; infinite if none, a route that
+      only vanishes included; T3, T12); `route_changes_per_min` (per route, its changes of next hop or band between
+      dumps in a row that hold it, T15); `looped` (rate: each second and originator, whether the next hops of each
+      node's last dump in that second run in a loop, T12).
 - **Defaults:** a route starts at `offset_s = 0` unless given, and an EUD sends IGMP unless `igmp = false`. The mesh
   passphrase is never in a scenario: the testbed makes one per run (S2.02). t = 0 is the start of the run.
 - **Arriving later:** anything not described here is refused as unknown until its task adds it:
-  - the routing and radar metrics: S2.13c;
+  - the link, channel and radar metrics, and the airtime's frames by category: S2.13d;
   - further propagation models: S2.07;
   - obstacles: with the first scenario that needs them.
 
@@ -642,6 +651,7 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 | `sim-events` | skein-sim plays a 2-node scenario's events, each at its time and logged: a degradation lowers both directions by its attenuation and a jammer only the links into its node (station signals as `check --links --at` gives them); an EUD unplugged and plugged in (the node's EUD port loses and gets its carrier); the uplink placeholders; a cut stops ping, its restore brings it back; radar after the CAC is detected by the node's wpa_supplicant, and not by its neighbour, whose wiphy keeps the channel available; the run's `events.csv` holds each event as played and the jammer's end, and its metrics hold the stations' signals as the budget gives them through the degradation and the jammer, the peer unheard through the cut and heard again after it, and the radar's node on another channel (S2.09a, S2.11, ADR-107, ADR-109, ADR-111) | — (the simulator) |
 | `sim-power` | skein-sim plays a 3-node scenario's power events, each logged with when its node went off and came on the air: a crash kills the container's processes at once and it stays down; a power-off leaves no radio and no interface but the loopback and the EUD port, down, so the EUD loses its carrier; a `node_down` is a clean stop; a `node_up` makes new wiphys and its neighbours reach the node again; a reboot is a new instance; a node on again joins on `mesh5` only after a CAC of its own, and its neighbours reach it again; `events.csv` gives each power event the times its log line gives, and a node off gives no metrics (S2.09b, S2.11, ADR-108, ADR-109, ADR-111) | — (the simulator) |
 | `sim-traffic` | skein-sim runs a 2-node scenario's flows between the EUDs, each at 10.73.N.100/16, and writes the run's directory: the scenario, its record and a file per measured flow; a probe sends 50 datagrams a second, each with a row, and a link cut shows as a gap of at least the cut in its arrivals; TCP bulk connects, carries bytes each second and closes with its window; UDP bulk sends its rate in its datagrams, most received while TCP fills the link the other way; nothing is lost before the medium: wmediumd's socket drops no message and hwsim hands it every frame (`d_tx_failed`, ADR-129); each EUD announces itself, its node's translation table holds it before the flows, and ARP drops nothing unresolved (ADR-132); the run's loss counters and each flow's losses by second are logged (#381); a video flow is a placeholder until A3 (S2.10a, ADR-110); the run ends by itself and judges its asserts into its report, each value as the test works it out from the files (delivered, delay percentiles, the reroute after the cut, the longest gap), one built to fail making skein-sim exit 1; `skein-sim assess` judges the run again, as it did and by another scenario's asserts (S2.13a, ADR-127) | T3 (probe gaps) |
+| `sim-routes` | skein-sim judges a run's routing asserts by its nodes' best routes and its events: three nodes in a triangle, 100 m apart, each with a table of both others within seconds; the cut of the strongest link, restored and cut again, makes every route over it switch through the third node; no next hops in a loop; the crash of that node while the link is cut leaves those routes nowhere to go, the assert built to fail, so skein-sim exits 1; each value as the test works it out from `originators.csv` and `events.csv` (S2.13c, ADR-133) | T1, T3, T12, T15 (the metrics) |
 | `sim-tls` | skein-sim runs TLS sessions both ways between the EUDs of nodes 1 and 7, which are no peers, across node 4: every session completes in its period at a segment size of 1448 B; on the air at node 4, inside batman-adv's unicast packets, every server's handshake flight and response cross in full 1500-B packets, and each ClientHello, with its X25519MLKEM768 share, in one of over 1400 B; no larger packet, no ICMP "fragmentation needed", no batman-adv fragment on any node (S2.10c, ADR-126) | T25 (two hops, no gateway) |
 | `sim-multicast` | skein-sim runs SA and chat between the EUDs of 3 nodes in a line, whose outer two are no peers, and PTT between the nodes: each EUD's reports at its own phase, nearly all received by every other EUD, the `igmp = false` one included, which sends no IGMP; PTT's talkers take turns, nearly every frame received by every other node; at the middle node, RTP and RTCP from the talkers' nodes marked CS6, payload type 111, one SSRC per talker, sequence numbers and 48-kHz timestamps that advance together, the marker only on a talkspurt's first packet, and reports naming the talker (S2.10b, ADR-121) | T22 (partly) |
 | `sim-airtime` | skein-sim accounts two nodes' frames from wmediumd's records into `airtime.csv` and `channel.csv`, each data frame decrypted with its transmitter's keys: idle, per node and band, beacons at least every 200 TU, ELP, its 262-byte probes and OGMs as the node's intervals give them, each beacon's and ELP's airtime at the multicast rate (24 Mb/s) worked out by hand; each broadcast ping flooded 3 times on each band by its originator alone; datagrams to the gossip's group and port as gossip, to a talkgroup as multicast (the multicast packet type, or unicast copies when too long for it); a probe flow as data; each band's busy, control and flood time the sum of its rows' airtime, exact; nothing undecrypted or missed, no TXTIME other than wmediumd's; once both bands run, no copy of a frame that hwsim refuses, so none across bands (S2.12a, S2.12b; ADR-112, ADR-113, ADR-125) | T11 (partly) |

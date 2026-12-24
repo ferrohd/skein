@@ -46,8 +46,13 @@ fn fresh(test_name: &str) -> PathBuf {
 /// The directory of a run of [`ASSERTS`]'s scenario in `dir`, as `run` leaves it once it ended so:
 /// the probe's ten datagrams, each received 10 ms after it was sent but the last, which was lost.
 fn run_dir(dir: &Path, ending: Option<RunEnding>) -> RunDir {
+    run_dir_of(dir, ASSERTS, ending)
+}
+
+/// [`run_dir`] of a scenario with `asserts`.
+fn run_dir_of(dir: &Path, asserts: &str, ending: Option<RunEnding>) -> RunDir {
     let file = dir.join("assessed.toml");
-    fs::write(&file, scenario_text("p", ASSERTS)).expect("the scenario");
+    fs::write(&file, scenario_text("p", asserts)).expect("the scenario");
     let scenario = Scenario::load(&file).expect("valid");
     let run_dir =
         RunDir::create(dir.join("run"), &scenario, &scenario.default_run()).expect("made");
@@ -185,4 +190,62 @@ fn a_stopped_run_is_judged_until_its_stop_and_one_that_did_not_end_is_not_judged
     let (code, _, err) = skein_sim(&[Path::new("assess"), run.path()]);
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("the run has not ended"), "{err}");
+}
+
+#[test]
+fn a_runs_routes_are_judged_from_its_originators_file() {
+    let dir = fresh("assess-routes");
+    let run = run_dir_of(
+        &dir,
+        "[[assert]]\nname = \"formed\"\nmetric = \"formation_s\"\nthresholds = [\"max == 2\"]\n\
+         [[assert]]\nname = \"no-loops\"\nmetric = \"looped\"\nthresholds = [\"rate == 0\"]\n\
+         [[assert]]\nname = \"cut\"\nmetric = \"route_switch_s\"\nevent = \"link_cut\"\n\
+         thresholds = [\"count == 1\"]\n",
+        Some(RunEnding::Elapsed),
+    );
+    // Node 1 routes to node 4 from 1 s, node 4 to node 1 from 2 s; the cut at 1.5 s takes node 1's
+    // route, which has nowhere else to go.
+    fs::write(
+        run.path().join("events.csv"),
+        "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n\
+         1.500000,link_cut,1,4,,0,,,,4,\n",
+    )
+    .expect("the events");
+    fs::write(
+        run.path().join("metrics/originators.csv"),
+        "t_s,node,originator,originator_node,next_hop,next_hop_node,band,throughput_mbps,\
+         last_seen_ms\n\
+         1.000000,1,02:73:00:04:00:24,4,02:73:00:04:00:24,4,mesh24,10.000,100\n\
+         2.000000,4,02:73:00:01:00:24,1,02:73:00:01:00:24,1,mesh24,10.000,100\n",
+    )
+    .expect("the routes");
+    let (code, out, err) = skein_sim(&[Path::new("assess"), run.path()]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert!(
+        out.contains("pass     formed    max = 2, == 2  (2 samples)")
+            && out.contains("pass     no-loops  rate = 0, == 0  (4 samples)")
+            && out.contains("pass     cut       count = 1, == 1  (1 samples)"),
+        "{out}"
+    );
+    // Without a switch among the asserts, the routes are read all the same.
+    let tables_only = dir.join("tables-only.toml");
+    fs::write(
+        &tables_only,
+        scenario_text(
+            "p",
+            "[[assert]]\nmetric = \"formation_s\"\nthresholds = [\"max == 2\"]\n\
+             [[assert]]\nmetric = \"looped\"\nthresholds = [\"count == 4\"]\n",
+        ),
+    )
+    .expect("written");
+    let (code, out, err) = skein_sim(&[
+        Path::new("assess"),
+        run.path(),
+        Path::new("--scenario"),
+        &tables_only,
+        Path::new("--out"),
+        &dir.join("tables-only"),
+    ]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    assert!(out.contains("2 of 2 asserts held"), "{out}");
 }

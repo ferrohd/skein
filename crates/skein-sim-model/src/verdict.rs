@@ -14,6 +14,7 @@ use thiserror::Error;
 use crate::records::Measurements;
 use crate::scenario::{Assert, FlowName, Run, Threshold};
 
+mod routes;
 mod samples;
 mod statistics;
 

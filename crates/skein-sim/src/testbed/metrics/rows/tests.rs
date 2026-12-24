@@ -112,6 +112,108 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
 }
 
 #[tokio::test]
+async fn each_route_reads_back_as_written_and_one_through_an_address_of_no_node_is_left_out() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (rows, writer) = start(dir.path()).expect("started");
+    let route = |t: u64, originator, next_hop, band| MetricRow::Route {
+        t: Duration::from_micros(t),
+        node: node(4),
+        route: Route {
+            originator: mac(originator),
+            next_hop: mac(next_hop),
+            band,
+            throughput: Throughput::from_kbps(1000),
+            last_seen: Duration::from_millis(10),
+        },
+    };
+    for row in [
+        route(
+            1_000_001,
+            "02:73:00:07:00:24",
+            "02:73:00:07:00:24",
+            Band::Mesh24,
+        ),
+        route(
+            2_000_002,
+            "02:73:00:07:00:24",
+            "02:73:00:01:00:05",
+            Band::Mesh5,
+        ),
+        // Neither is a node's.
+        route(
+            2_000_002,
+            "0a:00:00:00:00:01",
+            "02:73:00:01:00:05",
+            Band::Mesh5,
+        ),
+        route(
+            2_000_002,
+            "02:73:00:07:00:24",
+            "0a:00:00:00:00:01",
+            Band::Mesh5,
+        ),
+    ] {
+        rows.send(row).await.expect("taken");
+    }
+    drop(rows);
+    writer.join().expect("written");
+    let sample = |t: u64, next_hop: u8, band| RouteSample {
+        t: Duration::from_micros(t),
+        node: node(4),
+        originator: node(7),
+        next_hop: node(next_hop),
+        band,
+    };
+    assert_eq!(
+        read_routes(dir.path()).expect("read back"),
+        [
+            sample(1_000_001, 7, Band::Mesh24),
+            sample(2_000_002, 1, Band::Mesh5)
+        ]
+    );
+}
+
+#[test]
+fn an_originators_file_that_is_not_what_the_metrics_write_is_refused() {
+    let header = ORIGINATOR_COLUMNS.join(",");
+    let dir = tempfile::tempdir().expect("a directory");
+    for (case, row, refusal) in [
+        (
+            "an unknown band",
+            "1.000000,4,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh6,1.000,10",
+            "measurements-row",
+        ),
+        (
+            "node 0",
+            "1.000000,0,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh24,1.000,10",
+            "measurements-row",
+        ),
+        (
+            "an originator of no node ID",
+            "1.000000,4,02:73:00:07:00:24,255,02:73:00:07:00:24,7,mesh24,1.000,10",
+            "measurements-row",
+        ),
+        (
+            "a time to the millisecond",
+            "1.000,4,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh24,1.000,10",
+            "measurements-unreadable",
+        ),
+    ] {
+        fs::write(
+            dir.path().join(ORIGINATORS_FILE),
+            format!("{header}\n{row}\n"),
+        )
+        .expect("written");
+        let refused = read_routes(dir.path());
+        assert_eq!(
+            refused.as_ref().map_err(ReadError::kind).err(),
+            Some(refusal),
+            "{case}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_width_the_kernel_left_out_is_an_empty_column() {
     let dir = tempfile::tempdir().expect("a directory");
     let (rows, writer) = start(dir.path()).expect("started");
