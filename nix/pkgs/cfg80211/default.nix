@@ -1,8 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Skein's cfg80211 (ADR-109): the module of the kernel it is built for, from that kernel's own
-# source, with Skein's patch that shares DFS state only among the wiphys of one network namespace, so
-# the simulator's nodes, one namespace each in one kernel, keep their own CAC and radar (08 §2.2).
+# source, with Skein's patches:
+# - 0001 shares DFS state only among the wiphys of one network namespace, so the simulator's nodes,
+#   one namespace each in one kernel, keep their own CAC and radar (08 §2.2; ADR-109);
+# - 0002 accepts a mesh point's IGTKs again (key indexes 4 and 5), which Linux 7.3 refuses, so
+#   PMF protects the mesh's group-addressed management frames (04 §4.1; ADR-131). Dropped once
+#   the kernel has the fix.
 # Installed to updates/, which depmod searches first, so it shadows the in-tree module, as batman-adv
 # does (ADR-082). Call with the kernel's package set (scope: `cfg80211For`). The rest equals the
 # in-tree module, regdb certificates included: nixpkgs' kernel patches leave net/wireless/ alone, and
@@ -32,8 +36,12 @@ stdenv.mkDerivation {
   '';
   sourceRoot = "source";
 
-  # Without fuzz, so a kernel whose cfg80211 the patch no longer fits fails the build.
-  patches = [ ./patches/0001-wifi-cfg80211-share-DFS-state-only-within-a-network-namespace.patch ];
+  # Without fuzz, so a kernel whose cfg80211 a patch no longer fits fails the build, as one that
+  # already has 0002's change does.
+  patches = [
+    ./patches/0001-wifi-cfg80211-share-DFS-state-only-within-a-network-namespace.patch
+    ./patches/0002-wifi-cfg80211-allow-IGTK-key-indexes-on-mesh-points.patch
+  ];
   patchFlags = [
     "-p1"
     "-F0"
@@ -67,7 +75,7 @@ stdenv.mkDerivation {
   '';
 
   meta = {
-    description = "cfg80211 with Skein's patch sharing DFS state only within a network namespace (ADR-109)";
+    description = "cfg80211 with Skein's patches: DFS state per network namespace, mesh IGTKs (ADR-109, ADR-131)";
     inherit (kernel.meta) license platforms;
   };
 }

@@ -73,3 +73,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-127](0127-sim-asserts.md) | Asserts in the simulator: k6 thresholds on metrics of the run's files, judged when the run ends | Accepted | 2026-12-24 |
 | [ADR-128](0128-profiles-json-sealed-by-final-values.md) | `/etc/skein/profiles.json` is sealed: `/etc` is built only with the file made from the sealed data at its path | Accepted | 2026-12-24 |
 | [ADR-130](0130-sim-links-never-set-cut.md) | The simulator's wmediumd configuration cuts every link skein-sim never sets, each with its reason | Accepted | 2026-12-24 |
+| [ADR-131](0131-cfg80211-mesh-igtk.md) | Skein's cfg80211 accepts a mesh point's IGTKs, which Linux 7.3 refuses, until a stable kernel has the fix | Accepted | 2026-12-24 |
