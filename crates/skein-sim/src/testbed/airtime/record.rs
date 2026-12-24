@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! wmediumd's frame records (ADR-112, ADR-113; Skein's patch 0006, `frames.h`): one datagram per frame the
-//! medium queues, checked once, here, into a [`Transmission`]. Every field is little-endian:
+//! medium queues, checked once, here, into a [`Transmission`]. The numbers from C headers, `frames.h`'s and hwsim's,
+//! are each a constant whose doc comment starts with its C name, asserted against the patched headers by
+//! `checks.header-numbers`. Every field is little-endian:
 //!
 //! | offset | size | field |
 //! |---|---|---|
@@ -34,14 +36,15 @@ use thiserror::Error;
 use super::phy::{Rate, Spectrum, UnknownRate};
 
 const MAGIC: &[u8; 4] = b"SKFR";
-/// Version 2: version 1's fields, with up to 512 bytes of the frame (ADR-113).
+/// `FRAMES_VERSION`: version 1's fields, with up to 512 bytes of the frame (ADR-113).
 const VERSION: u16 = 2;
-/// The header before the attempts, and each attempt (bytes).
+/// `FRAMES_HEADER`: the header before the attempts (bytes).
 const HEADER: usize = 48;
+/// `FRAMES_ATTEMPT`: each attempt (bytes).
 const ATTEMPT: usize = 8;
-/// The most attempts a record carries (`IEEE80211_TX_MAX_RATES`, `frames.h`).
+/// `FRAMES_MAX_ATTEMPTS`: the most attempts a record carries, mac80211's `IEEE80211_TX_MAX_RATES`.
 const MAX_ATTEMPTS: usize = 4;
-/// The most bytes of a frame a record carries (`frames.h`).
+/// `FRAMES_MAX_PREFIX`: the most bytes of a frame a record carries.
 pub(crate) const MAX_PREFIX: usize = 512;
 /// The longest record: its header, every attempt and the most bytes of its frame.
 pub(crate) const MAX_RECORD: usize = HEADER + ATTEMPT * MAX_ATTEMPTS + MAX_PREFIX;

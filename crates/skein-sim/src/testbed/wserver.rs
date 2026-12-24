@@ -5,10 +5,11 @@
 //! `ONE_WAY_SNR_UPDATE`, Skein's patch to the fork (ADR-087), which sets one direction of a link.
 //!
 //! The wire format is the fork's `wmediumd/wserver_messages.h` at the pinned commit with Skein's
-//! patches (`nix/pkgs/wmediumd`): packed structs in network byte order. A request starts with its
-//! type; its reply has the type + 1, echoes the request and ends with a result. The run is in SNR
-//! mode, where the fork answers `ERRPROB_UPDATE` and `POSITION_UPDATE` with "wrong mode", so they
-//! are not sent.
+//! patches (`nix/pkgs/wmediumd`): packed structs in network byte order. Its numbers are each a
+//! constant whose doc comment starts with its C name, asserted against that header by
+//! `checks.header-numbers`. A request starts with its type; its reply has the type + 1, echoes the
+//! request and ends with a result. The run is in SNR mode, where the fork answers `ERRPROB_UPDATE`
+//! and `POSITION_UPDATE` with "wrong mode", so they are not sent.
 
 use std::io;
 use std::path::{Path, PathBuf};

@@ -28,8 +28,6 @@ use super::plan::Netns;
 const JOB_MODE: &str = "replace";
 /// `KillMachine`'s target: the machine's leader, its init, as `machinectl kill --kill-whom=leader`.
 const KILL_WHOM: &str = "leader";
-/// `SIGKILL`: 9 on every Linux architecture (`signal(7)`).
-const SIGKILL: i32 = 9;
 /// simhost's wmediumd unit (`nixosModules.simhost`).
 const WMEDIUMD_UNIT: &str = "wmediumd.service";
 /// NixOS's container template (`nixos-containers.nix`); `container@<name>.service` is a
@@ -222,7 +220,7 @@ impl Units for Systemd {
         let machine = Netns::Node(node).to_string();
         Ok(self
             .machines
-            .kill_machine(&machine, KILL_WHOM, SIGKILL)
+            .kill_machine(&machine, KILL_WHOM, nix::libc::SIGKILL)
             .await?)
     }
 

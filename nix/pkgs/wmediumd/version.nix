@@ -4,7 +4,8 @@
 # updates; the fork's wserver socket has them (08 §2.3). The branch has no releases, so the pin is a
 # commit, versioned the nixpkgs way: the Makefile's version, "unstable", the commit date.
 # A bump re-runs the VM test `wmediumd`, which checks the wserver messages and replies skein-sim
-# relies on (08 §2.3).
+# relies on (08 §2.3), and `checks.header-numbers`, which asserts the numbers skein-sim copies from
+# the fork's headers.
 {
   version = "0.5-unstable-2026-10-21";
   owner = "ramonfontes";

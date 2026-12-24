@@ -6,6 +6,10 @@
 //!   and the `EtherType`, batman-adv's for its packets (`batadv_packet.h`);
 //! - in batman-adv's packet, the Ethernet frame it carries, as far as the gossip's UDP port.
 //!
+//! The numbers from C headers, batman-adv's and the kernel's `if_ether.h` and `in.h`, are each a
+//! constant whose doc comment starts with its C name, asserted against the pinned headers by
+//! `checks.header-numbers`.
+//!
 //! Its 802.11 header is [`super::frame`]'s. A frame whose plaintext does not start with Mesh
 //! Control and LLC/SNAP was decrypted with the wrong key: 48 bits of LLC/SNAP make the check.
 
@@ -28,35 +32,47 @@ const MESH_FLAGS_RESERVED: u8 = !ADDRESS_EXTENSION;
 /// LLC/SNAP of an `EtherType` (RFC 1042): AA-AA-03 and OUI 00-00-00.
 const SNAP: [u8; 6] = [0xaa, 0xaa, 0x03, 0, 0, 0];
 const ETHERTYPE: usize = 2;
-/// batman-adv's `EtherType` (`ETH_P_BATMAN`).
+/// `ETH_P_BATMAN`: batman-adv's `EtherType`.
 const BATMAN: u16 = 0x4305;
-/// batman-adv's packet types and the bytes before the Ethernet frame each carries
-/// (`batadv_packet.h`, batman-adv 2026.4).
+// batman-adv's packet types and the bytes before the Ethernet frame each carries
+// (`batadv_packet.h`, batman-adv 2026.4).
+/// `BATADV_IV_OGM`: B.A.T.M.A.N. IV's originator message.
 const IV_OGM: u8 = 0x00;
+/// `BATADV_BCAST`: a broadcast packet.
 const BCAST: u8 = 0x01;
 const BCAST_HEADER: usize = 14;
+/// `BATADV_ELP`: B.A.T.M.A.N. V's echo location packet.
 const ELP: u8 = 0x03;
+/// `BATADV_OGM2`: B.A.T.M.A.N. V's originator message.
 const OGM2: u8 = 0x04;
+/// `BATADV_MCAST`: a multicast packet, to several destinations.
 const MCAST: u8 = 0x05;
 /// The multicast packet's header: its TVLVs' length at bytes 4 and 5, then the TVLVs.
 const MCAST_HEADER: usize = 6;
 const MCAST_TVLV_LENGTH: usize = 4;
+/// `BATADV_UNICAST`: a unicast packet.
 const UNICAST: u8 = 0x40;
 const UNICAST_HEADER: usize = 10;
+/// `BATADV_UNICAST_FRAG`: a fragment of a unicast packet.
 const UNICAST_FRAG: u8 = 0x41;
+/// `BATADV_UNICAST_4ADDR`: a unicast packet with its sender's originator address.
 const UNICAST_4ADDR: u8 = 0x42;
 /// The 4-address packet's subtype, at byte 16; user data (`BATADV_P_DATA`) follows its 18 bytes.
 const UNICAST_4ADDR_SUBTYPE: usize = 16;
 const UNICAST_4ADDR_HEADER: usize = 18;
+/// `BATADV_P_DATA`: the 4-address packet's subtype of user data.
 const P_DATA: u8 = 0x01;
 /// An Ethernet header: destination, source and `EtherType`; a VLAN tag adds 4 bytes.
 const ETHERNET_HEADER: usize = 14;
+/// `ETH_P_8021Q`: an 802.1Q VLAN tag's `EtherType`.
 const VLAN: u16 = 0x8100;
 const VLAN_TAG: usize = 4;
+/// `ETH_P_IP`: IPv4's `EtherType`.
 const IPV4: u16 = 0x0800;
 /// IPv4 (RFC 791): its version and header length, the protocol at byte 9, the destination at 16.
 const IPV4_PROTOCOL: usize = 9;
 const IPV4_DESTINATION: usize = 16;
+/// `IPPROTO_UDP`: UDP's IPv4 protocol number.
 const UDP: u8 = 17;
 /// The UDP destination port, after the source port.
 const UDP_DESTINATION: std::ops::Range<usize> = 2..4;
