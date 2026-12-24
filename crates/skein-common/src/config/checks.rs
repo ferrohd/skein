@@ -5,11 +5,8 @@
 //! needs (ADR-076, ADR-079). A6 is [`Antenna::new`], the only way to the antenna data the TX power
 //! formula takes. Profile data is not re-checked: Nix checked it at build time (ADR-076).
 
-use std::sync::Arc;
-
-use super::values::Passphrase;
 use super::verdict::{
-    BandSettings, DownReason, Ground, MeshCredentials, MissingItem, PassphraseProblem,
+    BandSettings, DownReason, FromProvisioning, Ground, MissingItem, PassphraseProblem,
 };
 use super::{BandInput, files};
 use crate::identity::{MeshName, NodeId};
@@ -17,37 +14,35 @@ use crate::non_empty::{NonEmpty, both};
 use crate::regulatory::{Band, CallsignId, Mounting, Profile};
 use crate::tx_power::{self, Antenna, TxCeiling};
 
-/// What a provisioned node has: everything it needs before a band may transmit (ADR-076, ADR-079).
-/// A clone shares the passphrase ([`MeshCredentials`]).
+/// What a provisioned node has: everything it needs before a band may transmit (ADR-076, ADR-079),
+/// with `M`, what its plans have of the mesh ([`FromProvisioning`]). A clone shares the passphrase
+/// ([`MeshCredentials`](super::verdict::MeshCredentials)).
 #[derive(Debug, Clone)]
-pub(super) struct Provisioned {
+pub(super) struct Provisioned<M> {
     pub(super) node_id: NodeId,
-    pub(super) mesh: MeshCredentials,
+    pub(super) mesh: M,
 }
 
 /// The provisioned items, or every one that is missing, in the order of [`MissingItem`].
-pub(super) fn provisioning(
+pub(super) fn provisioning<M: FromProvisioning>(
     node_id: Option<NodeId>,
     mesh_name: Option<&MeshName>,
-    passphrase: Result<Passphrase, PassphraseProblem>,
-) -> Result<Provisioned, NonEmpty<MissingItem>> {
+    passphrase: Result<M::Secret, PassphraseProblem>,
+) -> Result<Provisioned<M>, NonEmpty<MissingItem>> {
     let node_id = node_id.ok_or(NonEmpty::new(MissingItem::NodeId));
     let mesh_name = mesh_name.ok_or(NonEmpty::new(MissingItem::MeshName));
     let passphrase = passphrase.map_err(|problem| NonEmpty::new(MissingItem::Passphrase(problem)));
     let ((node_id, name), passphrase) = both(both(node_id, mesh_name), passphrase)?;
     Ok(Provisioned {
         node_id,
-        mesh: MeshCredentials {
-            id: name.mesh_id(),
-            passphrase: Arc::new(passphrase),
-        },
+        mesh: M::from_provisioning(name.mesh_id(), passphrase),
     })
 }
 
 /// What a band passed: everything its plan needs from the checks, and `W`, what the band's
 /// mounting check gives.
-pub(super) struct Checked<W> {
-    pub(super) provisioned: Provisioned,
+pub(super) struct Checked<W, M> {
+    pub(super) provisioned: Provisioned<M>,
     pub(super) settings: BandSettings,
     pub(super) tx_ceiling: TxCeiling,
     pub(super) mounting: W,
@@ -55,14 +50,14 @@ pub(super) struct Checked<W> {
 
 /// The verdict for one band, reasons in the precedence of [`DownReason`]; `mounting` is the band's
 /// own mounting check (A1, A4).
-pub(super) fn band_verdict<W>(
+pub(super) fn band_verdict<W, M: Clone>(
     band: Band,
     input: &BandInput,
-    provisioning: &Result<Provisioned, NonEmpty<MissingItem>>,
+    provisioning: &Result<Provisioned<M>, NonEmpty<MissingItem>>,
     node: &files::NodeSection,
     profile: &Profile,
     mounting: impl FnOnce(Option<Mounting>) -> Result<W, DownReason>,
-) -> Result<Checked<W>, DownReason> {
+) -> Result<Checked<W, M>, DownReason> {
     if !input.enabled {
         return Err(DownReason::DisabledInImage);
     }

@@ -62,3 +62,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-116](0116-rounding-by-unit-type.md) | Rounding a decibel value is tied to its unit type | Accepted | 2026-12-24 |
 | [ADR-117](0117-txtime-one-bcc-encoder.md) | TXTIME counts the tail of one BCC encoder | Accepted | 2026-12-24 |
 | [ADR-118](0118-allowed-pairs-structure-in-the-profile-type.md) | The structure of `allowedPairs` is the profile type's, for every profile | Accepted | 2026-12-24 |
+| [ADR-119](0119-node-checks-preview-without-a-passphrase.md) | A node's checks can be previewed without its passphrase | Accepted | 2026-12-24 |

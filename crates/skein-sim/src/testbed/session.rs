@@ -90,8 +90,8 @@ impl Paths {
 /// The plan of `run` on simhost, made without changing anything there: its nodes boot the node
 /// system `paths.node_system` links to, with a new passphrase. Every node's own checks (05 §4) run
 /// first with that system's configuration, as the node runs them when it boots; what each band
-/// would do is logged. The run's passphrase is valid by its type, so the checks take the stand-in
-/// of [`Run::assess`].
+/// would do is logged. The run's passphrase is valid by its type, so the checks assume it
+/// ([`Run::assess`]).
 ///
 /// # Errors
 /// [`RunError::NodeSystem`] if there is no usable node system, [`RunError::Image`] if its

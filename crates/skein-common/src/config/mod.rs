@@ -7,7 +7,8 @@
 //! `/persist/skein/mesh-passphrase` (may be missing) and `/etc/skein/profiles.json` (Nix). [`assess`]
 //! works on their content, so the dashboard can check a draft `node.toml` before writing it; [`load`]
 //! reads the files. The result is an [`Assessment`]: the validated [`NodeConfig`] and one
-//! [`BandVerdict`] per band, or the error that keeps both bands down.
+//! [`BandVerdict`] per band, or the error that keeps both bands down. [`preview`] gives the
+//! verdicts a node would get once its passphrase is in place, without one and holding none.
 //!
 //! Runtime checks here: A1, A4, A6, A14, A16 (05 §4). Profile data is not re-checked: Nix checked it at
 //! build time (ADR-076).
@@ -31,13 +32,14 @@ pub use paths::{DEFAULTS_PATH, NODE_PATH, PASSPHRASE_PATH, PROFILES_PATH, Paths,
 pub use values::{Callsign, Passphrase, PassphraseError};
 pub use verdict::{
     BandPlan, BandSettings, BandVerdict, CheckId, DownReason, Ground, LinkProfile, Mesh5Plan,
-    Mesh24Plan, MeshCredentials, MissingItem, PassphraseProblem,
+    Mesh24Plan, MeshCredentials, MissingItem, PassphraseProblem, PlanMesh,
 };
 
 use checks::{Checked, Provisioned, band_verdict, mesh5_mounting, mesh24_mounting, provisioning};
 use files::{DefaultsFile, Merged, MergedBand, NodeFile, ServiceSections};
+use verdict::{Assumed, FromProvisioning};
 
-use crate::identity::{MeshName, NodeId};
+use crate::identity::{MeshId, MeshName, NodeId};
 use crate::regulatory::{Band, Mounting, ProfileName, ShippedProfiles};
 use crate::units::{Db, Dbi, Dbm};
 
@@ -72,20 +74,33 @@ impl fmt::Debug for Inputs<'_> {
     }
 }
 
-/// The node configuration after a successful read: settings and one verdict per band.
+/// The content of the inputs a [`preview`] reads: [`Inputs`] without the passphrase.
+#[derive(Debug, Clone, Copy)]
+pub struct PreviewInputs<'a> {
+    /// `defaults.toml`.
+    pub defaults_toml: &'a str,
+    /// `node.toml`; `None` on a fresh node.
+    pub node_toml: Option<&'a str>,
+    /// `profiles.json`.
+    pub profiles_json: &'a str,
+}
+
+/// The node configuration after a successful read: settings and one verdict per band. `M` is what
+/// a running band's plan has of the mesh ([`PlanMesh`]): its [`MeshCredentials`] from [`assess`],
+/// its [`MeshId`] alone from [`preview`].
 #[derive(Debug, Clone)]
-pub struct NodeConfig {
+pub struct NodeConfig<M: PlanMesh = MeshCredentials> {
     profile: ProfileName,
     node_id: Option<NodeId>,
     callsign: Option<Callsign>,
     mounting: Option<Mounting>,
     mesh_name: Option<MeshName>,
-    mesh24: BandVerdict<Mesh24Plan>,
-    mesh5: BandVerdict<Mesh5Plan>,
+    mesh24: BandVerdict<Mesh24Plan<M>>,
+    mesh5: BandVerdict<Mesh5Plan<M>>,
     sections: ServiceSections,
 }
 
-impl NodeConfig {
+impl<M: PlanMesh> NodeConfig<M> {
     /// The selected regulatory profile.
     #[must_use]
     pub const fn profile(&self) -> ProfileName {
@@ -119,18 +134,18 @@ impl NodeConfig {
 
     /// What `mesh24` may do.
     #[must_use]
-    pub const fn mesh24(&self) -> &BandVerdict<Mesh24Plan> {
+    pub const fn mesh24(&self) -> &BandVerdict<Mesh24Plan<M>> {
         &self.mesh24
     }
 
     /// What `mesh5` may do.
     #[must_use]
-    pub const fn mesh5(&self) -> &BandVerdict<Mesh5Plan> {
+    pub const fn mesh5(&self) -> &BandVerdict<Mesh5Plan<M>> {
         &self.mesh5
     }
 
     /// What `band` may do, as far as every band has it: for code that treats both bands alike.
-    pub fn band(&self, band: Band) -> BandVerdict<BandPlan<'_>> {
+    pub fn band(&self, band: Band) -> BandVerdict<BandPlan<'_, M>> {
         match band {
             Band::Mesh24 => self.mesh24.as_ref().map(Mesh24Plan::band_plan),
             Band::Mesh5 => self.mesh5.as_ref().map(Mesh5Plan::band_plan),
@@ -144,17 +159,17 @@ impl NodeConfig {
     }
 }
 
-/// The outcome of reading the configuration.
+/// The outcome of reading the configuration; `M` as in [`NodeConfig`].
 #[derive(Debug)]
 #[must_use]
-pub struct Assessment(Result<NodeConfig, ConfigError>);
+pub struct Assessment<M: PlanMesh = MeshCredentials>(Result<NodeConfig<M>, ConfigError>);
 
-impl Assessment {
+impl<M: PlanMesh> Assessment<M> {
     /// The configuration, or why it cannot be read.
     ///
     /// # Errors
     /// [`ConfigError`] when a file cannot be read; both bands are then down.
-    pub const fn config(&self) -> Result<&NodeConfig, &ConfigError> {
+    pub const fn config(&self) -> Result<&NodeConfig<M>, &ConfigError> {
         self.0.as_ref()
     }
 
@@ -162,12 +177,12 @@ impl Assessment {
     ///
     /// # Errors
     /// [`ConfigError`] when a file cannot be read; both bands are then down.
-    pub fn into_config(self) -> Result<NodeConfig, ConfigError> {
+    pub fn into_config(self) -> Result<NodeConfig<M>, ConfigError> {
         self.0
     }
 
     /// What `mesh24` may do.
-    pub fn mesh24(&self) -> BandVerdict<&Mesh24Plan> {
+    pub fn mesh24(&self) -> BandVerdict<&Mesh24Plan<M>> {
         match &self.0 {
             Ok(config) => config.mesh24.as_ref(),
             Err(_) => BandVerdict::Down(DownReason::Unreadable),
@@ -175,7 +190,7 @@ impl Assessment {
     }
 
     /// What `mesh5` may do.
-    pub fn mesh5(&self) -> BandVerdict<&Mesh5Plan> {
+    pub fn mesh5(&self) -> BandVerdict<&Mesh5Plan<M>> {
         match &self.0 {
             Ok(config) => config.mesh5.as_ref(),
             Err(_) => BandVerdict::Down(DownReason::Unreadable),
@@ -183,7 +198,7 @@ impl Assessment {
     }
 
     /// What `band` may do, as far as every band has it ([`NodeConfig::band`]).
-    pub fn band(&self, band: Band) -> BandVerdict<BandPlan<'_>> {
+    pub fn band(&self, band: Band) -> BandVerdict<BandPlan<'_, M>> {
         match &self.0 {
             Ok(config) => config.band(band),
             Err(_) => BandVerdict::Down(DownReason::Unreadable),
@@ -193,7 +208,57 @@ impl Assessment {
 
 /// Validates the configuration from the content of its files (05 §5, ADR-076, ADR-077).
 pub fn assess(inputs: &Inputs<'_>) -> Assessment {
-    Assessment(read(inputs))
+    let &Inputs {
+        defaults_toml,
+        node_toml,
+        passphrase,
+        profiles_json,
+    } = inputs;
+    let passphrase = match passphrase {
+        None => Err(PassphraseProblem::NoFile),
+        Some(content) => Passphrase::from_file_content(content).map_err(PassphraseProblem::Invalid),
+    };
+    let files = PreviewInputs {
+        defaults_toml,
+        node_toml,
+        profiles_json,
+    };
+    Assessment(read(&files, passphrase))
+}
+
+/// What [`assess`] would give once the passphrase is in place, for a node that may have none yet
+/// (#312): the passphrase, and only it, counts as present; the node ID, the mesh name and every
+/// check run as in [`assess`]. A running band's plan has the mesh's [`MeshId`] alone: a preview
+/// holds no secret, real or made up, and its plans are not the ones a radio is configured with.
+///
+/// A preview's plan has no passphrase:
+///
+/// ```compile_fail,E0599
+/// use skein_common::config::{self, BandVerdict, PreviewInputs};
+///
+/// fn secret(inputs: &PreviewInputs<'_>) {
+///     if let BandVerdict::Run(plan) = config::preview(inputs).mesh24() {
+///         let _ = plan.mesh().passphrase();
+///     }
+/// }
+/// ```
+///
+/// and goes nowhere a node's own plan goes:
+///
+/// ```compile_fail,E0308
+/// use skein_common::config::{self, BandPlan, BandVerdict, PreviewInputs};
+/// use skein_common::regulatory::Band;
+///
+/// fn configure(plan: BandPlan<'_>) {}
+///
+/// fn preview(inputs: &PreviewInputs<'_>) {
+///     if let BandVerdict::Run(plan) = config::preview(inputs).band(Band::Mesh24) {
+///         configure(plan);
+///     }
+/// }
+/// ```
+pub fn preview(inputs: &PreviewInputs<'_>) -> Assessment<MeshId> {
+    Assessment(read(inputs, Ok(Assumed)))
 }
 
 /// The settings of one band, required after the merge; the antenna data has not passed A6 yet.
@@ -218,7 +283,12 @@ fn band_input(band: Band, merged: &MergedBand) -> Result<BandInput, ConfigError>
     })
 }
 
-fn read(inputs: &Inputs<'_>) -> Result<NodeConfig, ConfigError> {
+/// The configuration from the files' content and what the evaluation has of the passphrase: the
+/// file's, or [`Assumed`].
+fn read<M: FromProvisioning>(
+    inputs: &PreviewInputs<'_>,
+    passphrase: Result<M::Secret, PassphraseProblem>,
+) -> Result<NodeConfig<M>, ConfigError> {
     let profiles =
         ShippedProfiles::from_json(inputs.profiles_json).map_err(ConfigError::Profiles)?;
     let defaults = DefaultsFile::parse(inputs.defaults_toml).map_err(ConfigError::Defaults)?;
@@ -237,10 +307,6 @@ fn read(inputs: &Inputs<'_>) -> Result<NodeConfig, ConfigError> {
     let mesh24 = band_input(Band::Mesh24, &merged.radio[Band::Mesh24])?;
     let mesh5 = band_input(Band::Mesh5, &merged.radio[Band::Mesh5])?;
 
-    let passphrase = match inputs.passphrase {
-        None => Err(PassphraseProblem::NoFile),
-        Some(content) => Passphrase::from_file_content(content).map_err(PassphraseProblem::Invalid),
-    };
     let node = &merged.node;
     let provisioning = provisioning(node.id, merged.mesh.name.as_ref(), passphrase);
     let link = LinkProfile {

@@ -10,11 +10,17 @@ use strum::VariantArray;
 use toml::Table;
 
 use super::*;
+use crate::chan_seq::PairSequence;
 use crate::fixtures::{DEFAULTS_TOML, PROFILES_JSON, RADIO_CASES_JSON};
+use crate::identity::MacAddress;
 use crate::name::assert_text_forms;
 use crate::non_empty::NonEmpty;
-use crate::regulatory::{Khz, LinkSecurity, Mounting};
-use crate::tx_power::{self, Antenna, AntennaFault, Limit, MaxEirp, PowerLimits, TxLevel};
+use crate::regulatory::{
+    Khz, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mounting, Regdomain,
+};
+use crate::tx_power::{
+    self, Antenna, AntennaFault, Limit, MaxEirp, PowerLimits, TxCeiling, TxLevel,
+};
 use crate::units::{Db, Dbi, Dbm};
 
 const PASSPHRASE: &[u8] = b"correct horse battery\n";
@@ -84,8 +90,112 @@ fn below_minimum(limits: PowerLimits, gain: i16, request: Option<i16>) -> DownRe
     )
 }
 
-fn outcomes(a: &Assessment) -> (Outcome, Outcome) {
+fn outcomes<M: PlanMesh>(a: &Assessment<M>) -> (Outcome, Outcome) {
     (outcome(&a.mesh24()), outcome(&a.mesh5()))
+}
+
+fn preview_all(defaults: &str, node: Option<&str>, profiles: &str) -> Assessment<MeshId> {
+    preview(&PreviewInputs {
+        defaults_toml: defaults,
+        node_toml: node,
+        profiles_json: profiles,
+    })
+}
+
+fn preview_node(node: Option<&str>) -> Assessment<MeshId> {
+    preview_all(DEFAULTS_TOML, node, PROFILES_JSON)
+}
+
+/// An assessment as far as a preview has it: everything but the passphrase.
+#[derive(Debug, PartialEq)]
+struct Shown {
+    /// The settings, or the kind of the error that keeps both bands down.
+    config: Result<Settings, &'static str>,
+    mesh24: Result<Plain, DownReason>,
+    mesh5: Result<Plain, DownReason>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Settings {
+    profile: ProfileName,
+    node_id: Option<NodeId>,
+    callsign: Option<Callsign>,
+    mounting: Option<Mounting>,
+    mesh_name: Option<MeshName>,
+    sections: Vec<Option<Table>>,
+}
+
+/// A running band's plan without its passphrase.
+#[derive(Debug, PartialEq)]
+struct Plain {
+    band: Band,
+    node_id: NodeId,
+    mac: MacAddress,
+    mesh: MeshId,
+    link: (Regdomain, LinkSecurity, LinkSettings),
+    settings: BandSettings,
+    tx_ceiling: TxCeiling,
+    frequency: Khz,
+    rules: BandRules,
+}
+
+#[derive(Debug, PartialEq)]
+enum BandRules {
+    Mesh24(Mesh24Band),
+    Mesh5 {
+        rules: Mesh5Band,
+        ground: Ground,
+        pairs: PairSequence,
+    },
+}
+
+fn shown<M: PlanMesh>(a: &Assessment<M>) -> Shown {
+    let plain = |plan: BandPlan<'_, M>, rules| {
+        let link = plan.link();
+        Plain {
+            band: plan.band(),
+            node_id: plan.node_id(),
+            mac: plan.mac(),
+            mesh: plan.mesh().id().clone(),
+            link: (link.regdomain(), link.security(), link.settings().clone()),
+            settings: plan.settings(),
+            tx_ceiling: *plan.tx_ceiling(),
+            frequency: plan.frequency(),
+            rules,
+        }
+    };
+    let verdict = |verdict| match verdict {
+        BandVerdict::Run(shown) => Ok(shown),
+        BandVerdict::Down(reason) => Err(reason),
+    };
+    Shown {
+        config: a
+            .config()
+            .map(|config| Settings {
+                profile: config.profile(),
+                node_id: config.node_id(),
+                callsign: config.callsign().cloned(),
+                mounting: config.mounting(),
+                mesh_name: config.mesh_name().cloned(),
+                sections: Section::VARIANTS
+                    .iter()
+                    .map(|&section| config.section(section).cloned())
+                    .collect(),
+            })
+            .map_err(ConfigError::kind),
+        mesh24: verdict(
+            a.mesh24()
+                .map(|plan| plain(plan.band_plan(), BandRules::Mesh24(plan.rules().clone()))),
+        ),
+        mesh5: verdict(a.mesh5().map(|plan| {
+            let rules = BandRules::Mesh5 {
+                rules: plan.rules().clone(),
+                ground: plan.ground(),
+                pairs: plan.pair_sequence(),
+            };
+            plain(plan.band_plan(), rules)
+        })),
+    }
 }
 
 /// `defaults.toml` with `[radio.<band>] <key> = value`.
@@ -98,9 +208,9 @@ fn defaults_with(band: &str, key: &str, value: toml::Value) -> String {
     toml::to_string(&table).expect("serialisable")
 }
 
-#[test]
+/// Every verdict row of the plan (05 §5.4, ADR-076, ADR-079), on the fixtures.
 #[expect(clippy::too_many_lines, reason = "one table with a row per verdict")]
-fn every_verdict_row_of_the_plan() {
+fn verdict_rows() -> [Row<'static>; 19] {
     use AntennaFault::{NegativeFeedLoss, NegativeGain, NegativeGainAndFeedLoss};
     use DownReason::{Antenna, MountingForbids, MountingUnset};
     use MissingItem::{MeshName, NodeId as Id, Passphrase};
@@ -111,7 +221,7 @@ fn every_verdict_row_of_the_plan() {
         PowerLimits::new(Some(MaxEirp(Dbm::from_whole(20))), None),
         PowerLimits::new(Some(MaxEirp(Dbm::from_whole(27))), None),
     );
-    let rows: [Row<'_>; 19] = [
+    [
         (
             "fresh node",
             None,
@@ -242,10 +352,167 @@ fn every_verdict_row_of_the_plan() {
             Some(PASSPHRASE),
             (Err(Antenna(NegativeFeedLoss)), Ok(())),
         ),
-    ];
-    for (what, node, passphrase, expected) in rows {
+    ]
+}
+
+#[test]
+fn every_verdict_row_of_the_plan() {
+    for (what, node, passphrase, expected) in verdict_rows() {
         let a = assess_node(node.as_deref(), passphrase);
         assert_eq!(outcomes(&a), expected, "{what}");
+    }
+}
+
+#[test]
+fn a_preview_gives_every_verdict_row_what_assess_gives_with_a_valid_passphrase() {
+    for (what, node, passphrase, expected) in verdict_rows() {
+        let node = node.as_deref();
+        let previewed = preview_node(node);
+        assert_eq!(
+            shown(&previewed),
+            shown(&assess_node(node, Some(PASSPHRASE))),
+            "{what}"
+        );
+        if passphrase == Some(PASSPHRASE) {
+            assert_eq!(
+                outcomes(&previewed),
+                expected,
+                "{what}: the row's own verdict"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_preview_assumes_the_passphrase_and_nothing_else() {
+    use MissingItem::{MeshName, NodeId as Id};
+    for (what, node, missing) in [
+        ("fresh node", None, vec![Id, MeshName]),
+        ("mesh name only", Some(MESH.to_owned()), vec![Id]),
+        ("node ID only", Some(GROUND.to_owned()), vec![MeshName]),
+        (
+            "node ID and mesh name",
+            Some(format!("{MESH}{GROUND}")),
+            vec![],
+        ),
+    ] {
+        let expected = NonEmpty::try_from_vec(missing)
+            .map_or(Ok(()), |items| Err(DownReason::NotProvisioned(items)));
+        assert_eq!(
+            outcomes(&preview_node(node.as_deref())),
+            (expected.clone(), expected),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_node_without_a_passphrase_is_not_provisioned_but_its_preview_runs() {
+    let node = format!("{MESH}{GROUND}");
+    for (what, passphrase, problem) in [
+        ("no file", None, PassphraseProblem::NoFile),
+        (
+            "short passphrase",
+            Some(b"short".as_slice()),
+            PassphraseProblem::Invalid(PassphraseError::WrongLength(5)),
+        ),
+    ] {
+        let missing = not_provisioned(&[MissingItem::Passphrase(problem)]);
+        assert_eq!(
+            outcomes(&assess_node(Some(&node), passphrase)),
+            (Err(missing.clone()), Err(missing)),
+            "{what}"
+        );
+    }
+    let previewed = preview_node(Some(&node));
+    let (BandVerdict::Run(mesh24), BandVerdict::Run(mesh5)) =
+        (previewed.mesh24(), previewed.mesh5())
+    else {
+        panic!("both bands run: {:?}", outcomes(&previewed))
+    };
+    assert_eq!(mesh24.mesh().as_str(), "skein-alpha");
+    assert_eq!(mesh5.mesh().as_str(), "skein-alpha");
+    // Channel 1 (05 §3.2); "skein-alpha" starts on 100+104 (the chan-seq-v1 golden vector).
+    assert_eq!(mesh24.frequency(), Khz::from_mhz(2412));
+    assert_eq!(mesh5.frequency(), Khz::from_mhz(5500));
+    // 05 §2.3 worked example: 20 − 5 + 0 = 15 dBm.
+    let power = mesh24.tx_ceiling().with_card_max(TxLevel::from_dbm(23));
+    assert_eq!(
+        (power.level(), power.limit()),
+        (TxLevel::from_dbm(15), Limit::MaxEirp)
+    );
+}
+
+#[test]
+fn a_preview_reads_the_image_and_the_profiles_as_assess_does() {
+    let mut callsign: Json = serde_json::from_str(PROFILES_JSON).expect("fixture is JSON");
+    callsign["etsi"]["callsignId"] = Json::Bool(true);
+    let callsign = callsign.to_string();
+    let mut uas_mesh5: Json = serde_json::from_str(PROFILES_JSON).expect("fixture is JSON");
+    uas_mesh5["etsi"]["mountings"]["uas"]["mesh5"] = Json::Bool(true);
+    let uas_mesh5 = uas_mesh5.to_string();
+    let disabled = defaults_with("mesh5", "enabled", false.into());
+    let named = format!("{DEFAULTS_TOML}\n[mesh]\nname = \"alpha\"\n");
+    let ground = format!("{MESH}{GROUND}");
+    let uas = format!("{MESH}[node]\nid = 7\nmounting = \"uas\"\n");
+    let image_id = DEFAULTS_TOML.replacen("[node]\n", "[node]\nid = 3\n", 1);
+    for (what, defaults, node, profiles) in [
+        (
+            "mesh5 disabled in the image",
+            &*disabled,
+            Some(&*ground),
+            PROFILES_JSON,
+        ),
+        (
+            "a fresh node, mesh5 disabled",
+            &disabled,
+            None,
+            PROFILES_JSON,
+        ),
+        (
+            "a callsign required",
+            DEFAULTS_TOML,
+            Some(&ground),
+            &callsign,
+        ),
+        (
+            "a callsign given",
+            DEFAULTS_TOML,
+            Some(&format!("{ground}callsign = \"IU0XYZ\"\n")),
+            &callsign,
+        ),
+        (
+            "uas, whatever the table says",
+            DEFAULTS_TOML,
+            Some(&uas),
+            &uas_mesh5,
+        ),
+        (
+            "the node ID from the image",
+            &image_id,
+            Some(MESH),
+            PROFILES_JSON,
+        ),
+        (
+            "node.toml unreadable",
+            DEFAULTS_TOML,
+            Some("[node\n"),
+            PROFILES_JSON,
+        ),
+        (
+            "profile not shipped",
+            DEFAULTS_TOML,
+            Some("[node]\nprofile = \"fcc\"\n"),
+            PROFILES_JSON,
+        ),
+        ("mesh name in the image", &named, None, PROFILES_JSON),
+        ("broken profiles", DEFAULTS_TOML, None, "{}"),
+    ] {
+        assert_eq!(
+            shown(&preview_all(defaults, node, profiles)),
+            shown(&assess_all(defaults, node, Some(PASSPHRASE), profiles)),
+            "{what}"
+        );
     }
 }
 
@@ -768,6 +1035,13 @@ fn each_band_plan_shows_what_the_band_plan_has() {
     }
 }
 
+/// A band's plan is `Copy` whatever it has of the mesh, which it holds by reference.
+const _: () = {
+    const fn copy<T: Copy>() {}
+    copy::<BandPlan<'static>>();
+    copy::<BandPlan<'static, MeshId>>();
+};
+
 #[test]
 fn a_uas_node_never_runs_mesh5_whatever_the_profile_table_says() {
     // Nix refuses such a profile (A4); the validator does not rely on it (05 §5 step 3).
@@ -1051,6 +1325,32 @@ fn line(key: &str, value: Option<String>) -> String {
     value.map_or_default(|v| format!("{key} = {v}\n"))
 }
 
+/// Lines a `node.toml` of the property tests is made of: valid, invalid and unreadable ones.
+const NODE_TOML_LINES: &[&str] = &[
+    "[mesh]\nname = \"alpha\"\n",
+    "[mesh]\nname = \"\"\n",
+    "[node]\nmounting = \"ground\"\n",
+    "[node]\nmounting = \"uas\"\n",
+    "[node]\nmounting = \"air\"\n",
+    "[node]\nid = 7\n",
+    "[node]\nid = 7\nmounting = \"ground\"\n",
+    "[node]\nid = 300\n",
+    "[node]\nprofile = \"fcc\"\n",
+    "[radio.mesh24]\nantenna_gain_dbi = -2.0\n",
+    "[radio.mesh24]\nantenna_gain_dbi = 9.0\n",
+    "[radio.mesh5]\nfeed_loss_db = -1.0\n",
+    "[radio.mesh5]\nfeed_loss_db = 7.0\n",
+    "[radio.mesh5]\nenabled = false\n",
+    "[radio.mesh5]\ntx_power_dbm = 40\n",
+    "[radio.mesh5]\ntx_power_dbm = -3\n",
+    "[radio.mesh24]\nantenna_gain_dbi = 25.0\n",
+    "[radio.mesh5]\nantenna_gain_dbi = 27.01\nfeed_loss_db = 0.0\n",
+    "[cot]\nformat = \"xml\"\n",
+    "[bogus]\nx = 1\n",
+    "garbage ===\n",
+    "",
+];
+
 proptest! {
     /// A value in node.toml wins over the default; a missing one keeps the default.
     #[test]
@@ -1093,18 +1393,7 @@ proptest! {
     /// provisioning rule, the mounting rules (A1, A4) or A6, and an unreadable node.toml runs nothing.
     #[test]
     fn no_band_runs_from_invalid_input(
-        lines in prop::collection::vec(prop::sample::select(vec![
-            "[mesh]\nname = \"alpha\"\n", "[mesh]\nname = \"\"\n",
-            "[node]\nmounting = \"ground\"\n", "[node]\nmounting = \"uas\"\n", "[node]\nmounting = \"air\"\n",
-            "[node]\nid = 7\n", "[node]\nid = 7\nmounting = \"ground\"\n", "[node]\nid = 300\n",
-            "[node]\nprofile = \"fcc\"\n",
-            "[radio.mesh24]\nantenna_gain_dbi = -2.0\n", "[radio.mesh24]\nantenna_gain_dbi = 9.0\n",
-            "[radio.mesh5]\nfeed_loss_db = -1.0\n", "[radio.mesh5]\nfeed_loss_db = 7.0\n",
-            "[radio.mesh5]\nenabled = false\n", "[radio.mesh5]\ntx_power_dbm = 40\n",
-            "[radio.mesh5]\ntx_power_dbm = -3\n", "[radio.mesh24]\nantenna_gain_dbi = 25.0\n",
-            "[radio.mesh5]\nantenna_gain_dbi = 27.01\nfeed_loss_db = 0.0\n",
-            "[cot]\nformat = \"xml\"\n", "[bogus]\nx = 1\n", "garbage ===\n", "",
-        ]), 0..6),
+        lines in prop::collection::vec(prop::sample::select(NODE_TOML_LINES), 0..6),
         passphrase in prop::sample::select(vec![
             None, Some(b"correct horse battery".to_vec()), Some(b"correct horse battery\n".to_vec()),
             Some(b"short".to_vec()), Some(b"tab\tinside phrase".to_vec()), Some(vec![b'p'; 64]),
@@ -1137,6 +1426,18 @@ proptest! {
                 prop_assert_eq!(config.mounting(), Some(Mounting::Ground));
             }
         }
+    }
+
+    /// Whatever node.toml contains, a preview shows what `assess` shows with a valid passphrase.
+    #[test]
+    fn a_preview_is_what_assess_gives_with_a_valid_passphrase(
+        lines in prop::collection::vec(prop::sample::select(NODE_TOML_LINES), 0..6),
+    ) {
+        let node = lines.concat();
+        prop_assert_eq!(
+            shown(&preview_node(Some(&node))),
+            shown(&assess_node(Some(&node), Some(PASSPHRASE)))
+        );
     }
 
     /// Any text as node.toml: no panic, and either it parses or both bands are down.
