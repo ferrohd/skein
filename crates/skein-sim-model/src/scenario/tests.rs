@@ -320,6 +320,22 @@ fn every_invalid_value_is_reported_at_its_line() {
             vec![("route-file-unreadable", Some(7))],
         ),
         (
+            "a route file at an absolute path",
+            format!(
+                "{HEAD}{GEO_ORIGIN}{}",
+                route_node(1, "/scenarios/routes/convoy.geojson")
+            ),
+            vec![("toml", Some(7))],
+        ),
+        (
+            "a route file above the scenario's directory",
+            format!(
+                "{HEAD}{GEO_ORIGIN}{}",
+                route_node(1, "routes/../../scenarios/routes/convoy.geojson")
+            ),
+            vec![("toml", Some(7))],
+        ),
+        (
             "a route file that is not a route, without geo_origin",
             format!("{HEAD}{}", route_node(1, "routes/point.geojson")),
             vec![
@@ -721,6 +737,59 @@ fn an_eud_sends_igmp_unless_told_otherwise_and_a_route_resolves_against_the_scen
         (route.speed().get(), route.offset(), route.height().get()),
         (60.0, Duration::ZERO, 1.5)
     );
+}
+
+#[test]
+fn a_scenario_keeps_its_text_and_each_route_file_it_names_once_as_read() {
+    // Nodes 1 and 2 name one file in two ways; node 3 another.
+    let text = format!(
+        "# as written\r\n{HEAD}{GEO_ORIGIN}{}{}{}",
+        route_node(1, "routes/convoy.geojson"),
+        route_node(2, "./routes//convoy.geojson"),
+        route_node(3, "east.geojson")
+    );
+    let east =
+        "{\"type\": \"LineString\",\r\n \"coordinates\": [[12.4964, 41.9028], [12.5, 41.9028]]}";
+    let mut read = Vec::new();
+    let scenario = Scenario::parse(&text, Path::new("/s"), &mut |file| {
+        read.push(file.to_owned());
+        match file.to_str() {
+            Some("/s/routes/convoy.geojson") => Ok(CONVOY.to_owned()),
+            _ => Ok(east.to_owned()),
+        }
+    })
+    .expect("valid");
+    assert_eq!(
+        read,
+        [
+            Path::new("/s/routes/convoy.geojson"),
+            Path::new("/s/east.geojson")
+        ],
+        "each file read once"
+    );
+    assert_eq!(scenario.source(), text);
+    let routes: Vec<(&Path, &str)> = scenario
+        .routes()
+        .map(|(file, text)| (file.as_path(), text))
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            (Path::new("east.geojson"), east),
+            (Path::new("routes/convoy.geojson"), CONVOY)
+        ]
+    );
+    let run = scenario.default_run();
+    for n in [1, 2] {
+        let Trajectory::Route(route) = run.nodes()[&id(n)].trajectory() else {
+            panic!("node {n} follows a route");
+        };
+        assert_eq!(
+            route.file(),
+            Path::new("/s/routes/convoy.geojson"),
+            "node {n}"
+        );
+    }
 }
 
 #[test]

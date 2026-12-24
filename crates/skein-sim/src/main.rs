@@ -276,7 +276,7 @@ fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<St
     let paths = Paths::simhost();
     let plan = session::prepare(&run, &paths)?;
     let out = out.unwrap_or_else(|| RunDir::default_path(run.name(), Timestamp::now()));
-    let dir = RunDir::create(out, path, &run)?;
+    let dir = RunDir::create(out, &scenario, &run)?;
     tracing::info!(dir = %dir.path().display(), "the run's directory");
     let ended = runtime()?.block_on(async {
         // Before the testbed is built, so a signal during setup ends the hold at once instead of

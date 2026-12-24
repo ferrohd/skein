@@ -8,7 +8,9 @@
 //! are `node.toml` settings the node's parser accepts, its events make a possible timeline, its
 //! flows run between nodes that can carry them, and its routes are read and placed in its local
 //! frame (ADR-103); its placements keep every member any run can have within the frame; and the
-//! random waypoints of its default run stay within the trip limit (ADR-104).
+//! random waypoints of its default run stay within the trip limit (ADR-104). It keeps its text and
+//! its route files' as they were read ([`Scenario::source`], [`Scenario::routes`]), which a run's
+//! directory holds (08 §2.6).
 //! [`Scenario::default_run`] gives the [`Run`] of its default size, [`Scenario::run_of`] that of
 //! another size: N nodes with their IDs, trajectories and `node.toml` files, and the events and
 //! flows, which name only `[[nodes]]`.
@@ -59,8 +61,8 @@ pub use traffic::{
 };
 pub use values::{
     DATAGRAM_HEADER_BYTES, DATAGRAM_MAX_BYTES, DatagramSize, DatagramSizeError, FlowName,
-    FlowNameError, NodeCount, NodeCountError, PROBE_SIZE, ScenarioName, ScenarioNameError,
-    Talkgroup, TalkgroupError, TrafficKind,
+    FlowNameError, NodeCount, NodeCountError, PROBE_SIZE, RouteFile, RouteFileError, ScenarioName,
+    ScenarioNameError, Talkgroup, TalkgroupError, TrafficKind,
 };
 
 /// A valid scenario: what to simulate, for how long, at which size by default.
@@ -74,6 +76,10 @@ pub struct Scenario {
     size: Size,
     events: Timeline,
     traffic: Vec<Flow>,
+    /// The text it was parsed from.
+    source: String,
+    /// The text of each route file it names, as read; the routes of `nodes` hold their points.
+    routes: BTreeMap<RouteFile, String>,
 }
 
 /// A node with a fixed ID (`[[nodes]]`), with its track, the same in every run, and the
@@ -306,6 +312,19 @@ impl Scenario {
     #[must_use]
     pub const fn is_scalable(&self) -> bool {
         matches!(self.size, Size::Groups { .. })
+    }
+
+    /// The text it was parsed from, byte for byte: the scenario as run, whatever its file holds
+    /// now.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// The route files it names, each once, in path order: its path within the scenario's
+    /// directory, and its text as it was read.
+    pub fn routes(&self) -> impl Iterator<Item = (&RouteFile, &str)> {
+        self.routes.iter().map(|(file, text)| (file, text.as_str()))
     }
 }
 
