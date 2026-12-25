@@ -35,6 +35,7 @@ mod node_system;
 mod passphrase;
 mod plan;
 mod ports;
+mod probe;
 mod radar;
 mod recorder;
 pub mod session;

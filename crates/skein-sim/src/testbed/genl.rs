@@ -486,7 +486,12 @@ impl Socket {
             .map_err(|e| PortError::Socket(NetlinkSocket::Generic, e))?;
         Ok(Self {
             handle,
-            connection: AbortOnDropHandle::new(tokio::spawn(connection)),
+            // PROBE (#539, throwaway): the connection's drop, now quick.
+            connection: AbortOnDropHandle::new(tokio::spawn(super::probe::Probed::new(
+                "genl-connection".to_owned(),
+                true,
+                connection,
+            ))),
             last,
         })
     }
@@ -508,10 +513,22 @@ impl Socket {
         // schedule the abort; the await returns once the connection is gone (ADR-157), so that
         // `last` is the socket's last descriptor.
         connection.abort();
+        // PROBE (#539, throwaway): the connection's await and the release, each with its thread.
+        let began = std::time::Instant::now();
         let ended = connection.await;
+        super::probe::took("genl-close", "connection.await", began);
         // As S2.44's `fs::blocking` does it, which this becomes once #511 lands.
         let span = Span::current();
-        let released = tokio::task::spawn_blocking(move || span.in_scope(|| drop(last))).await;
+        let began = std::time::Instant::now();
+        let released = tokio::task::spawn_blocking(move || {
+            span.in_scope(|| {
+                let closing = std::time::Instant::now();
+                drop(last);
+                super::probe::took("genl-close", "close(last)", closing);
+            });
+        })
+        .await;
+        super::probe::took("genl-close", "spawn_blocking(close last).await", began);
         closed(ended)?;
         released.map_err(PortError::Task)
     }
