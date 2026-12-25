@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use skein_common::testing::node_id;
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 use super::*;
 use crate::testbed::fakes::{Call, CallLog, FakeUnits, Rule};
@@ -231,7 +232,7 @@ async fn the_watch_of_a_started_medium_ends_with_it() {
     let (task, mut ended) = task();
     let (stream, _other) = UnixStream::pair().expect("a socket pair");
     let started = StartedWmediumd {
-        watcher: Watcher(task),
+        watcher: AbortOnDropHandle::new(task),
         wserver: Wserver::over(stream),
     };
     assert!(
