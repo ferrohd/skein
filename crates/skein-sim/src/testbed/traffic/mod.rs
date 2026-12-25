@@ -35,13 +35,13 @@
 //! flow never delays the links' updates or the events; `play` is what runs there, and what the
 //! tests run on a paused clock with the fake network.
 
-use std::cell::Cell;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::{self, Future};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt as _;
@@ -1003,7 +1003,7 @@ async fn stream<S: Sockets>(
         .await
         .map_err(TrafficError::Socket)?;
     let target = SocketAddrV4::new(eud_address(ends.to), listener.port());
-    let received = Cell::new(0_u64);
+    let received = AtomicU64::new(0);
     let accept = accept_all(flow, &listener, &received);
     let count = count_each_second(flow, ends, &received, rows, start);
     let send = async {
@@ -1017,7 +1017,7 @@ async fn stream<S: Sockets>(
 async fn accept_all<L: Listener>(
     flow: &FlowPlan,
     listener: &L,
-    received: &Cell<u64>,
+    received: &AtomicU64,
 ) -> Result<Infallible, TrafficError>
 where
     L::Stream: AsyncRead + Unpin,
@@ -1038,11 +1038,15 @@ where
 }
 
 /// Counts what `stream` brings into `received` until it closes.
-async fn read_all<R: AsyncRead + Unpin>(mut stream: R, received: &Cell<u64>) {
+async fn read_all<R: AsyncRead + Unpin>(mut stream: R, received: &AtomicU64) {
     let mut buffer = vec![0; GREEDY_CHUNK];
     while let Ok(length @ 1..) = stream.read(&mut buffer).await {
         let length = u64::try_from(length).unwrap_or(u64::MAX);
-        received.set(received.get().saturating_add(length));
+        // SPIKE (#478): Send, for a task of the recorder's runtime; one counter, nothing else
+        // ordered by it.
+        received.update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
+            bytes.saturating_add(length)
+        });
     }
 }
 
@@ -1051,7 +1055,7 @@ async fn read_all<R: AsyncRead + Unpin>(mut stream: R, received: &Cell<u64>) {
 async fn count_each_second(
     flow: &FlowPlan,
     ends: Ends,
-    received: &Cell<u64>,
+    received: &AtomicU64,
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, TrafficError> {
@@ -1063,7 +1067,7 @@ async fn count_each_second(
     loop {
         let tick = ticks.tick().await;
         let t = tick.saturating_duration_since(start);
-        let bytes = received.replace(0);
+        let bytes = received.swap(0, Ordering::Relaxed);
         if t > flow.end && bytes == 0 {
             continue;
         }

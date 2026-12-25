@@ -32,7 +32,7 @@ use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::oneshot;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::announce::AnnounceProblem;
 use super::netns::{InNetns, Misplaced, NetnsFd, Placed, PlacedVeth};
@@ -388,35 +388,30 @@ pub enum MediumLeftover {
 /// tells it; so does dropping the alarm. Once it has, it stays stopped.
 #[derive(Debug)]
 #[must_use = "the watch is how a run learns that its medium stopped"]
-pub(crate) struct MediumWatch(Option<oneshot::Receiver<()>>);
+pub(crate) struct MediumWatch(CancellationToken);
 
 /// Tells a [`MediumWatch`] that its medium stopped.
 #[derive(Debug)]
-pub(crate) struct MediumAlarm(oneshot::Sender<()>);
+pub(crate) struct MediumAlarm(DropGuard);
 
 impl MediumWatch {
     /// A watch and its alarm.
     pub(crate) fn new() -> (MediumAlarm, Self) {
-        let (alarm, watch) = oneshot::channel();
-        (MediumAlarm(alarm), Self(Some(watch)))
+        let stopped = CancellationToken::new();
+        (MediumAlarm(stopped.clone().drop_guard()), Self(stopped))
     }
 
     /// Waits until the medium stops; once it has, returns at once.
     pub(crate) async fn stopped(&mut self) {
-        if let Some(alarm) = &mut self.0 {
-            // Rung or dropped, the alarm means the same: nothing watches the medium any more.
-            let (Ok(()) | Err(oneshot::error::RecvError { .. })) = alarm.await;
-            // tokio's receiver panics if awaited again once it completed.
-            self.0 = None;
-        }
+        self.0.cancelled().await;
     }
 }
 
 impl MediumAlarm {
     /// The medium stopped.
     pub(crate) fn ring(self) {
-        // A watch that is gone has nobody to tell: the signal comes back unsent.
-        let (Ok(()) | Err(())) = self.0.send(());
+        // Rung or dropped, the alarm means the same: its guard cancels the watch's token.
+        self.0.disarm().cancel();
     }
 }
 
@@ -623,7 +618,8 @@ mod tests {
             for _ in 0..3 {
                 watch.stopped().await;
             }
-            assert!(watch.0.is_none(), "{how}: the alarm is let go");
+            // SPIKE (#478): was `watch.0.is_none()`, "the alarm is let go": the oneshot's receiver.
+            assert!(watch.0.is_cancelled(), "{how}: the watch stays stopped");
         }
     }
 

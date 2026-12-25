@@ -22,9 +22,10 @@ use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 
 use thiserror::Error;
-use tokio::sync::oneshot;
+use tokio::runtime::Runtime;
 use tokio::time::Instant;
-use tracing::{Instrument as _, Span, debug, error, warn};
+use tokio_util::sync::{CancellationToken, DropGuard, WaitForCancellationFutureOwned};
+use tracing::{Instrument as _, Span, error, warn};
 
 use super::csv::{CsvError, Writer};
 use super::events::PlayError;
@@ -144,27 +145,18 @@ pub(crate) struct Threaded<E> {
 /// Where a recorder's work is; it only moves forward.
 #[derive(Debug)]
 enum Work<E> {
-    /// It runs until told to stop through `stop`; `result` brings how it ended. The stop is part of
-    /// it: once `result` came or closed, the work has ended and there is nothing left to stop.
+    /// It runs as a task of the recorder's runtime until `stop` is cancelled, or dropped; `task`
+    /// brings how it ended. Once `task` completed, there is nothing left to stop.
     Running {
-        stop: oneshot::Sender<()>,
-        result: oneshot::Receiver<Result<(), E>>,
+        stop: DropGuard,
+        task: tokio::task::JoinHandle<Result<(), E>>,
     },
-    /// It failed, and the threads' join says why.
-    Failed(Failure<E>),
+    /// Its files' writer went away: the writer's own error says why, which the threads' join
+    /// gives, else this one.
+    WriterGone(E),
     /// It ended, and has nothing to say but what the threads' join does: it ended without failing,
     /// or its failure was reported.
     Done,
-}
-
-/// A failure of the work whose reason the threads' join gives.
-#[derive(Debug)]
-enum Failure<E> {
-    /// The thread ended without the work's result: it panicked, which the join reports as
-    /// [`ThreadFailure::Task`].
-    Panicked,
-    /// The work's files' writer went away: the writer's own error says why, else this one.
-    WriterGone(E),
 }
 
 /// Where a recorder's threads are, the work's and its files' writer's; it only moves forward.
@@ -178,20 +170,45 @@ enum Threads {
     Joined,
 }
 
+/// A recorder's runtime on its way to its thread. Dropped before it arrives, as when the thread
+/// cannot start, it is shut down without waiting: tokio panics on a runtime dropped in async code.
+struct Moved(Option<Runtime>);
+
+impl Moved {
+    /// Drives the runtime until `ended` is cancelled, then drops it on this thread, which waits for
+    /// its blocking tasks.
+    fn run(mut self, ended: &CancellationToken) {
+        if let Some(runtime) = self.0.take() {
+            runtime.block_on(ended.cancelled());
+        }
+    }
+}
+
+impl Drop for Moved {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 impl<E: WorkError> Threaded<E> {
     /// Runs the future `work` makes on a thread named `name` until it is stopped; the work returns
     /// only if it fails, and is dropped when stopped. `writer` writes its files, and ends once the
     /// work's rows' sink is dropped.
     pub(super) fn spawn<W, F>(name: &str, writer: Writer, work: W) -> Result<Self, ThreadFailure>
     where
-        W: FnOnce() -> F + Send + 'static,
-        F: Future<Output = E>,
+        W: FnOnce() -> F,
+        F: Future<Output = E> + Send + 'static,
     {
-        Self::spawn_until(name, writer, move |stop| async move {
-            tokio::select! {
-                biased;
-                () = stop => Ok(()),
-                failed = work() => Err(failed),
+        Self::spawn_until(name, writer, move |stop| {
+            let work = work();
+            async move {
+                tokio::select! {
+                    biased;
+                    () = stop => Ok(()),
+                    failed = work => Err(failed),
+                }
             }
         })
     }
@@ -206,39 +223,47 @@ impl<E: WorkError> Threaded<E> {
         work: W,
     ) -> Result<Self, ThreadFailure>
     where
-        W: FnOnce(Stop) -> F + Send + 'static,
-        F: Future<Output = Result<(), E>>,
+        W: FnOnce(Stop) -> F,
+        F: Future<Output = Result<(), E>> + Send + 'static,
     {
-        let (stop, stopped) = oneshot::channel::<()>();
-        let (done, result) = oneshot::channel();
-        let span = Span::current();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(ThreadFailure::Runtime)?;
+        let stop = CancellationToken::new();
+        let ended = CancellationToken::new();
+        let work = work(Stop(Box::pin(stop.clone().cancelled_owned()))).instrument(Span::current());
+        let task = runtime.spawn({
+            let ended = ended.clone().drop_guard();
+            async move {
+                // Dropped with the work, whether it ended, panicked or was cancelled.
+                let _ended = ended;
+                work.await
+            }
+        });
+        let moved = Moved(Some(runtime));
         let thread = std::thread::Builder::new()
             .name(name.to_owned())
-            .spawn(move || {
-                let ran = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|e| E::from(ThreadFailure::Runtime(e)))
-                    .and_then(|runtime| runtime.block_on(work(Stop(stopped)).instrument(span)));
-                // Nobody waits only if the run is gone already.
-                drop(done.send(ran));
-            })
+            .spawn(move || moved.run(&ended))
             .map_err(ThreadFailure::Spawn)?;
         Ok(Self {
-            work: Work::Running { stop, result },
+            work: Work::Running {
+                stop: stop.drop_guard(),
+                task,
+            },
             threads: Threads::Running(thread, writer),
         })
     }
 
-    /// Completes only if the work fails or its thread panics, with why; it may be waited for
-    /// again. Cancel-safe: each await leaves what it waits for in `self` (the work's result in its
-    /// channel, the threads' join in its task), and what it learnt is stored before the next, so
-    /// a wait cancelled leaves the failure to the next wait or to [`Self::stop_work`].
+    /// Completes only if the work fails or panics, with why; it may be waited for again.
+    /// Cancel-safe: each await leaves what it waits for in `self` (the work's task, the threads'
+    /// join in its task), and what it learnt is stored before the next, so a wait cancelled leaves
+    /// the failure to the next wait or to [`Self::stop_work`].
     pub(super) async fn work_failed(&mut self) -> E {
         loop {
             match &mut self.work {
-                Work::Running { result, .. } => {
-                    let ended = result.await;
+                Work::Running { task, .. } => {
+                    let ended = task.await;
                     // Stored before anything else is awaited.
                     match Work::ended(ended) {
                         Ok(work) => self.work = work,
@@ -248,7 +273,7 @@ impl<E: WorkError> Threaded<E> {
                         }
                     }
                 }
-                Work::Failed(_) => {
+                Work::WriterGone(_) => {
                     let joined = self.threads.join().await;
                     if let Err(failed) = mem::replace(&mut self.work, Work::Done).reported(joined) {
                         return failed;
@@ -264,11 +289,9 @@ impl<E: WorkError> Threaded<E> {
     pub(super) async fn stop_work(self) -> Result<(), E> {
         let Self { work, mut threads } = self;
         let work = match work {
-            Work::Running { stop, result } => {
-                if stop.send(()).is_err() {
-                    debug!("a recorder's thread had ended on a failure");
-                }
-                match Work::ended(result.await) {
+            Work::Running { stop, task } => {
+                drop(stop);
+                match Work::ended(task.await) {
                     Ok(work) => work,
                     Err(failed) => {
                         // Its files are still written, but the work's own error says why it failed.
@@ -277,7 +300,7 @@ impl<E: WorkError> Threaded<E> {
                     }
                 }
             }
-            ended @ (Work::Failed(_) | Work::Done) => ended,
+            ended @ (Work::WriterGone(_) | Work::Done) => ended,
         };
         let joined = threads.join().await;
         work.reported(joined)
@@ -285,25 +308,25 @@ impl<E: WorkError> Threaded<E> {
 }
 
 impl<E: WorkError> Work<E> {
-    /// The work once its channel gave `result`: the work's result, or `Err` if its thread ended
-    /// without one, which it does only when it panics. A failure that says why itself is returned
-    /// (`Err`), with nothing left for the join to explain.
-    fn ended(result: Result<Result<(), E>, oneshot::error::RecvError>) -> Result<Self, E> {
-        match result {
+    /// The work once its task gave `ended`: the work's result, or the task's failure, which says
+    /// why itself (a panic). A failure that says why itself is returned (`Err`), with nothing left
+    /// for the join to explain.
+    fn ended(ended: Result<Result<(), E>, tokio::task::JoinError>) -> Result<Self, E> {
+        match ended {
             Ok(Ok(())) => Ok(Self::Done),
-            Ok(Err(gone)) if gone.is_writer_gone() => Ok(Self::Failed(Failure::WriterGone(gone))),
+            Ok(Err(gone)) if gone.is_writer_gone() => Ok(Self::WriterGone(gone)),
             Ok(Err(failed)) => Err(failed),
-            Err(_panicked) => Ok(Self::Failed(Failure::Panicked)),
+            Err(task) => Err(E::from(ThreadFailure::Task(task))),
         }
     }
 
     /// What the work reports once its threads' join returned `joined`: the join's error, which
-    /// says why the thread panicked or the writer went away; failing that, a writer gone is the
-    /// work's own error. Work that is done, or still runs, reports what the join does.
+    /// says why the writer went away; failing that, a writer gone is the work's own error. Work
+    /// that is done, or still runs, reports what the join does.
     fn reported(self, joined: Result<(), E>) -> Result<(), E> {
         match self {
-            Self::Failed(Failure::WriterGone(gone)) => joined.and(Err(gone)),
-            Self::Failed(Failure::Panicked) | Self::Done | Self::Running { .. } => joined,
+            Self::WriterGone(gone) => joined.and(Err(gone)),
+            Self::Done | Self::Running { .. } => joined,
         }
     }
 }
@@ -357,14 +380,14 @@ where
 
 /// Completes once its recorder is told to stop, or the recorder is gone.
 #[derive(Debug)]
-pub(crate) struct Stop(oneshot::Receiver<()>);
+pub(crate) struct Stop(Pin<Box<WaitForCancellationFutureOwned>>);
 
 impl Stop {
-    /// A stop and the sender that triggers it: for the tests.
+    /// A stop and the token that triggers it: for the tests.
     #[cfg(test)]
-    pub(super) fn channel() -> (oneshot::Sender<()>, Self) {
-        let (tell, told) = oneshot::channel();
-        (tell, Self(told))
+    pub(super) fn channel() -> (CancellationToken, Self) {
+        let tell = CancellationToken::new();
+        (tell.clone(), Self(Box::pin(tell.cancelled_owned())))
     }
 }
 
@@ -372,8 +395,7 @@ impl Future for Stop {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        // A sender dropped without a word is a recorder gone: stop too.
-        Pin::new(&mut self.0).poll(cx).map(|_told_or_gone| ())
+        self.0.as_mut().poll(cx)
     }
 }
 
