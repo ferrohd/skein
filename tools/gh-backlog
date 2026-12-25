@@ -7,10 +7,22 @@ Usage (from the repository root, with an authenticated `gh`):
     tools/gh-backlog --dry-run          # print what would be created
     tools/gh-backlog                    # create missing labels, milestones and issues
     tools/gh-backlog --repo owner/name  # target another repository
+    tools/gh-backlog --bodies DIR       # bodies from drafted issues (see below)
 
 The script is idempotent: labels are upserted, milestones and issues are created only if missing
 (issues are matched by their "[TASK-ID]" title prefix; IDs may carry a split suffix, e.g. S1.04a). Dependencies ("Dep" column) are rendered as
-issue references when the referenced issue exists or is created earlier in the same run.
+issue references when the referenced issue exists or is created earlier in the same run; a "#N" token is an existing
+issue outside the task-ID scheme and is kept as it is.
+
+Labels: phase:<phase>, the phase's area (AREA_OVERRIDES replaces it, EXTRA_AREAS adds more), type:feat (TYPE_OVERRIDES
+replaces it; type:infra for S0), needs-decision for NEEDS_DECISION_IDS, risk:high for RISK_HIGH_PREFIXES/RISK_HIGH_IDS.
+
+--bodies DIR: every *.md under DIR whose first line is "# [TASK-ID] ..." is that task's drafted issue. A task created
+with a draft gets the draft (without its title line) as its body, after a line linking the 12 §5 row and the row's
+Depends on; the title stays the row's. In the draft, "{TASK-ID}" becomes "#N (TASK-ID)" once that issue exists, else
+"TASK-ID"; after all issues are created, the bodies created in this run are rendered again, so references to tasks
+created later in the run resolve too. "{NN-X}" placeholders (issues created by hand) are left as they are and listed by
+--dry-run. Existing issues are never edited.
 """
 
 from __future__ import annotations
@@ -37,10 +49,19 @@ PHASE_AREA = {
 AREA_OVERRIDES = {"S4.07": "area:linkd", "S4.08": "area:linkd", "S4.09": "area:linkd", "S4.10": "area:linkd",
                   "S7.09": "area:ctl", "S0.02": "area:docs", "S0.11": "area:docs",
                   "S4.01": "area:proto"}
+# Areas added after the main one.
+EXTRA_AREAS: dict[str, tuple[str, ...]] = {}
+# Replaces type:feat (S0 tasks are type:infra).
+TYPE_OVERRIDES = {"S9.01": "type:study", "S9.03": "type:study", "S9.04": "type:study"}
+# Decisions the owner takes before the task can be done (needs-decision).
+NEEDS_DECISION_IDS: set[str] = set()
 # risk:high = kernel, regulatory, security, data loss (AGENTS.md).
 RISK_HIGH_PREFIXES = ("S5.",)
 RISK_HIGH_IDS = {"S1.02", "S1.03", "S1.04a", "S1.04b", "S1.07", "S1.19", "S1.20a", "S3.05", "S3.06", "S4.03", "S8.06",
                  "S8.08"}
+
+# GitHub refuses an issue body longer than this.
+BODY_MAX_CHARS = 65536
 
 LABELS = {
     "needs-decision": ("d93f0b", "Agent stopped: a value or decision is missing from docs/plan"),
@@ -56,6 +77,9 @@ PHASES = [f"S{i}" for i in range(11)] + [f"A{i}" for i in range(1, 8)] + [f"H{i}
 ROW_RE = re.compile(r"^\|\s*([SA]\d+\.\d+[a-z]?)\s*\|")
 HEADING_RE = re.compile(r"^###\s+(.*?)\(`(M[^`]*)`\)")
 MILESTONE_RE = re.compile(r"^\|\s*[^|]+\|\s*`(M[^`]+)`\s*\|\s*([^|]+)\|\s*([^|]+)\|")
+DRAFT_TITLE_RE = re.compile(r"^# \[([SA]\d+\.\d+[a-z]?)\]")
+TOKEN_RE = re.compile(r"\{([SA]\d+\.\d+[a-z]?)\}")
+PLACEHOLDER_RE = re.compile(r"\{\d{2}-[A-D]\d?\}")
 
 
 @dataclass
@@ -85,7 +109,7 @@ def expand_deps(text: str) -> list[str]:
             phase, start, _, end = m.group(1), int(m.group(2)), m.group(3), int(m.group(4))
             deps += [f"{phase}.{i:02d}" for i in range(start, end + 1)]
             continue
-        m = re.fullmatch(r"([SA]\d+\.\d+[a-z]?)", token)
+        m = re.fullmatch(r"([SA]\d+\.\d+[a-z]?|#\d+)", token)
         if m:
             deps.append(m.group(1))
     return deps
@@ -115,9 +139,11 @@ def parse_plan(path: Path) -> tuple[dict[str, tuple[str, str]], list[Task]]:
                 continue
             tid, title, dep, acc = cells[0], cells[1], cells[2], cells[3]
             phase = tid.split(".")[0]
-            labels = [f"phase:{phase}", AREA_OVERRIDES.get(tid, PHASE_AREA.get(phase, "area:docs"))]
-            labels.append("type:infra" if phase == "S0" else "type:study" if tid in {"S9.01", "S9.03", "S9.04"}
-                          else "type:feat")
+            labels = [f"phase:{phase}", AREA_OVERRIDES.get(tid, PHASE_AREA.get(phase, "area:docs")),
+                      *EXTRA_AREAS.get(tid, ())]
+            labels.append("type:infra" if phase == "S0" else TYPE_OVERRIDES.get(tid, "type:feat"))
+            if tid in NEEDS_DECISION_IDS:
+                labels.append("needs-decision")
             if tid.startswith(RISK_HIGH_PREFIXES) or tid in RISK_HIGH_IDS:
                 labels.append("risk:high")
             tasks.append(Task(tid, title, expand_deps(dep), acc, milestone, section, labels))
@@ -131,8 +157,34 @@ def gh(*args: str, input_: str | None = None) -> str:
     return res.stdout
 
 
-def issue_body(t: Task, repo: str, refs: dict[str, int]) -> str:
-    deps = ", ".join(f"#{refs[d]} ({d})" if d in refs else d for d in t.deps) or "—"
+def load_drafts(root: Path) -> dict[str, tuple[Path, str]]:
+    """Task ID -> (file, body without the title line) for every drafted issue under root."""
+    drafts: dict[str, tuple[Path, str]] = {}
+    for path in sorted(root.rglob("*.md")):
+        first, _, rest = path.read_text(encoding="utf-8").partition("\n")
+        m = DRAFT_TITLE_RE.match(first)
+        if not m:
+            continue
+        if m.group(1) in drafts:
+            raise ValueError(f"two drafts for {m.group(1)}: {drafts[m.group(1)][0]} and {path}")
+        drafts[m.group(1)] = (path, rest.strip("\n"))
+    return drafts
+
+
+def render_tokens(text: str, refs: dict[str, int]) -> str:
+    return TOKEN_RE.sub(lambda m: f"#{refs[m.group(1)]} ({m.group(1)})" if m.group(1) in refs else m.group(1), text)
+
+
+def issue_body(t: Task, repo: str, refs: dict[str, int], draft: str | None = None) -> str:
+    deps = ", ".join(d if d.startswith("#") else f"#{refs[d]} ({d})" if d in refs else d for d in t.deps) or "—"
+    if draft is not None:
+        return f"""**Backlog:** [`docs/plan/12-execution.md`]({PLAN_URL.format(repo=repo)}) — section "{t.section}" \
+(task {t.id}). Follow `AGENTS.md`.
+
+**Depends on:** {deps}
+
+{render_tokens(draft, refs)}
+"""
     return f"""**Context:** [`docs/plan/12-execution.md`]({PLAN_URL.format(repo=repo)}) — section "{t.section}" (task {t.id}); \
 plus the plan sections and ADRs referenced in the title/acceptance. Follow `AGENTS.md`.
 
@@ -155,6 +207,8 @@ def main() -> int:
     ap.add_argument("--repo", default=None, help="owner/name (default: current gh repo)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--plan", type=Path, default=PLAN)
+    ap.add_argument("--bodies", type=Path, default=None, metavar="DIR",
+                    help="directory of drafted issues ('# [TASK-ID] ...' first line) used as bodies")
     args = ap.parse_args()
 
     milestones, tasks = parse_plan(args.plan)
@@ -166,13 +220,47 @@ def main() -> int:
     if missing:
         print(f"milestone codes without a §2 entry: {sorted(missing)}", file=sys.stderr)
         return 1
+    drafts: dict[str, tuple[Path, str]] = {}
+    if args.bodies is not None:
+        if not args.bodies.is_dir():
+            print(f"--bodies: not a directory: {args.bodies}", file=sys.stderr)
+            return 1
+        try:
+            drafts = load_drafts(args.bodies)
+        except ValueError as e:
+            print(f"--bodies: {e}", file=sys.stderr)
+            return 1
+        # A rendered "#N (ID)" is longer than "{ID}"; 20 characters per token is a generous bound.
+        too_long = [tid for tid, (_, body) in drafts.items()
+                    if len(body) + 20 * len(TOKEN_RE.findall(body)) + 1000 > BODY_MAX_CHARS]
+        if too_long:
+            print(f"--bodies: drafts too long for an issue body: {too_long}", file=sys.stderr)
+            return 1
 
     if args.dry_run:
         for code in sorted(used_ms):
             print(f"milestone {milestones[code][0]}")
+        plan_ids = {t.id for t in tasks}
         for t in tasks:
-            print(f"[{t.id}] {t.title[:80]}  ms={milestones[t.milestone][0]}  labels={','.join(t.labels)}  deps={t.deps}")
+            line = f"[{t.id}] {t.title[:80]}  ms={milestones[t.milestone][0]}  labels={','.join(t.labels)}  deps={t.deps}"
+            if args.bodies is not None:
+                if t.id in drafts:
+                    path, body = drafts[t.id]
+                    line += f"  body={path.relative_to(args.bodies)}"
+                    plain = sorted({i for i in TOKEN_RE.findall(body) if i not in plan_ids})
+                    if plain:
+                        line += f"  plain={','.join(plain)}"
+                    placeholders = sorted(set(PLACEHOLDER_RE.findall(body)))
+                    if placeholders:
+                        line += f"  placeholders={','.join(placeholders)}"
+                else:
+                    line += "  body=template"
+            print(line)
         print(f"{len(tasks)} tasks, {len(used_ms)} milestones")
+        if args.bodies is not None:
+            unused = sorted(set(drafts) - plan_ids)
+            print(f"tasks with a drafted body: {sum(t.id in drafts for t in tasks)}; drafts without a row: "
+                  f"{', '.join(unused) or '—'}")
         return 0
 
     repo = args.repo or json.loads(gh("repo", "view", "--json", "nameWithOwner"))["nameWithOwner"]
@@ -205,19 +293,32 @@ def main() -> int:
         m = re.match(r"^\[([SA]\d+\.\d+[a-z]?)\]", it["title"])
         if m:
             refs[m.group(1)] = it["number"]
-    created = 0
+    created: list[tuple[Task, str]] = []  # (task, body it was created with)
     for t in tasks:
         if t.id in refs:
             continue
+        draft = drafts[t.id][1] if t.id in drafts else None
+        body = issue_body(t, repo, refs, draft)
         url = gh("issue", "create", "--repo", repo, "--title", f"[{t.id}] {t.title}"[:250],
                  "--body-file", "-", "--milestone", milestones[t.milestone][0],
                  *sum((["--label", lab] for lab in t.labels), []),
-                 input_=issue_body(t, repo, refs)).strip()
+                 input_=body).strip()
         refs[t.id] = int(url.rsplit("/", 1)[-1])
-        created += 1
+        created.append((t, body))
         print(f"created #{refs[t.id]} [{t.id}]")
         time.sleep(1.0)  # stay below GitHub's secondary rate limits
-    print(f"done: {created} issues created, {len(tasks) - created} already present")
+    # Drafted bodies again, now that every issue of the run exists (references to tasks created later).
+    updated = 0
+    for t, body in created:
+        if t.id not in drafts:
+            continue
+        final = issue_body(t, repo, refs, drafts[t.id][1])
+        if final != body:
+            gh("issue", "edit", str(refs[t.id]), "--repo", repo, "--body-file", "-", input_=final)
+            updated += 1
+            print(f"updated #{refs[t.id]} [{t.id}] (references to issues created later)")
+            time.sleep(1.0)
+    print(f"done: {len(created)} issues created ({updated} bodies updated), {len(tasks) - len(created)} already present")
     return 0
 
 
