@@ -358,6 +358,7 @@ impl TextForm for JobResult {
 
 /// A job skein-sim asks systemd for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(VariantArray))]
 pub enum Job {
     /// Starting a unit.
     Start,

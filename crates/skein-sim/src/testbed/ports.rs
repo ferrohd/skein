@@ -567,6 +567,7 @@ pub(super) fn gone(error: &io::Error) -> bool {
 
 /// What was being done with a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(strum::VariantArray))]
 pub enum FileAction {
     /// Reading it.
     Read,
@@ -609,6 +610,7 @@ impl fmt::Display for FileAction {
 
 /// A netlink socket skein-sim opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(strum::VariantArray))]
 pub enum NetlinkSocket {
     /// Generic netlink, for hwsim and nl80211.
     Generic,
@@ -631,6 +633,7 @@ mod tests {
 
     use netlink_packet_core::ErrorMessage;
     use nix::libc::{ENODEV, EPERM};
+    use strum::VariantArray as _;
 
     use super::*;
 
@@ -699,27 +702,28 @@ mod tests {
 
     #[test]
     fn every_file_action_and_netlink_socket_reads_as_the_errors_name_it() {
-        for (action, text) in [
-            (FileAction::Read, "reading"),
-            (FileAction::Write, "writing"),
-            (FileAction::Create, "creating"),
-            (FileAction::Open, "opening"),
-            (FileAction::Remove, "removing"),
-            (FileAction::List, "listing"),
-            (FileAction::Connect, "connecting to"),
-            (FileAction::Share, "making a shared mount point of"),
-            (
-                FileAction::MountNamespace,
-                "mounting a new network namespace on",
-            ),
-            (FileAction::ClearImmutable, "clearing the immutable flag of"),
-        ] {
+        // Every variant, each text from a match without a `_` arm: a new variant does not
+        // compile here until its text is pinned.
+        for &action in FileAction::VARIANTS {
+            let text = match action {
+                FileAction::Read => "reading",
+                FileAction::Write => "writing",
+                FileAction::Create => "creating",
+                FileAction::Open => "opening",
+                FileAction::Remove => "removing",
+                FileAction::List => "listing",
+                FileAction::Connect => "connecting to",
+                FileAction::Share => "making a shared mount point of",
+                FileAction::MountNamespace => "mounting a new network namespace on",
+                FileAction::ClearImmutable => "clearing the immutable flag of",
+            };
             assert_eq!(action.to_string(), text, "{action:?}");
         }
-        for (socket, text) in [
-            (NetlinkSocket::Generic, "generic netlink"),
-            (NetlinkSocket::Route, "rtnetlink"),
-        ] {
+        for &socket in NetlinkSocket::VARIANTS {
+            let text = match socket {
+                NetlinkSocket::Generic => "generic netlink",
+                NetlinkSocket::Route => "rtnetlink",
+            };
             assert_eq!(socket.to_string(), text, "{socket:?}");
         }
     }

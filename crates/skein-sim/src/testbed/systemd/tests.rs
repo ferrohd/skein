@@ -260,19 +260,24 @@ fn a_failed_job_says_what_failed_and_why_the_service_stopped() {
 
 #[test]
 fn a_job_without_a_result_says_what_it_was_doing_to_which_unit() {
-    for (job, unit, text) in [
-        (
-            Job::Start,
-            Unit::Wmediumd,
-            "starting wmediumd.service: no result from systemd",
-        ),
-        (
-            Job::Stop,
-            Unit::Container(node_id(7)),
-            "stopping container@skein-7.service: no result from systemd",
-        ),
-    ] {
-        let error = SystemdError::NoJobResult { job, unit };
-        assert_eq!(error.to_string(), text, "{job:?}");
+    // Every job and one unit of each variant, each text from a match without a `_` arm: a new
+    // variant does not compile here until its text is pinned.
+    for &job in Job::VARIANTS {
+        let doing = match job {
+            Job::Start => "starting",
+            Job::Stop => "stopping",
+        };
+        for unit in [Unit::Wmediumd, Unit::Container(node_id(7))] {
+            let name = match unit {
+                Unit::Wmediumd => "wmediumd.service",
+                Unit::Container(_) => "container@skein-7.service",
+            };
+            let error = SystemdError::NoJobResult { job, unit };
+            assert_eq!(
+                error.to_string(),
+                format!("{doing} {name}: no result from systemd"),
+                "{job:?} {unit:?}"
+            );
+        }
     }
 }
