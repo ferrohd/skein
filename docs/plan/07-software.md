@@ -316,11 +316,10 @@ netlink crates (`neli`, `wl-nl80211`, `netlink-packet-*`, `genetlink`, `rtnetlin
 nftables JSON, wpa_supplicant control-socket client, gstreamer-rs, libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf,
 zeroize (secrets wiped on drop, ADR-115), zerocopy (skein-sim's Ethernet, IPv4 and UDP headers, ADR-138), tokio-util
 (cancellation tokens and tasks aborted on drop, ADR-157), quick-xml, sd-notify (watchdog). This is the starting point,
-not a closed list: further crates are added once they pass the
-ADR-081 vetting (fit, guarantees, boundary, health, cost). Every
-dependency is declared once in the root `[workspace.dependencies]`; crates inherit it (`name.workspace = true`,
-`checks.workspace-deps`). Lints: the `[workspace.lints]` table (incl. `clippy::pedantic`), every warning an error in
-the checks; `unsafe` only in FFI wrappers.
+not a closed list: further crates are added once they pass the ADR-081 vetting (fit, guarantees, boundary, health,
+cost). Every dependency is declared once in the root `[workspace.dependencies]`; crates inherit it
+(`name.workspace = true`, `checks.workspace-deps`). Lints: the `[workspace.lints]` table (incl. `clippy::pedantic`),
+every warning an error in the checks; `unsafe` only in FFI wrappers.
 
 ### 6.3 Crates
 
