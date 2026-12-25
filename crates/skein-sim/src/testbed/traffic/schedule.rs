@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use skein_sim_model::units::Rate;
+use tokio::time::Instant;
 
 /// Nanoseconds in a second.
 const NANOS_PER_SECOND: f64 = 1e9;
@@ -41,6 +42,20 @@ impl Schedule {
     /// When send `n` is due, from the start; `None` if that is beyond any time a run reaches.
     pub(super) fn due(self, n: u32) -> Option<Duration> {
         Duration::try_from_secs_f64(f64::from(n) * self.interval_ns / NANOS_PER_SECOND).ok()
+    }
+
+    /// Each send from `first` that is due before `end`, in order, with its number: send `n` at
+    /// `first` plus [`Self::due`]`(n)`. `None` is beyond any instant: none is due from such a first,
+    /// and every one is before such an end.
+    pub(super) fn due_from(
+        self,
+        first: Option<Instant>,
+        end: Option<Instant>,
+    ) -> impl Iterator<Item = (u32, Instant)> {
+        (0..=u32::MAX).map_while(move |n| {
+            let due = first?.checked_add(self.due(n)?)?;
+            end.is_none_or(|end| due < end).then_some((n, due))
+        })
     }
 
     /// The time between two sends, to the nanosecond: how late a send may be before it counts as
@@ -108,6 +123,39 @@ mod tests {
         assert_eq!(schedule.due(0), Some(Duration::ZERO));
         assert_eq!(schedule.due(1), None);
         assert_eq!(schedule.interval(), Duration::MAX);
+    }
+
+    #[test]
+    fn sends_are_due_from_their_first_until_before_the_end() {
+        let first = Instant::now();
+        let schedule = Schedule::every(ms(20));
+        for (case, first, end, expected) in [
+            (
+                "until 50 ms",
+                Some(first),
+                Some(first + ms(50)),
+                vec![(0, first), (1, first + ms(20)), (2, first + ms(40))],
+            ),
+            (
+                "the end is not due",
+                Some(first),
+                Some(first + ms(40)),
+                vec![(0, first), (1, first + ms(20))],
+            ),
+            ("no first", None, Some(first + ms(50)), vec![]),
+        ] {
+            assert_eq!(
+                schedule.due_from(first, end).collect::<Vec<_>>(),
+                expected,
+                "{case}"
+            );
+        }
+        let rare = Schedule::at_rate(rate(1e-300), 1472);
+        assert_eq!(
+            rare.due_from(Some(first), None).collect::<Vec<_>>(),
+            [(0, first)],
+            "without an end, until the next is beyond any time a run reaches"
+        );
     }
 
     #[test]

@@ -41,11 +41,12 @@ use nix::errno::Errno;
 use nix::sys::socket::{self, AddressFamily, MsgFlags, SockFlag, SockType};
 use skein_common::identity::{MacAddress, NodeId};
 use thiserror::Error;
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::Instant;
 use tracing::{debug, info};
 use zerocopy::byteorder::network_endian::U16;
 use zerocopy::{Immutable, IntoBytes, KnownLayout, Unaligned};
 
+use super::clock::{since, ticks};
 use super::events::PlayError;
 use super::metrics::{NetnsState, NetnsStates, NodeStates as _, ScrapeError};
 use super::netns::{Entrance, in_netns};
@@ -210,8 +211,7 @@ pub(crate) async fn announce<A: Announcements>(
             sent: 0,
         })
         .collect();
-    let mut ticks = tokio::time::interval_at(start, PERIOD);
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut ticks = ticks(start, PERIOD);
     // Dropped with the work when the recorders stop, which logs the problems left.
     let mut problems = ByKind::<AnnounceProblem>::new(PROBLEMS_LOGGED_EVERY);
     loop {
@@ -249,7 +249,7 @@ async fn turn<A: Announcements>(
     };
     let heard = turn.heard(sent);
     if heard == Heard::Yes && eud.heard == Heard::No {
-        let t = Instant::now().saturating_duration_since(start);
+        let t = since(start);
         info!(
             %node,
             announcements = eud.sent,

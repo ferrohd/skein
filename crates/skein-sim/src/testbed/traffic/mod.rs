@@ -59,7 +59,7 @@ use skein_sim_model::scenario::{
 use skein_sim_model::units::Rate;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use tokio::time::{Instant, MissedTickBehavior, sleep_until, timeout};
+use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{debug, info};
 
 use self::multicast::{
@@ -71,6 +71,7 @@ use self::rows::{CloseReason, DatagramEvent, Destination, Row, Rows, StreamEvent
 use self::schedule::Schedule;
 use self::sessions::SessionsJob;
 use self::tls::TlsSetupError;
+use super::clock::{since, ticks};
 use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
 use super::plan::{Netns, eud_address};
@@ -461,11 +462,6 @@ async fn sleep_until_or_never(instant: Option<Instant>) {
     }
 }
 
-/// The time since the run's t = 0, `start`.
-fn since(start: Instant) -> Duration {
-    Instant::now().saturating_duration_since(start)
-}
-
 /// Plays `flows` from `start`, the run's t = 0, with sockets from `sockets`, handing their rows to
 /// `rows` and having them written out each second. Returns only if a flow fails.
 async fn play<S: Sockets>(
@@ -483,9 +479,7 @@ async fn play<S: Sockets>(
         }
     };
     let flush = async {
-        let mut ticks =
-            tokio::time::interval_at(at(start, FLUSH_PERIOD).unwrap_or(start), FLUSH_PERIOD);
-        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut ticks = ticks(at(start, FLUSH_PERIOD).unwrap_or(start), FLUSH_PERIOD);
         loop {
             ticks.tick().await;
             if let Err(gone) = rows.flush().await {
@@ -540,6 +534,19 @@ where
     future::pending().await
 }
 
+/// Runs a flow's `receivers`, then its `senders`, together until one fails; never returns
+/// otherwise, even once every sender's window closed.
+async fn receive_and_send<R, S>(
+    receivers: impl IntoIterator<Item = R>,
+    senders: impl IntoIterator<Item = S>,
+) -> Result<Infallible, TrafficError>
+where
+    R: Future<Output = Result<Infallible, TrafficError>>,
+    S: Future<Output = Result<(), TrafficError>>,
+{
+    tokio::try_join!(until_failure(receivers), until_failure(senders)).map(|(never, _)| never)
+}
+
 /// A flow's sending and receiving nodes.
 #[derive(Debug, Clone, Copy)]
 struct Ends {
@@ -572,10 +579,8 @@ async fn datagrams<S: Sockets>(
         first: flow.start,
     };
     let receive = receive_datagrams(flow, ends, &receiver, rows, start);
-    let send = until_failure([send_datagrams(
-        flow, sending, schedule, size, &sender, rows, start,
-    )]);
-    tokio::try_join!(receive, send).map(|(never, _)| never)
+    let send = send_datagrams(flow, sending, schedule, size, &sender, rows, start);
+    receive_and_send([receive], [send]).await
 }
 
 /// Where a sender of a datagram flow sends: from `from`, to `target`, which is `to`'s, the first
@@ -598,17 +603,9 @@ async fn send_datagrams<D: Datagram>(
     rows: &Rows,
     start: Instant,
 ) -> Result<(), TrafficError> {
-    let first = at(start, sending.first);
-    let end = at(start, flow.end);
     let mut payload = vec![0; usize::from(size)];
     let (mut sent, mut late, mut refused) = (0_u64, 0_u64, 0_u64);
-    for n in 0..=u32::MAX {
-        let due = first
-            .zip(schedule.due(n))
-            .and_then(|(first, due)| first.checked_add(due));
-        let Some(due) = due.filter(|&due| end.is_none_or(|end| due < end)) else {
-            break;
-        };
+    for (n, due) in schedule.due_from(at(start, sending.first), at(start, flow.end)) {
         sleep_until(due).await;
         if Instant::now().saturating_duration_since(due) > schedule.interval() {
             late = late.saturating_add(1);
@@ -646,6 +643,51 @@ async fn send_datagrams<D: Datagram>(
     Ok(())
 }
 
+/// Records every datagram of the flow that `recv` brings `by`, until the run stops: its header
+/// where `framing` puts it, its sender the one `sender_of` finds from what `recv` says of its
+/// source. One from none of the flow's senders is left out.
+async fn receive_each<A>(
+    flow: &FlowPlan,
+    by: NodeId,
+    framing: Framing,
+    mut recv: impl AsyncFnMut(&mut [u8]) -> io::Result<(usize, A)>,
+    sender_of: impl Fn(A) -> Option<NodeId>,
+    rows: &Rows,
+    start: Instant,
+) -> Result<Infallible, TrafficError> {
+    let mut buffer = vec![0; DATAGRAM_ROOM];
+    loop {
+        let (length, from) = recv(&mut buffer)
+            .await
+            .map_err(|source| TrafficError::Receive {
+                flow: flow.name.clone(),
+                source,
+            })?;
+        let t = since(start);
+        let Some(sender) = sender_of(from) else {
+            continue;
+        };
+        let header = buffer
+            .get(framing.header_at()..length)
+            .and_then(Header::read)
+            .filter(|h| h.flow == flow.index);
+        let Some(header) = header else {
+            continue;
+        };
+        let row = Row::Datagram {
+            t,
+            event: DatagramEvent::Received {
+                by,
+                sent: header.sent,
+            },
+            sender,
+            seq: header.seq,
+            bytes: u16::try_from(length).unwrap_or(u16::MAX),
+        };
+        rows.send(flow.index.file(), row).await?;
+    }
+}
+
 /// Records every datagram of the flow that arrives, until the run stops.
 async fn receive_datagrams<D: Datagram>(
     flow: &FlowPlan,
@@ -654,32 +696,16 @@ async fn receive_datagrams<D: Datagram>(
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, TrafficError> {
-    let mut buffer = vec![0; DATAGRAM_ROOM];
-    loop {
-        let length = socket
-            .recv(&mut buffer)
-            .await
-            .map_err(|source| TrafficError::Receive {
-                flow: flow.name.clone(),
-                source,
-            })?;
-        let t = since(start);
-        let datagram = buffer.get(..length).unwrap_or_default();
-        let Some(header) = Header::read(datagram).filter(|h| h.flow == flow.index) else {
-            continue;
-        };
-        let row = Row::Datagram {
-            t,
-            event: DatagramEvent::Received {
-                by: ends.to,
-                sent: header.sent,
-            },
-            sender: ends.from,
-            seq: header.seq,
-            bytes: u16::try_from(length).unwrap_or(u16::MAX),
-        };
-        rows.send(flow.index.file(), row).await?;
-    }
+    receive_each(
+        flow,
+        ends.to,
+        Framing::Bare,
+        async |buffer| Ok((socket.recv(buffer).await?, ())),
+        |()| Some(ends.from),
+        rows,
+        start,
+    )
+    .await
 }
 
 /// A `cot` or `geochat` flow: its receivers, then its senders, which send in the window.
@@ -709,35 +735,34 @@ async fn reports<S: Sockets>(
         .iter()
         .map(|&(node, _)| (node, eud_address(node)))
         .collect();
-    let receive = until_failure(receivers.iter().zip(&job.receivers).map(
-        |(socket, &(node, _))| {
+    let receive = receivers
+        .iter()
+        .zip(&job.receivers)
+        .map(|(socket, &(node, _))| {
             let receiving = Receiving {
                 by: node,
                 framing: Framing::Bare,
                 from: &from,
             };
             receive_group(flow, receiving, socket, rows, start)
-        },
-    ));
-    let send = until_failure(
-        senders
-            .iter()
-            .zip(&job.senders)
-            .map(|(socket, &(node, phase))| {
-                let sending = Sending {
-                    from: node,
-                    to: Destination::Group,
-                    target: job.group,
-                    first: flow.start.saturating_add(phase),
-                };
-                let schedule = Schedule::every(job.every);
-                send_datagrams(flow, sending, schedule, job.size, socket, rows, start)
-            }),
-    );
-    tokio::try_join!(receive, send).map(|(never, _)| never)
+        });
+    let send = senders
+        .iter()
+        .zip(&job.senders)
+        .map(|(socket, &(node, phase))| {
+            let sending = Sending {
+                from: node,
+                to: Destination::Group,
+                target: job.group,
+                first: flow.start.saturating_add(phase),
+            };
+            let schedule = Schedule::every(job.every);
+            send_datagrams(flow, sending, schedule, job.size, socket, rows, start)
+        });
+    receive_and_send(receive, send).await
 }
 
-/// Where a group's datagram carries the flow's header.
+/// Where a received datagram carries the flow's header.
 #[derive(Debug, Clone, Copy)]
 enum Framing {
     /// At its start.
@@ -774,39 +799,20 @@ async fn receive_group<G: Group>(
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, TrafficError> {
-    let mut buffer = vec![0; DATAGRAM_ROOM];
-    loop {
-        let (length, source) =
-            socket
-                .recv_from(&mut buffer)
-                .await
-                .map_err(|source| TrafficError::Receive {
-                    flow: flow.name.clone(),
-                    source,
-                })?;
-        let t = since(start);
-        let Some(&(sender, _)) = receiving.from.iter().find(|&&(_, at)| at == source) else {
-            continue;
-        };
-        let header = buffer
-            .get(receiving.framing.header_at()..length)
-            .and_then(Header::read)
-            .filter(|h| h.flow == flow.index);
-        let Some(header) = header else {
-            continue;
-        };
-        let row = Row::Datagram {
-            t,
-            event: DatagramEvent::Received {
-                by: receiving.by,
-                sent: header.sent,
-            },
-            sender,
-            seq: header.seq,
-            bytes: u16::try_from(length).unwrap_or(u16::MAX),
-        };
-        rows.send(flow.index.file(), row).await?;
-    }
+    let sender_of = |source| {
+        let &(sender, _) = receiving.from.iter().find(|&&(_, at)| at == source)?;
+        Some(sender)
+    };
+    receive_each(
+        flow,
+        receiving.by,
+        receiving.framing,
+        async |buffer| socket.recv_from(buffer).await,
+        sender_of,
+        rows,
+        start,
+    )
+    .await
 }
 
 /// A `ptt` flow: its listeners, then its talkers, who talk in the window.
@@ -836,14 +842,14 @@ async fn talk<S: Sockets>(
         .iter()
         .map(|&(node, _)| (node, node.management_ip()))
         .collect();
-    let receive = until_failure(listeners.iter().zip(&job.listeners).map(|(socket, &node)| {
+    let receive = listeners.iter().zip(&job.listeners).map(|(socket, &node)| {
         let receiving = Receiving {
             by: node,
             framing: Framing::Rtp,
             from: &from,
         };
         receive_group(flow, receiving, socket, rows, start)
-    }));
+    });
     let talkers = job
         .talkers
         .iter()
@@ -856,8 +862,7 @@ async fn talk<S: Sockets>(
             packets: 0,
         })
         .collect();
-    let send = until_failure([send_talkspurts(flow, job, talkers, rows, start)]);
-    tokio::try_join!(receive, send).map(|(never, _)| never)
+    receive_and_send(receive, [send_talkspurts(flow, job, talkers, rows, start)]).await
 }
 
 /// A talker as it talks: its node, its socket, where its RTP starts, the frames it has sent and
@@ -883,16 +888,11 @@ async fn send_talkspurts<D: Datagram>(
 ) -> Result<(), TrafficError> {
     let turns = Schedule::every(job.timing.every());
     let frames = Schedule::every(FRAME);
+    let end = at(start, flow.end);
     let mut datagram = vec![0; usize::from(RTP_DATAGRAM)];
     let (mut sent, mut late, mut refused) = (0_u64, 0_u64, 0_u64);
     let count = talkers.len();
-    for turn in 0..=u32::MAX {
-        let Some(turn_at) = turns
-            .due(turn)
-            .filter(|&at| flow.start.saturating_add(at) < flow.end)
-        else {
-            break;
-        };
+    for (turn, turn_at) in turns.due_from(at(start, flow.start), end) {
         let talker = usize::try_from(turn)
             .ok()
             .and_then(|turn| turn.checked_rem(count))
@@ -900,25 +900,21 @@ async fn send_talkspurts<D: Datagram>(
         let Some(talker) = talker else {
             break;
         };
-        for frame in 0..=u32::MAX {
-            let Some(offset) = frames
-                .due(frame)
-                .filter(|&offset| offset < job.timing.burst())
-            else {
-                break;
-            };
-            let since_flow = turn_at.saturating_add(offset);
-            let Some(due) = Some(flow.start.saturating_add(since_flow))
-                .filter(|&due| due < flow.end)
-                .and_then(|due| at(start, due))
-            else {
-                break;
-            };
+        // Until the burst ends or the window closes, whichever is first; one beyond any instant
+        // ends nothing.
+        let until = [turn_at.checked_add(job.timing.burst()), end]
+            .into_iter()
+            .flatten()
+            .min();
+        for (frame, due) in frames.due_from(Some(turn_at), until) {
             sleep_until(due).await;
             if Instant::now().saturating_duration_since(due) > FRAME {
                 late = late.saturating_add(1);
             }
             let t = since(start);
+            let since_flow = due
+                .saturating_duration_since(start)
+                .saturating_sub(flow.start);
             let [low, high, ..] = talker.frames.to_le_bytes();
             Rtp {
                 talkspurt: if frame == 0 {
@@ -1004,25 +1000,20 @@ async fn stream<S: Sockets>(
         .map_err(TrafficError::Socket)?;
     let target = SocketAddrV4::new(eud_address(ends.to), listener.port());
     let received = Cell::new(0_u64);
-    let accept = accept_all(flow, &listener, &received);
+    let accept = accept_each(flow, &listener, |stream| read_all(stream, &received));
     let count = count_each_second(flow, ends, &received, rows, start);
-    let send = async {
-        send_stream(flow, ends, cap, sockets, target, rows, start).await?;
-        future::pending::<Result<Infallible, TrafficError>>().await
-    };
+    let send = until_failure([send_stream(flow, ends, cap, sockets, target, rows, start)]);
     tokio::try_join!(accept, count, send).map(|(never, _, _)| never)
 }
 
-/// Takes every connection to the flow's listener and counts what each brings, until the run stops.
-async fn accept_all<L: Listener>(
+/// Takes every connection to the flow's `listener` and has `serve` serve each, all at once, until
+/// the run stops.
+async fn accept_each<L: Listener>(
     flow: &FlowPlan,
     listener: &L,
-    received: &Cell<u64>,
-) -> Result<Infallible, TrafficError>
-where
-    L::Stream: AsyncRead + Unpin,
-{
-    let mut readers = FuturesUnordered::new();
+    serve: impl AsyncFn(L::Stream),
+) -> Result<Infallible, TrafficError> {
+    let mut serving = FuturesUnordered::new();
     loop {
         tokio::select! {
             accepted = listener.accept() => {
@@ -1030,9 +1021,9 @@ where
                     flow: flow.name.clone(),
                     source,
                 })?;
-                readers.push(read_all(stream, received));
+                serving.push(serve(stream));
             }
-            Some(()) = readers.next() => {}
+            Some(()) = serving.next() => {}
         }
     }
 }
@@ -1058,8 +1049,7 @@ async fn count_each_second(
     let Some(first) = at(start, flow.start.saturating_add(COUNT_PERIOD)) else {
         return future::pending().await;
     };
-    let mut ticks = tokio::time::interval_at(first, COUNT_PERIOD);
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut ticks = ticks(first, COUNT_PERIOD);
     loop {
         let tick = ticks.tick().await;
         let t = tick.saturating_duration_since(start);
@@ -1153,11 +1143,7 @@ async fn write_until_failure<W: AsyncWrite + Unpin>(
         Some(cap) => {
             let chunk = vec![0; usize::from(FULL_SEGMENT)];
             let schedule = Schedule::at_rate(cap, FULL_SEGMENT);
-            let opened = Instant::now();
-            for n in 0..=u32::MAX {
-                let Some(due) = schedule.due(n).and_then(|due| opened.checked_add(due)) else {
-                    break;
-                };
+            for (_, due) in schedule.due_from(Some(Instant::now()), None) {
                 sleep_until(due).await;
                 if let Err(error) = stream.write_all(&chunk).await {
                     return error;

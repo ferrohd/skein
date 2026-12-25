@@ -28,11 +28,12 @@ use skein_common::name::{TextForm, UnknownName};
 use skein_common::regulatory::Band;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::Instant;
 
 pub(crate) use self::netlink::{NetnsState, NetnsStates};
 use self::rows::{MetricRow, Rows};
 use super::batman::{BatmanError, Neighbour, Route};
+use super::clock::{since, ticks};
 use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
 use super::genl::ReplyError;
@@ -228,8 +229,7 @@ async fn watch<S: NodeStates>(
             Err(source) => return MetricsError::Open { node, source },
         }
     }
-    let mut ticks = tokio::time::interval_at(start, PERIOD);
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut ticks = ticks(start, PERIOD);
     // Dropped with the work when the metrics stop, which logs the failures left.
     let mut failures = Failures::new(FAILURES_LOGGED_EVERY);
     loop {
@@ -248,11 +248,6 @@ async fn watch<S: NodeStates>(
         }
         failures.tick();
     }
-}
-
-/// The run's time now.
-fn since(start: Instant) -> Duration {
-    Instant::now().saturating_duration_since(start)
 }
 
 /// Samples one node: its rows go to `rows`; its failed dumps are returned.
