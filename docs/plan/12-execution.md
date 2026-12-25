@@ -179,7 +179,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S2.13b | The run's Markdown report (ADR-127, ADR-135): the verdicts, a plot of each assert over the run's time with its bounds and the events (plotters, SVG), what the run ran on (the flake revision from `nixos-version --json`, NixOS, the kernel, batman-adv and its `fast_repair`, one for every node), in the run's `report/`, which S2.17 copies to `sim/reports/<scenario>/<ts>/` | S2.13a | a run's report with its verdicts, plots and provenance; VM test `sim-traffic` |
 | S2.13c | Routing metrics for asserts (ADR-127, ADR-133): from `metrics/originators.csv` and `events.csv`, formation (T1), each route's switch after a cut, a degradation or a node's loss (T3, T12), route changes per minute (T15) and loops (T12); selectors `node` and `originator` | S2.13a | each metric on hand-made files; VM test `sim-routes` |
 | S2.13d | Link, channel and airtime-category metrics for asserts (ADR-133, ADR-134): peers, a band on a channel, its frequency and the Channel Move Time after a radar (T24), from `interfaces.csv`, `stations.csv` and `events.csv`; each band-second's frames and airtime of an airtime category, with batman-adv's fragments and the multicast copies in categories of their own (amending ADR-113; T25, T7, T11) | S2.13c | each metric on hand-made files; VM tests `sim-events` (radar), `sim-tls` (T25), `sim-airtime` (the categories) |
-| S2.14 | Scenario library v1: cold-start, chain-k (single vs dual band), grid-walk, partition-merge, node-churn, gray-zone, degraded-not-dead, dense-N, dfs-radar | S2.13a, S2.13c, S2.13d, S2.09b, S2.10b, S2.10c, S2.21 | each runs at 5 nodes |
+| S2.14 | Scenario library v1: cold-start, chain-k (single vs dual band), grid-walk, partition-merge, node-churn, gray-zone, degraded-not-dead, dense-N, dfs-radar | S2.13a, S2.13c, S2.13d, S2.09b, S2.10b, S2.10c, S2.21, S2.22–S2.28 | each runs at 5 nodes |
 | S2.15 | Scale & memory: lean node profile; target ≤ 12 GB at 20 nodes; local 50-node run documented; container boots at scale against the template's 1-minute start timeout (ADR-098) | S2.14 | memory report; 20 nodes fit CI runner |
 | S2.16 | Nightly workflow (20 nodes) + weekly "next kernel" build job | S2.15, S2.13b | nightly green; artefacts uploaded |
 | S2.17 | `nix run .#sim` UX + docs (`docs/sim.md`); close M1b | S2.16 | docs reviewed; 50-node local report attached |
@@ -187,6 +187,13 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S2.19 | wmediumd patch: HT/VHT rates (error probability and airtime per MCS from `HWSIM_ATTR_TX_INFO_FLAGS`, SNR over 20 MHz, legacy receive rate); unicast management frames follow the link (#205); zeroed stations (#209) (ADR-087, ADR-088, ADR-089) | S2.18, S2.20 | VM test in the 04 §4.1 SAE meshes: rate control settles at the model's best rates, up to 2-stream HT MCS 15 and 4-stream VHT MCS 9; no management frames cross a cut link; the rate model matches an independent reference (unit test) |
 | S2.20 | Simulator-only `mac80211_hwsim` with Skein's patch reporting A-MPDU tx status, out of tree in `updates/`, `skein.hwsim.enable` (ADR-088) | S1.11 | VM test `wmediumd`: the patched module is loaded; rate control learns under a Block Ack session through wmediumd and on hwsim's own medium |
 | S2.21 | Skein's cfg80211: DFS state shared only within a network namespace, out of tree in `updates/` with linux-skein (ADR-109) | S2.09b | VM tests `kernel` and `simhost`: the loaded cfg80211 is from `updates/`; `wpa-supplicant`: a radar on one node's `mesh5` makes the channel unavailable on its other radio, not on the other node's; `sim-events`: the neighbour does not detect the radar; `sim-power`: a node's new `mesh5` joins after a CAC of its own |
+| S2.22 | Docs: the mesh is one IP link: RFC 4903/5889, prior art (L2 vs L3), amends ADR-051 (ADR-136) | — | ADR, index row and ADR-051 marker; 04 §3/§7/§17 and 11 cite it; links and REUSE checks green |
+| S2.23 | Decide: IPv4-only on the mesh and the EUD link, with a dual-stack sketch; amends ADR-022/042/100 (ADR-137) | S2.22 | ADR merged with D1–D6; 04 §7 ruleset loads with nft 1.1; only ADR-42's original text names an MLD querier |
+| S2.24 | Sim nodes emit no IPv6: the static mesh disables IPv6 on `mesh24`/`mesh5`/`bat0`/`br0`/`usb0` (ADR-137) | S2.23 | VM `mesh-3` and `sim-airtime` green; `sim-airtime` shows 0 `non-batman` frames |
+| S2.25 | VM test `sim-multicast`: batman-adv's multicast envelope across a relay, the 932 B limit and the capability switch-off (ADR-138) | S2.10b, #289 | VM `sim-multicast` green with (a)–(d) asserted and (e) logged; 08 §4 row updated |
+| S2.26 | Simulator: gossip counts as `gossip` in any envelope; amends ADR-113/134 (ADR-139) | S2.13d, #289 | new unit cases; `sim-airtime` green; `control_pct` unchanged on the same records |
+| S2.27 | skein-sim: a `broadcast` flow kind from EUDs, received per node; amends ADR-092/110/121 (ADR-140) | S2.10b | `cargo nextest` incl. `skein-sim check` refusals; VM `sim-multicast`: rows per sender and receiver, `delivered` assert holds |
+| S2.28 | Experiment `sim-bcast-restart`: a rebooted node's broadcasts vs its peers' seqno window and BLA (evidence for T36) | S2.09b | experiment builds and runs; `cycles.csv` one row per cycle; outcome table posted on the issue |
 
 ### S3 — Networking core: `skein-radiod` (`M1c`)
 | ID | Title | Dep | Acceptance |
@@ -198,14 +205,30 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S3.04 | wpa_supplicant config generation per band (04 §4) + supervised processes + ctrl-socket events (peer up/down); takes over the static mesh's renderer and wpa_supplicant units (ADR-100) | S3.02 | 3-node mesh formed by radiod (replaces S2.03 static mesh); `mesh-3` with `mesh_nolearn` set by radiod |
 | S3.05 | Regdomain IT + runtime validation (mounting/profile; failed band down only, B16; unset mounting → mesh5 down, B14; `uas` → mesh5 off); A11 in the regdb's encoding with the new profile field `maxEirpMw` + build check A17 (ADR-083) | S3.04 | T28 runtime cases pass in VM |
 | S3.06 | DFS: CAC handling, radar event → next pair of `chan-seq-v1`, non-occupancy, no-pair → mesh5 down + alarm (05 §3.4) | S3.05 | dfs-radar scenario: single node moves after radar (whole-mesh follow comes in S4.06) |
-| S3.07 | batman-adv via genl: `bat0`, hard-ifs (mesh24 first = primary), options (04 §5: orig/elp 1000, multicast_mode 1, fanout 16, DAT, BLA, bonding 0); replaces the static mesh's `bat0` (ADR-100) | S3.04 | `batctl` shows expected options in VM |
-| S3.08 | Bridge `br0` = bat0 + EUD port: snooping, querier, static mdb entries (SA, GeoChat, TGs), MTU 1560/1500 (fallback 1460 + MSS + DHCP 26); removes the rest of the static mesh and `skein-static-mesh` (ADR-100) | S3.07 | VM: mdb entries present; T25 TCP 1500 across 3 hops |
-| S3.09 | nftables (JSON API) bridge filter: DHCP/NetBIOS/SSDP/LLMNR/RA drops, mDNS 10/s, anycast-IP isolation on bat0 (04 §7) | S3.08 | VM `dhcp-isolation`; anycast never seen on bat0 |
+| S3.06b | Decide: a restarted node's broadcasts vs its peers' seqno window, together with #164 (BLA) (ADR-141) | S3.06, S2.28 | ADR merged; `rg "one local" docs/plan` consistent with it; the chosen follow-up row (S3.06c or S3.09i) added |
+| S3.06d | Decide: mDNS and LLMNR never cross the mesh; amends ADR-042/069 (ADR-142) | S3.06 | ADR merged with D1–D4; 04 §7 ruleset passes `nft -c -f`; `rg mDNS docs/plan` shows the new text |
+| S3.06e | Node image: no mDNS/LLMNR responder (resolved with LLMNR and mDNS off, no Avahi); eval tests (ADR-142) | S3.06d | eval: reference node has Avahi off and resolved LLMNR/mDNS off; enabling either fails evaluation |
+| S3.07 | batman-adv via genl: `bat0`, hard-ifs (mesh24 first = primary), options (04 §5: orig/elp 1000, multicast_mode 1, fanout 16, DAT, BLA, bonding 0); replaces the static mesh's `bat0` (ADR-100) | S3.04, S3.06b, S3.06e | `batctl` shows expected options in VM |
+| S3.07b | Decide: IGMP/MLD segmented at `bat0`: a querier on every node with its timers, `bat0` a router port; amends ADR-042 (ADR-143) | S3.07 | ADR merged with D2–D5 values and sources; ADR-42 marked; docs agree |
+| S3.08 | Bridge `br0` = bat0 + EUD port: snooping, querier, static mdb entries (SA, GeoChat, TGs), MTU 1560/1500 (fallback 1460 + MSS + DHCP 26); removes the rest of the static mesh and `skein-static-mesh` (ADR-100) | S3.07, S3.07b | VM: mdb entries present; T25 TCP 1500 across 3 hops |
+| S3.08b | Decide: the anycast service IP on `br0`: `/32 scope host`, ARP sysctls, source selection, counters, withholding; amends ADR-065 (ADR-144) | S3.08 | ADR accepted with D1–D8; ADR-65 marked; 04 ruleset passes `nft -c -f` |
+| S3.08c | Decide: the EUD port never elects a querier nor becomes a multicast router port; amends ADR-042/057 (ADR-145) | S3.08 | owner's decision on A–D recorded on the issue; ADR-145 lands with S3.09b |
+| S3.08d | Decide: limits on ARP, IPv4 broadcast and 224.0.0.0/24 from the EUD toward the mesh; amends ADR-042 (ADR-146) | S3.08 | ADR merged with D1–D9 and values; §7 ruleset loads with `nft -c -f`; 01/02/04/08/10/12 updated |
+| S3.09 | nftables (JSON API) bridge filter: DHCP/NetBIOS/SSDP/LLMNR/RA drops, mDNS 10/s, anycast-IP isolation on bat0 (04 §7) | S3.08, S3.06d, S3.08b, S3.08c, S3.08d | VM `dhcp-isolation`; anycast never seen on bat0 |
+| S3.09b | EUD port: IGMP/MLD queries dropped in bridge prerouting before snooping, `multicast_router 0`; VM test `eud-querier` (ADR-145) | S3.09, S3.08c | VM `kernel` and `eud-querier` pass (a querier behind the EUD port neither shadows nor wins; the control shows it would) |
+| S3.09c | radiod: a querier on every node with ADR-143's timers, `bat0` a router port, IGMP/MLD dropped toward `bat0` | S3.09b, S3.07b | `sim-multicast`: querier state and router ports as the ADR says; after the grace window no originator wants all IPv4 multicast |
+| S3.09d | Bridge filter: EUD → mesh flood limits (ARP bucket per EUD, IPv4 broadcast, 224.0.0.0/24) with reason counters; VM test `eud-floods` (ADR-146) | S3.09c, S3.08d | VM `eud-floods` cases 1–10; golden nft JSON; every reason's metric equals its nft counter |
 | S3.10 | DSCP rewrite on EUD ingress + bulk CS1 (10.88.0.0/16) + tc policers (video 5 Mb/s, bulk 2 Mb/s) | S3.09 | VM `qos-dscp`: marks and caps verified |
-| S3.11 | dnsmasq generation: DHCP 10.73.N.100–199, no options 3/6 by default, hosts file hook | S3.09 | EUD namespace gets lease from own node only (T4 part) |
-| S3.12 | Anycast service IP 10.73.255.254 on br0 + local services reachability (NTP, HTTP placeholder) | S3.09 | VM `eud-services` (partial) |
+| S3.10b | Owner desk check: Android and macOS (an iPhone if available) on DHCP option 3 alone, 3 + 6, and neither | — | results posted on S3.10d |
+| S3.10c | Decide: on an unprovisioned node, how the EUD reaches the dashboard (ADR-147 or a section of ADR-144) | S3.08b | decision recorded; 04 §7/§9 and 07 §7.4/§9 updated; S3.11/S3.12/S7.07 acceptance extended |
+| S3.10d | Decide: the EUD gets DNS exactly when it gets a router (DHCP options 3 + 6 together); amends ADR-043/065 (ADR-148) | S3.10b | ADR accepted with D1–D5; `rg` for "option 3 only" matches only ADR-65's body; the toggle default stays off |
+| S3.11 | dnsmasq generation: DHCP 10.73.N.100–199, no options 3/6 by default, hosts file hook | S3.09, S3.10c, S3.10d | EUD namespace gets lease from own node only (T4 part) |
+| S3.12 | Anycast service IP 10.73.255.254 on br0 + local services reachability (NTP, HTTP placeholder) | S3.09, S3.08b, S3.10c | VM `eud-services` (partial) |
+| S3.12b | radiod withholds the service IP while its bridge filter is missing; leak reports (`service-ip-withheld`, `service-ip-leak-*`) | S3.12 | unit tables; VM `eud-services`: filter deleted → address withdrawn and re-added; a local leak is counted and reported |
 | S3.13 | chrony: mesh peering (no GNSS), PPS option for hardware | S3.04 | T20-sim (peering) passes |
-| S3.14 | Sim tests: T4 partition/merge, T13 per-hop AC (capture QoS control), T22 EUD without IGMP, T24 radiod part | S3.10–S3.13 | scenarios pass at 5 and 20 nodes |
+| S3.13b | batman-adv: relays forward the multicast packet type at the frame's priority: carried patch, ADR, `sim-multicast` relay TID test (ADR-149) | S3.13 | patch applies without fuzz; `vm-sim-multicast` relay subtest green; a stock run fails it (shown in the PR) |
+| S3.13c | Docs: which batman-adv frames carry which access category (03 §6.1, 04 §10, 08 T13); V-NET-13 answered | S3.13b | links and REUSE green; every edited line cites ADR-149 or a source line |
+| S3.14 | Sim tests: T4 partition/merge, T13 per-hop AC (capture QoS control), T22 EUD without IGMP, T24 radiod part | S3.10–S3.13, S3.09b, S3.09c, S3.09d, S3.12b, S3.13b, S3.13c | scenarios pass at 5 and 20 nodes |
 | S3.15 | radiod docs + close M1c | S3.14 | 50-node local run attached |
 
 ### S4 — Mesh services: `skein-gossipd`, `skein-linkd` (`M1d`)
@@ -238,10 +261,14 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 |---|---|---|---|
 | S6.01 | Sim uplink: WAN namespace per gateway node with fake internet + DNS; uplink events (`uplink_down`/`uplink_up`/`uplink_unreachable`) become real | S5.06 | scenario can cut/restore a gateway's internet |
 | S6.02 | Gateway node (`gateway.uplink_enabled`): eth WAN DHCP client, NAT, WAN input drop, MSS clamp, `gw_mode server` + bandwidth (default 10/10) | S6.01 | VM: EUD behind node reaches fake internet via gateway |
-| S6.03 | Client nodes: `gw_mode client`; selected gateway (genl) → N → default route 10.73.G.1; DNS forward to gateway | S6.02 | route follows batman selection |
-| S6.04 | Uplink health (carrier + lease + 2 pings/5 s; 3 fail withdraw, 3 ok restore) (B1) | S6.03 | withdraw/restore observed |
+| S6.02b | Gateway fail-fast: no un-NATed packet leaves the WAN; a mid-stream TCP segment without conntrack state gets a RST (kernel config) | S6.02, S6.01 | golden nft JSON; VM: a flow without conntrack gets `ECONNRESET`; 0 packets from 10.73.0.0/16 on the WAN; `checks.kernel-config` |
+| S6.02c | Decide: radiod chooses the gateway; stale or unicast-dead gateways are skipped; amends ADR-043 (ADR-150) | S6.02 | ADR merged with the option and its values; #78 and #81 synced |
+| S6.03 | Client nodes: `gw_mode client`; selected gateway (genl) → N → default route 10.73.G.1; DNS forward to gateway | S6.02, S6.02c | route follows batman selection |
+| S6.03b | Unicast liveness probe of the selected gateway: skip a gateway batman still announces but that does not answer (ADR-150) | S6.03, S6.02c | transition and selection tables; VM: `br0` down and `jam_band` on the selected gateway → the client moves within the ADR's bound |
+| S6.04 | Uplink health (carrier + lease + 2 pings/5 s; 3 fail withdraw, 3 ok restore) (B1) | S6.03, S6.03b | withdraw/restore observed |
 | S6.05 | EUD default-route toggle: DHCP option 3, forwarding, CS1 + cap | S6.04 | toggle on/off verified in VM |
-| S6.06 | T23 two gateways failover ≤ 30 s (sim) + VM test `gateway-2`, with an assert metric of each client's selected gateway and its switch, scraped each second (ADR-133); close M1f | S6.05 | both pass |
+| S6.06 | T23 two gateways failover ≤ 30 s (sim) + VM test `gateway-2`, with an assert metric of each client's selected gateway and its switch, scraped each second (ADR-133) | S6.05 | both pass |
+| S6.07 | Study: flow pinning across a gateway switch (D0–D3); close M1f | S6.06 | voluntary switch rate from S6.06's report; decision recorded; follow-up issue if D1/D2 |
 
 ### S7 — Dashboard and `skeinctl` (`M1g`)
 | ID | Title | Dep | Acceptance |
@@ -277,7 +304,8 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 |---|---|---|---|
 | S9.01 | T11 overhead study: matrix (nodes, ELP/OGM, beacon_int, max peers, density ≤ 8 vs 20 in range) | S8.10 | report; budgets 10 %/20 % checked |
 | S9.02 | Timer ADR (finalise values per ADR-024/056 levers) + apply in profiles | S9.01 | ADR merged; tests updated |
-| S9.03 | T1, T2 (dual vs better single band), T7 multicast scaling | S9.02 | reports |
+| S9.02b | Owner study: capture real ATAK and iTAK mesh traffic over USB Ethernet as fixtures (sizes, rates, formats) | — | summary table and fixtures with provenance merged; `reuse lint`; the throwaway key marked as test data |
+| S9.03 | T1, T2 (dual vs better single band), T7 multicast scaling | S9.02, S9.02b, S2.26 | reports |
 | S9.04 | Full scenario set at 50 nodes locally; memory/time report | S9.03 | report attached |
 | S9.05 | Exit review: requirements traceability (REQ-NET/REG/MGT/PLT covered), docs updated, tag `v0.1.0-simcore` | S9.04 | owner sign-off |
 
@@ -295,7 +323,11 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | A1.01 | cotd skeleton; TAK protobuf (takproto) + XML encoder; radio PLI (uid SKEIN-<N>, a-f-G-U-U-S-R, 10 s/25 m) | S9.05 | decodes with a reference CoT parser |
 | A1.02 | EUD-attached suppression (link + lease + ARP) | A1.01 | marker suppressed in sim |
 | A1.03 | Position sharing: gpsd (fake in sim) first, EUD self-PLI adoption; NMEA GGA+RMC ≥ 1 Hz to EUD:4349 (D5) | A1.02 | EUD namespace receives NMEA |
-| A1.04 | CoT TCP endpoint :8087 on anycast: bridge SA/GeoChat ↔ TCP, client CoT republished, no echo | A1.03 | VM `eud-services`: TCP client sees mesh SA |
+| A1.03b | Owner check: how ATAK and iTAK data packages cross Skein (six cases) | A1.03 | table of the six cases with evidence and app versions; V-EUD-10, T31/T37, R.5 and A6.01 rows added |
+| A1.03c | Decide: data packages: a documented limitation, or a node-local Marti subset; clarifies ADR-033 (ADR-152) | A1.03b | ADR accepted; option 2 → new 12 §5 tasks with `eud-services` cases; option 1 → the limitation in 09 and 10 |
+| A1.03d | Decide: ATAK AES-256 mesh encryption on EUDs (ADR-153) | A1.03 | ADR merged; plan docs updated; follow-up issue exists |
+| A1.03e | Decide: how cotd treats the EUD's SA: pass-through (P0) or policy (P1), mechanism and values (ADR-154) | A1.03d, S9.02b, S9.03 | ADR merged with values and sources; run report in `sim/reports/`; A1.04b–e rows added (P1) or not (P0) |
+| A1.04 | CoT TCP endpoint :8087 on anycast: bridge SA/GeoChat ↔ TCP, client CoT republished, no echo | A1.03, A1.03c, A1.03e | VM `eud-services`: TCP client sees mesh SA |
 | A1.05 | Camera markers (SKEIN-<N>-CAM, RTSP URL) from VideoSource gossip (stub source) | A1.04 | marker emitted |
 | A2.01 | pttd skeleton + GStreamer (gstreamer-rs) pipeline builder; audio I/O abstraction (ALSA loopback in sim) | A1.05 | pipeline starts in VM |
 | A2.02 | Talkgroups: per-TG multicast groups (239.73.16.n), CS6, RTP PT 111, marker/timestamps, RTCP SR + SDES callsign | A2.01 | capture shows correct RTP/RTCP |
@@ -317,7 +349,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | A6.01 | (optional, owner-triggered) Phones in the sim: host USB-C Ethernet adapter bridged into a sim node's EUD namespace; ATAK/iTAK smoke test | A5.01 | manual checklist |
 | A7.01 | Sim acceptance: AT-v1 software steps runnable in sim (PLI, GeoChat, PTT incl. Mumble, video auto entry, failover, gateway, update/rollback in VM); tag `v0.2.0-simapps` | A5.01 | report + owner sign-off |
 
-Totals: S0 12 · S1 23 · S2 29 · S3 16 · S4 11 · S5 6 · S6 6 · S7 10 · S8 10 · S9 5 · S10 4 · A 24 = **156 issues** (S1.04, S1.20, S2.05, S2.06, S2.09 and S2.12 split into a/b, S2.02 and S2.10 into a/b/c; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S2.21 from ADR-109; S3.01b from ADR-086)
+Totals: S0 12 · S1 23 · S2 39 · S3 32 · S4 11 · S5 6 · S6 10 · S7 10 · S8 10 · S9 6 · S10 4 · A 28 = **191 issues** (S1.04, S1.20, S2.05, S2.06, S2.09 and S2.12 split into a/b, S2.02 and S2.10 into a/b/c, S2.13 into a/b/c/d; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S2.21 from ADR-109; S3.01b from ADR-086; S2.22–S2.28, S3.06b–S3.13c, S6.02b–S6.07, S9.02b and A1.03b–A1.03e from the 2026-12 network review)
 (agents may split larger ones; expect ~150–200 after splitting).
 
 ---
