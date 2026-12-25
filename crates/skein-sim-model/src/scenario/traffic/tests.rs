@@ -5,16 +5,17 @@
 
 use std::collections::BTreeMap;
 
-use skein_common::testing::node_id;
+use skein_common::testing::{node_id, secs};
 use strum::VariantArray;
 
-use super::check::{Gateways, check_traffic};
+use super::check::{Gateways, check_traffic, window};
 use super::*;
 use crate::scenario::events::check::Capabilities;
 use crate::scenario::raw::traffic::RawTraffic;
 use crate::scenario::tests::{errors_by_table, parse, with_tables};
 use crate::scenario::values::{DATAGRAM_HEADER_BYTES, Transport};
 use crate::testing::static_node;
+use crate::units::Seconds;
 
 #[test]
 fn a_talkgroup_is_1_to_16() {
@@ -772,6 +773,37 @@ fn a_flow_ends_after_its_length_or_with_the_run() {
             window.end(run).as_secs_f64(),
             end,
             "from {start} s, {length:?}"
+        );
+    }
+}
+
+#[test]
+fn a_window_starts_before_the_end_of_the_run() {
+    let run = Duration::from_secs(60);
+    let at = |s: f64| Some(Seconds::try_from(s).expect("a time"));
+    let five = PositiveSeconds::try_from(5.0).expect("above 0");
+    for ((start_s, duration_s), expected) in [
+        (
+            (None, None),
+            Ok(FlowWindow::new(Duration::ZERO, FlowLength::UntilTheEnd)),
+        ),
+        (
+            (at(59.5), Some(five)),
+            Ok(FlowWindow::new(secs(59.5), FlowLength::For(five))),
+        ),
+        (
+            (at(60.0), None),
+            Err("starts at 60 s, not before the end of the run (60 s)"),
+        ),
+        (
+            (at(1e9), Some(five)),
+            Err("starts at 1000000000 s, not before the end of the run (60 s)"),
+        ),
+    ] {
+        assert_eq!(
+            window(start_s, duration_s, run).map_err(|late| late.to_string()),
+            expected.map_err(str::to_owned),
+            "from {start_s:?} for {duration_s:?}"
         );
     }
 }

@@ -588,35 +588,6 @@ impl TryFrom<String> for MetricKind {
     }
 }
 
-impl MetricKind {
-    /// What its samples are.
-    #[must_use]
-    pub const fn nature(self) -> Nature {
-        match self {
-            Self::Delivered | Self::Completed | Self::Looped | Self::OnChannel => Nature::Rate,
-            Self::DelayS
-            | Self::PdvS
-            | Self::GapS
-            | Self::RerouteS
-            | Self::ThroughputMbps
-            | Self::HandshakeS
-            | Self::TtfbS
-            | Self::TtlbS
-            | Self::ControlPct
-            | Self::FloodPct
-            | Self::BusyPct
-            | Self::FormationS
-            | Self::RouteSwitchS
-            | Self::RouteChangesPerMin
-            | Self::Peers
-            | Self::ChannelMhz
-            | Self::ChannelMoveS
-            | Self::Frames
-            | Self::AirtimePct => Nature::Trend,
-        }
-    }
-}
-
 /// What a metric's samples are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nature {

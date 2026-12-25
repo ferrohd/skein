@@ -25,11 +25,11 @@ use super::settings::{self, NodeSettings, Settings};
 use super::traffic::check::{Gateways, check_traffic};
 use super::values::{NodeCount, RouteFile};
 use super::{Group, NodeSpec, Problem, ProblemKind, Scenario, ScenarioError, Size, raw, run};
-use crate::geo::{LocalFrame, Point, Position};
+use crate::geo::{Area, LocalFrame, Point, Position};
 use crate::ids::Seed;
 use crate::mobility::{GeoLine, RandomWaypoint, RouteError, RoutePath, Track};
 use crate::propagation::{Bands, Propagation};
-use crate::units::Height;
+use crate::units::{Height, Interval, Seconds, Speed};
 
 impl Scenario {
     /// Reads and checks the scenario file at `path`, and the route files it names, each once.
@@ -367,11 +367,7 @@ fn trajectory(
                 point: pos,
                 height: height_m,
             },
-            model: RandomWaypoint {
-                area,
-                speed: speed_kmh,
-                pause: pause_s.map(Duration::from),
-            },
+            model: random_waypoint(area, speed_kmh, pause_s),
         },
         raw::Trajectory::Route {
             file,
@@ -416,6 +412,20 @@ fn trajectory(
     }
 }
 
+/// A random waypoint (ADR-104) as a `[[nodes]]` trajectory or a group's mobility writes it: where
+/// its destinations are, its speeds, and its pauses in seconds.
+fn random_waypoint(
+    area: Area,
+    speed_kmh: Interval<Speed>,
+    pause_s: Interval<Seconds>,
+) -> RandomWaypoint {
+    RandomWaypoint {
+        area,
+        speed: speed_kmh,
+        pause: pause_s.map(Duration::from),
+    }
+}
+
 /// The farthest step of any group member from the placement's start, east or north: a run has at
 /// most one node per node ID, 254 (04 §9), so a member's column or row is at most 253.
 pub(super) const MAX_STEPS: u32 = 253;
@@ -454,11 +464,7 @@ fn groups(
                 area,
                 speed_kmh,
                 pause_s,
-            } => Mobility::RandomWaypoint(RandomWaypoint {
-                area,
-                speed: speed_kmh,
-                pause: pause_s.map(Duration::from),
-            }),
+            } => Mobility::RandomWaypoint(random_waypoint(area, speed_kmh, pause_s)),
         });
         if !placement_fits(placement) {
             problems.push(Problem::at(span.clone(), ProblemKind::PlacementOutOfFrame));

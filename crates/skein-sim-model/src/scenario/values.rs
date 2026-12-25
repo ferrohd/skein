@@ -6,6 +6,7 @@
 //! values it shares with the model are in [`crate::units`], [`crate::geo`] and [`crate::ids`].
 //! The first layer of the scenario: nothing here uses the rest of it.
 
+use std::collections::BTreeSet;
 use std::num::{IntErrorKind, ParseIntError};
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
@@ -200,6 +201,31 @@ pub(super) fn default_name(kind: &'static str, position: usize) -> String {
     format!("{}-{position}", kind.replace('_', "-"))
 }
 
+/// The names of a scenario's flows, or of its asserts, as their checks go through them: each one's
+/// given or its default, and no two the same.
+#[derive(Debug)]
+pub(super) struct Names<T>(BTreeSet<T>);
+
+impl<T: Clone + Ord> Names<T> {
+    /// None yet.
+    pub(super) const fn new() -> Self {
+        Self(BTreeSet::new())
+    }
+
+    /// The next one's name: `given`, or `default` without one.
+    ///
+    /// # Errors
+    /// The name, when an earlier one has it.
+    pub(super) fn name(&mut self, given: Option<T>, default: impl FnOnce() -> T) -> Result<T, T> {
+        let name = given.unwrap_or_else(default);
+        if self.0.insert(name.clone()) {
+            Ok(name)
+        } else {
+            Err(name)
+        }
+    }
+}
+
 /// A route file's path within the scenario's directory, which it is resolved against (08 §2.4,
 /// ADR-103): one or more names, neither absolute nor with `..`, so that a directory joined with it
 /// holds it. A run's directory keeps the file there (08 §2.6). Without the `.` components it was
@@ -322,6 +348,27 @@ mod tests {
         let longest = "a".repeat(NAME_MAX_BYTES);
         assert!(ScenarioName::try_from(longest.clone()).is_ok());
         assert!(ScenarioName::try_from(longest + "a").is_err());
+    }
+
+    #[test]
+    fn a_name_is_the_given_one_or_its_default_and_no_two_are_the_same() {
+        let mut names = Names::new();
+        for (given, default, expected) in [
+            (Some("cut"), "probe-1", Ok("cut")),
+            (None, "probe-2", Ok("probe-2")),
+            (Some("cut"), "probe-3", Err("cut")),
+            (Some("probe-5"), "probe-4", Ok("probe-5")),
+            (None, "probe-5", Err("probe-5")),
+            (Some("probe-2"), "probe-6", Err("probe-2")),
+            (None, "probe-7", Ok("probe-7")),
+        ] {
+            let name = names.name(given.map(str::to_owned), || default.to_owned());
+            assert_eq!(
+                name.as_deref().map_err(String::as_str),
+                expected,
+                "{given:?}, else {default}"
+            );
+        }
     }
 
     #[test]

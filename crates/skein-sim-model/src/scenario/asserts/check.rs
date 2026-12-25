@@ -15,13 +15,13 @@ use thiserror::Error;
 
 use super::{
     Aggregation, AirtimeMeasure, Assert, AssertName, DatagramMeasure, Interfaces, Metric,
-    MetricKind, OfCategory, Pairs, Routes, SessionMeasure, SwitchCause,
+    MetricKind, Nature, OfCategory, Pairs, Routes, SessionMeasure, SwitchCause,
 };
 use crate::scenario::events::EventKind;
 use crate::scenario::raw::asserts::RawAssert;
-use crate::scenario::traffic::{Flow, FlowLength, FlowWindow, Measure};
-use crate::scenario::values::FlowName;
-use crate::units::Seconds;
+use crate::scenario::traffic::check::{StartsAfterTheEnd, window};
+use crate::scenario::traffic::{Flow, Measure};
+use crate::scenario::values::{FlowName, Names};
 
 /// Why an assert cannot be judged as the scenario has it.
 #[derive(Debug, Clone, PartialEq, Error)]
@@ -89,9 +89,9 @@ pub(crate) enum AssertProblem {
     #[error("{0}: the list of thresholds is empty")]
     NoThresholds(MetricKind),
     /// An aggregation that does not apply to the metric's samples.
-    #[error("{metric}: {aggregation} does not apply to its samples, which are {}", match metric.nature() {
-        super::Nature::Trend => "numbers (avg, min, max, med, p(N), count)",
-        super::Nature::Rate => "yes or no (rate, count)",
+    #[error("{metric}: {aggregation} does not apply to its samples, which are {}", match metric.spec().nature {
+        Nature::Trend => "numbers (avg, min, max, med, p(N), count)",
+        Nature::Rate => "yes or no (rate, count)",
     })]
     NotForSamples {
         /// The metric.
@@ -100,17 +100,8 @@ pub(crate) enum AssertProblem {
         aggregation: Aggregation,
     },
     /// A window that starts at or after the end of the run.
-    #[error(
-        "starts at {} s, not before the end of the run ({} s)",
-        start.as_secs_f64(),
-        end.as_secs_f64()
-    )]
-    StartsAfterTheEnd {
-        /// When.
-        start: Duration,
-        /// The run's duration.
-        end: Duration,
-    },
+    #[error(transparent)]
+    StartsAfterTheEnd(StartsAfterTheEnd),
     /// An assert name that an earlier assert has, given or by default.
     #[error("assert name {0} is taken by an earlier assert")]
     NameTaken(AssertName),
@@ -132,7 +123,7 @@ impl AssertProblem {
             Self::EventNotTaken { .. } => "event-not-taken",
             Self::NoThresholds(_) => "no-thresholds",
             Self::NotForSamples { .. } => "aggregation-not-for-samples",
-            Self::StartsAfterTheEnd { .. } => "assert-starts-after-the-end",
+            Self::StartsAfterTheEnd(_) => "assert-starts-after-the-end",
             Self::NameTaken(_) => "assert-name-taken",
         }
     }
@@ -188,27 +179,19 @@ pub(crate) fn check_asserts<I: Clone>(
         .iter()
         .map(|flow| (flow.name(), flow.traffic().measure()))
         .collect();
-    let mut names = BTreeSet::new();
+    let mut names = Names::new();
     let mut asserts = Vec::new();
     let mut problems = Vec::new();
     for (position, (index, raw)) in (1..).zip(raw) {
         let mut found = Vec::new();
-        let name = raw
-            .name
-            .clone()
-            .unwrap_or_else(|| AssertName::default_for(raw.metric, position));
-        if !names.insert(name.clone()) {
-            found.push(AssertProblem::NameTaken(name.clone()));
-        }
-        let start: Duration = raw.start_s.unwrap_or(Seconds::ZERO).into();
-        if start >= end {
-            found.push(AssertProblem::StartsAfterTheEnd { start, end });
-        }
-        let window = FlowWindow::new(
-            start,
-            raw.duration_s
-                .map_or(FlowLength::UntilTheEnd, FlowLength::For),
-        );
+        let default = || AssertName::default_for(raw.metric, position);
+        let name = names
+            .name(raw.name.clone(), default)
+            .inspect_err(|name| found.push(AssertProblem::NameTaken(name.clone())))
+            .ok();
+        let window = window(raw.start_s, raw.duration_s, end)
+            .inspect_err(|&late| found.push(AssertProblem::StartsAfterTheEnd(late)))
+            .ok();
         for node in [raw.sender, raw.receiver, raw.node, raw.originator]
             .into_iter()
             .flatten()
@@ -217,8 +200,9 @@ pub(crate) fn check_asserts<I: Clone>(
                 found.push(AssertProblem::NotANode(node));
             }
         }
+        let nature = raw.metric.spec().nature;
         for &threshold in &raw.thresholds {
-            if !raw.metric.nature().takes(threshold.aggregation()) {
+            if !nature.takes(threshold.aggregation()) {
                 found.push(AssertProblem::NotForSamples {
                     metric: raw.metric,
                     aggregation: threshold.aggregation(),
@@ -230,18 +214,78 @@ pub(crate) fn check_asserts<I: Clone>(
         if thresholds.is_err() {
             found.push(AssertProblem::NoThresholds(raw.metric));
         }
-        match (metric, thresholds, found.is_empty()) {
-            (Some(metric), Ok(thresholds), true) => asserts.push(Assert {
-                name,
-                metric,
-                window,
-                thresholds,
-            }),
+        match (name, window, metric, thresholds, found.is_empty()) {
+            (Some(name), Some(window), Some(metric), Ok(thresholds), true) => {
+                asserts.push(Assert {
+                    name,
+                    metric,
+                    window,
+                    thresholds,
+                });
+            }
             _ => problems.extend(found.into_iter().map(|p| (index.clone(), p))),
         }
     }
     NonEmpty::try_from_vec(problems).map_or(Ok(asserts), Err)
 }
+
+/// What an assert of a metric takes, as its check reads it: what the metric's samples are, what it
+/// selects them by, and what the file of a flow it measures holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MetricSpec {
+    /// What its samples are.
+    nature: Nature,
+    /// What it selects them by.
+    subject: Subject,
+    /// What the file of a flow it measures may hold
+    /// ([`Traffic::measure`](crate::scenario::Traffic::measure)): none for a metric of no flow.
+    measures: &'static [Measure],
+}
+
+impl MetricKind {
+    /// What an assert of this metric takes: one table of every metric (ADR-127 items 2 and 4,
+    /// ADR-133 items 3 and 4, ADR-134 items 1 and 2).
+    const fn spec(self) -> MetricSpec {
+        use Nature::{Rate, Trend};
+        const DATAGRAMS: &[Measure] = &[Measure::Datagrams];
+        const DATAGRAMS_OR_STREAM: &[Measure] = &[Measure::Datagrams, Measure::Stream];
+        const SESSIONS: &[Measure] = &[Measure::Sessions];
+        let (nature, subject, measures): (Nature, Subject, &[Measure]) = match self {
+            Self::Delivered => (Rate, Subject::Pairs, DATAGRAMS),
+            Self::DelayS | Self::PdvS | Self::GapS => (Trend, Subject::Pairs, DATAGRAMS),
+            Self::RerouteS => (Trend, Subject::PairsAfterEvent, DATAGRAMS),
+            Self::ThroughputMbps => (Trend, Subject::Pairs, DATAGRAMS_OR_STREAM),
+            Self::Completed => (Rate, Subject::Sessions, SESSIONS),
+            Self::HandshakeS | Self::TtfbS | Self::TtlbS => (Trend, Subject::Sessions, SESSIONS),
+            Self::ControlPct | Self::FloodPct | Self::BusyPct => (Trend, Subject::Bands, &[]),
+            Self::FormationS => (Trend, Subject::Tables, &[]),
+            Self::RouteSwitchS => (Trend, Subject::RoutesAfterEvent, &[]),
+            Self::RouteChangesPerMin => (Trend, Subject::Routes, &[]),
+            Self::Looped => (Rate, Subject::Originators, &[]),
+            Self::Peers => (Trend, Subject::Interfaces, &[]),
+            Self::OnChannel => (Rate, Subject::Interfaces, &[]),
+            Self::ChannelMhz => (Trend, Subject::Channels, &[]),
+            Self::ChannelMoveS => (Trend, Subject::Radars, &[]),
+            Self::Frames | Self::AirtimePct => (Trend, Subject::Categories, &[]),
+        };
+        MetricSpec {
+            nature,
+            subject,
+            measures,
+        }
+    }
+}
+
+// Every metric takes `flow` exactly when it measures a flow: when it has measures.
+const _: () = {
+    let mut kinds = MetricKind::VARIANTS;
+    while let [kind, rest @ ..] = kinds {
+        let spec = kind.spec();
+        let of_a_flow = !spec.measures.is_empty();
+        assert!(spec.subject.takes(Selector::Flow) == of_a_flow);
+        kinds = rest;
+    }
+};
 
 /// What a metric selects its samples by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,31 +317,6 @@ enum Subject {
 }
 
 impl Subject {
-    /// What `metric` selects by.
-    const fn of(metric: MetricKind) -> Self {
-        match metric {
-            MetricKind::Delivered
-            | MetricKind::DelayS
-            | MetricKind::PdvS
-            | MetricKind::GapS
-            | MetricKind::ThroughputMbps => Self::Pairs,
-            MetricKind::RerouteS => Self::PairsAfterEvent,
-            MetricKind::Completed
-            | MetricKind::HandshakeS
-            | MetricKind::TtfbS
-            | MetricKind::TtlbS => Self::Sessions,
-            MetricKind::ControlPct | MetricKind::FloodPct | MetricKind::BusyPct => Self::Bands,
-            MetricKind::FormationS => Self::Tables,
-            MetricKind::RouteChangesPerMin => Self::Routes,
-            MetricKind::RouteSwitchS => Self::RoutesAfterEvent,
-            MetricKind::Looped => Self::Originators,
-            MetricKind::Peers | MetricKind::OnChannel => Self::Interfaces,
-            MetricKind::ChannelMhz => Self::Channels,
-            MetricKind::ChannelMoveS => Self::Radars,
-            MetricKind::Frames | MetricKind::AirtimePct => Self::Categories,
-        }
-    }
-
     /// Whether it takes `selector`.
     const fn takes(self, selector: Selector) -> bool {
         match selector {
@@ -331,34 +350,6 @@ impl Subject {
     }
 }
 
-/// What a flow of `metric` must hold.
-const fn fits(metric: MetricKind, measure: Measure) -> bool {
-    match metric {
-        MetricKind::Delivered
-        | MetricKind::DelayS
-        | MetricKind::PdvS
-        | MetricKind::GapS
-        | MetricKind::RerouteS => matches!(measure, Measure::Datagrams),
-        MetricKind::ThroughputMbps => matches!(measure, Measure::Datagrams | Measure::Stream),
-        MetricKind::Completed | MetricKind::HandshakeS | MetricKind::TtfbS | MetricKind::TtlbS => {
-            matches!(measure, Measure::Sessions)
-        }
-        MetricKind::ControlPct
-        | MetricKind::FloodPct
-        | MetricKind::BusyPct
-        | MetricKind::FormationS
-        | MetricKind::RouteSwitchS
-        | MetricKind::RouteChangesPerMin
-        | MetricKind::Looped
-        | MetricKind::Peers
-        | MetricKind::OnChannel
-        | MetricKind::ChannelMhz
-        | MetricKind::ChannelMoveS
-        | MetricKind::Frames
-        | MetricKind::AirtimePct => false,
-    }
-}
-
 /// A metric of a flow, before its flow is known.
 #[derive(Debug, Clone, Copy)]
 enum OfFlow {
@@ -379,7 +370,7 @@ fn metric(
     found: &mut Vec<AssertProblem>,
 ) -> Option<Metric> {
     let kind = raw.metric;
-    let subject = Subject::of(kind);
+    let spec = kind.spec();
     for (selector, given) in [
         (Selector::Flow, raw.flow.is_some()),
         (Selector::Sender, raw.sender.is_some()),
@@ -390,7 +381,7 @@ fn metric(
         (Selector::Band, raw.band.is_some()),
         (Selector::Category, raw.category.is_some()),
     ] {
-        if given && !subject.takes(selector) {
+        if given && !spec.subject.takes(selector) {
             found.push(AssertProblem::NotTaken {
                 metric: kind,
                 selector,
@@ -455,7 +446,7 @@ fn metric(
             metric: kind,
             flow: flow.clone(),
         }),
-        Some(&measure) if !measure.is_some_and(|m| fits(kind, m)) => {
+        Some(&measure) if !measure.is_some_and(|m| spec.measures.contains(&m)) => {
             found.push(AssertProblem::WrongFlow {
                 metric: kind,
                 flow: flow.clone(),
