@@ -284,6 +284,7 @@ pub(crate) async fn play<A: Air + Send, P: PortSet>(
         start,
         waiting: BTreeMap::new(),
         underway: BTreeMap::new(),
+        measured: Measured::default(),
     };
     let mut jobs = FuturesUnordered::new();
     let mut cues = cues(timeline).into_iter().peekable();
@@ -311,7 +312,8 @@ pub(crate) async fn play<A: Air + Send, P: PortSet>(
             },
             // The links of the time it runs: a loop held past a tick's deadline still gets that
             // deadline, behind the sets made since (ADR-124).
-            _ = ticks.tick() => {
+            deadline = ticks.tick() => {
+                stage.measured.tick(deadline);
                 let changes = stage.links.changes_at(stage.now());
                 if !changes.is_empty() {
                     debug!(changes = changes.len(), "links follow the nodes");
@@ -391,6 +393,56 @@ struct Stage<'a, A, P: PortSet> {
     waiting: BTreeMap<NodeId, VecDeque<Event>>,
     /// The event under way on each node that has one.
     underway: BTreeMap<NodeId, Underway>,
+    /// MEASURE (#489, throwaway).
+    measured: Measured,
+}
+
+/// MEASURE (#489, throwaway): the ticks' lateness and the rows' writes on the play loop, logged
+/// once when the play ends (its future dropped).
+#[derive(Debug, Default)]
+struct Measured {
+    ticks: u64,
+    max_late: Duration,
+    over_1ms: u64,
+    over_10ms: u64,
+    rows: u64,
+    max_write: Duration,
+    max_event_late: Duration,
+}
+
+impl Measured {
+    fn tick(&mut self, deadline: Instant) {
+        let late = Instant::now().saturating_duration_since(deadline);
+        self.ticks = self.ticks.saturating_add(1);
+        self.max_late = self.max_late.max(late);
+        if late > Duration::from_millis(1) {
+            self.over_1ms = self.over_1ms.saturating_add(1);
+        }
+        if late > Duration::from_millis(10) {
+            self.over_10ms = self.over_10ms.saturating_add(1);
+        }
+    }
+
+    fn row(&mut self, write: Duration, late: Duration) {
+        self.rows = self.rows.saturating_add(1);
+        self.max_write = self.max_write.max(write);
+        self.max_event_late = self.max_event_late.max(late);
+    }
+}
+
+impl Drop for Measured {
+    fn drop(&mut self) {
+        info!(
+            ticks = self.ticks,
+            max_late_us = super::csv::micros(self.max_late),
+            over_1ms = self.over_1ms,
+            over_10ms = self.over_10ms,
+            rows = self.rows,
+            max_write_us = super::csv::micros(self.max_write),
+            max_event_late_ms = super::csv::millis(self.max_event_late),
+            "measure: tick lateness"
+        );
+    }
 }
 
 /// A node's event under way.
@@ -503,7 +555,10 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
 
     /// Writes `row` into the run's `events.csv`.
     async fn record(&mut self, row: EventRow) -> Result<(), PlayError> {
-        self.log.record(row).await.map_err(PlayError::EventLog)
+        let began = std::time::Instant::now();
+        let written = self.log.record(row).await;
+        self.measured.row(began.elapsed(), row.late);
+        written.map_err(PlayError::EventLog)
     }
 
     /// The end of `node`'s work: its turn goes on, or the work's failure ends the play.

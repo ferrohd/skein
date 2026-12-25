@@ -33,6 +33,12 @@ from collections.abc import Callable
 from datetime import timedelta
 
 UNIT = "skein-sim-run"
+# MEASURE (#489, throwaway): an fsync load on the VM's disk through the run, and the play loop's numbers.
+FSYNC_LOAD = False
+LOAD = (
+    "PATH=/run/current-system/sw/bin; "
+    "while true; do dd if=/dev/zero of=/var/tmp/load bs=1M count=64 conv=fsync status=none; done"
+)
 RUNS = "/var/lib/skein-sim/runs/sim-events"
 # The radar, and the asserts' windows (sim-events.nix): the pair from the end of the CAC, peers once mesh24 runs.
 RADAR = 105.0
@@ -147,6 +153,8 @@ def carrier(node: int) -> str:
 
 
 machine.wait_for_unit("multi-user.target")
+if FSYNC_LOAD:
+    machine.succeed(f"systemd-run --unit=fsync-load /run/current-system/sw/bin/sh -c {shlex.quote(LOAD)}")
 
 with subtest("a run with events starts, and both nodes peer on mesh24 at the budget's signal"):
     machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
@@ -280,6 +288,11 @@ with subtest("the metrics: the radar moves node 4's mesh5 off 5660 MHz"):
 
 with subtest("stopping the run removes the testbed, and judges its asserts: the one built to fail makes it exit 1"):
     machine.succeed(f"systemctl stop {UNIT}")
+    if FSYNC_LOAD:
+        machine.succeed("systemctl stop fsync-load")
+    machine.log("MEASURE fsync load: " + str(FSYNC_LOAD))
+    machine.log("MEASURE " + machine.succeed(f"journalctl -u {UNIT} -o cat | grep 'measure: tick lateness'"))
+    machine.log("MEASURE events.csv\n" + machine.succeed(f"cat {run}/events.csv"))
     journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
     assert "stopped; testbed removed" in journal, journal
     assert "4 of 5 asserts held" in journal, journal
