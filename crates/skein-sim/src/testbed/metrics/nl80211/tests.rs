@@ -11,6 +11,7 @@ use strum::VariantArray as _;
 use wl_nl80211::Nl80211Command;
 
 use super::*;
+use crate::testbed::fakes;
 use crate::testbed::genl::{changed, recorded, recorded_bytes, reply_of};
 
 fn reply(attributes: Vec<Nl80211Attr>) -> Nl80211Message {
@@ -58,36 +59,64 @@ fn only_interfaces_named_for_a_band_count_with_their_channels() {
     );
 }
 
+/// The interfaces of a `mesh5` reply at index 5 on `frequency` with its centre on `center1`, MHz,
+/// and what reading them logs.
+fn on(frequency: u32, center1: u32) -> (Vec<Interface>, String) {
+    let replies = [reply(vec![
+        Nl80211Attr::IfIndex(5),
+        Nl80211Attr::IfName("mesh5".to_owned()),
+        Nl80211Attr::WiphyFreq(frequency),
+        Nl80211Attr::CenterFreq1(center1),
+    ])];
+    let mut read = Vec::new();
+    let log = fakes::logged(|| read = interfaces(&replies));
+    (read, log)
+}
+
+/// The interface [`on`] reads, at index 5 on `mesh5`: on `frequency`, with its centre on
+/// `center1` if any.
+fn mesh5_on(frequency: Khz, center1: Option<Khz>) -> Interface {
+    Interface::new(
+        Band::Mesh5,
+        5,
+        Some(Channel {
+            frequency,
+            width: None,
+            center1,
+        }),
+    )
+}
+
 #[test]
-fn an_interface_whose_frequencies_a_u32_of_khz_does_not_hold_is_left_out() {
+fn a_frequency_up_to_what_a_u32_of_khz_holds_is_read_quietly() {
     // u32::MAX kHz is 4_294_967.295 MHz.
-    let on = |frequency: u32, center1: u32| {
-        interfaces(&[reply(vec![
-            Nl80211Attr::IfIndex(5),
-            Nl80211Attr::IfName("mesh5".to_owned()),
-            Nl80211Attr::WiphyFreq(frequency),
-            Nl80211Attr::CenterFreq1(center1),
-        ])])
-    };
     let highest = Khz::from_mhz(4_294_967);
     assert_eq!(
         on(4_294_967, 4_294_967),
-        [Interface::new(
-            Band::Mesh5,
-            5,
-            Some(Channel {
-                frequency: highest,
-                width: None,
-                center1: Some(highest),
-            })
-        )]
+        (vec![mesh5_on(highest, Some(highest))], String::new())
     );
-    for (case, frequency, center1) in [
-        ("its channel's", 4_294_968, 5670),
-        ("its centre's", 5660, 4_294_968),
-        ("either", u32::MAX, u32::MAX),
-    ] {
-        assert_eq!(on(frequency, center1), [], "{case}");
+}
+
+#[test]
+fn a_centre_a_u32_of_khz_does_not_hold_is_left_out_as_an_unknown_width_is() {
+    assert_eq!(
+        on(5660, 4_294_968),
+        (vec![mesh5_on(Khz::from_mhz(5660), None)], String::new())
+    );
+}
+
+#[test]
+fn an_interface_on_a_frequency_a_u32_of_khz_does_not_hold_is_left_out_and_logged() {
+    for (frequency, center1) in [(4_294_968, 5670), (u32::MAX, u32::MAX)] {
+        let (read, log) = on(frequency, center1);
+        assert_eq!(read, [], "{frequency} MHz");
+        assert!(
+            log.contains(&format!(
+                "an interface on a frequency beyond u32 kHz is left out \
+                 interface=mesh5 index=5 mhz={frequency}"
+            )),
+            "{frequency} MHz: {log}"
+        );
     }
 }
 
