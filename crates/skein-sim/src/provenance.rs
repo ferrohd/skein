@@ -15,8 +15,10 @@
 //!
 //! A fact that cannot be read is recorded as unknown, with why, and the run goes on.
 
+use std::convert::Infallible;
 use std::future::Future;
 use std::io;
+use std::ops::Index;
 use std::path::Path;
 use std::process::ExitStatus;
 
@@ -33,32 +35,17 @@ const SYSTEM_BIN: &str = "/run/current-system/sw/bin";
 /// `nixos-version`, in [`SYSTEM_BIN`].
 const NIXOS_VERSION: &str = "/run/current-system/sw/bin/nixos-version";
 
-/// What a run ran on.
+/// What a run ran on: each fact, by its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provenance {
-    /// The flake revision of simhost's system.
-    pub revision: Fact,
-    /// Its NixOS version.
-    pub nixos: Fact,
-    /// The kernel's release.
-    pub kernel: Fact,
-    /// batman-adv's version.
-    pub batman_adv: Fact,
-    /// batman-adv's `fast_repair`.
-    pub fast_repair: Fact,
+    /// Each fact at its name's place ([`FactName::index`]).
+    facts: [Fact; FactName::VARIANTS.len()],
 }
 
 impl Provenance {
     /// Each fact with its name, in [`FactName::VARIANTS`]' order.
-    #[must_use]
-    pub const fn facts(&self) -> [(FactName, &Fact); 5] {
-        [
-            (FactName::Revision, &self.revision),
-            (FactName::Nixos, &self.nixos),
-            (FactName::Kernel, &self.kernel),
-            (FactName::BatmanAdv, &self.batman_adv),
-            (FactName::FastRepair, &self.fast_repair),
-        ]
+    pub fn facts(&self) -> impl Iterator<Item = (FactName, &Fact)> {
+        FactName::VARIANTS.iter().map(|&name| (name, &self[name]))
     }
 
     /// The provenance of each fact `fact` gives, asked in [`FactName::VARIANTS`]' order.
@@ -66,13 +53,26 @@ impl Provenance {
     /// # Errors
     /// The first error `fact` gives; it is not asked for the facts after it.
     pub fn from_facts<E>(mut fact: impl FnMut(FactName) -> Result<Fact, E>) -> Result<Self, E> {
-        Ok(Self {
-            revision: fact(FactName::Revision)?,
-            nixos: fact(FactName::Nixos)?,
-            kernel: fact(FactName::Kernel)?,
-            batman_adv: fact(FactName::BatmanAdv)?,
-            fast_repair: fact(FactName::FastRepair)?,
-        })
+        // Each place is written over: each name has one of its own.
+        let mut facts = [const { Fact::Unknown(String::new()) }; FactName::VARIANTS.len()];
+        for &name in FactName::VARIANTS {
+            facts[name.index()] = fact(name)?;
+        }
+        Ok(Self { facts })
+    }
+
+    /// The provenance of each fact `fact` gives, which never fails ([`Self::from_facts`]).
+    pub fn from_fn(mut fact: impl FnMut(FactName) -> Fact) -> Self {
+        let Ok(provenance) = Self::from_facts(|name| Ok::<_, Infallible>(fact(name)));
+        provenance
+    }
+}
+
+impl Index<FactName> for Provenance {
+    type Output = Fact;
+
+    fn index(&self, name: FactName) -> &Fact {
+        &self.facts[name.index()]
     }
 }
 
@@ -101,21 +101,33 @@ pub enum Fact {
 )]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 pub enum FactName {
-    /// [`Provenance::revision`].
+    /// The flake revision of simhost's system.
     #[strum(to_string = "revision")]
     Revision,
-    /// [`Provenance::nixos`].
+    /// Its NixOS version.
     #[strum(to_string = "nixos")]
     Nixos,
-    /// [`Provenance::kernel`].
+    /// The kernel's release.
     #[strum(to_string = "kernel")]
     Kernel,
-    /// [`Provenance::batman_adv`].
+    /// batman-adv's version.
     #[strum(to_string = "batman_adv")]
     BatmanAdv,
-    /// [`Provenance::fast_repair`].
+    /// batman-adv's `fast_repair`.
     #[strum(to_string = "fast_repair")]
     FastRepair,
+}
+
+impl FactName {
+    /// Its place among the variants, as [`FactName::VARIANTS`] lists them: its fact's in a
+    /// [`Provenance`].
+    #[expect(
+        clippy::as_conversions,
+        reason = "a fieldless enum's discriminant, its place among the variants from 0"
+    )]
+    const fn index(self) -> usize {
+        self as usize
+    }
 }
 
 impl TextForm for FactName {
@@ -246,13 +258,19 @@ pub async fn read(host: &impl Host) -> Provenance {
         Ok(text) => Fact::Known(text.trim_end().to_owned()),
         Err(error) => Fact::Unknown(ErrorChain(&error).to_string()),
     };
-    Provenance {
-        revision,
-        nixos,
-        kernel: file(HostFile::KernelRelease).await,
-        batman_adv: file(HostFile::BatmanAdvVersion).await,
-        fast_repair: file(HostFile::FastRepair).await,
-    }
+    let kernel = file(HostFile::KernelRelease).await;
+    let batman_adv = file(HostFile::BatmanAdvVersion).await;
+    let fast_repair = file(HostFile::FastRepair).await;
+    Provenance::from_fn(|name| {
+        match name {
+            FactName::Revision => &revision,
+            FactName::Nixos => &nixos,
+            FactName::Kernel => &kernel,
+            FactName::BatmanAdv => &batman_adv,
+            FactName::FastRepair => &fast_repair,
+        }
+        .clone()
+    })
 }
 
 #[cfg(test)]

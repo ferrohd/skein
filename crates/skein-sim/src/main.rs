@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use anyhow::{Context as _, anyhow};
+use anyhow::anyhow;
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use skein_common::error::ErrorChain;
@@ -26,10 +26,10 @@ use skein_sim::output::{OutputError, RunDir, RunEnding};
 use skein_sim::provenance::{self, Fact, System};
 use skein_sim::testbed::session::{self, Paths, RunError};
 use skein_sim::testbed::{CleanFailed, MediumLeftover, ReadError, RemovalFailed, measured};
-use skein_sim_model::link::{CUT_SNR, LinkTable, Outcome};
+use skein_sim_model::check::{self, CheckError, Listing};
 use skein_sim_model::scenario::{
     Assert, ImageConfig, ImageConfigError, LoadError, NodeCount, NodeCountError, Run, Scenario,
-    SizeError, Trajectory,
+    SizeError,
 };
 use skein_sim_model::verdict::{self, Misfit, VerdictError};
 use tokio::signal::unix::{SignalKind, signal};
@@ -110,8 +110,8 @@ fn main() -> ExitCode {
             node_config,
             links,
             at,
-        } => Report::from_args(node_config.as_deref(), links, at)
-            .and_then(|report| check(&scenario, nodes, &report))
+        } => listing(node_config.as_deref(), links, at)
+            .and_then(|listing| check(&scenario, nodes, &listing))
             .map(Done::held),
         Command::Run {
             scenario,
@@ -231,6 +231,7 @@ macro_rules! other_failures {
 other_failures!(
     SizeError,
     ImageConfigError,
+    CheckError,
     OutputError,
     ReadError,
     VerdictError,
@@ -240,35 +241,17 @@ other_failures!(
     anyhow::Error,
 );
 
-/// What `check` prints after the run's header: the arguments, read once.
-#[derive(Debug)]
-enum Report {
-    /// Each node with its trajectory.
-    Nodes,
-    /// Each node with what its bands would do with an image's configuration.
-    Verdicts(ImageConfig),
-    /// The verdicts, then every link at a time of the run.
-    Links {
-        /// The image's configuration.
-        image: ImageConfig,
-        /// The time, from the start of the run.
-        at: Duration,
-    },
-}
-
-impl Report {
-    /// The report `--node-config`, `--links` and `--at` ask for.
-    fn from_args(node_config: Option<&Path>, links: bool, at: Duration) -> Result<Self, Failure> {
-        match (node_config, links) {
-            (None, false) => Ok(Self::Nodes),
-            // clap refuses it first (`requires`).
-            (None, true) => Err(anyhow!("--links needs --node-config").into()),
-            (Some(dir), false) => Ok(Self::Verdicts(ImageConfig::load(dir)?)),
-            (Some(dir), true) => Ok(Self::Links {
-                image: ImageConfig::load(dir)?,
-                at,
-            }),
-        }
+/// What `check` lists of the nodes as `--node-config`, `--links` and `--at` ask, read once.
+fn listing(node_config: Option<&Path>, links: bool, at: Duration) -> Result<Listing, Failure> {
+    match (node_config, links) {
+        (None, false) => Ok(Listing::Nodes),
+        // clap refuses it first (`requires`).
+        (None, true) => Err(anyhow!("--links needs --node-config").into()),
+        (Some(dir), false) => Ok(Listing::Verdicts(ImageConfig::load(dir)?)),
+        (Some(dir), true) => Ok(Listing::Links {
+            image: ImageConfig::load(dir)?,
+            at,
+        }),
     }
 }
 
@@ -280,12 +263,12 @@ fn seconds(text: &str) -> Result<Duration, String> {
         .ok_or_else(|| format!("{text:?} is not a number of seconds, 0 or more"))
 }
 
-/// The report of `check`: the scenario, then one line per node of the run as `report` asks, then
-/// the run's events and flows.
-fn check(path: &Path, nodes: Option<NodeCount>, report: &Report) -> Result<String, Failure> {
+/// `check`: the scenario's run of the size asked for, printed as `listing` asks
+/// ([`check::printout`]).
+fn check(path: &Path, nodes: Option<NodeCount>, listing: &Listing) -> Result<String, Failure> {
     let scenario = Scenario::load(path)?;
     let run = sized(&scenario, nodes)?;
-    if let Report::Links { at, .. } = report
+    if let Listing::Links { at, .. } = listing
         && *at > run.duration()
     {
         return Err(anyhow!(
@@ -295,52 +278,7 @@ fn check(path: &Path, nodes: Option<NodeCount>, report: &Report) -> Result<Strin
         )
         .into());
     }
-    let mut out = String::new();
-    writeln!(
-        out,
-        "{}: {} nodes, {} s, seed {}",
-        run.name(),
-        run.nodes().len(),
-        run.duration().as_secs_f64(),
-        run.seed()
-    )?;
-    match report {
-        Report::Nodes => {
-            for (id, node) in run.nodes() {
-                writeln!(
-                    out,
-                    "{:>3}  {:<14}  {}",
-                    id.get(),
-                    node.origin().to_string(),
-                    describe(node.trajectory())
-                )?;
-            }
-        }
-        Report::Verdicts(image) => write_with_verdicts(&mut out, &run, image)?,
-        Report::Links { image, at } => {
-            write_with_verdicts(&mut out, &run, image)?;
-            write_links(&mut out, &run, *at, &LinkTable::at(&run, image, *at))?;
-        }
-    }
-    if !run.events().is_empty() {
-        writeln!(out, "events:")?;
-        for event in run.events() {
-            writeln!(out, "  {event}")?;
-        }
-    }
-    if !run.traffic().is_empty() {
-        writeln!(out, "traffic:")?;
-        for flow in run.traffic() {
-            writeln!(out, "  {flow}")?;
-        }
-    }
-    if !run.asserts().is_empty() {
-        writeln!(out, "asserts:")?;
-        for assert in run.asserts() {
-            writeln!(out, "  {assert}")?;
-        }
-    }
-    Ok(out)
+    Ok(check::printout(&run, listing)?)
 }
 
 /// `run`: the scenario's run on simhost, measured into its directory, `out` or the default one,
@@ -565,98 +503,6 @@ fn also_failed(error: &RunError) -> String {
         text.push_str(&ErrorChain(failure).to_string());
     }
     text
-}
-
-/// One line per node with what each band would do. A node that could not read its `node.toml` is
-/// an error; a band it would take down is reported, since a scenario may test exactly that.
-fn write_with_verdicts(out: &mut String, run: &Run, image: &ImageConfig) -> anyhow::Result<()> {
-    for (id, node, assessment) in run.assess(image) {
-        let config = assessment
-            .into_config()
-            .with_context(|| format!("node {id}"))?;
-        writeln!(
-            out,
-            "{:>3}  {:<14}  mesh24 {:<30}  mesh5 {:<30}  {}",
-            id.get(),
-            node.origin().to_string(),
-            config.mesh24().label(),
-            config.mesh5().label(),
-            describe(node.trajectory())
-        )?;
-    }
-    Ok(())
-}
-
-/// Every link at `at`, one direction per line.
-fn write_links(out: &mut String, run: &Run, at: Duration, table: &LinkTable) -> anyhow::Result<()> {
-    writeln!(
-        out,
-        "links at t = {} s (SNR over 20 MHz; shadowing from seed {}; no card limit, as without \
-         radios; the events in force then):",
-        at.as_secs_f64(),
-        run.seed()
-    )?;
-    for node in &table.unreadable {
-        writeln!(out, "  node {node} cannot read its configuration: no links")?;
-    }
-    for row in &table.rows {
-        let outcome = match row.outcome {
-            Outcome::Budget(budget) => {
-                let mut text = format!(
-                    "{:>12}  {:>6}",
-                    budget.received().to_string(),
-                    budget.snr().to_string()
-                );
-                let impairment = budget.impairment();
-                let events: Vec<String> = [
-                    impairment.attenuation.map(|a| format!("degraded by {a}")),
-                    impairment.interference.map(|i| format!("jammed at {i}")),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
-                if !events.is_empty() {
-                    write!(text, "  ({})", events.join(", "))?;
-                }
-                text
-            }
-            Outcome::Cut => format!("cut: {CUT_SNR}"),
-            Outcome::TxPowerAtRunTime => "TX power: the card's limit, known at run time".to_owned(),
-            Outcome::OtherChannel => "another channel: no link".to_owned(),
-            Outcome::NotFinite => "no finite budget: inputs at the edge of f64".to_owned(),
-        };
-        writeln!(
-            out,
-            "  {:<6}  {:>3} -> {:<3}  {outcome}",
-            row.band.to_string(),
-            row.from.get(),
-            row.to.get()
-        )?;
-    }
-    Ok(())
-}
-
-fn describe(trajectory: &Trajectory) -> String {
-    match trajectory {
-        Trajectory::Static(position) => format!("static {position}"),
-        Trajectory::Route(route) => format!(
-            "route {}: {:.2} km at {} from {} s, ends at {:.1} s, at {}",
-            route.file().display(),
-            route.length().get() / 1000.0,
-            route.speed(),
-            route.offset().as_secs_f64(),
-            route.track().end().as_secs_f64(),
-            route.height()
-        ),
-        Trajectory::RandomWaypoint { start, model } => format!(
-            "random waypoint from {start} in {}, {}–{} km/h, pauses {}–{} s",
-            model.area,
-            model.speed.low().get(),
-            model.speed.high().get(),
-            model.pause.low().as_secs_f64(),
-            model.pause.high().as_secs_f64()
-        ),
-    }
 }
 
 #[cfg(test)]

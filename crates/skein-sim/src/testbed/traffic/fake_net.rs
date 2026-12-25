@@ -17,7 +17,7 @@ use std::future::{self, Future};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -27,6 +27,7 @@ use tokio::time::{Instant, Sleep};
 
 use super::multicast::{Marking, Membership};
 use super::{Endpoint, FULL_SEGMENT};
+use crate::testbed::lock;
 use crate::testbed::ports::{Connection, Datagram, Group, Listener, PortError, Sockets};
 
 /// The first port the network gives.
@@ -97,7 +98,7 @@ impl FakeNet {
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     /// The same, whose datagrams take `latency`.

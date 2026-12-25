@@ -59,6 +59,33 @@ impl Trajectory {
     }
 }
 
+impl fmt::Display for Trajectory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Static(position) => write!(f, "static {position}"),
+            Self::Route(route) => write!(
+                f,
+                "route {}: {:.2} km at {} from {} s, ends at {:.1} s, at {}",
+                route.file().display(),
+                route.length().get() / 1000.0,
+                route.speed(),
+                route.offset().as_secs_f64(),
+                route.track().end().as_secs_f64(),
+                route.height()
+            ),
+            Self::RandomWaypoint { start, model } => write!(
+                f,
+                "random waypoint from {start} in {}, {}–{} km/h, pauses {}–{} s",
+                model.area,
+                model.speed.low().get(),
+                model.speed.high().get(),
+                model.pause.low().as_secs_f64(),
+                model.pause.high().as_secs_f64()
+            ),
+        }
+    }
+}
+
 /// How a group's members move from their placements.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Mobility {

@@ -6,11 +6,12 @@
 
 use std::future::Future;
 use std::io;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::time::Instant;
 
 use super::{Call, CallLog};
+use crate::testbed::lock;
 use crate::testbed::ports::{
     Air, LeftoverMedium, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError,
 };
@@ -79,10 +80,6 @@ impl FakeMedium {
     fn air(&self) -> MutexGuard<'_, FakeAir> {
         lock(&self.air)
     }
-}
-
-fn lock(air: &Mutex<FakeAir>) -> MutexGuard<'_, FakeAir> {
-    air.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Medium for FakeMedium {

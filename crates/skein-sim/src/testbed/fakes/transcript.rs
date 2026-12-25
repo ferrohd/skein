@@ -6,7 +6,9 @@
 //!
 //! [`CallLog`]: super::CallLog
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::testbed::lock;
 
 /// The calls a fake was asked, in order; its clones share it. The ports' fakes record into the
 /// [`CallLog`](super::CallLog) they share, which keeps its calls in one. A fake of a test module's
@@ -31,7 +33,7 @@ impl<C> Transcript<C> {
 
     /// The calls, for a look and a change under one lock.
     pub(super) fn locked(&self) -> MutexGuard<'_, Vec<C>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.0)
     }
 }
 

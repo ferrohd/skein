@@ -13,15 +13,17 @@ use futures::FutureExt as _;
 use skein_common::identity::MacAddress;
 use skein_common::testing::{ms, node_id, secs};
 use skein_sim_model::link::CUT_SNR;
-use skein_sim_model::scenario::{ImageConfig, Run};
+use skein_sim_model::scenario::{EventKind, ImageConfig, Run};
 use skein_sim_model::testing::static_node;
 use tempfile::TempDir;
+use tracing::Level;
 
 use super::*;
 use crate::testbed::air::tests::{apply, expected, plan};
 use crate::testbed::csv::CsvError;
 use crate::testbed::fakes::{
-    Call, CallLog, FakePorts, FakePrepared, FakeStarted, Fakes, Rule, event_log, ports, run, walker,
+    self, Call, CallLog, FakePorts, FakePrepared, FakeStarted, Fakes, Rule, event_log, ports, run,
+    walker,
 };
 use crate::testbed::lifecycle::Ports;
 use crate::testbed::plan::{LinkState, Netns, Plan};
@@ -1007,6 +1009,105 @@ async fn a_link_event_done_late_whose_links_a_node_coming_on_set_logs_none_and_t
                 Detail::Medium { links: 0 }
             ),
         ]
+    );
+}
+
+#[test]
+fn each_event_done_and_each_jammers_end_has_a_journal_line_that_says_what_its_row_says() {
+    // Every kind of row (`Detail`): a link event, a jammer and its end, an EUD event, a
+    // placeholder, a radar, and a node's crash and its node_up, which take a while.
+    let run = run(&[
+        static_node(1, 0.0),
+        "eud = { attached = true }\n[nodes.settings]\ngateway.uplink_enabled = true\n".to_owned(),
+        static_node(4, 100.0),
+        static_node(7, 200.0),
+        "[[events]]\nat_s = 1\nkind = \"link_degrade\"\nnodes = [1, 4]\nband = \"mesh24\"\n\
+         attenuation_db = 3\n\
+         [[events]]\nat_s = 2\nkind = \"jam_band\"\nnode = 4\nband = \"mesh24\"\n\
+         interference_dbm = -85\nduration_s = 1\n\
+         [[events]]\nat_s = 4\nkind = \"eud_detach\"\nnode = 1\n\
+         [[events]]\nat_s = 5\nkind = \"uplink_down\"\nnode = 1\n"
+            .to_owned(),
+        power(6, "radar", 4),
+        power(7, "crash", 7),
+        power(9, "node_up", 7),
+    ]
+    .concat());
+    let log = CallLog::with([
+        Rule::lasting(Call::CrashContainer(node_id(7)), ms(500)),
+        Rule::lasting(Call::BootContainer(node_id(7)), secs(1.0)),
+    ]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .expect("runtime");
+    let mut rows = Vec::new();
+    let logged = fakes::logged_from(Level::INFO, || {
+        rows = runtime.block_on(played_and_logged(&run, &log, 15)).1;
+    });
+    let lines: Vec<&str> = logged
+        .lines()
+        .filter_map(|line| line.split_once("  INFO "))
+        .map(|(_time, line)| line)
+        .filter(|line| line.contains(" skein_sim::testbed::events: "))
+        .collect();
+    let action = |n: usize| run.events()[n].action;
+    let medium = |links| Detail::Medium { links };
+    assert_eq!(
+        rows,
+        [
+            EventRow::of(action(0), secs(1.0), Duration::ZERO, medium(2)),
+            EventRow::of(action(1), secs(2.0), Duration::ZERO, medium(2)),
+            EventRow::jam_end(secs(3.0), node_id(4), Band::Mesh24, Duration::ZERO, 2),
+            EventRow::of(action(2), secs(4.0), Duration::ZERO, Detail::Plain),
+            EventRow::of(action(3), secs(5.0), Duration::ZERO, Detail::Placeholder),
+            EventRow::of(action(4), secs(6.0), Duration::ZERO, Detail::Plain),
+            EventRow::of(
+                action(5),
+                secs(7.0),
+                Duration::ZERO,
+                Detail::Power {
+                    took: ms(500),
+                    off: Some(secs(7.0)),
+                    on: None
+                }
+            ),
+            EventRow::of(
+                action(6),
+                secs(9.0),
+                Duration::ZERO,
+                Detail::Power {
+                    took: secs(1.0),
+                    off: None,
+                    on: Some(secs(10.0))
+                }
+            ),
+        ]
+    );
+    // As the VM tests `sim-events` and `sim-power` read them.
+    assert_eq!(
+        lines,
+        [
+            "event{kind=link_degrade t_s=1.0 link=1–4}: skein_sim::testbed::events: event t_s=1.0 \
+             late_ms=0 kind=link_degrade event=link_degrade 1–4 on mesh24 by 3 dB links=2",
+            "event{kind=jam_band t_s=2.0 node=4}: skein_sim::testbed::events: event t_s=2.0 \
+             late_ms=0 kind=jam_band event=jam_band on node 4, mesh24, at -85 dBm, for 1 s links=2",
+            "jam_end{node=4 band=mesh24}: skein_sim::testbed::events: jammer ends t_s=3.0 \
+             late_ms=0 kind=jam_band node=4 band=mesh24 links=2",
+            "event{kind=eud_detach t_s=4.0 node=1}: skein_sim::testbed::events: event t_s=4.0 \
+             late_ms=0 kind=eud_detach event=eud_detach on node 1",
+            "event{kind=uplink_down t_s=5.0 node=1}: skein_sim::testbed::events: event t_s=5.0 \
+             late_ms=0 kind=uplink_down event=uplink_down on node 1 \
+             placeholder=\"the gateways have no WAN until S6.01\"",
+            "event{kind=radar t_s=6.0 node=4}: skein_sim::testbed::events: event t_s=6.0 \
+             late_ms=0 kind=radar event=radar on node 4 radio=skein-4-mesh5",
+            "event{kind=crash t_s=7.0 node=7}: skein_sim::testbed::events: event t_s=7.0 \
+             late_ms=0 took_ms=500 off_s=7.0 kind=crash event=crash on node 7",
+            "event{kind=node_up t_s=9.0 node=7}: skein_sim::testbed::events: event t_s=9.0 \
+             late_ms=0 took_ms=1000 on_s=10.0 kind=node_up event=node_up on node 7",
+        ],
+        "{logged}"
     );
 }
 

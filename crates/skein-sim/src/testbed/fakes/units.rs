@@ -6,12 +6,13 @@
 use std::future::Future;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use skein_common::identity::NodeId;
 use skein_common::name::UnknownName;
 
 use super::{Call, CallLog};
+use crate::testbed::lock;
 use crate::testbed::systemd::{ActiveState, Job, JobResult, SystemdError, Unit, Units};
 
 /// Fake systemd: its calls go into the log, whose rules make some fail as systemd fails them, and
@@ -46,10 +47,7 @@ impl FakeUnits {
 
     /// The listener of wmediumd's socket, once a start made it.
     pub(in crate::testbed) fn listener(&self) -> Option<UnixListener> {
-        self.listener
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        lock(&self.listener).take()
     }
 
     /// Makes `call`, which is no job: one the log refuses fails as the bus refuses it.
@@ -85,7 +83,7 @@ impl Units for FakeUnits {
             made.await.map_err(|_refused| failed(Job::Start, unit))?;
             if let Some(socket) = socket {
                 let bound = UnixListener::bind(socket).expect("wmediumd's socket");
-                *listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(bound);
+                *lock(&listener) = Some(bound);
             }
             Ok(())
         }
