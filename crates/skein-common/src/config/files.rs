@@ -196,8 +196,9 @@ pub(super) struct File<B, M> {
     eud: Option<Table>,
 }
 
-/// `/etc/skein/defaults.toml`. Its `[mesh]` is `()`, which toml reads from no value (it never
-/// calls `visit_unit`), so the file has none ([`MeshSection`]).
+/// `/etc/skein/defaults.toml`. Its `[mesh]` is `()`, which toml reads from no value, so the file
+/// has none ([`MeshSection`]): toml 1.2.3 forwards `deserialize_unit` to `deserialize_any`
+/// (`src/de/deserializer/value.rs:247-251`), which calls no `visit_unit` (`:87-119`).
 pub(super) type DefaultsFile = File<DefaultsBandSection, ()>;
 
 /// `/persist/skein/node.toml`.
