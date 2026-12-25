@@ -10,11 +10,18 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 use skein_sim::output::{RunDir, RunEnding};
 use skein_sim_model::scenario::Scenario;
+
+use self::common::{Outcome, fresh, skein_sim};
+
+mod common;
+
+/// The header of a run's `events.csv`, a file of one run without events, until #471 (S2.39) takes
+/// it from the row.
+const EVENTS_HEADER: &str = "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n";
 
 /// Nodes 1 and 4 with EUDs, a probe from 1 to 4 for the run's 10 s, then `asserts`.
 fn scenario_text(flow: &str, asserts: &str) -> String {
@@ -32,16 +39,6 @@ const ASSERTS: &str = "[[assert]]\nname = \"arrives\"\nmetric = \"delivered\"\nf
      thresholds = [\"rate >= 0.9\"]\n\
      [[assert]]\nname = \"quick\"\nmetric = \"delay_s\"\nflow = \"p\"\n\
      thresholds = [\"p(95) < 0.05\"]\n";
-
-/// A fresh directory of the target's temporary directory.
-fn fresh(test_name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test_name);
-    if dir.exists() {
-        fs::remove_dir_all(&dir).expect("an earlier run's directory");
-    }
-    fs::create_dir_all(&dir).expect("test directory");
-    dir
-}
 
 /// The directory of a run of [`ASSERTS`]'s scenario in `dir`, as `run` leaves it once it ended so:
 /// the probe's ten datagrams, each received 10 ms after it was sent but the last, which was lost.
@@ -65,28 +62,11 @@ fn run_dir_of(dir: &Path, asserts: &str, ending: Option<RunEnding>) -> RunDir {
     }
     fs::write(run_dir.path().join("flows/p.csv"), rows).expect("the probe's file");
     // No events: the header alone, as a run without any leaves it.
-    fs::write(
-        run_dir.path().join("events.csv"),
-        "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n",
-    )
-    .expect("the events");
+    fs::write(run_dir.path().join("events.csv"), EVENTS_HEADER).expect("the events");
     if let Some(ending) = ending {
         run_dir.record_end(ending).expect("recorded");
     }
     run_dir
-}
-
-/// `skein-sim` with `args`: its exit status, stdout and stderr.
-fn skein_sim(args: &[&Path]) -> (Option<i32>, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
-        .args(args)
-        .output()
-        .expect("skein-sim runs");
-    (
-        out.status.code(),
-        String::from_utf8(out.stdout).expect("UTF-8"),
-        String::from_utf8(out.stderr).expect("UTF-8"),
-    )
 }
 
 #[test]
@@ -96,15 +76,18 @@ fn assess_judges_a_runs_asserts_into_its_report_and_exits_0_when_they_hold() {
     // An event no assert follows: the report lists it all the same.
     fs::write(
         run.path().join("events.csv"),
-        "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n\
-         1.500000,link_cut,1,4,,20,,,,4,\n",
+        format!("{EVENTS_HEADER}1.500000,link_cut,1,4,,20,,,,4,\n"),
     )
     .expect("the events");
-    let (code, out, err) = skein_sim(&[Path::new("assess"), run.path()]);
-    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    let Outcome {
+        code,
+        stdout,
+        stderr,
+    } = skein_sim([Path::new("assess"), run.path()]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""), "{stdout}");
     let report = run.path().join("report/asserts.csv");
     assert_eq!(
-        out,
+        stdout,
         format!(
             "assessed: the scenario's duration elapsed\n\
              asserts (the scenario's duration elapsed):\n  \
@@ -141,17 +124,17 @@ fn assess_judges_a_runs_asserts_into_its_report_and_exits_0_when_they_hold() {
     }
 
     // A report is never written over: again, into another directory.
-    let (code, _, err) = skein_sim(&[Path::new("assess"), run.path()]);
-    assert_eq!(code, Some(2), "{err}");
-    assert!(err.contains("exists and is not empty"), "{err}");
+    let Outcome { code, stderr, .. } = skein_sim([Path::new("assess"), run.path()]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("exists and is not empty"), "{stderr}");
     let elsewhere = dir.join("again");
-    let (code, _, err) = skein_sim(&[
+    let Outcome { code, stderr, .. } = skein_sim([
         Path::new("assess"),
         run.path(),
         Path::new("--out"),
         &elsewhere,
     ]);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
     assert!(elsewhere.join("asserts.csv").exists());
 }
 
@@ -168,29 +151,37 @@ fn assess_exits_1_when_another_scenarios_assert_does_not_hold_and_2_when_it_cann
         ),
     )
     .expect("written");
-    let (code, out, err) = skein_sim(&[Path::new("check"), &stricter]);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let Outcome {
+        code,
+        stdout,
+        stderr,
+    } = skein_sim([Path::new("check"), &stricter]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
     assert!(
-        out.ends_with("asserts:\n  delay-s-1: delay_s of flow p: max < 0.005\n"),
-        "{out}"
+        stdout.ends_with("asserts:\n  delay-s-1: delay_s of flow p: max < 0.005\n"),
+        "{stdout}"
     );
-    let (code, out, err) = skein_sim(&[
+    let Outcome {
+        code,
+        stdout,
+        stderr,
+    } = skein_sim([
         Path::new("assess"),
         run.path(),
         Path::new("--scenario"),
         &stricter,
     ]);
-    assert_eq!((code, err.as_str()), (Some(1), ""), "{out}");
+    assert_eq!((code, stderr.as_str()), (Some(1), ""), "{stdout}");
     assert!(
-        out.contains(
+        stdout.contains(
             "  FAIL     delay-s-1  max = 0.01, not < 0.005  (9 samples)\n0 of 1 asserts held\n"
         ),
-        "{out}"
+        "{stdout}"
     );
 
     let renamed = dir.join("renamed.toml");
     fs::write(&renamed, scenario_text("q", "")).expect("written");
-    let (code, _, err) = skein_sim(&[
+    let Outcome { code, stderr, .. } = skein_sim([
         Path::new("assess"),
         run.path(),
         Path::new("--scenario"),
@@ -198,8 +189,8 @@ fn assess_exits_1_when_another_scenarios_assert_does_not_hold_and_2_when_it_cann
         Path::new("--out"),
         &dir.join("renamed"),
     ]);
-    assert_eq!(code, Some(2), "{err}");
-    assert!(err.contains("its flows are not the run's"), "{err}");
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("its flows are not the run's"), "{stderr}");
 }
 
 #[test]
@@ -207,20 +198,24 @@ fn a_stopped_run_is_judged_until_its_stop_and_one_that_did_not_end_is_not_judged
     let dir = fresh("assess-stopped");
     let after = std::time::Duration::from_millis(4_500);
     let run = run_dir(&dir, Some(RunEnding::Stopped { after }));
-    let (code, out, err) = skein_sim(&[Path::new("assess"), run.path()]);
-    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    let Outcome {
+        code,
+        stdout,
+        stderr,
+    } = skein_sim([Path::new("assess"), run.path()]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""), "{stdout}");
     // Sent before 4.5 s: five datagrams, all received.
     assert!(
-        out.contains("stopped at 4.5 s: no samples after it")
-            && out.contains("rate = 1, >= 0.9  (5 samples)"),
-        "{out}"
+        stdout.contains("stopped at 4.5 s: no samples after it")
+            && stdout.contains("rate = 1, >= 0.9  (5 samples)"),
+        "{stdout}"
     );
 
     let dir = fresh("assess-not-ended");
     let run = run_dir(&dir, None);
-    let (code, _, err) = skein_sim(&[Path::new("assess"), run.path()]);
-    assert_eq!(code, Some(2), "{err}");
-    assert!(err.contains("the run has not ended"), "{err}");
+    let Outcome { code, stderr, .. } = skein_sim([Path::new("assess"), run.path()]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("the run has not ended"), "{stderr}");
 }
 
 #[test]
@@ -238,8 +233,7 @@ fn a_runs_routes_are_judged_from_its_originators_file() {
     // route, which has nowhere else to go.
     fs::write(
         run.path().join("events.csv"),
-        "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n\
-         1.500000,link_cut,1,4,,0,,,,4,\n",
+        format!("{EVENTS_HEADER}1.500000,link_cut,1,4,,0,,,,4,\n"),
     )
     .expect("the events");
     fs::write(
@@ -250,13 +244,17 @@ fn a_runs_routes_are_judged_from_its_originators_file() {
          2.000000,4,02:73:00:01:00:24,1,02:73:00:01:00:24,1,mesh24,10.000,100\n",
     )
     .expect("the routes");
-    let (code, out, err) = skein_sim(&[Path::new("assess"), run.path()]);
-    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+    let Outcome {
+        code,
+        stdout,
+        stderr,
+    } = skein_sim([Path::new("assess"), run.path()]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""), "{stdout}");
     assert!(
-        out.contains("pass     formed    max = 2, == 2  (2 samples)")
-            && out.contains("pass     no-loops  rate = 0, == 0  (4 samples)")
-            && out.contains("pass     cut       count = 1, == 1  (1 samples)"),
-        "{out}"
+        stdout.contains("pass     formed    max = 2, == 2  (2 samples)")
+            && stdout.contains("pass     no-loops  rate = 0, == 0  (4 samples)")
+            && stdout.contains("pass     cut       count = 1, == 1  (1 samples)"),
+        "{stdout}"
     );
     // Without a switch among the asserts, the routes are read all the same.
     let tables_only = dir.join("tables-only.toml");
@@ -269,7 +267,11 @@ fn a_runs_routes_are_judged_from_its_originators_file() {
         ),
     )
     .expect("written");
-    let (code, out, err) = skein_sim(&[
+    let Outcome {
+        code,
+        stdout,
+        stderr,
+    } = skein_sim([
         Path::new("assess"),
         run.path(),
         Path::new("--scenario"),
@@ -277,8 +279,8 @@ fn a_runs_routes_are_judged_from_its_originators_file() {
         Path::new("--out"),
         &dir.join("tables-only"),
     ]);
-    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
-    assert!(out.contains("2 of 2 asserts held"), "{out}");
+    assert_eq!((code, stderr.as_str()), (Some(0), ""), "{stdout}");
+    assert!(stdout.contains("2 of 2 asserts held"), "{stdout}");
 }
 
 #[test]
@@ -318,8 +320,7 @@ fn a_runs_links_channels_and_airtime_are_judged_from_its_metrics() {
     .expect("the stations");
     fs::write(
         run.path().join("events.csv"),
-        "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n\
-         1.500000,radar,4,,mesh5,0,,,,,\n",
+        format!("{EVENTS_HEADER}1.500000,radar,4,,mesh5,0,,,,,\n"),
     )
     .expect("the events");
     fs::write(
@@ -335,7 +336,11 @@ fn a_runs_links_channels_and_airtime_are_judged_from_its_metrics() {
          1.000000,mesh24,4,beacon,3,3,600,300\n",
     )
     .expect("the airtime");
-    let (code, out, err) = skein_sim(&[Path::new("assess"), run.path()]);
-    assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
-    assert!(out.contains("6 of 6 asserts held"), "{out}");
+    let Outcome {
+        code,
+        stdout,
+        stderr,
+    } = skein_sim([Path::new("assess"), run.path()]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""), "{stdout}");
+    assert!(stdout.contains("6 of 6 asserts held"), "{stdout}");
 }

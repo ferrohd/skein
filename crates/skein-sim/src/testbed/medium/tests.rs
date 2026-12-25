@@ -12,19 +12,24 @@ use skein_common::testing::node_id;
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::testbed::fakes::{FakeUnits, UnitCall};
+use crate::testbed::fakes::{Call, CallLog, FakeUnits, Rule};
 use crate::testbed::plan::Plan;
 use crate::testbed::systemd::ActiveState;
 
-/// A medium of a run of two nodes in `dir`, its configuration's and socket's paths, and the
-/// configuration.
+/// Where the medium of [`medium_in`] reads its configuration.
+fn config_in(dir: &tempfile::TempDir) -> PathBuf {
+    dir.path().join("wmediumd/wmediumd.cfg")
+}
+
+/// A medium of a run of two nodes in `dir` on the units `units` makes of its socket's path, its
+/// configuration's path, and the configuration.
 fn medium_in(
     dir: &tempfile::TempDir,
-    units: impl FnOnce(&Path, &Path) -> FakeUnits,
+    units: impl FnOnce(&Path) -> FakeUnits,
 ) -> (Wmediumd<FakeUnits>, FakeUnits, PathBuf, WmediumdConfig) {
-    let config = dir.path().join("wmediumd/wmediumd.cfg");
+    let config = config_in(dir);
     let socket = dir.path().join("wmediumd.sock");
-    let units = units(&config, &socket);
+    let units = units(&socket);
     let plan = Plan::of_nodes([1, 2].map(|n| (node_id(n), None)));
     let medium = Wmediumd::new(units.clone(), &config, &socket);
     (medium, units, config, WmediumdConfig::of(&plan))
@@ -33,16 +38,17 @@ fn medium_in(
 #[tokio::test]
 async fn wmediumd_starts_once_its_configuration_is_in_place_and_is_watched_once_it_listens() {
     let dir = tempfile::tempdir().expect("temporary directory");
-    let (mut medium, units, path, config) = medium_in(&dir, |config, socket| {
-        FakeUnits::new(ActiveState::Inactive, [config.to_owned()]).listening_on(socket)
+    let log = CallLog::default().watching([config_in(&dir)]);
+    let (mut medium, units, path, config) = medium_in(&dir, |socket| {
+        FakeUnits::new(&log, ActiveState::Inactive).listening_on(socket)
     });
     let (started, _watch) = medium.start(&config).await.expect("started");
     // The state first; the configuration in place when the unit starts.
     assert_eq!(
-        units.seen(),
+        log.watched_calls(),
         [
-            (UnitCall::State(Unit::Wmediumd), vec![false]),
-            (UnitCall::Start(Unit::Wmediumd), vec![true]),
+            (Call::UnitState(Unit::Wmediumd), vec![false]),
+            (Call::StartUnit(Unit::Wmediumd), vec![true]),
         ]
     );
     assert_eq!(
@@ -56,8 +62,8 @@ async fn wmediumd_starts_once_its_configuration_is_in_place_and_is_watched_once_
 
     medium.stop(started).await.expect("stopped");
     assert_eq!(
-        units.seen().last(),
-        Some(&(UnitCall::Stop(Unit::Wmediumd), vec![true]))
+        log.watched_calls().last(),
+        Some(&(Call::StopUnit(Unit::Wmediumd), vec![true]))
     );
     assert!(!path.exists(), "the configuration goes once it stopped");
 }
@@ -65,28 +71,28 @@ async fn wmediumd_starts_once_its_configuration_is_in_place_and_is_watched_once_
 #[tokio::test]
 async fn a_wmediumd_that_already_runs_is_refused_and_left_as_it_is() {
     let dir = tempfile::tempdir().expect("temporary directory");
-    let (mut medium, units, path, config) = medium_in(&dir, |config, _| {
-        FakeUnits::new(ActiveState::Active, [config.to_owned()])
-    });
+    let log = CallLog::default();
+    let (mut medium, _, path, config) =
+        medium_in(&dir, |_| FakeUnits::new(&log, ActiveState::Active));
     let Err(refused) = medium.start(&config).await else {
         panic!("started beside a running wmediumd");
     };
     assert_eq!(refused.kind(), "already-running");
-    assert_eq!(units.calls(), [UnitCall::State(Unit::Wmediumd)]);
+    assert_eq!(log.calls(), [Call::UnitState(Unit::Wmediumd)]);
     assert!(!path.exists(), "its configuration is not touched");
 }
 
 #[tokio::test]
 async fn a_start_that_fails_half_way_stops_the_unit_and_removes_the_configuration() {
     for (failing, listening, kind) in [
-        (vec![UnitCall::Start(Unit::Wmediumd)], true, "job-failed"),
+        (vec![Call::StartUnit(Unit::Wmediumd)], true, "job-failed"),
         // Started, but nothing listens: the connection fails.
         (vec![], false, "io"),
     ] {
         let dir = tempfile::tempdir().expect("temporary directory");
-        let (mut medium, units, path, config) = medium_in(&dir, |config, socket| {
-            let units =
-                FakeUnits::new(ActiveState::Inactive, [config.to_owned()]).failing(failing.clone());
+        let log = CallLog::with(failing.iter().copied().map(Rule::fail));
+        let (mut medium, _, path, config) = medium_in(&dir, |socket| {
+            let units = FakeUnits::new(&log, ActiveState::Inactive);
             if listening {
                 units.listening_on(socket)
             } else {
@@ -98,11 +104,11 @@ async fn a_start_that_fails_half_way_stops_the_unit_and_removes_the_configuratio
         };
         assert_eq!(failed.kind(), kind, "{failing:?}");
         assert_eq!(
-            units.calls(),
+            log.calls(),
             [
-                UnitCall::State(Unit::Wmediumd),
-                UnitCall::Start(Unit::Wmediumd),
-                UnitCall::Stop(Unit::Wmediumd),
+                Call::UnitState(Unit::Wmediumd),
+                Call::StartUnit(Unit::Wmediumd),
+                Call::StopUnit(Unit::Wmediumd),
             ],
             "{failing:?}"
         );
@@ -113,8 +119,8 @@ async fn a_start_that_fails_half_way_stops_the_unit_and_removes_the_configuratio
 #[tokio::test]
 async fn the_watch_completes_once_wmediumd_closes_its_socket() {
     let dir = tempfile::tempdir().expect("temporary directory");
-    let (mut medium, units, _, config) = medium_in(&dir, |config, socket| {
-        FakeUnits::new(ActiveState::Inactive, [config.to_owned()]).listening_on(socket)
+    let (mut medium, units, _, config) = medium_in(&dir, |socket| {
+        FakeUnits::new(&CallLog::default(), ActiveState::Inactive).listening_on(socket)
     });
     let (_started, mut watch) = medium.start(&config).await.expect("started");
     let listener = units.listener().expect("wmediumd listens");
@@ -144,19 +150,19 @@ async fn clean_stops_a_wmediumd_left_running_and_removes_any_configuration() {
         ),
     ] {
         let dir = tempfile::tempdir().expect("temporary directory");
-        let (mut medium, units, path, config) =
-            medium_in(&dir, |config, _| FakeUnits::new(state, [config.to_owned()]));
+        let log = CallLog::default();
+        let (mut medium, _, path, config) = medium_in(&dir, |_| FakeUnits::new(&log, state));
         if configured {
             write_config(&path, &config.to_string())
                 .await
                 .expect("left");
         }
         assert_eq!(medium.clean().await.expect("cleaned"), leftover, "{state}");
-        let expected: Vec<UnitCall> = [UnitCall::State(Unit::Wmediumd)]
+        let expected: Vec<Call> = [Call::UnitState(Unit::Wmediumd)]
             .into_iter()
-            .chain(stopped.then_some(UnitCall::Stop(Unit::Wmediumd)))
+            .chain(stopped.then_some(Call::StopUnit(Unit::Wmediumd)))
             .collect();
-        assert_eq!(units.calls(), expected, "{state}");
+        assert_eq!(log.calls(), expected, "{state}");
         assert!(!path.exists(), "{state}");
     }
 }

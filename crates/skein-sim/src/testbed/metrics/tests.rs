@@ -3,8 +3,6 @@
 
 //! Tests of the sampling, on a paused clock with fake nodes.
 
-use std::sync::{Arc, Mutex, PoisonError};
-
 use skein_common::identity::MacRole;
 use skein_common::testing::{node_id, secs};
 
@@ -30,7 +28,6 @@ struct FakeStates {
     script: Script,
     start: Instant,
     refuses: Option<NodeId>,
-    opened: Arc<Mutex<Vec<NodeId>>>,
 }
 
 #[derive(Debug)]
@@ -44,10 +41,6 @@ impl NodeStates for FakeStates {
     type State = FakeState;
 
     fn open(&self, node: NodeId) -> impl Future<Output = Result<FakeState, PortError>> + Send {
-        self.opened
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(node);
         future::ready(if self.refuses == Some(node) {
             Err(PortError::NoReply)
         } else {
@@ -184,7 +177,6 @@ async fn watch_for(
         script,
         start,
         refuses,
-        opened: Arc::default(),
     };
     let ended = tokio::select! {
         error = watch(nodes, &states, &rows, start) => Some(error),

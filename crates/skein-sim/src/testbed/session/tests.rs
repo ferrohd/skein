@@ -17,7 +17,7 @@ use tracing::warn;
 use super::*;
 use crate::testbed::fakes::{
     Call, CallLog, FakeContainers, FakeLinks, FakeMedium, FakeNamespaces, FakeRadar, FakeRadios,
-    FakeRecorder, Rule, event_log, logged, ports, run,
+    FakeRecorder, Fakes, Rule, event_log, logged, ports, run, walker,
 };
 use crate::testbed::netns::{NetnsFd, Placed, PlacedVeth};
 use crate::testbed::plan::{LinkState, Netns, Radio, VethEnd};
@@ -27,6 +27,90 @@ const MINUTE: Duration = Duration::from_secs(60);
 
 fn plan() -> Plan {
     Plan::of_nodes([(node_id(3), Some(EudLink::Attached))])
+}
+
+/// A [`drive`] of a plan under a fake lock, into an event log whose rows go nowhere: on the fake
+/// ports, recorded by the fake recorder, for a minute and without a stop, unless a test says
+/// otherwise. [`Self::run`] drives it.
+#[must_use = "a drive does nothing until run"]
+struct Drive<'a, P: PortSet = Fakes, T = FakeRecorder, S = future::Pending<()>> {
+    plan: &'a Plan,
+    ports: Ports<P>,
+    recorder: T,
+    duration: Duration,
+    stop: S,
+}
+
+impl<'a> Drive<'a> {
+    /// A drive of `plan` on fakes whose calls go into `log`.
+    fn new(plan: &'a Plan, log: &CallLog) -> Self {
+        Self {
+            plan,
+            ports: ports(log),
+            recorder: FakeRecorder::new(log),
+            duration: MINUTE,
+            stop: future::pending(),
+        }
+    }
+}
+
+impl<'a, P: PortSet, T, S> Drive<'a, P, T, S> {
+    /// The same, on `ports`.
+    fn ports<Q: PortSet>(self, ports: Ports<Q>) -> Drive<'a, Q, T, S> {
+        Drive {
+            plan: self.plan,
+            ports,
+            recorder: self.recorder,
+            duration: self.duration,
+            stop: self.stop,
+        }
+    }
+
+    /// The same, recorded by `recorder`.
+    fn recorder<U>(self, recorder: U) -> Drive<'a, P, U, S> {
+        Drive {
+            plan: self.plan,
+            ports: self.ports,
+            recorder,
+            duration: self.duration,
+            stop: self.stop,
+        }
+    }
+
+    /// The same, for `duration`.
+    fn duration(self, duration: Duration) -> Self {
+        Self { duration, ..self }
+    }
+
+    /// The same, stopped once `stop` completes.
+    fn stop<F>(self, stop: F) -> Drive<'a, P, T, F> {
+        Drive {
+            plan: self.plan,
+            ports: self.ports,
+            recorder: self.recorder,
+            duration: self.duration,
+            stop,
+        }
+    }
+
+    /// Drives the plan; the event log's reader is spawned on the runtime that polls it.
+    async fn run(self) -> Result<Ending, RunError>
+    where
+        T: Recorder,
+        S: Future<Output = ()>,
+    {
+        let lock = RunLock::fake();
+        drive(
+            &lock,
+            self.plan,
+            self.ports,
+            self.recorder,
+            event_log(),
+            self.duration,
+            self.stop,
+        )
+        .await
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -105,29 +189,14 @@ async fn the_hold_ends_when_the_links_cannot_follow() {
 
 /// Node 1 stands still, node 9 walks around it at 30–60 km/h without pauses.
 fn walking() -> Plan {
-    let run = run(
-        "[[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
-         [[nodes]]\nid = 9\ntrajectory = { kind = \"random_waypoint\", pos = [50.0, 0.0], \
-         height_m = 1.5, area = { min = [0.0, 0.0], max = [400.0, 400.0] }, \
-         speed_kmh = [30.0, 60.0], pause_s = [0.0, 0.0] }\n",
-    );
+    let run = run(&[static_node(1, 0.0), walker(9)].concat());
     Plan::of_run(&run, &ImageConfig::reference())
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_run_keeps_the_links_following_the_nodes_once_the_containers_booted() {
     let log = CallLog::default();
-    let ended = drive(
-        &RunLock::fake(),
-        &walking(),
-        ports(&log),
-        FakeRecorder::new(&log),
-        event_log(),
-        MINUTE,
-        future::pending(),
-    )
-    .await
-    .expect("run");
+    let ended = Drive::new(&walking(), &log).run().await.expect("run");
     assert_eq!(ended, Ending::Elapsed);
     let calls = log.calls();
     let sets: Vec<usize> = calls
@@ -155,16 +224,7 @@ async fn a_run_whose_links_cannot_follow_fails_and_removes_its_testbed() {
         medium: fakes.medium.refusing_sets_after(1),
         ..fakes
     };
-    let result = drive(
-        &RunLock::fake(),
-        &walking(),
-        refusing,
-        FakeRecorder::new(&log),
-        event_log(),
-        MINUTE,
-        future::pending(),
-    )
-    .await;
+    let result = Drive::new(&walking(), &log).ports(refusing).run().await;
     let Err(RunError::Play {
         source,
         teardown: None,
@@ -197,17 +257,7 @@ async fn a_run_plays_its_events_once_the_containers_booted() {
          [[events]]\nat_s = 7\nkind = \"link_cut\"\nnodes = [1, 4]\n",
     );
     let log = CallLog::default();
-    let ended = drive(
-        &RunLock::fake(),
-        &plan,
-        ports(&log),
-        FakeRecorder::new(&log),
-        event_log(),
-        MINUTE,
-        future::pending(),
-    )
-    .await
-    .expect("run");
+    let ended = Drive::new(&plan, &log).run().await.expect("run");
     assert_eq!(ended, Ending::Elapsed);
     let calls = log.calls();
     let booted = calls
@@ -237,17 +287,7 @@ async fn a_run_plays_its_events_once_the_containers_booted() {
 async fn the_traffic_starts_at_t_0_and_stops_at_the_end_before_the_testbed_is_removed() {
     let log = CallLog::default();
     let start = Instant::now();
-    drive(
-        &RunLock::fake(),
-        &plan(),
-        ports(&log),
-        FakeRecorder::new(&log),
-        event_log(),
-        MINUTE,
-        future::pending(),
-    )
-    .await
-    .expect("run");
+    Drive::new(&plan(), &log).run().await.expect("run");
     let calls = log.timed_calls();
     let at = |wanted: Call| {
         calls
@@ -270,17 +310,7 @@ async fn the_traffic_starts_at_t_0_and_stops_at_the_end_before_the_testbed_is_re
 async fn a_recorder_slow_to_start_does_not_lengthen_the_hold() {
     let log = CallLog::with([Rule::lasting(Call::StartRecording, Duration::from_secs(5))]);
     let start = Instant::now();
-    let ended = drive(
-        &RunLock::fake(),
-        &plan(),
-        ports(&log),
-        FakeRecorder::new(&log),
-        event_log(),
-        MINUTE,
-        future::pending(),
-    )
-    .await
-    .expect("run");
+    let ended = Drive::new(&plan(), &log).run().await.expect("run");
     assert_eq!(ended, Ending::Elapsed);
     let calls = log.timed_calls();
     let stopped = calls
@@ -311,16 +341,7 @@ async fn a_run_whose_traffic_fails_ends_with_it_and_stops_it_before_removing_its
     let log = CallLog::default();
     let start = Instant::now();
     let traffic = FakeRecorder::new(&log).failing_after(Duration::from_secs(6));
-    let result = drive(
-        &RunLock::fake(),
-        &plan(),
-        ports(&log),
-        traffic,
-        event_log(),
-        MINUTE,
-        future::pending(),
-    )
-    .await;
+    let result = Drive::new(&plan(), &log).recorder(traffic).run().await;
     let Err(error @ RunError::Play { teardown: None, .. }) = result else {
         panic!("{result:?}");
     };
@@ -339,16 +360,7 @@ async fn a_run_whose_traffic_fails_ends_with_it_and_stops_it_before_removing_its
 async fn a_run_whose_traffic_cannot_start_removes_its_testbed_at_once() {
     let log = CallLog::with([Rule::fail(Call::StartRecording)]);
     let start = Instant::now();
-    let result = drive(
-        &RunLock::fake(),
-        &plan(),
-        ports(&log),
-        FakeRecorder::new(&log),
-        event_log(),
-        MINUTE,
-        future::pending(),
-    )
-    .await;
+    let result = Drive::new(&plan(), &log).run().await;
     let Err(error @ RunError::Play { teardown: None, .. }) = result else {
         panic!("{result:?}");
     };
@@ -368,16 +380,7 @@ async fn a_run_whose_event_fails_ends_with_it_and_removes_its_testbed() {
     let radar = Call::SimulateRadar(Radio::new(node_id(4), Band::Mesh5));
     let log = CallLog::with([Rule::fail(radar)]);
     let start = Instant::now();
-    let result = drive(
-        &RunLock::fake(),
-        &plan,
-        ports(&log),
-        FakeRecorder::new(&log),
-        event_log(),
-        MINUTE,
-        future::pending(),
-    )
-    .await;
+    let result = Drive::new(&plan, &log).run().await;
     let Err(error @ RunError::Play { teardown: None, .. }) = result else {
         panic!("{result:?}");
     };
@@ -397,17 +400,7 @@ async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
         CallLog::with([
             Rule::lasting(Call::BootContainer(node_id(4)), Duration::from_secs(3600)).nth(2),
         ]);
-    let ended = drive(
-        &RunLock::fake(),
-        &plan,
-        ports(&log),
-        FakeRecorder::new(&log),
-        event_log(),
-        MINUTE,
-        future::pending(),
-    )
-    .await
-    .expect("run");
+    let ended = Drive::new(&plan, &log).run().await.expect("run");
     assert_eq!(ended, Ending::Elapsed);
     let calls = log.calls();
     let boot = calls
@@ -444,17 +437,11 @@ async fn a_link_cut_at_t_0_is_cut_in_the_links_set_before_the_boot() {
     let log = CallLog::default();
     let ports = ports(&log);
     let medium = ports.medium.clone();
-    drive(
-        &RunLock::fake(),
-        &plan,
-        ports,
-        FakeRecorder::new(&log),
-        event_log(),
-        MINUTE,
-        future::pending(),
-    )
-    .await
-    .expect("run");
+    Drive::new(&plan, &log)
+        .ports(ports)
+        .run()
+        .await
+        .expect("run");
     // The four directions, both bands, set once, before the boot; the cue at t = 0 finds
     // nothing left to set.
     let updates = medium.updates();
@@ -481,17 +468,11 @@ async fn a_run_removes_its_testbed_however_the_hold_ends() {
                 None => future::pending().await,
             }
         };
-        let ended = drive(
-            &RunLock::fake(),
-            &plan(),
-            ports(&log),
-            FakeRecorder::new(&log),
-            event_log(),
-            MINUTE,
-            stop,
-        )
-        .await
-        .expect("run");
+        let ended = Drive::new(&plan(), &log)
+            .stop(stop)
+            .run()
+            .await
+            .expect("run");
         assert_eq!(ended, ending);
         assert_eq!(log.calls().last(), Some(&Call::StopMedium));
     }
@@ -508,10 +489,9 @@ async fn a_run_whose_medium_stops_fails_and_removes_its_testbed() {
         future::pending::<()>().await;
     };
     let start = Instant::now();
-    let (lock, plan) = (RunLock::fake(), plan());
+    let plan = plan();
     let result = tokio::select! {
-        result = drive(&lock, &plan, ports, FakeRecorder::new(&log),
-        event_log(), MINUTE, future::pending()) => result,
+        result = Drive::new(&plan, &log).ports(ports).run() => result,
         () = medium_dies => unreachable!("stops the medium, then waits forever"),
     };
     assert!(
@@ -543,16 +523,7 @@ async fn a_run_whose_node_cannot_boot_again_fails_and_removes_its_testbed() {
     // The setup's boot of node 4 goes; the one after its crash fails.
     let log = CallLog::with([Rule::fail(Call::BootContainer(node)).nth(2)]);
     let start = Instant::now();
-    let result = drive(
-        &RunLock::fake(),
-        &plan,
-        ports(&log),
-        FakeRecorder::new(&log),
-        event_log(),
-        MINUTE,
-        future::pending(),
-    )
-    .await;
+    let result = Drive::new(&plan, &log).run().await;
     let Err(error @ RunError::Play { teardown: None, .. }) = result else {
         panic!("{result:?}");
     };
@@ -574,16 +545,7 @@ async fn a_testbed_that_cannot_be_built_is_not_held() {
     ] {
         let log = CallLog::with([Rule::fail(failing)]);
         let start = Instant::now();
-        let result = drive(
-            &RunLock::fake(),
-            &plan(),
-            ports(&log),
-            FakeRecorder::new(&log),
-            event_log(),
-            MINUTE,
-            future::pending(),
-        )
-        .await;
+        let result = Drive::new(&plan(), &log).run().await;
         assert!(
             matches!(result, Err(RunError::Setup(_))),
             "{failing:?}: {result:?}"
@@ -675,21 +637,10 @@ fn what_a_port_logs_names_the_phase_the_node_or_the_event_and_the_step() {
         .build()
         .expect("runtime");
     let lines = logged(|| {
-        let run = async {
-            let ten_seconds = Duration::from_secs(10);
-            let recorder = FakeRecorder::new(&log);
-            let stop = future::pending();
-            drive(
-                &RunLock::fake(),
-                &plan,
-                warning,
-                recorder,
-                event_log(),
-                ten_seconds,
-                stop,
-            )
-            .await
-        };
+        let run = Drive::new(&plan, &log)
+            .ports(warning)
+            .duration(Duration::from_secs(10))
+            .run();
         assert_eq!(runtime.block_on(run).expect("run"), Ending::Elapsed);
     });
     for context in [

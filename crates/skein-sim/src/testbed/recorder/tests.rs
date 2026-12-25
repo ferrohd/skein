@@ -4,26 +4,15 @@
 //! Tests of recorders, together and on their threads.
 
 use std::pin::pin;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::*;
 use crate::testbed::csv::{self, FileSpec};
-use crate::testbed::fakes;
+use crate::testbed::fakes::{self, Transcript};
 use crate::testbed::traffic::TrafficError;
 
 /// What a test recorder did, in order, by name.
-type Log = Arc<Mutex<Vec<String>>>;
-
-fn logged(log: &Log) -> Vec<String> {
-    log.lock().unwrap_or_else(PoisonError::into_inner).clone()
-}
-
-fn note(log: &Log, what: String) {
-    log.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(what);
-}
+type Log = Transcript<String>;
 
 fn failure() -> PlayError {
     PlayError::Traffic(TrafficError::WriterGone)
@@ -56,7 +45,7 @@ impl Recorder for Test {
     type Recording = Self;
 
     fn start(&mut self, _: Instant) -> impl Future<Output = Result<Self, PlayError>> + Send {
-        note(&self.log, format!("start {}", self.name));
+        self.log.record(format!("start {}", self.name));
         future::ready(if self.refuses_start {
             Err(failure())
         } else {
@@ -70,7 +59,7 @@ impl Recording for Test {
         match self.fails_after {
             Some(after) => {
                 tokio::time::sleep(after).await;
-                note(&self.log, format!("{} failed", self.name));
+                self.log.record(format!("{} failed", self.name));
                 failure()
             }
             None => future::pending().await,
@@ -78,7 +67,7 @@ impl Recording for Test {
     }
 
     fn stop(self) -> impl Future<Output = Result<(), PlayError>> + Send {
-        note(&self.log, format!("stop {}", self.name));
+        self.log.record(format!("stop {}", self.name));
         future::ready(if self.refuses_stop {
             Err(failure())
         } else {
@@ -93,7 +82,7 @@ async fn two_recorders_start_in_order_and_the_first_stops_again_if_the_second_ca
     let mut both = (Test::new("a", &log), Test::new("b", &log));
     let recording = both.start(Instant::now()).await.expect("started");
     recording.stop().await.expect("stopped");
-    assert_eq!(logged(&log), ["start a", "start b", "stop a", "stop b"]);
+    assert_eq!(log.calls(), ["start a", "start b", "stop a", "stop b"]);
 
     let log = Log::default();
     let mut second = Test::new("b", &log);
@@ -101,7 +90,7 @@ async fn two_recorders_start_in_order_and_the_first_stops_again_if_the_second_ca
     let mut both = (Test::new("a", &log), second);
     let refused = both.start(Instant::now()).await;
     assert!(matches!(refused, Err(PlayError::Traffic(_))), "{refused:?}");
-    assert_eq!(logged(&log), ["start a", "start b", "stop a"]);
+    assert_eq!(log.calls(), ["start a", "start b", "stop a"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -121,7 +110,7 @@ async fn two_recordings_fail_when_either_fails_and_both_stop_whatever_either_doe
     let stopped = both.stop().await;
     assert!(stopped.is_err(), "the first's refusal is reported");
     assert_eq!(
-        logged(&log),
+        log.calls(),
         ["start a", "start b", "b failed", "stop a", "stop b"]
     );
 }

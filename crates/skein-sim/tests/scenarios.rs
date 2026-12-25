@@ -21,6 +21,10 @@ use skein_sim::testbed::{LinkState, Netns, NodeBed};
 use skein_sim_model::examples;
 use skein_sim_model::scenario::Scenario;
 
+use self::common::{Outcome, fresh, skein_sim};
+
+mod common;
+
 fn example(name: &str) -> PathBuf {
     examples::dir().join(format!("{name}.toml"))
 }
@@ -29,10 +33,7 @@ fn example(name: &str) -> PathBuf {
 /// directory whose `etc/skein` holds `defaults_toml` and `skein-common`'s `profiles.json`, and
 /// the link to it, which simhost's other paths go with.
 fn node_system(test_name: &str, defaults_toml: &str) -> Paths {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test_name);
-    if dir.exists() {
-        fs::remove_dir_all(&dir).expect("an earlier run's directory");
-    }
+    let dir = fresh(test_name);
     let config = dir.join("nixos-system/etc/skein");
     fs::create_dir_all(&config).expect("test node system");
     fs::write(config.join("defaults.toml"), defaults_toml).expect("defaults.toml");
@@ -47,9 +48,7 @@ fn node_system(test_name: &str, defaults_toml: &str) -> Paths {
 
 /// A scenario file in a fresh directory of the target's temporary directory.
 fn scenario_file(test_name: &str, text: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test_name);
-    fs::create_dir_all(&dir).expect("test directory");
-    let path = dir.join("scenario.toml");
+    let path = fresh(test_name).join("scenario.toml");
     fs::write(&path, text).expect("test scenario");
     path
 }
@@ -151,46 +150,44 @@ fn check_ends_quietly_when_its_reader_stops_early() {
 
 #[test]
 fn check_prints_the_run_or_the_problems_and_exits_accordingly() {
-    let check = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
-            .arg("check")
-            .args(args)
-            .output()
-            .expect("skein-sim runs");
-        (
-            out.status.code(),
-            String::from_utf8(out.stdout).expect("UTF-8"),
-            String::from_utf8(out.stderr).expect("UTF-8"),
-        )
-    };
+    let check = |args: &[&str]| skein_sim(["check"].iter().chain(args));
     let chain = example("chain");
     let chain = chain.to_str().expect("UTF-8 path");
 
-    let (code, out, err) = check(&[chain, "--nodes", "3"]);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
-    let lines: Vec<&str> = out.lines().collect();
+    let Outcome {
+        code,
+        stdout,
+        stderr,
+    } = check(&[chain, "--nodes", "3"]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.first(), Some(&"chain: 3 nodes, 300 s, seed 7"));
-    assert_eq!(lines.len(), 4, "{out}");
+    assert_eq!(lines.len(), 4, "{stdout}");
     assert!(
         lines[3].contains("group 1 #2") && lines[3].contains("(300, 0)"),
-        "{out}"
+        "{stdout}"
     );
 
     let config = fixtures::dir().to_str().expect("UTF-8");
-    let (code, out, _) = check(&[chain, "--node-config", config]);
+    let Outcome { code, stdout, .. } = check(&[chain, "--node-config", config]);
     assert_eq!(code, Some(0));
     assert!(
-        out.lines()
+        stdout
+            .lines()
             .skip(1)
             .all(|l| l.contains("mesh24 run") && l.contains("mesh5 run")),
-        "{out}"
+        "{stdout}"
     );
 
     let failover = example("gateway-failover");
     let failover = failover.to_str().expect("UTF-8 path");
-    let (code, out, err) = check(&[failover]);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
-    let lines: Vec<&str> = out.lines().collect();
+    let Outcome {
+        code,
+        stdout,
+        stderr,
+    } = check(&[failover]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(
         lines.get(4..),
         Some(
@@ -207,19 +204,19 @@ fn check_prints_the_run_or_the_problems_and_exits_accordingly() {
                 "  video-subscribe-4: video_subscribe: node 7 watches node 4",
             ][..]
         ),
-        "{out}"
+        "{stdout}"
     );
 
-    let (code, _, err) = check(&[failover, "--nodes", "5"]);
+    let Outcome { code, stderr, .. } = check(&[failover, "--nodes", "5"]);
     assert_eq!(code, Some(2), "an error (ADR-127)");
-    assert!(err.contains("has no [[groups]]"), "{err}");
+    assert!(stderr.contains("has no [[groups]]"), "{stderr}");
 
     let bad = scenario_file("check-bad", "name = \"x\"\nduration_s = 0\nseed = 0\n");
-    let (code, _, err) = check(&[bad.to_str().expect("UTF-8")]);
+    let Outcome { code, stderr, .. } = check(&[bad.to_str().expect("UTF-8")]);
     assert_eq!(code, Some(2), "an error (ADR-127)");
     assert!(
-        err.starts_with(&format!("{}:2:14:", bad.display())),
-        "{err}"
+        stderr.starts_with(&format!("{}:2:14:", bad.display())),
+        "{stderr}"
     );
 }
 
@@ -235,19 +232,12 @@ fn check_prints_every_link_with_the_references_budget() {
          [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
          [[nodes]]\nid = 4\ntrajectory = { kind = \"static\", pos = [150.0, 0.0], height_m = 1.5 }\n",
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
-        .args([
-            "check",
-            path.to_str().expect("UTF-8"),
-            "--links",
-            "--node-config",
-        ])
-        .arg(fixtures::dir())
-        .output()
-        .expect("skein-sim runs");
-    assert_eq!(out.status.code(), Some(0));
-    let out = String::from_utf8(out.stdout).expect("UTF-8");
-    let links: Vec<(String, String)> = out
+    let path = path.to_str().expect("UTF-8");
+    let config = fixtures::dir().to_str().expect("UTF-8");
+    let Outcome { code, stdout, .. } =
+        skein_sim(["check", path, "--links", "--node-config", config]);
+    assert_eq!(code, Some(0));
+    let links: Vec<(String, String)> = stdout
         .lines()
         .skip_while(|line| !line.starts_with("links at t = 0"))
         .skip(1)
@@ -268,15 +258,12 @@ fn check_prints_every_link_with_the_references_budget() {
             expect("mesh5 1->4", "-2 dB"),
             expect("mesh5 4->1", "-2 dB"),
         ],
-        "{out}"
+        "{stdout}"
     );
 
     // Without the node image's configuration there is no TX power to compute.
-    let refused = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
-        .args(["check", path.to_str().expect("UTF-8"), "--links"])
-        .output()
-        .expect("skein-sim runs");
-    assert_eq!(refused.status.code(), Some(2), "a usage error");
+    let refused = skein_sim(["check", path, "--links"]);
+    assert_eq!(refused.code, Some(2), "a usage error");
 }
 
 #[test]
@@ -294,17 +281,20 @@ fn check_shows_what_the_events_in_force_do_to_each_link() {
          interference_dbm = -91\nduration_s = 10\n\
          [[events]]\nat_s = 20\nkind = \"link_cut\"\nnodes = [4, 1]\nband = \"mesh5\"\n",
     );
+    let path = path.to_str().expect("UTF-8");
+    let config = fixtures::dir().to_str().expect("UTF-8");
     let links_at = |at: &str| -> Vec<String> {
-        let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
-            .arg("check")
-            .arg(&path)
-            .args(["--links", "--at", at, "--node-config"])
-            .arg(fixtures::dir())
-            .output()
-            .expect("skein-sim runs");
-        assert_eq!(out.status.code(), Some(0));
-        String::from_utf8(out.stdout)
-            .expect("UTF-8")
+        let Outcome { code, stdout, .. } = skein_sim([
+            "check",
+            path,
+            "--links",
+            "--at",
+            at,
+            "--node-config",
+            config,
+        ]);
+        assert_eq!(code, Some(0));
+        stdout
             .lines()
             .skip_while(|line| !line.starts_with("links at t ="))
             .skip(1)
@@ -353,19 +343,13 @@ fn check_places_a_route_node_where_its_track_is_at_the_time_asked() {
     // gateway-failover: node 4 leaves node 1's site (0, 0) at 60 km/h on routes/convoy.geojson and
     // stops 82.98 s later 1128 m east and 800 m north (GeographicLib), 505 m from node 7.
     let failover = example("gateway-failover");
+    let failover = failover.to_str().expect("UTF-8 path");
+    let config = fixtures::dir().to_str().expect("UTF-8");
     let check = |extra: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
-            .arg("check")
-            .arg(&failover)
-            .arg("--node-config")
-            .arg(fixtures::dir())
-            .args(extra)
-            .output()
-            .expect("skein-sim runs");
-        (
-            out.status.code(),
-            String::from_utf8(out.stdout).expect("UTF-8"),
-            String::from_utf8(out.stderr).expect("UTF-8"),
+        skein_sim(
+            ["check", failover, "--node-config", config]
+                .iter()
+                .chain(extra),
         )
     };
     // One direction's SNR on mesh24, from the line "  mesh24    1 -> 4    -52.31 dBm   39 dB".
@@ -379,9 +363,13 @@ fn check_places_a_route_node_where_its_track_is_at_the_time_asked() {
         fields[fields.len() - 2].parse().expect("whole dB")
     };
 
-    let (code, out, err) = check(&[]);
-    assert_eq!((code, err.as_str()), (Some(0), ""));
-    let route = out
+    let Outcome {
+        code,
+        stdout,
+        stderr,
+    } = check(&[]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let route = stdout
         .lines()
         .find(|l| l.contains("route "))
         .expect("node 4's line");
@@ -392,10 +380,16 @@ fn check_places_a_route_node_where_its_track_is_at_the_time_asked() {
         "{route}"
     );
 
-    let (code, start, _) = check(&["--links"]);
+    let Outcome {
+        code,
+        stdout: start,
+        ..
+    } = check(&["--links"]);
     assert_eq!(code, Some(0));
     assert!(start.contains("links at t = 0 s"), "{start}");
-    let (code, end, _) = check(&["--links", "--at", "90"]);
+    let Outcome {
+        code, stdout: end, ..
+    } = check(&["--links", "--at", "90"]);
     assert_eq!(code, Some(0));
     assert!(end.contains("links at t = 90 s"), "{end}");
     assert!(
@@ -409,30 +403,26 @@ fn check_places_a_route_node_where_its_track_is_at_the_time_asked() {
         "nodes 1 and 7 stand still"
     );
 
-    let (code, _, err) = check(&["--links", "--at", "601"]);
+    let Outcome { code, stderr, .. } = check(&["--links", "--at", "601"]);
     assert_eq!(code, Some(2), "an error (ADR-127)");
     assert!(
-        err.contains("--at 601 s is after the end of the run (600 s)"),
-        "{err}"
+        stderr.contains("--at 601 s is after the end of the run (600 s)"),
+        "{stderr}"
     );
-    let (code, _, _) = check(&["--at", "60"]);
+    let Outcome { code, .. } = check(&["--at", "60"]);
     assert_eq!(code, Some(2), "--at without --links is a usage error");
 }
 
 #[test]
 fn check_describes_walkers_and_their_links_change_as_they_walk() {
     let walk = example("walk");
+    let walk = walk.to_str().expect("UTF-8 path");
+    let config = fixtures::dir().to_str().expect("UTF-8");
     let check = |extra: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_skein-sim"))
-            .arg("check")
-            .arg(&walk)
-            .args(["--nodes", "5", "--node-config"])
-            .arg(fixtures::dir())
-            .args(extra)
-            .output()
-            .expect("skein-sim runs");
-        assert_eq!(out.status.code(), Some(0), "{out:?}");
-        String::from_utf8(out.stdout).expect("UTF-8")
+        let args = ["check", walk, "--nodes", "5", "--node-config", config];
+        let outcome = skein_sim(args.iter().chain(extra));
+        assert_eq!(outcome.code, Some(0), "{outcome:?}");
+        outcome.stdout
     };
     let out = check(&[]);
     let nodes: Vec<&str> = out.lines().collect();

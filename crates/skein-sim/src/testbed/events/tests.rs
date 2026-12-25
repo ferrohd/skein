@@ -5,7 +5,6 @@
 //! and what it acts on, and the failures that end it.
 
 use std::collections::BTreeMap;
-use std::io;
 use std::pin::pin;
 
 use futures::FutureExt as _;
@@ -22,44 +21,11 @@ use crate::testbed::csv::Message;
 use crate::testbed::fakes::{
     Call, CallLog, FakePorts, FakePrepared, FakeStarted, Fakes, Rule, ports, run, walker,
 };
+use crate::testbed::lifecycle::Ports;
 use crate::testbed::plan::{LinkState, Netns, Plan};
 use crate::testbed::ports::Medium as _;
 use crate::testbed::wmediumd::WmediumdConfig;
 use crate::testbed::wserver::SnrUpdate;
-
-/// An air that records each set with the run's time it came at, or refuses every set.
-#[derive(Debug)]
-struct RecordingAir {
-    start: Instant,
-    sets: Vec<(Duration, Vec<SnrUpdate>)>,
-    refuse: bool,
-}
-
-impl RecordingAir {
-    fn new(start: Instant) -> Self {
-        Self {
-            start,
-            sets: Vec::new(),
-            refuse: false,
-        }
-    }
-}
-
-impl Air for RecordingAir {
-    fn set(
-        &mut self,
-        updates: &[SnrUpdate],
-    ) -> impl std::future::Future<Output = Result<(), PortError>> + Send {
-        let result = if self.refuse {
-            Err(PortError::Refused(io::Error::other("refused")))
-        } else {
-            let t = Instant::now().saturating_duration_since(self.start);
-            self.sets.push((t, updates.to_vec()));
-            Ok(())
-        };
-        std::future::ready(result)
-    }
-}
 
 /// What a play of `run` acts on, as its setup leaves it: fakes whose calls go into a log, every
 /// node's container prepared, its namespaces made.
@@ -95,6 +61,17 @@ impl Bench {
     fn without(mut self, netns: Netns) -> Self {
         self.namespaces.retain(|made| made.netns() != netns);
         self
+    }
+
+    /// The same, whose medium refuses every set.
+    fn refusing_sets(self) -> Self {
+        Self {
+            ports: Ports {
+                medium: self.ports.medium.refusing_sets_after(0),
+                ..self.ports
+            },
+            ..self
+        }
     }
 
     /// The medium, started: it records each set as a call.
@@ -141,31 +118,22 @@ fn logged(mut rows: mpsc::Receiver<Message<EventRow>>) -> Vec<EventRow> {
     logged
 }
 
-/// Plays `run` from now for `seconds`, with fakes whose calls go into `log`; returns the air and
-/// the rows.
-async fn play_for(run: &Run, log: &CallLog, seconds: u64) -> (RecordingAir, Vec<EventRow>) {
-    let start = Instant::now();
-    let mut links = LinkUpdates::new(plan(run));
-    links.changes_at(Duration::ZERO);
-    let mut air = RecordingAir::new(start);
-    let mut bench = Bench::new(run, log);
-    let targets = bench.targets();
-    let (mut events, rows) = EventLog::channel();
-    tokio::select! {
-        result = play(&mut air, &mut links, run.events(), targets, &mut events, start) => {
-            panic!("the play ended: {result:?}");
-        }
-        () = tokio::time::sleep(Duration::from_secs(seconds)) => {}
-    }
-    (air, logged(rows))
+/// Each set a medium took, at the run's time it came.
+type Sets = Vec<(Duration, Vec<SnrUpdate>)>;
+
+/// Plays `run` from now for `seconds`, with fakes whose calls go into `log`, on the fake medium;
+/// returns the sets it took and the rows.
+async fn play_for(run: &Run, log: &CallLog, seconds: u64) -> (Sets, Vec<EventRow>) {
+    let (_, rows, sets) = play_on_the_medium(run, log, seconds).await;
+    (sets, rows)
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_links_follow_a_walker_every_tenth_of_a_second() {
     let run = run(&[static_node(1, 0.0), walker(9)].concat());
-    let (air, _) = play_for(&run, &CallLog::default(), 30).await;
-    assert!(!air.sets.is_empty(), "the walker's links changed in 30 s");
-    for (t, updates) in &air.sets {
+    let (sets, _) = play_for(&run, &CallLog::default(), 30).await;
+    assert!(!sets.is_empty(), "the walker's links changed in 30 s");
+    for (t, updates) in &sets {
         assert!(!updates.is_empty(), "only changes are sent");
         assert_eq!(t.as_millis() % 100, 0, "on a tick: {t:?}");
         assert!(*t >= UPDATE_PERIOD, "t = 0 was set before the boot");
@@ -175,8 +143,8 @@ async fn the_links_follow_a_walker_every_tenth_of_a_second() {
 #[tokio::test(start_paused = true)]
 async fn a_still_run_without_events_sends_nothing_after_t_0() {
     let run = run(&[static_node(1, 0.0), static_node(4, 150.0)].concat());
-    let (air, rows) = play_for(&run, &CallLog::default(), 60).await;
-    assert_eq!(air.sets, []);
+    let (sets, rows) = play_for(&run, &CallLog::default(), 60).await;
+    assert_eq!(sets, []);
     assert_eq!(rows, []);
 }
 
@@ -196,9 +164,8 @@ async fn each_link_event_sets_its_links_at_its_own_time_and_a_jammer_also_at_its
         events.to_owned(),
     ]
     .concat());
-    let (air, rows) = play_for(&run, &CallLog::default(), 10).await;
-    let times: Vec<(u128, usize)> = air
-        .sets
+    let (sets, rows) = play_for(&run, &CallLog::default(), 10).await;
+    let times: Vec<(u128, usize)> = sets
         .iter()
         .map(|(t, updates)| (t.as_millis(), updates.len()))
         .collect();
@@ -211,7 +178,7 @@ async fn each_link_event_sets_its_links_at_its_own_time_and_a_jammer_also_at_its
     // What was sent is always the plan's table at that time.
     let plan = plan(&run);
     let mut held: BTreeMap<(MacAddress, MacAddress), i32> = expected(&plan.at(Duration::ZERO));
-    for (t, updates) in &air.sets {
+    for (t, updates) in &sets {
         apply(&mut held, updates);
         assert_eq!(held, expected(&plan.at(*t)), "{t:?}");
     }
@@ -263,10 +230,9 @@ async fn a_link_event_without_a_band_acts_on_the_bands_both_nodes_run() {
         events.to_owned(),
     ]
     .concat());
-    let (air, rows) = play_for(&run, &CallLog::default(), 5).await;
+    let (sets, rows) = play_for(&run, &CallLog::default(), 5).await;
     let mesh24 = |n: u8| Radio::new(node_id(n), Band::Mesh24).address();
-    let sets: Vec<(u128, Vec<(MacAddress, MacAddress)>)> = air
-        .sets
+    let sets: Vec<(u128, Vec<(MacAddress, MacAddress)>)> = sets
         .iter()
         .map(|(t, updates)| {
             let ends = updates.iter().map(|u| (u.from, u.to)).collect();
@@ -310,8 +276,10 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
     let start = Instant::now();
     let mut links = LinkUpdates::new(plan(&run));
     links.changes_at(Duration::ZERO);
-    let mut air = RecordingAir::new(start);
     let mut bench = Bench::new(&run, &log);
+    let mut air = bench.medium();
+    // The play's calls come after the medium's start.
+    let started = log.calls().len();
     let targets = bench.targets();
     let (mut events, rows) = EventLog::channel();
     let mut played = pin!(play(
@@ -353,14 +321,14 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
             result = &mut played => panic!("the play ended: {result:?}"),
             () = tokio::task::yield_now() => {}
         }
-        assert_eq!(log.calls(), calls, "at {until_ms} ms");
+        assert_eq!(log.calls()[started..], calls, "at {until_ms} ms");
     }
     // The uplink's event acts on nothing until S6.01.
     tokio::select! {
         result = &mut played => panic!("the play ended: {result:?}"),
         () = tokio::time::sleep(Duration::from_secs(10)) => {}
     }
-    assert_eq!(log.calls().len(), 3);
+    assert_eq!(log.calls()[started..].len(), 3);
     let rows: Vec<_> = logged(rows)
         .iter()
         .map(|row| (row.at.as_secs(), row.kind, row.node, row.band, row.detail))
@@ -377,16 +345,17 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
     );
 }
 
-/// Plays `run`'s events with the fakes in `bench` until the play fails, which it must within a
-/// minute.
-async fn failure(run: &Run, mut bench: Bench, air: &mut RecordingAir) -> PlayError {
+/// Plays `run`'s events from now with the fakes in `bench` until the play fails, which it must
+/// within a minute.
+async fn failure(run: &Run, mut bench: Bench) -> PlayError {
+    let mut air = bench.medium();
+    let start = Instant::now();
     let mut links = LinkUpdates::new(plan(run));
     links.changes_at(Duration::ZERO);
     let targets = bench.targets();
-    let start = air.start;
     let (mut events, _rows) = EventLog::channel();
     tokio::select! {
-        result = play(air, &mut links, run.events(), targets, &mut events, start) => match result {
+        result = play(&mut air, &mut links, run.events(), targets, &mut events, start) => match result {
             Err(e) => e,
             Ok(never) => match never {},
         },
@@ -404,7 +373,7 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
         Band::Mesh5,
     )))]);
     let bench = Bench::new(&still_run, &log);
-    let failed = failure(&still_run, bench, &mut RecordingAir::new(start)).await;
+    let failed = failure(&still_run, bench).await;
     assert!(
         matches!(
             &failed,
@@ -420,12 +389,8 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
     // A link event whose update is refused.
     let cut = "[[events]]\nat_s = 2\nkind = \"link_cut\"\nnodes = [1, 4]\n";
     let cut_run = run(&[static_node(1, 0.0), static_node(4, 100.0), cut.to_owned()].concat());
-    let mut refusing = RecordingAir {
-        refuse: true,
-        ..RecordingAir::new(Instant::now())
-    };
-    let bench = Bench::new(&cut_run, &CallLog::default());
-    let failed = failure(&cut_run, bench, &mut refusing).await;
+    let bench = Bench::new(&cut_run, &CallLog::default()).refusing_sets();
+    let failed = failure(&cut_run, bench).await;
     assert!(
         matches!(
             failed,
@@ -439,12 +404,8 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
 
     // A tick's update refused: a walker's links change within the first ticks.
     let walking = run(&[static_node(1, 0.0), walker(9)].concat());
-    let mut refusing = RecordingAir {
-        refuse: true,
-        ..RecordingAir::new(Instant::now())
-    };
-    let bench = Bench::new(&walking, &CallLog::default());
-    let failed = failure(&walking, bench, &mut refusing).await;
+    let bench = Bench::new(&walking, &CallLog::default()).refusing_sets();
+    let failed = failure(&walking, bench).await;
     assert!(
         matches!(failed, PlayError::Links(PortError::Refused(_))),
         "{failed:?}"
@@ -462,7 +423,7 @@ async fn an_event_on_something_the_testbed_does_not_have_ends_the_play() {
     ]
     .concat());
     let bench = Bench::new(&with_eud, &CallLog::default()).without(Netns::Eud(node_id(1)));
-    let failed = failure(&with_eud, bench, &mut RecordingAir::new(Instant::now())).await;
+    let failed = failure(&with_eud, bench).await;
     assert!(
         matches!(failed, PlayError::NotInTheTestbed(_)),
         "{failed:?}"
@@ -472,7 +433,7 @@ async fn an_event_on_something_the_testbed_does_not_have_ends_the_play() {
     let crash = "[[events]]\nat_s = 1\nkind = \"crash\"\nnode = 1\n";
     let crashing = run(&[static_node(1, 0.0), crash.to_owned()].concat());
     let bench = Bench::new(&crashing, &CallLog::default()).without(Netns::Node(node_id(1)));
-    let failed = failure(&crashing, bench, &mut RecordingAir::new(Instant::now())).await;
+    let failed = failure(&crashing, bench).await;
     assert!(
         matches!(failed, PlayError::NotInTheTestbed(_)),
         "{failed:?}"
@@ -525,9 +486,9 @@ fn power(at: u64, kind: &str, node: u8) -> String {
     format!("[[events]]\nat_s = {at}\nkind = \"{kind}\"\nnode = {node}\n")
 }
 
-/// What a play did: the calls it made, each at its run time in ms, the rows it wrote, and every
-/// update the medium took.
-type Played = (Vec<(u128, Call)>, Vec<EventRow>, Vec<SnrUpdate>);
+/// What a play did: the calls it made, each at its run time in ms, the rows it wrote, and the sets
+/// the medium took.
+type Played = (Vec<(u128, Call)>, Vec<EventRow>, Sets);
 
 /// Plays `run` from now for `seconds` with fakes whose calls go into `log`, on the fake medium;
 /// returns the calls the play made, each at its run time in ms.
@@ -551,8 +512,8 @@ async fn played_and_set(
     log: &CallLog,
     seconds: u64,
 ) -> (Vec<(u128, Call)>, Vec<SnrUpdate>) {
-    let (calls, _, updates) = play_on_the_medium(run, log, seconds).await;
-    (calls, updates)
+    let (calls, _, sets) = play_on_the_medium(run, log, seconds).await;
+    (calls, sets.into_iter().flat_map(|(_, set)| set).collect())
 }
 
 /// Plays `run` from now for `seconds` with fakes whose calls go into `log`, on the fake medium.
@@ -576,7 +537,12 @@ async fn play_on_the_medium(run: &Run, log: &CallLog, seconds: u64) -> Played {
         .iter()
         .map(|&(at, call)| (at.duration_since(start).as_millis(), call))
         .collect();
-    (calls, logged(rows), medium.updates())
+    let sets = medium
+        .sets()
+        .into_iter()
+        .map(|(at, set)| (at.duration_since(start), set))
+        .collect();
+    (calls, logged(rows), sets)
 }
 
 /// Node `n`'s radios made again in its namespace, as a power-on makes them.
@@ -917,14 +883,13 @@ fn cut_1_4() -> Vec<SnrUpdate> {
 async fn a_link_event_done_late_sets_the_links_of_the_time_it_is_done_and_no_set_goes_back() {
     // Node 9 walks all along; the cut comes at the end of the stall, before the late tick.
     let run = line(&[walker(9), STALL.to_owned(), LATE_CUT.to_owned()].concat());
-    let (air, rows) = play_for(&run, &CallLog::with([stall()]), 10).await;
+    let (sets, rows) = play_for(&run, &CallLog::with([stall()]), 10).await;
     // Neither the cut's own 5.95 s nor the late tick's 5.9 s: the walker's links where it is
     // then, and the cut kept.
-    assert_each_set_holds_the_links_of_its_time(&run, &air.sets, Duration::ZERO);
+    assert_each_set_holds_the_links_of_its_time(&run, &sets, Duration::ZERO);
     // Nothing during the stall, and at its end a single set: the cut's, with the walker's links
     // that changed since the tick of 5.8 s.
-    let stalled: Vec<(u128, &[SnrUpdate])> = air
-        .sets
+    let stalled: Vec<(u128, &[SnrUpdate])> = sets
         .iter()
         .filter(|(t, _)| (5801..=6150).contains(&t.as_millis()))
         .map(|(t, updates)| (t.as_millis(), updates.as_slice()))
@@ -978,13 +943,12 @@ async fn a_link_event_done_late_whose_links_a_node_coming_on_set_logs_none_and_t
         stall(),
         Rule::lasting(Call::BootContainer(node_id(7)), Duration::from_secs(1)),
     ]);
-    let (air, rows) = play_for(&run, &log, 10).await;
+    let (sets, rows) = play_for(&run, &log, 10).await;
     let on = ms(6150);
     // Node 7's links are cut until then, so the medium holds the plan's links from then on.
-    assert_each_set_holds_the_links_of_its_time(&run, &air.sets, on);
+    assert_each_set_holds_the_links_of_its_time(&run, &sets, on);
     // Node 7's links and the cut, which is in force then, in one set: the cut sends nothing more.
-    let at_on: Vec<&[SnrUpdate]> = air
-        .sets
+    let at_on: Vec<&[SnrUpdate]> = sets
         .iter()
         .filter(|(t, _)| *t == on)
         .map(|(_, updates)| updates.as_slice())
@@ -1042,8 +1006,8 @@ async fn a_link_event_done_late_whose_links_a_node_coming_on_set_logs_none_and_t
 async fn an_event_whose_row_cannot_be_written_ends_the_play() {
     let run = line(&power(3, "radar", 4));
     let mut bench = Bench::new(&run, &CallLog::default());
+    let mut air = bench.medium();
     let start = Instant::now();
-    let mut air = RecordingAir::new(start);
     let mut links = LinkUpdates::new(plan(&run));
     links.changes_at(Duration::ZERO);
     let (mut events, rows) = EventLog::channel();
@@ -1076,7 +1040,7 @@ async fn a_power_event_whose_job_fails_ends_the_play_with_it() {
     let log = CallLog::with([Rule::fail(Call::BootContainer(node_id(1)))]);
     let start = Instant::now();
     let bench = Bench::new(&run, &log);
-    let failed = failure(&run, bench, &mut RecordingAir::new(start)).await;
+    let failed = failure(&run, bench).await;
     assert_eq!(failed.kind(), "event-failed");
     assert_eq!(failed.to_string(), "10 s: node_up on node 1");
     assert_eq!(Instant::now() - start, Duration::from_secs(10));

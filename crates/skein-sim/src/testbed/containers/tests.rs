@@ -7,7 +7,7 @@ use skein_common::testing::node_id;
 use tempfile::TempDir;
 
 use super::*;
-use crate::testbed::fakes::{FakeUnits, UnitCall};
+use crate::testbed::fakes::{Call, CallLog, FakeUnits, Rule};
 use crate::testbed::plan::{Plan, TEST_PASSPHRASE};
 use crate::testbed::systemd::ActiveState;
 
@@ -300,26 +300,26 @@ fn the_leftovers_are_the_containers_whose_configuration_exists() {
 async fn a_container_boots_once_its_files_are_written_and_is_stopped_before_they_go() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let paths = paths(&dir);
-    let watched = [paths.config_file(node_id(7)), paths.root(node_id(7))];
-    let units = FakeUnits::new(ActiveState::Inactive, watched);
-    let containers = NodeContainers::new(units.clone(), paths.clone(), Path::new("/run/netns"));
+    let log = CallLog::default().watching([paths.config_file(node_id(7)), paths.root(node_id(7))]);
+    let units = FakeUnits::new(&log, ActiveState::Inactive);
+    let containers = NodeContainers::new(units, paths.clone(), Path::new("/run/netns"));
     let plan = Plan::of_nodes([(node_id(7), None)]);
     let container = plan.containers().next().expect("a container");
 
     let prepared = containers.prepare(container).await.expect("prepared");
-    assert_eq!(units.calls(), [], "writing its files asks systemd nothing");
+    assert_eq!(log.calls(), [], "writing its files asks systemd nothing");
     containers.boot(&prepared).await.expect("booted");
     containers.remove(prepared).await.expect("removed");
     // Booted with its files there; stopped while they are, and they go after.
     assert_eq!(
-        units.seen(),
+        log.watched_calls(),
         [
             (
-                UnitCall::Start(Unit::Container(node_id(7))),
+                Call::StartUnit(Unit::Container(node_id(7))),
                 vec![true, true]
             ),
             (
-                UnitCall::Stop(Unit::Container(node_id(7))),
+                Call::StopUnit(Unit::Container(node_id(7))),
                 vec![true, true]
             ),
         ]
@@ -331,9 +331,9 @@ async fn a_container_boots_once_its_files_are_written_and_is_stopped_before_they
 async fn a_container_that_does_not_stop_keeps_its_files_and_stays_a_leftover() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let paths = paths(&dir);
-    let units = FakeUnits::new(ActiveState::Active, [])
-        .failing([UnitCall::Stop(Unit::Container(node_id(7)))]);
-    let containers = NodeContainers::new(units.clone(), paths.clone(), Path::new("/run/netns"));
+    let log = CallLog::with([Rule::fail(Call::StopUnit(Unit::Container(node_id(7))))]);
+    let units = FakeUnits::new(&log, ActiveState::Active);
+    let containers = NodeContainers::new(units, paths.clone(), Path::new("/run/netns"));
     let plan = Plan::of_nodes([(node_id(7), None)]);
     let prepared = containers
         .prepare(plan.containers().next().expect("a container"))
@@ -353,8 +353,8 @@ async fn a_container_that_does_not_stop_keeps_its_files_and_stays_a_leftover() {
     };
     assert_eq!(again.kind(), "job-failed");
     assert_eq!(
-        units.calls(),
-        [UnitCall::Stop(Unit::Container(node_id(7))); 2],
+        log.calls(),
+        [Call::StopUnit(Unit::Container(node_id(7))); 2],
         "stopped before anything is removed"
     );
 }
@@ -364,9 +364,9 @@ async fn a_node_shuts_down_as_a_stop_and_crashes_as_a_kill_whose_restart_is_stop
  {
     let dir = tempfile::tempdir().expect("temporary directory");
     let paths = paths(&dir);
-    let watched = [paths.config_file(node_id(7)), paths.root(node_id(7))];
-    let units = FakeUnits::new(ActiveState::Active, watched);
-    let containers = NodeContainers::new(units.clone(), paths.clone(), Path::new("/run/netns"));
+    let log = CallLog::default().watching([paths.config_file(node_id(7)), paths.root(node_id(7))]);
+    let units = FakeUnits::new(&log, ActiveState::Active);
+    let containers = NodeContainers::new(units, paths.clone(), Path::new("/run/netns"));
     let plan = Plan::of_nodes([(node_id(7), None)]);
     let prepared = containers
         .prepare(plan.containers().next().expect("a container"))
@@ -382,21 +382,21 @@ async fn a_node_shuts_down_as_a_stop_and_crashes_as_a_kill_whose_restart_is_stop
     // for that boot.
     let both = vec![true, true];
     assert_eq!(
-        units.seen(),
+        log.watched_calls(),
         [
-            (UnitCall::Stop(unit), both.clone()),
-            (UnitCall::Start(unit), both.clone()),
-            (UnitCall::KillContainer(node_id(7)), both.clone()),
-            (UnitCall::Stop(unit), both.clone()),
-            (UnitCall::ResetFailed(unit), both),
+            (Call::StopUnit(unit), both.clone()),
+            (Call::StartUnit(unit), both.clone()),
+            (Call::KillContainer(node_id(7)), both.clone()),
+            (Call::StopUnit(unit), both.clone()),
+            (Call::ResetFailed(unit), both),
         ]
     );
 
     // A kill that fails stops the crash there.
-    let refusing =
-        FakeUnits::new(ActiveState::Active, []).failing([UnitCall::KillContainer(node_id(7))]);
-    let containers = NodeContainers::new(refusing.clone(), paths, Path::new("/run/netns"));
+    let refusing = CallLog::with([Rule::fail(Call::KillContainer(node_id(7)))]);
+    let units = FakeUnits::new(&refusing, ActiveState::Active);
+    let containers = NodeContainers::new(units, paths, Path::new("/run/netns"));
     let failed = containers.crash(&prepared).await;
     assert_eq!(failed.map_err(|e| e.kind()), Err("dbus"));
-    assert_eq!(refusing.calls(), [UnitCall::KillContainer(node_id(7))]);
+    assert_eq!(refusing.calls(), [Call::KillContainer(node_id(7))]);
 }

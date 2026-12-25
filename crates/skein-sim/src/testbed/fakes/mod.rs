@@ -10,7 +10,9 @@
 //! What a fake returns for a step to undo is a token of its own, which only it makes.
 //!
 //! [`Fakes`] is the port set of the fakes; [`FakeUnits`] stands for systemd under the adapters.
-//! The rest are the tests' fixtures: a run's scenario, its event log, and what it logs.
+//! A fake of a test module's own, whose calls are of a type of its own, records them into a
+//! [`Transcript`]. The rest are the tests' fixtures: a run's scenario, its event log, and what it
+//! logs.
 
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,7 +35,8 @@ pub(super) use self::namespaces::{FakeLeftoverNamespaces, FakeNamespaces};
 pub(super) use self::radar::FakeRadar;
 pub(super) use self::radios::{FAKE_CARD_MAX, FakeRadios};
 pub(super) use self::recorder::FakeRecorder;
-pub(super) use self::units::{FakeUnits, UnitCall};
+pub(crate) use self::transcript::Transcript;
+pub(super) use self::units::FakeUnits;
 
 mod call_log;
 mod containers;
@@ -43,6 +46,7 @@ mod namespaces;
 mod radar;
 mod radios;
 mod recorder;
+mod transcript;
 mod units;
 
 /// The port set of the fakes.

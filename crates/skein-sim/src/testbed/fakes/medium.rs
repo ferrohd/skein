@@ -8,6 +8,8 @@ use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use tokio::time::Instant;
+
 use super::{Call, CallLog};
 use crate::testbed::ports::{
     Air, LeftoverMedium, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError,
@@ -27,9 +29,9 @@ pub(in crate::testbed) struct FakeMedium {
 /// What the fake medium's links took, and its alarm.
 #[derive(Debug, Default)]
 struct FakeAir {
-    /// Every update it took, in order.
-    updates: Vec<SnrUpdate>,
-    /// The link sets so far.
+    /// Every set it took, in order, with the time it came.
+    taken: Vec<(Instant, Vec<SnrUpdate>)>,
+    /// The link sets so far, those it refused too.
     sets: usize,
     /// How many link sets it takes before it refuses every other, if it does.
     takes: Option<usize>,
@@ -55,7 +57,16 @@ impl FakeMedium {
 
     /// Every update its links took, in order.
     pub(in crate::testbed) fn updates(&self) -> Vec<SnrUpdate> {
-        self.air().updates.clone()
+        let air = self.air();
+        air.taken
+            .iter()
+            .flat_map(|(_, set)| set.iter().copied())
+            .collect()
+    }
+
+    /// Every set its links took, in order, with the time it came.
+    pub(in crate::testbed) fn sets(&self) -> Vec<(Instant, Vec<SnrUpdate>)> {
+        self.air().taken.clone()
     }
 
     /// The medium stops by itself, as a killed wmediumd does.
@@ -112,6 +123,7 @@ impl Air for FakeStarted {
         let air = Arc::clone(&self.air);
         let updates = updates.to_vec();
         async move {
+            let came = Instant::now();
             let made = made.await;
             let mut air = lock(&air);
             let earlier = air.sets;
@@ -122,7 +134,7 @@ impl Air for FakeStarted {
                     "wmediumd refuses the set",
                 )));
             }
-            air.updates.extend(updates);
+            air.taken.push((came, updates));
             Ok(())
         }
     }

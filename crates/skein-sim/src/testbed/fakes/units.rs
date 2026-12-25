@@ -3,7 +3,7 @@
 
 //! Fake systemd, under the medium's and the containers' adapters.
 
-use std::future::{Future, ready};
+use std::future::Future;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,55 +11,28 @@ use std::sync::{Arc, Mutex, PoisonError};
 use skein_common::identity::NodeId;
 use skein_common::name::UnknownName;
 
+use super::{Call, CallLog};
 use crate::testbed::systemd::{ActiveState, Job, JobResult, SystemdError, Unit, Units};
 
-/// Each call to systemd's units, and which watched files existed when it was made.
-pub(in crate::testbed) type Seen = Vec<(UnitCall, Vec<bool>)>;
-
-/// A call to systemd's units.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::testbed) enum UnitCall {
-    Start(Unit),
-    Stop(Unit),
-    State(Unit),
-    KillContainer(NodeId),
-    ResetFailed(Unit),
-}
-
-/// Fake systemd: it records every call with which of its `watched` files existed when the call was
-/// made, answers `state` with `state`, and fails the calls it is told to. A start of wmediumd
-/// listens on its socket, as wmediumd's readiness does (ADR-096).
+/// Fake systemd: its calls go into the log, whose rules make some fail as systemd fails them, and
+/// it answers `state` with `state`. A start of wmediumd listens on its socket, as wmediumd's
+/// readiness does (ADR-096).
 #[derive(Debug, Clone)]
 pub(in crate::testbed) struct FakeUnits {
-    log: Arc<Mutex<Seen>>,
-    watched: Arc<Vec<PathBuf>>,
+    log: CallLog,
     state: ActiveState,
-    failing: Arc<Vec<UnitCall>>,
     socket: Option<PathBuf>,
     listener: Arc<Mutex<Option<UnixListener>>>,
 }
 
 impl FakeUnits {
-    /// Units in `state`, recording whether each of `watched` exists at each call.
-    pub(in crate::testbed) fn new(
-        state: ActiveState,
-        watched: impl IntoIterator<Item = PathBuf>,
-    ) -> Self {
+    /// Units in `state`, whose calls go into `log`.
+    pub(in crate::testbed) fn new(log: &CallLog, state: ActiveState) -> Self {
         Self {
-            log: Arc::default(),
-            watched: Arc::new(watched.into_iter().collect()),
+            log: log.clone(),
             state,
-            failing: Arc::default(),
             socket: None,
             listener: Arc::default(),
-        }
-    }
-
-    /// The same, whose `failing` calls fail.
-    pub(in crate::testbed) fn failing(self, failing: impl IntoIterator<Item = UnitCall>) -> Self {
-        Self {
-            failing: Arc::new(failing.into_iter().collect()),
-            ..self
         }
     }
 
@@ -71,19 +44,6 @@ impl FakeUnits {
         }
     }
 
-    /// The calls so far, and which watched files existed at each.
-    pub(in crate::testbed) fn seen(&self) -> Seen {
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// The calls so far.
-    pub(in crate::testbed) fn calls(&self) -> Vec<UnitCall> {
-        self.seen().into_iter().map(|(call, _)| call).collect()
-    }
-
     /// The listener of wmediumd's socket, once a start made it.
     pub(in crate::testbed) fn listener(&self) -> Option<UnixListener> {
         self.listener
@@ -92,26 +52,14 @@ impl FakeUnits {
             .take()
     }
 
-    fn record(&self, call: UnitCall) -> Result<(), SystemdError> {
-        let existing = self.watched.iter().map(|path| path.exists()).collect();
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((call, existing));
-        if !self.failing.contains(&call) {
-            return Ok(());
-        }
-        Err(match call {
-            UnitCall::Start(unit) => failed(Job::Start, unit),
-            UnitCall::Stop(unit) => failed(Job::Stop, unit),
-            UnitCall::State(unit) => SystemdError::UnknownState {
-                unit,
-                source: UnknownName::of::<ActiveState>("broken"),
-            },
-            UnitCall::KillContainer(_) | UnitCall::ResetFailed(_) => {
+    /// Makes `call`, which is no job: one the log refuses fails as the bus refuses it.
+    fn no_job(&self, call: Call) -> impl Future<Output = Result<(), SystemdError>> + Send + use<> {
+        let made = self.log.call(call);
+        async move {
+            made.await.map_err(|_refused| {
                 SystemdError::Bus(zbus::Error::Failure(format!("{call:?} fails")))
-            }
-        })
+            })
+        }
     }
 }
 
@@ -127,31 +75,47 @@ fn failed(job: Job, unit: Unit) -> SystemdError {
 
 impl Units for FakeUnits {
     fn start(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send {
-        let started = self.record(UnitCall::Start(unit));
-        if let (Ok(()), Unit::Wmediumd, Some(socket)) = (&started, unit, &self.socket) {
-            let listener = UnixListener::bind(socket).expect("wmediumd's socket");
-            *self.listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(listener);
+        let made = self.log.call(Call::StartUnit(unit));
+        let socket = match unit {
+            Unit::Wmediumd => self.socket.clone(),
+            Unit::Container(_) => None,
+        };
+        let listener = Arc::clone(&self.listener);
+        async move {
+            made.await.map_err(|_refused| failed(Job::Start, unit))?;
+            if let Some(socket) = socket {
+                let bound = UnixListener::bind(socket).expect("wmediumd's socket");
+                *listener.lock().unwrap_or_else(PoisonError::into_inner) = Some(bound);
+            }
+            Ok(())
         }
-        ready(started)
     }
 
     fn stop(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send {
-        ready(self.record(UnitCall::Stop(unit)))
+        let made = self.log.call(Call::StopUnit(unit));
+        async move { made.await.map_err(|_refused| failed(Job::Stop, unit)) }
     }
 
     fn state(&self, unit: Unit) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send {
-        let state = self.state;
-        ready(self.record(UnitCall::State(unit)).map(|()| state))
+        let answered = self.log.answer(Call::UnitState(unit), self.state);
+        async move {
+            answered
+                .await
+                .map_err(|_refused| SystemdError::UnknownState {
+                    unit,
+                    source: UnknownName::of::<ActiveState>("broken"),
+                })
+        }
     }
 
     fn kill_container(
         &self,
         node: NodeId,
     ) -> impl Future<Output = Result<(), SystemdError>> + Send {
-        ready(self.record(UnitCall::KillContainer(node)))
+        self.no_job(Call::KillContainer(node))
     }
 
     fn reset_failed(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send {
-        ready(self.record(UnitCall::ResetFailed(unit)))
+        self.no_job(Call::ResetFailed(unit))
     }
 }

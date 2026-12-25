@@ -62,4 +62,4 @@ pub use traffic::{Endpoint, TrafficError};
 pub use wserver::WserverError;
 
 #[cfg(test)]
-mod fakes;
+pub(crate) mod fakes;
