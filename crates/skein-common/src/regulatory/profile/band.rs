@@ -58,7 +58,7 @@ pub enum Dfs {
 ///
 /// It mirrors Nix's `bandCommon` (`nix/lib/profile-types.nix`), the options both band types
 /// extend: `maxEirpDbm` and `maxConductedDbm` (the limits of the TX power formula, 05 §2.3), `dfs`
-/// and `cacS`. Its fifth option, `widthMHz`, is the type's (40 MHz, ADR-123) and leaves no value
+/// and `cacS`. Its other option, `widthMHz`, is the type's (40 MHz, ADR-123) and leaves no value
 /// to hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BandLimits {
@@ -68,18 +68,16 @@ pub struct BandLimits {
 
 impl BandLimits {
     /// From the profile fields `maxEirpDbm`, `maxConductedDbm`, `dfs` and `cacS`; `cacS` has no
-    /// meaning without DFS.
-    fn from_fields(
-        max_eirp_dbm: Option<Dbm>,
-        max_conducted_dbm: Option<Dbm>,
+    /// meaning without DFS. Each limit is named by its type, as in [`PowerLimits::new`], so the
+    /// two cannot be swapped.
+    const fn from_fields(
+        max_eirp: Option<MaxEirp>,
+        max_conducted: Option<MaxConducted>,
         dfs: bool,
         cac_s: u64,
     ) -> Self {
         Self {
-            power: PowerLimits::new(
-                max_eirp_dbm.map(MaxEirp),
-                max_conducted_dbm.map(MaxConducted),
-            ),
+            power: PowerLimits::new(max_eirp, max_conducted),
             dfs: if dfs {
                 Dfs::On {
                     cac: Duration::from_secs(cac_s),
@@ -143,7 +141,12 @@ impl From<RawMesh24> for Mesh24Band {
         } = raw;
         Self {
             channel,
-            limits: BandLimits::from_fields(max_eirp_dbm, max_conducted_dbm, dfs, cac_s),
+            limits: BandLimits::from_fields(
+                max_eirp_dbm.map(MaxEirp),
+                max_conducted_dbm.map(MaxConducted),
+                dfs,
+                cac_s,
+            ),
         }
     }
 }
@@ -238,7 +241,12 @@ impl From<RawMesh5> for Mesh5Band {
         Self {
             pairs: allowed_pairs,
             selection: channel_selection,
-            limits: BandLimits::from_fields(max_eirp_dbm, max_conducted_dbm, dfs, cac_s),
+            limits: BandLimits::from_fields(
+                max_eirp_dbm.map(MaxEirp),
+                max_conducted_dbm.map(MaxConducted),
+                dfs,
+                cac_s,
+            ),
         }
     }
 }
