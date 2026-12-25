@@ -272,7 +272,7 @@ async fn a_session_has_a_row_with_the_times_it_reached_from_its_start() {
         .into_iter()
         .map(|row| match row {
             Row::Session { session, .. } => session,
-            Row::Datagram { .. } | Row::Stream { .. } => unreachable!("sessions only"),
+            Row::Datagram(_) | Row::Stream { .. } => unreachable!("sessions only"),
         })
         .collect();
     assert_eq!(sessions, written, "read back as written");

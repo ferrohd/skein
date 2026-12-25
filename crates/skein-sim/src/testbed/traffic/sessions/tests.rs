@@ -53,7 +53,7 @@ where
         while let Some(message) = receiver.recv().await {
             match message {
                 Message::Row(_, Row::Session { t, session, .. }) => sessions.push((t, session)),
-                Message::Row(_, row @ (Row::Datagram { .. } | Row::Stream { .. })) => {
+                Message::Row(_, row @ (Row::Datagram(_) | Row::Stream { .. })) => {
                     panic!("a session flow's {row:?}")
                 }
                 Message::Flush => {}
