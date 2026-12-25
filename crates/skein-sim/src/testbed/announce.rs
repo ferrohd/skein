@@ -294,23 +294,15 @@ pub(crate) enum AnnounceProblem {
     },
 }
 
-impl AnnounceProblem {
-    /// Stable, low-cardinality label for logs and metrics.
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+impl Counted for AnnounceProblem {
+    const LOGGED_AS: &'static str = "EUD announcements that failed in the last minute";
+
+    fn kind(&self) -> &'static str {
         match self {
             Self::Open { .. } => "announce-open",
             Self::Table { .. } => "announce-table",
             Self::Send { .. } => "announce-send",
         }
-    }
-}
-
-impl Counted for AnnounceProblem {
-    const LOGGED_AS: &'static str = "EUD announcements that failed in the last minute";
-
-    fn kind(&self) -> &'static str {
-        Self::kind(self)
     }
 }
 

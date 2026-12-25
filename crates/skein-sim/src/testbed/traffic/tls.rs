@@ -129,7 +129,6 @@ pub enum TlsSetupError {
 
 impl TlsSetupError {
     /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
     #[must_use]
     pub(crate) const fn kind(&self) -> &'static str {
         match self {

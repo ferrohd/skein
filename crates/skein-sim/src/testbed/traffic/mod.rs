@@ -35,16 +35,17 @@
 //! flow never delays the links' updates or the events; `play` is what runs there, and what the
 //! tests run on a paused clock with the fake network.
 
-use std::cell::Cell;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::{self, Future};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt as _;
+use futures::TryFutureExt as _;
 use futures::future::try_join_all;
 use futures::stream::FuturesUnordered;
 use jiff::Timestamp;
@@ -73,11 +74,9 @@ use self::schedule::Schedule;
 use self::sessions::SessionsJob;
 use self::tls::TlsSetupError;
 use super::clock::{since, ticks};
-use super::csv::{CsvError, WriterGone};
-use super::events::PlayError;
 use super::plan::{Netns, eud_address};
 use super::ports::{Datagram, Group, Listener, PortError, Sockets};
-use super::recorder::{Recorder, ThreadFailure, Threaded, WorkError};
+use super::recorder::{RecorderError, Threaded, ThreadedRecorder, WorkError};
 use super::wire::{IPV4_HEADER, UDP_HEADER};
 use crate::output::{OutputError, RunDir};
 
@@ -470,7 +469,7 @@ async fn play<S: Sockets>(
     sockets: &S,
     rows: &Rows,
     start: Instant,
-) -> TrafficError {
+) -> RecorderError<TrafficError> {
     let each = try_join_all(flows.iter().map(|flow| run(flow, sockets, rows, start)));
     let flows = async {
         match each.await {
@@ -484,7 +483,7 @@ async fn play<S: Sockets>(
         loop {
             ticks.tick().await;
             if let Err(gone) = rows.flush().await {
-                return TrafficError::from(gone);
+                return gone.into();
             }
         }
     };
@@ -500,7 +499,7 @@ async fn run<S: Sockets>(
     sockets: &S,
     rows: &Rows,
     start: Instant,
-) -> Result<Infallible, TrafficError> {
+) -> Result<Infallible, RecorderError<TrafficError>> {
     sleep_until_or_never(at(start, flow.start)).await;
     match flow.job {
         Job::Datagrams {
@@ -527,9 +526,11 @@ async fn run<S: Sockets>(
 
 /// Runs `each` together until one fails; never returns otherwise, even when there are none, or
 /// when all end.
-async fn until_failure<T, F>(each: impl IntoIterator<Item = F>) -> Result<Infallible, TrafficError>
+async fn until_failure<T, F>(
+    each: impl IntoIterator<Item = F>,
+) -> Result<Infallible, RecorderError<TrafficError>>
 where
-    F: Future<Output = Result<T, TrafficError>>,
+    F: Future<Output = Result<T, RecorderError<TrafficError>>>,
 {
     try_join_all(each).await?;
     future::pending().await
@@ -540,10 +541,10 @@ where
 async fn receive_and_send<R, S>(
     receivers: impl IntoIterator<Item = R>,
     senders: impl IntoIterator<Item = S>,
-) -> Result<Infallible, TrafficError>
+) -> Result<Infallible, RecorderError<TrafficError>>
 where
-    R: Future<Output = Result<Infallible, TrafficError>>,
-    S: Future<Output = Result<(), TrafficError>>,
+    R: Future<Output = Result<Infallible, RecorderError<TrafficError>>>,
+    S: Future<Output = Result<(), RecorderError<TrafficError>>>,
 {
     tokio::try_join!(until_failure(receivers), until_failure(senders)).map(|(never, _)| never)
 }
@@ -564,7 +565,7 @@ async fn datagrams<S: Sockets>(
     sockets: &S,
     rows: &Rows,
     start: Instant,
-) -> Result<Infallible, TrafficError> {
+) -> Result<Infallible, RecorderError<TrafficError>> {
     let receiver = sockets
         .datagram(Endpoint::eud(ends.to))
         .await
@@ -603,7 +604,7 @@ async fn send_datagrams<D: Datagram>(
     socket: &D,
     rows: &Rows,
     start: Instant,
-) -> Result<(), TrafficError> {
+) -> Result<(), RecorderError<TrafficError>> {
     let mut payload = vec![0; usize::from(size)];
     let (mut sent, mut late, mut refused) = (0_u64, 0_u64, 0_u64);
     for (n, due) in schedule.due_from(at(start, sending.first), at(start, flow.end)) {
@@ -644,26 +645,63 @@ async fn send_datagrams<D: Datagram>(
     Ok(())
 }
 
-/// Records every datagram of the flow that `recv` brings `by`, until the run stops: its header
-/// where `framing` puts it, its sender the one `sender_of` finds from what `recv` says of its
+/// A flow's receiving socket, as [`receive_each`] reads it. The trait promises its future is
+/// `Send`, as the flows' work is a task of their runtime (ADR-157 item 3): rustc cannot prove it
+/// of an `AsyncFnMut`'s, which borrows the buffer for any lifetime ("`Send` is not general
+/// enough").
+trait Receiver {
+    /// What it says of a datagram's source.
+    type Source;
+
+    /// Waits for a datagram and puts its payload in `buffer`: its length, and its source.
+    fn receive(
+        &self,
+        buffer: &mut [u8],
+    ) -> impl Future<Output = io::Result<(usize, Self::Source)>> + Send;
+}
+
+/// A datagram flow's receiving socket, which says nothing of a datagram's source: the flow has
+/// one sender.
+struct Unicast<'a, D>(&'a D);
+
+impl<D: Datagram> Receiver for Unicast<'_, D> {
+    type Source = ();
+
+    fn receive(&self, buffer: &mut [u8]) -> impl Future<Output = io::Result<(usize, ())>> + Send {
+        self.0.recv(buffer).map_ok(|length| (length, ()))
+    }
+}
+
+impl<G: Group> Receiver for G {
+    type Source = Ipv4Addr;
+
+    fn receive(
+        &self,
+        buffer: &mut [u8],
+    ) -> impl Future<Output = io::Result<(usize, Ipv4Addr)>> + Send {
+        self.recv_from(buffer)
+    }
+}
+
+/// Records every datagram of the flow that `socket` brings `by`, until the run stops: its header
+/// where `framing` puts it, its sender the one `sender_of` finds from what `socket` says of its
 /// source. One from none of the flow's senders is left out.
-async fn receive_each<A>(
+async fn receive_each<R: Receiver>(
     flow: &FlowPlan,
     by: NodeId,
     framing: Framing,
-    mut recv: impl AsyncFnMut(&mut [u8]) -> io::Result<(usize, A)>,
-    sender_of: impl Fn(A) -> Option<NodeId>,
+    socket: &R,
+    sender_of: impl Fn(R::Source) -> Option<NodeId>,
     rows: &Rows,
     start: Instant,
-) -> Result<Infallible, TrafficError> {
+) -> Result<Infallible, RecorderError<TrafficError>> {
     let mut buffer = vec![0; DATAGRAM_ROOM];
     loop {
-        let (length, from) = recv(&mut buffer)
-            .await
-            .map_err(|source| TrafficError::Receive {
-                flow: flow.name.clone(),
-                source,
-            })?;
+        let received = socket.receive(&mut buffer).await;
+        let (length, from) = received.map_err(|source| TrafficError::Receive {
+            flow: flow.name.clone(),
+            source,
+        })?;
         let t = since(start);
         let Some(sender) = sender_of(from) else {
             continue;
@@ -696,12 +734,12 @@ async fn receive_datagrams<D: Datagram>(
     socket: &D,
     rows: &Rows,
     start: Instant,
-) -> Result<Infallible, TrafficError> {
+) -> Result<Infallible, RecorderError<TrafficError>> {
     receive_each(
         flow,
         ends.to,
         Framing::Bare,
-        async |buffer| Ok((socket.recv(buffer).await?, ())),
+        &Unicast(socket),
         |()| Some(ends.from),
         rows,
         start,
@@ -716,7 +754,7 @@ async fn reports<S: Sockets>(
     sockets: &S,
     rows: &Rows,
     start: Instant,
-) -> Result<Infallible, TrafficError> {
+) -> Result<Infallible, RecorderError<TrafficError>> {
     let receivers = try_join_all(
         job.receivers
             .iter()
@@ -799,7 +837,7 @@ async fn receive_group<G: Group>(
     socket: &G,
     rows: &Rows,
     start: Instant,
-) -> Result<Infallible, TrafficError> {
+) -> Result<Infallible, RecorderError<TrafficError>> {
     let sender_of = |source| {
         receiving
             .from
@@ -811,7 +849,7 @@ async fn receive_group<G: Group>(
         flow,
         receiving.by,
         receiving.framing,
-        async |buffer| socket.recv_from(buffer).await,
+        socket,
         sender_of,
         rows,
         start,
@@ -826,7 +864,7 @@ async fn talk<S: Sockets>(
     sockets: &S,
     rows: &Rows,
     start: Instant,
-) -> Result<Infallible, TrafficError> {
+) -> Result<Infallible, RecorderError<TrafficError>> {
     let listeners = try_join_all(
         job.listeners
             .iter()
@@ -889,7 +927,7 @@ async fn send_talkspurts<D: Datagram>(
     mut talkers: Vec<Talker<'_, D>>,
     rows: &Rows,
     start: Instant,
-) -> Result<(), TrafficError> {
+) -> Result<(), RecorderError<TrafficError>> {
     let turns = Schedule::every(job.timing.every());
     let frames = Schedule::every(FRAME);
     let end = at(start, flow.end);
@@ -997,25 +1035,28 @@ async fn stream<S: Sockets>(
     sockets: &S,
     rows: &Rows,
     start: Instant,
-) -> Result<Infallible, TrafficError> {
+) -> Result<Infallible, RecorderError<TrafficError>> {
     let listener = sockets
         .listen(Endpoint::eud(ends.to))
         .await
         .map_err(TrafficError::Socket)?;
     let target = SocketAddrV4::new(eud_address(ends.to), listener.port());
-    let received = Cell::new(0_u64);
-    let accept = accept_each(flow, &listener, |stream| read_all(stream, &received));
+    // Atomic only to be `Send`, as the flows' work is a task of their runtime (ADR-157 item 3): its
+    // readers and its count share the task, and it orders nothing else (`Relaxed`).
+    let received = AtomicU64::new(0);
+    let accept = accept_each(flow, &listener, |stream| read_all(stream, &received)).err_into();
     let count = count_each_second(flow, ends, &received, rows, start);
     let send = until_failure([send_stream(flow, ends, cap, sockets, target, rows, start)]);
     tokio::try_join!(accept, count, send).map(|(never, _, _)| never)
 }
 
 /// Takes every connection to the flow's `listener` and has `serve` serve each, all at once, until
-/// the run stops.
-async fn accept_each<L: Listener>(
+/// the run stops. `serve` returns its future rather than being an `AsyncFn`, whose future rustc
+/// cannot prove `Send` (as for [`Receiver`]).
+async fn accept_each<L: Listener, F: Future<Output = ()>>(
     flow: &FlowPlan,
     listener: &L,
-    serve: impl AsyncFn(L::Stream),
+    serve: impl Fn(L::Stream) -> F,
 ) -> Result<Infallible, TrafficError> {
     let mut serving = FuturesUnordered::new();
     loop {
@@ -1033,11 +1074,13 @@ async fn accept_each<L: Listener>(
 }
 
 /// Counts what `stream` brings into `received` until it closes.
-async fn read_all<R: AsyncRead + Unpin>(mut stream: R, received: &Cell<u64>) {
+async fn read_all<R: AsyncRead + Unpin>(mut stream: R, received: &AtomicU64) {
     let mut buffer = vec![0; GREEDY_CHUNK];
     while let Ok(length @ 1..) = stream.read(&mut buffer).await {
         let length = u64::try_from(length).unwrap_or(u64::MAX);
-        received.set(received.get().saturating_add(length));
+        received.update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
+            bytes.saturating_add(length)
+        });
     }
 }
 
@@ -1046,10 +1089,10 @@ async fn read_all<R: AsyncRead + Unpin>(mut stream: R, received: &Cell<u64>) {
 async fn count_each_second(
     flow: &FlowPlan,
     ends: Ends,
-    received: &Cell<u64>,
+    received: &AtomicU64,
     rows: &Rows,
     start: Instant,
-) -> Result<Infallible, TrafficError> {
+) -> Result<Infallible, RecorderError<TrafficError>> {
     let Some(first) = at(start, flow.start.saturating_add(COUNT_PERIOD)) else {
         return future::pending().await;
     };
@@ -1057,7 +1100,7 @@ async fn count_each_second(
     loop {
         let tick = ticks.tick().await;
         let t = tick.saturating_duration_since(start);
-        let bytes = received.replace(0);
+        let bytes = received.swap(0, Ordering::Relaxed);
         if t > flow.end && bytes == 0 {
             continue;
         }
@@ -1081,7 +1124,7 @@ async fn send_stream<S: Sockets>(
     target: SocketAddrV4,
     rows: &Rows,
     start: Instant,
-) -> Result<(), TrafficError> {
+) -> Result<(), RecorderError<TrafficError>> {
     let end = at(start, flow.end);
     let from = Endpoint::eud(ends.from);
     let row = |event| Row::Stream {
@@ -1198,20 +1241,11 @@ impl ThreadedTraffic {
     }
 }
 
-impl Recorder for ThreadedTraffic {
-    type Recording = Threaded<TrafficError>;
+impl ThreadedRecorder for ThreadedTraffic {
+    type Error = TrafficError;
 
-    fn start(
-        &mut self,
-        start: Instant,
-    ) -> impl Future<Output = Result<Threaded<TrafficError>, PlayError>> + Send {
-        future::ready(self.spawn(start).map_err(PlayError::Traffic))
-    }
-}
-
-impl ThreadedTraffic {
     /// Records the run's t = 0, makes the flows' files and starts their thread.
-    fn spawn(&self, start: Instant) -> Result<Threaded<TrafficError>, TrafficError> {
+    fn spawn(&self, start: Instant) -> Result<Threaded<TrafficError>, RecorderError<TrafficError>> {
         self.dir
             .record_start(Timestamp::now())
             .map_err(TrafficError::Output)?;
@@ -1219,13 +1253,13 @@ impl ThreadedTraffic {
         let flows = self.flows.clone();
         let sockets = NetnsSockets::new(&self.netns);
         let start = start.into_std();
-        Ok(Threaded::spawn("flows", writer, move || async move {
+        Ok(Threaded::spawn("flows", writer, async move {
             play(&flows, &sockets, &rows, Instant::from_std(start)).await
         })?)
     }
 }
 
-/// Why the run's traffic failed.
+/// Why the run's traffic failed, beyond what every recorder shares ([`RecorderError`]).
 #[derive(Debug, Error)]
 pub enum TrafficError {
     /// A flow's socket could not be made.
@@ -1252,46 +1286,19 @@ pub enum TrafficError {
     /// A session flow's certificates or configurations could not be made.
     #[error("a session flow's TLS")]
     Tls(#[source] TlsSetupError),
-    /// The rows' writer stopped; its own error, once known, replaces this.
-    #[error("the rows' writer stopped")]
-    WriterGone,
-    /// The flows' rows could not be written.
-    #[error("writing the flows' rows")]
-    Rows(#[from] CsvError),
     /// The run's record could not be written.
     #[error("recording the run's start")]
     Output(#[source] OutputError),
-    /// The flows' thread failed.
-    #[error("the flows' thread")]
-    Thread(#[from] ThreadFailure),
 }
 
 impl WorkError for TrafficError {
-    fn is_writer_gone(&self) -> bool {
-        matches!(self, Self::WriterGone)
-    }
-}
-
-impl From<WriterGone> for TrafficError {
-    fn from(WriterGone: WriterGone) -> Self {
-        Self::WriterGone
-    }
-}
-
-impl TrafficError {
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         match self {
             Self::Socket(e) => e.kind(),
             Self::Receive { .. } => "flow-receive-failed",
             Self::Accept { .. } => "flow-accept-failed",
             Self::Tls(e) => e.kind(),
-            Self::WriterGone => "rows-writer-gone",
-            Self::Rows(e) => e.kind(),
             Self::Output(e) => e.kind(),
-            Self::Thread(e) => e.kind(),
         }
     }
 }

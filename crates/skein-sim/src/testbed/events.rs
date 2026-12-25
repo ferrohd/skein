@@ -64,6 +64,7 @@ use super::plan::{EudVeth, NodeBed, Radio};
 use super::ports::{
     Air, ContainerPower, LinkEvents, PortError, PortSet, Prepared, Radar, RadioPower, Radios,
 };
+use super::recorder::RecorderError;
 
 pub use self::log::EventLogError;
 use self::log::{Detail, EventRow};
@@ -697,13 +698,13 @@ pub enum PlayError {
     },
     /// The run's traffic failed (ADR-110).
     #[error("the run's traffic")]
-    Traffic(#[from] super::traffic::TrafficError),
+    Traffic(#[from] RecorderError<super::traffic::TrafficError>),
     /// The run's metrics failed (ADR-111).
     #[error("the run's metrics")]
-    Metrics(#[from] super::metrics::MetricsError),
+    Metrics(#[from] RecorderError<super::metrics::MetricsError>),
     /// The run's airtime failed (ADR-112).
     #[error("the run's airtime")]
-    Airtime(#[from] super::airtime::AirtimeError),
+    Airtime(#[from] RecorderError<super::airtime::AirtimeError>),
     /// The run's events could not be written (ADR-111).
     #[error("the run's events")]
     EventLog(#[source] EventLogError),
