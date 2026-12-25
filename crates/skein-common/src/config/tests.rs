@@ -71,9 +71,9 @@ fn both_down(reason: DownReason) -> (Outcome, Outcome) {
     (Err(reason.clone()), Err(reason))
 }
 
-/// etsi's power limits (05 §3.2): an EIRP limit only, 20 dBm on mesh24 and 27 dBm on mesh5.
-fn etsi_limits(max_eirp_dbm: i16) -> PowerLimits {
-    PowerLimits::new(Some(MaxEirp(Dbm::from_whole(max_eirp_dbm))), None)
+/// Power limits of an EIRP limit of `dbm` alone.
+fn eirp_limit(dbm: i16) -> PowerLimits {
+    PowerLimits::new(Some(MaxEirp(Dbm::from_whole(dbm))), None)
 }
 
 /// The reason of a node that lacks `items`.
@@ -323,17 +323,17 @@ fn defaults_with(band: &str, key: &str, value: toml::Value) -> String {
     Some(PASSPHRASE),
     (Ok(()), Err(DownReason::MountingUnset))
 )]
-// 20 − 21 < 0 dBm (A16)
+// etsi's mesh24 limit, 20 dBm EIRP (05 §3.2): 20 − 21 < 0 dBm (A16).
 #[case::an_antenna_gain_above_the_mesh24_eirp_limit(
     Some(format!("{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = 21.0\n")),
     Some(PASSPHRASE),
-    (Err(below_minimum(etsi_limits(20), 21, None)), Ok(()))
+    (Err(below_minimum(eirp_limit(20), 21, None)), Ok(()))
 )]
-// A16
+// etsi's mesh5 limit, 27 dBm EIRP (05 §3.2), with the default 5 dBi (A16).
 #[case::a_negative_mesh5_request(
     Some(format!("{MESH}{GROUND}[radio.mesh5]\ntx_power_dbm = -1\n")),
     Some(PASSPHRASE),
-    (Ok(()), Err(below_minimum(etsi_limits(27), 5, Some(-1))))
+    (Ok(()), Err(below_minimum(eirp_limit(27), 5, Some(-1))))
 )]
 #[case::a6_comes_before_a16(
     Some(format!(

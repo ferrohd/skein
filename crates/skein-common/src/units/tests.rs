@@ -34,7 +34,9 @@ fn negative_gain_and_loss_are_values_not_type_errors() {
     assert_eq!(db(-0.5), -50);
 }
 
-// Text as in node.toml; several of these are not exact in binary (2.24 parses below 2.24).
+// Text as in node.toml. 2.15, 0.24 and -0.05 parse below their value and 4.9, 2.24, 0.1, 1e-2 and
+// 20.10 above it: as binary values, the first would lose a hundredth in dBm and dB (rounded down),
+// the others gain one in dBi (rounded up).
 #[rstest]
 #[case::one_decimal("4.9", 490)]
 #[case::two_decimals("2.15", 215)]
