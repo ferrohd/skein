@@ -153,6 +153,17 @@ enum Work<'a, P> {
     Build(Placed<'a, &'a NodeBed>),
 }
 
+impl<P> Work<'_, P> {
+    /// PROBE (#539): what it does.
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::Job(job, _) => Step::Job(*job).kind(),
+            Self::Clear(_) => Step::Clear.kind(),
+            Self::Build(_) => Step::Build.kind(),
+        }
+    }
+}
+
 /// The node an event takes its turn on, and its steps; `None` for an event that takes no turn.
 const fn turn(action: Action) -> Option<(NodeId, &'static [Step])> {
     match action {
@@ -286,6 +297,7 @@ pub(crate) async fn play<A: Air + Send, P: PortSet>(
         underway: BTreeMap::new(),
         measured: Measured::default(),
     };
+    super::probe::set_start(start.into_std());
     let mut jobs = FuturesUnordered::new();
     let mut cues = cues(timeline).into_iter().peekable();
     // The first tick one period after t = 0, whose links were set before the containers booted.
@@ -305,14 +317,37 @@ pub(crate) async fn play<A: Air + Send, P: PortSet>(
             // A job's end, then a cue, then a tick: what happened first is done first, and a tick
             // finds the links of a cue due with it set.
             biased;
-            Some((node, done)) = jobs.next(), if !jobs.is_empty() => stage.job_done(node, done).await?,
+            Some((node, done)) = jobs.next(), if !jobs.is_empty() => {
+                let began = std::time::Instant::now();
+                let next = stage.job_done(node, done).await;
+                if began.elapsed() > Duration::from_millis(20) {
+                    super::probe::took("loop", &format!("job_done node={node}"), began);
+                }
+                next?
+            }
             () = next_cue => match cues.next() {
-                Some(cue) => stage.cue(cue).await?,
+                Some(cue) => {
+                    let began = std::time::Instant::now();
+                    let next = stage.cue(cue).await;
+                    if began.elapsed() > Duration::from_millis(20) {
+                        super::probe::took("loop", &format!("cue at={:?}", cue.at()), began);
+                    }
+                    next?
+                }
                 None => None,
             },
             // The links of the time it runs: a loop held past a tick's deadline still gets that
             // deadline, behind the sets made since (ADR-124).
             deadline = ticks.tick() => {
+                let late = Instant::now().saturating_duration_since(deadline);
+                if late > Duration::from_millis(100) {
+                    info!(
+                        deadline_t = super::probe::t_of(deadline.into_std()),
+                        t = super::probe::t(),
+                        late_ms = late.as_secs_f64() * 1000.0,
+                        "probe: late tick"
+                    );
+                }
                 stage.measured.tick(deadline);
                 let changes = stage.links.changes_at(stage.now());
                 if !changes.is_empty() {
@@ -323,7 +358,10 @@ pub(crate) async fn play<A: Air + Send, P: PortSet>(
             }
         };
         if let Some(Started { node, work, span }) = next {
-            jobs.push(run(containers, radios, eud_links, node, work).instrument(span));
+            let label = format!("job {} node={node}", work.kind());
+            info!(label, t = super::probe::t(), "probe: job started");
+            let job = run(containers, radios, eud_links, node, work);
+            jobs.push(super::probe::Probed::new(label, true, job).instrument(span));
         }
     }
 }
@@ -336,6 +374,8 @@ async fn run<R: RadioPower, L: LinkEvents, C: ContainerPower>(
     node: NodeId,
     work: Work<'_, C::Prepared>,
 ) -> (NodeId, Result<(), PortError>) {
+    let label = format!("job {} node={node}", work.kind());
+    let began = std::time::Instant::now();
     let done = match work {
         Work::Job(job, container) => match job {
             Job::ShutDown => containers.shut_down(container).await,
@@ -345,6 +385,7 @@ async fn run<R: RadioPower, L: LinkEvents, C: ContainerPower>(
         Work::Clear(bed) => clear(radios, links, bed).await,
         Work::Build(bed) => build(radios, bed).await,
     };
+    super::probe::took(&label, "whole job", began);
     (node, done)
 }
 
@@ -355,16 +396,28 @@ async fn clear<R: RadioPower, L: LinkEvents>(
     links: &L,
     bed: Placed<'_, &NodeBed>,
 ) -> Result<(), PortError> {
-    radios.destroy(bed.get().id()).await?;
-    links.clear_node(bed).await
+    let label = format!("clear node={}", bed.get().id());
+    let began = std::time::Instant::now();
+    let destroyed = radios.destroy(bed.get().id()).await;
+    super::probe::took(&label, "radios.destroy", began);
+    destroyed?;
+    let began = std::time::Instant::now();
+    let cleared = links.clear_node(bed).await;
+    super::probe::took(&label, "links.clear_node", began);
+    cleared
 }
 
 /// Makes `bed`'s radios and moves them into its namespace, as the setup did. Their `card_max` is
 /// not read again: the regdb does not change during a run.
 async fn build<R: Radios>(radios: &R, bed: Placed<'_, &NodeBed>) -> Result<(), PortError> {
+    let label = format!("build node={}", bed.get().id());
     for radio in bed.get().radios() {
+        let began = std::time::Instant::now();
         let created = radios.create(radio).await?;
+        super::probe::took(&label, &format!("create {radio}"), began);
+        let began = std::time::Instant::now();
         radios.move_to(bed.netns().place(created)?).await?;
+        super::probe::took(&label, &format!("move_to {radio}"), began);
     }
     Ok(())
 }
@@ -603,6 +656,13 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
             let event = underway.event;
             let failed = |source| PlayError::Event { event, source };
             let in_step = step.span(&underway.span);
+            info!(
+                %node,
+                step = step.kind(),
+                event_at_s = event.at.as_secs_f64(),
+                t = super::probe::t(),
+                "probe: step begins"
+            );
             let work = match step {
                 Step::Off => {
                     underway.off = Some(self.off(node, event).instrument(in_step.clone()).await?);
@@ -618,11 +678,13 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
                 Step::Job(job) => Some(Work::Job(job, container(self.prepared, node, event)?)),
                 Step::Radar => {
                     let radio = Radio::new(node, Band::Mesh5);
+                    let began = std::time::Instant::now();
                     let pulsed = self
                         .radar
                         .simulate_radar(radio)
                         .instrument(in_step.clone())
                         .await;
+                    super::probe::took(&format!("radar node={node}"), "simulate_radar", began);
                     pulsed.map_err(failed)?;
                     None
                 }
@@ -644,10 +706,15 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
         let failed = |source| PlayError::Event { event, source };
         let bed = bed(self.nodes, self.namespaces, node, event)?;
         let at = self.now();
+        let label = format!("off node={node} event_at={:?}", event.at);
+        let began = std::time::Instant::now();
         self.links.power_off(node);
         self.set_links_at(at).await.map_err(failed)?;
+        super::probe::took(&label, "set_links_at", began);
         if let Some(port) = bed.eud_port() {
+            let began = std::time::Instant::now();
             self.eud_links.set_state(port).await.map_err(failed)?;
+            super::probe::took(&label, "set_state(eud port down)", began);
         }
         Ok(at)
     }
@@ -655,8 +722,10 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
     /// Puts `node` on the air: its links set again. Returns the run's time of the links.
     async fn on(&mut self, node: NodeId) -> Result<Duration, PortError> {
         let at = self.now();
+        let began = std::time::Instant::now();
         self.links.power_on(node);
         self.set_links_at(at).await?;
+        super::probe::took(&format!("on node={node}"), "set_links_at", began);
         Ok(at)
     }
 

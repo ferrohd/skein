@@ -41,7 +41,11 @@ impl Rtnl {
             rtnetlink::new_connection().map_err(|e| PortError::Socket(NetlinkSocket::Route, e))?;
         Ok(Self {
             handle,
-            connection: tokio::spawn(connection),
+            connection: tokio::spawn(super::probe::Probed::new(
+                "rtnl-main".to_owned(),
+                false,
+                connection,
+            )),
         })
     }
 }
@@ -91,14 +95,21 @@ impl LinkEvents for Rtnl {
 
     async fn clear_node(&self, node: Placed<'_, &NodeBed>) -> Result<(), PortError> {
         let eud = node.eud_port();
+        let began = std::time::Instant::now();
         let (handle, connection) = connect_in(node.netns()).await?;
+        super::probe::took("clear-node", "connect_in", began);
+        let began = std::time::Instant::now();
         let cleared = clear(&handle, eud.map(|end| *end.get())).await;
+        super::probe::took("clear-node", "clear (dump + dels)", began);
         connection.abort();
         cleared?;
-        match eud {
+        let began = std::time::Instant::now();
+        let set = match eud {
             Some(end) => set_state(end).await,
             None => Ok(()),
-        }
+        };
+        super::probe::took("clear-node", "set_state(eud port)", began);
+        set
     }
 }
 
@@ -127,7 +138,11 @@ async fn clear(handle: &rtnetlink::Handle, eud: Option<VethEnd>) -> Result<(), P
         if named.is_some_and(keep) {
             continue;
         }
-        match handle.link().del(link.header.index).execute().await {
+        let what = format!("del {}", named.unwrap_or("?"));
+        let began = std::time::Instant::now();
+        let deleted = handle.link().del(link.header.index).execute().await;
+        super::probe::took("clear-node", &what, began);
+        match deleted {
             Ok(()) => {}
             // Gone with one removed before it, such as a veth's peer.
             Err(rtnetlink::Error::NetlinkError(message))
@@ -202,5 +217,10 @@ async fn connect_in(netns: &NetnsFd) -> Result<(rtnetlink::Handle, JoinHandle<()
         rtnetlink::new_connection().map_err(|e| PortError::Socket(NetlinkSocket::Route, e))
     })
     .await?;
-    Ok((handle, tokio::spawn(connection)))
+    // PROBE (#539): its polls (each request's sendmsg) and its drop (close(2)).
+    let label = format!("rtnl-connection netns={}", netns.netns());
+    Ok((
+        handle,
+        tokio::spawn(super::probe::Probed::new(label, false, connection)),
+    ))
 }

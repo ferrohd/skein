@@ -257,6 +257,12 @@ with subtest("stopping the run removes the testbed"):
     machine.log("MEASURE fsync load: " + str(FSYNC_LOAD))
     machine.log("MEASURE " + machine.succeed(f"journalctl -u {UNIT} -o cat | grep 'measure: tick lateness'"))
     machine.log("MEASURE events.csv\n" + machine.succeed(f"cat {run}/events.csv"))
+    # PROBE (#539, throwaway): the power steps' timings, the late ticks and the long polls, with the journal's times.
+    probe = machine.succeed(
+        f"journalctl -u {UNIT} -o short-precise | grep -E 'probe:|: event |jammer|testbed up|measure:' || true"
+    )
+    machine.log("PROBE\n" + probe)
+    machine.log("PROBE dmesg\n" + machine.succeed("dmesg | grep -iE 'unregister|waiting|hwsim|hung|rcu' || true"))
     journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
     assert "stopped; testbed removed" in journal, journal
     assert machine.succeed("ls /run/netns 2>/dev/null || true").split() == []

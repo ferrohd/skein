@@ -448,7 +448,7 @@ impl Genl {
         let mut sockets = self.sockets();
         let socket = match sockets.entry(node) {
             Entry::Occupied(socket) => socket.into_mut(),
-            Entry::Vacant(free) => free.insert(Socket::open()?),
+            Entry::Vacant(free) => free.insert(Socket::open(node)?),
         };
         Ok(socket.handle.clone())
     }
@@ -456,26 +456,40 @@ impl Genl {
 
 impl Socket {
     /// Opens a socket.
-    fn open() -> Result<Self, PortError> {
+    fn open(node: NodeId) -> Result<Self, PortError> {
         let (mut connection, handle, _) = genetlink::new_connection()
             .map_err(|e| PortError::Socket(NetlinkSocket::Generic, e))?;
         // Every request gets its acknowledgement: the first radio's ID is 0, so `NEW_RADIO`'s ack
         // is a plain one, which netlink-proto would otherwise drop (measured in the VM test
         // `sim-testbed`, 2026-12-20).
         connection.set_forward_ack(true);
+        // PROBE (#539): the socket's fd, for strace, and its connection's polls and drop (close(2)).
+        let fd = {
+            use std::os::fd::AsRawFd as _;
+            connection.socket_mut().as_raw_fd()
+        };
+        tracing::info!(%node, fd, t = super::probe::t(), "probe: genl socket opened");
+        let label = format!("genl-connection node={node} fd={fd}");
         Ok(Self {
             handle,
-            connection: tokio::spawn(connection),
+            connection: tokio::spawn(super::probe::Probed::new(label, true, connection)),
         })
     }
 
     /// Closes the socket; hwsim then destroys every radio made through it, wherever it is.
     async fn close(self) -> Result<(), PortError> {
         let Self { handle, connection } = self;
+        let began = std::time::Instant::now();
         drop(handle);
+        super::probe::took("genl-close", "drop(handle)", began);
         // The socket closes with the connection, which owns it.
+        let began = std::time::Instant::now();
         connection.abort();
-        closed(connection.await)
+        super::probe::took("genl-close", "abort()", began);
+        let began = std::time::Instant::now();
+        let ended = connection.await;
+        super::probe::took("genl-close", "connection.await", began);
+        closed(ended)
     }
 }
 
