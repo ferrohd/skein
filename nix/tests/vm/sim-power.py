@@ -186,6 +186,8 @@ if FSYNC_LOAD:
     machine.succeed(f"systemd-run --unit=fsync-load /run/current-system/sw/bin/sh -c {shlex.quote(LOAD)}")
 
 with subtest("a run with power events starts, and each node reaches its neighbours"):
+    # The kernel names a device whose unregistration waits more than 1 s for its last reference (default 10 s).
+    machine.succeed("sysctl -w net.core.netdev_unregister_timeout_secs=1")
     if PROBE_SAMPLER:
         machine.succeed(
             "systemd-run --unit=stack-sampler --expand-environment=no "
@@ -288,7 +290,9 @@ with subtest("stopping the run removes the testbed"):
         f"journalctl -u {UNIT} -o short-precise | grep -E 'probe:|: event |jammer|testbed up|measure:' || true"
     )
     machine.log("PROBE\n" + probe)
-    machine.log("PROBE dmesg\n" + machine.succeed("dmesg | grep -iE 'unregister|waiting|hwsim|hung|rcu' || true"))
+    machine.log(
+        "PROBE dmesg\n" + machine.succeed("dmesg | grep -iE 'unregister|waiting|hwsim|hung|batman|br0' || true")
+    )
     if PROBE_STRACE:
         slow = "awk '{ d = $NF; gsub(/[<>]/, \"\", d); if (d + 0 >= 0.005) print }' /var/tmp/strace.txt"
         machine.log("PROBE strace: close(2)s of 5 ms or more\n" + machine.succeed(slow))

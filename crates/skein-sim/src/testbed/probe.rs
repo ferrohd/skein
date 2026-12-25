@@ -16,6 +16,9 @@ use tracing::info;
 /// The run's t = 0, set by the play.
 static START: OnceLock<Instant> = OnceLock::new();
 
+/// Whether a [`Watch`] asks the kernel for backtraces (sysrq `l` and `w`).
+const SYSRQ: bool = false;
+
 /// A poll longer than this is logged.
 const LONG_POLL: Duration = Duration::from_millis(20);
 
@@ -124,6 +127,7 @@ pub(crate) fn watch(label: String) -> Watch {
                 stopped.recv_timeout(Duration::from_millis(50))
             {
                 if let Some(&(after, key)) = sysrq.peek()
+                    && SYSRQ
                     && began.elapsed() >= after
                 {
                     sysrq.next();
