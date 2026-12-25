@@ -184,9 +184,12 @@ if FSYNC_LOAD:
     machine.succeed(f"systemd-run --unit=fsync-load /run/current-system/sw/bin/sh -c {shlex.quote(LOAD)}")
 
 with subtest("a run with power events starts, and each node reaches its neighbours"):
-    machine.succeed(f"systemd-run --unit=stack-sampler /run/current-system/sw/bin/bash -c {shlex.quote(SAMPLER)}")
-    traced = STRACE if PROBE_STRACE else ""
-    machine.succeed(f"systemd-run --unit={UNIT} {traced}skein-sim run {params['scenario']}")
+    machine.succeed(
+        "systemd-run --unit=stack-sampler --expand-environment=no "
+        f"/run/current-system/sw/bin/bash -c {shlex.quote(SAMPLER)}"
+    )
+    traced = STRACE + "$(command -v skein-sim)" if PROBE_STRACE else "skein-sim"
+    machine.succeed(f"systemd-run --unit={UNIT} {traced} run {params['scenario']}")
     machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
     wait_for(lambda: reaches(1, 4) and reaches(4, 7), timeout=timedelta(seconds=55))
     radios_of_7 = wiphys(7)
