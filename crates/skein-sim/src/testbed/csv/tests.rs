@@ -169,6 +169,10 @@ fn a_text_that_is_not_digits_a_point_and_its_decimals_is_refused_with_any_decima
         "1.000".parse::<Fixed<4>>().map_err(|e| e.to_string()),
         Err("not a number with 4 decimals: \"1.000\"".to_owned())
     );
+    assert_eq!(
+        "1.00".parse::<Fixed<1>>().map_err(|e| e.to_string()),
+        Err("not a number with 1 decimal: \"1.00\"".to_owned())
+    );
 }
 
 #[test]
@@ -242,6 +246,46 @@ impl<T: Serialize + Send + 'static> Record for Row<T> {
     fn write(&self, csv: &mut ::csv::Writer<File>) -> Result<(), ::csv::Error> {
         csv.serialize(&self.0)
     }
+}
+
+/// A row of the second file, which a record with a bug names in a writer of one.
+#[derive(Debug)]
+struct Second;
+
+impl Record for Second {
+    fn file(&self) -> usize {
+        1
+    }
+
+    fn write(&self, _: &mut ::csv::Writer<File>) -> Result<(), ::csv::Error> {
+        Ok(())
+    }
+}
+
+/// Hands `row` to a writer of `files`, and waits until it has ended.
+async fn handed<R: Record>(files: &[Option<FileSpec>], row: R) -> Result<(), CsvError> {
+    let (rows, writer) = start("test rows", files).expect("started");
+    rows.send(row).await.expect("taken");
+    drop(rows);
+    writer.join()
+}
+
+#[tokio::test]
+async fn a_row_of_a_producer_without_a_file_is_left_out() {
+    let row = Row(Ordered {
+        first: 1,
+        second: 2,
+    });
+    handed(&[None], row).await.expect("written");
+}
+
+#[tokio::test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "a row of file 1, which the writer has not: its files are 0..1")]
+async fn a_row_of_a_file_past_the_writers_is_a_bug_the_tests_catch() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let spec = FileSpec::new::<Ordered>(dir.path().join("rows.csv")).expect("a record");
+    drop(handed(&[Some(spec)], Second).await);
 }
 
 /// The file a writer makes for `T` rows, with `row` written into it.

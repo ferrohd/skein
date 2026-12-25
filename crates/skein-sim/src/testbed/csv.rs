@@ -37,12 +37,25 @@ const ROWS_IN_FLIGHT: usize = 4096;
 
 /// A number with `DECIMALS` decimals, exact: a whole number of its last decimal's unit, so 2176
 /// with four decimals is 0.2176. Up to `u64::MAX` units.
+///
+/// One without decimals, or with more than a `u64` holds (19), does not build (`cargo check`,
+/// which builds nothing, lets it pass):
+///
+/// ```compile_fail,E0080
+/// use skein_sim::testbed::Fixed;
+/// let none = Fixed::<0>::from(1_u64);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use skein_sim::testbed::Fixed;
+/// let too_many = Fixed::<20>::from(1_u64);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Fixed<const DECIMALS: usize>(u64);
+pub struct Fixed<const DECIMALS: usize>(u64);
 
 impl<const DECIMALS: usize> Fixed<DECIMALS> {
-    /// Its units in one, 10 to the `DECIMALS`: never 0, so dividing by it cannot fail. A `Fixed`
-    /// without decimals, or with more than a `u64` holds (19), does not compile.
+    /// Its units in one, 10 to the `DECIMALS`: never 0, so dividing by it cannot fail. Evaluated
+    /// for each `Fixed` made, it fails the build of one without decimals or with more than 19.
     const ONE: NonZeroU64 = {
         assert!(DECIMALS > 0, "a number without decimals is an integer");
         let mut one: u64 = 1;
@@ -75,6 +88,8 @@ impl<const DECIMALS: usize> Fixed<DECIMALS> {
 impl<const DECIMALS: usize> From<u64> for Fixed<DECIMALS> {
     /// `units` of its last decimal.
     fn from(units: u64) -> Self {
+        // `DECIMALS` is checked for every `Fixed` made, not only for those written or read.
+        let _ = Self::ONE;
         Self(units)
     }
 }
@@ -82,7 +97,7 @@ impl<const DECIMALS: usize> From<u64> for Fixed<DECIMALS> {
 impl<const DECIMALS: usize> From<u32> for Fixed<DECIMALS> {
     /// `units` of its last decimal.
     fn from(units: u32) -> Self {
-        Self(u64::from(units))
+        Self::from(u64::from(units))
     }
 }
 
@@ -118,7 +133,7 @@ impl<const DECIMALS: usize> FromStr for Fixed<DECIMALS> {
         whole
             .checked_mul(Self::ONE.get())
             .and_then(|units| units.checked_add(fraction))
-            .map(Self)
+            .map(Self::from)
             .ok_or_else(invalid)
     }
 }
@@ -136,9 +151,12 @@ impl<'de, const DECIMALS: usize> Deserialize<'de> for Fixed<DECIMALS> {
     }
 }
 
-/// A text that is not a number with its column's decimals, as the files write one.
+/// A text that is not a [`Fixed`] of its column's decimals, as the files write one.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("not a number with {decimals} decimals: {text:?}")]
+#[error(
+    "not a number with {decimals} decimal{}: {text:?}",
+    if *.decimals == 1 { "" } else { "s" }
+)]
 pub struct FixedError {
     text: String,
     decimals: usize,
@@ -151,7 +169,7 @@ impl RunTime {
     /// `time`, to the microsecond below it; beyond `u64::MAX` µs (584 942 years of 365 days) it
     /// saturates, as [`micros`] does.
     pub(super) fn of(time: Duration) -> Self {
-        Self(micros(time))
+        Self::from(micros(time))
     }
 
     /// The time it is.
@@ -411,8 +429,15 @@ fn write<R: Record>(
     while let Some(message) = receiver.blocking_recv() {
         match message {
             Message::Row(row) => {
-                // Rows come only for files that exist.
-                let Some(Some((path, csv))) = files.get_mut(row.file()) else {
+                let file = row.file();
+                // A producer without a file (`None`) sends no rows, and one that does loses them;
+                // a file past the slots is a bug in the row's `Record`, which the tests catch.
+                debug_assert!(
+                    file < files.len(),
+                    "a row of file {file}, which the writer has not: its files are 0..{}",
+                    files.len()
+                );
+                let Some(Some((path, csv))) = files.get_mut(file) else {
                     continue;
                 };
                 row.write(csv).map_err(|source| CsvError::Csv {
