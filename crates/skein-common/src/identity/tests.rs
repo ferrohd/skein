@@ -16,14 +16,7 @@ use strum::VariantArray;
 use super::*;
 use crate::fixtures::NODE_ID_V1_JSON;
 use crate::regulatory::Band;
-
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("test node ID in range")
-}
-
-fn mac(text: &str) -> MacAddress {
-    text.parse().expect("test MAC parses")
-}
+use crate::testing::{mac, node_id};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut out, byte| {
@@ -68,7 +61,7 @@ fn the_address_plan_matches_04_section_9() {
             [10, 73, 254, 199],
         ),
     ] {
-        let id = node(n);
+        let id = node_id(n);
         assert_eq!(id.management_ip(), Ipv4Addr::from(management), "N = {n}");
         assert_eq!(id.eud_dhcp_pool().first(), Ipv4Addr::from(first), "N = {n}");
         assert_eq!(id.eud_dhcp_pool().last(), Ipv4Addr::from(last), "N = {n}");
@@ -84,9 +77,9 @@ fn the_bridge_has_the_management_address_with_the_mesh_subnets_prefix() {
         (7, "10.73.7.1/16"),
         (254, "10.73.254.1/16"),
     ] {
-        let bridge = node(n).bridge_address();
+        let bridge = node_id(n).bridge_address();
         assert_eq!(bridge.to_string(), text, "N = {n}");
-        assert_eq!(bridge.address(), node(n).management_ip(), "N = {n}");
+        assert_eq!(bridge.address(), node_id(n).management_ip(), "N = {n}");
         assert_eq!(bridge.prefix_length(), 16, "N = {n}");
     }
 }
@@ -112,7 +105,7 @@ fn every_node_address_is_in_the_mesh_subnet_and_none_is_the_service_ip() {
 
 #[test]
 fn the_pool_holds_hosts_100_to_199() {
-    let pool = node(7).eud_dhcp_pool();
+    let pool = node_id(7).eud_dhcp_pool();
     for (host, inside) in [
         (99, false),
         (100, true),
@@ -180,7 +173,7 @@ fn role_index(role: MacRole) -> usize {
 
 #[test]
 fn the_macs_match_04_section_9() {
-    let id = node(0x2a);
+    let id = node_id(0x2a);
     for (role, text) in [
         (MacRole::Mesh24, "02:73:00:2a:00:24"),
         (MacRole::Mesh5, "02:73:00:2a:00:05"),
@@ -246,7 +239,7 @@ fn each_band_has_its_mesh_role_and_only_the_mesh_roles_have_a_band() {
         (Band::Mesh5, "02:73:00:2a:00:05"),
     ] {
         assert_eq!(
-            node(0x2a).mac(MacRole::mesh(band)).to_string(),
+            node_id(0x2a).mac(MacRole::mesh(band)).to_string(),
             text,
             "{band}"
         );
@@ -255,7 +248,7 @@ fn each_band_has_its_mesh_role_and_only_the_mesh_roles_have_a_band() {
 
 #[test]
 fn only_mesh_macs_name_an_originator() {
-    let id = node(9);
+    let id = node_id(9);
     for &role in MacRole::VARIANTS {
         let expected = match role {
             MacRole::Mesh24 | MacRole::Mesh5 => Some(id),
@@ -343,8 +336,8 @@ fn machine_ids_are_32_lowercase_hex_digits() {
 
 #[test]
 fn read_machine_id_reads_the_file_and_keeps_io_errors() {
-    let dir = std::env::temp_dir().join(format!("skein-identity-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let tmp = tempfile::tempdir().expect("a directory");
+    let dir = tmp.path();
     let path = dir.join("machine-id");
     std::fs::write(&path, "4c4c4544003910808054b4c04f4b3232\n").expect("write");
     let id = read_machine_id(&path).expect("valid file");
@@ -352,7 +345,6 @@ fn read_machine_id_reads_the_file_and_keeps_io_errors() {
     let missing = read_machine_id(&dir.join("absent")).expect_err("no file");
     assert_eq!(missing.kind(), "machine-id-io");
     assert!(std::error::Error::source(&missing).is_some());
-    std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 
 #[test]

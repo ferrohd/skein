@@ -5,18 +5,21 @@
 
 use std::fs;
 
+use skein_common::testing::{ms, node_id, secs};
 use skein_sim_model::scenario::Run;
+use skein_sim_model::testing::static_node;
 
 use super::*;
-use crate::testbed::fakes::{run, still};
-
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
+use crate::testbed::fakes::run;
 
 /// The actions of `events`, in a run of nodes 1 and 4.
 fn actions(events: &str) -> Vec<Action> {
-    let run: Run = run(&[still(1, 0.0), still(4, 100.0), events.to_owned()].concat());
+    let run: Run = run(&[
+        static_node(1, 0.0),
+        static_node(4, 100.0),
+        events.to_owned(),
+    ]
+    .concat());
     run.events().iter().map(|event| event.action).collect()
 }
 
@@ -38,7 +41,6 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
     )[..] else {
         panic!("three events");
     };
-    let ms = Duration::from_millis;
     let power = Detail::Power {
         took: ms(7_012),
         off: Some(Duration::from_micros(8_000_123)),
@@ -64,7 +66,7 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
     log.record(cut).await.expect("recorded");
     log.record(EventRow::jam_end(
         ms(9_000),
-        node(1),
+        node_id(1),
         Band::Mesh24,
         ms(1),
         2,
@@ -85,14 +87,14 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
     );
     // Read back as played: each started late by its `late_ms`, with what it acted on; a jammer's
     // end is no event.
-    let link = Link::new(node(4), node(1)).expect("two nodes");
+    let link = Link::new(node_id(4), node_id(1)).expect("two nodes");
     assert_eq!(
         super::read(&path).expect("read back"),
         [
             PlayedEvent {
                 at: ms(5_003),
                 kind: EventKind::Reboot,
-                on: Acted::Node(node(4)),
+                on: Acted::Node(node_id(4)),
                 band: None,
             },
             PlayedEvent {
@@ -104,7 +106,7 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
             PlayedEvent {
                 at: ms(7_000),
                 kind: EventKind::JamBand,
-                on: Acted::Node(node(1)),
+                on: Acted::Node(node_id(1)),
                 band: Some(Band::Mesh24),
             },
         ]
@@ -179,29 +181,28 @@ async fn each_detail_fills_its_columns_and_leaves_the_others_empty() {
     )[..] else {
         panic!("three events");
     };
-    let s = Duration::from_secs;
     for row in [
         EventRow::of(
             crash,
-            s(1),
+            secs(1.0),
             Duration::ZERO,
             Detail::Power {
-                took: s(3),
-                off: Some(s(1)),
+                took: secs(3.0),
+                off: Some(secs(1.0)),
                 on: None,
             },
         ),
         EventRow::of(
             up,
-            s(2),
+            secs(2.0),
             Duration::ZERO,
             Detail::Power {
-                took: s(5),
+                took: secs(5.0),
                 off: None,
-                on: Some(s(7)),
+                on: Some(secs(7.0)),
             },
         ),
-        EventRow::of(uplink, s(3), Duration::ZERO, Detail::Placeholder),
+        EventRow::of(uplink, secs(3.0), Duration::ZERO, Detail::Placeholder),
     ] {
         log.record(row).await.expect("recorded");
     }

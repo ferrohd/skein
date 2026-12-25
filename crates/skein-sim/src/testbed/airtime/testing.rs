@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex};
 
 use proptest::prelude::*;
 use proptest::sample::Index;
-use skein_common::identity::{MacAddress, NodeId};
+use skein_common::identity::{MacAddress, MacRole};
 use skein_common::regulatory::Band;
+use skein_common::testing::node_id;
 
 use super::ccmp::{KeyId, TemporalKey};
 use super::keys::{InstalledKey, InstalledKeys, KeysError};
@@ -107,6 +108,11 @@ pub(super) fn frame(
     out.extend_from_slice(&[0, 0]);
     out.extend_from_slice(body);
     out
+}
+
+/// Node `n`'s `mesh24` address (04 §9), which its frames on 2.4 GHz carry.
+pub(super) fn mesh24(n: u8) -> MacAddress {
+    node_id(n).mac(MacRole::Mesh24)
 }
 
 /// The broadcast address.
@@ -221,7 +227,7 @@ pub(super) fn recorded_keys() -> FakeKeys {
                 .filter(|(of, on, ..)| *of == n && *on == band)
                 .map(|&(_, _, id, peer, key)| installed(id, peer, key))
                 .collect();
-            fake.set(Radio::new(NodeId::new(n).expect("a node ID"), band), keys);
+            fake.set(Radio::new(node_id(n), band), keys);
         }
     }
     fake

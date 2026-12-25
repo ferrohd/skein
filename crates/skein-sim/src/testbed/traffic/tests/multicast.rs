@@ -5,6 +5,7 @@
 
 use std::net::Ipv4Addr;
 
+use skein_common::testing::{node_id, secs};
 use skein_sim_model::ids::Seed;
 
 use super::super::fake_net::{FakeGroup, Made};
@@ -19,9 +20,9 @@ fn line() -> String {
     format!(
         "{}eud = {{ attached = true }}\n{}eud = {{ attached = true }}\n\
          {}eud = {{ attached = true, igmp = false }}\n",
-        still(1, 0.0),
-        still(4, 150.0),
-        still(7, 300.0)
+        static_node(1, 0.0),
+        static_node(4, 150.0),
+        static_node(7, 300.0)
     )
 }
 
@@ -62,7 +63,7 @@ fn received_by_the_others(sent: &[DatagramRow], nodes: &[u8]) -> Vec<DatagramRow
         .flat_map(|&(t, _, sender, seq, bytes)| {
             nodes
                 .iter()
-                .map(|&n| node(n))
+                .map(|&n| node_id(n))
                 .filter(move |&by| by != sender)
                 .map(move |by| {
                     (
@@ -111,7 +112,7 @@ async fn each_reports_sender_sends_at_its_drawn_phase_to_every_other_eud_of_the_
         let rows = rows_of(&played, 0);
         let mut expected_sent = Vec::new();
         for sender in [4, 1] {
-            let phase = report_phase(Seed::from(SEED), 0, node(sender), every);
+            let phase = report_phase(Seed::from(SEED), 0, node_id(sender), every);
             // In the window from 10 s to 100 s, at the phase and each 30 s after: three.
             expected_sent.extend((0..3).map(|k| {
                 let t = timer_tick(secs(10.0) + phase + every * k);
@@ -119,7 +120,7 @@ async fn each_reports_sender_sends_at_its_drawn_phase_to_every_other_eud_of_the_
                 (
                     t,
                     DatagramEvent::Sent { to },
-                    node(sender),
+                    node_id(sender),
                     u64::from(k),
                     578,
                 )
@@ -140,28 +141,28 @@ async fn each_reports_sender_sends_at_its_drawn_phase_to_every_other_eud_of_the_
         // Each flow's receivers first, then its senders; the second flow opens first, at 0 s.
         let receivers = [
             (
-                Endpoint::eud(node(1)),
+                Endpoint::eud(node_id(1)),
                 Made::Group(group, Membership::Joins),
             ),
             (
-                Endpoint::eud(node(4)),
+                Endpoint::eud(node_id(4)),
                 Made::Group(group, Membership::Joins),
             ),
             (
-                Endpoint::eud(node(7)),
+                Endpoint::eud(node_id(7)),
                 Made::Group(group, Membership::Listens),
             ),
         ];
         let unmarked = Made::Multicast(Marking::Unmarked);
         let mut made = receivers.to_vec();
         made.extend([
-            (Endpoint::eud(node(7)), unmarked),
-            (Endpoint::eud(node(1)), unmarked),
+            (Endpoint::eud(node_id(7)), unmarked),
+            (Endpoint::eud(node_id(1)), unmarked),
         ]);
         made.extend(receivers);
         made.extend([
-            (Endpoint::eud(node(4)), unmarked),
-            (Endpoint::eud(node(1)), unmarked),
+            (Endpoint::eud(node_id(4)), unmarked),
+            (Endpoint::eud(node_id(1)), unmarked),
         ]);
         assert_eq!(net.made_as(), made, "{kind}");
     }
@@ -169,7 +170,7 @@ async fn each_reports_sender_sends_at_its_drawn_phase_to_every_other_eud_of_the_
 
 /// What a test's own receiver at node 4 got: each datagram and its source.
 async fn joined_at_node_4(net: &FakeNet, group: SocketAddrV4) -> FakeGroup {
-    net.group(Endpoint::node(node(4)), group, Membership::Joins)
+    net.group(Endpoint::node(node_id(4)), group, Membership::Joins)
         .await
         .expect("joined")
 }
@@ -194,7 +195,7 @@ async fn ptt_talkers_take_turns_in_their_order_from_their_nodes_with_rtp_and_rep
             let t = Duration::from_secs(at.into()) + Duration::from_millis(20) * j;
             let seq = &mut frames[usize::from(talker)];
             let to = Destination::Group;
-            expected_sent.push((t, DatagramEvent::Sent { to }, node(talker), *seq, 72));
+            expected_sent.push((t, DatagramEvent::Sent { to }, node_id(talker), *seq, 72));
             *seq += 1;
         }
     }
@@ -207,11 +208,11 @@ async fn ptt_talkers_take_turns_in_their_order_from_their_nodes_with_rtp_and_rep
     );
     let joins = |n, group| {
         (
-            Endpoint::node(node(n)),
+            Endpoint::node(node_id(n)),
             Made::Group(group, Membership::Joins),
         )
     };
-    let cs6 = |n| (Endpoint::node(node(n)), Made::Multicast(Marking::Cs6));
+    let cs6 = |n| (Endpoint::node(node_id(n)), Made::Multicast(Marking::Cs6));
     assert_eq!(
         net.made_as(),
         [
@@ -231,16 +232,16 @@ async fn ptt_talkers_take_turns_in_their_order_from_their_nodes_with_rtp_and_rep
         .into_iter()
         .chain([(20, 7, 301), (25, 7, 551)])
         .map(|(at, talker, packets): (u32, u8, u32)| {
-            let start = rtp_start(Seed::from(SEED), 0, node(talker));
+            let start = rtp_start(Seed::from(SEED), 0, node_id(talker));
             let report = Report {
                 ssrc: start.ssrc,
-                node: node(talker),
+                node: node_id(talker),
                 at: Duration::from_secs(at.into()),
                 timestamp: start.timestamp.wrapping_add(48_000 * at),
                 packets,
                 octets: 60 * packets,
             };
-            (report.packet(), node(talker).management_ip())
+            (report.packet(), node_id(talker).management_ip())
         })
         .collect();
     assert_eq!(heard_control.drain(), reports);
@@ -291,7 +292,11 @@ async fn a_talkspurt_stops_when_the_window_closes() {
                    every_s = 10\nduration_s = 13\n";
     let played = play_plans(&plans_of(&line(), traffic), &net, secs(20.0)).await;
     let sent = of_kind(&rows_of(&played, 0), DatagramEventKind::Sent);
-    let per_talker = |n| sent.iter().filter(|&&(_, _, s, ..)| s == node(n)).count();
+    let per_talker = |n| {
+        sent.iter()
+            .filter(|&&(_, _, s, ..)| s == node_id(n))
+            .count()
+    };
     // Node 1's whole turn, then node 4's until 13 s: 3 s of it.
     assert_eq!((per_talker(1), per_talker(4)), (300, 150));
     assert!(

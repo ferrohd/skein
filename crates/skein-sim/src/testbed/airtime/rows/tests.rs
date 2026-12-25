@@ -6,11 +6,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use super::*;
+use skein_common::testing::node_id;
 
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
+use super::*;
 
 #[tokio::test]
 async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
@@ -19,7 +17,7 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
     let second = Second {
         airtime: BTreeMap::from([
             (
-                (Band::Mesh5, Some(node(1)), Category::Beacon),
+                (Band::Mesh5, Some(node_id(1)), Category::Beacon),
                 Totals {
                     frames: 5,
                     tries: 5,
@@ -89,7 +87,7 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
             AirtimeSample {
                 t: Duration::from_secs(12),
                 band: Band::Mesh5,
-                node: Some(node(1)),
+                node: Some(node_id(1)),
                 category: Category::Beacon,
                 frames: 5,
                 airtime: Duration::from_micros(1480),

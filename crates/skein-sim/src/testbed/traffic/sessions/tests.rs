@@ -6,26 +6,25 @@
 
 use std::future;
 
+use skein_common::testing::{node_id, secs};
+use skein_sim_model::testing::static_node;
+
 use super::super::fake_net::{FakeNet, Made};
 use super::super::{FULL_SEGMENT, Job, Setting};
 use super::*;
 use crate::testbed::csv::{Message, Sink};
-use crate::testbed::fakes::{run as run_of, still};
+use crate::testbed::fakes::run as run_of;
 
 /// Bytes a second of the fake network's connections, each way: 1 Mb/s.
 const NET_RATE: u64 = 125_000;
-
-fn secs(s: f64) -> Duration {
-    Duration::from_secs_f64(s)
-}
 
 /// The plan of a `tcp_tls` flow from node 1's EUD to node 4's with `fields`, in a run of seed 3.
 fn plan(fields: &str) -> FlowPlan {
     let run = run_of(&format!(
         "{}eud = {{ attached = true }}\n{}eud = {{ attached = true }}\n\
          [[traffic]]\nkind = \"tcp_tls\"\nfrom = 1\nto = 4\n{fields}\n",
-        still(1, 0.0),
-        still(4, 100.0)
+        static_node(1, 0.0),
+        static_node(4, 100.0)
     ));
     let mut plans = FlowPlan::of(run.traffic(), &Setting::of(&run));
     assert_eq!(plans.len(), 1);
@@ -150,7 +149,7 @@ async fn a_session_each_period_completes_with_the_times_it_reached_and_its_segme
     }
     assert_eq!(
         net.made_as(),
-        [(Endpoint::eud(NodeId::new(4).expect("ID")), Made::Listener)],
+        [(Endpoint::eud(node_id(4)), Made::Listener)],
         "the server's listener; the client's connections are the kernel's"
     );
 }

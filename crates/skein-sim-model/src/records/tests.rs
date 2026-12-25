@@ -4,6 +4,7 @@
 //! Tests of the records' text forms and of a session's progress.
 
 use skein_common::name::assert_text_forms;
+use skein_common::testing::ms;
 use strum::VariantArray;
 
 use super::*;
@@ -33,7 +34,6 @@ fn every_datagram_event_and_session_outcome_is_read_by_its_name_and_written_with
 
 #[test]
 fn a_sessions_progress_reads_back_from_its_times_and_a_step_without_the_one_before_is_refused() {
-    let ms = Duration::from_millis;
     for progress in [
         Progress::Connecting,
         Progress::Connected { connect: ms(9) },

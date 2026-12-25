@@ -9,17 +9,12 @@
 )]
 
 use proptest::prelude::*;
-use skein_common::identity::{MacRole, NodeId};
 
 use super::*;
 use crate::testbed::airtime::ccmp::{self, Nonce, TemporalKey};
 use crate::testbed::airtime::frame::{Body, DataFrame};
 use crate::testbed::airtime::recorded;
-use crate::testbed::airtime::testing::{mutated, recorded_frames};
-
-fn mac(n: u8) -> MacAddress {
-    NodeId::new(n).expect("a node ID").mac(MacRole::Mesh24)
-}
+use crate::testbed::airtime::testing::{mesh24, mutated, recorded_frames};
 
 const BROADCAST: [u8; 6] = [0xff; 6];
 
@@ -83,7 +78,12 @@ fn gossip() -> Vec<u8> {
 
 /// batman-adv's broadcast packet (`batadv_bcast_packet`, 14 bytes) of `inner`.
 fn bcast(inner: &[u8]) -> Vec<u8> {
-    [&[0x01, 15, 50, 0, 0, 0, 0, 9][..], &mac(1).octets(), inner].concat()
+    [
+        &[0x01, 15, 50, 0, 0, 0, 0, 9][..],
+        &mesh24(1).octets(),
+        inner,
+    ]
+    .concat()
 }
 
 /// batman-adv's multicast packet (`batadv_mcast_packet`) to `destinations` originators, with its
@@ -114,15 +114,15 @@ fn mcast(destinations: u16, inner: &[u8]) -> Vec<u8> {
 
 /// batman-adv's unicast packet (`batadv_unicast_packet`, 10 bytes) of `inner`.
 fn unicast(inner: &[u8]) -> Vec<u8> {
-    [&[0x40, 15, 50, 3][..], &mac(4).octets(), inner].concat()
+    [&[0x40, 15, 50, 3][..], &mesh24(4).octets(), inner].concat()
 }
 
 /// batman-adv's 4-address unicast packet (`batadv_unicast_4addr_packet`, 18 bytes) of `subtype`.
 fn unicast_4addr(subtype: u8, inner: &[u8]) -> Vec<u8> {
     [
         &[0x42, 15, 50, 3][..],
-        &mac(4).octets(),
-        &mac(1).octets(),
+        &mesh24(4).octets(),
+        &mesh24(1).octets(),
         &[subtype, 0],
         inner,
     ]
@@ -361,7 +361,7 @@ fn gossip_to_49_destinations_is_seen_within_a_records_512_bytes() {
 #[test]
 fn each_payload_counts_in_its_category() {
     let group = MacAddress::new(BROADCAST);
-    let one = mac(4);
+    let one = mesh24(4);
     let batman = Payload::Batman;
     for (case, payload, receiver, expected) in [
         ("ELP to all", batman(Packet::Elp), group, Category::Elp),

@@ -4,13 +4,10 @@
 //! Tests of the wserver protocol: the bytes on the wire, the replies, and a connection to a fake
 //! server on a socket of its own.
 
+use skein_common::testing::mac;
 use tokio::net::UnixListener;
 
 use super::*;
-
-fn mac(text: &str) -> MacAddress {
-    text.parse().expect("a MAC address")
-}
 
 fn update(snr: i32) -> SnrUpdate {
     SnrUpdate {

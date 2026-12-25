@@ -8,7 +8,7 @@ use std::future;
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
-use skein_common::identity::NodeId;
+use skein_common::testing::node_id;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -25,7 +25,7 @@ fn medium_in(
     let config = dir.path().join("wmediumd/wmediumd.cfg");
     let socket = dir.path().join("wmediumd.sock");
     let units = units(&config, &socket);
-    let plan = Plan::of_nodes([1, 2].map(|n| (NodeId::new(n).expect("ID"), None)));
+    let plan = Plan::of_nodes([1, 2].map(|n| (node_id(n), None)));
     let medium = Wmediumd::new(units.clone(), &config, &socket);
     (medium, units, config, WmediumdConfig::of(&plan))
 }

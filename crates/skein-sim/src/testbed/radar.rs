@@ -56,15 +56,16 @@ impl Radar for HwsimDebugfs {
 
 #[cfg(test)]
 mod tests {
-    use skein_common::identity::NodeId;
+
     use skein_common::regulatory::Band;
+    use skein_common::testing::node_id;
 
     use super::*;
 
     #[tokio::test]
     async fn radar_is_written_to_the_radios_own_trigger_and_a_missing_one_is_an_error() {
         let root = tempfile::tempdir().expect("a directory");
-        let radio = Radio::new(NodeId::new(4).expect("ID"), Band::Mesh5);
+        let radio = Radio::new(node_id(4), Band::Mesh5);
         let dir = root.path().join("ieee80211/skein-4-mesh5/hwsim");
         fs::create_dir_all(&dir).expect("hwsim's directory");
         let trigger = dir.join("dfs_simulate_radar");
@@ -75,7 +76,7 @@ mod tests {
 
         // Node 7 has no radio here, as a radio that does not exist (or hwsim with channel
         // contexts) has no trigger.
-        let missing = Radio::new(NodeId::new(7).expect("ID"), Band::Mesh5);
+        let missing = Radio::new(node_id(7), Band::Mesh5);
         let failed = debugfs.simulate_radar(missing).await;
         let Err(error @ PortError::File { .. }) = failed else {
             panic!("no trigger: {failed:?}");

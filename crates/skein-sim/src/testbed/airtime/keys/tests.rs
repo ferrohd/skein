@@ -5,17 +5,14 @@
 
 use std::os::unix::fs::symlink;
 
-use skein_common::identity::{MacRole, NodeId};
+use skein_common::identity::MacRole;
 use skein_common::regulatory::Band;
+use skein_common::testing::node_id;
 
 use super::*;
 use crate::testbed::airtime::frame::Category;
 use crate::testbed::airtime::recorded;
 use crate::testbed::airtime::testing::{FakeKeys, installed, recorded_keys};
-
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
 
 fn bytes(hex: &str) -> Vec<u8> {
     hex.as_bytes()
@@ -84,7 +81,7 @@ async fn a_radios_ccmp_keys_are_read_from_debugfs_and_others_left_out() {
     );
     key_dir(&keys, 13, &[("keyidx", "1\n")], None);
     let debugfs = DebugfsKeys::new(root.path());
-    let radio = Radio::new(node(1), Band::Mesh24);
+    let radio = Radio::new(node_id(1), Band::Mesh24);
     let mut read = debugfs.keys(radio).await.expect("read");
     read.sort_by_key(|key| (key.id, key.peer));
     assert_eq!(
@@ -166,7 +163,7 @@ async fn keys_that_debugfs_does_not_hold_as_mac80211_writes_them_are_an_error() 
             fs::write(keys.join("1").join(name), text).expect("a file");
         }
         let refused = DebugfsKeys::new(root.path())
-            .keys(Radio::new(node(1), Band::Mesh24))
+            .keys(Radio::new(node_id(1), Band::Mesh24))
             .await
             .expect_err(case);
         assert_eq!(refused.kind(), kind, "{case}: {refused}");
@@ -174,7 +171,7 @@ async fn keys_that_debugfs_does_not_hold_as_mac80211_writes_them_are_an_error() 
     }
     let root = tempfile::tempdir().expect("a directory");
     let missing = DebugfsKeys::new(root.path())
-        .keys(Radio::new(node(1), Band::Mesh24))
+        .keys(Radio::new(node_id(1), Band::Mesh24))
         .await
         .expect_err("no radio");
     assert_eq!(missing.kind(), "keys-read");
@@ -200,10 +197,10 @@ async fn the_recorded_frames_open_with_their_transmitters_keys_into_their_catego
     assert_eq!(
         reads,
         [
-            Radio::new(node(1), Band::Mesh24),
-            Radio::new(node(1), Band::Mesh5),
-            Radio::new(node(4), Band::Mesh24),
-            Radio::new(node(4), Band::Mesh5),
+            Radio::new(node_id(1), Band::Mesh24),
+            Radio::new(node_id(1), Band::Mesh5),
+            Radio::new(node_id(4), Band::Mesh24),
+            Radio::new(node_id(4), Band::Mesh5),
         ]
     );
 }
@@ -214,7 +211,7 @@ fn probe() -> (Vec<u8>, Radio) {
         .iter()
         .find(|(case, ..)| case.starts_with("an ELP probe, mesh24"))
         .expect("the probe");
-    (bytes(hex), Radio::new(node(4), Band::Mesh24))
+    (bytes(hex), Radio::new(node_id(4), Band::Mesh24))
 }
 
 fn after(now: Instant, by: Duration) -> Instant {
@@ -347,7 +344,7 @@ async fn a_frame_without_its_key_or_its_radio_or_whose_keys_cannot_be_read_stays
 
 #[tokio::test]
 async fn a_frame_in_the_clear_needs_no_key() {
-    let me = node(1).mac(MacRole::Mesh24);
+    let me = node_id(1).mac(MacRole::Mesh24);
     let mut frame = vec![0x88, 0x02, 0, 0];
     frame.extend(MacAddress::new([0xff; 6]).octets());
     frame.extend(me.octets());

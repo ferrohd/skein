@@ -8,7 +8,8 @@ use skein_common::name::assert_text_forms;
 use super::check::Selector;
 use super::*;
 use crate::scenario::events::EventKind;
-use crate::scenario::tests::{errors_by_table, node, parse, with_tables};
+use crate::scenario::tests::{errors_by_table, parse, with_tables};
+use crate::testing::static_node;
 
 #[test]
 fn every_metric_comparison_and_selector_is_read_by_its_name_and_written_with_it() {
@@ -203,9 +204,9 @@ fn base() -> String {
          size_b = 16384\n\
          [[traffic]]\nkind = \"cot\"\nname = \"c\"\nfrom = [1, 3]\nevery_s = 30\nsize_b = 578\n\
          [[traffic]]\nkind = \"video_source\"\nname = \"v\"\nnode = 1\n",
-        node(1, 0.0),
-        node(2, 100.0),
-        node(3, 200.0),
+        static_node(1, 0.0),
+        static_node(2, 100.0),
+        static_node(3, 200.0),
     )
 }
 

@@ -4,15 +4,13 @@
 //! Tests of the link budget: hand calculations, the independent reference's vectors
 //! (`tools/link-budget-reference`), properties, and a run's table.
 
-use proptest::prelude::*;
-use serde_json::Value as Json;
-use skein_common::identity::NodeId;
-use skein_common::regulatory::Khz;
-use skein_common::units::{Db, Dbi, Dbm};
-
 use std::time::Duration;
 
-use skein_common::regulatory::Band;
+use proptest::prelude::*;
+use serde_json::Value as Json;
+use skein_common::regulatory::{Band, Khz};
+use skein_common::testing::node_id;
+use skein_common::units::{Db, Dbi, Dbm};
 
 use super::budget::{Antenna, NotFinite, Transmitter, budget, distance, path_loss, power_sum};
 use super::impairments::{Effect, Impairments};
@@ -22,6 +20,7 @@ use crate::geo::{Point, Position};
 use crate::ids::{Link, Seed};
 use crate::propagation::Propagation;
 use crate::scenario::{Action, Event, JamLength, LinkChange, OnBands, Scenario, Timeline};
+use crate::testing::static_node;
 use crate::units::{Attenuation, Distance, PathLossExponent, PositiveSeconds};
 
 const VECTORS: &str = include_str!("../../tests/fixtures/link-budget-v1.json");
@@ -52,12 +51,8 @@ fn antenna(position: Position, gain: f64, feed_loss: f64) -> Antenna {
     }
 }
 
-fn id(n: u8) -> NodeId {
-    NodeId::new(n).expect("test node ID")
-}
-
 fn link(a: u8, b: u8) -> Link {
-    Link::new(id(a), id(b)).expect("two nodes")
+    Link::new(node_id(a), node_id(b)).expect("two nodes")
 }
 
 fn exponent(n: f64) -> PathLossExponent {
@@ -371,7 +366,7 @@ fn jam(at: u64, node: u8, band: Band, dbm: i16, seconds: Option<f64>) -> Event {
     Event {
         at: Duration::from_secs(at),
         action: Action::Jam {
-            node: id(node),
+            node: node_id(node),
             band,
             interference: Dbm::from_whole(dbm),
             length: seconds.map_or(JamLength::UntilTheEnd, |s| {
@@ -447,7 +442,7 @@ fn the_events_in_force_at_a_time_act_on_each_direction_of_a_link() {
     ] {
         let now = Impairments::at(&timeline, Duration::from_secs_f64(t));
         assert_eq!(
-            now.on(band, id(from), id(to)),
+            now.on(band, node_id(from), node_id(to)),
             expected,
             "{t} s, {band} {from} -> {to}"
         );
@@ -457,27 +452,15 @@ fn the_events_in_force_at_a_time_act_on_each_direction_of_a_link() {
 /// The timeline of a scenario with `events` as loading it makes it: nodes 1 and 3 on the ground,
 /// node 2 flying (`uas`: no mesh5, 05 A4).
 fn loaded(events: &str) -> Timeline {
-    let node = |n: u8, x: f64| {
-        format!(
-            "[[nodes]]\nid = {n}\n\
-             trajectory = {{ kind = \"static\", pos = [{x:?}, 0.0], height_m = 1.5 }}\n"
-        )
-    };
-    let dir = tempfile::tempdir().expect("a directory");
-    let path = dir.path().join("scenario.toml");
-    std::fs::write(
-        &path,
-        format!(
-            "name = \"test\"\nduration_s = 60\nseed = 1\n[settings]\nnode.mounting = \"ground\"\n\
-             {}{}[nodes.settings]\nnode.mounting = \"uas\"\n{}{events}",
-            node(1, 0.0),
-            node(2, 100.0),
-            node(3, 200.0)
-        ),
-    )
-    .expect("the scenario");
-    Scenario::load(&path)
-        .unwrap_or_else(|e| panic!("{e:?}"))
+    let text = format!(
+        "name = \"test\"\nduration_s = 60\nseed = 1\n[settings]\nnode.mounting = \"ground\"\n\
+         {}{}[nodes.settings]\nnode.mounting = \"uas\"\n{}{events}",
+        static_node(1, 0.0),
+        static_node(2, 100.0),
+        static_node(3, 200.0)
+    );
+    Scenario::from_text(&text)
+        .unwrap_or_else(|e| panic!("{e}"))
         .events()
         .clone()
 }
@@ -512,7 +495,7 @@ fn a_link_event_without_a_band_acts_on_the_bands_both_nodes_run() {
         (m5, 3, 1, Effect::Cut),
     ] {
         assert_eq!(
-            now.on(band, id(from), id(to)),
+            now.on(band, node_id(from), node_id(to)),
             expected,
             "{band} {from} -> {to}"
         );

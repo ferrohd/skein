@@ -5,8 +5,8 @@
 //! length (header included) and a 16-bit type, both in host order, then the value, padded to 4 bytes
 //! (`include/uapi/linux/netlink.h`); `NLA_U32` values are in host order.
 
-use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
+use skein_common::testing::node_id;
 
 use super::*;
 
@@ -24,7 +24,7 @@ fn emitted<F>(message: &Message<F>) -> Vec<u8> {
 
 #[test]
 fn a_new_radio_is_named_addressed_on_one_channel_without_an_interface_and_dies_with_the_socket() {
-    let radio = Radio::new(NodeId::new(7).expect("ID"), Band::Mesh24);
+    let radio = Radio::new(node_id(7), Band::Mesh24);
     let message = new_radio(radio);
     let expected = [
         // HWSIM_ATTR_RADIO_NAME = 17: "skein-7-mesh24" and its NUL, 15 bytes, padded to 16.
@@ -94,7 +94,6 @@ fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_
 
 #[tokio::test]
 async fn each_nodes_radios_have_a_socket_of_their_own_which_their_destruction_closes() {
-    let node = |n| NodeId::new(n).expect("test node ID");
     let genl = Genl::default();
     let opened = |genl: &Genl| genl.sockets().keys().copied().collect::<Vec<_>>();
     assert_eq!(
@@ -103,12 +102,14 @@ async fn each_nodes_radios_have_a_socket_of_their_own_which_their_destruction_cl
         "a socket opens with its node's first radio"
     );
     for n in [4, 1, 4] {
-        genl.socket(node(n)).expect("a generic netlink socket");
+        genl.socket(node_id(n)).expect("a generic netlink socket");
     }
-    assert_eq!(opened(&genl), [node(1), node(4)]);
-    genl.destroy(node(1)).await.expect("closed");
-    assert_eq!(opened(&genl), [node(4)], "another node's radios stay");
-    genl.destroy(node(1)).await.expect("nothing left to close");
+    assert_eq!(opened(&genl), [node_id(1), node_id(4)]);
+    genl.destroy(node_id(1)).await.expect("closed");
+    assert_eq!(opened(&genl), [node_id(4)], "another node's radios stay");
+    genl.destroy(node_id(1))
+        .await
+        .expect("nothing left to close");
     genl.destroy_all().await.expect("every socket closed");
 }
 

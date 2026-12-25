@@ -6,13 +6,10 @@
 
 use netlink_packet_core::Nla as _;
 use proptest::prelude::*;
+use skein_common::testing::mac;
 
 use super::*;
 use crate::testbed::genl::{changed, recorded, recorded_bytes, reply_of};
-
-fn mac(text: &str) -> MacAddress {
-    text.parse().expect("a MAC")
-}
 
 /// Node 1's originators dump in the VM test `sim-events` (2026-12-22, batman-adv 2026.4, captured
 /// with nlmon in its namespace at about t = 139 s): node 4 through its `mesh5`, then the best route,

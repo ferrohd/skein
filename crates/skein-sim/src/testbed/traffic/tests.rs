@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
+use skein_common::testing::{node_id, secs};
+use skein_sim_model::testing::static_node;
 use strum::VariantArray;
 use tokio::time::Instant;
 
@@ -16,18 +18,10 @@ use super::rows::{
 };
 use super::*;
 use crate::testbed::csv::{Message, Sink};
-use crate::testbed::fakes::{run, still};
+use crate::testbed::fakes::run;
 
 /// Bytes a second of the fake network's connections: 1 Mb/s.
 const NET_RATE: u64 = 125_000;
-
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
-
-fn secs(s: f64) -> Duration {
-    Duration::from_secs_f64(s)
-}
 
 /// The plans of `traffic` between `nodes`, `[[nodes]]` tables, in a 600-s run of seed 3.
 fn plans_of(nodes: &str, traffic: &str) -> Vec<FlowPlan> {
@@ -41,8 +35,8 @@ fn plans(traffic: &str) -> Vec<FlowPlan> {
     plans_of(
         &format!(
             "{}eud = {{ attached = true }}\n{}eud = {{ attached = true }}\n",
-            still(1, 0.0),
-            still(4, 100.0)
+            static_node(1, 0.0),
+            static_node(4, 100.0)
         ),
         traffic,
     )
@@ -137,7 +131,7 @@ async fn a_probe_sends_50_datagrams_a_second_in_its_window_and_each_arrives_with
     assert_eq!(sent.len(), 500, "50 a second for 10 s");
     for (k, &(t, seq, bytes, event)) in (0_u32..).zip(&sent) {
         let due = secs(10.0) + Duration::from_millis(20) * k;
-        let to = Destination::Node(node(4));
+        let to = Destination::Node(node_id(4));
         assert_eq!(
             (t, seq, bytes, event),
             (due, u64::from(k), 64, DatagramEvent::Sent { to }),
@@ -149,7 +143,7 @@ async fn a_probe_sends_50_datagrams_a_second_in_its_window_and_each_arrives_with
         .iter()
         .map(|&(t, seq, bytes, _)| {
             let event = DatagramEvent::Received {
-                by: node(4),
+                by: node_id(4),
                 sent: t,
             };
             (t, seq, bytes, event)
@@ -157,7 +151,10 @@ async fn a_probe_sends_50_datagrams_a_second_in_its_window_and_each_arrives_with
         .collect();
     assert_eq!(received, expected);
     // From node 1's EUD to node 4's: the receiver is made first, then the sender.
-    assert_eq!(net.made(), [Endpoint::eud(node(4)), Endpoint::eud(node(1))]);
+    assert_eq!(
+        net.made(),
+        [Endpoint::eud(node_id(4)), Endpoint::eud(node_id(1))]
+    );
     let ends: Vec<(NodeId, Option<NodeId>)> = played
         .rows
         .iter()
@@ -167,7 +164,7 @@ async fn a_probe_sends_50_datagrams_a_second_in_its_window_and_each_arrives_with
         })
         .collect();
     assert!(
-        ends.iter().all(|&e| e == (node(1), Some(node(4)))),
+        ends.iter().all(|&e| e == (node_id(1), Some(node_id(4)))),
         "{ends:?}"
     );
 }
@@ -195,7 +192,7 @@ async fn a_received_datagram_carries_its_send_time_so_its_row_gives_the_one_way_
             .map(|&(_, t)| t)
             .expect("sent");
         let expected = DatagramEvent::Received {
-            by: node(4),
+            by: node_id(4),
             sent: sent_at,
         };
         assert_eq!((event, t), (expected, sent_at + latency), "datagram {seq}");
@@ -255,7 +252,7 @@ async fn udp_bulk_sends_its_rate_in_datagrams_of_its_size() {
 #[tokio::test(start_paused = true)]
 async fn datagrams_an_unplugged_euds_kernel_refuses_have_no_row() {
     let net = FakeNet::new(NET_RATE);
-    net.unplug(crate::testbed::plan::eud_address(node(1)));
+    net.unplug(crate::testbed::plan::eud_address(node_id(1)));
     let played = play_for(
         "[[traffic]]\nkind = \"probe\"\nfrom = 1\nto = 4\nduration_s = 2\n",
         &net,
@@ -390,8 +387,8 @@ fn every_flows_file_holds_what_the_model_says_its_asserts_read() {
     let nodes = format!(
         "{}eud = {{ attached = true }}\n[nodes.settings]\ngateway.uplink_enabled = true\n\
          {}eud = {{ attached = true }}\n",
-        still(1, 0.0),
-        still(4, 100.0)
+        static_node(1, 0.0),
+        static_node(4, 100.0)
     );
     let flow = |kind: &str, fields: &str| format!("[[traffic]]\nkind = \"{kind}\"\n{fields}\n");
     let traffic = [

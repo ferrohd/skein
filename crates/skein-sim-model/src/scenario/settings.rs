@@ -157,14 +157,12 @@ fn write(table: &Table) -> Result<String, SettingsError> {
 
 #[cfg(test)]
 mod tests {
+    use skein_common::testing::node_id;
+
     use super::*;
 
     fn settings(text: &str) -> Result<Settings, SettingsError> {
         Settings::try_from(text.parse::<Table>().expect("test TOML"))
-    }
-
-    fn id(n: u8) -> NodeId {
-        NodeId::new(n).expect("test node ID")
     }
 
     #[test]
@@ -238,7 +236,7 @@ mod tests {
         .expect("node settings");
         let merged = NodeSettings::merge(&scenario, &node)
             .expect("merged")
-            .node_toml(id(7));
+            .node_toml(node_id(7));
         assert_eq!(
             merged.mounting(),
             Some(skein_common::regulatory::Mounting::Uas)
@@ -256,7 +254,7 @@ mod tests {
     fn a_node_without_settings_gets_a_node_toml_with_its_id_alone() {
         let merged = NodeSettings::merge(&Settings::default(), &Settings::default())
             .expect("merged")
-            .node_toml(id(254));
+            .node_toml(node_id(254));
         let table: Table = merged.as_str().parse().expect("TOML");
         let expected: Table = "node.id = 254\n".parse().expect("TOML");
         assert_eq!(table, expected);
@@ -272,7 +270,7 @@ mod tests {
         ] {
             let merged = NodeSettings::merge(&Settings::default(), &settings(text).expect("valid"))
                 .expect("merged")
-                .node_toml(id(1));
+                .node_toml(node_id(1));
             assert_eq!(uplink_enabled(&merged), gateway, "{text:?}");
         }
     }

@@ -3,24 +3,17 @@
 
 //! Tests of the names and addresses of the testbed (ADR-093, 04 §9).
 
+use skein_common::testing::{mac, node_id};
 use strum::VariantArray;
 
 use super::*;
-
-fn id(n: u8) -> NodeId {
-    NodeId::new(n).expect("test node ID")
-}
-
-fn mac(text: &str) -> MacAddress {
-    text.parse().expect("test MAC")
-}
 
 /// `NL80211_WIPHY_NAME_MAXLEN` (`include/uapi/linux/nl80211.h`): longer radio names are refused.
 const WIPHY_NAME_MAX: usize = 64;
 
 #[test]
 fn node_7_gets_its_names_and_the_04_section_9_addresses() {
-    let plan = Plan::of_nodes([(id(7), Some(EudLink::Detached))]);
+    let plan = Plan::of_nodes([(node_id(7), Some(EudLink::Detached))]);
     let node = &plan.nodes()[0];
     assert_eq!(node.netns().to_string(), "skein-7");
     assert_eq!(
@@ -52,7 +45,7 @@ fn node_7_gets_its_names_and_the_04_section_9_addresses() {
     assert_eq!(
         end(link.node_end()),
         (
-            Netns::Node(id(7)),
+            Netns::Node(node_id(7)),
             IfName::new("usb0"),
             mac("02:73:00:07:00:0e"),
             None,
@@ -62,7 +55,7 @@ fn node_7_gets_its_names_and_the_04_section_9_addresses() {
     assert_eq!(
         end(link.eud_end()),
         (
-            Netns::Eud(id(7)),
+            Netns::Eud(node_id(7)),
             IfName::new("eth0"),
             mac("02:73:00:07:00:0f"),
             Some(std::net::Ipv4Addr::new(10, 73, 7, 100)),
@@ -71,16 +64,23 @@ fn node_7_gets_its_names_and_the_04_section_9_addresses() {
     );
     // The first address of the node's EUD pool, in the mesh subnet, until DHCP (S3.11).
     assert_eq!(link.eud_end().prefix_length(), 16);
-    assert_eq!(eud_address(id(7)), std::net::Ipv4Addr::new(10, 73, 7, 100));
+    assert_eq!(
+        eud_address(node_id(7)),
+        std::net::Ipv4Addr::new(10, 73, 7, 100)
+    );
 }
 
 #[test]
 fn an_attached_eud_is_up_and_a_node_without_an_eud_has_one_namespace_and_no_link() {
-    let plan = Plan::of_nodes([(id(2), None), (id(1), Some(EudLink::Attached))]);
+    let plan = Plan::of_nodes([(node_id(2), None), (node_id(1), Some(EudLink::Attached))]);
     let [first, second] = plan.nodes() else {
         panic!("two nodes: {plan:?}");
     };
-    assert_eq!((first.id(), second.id()), (id(1), id(2)), "in ID order");
+    assert_eq!(
+        (first.id(), second.id()),
+        (node_id(1), node_id(2)),
+        "in ID order"
+    );
     let link = first.eud_link().expect("an EUD");
     assert_eq!(
         (link.eud_end().state(), link.node_end().state()),
@@ -90,20 +90,23 @@ fn an_attached_eud_is_up_and_a_node_without_an_eud_has_one_namespace_and_no_link
     assert_eq!(second.eud_link(), None);
     assert_eq!(
         second.namespaces().collect::<Vec<_>>(),
-        [Netns::Node(id(2))]
+        [Netns::Node(node_id(2))]
     );
 }
 
 #[test]
 fn every_container_boots_the_runs_system_and_passphrase_with_its_own_node_toml() {
-    let plan = Plan::of_nodes([(id(9), None), (id(3), Some(EudLink::Attached))]);
+    let plan = Plan::of_nodes([(node_id(9), None), (node_id(3), Some(EudLink::Attached))]);
     let containers: Vec<(NodeId, &str)> = plan
         .containers()
         .map(|c| (c.node(), c.node_toml().as_str()))
         .collect();
     assert_eq!(
         containers,
-        [(id(3), "[node]\nid = 3\n"), (id(9), "[node]\nid = 9\n")],
+        [
+            (node_id(3), "[node]\nid = 3\n"),
+            (node_id(9), "[node]\nid = 9\n")
+        ],
         "in ID order"
     );
     for container in plan.containers() {
@@ -120,7 +123,7 @@ fn every_container_boots_the_runs_system_and_passphrase_with_its_own_node_toml()
 
 #[test]
 fn a_plan_never_shows_its_passphrase() {
-    let plan = Plan::of_nodes([(id(1), None)]);
+    let plan = Plan::of_nodes([(node_id(1), None)]);
     let shown = format!("{plan:?} {:?}", plan.containers().next());
     let secret = std::str::from_utf8(TEST_PASSPHRASE).expect("ASCII");
     assert!(!shown.contains(secret), "{shown}");

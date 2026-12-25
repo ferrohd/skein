@@ -3,17 +3,15 @@
 
 //! Tests of links between nodes.
 
-use super::*;
+use skein_common::testing::node_id;
 
-fn id(n: u8) -> NodeId {
-    NodeId::new(n).expect("test node ID")
-}
+use super::*;
 
 #[test]
 fn a_link_is_the_same_from_either_end_and_never_from_a_node_to_itself() {
-    let link = Link::new(id(4), id(1)).expect("two nodes");
-    assert_eq!(Link::new(id(1), id(4)), Some(link));
-    assert_eq!(link.nodes(), [id(1), id(4)]);
+    let link = Link::new(node_id(4), node_id(1)).expect("two nodes");
+    assert_eq!(Link::new(node_id(1), node_id(4)), Some(link));
+    assert_eq!(link.nodes(), [node_id(1), node_id(4)]);
     assert_eq!(link.to_string(), "1–4");
-    assert_eq!(Link::new(id(3), id(3)), None);
+    assert_eq!(Link::new(node_id(3), node_id(3)), None);
 }

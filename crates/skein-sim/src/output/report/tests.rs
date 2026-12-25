@@ -5,12 +5,13 @@
 
 use std::time::Duration;
 
-use skein_common::identity::NodeId;
+use skein_common::testing::{ms, node_id};
 use skein_sim_model::ids::Link;
 use skein_sim_model::records::{
     Acted, Datagram, DatagramEvent, Destination, FlowRecords, Measurements,
 };
 use skein_sim_model::scenario::{EventKind, FlowName, Scenario};
+use skein_sim_model::testing::static_node;
 use skein_sim_model::verdict;
 
 use super::*;
@@ -19,55 +20,51 @@ use crate::provenance::{Fact, Provenance};
 
 /// A run of two nodes with a probe from 1 to 4 and three asserts on it: one that holds, one that
 /// does not, and one without samples.
-fn run(dir: &Path) -> Run {
-    let file = dir.join("s.toml");
-    fs::write(
-        &file,
-        "name = \"s\"\nduration_s = 60\nseed = 1\n\
-         [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
-         eud = { attached = true }\n\
-         [[nodes]]\nid = 4\ntrajectory = { kind = \"static\", pos = [100.0, 0.0], height_m = 1.5 }\n\
-         eud = { attached = true }\n\
+fn run() -> Run {
+    let eud = "eud = { attached = true }\n";
+    let text = format!(
+        "name = \"s\"\nduration_s = 60\nseed = 1\n{}{eud}{}{eud}\
          [[traffic]]\nkind = \"probe\"\nname = \"p\"\nfrom = 1\nto = 4\n\
          [[assert]]\nname = \"arrives\"\nmetric = \"delivered\"\nflow = \"p\"\n\
          thresholds = [\"rate >= 0.5\", \"count == 2\"]\n\
          [[assert]]\nmetric = \"delay_s\"\nflow = \"p\"\nthresholds = [\"p(95) < 0.01\"]\n\
          [[assert]]\nmetric = \"gap_s\"\nflow = \"p\"\nreceiver = 1\nthresholds = [\"max < 1\"]\n",
-    )
-    .expect("written");
-    Scenario::load(&file).expect("valid").default_run()
+        static_node(1, 0.0),
+        static_node(4, 100.0),
+    );
+    Scenario::from_text(&text)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .default_run()
 }
 
 /// Two datagrams sent, the first received after 20 ms.
 fn measured() -> Measurements {
-    let node = |n| NodeId::new(n).expect("an ID");
-    let at = Duration::from_millis;
     let rows = vec![
         Datagram {
-            t: at(1_000),
+            t: ms(1_000),
             event: DatagramEvent::Sent {
-                to: Destination::Node(node(4)),
+                to: Destination::Node(node_id(4)),
             },
-            sender: node(1),
+            sender: node_id(1),
             seq: 0,
             bytes: 64,
         },
         Datagram {
-            t: at(1_020),
+            t: ms(1_020),
             event: DatagramEvent::Received {
-                by: node(4),
-                sent: at(1_000),
+                by: node_id(4),
+                sent: ms(1_000),
             },
-            sender: node(1),
+            sender: node_id(1),
             seq: 0,
             bytes: 64,
         },
         Datagram {
-            t: at(1_040),
+            t: ms(1_040),
             event: DatagramEvent::Sent {
-                to: Destination::Node(node(4)),
+                to: Destination::Node(node_id(4)),
             },
-            sender: node(1),
+            sender: node_id(1),
             seq: 1,
             bytes: 64,
         },
@@ -103,18 +100,17 @@ fn recorded() -> Recorded {
 
 /// A cut of link 1–4 at 1.01 s, and a radar on node 4's `mesh5` at 2 s.
 fn events() -> Vec<PlayedEvent> {
-    let node = |n| NodeId::new(n).expect("an ID");
     vec![
         PlayedEvent {
             at: Duration::from_millis(1_010),
             kind: EventKind::LinkCut,
-            on: Acted::Link(Link::new(node(1), node(4)).expect("two nodes")),
+            on: Acted::Link(Link::new(node_id(1), node_id(4)).expect("two nodes")),
             band: None,
         },
         PlayedEvent {
             at: Duration::from_secs(2),
             kind: EventKind::Radar,
-            on: Acted::Node(node(4)),
+            on: Acted::Node(node_id(4)),
             band: Some(skein_common::regulatory::Band::Mesh5),
         },
     ]
@@ -139,7 +135,7 @@ fn report<'a>(
 #[test]
 fn the_report_has_a_row_per_threshold_with_its_value_samples_verdict_and_reason() {
     let tmp = tempfile::tempdir().expect("a directory");
-    let run = run(tmp.path());
+    let run = run();
     let measured = measured();
     let judgements = verdict::judge(&run, run.asserts(), &measured).expect("judged");
     let recorded = recorded();
@@ -182,7 +178,7 @@ fn the_report_has_a_row_per_threshold_with_its_value_samples_verdict_and_reason(
 #[test]
 fn report_md_says_the_run_what_it_ran_on_its_verdicts_events_and_each_assert_with_its_plot() {
     let tmp = tempfile::tempdir().expect("a directory");
-    let run = run(tmp.path());
+    let run = run();
     let measured = measured();
     let judgements = verdict::judge(&run, run.asserts(), &measured).expect("judged");
     let (recorded, events) = (recorded(), events());
@@ -286,7 +282,7 @@ fn report_md_says_the_run_what_it_ran_on_its_verdicts_events_and_each_assert_wit
 #[test]
 fn a_run_without_asserts_has_a_report_of_its_header_alone() {
     let tmp = tempfile::tempdir().expect("a directory");
-    let run = run(tmp.path());
+    let run = run();
     let recorded = Recorded {
         provenance: None,
         start: None,

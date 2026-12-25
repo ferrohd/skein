@@ -25,9 +25,10 @@ thiserror.workspace = true
 toml.workspace = true
 
 [features]
-# Test helpers for other crates' tests (ADR-114 item 5): the example scenarios in `examples`,
-# `ImageConfig::new` and `LinkPlan::none`.
-test-util = []
+# Test helpers for other crates' tests (ADR-114 item 5): the example scenarios in `examples`, the
+# constructors in `testing`, `Scenario::from_text`, `ImageConfig::new` and `::reference` (on
+# skein-common's fixtures) and `LinkPlan::none`.
+test-util = ["skein-common/test-util"]
 
 [dev-dependencies]
 proptest.workspace = true

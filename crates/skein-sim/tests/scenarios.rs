@@ -15,6 +15,7 @@ use std::process::{Command, Stdio};
 
 use skein_common::fixtures::{self, DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::identity::NodeId;
+use skein_common::testing::node_id;
 use skein_sim::testbed::session::{self, Paths, RunError};
 use skein_sim::testbed::{LinkState, Netns, NodeBed};
 use skein_sim_model::examples;
@@ -22,10 +23,6 @@ use skein_sim_model::scenario::Scenario;
 
 fn example(name: &str) -> PathBuf {
     examples::dir().join(format!("{name}.toml"))
-}
-
-const fn id(n: u8) -> NodeId {
-    NodeId::new(n).expect("test node ID")
 }
 
 /// A node system as simhost links it, in a fresh directory of the target's temporary directory: a
@@ -99,7 +96,7 @@ fn a_prepared_run_gives_each_node_two_radios_an_eud_link_where_it_has_an_eud_and
         let namespaces: Vec<Netns> = node.namespaces().collect();
         assert_eq!(namespaces.len(), 1 + usize::from(node.eud_link().is_some()));
     }
-    assert_eq!((attached, detached, none), (vec![id(1)], 9, 10));
+    assert_eq!((attached, detached, none), (vec![node_id(1)], 9, 10));
 }
 
 #[test]
@@ -117,7 +114,7 @@ fn a_run_needs_a_node_system_whose_configuration_every_node_can_read() {
     let paths = node_system("unreadable-defaults", "[node]\nno_such_key = 1\n");
     let unreadable = session::prepare(&run, &paths).expect_err("unreadable defaults");
     assert!(
-        matches!(unreadable, RunError::NodeConfig { node, .. } if node == id(1)),
+        matches!(unreadable, RunError::NodeConfig { node, .. } if node == node_id(1)),
         "the first node: {unreadable:?}"
     );
     assert_eq!(unreadable.kind(), "defaults-toml-invalid");

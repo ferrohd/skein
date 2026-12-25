@@ -4,31 +4,18 @@
 //! Tests of the link, channel and airtime-category metrics on hand-made rows, worked out by hand.
 
 use skein_common::regulatory::Band::{Mesh5, Mesh24};
+use skein_common::testing::{node_id, secs};
 
 use super::*;
 use crate::ids::Link;
 use crate::records::AirtimeCategory;
-
-fn id(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
-
-fn secs(s: f64) -> Duration {
-    Duration::from_secs_f64(s)
-}
-
-fn window(start: f64, end: f64) -> Window {
-    Window {
-        start: secs(start),
-        end: secs(end),
-    }
-}
+use crate::verdict::test_support::{NONE, rate, window};
 
 /// Node `node`'s interface on `band`, dumped at `t` s, on `mhz` or on no channel.
 fn interface(t: f64, node: u8, band: Band, mhz: Option<u32>) -> InterfaceSample {
     InterfaceSample {
         t: secs(t),
-        node: id(node),
+        node: node_id(node),
         band,
         frequency_mhz: mhz,
     }
@@ -38,7 +25,7 @@ fn interface(t: f64, node: u8, band: Band, mhz: Option<u32>) -> InterfaceSample 
 fn station(t: f64, node: u8, band: Band, plink: Option<PeerLink>) -> StationSample {
     StationSample {
         t: secs(t),
-        node: id(node),
+        node: node_id(node),
         band,
         plink,
     }
@@ -48,9 +35,6 @@ const EVERY_INTERFACE: Interfaces = Interfaces {
     node: None,
     band: None,
 };
-
-/// No samples.
-const NONE: [f64; 0] = [];
 
 // The metrics' values, without their times, which `each_sample_is_at_its_dumps_events_or_seconds_time`
 // tests.
@@ -105,13 +89,6 @@ fn airtime_pct(
 }
 
 /// A rate's yes, of all its samples.
-fn rate(samples: &Samples) -> (usize, usize) {
-    match samples {
-        Samples::Rate(marks) => (marks.iter().filter(|&&(_, yes)| yes).count(), marks.len()),
-        Samples::Series(_) | Samples::Values(_) => panic!("a rate: {samples:?}"),
-    }
-}
-
 #[test]
 fn peers_are_the_established_stations_of_the_dump_after_each_interfaces() {
     let interfaces = [
@@ -138,7 +115,7 @@ fn peers_are_the_established_stations_of_the_dump_after_each_interfaces() {
         "node 1's mesh24, its mesh5 without stations, node 4's mesh24"
     );
     let node_1_mesh24 = Interfaces {
-        node: Some(id(1)),
+        node: Some(node_id(1)),
         band: Some(Mesh24),
     };
     assert_eq!(peers(node_1_mesh24, window(1.5, 60.0)), [0.0, 1.0]);
@@ -172,7 +149,7 @@ fn an_interface_is_on_a_channel_at_each_dump_that_gives_one() {
         "only the dumps on a channel"
     );
     assert_eq!(
-        channel_mhz(&interfaces, Some(id(4)), Mesh24, window(0.0, 60.0)),
+        channel_mhz(&interfaces, Some(node_id(4)), Mesh24, window(0.0, 60.0)),
         [2412.0]
     );
 }
@@ -181,7 +158,7 @@ fn radar(at: f64, node: u8) -> PlayedEvent {
     PlayedEvent {
         at: secs(at),
         kind: EventKind::Radar,
-        on: Acted::Node(id(node)),
+        on: Acted::Node(node_id(node)),
         band: Some(Mesh5),
     }
 }
@@ -212,9 +189,9 @@ fn a_radars_node_moves_at_its_first_dump_on_another_channel_or_none() {
     ];
     let moves = |node, window| channel_move(&interfaces, &radars, node, window);
     assert_eq!(moves(None, window(0.0, 1000.0)), [3.0, 2.0, f64::INFINITY]);
-    assert_eq!(moves(Some(id(4)), window(0.0, 1000.0)), [3.0]);
+    assert_eq!(moves(Some(node_id(4)), window(0.0, 1000.0)), [3.0]);
     assert_eq!(
-        moves(Some(id(4)), window(0.0, 102.0)),
+        moves(Some(node_id(4)), window(0.0, 102.0)),
         [f64::INFINITY],
         "the window ends before the move"
     );
@@ -228,7 +205,7 @@ fn a_radars_node_moves_at_its_first_dump_on_another_channel_or_none() {
     let cut = [PlayedEvent {
         at: secs(100.0),
         kind: EventKind::LinkCut,
-        on: Acted::Link(Link::new(id(1), id(4)).expect("two nodes")),
+        on: Acted::Link(Link::new(node_id(1), node_id(4)).expect("two nodes")),
         band: None,
     }];
     assert_eq!(
@@ -258,7 +235,7 @@ fn sent(
     AirtimeSample {
         t: Duration::from_secs(t),
         band,
-        node: node.map(id),
+        node: node.map(node_id),
         category,
         frames,
         airtime: Duration::from_micros(us),
@@ -282,7 +259,7 @@ fn a_categorys_frames_and_airtime_count_each_band_second_and_zero_without_any() 
     ];
     let of = |category, node: Option<u8>, band| OfCategory {
         category,
-        node: node.map(id),
+        node: node.map(node_id),
         band,
     };
     let fragments = of(AirtimeCategory::Fragment, None, None);

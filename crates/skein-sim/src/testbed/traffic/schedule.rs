@@ -52,6 +52,8 @@ impl Schedule {
 
 #[cfg(test)]
 mod tests {
+    use skein_common::testing::ms;
+
     use super::*;
 
     fn rate(mbps: f64) -> Rate {
@@ -60,7 +62,6 @@ mod tests {
 
     #[test]
     fn sends_are_due_at_whole_intervals_from_the_start() {
-        let ms = Duration::from_millis;
         for (case, schedule, expected) in [
             (
                 "the probe: 50 a second",

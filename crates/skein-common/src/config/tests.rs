@@ -1184,8 +1184,8 @@ fn tables_merge_key_by_key_and_every_other_value_is_replaced_whole() {
 
 #[test]
 fn load_treats_missing_operator_files_as_a_fresh_node() {
-    let dir = std::env::temp_dir().join(format!("skein-config-load-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let tmp = tempfile::tempdir().expect("a directory");
+    let dir = tmp.path();
     std::fs::write(dir.join("defaults.toml"), DEFAULTS_TOML).expect("write");
     std::fs::write(dir.join("profiles.json"), PROFILES_JSON).expect("write");
     let paths = Paths {
@@ -1211,7 +1211,6 @@ fn load_treats_missing_operator_files_as_a_fresh_node() {
         broken.config().map(|_| ()).map_err(ConfigError::kind),
         Err("config-io")
     );
-    std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 
 /// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.

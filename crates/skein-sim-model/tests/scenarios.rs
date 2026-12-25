@@ -14,29 +14,16 @@ use std::time::Duration;
 
 use skein_common::config::{BandVerdict, DownReason};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
-use skein_common::identity::NodeId;
 use skein_common::regulatory::{Band, Mounting};
+use skein_common::testing::node_id;
 use skein_common::units::Dbm;
 use skein_sim_model::examples;
 use skein_sim_model::link::{LinkTable, Outcome};
 use skein_sim_model::scenario::{ImageConfig, LoadError, NodeCount, Scenario};
-
-/// The node image's configuration the node checks run with: `skein-common`'s fixtures, written by
-/// Nix (`checks.rust-fixtures`, ADR-077).
-fn image() -> ImageConfig {
-    ImageConfig::new(DEFAULTS_TOML.to_owned(), PROFILES_JSON.to_owned())
-}
+use skein_sim_model::testing::node_count;
 
 fn example(name: &str) -> PathBuf {
     examples::dir().join(format!("{name}.toml"))
-}
-
-fn count(n: u8) -> NodeCount {
-    NodeCount::try_from(i64::from(n)).expect("test node count")
-}
-
-const fn id(n: u8) -> NodeId {
-    NodeId::new(n).expect("test node ID")
 }
 
 /// A scenario file in a fresh directory of the target's temporary directory.
@@ -57,11 +44,16 @@ fn every_example_scenario_loads_runs_at_its_sizes_and_passes_the_node_checks() {
         .collect();
     examples.sort();
     assert_eq!(examples.len(), 4, "{examples:?}");
-    let image = image();
+    let image = ImageConfig::reference();
     for path in examples {
         let scenario = Scenario::load(&path).unwrap_or_else(|e| panic!("{e}"));
         let sizes: Vec<Option<NodeCount>> = if scenario.is_scalable() {
-            vec![None, Some(count(5)), Some(count(20)), Some(count(50))]
+            vec![
+                None,
+                Some(node_count(5)),
+                Some(node_count(20)),
+                Some(node_count(50)),
+            ]
         } else {
             vec![None]
         };
@@ -94,7 +86,7 @@ fn each_node_runs_the_bands_its_settings_allow() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
         .default_run();
-    let assessments: Vec<_> = run.assess(&image()).collect();
+    let assessments: Vec<_> = run.assess(&ImageConfig::reference()).collect();
     assert_eq!(assessments.len(), 20);
     for (node, _, assessment) in assessments {
         let config = assessment.config().expect("readable");
@@ -104,7 +96,7 @@ fn each_node_runs_the_bands_its_settings_allow() {
             "node {node}"
         );
         let mesh5 = assessment.mesh5();
-        if node == id(200) {
+        if node == node_id(200) {
             // The drone relay: uas forbids mesh5 (05, A4).
             assert_eq!(config.mounting(), Some(Mounting::Uas));
             assert!(
@@ -237,7 +229,7 @@ fn the_link_table_tells_other_channels_and_unknown_card_limits() {
     };
 
     // "a" starts mesh5 on 132+136: no mesh5 link between the two.
-    let table = LinkTable::at(&run("a"), &image(), Duration::ZERO);
+    let table = LinkTable::at(&run("a"), &ImageConfig::reference(), Duration::ZERO);
     assert_eq!(
         outcomes(&table),
         [
@@ -276,7 +268,10 @@ fn a_node_that_cannot_read_its_configuration_is_listed_and_has_no_links() {
         table.unreadable,
         run.nodes().keys().copied().collect::<Vec<_>>()
     );
-    assert_eq!(LinkTable::at(&run, &image(), Duration::ZERO).unreadable, []);
+    assert_eq!(
+        LinkTable::at(&run, &ImageConfig::reference(), Duration::ZERO).unreadable,
+        []
+    );
 }
 
 #[test]
@@ -287,8 +282,8 @@ fn the_mixed_relay_reaches_its_tripod_over_the_peering_threshold() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
         .default_run();
-    let table = LinkTable::at(&run, &image(), Duration::ZERO);
-    for (from, to) in [(id(1), id(200)), (id(200), id(1))] {
+    let table = LinkTable::at(&run, &ImageConfig::reference(), Duration::ZERO);
+    for (from, to) in [(node_id(1), node_id(200)), (node_id(200), node_id(1))] {
         let row = table
             .rows
             .iter()

@@ -4,7 +4,8 @@
 //! Tests of wmediumd's records.
 
 use proptest::prelude::*;
-use skein_common::identity::{MacAddress, MacRole, NodeId};
+use skein_common::identity::{MacAddress, MacRole};
+use skein_common::testing::node_id;
 
 use super::*;
 use crate::testbed::airtime::phy::{Ofdm, Spectrum};
@@ -12,13 +13,9 @@ use crate::testbed::airtime::testing::{
     ACKED, NO_ACK, QOS_DATA, RecordBytes, broadcast, frame, mutated, recorded_frames,
 };
 
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
-
 fn unicast() -> RecordBytes {
-    let me = node(1).mac(MacRole::Mesh5);
-    let peer = node(4).mac(MacRole::Mesh5);
+    let me = node_id(1).mac(MacRole::Mesh5);
+    let peer = node_id(4).mac(MacRole::Mesh5);
     RecordBytes {
         flags: ACKED,
         lost: 3,
@@ -56,7 +53,7 @@ fn a_record_is_the_frames_start_band_transmitter_outcome_attempts_and_first_byte
             start: Duration::from_nanos(5_000_000_123),
             band: Band::Mesh5,
             spectrum: Spectrum::Ghz5,
-            transmitter: node(1).mac(MacRole::Mesh5),
+            transmitter: node_id(1).mac(MacRole::Mesh5),
             outcome: Outcome::Acknowledged,
             attempts: NonEmpty::try_from_vec(attempts).expect("attempts"),
             length: 1500,
@@ -89,9 +86,9 @@ fn a_2_4_ghz_record_decodes_its_rates_on_that_band() {
         freq: 2412,
         attempts: vec![(4, 1, 0, 44)],
         ..RecordBytes::new(
-            node(1).mac(MacRole::Mesh24),
+            node_id(1).mac(MacRole::Mesh24),
             0,
-            frame(QOS_DATA, broadcast(), node(1).mac(MacRole::Mesh24), &[]),
+            frame(QOS_DATA, broadcast(), node_id(1).mac(MacRole::Mesh24), &[]),
             100,
         )
     };
@@ -224,9 +221,9 @@ fn a_datagram_that_is_no_record_of_a_frame_is_refused() {
     reason = "one table with a row per way to decide a frame's band"
 )]
 fn a_frame_counts_on_its_radios_band_its_rules_and_lost_records_go_by_its_frequency() {
-    let mesh24 = node(1).mac(MacRole::Mesh24);
-    let mesh5 = node(1).mac(MacRole::Mesh5);
-    let eud = node(1).mac(MacRole::UsbDevice);
+    let mesh24 = node_id(1).mac(MacRole::Mesh24);
+    let mesh5 = node_id(1).mac(MacRole::Mesh5);
+    let eud = node_id(1).mac(MacRole::UsbDevice);
     let other = MacAddress::new([0x0a, 0, 0, 0, 0, 1]);
     // A legacy rate, HT40 MCS 7 and VHT40 MCS 8 on one stream: index and flags.
     let ofdm = (4, 0);

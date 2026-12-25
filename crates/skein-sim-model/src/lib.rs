@@ -25,7 +25,8 @@
 //! 7. [`verdict`]: a run's asserts judged by what it measured (ADR-127).
 //! 8. [`plot`]: what each assert's plot in the run's report draws (ADR-135).
 //!
-//! Other crates' tests take the example scenarios from `examples` (feature `test-util`).
+//! Other crates' tests take the example scenarios from `examples` and build this crate's values with
+//! `testing` (feature `test-util`).
 
 #[cfg(any(test, feature = "test-util"))]
 pub mod examples;
@@ -38,5 +39,7 @@ mod propagation;
 mod random;
 pub mod records;
 pub mod scenario;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 pub mod units;
 pub mod verdict;

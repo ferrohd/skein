@@ -6,18 +6,12 @@
 
 use std::time::Duration;
 
+use skein_common::testing::ms;
 use skein_sim_model::plot::{Envelope, EventMark, Share};
-use skein_sim_model::scenario::{EventKind, Threshold};
+use skein_sim_model::scenario::EventKind;
+use skein_sim_model::testing::threshold;
 
 use super::*;
-
-fn threshold(text: &str) -> Threshold {
-    text.parse().expect("a threshold")
-}
-
-fn ms(t: u64) -> Duration {
-    Duration::from_millis(t)
-}
 
 fn bucket(start: u64, end: u64) -> Bucket {
     Bucket {

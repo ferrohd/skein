@@ -3,11 +3,9 @@
 
 //! Tests of the multicast flows' groups, markings and packets.
 
-use super::*;
+use skein_common::testing::{ms, node_id};
 
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
+use super::*;
 
 #[test]
 fn talkgroup_n_sends_rtp_to_port_40000_plus_2n_and_rtcp_to_the_next() {
@@ -233,7 +231,6 @@ fn an_rtp_header_has_version_2_payload_type_111_and_the_marker_only_on_a_talkspu
 
 #[test]
 fn rtp_timestamps_advance_960_a_frame_through_silences_and_wrap() {
-    let ms = Duration::from_millis;
     for (case, first, since, expected) in [
         ("the flow's start", 1000, ms(0), 1000),
         ("a frame later", 1000, ms(20), 1960),
@@ -252,7 +249,7 @@ fn rtp_timestamps_advance_960_a_frame_through_silences_and_wrap() {
 fn an_rtcp_report_is_a_sender_report_then_the_talkers_names() {
     let report = Report {
         ssrc: 0x0102_0304,
-        node: node(7),
+        node: node_id(7),
         at: Duration::from_millis(1500),
         timestamp: 0x0a0b_0c0d,
         packets: 150,
@@ -280,7 +277,7 @@ fn an_rtcp_report_is_a_sender_report_then_the_talkers_names() {
     assert_eq!(report.packet(), expected);
     // "skein-254": 31 bytes of SDES, padded to 32.
     let long = Report {
-        node: node(254),
+        node: node_id(254),
         ..report
     }
     .packet();
@@ -288,7 +285,7 @@ fn an_rtcp_report_is_a_sender_report_then_the_talkers_names() {
     assert_eq!(long[57..], [b'4', 0, 0], "the name, END and padding");
     // "skein-10": its items end on a 32-bit boundary, so END takes a word of its own.
     let aligned = Report {
-        node: node(10),
+        node: node_id(10),
         ..report
     }
     .packet();

@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use proptest::prelude::*;
+use skein_common::testing::secs;
 
 use super::*;
 use crate::geo::{GeoPoint, Point, Position};
@@ -39,10 +40,6 @@ fn path(points: &[(f64, f64)]) -> RoutePath {
 
 fn xy(position: Position) -> (f64, f64) {
     (position.point.x.get(), position.point.y.get())
-}
-
-fn secs(s: f64) -> Duration {
-    Duration::from_secs_f64(s)
 }
 
 fn close(a: (f64, f64), b: (f64, f64), tolerance: f64) -> bool {

@@ -18,6 +18,8 @@ mod radio;
 mod routes;
 mod samples;
 mod statistics;
+#[cfg(test)]
+mod test_support;
 
 pub use samples::Window;
 pub use statistics::Samples;

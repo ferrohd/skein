@@ -7,11 +7,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::*;
+use skein_common::testing::node_id;
 
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("test node ID")
-}
+use super::*;
 
 fn job_path(id: u32) -> OwnedObjectPath {
     OwnedObjectPath::try_from(format!("/org/freedesktop/systemd1/job/{id}")).expect("a path")
@@ -137,7 +135,7 @@ async fn a_failed_job_is_explained_only_once_its_signals_are_dropped() {
     let dropped = Arc::new(AtomicBool::new(false));
     let outcome = job_ended(
         Job::Stop,
-        Unit::Container(node(3)),
+        Unit::Container(node_id(3)),
         &job_path(7),
         signals(&[(7, "timeout"), (8, "done")], &dropped),
         async || {
@@ -163,7 +161,7 @@ async fn a_failed_job_is_explained_only_once_its_signals_are_dropped() {
         (job, unit, result, unit_result.as_deref()),
         (
             Job::Stop,
-            Unit::Container(node(3)),
+            Unit::Container(node_id(3)),
             JobResult::Timeout,
             Some("timeout")
         )
@@ -196,8 +194,8 @@ async fn a_job_result_skein_sim_does_not_know_is_a_failure_that_says_what_system
 fn units_are_named_as_systemd_names_them() {
     for (unit, name) in [
         (Unit::Wmediumd, "wmediumd.service"),
-        (Unit::Container(node(7)), "container@skein-7.service"),
-        (Unit::Container(node(254)), "container@skein-254.service"),
+        (Unit::Container(node_id(7)), "container@skein-7.service"),
+        (Unit::Container(node_id(254)), "container@skein-254.service"),
     ] {
         assert_eq!(unit.to_string(), name, "{unit:?}");
     }

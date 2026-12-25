@@ -4,25 +4,12 @@
 //! Tests of the routing metrics on hand-made dumps, worked out by hand.
 
 use skein_common::regulatory::Band::{Mesh5, Mesh24};
+use skein_common::testing::{node_id, secs};
 
 use super::*;
 use crate::ids::Link;
 use crate::scenario::EventKind;
-
-fn id(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
-
-fn secs(s: f64) -> Duration {
-    Duration::from_secs_f64(s)
-}
-
-fn window(start: f64, end: f64) -> Window {
-    Window {
-        start: secs(start),
-        end: secs(end),
-    }
-}
+use crate::verdict::test_support::{NONE, rate, window};
 
 /// Node `node`'s dump at `t` s: its route to each originator, through a next hop on a band.
 fn dump(t: f64, node: u8, routes: &[(u8, u8, Band)]) -> Vec<RouteSample> {
@@ -30,9 +17,9 @@ fn dump(t: f64, node: u8, routes: &[(u8, u8, Band)]) -> Vec<RouteSample> {
         .iter()
         .map(|&(originator, next_hop, band)| RouteSample {
             t: secs(t),
-            node: id(node),
-            originator: id(originator),
-            next_hop: id(next_hop),
+            node: node_id(node),
+            originator: node_id(originator),
+            next_hop: node_id(next_hop),
             band,
         })
         .collect()
@@ -43,11 +30,8 @@ fn tables(dumps: &[Vec<RouteSample>]) -> Tables {
 }
 
 fn nodes(ids: &[u8]) -> BTreeSet<NodeId> {
-    ids.iter().map(|&n| id(n)).collect()
+    ids.iter().map(|&n| node_id(n)).collect()
 }
-
-/// No samples.
-const NONE: [f64; 0] = [];
 
 /// `route_switch_s`'s values, without their times, which
 /// `a_switch_is_at_its_events_start_and_a_loop_at_its_seconds` tests.
@@ -65,13 +49,6 @@ fn route_switch(
 }
 
 /// A rate's yes, of all its samples.
-fn rate(samples: &Samples) -> (usize, usize) {
-    match samples {
-        Samples::Rate(marks) => (marks.iter().filter(|&&(_, yes)| yes).count(), marks.len()),
-        Samples::Series(_) | Samples::Values(_) => panic!("a rate: {samples:?}"),
-    }
-}
-
 const EVERY_ROUTE: Routes = Routes {
     node: None,
     originator: None,
@@ -100,12 +77,12 @@ fn a_node_has_formed_at_its_first_dump_with_a_route_to_every_other_node() {
     assert!((from_2[0] - 0.2).abs() < 1e-9, "{from_2:?}");
     assert_eq!(from_2[1..], [f64::INFINITY, f64::INFINITY]);
     assert_eq!(
-        formed(Some(id(2)), window(0.0, 60.0)),
+        formed(Some(node_id(2)), window(0.0, 60.0)),
         [1.1],
         "node 2 alone"
     );
     assert_eq!(
-        formed(Some(id(1)), window(0.0, 2.0)),
+        formed(Some(node_id(1)), window(0.0, 2.0)),
         [f64::INFINITY],
         "ends before"
     );
@@ -127,7 +104,7 @@ fn event(at: f64, kind: EventKind, on: Acted, band: Option<Band>) -> PlayedEvent
 }
 
 fn link(a: u8, b: u8) -> Acted {
-    Acted::Link(Link::new(id(a), id(b)).expect("two nodes"))
+    Acted::Link(Link::new(node_id(a), node_id(b)).expect("two nodes"))
 }
 
 #[test]
@@ -150,13 +127,13 @@ fn a_route_over_a_cut_link_switches_at_the_first_dump_that_goes_another_way_or_n
     let switch = |routes, window| route_switch(&tables, &cut, SwitchCause::LinkCut, routes, window);
     assert_eq!(switch(EVERY_ROUTE, window(0.0, 60.0)), [2.5, f64::INFINITY]);
     let node_3 = Routes {
-        node: Some(id(3)),
+        node: Some(node_id(3)),
         originator: None,
     };
     assert_eq!(switch(node_3, window(0.0, 60.0)), [f64::INFINITY]);
     let to_2 = Routes {
         node: None,
-        originator: Some(id(2)),
+        originator: Some(node_id(2)),
     };
     assert_eq!(
         switch(to_2, window(0.0, 60.0)),
@@ -229,8 +206,8 @@ fn a_crash_takes_every_other_nodes_routes_through_the_node_but_those_to_it() {
         dump(34.0, 3, &[(1, 4, Mesh5)]),
     ]);
     let crashes = [
-        event(30.0, EventKind::Crash, Acted::Node(id(2)), None),
-        event(33.0, EventKind::Crash, Acted::Node(id(2)), None),
+        event(30.0, EventKind::Crash, Acted::Node(node_id(2)), None),
+        event(33.0, EventKind::Crash, Acted::Node(node_id(2)), None),
     ];
     let switch = |cause| route_switch(&tables, &crashes, cause, EVERY_ROUTE, window(0.0, 60.0));
     // The first crash: 1 to 3 at 31 s; 3 to 1 not before the second crash at 33 s. The second:
@@ -258,8 +235,8 @@ fn a_route_change_is_another_next_hop_or_band_between_two_dumps_that_hold_the_ro
     let changes = |routes| route_changes(&tables, routes, window(0.0, 120.0));
     assert_eq!(changes(EVERY_ROUTE), [0.0, 1.5, 0.0], "per minute of 2");
     let node_1_to_3 = Routes {
-        node: Some(id(1)),
-        originator: Some(id(3)),
+        node: Some(node_id(1)),
+        originator: Some(node_id(3)),
     };
     assert_eq!(changes(node_1_to_3), [1.5]);
     assert_eq!(
@@ -290,15 +267,15 @@ fn a_loop_is_next_hops_that_come_back_to_a_node_before_the_originator() {
         (2, 12)
     );
     assert_eq!(
-        rate(&looped(&tables, &run, Some(id(3)), window(0.0, 60.0))),
+        rate(&looped(&tables, &run, Some(node_id(3)), window(0.0, 60.0))),
         (2, 3)
     );
     assert_eq!(
-        rate(&looped(&tables, &run, Some(id(3)), window(6.0, 7.0))),
+        rate(&looped(&tables, &run, Some(node_id(3)), window(6.0, 7.0))),
         (0, 1)
     );
     assert_eq!(
-        rate(&looped(&tables, &run, Some(id(1)), window(0.0, 60.0))),
+        rate(&looped(&tables, &run, Some(node_id(1)), window(0.0, 60.0))),
         (0, 3),
         "towards node 1, every route reaches it"
     );
@@ -324,7 +301,7 @@ fn a_switch_is_at_its_events_start_and_a_loop_at_its_seconds() {
     );
     let run = nodes(&[1, 2, 3]);
     assert_eq!(
-        looped(&tables, &run, Some(id(3)), window(0.0, 60.0)),
+        looped(&tables, &run, Some(node_id(3)), window(0.0, 60.0)),
         Samples::Rate(vec![(secs(9.0), false), (secs(10.0), true)]),
         "each second's start"
     );

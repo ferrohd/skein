@@ -4,8 +4,8 @@
 //! Tests of `sim-rng-v1` against the golden vectors of `tools/link-budget-reference`.
 
 use serde_json::Value as Json;
-use skein_common::identity::NodeId;
 use skein_common::name::assert_text_forms;
+use skein_common::testing::node_id;
 
 use super::*;
 
@@ -17,12 +17,8 @@ fn vectors() -> Vec<Json> {
     json["streams"].as_array().expect("streams").clone()
 }
 
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("node ID")
-}
-
 fn link(a: u8, b: u8) -> Link {
-    Link::new(node(a), node(b)).expect("two nodes")
+    Link::new(node_id(a), node_id(b)).expect("two nodes")
 }
 
 fn stream(case: &Json) -> Stream {
@@ -53,7 +49,7 @@ fn stream(case: &Json) -> Stream {
         (PurposeKind::Traffic, &[b0, b1, b2, b3, id]) => {
             let purpose = Purpose::Traffic {
                 flow: u32::from_le_bytes([b0, b1, b2, b3]),
-                node: node(id),
+                node: node_id(id),
             };
             assert_eq!(purpose.parts().as_ref(), [b0, b1, b2, b3, id]);
             purpose
@@ -158,9 +154,12 @@ fn a_purpose_is_named_in_the_key_by_its_text_form() {
         Purpose::Shadowing(link(3, 1)).kind(),
         PurposeKind::Shadowing
     );
-    assert_eq!(Purpose::Placement(node(7)).kind(), PurposeKind::Placement);
-    assert_eq!(Purpose::Mobility(node(7)).kind(), PurposeKind::Mobility);
+    assert_eq!(
+        Purpose::Placement(node_id(7)).kind(),
+        PurposeKind::Placement
+    );
+    assert_eq!(Purpose::Mobility(node_id(7)).kind(), PurposeKind::Mobility);
     // A node's purposes key on its ID alone; a link's on its two.
-    assert_eq!(Purpose::Mobility(node(7)).parts().as_ref(), [7]);
+    assert_eq!(Purpose::Mobility(node_id(7)).parts().as_ref(), [7]);
     assert_eq!(Purpose::Shadowing(link(3, 1)).parts().as_ref(), [1, 3]);
 }
