@@ -1,14 +1,14 @@
 # ADR-157 tokio-util for stop signals and task handles, in skein-sim and skein-runtime; a recorder's runtime on a thread of its own
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-25
 - **Amends / supersedes:** — (adds tokio-util to the workspace's dependencies, 07 §6.2; keeps ADR-110 item 2 and
   ADR-111 item 5)
 - **Issue / PR:** #478 (S2.46)
 
 ## Decision
-Owner decision of 2026-12-25 to adopt tokio-util, with an ADR (ADR-081 item 4: part of the async runtime). Item 3's
-shape is proposed; the owner chooses it in review.
+Owner decisions of 2026-12-25: tokio-util is adopted, with an ADR (ADR-081 item 4: part of the async runtime), and a
+recorder keeps a `current_thread` runtime of its own (item 3), chosen in the review of #510.
 1. **tokio-util 0.7.20** joins `[workspace.dependencies]` with `default-features = false, features = ["rt"]`.
    skein-sim depends on it from S2.47 (#479), and skein-runtime from S3.01. Its `sync` module (`CancellationToken`,
    `DropGuard`) needs no feature, and its `task` module (`AbortOnDropHandle`, `TaskTracker`) needs `rt`
@@ -27,21 +27,18 @@ shape is proposed; the owner chooses it in review.
    - **`TaskTracker`: not in skein-sim.** A recorder's runtime runs one task, whose end its thread sees through a
      `DropGuard` (item 3). skein-runtime may use it for its shutdown (S3.01), with the same feature.
    - Its types stay inside Skein's own (`Threaded`, the netlink adapters, `MediumWatch`), as ADR-081 item 2 asks.
-3. **A recorder's runtime** (ADR-110 item 2, ADR-111 item 5, ADR-112 item 7). Proposed: **(a)**.
-   - **(a) A `current_thread` runtime on a `std::thread` of its own,** named after the recorder, as now:
-     - the runtime is built before the thread; a build that fails is the recorder's start failure;
-     - the work is spawned onto it, and skein-sim's runtime awaits its `tokio::task::JoinHandle`, so a panic is the
-       task's `JoinError` (`is_panic`);
-     - the thread runs the runtime until the work's task has ended: the task holds a `DropGuard` of a token the
-       thread waits for;
-     - the thread then drops the runtime, which waits for the runtime's blocking tasks (the flows' sockets, made by
-       threads in the namespaces);
-     - the stop joins the thread and the files' writer, as now.
-   - **(b) `Builder::new_multi_thread().worker_threads(1).thread_name(..)`:** the runtime's one worker runs the work,
-     and skein-sim's runtime awaits its `JoinHandle`. The stop shuts it down with `shutdown_background`, the only
-     shutdown allowed in async code (item 4). That waits neither for the worker nor for the blocking tasks.
-   - **The work's future is `Send` in both:** it is spawned from outside its runtime. The flows' work is not `Send`
-     today, and S2.48 makes it so (*Findings*).
+3. **A recorder's runtime is a `current_thread` runtime on a `std::thread` of its own,** named after the recorder,
+   as now (ADR-110 item 2, ADR-111 item 5, ADR-112 item 7):
+   - the runtime is built before the thread; a build that fails is the recorder's start failure;
+   - the work is spawned onto it, and skein-sim's runtime awaits its `tokio::task::JoinHandle`, so a panic is the
+     task's `JoinError` (`is_panic`);
+   - the thread runs the runtime until the work's task has ended: the task holds a `DropGuard` of a token the thread
+     waits for;
+   - the thread then drops the runtime, which waits for the runtime's blocking tasks (the flows' sockets, made by
+     threads in the namespaces);
+   - the stop joins the thread and the files' writer, as now;
+   - **the work's future is `Send`:** it is spawned from outside its runtime. The flows' work is not `Send` today, and
+     S2.48 makes it so (*Findings*).
 4. **The rules:**
    - **No async task runs detached.** A `JoinHandle` is not dropped while its task runs, unless the task is held in
      an `AbortOnDropHandle` or ends when a `DropGuard` dropped with the handle cancels its token. A blocking task
@@ -60,7 +57,7 @@ shape is proposed; the owner chooses it in review.
 
 ## Findings (2026-12-25)
 The spike is branch `478-spike` at 38ae3a6, on 283de1c, and is not merged. It replaced `Threaded`'s two oneshots
-with item 3 (a), and `MediumWatch`'s oneshot with a token.
+with item 3's runtime, and `MediumWatch`'s oneshot with a token.
 - **Fit, the recorders** (`testbed/recorder/tests.rs`, 11 tests):
   - 8 pass unchanged, the cancelled join of a writer gone among them (#374). The file gains only an import of tokio's
     oneshot, which `recorder.rs` no longer brings.
@@ -75,7 +72,7 @@ with item 3 (a), and `MediumWatch`'s oneshot with a token.
     - a runtime dropped in async code panics, and one shut down in the background does not.
   - The workspace's tests: 671 before, 676 with the spike, all pass. 30 runs of the 58 tests of the recorders, the
     ports, the airtime, the session and the medium are all green, and clippy is clean as CI runs it.
-- **The works must be `Send`** to be spawned onto their runtime (item 3, both shapes):
+- **The works must be `Send`** to be spawned onto their runtime (item 3, and `multi_thread(1)` alike):
   - the metrics' and the airtime's are;
   - the flows' are not: a stream flow shares its byte counter as a `Cell<u64>` across awaits (`traffic/mod.rs`,
     `accept_all` and `count_each_second`);
@@ -129,15 +126,15 @@ with item 3 (a), and `MediumWatch`'s oneshot with a token.
     already.
   - The only feature it adds is futures-sink's `default`, which is futures-sink's `std`, already on.
   - It builds in about 0.4 s (dev profile).
-- **The two shapes of item 3:**
-  - **Blocking pools:** every tokio runtime has one, (a)'s included. The flows' sockets are made on it
-    (`netns.rs`, `on_own_thread`), and the airtime reads its keys on it (`airtime/keys.rs`). In (b) it also hosts the
-    worker: a multi-thread runtime's workers are blocking-pool tasks (`src/runtime/scheduler/multi_thread/worker.rs`,
-    `Launch::launch`).
+- **Item 3's runtime against `multi_thread(1)`** (`Builder::new_multi_thread().worker_threads(1)`):
+  - **Blocking pools:** every tokio runtime has one, item 3's included. The flows' sockets are made on it
+    (`netns.rs`, `on_own_thread`), and the airtime reads its keys on it (`airtime/keys.rs`). In `multi_thread(1)` it
+    also hosts the worker: a multi-thread runtime's workers are blocking-pool tasks
+    (`src/runtime/scheduler/multi_thread/worker.rs`, `Launch::launch`).
   - **The stop:**
-    - in (a), the runtime is dropped on its own thread, which waits for those blocking tasks, as now;
-    - in (b), skein-sim's async code can only shut it down in the background, so a socket's thread may still be in
-      a node's namespace when the stop returns.
+    - item 3's runtime is dropped on its own thread, which waits for those blocking tasks, as now;
+    - skein-sim's async code can only shut `multi_thread(1)` down in the background, so a socket's thread may still
+      be in a node's namespace when the stop returns.
   - **Paused time:** only a `current_thread` runtime can pause it (`src/runtime/builder.rs:1987-1988`).
   - **`rt-multi-thread`:** no crate of the workspace enables it (`cargo tree -e features`). It compiles in tokio's
     multi-thread scheduler, about 3,500 lines.
@@ -154,10 +151,10 @@ with item 3 (a), and `MediumWatch`'s oneshot with a token.
 - **The supervision is the recorders' most delicate code:** cancel safety kept by hand across two channels and two
   joins (#374). With a token and the work's `JoinHandle`, a panic needs no join, and tokio documents the cancel
   safety.
-- **(a):** it keeps ADR-110 item 2 and ADR-111 item 5 as written: a thread of its own, with a runtime of its own. A
-  recorder still stops before the testbed is removed, blocking tasks included (ADR-110 item 12, ADR-111 item 5). It
-  needs no tokio feature, and a test may pause the recorder's runtime. It costs the thread's few lines, which (b)
-  would drop.
+- **Item 3:** it keeps ADR-110 item 2 and ADR-111 item 5 as written: a thread of its own, with a runtime of its own.
+  A recorder still stops before the testbed is removed, blocking tasks included (ADR-110 item 12, ADR-111 item 5). It
+  needs no tokio feature, and a test may pause the recorder's runtime. It costs the thread's few lines, which
+  `multi_thread(1)` would drop.
 
 ## Rejected alternatives
 - **Own code, as now:** an abort on drop written at five sites, three of `links.rs`'s by hand after the work, which
@@ -167,8 +164,15 @@ with item 3 (a), and `MediumWatch`'s oneshot with a token.
   - `watch` or `Notify` as a stop signal keep the set-once and "sender gone" cases by hand, as the oneshots do.
 - **futures' `Abortable`:** its `AbortHandle` aborts when told, not when dropped, so a dropped holder still leaves the
   task running.
-- **(b):** see *Findings*. A stop that waited for the blocking tasks would drop the runtime on a thread of its own
-  again, which is (a)'s thread back.
+- **`Builder::new_multi_thread().worker_threads(1).thread_name(..)`** (owner decision, 2026-12-25): its one worker
+  would run the work, without the thread's lines, but (*Findings*):
+  - the stop cannot wait for the recorder's blocking tasks: in skein-sim's async code it can only shut the runtime
+    down with `shutdown_background` (item 4), which waits neither for the worker nor for them. Waiting would drop the
+    runtime on a thread of its own again, which is item 3's thread back;
+  - it needs tokio's `rt-multi-thread`, which no crate of the workspace enables;
+  - it would amend ADR-110 item 12 and ADR-111 item 5: a recorder would no longer stop before the testbed is removed,
+    blocking tasks included;
+  - a test cannot pause its time.
 - **The recorder's runtime on a blocking task of skein-sim's runtime** (`spawn_blocking` around `block_on`):
   - it needs no `Send`, and its `JoinHandle` ends after the runtime's drop;
   - but the thread is a pool thread of skein-sim's runtime, named `tokio-rt-worker` in panic messages and `ps`, not
@@ -183,12 +187,11 @@ with item 3 (a), and `MediumWatch`'s oneshot with a token.
   - `AbortOnDropHandle` at the five sites;
   - `MediumWatch` on a token: its test's last line reads the token (*Findings*).
 - **S2.48 (#480):**
-  - `Threaded` on a token and its work's `JoinHandle`, in item 3's chosen shape;
+  - `Threaded` on a token and its work's `JoinHandle`, on item 3's runtime;
   - the flows' byte counter `Send`;
   - in `recorder/tests.rs`, two of the three tests that held a panic's join hold a writer gone's, and a panic's
     cancelled waits are tested without a join (the spike);
   - a runtime that cannot be built fails the recorder's start.
 - **S3.01 (#44):** skein-runtime's task supervision and shutdown on the same crate and rules.
 - **Docs:** 07 §6.2 (tokio-util in the common stack), 07 §6.3 (skein-runtime's row).
-- **ADR-110 and ADR-111:** (a) amends neither, so neither is marked. (b) would amend ADR-110 item 12 and ADR-111 item
-  5, whose stop would no longer wait for the recorder's blocking tasks, and both would then be marked.
+- **ADR-110 and ADR-111:** item 3 amends neither, so neither is marked.
