@@ -263,6 +263,8 @@ impl fmt::Display for Pair40 {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     fn pair(a: u64, b: u64) -> Result<Pair40, PairError> {
@@ -318,22 +320,18 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_frequency_in_mhz_is_one_in_khz_up_to_what_a_u32_of_khz_holds() {
-        // u32::MAX kHz is 4_294_967.295 MHz.
-        for (mhz, khz) in [
-            (0, Some(0)),
-            (2412, Some(2_412_000)),
-            (4_294_967, Some(4_294_967_000)),
-            (4_294_968, None),
-            (u32::MAX, None),
-        ] {
-            assert_eq!(
-                Khz::checked_from_mhz(mhz),
-                khz.map(Khz::from_khz),
-                "{mhz} MHz"
-            );
-        }
+    // u32::MAX kHz is 4_294_967.295 MHz.
+    #[rstest]
+    #[case::zero(0, Some(0))]
+    #[case::channel_1(2412, Some(2_412_000))]
+    #[case::the_most_whole_megahertz_that_fit(4_294_967, Some(4_294_967_000))]
+    #[case::one_megahertz_more(4_294_968, None)]
+    #[case::the_largest_u32(u32::MAX, None)]
+    fn a_frequency_in_mhz_is_one_in_khz_up_to_what_a_u32_of_khz_holds(
+        #[case] mhz: u32,
+        #[case] khz: Option<u32>,
+    ) {
+        assert_eq!(Khz::checked_from_mhz(mhz), khz.map(Khz::from_khz));
     }
 
     #[test]

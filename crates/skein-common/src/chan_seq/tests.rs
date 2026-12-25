@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use proptest::prelude::*;
+use rstest::rstest;
 use serde_json::Value as Json;
 use strum::VariantArray;
 
@@ -169,65 +170,53 @@ fn golden_vectors_of_the_python_reference_match() {
     }
 }
 
-#[test]
-fn rejected_words_are_skipped_and_others_used_modulo_the_bound() {
-    // (bound, words, expected value, words left over)
-    let cases: [(u32, &[u32], u32, usize); 6] = [
-        (1, &[0xffff_ffff], 0, 0),
-        // 2^32 mod 3 = 1: only 0xffffffff is rejected.
-        (3, &[0xffff_ffff, 5], 2, 0),
-        (3, &[0xffff_fffe, 9], 2, 1),
-        // A power of two divides 2^32: nothing is rejected.
-        (4, &[0xffff_ffff, 1], 3, 1),
-        // 2^32 mod 6 = 4: the top four words are rejected.
-        (6, &[0xffff_fffc, 0xffff_ffff, 7], 1, 0),
-        (6, &[0xffff_fffb], 0xffff_fffb % 6, 0),
-    ];
-    for (bound, words, expected, left) in cases {
-        let mut source = Scripted::new(words);
-        let bound_nz = NonZeroU32::new(bound).expect("non-zero bound");
-        assert_eq!(
-            uniform_below(bound_nz, &mut source),
-            expected,
-            "bound {bound}, words {words:x?}"
-        );
-        assert_eq!(
-            source.remaining(),
-            left,
-            "bound {bound}, words {words:x?}: words consumed"
-        );
-    }
+#[rstest]
+#[case::a_bound_of_1_takes_any_word(1, &[0xffff_ffff], 0, 0)]
+// 2^32 mod 3 = 1: only 0xffffffff is rejected.
+#[case::the_one_word_3_rejects(3, &[0xffff_ffff, 5], 2, 0)]
+#[case::the_word_below_it(3, &[0xffff_fffe, 9], 2, 1)]
+// A power of two divides 2^32: nothing is rejected.
+#[case::a_power_of_two_rejects_nothing(4, &[0xffff_ffff, 1], 3, 1)]
+// 2^32 mod 6 = 4: the top four words are rejected.
+#[case::the_words_6_rejects(6, &[0xffff_fffc, 0xffff_ffff, 7], 1, 0)]
+#[case::the_word_below_them(6, &[0xffff_fffb], 0xffff_fffb % 6, 0)]
+fn rejected_words_are_skipped_and_others_used_modulo_the_bound(
+    #[case] bound: u32,
+    #[case] words: &[u32],
+    #[case] expected: u32,
+    #[case] left: usize,
+) {
+    let mut source = Scripted::new(words);
+    let bound_nz = NonZeroU32::new(bound).expect("non-zero bound");
+    assert_eq!(uniform_below(bound_nz, &mut source), expected);
+    assert_eq!(source.remaining(), left, "words consumed");
 }
 
 /// Every combination of drawn positions gives a different order, so with uniform draws every
 /// order is exactly equally likely (n! orders for n! combinations).
-#[test]
-fn every_choice_of_positions_gives_a_distinct_order() {
-    for n in [3usize, 4] {
-        let start = NonEmpty::try_from_vec((0..n).collect::<Vec<_>>()).expect("non-empty");
-        // Draws happen for bounds n, n−1, …, 2; word w is used as w (no rejection below 2^32 − 4).
-        let mut choices: Vec<Vec<u32>> = vec![Vec::new()];
-        for bound in (2..=u32::try_from(n).expect("small n")).rev() {
-            choices = choices
-                .into_iter()
-                .flat_map(|prefix| (0..bound).map(move |j| [prefix.clone(), vec![j]].concat()))
-                .collect();
-        }
-        let orders: BTreeMap<Vec<usize>, Vec<u32>> = choices
+#[rstest]
+#[case::three_items(3)]
+#[case::four_items(4)]
+fn every_choice_of_positions_gives_a_distinct_order(#[case] n: usize) {
+    let start = NonEmpty::try_from_vec((0..n).collect::<Vec<_>>()).expect("non-empty");
+    // Draws happen for bounds n, n−1, …, 2; word w is used as w (no rejection below 2^32 − 4).
+    let mut choices: Vec<Vec<u32>> = vec![Vec::new()];
+    for bound in (2..=u32::try_from(n).expect("small n")).rev() {
+        choices = choices
             .into_iter()
-            .map(|words| {
-                let mut list = start.clone();
-                shuffle(&mut list, &mut Scripted::new(&words));
-                (list.into_iter().collect(), words)
-            })
+            .flat_map(|prefix| (0..bound).map(move |j| [prefix.clone(), vec![j]].concat()))
             .collect();
-        let factorial: usize = (1..=n).product();
-        assert_eq!(
-            orders.len(),
-            factorial,
-            "{n} items: every order reached exactly once"
-        );
     }
+    let orders: BTreeMap<Vec<usize>, Vec<u32>> = choices
+        .into_iter()
+        .map(|words| {
+            let mut list = start.clone();
+            shuffle(&mut list, &mut Scripted::new(&words));
+            (list.into_iter().collect(), words)
+        })
+        .collect();
+    let factorial: usize = (1..=n).product();
+    assert_eq!(orders.len(), factorial, "every order reached exactly once");
 }
 
 #[test]

@@ -8,6 +8,7 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+use rstest::rstest;
 use serde_json::{Value, json};
 use strum::VariantArray;
 
@@ -150,79 +151,30 @@ fn the_shipped_set_is_closed() {
     assert!(parse(&file).is_err(), "fcc is not shipped in v1");
 }
 
-#[test]
-fn malformed_structure_is_rejected() {
-    let cases = [
-        (
-            "unknown key",
-            adding("/etsi/bands/mesh5", "extra", json!(1)),
-        ),
-        (
-            "missing nullable key",
-            without("/etsi/bands/mesh5/maxEirpDbm"),
-        ),
-        ("missing required key", without("/etsi/regdb")),
-        ("width 20", with("/etsi/bands/mesh5/widthMHz", json!(20))),
-        (
-            "fixed selection",
-            with("/etsi/bands/mesh5/channelSelection", json!("fixed")),
-        ),
-        ("lowercase regdomain", with("/etsi/regdomain", json!("it"))),
-        ("unknown regdb", with("/etsi/regdb", json!("custom"))),
-        (
-            "pair of three",
-            with("/etsi/bands/mesh5/allowedPairs", json!([[100, 104, 108]])),
-        ),
-        (
-            "not a 40 MHz pair",
-            with("/etsi/bands/mesh5/allowedPairs", json!([[104, 108]])),
-        ),
-        (
-            "no pairs",
-            with("/etsi/bands/mesh5/allowedPairs", json!([])),
-        ),
-        (
-            "duplicate pair",
-            with(
-                "/etsi/bands/mesh5/allowedPairs",
-                json!([[100, 104], [100, 104]]),
-            ),
-        ),
-        (
-            "2.4 GHz channel 14",
-            with("/etsi/bands/mesh24/channel", json!(14)),
-        ),
-        (
-            "5 GHz channel 201",
-            with("/etsi/bands/mesh5/allowedPairs", json!([[201, 205]])),
-        ),
-        (
-            "fractional CAC",
-            with("/etsi/bands/mesh5/cacS", json!(60.5)),
-        ),
-        ("negative CAC", with("/etsi/bands/mesh5/cacS", json!(-1))),
-        (
-            "zero beacon interval",
-            with("/etsi/mesh/beaconIntTU", json!(0)),
-        ),
-        (
-            "string EIRP",
-            with("/etsi/bands/mesh5/maxEirpDbm", json!("27")),
-        ),
-        // Nix: nonEmptyListOf; wpa_supplicant would fall back to rates of its own.
-        (
-            "no basic rates",
-            with("/etsi/mesh/basicRatesMbps", json!([])),
-        ),
-        // Nix: types.int; the node writes whole dBm (04 §4.1).
-        (
-            "fractional RSSI threshold",
-            with("/etsi/mesh/rssiThresholdDbm/mesh5", json!(-82.5)),
-        ),
-    ];
-    for (what, file) in cases {
-        assert!(parse(&file).is_err(), "{what} must be rejected");
-    }
+#[rstest]
+#[case::an_unknown_key(adding("/etsi/bands/mesh5", "extra", json!(1)))]
+#[case::a_missing_nullable_key(without("/etsi/bands/mesh5/maxEirpDbm"))]
+#[case::a_missing_required_key(without("/etsi/regdb"))]
+#[case::width_20(with("/etsi/bands/mesh5/widthMHz", json!(20)))]
+#[case::fixed_selection(with("/etsi/bands/mesh5/channelSelection", json!("fixed")))]
+#[case::a_lowercase_regdomain(with("/etsi/regdomain", json!("it")))]
+#[case::an_unknown_regdb(with("/etsi/regdb", json!("custom")))]
+#[case::a_pair_of_three(with("/etsi/bands/mesh5/allowedPairs", json!([[100, 104, 108]])))]
+#[case::not_a_40_mhz_pair(with("/etsi/bands/mesh5/allowedPairs", json!([[104, 108]])))]
+#[case::no_pairs(with("/etsi/bands/mesh5/allowedPairs", json!([])))]
+#[case::a_duplicate_pair(with("/etsi/bands/mesh5/allowedPairs", json!([[100, 104], [100, 104]])))]
+#[case::the_2_4_ghz_channel_14(with("/etsi/bands/mesh24/channel", json!(14)))]
+#[case::the_5_ghz_channel_201(with("/etsi/bands/mesh5/allowedPairs", json!([[201, 205]])))]
+#[case::a_fractional_cac(with("/etsi/bands/mesh5/cacS", json!(60.5)))]
+#[case::a_negative_cac(with("/etsi/bands/mesh5/cacS", json!(-1)))]
+#[case::a_zero_beacon_interval(with("/etsi/mesh/beaconIntTU", json!(0)))]
+#[case::a_string_eirp(with("/etsi/bands/mesh5/maxEirpDbm", json!("27")))]
+// Nix: nonEmptyListOf; wpa_supplicant would fall back to rates of its own.
+#[case::no_basic_rates(with("/etsi/mesh/basicRatesMbps", json!([])))]
+// Nix: types.int; the node writes whole dBm (04 §4.1).
+#[case::a_fractional_rssi_threshold(with("/etsi/mesh/rssiThresholdDbm/mesh5", json!(-82.5)))]
+fn malformed_structure_is_rejected(#[case] file: Value) {
+    assert!(parse(&file).is_err());
 }
 
 #[test]
@@ -373,20 +325,18 @@ fn a_value_per_band_is_total_and_keyed_by_band() {
     let parsed: PerBand<u8> =
         serde_json::from_value(json!({ "mesh24": 1, "mesh5": 2 })).expect("both bands");
     assert_eq!(parsed, PerBand::new(1, 2));
-    for missing_or_extra in [
-        json!({ "mesh24": 1 }),
-        json!({ "mesh24": 1, "mesh5": 2, "mesh6": 3 }),
-    ] {
-        assert!(
-            serde_json::from_value::<PerBand<u8>>(missing_or_extra.clone()).is_err(),
-            "{missing_or_extra}"
-        );
-    }
     assert_eq!(
         serde_json::from_value::<Band>(json!("mesh5")).ok(),
         Some(Band::Mesh5)
     );
     assert!(serde_json::from_value::<Band>(json!("mesh6")).is_err());
+}
+
+#[rstest]
+#[case::a_missing_band(json!({ "mesh24": 1 }))]
+#[case::an_extra_band(json!({ "mesh24": 1, "mesh5": 2, "mesh6": 3 }))]
+fn a_value_per_band_has_every_band_and_no_other(#[case] missing_or_extra: Value) {
+    assert!(serde_json::from_value::<PerBand<u8>>(missing_or_extra).is_err());
 }
 
 #[test]

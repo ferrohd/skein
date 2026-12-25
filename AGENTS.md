@@ -164,7 +164,8 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   `unimplemented!("not reachable from …")`. This deviates from `test-mockall-mocking`: the fakes double as transcript
   replayers. Fakes shared between crates sit behind a `test-util` feature (`test-utils-feature-gated`).
 - **Tests:** names are sentences (`a_radar_hit_blocks_the_pair`, `test-descriptive-names`); decision-vector tests are
-  tables (`for (input, expected) in [...]`) with the case in the assertion message. Property tests run with a fixed
+  `#[rstest]` with one `#[case::<sentence>(…)]` per case, each a test of its own, and `#[values]` for products; a
+  loop only where the cases share state or are generated (`VARIANTS`, property tests). Property tests run with a fixed
   seed in `nix flake check` and a random one locally; commit `proptest-regressions/`. A crate's test constructors
   (`node_id`, `secs`, `static_node`, `Scenario::from_text`, …) live in that crate's `testing` module (feature
   `test-util`), `#[track_caller]` and `const` where they can be; tests use them and never write their own copy. Long

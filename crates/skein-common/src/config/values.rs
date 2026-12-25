@@ -134,30 +134,36 @@ impl fmt::Debug for Redacted {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
     use crate::identity::MeshName;
 
+    #[rstest]
+    #[case::empty("", Err(TextError::Empty))]
+    #[case::a_callsign("IU0XYZ", Ok(()))]
+    #[case::two_words("Alpha 1", Ok(()))]
+    #[case::a_zero_width_space("zero\u{200B}width", Ok(()))]
+    #[case::a_tab("tab\there", Err(TextError::ControlCharacter))]
+    #[case::a_line_break("line\nbreak", Err(TextError::ControlCharacter))]
+    fn free_text_rules_apply_to_callsigns_and_mesh_names(
+        #[case] text: &str,
+        #[case] expected: Result<(), TextError>,
+    ) {
+        assert_eq!(
+            Callsign::try_from(text.to_owned()).map(|_| ()),
+            expected,
+            "callsign"
+        );
+        assert_eq!(
+            MeshName::try_from(text.to_owned()).map(|_| ()),
+            expected,
+            "mesh name"
+        );
+    }
+
     #[test]
-    fn free_text_rules_apply_to_callsigns_and_mesh_names() {
-        for (text, expected) in [
-            ("", Err(TextError::Empty)),
-            ("IU0XYZ", Ok(())),
-            ("Alpha 1", Ok(())),
-            ("zero\u{200B}width", Ok(())),
-            ("tab\there", Err(TextError::ControlCharacter)),
-            ("line\nbreak", Err(TextError::ControlCharacter)),
-        ] {
-            assert_eq!(
-                Callsign::try_from(text.to_owned()).map(|_| ()),
-                expected,
-                "callsign {text:?}"
-            );
-            assert_eq!(
-                MeshName::try_from(text.to_owned()).map(|_| ()),
-                expected,
-                "mesh name {text:?}"
-            );
-        }
+    fn a_callsign_is_at_most_32_bytes() {
         assert_eq!(
             Callsign::try_from("x".repeat(33)).map(|_| ()),
             Err(TextError::TooLong { bytes: 33, max: 32 })

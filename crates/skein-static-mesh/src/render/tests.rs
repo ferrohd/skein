@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 
 use insta::{assert_snapshot, with_settings};
+use rstest::rstest;
 use skein_common::config::{self, BandVerdict, Inputs, NodeConfig};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 
@@ -135,34 +136,34 @@ fn an_open_profile_joins_without_sae() {
     });
 }
 
-#[test]
-fn the_plink_timeouts_are_written_in_milliseconds_up_to_what_a_c_int_holds() {
+#[rstest]
+#[case::the_shipped_value("255", Some("255"))]
+#[case::the_largest_c_int("2147483647", Some("2147483647"))]
+#[case::one_more_than_a_c_int_holds("2147483648", None)]
+fn the_plink_timeouts_are_written_in_milliseconds_up_to_what_a_c_int_holds(
+    #[case] millis: &str,
+    #[case] written: Option<&str>,
+) {
     const SHIPPED: &str = "\"plinkTimeouts\": 255";
     assert!(
         PROFILES_JSON.contains(SHIPPED),
         "the fixture sets plinkTimeouts"
     );
-    for (millis, written) in [
-        ("255", Some("255")),
-        ("2147483647", Some("2147483647")),
-        ("2147483648", None),
-    ] {
-        let profiles = PROFILES_JSON.replacen(SHIPPED, &format!("\"plinkTimeouts\": {millis}"), 1);
-        let config = node(GROUND, &profiles);
-        match (mesh24(&config).wpa_config(), written) {
-            (Ok(wpa), Some(written)) => {
-                let text = wpa.to_string();
-                for timer in ["Retry", "Confirm", "Holding"] {
-                    let line = format!("\n    dot11Mesh{timer}Timeout={written}\n");
-                    assert!(text.contains(&line), "{millis} ms: {text}");
-                }
+    let profiles = PROFILES_JSON.replacen(SHIPPED, &format!("\"plinkTimeouts\": {millis}"), 1);
+    let config = node(GROUND, &profiles);
+    match (mesh24(&config).wpa_config(), written) {
+        (Ok(wpa), Some(written)) => {
+            let text = wpa.to_string();
+            for timer in ["Retry", "Confirm", "Holding"] {
+                let line = format!("\n    dot11Mesh{timer}Timeout={written}\n");
+                assert!(text.contains(&line), "{text}");
             }
-            (Err(error), None) => assert_eq!(
-                error.to_string(),
-                format!("peer-link timeouts of {millis} ms are more than wpa_supplicant reads")
-            ),
-            (result, expected) => panic!("{millis} ms: {result:?}, expected {expected:?}"),
         }
+        (Err(error), None) => assert_eq!(
+            error.to_string(),
+            format!("peer-link timeouts of {millis} ms are more than wpa_supplicant reads")
+        ),
+        (result, expected) => panic!("{result:?}, expected {expected:?}"),
     }
 }
 
