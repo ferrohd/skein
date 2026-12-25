@@ -58,7 +58,7 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
             bytes: 64,
         }),
     ] {
-        rows.send(0, row).await.expect("taken");
+        rows.send((FlowIndex(0), row)).await.expect("taken");
     }
     rows.flush().await.expect("taken");
     for row in [
@@ -81,7 +81,7 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
             receiver: node_id(1),
         },
     ] {
-        rows.send(1, row).await.expect("taken");
+        rows.send((FlowIndex(1), row)).await.expect("taken");
     }
     drop(rows);
     writer.join().expect("written");
@@ -172,7 +172,7 @@ async fn a_datagram_sent_to_a_group_has_no_receiver_in_its_row() {
             bytes: 578,
         }),
     ] {
-        rows.send(2, row).await.expect("taken");
+        rows.send((FlowIndex(2), row)).await.expect("taken");
     }
     drop(rows);
     writer.join().expect("written");
@@ -260,7 +260,7 @@ async fn a_session_has_a_row_with_the_times_it_reached_from_its_start() {
         ),
     ];
     for row in written {
-        rows.send(3, row).await.expect("taken");
+        rows.send((FlowIndex(3), row)).await.expect("taken");
     }
     drop(rows);
     writer.join().expect("written");

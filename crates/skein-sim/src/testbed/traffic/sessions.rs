@@ -157,7 +157,7 @@ async fn open_sessions<S: Sockets>(
             receiver: job.to,
             session,
         };
-        rows.send(flow.index.file(), row).await?;
+        rows.send((flow.index, row)).await?;
     }
     info!(flow = %flow.name, completed, failed, "the flow's window closed");
     Ok(())

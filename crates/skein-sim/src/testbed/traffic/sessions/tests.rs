@@ -12,7 +12,7 @@ use skein_sim_model::testing::static_node;
 use super::super::fake_net::{FakeNet, Made};
 use super::super::{FULL_SEGMENT, Job, Setting};
 use super::*;
-use crate::testbed::csv::{Message, Sink};
+use crate::testbed::csv::Message;
 use crate::testbed::fakes::run as run_of;
 
 /// Bytes a second of the fake network's connections, each way: 1 Mb/s.
@@ -47,13 +47,13 @@ async fn sessions_of<F>(
 where
     F: Future<Output = Result<Infallible, TrafficError>>,
 {
-    let (rows, mut receiver) = Sink::channel();
+    let (rows, mut receiver) = Rows::channel();
     let collected = tokio::spawn(async move {
         let mut sessions = Vec::new();
         while let Some(message) = receiver.recv().await {
             match message {
-                Message::Row(_, Row::Session { t, session, .. }) => sessions.push((t, session)),
-                Message::Row(_, row @ (Row::Datagram(_) | Row::Stream { .. })) => {
+                Message::Row((_, Row::Session { t, session, .. })) => sessions.push((t, session)),
+                Message::Row((_, row @ (Row::Datagram(_) | Row::Stream { .. }))) => {
                     panic!("a session flow's {row:?}")
                 }
                 Message::Flush => {}

@@ -104,8 +104,7 @@ fn logged(mut rows: mpsc::Receiver<Message<EventRow>>) -> Vec<EventRow> {
     let mut logged = Vec::new();
     while let Ok(message) = rows.try_recv() {
         match message {
-            Message::Row(file, row) => {
-                assert_eq!(file, 0, "{row:?}");
+            Message::Row(row) => {
                 assert!(
                     matches!(rows.try_recv(), Ok(Message::Flush)),
                     "{row:?} is written out at once"

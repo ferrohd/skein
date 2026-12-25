@@ -60,23 +60,17 @@ fn written(mut receiver: mpsc::Receiver<Message<AirtimeRow>>) -> Written {
     let mut written = Written::default();
     while let Ok(message) = receiver.try_recv() {
         match message {
-            Message::Row(
-                _,
-                AirtimeRow::Airtime {
-                    second,
-                    node,
-                    totals,
-                    ..
-                },
-            ) => written.airtime.push((second, node, totals.frames)),
-            Message::Row(
-                _,
-                AirtimeRow::Channel {
-                    second,
-                    band,
-                    channel,
-                },
-            ) => written
+            Message::Row(AirtimeRow::Airtime {
+                second,
+                node,
+                totals,
+                ..
+            }) => written.airtime.push((second, node, totals.frames)),
+            Message::Row(AirtimeRow::Channel {
+                second,
+                band,
+                channel,
+            }) => written
                 .channels
                 .push((second, band, channel.frames, channel.missed)),
             Message::Flush => written.flushes = written.flushes.saturating_add(1),
@@ -195,7 +189,7 @@ async fn a_second_is_written_two_seconds_after_it_ends_while_records_keep_coming
             while wmediumd.send(&record).is_ok() {}
             tokio::time::advance(FLOOD_STEP).await;
             while let Ok(message) = receiver.try_recv() {
-                if let Message::Row(_, AirtimeRow::Channel { second: 0, .. }) = message {
+                if let Message::Row(AirtimeRow::Channel { second: 0, .. }) = message {
                     written.get_or_insert(start.elapsed());
                 }
             }
