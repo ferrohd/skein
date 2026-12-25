@@ -416,6 +416,20 @@ proptest! {
         prop_assert_eq!(text.parse::<MacAddress>(), Ok(address));
     }
 
+    /// No input makes hex panic, which we rely on (ADR-081). Random input is rarely decoded past
+    /// its first pair of digits; text of hex digits and a few others gets further.
+    #[test]
+    fn any_text_is_a_mac_or_refused(
+        text: String,
+        bytes: Vec<u8>,
+        digits in "([0-9A-Fa-fg+]{0,3}:){0,6}[0-9A-Fa-fg+]{0,3}",
+    ) {
+        for text in [text, String::from_utf8_lossy(&bytes).into_owned(), digits] {
+            #[expect(clippy::let_underscore_must_use, reason = "only that it returns is tested")]
+            let _ = text.parse::<MacAddress>();
+        }
+    }
+
     #[test]
     fn decoding_inverts_encoding(octets: [u8; 6]) {
         let address = MacAddress::new(octets);
@@ -430,5 +444,19 @@ proptest! {
         let text = hex::encode(bytes);
         let id: MachineId = text.parse().expect("valid");
         prop_assert_eq!(id.bytes(), &bytes);
+    }
+
+    /// No input makes hex panic, which we rely on (ADR-081). Random input is rarely decoded past
+    /// its first pair of digits; text of hex digits and a few others gets further.
+    #[test]
+    fn any_content_is_a_machine_id_or_refused(
+        text: String,
+        bytes: Vec<u8>,
+        digits in "[0-9a-fg+]{30,34}\n?",
+    ) {
+        for content in [text.as_bytes(), &bytes, digits.as_bytes()] {
+            #[expect(clippy::let_underscore_must_use, reason = "only that it returns is tested")]
+            let _ = MachineId::from_file_content(content);
+        }
     }
 }

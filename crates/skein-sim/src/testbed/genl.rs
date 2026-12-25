@@ -355,8 +355,8 @@ impl<F> Emitable for Message<F> {
 /// A reply as the kernel sent it, written in hex: its generic netlink header (command, version, two
 /// reserved bytes), then its attributes. For the tests that replay recorded replies.
 #[cfg(test)]
-pub(super) fn recorded<F>(hex: &str) -> Message<F> {
-    let bytes = recorded_bytes(hex);
+pub(super) fn recorded<F>(reply: &str) -> Message<F> {
+    let bytes = recorded_bytes(reply);
     let header = GenlHeader {
         cmd: bytes[0],
         version: bytes[1],
@@ -364,10 +364,11 @@ pub(super) fn recorded<F>(hex: &str) -> Message<F> {
     Message::parse_with_param(&bytes[4..], header).expect("a reply")
 }
 
-/// The bytes of a reply written in hex as [`recorded`] takes it.
+/// The bytes of `text`, hex digits with whitespace anywhere between them: a reply as [`recorded`]
+/// takes it, or bytes as a standard prints them.
 #[cfg(test)]
-pub(super) fn recorded_bytes(hex: &str) -> Vec<u8> {
-    let digits: String = hex.split_whitespace().collect();
+pub(super) fn recorded_bytes(text: &str) -> Vec<u8> {
+    let digits: String = text.split_whitespace().collect();
     hex::decode(digits).expect("hex")
 }
 

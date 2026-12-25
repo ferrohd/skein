@@ -11,11 +11,7 @@ use super::*;
 use crate::testbed::airtime::frame::{Body, DataFrame};
 use crate::testbed::airtime::payload;
 use crate::testbed::airtime::record::MAX_PREFIX;
-
-fn bytes(hex: &str) -> Vec<u8> {
-    let digits: String = hex.split_whitespace().collect();
-    hex::decode(digits).expect("hex")
-}
+use crate::testbed::genl::recorded_bytes;
 
 /// IEEE Std 802.11-2012 M.6.4's CCMP test vector (802.11-2020 J.6.4, the same; hostap carries its
 /// inputs in `wlantest/test_vectors.c`): a data frame without `QoS` from 50:30:f1:84:44:08, its
@@ -29,7 +25,7 @@ const VECTOR_PLAINTEXT: &str = "f8 ba 1a 55 d0 2f 85 ae 96 7b b6 2f b6 cd a8 eb 
 
 #[test]
 fn the_standards_vector_decrypts_to_its_plaintext_whole_or_its_first_bytes() {
-    let frame = bytes(VECTOR_FRAME);
+    let frame = recorded_bytes(VECTOR_FRAME);
     let (header, rest) =
         CcmpHeader::parse(frame.get(24..).expect("a CCMP header")).expect("parsed");
     assert_eq!(
@@ -47,7 +43,7 @@ fn the_standards_vector_decrypts_to_its_plaintext_whole_or_its_first_bytes() {
         pn: header.pn,
     };
     let ciphertext = frame.get(32..52).expect("the ciphertext");
-    let plaintext = bytes(VECTOR_PLAINTEXT);
+    let plaintext = recorded_bytes(VECTOR_PLAINTEXT);
     assert_eq!(decrypt(&key, nonce, ciphertext), plaintext);
     // A record's first bytes: the keystream does not depend on what follows.
     assert_eq!(
@@ -196,6 +192,22 @@ fn a_key_is_32_hex_digits_and_never_shown() {
     ] {
         let refused = TemporalKey::from_hex(text).expect_err(case);
         assert!(!refused.to_string().contains("97c1"), "{case}: {refused}");
+    }
+}
+
+proptest! {
+    /// No input makes hex panic, which we rely on (ADR-081). Random input is rarely decoded past
+    /// its first pair of digits; text of hex digits and a few others gets further.
+    #[test]
+    fn any_text_is_a_key_or_refused(
+        text: String,
+        bytes: Vec<u8>,
+        digits in "[0-9A-Fa-fg+]{30,34}\n?",
+    ) {
+        for text in [text, String::from_utf8_lossy(&bytes).into_owned(), digits] {
+            #[expect(clippy::let_underscore_must_use, reason = "only that it returns is tested")]
+            let _ = TemporalKey::from_hex(&text);
+        }
     }
 }
 

@@ -78,7 +78,8 @@ impl TemporalKey {
         let mut key = Self(Box::new([0; KEY_BYTES]));
         #[expect(
             clippy::map_err_ignore,
-            reason = "hex's error can hold a digit of the key; NotAKey holds the length only"
+            reason = "hex's error can hold a character of the key's text and its position; NotAKey \
+                      holds the length only"
         )]
         hex::decode_to_slice(digits, &mut *key.0).map_err(|_| NotAKey {
             length: digits.len(),
