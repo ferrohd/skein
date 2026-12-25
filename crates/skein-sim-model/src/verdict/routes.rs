@@ -155,7 +155,7 @@ pub(super) fn route_switch(
     cause: SwitchCause,
     routes: Routes,
     window: Window,
-) -> Vec<f64> {
+) -> Vec<(Duration, f64)> {
     let mut events: Vec<&PlayedEvent> = events
         .iter()
         .filter(|event| event.kind == cause.kind() && window.contains(event.at))
@@ -191,9 +191,10 @@ pub(super) fn route_switch(
                             .get(&originator)
                             .is_some_and(|&now| !takes_off(cause, event, node, originator, now))
                     });
-                samples.push(switched.map_or(f64::INFINITY, |(t, _)| {
+                let value = switched.map_or(f64::INFINITY, |(t, _)| {
                     t.saturating_sub(event.at).as_secs_f64()
-                }));
+                });
+                samples.push((event.at, value));
             }
         }
     }
@@ -250,8 +251,8 @@ pub(super) fn looped(
             seconds.entry(t.as_secs()).or_default().insert(node, dump);
         }
     }
-    let (mut yes, mut all) = (0_u64, 0_u64);
-    for snapshot in seconds.values() {
+    let mut marks = Vec::new();
+    for (&second, snapshot) in &seconds {
         for &towards in nodes
             .iter()
             .filter(|&&o| originator.is_none_or(|only| only == o))
@@ -262,13 +263,10 @@ pub(super) fn looped(
                     dump.routes.get(&towards).map(|hop| (node, hop.next_hop))
                 })
                 .collect();
-            all = all.saturating_add(1);
-            if loops(towards, &next) {
-                yes = yes.saturating_add(1);
-            }
+            marks.push((Duration::from_secs(second), loops(towards, &next)));
         }
     }
-    Samples::Rate { yes, of: all }
+    Samples::Rate(marks)
 }
 
 /// Whether following `next`, each node's next hop towards `towards`, from some node comes back to

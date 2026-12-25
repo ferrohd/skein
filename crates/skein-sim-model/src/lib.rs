@@ -23,6 +23,7 @@
 //! 5. [`link`]: the link budget, and a run's links at a time with what its events do to them.
 //! 6. [`records`]: what a run measured, as its directory's files say it.
 //! 7. [`verdict`]: a run's asserts judged by what it measured (ADR-127).
+//! 8. [`plot`]: what each assert's plot in the run's report draws (ADR-135).
 //!
 //! Other crates' tests take the example scenarios from `examples` (feature `test-util`).
 
@@ -32,6 +33,7 @@ pub mod geo;
 pub mod ids;
 pub mod link;
 pub mod mobility;
+pub mod plot;
 mod propagation;
 mod random;
 pub mod records;

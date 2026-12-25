@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `skein-sim assess` (ADR-127) on a run's directory made as `run` leaves it, with a flow's file
-//! written by hand: the verdicts, the report and the exit status.
+//! `skein-sim assess` (ADR-127, ADR-135) on a run's directory made as `run` leaves it, with a
+//! flow's file written by hand: the verdicts, the report and the exit status.
 #![expect(
     clippy::expect_used,
     reason = "test helpers outside a #[test], which clippy.toml's allow-expect-in-tests does not cover"
@@ -64,6 +64,12 @@ fn run_dir_of(dir: &Path, asserts: &str, ending: Option<RunEnding>) -> RunDir {
         }
     }
     fs::write(run_dir.path().join("flows/p.csv"), rows).expect("the probe's file");
+    // No events: the header alone, as a run without any leaves it.
+    fs::write(
+        run_dir.path().join("events.csv"),
+        "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n",
+    )
+    .expect("the events");
     if let Some(ending) = ending {
         run_dir.record_end(ending).expect("recorded");
     }
@@ -87,6 +93,13 @@ fn skein_sim(args: &[&Path]) -> (Option<i32>, String, String) {
 fn assess_judges_a_runs_asserts_into_its_report_and_exits_0_when_they_hold() {
     let dir = fresh("assess-holds");
     let run = run_dir(&dir, Some(RunEnding::Elapsed));
+    // An event no assert follows: the report lists it all the same.
+    fs::write(
+        run.path().join("events.csv"),
+        "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n\
+         1.500000,link_cut,1,4,,20,,,,4,\n",
+    )
+    .expect("the events");
     let (code, out, err) = skein_sim(&[Path::new("assess"), run.path()]);
     assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
     let report = run.path().join("report/asserts.csv");
@@ -98,8 +111,10 @@ fn assess_judges_a_runs_asserts_into_its_report_and_exits_0_when_they_hold() {
              pass     arrives  rate = 0.9, >= 0.9  (10 samples)\n  \
              pass     quick    p(95) = 0.01, < 0.05  (9 samples)\n\
              2 of 2 asserts held\n\
-             verdicts in {}\n",
-            report.display()
+             verdicts in {}\n\
+             report in {}\n",
+            report.display(),
+            report.with_file_name("report.md").display()
         )
     );
     assert_eq!(
@@ -108,6 +123,22 @@ fn assess_judges_a_runs_asserts_into_its_report_and_exits_0_when_they_hold() {
          arrives,delivered,rate >= 0.9,0.9,10,pass,\"rate = 0.9, >= 0.9\"\n\
          quick,delay_s,p(95) < 0.05,0.01,9,pass,\"p(95) = 0.01, < 0.05\"\n"
     );
+    let markdown = fs::read_to_string(report.with_file_name("report.md")).expect("report.md");
+    for line in [
+        "# assessed: 2 of 2 asserts held\n",
+        "| [quick](#quick) | `delay_s` | `p(95) < 0.05` | 0.01 | 9 | pass |\n",
+        "| 1.52 | `link_cut` | link 1–4 |  |\n",
+        "| Flake revision | not recorded: run.toml has none |\n",
+        "![The plot of arrives](plots/arrives.svg)\n",
+        "![The plot of quick](plots/quick.svg)\n",
+    ] {
+        assert!(markdown.contains(line), "{line}in:\n{markdown}");
+    }
+    for plot in ["arrives", "quick"] {
+        let svg =
+            fs::read_to_string(report.with_file_name(format!("plots/{plot}.svg"))).expect("a plot");
+        assert!(svg.starts_with("<svg "), "{plot}: {svg}");
+    }
 
     // A report is never written over: again, into another directory.
     let (code, _, err) = skein_sim(&[Path::new("assess"), run.path()]);

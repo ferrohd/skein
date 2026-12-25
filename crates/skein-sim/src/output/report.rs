@@ -1,24 +1,40 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A run's report (ADR-127): its directory, `report/` in the run's by default, holds
-//! `asserts.csv`, a row for each threshold of each assert,
-//! `assert,metric,threshold,value,samples,verdict,reason`: the aggregation of the samples
-//! (empty without any), how many samples there were, `pass`, `fail` or `no-data`, and why.
-//! [`write_summary`] says the same on the command line.
+//! A run's report (ADR-127, ADR-135): its directory, `report/` in the run's by default, holds
+//! - `asserts.csv`, a row for each threshold of each assert,
+//!   `assert,metric,threshold,value,samples,verdict,reason`: the aggregation of the samples
+//!   (empty without any), how many samples there were, `pass`, `fail` or `no-data`, and why;
+//! - `plots/<assert>.svg`, the plot of each assert with samples ([`skein_sim_model::plot`]);
+//! - `report.md`, which says it all with the run, what it ran on and its events as played
+//!   (`markdown`).
+//!
+//! [`write_summary`] says the verdicts on the command line.
 
 use std::fmt;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use skein_sim_model::plot;
+use skein_sim_model::records::PlayedEvent;
+use skein_sim_model::scenario::Run;
 use skein_sim_model::verdict::{Judgement, Verdict};
 
-use super::OutputError;
+use super::{OutputError, Recorded};
+
+mod markdown;
+mod svg;
+
+pub use svg::DrawError;
 
 /// The asserts' verdicts, in the report's directory.
 const ASSERTS: &str = "asserts.csv";
+/// The report in Markdown.
+const MARKDOWN: &str = "report.md";
+/// The asserts' plots.
+const PLOTS: &str = "plots";
 /// Its columns: [`AssertRecord`]'s fields.
 const COLUMNS: [&str; 7] = [
     "assert",
@@ -44,13 +60,37 @@ struct AssertRecord<'a> {
     reason: String,
 }
 
-/// Writes the report of `judgements` into `dir`, which is made, and must not hold anything:
-/// a report never writes over another's. Returns the file of the verdicts.
+/// What a run's report says.
+#[derive(Debug, Clone, Copy)]
+pub struct Report<'a> {
+    /// The run.
+    pub run: &'a Run,
+    /// What its `run.toml` records.
+    pub recorded: &'a Recorded,
+    /// How it ended, which bounds its samples, as the summary says it.
+    pub ending: &'a str,
+    /// Its asserts, judged.
+    pub judgements: &'a [Judgement<'a>],
+    /// Its events as played.
+    pub events: &'a [PlayedEvent],
+}
+
+/// The files of a report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    /// The verdicts.
+    pub asserts: PathBuf,
+    /// The report in Markdown.
+    pub markdown: PathBuf,
+}
+
+/// Writes `report` into `dir`, which is made, and must not hold anything: a report never writes
+/// over another's.
 ///
 /// # Errors
-/// [`OutputError::NotEmpty`] if `dir` holds anything; [`OutputError::Io`] if it cannot be
-/// written.
-pub fn write(dir: &Path, judgements: &[Judgement<'_>]) -> Result<PathBuf, OutputError> {
+/// [`OutputError::NotEmpty`] if `dir` holds anything; [`OutputError::Plot`] if an assert's plot
+/// cannot be drawn; [`OutputError::Io`] if a file cannot be written.
+pub fn write(dir: &Path, report: &Report<'_>) -> Result<Written, OutputError> {
     match fs::read_dir(dir) {
         Ok(mut entries) => {
             if entries.next().is_some() {
@@ -61,6 +101,42 @@ pub fn write(dir: &Path, judgements: &[Judgement<'_>]) -> Result<PathBuf, Output
         Err(source) => return Err(OutputError::io("read", dir, source)),
     }
     fs::create_dir_all(dir).map_err(|e| OutputError::io("create", dir, e))?;
+    let asserts = write_asserts(dir, report.judgements)?;
+    let mut plots = Vec::new();
+    for judgement in report.judgements {
+        let Some(plot) = plot::plot(judgement, report.events) else {
+            plots.push(None);
+            continue;
+        };
+        let name = judgement.assert.name();
+        let svg = svg::svg(
+            &plot,
+            name.as_str(),
+            judgement.assert.metric().kind().into(),
+        )
+        .map_err(|source| OutputError::Plot {
+            assert: name.clone(),
+            source,
+        })?;
+        let relative = Path::new(PLOTS).join(format!("{name}.svg"));
+        let path = dir.join(&relative);
+        fs::create_dir_all(dir.join(PLOTS))
+            .and_then(|()| File::create_new(&path))
+            .and_then(|mut file| file.write_all(svg.as_bytes()))
+            .map_err(|e| OutputError::io("write", &path, e))?;
+        plots.push(Some(relative.display().to_string()));
+    }
+    let markdown = dir.join(MARKDOWN);
+    let text = markdown::markdown(report, &plots)
+        .map_err(|e| OutputError::io("write", &markdown, io::Error::other(e)))?;
+    File::create_new(&markdown)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(|e| OutputError::io("write", &markdown, e))?;
+    Ok(Written { asserts, markdown })
+}
+
+/// Writes `asserts.csv` of `judgements` into `dir`, and returns it.
+fn write_asserts(dir: &Path, judgements: &[Judgement<'_>]) -> Result<PathBuf, OutputError> {
     let path = dir.join(ASSERTS);
     let io_error = |e| OutputError::io("write", &path, e);
     let file = File::create_new(&path).map_err(io_error)?;
@@ -76,7 +152,7 @@ pub fn write(dir: &Path, judgements: &[Judgement<'_>]) -> Result<PathBuf, Output
                 metric: judgement.assert.metric().kind().into(),
                 threshold: threshold.to_string(),
                 value: verdict.value().map(|value| value.to_string()),
-                samples: judgement.samples,
+                samples: judgement.count(),
                 verdict: verdict.kind(),
                 reason: verdict.reason(threshold).to_string(),
             })
@@ -118,7 +194,7 @@ pub fn write_summary(
                 "  {label:<7}  {:<width$}  {}  ({} samples)",
                 judgement.assert.name().as_str(),
                 verdict.reason(threshold),
-                judgement.samples,
+                judgement.count(),
             )?;
         }
     }

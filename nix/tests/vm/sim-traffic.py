@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""VM test sim-traffic (S2.10a, S2.13a; 08 §2.4, §2.6, §4, ADR-110, ADR-127): skein-sim runs a scenario's flows
+"""VM test sim-traffic (S2.10a, S2.13a, S2.13b; 08 §2.4, §2.6, §4, ADR-110, ADR-127, ADR-135): skein-sim runs a
+scenario's flows
 between the EUDs of nodes 1 and 4, in skein-sim itself, and writes what each measured into the run's directory:
+- the run's record says what it ran on: simhost's NixOS version, kernel and batman-adv, as they say themselves, and
+  why the flake revision (a VM test's system sets none) and batman-adv's fast_repair (none before S5) are not known;
 - each EUD has the first address of its node's pool, 10.73.N.100/16 (04 §9), until DHCP (S3.11);
 - the run's directory holds the scenario as run, its record and a CSV file per measured flow; the video flow is a
   placeholder until A3, logged and without a file;
@@ -16,8 +19,12 @@ between the EUDs of nodes 1 and 4, in skein-sim itself, and writes what each mea
   the link the other way;
 - the run ends by itself at 110 s and judges its asserts into its report/asserts.csv, each value as this script works
   it out from the flows' files on its own (delivered, the 95th percentile of the delay, the reroute and the longest
-  gap); the one built to fail makes skein-sim exit 1, and `skein-sim assess` judges the run again, as it did, or with
-  the asserts of a scenario without that one, which all hold.
+  gap); the one built to fail makes skein-sim exit 1;
+- its report.md says each verdict of asserts.csv and what the run ran on, with a well-formed SVG plot of each assert:
+  the probe's delay bucketed, its delivered as shares, the reroute's samples with the cut it follows bold; the
+  report is copied into the test's output (result/report/);
+- `skein-sim assess` judges the run again, as it did, into the same report, or with the asserts of a scenario without
+  the failing one, which all hold.
 
 params: scenario (the run, which ends by itself), holding (the same without the assert built to fail).
 """
@@ -29,8 +36,10 @@ import math
 import re
 import shlex
 import statistics
+import tomllib
 from collections import Counter
 from datetime import timedelta
+from xml.etree import ElementTree
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-traffic"
@@ -75,6 +84,13 @@ def judged(path: str) -> dict[tuple[str, str], dict[str, str]]:
 def close(reported: str, worked_out: float) -> bool:
     """Whether a value of the report is the one worked out here: the same sums in another order of rounding."""
     return math.isclose(float(reported), worked_out, rel_tol=0, abs_tol=1e-9)
+
+
+def verdicts_table(markdown: str) -> list[list[str]]:
+    """report.md's verdicts table: each row's cells, after its header and its separator."""
+    section = markdown.split("\n## Verdicts\n", 1)[1].split("\n## ", 1)[0]
+    lines = [line for line in section.splitlines() if line.startswith("|")]
+    return [[cell.strip() for cell in line.strip("|").split(" | ")] for line in lines[2:]]
 
 
 def lost_before_the_medium() -> dict[str, int]:
@@ -266,6 +282,52 @@ with subtest("the run ends by itself, removes its testbed, records its ending an
     }, verdicts
     machine.log(f"report: {report}")
 
+with subtest("the run's record says what it ran on, as simhost says it itself, and why the rest is unknown"):
+    provenance = tomllib.loads(machine.succeed(f"cat {run}/run.toml"))["provenance"]
+    known, unknown = provenance["known"], provenance["unknown"]
+    nixos = json.loads(machine.succeed("nixos-version --json"))
+    assert known["nixos"] == nixos["nixosVersion"], (known, nixos)
+    assert known["kernel"] == machine.succeed("uname -r").strip(), known
+    assert known["batman_adv"] == machine.succeed("cat /sys/module/batman_adv/version").strip(), known
+    # A VM test's system sets no flake revision, so its checks stay cached across commits; batman-adv has no
+    # fast_repair before S5.
+    assert "configurationRevision" not in nixos and "no configurationRevision" in unknown["revision"], unknown
+    machine.fail("test -e /sys/module/batman_adv/parameters/fast_repair")
+    assert unknown["fast_repair"].endswith("fast_repair: No such file or directory (os error 2)"), unknown
+    assert sorted([*known, *unknown]) == ["batman_adv", "fast_repair", "kernel", "nixos", "revision"], provenance
+    machine.log(f"provenance: {provenance}")
+
+with subtest("report.md says each verdict of asserts.csv, what the run ran on, and each assert's plot"):
+    markdown = machine.succeed(f"cat {run}/report/report.md")
+    assert markdown.startswith("# sim-traffic: 6 of 7 asserts held\n"), markdown
+    shown = {"pass": "pass", "fail": "**FAIL**", "no-data": "**NO DATA**"}
+    csv_rows = rows(f"{run}/report/asserts.csv")
+    expected = [
+        [f"`{r['metric']}`", f"`{r['threshold']}`", r["value"] or "–", r["samples"], shown[r["verdict"]]]
+        for r in csv_rows
+    ]
+    table = verdicts_table(markdown)
+    assert [row[1:] for row in table] == expected, (table, expected)
+    for fact, label in (("nixos", "NixOS"), ("kernel", "Kernel"), ("batman_adv", "batman-adv")):
+        assert f"| {label} | `{known[fact]}` |" in markdown, (label, markdown)
+    assert f"| Flake revision | not recorded: {unknown['revision']} |" in markdown, markdown
+    names = sorted({r["assert"] for r in csv_rows if r["samples"] != "0"})
+    plots = sorted(machine.succeed(f"ls {run}/report/plots").split())
+    assert plots == [f"{name}.svg" for name in names], (plots, names)
+    svgs = {name: machine.succeed(f"cat {run}/report/plots/{name}.svg") for name in names}
+    for name, svg in svgs.items():
+        assert ElementTree.fromstring(svg).tag == "{http://www.w3.org/2000/svg}svg", name
+        assert f"![The plot of {name}](plots/{name}.svg)" in markdown, name
+    # The probe's delays are more than a plot's points: bucketed. Its delivered is a rate: shares.
+    assert "bucket&apos;s median" in svgs["probe-delay"], svgs["probe-delay"]
+    assert "bucket&apos;s share of yes" in svgs["probe-delivered"], svgs["probe-delivered"]
+    # The reroute follows the cut, bold, beside the restore, with its bound.
+    cut_heals = svgs["cut-heals"]
+    assert "link_cut (followed)" in cut_heals and "other events" in cut_heals, cut_heals
+    assert "bound: max &lt; 30" in cut_heals and "bound: count" not in cut_heals, cut_heals
+    # Into the test's output, for anyone to read: result/report/.
+    machine.copy_from_machine(f"{run}/report", "")
+
 with subtest("each value of the report is the one worked out from the flows' files"):
     probe = rows(f"{run}/flows/reroute.csv")
     # delivered from 40 s to 75 s: each datagram sent in the window, received whenever.
@@ -302,6 +364,7 @@ with subtest("assess judges the run again as it did, and by another scenario's a
     assert status == FAILED and "exists and is not empty" in out, (status, out)
     status, out = machine.execute(f"skein-sim assess {run} --out /tmp/again")
     assert status == BROKEN and "6 of 7 asserts held" in out, (status, out)
-    machine.succeed(f"cmp {run}/report/asserts.csv /tmp/again/asserts.csv")
+    # The same verdicts, report.md and plots: the run's own record says what it ran on, wherever it is assessed.
+    machine.succeed(f"diff -r {run}/report /tmp/again")
     out = machine.succeed(f"skein-sim assess {run} --out /tmp/holding --scenario {params['holding']}")
     assert "6 of 6 asserts held" in out, out

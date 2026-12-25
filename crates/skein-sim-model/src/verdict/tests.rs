@@ -116,7 +116,16 @@ fn verdicts(run: &Run, measured: &Measurements) -> Vec<(u64, Vec<Verdict>)> {
     judge(run, run.asserts(), measured)
         .expect("judged")
         .into_iter()
-        .map(|j| (j.samples, j.verdicts.iter().map(|&(_, v)| v).collect()))
+        .map(|j| (j.count(), j.verdicts.iter().map(|&(_, v)| v).collect()))
+        .collect()
+}
+
+/// Each assert's samples, in order.
+fn samples(run: &Run, measured: &Measurements) -> Vec<Samples> {
+    judge(run, run.asserts(), measured)
+        .expect("judged")
+        .into_iter()
+        .map(|j| j.samples)
         .collect()
 }
 
@@ -511,7 +520,7 @@ fn a_verdict_gives_its_reason_and_its_label() {
         assert_eq!(verdict.reason(threshold).to_string(), reason);
     }
     assert_eq!(
-        Verdict::of(threshold, &Samples::Trend(vec![1.0])),
+        Verdict::of(threshold, &Samples::Values(vec![1.0])),
         pass(1.0)
     );
 }
@@ -706,6 +715,99 @@ fn the_link_channel_and_airtime_metrics_are_judged_from_their_rows() {
             (1, vec![pass(2.0), pass(1.0)]),
             (2, vec![pass(2.0), pass(4.0)]),
             (1, vec![pass(0.1)]),
+        ]
+    );
+}
+
+#[test]
+fn each_sample_is_at_its_sending_silence_event_second_or_session() {
+    let run = run(&[
+        "metric = \"delivered\"\nflow = \"p\"\nthresholds = [\"rate == 1\"]",
+        "metric = \"delay_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
+        "metric = \"pdv_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
+        "metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
+        "metric = \"reroute_s\"\nflow = \"p\"\nevent = \"link_cut\"\nthresholds = [\"max < 1\"]",
+        "metric = \"throughput_mbps\"\nflow = \"s\"\nthresholds = [\"max < 10\"]",
+        "metric = \"completed\"\nflow = \"t\"\nthresholds = [\"rate == 1\"]",
+        "metric = \"handshake_s\"\nflow = \"t\"\nthresholds = [\"max < 1\"]",
+        "metric = \"busy_pct\"\nthresholds = [\"max < 100\"]",
+    ]);
+    let session = |number, started: u64, outcome, progress| Session {
+        number,
+        outcome,
+        started: Duration::from_secs(started),
+        progress,
+        bytes: 16_384,
+        mss: Some(1448),
+    };
+    let mut measured = measured(vec![
+        (
+            "p",
+            // The third is lost.
+            FlowRecords::Datagrams(vec![
+                sent(10_000, 1, 0, to(3)),
+                got(10_004, 1, 0, 3, 10_000),
+                sent(10_020, 1, 1, to(3)),
+                got(10_030, 1, 1, 3, 10_020),
+                sent(10_040, 1, 2, to(3)),
+            ]),
+        ),
+        (
+            "s",
+            // The second that ends at 11 s.
+            FlowRecords::Stream(vec![StreamSecond {
+                t: Duration::from_secs(11),
+                bytes: 1_000_000,
+            }]),
+        ),
+        (
+            "t",
+            FlowRecords::Sessions(vec![
+                session(
+                    0,
+                    5,
+                    SessionOutcome::Completed,
+                    Progress::Answered {
+                        connect: ms(10),
+                        handshake: ms(30),
+                        first_byte: ms(50),
+                        last_byte: ms(250),
+                    },
+                ),
+                session(1, 20, SessionOutcome::ConnectTimeout, Progress::Connecting),
+            ]),
+        ),
+    ]);
+    measured.events = vec![PlayedEvent {
+        at: ms(10_010),
+        kind: EventKind::LinkCut,
+        on: Acted::Link(Link::new(id(1), id(3)).expect("two nodes")),
+        band: None,
+    }];
+    measured.channel = vec![ChannelSecond {
+        t: Duration::from_secs(3),
+        band: Band::Mesh24,
+        busy_pct: 30.0,
+        control_pct: 0.0,
+        flood_pct: 0.0,
+    }];
+    let secs = Duration::from_secs;
+    assert_eq!(
+        samples(&run, &measured),
+        [
+            Samples::Rate(vec![
+                (ms(10_000), true),
+                (ms(10_020), true),
+                (ms(10_040), false)
+            ]),
+            Samples::Series(vec![(ms(10_000), 0.004), (ms(10_020), 0.01)]),
+            Samples::Series(vec![(ms(10_000), 0.0), (ms(10_020), 0.006)]),
+            Samples::Series(vec![(ms(10_004), 0.026)]),
+            Samples::Series(vec![(ms(10_010), 0.026)]),
+            Samples::Series(vec![(secs(10), 8.0)]),
+            Samples::Rate(vec![(secs(5), true), (secs(20), false)]),
+            Samples::Series(vec![(secs(5), 0.03)]),
+            Samples::Series(vec![(secs(3), 30.0)]),
         ]
     );
 }

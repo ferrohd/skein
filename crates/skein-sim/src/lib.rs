@@ -7,12 +7,14 @@
 //! [`Run`](skein_sim_model::scenario::Run) each expands into and the links between its nodes. The
 //! [`testbed`] builds a run on simhost: each node's network namespace with its radios and EUD link
 //! (ADR-093), then the links the model gives (ADR-105), the events (ADR-107) and the traffic
-//! (ADR-110). [`output`] is the run's directory (ADR-110).
+//! (ADR-110). [`output`] is the run's directory (ADR-110), with its report (ADR-127, ADR-135).
 //!
 //! The modules are layers, each using only those of the layers before it:
 //!
-//! 1. [`output`]: a run's directory.
-//! 2. [`testbed`]: a run on simhost.
+//! 1. [`provenance`]: what a run ran on.
+//! 2. [`output`]: a run's directory.
+//! 3. [`testbed`]: a run on simhost.
 
 pub mod output;
+pub mod provenance;
 pub mod testbed;

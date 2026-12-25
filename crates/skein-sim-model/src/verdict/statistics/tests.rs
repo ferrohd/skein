@@ -11,11 +11,40 @@ fn aggregation(text: &str) -> Aggregation {
     text.parse().expect("an aggregation")
 }
 
+/// `values` as a series, the n-th at n seconds, and as values without times: a trend either way.
+fn trends(values: &[f64]) -> [Samples; 2] {
+    let at = (0_u64..).map(Duration::from_secs);
+    [
+        Samples::Series(at.zip(values.iter().copied()).collect()),
+        Samples::Values(values.to_vec()),
+    ]
+}
+
+/// `yes` samples that were yes, of `of`.
+fn rate(yes: usize, of: usize) -> Samples {
+    Samples::Rate(
+        (0_u64..)
+            .map(Duration::from_secs)
+            .zip((0..of).map(|n| n < yes))
+            .collect(),
+    )
+}
+
 #[test]
 fn each_aggregation_of_a_trend_is_its_definitions() {
     // Sorted: 1 2 3 4 5 6 7 8 9 10; nearest ranks of 10 samples: p(50) the 5th, p(90) the 9th,
     // p(95) and p(99) the 10th, p(10) the 1st, p(10.001) the 2nd.
-    let samples = Samples::Trend(vec![7.0, 1.0, 10.0, 3.0, 2.0, 9.0, 5.0, 4.0, 6.0, 8.0]);
+    for samples in trends(&[7.0, 1.0, 10.0, 3.0, 2.0, 9.0, 5.0, 4.0, 6.0, 8.0]) {
+        each_aggregation_is(&samples);
+        assert_eq!(
+            samples.aggregate(Aggregation::Rate),
+            None,
+            "rate of a trend"
+        );
+    }
+}
+
+fn each_aggregation_is(samples: &Samples) {
     for (text, value) in [
         ("avg", 5.5),
         ("min", 1.0),
@@ -31,32 +60,36 @@ fn each_aggregation_of_a_trend_is_its_definitions() {
         ("p(0.001)", 1.0),
         ("count", 10.0),
     ] {
-        assert_eq!(samples.aggregate(aggregation(text)), Some(value), "{text}");
+        assert_eq!(
+            samples.aggregate(aggregation(text)),
+            Some(value),
+            "{text} of {samples:?}"
+        );
     }
-    assert_eq!(
-        samples.aggregate(Aggregation::Rate),
-        None,
-        "rate of a trend"
-    );
 }
 
 #[test]
 fn an_infinite_sample_is_the_largest_and_makes_the_mean_infinite() {
-    let samples = Samples::Trend(vec![2.0, f64::INFINITY, 1.0]);
-    for (text, value) in [
-        ("max", f64::INFINITY),
-        ("min", 1.0),
-        ("med", 2.0),
-        ("p(67)", f64::INFINITY),
-        ("avg", f64::INFINITY),
-    ] {
-        assert_eq!(samples.aggregate(aggregation(text)), Some(value), "{text}");
+    for samples in trends(&[2.0, f64::INFINITY, 1.0]) {
+        for (text, value) in [
+            ("max", f64::INFINITY),
+            ("min", 1.0),
+            ("med", 2.0),
+            ("p(67)", f64::INFINITY),
+            ("avg", f64::INFINITY),
+        ] {
+            assert_eq!(
+                samples.aggregate(aggregation(text)),
+                Some(value),
+                "{text} of {samples:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn a_rate_is_the_share_of_yes_and_its_count_is_every_sample() {
-    let samples = Samples::Rate { yes: 3, of: 4 };
+    let samples = rate(3, 4);
     assert_eq!(samples.aggregate(Aggregation::Rate), Some(0.75));
     assert_eq!(samples.aggregate(Aggregation::Count), Some(4.0));
     for text in ["avg", "min", "max", "med", "p(95)"] {
@@ -70,7 +103,11 @@ fn a_rate_is_the_share_of_yes_and_its_count_is_every_sample() {
 
 #[test]
 fn no_samples_have_no_aggregation_not_even_a_count() {
-    for samples in [Samples::Trend(Vec::new()), Samples::Rate { yes: 0, of: 0 }] {
+    for samples in [
+        Samples::Series(Vec::new()),
+        Samples::Values(Vec::new()),
+        rate(0, 0),
+    ] {
         assert_eq!(samples.count(), 0);
         for text in ["avg", "min", "max", "med", "p(95)", "count", "rate"] {
             assert_eq!(
@@ -106,7 +143,7 @@ proptest! {
         thousandths in 1_u32..=100_000,
     ) {
         let text = format!("p({}.{:03})", thousandths / 1000, thousandths % 1000);
-        let samples = Samples::Trend(values.clone());
+        let samples = Samples::Values(values.clone());
         prop_assert_eq!(
             samples.aggregate(aggregation(&text)),
             Some(by_definition(&values, thousandths)),

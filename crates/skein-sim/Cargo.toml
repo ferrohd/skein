@@ -30,6 +30,7 @@ netlink-packet-core.workspace = true
 netlink-packet-generic.workspace = true
 # `net`: a TLS session's TCP_MAXSEG (S2.10c).
 nix = { workspace = true, features = ["fs", "mount", "net", "sched"] }
+plotters = { workspace = true, features = ["line_series", "svg_backend"] }
 rcgen.workspace = true
 rind-rcgen.workspace = true
 rind-rustls.workspace = true
@@ -37,6 +38,8 @@ rtnetlink.workspace = true
 rustix = { workspace = true, features = ["net", "time"] }
 rustls.workspace = true
 serde.workspace = true
+# The run's provenance: `nixos-version --json` (ADR-135).
+serde_json.workspace = true
 skein-common.workspace = true
 skein-sim-model.workspace = true
 strum.workspace = true
@@ -46,6 +49,7 @@ tokio = { workspace = true, features = [
   "io-util",
   "macros",
   "net",
+  "process",
   "rt",
   "signal",
   "sync",
@@ -61,7 +65,6 @@ zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-serde_json.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 skein-sim-model = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

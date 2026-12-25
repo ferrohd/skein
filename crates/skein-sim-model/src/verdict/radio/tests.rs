@@ -52,6 +52,66 @@ const EVERY_INTERFACE: Interfaces = Interfaces {
 /// No samples.
 const NONE: [f64; 0] = [];
 
+// The metrics' values, without their times, which `each_sample_is_at_its_dumps_events_or_seconds_time`
+// tests.
+
+fn values(samples: Vec<(Duration, f64)>) -> Vec<f64> {
+    samples.into_iter().map(|(_, value)| value).collect()
+}
+
+fn peers(
+    interfaces: &[InterfaceSample],
+    stations: &[StationSample],
+    of: Interfaces,
+    window: Window,
+) -> Vec<f64> {
+    values(super::peers(interfaces, stations, of, window))
+}
+
+fn channel_mhz(
+    interfaces: &[InterfaceSample],
+    node: Option<NodeId>,
+    band: Band,
+    window: Window,
+) -> Vec<f64> {
+    values(super::channel_mhz(interfaces, node, band, window))
+}
+
+fn channel_move(
+    interfaces: &[InterfaceSample],
+    events: &[PlayedEvent],
+    node: Option<NodeId>,
+    window: Window,
+) -> Vec<f64> {
+    values(super::channel_move(interfaces, events, node, window))
+}
+
+fn frames(
+    airtime: &[AirtimeSample],
+    channel: &[ChannelSecond],
+    of: OfCategory,
+    window: Window,
+) -> Vec<f64> {
+    values(super::frames(airtime, channel, of, window))
+}
+
+fn airtime_pct(
+    airtime: &[AirtimeSample],
+    channel: &[ChannelSecond],
+    of: OfCategory,
+    window: Window,
+) -> Vec<f64> {
+    values(super::airtime_pct(airtime, channel, of, window))
+}
+
+/// A rate's yes, of all its samples.
+fn rate(samples: &Samples) -> (usize, usize) {
+    match samples {
+        Samples::Rate(marks) => (marks.iter().filter(|&&(_, yes)| yes).count(), marks.len()),
+        Samples::Series(_) | Samples::Values(_) => panic!("a rate: {samples:?}"),
+    }
+}
+
 #[test]
 fn peers_are_the_established_stations_of_the_dump_after_each_interfaces() {
     let interfaces = [
@@ -99,12 +159,12 @@ fn an_interface_is_on_a_channel_at_each_dump_that_gives_one() {
         band: Some(Mesh5),
     };
     assert_eq!(
-        on_channel(&interfaces, mesh5, window(0.0, 60.0)),
-        Samples::Rate { yes: 3, of: 4 }
+        rate(&on_channel(&interfaces, mesh5, window(0.0, 60.0))),
+        (3, 4)
     );
     assert_eq!(
-        on_channel(&interfaces, EVERY_INTERFACE, window(1.5, 60.0)),
-        Samples::Rate { yes: 4, of: 4 }
+        rate(&on_channel(&interfaces, EVERY_INTERFACE, window(1.5, 60.0))),
+        (4, 4)
     );
     assert_eq!(
         channel_mhz(&interfaces, None, Mesh5, window(0.0, 60.0)),
@@ -267,5 +327,43 @@ fn a_categorys_frames_and_airtime_count_each_band_second_and_zero_without_any() 
         frames(&airtime, &channel, fragments, window(60.0, 120.0)),
         NONE,
         "no second of channel.csv"
+    );
+}
+
+#[test]
+fn each_sample_is_at_its_dumps_events_or_seconds_time() {
+    let interfaces = [
+        interface(1.0, 1, Mesh5, Some(5660)),
+        interface(2.5, 1, Mesh5, None),
+    ];
+    let stations = [station(1.01, 1, Mesh5, Some(PeerLink::Established))];
+    let at = |s: f64| secs(s);
+    assert_eq!(
+        super::peers(&interfaces, &stations, EVERY_INTERFACE, window(0.0, 60.0)),
+        [(at(1.0), 1.0), (at(2.5), 0.0)]
+    );
+    assert_eq!(
+        on_channel(&interfaces, EVERY_INTERFACE, window(0.0, 60.0)),
+        Samples::Rate(vec![(at(1.0), true), (at(2.5), false)])
+    );
+    assert_eq!(
+        super::channel_mhz(&interfaces, None, Mesh5, window(0.0, 60.0)),
+        [(at(1.0), 5660.0)]
+    );
+    assert_eq!(
+        super::channel_move(&interfaces, &[radar(2.0, 1)], None, window(0.0, 60.0)),
+        [(at(2.0), 0.5)],
+        "at the radar's start"
+    );
+    let channel = [second(3, Mesh24)];
+    let of = OfCategory {
+        category: AirtimeCategory::Flood,
+        node: None,
+        band: None,
+    };
+    assert_eq!(
+        super::frames(&[], &channel, of, window(0.0, 60.0)),
+        [(Duration::from_secs(3), 0.0)],
+        "at the second's start"
     );
 }

@@ -26,6 +26,11 @@
 //! - **Sessions:** each session started in the window: completed or not, and the time from its
 //!   start to its handshake's end, its response's first byte or its last, if it got there.
 //! - **Airtime:** each band's second that starts in the window: its share in percent.
+//!
+//! Each sample is at its time in the run (ADR-135), which the report's plots draw it at: a
+//! datagram's when it was sent, a gap's when the silence started, a reroute's when its event
+//! started, a throughput's or an airtime share's when its second started, a session's when it
+//! started.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -48,16 +53,36 @@ use crate::scenario::{
 /// Bits in a megabit.
 const BITS_PER_MEGABIT: f64 = 1e6;
 
-/// A window of the run: `[start, end)`.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Window {
-    pub(super) start: Duration,
-    pub(super) end: Duration,
+/// A window of the run: `[start, end)`, from its t = 0; empty if it ends at its start or before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub(crate) start: Duration,
+    pub(crate) end: Duration,
 }
 
 impl Window {
-    pub(super) fn contains(self, t: Duration) -> bool {
+    /// When it starts.
+    #[must_use]
+    pub const fn start(self) -> Duration {
+        self.start
+    }
+
+    /// When it ends.
+    #[must_use]
+    pub const fn end(self) -> Duration {
+        self.end
+    }
+
+    pub(crate) fn contains(self, t: Duration) -> bool {
         self.start <= t && t < self.end
+    }
+}
+
+/// `assert`'s window in `run`, which ends when the measurements do.
+pub(super) fn window(assert: &Assert, run: &Run, measured: &Measurements) -> Window {
+    Window {
+        start: assert.window().start(),
+        end: assert.window().end(run.duration()).min(measured.end),
     }
 }
 
@@ -74,39 +99,40 @@ pub(super) fn samples(
     run: &Run,
     measured: &Measurements,
 ) -> Result<Samples, VerdictError> {
-    let window = Window {
-        start: assert.window().start(),
-        end: assert.window().end(run.duration()).min(measured.end),
-    };
+    let window = window(assert, run, measured);
     match assert.metric() {
         Metric::Datagrams { measure, of } => {
             let rows = datagrams(measured, &of.flow)?;
             Ok(match measure {
                 DatagramMeasure::Delivered => delivered(rows, of, &pairs(run, &of.flow), window),
-                DatagramMeasure::Delay => Samples::Trend(
+                DatagramMeasure::Delay => Samples::Series(
                     delays(rows, of, window)
-                        .map(|(_, delay)| seconds(delay))
+                        .map(|(_, sent, delay)| (sent, seconds(delay)))
                         .collect(),
                 ),
-                DatagramMeasure::Pdv => Samples::Trend(pdv(rows, of, window)),
-                DatagramMeasure::Gap => Samples::Trend(gaps(rows, of, window)),
+                DatagramMeasure::Pdv => Samples::Series(pdv(rows, of, window)),
+                DatagramMeasure::Gap => Samples::Series(gaps(rows, of, window)),
             })
         }
         Metric::Reroute { of, after } => {
             let rows = datagrams(measured, &of.flow)?;
             let window = cut_to_flow(window, run, &of.flow);
-            Ok(Samples::Trend(reroutes(rows, of, *after, measured, window)))
+            Ok(Samples::Series(reroutes(
+                rows, of, *after, measured, window,
+            )))
         }
         Metric::Throughput(of) => match measured.flows.get(&of.flow) {
             Some(FlowRecords::Datagrams(rows)) => {
                 let window = cut_to_flow(window, run, &of.flow);
                 let pairs = pairs(run, &of.flow);
-                Ok(Samples::Trend(throughput(rows, of, &pairs, window)))
+                Ok(Samples::Series(throughput(rows, of, &pairs, window)))
             }
             Some(FlowRecords::Stream(seconds)) => {
                 let window = cut_to_flow(window, run, &of.flow);
                 let pair = flow(run, &of.flow).and_then(stream_pair);
-                Ok(Samples::Trend(stream_throughput(seconds, of, pair, window)))
+                Ok(Samples::Series(stream_throughput(
+                    seconds, of, pair, window,
+                )))
             }
             Some(FlowRecords::Sessions(_)) => Err(VerdictError::OtherRecords(of.flow.clone())),
             None => Err(VerdictError::NoRecords(of.flow.clone())),
@@ -120,29 +146,29 @@ pub(super) fn samples(
             }
             None => Err(VerdictError::NoRecords(flow.clone())),
         },
-        Metric::Airtime { measure, band } => Ok(Samples::Trend(
+        Metric::Airtime { measure, band } => Ok(Samples::Series(
             measured
                 .channel
                 .iter()
                 .filter(|second| window.contains(second.t))
                 .filter(|second| band.is_none_or(|band| second.band == band))
-                .map(|second| share(second, *measure))
+                .map(|second| (second.t, share(second, *measure)))
                 .collect(),
         )),
-        Metric::Formation { node } => Ok(Samples::Trend(routes::formation(
+        Metric::Formation { node } => Ok(Samples::Values(routes::formation(
             &Tables::of(&measured.routes),
             &run.nodes().keys().copied().collect(),
             *node,
             window,
         ))),
-        Metric::RouteSwitch { routes, after } => Ok(Samples::Trend(routes::route_switch(
+        Metric::RouteSwitch { routes, after } => Ok(Samples::Series(routes::route_switch(
             &Tables::of(&measured.routes),
             &measured.events,
             *after,
             *routes,
             window,
         ))),
-        Metric::RouteChanges(routes) => Ok(Samples::Trend(routes::route_changes(
+        Metric::RouteChanges(routes) => Ok(Samples::Values(routes::route_changes(
             &Tables::of(&measured.routes),
             *routes,
             window,
@@ -153,32 +179,32 @@ pub(super) fn samples(
             *originator,
             window,
         )),
-        Metric::Peers(of) => Ok(Samples::Trend(radio::peers(
+        Metric::Peers(of) => Ok(Samples::Series(radio::peers(
             &measured.interfaces,
             &measured.stations,
             *of,
             window,
         ))),
         Metric::OnChannel(of) => Ok(radio::on_channel(&measured.interfaces, *of, window)),
-        Metric::ChannelMhz { node, band } => Ok(Samples::Trend(radio::channel_mhz(
+        Metric::ChannelMhz { node, band } => Ok(Samples::Series(radio::channel_mhz(
             &measured.interfaces,
             *node,
             *band,
             window,
         ))),
-        Metric::ChannelMove { node } => Ok(Samples::Trend(radio::channel_move(
+        Metric::ChannelMove { node } => Ok(Samples::Series(radio::channel_move(
             &measured.interfaces,
             &measured.events,
             *node,
             window,
         ))),
-        Metric::Frames(of) => Ok(Samples::Trend(radio::frames(
+        Metric::Frames(of) => Ok(Samples::Series(radio::frames(
             &measured.airtime,
             &measured.channel,
             *of,
             window,
         ))),
-        Metric::CategoryAirtime(of) => Ok(Samples::Trend(radio::airtime_pct(
+        Metric::CategoryAirtime(of) => Ok(Samples::Series(radio::airtime_pct(
             &measured.airtime,
             &measured.channel,
             *of,
@@ -282,7 +308,7 @@ fn delivered(
             DatagramEvent::Sent { .. } => None,
         })
         .collect();
-    let (mut yes, mut all) = (0_u64, 0_u64);
+    let mut marks = Vec::new();
     for row in rows {
         let DatagramEvent::Sent { to: destination } = row.event else {
             continue;
@@ -299,45 +325,42 @@ fn delivered(
                 .collect(),
         };
         for receiver in expected.into_iter().filter(|&node| to(of, node)) {
-            all = all.saturating_add(1);
-            if got.contains(&(row.sender, row.seq, receiver)) {
-                yes = yes.saturating_add(1);
-            }
+            marks.push((row.t, got.contains(&(row.sender, row.seq, receiver))));
         }
     }
-    Samples::Rate { yes, of: all }
+    Samples::Rate(marks)
 }
 
-/// Each received datagram `of` takes that was sent in the window: its sender and receiver, and its
-/// delay.
+/// Each received datagram `of` takes that was sent in the window: its sender and receiver, when it
+/// was sent, and its delay.
 fn delays<'a>(
     rows: &'a [Datagram],
     of: &'a Pairs,
     window: Window,
-) -> impl Iterator<Item = ((NodeId, NodeId), Duration)> + 'a {
+) -> impl Iterator<Item = ((NodeId, NodeId), Duration, Duration)> + 'a {
     rows.iter().filter_map(move |row| match row.event {
         DatagramEvent::Received { by, sent }
             if window.contains(sent) && from(of, row.sender) && to(of, by) =>
         {
-            Some(((row.sender, by), row.t.saturating_sub(sent)))
+            Some(((row.sender, by), sent, row.t.saturating_sub(sent)))
         }
         DatagramEvent::Received { .. } | DatagramEvent::Sent { .. } => None,
     })
 }
 
-/// `pdv_s`.
-fn pdv(rows: &[Datagram], of: &Pairs, window: Window) -> Vec<f64> {
-    let mut by_pair: BTreeMap<(NodeId, NodeId), Vec<Duration>> = BTreeMap::new();
-    for (pair, delay) in delays(rows, of, window) {
-        by_pair.entry(pair).or_default().push(delay);
+/// `pdv_s`, each at its datagram's sending.
+fn pdv(rows: &[Datagram], of: &Pairs, window: Window) -> Vec<(Duration, f64)> {
+    let mut by_pair: BTreeMap<(NodeId, NodeId), Vec<(Duration, Duration)>> = BTreeMap::new();
+    for (pair, sent, delay) in delays(rows, of, window) {
+        by_pair.entry(pair).or_default().push((sent, delay));
     }
     by_pair
         .values()
         .flat_map(|delays| {
-            let lowest = delays.iter().copied().min().unwrap_or_default();
+            let lowest = delays.iter().map(|&(_, d)| d).min().unwrap_or_default();
             delays
                 .iter()
-                .map(move |&delay| seconds(delay.saturating_sub(lowest)))
+                .map(move |&(sent, delay)| (sent, seconds(delay.saturating_sub(lowest))))
         })
         .collect()
 }
@@ -364,11 +387,15 @@ fn arrivals(
     by_pair
 }
 
-/// `gap_s`.
-fn gaps(rows: &[Datagram], of: &Pairs, window: Window) -> Vec<f64> {
+/// `gap_s`, each at its silence's start.
+fn gaps(rows: &[Datagram], of: &Pairs, window: Window) -> Vec<(Duration, f64)> {
     arrivals(rows, of, |t| window.contains(t))
         .values()
-        .flat_map(|times| times.windows(2).map(|pair| seconds(span(pair))))
+        .flat_map(|times| {
+            times
+                .windows(2)
+                .filter_map(|pair| pair.first().map(|&start| (start, seconds(span(pair)))))
+        })
         .collect()
 }
 
@@ -387,7 +414,7 @@ fn reroutes(
     after: EventKind,
     measured: &Measurements,
     window: Window,
-) -> Vec<f64> {
+) -> Vec<(Duration, f64)> {
     let mut events: Vec<Duration> = measured
         .events
         .iter()
@@ -410,25 +437,25 @@ fn reroutes(
             let until = times.partition_point(|&t| t <= horizon);
             let after_event = times.get(last..until).unwrap_or_default();
             if after_event.len() < 2 {
-                samples.push(f64::INFINITY);
+                samples.push((event, f64::INFINITY));
                 continue;
             }
             let longest = after_event.windows(2).map(span).max().unwrap_or_default();
-            samples.push(seconds(longest));
+            samples.push((event, seconds(longest)));
         }
     }
     samples
 }
 
 /// `throughput_mbps` of a datagram flow: each receiver's megabits from the senders `of` takes, in
-/// each whole second of `window` from its start. Its receivers are those the flow's `pairs` give
-/// those senders.
+/// each whole second of `window` from its start, at the second's start. Its receivers are those
+/// the flow's `pairs` give those senders.
 fn throughput(
     rows: &[Datagram],
     of: &Pairs,
     pairs: &BTreeSet<(NodeId, NodeId)>,
     window: Window,
-) -> Vec<f64> {
+) -> Vec<(Duration, f64)> {
     let seconds = window.end.saturating_sub(window.start).as_secs();
     let receivers: BTreeSet<NodeId> = pairs
         .iter()
@@ -449,7 +476,9 @@ fn throughput(
         .flat_map(|node| {
             let bytes = &bytes;
             (0..seconds).map(move |second| {
-                megabits(bytes.get(&(node, second)).copied().unwrap_or_default())
+                let at = window.start.saturating_add(Duration::from_secs(second));
+                let sum = bytes.get(&(node, second)).copied().unwrap_or_default();
+                (at, megabits(sum))
             })
         })
         .collect()
@@ -478,25 +507,23 @@ const fn stream_pair(flow: &Flow) -> Option<(NodeId, NodeId)> {
 }
 
 /// `throughput_mbps` of a stream flow from `pair`'s sender to its receiver: each second that
-/// lies in `window`.
+/// lies in `window`, at its start.
 fn stream_throughput(
     seconds: &[StreamSecond],
     of: &Pairs,
     pair: Option<(NodeId, NodeId)>,
     window: Window,
-) -> Vec<f64> {
+) -> Vec<(Duration, f64)> {
     if !pair.is_some_and(|(sender, receiver)| from(of, sender) && to(of, receiver)) {
         return Vec::new();
     }
     seconds
         .iter()
-        .filter(|second| {
-            second
-                .t
-                .checked_sub(Duration::from_secs(1))
-                .is_some_and(|start| window.start <= start && second.t <= window.end)
+        .filter_map(|second| {
+            let start = second.t.checked_sub(Duration::from_secs(1))?;
+            (window.start <= start && second.t <= window.end)
+                .then(|| (start, megabits(second.bytes)))
         })
-        .map(|second| megabits(second.bytes))
         .collect()
 }
 
@@ -504,25 +531,24 @@ fn stream_throughput(
 fn session_samples(sessions: &[Session], measure: SessionMeasure, window: Window) -> Samples {
     let started = sessions.iter().filter(|s| window.contains(s.started));
     let times = |time: fn(Progress) -> Option<Duration>| {
-        Samples::Trend(
+        Samples::Series(
             started
                 .clone()
-                .filter_map(|s| time(s.progress))
-                .map(seconds)
+                .filter_map(|s| time(s.progress).map(|time| (s.started, seconds(time))))
                 .collect(),
         )
     };
     match measure {
-        SessionMeasure::Completed => {
-            let (mut yes, mut all) = (0_u64, 0_u64);
-            for session in started {
-                all = all.saturating_add(1);
-                if session.outcome == SessionOutcome::Completed {
-                    yes = yes.saturating_add(1);
-                }
-            }
-            Samples::Rate { yes, of: all }
-        }
+        SessionMeasure::Completed => Samples::Rate(
+            started
+                .map(|session| {
+                    (
+                        session.started,
+                        session.outcome == SessionOutcome::Completed,
+                    )
+                })
+                .collect(),
+        ),
         SessionMeasure::Handshake => times(|p| p.times()[1]),
         SessionMeasure::FirstByte => times(|p| p.times()[2]),
         SessionMeasure::LastByte => times(|p| p.times()[3]),

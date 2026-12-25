@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# VM test `sim-traffic` (S2.10a, S2.13a; 08 §2.4, §2.6, §4, ADR-110, ADR-127): skein-sim runs a
-# scenario's flows between the EUDs of two nodes, a probe, TCP bulk and UDP bulk, and writes what
-# each measured into the run's directory; a cut of their link shows as a gap in the probe's
-# arrivals; nothing is lost before the medium (ADR-129), and the mesh knows each EUD before the
-# flows (ADR-132). When the run ends, its asserts are judged, one of them built to fail. Script:
-# sim-traffic.py.
+# VM test `sim-traffic` (S2.10a, S2.13a, S2.13b; 08 §2.4, §2.6, §4, ADR-110, ADR-127, ADR-135):
+# skein-sim runs a scenario's flows between the EUDs of two nodes, a probe, TCP bulk and UDP bulk,
+# and writes what each measured into the run's directory; a cut of their link shows as a gap in the
+# probe's arrivals; nothing is lost before the medium (ADR-129), and the mesh knows each EUD before
+# the flows (ADR-132). When the run ends, its asserts are judged, one of them built to fail, into
+# its report with plots and what the run ran on. Script: sim-traffic.py.
 {
   pkgs,
   skeinSim,

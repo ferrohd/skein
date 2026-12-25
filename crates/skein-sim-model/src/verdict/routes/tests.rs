@@ -49,6 +49,29 @@ fn nodes(ids: &[u8]) -> BTreeSet<NodeId> {
 /// No samples.
 const NONE: [f64; 0] = [];
 
+/// `route_switch_s`'s values, without their times, which
+/// `a_switch_is_at_its_events_start_and_a_loop_at_its_seconds` tests.
+fn route_switch(
+    tables: &Tables,
+    events: &[PlayedEvent],
+    cause: SwitchCause,
+    routes: Routes,
+    window: Window,
+) -> Vec<f64> {
+    super::route_switch(tables, events, cause, routes, window)
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect()
+}
+
+/// A rate's yes, of all its samples.
+fn rate(samples: &Samples) -> (usize, usize) {
+    match samples {
+        Samples::Rate(marks) => (marks.iter().filter(|&&(_, yes)| yes).count(), marks.len()),
+        Samples::Series(_) | Samples::Values(_) => panic!("a rate: {samples:?}"),
+    }
+}
+
 const EVERY_ROUTE: Routes = Routes {
     node: None,
     originator: None,
@@ -263,20 +286,46 @@ fn a_loop_is_next_hops_that_come_back_to_a_node_before_the_originator() {
     let run = nodes(&[1, 2, 3, 4]);
     // Every second with dumps, each originator: 3 seconds × 4.
     assert_eq!(
-        looped(&tables, &run, None, window(0.0, 60.0)),
-        Samples::Rate { yes: 2, of: 12 }
+        rate(&looped(&tables, &run, None, window(0.0, 60.0))),
+        (2, 12)
     );
+    assert_eq!(
+        rate(&looped(&tables, &run, Some(id(3)), window(0.0, 60.0))),
+        (2, 3)
+    );
+    assert_eq!(
+        rate(&looped(&tables, &run, Some(id(3)), window(6.0, 7.0))),
+        (0, 1)
+    );
+    assert_eq!(
+        rate(&looped(&tables, &run, Some(id(1)), window(0.0, 60.0))),
+        (0, 3),
+        "towards node 1, every route reaches it"
+    );
+}
+
+#[test]
+fn a_switch_is_at_its_events_start_and_a_loop_at_its_seconds() {
+    let tables = tables(&[
+        dump(9.5, 1, &[(3, 3, Mesh5)]),
+        dump(10.5, 1, &[(3, 2, Mesh5)]),
+        dump(10.5, 2, &[(3, 1, Mesh5)]),
+    ]);
+    let cut = [event(10.0, EventKind::LinkCut, link(1, 3), None)];
+    assert_eq!(
+        super::route_switch(
+            &tables,
+            &cut,
+            SwitchCause::LinkCut,
+            EVERY_ROUTE,
+            window(0.0, 60.0)
+        ),
+        [(secs(10.0), 0.5)]
+    );
+    let run = nodes(&[1, 2, 3]);
     assert_eq!(
         looped(&tables, &run, Some(id(3)), window(0.0, 60.0)),
-        Samples::Rate { yes: 2, of: 3 }
-    );
-    assert_eq!(
-        looped(&tables, &run, Some(id(3)), window(6.0, 7.0)),
-        Samples::Rate { yes: 0, of: 1 }
-    );
-    assert_eq!(
-        looped(&tables, &run, Some(id(1)), window(0.0, 60.0)),
-        Samples::Rate { yes: 0, of: 3 },
-        "towards node 1, every route reaches it"
+        Samples::Rate(vec![(secs(9.0), false), (secs(10.0), true)]),
+        "each second's start"
     );
 }
