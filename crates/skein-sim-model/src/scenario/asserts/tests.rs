@@ -568,6 +568,19 @@ fn an_assert_reads_into_its_metric_window_and_thresholds() {
             "airtime-pct-12: airtime_pct of multicast-copy on both bands: max < 5",
         ]
     );
+    let follows: Vec<Option<EventKind>> = scenario
+        .asserts()
+        .iter()
+        .map(|a| a.metric().follows())
+        .collect();
+    let (cut, radar) = (Some(EventKind::LinkCut), Some(EventKind::Radar));
+    assert_eq!(
+        follows,
+        [
+            cut, None, None, cut, None, None, None, None, None, radar, None, None
+        ],
+        "the samples of reroute_s, route_switch_s and channel_move_s follow events"
+    );
 }
 
 #[test]

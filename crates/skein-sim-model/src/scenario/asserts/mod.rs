@@ -266,6 +266,28 @@ impl Metric {
             | Self::CategoryAirtime(_) => None,
         }
     }
+
+    /// The kind of event each of its samples follows, if they follow events.
+    #[must_use]
+    pub const fn follows(&self) -> Option<EventKind> {
+        match self {
+            Self::Reroute { after, .. } => Some(*after),
+            Self::RouteSwitch { after, .. } => Some(after.kind()),
+            Self::ChannelMove { .. } => Some(EventKind::Radar),
+            Self::Datagrams { .. }
+            | Self::Throughput(_)
+            | Self::Sessions { .. }
+            | Self::Airtime { .. }
+            | Self::Formation { .. }
+            | Self::RouteChanges(_)
+            | Self::Looped { .. }
+            | Self::Peers(_)
+            | Self::OnChannel(_)
+            | Self::ChannelMhz { .. }
+            | Self::Frames(_)
+            | Self::CategoryAirtime(_) => None,
+        }
+    }
 }
 
 impl fmt::Display for Metric {

@@ -19,6 +19,7 @@ mod routes;
 mod samples;
 mod statistics;
 
+pub use samples::Window;
 pub use statistics::Samples;
 
 /// An assert, judged.
@@ -26,13 +27,21 @@ pub use statistics::Samples;
 pub struct Judgement<'r> {
     /// The assert.
     pub assert: &'r Assert,
-    /// How many samples its metric had in its window.
-    pub samples: u64,
+    /// Its window in the run, which ends when the measurements do.
+    pub window: Window,
+    /// Its metric's samples in its window.
+    pub samples: Samples,
     /// Each threshold, in the assert's order, with its verdict.
     pub verdicts: NonEmpty<(Threshold, Verdict)>,
 }
 
 impl Judgement<'_> {
+    /// How many samples its metric had in its window.
+    #[must_use]
+    pub fn count(&self) -> u64 {
+        self.samples.count()
+    }
+
     /// Whether every threshold held.
     #[must_use]
     pub fn passed(&self) -> bool {
@@ -138,13 +147,15 @@ pub fn judge<'a>(
         .iter()
         .map(|assert| {
             let samples = samples::samples(assert, run, measured)?;
+            let verdicts = assert
+                .thresholds()
+                .clone()
+                .mapped(|threshold| (threshold, Verdict::of(threshold, &samples)));
             Ok(Judgement {
                 assert,
-                samples: samples.count(),
-                verdicts: assert
-                    .thresholds()
-                    .clone()
-                    .mapped(|threshold| (threshold, Verdict::of(threshold, &samples))),
+                window: samples::window(assert, run, measured),
+                samples,
+                verdicts,
             })
         })
         .collect()

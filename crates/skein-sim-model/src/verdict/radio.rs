@@ -75,7 +75,7 @@ pub(super) fn peers(
     stations: &[StationSample],
     of: Interfaces,
     window: Window,
-) -> Vec<f64> {
+) -> Vec<(Duration, f64)> {
     // Each interface's established peers, by the time their dump answered.
     let mut established: BTreeMap<(NodeId, Band), BTreeMap<Duration, u32>> = BTreeMap::new();
     for station in stations {
@@ -97,7 +97,7 @@ pub(super) fn peers(
                         Some(next) => counts.range(dump.t..next).map(|(_, &n)| n).sum(),
                         None => counts.range(dump.t..).map(|(_, &n)| n).sum(),
                     });
-            f64::from(peers)
+            (dump.t, f64::from(peers))
         })
         .collect()
 }
@@ -108,14 +108,11 @@ pub(super) fn on_channel(
     of: Interfaces,
     window: Window,
 ) -> Samples {
-    let (mut yes, mut all) = (0_u64, 0_u64);
-    for (dump, _) in dumps(interfaces, of, window) {
-        all = all.saturating_add(1);
-        if dump.frequency_mhz.is_some() {
-            yes = yes.saturating_add(1);
-        }
-    }
-    Samples::Rate { yes, of: all }
+    Samples::Rate(
+        dumps(interfaces, of, window)
+            .map(|(dump, _)| (dump.t, dump.frequency_mhz.is_some()))
+            .collect(),
+    )
 }
 
 /// `channel_mhz` of `node`'s interface on `band`, or every node's.
@@ -124,13 +121,13 @@ pub(super) fn channel_mhz(
     node: Option<NodeId>,
     band: Band,
     window: Window,
-) -> Vec<f64> {
+) -> Vec<(Duration, f64)> {
     let of = Interfaces {
         node,
         band: Some(band),
     };
     dumps(interfaces, of, window)
-        .filter_map(|(dump, _)| dump.frequency_mhz.map(f64::from))
+        .filter_map(|(dump, _)| dump.frequency_mhz.map(|mhz| (dump.t, f64::from(mhz))))
         .collect()
 }
 
@@ -140,7 +137,7 @@ pub(super) fn channel_move(
     events: &[PlayedEvent],
     node: Option<NodeId>,
     window: Window,
-) -> Vec<f64> {
+) -> Vec<(Duration, f64)> {
     // A radar is on its node's mesh5 (08 §2.4).
     let mut radars: Vec<(Duration, NodeId)> = events
         .iter()
@@ -179,21 +176,22 @@ pub(super) fn channel_move(
             .iter()
             .filter(|sample| at < sample.t && sample.t < horizon)
             .find(|sample| sample.frequency_mhz != Some(channel));
-        moves.push(off.map_or(f64::INFINITY, |sample| {
+        let value = off.map_or(f64::INFINITY, |sample| {
             sample.t.saturating_sub(at).as_secs_f64()
-        }));
+        });
+        moves.push((at, value));
     }
     moves
 }
 
-/// Each band-second of `channel` that `of` takes in `window`, with the frames and airtime of its
-/// category in it: 0 in a second without any.
+/// Each band-second of `channel` that `of` takes in `window`, at its start, with the frames and
+/// airtime of its category in it: 0 in a second without any.
 fn category_seconds(
     airtime: &[AirtimeSample],
     channel: &[ChannelSecond],
     of: OfCategory,
     window: Window,
-) -> Vec<(u64, Duration)> {
+) -> Vec<(Duration, u64, Duration)> {
     let mut sent: BTreeMap<(Band, Duration), (u64, Duration)> = BTreeMap::new();
     for sample in airtime {
         if sample.category == of.category && of.node.is_none_or(|node| sample.node == Some(node)) {
@@ -207,9 +205,11 @@ fn category_seconds(
         .filter(|second| window.contains(second.t))
         .filter(|second| of.band.is_none_or(|band| band == second.band))
         .map(|second| {
-            sent.get(&(second.band, second.t))
+            let (frames, time) = sent
+                .get(&(second.band, second.t))
                 .copied()
-                .unwrap_or_default()
+                .unwrap_or_default();
+            (second.t, frames, time)
         })
         .collect()
 }
@@ -220,10 +220,10 @@ pub(super) fn frames(
     channel: &[ChannelSecond],
     of: OfCategory,
     window: Window,
-) -> Vec<f64> {
+) -> Vec<(Duration, f64)> {
     category_seconds(airtime, channel, of, window)
         .into_iter()
-        .map(|(frames, _)| f64::from(u32::try_from(frames).unwrap_or(u32::MAX)))
+        .map(|(t, frames, _)| (t, f64::from(u32::try_from(frames).unwrap_or(u32::MAX))))
         .collect()
 }
 
@@ -233,12 +233,12 @@ pub(super) fn airtime_pct(
     channel: &[ChannelSecond],
     of: OfCategory,
     window: Window,
-) -> Vec<f64> {
+) -> Vec<(Duration, f64)> {
     category_seconds(airtime, channel, of, window)
         .into_iter()
-        .map(|(_, time)| {
+        .map(|(t, _, time)| {
             let micros = u32::try_from(time.as_micros()).unwrap_or(u32::MAX);
-            f64::from(micros) / MICROS_PER_PERCENT
+            (t, f64::from(micros) / MICROS_PER_PERCENT)
         })
         .collect()
 }

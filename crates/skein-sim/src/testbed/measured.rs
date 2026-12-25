@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! What a run's directory says it measured (08 §2.6), read back for its asserts (ADR-127,
-//! ADR-133, ADR-134): the files of the flows they measure, and of `metrics/` and `events.csv`
-//! those that the other metrics read, each read with the columns and records it was written with.
+//! ADR-133, ADR-134): the files of the flows they measure, those of `metrics/` that the other
+//! metrics read, and `events.csv`, which the report draws (ADR-135); each read with the columns
+//! and records it was written with.
 
 use std::time::Duration;
 
@@ -14,8 +15,9 @@ use super::csv::ReadError;
 use super::{airtime, events, metrics, traffic};
 use crate::output::RunDir;
 
-/// What `run`, whose directory is `dir`, measured that `asserts` need, its measurements ending at
-/// `end`: when the scenario's duration elapsed, or when the run was stopped.
+/// What `run`, whose directory is `dir`, measured that `asserts` and the report need, its
+/// measurements ending at `end`: when the scenario's duration elapsed, or when the run was
+/// stopped.
 ///
 /// # Errors
 /// [`ReadError`] if a file cannot be read, or is not what the run writes.
@@ -64,13 +66,11 @@ pub fn read(
     if files.stations {
         measured.stations = metrics::read_stations(&dir.metrics())?;
     }
-    if files.events {
-        measured.events = events::read(&dir.events())?;
-    }
+    measured.events = events::read(&dir.events())?;
     Ok(measured)
 }
 
-/// The files besides the flows' that the asserts' metrics read.
+/// The files besides the flows' and `events.csv` that the asserts' metrics read.
 #[derive(Debug, Clone, Copy, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -82,23 +82,25 @@ struct Files {
     routes: bool,
     interfaces: bool,
     stations: bool,
-    events: bool,
 }
 
 impl Files {
     /// The files `metric` reads, added.
     const fn add(&mut self, metric: &Metric) {
         match metric {
-            Metric::Datagrams { .. } | Metric::Throughput(_) | Metric::Sessions { .. } => {}
-            Metric::Reroute { .. } => self.events = true,
+            Metric::Datagrams { .. }
+            | Metric::Throughput(_)
+            | Metric::Sessions { .. }
+            | Metric::Reroute { .. } => {}
             Metric::Airtime { .. } => self.channel = true,
             Metric::Formation { .. } | Metric::RouteChanges(_) | Metric::Looped { .. } => {
                 self.routes = true;
             }
-            Metric::RouteSwitch { .. } => (self.routes, self.events) = (true, true),
-            Metric::OnChannel(_) | Metric::ChannelMhz { .. } => self.interfaces = true,
+            Metric::RouteSwitch { .. } => self.routes = true,
+            Metric::OnChannel(_) | Metric::ChannelMhz { .. } | Metric::ChannelMove { .. } => {
+                self.interfaces = true;
+            }
             Metric::Peers(_) => (self.interfaces, self.stations) = (true, true),
-            Metric::ChannelMove { .. } => (self.interfaces, self.events) = (true, true),
             Metric::Frames(_) | Metric::CategoryAirtime(_) => {
                 (self.channel, self.airtime) = (true, true);
             }

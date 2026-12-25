@@ -21,7 +21,9 @@ use anyhow::{Context as _, anyhow};
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use skein_common::config::BandVerdict;
-use skein_sim::output::{Ended, OutputError, RunDir, RunEnding, report};
+use skein_sim::output::report;
+use skein_sim::output::{Ended, OutputError, RunDir, RunEnding};
+use skein_sim::provenance::{self, Fact, System};
 use skein_sim::testbed::session::{self, Ending, Paths, RunError};
 use skein_sim::testbed::{CleanFailed, MediumLeftover, ReadError, RemovalFailed, measured};
 use skein_sim_model::link::{CUT_SNR, LinkTable, Outcome};
@@ -353,7 +355,15 @@ fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<Do
     let out = out.unwrap_or_else(|| RunDir::default_path(run.name(), Timestamp::now()));
     let dir = RunDir::create(out, &scenario, &run)?;
     tracing::info!(dir = %dir.path().display(), "the run's directory");
-    let ended = runtime()?.block_on(async {
+    let runtime = runtime()?;
+    let provenance = runtime.block_on(provenance::read(&System));
+    for (fact, value) in provenance.facts() {
+        if let Fact::Unknown(why) = value {
+            tracing::warn!(%fact, why, "not in the run's provenance");
+        }
+    }
+    dir.record_provenance(&provenance)?;
+    let ended = runtime.block_on(async {
         // Before the testbed is built, so a signal during setup ends the hold at once instead of
         // killing the process with the testbed up.
         let stop = stop_signal()?;
@@ -454,7 +464,8 @@ fn rebuilt(scenario: &Scenario, nodes: u8) -> Result<Run, Failure> {
 }
 
 /// Judges `asserts` by what `run`, whose directory is `dir`, measured until `end` (its ending
-/// says how it ended), writes the report into `out`, and the verdicts into `text`.
+/// says how it ended), writes the report into `out`, and the verdicts into `text`, with where the
+/// report is.
 fn judge(
     text: &mut String,
     dir: &RunDir,
@@ -463,11 +474,22 @@ fn judge(
     (end, ending): (Duration, &str),
     out: &Path,
 ) -> Result<Verdicts, Failure> {
+    let recorded = dir.recorded()?;
     let measured = measured::read(dir, run, asserts, end)?;
     let judgements = verdict::judge(run, asserts, &measured)?;
-    let file = report::write(out, &judgements)?;
+    let written = report::write(
+        out,
+        &report::Report {
+            run,
+            recorded: &recorded,
+            ending,
+            judgements: &judgements,
+            events: &measured.events,
+        },
+    )?;
     report::write_summary(text, &judgements, ending)?;
-    writeln!(text, "verdicts in {}", file.display())?;
+    writeln!(text, "verdicts in {}", written.asserts.display())?;
+    writeln!(text, "report in {}", written.markdown.display())?;
     Ok(if judgements.iter().all(verdict::Judgement::passed) {
         Verdicts::Held
     } else {

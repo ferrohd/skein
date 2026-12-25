@@ -94,6 +94,7 @@ fn a_run_directory_holds_the_scenario_its_record_and_an_empty_flows_directory() 
             nodes: 2,
             duration_s: 90.0,
             skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
+            provenance: None,
             start: None,
             ending: None,
             stopped_s: None,
@@ -304,6 +305,9 @@ fn an_ending_is_recorded_as_elapsed_stopped_with_its_time_or_the_failures_kind_a
             dir.recorded().expect("read"),
             Recorded {
                 nodes: 2,
+                skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
+                provenance: None,
+                start: None,
                 ending: None
             },
             "not ended yet"
@@ -320,6 +324,9 @@ fn an_ending_is_recorded_as_elapsed_stopped_with_its_time_or_the_failures_kind_a
             opened.recorded().expect("read"),
             Recorded {
                 nodes: 2,
+                skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
+                provenance: None,
+                start: None,
                 ending: Some(ended)
             },
             "{ending:?}"
@@ -345,6 +352,77 @@ fn a_record_of_an_ending_no_run_has_is_refused() {
         assert!(
             matches!(&refused, Err(e @ OutputError::Ending(_)) if e.kind() == "output-record-invalid"),
             "{ending}: {refused:?}"
+        );
+    }
+}
+
+/// A provenance with its revision and `fast_repair` unknown.
+fn provenance() -> Provenance {
+    Provenance {
+        revision: Fact::Unknown("no revision".to_owned()),
+        nixos: Fact::Known("26.11.20261203.dd3cfca".to_owned()),
+        kernel: Fact::Known("6.18.66".to_owned()),
+        batman_adv: Fact::Known("2025.4".to_owned()),
+        fast_repair: Fact::Unknown("no parameter".to_owned()),
+    }
+}
+
+#[test]
+fn the_provenance_is_recorded_as_each_fact_known_or_why_not_and_read_back() {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let (scenario, run) = scenario(tmp.path());
+    let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
+    dir.record_provenance(&provenance()).expect("recorded");
+    let start: Timestamp = "2026-12-22T18:30:05.25Z".parse().expect("a time");
+    dir.record_start(start).expect("recorded");
+    assert_eq!(
+        fs::read_to_string(dir.path().join(RUN_TOML)).expect("run.toml"),
+        format!(
+            "scenario = \"two-nodes\"\nseed = 7\nnodes = 2\nduration_s = 90.0\n\
+             skein_sim = \"{}\"\nstart = \"2026-12-22T18:30:05.25Z\"\n\n\
+             [provenance.known]\nbatman_adv = \"2025.4\"\nkernel = \"6.18.66\"\n\
+             nixos = \"26.11.20261203.dd3cfca\"\n\n\
+             [provenance.unknown]\nfast_repair = \"no parameter\"\nrevision = \"no revision\"\n",
+            env!("CARGO_PKG_VERSION")
+        )
+    );
+    assert_eq!(
+        dir.recorded().expect("read"),
+        Recorded {
+            nodes: 2,
+            skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
+            provenance: Some(provenance()),
+            start: Some(start),
+            ending: None,
+        }
+    );
+}
+
+#[test]
+fn a_record_of_a_provenance_without_each_fact_once_is_refused() {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let (scenario, run) = scenario(tmp.path());
+    let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
+    dir.record_provenance(&provenance()).expect("recorded");
+    let original = fs::read_to_string(dir.path().join(RUN_TOML)).expect("run.toml");
+    // The unknown facts' table is the file's last: a line added at its end joins it.
+    for (case, edited) in [
+        (
+            "a fact both known and unknown",
+            format!("{original}kernel = \"no kernel\"\n"),
+        ),
+        (
+            "a fact missing",
+            original.replace("revision = \"no revision\"\n", ""),
+        ),
+        ("another fact too", format!("{original}uptime = \"1 h\"\n")),
+    ] {
+        assert_ne!(edited, original, "{case}");
+        fs::write(dir.path().join(RUN_TOML), edited).expect("written");
+        let refused = dir.recorded();
+        assert!(
+            matches!(&refused, Err(e @ OutputError::Provenance(_)) if e.kind() == "output-record-invalid"),
+            "{case}: {refused:?}"
         );
     }
 }

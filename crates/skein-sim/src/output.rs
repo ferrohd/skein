@@ -8,19 +8,21 @@
 //! - `scenario.toml`: the scenario as run, the text it was loaded from;
 //! - each route file the scenario names, as it was read, at its path within the scenario's
 //!   directory, so the scenario runs again from this one;
-//! - `run.toml`: the run's scenario, seed, size and duration, skein-sim's version, when its t = 0
-//!   was (UTC), and how it ended (and when, if it was stopped); the last two are added when they
-//!   happen;
+//! - `run.toml`: the run's scenario, seed, size and duration, skein-sim's version, what it ran on
+//!   ([`provenance`](crate::provenance), ADR-135), when its t = 0 was (UTC), and how it ended (and
+//!   when, if it was stopped); the last three are added when they happen;
 //! - `flows/<name>.csv`: each flow's rows (ADR-110);
 //! - `metrics/*.csv`: every node's state each second (ADR-111);
 //! - `events.csv`: the events as played (ADR-111);
-//! - `report/`: the run's report (ADR-127), once it ended: `asserts.csv`, each assert's verdicts.
+//! - `report/`: the run's report (ADR-127, ADR-135), once it ended: `asserts.csv`, each assert's
+//!   verdicts, and `report.md` with each assert's plot in `plots/`.
 //!
 //! A directory that exists and is not empty is refused, so a run never writes over another's; so
 //! is a scenario with a route file at one of the directory's own names, or under one. Files are
 //! made new, never written over; `run.toml` is replaced whole each time (written aside, then
 //! renamed), so a reader never sees half of it.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -28,8 +30,10 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use skein_sim_model::scenario::{RouteFile, Run, Scenario, ScenarioName};
+use skein_sim_model::scenario::{AssertName, RouteFile, Run, Scenario, ScenarioName};
 use thiserror::Error;
+
+use crate::provenance::{Fact, FactName, Provenance};
 
 /// Where runs go by default: simhost's state directory for skein-sim.
 pub(crate) const RUNS_DIR: &str = "/var/lib/skein-sim/runs";
@@ -74,6 +78,9 @@ struct RunRecord {
     nodes: u8,
     duration_s: f64,
     skein_sim: String,
+    /// What it ran on (ADR-135), recorded before the testbed is built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provenance: Option<ProvenanceRecord>,
     /// The run's t = 0 (ADR-105), RFC 3339 in UTC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start: Option<Timestamp>,
@@ -84,6 +91,46 @@ struct RunRecord {
     /// When it was stopped, from its t = 0, if it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stopped_s: Option<f64>,
+}
+
+/// What `run.toml` holds of a run's provenance: each fact that was read, by its name, and why each
+/// other could not be.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProvenanceRecord {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    known: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unknown: BTreeMap<String, String>,
+}
+
+impl ProvenanceRecord {
+    fn of(provenance: &Provenance) -> Self {
+        let mut record = Self::default();
+        for (name, fact) in provenance.facts() {
+            let name = <&str>::from(name).to_owned();
+            match fact {
+                Fact::Known(text) => record.known.insert(name, text.clone()),
+                Fact::Unknown(why) => record.unknown.insert(name, why.clone()),
+            };
+        }
+        record
+    }
+
+    /// The provenance it records; `None` unless it holds each fact once, and nothing else.
+    fn provenance(mut self) -> Option<Provenance> {
+        let provenance = Provenance::from_facts(|name: FactName| {
+            let name: &str = name.into();
+            match (self.known.remove(name), self.unknown.remove(name)) {
+                (Some(text), None) => Some(Fact::Known(text)),
+                (None, Some(why)) => Some(Fact::Unknown(why)),
+                (Some(_), Some(_)) | (None, None) => None,
+            }
+            .ok_or(())
+        })
+        .ok()?;
+        (self.known.is_empty() && self.unknown.is_empty()).then_some(provenance)
+    }
 }
 
 /// The text of [`RunEnding::Elapsed`].
@@ -122,6 +169,12 @@ impl RunEnding {
 pub struct Recorded {
     /// Its size.
     pub nodes: u8,
+    /// The version of skein-sim that ran it.
+    pub skein_sim: String,
+    /// What it ran on; `None` if it was not recorded: it was made before it was read.
+    pub provenance: Option<Provenance>,
+    /// Its t = 0; `None` if it never started.
+    pub start: Option<Timestamp>,
     /// How it ended; `None` if it has not: it runs, or was killed.
     pub ending: Option<Ended>,
 }
@@ -191,6 +244,7 @@ impl RunDir {
             nodes: u8::try_from(run.nodes().len()).unwrap_or(u8::MAX),
             duration_s: run.duration().as_secs_f64(),
             skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
+            provenance: None,
             start: None,
             ending: None,
             stopped_s: None,
@@ -212,9 +266,17 @@ impl RunDir {
     ///
     /// # Errors
     /// [`OutputError`] if `run.toml` cannot be read, or is not a run's record: one stopped
-    /// without its time, or with a time that is not one.
+    /// without its time, or with a time that is not one, or a provenance without each fact once.
     pub fn recorded(&self) -> Result<Recorded, OutputError> {
         let record = self.read()?;
+        let provenance = record
+            .provenance
+            .map(|provenance| {
+                provenance
+                    .provenance()
+                    .ok_or_else(|| OutputError::Provenance(self.path.join(RUN_TOML)))
+            })
+            .transpose()?;
         let invalid = || OutputError::Ending(self.path.join(RUN_TOML));
         let ending = match (record.ending, record.stopped_s) {
             (None, None) => None,
@@ -227,6 +289,9 @@ impl RunDir {
         };
         Ok(Recorded {
             nodes: record.nodes,
+            skein_sim: record.skein_sim,
+            provenance,
+            start: record.start,
             ending,
         })
     }
@@ -265,6 +330,16 @@ impl RunDir {
     #[must_use]
     pub(crate) fn events(&self) -> PathBuf {
         self.path.join(EVENTS)
+    }
+
+    /// Records what the run runs on, `provenance`, in `run.toml`.
+    ///
+    /// # Errors
+    /// [`OutputError`] if `run.toml` cannot be read or written.
+    pub fn record_provenance(&self, provenance: &Provenance) -> Result<(), OutputError> {
+        let mut record = self.read()?;
+        record.provenance = Some(ProvenanceRecord::of(provenance));
+        self.write(&record)
     }
 
     /// Records the run's t = 0, `start`, in `run.toml`.
@@ -369,6 +444,18 @@ pub enum OutputError {
     /// a stop.
     #[error("{} records an ending no run has", .0.display())]
     Ending(PathBuf),
+    /// `run.toml`'s provenance does not hold each fact once, known or unknown, and nothing else.
+    #[error("{} records a provenance without each of its facts once", .0.display())]
+    Provenance(PathBuf),
+    /// An assert's plot cannot be drawn.
+    #[error("cannot draw the plot of assert {assert}")]
+    Plot {
+        /// The assert.
+        assert: AssertName,
+        /// Why.
+        #[source]
+        source: report::DrawError,
+    },
 }
 
 impl OutputError {
@@ -388,7 +475,8 @@ impl OutputError {
             Self::NotEmpty(_) => "output-not-empty",
             Self::RouteAtOwnName { .. } => "output-route-at-own-name",
             Self::Io { .. } => "output-failed",
-            Self::Record { .. } | Self::Ending(_) => "output-record-invalid",
+            Self::Record { .. } | Self::Ending(_) | Self::Provenance(_) => "output-record-invalid",
+            Self::Plot { .. } => "output-plot-failed",
         }
     }
 }

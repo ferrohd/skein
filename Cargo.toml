@@ -82,6 +82,9 @@ rind-rcgen = { version = "0.14.5", default-features = false, features = [
 # Secrets are wiped when dropped (ADR-115): the mesh passphrase, skein-sim's CCMP keys and the buffers they are
 # read or rendered through. `alloc` for `String` and `Vec`; no derive macro, the types implement `Drop` themselves.
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+# skein-sim's report (S2.13b, ADR-127, ADR-135): each assert's plot as SVG, with plotters' SVG backend and its line
+# series alone.
+plotters = { version = "0.3.7", default-features = false }
 
 # Lint policy (AGENTS.md "Rust"). Levels are `warn` so local work is not blocked, except the few marked `deny`, such as
 # clippy's `correctness` (code that is outright wrong); the checks deny every warning (CARGO_BUILD_WARNINGS=deny).

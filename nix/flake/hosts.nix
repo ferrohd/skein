@@ -36,7 +36,8 @@
           self.nixosModules.simhost
           ../../hosts/simhost
           # skein-sim and the system its node containers boot (ADR-098): the module cannot build
-          # either, so the flake passes them.
+          # either, so the flake passes them. The flake's revision is each run's provenance
+          # (ADR-135), which `nixos-version --json` gives skein-sim; a dirty tree's ends in `-dirty`.
           (
             { config, ... }:
             {
@@ -44,6 +45,7 @@
                 package = self.packages.${config.nixpkgs.hostPlatform.system}.skein-sim;
                 nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
               };
+              system.configurationRevision = self.rev or self.dirtyRev or null;
             }
           )
         ];
