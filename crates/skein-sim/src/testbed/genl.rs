@@ -370,11 +370,16 @@ pub(super) fn changed(bytes: Vec<u8>) -> impl proptest::strategy::Strategy<Value
 
 impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
     fn parse_with_param(buffer: &[u8], header: GenlHeader) -> Result<Self, DecodeError> {
-        let attributes = NlasIterator::new(buffer)
-            .map(|nla| nla.and_then(|nla: NlaBuffer<&[u8]>| DefaultNla::parse(&nla)))
-            .collect::<Result<_, _>>()?;
-        Ok(Self::new(header.cmd, attributes))
+        Ok(Self::new(header.cmd, attributes_of(buffer)?))
     }
+}
+
+/// The attributes `bytes` hold, in order: a reply's, after its generic netlink header, or those
+/// nested in an attribute's value.
+fn attributes_of(bytes: &[u8]) -> Result<Vec<DefaultNla>, DecodeError> {
+    NlasIterator::new(bytes)
+        .map(|nla| nla.and_then(|nla: NlaBuffer<&[u8]>| DefaultNla::parse(&nla)))
+        .collect()
 }
 
 /// The radios port over generic netlink: a socket for hwsim and nl80211 per node, opened with its

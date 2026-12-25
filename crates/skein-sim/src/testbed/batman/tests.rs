@@ -220,38 +220,41 @@ fn a_refusal_names_the_command_and_the_attribute() {
 
 #[test]
 fn a_malformed_attribute_keeps_the_reason_netlink_packet_cores_parser_gave() {
+    // netlink-packet-core 1.0 keeps the number and MAC texts. The reason a value that is not
+    // UTF-8 is refused is compared by its type alone: its text ends with std's `FromUtf8Error`,
+    // whose wording std does not promise, and 1.0 words its own part differently ("invalid UTF-8
+    // sequence").
     for (case, attribute, malformed, reason) in [
         (
             "a two-byte throughput",
             DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2]),
             "command 8's attribute 26 is malformed (2 bytes)",
-            "Invalid number. Expected 4 bytes, received 2 bytes",
+            Some("Invalid number. Expected 4 bytes, received 2 bytes"),
         ),
         (
             "a five-byte address",
             DefaultNla::new(BATADV_ATTR_ORIG_ADDRESS, vec![2, 0x73, 0, 4, 0]),
             "command 8's attribute 9 is malformed (5 bytes)",
-            "Invalid MAC address. Expected 6 bytes, received 5 bytes",
+            Some("Invalid MAC address. Expected 6 bytes, received 5 bytes"),
         ),
         (
             "an interface name that is not UTF-8",
             DefaultNla::new(BATADV_ATTR_HARD_IFNAME, vec![0xff, 0]),
             "command 8's attribute 7 is malformed (2 bytes)",
-            "Invalid UTF-8 sequence: invalid utf-8 sequence of 1 bytes from index 0",
+            None,
         ),
     ] {
         let refused = best_routes(&[best_with(attribute.kind(), Some(attribute))]).expect_err(case);
         let causes = std::iter::successors(std::error::Error::source(&refused), |e| e.source())
             .collect::<Vec<_>>();
-        assert_eq!(
-            causes.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            [malformed, reason],
-            "{case}"
-        );
-        assert!(
-            causes.last().is_some_and(|e| e.is::<DecodeError>()),
-            "{case}: {causes:?}"
-        );
+        let [malformed_error, reason_error] = causes.as_slice() else {
+            panic!("{case}: {causes:?}");
+        };
+        assert_eq!(malformed_error.to_string(), malformed, "{case}");
+        assert!(reason_error.is::<DecodeError>(), "{case}: {reason_error:?}");
+        if let Some(reason) = reason {
+            assert_eq!(reason_error.to_string(), reason, "{case}");
+        }
     }
 }
 

@@ -14,13 +14,13 @@ use std::borrow::Cow;
 use std::fmt;
 
 use netlink_packet_core::{
-    DecodeError, DefaultNla, NLA_TYPE_MASK, Nla, NlaBuffer, NlasIterator, Parseable, parse_i8,
-    parse_mac, parse_string, parse_u8, parse_u32,
+    DecodeError, DefaultNla, NLA_TYPE_MASK, Nla, parse_i8, parse_mac, parse_string, parse_u8,
+    parse_u32,
 };
 use skein_common::identity::MacAddress;
 use thiserror::Error;
 
-use super::Message;
+use super::{Message, attributes_of};
 
 /// The attributes of a reply, or of one of its nested attributes.
 #[derive(Debug)]
@@ -111,14 +111,11 @@ impl<'m> Reader<'m> {
     ) -> Result<Option<Reader<'static>>, ReplyError> {
         self.value(kind)
             .map(|value| {
-                let attributes = NlasIterator::new(value.as_slice())
-                    .map(|nla| nla.and_then(|nla: NlaBuffer<&[u8]>| DefaultNla::parse(&nla)))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|source| ReplyError::Nested {
-                        command: self.command,
-                        attribute: kind,
-                        source,
-                    })?;
+                let attributes = attributes_of(&value).map_err(|source| ReplyError::Nested {
+                    command: self.command,
+                    attribute: kind,
+                    source,
+                })?;
                 Ok(Reader {
                     command: self.command,
                     within: Some(kind),
