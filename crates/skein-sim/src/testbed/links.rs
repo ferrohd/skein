@@ -229,14 +229,11 @@ impl Socket {
 
 #[cfg(test)]
 mod tests {
-    use std::future;
-    use std::time::Duration;
-
     use skein_common::testing::node_id;
     use skein_sim_model::scenario::EudLink;
-    use tokio::sync::oneshot;
 
     use super::*;
+    use crate::testbed::fakes;
     use crate::testbed::plan::EudVeth;
 
     /// What `request` returns on a socket whose requests fail, and whether the task in its
@@ -248,16 +245,9 @@ mod tests {
         // Without its connection the handle's requests fail as they are made: none reaches the
         // kernel, so no link of the machine running the test is touched.
         drop(connection);
-        let (ended, gone) = oneshot::channel::<()>();
-        let socket = Socket::spawn(handle, async move {
-            let _ended = ended;
-            future::pending::<()>().await;
-        });
-        let returned = request(socket).await;
-        let aborted = tokio::time::timeout(Duration::from_secs(60), gone)
-            .await
-            .is_ok();
-        (returned, aborted)
+        let (stand_in, mut ended) = fakes::until_aborted();
+        let returned = request(Socket::spawn(handle, stand_in)).await;
+        (returned, ended.within_a_minute().await)
     }
 
     #[tokio::test(start_paused = true)]
