@@ -5,6 +5,8 @@ result-*
 
 # Rust
 target/
+# insta's snapshots awaiting review (`cargo insta review` accepts or rejects them)
+*.snap.new
 
 # Simulator outputs (summaries are committed explicitly)
 sim/reports/*/

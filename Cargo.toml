@@ -34,6 +34,9 @@ toml = "1.2.3"
 chacha20 = "0.10.2"
 sha2 = "0.11.3"
 proptest = "1.12.0"
+# Snapshots of long rendered output in the tests (S2.51): reviewed with `cargo insta review`. Without `colors`, which
+# only colours its diffs on a terminal.
+insta = { version = "1.49.0", default-features = false }
 strum = { version = "0.28.0", default-features = false, features = ["derive"] }
 vec1 = "1.12.1"
 # Hex digits (S2.32, ADR-081): MACs and machine IDs, skein-sim's CCMP keys. No features: `decode_to_slice`, into

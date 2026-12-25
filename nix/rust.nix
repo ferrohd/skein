@@ -179,6 +179,10 @@ in
         # cached verdict a matter of luck. Local runs keep random seeds and record new failures in
         # `proptest-regressions/`, which are committed. Any fixed value works; changing it re-samples the cases.
         PROPTEST_RNG_SEED = "0";
+        # The snapshot tests only compare: a snapshot that differs from its `.snap` file, or has none, fails its test,
+        # and no `.snap.new` is written (insta's default, `auto`, writes one unless it sees `CI`, which the sandbox does
+        # not set). Snapshots are updated locally, with `cargo insta review`.
+        INSTA_UPDATE = "no";
       }
     );
     # nextest does not run doc tests (e.g. `compile_fail` proofs that a method does not exist).

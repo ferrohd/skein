@@ -636,6 +636,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "insta"
+version = "1.49.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b67d3d2e287e4b86c10b3f3b641033d1f89b74bdb39d05f34952e2b9a6fe21cd"
+dependencies = [
+ "once_cell",
+ "similar",
+ "tempfile",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1386,6 +1397,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
+
+[[package]]
 name = "skein-common"
 version = "0.0.0"
 dependencies = [
@@ -1423,6 +1440,7 @@ dependencies = [
  "genetlink",
  "getrandom 0.4.4",
  "hex",
+ "insta",
  "jiff",
  "netlink-packet-core",
  "netlink-packet-generic",
@@ -1476,6 +1494,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "insta",
  "skein-common",
  "strum",
  "tempfile",

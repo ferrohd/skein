@@ -1,0 +1,18 @@
+---
+source: crates/skein-sim/tests/scenarios.rs
+expression: "stdout.replace(examples, \"[examples]\")"
+---
+gateway-failover: 3 nodes, 600 s, seed 42
+  1  node            static (0, 0) at 6 m
+  4  node            route [examples]/routes/convoy.geojson: 1.38 km at 60 km/h from 0 s, ends at 83.0 s, at 1.5 m
+  7  node            static (1200, 300) at 1.5 m
+events:
+  200 s: uplink_down on node 1
+  300 s: radar on node 1
+  400 s: link_cut 4–7 on mesh5
+  450 s: jam_band on node 7, mesh24, at -75 dBm, for 30 s
+traffic:
+  internet-1: internet from node 7
+  ptt-2: ptt on TG1: talkers 1, 7, 5 s every 30 s
+  video-source-3: video_source on node 4
+  video-subscribe-4: video_subscribe: node 7 watches node 4

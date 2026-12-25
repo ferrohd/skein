@@ -13,6 +13,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use insta::assert_snapshot;
 use skein_common::fixtures::{self, DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::identity::NodeId;
 use skein_common::testing::node_id;
@@ -187,24 +188,11 @@ fn check_prints_the_run_or_the_problems_and_exits_accordingly() {
         stderr,
     } = check(&[failover]);
     assert_eq!((code, stderr.as_str()), (Some(0), ""));
-    let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(
-        lines.get(4..),
-        Some(
-            &[
-                "events:",
-                "  200 s: uplink_down on node 1",
-                "  300 s: radar on node 1",
-                "  400 s: link_cut 4–7 on mesh5",
-                "  450 s: jam_band on node 7, mesh24, at -75 dBm, for 30 s",
-                "traffic:",
-                "  internet-1: internet from node 7",
-                "  ptt-2: ptt on TG1: talkers 1, 7, 5 s every 30 s",
-                "  video-source-3: video_source on node 4",
-                "  video-subscribe-4: video_subscribe: node 7 watches node 4",
-            ][..]
-        ),
-        "{stdout}"
+    // Node 4's route file is in the examples' directory, which is elsewhere in every checkout.
+    let examples = examples::dir().to_str().expect("UTF-8 path");
+    assert_snapshot!(
+        "check-gateway-failover",
+        stdout.replace(examples, "[examples]")
     );
 
     let Outcome { code, stderr, .. } = check(&[failover, "--nodes", "5"]);

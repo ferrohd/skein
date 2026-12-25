@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use insta::assert_snapshot;
 use skein_common::testing::{ms, node_id};
 use skein_sim_model::ids::Link;
 use skein_sim_model::records::{
@@ -184,79 +185,15 @@ fn report_md_says_the_run_what_it_ran_on_its_verdicts_events_and_each_assert_wit
     let (recorded, events) = (recorded(), events());
     let out = tmp.path().join("report");
     let written = write(&out, &report(&run, &recorded, &judgements, &events)).expect("written");
+    let markdown = fs::read_to_string(&written.markdown).expect("report.md");
+    // insta compares a text without its trailing whitespace and with CRLF as LF
+    // (`TextSnapshotContents::normalize`); what that leaves out is checked here.
     assert_eq!(
-        fs::read_to_string(&written.markdown).expect("report.md"),
-        "# s: 1 of 3 asserts held\n\
-         \n\
-         ## Run\n\
-         \n\
-         | | |\n\
-         |---|---|\n\
-         | Scenario | `s` |\n\
-         | Nodes | 2 |\n\
-         | Seed | 1 |\n\
-         | Duration | 60 s |\n\
-         | Ended | the scenario's duration elapsed |\n\
-         | t = 0 | 2026-12-22T18:30:05.25Z |\n\
-         \n\
-         ## Provenance\n\
-         \n\
-         | | |\n\
-         |---|---|\n\
-         | Flake revision | not recorded: no configurationRevision |\n\
-         | NixOS | `26.11.20261203.dd3cfca` |\n\
-         | Kernel | `6.18.66` |\n\
-         | batman-adv | `2025.4` |\n\
-         | `fast_repair` (every node) | not recorded: no such file \\| none |\n\
-         | skein-sim | `0.0.0` |\n\
-         \n\
-         ## Verdicts\n\
-         \n\
-         | Assert | Metric | Threshold | Value | Samples | Verdict |\n\
-         |---|---|---|---|---|---|\n\
-         | [arrives](#arrives) | `delivered` | `rate >= 0.5` | 0.5 | 2 | pass |\n\
-         |  | `delivered` | `count == 2` | 2 | 2 | pass |\n\
-         | [delay-s-2](#delay-s-2) | `delay_s` | `p(95) < 0.01` | 0.02 | 1 | **FAIL** |\n\
-         | [gap-s-3](#gap-s-3) | `gap_s` | `max < 1` | – | 0 | **NO DATA** |\n\
-         \n\
-         ## Events\n\
-         \n\
-         | Started (s) | Event | On | Band |\n\
-         |---|---|---|---|\n\
-         | 1.01 | `link_cut` | link 1–4 |  |\n\
-         | 2 | `radar` | node 4 | `mesh5` |\n\
-         \n\
-         ## Asserts\n\
-         \n\
-         ### arrives\n\
-         \n\
-         `arrives: delivered of flow p: rate >= 0.5, count == 2`\n\
-         \n\
-         - pass: rate = 0.5, >= 0.5\n\
-         - pass: count = 2, == 2\n\
-         \n\
-         2 samples in its window, from 0 s to 60 s.\n\
-         \n\
-         ![The plot of arrives](plots/arrives.svg)\n\
-         \n\
-         ### delay-s-2\n\
-         \n\
-         `delay-s-2: delay_s of flow p: p(95) < 0.01`\n\
-         \n\
-         - **FAIL:** p(95) = 0.02, not < 0.01\n\
-         \n\
-         1 samples in its window, from 0 s to 60 s.\n\
-         \n\
-         ![The plot of delay-s-2](plots/delay-s-2.svg)\n\
-         \n\
-         ### gap-s-3\n\
-         \n\
-         `gap-s-3: gap_s of flow p to node 1: max < 1`\n\
-         \n\
-         - **NO DATA:** no samples in the window\n\
-         \n\
-         0 samples in its window, from 0 s to 60 s.\n"
+        markdown.trim_end().replace("\r\n", "\n") + "\n",
+        markdown,
+        "LF line ends, one at the end"
     );
+    assert_snapshot!("report.md", markdown);
     // A plot for each assert with samples, and none for the one without.
     let mut plots: Vec<String> = fs::read_dir(out.join("plots"))
         .expect("plots/")
