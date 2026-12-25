@@ -120,8 +120,12 @@ with item 3's runtime, and `MediumWatch`'s oneshot with a token.
     self-referential future, and two more in the `MaybeDangling` it holds; `detach` has one.
   - The cancellation token has loom tests (`src/sync/tests/loom_cancellation_token.rs`), which tokio's CI runs on
     every push to its master (`loom-util`, `.github/workflows/loom.yml`).
-- **Cost** (`cargo tree`, `Cargo.lock`): one package, tokio-util; `Cargo.lock` goes from 224 to 225 packages, and
-  skein-sim's normal tree from 170 to 171 crates.
+- **Cost** (`cargo tree`, `Cargo.lock`): one package, tokio-util.
+  - `Cargo.lock` goes from 224 to 225 packages (`grep -c '^\[\[package\]\]' Cargo.lock`).
+  - skein-sim's normal tree goes from 139 to 140 crates, itself and its path crates included
+    (`cargo tree -p skein-sim -e normal --prefix none --no-dedupe | sort -u | wc -l`), and from 166 to 167 for every
+    target (the same with `--target all`). Without `--no-dedupe` the count is of lines, and the 31 crates printed again
+    as `(*)` count twice (170 to 171).
   - Its dependencies (bytes, futures-core, futures-sink, futures-util, pin-project-lite, tokio) are in the lock
     already.
   - The only feature it adds is futures-sink's `default`, which is futures-sink's `std`, already on.
