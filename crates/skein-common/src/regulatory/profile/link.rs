@@ -21,10 +21,9 @@ use crate::units::{Dbm, TimeUnits};
 pub struct RssiThreshold(i32);
 
 impl RssiThreshold {
-    /// The threshold in dBm.
-    #[must_use]
-    pub const fn dbm(self) -> i32 {
-        self.0
+    crate::getters! {
+        /// The threshold in dBm.
+        pub const fn dbm(self) -> i32 = self.0;
     }
 
     /// The threshold as a power (saturating at the range of [`Dbm`]).
@@ -69,22 +68,13 @@ impl From<RawMeshLink> for LinkSettings {
 }
 
 impl LinkSettings {
-    /// Beacon interval.
-    #[must_use]
-    pub const fn beacon_interval(&self) -> TimeUnits {
-        self.beacon_interval
-    }
-
-    /// Basic rates in Mb/s (802.11b rates disabled); at least one.
-    #[must_use]
-    pub const fn basic_rates_mbps(&self) -> &NonEmpty<NonZeroU64> {
-        &self.basic_rates_mbps
-    }
-
-    /// Multicast rate in Mb/s.
-    #[must_use]
-    pub const fn mcast_rate_mbps(&self) -> NonZeroU64 {
-        self.mcast_rate_mbps
+    crate::getters! {
+        /// Beacon interval.
+        pub const fn beacon_interval(&self) -> TimeUnits = self.beacon_interval;
+        /// Basic rates in Mb/s (802.11b rates disabled); at least one.
+        pub const fn basic_rates_mbps(&self) -> &NonEmpty<NonZeroU64> = &self.basic_rates_mbps;
+        /// Multicast rate in Mb/s.
+        pub const fn mcast_rate_mbps(&self) -> NonZeroU64 = self.mcast_rate_mbps;
     }
 
     /// Peering RSSI threshold of `band`.
@@ -99,24 +89,15 @@ impl LinkSettings {
         *self.distance_m.get(band)
     }
 
-    /// Maximum mesh peer links.
-    #[must_use]
-    pub const fn max_peer_links(&self) -> NonZeroU64 {
-        self.max_peer_links
-    }
-
-    /// The peering retry, confirm and holding timeouts, one value for the three (05 §2.1
-    /// `plinkTimeouts`): whole milliseconds, never zero, as `wpa_supplicant` reads its
-    /// `dot11Mesh{Retry,Confirm,Holding}Timeout` (2.12.2 `wpa_supplicant/config_ssid.h:594`).
-    #[must_use]
-    pub const fn plink_timeouts(&self) -> Duration {
-        self.plink_timeouts
-    }
-
-    /// Mesh peer inactivity timeout.
-    #[must_use]
-    pub const fn max_inactivity(&self) -> Duration {
-        self.max_inactivity
+    crate::getters! {
+        /// Maximum mesh peer links.
+        pub const fn max_peer_links(&self) -> NonZeroU64 = self.max_peer_links;
+        /// The peering retry, confirm and holding timeouts, one value for the three (05 §2.1
+        /// `plinkTimeouts`): whole milliseconds, never zero, as `wpa_supplicant` reads its
+        /// `dot11Mesh{Retry,Confirm,Holding}Timeout` (2.12.2 `wpa_supplicant/config_ssid.h:594`).
+        pub const fn plink_timeouts(&self) -> Duration = self.plink_timeouts;
+        /// Mesh peer inactivity timeout.
+        pub const fn max_inactivity(&self) -> Duration = self.max_inactivity;
     }
 }
 
@@ -138,10 +119,9 @@ impl From<RawBatman> for BatmanTimers {
 }
 
 impl BatmanTimers {
-    /// OGM interval.
-    #[must_use]
-    pub const fn orig_interval(&self) -> Duration {
-        self.orig_interval
+    crate::getters! {
+        /// OGM interval.
+        pub const fn orig_interval(&self) -> Duration = self.orig_interval;
     }
 
     /// ELP interval of `band`.

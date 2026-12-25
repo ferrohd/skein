@@ -9,13 +9,17 @@
 //! them too: their expansions name only `core`, `std` and this crate, so a crate needs no
 //! dependency of its own.
 //!
+//! [`getters!`](crate::getters) writes the plain getters of any type, newtype or not: read access
+//! to private fields, the only access a newtype or a proof type gives (AGENTS.md *Proof types*).
+//!
 //! ADR-094 rejected a local `macro_rules!` for the text forms of enums only, which strum derives;
-//! for these skeletons the owner chose local macros (2026-12-25, S2.33). The expansions write out
-//! two impls a derive would give, as neither derive runs from another crate's macro: serde's takes
-//! its crate's path as a string, where `$crate` does not expand, and thiserror's names
-//! `::thiserror`, which a crate using the macros may not depend on. So `Deserialize` is the impl
-//! serde's `try_from` expands to, and an error's `Display` formats its text as thiserror does, the
-//! value as `{0}` and constants by name.
+//! for these skeletons the owner chose local macros (2026-12-25, S2.33), and for the getters too
+//! (S2.35): `getset` and `derive-getters` write neither a `const fn` nor `#[must_use]`. The
+//! expansions of `ranged!` and `word_name!` write out two impls a derive would give, as neither
+//! derive runs from another crate's macro: serde's takes its crate's path as a string, where
+//! `$crate` does not expand, and thiserror's names `::thiserror`, which a crate using the macros
+//! may not depend on. So `Deserialize` is the impl serde's `try_from` expands to, and an error's
+//! `Display` formats its text as thiserror does, the value as `{0}` and constants by name.
 
 /// Whether `name` is lowercase letters and digits in words joined by single hyphens: a name that
 /// is safe in a path and reads the same everywhere.
@@ -361,6 +365,81 @@ macro_rules! word_name {
 
         impl ::core::error::Error for $error {}
     };
+}
+
+/// Plain getters, among the items of an impl: each reads one field of `self`, a copy of it, a
+/// reference to it or an `Option` of a reference into it, and is `#[must_use]`.
+///
+/// ```text
+/// getters! {
+///     $(#[$attr])* $vis const fn $getter(&self) -> $Type = self.$field;
+///     $(#[$attr])* $vis const fn $getter(&self) -> &$Type = &self.$field;
+///     $(#[$attr])* $vis const fn $getter(&self) -> Option<&$Type> = self.$field.as_ref();
+/// }
+/// ```
+///
+/// generates each getter with its attributes (docs), `#[must_use]` and the body after `=`. It
+/// writes no impl and takes the getter's signature as it is, so it works in any impl, generic or
+/// bounded. `$field`, a name or a tuple index, may differ from `$getter`; `(self)` takes a `Copy`
+/// type by value. `const` is left out only where the body cannot be `const`, a deref coercion such
+/// as `&String` to `&str`: clippy's `missing_const_for_fn` does not look into macro expansions. A
+/// getter with logic, or whose type is `#[must_use]` already (clippy's `double_must_use`), is
+/// written out.
+///
+/// # Examples
+///
+/// The last statement pins `#[must_use]`: without it, the expected lint would not fire, which the
+/// example denies.
+///
+/// ```
+/// #![deny(unfulfilled_lint_expectations)]
+///
+/// mod plan {
+///     /// A node's plan, its fields private.
+///     pub struct Plan<M: Clone> {
+///         node: u8,
+///         mesh: M,
+///         callsign: Option<String>,
+///     }
+///
+///     impl<M: Clone> Plan<M> {
+///         /// The plan of `node`, joining `mesh`.
+///         pub const fn new(node: u8, mesh: M, callsign: Option<String>) -> Self {
+///             Self { node, mesh, callsign }
+///         }
+///
+///         skein_common::getters! {
+///             /// The node's ID.
+///             pub const fn node_id(&self) -> u8 = self.node;
+///             /// The mesh to join.
+///             pub const fn mesh(&self) -> &M = &self.mesh;
+///             /// The callsign, if any.
+///             pub const fn callsign(&self) -> Option<&String> = self.callsign.as_ref();
+///         }
+///     }
+/// }
+///
+/// let plan = plan::Plan::new(7, "skein-alpha", None);
+/// assert_eq!((plan.node_id(), *plan.mesh(), plan.callsign()), (7, "skein-alpha", None));
+/// #[expect(unused_must_use, reason = "a getter is `#[must_use]`: discarding its value warns")]
+/// plan.node_id();
+/// ```
+#[macro_export]
+macro_rules! getters {
+    // No getter writes `@`, so each `$(@$flag:tt)?` matches nothing: it gives the optional token
+    // before it a variable, which its repetition in the expansion needs. `$field` is a `tt`, as no
+    // other fragment matches both a name and a tuple index.
+    ($(
+        $(#[$attr:meta])*
+        $vis:vis $(const $(@$is_const:tt)?)? fn $getter:ident($(&$(@$by_ref:tt)?)? self) -> $ty:ty
+            = $(&$(@$borrow:tt)?)? self.$field:tt $(.as_ref() $(@$as_ref:tt)?)?;
+    )*) => {$(
+        $(#[$attr])*
+        #[must_use]
+        $vis $(const $($is_const)?)? fn $getter($(&$($by_ref)?)? self) -> $ty {
+            $(&$($borrow)?)? self.$field $(.as_ref() $($as_ref)?)?
+        }
+    )*};
 }
 
 #[cfg(test)]

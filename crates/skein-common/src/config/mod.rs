@@ -102,47 +102,22 @@ pub struct NodeConfig<M: PlanMesh = MeshCredentials> {
 }
 
 impl<M: PlanMesh> NodeConfig<M> {
-    /// The selected regulatory profile.
-    #[must_use]
-    pub const fn profile(&self) -> ProfileName {
-        self.profile
-    }
-
-    /// Configured node ID (`node.toml`, else the image); `None` until the node is provisioned:
-    /// no band runs without one (ADR-079). [`crate::identity::suggest`] proposes a value.
-    #[must_use]
-    pub const fn node_id(&self) -> Option<NodeId> {
-        self.node_id
-    }
-
-    /// Configured callsign; `None`: CoT uses `skein-N` (B5).
-    #[must_use]
-    pub const fn callsign(&self) -> Option<&Callsign> {
-        self.callsign.as_ref()
-    }
-
-    /// Configured mounting; `None` until the operator sets it.
-    #[must_use]
-    pub const fn mounting(&self) -> Option<Mounting> {
-        self.mounting
-    }
-
-    /// Configured mesh name; `None` until the node is provisioned.
-    #[must_use]
-    pub const fn mesh_name(&self) -> Option<&MeshName> {
-        self.mesh_name.as_ref()
-    }
-
-    /// What `mesh24` may do.
-    #[must_use]
-    pub const fn mesh24(&self) -> &BandVerdict<Mesh24Plan<M>> {
-        &self.mesh24
-    }
-
-    /// What `mesh5` may do.
-    #[must_use]
-    pub const fn mesh5(&self) -> &BandVerdict<Mesh5Plan<M>> {
-        &self.mesh5
+    crate::getters! {
+        /// The selected regulatory profile.
+        pub const fn profile(&self) -> ProfileName = self.profile;
+        /// Configured node ID (`node.toml`, else the image); `None` until the node is provisioned:
+        /// no band runs without one (ADR-079). [`crate::identity::suggest`] proposes a value.
+        pub const fn node_id(&self) -> Option<NodeId> = self.node_id;
+        /// Configured callsign; `None`: CoT uses `skein-N` (B5).
+        pub const fn callsign(&self) -> Option<&Callsign> = self.callsign.as_ref();
+        /// Configured mounting; `None` until the operator sets it.
+        pub const fn mounting(&self) -> Option<Mounting> = self.mounting;
+        /// Configured mesh name; `None` until the node is provisioned.
+        pub const fn mesh_name(&self) -> Option<&MeshName> = self.mesh_name.as_ref();
+        /// What `mesh24` may do.
+        pub const fn mesh24(&self) -> &BandVerdict<Mesh24Plan<M>> = &self.mesh24;
+        /// What `mesh5` may do.
+        pub const fn mesh5(&self) -> &BandVerdict<Mesh5Plan<M>> = &self.mesh5;
     }
 
     /// What `band` may do, as far as every band has it: for code that treats both bands alike.

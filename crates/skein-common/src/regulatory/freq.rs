@@ -44,10 +44,9 @@ impl Khz {
         }
     }
 
-    /// The value in kHz.
-    #[must_use]
-    pub const fn as_khz(self) -> u32 {
-        self.0
+    crate::getters! {
+        /// The value in kHz.
+        pub const fn as_khz(self) -> u32 = self.0;
     }
 }
 
@@ -88,16 +87,11 @@ impl FreqRange {
         Self::new(Khz::from_mhz(lo_mhz), Khz::from_mhz(hi_mhz))
     }
 
-    /// Lower bound.
-    #[must_use]
-    pub const fn lo(self) -> Khz {
-        self.lo
-    }
-
-    /// Upper bound.
-    #[must_use]
-    pub const fn hi(self) -> Khz {
-        self.hi
+    crate::getters! {
+        /// Lower bound.
+        pub const fn lo(self) -> Khz = self.lo;
+        /// Upper bound.
+        pub const fn hi(self) -> Khz = self.hi;
     }
 
     /// Overlap with positive width: ranges that only share an edge do not overlap, e.g. 132+136
@@ -242,10 +236,9 @@ impl TryFrom<[Channel5; 2]> for Pair40 {
 }
 
 impl Pair40 {
-    /// The primary (lower) channel.
-    #[must_use]
-    pub const fn primary(self) -> Channel5 {
-        self.primary
+    crate::getters! {
+        /// The primary (lower) channel.
+        pub const fn primary(self) -> Channel5 = self.primary;
     }
 
     /// The secondary (upper) channel.
