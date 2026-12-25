@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::io;
 
 use skein_common::testing::{ms, node_id, secs};
 use skein_sim_model::scenario::Run;
@@ -175,6 +176,30 @@ fn a_run_killed_after_its_first_event_leaves_its_row_in_the_file() {
             header::<EventRecord<String>>()
         )
     );
+}
+
+#[test]
+fn a_row_that_cannot_be_written_is_reported_once_and_the_log_writes_no_more() {
+    // A disk with no room left.
+    let mut log = EventLog::on_device(Path::new("/dev/full"));
+    let [radar] = actions("[[events]]\nat_s = 3\nkind = \"radar\"\nnode = 4\n")[..] else {
+        panic!("one event");
+    };
+    let row = EventRow::of(radar, secs(3.0), Duration::ZERO, Detail::Plain);
+    let failed = log.record(row).expect_err("no room");
+    assert!(
+        matches!(
+            &failed,
+            EventLogError::Rows(CsvError::Io { source, .. })
+                if source.kind() == io::ErrorKind::StorageFull
+        ),
+        "{failed:?}"
+    );
+    let after = log.record(row).expect_err("stopped");
+    assert!(matches!(after, EventLogError::Stopped), "{after:?}");
+    assert_eq!(after.kind(), "event-log-stopped");
+    // The run reports the row's error; closing the log does not report it again.
+    log.close().expect("nothing more to report");
 }
 
 #[test]

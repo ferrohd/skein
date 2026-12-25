@@ -308,8 +308,8 @@ pub(super) fn read_rows(path: &Path) -> Vec<EventRow> {
 pub(crate) struct EventLog {
     /// The file.
     path: PathBuf,
-    /// Its writer, which holds nothing between rows.
-    csv: ::csv::Writer<File>,
+    /// Its writer, which holds nothing between rows; none once a row could not be written.
+    csv: Option<::csv::Writer<File>>,
 }
 
 impl EventLog {
@@ -320,7 +320,7 @@ impl EventLog {
     pub(crate) fn start(path: &Path) -> Result<Self, EventLogError> {
         let spec = FileSpec::new::<EventRecord<String>>(path.to_owned())?;
         Ok(Self {
-            csv: csv::create(&spec)?,
+            csv: Some(csv::create(&spec)?),
             path: path.to_owned(),
         })
     }
@@ -339,50 +339,70 @@ impl EventLog {
             .unwrap_or_else(|e| panic!("{}: {e}", device.display()));
         Self {
             path: device.to_owned(),
-            csv: ::csv::WriterBuilder::new()
-                .has_headers(false)
-                .from_writer(file),
+            csv: Some(
+                ::csv::WriterBuilder::new()
+                    .has_headers(false)
+                    .from_writer(file),
+            ),
         }
     }
 
     /// Writes `row` out before the play goes on.
     ///
     /// # Errors
-    /// [`EventLogError::Rows`] if it cannot be written or written out.
+    /// [`EventLogError::Rows`] if it cannot be written or written out, which ends the run; the
+    /// log then writes no more rows ([`EventLogError::Stopped`]).
     pub(super) fn record(&mut self, row: EventRow) -> Result<(), EventLogError> {
+        let Some(writer) = &mut self.csv else {
+            return Err(EventLogError::Stopped);
+        };
         // On the play loop, not on a blocking thread (deviating from `async-spawn-blocking`): one
         // write(2) of the row into the page cache, without an fsync. In the VM tests `sim-events`
-        // and `sim-power` a row was at most 53 bytes and took at most 29 µs, with or without an
-        // fsync load beside the run (#489, 2026-12-25): more than the rule's 10 µs, but well
-        // within the up to 1 ms by which tokio's timer rounds a tick's deadline up
-        // (`deadline_to_tick`), and rows come only at the events' pace. The run's own log lines
-        // are written to stderr on the same thread.
-        self.csv
-            .serialize(row.record())
-            .map_err(|source| CsvError::Csv {
-                path: self.path.clone(),
-                source,
-            })?;
-        self.flush()
+        // and `sim-power`, each run once with and once without an fsync load beside it, a row was
+        // at most 53 bytes and took at most 29 µs: the largest of the 12 rows of each `sim-events`
+        // run and the 5 of each `sim-power` run, not a tail bound (#489, 2026-12-25). More than
+        // the rule's 10 µs, but well within the up to 1 ms by which tokio's timer rounds a tick's
+        // deadline up (`deadline_to_tick`), and rows come only at the events' pace. The run's own
+        // log lines are written to stderr on the same thread.
+        let written = write_out(writer, &self.path, row);
+        if written.is_err() {
+            // The run ends with this error, which `close` must not report again. The row stays in
+            // the writer, whose drop tries once more to write it out and ignores a failure.
+            self.csv = None;
+        }
+        written.map_err(EventLogError::Rows)
     }
 
-    /// Closes the log, writing out what it still holds.
+    /// Closes the log, writing out what it still holds; one whose row could not be written has
+    /// reported it already.
     ///
     /// # Errors
     /// [`EventLogError::Rows`] if it cannot be written out.
-    pub(crate) fn close(mut self) -> Result<(), EventLogError> {
-        self.flush()
+    pub(crate) fn close(self) -> Result<(), EventLogError> {
+        let Some(mut writer) = self.csv else {
+            return Ok(());
+        };
+        flush(&mut writer, &self.path).map_err(EventLogError::Rows)
     }
+}
 
-    /// Writes out what the writer holds: at most one write(2), no fsync.
-    fn flush(&mut self) -> Result<(), EventLogError> {
-        self.csv.flush().map_err(|source| {
-            EventLogError::Rows(CsvError::Io {
-                path: self.path.clone(),
-                source,
-            })
-        })
-    }
+/// Writes `row` into `writer` of the file at `path` and writes it out.
+fn write_out(writer: &mut ::csv::Writer<File>, path: &Path, row: EventRow) -> Result<(), CsvError> {
+    writer
+        .serialize(row.record())
+        .map_err(|source| CsvError::Csv {
+            path: path.to_owned(),
+            source,
+        })?;
+    flush(writer, path)
+}
+
+/// Writes out what `writer` of the file at `path` holds: at most one write(2), no fsync.
+fn flush(writer: &mut ::csv::Writer<File>, path: &Path) -> Result<(), CsvError> {
+    writer.flush().map_err(|source| CsvError::Io {
+        path: path.to_owned(),
+        source,
+    })
 }
 
 /// Why the events cannot be written.
@@ -391,6 +411,9 @@ pub enum EventLogError {
     /// The file cannot be made or written.
     #[error("writing the events")]
     Rows(#[from] CsvError),
+    /// A row came after one that could not be written, which ended the run.
+    #[error("the events stopped at an earlier row that could not be written")]
+    Stopped,
 }
 
 impl EventLogError {
@@ -399,6 +422,7 @@ impl EventLogError {
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Rows(e) => e.kind(),
+            Self::Stopped => "event-log-stopped",
         }
     }
 }

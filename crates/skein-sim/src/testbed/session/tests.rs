@@ -5,6 +5,7 @@
 //! runs, the testbed removed however it ends, and the spans of what its ports log.
 
 use std::future;
+use std::path::Path;
 
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
@@ -392,6 +393,45 @@ async fn a_run_whose_event_fails_ends_with_it_and_removes_its_testbed() {
     };
     assert_eq!(error.kind(), "event-failed");
     assert_eq!(start.elapsed(), Duration::from_secs(6));
+    assert_eq!(log.calls().last(), Some(&Call::StopMedium));
+}
+
+#[test]
+fn a_run_whose_event_row_cannot_be_written_ends_with_it_and_reports_it_once() {
+    let plan = with_events("[[events]]\nat_s = 6\nkind = \"radar\"\nnode = 4\n");
+    let log = CallLog::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .expect("runtime");
+    let lines = logged(|| {
+        // A disk with no room left.
+        let events = EventLog::on_device(Path::new("/dev/full"));
+        let result = runtime.block_on(drive(
+            &RunLock::fake(),
+            &plan,
+            ports(&log),
+            FakeRecorder::new(&log),
+            events,
+            MINUTE,
+            future::pending(),
+        ));
+        let Err(error @ RunError::Play { teardown: None, .. }) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(error.kind(), "event-log-failed");
+    });
+    // The run's failure, and not the event log's again when it is closed.
+    let errors: Vec<&str> = lines
+        .lines()
+        .filter(|line| line.contains("ERROR"))
+        .collect();
+    assert_eq!(errors.len(), 1, "{lines}");
+    assert!(
+        errors[0].contains("the run cannot go on; removing the testbed"),
+        "{lines}"
+    );
     assert_eq!(log.calls().last(), Some(&Call::StopMedium));
 }
 
