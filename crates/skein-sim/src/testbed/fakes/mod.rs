@@ -11,13 +11,16 @@
 //!
 //! [`Fakes`] is the port set of the fakes; [`FakeUnits`] stands for systemd under the adapters.
 //! A fake of a test module's own, whose calls are of a type of its own, records them into a
-//! [`Transcript`]. The rest are the tests' fixtures: a run's scenario, its event log, and what it
-//! logs.
+//! [`Transcript`]. The rest are the tests' fixtures: a run's scenario, its event log, what it
+//! logs, and work that runs until it is aborted.
 
+use std::future::{self, Future};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use skein_sim_model::scenario::{Run, Scenario};
+use tokio::sync::oneshot;
 use tracing::Level;
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::filter_fn;
@@ -146,4 +149,28 @@ pub(super) fn logged(work: impl FnOnce()) -> String {
     tracing::subscriber::with_default(subscriber, work);
     let bytes = logs.0.lock().unwrap_or_else(PoisonError::into_inner);
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Work that never ends by itself, so only its task's abort, which drops it, ends it; and the
+/// [`Ended`] that sees it gone. A test spawns it where a connection or a watcher would run.
+pub(super) fn until_aborted() -> (impl Future<Output = ()> + Send + 'static, Ended) {
+    let (ended, gone) = oneshot::channel::<()>();
+    let work = async move {
+        let _ended = ended;
+        future::pending::<()>().await;
+    };
+    (work, Ended(gone))
+}
+
+/// Sees the work of [`until_aborted`] gone: its sender is dropped with it.
+#[derive(Debug)]
+pub(super) struct Ended(oneshot::Receiver<()>);
+
+impl Ended {
+    /// Whether the work is gone within a minute of paused time.
+    pub(super) async fn within_a_minute(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_secs(60), &mut self.0)
+            .await
+            .is_ok()
+    }
 }
