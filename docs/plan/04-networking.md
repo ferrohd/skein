@@ -72,6 +72,7 @@ reboots; a single multicast group for all talkgroups; browser PTT.
 ## 3. Design principles
 
 1. **One flat L2 mesh** across both bands: `bat0` over `mesh24` + `mesh5` (ATAK multicast and per-node DHCP depend on it).
+   It is one IP link (RFC 4903's multi-access link model) with one on-link prefix (ADR-137).
 2. **Reuse first, tuned** (ADR-048): batman-adv V, 802.11s, wpa_supplicant, systemd-networkd, dnsmasq, nftables, tc.
    Local kernel patches are few, each with an ADR: batman fast repair (ADR-038), and two in Skein's cfg80211: DFS
    state per network namespace (ADR-109) and the mesh IGTKs that Linux 7.3 refuses, carried until a stable kernel has
@@ -428,6 +429,7 @@ br0   MAC 02:73:00:NN:00:01, 10.73.N.1/16 + anycast service IP 10.73.255.254 (AD
 usb0  MAC 02:73:00:NN:00:0E (device side); host side (EUD) = EUI-48 from the 24AA02E48 EEPROM (§9);
       permanent mdb entries for SA, GeoChat, primary + secondary TG (§8); not a permanent multicast router port
 dnsmasq on br0: DHCP 10.73.N.100–199, lease 12 h; DNS server on 10.73.N.1 (hosts skein-*.mesh from gossip)
+      option 1 (subnet mask) 255.255.0.0: the whole mesh is on-link for the EUD (RFC 1122 §3.3.1.1, ADR-137)
       options 3 (router) and 6 (DNS): not sent (default, ADR-065)
       option 3 = 10.73.N.1 only, when the EUD default-route toggle is on (§11)
       option 26 (MTU 1460) only in the MTU fallback (§4.3)
@@ -896,20 +898,45 @@ Consequences:
   ER-SU is later research (§18).
 - Width stays HE40 in v1 (no per-node channel or width override).
 
-## 17. Routing alternatives considered (ADR-051)
+## 17. Routing alternatives considered (ADR-051, ADR-137)
+
+One batman-adv mesh is one IP link in RFC 4903's multi-access link model, with one on-link prefix; IP routing is used
+only between meshes (ADR-137).
 
 | Alternative | Why not (for Skein v1) |
 |---|---|
 | **Yggdrasil** | No IPv4 (EUDs and ATAK are IPv4); no multicast (SA, PTT, video); always encrypted (CPU and airtime overhead; encrypted overlays on RF are out of scope, ADR-054); TCP per hop (head-of-line blocking for voice/video on lossy links); RTT metric instead of throughput/airtime; alpha status |
-| **Babel** | Needs per-node subnets (loses the flat L2 that ATAK multicast and per-node DHCP rely on) and `nrlsmf` for multicast. Kept as the possible **inter-cloud** protocol if Skein ever exceeds ≈ 50 nodes (LibreMesh pattern below) |
+| **Babel** | Needs per-node prefixes or per-client host routes (Gluon's l3roamd), plus a multicast forwarder (`nrlsmf`/SMF, flooding-based, RFC 6621); either way it loses the flat L2 that ATAK multicast and per-node DHCP rely on. Kept as the possible **inter-cloud** protocol if Skein ever exceeds ≈ 50 nodes (LibreMesh pattern below) |
 | **OLSRv2**, **BMX7** | L3 routing: loses the flat L2 |
 | **802.11s HWMP** | Per-radio path tables, no cross-band failover between `mesh24` and `mesh5` |
 | **cjdns** | Encrypted overlay (out of scope on RF, ADR-054) |
 | **Reticulum** | Not an IP network; ATAK, Mumble and the EUD stack need IP |
+| **Routed per-node prefixes** (Babel or OLSRv2 (RFC 7181, NHDP RFC 6130) between nodes, `/32` on the radio interfaces as RFC 5889 §6.2 says) | EUDs get no router option (REQ-NET-03), so they would lose the rest of the mesh, or need classless static routes (DHCP option 121, RFC 3442), as AREDN's LAN devices do. Skein's TTL-1 multicast (gossip, video) and the ATAK groups would need a multicast router or forwarder. batman-adv's single originator across `mesh24` and `mesh5` with fast repair (ADR-038) and its listener-aware multicast (ADR-042) would be replaced by user-space daemons |
+| **Babel over `bat0`** | Every node is one hop away on `bat0`, so the metric sees nothing of the paths below it; the batman-adv FAQ: "do not run any layer3 mesh routing protocol on top of nodes using batman-adv". It duplicates batman-adv (Trellis §8.7 rejects it for the default route) |
+| **Host routes for clients** (Gluon's Babel mesh: l3roamd + mmfd) | Two more daemons; the mesh is IPv6-only, and IPv4 clients need clat/plat with "a single exit" (l3roamd README); mmfd forwards multicast "to all other nodes". Gluon removed its Babel mesh as "experimental and unmaintained" (v2025.1) |
+| **Multi-link subnet** (one /16 stretched over routed hops) | RFC 4903 §4.1: "A multi-link subnet model should be avoided." It breaks the scope of TTL 1 (§2.2) |
+| **NAT per node** | EUDs cannot be reached, and there is no multicast between nodes (Trellis §8.7) |
+
+**Prior art (L2 vs L3, ADR-137)**, sources in 11:
+
+| System | Where it forwards | What IP sees | Source |
+|---|---|---|---|
+| Wave Relay / Cloud Relay (Persistent Systems) | L2 | one LAN (§1); Cloud Relay: "a Layer 2 abstraction … a single, large IP subnet" | §1; Cloud Relay architecture |
+| Silvus | L2, recommended in its MANET primer | the whole network as "a single Layer 2 networking switch", also with "multiple RF channels or even multiple frequency bands within a network" | Silvus, "Introduction to MANET" |
+| Rajant Kinetic Mesh | L2 (InstaMesh) | "If it works on Ethernet, it works on Kinetic Mesh®" | Rajant InstaMesh |
+| Doodle Labs Mesh Rider | L2 | the network "acts like one big Ethernet switch" | Doodle Labs, "Supported Networking Modes" |
+| TrellisWare TSM | no routing: Barrage Relay "eliminates the need for routing protocols" | — (an SDR waveform; permanently out of scope, ADR-033) | TrellisWare Barrage Relay |
+| Freifunk Gluon | L2 batman-adv; its experimental Babel mesh (IPv6-only, host routes for clients by l3roamd, multicast by mmfd) removed in v2025.1 | one segment per mesh | Gluon v2025.1 notes, PR #3105, l3roamd and mmfd READMEs |
+| LibreMesh | L2 batman-adv clouds + L3 Babel between them | one LAN per cloud: "the entire mesh will look like a single LAN"; Skein's scaling path (below) | "What is LibreMesh?" |
+| AREDN | L3 only: Babel, since 4.26.1.0 (OLSR dropped) | a LAN subnet per node (1, 5, 13 or 29 hosts) in the mesh's address space; LAN devices get routes by DHCP option 121 | AREDN release notes, node administration guide, Babel page, announcement |
+| Meridian Trellis | L2 batman-adv over 802.11s | one flat IPv4 network (`10.73.0.0/16`, a /16 netmask for clients); rejects routed per-node subnets, NAT per node and, for its default route, Babel over `bat0` (§8.7) | trellis-core `docs/architecture.md` |
+| OpenMANET | L2 batman-adv over 802.11s / HaLow | flat; floods multicast | §2 |
 
 **LibreMesh pattern (> ≈ 50 nodes):** split the network into several batman-adv clouds (each a flat L2 with its own
-subnet) and route between clouds with Babel; multicast across clouds would need relaying (e.g. `nrlsmf`). Not
-planned; noted as the scaling path.
+subnet) and route between clouds with Babel; multicast across clouds would need relaying (e.g. `nrlsmf`). The
+batman-adv FAQ describes the same split: a batman-adv instance per mesh, and an IP routing protocol on the border
+nodes, "which will see each of the batman-adv mesh network like a single link towards the other (border) nodes in that
+network". Not planned; noted as the scaling path (ADR-137 item 4).
 
 ## 18. Future options (not planned; later phases or kernel work)
 

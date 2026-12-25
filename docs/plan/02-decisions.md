@@ -435,7 +435,7 @@ mPCIe boxes.
 Consequences: new milestone MR before G1; WP4 ports WPR results to the SoM (one card instead of two radios);
 REQ-PLT-05; V-HW-9 (mini PC slot power and fit); linux-firmware pinned.
 
-**ADR-051 No OpenMANET compatibility; routing alternatives rejected.**
+**ADR-051 No OpenMANET compatibility; routing alternatives rejected.** **[Amended by ADR-137 (docs/adr): why the mesh is one IP link; more rejected L3 alternatives]**
 No wire or mesh compatibility with OpenMANET; only ideas are reused.
 Adopted lessons: beacon/peering/`mcast_rate` tuning; plink timeouts 255; RSSI threshold per band; fixed channels;
 MTU discipline + MSS clamp; DSCP precedence per hop; always-open capture + TX gate; FEC loss adaptation;
