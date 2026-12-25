@@ -6,6 +6,7 @@
 
 use std::ffi::OsString;
 
+use insta::{assert_snapshot, with_settings};
 use skein_common::config::{self, BandVerdict, Inputs, NodeConfig};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 
@@ -44,50 +45,32 @@ fn wiphy(name: &str) -> WiphyName {
     WiphyName::try_from(OsString::from(name)).expect("one word")
 }
 
-/// The settings of 04 §4.1 with the etsi values, then a band's own lines.
-fn expected(frequency: &str, noscan: &str, rssi: &str, security: &str) -> String {
-    format!(
-        "ctrl_interface=/run/wpa_supplicant\n\
-         country=IT\n\
-         user_mpm=1\n\
-         max_peer_links=16\n\
-         mesh_max_inactivity=30\n\
-         network={{\n\
-         \x20   ssid=736b65696e2d616c706861\n\
-         \x20   mode=5\n\
-         \x20   frequency={frequency}\n\
-         \x20   fixed_freq=1\n\
-         \x20   ht40=1\n\
-         \x20   he=1\n\
-         \x20   max_oper_chwidth=0\n\
-         {noscan}\
-         \x20   beacon_int=200\n\
-         \x20   mesh_basic_rates=60 120 240\n\
-         \x20   mcast_rate=24\n\
-         \x20   mesh_fwding=0\n\
-         \x20   mesh_rssi_threshold={rssi}\n\
-         \x20   dot11MeshRetryTimeout=255\n\
-         \x20   dot11MeshConfirmTimeout=255\n\
-         \x20   dot11MeshHoldingTimeout=255\n\
-         {security}\
-         }}\n"
-    )
+/// Compares `text`, a file the node writes, with its snapshot `name`. insta compares a text
+/// without its trailing whitespace and with CRLF as LF, and should that differ, also without the
+/// line breaks and the `---` line it starts with (`SnapshotContents::eq`: `matches_latest`, then
+/// `matches_legacy`), so what they leave out is checked here: every line ends in LF, the last one
+/// too, nothing follows it, and no line break or `---` line comes before the first.
+fn assert_file(name: &str, text: &str) {
+    assert_eq!(
+        text.trim_end().replace("\r\n", "\n") + "\n",
+        text,
+        "{name}: LF line ends, one at the end"
+    );
+    assert!(
+        !text.starts_with(['\n', '\r']) && !text.starts_with("---\n"),
+        "{name}: a line break or `---` line before the first line:\n{text}"
+    );
+    assert_snapshot!(name, text);
 }
-
-/// SAE with the passphrase "correct horse battery" in hex.
-const SAE: &str = "    key_mgmt=SAE\n\
-                   \x20   sae_password=636f727265637420686f7273652062617474657279\n\
-                   \x20   pairwise=CCMP\n\
-                   \x20   group=CCMP\n\
-                   \x20   ieee80211w=2\n";
 
 #[test]
 fn mesh24_joins_skein_alpha_on_channel_1_with_the_settings_of_04_section_4_1() {
     let config = node(GROUND, PROFILES_JSON);
     let band = mesh24(&config);
-    assert_eq!(
-        band.wpa_config().expect("fits").to_string(),
-        expected("2412", "    noscan=1\n", "-80", SAE)
+    // The settings of 04 §4.1 with the etsi values, and SAE with the passphrase in hex.
+    assert_file(
+        "wpa_supplicant-mesh24.conf",
+        &band.wpa_config().expect("fits").to_string(),
     );
     assert_eq!(
         (band.interface(), band.address().to_string()),
@@ -100,9 +83,9 @@ fn mesh5_joins_on_the_primary_of_the_meshs_first_pair() {
     let config = node(GROUND, PROFILES_JSON);
     let band = mesh5(&config);
     // "skein-alpha" starts on 100+104 (the golden vector of tools/chan-seq-reference): 5500 MHz.
-    assert_eq!(
-        band.wpa_config().expect("fits").to_string(),
-        expected("5500", "", "-82", SAE)
+    assert_file(
+        "wpa_supplicant-mesh5.conf",
+        &band.wpa_config().expect("fits").to_string(),
     );
     assert_eq!(
         (band.interface(), band.address().to_string()),
@@ -146,10 +129,10 @@ fn an_open_profile_joins_without_sae() {
     let open = PROFILES_JSON.replacen("\"crypto\": true", "\"crypto\": false", 1);
     assert_ne!(open, PROFILES_JSON, "the fixture sets crypto");
     let config = node(GROUND, &open);
-    assert_eq!(
-        mesh24(&config).wpa_config().expect("fits").to_string(),
-        expected("2412", "    noscan=1\n", "-80", "    key_mgmt=NONE\n")
-    );
+    let text = mesh24(&config).wpa_config().expect("fits").to_string();
+    with_settings!({ snapshot_suffix => "open" }, {
+        assert_file("wpa_supplicant-mesh24.conf", &text);
+    });
 }
 
 #[test]
@@ -190,16 +173,6 @@ fn the_setup_values_are_the_bands_radios_and_the_04_section_9_addresses() {
         (mesh24(&config), wiphy("skein-7-mesh24")),
         (mesh5(&config), wiphy("skein-7-mesh5")),
     ];
-    assert_eq!(
-        SetupEnv { bands: &bands }.to_string(),
-        "BANDS=\"mesh24 mesh5\"\n\
-         PHY_mesh24=skein-7-mesh24\n\
-         MAC_mesh24=02:73:00:07:00:24\n\
-         PHY_mesh5=skein-7-mesh5\n\
-         MAC_mesh5=02:73:00:07:00:05\n\
-         MESH_MTU=1560\n\
-         BRIDGE_MAC=02:73:00:07:00:01\n\
-         BRIDGE_ADDRESS=10.73.7.1/16\n"
-    );
+    assert_file("static-mesh.env", &SetupEnv { bands: &bands }.to_string());
     assert_eq!(SetupEnv { bands: &[] }.to_string(), "BANDS=\"\"\n");
 }

@@ -1,0 +1,32 @@
+---
+source: crates/skein-static-mesh/src/render/tests.rs
+expression: text
+---
+ctrl_interface=/run/wpa_supplicant
+country=IT
+user_mpm=1
+max_peer_links=16
+mesh_max_inactivity=30
+network={
+    ssid=736b65696e2d616c706861
+    mode=5
+    frequency=2412
+    fixed_freq=1
+    ht40=1
+    he=1
+    max_oper_chwidth=0
+    noscan=1
+    beacon_int=200
+    mesh_basic_rates=60 120 240
+    mcast_rate=24
+    mesh_fwding=0
+    mesh_rssi_threshold=-80
+    dot11MeshRetryTimeout=255
+    dot11MeshConfirmTimeout=255
+    dot11MeshHoldingTimeout=255
+    key_mgmt=SAE
+    sae_password=636f727265637420686f7273652062617474657279
+    pairwise=CCMP
+    group=CCMP
+    ieee80211w=2
+}

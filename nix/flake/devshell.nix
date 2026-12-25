@@ -56,6 +56,7 @@
             rust.toolchain
             cargo-nextest
             cargo-deny
+            cargo-insta
             protobuf
             pkg-config
             # Formatting and licensing (treefmt with the repository configuration)

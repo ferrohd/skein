@@ -165,7 +165,9 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   tables (`for (input, expected) in [...]`) with the case in the assertion message. Property tests run with a fixed
   seed in `nix flake check` and a random one locally; commit `proptest-regressions/`. A crate's test constructors
   (`node_id`, `secs`, `static_node`, `Scenario::from_text`, …) live in that crate's `testing` module (feature
-  `test-util`), `#[track_caller]` and `const` where they can be; tests use them and never write their own copy.
+  `test-util`), `#[track_caller]` and `const` where they can be; tests use them and never write their own copy. Long
+  rendered output (a report, a configuration file, a printout) is an `insta` snapshot, reviewed with `cargo insta
+  review` and committed in `snapshots/`; short expectations stay inline.
 - **Comments** explain why, not what. A number in a comment cites its source (§, ADR, measurement and date); counts
   that go stale ("all 4 crates") stay out.
 

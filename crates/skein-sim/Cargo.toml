@@ -67,6 +67,7 @@ zerocopy.workspace = true
 
 [dev-dependencies]
 hex = { workspace = true, features = ["alloc"] }
+insta.workspace = true
 proptest.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 skein-sim-model = { workspace = true, features = ["test-util"] }

@@ -1,0 +1,74 @@
+---
+source: crates/skein-sim/src/output/report/tests.rs
+expression: markdown
+---
+# s: 1 of 3 asserts held
+
+## Run
+
+| | |
+|---|---|
+| Scenario | `s` |
+| Nodes | 2 |
+| Seed | 1 |
+| Duration | 60 s |
+| Ended | the scenario's duration elapsed |
+| t = 0 | 2026-12-22T18:30:05.25Z |
+
+## Provenance
+
+| | |
+|---|---|
+| Flake revision | not recorded: no configurationRevision |
+| NixOS | `26.11.20261203.dd3cfca` |
+| Kernel | `6.18.66` |
+| batman-adv | `2025.4` |
+| `fast_repair` (every node) | not recorded: no such file \| none |
+| skein-sim | `0.0.0` |
+
+## Verdicts
+
+| Assert | Metric | Threshold | Value | Samples | Verdict |
+|---|---|---|---|---|---|
+| [arrives](#arrives) | `delivered` | `rate >= 0.5` | 0.5 | 2 | pass |
+|  | `delivered` | `count == 2` | 2 | 2 | pass |
+| [delay-s-2](#delay-s-2) | `delay_s` | `p(95) < 0.01` | 0.02 | 1 | **FAIL** |
+| [gap-s-3](#gap-s-3) | `gap_s` | `max < 1` | – | 0 | **NO DATA** |
+
+## Events
+
+| Started (s) | Event | On | Band |
+|---|---|---|---|
+| 1.01 | `link_cut` | link 1–4 |  |
+| 2 | `radar` | node 4 | `mesh5` |
+
+## Asserts
+
+### arrives
+
+`arrives: delivered of flow p: rate >= 0.5, count == 2`
+
+- pass: rate = 0.5, >= 0.5
+- pass: count = 2, == 2
+
+2 samples in its window, from 0 s to 60 s.
+
+![The plot of arrives](plots/arrives.svg)
+
+### delay-s-2
+
+`delay-s-2: delay_s of flow p: p(95) < 0.01`
+
+- **FAIL:** p(95) = 0.02, not < 0.01
+
+1 samples in its window, from 0 s to 60 s.
+
+![The plot of delay-s-2](plots/delay-s-2.svg)
+
+### gap-s-3
+
+`gap-s-3: gap_s of flow p to node 1: max < 1`
+
+- **NO DATA:** no samples in the window
+
+0 samples in its window, from 0 s to 60 s.

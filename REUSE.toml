@@ -80,6 +80,14 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
+# insta snapshots of the tests' rendered output (insta rewrites them, so they hold no header): AGPL-3.0-or-later, as
+# the tests
+[[annotations]]
+path = ["crates/**/snapshots/*.snap"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
 # proptest regression seeds (generated, committed per AGENTS.md): CC0-1.0
 [[annotations]]
 path = ["crates/**/proptest-regressions/**"]
