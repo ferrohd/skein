@@ -11,10 +11,12 @@
 //!
 //! The modules are layers, each using only those of the layers before it:
 //!
-//! 1. [`provenance`]: what a run ran on.
-//! 2. [`output`]: a run's directory.
-//! 3. [`testbed`]: a run on simhost.
+//! 1. `fs`: the file helpers, and blocking work off the runtime's threads.
+//! 2. [`provenance`]: what a run ran on.
+//! 3. [`output`]: a run's directory.
+//! 4. [`testbed`]: a run on simhost.
 
+mod fs;
 pub mod output;
 pub mod provenance;
 pub mod testbed;

@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 use super::ccmp::{self, KeyId, Nonce, NotAKey, TemporalKey};
 use super::frame::{Body, DataFrame};
 use super::payload::{self, Payload};
+use crate::fs::blocking;
 use crate::testbed::plan::Radio;
 
 /// CCMP-128's cipher suite as debugfs's `algorithm` writes it: OUI 00-0f-ac, type 4 (Table 9-180).
@@ -104,7 +105,7 @@ pub(crate) enum KeysError {
     },
     /// The read stopped before it ended.
     #[error("reading the keys stopped")]
-    Task(#[source] tokio::task::JoinError),
+    Task(#[from] tokio::task::JoinError),
 }
 
 impl KeysError {
@@ -144,9 +145,7 @@ impl InstalledKeys for DebugfsKeys {
             .join("ieee80211")
             .join(radio.to_string())
             .join("keys");
-        tokio::task::spawn_blocking(move || read_keys(&dir))
-            .await
-            .map_err(KeysError::Task)?
+        blocking(move || read_keys(&dir)).await
     }
 }
 

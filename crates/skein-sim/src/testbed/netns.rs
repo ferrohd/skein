@@ -30,6 +30,7 @@ use thiserror::Error;
 
 use super::plan::{EudVeth, Netns, NodeBed, Radio, VethEnd};
 use super::ports::{FileAction, LeftoverNamespaces, Namespaces, PortError};
+use crate::fs::{blocking, list_names};
 
 /// Where named namespaces are, as `ip netns` keeps them.
 pub(crate) const NETNS_DIR: &str = "/run/netns";
@@ -244,22 +245,20 @@ impl NetnsFiles {
     /// Unmounts and removes the file of `netns`.
     async fn remove(&self, netns: Netns) -> Result<(), PortError> {
         let file = path(&self.dir, netns);
-        tokio::task::spawn_blocking(move || delete(&file))
-            .await
-            .map_err(PortError::Task)?
+        blocking(move || delete(&file)).await
     }
 }
 
 /// Runs `work` on a thread made for it, which ends with it: `unshare` and `setns` change the calling
 /// thread's namespace, and on a thread of the runtime's pools they would leave later work in it
 /// (ADR-093). It runs in the current span, so what it logs names the step it is part of. A panic in
-/// `work` is the task's, as with [`tokio::task::spawn_blocking`].
+/// `work` is that of the [`blocking`] task that waits for the thread.
 async fn on_own_thread<T: Send + 'static>(
     name: String,
     work: impl FnOnce() -> Result<T, PortError> + Send + 'static,
 ) -> Result<T, PortError> {
     let span = tracing::Span::current();
-    tokio::task::spawn_blocking(move || {
+    blocking(move || {
         let thread = std::thread::Builder::new()
             .name(name)
             .spawn(move || span.in_scope(work))
@@ -270,7 +269,6 @@ async fn on_own_thread<T: Send + 'static>(
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
     .await
-    .map_err(PortError::Task)?
 }
 
 /// A network namespace as a thread finds it to enter it.
@@ -348,20 +346,11 @@ impl Namespaces for NetnsFiles {
 
 impl LeftoverNamespaces for NetnsFiles {
     async fn list(&mut self) -> Result<Vec<Netns>, PortError> {
-        let listing = |e| PortError::file(FileAction::List, &self.dir, e);
-        let mut entries = match tokio::fs::read_dir(&self.dir).await {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(listing(e)),
-        };
-        let mut found = Vec::new();
-        while let Some(entry) = entries.next_entry().await.map_err(listing)? {
-            if let Some(netns) = entry.file_name().to_str().and_then(Netns::parse) {
-                found.push(netns);
-            }
-        }
-        found.sort_unstable();
-        Ok(found)
+        let dir = self.dir.clone();
+        blocking(move || {
+            list_names(&dir, Netns::parse).map_err(|e| PortError::file(FileAction::List, &dir, e))
+        })
+        .await
     }
 
     async fn delete_leftover(&mut self, netns: Netns) -> Result<(), PortError> {
