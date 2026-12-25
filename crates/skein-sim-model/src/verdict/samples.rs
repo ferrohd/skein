@@ -37,10 +37,9 @@ use std::time::Duration;
 
 use skein_common::identity::NodeId;
 
-use super::VerdictError;
-use super::radio;
 use super::routes::{self, Tables};
 use super::statistics::Samples;
+use super::{VerdictError, count_f64, events_in, picks, radio};
 use crate::records::{
     ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, Measurements, Progress,
     Session, StreamSecond,
@@ -151,7 +150,7 @@ pub(super) fn samples(
                 .channel
                 .iter()
                 .filter(|second| window.contains(second.t))
-                .filter(|second| band.is_none_or(|band| second.band == band))
+                .filter(|second| picks(*band, second.band))
                 .map(|second| (second.t, share(second, *measure)))
                 .collect(),
         )),
@@ -285,12 +284,12 @@ fn pairs(run: &Run, name: &FlowName) -> BTreeSet<(NodeId, NodeId)> {
 
 /// Whether `node` is the sender `of` takes, or it takes every sender.
 fn from(of: &Pairs, node: NodeId) -> bool {
-    of.sender.is_none_or(|sender| sender == node)
+    picks(of.sender, node)
 }
 
 /// Whether `node` is the receiver `of` takes, or it takes every receiver.
 fn to(of: &Pairs, node: NodeId) -> bool {
-    of.receiver.is_none_or(|receiver| receiver == node)
+    picks(of.receiver, node)
 }
 
 /// `delivered`: a datagram to a node expects that node, one to the group every receiver the
@@ -415,33 +414,22 @@ fn reroutes(
     measured: &Measurements,
     window: Window,
 ) -> Vec<(Duration, f64)> {
-    let mut events: Vec<Duration> = measured
-        .events
-        .iter()
-        .filter(|event| event.kind == after && window.contains(event.at))
-        .map(|event| event.at)
-        .collect();
-    events.sort_unstable();
     let by_pair = arrivals(rows, of, |_| true);
     let mut samples = Vec::new();
-    for (i, &event) in events.iter().enumerate() {
-        let horizon = events
-            .get(i.saturating_add(1))
-            .copied()
-            .unwrap_or(window.end);
+    for (event, horizon) in events_in(&measured.events, window, after, |_| ()) {
         for times in by_pair.values() {
             // The last arrival at or before the event, then every one until the horizon.
-            let Some(last) = times.partition_point(|&t| t <= event).checked_sub(1) else {
+            let Some(last) = times.partition_point(|&t| t <= event.at).checked_sub(1) else {
                 continue;
             };
             let until = times.partition_point(|&t| t <= horizon);
             let after_event = times.get(last..until).unwrap_or_default();
             if after_event.len() < 2 {
-                samples.push((event, f64::INFINITY));
+                samples.push((event.at, f64::INFINITY));
                 continue;
             }
             let longest = after_event.windows(2).map(span).max().unwrap_or_default();
-            samples.push((event, seconds(longest)));
+            samples.push((event.at, seconds(longest)));
         }
     }
     samples
@@ -564,7 +552,7 @@ const fn seconds(duration: Duration) -> f64 {
     duration.as_secs_f64()
 }
 
-/// `bytes` as megabits: exact for a second's bytes below 4 GiB (34 Gbit/s, far above a mesh's).
-fn megabits(bytes: u64) -> f64 {
-    f64::from(u32::try_from(bytes).unwrap_or(u32::MAX)) * 8.0 / BITS_PER_MEGABIT
+/// `bytes` as megabits.
+const fn megabits(bytes: u64) -> f64 {
+    count_f64(bytes) * 8.0 / BITS_PER_MEGABIT
 }

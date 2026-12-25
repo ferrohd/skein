@@ -29,6 +29,7 @@ use skein_common::regulatory::Band;
 
 use super::samples::Window;
 use super::statistics::Samples;
+use super::{count_f64, events_in, picks};
 use crate::records::{
     Acted, AirtimeSample, ChannelSecond, InterfaceSample, PeerLink, PlayedEvent, StationSample,
 };
@@ -47,9 +48,7 @@ fn dumps(
 ) -> impl Iterator<Item = (&InterfaceSample, Option<Duration>)> + '_ {
     let mut by_interface: BTreeMap<(NodeId, Band), Vec<&InterfaceSample>> = BTreeMap::new();
     for sample in interfaces {
-        if of.node.is_none_or(|node| node == sample.node)
-            && of.band.is_none_or(|band| band == sample.band)
-        {
+        if picks(of.node, sample.node) && picks(of.band, sample.band) {
             by_interface
                 .entry((sample.node, sample.band))
                 .or_default()
@@ -143,16 +142,11 @@ pub(super) fn channel_move(
     node: Option<NodeId>,
     window: Window,
 ) -> Vec<(Duration, f64)> {
-    // A radar is on its node's mesh5 (08 §2.4).
-    let mut radars: Vec<(Duration, NodeId)> = events
-        .iter()
-        .filter(|event| event.kind == EventKind::Radar && window.contains(event.at))
-        .filter_map(|event| match event.on {
-            Acted::Node(on) if node.is_none_or(|only| only == on) => Some((event.at, on)),
-            Acted::Node(_) | Acted::Link(_) => None,
-        })
-        .collect();
-    radars.sort_unstable();
+    // A radar is on its node's mesh5 (08 §2.4): the next one on that node ends its search.
+    let on_node = |radar: &PlayedEvent| match radar.on {
+        Acted::Node(on) => Some(on),
+        Acted::Link(_) => None,
+    };
     let mesh5 = |on: NodeId| {
         let mut samples: Vec<&InterfaceSample> = interfaces
             .iter()
@@ -162,12 +156,11 @@ pub(super) fn channel_move(
         samples
     };
     let mut moves = Vec::new();
-    for (i, &(at, on)) in radars.iter().enumerate() {
-        let horizon = radars
-            .iter()
-            .skip(i.saturating_add(1))
-            .find(|&&(_, next)| next == on)
-            .map_or(window.end, |&(next, _)| next);
+    for (radar, horizon) in events_in(events, window, EventKind::Radar, on_node) {
+        let Some(on) = on_node(radar).filter(|&on| picks(node, on)) else {
+            continue;
+        };
+        let at = radar.at;
         let samples = mesh5(on);
         let Some(channel) = samples
             .iter()
@@ -199,7 +192,7 @@ fn category_seconds(
 ) -> Vec<(Duration, u64, Duration)> {
     let mut sent: BTreeMap<(Band, Duration), (u64, Duration)> = BTreeMap::new();
     for sample in airtime {
-        if sample.category == of.category && of.node.is_none_or(|node| sample.node == Some(node)) {
+        if sample.category == of.category && picks(of.node.map(Some), sample.node) {
             let (frames, time) = sent.entry((sample.band, sample.t)).or_default();
             *frames = frames.saturating_add(sample.frames);
             *time = time.saturating_add(sample.airtime);
@@ -208,7 +201,7 @@ fn category_seconds(
     channel
         .iter()
         .filter(|second| window.contains(second.t))
-        .filter(|second| of.band.is_none_or(|band| band == second.band))
+        .filter(|second| picks(of.band, second.band))
         .map(|second| {
             let (frames, time) = sent
                 .get(&(second.band, second.t))
@@ -228,7 +221,7 @@ pub(super) fn frames(
 ) -> Vec<(Duration, f64)> {
     category_seconds(airtime, channel, of, window)
         .into_iter()
-        .map(|(t, frames, _)| (t, f64::from(u32::try_from(frames).unwrap_or(u32::MAX))))
+        .map(|(t, frames, _)| (t, count_f64(frames)))
         .collect()
 }
 
@@ -242,8 +235,8 @@ pub(super) fn airtime_pct(
     category_seconds(airtime, channel, of, window)
         .into_iter()
         .map(|(t, _, time)| {
-            let micros = u32::try_from(time.as_micros()).unwrap_or(u32::MAX);
-            (t, f64::from(micros) / MICROS_PER_PERCENT)
+            let micros = u64::try_from(time.as_micros()).unwrap_or(u64::MAX);
+            (t, count_f64(micros) / MICROS_PER_PERCENT)
         })
         .collect()
 }

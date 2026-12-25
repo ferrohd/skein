@@ -7,10 +7,13 @@
 //! The first layer of the scenario: nothing here uses the rest of it.
 
 use std::collections::BTreeSet;
+use std::fmt;
+use std::marker::PhantomData;
 use std::num::{IntErrorKind, ParseIntError};
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
+use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Serialize};
 use skein_common::identity::{NODE_ID_MAX, NODE_ID_MIN};
 use skein_common::name::{TextForm, UnknownName};
@@ -222,6 +225,54 @@ impl<T: Clone + Ord> Names<T> {
             Ok(name)
         } else {
             Err(name)
+        }
+    }
+}
+
+/// A value a scenario writes as an integer, or as one keyword instead: a group's `count`
+/// (`"rest"`), a session's `to` (`"internet"`). [`IntOr`] reads it.
+pub(super) trait IntOrKeyword: Sized {
+    /// The keyword.
+    const KEYWORD: &'static str;
+    /// The value the keyword stands for.
+    const OF_KEYWORD: Self;
+
+    /// The value integer `n` stands for, if it is one the value takes.
+    fn of_integer(n: i64) -> Option<Self>;
+
+    /// The integers the value takes, as its errors name them: `a node ID`.
+    fn integers(f: &mut fmt::Formatter<'_>) -> fmt::Result;
+}
+
+/// The serde visitor of a `T`, an [`IntOrKeyword`]: its own, where `#[serde(untagged)]` would read
+/// it too, so that an error names the integers and the keyword it takes.
+#[derive(Debug)]
+pub(super) struct IntOr<T>(PhantomData<T>);
+
+impl<T> IntOr<T> {
+    /// The visitor.
+    pub(super) const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<T: IntOrKeyword> Visitor<'_> for IntOr<T> {
+    type Value = T;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        T::integers(f)?;
+        write!(f, ", or \"{}\"", T::KEYWORD)
+    }
+
+    fn visit_i64<E: de::Error>(self, n: i64) -> Result<T, E> {
+        T::of_integer(n).ok_or_else(|| E::invalid_value(Unexpected::Signed(n), &self))
+    }
+
+    fn visit_str<E: de::Error>(self, s: &str) -> Result<T, E> {
+        if s == T::KEYWORD {
+            Ok(T::OF_KEYWORD)
+        } else {
+            Err(E::invalid_value(Unexpected::Str(s), &self))
         }
     }
 }

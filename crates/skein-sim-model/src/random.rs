@@ -23,7 +23,7 @@ use sha2::{Digest as _, Sha256};
 use skein_common::identity::NodeId;
 use skein_common::keystream::Keystream;
 use skein_common::name::{TextForm, UnknownName};
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::ids::{Link, Seed};
 
@@ -40,41 +40,32 @@ const UNIFORM_STEP: f64 = 1.0 / 9_007_199_254_740_992.0;
 
 /// What a stream is for, with what it concerns: each purpose has its own streams, keyed by parts of
 /// its own type, so adding one never shifts another's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumDiscriminants)]
+#[strum_discriminants(
+    name(PurposeKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "A purpose without what it concerns. The text form is its tag in the key hash."
+)]
 pub(crate) enum Purpose {
     /// A link's shadowing draw (ADR-101): its two nodes, lower ID first (item 5).
+    #[strum_discriminants(strum(to_string = "shadowing"))]
     Shadowing(Link),
     /// A node's random place in its group's area (ADR-104 item 3): its ID.
+    #[strum_discriminants(strum(to_string = "placement"))]
     Placement(NodeId),
     /// A node's random-waypoint trips (ADR-104 item 3): its ID.
+    #[strum_discriminants(strum(to_string = "mobility"))]
     Mobility(NodeId),
     /// What a node of a flow draws (ADR-121): the flow's index in the scenario's `[[traffic]]`
     /// tables, from 0, and the node's ID.
+    #[strum_discriminants(strum(to_string = "traffic"))]
     Traffic {
         /// The flow's index.
         flow: u32,
         /// The node.
         node: NodeId,
     },
-}
-
-/// A purpose without what it concerns. The text form is its tag in the key hash.
-#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum PurposeKind {
-    /// [`Purpose::Shadowing`].
-    #[strum(to_string = "shadowing")]
-    Shadowing,
-    /// [`Purpose::Placement`].
-    #[strum(to_string = "placement")]
-    Placement,
-    /// [`Purpose::Mobility`].
-    #[strum(to_string = "mobility")]
-    Mobility,
-    /// [`Purpose::Traffic`].
-    #[strum(to_string = "traffic")]
-    Traffic,
 }
 
 impl TextForm for PurposeKind {
@@ -84,13 +75,8 @@ impl TextForm for PurposeKind {
 impl Purpose {
     /// Which purpose it is.
     #[must_use]
-    pub(crate) const fn kind(self) -> PurposeKind {
-        match self {
-            Self::Shadowing(_) => PurposeKind::Shadowing,
-            Self::Placement(_) => PurposeKind::Placement,
-            Self::Mobility(_) => PurposeKind::Mobility,
-            Self::Traffic { .. } => PurposeKind::Traffic,
-        }
+    pub(crate) fn kind(self) -> PurposeKind {
+        self.into()
     }
 
     /// What it concerns, as the last bytes of the key hash.

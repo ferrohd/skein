@@ -6,11 +6,11 @@
 use std::fmt;
 
 use serde::Deserialize;
-use serde::de::{self, Deserializer, Unexpected, Visitor};
+use serde::de::Deserializer;
 use skein_common::identity::NodeId;
 
 use crate::scenario::values::{
-    DatagramSize, FlowName, ResponseSize, Talkgroup, TrafficKind, Transport,
+    DatagramSize, FlowName, IntOr, IntOrKeyword, ResponseSize, Talkgroup, TrafficKind, Transport,
 };
 use crate::units::{PositiveSeconds, Rate, Seconds};
 
@@ -179,35 +179,21 @@ pub(crate) enum Destination {
     Internet,
 }
 
+impl IntOrKeyword for Destination {
+    const KEYWORD: &'static str = "internet";
+    const OF_KEYWORD: Self = Self::Internet;
+
+    fn of_integer(n: i64) -> Option<Self> {
+        NodeId::try_from(n).ok().map(Self::Node)
+    }
+
+    fn integers(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a node ID")
+    }
+}
+
 impl<'de> Deserialize<'de> for Destination {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct DestinationVisitor;
-
-        impl Visitor<'_> for DestinationVisitor {
-            type Value = Destination;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a node ID, or \"internet\"")
-            }
-
-            #[expect(
-                clippy::map_err_ignore,
-                reason = "serde's errors take no source; invalid_value names the value and what is expected"
-            )]
-            fn visit_i64<E: de::Error>(self, n: i64) -> Result<Destination, E> {
-                NodeId::try_from(n)
-                    .map(Destination::Node)
-                    .map_err(|_| E::invalid_value(Unexpected::Signed(n), &self))
-            }
-
-            fn visit_str<E: de::Error>(self, s: &str) -> Result<Destination, E> {
-                match s {
-                    "internet" => Ok(Destination::Internet),
-                    _ => Err(E::invalid_value(Unexpected::Str(s), &self)),
-                }
-            }
-        }
-
-        deserializer.deserialize_any(DestinationVisitor)
+        deserializer.deserialize_any(IntOr::new())
     }
 }

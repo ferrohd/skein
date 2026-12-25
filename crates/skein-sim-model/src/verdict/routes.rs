@@ -29,6 +29,7 @@ use skein_common::regulatory::Band;
 
 use super::samples::Window;
 use super::statistics::Samples;
+use super::{events_in, picks};
 use crate::records::{Acted, PlayedEvent, RouteSample};
 use crate::scenario::{Routes, SwitchCause};
 
@@ -107,7 +108,7 @@ pub(super) fn formation(
     nodes
         .iter()
         .copied()
-        .filter(|&n| node.is_none_or(|only| only == n))
+        .filter(|&n| picks(node, n))
         .map(|n| {
             let others: BTreeSet<NodeId> = nodes.iter().copied().filter(|&o| o != n).collect();
             if others.is_empty() {
@@ -135,7 +136,7 @@ fn takes_off(
         (SwitchCause::LinkCut | SwitchCause::LinkDegrade, Acted::Link(link)) => {
             let [a, b] = link.nodes();
             let over = (node == a && hop.next_hop == b) || (node == b && hop.next_hop == a);
-            over && event.band.is_none_or(|band| band == hop.band)
+            over && picks(event.band, hop.band)
         }
         (SwitchCause::Crash | SwitchCause::NodeDown | SwitchCause::Reboot, Acted::Node(off)) => {
             node != off && originator != off && hop.next_hop == off
@@ -156,29 +157,18 @@ pub(super) fn route_switch(
     routes: Routes,
     window: Window,
 ) -> Vec<(Duration, f64)> {
-    let mut events: Vec<&PlayedEvent> = events
-        .iter()
-        .filter(|event| event.kind == cause.kind() && window.contains(event.at))
-        .collect();
-    events.sort_by_key(|event| event.at);
     let mut samples = Vec::new();
-    for (i, event) in events.iter().enumerate() {
-        let horizon = events
-            .get(i.saturating_add(1))
-            .map_or(window.end, |next| next.at);
+    for (event, horizon) in events_in(events, window, cause.kind(), |_| ()) {
         let after = Window {
             start: event.at,
             end: horizon,
         };
-        for node in tables
-            .nodes()
-            .filter(|&n| routes.node.is_none_or(|only| only == n))
-        {
+        for node in tables.nodes().filter(|&n| picks(routes.node, n)) {
             let Some(before) = tables.last(node, event.at) else {
                 continue;
             };
             for (&originator, &hop) in &before.routes {
-                if routes.originator.is_some_and(|only| only != originator)
+                if !picks(routes.originator, originator)
                     || !takes_off(cause, event, node, originator, hop)
                 {
                     continue;
@@ -208,15 +198,12 @@ pub(super) fn route_changes(tables: &Tables, routes: Routes, window: Window) -> 
         return Vec::new();
     }
     let mut samples = Vec::new();
-    for node in tables
-        .nodes()
-        .filter(|&n| routes.node.is_none_or(|only| only == n))
-    {
+    for node in tables.nodes().filter(|&n| picks(routes.node, n)) {
         // Each originator's route at the last dump that held it, and the changes so far.
         let mut seen: BTreeMap<NodeId, (Hop, u32)> = BTreeMap::new();
         for (_, dump) in tables.dumps(node, window) {
             for (&originator, &hop) in &dump.routes {
-                if routes.originator.is_some_and(|only| only != originator) {
+                if !picks(routes.originator, originator) {
                     continue;
                 }
                 seen.entry(originator)
@@ -253,10 +240,7 @@ pub(super) fn looped(
     }
     let mut marks = Vec::new();
     for (&second, snapshot) in &seconds {
-        for &towards in nodes
-            .iter()
-            .filter(|&&o| originator.is_none_or(|only| only == o))
-        {
+        for &towards in nodes.iter().filter(|&&o| picks(originator, o)) {
             let next: BTreeMap<NodeId, NodeId> = snapshot
                 .iter()
                 .filter_map(|(&node, dump)| {

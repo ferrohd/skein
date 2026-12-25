@@ -7,12 +7,13 @@
 //! nothing proves nothing.
 
 use std::fmt;
+use std::time::Duration;
 
 use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
-use crate::records::Measurements;
-use crate::scenario::{Assert, FlowName, Run, Threshold};
+use crate::records::{Measurements, PlayedEvent};
+use crate::scenario::{Assert, EventKind, FlowName, Run, Threshold};
 
 mod radio;
 mod routes;
@@ -215,6 +216,48 @@ impl VerdictError {
             Self::OtherRecords(_) => "verdict-other-records",
         }
     }
+}
+
+/// `n`, a count of a run (samples, bytes, frames, µs), as a float: exact up to 2⁵³.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "exact to 2^53; counts of a run stay below it"
+)]
+pub(crate) const fn count_f64(n: u64) -> f64 {
+    n as f64
+}
+
+/// Whether selector `only` takes `n`: it is `n`, or it is not given and takes every one.
+fn picks<T: PartialEq + Copy>(only: Option<T>, n: T) -> bool {
+    only.is_none_or(|only| only == n)
+}
+
+/// Each event of `kind` among `events` that started in `window`, in time order and by `key` at
+/// the same time, with its horizon: when the next with its `key` started, or the window's end.
+fn events_in<K: Ord>(
+    events: &[PlayedEvent],
+    window: Window,
+    kind: EventKind,
+    key: impl Fn(&PlayedEvent) -> K,
+) -> impl Iterator<Item = (&PlayedEvent, Duration)> {
+    let mut of_kind: Vec<&PlayedEvent> = events
+        .iter()
+        .filter(|event| event.kind == kind && window.contains(event.at))
+        .collect();
+    of_kind.sort_by_key(|event| (event.at, key(event)));
+    let horizons: Vec<Duration> = of_kind
+        .iter()
+        .enumerate()
+        .map(|(i, event)| {
+            of_kind
+                .iter()
+                .skip(i.saturating_add(1))
+                .find(|next| key(next) == key(event))
+                .map_or(window.end, |next| next.at)
+        })
+        .collect();
+    of_kind.into_iter().zip(horizons)
 }
 
 #[cfg(test)]
