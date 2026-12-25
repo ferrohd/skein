@@ -373,18 +373,28 @@ macro_rules! word_name {
 /// ```text
 /// getters! {
 ///     $(#[$attr])* $vis const fn $getter(&self) -> $Type = self.$field;
+///     $(#[$attr])* $vis const fn $getter(self) -> $Type = self.$field;
 ///     $(#[$attr])* $vis const fn $getter(&self) -> &$Type = &self.$field;
 ///     $(#[$attr])* $vis const fn $getter(&self) -> Option<&$Type> = self.$field.as_ref();
+///     $(#[$attr])* $vis fn $getter(&self) -> &$Target = &self.$field;
 /// }
 /// ```
 ///
-/// generates each getter with its attributes (docs), `#[must_use]` and the body after `=`. It
-/// writes no impl and takes the getter's signature as it is, so it works in any impl, generic or
-/// bounded. `$field`, a name or a tuple index, may differ from `$getter`; `(self)` takes a `Copy`
-/// type by value. `const` is left out only where the body cannot be `const`, a deref coercion such
-/// as `&String` to `&str`: clippy's `missing_const_for_fn` does not look into macro expansions. A
-/// getter with logic, or whose type is `#[must_use]` already (clippy's `double_must_use`), is
-/// written out.
+/// generates each getter with its attributes (docs, `cfg`), `#[must_use]` and the body after `=`.
+/// A line has one of these five forms, whose other tokens the macro writes itself: from the call
+/// it takes only the attributes, the visibility, the name, the return type and the field, a name
+/// or the tuple index `0`. So a getter that writes, an `unsafe fn`, a body with logic or a nested
+/// field has no form and fails the build (see below). The macro writes no impl and takes the
+/// return type as written, so it works in any impl, generic or bounded; `$field` may differ from
+/// `$getter`, and `(self)` takes a `Copy` type by value. The form without `const` is for a
+/// reference through a deref coercion that is not `const`, such as `&String` to `&str` or
+/// `&Arc<T>` to `&T`. A getter with logic, or whose type is `#[must_use]` already (clippy's
+/// `double_must_use`), is written out.
+///
+/// Lints that do not look into the expansion: clippy's `missing_const_for_fn`, so a getter of the
+/// form without `const` that could be `const` goes unflagged, and `double_must_use`; and rustc's
+/// `unreachable_pub` where another crate calls the macro. `missing_docs` does look. Each getter is
+/// a step of its own, so the default `recursion_limit` (128) bounds a call to 127 getters.
 ///
 /// # Examples
 ///
@@ -424,22 +434,132 @@ macro_rules! word_name {
 /// #[expect(unused_must_use, reason = "a getter is `#[must_use]`: discarding its value warns")]
 /// plan.node_id();
 /// ```
+///
+/// A line of no form fails with "no rules expected", an error without a code, so these tests name
+/// none. No token slips in after an `@`, as `mut` in `&@mut self`
+///
+/// ```compile_fail
+/// struct Counter(u8);
+///
+/// impl Counter {
+///     skein_common::getters! {
+///         /// The count, to change.
+///         pub const fn count_mut(&@mut self) -> &mut u8 = &@mut self.0;
+///     }
+/// }
+/// ```
+///
+/// or `unsafe` in `const @unsafe fn`,
+///
+/// ```compile_fail
+/// struct Counter(u8);
+///
+/// impl Counter {
+///     skein_common::getters! {
+///         /// The count.
+///         pub const @unsafe fn count(&self) -> u8 = self.0;
+///     }
+/// }
+/// ```
+///
+/// and neither does a body with logic
+///
+/// ```compile_fail
+/// struct Counter(u8);
+///
+/// impl Counter {
+///     skein_common::getters! {
+///         /// The next count.
+///         pub const fn next(&self) -> u8 = self.0 + 1;
+///     }
+/// }
+/// ```
+///
+/// or a nested field:
+///
+/// ```compile_fail
+/// struct Span((u8, u8));
+///
+/// impl Span {
+///     skein_common::getters! {
+///         /// The start.
+///         pub const fn start(&self) -> u8 = self.0.0;
+///     }
+/// }
+/// ```
 #[macro_export]
 macro_rules! getters {
-    // No getter writes `@`, so each `$(@$flag:tt)?` matches nothing: it gives the optional token
-    // before it a variable, which its repetition in the expansion needs. `$field` is a `tt`, as no
-    // other fragment matches both a name and a tuple index.
-    ($(
+    // One arm per form; each writes one getter, checks its field and passes the rest on.
+    () => {};
+    (
         $(#[$attr:meta])*
-        $vis:vis $(const $(@$is_const:tt)?)? fn $getter:ident($(&$(@$by_ref:tt)?)? self) -> $ty:ty
-            = $(&$(@$borrow:tt)?)? self.$field:tt $(.as_ref() $(@$as_ref:tt)?)?;
-    )*) => {$(
+        $vis:vis const fn $getter:ident(&self) -> $ty:ty = self.$field:tt;
+        $($rest:tt)*
+    ) => {
+        $crate::getters!(@field $field);
         $(#[$attr])*
         #[must_use]
-        $vis $(const $($is_const)?)? fn $getter($(&$($by_ref)?)? self) -> $ty {
-            $(&$($borrow)?)? self.$field $(.as_ref() $($as_ref)?)?
+        $vis const fn $getter(&self) -> $ty {
+            self.$field
         }
-    )*};
+        $crate::getters! { $($rest)* }
+    };
+    (
+        $(#[$attr:meta])*
+        $vis:vis const fn $getter:ident(self) -> $ty:ty = self.$field:tt;
+        $($rest:tt)*
+    ) => {
+        $crate::getters!(@field $field);
+        $(#[$attr])*
+        #[must_use]
+        $vis const fn $getter(self) -> $ty {
+            self.$field
+        }
+        $crate::getters! { $($rest)* }
+    };
+    (
+        $(#[$attr:meta])*
+        $vis:vis const fn $getter:ident(&self) -> $ty:ty = &self.$field:tt;
+        $($rest:tt)*
+    ) => {
+        $crate::getters!(@field $field);
+        $(#[$attr])*
+        #[must_use]
+        $vis const fn $getter(&self) -> $ty {
+            &self.$field
+        }
+        $crate::getters! { $($rest)* }
+    };
+    (
+        $(#[$attr:meta])*
+        $vis:vis const fn $getter:ident(&self) -> $ty:ty = self.$field:tt.as_ref();
+        $($rest:tt)*
+    ) => {
+        $crate::getters!(@field $field);
+        $(#[$attr])*
+        #[must_use]
+        $vis const fn $getter(&self) -> $ty {
+            self.$field.as_ref()
+        }
+        $crate::getters! { $($rest)* }
+    };
+    (
+        $(#[$attr:meta])*
+        $vis:vis fn $getter:ident(&self) -> $ty:ty = &self.$field:tt;
+        $($rest:tt)*
+    ) => {
+        $crate::getters!(@field $field);
+        $(#[$attr])*
+        #[must_use]
+        $vis fn $getter(&self) -> $ty {
+            &self.$field
+        }
+        $crate::getters! { $($rest)* }
+    };
+    // A field is a name or the tuple index `0`. A `tt` takes both, and a float such as the `0.0`
+    // of `self.0.0` too, which no arm here matches.
+    (@field $field:ident) => {};
+    (@field 0) => {};
 }
 
 #[cfg(test)]
