@@ -53,7 +53,7 @@ impl Packet {
         Self {
             version_words: 0x45,
             fragment: 0x4000,
-            protocol: UDP,
+            protocol: wire::IPPROTO_UDP,
             source: [10, 73, 1, 100],
             destination: [239, 2, 3, 1],
             port: 6969,

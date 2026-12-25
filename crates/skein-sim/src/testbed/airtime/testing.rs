@@ -282,7 +282,10 @@ impl Edit {
 
 /// One of `seeds` after a few edits, most of them in its first `header` bytes: the inputs a parser
 /// meets that are almost right.
-pub(super) fn mutated(seeds: Vec<Vec<u8>>, header: usize) -> impl Strategy<Value = Vec<u8>> {
+pub(in crate::testbed) fn mutated(
+    seeds: Vec<Vec<u8>>,
+    header: usize,
+) -> impl Strategy<Value = Vec<u8>> {
     let at = prop_oneof![
         3 => (0..header).prop_map(At::Offset),
         1 => any::<Index>().prop_map(At::Anywhere),

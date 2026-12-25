@@ -1446,6 +1446,7 @@ dependencies = [
  "tracing-subscriber",
  "wl-nl80211",
  "zbus",
+ "zerocopy",
  "zeroize",
 ]
 
