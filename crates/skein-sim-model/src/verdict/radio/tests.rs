@@ -357,3 +357,19 @@ fn each_sample_is_at_its_dumps_events_or_seconds_time() {
         "at the second's start"
     );
 }
+
+#[test]
+fn a_radar_on_another_node_does_not_end_the_search() {
+    // Node 4 on 5660 MHz, then on 5500 MHz 3 s after its radar at 100 s.
+    let interfaces = [
+        interface(99.5, 4, Mesh5, Some(5660)),
+        interface(100.5, 4, Mesh5, Some(5660)),
+        interface(103.0, 4, Mesh5, Some(5500)),
+    ];
+    // Node 1's radar comes before the move; node 1 has no dump, so it gives no sample.
+    let radars = [radar(100.0, 4), radar(101.0, 1)];
+    assert_eq!(
+        channel_move(&interfaces, &radars, None, window(0.0, 1000.0)),
+        [3.0]
+    );
+}

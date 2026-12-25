@@ -229,8 +229,9 @@ pub(crate) const fn count_f64(n: u64) -> f64 {
 }
 
 /// Whether selector `only` takes `n`: it is `n`, or it is not given and takes every one.
-fn picks<T: PartialEq + Copy>(only: Option<T>, n: T) -> bool {
-    only.is_none_or(|only| only == n)
+fn picks<T: PartialEq>(only: Option<T>, n: T) -> bool {
+    // `move` consumes `n`: taken by value without `T: Copy` (clippy's `needless_pass_by_value`).
+    only.is_none_or(move |only| only == n)
 }
 
 /// Each event of `kind` among `events` that started in `window`, in time order and by `key` at

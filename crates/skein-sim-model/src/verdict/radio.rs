@@ -192,6 +192,7 @@ fn category_seconds(
 ) -> Vec<(Duration, u64, Duration)> {
     let mut sent: BTreeMap<(Band, Duration), (u64, Duration)> = BTreeMap::new();
     for sample in airtime {
+        // A sample attributed to no node is no node's: only a selector of every node takes it.
         if sample.category == of.category && picks(of.node.map(Some), sample.node) {
             let (frames, time) = sent.entry((sample.band, sample.t)).or_default();
             *frames = frames.saturating_add(sample.frames);

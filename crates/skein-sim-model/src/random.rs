@@ -48,22 +48,30 @@ const UNIFORM_STEP: f64 = 1.0 / 9_007_199_254_740_992.0;
     doc = "A purpose without what it concerns. The text form is its tag in the key hash."
 )]
 pub(crate) enum Purpose {
-    /// A link's shadowing draw (ADR-101): its two nodes, lower ID first (item 5).
+    /// A link's shadowing draw (ADR-101).
     #[strum_discriminants(strum(to_string = "shadowing"))]
-    Shadowing(Link),
-    /// A node's random place in its group's area (ADR-104 item 3): its ID.
+    Shadowing(
+        /// The link: its two nodes, lower ID first (ADR-101 item 5).
+        Link,
+    ),
+    /// A node's random place in its group's area (ADR-104 item 3).
     #[strum_discriminants(strum(to_string = "placement"))]
-    Placement(NodeId),
-    /// A node's random-waypoint trips (ADR-104 item 3): its ID.
+    Placement(
+        /// The node, by its ID.
+        NodeId,
+    ),
+    /// A node's random-waypoint trips (ADR-104 item 3).
     #[strum_discriminants(strum(to_string = "mobility"))]
-    Mobility(NodeId),
-    /// What a node of a flow draws (ADR-121): the flow's index in the scenario's `[[traffic]]`
-    /// tables, from 0, and the node's ID.
+    Mobility(
+        /// The node, by its ID.
+        NodeId,
+    ),
+    /// What a node of a flow draws (ADR-121).
     #[strum_discriminants(strum(to_string = "traffic"))]
     Traffic {
-        /// The flow's index.
+        /// The flow's index in the scenario's `[[traffic]]` tables, from 0.
         flow: u32,
-        /// The node.
+        /// The node, by its ID.
         node: NodeId,
     },
 }
