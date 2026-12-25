@@ -88,7 +88,7 @@ fn datagrams(
             Row::Datagram(datagram) if datagram.event.kind() == wanted => {
                 Some((datagram.t, datagram.seq, datagram.bytes, datagram.event))
             }
-            Row::Datagram { .. } | Row::Stream { .. } | Row::Session { .. } => None,
+            Row::Datagram(_) | Row::Stream { .. } | Row::Session { .. } => None,
         })
         .collect()
 }
@@ -100,7 +100,7 @@ fn streams(played: &Played) -> Vec<(Duration, StreamEvent)> {
         .iter()
         .filter_map(|(_, row)| match *row {
             Row::Stream { t, event, .. } => Some((t, event)),
-            Row::Datagram { .. } | Row::Session { .. } => None,
+            Row::Datagram(_) | Row::Session { .. } => None,
         })
         .collect()
 }
