@@ -15,10 +15,13 @@ use std::path::Path;
 use skein_sim::output::{RunDir, RunEnding};
 use skein_sim_model::scenario::Scenario;
 
-use self::common::{EVENTS_HEADER, Outcome, fresh, skein_sim};
+use self::common::{Outcome, fresh, skein_sim};
 
-#[expect(dead_code, reason = "`scenario_file` is the check tests'")]
 mod common;
+
+/// The header of a run's `events.csv`, a file of one run without events, until #471 (S2.39) takes
+/// it from the row.
+const EVENTS_HEADER: &str = "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n";
 
 /// Nodes 1 and 4 with EUDs, a probe from 1 to 4 for the run's 10 s, then `asserts`.
 fn scenario_text(flow: &str, asserts: &str) -> String {

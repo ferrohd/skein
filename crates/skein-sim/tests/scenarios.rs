@@ -21,9 +21,8 @@ use skein_sim::testbed::{LinkState, Netns, NodeBed};
 use skein_sim_model::examples;
 use skein_sim_model::scenario::Scenario;
 
-use self::common::{Outcome, fresh, scenario_file, skein_sim};
+use self::common::{Outcome, fresh, skein_sim};
 
-#[expect(dead_code, reason = "`EVENTS_HEADER` is the assess tests'")]
 mod common;
 
 fn example(name: &str) -> PathBuf {
@@ -45,6 +44,13 @@ fn node_system(test_name: &str, defaults_toml: &str) -> Paths {
         node_system: link,
         ..Paths::simhost()
     }
+}
+
+/// A scenario file in a fresh directory of the target's temporary directory.
+fn scenario_file(test_name: &str, text: &str) -> PathBuf {
+    let path = fresh(test_name).join("scenario.toml");
+    fs::write(&path, text).expect("test scenario");
+    path
 }
 
 #[test]
