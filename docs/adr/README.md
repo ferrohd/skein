@@ -82,3 +82,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-136](0136-sim-medium-tries.md) | The simulator's medium: each try decided when it starts, a retry's backoff its sender's own | Accepted | 2026-12-25 |
 | [ADR-137](0137-mesh-is-one-ip-link.md) | The mesh is one IP link: an on-link /16 over batman-adv, IP routing only between meshes | Accepted | 2026-12-25 |
 | [ADR-138](0138-sim-wire-headers-with-zerocopy.md) | Ethernet, 802.1Q, IPv4 and UDP headers in skein-sim: own structs cast by zerocopy, pinned to the kernel's uapi layout; no packet-parsing crate | Accepted | 2026-12-25 |
+| [ADR-157](0157-tokio-util-cancellation-and-task-handles.md) | tokio-util for stop signals and task handles, in skein-sim and skein-runtime; a recorder's runtime on a thread of its own | Proposed | 2026-12-25 |

@@ -314,8 +314,9 @@ return (ADR-064, N16).
 tokio, tracing (+ journald), serde/toml, prost, axum + askama + htmx, prometheus-client, clap, thiserror/anyhow,
 netlink crates (`neli`, `wl-nl80211`, `netlink-packet-*`, `genetlink`, `rtnetlink`), `zbus` (skein-sim's systemd control, ADR-097) plus a small batman-adv generic-netlink module,
 nftables JSON, wpa_supplicant control-socket client, gstreamer-rs, libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf,
-zeroize (secrets wiped on drop, ADR-115), zerocopy (skein-sim's Ethernet, IPv4 and UDP headers, ADR-138), quick-xml,
-sd-notify (watchdog). This is the starting point, not a closed list: further crates are added once they pass the
+zeroize (secrets wiped on drop, ADR-115), zerocopy (skein-sim's Ethernet, IPv4 and UDP headers, ADR-138), tokio-util
+(cancellation tokens and tasks aborted on drop, ADR-157), quick-xml, sd-notify (watchdog). This is the starting point,
+not a closed list: further crates are added once they pass the
 ADR-081 vetting (fit, guarantees, boundary, health, cost). Every
 dependency is declared once in the root `[workspace.dependencies]`; crates inherit it (`name.workspace = true`,
 `checks.workspace-deps`). Lints: the `[workspace.lints]` table (incl. `clippy::pedantic`), every warning an error in
@@ -326,7 +327,7 @@ the checks; `unsafe` only in FFI wrappers.
 | Crate | Kind | Responsibility |
 |---|---|---|
 | `skein-common` | lib | pure, synchronous code (ADR-075): profile parser (`profiles.json`, no re-check: profile data is checked by Nix only, ADR-076), node config schema + validation (mounting rules, antenna data; same rules as the Nix assertions on the defaults), TX power formula, hashed DFS pair sequence from the mesh ID, node IDs, addresses (`10.73.N.x`) and deterministic MACs, the MTUs (04 §4.3), units, secret types; no async runtime, HTTP, protobuf, netlink, GStreamer or systemd dependencies (`checks.crate-deps`) |
-| `skein-runtime` | lib | shared daemon code (ADR-075, created with S3.01): task supervision and shutdown, main-loop health → systemd watchdog (§8.1), Unix-socket HTTP server (`/status`, `/metrics`, `/events`) and client with retry/backoff (§7), Prometheus registry helpers, journald logging setup |
+| `skein-runtime` | lib | shared daemon code (ADR-075, created with S3.01): task supervision and shutdown (tokio-util, ADR-157), main-loop health → systemd watchdog (§8.1), Unix-socket HTTP server (`/status`, `/metrics`, `/events`) and client with retry/backoff (§7), Prometheus registry helpers, journald logging setup |
 | `skein-proto` | lib | protobuf definitions: gossip envelope and messages (§7.5), TAK protobuf (takproto) for cotd |
 | `skein-radiod` | bin | reconciler: profile + mounting → regdb/country, phys, TX power, coverage class, `mesh5` DFS pair (CAC, radar moves), wpa_supplicant configs (`mesh24`, `mesh5`), `mesh_nolearn` via `iw`, MACs, MTU, batman options, bridge (incl. `usb0` mdb entries), anycast service IP, nftables (filters incl. service-IP isolation, DSCP rewrite, container CS1, gateway NAT), tc caps, dnsmasq; gateway uplink health; gateway selection → default route (§7.6); nl80211/cfg80211 only, driver specifics in quirk modules `mt7915e`, `mt7996e`, `ath12k` (driver reload §8.1) |
 | `skein-linkd` | bin | link telemetry, gray-zone control, peer removal (seen by fast repair), per-band health incl. firmware-hang detection (patterns from the quirk module), path API, congestion hints (§7.7, 04) |
