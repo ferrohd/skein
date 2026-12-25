@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The events as played (08 §2.6, ADR-111): `events.csv` in the run's directory, a row for each
-//! event once done, as its journal line says, and one for each jammer's end:
-//! `t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note`.
+//! event once done, as its journal line says, and one for each jammer's end; its columns are
+//! [`EventRecord`]'s fields.
 //!
 //! - `t_s` is the event's time in the scenario; `late_ms` how late it started.
 //! - `node`, `peer` and `band` are what it acts on: a link's two nodes, the band of a jammer, a
@@ -36,11 +36,6 @@ use crate::testbed::csv::{
     self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Sink, Writer, WriterGone,
     node,
 };
-
-/// The file's columns.
-const COLUMNS: [&str; 11] = [
-    "t_s", "kind", "node", "peer", "band", "late_ms", "took_ms", "off_s", "on_s", "links", "note",
-];
 
 /// What a row is besides an event done. The text form is the `note` column's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
@@ -222,7 +217,7 @@ impl Record for EventRow {
 /// # Errors
 /// [`ReadError`] if it cannot be read, or is not what the events' writer writes.
 pub(crate) fn read(path: &Path) -> Result<Vec<PlayedEvent>, ReadError> {
-    csv::read(path, &COLUMNS, |record: EventRecord<String>| {
+    csv::read(path, |record: EventRecord<String>| {
         let kind: EventKind = record.kind.parse()?;
         let note = record.note.as_deref().map(str::parse::<Note>).transpose()?;
         let band = record.band.as_deref().map(str::parse::<Band>).transpose()?;
@@ -282,10 +277,7 @@ impl EventLog {
     /// # Errors
     /// [`EventLogError::Rows`] if the file cannot be made or its thread cannot start.
     pub(crate) fn start(path: &Path) -> Result<Self, EventLogError> {
-        let spec = FileSpec {
-            path: path.to_owned(),
-            columns: &COLUMNS,
-        };
+        let spec = FileSpec::new::<EventRecord<String>>(path.to_owned())?;
         let (sink, writer) = csv::start("event rows", &[Some(spec)])?;
         Ok(Self {
             sink,

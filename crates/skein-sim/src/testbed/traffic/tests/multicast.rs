@@ -36,13 +36,13 @@ fn rows_of(played: &Played, flow: usize) -> Vec<DatagramRow> {
         .iter()
         .filter(|&&(f, _)| f == flow)
         .filter_map(|&(_, row)| match row {
-            Row::Datagram {
+            Row::Datagram(records::Datagram {
                 t,
                 event,
                 sender,
                 seq,
                 bytes,
-            } => Some((t, event, sender, seq, bytes)),
+            }) => Some((t, event, sender, seq, bytes)),
             Row::Stream { .. } | Row::Session { .. } => None,
         })
         .collect()

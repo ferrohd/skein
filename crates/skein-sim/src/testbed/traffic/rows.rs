@@ -2,19 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! What the flows measured, as CSV (ADR-110): one file per flow, `<name>.csv` in the run's
-//! `flows/`, made with its header when the run starts. Times are seconds from the run's t = 0, to
-//! the microsecond; nodes are node IDs.
+//! `flows/`, made with its header when the run starts; its columns are its record's fields. Times
+//! are seconds from the run's t = 0, to the microsecond; nodes are node IDs.
 //!
-//! - **Datagram flows** (`probe`, UDP `bulk`, `cot`, `geochat`, `ptt`):
-//!   `t_s,event,sender,receiver,seq,bytes,sent_s`, a row for each datagram `sent` and each
-//!   `received`, by each receiver; `seq` counts the sender's datagrams in the flow, from 0;
-//!   `sent_s` is when a received datagram was sent, as its header says, and empty on a `sent` row,
-//!   as is the receiver of one sent to a multicast group (ADR-121). A datagram the sender's kernel
-//!   refused (its EUD unplugged) has no row: it was never sent.
-//! - **Stream flows** (TCP `bulk`): `t_s,event,sender,receiver,bytes,reason`: `connected` when a
-//!   connection opens, `received` each second with the bytes of that second, `closed` with why.
-//! - **Session flows** (`tcp_tls`, ADR-126): a row per session when it ends,
-//!   `t_s,sender,receiver,session,outcome,started_s,connect_s,handshake_s,ttfb_s,ttlb_s,bytes,mss`:
+//! - **Datagram flows** (`probe`, UDP `bulk`, `cot`, `geochat`, `ptt`), [`DatagramRecord`]: a row
+//!   for each datagram `sent` and each `received`, by each receiver; `seq` counts the sender's
+//!   datagrams in the flow, from 0; `sent_s` is when a received datagram was sent, as its header
+//!   says, and empty on a `sent` row, as is the receiver of one sent to a multicast group
+//!   (ADR-121). A datagram the sender's kernel refused (its EUD unplugged) has no row: it was never
+//!   sent.
+//! - **Stream flows** (TCP `bulk`), [`StreamRecord`]: `connected` when a connection opens,
+//!   `received` each second with the bytes of that second, `closed` with why.
+//! - **Session flows** (`tcp_tls`, ADR-126), [`SessionRecord`]: a row per session when it ends;
 //!   the sender is the client, `session` counts the flow's sessions from 0, `outcome` is
 //!   `completed` or why not (`SessionOutcome`). The four times are from the session's start, as
 //!   RFC 9411 times TTFB and TTLB from the SYN: the connection open, the handshake done, the
@@ -24,7 +23,7 @@
 //!
 //! The flows hand their rows to a writer ([`crate::testbed::csv`]), and ask it each second to write
 //! them out. [`read`] reads a flow's file back into the model's records, for the run's asserts
-//! (ADR-127), with the columns and the records it was written with.
+//! (ADR-127), with the records it was written with.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -45,28 +44,6 @@ use super::{FlowPlan, Measure};
 use crate::testbed::csv::{
     self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Sink, Writer, node,
 };
-
-/// The columns of a datagram flow's file.
-const DATAGRAM_COLUMNS: [&str; 7] = [
-    "t_s", "event", "sender", "receiver", "seq", "bytes", "sent_s",
-];
-/// The columns of a stream flow's file.
-const STREAM_COLUMNS: [&str; 6] = ["t_s", "event", "sender", "receiver", "bytes", "reason"];
-/// The columns of a session flow's file.
-const SESSION_COLUMNS: [&str; 12] = [
-    "t_s",
-    "sender",
-    "receiver",
-    "session",
-    "outcome",
-    "started_s",
-    "connect_s",
-    "handshake_s",
-    "ttfb_s",
-    "ttlb_s",
-    "bytes",
-    "mss",
-];
 
 /// What happened to a stream, with what its row says of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,18 +131,7 @@ impl TextForm for CloseReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Row {
     /// Of a datagram flow.
-    Datagram {
-        /// When, from the run's t = 0.
-        t: Duration,
-        /// What happened, and to whom.
-        event: DatagramEvent,
-        /// The sending node.
-        sender: NodeId,
-        /// The datagram's sequence number among its sender's.
-        seq: u64,
-        /// Its payload.
-        bytes: u16,
-    },
+    Datagram(Datagram),
     /// Of a stream flow.
     Stream {
         /// When, from the run's t = 0.
@@ -239,13 +205,13 @@ pub(super) type Rows = Sink<Row>;
 impl Record for Row {
     fn write(&self, csv: &mut ::csv::Writer<File>) -> Result<(), ::csv::Error> {
         match *self {
-            Self::Datagram {
+            Self::Datagram(Datagram {
                 t,
                 event,
                 sender,
                 seq,
                 bytes,
-            } => csv.serialize(DatagramRecord::<&str> {
+            }) => csv.serialize(DatagramRecord::<&str> {
                 t_s: RunTime(t),
                 event: event.kind().into(),
                 sender: sender.get(),
@@ -307,19 +273,21 @@ impl Record for Row {
 /// Makes each measured flow's file in `dir` with its header, and starts their writer; a flow's
 /// rows go to the file at its index.
 pub(super) fn start(dir: &Path, flows: &[FlowPlan]) -> Result<(Rows, Writer), CsvError> {
-    let files: Vec<Option<FileSpec>> = flows
+    let files = flows
         .iter()
         .map(|flow| {
-            flow.measure().map(|measure| FileSpec {
-                path: file(dir, flow.name()),
-                columns: match measure {
-                    Measure::Datagrams => &DATAGRAM_COLUMNS,
-                    Measure::Stream => &STREAM_COLUMNS,
-                    Measure::Sessions => &SESSION_COLUMNS,
-                },
-            })
+            flow.measure()
+                .map(|measure| {
+                    let path = file(dir, flow.name());
+                    match measure {
+                        Measure::Datagrams => FileSpec::new::<DatagramRecord<String>>(path),
+                        Measure::Stream => FileSpec::new::<StreamRecord<String>>(path),
+                        Measure::Sessions => FileSpec::new::<SessionRecord<String>>(path),
+                    }
+                })
+                .transpose()
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     csv::start("flow rows", &files)
 }
 
@@ -340,14 +308,11 @@ pub(crate) fn read(
 ) -> Result<FlowRecords, ReadError> {
     let path = file(dir, name);
     match measure {
-        Measure::Datagrams => csv::read(&path, &DATAGRAM_COLUMNS, |r| datagram(&r).map(Some))
-            .map(FlowRecords::Datagrams),
-        Measure::Stream => {
-            csv::read(&path, &STREAM_COLUMNS, stream_second).map(FlowRecords::Stream)
+        Measure::Datagrams => {
+            csv::read(&path, |r| datagram(&r).map(Some)).map(FlowRecords::Datagrams)
         }
-        Measure::Sessions => {
-            csv::read(&path, &SESSION_COLUMNS, |r| session(&r).map(Some)).map(FlowRecords::Sessions)
-        }
+        Measure::Stream => csv::read(&path, stream_second).map(FlowRecords::Stream),
+        Measure::Sessions => csv::read(&path, |r| session(&r).map(Some)).map(FlowRecords::Sessions),
     }
 }
 
