@@ -4,6 +4,7 @@
 //! What the configuration lets each band do (05 §5.4, ADR-076, ADR-077): run with a plan only the
 //! validator can build, or stay down with one reason.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
@@ -133,6 +134,26 @@ pub enum BandVerdict<P> {
 }
 
 impl<P> BandVerdict<P> {
+    /// Stable, low-cardinality label for logs, status and metrics: `run`, or why the band stays
+    /// down ([`DownReason::kind`]).
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Run(_) => "run",
+            Self::Down(reason) => reason.kind(),
+        }
+    }
+
+    /// What the band does, as a report says it: `run`, or `down (<why>)` with its
+    /// [`kind`](Self::kind).
+    #[must_use]
+    pub fn label(&self) -> Cow<'static, str> {
+        match self {
+            Self::Run(_) => Cow::Borrowed(self.kind()),
+            Self::Down(_) => Cow::Owned(format!("down ({})", self.kind())),
+        }
+    }
+
     /// The same verdict borrowing the plan.
     pub fn as_ref(&self) -> BandVerdict<&P> {
         match self {

@@ -685,3 +685,20 @@ fn the_problems_left_are_logged_when_the_counts_go() {
         }
     }
 }
+
+#[test]
+fn a_failure_after_the_reported_one_is_logged_with_its_kind_and_sources() {
+    let log = fakes::logged(|| {
+        log_unreported(Ok(()), ALSO_FAILED);
+        log_unreported(Err(failure()), ALSO_FAILED);
+    });
+    // After the time: one line, for the failure alone.
+    assert_eq!(
+        log.split_once(' ').map(|(_, line)| line),
+        Some(
+            "ERROR skein_sim::testbed::recorder: a recorder failed too error=the run's traffic \
+             error.sources=[the rows' writer stopped] kind=\"traffic-failed\"\n"
+        ),
+        "{log}"
+    );
+}

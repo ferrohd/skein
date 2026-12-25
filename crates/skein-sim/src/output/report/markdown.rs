@@ -10,7 +10,7 @@ use std::fmt::{self, Write as _};
 use skein_sim_model::records::{Acted, PlayedEvent};
 use skein_sim_model::verdict::{Judgement, Verdict};
 
-use super::Report;
+use super::{Report, verdict_label};
 use crate::provenance::{Fact, FactName};
 
 /// `report` as Markdown, with each judgement's plot, if it has one: its path from the report.
@@ -50,7 +50,7 @@ fn write_run(out: &mut String, report: &Report<'_>) -> fmt::Result {
     writeln!(out, "| Nodes | {} |", run.nodes().len())?;
     writeln!(out, "| Seed | {} |", run.seed())?;
     writeln!(out, "| Duration | {} s |", run.duration().as_secs_f64())?;
-    writeln!(out, "| Ended | {} |", cell(report.ending))?;
+    writeln!(out, "| Ended | {} |", cell(&report.ending.to_string()))?;
     match report.recorded.start {
         Some(start) => writeln!(out, "| t = 0 | {start} |"),
         None => writeln!(out, "| t = 0 | not recorded |"),
@@ -121,19 +121,20 @@ fn write_verdicts(out: &mut String, judgements: &[Judgement<'_>]) -> fmt::Result
                 code_cell(metric),
                 code_cell(&threshold.to_string()),
                 judgement.count(),
-                verdict_label(verdict)
+                verdict_markdown(verdict, "")
             )?;
         }
     }
     Ok(())
 }
 
-/// A verdict as the report writes it: a failure in bold.
-const fn verdict_label(verdict: Verdict) -> &'static str {
+/// A verdict as the report writes it ([`verdict_label`]), then `then`: one that did not pass in
+/// bold.
+fn verdict_markdown(verdict: Verdict, then: &str) -> String {
+    let label = verdict_label(verdict);
     match verdict {
-        Verdict::Pass { .. } => "pass",
-        Verdict::Fail { .. } => "**FAIL**",
-        Verdict::NoData => "**NO DATA**",
+        Verdict::Pass { .. } => format!("{label}{then}"),
+        Verdict::Fail { .. } | Verdict::NoData => format!("**{label}{then}**"),
     }
 }
 
@@ -172,12 +173,12 @@ fn write_assert(out: &mut String, judgement: &Judgement<'_>, plot: Option<&str>)
         code(&judgement.assert.to_string())
     )?;
     for &(threshold, verdict) in &judgement.verdicts {
-        let label = match verdict {
-            Verdict::Pass { .. } => "pass:",
-            Verdict::Fail { .. } => "**FAIL:**",
-            Verdict::NoData => "**NO DATA:**",
-        };
-        writeln!(out, "- {label} {}", verdict.reason(threshold))?;
+        writeln!(
+            out,
+            "- {} {}",
+            verdict_markdown(verdict, ":"),
+            verdict.reason(threshold)
+        )?;
     }
     writeln!(
         out,

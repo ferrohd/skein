@@ -28,6 +28,7 @@ use tracing::{Instrument as _, Span, error, warn};
 
 use super::csv::{CsvError, Writer, WriterGone};
 use super::events::PlayError;
+use crate::as_dyn_error;
 
 /// Something that records a run from its t = 0.
 pub(crate) trait Recorder {
@@ -64,7 +65,7 @@ where
         match self.1.start(start).await {
             Ok(second) => Ok((first, second)),
             Err(failed) => {
-                log_unreported(first.stop().await);
+                log_unreported(first.stop().await, ALSO_FAILED);
                 Err(failed)
             }
         }
@@ -93,7 +94,7 @@ where
         match stopped {
             Ok(()) => also,
             Err(failed) => {
-                log_unreported(also);
+                log_unreported(also, ALSO_FAILED);
                 Err(failed)
             }
         }
@@ -488,8 +489,7 @@ impl<E: Counted> ByKind<E> {
 
     fn log(&mut self) {
         for (kind, (count, last)) in std::mem::take(&mut self.kinds) {
-            let error: &(dyn std::error::Error + 'static) = &last;
-            warn!(%kind, count, error, "{}", E::LOGGED_AS);
+            warn!(%kind, count, error = as_dyn_error(&last), "{}", E::LOGGED_AS);
         }
         self.ticks = 0;
     }
@@ -509,14 +509,17 @@ impl<E: Counted> Drop for ByKind<E> {
     }
 }
 
-/// Logs a failure that another one, reported instead, came before.
-fn log_unreported(stopped: Result<(), PlayError>) {
+/// What the log says of a recorder's failure that the other's, reported instead, came before.
+const ALSO_FAILED: &str = "a recorder failed too";
+
+/// Logs `stopped`'s failure, if it failed, with `message`, its kind and its sources: another one,
+/// reported instead, came before it.
+pub(super) fn log_unreported(stopped: Result<(), PlayError>, message: &str) {
     if let Err(failed) = stopped {
-        let source: &(dyn std::error::Error + 'static) = &failed;
         error!(
-            error = source,
+            error = as_dyn_error(&failed),
             kind = failed.kind(),
-            "a recorder failed too"
+            "{message}"
         );
     }
 }

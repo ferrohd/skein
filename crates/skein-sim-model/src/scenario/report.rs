@@ -8,9 +8,10 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use skein_common::error::ErrorChain;
 use thiserror::Error;
 
-use super::{Problem, ScenarioError};
+use super::ScenarioError;
 
 /// Why a scenario file cannot be used.
 #[derive(Debug, Error)]
@@ -83,7 +84,7 @@ impl fmt::Display for Located<'_> {
                     if i > 0 {
                         writeln!(f)?;
                     }
-                    self.line(f, problem.span(), &describe(problem))?;
+                    self.line(f, problem.span(), &ErrorChain(problem))?;
                 }
                 Ok(())
             }
@@ -107,18 +108,6 @@ impl Located<'_> {
             None => write!(f, "{path}: {message}"),
         }
     }
-}
-
-/// A problem with its cause, if it has one: "what: why".
-fn describe(problem: &Problem) -> String {
-    let mut text = problem.to_string();
-    let mut cause = std::error::Error::source(problem.kind());
-    while let Some(c) = cause {
-        text.push_str(": ");
-        text.push_str(&c.to_string());
-        cause = c.source();
-    }
-    text
 }
 
 /// The 1-based line and column (in characters) of byte `offset` of `text`.

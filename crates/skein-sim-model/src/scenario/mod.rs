@@ -183,7 +183,8 @@ impl Problem {
         self.span.clone()
     }
 
-    /// What it is.
+    /// What it is, which the tests compare.
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn kind(&self) -> &ProblemKind {
         &self.kind

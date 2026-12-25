@@ -96,7 +96,7 @@ impl<'a, P: PortSet, T, S> Drive<'a, P, T, S> {
     }
 
     /// Drives the plan; the event log's reader is spawned on the runtime that polls it.
-    async fn run(self) -> Result<Ending, RunError>
+    async fn run(self) -> Result<RunEnding, RunError>
     where
         T: Recorder,
         S: Future<Output = ()>,
@@ -118,17 +118,17 @@ impl<'a, P: PortSet, T, S> Drive<'a, P, T, S> {
 #[tokio::test(start_paused = true)]
 async fn the_hold_lasts_the_duration_unless_told_to_stop_and_a_stop_before_it_ends_it_at_once() {
     for (stop_after, ending, lasted) in [
-        (None, Ending::Elapsed, MINUTE),
+        (None, RunEnding::Elapsed, MINUTE),
         (
             Some(Duration::from_secs(5)),
-            Ending::Stopped {
+            RunEnding::Stopped {
                 after: Duration::from_secs(5),
             },
             Duration::from_secs(5),
         ),
         (
             Some(Duration::ZERO),
-            Ending::Stopped {
+            RunEnding::Stopped {
                 after: Duration::ZERO,
             },
             Duration::ZERO,
@@ -199,7 +199,7 @@ fn walking() -> Plan {
 async fn a_run_keeps_the_links_following_the_nodes_once_the_containers_booted() {
     let log = CallLog::default();
     let ended = Drive::new(&walking(), &log).run().await.expect("run");
-    assert_eq!(ended, Ending::Elapsed);
+    assert_eq!(ended, RunEnding::Elapsed);
     let calls = log.calls();
     let sets: Vec<usize> = calls
         .iter()
@@ -260,7 +260,7 @@ async fn a_run_plays_its_events_once_the_containers_booted() {
     );
     let log = CallLog::default();
     let ended = Drive::new(&plan, &log).run().await.expect("run");
-    assert_eq!(ended, Ending::Elapsed);
+    assert_eq!(ended, RunEnding::Elapsed);
     let calls = log.calls();
     let booted = calls
         .iter()
@@ -313,7 +313,7 @@ async fn a_recorder_slow_to_start_does_not_lengthen_the_hold() {
     let log = CallLog::with([Rule::lasting(Call::StartRecording, Duration::from_secs(5))]);
     let start = Instant::now();
     let ended = Drive::new(&plan(), &log).run().await.expect("run");
-    assert_eq!(ended, Ending::Elapsed);
+    assert_eq!(ended, RunEnding::Elapsed);
     let calls = log.timed_calls();
     let stopped = calls
         .iter()
@@ -447,7 +447,7 @@ async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
             Rule::lasting(Call::BootContainer(node_id(4)), Duration::from_secs(3600)).nth(2),
         ]);
     let ended = Drive::new(&plan, &log).run().await.expect("run");
-    assert_eq!(ended, Ending::Elapsed);
+    assert_eq!(ended, RunEnding::Elapsed);
     let calls = log.calls();
     let boot = calls
         .iter()
@@ -505,10 +505,10 @@ async fn a_link_cut_at_t_0_is_cut_in_the_links_set_before_the_boot() {
 
 #[tokio::test(start_paused = true)]
 async fn a_run_removes_its_testbed_however_the_hold_ends() {
-    let stopped = Ending::Stopped {
+    let stopped = RunEnding::Stopped {
         after: Duration::ZERO,
     };
-    for (stop, ending) in [(None, Ending::Elapsed), (Some(()), stopped)] {
+    for (stop, ending) in [(None, RunEnding::Elapsed), (Some(()), stopped)] {
         let log = CallLog::default();
         let stop = async move {
             match stop {
@@ -698,7 +698,7 @@ fn what_a_port_logs_names_the_phase_the_node_or_the_event_and_the_step() {
             .ports(warning)
             .duration(Duration::from_secs(10))
             .run();
-        assert_eq!(runtime.block_on(run).expect("run"), Ending::Elapsed);
+        assert_eq!(runtime.block_on(run).expect("run"), RunEnding::Elapsed);
     });
     for context in [
         "up{nodes=2}:node{node=1}:step{kind=add-namespace netns=skein-1}: ",

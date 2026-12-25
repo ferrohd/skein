@@ -15,13 +15,13 @@
 //!
 //! A fact that cannot be read is recorded as unknown, with why, and the run goes on.
 
-use std::error::Error;
 use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::process::ExitStatus;
 
 use serde::Deserialize;
+use skein_common::error::ErrorChain;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -230,18 +230,21 @@ pub async fn read(host: &impl Host) -> Provenance {
                 ),
             ),
             Err(error) => {
-                let why = format!("nixos-version --json wrote no version: {}", chain(&error));
+                let why = format!(
+                    "nixos-version --json wrote no version: {}",
+                    ErrorChain(&error)
+                );
                 (Fact::Unknown(why.clone()), Fact::Unknown(why))
             }
         },
         Err(error) => {
-            let why = chain(&error);
+            let why = ErrorChain(&error).to_string();
             (Fact::Unknown(why.clone()), Fact::Unknown(why))
         }
     };
     let file = async |file| match host.read(file).await {
         Ok(text) => Fact::Known(text.trim_end().to_owned()),
-        Err(error) => Fact::Unknown(chain(&error)),
+        Err(error) => Fact::Unknown(ErrorChain(&error).to_string()),
     };
     Provenance {
         revision,
@@ -250,18 +253,6 @@ pub async fn read(host: &impl Host) -> Provenance {
         batman_adv: file(HostFile::BatmanAdvVersion).await,
         fast_repair: file(HostFile::FastRepair).await,
     }
-}
-
-/// `error` and its causes, as `{:#}` prints an `anyhow` error: `a: b: c`.
-fn chain(error: &(dyn Error + 'static)) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        text.push_str(": ");
-        text.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    text
 }
 
 #[cfg(test)]

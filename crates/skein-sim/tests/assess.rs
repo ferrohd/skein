@@ -64,7 +64,7 @@ fn run_dir_of(dir: &Path, asserts: &str, ending: Option<RunEnding>) -> RunDir {
     // No events: the header alone, as a run without any leaves it.
     fs::write(run_dir.path().join("events.csv"), EVENTS_HEADER).expect("the events");
     if let Some(ending) = ending {
-        run_dir.record_end(ending).expect("recorded");
+        run_dir.record_end(Ok(ending)).expect("recorded");
     }
     run_dir
 }

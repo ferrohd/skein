@@ -23,6 +23,7 @@
 //! renamed), so a reader never sees half of it.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -87,8 +88,8 @@ struct RunRecord {
     /// The run's t = 0 (ADR-105), RFC 3339 in UTC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start: Option<Timestamp>,
-    /// How it ended: [`RunEnding::as_str`]. Text, as it is read back: a failure's kind is any
-    /// error's label.
+    /// How it ended: `elapsed`, `stopped` or its failure's kind ([`RunDir::record_end`]). Text,
+    /// as it is read back: a failure's kind is any error's label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ending: Option<String>,
     /// When it was stopped, from its t = 0, if it was.
@@ -136,12 +137,14 @@ impl ProvenanceRecord {
     }
 }
 
-/// The text of [`RunEnding::Elapsed`].
+/// The text of [`RunEnding::Elapsed`] in `run.toml`.
 const ELAPSED: &str = "elapsed";
-/// The text of [`RunEnding::Stopped`].
+/// The text of [`RunEnding::Stopped`] in `run.toml`, with its time in `stopped_s`.
 const STOPPED: &str = "stopped";
 
-/// How a run ended, as `run.toml` records it.
+/// How a run that held its testbed to the end ended, which bounds its samples (ADR-127 item 6).
+/// `run.toml` records it, or the kind of the failure that ended the run instead; its display is
+/// what the report says of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunEnding {
     /// The scenario's duration elapsed.
@@ -151,18 +154,29 @@ pub enum RunEnding {
         /// When, from its t = 0.
         after: Duration,
     },
-    /// It failed, with an error of this kind (its stable, low-cardinality label).
-    Failed(&'static str),
 }
 
 impl RunEnding {
-    /// Its text in `run.toml`: `elapsed`, `stopped`, or the failure's kind.
+    /// When the measurements of a run of `duration` end, from its t = 0: at its end, or at its
+    /// stop.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub const fn end(self, duration: Duration) -> Duration {
         match self {
-            Self::Elapsed => ELAPSED,
-            Self::Stopped { .. } => STOPPED,
-            Self::Failed(kind) => kind,
+            Self::Elapsed => duration,
+            Self::Stopped { after } => after,
+        }
+    }
+}
+
+impl fmt::Display for RunEnding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Elapsed => f.write_str("the scenario's duration elapsed"),
+            Self::Stopped { after } => write!(
+                f,
+                "stopped at {} s: no samples after it",
+                after.as_secs_f64()
+            ),
         }
     }
 }
@@ -178,22 +192,9 @@ pub struct Recorded {
     pub provenance: Option<Provenance>,
     /// Its t = 0; `None` if it never started.
     pub start: Option<Timestamp>,
-    /// How it ended; `None` if it has not: it runs, or was killed.
-    pub ending: Option<Ended>,
-}
-
-/// How a run ended, as its `run.toml` says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Ended {
-    /// The scenario's duration elapsed.
-    Elapsed,
-    /// It was stopped first, this long after its t = 0.
-    Stopped {
-        /// When.
-        after: Duration,
-    },
-    /// It failed, with an error of this kind.
-    Failed(String),
+    /// How it ended, or the kind of the failure that ended it; `None` if it has not: it runs, or
+    /// was killed.
+    pub ending: Option<Result<RunEnding, String>>,
 }
 
 impl RunDir {
@@ -275,11 +276,11 @@ impl RunDir {
         let invalid = || OutputError::Ending(self.path.join(RUN_TOML));
         let ending = match (record.ending, record.stopped_s) {
             (None, None) => None,
-            (Some(ending), None) if ending == ELAPSED => Some(Ended::Elapsed),
-            (Some(ending), Some(after)) if ending == STOPPED => Some(Ended::Stopped {
+            (Some(ending), None) if ending == ELAPSED => Some(Ok(RunEnding::Elapsed)),
+            (Some(ending), Some(after)) if ending == STOPPED => Some(Ok(RunEnding::Stopped {
                 after: Duration::try_from_secs_f64(after).map_err(|_negative| invalid())?,
-            }),
-            (Some(ending), None) if ending != STOPPED => Some(Ended::Failed(ending)),
+            })),
+            (Some(ending), None) if ending != STOPPED => Some(Err(ending)),
             (Some(_) | None, _) => return Err(invalid()),
         };
         Ok(Recorded {
@@ -347,17 +348,20 @@ impl RunDir {
         self.write(&record)
     }
 
-    /// Records how the run ended, `ending`, in `run.toml`.
+    /// Records how the run ended in `run.toml`: `ending`, or the kind of the failure that ended it
+    /// (its stable, low-cardinality label).
     ///
     /// # Errors
     /// [`OutputError`] if `run.toml` cannot be read or written.
-    pub fn record_end(&self, ending: RunEnding) -> Result<(), OutputError> {
+    pub fn record_end(&self, ending: Result<RunEnding, &str>) -> Result<(), OutputError> {
         let mut record = self.read()?;
-        record.ending = Some(ending.as_str().to_owned());
-        record.stopped_s = match ending {
-            RunEnding::Stopped { after } => Some(after.as_secs_f64()),
-            RunEnding::Elapsed | RunEnding::Failed(_) => None,
+        let (text, stopped_s) = match ending {
+            Ok(RunEnding::Elapsed) => (ELAPSED, None),
+            Ok(RunEnding::Stopped { after }) => (STOPPED, Some(after.as_secs_f64())),
+            Err(kind) => (kind, None),
         };
+        record.ending = Some(text.to_owned());
+        record.stopped_s = stopped_s;
         self.write(&record)
     }
 
