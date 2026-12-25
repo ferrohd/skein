@@ -5,6 +5,7 @@
 //! length (header included) and a 16-bit type, both in host order, then the value, padded to 4 bytes
 //! (`include/uapi/linux/netlink.h`); `NLA_U32` values are in host order.
 
+use netlink_packet_core::Nla as _;
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 

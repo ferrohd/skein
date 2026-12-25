@@ -550,6 +550,21 @@ impl PortError {
     }
 }
 
+/// The error of an rtnetlink request: the kernel's refusal is its errno ([`PortError::Refused`]),
+/// anything else the exchange's failure ([`PortError::Rtnetlink`]).
+pub(super) fn refused(e: rtnetlink::Error) -> PortError {
+    if let rtnetlink::Error::NetlinkError(message) = &e {
+        PortError::Refused(message.to_io())
+    } else {
+        PortError::Rtnetlink(e)
+    }
+}
+
+/// Whether the kernel's refusal `error` says the interface asked about is not there (`ENODEV`).
+pub(super) fn gone(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(nix::libc::ENODEV)
+}
+
 /// What was being done with a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileAction {
