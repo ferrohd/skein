@@ -79,3 +79,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-133](0133-sim-routing-metrics.md) | Routing metrics for asserts: formation, route switches, route changes and loops from the nodes' best routes | Accepted | 2026-12-24 |
 | [ADR-134](0134-sim-link-channel-airtime-metrics.md) | Link, channel and airtime-category metrics for asserts; fragments and multicast copies in categories of their own | Accepted | 2026-12-24 |
 | [ADR-135](0135-sim-report.md) | The run's report: Markdown with each assert's plot over the run's time, and what the run ran on | Accepted | 2026-12-25 |
+| [ADR-137](0137-mesh-is-one-ip-link.md) | The mesh is one IP link: an on-link /16 over batman-adv, IP routing only between meshes | Accepted | 2026-12-25 |

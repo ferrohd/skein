@@ -29,10 +29,11 @@
   `mesh24` only (`04-networking.md` §15).
 - `mesh24` is common to every node; it carries the mesh while `mesh5` waits for its 60 s CAC after boot or after a
   radar move, and it is the only band of `uas` nodes.
-- All nodes are routers; there is no master node and no server (DFS master is a regulatory role every ground node
-  takes for itself). One dual-band Wi-Fi card per node carries both bands (ADR-037); the AsiaRF AW7916
-  (MT7916, mt76) is the provisional reference, the final card is chosen at WPR.1 (ADR-061). HaLow is not part of
-  the project.
+- Every node forwards for the mesh at L2 (batman-adv; the mesh is one IP link, ADR-137) and routes IP only at its
+  edges: its containers, NATed behind it (ADR-070 D8), and Internet traffic through a gateway (ADR-043). There is no
+  master node and no server (DFS master is a regulatory role every ground node takes for itself). One dual-band
+  Wi-Fi card per node carries both bands (ADR-037); the AsiaRF AW7916 (MT7916, mt76) is the provisional reference,
+  the final card is chosen at WPR.1 (ADR-061). HaLow is not part of the project.
 - **EUD services are node-local** (ADR-065): every node serves its own EUD on the anycast service IP
   `10.73.255.254` (RTSP video, CoT TCP, NTP, dashboard, Mumble), so a phone is configured once with the same
   addresses on every node; the address never crosses the mesh (`04-networking.md` §7).

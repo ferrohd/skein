@@ -23,7 +23,7 @@
 | ath12k | Linux driver for Qualcomm Wi-Fi 7 chips (QCN9274 family); drives the WLE7002E25 candidate; little 802.11s field history (ADR-061) |
 | AW7916 | AsiaRF MT7916 cards: AW7916-NPD (mini-PCIe; 5 GHz 3T3R, 2 spatial streams) and AW7916-AED (M.2 A/E-key 3052; 5 GHz 2T3R, third chain RX-only). 3 IPEX: ports 1–2 carry 2.4/5/6 GHz, port 3 is 5/6 GHz RX only. FCC grant has no 5250–5725 MHz (no certified DFS). Provisional reference card; the card is chosen at WPR.1 (ADR-061, ADR-067) |
 | AW7990 | AsiaRF AW7990-NPD/AED Wi-Fi 7 card (MT7990 + MT7976CN, mt76 `mt7996` driver); FCC TKZAW7990-AED includes 5260–5320 and 5500–5720 MHz with DFS reports; 8.7 W typical, 13.6 W max (~4 A at 3.3 V); 3 IPEX; firmware in linux-firmware unconfirmed; card candidate for WPR.1 (ADR-061) |
-| Babel | Distance-vector routing protocol (RFC 8966, `babeld`). Rejected for Skein (needs per-node subnets + nrlsmf for multicast); possible inter-cloud protocol beyond ~50 nodes (ADR-051) |
+| Babel | Distance-vector routing protocol (RFC 8966, `babeld`). Rejected for Skein (needs per-node prefixes or per-client host routes, plus a multicast forwarder such as nrlsmf); possible inter-cloud protocol beyond ~50 nodes (ADR-051, ADR-137) |
 | batman-adv | Linux kernel L2 mesh routing module; B.A.T.M.A.N. V is its throughput-metric algorithm. Skein carries one local patch (fast repair, ADR-038) |
 | BCF / MM8108 (historical) | Morse Micro HaLow chip and its board configuration file; referenced only by superseded ADR-004 |
 | BLOS | Beyond line of sight (e.g. via satellite/cellular) |
@@ -74,6 +74,7 @@
 | MANET | Mobile ad-hoc network |
 | MCS | Modulation and coding scheme (data rate index) |
 | MediaMTX | RTSP media server; on every node it serves `rtsp://10.73.255.254:8554/skein-<S>` to the local EUD and joins the HQ or LQ multicast group of source S (per-viewer rendition selection: HQ if the path throughput to S is ≥ 1.5 × HQ bitrate for 10 s, switch at keyframes with hysteresis; ADR-064) |
+| Mesh-under / route-over | Multi-hop forwarding below the IP link, so that the mesh is one IP link (mesh-under, as batman-adv), or in the IP layer (route-over) (RFC 6606 §3; ADR-137) |
 | `mesh24` / `mesh5` | Skein's 802.11s interfaces on 2.4 GHz (batman primary hard interface, on every node incl. `uas`) and 5 GHz (DFS channel plan, `ground` nodes only) |
 | `mesh_nolearn` | mac80211 mesh parameter (NL80211_MESHCONF_NOLEARN, upstream since Linux 5.9) that avoids HWMP multi-hop path discovery towards direct neighbours; wpa_supplicant does not set it, so `skein-radiod` runs `iw dev <if> set mesh_param mesh_nolearn 1` after join (with `mesh_fwding=0`, ADR-063) |
 | MIMIT | Ministero delle Imprese e del Made in Italy: Italian ministry responsible for radio frequency matters. Not consulted (ADR-068); see A-REG-1..4 |
@@ -87,12 +88,15 @@
 | MT7916 | MediaTek Wi-Fi 6 DBDC chip (2.4 + 5 GHz; 6 GHz capable, unused); mainline since Linux 5.18 (PCI 14c3:7906) |
 | mt76 / mt7915e | Linux driver family for MediaTek Wi-Fi; the `mt7915e` module drives MT7915 and MT7916 (firmware `mt7916_wm`/`wa`/`rom_patch`(/`eeprom`) from linux-firmware, pinned) |
 | mt7996 / mt7996e | mt76 driver (`mt7996e` module) for MediaTek Wi-Fi 7 chips incl. the MT7990 of the AW7990 candidate; one of Skein's per-driver quirk modules (ADR-063) |
+| Multi-access link | RFC 4903 §4.1 link model: multiple nodes, including zero or more routers, with any number of layer 2 devices in the middle; link-local broadcast and multicast reach every interested node, and no TTL is decremented between them. Skein's mesh is one (ADR-137) |
+| Multi-link subnet | One subnet prefix spread over several links joined by routers; RFC 4903 §4.1: "A multi-link subnet model should be avoided." (ADR-137) |
 | Multicast router port | Bridge port with `multicast_router` = 2 (permanent): receives all multicast regardless of IGMP. Not used on `usb0` (batman would request all routable multicast at every EUD node); static mdb entries instead |
 | Mumble / umurmur | Open voice chat protocol / lightweight server. iPhone client in v1: App Store app "Mumble (new)" (iOS 18+; backup "Wumble – Mumble"); Android: Mumla best-effort (ADR-065) |
 | NATO 6-pin (U-283/U, U-329/U, U-229/U) | Military audio accessory connector of AN/PRC-148/152: U-283/U-class panel receptacle on the radio/adapter accepting U-329/U (6-pin) and U-229/U (5-pin) plugs. Pinout: A ground, B speaker, C PTT (to ground), D mic; E/F non-standard (accessory power on E or F, V-HW-10). Skein's audio interface (ADR-066) |
 | Non-occupancy period | 30 min during which a channel where radar was detected must not be used; afterwards Skein returns `mesh5` to the first pair of the hashed sequence |
-| nrlsmf | NRL Simplified Multicast Forwarding daemon (RFC 6621); would be needed for multicast with Babel |
+| nrlsmf | NRL Simplified Multicast Forwarding daemon (RFC 6621, flooding-based); would be needed for multicast with Babel |
 | OGM | Originator Message: batman's periodic route advertisement, flooded mesh-wide |
+| On-link prefix | A prefix whose addresses a host reaches without a router; an IPv4 host decides it by its subnet mask (RFC 1122 §3.3.1.1). RFC 5889 §3/§4 allow one on an ad hoc interface where connectivity can be assumed. Skein's is `10.73.0.0/16` (ADR-137) |
 | OpenMANET | Open-source HaLow + 802.11s + batman-adv MANET (OpenWrt 24.10 + Go daemon `openmanetd`); analysed for Rev 2, ideas reused, no compatibility (ADR-051) |
 | ORIGDIFF | `BATADV_OGM_MAX_ORIGDIFF` (5): stock batman switches to a worse neighbour only after that many newer OGM seqnos (failover up to 5 × `orig_interval`); fast repair avoids this wait by forcing a dead neighbour's link throughput to 0 |
 | OSM | Open Standard Module (solder-down SoM form factor) |
@@ -175,6 +179,32 @@ Mesh networking
 - nrlsmf — https://github.com/USNavalResearchLaboratory/nrlsmf
 - LibreMesh — https://libremesh.org/
 - Yggdrasil — https://yggdrasil-network.github.io/
+
+IP link model (IETF, batman-adv; ADR-137)
+- RFC 4903, Multi-Link Subnet Issues (the multi-access link model, §4.1) — https://www.rfc-editor.org/rfc/rfc4903
+- RFC 5889, IP Addressing Model in Ad Hoc Networks — https://www.rfc-editor.org/rfc/rfc5889
+- RFC 6606 (mesh-under and route-over, §3) — https://www.rfc-editor.org/rfc/rfc6606
+- RFC 6621, Simplified Multicast Forwarding — https://www.rfc-editor.org/rfc/rfc6621
+- RFC 1122 (a host's on-link decision, §3.3.1.1) — https://www.rfc-editor.org/rfc/rfc1122 ; RFC 2132 (DHCP subnet mask option, §3.3) — https://www.rfc-editor.org/rfc/rfc2132
+- RFC 9119, Multicast Considerations over IEEE 802 Wireless Media — https://www.rfc-editor.org/rfc/rfc9119
+- RFC 7181 (OLSRv2), RFC 6130 (NHDP), RFC 3442 (classless static routes, DHCP option 121) — https://www.rfc-editor.org/rfc/rfc7181 , https://www.rfc-editor.org/rfc/rfc6130 , https://www.rfc-editor.org/rfc/rfc3442
+- IETF AUTOCONF working group (concluded 2012-03-06; RFC 5889 is its only RFC) — https://datatracker.ietf.org/wg/autoconf/about/
+- IETF MANET working group, minutes of August 1997 (routing as a layer 3 function) — https://www.ietf.org/ietf-ftp/ietf/manet/manet-minutes-97aug.txt
+- batman-adv kernel documentation — https://docs.kernel.org/networking/batman-adv.html
+- batman-adv FAQ, "How do I announce IP subnets using batman-adv?" — https://www.open-mesh.org/doc/batman-adv/Faq.html#how-do-i-announce-ip-subnets-using-batman-adv
+
+Prior art (L2 vs L3; ADR-137)
+- Persistent Systems, Cloud Relay architecture — https://persistentsystems.com/solutions/cloud-relay-architecture/
+- Silvus Technologies, "Introduction to MANET" — https://silvustechnologies.com/why-silvus/technology/introduction-to-manet/
+- Rajant InstaMesh — https://rajant.com/technology/instamesh
+- Doodle Labs, "Supported Networking Modes" (archived 2026-05-19; the live page needs a login) — http://web.archive.org/web/20260519125304/https://techlibrary.doodlelabs.com/supported-networking-modes
+- TrellisWare Barrage Relay — https://www.trellisware.com/advanced-capabilities/barrage-relay/
+- Freifunk Gluon v2025.1 release notes — https://github.com/freifunk-gluon/gluon/blob/main/docs/releases/v2025.1.rst ; PR #3105 — https://github.com/freifunk-gluon/gluon/pull/3105 ; issue #959 — https://github.com/freifunk-gluon/gluon/issues/959
+- l3roamd — https://github.com/freifunk-gluon/l3roamd ; mmfd — https://github.com/freifunk-gluon/mmfd
+- LibreMesh, "What is LibreMesh?" — http://libremesh.org/what-is-libremesh.html
+- AREDN release notes (4.26.1.0) — https://github.com/aredn/aredn/blob/main/RELEASE_NOTES.md ; node administration guide (LAN) — https://docs.arednmesh.org/en/latest/arednGettingStarted/node_admin.html ; "Introducing A New Network Protocol" — https://www.arednmesh.org/content/introducing-new-network-protocol (the Babel page is under Mesh networking)
+- Meridian Trellis architecture (§4, §7.2, §8.7) — https://github.com/ifHoncho/trellis-core/blob/main/docs/architecture.md
+- R. R. Price, J. A. McHuen, "Enabling Enhanced Company Operations (ECO): An Analysis of Tactical Communication Requirements and Solutions for a Marine Corps Company and Below", NPS master's thesis, September 2009 — http://hdl.handle.net/10945/4634
 
 Regulatory
 - ETSI EN 300 328 (2.4 GHz wideband) — https://www.etsi.org/deliver/etsi_en/300300_300399/300328/
