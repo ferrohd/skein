@@ -1,0 +1,1092 @@
+From ace99c742b0bcab6175253bd37d30ef1584db3b3 Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Fri, 25 Dec 2026 12:25:37 +0100
+Subject: [PATCH] Schedule each try on the medium when it starts
+
+queue_frame decides every try of a frame when hwsim hands it over, from
+the link then, and delivers it after the tail of every queue of every
+station of its medium plus all its tries and backoffs. On a cut link a
+frame takes its whole retry chain, mostly backoff, and every station of
+the medium waits behind it. In a two-node simulation with a probe of 50
+frames a second, a cut of 10 s left 13 s of such frames queued; frames
+queued once the link was back still failed or waited, and arrived 13 s
+late. With a third node on the medium, its frames on an untouched link
+arrived up to 16 s late, while the medium was busy 4 % of the time.
+
+Make the medium a sequence of tries (medium.c), each decided when it
+starts:
+- a station's access category sends its frames in order, a try at a
+  time; a frame's first try is ready when the frame before it ended,
+  each retry at the same rate after its backoff, half the contention
+  window, doubling, as before;
+- a try takes the medium for its DIFS and TXTIME, a failed one for its
+  ACK timeout too; the backoff is its station's own, so other stations
+  send meanwhile;
+- of the tries waiting for the medium, the one ready first goes first,
+  then the higher access category, then the frame queued first;
+- whether a try gets through is decided from the link when it starts.
+
+A frame alone on the medium takes and is charged the time it was before.
+medium.c never reads the clock; wmediumd passes the time, its link and
+its random draws.
+
+The frame record of each frame is now sent once its last try ended, with
+its first try's start, so it holds only what was on the air.
+
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ wmediumd/Makefile   |   2 +-
+ wmediumd/frames.h   |  21 +--
+ wmediumd/medium.c   | 338 +++++++++++++++++++++++++++++++++++++++
+ wmediumd/medium.h   | 111 +++++++++++++
+ wmediumd/wmediumd.c | 375 ++++++++++----------------------------------
+ wmediumd/wmediumd.h |  27 +++-
+ 6 files changed, 572 insertions(+), 302 deletions(-)
+ create mode 100644 wmediumd/medium.c
+ create mode 100644 wmediumd/medium.h
+
+diff --git a/wmediumd/Makefile b/wmediumd/Makefile
+index bb8700a..a647943 100644
+--- a/wmediumd/Makefile
++++ b/wmediumd/Makefile
+@@ -47,7 +47,7 @@ CFLAGS += $(shell $(PKG_CONFIG) --cflags $(NLLIBNAME))
+ 
+ CFLAGS+=-DVERSION_STR=$(VERSION_STR)
+ LDFLAGS+=-lconfig -lpthread
+-OBJECTS=wmediumd.o wserver.o config.o per.o rates.o frames.o wmediumd_dynamic.o wserver_messages.o wserver_messages_network.o
++OBJECTS=wmediumd.o wserver.o config.o per.o rates.o frames.o medium.o wmediumd_dynamic.o wserver_messages.o wserver_messages_network.o
+ 
+ all: wmediumd 
+ 
+diff --git a/wmediumd/frames.h b/wmediumd/frames.h
+index 9bb6cc3..8387b12 100644
+--- a/wmediumd/frames.h
++++ b/wmediumd/frames.h
+@@ -23,10 +23,10 @@
+ 
+ /*
+  * With -f PATH, wmediumd sends one datagram to the Unix socket PATH for
+- * each frame it queues, once it has decided the frame's attempts: when the
+- * frame starts on the medium, at which rates it was tried and how often,
+- * whether it was acknowledged, and its first bytes. A reader can account
+- * every frame's airtime by its type from them.
++ * each frame, once its last try ended: when its first try started on the
++ * medium, at which rates it was tried and how often, whether it was
++ * acknowledged, and its first bytes. A reader can account every frame's
++ * airtime by its type from them.
+  *
+  * Records are sent without waiting. A reader that falls behind loses
+  * records, and the next record of the same band says how many, up to
+@@ -42,10 +42,11 @@
+  *        0     4  magic "SKFR"
+  *        4     2  version, 2
+  *        6     2  header length: 48 + 8 n
+- *        8     8  start of the frame on the medium, CLOCK_MONOTONIC [ns]
+- *       16     4  the time the medium is busy with it, as wmediumd
+- *                 charges it: each attempt's DIFS and TXTIME, backoff,
+- *                 failed attempts' ACK timeouts [us]
++ *        8     8  start of its first try on the medium,
++ *                 CLOCK_MONOTONIC [ns]
++ *       16     4  the time wmediumd charges it: each try's DIFS and
++ *                 TXTIME, the failed tries' ACK timeouts, the retries'
++ *                 backoffs [us]
+  *       20     4  records of this frame's band (2.4 GHz or other) lost
+  *                 since the last one sent, while there was a reader
+  *       24     4  frequency [MHz]
+@@ -96,8 +97,8 @@ void frames_init(struct frames *frames);
+  * errno set. */
+ int frames_open(struct frames *frames, const char *path);
+ 
+-/* The record of a frame that starts on the medium at start (CLOCK_MONOTONIC)
+- * and keeps it busy for charge [us]. */
++/* The record of a frame whose first try started on the medium at start
++ * (CLOCK_MONOTONIC), charged charge [us]. */
+ void frames_report(struct frames *frames, const struct timespec *start,
+ 		   int charge, uint32_t freq, int flags, int signal,
+ 		   const uint8_t *transmitter, const uint8_t *data,
+diff --git a/wmediumd/medium.c b/wmediumd/medium.c
+new file mode 100644
+index 0000000..1caff2c
+--- /dev/null
++++ b/wmediumd/medium.c
+@@ -0,0 +1,338 @@
++/*
++ *	wmediumd, wireless medium simulator for mac80211_hwsim kernel module
++ *	The medium: each try of each frame, decided when it starts
++ *
++ *	This program is free software; you can redistribute it and/or
++ *	modify it under the terms of the GNU General Public License
++ *	as published by the Free Software Foundation; either version 2
++ *	of the License, or (at your option) any later version.
++ *
++ *	This program is distributed in the hope that it will be useful,
++ *	but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *	GNU General Public License for more details.
++ */
++
++#include <assert.h>
++#include <stdlib.h>
++
++#include "medium.h"
++#include "wmediumd.h"
++
++/* Each rate of a frame's table has its attempt in the frame's record. */
++static_assert(IEEE80211_TX_MAX_RATES <= FRAMES_MAX_ATTEMPTS,
++	      "a frame record holds an attempt per rate");
++
++/* TODO configure phy parameters */
++#define SLOT_TIME	9	/* [us] */
++#define SIFS		16	/* [us] */
++#define DIFS		(2 * SLOT_TIME + SIFS)
++/* An ACK: 14 bytes at 6 Mb/s. */
++#define ACK_LEN		14
++
++struct medium_busy {
++	int medium_id;
++	struct timespec until;
++};
++
++static void wqueue_init(struct wqueue *wqueue, int cw_min, int cw_max)
++{
++	INIT_LIST_HEAD(&wqueue->frames);
++	wqueue->cw_min = cw_min;
++	wqueue->cw_max = cw_max;
++}
++
++void station_init_queues(struct station *station)
++{
++	wqueue_init(&station->queues[IEEE80211_AC_BK], 15, 1023);
++	wqueue_init(&station->queues[IEEE80211_AC_BE], 15, 1023);
++	wqueue_init(&station->queues[IEEE80211_AC_VI], 7, 15);
++	wqueue_init(&station->queues[IEEE80211_AC_VO], 3, 7);
++}
++
++bool frame_rate(const struct frame *frame, int i, struct tx_rate *rate)
++{
++	if (tx_rate_decode(frame->tx_rates[i].idx, frame->tx_rate_flags[i],
++			   frame->freq, rate))
++		return true;
++
++	tx_rate_ofdm_6(frame->freq, rate);
++	return false;
++}
++
++static bool before(const struct timespec *a, const struct timespec *b)
++{
++	return a->tv_sec < b->tv_sec ||
++	       (a->tv_sec == b->tv_sec && a->tv_nsec < b->tv_nsec);
++}
++
++static struct timespec later(const struct timespec *a,
++			     const struct timespec *b)
++{
++	return before(a, b) ? *b : *a;
++}
++
++static struct timespec after_usec(const struct timespec *t, long usec)
++{
++	struct timespec r = *t;
++
++	r.tv_sec += usec / 1000000;
++	r.tv_nsec += (usec % 1000000) * 1000;
++	if (r.tv_nsec >= 1000000000) {
++		r.tv_sec++;
++		r.tv_nsec -= 1000000000;
++	}
++	return r;
++}
++
++void medium_init(struct medium *medium, struct list_head *stations)
++{
++	medium->stations = stations;
++	medium->busy = NULL;
++	medium->n_busy = 0;
++	medium->next_seq = 0;
++}
++
++void medium_free(struct medium *medium)
++{
++	free(medium->busy);
++	medium->busy = NULL;
++	medium->n_busy = 0;
++}
++
++/* Until when medium_id is busy; never busy until it has carried a try. */
++static struct timespec *busy_until(struct medium *medium, int medium_id)
++{
++	static struct timespec never;
++	size_t i;
++
++	for (i = 0; i < medium->n_busy; i++)
++		if (medium->busy[i].medium_id == medium_id)
++			return &medium->busy[i].until;
++	return &never;
++}
++
++static void occupy(struct medium *medium, int medium_id,
++		   const struct timespec *until)
++{
++	struct medium_busy *grown;
++	size_t i;
++
++	for (i = 0; i < medium->n_busy; i++) {
++		if (medium->busy[i].medium_id == medium_id) {
++			medium->busy[i].until = later(&medium->busy[i].until,
++						      until);
++			return;
++		}
++	}
++	grown = realloc(medium->busy, (medium->n_busy + 1) * sizeof(*grown));
++	if (!grown)
++		abort();
++	medium->busy = grown;
++	medium->busy[medium->n_busy++] = (struct medium_busy) {
++		.medium_id = medium_id,
++		.until = *until,
++	};
++}
++
++/* The first rate from i on with tries to make; tx_rates_count if none. */
++static int next_rate(const struct frame *frame, int i)
++{
++	for (; i < frame->tx_rates_count; i++) {
++		if (frame->tx_rates[i].idx < 0)
++			return frame->tx_rates_count;
++		if (frame->tx_rates[i].count > 0)
++			return i;
++	}
++	return frame->tx_rates_count;
++}
++
++void medium_queue(struct medium *medium, struct station *station,
++		  struct frame *frame, int ac, bool noack, bool group,
++		  const struct timespec *now)
++{
++	frame->ac = ac;
++	frame->noack = noack || group;
++	frame->group = group;
++	frame->started = false;
++	frame->ended = false;
++	frame->rate = next_rate(frame, 0);
++	frame->tries = 0;
++	frame->cw = station->queues[ac].cw_min;
++	frame->duration = 0;
++	frame->n_attempts = 0;
++	frame->seq = medium->next_seq++;
++	/* a frame behind others starts once the one before it ended, which
++	 * kept the medium busy until then */
++	frame->ready = *now;
++	list_add_tail(&frame->list, &station->queues[ac].frames);
++}
++
++/* frame's tries ended, the last one at end. */
++static void end_tries(struct frame *frame, const struct timespec *end,
++		      bool acked)
++{
++	int i;
++
++	if (acked) {
++		frame->tx_rates[frame->rate].count = frame->tries;
++		for (i = frame->rate + 1; i < frame->tx_rates_count; i++) {
++			frame->tx_rates[i].idx = -1;
++			frame->tx_rates[i].count = -1;
++		}
++		frame->flags |= HWSIM_TX_STAT_ACK;
++	}
++	frame->ended = true;
++	frame->expires = *end;
++}
++
++/* Starts the next try of frame, which station sends, at start. */
++static void start_try(struct medium *medium, const struct medium_ops *ops,
++		      struct station *station, struct frame *frame,
++		      const struct timespec *start)
++{
++	struct tx_rate rate, ack_rate;
++	struct timespec end;
++	double error_prob = 1.0, choice;
++	int signal = frame->signal;
++	int txtime, air, backoff;
++	bool known, acked;
++
++	if (!frame->started) {
++		frame->started = true;
++		frame->start = *start;
++		if (ops->draw_once)
++			frame->choice = ops->draw(ops->ctx);
++	}
++	if (frame->rate >= frame->tx_rates_count) {
++		/* no rate to try: it ends without the air */
++		end_tries(frame, start, false);
++		return;
++	}
++
++	known = frame_rate(frame, frame->rate, &rate);
++	ops->link(ops->ctx, frame, &rate, &error_prob, &signal);
++	if (!known)
++		error_prob = 1.0;
++	frame->signal = signal;
++	txtime = tx_rate_duration(&rate, frame->data_len, frame->freq);
++
++	/* each rate's attempt, from its first try */
++	if (frame->tries == 0)
++		frame->attempts[frame->n_attempts++] = (struct frame_attempt) {
++			.idx = frame->tx_rates[frame->rate].idx,
++			.flags = frame->tx_rate_flags[frame->rate],
++			.txtime = txtime,
++		};
++	frame->attempts[frame->n_attempts - 1].tries++;
++	frame->tries++;
++
++	choice = ops->draw_once ? frame->choice : ops->draw(ops->ctx);
++	acked = frame->group || choice > error_prob;
++	air = DIFS + txtime;
++	if (!acked && !frame->noack) {
++		tx_rate_ofdm_6(frame->freq, &ack_rate);
++		air += tx_rate_duration(&ack_rate, ACK_LEN, frame->freq) +
++			SIFS;
++	}
++	frame->duration += air;
++	end = after_usec(start, air);
++	occupy(medium, station->medium_id, &end);
++
++	if (acked || frame->noack) {
++		end_tries(frame, &end, acked);
++		return;
++	}
++	if (frame->tries >= frame->tx_rates[frame->rate].count) {
++		frame->rate = next_rate(frame, frame->rate + 1);
++		frame->tries = 0;
++	}
++	if (frame->rate >= frame->tx_rates_count) {
++		end_tries(frame, &end, false);
++		return;
++	}
++	backoff = 0;
++	if (frame->tries > 0) {
++		backoff = (frame->cw * SLOT_TIME) / 2;
++		frame->cw = (frame->cw << 1) + 1;
++		if (frame->cw > station->queues[frame->ac].cw_max)
++			frame->cw = station->queues[frame->ac].cw_max;
++	}
++	frame->duration += backoff;
++	frame->ready = after_usec(&end, backoff);
++}
++
++/*
++ * Whether event a, a frame to end or a try to start at ta, comes before
++ * event b at tb: the earlier first; at one time, ends first, then the try
++ * ready first, then the higher access category, then the frame queued
++ * first.
++ */
++static bool comes_before(const struct timespec *ta, const struct frame *a,
++			 const struct timespec *tb, const struct frame *b)
++{
++	if (before(ta, tb) || before(tb, ta))
++		return before(ta, tb);
++	if (a->ended != b->ended)
++		return a->ended;
++	if (!a->ended && (before(&a->ready, &b->ready) ||
++			  before(&b->ready, &a->ready)))
++		return before(&a->ready, &b->ready);
++	if (a->ac != b->ac)
++		return a->ac < b->ac;
++	return a->seq < b->seq;
++}
++
++/* The next thing due: a frame to end, or a try to start; false: none. */
++static bool next_event(struct medium *medium, struct station **station,
++		       struct frame **frame, struct timespec *at)
++{
++	struct station *sta;
++	struct frame *head;
++	struct timespec t;
++	bool found = false;
++	int ac;
++
++	list_for_each_entry(sta, medium->stations, list) {
++		for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
++			head = list_first_entry_or_null(&sta->queues[ac].frames,
++							struct frame, list);
++			if (!head)
++				continue;
++			t = head->ended ? head->expires :
++				later(&head->ready,
++				      busy_until(medium, sta->medium_id));
++			if (found && !comes_before(&t, head, at, *frame))
++				continue;
++			found = true;
++			*at = t;
++			*station = sta;
++			*frame = head;
++		}
++	}
++	return found;
++}
++
++bool medium_run(struct medium *medium, const struct medium_ops *ops,
++		const struct timespec *now, struct timespec *next)
++{
++	struct station *station;
++	struct frame *frame;
++	struct timespec at;
++
++	while (next_event(medium, &station, &frame, &at)) {
++		if (before(now, &at)) {
++			*next = at;
++			return true;
++		}
++		if (!frame->ended) {
++			start_try(medium, ops, station, frame, &at);
++			continue;
++		}
++		/* the frame behind it is ready now: the medium was busy with
++		 * this one until its end */
++		list_del(&frame->list);
++		ops->done(ops->ctx, frame);
++	}
++	return false;
++}
+diff --git a/wmediumd/medium.h b/wmediumd/medium.h
+new file mode 100644
+index 0000000..772e9fb
+--- /dev/null
++++ b/wmediumd/medium.h
+@@ -0,0 +1,111 @@
++/*
++ *	wmediumd, wireless medium simulator for mac80211_hwsim kernel module
++ *	The medium: each try of each frame, decided when it starts
++ *
++ *	This program is free software; you can redistribute it and/or
++ *	modify it under the terms of the GNU General Public License
++ *	as published by the Free Software Foundation; either version 2
++ *	of the License, or (at your option) any later version.
++ *
++ *	This program is distributed in the hope that it will be useful,
++ *	but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *	GNU General Public License for more details.
++ */
++
++#ifndef WMEDIUMD_MEDIUM_H_
++#define WMEDIUMD_MEDIUM_H_
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <time.h>
++
++#include "list.h"
++
++struct frame;
++struct station;
++struct tx_rate;
++
++/*
++ * A medium, the stations of one medium_id, carries one try at a time.
++ *
++ * Each access category of a station sends its frames in order, a try at
++ * a time. A frame's first try is ready when the frame before it ended,
++ * or when it was queued; each retry at the same rate once its backoff,
++ * half the contention window, has passed since the try before it ended,
++ * the window doubling up to the queue's cw_max. A retry at the next rate
++ * of the rate table has no backoff. The backoff is the station's own:
++ * the medium carries other stations' tries meanwhile.
++ *
++ * A try takes the medium for its DIFS and TXTIME, and a failed one for
++ * its ACK timeout too. Of the tries ready while the medium is busy, the
++ * one ready first goes first once it is free; at the same time, the higher
++ * access category, then the frame queued first.
++ *
++ * Whether a try gets through is decided when it starts, from the link
++ * then: a frame queued while a link is cut gets through if the link is
++ * back by its try. A frame mac80211 sends without an ACK, or to a group,
++ * goes out once; a group addressed one counts as acknowledged, and each
++ * receiver gets it or not at delivery.
++ *
++ * Time is a parameter: the medium never reads the clock.
++ */
++
++/* The medium's state that isn't in its stations' queues. */
++struct medium {
++	/* The stations, struct station by their list. */
++	struct list_head *stations;
++	/* Until when each medium_id is busy with a try. */
++	struct medium_busy *busy;
++	size_t n_busy;
++	/* The queue order of the next frame. */
++	unsigned long long next_seq;
++};
++
++/* What the medium asks of wmediumd. */
++struct medium_ops {
++	void *ctx;
++	/* A try of frame at rate, starting now: the probability that it
++	 * is lost, and the signal at its receiver [dBm]. */
++	void (*link)(void *ctx, struct frame *frame,
++		     const struct tx_rate *rate, double *error_prob,
++		     int *signal);
++	/* A uniform draw from [0, 1). */
++	double (*draw)(void *ctx);
++	/* One draw for all the tries of a frame (a fixed error
++	 * probability), instead of one each. */
++	bool draw_once;
++	/* frame's last try ended, at frame->expires: frame is off its
++	 * queue, and done() owns it. */
++	void (*done)(void *ctx, struct frame *frame);
++};
++
++/* A medium of the stations of the list stations, holding no frame. */
++void medium_init(struct medium *medium, struct list_head *stations);
++
++/* Frees what medium holds beside its stations' queues. */
++void medium_free(struct medium *medium);
++
++/*
++ * Queues frame, which station sends, in its access category ac at now:
++ * noack, it goes out once; group, to a group (noack too).
++ */
++void medium_queue(struct medium *medium, struct station *station,
++		  struct frame *frame, int ac, bool noack, bool group,
++		  const struct timespec *now);
++
++/*
++ * Ends every frame whose last try ended by now, and starts every try due
++ * by now, each at its own time, in time order. Returns whether a frame is
++ * queued; if so, next is the next time something is due, after now.
++ */
++bool medium_run(struct medium *medium, const struct medium_ops *ops,
++		const struct timespec *now, struct timespec *next);
++
++/*
++ * The rate of attempt i of frame. A rate the model doesn't know is taken
++ * as 6 Mb/s for its airtime and always lost (returns false).
++ */
++bool frame_rate(const struct frame *frame, int i, struct tx_rate *rate);
++
++#endif /* WMEDIUMD_MEDIUM_H_ */
+diff --git a/wmediumd/wmediumd.c b/wmediumd/wmediumd.c
+index ff199df..bd85cec 100644
+--- a/wmediumd/wmediumd.c
++++ b/wmediumd/wmediumd.c
+@@ -52,20 +52,6 @@ void* out_buf;
+ char in_buf[PAGE_SIZE];
+ static bool is_ap = true;
+ 
+-/*
+- * The rate of attempt i of a frame. A rate the model doesn't know is
+- * taken as 6 Mb/s for its airtime and always lost (returns false).
+- */
+-static bool frame_rate(const struct frame *frame, int i, struct tx_rate *rate)
+-{
+-	if (tx_rate_decode(frame->tx_rates[i].idx, frame->tx_rate_flags[i],
+-			   frame->freq, rate))
+-		return true;
+-
+-	tx_rate_ofdm_6(frame->freq, rate);
+-	return false;
+-}
+-
+ int w_logf(struct wmediumd *ctx, u8 level, const char *format, ...)
+ {
+ 	va_list(args);
+@@ -86,36 +72,12 @@ int w_flogf(struct wmediumd *ctx, u8 level, FILE *stream, const char *format, ..
+ 	return -1;
+ }
+ 
+-static void wqueue_init(struct wqueue *wqueue, int cw_min, int cw_max)
+-{
+-	INIT_LIST_HEAD(&wqueue->frames);
+-	wqueue->cw_min = cw_min;
+-	wqueue->cw_max = cw_max;
+-}
+-
+-void station_init_queues(struct station *station)
+-{
+-	wqueue_init(&station->queues[IEEE80211_AC_BK], 15, 1023);
+-	wqueue_init(&station->queues[IEEE80211_AC_BE], 15, 1023);
+-	wqueue_init(&station->queues[IEEE80211_AC_VI], 7, 15);
+-	wqueue_init(&station->queues[IEEE80211_AC_VO], 3, 7);
+-}
+-
+ bool timespec_before(struct timespec *t1, struct timespec *t2)
+ {
+ 	return t1->tv_sec < t2->tv_sec ||
+ 	       (t1->tv_sec == t2->tv_sec && t1->tv_nsec < t2->tv_nsec);
+ }
+ 
+-void timespec_add_usec(struct timespec *t, int usec)
+-{
+-	t->tv_nsec += usec * 1000;
+-	if (t->tv_nsec >= 1000000000) {
+-		t->tv_sec++;
+-		t->tv_nsec -= 1000000000;
+-	}
+-}
+-
+ // a - b = c
+ static int timespec_sub(struct timespec *a, struct timespec *b,
+ 			struct timespec *c)
+@@ -132,42 +94,6 @@ static int timespec_sub(struct timespec *a, struct timespec *b,
+ 	return 0;
+ }
+ 
+-void rearm_timer(struct wmediumd *ctx)
+-{
+-	struct timespec min_expires;
+-	struct itimerspec expires;
+-	struct station *station;
+-	struct frame *frame;
+-	int i;
+-
+-	bool set_min_expires = false;
+-
+-	/*
+-	 * Iterate over all the interfaces to find the next frame that
+-	 * will be delivered, and set the timerfd accordingly.
+-	 */
+-	list_for_each_entry(station, &ctx->stations, list) {
+-		for (i = 0; i < IEEE80211_NUM_ACS; i++) {
+-			frame = list_first_entry_or_null(&station->queues[i].frames,
+-							 struct frame, list);
+-
+-			if (frame && (!set_min_expires ||
+-				      timespec_before(&frame->expires,
+-						      &min_expires))) {
+-				set_min_expires = true;
+-				min_expires = frame->expires;
+-			}
+-		}
+-	}
+-
+-	if (set_min_expires) {
+-		memset(&expires, 0, sizeof(expires));
+-		expires.it_value = min_expires;
+-		timerfd_settime(ctx->timerfd, TFD_TIMER_ABSTIME, &expires,
+-				NULL);
+-	}
+-}
+-
+ static inline bool frame_has_a4(struct frame *frame)
+ {
+ 	struct ieee80211_hdr *hdr = (void *)frame->data;
+@@ -572,182 +498,99 @@ void detect_mediums(struct wmediumd *ctx, struct station *src, struct station *d
+         dest-> medium_id = medium_id;
+     }
+ }
++static void deliver_frame(struct wmediumd *ctx, struct frame *frame);
++
++/* A try of frame at rate, now: its error probability and its signal. */
++static void medium_link(void *data, struct frame *frame,
++			const struct tx_rate *rate, double *error_prob,
++			int *signal)
++{
++	struct wmediumd *ctx = data;
++	struct station *deststa = frame->receiver;
++	int snr = SNR_DEFAULT;
++
++	if (deststa) {
++		snr = ctx->get_link_snr(ctx, frame->sender, deststa) -
++			get_signal_offset_by_interference(ctx,
++				frame->sender->index, deststa->index);
++		snr += ctx->get_fading_signal(ctx);
++	}
++	*signal = snr + NOISE_LEVEL;
++	*error_prob = ctx->get_error_prob(ctx, snr, rate, frame->freq,
++					  frame->data_len, frame->sender,
++					  deststa);
++}
++
++static double medium_draw(void *data)
++{
++	return drand48();
++}
++
++/* frame's tries ended: its record, its delivery and its tx status. */
++static void medium_done(void *data, struct frame *frame)
++{
++	struct wmediumd *ctx = data;
++
++	frames_report(&ctx->frames, &frame->start, frame->duration,
++		      frame->freq, frame->flags, frame->signal,
++		      frame->sender->addr, frame->data, frame->data_len,
++		      frame->attempts, frame->n_attempts);
++	deliver_frame(ctx, frame);
++}
++
++/* Runs the medium until now, and sets the timer to when it is next due. */
++static void run_medium(struct wmediumd *ctx)
++{
++	struct medium_ops ops = {
++		.ctx = ctx,
++		.link = medium_link,
++		.draw = medium_draw,
++		.draw_once = use_fixed_random_value(ctx),
++		.done = medium_done,
++	};
++	struct timespec now, next;
++	struct itimerspec expires;
++
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	if (medium_run(&ctx->medium, &ops, &now, &next)) {
++		memset(&expires, 0, sizeof(expires));
++		expires.it_value = next;
++		timerfd_settime(ctx->timerfd, TFD_TIMER_ABSTIME, &expires,
++				NULL);
++	}
++}
++
+ void queue_frame(struct wmediumd *ctx, struct station *station,
+ 		 struct frame *frame)
+ {
+ 	struct ieee80211_hdr *hdr = (void *)frame->data;
+ 	u8 *dest = hdr->addr1;
+-	struct timespec now, target;
+-	struct wqueue *queue;
+-	struct frame *tail;
+-	struct station *tmpsta, *deststa;
+-	int send_time;
+-	int cw;
+-	double error_prob;
+-	bool is_acked = false;
+-	bool noack = false;
+-	int i, j;
+-	struct tx_rate rate, ack_rate;
+-	int duration;
+-	int ac;
+-
+-	/* TODO configure phy parameters */
+-	int slot_time = 9;
+-	int sifs = 16;
+-	int difs = 2 * slot_time + sifs;
+-
+-	int retries = 0;
+-	struct frame_attempt attempts[FRAMES_MAX_ATTEMPTS];
+-	int n_attempts = 0;
+-	int tries;
++	struct timespec now;
++	bool group = is_multicast_ether_addr(dest);
+ 
+ 	clock_gettime(CLOCK_MONOTONIC, &now);
+ 
+-	/* an ACK (14 bytes) at 6 Mb/s; only a failed attempt pays its time */
+-	tx_rate_ofdm_6(frame->freq, &ack_rate);
+-	int ack_time_usec = tx_rate_duration(&ack_rate, 14, frame->freq) + sifs;
+-
+-	/*
+-	 * To determine a frame's expiration time, we compute the
+-	 * number of retries we might have to make due to radio conditions
+-	 * or contention, and add backoff time accordingly.  To that, we
+-	 * add the expiration time of the previous frame in the queue.
+-	 */
+-
+-	ac = frame_select_queue_80211(frame);
+-	queue = &station->queues[ac];
+-
+-	/* try to "send" this frame at each of the rates in the rateset */
+-	send_time = 0;
+-	cw = queue->cw_min;
+-
+-	int snr = SNR_DEFAULT;
+-
+-	if (is_multicast_ether_addr(dest)) {
+-		deststa = NULL;
+-	} else {
+-		deststa = get_station_by_addr(ctx, dest);
+-		if (deststa) {
+-            w_logf(ctx, LOG_DEBUG, "Packet from " MAC_FMT "(%d|%s) to " MAC_FMT "(%d|%s)\n",
+-                   MAC_ARGS(station->addr), station->index, station->isap ? "AP" : "Sta",
+-                   MAC_ARGS(deststa->addr), deststa->index, deststa->isap ? "AP" : "Sta");
+-            detect_mediums(ctx,station,deststa);
+-			snr = ctx->get_link_snr(ctx, station, deststa) -
+-				get_signal_offset_by_interference(ctx,
+-					station->index, deststa->index);
+-			snr += ctx->get_fading_signal(ctx);
+-		}
++	frame->receiver = group ? NULL : get_station_by_addr(ctx, dest);
++	if (frame->receiver) {
++		w_logf(ctx, LOG_DEBUG, "Packet from " MAC_FMT "(%d|%s) to " MAC_FMT "(%d|%s)\n",
++		       MAC_ARGS(station->addr), station->index,
++		       station->isap ? "AP" : "Sta",
++		       MAC_ARGS(frame->receiver->addr), frame->receiver->index,
++		       frame->receiver->isap ? "AP" : "Sta");
++		detect_mediums(ctx, station, frame->receiver);
+ 	}
+-	frame->signal = snr + NOISE_LEVEL;
++	/* until its first try, which a frame without a rate never makes */
++	frame->signal = SNR_DEFAULT + NOISE_LEVEL;
+ 
+ 	/*
+ 	 * A frame mac80211 sends without an ACK goes out once. A group
+ 	 * addressed one is lost or not per receiver, at delivery; any other
+ 	 * frame, management frames included, follows the link.
+ 	 */
+-	noack = (frame->flags & HWSIM_TX_CTL_NO_ACK) ||
+-		is_multicast_ether_addr(dest);
+-	double choice = -3.14;
+-
+-	if (use_fixed_random_value(ctx))
+-		choice = drand48();
+-
+-	for (i = 0; i < frame->tx_rates_count && !is_acked && !(noack && i > 0);
+-	     i++) {
+-
+-		/* no more rates in MRR */
+-		if (frame->tx_rates[i].idx < 0)
+-			break;
+-
+-		error_prob = frame_rate(frame, i, &rate) ?
+-			ctx->get_error_prob(ctx, snr, &rate, frame->freq,
+-					    frame->data_len, station, deststa) :
+-			1.0;
+-		duration = tx_rate_duration(&rate, frame->data_len, frame->freq);
+-		if (n_attempts < FRAMES_MAX_ATTEMPTS)
+-			attempts[n_attempts] = (struct frame_attempt) {
+-				.idx = frame->tx_rates[i].idx,
+-				.flags = frame->tx_rate_flags[i],
+-				.txtime = duration,
+-			};
+-		for (j = 0; j < frame->tx_rates[i].count; j++) {
+-			send_time += difs + duration;
+-
+-			retries++;
+-
+-			/* skip ack/backoff/retries for noack frames */
+-			if (noack) {
+-				if (!use_fixed_random_value(ctx))
+-					choice = drand48();
+-				is_acked = is_multicast_ether_addr(dest) ||
+-					   choice > error_prob;
+-				break;
+-			}
+-
+-			/* TODO TXOPs */
+-
+-			/* backoff */
+-			if (j > 0) {
+-				send_time += (cw * slot_time) / 2;
+-				cw = (cw << 1) + 1;
+-				if (cw > queue->cw_max)
+-					cw = queue->cw_max;
+-			}
+-			if (!use_fixed_random_value(ctx))
+-				choice = drand48();
+-			if (choice > error_prob) {
+-				is_acked = true;
+-				break;
+-			}
+-			send_time += ack_time_usec;
+-		}
+-		/* the tries at this rate: all, or up to the one that ended
+-		 * the frame */
+-		tries = j < frame->tx_rates[i].count ? j + 1 : j;
+-		if (tries > 0 && n_attempts < FRAMES_MAX_ATTEMPTS)
+-			attempts[n_attempts++].tries = tries;
+-	}
+-	if (is_acked) {
+-		frame->tx_rates[i-1].count = j + 1;
+-		for (; i < frame->tx_rates_count; i++) {
+-			frame->tx_rates[i].idx = -1;
+-			frame->tx_rates[i].count = -1;
+-		}
+-		frame->flags |= HWSIM_TX_STAT_ACK;
+-	}
+-
+-	/*
+-	 * delivery time starts after any equal or higher prio frame
+-	 * (or now, if none).
+-	 */
+-	target = now;
+-    w_logf(ctx, LOG_DEBUG, "Sta " MAC_FMT " medium is #%d\n", MAC_ARGS(station->addr), station->medium_id);
+-    list_for_each_entry(tmpsta, &ctx->stations, list) {
+-        if (station->medium_id == tmpsta->medium_id) {
+-            w_logf(ctx, LOG_DEBUG, "Sta " MAC_FMT " medium is also #%d\n", MAC_ARGS(tmpsta->addr),
+-                   tmpsta->medium_id);
+-            for (i = 0; i <= ac; i++) {
+-                tail = list_last_entry_or_null(&tmpsta->queues[i].frames,
+-                                               struct frame, list);
+-                if (tail && timespec_before(&target, &tail->expires))
+-                    target = tail->expires;
+-            }
+-        } else {
+-            w_logf(ctx, LOG_DEBUG, "Sta " MAC_FMT " medium is not #%d, it is #%d\n", MAC_ARGS(tmpsta->addr),
+-                   station->medium_id, tmpsta->medium_id);
+-        }
+-    }
+-
+-	frames_report(&ctx->frames, &target, send_time, frame->freq,
+-		      frame->flags, frame->signal, station->addr, frame->data,
+-		      frame->data_len, attempts, n_attempts);
+-
+-	timespec_add_usec(&target, send_time);
+-
+-	frame->duration = send_time;
+-	frame->expires = target;
+-	list_add_tail(&frame->list, &queue->frames);
+-	rearm_timer(ctx);
++	medium_queue(&ctx->medium, station, frame,
++		     frame_select_queue_80211(frame),
++		     frame->flags & HWSIM_TX_CTL_NO_ACK, group, &now);
++	run_medium(ctx);
+ }
+ 
+ /*
+@@ -883,7 +726,7 @@ out:
+ 	return ret;
+ }
+ 
+-void deliver_frame(struct wmediumd *ctx, struct frame *frame)
++static void deliver_frame(struct wmediumd *ctx, struct frame *frame)
+ {
+ 	struct ieee80211_hdr *hdr = (void *) frame->data;
+ 	struct station *station;
+@@ -970,61 +813,14 @@ void deliver_frame(struct wmediumd *ctx, struct frame *frame)
+ 	free(frame);
+ }
+ 
+-void deliver_expired_frames_queue(struct wmediumd *ctx,
+-				  struct list_head *queue,
+-				  struct timespec *now)
+-{
+-	struct frame *frame, *tmp;
+-
+-	list_for_each_entry_safe(frame, tmp, queue, list) {
+-		if (timespec_before(&frame->expires, now)) {
+-			list_del(&frame->list);
+-			deliver_frame(ctx, frame);
+-		} else {
+-			break;
+-		}
+-	}
+-}
+-
+-void deliver_expired_frames(struct wmediumd *ctx)
++/* The interference between stations, from what each sent in the last 10 ms. */
++static void update_interference(struct wmediumd *ctx)
+ {
+ 	struct timespec now, _diff;
+-	struct station *station;
+-	struct list_head *l,*rand_it,*rand_start;
+-    int i, j, duration;
+-    int sta1_medium_id;
++	int i, j, duration;
++	int sta1_medium_id;
+ 
+ 	clock_gettime(CLOCK_MONOTONIC, &now);
+-	
+-	int rand_start_cnt = rand() % ctx->num_stas;
+-	
+-	// Find the randomized starting point in the list
+-	rand_start = &ctx->stations;
+-	for (i = 0; i < rand_start_cnt; i++) {
+-		rand_start = rand_start->next;
+-	}
+-
+-	list_for_each(rand_it, rand_start) {
+-		//skip if we iterate over head
+-		if(rand_it == &ctx->stations)
+-			continue;
+-		station = list_entry(rand_it, struct station, list);
+-		int q_ct[IEEE80211_NUM_ACS] = {};
+-		for (i = 0; i < IEEE80211_NUM_ACS; i++) {
+-			list_for_each(l, &station->queues[i].frames) {
+-				q_ct[i]++;
+-			}
+-		}
+-		w_logf(ctx, LOG_DEBUG, "[" TIME_FMT "] Station " MAC_FMT
+-					   " BK %d BE %d VI %d VO %d\n",
+-			   TIME_ARGS(&now), MAC_ARGS(station->addr),
+-			   q_ct[IEEE80211_AC_BK], q_ct[IEEE80211_AC_BE],
+-			   q_ct[IEEE80211_AC_VI], q_ct[IEEE80211_AC_VO]);
+-
+-		for (i = 0; i < IEEE80211_NUM_ACS; i++)
+-			deliver_expired_frames_queue(ctx, &station->queues[i].frames, &now);
+-	}
+-	w_logf(ctx, LOG_DEBUG, "\n\n");
+ 
+ 	if (!ctx->intf)
+ 		return;
+@@ -1525,8 +1321,8 @@ static void timer_cb(int fd, short what, void *data)
+ 	pthread_rwlock_rdlock(&snr_lock);
+ 	read(fd, &u, sizeof(u));
+ 	ctx->move_stations(ctx);
+-	deliver_expired_frames(ctx);
+-	rearm_timer(ctx);
++	run_medium(ctx);
++	update_interference(ctx);
+ 	pthread_rwlock_unlock(&snr_lock);
+ }
+ 
+@@ -1642,6 +1438,7 @@ int main(int argc, char *argv[])
+ 		w_logf(&ctx, LOG_NOTICE, "Input configuration file: %s\n", config_file);
+ 	}
+ 	INIT_LIST_HEAD(&ctx.stations);
++	medium_init(&ctx.medium, &ctx.stations);
+ 	if (load_config(&ctx, config_file, per_file, full_dynamic))
+ 		return EXIT_FAILURE;
+ 
+diff --git a/wmediumd/wmediumd.h b/wmediumd/wmediumd.h
+index e89ac47..c868192 100644
+--- a/wmediumd/wmediumd.h
++++ b/wmediumd/wmediumd.h
+@@ -137,6 +137,7 @@ enum {
+ #include "ieee80211.h"
+ #include "rates.h"
+ #include "frames.h"
++#include "medium.h"
+ 
+ typedef uint8_t u8;
+ typedef uint32_t u32;
+@@ -235,6 +236,7 @@ struct wmediumd {
+ 	unsigned short pmsr_xsubi[3];	/* private erand48 state */
+ 
+ 	struct frames frames;		/* -f: a record of each frame */
++	struct medium medium;		/* the tries on the air (medium.c) */
+ };
+ 
+ struct hwsim_tx_rate {
+@@ -250,18 +252,39 @@ struct hwsim_tx_rate_flag {
+ 
+ struct frame {
+ 	struct list_head list;		/* frame queue list */
+-	struct timespec expires;	/* frame delivery (absolute) */
++	struct timespec expires;	/* the end of its last try (absolute) */
+ 	bool acked;
+ 	u64 cookie;
+ 	u32 freq;
+ 	int flags;
+-	int signal;
++	int signal;			/* at its receiver, on its last try */
++	/* the time the medium charges it: each try's DIFS and TXTIME, the
++	 * failed tries' ACK timeouts, the retries' backoffs [us] */
+ 	int duration;
+ 	int tx_rates_count;
+ 	struct station *sender;
++	/* its receiver; NULL for a group, or a station of no configuration */
++	struct station *receiver;
+ 	struct hwsim_tx_rate tx_rates[IEEE80211_TX_MAX_RATES];
+ 	/* the flags of each rate; none from a kernel without the attribute */
+ 	uint16_t tx_rate_flags[IEEE80211_TX_MAX_RATES];
++
++	/* Its tries on the medium (medium.c) */
++	int ac;				/* its access category */
++	bool noack;			/* it goes out once */
++	bool group;			/* to a group: it goes out once, acked */
++	bool started;			/* its first try started, at start */
++	bool ended;			/* its last try started; ends at expires */
++	int rate;			/* the rate of its next try */
++	int tries;			/* the tries so far at that rate */
++	int cw;				/* the window of its next backoff */
++	double choice;			/* its one draw, with draw_once */
++	unsigned long long seq;		/* its queue order */
++	struct timespec ready;		/* its next try is ready */
++	struct timespec start;		/* its first try started */
++	int n_attempts;			/* the rates tried so far */
++	struct frame_attempt attempts[FRAMES_MAX_ATTEMPTS];
++
+ 	size_t data_len;
+ 	u8 data[0];			/* frame contents */
+ };
+-- 
+2.56.1
+

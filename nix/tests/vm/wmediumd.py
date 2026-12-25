@@ -66,9 +66,11 @@ BEST_RATES = {
 
 # E's addresses on D -> E's two links; mesh5's iperf3 server listens on a port of its own.
 MESH24_E, MESH5_E, MESH5_PORT = "198.51.100.2", "203.0.113.2", 5202
-# How much a busy mesh5 may lengthen mesh24's round trip. Measured 2026-12-20: 0.70 -> 45 ms in one medium, 0.65 ->
-# 0.53 ms in one medium per band; the bounds leave room on both sides.
-SLOWED, UNCHANGED = 10, 2
+# How much a busy mesh5 may lengthen mesh24's round trip. Measured 2026-12-25 with patch 0008, where a frame waits for
+# the try on the air (ADR-136): 0.70-0.81 -> 3.97-4.05 ms in one medium (5.0-5.8x, four runs), 0.65-0.92 ->
+# 0.57-0.68 ms in one medium per band (three runs); the bounds leave room on both sides. Before patch 0008 a frame
+# waited for every frame queued on its medium: 0.70 -> 45 ms (2026-12-20).
+SLOWED, UNCHANGED = 3, 2
 
 
 def ns_prefix(ns: str | None) -> str:
