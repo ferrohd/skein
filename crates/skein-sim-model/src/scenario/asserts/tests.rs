@@ -3,6 +3,7 @@
 
 //! Tests of asserts in scenario texts: thresholds, names, and the check against the scenario.
 
+use rstest::rstest;
 use skein_common::name::assert_text_forms;
 
 use super::check::Selector;
@@ -70,125 +71,132 @@ fn a_route_switch_follows_the_events_that_take_a_link_or_a_node_off_routes() {
     }
 }
 
-#[test]
-fn a_threshold_reads_as_k6_writes_it_and_prints_back_in_one_form() {
-    for (text, printed) in [
-        ("p(95) < 1.5", "p(95) < 1.5"),
-        ("p(95)<1.5", "p(95) < 1.5"),
-        ("  max <= 3 ", "max <= 3"),
-        ("rate >= 0.99", "rate >= 0.99"),
-        ("avg > 2", "avg > 2"),
-        ("min >= -1e-3", "min >= -0.001"),
-        ("med == 0", "med == 0"),
-        ("count == 12", "count == 12"),
-        ("p(99.9) < 1", "p(99.9) < 1"),
-        ("p(0.5) < 1", "p(0.5) < 1"),
-        ("p( 50 ) < 1", "p(50) < 1"),
-        ("p(100) <= 30", "p(100) <= 30"),
-        ("p(95.250) < 1", "p(95.25) < 1"),
-    ] {
-        let threshold: Threshold = text.parse().unwrap_or_else(|e| panic!("{text:?}: {e}"));
-        assert_eq!(threshold.to_string(), printed, "{text:?}");
-        assert_eq!(printed.parse::<Threshold>(), Ok(threshold), "{printed:?}");
-    }
+#[rstest]
+#[case::as_printed("p(95) < 1.5", "p(95) < 1.5")]
+#[case::without_spaces("p(95)<1.5", "p(95) < 1.5")]
+#[case::with_spaces_around("  max <= 3 ", "max <= 3")]
+#[case::a_rate("rate >= 0.99", "rate >= 0.99")]
+#[case::a_mean("avg > 2", "avg > 2")]
+#[case::an_exponent("min >= -1e-3", "min >= -0.001")]
+#[case::a_median("med == 0", "med == 0")]
+#[case::a_count("count == 12", "count == 12")]
+#[case::a_fractional_percentile("p(99.9) < 1", "p(99.9) < 1")]
+#[case::a_percentile_below_1("p(0.5) < 1", "p(0.5) < 1")]
+#[case::spaces_in_a_percentile("p( 50 ) < 1", "p(50) < 1")]
+#[case::the_highest_percentile("p(100) <= 30", "p(100) <= 30")]
+#[case::a_trailing_zero_in_a_percentile("p(95.250) < 1", "p(95.25) < 1")]
+fn a_threshold_reads_as_k6_writes_it_and_prints_back_in_one_form(
+    #[case] text: &str,
+    #[case] printed: &str,
+) {
+    let threshold: Threshold = text.parse().unwrap_or_else(|e| panic!("{text:?}: {e}"));
+    assert_eq!(threshold.to_string(), printed);
+    assert_eq!(printed.parse::<Threshold>(), Ok(threshold), "printed");
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::no_comparison("p(95)")]
+#[case::no_aggregation("< 1")]
+#[case::no_operator("p(95) 1.5")]
+#[case::an_operator_backwards("p(95) =< 1")]
+#[case::a_single_equals_sign("p(95) = 1")]
+#[case::not_equal("p(95) != 1")]
+#[case::not_equal_as_in_sql("p(95) <> 1")]
+#[case::no_bound("p(95) < ")]
+#[case::a_bound_in_words("p(95) < one")]
+#[case::an_infinite_bound("p(95) < inf")]
+#[case::a_bound_that_is_not_a_number("p(95) < NaN")]
+#[case::p0("p(0) < 1")]
+#[case::just_above_p100("p(100.001) < 1")]
+#[case::above_p100("p(101) < 1")]
+#[case::a_negative_percentile("p(-5) < 1")]
+#[case::a_percentile_finer_than_a_thousandth("p(95.1234) < 1")]
+#[case::a_percentile_without_its_integer_part("p(.5) < 1")]
+#[case::a_percentile_with_a_trailing_point("p(5.) < 1")]
+#[case::a_percentile_with_an_exponent("p(1e1) < 1")]
+#[case::a_percentile_without_parentheses("p95 < 1")]
+#[case::another_name_for_the_mean("mean < 1")]
+#[case::a_capitalised_aggregation("AVG < 1")]
+#[case::two_comparisons("avg < 1 < 2")]
+fn a_threshold_of_another_form_is_refused(#[case] text: &str) {
+    assert!(text.parse::<Threshold>().is_err());
+}
+
+#[rstest]
+#[case::below_a_strict_bound("max < 3", 2.999, true)]
+#[case::at_a_strict_bound("max < 3", 3.0, false)]
+#[case::at_an_inclusive_bound("max <= 3", 3.0, true)]
+#[case::above_an_inclusive_bound("max <= 3", 3.001, false)]
+#[case::at_a_strict_lower_bound("rate > 0.5", 0.5, false)]
+#[case::above_a_strict_lower_bound("rate > 0.5", 0.501, true)]
+#[case::at_an_inclusive_lower_bound("rate >= 0.5", 0.5, true)]
+#[case::below_an_inclusive_lower_bound("rate >= 0.5", 0.499, false)]
+#[case::equal("count == 3", 3.0, true)]
+#[case::not_equal("count == 3", 2.0, false)]
+#[case::infinite("max < 30", f64::INFINITY, false)]
+fn a_threshold_compares_its_aggregation_with_its_bound(
+    #[case] text: &str,
+    #[case] value: f64,
+    #[case] holds: bool,
+) {
+    let threshold: Threshold = text.parse().expect("a threshold");
+    assert_eq!(threshold.holds(value), holds);
+}
+
+fn percentile(text: &str) -> Percentile {
+    text.parse().expect("a percentile")
+}
+
+#[rstest]
+#[case::the_median_of_one("50", 1, 1)]
+#[case::the_median_of_two("50", 2, 1)]
+#[case::the_median_of_three("50", 3, 2)]
+#[case::the_median_of_four("50", 4, 2)]
+#[case::p95_of_20("95", 20, 19)]
+#[case::p95_of_21("95", 21, 20)]
+#[case::p95_of_100("95", 100, 95)]
+#[case::p99_9_of_1000("99.9", 1000, 999)]
+#[case::p99_9_of_1001("99.9", 1001, 1000)]
+#[case::p100_of_7("100", 7, 7)]
+#[case::the_lowest_percentile_of_7("0.001", 7, 1)]
+#[case::the_lowest_percentile_of_100_000("0.001", 100_000, 1)]
+#[case::the_lowest_percentile_of_100_001("0.001", 100_001, 2)]
+fn a_percentiles_nearest_rank_is_the_ceiling_of_its_share_of_the_samples(
+    #[case] text: &str,
+    #[case] samples: usize,
+    #[case] rank: usize,
+) {
+    assert_eq!(percentile(text).rank(samples), rank);
 }
 
 #[test]
-fn a_threshold_of_another_form_is_refused() {
-    for text in [
-        "",
-        "p(95)",
-        "< 1",
-        "p(95) 1.5",
-        "p(95) =< 1",
-        "p(95) = 1",
-        "p(95) != 1",
-        "p(95) <> 1",
-        "p(95) < ",
-        "p(95) < one",
-        "p(95) < inf",
-        "p(95) < NaN",
-        "p(0) < 1",
-        "p(100.001) < 1",
-        "p(101) < 1",
-        "p(-5) < 1",
-        "p(95.1234) < 1",
-        "p(.5) < 1",
-        "p(5.) < 1",
-        "p(1e1) < 1",
-        "p95 < 1",
-        "mean < 1",
-        "AVG < 1",
-        "avg < 1 < 2",
-    ] {
-        assert!(text.parse::<Threshold>().is_err(), "{text:?}");
-    }
+fn the_median_is_p50() {
+    assert_eq!(Percentile::MEDIAN, percentile("50"));
 }
 
-#[test]
-fn a_threshold_compares_its_aggregation_with_its_bound() {
-    for (text, value, holds) in [
-        ("max < 3", 2.999, true),
-        ("max < 3", 3.0, false),
-        ("max <= 3", 3.0, true),
-        ("max <= 3", 3.001, false),
-        ("rate > 0.5", 0.5, false),
-        ("rate > 0.5", 0.501, true),
-        ("rate >= 0.5", 0.5, true),
-        ("rate >= 0.5", 0.499, false),
-        ("count == 3", 3.0, true),
-        ("count == 3", 2.0, false),
-        ("max < 30", f64::INFINITY, false),
-    ] {
-        let threshold: Threshold = text.parse().expect("a threshold");
-        assert_eq!(threshold.holds(value), holds, "{text} with {value}");
-    }
-}
-
-#[test]
-fn a_percentiles_nearest_rank_is_the_ceiling_of_its_share_of_the_samples() {
-    let p = |text: &str| text.parse::<Percentile>().expect("a percentile");
-    for (percentile, samples, rank) in [
-        ("50", 1, 1),
-        ("50", 2, 1),
-        ("50", 3, 2),
-        ("50", 4, 2),
-        ("95", 20, 19),
-        ("95", 21, 20),
-        ("95", 100, 95),
-        ("99.9", 1000, 999),
-        ("99.9", 1001, 1000),
-        ("100", 7, 7),
-        ("0.001", 7, 1),
-        ("0.001", 100_000, 1),
-        ("0.001", 100_001, 2),
-    ] {
-        assert_eq!(
-            p(percentile).rank(samples),
-            rank,
-            "p({percentile}) of {samples} samples"
-        );
-    }
-    assert_eq!(Percentile::MEDIAN, p("50"));
-}
-
-#[test]
-fn an_aggregation_applies_to_the_samples_of_its_nature() {
+#[rstest]
+#[case::the_mean("avg")]
+#[case::the_smallest("min")]
+#[case::the_largest("max")]
+#[case::the_median("med")]
+#[case::a_percentile("p(95)")]
+#[case::the_count("count")]
+#[case::the_rate("rate")]
+fn an_aggregation_applies_to_the_samples_of_its_nature(#[case] text: &str) {
     let trend = ["avg", "min", "max", "med", "p(95)", "count"];
     let rate = ["rate", "count"];
-    for text in ["avg", "min", "max", "med", "p(95)", "count", "rate"] {
-        let aggregation: Aggregation = text.parse().expect("an aggregation");
-        assert_eq!(
-            Nature::Trend.takes(aggregation),
-            trend.contains(&text),
-            "{text} of a trend"
-        );
-        assert_eq!(
-            Nature::Rate.takes(aggregation),
-            rate.contains(&text),
-            "{text} of a rate"
-        );
-    }
+    let aggregation: Aggregation = text.parse().expect("an aggregation");
+    assert_eq!(
+        Nature::Trend.takes(aggregation),
+        trend.contains(&text),
+        "of a trend"
+    );
+    assert_eq!(
+        Nature::Rate.takes(aggregation),
+        rate.contains(&text),
+        "of a rate"
+    );
 }
 
 /// Nodes 1 and 3 with EUDs, 2 without, and a flow of each file kind between 1 and 3, and one
@@ -214,298 +222,235 @@ fn assert_table(fields: &str) -> String {
     format!("[[assert]]\n{fields}\n")
 }
 
-/// A table row: case, asserts, and the expected problems as (label, index of the assert).
-type Case = (&'static str, Vec<String>, Vec<(&'static str, usize)>);
-
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one table with a row per way for an assert to be judged or not"
+#[rstest]
+#[case::one_of_each_metric_as_it_takes(
+    &[
+        "metric = \"delivered\"\nflow = \"c\"\nsender = 1\nthresholds = [\"rate >= 0.99\"]",
+        "metric = \"delay_s\"\nflow = \"p\"\nreceiver = 3\nthresholds = [\"p(95) < 0.1\"]",
+        "metric = \"pdv_s\"\nflow = \"u\"\nthresholds = [\"p(99) < 0.05\"]",
+        "metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
+        "metric = \"reroute_s\"\nflow = \"p\"\nevent = \"link_cut\"\n\
+         thresholds = [\"max < 30\"]",
+        "metric = \"throughput_mbps\"\nflow = \"s\"\nthresholds = [\"avg > 1\"]",
+        "metric = \"throughput_mbps\"\nflow = \"u\"\nstart_s = 10\nduration_s = 20\n\
+         thresholds = [\"min > 0.5\"]",
+        "metric = \"completed\"\nflow = \"t\"\nthresholds = [\"rate == 1\", \"count >= 10\"]",
+        "metric = \"handshake_s\"\nflow = \"t\"\nthresholds = [\"max < 2\"]",
+        "metric = \"ttfb_s\"\nflow = \"t\"\nthresholds = [\"med < 1\"]",
+        "metric = \"ttlb_s\"\nflow = \"t\"\nthresholds = [\"p(90) < 3\"]",
+        "metric = \"control_pct\"\nband = \"mesh24\"\nthresholds = [\"max < 5\"]",
+        "metric = \"flood_pct\"\nthresholds = [\"avg < 1\"]",
+        "metric = \"busy_pct\"\nband = \"mesh5\"\nthresholds = [\"p(95) < 50\"]",
+        "metric = \"formation_s\"\nthresholds = [\"max <= 30\"]",
+        "metric = \"formation_s\"\nnode = 3\nthresholds = [\"max <= 30\"]",
+        "metric = \"route_switch_s\"\nevent = \"link_cut\"\nnode = 1\noriginator = 3\n\
+         thresholds = [\"p(95) <= 1.5\"]",
+        "metric = \"route_switch_s\"\nevent = \"crash\"\nthresholds = [\"max < 30\"]",
+        "metric = \"route_changes_per_min\"\noriginator = 2\nthresholds = [\"max <= 2\"]",
+        "metric = \"looped\"\noriginator = 3\nthresholds = [\"rate == 0\"]",
+        "metric = \"peers\"\nnode = 1\nband = \"mesh5\"\nthresholds = [\"min >= 1\"]",
+        "metric = \"on_channel\"\nband = \"mesh5\"\nthresholds = [\"rate == 1\"]",
+        "metric = \"channel_mhz\"\nband = \"mesh5\"\nnode = 3\nthresholds = [\"max == 5660\"]",
+        "metric = \"channel_move_s\"\nnode = 3\nthresholds = [\"max <= 10\"]",
+        "metric = \"frames\"\ncategory = \"fragment\"\nthresholds = [\"max == 0\"]",
+        "metric = \"airtime_pct\"\ncategory = \"elp\"\nnode = 1\nband = \"mesh24\"\n\
+         thresholds = [\"p(95) < 5\"]",
+    ],
+    vec![]
 )]
-fn every_assert_that_cannot_be_judged_is_reported_at_its_table() {
-    let cases: Vec<Case> = vec![
-        (
-            "one of each metric, as it takes",
-            [
-                "metric = \"delivered\"\nflow = \"c\"\nsender = 1\nthresholds = [\"rate >= 0.99\"]",
-                "metric = \"delay_s\"\nflow = \"p\"\nreceiver = 3\nthresholds = [\"p(95) < 0.1\"]",
-                "metric = \"pdv_s\"\nflow = \"u\"\nthresholds = [\"p(99) < 0.05\"]",
-                "metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
-                "metric = \"reroute_s\"\nflow = \"p\"\nevent = \"link_cut\"\n\
-                 thresholds = [\"max < 30\"]",
-                "metric = \"throughput_mbps\"\nflow = \"s\"\nthresholds = [\"avg > 1\"]",
-                "metric = \"throughput_mbps\"\nflow = \"u\"\nstart_s = 10\nduration_s = 20\n\
-                 thresholds = [\"min > 0.5\"]",
-                "metric = \"completed\"\nflow = \"t\"\nthresholds = [\"rate == 1\", \"count >= 10\"]",
-                "metric = \"handshake_s\"\nflow = \"t\"\nthresholds = [\"max < 2\"]",
-                "metric = \"ttfb_s\"\nflow = \"t\"\nthresholds = [\"med < 1\"]",
-                "metric = \"ttlb_s\"\nflow = \"t\"\nthresholds = [\"p(90) < 3\"]",
-                "metric = \"control_pct\"\nband = \"mesh24\"\nthresholds = [\"max < 5\"]",
-                "metric = \"flood_pct\"\nthresholds = [\"avg < 1\"]",
-                "metric = \"busy_pct\"\nband = \"mesh5\"\nthresholds = [\"p(95) < 50\"]",
-                "metric = \"formation_s\"\nthresholds = [\"max <= 30\"]",
-                "metric = \"formation_s\"\nnode = 3\nthresholds = [\"max <= 30\"]",
-                "metric = \"route_switch_s\"\nevent = \"link_cut\"\nnode = 1\noriginator = 3\n\
-                 thresholds = [\"p(95) <= 1.5\"]",
-                "metric = \"route_switch_s\"\nevent = \"crash\"\nthresholds = [\"max < 30\"]",
-                "metric = \"route_changes_per_min\"\noriginator = 2\nthresholds = [\"max <= 2\"]",
-                "metric = \"looped\"\noriginator = 3\nthresholds = [\"rate == 0\"]",
-                "metric = \"peers\"\nnode = 1\nband = \"mesh5\"\nthresholds = [\"min >= 1\"]",
-                "metric = \"on_channel\"\nband = \"mesh5\"\nthresholds = [\"rate == 1\"]",
-                "metric = \"channel_mhz\"\nband = \"mesh5\"\nnode = 3\nthresholds = [\"max == 5660\"]",
-                "metric = \"channel_move_s\"\nnode = 3\nthresholds = [\"max <= 10\"]",
-                "metric = \"frames\"\ncategory = \"fragment\"\nthresholds = [\"max == 0\"]",
-                "metric = \"airtime_pct\"\ncategory = \"elp\"\nnode = 1\nband = \"mesh24\"\n\
-                 thresholds = [\"p(95) < 5\"]",
-            ]
-            .map(assert_table)
-            .to_vec(),
-            vec![],
-        ),
-        (
-            "a channel without its band, and frames without their category",
-            [
-                "metric = \"channel_mhz\"\nthresholds = [\"max == 5660\"]",
-                "metric = \"frames\"\nband = \"mesh24\"\nthresholds = [\"max == 0\"]",
-                "metric = \"airtime_pct\"\nthresholds = [\"max < 5\"]",
-            ]
-            .map(assert_table)
-            .to_vec(),
-            vec![
-                ("selector-needed", 0),
-                ("selector-needed", 1),
-                ("selector-needed", 2),
-            ],
-        ),
-        (
-            "link and airtime metrics with selectors they do not take",
-            [
-                "metric = \"peers\"\noriginator = 2\ncategory = \"elp\"\nthresholds = [\"min >= 1\"]",
-                "metric = \"channel_move_s\"\nband = \"mesh5\"\nevent = \"radar\"\n\
-                 thresholds = [\"max <= 10\"]",
-                "metric = \"frames\"\ncategory = \"flood\"\nflow = \"p\"\nthresholds = [\"max < 9\"]",
-                "metric = \"busy_pct\"\ncategory = \"flood\"\nnode = 1\nthresholds = [\"max < 9\"]",
-            ]
-            .map(assert_table)
-            .to_vec(),
-            vec![
-                ("selector-not-taken", 0),
-                ("selector-not-taken", 0),
-                ("selector-not-taken", 1),
-                ("selector-not-taken", 1),
-                ("selector-not-taken", 2),
-                ("selector-not-taken", 3),
-                ("selector-not-taken", 3),
-            ],
-        ),
-        (
-            "a trend's aggregation of channels on a channel",
-            vec![assert_table(
-                "metric = \"on_channel\"\nthresholds = [\"max == 1\"]",
-            )],
-            vec![("aggregation-not-for-samples", 0)],
-        ),
-        (
-            "a route switch without its event, and after one that takes nothing off routes",
-            [
-                "metric = \"route_switch_s\"\nthresholds = [\"max < 30\"]",
-                "metric = \"route_switch_s\"\nevent = \"link_restore\"\nthresholds = [\"max < 30\"]",
-                "metric = \"route_switch_s\"\nevent = \"radar\"\nthresholds = [\"max < 30\"]",
-            ]
-            .map(assert_table)
-            .to_vec(),
-            vec![
-                ("no-event", 0),
-                ("event-not-taken", 1),
-                ("event-not-taken", 2),
-            ],
-        ),
-        (
-            "routing metrics with selectors they do not take",
-            [
-                "metric = \"formation_s\"\nflow = \"p\"\noriginator = 2\nthresholds = [\"max < 30\"]",
-                "metric = \"looped\"\nnode = 1\nthresholds = [\"rate == 0\"]",
-                "metric = \"route_changes_per_min\"\nevent = \"crash\"\nband = \"mesh5\"\n\
-                 thresholds = [\"max <= 2\"]",
-                "metric = \"route_switch_s\"\nevent = \"crash\"\nsender = 1\nthresholds = [\"max < 30\"]",
-                "metric = \"delay_s\"\nflow = \"p\"\nnode = 1\noriginator = 3\nthresholds = [\"max < 1\"]",
-            ]
-            .map(assert_table)
-            .to_vec(),
-            vec![
-                ("selector-not-taken", 0),
-                ("selector-not-taken", 0),
-                ("selector-not-taken", 1),
-                ("selector-not-taken", 2),
-                ("selector-not-taken", 2),
-                ("selector-not-taken", 3),
-                ("selector-not-taken", 4),
-                ("selector-not-taken", 4),
-            ],
-        ),
-        (
-            "a node or an originator that is not one of the [[nodes]]",
-            [
-                "metric = \"formation_s\"\nnode = 9\nthresholds = [\"max < 30\"]",
-                "metric = \"looped\"\noriginator = 9\nthresholds = [\"rate == 0\"]",
-            ]
-            .map(assert_table)
-            .to_vec(),
-            vec![("not-a-node", 0), ("not-a-node", 1)],
-        ),
-        (
-            "a rate's aggregation of a routing trend, and a trend's of loops",
-            [
-                "metric = \"route_switch_s\"\nevent = \"crash\"\nthresholds = [\"rate == 0\"]",
-                "metric = \"looped\"\nthresholds = [\"max == 0\"]",
-            ]
-            .map(assert_table)
-            .to_vec(),
-            vec![
-                ("aggregation-not-for-samples", 0),
-                ("aggregation-not-for-samples", 1),
-            ],
-        ),
-        (
-            "a flow metric without its flow",
-            vec![assert_table(
-                "metric = \"delay_s\"\nthresholds = [\"max < 1\"]",
-            )],
-            vec![("no-flow", 0)],
-        ),
-        (
-            "a flow the scenario lacks",
-            vec![assert_table(
-                "metric = \"delay_s\"\nflow = \"q\"\nthresholds = [\"max < 1\"]",
-            )],
-            vec![("not-a-flow", 0)],
-        ),
-        (
-            "a datagram metric of a stream, sessions, and a flow without a file",
-            [
-                "metric = \"delivered\"\nflow = \"s\"\nthresholds = [\"rate > 0.9\"]",
-                "metric = \"gap_s\"\nflow = \"t\"\nthresholds = [\"max < 1\"]",
-                "metric = \"delay_s\"\nflow = \"v\"\nthresholds = [\"max < 1\"]",
-            ]
-            .map(assert_table)
-            .to_vec(),
-            vec![("wrong-flow", 0), ("wrong-flow", 1), ("wrong-flow", 2)],
-        ),
-        (
-            "a session metric of datagrams, and throughput of sessions",
-            [
-                "metric = \"completed\"\nflow = \"p\"\nthresholds = [\"rate > 0.9\"]",
-                "metric = \"throughput_mbps\"\nflow = \"t\"\nthresholds = [\"avg > 1\"]",
-            ]
-            .map(assert_table)
-            .to_vec(),
-            vec![("wrong-flow", 0), ("wrong-flow", 1)],
-        ),
-        (
-            "selectors a metric does not take",
-            [
-                "metric = \"completed\"\nflow = \"t\"\nsender = 1\nthresholds = [\"rate > 0.9\"]",
-                "metric = \"delay_s\"\nflow = \"p\"\nevent = \"link_cut\"\nband = \"mesh24\"\n\
-                 thresholds = [\"max < 1\"]",
-                "metric = \"busy_pct\"\nflow = \"p\"\nreceiver = 3\nthresholds = [\"max < 50\"]",
-            ]
-            .map(assert_table)
-            .to_vec(),
-            vec![
-                ("selector-not-taken", 0),
-                ("selector-not-taken", 1),
-                ("selector-not-taken", 1),
-                ("selector-not-taken", 2),
-                ("selector-not-taken", 2),
-            ],
-        ),
-        (
-            "a reroute without its event",
-            vec![assert_table(
-                "metric = \"reroute_s\"\nflow = \"p\"\nthresholds = [\"max < 30\"]",
-            )],
-            vec![("no-event", 0)],
-        ),
-        (
-            "a node that is not one of the [[nodes]]",
-            vec![assert_table(
-                "metric = \"delay_s\"\nflow = \"p\"\nsender = 9\nthresholds = [\"max < 1\"]",
-            )],
-            vec![("not-a-node", 0)],
-        ),
-        (
-            "no thresholds",
-            vec![assert_table(
-                "metric = \"delay_s\"\nflow = \"p\"\nthresholds = []",
-            )],
-            vec![("no-thresholds", 0)],
-        ),
-        (
-            "aggregations of the other nature",
-            [
-                "metric = \"delivered\"\nflow = \"p\"\nthresholds = [\"p(95) > 0.9\", \"count > 1\"]",
-                "metric = \"delay_s\"\nflow = \"p\"\nthresholds = [\"rate > 0.9\", \"avg < 1\"]",
-            ]
-            .map(assert_table)
-            .to_vec(),
-            vec![
-                ("aggregation-not-for-samples", 0),
-                ("aggregation-not-for-samples", 1),
-            ],
-        ),
-        (
-            "a window that starts at the end of the run",
-            vec![assert_table(
-                "metric = \"delay_s\"\nflow = \"p\"\nstart_s = 60\nthresholds = [\"max < 1\"]",
-            )],
-            vec![("assert-starts-after-the-end", 0)],
-        ),
-        (
-            "a name given twice, and one taken by a default",
-            [
-                "name = \"same\"\nmetric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
-                "name = \"same\"\nmetric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 2\"]",
-                "metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
-                "name = \"gap-s-3\"\nmetric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
-            ]
-            .map(assert_table)
-            .to_vec(),
-            vec![("assert-name-taken", 1), ("assert-name-taken", 3)],
-        ),
-    ];
-    let base = base();
-    for (case, asserts, expected) in cases {
-        let (text, lines) = with_tables(&base, &asserts);
-        assert_eq!(errors_by_table(&text, &lines), expected, "{case}:\n{text}");
-    }
+#[case::a_channel_without_its_band_and_frames_without_their_category(
+    &[
+        "metric = \"channel_mhz\"\nthresholds = [\"max == 5660\"]",
+        "metric = \"frames\"\nband = \"mesh24\"\nthresholds = [\"max == 0\"]",
+        "metric = \"airtime_pct\"\nthresholds = [\"max < 5\"]",
+    ],
+    vec![
+        ("selector-needed", 0),
+        ("selector-needed", 1),
+        ("selector-needed", 2),
+    ]
+)]
+#[case::link_and_airtime_metrics_with_selectors_they_do_not_take(
+    &[
+        "metric = \"peers\"\noriginator = 2\ncategory = \"elp\"\nthresholds = [\"min >= 1\"]",
+        "metric = \"channel_move_s\"\nband = \"mesh5\"\nevent = \"radar\"\n\
+         thresholds = [\"max <= 10\"]",
+        "metric = \"frames\"\ncategory = \"flood\"\nflow = \"p\"\nthresholds = [\"max < 9\"]",
+        "metric = \"busy_pct\"\ncategory = \"flood\"\nnode = 1\nthresholds = [\"max < 9\"]",
+    ],
+    vec![
+        ("selector-not-taken", 0),
+        ("selector-not-taken", 0),
+        ("selector-not-taken", 1),
+        ("selector-not-taken", 1),
+        ("selector-not-taken", 2),
+        ("selector-not-taken", 3),
+        ("selector-not-taken", 3),
+    ]
+)]
+#[case::a_trends_aggregation_of_channels_on_a_channel(
+    &["metric = \"on_channel\"\nthresholds = [\"max == 1\"]"],
+    vec![("aggregation-not-for-samples", 0)]
+)]
+#[case::a_route_switch_without_its_event_and_after_one_that_takes_nothing_off_routes(
+    &[
+        "metric = \"route_switch_s\"\nthresholds = [\"max < 30\"]",
+        "metric = \"route_switch_s\"\nevent = \"link_restore\"\nthresholds = [\"max < 30\"]",
+        "metric = \"route_switch_s\"\nevent = \"radar\"\nthresholds = [\"max < 30\"]",
+    ],
+    vec![
+        ("no-event", 0),
+        ("event-not-taken", 1),
+        ("event-not-taken", 2),
+    ]
+)]
+#[case::routing_metrics_with_selectors_they_do_not_take(
+    &[
+        "metric = \"formation_s\"\nflow = \"p\"\noriginator = 2\nthresholds = [\"max < 30\"]",
+        "metric = \"looped\"\nnode = 1\nthresholds = [\"rate == 0\"]",
+        "metric = \"route_changes_per_min\"\nevent = \"crash\"\nband = \"mesh5\"\n\
+         thresholds = [\"max <= 2\"]",
+        "metric = \"route_switch_s\"\nevent = \"crash\"\nsender = 1\nthresholds = [\"max < 30\"]",
+        "metric = \"delay_s\"\nflow = \"p\"\nnode = 1\noriginator = 3\nthresholds = [\"max < 1\"]",
+    ],
+    vec![
+        ("selector-not-taken", 0),
+        ("selector-not-taken", 0),
+        ("selector-not-taken", 1),
+        ("selector-not-taken", 2),
+        ("selector-not-taken", 2),
+        ("selector-not-taken", 3),
+        ("selector-not-taken", 4),
+        ("selector-not-taken", 4),
+    ]
+)]
+#[case::a_node_or_an_originator_that_is_not_one_of_the_nodes(
+    &[
+        "metric = \"formation_s\"\nnode = 9\nthresholds = [\"max < 30\"]",
+        "metric = \"looped\"\noriginator = 9\nthresholds = [\"rate == 0\"]",
+    ],
+    vec![("not-a-node", 0), ("not-a-node", 1)]
+)]
+#[case::a_rates_aggregation_of_a_routing_trend_and_a_trends_of_loops(
+    &[
+        "metric = \"route_switch_s\"\nevent = \"crash\"\nthresholds = [\"rate == 0\"]",
+        "metric = \"looped\"\nthresholds = [\"max == 0\"]",
+    ],
+    vec![
+        ("aggregation-not-for-samples", 0),
+        ("aggregation-not-for-samples", 1),
+    ]
+)]
+#[case::a_flow_metric_without_its_flow(
+    &["metric = \"delay_s\"\nthresholds = [\"max < 1\"]"], vec![("no-flow", 0)]
+)]
+#[case::a_flow_the_scenario_lacks(
+    &["metric = \"delay_s\"\nflow = \"q\"\nthresholds = [\"max < 1\"]"], vec![("not-a-flow", 0)]
+)]
+#[case::a_datagram_metric_of_a_stream_sessions_and_a_flow_without_a_file(
+    &[
+        "metric = \"delivered\"\nflow = \"s\"\nthresholds = [\"rate > 0.9\"]",
+        "metric = \"gap_s\"\nflow = \"t\"\nthresholds = [\"max < 1\"]",
+        "metric = \"delay_s\"\nflow = \"v\"\nthresholds = [\"max < 1\"]",
+    ],
+    vec![("wrong-flow", 0), ("wrong-flow", 1), ("wrong-flow", 2)]
+)]
+#[case::a_session_metric_of_datagrams_and_throughput_of_sessions(
+    &[
+        "metric = \"completed\"\nflow = \"p\"\nthresholds = [\"rate > 0.9\"]",
+        "metric = \"throughput_mbps\"\nflow = \"t\"\nthresholds = [\"avg > 1\"]",
+    ],
+    vec![("wrong-flow", 0), ("wrong-flow", 1)]
+)]
+#[case::selectors_a_metric_does_not_take(
+    &[
+        "metric = \"completed\"\nflow = \"t\"\nsender = 1\nthresholds = [\"rate > 0.9\"]",
+        "metric = \"delay_s\"\nflow = \"p\"\nevent = \"link_cut\"\nband = \"mesh24\"\n\
+         thresholds = [\"max < 1\"]",
+        "metric = \"busy_pct\"\nflow = \"p\"\nreceiver = 3\nthresholds = [\"max < 50\"]",
+    ],
+    vec![
+        ("selector-not-taken", 0),
+        ("selector-not-taken", 1),
+        ("selector-not-taken", 1),
+        ("selector-not-taken", 2),
+        ("selector-not-taken", 2),
+    ]
+)]
+#[case::a_reroute_without_its_event(
+    &["metric = \"reroute_s\"\nflow = \"p\"\nthresholds = [\"max < 30\"]"], vec![("no-event", 0)]
+)]
+#[case::a_node_that_is_not_one_of_the_nodes(
+    &["metric = \"delay_s\"\nflow = \"p\"\nsender = 9\nthresholds = [\"max < 1\"]"],
+    vec![("not-a-node", 0)]
+)]
+#[case::no_thresholds(
+    &["metric = \"delay_s\"\nflow = \"p\"\nthresholds = []"], vec![("no-thresholds", 0)]
+)]
+#[case::aggregations_of_the_other_nature(
+    &[
+        "metric = \"delivered\"\nflow = \"p\"\nthresholds = [\"p(95) > 0.9\", \"count > 1\"]",
+        "metric = \"delay_s\"\nflow = \"p\"\nthresholds = [\"rate > 0.9\", \"avg < 1\"]",
+    ],
+    vec![
+        ("aggregation-not-for-samples", 0),
+        ("aggregation-not-for-samples", 1),
+    ]
+)]
+#[case::a_window_that_starts_at_the_end_of_the_run(
+    &["metric = \"delay_s\"\nflow = \"p\"\nstart_s = 60\nthresholds = [\"max < 1\"]"],
+    vec![("assert-starts-after-the-end", 0)]
+)]
+#[case::a_name_given_twice_and_one_taken_by_a_default(
+    &[
+        "name = \"same\"\nmetric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
+        "name = \"same\"\nmetric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 2\"]",
+        "metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
+        "name = \"gap-s-3\"\nmetric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
+    ],
+    vec![("assert-name-taken", 1), ("assert-name-taken", 3)]
+)]
+fn every_assert_that_cannot_be_judged_is_reported_at_its_table(
+    #[case] asserts: &[&str],
+    #[case] expected: Vec<(&str, usize)>,
+) {
+    let asserts: Vec<String> = asserts.iter().copied().map(assert_table).collect();
+    let (text, lines) = with_tables(&base(), &asserts);
+    assert_eq!(errors_by_table(&text, &lines), expected, "{text}");
 }
 
-#[test]
-fn a_value_the_parser_refuses_is_reported_where_it_is() {
-    let base = base();
-    for fields in [
-        "metric = \"delay_ms\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
-        "metric = \"delay_s\"\nflow = \"p\"\nthresholds = [\"p(95) 1\"]",
-        "metric = \"delay_s\"\nflow = \"p\"\nthresholds = \"max < 1\"",
-        "name = \"Delay\"\nmetric = \"delay_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
-        "metric = \"delay_s\"\nflow = \"P\"\nthresholds = [\"max < 1\"]",
-        "metric = \"delay_s\"\nflow = \"p\"\nsender = 0\nthresholds = [\"max < 1\"]",
-        "metric = \"delay_s\"\nflow = \"p\"\nstart_s = -1\nthresholds = [\"max < 1\"]",
-        "metric = \"delay_s\"\nflow = \"p\"\nduration_s = 0\nthresholds = [\"max < 1\"]",
-        "metric = \"reroute_s\"\nflow = \"p\"\nevent = \"cut\"\nthresholds = [\"max < 1\"]",
-        "metric = \"busy_pct\"\nband = \"mesh6\"\nthresholds = [\"max < 1\"]",
-        "metric = \"busy_pct\"\nwhen = 3\nthresholds = [\"max < 1\"]",
-        "flow = \"p\"\nthresholds = [\"max < 1\"]",
-        "metric = \"delay_s\"\nflow = \"p\"",
-        "metric = \"frames\"\ncategory = \"fragments\"\nthresholds = [\"max == 0\"]",
-    ] {
-        let (text, lines) = with_tables(&base, &[assert_table(fields)]);
-        assert_eq!(
-            errors_by_table(&text, &lines),
-            [("toml", 0)],
-            "{fields}:\n{text}"
-        );
-    }
+#[rstest]
+#[case::an_unknown_metric("metric = \"delay_ms\"\nflow = \"p\"\nthresholds = [\"max < 1\"]")]
+#[case::a_threshold_without_its_comparison(
+    "metric = \"delay_s\"\nflow = \"p\"\nthresholds = [\"p(95) 1\"]"
+)]
+#[case::thresholds_that_are_not_a_list(
+    "metric = \"delay_s\"\nflow = \"p\"\nthresholds = \"max < 1\""
+)]
+#[case::a_name_with_a_capital(
+    "name = \"Delay\"\nmetric = \"delay_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]"
+)]
+#[case::a_flow_with_a_capital("metric = \"delay_s\"\nflow = \"P\"\nthresholds = [\"max < 1\"]")]
+#[case::node_0("metric = \"delay_s\"\nflow = \"p\"\nsender = 0\nthresholds = [\"max < 1\"]")]
+#[case::a_negative_start(
+    "metric = \"delay_s\"\nflow = \"p\"\nstart_s = -1\nthresholds = [\"max < 1\"]"
+)]
+#[case::a_window_of_no_time(
+    "metric = \"delay_s\"\nflow = \"p\"\nduration_s = 0\nthresholds = [\"max < 1\"]"
+)]
+#[case::an_unknown_event(
+    "metric = \"reroute_s\"\nflow = \"p\"\nevent = \"cut\"\nthresholds = [\"max < 1\"]"
+)]
+#[case::an_unknown_band("metric = \"busy_pct\"\nband = \"mesh6\"\nthresholds = [\"max < 1\"]")]
+#[case::an_unknown_key("metric = \"busy_pct\"\nwhen = 3\nthresholds = [\"max < 1\"]")]
+#[case::no_metric("flow = \"p\"\nthresholds = [\"max < 1\"]")]
+#[case::without_thresholds("metric = \"delay_s\"\nflow = \"p\"")]
+#[case::an_unknown_category(
+    "metric = \"frames\"\ncategory = \"fragments\"\nthresholds = [\"max == 0\"]"
+)]
+fn a_value_the_parser_refuses_is_reported_where_it_is(#[case] fields: &str) {
+    let (text, lines) = with_tables(&base(), &[assert_table(fields)]);
+    assert_eq!(errors_by_table(&text, &lines), [("toml", 0)], "{text}");
 }
 
 #[test]
@@ -584,26 +529,19 @@ fn an_assert_reads_into_its_metric_window_and_thresholds() {
     );
 }
 
-#[test]
-fn an_assert_name_is_a_hyphenated_word_list_as_a_flows() {
-    for (name, valid) in [
-        ("cut-heals", true),
-        ("t2", true),
-        ("a", true),
-        ("Cut", false),
-        ("cut_heals", false),
-        ("cut--heals", false),
-        ("-cut", false),
-        ("", false),
-        (&"a".repeat(251), true),
-        (&"a".repeat(252), false),
-    ] {
-        assert_eq!(
-            AssertName::try_from(name.to_owned()).is_ok(),
-            valid,
-            "{name:?}"
-        );
-    }
+#[rstest]
+#[case::two_words("cut-heals", true)]
+#[case::a_letter_and_a_digit("t2", true)]
+#[case::one_letter("a", true)]
+#[case::a_capital("Cut", false)]
+#[case::an_underscore("cut_heals", false)]
+#[case::two_hyphens("cut--heals", false)]
+#[case::a_leading_hyphen("-cut", false)]
+#[case::empty("", false)]
+#[case::the_longest(&"a".repeat(251), true)]
+#[case::one_byte_too_long(&"a".repeat(252), false)]
+fn an_assert_name_is_a_hyphenated_word_list_as_a_flows(#[case] name: &str, #[case] valid: bool) {
+    assert_eq!(AssertName::try_from(name.to_owned()).is_ok(), valid);
 }
 
 #[test]

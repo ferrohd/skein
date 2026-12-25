@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use proptest::prelude::*;
+use rstest::rstest;
 use skein_common::testing::secs;
 
 use super::*;
@@ -46,129 +47,146 @@ fn close(a: (f64, f64), b: (f64, f64), tolerance: f64) -> bool {
     (a.0 - b.0).abs() <= tolerance && (a.1 - b.1).abs() <= tolerance
 }
 
-#[test]
-fn a_route_file_is_one_line_string_however_it_is_wrapped() {
-    let line =
-        r#"{"type": "LineString", "coordinates": [[12.4964, 41.9028], [12.51, 41.91, 57.0]]}"#;
-    for text in [
-        line.to_owned(),
-        format!(r#"{{"type": "Feature", "geometry": {line}, "properties": {{"name": "convoy"}}}}"#),
-        format!(
-            r#"{{"type": "FeatureCollection", "features": [{{"type": "Feature", "geometry": {line}, "properties": null}}]}}"#
-        ),
-    ] {
-        let route = GeoLine::from_geojson(&text).expect(&text);
-        // The altitude of the second position is ignored: heights come from the trajectory.
-        assert_eq!(
-            route.places().collect::<Vec<_>>(),
-            [geo(41.9028, 12.4964), geo(41.91, 12.51)],
-            "{text}"
-        );
-    }
+/// The LineString each wrapping holds, with an altitude at its second position.
+const WRAPPED: &str =
+    r#"{"type": "LineString", "coordinates": [[12.4964, 41.9028], [12.51, 41.91, 57.0]]}"#;
+
+#[rstest]
+#[case::a_line_string(WRAPPED.to_owned())]
+#[case::a_feature(format!(
+    r#"{{"type": "Feature", "geometry": {WRAPPED}, "properties": {{"name": "convoy"}}}}"#
+))]
+#[case::a_feature_collection(format!(
+    r#"{{"type": "FeatureCollection", "features": [{{"type": "Feature", "geometry": {WRAPPED}, "properties": null}}]}}"#
+))]
+fn a_route_file_is_one_line_string_however_it_is_wrapped(#[case] text: String) {
+    let route = GeoLine::from_geojson(&text).expect(&text);
+    // The altitude of the second position is ignored: heights come from the trajectory.
+    assert_eq!(
+        route.places().collect::<Vec<_>>(),
+        [geo(41.9028, 12.4964), geo(41.91, 12.51)]
+    );
 }
 
-#[test]
-fn a_route_file_that_is_not_one_line_string_is_refused_with_its_reason() {
-    let feature = |geometry: &str| {
-        format!(r#"{{"type": "Feature", "geometry": {geometry}, "properties": {{}}}}"#)
-    };
-    let line = r#"{"type": "LineString", "coordinates": [[0, 0], [1, 1]]}"#;
-    for (text, kind, shown) in [
-        ("not json".to_owned(), "route-not-geojson", "not GeoJSON"),
-        (
-            r#"{"type": "Point", "coordinates": [0, 0]}"#.to_owned(),
-            "route-not-one-line",
-            "not one LineString: a Point",
-        ),
-        (
-            feature(r#"{"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]]]}"#),
-            "route-not-one-line",
-            "not one LineString: a MultiLineString",
-        ),
-        (
-            feature("null"),
-            "route-not-one-line",
-            "not one LineString: a Feature without a geometry",
-        ),
-        (
-            r#"{"type": "FeatureCollection", "features": []}"#.to_owned(),
-            "route-not-one-line",
-            "not one LineString: a FeatureCollection of 0 Features",
-        ),
-        (
-            format!(
-                r#"{{"type": "FeatureCollection", "features": [{}, {}]}}"#,
-                feature(line),
-                feature(line)
-            ),
-            "route-not-one-line",
-            "not one LineString: a FeatureCollection of 2 Features",
-        ),
-        (
-            r#"{"type": "LineString", "coordinates": [[0, 0]]}"#.to_owned(),
-            "route-too-few-positions",
-            "a LineString of 1 position(s): a route has at least 2",
-        ),
-        (
-            r#"{"type": "LineString", "coordinates": [[0, 0], [1, 91]]}"#.to_owned(),
-            "route-off-the-map",
-            "position 1 (from 0)",
-        ),
-        (
-            r#"{"type": "LineString", "coordinates": [[181, 0], [1, 1]]}"#.to_owned(),
-            "route-off-the-map",
-            "position 0 (from 0)",
-        ),
-    ] {
-        let error = GeoLine::from_geojson(&text).expect_err(&text);
-        assert_eq!(
-            (error.kind(), error.to_string().as_str()),
-            (kind, shown),
-            "{text}"
-        );
-    }
+/// A GeoJSON Feature of `geometry`.
+fn feature(geometry: &str) -> String {
+    format!(r#"{{"type": "Feature", "geometry": {geometry}, "properties": {{}}}}"#)
 }
 
-#[test]
-fn a_node_standing_still_is_where_it_stands_all_run() {
-    let at = Position {
+/// A LineString of two positions.
+const SHORT_LINE: &str = r#"{"type": "LineString", "coordinates": [[0, 0], [1, 1]]}"#;
+
+#[rstest]
+#[case::not_json("not json".to_owned(), "route-not-geojson", "not GeoJSON")]
+#[case::a_point(
+    r#"{"type": "Point", "coordinates": [0, 0]}"#.to_owned(),
+    "route-not-one-line",
+    "not one LineString: a Point"
+)]
+#[case::a_multi_line_string(
+    feature(r#"{"type": "MultiLineString", "coordinates": [[[0, 0], [1, 1]]]}"#),
+    "route-not-one-line",
+    "not one LineString: a MultiLineString"
+)]
+#[case::a_feature_without_a_geometry(
+    feature("null"),
+    "route-not-one-line",
+    "not one LineString: a Feature without a geometry"
+)]
+#[case::an_empty_feature_collection(
+    r#"{"type": "FeatureCollection", "features": []}"#.to_owned(),
+    "route-not-one-line",
+    "not one LineString: a FeatureCollection of 0 Features"
+)]
+#[case::a_feature_collection_of_two_lines(
+    format!(
+        r#"{{"type": "FeatureCollection", "features": [{}, {}]}}"#,
+        feature(SHORT_LINE),
+        feature(SHORT_LINE)
+    ),
+    "route-not-one-line",
+    "not one LineString: a FeatureCollection of 2 Features"
+)]
+#[case::one_position(
+    r#"{"type": "LineString", "coordinates": [[0, 0]]}"#.to_owned(),
+    "route-too-few-positions",
+    "a LineString of 1 position(s): a route has at least 2"
+)]
+#[case::a_latitude_off_the_map(
+    r#"{"type": "LineString", "coordinates": [[0, 0], [1, 91]]}"#.to_owned(),
+    "route-off-the-map",
+    "position 1 (from 0)"
+)]
+#[case::a_longitude_off_the_map(
+    r#"{"type": "LineString", "coordinates": [[181, 0], [1, 1]]}"#.to_owned(),
+    "route-off-the-map",
+    "position 0 (from 0)"
+)]
+fn a_route_file_that_is_not_one_line_string_is_refused_with_its_reason(
+    #[case] text: String,
+    #[case] kind: &str,
+    #[case] shown: &str,
+) {
+    let error = GeoLine::from_geojson(&text).expect_err(&text);
+    assert_eq!((error.kind(), error.to_string().as_str()), (kind, shown));
+}
+
+/// A node standing at (12, −3) at 1.5 m.
+fn standing() -> Position {
+    Position {
         point: point(12.0, -3.0),
         height: height(1.5),
-    };
-    let track = Track::still(at);
-    for t in [0.0, 1.0, 1e6] {
-        assert_eq!(track.position_at(secs(t)), at, "{t} s");
     }
-    assert_eq!(track.end(), Duration::ZERO);
+}
+
+#[rstest]
+#[case::at_the_start(0.0)]
+#[case::a_second_in(1.0)]
+#[case::days_later(1e6)]
+fn a_node_standing_still_is_where_it_stands_all_run(#[case] t: f64) {
+    assert_eq!(Track::still(standing()).position_at(secs(t)), standing());
+}
+
+#[test]
+fn a_node_standing_still_has_a_track_that_ends_at_once() {
+    assert_eq!(Track::still(standing()).end(), Duration::ZERO);
+}
+
+/// 300 m east, then 400 m north.
+fn corner() -> RoutePath {
+    path(&[(0.0, 0.0), (300.0, 0.0), (300.0, 400.0)])
+}
+
+/// [`corner`] at 36 km/h (10 m/s) from 5 s: at the corner at 35 s, at the end at 75 s.
+fn by_hand() -> Track {
+    Track::along(&corner(), height(1.5), kmh(36.0), secs(5.0))
 }
 
 #[test]
 fn a_route_by_hand() {
-    // 300 m east, then 400 m north, at 36 km/h (10 m/s) from 5 s: at the corner at 35 s, at the
-    // end at 75 s.
-    let route = path(&[(0.0, 0.0), (300.0, 0.0), (300.0, 400.0)]);
-    assert_eq!(route.length().get(), 700.0);
-    let track = Track::along(&route, height(1.5), kmh(36.0), secs(5.0));
+    assert_eq!(corner().length().get(), 700.0);
+    let track = by_hand();
     let times: Vec<f64> = track
         .waypoints()
         .iter()
         .map(|w| w.at.as_secs_f64())
         .collect();
     assert_eq!(times, [5.0, 35.0, 75.0]);
-    for (t, expected) in [
-        (0.0, (0.0, 0.0)),
-        (5.0, (0.0, 0.0)),
-        (20.0, (150.0, 0.0)),
-        (35.0, (300.0, 0.0)),
-        (55.0, (300.0, 200.0)),
-        (75.0, (300.0, 400.0)),
-        (1000.0, (300.0, 400.0)),
-    ] {
-        let at = track.position_at(secs(t));
-        assert!(close(xy(at), expected, 1e-9), "{t} s: {at}");
-        assert_eq!(at.height, height(1.5), "{t} s");
-    }
     assert_eq!(track.end(), secs(75.0));
+}
+
+#[rstest]
+#[case::before_it_leaves(0.0, (0.0, 0.0))]
+#[case::as_it_leaves(5.0, (0.0, 0.0))]
+#[case::halfway_east(20.0, (150.0, 0.0))]
+#[case::at_the_corner(35.0, (300.0, 0.0))]
+#[case::halfway_north(55.0, (300.0, 200.0))]
+#[case::at_the_end(75.0, (300.0, 400.0))]
+#[case::long_after_the_end(1000.0, (300.0, 400.0))]
+fn a_route_by_hand_at_each_time(#[case] t: f64, #[case] expected: (f64, f64)) {
+    let at = by_hand().position_at(secs(t));
+    assert!(close(xy(at), expected, 1e-9), "{at}");
+    assert_eq!(at.height, height(1.5));
 }
 
 #[test]

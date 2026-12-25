@@ -14,6 +14,7 @@ use std::io;
 use std::path::Path;
 
 use proptest::prelude::*;
+use rstest::rstest;
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 use toml::Table;
@@ -73,8 +74,6 @@ fn route_node(n: u8, file: &str) -> String {
 
 /// An error label and the 1-based line it is reported at.
 pub(super) type Located = (&'static str, Option<usize>);
-/// A table row: case, scenario text, expected errors.
-type Case = (&'static str, String, Vec<Located>);
 
 /// A scenario of [`HEAD`], `base` and these tables, and the 1-based line of each table's header.
 pub(super) fn with_tables(base: &str, tables: &[String]) -> (String, Vec<usize>) {
@@ -149,382 +148,330 @@ fn a_scenario_with_one_node_runs_that_node_with_its_id_in_its_node_toml() {
     assert_eq!(node_toml(&run, 7), expected);
 }
 
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one table with a row per way to be invalid"
+/// A `[[groups]]` table of the rest, in a chain from (0, 0), 100 m apart at 1.5 m.
+const GROUPS: &str = "[[groups]]\ncount = \"rest\"\nplacement = { kind = \"chain\", \
+                      start = [0.0, 0.0], spacing_m = 100.0, height_m = 1.5 }\n";
+
+#[rstest]
+// The parser: one error, at its value.
+// ADR-127: thresholds
+#[case::an_assert_in_08s_first_form_its_bound_a_key_of_its_own(
+    format!(
+        "{HEAD}{n}[[assert]]\nmetric = \"default_route_switch_s_max\"\nmax = 30\n",
+        n = static_node(1, 0.0)
+    ),
+    vec![("toml", Some(9))]
 )]
-fn every_invalid_value_is_reported_at_its_line() {
-    let n = static_node(1, 0.0);
-    let groups = "[[groups]]\ncount = \"rest\"\n\
-                  placement = { kind = \"chain\", start = [0.0, 0.0], spacing_m = 100.0, height_m = 1.5 }\n";
-    let cases: Vec<Case> = vec![
-        // The parser: one error, at its value.
-        (
-            "an assert in 08's first form, its bound a key of its own (ADR-127: thresholds)",
-            format!("{HEAD}{n}[[assert]]\nmetric = \"default_route_switch_s_max\"\nmax = 30\n"),
-            vec![("toml", Some(9))],
-        ),
-        (
-            "an assert of an unknown metric",
-            format!(
-                "{HEAD}{n}[[assert]]\nmetric = \"default_route_switch_s_max\"\n\
-                 thresholds = [\"max < 30\"]\n"
-            ),
-            vec![("toml", Some(8))],
-        ),
-        (
-            "name with a capital",
-            format!("name = \"Test\"\nduration_s = 60\nseed = 1\n{n}"),
-            vec![("toml", Some(1))],
-        ),
-        (
-            "zero duration",
-            format!("name = \"test\"\nduration_s = 0\nseed = 1\n{n}"),
-            vec![("toml", Some(2))],
-        ),
-        (
-            "negative seed",
-            format!("name = \"test\"\nduration_s = 60\nseed = -1\n{n}"),
-            vec![("toml", Some(3))],
-        ),
-        (
-            "missing seed",
-            format!("name = \"test\"\nduration_s = 60\n{n}"),
-            // A missing key is reported at the table that lacks it: here the file.
-            vec![("toml", Some(1))],
-        ),
-        (
-            "node ID 0",
-            format!("{HEAD}{}", static_node(1, 0.0).replace("id = 1", "id = 0")),
-            vec![("toml", Some(5))],
-        ),
-        (
-            "node ID 255",
-            format!(
-                "{HEAD}{}",
-                static_node(1, 0.0).replace("id = 1", "id = 255")
-            ),
-            vec![("toml", Some(5))],
-        ),
-        (
-            "a coordinate that is not finite",
-            format!(
-                "{HEAD}{}",
-                static_node(1, 0.0).replace("[0.0, 0.0]", "[nan, 0.0]")
-            ),
-            vec![("toml", Some(6))],
-        ),
-        (
-            "a position with three coordinates",
-            format!(
-                "{HEAD}{}",
-                static_node(1, 0.0).replace("[0.0, 0.0]", "[0.0, 0.0, 0.0]")
-            ),
-            vec![("toml", Some(6))],
-        ),
-        (
-            "a negative height",
-            format!(
-                "{HEAD}{}",
-                static_node(1, 0.0).replace("height_m = 1.5", "height_m = -1.0")
-            ),
-            vec![("toml", Some(6))],
-        ),
-        (
-            "an unknown trajectory kind",
-            format!("{HEAD}[[nodes]]\nid = 1\ntrajectory = {{ kind = \"gauss_markov\" }}\n"),
-            vec![("toml", Some(6))],
-        ),
-        (
-            "a random waypoint without its pauses",
-            format!(
-                "{HEAD}{}",
-                walker(1, &format!("{SQUARE_KM}, speed_kmh = [3.0, 6.0]"))
-            ),
-            vec![("toml", Some(6))],
-        ),
-        (
-            "an area under 1 m across",
-            format!(
-                "{HEAD}{}",
-                walker(
-                    1,
-                    "area = { min = [0.0, 0.0], max = [0.5, 1000.0] }, \
-                     speed_kmh = [3.0, 6.0], pause_s = [0.0, 30.0]"
-                )
-            ),
-            vec![("toml", Some(6))],
-        ),
-        (
-            "an area with its corners swapped",
-            format!(
-                "{HEAD}{}",
-                walker(
-                    1,
-                    "area = { min = [1000.0, 1000.0], max = [0.0, 0.0] }, \
-                     speed_kmh = [3.0, 6.0], pause_s = [0.0, 30.0]"
-                )
-            ),
-            vec![("toml", Some(6))],
-        ),
-        (
-            "speeds from high to low",
-            format!(
-                "{HEAD}{}",
-                walker(
-                    1,
-                    &format!("{SQUARE_KM}, speed_kmh = [6.0, 3.0], pause_s = [0.0, 30.0]")
-                )
-            ),
-            vec![("toml", Some(6))],
-        ),
-        (
-            "a speed of 0",
-            format!(
-                "{HEAD}{}",
-                walker(
-                    1,
-                    &format!("{SQUARE_KM}, speed_kmh = [0.0, 3.0], pause_s = [0.0, 30.0]")
-                )
-            ),
-            vec![("toml", Some(6))],
-        ),
-        (
-            "a negative pause",
-            format!(
-                "{HEAD}{}",
-                walker(
-                    1,
-                    &format!("{SQUARE_KM}, speed_kmh = [3.0, 6.0], pause_s = [-1.0, 30.0]")
-                )
-            ),
-            vec![("toml", Some(6))],
-        ),
-        (
-            "an unknown group mobility",
-            format!(
-                "{HEAD}node_count = 2\n{n}[[groups]]\ncount = \"rest\"\n\
-                 placement = {{ kind = \"random\", {SQUARE_KM}, height_m = 1.5 }}\n\
-                 mobility = {{ kind = \"reference_point\" }}\n"
-            ),
-            vec![("toml", Some(11))],
-        ),
-        (
-            "a route without geo_origin",
-            format!("{HEAD}{}", route_node(1, "routes/convoy.geojson")),
-            vec![("route-without-geo-origin", Some(6))],
-        ),
-        (
-            "a route file that cannot be read",
-            format!(
-                "{HEAD}{GEO_ORIGIN}{}",
-                route_node(1, "routes/nowhere.geojson")
-            ),
-            vec![("route-file-unreadable", Some(7))],
-        ),
-        (
-            "a route file at an absolute path",
-            format!(
-                "{HEAD}{GEO_ORIGIN}{}",
-                route_node(1, "/scenarios/routes/convoy.geojson")
-            ),
-            vec![("toml", Some(7))],
-        ),
-        (
-            "a route file above the scenario's directory",
-            format!(
-                "{HEAD}{GEO_ORIGIN}{}",
-                route_node(1, "routes/../../scenarios/routes/convoy.geojson")
-            ),
-            vec![("toml", Some(7))],
-        ),
-        (
-            "a route file that is not a route, without geo_origin",
-            format!("{HEAD}{}", route_node(1, "routes/point.geojson")),
-            vec![
-                ("route-without-geo-origin", Some(6)),
-                ("route-not-one-line", Some(6)),
-            ],
-        ),
-        (
-            "a route without the antenna's height",
-            format!(
-                "{HEAD}{GEO_ORIGIN}{}",
-                route_node(1, "routes/convoy.geojson").replace(", height_m = 1.5", "")
-            ),
-            vec![("toml", Some(7))],
-        ),
-        (
-            "geo_origin off the map",
-            format!(
-                "{HEAD}{}{}",
-                GEO_ORIGIN.replace("41.9028", "91.0"),
-                route_node(1, "routes/convoy.geojson")
-            ),
-            vec![("toml", Some(4))],
-        ),
-        (
-            "an unknown trajectory key",
-            format!(
-                "{HEAD}{}",
-                static_node(1, 0.0).replace("height_m = 1.5", "height_m = 1.5, speed = 1")
-            ),
-            vec![("toml", Some(6))],
-        ),
-        (
-            "a route at standstill",
-            format!(
-                "{HEAD}{GEO_ORIGIN}{}",
-                route_node(1, "routes/convoy.geojson").replace("speed_kmh = 60", "speed_kmh = 0")
-            ),
-            vec![("toml", Some(7))],
-        ),
-        (
-            "a settings typo",
-            format!("{HEAD}{n}[nodes.settings]\nnode.mountng = \"ground\"\n"),
-            vec![("toml", Some(7))],
-        ),
-        (
-            "the node ID in settings",
-            format!("{HEAD}[settings]\nnode.id = 3\n{n}"),
-            vec![("toml", Some(4))],
-        ),
-        (
-            "an image-only setting",
-            format!("{HEAD}[settings]\nradio.mesh5.enabled = false\n{n}"),
-            vec![("toml", Some(4))],
-        ),
-        (
-            "an unknown EUD key",
-            format!("{HEAD}{n}eud = {{ attached = true, default_route = true }}\n"),
-            vec![("toml", Some(7))],
-        ),
-        (
-            "an unknown band",
-            format!("{HEAD}{n}[bands.mesh6]\nshadowing_db = 1\n"),
-            vec![("toml", Some(7))],
-        ),
-        (
-            "an unknown propagation model",
-            format!("{HEAD}{n}[bands.mesh24]\nmodel = \"friis\"\n"),
-            vec![("toml", Some(8))],
-        ),
-        (
-            "a group of no nodes",
-            format!(
-                "{HEAD}node_count = 2\n{n}{}",
-                groups.replace("\"rest\"", "0")
-            ),
-            vec![("toml", Some(9))],
-        ),
-        (
-            "a group count that is a word other than rest",
-            format!(
-                "{HEAD}node_count = 2\n{n}{}",
-                groups.replace("\"rest\"", "\"all\"")
-            ),
-            vec![("toml", Some(9))],
-        ),
-        (
-            "an unknown placement kind",
-            format!(
-                "{HEAD}node_count = 2\n{n}[[groups]]\ncount = \"rest\"\n\
-                 placement = {{ kind = \"area\" }}\n"
-            ),
-            vec![("toml", Some(10))],
-        ),
-        (
-            "a spacing of 0",
-            format!(
-                "{HEAD}node_count = 2\n{n}{}",
-                groups.replace("100.0", "0.0")
-            ),
-            vec![("toml", Some(10))],
-        ),
-        (
-            "a node count of 255",
-            format!("{HEAD}node_count = 255\n{n}{groups}"),
-            vec![("toml", Some(4))],
-        ),
-        (
-            "a group of more nodes than a run can have",
-            format!(
-                "{HEAD}node_count = 2\n{n}{}",
-                groups.replace("\"rest\"", "255")
-            ),
-            vec![("toml", Some(9))],
-        ),
-        // The checks across values: every problem, at its place.
-        (
-            "nodes twice",
-            format!(
-                "{HEAD}{}{}{}",
-                static_node(1, 0.0),
-                static_node(2, 1.0),
-                static_node(1, 2.0)
-            ),
-            vec![("duplicate-node-id", Some(11))],
-        ),
-        ("no nodes", HEAD.to_owned(), vec![("no-nodes", None)]),
-        (
-            "a node count without groups",
-            format!("{HEAD}node_count = 3\n{n}"),
-            vec![("node-count-without-groups", Some(4))],
-        ),
-        (
-            "groups without a node count",
-            format!("{HEAD}{n}{groups}"),
-            vec![("groups-without-node-count", Some(7))],
-        ),
-        (
-            "a node count below the fixed nodes",
-            format!(
-                "{HEAD}node_count = 3\n{n}{}",
-                groups.replace("\"rest\"", "3")
-            ),
-            vec![("node-count-does-not-fit", Some(4))],
-        ),
-        (
-            "two problems",
-            format!(
-                "{HEAD}node_count = 3\n{}{}",
-                static_node(1, 0.0),
-                static_node(1, 1.0)
-            ),
-            vec![
-                // In the file's order.
-                ("node-count-without-groups", Some(4)),
-                ("duplicate-node-id", Some(9)),
-            ],
-        ),
-        (
-            "a placement whose farthest member is beyond any finite coordinate",
-            format!(
-                "{HEAD}node_count = 2\n{n}{}",
-                groups
-                    .replace("start = [0.0, 0.0]", "start = [1e308, 0.0]")
-                    .replace("spacing_m = 100.0", "spacing_m = 1e306")
-            ),
-            vec![("placement-out-of-frame", Some(8))],
-        ),
-        (
-            "a placement problem and a size problem",
-            format!(
-                "{HEAD}node_count = 1\n{n}{}",
-                groups
-                    .replace("\"rest\"", "1")
-                    .replace("spacing_m = 100.0", "spacing_m = 1e306")
-            ),
-            vec![
-                ("node-count-does-not-fit", Some(4)),
-                ("placement-out-of-frame", Some(8)),
-            ],
-        ),
-    ];
-    for (what, text, expected) in cases {
-        assert_eq!(errors(&text), expected, "{what}:\n{text}");
-    }
+#[case::an_assert_of_an_unknown_metric(
+    format!(
+        "{HEAD}{n}[[assert]]\nmetric = \"default_route_switch_s_max\"\n\
+         thresholds = [\"max < 30\"]\n",
+        n = static_node(1, 0.0)
+    ),
+    vec![("toml", Some(8))]
+)]
+#[case::name_with_a_capital(
+    format!("name = \"Test\"\nduration_s = 60\nseed = 1\n{n}", n = static_node(1, 0.0)),
+    vec![("toml", Some(1))]
+)]
+#[case::zero_duration(
+    format!("name = \"test\"\nduration_s = 0\nseed = 1\n{n}", n = static_node(1, 0.0)),
+    vec![("toml", Some(2))]
+)]
+#[case::negative_seed(
+    format!("name = \"test\"\nduration_s = 60\nseed = -1\n{n}", n = static_node(1, 0.0)),
+    vec![("toml", Some(3))]
+)]
+#[case::missing_seed(
+    format!("name = \"test\"\nduration_s = 60\n{n}", n = static_node(1, 0.0)),
+    // A missing key is reported at the table that lacks it: here the file.
+    vec![("toml", Some(1))]
+)]
+#[case::node_id_0(
+    format!("{HEAD}{}", static_node(1, 0.0).replace("id = 1", "id = 0")),
+    vec![("toml", Some(5))]
+)]
+#[case::node_id_255(
+    format!("{HEAD}{}", static_node(1, 0.0).replace("id = 1", "id = 255")),
+    vec![("toml", Some(5))]
+)]
+#[case::a_coordinate_that_is_not_finite(
+    format!("{HEAD}{}", static_node(1, 0.0).replace("[0.0, 0.0]", "[nan, 0.0]")),
+    vec![("toml", Some(6))]
+)]
+#[case::a_position_with_three_coordinates(
+    format!("{HEAD}{}", static_node(1, 0.0).replace("[0.0, 0.0]", "[0.0, 0.0, 0.0]")),
+    vec![("toml", Some(6))]
+)]
+#[case::a_negative_height(
+    format!("{HEAD}{}", static_node(1, 0.0).replace("height_m = 1.5", "height_m = -1.0")),
+    vec![("toml", Some(6))]
+)]
+#[case::an_unknown_trajectory_kind(
+    format!("{HEAD}[[nodes]]\nid = 1\ntrajectory = {{ kind = \"gauss_markov\" }}\n"),
+    vec![("toml", Some(6))]
+)]
+#[case::a_random_waypoint_without_its_pauses(
+    format!("{HEAD}{}", walker(1, &format!("{SQUARE_KM}, speed_kmh = [3.0, 6.0]"))),
+    vec![("toml", Some(6))]
+)]
+#[case::an_area_under_1_m_across(
+    format!(
+        "{HEAD}{}",
+        walker(
+            1,
+            "area = { min = [0.0, 0.0], max = [0.5, 1000.0] }, \
+             speed_kmh = [3.0, 6.0], pause_s = [0.0, 30.0]"
+        )
+    ),
+    vec![("toml", Some(6))]
+)]
+#[case::an_area_with_its_corners_swapped(
+    format!(
+        "{HEAD}{}",
+        walker(
+            1,
+            "area = { min = [1000.0, 1000.0], max = [0.0, 0.0] }, \
+             speed_kmh = [3.0, 6.0], pause_s = [0.0, 30.0]"
+        )
+    ),
+    vec![("toml", Some(6))]
+)]
+#[case::speeds_from_high_to_low(
+    format!(
+        "{HEAD}{}",
+        walker(
+            1,
+            &format!("{SQUARE_KM}, speed_kmh = [6.0, 3.0], pause_s = [0.0, 30.0]")
+        )
+    ),
+    vec![("toml", Some(6))]
+)]
+#[case::a_speed_of_0(
+    format!(
+        "{HEAD}{}",
+        walker(
+            1,
+            &format!("{SQUARE_KM}, speed_kmh = [0.0, 3.0], pause_s = [0.0, 30.0]")
+        )
+    ),
+    vec![("toml", Some(6))]
+)]
+#[case::a_negative_pause(
+    format!(
+        "{HEAD}{}",
+        walker(
+            1,
+            &format!("{SQUARE_KM}, speed_kmh = [3.0, 6.0], pause_s = [-1.0, 30.0]")
+        )
+    ),
+    vec![("toml", Some(6))]
+)]
+#[case::an_unknown_group_mobility(
+    format!(
+        "{HEAD}node_count = 2\n{n}[[groups]]\ncount = \"rest\"\n\
+         placement = {{ kind = \"random\", {SQUARE_KM}, height_m = 1.5 }}\n\
+         mobility = {{ kind = \"reference_point\" }}\n",
+        n = static_node(1, 0.0)
+    ),
+    vec![("toml", Some(11))]
+)]
+#[case::a_route_without_geo_origin(
+    format!("{HEAD}{}", route_node(1, "routes/convoy.geojson")),
+    vec![("route-without-geo-origin", Some(6))]
+)]
+#[case::a_route_file_that_cannot_be_read(
+    format!("{HEAD}{GEO_ORIGIN}{}", route_node(1, "routes/nowhere.geojson")),
+    vec![("route-file-unreadable", Some(7))]
+)]
+#[case::a_route_file_at_an_absolute_path(
+    format!("{HEAD}{GEO_ORIGIN}{}", route_node(1, "/scenarios/routes/convoy.geojson")),
+    vec![("toml", Some(7))]
+)]
+#[case::a_route_file_above_the_scenarios_directory(
+    format!(
+        "{HEAD}{GEO_ORIGIN}{}",
+        route_node(1, "routes/../../scenarios/routes/convoy.geojson")
+    ),
+    vec![("toml", Some(7))]
+)]
+#[case::a_route_file_that_is_not_a_route_without_geo_origin(
+    format!("{HEAD}{}", route_node(1, "routes/point.geojson")),
+    vec![
+        ("route-without-geo-origin", Some(6)),
+        ("route-not-one-line", Some(6)),
+    ]
+)]
+#[case::a_route_without_the_antennas_height(
+    format!(
+        "{HEAD}{GEO_ORIGIN}{}",
+        route_node(1, "routes/convoy.geojson").replace(", height_m = 1.5", "")
+    ),
+    vec![("toml", Some(7))]
+)]
+#[case::geo_origin_off_the_map(
+    format!(
+        "{HEAD}{}{}",
+        GEO_ORIGIN.replace("41.9028", "91.0"),
+        route_node(1, "routes/convoy.geojson")
+    ),
+    vec![("toml", Some(4))]
+)]
+#[case::an_unknown_trajectory_key(
+    format!(
+        "{HEAD}{}",
+        static_node(1, 0.0).replace("height_m = 1.5", "height_m = 1.5, speed = 1")
+    ),
+    vec![("toml", Some(6))]
+)]
+#[case::a_route_at_standstill(
+    format!(
+        "{HEAD}{GEO_ORIGIN}{}",
+        route_node(1, "routes/convoy.geojson").replace("speed_kmh = 60", "speed_kmh = 0")
+    ),
+    vec![("toml", Some(7))]
+)]
+#[case::a_settings_typo(
+    format!(
+        "{HEAD}{n}[nodes.settings]\nnode.mountng = \"ground\"\n",
+        n = static_node(1, 0.0)
+    ),
+    vec![("toml", Some(7))]
+)]
+#[case::the_node_id_in_settings(
+    format!("{HEAD}[settings]\nnode.id = 3\n{n}", n = static_node(1, 0.0)),
+    vec![("toml", Some(4))]
+)]
+#[case::an_image_only_setting(
+    format!("{HEAD}[settings]\nradio.mesh5.enabled = false\n{n}", n = static_node(1, 0.0)),
+    vec![("toml", Some(4))]
+)]
+#[case::an_unknown_eud_key(
+    format!(
+        "{HEAD}{n}eud = {{ attached = true, default_route = true }}\n",
+        n = static_node(1, 0.0)
+    ),
+    vec![("toml", Some(7))]
+)]
+#[case::an_unknown_band(
+    format!("{HEAD}{n}[bands.mesh6]\nshadowing_db = 1\n", n = static_node(1, 0.0)),
+    vec![("toml", Some(7))]
+)]
+#[case::an_unknown_propagation_model(
+    format!("{HEAD}{n}[bands.mesh24]\nmodel = \"friis\"\n", n = static_node(1, 0.0)),
+    vec![("toml", Some(8))]
+)]
+#[case::a_group_of_no_nodes(
+    format!(
+        "{HEAD}node_count = 2\n{n}{}",
+        GROUPS.replace("\"rest\"", "0"),
+        n = static_node(1, 0.0)
+    ),
+    vec![("toml", Some(9))]
+)]
+#[case::a_group_count_that_is_a_word_other_than_rest(
+    format!(
+        "{HEAD}node_count = 2\n{n}{}",
+        GROUPS.replace("\"rest\"", "\"all\""),
+        n = static_node(1, 0.0)
+    ),
+    vec![("toml", Some(9))]
+)]
+#[case::an_unknown_placement_kind(
+    format!(
+        "{HEAD}node_count = 2\n{n}[[groups]]\ncount = \"rest\"\n\
+         placement = {{ kind = \"area\" }}\n",
+        n = static_node(1, 0.0)
+    ),
+    vec![("toml", Some(10))]
+)]
+#[case::a_spacing_of_0(
+    format!(
+        "{HEAD}node_count = 2\n{n}{}",
+        GROUPS.replace("100.0", "0.0"),
+        n = static_node(1, 0.0)
+    ),
+    vec![("toml", Some(10))]
+)]
+#[case::a_node_count_of_255(
+    format!("{HEAD}node_count = 255\n{n}{GROUPS}", n = static_node(1, 0.0)),
+    vec![("toml", Some(4))]
+)]
+#[case::a_group_of_more_nodes_than_a_run_can_have(
+    format!(
+        "{HEAD}node_count = 2\n{n}{}",
+        GROUPS.replace("\"rest\"", "255"),
+        n = static_node(1, 0.0)
+    ),
+    vec![("toml", Some(9))]
+)]
+// The checks across values: every problem, at its place.
+#[case::nodes_twice(
+    format!(
+        "{HEAD}{}{}{}",
+        static_node(1, 0.0),
+        static_node(2, 1.0),
+        static_node(1, 2.0)
+    ),
+    vec![("duplicate-node-id", Some(11))]
+)]
+#[case::no_nodes(HEAD.to_owned(), vec![("no-nodes", None)])]
+#[case::a_node_count_without_groups(
+    format!("{HEAD}node_count = 3\n{n}", n = static_node(1, 0.0)),
+    vec![("node-count-without-groups", Some(4))]
+)]
+#[case::groups_without_a_node_count(
+    format!("{HEAD}{n}{GROUPS}", n = static_node(1, 0.0)),
+    vec![("groups-without-node-count", Some(7))]
+)]
+#[case::a_node_count_below_the_fixed_nodes(
+    format!(
+        "{HEAD}node_count = 3\n{n}{}",
+        GROUPS.replace("\"rest\"", "3"),
+        n = static_node(1, 0.0)
+    ),
+    vec![("node-count-does-not-fit", Some(4))]
+)]
+#[case::two_problems(
+    format!(
+        "{HEAD}node_count = 3\n{}{}",
+        static_node(1, 0.0),
+        static_node(1, 1.0)
+    ),
+    vec![
+        // In the file's order.
+        ("node-count-without-groups", Some(4)),
+        ("duplicate-node-id", Some(9)),
+    ]
+)]
+#[case::a_placement_whose_farthest_member_is_beyond_any_finite_coordinate(
+    format!(
+        "{HEAD}node_count = 2\n{n}{}",
+        GROUPS
+            .replace("start = [0.0, 0.0]", "start = [1e308, 0.0]")
+            .replace("spacing_m = 100.0", "spacing_m = 1e306"),
+        n = static_node(1, 0.0)
+    ),
+    vec![("placement-out-of-frame", Some(8))]
+)]
+#[case::a_placement_problem_and_a_size_problem(
+    format!(
+        "{HEAD}node_count = 1\n{n}{}",
+        GROUPS
+            .replace("\"rest\"", "1")
+            .replace("spacing_m = 100.0", "spacing_m = 1e306"),
+        n = static_node(1, 0.0)
+    ),
+    vec![
+        ("node-count-does-not-fit", Some(4)),
+        ("placement-out-of-frame", Some(8)),
+    ]
+)]
+fn every_invalid_value_is_reported_at_its_line(
+    #[case] text: String,
+    #[case] expected: Vec<Located>,
+) {
+    assert_eq!(errors(&text), expected, "{text}");
 }
 
 #[test]
@@ -561,94 +508,97 @@ fn groups_take_the_lowest_free_ids_and_place_their_members() {
     );
 }
 
-#[test]
-fn the_groups_that_take_the_rest_share_it_evenly_earlier_ones_first() {
+#[rstest]
+#[case::one_each(3, [1, 1, 1])]
+#[case::one_more_to_the_first(4, [2, 1, 1])]
+#[case::one_more_to_the_first_two(5, [2, 2, 1])]
+#[case::three_each(9, [3, 3, 3])]
+fn the_groups_that_take_the_rest_share_it_evenly_earlier_ones_first(
+    #[case] size: u8,
+    #[case] expected: [usize; 3],
+) {
     let rest = "[[groups]]\ncount = \"rest\"\n\
                 placement = { kind = \"chain\", start = [0.0, 0.0], spacing_m = 1.0, height_m = 1.0 }\n";
     let text = format!("{HEAD}node_count = 3\n{rest}{rest}{rest}");
     let scenario = parse(&text).expect("valid");
-    for (size, expected) in [
-        (3, [1, 1, 1]),
-        (4, [2, 1, 1]),
-        (5, [2, 2, 1]),
-        (9, [3, 3, 3]),
-    ] {
-        let run = scenario.run_of(node_count(size)).expect("run");
-        let mut members = [0; 3];
-        for node in run.nodes().values() {
-            if let Origin::Group { group, .. } = node.origin() {
-                members[group.get() - 1] += 1;
-            }
+    let run = scenario.run_of(node_count(size)).expect("run");
+    let mut members = [0; 3];
+    for node in run.nodes().values() {
+        if let Origin::Group { group, .. } = node.origin() {
+            members[group.get() - 1] += 1;
         }
-        assert_eq!(members, expected, "{size} nodes");
     }
+    assert_eq!(members, expected);
 }
 
-#[test]
-fn a_group_count_is_a_node_count_or_the_rest_and_an_error_names_both() {
+/// What a group count's error says it expects.
+const EXPECTING_A_GROUP_COUNT: &str = "expected 1–254 nodes, or \"rest\"";
+
+#[rstest]
+#[case::a_node_count("3", Ok(GroupCount::Exactly(node_count(3))))]
+#[case::the_rest("\"rest\"", Ok(GroupCount::Rest))]
+#[case::zero("0", Err(format!("invalid value: integer `0`, {EXPECTING_A_GROUP_COUNT}")))]
+#[case::more_than_the_node_ids(
+    "255",
+    Err(format!("invalid value: integer `255`, {EXPECTING_A_GROUP_COUNT}"))
+)]
+#[case::another_word(
+    "\"all\"",
+    Err(format!("invalid value: string \"all\", {EXPECTING_A_GROUP_COUNT}"))
+)]
+#[case::a_fraction(
+    "1.5",
+    Err(format!("invalid type: floating point `1.5`, {EXPECTING_A_GROUP_COUNT}"))
+)]
+fn a_group_count_is_a_node_count_or_the_rest_and_an_error_names_both(
+    #[case] value: &str,
+    #[case] expected: Result<GroupCount, String>,
+) {
     #[derive(serde::Deserialize)]
     struct Group {
         count: GroupCount,
     }
-    let expecting = "expected 1–254 nodes, or \"rest\"";
-    for (value, expected) in [
-        ("3", Ok(GroupCount::Exactly(node_count(3)))),
-        ("\"rest\"", Ok(GroupCount::Rest)),
-        ("0", Err(format!("invalid value: integer `0`, {expecting}"))),
-        (
-            "255",
-            Err(format!("invalid value: integer `255`, {expecting}")),
-        ),
-        (
-            "\"all\"",
-            Err(format!("invalid value: string \"all\", {expecting}")),
-        ),
-        (
-            "1.5",
-            Err(format!("invalid type: floating point `1.5`, {expecting}")),
-        ),
-    ] {
-        let read = toml::from_str::<Group>(&format!("count = {value}"))
-            .map(|group| group.count)
-            .map_err(|e| e.message().to_owned());
-        assert_eq!(read, expected, "count = {value}");
-    }
+    let read = toml::from_str::<Group>(&format!("count = {value}"))
+        .map(|group| group.count)
+        .map_err(|e| e.message().to_owned());
+    assert_eq!(read, expected);
 }
 
-#[test]
-fn a_size_that_does_not_fit_is_refused() {
-    let fixed = parse(&format!("{HEAD}{}", static_node(1, 0.0))).expect("valid");
-    let grouped = parse(&format!(
+/// A scenario of node 1 alone.
+fn fixed() -> Scenario {
+    parse(&format!("{HEAD}{}", static_node(1, 0.0))).expect("valid")
+}
+
+/// A scenario of 3 nodes: node 1 and a group of 2.
+fn grouped() -> Scenario {
+    parse(&format!(
         "{HEAD}node_count = 3\n{}[[groups]]\ncount = 2\n\
          placement = {{ kind = \"chain\", start = [0.0, 0.0], spacing_m = 1.0, height_m = 1.0 }}\n",
         static_node(1, 0.0)
     ))
-    .expect("valid");
-    let cases = [
-        (
-            "a size for a scenario without groups",
-            &fixed,
-            1,
-            "not-scalable",
-        ),
-        ("fewer than the fixed nodes", &grouped, 2, "too-few-nodes"),
-        (
-            "more than the fixed nodes, no rest",
-            &grouped,
-            4,
-            "no-group-takes-the-rest",
-        ),
-    ];
-    for (what, scenario, size, kind) in cases {
-        let result = scenario.run_of(node_count(size));
-        assert_eq!(
-            result.map(|_| ()).map_err(|e| e.kind()),
-            Err(kind),
-            "{what}"
-        );
-    }
+    .expect("valid")
+}
+
+#[rstest]
+#[case::a_size_for_a_scenario_without_groups(fixed(), 1, "not-scalable")]
+#[case::fewer_than_the_fixed_nodes(grouped(), 2, "too-few-nodes")]
+#[case::more_than_the_fixed_nodes_no_rest(grouped(), 4, "no-group-takes-the-rest")]
+fn a_size_that_does_not_fit_is_refused(
+    #[case] scenario: Scenario,
+    #[case] size: u8,
+    #[case] kind: &str,
+) {
+    let result = scenario.run_of(node_count(size));
+    assert_eq!(result.map(|_| ()).map_err(|e| e.kind()), Err(kind));
+}
+
+#[test]
+fn a_size_that_fits_runs() {
     assert_eq!(
-        grouped.run_of(node_count(3)).map(|r| r.nodes().len()).ok(),
+        grouped()
+            .run_of(node_count(3))
+            .map(|r| r.nodes().len())
+            .ok(),
         Some(3)
     );
 }
@@ -662,20 +612,29 @@ fn the_farthest_step_is_one_less_than_the_number_of_node_ids() {
     );
 }
 
-#[test]
-fn every_run_of_a_loaded_scenario_places_its_members_within_the_frame() {
-    // 253 steps of 1e305 m from the start stay finite, so every size runs; 1e306 would not.
+/// Node 1 and the rest in a chain from x = 1e307 m: 253 steps of 1e305 m from the start stay
+/// finite, so every size runs; 1e306 would not.
+fn far_east() -> Scenario {
     let text = format!(
         "{HEAD}node_count = 2\n{}[[groups]]\ncount = \"rest\"\n\
          placement = {{ kind = \"chain\", start = [1e307, 0.0], spacing_m = 1e305, height_m = 1.0 }}\n",
         static_node(1, 0.0)
     );
-    let scenario = parse(&text).expect("valid");
-    for size in [2, 100, 254] {
-        let run = scenario.run_of(node_count(size)).expect("fits");
-        assert_eq!(run.nodes().len(), usize::from(size));
-    }
-    assert_eq!(scenario.default_run().nodes().len(), 2);
+    parse(&text).expect("valid")
+}
+
+#[rstest]
+#[case::two_nodes(2)]
+#[case::a_hundred_nodes(100)]
+#[case::every_node_id(254)]
+fn every_run_of_a_loaded_scenario_places_its_members_within_the_frame(#[case] size: u8) {
+    let run = far_east().run_of(node_count(size)).expect("fits");
+    assert_eq!(run.nodes().len(), usize::from(size));
+}
+
+#[test]
+fn the_default_run_of_a_loaded_scenario_places_its_members_within_the_frame() {
+    assert_eq!(far_east().default_run().nodes().len(), 2);
 }
 
 #[test]

@@ -4,6 +4,7 @@
 //! Tests of points and the local frame: hand calculations and GeographicLib's vectors
 //! (`tools/local-frame-reference`).
 
+use rstest::rstest;
 use serde_json::Value as Json;
 
 use super::*;
@@ -90,19 +91,19 @@ fn a_step_beyond_any_finite_coordinate_is_none() {
     assert_eq!(far.stepped(1, 0, Spacing::constant(1e308)), None);
 }
 
-#[test]
-fn points_show_to_the_centimetre_without_trailing_zeros() {
-    for ((x, y), shown) in [
-        ((0.0, 0.0), "(0, 0)"),
-        ((150.0, -300.0), "(150, -300)"),
-        ((926.961_962, 453.678_629), "(926.96, 453.68)"),
-        ((262.471_733, 422.095_313), "(262.47, 422.1)"),
-        ((-0.001, 12.5), "(0, 12.5)"),
-    ] {
-        let point = Point {
-            x: Meters::try_from(x).expect("metres"),
-            y: Meters::try_from(y).expect("metres"),
-        };
-        assert_eq!(point.to_string(), shown);
-    }
+#[rstest]
+#[case::the_origin((0.0, 0.0), "(0, 0)")]
+#[case::whole_metres((150.0, -300.0), "(150, -300)")]
+#[case::rounded_to_the_centimetre((926.961_962, 453.678_629), "(926.96, 453.68)")]
+#[case::without_a_trailing_zero((262.471_733, 422.095_313), "(262.47, 422.1)")]
+#[case::a_millimetre_below_zero((-0.001, 12.5), "(0, 12.5)")]
+fn points_show_to_the_centimetre_without_trailing_zeros(
+    #[case] (x, y): (f64, f64),
+    #[case] shown: &str,
+) {
+    let point = Point {
+        x: Meters::try_from(x).expect("metres"),
+        y: Meters::try_from(y).expect("metres"),
+    };
+    assert_eq!(point.to_string(), shown);
 }
