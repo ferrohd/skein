@@ -15,11 +15,12 @@
 //! - `note` is `end` on a jammer's end, `placeholder` on an event that does nothing yet (the
 //!   uplink events until S6.01).
 //!
-//! Events are few: each row is written out at once. [`read`] reads the file back into the events
-//! as played, for the run's asserts (ADR-127).
+//! Events are few, so each row is written out before the play goes on: one write, no fsync. A row
+//! that cannot be written ends the run at its event (ADR-111 item 8). [`read`] reads the file back
+//! into the events as played, for the run's asserts (ADR-127).
 
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -32,10 +33,7 @@ use skein_sim_model::scenario::{Action, EventKind, OnBands};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
-use crate::testbed::csv::{
-    self, CsvError, FileSpec, ReadError, Record, RowProblem, Rows, RunTime, Writer, WriterGone,
-    millis, node,
-};
+use crate::testbed::csv::{self, CsvError, FileSpec, ReadError, RowProblem, RunTime, millis, node};
 
 /// What a row is besides an event done. The text form is the `note` column's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
@@ -173,16 +171,10 @@ struct EventRecord<S> {
     note: Option<S>,
 }
 
-/// `events.csv`, the log's one file.
-const EVENTS: usize = 0;
-
-impl Record for EventRow {
-    fn file(&self) -> usize {
-        EVENTS
-    }
-
-    fn write(&self, csv: &mut ::csv::Writer<File>) -> Result<(), ::csv::Error> {
-        let mut record = EventRecord::<&str> {
+impl EventRow {
+    /// The row as it is written.
+    fn record(&self) -> EventRecord<&'static str> {
+        let mut record = EventRecord {
             t_s: RunTime::of(self.at),
             kind: self.kind.into(),
             node: self.node.map(NodeId::get),
@@ -209,7 +201,7 @@ impl Record for EventRow {
                 record.on_s = on.map(RunTime::of);
             }
         }
-        csv.serialize(record)
+        record
     }
 }
 
@@ -267,71 +259,128 @@ const fn on_link(kind: EventKind) -> bool {
     }
 }
 
-/// The run's `events.csv`, open, and its writer's thread.
+/// Reads `events.csv` at `path` back into its rows, each rebuilt from its columns: for the tests,
+/// which compare the rows a play wrote.
+///
+/// # Panics
+/// If it cannot be read, or holds a row the log does not write.
+#[cfg(test)]
+#[track_caller]
+pub(super) fn read_rows(path: &Path) -> Vec<EventRow> {
+    let rows = csv::read(path, |record: EventRecord<String>| {
+        let note = record.note.as_deref().map(str::parse::<Note>).transpose()?;
+        let power = match (record.took_ms, record.off_s, record.on_s) {
+            (Some(took), off, on) => Some(Detail::Power {
+                took: Duration::from_millis(took),
+                off: off.map(RunTime::duration),
+                on: on.map(RunTime::duration),
+            }),
+            (None, None, None) => None,
+            (None, Some(_), _) | (None, _, Some(_)) => return Err(RowProblem::Missing("took_ms")),
+        };
+        let detail = match (note, record.links, power) {
+            (None, None, None) => Detail::Plain,
+            (None, None, Some(power)) => power,
+            (None, Some(links), None) => Detail::Medium { links },
+            (Some(Note::End), Some(links), None) => Detail::JamEnd { links },
+            (Some(Note::Placeholder), None, None) => Detail::Placeholder,
+            (Some(Note::End), None, None) => return Err(RowProblem::Missing("links")),
+            (None, Some(_), Some(_)) | (Some(Note::Placeholder), Some(_), _) => {
+                return Err(RowProblem::Extra("links"));
+            }
+            (Some(_), _, Some(_)) => return Err(RowProblem::Extra("took_ms")),
+        };
+        Ok(Some(EventRow {
+            at: record.t_s.duration(),
+            kind: record.kind.parse()?,
+            node: record.node.map(node).transpose()?,
+            peer: record.peer.map(node).transpose()?,
+            band: record.band.as_deref().map(str::parse::<Band>).transpose()?,
+            late: Duration::from_millis(record.late_ms),
+            detail,
+        }))
+    });
+    rows.unwrap_or_else(|e| panic!("{}: {e:?}", path.display()))
+}
+
+/// The run's `events.csv`, open: each row is written out before the play goes on.
 #[derive(Debug)]
 pub(crate) struct EventLog {
-    rows: Rows<EventRow>,
-    writer: Option<Writer>,
+    /// The file.
+    path: PathBuf,
+    /// Its writer, which holds nothing between rows.
+    csv: ::csv::Writer<File>,
 }
 
 impl EventLog {
-    /// Makes `events.csv` at `path` with its header and starts its writer.
+    /// Makes `events.csv` at `path` with its header, written out.
     ///
     /// # Errors
-    /// [`EventLogError::Rows`] if the file cannot be made or its thread cannot start.
+    /// [`EventLogError::Rows`] if the file cannot be made.
     pub(crate) fn start(path: &Path) -> Result<Self, EventLogError> {
         let spec = FileSpec::new::<EventRecord<String>>(path.to_owned())?;
-        let (rows, writer) = csv::start("event rows", &[Some(spec)])?;
         Ok(Self {
-            rows,
-            writer: Some(writer),
+            csv: csv::create(&spec)?,
+            path: path.to_owned(),
         })
     }
 
-    /// A log whose rows the caller reads: for the tests.
+    /// A log that writes its rows into `device`, without a header: for the tests, on `/dev/null`
+    /// or `/dev/full`, which [`EventLog::start`] refuses as files that exist.
+    ///
+    /// # Panics
+    /// If `device` cannot be opened for writing.
     #[cfg(test)]
-    pub(in crate::testbed) fn channel()
-    -> (Self, tokio::sync::mpsc::Receiver<csv::Message<EventRow>>) {
-        let (rows, receiver) = Rows::channel();
-        let log = Self { rows, writer: None };
-        (log, receiver)
-    }
-
-    /// Writes `row`, at once.
-    pub(super) async fn record(&mut self, row: EventRow) -> Result<(), EventLogError> {
-        let sent = match self.rows.send(row).await {
-            Ok(()) => self.rows.flush().await,
-            Err(gone) => Err(gone),
-        };
-        if let Err(WriterGone) = sent {
-            // The writer failed: its own error says why.
-            let written = join(self.writer.take()).await;
-            return Err(written.err().unwrap_or(EventLogError::WriterGone));
+    #[track_caller]
+    pub(in crate::testbed) fn on_device(device: &Path) -> Self {
+        let file = File::options()
+            .write(true)
+            .open(device)
+            .unwrap_or_else(|e| panic!("{}: {e}", device.display()));
+        Self {
+            path: device.to_owned(),
+            csv: ::csv::WriterBuilder::new()
+                .has_headers(false)
+                .from_writer(file),
         }
-        Ok(())
     }
 
-    /// Closes the log and waits until every row is written.
+    /// Writes `row` out before the play goes on.
     ///
     /// # Errors
-    /// [`EventLogError`] if the rows could not all be written.
-    pub(crate) async fn close(self) -> Result<(), EventLogError> {
-        let Self { rows, writer } = self;
-        // The writer ends once its `Rows` is gone.
-        drop(rows);
-        join(writer).await
+    /// [`EventLogError::Rows`] if it cannot be written or written out.
+    pub(super) fn record(&mut self, row: EventRow) -> Result<(), EventLogError> {
+        // On the play loop, not on a blocking thread (deviating from `async-spawn-blocking`): one
+        // write(2) of a row under 70 bytes into the page cache, no fsync, takes less than the
+        // rule's 10 µs (at most MEASURED µs in `sim-events` and `sim-power`, with and without
+        // an fsync load beside them, #489), and rows come at the events' pace, far below the
+        // ticks', as the run's own log lines are written.
+        self.csv
+            .serialize(row.record())
+            .map_err(|source| CsvError::Csv {
+                path: self.path.clone(),
+                source,
+            })?;
+        self.flush()
     }
-}
 
-/// Waits until `writer`, if there is one, has ended, and its result.
-async fn join(writer: Option<Writer>) -> Result<(), EventLogError> {
-    let Some(writer) = writer else {
-        return Ok(());
-    };
-    tokio::task::spawn_blocking(move || writer.join())
-        .await
-        .map_err(EventLogError::Task)?
-        .map_err(EventLogError::Rows)
+    /// Closes the log, writing out what it still holds.
+    ///
+    /// # Errors
+    /// [`EventLogError::Rows`] if it cannot be written out.
+    pub(crate) fn close(mut self) -> Result<(), EventLogError> {
+        self.flush()
+    }
+
+    /// Writes out what the writer holds: at most one write(2), no fsync.
+    fn flush(&mut self) -> Result<(), EventLogError> {
+        self.csv.flush().map_err(|source| {
+            EventLogError::Rows(CsvError::Io {
+                path: self.path.clone(),
+                source,
+            })
+        })
+    }
 }
 
 /// Why the events cannot be written.
@@ -340,12 +389,6 @@ pub enum EventLogError {
     /// The file cannot be made or written.
     #[error("writing the events")]
     Rows(#[from] CsvError),
-    /// Waiting for the writer failed.
-    #[error("waiting for the events' writer")]
-    Task(#[source] tokio::task::JoinError),
-    /// The writer stopped without saying why.
-    #[error("the events' writer stopped")]
-    WriterGone,
 }
 
 impl EventLogError {
@@ -354,8 +397,6 @@ impl EventLogError {
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Rows(e) => e.kind(),
-            Self::Task(_) => "task",
-            Self::WriterGone => "event-writer-gone",
         }
     }
 }

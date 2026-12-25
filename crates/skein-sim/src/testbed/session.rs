@@ -255,7 +255,7 @@ pub(crate) async fn drive<P: PortSet, T: Recorder>(
             .await
     };
     // Before the testbed goes: the recorders' sockets are in its namespaces.
-    let stopped = async { stopped_and_closed(recording.stop().await, log.close().await) }
+    let stopped = async { stopped_and_closed(recording.stop().await, log.close()) }
         .instrument(holding)
         .await;
     match &held {

@@ -15,6 +15,7 @@ use tokio::time::Instant;
 use tracing::warn;
 
 use super::*;
+use crate::testbed::csv::CsvError;
 use crate::testbed::fakes::{
     Call, CallLog, FakeContainers, FakeLinks, FakeMedium, FakeNamespaces, FakeRadar, FakeRadios,
     FakeRecorder, Rule, event_log, logged, ports, run,
@@ -294,7 +295,12 @@ async fn a_recorder_slow_to_start_does_not_lengthen_the_hold() {
 #[test]
 fn a_recorder_that_fails_to_stop_is_reported_before_an_event_log_that_fails_to_close() {
     let recorder = || Err(PlayError::Links(PortError::NoReply));
-    let log = || Err(EventLogError::WriterGone);
+    let log = || {
+        Err(EventLogError::Rows(CsvError::Io {
+            path: "events.csv".into(),
+            source: std::io::Error::other("full"),
+        }))
+    };
     for (case, stopped, closed, expected) in [
         ("both fine", Ok(()), Ok(()), None),
         ("the recorder", recorder(), Ok(()), Some("links-failed")),
