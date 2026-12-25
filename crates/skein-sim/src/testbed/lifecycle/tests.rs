@@ -7,21 +7,18 @@ use std::io;
 
 use proptest::prelude::*;
 use skein_common::regulatory::Band;
-use skein_sim_model::scenario::EudLink;
+use skein_common::testing::node_id;
+use skein_sim_model::scenario::{EudLink, ImageConfig};
 
 use super::*;
 use crate::testbed::fakes::{
     Call, CallLog, FAKE_CARD_MAX, FakeLeftoverContainers, FakeLeftoverMedium,
-    FakeLeftoverNamespaces, Rule, image, logged, ports, run,
+    FakeLeftoverNamespaces, Rule, logged, ports, run,
 };
 use crate::testbed::lock::LockError;
 
-fn id(n: u8) -> NodeId {
-    NodeId::new(n).expect("test node ID")
-}
-
 fn radio(n: u8, band: Band) -> Radio {
-    Radio::new(id(n), band)
+    Radio::new(node_id(n), band)
 }
 
 /// Node 1 with an attached EUD, node 4 100 m east without one, both on the ground in the mesh
@@ -32,7 +29,7 @@ fn two_nodes() -> Plan {
          [[nodes]]\nid = 1\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
          eud = { attached = true }\n",
     );
-    Plan::of_run(&run, &image())
+    Plan::of_run(&run, &ImageConfig::reference())
 }
 
 /// The calls that build [`two_nodes`], in order, written from ADR-093's, ADR-096's, ADR-098's and
@@ -45,19 +42,19 @@ fn building_two_nodes() -> Vec<Call> {
         AddEudLink, AddNamespace, BootContainer, CreateRadio, MoveRadio, PrepareContainer,
         ReadCardMax, SetLinks, StartMedium,
     };
-    let (node1, node4) = (Netns::Node(id(1)), Netns::Node(id(4)));
+    let (node1, node4) = (Netns::Node(node_id(1)), Netns::Node(node_id(4)));
     let (mesh24, mesh5) = (Khz::from_mhz(2412), Khz::from_mhz(5660));
     vec![
         StartMedium(4),
         AddNamespace(node1),
-        AddNamespace(Netns::Eud(id(1))),
+        AddNamespace(Netns::Eud(node_id(1))),
         CreateRadio(radio(1, Band::Mesh24)),
         ReadCardMax(radio(1, Band::Mesh24), mesh24),
         MoveRadio(radio(1, Band::Mesh24), node1),
         CreateRadio(radio(1, Band::Mesh5)),
         ReadCardMax(radio(1, Band::Mesh5), mesh5),
         MoveRadio(radio(1, Band::Mesh5), node1),
-        AddEudLink(id(1)),
+        AddEudLink(node_id(1)),
         AddNamespace(node4),
         CreateRadio(radio(4, Band::Mesh24)),
         ReadCardMax(radio(4, Band::Mesh24), mesh24),
@@ -66,10 +63,10 @@ fn building_two_nodes() -> Vec<Call> {
         ReadCardMax(radio(4, Band::Mesh5), mesh5),
         MoveRadio(radio(4, Band::Mesh5), node4),
         SetLinks(4),
-        PrepareContainer(id(1)),
-        PrepareContainer(id(4)),
-        BootContainer(id(1)),
-        BootContainer(id(4)),
+        PrepareContainer(node_id(1)),
+        PrepareContainer(node_id(4)),
+        BootContainer(node_id(1)),
+        BootContainer(node_id(4)),
     ]
 }
 
@@ -92,12 +89,12 @@ fn up_starts_the_medium_builds_node_after_node_prepares_then_boots_them_and_down
     assert_eq!(
         removal,
         [
-            Call::RemoveContainer(id(1)),
-            Call::RemoveContainer(id(4)),
+            Call::RemoveContainer(node_id(1)),
+            Call::RemoveContainer(node_id(4)),
             Call::DestroyRadios,
-            Call::DeleteNamespace(Netns::Node(id(4))),
-            Call::DeleteNamespace(Netns::Eud(id(1))),
-            Call::DeleteNamespace(Netns::Node(id(1))),
+            Call::DeleteNamespace(Netns::Node(node_id(4))),
+            Call::DeleteNamespace(Netns::Eud(node_id(1))),
+            Call::DeleteNamespace(Netns::Node(node_id(1))),
             Call::StopMedium,
         ]
     );
@@ -263,29 +260,32 @@ fn a_medium_that_refused_to_start_is_neither_stopped_nor_followed_by_anything() 
 fn a_failed_write_or_boot_removes_exactly_the_prepared_containers() {
     for (failing, step, removed) in [
         (
-            vec![Call::PrepareContainer(id(1))],
-            Step::PrepareContainer(id(1)),
-            vec![id(4)],
+            vec![Call::PrepareContainer(node_id(1))],
+            Step::PrepareContainer(node_id(1)),
+            vec![node_id(4)],
         ),
         (
-            vec![Call::PrepareContainer(id(4))],
-            Step::PrepareContainer(id(4)),
-            vec![id(1)],
+            vec![Call::PrepareContainer(node_id(4))],
+            Step::PrepareContainer(node_id(4)),
+            vec![node_id(1)],
         ),
         (
-            vec![Call::PrepareContainer(id(1)), Call::PrepareContainer(id(4))],
-            Step::PrepareContainer(id(1)),
+            vec![
+                Call::PrepareContainer(node_id(1)),
+                Call::PrepareContainer(node_id(4)),
+            ],
+            Step::PrepareContainer(node_id(1)),
             vec![],
         ),
         (
-            vec![Call::BootContainer(id(1))],
-            Step::BootContainer(id(1)),
-            vec![id(1), id(4)],
+            vec![Call::BootContainer(node_id(1))],
+            Step::BootContainer(node_id(1)),
+            vec![node_id(1), node_id(4)],
         ),
         (
-            vec![Call::BootContainer(id(4))],
-            Step::BootContainer(id(4)),
-            vec![id(1), id(4)],
+            vec![Call::BootContainer(node_id(4))],
+            Step::BootContainer(node_id(4)),
+            vec![node_id(1), node_id(4)],
         ),
     ] {
         let log = CallLog::with(failing.iter().copied().map(Rule::fail));
@@ -320,24 +320,24 @@ fn a_failed_write_or_boot_removes_exactly_the_prepared_containers() {
 fn every_containers_files_are_written_before_a_failed_write_ends_the_setup() {
     // Node 1's files fail at once; node 4's take a while, and are waited for, then removed.
     let log = CallLog::with([
-        Rule::fail(Call::PrepareContainer(id(1))),
-        Rule::slow(Call::PrepareContainer(id(4))),
+        Rule::fail(Call::PrepareContainer(node_id(1))),
+        Rule::slow(Call::PrepareContainer(node_id(4))),
     ]);
     let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
         panic!("came up");
     };
-    assert_eq!(failed.step, Step::PrepareContainer(id(1)));
+    assert_eq!(failed.step, Step::PrepareContainer(node_id(1)));
     let calls = log.calls();
     let built = building_two_nodes()
         .iter()
-        .position(|&c| c == Call::PrepareContainer(id(1)))
+        .position(|&c| c == Call::PrepareContainer(node_id(1)))
         .expect("prepared");
     assert_eq!(
         calls[built..built.saturating_add(3)],
         [
-            Call::PrepareContainer(id(1)),
-            Call::PrepareContainer(id(4)),
-            Call::RemoveContainer(id(4)),
+            Call::PrepareContainer(node_id(1)),
+            Call::PrepareContainer(node_id(4)),
+            Call::RemoveContainer(node_id(4)),
         ]
     );
     assert!(!calls.iter().any(|c| matches!(c, Call::BootContainer(_))));
@@ -347,29 +347,29 @@ fn every_containers_files_are_written_before_a_failed_write_ends_the_setup() {
 fn a_boot_given_up_when_another_fails_is_removed_with_its_container() {
     // Node 1's boot never ends; node 4's fails, which ends the wait for node 1's.
     let log = CallLog::with([
-        Rule::fail(Call::BootContainer(id(4))),
-        Rule::pending(Call::BootContainer(id(1))),
+        Rule::fail(Call::BootContainer(node_id(4))),
+        Rule::pending(Call::BootContainer(node_id(1))),
     ]);
     let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
         panic!("came up");
     };
-    assert_eq!(failed.step, Step::BootContainer(id(4)));
+    assert_eq!(failed.step, Step::BootContainer(node_id(4)));
     let calls = log.calls();
     let booting = building_two_nodes()
         .iter()
-        .position(|&c| c == Call::BootContainer(id(1)))
+        .position(|&c| c == Call::BootContainer(node_id(1)))
         .expect("booted");
     assert_eq!(
         calls[booting..],
         [
-            Call::BootContainer(id(1)),
-            Call::BootContainer(id(4)),
-            Call::RemoveContainer(id(1)),
-            Call::RemoveContainer(id(4)),
+            Call::BootContainer(node_id(1)),
+            Call::BootContainer(node_id(4)),
+            Call::RemoveContainer(node_id(1)),
+            Call::RemoveContainer(node_id(4)),
             Call::DestroyRadios,
-            Call::DeleteNamespace(Netns::Node(id(4))),
-            Call::DeleteNamespace(Netns::Eud(id(1))),
-            Call::DeleteNamespace(Netns::Node(id(1))),
+            Call::DeleteNamespace(Netns::Node(node_id(4))),
+            Call::DeleteNamespace(Netns::Eud(node_id(1))),
+            Call::DeleteNamespace(Netns::Node(node_id(1))),
             Call::StopMedium,
         ]
     );
@@ -379,33 +379,36 @@ fn a_boot_given_up_when_another_fails_is_removed_with_its_container() {
 fn a_rollback_that_fails_is_reported_with_the_failure_it_undoes() {
     let log = CallLog::with([
         Rule::fail(Call::CreateRadio(radio(4, Band::Mesh5))),
-        Rule::fail(Call::DeleteNamespace(Netns::Eud(id(1)))),
+        Rule::fail(Call::DeleteNamespace(Netns::Eud(node_id(1)))),
     ]);
     let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
         panic!("came up");
     };
     assert_eq!(failed.step, Step::CreateRadio(radio(4, Band::Mesh5)));
     let rollback: Vec<Removal> = failed.rollback.iter().map(|f| f.step).collect();
-    assert_eq!(rollback, [Removal::Namespace(Netns::Eud(id(1)))]);
+    assert_eq!(rollback, [Removal::Namespace(Netns::Eud(node_id(1)))]);
     // The namespaces after the one that failed were removed all the same, then the medium stopped.
     let calls = log.calls();
     assert_eq!(
         calls[calls.len().saturating_sub(2)..],
-        [Call::DeleteNamespace(Netns::Node(id(1))), Call::StopMedium]
+        [
+            Call::DeleteNamespace(Netns::Node(node_id(1))),
+            Call::StopMedium
+        ]
     );
 }
 
 #[test]
 fn removal_goes_on_past_steps_that_fail_and_reports_each() {
     for failing in [
-        vec![Call::RemoveContainer(id(4))],
+        vec![Call::RemoveContainer(node_id(4))],
         vec![Call::DestroyRadios],
-        vec![Call::DeleteNamespace(Netns::Node(id(4)))],
+        vec![Call::DeleteNamespace(Netns::Node(node_id(4)))],
         vec![Call::StopMedium],
         vec![
-            Call::RemoveContainer(id(1)),
+            Call::RemoveContainer(node_id(1)),
             Call::DestroyRadios,
-            Call::DeleteNamespace(Netns::Node(id(1))),
+            Call::DeleteNamespace(Netns::Node(node_id(1))),
             Call::StopMedium,
         ],
     ] {
@@ -459,9 +462,12 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
 fn a_failed_step_is_labelled_by_what_it_did_and_a_teardown_by_its_first_failure() {
     let refused = || PortError::Refused(io::Error::other("no"));
     for (step, kind) in [
-        (Removal::Container(id(1)), "remove-container"),
+        (Removal::Container(node_id(1)), "remove-container"),
         (Removal::Radios, "destroy-radios"),
-        (Removal::Namespace(Netns::Eud(id(1))), "remove-namespace"),
+        (
+            Removal::Namespace(Netns::Eud(node_id(1))),
+            "remove-namespace",
+        ),
         (Removal::Medium, "stop-medium"),
     ] {
         let failed = RemovalFailed {
@@ -502,8 +508,12 @@ fn a_testbed_dropped_without_being_removed_says_so_and_one_removed_does_not() {
 
 #[test]
 fn clean_removes_every_leftover_it_finds_and_reports_those_it_cannot() {
-    let containers = vec![id(3), id(9)];
-    let leftovers = vec![Netns::Node(id(3)), Netns::Eud(id(3)), Netns::Node(id(9))];
+    let containers = vec![node_id(3), node_id(9)];
+    let leftovers = vec![
+        Netns::Node(node_id(3)),
+        Netns::Eud(node_id(3)),
+        Netns::Node(node_id(9)),
+    ];
     // Both listed first, then the containers removed before the namespaces they run in.
     let removing: Vec<Call> = [Call::ListContainers, Call::ListNamespaces]
         .into_iter()
@@ -541,10 +551,13 @@ fn clean_removes_every_leftover_it_finds_and_reports_those_it_cannot() {
     }
 
     for (failing, expected) in [
-        (Call::RemoveContainer(id(9)), Removal::Container(id(9))),
         (
-            Call::DeleteNamespace(Netns::Eud(id(3))),
-            Removal::Namespace(Netns::Eud(id(3))),
+            Call::RemoveContainer(node_id(9)),
+            Removal::Container(node_id(9)),
+        ),
+        (
+            Call::DeleteNamespace(Netns::Eud(node_id(3))),
+            Removal::Namespace(Netns::Eud(node_id(3))),
         ),
         (Call::CleanMedium, Removal::Medium),
     ] {
@@ -588,7 +601,7 @@ fn plans() -> impl Strategy<Value = Plan> {
         Just(Some(EudLink::Detached))
     ];
     prop::collection::btree_map(1..=20_u8, eud, 1..=6)
-        .prop_map(|nodes| Plan::of_nodes(nodes.into_iter().map(|(n, eud)| (id(n), eud))))
+        .prop_map(|nodes| Plan::of_nodes(nodes.into_iter().map(|(n, eud)| (node_id(n), eud))))
 }
 
 /// The values of the calls `made` picks, sorted.

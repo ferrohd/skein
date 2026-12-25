@@ -26,8 +26,10 @@ vec1.workspace = true
 zeroize.workspace = true
 
 [features]
-# Test helpers for other crates' tests: `name::assert_text_forms`, the fixtures in `fixtures`.
+# Test helpers for other crates' tests: `name::assert_text_forms`, the fixtures in `fixtures` and the
+# constructors in `testing`.
 test-util = []
 
 [dev-dependencies]
 proptest.workspace = true
+tempfile.workspace = true

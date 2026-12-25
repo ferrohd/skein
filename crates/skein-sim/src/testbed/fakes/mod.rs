@@ -15,8 +15,7 @@
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
-use skein_sim_model::scenario::{ImageConfig, Run, Scenario};
+use skein_sim_model::scenario::{Run, Scenario};
 use tracing::Level;
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::filter_fn;
@@ -74,33 +73,17 @@ pub(super) fn ports(log: &CallLog) -> FakePorts {
     }
 }
 
-/// The node image's configuration of the tests: `skein-common`'s fixtures.
-pub(super) fn image() -> ImageConfig {
-    ImageConfig::new(DEFAULTS_TOML.to_owned(), PROFILES_JSON.to_owned())
-}
-
 /// The default run of a scenario of `nodes` (`[[nodes]]` tables) in the etsi profile, every node
 /// on the ground in the mesh "a" (mesh5 on 132+136), seed 3.
 pub(super) fn run(nodes: &str) -> Run {
-    let dir = tempfile::tempdir().expect("a directory");
-    let path = dir.path().join("scenario.toml");
-    std::fs::write(
-        &path,
-        format!(
-            "name = \"test\"\nduration_s = 600\nseed = 3\n\
-             [settings]\nnode.profile = \"etsi\"\nnode.mounting = \"ground\"\nmesh.name = \"a\"\n\
-             {nodes}"
-        ),
-    )
-    .expect("the scenario");
-    Scenario::load(&path).expect("valid").default_run()
-}
-
-/// A `[[nodes]]` table: node `id` standing at (`x`, 0), 1.5 m up.
-pub(super) fn still(id: u8, x: f64) -> String {
-    format!(
-        "[[nodes]]\nid = {id}\ntrajectory = {{ kind = \"static\", pos = [{x:?}, 0.0], height_m = 1.5 }}\n"
-    )
+    let text = format!(
+        "name = \"test\"\nduration_s = 600\nseed = 3\n\
+         [settings]\nnode.profile = \"etsi\"\nnode.mounting = \"ground\"\nmesh.name = \"a\"\n\
+         {nodes}"
+    );
+    Scenario::from_text(&text)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .default_run()
 }
 
 /// A `[[nodes]]` table: node `id` walking at 30–60 km/h without pauses in a 400-m square.

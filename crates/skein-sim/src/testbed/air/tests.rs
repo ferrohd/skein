@@ -6,18 +6,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use skein_common::identity::MacAddress;
+use skein_common::testing::{node_id, secs};
 use skein_common::tx_power::TxLevel;
 use skein_sim_model::link::{CardMax, LinkTable};
-use skein_sim_model::scenario::Run;
+use skein_sim_model::scenario::{ImageConfig, Run};
+use skein_sim_model::testing::static_node;
 
 use super::*;
-use crate::testbed::fakes::{image, run, still, walker};
+use crate::testbed::fakes::{run, walker};
 use crate::testbed::plan::Plan;
 use crate::testbed::wmediumd::WmediumdConfig;
 
 /// The plan of `run`, every radio's card allowing 20 dBm (simhost's regdb on mesh24).
 pub(in crate::testbed) fn plan(run: &Run) -> LinkPlan {
-    LinkPlan::new(run, &image()).with_cards(|_, _| CardMax::Reported(TxLevel::from_dbm(20)))
+    LinkPlan::new(run, &ImageConfig::reference())
+        .with_cards(|_, _| CardMax::Reported(TxLevel::from_dbm(20)))
 }
 
 /// Every direction the table gives a budget, cuts or gives no finite budget, as wmediumd would hold
@@ -52,7 +55,12 @@ pub(in crate::testbed) fn apply(
 
 #[test]
 fn the_first_changes_set_every_link_and_a_still_run_sends_nothing_more() {
-    let run = run(&[still(1, 0.0), still(4, 150.0), still(7, 300.0)].concat());
+    let run = run(&[
+        static_node(1, 0.0),
+        static_node(4, 150.0),
+        static_node(7, 300.0),
+    ]
+    .concat());
     let plan = plan(&run);
     let mut links = LinkUpdates::new(plan.clone());
     let first = links.changes_at(Duration::ZERO);
@@ -68,13 +76,12 @@ fn the_first_changes_set_every_link_and_a_still_run_sends_nothing_more() {
 
 #[test]
 fn a_moving_node_changes_only_its_own_links_and_what_was_sent_is_always_the_table() {
-    let run = run(&[still(1, 0.0), still(4, 150.0), walker(9)].concat());
+    let run = run(&[static_node(1, 0.0), static_node(4, 150.0), walker(9)].concat());
     let plan = plan(&run);
     let mut links = LinkUpdates::new(plan.clone());
     let mut held = BTreeMap::new();
     apply(&mut held, &links.changes_at(Duration::ZERO));
-    let walking = [Band::Mesh24, Band::Mesh5]
-        .map(|band| Radio::new(NodeId::new(9).expect("ID"), band).address());
+    let walking = [Band::Mesh24, Band::Mesh5].map(|band| Radio::new(node_id(9), band).address());
     let mut sent = 0;
     for tick in 1..=600_u32 {
         let t = UPDATE_PERIOD * tick;
@@ -96,19 +103,27 @@ fn a_moving_node_changes_only_its_own_links_and_what_was_sent_is_always_the_tabl
 fn changes_of_an_earlier_time_are_none_and_the_links_stay_those_of_the_later_one() {
     // The walker moves between 9 and 10 s, and 1–4 is cut at 9.5 s.
     let cut = "[[events]]\nat_s = 9.5\nkind = \"link_cut\"\nnodes = [1, 4]\n";
-    let run = run(&[still(1, 0.0), still(4, 150.0), walker(9), cut.to_owned()].concat());
+    let run = run(&[
+        static_node(1, 0.0),
+        static_node(4, 150.0),
+        walker(9),
+        cut.to_owned(),
+    ]
+    .concat());
     let plan = plan(&run);
-    let at = Duration::from_secs;
-    assert_ne!(expected(&plan.at(at(9))), expected(&plan.at(at(10))));
+    assert_ne!(
+        expected(&plan.at(secs(9.0))),
+        expected(&plan.at(secs(10.0)))
+    );
     let mut links = LinkUpdates::new(plan.clone());
     let mut held = BTreeMap::new();
     apply(&mut held, &links.changes_at(Duration::ZERO));
-    apply(&mut held, &links.changes_at(at(10)));
-    assert_eq!(links.changes_at(at(9)), [], "nothing goes back to 9 s");
-    assert_eq!(held, expected(&plan.at(at(10))));
+    apply(&mut held, &links.changes_at(secs(10.0)));
+    assert_eq!(links.changes_at(secs(9.0)), [], "nothing goes back to 9 s");
+    assert_eq!(held, expected(&plan.at(secs(10.0))));
     // A later time goes on from there.
-    apply(&mut held, &links.changes_at(at(11)));
-    assert_eq!(held, expected(&plan.at(at(11))));
+    apply(&mut held, &links.changes_at(secs(11.0)));
+    assert_eq!(held, expected(&plan.at(secs(11.0))));
 }
 
 #[test]
@@ -116,12 +131,12 @@ fn a_band_that_is_down_and_other_channels_are_never_set_as_the_configuration_cut
     // Node 2 flies (`uas`: no mesh5); node 3's mesh "b" puts its mesh5 on another channel.
     let run = run(&format!(
         "{}{}[nodes.settings]\nnode.mounting = \"uas\"\n{}[nodes.settings]\nmesh.name = \"b\"\n",
-        still(1, 0.0),
-        still(2, 50.0),
-        still(3, 100.0)
+        static_node(1, 0.0),
+        static_node(2, 50.0),
+        static_node(3, 100.0)
     ));
     let updates = LinkUpdates::new(plan(&run)).changes_at(Duration::ZERO);
-    let mesh5 = |n: u8| Radio::new(NodeId::new(n).expect("ID"), Band::Mesh5).address();
+    let mesh5 = |n: u8| Radio::new(node_id(n), Band::Mesh5).address();
     for update in &updates {
         for node in [2, 3] {
             assert!(
@@ -144,13 +159,13 @@ fn a_budget_that_is_no_finite_number_is_cut_whenever_it_is_one() {
     let bands = "[bands.mesh24]\npathloss_exponent = 1e308\n";
     let run = run(&format!(
         "{}{walker}{}{bands}",
-        still(1, 0.0),
-        still(3, 100.0)
+        static_node(1, 0.0),
+        static_node(3, 100.0)
     ));
     let plan = plan(&run);
     let (start, later) = (Duration::ZERO, Duration::from_secs(10));
     let outcome = |t: Duration, from: u8, to: u8| {
-        let ends = (NodeId::new(from).expect("ID"), NodeId::new(to).expect("ID"));
+        let ends = (node_id(from), node_id(to));
         plan.at(t)
             .rows
             .into_iter()
@@ -184,9 +199,9 @@ fn a_budget_that_is_no_finite_number_is_cut_whenever_it_is_one() {
 
 #[test]
 fn a_card_that_allows_less_lowers_the_snr() {
-    let run = run(&[still(1, 0.0), still(4, 100.0)].concat());
+    let run = run(&[static_node(1, 0.0), static_node(4, 100.0)].concat());
     let snr = |dbm: u8| {
-        let plan = LinkPlan::new(&run, &image())
+        let plan = LinkPlan::new(&run, &ImageConfig::reference())
             .with_cards(|_, _| CardMax::Reported(TxLevel::from_dbm(dbm)));
         LinkUpdates::new(plan).changes_at(Duration::ZERO)[0]
             .snr
@@ -204,12 +219,12 @@ fn no_update_sets_a_pair_the_configuration_cuts_so_its_cuts_hold() {
                   [[events]]\nat_s = 20\nkind = \"link_restore\"\nnodes = [1, 4]\n";
     let run = run(&format!(
         "{}{}{}[nodes.settings]\nnode.mounting = \"uas\"\n{}[nodes.settings]\nmesh.name = \"b\"\n{events}",
-        still(1, 0.0),
-        still(4, 150.0),
+        static_node(1, 0.0),
+        static_node(4, 150.0),
         walker(2),
-        still(3, 100.0),
+        static_node(3, 100.0),
     ));
-    let config = WmediumdConfig::of(&Plan::of_run(&run, &image()));
+    let config = WmediumdConfig::of(&Plan::of_run(&run, &ImageConfig::reference()));
     let stations: Vec<MacAddress> = config.stations().collect();
     let cut: BTreeSet<(MacAddress, MacAddress)> = config
         .cut_links()
@@ -222,8 +237,8 @@ fn no_update_sets_a_pair_the_configuration_cuts_so_its_cuts_hold() {
     let mut sent = 0_usize;
     for tick in 0..=600_u32 {
         match tick {
-            50 => links.power_off(NodeId::new(4).expect("ID")),
-            150 => links.power_on(NodeId::new(4).expect("ID")),
+            50 => links.power_off(node_id(4)),
+            150 => links.power_on(node_id(4)),
             _ => {}
         }
         let t = UPDATE_PERIOD * tick;
@@ -237,7 +252,7 @@ fn no_update_sets_a_pair_the_configuration_cuts_so_its_cuts_hold() {
 
 /// Node `n`'s radio on `band`.
 fn radio(n: u8, band: Band) -> MacAddress {
-    Radio::new(NodeId::new(n).expect("ID"), band).address()
+    Radio::new(node_id(n), band).address()
 }
 
 #[test]
@@ -249,9 +264,9 @@ fn the_events_cut_degrade_and_jam_the_links_wmediumd_holds() {
                   [[events]]\nat_s = 30\nkind = \"link_cut\"\nnodes = [4, 1]\n\
                   [[events]]\nat_s = 40\nkind = \"link_restore\"\nnodes = [1, 4]\n";
     let run = run(&[
-        still(1, 0.0),
-        still(4, 100.0),
-        still(7, 200.0),
+        static_node(1, 0.0),
+        static_node(4, 100.0),
+        static_node(7, 200.0),
         events.to_owned(),
     ]
     .concat());
@@ -260,14 +275,13 @@ fn the_events_cut_degrade_and_jam_the_links_wmediumd_holds() {
     apply(&mut held, &links.changes_at(Duration::ZERO));
     let base = held.clone();
     let (m24, m5) = (Band::Mesh24, Band::Mesh5);
-    let at = |s: u64| Duration::from_secs(s);
     let changed = |updates: &[SnrUpdate]| -> Vec<(MacAddress, MacAddress)> {
         updates.iter().map(|u| (u.from, u.to)).collect()
     };
     let drop = |held: &BTreeMap<_, i32>, from, to| base[&(from, to)] - held[&(from, to)];
 
     // The degradation: both directions of 1–4 on mesh24, by its whole 6 dB.
-    let updates = links.changes_at(at(10));
+    let updates = links.changes_at(secs(10.0));
     assert_eq!(
         changed(&updates),
         [
@@ -280,7 +294,7 @@ fn the_events_cut_degrade_and_jam_the_links_wmediumd_holds() {
     assert_eq!(drop(&held, radio(4, m24), radio(1, m24)), 6);
 
     // The jammer near node 4 adds 6.97 dB of noise (−91 ⊕ −85 dBm) to the links into it on mesh24.
-    let updates = links.changes_at(at(20));
+    let updates = links.changes_at(secs(20.0));
     assert_eq!(
         changed(&updates),
         [
@@ -299,21 +313,21 @@ fn the_events_cut_degrade_and_jam_the_links_wmediumd_holds() {
         0,
         "out of node 4"
     );
-    assert_eq!(links.changes_at(at(24)), []);
+    assert_eq!(links.changes_at(secs(24.0)), []);
 
     // Its end, after 5 s.
-    apply(&mut held, &links.changes_at(at(25)));
+    apply(&mut held, &links.changes_at(secs(25.0)));
     assert_eq!(drop(&held, radio(7, m24), radio(4, m24)), 0);
     assert_eq!(drop(&held, radio(1, m24), radio(4, m24)), 6);
 
     // The cut: both directions on both bands at the cut's SNR; the restore ends the degradation.
-    let updates = links.changes_at(at(30));
+    let updates = links.changes_at(secs(30.0));
     assert_eq!(updates.len(), 4);
     assert!(updates.iter().all(|u| u.snr == CUT_SNR), "{updates:?}");
     apply(&mut held, &updates);
     assert_eq!(held[&(radio(4, m5), radio(1, m5))], -10);
-    assert_eq!(links.changes_at(at(35)), []);
-    apply(&mut held, &links.changes_at(at(40)));
+    assert_eq!(links.changes_at(secs(35.0)), []);
+    apply(&mut held, &links.changes_at(secs(40.0)));
     assert_eq!(held, base);
 }
 
@@ -322,9 +336,9 @@ fn an_off_nodes_links_stay_cut_whatever_else_changes_until_it_is_on_again() {
     let events = "[[events]]\nat_s = 10\nkind = \"link_degrade\"\nnodes = [1, 4]\n\
                   band = \"mesh24\"\nattenuation_db = 6\n";
     let run = run(&[
-        still(1, 0.0),
-        still(4, 100.0),
-        still(7, 200.0),
+        static_node(1, 0.0),
+        static_node(4, 100.0),
+        static_node(7, 200.0),
         events.to_owned(),
     ]
     .concat());
@@ -332,12 +346,11 @@ fn an_off_nodes_links_stay_cut_whatever_else_changes_until_it_is_on_again() {
     let mut held = BTreeMap::new();
     apply(&mut held, &links.changes_at(Duration::ZERO));
     let base = held.clone();
-    let at = |s: u64| Duration::from_secs(s);
-    let node4 = NodeId::new(4).expect("ID");
+    let node4 = node_id(4);
 
     // Node 4's links to 1 and 7, both ways, both bands.
     links.power_off(node4);
-    let cut = links.changes_at(at(5));
+    let cut = links.changes_at(secs(5.0));
     assert_eq!(cut.len(), 8);
     let four = [radio(4, Band::Mesh24), radio(4, Band::Mesh5)];
     for update in &cut {
@@ -349,16 +362,16 @@ fn an_off_nodes_links_stay_cut_whatever_else_changes_until_it_is_on_again() {
     }
     apply(&mut held, &cut);
     // The degradation of 1–4 changes nothing while node 4 is off.
-    assert_eq!(links.changes_at(at(10)), []);
+    assert_eq!(links.changes_at(secs(10.0)), []);
     links.power_off(node4);
-    assert_eq!(links.changes_at(at(11)), [], "off twice is off");
+    assert_eq!(links.changes_at(secs(11.0)), [], "off twice is off");
 
     // Back on: what the plan gives then, the degradation included.
     links.power_on(node4);
-    let back = links.changes_at(at(20));
+    let back = links.changes_at(secs(20.0));
     assert_eq!(back.len(), 8);
     apply(&mut held, &back);
-    assert_eq!(held, expected(&plan(&run).at(at(20))));
+    assert_eq!(held, expected(&plan(&run).at(secs(20.0))));
     let m24 = Band::Mesh24;
     assert_eq!(
         base[&(radio(1, m24), radio(4, m24))] - held[&(radio(1, m24), radio(4, m24))],

@@ -4,18 +4,15 @@
 //! Tests of the frames' categories and data frames' headers, built byte by byte from 802.11-2020.
 
 use proptest::prelude::*;
-use skein_common::identity::{MacRole, NodeId};
+use skein_common::identity::MacRole;
+use skein_common::testing::node_id;
 
 use super::*;
 use crate::testbed::airtime::ccmp::KeyId;
 use crate::testbed::airtime::testing::{
     ACTION, AUTHENTICATION, BEACON, BLOCK_ACK_REQUEST, QOS_DATA, QOS_NULL, broadcast, frame,
-    mutated, recorded_frames,
+    mesh24, mutated, recorded_frames,
 };
-
-fn mac(n: u8) -> MacAddress {
-    NodeId::new(n).expect("a node ID").mac(MacRole::Mesh24)
-}
 
 const BROADCAST: [u8; 6] = [0xff; 6];
 
@@ -33,8 +30,8 @@ fn told(bytes: &[u8]) -> Result<(Option<Category>, bool), ShortFrame> {
 
 #[test]
 fn each_frame_is_told_by_its_header_and_acknowledged_when_to_one_station() {
-    let me = NodeId::new(1).expect("an ID").mac(MacRole::Mesh24);
-    let peer = NodeId::new(4).expect("an ID").mac(MacRole::Mesh24);
+    let me = node_id(1).mac(MacRole::Mesh24);
+    let peer = node_id(4).mac(MacRole::Mesh24);
     let group = MacAddress::new([0x01, 0, 0x5e, 0x49, 0, 1]);
     for (case, bytes, category, acknowledged) in [
         (
@@ -99,7 +96,7 @@ fn each_frame_is_told_by_its_header_and_acknowledged_when_to_one_station() {
 
 #[test]
 fn a_frame_without_its_receiver_or_an_action_frame_without_its_category_is_short() {
-    let me = NodeId::new(1).expect("an ID").mac(MacRole::Mesh24);
+    let me = node_id(1).mac(MacRole::Mesh24);
     assert_eq!(classify(&[0x88, 0, 0, 0, 0xff]), Err(ShortFrame(5)));
     assert_eq!(
         classify(&frame(ACTION, broadcast(), me, &[])),
@@ -112,8 +109,8 @@ fn a_frame_without_its_receiver_or_an_action_frame_without_its_category_is_short
 fn header(control: u8, flags: u8, receiver: [u8; 6], rest: &[u8]) -> Vec<u8> {
     let mut out = vec![control, flags, 0, 0];
     out.extend(receiver);
-    out.extend(mac(1).octets());
-    out.extend(mac(1).octets());
+    out.extend(mesh24(1).octets());
+    out.extend(mesh24(1).octets());
     out.extend([0x30, 0x00]);
     out.extend(rest);
     out
@@ -126,7 +123,7 @@ fn a_data_header_says_its_addresses_priority_msdus_mesh_and_body() {
         frame.extend(tail);
         frame
     };
-    let four = mac(4).octets();
+    let four = mesh24(4).octets();
     for (case, frame, receiver, priority, msdus, mesh, body) in [
         (
             "a mesh broadcast: From DS, QoS with Mesh Control, protected",
@@ -146,7 +143,7 @@ fn a_data_header_says_its_addresses_priority_msdus_mesh_and_body() {
                 header(0x88, 0x43, four, &[&four[..], &[6, 1]].concat()),
                 &[ccmp, [7; 8]].concat(),
             ),
-            mac(4),
+            mesh24(4),
             Priority::of_qos_control(6),
             Msdus::One,
             Mesh::Control,
@@ -158,7 +155,7 @@ fn a_data_header_says_its_addresses_priority_msdus_mesh_and_body() {
                 header(0x88, 0xc3, four, &[&four[..], &[0x85, 1], &[9; 4]].concat()),
                 &[ccmp, [7; 8]].concat(),
             ),
-            mac(4),
+            mesh24(4),
             Priority::of_qos_control(5),
             Msdus::Aggregate,
             Mesh::Control,
@@ -195,7 +192,7 @@ fn a_data_header_says_its_addresses_priority_msdus_mesh_and_body() {
                 parsed.msdus,
                 parsed.mesh
             ),
-            (receiver, mac(1), priority, msdus, mesh),
+            (receiver, mesh24(1), priority, msdus, mesh),
             "{case}"
         );
         match (parsed.body, body) {
@@ -216,7 +213,7 @@ fn a_data_header_cut_short_or_a_protected_frame_without_its_ccmp_header_is_refus
         0x88,
         0x43,
         BROADCAST,
-        &[&mac(4).octets()[..], &[0, 1]].concat(),
+        &[&mesh24(4).octets()[..], &[0, 1]].concat(),
     );
     for (case, frame, kind) in [
         ("no transmitter", full[..12].to_vec(), "data-short"),
@@ -238,8 +235,8 @@ fn a_data_frame_whose_headers_cannot_be_read_is_one_still_acknowledged_when_to_o
     let full = header(
         0x88,
         0x43,
-        mac(4).octets(),
-        &[&mac(4).octets()[..], &[0, 1]].concat(),
+        mesh24(4).octets(),
+        &[&mesh24(4).octets()[..], &[0, 1]].concat(),
     );
     for (case, bytes, kind) in [
         ("no QoS Control", full[..31].to_vec(), "data-short"),

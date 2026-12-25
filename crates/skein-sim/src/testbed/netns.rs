@@ -455,19 +455,15 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use skein_common::identity::NodeId;
+    use skein_common::testing::node_id;
     use skein_sim_model::scenario::EudLink;
 
     use super::*;
     use crate::testbed::plan::{LinkState, NODE_EUD_PORT, Plan};
 
-    fn node(n: u8) -> NodeId {
-        NodeId::new(n).expect("test node ID")
-    }
-
     /// Node 1 with an attached EUD, node 4 without one.
     fn plan() -> Plan {
-        Plan::of_nodes([(node(1), Some(EudLink::Attached)), (node(4), None)])
+        Plan::of_nodes([(node_id(1), Some(EudLink::Attached)), (node_id(4), None)])
     }
 
     #[test]
@@ -475,7 +471,7 @@ mod tests {
         let plan = plan();
         let [one, four] = [&plan.nodes()[0], &plan.nodes()[1]];
         let link = one.eud_link().expect("node 1 has an EUD");
-        let (own, eud) = (Netns::Node(node(1)), Netns::Eud(node(1)));
+        let (own, eud) = (Netns::Node(node_id(1)), Netns::Eud(node_id(1)));
         let (own_fd, eud_fd) = (NetnsFd::fake(own), NetnsFd::fake(eud));
         let misplaced = |own, given| Err(Misplaced { own, given });
         for (case, placed, expected) in [
@@ -512,7 +508,7 @@ mod tests {
             (
                 "node 4's radio in node 1's namespace",
                 own_fd.place(four.radios()[0]).map(drop),
-                misplaced(Netns::Node(node(4)), own),
+                misplaced(Netns::Node(node_id(4)), own),
             ),
             (
                 "node 1 in its namespace",
@@ -522,7 +518,7 @@ mod tests {
             (
                 "node 4 in node 1's namespace",
                 own_fd.place(four).map(drop),
-                misplaced(Netns::Node(node(4)), own),
+                misplaced(Netns::Node(node_id(4)), own),
             ),
         ] {
             assert_eq!(placed, expected, "{case}");
@@ -531,23 +527,23 @@ mod tests {
 
     #[test]
     fn an_eud_link_is_placed_only_with_each_end_in_its_own_namespace() {
-        let link = EudVeth::new(node(1), EudLink::Attached);
-        let (own, eud) = (Netns::Node(node(1)), Netns::Eud(node(1)));
+        let link = EudVeth::new(node_id(1), EudLink::Attached);
+        let (own, eud) = (Netns::Node(node_id(1)), Netns::Eud(node_id(1)));
         let (own_fd, eud_fd) = (NetnsFd::fake(own), NetnsFd::fake(eud));
         let placed = PlacedVeth::new(link, &own_fd, &eud_fd).expect("each end in its own");
         let ends = placed
             .ends()
             .map(|end| (end.get().netns(), end.netns().netns()));
         assert_eq!(ends, [(own, own), (eud, eud)]);
-        assert_eq!(placed.node(), node(1));
-        let other_fd = NetnsFd::fake(Netns::Eud(node(4)));
+        assert_eq!(placed.node(), node_id(1));
+        let other_fd = NetnsFd::fake(Netns::Eud(node_id(4)));
         for (case, node_fd, eud_fd, expected) in [
             ("swapped", &eud_fd, &own_fd, (own, eud)),
             (
                 "another node's EUD",
                 &own_fd,
                 &other_fd,
-                (eud, Netns::Eud(node(4))),
+                (eud, Netns::Eud(node_id(4))),
             ),
         ] {
             let (own, given) = expected;
@@ -562,9 +558,9 @@ mod tests {
     #[test]
     fn what_goes_in_a_namespace_is_found_in_its_own_among_those_held_or_nowhere() {
         let held: Vec<NetnsFd> = [
-            Netns::Node(node(1)),
-            Netns::Eud(node(1)),
-            Netns::Node(node(4)),
+            Netns::Node(node_id(1)),
+            Netns::Eud(node_id(1)),
+            Netns::Node(node_id(4)),
         ]
         .into_iter()
         .map(NetnsFd::fake)
@@ -573,17 +569,17 @@ mod tests {
         for (case, end, expected) in [
             (
                 "node 1's EUD's end",
-                EudVeth::new(node(1), EudLink::Detached).eud_end(),
-                Some(Netns::Eud(node(1))),
+                EudVeth::new(node_id(1), EudLink::Detached).eud_end(),
+                Some(Netns::Eud(node_id(1))),
             ),
             (
                 "node 4's EUD port",
-                EudVeth::new(node(4), EudLink::Attached).node_end(),
-                Some(Netns::Node(node(4))),
+                EudVeth::new(node_id(4), EudLink::Attached).node_end(),
+                Some(Netns::Node(node_id(4))),
             ),
             (
                 "node 4's EUD's end, in no namespace held",
-                EudVeth::new(node(4), EudLink::Attached).eud_end(),
+                EudVeth::new(node_id(4), EudLink::Attached).eud_end(),
                 None,
             ),
         ] {
@@ -595,7 +591,7 @@ mod tests {
     fn a_placed_node_gives_its_eud_port_in_its_namespace_down_and_none_without_an_eud() {
         let plan = plan();
         let [one, four] = [&plan.nodes()[0], &plan.nodes()[1]];
-        let own_fd = NetnsFd::fake(Netns::Node(node(1)));
+        let own_fd = NetnsFd::fake(Netns::Node(node_id(1)));
         let port = own_fd
             .place(one)
             .expect("its own")
@@ -606,7 +602,7 @@ mod tests {
             (NODE_EUD_PORT, LinkState::Down)
         );
         assert_eq!(port.get().netns(), port.netns().netns());
-        let fd4 = NetnsFd::fake(Netns::Node(node(4)));
+        let fd4 = NetnsFd::fake(Netns::Node(node_id(4)));
         assert!(fd4.place(four).expect("its own").eud_port().is_none());
     }
 
@@ -631,21 +627,22 @@ mod tests {
     #[tokio::test]
     async fn a_namespace_that_cannot_be_entered_is_named_and_the_work_never_runs() {
         // Entering one that can be needs CAP_SYS_ADMIN: the VM tests do (vm-sim-testbed).
-        let missing = std::env::temp_dir().join(format!("skein-netns-{}", std::process::id()));
-        let fake = NetnsFd::fake(Netns::Eud(node(4)));
+        let tmp = tempfile::tempdir().expect("a directory");
+        let missing = tmp.path().join("netns");
+        let fake = NetnsFd::fake(Netns::Eud(node_id(4)));
         for (what, entrance, netns) in [
             (
                 "no file in the directory",
                 Entrance::Named {
                     dir: &missing,
-                    netns: Netns::Node(node(3)),
+                    netns: Netns::Node(node_id(3)),
                 },
-                Netns::Node(node(3)),
+                Netns::Node(node_id(3)),
             ),
             (
                 "a descriptor that is no namespace's",
                 Entrance::Held(&fake),
-                Netns::Eud(node(4)),
+                Netns::Eud(node_id(4)),
             ),
         ] {
             let ran = Arc::new(AtomicBool::new(false));

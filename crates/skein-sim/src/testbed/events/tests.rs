@@ -10,25 +10,22 @@ use std::pin::pin;
 
 use futures::FutureExt as _;
 use skein_common::identity::MacAddress;
+use skein_common::testing::{ms, node_id, secs};
 use skein_sim_model::link::CUT_SNR;
-use skein_sim_model::scenario::Run;
+use skein_sim_model::scenario::{ImageConfig, Run};
+use skein_sim_model::testing::static_node;
 use tokio::sync::mpsc;
 
 use super::*;
 use crate::testbed::air::tests::{apply, expected, plan};
 use crate::testbed::csv::Message;
 use crate::testbed::fakes::{
-    Call, CallLog, FakePorts, FakePrepared, FakeStarted, Fakes, Rule, image, ports, run, still,
-    walker,
+    Call, CallLog, FakePorts, FakePrepared, FakeStarted, Fakes, Rule, ports, run, walker,
 };
 use crate::testbed::plan::{LinkState, Netns, Plan};
 use crate::testbed::ports::Medium as _;
 use crate::testbed::wmediumd::WmediumdConfig;
 use crate::testbed::wserver::SnrUpdate;
-
-fn id(n: u8) -> NodeId {
-    NodeId::new(n).expect("test node ID")
-}
 
 /// An air that records each set with the run's time it came at, or refuses every set.
 #[derive(Debug)]
@@ -76,7 +73,7 @@ struct Bench {
 
 impl Bench {
     fn new(run: &Run, log: &CallLog) -> Self {
-        let plan = Plan::of_run(run, &image());
+        let plan = Plan::of_run(run, &ImageConfig::reference());
         let nodes = plan.nodes().to_vec();
         Self {
             ports: ports(log),
@@ -165,7 +162,7 @@ async fn play_for(run: &Run, log: &CallLog, seconds: u64) -> (RecordingAir, Vec<
 
 #[tokio::test(start_paused = true)]
 async fn the_links_follow_a_walker_every_tenth_of_a_second() {
-    let run = run(&[still(1, 0.0), walker(9)].concat());
+    let run = run(&[static_node(1, 0.0), walker(9)].concat());
     let (air, _) = play_for(&run, &CallLog::default(), 30).await;
     assert!(!air.sets.is_empty(), "the walker's links changed in 30 s");
     for (t, updates) in &air.sets {
@@ -177,7 +174,7 @@ async fn the_links_follow_a_walker_every_tenth_of_a_second() {
 
 #[tokio::test(start_paused = true)]
 async fn a_still_run_without_events_sends_nothing_after_t_0() {
-    let run = run(&[still(1, 0.0), still(4, 150.0)].concat());
+    let run = run(&[static_node(1, 0.0), static_node(4, 150.0)].concat());
     let (air, rows) = play_for(&run, &CallLog::default(), 60).await;
     assert_eq!(air.sets, []);
     assert_eq!(rows, []);
@@ -193,9 +190,9 @@ async fn each_link_event_sets_its_links_at_its_own_time_and_a_jammer_also_at_its
                   [[events]]\nat_s = 4\nkind = \"link_cut\"\nnodes = [4, 1]\n\
                   [[events]]\nat_s = 5.55\nkind = \"link_restore\"\nnodes = [1, 4]\n";
     let run = run(&[
-        still(1, 0.0),
-        still(4, 100.0),
-        still(7, 200.0),
+        static_node(1, 0.0),
+        static_node(4, 100.0),
+        static_node(7, 200.0),
         events.to_owned(),
     ]
     .concat());
@@ -222,8 +219,8 @@ async fn each_link_event_sets_its_links_at_its_own_time_and_a_jammer_also_at_its
     let row = |at_ms, kind, nodes: (u8, Option<u8>), band, detail| EventRow {
         at: Duration::from_millis(at_ms),
         kind,
-        node: Some(id(nodes.0)),
-        peer: nodes.1.map(id),
+        node: Some(node_id(nodes.0)),
+        peer: nodes.1.map(node_id),
         band,
         late: Duration::ZERO,
         detail,
@@ -260,14 +257,14 @@ async fn a_link_event_without_a_band_acts_on_the_bands_both_nodes_run() {
     let events = "[[events]]\nat_s = 1\nkind = \"link_cut\"\nnodes = [1, 2]\n\
                   [[events]]\nat_s = 2\nkind = \"link_restore\"\nnodes = [2, 1]\n";
     let run = run(&[
-        still(1, 0.0),
-        still(2, 100.0),
+        static_node(1, 0.0),
+        static_node(2, 100.0),
         "[nodes.settings]\nnode.mounting = \"uas\"\n".to_owned(),
         events.to_owned(),
     ]
     .concat());
     let (air, rows) = play_for(&run, &CallLog::default(), 5).await;
-    let mesh24 = |n: u8| Radio::new(id(n), Band::Mesh24).address();
+    let mesh24 = |n: u8| Radio::new(node_id(n), Band::Mesh24).address();
     let sets: Vec<(u128, Vec<(MacAddress, MacAddress)>)> = air
         .sets
         .iter()
@@ -303,9 +300,9 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
                   [[events]]\nat_s = 3\nkind = \"radar\"\nnode = 4\n\
                   [[events]]\nat_s = 4\nkind = \"uplink_down\"\nnode = 1\n";
     let run = run(&[
-        still(1, 0.0),
+        static_node(1, 0.0),
         "eud = { attached = true }\n[nodes.settings]\ngateway.uplink_enabled = true\n".to_owned(),
-        still(4, 100.0),
+        static_node(4, 100.0),
         events.to_owned(),
     ]
     .concat());
@@ -325,7 +322,7 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
         &mut events,
         start
     ));
-    let eud = Netns::Eud(id(1));
+    let eud = Netns::Eud(node_id(1));
     for (until_ms, calls) in [
         (999, vec![]),
         (1000, vec![Call::SetLinkState(eud, LinkState::Down)]),
@@ -341,7 +338,7 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
             vec![
                 Call::SetLinkState(eud, LinkState::Down),
                 Call::SetLinkState(eud, LinkState::Up),
-                Call::SimulateRadar(Radio::new(id(4), Band::Mesh5)),
+                Call::SimulateRadar(Radio::new(node_id(4), Band::Mesh5)),
             ],
         ),
     ] {
@@ -368,25 +365,14 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
         .iter()
         .map(|row| (row.at.as_secs(), row.kind, row.node, row.band, row.detail))
         .collect();
+    let (one, four) = (Some(node_id(1)), Some(node_id(4)));
     assert_eq!(
         rows,
         [
-            (1, EventKind::EudDetach, Some(id(1)), None, Detail::Plain),
-            (2, EventKind::EudAttach, Some(id(1)), None, Detail::Plain),
-            (
-                3,
-                EventKind::Radar,
-                Some(id(4)),
-                Some(Band::Mesh5),
-                Detail::Plain
-            ),
-            (
-                4,
-                EventKind::UplinkDown,
-                Some(id(1)),
-                None,
-                Detail::Placeholder
-            ),
+            (1, EventKind::EudDetach, one, None, Detail::Plain),
+            (2, EventKind::EudAttach, one, None, Detail::Plain),
+            (3, EventKind::Radar, four, Some(Band::Mesh5), Detail::Plain),
+            (4, EventKind::UplinkDown, one, None, Detail::Placeholder),
         ]
     );
 }
@@ -411,10 +397,10 @@ async fn failure(run: &Run, mut bench: Bench, air: &mut RecordingAir) -> PlayErr
 #[tokio::test(start_paused = true)]
 async fn the_play_stops_at_the_first_update_or_event_that_fails() {
     let radar = "[[events]]\nat_s = 3\nkind = \"radar\"\nnode = 4\n";
-    let still_run = run(&[still(1, 0.0), still(4, 100.0), radar.to_owned()].concat());
+    let still_run = run(&[static_node(1, 0.0), static_node(4, 100.0), radar.to_owned()].concat());
     let start = Instant::now();
     let log = CallLog::with([Rule::fail(Call::SimulateRadar(Radio::new(
-        id(4),
+        node_id(4),
         Band::Mesh5,
     )))]);
     let bench = Bench::new(&still_run, &log);
@@ -423,7 +409,7 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
         matches!(
             &failed,
             PlayError::Event { event, source: PortError::Refused(_) }
-                if event.action == Action::Radar { node: id(4) }
+                if event.action == Action::Radar { node: node_id(4) }
         ),
         "{failed:?}"
     );
@@ -433,7 +419,7 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
 
     // A link event whose update is refused.
     let cut = "[[events]]\nat_s = 2\nkind = \"link_cut\"\nnodes = [1, 4]\n";
-    let cut_run = run(&[still(1, 0.0), still(4, 100.0), cut.to_owned()].concat());
+    let cut_run = run(&[static_node(1, 0.0), static_node(4, 100.0), cut.to_owned()].concat());
     let mut refusing = RecordingAir {
         refuse: true,
         ..RecordingAir::new(Instant::now())
@@ -452,7 +438,7 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
     );
 
     // A tick's update refused: a walker's links change within the first ticks.
-    let walking = run(&[still(1, 0.0), walker(9)].concat());
+    let walking = run(&[static_node(1, 0.0), walker(9)].concat());
     let mut refusing = RecordingAir {
         refuse: true,
         ..RecordingAir::new(Instant::now())
@@ -470,12 +456,12 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
 async fn an_event_on_something_the_testbed_does_not_have_ends_the_play() {
     let detach = "[[events]]\nat_s = 1\nkind = \"eud_detach\"\nnode = 1\n";
     let with_eud = run(&[
-        still(1, 0.0),
+        static_node(1, 0.0),
         "eud = { attached = true }\n".to_owned(),
         detach.to_owned(),
     ]
     .concat());
-    let bench = Bench::new(&with_eud, &CallLog::default()).without(Netns::Eud(id(1)));
+    let bench = Bench::new(&with_eud, &CallLog::default()).without(Netns::Eud(node_id(1)));
     let failed = failure(&with_eud, bench, &mut RecordingAir::new(Instant::now())).await;
     assert!(
         matches!(failed, PlayError::NotInTheTestbed(_)),
@@ -484,8 +470,8 @@ async fn an_event_on_something_the_testbed_does_not_have_ends_the_play() {
     assert_eq!(failed.kind(), "event-target-missing");
 
     let crash = "[[events]]\nat_s = 1\nkind = \"crash\"\nnode = 1\n";
-    let crashing = run(&[still(1, 0.0), crash.to_owned()].concat());
-    let bench = Bench::new(&crashing, &CallLog::default()).without(Netns::Node(id(1)));
+    let crashing = run(&[static_node(1, 0.0), crash.to_owned()].concat());
+    let bench = Bench::new(&crashing, &CallLog::default()).without(Netns::Node(node_id(1)));
     let failed = failure(&crashing, bench, &mut RecordingAir::new(Instant::now())).await;
     assert!(
         matches!(failed, PlayError::NotInTheTestbed(_)),
@@ -500,7 +486,12 @@ fn a_jammers_end_comes_before_the_events_of_its_time_and_one_without_an_end_has_
                   [[events]]\nat_s = 3\nkind = \"jam_band\"\nnode = 1\nband = \"mesh24\"\n\
                   interference_dbm = -70\n\
                   [[events]]\nat_s = 3\nkind = \"radar\"\nnode = 4\n";
-    let run = run(&[still(1, 0.0), still(4, 100.0), events.to_owned()].concat());
+    let run = run(&[
+        static_node(1, 0.0),
+        static_node(4, 100.0),
+        events.to_owned(),
+    ]
+    .concat());
     let cues: Vec<(u64, &str)> = cues(run.events())
         .iter()
         .map(|cue| {
@@ -520,10 +511,10 @@ fn a_jammers_end_comes_before_the_events_of_its_time_and_one_without_an_end_has_
 /// Nodes 1, with an EUD, 4 and 7, 100 m apart in line, and `events`.
 fn line(events: &str) -> Run {
     run(&[
-        still(1, 0.0),
+        static_node(1, 0.0),
         "eud = { attached = true }\n".to_owned(),
-        still(4, 100.0),
-        still(7, 200.0),
+        static_node(4, 100.0),
+        static_node(7, 200.0),
         events.to_owned(),
     ]
     .concat())
@@ -593,10 +584,10 @@ fn built(at: u128, n: u8) -> Vec<(u128, Call)> {
     [Band::Mesh24, Band::Mesh5]
         .into_iter()
         .flat_map(|band| {
-            let radio = Radio::new(id(n), band);
+            let radio = Radio::new(node_id(n), band);
             [
                 (at, Call::CreateRadio(radio)),
-                (at, Call::MoveRadio(radio, Netns::Node(id(n)))),
+                (at, Call::MoveRadio(radio, Netns::Node(node_id(n)))),
             ]
         })
         .collect()
@@ -606,7 +597,10 @@ fn built(at: u128, n: u8) -> Vec<(u128, Call)> {
 /// 1 does).
 fn off(at: u128, n: u8, links: usize) -> Vec<(u128, Call)> {
     let cut = (links > 0).then_some((at, Call::SetLinks(links)));
-    let eud = (n == 1).then_some((at, Call::SetLinkState(Netns::Node(id(n)), LinkState::Down)));
+    let eud = (n == 1).then_some((
+        at,
+        Call::SetLinkState(Netns::Node(node_id(n)), LinkState::Down),
+    ));
     cut.into_iter().chain(eud).collect()
 }
 
@@ -615,8 +609,8 @@ fn off(at: u128, n: u8, links: usize) -> Vec<(u128, Call)> {
 fn cleared(at: u128, n: u8) -> [(u128, Call); 2] {
     let eud = (n == 1).then_some(LinkState::Down);
     [
-        (at, Call::DestroyNodeRadios(id(n))),
-        (at, Call::ClearNode(Netns::Node(id(n)), eud)),
+        (at, Call::DestroyNodeRadios(node_id(n))),
+        (at, Call::ClearNode(Netns::Node(node_id(n)), eud)),
     ]
 }
 
@@ -624,14 +618,14 @@ fn cleared(at: u128, n: u8) -> [(u128, Call); 2] {
 async fn a_crash_takes_its_node_off_the_air_at_once_then_kills_its_container() {
     let run = line(&power(5, "crash", 1));
     let log = CallLog::with([Rule::lasting(
-        Call::CrashContainer(id(1)),
+        Call::CrashContainer(node_id(1)),
         Duration::from_secs(1),
     )]);
     let (calls, cut) = played_and_set(&run, &log, 30).await;
     // Node 1's links to 4 and 7, both ways, both bands: 8 directions, and its EUD port; then the
     // kill, then the radios and the namespace. It stays off.
     let mut expected = off(5000, 1, 8);
-    expected.push((5000, Call::CrashContainer(id(1))));
+    expected.push((5000, Call::CrashContainer(node_id(1))));
     expected.extend(cleared(6000, 1));
     assert_eq!(calls, expected);
     assert!(
@@ -644,11 +638,11 @@ async fn a_crash_takes_its_node_off_the_air_at_once_then_kills_its_container() {
 async fn a_node_down_shuts_its_container_down_before_its_node_leaves_the_air() {
     let run = line(&power(5, "node_down", 4));
     let log = CallLog::with([Rule::lasting(
-        Call::ShutDownContainer(id(4)),
+        Call::ShutDownContainer(node_id(4)),
         Duration::from_secs(3),
     )]);
     let calls = played(&run, &log, 30).await;
-    let mut expected = vec![(5000, Call::ShutDownContainer(id(4)))];
+    let mut expected = vec![(5000, Call::ShutDownContainer(node_id(4)))];
     expected.extend(off(8000, 4, 8));
     expected.extend(cleared(8000, 4));
     assert_eq!(calls, expected);
@@ -658,7 +652,7 @@ async fn a_node_down_shuts_its_container_down_before_its_node_leaves_the_air() {
 async fn a_node_up_builds_its_node_boots_it_and_only_then_puts_it_on_the_air() {
     let run = line(&[power(5, "crash", 7), power(10, "node_up", 7)].concat());
     let log = CallLog::with([Rule::lasting(
-        Call::BootContainer(id(7)),
+        Call::BootContainer(node_id(7)),
         Duration::from_secs(4),
     )]);
     let first = {
@@ -667,10 +661,10 @@ async fn a_node_up_builds_its_node_boots_it_and_only_then_puts_it_on_the_air() {
     };
     let (calls, updates) = played_and_set(&run, &log, 30).await;
     let mut expected = off(5000, 7, 8);
-    expected.push((5000, Call::CrashContainer(id(7))));
+    expected.push((5000, Call::CrashContainer(node_id(7))));
     expected.extend(cleared(5000, 7));
     expected.extend(built(10_000, 7));
-    expected.push((10_000, Call::BootContainer(id(7))));
+    expected.push((10_000, Call::BootContainer(node_id(7))));
     expected.push((14_000, Call::SetLinks(8)));
     assert_eq!(calls, expected);
     // Back to what the budget gives, as set before the first boot.
@@ -691,26 +685,28 @@ async fn a_node_up_builds_its_node_boots_it_and_only_then_puts_it_on_the_air() {
 async fn a_reboot_is_a_node_down_then_a_node_up() {
     let run = line(&power(5, "reboot", 1));
     let log = CallLog::with([
-        Rule::lasting(Call::ShutDownContainer(id(1)), Duration::from_secs(3)),
-        Rule::lasting(Call::BootContainer(id(1)), Duration::from_secs(4)),
+        Rule::lasting(Call::ShutDownContainer(node_id(1)), Duration::from_secs(3)),
+        Rule::lasting(Call::BootContainer(node_id(1)), Duration::from_secs(4)),
     ]);
     let (calls, rows) = played_and_logged(&run, &log, 30).await;
-    let mut expected = vec![(5000, Call::ShutDownContainer(id(1)))];
+    let mut expected = vec![(5000, Call::ShutDownContainer(node_id(1)))];
     expected.extend(off(8000, 1, 8));
     expected.extend(cleared(8000, 1));
     expected.extend(built(8000, 1));
-    expected.push((8000, Call::BootContainer(id(1))));
+    expected.push((8000, Call::BootContainer(node_id(1))));
     expected.push((12_000, Call::SetLinks(8)));
     assert_eq!(calls, expected);
     // Its row: from 5 s, off the air at 8 s and on at 12 s; done once on.
-    let secs = Duration::from_secs;
     let reboot = run.events().iter().next().expect("the reboot").action;
     let power = Detail::Power {
-        took: secs(7),
-        off: Some(secs(8)),
-        on: Some(secs(12)),
+        took: secs(7.0),
+        off: Some(secs(8.0)),
+        on: Some(secs(12.0)),
     };
-    assert_eq!(rows, [EventRow::of(reboot, secs(5), Duration::ZERO, power)]);
+    assert_eq!(
+        rows,
+        [EventRow::of(reboot, secs(5.0), Duration::ZERO, power)]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -727,14 +723,14 @@ async fn a_nodes_events_take_their_turn_and_hold_up_no_other_event() {
         .concat(),
     );
     let log = CallLog::with([
-        Rule::lasting(Call::ShutDownContainer(id(1)), Duration::from_secs(3)),
-        Rule::lasting(Call::BootContainer(id(1)), Duration::from_secs(4)),
+        Rule::lasting(Call::ShutDownContainer(node_id(1)), Duration::from_secs(3)),
+        Rule::lasting(Call::BootContainer(node_id(1)), Duration::from_secs(4)),
     ]);
     let (calls, rows) = played_and_logged(&run, &log, 30).await;
-    let mut expected = vec![(5000, Call::ShutDownContainer(id(1)))];
+    let mut expected = vec![(5000, Call::ShutDownContainer(node_id(1)))];
     // Node 4's links to 1 and 7: 8 directions.
     expected.extend(off(6000, 4, 8));
-    expected.push((6000, Call::CrashContainer(id(4))));
+    expected.push((6000, Call::CrashContainer(node_id(4))));
     expected.extend(cleared(6000, 4));
     expected.push((7000, Call::SetLinks(4)));
     // Node 1's links are all cut already, by node 4's crash and the link's cut: nothing to set
@@ -742,8 +738,11 @@ async fn a_nodes_events_take_their_turn_and_hold_up_no_other_event() {
     expected.extend(off(8000, 1, 0));
     expected.extend(cleared(8000, 1));
     expected.extend(built(8000, 1));
-    expected.push((8000, Call::BootContainer(id(1))));
-    expected.push((12_000, Call::SimulateRadar(Radio::new(id(1), Band::Mesh5))));
+    expected.push((8000, Call::BootContainer(node_id(1))));
+    expected.push((
+        12_000,
+        Call::SimulateRadar(Radio::new(node_id(1), Band::Mesh5)),
+    ));
     assert_eq!(calls, expected);
     // Each row once its event is done; the radar 6 s late, after node 1's turn.
     let rows: Vec<(EventKind, u64, u128)> = rows
@@ -774,7 +773,7 @@ async fn a_nodes_clear_holds_up_no_tick_and_no_other_nodes_link_event() {
         .concat(),
     );
     let log = CallLog::with([Rule::lasting(
-        Call::DestroyNodeRadios(id(1)),
+        Call::DestroyNodeRadios(node_id(1)),
         Duration::from_millis(2500),
     )]);
     let (calls, rows) = played_and_logged(&run, &log, 10).await;
@@ -783,11 +782,11 @@ async fn a_nodes_clear_holds_up_no_tick_and_no_other_nodes_link_event() {
         .copied()
         .filter(|(_, call)| matches!(call, Call::DestroyNodeRadios(_) | Call::ClearNode(..)))
         .collect();
-    let node1 = Netns::Node(id(1));
+    let node1 = Netns::Node(node_id(1));
     assert_eq!(
         clear,
         [
-            (5000, Call::DestroyNodeRadios(id(1))),
+            (5000, Call::DestroyNodeRadios(node_id(1))),
             (7500, Call::ClearNode(node1, Some(LinkState::Down))),
         ]
     );
@@ -838,19 +837,19 @@ async fn a_nodes_build_holds_up_no_other_nodes_link_event() {
         ]
         .concat(),
     );
-    let first = Radio::new(id(7), Band::Mesh24);
+    let first = Radio::new(node_id(7), Band::Mesh24);
     let log = CallLog::with([Rule::lasting(
         Call::CreateRadio(first),
         Duration::from_secs(2),
     )]);
     let (calls, rows) = played_and_logged(&run, &log, 30).await;
     let mut expected = off(1000, 7, 8);
-    expected.push((1000, Call::CrashContainer(id(7))));
+    expected.push((1000, Call::CrashContainer(node_id(7))));
     expected.extend(cleared(1000, 7));
     expected.push((5000, Call::CreateRadio(first)));
     expected.push((6000, Call::SetLinks(4)));
     expected.extend(built(7000, 7).into_iter().skip(1));
-    expected.push((7000, Call::BootContainer(id(7))));
+    expected.push((7000, Call::BootContainer(node_id(7))));
     expected.push((7000, Call::SetLinks(8)));
     assert_eq!(calls, expected);
     let rows: Vec<(EventKind, u64, u128)> = rows
@@ -877,7 +876,7 @@ const LATE_CUT: &str = "[[events]]\nat_s = 5.95\nkind = \"link_cut\"\nnodes = [1
 /// What makes [`STALL`] stall: node 1's EUD end takes 300 ms to go down.
 fn stall() -> Rule {
     Rule::lasting(
-        Call::SetLinkState(Netns::Eud(id(1)), LinkState::Down),
+        Call::SetLinkState(Netns::Eud(node_id(1)), LinkState::Down),
         Duration::from_millis(300),
     )
 }
@@ -904,7 +903,7 @@ fn cut_1_4() -> Vec<SnrUpdate> {
     [Band::Mesh24, Band::Mesh5]
         .into_iter()
         .flat_map(|band| {
-            let radio = |n| Radio::new(id(n), band).address();
+            let radio = |n| Radio::new(node_id(n), band).address();
             [(1, 4), (4, 1)].map(|(from, to)| SnrUpdate {
                 from: radio(from),
                 to: radio(to),
@@ -941,7 +940,6 @@ async fn a_link_event_done_late_sets_the_links_of_the_time_it_is_done_and_no_set
         .iter()
         .map(|row| (row.kind, row.at, row.late, row.detail))
         .collect();
-    let ms = Duration::from_millis;
     assert_eq!(
         rows,
         [
@@ -978,10 +976,10 @@ async fn a_link_event_done_late_whose_links_a_node_coming_on_set_logs_none_and_t
     );
     let log = CallLog::with([
         stall(),
-        Rule::lasting(Call::BootContainer(id(7)), Duration::from_secs(1)),
+        Rule::lasting(Call::BootContainer(node_id(7)), Duration::from_secs(1)),
     ]);
     let (air, rows) = play_for(&run, &log, 10).await;
-    let on = Duration::from_millis(6150);
+    let on = ms(6150);
     // Node 7's links are cut until then, so the medium holds the plan's links from then on.
     assert_each_set_holds_the_links_of_its_time(&run, &air.sets, on);
     // Node 7's links and the cut, which is in force then, in one set: the cut sends nothing more.
@@ -1001,7 +999,6 @@ async fn a_link_event_done_late_whose_links_a_node_coming_on_set_logs_none_and_t
         .iter()
         .map(|row| (row.kind, row.at, row.late, row.detail))
         .collect();
-    let ms = Duration::from_millis;
     assert_eq!(
         rows,
         [
@@ -1076,7 +1073,7 @@ async fn an_event_whose_row_cannot_be_written_ends_the_play() {
 #[tokio::test(start_paused = true)]
 async fn a_power_event_whose_job_fails_ends_the_play_with_it() {
     let run = line(&[power(5, "crash", 1), power(10, "node_up", 1)].concat());
-    let log = CallLog::with([Rule::fail(Call::BootContainer(id(1)))]);
+    let log = CallLog::with([Rule::fail(Call::BootContainer(node_id(1)))]);
     let start = Instant::now();
     let bench = Bench::new(&run, &log);
     let failed = failure(&run, bench, &mut RecordingAir::new(start)).await;

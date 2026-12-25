@@ -4,6 +4,7 @@
 //! Tests of a frame's airtime, worked out by hand, and of the seconds.
 
 use skein_common::identity::MacRole;
+use skein_common::testing::{ms, node_id};
 
 use super::*;
 use crate::testbed::airtime::frame::{Body, Kind, classify};
@@ -11,10 +12,6 @@ use crate::testbed::airtime::payload;
 use crate::testbed::airtime::testing::{
     ACKED, BEACON, PROBE_REQUEST, QOS_DATA, RecordBytes, broadcast, frame,
 };
-
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
 
 /// Skein's basic rates, 6, 12 and 24 Mb/s (04 §4.1).
 fn skein() -> BasicRates {
@@ -31,7 +28,7 @@ fn cost(datagram: &[u8]) -> (Transmission<'_>, Frame<'_>, Airtime) {
 const HT40: u16 = (1 << 3) | (1 << 5);
 
 fn unicast(flags: u32, txtimes: [u32; 2]) -> RecordBytes {
-    let me = node(1).mac(MacRole::Mesh5);
+    let me = node_id(1).mac(MacRole::Mesh5);
     RecordBytes {
         flags,
         // HT40 MCS 15 twice, then MCS 7.
@@ -39,7 +36,7 @@ fn unicast(flags: u32, txtimes: [u32; 2]) -> RecordBytes {
         ..RecordBytes::new(
             me,
             0,
-            frame(QOS_DATA, node(4).mac(MacRole::Mesh5), me, &[0; 8]),
+            frame(QOS_DATA, node_id(4).mac(MacRole::Mesh5), me, &[0; 8]),
             1500,
         )
     }
@@ -47,7 +44,7 @@ fn unicast(flags: u32, txtimes: [u32; 2]) -> RecordBytes {
 
 #[test]
 fn a_frames_airtime_is_each_tries_ppdu_with_its_fcs_and_an_acknowledged_ones_ack() {
-    let me = node(1).mac(MacRole::Mesh5);
+    let me = node_id(1).mac(MacRole::Mesh5);
     let beacon = |freq, index| RecordBytes {
         freq,
         attempts: vec![(index, 1, 0, 0)],
@@ -130,7 +127,7 @@ fn start_ns(at: Duration) -> u64 {
 
 /// A beacon of node `n` at `at` from t = 0, with `lost` records lost before it.
 fn beacon_at(n: u8, at: Duration, lost: u32) -> RecordBytes {
-    let me = node(n).mac(MacRole::Mesh5);
+    let me = node_id(n).mac(MacRole::Mesh5);
     RecordBytes {
         lost,
         ..RecordBytes::new(
@@ -171,10 +168,6 @@ fn clear_category(frame: Frame<'_>) -> Category {
     }
 }
 
-fn ms(ms: u64) -> Duration {
-    Duration::from_millis(ms)
-}
-
 #[test]
 fn a_second_is_written_lag_after_it_ends_with_a_row_for_every_band() {
     let mut seconds = Seconds::new(ZERO);
@@ -203,8 +196,8 @@ fn a_second_is_written_lag_after_it_ends_with_a_row_for_every_band() {
     assert_eq!(
         second.airtime,
         BTreeMap::from([
-            ((Band::Mesh5, Some(node(1)), Category::Beacon), beacons),
-            ((Band::Mesh5, Some(node(4)), Category::Beacon), beacons),
+            ((Band::Mesh5, Some(node_id(1)), Category::Beacon), beacons),
+            ((Band::Mesh5, Some(node_id(4)), Category::Beacon), beacons),
         ])
     );
     assert_eq!(
@@ -286,7 +279,7 @@ fn records_lost_are_missed_on_their_frequencys_band_as_wmediumd_counts_them() {
             [(Band::Mesh24, 0, 1 + 3), (Band::Mesh5, 0, 0)],
         ),
     ] {
-        let me = node(1).mac(radio);
+        let me = node_id(1).mac(radio);
         let probe = |at| RecordBytes {
             freq,
             lost: 3,

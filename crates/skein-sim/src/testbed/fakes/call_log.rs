@@ -252,16 +252,13 @@ impl CallLog {
 #[cfg(test)]
 mod tests {
     use futures::FutureExt as _;
+    use skein_common::testing::node_id;
 
     use super::*;
 
-    fn node(n: u8) -> NodeId {
-        NodeId::new(n).expect("test node ID")
-    }
-
     #[test]
     fn a_rule_for_the_nth_occurrence_of_a_call_leaves_the_others_and_other_calls_alone() {
-        let boot = |n| Call::BootContainer(node(n));
+        let boot = |n| Call::BootContainer(node_id(n));
         let log = CallLog::with([Rule::fail(boot(4)).nth(2), Rule::fail(boot(7))]);
         let made: Vec<bool> = [boot(4), boot(7), boot(4), boot(4), boot(1)]
             .into_iter()

@@ -3,12 +3,10 @@
 
 //! Tests of the verdicts: each metric's samples from hand-made records, worked out by hand.
 
-use std::io;
-use std::path::Path;
 use std::time::Duration;
 
-use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
+use skein_common::testing::{ms, node_id, secs};
 
 use super::*;
 use crate::ids::Link;
@@ -18,17 +16,12 @@ use crate::records::{
     SessionOutcome, StationSample, StreamSecond,
 };
 use crate::scenario::{EventKind, Scenario};
+use crate::testing::{flow_name, static_node};
 
 /// Nodes 1 and 3 with EUDs, 2 without; a flow of each kind with a file, between them; then
 /// `asserts`, each the fields of an `[[assert]]` table.
 fn run(asserts: &[&str]) -> Run {
-    let node = |n: u8, eud: &str| {
-        format!(
-            "[[nodes]]\nid = {n}\ntrajectory = {{ kind = \"static\", pos = [{}.0, 0.0], \
-             height_m = 1.5 }}\n{eud}",
-            u32::from(n) * 100
-        )
-    };
+    let node = |n: u8, eud: &str| static_node(n, f64::from(n) * 100.0) + eud;
     let mut text = format!(
         "name = \"verdicts\"\nduration_s = 60\nseed = 1\n{}{}{}\
          [[traffic]]\nkind = \"probe\"\nname = \"p\"\nfrom = 1\nto = 3\nstart_s = 10\n\
@@ -51,23 +44,9 @@ fn run(asserts: &[&str]) -> Run {
         text.push_str(fields);
         text.push('\n');
     }
-    Scenario::parse(&text, Path::new("/"), &mut |_| {
-        Err(io::Error::from(io::ErrorKind::NotFound))
-    })
-    .unwrap_or_else(|e| panic!("{e:?}:\n{text}"))
-    .default_run()
-}
-
-fn id(n: u8) -> NodeId {
-    NodeId::try_from(i64::from(n)).expect("a node ID")
-}
-
-fn ms(t: u64) -> Duration {
-    Duration::from_millis(t)
-}
-
-fn flow(name: &str) -> FlowName {
-    FlowName::try_from(name.to_owned()).expect("a flow name")
+    Scenario::from_text(&text)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .default_run()
 }
 
 /// A datagram of 1250 B that `sender` sent at `t` ms, its `seq`-th, to `to`.
@@ -75,7 +54,7 @@ fn sent(t: u64, sender: u8, seq: u64, to: Destination) -> Datagram {
     Datagram {
         t: ms(t),
         event: DatagramEvent::Sent { to },
-        sender: id(sender),
+        sender: node_id(sender),
         seq,
         bytes: 1250,
     }
@@ -86,17 +65,17 @@ fn got(t: u64, sender: u8, seq: u64, by: u8, at: u64) -> Datagram {
     Datagram {
         t: ms(t),
         event: DatagramEvent::Received {
-            by: id(by),
+            by: node_id(by),
             sent: ms(at),
         },
-        sender: id(sender),
+        sender: node_id(sender),
         seq,
         bytes: 1250,
     }
 }
 
 fn to(n: u8) -> Destination {
-    Destination::Node(id(n))
+    Destination::Node(node_id(n))
 }
 
 /// A run measured for its whole 60 s, with these flows' records.
@@ -105,7 +84,7 @@ fn measured(flows: Vec<(&str, FlowRecords)>) -> Measurements {
         end: Duration::from_secs(60),
         flows: flows
             .into_iter()
-            .map(|(name, records)| (flow(name), records))
+            .map(|(name, records)| (flow_name(name), records))
             .collect(),
         ..Measurements::default()
     }
@@ -315,7 +294,7 @@ fn a_reroute_is_the_longest_silence_from_its_event_to_the_next_and_infinite_with
     let event = |at: u64, kind| PlayedEvent {
         at: ms(at),
         kind,
-        on: Acted::Link(Link::new(id(1), id(3)).expect("two nodes")),
+        on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
         band: None,
     };
     measured.events = vec![
@@ -549,23 +528,16 @@ fn another_scenarios_asserts_judge_a_run_of_the_same_nodes_and_flows() {
     let recorded = run(&[]);
     let edited = run(&["metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]"]);
     assert_eq!(fits(&recorded, &edited), Ok(()));
-    let node = |n: u8| {
-        format!(
-            "[[nodes]]\nid = {n}\ntrajectory = {{ kind = \"static\", pos = [0.0, 0.0], \
-             height_m = 1.5 }}\neud = {{ attached = true }}\n"
-        )
-    };
+    let node = |n: u8| static_node(n, 0.0) + "eud = { attached = true }\n";
     let other_of = |nodes: &[u8], kind: &str, flow: &str| {
         let nodes: String = nodes.iter().map(|&n| node(n)).collect();
         let text = format!(
             "name = \"other\"\nduration_s = 30\nseed = 9\n{nodes}\
              [[traffic]]\nkind = \"{kind}\"\nname = \"{flow}\"\nfrom = 1\nto = 3\n"
         );
-        Scenario::parse(&text, Path::new("/"), &mut |_| {
-            Err(io::Error::from(io::ErrorKind::NotFound))
-        })
-        .unwrap_or_else(|e| panic!("{e:?}:\n{text}"))
-        .default_run()
+        Scenario::from_text(&text)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .default_run()
     };
     let other = |nodes: &[u8], flow: &str| other_of(nodes, "probe", flow);
     let probe = other(&[1, 2, 3], "p");
@@ -606,9 +578,9 @@ fn the_routing_metrics_are_judged_from_the_routes_rows_and_the_events() {
     ]);
     let route = |t: u64, node: u8, originator: u8, next_hop: u8| RouteSample {
         t: Duration::from_secs(t),
-        node: id(node),
-        originator: id(originator),
-        next_hop: id(next_hop),
+        node: node_id(node),
+        originator: node_id(originator),
+        next_hop: node_id(next_hop),
         band: Band::Mesh24,
     };
     let mut measured = measured(Vec::new());
@@ -632,7 +604,7 @@ fn the_routing_metrics_are_judged_from_the_routes_rows_and_the_events() {
     measured.events = vec![PlayedEvent {
         at: Duration::from_secs(10),
         kind: EventKind::LinkCut,
-        on: Acted::Link(Link::new(id(1), id(3)).expect("two nodes")),
+        on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
         band: None,
     }];
     assert_eq!(
@@ -660,16 +632,15 @@ fn the_link_channel_and_airtime_metrics_are_judged_from_their_rows() {
         "metric = \"airtime_pct\"\ncategory = \"fragment\"\nband = \"mesh24\"\n\
          thresholds = [\"max == 0.1\"]",
     ]);
-    let ms = Duration::from_millis;
     let interface = |t: u64, node: u8, mhz| InterfaceSample {
         t: ms(t),
-        node: id(node),
+        node: node_id(node),
         band: Band::Mesh5,
         frequency_mhz: mhz,
     };
     let established = |t: u64, node: u8| StationSample {
         t: ms(t),
-        node: id(node),
+        node: node_id(node),
         band: Band::Mesh5,
         plink: Some(PeerLink::Established),
     };
@@ -686,7 +657,7 @@ fn the_link_channel_and_airtime_metrics_are_judged_from_their_rows() {
     measured.events = vec![PlayedEvent {
         at: ms(2_500),
         kind: EventKind::Radar,
-        on: Acted::Node(id(3)),
+        on: Acted::Node(node_id(3)),
         band: Some(Band::Mesh5),
     }];
     let second = |t: u64, band| ChannelSecond {
@@ -700,7 +671,7 @@ fn the_link_channel_and_airtime_metrics_are_judged_from_their_rows() {
     measured.airtime = vec![AirtimeSample {
         t: Duration::from_secs(1),
         band: Band::Mesh24,
-        node: Some(id(1)),
+        node: Some(node_id(1)),
         category: AirtimeCategory::Fragment,
         frames: 4,
         airtime: Duration::from_micros(1_000),
@@ -781,7 +752,7 @@ fn each_sample_is_at_its_sending_silence_event_second_or_session() {
     measured.events = vec![PlayedEvent {
         at: ms(10_010),
         kind: EventKind::LinkCut,
-        on: Acted::Link(Link::new(id(1), id(3)).expect("two nodes")),
+        on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
         band: None,
     }];
     measured.channel = vec![ChannelSecond {
@@ -791,7 +762,6 @@ fn each_sample_is_at_its_sending_silence_event_second_or_session() {
         control_pct: 0.0,
         flood_pct: 0.0,
     }];
-    let secs = Duration::from_secs;
     assert_eq!(
         samples(&run, &measured),
         [
@@ -804,10 +774,10 @@ fn each_sample_is_at_its_sending_silence_event_second_or_session() {
             Samples::Series(vec![(ms(10_000), 0.0), (ms(10_020), 0.006)]),
             Samples::Series(vec![(ms(10_004), 0.026)]),
             Samples::Series(vec![(ms(10_010), 0.026)]),
-            Samples::Series(vec![(secs(10), 8.0)]),
-            Samples::Rate(vec![(secs(5), true), (secs(20), false)]),
-            Samples::Series(vec![(secs(5), 0.03)]),
-            Samples::Series(vec![(secs(3), 30.0)]),
+            Samples::Series(vec![(secs(10.0), 8.0)]),
+            Samples::Rate(vec![(secs(5.0), true), (secs(20.0), false)]),
+            Samples::Series(vec![(secs(5.0), 0.03)]),
+            Samples::Series(vec![(secs(3.0), 30.0)]),
         ]
     );
 }

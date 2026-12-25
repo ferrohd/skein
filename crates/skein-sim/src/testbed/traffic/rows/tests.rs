@@ -5,17 +5,12 @@
 
 use std::fs;
 
+use skein_common::testing::{ms, node_id};
+use skein_sim_model::testing::{flow_name, static_node};
+
 use super::super::Setting;
 use super::*;
-use crate::testbed::fakes::{run, still};
-
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
-
-fn flow(name: &str) -> FlowName {
-    FlowName::try_from(name.to_owned()).expect("a flow name")
-}
+use crate::testbed::fakes::run;
 
 /// A probe, TCP bulk, CoT, TLS sessions and a video placeholder between nodes 1 and 4, which have
 /// EUDs.
@@ -27,8 +22,8 @@ fn plans() -> Vec<FlowPlan> {
          [[traffic]]\nkind = \"cot\"\nfrom = [1]\nevery_s = 30\nsize_b = 578\n\
          [[traffic]]\nkind = \"tcp_tls\"\nfrom = 1\nto = 4\nevery_s = 5\nsize_b = 16384\n\
          [[traffic]]\nkind = \"video_source\"\nnode = 4\n",
-        still(1, 0.0),
-        still(4, 100.0)
+        static_node(1, 0.0),
+        static_node(4, 100.0)
     ));
     FlowPlan::of(run.traffic(), &Setting::of(&run))
 }
@@ -41,24 +36,23 @@ fn plans() -> Vec<FlowPlan> {
 async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microsecond() {
     let dir = tempfile::tempdir().expect("a directory");
     let (rows, writer) = start(dir.path(), &plans()).expect("started");
-    let ms = Duration::from_millis;
     for row in [
         Row::Datagram {
             t: ms(10_000),
             event: DatagramEvent::Sent {
-                to: Destination::Node(node(4)),
+                to: Destination::Node(node_id(4)),
             },
-            sender: node(1),
+            sender: node_id(1),
             seq: 0,
             bytes: 64,
         },
         Row::Datagram {
             t: Duration::from_nanos(10_000_123_456),
             event: DatagramEvent::Received {
-                by: node(4),
+                by: node_id(4),
                 sent: ms(10_000),
             },
-            sender: node(1),
+            sender: node_id(1),
             seq: 0,
             bytes: 64,
         },
@@ -70,20 +64,20 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
         Row::Stream {
             t: ms(1500),
             event: StreamEvent::Connected,
-            sender: node(4),
-            receiver: node(1),
+            sender: node_id(4),
+            receiver: node_id(1),
         },
         Row::Stream {
             t: ms(2500),
             event: StreamEvent::Received { bytes: 1_250_000 },
-            sender: node(4),
-            receiver: node(1),
+            sender: node_id(4),
+            receiver: node_id(1),
         },
         Row::Stream {
             t: ms(3000),
             event: StreamEvent::Closed(CloseReason::Reset),
-            sender: node(4),
-            receiver: node(1),
+            sender: node_id(4),
+            receiver: node_id(1),
         },
     ] {
         rows.send(1, row).await.expect("taken");
@@ -105,31 +99,31 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
     );
     // Read back as written, to the microsecond; of a stream, its seconds alone.
     assert_eq!(
-        read(dir.path(), &flow("probe-1"), Measure::Datagrams).expect("read"),
+        read(dir.path(), &flow_name("probe-1"), Measure::Datagrams).expect("read"),
         FlowRecords::Datagrams(vec![
             Datagram {
                 t: ms(10_000),
                 event: DatagramEvent::Sent {
-                    to: Destination::Node(node(4)),
+                    to: Destination::Node(node_id(4)),
                 },
-                sender: node(1),
+                sender: node_id(1),
                 seq: 0,
                 bytes: 64,
             },
             Datagram {
                 t: Duration::from_micros(10_000_123),
                 event: DatagramEvent::Received {
-                    by: node(4),
+                    by: node_id(4),
                     sent: ms(10_000),
                 },
-                sender: node(1),
+                sender: node_id(1),
                 seq: 0,
                 bytes: 64,
             },
         ])
     );
     assert_eq!(
-        read(dir.path(), &flow("download"), Measure::Stream).expect("read"),
+        read(dir.path(), &flow_name("download"), Measure::Stream).expect("read"),
         FlowRecords::Stream(vec![StreamSecond {
             t: ms(2500),
             bytes: 1_250_000
@@ -156,24 +150,23 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
 async fn a_datagram_sent_to_a_group_has_no_receiver_in_its_row() {
     let dir = tempfile::tempdir().expect("a directory");
     let (rows, writer) = start(dir.path(), &plans()).expect("started");
-    let ms = Duration::from_millis;
     for row in [
         Row::Datagram {
             t: ms(12_345),
             event: DatagramEvent::Sent {
                 to: Destination::Group,
             },
-            sender: node(1),
+            sender: node_id(1),
             seq: 3,
             bytes: 578,
         },
         Row::Datagram {
             t: ms(12_347),
             event: DatagramEvent::Received {
-                by: node(4),
+                by: node_id(4),
                 sent: ms(12_345),
             },
-            sender: node(1),
+            sender: node_id(1),
             seq: 3,
             bytes: 578,
         },
@@ -188,7 +181,7 @@ async fn a_datagram_sent_to_a_group_has_no_receiver_in_its_row() {
          12.345000,sent,1,,3,578,\n\
          12.347000,received,1,4,3,578,12.345000\n"
     );
-    let read_back = read(dir.path(), &flow("cot-3"), Measure::Datagrams).expect("read");
+    let read_back = read(dir.path(), &flow_name("cot-3"), Measure::Datagrams).expect("read");
     let FlowRecords::Datagrams(rows) = read_back else {
         panic!("{read_back:?}");
     };
@@ -200,7 +193,7 @@ async fn a_datagram_sent_to_a_group_has_no_receiver_in_its_row() {
                 to: Destination::Group
             },
             DatagramEvent::Received {
-                by: node(4),
+                by: node_id(4),
                 sent: ms(12_345)
             }
         ]
@@ -211,11 +204,10 @@ async fn a_datagram_sent_to_a_group_has_no_receiver_in_its_row() {
 async fn a_session_has_a_row_with_the_times_it_reached_from_its_start() {
     let dir = tempfile::tempdir().expect("a directory");
     let (rows, writer) = start(dir.path(), &plans()).expect("started");
-    let ms = Duration::from_millis;
     let session = |number, outcome, progress, bytes, mss| Row::Session {
         t: ms(40_000 + 5000 * u64::from(number) + 300),
-        sender: node(1),
-        receiver: node(4),
+        sender: node_id(1),
+        receiver: node_id(4),
         session: Session {
             number,
             outcome,
@@ -268,7 +260,7 @@ async fn a_session_has_a_row_with_the_times_it_reached_from_its_start() {
     }
     drop(rows);
     writer.join().expect("written");
-    let read_back = read(dir.path(), &flow("tcp-tls-4"), Measure::Sessions).expect("read");
+    let read_back = read(dir.path(), &flow_name("tcp-tls-4"), Measure::Sessions).expect("read");
     let FlowRecords::Sessions(sessions) = read_back else {
         panic!("{read_back:?}");
     };
@@ -437,7 +429,7 @@ fn a_file_that_is_not_what_its_flow_writes_is_refused_at_its_row() {
             "measurements-row",
         ),
     ] {
-        let name = flow("f");
+        let name = flow_name("f");
         fs::write(dir.path().join("f.csv"), &text).expect("written");
         let refused = read(dir.path(), &name, measure);
         assert_eq!(
@@ -450,7 +442,7 @@ fn a_file_that_is_not_what_its_flow_writes_is_refused_at_its_row() {
         }
     }
     fs::remove_file(dir.path().join("f.csv")).expect("removed");
-    let missing = read(dir.path(), &flow("f"), Measure::Datagrams);
+    let missing = read(dir.path(), &flow_name("f"), Measure::Datagrams);
     assert_eq!(
         missing.as_ref().map_err(ReadError::kind).err(),
         Some("measurements-unreadable"),

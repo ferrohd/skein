@@ -3,28 +3,20 @@
 
 //! Tests of the plots' data, from hand-made samples.
 
-use std::io;
-use std::path::Path;
-
-use skein_common::identity::NodeId;
+use skein_common::testing::{ms, node_id};
 
 use super::*;
 use crate::ids::Link;
 use crate::records::Acted;
 use crate::scenario::{Assert, Run, Scenario};
+use crate::testing::{static_node, threshold};
 use crate::verdict::{Verdict, Window};
 
 /// Nodes 1 and 3 with EUDs, a probe between them, and an assert of each kind of samples:
 /// `reroute_s` after link cuts (a series that follows events), `delivered` (a rate) and
 /// `formation_s` (values without a time).
 fn run() -> Run {
-    let node = |n: u8| {
-        format!(
-            "[[nodes]]\nid = {n}\ntrajectory = {{ kind = \"static\", pos = [{}.0, 0.0], \
-             height_m = 1.5 }}\neud = {{ attached = true }}\n",
-            u32::from(n) * 100
-        )
-    };
+    let node = |n: u8| static_node(n, f64::from(n) * 100.0) + "eud = { attached = true }\n";
     let text = format!(
         "name = \"plots\"\nduration_s = 600\nseed = 1\n{}{}\
          [[traffic]]\nkind = \"probe\"\nname = \"p\"\nfrom = 1\nto = 3\n\
@@ -36,11 +28,9 @@ fn run() -> Run {
         node(1),
         node(3),
     );
-    Scenario::parse(&text, Path::new("/"), &mut |_| {
-        Err(io::Error::from(io::ErrorKind::NotFound))
-    })
-    .unwrap_or_else(|e| panic!("{e:?}:\n{text}"))
-    .default_run()
+    Scenario::from_text(&text)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .default_run()
 }
 
 /// The assert named `name`.
@@ -67,27 +57,20 @@ fn judged(assert: &Assert, (start, end): (u64, u64), samples: Samples) -> Judgem
     }
 }
 
+/// Whole seconds: the buckets' times, counted in them (`secs(i)`), not the shared `testing::secs`
+/// of any number of seconds.
 fn secs(s: u64) -> Duration {
     Duration::from_secs(s)
 }
 
-fn ms(t: u64) -> Duration {
-    Duration::from_millis(t)
-}
-
 /// An event of `kind` at `t` ms on link 1–3.
 fn event(t: u64, kind: EventKind) -> PlayedEvent {
-    let node = |n| NodeId::new(n).expect("an ID");
     PlayedEvent {
         at: ms(t),
         kind,
-        on: Acted::Link(Link::new(node(1), node(3)).expect("two nodes")),
+        on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
         band: None,
     }
-}
-
-fn threshold(text: &str) -> Threshold {
-    text.parse().expect("a threshold")
 }
 
 fn timeline(plot: Option<Plot>) -> Timeline {

@@ -9,22 +9,21 @@ use std::time::Duration;
 
 use proptest::prelude::*;
 use skein_common::identity::NodeId;
+use skein_common::testing::node_id;
 use skein_sim_model::link::Outcome;
+use skein_sim_model::scenario::ImageConfig;
+use skein_sim_model::testing::static_node;
 
 use super::*;
 use crate::testbed::air::LinkUpdates;
-use crate::testbed::fakes::{image, run, still, walker};
+use crate::testbed::fakes::{run, walker};
 use crate::testbed::wserver::SnrUpdate;
-
-fn id(n: u8) -> NodeId {
-    NodeId::new(n).expect("test node ID")
-}
 
 /// Node `n`'s `[[nodes]]` table, `50·n` m east, with `settings` as its `[nodes.settings]`.
 fn node(n: u8, settings: &str) -> String {
     format!(
         "{}[nodes.settings]\n{settings}",
-        still(n, f64::from(n) * 50.0)
+        static_node(n, f64::from(n) * 50.0)
     )
 }
 
@@ -101,7 +100,7 @@ ifaces :
 };
 ";
     assert_eq!(
-        WmediumdConfig::of(&Plan::of_run(&run, &image())).to_string(),
+        WmediumdConfig::of(&Plan::of_run(&run, &ImageConfig::reference())).to_string(),
         expected
     );
 }
@@ -109,7 +108,7 @@ ifaces :
 #[test]
 fn a_single_node_has_a_medium_of_one_station_per_band_and_its_two_radios_cut() {
     // No link plan: both bands down, but a node's own pair is across bands first.
-    let config = WmediumdConfig::of(&Plan::of_nodes([(id(9), None)]));
+    let config = WmediumdConfig::of(&Plan::of_nodes([(node_id(9), None)]));
     assert_eq!(config.media(), [vec![0], vec![1]]);
     let file = config.to_string();
     assert!(file.contains("    ( 0 ),\n    ( 1 )\n"), "{file}");
@@ -174,7 +173,7 @@ proptest! {
     fn every_station_is_in_the_one_medium_of_its_band(
         ids in prop::collection::btree_set(1..=254_u8, 1..=50),
     ) {
-        let plan = Plan::of_nodes(ids.iter().map(|&n| (id(n), None)));
+        let plan = Plan::of_nodes(ids.iter().map(|&n| (node_id(n), None)));
         let config = WmediumdConfig::of(&plan);
         let addresses: Vec<MacAddress> = config.stations().collect();
         prop_assert_eq!(addresses.len(), ids.len().saturating_mul(2));
@@ -198,7 +197,7 @@ proptest! {
     ) {
         let mut scenario = String::new();
         for (&n, &(bands, mesh, walks)) in &nodes {
-            scenario += &if walks { walker(n) } else { still(n, f64::from(n) * 10.0) };
+            scenario += &if walks { walker(n) } else { static_node(n, f64::from(n) * 10.0) };
             scenario += "[nodes.settings]\n";
             scenario += bands.settings();
             scenario += "mesh.name = \"";
@@ -206,7 +205,7 @@ proptest! {
             scenario += "\"\n";
         }
         let run = run(&scenario);
-        let config = WmediumdConfig::of(&Plan::of_run(&run, &image()));
+        let config = WmediumdConfig::of(&Plan::of_run(&run, &ImageConfig::reference()));
         let file = config.to_string();
         let stations: Vec<MacAddress> = config.stations().collect();
         let radio = |index: usize| {
@@ -263,7 +262,7 @@ proptest! {
             .filter(|&(from, to)| from != to && !never_set((from, to)))
             .collect();
         prop_assert_eq!(first, every_other);
-        let first_node = nodes.keys().next().map(|&n| id(n)).expect("a node");
+        let first_node = nodes.keys().next().map(|&n| node_id(n)).expect("a node");
         for s in [10, 20, 30, 40] {
             match s {
                 10 => updates.power_off(first_node),

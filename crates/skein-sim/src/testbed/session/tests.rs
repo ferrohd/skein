@@ -6,18 +6,18 @@
 
 use std::future;
 
-use skein_common::identity::NodeId;
+use skein_common::regulatory::Band;
+use skein_common::testing::node_id;
 use skein_sim_model::link::CUT_SNR;
-use skein_sim_model::scenario::EudLink;
+use skein_sim_model::scenario::{EudLink, ImageConfig};
+use skein_sim_model::testing::static_node;
 use tokio::time::Instant;
 use tracing::warn;
-
-use skein_common::regulatory::Band;
 
 use super::*;
 use crate::testbed::fakes::{
     Call, CallLog, FakeContainers, FakeLinks, FakeMedium, FakeNamespaces, FakeRadar, FakeRadios,
-    FakeRecorder, Rule, event_log, image, logged, ports, run, still,
+    FakeRecorder, Rule, event_log, logged, ports, run,
 };
 use crate::testbed::netns::{NetnsFd, Placed, PlacedVeth};
 use crate::testbed::plan::{LinkState, Netns, Radio, VethEnd};
@@ -26,7 +26,7 @@ use crate::testbed::ports::{LinkEvents, Links, Namespaces};
 const MINUTE: Duration = Duration::from_secs(60);
 
 fn plan() -> Plan {
-    Plan::of_nodes([(NodeId::new(3).expect("ID"), Some(EudLink::Attached))])
+    Plan::of_nodes([(node_id(3), Some(EudLink::Attached))])
 }
 
 #[tokio::test(start_paused = true)]
@@ -111,7 +111,7 @@ fn walking() -> Plan {
          height_m = 1.5, area = { min = [0.0, 0.0], max = [400.0, 400.0] }, \
          speed_kmh = [30.0, 60.0], pause_s = [0.0, 0.0] }\n",
     );
-    Plan::of_run(&run, &image())
+    Plan::of_run(&run, &ImageConfig::reference())
 }
 
 #[tokio::test(start_paused = true)]
@@ -183,10 +183,10 @@ async fn a_run_whose_links_cannot_follow_fails_and_removes_its_testbed() {
 fn with_events(events: &str) -> Plan {
     let run = run(&format!(
         "{}eud = {{ attached = true }}\n{}{events}",
-        still(1, 0.0),
-        still(4, 100.0)
+        static_node(1, 0.0),
+        static_node(4, 100.0)
     ));
-    Plan::of_run(&run, &image())
+    Plan::of_run(&run, &ImageConfig::reference())
 }
 
 #[tokio::test(start_paused = true)]
@@ -214,7 +214,6 @@ async fn a_run_plays_its_events_once_the_containers_booted() {
         .iter()
         .rposition(|call| matches!(call, Call::BootContainer(_)))
         .expect("booted");
-    let node = |n: u8| NodeId::new(n).expect("ID");
     let played: Vec<Call> = calls[booted + 1..]
         .iter()
         .copied()
@@ -225,8 +224,8 @@ async fn a_run_plays_its_events_once_the_containers_booted() {
         [
             // The traffic runs from t = 0 until the testbed is removed.
             Call::StartRecording,
-            Call::SetLinkState(Netns::Eud(node(1)), LinkState::Down),
-            Call::SimulateRadar(Radio::new(node(4), Band::Mesh5)),
+            Call::SetLinkState(Netns::Eud(node_id(1)), LinkState::Down),
+            Call::SimulateRadar(Radio::new(node_id(4), Band::Mesh5)),
             // The cut, both directions on both bands.
             Call::SetLinks(4),
             Call::StopRecording,
@@ -257,8 +256,8 @@ async fn the_traffic_starts_at_t_0_and_stops_at_the_end_before_the_testbed_is_re
             .unwrap_or_else(|| panic!("{wanted:?} in {calls:?}"))
     };
     let (started, stopped) = (at(Call::StartRecording), at(Call::StopRecording));
-    let booted = at(Call::BootContainer(NodeId::new(3).expect("ID")));
-    let removed = at(Call::RemoveContainer(NodeId::new(3).expect("ID")));
+    let booted = at(Call::BootContainer(node_id(3)));
+    let removed = at(Call::RemoveContainer(node_id(3)));
     assert!(
         booted < started && started < stopped && stopped < removed,
         "{calls:?}"
@@ -366,7 +365,7 @@ async fn a_run_whose_traffic_cannot_start_removes_its_testbed_at_once() {
 #[tokio::test(start_paused = true)]
 async fn a_run_whose_event_fails_ends_with_it_and_removes_its_testbed() {
     let plan = with_events("[[events]]\nat_s = 6\nkind = \"radar\"\nnode = 4\n");
-    let radar = Call::SimulateRadar(Radio::new(NodeId::new(4).expect("ID"), Band::Mesh5));
+    let radar = Call::SimulateRadar(Radio::new(node_id(4), Band::Mesh5));
     let log = CallLog::with([Rule::fail(radar)]);
     let start = Instant::now();
     let result = drive(
@@ -389,7 +388,6 @@ async fn a_run_whose_event_fails_ends_with_it_and_removes_its_testbed() {
 
 #[tokio::test(start_paused = true)]
 async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
-    let node = |n: u8| NodeId::new(n).expect("ID");
     let plan = with_events(
         "[[events]]\nat_s = 5\nkind = \"crash\"\nnode = 4\n\
          [[events]]\nat_s = 50\nkind = \"node_up\"\nnode = 4\n",
@@ -397,7 +395,7 @@ async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
     // The setup's boot, at once; node 4's boot after its crash, longer than the run.
     let log =
         CallLog::with([
-            Rule::lasting(Call::BootContainer(node(4)), Duration::from_secs(3600)).nth(2),
+            Rule::lasting(Call::BootContainer(node_id(4)), Duration::from_secs(3600)).nth(2),
         ]);
     let ended = drive(
         &RunLock::fake(),
@@ -414,7 +412,7 @@ async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
     let calls = log.calls();
     let boot = calls
         .iter()
-        .rposition(|call| *call == Call::BootContainer(node(4)))
+        .rposition(|call| *call == Call::BootContainer(node_id(4)))
         .expect("booting");
     // The traffic stops first: its sockets are in the testbed's namespaces.
     assert_eq!(calls.get(boot + 1), Some(&Call::StopRecording), "{calls:?}");
@@ -429,12 +427,12 @@ async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
     assert_eq!(
         removal,
         [
-            Call::RemoveContainer(node(1)),
-            Call::RemoveContainer(node(4)),
+            Call::RemoveContainer(node_id(1)),
+            Call::RemoveContainer(node_id(4)),
             Call::DestroyRadios,
-            Call::DeleteNamespace(Netns::Node(node(4))),
-            Call::DeleteNamespace(Netns::Eud(node(1))),
-            Call::DeleteNamespace(Netns::Node(node(1))),
+            Call::DeleteNamespace(Netns::Node(node_id(4))),
+            Call::DeleteNamespace(Netns::Eud(node_id(1))),
+            Call::DeleteNamespace(Netns::Node(node_id(1))),
             Call::StopMedium,
         ]
     );
@@ -526,10 +524,10 @@ async fn a_run_whose_medium_stops_fails_and_removes_its_testbed() {
     assert_eq!(
         removal,
         [
-            Call::RemoveContainer(NodeId::new(3).expect("ID")),
+            Call::RemoveContainer(node_id(3)),
             Call::DestroyRadios,
-            Call::DeleteNamespace(Netns::Eud(NodeId::new(3).expect("ID"))),
-            Call::DeleteNamespace(Netns::Node(NodeId::new(3).expect("ID"))),
+            Call::DeleteNamespace(Netns::Eud(node_id(3))),
+            Call::DeleteNamespace(Netns::Node(node_id(3))),
             Call::StopMedium,
         ]
     );
@@ -537,7 +535,7 @@ async fn a_run_whose_medium_stops_fails_and_removes_its_testbed() {
 
 #[tokio::test(start_paused = true)]
 async fn a_run_whose_node_cannot_boot_again_fails_and_removes_its_testbed() {
-    let node = NodeId::new(4).expect("ID");
+    let node = node_id(4);
     let plan = with_events(
         "[[events]]\nat_s = 5\nkind = \"crash\"\nnode = 4\n\
          [[events]]\nat_s = 20\nkind = \"node_up\"\nnode = 4\n",
@@ -570,9 +568,9 @@ async fn a_run_whose_node_cannot_boot_again_fails_and_removes_its_testbed() {
 async fn a_testbed_that_cannot_be_built_is_not_held() {
     for failing in [
         Call::StartMedium(2),
-        Call::AddEudLink(NodeId::new(3).expect("ID")),
-        Call::PrepareContainer(NodeId::new(3).expect("ID")),
-        Call::BootContainer(NodeId::new(3).expect("ID")),
+        Call::AddEudLink(node_id(3)),
+        Call::PrepareContainer(node_id(3)),
+        Call::BootContainer(node_id(3)),
     ] {
         let log = CallLog::with([Rule::fail(failing)]);
         let start = Instant::now();

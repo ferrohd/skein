@@ -6,18 +6,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use skein_common::identity::MacRole;
+use skein_common::testing::{node_id, secs};
 
 use super::*;
 use crate::testbed::batman::Throughput;
 use crate::testbed::csv::Message;
-
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
-
-fn secs(s: f64) -> Duration {
-    Duration::from_secs_f64(s)
-}
 
 /// What a fake node reports, and how.
 #[derive(Debug, Clone)]
@@ -211,13 +204,13 @@ fn quick() -> Script {
 
 #[tokio::test(start_paused = true)]
 async fn every_node_is_sampled_at_t_0_and_each_second_each_row_at_the_time_its_dump_answered() {
-    let (watched, ended) = watch_for(&[node(1), node(4)], quick(), None, secs(2.5)).await;
+    let (watched, ended) = watch_for(&[node_id(1), node_id(4)], quick(), None, secs(2.5)).await;
     assert!(ended.is_none(), "{ended:?}");
     assert_eq!(
         watched.flushes, 3,
         "after each of the samples at 0, 1 and 2 s"
     );
-    for n in [node(1), node(4)] {
+    for n in [node_id(1), node_id(4)] {
         let of_node: Vec<(&str, Duration)> = watched
             .rows
             .iter()
@@ -244,7 +237,7 @@ async fn a_node_that_is_off_gives_no_rows_and_comes_back_when_it_is_on() {
         off: Some((secs(0.95), secs(2.95))),
         ..quick()
     };
-    let (watched, ended) = watch_for(&[node(1)], script, None, secs(3.5)).await;
+    let (watched, ended) = watch_for(&[node_id(1)], script, None, secs(3.5)).await;
     assert!(ended.is_none(), "{ended:?}");
     let seconds: Vec<u64> = watched
         .rows
@@ -265,7 +258,7 @@ async fn a_dump_that_fails_is_skipped_and_the_others_go_on() {
         failing: Some("neighbours"),
         ..quick()
     };
-    let (watched, ended) = watch_for(&[node(1)], script, None, secs(1.5)).await;
+    let (watched, ended) = watch_for(&[node_id(1)], script, None, secs(1.5)).await;
     assert!(
         ended.is_none(),
         "a failed dump does not end the run: {ended:?}"
@@ -286,9 +279,15 @@ async fn a_dump_that_fails_is_skipped_and_the_others_go_on() {
 
 #[tokio::test(start_paused = true)]
 async fn a_node_whose_state_cannot_be_opened_ends_the_metrics() {
-    let (watched, ended) = watch_for(&[node(1), node(4)], quick(), Some(node(4)), secs(5.0)).await;
+    let (watched, ended) = watch_for(
+        &[node_id(1), node_id(4)],
+        quick(),
+        Some(node_id(4)),
+        secs(5.0),
+    )
+    .await;
     assert!(
-        matches!(ended, Some(MetricsError::Open { node: n, .. }) if n == node(4)),
+        matches!(ended, Some(MetricsError::Open { node: n, .. }) if n == node_id(4)),
         "{ended:?}"
     );
     assert_eq!(watched.rows, [], "nothing sampled");

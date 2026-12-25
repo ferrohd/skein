@@ -6,21 +6,18 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use skein_common::testing::node_id;
 use skein_sim_model::scenario::EudLink;
 
 use super::*;
 
-fn node(id: u8) -> NodeId {
-    NodeId::new(id).expect("a node ID")
-}
-
 fn eud(id: u8) -> EudVeth {
-    EudVeth::new(node(id), EudLink::Attached)
+    EudVeth::new(node_id(id), EudLink::Attached)
 }
 
 #[test]
 fn an_announcement_is_a_gratuitous_arp_reply_to_ethernets_broadcast_address() {
-    let frame = announcement(eud(1).eud_end().address(), eud_address(node(1)));
+    let frame = announcement(eud(1).eud_end().address(), eud_address(node_id(1)));
     // Node 1's EUD: 02:73:00:01:00:0f (04 §9), 10.73.1.100 (ADR-110 item 3). RFC 826's layout, a
     // reply (2) whose sender and target are both the EUD (RFC 5944 §4.6).
     let expected: [u8; ANNOUNCEMENT_LEN] = [
@@ -201,7 +198,7 @@ async fn an_eud_announces_itself_each_period_through_batmans_wait_then_once_more
     // holds the EUD from then on (#164).
     let calls = announced(
         vec![Script {
-            node: node(1),
+            node: node_id(1),
             held: |period| period >= 3,
             plugged: |_| true,
             fails: |_| false,
@@ -223,7 +220,7 @@ async fn an_eud_whose_node_forgets_it_announces_itself_again() {
     // A power cycle of node 4 from period 4: its new `bat0` holds no client until period 7.
     let calls = announced(
         vec![Script {
-            node: node(4),
+            node: node_id(4),
             held: |period| matches!(period, 1..=3 | 7..),
             plugged: |_| true,
             fails: |_| false,
@@ -239,7 +236,7 @@ async fn an_unplugged_eud_tries_each_period_and_is_heard_once_plugged_in() {
     // The table held the EUD from earlier traffic, but it was unplugged until period 3.
     let calls = announced(
         vec![Script {
-            node: node(7),
+            node: node_id(7),
             held: |_| true,
             plugged: |period| period >= 3,
             fails: |_| false,
@@ -255,13 +252,13 @@ async fn a_table_that_cannot_be_read_skips_that_eud_for_the_period_alone() {
     let calls = announced(
         vec![
             Script {
-                node: node(1),
+                node: node_id(1),
                 held: |period| period >= 1,
                 plugged: |_| true,
                 fails: |period| period == 0,
             },
             Script {
-                node: node(4),
+                node: node_id(4),
                 held: |period| period >= 1,
                 plugged: |_| true,
                 fails: |_| false,
@@ -279,17 +276,17 @@ fn every_problem_has_its_own_kind() {
     let source = || PortError::NoReply;
     let kinds = [
         AnnounceProblem::Open {
-            node: node(1),
+            node: node_id(1),
             source: source(),
         }
         .kind(),
         AnnounceProblem::Table {
-            node: node(1),
+            node: node_id(1),
             source: ScrapeError::Port(source()),
         }
         .kind(),
         AnnounceProblem::Send {
-            node: node(1),
+            node: node_id(1),
             source: source(),
         }
         .kind(),

@@ -8,13 +8,15 @@ use std::fmt::Debug;
 
 use proptest::prelude::*;
 use skein_common::regulatory::Mounting;
+use skein_common::testing::node_id;
 
 use super::check::{Capabilities, EventProblem, Sorted, check_timeline, link_bands};
 use super::state::{LinkState, Power, Uplink};
 use super::*;
 use crate::scenario::model::EudLink;
 use crate::scenario::raw::events::RawEvent;
-use crate::scenario::tests::{errors, errors_by_table, id, node, parse, with_tables};
+use crate::scenario::tests::{errors, errors_by_table, parse, with_tables};
+use crate::testing::static_node;
 
 /// Asserts `after` against `table` for every (state, change) pair, each pair in one row.
 fn assert_every_pair<S, C>(
@@ -150,7 +152,7 @@ fn a_link_event_acts_on_the_band_it_names_or_on_the_bands_both_nodes_run() {
     let no_mesh5 = |node: u8| {
         Err(EventProblem::NoMesh5 {
             action: EventKind::LinkCut,
-            node: id(node),
+            node: node_id(node),
         })
     };
     let capabilities = |mounting| Capabilities {
@@ -158,7 +160,7 @@ fn a_link_event_acts_on_the_band_it_names_or_on_the_bands_both_nodes_run() {
         mounting,
         eud: None,
     };
-    let link = Link::new(id(2), id(1)).expect("two nodes");
+    let link = Link::new(node_id(2), node_id(1)).expect("two nodes");
     for (mountings, band, expected) in [
         // Without a band: mesh5 only between ground nodes (ADR-107; 05 A4; A1 without a mounting).
         ([ground, ground], None, Ok(OnBands::Both)),
@@ -173,19 +175,19 @@ fn a_link_event_acts_on_the_band_it_names_or_on_the_bands_both_nodes_run() {
         ([uas, None], m5, no_mesh5(1)),
     ] {
         let [low, high] = mountings.map(capabilities);
-        let nodes = BTreeMap::from([(id(1), low), (id(2), high)]);
+        let nodes = BTreeMap::from([(node_id(1), low), (node_id(2), high)]);
         assert_eq!(
             link_bands(link, band, EventKind::LinkCut, &nodes),
             expected,
             "{mountings:?}, {band:?}"
         );
     }
-    let only_1 = BTreeMap::from([(id(1), capabilities(ground))]);
-    let to_9 = Link::new(id(1), id(9)).expect("two nodes");
+    let only_1 = BTreeMap::from([(node_id(1), capabilities(ground))]);
+    let to_9 = Link::new(node_id(1), node_id(9)).expect("two nodes");
     for band in [None, m24, m5] {
         assert_eq!(
             link_bands(to_9, band, EventKind::LinkCut, &only_1),
-            Err(EventProblem::NotANode(id(9))),
+            Err(EventProblem::NotANode(node_id(9))),
             "{band:?}"
         );
     }
@@ -201,9 +203,9 @@ fn nodes() -> String {
          {}eud = {{ attached = true }}\n[nodes.settings]\ngateway.uplink_enabled = true\n\
          {}[nodes.settings]\nnode.mounting = \"uas\"\n\
          {}eud = {{ attached = false }}\n",
-        node(1, 0.0),
-        node(2, 100.0),
-        node(3, 200.0),
+        static_node(1, 0.0),
+        static_node(2, 100.0),
+        static_node(3, 200.0),
     )
 }
 
@@ -733,7 +735,7 @@ fn every_event_kind_is_read_by_its_name_and_printed_with_it() {
         mounting: Some(Mounting::Ground),
         eud: None,
     };
-    let nodes = BTreeMap::from([(id(1), ground), (id(2), ground)]);
+    let nodes = BTreeMap::from([(node_id(1), ground), (node_id(2), ground)]);
     for &kind in EventKind::VARIANTS {
         let table = match kind {
             EventKind::LinkCut | EventKind::LinkRestore => {
@@ -778,7 +780,9 @@ fn a_jammer_lasts_more_than_no_time_or_until_the_end() {
 fn radar(at: u64, node: u8) -> Event {
     Event {
         at: Duration::from_secs(at),
-        action: Action::Radar { node: id(node) },
+        action: Action::Radar {
+            node: node_id(node),
+        },
     }
 }
 
@@ -789,7 +793,7 @@ fn on_the_ground() -> BTreeMap<NodeId, Capabilities> {
         mounting: Some(Mounting::Ground),
         eud: None,
     };
-    (1..=4).map(|n| (id(n), ground)).collect()
+    (1..=4).map(|n| (node_id(n), ground)).collect()
 }
 
 #[test]
@@ -840,7 +844,7 @@ fn a_group_node_is_no_target_even_when_a_run_would_have_it() {
          placement = {{ kind = \"chain\", start = [0.0, 0.0], spacing_m = 100.0, height_m = 1.5 }}\n\
          [[events]]\nat_s = 1\nkind = \"crash\"\nnode = 2\n",
         crate::scenario::tests::HEAD,
-        node(1, 0.0)
+        static_node(1, 0.0)
     );
     assert_eq!(errors(&text), [("not-a-node", Some(11))]);
 }

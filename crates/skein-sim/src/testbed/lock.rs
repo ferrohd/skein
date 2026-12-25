@@ -90,16 +90,10 @@ impl LockError {
 mod tests {
     use super::*;
 
-    /// A lock file of this test alone.
-    fn lock_path(name: &str) -> PathBuf {
-        std::env::temp_dir()
-            .join(format!("skein-sim-lock-{}-{name}", std::process::id()))
-            .join("lock")
-    }
-
     #[test]
     fn a_second_run_is_refused_while_the_first_holds_the_lock_and_allowed_after() {
-        let path = lock_path("second");
+        let tmp = tempfile::tempdir().expect("a directory");
+        let path = tmp.path().join("run").join("lock");
         let first = RunLock::acquire(&path).expect("free");
         assert!(matches!(RunLock::acquire(&path), Err(LockError::Held(p)) if p == path));
         drop(first);

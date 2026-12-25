@@ -5,14 +5,16 @@
 
 use std::collections::BTreeMap;
 
+use skein_common::testing::node_id;
 use strum::VariantArray;
 
 use super::check::{Gateways, check_traffic};
 use super::*;
 use crate::scenario::events::check::Capabilities;
 use crate::scenario::raw::traffic::RawTraffic;
-use crate::scenario::tests::{errors_by_table, node, parse, with_tables};
+use crate::scenario::tests::{errors_by_table, parse, with_tables};
 use crate::scenario::values::{DATAGRAM_HEADER_BYTES, Transport};
+use crate::testing::static_node;
 
 #[test]
 fn a_talkgroup_is_1_to_16() {
@@ -40,9 +42,9 @@ fn nodes() -> String {
     format!(
         "{}eud = {{ attached = true }}\n[nodes.settings]\ngateway.uplink_enabled = true\n\
          {}{}eud = {{ attached = false }}\n",
-        node(1, 0.0),
-        node(2, 100.0),
-        node(3, 200.0),
+        static_node(1, 0.0),
+        static_node(2, 100.0),
+        static_node(3, 200.0),
     )
 }
 
@@ -534,7 +536,7 @@ fn only_a_subscription_may_name_one_node_at_both_ends() {
 
 #[test]
 fn internet_traffic_needs_a_gateway_in_the_scenario_or_its_settings() {
-    let eud = format!("{}eud = {{ attached = true }}\n", node(1, 0.0));
+    let eud = format!("{}eud = {{ attached = true }}\n", static_node(1, 0.0));
     let group = |count: &str| {
         format!(
             "node_count = 3\n{eud}[[groups]]\ncount = {count}\n\
@@ -620,7 +622,7 @@ fn every_traffic_kind_is_read_by_its_name_and_printed_with_it() {
                 mounting: None,
                 eud: Some(crate::scenario::EudLink::Attached),
             };
-            (NodeId::new(n).expect("node ID"), capabilities)
+            (node_id(n), capabilities)
         })
         .collect();
     let raw = |kind: TrafficKind, fields: &str| -> RawTraffic {
@@ -657,7 +659,7 @@ fn flows_with_a_problem_are_never_made_and_each_problem_comes_with_its_flow() {
         mounting: None,
         eud: Some(crate::scenario::EudLink::Attached),
     };
-    let nodes = BTreeMap::from([(NodeId::new(1).expect("node ID"), eud)]);
+    let nodes = BTreeMap::from([(node_id(1), eud)]);
     let raw = |text: &str| -> RawTraffic { toml::from_str(text).expect("a flow") };
     let flows = vec![
         (
@@ -695,7 +697,7 @@ fn a_ptt_burst_is_shorter_than_its_period_and_a_directed_flow_joins_two_nodes() 
     );
     assert_eq!(PttTiming::new(seconds(20.0), seconds(20.0)), None);
     assert_eq!(PttTiming::new(seconds(30.0), seconds(20.0)), None);
-    let (a, b) = (NodeId::new(1).expect("1"), NodeId::new(2).expect("2"));
+    let (a, b) = (node_id(1), node_id(2));
     let directed = Directed::new(a, b).expect("two nodes");
     assert_eq!((directed.sender(), directed.receiver()), (a, b));
     assert_eq!(Directed::new(a, a), None);

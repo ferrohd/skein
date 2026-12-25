@@ -9,6 +9,7 @@ use std::time::Duration;
 use proptest::prelude::*;
 use serde_json::Value as Json;
 use skein_common::identity::NodeId;
+use skein_common::testing::{node_id, secs};
 
 use super::*;
 use crate::geo::Point;
@@ -30,7 +31,6 @@ fn area(min: (f64, f64), max: (f64, f64)) -> Area {
 
 fn model(area: Area, kmh: (f64, f64), pause: (f64, f64)) -> RandomWaypoint {
     let speed = |v: f64| Speed::try_from(v).expect("speed");
-    let secs = |s: f64| Duration::try_from_secs_f64(s).expect("seconds");
     RandomWaypoint {
         area,
         speed: Interval::try_from([speed(kmh.0), speed(kmh.1)]).expect("interval"),
@@ -46,12 +46,8 @@ fn start(x: f64, y: f64) -> Position {
 }
 
 fn stream(seed: u64, node: u8) -> Stream {
-    let node = NodeId::new(node).expect("a node ID");
+    let node = node_id(node);
     Stream::new(Seed::from(seed), Purpose::Mobility(node))
-}
-
-fn secs(s: f64) -> Duration {
-    Duration::from_secs_f64(s)
 }
 
 fn xy(p: Position) -> (f64, f64) {

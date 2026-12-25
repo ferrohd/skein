@@ -495,6 +495,15 @@ impl ImageConfig {
         }
     }
 
+    /// The reference node's configuration, `skein-common`'s fixtures, which Nix writes (ADR-077;
+    /// the reference node, ADR-085 item 8), for tests (feature `test-util`).
+    #[cfg(any(test, feature = "test-util"))]
+    #[must_use]
+    pub fn reference() -> Self {
+        use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
+        Self::new(DEFAULTS_TOML.to_owned(), PROFILES_JSON.to_owned())
+    }
+
     /// Reads `defaults.toml` and `profiles.json` from `dir`: an image's `/etc/skein`.
     ///
     /// # Errors

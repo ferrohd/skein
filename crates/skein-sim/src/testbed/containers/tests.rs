@@ -3,16 +3,13 @@
 
 //! Tests of the containers' files, in a temporary directory laid out like simhost's.
 
+use skein_common::testing::node_id;
 use tempfile::TempDir;
 
 use super::*;
 use crate::testbed::fakes::{FakeUnits, UnitCall};
 use crate::testbed::plan::{Plan, TEST_PASSPHRASE};
 use crate::testbed::systemd::ActiveState;
-
-fn id(n: u8) -> NodeId {
-    NodeId::new(n).expect("test node ID")
-}
 
 /// simhost's layout under `dir`.
 fn paths(dir: &TempDir) -> ContainerPaths {
@@ -59,12 +56,12 @@ fn tree(dir: &Path) -> Vec<String> {
 #[test]
 fn a_container_is_the_instance_of_the_template_named_like_its_namespace() {
     assert_eq!(
-        Unit::Container(id(7)).to_string(),
+        Unit::Container(node_id(7)).to_string(),
         "container@skein-7.service"
     );
-    assert_eq!(name(id(254)), "skein-254");
+    assert_eq!(name(node_id(254)), "skein-254");
     for (file, node) in [
-        ("skein-7", Some(id(7))),
+        ("skein-7", Some(node_id(7))),
         ("skein-7-eud", None),
         ("skein-07", None),
         ("probe", None),
@@ -77,7 +74,7 @@ fn a_container_is_the_instance_of_the_template_named_like_its_namespace() {
 fn a_container_gets_its_configuration_and_a_fresh_root_with_its_persist_files() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let paths = paths(&dir);
-    write(&Plan::of_nodes([(id(7), None)]), &paths).expect("written");
+    write(&Plan::of_nodes([(node_id(7), None)]), &paths).expect("written");
 
     let config = paths.config.join("skein-7.conf");
     assert_eq!(
@@ -123,7 +120,7 @@ fn a_root_an_earlier_run_left_is_not_reused_nor_removed() {
     let paths = paths(&dir);
     let stale = paths.state.join("skein-7/var/lib");
     fs::create_dir_all(&stale).expect("stale root");
-    let Err(PortError::File { source, .. }) = write(&Plan::of_nodes([(id(7), None)]), &paths)
+    let Err(PortError::File { source, .. }) = write(&Plan::of_nodes([(node_id(7), None)]), &paths)
     else {
         panic!("a stale root was reused");
     };
@@ -145,7 +142,7 @@ fn a_container_whose_files_cannot_all_be_written_leaves_none() {
     fs::create_dir_all(paths.state.parent().expect("a parent")).expect("parent");
     fs::write(&paths.state, "").expect("a file in its place");
     let before = tree(dir.path());
-    let Err(PortError::File { action, .. }) = write(&Plan::of_nodes([(id(7), None)]), &paths)
+    let Err(PortError::File { action, .. }) = write(&Plan::of_nodes([(node_id(7), None)]), &paths)
     else {
         panic!("written without a roots' directory");
     };
@@ -157,17 +154,27 @@ fn a_container_whose_files_cannot_all_be_written_leaves_none() {
 fn a_write_that_failed_is_undone_root_first_and_its_configuration_stays_with_a_root_that_does() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let paths = paths(&dir);
-    write(&Plan::of_nodes([(id(3), None), (id(4), None)]), &paths).expect("written");
-    unwrite(&paths.config_file(id(3)), Some(&paths.root(id(3))));
-    assert!(!paths.root(id(3)).exists() && !paths.config_file(id(3)).exists());
+    write(
+        &Plan::of_nodes([(node_id(3), None), (node_id(4), None)]),
+        &paths,
+    )
+    .expect("written");
+    unwrite(
+        &paths.config_file(node_id(3)),
+        Some(&paths.root(node_id(3))),
+    );
+    assert!(!paths.root(node_id(3)).exists() && !paths.config_file(node_id(3)).exists());
 
     // A root that cannot be removed as a directory, whoever runs the test.
-    fs::remove_dir_all(paths.root(id(4))).expect("root");
-    fs::write(paths.root(id(4)), "").expect("a file in its place");
-    unwrite(&paths.config_file(id(4)), Some(&paths.root(id(4))));
+    fs::remove_dir_all(paths.root(node_id(4))).expect("root");
+    fs::write(paths.root(node_id(4)), "").expect("a file in its place");
+    unwrite(
+        &paths.config_file(node_id(4)),
+        Some(&paths.root(node_id(4))),
+    );
     assert_eq!(
         list(&paths).expect("listed"),
-        [id(4)],
+        [node_id(4)],
         "a leftover clean finds"
     );
 }
@@ -218,7 +225,11 @@ fn the_immutable_directory_is_looked_for_inside_the_root_alone() {
 fn removal_takes_every_file_of_its_container_and_no_other() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let paths = paths(&dir);
-    write(&Plan::of_nodes([(id(3), None), (id(4), None)]), &paths).expect("written");
+    write(
+        &Plan::of_nodes([(node_id(3), None), (node_id(4), None)]),
+        &paths,
+    )
+    .expect("written");
     // What the template and the container's boot add.
     for node in ["skein-3", "skein-4"] {
         for made in [
@@ -232,7 +243,7 @@ fn removal_takes_every_file_of_its_container_and_no_other() {
     }
     let before = tree(dir.path());
 
-    remove_files(&paths, id(3)).expect("removed");
+    remove_files(&paths, node_id(3)).expect("removed");
     let left: Vec<String> = before
         .iter()
         .filter(|path| !path.contains("skein-3"))
@@ -240,8 +251,8 @@ fn removal_takes_every_file_of_its_container_and_no_other() {
         .collect();
     assert_eq!(tree(dir.path()), left);
 
-    remove_files(&paths, id(3)).expect("nothing left to remove");
-    remove_files(&paths, id(9)).expect("never made");
+    remove_files(&paths, node_id(3)).expect("nothing left to remove");
+    remove_files(&paths, node_id(9)).expect("never made");
     assert_eq!(tree(dir.path()), left);
 }
 
@@ -249,14 +260,14 @@ fn removal_takes_every_file_of_its_container_and_no_other() {
 fn a_root_that_cannot_be_removed_keeps_its_configuration_so_the_container_stays_a_leftover() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let paths = paths(&dir);
-    write(&Plan::of_nodes([(id(5), None)]), &paths).expect("written");
+    write(&Plan::of_nodes([(node_id(5), None)]), &paths).expect("written");
     // A file where the root is: removing it as a directory fails, whoever runs the test.
     let root = paths.state.join("skein-5");
     fs::remove_dir_all(&root).expect("root");
     fs::write(&root, "").expect("a file in its place");
     fs::create_dir_all(paths.profiles.join("skein-5")).expect("profile directory");
 
-    let Err(PortError::File { action, .. }) = remove_files(&paths, id(5)) else {
+    let Err(PortError::File { action, .. }) = remove_files(&paths, node_id(5)) else {
         panic!("removed a root that is not a directory");
     };
     assert_eq!(action, FileAction::Remove);
@@ -264,7 +275,7 @@ fn a_root_that_cannot_be_removed_keeps_its_configuration_so_the_container_stays_
         paths.profiles.join("skein-5").exists(),
         "nothing after the root removed"
     );
-    assert_eq!(list(&paths).expect("listed"), [id(5)]);
+    assert_eq!(list(&paths).expect("listed"), [node_id(5)]);
 }
 
 #[test]
@@ -272,23 +283,27 @@ fn the_leftovers_are_the_containers_whose_configuration_exists() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let paths = paths(&dir);
     assert_eq!(list(&paths).expect("no directory yet"), []);
-    write(&Plan::of_nodes([(id(12), None), (id(3), None)]), &paths).expect("written");
+    write(
+        &Plan::of_nodes([(node_id(12), None), (node_id(3), None)]),
+        &paths,
+    )
+    .expect("written");
     for other in ["probe.conf", "skein-3-eud.conf", "skein-05.conf", "skein-8"] {
         fs::write(paths.config.join(other), "").expect("another file");
     }
     // A root whose configuration is gone was removed before it, so it is no leftover of its own.
     fs::create_dir(paths.state.join("skein-6")).expect("root");
-    assert_eq!(list(&paths).expect("listed"), [id(3), id(12)]);
+    assert_eq!(list(&paths).expect("listed"), [node_id(3), node_id(12)]);
 }
 
 #[tokio::test]
 async fn a_container_boots_once_its_files_are_written_and_is_stopped_before_they_go() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let paths = paths(&dir);
-    let watched = [paths.config_file(id(7)), paths.root(id(7))];
+    let watched = [paths.config_file(node_id(7)), paths.root(node_id(7))];
     let units = FakeUnits::new(ActiveState::Inactive, watched);
     let containers = NodeContainers::new(units.clone(), paths.clone(), Path::new("/run/netns"));
-    let plan = Plan::of_nodes([(id(7), None)]);
+    let plan = Plan::of_nodes([(node_id(7), None)]);
     let container = plan.containers().next().expect("a container");
 
     let prepared = containers.prepare(container).await.expect("prepared");
@@ -299,21 +314,27 @@ async fn a_container_boots_once_its_files_are_written_and_is_stopped_before_they
     assert_eq!(
         units.seen(),
         [
-            (UnitCall::Start(Unit::Container(id(7))), vec![true, true]),
-            (UnitCall::Stop(Unit::Container(id(7))), vec![true, true]),
+            (
+                UnitCall::Start(Unit::Container(node_id(7))),
+                vec![true, true]
+            ),
+            (
+                UnitCall::Stop(Unit::Container(node_id(7))),
+                vec![true, true]
+            ),
         ]
     );
-    assert!(!paths.config_file(id(7)).exists() && !paths.root(id(7)).exists());
+    assert!(!paths.config_file(node_id(7)).exists() && !paths.root(node_id(7)).exists());
 }
 
 #[tokio::test]
 async fn a_container_that_does_not_stop_keeps_its_files_and_stays_a_leftover() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let paths = paths(&dir);
-    let units =
-        FakeUnits::new(ActiveState::Active, []).failing([UnitCall::Stop(Unit::Container(id(7)))]);
+    let units = FakeUnits::new(ActiveState::Active, [])
+        .failing([UnitCall::Stop(Unit::Container(node_id(7)))]);
     let containers = NodeContainers::new(units.clone(), paths.clone(), Path::new("/run/netns"));
-    let plan = Plan::of_nodes([(id(7), None)]);
+    let plan = Plan::of_nodes([(node_id(7), None)]);
     let prepared = containers
         .prepare(plan.containers().next().expect("a container"))
         .await
@@ -323,17 +344,17 @@ async fn a_container_that_does_not_stop_keeps_its_files_and_stays_a_leftover() {
         panic!("removed a container that did not stop");
     };
     assert_eq!(failed.kind(), "job-failed");
-    assert!(paths.root(id(7)).exists(), "its root stays");
-    assert_eq!(containers.list().await.expect("listed"), [id(7)]);
+    assert!(paths.root(node_id(7)).exists(), "its root stays");
+    assert_eq!(containers.list().await.expect("listed"), [node_id(7)]);
 
     // The next run's clean finds it, and removes it the same way.
-    let Err(again) = containers.remove_leftover(id(7)).await else {
+    let Err(again) = containers.remove_leftover(node_id(7)).await else {
         panic!("removed a container that did not stop");
     };
     assert_eq!(again.kind(), "job-failed");
     assert_eq!(
         units.calls(),
-        [UnitCall::Stop(Unit::Container(id(7))); 2],
+        [UnitCall::Stop(Unit::Container(node_id(7))); 2],
         "stopped before anything is removed"
     );
 }
@@ -343,15 +364,15 @@ async fn a_node_shuts_down_as_a_stop_and_crashes_as_a_kill_whose_restart_is_stop
  {
     let dir = tempfile::tempdir().expect("temporary directory");
     let paths = paths(&dir);
-    let watched = [paths.config_file(id(7)), paths.root(id(7))];
+    let watched = [paths.config_file(node_id(7)), paths.root(node_id(7))];
     let units = FakeUnits::new(ActiveState::Active, watched);
     let containers = NodeContainers::new(units.clone(), paths.clone(), Path::new("/run/netns"));
-    let plan = Plan::of_nodes([(id(7), None)]);
+    let plan = Plan::of_nodes([(node_id(7), None)]);
     let prepared = containers
         .prepare(plan.containers().next().expect("a container"))
         .await
         .expect("prepared");
-    let unit = Unit::Container(id(7));
+    let unit = Unit::Container(node_id(7));
 
     containers.shut_down(&prepared).await.expect("shut down");
     containers.boot(&prepared).await.expect("booted again");
@@ -365,7 +386,7 @@ async fn a_node_shuts_down_as_a_stop_and_crashes_as_a_kill_whose_restart_is_stop
         [
             (UnitCall::Stop(unit), both.clone()),
             (UnitCall::Start(unit), both.clone()),
-            (UnitCall::KillContainer(id(7)), both.clone()),
+            (UnitCall::KillContainer(node_id(7)), both.clone()),
             (UnitCall::Stop(unit), both.clone()),
             (UnitCall::ResetFailed(unit), both),
         ]
@@ -373,9 +394,9 @@ async fn a_node_shuts_down_as_a_stop_and_crashes_as_a_kill_whose_restart_is_stop
 
     // A kill that fails stops the crash there.
     let refusing =
-        FakeUnits::new(ActiveState::Active, []).failing([UnitCall::KillContainer(id(7))]);
+        FakeUnits::new(ActiveState::Active, []).failing([UnitCall::KillContainer(node_id(7))]);
     let containers = NodeContainers::new(refusing.clone(), paths, Path::new("/run/netns"));
     let failed = containers.crash(&prepared).await;
     assert_eq!(failed.map_err(|e| e.kind()), Err("dbus"));
-    assert_eq!(refusing.calls(), [UnitCall::KillContainer(id(7))]);
+    assert_eq!(refusing.calls(), [UnitCall::KillContainer(node_id(7))]);
 }

@@ -4,6 +4,7 @@
 //! Tests of the traffic's draws against the golden vectors of `tools/link-budget-reference`.
 
 use serde_json::Value as Json;
+use skein_common::testing::node_id;
 
 use super::*;
 
@@ -46,12 +47,11 @@ fn phases_and_rtp_starts_are_the_references() {
 #[test]
 fn each_flow_and_node_draws_its_own_phase() {
     let every = Duration::from_secs(30);
-    let node = |n| NodeId::new(n).expect("ID");
     let phases = [
-        report_phase(Seed::from(1), 0, node(1), every),
-        report_phase(Seed::from(1), 0, node(4), every),
-        report_phase(Seed::from(1), 1, node(1), every),
-        report_phase(Seed::from(2), 0, node(1), every),
+        report_phase(Seed::from(1), 0, node_id(1), every),
+        report_phase(Seed::from(1), 0, node_id(4), every),
+        report_phase(Seed::from(1), 1, node_id(1), every),
+        report_phase(Seed::from(2), 0, node_id(1), every),
     ];
     for (i, a) in phases.iter().enumerate() {
         for b in &phases[i + 1..] {

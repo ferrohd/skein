@@ -11,6 +11,9 @@
 //! Pure and synchronous (ADR-075): no async runtime, HTTP, protobuf, netlink, GStreamer or systemd,
 //! and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Code shared by the daemons
 //! (supervision, watchdog, Unix-socket HTTP, metrics) belongs in `skein-runtime`.
+//!
+//! Other crates' tests take its fixtures from `fixtures` and build its values with `testing`
+//! (feature `test-util`).
 
 pub mod chan_seq;
 pub mod config;
@@ -22,6 +25,8 @@ pub mod mtu;
 pub mod name;
 pub mod non_empty;
 pub mod regulatory;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 pub mod tx_power;
 pub mod units;
 

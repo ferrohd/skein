@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use proptest::prelude::*;
 use skein_common::identity::{MacAddress, MacRole};
+use skein_common::testing::node_id;
 use tokio::net::UnixDatagram;
 use tokio::sync::mpsc;
 
@@ -25,10 +26,6 @@ use super::*;
 use crate::testbed::csv::Message;
 use crate::testbed::plan::Radio;
 
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
-
 /// The run's t = 0 on `CLOCK_MONOTONIC`.
 const ZERO: Duration = Duration::from_secs(1000);
 /// When the run stops in the tests that account records without the loop: after their frames,
@@ -42,7 +39,7 @@ fn at(ms: u64) -> u64 {
 
 /// A 200-byte beacon of node `n` at `ms` from t = 0, with wmediumd's TXTIME `txtime` µs.
 fn beacon(n: u8, ms: u64, txtime: u32) -> Vec<u8> {
-    let me = node(n).mac(MacRole::Mesh5);
+    let me = node_id(n).mac(MacRole::Mesh5);
     RecordBytes {
         attempts: vec![(0, 1, 0, txtime)],
         ..RecordBytes::new(me, at(ms), frame(BEACON, broadcast(), me, &[0; 12]), 200)
@@ -128,10 +125,10 @@ async fn each_second_is_written_two_seconds_after_it_ends_and_the_rest_when_stop
     assert_eq!(
         written.airtime,
         [
-            (0, Some(node(1)), 1),
-            (0, Some(node(4)), 1),
-            (1, Some(node(1)), 1),
-            (3, Some(node(1)), 1),
+            (0, Some(node_id(1)), 1),
+            (0, Some(node_id(4)), 1),
+            (1, Some(node_id(1)), 1),
+            (3, Some(node_id(1)), 1),
         ]
     );
     let mesh5: Vec<(u64, u64)> = written
@@ -163,7 +160,7 @@ async fn a_record_a_year_ahead_ends_the_run_at_once_with_its_own_seconds_and_cou
     // missed in second 2, the first the stop writes.
     assert_eq!(
         written.airtime,
-        [(0, Some(node(1)), 1), (3, Some(node(1)), 1)]
+        [(0, Some(node_id(1)), 1), (3, Some(node_id(1)), 1)]
     );
     let mesh5: Vec<(u64, u64, u64)> = written
         .channels
@@ -362,7 +359,7 @@ async fn the_stop_ends_while_records_keep_coming_and_accounts_those_queued_at_it
     );
     assert!(queued > 0, "a full queue at the stop");
     let frames = queued.saturating_add(sent);
-    assert_eq!(written.airtime, [(4, Some(node(1)), frames)]);
+    assert_eq!(written.airtime, [(4, Some(node_id(1)), frames)]);
     // Seconds 0 and 1 at 3 and 4 s; the stop writes 2 to 4, the last with a frame.
     let channels: Vec<_> = (0..4)
         .flat_map(|second| [(second, Band::Mesh24, 0, 0), (second, Band::Mesh5, 0, 0)])
@@ -399,7 +396,7 @@ async fn records_queued_at_the_stop_are_accounted_though_tokio_has_not_seen_them
     watched.expect("watched");
     drop(rows);
     let written = written(receiver);
-    assert_eq!(written.airtime, [(0, Some(node(1)), 3)]);
+    assert_eq!(written.airtime, [(0, Some(node_id(1)), 3)]);
     assert_eq!(
         written.channels,
         [(0, Band::Mesh24, 0, 0), (0, Band::Mesh5, 3, 0)]
@@ -409,7 +406,7 @@ async fn records_queued_at_the_stop_are_accounted_though_tokio_has_not_seen_them
 #[tokio::test(start_paused = true)]
 async fn a_datagram_that_is_no_record_is_left_out_a_frame_cut_short_is_missed_and_the_others_go_on()
 {
-    let me = node(1).mac(MacRole::Mesh5);
+    let me = node_id(1).mac(MacRole::Mesh5);
     let cut_short = RecordBytes::new(me, at(150), vec![BEACON, 0], 200).bytes();
     let written = watched(
         &[
@@ -422,7 +419,7 @@ async fn a_datagram_that_is_no_record_is_left_out_a_frame_cut_short_is_missed_an
     )
     .await;
     // The TXTIME mismatch is logged, its frame counted.
-    assert_eq!(written.airtime, [(0, Some(node(1)), 2)]);
+    assert_eq!(written.airtime, [(0, Some(node_id(1)), 2)]);
     assert_eq!(
         written.channels,
         [(0, Band::Mesh24, 0, 0), (0, Band::Mesh5, 2, 1)]
@@ -431,7 +428,7 @@ async fn a_datagram_that_is_no_record_is_left_out_a_frame_cut_short_is_missed_an
 
 #[tokio::test(start_paused = true)]
 async fn a_frame_cut_short_is_missed_with_the_records_lost_before_it() {
-    let me = node(1).mac(MacRole::Mesh5);
+    let me = node_id(1).mac(MacRole::Mesh5);
     let cut_short = RecordBytes {
         lost: 2,
         ..RecordBytes::new(me, at(150), vec![BEACON, 0], 200)
@@ -447,13 +444,13 @@ async fn a_frame_cut_short_is_missed_with_the_records_lost_before_it() {
 /// An acknowledged 100-byte data frame in the clear from node `n`'s `mesh5` to node 4 at 54 Mb/s,
 /// with wmediumd's TXTIME: 20 + 4 ⌈(16 + 800 + 6) / 216⌉ = 36 µs. It carries no mesh frame.
 fn data_at_54(n: u8) -> Vec<u8> {
-    let me = node(n).mac(MacRole::Mesh5);
+    let me = node_id(n).mac(MacRole::Mesh5);
     RecordBytes {
         attempts: vec![(7, 1, 0, 36)],
         ..RecordBytes::new(
             me,
             at(100),
-            frame(QOS_DATA, node(4).mac(MacRole::Mesh5), me, &[0; 8]),
+            frame(QOS_DATA, node_id(4).mac(MacRole::Mesh5), me, &[0; 8]),
             100,
         )
     }
@@ -463,8 +460,8 @@ fn data_at_54(n: u8) -> Vec<u8> {
 #[tokio::test(start_paused = true)]
 async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_mandatory_ones() {
     let basic = basic_rates([
-        (node(1), Band::Mesh5, &[6][..]),
-        (node(1), Band::Mesh24, &[12][..]),
+        (node_id(1), Band::Mesh5, &[6][..]),
+        (node_id(1), Band::Mesh24, &[12][..]),
     ])
     .expect("read");
     let mut seconds = Seconds::new(ZERO);
@@ -488,7 +485,7 @@ async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_man
     // at 6 Mb/s, mesh5's one basic rate, 20 + 4 ⌈134 / 24⌉ = 44; node 2, unknown here, at
     // 24 Mb/s, the highest mandatory rate at or below 54: 20 + 4 ⌈134 / 96⌉ = 28.
     for (n, micros) in [(1, 96), (2, 80)] {
-        let totals = second.airtime[&(Band::Mesh5, Some(node(n)), Category::NonBatman)];
+        let totals = second.airtime[&(Band::Mesh5, Some(node_id(n)), Category::NonBatman)];
         assert_eq!(totals.time, Duration::from_micros(micros), "node {n}");
     }
 }
@@ -511,12 +508,12 @@ fn problems_are_counted_by_kind_and_cleared_when_logged() {
 #[test]
 fn each_nodes_basic_rates_are_read_and_one_that_is_no_legacy_rate_is_refused() {
     let read = basic_rates([
-        (node(1), Band::Mesh24, &[6, 12, 24][..]),
-        (node(1), Band::Mesh5, &[6][..]),
+        (node_id(1), Band::Mesh24, &[6, 12, 24][..]),
+        (node_id(1), Band::Mesh5, &[6][..]),
     ])
     .expect("read");
     assert_eq!(read.keys().count(), 2);
-    let refused = basic_rates([(node(1), Band::Mesh24, &[6, 7][..])]).expect_err("refused");
+    let refused = basic_rates([(node_id(1), Band::Mesh24, &[6, 7][..])]).expect_err("refused");
     assert_eq!(refused.kind(), "basic-rate-unknown");
 }
 
@@ -537,7 +534,7 @@ fn recorded_elp(at_ms: u64) -> Vec<u8> {
         freq: 2462,
         flags: 0,
         attempts: vec![(8, 1, 0, 54)],
-        ..RecordBytes::new(node(1).mac(MacRole::Mesh24), at(at_ms), prefix, length)
+        ..RecordBytes::new(node_id(1).mac(MacRole::Mesh24), at(at_ms), prefix, length)
     }
     .bytes()
 }
@@ -549,7 +546,7 @@ async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_probl
     let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
     let keys = FakeKeys::default();
     let mut ring = KeyRing::new(keys.clone());
-    let radio = Radio::new(node(1), Band::Mesh24);
+    let radio = Radio::new(node_id(1), Band::Mesh24);
     // Node 1's group key, ID 1, as recorded.
     let group_key = recorded::KEYS
         .iter()
@@ -562,7 +559,7 @@ async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_probl
             key: TemporalKey::from_hex(key).expect("a key"),
         })
         .expect("node 1's group key");
-    let me = node(1).mac(MacRole::Mesh24);
+    let me = node_id(1).mac(MacRole::Mesh24);
     // 100 bytes at 24 Mb/s: 20 + 4 ⌈(16 + 800 + 6) / 96⌉ + 6 = 62 µs.
     let cut_short = RecordBytes {
         freq: 2462,
@@ -622,7 +619,7 @@ async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_probl
 #[tokio::test]
 async fn a_datagram_longer_than_the_longest_record_is_cut_by_the_buffer_and_refused_for_its_length()
 {
-    let me = node(1).mac(MacRole::Mesh5);
+    let me = node_id(1).mac(MacRole::Mesh5);
     let longest = RecordBytes {
         attempts: vec![(0, 1, 0, 44); 4],
         prefix: vec![0; MAX_PREFIX],

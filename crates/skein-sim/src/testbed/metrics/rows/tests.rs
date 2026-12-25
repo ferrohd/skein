@@ -5,16 +5,10 @@
 
 use std::fs;
 
+use skein_common::testing::{mac, node_id};
+
 use super::*;
 use crate::testbed::metrics::{Channel, Plink, Width};
-
-fn node(n: u8) -> NodeId {
-    NodeId::new(n).expect("a node ID")
-}
-
-fn mac(text: &str) -> MacAddress {
-    text.parse().expect("a MAC")
-}
 
 #[tokio::test]
 #[expect(
@@ -28,7 +22,7 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
     for row in [
         MetricRow::Route {
             t,
-            node: node(1),
+            node: node_id(1),
             route: Route {
                 originator: mac("02:73:00:07:00:24"),
                 next_hop: mac("02:73:00:04:00:05"),
@@ -39,7 +33,7 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
         },
         MetricRow::Neighbour {
             t,
-            node: node(1),
+            node: node_id(1),
             neighbour: Neighbour {
                 // Not a node's: no node column.
                 address: mac("0a:00:00:00:00:01"),
@@ -50,7 +44,7 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
         },
         MetricRow::Station {
             t,
-            node: node(1),
+            node: node_id(1),
             band: Band::Mesh24,
             station: Station {
                 address: mac("02:73:00:04:00:24"),
@@ -69,7 +63,7 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
         },
         MetricRow::Interface {
             t,
-            node: node(1),
+            node: node_id(1),
             interface: Interface::new(
                 Band::Mesh5,
                 5,
@@ -82,7 +76,7 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
         },
         MetricRow::Interface {
             t,
-            node: node(1),
+            node: node_id(1),
             interface: Interface::new(Band::Mesh24, 4, None),
         },
     ] {
@@ -118,7 +112,7 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
         read_stations(dir.path()).expect("read back"),
         [StationSample {
             t,
-            node: node(1),
+            node: node_id(1),
             band: Band::Mesh24,
             plink: Some(Plink::Established),
         }]
@@ -128,13 +122,13 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
         [
             InterfaceSample {
                 t,
-                node: node(1),
+                node: node_id(1),
                 band: Band::Mesh5,
                 frequency_mhz: Some(5660),
             },
             InterfaceSample {
                 t,
-                node: node(1),
+                node: node_id(1),
                 band: Band::Mesh24,
                 frequency_mhz: None,
             },
@@ -194,7 +188,7 @@ async fn each_route_reads_back_as_written_and_one_through_an_address_of_no_node_
     let (rows, writer) = start(dir.path()).expect("started");
     let route = |t: u64, originator, next_hop, band| MetricRow::Route {
         t: Duration::from_micros(t),
-        node: node(4),
+        node: node_id(4),
         route: Route {
             originator: mac(originator),
             next_hop: mac(next_hop),
@@ -236,9 +230,9 @@ async fn each_route_reads_back_as_written_and_one_through_an_address_of_no_node_
     writer.join().expect("written");
     let sample = |t: u64, next_hop: u8, band| RouteSample {
         t: Duration::from_micros(t),
-        node: node(4),
-        originator: node(7),
-        next_hop: node(next_hop),
+        node: node_id(4),
+        originator: node_id(7),
+        next_hop: node_id(next_hop),
         band,
     };
     assert_eq!(
@@ -304,7 +298,7 @@ async fn a_width_the_kernel_left_out_is_an_empty_column() {
         let interface = Interface::new(Band::Mesh24, 4, Some(channel));
         rows.send(MetricRow::Interface {
             t,
-            node: node(2),
+            node: node_id(2),
             interface,
         })
         .await
