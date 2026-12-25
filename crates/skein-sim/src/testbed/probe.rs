@@ -60,6 +60,127 @@ pub(crate) fn took(label: &str, what: &str, began: Instant) {
     );
 }
 
+/// The current thread's ID, from `/proc/thread-self` (`<pid>/task/<tid>`).
+fn tid() -> Option<String> {
+    let link = std::fs::read_link("/proc/thread-self").ok()?;
+    link.file_name()?.to_str().map(str::to_owned)
+}
+
+/// A thread's `schedstat`: nanoseconds on a CPU, nanoseconds waiting for one, timeslices.
+fn schedstat(tid: &str) -> String {
+    std::fs::read_to_string(format!("/proc/self/task/{tid}/schedstat"))
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// A thread's context switches, from its `status`.
+fn switches(tid: &str) -> String {
+    std::fs::read_to_string(format!("/proc/self/task/{tid}/status"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.contains("ctxt_switches"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Watches the current thread while it is in a call that may take seconds: another thread reads
+/// its kernel stack every 50 ms (empty while it runs on a CPU), and asks the kernel for every CPU's
+/// backtrace (sysrq `l`) and every blocked task's (sysrq `w`) at 0.5 s, 1.0 s, 1.5 s and 2.0 s.
+/// Logged once dropped, with the thread's CPU time over the call.
+pub(crate) struct Watch {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    watcher: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Watches the current thread as `label` until the [`Watch`] is dropped.
+pub(crate) fn watch(label: String) -> Watch {
+    let Some(tid) = tid() else {
+        return Watch {
+            stop: None,
+            watcher: None,
+        };
+    };
+    let (stop, stopped) = std::sync::mpsc::channel::<()>();
+    let watcher = std::thread::Builder::new()
+        .name("probe-watch".to_owned())
+        .spawn(move || {
+            let began = Instant::now();
+            let t0 = t();
+            let sched_before = schedstat(&tid);
+            let switches_before = switches(&tid);
+            let mut stacks: Vec<(String, u32)> = Vec::new();
+            let mut samples = 0_u32;
+            let mut empty = 0_u32;
+            let mut sysrq = [
+                (Duration::from_millis(500), "l"),
+                (Duration::from_millis(1000), "w"),
+                (Duration::from_millis(1500), "l"),
+                (Duration::from_millis(2000), "w"),
+            ]
+            .into_iter()
+            .peekable();
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(Duration::from_millis(50))
+            {
+                if let Some(&(after, key)) = sysrq.peek()
+                    && began.elapsed() >= after
+                {
+                    sysrq.next();
+                    info!(label, key, t = t(), "probe: sysrq");
+                    drop(std::fs::write("/proc/sysrq-trigger", key));
+                }
+                samples = samples.saturating_add(1);
+                let stack = std::fs::read_to_string(format!("/proc/self/task/{tid}/stack"))
+                    .unwrap_or_default();
+                let frames: Vec<&str> = stack
+                    .lines()
+                    .filter_map(|line| line.split_whitespace().nth(1))
+                    .map(|frame| frame.split('+').next().unwrap_or(frame))
+                    .collect();
+                if frames.is_empty() {
+                    empty = empty.saturating_add(1);
+                    continue;
+                }
+                let text = frames.join(" < ");
+                match stacks.iter_mut().find(|(seen, _)| *seen == text) {
+                    Some((_, count)) => *count = count.saturating_add(1),
+                    None => stacks.push((text, 1)),
+                }
+            }
+            info!(
+                label,
+                tid,
+                t = t0,
+                took_ms = began.elapsed().as_secs_f64() * 1000.0,
+                samples,
+                empty_on_cpu = empty,
+                sched_before,
+                sched_after = schedstat(&tid),
+                switches_before,
+                switches_after = switches(&tid),
+                "probe: watched"
+            );
+            for (stack, count) in stacks {
+                info!(label, count, stack, "probe: watched stack");
+            }
+        })
+        .ok();
+    Watch {
+        stop: Some(stop),
+        watcher,
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(watcher) = self.watcher.take() {
+            drop(watcher.join());
+        }
+    }
+}
+
 /// `future`, whose polls longer than [`LONG_POLL`] are logged, and whose drop is timed and logged:
 /// the time a poll or the drop held the thread it ran on.
 pub(crate) struct Probed<F> {
@@ -113,9 +234,14 @@ impl<F: Future> Future for Probed<F> {
 
 impl<F> Drop for Probed<F> {
     fn drop(&mut self) {
+        let watched = self
+            .label
+            .starts_with("genl")
+            .then(|| watch(self.label.clone()));
         let began = Instant::now();
         drop(self.inner.take());
         let took = began.elapsed();
+        drop(watched);
         if self.log_drop || took > LONG_POLL {
             info!(
                 label = self.label,

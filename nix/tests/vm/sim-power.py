@@ -39,6 +39,8 @@ LOAD = (
 # PROBE (#539, throwaway): skein-sim under strace (its close(2)s, timed), and its main thread's kernel stack sampled
 # every 10 ms whenever it is not idle in epoll_wait.
 PROBE_STRACE = True
+# The sampler read nothing during a close (an empty stack: the thread is on a CPU); skein-sim watches its closes itself.
+PROBE_SAMPLER = False
 STRACE = "strace -f --seccomp-bpf -T -tt -e trace=close -o /var/tmp/strace.txt "
 # No fork per sample: bash's mapfile reads the stack, and a read that times out on an empty pipe sleeps.
 SAMPLER = (
@@ -184,10 +186,11 @@ if FSYNC_LOAD:
     machine.succeed(f"systemd-run --unit=fsync-load /run/current-system/sw/bin/sh -c {shlex.quote(LOAD)}")
 
 with subtest("a run with power events starts, and each node reaches its neighbours"):
-    machine.succeed(
-        "systemd-run --unit=stack-sampler --expand-environment=no "
-        f"/run/current-system/sw/bin/bash -c {shlex.quote(SAMPLER)}"
-    )
+    if PROBE_SAMPLER:
+        machine.succeed(
+            "systemd-run --unit=stack-sampler --expand-environment=no "
+            f"/run/current-system/sw/bin/bash -c {shlex.quote(SAMPLER)}"
+        )
     traced = STRACE + "$(command -v skein-sim)" if PROBE_STRACE else "skein-sim"
     machine.succeed(f"systemd-run --unit={UNIT} {traced} run {params['scenario']}")
     machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
@@ -290,23 +293,25 @@ with subtest("stopping the run removes the testbed"):
         slow = "awk '{ d = $NF; gsub(/[<>]/, \"\", d); if (d + 0 >= 0.005) print }' /var/tmp/strace.txt"
         machine.log("PROBE strace: close(2)s of 5 ms or more\n" + machine.succeed(slow))
         machine.log("PROBE strace lines: " + machine.succeed("wc -l < /var/tmp/strace.txt"))
-    machine.succeed("systemctl stop stack-sampler")
-    # Consecutive samples with the same stack, as one range: from, to, samples, the stack (innermost first).
-    ranges: list[tuple[float, float, int, str]] = []
-    for sample in machine.succeed("cat /var/tmp/stacks").splitlines():
-        at, _, stack = sample.partition(" ")
-        frames = re.sub(r"\+0x[0-9a-f]+/0x[0-9a-f]+", "", stack).replace("[<0>] ", "").split()
-        text = " < ".join(frames)
-        when = float(at)
-        if ranges and ranges[-1][3] == text and when - ranges[-1][1] < 0.1:
-            first, _, count, _ = ranges[-1]
-            ranges[-1] = (first, when, count + 1, text)
-        else:
-            ranges.append((when, when, 1, text))
-    machine.log(
-        "PROBE stacks of skein-sim's main thread, not in epoll_wait\n"
-        + "\n".join(f"{utc(first)}..{utc(last)} n={count} {text}" for first, last, count, text in ranges)
-    )
+    if PROBE_SAMPLER:
+        machine.succeed("systemctl stop stack-sampler")
+        # Consecutive samples with the same stack, as one range: from, to, samples, the stack (innermost first).
+        ranges: list[tuple[float, float, int, str]] = []
+        for sample in machine.succeed("cat /var/tmp/stacks").splitlines():
+            at, _, stack = sample.partition(" ")
+            frames = re.sub(r"\+0x[0-9a-f]+/0x[0-9a-f]+", "", stack).replace("[<0>] ", "").split()
+            text = " < ".join(frames)
+            when = float(at)
+            if ranges and ranges[-1][3] == text and when - ranges[-1][1] < 0.1:
+                first, _, count, _ = ranges[-1]
+                ranges[-1] = (first, when, count + 1, text)
+            else:
+                ranges.append((when, when, 1, text))
+        machine.log(
+            "PROBE stacks of skein-sim's main thread, not in epoll_wait\n"
+            + "\n".join(f"{utc(first)}..{utc(last)} n={count} {text}" for first, last, count, text in ranges)
+        )
+    machine.log("PROBE sysrq\n" + machine.succeed("dmesg | sed -n '/sysrq:/,$p'"))
     journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
     assert "stopped; testbed removed" in journal, journal
     assert machine.succeed("ls /run/netns 2>/dev/null || true").split() == []

@@ -114,6 +114,28 @@ async fn each_nodes_radios_have_a_socket_of_their_own_which_their_destruction_cl
 }
 
 #[tokio::test]
+async fn a_destroyed_nodes_socket_has_no_descriptor_left_once_destroy_returns() {
+    use std::os::fd::AsRawFd as _;
+    let genl = Genl::default();
+    genl.socket(node_id(1)).expect("a generic netlink socket");
+    let socket = {
+        let sockets = genl.sockets();
+        let fd = sockets[&node_id(1)].last.as_raw_fd();
+        std::fs::read_link(format!("/proc/self/fd/{fd}")).expect("the socket's inode")
+    };
+    let descriptors = || {
+        std::fs::read_dir("/proc/self/fd")
+            .expect("the process's descriptors")
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .filter(|target| *target == socket)
+            .count()
+    };
+    assert_eq!(descriptors(), 2, "the connection's and the last");
+    genl.destroy(node_id(1)).await.expect("closed");
+    assert_eq!(descriptors(), 0, "{} released", socket.display());
+}
+
+#[tokio::test]
 async fn a_connection_aborted_as_asked_is_closed_and_one_that_panicked_is_a_failed_task() {
     let aborted = tokio::spawn(std::future::pending::<()>());
     aborted.abort();

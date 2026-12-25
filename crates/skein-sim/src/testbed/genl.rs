@@ -22,6 +22,7 @@ use std::collections::btree_map::Entry;
 use std::fmt;
 use std::io;
 use std::marker::PhantomData;
+use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -32,6 +33,8 @@ use netlink_packet_core::{
     NetlinkMessage, NetlinkPayload, Nla, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
+// netlink-sys, the socket layer genetlink shares with rtnetlink, which re-exports it.
+use rtnetlink::sys::AsyncSocket as _;
 use skein_common::identity::{MacAddress, NodeId, WIPHY_PERMANENT_ADDRESS, WIPHYS_DIR};
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
@@ -427,12 +430,18 @@ pub(crate) struct Genl {
     sockets: Mutex<BTreeMap<NodeId, Socket>>,
 }
 
-/// A generic netlink socket: the handle requests go through, and the task running its connection,
-/// which owns the socket.
+/// A generic netlink socket: the handle requests go through, the task running its connection,
+/// which owns the socket, and the socket's last descriptor.
 #[derive(Debug)]
 struct Socket {
     handle: GenetlinkHandle,
     connection: JoinHandle<()>,
+    /// A duplicate of the connection's descriptor, closed last: the kernel releases the socket,
+    /// and hwsim destroys its radios, in the close(2) of its last descriptor (`__fput`,
+    /// `netlink_release`, `remove_user_radios`), which takes ~2.65 s (sim-power, #539). The
+    /// connection's own close is then quick, on the runtime's thread, and this one is closed on a
+    /// blocking thread ([`Socket::close`]).
+    last: OwnedFd,
 }
 
 impl Genl {
@@ -464,32 +473,54 @@ impl Socket {
         // `sim-testbed`, 2026-12-20).
         connection.set_forward_ack(true);
         // PROBE (#539): the socket's fd, for strace, and its connection's polls and drop (close(2)).
-        let fd = {
-            use std::os::fd::AsRawFd as _;
-            connection.socket_mut().as_raw_fd()
-        };
-        tracing::info!(%node, fd, t = super::probe::t(), "probe: genl socket opened");
+        let fd = connection.socket_mut().as_raw_fd();
+        let last = connection
+            .socket_mut()
+            .socket_ref()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|e| PortError::Socket(NetlinkSocket::Generic, e))?;
+        tracing::info!(%node, fd, last = last.as_raw_fd(), t = super::probe::t(), "probe: genl socket opened");
         let label = format!("genl-connection node={node} fd={fd}");
         Ok(Self {
             handle,
             connection: tokio::spawn(super::probe::Probed::new(label, true, connection)),
+            last,
         })
     }
 
-    /// Closes the socket; hwsim then destroys every radio made through it, wherever it is.
+    /// Closes the socket; hwsim then destroys every radio made through it, wherever it is, before
+    /// it returns (ADR-093). The kernel's work runs on a blocking thread, so the runtime's thread,
+    /// the play loop's, goes on meanwhile (ADR-108 item 7).
     async fn close(self) -> Result<(), PortError> {
-        let Self { handle, connection } = self;
+        let Self {
+            handle,
+            connection,
+            last,
+        } = self;
         let began = std::time::Instant::now();
         drop(handle);
         super::probe::took("genl-close", "drop(handle)", began);
-        // The socket closes with the connection, which owns it.
+        // The connection's descriptor closes with it; the socket stays open on `last`.
         let began = std::time::Instant::now();
         connection.abort();
         super::probe::took("genl-close", "abort()", began);
         let began = std::time::Instant::now();
         let ended = connection.await;
         super::probe::took("genl-close", "connection.await", began);
-        closed(ended)
+        let began = std::time::Instant::now();
+        let fd = last.as_raw_fd();
+        let released = tokio::task::spawn_blocking(move || {
+            let watched = super::probe::watch(format!("genl close(last fd={fd})"));
+            let closing = std::time::Instant::now();
+            drop(last);
+            super::probe::took("genl-close", &format!("close(last fd={fd})"), closing);
+            drop(watched);
+        })
+        .await;
+        super::probe::took("genl-close", "spawn_blocking(close last).await", began);
+        closed(ended)?;
+        released.map_err(PortError::Task)
     }
 }
 
