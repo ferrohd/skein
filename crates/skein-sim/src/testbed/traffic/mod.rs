@@ -632,7 +632,7 @@ async fn send_datagrams<D: Datagram>(
                     seq,
                     bytes: size,
                 });
-                rows.send(flow.index.file(), row).await?;
+                rows.send((flow.index, row)).await?;
             }
             Err(error) => {
                 refused = refused.saturating_add(1);
@@ -679,7 +679,7 @@ async fn receive_datagrams<D: Datagram>(
             seq: header.seq,
             bytes: u16::try_from(length).unwrap_or(u16::MAX),
         });
-        rows.send(flow.index.file(), row).await?;
+        rows.send((flow.index, row)).await?;
     }
 }
 
@@ -806,7 +806,7 @@ async fn receive_group<G: Group>(
             seq: header.seq,
             bytes: u16::try_from(length).unwrap_or(u16::MAX),
         });
-        rows.send(flow.index.file(), row).await?;
+        rows.send((flow.index, row)).await?;
     }
 }
 
@@ -958,7 +958,7 @@ async fn send_talkspurts<D: Datagram>(
                         seq,
                         bytes: RTP_DATAGRAM,
                     });
-                    rows.send(flow.index.file(), row).await?;
+                    rows.send((flow.index, row)).await?;
                 }
                 Err(error) => {
                     refused = refused.saturating_add(1);
@@ -1074,7 +1074,7 @@ async fn count_each_second(
             sender: ends.from,
             receiver: ends.to,
         };
-        rows.send(flow.index.file(), row).await?;
+        rows.send((flow.index, row)).await?;
     }
 }
 
@@ -1108,20 +1108,19 @@ async fn send_stream<S: Sockets>(
         };
         let retry_from = match connected {
             Ok(Ok(mut stream)) => {
-                rows.send(flow.index.file(), row(StreamEvent::Connected))
-                    .await?;
+                rows.send((flow.index, row(StreamEvent::Connected))).await?;
                 let failure = tokio::select! {
                     error = write_until_failure(&mut stream, cap) => error,
                     () = sleep_until_or_never(end) => {
                         // The window closed: the connection ends cleanly, and so does the flow.
                         drop(stream.shutdown().await);
                         let closed = row(StreamEvent::Closed(CloseReason::FlowEnded));
-                        rows.send(flow.index.file(), closed).await?;
+                        rows.send((flow.index, closed)).await?;
                         return Ok(());
                     }
                 };
                 let closed = row(StreamEvent::Closed(close_reason(&failure)));
-                rows.send(flow.index.file(), closed).await?;
+                rows.send((flow.index, closed)).await?;
                 Instant::now()
             }
             Ok(Err(error)) => {

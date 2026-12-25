@@ -17,7 +17,7 @@ use super::rows::{
     CloseReason, DatagramEvent, DatagramEventKind, Destination, Row, StreamEvent, StreamEventKind,
 };
 use super::*;
-use crate::testbed::csv::{Message, Sink};
+use crate::testbed::csv::Message;
 use crate::testbed::fakes::run;
 
 /// Bytes a second of the fake network's connections: 1 Mb/s.
@@ -56,12 +56,12 @@ async fn play_for(traffic: &str, net: &FakeNet, time: Duration) -> Played {
 
 /// Plays `plans` on `net` for `time` from now, the run's t = 0.
 async fn play_plans(plans: &[FlowPlan], net: &FakeNet, time: Duration) -> Played {
-    let (rows, mut receiver) = Sink::channel();
+    let (rows, mut receiver) = Rows::channel();
     let collected = tokio::spawn(async move {
         let mut played = Played::default();
         while let Some(message) = receiver.recv().await {
             match message {
-                Message::Row(flow, row) => played.rows.push((flow, row)),
+                Message::Row((flow, row)) => played.rows.push((flow.file(), row)),
                 Message::Flush => played.flushes = played.flushes.saturating_add(1),
             }
         }

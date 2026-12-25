@@ -8,6 +8,7 @@ use std::fs;
 use skein_common::testing::{mac, node_id};
 
 use super::*;
+use crate::testbed::batman::Throughput;
 use crate::testbed::csv::header;
 use crate::testbed::metrics::{Channel, Plink, Width};
 
@@ -141,7 +142,7 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
 fn a_stations_or_interfaces_file_that_is_not_what_the_metrics_write_is_refused() {
     let dir = tempfile::tempdir().expect("a directory");
     let station = |row: &str| {
-        let header = header::<StationRecord<String, String, String>>();
+        let header = header::<StationRecord<String>>();
         (STATIONS_FILE, header, row.to_owned())
     };
     let interface = |row: &str| {
@@ -158,6 +159,16 @@ fn a_stations_or_interfaces_file_that_is_not_what_the_metrics_write_is_refused()
             "a station of node 0",
             station("1.000000,0,mesh24,02:73:00:04:00:24,4,ESTAB,-61,-62,,,,,,,,"),
             "measurements-row",
+        ),
+        (
+            "an expected throughput to the 100 kbit/s",
+            station("1.000000,1,mesh24,02:73:00:04:00:24,4,ESTAB,-61,-62,52.0,,,,,,,"),
+            "measurements-unreadable",
+        ),
+        (
+            "a bitrate to the 10 kbit/s",
+            station("1.000000,1,mesh24,02:73:00:04:00:24,4,ESTAB,-61,-62,,144.00,,,,,,"),
+            "measurements-unreadable",
         ),
         (
             "an unknown width",
@@ -253,7 +264,7 @@ async fn each_route_reads_back_as_written_and_one_through_an_address_of_no_node_
 
 #[test]
 fn an_originators_file_that_is_not_what_the_metrics_write_is_refused() {
-    let header = header::<OriginatorRecord<String, String>>();
+    let header = header::<OriginatorRecord<String>>();
     let dir = tempfile::tempdir().expect("a directory");
     for (case, row, refusal) in [
         (
@@ -274,6 +285,11 @@ fn an_originators_file_that_is_not_what_the_metrics_write_is_refused() {
         (
             "a time to the millisecond",
             "1.000,4,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh24,1.000,10",
+            "measurements-unreadable",
+        ),
+        (
+            "a throughput to the 100 kbit/s",
+            "1.000000,4,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh24,1.0,10",
             "measurements-unreadable",
         ),
     ] {

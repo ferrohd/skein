@@ -40,9 +40,9 @@ pub(super) use skein_sim_model::records::{
 };
 use skein_sim_model::scenario::FlowName;
 
-use super::{FlowPlan, Measure};
+use super::{FlowIndex, FlowPlan, Measure};
 use crate::testbed::csv::{
-    self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Sink, Writer, node,
+    self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Writer, node,
 };
 
 /// What happened to a stream, with what its row says of it.
@@ -199,20 +199,27 @@ struct SessionRecord<S> {
     mss: Option<u16>,
 }
 
-/// The flows' end of the channel to their files' writer.
-pub(super) type Rows = Sink<Row>;
+/// A row of a flow's file, and the flow.
+pub(super) type FlowRow = (FlowIndex, Row);
 
-impl Record for Row {
+/// The flows' end of the channel to their files' writer.
+pub(super) type Rows = csv::Rows<FlowRow>;
+
+impl Record for FlowRow {
+    fn file(&self) -> usize {
+        self.0.file()
+    }
+
     fn write(&self, csv: &mut ::csv::Writer<File>) -> Result<(), ::csv::Error> {
-        match *self {
-            Self::Datagram(Datagram {
+        match self.1 {
+            Row::Datagram(Datagram {
                 t,
                 event,
                 sender,
                 seq,
                 bytes,
             }) => csv.serialize(DatagramRecord::<&str> {
-                t_s: RunTime(t),
+                t_s: RunTime::of(t),
                 event: event.kind().into(),
                 sender: sender.get(),
                 receiver: event.receiver().map(NodeId::get),
@@ -220,10 +227,10 @@ impl Record for Row {
                 bytes,
                 sent_s: match event {
                     DatagramEvent::Sent { .. } => None,
-                    DatagramEvent::Received { sent, .. } => Some(RunTime(sent)),
+                    DatagramEvent::Received { sent, .. } => Some(RunTime::of(sent)),
                 },
             }),
-            Self::Stream {
+            Row::Stream {
                 t,
                 event,
                 sender,
@@ -235,7 +242,7 @@ impl Record for Row {
                     StreamEvent::Closed(reason) => (None, Some(reason.into())),
                 };
                 csv.serialize(StreamRecord::<&str> {
-                    t_s: RunTime(t),
+                    t_s: RunTime::of(t),
                     event: event.kind().into(),
                     sender: sender.get(),
                     receiver: receiver.get(),
@@ -243,21 +250,21 @@ impl Record for Row {
                     reason,
                 })
             }
-            Self::Session {
+            Row::Session {
                 t,
                 sender,
                 receiver,
                 session,
             } => {
                 let [connected, handshaken, first_byte, last_byte] =
-                    session.progress.times().map(|time| time.map(RunTime));
+                    session.progress.times().map(|time| time.map(RunTime::of));
                 csv.serialize(SessionRecord::<&str> {
-                    t_s: RunTime(t),
+                    t_s: RunTime::of(t),
                     sender: sender.get(),
                     receiver: receiver.get(),
                     session: session.number,
                     outcome: session.outcome.into(),
-                    started_s: RunTime(session.started),
+                    started_s: RunTime::of(session.started),
                     connect_s: connected,
                     handshake_s: handshaken,
                     ttfb_s: first_byte,
@@ -331,11 +338,14 @@ fn datagram(record: &DatagramRecord<String>) -> Result<Datagram, RowProblem> {
         }
         DatagramEventKind::Received => DatagramEvent::Received {
             by: node(record.receiver.ok_or(RowProblem::Missing("receiver"))?)?,
-            sent: record.sent_s.ok_or(RowProblem::Missing("sent_s"))?.0,
+            sent: record
+                .sent_s
+                .ok_or(RowProblem::Missing("sent_s"))?
+                .duration(),
         },
     };
     Ok(Datagram {
-        t: record.t_s.0,
+        t: record.t_s.duration(),
         event,
         sender: node(record.sender)?,
         seq: record.seq,
@@ -364,7 +374,7 @@ fn stream_second(record: StreamRecord<String>) -> Result<Option<StreamSecond>, R
             extra(record.reason.is_some(), "reason")?;
             let bytes = record.bytes.ok_or(RowProblem::Missing("bytes"))?;
             Ok(Some(StreamSecond {
-                t: record.t_s.0,
+                t: record.t_s.duration(),
                 bytes,
             }))
         }
@@ -387,11 +397,11 @@ fn session(record: &SessionRecord<String>) -> Result<Session, RowProblem> {
         record.ttfb_s,
         record.ttlb_s,
     ]
-    .map(|time| time.map(|t| t.0));
+    .map(|time| time.map(RunTime::duration));
     Ok(Session {
         number: record.session,
         outcome: record.outcome.parse()?,
-        started: record.started_s.0,
+        started: record.started_s.duration(),
         progress: Progress::of_times(times).ok_or(RowProblem::Progress)?,
         bytes: record.bytes,
         mss: record.mss,

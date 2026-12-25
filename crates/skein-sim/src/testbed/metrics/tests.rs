@@ -173,7 +173,7 @@ async fn watch_for(
         let mut watched = Watched::default();
         while let Some(message) = receiver.recv().await {
             match message {
-                Message::Row(_, row) => watched.rows.push(named(&row)),
+                Message::Row(row) => watched.rows.push(named(&row)),
                 Message::Flush => watched.flushes = watched.flushes.saturating_add(1),
             }
         }
