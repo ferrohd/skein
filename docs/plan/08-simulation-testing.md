@@ -203,9 +203,10 @@ Consequences of the shared simhost kernel:
   - **No aggregation:** each MPDU is a PPDU of its own, with its own preamble; hwsim reports it as a one-frame A-MPDU.
   - **No HE rates** (above).
   - **Contention:** every attempt costs DIFS plus its airtime. A failed attempt adds an ACK, a retry adds a backoff,
-    and a successful frame pays neither, so throughput is above hardware's.
-  - **One airtime per medium:** a frame starts after the queued frames of every station of its medium, whatever
-    their distance. skein-sim gives each band its own medium (ADR-096, #211); without the grouping every station of
+    and a successful frame pays neither, so throughput is above hardware's. A retry's backoff delays only its own
+    station (ADR-136).
+  - **One airtime per medium:** a try starts once no other try of its medium is on the air, whatever the stations'
+    distance; the try ready first goes first (ADR-136). skein-sim gives each band its own medium (ADR-096, #211); without the grouping every station of
     every channel and band would share one. Within a band there is no spatial reuse, and no hidden-terminal
     collisions. A scenario whose nodes have different mesh names, and so perhaps different `mesh5` pairs, still
     shares one `mesh5` medium.
@@ -288,17 +289,31 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
   - **Not a gap:** a rebooted node. On hardware its card ACKs too, with its unchanged MAC (04 §9), so a neighbour's
     stale peering after a reboot is real, not a simulator artefact (04 §13, #367). The stale `mesh5` router it can
     leave comes from batman's restarted sequence numbers, not from ACKs (04 §6.1).
+- **The medium is a sequence of tries** (#408, ADR-136, Skein's patch 0008): each medium (each band's stations,
+  ADR-096) carries one try at a time, decided from the link when it starts.
+  - **Order:** a station's access category sends its frames in order, a try at a time; a frame's first try is ready
+    when the frame before it ended, each retry at the same rate after its backoff, half the contention window,
+    doubling, as the fork charged it. A try takes the medium for its DIFS and TXTIME, a failed one for its ACK timeout
+    too. Of the tries waiting, the one ready first goes first, then the higher access category, then the frame queued
+    first.
+  - **A retry's backoff is its station's own:** other stations send meanwhile.
+  - **Before:** the fork decided every try of a frame when hwsim handed it over and delivered it after every queue of
+    its medium. In the experiment `medium-backlog` (§4), a 10-s cut left 13 s of failing frames queued, frames queued
+    after the restore arrived 13 s late, and a third node's frames on an untouched link up to 16 s late.
+  - **Not yet:** hwsim drains mac80211's queues into wmediumd at once, so a sender's frames to a live station wait
+    behind those to a dead one, and frames hwsim frees after 200 waiting still take the air (#408, step 2).
 - **Path-loss SNRs at load** (S2.19, #209): the models take the free-space loss at the sender's frequency, which the
   fork learns from the station's first frame. Before S2.19 they read it uninitialised. Now every station starts at
   2412 MHz, 5 GHz ones included, until a position update after its first frame.
 - **The socket** is `/var/run/wmediumd.sock`, fixed at build time and reachable by root only, so one wmediumd runs per
   simhost. SIGINT removes it; after SIGTERM the next start replaces it.
-- **Frame records** (S2.12a, ADR-112, ADR-113): with Skein's `-f PATH`, wmediumd sends a record of each frame it
-  queues to the Unix datagram socket `PATH`, without waiting: when the frame starts on the medium, each rate tried with
-  its tries and TXTIME, whether it was acknowledged, and its first 512 bytes. A reader that falls behind loses records,
-  counted in the next record of their band, by frequency: 2.4 GHz or other. Without a reader (none bound, gone, or shut
-  for reading) records are lost uncounted and the counts are dropped, so a reader that comes later is told only of what
-  it missed itself (#362). simhost's unit sends them to `/run/wmediumd/frames.sock`, which skein-sim binds for a run.
+- **Frame records** (S2.12a, ADR-112, ADR-113, ADR-136): with Skein's `-f PATH`, wmediumd sends a record of each frame,
+  once its last try ended, to the Unix datagram socket `PATH`, without waiting: when its first try started, each rate
+  tried with its tries and TXTIME, whether it was acknowledged, and its first 512 bytes. A reader that falls behind
+  loses records, counted in the next record of their band, by frequency: 2.4 GHz or other. Without a reader (none bound,
+  gone, or shut for reading) records are lost uncounted and the counts are dropped, so a reader that comes later is told
+  only of what it missed itself (#362). simhost's unit sends them to `/run/wmediumd/frames.sock`, which skein-sim binds
+  for a run.
 - **Registration with hwsim.** When the registration ends, hwsim falls back to its perfect medium and logs "switching to
   perfect channel medium". The fork re-registers every 2 s. The registration held while wserver clients came and
   went. hwsim answers a registration while one holds with `-EBUSY`, which wmediumd logs every 2 s as
@@ -592,10 +607,10 @@ On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`,
     beacons and peering, ELP and its probes, OGMs, gossip), the floods' µs and share beside it, and the frames not
     accounted (`missed`).
 
-  wmediumd sends skein-sim a record of each frame it queues (Skein's patch 0006): when it starts on the medium, each
-  rate tried with its tries, whether it was acknowledged, and its first bytes. A frame counts in the second it starts
-  in, on its radio's band (a scan on another band's channel too); records wmediumd lost are missed on their frequency's
-  band, as it counts them (§2.3); seconds are written 2 s after they end.
+  wmediumd sends skein-sim a record of each frame once its tries ended (Skein's patches 0006 and 0008): when it started
+  on the medium, each rate tried with its tries, whether it was acknowledged, and its first bytes. A frame counts in the
+  second it starts in, on its radio's band (a scan on another band's channel too); records wmediumd lost are missed on
+  their frequency's band, as it counts them (§2.3); seconds are written 2 s after they end.
 - **`events.csv`:** a row per event once done and per jammer's end (ADR-111):
   `t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note`: what it acts on, how late it started, a power
   event's times, the link directions it set; `note` marks a jammer's `end` and a `placeholder`.
@@ -672,7 +687,7 @@ hwsim radios exist only inside one kernel, so each test boots one QEMU VM runnin
 | `sim-links` | skein-sim sets every link before the boot, with each radio's `card_max` read over nl80211 (20 dBm on `mesh24`, 26 on `mesh5` under IT); a station's signal is the budget's SNR − 91 dBm on both bands; a node that drives out of range and back loses its link within `mesh_max_inactivity` and gets it again; once `mesh5` runs, no copy of a frame that hwsim refuses, so none to the `uas` node's `mesh5`, which is down (S2.08, ADR-105, ADR-130) | — (the simulator) |
 | `sim-events` | skein-sim plays a 2-node scenario's events, each at its time and logged: a degradation lowers both directions by its attenuation and a jammer only the links into its node (station signals as `check --links --at` gives them); an EUD unplugged and plugged in (the node's EUD port loses and gets its carrier); the uplink placeholders; a cut stops ping, its restore brings it back; radar after the CAC is detected by the node's wpa_supplicant, and not by its neighbour, whose wiphy keeps the channel available; the run's `events.csv` holds each event as played and the jammer's end, and its metrics hold the stations' signals as the budget gives them through the degradation and the jammer, the peer unheard through the cut and heard again after it, and the radar's node on another channel; stopped, the run judges its asserts: the radar's Channel Move Time within 10 s, both nodes on the pair before it, `mesh5` on its channel, one peer each, and one built to fail, so skein-sim exits 1, each value as the test works it out from the files (S2.09a, S2.11, S2.13d, ADR-107, ADR-109, ADR-111, ADR-134) | — (the simulator) |
 | `sim-power` | skein-sim plays a 3-node scenario's power events, each logged with when its node went off and came on the air: a crash kills the container's processes at once and it stays down; a power-off leaves no radio and no interface but the loopback and the EUD port, down, so the EUD loses its carrier; a `node_down` is a clean stop; a `node_up` makes new wiphys and its neighbours reach the node again; a reboot is a new instance; a node on again joins on `mesh5` only after a CAC of its own, and its neighbours reach it again; `events.csv` gives each power event the times its log line gives, and a node off gives no metrics (S2.09b, S2.11, ADR-108, ADR-109, ADR-111) | — (the simulator) |
-| `sim-traffic` | skein-sim runs a 2-node scenario's flows between the EUDs, each at 10.73.N.100/16, and writes the run's directory: the scenario, its record and a file per measured flow; a probe sends 50 datagrams a second, each with a row, and a link cut shows as a gap of at least the cut in its arrivals; TCP bulk connects, carries bytes each second and closes with its window; UDP bulk sends its rate in its datagrams, most received while TCP fills the link the other way; nothing is lost before the medium: wmediumd's socket drops no message and hwsim hands it every frame (`d_tx_failed`, ADR-129); each EUD announces itself, its node's translation table holds it before the flows, and ARP drops nothing unresolved (ADR-132); the run's loss counters and each flow's losses by second are logged (#381); a video flow is a placeholder until A3 (S2.10a, ADR-110); the run ends by itself and judges its asserts into its report, each value as the test works it out from the files (delivered, delay percentiles, the reroute after the cut, the longest gap), one built to fail making skein-sim exit 1; `report.md` says each verdict of `asserts.csv` and what the run ran on, as simhost says it itself (NixOS, kernel, batman-adv; no revision in a VM test, no `fast_repair` before S5), with a well-formed SVG plot of each assert drawn as its samples ask (S2.13b, ADR-135); `skein-sim assess` judges the run again, as it did into the same report, and by another scenario's asserts (S2.13a, ADR-127) | T3 (probe gaps) |
+| `sim-traffic` | skein-sim runs a 2-node scenario's flows between the EUDs, each at 10.73.N.100/16, and writes the run's directory: the scenario, its record and a file per measured flow; a probe sends 50 datagrams a second, each with a row, and a link cut shows as a gap of at least the cut in its arrivals; TCP bulk connects, carries bytes each second and closes with its window; UDP bulk sends its rate in its datagrams, most received while TCP fills the link the other way; nothing is lost before the medium: wmediumd's socket drops no message and hwsim hands it every frame (`d_tx_failed`, ADR-129); each EUD announces itself, its node's translation table holds it before the flows, and ARP drops nothing unresolved (ADR-132); the run's loss counters, with the frames hwsim freed waiting for their tx status (#408), and each flow's losses by second are logged (#381); a video flow is a placeholder until A3 (S2.10a, ADR-110); the run ends by itself and judges its asserts into its report, each value as the test works it out from the files (delivered, delay percentiles before the cut, the reroute after the cut, the longest gap, the longest delay of the datagrams sent from the restore on, which no backlog of the cut holds: ADR-136), one built to fail making skein-sim exit 1; `report.md` says each verdict of `asserts.csv` and what the run ran on, as simhost says it itself (NixOS, kernel, batman-adv; no revision in a VM test, no `fast_repair` before S5), with a well-formed SVG plot of each assert drawn as its samples ask (S2.13b, ADR-135); `skein-sim assess` judges the run again, as it did into the same report, and by another scenario's asserts (S2.13a, ADR-127) | T3 (probe gaps) |
 | `sim-routes` | skein-sim judges a run's routing asserts by its nodes' best routes and its events: three nodes in a triangle, 100 m apart, each with a table of both others within seconds; the cut of the strongest link, restored and cut again, makes every route over it switch through the third node; no next hops in a loop; the crash of that node while the link is cut leaves those routes nowhere to go, the assert built to fail, so skein-sim exits 1; each value as the test works it out from `originators.csv` and `events.csv` (S2.13c, ADR-133) | T1, T3, T12, T15 (the metrics) |
 | `sim-tls` | skein-sim runs TLS sessions both ways between the EUDs of nodes 1 and 7, which are no peers, across node 4: every session completes in its period at a segment size of 1448 B; on the air at node 4, inside batman-adv's unicast packets, every server's handshake flight and response cross in full 1500-B packets, and each ClientHello, with its X25519MLKEM768 share, in one of over 1400 B; no larger packet, no ICMP "fragmentation needed", no batman-adv fragment on any node; its asserts hold: every session completes, and no fragment is sent on the air (`frames` of `fragment`) (S2.10c, S2.13d, ADR-126, ADR-134) | T25 (two hops, no gateway) |
 | `sim-multicast` | skein-sim runs SA and chat between the EUDs of 3 nodes in a line, whose outer two are no peers, and PTT between the nodes: each EUD's reports at its own phase, nearly all received by every other EUD, the `igmp = false` one included, which sends no IGMP; PTT's talkers take turns, nearly every frame received by every other node; at the middle node, RTP and RTCP from the talkers' nodes marked CS6, payload type 111, one SSRC per talker, sequence numbers and 48-kHz timestamps that advance together, the marker only on a talkspurt's first packet, and reports naming the talker (S2.10b, ADR-121) | T22 (partly) |
@@ -698,9 +713,9 @@ misses, stalls of its supplicants, SAE's retransmission at once), with the stati
 outcome is recorded: whether both neighbours peer with its new instance again on each band. It becomes a test with
 #278's fix. `medium-backlog` (#408): three runs cut a link from 75 s to 85 s under a probe of 50 datagrams a second
 (`sim-traffic`'s nodes 1 and 4 on both bands; the same on `mesh24` alone; three nodes in mutual range on `mesh24`
-alone, the cut on one link and a probe on another); each keeps the run's directory, hwsim's counters of each radio
+alone, the cut on one link, probes on it and on untouched links from the same sender and from another); each keeps the run's directory, hwsim's counters of each radio
 before the cut and at the end, wmediumd's and skein-sim's journals, and a summary worked out from them: each probe's
-delays by the second it was sent, the sender's routes, its frames and tries on the medium each second, wmediumd's tx
+delays by the second it was sent, the senders' routes, their frames and tries on the medium each second, wmediumd's tx
 status reports hwsim refused, and `d_tx_dropped`.
 
 ## 5. x86 RF bench (WPR)

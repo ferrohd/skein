@@ -11,15 +11,17 @@ between the EUDs of nodes 1 and 4, in skein-sim itself, and writes what each mea
 - reroute, a probe from 1 to 4 from 40 s to 100 s: 50 datagrams a second, each with a row; the cut of the link from
   75 s to 85 s shows as a gap of at least the cut in its arrivals, which resume after the restore;
 - each EUD announces itself, and its node's translation table holds it before the flows (ADR-132);
-- the run's loss counters from t = 0 to the flows' end, and each flow's datagrams lost per second, are logged (#381);
+- the run's loss counters from t = 0 to the flows' end, and each flow's datagrams lost per second, are logged (#381),
+  with the frames hwsim freed while they waited for their tx status (#408);
 - nothing is lost before the medium (ADR-129): wmediumd's netlink socket drops no message, and hwsim hands it every
   frame of every radio (d_tx_failed); no datagram waits for ARP until it is dropped (ADR-132);
 - download, TCP bulk from 4 to 1 from 40 s to 70 s: it connects, carries bytes each second, and closes with its window;
 - upload, UDP bulk from 1 to 4 from 40 s to 60 s: 2 Mb/s in 1200-B datagrams, most received while the download fills
   the link the other way;
 - the run ends by itself at 110 s and judges its asserts into its report/asserts.csv, each value as this script works
-  it out from the flows' files on its own (delivered, the 95th percentile of the delay, the reroute and the longest
-  gap); the one built to fail makes skein-sim exit 1;
+  it out from the flows' files on its own (delivered, the 95th percentile of the delay before the cut, the reroute,
+  the longest gap, and the longest delay of the datagrams sent from the restore on, which no backlog of the cut holds:
+  #408, ADR-136); the one built to fail makes skein-sim exit 1;
 - its report.md says each verdict of asserts.csv and what the run ran on, with a well-formed SVG plot of each assert:
   the probe's delay bucketed, its delivered as shares, the reroute's samples with the cut it follows bold; the
   report is copied into the test's output (result/report/);
@@ -93,6 +95,21 @@ def verdicts_table(markdown: str) -> list[list[str]]:
     return [[cell.strip() for cell in line.strip("|").split(" | ")] for line in lines[2:]]
 
 
+def freed_waiting() -> dict[str, int]:
+    """Each radio's frames hwsim freed while they waited for their tx status (ethtool's d_tx_dropped, #408): wmediumd
+    still puts them on the air until hwsim's queue management takes over (step 2)."""
+    freed = {}
+    for node in (1, 4):
+        radios = machine.succeed(
+            f"ip netns exec skein-{node} sh -c 'for d in /sys/class/net/*/phy80211; do basename ${{d%/phy80211}}; done'"
+        ).split()
+        for radio in radios:
+            stats = machine.succeed(f"ip netns exec skein-{node} ethtool -S {radio}")
+            (dropped,) = re.findall(r"^\s*d_tx_dropped: (\d+)$", stats, re.MULTILINE)
+            freed[f"{node}/{radio}"] = int(dropped)
+    return freed
+
+
 def lost_before_the_medium() -> dict[str, int]:
     """What never reached the medium (ADR-129): the messages wmediumd's socket to hwsim dropped (/proc/net/netlink's
     Drops), and each radio's frames hwsim could not hand wmediumd (ethtool's d_tx_failed), by node and interface."""
@@ -121,11 +138,13 @@ def per_cpu(text: str, column: str) -> int:
 
 
 def counters() -> dict[str, int]:
-    """The run's loss counters (#381), by name: what never reached the medium (lost_before_the_medium), the packets
+    """The run's loss counters (#381), by name: what never reached the medium (lost_before_the_medium), what hwsim freed
+    while it waited for its tx status (freed_waiting), the packets
     the kernel's backlogs dropped (/proc/net/softnet_stat), each interface's drops in every namespace of the run (bat0
     among them), the EUDs' UDP datagrams dropped for a full receive buffer, and the packets ARP dropped while their
     neighbour was unresolved (/proc/net/stat/arp_cache, every namespace's)."""
     found = {f"{where} lost before the medium": n for where, n in lost_before_the_medium().items()}
+    found |= {f"{radio} freed waiting for its tx status": n for radio, n in freed_waiting().items()}
     # One row a CPU, the second column dropped (softnet_seq_show); no header.
     softnet = machine.succeed("cat /proc/net/softnet_stat").splitlines()
     found["softnet dropped"] = sum(int(cpu.split()[1], 16) for cpu in softnet)
@@ -262,7 +281,7 @@ with subtest("the run ends by itself, removes its testbed, records its ending an
     assert status == str(BROKEN), status
     journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
     assert f"the scenario's duration elapsed; testbed removed; measured in {run}" in journal, journal
-    assert "6 of 7 asserts held" in journal, journal
+    assert "7 of 8 asserts held" in journal, journal
     assert 'ending = "elapsed"' in machine.succeed(f"cat {run}/run.toml")
     report = judged(f"{run}/report/asserts.csv")
     verdicts = {key: r["verdict"] for key, r in report.items()}
@@ -270,7 +289,7 @@ with subtest("the run ends by itself, removes its testbed, records its ending an
         ("probe-delivered", "rate >= 0.9"): "pass",
         ("probe-delay", "med < 0.1"): "pass",
         ("probe-delay", "p(95) < 1"): "pass",
-        ("probe-delay", "count >= 2000"): "pass",
+        ("probe-delay", "count >= 1400"): "pass",
         ("cut-heals", "max < 30"): "pass",
         ("cut-heals", "count == 1"): "pass",
         ("download-carries", "count >= 25"): "pass",
@@ -278,6 +297,7 @@ with subtest("the run ends by itself, removes its testbed, records its ending an
         ("upload-delivered", "rate >= 0.5"): "pass",
         ("control-airtime", "count >= 100"): "pass",
         ("control-airtime", "max < 50"): "pass",
+        ("restore-drains", "max < 0.5"): "pass",
         ("no-gap", "max < 1"): "fail",
     }, verdicts
     machine.log(f"report: {report}")
@@ -299,7 +319,7 @@ with subtest("the run's record says what it ran on, as simhost says it itself, a
 
 with subtest("report.md says each verdict of asserts.csv, what the run ran on, and each assert's plot"):
     markdown = machine.succeed(f"cat {run}/report/report.md")
-    assert markdown.startswith("# sim-traffic: 6 of 7 asserts held\n"), markdown
+    assert markdown.startswith("# sim-traffic: 7 of 8 asserts held\n"), markdown
     shown = {"pass": "pass", "fail": "**FAIL**", "no-data": "**NO DATA**"}
     csv_rows = rows(f"{run}/report/asserts.csv")
     expected = [
@@ -336,8 +356,12 @@ with subtest("each value of the report is the one worked out from the flows' fil
     rate = sum(seq in got for seq in window) / len(window)
     # Both divide two whole numbers, rounded once.
     assert float(report[("probe-delivered", "rate >= 0.9")]["value"]) == rate, (report, rate)
-    # The delay of every datagram received.
-    delays = [float(r["t_s"]) - float(r["sent_s"]) for r in probe if r["event"] == "received"]
+    # The delay of every datagram received that was sent before the cut, from 40 s.
+    delays = [
+        float(r["t_s"]) - float(r["sent_s"])
+        for r in probe
+        if r["event"] == "received" and PROBE_START <= float(r["sent_s"]) < CUT
+    ]
     delay = report[("probe-delay", "p(95) < 1")]
     assert close(delay["value"], nearest_rank(delays, 95)), (delay, nearest_rank(delays, 95))
     assert delay["samples"] == str(len(delays)), (delay, len(delays))
@@ -357,14 +381,25 @@ with subtest("each value of the report is the one worked out from the flows' fil
     gap = report[("no-gap", "max < 1")]
     assert close(gap["value"], longest) and longest >= RESTORE - CUT, (gap, longest)
     assert gap["reason"] == f"max = {gap['value']}, not < 1", gap
-    machine.log(f"delivered {rate}, p(95) delay {nearest_rank(delays, 95)} s, reroute {reroute} s, gap {longest} s")
+    # The datagrams sent from the restore on: the longest delay of those received.
+    restored = [
+        float(r["t_s"]) - float(r["sent_s"])
+        for r in probe
+        if r["event"] == "received" and float(r["sent_s"]) >= RESTORE
+    ]
+    drains = report[("restore-drains", "max < 0.5")]
+    assert close(drains["value"], max(restored)) and drains["samples"] == str(len(restored)), (drains, max(restored))
+    machine.log(
+        f"delivered {rate}, p(95) delay {nearest_rank(delays, 95)} s, reroute {reroute} s, gap {longest} s, "
+        f"after the restore {max(restored)} s"
+    )
 
 with subtest("assess judges the run again as it did, and by another scenario's asserts that all hold"):
     status, out = machine.execute(f"skein-sim assess {run} 2>&1")
     assert status == FAILED and "exists and is not empty" in out, (status, out)
     status, out = machine.execute(f"skein-sim assess {run} --out /tmp/again")
-    assert status == BROKEN and "6 of 7 asserts held" in out, (status, out)
+    assert status == BROKEN and "7 of 8 asserts held" in out, (status, out)
     # The same verdicts, report.md and plots: the run's own record says what it ran on, wherever it is assessed.
     machine.succeed(f"diff -r {run}/report /tmp/again")
     out = machine.succeed(f"skein-sim assess {run} --out /tmp/holding --scenario {params['holding']}")
-    assert "6 of 6 asserts held" in out, out
+    assert "7 of 7 asserts held" in out, out

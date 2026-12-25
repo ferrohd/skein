@@ -10,7 +10,7 @@ Each run cuts a link from 75 s to 85 s under a probe of 50 datagrams a second, a
   - each probe's datagrams by the second they were sent (sent, received, the longest delay), and those later than
     LATE, with when they were sent and when they arrived;
   - the sender's route to each probe's receiver, each change from 70 s;
-  - the sender's frames and tries of each band each second, by when wmediumd put them on the medium (airtime.csv),
+  - each sender's frames and tries of each band each second, by when wmediumd put them on the medium (airtime.csv),
     and each band's busy share (channel.csv);
   - wmediumd's tx status reports that hwsim refused (a frame it no longer holds), each band's count and times;
   - each radio's d_tx_dropped (frames hwsim freed while it waited for their tx status) before the cut and at the end.
@@ -198,9 +198,9 @@ for run in params["runs"]:
         originators = rows(f"{out}/run/metrics/originators.csv")
         for probe in probes:
             summary += route_summary(originators, probe["from"], probe["to"])
-        summary += airtime_summary(
-            rows(f"{out}/run/metrics/airtime.csv"), rows(f"{out}/run/metrics/channel.csv"), run["sender"]
-        )
+        airtime, channel = rows(f"{out}/run/metrics/airtime.csv"), rows(f"{out}/run/metrics/channel.csv")
+        for sender in sorted({probe["from"] for probe in probes}):
+            summary += airtime_summary(airtime, channel, sender)
         summary += refused_summary(wmediumd, start)
         summary.append(f"d_tx_dropped before the cut: {dropped(before)}")
         summary.append(f"d_tx_dropped at the end: {dropped(end)}")

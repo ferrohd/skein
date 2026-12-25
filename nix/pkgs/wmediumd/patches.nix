@@ -47,5 +47,12 @@
       purpose = "hwsim's socket: a 16 MiB receive buffer and no auto-ACK, so no frame is lost before the medium (08 §2.3)";
       upstream = "https://github.com/ramonfontes/wmediumd/pull/27";
     }
+    {
+      file = "0008-Schedule-each-try-on-the-medium-when-it-starts.patch";
+      issue = 408;
+      purpose = "each try decided when it starts; a retry's backoff its sender's own (08 §2.3, ADR-136)";
+      # Offered to the fork once merged here.
+      upstream = null;
+    }
   ];
 }

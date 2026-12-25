@@ -5,8 +5,9 @@
 # second:
 # - `a`: sim-traffic's nodes 1 and 4 on both bands, the cut on both;
 # - `b`: the same on mesh24 alone, so nothing escapes to another medium;
-# - `c`: nodes 1, 4 and 7 in mutual range on mesh24 alone, probes 1→4 and 1→7, the cut of 1–7
-#   alone: link 1–4 is untouched, on the same channel.
+# - `c`: nodes 1, 4 and 7 in mutual range on mesh24 alone, the cut of 1–7 alone, probes 1→7
+#   (`cut`), 1→4 (`same-sender`: node 1's frames to node 4, on an untouched link) and 4→7
+#   (`other-sender`: another node's, on an untouched link of the same channel).
 # Each run's directory, hwsim's counters of each radio before the cut and at the end, and the
 # journals of wmediumd and skein-sim go into $out/<run>/, with a summary the script works out from
 # them. Script: medium-backlog.py. Not in `nix flake check` (about 8 min): an experiment,
@@ -77,7 +78,6 @@ let
         4
       ];
       probes = [ (ends "reroute" 1 4) ];
-      sender = 1;
     }
     {
       name = "b";
@@ -89,7 +89,6 @@ let
         4
       ];
       probes = [ (ends "reroute" 1 4) ];
-      sender = 1;
     }
     {
       name = "c";
@@ -97,8 +96,9 @@ let
         node 1 "0.0" "0.0"
         + node 4 "100.0" "0.0"
         + node 7 "50.0" "86.6"
-        + probe "untouched" 1 4
         + probe "cut" 1 7
+        + probe "same-sender" 1 4
+        + probe "other-sender" 4 7
         + cut 1 7
       )}";
       nodes = [
@@ -107,10 +107,10 @@ let
         7
       ];
       probes = [
-        (ends "untouched" 1 4)
         (ends "cut" 1 7)
+        (ends "same-sender" 1 4)
+        (ends "other-sender" 4 7)
       ];
-      sender = 1;
     }
   ];
 in
