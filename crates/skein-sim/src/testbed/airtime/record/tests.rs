@@ -191,9 +191,9 @@ const OTHER: MacAddress = MacAddress::new([0x0a, 0, 0, 0, 0, 1]);
 /// A legacy rate: index and flags.
 const OFDM: (i8, u16) = (4, 0);
 /// HT40 MCS 7: index and flags.
-const HT40: (i8, u16) = (7, (1 << 3) | (1 << 5));
+const HT40_MCS7: (i8, u16) = (7, (1 << 3) | (1 << 5));
 /// VHT40 MCS 8 on one stream: index and flags.
-const VHT40: (i8, u16) = (0x08, (1 << 8) | (1 << 5));
+const VHT40_MCS8: (i8, u16) = (0x08, (1 << 8) | (1 << 5));
 
 // The records lost before it are of its frequency's band, as wmediumd counts them: 2.4 GHz
 // or other (`frames.c`).
@@ -234,7 +234,7 @@ const VHT40: (i8, u16) = (0x08, (1 << 8) | (1 << 5));
 #[case::ht_on_5_ghzs_channel_185_hwsims_last(
     node_id(1).mac(MacRole::Mesh5),
     5925,
-    HT40,
+    HT40_MCS7,
     Band::Mesh5,
     Spectrum::Ghz5,
     Band::Mesh5
@@ -242,7 +242,7 @@ const VHT40: (i8, u16) = (0x08, (1 << 8) | (1 << 5));
 #[case::vht_on_5_ghzs_channel_181_hwsims(
     node_id(1).mac(MacRole::Mesh5),
     5905,
-    VHT40,
+    VHT40_MCS8,
     Band::Mesh5,
     Spectrum::Ghz5,
     Band::Mesh5

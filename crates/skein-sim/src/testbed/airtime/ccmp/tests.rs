@@ -73,10 +73,13 @@ fn the_standards_vector_decrypts_to_its_plaintext_whole_or_its_first_bytes() {
     ..vector_nonce()
 })]
 fn the_standards_vector_with_another_nonce_is_another_keystream(#[case] other: Nonce) {
-    let frame = bytes(VECTOR_FRAME);
+    let frame = recorded_bytes(VECTOR_FRAME);
     let key = TemporalKey::from_hex(VECTOR_KEY).expect("a key");
     let ciphertext = frame.get(32..52).expect("the ciphertext");
-    assert_ne!(decrypt(&key, other, ciphertext), bytes(VECTOR_PLAINTEXT));
+    assert_ne!(
+        decrypt(&key, other, ciphertext),
+        recorded_bytes(VECTOR_PLAINTEXT)
+    );
 }
 
 #[rstest]
