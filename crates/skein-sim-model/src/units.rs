@@ -21,9 +21,9 @@ pub struct RealError {
     rule: &'static str,
 }
 
-/// A quantity held as a finite `f64` within a range, checked on construction. With `lerp` after
-/// its range, and the method's docs before it, also the quantity a `fraction` of the way to
-/// another, by [`lerp`].
+/// A quantity held as a finite `f64` within a range, checked on construction. An optional
+/// trailing `lerp`, after its docs, adds `pub(crate) fn lerp(self, to: Self, fraction: f64)`: the
+/// quantity a `fraction` of the way from `self` to `to` ([`lerp`]).
 macro_rules! real {
     (
         $(#[$doc:meta])* $vis:vis $name:ident, $unit:literal, $rule:literal,
@@ -212,7 +212,8 @@ impl From<Seconds> for Duration {
 }
 
 /// `s` seconds, the check of [`Seconds`] and [`PositiveSeconds`]: a `Duration` if `s` is finite,
-/// 0 or more and not too large for one, and above 0 if `positive`.
+/// 0 or more and not too large for one, and above 0 if `positive`. `Duration`'s error is dropped:
+/// it says only which bound `s` misses, and the caller's error holds `s` itself.
 fn duration(s: f64, positive: bool) -> Option<Duration> {
     Duration::try_from_secs_f64(s)
         .ok()
