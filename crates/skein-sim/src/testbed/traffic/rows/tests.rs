@@ -10,6 +10,7 @@ use skein_sim_model::testing::{flow_name, static_node};
 
 use super::super::Setting;
 use super::*;
+use crate::testbed::csv::header;
 use crate::testbed::fakes::run;
 
 /// A probe, TCP bulk, CoT, TLS sessions and a video placeholder between nodes 1 and 4, which have
@@ -37,7 +38,7 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
     let dir = tempfile::tempdir().expect("a directory");
     let (rows, writer) = start(dir.path(), &plans()).expect("started");
     for row in [
-        Row::Datagram {
+        Row::Datagram(Datagram {
             t: ms(10_000),
             event: DatagramEvent::Sent {
                 to: Destination::Node(node_id(4)),
@@ -45,8 +46,8 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
             sender: node_id(1),
             seq: 0,
             bytes: 64,
-        },
-        Row::Datagram {
+        }),
+        Row::Datagram(Datagram {
             t: Duration::from_nanos(10_000_123_456),
             event: DatagramEvent::Received {
                 by: node_id(4),
@@ -55,7 +56,7 @@ async fn each_measured_flow_has_a_file_with_its_header_and_rows_to_the_microseco
             sender: node_id(1),
             seq: 0,
             bytes: 64,
-        },
+        }),
     ] {
         rows.send(0, row).await.expect("taken");
     }
@@ -151,7 +152,7 @@ async fn a_datagram_sent_to_a_group_has_no_receiver_in_its_row() {
     let dir = tempfile::tempdir().expect("a directory");
     let (rows, writer) = start(dir.path(), &plans()).expect("started");
     for row in [
-        Row::Datagram {
+        Row::Datagram(Datagram {
             t: ms(12_345),
             event: DatagramEvent::Sent {
                 to: Destination::Group,
@@ -159,8 +160,8 @@ async fn a_datagram_sent_to_a_group_has_no_receiver_in_its_row() {
             sender: node_id(1),
             seq: 3,
             bytes: 578,
-        },
-        Row::Datagram {
+        }),
+        Row::Datagram(Datagram {
             t: ms(12_347),
             event: DatagramEvent::Received {
                 by: node_id(4),
@@ -169,7 +170,7 @@ async fn a_datagram_sent_to_a_group_has_no_receiver_in_its_row() {
             sender: node_id(1),
             seq: 3,
             bytes: 578,
-        },
+        }),
     ] {
         rows.send(2, row).await.expect("taken");
     }
@@ -177,9 +178,12 @@ async fn a_datagram_sent_to_a_group_has_no_receiver_in_its_row() {
     writer.join().expect("written");
     assert_eq!(
         fs::read_to_string(dir.path().join("cot-3.csv")).expect("the CoT's file"),
-        "t_s,event,sender,receiver,seq,bytes,sent_s\n\
-         12.345000,sent,1,,3,578,\n\
-         12.347000,received,1,4,3,578,12.345000\n"
+        format!(
+            "{}\n\
+             12.345000,sent,1,,3,578,\n\
+             12.347000,received,1,4,3,578,12.345000\n",
+            header::<DatagramRecord<String>>()
+        )
     );
     let read_back = read(dir.path(), &flow_name("cot-3"), Measure::Datagrams).expect("read");
     let FlowRecords::Datagrams(rows) = read_back else {
@@ -325,107 +329,107 @@ fn every_close_reason_is_read_by_its_name_and_written_with_it() {
     reason = "one table with a row per way for a flow's file to be refused"
 )]
 fn a_file_that_is_not_what_its_flow_writes_is_refused_at_its_row() {
-    const DATAGRAMS: &str = "t_s,event,sender,receiver,seq,bytes,sent_s\n";
-    const STREAM: &str = "t_s,event,sender,receiver,bytes,reason\n";
-    const SESSIONS: &str = "t_s,sender,receiver,session,outcome,started_s,connect_s,handshake_s,ttfb_s,ttlb_s,bytes,mss\n";
+    let datagrams = header::<DatagramRecord<String>>();
+    let stream = header::<StreamRecord<String>>();
+    let sessions = header::<SessionRecord<String>>();
     let dir = tempfile::tempdir().expect("a directory");
     for (case, measure, text, refusal) in [
         (
             "another flow's header",
             Measure::Datagrams,
-            STREAM.to_owned(),
+            format!("{stream}\n"),
             "measurements-header",
         ),
         (
             "a column more",
             Measure::Datagrams,
-            DATAGRAMS.replace('\n', ",extra\n"),
+            format!("{datagrams},extra\n"),
             "measurements-header",
         ),
         (
             "a time to the millisecond",
             Measure::Datagrams,
-            format!("{DATAGRAMS}10.000,sent,1,4,0,64,\n"),
+            format!("{datagrams}\n10.000,sent,1,4,0,64,\n"),
             "measurements-unreadable",
         ),
         (
             "a negative time",
             Measure::Datagrams,
-            format!("{DATAGRAMS}-1.000000,sent,1,4,0,64,\n"),
+            format!("{datagrams}\n-1.000000,sent,1,4,0,64,\n"),
             "measurements-unreadable",
         ),
         (
             "a row short of a column",
             Measure::Datagrams,
-            format!("{DATAGRAMS}10.000000,sent,1,4,0,64\n"),
+            format!("{datagrams}\n10.000000,sent,1,4,0,64\n"),
             "measurements-unreadable",
         ),
         (
             "an unknown event",
             Measure::Datagrams,
-            format!("{DATAGRAMS}10.000000,lost,1,4,0,64,\n"),
+            format!("{datagrams}\n10.000000,lost,1,4,0,64,\n"),
             "measurements-row",
         ),
         (
             "node 0",
             Measure::Datagrams,
-            format!("{DATAGRAMS}10.000000,sent,0,4,0,64,\n"),
+            format!("{datagrams}\n10.000000,sent,0,4,0,64,\n"),
             "measurements-row",
         ),
         (
             "node 255 as a receiver",
             Measure::Datagrams,
-            format!("{DATAGRAMS}10.000000,sent,1,255,0,64,\n"),
+            format!("{datagrams}\n10.000000,sent,1,255,0,64,\n"),
             "measurements-row",
         ),
         (
             "a received datagram without its sending",
             Measure::Datagrams,
-            format!("{DATAGRAMS}10.000000,received,1,4,0,64,\n"),
+            format!("{datagrams}\n10.000000,received,1,4,0,64,\n"),
             "measurements-row",
         ),
         (
             "a received datagram without its receiver",
             Measure::Datagrams,
-            format!("{DATAGRAMS}10.000000,received,1,,0,64,9.000000\n"),
+            format!("{datagrams}\n10.000000,received,1,,0,64,9.000000\n"),
             "measurements-row",
         ),
         (
             "a sent datagram with a sending",
             Measure::Datagrams,
-            format!("{DATAGRAMS}10.000000,sent,1,4,0,64,9.000000\n"),
+            format!("{datagrams}\n10.000000,sent,1,4,0,64,9.000000\n"),
             "measurements-row",
         ),
         (
             "a second without its bytes",
             Measure::Stream,
-            format!("{STREAM}2.000000,received,4,1,,\n"),
+            format!("{stream}\n2.000000,received,4,1,,\n"),
             "measurements-row",
         ),
         (
             "a closing without its reason",
             Measure::Stream,
-            format!("{STREAM}2.000000,closed,4,1,,\n"),
+            format!("{stream}\n2.000000,closed,4,1,,\n"),
             "measurements-row",
         ),
         (
             "a closing for an unknown reason",
             Measure::Stream,
-            format!("{STREAM}2.000000,closed,4,1,,tired\n"),
+            format!("{stream}\n2.000000,closed,4,1,,tired\n"),
             "measurements-row",
         ),
         (
             "a first byte without the handshake",
             Measure::Sessions,
             format!(
-                "{SESSIONS}1.000000,1,4,0,completed,0.000000,0.010000,,0.020000,0.030000,5,1448\n"
+                "{sessions}\n1.000000,1,4,0,completed,0.000000,0.010000,,0.020000,0.030000,5,1448\n"
             ),
             "measurements-row",
         ),
         (
             "an unknown outcome",
             Measure::Sessions,
-            format!("{SESSIONS}1.000000,1,4,0,done,0.000000,,,,,0,\n"),
+            format!("{sessions}\n1.000000,1,4,0,done,0.000000,,,,,0,\n"),
             "measurements-row",
         ),
     ] {

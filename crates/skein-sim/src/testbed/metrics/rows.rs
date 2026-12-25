@@ -1,20 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The metrics' files (ADR-111), in the run's `metrics/`. Times are seconds from the run's t = 0
-//! to the microsecond, when the row's dump answered; `node` is the node sampled. Every MAC comes
-//! with the node it belongs to (`*_node`, 04 §9), empty for an address that is no node's. Rates are
-//! Mb/s, exact: to the kbit/s (three decimals) for the throughputs, to the 100 kbit/s (one decimal)
-//! for the bitrates.
+//! The metrics' files (ADR-111), in the run's `metrics/`; a file's columns are its record's
+//! fields. Times are seconds from the run's t = 0 to the microsecond, when the row's dump
+//! answered; `node` is the node sampled. Every MAC comes with the node it belongs to (`*_node`,
+//! 04 §9), empty for an address that is no node's. Rates are Mb/s, exact: to the kbit/s (three
+//! decimals) for the throughputs, to the 100 kbit/s (one decimal) for the bitrates.
 //!
-//! - `originators.csv`: `t_s,node,originator,originator_node,next_hop,next_hop_node,band,
-//!   throughput_mbps,last_seen_ms`, the best route to each originator.
-//! - `neighbours.csv`: `t_s,node,neighbour,neighbour_node,band,throughput_mbps,last_seen_ms`.
-//! - `stations.csv`: `t_s,node,band,station,station_node,plink,signal_dbm,signal_avg_dbm,
-//!   expected_mbps,tx_bitrate_mbps,rx_bitrate_mbps,inactive_ms,tx_packets,tx_retries,tx_failed,
-//!   rx_packets`; the counters cumulative, as the kernel keeps them.
-//! - `interfaces.csv`: `t_s,node,band,frequency_mhz,width,center1_mhz`; empty channel columns
-//!   for an interface on no channel.
+//! - `originators.csv`, [`OriginatorRecord`]: the best route to each originator.
+//! - `neighbours.csv`, [`NeighbourRecord`].
+//! - `stations.csv`, [`StationRecord`]: the counters cumulative, as the kernel keeps them.
+//! - `interfaces.csv`, [`InterfaceRecord`]: empty channel columns for an interface on no channel.
 //!
 //! A column the kernel left out of a reply is empty. [`read_routes`], [`read_stations`] and
 //! [`read_interfaces`] read `originators.csv`, `stations.csv` and `interfaces.csv` back, for the
@@ -47,53 +43,6 @@ const ORIGINATORS: usize = 0;
 const NEIGHBOURS: usize = 1;
 const STATIONS: usize = 2;
 const INTERFACES: usize = 3;
-
-const ORIGINATOR_COLUMNS: [&str; 9] = [
-    "t_s",
-    "node",
-    "originator",
-    "originator_node",
-    "next_hop",
-    "next_hop_node",
-    "band",
-    "throughput_mbps",
-    "last_seen_ms",
-];
-const NEIGHBOUR_COLUMNS: [&str; 7] = [
-    "t_s",
-    "node",
-    "neighbour",
-    "neighbour_node",
-    "band",
-    "throughput_mbps",
-    "last_seen_ms",
-];
-const STATION_COLUMNS: [&str; 16] = [
-    "t_s",
-    "node",
-    "band",
-    "station",
-    "station_node",
-    "plink",
-    "signal_dbm",
-    "signal_avg_dbm",
-    "expected_mbps",
-    "tx_bitrate_mbps",
-    "rx_bitrate_mbps",
-    "inactive_ms",
-    "tx_packets",
-    "tx_retries",
-    "tx_failed",
-    "rx_packets",
-];
-const INTERFACE_COLUMNS: [&str; 6] = [
-    "t_s",
-    "node",
-    "band",
-    "frequency_mhz",
-    "width",
-    "center1_mhz",
-];
 
 /// A row of one of the metrics' files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,14 +136,17 @@ struct OriginatorRecord<S, K> {
     last_seen_ms: u64,
 }
 
-#[derive(Debug, Serialize)]
-struct NeighbourRecord {
+/// A row of `neighbours.csv` as it is written (`S`: `&'static str`, `K`: [`Kilos`]), and as its
+/// columns are taken from it (`String`, `String`): no run reads the file back.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NeighbourRecord<S, K> {
     t_s: RunTime,
     node: u8,
     neighbour: String,
     neighbour_node: Option<u8>,
-    band: &'static str,
-    throughput_mbps: Kilos,
+    band: S,
+    throughput_mbps: K,
     last_seen_ms: u64,
 }
 
@@ -265,7 +217,7 @@ impl Record for MetricRow {
             }
             Self::Neighbour { t, node, neighbour } => {
                 let (address, neighbour_node) = address(neighbour.address);
-                csv.serialize(NeighbourRecord {
+                csv.serialize(NeighbourRecord::<&str, Kilos> {
                     t_s: RunTime(t),
                     node: node.get(),
                     neighbour: address,
@@ -341,18 +293,13 @@ impl Rows {
 
 /// Makes the metrics' files in `dir` with their headers, and starts their writer.
 pub(super) fn start(dir: &Path) -> Result<(Rows, Writer), CsvError> {
-    let spec = |name: &str, columns: &'static [&'static str]| {
-        Some(FileSpec {
-            path: dir.join(name),
-            columns,
-        })
-    };
     let files = [
-        spec(ORIGINATORS_FILE, &ORIGINATOR_COLUMNS),
-        spec(NEIGHBOURS_FILE, &NEIGHBOUR_COLUMNS),
-        spec(STATIONS_FILE, &STATION_COLUMNS),
-        spec(INTERFACES_FILE, &INTERFACE_COLUMNS),
-    ];
+        FileSpec::new::<OriginatorRecord<String, String>>(dir.join(ORIGINATORS_FILE))?,
+        FileSpec::new::<NeighbourRecord<String, String>>(dir.join(NEIGHBOURS_FILE))?,
+        FileSpec::new::<StationRecord<String, String, String>>(dir.join(STATIONS_FILE))?,
+        FileSpec::new::<InterfaceRecord<String>>(dir.join(INTERFACES_FILE))?,
+    ]
+    .map(Some);
     let (sink, writer) = csv::start("metrics rows", &files)?;
     Ok((Rows(sink), writer))
 }
@@ -366,7 +313,6 @@ pub(super) fn start(dir: &Path) -> Result<(Rows, Writer), CsvError> {
 pub(crate) fn read_routes(dir: &Path) -> Result<Vec<RouteSample>, ReadError> {
     csv::read(
         &dir.join(ORIGINATORS_FILE),
-        &ORIGINATOR_COLUMNS,
         |record: OriginatorRecord<String, String>| {
             let (Some(originator), Some(next_hop)) = (record.originator_node, record.next_hop_node)
             else {
@@ -391,7 +337,6 @@ pub(crate) fn read_routes(dir: &Path) -> Result<Vec<RouteSample>, ReadError> {
 pub(crate) fn read_stations(dir: &Path) -> Result<Vec<StationSample>, ReadError> {
     csv::read(
         &dir.join(STATIONS_FILE),
-        &STATION_COLUMNS,
         |record: StationRecord<String, String, String>| {
             Ok(Some(StationSample {
                 t: record.t_s.0,
@@ -411,7 +356,6 @@ pub(crate) fn read_stations(dir: &Path) -> Result<Vec<StationSample>, ReadError>
 pub(crate) fn read_interfaces(dir: &Path) -> Result<Vec<InterfaceSample>, ReadError> {
     csv::read(
         &dir.join(INTERFACES_FILE),
-        &INTERFACE_COLUMNS,
         |record: InterfaceRecord<String>| {
             if let Some(width) = &record.width {
                 width.parse::<Width>()?;

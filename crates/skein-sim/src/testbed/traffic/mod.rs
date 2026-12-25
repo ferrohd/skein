@@ -51,6 +51,7 @@ use jiff::Timestamp;
 use skein_common::identity::NodeId;
 use skein_common::mtu::BAT0_MTU;
 use skein_sim_model::ids::Seed;
+use skein_sim_model::records;
 use skein_sim_model::scenario::{
     BulkLoad, DATAGRAM_MAX_BYTES, Flow, FlowName, Igmp, Measure, PROBE_INTERVAL, PROBE_SIZE,
     PttTiming, Reports, RtpStart, Sessions, TlsSessions, Traffic as Kind, TrafficKind,
@@ -624,13 +625,13 @@ async fn send_datagrams<D: Datagram>(
         match socket.send_to(&payload, sending.target).await {
             Ok(()) => {
                 sent = sent.saturating_add(1);
-                let row = Row::Datagram {
+                let row = Row::Datagram(records::Datagram {
                     t,
                     event: DatagramEvent::Sent { to: sending.to },
                     sender: sending.from,
                     seq,
                     bytes: size,
-                };
+                });
                 rows.send(flow.index.file(), row).await?;
             }
             Err(error) => {
@@ -668,7 +669,7 @@ async fn receive_datagrams<D: Datagram>(
         let Some(header) = Header::read(datagram).filter(|h| h.flow == flow.index) else {
             continue;
         };
-        let row = Row::Datagram {
+        let row = Row::Datagram(records::Datagram {
             t,
             event: DatagramEvent::Received {
                 by: ends.to,
@@ -677,7 +678,7 @@ async fn receive_datagrams<D: Datagram>(
             sender: ends.from,
             seq: header.seq,
             bytes: u16::try_from(length).unwrap_or(u16::MAX),
-        };
+        });
         rows.send(flow.index.file(), row).await?;
     }
 }
@@ -795,7 +796,7 @@ async fn receive_group<G: Group>(
         let Some(header) = header else {
             continue;
         };
-        let row = Row::Datagram {
+        let row = Row::Datagram(records::Datagram {
             t,
             event: DatagramEvent::Received {
                 by: receiving.by,
@@ -804,7 +805,7 @@ async fn receive_group<G: Group>(
             sender,
             seq: header.seq,
             bytes: u16::try_from(length).unwrap_or(u16::MAX),
-        };
+        });
         rows.send(flow.index.file(), row).await?;
     }
 }
@@ -948,7 +949,7 @@ async fn send_talkspurts<D: Datagram>(
                 Ok(()) => {
                     sent = sent.saturating_add(1);
                     talker.packets = talker.packets.saturating_add(1);
-                    let row = Row::Datagram {
+                    let row = Row::Datagram(records::Datagram {
                         t,
                         event: DatagramEvent::Sent {
                             to: Destination::Group,
@@ -956,7 +957,7 @@ async fn send_talkspurts<D: Datagram>(
                         sender: talker.node,
                         seq,
                         bytes: RTP_DATAGRAM,
-                    };
+                    });
                     rows.send(flow.index.file(), row).await?;
                 }
                 Err(error) => {

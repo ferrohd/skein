@@ -9,6 +9,7 @@ use std::fs;
 use skein_common::testing::node_id;
 
 use super::*;
+use crate::testbed::csv::header;
 
 #[tokio::test]
 async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
@@ -105,7 +106,7 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
 
 #[test]
 fn an_airtime_file_that_is_not_what_the_airtime_writes_is_refused() {
-    let header = AIRTIME_COLUMNS.join(",");
+    let header = header::<AirtimeRecord<String>>();
     let dir = tempfile::tempdir().expect("a directory");
     for (case, row, refusal) in [
         (
@@ -141,7 +142,7 @@ fn an_airtime_file_that_is_not_what_the_airtime_writes_is_refused() {
 
 #[test]
 fn a_channel_file_that_is_not_what_the_airtime_writes_is_refused() {
-    let header = CHANNEL_COLUMNS.join(",");
+    let header = header::<ChannelRecord<String, ReadPercent>>();
     let dir = tempfile::tempdir().expect("a directory");
     for (case, row, refusal) in [
         (

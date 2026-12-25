@@ -7,6 +7,8 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use serde::Deserialize;
+
 use super::*;
 use crate::testbed::csv::{self, FileSpec};
 use crate::testbed::fakes;
@@ -190,10 +192,9 @@ async fn work_whose_writer_went_away_reports_the_writers_own_error() {
     let path = dir.path().join("rows.csv");
     let (sink, writer) = csv::start::<Failing>(
         "failing rows",
-        &[Some(FileSpec {
-            path,
-            columns: &["a"],
-        })],
+        &[Some(
+            FileSpec::new::<FailingRecord>(path).expect("a record"),
+        )],
     )
     .expect("started");
     let mut threaded = Threaded::spawn("writing", writer, move || async move {
@@ -213,6 +214,13 @@ async fn work_whose_writer_went_away_reports_the_writers_own_error() {
 /// A row whose writing fails.
 #[derive(Debug)]
 struct Failing;
+
+/// The record of [`Failing`]'s file, which names its column.
+#[derive(Debug, Deserialize)]
+struct FailingRecord {
+    #[expect(dead_code, reason = "only its name is read, the file's column")]
+    a: u8,
+}
 
 impl csv::Record for Failing {
     fn write(&self, _: &mut ::csv::Writer<std::fs::File>) -> Result<(), ::csv::Error> {
@@ -266,10 +274,9 @@ fn joining<E>(threaded: &Threaded<E>) -> bool {
 fn writing_to_a_writer_that_goes(dir: &std::path::Path) -> Threaded<TrafficError> {
     let (sink, writer) = csv::start::<Failing>(
         "failing rows",
-        &[Some(FileSpec {
-            path: dir.join("rows.csv"),
-            columns: &["a"],
-        })],
+        &[Some(
+            FileSpec::new::<FailingRecord>(dir.join("rows.csv")).expect("a record"),
+        )],
     )
     .expect("started");
     Threaded::spawn("writing", writer, move || async move {

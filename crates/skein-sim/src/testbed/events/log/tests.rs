@@ -10,6 +10,7 @@ use skein_sim_model::scenario::Run;
 use skein_sim_model::testing::static_node;
 
 use super::*;
+use crate::testbed::csv::header;
 use crate::testbed::fakes::run;
 
 /// The actions of `events`, in a run of nodes 1 and 4.
@@ -29,10 +30,7 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
     let path = dir.path().join("events.csv");
     let mut log = EventLog::start(&path).expect("started");
     let read = || fs::read_to_string(&path).expect("the file");
-    assert_eq!(
-        read(),
-        "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n"
-    );
+    assert_eq!(read(), format!("{}\n", header::<EventRecord<String>>()));
     let [reboot, cut, jam] = actions(
         "[[events]]\nat_s = 5\nkind = \"reboot\"\nnode = 4\n\
          [[events]]\nat_s = 6\nkind = \"link_cut\"\nnodes = [4, 1]\nband = \"mesh5\"\n\
@@ -115,7 +113,7 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
 
 #[test]
 fn an_events_file_that_is_not_what_the_log_writes_is_refused() {
-    let header = COLUMNS.join(",");
+    let header = header::<EventRecord<String>>();
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("events.csv");
     for (case, row, refusal) in [
@@ -209,10 +207,13 @@ async fn each_detail_fills_its_columns_and_leaves_the_others_empty() {
     log.close().await.expect("closed");
     assert_eq!(
         fs::read_to_string(&path).expect("the file"),
-        "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n\
-         1.000000,crash,1,,,0,3000,1.000000,,,\n\
-         2.000000,node_up,1,,,0,5000,,7.000000,,\n\
-         3.000000,uplink_down,4,,,0,,,,,placeholder\n"
+        format!(
+            "{}\n\
+             1.000000,crash,1,,,0,3000,1.000000,,,\n\
+             2.000000,node_up,1,,,0,5000,,7.000000,,\n\
+             3.000000,uplink_down,4,,,0,,,,,placeholder\n",
+            header::<EventRecord<String>>()
+        )
     );
 }
 
