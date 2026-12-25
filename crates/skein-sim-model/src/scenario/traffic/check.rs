@@ -17,8 +17,8 @@ use super::{
 };
 use crate::scenario::events::check::Capabilities;
 use crate::scenario::raw::traffic::{Destination, RawTraffic, RawWindow};
-use crate::scenario::values::{DatagramSize, FlowName, TrafficKind, Transport};
-use crate::units::{Rate, Seconds};
+use crate::scenario::values::{DatagramSize, FlowName, Names, TrafficKind, Transport};
+use crate::units::{PositiveSeconds, Rate, Seconds};
 
 /// Why a flow cannot run as the scenario has it.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -69,17 +69,8 @@ pub(crate) enum TrafficProblem {
     #[error("video_source: node {0} is already a video_source")]
     SecondVideoSource(NodeId),
     /// A flow that starts at or after the end of the run: it never runs.
-    #[error(
-        "starts at {} s, not before the end of the run ({} s)",
-        start.as_secs_f64(),
-        end.as_secs_f64()
-    )]
-    StartsAfterTheEnd {
-        /// When.
-        start: Duration,
-        /// The run's duration.
-        end: Duration,
-    },
+    #[error(transparent)]
+    StartsAfterTheEnd(StartsAfterTheEnd),
     /// A flow name that an earlier flow has, given or by default.
     #[error("flow name {0} is taken by an earlier flow")]
     NameTaken(FlowName),
@@ -109,7 +100,7 @@ impl TrafficProblem {
             Self::NoGateway(_) => "no-gateway",
             Self::NotAVideoSource(_) => "not-a-video-source",
             Self::SecondVideoSource(_) => "second-video-source",
-            Self::StartsAfterTheEnd { .. } => "flow-starts-after-the-end",
+            Self::StartsAfterTheEnd(_) => "flow-starts-after-the-end",
             Self::NameTaken(_) => "flow-name-taken",
             Self::UdpWithoutRate => "udp-without-rate",
             Self::UdpWithoutSize => "udp-without-size",
@@ -142,7 +133,7 @@ pub(crate) fn check_traffic<I: Clone>(
     end: Duration,
 ) -> Result<Vec<Flow>, NonEmpty<(I, TrafficProblem)>> {
     let mut sources = BTreeSet::new();
-    let mut names = BTreeSet::new();
+    let mut names = Names::new();
     let mut flows = Vec::new();
     let mut problems = Vec::new();
     let mut subscriptions = Vec::new();
@@ -156,31 +147,26 @@ pub(crate) fn check_traffic<I: Clone>(
             start_s,
             duration_s,
         } = raw.window();
-        let start: Duration = start_s.unwrap_or(Seconds::ZERO).into();
-        if start >= end {
-            check
-                .problems
-                .push(TrafficProblem::StartsAfterTheEnd { start, end });
-        }
-        let window = FlowWindow::new(
-            start,
-            duration_s.map_or(FlowLength::UntilTheEnd, FlowLength::For),
-        );
+        let window = window(start_s, duration_s, end)
+            .inspect_err(|&late| check.problems.push(TrafficProblem::StartsAfterTheEnd(late)))
+            .ok();
         let kind = raw.kind();
         let traffic = check.flow(raw, gateways, &mut sources);
-        let name = name.unwrap_or_else(|| FlowName::default_for(kind, position));
-        if !names.insert(name.clone()) {
-            check.problems.push(TrafficProblem::NameTaken(name.clone()));
-        }
+        let name = names
+            .name(name, || FlowName::default_for(kind, position))
+            .inspect_err(|name| check.problems.push(TrafficProblem::NameTaken(name.clone())))
+            .ok();
         if let Some(Traffic::VideoSubscribe { source, .. }) = &traffic {
             subscriptions.push((index.clone(), *source));
         }
         problems.extend(check.problems.into_iter().map(|p| (index.clone(), p)));
-        flows.extend(traffic.map(|traffic| Flow {
-            name,
-            window,
-            traffic,
-        }));
+        if let (Some(name), Some(window), Some(traffic)) = (name, window, traffic) {
+            flows.push(Flow {
+                name,
+                window,
+                traffic,
+            });
+        }
     }
     // A source may come after its subscribers in the file.
     for (index, source) in subscriptions {
@@ -189,6 +175,41 @@ pub(crate) fn check_traffic<I: Clone>(
         }
     }
     NonEmpty::try_from_vec(problems).map_or(Ok(flows), Err)
+}
+
+/// The window of a `[[traffic]]` table, or of an `[[assert]]` table, which is as a flow's (ADR-110,
+/// ADR-127): from `start_s`, the start of the run if not given, for `duration_s`, until the end of
+/// the run if not given. The run lasts `end`.
+///
+/// # Errors
+/// [`StartsAfterTheEnd`] when it starts at `end` or after.
+pub(crate) fn window(
+    start_s: Option<Seconds>,
+    duration_s: Option<PositiveSeconds>,
+    end: Duration,
+) -> Result<FlowWindow, StartsAfterTheEnd> {
+    let start: Duration = start_s.unwrap_or(Seconds::ZERO).into();
+    if start >= end {
+        return Err(StartsAfterTheEnd { start, end });
+    }
+    Ok(FlowWindow::new(
+        start,
+        duration_s.map_or(FlowLength::UntilTheEnd, FlowLength::For),
+    ))
+}
+
+/// A window that starts at or after the end of the run: none of the run is in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error(
+    "starts at {} s, not before the end of the run ({} s)",
+    start.as_secs_f64(),
+    end.as_secs_f64()
+)]
+pub(crate) struct StartsAfterTheEnd {
+    /// When.
+    start: Duration,
+    /// The run's duration.
+    end: Duration,
 }
 
 /// Where a flow's node takes part: on the node itself, or at its EUD, which it then needs.
