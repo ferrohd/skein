@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests of the TLS sessions on the fake network, on a paused clock: real rustls on both ends,
-//! over the fake's connections.
+//! over the fake's connections. And of the outcome a failed step's error gives.
 
 use std::future;
 
@@ -316,4 +316,74 @@ async fn a_server_that_is_not_listening_refuses_the_connection() {
         (session.outcome, session.progress, session.mss),
         (SessionOutcome::Refused, Progress::Connecting, None),
     );
+}
+
+#[test]
+fn a_failed_step_ends_its_session_in_a_stable_word_and_a_kernels_time_out_is_the_steps_own() {
+    // As tokio-rustls hands a record's rustls error on (`common/mod.rs`).
+    let tls = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+    for step in [
+        SessionOutcome::ConnectTimeout,
+        SessionOutcome::HandshakeTimeout,
+        SessionOutcome::TransferTimeout,
+    ] {
+        for (error, expected) in [
+            // The six words a stream's `CloseReason` has too, for the same kinds.
+            (io::ErrorKind::ConnectionReset.into(), SessionOutcome::Reset),
+            (
+                io::ErrorKind::ConnectionAborted.into(),
+                SessionOutcome::Aborted,
+            ),
+            (io::ErrorKind::BrokenPipe.into(), SessionOutcome::BrokenPipe),
+            (
+                io::ErrorKind::HostUnreachable.into(),
+                SessionOutcome::HostUnreachable,
+            ),
+            (
+                io::ErrorKind::NetworkUnreachable.into(),
+                SessionOutcome::NetworkUnreachable,
+            ),
+            (io::ErrorKind::Other.into(), SessionOutcome::IoError),
+            // The session's own.
+            (io::ErrorKind::TimedOut.into(), step),
+            (
+                io::ErrorKind::ConnectionRefused.into(),
+                SessionOutcome::Refused,
+            ),
+            (
+                io::ErrorKind::UnexpectedEof.into(),
+                SessionOutcome::Truncated,
+            ),
+            // rustls's unclean close (`conn.rs`) carries a message, not a rustls error: its
+            // kind decides.
+            (
+                io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "peer closed connection without sending TLS close_notify",
+                ),
+                SessionOutcome::Truncated,
+            ),
+            // A rustls error decides before the kind; without one, `InvalidData` is any other.
+            (
+                tls(rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::UnknownIssuer,
+                )),
+                SessionOutcome::BadCertificate,
+            ),
+            (
+                tls(rustls::Error::AlertReceived(
+                    rustls::AlertDescription::HandshakeFailure,
+                )),
+                SessionOutcome::TlsAlert,
+            ),
+            (tls(rustls::Error::DecryptError), SessionOutcome::TlsError),
+            (io::ErrorKind::InvalidData.into(), SessionOutcome::IoError),
+        ] {
+            assert_eq!(
+                outcome(&error, step),
+                expected,
+                "{error:?} in a step that times out as {step}"
+            );
+        }
+    }
 }
