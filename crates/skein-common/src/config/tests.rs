@@ -960,6 +960,19 @@ fn a_section_of_any_other_form_keeps_serdes_error() {
 }
 
 #[test]
+fn a_section_that_is_not_a_struct_reads_as_toml_reads_it() {
+    // No section is an `Option`; one read through `table` would still read as toml reads it.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct File {
+        #[serde(default, deserialize_with = "table::node")]
+        node: Option<Table>,
+    }
+    let file: File = toml::from_str("[node]\nid = 7\n").expect("an optional table");
+    let node: Table = "id = 7\n".parse().expect("TOML");
+    assert_eq!(file, File { node: Some(node) });
+}
+
+#[test]
 fn the_nodes_own_reading_of_node_toml_fails_with_the_same_error() {
     let text = "[node]\nid = 7\nmountng = \"ground\"\n";
     let assessed = assess_node(Some(text), Some(PASSPHRASE));

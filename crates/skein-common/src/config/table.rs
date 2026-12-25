@@ -72,18 +72,47 @@ where
     })
 }
 
-/// `deserializer`, which hands a struct's visitor a [`SectionVisitor`].
+/// `deserializer`, unchanged but for a struct's visitor, which it hands a [`SectionVisitor`].
 struct SectionDeserializer<D> {
     deserializer: D,
     /// The section as 07 §9 writes it, e.g. `[radio.mesh24]`.
     section: &'static str,
 }
 
+/// Methods of [`SectionDeserializer`] that hand the visitor on as it is, each to the inner
+/// method of the same name, so a section that is not a struct (`defaults.toml`'s `()` for
+/// `[mesh]`) reads as toml reads it. serde's `forward_to_deserialize_any!` would send them all to
+/// `deserialize_any`, which toml answers differently for an `Option`, a newtype or an enum. A
+/// struct inside one of those reaches toml's own deserializer, so only a section that is a struct
+/// itself refuses an array.
+macro_rules! forward {
+    ($($method:ident($($arg:ident: $ty:ty),*);)*) => {$(
+        fn $method<V: Visitor<'de>>(self, $($arg: $ty,)* visitor: V) -> Result<V::Value, D::Error> {
+            self.deserializer.$method($($arg,)* visitor)
+        }
+    )*};
+}
+
 impl<'de, D: Deserializer<'de>> Deserializer<'de> for SectionDeserializer<D> {
     type Error = D::Error;
 
-    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
-        self.deserializer.deserialize_any(visitor)
+    forward! {
+        deserialize_any(); deserialize_bool(); deserialize_char();
+        deserialize_str(); deserialize_string(); deserialize_bytes(); deserialize_byte_buf();
+        deserialize_i8(); deserialize_i16(); deserialize_i32(); deserialize_i64();
+        deserialize_i128(); deserialize_u8(); deserialize_u16(); deserialize_u32();
+        deserialize_u64(); deserialize_u128(); deserialize_f32(); deserialize_f64();
+        deserialize_option(); deserialize_unit(); deserialize_seq(); deserialize_map();
+        deserialize_identifier(); deserialize_ignored_any();
+        deserialize_unit_struct(name: &'static str);
+        deserialize_newtype_struct(name: &'static str);
+        deserialize_tuple(len: usize);
+        deserialize_tuple_struct(name: &'static str, len: usize);
+        deserialize_enum(name: &'static str, variants: &'static [&'static str]);
+    }
+
+    fn is_human_readable(&self) -> bool {
+        self.deserializer.is_human_readable()
     }
 
     fn deserialize_struct<V: Visitor<'de>>(
@@ -97,17 +126,6 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for SectionDeserializer<D> {
             section: self.section,
         };
         self.deserializer.deserialize_struct(name, fields, visitor)
-    }
-
-    /// `()`: `defaults.toml`'s `[mesh]`, which that file never has.
-    fn deserialize_unit<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
-        self.deserializer.deserialize_unit(visitor)
-    }
-
-    // No section reads any of these.
-    serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option
-        unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
     }
 }
 
