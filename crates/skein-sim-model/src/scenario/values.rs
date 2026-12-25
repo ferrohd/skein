@@ -14,6 +14,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
+use skein_common::newtype::is_word_list;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
@@ -54,16 +55,6 @@ impl TryFrom<String> for ScenarioName {
             Err(ScenarioNameError(name))
         }
     }
-}
-
-/// Whether `name` is lowercase letters and digits in words joined by single hyphens: a name that
-/// is safe in a path and reads the same everywhere.
-pub(super) fn is_word_list(name: &str) -> bool {
-    name.split('-').all(|w| {
-        !w.is_empty()
-            && w.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-    })
 }
 
 impl fmt::Display for ScenarioName {

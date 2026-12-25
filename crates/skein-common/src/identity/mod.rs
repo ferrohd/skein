@@ -9,11 +9,7 @@
 //! derived from the hardware. The mesh is its [`MeshName`], also set at provisioning, and the
 //! [`MeshId`] that follows from it.
 
-use std::fmt;
 use std::num::NonZeroU8;
-
-use serde::Deserialize;
-use thiserror::Error;
 
 mod address;
 mod hardware;
@@ -39,52 +35,20 @@ const NODE_ID_COUNT: NonZeroU8 = match NonZeroU8::new(NODE_ID_MAX - NODE_ID_MIN 
     None => panic!("there are node IDs"),
 };
 
-/// Node ID N, 1–254 (04 §9): `10.73.N.x` and the `NN` of the deterministic MACs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "i64")]
-pub struct NodeId(u8);
-
-/// A node ID outside 1–254.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("node ID must be {NODE_ID_MIN}–{NODE_ID_MAX}, got {0}")]
-pub struct NodeIdError(i64);
+crate::ranged! {
+    /// Node ID N, 1–254 (04 §9): `10.73.N.x` and the `NN` of the deterministic MACs.
+    pub struct NodeId(u8): NODE_ID_MIN..=NODE_ID_MAX, display "{}";
+    /// The number N.
+    pub const fn get;
+    /// A node ID outside 1–254.
+    #[error("node ID must be {NODE_ID_MIN}–{NODE_ID_MAX}, got {0}")]
+    pub struct NodeIdError(i64);
+}
 
 impl NodeId {
-    /// The node ID `n`, if it is 1–254.
-    #[must_use]
-    pub const fn new(n: u8) -> Option<Self> {
-        match n {
-            NODE_ID_MIN..=NODE_ID_MAX => Some(Self(n)),
-            _ => None,
-        }
-    }
-
-    /// The number N.
-    #[must_use]
-    pub const fn get(self) -> u8 {
-        self.0
-    }
-
     /// Every node ID, ascending.
     pub fn all() -> impl Iterator<Item = Self> {
         (NODE_ID_MIN..=NODE_ID_MAX).map(Self)
-    }
-}
-
-impl TryFrom<i64> for NodeId {
-    type Error = NodeIdError;
-
-    fn try_from(n: i64) -> Result<Self, Self::Error> {
-        u8::try_from(n)
-            .ok()
-            .and_then(Self::new)
-            .ok_or(NodeIdError(n))
-    }
-}
-
-impl fmt::Display for NodeId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
     }
 }
 

@@ -73,10 +73,9 @@ impl<T> From<Radios<T>> for PerBand<T> {
 /// The `node.toml` sections that belong to other services. They stay raw tables until the task
 /// that implements each service types them (ADR-076). The text form is the section name in the TOML
 /// files.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Section {
     /// `[cot]`, `skein-cotd`.
     #[strum(to_string = "cot")]

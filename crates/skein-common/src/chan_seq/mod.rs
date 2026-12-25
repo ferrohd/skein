@@ -20,10 +20,9 @@ use crate::regulatory::{AllowedPairs, Pair40};
 mod v1;
 
 /// A pair-sequence algorithm. The text form is the algorithm ID, as announced in gossip.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChanSeqAlgorithm {
     /// `chan-seq-v1` (ADR-060, ADR-078).
     #[strum(to_string = "chan-seq-v1")]

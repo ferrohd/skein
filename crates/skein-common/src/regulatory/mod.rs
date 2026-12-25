@@ -30,22 +30,9 @@ pub use profile::{
 
 /// A mesh band of the Wi-Fi card. The text form is the interface name, also the key in `node.toml`
 /// (`[radio.mesh24]`).
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Deserialize,
-    Display,
-    EnumString,
-    IntoStaticStr,
-    VariantArray,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub enum Band {
     /// 2.4 GHz, `mesh24`.
@@ -124,20 +111,9 @@ impl<T> Index<Band> for PerBand<T> {
 
 /// Mounting class of a node (ADR-055); set by the operator, no default (05 §2.2). The text form is
 /// the name in `node.toml`.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Deserialize,
-    Display,
-    EnumString,
-    IntoStaticStr,
-    VariantArray,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub enum Mounting {
     /// Handheld, worn, tripod relay, portable node inside a vehicle.
