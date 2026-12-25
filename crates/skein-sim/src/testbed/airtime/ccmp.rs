@@ -12,7 +12,11 @@ use ctr::Ctr128BE;
 use ctr::cipher::{KeyIvInit, StreamCipher};
 use skein_common::identity::MacAddress;
 use thiserror::Error;
+use zerocopy::byteorder::network_endian::U16;
+use zerocopy::{IntoBytes, transmute};
 use zeroize::{Zeroize as _, ZeroizeOnDrop};
+
+use crate::testbed::wire::ETH_ALEN;
 
 /// The bytes of a CCMP-128 temporal key.
 const KEY_BYTES: usize = 16;
@@ -191,27 +195,37 @@ pub(crate) struct Nonce {
 }
 
 impl Nonce {
-    /// Its 13 bytes (12.5.3.3.4): Nonce Flags, A2, then the PN, PN5 first.
-    const fn bytes(self) -> [u8; NONCE_BYTES] {
-        let [a0, a1, a2, a3, a4, a5] = self.transmitter.octets();
-        let [pn5, pn4, pn3, pn2, pn1, pn0] = self.pn.0;
-        [
-            self.priority.0,
-            a0,
-            a1,
-            a2,
-            a3,
-            a4,
-            a5,
-            pn5,
-            pn4,
-            pn3,
-            pn2,
-            pn1,
-            pn0,
-        ]
+    /// Its 13 bytes, laid out (12.5.3.3.4).
+    const fn layout(self) -> NonceLayout {
+        NonceLayout {
+            flags: self.priority.0,
+            a2: self.transmitter.octets(),
+            pn: self.pn.0,
+        }
     }
 }
+
+/// A nonce's 13 bytes (12.5.3.3.4): Nonce Flags, A2, then the PN, PN5 first, as
+/// [`PacketNumber`] holds it.
+#[derive(IntoBytes)]
+#[repr(C)]
+struct NonceLayout {
+    flags: u8,
+    a2: [u8; ETH_ALEN],
+    pn: [u8; PN_BYTES],
+}
+
+/// A counter block's 16 bytes (12.5.3.3.4, RFC 3610 2.3): Flags, the nonce, then the counter.
+#[derive(IntoBytes)]
+#[repr(C)]
+struct CounterBlock {
+    flags: u8,
+    nonce: NonceLayout,
+    counter: U16,
+}
+
+const _: () = assert!(size_of::<NonceLayout>() == NONCE_BYTES);
+const _: () = assert!(size_of::<CounterBlock>() == BLOCK_BYTES);
 
 /// A frame's priority in its nonce: a `QoS` data frame's TID (4 bits).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,28 +242,13 @@ impl Priority {
     }
 }
 
-/// The first counter block (12.5.3.3.4): Flags, the nonce, then the counter.
+/// The first counter block of the payload's keystream.
 const fn counter_block(nonce: Nonce) -> [u8; BLOCK_BYTES] {
-    let [n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12] = nonce.bytes();
-    let [c0, c1] = FIRST_COUNTER.to_be_bytes();
-    [
-        COUNTER_FLAGS,
-        n0,
-        n1,
-        n2,
-        n3,
-        n4,
-        n5,
-        n6,
-        n7,
-        n8,
-        n9,
-        n10,
-        n11,
-        n12,
-        c0,
-        c1,
-    ]
+    transmute!(CounterBlock {
+        flags: COUNTER_FLAGS,
+        nonce: nonce.layout(),
+        counter: U16::new(FIRST_COUNTER),
+    })
 }
 
 /// The plaintext of `ciphertext`, the start of a frame's data after its CCMP header, sent with

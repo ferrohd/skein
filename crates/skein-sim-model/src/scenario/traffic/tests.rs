@@ -830,6 +830,16 @@ fn a_flow_name_is_a_hyphenated_word_list_that_fits_a_file_name() {
 }
 
 #[test]
+fn the_longest_flow_names_file_is_a_whole_path_component() {
+    let longest = FlowName::try_from("a".repeat(251)).expect("the longest name");
+    let file = longest.file_name();
+    assert_eq!(file, format!("{}.csv", "a".repeat(251)));
+    assert_eq!(file.len(), 255, "NAME_MAX");
+    let dir = tempfile::tempdir().expect("a directory");
+    std::fs::File::create_new(dir.path().join(&file)).expect("a file of the longest name");
+}
+
+#[test]
 fn every_protocol_is_read_by_its_name_and_printed_with_it() {
     skein_common::name::assert_text_forms::<Transport>(&["tcp", "udp"]);
 }

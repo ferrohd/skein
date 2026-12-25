@@ -11,6 +11,7 @@ use skein_common::identity::MacAddress;
 use thiserror::Error;
 
 use super::ccmp::{CcmpHeader, NoCcmpHeader, Priority};
+use crate::testbed::wire::ETH_ALEN;
 
 /// Frame control (9.2.4.1): the type and subtype in its first byte.
 const TYPE_MASK: u8 = 0b0000_1100;
@@ -33,10 +34,8 @@ const QOS: u8 = 0b1000;
 /// Frame control and Duration/ID, before the first address (9.2.3).
 const CONTROL: usize = 2;
 const DURATION: usize = 2;
-/// An address; the first is the receiver's (9.3.3.2), the second the transmitter's.
-const ADDRESS: usize = 6;
-/// Address 3 and Sequence Control, after the transmitter (9.3.2.1).
-const ADDRESS_3_SEQUENCE: usize = 8;
+/// Address 3 and Sequence Control (9.2.4.4), after the transmitter (9.3.2.1).
+const ADDRESS_3_SEQUENCE: usize = ETH_ALEN + 2;
 /// `QoS` Control (9.2.4.5): A-MSDU Present (bit 7), Mesh Control Present (bit 8); and an HT Control
 /// field after it in a `QoS` data frame with +HTC set.
 const QOS_CONTROL: usize = 2;
@@ -112,7 +111,9 @@ impl FrameControl {
     }
 }
 
-/// What every frame's header starts with: frame control, Duration/ID and the receiver.
+/// What every frame's header starts with: frame control, Duration/ID and the receiver, its first
+/// address (9.3.3.2). Each address is an IEEE 802 MAC address, [`ETH_ALEN`] bytes; the second is
+/// the transmitter's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Header {
     control: FrameControl,
@@ -124,7 +125,7 @@ impl Header {
     fn parse(prefix: &[u8]) -> Option<(Self, &[u8])> {
         let (&[first, flags], rest) = prefix.split_first_chunk::<CONTROL>()?;
         let (_, rest) = rest.split_first_chunk::<DURATION>()?;
-        let (&receiver, rest) = rest.split_first_chunk::<ADDRESS>()?;
+        let (&receiver, rest) = rest.split_first_chunk::<ETH_ALEN>()?;
         let header = Self {
             control: FrameControl { first, flags },
             receiver: MacAddress::new(receiver),
@@ -258,12 +259,12 @@ impl<'p> DataFrame<'p> {
     fn after(header: Header, rest: &'p [u8], length: usize) -> Result<Self, NoDataHeader> {
         let short = NoDataHeader::Short(length);
         let control = header.control;
-        let (&transmitter, rest) = rest.split_first_chunk::<ADDRESS>().ok_or(short)?;
+        let (&transmitter, rest) = rest.split_first_chunk::<ETH_ALEN>().ok_or(short)?;
         let (_, mut rest) = rest
             .split_first_chunk::<ADDRESS_3_SEQUENCE>()
             .ok_or(short)?;
         if control.has_address_4() {
-            (_, rest) = rest.split_first_chunk::<ADDRESS>().ok_or(short)?;
+            (_, rest) = rest.split_first_chunk::<ETH_ALEN>().ok_or(short)?;
         }
         let (priority, msdus, mesh) = if control.subtype() & QOS == 0 {
             (Priority::NONE, Msdus::One, Mesh::None)

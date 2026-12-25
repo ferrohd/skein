@@ -62,6 +62,7 @@ let
     (uapi "include/uapi/linux/ip.h")
     (uapi "include/uapi/linux/limits.h")
     (uapi "include/uapi/linux/nl80211.h")
+    (uapi "include/uapi/linux/tcp.h")
     (uapi "include/uapi/linux/udp.h")
     (inSource hwsim "drivers/net/wireless/virtual/mac80211_hwsim.h" { prelude = "kernel-types"; })
     (inSource batmanAdv "include/uapi/linux/batadv_packet.h" linuxIncludes)

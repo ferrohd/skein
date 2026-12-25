@@ -19,13 +19,13 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use skein_common::config::{self, BandVerdict, ConfigError, Paths};
-use skein_common::identity::MacAddress;
+use skein_common::identity::{MacAddress, WIPHYS_DIR};
 use skein_common::regulatory::Band;
 use strum::VariantArray as _;
 use tempfile::NamedTempFile;
 use thiserror::Error;
 
-use crate::radios::{LeftOut, ListError, Listing, RADIOS_DIR};
+use crate::radios::{LeftOut, ListError, Listing};
 use crate::render::{PlinkTimeoutRange, RunningBand, SetupEnv};
 
 /// The file the setup script reads.
@@ -41,7 +41,7 @@ struct Cli {
     /// Where to write the configurations and `static-mesh.env`.
     out: PathBuf,
     /// Where the kernel lists the radios.
-    #[arg(long, default_value = RADIOS_DIR)]
+    #[arg(long, default_value = WIPHYS_DIR)]
     radios: PathBuf,
 }
 

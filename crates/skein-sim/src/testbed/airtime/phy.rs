@@ -19,6 +19,7 @@
 use std::num::{NonZeroU8, NonZeroU64};
 use std::time::Duration;
 
+use strum::VariantArray;
 use thiserror::Error;
 
 /// `MAC80211_HWSIM_TX_RC_USE_SHORT_PREAMBLE` (`mac80211_hwsim.h`).
@@ -138,8 +139,10 @@ impl Spectrum {
     }
 }
 
-/// The DSSS and HR/DSSS rates of 2.4 GHz, hwsim's first four (all mandatory, 16.3.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// The DSSS and HR/DSSS rates of 2.4 GHz (all mandatory, 16.3.1), declared in the order of hwsim's
+/// rate table, `hwsim_rates` (`drivers/net/wireless/virtual/mac80211_hwsim_main.c`): a rate's
+/// index on 2.4 GHz is its position in `VARIANTS`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, VariantArray)]
 pub(crate) enum Dsss {
     /// 1 Mb/s.
     Mbps1,
@@ -152,8 +155,6 @@ pub(crate) enum Dsss {
 }
 
 impl Dsss {
-    const ALL: [Self; 4] = [Self::Mbps1, Self::Mbps2, Self::Mbps5_5, Self::Mbps11];
-
     /// Its rate (100 kb/s).
     const fn hundreds_of_kbps(self) -> u64 {
         match self {
@@ -165,8 +166,10 @@ impl Dsss {
     }
 }
 
-/// The OFDM rates, 6 to 54 Mb/s (Table 17-4): hwsim's 5 GHz rates, and the next eight on 2.4 GHz.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// The OFDM rates, 6 to 54 Mb/s (Table 17-4), declared in the order of hwsim's rate table after
+/// [`Dsss`]'s four: a rate's index is its position in `VARIANTS` on 5 and 6 GHz, whose bands start
+/// at the table's fifth rate (`rates + 4`, `mac80211_hwsim_main.c`), and four more on 2.4 GHz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, VariantArray)]
 pub(crate) enum Ofdm {
     /// 6 Mb/s (mandatory).
     Mbps6,
@@ -187,16 +190,6 @@ pub(crate) enum Ofdm {
 }
 
 impl Ofdm {
-    const ALL: [Self; 8] = [
-        Self::Mbps6,
-        Self::Mbps9,
-        Self::Mbps12,
-        Self::Mbps18,
-        Self::Mbps24,
-        Self::Mbps36,
-        Self::Mbps48,
-        Self::Mbps54,
-    ];
     /// The rates every OFDM station supports (17.3.1).
     const MANDATORY: [Self; 3] = [Self::Mbps6, Self::Mbps12, Self::Mbps24];
 
@@ -615,7 +608,7 @@ impl Rate {
         } else {
             let mut legacy = usize::from(raw);
             if spectrum == Spectrum::Ghz2_4 {
-                if let Some(&rate) = Dsss::ALL.get(legacy) {
+                if let Some(&rate) = Dsss::VARIANTS.get(legacy) {
                     let preamble = if flags & SHORT_PREAMBLE == 0 {
                         Preamble::Long
                     } else {
@@ -623,9 +616,9 @@ impl Rate {
                     };
                     return Ok(Self::Dsss(DsssRate::new(rate, preamble)));
                 }
-                legacy = legacy.saturating_sub(Dsss::ALL.len());
+                legacy = legacy.saturating_sub(Dsss::VARIANTS.len());
             }
-            Ofdm::ALL.get(legacy).map(|&rate| Self::Ofdm(rate))
+            Ofdm::VARIANTS.get(legacy).map(|&rate| Self::Ofdm(rate))
         };
         rate.ok_or(unknown)
     }

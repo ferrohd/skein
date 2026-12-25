@@ -10,12 +10,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use skein_common::identity::{MacAddress, MacParseError};
+use skein_common::identity::{MacAddress, MacParseError, WIPHY_PERMANENT_ADDRESS};
 use thiserror::Error;
-
-/// Where the kernel lists the wiphys of the node's network namespace, each with its permanent
-/// address in `macaddress`.
-pub(crate) const RADIOS_DIR: &str = "/sys/class/ieee80211";
 
 /// A wiphy name the setup script takes as one word: ASCII letters, digits, `.`, `_` and `-`.
 /// `static-mesh.env` holds it unquoted, for a shell and for systemd's `EnvironmentFile=` alike.
@@ -98,7 +94,8 @@ pub(crate) struct ListError {
     pub(crate) source: io::Error,
 }
 
-/// Lists the radios in `dir` ([`RADIOS_DIR`] on a node).
+/// Lists the radios in `dir`: on a node, [`WIPHYS_DIR`](skein_common::identity::WIPHYS_DIR), which
+/// lists the wiphys of the node's network namespace.
 ///
 /// # Errors
 /// [`ListError`] when `dir` or an address cannot be read.
@@ -120,7 +117,7 @@ pub(crate) fn list(dir: &Path) -> Result<Listing, ListError> {
                 continue;
             }
         };
-        let path = entry.path().join("macaddress");
+        let path = entry.path().join(WIPHY_PERMANENT_ADDRESS);
         let text = fs::read_to_string(&path).map_err(failed(&path))?;
         match text.trim().parse() {
             Ok(address) => listing.radios.push(Radio { name, address }),

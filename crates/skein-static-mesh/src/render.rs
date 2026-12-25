@@ -11,14 +11,13 @@ use std::num::TryFromIntError;
 
 use skein_common::config::BandPlan;
 use skein_common::identity::{MacAddress, MacRole};
+use skein_common::mtu::MESH_MTU;
 use skein_common::regulatory::{Band, Khz, LinkSecurity};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::radios::WiphyName;
 
-/// The MTU of `mesh24` and `mesh5`, so `bat0` carries 1500-byte frames (04 §4.3, ADR-053).
-pub(crate) const MESH_MTU: u16 = 1560;
 /// The control sockets' directory, one socket per interface (04 §4.1).
 const CTRL_INTERFACE: &str = "/run/wpa_supplicant";
 /// `wpa_supplicant`'s `mesh_basic_rates` are in units of 100 kb/s.

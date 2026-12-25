@@ -32,7 +32,7 @@ use netlink_packet_core::{
     NetlinkMessage, NetlinkPayload, Nla, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
-use skein_common::identity::{MacAddress, NodeId};
+use skein_common::identity::{MacAddress, NodeId, WIPHY_PERMANENT_ADDRESS, WIPHYS_DIR};
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
 use tokio::task::{JoinError, JoinHandle};
@@ -79,8 +79,9 @@ const NL80211_ATTR_NETNS_FD: u16 = 219;
 /// (08 §2.2). Sent rather than left to the module's `channels` parameter.
 const CHANNELS: u32 = 1;
 
-/// Where the kernel lists the wiphys of skein-sim's namespace, by name.
-const SYSFS_WIPHYS: &str = "/sys/class/ieee80211";
+/// The file of a wiphy's directory in [`WIPHYS_DIR`] that holds its index, which nl80211 names it
+/// by: a decimal number and a newline (`SHOW_FMT(index, "%d", wiphy_idx)`, `net/wireless/sysfs.c`).
+const WIPHY_INDEX: &str = "index";
 
 /// A radio's wiphy index, which nl80211 names it by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -517,9 +518,10 @@ impl Radios for Genl {
     async fn create(&self, radio: Radio) -> Result<NewRadio, PortError> {
         acknowledged(self.socket(radio.node())?, new_radio(radio)).await?;
         // The kernel names a radio whose name is taken `phy<N>` without an error, so the radio of
-        // this name must be the one just made: it has this radio's address.
-        let dir = Path::new(SYSFS_WIPHYS).join(radio.to_string());
-        let address = match read(&dir.join("macaddress")).await {
+        // this name must be the one just made: it has this radio's address. It is still in
+        // skein-sim's namespace, whose wiphys skein-sim's sysfs lists.
+        let dir = Path::new(WIPHYS_DIR).join(radio.to_string());
+        let address = match read(&dir.join(WIPHY_PERMANENT_ADDRESS)).await {
             Ok(address) => address,
             Err(PortError::File { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
                 return Err(PortError::NameTaken(radio));
@@ -529,7 +531,7 @@ impl Radios for Genl {
         if address.parse::<MacAddress>().ok() != Some(radio.address()) {
             return Err(PortError::NameTaken(radio));
         }
-        let path = dir.join("index");
+        let path = dir.join(WIPHY_INDEX);
         let text = read(&path).await?;
         match text.parse() {
             Ok(index) => Ok(NewRadio {

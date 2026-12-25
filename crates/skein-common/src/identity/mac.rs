@@ -30,6 +30,16 @@ const GROUP_BIT: u8 = 0x01;
 /// Universal/local bit: set for locally administered addresses (IEEE 802-2014 §8.2).
 const LOCAL_BIT: u8 = 0x02;
 
+/// Where the kernel lists the wiphys, one directory each, by name: the class `ieee80211`
+/// (`ieee80211_class`, `net/wireless/sysfs.c`). The class is tagged by network namespace
+/// (`wiphy_namespace`), so a sysfs mounted in a namespace lists that namespace's wiphys alone.
+pub const WIPHYS_DIR: &str = "/sys/class/ieee80211";
+
+/// The file of a wiphy's directory in [`WIPHYS_DIR`] that holds its permanent address: in the text
+/// form [`MacAddress`] parses, then a newline (`SHOW_FMT(macaddress, "%pM", wiphy.perm_addr)`,
+/// `net/wireless/sysfs.c`).
+pub const WIPHY_PERMANENT_ADDRESS: &str = "macaddress";
+
 /// A 48-bit MAC address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MacAddress([u8; 6]);

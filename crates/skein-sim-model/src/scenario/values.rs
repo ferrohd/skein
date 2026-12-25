@@ -18,8 +18,8 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 /// `NAME_MAX` (`include/uapi/linux/limits.h`): the longest scenario name, one path component of the
-/// report directory (08 §2.6).
-const NAME_MAX_BYTES: usize = 255;
+/// report directory (08 §2.6); a flow's and an assert's file names are as long at most.
+pub(super) const NAME_MAX_BYTES: usize = 255;
 
 /// The scenario's name: lowercase letters and digits in words joined by single hyphens, at most 255
 /// bytes. It names the report directory `sim/reports/<name>/` (08 §2.6). It is written as the
@@ -207,8 +207,9 @@ pub const PROBE_SIZE: DatagramSize = DatagramSize(64);
 
 /// The generators' header at the start of every datagram (ADR-110): the smallest datagram.
 pub const DATAGRAM_HEADER_BYTES: u16 = 24;
-/// The largest datagram: one 1500-byte frame on `bat0` (04 §4.3), less the IPv4 (20 B) and UDP
-/// (8 B) headers, so no datagram is fragmented.
+/// The largest datagram: a packet of `bat0`'s MTU ([`BAT0_MTU`](skein_common::mtu::BAT0_MTU),
+/// 04 §4.3) less the IPv4 (20 B) and UDP (8 B) headers, so no datagram is fragmented. skein-sim
+/// checks it against the headers' cited sizes.
 pub const DATAGRAM_MAX_BYTES: u16 = 1472;
 
 /// A UDP datagram's payload, [`DATAGRAM_HEADER_BYTES`] to [`DATAGRAM_MAX_BYTES`] bytes.
@@ -286,8 +287,11 @@ impl fmt::Display for ResponseSize {
     }
 }
 
-/// The longest flow name: its CSV file `<name>.csv` is one path component, `NAME_MAX` on Linux.
-const FLOW_NAME_MAX_BYTES: usize = NAME_MAX_BYTES - ".csv".len();
+/// What a flow's file name adds to its name: its rows are CSV (ADR-110).
+const FLOW_FILE_SUFFIX: &str = ".csv";
+
+/// The longest flow name, whose file name ([`FlowName::file_name`]) is one path component.
+const FLOW_NAME_MAX_BYTES: usize = NAME_MAX_BYTES - FLOW_FILE_SUFFIX.len();
 
 /// A flow's name: lowercase letters and digits in words joined by single hyphens, as a scenario's,
 /// at most 251 bytes (`NAME_MAX` less `.csv`). It names the flow's CSV file (ADR-110).
@@ -309,6 +313,13 @@ impl FlowName {
     #[must_use]
     pub(crate) fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The name of the flow's file in the run's `flows/`: `<name>.csv` (ADR-110), at most
+    /// `NAME_MAX` bytes.
+    #[must_use]
+    pub fn file_name(&self) -> String {
+        format!("{}{FLOW_FILE_SUFFIX}", self.0)
     }
 
     /// The name of a flow without one: its kind with hyphens for underscores, and its position

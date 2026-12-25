@@ -4,8 +4,9 @@
 //! Shared Skein code (07 §6.3).
 //!
 //! Grows with the backlog: regulatory profile data (S1.04a), node configuration (S1.04b),
-//! `chan-seq-v1` (S1.05), identities and addressing (S1.06), TX power formula (S1.07), and the
-//! ChaCha20 keystream `chan-seq-v1` and the simulator's `sim-rng-v1` share.
+//! `chan-seq-v1` (S1.05), identities and addressing (S1.06), TX power formula (S1.07), the
+//! ChaCha20 keystream `chan-seq-v1` and the simulator's `sim-rng-v1` share, and the MTUs of the
+//! mesh points and the mesh's IP link (04 §4.3).
 //!
 //! Pure and synchronous (ADR-075): no async runtime, HTTP, protobuf, netlink, GStreamer or systemd,
 //! and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Code shared by the daemons
@@ -17,6 +18,7 @@ pub mod config;
 pub mod fixtures;
 pub mod identity;
 pub mod keystream;
+pub mod mtu;
 pub mod name;
 pub mod non_empty;
 pub mod regulatory;

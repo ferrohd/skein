@@ -9,8 +9,8 @@
 //! - **Connections** open at once to a listener, and hang while the network is cut, as a SYN that
 //!   gets no answer. Both ends' bytes flow at a fixed rate, so a greedy writer lets the clock run,
 //!   and none get through while the network is cut, as on a dead link; the network can reset
-//!   every open one, which the client's next write learns. Each reports [`FAKE_SEGMENT`] as its
-//!   segment size.
+//!   every open one, which the client's next write learns. Each reports [`FULL_SEGMENT`] as its
+//!   segment size, as at `bat0`'s MTU with nothing lowering it.
 
 use std::collections::HashMap;
 use std::future::{self, Future};
@@ -25,17 +25,14 @@ use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::time::{Instant, Sleep};
 
-use super::Endpoint;
 use super::multicast::{Marking, Membership};
+use super::{Endpoint, FULL_SEGMENT};
 use crate::testbed::ports::{Connection, Datagram, Group, Listener, PortError, Sockets};
 
 /// The first port the network gives.
 const FIRST_PORT: u16 = 40_000;
 /// A connection's buffer.
 const STREAM_BUFFER: usize = 256 * 1024;
-/// The segment size every connection reports: an MTU of 1500 less 20 B of IPv4 and 32 B of TCP
-/// with timestamps.
-pub(super) const FAKE_SEGMENT: u16 = 1448;
 
 /// The network, shared by every socket it makes.
 #[derive(Debug, Clone)]
@@ -411,7 +408,7 @@ impl Listener for FakeListener {
 
 impl Connection for FakeStream {
     fn max_segment(&self) -> Option<u16> {
-        Some(FAKE_SEGMENT)
+        Some(FULL_SEGMENT)
     }
 }
 

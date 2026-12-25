@@ -25,7 +25,7 @@ pub use hardware::{
     HardwareId, MACHINE_ID_PATH, MachineId, MachineIdError, SocUid, SocUidError, read_machine_id,
     suggest,
 };
-pub use mac::{MacAddress, MacParseError, MacRole};
+pub use mac::{MacAddress, MacParseError, MacRole, WIPHY_PERMANENT_ADDRESS, WIPHYS_DIR};
 pub(crate) use mesh::check_text;
 pub use mesh::{MeshId, MeshName, TextError};
 

@@ -604,3 +604,13 @@ fn an_assert_name_is_a_hyphenated_word_list_as_a_flows() {
         );
     }
 }
+
+#[test]
+fn the_longest_assert_names_plot_file_is_a_whole_path_component() {
+    let longest = AssertName::try_from("a".repeat(251)).expect("the longest name");
+    let file = longest.plot_file_name();
+    assert_eq!(file, format!("{}.svg", "a".repeat(251)));
+    assert_eq!(file.len(), 255, "NAME_MAX");
+    let dir = tempfile::tempdir().expect("a directory");
+    std::fs::File::create_new(dir.path().join(&file)).expect("a file of the longest name");
+}
