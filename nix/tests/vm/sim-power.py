@@ -37,6 +37,15 @@ LOAD = (
     "while true; do dd if=/dev/zero of=/var/tmp/load bs=1M count=64 conv=fsync status=none; done"
 )
 RUNS = "/var/lib/skein-sim/runs/sim-power"
+# PROBE (#540, throwaway): the kernel names a device whose unregistration waits more than 1 s, and kprobes on
+# batman-adv's releases, a stack trace with each hard interface's, say who drops the last reference.
+TRACING = "/sys/kernel/tracing"
+KPROBES = (
+    "p:batrel batman_adv:batadv_hardif_release",
+    "p:batdis batman_adv:batadv_hardif_disable_interface",
+    "p:hneighrel batman_adv:batadv_hardif_neigh_release",
+    "p:neighrel batman_adv:batadv_neigh_node_release",
+)
 NODES = (1, 4, 7)
 # The current run of a node's mesh5 supplicant.
 MESH5_RUN = "journalctl _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value skein-static-wpa-mesh5) -o cat"
@@ -166,6 +175,12 @@ if FSYNC_LOAD:
     machine.succeed(f"systemd-run --unit=fsync-load /run/current-system/sw/bin/sh -c {shlex.quote(LOAD)}")
 
 with subtest("a run with power events starts, and each node reaches its neighbours"):
+    machine.succeed("sysctl -w net.core.netdev_unregister_timeout_secs=1")
+    machine.succeed(f"mountpoint -q {TRACING} || mount -t tracefs nodev {TRACING}")
+    for kprobe in KPROBES:
+        machine.succeed(f"echo {shlex.quote(kprobe)} >> {TRACING}/kprobe_events")
+    machine.succeed(f"echo stacktrace > {TRACING}/events/kprobes/batrel/trigger")
+    machine.succeed(f"echo 1 > {TRACING}/events/kprobes/enable")
     machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
     machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
     wait_for(lambda: reaches(1, 4) and reaches(4, 7), timeout=timedelta(seconds=55))
@@ -262,7 +277,11 @@ with subtest("stopping the run removes the testbed"):
         f"journalctl -u {UNIT} -o short-precise | grep -E 'probe:|: event |jammer|testbed up|measure:' || true"
     )
     machine.log("PROBE\n" + probe)
-    machine.log("PROBE dmesg\n" + machine.succeed("dmesg | grep -iE 'unregister|waiting|hwsim|hung|rcu' || true"))
+    machine.log(
+        "PROBE dmesg\n"
+        + machine.succeed("dmesg | grep -iE 'unregister|waiting|hwsim|batman|skein-sim probe|bridge|br0' || true")
+    )
+    machine.log("PROBE trace\n" + machine.succeed(f"grep -v '^#' {TRACING}/trace || true"))
     journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
     assert "stopped; testbed removed" in journal, journal
     assert machine.succeed("ls /run/netns 2>/dev/null || true").split() == []

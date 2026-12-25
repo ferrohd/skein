@@ -90,6 +90,14 @@ impl LinkEvents for Rtnl {
             None => Ok(()),
         }
     }
+
+    async fn probe_detach(
+        &self,
+        node: Placed<'_, &NodeBed>,
+        how: super::probe::Detach,
+    ) -> Result<(), PortError> {
+        Socket::open_in(node.netns()).await?.detach(how).await
+    }
 }
 
 /// The loopback, which every namespace has from its start.
@@ -209,6 +217,51 @@ impl Socket {
             .execute()
             .await
             .map_err(refused)
+    }
+
+    /// PROBE (#540): does `how` to its namespace's mesh interfaces, each request timed and marked in
+    /// the kernel's log.
+    async fn detach(self, how: super::probe::Detach) -> Result<(), PortError> {
+        use super::probe::{Detach, kmsg, took};
+        let bands = ["mesh24", "mesh5"];
+        match how {
+            Detach::Nothing => Ok(()),
+            Detach::DeleteBat0 => {
+                let bat0 = self
+                    .handle
+                    .link()
+                    .get()
+                    .match_name("bat0".to_owned())
+                    .execute()
+                    .try_next()
+                    .await
+                    .map_err(refused)?
+                    .ok_or(PortError::NoReply)?;
+                kmsg("del bat0 begins");
+                let began = std::time::Instant::now();
+                let deleted = self.handle.link().del(bat0.header.index).execute().await;
+                took("detach", "del bat0", began);
+                kmsg("del bat0 ends");
+                deleted.map_err(refused)
+            }
+            Detach::NoMaster | Detach::Down => {
+                for band in bands {
+                    let link = LinkUnspec::new_with_name(band);
+                    let (link, what) = if how == Detach::NoMaster {
+                        (link.nocontroller(), format!("{band} nomaster"))
+                    } else {
+                        (link.down(), format!("{band} down"))
+                    };
+                    kmsg(&format!("{what} begins"));
+                    let began = std::time::Instant::now();
+                    let set = self.handle.link().set(link.build()).execute().await;
+                    took("detach", &what, began);
+                    kmsg(&format!("{what} ends"));
+                    set.map_err(refused)?;
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Brings `end` up or down as its state says.

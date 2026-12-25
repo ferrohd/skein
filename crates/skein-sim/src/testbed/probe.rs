@@ -47,6 +47,40 @@ pub(crate) fn thread() -> String {
     current.name().unwrap_or("unnamed").to_owned()
 }
 
+/// PROBE (#540): writes `text` into the kernel's log, so its timestamp lines up with the kernel's own
+/// lines (batman-adv's, `unregister_netdevice`'s) and the trace's.
+pub(crate) fn kmsg(text: &str) {
+    drop(std::fs::write(
+        "/dev/kmsg",
+        format!("skein-sim probe: {text} t={:.6}\n", t()),
+    ));
+}
+
+/// PROBE (#540): what a clear does to a node's mesh interfaces before its radios are released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Detach {
+    /// Nothing, as today.
+    Nothing,
+    /// `bat0` deleted.
+    DeleteBat0,
+    /// `mesh24` and `mesh5` taken out of `bat0` (`ip link set … nomaster`).
+    NoMaster,
+    /// `mesh24` and `mesh5` brought down, still in `bat0`.
+    Down,
+}
+
+impl Detach {
+    /// The variant of the clear of `node` in `sim-power`: one per power-off there.
+    pub(crate) const fn of(node: u8) -> Self {
+        match node {
+            7 => Self::DeleteBat0,
+            1 => Self::NoMaster,
+            4 => Self::Down,
+            _ => Self::Nothing,
+        }
+    }
+}
+
 /// Logs `what` of `label`, which began at `began` and took until now.
 pub(crate) fn took(label: &str, what: &str, began: Instant) {
     let took_ms = began.elapsed().as_secs_f64() * 1000.0;

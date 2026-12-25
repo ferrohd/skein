@@ -523,7 +523,9 @@ impl Socket {
         let released = tokio::task::spawn_blocking(move || {
             span.in_scope(|| {
                 let closing = std::time::Instant::now();
+                super::probe::kmsg("close(last) begins");
                 drop(last);
+                super::probe::kmsg("close(last) ends");
                 super::probe::took("genl-close", "close(last)", closing);
             });
         })

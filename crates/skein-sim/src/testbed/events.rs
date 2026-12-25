@@ -398,9 +398,20 @@ async fn clear<R: RadioPower, L: LinkEvents>(
     bed: Placed<'_, &NodeBed>,
 ) -> Result<(), PortError> {
     let label = format!("clear node={}", bed.get().id());
+    // PROBE (#540): each power-off of sim-power detaches its node's mesh interfaces another way
+    // before the release.
+    let how = super::probe::Detach::of(bed.get().id().get());
+    super::probe::kmsg(&format!("{label} detach {how:?} begins"));
+    let began = std::time::Instant::now();
+    let detached = links.probe_detach(bed, how).await;
+    super::probe::took(&label, &format!("detach {how:?}"), began);
+    super::probe::kmsg(&format!("{label} detach {how:?} ends"));
+    detached?;
+    super::probe::kmsg(&format!("{label} release begins"));
     let began = std::time::Instant::now();
     let destroyed = radios.destroy(bed.get().id()).await;
     super::probe::took(&label, "radios.destroy", began);
+    super::probe::kmsg(&format!("{label} release ends"));
     destroyed?;
     let began = std::time::Instant::now();
     let cleared = links.clear_node(bed).await;

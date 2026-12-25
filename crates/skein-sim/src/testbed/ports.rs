@@ -151,6 +151,16 @@ pub(crate) trait LinkEvents {
         &self,
         node: Placed<'_, &NodeBed>,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
+
+    /// PROBE (#540, throwaway): does `how` to `node`'s mesh interfaces, before its radios are
+    /// released. Nothing, in the fakes.
+    fn probe_detach(
+        &self,
+        _node: Placed<'_, &NodeBed>,
+        _how: super::probe::Detach,
+    ) -> impl Future<Output = Result<(), PortError>> + Send {
+        async { Ok(()) }
+    }
 }
 
 /// The EUDs announcing themselves (ADR-132): a gratuitous ARP reply from an EUD's end, in its
