@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use tokio::fs::{self, DirBuilder, OpenOptions};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
-use tokio::task::JoinHandle;
+use tokio_util::task::AbortOnDropHandle;
 use tracing::{error, warn};
 
 use super::ports::{
@@ -68,11 +68,11 @@ impl<U: Units + Sync> Wmediumd<U> {
     }
 }
 
-/// A wmediumd that [`Wmediumd`] started, the watch of its socket, which ends with it, and the
-/// connection that sets its links.
+/// A wmediumd that [`Wmediumd`] started, the task that watches its socket, aborted when this is
+/// dropped, and the connection that sets its links.
 #[derive(Debug)]
 pub(crate) struct StartedWmediumd {
-    watcher: Watcher,
+    watcher: AbortOnDropHandle<()>,
     wserver: Wserver,
 }
 
@@ -98,7 +98,7 @@ impl<U: Units + Send + Sync> Medium for Wmediumd<U> {
         match self.run().await {
             Ok((stream, wserver)) => {
                 let (alarm, watch) = MediumWatch::new();
-                let watcher = Watcher(tokio::spawn(watch_socket(stream, alarm)));
+                let watcher = AbortOnDropHandle::new(tokio::spawn(watch_socket(stream, alarm)));
                 Ok((StartedWmediumd { watcher, wserver }, watch))
             }
             Err(e) => {
@@ -137,16 +137,6 @@ impl<U: Units + Send + Sync> LeftoverMedium for Wmediumd<U> {
             (false, true) => MediumLeftover::Configuration,
             (false, false) => MediumLeftover::Nothing,
         })
-    }
-}
-
-/// The task that watches wmediumd's socket; it ends when this is dropped.
-#[derive(Debug)]
-struct Watcher(JoinHandle<()>);
-
-impl Drop for Watcher {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 

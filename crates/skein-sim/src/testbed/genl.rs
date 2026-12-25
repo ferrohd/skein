@@ -35,7 +35,8 @@ use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 use skein_common::identity::{MacAddress, NodeId, WIPHY_PERMANENT_ADDRESS, WIPHYS_DIR};
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
-use tokio::task::{JoinError, JoinHandle};
+use tokio::task::JoinError;
+use tokio_util::task::AbortOnDropHandle;
 use wl_nl80211::{
     Nl80211Attr, Nl80211BandInfo, Nl80211Frequency, Nl80211FrequencyInfo, Nl80211Handle,
     Nl80211Message,
@@ -423,11 +424,11 @@ pub(crate) struct Genl {
 }
 
 /// A generic netlink socket: the handle requests go through, and the task running its connection,
-/// which owns the socket.
+/// which owns the socket and is aborted when this is dropped.
 #[derive(Debug)]
 struct Socket {
     handle: GenetlinkHandle,
-    connection: JoinHandle<()>,
+    connection: AbortOnDropHandle<()>,
 }
 
 impl Genl {
@@ -460,7 +461,7 @@ impl Socket {
         connection.set_forward_ack(true);
         Ok(Self {
             handle,
-            connection: tokio::spawn(connection),
+            connection: AbortOnDropHandle::new(tokio::spawn(connection)),
         })
     }
 
@@ -468,7 +469,9 @@ impl Socket {
     async fn close(self) -> Result<(), PortError> {
         let Self { handle, connection } = self;
         drop(handle);
-        // The socket closes with the connection, which owns it.
+        // The socket closes with the connection, which owns it. A drop would only schedule the
+        // abort; the await returns once the connection, and with it the socket, is gone (ADR-093,
+        // ADR-157).
         connection.abort();
         closed(connection.await)
     }
