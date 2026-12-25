@@ -26,6 +26,14 @@
             }).config.system.build.toplevel;
           check = false;
         };
+        # #408: a dead link backs up wmediumd's medium; each run's files, hwsim's counters and a summary,
+        # for the fix to be judged by.
+        medium-backlog = import ../tests/vm/medium-backlog.nix {
+          inherit pkgs;
+          skeinSim = skeinPkgs.rust.packages.skein-sim;
+          simhostModule = self.nixosModules.simhost;
+          nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
+        };
       };
     };
 }
