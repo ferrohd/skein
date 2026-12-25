@@ -16,12 +16,21 @@
 //! ([`RadioPower::destroy`]); a radio cannot be deleted by name from simhost's namespace once it left
 //! it (`hwsim_del_radio_nl`). [`Genl::destroy_all`] closes every socket, and so does the kernel if
 //! skein-sim dies, so a run leaves no radios behind.
+//!
+//! The kernel releases a socket in the close(2) of its last descriptor, and hwsim destroys its
+//! radios right there (`netlink_release`, `remove_user_radios`): it unregisters each radio and
+//! waits for its interfaces' last references, about 1.3 s per radio, 2.64–2.71 s for a node's two
+//! (measured in the VM test `sim-power`, 2026-12-25, #539). So a socket's last descriptor is a
+//! duplicate that its close releases on a blocking thread, and waits for: the radios are gone when
+//! the close returns (ADR-093), and the runtime's thread, the play loop's, goes on meanwhile
+//! (ADR-108 item 7).
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::fmt;
 use std::io;
 use std::marker::PhantomData;
+use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -32,11 +41,14 @@ use netlink_packet_core::{
     NetlinkMessage, NetlinkPayload, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
+// netlink-sys, the socket layer genetlink shares with rtnetlink, which re-exports it.
+use rtnetlink::sys::AsyncSocket as _;
 use skein_common::identity::{MacAddress, NodeId, WIPHY_PERMANENT_ADDRESS, WIPHYS_DIR};
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
 use tokio::task::JoinError;
 use tokio_util::task::AbortOnDropHandle;
+use tracing::Span;
 use wl_nl80211::{
     Nl80211Attr, Nl80211BandInfo, Nl80211Frequency, Nl80211FrequencyInfo, Nl80211Handle,
     Nl80211Message,
@@ -391,12 +403,19 @@ pub(crate) struct Genl {
     sockets: Mutex<BTreeMap<NodeId, Socket>>,
 }
 
-/// A generic netlink socket: the handle requests go through, and the task running its connection,
-/// which owns the socket and is aborted when this is dropped.
+/// A generic netlink socket: the handle requests go through, the task running its connection,
+/// which owns the socket and is aborted when this is dropped, and the socket's last descriptor.
+///
+/// Dropped without [`Socket::close`], the socket is released where the connection's task is
+/// dropped, on the runtime's thread: only a testbed dropped without its removal, or a panic, does
+/// that, and never during the play, which borrows the testbed.
 #[derive(Debug)]
 struct Socket {
     handle: GenetlinkHandle,
     connection: AbortOnDropHandle<()>,
+    /// A duplicate of the connection's descriptor, closed after it: the socket's release happens in
+    /// this one's close(2), which [`Socket::close`] does on a blocking thread.
+    last: OwnedFd,
 }
 
 impl Genl {
@@ -427,21 +446,42 @@ impl Socket {
         // is a plain one, which netlink-proto would otherwise drop (measured in the VM test
         // `sim-testbed`, 2026-12-20).
         connection.set_forward_ack(true);
+        let last = connection
+            .socket_mut()
+            .socket_ref()
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|e| PortError::Socket(NetlinkSocket::Generic, e))?;
         Ok(Self {
             handle,
             connection: AbortOnDropHandle::new(tokio::spawn(connection)),
+            last,
         })
     }
 
-    /// Closes the socket; hwsim then destroys every radio made through it, wherever it is.
+    /// Closes the socket; hwsim then destroys every radio made through it, wherever it is, before
+    /// this returns (ADR-093). The kernel's work runs on a blocking thread, in the current span.
+    ///
+    /// Dropped before it returns, as a clear is when the play ends during it, the socket is still
+    /// released: on the blocking thread if the release began, which then runs to its end unawaited,
+    /// else where the connection's task is dropped.
     async fn close(self) -> Result<(), PortError> {
-        let Self { handle, connection } = self;
+        let Self {
+            handle,
+            connection,
+            last,
+        } = self;
         drop(handle);
-        // The socket closes with the connection, which owns it. A drop would only schedule the
-        // abort; the await returns once the connection, and with it the socket, is gone (ADR-093,
-        // ADR-157).
+        // The connection's descriptor closes with the connection, which owns it. A drop would only
+        // schedule the abort; the await returns once the connection is gone (ADR-157), so that
+        // `last` is the socket's last descriptor.
         connection.abort();
-        closed(connection.await)
+        let ended = connection.await;
+        // As S2.44's `fs::blocking` does it, which this becomes once #511 lands.
+        let span = Span::current();
+        let released = tokio::task::spawn_blocking(move || span.in_scope(|| drop(last))).await;
+        closed(ended)?;
+        released.map_err(PortError::Task)
     }
 }
 
@@ -541,7 +581,8 @@ impl Radios for Genl {
             .sockets
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
-        // Every socket is closed, even after one fails; the first failure is reported.
+        // Every socket is closed, even after one fails; the first failure is reported. One at a
+        // time: a teardown or a failed setup's removal runs when no play does.
         let mut failed = Ok(());
         for socket in sockets.into_values() {
             let closed = socket.close().await;
