@@ -43,13 +43,14 @@ impl FileMode {
 
     /// `path` opened with `options` and these bits.
     fn open(self, options: &mut OpenOptions, path: &Path) -> io::Result<File> {
-        let (Self::Umasked(bits) | Self::Exactly(bits)) = self;
-        let file = options.mode(bits).open(path)?;
         match self {
-            Self::Umasked(_) => {}
-            Self::Exactly(bits) => file.set_permissions(Permissions::from_mode(bits))?,
+            Self::Umasked(bits) => options.mode(bits).open(path),
+            Self::Exactly(bits) => {
+                let file = options.mode(bits).open(path)?;
+                file.set_permissions(Permissions::from_mode(bits))?;
+                Ok(file)
+            }
         }
-        Ok(file)
     }
 }
 
@@ -211,6 +212,16 @@ where
 {
     let span = Span::current();
     tokio::task::spawn_blocking(move || span.in_scope(work)).await?
+}
+
+/// The mode of the file at `path`: its permission bits, with setuid, setgid and sticky, as the
+/// tests compare them.
+///
+/// # Panics
+/// If `path` has no metadata.
+#[cfg(test)]
+pub(crate) fn mode_of(path: &Path) -> u32 {
+    fs::metadata(path).expect("metadata").permissions().mode() & 0o7777
 }
 
 #[cfg(test)]

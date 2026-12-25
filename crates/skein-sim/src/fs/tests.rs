@@ -14,10 +14,6 @@ fn tempdir() -> TempDir {
     tempfile::tempdir().expect("a temporary directory")
 }
 
-fn mode(path: &Path) -> u32 {
-    fs::metadata(path).expect("metadata").permissions().mode() & 0o7777
-}
-
 fn read(path: &Path) -> Vec<u8> {
     fs::read(path).expect("readable")
 }
@@ -67,11 +63,11 @@ fn a_file_gets_its_exact_mode_whatever_the_umask_or_its_mode_less_the_umask() {
     // Group and other may write: bits a umask usually clears, which only `Exactly` sets again.
     let exact = dir.path().join("exact");
     create_new_with(&exact, b"", FileMode::Exactly(0o666)).expect("made");
-    assert_eq!(mode(&exact), 0o666);
+    assert_eq!(mode_of(&exact), 0o666);
     for (name, bits) in [("umasked", 0o600), ("std", STD_MODE)] {
         let path = dir.path().join(name);
         create_new_with(&path, b"", FileMode::Umasked(bits)).expect("made");
-        assert_eq!(mode(&path) & !bits, 0, "{name}: no bit beyond {bits:o}");
+        assert_eq!(mode_of(&path) & !bits, 0, "{name}: no bit beyond {bits:o}");
     }
 }
 
@@ -101,7 +97,7 @@ fn a_replaced_file_gets_its_mode() {
         FileMode::Exactly(0o640),
     )
     .expect("made");
-    assert_eq!(mode(&path), 0o640);
+    assert_eq!(mode_of(&path), 0o640);
 }
 
 #[test]
