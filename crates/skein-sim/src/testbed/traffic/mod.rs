@@ -800,8 +800,11 @@ async fn receive_group<G: Group>(
     start: Instant,
 ) -> Result<Infallible, TrafficError> {
     let sender_of = |source| {
-        let &(sender, _) = receiving.from.iter().find(|&&(_, at)| at == source)?;
-        Some(sender)
+        receiving
+            .from
+            .iter()
+            .find(|&&(_, at)| at == source)
+            .map(|&(sender, _)| sender)
     };
     receive_each(
         flow,
