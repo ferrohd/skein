@@ -8,6 +8,9 @@ and 7, which are no peers, across node 4, both ways, and writes a row per sessio
   as segmented: an EUD's own interface merges what it receives, GRO): every server's handshake flight and its
   response cross in full-size 1500-B packets, and each ClientHello, with its X25519MLKEM768 share, in one of over
   1400 B; no packet is larger, none is a batman-adv fragment, and no ICMP says one needed fragmenting;
+- a session binds port 0, so the kernel may give two sessions the same port (#403): a connection on the air is its
+  SYN's ports and initial sequence number, checked first on made-up packets; EUD 7 has four ports for the run, so
+  every tcp-tls-2 session reuses one, and each is still told apart;
 - batman-adv fragments nothing on any node, and node 4 forwards the sessions.
 
 params: scenario (the run, held until the test stops it).
@@ -18,7 +21,6 @@ import csv
 import re
 import shlex
 import struct
-from collections import defaultdict
 from datetime import timedelta
 from typing import NamedTuple
 
@@ -32,6 +34,10 @@ FLOWS = {"tcp-tls-1": (1, 7), "tcp-tls-2": (7, 1)}
 # An MTU of 1500 less 20 B of IPv4 and 32 B of TCP with timestamps.
 SEGMENT = 1448
 MTU = 1500
+# EUD 7's ephemeral ports for the run (net.ipv4.ip_local_port_range, its namespace's own): tcp-tls-2's eight sessions
+# bind port 0 there, so they reuse ports (#403). Test-only, not a plan value; four, so that one held by tcp-tls-1's
+# listener or still closing leaves the client another.
+REUSED_PORTS = (40000, 40003)
 # An IPv4 header without options, as the EUDs send; IPv4's protocol numbers of ICMP and TCP; ICMP's "fragmentation
 # needed" (RFC 792).
 IPV4_HEADER = 20
@@ -109,26 +115,82 @@ def batman_frames(pcap: str) -> tuple[list[Packet], int]:
 # A TCP segment's flags SYN and ACK (RFC 9293).
 SYN, ACK = 0x02, 0x10
 
-Direction = tuple[str, int, str, int]
+
+class Connection(NamedTuple):
+    """A TCP connection as its SYN opens it: client, port, server, port, and the client's initial sequence number,
+    which tells apart two connections on the same ports. Linux adds a clock of 64 ns to every initial sequence
+    number (RFC 6528), so two connections on the same ports a period or more apart, but within 275 s, never share
+    one."""
+
+    client: str
+    client_port: int
+    server: str
+    server_port: int
+    isn: int
 
 
-def segments(packets: list[Packet]) -> tuple[set[Direction], dict[Direction, list[tuple[int, int]]]]:
-    """The TCP connections, each as its SYN gives it: client, port, server, port; and each direction's segments with
-    data, in order: the packet's total length and the data's."""
-    opened, found = set(), defaultdict(list)
-    for packet in packets:
+# The segments with data that one side of a connection sent, in order: the packet's total length and the data's.
+Segments = list[tuple[int, int]]
+
+
+def segments(packets: list[Packet]) -> dict[Connection, tuple[Segments, Segments]]:
+    """Each TCP connection of `packets`, in the order their SYNs came, with the segments with data its client and its
+    server sent. In the order the packets were captured, a SYN with a new initial sequence number opens a connection,
+    even on the ports of an earlier one (#403); a SYN sent again, or captured on both of node 4's hops, has the same
+    and opens none. Any other segment is the latest connection's on its ports."""
+    found: dict[Connection, tuple[Segments, Segments]] = {}
+    latest: dict[tuple[str, int, str, int], Connection] = {}
+    for packet in sorted(packets, key=lambda packet: packet.at):
         if packet.protocol != TCP:
             continue
-        source_port, destination_port = struct.unpack(">HH", packet.payload[:4])
-        direction = (packet.source, source_port, packet.destination, destination_port)
+        source_port, destination_port, sequence = struct.unpack(">HHI", packet.payload[:8])
+        ports = (packet.source, source_port, packet.destination, destination_port)
         if packet.payload[13] & (SYN | ACK) == SYN:
-            opened.add(direction)
+            connection = Connection(packet.source, source_port, packet.destination, destination_port, sequence)
+            found.setdefault(connection, ([], []))
+            latest[ports] = connection
         header = (packet.payload[12] >> 4) * 4
         data = packet.length - IPV4_HEADER - header
-        if data > 0:
-            found[direction].append((packet.length, data))
-    return opened, found
+        if data <= 0:
+            continue
+        reverse = (packet.destination, destination_port, packet.source, source_port)
+        if ports in latest:
+            found[latest[ports]][0].append((packet.length, data))
+        elif reverse in latest:
+            found[latest[reverse]][1].append((packet.length, data))
+    return found
 
+
+def made_up(
+    source: tuple[str, int], destination: tuple[str, int], sequence: int, flags: int, data: int, at: float
+) -> Packet:
+    """A TCP packet from one address and port to another, with timestamps (a 32-B header) and `data` bytes of data,
+    as batman_frames gives it: what it captured of the payload ends with the header."""
+    header = struct.pack(">HHIIBBHHH", source[1], destination[1], sequence, 0, 8 << 4, flags, 0, 0, 0) + bytes(12)
+    return Packet(IPV4_HEADER + len(header) + data, TCP, source[0], destination[0], header, at)
+
+
+with subtest("segments() tells apart two sessions on the same ports by their SYNs (#403), before the machine starts"):
+    near, far = ("10.73.7.100", 40001), ("10.73.1.100", 45599)
+    made_up_packets: list[Packet] = []
+    for k, isn in enumerate((1000, 9000)):
+        opened_at = START + k * EVERY
+        # Node 4 captures each packet twice: as it arrives, and as it forwards it.
+        for hop in (0.0, 0.001):
+            made_up_packets += [
+                made_up(near, far, isn, SYN, 0, opened_at + hop),
+                made_up(far, near, 5000 + k, SYN | ACK, 0, opened_at + 0.01 + hop),
+                made_up(near, far, isn + 1, ACK, 1400 + k, opened_at + 0.02 + hop),
+                made_up(far, near, 5001 + k, ACK, SEGMENT, opened_at + 0.03 + hop),
+            ]
+    # The first session's SYN, sent again before its answer.
+    made_up_packets.append(made_up(near, far, 1000, SYN, 0, START + 0.005))
+    told_apart = segments(made_up_packets)
+    sessions = [Connection(near[0], near[1], far[0], far[1], isn) for isn in (1000, 9000)]
+    assert list(told_apart) == sessions, list(told_apart)
+    for k, session in enumerate(sessions):
+        sent = (IPV4_HEADER + 32 + 1400 + k, 1400 + k)
+        assert told_apart[session] == ([sent] * 2, [(MTU, SEGMENT)] * 2), (session, told_apart[session])
 
 machine.wait_for_unit("multi-user.target")
 
@@ -139,6 +201,12 @@ with subtest("a run with TLS sessions starts, and each flow has a file"):
     run = f"{RUNS}/{run}"
     flows = sorted(machine.succeed(f"ls {run}/flows").split())
     assert flows == [f"{name}.csv" for name in sorted(FLOWS)], flows
+
+with subtest("EUD 7 has four ports before the sessions, so tcp-tls-2's sessions reuse them (#403)"):
+    span = " ".join(map(str, REUSED_PORTS))
+    sysctl = f"{IP} netns exec skein-7-eud sysctl"
+    machine.succeed(f"{sysctl} -w net.ipv4.ip_local_port_range={shlex.quote(span)}")
+    assert machine.succeed(f"{sysctl} -n net.ipv4.ip_local_port_range").split() == span.split()
 
 with subtest("captures start on node 4's radios before the sessions"):
     pcaps = [capture(f"node-4-{band}", "skein-4", band, "ether proto 0x4305") for band in ("mesh24", "mesh5")]
@@ -171,7 +239,6 @@ with subtest("on the air at node 4, full-size packets cross both ways, unfragmen
         found, fragmented = batman_frames(pcap)
         packets += found
         fragments += fragmented
-    packets.sort(key=lambda packet: packet.at)
     assert fragments == 0, fragments
     assert max(packet.length for packet in packets) == MTU, max(packet.length for packet in packets)
     too_big = [
@@ -180,22 +247,27 @@ with subtest("on the air at node 4, full-size packets cross both ways, unfragmen
         if p.protocol == ICMP and p.payload[0] == UNREACHABLE and p.payload[1] == FRAGMENTATION_NEEDED
     ]
     assert too_big == [], too_big
-    opened, data_of = segments(packets)
+    on_air = segments(packets)
     for name, (client, server) in FLOWS.items():
         client_address, server_address = f"10.73.{client}.100", f"10.73.{server}.100"
-        connections = {c for c in opened if c[0] == client_address and c[2] == server_address}
-        assert len(connections) == (END - START) / EVERY, (name, sorted(connections))
-        hellos = {c: data_of[c] for c in connections}
-        answers = {c: data_of[(c[2], c[3], c[0], c[1])] for c in connections}
-        for key, data in answers.items():
+        connections = [c for c in on_air if c.client == client_address and c.server == server_address]
+        assert len(connections) == (END - START) / EVERY, (name, connections)
+        ports = [c.client_port for c in connections]
+        if client == 7:
+            low, high = REUSED_PORTS
+            assert all(low <= port <= high for port in ports) and len(set(ports)) < len(ports), (name, ports)
+        for connection in connections:
+            hello, answer = on_air[connection]
             # The server's first flight, with its reply to the hybrid key share and its certificate, fills a
             # segment; so does its response, in each of its two hops' frames.
-            assert data[0] == (MTU, SEGMENT), (key, data[:3])
-            full = sum(1 for length, _ in data if length == MTU)
-            assert full >= SIZE // SEGMENT, (key, full)
-        for key, data in hellos.items():
-            assert data[0][0] > 1400, (key, data[0])
-        machine.log(f"{name}: {len(answers)} connections across node 4, each answered in 1500-B packets")
+            assert answer[0] == (MTU, SEGMENT), (connection, answer[:3])
+            full = sum(1 for length, _ in answer if length == MTU)
+            assert full >= SIZE // SEGMENT, (connection, full)
+            assert hello[0][0] > 1400, (connection, hello[0])
+        machine.log(
+            f"{name}: {len(connections)} connections across node 4, each answered in 1500-B packets; client ports "
+            f"{sorted(set(ports))}"
+        )
 
 with subtest("batman-adv fragments nothing, and node 4 forwards the sessions"):
     for node in (1, 4, 7):
