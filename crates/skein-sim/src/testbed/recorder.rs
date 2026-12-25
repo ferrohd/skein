@@ -214,7 +214,9 @@ pub(crate) struct Threaded<W> {
     work: Work<W>,
     /// The recorder's thread and its files' writer, joined from the start on a blocking task of the
     /// runtime the recorder was started from, which ends with the writer's result; `None` once
-    /// that was returned.
+    /// that was returned. A blocking task stops a paused clock from advancing by itself (tokio's
+    /// test-util, `runtime/blocking/schedule.rs`): a test on a paused `current_thread` runtime that
+    /// waits for its time while a `Threaded` runs hangs instead of failing.
     threads: Option<JoinHandle<Result<(), CsvError>>>,
 }
 

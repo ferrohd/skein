@@ -200,9 +200,13 @@ async fn a_recording_dropped_without_its_stop_stops_its_work() {
         .expect("the work goes with its recording");
 }
 
-/// Rows of the tests that write: a number.
+/// Rows of the test that writes: a gate, at which the writer waits, writing nothing, until the
+/// gate's sender is dropped; or a number.
 #[derive(Debug)]
-struct Numbered(u32);
+enum Numbered {
+    Gate(std::sync::mpsc::Receiver<()>),
+    Row(u32),
+}
 
 /// The record of [`Numbered`]'s file, which names its column.
 #[derive(Debug, Deserialize)]
@@ -217,7 +221,13 @@ impl csv::Record for Numbered {
     }
 
     fn write(&self, csv: &mut ::csv::Writer<std::fs::File>) -> Result<(), ::csv::Error> {
-        csv.write_record([self.0.to_string()])
+        match self {
+            // Nothing is sent on it: it returns once the sender is gone.
+            Self::Gate(gate) => match gate.recv() {
+                Ok(()) | Err(std::sync::mpsc::RecvError) => Ok(()),
+            },
+            Self::Row(n) => csv.write_record([n.to_string()]),
+        }
     }
 }
 
@@ -232,32 +242,55 @@ async fn a_stopped_works_rows_are_all_written_once_its_stop_returns() {
         )],
     )
     .expect("started");
+    // Dropped, it opens the gate, as the test does or unwinds.
+    let (open, gate) = std::sync::mpsc::channel();
+    // Cancelled as the recorder's thread drops its runtime and the task holding its guard: after
+    // the work's task ended, and its `JoinHandle` holds its output.
+    let dropped = CancellationToken::new();
     let (sent, mut counted) = watch::channel(0_u32);
-    let threaded = Threaded::<TrafficError>::spawn("numbering", writer, async move {
-        // The rows' sender is the work's: dropped before its task's end is seen (ADR-157,
-        // *Findings*), and the writer ends with it.
-        for n in 1..=u32::MAX {
-            if let Err(gone) = rows.send(Numbered(n)).await {
-                return gone.into();
+    let work = {
+        let held = dropped.clone().drop_guard();
+        async move {
+            drop(tokio::spawn(async move {
+                let _held = held;
+                future::pending::<()>().await;
+            }));
+            // The writer waits at the gate, and the rows pile up behind it.
+            if let Err(writer) = rows.send(Numbered::Gate(gate)).await {
+                return writer.into();
             }
-            sent.send_replace(n);
-            tokio::task::yield_now().await;
+            for n in 1..=u32::MAX {
+                if let Err(writer) = rows.send(Numbered::Row(n)).await {
+                    return writer.into();
+                }
+                sent.send_replace(n);
+                tokio::task::yield_now().await;
+            }
+            future::pending().await
         }
-        future::pending().await
-    })
-    .expect("spawned");
+    };
+    let threaded = Threaded::<TrafficError>::spawn("numbering", writer, work).expect("spawned");
     counted
         .wait_for(|&n| n >= 100)
         .await
         .expect("the work counts");
-    threaded.stop_work().await.expect("stopped");
+    let mut stopping = pin!(threaded.stop_work());
+    let stopped = tokio::select! {
+        biased;
+        // Once the work's task has ended, while the writer still waits at the gate: a stop that
+        // does not wait for the writer returns here, before any row is written.
+        stopped = &mut stopping => stopped,
+        () = dropped.cancelled() => {
+            drop(open);
+            stopping.await
+        }
+    };
+    stopped.expect("stopped");
     let last = *counted.borrow();
     let file = std::fs::read_to_string(&path).expect("the file");
-    let numbers: Vec<u32> = file
-        .lines()
-        .skip(1)
-        .map(|n| n.parse().expect("a number"))
-        .collect();
+    let mut lines = file.lines();
+    assert_eq!(lines.next(), Some("n"), "the header first (ADR-111 item 9)");
+    let numbers: Vec<u32> = lines.map(|n| n.parse().expect("a number")).collect();
     assert_eq!(
         numbers,
         (1..=last).collect::<Vec<_>>(),
