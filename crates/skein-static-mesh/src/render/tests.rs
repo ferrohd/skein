@@ -46,14 +46,19 @@ fn wiphy(name: &str) -> WiphyName {
 }
 
 /// Compares `text`, a file the node writes, with its snapshot `name`. insta compares a text
-/// without its trailing whitespace and with CRLF as LF (`TextSnapshotContents::normalize`), so
-/// what that leaves out is checked here: every line ends in LF, the last one too, and nothing
-/// follows it.
+/// without its trailing whitespace and with CRLF as LF, and should that differ, also without the
+/// line breaks and the `---` line it starts with (`SnapshotContents::eq`: `matches_latest`, then
+/// `matches_legacy`), so what they leave out is checked here: every line ends in LF, the last one
+/// too, nothing follows it, and no line break or `---` line comes before the first.
 fn assert_file(name: &str, text: &str) {
     assert_eq!(
         text.trim_end().replace("\r\n", "\n") + "\n",
         text,
         "{name}: LF line ends, one at the end"
+    );
+    assert!(
+        !text.starts_with(['\n', '\r']) && !text.starts_with("---\n"),
+        "{name}: a line break or `---` line before the first line:\n{text}"
     );
     assert_snapshot!(name, text);
 }

@@ -188,6 +188,19 @@ fn check_prints_the_run_or_the_problems_and_exits_accordingly() {
         stderr,
     } = check(&[failover]);
     assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    // insta compares a text without its trailing whitespace and with CRLF as LF, and should that
+    // differ, also without the line breaks and the `---` line it starts with
+    // (`SnapshotContents::eq`: `matches_latest`, then `matches_legacy`); what they leave out is
+    // checked here.
+    assert_eq!(
+        stdout.trim_end().replace("\r\n", "\n") + "\n",
+        stdout,
+        "LF line ends, one at the end"
+    );
+    assert!(
+        !stdout.starts_with(['\n', '\r']) && !stdout.starts_with("---\n"),
+        "a line break or `---` line before the first line:\n{stdout}"
+    );
     // Node 4's route file is in the examples' directory, which is elsewhere in every checkout.
     let examples = examples::dir().to_str().expect("UTF-8 path");
     assert_snapshot!(

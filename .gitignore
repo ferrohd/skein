@@ -7,6 +7,7 @@ result-*
 target/
 # insta's snapshots awaiting review (`cargo insta review` accepts or rejects them)
 *.snap.new
+*.pending-snap
 
 # Simulator outputs (summaries are committed explicitly)
 sim/reports/*/

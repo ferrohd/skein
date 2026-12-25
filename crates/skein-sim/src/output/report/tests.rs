@@ -186,12 +186,18 @@ fn report_md_says_the_run_what_it_ran_on_its_verdicts_events_and_each_assert_wit
     let out = tmp.path().join("report");
     let written = write(&out, &report(&run, &recorded, &judgements, &events)).expect("written");
     let markdown = fs::read_to_string(&written.markdown).expect("report.md");
-    // insta compares a text without its trailing whitespace and with CRLF as LF
-    // (`TextSnapshotContents::normalize`); what that leaves out is checked here.
+    // insta compares a text without its trailing whitespace and with CRLF as LF, and should that
+    // differ, also without the line breaks and the `---` line it starts with
+    // (`SnapshotContents::eq`: `matches_latest`, then `matches_legacy`); what they leave out is
+    // checked here.
     assert_eq!(
         markdown.trim_end().replace("\r\n", "\n") + "\n",
         markdown,
         "LF line ends, one at the end"
+    );
+    assert!(
+        !markdown.starts_with(['\n', '\r']) && !markdown.starts_with("---\n"),
+        "a line break or `---` line before the first line:\n{markdown}"
     );
     assert_snapshot!("report.md", markdown);
     // A plot for each assert with samples, and none for the one without.
