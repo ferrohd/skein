@@ -22,10 +22,9 @@ use crate::units::{Db, Dbi, Dbm};
 
 /// The runtime checks of 05 §4 that the configuration applies (A11 and A12 follow in S3.05). The
 /// text form is the check's name in 05 §4.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckId {
     /// The mounting is set.
     #[strum(to_string = "A1")]

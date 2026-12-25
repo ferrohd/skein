@@ -141,7 +141,8 @@ fn a_word_name_is_lowercase_words_of_at_most_its_bytes() {
         if let Err(error) = tag {
             assert_eq!(
                 error.to_string(),
-                format!("a tag is lowercase words, at most 8 bytes: {name:?}")
+                format!("a tag is lowercase words, at most 8 bytes: {name:?}"),
+                "{name:?}"
             );
         }
     }
@@ -178,6 +179,10 @@ fn deserializing_runs_the_check() {
             r#"a tag is lowercase words, at most 8 bytes: "Relay""#,
         ),
     ] {
-        assert_eq!(result.map_err(|e| e.to_string()), Err(message.to_owned()));
+        assert_eq!(
+            result.map_err(|e| e.to_string()),
+            Err(message.to_owned()),
+            "{message}"
+        );
     }
 }

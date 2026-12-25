@@ -78,10 +78,9 @@ impl fmt::Display for Setting {
 }
 
 /// A key of `[radio.<band>]` that the merged configuration must have. The text form is the key.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RadioKey {
     /// `enabled`, the image's band switch (ADR-077).
     #[strum(to_string = "enabled")]

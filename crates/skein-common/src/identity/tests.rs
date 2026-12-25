@@ -38,7 +38,8 @@ fn a_node_id_out_of_range_names_the_range() {
     for n in [0, 255, -1, i64::MAX] {
         assert_eq!(
             NodeId::try_from(n).map_err(|e| e.to_string()),
-            Err(format!("node ID must be 1–254, got {n}"))
+            Err(format!("node ID must be 1–254, got {n}")),
+            "{n}"
         );
     }
 }

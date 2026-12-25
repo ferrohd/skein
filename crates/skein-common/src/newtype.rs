@@ -51,7 +51,9 @@ pub fn is_word_list(name: &str) -> bool {
 /// - `Display`, which formats the value with `$format` (`"{}"`, `"TG{}"`);
 /// - the error: a `$source` that is not a value, deriving `Debug`, `Clone`, `Copy`, `PartialEq`
 ///   and `Eq`, its field private. It is an `Error`, and its `Display` formats `$text`, where
-///   `{0}` is the value and a constant is written by name (`{MAX}`), as with thiserror.
+///   `{0}` is the value and a constant is written by name (`{MAX}`), as with thiserror. Unlike
+///   thiserror, the text must format the value (`{0}`, `{0:?}`): one that does not fails to
+///   compile ("argument never used").
 ///
 /// A type whose error is not its own, shared with other types or with other failures, names the
 /// error and builds it from the rejected value `$v` in place of the last line:
@@ -231,13 +233,15 @@ macro_rules! ranged {
 /// generates:
 /// - the struct with its attributes (docs, more derives), deriving `Debug`, `Clone`,
 ///   `PartialEq`, `Eq`, `PartialOrd`, `Ord` and `Hash`, its `String` private;
-/// - `as_str`, `#[must_use]`, with its attributes (e.g. `#[cfg(test)]`);
+/// - `as_str`, a `const fn`, `#[must_use]`, with its attributes (e.g. `#[cfg(test)]`);
 /// - `TryFrom<String>`, and serde's `Deserialize` from a string through it (as
 ///   `#[serde(try_from = "String")]`), so a parser reports a bad name at its position;
 /// - `Display`, which writes the name;
 /// - the error: a `String` that is not a name, deriving `Debug`, `Clone`, `PartialEq` and `Eq`,
 ///   its field private. It is an `Error`, and its `Display` formats `$text`, where `{0}` is the
-///   text and a constant is written by name (`{MAX}`), as with thiserror.
+///   text and a constant is written by name (`{MAX}`), as with thiserror. Unlike thiserror, the
+///   text must format the text it rejects (`{0}`, `{0:?}`): one that does not fails to compile
+///   ("argument never used").
 ///
 /// # Examples
 ///
@@ -308,8 +312,8 @@ macro_rules! word_name {
             /// The name.
             $(#[$as_str_attr])*
             #[must_use]
-            $as_str_vis fn as_str(&self) -> &str {
-                &self.0
+            $as_str_vis const fn as_str(&self) -> &str {
+                self.0.as_str()
             }
         }
 
