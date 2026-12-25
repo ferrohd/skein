@@ -17,6 +17,7 @@ use std::str::FromStr;
 
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
+use skein_common::newtype::is_word_list;
 use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::Band;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
@@ -24,7 +25,7 @@ use thiserror::Error;
 
 use super::events::EventKind;
 use super::traffic::FlowWindow;
-use super::values::{FlowName, NAME_MAX_BYTES, is_word_list};
+use super::values::{FlowName, NAME_MAX_BYTES};
 use crate::records::AirtimeCategory;
 
 pub(super) mod check;

@@ -17,10 +17,7 @@ use crate::identity::{MacAddress, NodeId};
 #[track_caller]
 #[must_use]
 pub const fn node_id(n: u8) -> NodeId {
-    match NodeId::new(n) {
-        Some(id) => id,
-        None => panic!("a node ID is 1–254"),
-    }
+    NodeId::constant(n)
 }
 
 /// The MAC address `text`, in the kernel's text form (`xx:xx:xx:xx:xx:xx`).

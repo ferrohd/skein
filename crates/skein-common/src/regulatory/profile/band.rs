@@ -20,20 +20,9 @@ use crate::units::Dbm;
 
 /// How the operating `mesh5` pair is chosen (05 §3.4). The text form is the name in the profile
 /// data.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    Deserialize,
-    Display,
-    EnumString,
-    IntoStaticStr,
-    VariantArray,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub enum ChannelSelection {
     /// `chan-seq-v1`: order of the allowed pairs from a hash of the mesh ID (ADR-060).

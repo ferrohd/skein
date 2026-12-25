@@ -148,21 +148,9 @@ impl Antenna {
 /// A term of the formula. The order of the variants is the order reported when terms tie:
 /// regulatory limits first, so the operator learns what cannot be raised (ADR-080). The text form
 /// is e.g. a metrics label.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Display,
-    EnumString,
-    IntoStaticStr,
-    VariantArray,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Limit {
     /// `max_EIRP − antenna_gain + feed_loss`.
     #[strum(to_string = "max-eirp")]

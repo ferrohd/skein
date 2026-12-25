@@ -148,18 +148,20 @@ fn span(a: Khz, b: Khz) -> FreqRange {
     )
 }
 
-/// A 2.4 GHz channel number, 1–13.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "u64")]
-pub struct Channel24(u8);
+crate::ranged! {
+    /// A 2.4 GHz channel number, 1–13.
+    pub struct Channel24(u8): 1..=13, display "{}";
+    /// The channel number.
+    pub const fn number;
+    TryFrom<u64, Error = ChannelError> = |value| ChannelError {
+        band: "2.4 GHz",
+        value,
+        min: 1,
+        max: 13,
+    };
+}
 
 impl Channel24 {
-    /// The channel number.
-    #[must_use]
-    pub const fn number(self) -> u8 {
-        self.0
-    }
-
     /// Centre frequency: 2407 + 5n MHz.
     #[must_use]
     pub const fn centre(self) -> Khz {
@@ -176,54 +178,24 @@ impl Channel24 {
     }
 }
 
-impl TryFrom<u64> for Channel24 {
-    type Error = ChannelError;
-
-    fn try_from(value: u64) -> Result<Self, Self::Error> {
-        match u8::try_from(value) {
-            Ok(n @ 1..=13) => Ok(Self(n)),
-            _ => Err(ChannelError {
-                band: "2.4 GHz",
-                value,
-                min: 1,
-                max: 13,
-            }),
-        }
-    }
+crate::ranged! {
+    /// A 5 GHz channel number, 1–200.
+    pub struct Channel5(u8): 1..=200, display "{}";
+    /// The channel number.
+    pub const fn number;
+    TryFrom<u64, Error = ChannelError> = |value| ChannelError {
+        band: "5 GHz",
+        value,
+        min: 1,
+        max: 200,
+    };
 }
 
-/// A 5 GHz channel number, 1–200.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "u64")]
-pub struct Channel5(u8);
-
 impl Channel5 {
-    /// The channel number.
-    #[must_use]
-    pub const fn number(self) -> u8 {
-        self.0
-    }
-
     /// Centre frequency: 5000 + 5n MHz.
     #[must_use]
     pub const fn centre(self) -> Khz {
         centre(BASE_5, self.0)
-    }
-}
-
-impl TryFrom<u64> for Channel5 {
-    type Error = ChannelError;
-
-    fn try_from(value: u64) -> Result<Self, Self::Error> {
-        match u8::try_from(value) {
-            Ok(n @ 1..=200) => Ok(Self(n)),
-            _ => Err(ChannelError {
-                band: "5 GHz",
-                value,
-                min: 1,
-                max: 200,
-            }),
-        }
     }
 }
 
