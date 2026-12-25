@@ -10,7 +10,7 @@ use super::check::Selector;
 use super::*;
 use crate::scenario::events::EventKind;
 use crate::scenario::tests::{errors_by_table, parse, with_tables};
-use crate::testing::static_node;
+use crate::testing::{static_node, threshold};
 
 #[test]
 fn every_metric_comparison_and_selector_is_read_by_its_name_and_written_with_it() {
@@ -140,8 +140,7 @@ fn a_threshold_compares_its_aggregation_with_its_bound(
     #[case] value: f64,
     #[case] holds: bool,
 ) {
-    let threshold: Threshold = text.parse().expect("a threshold");
-    assert_eq!(threshold.holds(value), holds);
+    assert_eq!(threshold(text).holds(value), holds);
 }
 
 fn percentile(text: &str) -> Percentile {
@@ -176,27 +175,21 @@ fn the_median_is_p50() {
 }
 
 #[rstest]
-#[case::the_mean("avg")]
-#[case::the_smallest("min")]
-#[case::the_largest("max")]
-#[case::the_median("med")]
-#[case::a_percentile("p(95)")]
-#[case::the_count("count")]
-#[case::the_rate("rate")]
-fn an_aggregation_applies_to_the_samples_of_its_nature(#[case] text: &str) {
-    let trend = ["avg", "min", "max", "med", "p(95)", "count"];
-    let rate = ["rate", "count"];
+#[case::the_mean("avg", true, false)]
+#[case::the_smallest("min", true, false)]
+#[case::the_largest("max", true, false)]
+#[case::the_median("med", true, false)]
+#[case::a_percentile("p(95)", true, false)]
+#[case::the_count("count", true, true)]
+#[case::the_rate("rate", false, true)]
+fn an_aggregation_applies_to_the_samples_of_its_nature(
+    #[case] text: &str,
+    #[case] of_a_trend: bool,
+    #[case] of_a_rate: bool,
+) {
     let aggregation: Aggregation = text.parse().expect("an aggregation");
-    assert_eq!(
-        Nature::Trend.takes(aggregation),
-        trend.contains(&text),
-        "of a trend"
-    );
-    assert_eq!(
-        Nature::Rate.takes(aggregation),
-        rate.contains(&text),
-        "of a rate"
-    );
+    assert_eq!(Nature::Trend.takes(aggregation), of_a_trend, "of a trend");
+    assert_eq!(Nature::Rate.takes(aggregation), of_a_rate, "of a rate");
 }
 
 /// Nodes 1 and 3 with EUDs, 2 without, and a flow of each file kind between 1 and 3, and one

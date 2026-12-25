@@ -182,8 +182,8 @@ fn control_is_req_net_06s_list_and_floods_count_beside_it() {
         AirtimeCategory::VARIANTS.len(),
         "every category"
     );
-    for (category, share) in shares {
-        assert_eq!(category.share(), share, "{category}");
+    for &category in AirtimeCategory::VARIANTS {
+        assert_eq!(category.share(), one_row(&shares, category), "{category}");
     }
 }
 

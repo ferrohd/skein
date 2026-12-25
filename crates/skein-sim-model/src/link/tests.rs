@@ -273,10 +273,10 @@ fn feed_losses_count_in_full_on_both_ends() {
 }
 
 #[rstest]
-#[case::half_up(15.5, 16)]
-#[case::half_down(-15.5, -16)]
-#[case::just_below_half_up(15.49, 15)]
-#[case::just_below_half_down(-15.49, -15)]
+#[case::a_positive_half(15.5, 16)]
+#[case::a_negative_half(-15.5, -16)]
+#[case::just_inside_a_positive_half(15.49, 15)]
+#[case::just_inside_a_negative_half(-15.49, -15)]
 #[case::half_below_zero(-0.5, -1)]
 #[case::below_half_above_zero(0.4, 0)]
 #[case::beyond_the_largest(1e30, i32::MAX)]
@@ -453,7 +453,7 @@ fn in_force_at(t: f64) -> Impairments {
 // The jammer's end is excluded; the cut lasts until its restore, which ends the degradation too.
 #[case::no_jammer_at_its_end(25.0, Mesh24, 7, 4, UNIMPAIRED)]
 #[case::the_cut_until_its_restore(25.0, Mesh24, 1, 4, Effect::Cut)]
-#[case::the_restore_ends_the_degradation_too(30.0, Mesh24, 1, 4, UNIMPAIRED)]
+#[case::the_restore(30.0, Mesh24, 1, 4, UNIMPAIRED)]
 #[case::the_restore_on_both_bands(30.0, Mesh5, 4, 1, UNIMPAIRED)]
 // Another link's cut stays.
 #[case::another_links_cut_on_mesh24(30.0, Mesh24, 4, 9, Effect::Cut)]

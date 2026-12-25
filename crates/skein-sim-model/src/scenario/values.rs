@@ -465,7 +465,7 @@ mod tests {
     #[case::nothing("", "\"\" is not a whole number")]
     #[case::zero("0", "a run has 1–254 nodes, one per node ID, got 0")]
     #[case::negative("-1", "a run has 1–254 nodes, one per node ID, got -1")]
-    #[case::beyond_any_integer(
+    #[case::beyond_a_u64(
         "99999999999999999999",
         "a run has 1–254 nodes, one per node ID, got 99999999999999999999"
     )]

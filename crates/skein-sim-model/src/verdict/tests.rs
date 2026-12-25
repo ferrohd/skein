@@ -17,7 +17,7 @@ use crate::records::{
     SessionOutcome, StationSample, StreamSecond,
 };
 use crate::scenario::{EventKind, Scenario};
-use crate::testing::{flow_name, static_node};
+use crate::testing::{flow_name, static_node, threshold};
 
 /// Nodes 1 and 3 with EUDs, 2 without; a flow of each kind with a file, between them; then
 /// `asserts`, each the fields of an `[[assert]]` table.
@@ -520,16 +520,14 @@ fn a_verdict_gives_its_reason_and_its_label(
     #[case] kind: &str,
     #[case] reason: &str,
 ) {
-    let threshold: Threshold = "p(95) < 1.5".parse().expect("a threshold");
     assert_eq!(verdict.kind(), kind);
-    assert_eq!(verdict.reason(threshold).to_string(), reason);
+    assert_eq!(verdict.reason(threshold("p(95) < 1.5")).to_string(), reason);
 }
 
 #[test]
 fn a_verdict_of_samples_holds_their_aggregation() {
-    let threshold: Threshold = "p(95) < 1.5".parse().expect("a threshold");
     assert_eq!(
-        Verdict::of(threshold, &Samples::Values(vec![1.0])),
+        Verdict::of(threshold("p(95) < 1.5"), &Samples::Values(vec![1.0])),
         pass(1.0)
     );
 }

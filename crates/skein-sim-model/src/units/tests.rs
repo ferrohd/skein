@@ -57,9 +57,9 @@ fn a_longitude_is_minus_180_to_180(#[case] lon: f64, #[case] valid: bool) {
 #[case::a_quarter_of_the_way_up(0.0, 10.0, 0.25, 2.5)]
 #[case::a_quarter_of_the_way_down(10.0, 0.0, 0.25, 7.5)]
 #[case::halfway_across_zero(-5.0, 5.0, 0.5, 0.0)]
-#[case::a_fraction_below_0_is_the_start(1.0, 2.0, -1.0, 1.0)]
-#[case::a_fraction_above_1_is_the_end(1.0, 2.0, 2.0, 2.0)]
-#[case::a_fraction_that_is_not_a_number_is_the_start(1.0, 2.0, f64::NAN, 1.0)]
+#[case::a_fraction_below_0(1.0, 2.0, -1.0, 1.0)]
+#[case::a_fraction_above_1(1.0, 2.0, 2.0, 2.0)]
+#[case::a_fraction_that_is_not_a_number(1.0, 2.0, f64::NAN, 1.0)]
 #[case::the_end_of_the_widest_span(-f64::MAX, f64::MAX, 1.0, f64::MAX)]
 fn a_value_between_two_ends_stays_between_them(
     #[case] a: f64,
@@ -108,7 +108,7 @@ fn positive_seconds_are_not_zero() {
 #[case::whole_decibels(10.0, Some("10 dB"))]
 #[case::the_least(0.01, Some("0.01 dB"))]
 #[case::one_decimal(2.5, Some("2.5 dB"))]
-#[case::a_finer_value_rounds_down(3.456, Some("3.45 dB"))]
+#[case::a_finer_value(3.456, Some("3.45 dB"))]
 #[case::below_a_hundredth(0.009, None)]
 #[case::zero(0.0, None)]
 #[case::negative(-3.0, None)]

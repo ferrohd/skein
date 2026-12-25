@@ -34,19 +34,24 @@ where
     *after
 }
 
-/// Asserts `after` against `table` for every pair of `states` and `changes`, each pair in exactly
-/// one row, and that the table has no other row: these lists alone check the whole table, and the
-/// `#[values]` test of the table is a test per pair on top, so a list that differs between the two
-/// can only leave out a test of a pair, never a row.
-fn assert_every_pair<S, C>(
-    states: &[S],
-    changes: &[C],
-    table: &[(S, C, Option<S>)],
-    after: impl Fn(S, C) -> Option<S>,
-) where
+/// Asserts that `table` is whole and that `after` follows it, from the table alone: with the
+/// states and the changes its rows name, it has one row per pair (`states × changes` rows, and
+/// exactly one for each pair) and `after` gives each row's state. The `#[values]` test of the table
+/// is a test per pair on top: its lists can only leave out a test of a pair, never a row.
+fn assert_every_pair<S, C>(table: &[(S, C, Option<S>)], after: impl Fn(S, C) -> Option<S>)
+where
     S: Copy + PartialEq + Debug,
     C: Copy + PartialEq + Debug,
 {
+    let (mut states, mut changes) = (Vec::new(), Vec::new());
+    for &(state, change, _) in table {
+        if !states.contains(&state) {
+            states.push(state);
+        }
+        if !changes.contains(&change) {
+            changes.push(change);
+        }
+    }
     assert_eq!(
         table.len(),
         states
@@ -55,14 +60,13 @@ fn assert_every_pair<S, C>(
             .expect("a small table"),
         "one row per pair"
     );
-    for &state in states {
-        for &change in changes {
-            assert_eq!(
-                after(state, change),
-                row(table, state, change),
-                "{state:?} after {change:?}"
-            );
+    for &state in &states {
+        for &change in &changes {
+            row(table, state, change);
         }
+    }
+    for &(state, change, expected) in table {
+        assert_eq!(after(state, change), expected, "{state:?} after {change:?}");
     }
 }
 
@@ -102,14 +106,7 @@ fn a_node_goes_down_crashes_or_reboots_only_while_running_and_comes_up_only_afte
 
 #[test]
 fn the_power_table_has_a_row_per_pair() {
-    use Power::{Crashed, Down, Running};
-    use PowerChange as C;
-    assert_every_pair(
-        &[Running, Down, Crashed],
-        &[C::Down, C::Up, C::Crash, C::Reboot],
-        &power_table(),
-        Power::after,
-    );
+    assert_every_pair(&power_table(), Power::after);
 }
 
 /// A gateway's uplink after each change, `None` where the change is refused.
@@ -139,14 +136,7 @@ fn an_uplink_goes_down_from_anything_else_becomes_unreachable_only_while_up_and_
 
 #[test]
 fn the_uplink_table_has_a_row_per_pair() {
-    use Uplink::{Down, Unreachable, Up};
-    use UplinkChange as C;
-    assert_every_pair(
-        &[Up, Down, Unreachable],
-        &[C::Down, C::Up, C::Unreachable],
-        &uplink_table(),
-        Uplink::after,
-    );
+    assert_every_pair(&uplink_table(), Uplink::after);
 }
 
 /// An EUD's link after each change, `None` where the change is refused.
@@ -170,13 +160,7 @@ fn an_eud_is_attached_only_when_detached_and_the_reverse(
 
 #[test]
 fn the_eud_table_has_a_row_per_pair() {
-    use EudLink::{Attached, Detached};
-    assert_every_pair(
-        &[Attached, Detached],
-        &[EudChange::Attach, EudChange::Detach],
-        &eud_table(),
-        EudLink::after,
-    );
+    assert_every_pair(&eud_table(), EudLink::after);
 }
 
 /// A degradation by 6 dB.
@@ -212,14 +196,7 @@ fn a_link_is_cut_or_degraded_unless_cut_and_restored_unless_normal(
 
 #[test]
 fn the_link_table_has_a_row_per_pair() {
-    use LinkChange as C;
-    use LinkState::{Cut, Degraded, Normal};
-    assert_every_pair(
-        &[Normal, Cut, Degraded],
-        &[C::Cut, C::Restore, degrade_by_6_db()],
-        &link_table(),
-        LinkState::after,
-    );
+    assert_every_pair(&link_table(), LinkState::after);
 }
 
 #[test]

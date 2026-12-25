@@ -39,30 +39,26 @@ fn rate(yes: usize, of: usize) -> Samples {
 // Sorted: 1 2 3 4 5 6 7 8 9 10; nearest ranks of 10 samples: p(50) the 5th, p(90) the 9th,
 // p(95) and p(99) the 10th, p(10) the 1st, p(10.001) the 2nd.
 #[rstest]
-#[case::the_mean("avg", 5.5)]
-#[case::the_smallest("min", 1.0)]
-#[case::the_largest("max", 10.0)]
-#[case::the_median("med", 5.0)]
-#[case::p50("p(50)", 5.0)]
-#[case::p90("p(90)", 9.0)]
-#[case::p95("p(95)", 10.0)]
-#[case::p99("p(99)", 10.0)]
-#[case::p100("p(100)", 10.0)]
-#[case::p10("p(10)", 1.0)]
-#[case::just_above_p10("p(10.001)", 2.0)]
-#[case::the_lowest_percentile("p(0.001)", 1.0)]
-#[case::the_count("count", 10.0)]
+#[case::the_mean("avg", Some(5.5))]
+#[case::the_smallest("min", Some(1.0))]
+#[case::the_largest("max", Some(10.0))]
+#[case::the_median("med", Some(5.0))]
+#[case::p50("p(50)", Some(5.0))]
+#[case::p90("p(90)", Some(9.0))]
+#[case::p95("p(95)", Some(10.0))]
+#[case::p99("p(99)", Some(10.0))]
+#[case::p100("p(100)", Some(10.0))]
+#[case::p10("p(10)", Some(1.0))]
+#[case::just_above_p10("p(10.001)", Some(2.0))]
+#[case::the_lowest_percentile("p(0.001)", Some(1.0))]
+#[case::the_count("count", Some(10.0))]
+#[case::no_rate("rate", None)]
 fn each_aggregation_of_a_trend_is_its_definitions(
     #[case] text: &str,
-    #[case] value: f64,
+    #[case] value: Option<f64>,
     #[values(series, untimed)] trend: fn(&[f64]) -> Samples,
 ) {
-    assert_eq!(trend(&ONE_TO_TEN).aggregate(aggregation(text)), Some(value));
-}
-
-#[rstest]
-fn a_trend_has_no_rate(#[values(series, untimed)] trend: fn(&[f64]) -> Samples) {
-    assert_eq!(trend(&ONE_TO_TEN).aggregate(Aggregation::Rate), None);
+    assert_eq!(trend(&ONE_TO_TEN).aggregate(aggregation(text)), value);
 }
 
 #[rstest]
