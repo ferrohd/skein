@@ -257,3 +257,22 @@ fn a_failed_job_says_what_failed_and_why_the_service_stopped() {
         "starting wmediumd.service: job failed (the service's result: exit-code)"
     );
 }
+
+#[test]
+fn a_job_without_a_result_says_what_it_was_doing_to_which_unit() {
+    for (job, unit, text) in [
+        (
+            Job::Start,
+            Unit::Wmediumd,
+            "starting wmediumd.service: no result from systemd",
+        ),
+        (
+            Job::Stop,
+            Unit::Container(node_id(7)),
+            "stopping container@skein-7.service: no result from systemd",
+        ),
+    ] {
+        let error = SystemdError::NoJobResult { job, unit };
+        assert_eq!(error.to_string(), text, "{job:?}");
+    }
+}

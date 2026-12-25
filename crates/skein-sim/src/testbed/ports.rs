@@ -696,4 +696,31 @@ mod tests {
             assert_eq!(refusal.is_some_and(gone), is_gone, "{case}");
         }
     }
+
+    #[test]
+    fn every_file_action_and_netlink_socket_reads_as_the_errors_name_it() {
+        for (action, text) in [
+            (FileAction::Read, "reading"),
+            (FileAction::Write, "writing"),
+            (FileAction::Create, "creating"),
+            (FileAction::Open, "opening"),
+            (FileAction::Remove, "removing"),
+            (FileAction::List, "listing"),
+            (FileAction::Connect, "connecting to"),
+            (FileAction::Share, "making a shared mount point of"),
+            (
+                FileAction::MountNamespace,
+                "mounting a new network namespace on",
+            ),
+            (FileAction::ClearImmutable, "clearing the immutable flag of"),
+        ] {
+            assert_eq!(action.to_string(), text, "{action:?}");
+        }
+        for (socket, text) in [
+            (NetlinkSocket::Generic, "generic netlink"),
+            (NetlinkSocket::Route, "rtnetlink"),
+        ] {
+            assert_eq!(socket.to_string(), text, "{socket:?}");
+        }
+    }
 }
