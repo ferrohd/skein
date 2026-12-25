@@ -13,10 +13,11 @@ recorder keeps a `current_thread` runtime of its own (item 3), chosen in the rev
    skein-sim depends on it from S2.47 (#479), and skein-runtime from S3.01. Its `sync` module (`CancellationToken`,
    `DropGuard`) needs no feature, and its `task` module (`AbortOnDropHandle`, `TaskTracker`) needs `rt`
    (its `src/lib.rs:50-57`). `rt` enables tokio's `rt` and `sync`, which skein-sim has, and futures-util. No other
-   feature is enabled (`codec`, `io`, `net`, `time`, `compat`, `join-map`).
+   feature is enabled.
 2. **What is used, and for what:**
    - **`CancellationToken` for every stop signal:** a recorder's stop (S2.48) and the medium watch (S2.47). A work
-     waits with `cancelled()`, which is cancel-safe, so a `select!` loop may make it anew on each turn.
+     waits with `cancelled()`, or with `cancelled_owned()` where the wait owns its token (the spike's `Stop`). Both
+     are cancel-safe, so a `select!` loop may make either anew on each turn.
    - **`DropGuard` where dropping the holder must stop the work as telling it would.** A `Threaded` dropped without
      its stop stops its work. `MediumWatch` holds the token and `MediumAlarm` its guard: rung or dropped, the watch
      stops.
@@ -83,17 +84,23 @@ with item 3's runtime, and `MediumWatch`'s oneshot with a token.
     there) and the thread's wait;
   - the shrink is S2.48's: one error type, one start, the writer's join.
 - **A connection left running ends by itself** once all its handles are dropped, as a future dropped between the
-  spawn and the abort drops them (netlink-proto 0.14.1, `Connection::should_shut_down`, `src/connection.rs:319-323`).
-  So `links.rs`'s hand-written aborts leak no task for long: the abort on drop makes it end where its holder is
-  dropped, not at the connection's next poll.
+  spawn and the abort drops them, **provided the receiver of its unsolicited messages is gone too**:
+  - netlink-proto 0.14.1's `Connection::should_shut_down` (`src/connection.rs:319-323`) needs both its request
+    channel closed and its unsolicited messages' sender gone, which it drops only once that receiver is closed
+    (`:243-249`);
+  - every site drops that receiver at once, the third value of `new_connection` (`let (connection, handle, _)` in
+    `genl`, `links` and `metrics/netlink`);
+  - a site that keeps the receiver keeps its connection running until it is aborted;
+  - so `links.rs`'s hand-written aborts leak no task for long: the abort on drop makes it end where its holder is
+    dropped, not at the connection's next poll.
 - **Fit, the medium watch** (`ports.rs`):
   - its test passes, but its last line read the oneshot (`watch.0.is_none()`, "the alarm is let go") and now reads
     the token (`is_cancelled()`);
   - the session's and the medium's tests of the watch pass unchanged.
 - **Guarantees** (tokio-util 0.7.20, tokio 1.54.2):
-  - `cancelled()`: "This method is cancel safe", and it completes at once on a token already cancelled
-    (`sync/cancellation_token.rs:237-242`). A `DropGuard` cancels its token when dropped, unless disarmed
-    (`cancellation_token/guard.rs:30-36`).
+  - `cancelled()` and `cancelled_owned()`: of each, "This method is cancel safe", and each completes at once on a
+    token already cancelled (`sync/cancellation_token.rs:237-242` and `:258-266`). A `DropGuard` cancels its token
+    when dropped, unless disarmed (`cancellation_token/guard.rs:30-36`).
   - `AbortOnDropHandle`'s `Drop` calls `abort` (`task/abort_on_drop.rs:23-27`). `abort` only schedules: it "will
     return before the cancellation has completed", and awaiting the handle waits for it (tokio, `src/task/mod.rs`,
     *Cancellation*). The spike's test sees the task's future alive right after the drop, on a `current_thread`
