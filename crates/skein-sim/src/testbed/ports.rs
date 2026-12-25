@@ -551,63 +551,49 @@ impl PortError {
 }
 
 /// What was being done with a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display)]
 pub enum FileAction {
     /// Reading it.
+    #[display("reading")]
     Read,
     /// Writing it.
+    #[display("writing")]
     Write,
     /// Creating it, or a directory.
+    #[display("creating")]
     Create,
     /// Opening it.
+    #[display("opening")]
     Open,
     /// Removing it, or a directory.
+    #[display("removing")]
     Remove,
     /// Listing a directory.
+    #[display("listing")]
     List,
     /// Connecting to a socket.
+    #[display("connecting to")]
     Connect,
     /// Making a directory a shared mount point.
+    #[display("making a shared mount point of")]
     Share,
     /// Mounting a new network namespace on it.
+    #[display("mounting a new network namespace on")]
     MountNamespace,
     /// Clearing a directory's immutable flag.
+    #[display("clearing the immutable flag of")]
     ClearImmutable,
 }
 
-impl fmt::Display for FileAction {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Read => "reading",
-            Self::Write => "writing",
-            Self::Create => "creating",
-            Self::Open => "opening",
-            Self::Remove => "removing",
-            Self::List => "listing",
-            Self::Connect => "connecting to",
-            Self::Share => "making a shared mount point of",
-            Self::MountNamespace => "mounting a new network namespace on",
-            Self::ClearImmutable => "clearing the immutable flag of",
-        })
-    }
-}
-
 /// A netlink socket skein-sim opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display)]
 pub enum NetlinkSocket {
     /// Generic netlink, for hwsim and nl80211.
+    #[display("generic netlink")]
     Generic,
     /// rtnetlink, for links.
+    #[display("rtnetlink")]
     Route,
-}
-
-impl fmt::Display for NetlinkSocket {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Generic => "generic netlink",
-            Self::Route => "rtnetlink",
-        })
-    }
 }
 
 #[cfg(test)]
@@ -643,5 +629,32 @@ mod tests {
             PortError::Socket(NetlinkSocket::Generic, io::Error::other("no")).to_string(),
             "opening a generic netlink socket"
         );
+    }
+
+    #[test]
+    fn every_file_action_and_netlink_socket_reads_as_the_errors_name_it() {
+        for (action, text) in [
+            (FileAction::Read, "reading"),
+            (FileAction::Write, "writing"),
+            (FileAction::Create, "creating"),
+            (FileAction::Open, "opening"),
+            (FileAction::Remove, "removing"),
+            (FileAction::List, "listing"),
+            (FileAction::Connect, "connecting to"),
+            (FileAction::Share, "making a shared mount point of"),
+            (
+                FileAction::MountNamespace,
+                "mounting a new network namespace on",
+            ),
+            (FileAction::ClearImmutable, "clearing the immutable flag of"),
+        ] {
+            assert_eq!(action.to_string(), text, "{action:?}");
+        }
+        for (socket, text) in [
+            (NetlinkSocket::Generic, "generic netlink"),
+            (NetlinkSocket::Route, "rtnetlink"),
+        ] {
+            assert_eq!(socket.to_string(), text, "{socket:?}");
+        }
     }
 }

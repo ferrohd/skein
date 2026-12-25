@@ -5,7 +5,6 @@
 //! simhost links at [`NODE_SYSTEM`]. A run resolves the link once, so every node of the run boots
 //! the same system even if simhost switches to another one meanwhile.
 
-use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
@@ -21,7 +20,9 @@ const PATH_PUNCTUATION: &[u8] = b"+-._?=/";
 
 /// A node system's path: absolute, and made of the bytes of a Nix store path, so it is one word in
 /// the container's configuration (`SYSTEM_PATH`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, derive_more::Display)]
+// Every byte is ASCII (`new`), so the display is the path itself.
+#[display("{}", _0.display())]
 pub struct NodeSystem(PathBuf);
 
 impl NodeSystem {
@@ -66,13 +67,6 @@ impl NodeSystem {
     #[must_use]
     pub(crate) fn config_dir(&self) -> PathBuf {
         self.0.join("etc/skein")
-    }
-}
-
-impl fmt::Display for NodeSystem {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Every byte is ASCII (`new`), so the display is the path itself.
-        write!(f, "{}", self.0.display())
     }
 }
 

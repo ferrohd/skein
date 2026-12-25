@@ -22,6 +22,7 @@ anyhow.workspace = true
 clap.workspace = true
 csv.workspace = true
 ctr = { workspace = true, features = ["zeroize"] }
+derive_more.workspace = true
 futures.workspace = true
 genetlink.workspace = true
 getrandom.workspace = true

@@ -155,6 +155,9 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   test over every variant. strum derives it (ADR-094): `Display`, `EnumString`, `IntoStaticStr` and `VariantArray`, an
   explicit `#[strum(to_string = "…")]` on every variant, `UnknownName::of::<Self>` as the parse error; the test calls
   `assert_text_forms` with every text. Error `kind()` labels stay an exhaustive `match`.
+- **Other `Display` impls in skein-sim** (names, message fragments): `derive_more::Display` (S2.50) where the impl is one
+  format string per type or variant, with an explicit `#[display("…")]` on every variant, as a variant without one
+  prints its name or its field; a `Display` with logic stays hand-written. Tests pin every variant's text.
 - **External systems behind ports:** netlink, wpa_supplicant, nftables, systemd and GStreamer sit behind narrow traits,
   one per consumer, with `impl Future<Output = …> + Send` methods, used through generics, not `dyn`
   (`async-fn-in-trait`, `trait-dyn-vs-generic`). Tests use hand-written fakes that record their calls and replay

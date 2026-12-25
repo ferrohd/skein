@@ -28,7 +28,6 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
@@ -569,25 +568,34 @@ where
 }
 
 /// A step of building the testbed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display)]
 pub(crate) enum Step {
     /// Starting the medium.
+    #[display("starting the medium (wmediumd)")]
     StartMedium,
     /// Creating a namespace.
+    #[display("creating network namespace {_0}")]
     AddNamespace(Netns),
     /// Creating a radio.
+    #[display("creating radio {_0}")]
     CreateRadio(Radio),
     /// Reading a radio's `card_max`.
+    #[display("reading the card_max of radio {_0}")]
     ReadCardMax(Radio),
     /// Moving a radio into its node's namespace.
+    #[display("moving radio {_0} into {}", Netns::Node(_0.node()))]
     MoveRadio(Radio),
     /// Creating a node's EUD link.
+    #[display("creating the EUD link of node {_0}")]
     AddEudLink(NodeId),
     /// Setting every link's SNR at t = 0 in the medium.
+    #[display("setting every link's SNR in the medium")]
     SetLinks,
     /// Writing a node's container's files.
+    #[display("writing the files of the container of node {_0}")]
     PrepareContainer(NodeId),
     /// Booting a node's container.
+    #[display("booting the container of node {_0}")]
     BootContainer(NodeId),
 }
 
@@ -623,36 +631,20 @@ impl Step {
     }
 }
 
-impl fmt::Display for Step {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::StartMedium => f.write_str("starting the medium (wmediumd)"),
-            Self::AddNamespace(netns) => write!(f, "creating network namespace {netns}"),
-            Self::CreateRadio(radio) => write!(f, "creating radio {radio}"),
-            Self::ReadCardMax(radio) => write!(f, "reading the card_max of radio {radio}"),
-            Self::MoveRadio(radio) => {
-                write!(f, "moving radio {radio} into {}", Netns::Node(radio.node()))
-            }
-            Self::AddEudLink(node) => write!(f, "creating the EUD link of node {node}"),
-            Self::SetLinks => f.write_str("setting every link's SNR in the medium"),
-            Self::PrepareContainer(node) => {
-                write!(f, "writing the files of the container of node {node}")
-            }
-            Self::BootContainer(node) => write!(f, "booting the container of node {node}"),
-        }
-    }
-}
-
 /// A step of removing the testbed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display)]
 pub enum Removal {
     /// Stopping a node's container and removing its files.
+    #[display("removing the container of node {_0}")]
     Container(NodeId),
     /// Destroying the radios.
+    #[display("destroying the radios")]
     Radios,
     /// Removing a namespace.
+    #[display("removing network namespace {_0}")]
     Namespace(Netns),
     /// Stopping the medium.
+    #[display("stopping the medium (wmediumd)")]
     Medium,
 }
 
@@ -674,17 +666,6 @@ impl Removal {
             Self::Container(node) => info_span!("step", %kind, %node),
             Self::Radios | Self::Medium => info_span!("step", %kind),
             Self::Namespace(netns) => info_span!("step", %kind, %netns),
-        }
-    }
-}
-
-impl fmt::Display for Removal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Container(node) => write!(f, "removing the container of node {node}"),
-            Self::Radios => f.write_str("destroying the radios"),
-            Self::Namespace(netns) => write!(f, "removing network namespace {netns}"),
-            Self::Medium => f.write_str("stopping the medium (wmediumd)"),
         }
     }
 }

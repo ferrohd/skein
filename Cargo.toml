@@ -35,6 +35,11 @@ chacha20 = "0.10.2"
 sha2 = "0.11.3"
 proptest = "1.12.0"
 strum = { version = "0.28.0", default-features = false, features = ["derive"] }
+# skein-sim's `Display` impls that are one format string per type or variant (S2.50), derived from it; enums with a
+# text form keep strum (ADR-094).
+derive_more = { version = "2.1.1", default-features = false, features = [
+  "display",
+] }
 vec1 = "1.12.1"
 # skein-sim's testbed (S2.02a, ADR-093): the async runtime of the base stack (AGENTS.md), tracing, and the
 # rust-netlink crates (07 §6.2) for hwsim, nl80211 and links; `nix` for network namespaces.

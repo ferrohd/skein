@@ -459,6 +459,56 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
 }
 
 #[test]
+fn every_step_says_what_it_does_and_what_it_acts_on() {
+    let mesh5 = radio(4, Band::Mesh5);
+    for (step, text) in [
+        (Step::StartMedium, "starting the medium (wmediumd)"),
+        (
+            Step::AddNamespace(Netns::Eud(node_id(1))),
+            "creating network namespace skein-1-eud",
+        ),
+        (Step::CreateRadio(mesh5), "creating radio skein-4-mesh5"),
+        (
+            Step::ReadCardMax(mesh5),
+            "reading the card_max of radio skein-4-mesh5",
+        ),
+        (
+            Step::MoveRadio(mesh5),
+            "moving radio skein-4-mesh5 into skein-4",
+        ),
+        (
+            Step::AddEudLink(node_id(1)),
+            "creating the EUD link of node 1",
+        ),
+        (Step::SetLinks, "setting every link's SNR in the medium"),
+        (
+            Step::PrepareContainer(node_id(4)),
+            "writing the files of the container of node 4",
+        ),
+        (
+            Step::BootContainer(node_id(4)),
+            "booting the container of node 4",
+        ),
+    ] {
+        assert_eq!(step.to_string(), text, "{step:?}");
+    }
+    for (step, text) in [
+        (
+            Removal::Container(node_id(4)),
+            "removing the container of node 4",
+        ),
+        (Removal::Radios, "destroying the radios"),
+        (
+            Removal::Namespace(Netns::Eud(node_id(1))),
+            "removing network namespace skein-1-eud",
+        ),
+        (Removal::Medium, "stopping the medium (wmediumd)"),
+    ] {
+        assert_eq!(step.to_string(), text, "{step:?}");
+    }
+}
+
+#[test]
 fn a_failed_step_is_labelled_by_what_it_did_and_a_teardown_by_its_first_failure() {
     let refused = || PortError::Refused(io::Error::other("no"));
     for (step, kind) in [

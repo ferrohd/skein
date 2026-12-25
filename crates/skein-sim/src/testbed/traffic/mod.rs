@@ -37,7 +37,6 @@
 
 use std::cell::Cell;
 use std::convert::Infallible;
-use std::fmt;
 use std::future::{self, Future};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -143,7 +142,8 @@ impl FlowIndex {
 }
 
 /// Where a flow's socket is: a namespace, and the address it binds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display)]
+#[display("{address} in {netns}")]
 pub struct Endpoint {
     netns: Netns,
     address: Ipv4Addr,
@@ -178,12 +178,6 @@ impl Endpoint {
     #[must_use]
     pub(crate) const fn address(self) -> Ipv4Addr {
         self.address
-    }
-}
-
-impl fmt::Display for Endpoint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} in {}", self.address, self.netns)
     }
 }
 

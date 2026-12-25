@@ -10,7 +10,6 @@
 //! (`ResetFailedUnit`, ADR-108), which are no jobs. The testbed's adapters use it through the
 //! [`Units`] port.
 
-use std::fmt;
 use std::future::Future;
 use std::pin::pin;
 
@@ -285,24 +284,15 @@ async fn job_ended(
 }
 
 /// A unit skein-sim starts and stops; it displays as systemd names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display)]
 pub enum Unit {
     /// simhost's wmediumd (ADR-096).
+    #[display("{WMEDIUMD_UNIT}")]
     Wmediumd,
     /// A node's container: the instance of NixOS's container template named like the node's
     /// namespace, `container@skein-<N>.service` (ADR-098).
+    #[display("{CONTAINER_TEMPLATE}{}.service", Netns::Node(*_0))]
     Container(NodeId),
-}
-
-impl fmt::Display for Unit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Wmediumd => f.write_str(WMEDIUMD_UNIT),
-            Self::Container(node) => {
-                write!(f, "{CONTAINER_TEMPLATE}{}.service", Netns::Node(*node))
-            }
-        }
-    }
 }
 
 /// How a job ended, as its `JobRemoved` signal says: systemd's `job_result_table` (`src/core/job.c`,
@@ -357,21 +347,14 @@ impl TextForm for JobResult {
 }
 
 /// A job skein-sim asks systemd for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display)]
 pub enum Job {
     /// Starting a unit.
+    #[display("starting")]
     Start,
     /// Stopping a unit.
+    #[display("stopping")]
     Stop,
-}
-
-impl fmt::Display for Job {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Start => "starting",
-            Self::Stop => "stopping",
-        })
-    }
 }
 
 /// A unit's `ActiveState` (`org.freedesktop.systemd1(5)`); its text form is systemd's (ADR-094).

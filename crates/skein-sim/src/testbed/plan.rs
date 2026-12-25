@@ -7,7 +7,6 @@
 //! links between the radios follow the run's link plan (ADR-105), and the run's events happen on
 //! the testbed (ADR-107).
 
-use std::fmt;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
@@ -282,17 +281,19 @@ impl<'a> NodeContainer<'a> {
 }
 
 /// A network namespace skein-sim makes, at `/run/netns/<name>` as `ip netns` keeps them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, derive_more::Display)]
 pub enum Netns {
     /// A node's: `skein-<N>`, where its radios, its EUD port and its container are.
+    #[display("{PREFIX}{_0}")]
     Node(NodeId),
     /// A node's EUD: `skein-<N>-eud`.
+    #[display("{PREFIX}{_0}{EUD_SUFFIX}")]
     Eud(NodeId),
 }
 
 impl Netns {
     /// The namespace named `name`, if skein-sim makes namespaces of that name: a leftover of an
-    /// earlier run. Only the names [`Display`](fmt::Display) writes parse.
+    /// earlier run. Only the names [`Display`](std::fmt::Display) writes parse.
     #[must_use]
     pub(crate) fn parse(name: &str) -> Option<Self> {
         let rest = name.strip_prefix(PREFIX)?;
@@ -301,15 +302,6 @@ impl Netns {
             .map_or((rest, false), |number| (number, true));
         let id = canonical_node_id(number)?;
         Some(if eud { Self::Eud(id) } else { Self::Node(id) })
-    }
-}
-
-impl fmt::Display for Netns {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Node(id) => write!(f, "{PREFIX}{id}"),
-            Self::Eud(id) => write!(f, "{PREFIX}{id}{EUD_SUFFIX}"),
-        }
     }
 }
 
@@ -325,7 +317,9 @@ fn canonical_node_id(text: &str) -> Option<NodeId> {
 
 /// A node's radio for one band (ADR-093): an hwsim radio named `skein-<N>-<band>` whose
 /// permanent address is the band's 04 §9 MAC, which tells the node which band the radio is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// It displays as its wiphy name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, derive_more::Display)]
+#[display("{PREFIX}{node}-{band}")]
 pub struct Radio {
     node: NodeId,
     band: Band,
@@ -354,13 +348,6 @@ impl Radio {
     #[must_use]
     pub(crate) const fn address(self) -> MacAddress {
         self.node.mac(MacRole::mesh(self.band))
-    }
-}
-
-/// The radio's wiphy name.
-impl fmt::Display for Radio {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{PREFIX}{}-{}", self.node, self.band)
     }
 }
 
@@ -487,7 +474,7 @@ pub enum LinkState {
 
 /// A network interface's name: what the kernel's `dev_valid_name` (`net/core/dev.c`) accepts, but
 /// ASCII only: 1 to `IFNAMSIZ` − 1 printable ASCII bytes without `/` or `:`, and not `.` or `..`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, derive_more::Display)]
 pub struct IfName(&'static str);
 
 impl IfName {
@@ -513,12 +500,6 @@ impl IfName {
     #[must_use]
     pub(crate) const fn as_str(self) -> &'static str {
         self.0
-    }
-}
-
-impl fmt::Display for IfName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
     }
 }
 
