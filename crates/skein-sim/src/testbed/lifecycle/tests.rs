@@ -225,7 +225,12 @@ fn step_of(call: Call) -> Step {
         | Call::ShutDownContainer(_)
         | Call::CrashContainer(_)
         | Call::StartRecording
-        | Call::StopRecording => unreachable!("not a building step: {call:?}"),
+        | Call::StopRecording
+        | Call::StartUnit(_)
+        | Call::StopUnit(_)
+        | Call::UnitState(_)
+        | Call::KillContainer(_)
+        | Call::ResetFailed(_) => unreachable!("not a building step: {call:?}"),
     }
 }
 
@@ -445,7 +450,12 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
                 | Call::ShutDownContainer(_)
                 | Call::CrashContainer(_)
                 | Call::StartRecording
-                | Call::StopRecording) => unreachable!("{other:?}"),
+                | Call::StopRecording
+                | Call::StartUnit(_)
+                | Call::StopUnit(_)
+                | Call::UnitState(_)
+                | Call::KillContainer(_)
+                | Call::ResetFailed(_)) => unreachable!("{other:?}"),
             })
             .collect();
         assert_eq!(reported, expected, "{failing:?}");

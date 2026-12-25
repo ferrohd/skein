@@ -5,12 +5,12 @@
 
 use std::collections::BTreeMap;
 use std::future::{self, Future};
-use std::sync::Mutex;
 
 use nix::errno::Errno;
 use skein_common::name::assert_text_forms;
 
 use super::*;
+use crate::testbed::fakes::Transcript;
 
 /// What a fake host answers: `nixos-version --json`'s output or why it did not run, and each
 /// file's text; a file it lacks is not found, as the kernel says it.
@@ -18,7 +18,7 @@ use super::*;
 struct FakeHost {
     nixos_version: Result<&'static str, Errno>,
     files: BTreeMap<HostFile, &'static str>,
-    calls: Mutex<Vec<String>>,
+    transcript: Transcript<String>,
 }
 
 impl FakeHost {
@@ -26,21 +26,14 @@ impl FakeHost {
         Self {
             nixos_version,
             files: files.iter().copied().collect(),
-            calls: Mutex::new(Vec::new()),
+            transcript: Transcript::default(),
         }
-    }
-
-    fn calls(&self) -> Vec<String> {
-        self.calls.lock().expect("not poisoned").clone()
     }
 }
 
 impl Host for FakeHost {
     fn nixos_version(&self) -> impl Future<Output = Result<Vec<u8>, HostError>> + Send {
-        self.calls
-            .lock()
-            .expect("not poisoned")
-            .push("nixos-version --json".to_owned());
+        self.transcript.record("nixos-version --json".to_owned());
         future::ready(
             self.nixos_version
                 .map(|stdout| stdout.as_bytes().to_vec())
@@ -49,10 +42,7 @@ impl Host for FakeHost {
     }
 
     fn read(&self, file: HostFile) -> impl Future<Output = Result<String, HostError>> + Send {
-        self.calls
-            .lock()
-            .expect("not poisoned")
-            .push(file.path().display().to_string());
+        self.transcript.record(file.path().display().to_string());
         future::ready(
             self.files
                 .get(&file)
@@ -105,7 +95,7 @@ async fn a_system_without_its_revision_nor_batman_adv_records_why_and_the_rest()
         }
     );
     assert_eq!(
-        host.calls(),
+        host.transcript.calls(),
         [
             "nixos-version --json",
             "/proc/sys/kernel/osrelease",

@@ -2,20 +2,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The log the port fakes share: every call, in order, with the time it came (tokio's clock, paused
-//! in the tests that need it), and the rules that say what becomes of some occurrences of a call.
+//! in the tests that need it) and which of the files a test watches existed then, and the rules
+//! that say what becomes of some occurrences of a call.
 
 use std::future::{self, Future};
 use std::io;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
 use skein_common::regulatory::Khz;
 use tokio::time::Instant;
 
+use super::Transcript;
 use crate::testbed::plan::{LinkState, Netns, Radio};
 use crate::testbed::ports::PortError;
+use crate::testbed::systemd::Unit;
 
 /// How many times a slow call lets the others run before it is made.
 const SLOW_YIELDS: usize = 3;
@@ -61,6 +65,14 @@ pub(in crate::testbed) enum Call {
     StartRecording,
     /// It stopped.
     StopRecording,
+    // systemd, under the medium's and the containers' adapters.
+    StartUnit(Unit),
+    StopUnit(Unit),
+    UnitState(Unit),
+    /// A node's container's init killed.
+    KillContainer(NodeId),
+    /// A unit's failed state reset.
+    ResetFailed(Unit),
 }
 
 /// Which occurrences of its call a [`Rule`] is for, counted from 1 in the log.
@@ -143,12 +155,21 @@ impl Rule {
     }
 }
 
-/// The calls of every port fake, each with the time it came, and the rules for some of them. Its
-/// clones share it.
+/// A call the log recorded: when it was made, and which of the watched files existed then.
+#[derive(Debug, Clone)]
+struct Made {
+    at: Instant,
+    call: Call,
+    existing: Vec<bool>,
+}
+
+/// The calls of every port fake, each with the time it came, the rules for some of them, and the
+/// files it looks for at each call. Its clones share it.
 #[derive(Debug, Clone, Default)]
 pub(in crate::testbed) struct CallLog {
-    calls: Arc<Mutex<Vec<(Instant, Call)>>>,
+    calls: Transcript<Made>,
     rules: Arc<Vec<Rule>>,
+    watched: Arc<Vec<PathBuf>>,
 }
 
 impl CallLog {
@@ -156,19 +177,42 @@ impl CallLog {
     /// succeed.
     pub(in crate::testbed) fn with(rules: impl IntoIterator<Item = Rule>) -> Self {
         Self {
-            calls: Arc::default(),
             rules: Arc::new(rules.into_iter().collect()),
+            ..Self::default()
+        }
+    }
+
+    /// The same, which records at each call which of `files` exist: whether a call comes while
+    /// the files an adapter writes are there.
+    pub(in crate::testbed) fn watching(self, files: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self {
+            watched: Arc::new(files.into_iter().collect()),
+            ..self
         }
     }
 
     /// The calls so far.
     pub(in crate::testbed) fn calls(&self) -> Vec<Call> {
-        self.locked().iter().map(|&(_, call)| call).collect()
+        self.calls.locked().iter().map(|made| made.call).collect()
     }
 
     /// The calls so far, each with the time it came.
     pub(in crate::testbed) fn timed_calls(&self) -> Vec<(Instant, Call)> {
-        self.locked().clone()
+        self.calls
+            .locked()
+            .iter()
+            .map(|made| (made.at, made.call))
+            .collect()
+    }
+
+    /// The calls so far, each with which of the watched files ([`Self::watching`]) existed when it
+    /// was made.
+    pub(in crate::testbed) fn watched_calls(&self) -> Vec<(Call, Vec<bool>)> {
+        self.calls
+            .locked()
+            .iter()
+            .map(|made| (made.call, made.existing.clone()))
+            .collect()
     }
 
     /// Makes `call` when the future first runs, as a real port acts only then: of calls made
@@ -224,20 +268,26 @@ impl CallLog {
         async move { made.await.map(|()| value) }
     }
 
-    fn locked(&self) -> MutexGuard<'_, Vec<(Instant, Call)>> {
-        self.calls.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// How many times `call` was made.
     fn made(&self, call: Call) -> usize {
-        self.locked().iter().filter(|&&(_, c)| c == call).count()
+        self.calls
+            .locked()
+            .iter()
+            .filter(|made| made.call == call)
+            .count()
     }
 
-    /// Records `call` now; returns which occurrence of it this is.
+    /// Records `call` now, with the watched files that exist; returns which occurrence of it this
+    /// is.
     fn record(&self, call: Call) -> usize {
-        let mut calls = self.locked();
-        calls.push((Instant::now(), call));
-        calls.iter().filter(|&&(_, c)| c == call).count()
+        let existing = self.watched.iter().map(|file| file.exists()).collect();
+        let mut calls = self.calls.locked();
+        calls.push(Made {
+            at: Instant::now(),
+            call,
+            existing,
+        });
+        calls.iter().filter(|made| made.call == call).count()
     }
 
     /// What the rules make of the `nth` occurrence of `call`.

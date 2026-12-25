@@ -4,12 +4,11 @@
 //! Tests of the EUDs' announcements: the frame byte by byte, each turn, and the announcer over a
 //! fake on a paused clock.
 
-use std::sync::{Arc, Mutex, PoisonError};
-
 use skein_common::testing::node_id;
 use skein_sim_model::scenario::EudLink;
 
 use super::*;
+use crate::testbed::fakes::Transcript;
 
 fn eud(id: u8) -> EudVeth {
     EudVeth::new(node_id(id), EudLink::Attached)
@@ -86,7 +85,7 @@ struct Script {
 struct FakeAnnouncements {
     start: Instant,
     scripts: Vec<Script>,
-    calls: Arc<Mutex<Vec<Call>>>,
+    transcript: Transcript<Call>,
 }
 
 impl FakeAnnouncements {
@@ -94,7 +93,7 @@ impl FakeAnnouncements {
         Self {
             start,
             scripts,
-            calls: Arc::new(Mutex::new(Vec::new())),
+            transcript: Transcript::default(),
         }
     }
 
@@ -112,20 +111,6 @@ impl FakeAnnouncements {
             .find(|script| script.node == node)
             .expect("a script for every node")
     }
-
-    fn record(&self, call: Call) {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(call);
-    }
-
-    fn calls(&self) -> Vec<Call> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
 }
 
 impl Announcements for FakeAnnouncements {
@@ -134,7 +119,7 @@ impl Announcements for FakeAnnouncements {
         eud: EudVeth,
     ) -> impl Future<Output = Result<bool, AnnounceProblem>> + Send {
         let period = self.period();
-        self.record(Call::Holds(period, eud.node()));
+        self.transcript.record(Call::Holds(period, eud.node()));
         let script = self.script(eud.node());
         future::ready(if (script.fails)(period) {
             Err(AnnounceProblem::Open {
@@ -151,7 +136,7 @@ impl Announcements for FakeAnnouncements {
         eud: EudVeth,
     ) -> impl Future<Output = Result<Announced, PortError>> + Send {
         let period = self.period();
-        self.record(Call::Announce(period, eud.node()));
+        self.transcript.record(Call::Announce(period, eud.node()));
         future::ready(Ok(if (self.script(eud.node()).plugged)(period) {
             Announced::Sent
         } else {
@@ -178,7 +163,7 @@ async fn announced(scripts: Vec<Script>, periods: u32) -> Vec<Call> {
         never = announce(fake.clone(), euds, start) => match never {},
         () = tokio::time::sleep_until(end) => {}
     }
-    fake.calls()
+    fake.transcript.calls()
 }
 
 /// The periods in which `calls` announced node `id`'s EUD.
