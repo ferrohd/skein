@@ -179,7 +179,7 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S2.13b | The run's Markdown report (ADR-127, ADR-135): the verdicts, a plot of each assert over the run's time with its bounds and the events (plotters, SVG), what the run ran on (the flake revision from `nixos-version --json`, NixOS, the kernel, batman-adv and its `fast_repair`, one for every node), in the run's `report/`, which S2.17 copies to `sim/reports/<scenario>/<ts>/` | S2.13a | a run's report with its verdicts, plots and provenance; VM test `sim-traffic` |
 | S2.13c | Routing metrics for asserts (ADR-127, ADR-133): from `metrics/originators.csv` and `events.csv`, formation (T1), each route's switch after a cut, a degradation or a node's loss (T3, T12), route changes per minute (T15) and loops (T12); selectors `node` and `originator` | S2.13a | each metric on hand-made files; VM test `sim-routes` |
 | S2.13d | Link, channel and airtime-category metrics for asserts (ADR-133, ADR-134): peers, a band on a channel, its frequency and the Channel Move Time after a radar (T24), from `interfaces.csv`, `stations.csv` and `events.csv`; each band-second's frames and airtime of an airtime category, with batman-adv's fragments and the multicast copies in categories of their own (amending ADR-113; T25, T7, T11) | S2.13c | each metric on hand-made files; VM tests `sim-events` (radar), `sim-tls` (T25), `sim-airtime` (the categories) |
-| S2.14 | Scenario library v1: cold-start, chain-k (single vs dual band), grid-walk, partition-merge, node-churn, gray-zone, degraded-not-dead, dense-N, dfs-radar | S2.13a, S2.13c, S2.13d, S2.09b, S2.10b, S2.10c, S2.21, S2.22–S2.28 | each runs at 5 nodes |
+| S2.14 | Scenario library v1: cold-start, chain-k (single vs dual band), grid-walk, partition-merge, node-churn, gray-zone, degraded-not-dead, dense-N, dfs-radar | S2.13a, S2.13c, S2.13d, S2.09b, S2.10b, S2.10c, S2.21, S2.22–S2.28, S2.29–S2.61 | each runs at 5 nodes |
 | S2.15 | Scale & memory: lean node profile; target ≤ 12 GB at 20 nodes; local 50-node run documented; container boots at scale against the template's 1-minute start timeout (ADR-098) | S2.14 | memory report; 20 nodes fit CI runner |
 | S2.16 | Nightly workflow (20 nodes) + weekly "next kernel" build job | S2.15, S2.13b | nightly green; artefacts uploaded |
 | S2.17 | `nix run .#sim` UX + docs (`docs/sim.md`); close M1b | S2.16 | docs reviewed; 50-node local report attached |
@@ -194,6 +194,39 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S2.26 | Simulator: gossip counts as `gossip` in any envelope; amends ADR-113/134 (ADR-139) | S2.13d, #289 | new unit cases; `sim-airtime` green; `control_pct` unchanged on the same records |
 | S2.27 | skein-sim: a `broadcast` flow kind from EUDs, received per node; amends ADR-092/110/121 (ADR-140) | S2.10b | `cargo nextest` incl. `skein-sim check` refusals; VM `sim-multicast`: rows per sender and receiver, `delivered` assert holds |
 | S2.28 | Experiment `sim-bcast-restart`: a rebooted node's broadcasts vs its peers' seqno window and BLA (evidence for T36) | S2.09b | experiment builds and runs; `cycles.csv` one row per cycle; outcome table posted on the issue |
+| S2.29 | Small copies after ADR-138: the address length, sysfs wiphy path, 1448 and assert-name limit defined once; CCMP blocks with array patterns; the rate lists from `VariantArray` | — | one definition of each value; CCMP vector and TXTIME tests unchanged |
+| S2.30 | Shared test helpers in skein-common and skein-sim-model `test-util` (`node`, `secs`, `mac`, `image`, `Scenario::from_text`); `tempfile` in skein-common's tests | — | one definition of each helper; same test count |
+| S2.31 | skein-sim test scaffolding: one CLI runner for the integration tests, one session `drive`, every call recorder on `CallLog` | S2.30 | same test count; `cargo nextest run -p skein-sim` |
+| S2.32 | `hex` for every hex decoder (MAC, machine ID, temporal keys, tests); on skein-common's list (ADR-081) | — | MAC, machine-id, CCMP and genl tests unchanged; `crate-deps`, `workspace-deps`, `cargo deny` green |
+| S2.33 | Newtype macros `ranged!` and `word_name!` in skein-common; `NodeId`, `Channel24`/`Channel5` on `ranged!` | — | error texts unchanged; `cargo-doctest-codes` green |
+| S2.34 | skein-sim-model's newtypes on the macros: bounded integers, word-list names, `lerp` in `real!`, the second types; `Threshold` through `serde(try_from)` | S2.33 | scenario tests unchanged; `skein-sim check` output unchanged |
+| S2.35 | `getters!` for plain field getters (const, `#[must_use]`, docs); skein-common's getters on it | S2.33 | doc item list unchanged; no public API change |
+| S2.36 | skein-sim-model's and skein-sim's plain getters on `getters!` | S2.35 | doc item list unchanged |
+| S2.37 | skein-sim-model: each metric's facts in one table; the checks share the window, name and mobility helpers | S2.34 | problems in the same order and texts; `skein-sim check` output unchanged |
+| S2.38 | skein-sim-model verdicts: helpers written once; integer counts to `f64` exact to 2^53 (not capped at 2^32) | S2.37 | a count above 2^32 converts exactly; verdict tests and `assess` unchanged otherwise |
+| S2.39 | skein-sim CSV headers from the record structs (`columns::<T>()`), not the ten `*_COLUMNS` arrays | — | one golden header per file; a reordered field moves its header; VM `sim-traffic`, `sim-airtime` green |
+| S2.40 | skein-sim: one fixed-point decimal type for CSV values; `millis`/`micros`, `Rows` and `start` once | S2.39 | golden row bytes unchanged; VM `sim-traffic`, `sim-airtime` green |
+| S2.41 | skein-sim traffic: the schedule, send, receive and accept loops written once | — | traffic unit tests unchanged; VM `sim-traffic`, `sim-multicast`, `sim-tls` green |
+| S2.42 | `ErrorChain` in skein-common, one error-logging helper; `BandVerdict::label`; one run-ending type | — | `run.toml`, report and CLI texts unchanged |
+| S2.43 | `skein-sim check`'s printout into the library (`Display for Trajectory`); provenance facts as one table; event journal lines from their rows; one poisoned-lock helper | S2.42 | `check` printout unchanged; VM `sim-events` green |
+| S2.44 | skein-sim's file helpers once (non-empty dir, create-new, remove-if-there, list-or-empty, atomic replace, blocking) | — | output/container/netns/medium tests unchanged; VM `sim-testbed`, `wmediumd` green |
+| S2.45 | Generic netlink codec on netlink-packet-core (`DefaultNla`, `parse_*`); `Malformed` keeps its `DecodeError` | — | recorded-bytes tests unchanged; VM `sim-testbed`, `mesh-3` green |
+| S2.46 | Decide: tokio-util for task supervision and cancellation (ADR-157, provisional) | — | ADR merged with the recorder runtime's shape; 07 §6.2 lists tokio-util |
+| S2.47 | tokio-util: netlink connection tasks aborted on drop; `MediumWatch` on `CancellationToken` | S2.46 | an early error drops the connection task; VM `sim-testbed`, `sim-events`, `sim-power` green |
+| S2.48 | tokio-util: recorder supervision on `CancellationToken` and `JoinHandle`s; one `RecorderError<E>` | S2.47 | recorder behaviour tests (incl. #374); VM `sim-traffic`, `sim-airtime`, `sim-tls`, `mesh-3` green |
+| S2.49 | wmediumd's frame records, wserver's messages and the datagram and RTP headers as zerocopy structs, as ADR-138 does for Ethernet, IPv4 and UDP | — | record/datagram/wserver/multicast tests unchanged; layouts asserted; `header-numbers` green; VM `sim-airtime`, `wmediumd` green |
+| S2.50 | `derive_more` `Display` in skein-sim, if it passes ADR-081's cost test | S2.43 | adopted with the same texts, or closed with the vetting numbers |
+| S2.51 | `insta` snapshots for long rendered output (report, static mesh files, `check` printouts) | S2.31 | `nix flake check` fails on an edited snapshot; `reuse lint` green |
+| S2.52 | `rstest` for table tests: the `AGENTS.md` convention; skein-common's and skein-static-mesh's tables | S2.30 | every case kept as a named `#[case]`; `nix flake check` green |
+| S2.53 | `rstest`: skein-sim-model's table tests | S2.52, S2.38 | every case kept; `cargo nextest run -p skein-sim-model` |
+| S2.54 | `rstest`: skein-sim airtime's table tests | S2.53, S2.49 | every case kept |
+| S2.55 | `rstest`: skein-sim's other table tests | S2.54, S2.48 | every case kept; `nix flake check` green |
+| S2.56 | Decide: frequencies, signal levels and rates in the simulator's records as unit types | S2.40 | decision; CSV bytes unchanged; VM `mesh-3`, `sim-airtime` green |
+| S2.57 | Decide: `events.csv` written without its writer thread (ADR-108 item 7, ADR-111 item 8) | S2.48 | decision with tick-jitter numbers; `events.csv` bytes unchanged; VM `sim-events` green |
+| S2.58 | Decide: `config/files.rs` lists the seven service sections once and merges without a field-by-field copy | — | decision; config tests unchanged |
+| S2.59 | Decide: `Mesh24Plan`/`Mesh5Plan` as one generic plan | S2.35 | decision; verdict table and `compile_fail` doc test hold; VM `mesh-3` green |
+| S2.60 | Decide: the profile's band types share their limits and DFS (risk:high) | S2.59 | decision; regulatory, profile and TX power tests unchanged |
+| S2.61 | Decide: one set of transport failure labels for TCP flows and TLS sessions | S2.41 | decision; stream/session CSV texts unchanged; VM `sim-traffic`, `sim-tls` green |
 
 ### S3 — Networking core: `skein-radiod` (`M1c`)
 | ID | Title | Dep | Acceptance |
@@ -349,7 +382,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | A6.01 | (optional, owner-triggered) Phones in the sim: host USB-C Ethernet adapter bridged into a sim node's EUD namespace; ATAK/iTAK smoke test | A5.01 | manual checklist |
 | A7.01 | Sim acceptance: AT-v1 software steps runnable in sim (PLI, GeoChat, PTT incl. Mumble, video auto entry, failover, gateway, update/rollback in VM); tag `v0.2.0-simapps` | A5.01 | report + owner sign-off |
 
-Totals: S0 12 · S1 23 · S2 39 · S3 32 · S4 11 · S5 6 · S6 10 · S7 10 · S8 10 · S9 6 · S10 4 · A 28 = **191 issues** (S1.04, S1.20, S2.05, S2.06, S2.09 and S2.12 split into a/b, S2.02 and S2.10 into a/b/c, S2.13 into a/b/c/d; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S2.21 from ADR-109; S3.01b from ADR-086; S2.22–S2.28, S3.06b–S3.13c, S6.02b–S6.07, S9.02b and A1.03b–A1.03e from the 2026-12 network review)
+Totals: S0 12 · S1 23 · S2 72 · S3 32 · S4 11 · S5 6 · S6 10 · S7 10 · S8 10 · S9 6 · S10 4 · A 28 = **224 issues** (S1.04, S1.20, S2.05, S2.06, S2.09 and S2.12 split into a/b, S2.02 and S2.10 into a/b/c, S2.13 into a/b/c/d; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S2.21 from ADR-109; S3.01b from ADR-086; S2.22–S2.28, S3.06b–S3.13c, S6.02b–S6.07, S9.02b and A1.03b–A1.03e from the 2026-12 network review; S2.29–S2.61 from the 2026-12 Rust review)
 (agents may split larger ones; expect ~150–200 after splitting).
 
 ---
