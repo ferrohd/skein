@@ -15,6 +15,7 @@
 //! logs.
 
 use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use skein_sim_model::scenario::{Run, Scenario};
@@ -99,12 +100,9 @@ pub(super) fn walker(id: u8) -> String {
     )
 }
 
-/// An event log whose rows go nowhere, for a run that does not look at them; its reader runs until
-/// the log is closed.
+/// An event log on `/dev/null`, for a run that does not look at its rows.
 pub(super) fn event_log() -> EventLog {
-    let (log, mut rows) = EventLog::channel();
-    tokio::spawn(async move { while rows.recv().await.is_some() {} });
-    log
+    EventLog::on_device(Path::new("/dev/null"))
 }
 
 /// Log lines, written by the subscriber of [`logged`].

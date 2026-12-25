@@ -3,6 +3,7 @@
 
 //! Tests of `events.csv`.
 
+use std::collections::BTreeSet;
 use std::fs;
 
 use skein_common::testing::{ms, node_id, secs};
@@ -24,8 +25,8 @@ fn actions(events: &str) -> Vec<Action> {
     run.events().iter().map(|event| event.action).collect()
 }
 
-#[tokio::test]
-async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
+#[test]
+fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("events.csv");
     let mut log = EventLog::start(&path).expect("started");
@@ -45,23 +46,14 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
         on: Some(ms(12_005)),
     };
     log.record(EventRow::of(reboot, ms(5_000), ms(3), power))
-        .await
         .expect("recorded");
-    // Written out while the log is open: the writer flushes each row it is asked to.
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while read().lines().count() < 2 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the row is written out"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    // In the file once `record` returns, while the log is open.
     assert_eq!(
         read().lines().last(),
         Some("5.000000,reboot,4,,,3,7012,8.000123,12.005000,,")
     );
     let cut = EventRow::of(cut, ms(6_000), Duration::ZERO, Detail::Medium { links: 4 });
-    log.record(cut).await.expect("recorded");
+    log.record(cut).expect("recorded");
     log.record(EventRow::jam_end(
         ms(9_000),
         node_id(1),
@@ -69,12 +61,10 @@ async fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
         ms(1),
         2,
     ))
-    .await
     .expect("recorded");
     log.record(EventRow::of(jam, ms(7_000), Duration::ZERO, Detail::Plain))
-        .await
         .expect("recorded");
-    log.close().await.expect("closed");
+    log.close().expect("closed");
     assert_eq!(
         read(),
         "t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note\n\
@@ -165,8 +155,30 @@ fn an_events_file_that_is_not_what_the_log_writes_is_refused() {
     }
 }
 
-#[tokio::test]
-async fn each_detail_fills_its_columns_and_leaves_the_others_empty() {
+#[test]
+fn a_run_killed_after_its_first_event_leaves_its_row_in_the_file() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("events.csv");
+    let mut log = EventLog::start(&path).expect("started");
+    let [radar] = actions("[[events]]\nat_s = 3\nkind = \"radar\"\nnode = 4\n")[..] else {
+        panic!("one event");
+    };
+    log.record(EventRow::of(radar, secs(3.0), ms(2), Detail::Plain))
+        .expect("recorded");
+    // Killed: nothing of the log's runs after `record`, not even its writer's drop, which would
+    // write out what it held. What the kernel took from a write survives the process.
+    std::mem::forget(log);
+    assert_eq!(
+        fs::read_to_string(&path).expect("the file"),
+        format!(
+            "{}\n3.000000,radar,4,,mesh5,2,,,,,\n",
+            header::<EventRecord<String>>()
+        )
+    );
+}
+
+#[test]
+fn each_detail_fills_its_columns_and_leaves_the_others_empty() {
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("events.csv");
     let mut log = EventLog::start(&path).expect("started");
@@ -202,9 +214,9 @@ async fn each_detail_fills_its_columns_and_leaves_the_others_empty() {
         ),
         EventRow::of(uplink, secs(3.0), Duration::ZERO, Detail::Placeholder),
     ] {
-        log.record(row).await.expect("recorded");
+        log.record(row).expect("recorded");
     }
-    log.close().await.expect("closed");
+    log.close().expect("closed");
     assert_eq!(
         fs::read_to_string(&path).expect("the file"),
         format!(
@@ -214,6 +226,81 @@ async fn each_detail_fills_its_columns_and_leaves_the_others_empty() {
              3.000000,uplink_down,4,,,0,,,,,placeholder\n",
             header::<EventRecord<String>>()
         )
+    );
+}
+
+#[test]
+fn the_tests_reader_rebuilds_every_kind_of_row_from_its_columns() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("events.csv");
+    let mut log = EventLog::start(&path).expect("started");
+    // Node 4 with an EUD and a gateway, for their events.
+    let [eud, degrade, cut, jam, uplink, radar, reboot, crash, up] = actions(
+        "eud = { attached = true }\n[nodes.settings]\ngateway.uplink_enabled = true\n\
+         [[events]]\nat_s = 1\nkind = \"eud_detach\"\nnode = 4\n\
+         [[events]]\nat_s = 2\nkind = \"link_degrade\"\nnodes = [1, 4]\nband = \"mesh24\"\n\
+         attenuation_db = 6\n\
+         [[events]]\nat_s = 2.5\nkind = \"link_cut\"\nnodes = [4, 1]\n\
+         [[events]]\nat_s = 3\nkind = \"jam_band\"\nnode = 1\nband = \"mesh24\"\n\
+         interference_dbm = -80\nduration_s = 2\n\
+         [[events]]\nat_s = 6\nkind = \"uplink_down\"\nnode = 4\n\
+         [[events]]\nat_s = 7\nkind = \"radar\"\nnode = 4\n\
+         [[events]]\nat_s = 8\nkind = \"reboot\"\nnode = 1\n\
+         [[events]]\nat_s = 20\nkind = \"crash\"\nnode = 4\n\
+         [[events]]\nat_s = 30\nkind = \"node_up\"\nnode = 4\n",
+    )[..] else {
+        panic!("nine events");
+    };
+    let power = |took, off: Option<u64>, on: Option<u64>| Detail::Power {
+        took: ms(took),
+        off: off.map(Duration::from_micros),
+        on: on.map(Duration::from_micros),
+    };
+    let rows = [
+        EventRow::of(eud, ms(1_000), Duration::ZERO, Detail::Plain),
+        EventRow::of(degrade, ms(2_000), ms(1), Detail::Medium { links: 2 }),
+        EventRow::of(cut, ms(2_500), Duration::ZERO, Detail::Medium { links: 4 }),
+        EventRow::of(jam, ms(3_000), Duration::ZERO, Detail::Medium { links: 0 }),
+        EventRow::jam_end(ms(5_000), node_id(1), Band::Mesh24, ms(2), 1),
+        EventRow::of(uplink, ms(6_000), Duration::ZERO, Detail::Placeholder),
+        EventRow::of(radar, ms(7_000), ms(6_000), Detail::Plain),
+        EventRow::of(
+            reboot,
+            ms(8_000),
+            Duration::ZERO,
+            power(7_012, Some(11_000_123), Some(15_012_000)),
+        ),
+        EventRow::of(
+            crash,
+            ms(20_000),
+            ms(3),
+            power(2_500, Some(20_003_001), None),
+        ),
+        EventRow::of(
+            up,
+            ms(30_000),
+            Duration::ZERO,
+            power(4_000, None, Some(34_000_456)),
+        ),
+    ];
+    for row in rows {
+        log.record(row).expect("recorded");
+    }
+    assert_eq!(read_rows(&path), rows);
+    // A new kind of row fails to compile here, until it is in the table.
+    let kinds: BTreeSet<&str> = rows
+        .iter()
+        .map(|row| match row.detail {
+            Detail::Plain => "plain",
+            Detail::Medium { .. } => "medium",
+            Detail::JamEnd { .. } => "jam end",
+            Detail::Placeholder => "placeholder",
+            Detail::Power { .. } => "power",
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        BTreeSet::from(["plain", "medium", "jam end", "placeholder", "power"])
     );
 }
 

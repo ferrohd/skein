@@ -456,7 +456,6 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
         let late_ms = late.as_millis();
         info!(t_s, late_ms, kind = %EventKind::JamBand, %node, %band, links, "jammer ends");
         self.record(EventRow::jam_end(at, node, band, late, links))
-            .await
     }
 
     /// Does `event`, which takes no turn on a node, at the run's time `now`.
@@ -499,12 +498,11 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
             Action::Power { .. } | Action::Radar { .. } => return Ok(()),
         };
         self.record(EventRow::of(event.action, event.at, late, detail))
-            .await
     }
 
-    /// Writes `row` into the run's `events.csv`.
-    async fn record(&mut self, row: EventRow) -> Result<(), PlayError> {
-        self.log.record(row).await.map_err(PlayError::EventLog)
+    /// Writes `row` into the run's `events.csv`, out before the play goes on.
+    fn record(&mut self, row: EventRow) -> Result<(), PlayError> {
+        self.log.record(row).map_err(PlayError::EventLog)
     }
 
     /// The end of `node`'s work: its turn goes on, or the work's failure ends the play.
@@ -544,8 +542,7 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
                 continue;
             };
             let Some((&step, rest)) = underway.steps.split_first() else {
-                let span = underway.span.clone();
-                self.log_done(&underway).instrument(span).await?;
+                underway.span.in_scope(|| self.log_done(&underway))?;
                 continue;
             };
             underway.steps = rest;
@@ -610,7 +607,7 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
     }
 
     /// Logs an event that took its turn, once done, and writes its row.
-    async fn log_done(&mut self, underway: &Underway) -> Result<(), PlayError> {
+    fn log_done(&mut self, underway: &Underway) -> Result<(), PlayError> {
         let event = underway.event;
         let t_s = event.at.as_secs_f64();
         let late = underway.began.saturating_sub(event.at);
@@ -640,7 +637,6 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
             }
         };
         self.record(EventRow::of(event.action, event.at, late, detail))
-            .await
     }
 
     /// Sets the links that changed by `now`, the run's time the set is made at (ADR-124); returns
