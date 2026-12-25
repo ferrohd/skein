@@ -40,6 +40,7 @@ mod recorder;
 pub mod session;
 mod systemd;
 mod traffic;
+mod wire;
 mod wmediumd;
 mod wserver;
 

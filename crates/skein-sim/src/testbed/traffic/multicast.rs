@@ -25,6 +25,8 @@ use std::time::Duration;
 
 use skein_common::identity::NodeId;
 
+use crate::testbed::wire;
+
 /// ATAK's SA group and port (04 §9).
 pub(super) const SA_GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(239, 2, 3, 1), 6969);
 /// ATAK's `GeoChat` group and port (04 §9).
@@ -82,16 +84,6 @@ const SR_LENGTH: u8 = 6;
 const CS6: u8 = 48;
 /// The DSCP's place in the TOS byte (RFC 2474 §3).
 const DSCP_SHIFT: u8 = 2;
-/// IPv4's version (RFC 791).
-const IPV4_VERSION: u8 = 4;
-/// The shortest IPv4 header, in 32-bit words (RFC 791).
-const IPV4_MIN_WORDS: u8 = 5;
-/// UDP's protocol number.
-const UDP: u8 = 17;
-/// The fragment offset's bits and the More Fragments flag, in an IPv4 header's bytes 6 and 7.
-const FRAGMENT: u16 = 0x3fff;
-/// A UDP header (RFC 768).
-const UDP_HEADER: usize = 8;
 
 /// The RTP and RTCP groups and ports of talkgroup `number` (1–16, 04 §9).
 pub(super) fn talkgroup(number: u8) -> (SocketAddrV4, SocketAddrV4) {
@@ -134,46 +126,15 @@ pub(crate) enum Membership {
 
 /// Where the payload of the UDP datagram to `group` is in `packet`, an IPv4 packet whose source is
 /// not `own`, and its source. `None` for anything else: another protocol or destination, a
-/// fragment, a packet shorter than its headers say, or the reader's own.
+/// fragment, a packet shorter than its headers say, or the reader's own ([`wire::udp_datagram`]).
 pub(super) fn udp_to(
     packet: &[u8],
     group: SocketAddrV4,
     own: Ipv4Addr,
 ) -> Option<(Ipv4Addr, Range<usize>)> {
-    let field =
-        |at: usize| -> Option<[u8; 4]> { packet.get(at..at.checked_add(4)?)?.try_into().ok() };
-    let [version_words, _, total_high, total_low] = field(0)?;
-    let [_, _, flags_high, flags_low] = field(4)?;
-    let [_, protocol, _, _] = field(8)?;
-    let source = Ipv4Addr::from(field(12)?);
-    let destination = Ipv4Addr::from(field(16)?);
-    let words = version_words & 0x0f;
-    let header = usize::from(words).checked_mul(4)?;
-    let total = usize::from(u16::from_be_bytes([total_high, total_low]));
-    if version_words >> 4 != IPV4_VERSION
-        || words < IPV4_MIN_WORDS
-        || protocol != UDP
-        || u16::from_be_bytes([flags_high, flags_low]) & FRAGMENT != 0
-        || destination != *group.ip()
-        || source == own
-    {
-        return None;
-    }
-    let udp = packet.get(header..total)?;
-    let &[_, _, port_high, port_low, length_high, length_low, ..] = udp else {
-        return None;
-    };
-    let length = usize::from(u16::from_be_bytes([length_high, length_low]));
-    if u16::from_be_bytes([port_high, port_low]) != group.port()
-        || length < UDP_HEADER
-        || length > udp.len()
-    {
-        return None;
-    }
-    Some((
-        source,
-        header.checked_add(UDP_HEADER)?..header.checked_add(length)?,
-    ))
+    let datagram = wire::udp_datagram(packet)?;
+    (datagram.destination == group && datagram.source != own)
+        .then_some((datagram.source, datagram.payload))
 }
 
 /// Where a talkspurt is.

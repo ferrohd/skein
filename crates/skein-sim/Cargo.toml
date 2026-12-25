@@ -62,6 +62,7 @@ tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
 wl-nl80211.workspace = true
 zbus.workspace = true
 zeroize.workspace = true
+zerocopy.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

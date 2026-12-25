@@ -4,35 +4,34 @@
 //! What a data frame carries (ADR-113), from the first bytes of its body, layer by layer:
 //! - in its plaintext ([`super::ccmp`] decrypts it): the Mesh Control field (9.2.4.7.3), LLC/SNAP
 //!   and the `EtherType`, batman-adv's for its packets (`batadv_packet.h`);
-//! - in batman-adv's packet, the Ethernet frame it carries, as far as the gossip's UDP port.
+//! - in batman-adv's packet, the Ethernet frame it carries, as far as the gossip's UDP port, which
+//!   [`wire::udp_destination`] reads (ADR-138).
 //!
-//! The numbers from C headers, batman-adv's and the kernel's `if_ether.h` and `in.h`, are each a
-//! constant whose doc comment starts with its C name, or, for the sizes of batman-adv's packet
-//! headers and the offsets in them, with its `sizeof` or `offsetof`, asserted against the pinned
-//! headers by `checks.header-numbers`.
+//! The numbers from C headers, batman-adv's and the kernel's `if_ether.h`, are each a constant
+//! whose doc comment starts with its C name, or, for the sizes of batman-adv's packet headers and
+//! the offsets in them, with its `sizeof` or `offsetof`, asserted against the pinned headers by
+//! `checks.header-numbers`.
 //!
 //! Its 802.11 header is [`super::frame`]'s. A frame whose plaintext does not start with Mesh
 //! Control and LLC/SNAP was decrypted with the wrong key: 48 bits of LLC/SNAP make the check.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 
 use skein_common::identity::MacAddress;
 use thiserror::Error;
 
 use super::frame::{Category, Mesh, Msdus};
+use crate::testbed::wire::{self, ETH_ALEN};
 
-/// A MAC address (bytes).
-const ADDRESS: usize = 6;
 /// An A-MSDU subframe's header (9.3.2.2.2): DA, SA and Length.
 const SUBFRAME_HEADER: usize = 14;
 /// The Mesh Control field (9.2.4.7.3): Mesh Flags, Mesh TTL, Mesh Sequence Number, then the
-/// addresses its Address Extension Mode says: 0, 1 or 2.
+/// addresses its Address Extension Mode says: 0, 1 or 2, each of [`ETH_ALEN`] bytes.
 const MESH_CONTROL: usize = 6;
 const ADDRESS_EXTENSION: u8 = 0b11;
 const MESH_FLAGS_RESERVED: u8 = !ADDRESS_EXTENSION;
 /// LLC/SNAP of an `EtherType` (RFC 1042): AA-AA-03 and OUI 00-00-00.
 const SNAP: [u8; 6] = [0xaa, 0xaa, 0x03, 0, 0, 0];
-const ETHERTYPE: usize = 2;
 /// `ETH_P_BATMAN`: batman-adv's `EtherType`.
 const BATMAN: u16 = 0x4305;
 // batman-adv's packet types and the bytes before the Ethernet frame each carries
@@ -68,24 +67,12 @@ const UNICAST_4ADDR_SUBTYPE: usize = 16;
 const UNICAST_4ADDR_HEADER: usize = 18;
 /// `BATADV_P_DATA`: the 4-address packet's subtype of user data.
 const P_DATA: u8 = 0x01;
-/// An Ethernet header: destination, source and `EtherType`; a VLAN tag adds 4 bytes.
-const ETHERNET_HEADER: usize = 14;
-/// `ETH_P_8021Q`: an 802.1Q VLAN tag's `EtherType`.
-const VLAN: u16 = 0x8100;
-const VLAN_TAG: usize = 4;
-/// `ETH_P_IP`: IPv4's `EtherType`.
-const IPV4: u16 = 0x0800;
-/// IPv4 (RFC 791): its version and header length, the protocol at byte 9, the destination at 16.
-const IPV4_PROTOCOL: usize = 9;
-const IPV4_DESTINATION: usize = 16;
-/// `IPPROTO_UDP`: UDP's IPv4 protocol number.
-const UDP: u8 = 17;
-/// The UDP destination port, after the source port.
-const UDP_DESTINATION: std::ops::Range<usize> = 2..4;
 /// The gossip's group (04 §9, §14).
 pub(crate) const GOSSIP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 73, 0, 1);
 /// The gossip's UDP port (04 §9, §14).
 pub(crate) const GOSSIP_PORT: u16 = 7373;
+/// Where the gossip goes: its group and port.
+const GOSSIP: SocketAddrV4 = SocketAddrV4::new(GOSSIP_GROUP, GOSSIP_PORT);
 
 /// What a frame's plaintext carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +138,7 @@ pub(crate) fn parse(plain: &[u8], msdus: Msdus, mesh: Mesh) -> Result<Payload, N
         }
         at = at
             .saturating_add(MESH_CONTROL)
-            .saturating_add(ADDRESS.saturating_mul(usize::from(extension)));
+            .saturating_add(ETH_ALEN.saturating_mul(usize::from(extension)));
     }
     let snap = plain.get(at..).ok_or(NotPlaintext)?;
     let Some((&[aa, aa_, ui, oui0, oui1, oui2, high, low], packet)) = snap.split_first_chunk::<8>()
@@ -194,56 +181,18 @@ fn batman(packet: &[u8]) -> Packet {
 
 /// The Ethernet frame whose first bytes are `frame`.
 fn inner(frame: &[u8]) -> Inner {
-    let Some((&destination, _)) = frame.split_first_chunk::<ADDRESS>() else {
+    let Some((&destination, _)) = frame.split_first_chunk::<ETH_ALEN>() else {
         return Inner::Unseen;
     };
     if !MacAddress::new(destination).is_multicast() {
         return Inner::Individual;
     }
-    if is_gossip(frame) {
+    // IPv4 UDP to the gossip's group and port, as far as the frame's first bytes show.
+    if wire::udp_destination(frame) == Some(GOSSIP) {
         Inner::Gossip
     } else {
         Inner::Group
     }
-}
-
-/// Whether `frame` is IPv4 UDP to the gossip's group and port, as far as its first bytes show.
-fn is_gossip(frame: &[u8]) -> bool {
-    let ethertype = |at: usize| {
-        frame
-            .get(at..at.saturating_add(ETHERTYPE))
-            .and_then(|bytes| bytes.first_chunk::<2>())
-            .map(|&bytes| u16::from_be_bytes(bytes))
-    };
-    let mut at = ETHERNET_HEADER.saturating_sub(ETHERTYPE);
-    if ethertype(at) == Some(VLAN) {
-        at = at.saturating_add(VLAN_TAG);
-    }
-    if ethertype(at) != Some(IPV4) {
-        return false;
-    }
-    let Some(ip) = frame.get(at.saturating_add(ETHERTYPE)..) else {
-        return false;
-    };
-    let Some(&version_length) = ip.first() else {
-        return false;
-    };
-    let header = usize::from(version_length & 0x0f).saturating_mul(4);
-    let destination = ip
-        .get(IPV4_DESTINATION..IPV4_DESTINATION.saturating_add(4))
-        .and_then(|bytes| bytes.first_chunk::<4>())
-        .map(|&octets| Ipv4Addr::from(octets));
-    let port = ip
-        .get(
-            header.saturating_add(UDP_DESTINATION.start)
-                ..header.saturating_add(UDP_DESTINATION.end),
-        )
-        .and_then(|bytes| bytes.first_chunk::<2>())
-        .map(|&bytes| u16::from_be_bytes(bytes));
-    version_length >> 4 == 4
-        && ip.get(IPV4_PROTOCOL) == Some(&UDP)
-        && destination == Some(GOSSIP_GROUP)
-        && port == Some(GOSSIP_PORT)
 }
 
 /// The category of a data frame to `receiver` that carries `payload`.

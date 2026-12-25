@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::convert::Infallible;
 use std::future::{self, Future};
+use std::mem::{offset_of, size_of};
 use std::net::Ipv4Addr;
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
@@ -42,6 +43,8 @@ use skein_common::identity::{MacAddress, NodeId};
 use thiserror::Error;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{debug, info};
+use zerocopy::byteorder::network_endian::U16;
+use zerocopy::{Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::events::PlayError;
 use super::metrics::{NetnsState, NetnsStates, NodeStates as _, ScrapeError};
@@ -49,6 +52,7 @@ use super::netns::{Entrance, in_netns};
 use super::plan::{EudVeth, Netns, eud_address};
 use super::ports::{Announced, Announcements, PortError};
 use super::recorder::{ByKind, Counted, Recorder, Recording};
+use super::wire::{ETH_ALEN, Ethernet, IN_ADDR, IPV4};
 
 /// How often an EUD announces itself until it has been heard: batman-adv's `orig_interval`
 /// (1000 ms, 04 §5). A client the TT learns goes out in its node's next OGM, so announcing more
@@ -58,25 +62,56 @@ pub(crate) const PERIOD: Duration = Duration::from_millis(1000);
 /// The problems are logged once a minute (ADR-111 item 7): every 60 periods of [`PERIOD`].
 const PROBLEMS_LOGGED_EVERY: u32 = 60;
 
-/// `ETH_ALEN` (`include/uapi/linux/if_ether.h`): an Ethernet address's bytes, ARP's hardware
-/// address length for it.
-const ETH_ALEN: u8 = 6;
 /// `ETH_P_ARP` (`include/uapi/linux/if_ether.h`): ARP's `EtherType`.
 const ARP: u16 = 0x0806;
-/// `ETH_P_IP` (`include/uapi/linux/if_ether.h`): IPv4's `EtherType`, ARP's protocol type for it.
-const IPV4: u16 = 0x0800;
 /// `ARPHRD_ETHER` (`include/uapi/linux/if_arp.h`): ARP's hardware type of Ethernet.
 const ARPHRD_ETHER: u16 = 1;
 /// `ARPOP_REPLY` (`include/uapi/linux/if_arp.h`).
 const ARPOP_REPLY: u16 = 2;
-/// An IPv4 address's bytes, ARP's protocol address length for it (RFC 826).
-const IPV4_LEN: u8 = 4;
-/// Ethernet's broadcast address, of a MAC's 6 bytes.
-const BROADCAST: [u8; 6] = [0xff; 6];
+/// `ETH_ALEN` (`include/uapi/linux/if_ether.h`): ARP's hardware address length of Ethernet, a
+/// MAC's bytes.
+const HARDWARE_LEN: u8 = 6;
+/// ARP's protocol address length of IPv4, an address's bytes (RFC 826).
+const PROTOCOL_LEN: u8 = 4;
+/// `sizeof(struct arphdr)` (`include/uapi/linux/if_arp.h`): ARP's types, lengths and operation,
+/// before its addresses.
+const ARP_HEADER: usize = 8;
+/// Ethernet's broadcast address.
+const BROADCAST: [u8; ETH_ALEN] = [0xff; ETH_ALEN];
+
+/// ARP of IPv4 over Ethernet (RFC 826): `struct arphdr`, then the sender's and the target's
+/// addresses.
+#[derive(Debug, IntoBytes, KnownLayout, Immutable, Unaligned)]
+#[repr(C)]
+struct Arp {
+    hardware: U16,
+    protocol: U16,
+    hardware_len: u8,
+    protocol_len: u8,
+    operation: U16,
+    sender_mac: [u8; ETH_ALEN],
+    sender_ip: [u8; IN_ADDR],
+    target_mac: [u8; ETH_ALEN],
+    target_ip: [u8; IN_ADDR],
+}
+
+/// An announcement: its Ethernet header, then ARP.
+#[derive(Debug, IntoBytes, KnownLayout, Immutable, Unaligned)]
+#[repr(C)]
+struct Announcement {
+    ethernet: Ethernet,
+    arp: Arp,
+}
 
 /// An announcement's bytes: an Ethernet header (14) and an ARP packet of IPv4 over Ethernet (28,
 /// RFC 826).
 pub(crate) const ANNOUNCEMENT_LEN: usize = 42;
+
+// ARP's addresses come after `struct arphdr`, and the whole is an announcement's bytes.
+const _: () = {
+    assert!(offset_of!(Arp, sender_mac) == ARP_HEADER);
+    assert!(size_of::<Announcement>() == ANNOUNCEMENT_LEN);
+};
 
 /// The gratuitous ARP reply by which the EUD at `mac` and `ip` announces itself (RFC 5944 §4.6):
 /// to Ethernet's broadcast address, its sender and its target both `mac` and `ip`.
@@ -84,22 +119,22 @@ pub(crate) const ANNOUNCEMENT_LEN: usize = 42;
 pub(crate) fn announcement(mac: MacAddress, ip: Ipv4Addr) -> Vec<u8> {
     let mac = mac.octets();
     let ip = ip.octets();
-    let mut frame = Vec::with_capacity(ANNOUNCEMENT_LEN);
-    // Ethernet: destination, source, `EtherType`.
-    frame.extend_from_slice(&BROADCAST);
-    frame.extend_from_slice(&mac);
-    frame.extend_from_slice(&ARP.to_be_bytes());
-    // ARP (RFC 826): hardware and protocol types and lengths, the operation, then the sender's
-    // and the target's addresses.
-    frame.extend_from_slice(&ARPHRD_ETHER.to_be_bytes());
-    frame.extend_from_slice(&IPV4.to_be_bytes());
-    frame.extend_from_slice(&[ETH_ALEN, IPV4_LEN]);
-    frame.extend_from_slice(&ARPOP_REPLY.to_be_bytes());
-    for _sender_then_target in 0..2 {
-        frame.extend_from_slice(&mac);
-        frame.extend_from_slice(&ip);
+    Announcement {
+        ethernet: Ethernet::new(BROADCAST, mac, ARP),
+        arp: Arp {
+            hardware: U16::new(ARPHRD_ETHER),
+            protocol: U16::new(IPV4),
+            hardware_len: HARDWARE_LEN,
+            protocol_len: PROTOCOL_LEN,
+            operation: U16::new(ARPOP_REPLY),
+            sender_mac: mac,
+            sender_ip: ip,
+            target_mac: mac,
+            target_ip: ip,
+        },
     }
-    frame
+    .as_bytes()
+    .to_vec()
 }
 
 /// Whether an EUD has been heard.

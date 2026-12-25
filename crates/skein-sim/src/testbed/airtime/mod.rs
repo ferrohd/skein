@@ -74,7 +74,7 @@ mod rows;
 
 pub(crate) use rows::{read_airtime, read_channel};
 #[cfg(test)]
-mod testing;
+pub(in crate::testbed) mod testing;
 
 /// Where simhost's wmediumd sends its frame records (`-f`, `nix/modules/simhost.nix`).
 pub(crate) const WMEDIUMD_FRAMES: &str = "/run/wmediumd/frames.sock";
