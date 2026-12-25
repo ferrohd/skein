@@ -25,7 +25,7 @@ import re
 import runpy
 import shlex
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 node_state = runpy.run_path(params["node_state"])
 
@@ -35,6 +35,19 @@ FSYNC_LOAD = False
 LOAD = (
     "PATH=/run/current-system/sw/bin; "
     "while true; do dd if=/dev/zero of=/var/tmp/load bs=1M count=64 conv=fsync status=none; done"
+)
+# PROBE (#539, throwaway): skein-sim under strace (its close(2)s, timed), and its main thread's kernel stack sampled
+# every 10 ms whenever it is not idle in epoll_wait.
+PROBE_STRACE = True
+STRACE = "strace -f --seccomp-bpf -T -tt -e trace=close -o /var/tmp/strace.txt "
+# No fork per sample: bash's mapfile reads the stack, and a read that times out on an empty pipe sleeps.
+SAMPLER = (
+    "PATH=/run/current-system/sw/bin; exec 9<> <(:); p=; "
+    "while true; do "
+    '[ -z "$p" ] && p=$(pidof skein-sim); '
+    'if [ -n "$p" ] && mapfile -t lines < /proc/$p/stack 2>/dev/null; then s="${lines[*]}"; '
+    'case "$s" in *ep_poll*|"") ;; *) echo "$EPOCHREALTIME $s" ;; esac; fi; '
+    "read -t 0.01 -u 9; done > /var/tmp/stacks"
 )
 RUNS = "/var/lib/skein-sim/runs/sim-power"
 NODES = (1, 4, 7)
@@ -154,6 +167,11 @@ def rows(path: str) -> list[dict[str, str]]:
     return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
 
 
+def utc(at: float) -> str:
+    """PROBE (#539): a Unix time as the journal's UTC time of day."""
+    return datetime.fromtimestamp(at, tz=UTC).strftime("%H:%M:%S.%f")
+
+
 def run_seconds(line: str, field: str) -> float:
     """A field of skein-sim's log line in seconds of the run."""
     match = re.search(rf"\b{field}=([0-9.]+)", line)
@@ -166,7 +184,9 @@ if FSYNC_LOAD:
     machine.succeed(f"systemd-run --unit=fsync-load /run/current-system/sw/bin/sh -c {shlex.quote(LOAD)}")
 
 with subtest("a run with power events starts, and each node reaches its neighbours"):
-    machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
+    machine.succeed(f"systemd-run --unit=stack-sampler /run/current-system/sw/bin/bash -c {shlex.quote(SAMPLER)}")
+    traced = STRACE if PROBE_STRACE else ""
+    machine.succeed(f"systemd-run --unit={UNIT} {traced}skein-sim run {params['scenario']}")
     machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))
     wait_for(lambda: reaches(1, 4) and reaches(4, 7), timeout=timedelta(seconds=55))
     radios_of_7 = wiphys(7)
@@ -263,6 +283,27 @@ with subtest("stopping the run removes the testbed"):
     )
     machine.log("PROBE\n" + probe)
     machine.log("PROBE dmesg\n" + machine.succeed("dmesg | grep -iE 'unregister|waiting|hwsim|hung|rcu' || true"))
+    if PROBE_STRACE:
+        slow = "awk '{ d = $NF; gsub(/[<>]/, \"\", d); if (d + 0 >= 0.005) print }' /var/tmp/strace.txt"
+        machine.log("PROBE strace: close(2)s of 5 ms or more\n" + machine.succeed(slow))
+        machine.log("PROBE strace lines: " + machine.succeed("wc -l < /var/tmp/strace.txt"))
+    machine.succeed("systemctl stop stack-sampler")
+    # Consecutive samples with the same stack, as one range: from, to, samples, the stack (innermost first).
+    ranges: list[tuple[float, float, int, str]] = []
+    for sample in machine.succeed("cat /var/tmp/stacks").splitlines():
+        at, _, stack = sample.partition(" ")
+        frames = re.sub(r"\+0x[0-9a-f]+/0x[0-9a-f]+", "", stack).replace("[<0>] ", "").split()
+        text = " < ".join(frames)
+        when = float(at)
+        if ranges and ranges[-1][3] == text and when - ranges[-1][1] < 0.1:
+            first, _, count, _ = ranges[-1]
+            ranges[-1] = (first, when, count + 1, text)
+        else:
+            ranges.append((when, when, 1, text))
+    machine.log(
+        "PROBE stacks of skein-sim's main thread, not in epoll_wait\n"
+        + "\n".join(f"{utc(first)}..{utc(last)} n={count} {text}" for first, last, count, text in ranges)
+    )
     journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
     assert "stopped; testbed removed" in journal, journal
     assert machine.succeed("ls /run/netns 2>/dev/null || true").split() == []

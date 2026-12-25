@@ -62,6 +62,8 @@ pkgs.testers.runNixOSTest {
       package = skeinSim;
       inherit nodeSystem;
     };
+    # PROBE (#539, throwaway): strace for the run's close(2)s.
+    environment.systemPackages = [ pkgs.strace ];
   };
 
   testScript = import ./script.nix ./sim-power.py {
