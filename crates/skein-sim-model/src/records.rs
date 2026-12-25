@@ -294,22 +294,9 @@ pub struct ChannelSecond {
 
 /// What a frame's airtime counts as (ADR-112, ADR-113, ADR-134). The text form is `airtime.csv`'s
 /// `category`.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Display,
-    EnumString,
-    IntoStaticStr,
-    VariantArray,
-    serde::Deserialize,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub enum AirtimeCategory {
     /// A beacon.
@@ -414,10 +401,9 @@ impl AirtimeCategory {
 
 /// A mesh peer link's state (802.11s's mesh peering management), as nl80211 reports it. The text
 /// form is `iw`'s, and `stations.csv`'s `plink`.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PeerLink {
     /// No link yet.
     #[strum(to_string = "LISTEN")]

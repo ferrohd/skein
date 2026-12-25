@@ -17,11 +17,8 @@ use crate::scenario::{FlowName, NodeCount, Threshold};
 /// If `n` is no node count (1–254), at the caller's line.
 #[track_caller]
 #[must_use]
-pub fn node_count(n: u8) -> NodeCount {
-    match NodeCount::try_from(i64::from(n)) {
-        Ok(count) => count,
-        Err(e) => panic!("{e}"),
-    }
+pub const fn node_count(n: u8) -> NodeCount {
+    NodeCount::constant(n)
 }
 
 /// The flow name `name`.
