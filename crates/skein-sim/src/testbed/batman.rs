@@ -23,7 +23,7 @@ use skein_common::name::UnknownName;
 use skein_common::regulatory::Band;
 use thiserror::Error;
 
-use super::genl::{Attribute, Family, Message, Reader, ReplyError};
+use super::genl::{Family, Message, Reader, ReplyError, u32_attr};
 
 /// batman-adv's generic netlink family and its version (`batadv_netlink_family`).
 const BATADV_FAMILY: &str = "batadv";
@@ -111,7 +111,7 @@ pub(crate) struct Neighbour {
 pub(super) fn originators(mesh: u32) -> Message<Batadv> {
     Message::new(
         BATADV_CMD_GET_ORIGINATORS,
-        vec![Attribute::U32(BATADV_ATTR_MESH_IFINDEX, mesh)],
+        vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh)],
     )
 }
 
@@ -119,7 +119,7 @@ pub(super) fn originators(mesh: u32) -> Message<Batadv> {
 pub(super) fn neighbours(mesh: u32) -> Message<Batadv> {
     Message::new(
         BATADV_CMD_GET_NEIGHBORS,
-        vec![Attribute::U32(BATADV_ATTR_MESH_IFINDEX, mesh)],
+        vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh)],
     )
 }
 
@@ -128,7 +128,7 @@ pub(super) fn neighbours(mesh: u32) -> Message<Batadv> {
 pub(super) fn local_translations(mesh: u32) -> Message<Batadv> {
     Message::new(
         BATADV_CMD_GET_TRANSTABLE_LOCAL,
-        vec![Attribute::U32(BATADV_ATTR_MESH_IFINDEX, mesh)],
+        vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh)],
     )
 }
 

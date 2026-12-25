@@ -22,7 +22,7 @@ use skein_common::regulatory::Band;
 use wl_nl80211::{Nl80211Attr, Nl80211ChannelWidth, Nl80211Message};
 
 use super::{Channel, Interface, Plink, Station, Width};
-use crate::testbed::genl::{Attribute, Message, Nl80211, Reader, ReplyError};
+use crate::testbed::genl::{Message, Nl80211, Reader, ReplyError, u32_attr};
 
 /// The mesh interfaces of an interface dump's `replies`, in their order.
 pub(super) fn interfaces<'m>(
@@ -140,7 +140,7 @@ const NL80211_PLINK_BLOCKED: u8 = 6;
 pub(super) fn station_dump(interface: u32) -> Message<Nl80211> {
     Message::new(
         NL80211_CMD_GET_STATION,
-        vec![Attribute::U32(NL80211_ATTR_IFINDEX, interface)],
+        vec![u32_attr(NL80211_ATTR_IFINDEX, interface)],
     )
 }
 

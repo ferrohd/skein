@@ -29,7 +29,7 @@ use futures::{StreamExt as _, TryStreamExt as _};
 use genetlink::GenetlinkHandle;
 use netlink_packet_core::{
     DecodeError, DefaultNla, Emitable, ErrorMessage, NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST,
-    NetlinkMessage, NetlinkPayload, Nla, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
+    NetlinkMessage, NetlinkPayload, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 use skein_common::identity::{MacAddress, NodeId, WIPHY_PERMANENT_ADDRESS, WIPHYS_DIR};
@@ -196,16 +196,17 @@ impl Family for Nl80211 {
     const VERSION: u8 = NL80211_VERSION;
 }
 
-/// A request to a family, or its reply.
+/// A request to a family, or its reply. Its attributes are netlink-packet-core's: a request's
+/// built with [`u32_attr`], [`text_attr`] and the like, a reply's kept as they came.
 #[derive(Debug)]
 pub(super) struct Message<F> {
     command: u8,
-    attributes: Vec<Attribute>,
+    attributes: Vec<DefaultNla>,
     family: PhantomData<F>,
 }
 
 impl<F> Message<F> {
-    pub(super) const fn new(command: u8, attributes: Vec<Attribute>) -> Self {
+    pub(super) const fn new(command: u8, attributes: Vec<DefaultNla>) -> Self {
         Self {
             command,
             attributes,
@@ -219,7 +220,7 @@ impl<F> Message<F> {
     }
 
     /// Its attributes, in order.
-    pub(super) fn attributes(&self) -> &[Attribute] {
+    pub(super) fn attributes(&self) -> &[DefaultNla] {
         &self.attributes
     }
 }
@@ -258,11 +259,11 @@ fn new_radio(radio: Radio) -> Message<Hwsim> {
     Message::new(
         HWSIM_CMD_NEW_RADIO,
         vec![
-            Attribute::Text(HWSIM_ATTR_RADIO_NAME, radio.to_string()),
-            Attribute::Bytes(HWSIM_ATTR_PERM_ADDR, radio.address().octets().to_vec()),
-            Attribute::U32(HWSIM_ATTR_CHANNELS, CHANNELS),
-            Attribute::Flag(HWSIM_ATTR_NO_VIF),
-            Attribute::Flag(HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE),
+            text_attr(HWSIM_ATTR_RADIO_NAME, &radio.to_string()),
+            DefaultNla::new(HWSIM_ATTR_PERM_ADDR, radio.address().octets().to_vec()),
+            u32_attr(HWSIM_ATTR_CHANNELS, CHANNELS),
+            flag(HWSIM_ATTR_NO_VIF),
+            flag(HWSIM_ATTR_DESTROY_RADIO_ON_CLOSE),
         ],
     )
 }
@@ -272,60 +273,25 @@ fn set_wiphy_netns(wiphy: Wiphy, netns_fd: u32) -> Message<Nl80211> {
     Message::new(
         NL80211_CMD_SET_WIPHY_NETNS,
         vec![
-            Attribute::U32(NL80211_ATTR_WIPHY, wiphy.0),
-            Attribute::U32(NL80211_ATTR_NETNS_FD, netns_fd),
+            u32_attr(NL80211_ATTR_WIPHY, wiphy.0),
+            u32_attr(NL80211_ATTR_NETNS_FD, netns_fd),
         ],
     )
 }
 
-/// A netlink attribute of the kinds skein-sim sends; a reply's are kept as they came.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Attribute {
-    /// A 32-bit number, in host order.
-    U32(u16, u32),
-    /// A flag: present means set.
-    Flag(u16),
-    /// Bytes.
-    Bytes(u16, Vec<u8>),
-    /// A string, sent with its terminating NUL as `nla_put_string` does.
-    Text(u16, String),
-    /// An attribute of a reply.
-    Other(DefaultNla),
+/// The attribute `kind` holding a 32-bit number, in host order, as `nla_put_u32` puts it.
+pub(super) fn u32_attr(kind: u16, value: u32) -> DefaultNla {
+    DefaultNla::new(kind, value.to_ne_bytes().to_vec())
 }
 
-impl Nla for Attribute {
-    fn value_len(&self) -> usize {
-        match self {
-            Self::U32(..) => size_of::<u32>(),
-            Self::Flag(_) => 0,
-            Self::Bytes(_, bytes) => bytes.len(),
-            // The terminating NUL.
-            Self::Text(_, text) => text.len().saturating_add(1),
-            Self::Other(nla) => nla.value_len(),
-        }
-    }
+/// The attribute `kind` holding `text` and its terminating NUL, as `nla_put_string` puts it.
+pub(super) fn text_attr(kind: u16, text: &str) -> DefaultNla {
+    DefaultNla::new(kind, [text.as_bytes(), &[0]].concat())
+}
 
-    fn kind(&self) -> u16 {
-        match self {
-            Self::U32(kind, _) | Self::Flag(kind) | Self::Bytes(kind, _) | Self::Text(kind, _) => {
-                *kind
-            }
-            Self::Other(nla) => nla.kind(),
-        }
-    }
-
-    fn emit_value(&self, buffer: &mut [u8]) {
-        match self {
-            Self::U32(_, value) => buffer[..size_of::<u32>()].copy_from_slice(&value.to_ne_bytes()),
-            Self::Flag(_) => {}
-            Self::Bytes(_, bytes) => buffer[..bytes.len()].copy_from_slice(bytes),
-            Self::Text(_, text) => {
-                buffer[..text.len()].copy_from_slice(text.as_bytes());
-                buffer[text.len()] = 0;
-            }
-            Self::Other(nla) => nla.emit_value(buffer),
-        }
-    }
+/// The flag `kind`, set: present, without a value (`nla_put_flag`).
+fn flag(kind: u16) -> DefaultNla {
+    DefaultNla::new(kind, Vec::new())
 }
 
 impl<F: Family> GenlFamily for Message<F> {
@@ -404,14 +370,16 @@ pub(super) fn changed(bytes: Vec<u8>) -> impl proptest::strategy::Strategy<Value
 
 impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
     fn parse_with_param(buffer: &[u8], header: GenlHeader) -> Result<Self, DecodeError> {
-        let attributes = NlasIterator::new(buffer)
-            .map(|nla| {
-                nla.and_then(|nla: NlaBuffer<&[u8]>| DefaultNla::parse(&nla))
-                    .map(Attribute::Other)
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Self::new(header.cmd, attributes))
+        Ok(Self::new(header.cmd, attributes_of(buffer)?))
     }
+}
+
+/// The attributes `bytes` hold, in order: a reply's, after its generic netlink header, or those
+/// nested in an attribute's value.
+fn attributes_of(bytes: &[u8]) -> Result<Vec<DefaultNla>, DecodeError> {
+    NlasIterator::new(bytes)
+        .map(|nla| nla.and_then(|nla: NlaBuffer<&[u8]>| DefaultNla::parse(&nla)))
+        .collect()
 }
 
 /// The radios port over generic netlink: a socket for hwsim and nl80211 per node, opened with its

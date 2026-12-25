@@ -550,6 +550,21 @@ impl PortError {
     }
 }
 
+/// The error of an rtnetlink request: the kernel's refusal is its errno ([`PortError::Refused`]),
+/// anything else the exchange's failure ([`PortError::Rtnetlink`]).
+pub(super) fn refused(e: rtnetlink::Error) -> PortError {
+    if let rtnetlink::Error::NetlinkError(message) = &e {
+        PortError::Refused(message.to_io())
+    } else {
+        PortError::Rtnetlink(e)
+    }
+}
+
+/// Whether the kernel's refusal `error` says the interface asked about is not there (`ENODEV`).
+pub(super) fn gone(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(nix::libc::ENODEV)
+}
+
 /// What was being done with a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileAction {
@@ -612,6 +627,11 @@ impl fmt::Display for NetlinkSocket {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroI32;
+
+    use netlink_packet_core::ErrorMessage;
+    use nix::libc::{ENODEV, EPERM};
+
     use super::*;
 
     #[tokio::test]
@@ -643,5 +663,37 @@ mod tests {
             PortError::Socket(NetlinkSocket::Generic, io::Error::other("no")).to_string(),
             "opening a generic netlink socket"
         );
+    }
+
+    #[test]
+    fn an_rtnetlink_error_is_the_kernels_errno_or_the_exchanges_failure_and_enodev_is_gone() {
+        // The kernel's NACK carries the negated errno as its code (netlink(7)).
+        let nack = |errno: i32| {
+            let mut message = ErrorMessage::default();
+            message.code = errno.checked_neg().and_then(NonZeroI32::new);
+            rtnetlink::Error::NetlinkError(message)
+        };
+        for (case, error, kind, errno, is_gone) in [
+            ("ENODEV", nack(ENODEV), "refused", Some(ENODEV), true),
+            ("EPERM", nack(EPERM), "refused", Some(EPERM), false),
+            (
+                "a failed request",
+                rtnetlink::Error::RequestFailed,
+                "netlink",
+                None,
+                false,
+            ),
+        ] {
+            let error = refused(error);
+            let refusal = if let PortError::Refused(source) = &error {
+                Some(source)
+            } else {
+                None
+            };
+            assert_eq!(error.kind(), kind, "{case}");
+            assert_eq!(refusal.and_then(io::Error::raw_os_error), errno, "{case}");
+            // As links.rs and metrics/netlink.rs ask: `Err(PortError::Refused(e)) if gone(&e)`.
+            assert_eq!(refusal.is_some_and(gone), is_gone, "{case}");
+        }
     }
 }

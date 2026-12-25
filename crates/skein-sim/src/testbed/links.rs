@@ -22,7 +22,7 @@ use tokio::task::JoinHandle;
 
 use super::netns::{Entrance, NetnsFd, Placed, PlacedVeth, in_netns};
 use super::plan::{LinkState, NodeBed, VethEnd};
-use super::ports::{LinkEvents, Links, NetlinkSocket, PortError};
+use super::ports::{LinkEvents, Links, NetlinkSocket, PortError, gone, refused};
 
 /// The links port over rtnetlink.
 #[derive(Debug)]
@@ -127,12 +127,12 @@ async fn clear(handle: &rtnetlink::Handle, eud: Option<VethEnd>) -> Result<(), P
         if named.is_some_and(keep) {
             continue;
         }
-        match handle.link().del(link.header.index).execute().await {
+        let removed = handle.link().del(link.header.index).execute().await;
+        match removed.map_err(refused) {
             Ok(()) => {}
             // Gone with one removed before it, such as a veth's peer.
-            Err(rtnetlink::Error::NetlinkError(message))
-                if message.to_io().raw_os_error() == Some(nix::libc::ENODEV) => {}
-            Err(e) => return Err(refused(e)),
+            Err(PortError::Refused(e)) if gone(&e) => {}
+            Err(e) => return Err(e),
         }
     }
     Ok(())
@@ -185,14 +185,6 @@ async fn set_state(end: Placed<'_, VethEnd>) -> Result<(), PortError> {
     let set = handle.link().set(link.build()).execute().await;
     connection.abort();
     set.map_err(refused)
-}
-
-fn refused(e: rtnetlink::Error) -> PortError {
-    if let rtnetlink::Error::NetlinkError(message) = &e {
-        PortError::Refused(message.to_io())
-    } else {
-        PortError::Rtnetlink(e)
-    }
 }
 
 /// An rtnetlink connection in `netns`, its socket made by a thread that entered the namespace and

@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A reply's attributes, read where the reply enters: each by its kind, checked for its length as
-//! the kernel puts it (`nla_put_u32` and the like, host order), a nested one as a reader of its own.
-//! What a reply lacks or holds in a form the reader does not expect is a [`ReplyError`] that names
-//! the command and the attribute.
+//! A reply's attributes, read where the reply enters: each by its kind, with netlink-packet-core's
+//! parsers, which check its length as the kernel puts it (`nla_put_u32` and the like, host order),
+//! a nested one as a reader of its own. What a reply lacks or holds in a form the reader does not
+//! expect is a [`ReplyError`] that names the command and the attribute.
 
 // Production code reads the kernel's replies with checked access; a test's out-of-range index is
 // its failure report.
@@ -14,12 +14,13 @@ use std::borrow::Cow;
 use std::fmt;
 
 use netlink_packet_core::{
-    DecodeError, DefaultNla, NLA_TYPE_MASK, Nla, NlaBuffer, NlasIterator, Parseable,
+    DecodeError, DefaultNla, NLA_TYPE_MASK, Nla, parse_i8, parse_mac, parse_string, parse_u8,
+    parse_u32,
 };
 use skein_common::identity::MacAddress;
 use thiserror::Error;
 
-use super::{Attribute, Message};
+use super::{Message, attributes_of};
 
 /// The attributes of a reply, or of one of its nested attributes.
 #[derive(Debug)]
@@ -27,7 +28,7 @@ pub(in crate::testbed) struct Reader<'m> {
     command: u8,
     /// The nested attribute these are in, if they are.
     within: Option<u16>,
-    attributes: Cow<'m, [Attribute]>,
+    attributes: Cow<'m, [DefaultNla]>,
 }
 
 impl<'m> Reader<'m> {
@@ -66,43 +67,41 @@ impl<'m> Reader<'m> {
             })
     }
 
-    /// The value of the attribute `kind`, which is `N` bytes long, if it is there.
-    fn fixed<const N: usize>(&self, kind: u16) -> Result<Option<[u8; N]>, ReplyError> {
+    /// The value of the attribute `kind` as `parse` reads it, if it is there.
+    fn read<T>(
+        &self,
+        kind: u16,
+        parse: impl FnOnce(&[u8]) -> Result<T, DecodeError>,
+    ) -> Result<Option<T>, ReplyError> {
         self.value(kind)
-            .map(|value| {
-                <[u8; N]>::try_from(value.as_slice()).map_err(|_wrong| self.malformed(kind, &value))
-            })
+            .map(|value| parse(&value).map_err(|source| self.malformed(kind, &value, source)))
             .transpose()
     }
 
     /// A `u8`.
     pub(in crate::testbed) fn u8(&self, kind: u16) -> Result<Option<u8>, ReplyError> {
-        Ok(self.fixed::<1>(kind)?.map(u8::from_ne_bytes))
+        self.read(kind, parse_u8)
     }
 
     /// An `s8` the kernel puts with `nla_put_u8`, as a signal in dBm.
     pub(in crate::testbed) fn i8(&self, kind: u16) -> Result<Option<i8>, ReplyError> {
-        Ok(self.fixed::<1>(kind)?.map(i8::from_ne_bytes))
+        self.read(kind, parse_i8)
     }
 
     /// A `u32`.
     pub(in crate::testbed) fn u32(&self, kind: u16) -> Result<Option<u32>, ReplyError> {
-        Ok(self.fixed::<4>(kind)?.map(u32::from_ne_bytes))
+        self.read(kind, parse_u32)
     }
 
     /// A MAC address.
     pub(in crate::testbed) fn address(&self, kind: u16) -> Result<Option<MacAddress>, ReplyError> {
-        Ok(self.fixed::<6>(kind)?.map(MacAddress::new))
+        Ok(self.read(kind, parse_mac)?.map(MacAddress::new))
     }
 
-    /// A string the kernel puts with `nla_put_string`: the text, then its NUL.
+    /// A string the kernel puts with `nla_put_string`: the text, then its NUL, which
+    /// `parse_string` drops.
     pub(in crate::testbed) fn text(&self, kind: u16) -> Result<Option<String>, ReplyError> {
-        self.value(kind)
-            .map(|value| {
-                let text = value.strip_suffix(&[0]).unwrap_or(&value);
-                String::from_utf8(text.to_vec()).map_err(|_not_utf8| self.malformed(kind, &value))
-            })
-            .transpose()
+        self.read(kind, parse_string)
     }
 
     /// The attributes nested in the attribute `kind`, if it is there.
@@ -112,17 +111,11 @@ impl<'m> Reader<'m> {
     ) -> Result<Option<Reader<'static>>, ReplyError> {
         self.value(kind)
             .map(|value| {
-                let attributes = NlasIterator::new(value.as_slice())
-                    .map(|nla| {
-                        nla.and_then(|nla: NlaBuffer<&[u8]>| DefaultNla::parse(&nla))
-                            .map(Attribute::Other)
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|source| ReplyError::Nested {
-                        command: self.command,
-                        attribute: kind,
-                        source,
-                    })?;
+                let attributes = attributes_of(&value).map_err(|source| ReplyError::Nested {
+                    command: self.command,
+                    attribute: kind,
+                    source,
+                })?;
                 Ok(Reader {
                     command: self.command,
                     within: Some(kind),
@@ -154,19 +147,21 @@ impl<'m> Reader<'m> {
         }
     }
 
-    const fn malformed(&self, kind: u16, value: &[u8]) -> ReplyError {
+    /// The attribute `kind`, whose `value` netlink-packet-core's parser refused with `source`.
+    const fn malformed(&self, kind: u16, value: &[u8], source: DecodeError) -> ReplyError {
         ReplyError::Malformed {
             command: self.command,
             within: self.within,
             attribute: kind,
             length: value.len(),
+            source,
         }
     }
 }
 
 /// Whether `attribute` is of `kind`, whatever its flags: a parsed attribute keeps them in its kind
 /// (`NLA_F_NESTED`, which the kernel sets on some nested attributes, `NLA_F_NET_BYTEORDER`).
-fn is(attribute: &Attribute, kind: u16) -> bool {
+fn is(attribute: &DefaultNla, kind: u16) -> bool {
     attribute.kind() & NLA_TYPE_MASK == kind
 }
 
@@ -214,6 +209,9 @@ pub(crate) enum ReplyError {
         attribute: u16,
         /// Its length.
         length: usize,
+        /// Why netlink-packet-core's parser refused it.
+        #[source]
+        source: DecodeError,
     },
     /// An attribute with a value this code does not know.
     #[error("command {command}'s attribute {} has an unknown value", Path(*within, *attribute))]

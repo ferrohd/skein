@@ -10,7 +10,6 @@
 //! off or booting: no rows, not a failure. The EUDs' announcer reads the nodes' translation tables
 //! through the same sockets (ADR-132).
 
-use std::io;
 use std::path::{Path, PathBuf};
 
 use futures::TryStreamExt as _;
@@ -24,7 +23,7 @@ use crate::testbed::batman::{self, Neighbour, Route};
 use crate::testbed::genl;
 use crate::testbed::netns::{Entrance, in_netns};
 use crate::testbed::plan::Netns;
-use crate::testbed::ports::{NetlinkSocket, PortError};
+use crate::testbed::ports::{NetlinkSocket, PortError, gone, refused};
 
 /// The node's mesh interface (ADR-100, 04 §5).
 const MESH_INTERFACE: &str = "bat0";
@@ -89,11 +88,6 @@ impl NodeStates for NetnsStates {
     }
 }
 
-/// Whether `error` says the interface asked about is not there.
-fn gone(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(nix::libc::ENODEV)
-}
-
 impl NetnsState {
     /// The index of the node's mesh interface, if it has one.
     async fn mesh(&self) -> Result<Option<u32>, ScrapeError> {
@@ -103,10 +97,10 @@ impl NetnsState {
             .get()
             .match_name(MESH_INTERFACE.to_owned())
             .execute();
-        match links.try_next().await {
+        match links.try_next().await.map_err(refused) {
             Ok(link) => Ok(link.map(|link| link.header.index)),
-            Err(rtnetlink::Error::NetlinkError(message)) if gone(&message.to_io()) => Ok(None),
-            Err(e) => Err(PortError::Rtnetlink(e).into()),
+            Err(PortError::Refused(e)) if gone(&e) => Ok(None),
+            Err(e) => Err(e.into()),
         }
     }
 

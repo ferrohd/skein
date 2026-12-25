@@ -4,6 +4,7 @@
 //! Tests of nl80211's replies: the kernel's own, recorded, and made-up ones for what it does not
 //! send every run.
 
+use netlink_packet_core::DefaultNla;
 use proptest::prelude::*;
 use skein_common::identity::MacAddress;
 use strum::VariantArray as _;
@@ -188,26 +189,23 @@ fn the_kernels_station_dump_gives_the_peer_and_what_the_kernel_measured() {
 fn the_request_dumps_one_interfaces_stations() {
     let request = station_dump(7);
     assert_eq!(request.command(), NL80211_CMD_GET_STATION);
-    assert_eq!(
-        request.attributes(),
-        [Attribute::U32(NL80211_ATTR_IFINDEX, 7)]
-    );
+    assert_eq!(request.attributes(), [u32_attr(NL80211_ATTR_IFINDEX, 7)]);
 }
 
 /// A station entry of `address` whose station information is `info`.
-fn entry(address: Option<[u8; 6]>, info: Option<Vec<Attribute>>) -> Message<Nl80211> {
-    let mut attributes: Vec<Attribute> = address
-        .map(|octets| Attribute::Bytes(NL80211_ATTR_MAC, octets.to_vec()))
+fn entry(address: Option<[u8; 6]>, info: Option<Vec<DefaultNla>>) -> Message<Nl80211> {
+    let mut attributes: Vec<DefaultNla> = address
+        .map(|octets| DefaultNla::new(NL80211_ATTR_MAC, octets.to_vec()))
         .into_iter()
         .collect();
     if let Some(info) = info {
-        attributes.push(Attribute::Bytes(NL80211_ATTR_STA_INFO, nest(&info)));
+        attributes.push(DefaultNla::new(NL80211_ATTR_STA_INFO, nest(&info)));
     }
     Message::new(NL80211_CMD_NEW_STATION, attributes)
 }
 
 /// `attributes` as a nested attribute's value.
-fn nest(attributes: &[Attribute]) -> Vec<u8> {
+fn nest(attributes: &[DefaultNla]) -> Vec<u8> {
     use netlink_packet_core::Emitable as _;
     let mut bytes = vec![0; attributes.buffer_len()];
     attributes.emit(&mut bytes);
@@ -240,20 +238,19 @@ fn a_station_the_kernel_has_measured_nothing_of_yet_has_its_address_alone() {
 
 #[test]
 fn each_station_attribute_goes_to_its_own_field() {
-    let u32_of = |kind, value: u32| Attribute::U32(kind, value);
-    let rate = |value: u32| nest(&[Attribute::U32(NL80211_RATE_INFO_BITRATE32, value)]);
+    let rate = |value: u32| nest(&[u32_attr(NL80211_RATE_INFO_BITRATE32, value)]);
     let info = vec![
-        u32_of(NL80211_STA_INFO_INACTIVE_TIME, 11),
-        Attribute::Bytes(NL80211_STA_INFO_PLINK_STATE, vec![2]),
-        Attribute::Bytes(NL80211_STA_INFO_SIGNAL, (-50_i8).to_ne_bytes().to_vec()),
-        Attribute::Bytes(NL80211_STA_INFO_TX_BITRATE, rate(12)),
-        u32_of(NL80211_STA_INFO_RX_PACKETS, 13),
-        u32_of(NL80211_STA_INFO_TX_PACKETS, 14),
-        u32_of(NL80211_STA_INFO_TX_RETRIES, 15),
-        u32_of(NL80211_STA_INFO_TX_FAILED, 16),
-        Attribute::Bytes(NL80211_STA_INFO_SIGNAL_AVG, (-51_i8).to_ne_bytes().to_vec()),
-        Attribute::Bytes(NL80211_STA_INFO_RX_BITRATE, rate(17)),
-        u32_of(NL80211_STA_INFO_EXPECTED_THROUGHPUT, 18),
+        u32_attr(NL80211_STA_INFO_INACTIVE_TIME, 11),
+        DefaultNla::new(NL80211_STA_INFO_PLINK_STATE, vec![2]),
+        DefaultNla::new(NL80211_STA_INFO_SIGNAL, (-50_i8).to_ne_bytes().to_vec()),
+        DefaultNla::new(NL80211_STA_INFO_TX_BITRATE, rate(12)),
+        u32_attr(NL80211_STA_INFO_RX_PACKETS, 13),
+        u32_attr(NL80211_STA_INFO_TX_PACKETS, 14),
+        u32_attr(NL80211_STA_INFO_TX_RETRIES, 15),
+        u32_attr(NL80211_STA_INFO_TX_FAILED, 16),
+        DefaultNla::new(NL80211_STA_INFO_SIGNAL_AVG, (-51_i8).to_ne_bytes().to_vec()),
+        DefaultNla::new(NL80211_STA_INFO_RX_BITRATE, rate(17)),
+        u32_attr(NL80211_STA_INFO_EXPECTED_THROUGHPUT, 18),
     ];
     assert_eq!(
         stations(&[entry(Some(ADDRESS), Some(info))]).expect("a station"),
@@ -286,11 +283,11 @@ fn every_peer_link_state_of_the_kernels_enum_is_read_and_none_past_it() {
         Plink::Blocked,
     ];
     for (value, expected) in (0_u8..).zip(states) {
-        let info = vec![Attribute::Bytes(NL80211_STA_INFO_PLINK_STATE, vec![value])];
+        let info = vec![DefaultNla::new(NL80211_STA_INFO_PLINK_STATE, vec![value])];
         let read = stations(&[entry(Some(ADDRESS), Some(info))]).expect("a station");
         assert_eq!(read[0].plink, Some(expected), "{value}");
     }
-    let info = vec![Attribute::Bytes(NL80211_STA_INFO_PLINK_STATE, vec![7])];
+    let info = vec![DefaultNla::new(NL80211_STA_INFO_PLINK_STATE, vec![7])];
     let refused = stations(&[entry(Some(ADDRESS), Some(info))]).expect_err("refused");
     assert_eq!(refused.kind(), "attribute-value");
     assert_eq!(
@@ -301,8 +298,8 @@ fn every_peer_link_state_of_the_kernels_enum_is_read_and_none_past_it() {
 
 #[test]
 fn a_station_entry_that_is_not_what_was_asked_is_refused() {
-    let short_signal = vec![Attribute::Bytes(NL80211_STA_INFO_SIGNAL, vec![0xbc, 0])];
-    let garbled_rate = vec![Attribute::Bytes(NL80211_STA_INFO_TX_BITRATE, vec![9, 0, 1])];
+    let short_signal = vec![DefaultNla::new(NL80211_STA_INFO_SIGNAL, vec![0xbc, 0])];
+    let garbled_rate = vec![DefaultNla::new(NL80211_STA_INFO_TX_BITRATE, vec![9, 0, 1])];
     for (case, reply, kind) in [
         (
             "an interface entry",
@@ -352,12 +349,12 @@ fn refused_or_read(reply: &Message<Nl80211>) -> Result<(), TestCaseError> {
 }
 
 /// Attributes of `kinds`, each with any value of up to `length` bytes.
-fn attributes(kinds: Vec<u16>, length: usize) -> impl Strategy<Value = Vec<Attribute>> {
+fn attributes(kinds: Vec<u16>, length: usize) -> impl Strategy<Value = Vec<DefaultNla>> {
     let attribute = (
         prop::sample::select(kinds),
         prop::collection::vec(any::<u8>(), 0..=length),
     )
-        .prop_map(|(kind, value)| Attribute::Bytes(kind, value));
+        .prop_map(|(kind, value)| DefaultNla::new(kind, value));
     prop::collection::vec(attribute, 0..12)
 }
 
@@ -393,7 +390,7 @@ fn entries() -> impl Strategy<Value = Message<Nl80211>> {
         info.extend(
             rates
                 .into_iter()
-                .map(|(kind, rate)| Attribute::Bytes(kind, rate)),
+                .map(|(kind, rate)| DefaultNla::new(kind, rate)),
         );
         nest(&info)
     });
@@ -403,11 +400,11 @@ fn entries() -> impl Strategy<Value = Message<Nl80211>> {
         prop::option::of(info),
     )
         .prop_map(|(command, address, info)| {
-            let mut attributes: Vec<Attribute> = address
-                .map(|octets| Attribute::Bytes(NL80211_ATTR_MAC, octets))
+            let mut attributes: Vec<DefaultNla> = address
+                .map(|octets| DefaultNla::new(NL80211_ATTR_MAC, octets))
                 .into_iter()
                 .collect();
-            attributes.extend(info.map(|info| Attribute::Bytes(NL80211_ATTR_STA_INFO, info)));
+            attributes.extend(info.map(|info| DefaultNla::new(NL80211_ATTR_STA_INFO, info)));
             Message::new(command, attributes)
         })
 }

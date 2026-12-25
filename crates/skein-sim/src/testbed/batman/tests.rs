@@ -4,12 +4,12 @@
 //! Tests of batman-adv's replies: the kernel's own, recorded, and made-up ones for what it does not
 //! send every run.
 
-use netlink_packet_core::Nla as _;
+use netlink_packet_core::{DecodeError, DefaultNla, Nla as _};
 use proptest::prelude::*;
 use skein_common::testing::mac;
 
 use super::*;
-use crate::testbed::genl::{changed, recorded, recorded_bytes, reply_of};
+use crate::testbed::genl::{changed, recorded, recorded_bytes, reply_of, text_attr};
 
 /// Node 1's originators dump in the VM test `sim-events` (2026-12-22, batman-adv 2026.4, captured
 /// with nlmon in its namespace at about t = 139 s): node 4 through its `mesh5`, then the best route,
@@ -58,7 +58,7 @@ fn the_kernels_local_translations_dump_gives_each_client_of_each_vlan() {
 #[test]
 fn a_local_translation_without_its_address_or_of_another_dump_is_refused() {
     let entry: Message<Batadv> = recorded(LOCAL_TRANSLATIONS[0]);
-    let without: Vec<Attribute> = entry
+    let without: Vec<DefaultNla> = entry
         .attributes()
         .iter()
         .filter(|a| a.kind() != BATADV_ATTR_TT_ADDRESS)
@@ -129,15 +129,15 @@ fn the_requests_ask_for_one_mesh_interface() {
         assert_eq!(request.command(), command);
         assert_eq!(
             request.attributes(),
-            [Attribute::U32(BATADV_ATTR_MESH_IFINDEX, 7)]
+            [u32_attr(BATADV_ATTR_MESH_IFINDEX, 7)]
         );
     }
 }
 
 /// The recorded best route with the attribute `kind` replaced by `value`, or left out.
-fn best_with(kind: u16, value: Option<Attribute>) -> Message<Batadv> {
+fn best_with(kind: u16, value: Option<DefaultNla>) -> Message<Batadv> {
     let reply: Message<Batadv> = recorded(ORIGINATORS[1]);
-    let mut attributes: Vec<Attribute> = reply
+    let mut attributes: Vec<DefaultNla> = reply
         .attributes()
         .iter()
         .filter(|a| a.kind() != kind)
@@ -170,7 +170,7 @@ fn a_reply_that_is_not_what_was_asked_is_refused() {
             "a five-byte address",
             best_with(
                 BATADV_ATTR_ORIG_ADDRESS,
-                Some(Attribute::Bytes(
+                Some(DefaultNla::new(
                     BATADV_ATTR_ORIG_ADDRESS,
                     vec![2, 0x73, 0, 4, 0],
                 )),
@@ -181,7 +181,7 @@ fn a_reply_that_is_not_what_was_asked_is_refused() {
             "a two-byte throughput",
             best_with(
                 BATADV_ATTR_THROUGHPUT,
-                Some(Attribute::Bytes(BATADV_ATTR_THROUGHPUT, vec![1, 2])),
+                Some(DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2])),
             ),
             "batman-reply",
         ),
@@ -189,7 +189,7 @@ fn a_reply_that_is_not_what_was_asked_is_refused() {
             "an interface that is not a band's",
             best_with(
                 BATADV_ATTR_HARD_IFNAME,
-                Some(Attribute::Text(BATADV_ATTR_HARD_IFNAME, "eth0".to_owned())),
+                Some(text_attr(BATADV_ATTR_HARD_IFNAME, "eth0")),
             ),
             "batman-interface-unknown",
         ),
@@ -209,13 +209,53 @@ fn a_refusal_names_the_command_and_the_attribute() {
     assert_eq!(reply.to_string(), "command 8's reply lacks attribute 26");
     let short = best_with(
         BATADV_ATTR_THROUGHPUT,
-        Some(Attribute::Bytes(BATADV_ATTR_THROUGHPUT, vec![1, 2])),
+        Some(DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2])),
     );
     let refused = best_routes(&[short]).expect_err("refused");
     assert_eq!(
         std::error::Error::source(&refused).map(ToString::to_string),
         Some("command 8's attribute 26 is malformed (2 bytes)".to_owned())
     );
+}
+
+#[test]
+fn a_malformed_attribute_keeps_the_reason_netlink_packet_cores_parser_gave() {
+    // netlink-packet-core 1.0 keeps the number and MAC texts. The reason a value that is not
+    // UTF-8 is refused is compared by its type alone: its text ends with std's `FromUtf8Error`,
+    // whose wording std does not promise, and 1.0 words its own part differently ("invalid UTF-8
+    // sequence").
+    for (case, attribute, malformed, reason) in [
+        (
+            "a two-byte throughput",
+            DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2]),
+            "command 8's attribute 26 is malformed (2 bytes)",
+            Some("Invalid number. Expected 4 bytes, received 2 bytes"),
+        ),
+        (
+            "a five-byte address",
+            DefaultNla::new(BATADV_ATTR_ORIG_ADDRESS, vec![2, 0x73, 0, 4, 0]),
+            "command 8's attribute 9 is malformed (5 bytes)",
+            Some("Invalid MAC address. Expected 6 bytes, received 5 bytes"),
+        ),
+        (
+            "an interface name that is not UTF-8",
+            DefaultNla::new(BATADV_ATTR_HARD_IFNAME, vec![0xff, 0]),
+            "command 8's attribute 7 is malformed (2 bytes)",
+            None,
+        ),
+    ] {
+        let refused = best_routes(&[best_with(attribute.kind(), Some(attribute))]).expect_err(case);
+        let causes = std::iter::successors(std::error::Error::source(&refused), |e| e.source())
+            .collect::<Vec<_>>();
+        let [malformed_error, reason_error] = causes.as_slice() else {
+            panic!("{case}: {causes:?}");
+        };
+        assert_eq!(malformed_error.to_string(), malformed, "{case}");
+        assert!(reason_error.is::<DecodeError>(), "{case}: {reason_error:?}");
+        if let Some(reason) = reason {
+            assert_eq!(reason_error.to_string(), reason, "{case}");
+        }
+    }
 }
 
 /// The replies of a dump of `command`, each of `bytes` that are attributes.
@@ -261,9 +301,9 @@ fn entries(command: u8) -> impl Strategy<Value = Message<Batadv>> {
             ]),
             prop::collection::vec(any::<u8>(), 0..10),
         )
-            .prop_map(|(kind, value)| Attribute::Bytes(kind, value)),
+            .prop_map(|(kind, value)| DefaultNla::new(kind, value)),
         prop::sample::select(vec!["mesh24", "mesh5", "eth0", ""])
-            .prop_map(|name| Attribute::Text(BATADV_ATTR_HARD_IFNAME, name.to_owned())),
+            .prop_map(|name| text_attr(BATADV_ATTR_HARD_IFNAME, name)),
     ];
     prop::collection::vec(attribute, 0..10)
         .prop_map(move |attributes| Message::new(command, attributes))
