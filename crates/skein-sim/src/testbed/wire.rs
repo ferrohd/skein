@@ -37,7 +37,7 @@ const VLAN_TAG: usize = 4;
 /// `IPVERSION`: IPv4's version.
 const IPVERSION: u8 = 4;
 /// `sizeof(struct iphdr)`: an IPv4 header without options, the shortest.
-const IPV4_HEADER: usize = 20;
+pub(crate) const IPV4_HEADER: usize = 20;
 /// `offsetof(struct iphdr, tot_len)`: the packet's total length, its header's and payload's.
 const IPV4_TOTAL_LENGTH: usize = 2;
 /// `offsetof(struct iphdr, frag_off)`: the flags and the fragment offset.
@@ -61,7 +61,7 @@ const FRAGMENT: u16 = 0x3fff;
 /// `IPPROTO_UDP`: UDP's IPv4 protocol number.
 pub(crate) const IPPROTO_UDP: u8 = 17;
 /// `sizeof(struct udphdr)`: a UDP header.
-const UDP_HEADER: usize = 8;
+pub(crate) const UDP_HEADER: usize = 8;
 /// `offsetof(struct udphdr, dest)`: the destination port, after the source port.
 const UDP_DESTINATION: usize = 2;
 /// `offsetof(struct udphdr, len)`: the datagram's length, its header's and payload's.

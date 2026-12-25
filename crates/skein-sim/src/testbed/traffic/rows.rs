@@ -325,7 +325,7 @@ pub(super) fn start(dir: &Path, flows: &[FlowPlan]) -> Result<(Rows, Writer), Cs
 
 /// Flow `name`'s file in `dir`.
 fn file(dir: &Path, name: &FlowName) -> PathBuf {
-    dir.join(format!("{name}.csv"))
+    dir.join(name.file_name())
 }
 
 /// Reads the file in `dir` of flow `name`, whose file holds `measure`: a datagram flow's rows, a

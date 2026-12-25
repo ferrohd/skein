@@ -18,7 +18,7 @@
 //! - **`probe`:** [`PROBE_SIZE`] datagrams every [`PROBE_INTERVAL`] (T3).
 //! - **`bulk` over UDP:** datagrams of its size at its rate.
 //! - **`bulk` over TCP:** as much as TCP takes, or no more than its cap, in chunks of
-//!   [`PACED_CHUNK`] at the cap's rate. A connection that cannot open, or that closes, is tried
+//!   [`FULL_SEGMENT`] at the cap's rate. A connection that cannot open, or that closes, is tried
 //!   again a second after ([`RETRY`]), each attempt given [`CONNECT_TIMEOUT`]; the receiver counts
 //!   the bytes of each second.
 //! - **`cot` and `geochat`:** each sender's EUD sends a datagram of the flow's size to ATAK's SA or
@@ -49,10 +49,12 @@ use futures::future::try_join_all;
 use futures::stream::FuturesUnordered;
 use jiff::Timestamp;
 use skein_common::identity::NodeId;
+use skein_common::mtu::BAT0_MTU;
 use skein_sim_model::ids::Seed;
 use skein_sim_model::scenario::{
-    BulkLoad, Flow, FlowName, Igmp, Measure, PROBE_INTERVAL, PROBE_SIZE, PttTiming, Reports,
-    RtpStart, Sessions, TlsSessions, Traffic as Kind, TrafficKind, report_phase, rtp_start,
+    BulkLoad, DATAGRAM_MAX_BYTES, Flow, FlowName, Igmp, Measure, PROBE_INTERVAL, PROBE_SIZE,
+    PttTiming, Reports, RtpStart, Sessions, TlsSessions, Traffic as Kind, TrafficKind,
+    report_phase, rtp_start,
 };
 use skein_sim_model::units::Rate;
 use thiserror::Error;
@@ -74,6 +76,7 @@ use super::events::PlayError;
 use super::plan::{Netns, eud_address};
 use super::ports::{Datagram, Group, Listener, PortError, Sockets};
 use super::recorder::{Recorder, ThreadFailure, Threaded, WorkError};
+use super::wire::{IPV4_HEADER, UDP_HEADER};
 use crate::output::{OutputError, RunDir};
 
 mod multicast;
@@ -92,9 +95,29 @@ pub(crate) use sockets::NetnsSockets;
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long after a failed or closed connection the next is tried.
 pub(crate) const RETRY: Duration = Duration::from_secs(1);
-/// What a capped stream writes at a time: one segment's payload at an MTU of 1500 (1500 B less
-/// 20 B of IPv4 and 32 B of TCP with timestamps).
-pub(crate) const PACED_CHUNK: u16 = 1448;
+/// `sizeof(struct tcphdr)`: a TCP header without options.
+const TCP_HEADER: usize = 20;
+/// TCP's timestamps option as Linux sends it in every segment of a connection that agreed on it:
+/// its 10 bytes (RFC 7323 §3.2) after two NOPs (RFC 7323 Appendix A). The kernel's
+/// `TCPOLEN_TSTAMP_ALIGNED` is its own (`include/net/tcp.h`), not uapi.
+const TCP_TIMESTAMPS: usize = 12;
+/// A full segment's payload on the mesh, `bat0`'s MTU less the IPv4 and TCP headers and the
+/// timestamps (ADR-110, ADR-126): what a capped stream writes at a time, and the segment size a
+/// connection reports (`TCP_MAXSEG`) when nothing lowered it.
+pub(crate) const FULL_SEGMENT: u16 = 1448;
+#[expect(
+    clippy::as_conversions,
+    reason = "u16 to usize widens; From is not callable in a const"
+)]
+const _: () =
+    assert!(FULL_SEGMENT as usize == BAT0_MTU as usize - IPV4_HEADER - TCP_HEADER - TCP_TIMESTAMPS);
+// The model's largest datagram is `bat0`'s MTU less the IPv4 and UDP headers (04 §4.3), checked
+// here, where the headers' sizes are cited.
+#[expect(
+    clippy::as_conversions,
+    reason = "u16 to usize widens; From is not callable in a const"
+)]
+const _: () = assert!(DATAGRAM_MAX_BYTES as usize == BAT0_MTU as usize - IPV4_HEADER - UDP_HEADER);
 /// What a greedy stream writes at a time.
 const GREEDY_CHUNK: usize = 64 * 1024;
 /// A received datagram's room: more than the largest a flow sends.
@@ -1128,8 +1151,8 @@ async fn write_until_failure<W: AsyncWrite + Unpin>(
             }
         }
         Some(cap) => {
-            let chunk = vec![0; usize::from(PACED_CHUNK)];
-            let schedule = Schedule::at_rate(cap, PACED_CHUNK);
+            let chunk = vec![0; usize::from(FULL_SEGMENT)];
+            let schedule = Schedule::at_rate(cap, FULL_SEGMENT);
             let opened = Instant::now();
             for n in 0..=u32::MAX {
                 let Some(due) = schedule.due(n).and_then(|due| opened.checked_add(due)) else {

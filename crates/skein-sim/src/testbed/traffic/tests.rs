@@ -317,7 +317,7 @@ async fn a_capped_stream_sends_no_more_than_its_cap() {
         .filter_map(|&(_, event)| received(event))
         .collect();
     assert_eq!(counted.len(), 10);
-    let chunk = u64::from(PACED_CHUNK);
+    let chunk = u64::from(FULL_SEGMENT);
     for bytes in &counted {
         assert!(
             bytes.abs_diff(50_000) <= chunk,

@@ -118,7 +118,7 @@ pub fn write(dir: &Path, report: &Report<'_>) -> Result<Written, OutputError> {
             assert: name.clone(),
             source,
         })?;
-        let relative = Path::new(PLOTS).join(format!("{name}.svg"));
+        let relative = Path::new(PLOTS).join(name.plot_file_name());
         let path = dir.join(&relative);
         fs::create_dir_all(dir.join(PLOTS))
             .and_then(|()| File::create_new(&path))

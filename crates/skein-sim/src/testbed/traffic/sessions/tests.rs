@@ -6,8 +6,8 @@
 
 use std::future;
 
-use super::super::fake_net::{FAKE_SEGMENT, FakeNet, Made};
-use super::super::{Job, Setting};
+use super::super::fake_net::{FakeNet, Made};
+use super::super::{FULL_SEGMENT, Job, Setting};
 use super::*;
 use crate::testbed::csv::{Message, Sink};
 use crate::testbed::fakes::{run as run_of, still};
@@ -126,7 +126,7 @@ async fn a_session_each_period_completes_with_the_times_it_reached_and_its_segme
                 SessionOutcome::Completed,
                 started,
                 65_536,
-                Some(FAKE_SEGMENT)
+                Some(FULL_SEGMENT)
             ),
             "session {k}"
         );
@@ -222,7 +222,7 @@ async fn a_server_the_client_cannot_trust_fails_the_session_at_its_certificate()
     };
     assert_eq!(
         (session.outcome, session.bytes, session.mss),
-        (SessionOutcome::BadCertificate, 0, Some(FAKE_SEGMENT)),
+        (SessionOutcome::BadCertificate, 0, Some(FULL_SEGMENT)),
         "{session:?}"
     );
     assert!(

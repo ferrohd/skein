@@ -346,6 +346,23 @@ fn every_band_is_on_the_side_of_3000_mhz_wmediumd_puts_it() {
 }
 
 #[test]
+fn the_legacy_rates_are_declared_in_the_order_of_hwsims_rate_table() {
+    // `hwsim_rates` (`mac80211_hwsim_main.c`, linux 7.3.9), each `.bitrate` in 100 kb/s: the four
+    // DSSS rates, then the eight OFDM ones.
+    let (dsss, ofdm) = [10, 20, 55, 110, 60, 90, 120, 180, 240, 360, 480, 540].split_at(4);
+    let declared: Vec<u64> = Dsss::VARIANTS
+        .iter()
+        .map(|rate| rate.hundreds_of_kbps())
+        .collect();
+    assert_eq!(declared, dsss);
+    let tabled: Vec<Option<Ofdm>> = ofdm.iter().map(|&b| Ofdm::of_mbps(b / 10)).collect();
+    assert_eq!(
+        tabled,
+        Ofdm::VARIANTS.iter().copied().map(Some).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn a_basic_rate_must_be_a_legacy_rate() {
     assert_eq!(BasicRates::of_mbps([6, 7]), Err(UnknownBasicRate(7)));
     assert_eq!(

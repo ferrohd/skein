@@ -24,7 +24,7 @@ use thiserror::Error;
 
 use super::events::EventKind;
 use super::traffic::FlowWindow;
-use super::values::{FlowName, is_word_list};
+use super::values::{FlowName, NAME_MAX_BYTES, is_word_list};
 use crate::records::AirtimeCategory;
 
 pub(super) mod check;
@@ -92,14 +92,25 @@ pub struct AssertName(String);
 )]
 pub struct AssertNameError(String);
 
-/// The longest assert name, as a flow's: it may name a file of the report.
-const ASSERT_NAME_MAX_BYTES: usize = 251;
+/// What an assert's plot file name adds to its name: the plot is SVG (ADR-135).
+const PLOT_FILE_SUFFIX: &str = ".svg";
+
+/// The longest assert name, whose plot's file name ([`AssertName::plot_file_name`]) is one path
+/// component.
+const ASSERT_NAME_MAX_BYTES: usize = NAME_MAX_BYTES - PLOT_FILE_SUFFIX.len();
 
 impl AssertName {
     /// The name.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The name of the assert's plot file in the report's `plots/`: `<name>.svg` (ADR-135), at
+    /// most `NAME_MAX` bytes.
+    #[must_use]
+    pub fn plot_file_name(&self) -> String {
+        format!("{}{PLOT_FILE_SUFFIX}", self.0)
     }
 
     /// The name of an assert without one.
