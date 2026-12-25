@@ -96,8 +96,9 @@ enum Step {
     /// Off the air: its links cut and its EUD port down, at once.
     Off,
     /// Its radios destroyed and its namespace cleared to what the setup made in it, which takes a
-    /// while (measured in the VM test `sim-power`: about 2.5 s for a node's radios, `bat0` and
-    /// `br0`, 2026-12-22), so it runs while the play goes on.
+    /// while (measured in the VM test `sim-power`: 2.70–2.75 s for a node's radios, `bat0` and
+    /// `br0`, 2.66–2.71 s of it the radios' release, which `genl` waits for on a blocking thread,
+    /// 2026-12-25, #539), so it runs while the play goes on.
     Clear,
     /// Its radios made and moved into its namespace, as the setup did, while the play goes on.
     Build,
