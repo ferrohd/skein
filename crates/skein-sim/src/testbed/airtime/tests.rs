@@ -524,11 +524,7 @@ fn recorded_elp(at_ms: u64) -> Vec<u8> {
         .iter()
         .find(|(case, ..)| case.starts_with("ELP, mesh24"))
         .expect("the ELP");
-    let prefix: Vec<u8> = hex
-        .as_bytes()
-        .chunks(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex"))
-        .collect();
+    let prefix = hex::decode(hex).expect("hex");
     let length = u16::try_from(prefix.len()).expect("a short frame");
     RecordBytes {
         freq: 2462,

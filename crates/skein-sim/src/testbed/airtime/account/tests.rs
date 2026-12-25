@@ -427,13 +427,7 @@ const RECORDED: [(&str, Category, u64, u64); 3] = [
 #[test]
 fn the_frames_wmediumd_recorded_cost_the_airtime_worked_out_by_hand() {
     for (hex, category, tries, micros) in RECORDED {
-        let datagram: Vec<u8> = hex
-            .as_bytes()
-            .chunks(2)
-            .map(|pair| {
-                u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex")
-            })
-            .collect();
+        let datagram = hex::decode(hex).expect("hex");
         let transmission = Transmission::parse(&datagram).expect("a record");
         let frame = classify(transmission.prefix()).expect("a frame");
         let cost = airtime(&transmission, frame, &skein());

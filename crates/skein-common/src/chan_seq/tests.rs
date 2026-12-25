@@ -10,7 +10,6 @@
 )]
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::num::NonZeroU32;
 
 use proptest::prelude::*;
@@ -52,13 +51,6 @@ impl WordSource for Cycle {
             .next()
             .expect("a cycle over a non-empty list never ends")
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut out, byte| {
-        write!(out, "{byte:02x}").expect("writing to a String cannot fail");
-        out
-    })
 }
 
 fn pair(primary: u64, secondary: u64) -> Pair40 {
@@ -138,13 +130,13 @@ fn golden_vectors_of_the_python_reference_match() {
         let name = case["meshName"].as_str().expect("meshName");
         let id = mesh_id(name);
         assert_eq!(
-            hex(id.as_bytes()),
+            hex::encode(id.as_bytes()),
             case["meshIdHex"],
             "{name}: mesh ID bytes"
         );
 
         let seed = Seed::derive(&id);
-        assert_eq!(hex(seed.as_bytes()), case["seed"], "{name}: seed");
+        assert_eq!(hex::encode(seed.as_bytes()), case["seed"], "{name}: seed");
 
         let mut keystream = Keystream::new(seed.as_bytes());
         let first_words: Vec<Json> = (0..8).map(|_| Json::from(keystream.next_word())).collect();

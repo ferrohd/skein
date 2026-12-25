@@ -74,23 +74,15 @@ impl TemporalKey {
     /// [`NotAKey`] for anything but 32 hex digits.
     pub(crate) fn from_hex(text: &str) -> Result<Self, NotAKey> {
         let digits = text.trim_end_matches('\n');
-        let not_a_key = NotAKey {
-            length: digits.len(),
-        };
-        // `from_str_radix` alone would also take a sign ("+f").
-        if digits.len() != KEY_BYTES.saturating_mul(2)
-            || !digits.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Err(not_a_key);
-        }
         // Filled in place, so a key refused halfway is wiped too.
         let mut key = Self(Box::new([0; KEY_BYTES]));
-        for (byte, pair) in key.0.iter_mut().zip(digits.as_bytes().as_chunks::<2>().0) {
-            *byte = std::str::from_utf8(pair)
-                .ok()
-                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-                .ok_or(not_a_key)?;
-        }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "hex's error can hold a digit of the key; NotAKey holds the length only"
+        )]
+        hex::decode_to_slice(digits, &mut *key.0).map_err(|_| NotAKey {
+            length: digits.len(),
+        })?;
         Ok(key)
     }
 

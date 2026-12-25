@@ -13,9 +13,8 @@ use crate::testbed::airtime::payload;
 use crate::testbed::airtime::record::MAX_PREFIX;
 
 fn bytes(hex: &str) -> Vec<u8> {
-    hex.split_whitespace()
-        .map(|pair| u8::from_str_radix(pair, 16).expect("hex"))
-        .collect()
+    let digits: String = hex.split_whitespace().collect();
+    hex::decode(digits).expect("hex")
 }
 
 /// IEEE Std 802.11-2012 M.6.4's CCMP test vector (802.11-2020 J.6.4, the same; hostap carries its
@@ -229,13 +228,6 @@ struct ReferenceFrame {
     plaintext: String,
 }
 
-fn unhex(hex: &str) -> Vec<u8> {
-    hex.as_bytes()
-        .chunks(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex"))
-        .collect()
-}
-
 #[test]
 fn the_references_frames_decrypt_to_their_plaintexts_from_a_records_first_512_bytes() {
     let reference: Reference = serde_json::from_str(REFERENCE).expect("the reference's frames");
@@ -247,7 +239,7 @@ fn the_references_frames_decrypt_to_their_plaintexts_from_a_records_first_512_by
         plaintext,
     } in reference.cases
     {
-        let frame = unhex(&frame);
+        let frame = hex::decode(frame).expect("hex");
         let prefix = &frame[..frame.len().min(MAX_PREFIX)];
         let data = DataFrame::parse(prefix).expect(&case);
         let Body::Protected { ccmp, ciphertext } = data.body else {
@@ -261,7 +253,7 @@ fn the_references_frames_decrypt_to_their_plaintexts_from_a_records_first_512_by
         let key = TemporalKey::from_hex(&key).expect("a key");
         let decrypted = decrypt(&key, nonce, ciphertext);
         // A whole frame's last 8 bytes are its MIC.
-        let plaintext = unhex(&plaintext);
+        let plaintext = hex::decode(plaintext).expect("hex");
         let length = decrypted.len().min(plaintext.len());
         assert_eq!(decrypted[..length], plaintext[..length], "{case}");
         assert!(

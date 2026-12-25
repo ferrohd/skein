@@ -192,19 +192,11 @@ impl InstalledKeys for FakeKeys {
     }
 }
 
-/// `hex`'s bytes, two digits each.
-pub(super) fn unhex(hex: &str) -> Vec<u8> {
-    hex.as_bytes()
-        .chunks(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex"))
-        .collect()
-}
-
 /// The first bytes of each recorded frame ([`recorded::FRAMES`]).
 pub(super) fn recorded_frames() -> Vec<Vec<u8>> {
     recorded::FRAMES
         .iter()
-        .map(|(_, _, hex)| unhex(hex))
+        .map(|(_, _, frame)| hex::decode(frame).expect("hex"))
         .collect()
 }
 

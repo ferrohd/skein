@@ -367,14 +367,8 @@ pub(super) fn recorded<F>(hex: &str) -> Message<F> {
 /// The bytes of a reply written in hex as [`recorded`] takes it.
 #[cfg(test)]
 pub(super) fn recorded_bytes(hex: &str) -> Vec<u8> {
-    let hex: String = hex.split_whitespace().collect();
-    hex.as_bytes()
-        .chunks(2)
-        .map(|pair| {
-            let pair = std::str::from_utf8(pair).expect("hex");
-            u8::from_str_radix(pair, 16).expect("hex")
-        })
-        .collect()
+    let digits: String = hex.split_whitespace().collect();
+    hex::decode(digits).expect("hex")
 }
 
 /// The reply to `command` whose attributes are `bytes`, what follows its generic netlink header;

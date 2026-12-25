@@ -6,7 +6,6 @@
 //! (`tools/node-id-reference`, kept current by `checks.rust-fixtures`), and the mesh name.
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::net::Ipv4Addr;
 
 use proptest::prelude::*;
@@ -17,22 +16,6 @@ use super::*;
 use crate::fixtures::NODE_ID_V1_JSON;
 use crate::regulatory::Band;
 use crate::testing::{mac, node_id};
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut out, byte| {
-        write!(out, "{byte:02x}").expect("writing to a String cannot fail");
-        out
-    })
-}
-
-fn bytes_of_hex(text: &str) -> Vec<u8> {
-    let (pairs, rest) = text.as_bytes().as_chunks::<2>();
-    assert!(rest.is_empty(), "an even number of hex digits");
-    pairs
-        .iter()
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("ASCII"), 16).expect("hex"))
-        .collect()
-}
 
 #[test]
 fn node_ids_are_1_to_254() {
@@ -331,7 +314,7 @@ fn machine_ids_are_32_lowercase_hex_digits() {
         );
     }
     let id: MachineId = valid.parse().expect("valid");
-    assert_eq!(hex(id.bytes()), valid);
+    assert_eq!(hex::encode(id.bytes()), valid);
 }
 
 #[test]
@@ -341,7 +324,7 @@ fn read_machine_id_reads_the_file_and_keeps_io_errors() {
     let path = dir.join("machine-id");
     std::fs::write(&path, "4c4c4544003910808054b4c04f4b3232\n").expect("write");
     let id = read_machine_id(&path).expect("valid file");
-    assert_eq!(hex(id.bytes()), "4c4c4544003910808054b4c04f4b3232");
+    assert_eq!(hex::encode(id.bytes()), "4c4c4544003910808054b4c04f4b3232");
     let missing = read_machine_id(&dir.join("absent")).expect_err("no file");
     assert_eq!(missing.kind(), "machine-id-io");
     assert!(std::error::Error::source(&missing).is_some());
@@ -364,12 +347,14 @@ fn golden_vectors_of_the_python_reference_match() {
         let input = case["input"].as_str().expect("input");
         let hardware = match case["kind"].as_str().expect("kind") {
             "machine-id" => HardwareId::Machine(input.parse().expect("valid machine ID")),
-            "soc-uid" => HardwareId::Soc(SocUid::try_from(bytes_of_hex(input)).expect("non-empty")),
+            "soc-uid" => HardwareId::Soc(
+                SocUid::try_from(hex::decode(input).expect("hex")).expect("non-empty"),
+            ),
             other => panic!("unknown kind {other}"),
         };
         let expected = u8::try_from(case["nodeId"].as_u64().expect("nodeId")).expect("u8");
         assert_eq!(
-            hex(hardware.bytes()),
+            hex::encode(hardware.bytes()),
             case["hardwareHex"].as_str().expect("hardwareHex"),
             "{input}"
         );
@@ -442,7 +427,7 @@ proptest! {
     #[test]
     fn machine_id_text_round_trips(bytes: [u8; 16]) {
         prop_assume!(bytes != [0; 16]);
-        let text = hex(&bytes);
+        let text = hex::encode(bytes);
         let id: MachineId = text.parse().expect("valid");
         prop_assert_eq!(id.bytes(), &bytes);
     }

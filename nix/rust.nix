@@ -126,6 +126,8 @@ let
       "vec1"
       # ADR-115: the mesh passphrase is wiped when dropped.
       "zeroize"
+      # S2.32, vetted in its PR (ADR-081 item 5): the hex digits of MACs and machine IDs.
+      "hex"
     ];
     # ADR-114: the simulator's model, pure and synchronous as skein-common; of the Skein crates, only that one.
     skein-sim-model = [

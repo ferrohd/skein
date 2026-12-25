@@ -4,12 +4,14 @@
 //! MAC addresses and the deterministic Skein MACs `02:73:00:NN:00:XX` (04 §9).
 //!
 //! The text form is the kernel's (sysfs `address`, `iw`): six colon-separated pairs of hex
-//! digits, printed in lower case, parsed in either case and nothing else. It is our own code
-//! (ADR-081 item 1): the crates vetted in #223, `macaddr` 1.0.1, `eui48` 1.1.0, `mac_address` 1.2.2
-//! and `advmac` 1.0.3, also accept `-` separators, Cisco dots or bare hex digits (`eui48` and
-//! `mac_address` also a sign, `eui48` a non-hex digit) and print upper case or dashes.
+//! digits, printed in lower case, parsed in either case and nothing else. It is our own code, with
+//! `hex` for each pair (ADR-081 item 1): the crates vetted in #223, `macaddr` 1.0.1, `eui48`
+//! 1.1.0, `mac_address` 1.2.2 and `advmac` 1.0.3, also accept `-` separators, Cisco dots or bare
+//! hex digits (`eui48` and `mac_address` also a sign, `eui48` a non-hex digit) and print upper
+//! case or dashes.
 
 use std::fmt;
+use std::slice;
 use std::str::FromStr;
 
 use strum::VariantArray;
@@ -109,17 +111,12 @@ impl FromStr for MacAddress {
         let mut octets = [0u8; 6];
         let mut parts = s.split(':');
         for octet in &mut octets {
-            // `from_str_radix` alone would also take a sign ("+4").
-            let part = parts
-                .next()
-                .filter(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
-                .ok_or_else(error)?;
+            let part = parts.next().ok_or_else(error)?;
             #[expect(
                 clippy::map_err_ignore,
-                reason = "two hex digits always parse; the error names the text"
+                reason = "the error names the text; hex's error stays out of our API (ADR-081)"
             )]
-            let value = u8::from_str_radix(part, 16).map_err(|_| error())?;
-            *octet = value;
+            hex::decode_to_slice(part, slice::from_mut(octet)).map_err(|_| error())?;
         }
         match parts.next() {
             None => Ok(Self(octets)),

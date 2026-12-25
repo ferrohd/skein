@@ -1390,6 +1390,7 @@ name = "skein-common"
 version = "0.0.0"
 dependencies = [
  "chacha20",
+ "hex",
  "proptest",
  "serde",
  "serde_json",
@@ -1421,6 +1422,7 @@ dependencies = [
  "futures",
  "genetlink",
  "getrandom 0.4.4",
+ "hex",
  "jiff",
  "netlink-packet-core",
  "netlink-packet-generic",

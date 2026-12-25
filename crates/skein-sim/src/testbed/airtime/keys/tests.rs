@@ -14,13 +14,6 @@ use crate::testbed::airtime::frame::Category;
 use crate::testbed::airtime::recorded;
 use crate::testbed::airtime::testing::{FakeKeys, installed, recorded_keys};
 
-fn bytes(hex: &str) -> Vec<u8> {
-    hex.as_bytes()
-        .chunks(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex"))
-        .collect()
-}
-
 /// A key's directory as `ieee80211_debugfs_key_add` makes it, with its files' text.
 fn key_dir(keys: &Path, n: u32, files: &[(&str, &str)], station: Option<&str>) {
     let dir = keys.join(n.to_string());
@@ -182,7 +175,7 @@ async fn the_recorded_frames_open_with_their_transmitters_keys_into_their_catego
     let fake = recorded_keys();
     let mut ring = KeyRing::new(fake.clone());
     for (case, category, hex) in recorded::FRAMES {
-        let prefix = bytes(hex);
+        let prefix = hex::decode(hex).expect("hex");
         let frame = DataFrame::parse(&prefix).expect(case);
         let opened = ring.open(&frame, Instant::now()).await.expect(case);
         assert_eq!(
@@ -211,7 +204,10 @@ fn probe() -> (Vec<u8>, Radio) {
         .iter()
         .find(|(case, ..)| case.starts_with("an ELP probe, mesh24"))
         .expect("the probe");
-    (bytes(hex), Radio::new(node_id(4), Band::Mesh24))
+    (
+        hex::decode(hex).expect("hex"),
+        Radio::new(node_id(4), Band::Mesh24),
+    )
 }
 
 fn after(now: Instant, by: Duration) -> Instant {
@@ -328,7 +324,7 @@ async fn a_frame_without_its_key_or_its_radio_or_whose_keys_cannot_be_read_stays
         .iter()
         .find(|(case, ..)| case.starts_with("an OGM2, mesh24"))
         .expect("the OGM");
-    let ogm = bytes(hex);
+    let ogm = hex::decode(hex).expect("hex");
     let ogm = DataFrame::parse(&ogm).expect("the OGM");
     fake.fail(radio);
     let failed_at = after(start, REREAD_AFTER.saturating_mul(3));

@@ -25,6 +25,7 @@ ctr = { workspace = true, features = ["zeroize"] }
 futures.workspace = true
 genetlink.workspace = true
 getrandom.workspace = true
+hex.workspace = true
 jiff = { workspace = true, features = ["serde"] }
 netlink-packet-core.workspace = true
 netlink-packet-generic.workspace = true
@@ -65,6 +66,7 @@ zeroize.workspace = true
 zerocopy.workspace = true
 
 [dev-dependencies]
+hex = { workspace = true, features = ["alloc"] }
 proptest.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 skein-sim-model = { workspace = true, features = ["test-util"] }
