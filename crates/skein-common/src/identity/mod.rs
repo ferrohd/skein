@@ -26,9 +26,9 @@ pub(crate) use mesh::check_text;
 pub use mesh::{MeshId, MeshName, TextError};
 
 /// Smallest node ID (04 §9).
-const NODE_ID_MIN: u8 = 1;
+pub const NODE_ID_MIN: u8 = 1;
 /// Largest node ID (04 §9).
-const NODE_ID_MAX: u8 = 254;
+pub const NODE_ID_MAX: u8 = 254;
 /// Number of node IDs, the modulus of the suggestion (ADR-079).
 const NODE_ID_COUNT: NonZeroU8 = match NonZeroU8::new(NODE_ID_MAX - NODE_ID_MIN + 1) {
     Some(count) => count,

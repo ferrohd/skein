@@ -69,10 +69,9 @@ impl Propagation {
 }
 
 /// A propagation model by name (`[bands.<band>] model`). The text form is the name in a scenario.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Deserialize, Display, EnumString, IntoStaticStr, VariantArray,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub(crate) enum PropagationModel {
     /// [`Propagation::LogNormalShadowing`].

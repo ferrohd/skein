@@ -59,10 +59,9 @@ pub(crate) enum Purpose {
 }
 
 /// A purpose without what it concerns. The text form is its tag in the key hash.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Display, EnumString, IntoStaticStr, VariantArray,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum PurposeKind {
     /// [`Purpose::Shadowing`].
     #[strum(to_string = "shadowing")]

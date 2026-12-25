@@ -21,8 +21,24 @@ pub struct RealError {
     rule: &'static str,
 }
 
-/// A quantity held as a finite `f64` within a range, checked on construction.
+/// A quantity held as a finite `f64` within a range, checked on construction. With `lerp` after
+/// its range, and the method's docs before it, also the quantity a `fraction` of the way to
+/// another, by [`lerp`].
 macro_rules! real {
+    (
+        $(#[$doc:meta])* $vis:vis $name:ident, $unit:literal, $rule:literal,
+        |$v:ident| $in_range:expr,
+        $(#[$lerp_doc:meta])* lerp
+    ) => {
+        real!($(#[$doc])* $vis $name, $unit, $rule, |$v| $in_range);
+
+        impl $name {
+            $(#[$lerp_doc])*
+            pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
+                Self(lerp(self.0, to.0, fraction))
+            }
+        }
+    };
     (
         $(#[$doc:meta])* $vis:vis $name:ident, $unit:literal, $rule:literal,
         |$v:ident| $in_range:expr
@@ -81,14 +97,18 @@ real!(
     pub(crate) Meters,
     "m",
     "a finite number of metres",
-    |v| true
+    |v| true,
+    /// The coordinate a `fraction` of the way from `self` to `to`.
+    lerp
 );
 real!(
     /// Antenna height above ground, metres.
     pub Height,
     "m",
     "a height of 0 m or more",
-    |v| v >= 0.0
+    |v| v >= 0.0,
+    /// The height a `fraction` of the way from `self` to `to`.
+    lerp
 );
 real!(
     /// Distance between neighbours of a placement, metres.
@@ -102,7 +122,9 @@ real!(
     pub Speed,
     "km/h",
     "a speed above 0 km/h",
-    |v| v > 0.0
+    |v| v > 0.0,
+    /// The speed a `fraction` of the way from `self` to `to`.
+    lerp
 );
 real!(
     /// A distance, metres: a route's length.
@@ -147,27 +169,6 @@ real!(
     |v| v > 0.0
 );
 
-impl Meters {
-    /// The coordinate a `fraction` of the way from `self` to `to`.
-    pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
-        Self(lerp(self.0, to.0, fraction))
-    }
-}
-
-impl Height {
-    /// The height a `fraction` of the way from `self` to `to`.
-    pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
-        Self(lerp(self.0, to.0, fraction))
-    }
-}
-
-impl Speed {
-    /// The speed a `fraction` of the way from `self` to `to`.
-    pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
-        Self(lerp(self.0, to.0, fraction))
-    }
-}
-
 /// The value a `fraction` (clamped to 0–1) of the way from `a` to `b`: finite, and between them,
 /// so it keeps every range check the two ends passed. `tools/mobility-reference` computes it the
 /// same way, operation by operation.
@@ -200,12 +201,7 @@ impl TryFrom<f64> for Seconds {
     type Error = SecondsError;
 
     fn try_from(s: f64) -> Result<Self, Self::Error> {
-        #[expect(
-            clippy::map_err_ignore,
-            reason = "the error holds the value; Duration's says only which bound it misses"
-        )]
-        let duration = Duration::try_from_secs_f64(s).map_err(|_| SecondsError(s))?;
-        Ok(Self(duration))
+        duration(s, false).map(Self).ok_or(SecondsError(s))
     }
 }
 
@@ -213,6 +209,14 @@ impl From<Seconds> for Duration {
     fn from(Seconds(d): Seconds) -> Self {
         d
     }
+}
+
+/// `s` seconds, the check of [`Seconds`] and [`PositiveSeconds`]: a `Duration` if `s` is finite,
+/// 0 or more and not too large for one, and above 0 if `positive`.
+fn duration(s: f64, positive: bool) -> Option<Duration> {
+    Duration::try_from_secs_f64(s)
+        .ok()
+        .filter(|d| !(positive && d.is_zero()))
 }
 
 /// A closed interval: `low` to `high`, `low ≤ high`. TOML: `[low, high]`; a fixed value is
@@ -294,11 +298,7 @@ impl TryFrom<f64> for PositiveSeconds {
     type Error = PositiveSecondsError;
 
     fn try_from(s: f64) -> Result<Self, Self::Error> {
-        Duration::try_from_secs_f64(s)
-            .ok()
-            .filter(|d| !d.is_zero())
-            .map(Self)
-            .ok_or(PositiveSecondsError(s))
+        duration(s, true).map(Self).ok_or(PositiveSecondsError(s))
     }
 }
 

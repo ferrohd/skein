@@ -17,7 +17,6 @@ use std::str::FromStr;
 
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::newtype::is_word_list;
 use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::Band;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
@@ -25,7 +24,7 @@ use thiserror::Error;
 
 use super::events::EventKind;
 use super::traffic::FlowWindow;
-use super::values::{FlowName, NAME_MAX_BYTES};
+use super::values::{FlowName, NAME_MAX_BYTES, default_name};
 use crate::records::AirtimeCategory;
 
 pub(super) mod check;
@@ -78,20 +77,19 @@ impl fmt::Display for Assert {
     }
 }
 
-/// An assert's name: lowercase letters and digits in words joined by single hyphens, as a flow's.
-/// Without one, an assert is `<metric>-<n>`, the metric with hyphens for underscores, n its
-/// position among the asserts from 1 (`reroute-s-1`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
-#[serde(try_from = "String")]
-pub struct AssertName(String);
-
-/// An assert name that is not a lowercase, hyphenated word list, or too long.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error(
-    "an assert name is lowercase letters and digits in words joined by single hyphens, at most \
-     {ASSERT_NAME_MAX_BYTES} bytes: {0:?}"
-)]
-pub struct AssertNameError(String);
+skein_common::word_name! {
+    /// An assert's name: lowercase letters and digits in words joined by single hyphens, as a
+    /// flow's. Without one, an assert is `<metric>-<n>`, the metric with hyphens for underscores,
+    /// n its position among the asserts from 1 (`reroute-s-1`).
+    pub struct AssertName(String): len <= ASSERT_NAME_MAX_BYTES;
+    pub fn as_str;
+    /// An assert name that is not a lowercase, hyphenated word list, or too long.
+    #[error(
+        "an assert name is lowercase letters and digits in words joined by single hyphens, at \
+         most {ASSERT_NAME_MAX_BYTES} bytes: {0:?}"
+    )]
+    pub struct AssertNameError(String);
+}
 
 /// What an assert's plot file name adds to its name: the plot is SVG (ADR-135).
 const PLOT_FILE_SUFFIX: &str = ".svg";
@@ -101,12 +99,6 @@ const PLOT_FILE_SUFFIX: &str = ".svg";
 const ASSERT_NAME_MAX_BYTES: usize = NAME_MAX_BYTES - PLOT_FILE_SUFFIX.len();
 
 impl AssertName {
-    /// The name.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
     /// The name of the assert's plot file in the report's `plots/`: `<name>.svg` (ADR-135), at
     /// most `NAME_MAX` bytes.
     #[must_use]
@@ -116,26 +108,7 @@ impl AssertName {
 
     /// The name of an assert without one.
     pub(super) fn default_for(metric: MetricKind, position: usize) -> Self {
-        let metric: &'static str = metric.into();
-        Self(format!("{}-{position}", metric.replace('_', "-")))
-    }
-}
-
-impl TryFrom<String> for AssertName {
-    type Error = AssertNameError;
-
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        if name.len() <= ASSERT_NAME_MAX_BYTES && is_word_list(&name) {
-            Ok(Self(name))
-        } else {
-            Err(AssertNameError(name))
-        }
-    }
-}
-
-impl fmt::Display for AssertName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        Self(default_name(metric.into(), position))
     }
 }
 
@@ -527,22 +500,9 @@ impl fmt::Display for Pairs {
 
 /// A metric's name, which a `[[assert]]` table's `metric` gives. The text form is the name; the
 /// unit is in it.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    serde::Deserialize,
-    Display,
-    EnumString,
-    IntoStaticStr,
-    VariantArray,
-)]
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub enum MetricKind {
     /// [`DatagramMeasure::Delivered`].
@@ -683,7 +643,8 @@ impl Nature {
 }
 
 /// A bound on an aggregation of a metric's samples, as k6 writes it: `p(95) < 1.5`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(try_from = "String")]
 pub struct Threshold {
     aggregation: Aggregation,
     comparison: Comparison,
@@ -763,13 +724,6 @@ impl TryFrom<String> for Threshold {
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         text.parse()
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for Threshold {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        text.parse().map_err(serde::de::Error::custom)
     }
 }
 
