@@ -36,6 +36,9 @@ sha2 = "0.11.3"
 proptest = "1.12.0"
 strum = { version = "0.28.0", default-features = false, features = ["derive"] }
 vec1 = "1.12.1"
+# Hex digits (S2.32, ADR-081): MACs and machine IDs, skein-sim's CCMP keys. No features: `decode_to_slice`, into
+# a buffer the caller sized, needs none; tests add `alloc` for `decode` and `encode`.
+hex = { version = "0.4.3", default-features = false }
 # skein-sim's testbed (S2.02a, ADR-093): the async runtime of the base stack (AGENTS.md), tracing, and the
 # rust-netlink crates (07 §6.2) for hwsim, nl80211 and links; `nix` for network namespaces.
 tokio = { version = "1.54.2", default-features = false }

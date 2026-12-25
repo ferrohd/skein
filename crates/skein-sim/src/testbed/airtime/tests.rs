@@ -520,15 +520,11 @@ fn each_nodes_basic_rates_are_read_and_one_that_is_no_legacy_rate_is_refused() {
 /// The record of node 1's recorded ELP on `mesh24` (`recorded`), at `at_ms`, as wmediumd sends it:
 /// 76 bytes at 24 Mb/s, 20 + 4 ⌈(16 + 608 + 6) / 96⌉ + 6 = 54 µs.
 fn recorded_elp(at_ms: u64) -> Vec<u8> {
-    let (_, _, hex) = recorded::FRAMES
+    let (_, _, elp) = recorded::FRAMES
         .iter()
         .find(|(case, ..)| case.starts_with("ELP, mesh24"))
         .expect("the ELP");
-    let prefix: Vec<u8> = hex
-        .as_bytes()
-        .chunks(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).expect("hex"), 16).expect("hex"))
-        .collect();
+    let prefix = hex::decode(elp).expect("hex");
     let length = u16::try_from(prefix.len()).expect("a short frame");
     RecordBytes {
         freq: 2462,
