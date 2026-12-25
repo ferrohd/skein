@@ -75,9 +75,9 @@ fn shipped_etsi_has_the_values_of_the_plan() {
     assert_eq!(p.mesh24().channel().number(), 1);
     assert_eq!(p.mesh24().block(), FreqRange::mhz(2402, 2442));
     assert_eq!(p.mesh24().channel().centre(), Khz::from_mhz(2412));
-    assert_eq!(p.mesh24().max_eirp(), Some(Dbm::from_whole(20)));
-    assert_eq!(p.mesh24().max_conducted(), None);
-    assert_eq!(p.mesh24().dfs(), Dfs::Off);
+    assert_eq!(p.mesh24().limits().max_eirp(), Some(Dbm::from_whole(20)));
+    assert_eq!(p.mesh24().limits().max_conducted(), None);
+    assert_eq!(p.mesh24().limits().dfs(), Dfs::Off);
 
     let pairs: Vec<String> = p
         .mesh5()
@@ -87,9 +87,9 @@ fn shipped_etsi_has_the_values_of_the_plan() {
         .collect();
     assert_eq!(pairs, ["100+104", "108+112", "132+136"]);
     assert_eq!(p.mesh5().selection(), ChannelSelection::MeshIdHash);
-    assert_eq!(p.mesh5().max_eirp(), Some(Dbm::from_whole(27)));
+    assert_eq!(p.mesh5().limits().max_eirp(), Some(Dbm::from_whole(27)));
     assert_eq!(
-        p.mesh5().dfs(),
+        p.mesh5().limits().dfs(),
         Dfs::On {
             cac: Duration::from_secs(60)
         }
@@ -260,6 +260,7 @@ fn optional_values_follow_the_nix_types() {
     assert_eq!(
         etsi(&parse(&file).expect("parses"))
             .mesh24()
+            .limits()
             .max_conducted(),
         None
     );
@@ -267,7 +268,10 @@ fn optional_values_follow_the_nix_types() {
     // maxEirpDbm may be null (L5 profiles have no EIRP rule on some bands).
     let file = with("/etsi/bands/mesh5/maxEirpDbm", Value::Null);
     assert_eq!(
-        etsi(&parse(&file).expect("parses")).mesh5().max_eirp(),
+        etsi(&parse(&file).expect("parses"))
+            .mesh5()
+            .limits()
+            .max_eirp(),
         None
     );
 }

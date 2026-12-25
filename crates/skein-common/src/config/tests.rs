@@ -1605,8 +1605,8 @@ proptest! {
         }
         let config = a.config().ok();
         let plans = [
-            match a.mesh24() { BandVerdict::Run(p) => Some((Band::Mesh24, p.node_id(), p.mesh().clone(), p.settings(), *p.tx_ceiling(), p.rules().max_eirp())), BandVerdict::Down(_) => None },
-            match a.mesh5() { BandVerdict::Run(p) => Some((Band::Mesh5, p.node_id(), p.mesh().clone(), p.settings(), *p.tx_ceiling(), p.rules().max_eirp())), BandVerdict::Down(_) => None },
+            match a.mesh24() { BandVerdict::Run(p) => Some((Band::Mesh24, p.node_id(), p.mesh().clone(), p.settings(), *p.tx_ceiling(), p.rules().limits().max_eirp())), BandVerdict::Down(_) => None },
+            match a.mesh5() { BandVerdict::Run(p) => Some((Band::Mesh5, p.node_id(), p.mesh().clone(), p.settings(), *p.tx_ceiling(), p.rules().limits().max_eirp())), BandVerdict::Down(_) => None },
         ];
         for (band, node_id, mesh, settings, ceiling, eirp_limit) in plans.into_iter().flatten() {
             let config = config.expect("a running band implies a readable configuration");

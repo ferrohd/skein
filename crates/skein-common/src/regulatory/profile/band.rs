@@ -54,16 +54,59 @@ pub enum Dfs {
     },
 }
 
-impl Dfs {
-    /// From the profile fields `dfs` and `cacS`; `cacS` has no meaning without DFS.
-    const fn from_fields(dfs: bool, cac_s: u64) -> Self {
-        if dfs {
-            Self::On {
-                cac: Duration::from_secs(cac_s),
-            }
-        } else {
-            Self::Off
+/// A band's power limits and DFS: the profile fields both bands share (05 §2.1).
+///
+/// It mirrors Nix's `bandCommon` (`nix/lib/profile-types.nix`), the options both band types
+/// extend: `maxEirpDbm` and `maxConductedDbm` (the limits of the TX power formula, 05 §2.3), `dfs`
+/// and `cacS`. Its fifth option, `widthMHz`, is the type's (40 MHz, ADR-123) and leaves no value
+/// to hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BandLimits {
+    power: PowerLimits,
+    dfs: Dfs,
+}
+
+impl BandLimits {
+    /// From the profile fields `maxEirpDbm`, `maxConductedDbm`, `dfs` and `cacS`; `cacS` has no
+    /// meaning without DFS.
+    fn from_fields(
+        max_eirp_dbm: Option<Dbm>,
+        max_conducted_dbm: Option<Dbm>,
+        dfs: bool,
+        cac_s: u64,
+    ) -> Self {
+        Self {
+            power: PowerLimits::new(
+                max_eirp_dbm.map(MaxEirp),
+                max_conducted_dbm.map(MaxConducted),
+            ),
+            dfs: if dfs {
+                Dfs::On {
+                    cac: Duration::from_secs(cac_s),
+                }
+            } else {
+                Dfs::Off
+            },
         }
+    }
+
+    /// Maximum EIRP (`None`: no EIRP rule, L5 only).
+    #[must_use]
+    pub const fn max_eirp(self) -> Option<Dbm> {
+        self.power.max_eirp()
+    }
+
+    /// Conducted power cap at the card port, if any.
+    #[must_use]
+    pub const fn max_conducted(self) -> Option<Dbm> {
+        self.power.max_conducted()
+    }
+
+    crate::getters! {
+        /// The limits of the TX power formula (05 §2.3).
+        pub const fn power_limits(self) -> PowerLimits = self.power;
+        /// DFS behaviour.
+        pub const fn dfs(self) -> Dfs = self.dfs;
     }
 }
 
@@ -85,8 +128,7 @@ pub enum ProfileError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mesh24Band {
     channel: Channel24,
-    limits: PowerLimits,
-    dfs: Dfs,
+    limits: BandLimits,
 }
 
 impl From<RawMesh24> for Mesh24Band {
@@ -101,11 +143,7 @@ impl From<RawMesh24> for Mesh24Band {
         } = raw;
         Self {
             channel,
-            limits: PowerLimits::new(
-                max_eirp_dbm.map(MaxEirp),
-                max_conducted_dbm.map(MaxConducted),
-            ),
-            dfs: Dfs::from_fields(dfs, cac_s),
+            limits: BandLimits::from_fields(max_eirp_dbm, max_conducted_dbm, dfs, cac_s),
         }
     }
 }
@@ -122,23 +160,9 @@ impl Mesh24Band {
         self.channel.he40_block()
     }
 
-    /// Maximum EIRP (`None`: no EIRP rule, L5 only).
-    #[must_use]
-    pub const fn max_eirp(&self) -> Option<Dbm> {
-        self.limits.max_eirp()
-    }
-
-    /// Conducted power cap at the card port, if any.
-    #[must_use]
-    pub const fn max_conducted(&self) -> Option<Dbm> {
-        self.limits.max_conducted()
-    }
-
     crate::getters! {
-        /// The limits of the TX power formula (05 §2.3).
-        pub const fn power_limits(&self) -> PowerLimits = self.limits;
-        /// DFS behaviour.
-        pub const fn dfs(&self) -> Dfs = self.dfs;
+        /// Power limits and DFS.
+        pub const fn limits(&self) -> BandLimits = self.limits;
     }
 }
 
@@ -197,8 +221,7 @@ impl AllowedPairs {
 pub struct Mesh5Band {
     pairs: AllowedPairs,
     selection: ChannelSelection,
-    limits: PowerLimits,
-    dfs: Dfs,
+    limits: BandLimits,
 }
 
 impl From<RawMesh5> for Mesh5Band {
@@ -215,11 +238,7 @@ impl From<RawMesh5> for Mesh5Band {
         Self {
             pairs: allowed_pairs,
             selection: channel_selection,
-            limits: PowerLimits::new(
-                max_eirp_dbm.map(MaxEirp),
-                max_conducted_dbm.map(MaxConducted),
-            ),
-            dfs: Dfs::from_fields(dfs, cac_s),
+            limits: BandLimits::from_fields(max_eirp_dbm, max_conducted_dbm, dfs, cac_s),
         }
     }
 }
@@ -230,24 +249,7 @@ impl Mesh5Band {
         pub const fn pairs(&self) -> &AllowedPairs = &self.pairs;
         /// How the operating pair is chosen.
         pub const fn selection(&self) -> ChannelSelection = self.selection;
-    }
-
-    /// Maximum EIRP (`None`: no EIRP rule, L5 only).
-    #[must_use]
-    pub const fn max_eirp(&self) -> Option<Dbm> {
-        self.limits.max_eirp()
-    }
-
-    /// Conducted power cap at the card port, if any.
-    #[must_use]
-    pub const fn max_conducted(&self) -> Option<Dbm> {
-        self.limits.max_conducted()
-    }
-
-    crate::getters! {
-        /// The limits of the TX power formula (05 §2.3).
-        pub const fn power_limits(&self) -> PowerLimits = self.limits;
-        /// DFS behaviour.
-        pub const fn dfs(&self) -> Dfs = self.dfs;
+        /// Power limits and DFS.
+        pub const fn limits(&self) -> BandLimits = self.limits;
     }
 }
