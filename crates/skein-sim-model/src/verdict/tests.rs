@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use skein_common::regulatory::Band;
+use skein_common::regulatory::{Band, Khz};
 use skein_common::testing::{ms, node_id, secs};
 
 use super::*;
@@ -632,11 +632,11 @@ fn the_link_channel_and_airtime_metrics_are_judged_from_their_rows() {
         "metric = \"airtime_pct\"\ncategory = \"fragment\"\nband = \"mesh24\"\n\
          thresholds = [\"max == 0.1\"]",
     ]);
-    let interface = |t: u64, node: u8, mhz| InterfaceSample {
+    let interface = |t: u64, node: u8, mhz: Option<u32>| InterfaceSample {
         t: ms(t),
         node: node_id(node),
         band: Band::Mesh5,
-        frequency_mhz: mhz,
+        frequency: mhz.map(Khz::from_mhz),
     };
     let established = |t: u64, node: u8| StationSample {
         t: ms(t),

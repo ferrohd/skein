@@ -8,7 +8,6 @@ use std::fs;
 use skein_common::testing::{mac, node_id};
 
 use super::*;
-use crate::testbed::batman::Throughput;
 use crate::testbed::csv::header;
 use crate::testbed::metrics::{Channel, Plink, Width};
 
@@ -51,10 +50,10 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
             station: Station {
                 address: mac("02:73:00:04:00:24"),
                 plink: Some(Plink::Established),
-                signal_dbm: Some(-61),
-                signal_avg_dbm: Some(-62),
-                expected_kbps: Some(52_031),
-                tx_bitrate: Some(1440),
+                signal: Some(Signal::from_dbm(-61)),
+                signal_avg: Some(Signal::from_dbm(-62)),
+                expected_throughput: Some(Throughput::from_kbps(52_031)),
+                tx_bitrate: Some(Bitrate::from_100kbps(1440)),
                 rx_bitrate: None,
                 inactive: Some(Duration::from_millis(40)),
                 tx_packets: Some(10),
@@ -70,9 +69,9 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
                 Band::Mesh5,
                 5,
                 Some(Channel {
-                    frequency_mhz: 5660,
+                    frequency: Khz::from_mhz(5660),
                     width: Some(Width::Mhz40),
-                    center1_mhz: Some(5670),
+                    center1: Some(Khz::from_mhz(5670)),
                 }),
             ),
         },
@@ -126,13 +125,13 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
                 t,
                 node: node_id(1),
                 band: Band::Mesh5,
-                frequency_mhz: Some(5660),
+                frequency: Some(Khz::from_mhz(5660)),
             },
             InterfaceSample {
                 t,
                 node: node_id(1),
                 band: Band::Mesh24,
-                frequency_mhz: None,
+                frequency: None,
             },
         ]
     );
@@ -185,6 +184,26 @@ fn a_stations_or_interfaces_file_that_is_not_what_the_metrics_write_is_refused()
             interface("1.000000,1,mesh5,high,40,5670"),
             "measurements-unreadable",
         ),
+        (
+            "a frequency off a whole MHz",
+            interface("1.000000,1,mesh5,5660.5,40,5670"),
+            "measurements-unreadable",
+        ),
+        (
+            "a frequency beyond a u32 of kHz",
+            interface("1.000000,1,mesh5,4294968,40,5670"),
+            "measurements-unreadable",
+        ),
+        (
+            "a centre beyond a u32 of kHz",
+            interface("1.000000,1,mesh5,5660,40,4294968"),
+            "measurements-unreadable",
+        ),
+        (
+            "a signal below an i8 of dBm",
+            station("1.000000,1,mesh24,02:73:00:04:00:24,4,ESTAB,-129,-62,,,,,,,,"),
+            "measurements-unreadable",
+        ),
     ] {
         fs::write(dir.path().join(file), format!("{header}\n{row}\n")).expect("written");
         let refused = if file == STATIONS_FILE {
@@ -198,6 +217,85 @@ fn a_stations_or_interfaces_file_that_is_not_what_the_metrics_write_is_refused()
             "{case}: {refused:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn each_measure_at_its_types_limits_is_written_exactly_and_read_back() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (rows, writer) = start(dir.path()).expect("started");
+    let t = Duration::from_secs(1);
+    let station = MetricRow::Station {
+        t,
+        node: node_id(1),
+        band: Band::Mesh24,
+        station: Station {
+            address: mac("02:73:00:04:00:24"),
+            plink: None,
+            signal: Some(Signal::from_dbm(i8::MIN)),
+            signal_avg: Some(Signal::from_dbm(i8::MAX)),
+            expected_throughput: Some(Throughput::from_kbps(u32::MAX)),
+            tx_bitrate: Some(Bitrate::from_100kbps(u32::MAX)),
+            rx_bitrate: Some(Bitrate::from_100kbps(0)),
+            inactive: None,
+            tx_packets: None,
+            tx_retries: None,
+            tx_failed: None,
+            rx_packets: None,
+        },
+    };
+    // The highest frequency a u32 of kHz holds: 4_294_967.295 MHz.
+    let highest = Khz::from_mhz(4_294_967);
+    let interface = MetricRow::Interface {
+        t,
+        node: node_id(1),
+        interface: Interface::new(
+            Band::Mesh5,
+            5,
+            Some(Channel {
+                frequency: highest,
+                width: None,
+                center1: Some(highest),
+            }),
+        ),
+    };
+    for row in [station, interface] {
+        rows.send(row).await.expect("taken");
+    }
+    drop(rows);
+    writer.join().expect("written");
+    let read = |name: &str| fs::read_to_string(dir.path().join(name)).expect("a file");
+    assert_eq!(
+        read("stations.csv"),
+        format!(
+            "{}\n1.000000,1,mesh24,02:73:00:04:00:24,4,,-128,127,4294967.295,429496729.5,0.0,,,,,\n",
+            header::<StationRecord<String>>()
+        )
+    );
+    assert_eq!(
+        read("interfaces.csv"),
+        format!(
+            "{}\n1.000000,1,mesh5,4294967,,4294967\n",
+            header::<InterfaceRecord<String>>()
+        )
+    );
+    assert_eq!(
+        read_stations(dir.path()).expect("read back"),
+        [StationSample {
+            t,
+            node: node_id(1),
+            band: Band::Mesh24,
+            plink: None,
+        }]
+    );
+    assert_eq!(
+        read_interfaces(dir.path()).expect("read back"),
+        [InterfaceSample {
+            t,
+            node: node_id(1),
+            band: Band::Mesh5,
+            frequency: Some(highest),
+        }]
+    );
 }
 
 #[tokio::test]
@@ -314,9 +412,9 @@ async fn a_width_the_kernel_left_out_is_an_empty_column() {
     let t = Duration::from_secs(3);
     for width in [None, Some(Width::NoHt20), Some(Width::Mhz80Plus80)] {
         let channel = Channel {
-            frequency_mhz: 2412,
+            frequency: Khz::from_mhz(2412),
             width,
-            center1_mhz: Some(2412),
+            center1: Some(Khz::from_mhz(2412)),
         };
         let interface = Interface::new(Band::Mesh24, 4, Some(channel));
         rows.send(MetricRow::Interface {

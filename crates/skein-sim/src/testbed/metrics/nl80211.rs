@@ -18,11 +18,12 @@
 
 use std::time::Duration;
 
-use skein_common::regulatory::Band;
+use skein_common::regulatory::{Band, Khz};
 use wl_nl80211::{Nl80211Attr, Nl80211ChannelWidth, Nl80211Message};
 
-use super::{Channel, Interface, Plink, Station, Width};
+use super::{Channel, Interface, Plink, Signal, Station, Width};
 use crate::testbed::genl::{Message, Nl80211, Reader, ReplyError, u32_attr};
+use crate::testbed::rate::{Bitrate, Throughput};
 
 /// The mesh interfaces of an interface dump's `replies`, in their order.
 pub(super) fn interfaces<'m>(
@@ -31,7 +32,11 @@ pub(super) fn interfaces<'m>(
     replies.into_iter().filter_map(interface).collect()
 }
 
-/// The interface of `reply`, if its name is a band's and it has an index.
+/// The interface of `reply`, if its name is a band's, it has an index, and its frequencies in MHz
+/// (`NL80211_ATTR_WIPHY_FREQ`, `NL80211_ATTR_CENTER_FREQ1`) fit in a [`Khz`]. The kernel's do:
+/// cfg80211 holds a channel's in a u32 of kHz (`ieee80211_channel_to_khz`,
+/// `include/net/cfg80211.h`), so an interface with one that does not is no kernel's, and is left
+/// out as one without an index is.
 fn interface(reply: &Nl80211Message) -> Option<Interface> {
     let mut band = None;
     let mut index = None;
@@ -44,17 +49,17 @@ fn interface(reply: &Nl80211Message) -> Option<Interface> {
         } else if let Nl80211Attr::IfIndex(i) = attribute {
             index = Some(*i);
         } else if let Nl80211Attr::WiphyFreq(mhz) = attribute {
-            frequency = Some(*mhz);
+            frequency = Some(Khz::checked_from_mhz(*mhz)?);
         } else if let Nl80211Attr::ChannelWidth(w) = attribute {
             width = self::width(*w);
         } else if let Nl80211Attr::CenterFreq1(mhz) = attribute {
-            center1 = Some(*mhz);
+            center1 = Some(Khz::checked_from_mhz(*mhz)?);
         }
     }
-    let channel = frequency.map(|frequency_mhz| Channel {
-        frequency_mhz,
+    let channel = frequency.map(|frequency| Channel {
+        frequency,
         width,
-        center1_mhz: center1,
+        center1,
     });
     Some(Interface::new(band?, index?, channel))
 }
@@ -161,9 +166,11 @@ fn station(reply: &Message<Nl80211>) -> Result<Station, ReplyError> {
     Ok(Station {
         address: entry.required(NL80211_ATTR_MAC, Reader::address)?,
         plink,
-        signal_dbm: info.i8(NL80211_STA_INFO_SIGNAL)?,
-        signal_avg_dbm: info.i8(NL80211_STA_INFO_SIGNAL_AVG)?,
-        expected_kbps: info.u32(NL80211_STA_INFO_EXPECTED_THROUGHPUT)?,
+        signal: info.i8(NL80211_STA_INFO_SIGNAL)?.map(Signal::from_dbm),
+        signal_avg: info.i8(NL80211_STA_INFO_SIGNAL_AVG)?.map(Signal::from_dbm),
+        expected_throughput: info
+            .u32(NL80211_STA_INFO_EXPECTED_THROUGHPUT)?
+            .map(Throughput::from_kbps),
         tx_bitrate: bitrate(&info, NL80211_STA_INFO_TX_BITRATE)?,
         rx_bitrate: bitrate(&info, NL80211_STA_INFO_RX_BITRATE)?,
         inactive: info
@@ -190,11 +197,13 @@ const fn plink(state: u8) -> Option<Plink> {
     }
 }
 
-/// The rate in the nested attribute `kind`, in multiples of 100 kbit/s. The kernel puts the 32-bit
-/// rate whenever it knows the rate, the 16-bit one only with it (`nl80211_put_sta_rate`).
-fn bitrate(info: &Reader<'_>, kind: u16) -> Result<Option<u32>, ReplyError> {
+/// The rate in the nested attribute `kind`. The kernel puts the 32-bit rate whenever it knows the
+/// rate, the 16-bit one only with it (`nl80211_put_sta_rate`).
+fn bitrate(info: &Reader<'_>, kind: u16) -> Result<Option<Bitrate>, ReplyError> {
     match info.nested(kind)? {
-        Some(rate) => rate.u32(NL80211_RATE_INFO_BITRATE32),
+        Some(rate) => Ok(rate
+            .u32(NL80211_RATE_INFO_BITRATE32)?
+            .map(Bitrate::from_100kbps)),
         None => Ok(None),
     }
 }

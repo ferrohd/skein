@@ -5,7 +5,8 @@
 //! fields. Times are seconds from the run's t = 0 to the microsecond, when the row's dump
 //! answered; `node` is the node sampled. Every MAC comes with the node it belongs to (`*_node`,
 //! 04 §9), empty for an address that is no node's. Rates are Mb/s, exact: to the kbit/s (three
-//! decimals) for the throughputs, to the 100 kbit/s (one decimal) for the bitrates.
+//! decimals) for the throughputs, to the 100 kbit/s (one decimal) for the bitrates
+//! ([`Throughput`], [`Bitrate`]). Frequencies are whole MHz, as nl80211 gives them ([`Mhz`]).
 //!
 //! - `originators.csv`, [`OriginatorRecord`]: the best route to each originator.
 //! - `neighbours.csv`, [`NeighbourRecord`].
@@ -20,16 +21,17 @@ use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use skein_common::identity::{MacAddress, NodeId};
-use skein_common::regulatory::Band;
+use skein_common::regulatory::{Band, Khz};
 use skein_sim_model::records::{InterfaceSample, RouteSample, StationSample};
 
-use super::{Interface, Station, Width};
+use super::{Interface, Signal, Station, Width};
 use crate::testbed::batman::{Neighbour, Route};
 use crate::testbed::csv::{
     self, CsvError, FileSpec, Fixed, ReadError, Record, RowProblem, RunTime, Writer, millis, node,
 };
+use crate::testbed::rate::{Bitrate, Throughput};
 
 /// The files, in the run's `metrics/`.
 const ORIGINATORS_FILE: &str = "originators.csv";
@@ -149,9 +151,30 @@ struct InterfaceRecord<S> {
     t_s: RunTime,
     node: u8,
     band: S,
-    frequency_mhz: Option<u32>,
+    frequency_mhz: Option<Mhz>,
     width: Option<S>,
-    center1_mhz: Option<u32>,
+    center1_mhz: Option<Mhz>,
+}
+
+/// A frequency as the files write it, in MHz: [`Khz`]'s text, whole MHz for each one nl80211 gives
+/// in MHz (`NL80211_ATTR_WIPHY_FREQ`, `NL80211_ATTR_CENTER_FREQ1`), and read back only whole, into a
+/// [`Khz`] that holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mhz(Khz);
+
+impl Serialize for Mhz {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Mhz {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mhz = u32::deserialize(deserializer)?;
+        Khz::checked_from_mhz(mhz)
+            .map(Self)
+            .ok_or_else(|| serde::de::Error::custom(format_args!("{mhz} MHz is beyond u32 kHz")))
+    }
 }
 
 impl Record for MetricRow {
@@ -177,7 +200,7 @@ impl Record for MetricRow {
                     next_hop,
                     next_hop_node,
                     band: route.band.into(),
-                    throughput_mbps: Fixed::from(route.throughput.kbps()),
+                    throughput_mbps: route.throughput.mbps(),
                     last_seen_ms: millis(route.last_seen),
                 })
             }
@@ -189,7 +212,7 @@ impl Record for MetricRow {
                     neighbour: address,
                     neighbour_node,
                     band: neighbour.band.into(),
-                    throughput_mbps: Fixed::from(neighbour.throughput.kbps()),
+                    throughput_mbps: neighbour.throughput.mbps(),
                     last_seen_ms: millis(neighbour.last_seen),
                 })
             }
@@ -207,11 +230,11 @@ impl Record for MetricRow {
                     station: address,
                     station_node,
                     plink: station.plink.map(Into::into),
-                    signal_dbm: station.signal_dbm,
-                    signal_avg_dbm: station.signal_avg_dbm,
-                    expected_mbps: station.expected_kbps.map(Fixed::from),
-                    tx_bitrate_mbps: station.tx_bitrate.map(Fixed::from),
-                    rx_bitrate_mbps: station.rx_bitrate.map(Fixed::from),
+                    signal_dbm: station.signal.map(Signal::dbm),
+                    signal_avg_dbm: station.signal_avg.map(Signal::dbm),
+                    expected_mbps: station.expected_throughput.map(Throughput::mbps),
+                    tx_bitrate_mbps: station.tx_bitrate.map(Bitrate::mbps),
+                    rx_bitrate_mbps: station.rx_bitrate.map(Bitrate::mbps),
                     inactive_ms: station.inactive.map(millis),
                     tx_packets: station.tx_packets,
                     tx_retries: station.tx_retries,
@@ -225,9 +248,9 @@ impl Record for MetricRow {
                     t_s: RunTime::of(t),
                     node: node.get(),
                     band: interface.band().into(),
-                    frequency_mhz: channel.map(|c| c.frequency_mhz),
+                    frequency_mhz: channel.map(|c| Mhz(c.frequency)),
                     width: channel.and_then(|c| c.width).map(Into::into),
-                    center1_mhz: channel.and_then(|c| c.center1_mhz),
+                    center1_mhz: channel.and_then(|c| c.center1).map(Mhz),
                 })
             }
         }
@@ -305,7 +328,7 @@ pub(crate) fn read_interfaces(dir: &Path) -> Result<Vec<InterfaceSample>, ReadEr
                 t: record.t_s.duration(),
                 node: node(record.node)?,
                 band: record.band.parse()?,
-                frequency_mhz: record.frequency_mhz,
+                frequency: record.frequency_mhz.map(|Mhz(khz)| khz),
             }))
         },
     )

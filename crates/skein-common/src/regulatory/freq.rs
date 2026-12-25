@@ -22,14 +22,24 @@ impl Khz {
         Self(khz)
     }
 
+    /// A frequency of `mhz` MHz, if it fits in `u32` kHz (up to 4.29 THz): for a value read at run
+    /// time, which [`Khz::from_mhz`] would panic on.
+    #[must_use]
+    pub const fn checked_from_mhz(mhz: u32) -> Option<Self> {
+        match mhz.checked_mul(1000) {
+            Some(khz) => Some(Self(khz)),
+            None => None,
+        }
+    }
+
     /// A frequency of `mhz` MHz.
     ///
     /// # Panics
     /// If the value does not fit in `u32` kHz (above 4.29 THz); only used with constants.
     #[must_use]
     pub const fn from_mhz(mhz: u32) -> Self {
-        match mhz.checked_mul(1000) {
-            Some(khz) => Self(khz),
+        match Self::checked_from_mhz(mhz) {
+            Some(khz) => khz,
             None => panic!("frequency out of range"),
         }
     }
@@ -313,6 +323,24 @@ mod tests {
             pair(100, 104).map(|p| p.to_string()),
             Ok("100+104".to_owned())
         );
+    }
+
+    #[test]
+    fn a_frequency_in_mhz_is_one_in_khz_up_to_what_a_u32_of_khz_holds() {
+        // u32::MAX kHz is 4_294_967.295 MHz.
+        for (mhz, khz) in [
+            (0, Some(0)),
+            (2412, Some(2_412_000)),
+            (4_294_967, Some(4_294_967_000)),
+            (4_294_968, None),
+            (u32::MAX, None),
+        ] {
+            assert_eq!(
+                Khz::checked_from_mhz(mhz),
+                khz.map(Khz::from_khz),
+                "{mhz} MHz"
+            );
+        }
     }
 
     #[test]

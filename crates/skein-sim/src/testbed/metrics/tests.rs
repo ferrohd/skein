@@ -7,8 +7,8 @@ use skein_common::identity::MacRole;
 use skein_common::testing::{node_id, secs};
 
 use super::*;
-use crate::testbed::batman::Throughput;
 use crate::testbed::csv::Message;
+use crate::testbed::rate::{Bitrate, Throughput};
 
 /// What a fake node reports, and how.
 #[derive(Debug, Clone)]
@@ -105,9 +105,9 @@ impl NodeState for FakeState {
     async fn interfaces(&mut self) -> Result<Vec<Interface>, ScrapeError> {
         let on = self.dump("interfaces").await?;
         let channel = Channel {
-            frequency_mhz: 2412,
+            frequency: Khz::from_mhz(2412),
             width: Some(Width::Mhz40),
-            center1_mhz: Some(2422),
+            center1: Some(Khz::from_mhz(2422)),
         };
         Ok(on
             .then(|| Interface::new(Band::Mesh24, 3, Some(channel)))
@@ -122,11 +122,11 @@ impl NodeState for FakeState {
             .then(|| Station {
                 address: self.peer(MacRole::Mesh24),
                 plink: Some(Plink::Established),
-                signal_dbm: Some(-61),
-                signal_avg_dbm: Some(-62),
-                expected_kbps: Some(52_000),
-                tx_bitrate: Some(1440),
-                rx_bitrate: Some(1300),
+                signal: Some(Signal::from_dbm(-61)),
+                signal_avg: Some(Signal::from_dbm(-62)),
+                expected_throughput: Some(Throughput::from_kbps(52_000)),
+                tx_bitrate: Some(Bitrate::from_100kbps(1440)),
+                rx_bitrate: Some(Bitrate::from_100kbps(1300)),
                 inactive: Some(Duration::from_millis(40)),
                 tx_packets: Some(10),
                 tx_retries: Some(1),

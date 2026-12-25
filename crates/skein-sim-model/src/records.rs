@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::regulatory::Band;
+use skein_common::regulatory::{Band, Khz};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::ids::Link;
@@ -469,8 +469,8 @@ pub struct InterfaceSample {
     pub node: NodeId,
     /// The interface's band.
     pub band: Band,
-    /// Its primary channel's centre, MHz, if it is on a channel.
-    pub frequency_mhz: Option<u32>,
+    /// Its primary channel's centre, if it is on a channel.
+    pub frequency: Option<Khz>,
 }
 
 /// A row of `stations.csv`: a mesh station of `node`'s interface on `band`, at the dump of its

@@ -25,7 +25,7 @@ use std::time::Duration;
 use futures::future::join_all;
 use skein_common::identity::{MacAddress, NodeId};
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::regulatory::Band;
+use skein_common::regulatory::{Band, Khz};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tokio::time::Instant;
@@ -38,6 +38,7 @@ use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
 use super::genl::ReplyError;
 use super::ports::PortError;
+use super::rate::{Bitrate, Throughput};
 use super::recorder::{ByKind, Counted, Recorder, ThreadFailure, Threaded, WorkError};
 use crate::output::RunDir;
 
@@ -93,12 +94,12 @@ impl Interface {
 /// The channel an interface operates on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Channel {
-    /// Its primary channel's centre, MHz.
-    pub(crate) frequency_mhz: u32,
+    /// Its primary channel's centre.
+    pub(crate) frequency: Khz,
     /// Its width, if the kernel gives one this code knows.
     pub(crate) width: Option<Width>,
-    /// The centre of the whole channel, MHz, if the kernel gives it.
-    pub(crate) center1_mhz: Option<u32>,
+    /// The centre of the whole channel, if the kernel gives it.
+    pub(crate) center1: Option<Khz>,
 }
 
 /// A channel's width: one of nl80211's (`enum nl80211_chan_width`, in its order). The text form is
@@ -156,6 +157,25 @@ impl TextForm for Width {
 
 pub(crate) use skein_sim_model::records::PeerLink as Plink;
 
+/// A signal level in whole dBm, nl80211's (`NL80211_STA_INFO_SIGNAL`,
+/// `NL80211_STA_INFO_SIGNAL_AVG`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Signal(i8);
+
+impl Signal {
+    /// `dbm` dBm, as nl80211 gives it.
+    #[must_use]
+    pub(crate) const fn from_dbm(dbm: i8) -> Self {
+        Self(dbm)
+    }
+
+    /// In dBm.
+    #[must_use]
+    pub(crate) const fn dbm(self) -> i8 {
+        self.0
+    }
+}
+
 /// A mesh station: a peer heard on an interface, as nl80211 reports it. A field the kernel left out
 /// is `None`; the counters are cumulative, as the kernel keeps them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,16 +184,16 @@ pub(crate) struct Station {
     pub(crate) address: MacAddress,
     /// The peer link's state.
     pub(crate) plink: Option<Plink>,
-    /// The last frame's signal, dBm.
-    pub(crate) signal_dbm: Option<i8>,
-    /// The average signal, dBm.
-    pub(crate) signal_avg_dbm: Option<i8>,
-    /// Rate control's expected throughput, kbit/s.
-    pub(crate) expected_kbps: Option<u32>,
-    /// The last transmit rate, in multiples of 100 kbit/s.
-    pub(crate) tx_bitrate: Option<u32>,
-    /// The last receive rate, in multiples of 100 kbit/s.
-    pub(crate) rx_bitrate: Option<u32>,
+    /// The last frame's signal.
+    pub(crate) signal: Option<Signal>,
+    /// The average signal.
+    pub(crate) signal_avg: Option<Signal>,
+    /// Rate control's expected throughput.
+    pub(crate) expected_throughput: Option<Throughput>,
+    /// The last transmit rate.
+    pub(crate) tx_bitrate: Option<Bitrate>,
+    /// The last receive rate.
+    pub(crate) rx_bitrate: Option<Bitrate>,
     /// How long since the peer was last heard.
     pub(crate) inactive: Option<Duration>,
     /// Frames sent to it.
