@@ -696,7 +696,12 @@ CI evaluates them, so they keep building, and a developer runs one by its driver
 three in line goes off and comes back, a cycle at a time (a reboot, a crash, a reboot whose CLOSE one neighbour
 misses, stalls of its supplicants, SAE's retransmission at once), with the static mesh's debug log; each cycle's
 outcome is recorded: whether both neighbours peer with its new instance again on each band. It becomes a test with
-#278's fix.
+#278's fix. `medium-backlog` (#408): three runs cut a link from 75 s to 85 s under a probe of 50 datagrams a second
+(`sim-traffic`'s nodes 1 and 4 on both bands; the same on `mesh24` alone; three nodes in mutual range on `mesh24`
+alone, the cut on one link and a probe on another); each keeps the run's directory, hwsim's counters of each radio
+before the cut and at the end, wmediumd's and skein-sim's journals, and a summary worked out from them: each probe's
+delays by the second it was sent, the sender's routes, its frames and tries on the medium each second, wmediumd's tx
+status reports hwsim refused, and `d_tx_dropped`.
 
 ## 5. x86 RF bench (WPR)
 
