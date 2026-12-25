@@ -33,6 +33,36 @@ fn every_datagram_event_and_session_outcome_is_read_by_its_name_and_written_with
 }
 
 #[test]
+fn every_session_outcome_but_completed_is_a_failure() {
+    let completions = [
+        (SessionOutcome::Completed, true),
+        (SessionOutcome::ConnectTimeout, false),
+        (SessionOutcome::HandshakeTimeout, false),
+        (SessionOutcome::TransferTimeout, false),
+        (SessionOutcome::BadCertificate, false),
+        (SessionOutcome::TlsAlert, false),
+        (SessionOutcome::TlsError, false),
+        (SessionOutcome::Truncated, false),
+        (SessionOutcome::WrongLength, false),
+        (SessionOutcome::Refused, false),
+        (SessionOutcome::Reset, false),
+        (SessionOutcome::Aborted, false),
+        (SessionOutcome::BrokenPipe, false),
+        (SessionOutcome::HostUnreachable, false),
+        (SessionOutcome::NetworkUnreachable, false),
+        (SessionOutcome::IoError, false),
+    ];
+    assert_eq!(
+        completions.len(),
+        SessionOutcome::VARIANTS.len(),
+        "every outcome"
+    );
+    for (outcome, completed) in completions {
+        assert_eq!(outcome.is_completed(), completed, "{outcome}");
+    }
+}
+
+#[test]
 fn a_sessions_progress_reads_back_from_its_times_and_a_step_without_the_one_before_is_refused() {
     for progress in [
         Progress::Connecting,

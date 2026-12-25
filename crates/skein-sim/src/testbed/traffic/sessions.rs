@@ -145,26 +145,11 @@ async fn open_sessions<S: Sockets>(
     for (number, due) in dues {
         sleep_until(due).await;
         let session = session(flow, job, client, sockets, number, start).await;
-        match session.outcome {
-            SessionOutcome::Completed => completed = completed.saturating_add(1),
-            SessionOutcome::ConnectTimeout
-            | SessionOutcome::HandshakeTimeout
-            | SessionOutcome::TransferTimeout
-            | SessionOutcome::BadCertificate
-            | SessionOutcome::TlsAlert
-            | SessionOutcome::TlsError
-            | SessionOutcome::Truncated
-            | SessionOutcome::WrongLength
-            | SessionOutcome::Refused
-            | SessionOutcome::Reset
-            | SessionOutcome::Aborted
-            | SessionOutcome::BrokenPipe
-            | SessionOutcome::HostUnreachable
-            | SessionOutcome::NetworkUnreachable
-            | SessionOutcome::IoError => {
-                failed = failed.saturating_add(1);
-                debug!(flow = %flow.name, number, outcome = %session.outcome, "a session failed");
-            }
+        if session.outcome.is_completed() {
+            completed = completed.saturating_add(1);
+        } else {
+            failed = failed.saturating_add(1);
+            debug!(flow = %flow.name, number, outcome = %session.outcome, "a session failed");
         }
         let row = Row::Session {
             t: since(start),
@@ -270,7 +255,7 @@ async fn session<S: Sockets>(
         Some(Err(error)) => outcome(&error, SessionOutcome::TransferTimeout),
         None => SessionOutcome::TransferTimeout,
     };
-    if ending == SessionOutcome::Completed {
+    if ending.is_completed() {
         // The client's own close_notify, as a well-behaved client sends it; the session is done
         // whether or not it gets through.
         drop(within(deadline, tls.shutdown()).await);

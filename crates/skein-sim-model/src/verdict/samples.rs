@@ -43,7 +43,7 @@ use super::routes::{self, Tables};
 use super::statistics::Samples;
 use crate::records::{
     ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, Measurements, Progress,
-    Session, SessionOutcome, StreamSecond,
+    Session, StreamSecond,
 };
 use crate::scenario::{
     AirtimeMeasure, Assert, BulkLoad, DatagramMeasure, EventKind, Flow, FlowName, Metric, Pairs,
@@ -541,12 +541,7 @@ fn session_samples(sessions: &[Session], measure: SessionMeasure, window: Window
     match measure {
         SessionMeasure::Completed => Samples::Rate(
             started
-                .map(|session| {
-                    (
-                        session.started,
-                        session.outcome == SessionOutcome::Completed,
-                    )
-                })
+                .map(|session| (session.started, session.outcome.is_completed()))
                 .collect(),
         ),
         SessionMeasure::Handshake => times(|p| p.times()[1]),

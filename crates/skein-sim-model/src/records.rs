@@ -178,6 +178,33 @@ impl TextForm for SessionOutcome {
     const WHAT: &'static str = "session outcome";
 }
 
+impl SessionOutcome {
+    /// Whether the session completed, [`Self::Completed`]; every other outcome says why it failed.
+    /// A `bool`, not an outcome with a reason: the outcome is the reason, and a completion rate's
+    /// samples are yes or no ([`Samples::Rate`](crate::verdict::Samples::Rate)).
+    #[must_use]
+    pub const fn is_completed(self) -> bool {
+        match self {
+            Self::Completed => true,
+            Self::ConnectTimeout
+            | Self::HandshakeTimeout
+            | Self::TransferTimeout
+            | Self::BadCertificate
+            | Self::TlsAlert
+            | Self::TlsError
+            | Self::Truncated
+            | Self::WrongLength
+            | Self::Refused
+            | Self::Reset
+            | Self::Aborted
+            | Self::BrokenPipe
+            | Self::HostUnreachable
+            | Self::NetworkUnreachable
+            | Self::IoError => false,
+        }
+    }
+}
+
 /// How far a session got, with when it got there, from its start: each step implies the ones
 /// before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
