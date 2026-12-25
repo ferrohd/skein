@@ -31,6 +31,7 @@ use tracing::{Instrument as _, error, info, info_span};
 use super::airtime::keys::DebugfsKeys;
 use super::airtime::{self, AirtimeError, ThreadedAirtime, WMEDIUMD_FRAMES};
 use super::announce::Announcer;
+use super::clock::since;
 use super::containers::{ContainerPaths, NodeContainers};
 use super::events::{EventLog, EventLogError, PlayError};
 use super::genl::Genl;
@@ -176,7 +177,7 @@ pub(crate) async fn hold(
     tokio::select! {
         biased;
         () = stop => Held::Ended(Ending::Stopped {
-            after: Instant::now().saturating_duration_since(start),
+            after: since(start),
         }),
         () = medium.stopped() => Held::MediumStopped,
         failed = play => match failed {

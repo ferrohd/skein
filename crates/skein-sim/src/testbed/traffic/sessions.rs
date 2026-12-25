@@ -21,8 +21,6 @@ use std::net::SocketAddrV4;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::StreamExt as _;
-use futures::stream::FuturesUnordered;
 use skein_common::identity::NodeId;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
@@ -33,7 +31,8 @@ use super::packet::{HEADER, Header};
 use super::rows::{Progress, Row, Rows, Session, SessionOutcome};
 use super::schedule::Schedule;
 use super::tls::SessionTls;
-use super::{Endpoint, FlowPlan, TrafficError, at, since, until_failure};
+use super::{Endpoint, FlowPlan, TrafficError, accept_each, at, until_failure};
+use crate::testbed::clock::since;
 use crate::testbed::plan::eud_address;
 use crate::testbed::ports::{Connection, Listener, Sockets};
 
@@ -82,7 +81,9 @@ pub(super) async fn run<S: Sockets>(
         .map_err(TrafficError::Socket)?;
     let target = SocketAddrV4::new(eud_address(job.to), listener.port());
     let acceptor = TlsAcceptor::from(Arc::clone(&tls.server));
-    let serve = serve(flow, job, &listener, &acceptor);
+    let serve = accept_each(flow, &listener, |stream| {
+        answer(flow, job, &acceptor, stream)
+    });
     let client = Client {
         connector: TlsConnector::from(Arc::clone(&tls.client)),
         tls,
@@ -90,31 +91,6 @@ pub(super) async fn run<S: Sockets>(
     };
     let open = until_failure([open_sessions(flow, job, &client, sockets, rows, start)]);
     tokio::try_join!(serve, open).map(|(never, _)| never)
-}
-
-/// Takes every connection to the flow's server and answers each, until the run stops.
-async fn serve<L: Listener>(
-    flow: &FlowPlan,
-    job: SessionsJob,
-    listener: &L,
-    acceptor: &TlsAcceptor,
-) -> Result<Infallible, TrafficError>
-where
-    L::Stream: Connection,
-{
-    let mut answering = FuturesUnordered::new();
-    loop {
-        tokio::select! {
-            accepted = listener.accept() => {
-                let stream = accepted.map_err(|source| TrafficError::Accept {
-                    flow: flow.name.clone(),
-                    source,
-                })?;
-                answering.push(answer(flow, job, acceptor, stream));
-            }
-            Some(()) = answering.next() => {}
-        }
-    }
 }
 
 /// Answers a session on `stream` within the flow's period: the handshake, the request, the
@@ -164,17 +140,9 @@ async fn open_sessions<S: Sockets>(
     rows: &Rows,
     start: Instant,
 ) -> Result<(), TrafficError> {
-    let schedule = Schedule::every(job.every);
-    let first = at(start, flow.start);
-    let end = at(start, flow.end);
+    let dues = Schedule::every(job.every).due_from(at(start, flow.start), at(start, flow.end));
     let (mut completed, mut failed) = (0_u64, 0_u64);
-    for number in 0..=u32::MAX {
-        let due = first
-            .zip(schedule.due(number))
-            .and_then(|(first, due)| first.checked_add(due));
-        let Some(due) = due.filter(|&due| end.is_none_or(|end| due < end)) else {
-            break;
-        };
+    for (number, due) in dues {
         sleep_until(due).await;
         let session = session(flow, job, client, sockets, number, start).await;
         match session.outcome {

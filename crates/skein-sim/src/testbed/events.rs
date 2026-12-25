@@ -58,6 +58,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{Instrument as _, Span, debug, info, info_span};
 
 use super::air::{LinkUpdates, UPDATE_PERIOD};
+use super::clock::since;
 use super::netns::{NetnsFd, Placed, place_among};
 use super::plan::{EudVeth, NodeBed, Radio};
 use super::ports::{
@@ -414,7 +415,7 @@ type Cued<'a, P> = Result<Option<Started<'a, Prepared<P>>>, PlayError>;
 impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
     /// The run's time now.
     fn now(&self) -> Duration {
-        Instant::now().saturating_duration_since(self.start)
+        since(self.start)
     }
 
     /// Does `cue`; returns the work it started, if it did.

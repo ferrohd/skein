@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use skein_sim_model::units::Rate;
+use tokio::time::Instant;
 
 /// Nanoseconds in a second.
 const NANOS_PER_SECOND: f64 = 1e9;
@@ -41,6 +42,20 @@ impl Schedule {
     /// When send `n` is due, from the start; `None` if that is beyond any time a run reaches.
     pub(super) fn due(self, n: u32) -> Option<Duration> {
         Duration::try_from_secs_f64(f64::from(n) * self.interval_ns / NANOS_PER_SECOND).ok()
+    }
+
+    /// Each send from `first` that is due before `end`, in order, with its number: send `n` at
+    /// `first` plus [`Self::due`]`(n)`. `None` is beyond any instant: none is due from such a first,
+    /// and every one is before such an end.
+    pub(super) fn due_from(
+        self,
+        first: Option<Instant>,
+        end: Option<Instant>,
+    ) -> impl Iterator<Item = (u32, Instant)> {
+        (0..=u32::MAX).map_while(move |n| {
+            let due = first?.checked_add(self.due(n)?)?;
+            end.is_none_or(|end| due < end).then_some((n, due))
+        })
     }
 
     /// The time between two sends, to the nanosecond: how late a send may be before it counts as
@@ -108,6 +123,54 @@ mod tests {
         assert_eq!(schedule.due(0), Some(Duration::ZERO));
         assert_eq!(schedule.due(1), None);
         assert_eq!(schedule.interval(), Duration::MAX);
+    }
+
+    #[test]
+    fn sends_are_due_from_their_first_until_before_the_end() {
+        let first = Instant::now();
+        let every_20_ms = Schedule::every(ms(20));
+        let sends = [0, 1, 2, 3].map(|n| (n, first + ms(20 * u64::from(n))));
+        // About 1.4e19 s: a `Duration` (u64 seconds), but past any instant (Linux's `timespec`
+        // counts i64 seconds).
+        let past_any_instant = Schedule::every(Duration::from_secs(u64::MAX / 4 * 3));
+        assert!(past_any_instant.due(1).is_some());
+        let past_any_duration = Schedule::at_rate(rate(1e-300), 1472);
+        assert_eq!(past_any_duration.due(1), None);
+        for (case, schedule, first, end, expected) in [
+            (
+                "until 50 ms",
+                every_20_ms,
+                Some(first),
+                Some(first + ms(50)),
+                &sends[..3],
+            ),
+            (
+                "the end is not due",
+                every_20_ms,
+                Some(first),
+                Some(first + ms(40)),
+                &sends[..2],
+            ),
+            ("no first", every_20_ms, None, Some(first + ms(50)), &[]),
+            ("no end", every_20_ms, Some(first), None, &sends[..]),
+            (
+                "send 1 is past any instant",
+                past_any_instant,
+                Some(first),
+                None,
+                &sends[..1],
+            ),
+            (
+                "send 1 is past any Duration",
+                past_any_duration,
+                Some(first),
+                None,
+                &sends[..1],
+            ),
+        ] {
+            let due: Vec<_> = schedule.due_from(first, end).take(sends.len()).collect();
+            assert_eq!(due, expected, "{case}");
+        }
     }
 
     #[test]

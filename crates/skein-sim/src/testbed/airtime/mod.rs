@@ -47,7 +47,7 @@ use std::time::Duration;
 use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
 use thiserror::Error;
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::Instant;
 use tracing::warn;
 
 use self::account::{Mismatch, Seconds};
@@ -56,6 +56,7 @@ use self::keys::{InstalledKeys, KeyRing, Unopened};
 use self::phy::{BasicRates, UnknownBasicRate};
 use self::record::{MAX_RECORD, RecordError, Transmission};
 use self::rows::Rows;
+use super::clock::ticks;
 use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
 use super::recorder::{ByKind, Counted, Recorder, Stop, ThreadFailure, Threaded, WorkError};
@@ -218,8 +219,7 @@ async fn watch<K: InstalledKeys>(
     let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
     let mut buffer = vec![0; DATAGRAM];
     let first = clock.start.checked_add(PERIOD).unwrap_or(clock.start);
-    let mut ticks = tokio::time::interval_at(first, PERIOD);
-    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut ticks = ticks(first, PERIOD);
     tokio::pin!(stop);
     let stopped = loop {
         tokio::select! {

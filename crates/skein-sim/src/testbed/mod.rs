@@ -20,6 +20,7 @@ mod air;
 mod airtime;
 mod announce;
 mod batman;
+mod clock;
 mod containers;
 mod csv;
 mod events;
