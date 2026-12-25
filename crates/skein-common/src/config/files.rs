@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use toml::{Table, Value};
 
+use super::table;
 use super::values::Callsign;
 use crate::identity::{MeshName, NodeId};
 use crate::name::{TextForm, UnknownName};
@@ -55,13 +56,18 @@ pub(super) struct DefaultsBandSection {
     pub(super) tx_power_dbm: Option<Dbm>,
 }
 
-/// `[radio]`: one section per band, each optional in the file.
+/// `[radio]`: one section per band, each optional in the file and read as a table ([`table`]).
+/// serde infers no bound for a field read with `deserialize_with` (`serde_derive` 1.0.230
+/// `src/de.rs:235-244`), so the derive states its bound.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(
+    deny_unknown_fields,
+    bound(deserialize = "T: Deserialize<'de> + Default")
+)]
 struct Radios<T> {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "table::mesh24")]
     mesh24: T,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "table::mesh5")]
     mesh5: T,
 }
 
@@ -177,15 +183,19 @@ pub fn merge_tables(mut base: Table, overrides: Table) -> Table {
 }
 
 /// Either file: `B` is its `[radio.<band>]` section, `M` its `[mesh]`. The fields are in
-/// `node.toml`'s order, which serde's list of the expected keys follows.
+/// `node.toml`'s order, which serde's list of the expected keys follows. Each section that is a
+/// struct is read as a table ([`table`]), with the bound stated as for [`Radios`].
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(
+    deny_unknown_fields,
+    bound(deserialize = "B: Deserialize<'de> + Default, M: Deserialize<'de> + Default")
+)]
 pub(super) struct File<B, M> {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "table::node")]
     node: NodeSection,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "table::mesh")]
     mesh: M,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "table::radio")]
     radio: Radios<B>,
     cot: Option<Table>,
     ptt: Option<Table>,

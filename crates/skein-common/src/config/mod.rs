@@ -22,6 +22,7 @@ mod error;
 mod files;
 mod node_toml;
 mod paths;
+mod table;
 mod values;
 mod verdict;
 
