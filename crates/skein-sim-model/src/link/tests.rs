@@ -14,7 +14,9 @@ use skein_common::regulatory::{Band, Khz};
 use skein_common::testing::node_id;
 use skein_common::units::{Db, Dbi, Dbm};
 
-use super::budget::{Antenna, NotFinite, Transmitter, budget, distance, path_loss, power_sum};
+use super::budget::{
+    Antenna, Impairment, NotFinite, Transmitter, budget, distance, path_loss, power_sum,
+};
 use super::impairments::{Effect, Impairments};
 use super::shadowing::{StandardNormal, link_draw};
 use super::*;

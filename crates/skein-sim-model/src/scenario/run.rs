@@ -157,7 +157,7 @@ pub(super) fn member_counts<G: Borrow<Group>>(
 
 /// Where a node of a run comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Origin {
+pub(crate) enum Origin {
     /// A `[[nodes]]` entry.
     Node,
     /// A group's member.
@@ -191,13 +191,13 @@ pub struct RunNode {
 impl RunNode {
     /// Where it comes from in the scenario.
     #[must_use]
-    pub const fn origin(&self) -> Origin {
+    pub(crate) const fn origin(&self) -> Origin {
         self.origin
     }
 
     /// How it moves, as the scenario has it.
     #[must_use]
-    pub const fn trajectory(&self) -> &Trajectory {
+    pub(crate) const fn trajectory(&self) -> &Trajectory {
         &self.trajectory
     }
 

@@ -459,9 +459,7 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
     ) -> Result<(), PlayError> {
         let late = now.saturating_sub(at);
         let links = self.set_links_at(now).await.map_err(PlayError::Links)?;
-        let row = EventRow::jam_end(at, node, band, late, links);
-        journal(&row, None);
-        self.record(row)
+        self.record(jammer_ended(at, node, band, late, links))
     }
 
     /// Does `event`, which takes no turn on a node, at the run's time `now`.
@@ -487,10 +485,7 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
             // They take their turn on their node.
             Action::Power { .. } | Action::Radar { .. } => return Ok(()),
         };
-        let late = now.saturating_sub(event.at);
-        let row = EventRow::of(event.action, event.at, late, detail);
-        journal(&row, Some(event.action));
-        self.record(row)
+        self.record(event_done(event, now.saturating_sub(event.at), detail))
     }
 
     /// Writes `row` into the run's `events.csv`, out before the play goes on.
@@ -615,9 +610,7 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
             },
         };
         let late = underway.began.saturating_sub(event.at);
-        let row = EventRow::of(event.action, event.at, late, detail);
-        journal(&row, Some(event.action));
-        self.record(row)
+        self.record(event_done(event, late, detail))
     }
 
     /// Sets the links that changed by `now`, the run's time the set is made at (ADR-124); returns
@@ -631,10 +624,26 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
     }
 }
 
-/// Logs `row`, of an event done or a jammer's end, as its journal line: what the row says
-/// (ADR-107 item 7, ADR-111 item 8), with `event`, the event as the scenario says it, which a
-/// jammer's end has none of; a jammer's end names its node and band instead, and a radar its
-/// radio.
+/// The row of `event` done, late by `late`, with `detail`, logged as its journal line
+/// ([`journal`]).
+fn event_done(event: Event, late: Duration, detail: Detail) -> EventRow {
+    let row = EventRow::of(event.action, event.at, late, detail);
+    journal(&row, Some(event.action));
+    row
+}
+
+/// The row of the end of `node`'s jammer on `band`, due at `at`, late by `late`, which set `links`
+/// link directions, logged as its journal line ([`journal`]).
+fn jammer_ended(at: Duration, node: NodeId, band: Band, late: Duration, links: usize) -> EventRow {
+    let row = EventRow::jam_end(at, node, band, late, links);
+    journal(&row, None);
+    row
+}
+
+/// Logs `row` as its journal line: what the row says (ADR-107 item 7, ADR-111 item 8), with
+/// `event`, the event as the scenario says it; a jammer's end names its node and band instead, and
+/// a radar its radio. Only through [`event_done`] and [`jammer_ended`], which build the row they
+/// pass, so an event's row always comes with its event and a jammer's end's without.
 fn journal(row: &EventRow, event: Option<Action>) {
     let t_s = row.at.as_secs_f64();
     let late_ms = row.late.as_millis();

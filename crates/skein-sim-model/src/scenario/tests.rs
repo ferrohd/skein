@@ -25,6 +25,7 @@ use crate::propagation::Propagation;
 use crate::testing::{node_count, static_node};
 use crate::units::Meters;
 use model::Igmp;
+use run::Origin;
 
 /// The keys every scenario needs.
 pub(super) const HEAD: &str = "name = \"test\"\nduration_s = 60\nseed = 1\n";

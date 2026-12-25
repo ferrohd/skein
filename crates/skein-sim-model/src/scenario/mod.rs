@@ -56,10 +56,10 @@ pub use events::{
     Action, EudChange, Event, EventKind, JamLength, LinkChange, OnBands, PowerChange, Timeline,
     UplinkChange,
 };
-pub use model::{Eud, EudLink, Igmp, Route, Trajectory};
-pub(crate) use model::{GroupCount, Mobility, Placement};
+pub use model::{Eud, EudLink, Igmp};
+pub(crate) use model::{GroupCount, Mobility, Placement, Trajectory};
 pub use report::{InvalidScenario, LoadError};
-pub use run::{CountError, ImageConfig, ImageConfigError, Origin, Run, RunNode, SizeError};
+pub use run::{CountError, ImageConfig, ImageConfigError, Run, RunNode, SizeError};
 use settings::NodeSettings;
 pub(crate) use settings::SettingsError;
 pub(crate) use traffic::check::TrafficProblem;

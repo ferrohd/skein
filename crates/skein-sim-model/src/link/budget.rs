@@ -73,11 +73,11 @@ impl Transmitter {
 
 /// What the scenario's events add to one direction of a link (ADR-107).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Impairment {
+pub(crate) struct Impairment {
     /// More loss on the path: a degraded link's attenuation, in both of its directions.
-    pub attenuation: Option<Attenuation>,
+    pub(crate) attenuation: Option<Attenuation>,
     /// A jammer's power at the receiver over 20 MHz, which adds to the noise.
-    pub interference: Option<Dbm>,
+    pub(crate) interference: Option<Dbm>,
 }
 
 impl Impairment {
@@ -101,13 +101,13 @@ pub struct Budget {
 impl Budget {
     /// What the scenario's events added to it.
     #[must_use]
-    pub const fn impairment(&self) -> Impairment {
+    pub(crate) const fn impairment(&self) -> Impairment {
         self.impairment
     }
 
     /// The power at the receiver's card, to the hundredth of a dB.
     #[must_use]
-    pub const fn received(&self) -> Dbm {
+    pub(crate) const fn received(&self) -> Dbm {
         self.received
     }
 
@@ -119,7 +119,7 @@ impl Budget {
     }
 
     /// The RSSI the node's radio reports, in whole dBm: the SNR + `NOISE_LEVEL`, as wmediumd
-    /// hands it to hwsim. This, not [`Self::received`], is what `mesh_rssi_threshold` compares
+    /// hands it to hwsim. This, not the received power, is what `mesh_rssi_threshold` compares
     /// (04 §4.1). A jammer lowers it with the SNR, which a real radio's RSSI would not show:
     /// wmediumd has a single number per link (ADR-107).
     #[must_use]
