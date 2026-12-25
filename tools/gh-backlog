@@ -63,14 +63,21 @@ TYPE_OVERRIDES = {"S9.01": "type:study", "S9.03": "type:study", "S9.04": "type:s
                   **dict.fromkeys(("S2.22", "S2.23", "S3.06b", "S3.06d", "S3.07b", "S3.08b", "S3.08c", "S3.08d",
                                    "S3.10c", "S3.10d", "S3.13c", "S6.02c", "A1.03c", "A1.03d"), "type:docs"),
                   **dict.fromkeys(("S3.10b", "S6.07", "S9.02b", "A1.03b", "A1.03e"), "type:study"),
-                  **dict.fromkeys(("S2.25", "S2.28"), "type:test")}
+                  **dict.fromkeys(("S2.25", "S2.28"), "type:test"),
+                  # 2026-12 Rust review
+                  **dict.fromkeys(("S2.29", *(f"S2.{n}" for n in range(32, 46)), "S2.47", "S2.48", "S2.49", "S2.50",
+                                   *(f"S2.{n}" for n in range(56, 62))), "type:infra"),
+                  **dict.fromkeys(("S2.30", "S2.31", *(f"S2.{n}" for n in range(51, 56))), "type:test"),
+                  "S2.46": "type:docs"}
 # Decisions the owner takes before the task can be done (needs-decision).
 NEEDS_DECISION_IDS = {"S2.23", "S2.26", "S3.06b", "S3.06d", "S3.07b", "S3.08b", "S3.08c", "S3.08d", "S3.10c", "S3.10d",
-                      "S3.13b", "S6.02b", "S6.02c", "S6.07", "A1.03c", "A1.03d", "A1.03e"}
+                      "S3.13b", "S6.02b", "S6.02c", "S6.07", "A1.03c", "A1.03d", "A1.03e",
+                      # 2026-12 Rust review
+                      "S2.46", "S2.56", "S2.57", "S2.58", "S2.59", "S2.60", "S2.61"}
 # risk:high = kernel, regulatory, security, data loss (AGENTS.md).
 RISK_HIGH_PREFIXES = ("S5.",)
 RISK_HIGH_IDS = {"S1.02", "S1.03", "S1.04a", "S1.04b", "S1.07", "S1.19", "S1.20a", "S3.05", "S3.06", "S4.03", "S8.06",
-                 "S8.08", "S3.13b", "S6.02b", "A1.03d"}
+                 "S8.08", "S3.13b", "S6.02b", "A1.03d", "S2.60"}
 
 # GitHub refuses an issue body longer than this.
 BODY_MAX_CHARS = 65536
