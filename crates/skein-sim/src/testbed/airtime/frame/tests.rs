@@ -4,6 +4,7 @@
 //! Tests of the frames' categories and data frames' headers, built byte by byte from 802.11-2020.
 
 use proptest::prelude::*;
+use rstest::rstest;
 use skein_common::identity::MacRole;
 use skein_common::testing::node_id;
 
@@ -28,70 +29,51 @@ fn told(bytes: &[u8]) -> Result<(Option<Category>, bool), ShortFrame> {
     Ok((category, frame.acknowledged))
 }
 
-#[test]
-fn each_frame_is_told_by_its_header_and_acknowledged_when_to_one_station() {
-    let me = node_id(1).mac(MacRole::Mesh24);
-    let peer = node_id(4).mac(MacRole::Mesh24);
-    let group = MacAddress::new([0x01, 0, 0x5e, 0x49, 0, 1]);
-    for (case, bytes, category, acknowledged) in [
-        (
-            "a beacon",
-            frame(BEACON, broadcast(), me, &[0; 12]),
-            Some(Category::Beacon),
-            false,
-        ),
-        (
-            "SAE's commit",
-            frame(AUTHENTICATION, peer, me, &[3, 0, 1, 0]),
-            Some(Category::Peering),
-            true,
-        ),
-        (
-            "a peering open",
-            frame(ACTION, peer, me, &[15, 1]),
-            Some(Category::Peering),
-            true,
-        ),
-        (
-            "an HWMP action frame",
-            frame(ACTION, peer, me, &[13, 1]),
-            Some(Category::Management),
-            true,
-        ),
-        (
-            "a probe request",
-            frame(0x40, broadcast(), me, &[]),
-            Some(Category::Management),
-            false,
-        ),
-        (
-            "a broadcast",
-            frame(QOS_DATA, broadcast(), me, &[0; 8]),
-            None,
-            false,
-        ),
-        (
-            "to a group other than all",
-            frame(QOS_DATA, group, me, &[0; 8]),
-            None,
-            false,
-        ),
-        ("a unicast", frame(QOS_DATA, peer, me, &[0; 8]), None, true),
-        (
-            "a QoS Null",
-            frame(QOS_NULL, peer, me, &[]),
-            Some(Category::Other),
-            true,
-        ),
-        (
-            "a Block Ack Request",
-            frame(BLOCK_ACK_REQUEST, peer, me, &[]),
-            Some(Category::Other),
-            false,
-        ),
-    ] {
-        assert_eq!(told(&bytes), Ok((category, acknowledged)), "{case}");
-    }
+#[rstest]
+#[case::a_beacon(
+    frame(BEACON, broadcast(), mesh24(1), &[0; 12]),
+    Some(Category::Beacon),
+    false
+)]
+#[case::saes_commit(
+    frame(AUTHENTICATION, mesh24(4), mesh24(1), &[3, 0, 1, 0]),
+    Some(Category::Peering),
+    true
+)]
+#[case::a_peering_open(
+    frame(ACTION, mesh24(4), mesh24(1), &[15, 1]),
+    Some(Category::Peering),
+    true
+)]
+#[case::an_hwmp_action_frame(
+    frame(ACTION, mesh24(4), mesh24(1), &[13, 1]),
+    Some(Category::Management),
+    true
+)]
+#[case::a_probe_request(
+    frame(0x40, broadcast(), mesh24(1), &[]),
+    Some(Category::Management),
+    false
+)]
+#[case::a_broadcast(frame(QOS_DATA, broadcast(), mesh24(1), &[0; 8]), None, false)]
+#[case::to_a_group_other_than_all(
+    frame(QOS_DATA, MacAddress::new([0x01, 0, 0x5e, 0x49, 0, 1]), mesh24(1), &[0; 8]),
+    None,
+    false
+)]
+#[case::a_unicast(frame(QOS_DATA, mesh24(4), mesh24(1), &[0; 8]), None, true)]
+#[case::a_qos_null(frame(QOS_NULL, mesh24(4), mesh24(1), &[]), Some(Category::Other), true)]
+#[case::a_block_ack_request(
+    frame(BLOCK_ACK_REQUEST, mesh24(4), mesh24(1), &[]),
+    Some(Category::Other),
+    false
+)]
+fn each_frame_is_told_by_its_header_and_acknowledged_when_to_one_station(
+    #[case] bytes: Vec<u8>,
+    #[case] category: Option<Category>,
+    #[case] acknowledged: bool,
+) {
+    assert_eq!(told(&bytes), Ok((category, acknowledged)));
 }
 
 #[test]
@@ -116,138 +98,136 @@ fn header(control: u8, flags: u8, receiver: [u8; 6], rest: &[u8]) -> Vec<u8> {
     out
 }
 
-#[test]
-fn a_data_header_says_its_addresses_priority_msdus_mesh_and_body() {
-    let ccmp = [0x91, 0x01, 0, 0x60, 0, 0, 0, 0];
-    let with = |mut frame: Vec<u8>, tail: &[u8]| {
-        frame.extend(tail);
-        frame
-    };
-    let four = mesh24(4).octets();
-    for (case, frame, receiver, priority, msdus, mesh, body) in [
-        (
-            "a mesh broadcast: From DS, QoS with Mesh Control, protected",
-            with(
-                header(0x88, 0x42, BROADCAST, &[0, 1]),
-                &[ccmp, [7; 8]].concat(),
-            ),
-            MacAddress::new(BROADCAST),
-            Priority::of_qos_control(0),
-            Msdus::One,
-            Mesh::Control,
-            Some(&[7; 8][..]),
+/// A CCMP header of Key ID 1 and PN 0x0191.
+const CCMP: [u8; 8] = [0x91, 0x01, 0, 0x60, 0, 0, 0, 0];
+
+/// `frame`, then `tail`.
+fn with(mut frame: Vec<u8>, tail: &[u8]) -> Vec<u8> {
+    frame.extend(tail);
+    frame
+}
+
+#[rstest]
+#[case::a_mesh_broadcast_from_ds_qos_with_mesh_control_protected(
+    with(header(0x88, 0x42, BROADCAST, &[0, 1]), &[CCMP, [7; 8]].concat()),
+    MacAddress::new(BROADCAST),
+    Priority::of_qos_control(0),
+    Msdus::One,
+    Mesh::Control,
+    Some(&[7; 8][..])
+)]
+#[case::a_mesh_unicast_4_addresses_tid_6(
+    with(
+        header(0x88, 0x43, mesh24(4).octets(), &[&mesh24(4).octets()[..], &[6, 1]].concat()),
+        &[CCMP, [7; 8]].concat()
+    ),
+    mesh24(4),
+    Priority::of_qos_control(6),
+    Msdus::One,
+    Mesh::Control,
+    Some(&[7; 8][..])
+)]
+#[case::an_a_msdu_with_htc_4_bytes_of_ht_control_after_qos_control(
+    with(
+        header(
+            0x88,
+            0xc3,
+            mesh24(4).octets(),
+            &[&mesh24(4).octets()[..], &[0x85, 1], &[9; 4]].concat()
         ),
+        &[CCMP, [7; 8]].concat()
+    ),
+    mesh24(4),
+    Priority::of_qos_control(5),
+    Msdus::Aggregate,
+    Mesh::Control,
+    Some(&[7; 8][..])
+)]
+#[case::a_qos_data_frame_of_no_mesh_mesh_control_present_clear(
+    with(header(0x88, 0x42, BROADCAST, &[2, 0]), &[CCMP, [7; 8]].concat()),
+    MacAddress::new(BROADCAST),
+    Priority::of_qos_control(2),
+    Msdus::One,
+    Mesh::None,
+    Some(&[7; 8][..])
+)]
+#[case::a_data_frame_without_qos_in_the_clear(
+    with(header(0x08, 0x02, BROADCAST, &[]), &[1, 2, 3]),
+    MacAddress::new(BROADCAST),
+    Priority::NONE,
+    Msdus::One,
+    Mesh::None,
+    None
+)]
+fn a_data_header_says_its_addresses_priority_msdus_mesh_and_body(
+    #[case] frame: Vec<u8>,
+    #[case] receiver: MacAddress,
+    #[case] priority: Priority,
+    #[case] msdus: Msdus,
+    #[case] mesh: Mesh,
+    #[case] body: Option<&[u8]>,
+) {
+    let parsed = DataFrame::parse(&frame).expect("a data frame");
+    assert_eq!(
         (
-            "a mesh unicast: 4 addresses, TID 6",
-            with(
-                header(0x88, 0x43, four, &[&four[..], &[6, 1]].concat()),
-                &[ccmp, [7; 8]].concat(),
-            ),
-            mesh24(4),
-            Priority::of_qos_control(6),
-            Msdus::One,
-            Mesh::Control,
-            Some(&[7; 8][..]),
+            parsed.receiver,
+            parsed.transmitter,
+            parsed.priority,
+            parsed.msdus,
+            parsed.mesh
         ),
-        (
-            "an A-MSDU with +HTC: 4 bytes of HT Control after QoS Control",
-            with(
-                header(0x88, 0xc3, four, &[&four[..], &[0x85, 1], &[9; 4]].concat()),
-                &[ccmp, [7; 8]].concat(),
-            ),
-            mesh24(4),
-            Priority::of_qos_control(5),
-            Msdus::Aggregate,
-            Mesh::Control,
-            Some(&[7; 8][..]),
-        ),
-        (
-            "a QoS data frame of no mesh: Mesh Control Present clear",
-            with(
-                header(0x88, 0x42, BROADCAST, &[2, 0]),
-                &[ccmp, [7; 8]].concat(),
-            ),
-            MacAddress::new(BROADCAST),
-            Priority::of_qos_control(2),
-            Msdus::One,
-            Mesh::None,
-            Some(&[7; 8][..]),
-        ),
-        (
-            "a data frame without QoS, in the clear",
-            with(header(0x08, 0x02, BROADCAST, &[]), &[1, 2, 3]),
-            MacAddress::new(BROADCAST),
-            Priority::NONE,
-            Msdus::One,
-            Mesh::None,
-            None,
-        ),
-    ] {
-        let parsed = DataFrame::parse(&frame).expect(case);
-        assert_eq!(
-            (
-                parsed.receiver,
-                parsed.transmitter,
-                parsed.priority,
-                parsed.msdus,
-                parsed.mesh
-            ),
-            (receiver, mesh24(1), priority, msdus, mesh),
-            "{case}"
-        );
-        match (parsed.body, body) {
-            (Body::Protected { ccmp, ciphertext }, Some(expected)) => {
-                assert_eq!(ccmp.key_id, KeyId::new(1).expect("ID"), "{case}");
-                assert_eq!(ccmp.pn.get(), 0x0191, "{case}");
-                assert_eq!(ciphertext, expected, "{case}");
-            }
-            (Body::Clear(plain), None) => assert_eq!(plain, [1, 2, 3], "{case}"),
-            (got, _) => panic!("{case}: {got:?}"),
+        (receiver, mesh24(1), priority, msdus, mesh)
+    );
+    match (parsed.body, body) {
+        (Body::Protected { ccmp, ciphertext }, Some(expected)) => {
+            assert_eq!(ccmp.key_id, KeyId::new(1).expect("ID"));
+            assert_eq!(ccmp.pn.get(), 0x0191);
+            assert_eq!(ciphertext, expected);
         }
+        (Body::Clear(plain), None) => assert_eq!(plain, [1, 2, 3]),
+        (got, _) => panic!("{got:?}"),
     }
 }
 
-#[test]
-fn a_data_header_cut_short_or_a_protected_frame_without_its_ccmp_header_is_refused() {
-    let full = header(
+/// A protected mesh data frame's header to `receiver`, of 4 addresses and `QoS` Control, without
+/// its CCMP header.
+fn protected_header(receiver: [u8; 6]) -> Vec<u8> {
+    header(
         0x88,
         0x43,
-        BROADCAST,
+        receiver,
         &[&mesh24(4).octets()[..], &[0, 1]].concat(),
-    );
-    for (case, frame, kind) in [
-        ("no transmitter", full[..12].to_vec(), "data-short"),
-        ("no QoS Control", full[..31].to_vec(), "data-short"),
-        ("no CCMP header", full.clone(), "data-ccmp"),
-        (
-            "WEP's IV, without Ext IV",
-            [&full[..], &[1, 2, 3, 0x40, 0, 0, 0, 0]].concat(),
-            "data-ccmp",
-        ),
-    ] {
-        let refused = DataFrame::parse(&frame).expect_err(case);
-        assert_eq!(refused.kind(), kind, "{case}: {refused}");
-    }
+    )
 }
 
-#[test]
-fn a_data_frame_whose_headers_cannot_be_read_is_one_still_acknowledged_when_to_one_station() {
-    let full = header(
-        0x88,
-        0x43,
-        mesh24(4).octets(),
-        &[&mesh24(4).octets()[..], &[0, 1]].concat(),
-    );
-    for (case, bytes, kind) in [
-        ("no QoS Control", full[..31].to_vec(), "data-short"),
-        ("no CCMP header", full.clone(), "data-ccmp"),
-    ] {
-        let frame = classify(&bytes).expect(case);
-        let Kind::Unreadable(e) = frame.kind else {
-            panic!("{case}: {frame:?}");
-        };
-        assert_eq!((e.kind(), frame.acknowledged), (kind, true), "{case}");
-    }
+#[rstest]
+#[case::no_transmitter(protected_header(BROADCAST)[..12].to_vec(), "data-short")]
+#[case::no_qos_control(protected_header(BROADCAST)[..31].to_vec(), "data-short")]
+#[case::no_ccmp_header(protected_header(BROADCAST), "data-ccmp")]
+#[case::weps_iv_without_ext_iv(
+    [&protected_header(BROADCAST)[..], &[1, 2, 3, 0x40, 0, 0, 0, 0]].concat(),
+    "data-ccmp"
+)]
+fn a_data_header_cut_short_or_a_protected_frame_without_its_ccmp_header_is_refused(
+    #[case] frame: Vec<u8>,
+    #[case] kind: &str,
+) {
+    let refused = DataFrame::parse(&frame).expect_err("refused");
+    assert_eq!(refused.kind(), kind, "{refused}");
+}
+
+#[rstest]
+#[case::no_qos_control(protected_header(mesh24(4).octets())[..31].to_vec(), "data-short")]
+#[case::no_ccmp_header(protected_header(mesh24(4).octets()), "data-ccmp")]
+fn a_data_frame_whose_headers_cannot_be_read_is_one_still_acknowledged_when_to_one_station(
+    #[case] bytes: Vec<u8>,
+    #[case] kind: &str,
+) {
+    let frame = classify(&bytes).expect("a frame");
+    let Kind::Unreadable(e) = frame.kind else {
+        panic!("{frame:?}");
+    };
+    assert_eq!((e.kind(), frame.acknowledged), (kind, true));
 }
 
 /// What every frame classified holds, whatever it was classified from: a data frame is the one
