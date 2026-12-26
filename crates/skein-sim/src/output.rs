@@ -303,10 +303,9 @@ impl RunDir {
         self.path.join(REPORT)
     }
 
-    /// The directory.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
+    skein_common::getters! {
+        /// The directory.
+        pub fn path(&self) -> &Path = &self.path;
     }
 
     /// Where the flows' CSV files go.

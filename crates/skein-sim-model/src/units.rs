@@ -256,16 +256,11 @@ impl<T: PartialOrd + fmt::Debug> TryFrom<[T; 2]> for Interval<T> {
 }
 
 impl<T: Copy> Interval<T> {
-    /// The low end.
-    #[must_use]
-    pub const fn low(&self) -> T {
-        self.low
-    }
-
-    /// The high end.
-    #[must_use]
-    pub const fn high(&self) -> T {
-        self.high
+    skein_common::getters! {
+        /// The low end.
+        pub const fn low(&self) -> T = self.low;
+        /// The high end.
+        pub const fn high(&self) -> T = self.high;
     }
 
     /// The same interval with each end converted.
@@ -288,10 +283,9 @@ pub struct PositiveSeconds(Duration);
 pub struct PositiveSecondsError(f64);
 
 impl PositiveSeconds {
-    /// The time.
-    #[must_use]
-    pub const fn get(self) -> Duration {
-        self.0
+    skein_common::getters! {
+        /// The time.
+        pub const fn get(self) -> Duration = self.0;
     }
 }
 
@@ -321,10 +315,9 @@ pub struct Attenuation(Db);
 pub struct AttenuationError(f64);
 
 impl Attenuation {
-    /// The loss.
-    #[must_use]
-    pub(crate) const fn get(self) -> Db {
-        self.0
+    skein_common::getters! {
+        /// The loss.
+        pub(crate) const fn get(self) -> Db = self.0;
     }
 }
 

@@ -18,10 +18,9 @@ impl StandardNormal {
     #[cfg(test)]
     pub(crate) const ZERO: Self = Self(0.0);
 
-    /// The draw.
-    #[must_use]
-    pub(crate) const fn get(self) -> f64 {
-        self.0
+    skein_common::getters! {
+        /// The draw.
+        pub(crate) const fn get(self) -> f64 = self.0;
     }
 
     /// A given draw, for tests.

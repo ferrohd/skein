@@ -95,10 +95,9 @@ impl Route {
         }
     }
 
-    /// The route file, resolved against the scenario file's directory.
-    #[must_use]
-    pub fn file(&self) -> &Path {
-        &self.file
+    skein_common::getters! {
+        /// The route file, resolved against the scenario file's directory.
+        pub fn file(&self) -> &Path = &self.file;
     }
 
     /// Its length along the ground.
@@ -107,22 +106,13 @@ impl Route {
         self.path.length()
     }
 
-    /// The speed along the route.
-    #[must_use]
-    pub const fn speed(&self) -> Speed {
-        self.speed
-    }
-
-    /// When the node starts along the route, from the start of the run.
-    #[must_use]
-    pub const fn offset(&self) -> Duration {
-        self.offset
-    }
-
-    /// The antenna's height above the ground, all along.
-    #[must_use]
-    pub const fn height(&self) -> Height {
-        self.height
+    skein_common::getters! {
+        /// The speed along the route.
+        pub const fn speed(&self) -> Speed = self.speed;
+        /// When the node starts along the route, from the start of the run.
+        pub const fn offset(&self) -> Duration = self.offset;
+        /// The antenna's height above the ground, all along.
+        pub const fn height(&self) -> Height = self.height;
     }
 
     /// Its movement through a run.

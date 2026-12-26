@@ -133,8 +133,8 @@ const COUNT_PERIOD: Duration = Duration::from_secs(1);
 struct FlowIndex(u32);
 
 impl FlowIndex {
-    const fn get(self) -> u32 {
-        self.0
+    skein_common::getters! {
+        const fn get(self) -> u32 = self.0;
     }
 
     /// The index of the flow's file among the run's flows.
@@ -169,16 +169,11 @@ impl Endpoint {
         }
     }
 
-    /// The namespace.
-    #[must_use]
-    pub(crate) const fn netns(self) -> Netns {
-        self.netns
-    }
-
-    /// The address.
-    #[must_use]
-    pub(crate) const fn address(self) -> Ipv4Addr {
-        self.address
+    skein_common::getters! {
+        /// The namespace.
+        pub(crate) const fn netns(self) -> Netns = self.netns;
+        /// The address.
+        pub(crate) const fn address(self) -> Ipv4Addr = self.address;
     }
 }
 
@@ -338,9 +333,9 @@ impl FlowPlan {
             .collect()
     }
 
-    /// Its name.
-    const fn name(&self) -> &FlowName {
-        &self.name
+    skein_common::getters! {
+        /// Its name.
+        const fn name(&self) -> &FlowName = &self.name;
     }
 
     /// What its file holds; `None` for a placeholder, which has none. It is what the model says

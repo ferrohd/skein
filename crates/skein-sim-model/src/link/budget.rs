@@ -99,23 +99,14 @@ pub struct Budget {
 }
 
 impl Budget {
-    /// What the scenario's events added to it.
-    #[must_use]
-    pub const fn impairment(&self) -> Impairment {
-        self.impairment
-    }
-
-    /// The power at the receiver's card, to the hundredth of a dB.
-    #[must_use]
-    pub const fn received(&self) -> Dbm {
-        self.received
-    }
-
-    /// The SNR over 20 MHz, in whole dB, as wmediumd takes it: with a jammer, the signal over the
-    /// noise and the interference.
-    #[must_use]
-    pub const fn snr(&self) -> Snr {
-        self.snr
+    skein_common::getters! {
+        /// What the scenario's events added to it.
+        pub const fn impairment(&self) -> Impairment = self.impairment;
+        /// The power at the receiver's card, to the hundredth of a dB.
+        pub const fn received(&self) -> Dbm = self.received;
+        /// The SNR over 20 MHz, in whole dB, as wmediumd takes it: with a jammer, the signal over
+        /// the noise and the interference.
+        pub const fn snr(&self) -> Snr = self.snr;
     }
 
     /// The RSSI the node's radio reports, in whole dBm: the SNR + `NOISE_LEVEL`, as wmediumd
@@ -230,10 +221,9 @@ impl Snr {
         Self(db)
     }
 
-    /// The SNR in dB.
-    #[must_use]
-    pub const fn db(self) -> i32 {
-        self.0
+    skein_common::getters! {
+        /// The SNR in dB.
+        pub const fn db(self) -> i32 = self.0;
     }
 }
 

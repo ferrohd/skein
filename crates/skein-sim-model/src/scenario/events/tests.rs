@@ -593,7 +593,8 @@ fn every_event_kind_reads_into_its_action_in_time_order() {
     ];
     let (text, _) = with_tables(&nodes(), &events);
     let scenario = parse(&text).unwrap_or_else(|e| panic!("{e:?}"));
-    let shown: Vec<String> = scenario.events().iter().map(ToString::to_string).collect();
+    let run = scenario.default_run();
+    let shown: Vec<String> = run.events().iter().map(ToString::to_string).collect();
     assert_eq!(
         shown,
         [
@@ -617,10 +618,9 @@ fn every_event_kind_reads_into_its_action_in_time_order() {
             "13 s: jam_band on node 3, mesh5, at -81 dBm, until the end",
         ]
     );
-    let run = scenario.default_run();
-    assert_eq!(run.events(), scenario.events());
+    assert_eq!(run.events(), &scenario.events);
     // Every kind's text form is the name the file used for it.
-    let kinds: Vec<String> = scenario
+    let kinds: Vec<String> = run
         .events()
         .iter()
         .map(|e| e.action.kind().to_string())

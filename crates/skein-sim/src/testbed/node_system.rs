@@ -56,10 +56,9 @@ impl NodeSystem {
         }
     }
 
-    /// The path.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.0
+    skein_common::getters! {
+        /// The path.
+        pub fn path(&self) -> &Path = &self.0;
     }
 
     /// Its `/etc/skein`, with the files the node checks read (ADR-076).

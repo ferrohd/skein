@@ -71,22 +71,13 @@ impl Interface {
         }
     }
 
-    /// Its band.
-    #[must_use]
-    pub(crate) const fn band(&self) -> Band {
-        self.band
-    }
-
-    /// Its interface index, which its stations are dumped by.
-    #[must_use]
-    pub(crate) const fn index(&self) -> u32 {
-        self.index
-    }
-
-    /// Its channel, if it is on one.
-    #[must_use]
-    pub(crate) const fn channel(&self) -> Option<Channel> {
-        self.channel
+    skein_common::getters! {
+        /// Its band.
+        pub(crate) const fn band(&self) -> Band = self.band;
+        /// Its interface index, which its stations are dumped by.
+        pub(crate) const fn index(&self) -> u32 = self.index;
+        /// Its channel, if it is on one.
+        pub(crate) const fn channel(&self) -> Option<Channel> = self.channel;
     }
 }
 
@@ -168,10 +159,9 @@ impl Signal {
         Self(dbm)
     }
 
-    /// In dBm.
-    #[must_use]
-    pub(crate) const fn dbm(self) -> i8 {
-        self.0
+    skein_common::getters! {
+        /// In dBm.
+        pub(crate) const fn dbm(self) -> i8 = self.0;
     }
 }
 

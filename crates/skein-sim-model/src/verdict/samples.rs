@@ -60,16 +60,11 @@ pub struct Window {
 }
 
 impl Window {
-    /// When it starts.
-    #[must_use]
-    pub const fn start(self) -> Duration {
-        self.start
-    }
-
-    /// When it ends.
-    #[must_use]
-    pub const fn end(self) -> Duration {
-        self.end
+    skein_common::getters! {
+        /// When it starts.
+        pub const fn start(self) -> Duration = self.start;
+        /// When it ends.
+        pub const fn end(self) -> Duration = self.end;
     }
 
     pub(crate) fn contains(self, t: Duration) -> bool {

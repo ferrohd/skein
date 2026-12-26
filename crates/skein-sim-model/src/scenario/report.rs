@@ -60,10 +60,9 @@ pub struct InvalidScenario {
 }
 
 impl InvalidScenario {
-    /// The scenario file.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
+    skein_common::getters! {
+        /// The scenario file.
+        pub fn path(&self) -> &Path = &self.path;
     }
 }
 

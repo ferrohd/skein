@@ -183,10 +183,9 @@ impl Problem {
         self.span.clone()
     }
 
-    /// What it is.
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &ProblemKind {
-        &self.kind
+    skein_common::getters! {
+        /// What it is.
+        pub(crate) const fn kind(&self) -> &ProblemKind = &self.kind;
     }
 }
 
@@ -271,34 +270,6 @@ impl ProblemKind {
 }
 
 impl Scenario {
-    /// The scenario's name.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn name(&self) -> &ScenarioName {
-        &self.name
-    }
-
-    /// How long a run lasts.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn duration(&self) -> Duration {
-        self.duration
-    }
-
-    /// The seed of every random choice of a run.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn seed(&self) -> Seed {
-        self.seed
-    }
-
-    /// Each band's propagation.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn bands(&self) -> &Bands {
-        &self.bands
-    }
-
     /// The size of a run that asks for none: `node_count`, or the `[[nodes]]` of a scenario
     /// without groups.
     #[must_use]
@@ -309,24 +280,9 @@ impl Scenario {
         }
     }
 
-    /// The events, in time order (file order within a time).
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn events(&self) -> &Timeline {
-        &self.events
-    }
-
-    /// The flows, in file order.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn traffic(&self) -> &[Flow] {
-        &self.traffic
-    }
-
-    /// The asserts, in file order.
-    #[must_use]
-    pub fn asserts(&self) -> &[Assert] {
-        &self.asserts
+    skein_common::getters! {
+        /// The asserts, in file order.
+        pub fn asserts(&self) -> &[Assert] = &self.asserts;
     }
 
     /// Whether a run can ask for another size: the scenario has groups.
@@ -335,11 +291,10 @@ impl Scenario {
         matches!(self.size, Size::Groups { .. })
     }
 
-    /// The text it was parsed from, byte for byte: the scenario as run, whatever its file holds
-    /// now.
-    #[must_use]
-    pub fn source(&self) -> &str {
-        &self.source
+    skein_common::getters! {
+        /// The text it was parsed from, byte for byte: the scenario as run, whatever its file holds
+        /// now.
+        pub fn source(&self) -> &str = &self.source;
     }
 
     /// The route files it names, each once, in path order: its path within the scenario's

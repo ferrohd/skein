@@ -581,7 +581,8 @@ fn every_traffic_kind_reads_into_its_flow_in_file_order() {
     ];
     let (text, _) = with_tables(&nodes(), &flows);
     let scenario = parse(&text).unwrap_or_else(|e| panic!("{e:?}"));
-    let shown: Vec<String> = scenario.traffic().iter().map(ToString::to_string).collect();
+    let run = scenario.default_run();
+    let shown: Vec<String> = run.traffic().iter().map(ToString::to_string).collect();
     assert_eq!(
         shown,
         [
@@ -602,8 +603,7 @@ fn every_traffic_kind_reads_into_its_flow_in_file_order() {
              from 10 s for 5 s",
         ]
     );
-    let run = scenario.default_run();
-    assert_eq!(run.traffic(), scenario.traffic());
+    assert_eq!(run.traffic(), scenario.traffic.as_slice());
 }
 
 #[rstest]

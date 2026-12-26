@@ -160,22 +160,13 @@ impl Attempt {
         })
     }
 
-    /// The rate.
-    #[must_use]
-    pub(crate) const fn rate(&self) -> Rate {
-        self.rate
-    }
-
-    /// How often.
-    #[must_use]
-    pub(crate) const fn tries(&self) -> NonZeroU8 {
-        self.tries
-    }
-
-    /// wmediumd's TXTIME of one try.
-    #[must_use]
-    pub(crate) const fn txtime(&self) -> Duration {
-        self.txtime
+    skein_common::getters! {
+        /// The rate.
+        pub(crate) const fn rate(&self) -> Rate = self.rate;
+        /// How often.
+        pub(crate) const fn tries(&self) -> NonZeroU8 = self.tries;
+        /// wmediumd's TXTIME of one try.
+        pub(crate) const fn txtime(&self) -> Duration = self.txtime;
     }
 }
 
@@ -350,59 +341,26 @@ impl<'d> Transmission<'d> {
         })
     }
 
-    /// When it started on the medium, on `CLOCK_MONOTONIC`.
-    #[must_use]
-    pub(crate) const fn start(&self) -> Duration {
-        self.start
-    }
-
-    /// The band of the radio that sent it, whose medium it kept (ADR-096): the band of the
-    /// transmitter's 04 §9 address, else of the frequency.
-    #[must_use]
-    pub(crate) const fn band(&self) -> Band {
-        self.band
-    }
-
-    /// The band it went on, by its frequency.
-    #[must_use]
-    pub(crate) const fn spectrum(&self) -> Spectrum {
-        self.spectrum
-    }
-
-    /// The radio that sent it.
-    #[must_use]
-    pub(crate) const fn transmitter(&self) -> MacAddress {
-        self.transmitter
-    }
-
-    /// What came back.
-    #[must_use]
-    pub(crate) const fn outcome(&self) -> Outcome {
-        self.outcome
-    }
-
-    /// The rates it was tried at, in order.
-    #[must_use]
-    pub(crate) const fn attempts(&self) -> &NonEmpty<Attempt> {
-        &self.attempts
-    }
-
-    /// Its length (bytes).
-    #[must_use]
-    pub(crate) const fn length(&self) -> u64 {
-        self.length
-    }
-
-    /// Its first bytes: at most [`MAX_PREFIX`], and no more than its length.
-    #[must_use]
-    pub(crate) const fn prefix(&self) -> &'d [u8] {
-        self.prefix
-    }
-
-    /// The records of its frequency's band wmediumd lost before it: frames not accounted.
-    #[must_use]
-    pub(crate) const fn lost(&self) -> Lost {
-        self.lost
+    skein_common::getters! {
+        /// When it started on the medium, on `CLOCK_MONOTONIC`.
+        pub(crate) const fn start(&self) -> Duration = self.start;
+        /// The band of the radio that sent it, whose medium it kept (ADR-096): the band of the
+        /// transmitter's 04 §9 address, else of the frequency.
+        pub(crate) const fn band(&self) -> Band = self.band;
+        /// The band it went on, by its frequency.
+        pub(crate) const fn spectrum(&self) -> Spectrum = self.spectrum;
+        /// The radio that sent it.
+        pub(crate) const fn transmitter(&self) -> MacAddress = self.transmitter;
+        /// What came back.
+        pub(crate) const fn outcome(&self) -> Outcome = self.outcome;
+        /// The rates it was tried at, in order.
+        pub(crate) const fn attempts(&self) -> &NonEmpty<Attempt> = &self.attempts;
+        /// Its length (bytes).
+        pub(crate) const fn length(&self) -> u64 = self.length;
+        /// Its first bytes: at most [`MAX_PREFIX`], and no more than its length.
+        pub(crate) const fn prefix(&self) -> &'d [u8] = self.prefix;
+        /// The records of its frequency's band wmediumd lost before it: frames not accounted.
+        pub(crate) const fn lost(&self) -> Lost = self.lost;
     }
 }
 

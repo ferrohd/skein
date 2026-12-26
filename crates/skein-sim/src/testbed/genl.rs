@@ -215,14 +215,11 @@ impl<F> Message<F> {
         }
     }
 
-    /// Its command.
-    pub(super) const fn command(&self) -> u8 {
-        self.command
-    }
-
-    /// Its attributes, in order.
-    pub(super) fn attributes(&self) -> &[DefaultNla] {
-        &self.attributes
+    skein_common::getters! {
+        /// Its command.
+        pub(super) const fn command(&self) -> u8 = self.command;
+        /// Its attributes, in order.
+        pub(super) fn attributes(&self) -> &[DefaultNla] = &self.attributes;
     }
 }
 

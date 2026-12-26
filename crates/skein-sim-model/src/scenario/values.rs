@@ -293,10 +293,9 @@ pub struct RouteFile(PathBuf);
 pub struct RouteFileError(String);
 
 impl RouteFile {
-    /// The path, relative.
-    #[must_use]
-    pub fn as_path(&self) -> &Path {
-        &self.0
+    skein_common::getters! {
+        /// The path, relative.
+        pub fn as_path(&self) -> &Path = &self.0;
     }
 }
 

@@ -39,28 +39,15 @@ pub struct Assert {
 }
 
 impl Assert {
-    /// Its name.
-    #[must_use]
-    pub const fn name(&self) -> &AssertName {
-        &self.name
-    }
-
-    /// What it measures.
-    #[must_use]
-    pub const fn metric(&self) -> &Metric {
-        &self.metric
-    }
-
-    /// When: its samples are those of this window, from the run's t = 0.
-    #[must_use]
-    pub const fn window(&self) -> FlowWindow {
-        self.window
-    }
-
-    /// The bounds, each judged on its own.
-    #[must_use]
-    pub const fn thresholds(&self) -> &NonEmpty<Threshold> {
-        &self.thresholds
+    skein_common::getters! {
+        /// Its name.
+        pub const fn name(&self) -> &AssertName = &self.name;
+        /// What it measures.
+        pub const fn metric(&self) -> &Metric = &self.metric;
+        /// When: its samples are those of this window, from the run's t = 0.
+        pub const fn window(&self) -> FlowWindow = self.window;
+        /// The bounds, each judged on its own.
+        pub const fn thresholds(&self) -> &NonEmpty<Threshold> = &self.thresholds;
     }
 }
 
@@ -623,22 +610,13 @@ pub struct Threshold {
 }
 
 impl Threshold {
-    /// What of the samples is bounded.
-    #[must_use]
-    pub const fn aggregation(self) -> Aggregation {
-        self.aggregation
-    }
-
-    /// How.
-    #[must_use]
-    pub const fn comparison(self) -> Comparison {
-        self.comparison
-    }
-
-    /// By what: a finite number, in the metric's unit (a rate's from 0 to 1).
-    #[must_use]
-    pub const fn bound(self) -> f64 {
-        self.bound
+    skein_common::getters! {
+        /// What of the samples is bounded.
+        pub const fn aggregation(self) -> Aggregation = self.aggregation;
+        /// How.
+        pub const fn comparison(self) -> Comparison = self.comparison;
+        /// By what: a finite number, in the metric's unit (a rate's from 0 to 1).
+        pub const fn bound(self) -> f64 = self.bound;
     }
 
     /// Whether `value`, the aggregation of a run's samples, keeps the bound.
@@ -785,10 +763,9 @@ impl Percentile {
     /// The median, `p(50)`, which `med` is.
     pub const MEDIAN: Self = Self(50 * THOUSANDTHS);
 
-    /// N, in thousandths: 1 to 100 000.
-    #[must_use]
-    pub const fn thousandths(self) -> u32 {
-        self.0
+    skein_common::getters! {
+        /// N, in thousandths: 1 to 100 000.
+        pub const fn thousandths(self) -> u32 = self.0;
     }
 
     /// The nearest rank of N among `n` samples, from 1: ⌈N·n/100⌉, at least 1.

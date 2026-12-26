@@ -189,34 +189,17 @@ pub struct RunNode {
 }
 
 impl RunNode {
-    /// Where it comes from in the scenario.
-    #[must_use]
-    pub const fn origin(&self) -> Origin {
-        self.origin
-    }
-
-    /// How it moves, as the scenario has it.
-    #[must_use]
-    pub const fn trajectory(&self) -> &Trajectory {
-        &self.trajectory
-    }
-
-    /// Its movement through the run: where it is at any time (ADR-103).
-    #[must_use]
-    pub(crate) const fn track(&self) -> &Track {
-        &self.track
-    }
-
-    /// Its end-user device, if any.
-    #[must_use]
-    pub const fn eud(&self) -> Option<Eud> {
-        self.eud
-    }
-
-    /// The `node.toml` the testbed writes for it (ADR-090).
-    #[must_use]
-    pub const fn node_toml(&self) -> &NodeToml {
-        &self.node_toml
+    skein_common::getters! {
+        /// Where it comes from in the scenario.
+        pub const fn origin(&self) -> Origin = self.origin;
+        /// How it moves, as the scenario has it.
+        pub const fn trajectory(&self) -> &Trajectory = &self.trajectory;
+        /// Its movement through the run: where it is at any time (ADR-103).
+        pub(crate) const fn track(&self) -> &Track = &self.track;
+        /// Its end-user device, if any.
+        pub const fn eud(&self) -> Option<Eud> = self.eud;
+        /// The `node.toml` the testbed writes for it (ADR-090).
+        pub const fn node_toml(&self) -> &NodeToml = &self.node_toml;
     }
 }
 
@@ -234,53 +217,24 @@ pub struct Run {
 }
 
 impl Run {
-    /// The scenario's name.
-    #[must_use]
-    pub const fn name(&self) -> &ScenarioName {
-        &self.name
-    }
-
-    /// How long it lasts.
-    #[must_use]
-    pub const fn duration(&self) -> Duration {
-        self.duration
-    }
-
-    /// The seed of its random choices.
-    #[must_use]
-    pub const fn seed(&self) -> Seed {
-        self.seed
-    }
-
-    /// Each band's propagation.
-    #[must_use]
-    pub(crate) const fn bands(&self) -> &Bands {
-        &self.bands
-    }
-
-    /// Its nodes, by ID.
-    #[must_use]
-    pub const fn nodes(&self) -> &BTreeMap<NodeId, RunNode> {
-        &self.nodes
-    }
-
-    /// Its events, in time order (file order within a time). They name only `[[nodes]]`, which
-    /// every run has.
-    #[must_use]
-    pub const fn events(&self) -> &Timeline {
-        &self.events
-    }
-
-    /// Its flows, between `[[nodes]]` like the events.
-    #[must_use]
-    pub fn traffic(&self) -> &[Flow] {
-        &self.traffic
-    }
-
-    /// Its asserts (ADR-127), of `[[nodes]]` and flows like the events.
-    #[must_use]
-    pub fn asserts(&self) -> &[Assert] {
-        &self.asserts
+    skein_common::getters! {
+        /// The scenario's name.
+        pub const fn name(&self) -> &ScenarioName = &self.name;
+        /// How long it lasts.
+        pub const fn duration(&self) -> Duration = self.duration;
+        /// The seed of its random choices.
+        pub const fn seed(&self) -> Seed = self.seed;
+        /// Each band's propagation.
+        pub(crate) const fn bands(&self) -> &Bands = &self.bands;
+        /// Its nodes, by ID.
+        pub const fn nodes(&self) -> &BTreeMap<NodeId, RunNode> = &self.nodes;
+        /// Its events, in time order (file order within a time). They name only `[[nodes]]`, which
+        /// every run has.
+        pub const fn events(&self) -> &Timeline = &self.events;
+        /// Its flows, between `[[nodes]]` like the events.
+        pub fn traffic(&self) -> &[Flow] = &self.traffic;
+        /// Its asserts (ADR-127), of `[[nodes]]` and flows like the events.
+        pub fn asserts(&self) -> &[Assert] = &self.asserts;
     }
 
     /// Runs the node's own checks (05 §4) on every node with an image's configuration: what each

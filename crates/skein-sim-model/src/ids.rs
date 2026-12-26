@@ -15,10 +15,9 @@ use skein_common::identity::NodeId;
 pub struct Seed(u64);
 
 impl Seed {
-    /// The seed.
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
+    skein_common::getters! {
+        /// The seed.
+        pub const fn get(self) -> u64 = self.0;
     }
 }
 

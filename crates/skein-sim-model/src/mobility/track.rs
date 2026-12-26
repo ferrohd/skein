@@ -80,11 +80,10 @@ impl Track {
         }
     }
 
-    /// Its waypoints, in time order.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn waypoints(&self) -> &[Waypoint] {
-        &self.waypoints
+    skein_common::getters! {
+        /// Its waypoints, in time order.
+        #[cfg(test)]
+        pub(crate) fn waypoints(&self) -> &[Waypoint] = &self.waypoints;
     }
 
     /// When the node stops for the rest of the run: its last waypoint's time.

@@ -480,10 +480,10 @@ impl<E: Counted> ByKind<E> {
             .collect()
     }
 
-    /// The ticks since the problems were last logged: for the tests.
-    #[cfg(test)]
-    pub(super) const fn ticks(&self) -> u32 {
-        self.ticks
+    skein_common::getters! {
+        /// The ticks since the problems were last logged: for the tests.
+        #[cfg(test)]
+        pub(super) const fn ticks(&self) -> u32 = self.ticks;
     }
 
     fn log(&mut self) {

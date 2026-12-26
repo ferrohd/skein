@@ -173,16 +173,11 @@ impl RoutePath {
         Some(Self { start, rest })
     }
 
-    /// Its first point.
-    #[must_use]
-    pub(crate) const fn start(&self) -> Point {
-        self.start
-    }
-
-    /// Its other points, in order: at least one.
-    #[must_use]
-    pub(crate) fn rest(&self) -> &[Point] {
-        &self.rest
+    skein_common::getters! {
+        /// Its first point.
+        pub(crate) const fn start(&self) -> Point = self.start;
+        /// Its other points, in order: at least one.
+        pub(crate) fn rest(&self) -> &[Point] = &self.rest;
     }
 
     /// Its points, in order.

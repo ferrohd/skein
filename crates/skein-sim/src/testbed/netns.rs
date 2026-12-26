@@ -53,10 +53,9 @@ pub(crate) struct NetnsFd {
 }
 
 impl NetnsFd {
-    /// The namespace.
-    #[must_use]
-    pub(crate) const fn netns(&self) -> Netns {
-        self.netns
+    skein_common::getters! {
+        /// The namespace.
+        pub(crate) const fn netns(&self) -> Netns = self.netns;
     }
 
     /// The descriptor's number, as a netlink attribute carries it.
@@ -141,16 +140,11 @@ pub(crate) struct Placed<'a, T> {
 }
 
 impl<'a, T> Placed<'a, T> {
-    /// What goes in the namespace.
-    #[must_use]
-    pub(crate) const fn get(&self) -> &T {
-        &self.what
-    }
-
-    /// Its namespace.
-    #[must_use]
-    pub(crate) const fn netns(&self) -> &'a NetnsFd {
-        self.netns
+    skein_common::getters! {
+        /// What goes in the namespace.
+        pub(crate) const fn get(&self) -> &T = &self.what;
+        /// Its namespace.
+        pub(crate) const fn netns(&self) -> &'a NetnsFd = self.netns;
     }
 
     /// What goes in the namespace, and the namespace.
@@ -210,10 +204,9 @@ impl<'a> PlacedVeth<'a> {
         }
     }
 
-    /// Its ends: the node's, then the EUD's.
-    #[must_use]
-    pub(crate) const fn ends(&self) -> [Placed<'a, VethEnd>; 2] {
-        self.ends
+    skein_common::getters! {
+        /// Its ends: the node's, then the EUD's.
+        pub(crate) const fn ends(&self) -> [Placed<'a, VethEnd>; 2] = self.ends;
     }
 }
 

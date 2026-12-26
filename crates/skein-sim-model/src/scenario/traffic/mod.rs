@@ -45,10 +45,9 @@ impl FlowWindow {
         Self { start, length }
     }
 
-    /// When the flow starts, from the start of the run.
-    #[must_use]
-    pub const fn start(self) -> Duration {
-        self.start
+    skein_common::getters! {
+        /// When the flow starts, from the start of the run.
+        pub const fn start(self) -> Duration = self.start;
     }
 
     /// When it ends in a run of `duration`: after its length, or with the run.
@@ -84,22 +83,13 @@ pub struct Flow {
 }
 
 impl Flow {
-    /// Its name, unique in the scenario.
-    #[must_use]
-    pub const fn name(&self) -> &FlowName {
-        &self.name
-    }
-
-    /// When it runs.
-    #[must_use]
-    pub const fn window(&self) -> FlowWindow {
-        self.window
-    }
-
-    /// What runs.
-    #[must_use]
-    pub const fn traffic(&self) -> &Traffic {
-        &self.traffic
+    skein_common::getters! {
+        /// Its name, unique in the scenario.
+        pub const fn name(&self) -> &FlowName = &self.name;
+        /// When it runs.
+        pub const fn window(&self) -> FlowWindow = self.window;
+        /// What runs.
+        pub const fn traffic(&self) -> &Traffic = &self.traffic;
     }
 }
 
@@ -176,10 +166,9 @@ pub struct Reports {
 }
 
 impl Reports {
-    /// The senders.
-    #[must_use]
-    pub const fn from(&self) -> &NodeSet {
-        &self.from
+    skein_common::getters! {
+        /// The senders.
+        pub const fn from(&self) -> &NodeSet = &self.from;
     }
 
     /// How often each sends.
@@ -188,10 +177,9 @@ impl Reports {
         self.every.get()
     }
 
-    /// Each datagram's payload.
-    #[must_use]
-    pub const fn size(&self) -> DatagramSize {
-        self.size
+    skein_common::getters! {
+        /// Each datagram's payload.
+        pub const fn size(&self) -> DatagramSize = self.size;
     }
 }
 
@@ -248,16 +236,11 @@ impl Directed {
         (from != to).then_some(Self { from, to })
     }
 
-    /// The sending end.
-    #[must_use]
-    pub const fn sender(self) -> NodeId {
-        self.from
-    }
-
-    /// The receiving end.
-    #[must_use]
-    pub const fn receiver(self) -> NodeId {
-        self.to
+    skein_common::getters! {
+        /// The sending end.
+        pub const fn sender(self) -> NodeId = self.from;
+        /// The receiving end.
+        pub const fn receiver(self) -> NodeId = self.to;
     }
 }
 
@@ -301,10 +284,9 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    /// Where they go.
-    #[must_use]
-    pub const fn to(self) -> TlsSessions {
-        self.to
+    skein_common::getters! {
+        /// Where they go.
+        pub const fn to(self) -> TlsSessions = self.to;
     }
 
     /// How often one starts: also how long each may take.
@@ -313,10 +295,9 @@ impl Sessions {
         self.every.get()
     }
 
-    /// Each response's bytes.
-    #[must_use]
-    pub const fn size(self) -> ResponseSize {
-        self.size
+    skein_common::getters! {
+        /// Each response's bytes.
+        pub const fn size(self) -> ResponseSize = self.size;
     }
 }
 

@@ -91,34 +91,17 @@ impl Plan {
         }
     }
 
-    /// The run's seed.
-    #[must_use]
-    pub(crate) const fn seed(&self) -> Seed {
-        self.seed
-    }
-
-    /// The run's flows, which the run's traffic runs (ADR-110).
-    #[must_use]
-    pub(crate) fn flows(&self) -> &[Flow] {
-        &self.flows
-    }
-
-    /// The run's events.
-    #[must_use]
-    pub(crate) const fn events(&self) -> &Timeline {
-        &self.events
-    }
-
-    /// The run's radios as the link budget sees them, whose `card_max` the testbed reads.
-    #[must_use]
-    pub(crate) const fn links(&self) -> &LinkPlan {
-        &self.links
-    }
-
-    /// The nodes, in ID order.
-    #[must_use]
-    pub fn nodes(&self) -> &[NodeBed] {
-        &self.nodes
+    skein_common::getters! {
+        /// The run's seed.
+        pub(crate) const fn seed(&self) -> Seed = self.seed;
+        /// The run's flows, which the run's traffic runs (ADR-110).
+        pub(crate) fn flows(&self) -> &[Flow] = &self.flows;
+        /// The run's events.
+        pub(crate) const fn events(&self) -> &Timeline = &self.events;
+        /// The run's radios as the link budget sees them, whose `card_max` the testbed reads.
+        pub(crate) const fn links(&self) -> &LinkPlan = &self.links;
+        /// The nodes, in ID order.
+        pub fn nodes(&self) -> &[NodeBed] = &self.nodes;
     }
 
     /// The nodes' containers, in ID order.
@@ -190,10 +173,9 @@ pub struct NodeBed {
 }
 
 impl NodeBed {
-    /// The node.
-    #[must_use]
-    pub const fn id(&self) -> NodeId {
-        self.id
+    skein_common::getters! {
+        /// The node.
+        pub const fn id(&self) -> NodeId = self.id;
     }
 
     /// The namespace the node's container runs in.
@@ -223,10 +205,9 @@ impl NodeBed {
         }
     }
 
-    /// Its EUD, if it has one.
-    #[must_use]
-    pub(crate) const fn eud(&self) -> Option<Eud> {
-        self.eud
+    skein_common::getters! {
+        /// Its EUD, if it has one.
+        pub(crate) const fn eud(&self) -> Option<Eud> = self.eud;
     }
 
     /// The namespaces it needs: its own, then its EUD's.
@@ -249,22 +230,13 @@ pub struct NodeContainer<'a> {
 }
 
 impl<'a> NodeContainer<'a> {
-    /// The node.
-    #[must_use]
-    pub const fn node(&self) -> NodeId {
-        self.node
-    }
-
-    /// The system it boots.
-    #[must_use]
-    pub const fn system(&self) -> &'a NodeSystem {
-        self.system
-    }
-
-    /// Its `node.toml`.
-    #[must_use]
-    pub const fn node_toml(&self) -> &'a NodeToml {
-        self.node_toml
+    skein_common::getters! {
+        /// The node.
+        pub const fn node(&self) -> NodeId = self.node;
+        /// The system it boots.
+        pub const fn system(&self) -> &'a NodeSystem = self.system;
+        /// Its `node.toml`.
+        pub const fn node_toml(&self) -> &'a NodeToml = self.node_toml;
     }
 
     /// The run's passphrase.
@@ -338,16 +310,11 @@ impl Radio {
         Self { node, band }
     }
 
-    /// The node.
-    #[must_use]
-    pub(crate) const fn node(self) -> NodeId {
-        self.node
-    }
-
-    /// The band.
-    #[must_use]
-    pub(crate) const fn band(self) -> Band {
-        self.band
+    skein_common::getters! {
+        /// The node.
+        pub(crate) const fn node(self) -> NodeId = self.node;
+        /// The band.
+        pub(crate) const fn band(self) -> Band = self.band;
     }
 
     /// Its permanent address: the band's 04 §9 MAC, `02:73:00:NN:00:24` or `02:73:00:NN:00:05`.
@@ -378,10 +345,9 @@ impl EudVeth {
         Self { node, link }
     }
 
-    /// The node.
-    #[must_use]
-    pub(crate) const fn node(self) -> NodeId {
-        self.node
+    skein_common::getters! {
+        /// The node.
+        pub(crate) const fn node(self) -> NodeId = self.node;
     }
 
     /// The node's end, [`NODE_EUD_PORT`]: in the node's namespace, with the address of the EUD
@@ -509,10 +475,9 @@ impl IfName {
         Self(name)
     }
 
-    /// The name.
-    #[must_use]
-    pub(crate) const fn as_str(self) -> &'static str {
-        self.0
+    skein_common::getters! {
+        /// The name.
+        pub(crate) const fn as_str(self) -> &'static str = self.0;
     }
 }
 

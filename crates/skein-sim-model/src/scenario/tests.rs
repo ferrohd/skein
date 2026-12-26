@@ -134,12 +134,12 @@ fn node_toml(run: &Run, n: u8) -> Table {
 #[test]
 fn a_scenario_with_one_node_runs_that_node_with_its_id_in_its_node_toml() {
     let scenario = parse(&format!("{HEAD}{}", static_node(7, 0.0))).expect("valid");
-    assert_eq!(scenario.name().as_str(), "test");
-    assert_eq!(scenario.duration(), Duration::from_secs(60));
-    assert_eq!(scenario.seed().get(), 1);
     assert_eq!(scenario.default_size().get(), 1);
     assert!(!scenario.is_scalable());
     let run = scenario.default_run();
+    assert_eq!(run.name().as_str(), "test");
+    assert_eq!(run.duration(), Duration::from_secs(60));
+    assert_eq!(run.seed().get(), 1);
     assert_eq!(
         run.nodes().keys().copied().collect::<Vec<_>>(),
         [node_id(7)]
@@ -684,19 +684,20 @@ fn every_node_gets_the_scenarios_settings_merged_with_its_own() {
 
 #[test]
 fn propagation_defaults_to_the_placeholders_and_a_scenario_overrides_key_by_key() {
-    let scenario = parse(&format!(
+    let run = parse(&format!(
         "{HEAD}{}[bands.mesh5]\nshadowing_db = 10\n",
         static_node(1, 0.0)
     ))
-    .expect("valid");
+    .expect("valid")
+    .default_run();
     assert_eq!(
-        scenario.bands()[Band::Mesh24],
+        run.bands()[Band::Mesh24],
         Propagation::placeholder(Band::Mesh24)
     );
     let Propagation::LogNormalShadowing {
         exponent,
         shadowing,
-    } = scenario.bands()[Band::Mesh5];
+    } = run.bands()[Band::Mesh5];
     assert_eq!((exponent.get(), shadowing.get()), (3.3, 10.0));
 }
 
