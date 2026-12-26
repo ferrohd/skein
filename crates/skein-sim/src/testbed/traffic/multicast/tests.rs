@@ -3,24 +3,26 @@
 
 //! Tests of the multicast flows' groups, markings and packets.
 
+use rstest::rstest;
 use skein_common::testing::{ms, node_id};
 
 use super::*;
 
-#[test]
-fn talkgroup_n_sends_rtp_to_port_40000_plus_2n_and_rtcp_to_the_next() {
-    let at = |group: [u8; 4], port| SocketAddrV4::new(Ipv4Addr::from(group), port);
-    for (number, rtp, rtcp) in [
-        (1, at([239, 73, 16, 1], 40002), at([239, 73, 16, 1], 40003)),
-        (7, at([239, 73, 16, 7], 40014), at([239, 73, 16, 7], 40015)),
-        (
-            16,
-            at([239, 73, 16, 16], 40032),
-            at([239, 73, 16, 16], 40033),
-        ),
-    ] {
-        assert_eq!(talkgroup(number), (rtp, rtcp), "talkgroup {number}");
-    }
+/// `port` of `group`.
+fn at(group: [u8; 4], port: u16) -> SocketAddrV4 {
+    SocketAddrV4::new(Ipv4Addr::from(group), port)
+}
+
+#[rstest]
+#[case::the_first(1, at([239, 73, 16, 1], 40002), at([239, 73, 16, 1], 40003))]
+#[case::talkgroup_7(7, at([239, 73, 16, 7], 40014), at([239, 73, 16, 7], 40015))]
+#[case::the_last(16, at([239, 73, 16, 16], 40032), at([239, 73, 16, 16], 40033))]
+fn talkgroup_n_sends_rtp_to_port_40000_plus_2n_and_rtcp_to_the_next(
+    #[case] number: u8,
+    #[case] rtp: SocketAddrV4,
+    #[case] rtcp: SocketAddrV4,
+) {
+    assert_eq!(talkgroup(number), (rtp, rtcp));
 }
 
 #[test]
@@ -86,119 +88,122 @@ impl Packet {
     }
 }
 
-#[test]
-fn a_packet_socket_reader_takes_only_the_groups_datagrams_from_others() {
-    let own = Ipv4Addr::new(10, 73, 7, 100);
-    let from_1 = Some(Ipv4Addr::new(10, 73, 1, 100));
-    for (case, packet, expected) in [
-        ("the group's", Packet::sa(b"SKT1"), from_1),
-        (
-            "with IP options",
-            Packet {
-                version_words: 0x46,
-                ..Packet::sa(b"SKT1")
-            },
-            from_1,
-        ),
-        (
-            "another group",
-            Packet {
-                destination: [224, 10, 10, 1],
-                ..Packet::sa(b"SKT1")
-            },
-            None,
-        ),
-        (
-            "another port",
-            Packet {
-                port: 17012,
-                ..Packet::sa(b"SKT1")
-            },
-            None,
-        ),
-        (
-            "its own",
-            Packet {
-                source: own.octets(),
-                ..Packet::sa(b"SKT1")
-            },
-            None,
-        ),
-        (
-            "TCP",
-            Packet {
-                protocol: 6,
-                ..Packet::sa(b"SKT1")
-            },
-            None,
-        ),
-        (
-            "IPv6",
-            Packet {
-                version_words: 0x65,
-                ..Packet::sa(b"SKT1")
-            },
-            None,
-        ),
-        (
-            "a header too short",
-            Packet {
-                version_words: 0x44,
-                ..Packet::sa(b"SKT1")
-            },
-            None,
-        ),
-        (
-            "a first fragment",
-            Packet {
-                fragment: 0x2000,
-                ..Packet::sa(b"SKT1")
-            },
-            None,
-        ),
-        (
-            "a later fragment",
-            Packet {
-                fragment: 0x0001,
-                ..Packet::sa(b"SKT1")
-            },
-            None,
-        ),
-    ] {
-        let bytes = packet.bytes();
-        let found = udp_to(&bytes, SA_GROUP, own);
-        assert_eq!(
-            found.as_ref().map(|(source, _)| *source),
-            expected,
-            "{case}"
-        );
-        if let Some((_, payload)) = found {
-            assert_eq!(&bytes[payload], b"SKT1", "{case}");
-        }
+/// The reader's own address, node 7's EUD's.
+const OWN: Ipv4Addr = Ipv4Addr::new(10, 73, 7, 100);
+/// The source of [`Packet::sa`].
+const FROM_1: Option<Ipv4Addr> = Some(Ipv4Addr::new(10, 73, 1, 100));
+
+#[rstest]
+#[case::the_groups(Packet::sa(b"SKT1"), FROM_1)]
+#[case::with_ip_options(
+    Packet {
+        version_words: 0x46,
+        ..Packet::sa(b"SKT1")
+    },
+    FROM_1
+)]
+#[case::another_group(
+    Packet {
+        destination: [224, 10, 10, 1],
+        ..Packet::sa(b"SKT1")
+    },
+    None
+)]
+#[case::another_port(
+    Packet {
+        port: 17012,
+        ..Packet::sa(b"SKT1")
+    },
+    None
+)]
+#[case::its_own(
+    Packet {
+        source: OWN.octets(),
+        ..Packet::sa(b"SKT1")
+    },
+    None
+)]
+#[case::tcp(
+    Packet {
+        protocol: 6,
+        ..Packet::sa(b"SKT1")
+    },
+    None
+)]
+#[case::ipv6(
+    Packet {
+        version_words: 0x65,
+        ..Packet::sa(b"SKT1")
+    },
+    None
+)]
+#[case::a_header_too_short(
+    Packet {
+        version_words: 0x44,
+        ..Packet::sa(b"SKT1")
+    },
+    None
+)]
+#[case::a_first_fragment(
+    Packet {
+        fragment: 0x2000,
+        ..Packet::sa(b"SKT1")
+    },
+    None
+)]
+#[case::a_later_fragment(
+    Packet {
+        fragment: 0x0001,
+        ..Packet::sa(b"SKT1")
+    },
+    None
+)]
+fn a_packet_socket_reader_takes_only_the_groups_datagrams_from_others(
+    #[case] packet: Packet,
+    #[case] expected: Option<Ipv4Addr>,
+) {
+    let bytes = packet.bytes();
+    let found = udp_to(&bytes, SA_GROUP, OWN);
+    assert_eq!(found.as_ref().map(|(source, _)| *source), expected);
+    if let Some((_, payload)) = found {
+        assert_eq!(&bytes[payload], b"SKT1");
     }
+}
+
+/// A datagram of 32 bytes to SA.
+fn sa_32() -> Vec<u8> {
+    Packet::sa(&[7; 32]).bytes()
+}
+
+#[rstest]
+#[case::nothing(0)]
+#[case::a_byte(1)]
+#[case::the_ipv4_header_short_of_a_byte(19)]
+#[case::the_ipv4_header(20)]
+#[case::the_udp_header_short_of_a_byte(27)]
+#[case::the_whole_short_of_a_byte(sa_32().len().saturating_sub(1))]
+fn a_packet_cut_short_is_not_read(#[case] cut: usize) {
+    let bytes = sa_32();
+    assert!(udp_to(&bytes, SA_GROUP, OWN).is_some());
+    assert_eq!(udp_to(&bytes[..cut], SA_GROUP, OWN), None);
 }
 
 #[test]
 fn a_packet_shorter_than_its_headers_say_is_not_read() {
-    let own = Ipv4Addr::new(10, 73, 7, 100);
-    let bytes = Packet::sa(&[7; 32]).bytes();
-    assert!(udp_to(&bytes, SA_GROUP, own).is_some());
-    for cut in [0, 1, 19, 20, 27, bytes.len() - 1] {
-        assert_eq!(udp_to(&bytes[..cut], SA_GROUP, own), None, "{cut} bytes");
-    }
+    let bytes = sa_32();
     // A UDP length beyond the packet's.
     let mut long = bytes.clone();
     long[24..26].copy_from_slice(&100_u16.to_be_bytes());
-    assert_eq!(udp_to(&long, SA_GROUP, own), None, "UDP length 100");
+    assert_eq!(udp_to(&long, SA_GROUP, OWN), None, "UDP length 100");
     // A UDP length shorter than the IPv4 packet's: the payload is the UDP length's.
     let mut short = bytes.clone();
     short[24..26].copy_from_slice(&(8_u16 + 30).to_be_bytes());
-    let (_, payload) = udp_to(&short, SA_GROUP, own).expect("read");
+    let (_, payload) = udp_to(&short, SA_GROUP, OWN).expect("read");
     assert_eq!(&short[payload], &[7; 30]);
     // Bytes after the IPv4 total length (a frame's padding) are not the payload's.
     let mut padded = bytes.clone();
     padded.extend([0xee; 6]);
-    let (_, payload) = udp_to(&padded, SA_GROUP, own).expect("read");
+    let (_, payload) = udp_to(&padded, SA_GROUP, OWN).expect("read");
     assert_eq!(&padded[payload], &[7; 32]);
 }
 
@@ -229,20 +234,21 @@ fn an_rtp_header_has_version_2_payload_type_111_and_the_marker_only_on_a_talkspu
     );
 }
 
-#[test]
-fn rtp_timestamps_advance_960_a_frame_through_silences_and_wrap() {
-    for (case, first, since, expected) in [
-        ("the flow's start", 1000, ms(0), 1000),
-        ("a frame later", 1000, ms(20), 1960),
-        ("a second later", 1000, ms(1000), 49_000),
-        ("after 10 s of silence", 1000, ms(10_000), 481_000),
-        ("half a tick", 1000, Duration::from_micros(10), 1000),
-        ("past 2^32", u32::MAX - 959, ms(20), 0),
-        ("a day on", 0, ms(86_400_000), 4_147_200_000),
-        ("a week on, wrapped", 0, ms(604_800_000), 3_260_596_224),
-    ] {
-        assert_eq!(rtp_timestamp(first, since), expected, "{case}");
-    }
+#[rstest]
+#[case::the_flows_start(1000, ms(0), 1000)]
+#[case::a_frame_later(1000, ms(20), 1960)]
+#[case::a_second_later(1000, ms(1000), 49_000)]
+#[case::after_10_s_of_silence(1000, ms(10_000), 481_000)]
+#[case::half_a_tick(1000, Duration::from_micros(10), 1000)]
+#[case::past_2_32(u32::MAX - 959, ms(20), 0)]
+#[case::a_day_on(0, ms(86_400_000), 4_147_200_000)]
+#[case::a_week_on_wrapped(0, ms(604_800_000), 3_260_596_224)]
+fn rtp_timestamps_advance_960_a_frame_through_silences_and_wrap(
+    #[case] first: u32,
+    #[case] since: Duration,
+    #[case] expected: u32,
+) {
+    assert_eq!(rtp_timestamp(first, since), expected);
 }
 
 #[test]

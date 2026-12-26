@@ -4,6 +4,7 @@
 //! Tests of the wserver protocol: the bytes on the wire, the replies, and a connection to a fake
 //! server on a socket of its own.
 
+use rstest::rstest;
 use skein_common::testing::mac;
 use tokio::net::UnixListener;
 
@@ -44,28 +45,36 @@ fn a_request_is_the_type_the_two_addresses_and_the_snr_in_network_order() {
 }
 
 #[test]
-fn a_reply_says_whether_wmediumd_took_its_request() {
+fn a_reply_of_success_says_wmediumd_took_its_request() {
     let request = update(17).request();
     assert!(check_reply(&request, &reply(&request, 0)).is_ok());
-    for (result, kind) in [
-        (1, "wserver-station-not-found"),
-        (3, "wserver-wrong-mode"),
-        (2, "wserver-result"),
-        (9, "wserver-result"),
-    ] {
-        let error = check_reply(&request, &reply(&request, result)).expect_err("refused");
-        assert_eq!(error.kind(), kind, "result {result}");
-    }
-    // The reply to SNR_UPDATE, or to another link's update, does not answer this one.
-    let mut both_ways = reply(&request, 0);
+}
+
+#[rstest]
+#[case::station_not_found(1, "wserver-station-not-found")]
+#[case::wrong_mode(3, "wserver-wrong-mode")]
+#[case::interface_duplicate(2, "wserver-result")]
+#[case::no_known_result(9, "wserver-result")]
+fn a_reply_says_whether_wmediumd_took_its_request(#[case] result: u8, #[case] kind: &str) {
+    let request = update(17).request();
+    let error = check_reply(&request, &reply(&request, result)).expect_err("refused");
+    assert_eq!(error.kind(), kind);
+}
+
+#[rstest]
+// The reply to SNR_UPDATE, or to another link's update, does not answer this one.
+#[case::the_reply_to_snr_update({
+    let mut both_ways = reply(&update(17).request(), 0);
     both_ways[0] = 2;
-    let other = reply(&update(18).request(), 0);
-    for wrong in [both_ways, other] {
-        assert_eq!(
-            check_reply(&request, &wrong).map_err(|e| e.kind()),
-            Err("wserver-mismatch")
-        );
-    }
+    both_ways
+})]
+#[case::the_reply_to_another_links_update(reply(&update(18).request(), 0))]
+fn a_reply_to_another_request_does_not_answer_it(#[case] wrong: [u8; REPLY_LEN]) {
+    let request = update(17).request();
+    assert_eq!(
+        check_reply(&request, &wrong).map_err(|e| e.kind()),
+        Err("wserver-mismatch")
+    );
 }
 
 /// A wserver that answers every request with `result`, and closes after `answers` of them.

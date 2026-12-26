@@ -5,6 +5,7 @@
 
 use std::net::Ipv4Addr;
 
+use rstest::rstest;
 use skein_common::testing::{node_id, secs};
 use skein_sim_model::ids::Seed;
 
@@ -96,76 +97,81 @@ fn sorted(mut rows: Vec<DatagramRow>) -> Vec<DatagramRow> {
     rows
 }
 
+#[rstest]
+#[case::cot("cot", SA_GROUP)]
+#[case::geochat("geochat", CHAT_GROUP)]
 #[tokio::test(start_paused = true)]
-async fn each_reports_sender_sends_at_its_drawn_phase_to_every_other_eud_of_the_run() {
+async fn each_reports_sender_sends_at_its_drawn_phase_to_every_other_eud_of_the_run(
+    #[case] kind: &str,
+    #[case] group: SocketAddrV4,
+) {
     let every = Duration::from_secs(30);
-    for (kind, group) in [("cot", SA_GROUP), ("geochat", CHAT_GROUP)] {
-        let net = FakeNet::new(NET_RATE);
-        // A second flow to the same group, one of whose senders is the first's: the first's
-        // receivers get its datagrams too, and leave them out.
-        let traffic = format!(
-            "[[traffic]]\nkind = \"{kind}\"\nfrom = [4, 1]\nevery_s = 30\nsize_b = 578\n\
-             start_s = 10\nduration_s = 90\n\
-             [[traffic]]\nkind = \"{kind}\"\nfrom = [7, 1]\nevery_s = 30\nsize_b = 101\n"
-        );
-        let played = play_plans(&plans_of(&line(), &traffic), &net, secs(120.0)).await;
-        let rows = rows_of(&played, 0);
-        let mut expected_sent = Vec::new();
-        for sender in [4, 1] {
-            let phase = report_phase(Seed::from(SEED), 0, node_id(sender), every);
-            // In the window from 10 s to 100 s, at the phase and each 30 s after: three.
-            expected_sent.extend((0..3).map(|k| {
-                let t = timer_tick(secs(10.0) + phase + every * k);
-                let to = Destination::Group;
-                (
-                    t,
-                    DatagramEvent::Sent { to },
-                    node_id(sender),
-                    u64::from(k),
-                    578,
-                )
-            }));
-        }
-        let sent = sorted(of_kind(&rows, DatagramEventKind::Sent));
-        assert_eq!(sent, sorted(expected_sent), "{kind}");
-        assert_eq!(
-            sorted(of_kind(&rows, DatagramEventKind::Received)),
-            received_by_the_others(&sent, &[1, 4, 7]),
-            "{kind}: every EUD but the sender's, and nothing of the other flow's"
-        );
-        let other = rows_of(&played, 1);
-        assert!(
-            other.iter().all(|&(.., bytes)| bytes == 101),
-            "{kind}: {other:?}"
-        );
-        // Each flow's receivers first, then its senders; the second flow opens first, at 0 s.
-        let receivers = [
+    let net = FakeNet::new(NET_RATE);
+    // A second flow to the same group, one of whose senders is the first's: the first's receivers
+    // get its datagrams too, and leave them out.
+    let traffic = format!(
+        "[[traffic]]\nkind = \"{kind}\"\nfrom = [4, 1]\nevery_s = 30\nsize_b = 578\n\
+         start_s = 10\nduration_s = 90\n\
+         [[traffic]]\nkind = \"{kind}\"\nfrom = [7, 1]\nevery_s = 30\nsize_b = 101\n"
+    );
+    let played = play_plans(&plans_of(&line(), &traffic), &net, secs(120.0)).await;
+    let rows = rows_of(&played, 0);
+    let mut expected_sent = Vec::new();
+    for sender in [4, 1] {
+        let phase = report_phase(Seed::from(SEED), 0, node_id(sender), every);
+        // In the window from 10 s to 100 s, at the phase and each 30 s after: three.
+        expected_sent.extend((0..3).map(|k| {
+            let t = timer_tick(
+                secs(10.0)
+                    .saturating_add(phase)
+                    .saturating_add(every.saturating_mul(k)),
+            );
+            let to = Destination::Group;
             (
-                Endpoint::eud(node_id(1)),
-                Made::Group(group, Membership::Joins),
-            ),
-            (
-                Endpoint::eud(node_id(4)),
-                Made::Group(group, Membership::Joins),
-            ),
-            (
-                Endpoint::eud(node_id(7)),
-                Made::Group(group, Membership::Listens),
-            ),
-        ];
-        let unmarked = Made::Multicast(Marking::Unmarked);
-        let mut made = receivers.to_vec();
-        made.extend([
-            (Endpoint::eud(node_id(7)), unmarked),
-            (Endpoint::eud(node_id(1)), unmarked),
-        ]);
-        made.extend(receivers);
-        made.extend([
-            (Endpoint::eud(node_id(4)), unmarked),
-            (Endpoint::eud(node_id(1)), unmarked),
-        ]);
-        assert_eq!(net.made_as(), made, "{kind}");
+                t,
+                DatagramEvent::Sent { to },
+                node_id(sender),
+                u64::from(k),
+                578,
+            )
+        }));
     }
+    let sent = sorted(of_kind(&rows, DatagramEventKind::Sent));
+    assert_eq!(sent, sorted(expected_sent));
+    assert_eq!(
+        sorted(of_kind(&rows, DatagramEventKind::Received)),
+        received_by_the_others(&sent, &[1, 4, 7]),
+        "every EUD but the sender's, and nothing of the other flow's"
+    );
+    let other = rows_of(&played, 1);
+    assert!(other.iter().all(|&(.., bytes)| bytes == 101), "{other:?}");
+    // Each flow's receivers first, then its senders; the second flow opens first, at 0 s.
+    let receivers = [
+        (
+            Endpoint::eud(node_id(1)),
+            Made::Group(group, Membership::Joins),
+        ),
+        (
+            Endpoint::eud(node_id(4)),
+            Made::Group(group, Membership::Joins),
+        ),
+        (
+            Endpoint::eud(node_id(7)),
+            Made::Group(group, Membership::Listens),
+        ),
+    ];
+    let unmarked = Made::Multicast(Marking::Unmarked);
+    let mut made = receivers.to_vec();
+    made.extend([
+        (Endpoint::eud(node_id(7)), unmarked),
+        (Endpoint::eud(node_id(1)), unmarked),
+    ]);
+    made.extend(receivers);
+    made.extend([
+        (Endpoint::eud(node_id(4)), unmarked),
+        (Endpoint::eud(node_id(1)), unmarked),
+    ]);
+    assert_eq!(net.made_as(), made);
 }
 
 /// What a test's own receiver at node 4 got: each datagram and its source.

@@ -447,6 +447,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use rstest::rstest;
     use skein_common::testing::node_id;
     use skein_sim_model::scenario::EudLink;
 
@@ -458,67 +459,53 @@ mod tests {
         Plan::of_nodes([(node_id(1), Some(EudLink::Attached)), (node_id(4), None)])
     }
 
-    #[test]
-    fn what_goes_in_a_namespace_is_placed_only_in_its_own() {
-        let plan = plan();
-        let [one, four] = [&plan.nodes()[0], &plan.nodes()[1]];
-        let link = one.eud_link().expect("node 1 has an EUD");
-        let (own, eud) = (Netns::Node(node_id(1)), Netns::Eud(node_id(1)));
-        let (own_fd, eud_fd) = (NetnsFd::fake(own), NetnsFd::fake(eud));
-        let misplaced = |own, given| Err(Misplaced { own, given });
-        for (case, placed, expected) in [
-            (
-                "node 1's EUD port in its namespace",
-                own_fd.place(link.node_end()).map(drop),
-                Ok(()),
-            ),
-            (
-                "the EUD's end in the EUD's namespace",
-                eud_fd.place(link.eud_end()).map(drop),
-                Ok(()),
-            ),
-            (
-                "the EUD's end in node 1's namespace",
-                own_fd.place(link.eud_end()).map(drop),
-                misplaced(eud, own),
-            ),
-            (
-                "node 1's EUD port in the EUD's namespace",
-                eud_fd.place(link.node_end()).map(drop),
-                misplaced(own, eud),
-            ),
-            (
-                "node 1's mesh5 radio in its namespace",
-                own_fd.place(one.radios()[1]).map(drop),
-                Ok(()),
-            ),
-            (
-                "node 1's mesh24 radio in its EUD's namespace",
-                eud_fd.place(one.radios()[0]).map(drop),
-                misplaced(own, eud),
-            ),
-            (
-                "node 4's radio in node 1's namespace",
-                own_fd.place(four.radios()[0]).map(drop),
-                misplaced(Netns::Node(node_id(4)), own),
-            ),
-            (
-                "node 1 in its namespace",
-                own_fd.place(one).map(drop),
-                Ok(()),
-            ),
-            (
-                "node 4 in node 1's namespace",
-                own_fd.place(four).map(drop),
-                misplaced(Netns::Node(node_id(4)), own),
-            ),
-        ] {
-            assert_eq!(placed, expected, "{case}");
-        }
+    /// Node 1's namespace.
+    const OWN: Netns = Netns::Node(node_id(1));
+    /// Node 1's EUD's namespace.
+    const EUD: Netns = Netns::Eud(node_id(1));
+
+    /// Node 1's EUD link in [`plan`].
+    fn link() -> EudVeth {
+        plan().nodes()[0].eud_link().expect("node 1 has an EUD")
+    }
+
+    /// What goes in `own` refused in `given`.
+    const fn misplaced(own: Netns, given: Netns) -> Result<(), Misplaced> {
+        Err(Misplaced { own, given })
+    }
+
+    #[rstest]
+    #[case::node_1s_eud_port_in_its_namespace(OWN, link().node_end(), Ok(()))]
+    #[case::the_euds_end_in_the_euds_namespace(EUD, link().eud_end(), Ok(()))]
+    #[case::the_euds_end_in_node_1s_namespace(OWN, link().eud_end(), misplaced(EUD, OWN))]
+    #[case::node_1s_eud_port_in_the_euds_namespace(EUD, link().node_end(), misplaced(OWN, EUD))]
+    #[case::node_1s_mesh5_radio_in_its_namespace(OWN, plan().nodes()[0].radios()[1], Ok(()))]
+    #[case::node_1s_mesh24_radio_in_its_euds_namespace(
+        EUD,
+        plan().nodes()[0].radios()[0],
+        misplaced(OWN, EUD)
+    )]
+    #[case::node_4s_radio_in_node_1s_namespace(
+        OWN,
+        plan().nodes()[1].radios()[0],
+        misplaced(Netns::Node(node_id(4)), OWN)
+    )]
+    #[case::node_1_in_its_namespace(OWN, plan().nodes()[0].clone(), Ok(()))]
+    #[case::node_4_in_node_1s_namespace(
+        OWN,
+        plan().nodes()[1].clone(),
+        misplaced(Netns::Node(node_id(4)), OWN)
+    )]
+    fn what_goes_in_a_namespace_is_placed_only_in_its_own(
+        #[case] given: Netns,
+        #[case] what: impl InNetns,
+        #[case] expected: Result<(), Misplaced>,
+    ) {
+        assert_eq!(NetnsFd::fake(given).place(what).map(drop), expected);
     }
 
     #[test]
-    fn an_eud_link_is_placed_only_with_each_end_in_its_own_namespace() {
+    fn an_eud_link_with_each_end_in_its_own_namespace_is_placed() {
         let link = EudVeth::new(node_id(1), EudLink::Attached);
         let (own, eud) = (Netns::Node(node_id(1)), Netns::Eud(node_id(1)));
         let (own_fd, eud_fd) = (NetnsFd::fake(own), NetnsFd::fake(eud));
@@ -528,27 +515,42 @@ mod tests {
             .map(|end| (end.get().netns(), end.netns().netns()));
         assert_eq!(ends, [(own, own), (eud, eud)]);
         assert_eq!(placed.node(), node_id(1));
-        let other_fd = NetnsFd::fake(Netns::Eud(node_id(4)));
-        for (case, node_fd, eud_fd, expected) in [
-            ("swapped", &eud_fd, &own_fd, (own, eud)),
-            (
-                "another node's EUD",
-                &own_fd,
-                &other_fd,
-                (eud, Netns::Eud(node_id(4))),
-            ),
-        ] {
-            let (own, given) = expected;
-            assert_eq!(
-                PlacedVeth::new(link, node_fd, eud_fd).map(drop),
-                Err(Misplaced { own, given }),
-                "{case}"
-            );
-        }
     }
 
-    #[test]
-    fn what_goes_in_a_namespace_is_found_in_its_own_among_those_held_or_nowhere() {
+    #[rstest]
+    #[case::swapped(EUD, OWN, (OWN, EUD))]
+    #[case::another_nodes_eud(OWN, Netns::Eud(node_id(4)), (EUD, Netns::Eud(node_id(4))))]
+    fn an_eud_link_is_placed_only_with_each_end_in_its_own_namespace(
+        #[case] node: Netns,
+        #[case] eud: Netns,
+        #[case] expected: (Netns, Netns),
+    ) {
+        let link = EudVeth::new(node_id(1), EudLink::Attached);
+        let (node_fd, eud_fd) = (NetnsFd::fake(node), NetnsFd::fake(eud));
+        let (own, given) = expected;
+        assert_eq!(
+            PlacedVeth::new(link, &node_fd, &eud_fd).map(drop),
+            Err(Misplaced { own, given })
+        );
+    }
+
+    #[rstest]
+    #[case::node_1s_euds_end(
+        EudVeth::new(node_id(1), EudLink::Detached).eud_end(),
+        Some(Netns::Eud(node_id(1)))
+    )]
+    #[case::node_4s_eud_port(
+        EudVeth::new(node_id(4), EudLink::Attached).node_end(),
+        Some(Netns::Node(node_id(4)))
+    )]
+    #[case::node_4s_euds_end_in_no_namespace_held(
+        EudVeth::new(node_id(4), EudLink::Attached).eud_end(),
+        None
+    )]
+    fn what_goes_in_a_namespace_is_found_in_its_own_among_those_held_or_nowhere(
+        #[case] end: VethEnd,
+        #[case] expected: Option<Netns>,
+    ) {
         let held: Vec<NetnsFd> = [
             Netns::Node(node_id(1)),
             Netns::Eud(node_id(1)),
@@ -558,25 +560,7 @@ mod tests {
         .map(NetnsFd::fake)
         .collect();
         let found = |end: VethEnd| place_among(&held, end).map(|end| end.netns().netns());
-        for (case, end, expected) in [
-            (
-                "node 1's EUD's end",
-                EudVeth::new(node_id(1), EudLink::Detached).eud_end(),
-                Some(Netns::Eud(node_id(1))),
-            ),
-            (
-                "node 4's EUD port",
-                EudVeth::new(node_id(4), EudLink::Attached).node_end(),
-                Some(Netns::Node(node_id(4))),
-            ),
-            (
-                "node 4's EUD's end, in no namespace held",
-                EudVeth::new(node_id(4), EudLink::Attached).eud_end(),
-                None,
-            ),
-        ] {
-            assert_eq!(found(end), expected, "{case}");
-        }
+        assert_eq!(found(end), expected);
     }
 
     #[test]
@@ -616,39 +600,45 @@ mod tests {
         assert_eq!(panicked.map_err(|e| e.kind()), Err("task"));
     }
 
+    /// An [`Entrance`]'s variant, without what it borrows.
+    #[derive(Debug, Clone, Copy)]
+    enum EntranceKind {
+        /// [`Entrance::Named`].
+        Named,
+        /// [`Entrance::Held`].
+        Held,
+    }
+
+    #[rstest]
+    // Entering one that can be needs CAP_SYS_ADMIN: the VM tests do (vm-sim-testbed).
+    #[case::no_file_in_the_directory(EntranceKind::Named, Netns::Node(node_id(3)))]
+    #[case::a_descriptor_that_is_no_namespaces(EntranceKind::Held, Netns::Eud(node_id(4)))]
     #[tokio::test]
-    async fn a_namespace_that_cannot_be_entered_is_named_and_the_work_never_runs() {
-        // Entering one that can be needs CAP_SYS_ADMIN: the VM tests do (vm-sim-testbed).
+    async fn a_namespace_that_cannot_be_entered_is_named_and_the_work_never_runs(
+        #[case] kind: EntranceKind,
+        #[case] netns: Netns,
+    ) {
         let tmp = tempfile::tempdir().expect("a directory");
         let missing = tmp.path().join("netns");
-        let fake = NetnsFd::fake(Netns::Eud(node_id(4)));
-        for (what, entrance, netns) in [
-            (
-                "no file in the directory",
-                Entrance::Named {
-                    dir: &missing,
-                    netns: Netns::Node(node_id(3)),
-                },
-                Netns::Node(node_id(3)),
-            ),
-            (
-                "a descriptor that is no namespace's",
-                Entrance::Held(&fake),
-                Netns::Eud(node_id(4)),
-            ),
-        ] {
-            let ran = Arc::new(AtomicBool::new(false));
-            let worked = Arc::clone(&ran);
-            let entered = in_netns(entrance, move || {
-                worked.store(true, Ordering::SeqCst);
-                Ok(())
-            })
-            .await;
-            assert!(
-                matches!(entered, Err(PortError::Enter { netns: n, .. }) if n == netns),
-                "{what}: {entered:?}"
-            );
-            assert!(!ran.load(Ordering::SeqCst), "{what}");
-        }
+        let fake = NetnsFd::fake(netns);
+        let entrance = match kind {
+            EntranceKind::Named => Entrance::Named {
+                dir: &missing,
+                netns,
+            },
+            EntranceKind::Held => Entrance::Held(&fake),
+        };
+        let ran = Arc::new(AtomicBool::new(false));
+        let worked = Arc::clone(&ran);
+        let entered = in_netns(entrance, move || {
+            worked.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+        assert!(
+            matches!(entered, Err(PortError::Enter { netns: n, .. }) if n == netns),
+            "{entered:?}"
+        );
+        assert!(!ran.load(Ordering::SeqCst));
     }
 }

@@ -6,6 +6,7 @@
 use std::io;
 
 use proptest::prelude::*;
+use rstest::rstest;
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 use skein_sim_model::scenario::{EudLink, ImageConfig};
@@ -271,64 +272,59 @@ fn a_medium_that_refused_to_start_is_neither_stopped_nor_followed_by_anything() 
     assert_eq!(log.calls(), [Call::StartMedium(4)]);
 }
 
-#[test]
-fn a_failed_write_or_boot_removes_exactly_the_prepared_containers() {
-    for (failing, step, removed) in [
-        (
-            vec![Call::PrepareContainer(node_id(1))],
-            Step::PrepareContainer(node_id(1)),
-            vec![node_id(4)],
-        ),
-        (
-            vec![Call::PrepareContainer(node_id(4))],
-            Step::PrepareContainer(node_id(4)),
-            vec![node_id(1)],
-        ),
-        (
-            vec![
-                Call::PrepareContainer(node_id(1)),
-                Call::PrepareContainer(node_id(4)),
-            ],
-            Step::PrepareContainer(node_id(1)),
-            vec![],
-        ),
-        (
-            vec![Call::BootContainer(node_id(1))],
-            Step::BootContainer(node_id(1)),
-            vec![node_id(1), node_id(4)],
-        ),
-        (
-            vec![Call::BootContainer(node_id(4))],
-            Step::BootContainer(node_id(4)),
-            vec![node_id(1), node_id(4)],
-        ),
-    ] {
-        let log = CallLog::with(failing.iter().copied().map(Rule::fail));
-        let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
-            panic!("{failing:?}: came up");
-        };
-        assert_eq!(failed.step, step, "{failing:?}");
-        let calls = log.calls();
-        let removals: Vec<NodeId> = calls
-            .iter()
-            .filter_map(|c| {
-                if let Call::RemoveContainer(node) = c {
-                    Some(*node)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        assert_eq!(removals, removed, "{failing:?}");
-        let boots = calls.iter().any(|c| matches!(c, Call::BootContainer(_)));
-        let prepared_all = !failing
-            .iter()
-            .any(|c| matches!(c, Call::PrepareContainer(_)));
-        assert_eq!(
-            boots, prepared_all,
-            "{failing:?}: boots only once all is written"
-        );
-    }
+#[rstest]
+#[case::node_1s_write(
+    vec![Call::PrepareContainer(node_id(1))],
+    Step::PrepareContainer(node_id(1)),
+    vec![node_id(4)]
+)]
+#[case::node_4s_write(
+    vec![Call::PrepareContainer(node_id(4))],
+    Step::PrepareContainer(node_id(4)),
+    vec![node_id(1)]
+)]
+#[case::both_writes(
+    vec![Call::PrepareContainer(node_id(1)), Call::PrepareContainer(node_id(4))],
+    Step::PrepareContainer(node_id(1)),
+    vec![]
+)]
+#[case::node_1s_boot(
+    vec![Call::BootContainer(node_id(1))],
+    Step::BootContainer(node_id(1)),
+    vec![node_id(1), node_id(4)]
+)]
+#[case::node_4s_boot(
+    vec![Call::BootContainer(node_id(4))],
+    Step::BootContainer(node_id(4)),
+    vec![node_id(1), node_id(4)]
+)]
+fn a_failed_write_or_boot_removes_exactly_the_prepared_containers(
+    #[case] failing: Vec<Call>,
+    #[case] step: Step,
+    #[case] removed: Vec<NodeId>,
+) {
+    let log = CallLog::with(failing.iter().copied().map(Rule::fail));
+    let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
+        panic!("came up");
+    };
+    assert_eq!(failed.step, step);
+    let calls = log.calls();
+    let removals: Vec<NodeId> = calls
+        .iter()
+        .filter_map(|c| {
+            if let Call::RemoveContainer(node) = c {
+                Some(*node)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(removals, removed);
+    let boots = calls.iter().any(|c| matches!(c, Call::BootContainer(_)));
+    let prepared_all = !failing
+        .iter()
+        .any(|c| matches!(c, Call::PrepareContainer(_)));
+    assert_eq!(boots, prepared_all, "boots only once all is written");
 }
 
 #[test]
@@ -415,141 +411,135 @@ fn a_rollback_that_fails_is_reported_with_the_failure_it_undoes() {
     );
 }
 
-#[test]
-fn removal_goes_on_past_steps_that_fail_and_reports_each() {
-    for failing in [
-        vec![Call::RemoveContainer(node_id(4))],
-        vec![Call::DetachNode(Netns::Node(node_id(4)))],
-        vec![Call::DestroyRadios],
-        vec![Call::DeleteNamespace(Netns::Node(node_id(4)))],
-        vec![Call::StopMedium],
-        vec![
-            Call::RemoveContainer(node_id(1)),
-            Call::DetachNode(Netns::Node(node_id(1))),
-            Call::DestroyRadios,
-            Call::DeleteNamespace(Netns::Node(node_id(1))),
-            Call::StopMedium,
-        ],
-    ] {
-        let log = CallLog::with(failing.iter().copied().map(Rule::fail));
-        let lock = RunLock::fake();
-        let (up, _) = block_on(up(&lock, &two_nodes(), ports(&log))).expect("up");
-        let Err(TeardownFailed(failures)) = block_on(up.down()) else {
-            panic!("{failing:?}: removal succeeded");
-        };
-        let reported: Vec<Removal> = failures.iter().map(|f| f.step).collect();
-        let expected: Vec<Removal> = failing
-            .iter()
-            .map(|call| match call {
-                Call::RemoveContainer(node) => Removal::Container(*node),
-                Call::DetachNode(Netns::Node(node)) => Removal::Detach(*node),
-                Call::DestroyRadios => Removal::Radios,
-                Call::DeleteNamespace(netns) => Removal::Namespace(*netns),
-                Call::StopMedium => Removal::Medium,
-                other @ (Call::AddNamespace(_)
-                | Call::ListNamespaces
-                | Call::CreateRadio(_)
-                | Call::ReadCardMax(..)
-                | Call::MoveRadio(..)
-                | Call::SetLinks(_)
-                | Call::AddEudLink(_)
-                | Call::StartMedium(_)
-                | Call::CleanMedium
-                | Call::PrepareContainer(_)
-                | Call::BootContainer(_)
-                | Call::ListContainers
-                | Call::SetLinkState(..)
-                | Call::SimulateRadar(_)
-                | Call::DestroyNodeRadios(_)
-                | Call::DetachNode(Netns::Eud(_))
-                | Call::ClearNode(..)
-                | Call::ShutDownContainer(_)
-                | Call::CrashContainer(_)
-                | Call::StartRecording
-                | Call::StopRecording
-                | Call::StartUnit(_)
-                | Call::StopUnit(_)
-                | Call::UnitState(_)
-                | Call::KillContainer(_)
-                | Call::ResetFailed(_)) => unreachable!("{other:?}"),
-            })
-            .collect();
-        assert_eq!(reported, expected, "{failing:?}");
-        let removal = &log.calls()[building_two_nodes().len()..];
-        assert_eq!(
-            removal.len(),
-            9,
-            "{failing:?}: every step tried: {removal:?}"
-        );
-    }
+#[rstest]
+#[case::a_containers(vec![Call::RemoveContainer(node_id(4))])]
+#[case::a_nodes_detach(vec![Call::DetachNode(Netns::Node(node_id(4)))])]
+#[case::the_radios(vec![Call::DestroyRadios])]
+#[case::a_namespaces(vec![Call::DeleteNamespace(Netns::Node(node_id(4)))])]
+#[case::the_mediums(vec![Call::StopMedium])]
+#[case::one_of_each(vec![
+    Call::RemoveContainer(node_id(1)),
+    Call::DetachNode(Netns::Node(node_id(1))),
+    Call::DestroyRadios,
+    Call::DeleteNamespace(Netns::Node(node_id(1))),
+    Call::StopMedium,
+])]
+fn removal_goes_on_past_steps_that_fail_and_reports_each(#[case] failing: Vec<Call>) {
+    let log = CallLog::with(failing.iter().copied().map(Rule::fail));
+    let lock = RunLock::fake();
+    let (up, _) = block_on(up(&lock, &two_nodes(), ports(&log))).expect("up");
+    let Err(TeardownFailed(failures)) = block_on(up.down()) else {
+        panic!("removal succeeded");
+    };
+    let reported: Vec<Removal> = failures.iter().map(|f| f.step).collect();
+    let expected: Vec<Removal> = failing
+        .iter()
+        .map(|call| match call {
+            Call::RemoveContainer(node) => Removal::Container(*node),
+            Call::DetachNode(Netns::Node(node)) => Removal::Detach(*node),
+            Call::DestroyRadios => Removal::Radios,
+            Call::DeleteNamespace(netns) => Removal::Namespace(*netns),
+            Call::StopMedium => Removal::Medium,
+            other @ (Call::AddNamespace(_)
+            | Call::ListNamespaces
+            | Call::CreateRadio(_)
+            | Call::ReadCardMax(..)
+            | Call::MoveRadio(..)
+            | Call::SetLinks(_)
+            | Call::AddEudLink(_)
+            | Call::StartMedium(_)
+            | Call::CleanMedium
+            | Call::PrepareContainer(_)
+            | Call::BootContainer(_)
+            | Call::ListContainers
+            | Call::SetLinkState(..)
+            | Call::SimulateRadar(_)
+            | Call::DestroyNodeRadios(_)
+            | Call::DetachNode(Netns::Eud(_))
+            | Call::ClearNode(..)
+            | Call::ShutDownContainer(_)
+            | Call::CrashContainer(_)
+            | Call::StartRecording
+            | Call::StopRecording
+            | Call::StartUnit(_)
+            | Call::StopUnit(_)
+            | Call::UnitState(_)
+            | Call::KillContainer(_)
+            | Call::ResetFailed(_)) => unreachable!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(reported, expected);
+    let removal = &log.calls()[building_two_nodes().len()..];
+    assert_eq!(removal.len(), 9, "every step tried: {removal:?}");
+}
+
+#[rstest]
+// One value of each variant; the text comes from a match without a `_` arm, so a new variant does
+// not compile here until its text is pinned.
+#[case::start_medium(Step::StartMedium)]
+#[case::add_namespace(Step::AddNamespace(Netns::Eud(node_id(1))))]
+#[case::create_radio(Step::CreateRadio(radio(4, Band::Mesh5)))]
+#[case::read_card_max(Step::ReadCardMax(radio(4, Band::Mesh5)))]
+#[case::move_radio(Step::MoveRadio(radio(4, Band::Mesh5)))]
+#[case::add_eud_link(Step::AddEudLink(node_id(1)))]
+#[case::set_links(Step::SetLinks)]
+#[case::prepare_container(Step::PrepareContainer(node_id(4)))]
+#[case::boot_container(Step::BootContainer(node_id(4)))]
+fn every_step_says_what_it_does_and_what_it_acts_on(#[case] step: Step) {
+    let text = match step {
+        Step::StartMedium => "starting the medium (wmediumd)",
+        Step::AddNamespace(_) => "creating network namespace skein-1-eud",
+        Step::CreateRadio(_) => "creating radio skein-4-mesh5",
+        Step::ReadCardMax(_) => "reading the card_max of radio skein-4-mesh5",
+        Step::MoveRadio(_) => "moving radio skein-4-mesh5 into skein-4",
+        Step::AddEudLink(_) => "creating the EUD link of node 1",
+        Step::SetLinks => "setting every link's SNR in the medium",
+        Step::PrepareContainer(_) => "writing the files of the container of node 4",
+        Step::BootContainer(_) => "booting the container of node 4",
+    };
+    assert_eq!(step.to_string(), text);
+}
+
+#[rstest]
+// One value of each variant; the text comes from a match without a `_` arm, so a new variant does
+// not compile here until its text is pinned.
+#[case::container(Removal::Container(node_id(4)))]
+#[case::detach(Removal::Detach(node_id(4)))]
+#[case::radios(Removal::Radios)]
+#[case::namespace(Removal::Namespace(Netns::Eud(node_id(1))))]
+#[case::medium(Removal::Medium)]
+fn every_removal_says_what_it_does_and_what_it_acts_on(#[case] removal: Removal) {
+    let text = match removal {
+        Removal::Container(_) => "removing the container of node 4",
+        Removal::Detach(_) => "taking node 4's interfaces out of their masters",
+        Removal::Radios => "destroying the radios",
+        Removal::Namespace(_) => "removing network namespace skein-1-eud",
+        Removal::Medium => "stopping the medium (wmediumd)",
+    };
+    assert_eq!(removal.to_string(), text);
+}
+
+/// A port's refusal.
+fn refused() -> PortError {
+    PortError::Refused(io::Error::other("no"))
+}
+
+#[rstest]
+#[case::container(Removal::Container(node_id(1)), "remove-container")]
+#[case::detach(Removal::Detach(node_id(1)), "detach-node")]
+#[case::radios(Removal::Radios, "destroy-radios")]
+#[case::namespace(Removal::Namespace(Netns::Eud(node_id(1))), "remove-namespace")]
+#[case::medium(Removal::Medium, "stop-medium")]
+fn a_failed_step_is_labelled_by_what_it_did(#[case] step: Removal, #[case] kind: &str) {
+    let failed = RemovalFailed {
+        step,
+        source: refused(),
+    };
+    assert_eq!(failed.kind(), kind);
 }
 
 #[test]
-fn every_step_says_what_it_does_and_what_it_acts_on() {
-    // One value of each variant; the text comes from a match without a `_` arm, so a new variant
-    // does not compile here until its text is pinned.
-    let mesh5 = radio(4, Band::Mesh5);
-    for step in [
-        Step::StartMedium,
-        Step::AddNamespace(Netns::Eud(node_id(1))),
-        Step::CreateRadio(mesh5),
-        Step::ReadCardMax(mesh5),
-        Step::MoveRadio(mesh5),
-        Step::AddEudLink(node_id(1)),
-        Step::SetLinks,
-        Step::PrepareContainer(node_id(4)),
-        Step::BootContainer(node_id(4)),
-    ] {
-        let text = match step {
-            Step::StartMedium => "starting the medium (wmediumd)",
-            Step::AddNamespace(_) => "creating network namespace skein-1-eud",
-            Step::CreateRadio(_) => "creating radio skein-4-mesh5",
-            Step::ReadCardMax(_) => "reading the card_max of radio skein-4-mesh5",
-            Step::MoveRadio(_) => "moving radio skein-4-mesh5 into skein-4",
-            Step::AddEudLink(_) => "creating the EUD link of node 1",
-            Step::SetLinks => "setting every link's SNR in the medium",
-            Step::PrepareContainer(_) => "writing the files of the container of node 4",
-            Step::BootContainer(_) => "booting the container of node 4",
-        };
-        assert_eq!(step.to_string(), text, "{step:?}");
-    }
-    for removal in [
-        Removal::Container(node_id(4)),
-        Removal::Detach(node_id(4)),
-        Removal::Radios,
-        Removal::Namespace(Netns::Eud(node_id(1))),
-        Removal::Medium,
-    ] {
-        let text = match removal {
-            Removal::Container(_) => "removing the container of node 4",
-            Removal::Detach(_) => "taking node 4's interfaces out of their masters",
-            Removal::Radios => "destroying the radios",
-            Removal::Namespace(_) => "removing network namespace skein-1-eud",
-            Removal::Medium => "stopping the medium (wmediumd)",
-        };
-        assert_eq!(removal.to_string(), text, "{removal:?}");
-    }
-}
-
-#[test]
-fn a_failed_step_is_labelled_by_what_it_did_and_a_teardown_by_its_first_failure() {
-    let refused = || PortError::Refused(io::Error::other("no"));
-    for (step, kind) in [
-        (Removal::Container(node_id(1)), "remove-container"),
-        (Removal::Detach(node_id(1)), "detach-node"),
-        (Removal::Radios, "destroy-radios"),
-        (
-            Removal::Namespace(Netns::Eud(node_id(1))),
-            "remove-namespace",
-        ),
-        (Removal::Medium, "stop-medium"),
-    ] {
-        let failed = RemovalFailed {
-            step,
-            source: refused(),
-        };
-        assert_eq!(failed.kind(), kind, "{step:?}");
-    }
+fn a_teardown_or_a_clean_is_labelled_by_its_first_failure() {
     let teardown = TeardownFailed(NonEmpty::from_vec_push(
         vec![RemovalFailed {
             step: Removal::Radios,
@@ -580,91 +570,109 @@ fn a_testbed_dropped_without_being_removed_says_so_and_one_removed_does_not() {
     assert_eq!(log, "");
 }
 
-#[test]
-fn clean_removes_every_leftover_it_finds_and_reports_those_it_cannot() {
-    let containers = vec![node_id(3), node_id(9)];
-    let leftovers = vec![
+/// The containers [`clean_with`] finds left.
+fn leftover_containers() -> Vec<NodeId> {
+    vec![node_id(3), node_id(9)]
+}
+
+/// The namespaces [`clean_with`] finds left.
+fn leftover_namespaces() -> Vec<Netns> {
+    vec![
         Netns::Node(node_id(3)),
         Netns::Eud(node_id(3)),
         Netns::Node(node_id(9)),
-    ];
-    // Both listed first, then the containers removed before the namespaces they run in.
-    let removing: Vec<Call> = [Call::ListContainers, Call::ListNamespaces]
+    ]
+}
+
+/// The calls of [`clean_with`]: both listed first, then the containers removed before the
+/// namespaces they run in.
+fn removing() -> Vec<Call> {
+    [Call::ListContainers, Call::ListNamespaces]
         .into_iter()
-        .chain(containers.iter().map(|&n| Call::RemoveContainer(n)))
-        .chain(leftovers.iter().map(|&n| Call::DeleteNamespace(n)))
+        .chain(
+            leftover_containers()
+                .iter()
+                .map(|&n| Call::RemoveContainer(n)),
+        )
+        .chain(
+            leftover_namespaces()
+                .iter()
+                .map(|&n| Call::DeleteNamespace(n)),
+        )
         .chain([Call::CleanMedium])
-        .collect();
-    let clean_with = |log: &CallLog, medium_left: MediumLeftover| {
-        let containers = FakeLeftoverContainers::new(log, containers.clone());
-        let mut namespaces = FakeLeftoverNamespaces::new(log, leftovers.clone());
-        let mut medium = FakeLeftoverMedium::new(log, medium_left);
-        block_on(clean(
-            &RunLock::fake(),
-            &containers,
-            &mut namespaces,
-            &mut medium,
-        ))
+        .collect()
+}
+
+/// A clean of the leftover containers and namespaces, and of `medium_left`, on fakes whose calls
+/// go into `log`.
+fn clean_with(log: &CallLog, medium_left: MediumLeftover) -> Result<Leftovers, CleanFailed> {
+    let containers = FakeLeftoverContainers::new(log, leftover_containers());
+    let mut namespaces = FakeLeftoverNamespaces::new(log, leftover_namespaces());
+    let mut medium = FakeLeftoverMedium::new(log, medium_left);
+    block_on(clean(
+        &RunLock::fake(),
+        &containers,
+        &mut namespaces,
+        &mut medium,
+    ))
+}
+
+#[rstest]
+#[case::nothing(MediumLeftover::Nothing)]
+#[case::running(MediumLeftover::Running)]
+#[case::configuration(MediumLeftover::Configuration)]
+fn clean_removes_every_leftover_it_finds(#[case] medium_left: MediumLeftover) {
+    let log = CallLog::default();
+    let found = clean_with(&log, medium_left).expect("clean");
+    assert_eq!(
+        found,
+        Leftovers {
+            containers: leftover_containers(),
+            namespaces: leftover_namespaces(),
+            medium: medium_left,
+        }
+    );
+    assert_eq!(log.calls(), removing());
+}
+
+#[rstest]
+#[case::a_container(Call::RemoveContainer(node_id(9)), Removal::Container(node_id(9)))]
+#[case::a_namespace(
+    Call::DeleteNamespace(Netns::Eud(node_id(3))),
+    Removal::Namespace(Netns::Eud(node_id(3)))
+)]
+#[case::the_medium(Call::CleanMedium, Removal::Medium)]
+fn clean_reports_a_leftover_it_cannot_remove_and_removes_the_others(
+    #[case] failing: Call,
+    #[case] expected: Removal,
+) {
+    let log = CallLog::with([Rule::fail(failing)]);
+    let Err(CleanFailed::Remove(failures)) = clean_with(&log, MediumLeftover::Running) else {
+        panic!("clean succeeded");
     };
-    for medium_left in [
-        MediumLeftover::Nothing,
-        MediumLeftover::Running,
-        MediumLeftover::Configuration,
-    ] {
-        let log = CallLog::default();
-        let found = clean_with(&log, medium_left).expect("clean");
-        assert_eq!(
-            found,
-            Leftovers {
-                containers: containers.clone(),
-                namespaces: leftovers.clone(),
-                medium: medium_left,
-            }
-        );
-        assert_eq!(log.calls(), removing, "medium left: {medium_left:?}");
-    }
+    assert_eq!(failures.first().step, expected);
+    assert_eq!(failures.len(), 1);
+    assert_eq!(log.calls(), removing(), "the others still removed");
+}
 
-    for (failing, expected) in [
-        (
-            Call::RemoveContainer(node_id(9)),
-            Removal::Container(node_id(9)),
+#[rstest]
+#[case::containers(Call::ListContainers, 1)]
+#[case::namespaces(Call::ListNamespaces, 2)]
+fn clean_reports_leftovers_it_cannot_list_and_removes_nothing(
+    #[case] failing: Call,
+    #[case] listed: usize,
+) {
+    let log = CallLog::with([Rule::fail(failing)]);
+    let failed = clean_with(&log, MediumLeftover::Running);
+    assert!(
+        matches!(
+            (&failed, failing),
+            (Err(CleanFailed::ListContainers(_)), Call::ListContainers)
+                | (Err(CleanFailed::ListNamespaces(_)), Call::ListNamespaces)
         ),
-        (
-            Call::DeleteNamespace(Netns::Eud(node_id(3))),
-            Removal::Namespace(Netns::Eud(node_id(3))),
-        ),
-        (Call::CleanMedium, Removal::Medium),
-    ] {
-        let log = CallLog::with([Rule::fail(failing)]);
-        let Err(CleanFailed::Remove(failures)) = clean_with(&log, MediumLeftover::Running) else {
-            panic!("{failing:?}: clean succeeded");
-        };
-        assert_eq!(failures.first().step, expected);
-        assert_eq!(failures.len(), 1);
-        assert_eq!(
-            log.calls(),
-            removing,
-            "{failing:?}: the others still removed"
-        );
-    }
-
-    for (failing, listed) in [(Call::ListContainers, 1), (Call::ListNamespaces, 2)] {
-        let log = CallLog::with([Rule::fail(failing)]);
-        let failed = clean_with(&log, MediumLeftover::Running);
-        assert!(
-            matches!(
-                (&failed, failing),
-                (Err(CleanFailed::ListContainers(_)), Call::ListContainers)
-                    | (Err(CleanFailed::ListNamespaces(_)), Call::ListNamespaces)
-            ),
-            "{failing:?}: {failed:?}"
-        );
-        assert_eq!(
-            log.calls(),
-            removing[..listed],
-            "{failing:?}: nothing removed"
-        );
-    }
+        "{failed:?}"
+    );
+    assert_eq!(log.calls(), removing()[..listed], "nothing removed");
 }
 
 /// Plans of up to 6 nodes among the first 20 IDs, each with no EUD, an attached or a detached one.

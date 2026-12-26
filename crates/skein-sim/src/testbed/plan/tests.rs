@@ -3,6 +3,7 @@
 
 //! Tests of the names and addresses of the testbed (ADR-093, 04 §9).
 
+use rstest::rstest;
 use skein_common::testing::{mac, node_id};
 use strum::VariantArray;
 
@@ -158,49 +159,47 @@ fn every_name_fits_the_kernel_and_every_namespace_name_parses_back() {
     }
 }
 
+#[rstest]
+#[case::usb0("usb0", true)]
+#[case::eth0("eth0", true)]
+#[case::fifteen_bytes("fifteen-bytes-x", true)]
+#[case::three_dots("...", true)]
+#[case::sixteen_bytes("sixteen-bytes-xx", false)]
+#[case::nothing("", false)]
+#[case::a_dot(".", false)]
+#[case::two_dots("..", false)]
+#[case::a_slash("a/b", false)]
+#[case::a_colon("a:b", false)]
+#[case::a_space("a b", false)]
+#[case::a_tab("a\tb", false)]
+#[case::a_nul("a\0b", false)]
+#[case::a_letter_past_ascii("bàd", false)]
+fn an_interface_name_is_what_the_kernel_takes_in_ascii(#[case] name: &str, #[case] valid: bool) {
+    assert_eq!(is_interface_name(name.as_bytes()), valid);
+}
+
 #[test]
-fn an_interface_name_is_what_the_kernel_takes_in_ascii() {
-    for (name, valid) in [
-        ("usb0", true),
-        ("eth0", true),
-        ("fifteen-bytes-x", true),
-        ("...", true),
-        ("sixteen-bytes-xx", false),
-        ("", false),
-        (".", false),
-        ("..", false),
-        ("a/b", false),
-        ("a:b", false),
-        ("a b", false),
-        ("a\tb", false),
-        ("a\0b", false),
-        ("bàd", false),
-    ] {
-        assert_eq!(is_interface_name(name.as_bytes()), valid, "{name:?}");
-    }
+fn the_nodes_eud_port_is_usb0_and_the_euds_interface_eth0() {
     assert_eq!(
         (NODE_EUD_PORT.as_str(), EUD_INTERFACE.to_string().as_str()),
         ("usb0", "eth0")
     );
 }
 
-#[test]
-fn only_names_skein_sim_gives_are_its_leftovers() {
-    for name in [
-        "skein-0",
-        "skein-255",
-        "skein-07",
-        "skein-+7",
-        "skein- 7",
-        "skein-",
-        "skein--eud",
-        "skein-7-eud-eud",
-        "skein-7-EUD",
-        "skein-7-mesh24",
-        "Skein-7",
-        "skein-7x",
-        "ns1",
-    ] {
-        assert_eq!(Netns::parse(name), None, "{name}");
-    }
+#[rstest]
+#[case::node_0("skein-0")]
+#[case::node_255("skein-255")]
+#[case::a_leading_zero("skein-07")]
+#[case::a_plus_sign("skein-+7")]
+#[case::a_space("skein- 7")]
+#[case::no_node("skein-")]
+#[case::an_eud_of_no_node("skein--eud")]
+#[case::an_euds_eud("skein-7-eud-eud")]
+#[case::an_upper_case_eud("skein-7-EUD")]
+#[case::a_radio("skein-7-mesh24")]
+#[case::an_upper_case_prefix("Skein-7")]
+#[case::a_letter_after_the_node("skein-7x")]
+#[case::another_name("ns1")]
+fn only_names_skein_sim_gives_are_its_leftovers(#[case] name: &str) {
+    assert_eq!(Netns::parse(name), None);
 }

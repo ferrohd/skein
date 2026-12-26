@@ -3,6 +3,7 @@
 
 //! Tests of the containers' files, in a temporary directory laid out like simhost's.
 
+use rstest::rstest;
 use skein_common::testing::node_id;
 use tempfile::TempDir;
 
@@ -57,14 +58,15 @@ fn a_container_is_the_instance_of_the_template_named_like_its_namespace() {
         "container@skein-7.service"
     );
     assert_eq!(name(node_id(254)), "skein-254");
-    for (file, node) in [
-        ("skein-7", Some(node_id(7))),
-        ("skein-7-eud", None),
-        ("skein-07", None),
-        ("probe", None),
-    ] {
-        assert_eq!(node_named(file), node, "{file}");
-    }
+}
+
+#[rstest]
+#[case::a_nodes_namespace("skein-7", Some(node_id(7)))]
+#[case::an_euds_namespace("skein-7-eud", None)]
+#[case::a_leading_zero("skein-07", None)]
+#[case::another_name("probe", None)]
+fn only_a_name_skein_sim_gives_names_a_container(#[case] file: &str, #[case] node: Option<NodeId>) {
+    assert_eq!(node_named(file), node);
 }
 
 #[test]
@@ -176,41 +178,44 @@ fn a_write_that_failed_is_undone_root_first_and_its_configuration_stays_with_a_r
     );
 }
 
-#[test]
-fn the_immutable_directory_is_looked_for_inside_the_root_alone() {
-    /// What a root holds where its `var/empty` goes.
-    #[derive(Debug, Clone, Copy)]
-    enum Var {
-        /// A directory of its own.
-        Own,
-        /// `var` links to a directory outside the root that has an `empty`.
-        LinkOut,
-        /// Nothing.
-        Missing,
-    }
+/// What a root holds where its `var/empty` goes.
+#[derive(Debug, Clone, Copy)]
+enum Var {
+    /// A directory of its own.
+    Own,
+    /// `var` links to a directory outside the root that has an `empty`.
+    LinkOut,
+    /// Nothing.
+    Missing,
+}
+
+#[rstest]
+#[case::its_own(Var::Own, true)]
+#[case::a_link_out_of_the_root(Var::LinkOut, false)]
+#[case::nothing(Var::Missing, false)]
+fn the_immutable_directory_is_looked_for_inside_the_root_alone(
+    #[case] var: Var,
+    #[case] found: bool,
+) {
     let dir = tempfile::tempdir().expect("temporary directory");
     let outside = dir.path().join("outside");
     fs::create_dir_all(outside.join("empty")).expect("a directory outside the root");
-    for (n, (var, found)) in [
-        (Var::Own, true),
-        (Var::LinkOut, false),
-        (Var::Missing, false),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let root = dir.path().join(format!("root-{n}"));
-        fs::create_dir(&root).expect("root");
-        match var {
-            Var::Own => fs::create_dir_all(root.join(IMMUTABLE_DIR)).expect("var/empty"),
-            Var::LinkOut => {
-                std::os::unix::fs::symlink(&outside, root.join("var")).expect("var link");
-            }
-            Var::Missing => {}
+    let root = dir.path().join("root");
+    fs::create_dir(&root).expect("root");
+    match var {
+        Var::Own => fs::create_dir_all(root.join(IMMUTABLE_DIR)).expect("var/empty"),
+        Var::LinkOut => {
+            std::os::unix::fs::symlink(&outside, root.join("var")).expect("var link");
         }
-        let opened = open_inside(&root, IMMUTABLE_DIR).expect("opened or absent");
-        assert_eq!(opened.is_some(), found, "{var:?}");
+        Var::Missing => {}
     }
+    let opened = open_inside(&root, IMMUTABLE_DIR).expect("opened or absent");
+    assert_eq!(opened.is_some(), found);
+}
+
+#[test]
+fn the_immutable_directory_of_a_root_that_is_not_there_is_absent() {
+    let dir = tempfile::tempdir().expect("temporary directory");
     assert!(
         open_inside(&dir.path().join("no-root"), IMMUTABLE_DIR)
             .expect("absent")

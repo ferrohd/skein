@@ -67,6 +67,9 @@ impl Schedule {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::RangeTo;
+
+    use rstest::rstest;
     use skein_common::testing::ms;
 
     use super::*;
@@ -75,45 +78,42 @@ mod tests {
         Rate::try_from(mbps).expect("a rate")
     }
 
-    #[test]
-    fn sends_are_due_at_whole_intervals_from_the_start() {
-        for (case, schedule, expected) in [
-            (
-                "the probe: 50 a second",
-                Schedule::every(ms(20)),
-                [
-                    (0, ms(0)),
-                    (1, ms(20)),
-                    (50, ms(1000)),
-                    (180_000, ms(3_600_000)),
-                ],
-            ),
-            // 1000 B = 8000 bit at 2 Mb/s: 4 ms each.
-            (
-                "1000-B datagrams at 2 Mb/s",
-                Schedule::at_rate(rate(2.0), 1000),
-                [(0, ms(0)), (1, ms(4)), (250, ms(1000)), (2500, ms(10_000))],
-            ),
-            // 1472 B = 11 776 bit at 1 Mb/s: 11.776 ms each.
-            (
-                "1472-B datagrams at 1 Mb/s",
-                Schedule::at_rate(rate(1.0), 1472),
-                [
-                    (0, ms(0)),
-                    (1, Duration::from_micros(11_776)),
-                    (1000, Duration::from_millis(11_776)),
-                    (85, Duration::from_micros(1_000_960)),
-                ],
-            ),
-        ] {
-            for (n, due) in expected {
-                let at = schedule.due(n).expect("within a run");
-                let error = at.abs_diff(due);
-                assert!(
-                    error < Duration::from_micros(1),
-                    "{case}: send {n} at {at:?}, not {due:?}"
-                );
-            }
+    #[rstest]
+    #[case::the_probe_50_a_second(
+        Schedule::every(ms(20)),
+        [
+            (0, ms(0)),
+            (1, ms(20)),
+            (50, ms(1000)),
+            (180_000, ms(3_600_000)),
+        ]
+    )]
+    // 1000 B = 8000 bit at 2 Mb/s: 4 ms each.
+    #[case::datagrams_of_1000_b_at_2_mbps(
+        Schedule::at_rate(rate(2.0), 1000),
+        [(0, ms(0)), (1, ms(4)), (250, ms(1000)), (2500, ms(10_000))]
+    )]
+    // 1472 B = 11 776 bit at 1 Mb/s: 11.776 ms each.
+    #[case::datagrams_of_1472_b_at_1_mbps(
+        Schedule::at_rate(rate(1.0), 1472),
+        [
+            (0, ms(0)),
+            (1, Duration::from_micros(11_776)),
+            (1000, Duration::from_millis(11_776)),
+            (85, Duration::from_micros(1_000_960)),
+        ]
+    )]
+    fn sends_are_due_at_whole_intervals_from_the_start(
+        #[case] schedule: Schedule,
+        #[case] expected: [(u32, Duration); 4],
+    ) {
+        for (n, due) in expected {
+            let at = schedule.due(n).expect("within a run");
+            let error = at.abs_diff(due);
+            assert!(
+                error < Duration::from_micros(1),
+                "send {n} at {at:?}, not {due:?}"
+            );
         }
     }
 
@@ -125,52 +125,46 @@ mod tests {
         assert_eq!(schedule.interval(), Duration::MAX);
     }
 
+    /// About 1.4e19 s between sends: a `Duration` (u64 seconds), but past any instant (Linux's
+    /// `timespec` counts i64 seconds).
+    fn past_any_instant() -> Schedule {
+        Schedule::every(Duration::from_secs(u64::MAX / 4 * 3))
+    }
+
+    /// A rate whose second send is past any `Duration`.
+    fn past_any_duration() -> Schedule {
+        Schedule::at_rate(rate(1e-300), 1472)
+    }
+
     #[test]
-    fn sends_are_due_from_their_first_until_before_the_end() {
-        let first = Instant::now();
-        let every_20_ms = Schedule::every(ms(20));
-        let sends = [0, 1, 2, 3].map(|n| (n, first + ms(20 * u64::from(n))));
-        // About 1.4e19 s: a `Duration` (u64 seconds), but past any instant (Linux's `timespec`
-        // counts i64 seconds).
-        let past_any_instant = Schedule::every(Duration::from_secs(u64::MAX / 4 * 3));
-        assert!(past_any_instant.due(1).is_some());
-        let past_any_duration = Schedule::at_rate(rate(1e-300), 1472);
-        assert_eq!(past_any_duration.due(1), None);
-        for (case, schedule, first, end, expected) in [
-            (
-                "until 50 ms",
-                every_20_ms,
-                Some(first),
-                Some(first + ms(50)),
-                &sends[..3],
-            ),
-            (
-                "the end is not due",
-                every_20_ms,
-                Some(first),
-                Some(first + ms(40)),
-                &sends[..2],
-            ),
-            ("no first", every_20_ms, None, Some(first + ms(50)), &[]),
-            ("no end", every_20_ms, Some(first), None, &sends[..]),
-            (
-                "send 1 is past any instant",
-                past_any_instant,
-                Some(first),
-                None,
-                &sends[..1],
-            ),
-            (
-                "send 1 is past any Duration",
-                past_any_duration,
-                Some(first),
-                None,
-                &sends[..1],
-            ),
-        ] {
-            let due: Vec<_> = schedule.due_from(first, end).take(sends.len()).collect();
-            assert_eq!(due, expected, "{case}");
-        }
+    fn a_send_past_any_instant_is_a_duration_and_one_past_any_duration_none() {
+        assert!(past_any_instant().due(1).is_some());
+        assert_eq!(past_any_duration().due(1), None);
+    }
+
+    #[rstest]
+    // The first send and the end from the test's start, and the sends of every 20 ms from 0 that
+    // are due.
+    #[case::until_50_ms(Schedule::every(ms(20)), Some(Duration::ZERO), Some(ms(50)), ..3)]
+    #[case::the_end_is_not_due(Schedule::every(ms(20)), Some(Duration::ZERO), Some(ms(40)), ..2)]
+    #[case::no_first(Schedule::every(ms(20)), None, Some(ms(50)), ..0)]
+    #[case::no_end(Schedule::every(ms(20)), Some(Duration::ZERO), None, ..4)]
+    #[case::send_1_is_past_any_instant(past_any_instant(), Some(Duration::ZERO), None, ..1)]
+    #[case::send_1_is_past_any_duration(past_any_duration(), Some(Duration::ZERO), None, ..1)]
+    fn sends_are_due_from_their_first_until_before_the_end(
+        #[case] schedule: Schedule,
+        #[case] first: Option<Duration>,
+        #[case] end: Option<Duration>,
+        #[case] expected: RangeTo<usize>,
+    ) {
+        let start = Instant::now();
+        let from_start = |time| start.checked_add(time).expect("an instant");
+        let sends = [0, 1, 2, 3].map(|n| (n, from_start(ms(20).saturating_mul(n))));
+        let due: Vec<_> = schedule
+            .due_from(first.map(from_start), end.map(from_start))
+            .take(sends.len())
+            .collect();
+        assert_eq!(due, sends[expected]);
     }
 
     #[test]

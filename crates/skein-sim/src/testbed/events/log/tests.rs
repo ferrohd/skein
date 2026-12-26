@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 
+use rstest::rstest;
 use skein_common::testing::{ms, node_id, secs};
 use skein_sim_model::scenario::Run;
 use skein_sim_model::testing::static_node;
@@ -102,58 +103,30 @@ fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
     );
 }
 
-#[test]
-fn an_events_file_that_is_not_what_the_log_writes_is_refused() {
+#[rstest]
+#[case::an_unknown_kind("5.000000,explode,4,,,3,,,,,", "measurements-row")]
+#[case::an_unknown_note("5.000000,reboot,4,,,3,,,,,later", "measurements-row")]
+#[case::node_0("5.000000,reboot,0,,,3,,,,,", "measurements-row")]
+#[case::an_unknown_band("5.000000,radar,4,,mesh6,3,,,,,", "measurements-row")]
+#[case::a_lateness_in_seconds("5.000000,reboot,4,,,0.003,,,,,", "measurements-unreadable")]
+#[case::no_node("5.000000,reboot,,,,3,,,,,", "measurements-row")]
+#[case::a_link_event_without_its_peer("5.000000,link_cut,4,,,3,,,,4,", "measurements-row")]
+#[case::a_link_from_a_node_to_itself("5.000000,link_cut,4,4,,3,,,,4,", "measurements-row")]
+#[case::a_nodes_event_with_a_peer("5.000000,crash,4,1,,3,,,,,", "measurements-row")]
+fn an_events_file_that_is_not_what_the_log_writes_is_refused(
+    #[case] row: &str,
+    #[case] refusal: &str,
+) {
     let header = header::<EventRecord<String>>();
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("events.csv");
-    for (case, row, refusal) in [
-        (
-            "an unknown kind",
-            "5.000000,explode,4,,,3,,,,,",
-            "measurements-row",
-        ),
-        (
-            "an unknown note",
-            "5.000000,reboot,4,,,3,,,,,later",
-            "measurements-row",
-        ),
-        ("node 0", "5.000000,reboot,0,,,3,,,,,", "measurements-row"),
-        (
-            "an unknown band",
-            "5.000000,radar,4,,mesh6,3,,,,,",
-            "measurements-row",
-        ),
-        (
-            "a lateness in seconds",
-            "5.000000,reboot,4,,,0.003,,,,,",
-            "measurements-unreadable",
-        ),
-        ("no node", "5.000000,reboot,,,,3,,,,,", "measurements-row"),
-        (
-            "a link event without its peer",
-            "5.000000,link_cut,4,,,3,,,,4,",
-            "measurements-row",
-        ),
-        (
-            "a link from a node to itself",
-            "5.000000,link_cut,4,4,,3,,,,4,",
-            "measurements-row",
-        ),
-        (
-            "a node's event with a peer",
-            "5.000000,crash,4,1,,3,,,,,",
-            "measurements-row",
-        ),
-    ] {
-        fs::write(&path, format!("{header}\n{row}\n")).expect("written");
-        let refused = super::read(&path);
-        assert_eq!(
-            refused.as_ref().map_err(ReadError::kind).err(),
-            Some(refusal),
-            "{case}: {refused:?}"
-        );
-    }
+    fs::write(&path, format!("{header}\n{row}\n")).expect("written");
+    let refused = super::read(&path);
+    assert_eq!(
+        refused.as_ref().map_err(ReadError::kind).err(),
+        Some(refusal),
+        "{refused:?}"
+    );
 }
 
 #[test]
