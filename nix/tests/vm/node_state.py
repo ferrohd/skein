@@ -10,6 +10,8 @@ the node's container, with the container's own tools, and labels its output:
   socket's `ping` and `all_sta`, with the wpa_cli of the running binary;
 - per band, mac80211's mesh stations (`iw station dump`: plink state, inactive time, counters);
 - batman's neighbours and originators.
+`in_container` and `in_namespace` are the command lines the tests reach a node with: in its container, or from simhost
+in its network namespace.
 """
 
 import shlex
@@ -57,6 +59,13 @@ def in_container(node: int, command: str) -> str:
     return f"nixos-container run skein-{node} -- /run/current-system/sw/bin/sh -c " + shlex.quote(
         f"PATH=/run/current-system/sw/bin; {command}"
     )
+
+
+def in_namespace(node: int, command: str) -> str:
+    """The command line that runs a shell command from simhost in node N's network namespace, with simhost's tools.
+    The testbed keeps the namespace from its setup to its teardown. Unlike a process in the node's container, the
+    command neither dies with the container nor holds up its halt (#546)."""
+    return f"ip netns exec skein-{node} sh -c " + shlex.quote(command)
 
 
 def dump(machine: Machine, node: int, lines: int = 200) -> str:
