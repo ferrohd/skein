@@ -35,10 +35,13 @@
               };
               clippy = rust.toolchain;
             };
+            # Warnings denied as AGENTS.md's lint command denies them, by Cargo's `build.warnings`, so the two
+            # share clippy's results: `-D warnings` reaches clippy-driver in CLIPPY_ARGS, which it records as an
+            # input of each workspace crate, and each switch between hook and command re-checked them all.
             settings = {
-              denyWarnings = true;
+              denyWarnings = false;
               offline = false;
-              extraArgs = "--workspace --all-targets";
+              extraArgs = "--config 'build.warnings=\"deny\"' --workspace --all-targets";
             };
             files = "\\.rs$|Cargo\\.(toml|lock)$";
           };
@@ -54,6 +57,7 @@
           [
             # Rust
             rust.toolchain
+            rust.rustdocCodes
             cargo-nextest
             cargo-deny
             cargo-insta
