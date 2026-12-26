@@ -1,0 +1,135 @@
+From ab0ee25ab44ccc210a59743b5eea58593da5e2fe Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Sat, 26 Dec 2026 15:32:36 +0100
+Subject: [PATCH] Back off after each frame before a station's next one
+
+A frame's first try is ready from when it was queued, and of the tries
+waiting, the one ready first goes first. So once the medium is free, a
+station with a backlog always wins it over a frame another station
+queued after that backlog, which waits for every frame queued before
+it. In a simulation with a busy 5 GHz link on the same medium as a
+2.4 GHz one, a ping on the 2.4 GHz link took 17 ms instead of 0.7 ms,
+behind the four frames of ~2 ms each that hwsim lets the busy sender
+hold.
+
+DCF backs off after every transmission, even with nothing queued, so a
+station's frames are always a backoff apart and other stations get
+their turns. Once a frame's last try ended, its access category now
+backs off before the first try of its next frame, to any destination:
+half its smallest contention window, as wmediumd charges a first
+retry's backoff. A frame another station queued meanwhile goes first,
+and a frame queued once the backoff is over goes at once. The backoff
+is idle air, charged to no frame; a frame's retries keep their own
+backoff, and a frame that never took the air leaves none.
+
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ wmediumd/medium.c   | 33 +++++++++++++++++++++++++++++----
+ wmediumd/medium.h   |  6 +++++-
+ wmediumd/wmediumd.h |  3 +++
+ 3 files changed, 37 insertions(+), 5 deletions(-)
+
+diff --git a/wmediumd/medium.c b/wmediumd/medium.c
+index c947a85..8aa8627 100644
+--- a/wmediumd/medium.c
++++ b/wmediumd/medium.c
+@@ -41,6 +41,7 @@ static void wqueue_init(struct wqueue *wqueue, int cw_min, int cw_max)
+ 	INIT_LIST_HEAD(&wqueue->dqueues);
+ 	wqueue->cw_min = cw_min;
+ 	wqueue->cw_max = cw_max;
++	wqueue->after = (struct timespec){ 0 };
+ }
+ 
+ void station_init_queues(struct station *station)
+@@ -186,8 +187,9 @@ void medium_queue(struct medium *medium, struct station *station,
+ 	frame->n_attempts = 0;
+ 	frame->seq = medium->next_seq++;
+ 	/* a frame behind others to its destination starts once the one
+-	 * before it ended, which kept the medium busy until then */
+-	frame->ready = *now;
++	 * before it ended, which kept the medium busy until then; a frame
++	 * queued during its category's backoff waits for its end */
++	frame->ready = later(now, &station->queues[ac].after);
+ 	list_add_tail(&frame->list,
+ 		      &dqueue_of(&station->queues[ac], frame, group)->frames);
+ }
+@@ -286,6 +288,25 @@ static void start_try(struct medium *medium, const struct medium_ops *ops,
+ 	frame->ready = after_usec(&end, backoff);
+ }
+ 
++/*
++ * The backoff of wqueue after one of its frames ended at end, as DCF backs
++ * off after every transmission: half its smallest contention window, as
++ * a first retry's backoff. The first try of each of its next frames waits
++ * for its end; a frame's retries keep their own backoff.
++ */
++static void post_backoff(struct wqueue *wqueue, const struct timespec *end)
++{
++	struct dqueue *dqueue;
++	struct frame *head;
++
++	wqueue->after = after_usec(end, (wqueue->cw_min * SLOT_TIME) / 2);
++	list_for_each_entry(dqueue, &wqueue->dqueues, list) {
++		head = list_first_entry(&dqueue->frames, struct frame, list);
++		if (!head->started)
++			head->ready = later(&head->ready, &wqueue->after);
++	}
++}
++
+ /*
+  * Whether event a, a frame to end or a try to start at ta, comes before
+  * event b at tb: the earlier first; at one time, ends first, then the try
+@@ -363,13 +384,17 @@ bool medium_run(struct medium *medium, const struct medium_ops *ops,
+ 			start_try(medium, ops, station, frame, &at);
+ 			continue;
+ 		}
+-		/* the frame behind it is ready now: the medium was busy with
+-		 * this one until its end */
++		/* the frame behind it is ready after the backoff: the medium
++		 * was busy with this one until its end */
+ 		list_del(&frame->list);
+ 		if (list_empty(&dqueue->frames)) {
+ 			list_del(&dqueue->list);
+ 			free(dqueue);
+ 		}
++		/* a frame that never took the air leaves no backoff */
++		if (frame->n_attempts)
++			post_backoff(&station->queues[frame->ac],
++				     &frame->expires);
+ 		ops->done(ops->ctx, frame);
+ 	}
+ 	return false;
+diff --git a/wmediumd/medium.h b/wmediumd/medium.h
+index 45d52a5..dc70558 100644
+--- a/wmediumd/medium.h
++++ b/wmediumd/medium.h
+@@ -38,7 +38,11 @@ struct tx_rate;
+  * since the try before it ended, the window doubling up to the queue's
+  * cw_max. A retry at the next rate of the rate table has no backoff. The
+  * backoff is the frame's own: the medium carries other stations' tries,
+- * and the station's frames to other destinations, meanwhile.
++ * and the station's frames to other destinations, meanwhile. Once a
++ * frame's last try ended, its access category backs off, half its
++ * smallest window, before the first try of its next frame, to any
++ * destination: a frame another station queued meanwhile goes first. A
++ * frame queued once that backoff is over goes at once.
+  *
+  * A try takes the medium for its DIFS and TXTIME, and a failed one for
+  * its ACK timeout too. Of the tries ready while the medium is busy, the
+diff --git a/wmediumd/wmediumd.h b/wmediumd/wmediumd.h
+index 4515f42..4036bd2 100644
+--- a/wmediumd/wmediumd.h
++++ b/wmediumd/wmediumd.h
+@@ -178,6 +178,9 @@ struct wqueue {
+ 	struct list_head dqueues;
+ 	int cw_min;
+ 	int cw_max;
++	/* the end of the backoff after its last frame: its next frame's
++	 * first try waits until then */
++	struct timespec after;
+ };
+ 
+ struct station {
+-- 
+2.56.1
+

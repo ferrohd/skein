@@ -67,11 +67,12 @@ BEST_RATES = {
 
 # E's addresses on D -> E's two links; mesh5's iperf3 server listens on a port of its own.
 MESH24_E, MESH5_E, MESH5_PORT = "198.51.100.2", "203.0.113.2", 5202
-# How much a busy mesh5 may lengthen mesh24's round trip. Measured 2026-12-25, three runs each: with hwsim's tx_depth
-# 4 (ADR-139), a frame waits behind the up to 4 mesh5 frames queued before it (#456): 0.63-0.71 -> 16.8-17.0 ms in
-# one medium (24-27x), 0.60-0.66 -> 0.51-0.61 ms in one medium per band; with patch 0008 alone, 0.61-0.71 -> 60-122 ms
-# (ADR-136 quotes 5.0-5.8x from earlier runs). The bounds leave room on both sides. Before patch 0008 a frame waited
-# for every frame queued on its medium: 0.70 -> 45 ms (2026-12-20).
+# How much a busy mesh5 may lengthen mesh24's round trip. Measured 2026-12-26, three runs each: with a backoff after
+# each frame (ADR-163), a frame waits for the mesh5 frame on the air: 0.60-0.70 -> 4.19-4.53 ms in one medium
+# (6.3-7.5x), 0.63-0.73 -> 0.51-0.57 ms in one medium per band. The bounds leave room on both sides. Before, a frame
+# waited behind the mesh5 frames queued before it: up to hwsim's tx_depth of 4 (ADR-139), 0.56-0.79 -> 16.9-17.0 ms;
+# with every frame wmediumd held (patch 0008 alone), 60-122 ms; for every frame queued on its medium (before patch
+# 0008), 0.70 -> 45 ms (2026-12-20).
 SLOWED, UNCHANGED = 3, 2
 
 

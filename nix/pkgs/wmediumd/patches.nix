@@ -61,5 +61,12 @@
       # Offered to the fork once merged here.
       upstream = null;
     }
+    {
+      file = "0010-Back-off-after-each-frame-before-a-station-s-next-one.patch";
+      issue = 456;
+      purpose = "a backoff after each frame: a backlog doesn't always win the medium (08 §2.3, ADR-163)";
+      # Offered to the fork once merged here.
+      upstream = null;
+    }
   ];
 }

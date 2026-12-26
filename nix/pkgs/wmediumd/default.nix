@@ -4,7 +4,7 @@
 # patches.nix (ADR-087): the medium of the simulator's mac80211_hwsim radios, driven by skein-sim over
 # its wserver socket (08 §2.3). Only the daemon is built; the fork's tests/ are demo clients. The check
 # phase tests the rate model of patch 0003 against tools/wifi-rates-reference, the lost records of
-# patch 0006's frame records and the medium of patches 0008 and 0009, and loads a configuration of each mode
+# patch 0006's frame records and the medium of patches 0008-0010, and loads a configuration of each mode
 # under valgrind (check/).
 {
   lib,
