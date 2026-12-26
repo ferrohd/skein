@@ -16,7 +16,16 @@
 //! 3. [`output`]: a run's directory.
 //! 4. [`testbed`]: a run on simhost.
 
+use std::error::Error;
+
 mod fs;
 pub mod output;
 pub mod provenance;
 pub mod testbed;
+
+/// `error` as `tracing` takes an error for a field: a `dyn Error`, which it records with its sources
+/// (`error.sources=[…]`); a concrete error type is no field value.
+#[must_use]
+pub fn as_dyn_error<E: Error + 'static>(error: &E) -> &(dyn Error + 'static) {
+    error
+}

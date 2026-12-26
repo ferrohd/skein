@@ -56,6 +56,7 @@ use super::ports::{
     Links, Medium, MediumLeftover, MediumWatch, Namespaces, PortError, PortSet, Prepared, Radios,
 };
 use super::wmediumd::WmediumdConfig;
+use crate::as_dyn_error;
 
 /// The systems the testbed drives, of the port set `P`.
 #[derive(Debug)]
@@ -350,8 +351,7 @@ async fn prepare_and_boot<C: Containers + Sync>(
                 failed = Some((Step::PrepareContainer(node), source));
             }
             Err(source) => {
-                let source: &(dyn std::error::Error + 'static) = &source;
-                warn!(%node, error = source, "preparing a container failed too");
+                warn!(%node, error = as_dyn_error(&source), "preparing a container failed too");
             }
         }
     }

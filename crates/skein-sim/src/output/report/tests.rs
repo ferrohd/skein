@@ -16,7 +16,6 @@ use skein_sim_model::testing::static_node;
 use skein_sim_model::verdict;
 
 use super::*;
-use crate::output::Ended;
 use crate::provenance::{Fact, Provenance};
 
 /// A run of two nodes with a probe from 1 to 4 and three asserts on it: one that holds, one that
@@ -95,7 +94,7 @@ fn recorded() -> Recorded {
             fast_repair: Fact::Unknown("no such file | none".to_owned()),
         }),
         start: Some("2026-12-22T18:30:05.25Z".parse().expect("a time")),
-        ending: Some(Ended::Elapsed),
+        ending: Some(Ok(RunEnding::Elapsed)),
     }
 }
 
@@ -127,7 +126,7 @@ fn report<'a>(
     Report {
         run,
         recorded,
-        ending: "the scenario's duration elapsed",
+        ending: RunEnding::Elapsed,
         judgements,
         events,
     }
@@ -164,7 +163,7 @@ fn the_report_has_a_row_per_threshold_with_its_value_samples_verdict_and_reason(
         "{again:?}"
     );
     let mut summary = String::new();
-    write_summary(&mut summary, &judgements, "the scenario's duration elapsed").expect("written");
+    write_summary(&mut summary, &judgements, RunEnding::Elapsed).expect("written");
     assert_eq!(
         summary,
         "asserts (the scenario's duration elapsed):\n  \
@@ -248,6 +247,6 @@ fn a_run_without_asserts_has_a_report_of_its_header_alone() {
     );
     assert!(!out.join("plots").exists(), "no plots without asserts");
     let mut summary = String::new();
-    write_summary(&mut summary, &[], "stopped").expect("written");
+    write_summary(&mut summary, &[], RunEnding::Stopped { after: ms(4_500) }).expect("written");
     assert_eq!(summary, "no asserts\n");
 }

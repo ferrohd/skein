@@ -30,6 +30,7 @@ use thiserror::Error;
 
 use super::plan::{EudVeth, Netns, NodeBed, Radio, VethEnd};
 use super::ports::{FileAction, LeftoverNamespaces, Namespaces, PortError};
+use crate::as_dyn_error;
 use crate::fs::{blocking, list_names};
 
 /// Where named namespaces are, as `ip netns` keeps them.
@@ -391,8 +392,10 @@ fn add(dir: &Path, file: &Path) -> Result<OwnedFd, PortError> {
     }
     File::open(file).map(OwnedFd::from).map_err(|e| {
         if let Err(undo) = delete(file) {
-            let error: &(dyn std::error::Error + 'static) = &undo;
-            tracing::warn!(error, "cannot remove a namespace that cannot be opened");
+            tracing::warn!(
+                error = as_dyn_error(&undo),
+                "cannot remove a namespace that cannot be opened"
+            );
         }
         PortError::file(FileAction::Open, file, e)
     })

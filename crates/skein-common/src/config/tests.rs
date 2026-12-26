@@ -365,6 +365,26 @@ fn every_verdict_row_of_the_plan(
 }
 
 #[rstest]
+#[case::a_band_that_runs(BandVerdict::Run(()), "run", "run")]
+#[case::a_band_the_mounting_forbids(
+    BandVerdict::Down(DownReason::MountingForbids(Mounting::Uas)),
+    "mounting-forbids-band",
+    "down (mounting-forbids-band)"
+)]
+#[case::an_unreadable_configuration(
+    BandVerdict::Down(DownReason::Unreadable),
+    "config-unreadable",
+    "down (config-unreadable)"
+)]
+fn a_verdict_is_labelled_run_or_down_with_why(
+    #[case] verdict: BandVerdict<()>,
+    #[case] kind: &str,
+    #[case] label: &str,
+) {
+    assert_eq!((verdict.kind(), &*verdict.label()), (kind, label));
+}
+
+#[rstest]
 #[case::a_fresh_node(None, vec![MissingItem::NodeId, MissingItem::MeshName])]
 #[case::a_mesh_name_only(Some(MESH.to_owned()), vec![MissingItem::NodeId])]
 #[case::a_node_id_only(Some(GROUND.to_owned()), vec![MissingItem::MeshName])]

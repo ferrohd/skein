@@ -5,6 +5,8 @@
 
 use std::fmt::Write as _;
 
+use rstest::rstest;
+use skein_common::testing::ms;
 use skein_sim_model::examples;
 use skein_sim_model::scenario::Scenario;
 
@@ -217,7 +219,7 @@ fn the_start_and_the_ending_are_added_to_the_record_and_nothing_is_left_aside() 
     let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
     let start: Timestamp = "2026-12-22T18:30:05.25Z".parse().expect("a time");
     dir.record_start(start).expect("recorded");
-    dir.record_end(RunEnding::Elapsed).expect("recorded");
+    dir.record_end(Ok(RunEnding::Elapsed)).expect("recorded");
     let written = record(&dir);
     assert_eq!(
         (written.start, written.ending.as_deref()),
@@ -280,58 +282,67 @@ fn a_run_goes_by_default_under_its_scenario_at_its_utc_start_to_the_millisecond(
     }
 }
 
-#[test]
-fn an_ending_is_recorded_as_elapsed_stopped_with_its_time_or_the_failures_kind_and_read_back() {
-    let after = Duration::from_millis(41_500);
-    for (ending, text, stopped_s, ended) in [
-        (RunEnding::Elapsed, "elapsed", None, Ended::Elapsed),
-        (
-            RunEnding::Stopped { after },
-            "stopped",
-            Some(41.5),
-            Ended::Stopped { after },
-        ),
-        (
-            RunEnding::Failed("medium-stopped"),
-            "medium-stopped",
-            None,
-            Ended::Failed("medium-stopped".to_owned()),
-        ),
-    ] {
-        let tmp = tempfile::tempdir().expect("a directory");
-        let (scenario, run) = scenario(tmp.path());
-        let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
-        assert_eq!(
-            dir.recorded().expect("read"),
-            Recorded {
-                nodes: 2,
-                skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
-                provenance: None,
-                start: None,
-                ending: None
-            },
-            "not ended yet"
-        );
-        dir.record_end(ending).expect("recorded");
-        let written = record(&dir);
-        assert_eq!(
-            (written.ending.as_deref(), written.stopped_s),
-            (Some(text), stopped_s),
-            "{ending:?}"
-        );
-        let opened = RunDir::open(dir.path().to_owned()).expect("opened");
-        assert_eq!(
-            opened.recorded().expect("read"),
-            Recorded {
-                nodes: 2,
-                skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
-                provenance: None,
-                start: None,
-                ending: Some(ended)
-            },
-            "{ending:?}"
-        );
-    }
+#[rstest]
+#[case::elapsed(Ok(RunEnding::Elapsed), "elapsed", None)]
+#[case::stopped_with_its_time(Ok(RunEnding::Stopped { after: ms(41_500) }), "stopped", Some(41.5))]
+#[case::failed_with_its_kind(Err("medium-stopped"), "medium-stopped", None)]
+fn an_ending_is_recorded_as_elapsed_stopped_with_its_time_or_the_failures_kind_and_read_back(
+    #[case] ending: Result<RunEnding, &str>,
+    #[case] text: &str,
+    #[case] stopped_s: Option<f64>,
+) {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let (scenario, run) = scenario(tmp.path());
+    let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
+    assert_eq!(
+        dir.recorded().expect("read"),
+        Recorded {
+            nodes: 2,
+            skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
+            provenance: None,
+            start: None,
+            ending: None
+        },
+        "not ended yet"
+    );
+    dir.record_end(ending).expect("recorded");
+    let written = record(&dir);
+    assert_eq!(
+        (written.ending.as_deref(), written.stopped_s),
+        (Some(text), stopped_s)
+    );
+    let opened = RunDir::open(dir.path().to_owned()).expect("opened");
+    assert_eq!(
+        opened.recorded().expect("read"),
+        Recorded {
+            nodes: 2,
+            skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
+            provenance: None,
+            start: None,
+            ending: Some(ending.map_err(str::to_owned))
+        }
+    );
+}
+
+/// The duration of a run, which its measurements last if it elapses.
+const DURATION: Duration = ms(90_000);
+
+#[rstest]
+#[case::elapsed(RunEnding::Elapsed, "the scenario's duration elapsed", DURATION)]
+#[case::stopped(
+    RunEnding::Stopped { after: ms(41_500) },
+    "stopped at 41.5 s: no samples after it",
+    ms(41_500)
+)]
+fn an_ending_says_what_bounds_the_samples_which_end_with_the_run_or_at_its_stop(
+    #[case] ending: RunEnding,
+    #[case] text: &str,
+    #[case] end: Duration,
+) {
+    assert_eq!(
+        (ending.to_string().as_str(), ending.end(DURATION)),
+        (text, end)
+    );
 }
 
 #[test]

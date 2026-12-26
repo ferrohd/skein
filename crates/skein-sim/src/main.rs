@@ -9,7 +9,6 @@
 //! The exit status (ADR-127): 0 if every assert held (or there are none), 1 if one did not, 2 if
 //! the command failed.
 
-use std::error::Error;
 use std::fmt::{self, Write as _};
 use std::future::Future;
 use std::io::{self, Write as _};
@@ -20,11 +19,12 @@ use std::time::Duration;
 use anyhow::{Context as _, anyhow};
 use clap::{Parser, Subcommand};
 use jiff::Timestamp;
-use skein_common::config::BandVerdict;
+use skein_common::error::ErrorChain;
+use skein_sim::as_dyn_error;
 use skein_sim::output::report;
-use skein_sim::output::{Ended, OutputError, RunDir, RunEnding};
+use skein_sim::output::{OutputError, RunDir, RunEnding};
 use skein_sim::provenance::{self, Fact, System};
-use skein_sim::testbed::session::{self, Ending, Paths, RunError};
+use skein_sim::testbed::session::{self, Paths, RunError};
 use skein_sim::testbed::{CleanFailed, MediumLeftover, ReadError, RemovalFailed, measured};
 use skein_sim_model::link::{CUT_SNR, LinkTable, Outcome};
 use skein_sim_model::scenario::{
@@ -136,7 +136,7 @@ fn main() -> ExitCode {
         }
         Err(Failure::Run(error)) => {
             let also = also_failed(&error);
-            eprintln!("skein-sim: {:#}{also}", anyhow::Error::new(error));
+            eprintln!("skein-sim: {}{also}", ErrorChain(&error));
             ExitCode::from(FAILED)
         }
         Err(Failure::Other(error)) => {
@@ -369,19 +369,17 @@ fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<Do
         let stop = stop_signal()?;
         Ok::<_, io::Error>(session::run(&plan, &paths, run.duration(), stop, dir.clone()).await)
     })?;
-    let recorded = match &ended {
-        Ok(Ending::Elapsed) => RunEnding::Elapsed,
-        Ok(Ending::Stopped { after }) => RunEnding::Stopped { after: *after },
-        Err(error) => RunEnding::Failed(error.kind()),
-    };
-    if let Err(error) = dir.record_end(recorded) {
-        let source: &(dyn Error + 'static) = &error;
-        tracing::warn!(error = source, "the run's ending is not recorded");
+    if let Err(error) = dir.record_end(ended.as_ref().copied().map_err(RunError::kind)) {
+        tracing::warn!(
+            error = as_dyn_error(&error),
+            "the run's ending is not recorded"
+        );
     }
+    let ending = ended?;
     // The first line says how the run ended, as it did before the asserts; their summary says when.
-    let (end, how, ending) = match ended? {
-        Ending::Elapsed => (run.duration(), "the scenario's duration elapsed", elapsed()),
-        Ending::Stopped { after } => (after, "stopped", stopped(after)),
+    let how = match ending {
+        RunEnding::Elapsed => "the scenario's duration elapsed",
+        RunEnding::Stopped { .. } => "stopped",
     };
     let mut report = format!(
         "{}: {how}; testbed removed; measured in {}\n",
@@ -393,20 +391,10 @@ fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<Do
         &dir,
         &run,
         run.asserts(),
-        (end, &ending),
+        ending,
         &dir.report(),
     )?;
     Ok(Done { report, verdicts })
-}
-
-/// How a run whose duration elapsed ended.
-fn elapsed() -> String {
-    "the scenario's duration elapsed".to_owned()
-}
-
-/// How a run stopped `after` its t = 0 ended: its asserts have no samples after it.
-fn stopped(after: Duration) -> String {
-    format!("stopped at {} s: no samples after it", after.as_secs_f64())
 }
 
 /// `assess`: the asserts of the run in `dir`, or of the scenario at `other`, judged again by what
@@ -415,10 +403,9 @@ fn assess(dir: PathBuf, out: Option<PathBuf>, other: Option<&Path>) -> Result<Do
     let dir = RunDir::open(dir)?;
     let recorded = dir.recorded()?;
     let run = rebuilt(&Scenario::load(&dir.scenario())?, recorded.nodes)?;
-    let (end, ending) = match recorded.ending {
-        Some(Ended::Elapsed) => (run.duration(), elapsed()),
-        Some(Ended::Stopped { after }) => (after, stopped(after)),
-        Some(Ended::Failed(kind)) => {
+    let ending = match recorded.ending {
+        Some(Ok(ending)) => ending,
+        Some(Err(kind)) => {
             return Err(anyhow!("the run failed ({kind}): its measurements judge nothing").into());
         }
         None => {
@@ -442,7 +429,7 @@ fn assess(dir: PathBuf, out: Option<PathBuf>, other: Option<&Path>) -> Result<Do
     let asserts = edited.as_ref().map_or(run.asserts(), Run::asserts);
     let out = out.unwrap_or_else(|| dir.report());
     let mut report = format!("{}: {ending}\n", run.name());
-    let verdicts = judge(&mut report, &dir, &run, asserts, (end, &ending), &out)?;
+    let verdicts = judge(&mut report, &dir, &run, asserts, ending, &out)?;
     Ok(Done { report, verdicts })
 }
 
@@ -463,19 +450,18 @@ fn rebuilt(scenario: &Scenario, nodes: u8) -> Result<Run, Failure> {
     }
 }
 
-/// Judges `asserts` by what `run`, whose directory is `dir`, measured until `end` (its ending
-/// says how it ended), writes the report into `out`, and the verdicts into `text`, with where the
-/// report is.
+/// Judges `asserts` by what `run`, whose directory is `dir`, measured until its `ending`, writes
+/// the report into `out`, and the verdicts into `text`, with where the report is.
 fn judge(
     text: &mut String,
     dir: &RunDir,
     run: &Run,
     asserts: &[Assert],
-    (end, ending): (Duration, &str),
+    ending: RunEnding,
     out: &Path,
 ) -> Result<Verdicts, Failure> {
     let recorded = dir.recorded()?;
-    let measured = measured::read(dir, run, asserts, end)?;
+    let measured = measured::read(dir, run, asserts, ending.end(run.duration()))?;
     let judgements = verdict::judge(run, asserts, &measured)?;
     let written = report::write(
         out,
@@ -547,8 +533,8 @@ fn log_to_stderr() {
         .init();
 }
 
-/// The removal steps that also failed in a run's failure, one line each with its causes, as `{:#}`
-/// prints an error: they are the failure's fields, not its causes, so they are borrowed from it.
+/// The removal steps that also failed in a run's failure, one line each with its causes
+/// ([`ErrorChain`]): they are the failure's fields, not its causes, so they are borrowed from it.
 fn also_failed(error: &RunError) -> String {
     let undone: &[RemovalFailed] = match error {
         RunError::Setup(failed) => &failed.rollback,
@@ -575,11 +561,8 @@ fn also_failed(error: &RunError) -> String {
     };
     let mut text = String::new();
     for failure in undone {
-        text.push_str("\n  also failed");
-        for cause in anyhow::Chain::new(failure) {
-            text.push_str(": ");
-            text.push_str(&cause.to_string());
-        }
+        text.push_str("\n  also failed: ");
+        text.push_str(&ErrorChain(failure).to_string());
     }
     text
 }
@@ -596,8 +579,8 @@ fn write_with_verdicts(out: &mut String, run: &Run, image: &ImageConfig) -> anyh
             "{:>3}  {:<14}  mesh24 {:<30}  mesh5 {:<30}  {}",
             id.get(),
             node.origin().to_string(),
-            verdict(config.mesh24()),
-            verdict(config.mesh5()),
+            config.mesh24().label(),
+            config.mesh5().label(),
             describe(node.trajectory())
         )?;
     }
@@ -653,13 +636,6 @@ fn write_links(out: &mut String, run: &Run, at: Duration, table: &LinkTable) -> 
     Ok(())
 }
 
-fn verdict<P>(verdict: &BandVerdict<P>) -> String {
-    match verdict {
-        BandVerdict::Run(_) => "run".to_owned(),
-        BandVerdict::Down(reason) => format!("down ({})", reason.kind()),
-    }
-}
-
 fn describe(trajectory: &Trajectory) -> String {
     match trajectory {
         Trajectory::Static(position) => format!("static {position}"),
@@ -709,7 +685,7 @@ mod tests {
         let error = RunError::Teardown(TeardownFailed(steps));
         let also = also_failed(&error);
         assert_eq!(
-            format!("{:#}{also}", anyhow::Error::new(error)),
+            format!("{}{also}", ErrorChain(&error)),
             "removing the testbed: 3 step(s) of removing the testbed failed\n  \
              also failed: taking node 4's interfaces out of their masters: \
              the kernel did not reply\n  \

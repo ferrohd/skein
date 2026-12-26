@@ -27,6 +27,7 @@ use super::ports::{
 use super::systemd::{Unit, Units};
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, Wserver};
+use crate::as_dyn_error;
 use crate::fs::{Durability, FileMode, blocking, remove_if_there, replace};
 
 /// Where the unit reads its configuration (`nixosModules.simhost`).
@@ -106,9 +107,8 @@ impl<U: Units + Send + Sync> Medium for Wmediumd<U> {
             Err(e) => {
                 // A start is all or nothing, so one that failed half way is undone here.
                 if let Err(undo) = self.halt().await {
-                    let undo: &(dyn std::error::Error + 'static) = &undo;
                     error!(
-                        error = undo,
+                        error = as_dyn_error(&undo),
                         "cannot undo a start of wmediumd that failed; `skein-sim clean` stops it"
                     );
                 }
@@ -179,9 +179,10 @@ async fn write_config(path: &Path, text: &str) -> Result<(), PortError> {
         if written.is_err()
             && let Err(e) = remove_if_there(&new)
         {
-            let error: &(dyn std::error::Error + 'static) =
-                &PortError::file(FileAction::Remove, &new, e);
-            warn!(error, "cannot remove a configuration half written");
+            warn!(
+                error = as_dyn_error(&PortError::file(FileAction::Remove, &new, e)),
+                "cannot remove a configuration half written"
+            );
         }
         written.map_err(|e| failed(e.into_source()))
     })

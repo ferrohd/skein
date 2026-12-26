@@ -20,7 +20,7 @@ use std::future::{self, Future};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use skein_common::config::{BandVerdict, ConfigError};
+use skein_common::config::ConfigError;
 use skein_common::identity::NodeId;
 use skein_sim_model::link::LinkPlan;
 use skein_sim_model::scenario::{ImageConfig, ImageConfigError, Run};
@@ -46,10 +46,11 @@ use super::passphrase;
 use super::plan::{NodeBed, Plan};
 use super::ports::{MediumWatch, PortError, PortSet};
 use super::radar::{DEBUGFS, HwsimDebugfs};
-use super::recorder::{Recorder, Recording as _, WorkError as _};
+use super::recorder::{Recorder, Recording as _, WorkError as _, log_unreported};
 use super::systemd::Systemd;
 use super::traffic::{Setting, ThreadedTraffic};
-use crate::output::RunDir;
+use crate::as_dyn_error;
+use crate::output::{RunDir, RunEnding};
 
 /// Where a run keeps its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,8 +107,8 @@ pub fn prepare(run: &Run, paths: &Paths) -> Result<Plan, RunError> {
     for (node, _, assessment) in run.assess(&image) {
         info!(
             %node,
-            mesh24 = verdict(&assessment.mesh24()),
-            mesh5 = verdict(&assessment.mesh5()),
+            mesh24 = assessment.mesh24().kind(),
+            mesh5 = assessment.mesh5().kind(),
             "node checks"
         );
         assessment
@@ -123,31 +124,11 @@ pub fn prepare(run: &Run, paths: &Paths) -> Result<Plan, RunError> {
     ))
 }
 
-/// What a band would do: `run`, or why it stays down.
-const fn verdict<P>(verdict: &BandVerdict<P>) -> &'static str {
-    match verdict {
-        BandVerdict::Run(_) => "run",
-        BandVerdict::Down(reason) => reason.kind(),
-    }
-}
-
-/// How a run that held its testbed to the end ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ending {
-    /// The scenario's duration elapsed.
-    Elapsed,
-    /// It was told to stop first.
-    Stopped {
-        /// When, from the run's t = 0.
-        after: Duration,
-    },
-}
-
 /// How a hold ended.
 #[derive(Debug)]
 pub(crate) enum Held {
-    /// As a run ends: [`Ending`].
-    Ended(Ending),
+    /// As a run ends: [`RunEnding`].
+    Ended(RunEnding),
     /// The medium stopped: hwsim then gives every radio a perfect medium, so the run cannot go on.
     MediumStopped,
     /// A link's update or an event failed: the testbed no longer plays the run.
@@ -176,7 +157,7 @@ pub(crate) async fn hold(
     };
     tokio::select! {
         biased;
-        () = stop => Held::Ended(Ending::Stopped {
+        () = stop => Held::Ended(RunEnding::Stopped {
             after: since(start),
         }),
         () = medium.stopped() => Held::MediumStopped,
@@ -184,7 +165,7 @@ pub(crate) async fn hold(
             Err(e) => Held::PlayFailed(e),
             Ok(never) => match never {},
         },
-        () = elapsed => Held::Ended(Ending::Elapsed),
+        () = elapsed => Held::Ended(RunEnding::Elapsed),
     }
 }
 
@@ -217,7 +198,7 @@ pub(crate) async fn drive<P: PortSet, T: Recorder>(
     mut log: EventLog,
     duration: Duration,
     stop: impl Future<Output = ()>,
-) -> Result<Ending, RunError> {
+) -> Result<RunEnding, RunError> {
     let (mut up, script) = lifecycle::up(lock, plan, ports).await?;
     // t = 0 of the run: its duration, the nodes' movement, its events, its flows and its metrics
     // count from here.
@@ -230,9 +211,8 @@ pub(crate) async fn drive<P: PortSet, T: Recorder>(
     let mut recording = match started {
         Ok(recording) => recording,
         Err(error) => {
-            let source: &(dyn std::error::Error + 'static) = &error;
             error!(
-                error = source,
+                error = as_dyn_error(&error),
                 kind = error.kind(),
                 "the recorder cannot start; removing the testbed"
             );
@@ -261,26 +241,23 @@ pub(crate) async fn drive<P: PortSet, T: Recorder>(
         .await;
     match &held {
         Held::MediumStopped => error!("the medium stopped during the run; removing the testbed"),
-        Held::PlayFailed(e) => {
-            let error: &(dyn std::error::Error + 'static) = e;
-            error!(
-                error,
-                kind = e.kind(),
-                "the run cannot go on; removing the testbed"
-            );
-        }
+        Held::PlayFailed(e) => error!(
+            error = as_dyn_error(e),
+            kind = e.kind(),
+            "the run cannot go on; removing the testbed"
+        ),
         Held::Ended(ending) => info!(?ending, "removing the testbed"),
     }
     let removed = up.down().await;
     match (held, stopped, removed) {
         (Held::MediumStopped, stopped, removed) => {
-            log_unreported(stopped);
+            log_unreported(stopped, ALSO_FAILED);
             Err(RunError::MediumStopped {
                 teardown: removed.err(),
             })
         }
         (Held::PlayFailed(source), stopped, removed) => {
-            log_unreported(stopped);
+            log_unreported(stopped, ALSO_FAILED);
             Err(RunError::Play {
                 source: Box::new(source),
                 teardown: removed.err(),
@@ -305,24 +282,15 @@ fn stopped_and_closed(
         (stopped, Ok(())) => stopped,
         (Ok(()), Err(e)) => Err(PlayError::EventLog(e)),
         (Err(e), Err(also)) => {
-            log_unreported(Err(PlayError::EventLog(also)));
+            log_unreported(Err(PlayError::EventLog(also)), ALSO_FAILED);
             Err(e)
         }
     }
 }
 
-/// Logs the recorder's or the log's failure on stopping when the run failed first, which its error
-/// reports.
-fn log_unreported(stopped: Result<(), PlayError>) {
-    if let Err(error) = stopped {
-        let source: &(dyn std::error::Error + 'static) = &error;
-        error!(
-            error = source,
-            kind = error.kind(),
-            "the recorder or the event log failed too when stopped"
-        );
-    }
-}
+/// What the log says of the recorder's or the log's failure on stopping when the run failed first,
+/// which its error reports.
+const ALSO_FAILED: &str = "the recorder or the event log failed too when stopped";
 
 /// Runs `plan` on simhost for `duration`: the lock, the leftovers of an earlier run, then `drive`
 /// with the kernel's and systemd's ports, the plan's flows (`ThreadedTraffic`) and its nodes'
@@ -339,7 +307,7 @@ pub async fn run(
     duration: Duration,
     stop: impl Future<Output = ()>,
     dir: RunDir,
-) -> Result<Ending, RunError> {
+) -> Result<RunEnding, RunError> {
     let basic = airtime::basic_rates(plan.links().basic_rates()).map_err(RunError::Airtime)?;
     let keys = DebugfsKeys::new(&paths.debugfs);
     let airtime = ThreadedAirtime::new(&paths.wmediumd_frames, dir.clone(), basic, keys);

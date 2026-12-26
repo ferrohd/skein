@@ -104,9 +104,7 @@ fn run(paths: &Paths, radios: &Path, out: &Path) -> Result<String, Error> {
                 )?;
                 placed.push((running, radio.name.clone()));
             }
-            BandVerdict::Down(reason) => {
-                writeln!(report, "{band}: down ({})", reason.kind())?;
-            }
+            down @ BandVerdict::Down(_) => writeln!(report, "{band}: {}", down.label())?,
         }
     }
     for &band in Band::VARIANTS {

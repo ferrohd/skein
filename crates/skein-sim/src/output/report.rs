@@ -11,6 +11,7 @@
 //!
 //! [`write_summary`] says the verdicts on the command line.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fs::{self, File};
 use std::io;
@@ -22,7 +23,7 @@ use skein_sim_model::records::PlayedEvent;
 use skein_sim_model::scenario::Run;
 use skein_sim_model::verdict::{Judgement, Verdict};
 
-use super::{OutputError, Recorded};
+use super::{OutputError, Recorded, RunEnding};
 use crate::fs::{FileMode, create_new_with, refuse_non_empty};
 
 mod markdown;
@@ -68,8 +69,8 @@ pub struct Report<'a> {
     pub run: &'a Run,
     /// What its `run.toml` records.
     pub recorded: &'a Recorded,
-    /// How it ended, which bounds its samples, as the summary says it.
-    pub ending: &'a str,
+    /// How it ended, which bounds its samples.
+    pub ending: RunEnding,
     /// Its asserts, judged.
     pub judgements: &'a [Judgement<'a>],
     /// Its events as played.
@@ -155,14 +156,14 @@ fn write_asserts(dir: &Path, judgements: &[Judgement<'_>]) -> Result<PathBuf, Ou
 }
 
 /// Writes the asserts' verdicts into `out` as the command line says them: a line per threshold,
-/// then how many asserts held. `ending` says how the run ended, which bounds its samples.
+/// then how many asserts held. `ending` is how the run ended, which bounds its samples.
 ///
 /// # Errors
 /// [`fmt::Error`] if `out` refuses the text.
 pub fn write_summary(
     out: &mut impl fmt::Write,
     judgements: &[Judgement<'_>],
-    ending: &str,
+    ending: RunEnding,
 ) -> fmt::Result {
     if judgements.is_empty() {
         return writeln!(out, "no asserts");
@@ -175,14 +176,10 @@ pub fn write_summary(
         .unwrap_or_default();
     for judgement in judgements {
         for &(threshold, verdict) in &judgement.verdicts {
-            let label = match verdict {
-                Verdict::Pass { .. } => "pass",
-                Verdict::Fail { .. } => "FAIL",
-                Verdict::NoData => "NO DATA",
-            };
             writeln!(
                 out,
-                "  {label:<7}  {:<width$}  {}  ({} samples)",
+                "  {:<7}  {:<width$}  {}  ({} samples)",
+                verdict_label(verdict),
                 judgement.assert.name().as_str(),
                 verdict.reason(threshold),
                 judgement.count(),
@@ -191,6 +188,17 @@ pub fn write_summary(
     }
     let held = judgements.iter().filter(|j| j.passed()).count();
     writeln!(out, "{held} of {} asserts held", judgements.len())
+}
+
+/// A verdict as the report says it: its [kind](Verdict::kind), in capitals unless it passed, so a
+/// threshold that did not hold stands out: `pass`, `FAIL`, `NO DATA`.
+fn verdict_label(verdict: Verdict) -> Cow<'static, str> {
+    match verdict {
+        Verdict::Pass { .. } => Cow::Borrowed(verdict.kind()),
+        Verdict::Fail { .. } | Verdict::NoData => {
+            Cow::Owned(verdict.kind().to_uppercase().replace('-', " "))
+        }
+    }
 }
 
 #[cfg(test)]
