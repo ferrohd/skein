@@ -17,18 +17,20 @@
 use std::future::{self, Future};
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use skein_sim_model::scenario::{Run, Scenario};
 use tokio::sync::oneshot;
-use tracing::Level;
+use tracing::subscriber::NoSubscriber;
+use tracing::{Dispatch, Level};
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::events::EventLog;
 use super::lifecycle::Ports;
+use super::lock;
 use super::ports::PortSet;
 
 pub(super) use self::call_log::{Call, CallLog, Rule};
@@ -114,10 +116,7 @@ struct Logs(Arc<Mutex<Vec<u8>>>);
 
 impl io::Write for Logs {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
+        lock(&self.0).extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -129,23 +128,30 @@ impl io::Write for Logs {
 /// What `work` logs at warning level and above, each line with the spans it is in, as
 /// `skein-sim`'s subscriber writes it: its spans are those of its level, info and above.
 pub(super) fn logged(work: impl FnOnce()) -> String {
+    logged_from(Level::WARN, work)
+}
+
+/// What `work` logs at level `least` and above, as [`logged`] says it.
+pub(super) fn logged_from(least: Level, work: impl FnOnce()) -> String {
     let logs = Logs::default();
     let lines = tracing_subscriber::fmt::layer()
         .with_writer({
             let logs = logs.clone();
             move || logs.clone()
         })
-        .with_filter(filter_fn(|line| {
-            let least = if line.is_span() {
-                Level::INFO
-            } else {
-                Level::WARN
-            };
+        .with_filter(filter_fn(move |line| {
+            let least = if line.is_span() { Level::INFO } else { least };
             *line.level() <= least
         }));
     let subscriber = tracing_subscriber::registry().with(lines);
+    // tracing keeps whether a callsite is on from when it is first hit, and while a single
+    // subscriber is set anywhere, it asks the one of the thread that hits it (tracing-core's
+    // `Rebuilder::JustOne`): a callsite another test's thread, which has none, hits first would
+    // stay off here too, which libtest's threads do (`cargo test`; nextest runs each test alone).
+    // A second subscriber, set while this one is, makes it ask every subscriber set.
+    let _second = Dispatch::new(NoSubscriber::default());
     tracing::subscriber::with_default(subscriber, work);
-    let bytes = logs.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let bytes = lock(&logs.0);
     String::from_utf8_lossy(&bytes).into_owned()
 }
 

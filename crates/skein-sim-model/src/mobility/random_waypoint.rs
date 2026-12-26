@@ -48,11 +48,11 @@ pub struct TooManyTrips;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RandomWaypoint {
     /// Where destinations are.
-    pub area: Area,
+    pub(crate) area: Area,
     /// The speeds of the trips.
-    pub speed: Interval<Speed>,
+    pub(crate) speed: Interval<Speed>,
     /// The pauses after each trip.
-    pub pause: Interval<Duration>,
+    pub(crate) pause: Interval<Duration>,
 }
 
 /// Node `node`'s random place in `area` in the run of `seed` (ADR-104): east, then north, from its

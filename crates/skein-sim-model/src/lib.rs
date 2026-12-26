@@ -24,10 +24,12 @@
 //! 6. [`records`]: what a run measured, as its directory's files say it.
 //! 7. [`verdict`]: a run's asserts judged by what it measured (ADR-127).
 //! 8. [`plot`]: what each assert's plot in the run's report draws (ADR-135).
+//! 9. [`check`]: what `skein-sim check` prints of a run.
 //!
 //! Other crates' tests take the example scenarios from `examples` and build this crate's values with
 //! `testing` (feature `test-util`).
 
+pub mod check;
 #[cfg(any(test, feature = "test-util"))]
 pub mod examples;
 pub mod geo;

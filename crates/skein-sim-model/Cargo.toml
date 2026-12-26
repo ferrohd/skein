@@ -31,6 +31,7 @@ toml.workspace = true
 test-util = ["skein-common/test-util"]
 
 [dev-dependencies]
+insta.workspace = true
 proptest.workspace = true
 rstest.workspace = true
 serde_json.workspace = true

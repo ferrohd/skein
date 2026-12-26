@@ -9,6 +9,7 @@ use rstest::rstest;
 use skein_common::testing::ms;
 use skein_sim_model::examples;
 use skein_sim_model::scenario::Scenario;
+use strum::VariantArray as _;
 
 use super::*;
 
@@ -369,13 +370,13 @@ fn a_record_of_an_ending_no_run_has_is_refused() {
 
 /// A provenance with its revision and `fast_repair` unknown.
 fn provenance() -> Provenance {
-    Provenance {
-        revision: Fact::Unknown("no revision".to_owned()),
-        nixos: Fact::Known("26.11.20261203.dd3cfca".to_owned()),
-        kernel: Fact::Known("6.18.66".to_owned()),
-        batman_adv: Fact::Known("2025.4".to_owned()),
-        fast_repair: Fact::Unknown("no parameter".to_owned()),
-    }
+    Provenance::from_fn(|name| match name {
+        FactName::Revision => Fact::Unknown("no revision".to_owned()),
+        FactName::Nixos => Fact::Known("26.11.20261203.dd3cfca".to_owned()),
+        FactName::Kernel => Fact::Known("6.18.66".to_owned()),
+        FactName::BatmanAdv => Fact::Known("2025.4".to_owned()),
+        FactName::FastRepair => Fact::Unknown("no parameter".to_owned()),
+    })
 }
 
 #[test]
@@ -407,6 +408,41 @@ fn the_provenance_is_recorded_as_each_fact_known_or_why_not_and_read_back() {
             ending: None,
         }
     );
+}
+
+#[test]
+fn each_fact_of_a_provenance_is_recorded_under_its_name_and_read_back_to_its_place() {
+    // Each fact unknown in turn, then none.
+    let names = FactName::VARIANTS;
+    for unknown in names.iter().copied().map(Some).chain([None]) {
+        let provenance = Provenance::from_fn(|name| {
+            if Some(name) == unknown {
+                Fact::Unknown(format!("no {name}"))
+            } else {
+                Fact::Known(format!("{name} 1"))
+            }
+        });
+        let tmp = tempfile::tempdir().expect("a directory");
+        let (scenario, run) = scenario(tmp.path());
+        let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
+        dir.record_provenance(&provenance).expect("recorded");
+        let written = record(&dir).provenance.expect("a provenance");
+        let known = names
+            .iter()
+            .filter(|&&name| Some(name) != unknown)
+            .map(|name| (name.to_string(), format!("{name} 1")));
+        let unknown_why = unknown.map(|name| (name.to_string(), format!("no {name}")));
+        assert_eq!(
+            (written.known, written.unknown),
+            (known.collect(), unknown_why.into_iter().collect()),
+            "{unknown:?}"
+        );
+        assert_eq!(
+            dir.recorded().expect("read").provenance,
+            Some(provenance),
+            "{unknown:?}"
+        );
+    }
 }
 
 #[test]

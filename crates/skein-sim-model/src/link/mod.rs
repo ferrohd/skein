@@ -14,7 +14,7 @@ mod impairments;
 mod shadowing;
 mod table;
 
-pub use budget::{Budget, Impairment, Snr};
+pub use budget::{Budget, Snr};
 pub use impairments::CUT_SNR;
 pub use table::{CardMax, LinkPlan, LinkRow, LinkTable, Outcome};
 

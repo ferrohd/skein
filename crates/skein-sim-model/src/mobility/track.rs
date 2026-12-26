@@ -89,7 +89,7 @@ impl Track {
 
     /// When the node stops for the rest of the run: its last waypoint's time.
     #[must_use]
-    pub fn end(&self) -> Duration {
+    pub(crate) fn end(&self) -> Duration {
         self.waypoints.last().at
     }
 

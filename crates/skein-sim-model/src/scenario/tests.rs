@@ -25,6 +25,7 @@ use crate::propagation::Propagation;
 use crate::testing::{node_count, static_node};
 use crate::units::Meters;
 use model::Igmp;
+use run::Origin;
 
 /// The keys every scenario needs.
 pub(super) const HEAD: &str = "name = \"test\"\nduration_s = 60\nseed = 1\n";
@@ -825,6 +826,26 @@ fn a_route_node_drives_from_geo_origin_to_where_geographiclib_puts_the_routes_en
         "{:?}",
         track.end()
     );
+}
+
+// As `skein-sim check` prints them (crates/skein-sim/tests/scenarios.rs).
+#[rstest]
+#[case::standing_still(static_node(1, 300.0), "static (300, 0) at 1.5 m")]
+#[case::driving_a_route_from_30_s(
+    route_node(1, "routes/convoy.geojson")
+        .replace("speed_kmh = 60", "speed_kmh = 60, offset_s = 30"),
+    "route /scenarios/routes/convoy.geojson: 1.38 km at 60 km/h from 30 s, ends at 113.0 s, \
+     at 1.5 m"
+)]
+#[case::walking(
+    walker(1, &format!("{SQUARE_KM}, speed_kmh = [3.0, 6.0], pause_s = [0.0, 60.0]")),
+    "random waypoint from (0, 0) at 1.5 m in (0, 0)–(1000, 1000), 3–6 km/h, pauses 0–60 s"
+)]
+fn a_trajectory_reads_as_skein_sim_check_prints_it(#[case] node: String, #[case] expected: &str) {
+    let run = parse(&format!("{HEAD}{GEO_ORIGIN}{node}"))
+        .expect("valid")
+        .default_run();
+    assert_eq!(run.nodes()[&node_id(1)].trajectory().to_string(), expected);
 }
 
 #[test]

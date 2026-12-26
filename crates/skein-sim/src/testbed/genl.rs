@@ -34,9 +34,10 @@ use std::collections::btree_map::Entry;
 use std::fmt;
 use std::io;
 use std::marker::PhantomData;
+use std::mem;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use futures::future::join_all;
 use futures::{StreamExt as _, TryStreamExt as _};
@@ -61,6 +62,7 @@ use wl_nl80211::{
 
 pub(super) use self::reply::Reader;
 pub(crate) use self::reply::ReplyError;
+use super::lock;
 use super::netns::{InNetns, Placed};
 use super::plan::{Netns, Radio};
 use super::ports::{FileAction, NetlinkSocket, PortError, RadioPower, Radios};
@@ -427,10 +429,9 @@ struct Socket {
 }
 
 impl Genl {
-    /// The sockets. A panic while they were locked left them whole: a socket is put in or taken
-    /// out in one step.
+    /// The sockets, locked ([`lock()`]): a socket is put in or taken out in one step.
     fn sockets(&self) -> MutexGuard<'_, BTreeMap<NodeId, Socket>> {
-        self.sockets.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.sockets)
     }
 
     /// A handle to the socket of `node`'s radios, opened if it is not; its clones share the
@@ -529,11 +530,9 @@ impl Drop for Release<'_> {
         if let Some(task) = self.task.take()
             && !task.is_finished()
         {
-            // A panic while they were locked left them whole: a task is pushed in one step.
-            self.cut
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(task);
+            // A panic while they were locked left them whole (`lock`): a task is pushed in one
+            // step.
+            lock(self.cut).push(task);
         }
     }
 }
@@ -631,13 +630,15 @@ impl Radios for Genl {
 
     async fn destroy_all(self) -> Result<(), PortError> {
         let Self { sockets, cut } = self;
-        let sockets = sockets.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let sockets = mem::take(&mut *lock(&sockets));
         // Every socket is closed, all at once, as their releases' waits in the kernel overlap
         // (ADR-158), even after one fails; then every release a dropped close left is waited for.
         // The first failure, in node order, is reported.
         let closes = sockets.into_values().map(|socket| socket.close(&cut));
         let mut failed: Result<(), PortError> = join_all(closes).await.into_iter().collect();
-        for release in cut.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        // Taken out first: no lock is held over a wait.
+        let left = mem::take(&mut *lock(&cut));
+        for release in left {
             let released = release.await.map_err(PortError::Task);
             if failed.is_ok() {
                 failed = released;

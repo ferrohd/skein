@@ -33,10 +33,10 @@
 //! then. So events due together take effect together: the first done sets the links they all
 //! change, and logs how many; the others log only what changed since, often none.
 //!
-//! Each event is logged once done, with its time in the scenario and how late it started; a power
-//! event also with how long it took and when its node went off and came on the air. The same goes
-//! into the run's `events.csv`, a row per event and per jammer's end ([`EventLog`], ADR-111). An
-//! event that fails ends the play, as a failed link update or a row that cannot be written does.
+//! Each event done, and each jammer's end, is a row of the run's `events.csv` ([`EventLog`],
+//! ADR-111), and is logged as its row says: its time in the scenario and how late it started; a
+//! power event also how long it took and when its node went off and came on the air. An event that
+//! fails ends the play, as a failed link update or a row that cannot be written does.
 //!
 //! Each event runs in a span of its own (`event`, `jam_end`) with its kind and what it acts on, and
 //! each step of a node's turn in one inside it (`step`), the work that runs while the play goes on
@@ -52,11 +52,11 @@ use futures::stream::FuturesUnordered;
 use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
 use skein_sim_model::scenario::{
-    Action, EudChange, EudLink, Event, EventKind, JamLength, PowerChange, Timeline,
+    Action, EudChange, EudLink, Event, JamLength, PowerChange, Timeline,
 };
 use thiserror::Error;
 use tokio::time::{Instant, MissedTickBehavior};
-use tracing::{Instrument as _, Span, debug, info, info_span};
+use tracing::{Instrument as _, Span, debug, field, info, info_span};
 
 use super::air::{LinkUpdates, UPDATE_PERIOD};
 use super::clock::since;
@@ -459,23 +459,15 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
     ) -> Result<(), PlayError> {
         let late = now.saturating_sub(at);
         let links = self.set_links_at(now).await.map_err(PlayError::Links)?;
-        let t_s = at.as_secs_f64();
-        let late_ms = late.as_millis();
-        info!(t_s, late_ms, kind = %EventKind::JamBand, %node, %band, links, "jammer ends");
-        self.record(EventRow::jam_end(at, node, band, late, links))
+        self.record(jammer_ended(at, node, band, late, links))
     }
 
     /// Does `event`, which takes no turn on a node, at the run's time `now`.
     async fn act(&mut self, event: Event, now: Duration) -> Result<(), PlayError> {
-        let late = now.saturating_sub(event.at);
-        let late_ms = late.as_millis();
-        let t_s = event.at.as_secs_f64();
-        let kind = event.action.kind();
         let failed = |source| PlayError::Event { event, source };
         let detail = match event.action {
             Action::Link { .. } | Action::Jam { .. } => {
                 let links = self.set_links_at(now).await.map_err(failed)?;
-                info!(t_s, late_ms, %kind, event = %event.action, links, "event");
                 Detail::Medium { links }
             }
             Action::Eud { node, change } => {
@@ -487,24 +479,13 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
                 let end =
                     place_among(self.namespaces, end).ok_or(PlayError::NotInTheTestbed(event))?;
                 self.eud_links.set_state(end).await.map_err(failed)?;
-                info!(t_s, late_ms, %kind, event = %event.action, "event");
                 Detail::Plain
             }
-            Action::Uplink { .. } => {
-                info!(
-                    t_s,
-                    late_ms,
-                    %kind,
-                    event = %event.action,
-                    placeholder = "the gateways have no WAN until S6.01",
-                    "event"
-                );
-                Detail::Placeholder
-            }
+            Action::Uplink { .. } => Detail::Placeholder,
             // They take their turn on their node.
             Action::Power { .. } | Action::Radar { .. } => return Ok(()),
         };
-        self.record(EventRow::of(event.action, event.at, late, detail))
+        self.record(event_done(event, now.saturating_sub(event.at), detail))
     }
 
     /// Writes `row` into the run's `events.csv`, out before the play goes on.
@@ -616,34 +597,20 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
     /// Logs an event that took its turn, once done, and writes its row.
     fn log_done(&mut self, underway: &Underway) -> Result<(), PlayError> {
         let event = underway.event;
-        let t_s = event.at.as_secs_f64();
-        let late = underway.began.saturating_sub(event.at);
-        let late_ms = late.as_millis();
-        let kind = event.action.kind();
         let detail = match event.action {
-            Action::Radar { node } => {
-                let radio = Radio::new(node, Band::Mesh5);
-                info!(t_s, late_ms, %kind, event = %event.action, %radio, "event");
-                Detail::Plain
-            }
+            Action::Radar { .. } => Detail::Plain,
             Action::Power { .. }
             | Action::Uplink { .. }
             | Action::Eud { .. }
             | Action::Link { .. }
-            | Action::Jam { .. } => {
-                let took = self.now().saturating_sub(underway.began);
-                let took_ms = took.as_millis();
-                let off_s = underway.off.map(|off| off.as_secs_f64());
-                let on_s = underway.on.map(|on| on.as_secs_f64());
-                info!(t_s, late_ms, took_ms, off_s, on_s, %kind, event = %event.action, "event");
-                Detail::Power {
-                    took,
-                    off: underway.off,
-                    on: underway.on,
-                }
-            }
+            | Action::Jam { .. } => Detail::Power {
+                took: self.now().saturating_sub(underway.began),
+                off: underway.off,
+                on: underway.on,
+            },
         };
-        self.record(EventRow::of(event.action, event.at, late, detail))
+        let late = underway.began.saturating_sub(event.at);
+        self.record(event_done(event, late, detail))
     }
 
     /// Sets the links that changed by `now`, the run's time the set is made at (ADR-124); returns
@@ -654,6 +621,59 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
             self.air.set(&changes).await?;
         }
         Ok(changes.len())
+    }
+}
+
+/// The row of `event` done, late by `late`, with `detail`, logged as its journal line
+/// ([`journal`]).
+fn event_done(event: Event, late: Duration, detail: Detail) -> EventRow {
+    let row = EventRow::of(event.action, event.at, late, detail);
+    journal(&row, Some(event.action));
+    row
+}
+
+/// The row of the end of `node`'s jammer on `band`, due at `at`, late by `late`, which set `links`
+/// link directions, logged as its journal line ([`journal`]).
+fn jammer_ended(at: Duration, node: NodeId, band: Band, late: Duration, links: usize) -> EventRow {
+    let row = EventRow::jam_end(at, node, band, late, links);
+    journal(&row, None);
+    row
+}
+
+/// Logs `row` as its journal line: what the row says (ADR-107 item 7, ADR-111 item 8), with
+/// `event`, the event as the scenario says it; a jammer's end names its node and band instead, and
+/// a radar its radio. Only through [`event_done`] and [`jammer_ended`], which build the row they
+/// pass, so an event's row always comes with its event and a jammer's end's without.
+fn journal(row: &EventRow, event: Option<Action>) {
+    let t_s = row.at.as_secs_f64();
+    let late_ms = row.late.as_millis();
+    let kind = field::display(row.kind);
+    let event = event.map(field::display);
+    match row.detail {
+        Detail::Plain => {
+            let radio = row.node.zip(row.band);
+            let radio = radio.map(|(node, band)| field::display(Radio::new(node, band)));
+            info!(t_s, late_ms, kind, event, radio, "event");
+        }
+        Detail::Medium { links } => info!(t_s, late_ms, kind, event, links, "event"),
+        Detail::JamEnd { links } => {
+            let (node, band) = (row.node.map(field::display), row.band.map(field::display));
+            info!(t_s, late_ms, kind, node, band, links, "jammer ends");
+        }
+        Detail::Placeholder => info!(
+            t_s,
+            late_ms,
+            kind,
+            event,
+            placeholder = "the gateways have no WAN until S6.01",
+            "event"
+        ),
+        Detail::Power { took, off, on } => {
+            let took_ms = took.as_millis();
+            let off_s = off.map(|off| off.as_secs_f64());
+            let on_s = on.map(|on| on.as_secs_f64());
+            info!(t_s, late_ms, took_ms, off_s, on_s, kind, event, "event");
+        }
     }
 }
 

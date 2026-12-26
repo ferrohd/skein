@@ -16,7 +16,7 @@ use skein_sim_model::testing::static_node;
 use skein_sim_model::verdict;
 
 use super::*;
-use crate::provenance::{Fact, Provenance};
+use crate::provenance::{Fact, FactName, Provenance};
 
 /// A run of two nodes with a probe from 1 to 4 and three asserts on it: one that holds, one that
 /// does not, and one without samples.
@@ -86,13 +86,13 @@ fn recorded() -> Recorded {
     Recorded {
         nodes: 2,
         skein_sim: "0.0.0".to_owned(),
-        provenance: Some(Provenance {
-            revision: Fact::Unknown("no configurationRevision".to_owned()),
-            nixos: Fact::Known("26.11.20261203.dd3cfca".to_owned()),
-            kernel: Fact::Known("6.18.66".to_owned()),
-            batman_adv: Fact::Known("2025.4".to_owned()),
-            fast_repair: Fact::Unknown("no such file | none".to_owned()),
-        }),
+        provenance: Some(Provenance::from_fn(|name| match name {
+            FactName::Revision => Fact::Unknown("no configurationRevision".to_owned()),
+            FactName::Nixos => Fact::Known("26.11.20261203.dd3cfca".to_owned()),
+            FactName::Kernel => Fact::Known("6.18.66".to_owned()),
+            FactName::BatmanAdv => Fact::Known("2025.4".to_owned()),
+            FactName::FastRepair => Fact::Unknown("no such file | none".to_owned()),
+        })),
         start: Some("2026-12-22T18:30:05.25Z".parse().expect("a time")),
         ending: Some(Ok(RunEnding::Elapsed)),
     }

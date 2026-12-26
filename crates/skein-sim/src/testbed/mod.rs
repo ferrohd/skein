@@ -16,6 +16,8 @@
 //! for `skein-sim run`: the plan prepared with the node system and a new passphrase, one run per
 //! simhost, an earlier run's leftovers removed, the testbed held for the scenario's duration.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 mod air;
 mod airtime;
 mod announce;
@@ -62,6 +64,14 @@ pub use recorder::{RecorderError, ThreadFailure};
 pub use systemd::{Job, JobResult, SystemdError, Unit};
 pub use traffic::{Endpoint, TrafficError};
 pub use wserver::WserverError;
+
+/// Locks `m`, also when a panic poisoned it. What the testbed's mutexes guard changes in single
+/// steps (a socket put in or taken out, a call recorded), which a panic does not cut in half, so it
+/// is whole after one; and that panic is reported where it happened, which a second one here would
+/// only bury.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[cfg(test)]
 pub(crate) mod fakes;

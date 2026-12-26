@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The events as played (08 §2.6, ADR-111): `events.csv` in the run's directory, a row for each
-//! event once done, as its journal line says, and one for each jammer's end; its columns are
-//! [`EventRecord`]'s fields.
+//! event once done and one for each jammer's end, which its journal line says too; its columns
+//! are [`EventRecord`]'s fields.
 //!
 //! - `t_s` is the event's time in the scenario; `late_ms` how late it started.
 //! - `node`, `peer` and `band` are what it acts on: a link's two nodes, the band of a jammer, a

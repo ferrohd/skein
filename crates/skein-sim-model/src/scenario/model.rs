@@ -21,7 +21,7 @@ use crate::units::{Distance, Height, Spacing, Speed};
 
 /// How a node moves. Random waypoint arrives with S2.06b.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Trajectory {
+pub(crate) enum Trajectory {
     /// Standing still.
     Static(Position),
     /// Driving a route.
@@ -59,6 +59,33 @@ impl Trajectory {
     }
 }
 
+impl fmt::Display for Trajectory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Static(position) => write!(f, "static {position}"),
+            Self::Route(route) => write!(
+                f,
+                "route {}: {:.2} km at {} from {} s, ends at {:.1} s, at {}",
+                route.file().display(),
+                route.length().get() / 1000.0,
+                route.speed(),
+                route.offset().as_secs_f64(),
+                route.track().end().as_secs_f64(),
+                route.height()
+            ),
+            Self::RandomWaypoint { start, model } => write!(
+                f,
+                "random waypoint from {start} in {}, {}–{} km/h, pauses {}–{} s",
+                model.area,
+                model.speed.low().get(),
+                model.speed.high().get(),
+                model.pause.low().as_secs_f64(),
+                model.pause.high().as_secs_f64()
+            ),
+        }
+    }
+}
+
 /// How a group's members move from their placements.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Mobility {
@@ -70,7 +97,7 @@ pub(crate) enum Mobility {
 /// The node waits at its first point until `offset`, drives it at constant speed, and stops at its
 /// last point.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Route {
+pub(crate) struct Route {
     file: PathBuf,
     path: RoutePath,
     speed: Speed,
@@ -97,37 +124,37 @@ impl Route {
 
     /// The route file, resolved against the scenario file's directory.
     #[must_use]
-    pub fn file(&self) -> &Path {
+    pub(crate) fn file(&self) -> &Path {
         &self.file
     }
 
     /// Its length along the ground.
     #[must_use]
-    pub fn length(&self) -> Distance {
+    pub(crate) fn length(&self) -> Distance {
         self.path.length()
     }
 
     /// The speed along the route.
     #[must_use]
-    pub const fn speed(&self) -> Speed {
+    pub(crate) const fn speed(&self) -> Speed {
         self.speed
     }
 
     /// When the node starts along the route, from the start of the run.
     #[must_use]
-    pub const fn offset(&self) -> Duration {
+    pub(crate) const fn offset(&self) -> Duration {
         self.offset
     }
 
     /// The antenna's height above the ground, all along.
     #[must_use]
-    pub const fn height(&self) -> Height {
+    pub(crate) const fn height(&self) -> Height {
         self.height
     }
 
     /// Its movement through a run.
     #[must_use]
-    pub fn track(&self) -> Track {
+    pub(crate) fn track(&self) -> Track {
         Track::along(&self.path, self.height, self.speed, self.offset)
     }
 }
