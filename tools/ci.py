@@ -5,6 +5,7 @@
 
 Usage (from the repository root; `nix run .#ci --` runs it with the flake's Python):
     tools/ci.py jobs                      # every job of every system, as ci.yml's build matrix (JSON)
+    tools/ci.py jobs --uncached-only      # only those with something to build, as on a push to main
     tools/ci.py build <system> <job>      # what one runner of ci.yml does
     tools/ci.py prebuild <system>         # what plan builds before the matrix: `ci.prebuild`, as `build` does
 
@@ -12,6 +13,10 @@ Usage (from the repository root; `nix run .#ci --` runs it with the flake's Pyth
 `checks.<system>.<name>`), the slowest evaluations first (`ci.slowFirst`), and those of them that need KVM (`ci.kvm`).
 ci.yml hands both lists to `build --installables … --kvm …`, so a runner does not evaluate the grouping again; without
 them, `build` evaluates them itself.
+
+With `--uncached-only`, as on a push to main or a manual run, where nobody waits for plan, `jobs` first dry-runs every
+derivation of every job as `build` does, each system's on this machine, and lists only the jobs with one that no binary
+cache holds or that fails to evaluate, whose run then shows the failure.
 
 `build` evaluates the job's derivations, each in a dry run of its own, and builds only those with an output that is
 neither in the local store nor in a binary cache: a cached one is neither built nor downloaded, so a job whose
@@ -51,29 +56,52 @@ def name_of(attribute: str) -> str:
     return attribute.rsplit(".", 1)[-1]
 
 
+def slowest_first(slow_first: list[str]):
+    """A sort key for installables: the slowest evaluations (`ci.slowFirst`) first, then by name. With two at a time,
+    the longest one starting last would end the job alone."""
+    rank = {name: rank for rank, name in enumerate(dict.fromkeys(slow_first))}
+    return lambda attribute: (rank.get(name_of(attribute), len(rank)), name_of(attribute), attribute)
+
+
 def planned(ci: dict) -> dict[str, dict[str, list[str]]]:
-    """Each job's installables from the evaluation of `INSTALLABLES`, the slowest evaluations first, then by name (with
-    two at a time, the longest one starting last would end the job alone), and those of them that need KVM."""
-    first = {name: rank for rank, name in enumerate(ci["slowFirst"])}
+    """Each job's installables from the evaluation of `INSTALLABLES`, slowest first, and those of them that need KVM."""
     plans = {}
     for job, attributes in ci["installables"].items():
-        names = sorted(attributes, key=lambda name: (first.get(name, len(first)), name))
+        ordered = sorted(attributes.values(), key=slowest_first(ci["slowFirst"]))
         plans[job] = {
-            "installables": [attributes[name] for name in names],
-            "kvm": [attributes[name] for name in names if name in ci["kvm"]],
+            "installables": ordered,
+            "kvm": [attribute for attribute in ordered if name_of(attribute) in ci["kvm"]],
         }
     return plans
 
 
-def jobs() -> list[dict[str, object]]:
+def jobs(uncached_only: bool) -> list[dict[str, object]]:
     systems = nix_eval(
         "legacyPackages", f"systems: builtins.mapAttrs (_: perSystem: ({INSTALLABLES}) perSystem.ci) systems"
     )
-    return [
+    listed = [
         {"system": system, "job": job, **plan}
         for system in sorted(systems)
         for job, plan in planned(systems[system]).items()
     ]
+    if not uncached_only:
+        return listed
+    # Every job's derivations, each system's on this runner: a dry run needs no machine of the derivation's system.
+    slow_first = [name for system in sorted(systems) for name in systems[system]["slowFirst"]]
+    attributes = sorted(
+        {attribute for job in listed for attribute in job["installables"]}, key=slowest_first(slow_first)
+    )
+    status, _, seconds = evaluate({attribute: f".#{attribute}" for attribute in attributes})
+    for job in listed:
+        names = {name_of(attribute): attribute for attribute in job["installables"]}
+        report(
+            job["system"],
+            job["job"],
+            {name: status[attribute] for name, attribute in names.items()},
+            {name: seconds[attribute] for name, attribute in names.items()},
+        )
+    # A derivation that fails to evaluate keeps its job, whose run then shows the failure.
+    return [job for job in listed if any(status[attribute] != "cached" for attribute in job["installables"])]
 
 
 def fetched(dry_run_report: str) -> set[str]:
@@ -95,7 +123,11 @@ def not_in_store(paths: set[str]) -> set[str]:
     return set(subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout.split())
 
 
-def summary(system: str, job: str, status: dict[str, str], seconds: dict[str, float]) -> None:
+def report(system: str, job: str, status: dict[str, str], seconds: dict[str, float]) -> None:
+    """Prints each derivation's state and evaluation time, and appends them to `GITHUB_STEP_SUMMARY` if set."""
+    print(f"{job} ({system}):", file=sys.stderr)
+    for name in sorted(status):
+        print(f"{status[name]:8} {seconds[name]:5.1f} s  {name}", file=sys.stderr)
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
         return
@@ -129,31 +161,35 @@ def prebuild(system: str) -> int:
     return realise(system, "prebuild", {name: f".#{attribute}.{name}" for name in names}, set())
 
 
-def realise(system: str, job: str, installables: dict[str, str], kvm: set[str]) -> int:
-    """Builds the installables (by name) that no binary cache holds, those named in `kvm` one at a time if several."""
+def evaluate(installables: dict[str, str]) -> tuple[dict[str, str], dict[str, str], dict[str, float]]:
+    """Dry-runs the installables (by key) in their order: each one's state ("cached", "uncached" or "evaluation
+    failed"), the derivation of each that evaluated, and each one's evaluation time in seconds."""
     # Evaluation is most of a cached job's time: a process per derivation, several at a time, instead of one
     # evaluating them in turn.
     with ThreadPoolExecutor(max_workers=EVALUATIONS) as pool:
         evaluations = dict(zip(installables, pool.map(dry_run, installables.values()), strict=True))
     derivations: dict[str, str] = {}
     outputs: dict[str, set[str]] = {}
-    for name, (run, _) in evaluations.items():
+    for key, (run, _) in evaluations.items():
         if run.returncode == 0:
             evaluated = json.loads(run.stdout)[0]
-            derivations[name] = evaluated["drvPath"]
-            outputs[name] = set(evaluated["outputs"].values())
+            derivations[key] = evaluated["drvPath"]
+            outputs[key] = set(evaluated["outputs"].values())
         else:
             print(run.stderr, file=sys.stderr)
     to_fetch = set().union(*(fetched(run.stderr) for run, _ in evaluations.values()))
     missing = not_in_store(set().union(*outputs.values())) - to_fetch
     status = {
-        name: "evaluation failed" if name not in outputs else "uncached" if outputs[name] & missing else "cached"
-        for name in installables
+        key: "evaluation failed" if key not in outputs else "uncached" if outputs[key] & missing else "cached"
+        for key in installables
     }
-    seconds = {name: duration for name, (_, duration) in evaluations.items()}
-    summary(system, job, status, seconds)
-    for name in sorted(status):
-        print(f"{status[name]:8} {seconds[name]:5.1f} s  {name}", file=sys.stderr)
+    return status, derivations, {key: duration for key, (_, duration) in evaluations.items()}
+
+
+def realise(system: str, job: str, installables: dict[str, str], kvm: set[str]) -> int:
+    """Builds the installables (by name) that no binary cache holds, those named in `kvm` one at a time if several."""
+    status, derivations, seconds = evaluate(installables)
+    report(system, job, status, seconds)
     uncached = [name for name, state in status.items() if state == "uncached"]
     # Several KVM checks in one job: each in a build of its own, one at a time, after the others, so no two VM tests
     # share the runner's CPUs (ADR-162); a build's dependencies still build in parallel.
@@ -166,7 +202,7 @@ def realise(system: str, job: str, installables: dict[str, str], kvm: set[str]) 
             paths = [f"{derivations[name]}^*" for name in names]
             command = ["nix", "build", "--print-build-logs", "--keep-going", "--no-link", *paths]
             failed = subprocess.run(command, check=False).returncode != 0 or failed
-    return 1 if failed or len(outputs) != len(installables) else 0
+    return 1 if failed or len(derivations) != len(installables) else 0
 
 
 def main() -> int:
@@ -174,7 +210,12 @@ def main() -> int:
         prog="ci", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("jobs", help="print every job of every system as JSON")
+    jobs_parser = commands.add_parser("jobs", help="print every job of every system as JSON")
+    jobs_parser.add_argument(
+        "--uncached-only",
+        action="store_true",
+        help="only the jobs with a derivation that no binary cache holds or that fails to evaluate",
+    )
     build_parser = commands.add_parser("build", help="build one job's derivations that no binary cache holds")
     build_parser.add_argument("system")
     build_parser.add_argument("job")
@@ -190,7 +231,7 @@ def main() -> int:
     prebuild_parser.add_argument("system")
     args = parser.parse_args()
     if args.command == "jobs":
-        print(json.dumps(jobs()))
+        print(json.dumps(jobs(args.uncached_only)))
         return 0
     if args.command == "prebuild":
         return prebuild(args.system)
