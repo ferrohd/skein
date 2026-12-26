@@ -3,10 +3,11 @@
 # Experiments (08 §4): VM tests that are no checks, too long for `nix flake check`, as
 # `legacyPackages.<system>.experiments`. No job builds them; CI evaluates them (ci.nix,
 # `flake-outputs`), so a change that breaks one fails CI. Run one by its driver, which keeps its
-# output whatever the result, in a fresh TMPDIR: the driver passes files out through
-# $TMPDIR/shared-xchg and keeps it between runs, so a run in a used TMPDIR nests its output in an
-# earlier run's, which then reads as its own (#563):
-#   nix build .#experiments.sim-reboot.driver -o sim-reboot && TMPDIR=$(mktemp -d) sim-reboot/bin/nixos-test-driver -o DIR
+# output whatever the result, in a fresh XDG_RUNTIME_DIR: the driver passes files out through
+# $XDG_RUNTIME_DIR/shared-xchg ($TMPDIR/shared-xchg only where XDG_RUNTIME_DIR is unset) and keeps
+# it between runs, so a later run nests its output in an earlier run's, which then reads as its
+# own (#563):
+#   nix build .#experiments.sim-reboot.driver -o sim-reboot && XDG_RUNTIME_DIR=$(mktemp -d) sim-reboot/bin/nixos-test-driver -o DIR
 # or with other arguments, e.g. one cycle:
 #   nix build --impure -o sim-reboot --expr '((builtins.getFlake (toString ./.)).legacyPackages.x86_64-linux.experiments.sim-reboot.override { cycles = [ "lost-close" ]; }).driver'
 { self, lib, ... }:
