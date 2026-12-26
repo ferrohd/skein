@@ -169,7 +169,8 @@ const _: () = {
 
 /// Where the IPv4 UDP datagram an Ethernet frame carries goes, as far as the frame's first bytes
 /// `frame` show it: past an 802.1Q tag if there is one, and as soon as UDP's ports are there, so
-/// the rest of its header need not be.
+/// the rest of its header need not be. An IPv4 header shorter than [`IPV4_HEADER`] has no UDP
+/// header after it, as for [`udp_datagram`].
 #[must_use]
 pub(crate) fn udp_destination(frame: &[u8]) -> Option<SocketAddrV4> {
     let (ethernet, rest) = Ethernet::ref_from_prefix(frame).ok()?;
@@ -184,10 +185,11 @@ pub(crate) fn udp_destination(frame: &[u8]) -> Option<SocketAddrV4> {
         return None;
     }
     let (ip, _) = Ipv4::ref_from_prefix(rest).ok()?;
-    if ip.version() != IPVERSION || ip.protocol != IPPROTO_UDP {
+    let header = ip.header_len();
+    if ip.version() != IPVERSION || header < IPV4_HEADER || ip.protocol != IPPROTO_UDP {
         return None;
     }
-    let (ports, _) = UdpPorts::ref_from_prefix(rest.get(ip.header_len()..)?).ok()?;
+    let (ports, _) = UdpPorts::ref_from_prefix(rest.get(header..)?).ok()?;
     Some(SocketAddrV4::new(
         Ipv4Addr::from(ip.destination),
         ports.destination.get(),
