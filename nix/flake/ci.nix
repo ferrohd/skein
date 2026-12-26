@@ -1,14 +1,16 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# CI jobs (12 §3, ADR-106): per system, every package and every check, grouped into the jobs of
-# `legacyPackages.<system>.ci.jobs`. ci.yml runs each job on a runner of its own and builds only
-# what no binary cache holds (`nix run .#ci`, tools/ci.py), so a new check or package runs without
-# editing the workflow.
-# - A check that needs KVM (a NixOS VM test) is a job of its own: VM tests share no runner's CPUs.
-# - `jobName` gives the Rust checks two jobs and the eval and assertion tests one; every other
-#   check joins the job `checks`.
-# - aarch64-linux builds the packages and the checks whose result can differ by architecture: its
-#   runners have no KVM (actions/runner-images#14062), and x86_64-linux builds the
+# CI jobs (12 §3, ADR-106, ADR-162): per system, every package and every check, grouped into the
+# jobs of `legacyPackages.<system>.ci.jobs`. ci.yml runs each job on a runner of its own and builds
+# only what no binary cache holds (`nix run .#ci`, tools/ci.py), so a new check or package runs
+# without editing the workflow.
+# - A check that needs KVM (a NixOS VM test) is a job of its own unless `jobOf` puts it into a
+#   group, whose KVM checks (`ci.kvm`) tools/ci.py builds one at a time: VM tests share no
+#   runner's CPUs.
+# - On x86_64-linux, `jobOf` gives the Rust checks one job, and `jobName` the eval and assertion
+#   tests another; every other check and the packages join the job `checks`.
+# - aarch64-linux builds the packages and the checks whose result can differ by architecture, in
+#   one job: its runners have no KVM (actions/runner-images#14062), and x86_64-linux builds the
 #   `archIndependent` checks once.
 # - `ci.installables` names each job's derivations by the flake attributes they come from, which
 #   plan evaluates once and hands to the runners: their dry runs evaluate each check alone, not the
@@ -40,17 +42,32 @@ in
         || (check.config.requiredFeatures.kvm or false);
 
       primary = system == "x86_64-linux";
-      # The Rust tests compile and run code, the lints and docs only read it: each job shares a
-      # dependency build. The eval and assertion tests (`eval-*` and these) evaluate NixOS systems:
-      # two thirds of the other checks' evaluation on a runner (CI run 50908050680, 2026-12-21).
-      jobOf = {
-        cargo-nextest = "rust-tests";
-        cargo-doctest = "rust-tests";
-        cargo-doctest-codes = "rust-tests";
-        cargo-clippy = "rust-lints";
-        cargo-doc = "rust-lints";
-        regulatory-checks = "eval-tests";
-      };
+      # The Rust checks share the toolchain and the development dependency build, and cargo-deny and
+      # treefmt need the toolchain: rust-tests and rust-lints each downloaded the dependency build
+      # (730 MiB), and checks the toolchain (1.3–1.7 GiB; ADR-162). The VM tests that do not depend
+      # on the crates were cached in 153–164 of 165 PR runs (ADR-162): one runner instead of five.
+      # The eval and assertion tests (`eval-*` and these) evaluate NixOS systems: two thirds of the
+      # other checks' evaluation on a runner (CI run 50908050680, 2026-12-21).
+      jobOf =
+        lib.genAttrs [
+          "cargo-nextest"
+          "cargo-doctest"
+          "cargo-doctest-codes"
+          "cargo-clippy"
+          "cargo-doc"
+          "cargo-deny"
+          "treefmt"
+        ] (_: "rust")
+        // lib.genAttrs [
+          "vm-smoke"
+          "vm-kernel"
+          "vm-batman"
+          "vm-wpa-supplicant"
+          "vm-simhost"
+        ] (_: "vm-platform")
+        // {
+          regulatory-checks = "eval-tests";
+        };
       # The same result on every architecture: formatting, lints, docs, licences, repository rules,
       # and the dev shell (nobody develops on aarch64 yet).
       archIndependent = [
@@ -74,10 +91,14 @@ in
       isPackage = name: lib.elem name packageChecks && config.packages ? ${name};
       jobName =
         name: check:
-        if needsKvm check then
-          name
-        else
-          jobOf.${name} or (if lib.hasPrefix "eval-" name then "eval-tests" else "checks");
+        jobOf.${name} or (
+          if needsKvm check then
+            name
+          else if lib.hasPrefix "eval-" name then
+            "eval-tests"
+          else
+            "checks"
+        );
 
       # The outputs no job builds but `nix flake check` evaluates, and the experiments, which nothing
       # else does (experiments.nix): evaluating this check evaluates them, so an error in one fails
@@ -96,35 +117,43 @@ in
       );
 
       checks = lib.filterAttrs (name: check: builtHere name check && !isPackage name) config.checks;
+      # A job holds checks and packages by name: a check named like a package, and not one of
+      # `packageChecks`, would hide one of them.
+      clashes = lib.attrNames (lib.intersectAttrs config.packages checks);
       grouped = lib.mapAttrs (_: lib.listToAttrs) (
         lib.groupBy (check: jobName check.name check.value) (lib.attrsToList checks)
       );
-      # flake-outputs joins `checks` by name: grouping looks at a check's value, which for this one is
-      # the evaluation of every output it names, in every process that evaluates a job.
-      jobs = grouped // {
-        inherit (config) packages;
-        checks = grouped.checks or { } // lib.optionalAttrs primary { inherit flake-outputs; };
-      };
+      # The packages join `checks`, whose sim-node-closure built skein-static-mesh again on a runner
+      # of its own (#581). flake-outputs joins it by name: grouping looks at a check's value,
+      # which for this one is the evaluation of every output it names.
+      jobs =
+        assert lib.assertMsg (clashes == [ ]) "ci.nix: checks named like a package: ${toString clashes}";
+        if primary then
+          grouped
+          // {
+            checks = grouped.checks or { } // config.packages // { inherit flake-outputs; };
+          }
+        else
+          { aarch64 = checks // config.packages; };
       # Each job's derivations as the flake attributes they come from. A dry run of
       # `ci.jobs.<job>.<name>` evaluated the grouping too, every VM test and the packages' outPaths
       # included: rust-version's took 1.1 s instead of 0.2 s (local, 2026-12-26).
-      installables = lib.mapAttrs (
-        job:
-        lib.mapAttrs (
-          name: _:
-          if job == "packages" then
-            "packages.${system}.${name}"
-          else if name == "flake-outputs" then
-            "legacyPackages.${system}.ci.flake-outputs"
-          else
-            "checks.${system}.${name}"
-        )
-      ) jobs;
+      attribute =
+        name:
+        if config.packages ? ${name} then
+          "packages.${system}.${name}"
+        else if name == "flake-outputs" then
+          "legacyPackages.${system}.ci.flake-outputs"
+        else
+          "checks.${system}.${name}";
+      installables = lib.mapAttrs (_: lib.mapAttrs (name: _: attribute name)) jobs;
     in
     {
       legacyPackages.ci = {
         jobs = lib.mapAttrs (_: lib.recurseIntoAttrs) jobs;
         inherit installables flake-outputs;
+        # The KVM checks, which tools/ci.py builds one at a time where a job holds several.
+        kvm = lib.attrNames (lib.filterAttrs (_: needsKvm) checks);
         # The slowest evaluations, which a job starts first (CI run 51925018944: regulatory-checks
         # 45 s, eval-pending 38 s, flake-outputs 34 s, eval-profiles-readonly 23 s, eval-options 19 s).
         slowFirst = [

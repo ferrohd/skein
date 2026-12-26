@@ -1,14 +1,15 @@
-# PR/push CI (docs/plan/12-execution.md §3, ADR-106). The jobs come from the flake
+# PR/push CI (docs/plan/12-execution.md §3, ADR-106, ADR-162). The jobs come from the flake
 # (legacyPackages.<system>.ci.jobs, nix/flake/ci.nix), so a new check or package runs without
 # editing this file:
-# - plan lists every job of every system with its derivations (`nix run .#ci -- jobs`, tools/ci.py);
+# - plan checks a pull request's DCO sign-off, then lists every job of every system with its
+#   derivations (`nix run .#ci -- jobs`, tools/ci.py);
 # - build runs each job on a runner of its own system (`nix run .#ci -- build <system> <job>`): it
 #   evaluates the job's derivations and builds only what no binary cache holds, so a job whose
-#   derivations are all cached ends after its evaluation, without downloading them;
+#   derivations are all cached ends after its evaluation, without downloading them; a job's VM
+#   tests run one at a time;
 # - gate passes when every other job passed or was skipped, so a ruleset needs to require only it.
 # cargo-deny advisories run when a pull request changes Cargo.lock or deny.toml, on every push to main
-# and nightly, so a new advisory against an unchanged Cargo.lock is still reported. DCO sign-off on
-# pull requests.
+# and nightly, so a new advisory against an unchanged Cargo.lock is still reported.
 name: ci
 
 on:
@@ -39,8 +40,25 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A pull request's merge commit and its first parent, the base branch.
-          fetch-depth: 2
+          # A pull request's every commit, for the DCO check, and its merge commit's first parent,
+          # the base branch, for the advisories; other events need only the commit.
+          fetch-depth: ${{ github.event_name != 'pull_request' && 1 || 0 }}
+      # First, so a missing sign-off fails plan before it starts any job: the commits must be
+      # rewritten, which starts a new run.
+      - name: Every commit carries Signed-off-by
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          missing=0
+          for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
+            if ! git log -1 --format=%B "$c" | grep -q '^Signed-off-by: '; then
+              echo "::error::commit $c has no Signed-off-by line (use git commit -s)"
+              missing=1
+            fi
+          done
+          exit $missing
       - uses: cachix/install-nix-action@v32
       - name: List the jobs
         id: jobs
@@ -92,9 +110,11 @@ jobs:
         env:
           SYSTEM: ${{ matrix.system }}
           JOB: ${{ matrix.job }}
-          # The job's derivations as plan listed them, so this runner does not evaluate the grouping.
+          # The job's derivations and those that need KVM as plan listed them, so this runner does
+          # not evaluate the grouping.
           INSTALLABLES: ${{ toJSON(matrix.installables) }}
-        run: nix run .#ci -- build "$SYSTEM" "$JOB" --installables "$INSTALLABLES"
+          KVM: ${{ toJSON(matrix.kvm) }}
+        run: nix run .#ci -- build "$SYSTEM" "$JOB" --installables "$INSTALLABLES" --kvm "$KVM"
 
   advisories:
     name: cargo-deny advisories
@@ -113,33 +133,10 @@ jobs:
       - name: cargo deny check advisories
         run: nix develop -c cargo deny check advisories
 
-  dco:
-    name: DCO sign-off
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Every commit carries Signed-off-by
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          missing=0
-          for c in $(git rev-list --no-merges "$BASE..$HEAD"); do
-            if ! git log -1 --format=%B "$c" | grep -q '^Signed-off-by: '; then
-              echo "::error::commit $c has no Signed-off-by line (use git commit -s)"
-              missing=1
-            fi
-          done
-          exit $missing
-
   gate:
     name: gate
     if: ${{ always() && github.event_name != 'schedule' }}
-    needs: [plan, build, advisories, dco]
+    needs: [plan, build, advisories]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
