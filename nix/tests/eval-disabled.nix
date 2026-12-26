@@ -8,10 +8,12 @@
   pkgs,
   nixosSystem,
   skeinModule,
+  flakeNixpkgs,
 }:
 let
   # A minimal system that boots a kernel (not a container), so the kernel modules would show.
   base = {
+    imports = [ flakeNixpkgs ];
     nixpkgs.hostPlatform = "x86_64-linux";
     boot.loader.grub.enable = false;
     fileSystems."/" = {

@@ -1,11 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# NixOS modules and hosts (07 §3). Each host sets its own `nixpkgs.hostPlatform` (ADR-085).
+# NixOS modules and hosts (07 §3). Each host sets its own `nixpkgs.hostPlatform` (ADR-085), and
+# `flakeNixpkgs` gives it the flake's nixpkgs for that platform.
 {
   self,
   inputs,
   lib,
   skeinRustInputs,
+  flakeNixpkgs,
   ...
 }:
 {
@@ -29,12 +31,14 @@
         modules = [
           self.nixosModules.skein
           ../../hosts/sim-node
+          flakeNixpkgs
         ];
       };
       simhost = inputs.nixpkgs.lib.nixosSystem {
         modules = [
           self.nixosModules.simhost
           ../../hosts/simhost
+          flakeNixpkgs
           # skein-sim and the system its node containers boot (ADR-098): the module cannot build
           # either, so the flake passes them. The flake's revision is each run's provenance
           # (ADR-135), which `nixos-version --json` gives skein-sim; a dirty tree's ends in `-dirty`.

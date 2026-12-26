@@ -11,10 +11,12 @@
   skeinModule,
   simNode,
   referenceNode,
+  flakeNixpkgs,
 }:
 let
   # A minimal system that boots (not a container), for the cases that are not sim nodes.
   base = {
+    imports = [ flakeNixpkgs ];
     nixpkgs.hostPlatform = "x86_64-linux";
     boot.loader.grub.enable = false;
     fileSystems."/" = {
