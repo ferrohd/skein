@@ -53,6 +53,7 @@ no secrets in the Nix store · keep PRs small · run `nix flake check` locally b
 | Phase | GitHub milestone | Content | Exit criteria |
 |---|---|---|---|
 | S0 | `M0 Bootstrap` | repo, AGENTS.md, flake, CI, workspace | CI green on PRs; issues/milestones generated |
+| S0b | `M0b CI throughput` | fewer runner-minutes and jobs per CI run, cheaper evaluation, the simulator's inputs built once (ADR-162) | a PR run fits under the 20-job cap; a cached push runs only plan and gate; runner-minutes per Rust PR run ≤ 35 |
 | S1 | `M1a Platform & profiles` | `skein.*` modules, etsi profile + assertions, config schema, packages (kernel, batman, wpa_supplicant, wmediumd) | T8 + T28 (eval/unit) pass; packages build |
 | S2 | `M1b Simulator` | simhost, hwsim nodes, static mesh, skein-sim (scenarios, mobility, propagation, events, traffic, airtime, reports) | `mesh-3` VM test; 20-node nightly; 50 nodes locally |
 | S3 | `M1c Networking core` | skein-radiod (nl80211, wpa_supplicant, regdomain/DFS, batman, bridge, nft, DSCP/tc, dnsmasq, anycast, chrony) | T4, T13, T22, T24 (radiod part), T25, T28 in sim/VM |
@@ -67,6 +68,8 @@ no secrets in the Nix store · keep PRs small · run `nix flake check` locally b
 | H1–H10 | roadmap milestones MR, G1, M2–M6 | hardware phases (outline §6) | per `09-roadmap.md` |
 
 Dependency chain (strict, one agent): S0 → S1 → S2 → S3 → S4 → S5 → S6 → S7 → S8 → S9 → A1 → … → A7 → S10 → H*.
+Owner decision 2026-12-26: `M0b CI throughput` (S0.13–S0.28) is taken up now, before S2's remaining tasks, because
+every task after it pays for CI.
 Owner decisions: the hand-over package (S10) is produced **after the apps phase**; if the hardware collaborator
 arrives earlier, **all A-phases are finished first**, then S10, then H1.
 
@@ -124,6 +127,30 @@ Columns: **ID · Title · Depends · Acceptance** (short; full text goes into th
 | S0.10 | Pin batman-adv release (latest at bootstrap) + kernel policy note in flake (ADR-062) | S0.04 | `nix build .#batman-adv` builds against `linuxPackages_latest` |
 | S0.11 | Docs housekeeping: `docs/adr/` template + index; update `08` §1 with the CI scale policy (§4) | S0.02 | docs build/links checked (lychee or similar in CI) |
 | S0.12 | Re-run the backlog script (idempotent; picks up plan edits made during M0); close M0 | S0.03–S0.11 | all S/A issues exist with labels/milestones; re-run creates nothing |
+
+### S0b — CI throughput (`M0b`)
+From the CI analysis of 2026-12-26 (281 runs of `ci.yml`): 71% of a pull request's wall time is spent queued for one
+of the 20 concurrent jobs; a run asks for 27 jobs and about 53 runner-minutes, and each sim VM job compiles
+`skein-sim` itself. Taken up before S2's remaining tasks (§2).
+
+| ID | Title | Dep | Acceptance |
+|---|---|---|---|
+| S0.13 | Release dependency build runs the binaries' own `cargo build -p` commands: no `check --all-targets`, no `test --no-run`, no dependency compiled again by a binary | — | the `Compiling` lines of skeinctl, skein-sim and skein-static-mesh name only workspace crates; the release dependency build ≥ 40% shorter; `node-rust-packages` green |
+| S0.14 | The reference node, sim-node, simhost and the eval tests' own systems on the flake's nixpkgs (`nixpkgs.pkgs`): one instance instead of one per evaluation | — | drvPaths of every check and host unchanged except `eval-disabled`'s report and simhost's manual; the eval tests' evaluation about halved (`NIX_SHOW_STATS`) |
+| S0.15 | VM test defaults: no DHCP, no documentation, no VLAN (`nix/tests/vm/defaults.nix`, runNixOSTest's `defaults`) | — | every VM test green 3× locally; `multi-user.target` about 6 s earlier |
+| S0.16 | `tools/ci.py`: dry runs of the checks themselves, slowest first, built by drvPath, each job's installables from `plan` | — | lower per-derivation evaluation times in the job summaries; a local build on a dirty tree evaluates once; `ruff` clean |
+| S0.17 | The binaries' source without test-only files, snapshots, proptest regressions and the checks' configuration | S0.13 | the binaries' and sim-node's drvPaths unchanged when a `tests.rs`, a `.snap` or `clippy.toml` changes; `nix flake check` green |
+| S0.18 | Development dependency build: `check` instead of `build`, which `cargo doc` reuses | S0.17 | the logs of the five Rust checks compile only workspace crates |
+| S0.19 | Experiments evaluated for x86_64 only | — | `flake-outputs` evaluates no aarch64 VM test; `nix flake check` green |
+| S0.20 | Narrower sources: `rust-fixtures` (its fixture files), `header-numbers` (`*.rs`), `cargo-deny` (manifests) | — | a docs-only change leaves their drvPaths unchanged; the checks green |
+| S0.21 | ADR-162: fewer CI jobs per run, the simulator's inputs built once, runs sized to the change; amends ADR-106 | — | ADR merged; 12 §3, ADR-106's marker and the ADR index updated |
+| S0.22 | CI job groups: `vm-platform` (one test at a time), `rust`, `checks` with the packages, one aarch64 job, DCO in `plan` (ADR-162) | S0.16, S0.21 | `nix run .#ci -- jobs` lists 16 build jobs; a fully uncached run passes; median runner-minutes per PR run −4 or more |
+| S0.23 | `plan` builds skein-sim and the sim-node system before the matrix (ADR-162) | S0.22 | no VM job compiles skein-sim; runner-minutes per Rust PR run −8 or more; median critical path ≤ +30 s |
+| S0.24 | Pushes to `main` run only the jobs with an uncached derivation (ADR-162) | S0.23 | a typical push runs `plan` and `gate` only; a push with uncached work builds it |
+| S0.25 | Docs-only pull requests run only `checks` (ADR-162) | S0.24 | a docs-only pull request runs plan, checks and gate; a `.nix` or `.rs` change runs every job |
+| S0.26 | A Rust toolchain for crane and treefmt without rust-src and rust-analyzer, the same release (ADR-074) | S0.18 | ≥ 100 MiB less download per Rust job, or closed with the numbers |
+| S0.27 | The advisories job without the full dev shell | S0.22 | the advisories job green without realising the dev shell, or closed with the numbers |
+| S0.28 | Local loop: `rustdoc-codes` in the dev shell, the clippy hook's arguments as AGENTS.md's | — | switching between the hook and the AGENTS.md command re-checks nothing; the doc-codes run rebuilds no proc macro |
 
 ### S1 — Platform modules, profiles, packages (`M1a`)
 | ID | Title | Dep | Acceptance |
@@ -382,7 +409,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | A6.01 | (optional, owner-triggered) Phones in the sim: host USB-C Ethernet adapter bridged into a sim node's EUD namespace; ATAK/iTAK smoke test | A5.01 | manual checklist |
 | A7.01 | Sim acceptance: AT-v1 software steps runnable in sim (PLI, GeoChat, PTT incl. Mumble, video auto entry, failover, gateway, update/rollback in VM); tag `v0.2.0-simapps` | A5.01 | report + owner sign-off |
 
-Totals: S0 12 · S1 23 · S2 72 · S3 32 · S4 11 · S5 6 · S6 10 · S7 10 · S8 10 · S9 6 · S10 4 · A 28 = **224 issues** (S1.04, S1.20, S2.05, S2.06, S2.09 and S2.12 split into a/b, S2.02 and S2.10 into a/b/c, S2.13 into a/b/c/d; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S2.21 from ADR-109; S3.01b from ADR-086; S2.22–S2.28, S3.06b–S3.13c, S6.02b–S6.07, S9.02b and A1.03b–A1.03e from the 2026-12 network review; S2.29–S2.61 from the 2026-12 Rust review)
+Totals: S0 12 · S0b 16 · S1 23 · S2 72 · S3 32 · S4 11 · S5 6 · S6 10 · S7 10 · S8 10 · S9 6 · S10 4 · A 28 = **240 issues** (S1.04, S1.20, S2.05, S2.06, S2.09 and S2.12 split into a/b, S2.02 and S2.10 into a/b/c, S2.13 into a/b/c/d; S1.14–S1.21 from ADR-085; S2.18/S2.19 from ADR-087; S2.20 from ADR-088; S2.21 from ADR-109; S3.01b from ADR-086; S2.22–S2.28, S3.06b–S3.13c, S6.02b–S6.07, S9.02b and A1.03b–A1.03e from the 2026-12 network review; S2.29–S2.61 from the 2026-12 Rust review; S0.13–S0.28 from the 2026-12 CI analysis)
 (agents may split larger ones; expect ~150–200 after splitting).
 
 ---
