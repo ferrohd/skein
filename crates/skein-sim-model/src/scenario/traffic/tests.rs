@@ -11,7 +11,7 @@ use strum::VariantArray;
 use super::check::{Gateways, check_traffic, window};
 use super::*;
 use crate::scenario::events::check::Capabilities;
-use crate::scenario::raw::traffic::RawTraffic;
+use crate::scenario::raw::traffic::{Destination, RawTraffic};
 use crate::scenario::tests::{errors_by_table, parse, with_tables};
 use crate::scenario::values::{DATAGRAM_HEADER_BYTES, Transport};
 use crate::testing::static_node;
@@ -580,6 +580,37 @@ fn internet_traffic_needs_a_gateway_in_the_scenario_or_its_settings() {
             };
             assert_eq!(errors_by_table(&text, &lines), expected, "{case}:\n{text}");
         }
+    }
+}
+
+#[test]
+fn a_session_goes_to_a_node_or_the_internet_and_an_error_names_both() {
+    #[derive(serde::Deserialize)]
+    struct Table {
+        to: Destination,
+    }
+    let expecting = "expected a node ID, or \"internet\"";
+    for (value, expected) in [
+        ("4", Ok(Destination::Node(node_id(4)))),
+        ("\"internet\"", Ok(Destination::Internet)),
+        ("0", Err(format!("invalid value: integer `0`, {expecting}"))),
+        (
+            "255",
+            Err(format!("invalid value: integer `255`, {expecting}")),
+        ),
+        (
+            "\"intranet\"",
+            Err(format!("invalid value: string \"intranet\", {expecting}")),
+        ),
+        (
+            "true",
+            Err(format!("invalid type: boolean `true`, {expecting}")),
+        ),
+    ] {
+        let read = toml::from_str::<Table>(&format!("to = {value}"))
+            .map(|table| table.to)
+            .map_err(|e| e.message().to_owned());
+        assert_eq!(read, expected, "to = {value}");
     }
 }
 

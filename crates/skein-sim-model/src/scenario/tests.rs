@@ -585,6 +585,37 @@ fn the_groups_that_take_the_rest_share_it_evenly_earlier_ones_first() {
 }
 
 #[test]
+fn a_group_count_is_a_node_count_or_the_rest_and_an_error_names_both() {
+    #[derive(serde::Deserialize)]
+    struct Group {
+        count: GroupCount,
+    }
+    let expecting = "expected 1–254 nodes, or \"rest\"";
+    for (value, expected) in [
+        ("3", Ok(GroupCount::Exactly(node_count(3)))),
+        ("\"rest\"", Ok(GroupCount::Rest)),
+        ("0", Err(format!("invalid value: integer `0`, {expecting}"))),
+        (
+            "255",
+            Err(format!("invalid value: integer `255`, {expecting}")),
+        ),
+        (
+            "\"all\"",
+            Err(format!("invalid value: string \"all\", {expecting}")),
+        ),
+        (
+            "1.5",
+            Err(format!("invalid type: floating point `1.5`, {expecting}")),
+        ),
+    ] {
+        let read = toml::from_str::<Group>(&format!("count = {value}"))
+            .map(|group| group.count)
+            .map_err(|e| e.message().to_owned());
+        assert_eq!(read, expected, "count = {value}");
+    }
+}
+
+#[test]
 fn a_size_that_does_not_fit_is_refused() {
     let fixed = parse(&format!("{HEAD}{}", static_node(1, 0.0))).expect("valid");
     let grouped = parse(&format!(

@@ -22,7 +22,7 @@ use std::time::Duration;
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::regulatory::{Band, Khz};
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::ids::Link;
 use crate::scenario::{EventKind, FlowName};
@@ -43,14 +43,22 @@ pub struct Datagram {
 }
 
 /// What happened to a datagram.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(DatagramEventKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`DatagramEvent`]. The text form is the `event` column's."
+)]
 pub enum DatagramEvent {
-    /// The sender's kernel took it, for `to`.
+    /// The sender's kernel took it.
+    #[strum_discriminants(strum(to_string = "sent"))]
     Sent {
         /// Whom it is for.
         to: Destination,
     },
     /// A receiver got it.
+    #[strum_discriminants(strum(to_string = "received"))]
     Received {
         /// The receiver's node.
         by: NodeId,
@@ -62,11 +70,8 @@ pub enum DatagramEvent {
 impl DatagramEvent {
     /// Its kind, which the `event` column names.
     #[must_use]
-    pub const fn kind(self) -> DatagramEventKind {
-        match self {
-            Self::Sent { .. } => DatagramEventKind::Sent,
-            Self::Received { .. } => DatagramEventKind::Received,
-        }
+    pub fn kind(self) -> DatagramEventKind {
+        self.into()
     }
 
     /// The node in the `receiver` column: the one it is for or the one that got it, or none for a
@@ -92,18 +97,6 @@ pub enum Destination {
     Node(NodeId),
     /// A multicast group: every receiver of the flow (ADR-121).
     Group,
-}
-
-/// The kind of a [`DatagramEvent`]. The text form is the `event` column's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub enum DatagramEventKind {
-    /// [`DatagramEvent::Sent`].
-    #[strum(to_string = "sent")]
-    Sent,
-    /// [`DatagramEvent::Received`].
-    #[strum(to_string = "received")]
-    Received,
 }
 
 impl TextForm for DatagramEventKind {

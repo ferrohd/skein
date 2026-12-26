@@ -373,6 +373,28 @@ fn throughput_counts_each_whole_second_of_the_flows_window_even_an_empty_one() {
 }
 
 #[test]
+fn a_count_above_2_to_the_32_converts_exactly() {
+    for (n, expected) in [
+        (u64::from(u32::MAX), 4_294_967_295.0),
+        (1 << 32, 4_294_967_296.0),
+        (5 << 30, 5_368_709_120.0),
+        (1 << 53, 9_007_199_254_740_992.0),
+    ] {
+        assert_eq!(count_f64(n), expected, "{n}");
+    }
+    // A second of 5 GiB at the TCP bulk's receiver: 42 949.67296 Mbit/s, where a count capped at
+    // 2³² − 1 bytes gave 34 359.73836.
+    let run =
+        run(&["metric = \"throughput_mbps\"\nflow = \"s\"\nthresholds = [\"max > 34359.73836\"]"]);
+    let five_gib = StreamSecond {
+        t: Duration::from_secs(11),
+        bytes: 5 << 30,
+    };
+    let measured = measured(vec![("s", FlowRecords::Stream(vec![five_gib]))]);
+    assert_eq!(verdicts(&run, &measured), [(1, vec![pass(42_949.672_96)])]);
+}
+
+#[test]
 fn a_session_metric_takes_each_session_started_in_the_window_that_got_there() {
     let run = run(&[
         "metric = \"completed\"\nflow = \"t\"\nthresholds = [\"rate == 0.5\", \"count == 4\"]",
