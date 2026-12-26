@@ -7,6 +7,8 @@
 //! comparisons need no tolerance.
 
 use std::fmt;
+use std::num::NonZeroU8;
+use std::ops::RangeInclusive;
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -158,54 +160,127 @@ fn span(a: Khz, b: Khz) -> FreqRange {
     )
 }
 
-crate::ranged! {
-    /// A 2.4 GHz channel number, 1–13.
-    pub struct Channel24(u8): 1..=13, display "{}";
-    /// The channel number.
-    pub const fn number;
-    TryFrom<u64, Error = ChannelError> = |value| ChannelError {
-        band: "2.4 GHz",
-        value,
-        min: 1,
-        max: 13,
-    };
-}
+/// A 2.4 GHz channel number, 1–13.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "u64")]
+pub struct Channel24(NonZeroU8);
 
 impl Channel24 {
+    /// The 2.4 GHz channel numbers, 1–13, as the Nix profile types allow
+    /// (`nix/lib/profile-types.nix`).
+    pub const RANGE: RangeInclusive<u8> = 1..=13;
+
+    /// The value `n`, if it is in range.
+    #[must_use]
+    pub const fn new(n: u8) -> Option<Self> {
+        match NonZeroU8::new(n) {
+            Some(number) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => {
+                Some(Self(number))
+            }
+            _ => None,
+        }
+    }
+
+    /// The channel number.
+    #[must_use]
+    pub const fn number(self) -> u8 {
+        self.0.get()
+    }
+
     /// Centre frequency: 2407 + 5n MHz.
     #[must_use]
     pub const fn centre(self) -> Khz {
-        centre(BASE_24, self.0)
+        centre(BASE_24, self.number())
     }
 
     /// The HE40 block of this primary channel and the channel 4 above (05 §2.1, HT40+).
     #[must_use]
     pub fn he40_block(self) -> FreqRange {
         span(
-            centre(BASE_24, self.0),
-            centre(BASE_24, self.0.saturating_add(4)),
+            centre(BASE_24, self.number()),
+            centre(BASE_24, self.number().saturating_add(4)),
         )
     }
 }
 
-crate::ranged! {
-    /// A 5 GHz channel number, 1–200.
-    pub struct Channel5(u8): 1..=200, display "{}";
-    /// The channel number.
-    pub const fn number;
-    TryFrom<u64, Error = ChannelError> = |value| ChannelError {
-        band: "5 GHz",
-        value,
-        min: 1,
-        max: 200,
-    };
+impl TryFrom<u64> for Channel24 {
+    type Error = ChannelError;
+
+    fn try_from(value: u64) -> Result<Self, Self::Error> {
+        u8::try_from(value)
+            .ok()
+            .filter(|n| Self::RANGE.contains(n))
+            .and_then(NonZeroU8::new)
+            .map(Self)
+            .ok_or(ChannelError {
+                band: "2.4 GHz",
+                value,
+                min: *Self::RANGE.start(),
+                max: *Self::RANGE.end(),
+            })
+    }
 }
 
+impl fmt::Display for Channel24 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// A 5 GHz channel number, 1–200.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "u64")]
+pub struct Channel5(NonZeroU8);
+
 impl Channel5 {
+    /// The 5 GHz channel numbers, 1–200, as the Nix profile types allow (ADR-076 item 8).
+    pub const RANGE: RangeInclusive<u8> = 1..=200;
+
+    /// The value `n`, if it is in range.
+    #[must_use]
+    pub const fn new(n: u8) -> Option<Self> {
+        match NonZeroU8::new(n) {
+            Some(number) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => {
+                Some(Self(number))
+            }
+            _ => None,
+        }
+    }
+
+    /// The channel number.
+    #[must_use]
+    pub const fn number(self) -> u8 {
+        self.0.get()
+    }
+
     /// Centre frequency: 5000 + 5n MHz.
     #[must_use]
     pub const fn centre(self) -> Khz {
-        centre(BASE_5, self.0)
+        centre(BASE_5, self.number())
+    }
+}
+
+impl TryFrom<u64> for Channel5 {
+    type Error = ChannelError;
+
+    fn try_from(value: u64) -> Result<Self, Self::Error> {
+        u8::try_from(value)
+            .ok()
+            .filter(|n| Self::RANGE.contains(n))
+            .and_then(NonZeroU8::new)
+            .map(Self)
+            .ok_or(ChannelError {
+                band: "5 GHz",
+                value,
+                min: *Self::RANGE.start(),
+                max: *Self::RANGE.end(),
+            })
+    }
+}
+
+impl fmt::Display for Channel5 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
     }
 }
 
@@ -233,10 +308,10 @@ impl TryFrom<[Channel5; 2]> for Pair40 {
 
     fn try_from(pair: [Channel5; 2]) -> Result<Self, Self::Error> {
         let [primary, secondary] = pair;
-        if primary.0.checked_add(4) == Some(secondary.0) && is_on_raster_40(primary.0) {
+        if primary.0.checked_add(4) == Some(secondary.0) && is_on_raster_40(primary.number()) {
             Ok(Self { primary })
         } else {
-            Err(PairError(primary.0, secondary.0))
+            Err(PairError(primary.number(), secondary.number()))
         }
     }
 }
@@ -310,6 +385,49 @@ mod tests {
         assert!(Channel5::try_from(0).is_err());
         assert!(Channel5::try_from(201).is_err());
         assert!(Channel5::try_from(u64::MAX).is_err());
+    }
+
+    /// `new` checks the range in a `const fn`, `TryFrom` with `contains`: both take the same
+    /// bytes, the Nix types' channel numbers.
+    #[test]
+    fn a_byte_is_a_channel_through_new_and_try_from_exactly_when_the_nix_types_allow_it() {
+        for n in 0..=u8::MAX {
+            let wide = u64::from(n);
+            assert_eq!(
+                Channel24::new(n).map(Channel24::number),
+                (1..=13).contains(&n).then_some(n),
+                "{n}"
+            );
+            assert_eq!(Channel24::try_from(wide).ok(), Channel24::new(n), "{n}");
+            assert_eq!(
+                Channel5::new(n).map(Channel5::number),
+                (1..=200).contains(&n).then_some(n),
+                "{n}"
+            );
+            assert_eq!(Channel5::try_from(wide).ok(), Channel5::new(n), "{n}");
+        }
+    }
+
+    #[rstest]
+    #[case::below_2_4_ghz(Channel24::try_from(0).map(|_| ()), "2.4 GHz channel 0 is outside 1–13")]
+    #[case::above_2_4_ghz(Channel24::try_from(14).map(|_| ()), "2.4 GHz channel 14 is outside 1–13")]
+    #[case::below_5_ghz(Channel5::try_from(0).map(|_| ()), "5 GHz channel 0 is outside 1–200")]
+    #[case::above_5_ghz(Channel5::try_from(201).map(|_| ()), "5 GHz channel 201 is outside 1–200")]
+    #[case::the_largest_u64(
+        Channel5::try_from(u64::MAX).map(|_| ()),
+        "5 GHz channel 18446744073709551615 is outside 1–200"
+    )]
+    fn a_channel_out_of_range_names_its_band_and_range(
+        #[case] result: Result<(), ChannelError>,
+        #[case] text: &str,
+    ) {
+        assert_eq!(result.map_err(|e| e.to_string()), Err(text.to_owned()));
+    }
+
+    #[test]
+    fn an_absent_channel_takes_no_more_room_than_one() {
+        assert_eq!(size_of::<Option<Channel24>>(), 1);
+        assert_eq!(size_of::<Option<Channel5>>(), 1);
     }
 
     #[test]

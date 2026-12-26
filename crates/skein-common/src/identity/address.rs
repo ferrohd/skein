@@ -141,7 +141,7 @@ impl DhcpPool {
 impl NodeId {
     /// `10.73.N.host`.
     const fn host(self, host: u8) -> Ipv4Addr {
-        Ipv4Addr::new(MESH_OCTET_0, MESH_OCTET_1, self.0, host)
+        Ipv4Addr::new(MESH_OCTET_0, MESH_OCTET_1, self.get(), host)
     }
 
     /// The management address `10.73.N.1` on `br0` (04 §9).
