@@ -1,4 +1,4 @@
-# ADR-106 CI: a runner per job of the flake, cached derivations skipped, one gate check
+# ADR-106 CI: a runner per job of the flake, cached derivations skipped, one gate check **[Amended by ADR-162: items 1 and 3, fewer jobs per run, the simulator's inputs built once, runs sized to the change]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-21

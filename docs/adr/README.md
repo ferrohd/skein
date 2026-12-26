@@ -87,3 +87,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-158](0158-sim-teardown-detach-then-release-at-once.md) | skein-sim's teardown: every node's interfaces out of their masters, then every node's radios released at once, then the namespaces | Accepted | 2026-12-26 |
 | [ADR-159](0159-sim-medium-per-destination-queues.md) | The simulator's medium: a queue per destination, each queue's head contending on its own | Accepted | 2026-12-26 |
 | [ADR-160](0160-cfg80211-released-socket-per-namespace.md) | Skein's cfg80211 acts on a released netlink socket only in its own network namespace, until the kernel has the fix | Accepted | 2026-12-26 |
+| [ADR-162](0162-ci-fewer-jobs-prebuild-runs-sized-to-the-change.md) | CI: fewer jobs per run, the simulator's inputs built once, runs sized to the change | Accepted | 2026-12-26 |
