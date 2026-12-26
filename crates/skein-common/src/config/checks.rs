@@ -75,8 +75,8 @@ pub(super) fn band_verdict<W, M: Clone>(
         tx_request: input.tx_request,
     };
     let limits = match band {
-        Band::Mesh24 => profile.mesh24().power_limits(),
-        Band::Mesh5 => profile.mesh5().power_limits(),
+        Band::Mesh24 => profile.mesh24().limits().power_limits(),
+        Band::Mesh5 => profile.mesh5().limits().power_limits(),
     };
     let tx_ceiling = tx_power::ceiling(limits, settings.antenna, settings.tx_request)
         .map_err(DownReason::TxPowerBelowMinimum)?;

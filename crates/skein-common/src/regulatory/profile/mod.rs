@@ -19,7 +19,9 @@ mod band;
 mod link;
 mod raw;
 
-pub use band::{AllowedPairs, ChannelSelection, Dfs, Mesh5Band, Mesh24Band, ProfileError};
+pub use band::{
+    AllowedPairs, BandLimits, ChannelSelection, Dfs, Mesh5Band, Mesh24Band, ProfileError,
+};
 pub use link::{BatmanTimers, LinkSettings, RssiThreshold};
 
 use raw::{RawMountings, RawProfile, RawShippedProfiles};
