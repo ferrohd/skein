@@ -177,7 +177,8 @@ const _: () = {
 /// `frame` show it: past an 802.1Q tag if there is one, and as soon as UDP's ports are there, so
 /// the rest of its header need not be. As for [`udp_datagram`], an IPv4 header shorter than
 /// [`IPV4_HEADER`] has no UDP header after it, and a fragment is not read: a later one's bytes
-/// where the ports would be are its payload's, and the first of several goes with them.
+/// where the ports would be are its payload's, and the first of several is refused too, as
+/// [`udp_datagram`] refuses it, though its ports are real.
 #[must_use]
 pub(crate) fn udp_destination(frame: &[u8]) -> Option<SocketAddrV4> {
     let (ethernet, rest) = Ethernet::ref_from_prefix(frame).ok()?;
