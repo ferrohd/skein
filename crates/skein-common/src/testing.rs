@@ -13,11 +13,15 @@ use crate::identity::{MacAddress, NodeId};
 /// Node ID `n`.
 ///
 /// # Panics
-/// If `n` is not 1–254 (04 §9): at the caller's line, or as the build evaluates a `const`.
+/// If `n` is not in [`NodeId::RANGE`] (04 §9): at the caller's line, or as the build evaluates a
+/// `const`.
 #[track_caller]
 #[must_use]
 pub const fn node_id(n: u8) -> NodeId {
-    NodeId::constant(n)
+    match NodeId::new(n) {
+        Some(id) => id,
+        None => panic!("NodeId must be in NodeId::RANGE"),
+    }
 }
 
 /// The MAC address `text`, in the kernel's text form (`xx:xx:xx:xx:xx:xx`).

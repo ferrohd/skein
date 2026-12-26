@@ -13,7 +13,7 @@ use std::str::FromStr;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use super::{NODE_ID_COUNT, NODE_ID_MIN, NodeId};
+use super::{NODE_ID_COUNT, NODE_ID_FIRST, NodeId};
 
 /// Domain separation of the suggestion hash (ADR-079).
 const DOMAIN: &[u8] = b"skein-node-id-v1";
@@ -192,6 +192,6 @@ pub fn suggest(hardware: &HardwareId) -> NodeId {
         reason = "a remainder of a division by 254 fits in u8"
     )]
     let index = index as u8;
-    // At most NODE_ID_MIN + 253 = NODE_ID_MAX.
-    NodeId(NODE_ID_MIN.saturating_add(index))
+    // At most the first node ID + 253, the last.
+    NodeId(NODE_ID_FIRST.saturating_add(index))
 }

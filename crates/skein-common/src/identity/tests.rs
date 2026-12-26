@@ -35,6 +35,24 @@ fn every_node_id_is_1_to_254_in_order() {
     assert_eq!(all, (1..=254).collect::<Vec<_>>());
 }
 
+/// `new` checks the range in a `const fn`, `TryFrom` with `contains`: both take the same bytes.
+#[test]
+fn a_byte_is_a_node_id_through_new_and_try_from_exactly_when_it_is_1_to_254() {
+    for n in 0..=u8::MAX {
+        assert_eq!(
+            NodeId::new(n).map(NodeId::get),
+            (1..=254).contains(&n).then_some(n),
+            "{n}"
+        );
+        assert_eq!(NodeId::try_from(i64::from(n)).ok(), NodeId::new(n), "{n}");
+    }
+}
+
+#[test]
+fn an_absent_node_id_takes_no_more_room_than_one() {
+    assert_eq!(size_of::<Option<NodeId>>(), 1);
+}
+
 #[rstest]
 #[case::zero(0)]
 #[case::just_above_the_range(255)]

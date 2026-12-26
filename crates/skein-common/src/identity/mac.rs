@@ -189,7 +189,7 @@ impl NodeId {
             SKEIN_OCTET_0,
             SKEIN_OCTET_1,
             SKEIN_OCTET_2,
-            self.0,
+            self.get(),
             SKEIN_OCTET_4,
             role.suffix(),
         ])
