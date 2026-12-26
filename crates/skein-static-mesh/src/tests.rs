@@ -157,7 +157,7 @@ fn plink_timeouts_wpa_supplicant_cannot_read_write_nothing() {
     fs::write(&node.paths.profiles, profiles).expect("profiles");
     let error = node.run().expect_err("more than a C int");
     assert_eq!(error.kind(), "plink-timeout-range");
-    let printed = format!("{:#}", anyhow::Error::new(error));
+    let printed = ErrorChain(&error).to_string();
     let message = "peer-link timeouts of 2147483648 ms are more than wpa_supplicant reads";
     assert!(printed.starts_with(message), "{printed}");
     assert_eq!(printed.matches(message).count(), 1, "{printed}");
@@ -211,7 +211,7 @@ fn a_node_that_cannot_read_its_configuration_runs_nothing() {
     let node = Node::new("[node]\nno_such_key = 1\n");
     let error = node.run().expect_err("unreadable");
     assert_eq!(error.kind(), "node-toml-invalid");
-    let printed = format!("{:#}", anyhow::Error::new(error));
+    let printed = ErrorChain(&error).to_string();
     assert!(
         printed.starts_with("the node cannot read its configuration: node.toml is not valid: "),
         "{printed}"

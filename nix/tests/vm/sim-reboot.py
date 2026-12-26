@@ -16,6 +16,13 @@ neighbours kept of that peering.
 With check off (experiments), a cycle that does not recover is recorded, not failed: $out/sim-reboot holds each
 cycle's outcome (result.json), every node's supplicant journals, whole, and the run's directory.
 
+Node 4's stations are read from simhost in its namespace, not in its container (#546): a cycle polls them until PEERED
+after mesh5's join, up to 160 s after node 4 is on again, so a poll may meet the next cycle's power event, and a
+command in its container could hold up the halt. The container is entered only between node 4's power events: for its
+journal, from the cycle's event, once logged, until MESH5_JOINED after, well before the next cycle's; for the fast
+retransmission's wpa_cli, in a cycle without one; for the dump of a cycle that does not recover, only when no cycle
+follows; for the record, after the last cycle. Its neighbours have no power events.
+
 params: scenario (the run), cycles (their kinds, in order), cycle_starts (each cycle's first power event, in seconds
 of the run), check, node_state (node_state.py, the dump of a wait that times out).
 """
@@ -70,16 +77,24 @@ def in_container(node: int, command: str) -> str:
     return node_state["in_container"](node, command)
 
 
-def maybe_inside(node: int, command: str) -> str:
-    status, out = machine.execute(in_container(node, command))
+def in_namespace(node: int, command: str) -> str:
+    """A command run from simhost in a node's network namespace, which the testbed keeps from its setup to its
+    teardown. Unlike a process in the node's container, it neither dies with the container nor holds up its halt
+    (#546)."""
+    return f"ip netns exec skein-{node} sh -c " + shlex.quote(command)
+
+
+def maybe(command: str) -> str:
+    """The output of a command, or nothing if it fails."""
+    status, out = machine.execute(command)
     return out if status == 0 else ""
 
 
 def plinks(node: int, band: str) -> dict[str, str]:
-    """The mesh stations of a node's band: MAC -> plink state."""
+    """The mesh stations of a node's band: MAC -> plink state, from its namespace, which holds the band's netdev."""
     found: dict[str, str] = {}
     station = None
-    for line in maybe_inside(node, f"iw dev {band} station dump").splitlines():
+    for line in maybe(in_namespace(node, f"iw dev {band} station dump")).splitlines():
         if match := re.match(r"Station ([0-9a-f:]{17})", line):
             station = match.group(1)
         elif station and (match := re.match(r"\s*mesh plink:\s*(\S+)", line)):
@@ -125,8 +140,8 @@ def run_seconds(line: str, field: str) -> float | None:
 
 
 def journal_since(node: int, band: str, since: float) -> str:
-    return maybe_inside(
-        node, f"journalctl -u skein-static-wpa-{band} -o short-unix --since=@{int(since)} --no-pager -q"
+    return maybe(
+        in_container(node, f"journalctl -u skein-static-wpa-{band} -o short-unix --since=@{int(since)} --no-pager -q")
     )
 
 
@@ -134,8 +149,8 @@ def mesh5_joined_since(since: float) -> bool:
     return "MESH-GROUP-STARTED" in journal_since(REBOOTED, "mesh5", since)
 
 
-def dump() -> str:
-    return "\n".join(node_state["dump"](machine, node) for node in NODES)
+def dump(nodes: tuple[int, ...] = NODES) -> str:
+    return "\n".join(node_state["dump"](machine, node) for node in nodes)
 
 
 machine.wait_for_unit("multi-user.target")
@@ -197,7 +212,8 @@ for index, (kind, start) in enumerate(zip(params["cycles"], params["cycle_starts
         machine.log(json.dumps(outcome, indent=1))
         recovered = outcome["mesh24_peers"] == list(NEIGHBOURS) and outcome["mesh5_peers"] == list(NEIGHBOURS)
         if not recovered:
-            machine.log(dump())
+            # Node 4's container only when no cycle follows: its waits may have run into the next cycle's power event.
+            machine.log(dump(NODES if index == len(params["cycles"]) - 1 else NEIGHBOURS))
             if params["check"]:
                 raise AssertionError(f"cycle {index + 1} ({kind}): node 4 not peered again: {outcome}")
 
