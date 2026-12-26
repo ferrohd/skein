@@ -12,8 +12,12 @@ PMF (04 §4.1): Skein's cfg80211 accepts a mesh point's IGTKs (ADR-131), which L
 own IGTK, for TX, and its peer's, for RX, and B verifies the channel switch announcement that A broadcasts, a
 group-addressed robust management frame, by A's IGTK, when A moves its mesh24 (CHAN_SWITCH).
 
+A port ID is only unique within a network namespace: Skein's cfg80211 acts on a released netlink socket only in its own
+namespace (ADR-160). So a socket released in B's namespace with the port IDs of A's mesh24 supplicant leaves A's mesh as
+it was, where stock cfg80211 takes A's mesh24 out of its mesh.
+
 params: version (the pinned wpa_supplicant release); the configurations mesh5, mesh24, obss_mesh and the access points
-neighbour_ap, obss_ap (store paths, written by wpa-supplicant.nix).
+neighbour_ap, obss_ap (store paths, written by wpa-supplicant.nix); netlink_release (netlink_release.py).
 """
 
 import re
@@ -27,6 +31,8 @@ IGTK_INDEX = 4
 BIP_CMAC_128 = "00-0f-ac:6"
 # wpa_supplicant's errors when the kernel refuses to install (NEW_KEY) or to read (GET_KEY) a key.
 KEY_REFUSED = ("kernel reports: key setting validation failed", "Failed to get current TX sequence for a key")
+# NETLINK_GENERIC (include/uapi/linux/netlink.h), the protocol of nl80211's sockets in /proc/net/netlink.
+NETLINK_GENERIC = 16
 
 
 class Key(NamedTuple):
@@ -79,6 +85,32 @@ def keys(ns, iface):
 def igtk(ns, iface, peer):
     """The IGTK on an interface: the node's own (peer None) or a peer's."""
     return next(key for key in keys(ns, iface) if key.index == IGTK_INDEX and key.peer == peer)
+
+
+def plinks(ns, iface):
+    """The mesh stations of an interface: MAC -> plink state."""
+    prefix = f"ip netns exec {ns} " if ns else ""
+    found = {}
+    station = None
+    for line in machine.succeed(f"{prefix}iw dev {iface} station dump").splitlines():
+        if match := re.match(r"Station ([0-9a-f:]{17})", line):
+            station = match.group(1)
+        elif station and (match := re.match(r"\s*mesh plink:\s*(\S+)", line)):
+            found[station] = match.group(1)
+    return found
+
+
+def genl_ports(iface):
+    """The port IDs of the generic netlink sockets of the wpa_supplicant of an interface in the root namespace: its
+    sockets' inodes in the namespace's /proc/net/netlink (columns Eth, Pid and Inode)."""
+    pid = machine.succeed(f"pgrep -f -- 'wpa_supplicant .* -i {iface} '").strip()
+    inodes = set(re.findall(r"socket:\[(\d+)\]", machine.succeed(f"ls -l /proc/{pid}/fd")))
+    ports = []
+    for line in machine.succeed("cat /proc/net/netlink").splitlines()[1:]:
+        columns = line.split()
+        if int(columns[1]) == NETLINK_GENERIC and columns[9] in inodes:
+            ports.append(int(columns[2]))
+    return ports
 
 
 def dfs_state(ns, phy, mhz):
@@ -200,6 +232,28 @@ with subtest("PMF: B verifies the channel switch announcement that A broadcasts,
     )
     retry(lambda _: igtk(None, "wlan2", None).tx_pn > a_sent, timeout=timedelta(seconds=10))
     retry(lambda _: igtk("b", "wlan3", a_mac).rx_pn > b_verified, timeout=timedelta(seconds=10))
+
+with subtest("a socket released in B's namespace with the port IDs of A's mesh24 supplicant leaves A's mesh as it was"):
+    # A port ID is only unique within a network namespace, and wpa_supplicants in two simulator nodes' containers get
+    # the same ones when they get the same PID in the same second (libnl, #563). Skein's cfg80211 acts on a released
+    # socket only in its own namespace (ADR-160); stock cfg80211 took A's mesh24 out of its mesh here, without telling
+    # A's wpa_supplicant (cfg80211_autodisconnect_wk), and dropped its frame registrations.
+    b_mac = address("b", "wlan3")
+    assert plinks(None, "wlan2").get(b_mac) == "ESTAB", plinks(None, "wlan2")
+    # A mesh point that left its mesh has no channel in `iw dev … info`.
+    channel = re.search(r"channel .*", info(None, "wlan2"))
+    assert channel, info(None, "wlan2")
+    ports = genl_ports("wlan2")
+    assert ports, "A's mesh24 wpa_supplicant holds no generic netlink socket"
+    machine.succeed(f"ip netns exec b python3 {params['netlink_release']} {' '.join(map(str, ports))}")
+    # The disconnection is a work item queued by the release: well within 3 s in the run without the patch.
+    machine.sleep(3)
+    link = machine.succeed("ip -o link show wlan2")
+    assert "LOWER_UP" in link and "NO-CARRIER" not in link, f"ports {ports}: {link}"
+    dev = info(None, "wlan2")
+    assert channel.group(0) in dev, f"ports {ports}: {dev}"
+    assert plinks(None, "wlan2").get(b_mac) == "ESTAB", plinks(None, "wlan2")
+    machine.succeed("ping -c 1 -W 1 198.51.100.2")
 
 with subtest("a radar on node A's mesh5 stays in A's namespace: A's other radio has the channel unavailable, B not"):
     # Both CACs completed: each node's wiphys hold the channel available, A's other radio (wlan2's) by sharing.

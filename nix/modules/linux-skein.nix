@@ -5,8 +5,9 @@
 # (ADR-085). Containers (sim nodes) share their host's kernel. A platform module may override it.
 #
 # linux-skein comes with Skein's cfg80211 (ADR-109), built for the booted kernel: the stock module
-# with a patch that shares DFS state only among the wiphys of one network namespace, and one that
-# accepts a mesh point's IGTKs, which Linux 7.3 refuses (ADR-131). It installs to updates/, which
+# with a patch that shares DFS state only among the wiphys of one network namespace, one that
+# accepts a mesh point's IGTKs, which Linux 7.3 refuses (ADR-131), and one that acts on a released
+# netlink socket only in its own network namespace (ADR-160). It installs to updates/, which
 # depmod searches first, so it shadows the in-tree module; the radio drivers and mac80211 load it as
 # their dependency.
 {

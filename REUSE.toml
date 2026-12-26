@@ -52,7 +52,7 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
 SPDX-License-Identifier = "GPL-2.0-only"
 
-# Skein's patches to cfg80211 (ADR-109, ADR-131), kernel code, GPL-2.0-only like the files they change.
+# Skein's patches to cfg80211 (ADR-109, ADR-131, ADR-160), kernel code, GPL-2.0-only like the files they change.
 [[annotations]]
 path = ["nix/pkgs/cfg80211/patches/**"]
 precedence = "override"

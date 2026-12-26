@@ -1,4 +1,4 @@
-# ADR-109 Skein's cfg80211 shares DFS state only within a network namespace, out of tree with linux-skein **[Amended by ADR-131: items 1, 2 and 4, a second patch, sent upstream]**
+# ADR-109 Skein's cfg80211 shares DFS state only within a network namespace, out of tree with linux-skein **[Amended by ADR-131: items 1, 2 and 4, a second patch, sent upstream]** **[Amended by ADR-160: items 1 and 2, a third patch]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-22
