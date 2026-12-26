@@ -177,6 +177,11 @@ mod tests {
             ),
             ("node ID", "node.id = 7\n", Err("settings-node-id")),
             (
+                "node as an array, its ID included",
+                "node = [7, \"IU0XYZ\", \"etsi\", \"ground\"]\n",
+                Err("settings-not-node-toml"),
+            ),
+            (
                 "unknown key",
                 "node.mountng = \"ground\"\n",
                 Err("settings-not-node-toml"),

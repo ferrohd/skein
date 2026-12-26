@@ -803,6 +803,176 @@ fn a_node_toml_error_points_into_the_text_and_keeps_its_cause() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table per file with a row per section written as an array"
+)]
+fn a_section_written_as_an_array_is_refused_at_the_array() {
+    // Each case, the text, the array (where the error points) and the message. A section that is
+    // a struct names itself; a service section is a raw table, refused with toml's own message.
+    let in_node_toml = [
+        (
+            "node",
+            "node = [7, \"IU0XYZ\", \"etsi\", \"ground\"]\n",
+            "[7, \"IU0XYZ\", \"etsi\", \"ground\"]",
+            "invalid type: sequence, expected the [node] table",
+        ),
+        (
+            "array of node tables",
+            "[[node]]\nid = 7\n",
+            "[[node]]",
+            "invalid type: sequence, expected the [node] table",
+        ),
+        (
+            "mesh",
+            "mesh = [\"alpha\"]\n",
+            "[\"alpha\"]",
+            "invalid type: sequence, expected the [mesh] table",
+        ),
+        (
+            "radio",
+            "radio = [{}, {}]\n",
+            "[{}, {}]",
+            "invalid type: sequence, expected the [radio] table",
+        ),
+        (
+            "band",
+            "radio.mesh24 = [3.0, 0.0, 17]\n",
+            "[3.0, 0.0, 17]",
+            "invalid type: sequence, expected the [radio.mesh24] table",
+        ),
+        (
+            "band in an inline table",
+            "radio = { mesh5 = [3.0, 0.0, 17] }\n",
+            "[3.0, 0.0, 17]",
+            "invalid type: sequence, expected the [radio.mesh5] table",
+        ),
+        (
+            "array of band tables",
+            "[[radio.mesh5]]\nantenna_gain_dbi = 3.0\n",
+            "[[radio.mesh5]]",
+            "invalid type: sequence, expected the [radio.mesh5] table",
+        ),
+        (
+            "service section",
+            "gateway = [true]\n",
+            "[true]",
+            "invalid type: sequence, expected a map",
+        ),
+        (
+            "array of service tables",
+            "[[eud]]\nnmea = true\n",
+            "[[eud]]",
+            "invalid type: sequence, expected a map",
+        ),
+    ];
+    for (what, text, array, message) in in_node_toml {
+        let parsed = NodeToml::parse(text.to_owned()).expect_err(what);
+        let assessed = assess_node(Some(text), Some(PASSPHRASE));
+        let Err(ConfigError::Node(read)) = assessed.config() else {
+            panic!("{what}: {:?}", assessed.config().err());
+        };
+        for error in [&parsed, read] {
+            assert_eq!(error.kind(), "node-toml-invalid", "{what}");
+            assert_eq!(error.message(), message, "{what}");
+            assert_eq!(error.span().map(|span| &text[span]), Some(array), "{what}");
+        }
+    }
+    let in_defaults_toml = [
+        (
+            "node",
+            "node = [7, \"IU0XYZ\", \"etsi\", \"ground\"]\n",
+            "[7, \"IU0XYZ\", \"etsi\", \"ground\"]",
+            "invalid type: sequence, expected the [node] table",
+        ),
+        (
+            "radio",
+            "radio = [{}, {}]\n",
+            "[{}, {}]",
+            "invalid type: sequence, expected the [radio] table",
+        ),
+        (
+            "band",
+            "radio.mesh24 = [true, 5.0, 0.0, 17]\n",
+            "[true, 5.0, 0.0, 17]",
+            "invalid type: sequence, expected the [radio.mesh24] table",
+        ),
+        (
+            "mesh, which the image never has",
+            "mesh = []\n",
+            "[]",
+            "invalid type: sequence, expected unit",
+        ),
+        (
+            "service section",
+            "cot = [\"protobuf\"]\n",
+            "[\"protobuf\"]",
+            "invalid type: sequence, expected a map",
+        ),
+    ];
+    for (what, text, array, message) in in_defaults_toml {
+        let assessed = assess_all(text, None, None, PROFILES_JSON);
+        let Err(error @ ConfigError::Defaults(cause)) = assessed.config() else {
+            panic!("{what}: {:?}", assessed.config().err());
+        };
+        assert_eq!(error.kind(), "defaults-toml-invalid", "{what}");
+        assert_eq!(cause.message(), message, "{what}");
+        assert_eq!(cause.span().map(|span| &text[span]), Some(array), "{what}");
+    }
+}
+
+#[test]
+fn a_section_of_any_other_form_keeps_serdes_error() {
+    // Each case, the text, where the error points and the message: only an array is refused by
+    // the section, every other error is the derived reading's own.
+    let cases = [
+        (
+            "band as a number",
+            "radio.mesh24 = 1\n",
+            "1",
+            "invalid type: integer `1`, expected struct BandSection",
+        ),
+        (
+            "mesh as text",
+            "mesh = \"alpha\"\n",
+            "\"alpha\"",
+            "invalid type: string \"alpha\", expected struct MeshSection",
+        ),
+        (
+            "unknown key of an inline band",
+            "radio = { mesh5 = { enabled = true } }\n",
+            "enabled",
+            "unknown field `enabled`, expected one of `antenna_gain_dbi`, `feed_loss_db`, \
+             `tx_power_dbm`",
+        ),
+        (
+            "value out of range in an inline node",
+            "node = { id = 300 }\n",
+            "300",
+            "node ID must be 1–254, got 300",
+        ),
+    ];
+    for (what, text, at, message) in cases {
+        let error = NodeToml::parse(text.to_owned()).expect_err(what);
+        assert_eq!(error.message(), message, "{what}");
+        assert_eq!(error.span().map(|span| &text[span]), Some(at), "{what}");
+    }
+}
+
+#[test]
+fn a_section_that_is_not_a_struct_reads_as_toml_reads_it() {
+    // No section is an `Option`; one read through `table` would still read as toml reads it.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct File {
+        #[serde(default, deserialize_with = "table::node")]
+        node: Option<Table>,
+    }
+    let file: File = toml::from_str("[node]\nid = 7\n").expect("an optional table");
+    let node: Table = "id = 7\n".parse().expect("TOML");
+    assert_eq!(file, File { node: Some(node) });
+}
+
+#[test]
 fn the_nodes_own_reading_of_node_toml_fails_with_the_same_error() {
     let text = "[node]\nid = 7\nmountng = \"ground\"\n";
     let assessed = assess_node(Some(text), Some(PASSPHRASE));
