@@ -40,12 +40,16 @@ RUNS = "/var/lib/skein-sim/runs/sim-power"
 # PROBE (#540, throwaway): the kernel names a device whose unregistration waits more than 1 s, and kprobes on
 # batman-adv's releases, a stack trace with each hard interface's, say who drops the last reference.
 TRACING = "/sys/kernel/tracing"
+# Run B: batman-adv's netdev events (NETDEV_UNREGISTER = 6, NETDEV_CHANGEUPPER = 22, include/linux/netdevice.h) with
+# the device, the unlinks from a master, and the wifi check that inserts a device into batman's wifi cache, with stacks.
 KPROBES = (
-    "p:batrel batman_adv:batadv_hardif_release",
     "p:batdis batman_adv:batadv_hardif_disable_interface",
-    "p:hneighrel batman_adv:batadv_hardif_neigh_release",
-    "p:neighrel batman_adv:batadv_neigh_node_release",
+    "p:hifev batman_adv:batadv_hard_if_event event=%si:u64 dev=+0(%dx):x64",
+    "p:unlink netdev_upper_dev_unlink dev=%di:x64 upper=%si:x64",
+    "p:realdev batman_adv:__batadv_get_real_netdev dev=%di:x64",
 )
+FILTERS = {"hifev": "event == 6 || event == 22"}
+STACKS = ("unlink", "realdev")
 NODES = (1, 4, 7)
 # The current run of a node's mesh5 supplicant.
 MESH5_RUN = "journalctl _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value skein-static-wpa-mesh5) -o cat"
@@ -179,7 +183,10 @@ with subtest("a run with power events starts, and each node reaches its neighbou
     machine.succeed(f"mountpoint -q {TRACING} || mount -t tracefs nodev {TRACING}")
     for kprobe in KPROBES:
         machine.succeed(f"echo {shlex.quote(kprobe)} >> {TRACING}/kprobe_events")
-    machine.succeed(f"echo stacktrace > {TRACING}/events/kprobes/batrel/trigger")
+    for event, condition in FILTERS.items():
+        machine.succeed(f"echo {shlex.quote(condition)} > {TRACING}/events/kprobes/{event}/filter")
+    for event in STACKS:
+        machine.succeed(f"echo stacktrace > {TRACING}/events/kprobes/{event}/trigger")
     machine.succeed(f"echo 1 > {TRACING}/events/kprobes/enable")
     machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
     machine.wait_until_succeeds(f"journalctl -u {UNIT} -o cat | grep -q 'testbed up'", timeout=timedelta(seconds=180))

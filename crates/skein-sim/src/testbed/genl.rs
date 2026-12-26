@@ -632,16 +632,13 @@ impl Radios for Genl {
             .sockets
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
-        // Every socket is closed, even after one fails; the first failure is reported. One at a
-        // time: a teardown or a failed setup's removal runs when no play does.
-        let mut failed = Ok(());
-        for socket in sockets.into_values() {
-            let closed = socket.close().await;
-            if failed.is_ok() {
-                failed = closed;
-            }
-        }
-        failed
+        // PROBE (#540, throwaway): every socket closed at once, the whole timed.
+        let began = std::time::Instant::now();
+        super::probe::kmsg("destroy_all begins");
+        let closed = futures::future::join_all(sockets.into_values().map(Socket::close)).await;
+        super::probe::kmsg("destroy_all ends");
+        super::probe::took("genl", "destroy_all (concurrent)", began);
+        closed.into_iter().collect()
     }
 }
 

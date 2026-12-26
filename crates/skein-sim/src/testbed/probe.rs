@@ -66,16 +66,16 @@ pub(crate) enum Detach {
     /// `mesh24` and `mesh5` taken out of `bat0` (`ip link set … nomaster`).
     NoMaster,
     /// `mesh24` and `mesh5` brought down, still in `bat0`.
+    #[expect(dead_code, reason = "run A's variant (node 4), kept for a rerun")]
     Down,
 }
 
 impl Detach {
-    /// The variant of the clear of `node` in `sim-power`: one per power-off there.
+    /// The variant of the clear of `node` in `sim-power`, run B: node 7 as today (the control).
     pub(crate) const fn of(node: u8) -> Self {
         match node {
-            7 => Self::DeleteBat0,
             1 => Self::NoMaster,
-            4 => Self::Down,
+            4 => Self::DeleteBat0,
             _ => Self::Nothing,
         }
     }
