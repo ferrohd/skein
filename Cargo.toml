@@ -37,6 +37,9 @@ proptest = "1.12.0"
 # Snapshots of long rendered output in the tests (S2.51): reviewed with `cargo insta review`. Without `colors`, which
 # only colours its diffs on a terminal.
 insta = { version = "1.49.0", default-features = false }
+# Table tests (S2.52, AGENTS.md "Tests"): a test per `#[case]`. Without `crate-name`, which only finds rstest under
+# another name, and `async-timeout`, for `#[timeout]` on async tests.
+rstest = { version = "0.29.1", default-features = false }
 strum = { version = "0.28.0", default-features = false, features = ["derive"] }
 vec1 = "1.12.1"
 # Hex digits (S2.32, ADR-081): MACs and machine IDs, skein-sim's CCMP keys. No features: `decode_to_slice`, into

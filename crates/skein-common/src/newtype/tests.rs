@@ -4,6 +4,7 @@
 //! Tests of the newtype macros, on types of their own: the checks, the errors and their texts,
 //! and that deserializing runs the check.
 
+use rstest::rstest;
 use thiserror::Error;
 
 /// The fewest hops of the test type.
@@ -49,54 +50,54 @@ crate::word_name! {
     struct TagError(String);
 }
 
-#[test]
-fn a_ranged_value_is_one_of_its_range() {
-    for (n, valid) in [
-        (0, false),
-        (1, true),
-        (9, true),
-        (10, false),
-        (u8::MAX, false),
-    ] {
-        assert_eq!(Hops::new(n).map(Hops::get), valid.then_some(n), "{n}");
-    }
+#[rstest]
+#[case::below_the_range(0, false)]
+#[case::the_first(1, true)]
+#[case::the_last(9, true)]
+#[case::above_the_range(10, false)]
+#[case::the_largest_u8(u8::MAX, false)]
+fn a_ranged_value_is_one_of_its_range(#[case] n: u8, #[case] valid: bool) {
+    assert_eq!(Hops::new(n).map(Hops::get), valid.then_some(n));
+}
+
+#[rstest]
+#[case::the_first(1, Ok("1 hops"))]
+#[case::the_last(9, Ok("9 hops"))]
+#[case::below_the_range(0, Err("hops are 1–9, got 0"))]
+#[case::above_the_range(10, Err("hops are 1–9, got 10"))]
+#[case::above_a_u8(256, Err("hops are 1–9, got 256"))]
+#[case::negative(-1, Err("hops are 1–9, got -1"))]
+#[case::the_smallest_i64(i64::MIN, Err("hops are 1–9, got -9223372036854775808"))]
+fn a_ranged_value_converts_from_its_source_or_says_why_not(
+    #[case] n: i64,
+    #[case] expected: Result<&str, &str>,
+) {
+    assert_eq!(
+        Hops::try_from(n)
+            .map(|h| h.to_string())
+            .map_err(|e| e.to_string()),
+        expected.map(str::to_owned).map_err(str::to_owned)
+    );
 }
 
 #[test]
-fn a_ranged_value_converts_from_its_source_or_says_why_not() {
-    for (n, expected) in [
-        (1, Ok("1 hops")),
-        (9, Ok("9 hops")),
-        (0, Err("hops are 1–9, got 0")),
-        (10, Err("hops are 1–9, got 10")),
-        (256, Err("hops are 1–9, got 256")),
-        (-1, Err("hops are 1–9, got -1")),
-        (i64::MIN, Err("hops are 1–9, got -9223372036854775808")),
-    ] {
-        assert_eq!(
-            Hops::try_from(n)
-                .map(|h| h.to_string())
-                .map_err(|e| e.to_string()),
-            expected.map(str::to_owned).map_err(str::to_owned),
-            "{n}"
-        );
-    }
-}
-
-#[test]
-fn a_shared_error_is_built_from_the_value() {
+fn a_type_with_a_shared_error_takes_its_range() {
     assert_eq!(Level::try_from(3).map(Level::get), Ok(3));
     assert_eq!(Level::new(3).map(|l| l.to_string()), Some("L3".to_owned()));
-    for value in [4, u64::from(u16::MAX) + 1, u64::MAX] {
-        assert_eq!(
-            Level::try_from(value),
-            Err(SharedError {
-                what: "level",
-                value
-            }),
-            "{value}"
-        );
-    }
+}
+
+#[rstest]
+#[case::above_the_range(4)]
+#[case::above_a_u16(u64::from(u16::MAX) + 1)]
+#[case::the_largest_u64(u64::MAX)]
+fn a_shared_error_is_built_from_the_value(#[case] value: u64) {
+    assert_eq!(
+        Level::try_from(value),
+        Err(SharedError {
+            what: "level",
+            value
+        })
+    );
 }
 
 #[test]
@@ -111,45 +112,36 @@ fn a_constant_out_of_range_panics() {
     let _ = Hops::constant(10);
 }
 
-#[test]
-fn a_word_name_is_lowercase_words_of_at_most_its_bytes() {
-    for (name, valid) in [
-        ("relay-7", true),
-        ("x", true),
-        ("abcdefgh", true),
-        ("abcdefghi", false),
-        ("", false),
-        ("Relay", false),
-        ("relay-", false),
-        ("-relay", false),
-        ("relay--7", false),
-        ("relay_7", false),
-        ("relay 7", false),
-        ("rélay", false),
-    ] {
-        let tag = Tag::try_from(name.to_owned());
+#[rstest]
+#[case::two_words("relay-7", true)]
+#[case::one_letter("x", true)]
+#[case::the_most_bytes("abcdefgh", true)]
+#[case::a_byte_too_many("abcdefghi", false)]
+#[case::empty("", false)]
+#[case::uppercase("Relay", false)]
+#[case::a_trailing_hyphen("relay-", false)]
+#[case::a_leading_hyphen("-relay", false)]
+#[case::two_hyphens("relay--7", false)]
+#[case::an_underscore("relay_7", false)]
+#[case::a_space("relay 7", false)]
+#[case::a_letter_outside_ascii("rélay", false)]
+fn a_word_name_is_lowercase_words_of_at_most_its_bytes(#[case] name: &str, #[case] valid: bool) {
+    let tag = Tag::try_from(name.to_owned());
+    assert_eq!(tag.as_ref().ok().map(Tag::as_str), valid.then_some(name));
+    assert_eq!(
+        tag.as_ref().ok().map(Tag::to_string),
+        valid.then(|| name.to_owned())
+    );
+    if let Err(error) = tag {
         assert_eq!(
-            tag.as_ref().ok().map(Tag::as_str),
-            valid.then_some(name),
-            "{name:?}"
+            error.to_string(),
+            format!("a tag is lowercase words, at most 8 bytes: {name:?}")
         );
-        assert_eq!(
-            tag.as_ref().ok().map(Tag::to_string),
-            valid.then(|| name.to_owned()),
-            "{name:?}"
-        );
-        if let Err(error) = tag {
-            assert_eq!(
-                error.to_string(),
-                format!("a tag is lowercase words, at most 8 bytes: {name:?}"),
-                "{name:?}"
-            );
-        }
     }
 }
 
 #[test]
-fn deserializing_runs_the_check() {
+fn deserializing_keeps_a_valid_value() {
     assert_eq!(
         serde_json::from_str::<Hops>("9").map(Hops::get).ok(),
         Some(9)
@@ -165,24 +157,18 @@ fn deserializing_runs_the_check() {
             .map(Tag::as_str),
         Some("relay-7")
     );
-    for (result, message) in [
-        (
-            serde_json::from_str::<Hops>("10").map(|_| ()),
-            "hops are 1–9, got 10",
-        ),
-        (
-            serde_json::from_str::<Level>("4").map(|_| ()),
-            "level 4 is out of range",
-        ),
-        (
-            serde_json::from_str::<Tag>(r#""Relay""#).map(|_| ()),
-            r#"a tag is lowercase words, at most 8 bytes: "Relay""#,
-        ),
-    ] {
-        assert_eq!(
-            result.map_err(|e| e.to_string()),
-            Err(message.to_owned()),
-            "{message}"
-        );
-    }
+}
+
+#[rstest]
+#[case::a_ranged_value(serde_json::from_str::<Hops>("10").map(|_| ()), "hops are 1–9, got 10")]
+#[case::a_shared_error(serde_json::from_str::<Level>("4").map(|_| ()), "level 4 is out of range")]
+#[case::a_word_name(
+    serde_json::from_str::<Tag>(r#""Relay""#).map(|_| ()),
+    r#"a tag is lowercase words, at most 8 bytes: "Relay""#
+)]
+fn deserializing_runs_the_check(
+    #[case] result: Result<(), serde_json::Error>,
+    #[case] message: &str,
+) {
+    assert_eq!(result.map_err(|e| e.to_string()), Err(message.to_owned()));
 }

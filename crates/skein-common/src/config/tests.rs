@@ -5,6 +5,7 @@
 //! (fixtures kept equal to the Nix output by `checks.rust-fixtures`).
 
 use proptest::prelude::*;
+use rstest::rstest;
 use serde_json::Value as Json;
 use strum::VariantArray;
 use toml::Table;
@@ -58,19 +59,21 @@ fn provisioned(extra: &str) -> Assessment {
 /// A verdict without its plan, for table tests.
 type Outcome = Result<(), DownReason>;
 
-/// A verdict-table row: case, `node.toml`, passphrase file, expected (`mesh24`, `mesh5`).
-type Row<'a> = (
-    &'a str,
-    Option<String>,
-    Option<&'a [u8]>,
-    (Outcome, Outcome),
-);
-
 fn outcome<P>(verdict: &BandVerdict<P>) -> Outcome {
     match verdict {
         BandVerdict::Run(_) => Ok(()),
         BandVerdict::Down(reason) => Err(reason.clone()),
     }
+}
+
+/// The same reason on both bands.
+fn both_down(reason: DownReason) -> (Outcome, Outcome) {
+    (Err(reason.clone()), Err(reason))
+}
+
+/// Power limits of an EIRP limit of `dbm` alone.
+fn eirp_limit(dbm: i16) -> PowerLimits {
+    PowerLimits::new(Some(MaxEirp(Dbm::from_whole(dbm))), None)
 }
 
 /// The reason of a node that lacks `items`.
@@ -198,6 +201,25 @@ fn shown<M: PlanMesh>(a: &Assessment<M>) -> Shown {
     }
 }
 
+/// A node with this `node.toml` and a passphrase.
+fn assessed(node: &str) -> Assessment {
+    assess_node(Some(node), Some(PASSPHRASE))
+}
+
+/// `profiles.json` with `callsignId` set for etsi.
+fn callsign_required() -> String {
+    let mut profiles: Json = serde_json::from_str(PROFILES_JSON).expect("fixture is JSON");
+    profiles["etsi"]["callsignId"] = Json::Bool(true);
+    profiles.to_string()
+}
+
+/// `profiles.json` with etsi's table allowing mesh5 on `uas` (Nix refuses it, A4).
+fn uas_on_mesh5() -> String {
+    let mut profiles: Json = serde_json::from_str(PROFILES_JSON).expect("fixture is JSON");
+    profiles["etsi"]["mountings"]["uas"]["mesh5"] = Json::Bool(true);
+    profiles.to_string()
+}
+
 /// `defaults.toml` with `[radio.<band>] <key> = value`.
 fn defaults_with(band: &str, key: &str, value: toml::Value) -> String {
     let mut table: Table = toml::from_str(DEFAULTS_TOML).expect("fixture is TOML");
@@ -208,222 +230,178 @@ fn defaults_with(band: &str, key: &str, value: toml::Value) -> String {
     toml::to_string(&table).expect("serialisable")
 }
 
-/// Every verdict row of the plan (05 §5.4, ADR-076, ADR-079), on the fixtures.
-#[expect(clippy::too_many_lines, reason = "one table with a row per verdict")]
-fn verdict_rows() -> [Row<'static>; 19] {
-    use AntennaFault::{NegativeFeedLoss, NegativeGain, NegativeGainAndFeedLoss};
-    use DownReason::{Antenna, MountingForbids, MountingUnset};
-    use MissingItem::{MeshName, NodeId as Id, Passphrase};
-    use PassphraseProblem::{Invalid, NoFile};
-    let both = |reason: DownReason| (Err(reason.clone()), Err(reason));
-    // etsi limits (05 §3.2): mesh24 20 dBm EIRP, mesh5 27 dBm EIRP.
-    let (mesh24, mesh5) = (
-        PowerLimits::new(Some(MaxEirp(Dbm::from_whole(20))), None),
-        PowerLimits::new(Some(MaxEirp(Dbm::from_whole(27))), None),
+/// Every verdict row of the plan (05 §5.4, ADR-076, ADR-079), on the fixtures. A preview gives the
+/// row what `assess` gives with a valid passphrase.
+#[rstest]
+#[case::a_fresh_node(
+    None,
+    None,
+    both_down(not_provisioned(&[
+        MissingItem::NodeId,
+        MissingItem::MeshName,
+        MissingItem::Passphrase(PassphraseProblem::NoFile),
+    ]))
+)]
+#[case::a_mesh_name_only(
+    Some(MESH.into()),
+    None,
+    both_down(not_provisioned(&[
+        MissingItem::NodeId,
+        MissingItem::Passphrase(PassphraseProblem::NoFile),
+    ]))
+)]
+#[case::a_passphrase_only(
+    None,
+    Some(PASSPHRASE),
+    both_down(not_provisioned(&[MissingItem::NodeId, MissingItem::MeshName]))
+)]
+#[case::a_node_id_only(
+    Some(NODE.into()),
+    None,
+    both_down(not_provisioned(&[
+        MissingItem::MeshName,
+        MissingItem::Passphrase(PassphraseProblem::NoFile),
+    ]))
+)]
+#[case::a_mesh_name_and_a_passphrase_without_a_node_id(
+    Some(format!("{MESH}[node]\nmounting = \"ground\"\n")),
+    Some(PASSPHRASE),
+    both_down(not_provisioned(&[MissingItem::NodeId]))
+)]
+#[case::a_node_id_and_a_passphrase_without_a_mesh_name(
+    Some(GROUND.into()),
+    Some(PASSPHRASE),
+    both_down(not_provisioned(&[MissingItem::MeshName]))
+)]
+#[case::a_short_passphrase(
+    Some(format!("{MESH}{GROUND}")),
+    Some(b"short".as_slice()),
+    both_down(not_provisioned(&[MissingItem::Passphrase(PassphraseProblem::Invalid(
+        PassphraseError::WrongLength(5),
+    ))]))
+)]
+#[case::provisioned_with_the_mounting_unset(
+    Some(format!("{MESH}{NODE}")),
+    Some(PASSPHRASE),
+    (Ok(()), Err(DownReason::MountingUnset))
+)]
+#[case::ground(Some(format!("{MESH}{GROUND}")), Some(PASSPHRASE), (Ok(()), Ok(())))]
+#[case::uas(
+    Some(format!("{MESH}[node]\nid = 7\nmounting = \"uas\"\n")),
+    Some(PASSPHRASE),
+    (Ok(()), Err(DownReason::MountingForbids(Mounting::Uas)))
+)]
+#[case::a_negative_mesh24_gain(
+    Some(format!("{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = -1.0\n")),
+    Some(PASSPHRASE),
+    (Err(DownReason::Antenna(AntennaFault::NegativeGain)), Ok(()))
+)]
+#[case::a_negative_mesh5_feed_loss(
+    Some(format!("{MESH}{GROUND}[radio.mesh5]\nfeed_loss_db = -0.5\n")),
+    Some(PASSPHRASE),
+    (Ok(()), Err(DownReason::Antenna(AntennaFault::NegativeFeedLoss)))
+)]
+#[case::both_negative_on_mesh24(
+    Some(format!(
+        "{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = -1.0\nfeed_loss_db = -1.0\n"
+    )),
+    Some(PASSPHRASE),
+    (Err(DownReason::Antenna(AntennaFault::NegativeGainAndFeedLoss)), Ok(()))
+)]
+#[case::a_feed_loss_above_3_db_is_clamped_later_not_rejected(
+    Some(format!("{MESH}{GROUND}[radio.mesh24]\nfeed_loss_db = 4.5\n")),
+    Some(PASSPHRASE),
+    (Ok(()), Ok(()))
+)]
+#[case::provisioning_comes_before_antenna_data(
+    Some(format!("{GROUND}[radio.mesh24]\nantenna_gain_dbi = -1.0\n")),
+    Some(PASSPHRASE),
+    both_down(not_provisioned(&[MissingItem::MeshName]))
+)]
+#[case::the_mounting_comes_before_antenna_data(
+    Some(format!("{MESH}{NODE}[radio.mesh5]\nantenna_gain_dbi = -1.0\n")),
+    Some(PASSPHRASE),
+    (Ok(()), Err(DownReason::MountingUnset))
+)]
+// etsi's mesh24 limit, 20 dBm EIRP (05 §3.2): 20 − 21 < 0 dBm (A16).
+#[case::an_antenna_gain_above_the_mesh24_eirp_limit(
+    Some(format!("{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = 21.0\n")),
+    Some(PASSPHRASE),
+    (Err(below_minimum(eirp_limit(20), 21, None)), Ok(()))
+)]
+// etsi's mesh5 limit, 27 dBm EIRP (05 §3.2), with the default 5 dBi (A16).
+#[case::a_negative_mesh5_request(
+    Some(format!("{MESH}{GROUND}[radio.mesh5]\ntx_power_dbm = -1\n")),
+    Some(PASSPHRASE),
+    (Ok(()), Err(below_minimum(eirp_limit(27), 5, Some(-1))))
+)]
+#[case::a6_comes_before_a16(
+    Some(format!(
+        "{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = 25.0\nfeed_loss_db = -1.0\n"
+    )),
+    Some(PASSPHRASE),
+    (Err(DownReason::Antenna(AntennaFault::NegativeFeedLoss)), Ok(()))
+)]
+fn every_verdict_row_of_the_plan(
+    #[case] node: Option<String>,
+    #[case] passphrase: Option<&[u8]>,
+    #[case] expected: (Outcome, Outcome),
+) {
+    let node = node.as_deref();
+    assert_eq!(outcomes(&assess_node(node, passphrase)), expected);
+    let previewed = preview_node(node);
+    assert_eq!(
+        shown(&previewed),
+        shown(&assess_node(node, Some(PASSPHRASE))),
+        "the preview"
     );
-    [
-        (
-            "fresh node",
-            None,
-            None,
-            both(not_provisioned(&[Id, MeshName, Passphrase(NoFile)])),
-        ),
-        (
-            "mesh name only",
-            Some(MESH.into()),
-            None,
-            both(not_provisioned(&[Id, Passphrase(NoFile)])),
-        ),
-        (
-            "passphrase only",
-            None,
-            Some(PASSPHRASE),
-            both(not_provisioned(&[Id, MeshName])),
-        ),
-        (
-            "node ID only",
-            Some(NODE.into()),
-            None,
-            both(not_provisioned(&[MeshName, Passphrase(NoFile)])),
-        ),
-        (
-            "mesh name and passphrase without node ID",
-            Some(format!("{MESH}[node]\nmounting = \"ground\"\n")),
-            Some(PASSPHRASE),
-            both(not_provisioned(&[Id])),
-        ),
-        (
-            "node ID and passphrase without mesh name",
-            Some(GROUND.into()),
-            Some(PASSPHRASE),
-            both(not_provisioned(&[MeshName])),
-        ),
-        (
-            "short passphrase",
-            Some(format!("{MESH}{GROUND}")),
-            Some(b"short"),
-            both(not_provisioned(&[Passphrase(Invalid(
-                PassphraseError::WrongLength(5),
-            ))])),
-        ),
-        (
-            "provisioned, mounting unset",
-            Some(format!("{MESH}{NODE}")),
-            Some(PASSPHRASE),
-            (Ok(()), Err(MountingUnset)),
-        ),
-        (
-            "ground",
-            Some(format!("{MESH}{GROUND}")),
-            Some(PASSPHRASE),
-            (Ok(()), Ok(())),
-        ),
-        (
-            "uas",
-            Some(format!("{MESH}[node]\nid = 7\nmounting = \"uas\"\n")),
-            Some(PASSPHRASE),
-            (Ok(()), Err(MountingForbids(Mounting::Uas))),
-        ),
-        (
-            "negative mesh24 gain",
-            Some(format!(
-                "{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = -1.0\n"
-            )),
-            Some(PASSPHRASE),
-            (Err(Antenna(NegativeGain)), Ok(())),
-        ),
-        (
-            "negative mesh5 feed loss",
-            Some(format!(
-                "{MESH}{GROUND}[radio.mesh5]\nfeed_loss_db = -0.5\n"
-            )),
-            Some(PASSPHRASE),
-            (Ok(()), Err(Antenna(NegativeFeedLoss))),
-        ),
-        (
-            "both negative on mesh24",
-            Some(format!(
-                "{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = -1.0\nfeed_loss_db = -1.0\n"
-            )),
-            Some(PASSPHRASE),
-            (Err(Antenna(NegativeGainAndFeedLoss)), Ok(())),
-        ),
-        (
-            "feed loss above 3 dB is clamped later, not rejected",
-            Some(format!(
-                "{MESH}{GROUND}[radio.mesh24]\nfeed_loss_db = 4.5\n"
-            )),
-            Some(PASSPHRASE),
-            (Ok(()), Ok(())),
-        ),
-        (
-            "provisioning comes before antenna data",
-            Some(format!("{GROUND}[radio.mesh24]\nantenna_gain_dbi = -1.0\n")),
-            Some(PASSPHRASE),
-            both(not_provisioned(&[MeshName])),
-        ),
-        (
-            "mounting comes before antenna data",
-            Some(format!(
-                "{MESH}{NODE}[radio.mesh5]\nantenna_gain_dbi = -1.0\n"
-            )),
-            Some(PASSPHRASE),
-            (Ok(()), Err(MountingUnset)),
-        ),
-        (
-            "antenna gain above the mesh24 EIRP limit: 20 − 21 < 0 dBm (A16)",
-            Some(format!(
-                "{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = 21.0\n"
-            )),
-            Some(PASSPHRASE),
-            (Err(below_minimum(mesh24, 21, None)), Ok(())),
-        ),
-        (
-            "negative mesh5 request (A16)",
-            Some(format!("{MESH}{GROUND}[radio.mesh5]\ntx_power_dbm = -1\n")),
-            Some(PASSPHRASE),
-            (Ok(()), Err(below_minimum(mesh5, 5, Some(-1)))),
-        ),
-        (
-            "A6 comes before A16",
-            Some(format!(
-                "{MESH}{GROUND}[radio.mesh24]\nantenna_gain_dbi = 25.0\nfeed_loss_db = -1.0\n"
-            )),
-            Some(PASSPHRASE),
-            (Err(Antenna(NegativeFeedLoss)), Ok(())),
-        ),
-    ]
-}
-
-#[test]
-fn every_verdict_row_of_the_plan() {
-    for (what, node, passphrase, expected) in verdict_rows() {
-        let a = assess_node(node.as_deref(), passphrase);
-        assert_eq!(outcomes(&a), expected, "{what}");
-    }
-}
-
-#[test]
-fn a_preview_gives_every_verdict_row_what_assess_gives_with_a_valid_passphrase() {
-    for (what, node, passphrase, expected) in verdict_rows() {
-        let node = node.as_deref();
-        let previewed = preview_node(node);
+    if passphrase == Some(PASSPHRASE) {
         assert_eq!(
-            shown(&previewed),
-            shown(&assess_node(node, Some(PASSPHRASE))),
-            "{what}"
-        );
-        if passphrase == Some(PASSPHRASE) {
-            assert_eq!(
-                outcomes(&previewed),
-                expected,
-                "{what}: the row's own verdict"
-            );
-        }
-    }
-}
-
-#[test]
-fn a_preview_assumes_the_passphrase_and_nothing_else() {
-    use MissingItem::{MeshName, NodeId as Id};
-    for (what, node, missing) in [
-        ("fresh node", None, vec![Id, MeshName]),
-        ("mesh name only", Some(MESH.to_owned()), vec![Id]),
-        ("node ID only", Some(GROUND.to_owned()), vec![MeshName]),
-        (
-            "node ID and mesh name",
-            Some(format!("{MESH}{GROUND}")),
-            vec![],
-        ),
-    ] {
-        let expected = NonEmpty::try_from_vec(missing)
-            .map_or(Ok(()), |items| Err(DownReason::NotProvisioned(items)));
-        assert_eq!(
-            outcomes(&preview_node(node.as_deref())),
-            (expected.clone(), expected),
-            "{what}"
+            outcomes(&previewed),
+            expected,
+            "the preview: the row's own verdict"
         );
     }
 }
 
-#[test]
-fn a_node_without_a_passphrase_is_not_provisioned_but_its_preview_runs() {
+#[rstest]
+#[case::a_fresh_node(None, vec![MissingItem::NodeId, MissingItem::MeshName])]
+#[case::a_mesh_name_only(Some(MESH.to_owned()), vec![MissingItem::NodeId])]
+#[case::a_node_id_only(Some(GROUND.to_owned()), vec![MissingItem::MeshName])]
+#[case::a_node_id_and_a_mesh_name(Some(format!("{MESH}{GROUND}")), vec![])]
+fn a_preview_assumes_the_passphrase_and_nothing_else(
+    #[case] node: Option<String>,
+    #[case] missing: Vec<MissingItem>,
+) {
+    let expected = NonEmpty::try_from_vec(missing)
+        .map_or(Ok(()), |items| Err(DownReason::NotProvisioned(items)));
+    assert_eq!(
+        outcomes(&preview_node(node.as_deref())),
+        (expected.clone(), expected)
+    );
+}
+
+#[rstest]
+#[case::no_file(None, PassphraseProblem::NoFile)]
+#[case::a_short_passphrase(
+    Some(b"short".as_slice()),
+    PassphraseProblem::Invalid(PassphraseError::WrongLength(5))
+)]
+fn a_node_without_a_passphrase_is_not_provisioned(
+    #[case] passphrase: Option<&[u8]>,
+    #[case] problem: PassphraseProblem,
+) {
     let node = format!("{MESH}{GROUND}");
-    for (what, passphrase, problem) in [
-        ("no file", None, PassphraseProblem::NoFile),
-        (
-            "short passphrase",
-            Some(b"short".as_slice()),
-            PassphraseProblem::Invalid(PassphraseError::WrongLength(5)),
-        ),
-    ] {
-        let missing = not_provisioned(&[MissingItem::Passphrase(problem)]);
-        assert_eq!(
-            outcomes(&assess_node(Some(&node), passphrase)),
-            (Err(missing.clone()), Err(missing)),
-            "{what}"
-        );
-    }
+    let missing = not_provisioned(&[MissingItem::Passphrase(problem)]);
+    assert_eq!(
+        outcomes(&assess_node(Some(&node), passphrase)),
+        (Err(missing.clone()), Err(missing))
+    );
+}
+
+#[test]
+fn the_preview_of_a_node_without_a_passphrase_runs() {
+    let node = format!("{MESH}{GROUND}");
     let previewed = preview_node(Some(&node));
     let (BandVerdict::Run(mesh24), BandVerdict::Run(mesh5)) =
         (previewed.mesh24(), previewed.mesh5())
@@ -443,77 +421,55 @@ fn a_node_without_a_passphrase_is_not_provisioned_but_its_preview_runs() {
     );
 }
 
-#[test]
-fn a_preview_reads_the_image_and_the_profiles_as_assess_does() {
-    let mut callsign: Json = serde_json::from_str(PROFILES_JSON).expect("fixture is JSON");
-    callsign["etsi"]["callsignId"] = Json::Bool(true);
-    let callsign = callsign.to_string();
-    let mut uas_mesh5: Json = serde_json::from_str(PROFILES_JSON).expect("fixture is JSON");
-    uas_mesh5["etsi"]["mountings"]["uas"]["mesh5"] = Json::Bool(true);
-    let uas_mesh5 = uas_mesh5.to_string();
-    let disabled = defaults_with("mesh5", "enabled", false.into());
-    let named = format!("{DEFAULTS_TOML}\n[mesh]\nname = \"alpha\"\n");
-    let ground = format!("{MESH}{GROUND}");
-    let uas = format!("{MESH}[node]\nid = 7\nmounting = \"uas\"\n");
-    let image_id = DEFAULTS_TOML.replacen("[node]\n", "[node]\nid = 3\n", 1);
-    for (what, defaults, node, profiles) in [
-        (
-            "mesh5 disabled in the image",
-            &*disabled,
-            Some(&*ground),
-            PROFILES_JSON,
-        ),
-        (
-            "a fresh node, mesh5 disabled",
-            &disabled,
-            None,
-            PROFILES_JSON,
-        ),
-        (
-            "a callsign required",
-            DEFAULTS_TOML,
-            Some(&ground),
-            &callsign,
-        ),
-        (
-            "a callsign given",
-            DEFAULTS_TOML,
-            Some(&format!("{ground}callsign = \"IU0XYZ\"\n")),
-            &callsign,
-        ),
-        (
-            "uas, whatever the table says",
-            DEFAULTS_TOML,
-            Some(&uas),
-            &uas_mesh5,
-        ),
-        (
-            "the node ID from the image",
-            &image_id,
-            Some(MESH),
-            PROFILES_JSON,
-        ),
-        (
-            "node.toml unreadable",
-            DEFAULTS_TOML,
-            Some("[node\n"),
-            PROFILES_JSON,
-        ),
-        (
-            "profile not shipped",
-            DEFAULTS_TOML,
-            Some("[node]\nprofile = \"fcc\"\n"),
-            PROFILES_JSON,
-        ),
-        ("mesh name in the image", &named, None, PROFILES_JSON),
-        ("broken profiles", DEFAULTS_TOML, None, "{}"),
-    ] {
-        assert_eq!(
-            shown(&preview_all(defaults, node, profiles)),
-            shown(&assess_all(defaults, node, Some(PASSPHRASE), profiles)),
-            "{what}"
-        );
-    }
+#[rstest]
+#[case::mesh5_disabled_in_the_image(
+    &defaults_with("mesh5", "enabled", false.into()),
+    Some(format!("{MESH}{GROUND}")),
+    PROFILES_JSON
+)]
+#[case::a_fresh_node_with_mesh5_disabled(
+    &defaults_with("mesh5", "enabled", false.into()),
+    None,
+    PROFILES_JSON
+)]
+#[case::a_callsign_required(DEFAULTS_TOML, Some(format!("{MESH}{GROUND}")), &callsign_required())]
+#[case::a_callsign_given(
+    DEFAULTS_TOML,
+    Some(format!("{MESH}{GROUND}callsign = \"IU0XYZ\"\n")),
+    &callsign_required()
+)]
+#[case::uas_whatever_the_table_says(
+    DEFAULTS_TOML,
+    Some(format!("{MESH}[node]\nid = 7\nmounting = \"uas\"\n")),
+    &uas_on_mesh5()
+)]
+#[case::the_node_id_from_the_image(
+    &DEFAULTS_TOML.replacen("[node]\n", "[node]\nid = 3\n", 1),
+    Some(MESH.to_owned()),
+    PROFILES_JSON
+)]
+#[case::node_toml_unreadable(DEFAULTS_TOML, Some("[node\n".to_owned()), PROFILES_JSON)]
+#[case::a_profile_not_shipped(
+    DEFAULTS_TOML,
+    Some("[node]\nprofile = \"fcc\"\n".to_owned()),
+    PROFILES_JSON
+)]
+#[case::a_mesh_name_in_the_image(
+    &format!("{DEFAULTS_TOML}\n[mesh]\nname = \"alpha\"\n"),
+    None,
+    PROFILES_JSON
+)]
+#[case::broken_profiles(DEFAULTS_TOML, None, "{}")]
+fn a_preview_reads_the_image_and_the_profiles_as_assess_does(
+    #[case] defaults: &str,
+    #[case] node: Option<String>,
+    #[case] profiles: &str,
+) {
+    let node = node.as_deref();
+    assert_eq!(
+        shown(&preview_all(defaults, node, profiles)),
+        shown(&assess_all(defaults, node, Some(PASSPHRASE), profiles))
+    );
 }
 
 #[test]
@@ -550,9 +506,7 @@ fn a_band_disabled_in_the_image_stays_down_before_anything_else() {
 
 #[test]
 fn a_profile_requiring_a_callsign_needs_one_on_both_bands() {
-    let mut profiles: Json = serde_json::from_str(PROFILES_JSON).expect("fixture is JSON");
-    profiles["etsi"]["callsignId"] = Json::Bool(true);
-    let profiles = profiles.to_string();
+    let profiles = callsign_required();
     let without = assess_all(
         DEFAULTS_TOML,
         Some(&format!("{MESH}{GROUND}")),
@@ -576,201 +530,110 @@ fn a_profile_requiring_a_callsign_needs_one_on_both_bands() {
     assert_eq!(outcomes(&with), (Ok(()), Ok(())));
 }
 
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one table with a row per way to be unreadable"
+#[rstest]
+#[case::a_syntax_error(assessed("[node\n"), "node-toml-invalid")]
+#[case::an_unknown_section(assessed("[radios]\nx = 1\n"), "node-toml-invalid")]
+#[case::an_unknown_key(assessed("[node]\nmountng = \"ground\"\n"), "node-toml-invalid")]
+#[case::an_image_only_key(assessed("[radio.mesh5]\nenabled = true\n"), "node-toml-invalid")]
+#[case::an_unknown_mounting(assessed("[node]\nmounting = \"air\"\n"), "node-toml-invalid")]
+#[case::node_id_0(assessed("[node]\nid = 0\n"), "node-toml-invalid")]
+#[case::node_id_255(assessed("[node]\nid = 255\n"), "node-toml-invalid")]
+#[case::a_callsign_too_long(
+    assessed(&format!("[node]\ncallsign = \"{}\"\n", "x".repeat(33))),
+    "node-toml-invalid"
 )]
-fn an_unreadable_configuration_keeps_both_bands_down() {
-    let node = |text: &str| assess_node(Some(text), Some(PASSPHRASE));
-    let cases = [
-        ("syntax error", node("[node\n"), "node-toml-invalid"),
-        (
-            "unknown section",
-            node("[radios]\nx = 1\n"),
-            "node-toml-invalid",
-        ),
-        (
-            "unknown key",
-            node("[node]\nmountng = \"ground\"\n"),
-            "node-toml-invalid",
-        ),
-        (
-            "image-only key",
-            node("[radio.mesh5]\nenabled = true\n"),
-            "node-toml-invalid",
-        ),
-        (
-            "unknown mounting",
-            node("[node]\nmounting = \"air\"\n"),
-            "node-toml-invalid",
-        ),
-        ("node ID 0", node("[node]\nid = 0\n"), "node-toml-invalid"),
-        (
-            "node ID 255",
-            node("[node]\nid = 255\n"),
-            "node-toml-invalid",
-        ),
-        (
-            "callsign too long",
-            node(&format!("[node]\ncallsign = \"{}\"\n", "x".repeat(33))),
-            "node-toml-invalid",
-        ),
-        (
-            "callsign with a tab",
-            node("[node]\ncallsign = \"a\\tb\"\n"),
-            "node-toml-invalid",
-        ),
-        (
-            "mesh name too long",
-            node(&format!("[mesh]\nname = \"{}\"\n", "m".repeat(27))),
-            "node-toml-invalid",
-        ),
-        (
-            "gain not a number",
-            node("[radio.mesh24]\nantenna_gain_dbi = nan\n"),
-            "node-toml-invalid",
-        ),
-        (
-            "gain as text",
-            node("[radio.mesh24]\nantenna_gain_dbi = \"5\"\n"),
-            "node-toml-invalid",
-        ),
-        (
-            "unknown profile",
-            node("[node]\nprofile = \"nope\"\n"),
-            "node-toml-invalid",
-        ),
-        (
-            "profile not shipped",
-            node("[node]\nprofile = \"fcc\"\n"),
-            "profile-not-shipped",
-        ),
-        (
-            "mesh name in the image",
-            assess_all(
-                &format!("{DEFAULTS_TOML}\n[mesh]\nname = \"alpha\"\n"),
-                None,
-                None,
-                PROFILES_JSON,
-            ),
-            "defaults-toml-invalid",
-        ),
-        (
-            "empty mesh section in the image",
-            assess_all(
-                &format!("{DEFAULTS_TOML}\n[mesh]\n"),
-                None,
-                None,
-                PROFILES_JSON,
-            ),
-            "defaults-toml-invalid",
-        ),
-        (
-            "mesh as a number in the image",
-            assess_all(
-                &format!("mesh = 1\n{DEFAULTS_TOML}"),
-                None,
-                None,
-                PROFILES_JSON,
-            ),
-            "defaults-toml-invalid",
-        ),
-        (
-            "mesh as an empty array in the image",
-            assess_all(
-                &format!("mesh = []\n{DEFAULTS_TOML}"),
-                None,
-                None,
-                PROFILES_JSON,
-            ),
-            "defaults-toml-invalid",
-        ),
-        (
-            "image without band switch",
-            assess_all(
-                &DEFAULTS_TOML.replacen("enabled = true\n", "", 1),
-                None,
-                None,
-                PROFILES_JSON,
-            ),
-            "config-value-missing",
-        ),
-        (
-            "broken profiles",
-            assess_all(DEFAULTS_TOML, None, None, "{}"),
-            "profiles-json-invalid",
-        ),
-    ];
-    for (what, a, kind) in cases {
-        assert_eq!(
-            a.config().map(|_| ()).map_err(ConfigError::kind),
-            Err(kind),
-            "{what}"
-        );
-        assert_eq!(
-            outcomes(&a),
-            (Err(DownReason::Unreadable), Err(DownReason::Unreadable)),
-            "{what}"
-        );
-    }
+#[case::a_callsign_with_a_tab(assessed("[node]\ncallsign = \"a\\tb\"\n"), "node-toml-invalid")]
+#[case::a_mesh_name_too_long(
+    assessed(&format!("[mesh]\nname = \"{}\"\n", "m".repeat(27))),
+    "node-toml-invalid"
+)]
+#[case::a_gain_not_a_number(
+    assessed("[radio.mesh24]\nantenna_gain_dbi = nan\n"),
+    "node-toml-invalid"
+)]
+#[case::a_gain_as_text(
+    assessed("[radio.mesh24]\nantenna_gain_dbi = \"5\"\n"),
+    "node-toml-invalid"
+)]
+#[case::an_unknown_profile(assessed("[node]\nprofile = \"nope\"\n"), "node-toml-invalid")]
+#[case::a_profile_not_shipped(assessed("[node]\nprofile = \"fcc\"\n"), "profile-not-shipped")]
+#[case::a_mesh_name_in_the_image(
+    assess_all(
+        &format!("{DEFAULTS_TOML}\n[mesh]\nname = \"alpha\"\n"),
+        None,
+        None,
+        PROFILES_JSON,
+    ),
+    "defaults-toml-invalid"
+)]
+#[case::an_empty_mesh_section_in_the_image(
+    assess_all(
+        &format!("{DEFAULTS_TOML}\n[mesh]\n"),
+        None,
+        None,
+        PROFILES_JSON,
+    ),
+    "defaults-toml-invalid"
+)]
+#[case::mesh_as_a_number_in_the_image(
+    assess_all(&format!("mesh = 1\n{DEFAULTS_TOML}"), None, None, PROFILES_JSON),
+    "defaults-toml-invalid"
+)]
+#[case::mesh_as_an_empty_array_in_the_image(
+    assess_all(&format!("mesh = []\n{DEFAULTS_TOML}"), None, None, PROFILES_JSON),
+    "defaults-toml-invalid"
+)]
+#[case::an_image_without_a_band_switch(
+    assess_all(
+        &DEFAULTS_TOML.replacen("enabled = true\n", "", 1),
+        None,
+        None,
+        PROFILES_JSON,
+    ),
+    "config-value-missing"
+)]
+#[case::broken_profiles(assess_all(DEFAULTS_TOML, None, None, "{}"), "profiles-json-invalid")]
+fn an_unreadable_configuration_keeps_both_bands_down(#[case] a: Assessment, #[case] kind: &str) {
+    assert_eq!(a.config().map(|_| ()).map_err(ConfigError::kind), Err(kind));
+    assert_eq!(
+        outcomes(&a),
+        (Err(DownReason::Unreadable), Err(DownReason::Unreadable))
+    );
 }
 
-#[test]
-fn node_toml_accepts_what_the_node_can_read_and_nothing_else() {
-    // Each text and whether the node reads it: valid ones, then one per way to be unreadable.
-    let cases = [
-        ("empty file", String::new(), true),
-        ("node ID", NODE.to_owned(), true),
-        ("mounting", GROUND.to_owned(), true),
-        ("mesh name", MESH.to_owned(), true),
-        (
-            "radio and service sections",
-            "[radio.mesh24]\nantenna_gain_dbi = 5.0\n[gateway]\nuplink_enabled = true\n".to_owned(),
-            true,
-        ),
-        ("syntax error", "[node\n".to_owned(), false),
-        ("unknown section", "[radios]\nx = 1\n".to_owned(), false),
-        (
-            "unknown key",
-            "[node]\nmountng = \"ground\"\n".to_owned(),
-            false,
-        ),
-        (
-            "image-only key",
-            "[radio.mesh5]\nenabled = true\n".to_owned(),
-            false,
-        ),
-        ("node ID 0", "[node]\nid = 0\n".to_owned(), false),
-        (
-            "mesh name too long",
-            format!("[mesh]\nname = \"{}\"\n", "m".repeat(27)),
-            false,
-        ),
-        (
-            "gain not a number",
-            "[radio.mesh24]\nantenna_gain_dbi = nan\n".to_owned(),
-            false,
-        ),
-        (
-            "unknown profile",
-            "[node]\nprofile = \"nope\"\n".to_owned(),
-            false,
-        ),
-    ];
-    for (what, text, readable) in cases {
-        let assessed = assess_node(Some(&text), Some(PASSPHRASE));
-        let node_unreadable = matches!(assessed.config(), Err(ConfigError::Node(_)));
-        assert_eq!(!node_unreadable, readable, "{what}: assess");
-        match NodeToml::parse(text.clone()) {
-            Ok(node_toml) => {
-                assert!(readable, "{what}: NodeToml accepted an unreadable file");
-                assert_eq!(node_toml.as_str(), text, "{what}");
-            }
-            Err(error) => {
-                assert!(!readable, "{what}: NodeToml refused a readable file");
-                assert_eq!(error.kind(), "node-toml-invalid", "{what}");
-            }
+// Each text and whether the node reads it: valid ones, then one per way to be unreadable.
+#[rstest]
+#[case::an_empty_file(String::new(), true)]
+#[case::a_node_id(NODE.to_owned(), true)]
+#[case::a_mounting(GROUND.to_owned(), true)]
+#[case::a_mesh_name(MESH.to_owned(), true)]
+#[case::radio_and_service_sections(
+    "[radio.mesh24]\nantenna_gain_dbi = 5.0\n[gateway]\nuplink_enabled = true\n".to_owned(),
+    true
+)]
+#[case::a_syntax_error("[node\n".to_owned(), false)]
+#[case::an_unknown_section("[radios]\nx = 1\n".to_owned(), false)]
+#[case::an_unknown_key("[node]\nmountng = \"ground\"\n".to_owned(), false)]
+#[case::an_image_only_key("[radio.mesh5]\nenabled = true\n".to_owned(), false)]
+#[case::node_id_0("[node]\nid = 0\n".to_owned(), false)]
+#[case::a_mesh_name_too_long(format!("[mesh]\nname = \"{}\"\n", "m".repeat(27)), false)]
+#[case::a_gain_not_a_number("[radio.mesh24]\nantenna_gain_dbi = nan\n".to_owned(), false)]
+#[case::an_unknown_profile("[node]\nprofile = \"nope\"\n".to_owned(), false)]
+fn node_toml_accepts_what_the_node_can_read_and_nothing_else(
+    #[case] text: String,
+    #[case] readable: bool,
+) {
+    let assessed = assess_node(Some(&text), Some(PASSPHRASE));
+    let node_unreadable = matches!(assessed.config(), Err(ConfigError::Node(_)));
+    assert_eq!(!node_unreadable, readable, "assess");
+    match NodeToml::parse(text.clone()) {
+        Ok(node_toml) => {
+            assert!(readable, "NodeToml accepted an unreadable file");
+            assert_eq!(node_toml.as_str(), text);
+        }
+        Err(error) => {
+            assert!(!readable, "NodeToml refused a readable file");
+            assert_eq!(error.kind(), "node-toml-invalid");
         }
     }
 }
@@ -802,161 +665,143 @@ fn a_node_toml_error_points_into_the_text_and_keeps_its_cause() {
     assert!(std::error::Error::source(&error).is_some());
 }
 
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one table per file with a row per section written as an array"
+// Each case, the text, the array (where the error points) and the message. A section that is a
+// struct names itself; a service section is a raw table, refused with toml's own message.
+#[rstest]
+#[case::node(
+    "node = [7, \"IU0XYZ\", \"etsi\", \"ground\"]\n",
+    "[7, \"IU0XYZ\", \"etsi\", \"ground\"]",
+    "invalid type: sequence, expected the [node] table"
 )]
-fn a_section_written_as_an_array_is_refused_at_the_array() {
-    // Each case, the text, the array (where the error points) and the message. A section that is
-    // a struct names itself; a service section is a raw table, refused with toml's own message.
-    let in_node_toml = [
-        (
-            "node",
-            "node = [7, \"IU0XYZ\", \"etsi\", \"ground\"]\n",
-            "[7, \"IU0XYZ\", \"etsi\", \"ground\"]",
-            "invalid type: sequence, expected the [node] table",
-        ),
-        (
-            "array of node tables",
-            "[[node]]\nid = 7\n",
-            "[[node]]",
-            "invalid type: sequence, expected the [node] table",
-        ),
-        (
-            "mesh",
-            "mesh = [\"alpha\"]\n",
-            "[\"alpha\"]",
-            "invalid type: sequence, expected the [mesh] table",
-        ),
-        (
-            "radio",
-            "radio = [{}, {}]\n",
-            "[{}, {}]",
-            "invalid type: sequence, expected the [radio] table",
-        ),
-        (
-            "band",
-            "radio.mesh24 = [3.0, 0.0, 17]\n",
-            "[3.0, 0.0, 17]",
-            "invalid type: sequence, expected the [radio.mesh24] table",
-        ),
-        (
-            "band in an inline table",
-            "radio = { mesh5 = [3.0, 0.0, 17] }\n",
-            "[3.0, 0.0, 17]",
-            "invalid type: sequence, expected the [radio.mesh5] table",
-        ),
-        (
-            "array of band tables",
-            "[[radio.mesh5]]\nantenna_gain_dbi = 3.0\n",
-            "[[radio.mesh5]]",
-            "invalid type: sequence, expected the [radio.mesh5] table",
-        ),
-        (
-            "service section",
-            "gateway = [true]\n",
-            "[true]",
-            "invalid type: sequence, expected a map",
-        ),
-        (
-            "array of service tables",
-            "[[eud]]\nnmea = true\n",
-            "[[eud]]",
-            "invalid type: sequence, expected a map",
-        ),
-    ];
-    for (what, text, array, message) in in_node_toml {
-        let parsed = NodeToml::parse(text.to_owned()).expect_err(what);
-        let assessed = assess_node(Some(text), Some(PASSPHRASE));
-        let Err(ConfigError::Node(read)) = assessed.config() else {
-            panic!("{what}: {:?}", assessed.config().err());
-        };
-        for error in [&parsed, read] {
-            assert_eq!(error.kind(), "node-toml-invalid", "{what}");
-            assert_eq!(error.message(), message, "{what}");
-            assert_eq!(error.span().map(|span| &text[span]), Some(array), "{what}");
-        }
-    }
-    let in_defaults_toml = [
-        (
-            "node",
-            "node = [7, \"IU0XYZ\", \"etsi\", \"ground\"]\n",
-            "[7, \"IU0XYZ\", \"etsi\", \"ground\"]",
-            "invalid type: sequence, expected the [node] table",
-        ),
-        (
-            "radio",
-            "radio = [{}, {}]\n",
-            "[{}, {}]",
-            "invalid type: sequence, expected the [radio] table",
-        ),
-        (
-            "band",
-            "radio.mesh24 = [true, 5.0, 0.0, 17]\n",
-            "[true, 5.0, 0.0, 17]",
-            "invalid type: sequence, expected the [radio.mesh24] table",
-        ),
-        (
-            "mesh, which the image never has",
-            "mesh = []\n",
-            "[]",
-            "invalid type: sequence, expected unit",
-        ),
-        (
-            "service section",
-            "cot = [\"protobuf\"]\n",
-            "[\"protobuf\"]",
-            "invalid type: sequence, expected a map",
-        ),
-    ];
-    for (what, text, array, message) in in_defaults_toml {
-        let assessed = assess_all(text, None, None, PROFILES_JSON);
-        let Err(error @ ConfigError::Defaults(cause)) = assessed.config() else {
-            panic!("{what}: {:?}", assessed.config().err());
-        };
-        assert_eq!(error.kind(), "defaults-toml-invalid", "{what}");
-        assert_eq!(cause.message(), message, "{what}");
-        assert_eq!(cause.span().map(|span| &text[span]), Some(array), "{what}");
+#[case::an_array_of_node_tables(
+    "[[node]]\nid = 7\n",
+    "[[node]]",
+    "invalid type: sequence, expected the [node] table"
+)]
+#[case::mesh(
+    "mesh = [\"alpha\"]\n",
+    "[\"alpha\"]",
+    "invalid type: sequence, expected the [mesh] table"
+)]
+#[case::radio(
+    "radio = [{}, {}]\n",
+    "[{}, {}]",
+    "invalid type: sequence, expected the [radio] table"
+)]
+#[case::a_band(
+    "radio.mesh24 = [3.0, 0.0, 17]\n",
+    "[3.0, 0.0, 17]",
+    "invalid type: sequence, expected the [radio.mesh24] table"
+)]
+#[case::a_band_in_an_inline_table(
+    "radio = { mesh5 = [3.0, 0.0, 17] }\n",
+    "[3.0, 0.0, 17]",
+    "invalid type: sequence, expected the [radio.mesh5] table"
+)]
+#[case::an_array_of_band_tables(
+    "[[radio.mesh5]]\nantenna_gain_dbi = 3.0\n",
+    "[[radio.mesh5]]",
+    "invalid type: sequence, expected the [radio.mesh5] table"
+)]
+#[case::a_service_section(
+    "gateway = [true]\n",
+    "[true]",
+    "invalid type: sequence, expected a map"
+)]
+#[case::an_array_of_service_tables(
+    "[[eud]]\nnmea = true\n",
+    "[[eud]]",
+    "invalid type: sequence, expected a map"
+)]
+fn a_section_written_as_an_array_in_node_toml_is_refused_at_the_array(
+    #[case] text: &str,
+    #[case] array: &str,
+    #[case] message: &str,
+) {
+    let parsed = NodeToml::parse(text.to_owned()).expect_err("an array");
+    let assessed = assess_node(Some(text), Some(PASSPHRASE));
+    let Err(ConfigError::Node(read)) = assessed.config() else {
+        panic!("{:?}", assessed.config().err());
+    };
+    for error in [&parsed, read] {
+        assert_eq!(error.kind(), "node-toml-invalid");
+        assert_eq!(error.message(), message);
+        assert_eq!(error.span().map(|span| &text[span]), Some(array));
     }
 }
 
-#[test]
-fn a_section_of_any_other_form_keeps_serdes_error() {
-    // Each case, the text, where the error points and the message: only an array is refused by
-    // the section, every other error is the derived reading's own.
-    let cases = [
-        (
-            "band as a number",
-            "radio.mesh24 = 1\n",
-            "1",
-            "invalid type: integer `1`, expected struct BandSection",
-        ),
-        (
-            "mesh as text",
-            "mesh = \"alpha\"\n",
-            "\"alpha\"",
-            "invalid type: string \"alpha\", expected struct MeshSection",
-        ),
-        (
-            "unknown key of an inline band",
-            "radio = { mesh5 = { enabled = true } }\n",
-            "enabled",
-            "unknown field `enabled`, expected one of `antenna_gain_dbi`, `feed_loss_db`, \
-             `tx_power_dbm`",
-        ),
-        (
-            "value out of range in an inline node",
-            "node = { id = 300 }\n",
-            "300",
-            "node ID must be 1–254, got 300",
-        ),
-    ];
-    for (what, text, at, message) in cases {
-        let error = NodeToml::parse(text.to_owned()).expect_err(what);
-        assert_eq!(error.message(), message, "{what}");
-        assert_eq!(error.span().map(|span| &text[span]), Some(at), "{what}");
-    }
+#[rstest]
+#[case::node(
+    "node = [7, \"IU0XYZ\", \"etsi\", \"ground\"]\n",
+    "[7, \"IU0XYZ\", \"etsi\", \"ground\"]",
+    "invalid type: sequence, expected the [node] table"
+)]
+#[case::radio(
+    "radio = [{}, {}]\n",
+    "[{}, {}]",
+    "invalid type: sequence, expected the [radio] table"
+)]
+#[case::a_band(
+    "radio.mesh24 = [true, 5.0, 0.0, 17]\n",
+    "[true, 5.0, 0.0, 17]",
+    "invalid type: sequence, expected the [radio.mesh24] table"
+)]
+#[case::mesh_which_the_image_never_has(
+    "mesh = []\n",
+    "[]",
+    "invalid type: sequence, expected unit"
+)]
+#[case::a_service_section(
+    "cot = [\"protobuf\"]\n",
+    "[\"protobuf\"]",
+    "invalid type: sequence, expected a map"
+)]
+fn a_section_written_as_an_array_in_defaults_toml_is_refused_at_the_array(
+    #[case] text: &str,
+    #[case] array: &str,
+    #[case] message: &str,
+) {
+    let assessed = assess_all(text, None, None, PROFILES_JSON);
+    let Err(error @ ConfigError::Defaults(cause)) = assessed.config() else {
+        panic!("{:?}", assessed.config().err());
+    };
+    assert_eq!(error.kind(), "defaults-toml-invalid");
+    assert_eq!(cause.message(), message);
+    assert_eq!(cause.span().map(|span| &text[span]), Some(array));
+}
+
+// Each case, the text, where the error points and the message: only an array is refused by the
+// section, every other error is the derived reading's own.
+#[rstest]
+#[case::a_band_as_a_number(
+    "radio.mesh24 = 1\n",
+    "1",
+    "invalid type: integer `1`, expected struct BandSection"
+)]
+#[case::mesh_as_text(
+    "mesh = \"alpha\"\n",
+    "\"alpha\"",
+    "invalid type: string \"alpha\", expected struct MeshSection"
+)]
+#[case::an_unknown_key_of_an_inline_band(
+    "radio = { mesh5 = { enabled = true } }\n",
+    "enabled",
+    "unknown field `enabled`, expected one of `antenna_gain_dbi`, `feed_loss_db`, \
+     `tx_power_dbm`"
+)]
+#[case::a_value_out_of_range_in_an_inline_node(
+    "node = { id = 300 }\n",
+    "300",
+    "node ID must be 1–254, got 300"
+)]
+fn a_section_of_any_other_form_keeps_serdes_error(
+    #[case] text: &str,
+    #[case] at: &str,
+    #[case] message: &str,
+) {
+    let error = NodeToml::parse(text.to_owned()).expect_err("not a section");
+    assert_eq!(error.message(), message);
+    assert_eq!(error.span().map(|span| &text[span]), Some(at));
 }
 
 #[test]
@@ -989,44 +834,43 @@ fn the_nodes_own_reading_of_node_toml_fails_with_the_same_error() {
     assert!(cause.to_string().contains("mountng"), "{cause}");
 }
 
-#[test]
-fn the_inputs_debug_output_hides_the_passphrase_and_shows_the_rest() {
-    let secret = "zebra quartz plinth";
-    let content = format!("{secret}\n");
-    let provisioned = Inputs {
+/// The passphrase file of the `Debug` tests.
+const SECRET_FILE: &[u8] = b"zebra quartz plinth\n";
+
+/// Inputs of placeholder texts and this passphrase file.
+fn placeholders(passphrase: Option<&[u8]>) -> Inputs<'_> {
+    Inputs {
         defaults_toml: "defaults text",
         node_toml: Some("node text"),
-        passphrase: Some(content.as_bytes()),
+        passphrase,
         profiles_json: "profiles text",
-    };
-    let fresh = Inputs {
-        passphrase: None,
-        ..provisioned
-    };
+    }
+}
+
+#[rstest]
+#[case::debug(format!("{:?}", placeholders(Some(SECRET_FILE))), "passphrase:Some(<redacted>)")]
+#[case::alternate_debug(
+    format!("{:#?}", placeholders(Some(SECRET_FILE))),
+    "passphrase:Some(<redacted>,)"
+)]
+#[case::debug_of_a_fresh_node(format!("{:?}", placeholders(None)), "passphrase:None")]
+fn the_inputs_debug_output_hides_the_passphrase_and_shows_the_rest(
+    #[case] shown: String,
+    #[case] passphrase: &str,
+) {
+    let secret = std::str::from_utf8(SECRET_FILE)
+        .expect("ASCII")
+        .trim_end_matches('\n');
     // A derived `Debug` shows a byte slice as decimals, one per line with `{:#?}`: compared
     // without whitespace, both forms show this list.
     let squeeze = |text: &str| text.split_whitespace().collect::<String>();
     let decimals = squeeze(&format!("{:?}", secret.as_bytes()));
     let decimals = decimals.trim_start_matches('[').trim_end_matches(']');
-    for (what, shown, passphrase) in [
-        (
-            "{:?}",
-            format!("{provisioned:?}"),
-            "passphrase:Some(<redacted>)",
-        ),
-        (
-            "{:#?}",
-            format!("{provisioned:#?}"),
-            "passphrase:Some(<redacted>,)",
-        ),
-        ("{:?} fresh", format!("{fresh:?}"), "passphrase:None"),
-    ] {
-        assert!(!shown.contains(secret), "{what}: {shown}");
-        assert!(!squeeze(&shown).contains(decimals), "{what}: {shown}");
-        assert!(squeeze(&shown).contains(passphrase), "{what}: {shown}");
-        for field in ["\"defaults text\"", "\"node text\"", "\"profiles text\""] {
-            assert!(shown.contains(field), "{what}: {field} in {shown}");
-        }
+    assert!(!shown.contains(secret), "{shown}");
+    assert!(!squeeze(&shown).contains(decimals), "{shown}");
+    assert!(squeeze(&shown).contains(passphrase), "{shown}");
+    for field in ["\"defaults text\"", "\"node text\"", "\"profiles text\""] {
+        assert!(shown.contains(field), "{field} in {shown}");
     }
 }
 
@@ -1168,18 +1012,15 @@ fn both_bands_and_a_cloned_configuration_share_one_passphrase() {
     }
 }
 
-#[test]
-fn a_band_plans_mac_is_its_mesh_interfaces_of_04_section_9() {
+#[rstest]
+#[case::mesh24(Band::Mesh24, "02:73:00:07:00:24")]
+#[case::mesh5(Band::Mesh5, "02:73:00:07:00:05")]
+fn a_band_plans_mac_is_its_mesh_interfaces_of_04_section_9(#[case] band: Band, #[case] mac: &str) {
     let a = provisioned(GROUND);
-    for (band, mac) in [
-        (Band::Mesh24, "02:73:00:07:00:24"),
-        (Band::Mesh5, "02:73:00:07:00:05"),
-    ] {
-        let BandVerdict::Run(plan) = a.band(band) else {
-            panic!("{band} runs")
-        };
-        assert_eq!(plan.mac().to_string(), mac, "{band}");
-    }
+    let BandVerdict::Run(plan) = a.band(band) else {
+        panic!("{band} runs")
+    };
+    assert_eq!(plan.mac().to_string(), mac);
 }
 
 #[test]
@@ -1245,9 +1086,7 @@ const _: () = {
 #[test]
 fn a_uas_node_never_runs_mesh5_whatever_the_profile_table_says() {
     // Nix refuses such a profile (A4); the validator does not rely on it (05 §5 step 3).
-    let mut profiles: Json = serde_json::from_str(PROFILES_JSON).expect("fixture is JSON");
-    profiles["etsi"]["mountings"]["uas"]["mesh5"] = Json::Bool(true);
-    let profiles = profiles.to_string();
+    let profiles = uas_on_mesh5();
     let uas = format!("{MESH}[node]\nid = 7\nmounting = \"uas\"\n");
     let a = assess_all(DEFAULTS_TOML, Some(&uas), Some(PASSPHRASE), &profiles);
     assert_eq!(
@@ -1294,35 +1133,30 @@ fn a_node_toml_tells_its_mounting_and_sections() {
     );
 }
 
-#[test]
-fn the_node_id_comes_from_node_toml_else_the_image() {
-    let image = |id: u8| DEFAULTS_TOML.replacen("[node]\n", &format!("[node]\nid = {id}\n"), 1);
-    for (what, defaults, node, expected) in [
-        ("image only", image(3), MESH.to_owned(), Some(3)),
-        (
-            "node.toml wins",
-            image(3),
-            format!("{MESH}{NODE}"),
-            Some(ID),
-        ),
-        (
-            "node.toml only",
-            DEFAULTS_TOML.to_owned(),
-            format!("{MESH}{NODE}"),
-            Some(ID),
-        ),
-        ("neither", DEFAULTS_TOML.to_owned(), MESH.to_owned(), None),
-    ] {
-        let a = assess_all(&defaults, Some(&node), Some(PASSPHRASE), PROFILES_JSON);
-        let config = a.config().expect("readable");
-        assert_eq!(config.node_id().map(NodeId::get), expected, "{what}");
-        let mesh24 = match a.mesh24() {
-            BandVerdict::Run(plan) => Ok(plan.node_id().get()),
-            BandVerdict::Down(reason) => Err(reason),
-        };
-        let expected = expected.ok_or_else(|| not_provisioned(&[MissingItem::NodeId]));
-        assert_eq!(mesh24, expected, "{what}");
-    }
+/// `defaults.toml` with the node ID `id`.
+fn image_with_node_id(id: u8) -> String {
+    DEFAULTS_TOML.replacen("[node]\n", &format!("[node]\nid = {id}\n"), 1)
+}
+
+#[rstest]
+#[case::the_image_only(image_with_node_id(3), MESH.to_owned(), Some(3))]
+#[case::node_toml_wins(image_with_node_id(3), format!("{MESH}{NODE}"), Some(ID))]
+#[case::node_toml_only(DEFAULTS_TOML.to_owned(), format!("{MESH}{NODE}"), Some(ID))]
+#[case::neither(DEFAULTS_TOML.to_owned(), MESH.to_owned(), None)]
+fn the_node_id_comes_from_node_toml_else_the_image(
+    #[case] defaults: String,
+    #[case] node: String,
+    #[case] expected: Option<u8>,
+) {
+    let a = assess_all(&defaults, Some(&node), Some(PASSPHRASE), PROFILES_JSON);
+    let config = a.config().expect("readable");
+    assert_eq!(config.node_id().map(NodeId::get), expected);
+    let mesh24 = match a.mesh24() {
+        BandVerdict::Run(plan) => Ok(plan.node_id().get()),
+        BandVerdict::Down(reason) => Err(reason),
+    };
+    let expected = expected.ok_or_else(|| not_provisioned(&[MissingItem::NodeId]));
+    assert_eq!(mesh24, expected);
 }
 
 #[test]
@@ -1351,35 +1185,26 @@ fn service_sections_merge_deeply_and_overrides_win() {
     assert!(config.section(Section::Ptt).is_none(), "in neither file");
 }
 
-#[test]
-fn tables_merge_key_by_key_and_every_other_value_is_replaced_whole() {
-    for (what, base, overrides, expected) in [
-        ("nothing over nothing", "", "", ""),
-        ("a key kept", "a = 1\n", "", "a = 1\n"),
-        ("a key added", "a = 1\n", "b = 2\n", "a = 1\nb = 2\n"),
-        ("a value replaced", "a = 1\n", "a = 2\n", "a = 2\n"),
-        (
-            "an array replaced",
-            "a = [1, 2]\n",
-            "a = [3]\n",
-            "a = [3]\n",
-        ),
-        (
-            "nested tables merged",
-            "t.keep = 1\nt.change = 1\nt.u.deep = 1\n",
-            "t.change = 2\nt.u.new = 2\n",
-            "t.keep = 1\nt.change = 2\nt.u.deep = 1\nt.u.new = 2\n",
-        ),
-        ("a table over a value", "t = 1\n", "t.a = 2\n", "t.a = 2\n"),
-        ("a value over a table", "t.a = 1\n", "t = 2\n", "t = 2\n"),
-    ] {
-        let table = |text: &str| text.parse::<Table>().expect("test TOML");
-        assert_eq!(
-            merge_tables(table(base), table(overrides)),
-            table(expected),
-            "{what}"
-        );
-    }
+#[rstest]
+#[case::nothing_over_nothing("", "", "")]
+#[case::a_key_kept("a = 1\n", "", "a = 1\n")]
+#[case::a_key_added("a = 1\n", "b = 2\n", "a = 1\nb = 2\n")]
+#[case::a_value_replaced("a = 1\n", "a = 2\n", "a = 2\n")]
+#[case::an_array_replaced("a = [1, 2]\n", "a = [3]\n", "a = [3]\n")]
+#[case::nested_tables_merged(
+    "t.keep = 1\nt.change = 1\nt.u.deep = 1\n",
+    "t.change = 2\nt.u.new = 2\n",
+    "t.keep = 1\nt.change = 2\nt.u.deep = 1\nt.u.new = 2\n"
+)]
+#[case::a_table_over_a_value("t = 1\n", "t.a = 2\n", "t.a = 2\n")]
+#[case::a_value_over_a_table("t.a = 1\n", "t = 2\n", "t = 2\n")]
+fn tables_merge_key_by_key_and_every_other_value_is_replaced_whole(
+    #[case] base: &str,
+    #[case] overrides: &str,
+    #[case] expected: &str,
+) {
+    let table = |text: &str| text.parse::<Table>().expect("test TOML");
+    assert_eq!(merge_tables(table(base), table(overrides)), table(expected));
 }
 
 #[test]
@@ -1480,26 +1305,6 @@ fn a_missing_value_is_named_by_its_key() {
         Setting::Radio(Band::Mesh5, RadioKey::FeedLossDb).to_string(),
         "radio.mesh5.feed_loss_db"
     );
-    for (what, defaults, key) in [
-        (
-            "no profile",
-            DEFAULTS_TOML.replacen("profile = \"etsi\"\n", "", 1),
-            "node.profile",
-        ),
-        (
-            "no band switch",
-            DEFAULTS_TOML.replacen("enabled = true\n", "", 1),
-            "radio.mesh24.enabled",
-        ),
-    ] {
-        let a = assess_all(&defaults, None, None, PROFILES_JSON);
-        let error = a.config().map(|_| ()).expect_err(what);
-        assert_eq!(
-            error.to_string(),
-            format!("{key} is missing from both defaults.toml and node.toml"),
-            "{what}"
-        );
-    }
     for &band in Band::VARIANTS {
         for &key in RadioKey::VARIANTS {
             let mut table: Table = toml::from_str(DEFAULTS_TOML).expect("fixture is TOML");
@@ -1517,6 +1322,21 @@ fn a_missing_value_is_named_by_its_key() {
             );
         }
     }
+}
+
+#[rstest]
+#[case::no_profile(DEFAULTS_TOML.replacen("profile = \"etsi\"\n", "", 1), "node.profile")]
+#[case::no_band_switch(
+    DEFAULTS_TOML.replacen("enabled = true\n", "", 1),
+    "radio.mesh24.enabled"
+)]
+fn the_error_of_a_missing_value_names_its_key(#[case] defaults: String, #[case] key: &str) {
+    let a = assess_all(&defaults, None, None, PROFILES_JSON);
+    let error = a.config().map(|_| ()).expect_err("missing");
+    assert_eq!(
+        error.to_string(),
+        format!("{key} is missing from both defaults.toml and node.toml")
+    );
 }
 
 /// TOML for an optional value: the key line or nothing.

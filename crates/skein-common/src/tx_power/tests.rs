@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use proptest::prelude::*;
+use rstest::rstest;
 use serde::Deserialize;
 use strum::VariantArray;
 
@@ -99,359 +100,156 @@ fn the_worked_examples_of_05_section_2_3() {
     );
 }
 
-/// A table row: case, profile, band, gain dBi, feed loss dB, request dBm, card max dBm, expected
-/// (level dBm, limiting term, EIRP estimate in hundredths of a dBm).
-type Row = (
-    &'static str,
-    &'static str,
-    &'static str,
-    f64,
-    f64,
-    Option<f64>,
-    u8,
-    (u8, Limit, i32),
-);
-
-#[test]
-#[expect(clippy::too_many_lines, reason = "one table with a row per case")]
-fn every_profile_and_band_gives_the_hand_computed_power() {
-    use Limit::{CardMax, MaxConducted, MaxEirp, Requested};
-    let rows: [Row; 22] = [
-        (
-            "decimals that floats get wrong: 20 − 2.24 + 0.24 = 18",
-            "etsi",
-            "mesh24",
-            2.24,
-            0.24,
-            None,
-            23,
-            (18, MaxEirp, 2000),
-        ),
-        (
-            "fractional ceiling rounds down: 20 − 5.5 = 14.5",
-            "etsi",
-            "mesh24",
-            5.5,
-            0.0,
-            None,
-            23,
-            (14, MaxEirp, 1950),
-        ),
-        (
-            "request below the limit",
-            "etsi",
-            "mesh24",
-            5.0,
-            0.0,
-            Some(12.0),
-            23,
-            (12, Requested, 1700),
-        ),
-        (
-            "request above the limit",
-            "etsi",
-            "mesh24",
-            5.0,
-            0.0,
-            Some(30.0),
-            23,
-            (15, MaxEirp, 2000),
-        ),
-        (
-            "request equal to the limit reports the limit",
-            "etsi",
-            "mesh24",
-            5.0,
-            0.0,
-            Some(15.0),
-            23,
-            (15, MaxEirp, 2000),
-        ),
-        (
-            "fractional request rounds down",
-            "etsi",
-            "mesh24",
-            5.0,
-            0.0,
-            Some(12.9),
-            23,
-            (12, Requested, 1700),
-        ),
-        (
-            "weak card",
-            "etsi",
-            "mesh24",
-            5.0,
-            0.0,
-            None,
-            14,
-            (14, CardMax, 1900),
-        ),
-        (
-            "card equal to the limit reports the limit",
-            "etsi",
-            "mesh24",
-            5.0,
-            0.0,
-            None,
-            15,
-            (15, MaxEirp, 2000),
-        ),
-        (
-            "card equal to the request reports the card",
-            "etsi",
-            "mesh24",
-            5.0,
-            0.0,
-            Some(14.0),
-            14,
-            (14, CardMax, 1900),
-        ),
-        (
-            "card below a fractional ceiling: 14 < 14.5",
-            "etsi",
-            "mesh24",
-            5.5,
-            0.0,
-            None,
-            14,
-            (14, CardMax, 1950),
-        ),
-        (
-            "EIRP term below a request after rounding: 7.5 < 7.9",
-            "etsi",
-            "mesh24",
-            12.5,
-            0.0,
-            Some(7.9),
-            23,
-            (7, MaxEirp, 1950),
-        ),
-        (
-            "gain equal to the EIRP limit: 0 dBm",
-            "etsi",
-            "mesh24",
-            20.0,
-            0.0,
-            None,
-            23,
-            (0, MaxEirp, 2000),
-        ),
-        (
-            "feed loss above 3 dB counts as 3 dB; EIRP estimated with 3 dB",
-            "etsi",
-            "mesh24",
-            5.0,
-            5.0,
-            None,
-            23,
-            (18, MaxEirp, 2000),
-        ),
-        (
-            "mesh5 decimals: 27 − 4.9 + 0.9 = 23",
-            "etsi",
-            "mesh5",
-            4.9,
-            0.9,
-            None,
-            25,
-            (23, MaxEirp, 2700),
-        ),
-        (
-            "mesh5 at the minimum: 27 − 27.5 + 0.5 = 0",
-            "etsi",
-            "mesh5",
-            27.5,
-            0.5,
-            None,
-            25,
-            (0, MaxEirp, 2700),
-        ),
-        (
-            "fcc: conducted cap below the EIRP term (2 dBi)",
-            "fcc",
-            "mesh24",
-            2.0,
-            0.0,
-            None,
-            30,
-            (30, MaxConducted, 3200),
-        ),
-        (
-            "fcc: 6 dBi ties conducted and EIRP, the EIRP term is reported",
-            "fcc",
-            "mesh5",
-            6.0,
-            0.0,
-            None,
-            30,
-            (30, MaxEirp, 3600),
-        ),
-        (
-            "fcc: the 6 dBi rule, 9 dBi → 27 dBm (05 §6.1)",
-            "fcc",
-            "mesh5",
-            9.0,
-            0.0,
-            None,
-            30,
-            (27, MaxEirp, 3600),
-        ),
-        (
-            "fcc: weak card",
-            "fcc",
-            "mesh24",
-            2.0,
-            0.0,
-            None,
-            25,
-            (25, CardMax, 2700),
-        ),
-        (
-            "ham-us mesh24 follows fcc",
-            "ham-us",
-            "mesh24",
-            9.0,
-            0.0,
-            None,
-            30,
-            (27, MaxEirp, 3600),
-        ),
-        (
-            "ham-us mesh5 has no limits: card max",
-            "ham-us",
-            "mesh5",
-            5.0,
-            0.0,
-            None,
-            24,
-            (24, CardMax, 2900),
-        ),
-        (
-            "ham-us mesh5 with a request (minimum power necessary)",
-            "ham-us",
-            "mesh5",
-            5.0,
-            0.0,
-            Some(10.0),
-            24,
-            (10, Requested, 1500),
-        ),
-    ];
-    for (what, profile, band, gain, loss, request, card, expected) in rows {
-        let got = tx(limits_of(profile, band), gain, loss, request, card);
-        assert_eq!(got, Ok(expected), "{profile} {band}: {what}");
-    }
+#[rstest]
+// 20 − 2.24 + 0.24 = 18
+#[case::decimals_that_floats_get_wrong(
+    "etsi", "mesh24", 2.24, 0.24, None, 23, (18, Limit::MaxEirp, 2000)
+)]
+// 20 − 5.5 = 14.5
+#[case::a_fractional_ceiling_rounds_down(
+    "etsi", "mesh24", 5.5, 0.0, None, 23, (14, Limit::MaxEirp, 1950)
+)]
+#[case::a_request_below_the_limit(
+    "etsi", "mesh24", 5.0, 0.0, Some(12.0), 23, (12, Limit::Requested, 1700)
+)]
+#[case::a_request_above_the_limit(
+    "etsi", "mesh24", 5.0, 0.0, Some(30.0), 23, (15, Limit::MaxEirp, 2000)
+)]
+#[case::a_request_equal_to_the_limit_reports_the_limit(
+    "etsi", "mesh24", 5.0, 0.0, Some(15.0), 23, (15, Limit::MaxEirp, 2000)
+)]
+#[case::a_fractional_request_rounds_down(
+    "etsi", "mesh24", 5.0, 0.0, Some(12.9), 23, (12, Limit::Requested, 1700)
+)]
+#[case::a_weak_card(
+    "etsi", "mesh24", 5.0, 0.0, None, 14, (14, Limit::CardMax, 1900)
+)]
+#[case::a_card_equal_to_the_limit_reports_the_limit(
+    "etsi", "mesh24", 5.0, 0.0, None, 15, (15, Limit::MaxEirp, 2000)
+)]
+#[case::a_card_equal_to_the_request_reports_the_card(
+    "etsi", "mesh24", 5.0, 0.0, Some(14.0), 14, (14, Limit::CardMax, 1900)
+)]
+// 14 < 14.5
+#[case::a_card_below_a_fractional_ceiling(
+    "etsi", "mesh24", 5.5, 0.0, None, 14, (14, Limit::CardMax, 1950)
+)]
+// 7.5 < 7.9
+#[case::the_eirp_term_below_a_request_after_rounding(
+    "etsi", "mesh24", 12.5, 0.0, Some(7.9), 23, (7, Limit::MaxEirp, 1950)
+)]
+#[case::a_gain_equal_to_the_eirp_limit_gives_0_dbm(
+    "etsi", "mesh24", 20.0, 0.0, None, 23, (0, Limit::MaxEirp, 2000)
+)]
+// The EIRP is estimated with 3 dB too.
+#[case::a_feed_loss_above_3_db_counts_as_3_db(
+    "etsi", "mesh24", 5.0, 5.0, None, 23, (18, Limit::MaxEirp, 2000)
+)]
+// 27 − 4.9 + 0.9 = 23
+#[case::mesh5_decimals(
+    "etsi", "mesh5", 4.9, 0.9, None, 25, (23, Limit::MaxEirp, 2700)
+)]
+// 27 − 27.5 + 0.5 = 0
+#[case::mesh5_at_the_minimum(
+    "etsi", "mesh5", 27.5, 0.5, None, 25, (0, Limit::MaxEirp, 2700)
+)]
+// 2 dBi
+#[case::fcc_a_conducted_cap_below_the_eirp_term(
+    "fcc", "mesh24", 2.0, 0.0, None, 30, (30, Limit::MaxConducted, 3200)
+)]
+#[case::fcc_6_dbi_ties_conducted_and_eirp_and_the_eirp_term_is_reported(
+    "fcc", "mesh5", 6.0, 0.0, None, 30, (30, Limit::MaxEirp, 3600)
+)]
+// 9 dBi → 27 dBm (05 §6.1)
+#[case::fcc_the_6_dbi_rule(
+    "fcc", "mesh5", 9.0, 0.0, None, 30, (27, Limit::MaxEirp, 3600)
+)]
+#[case::fcc_a_weak_card(
+    "fcc", "mesh24", 2.0, 0.0, None, 25, (25, Limit::CardMax, 2700)
+)]
+#[case::ham_us_mesh24_follows_fcc(
+    "ham-us", "mesh24", 9.0, 0.0, None, 30, (27, Limit::MaxEirp, 3600)
+)]
+#[case::ham_us_mesh5_has_no_limits_so_the_card_max_sets_it(
+    "ham-us", "mesh5", 5.0, 0.0, None, 24, (24, Limit::CardMax, 2900)
+)]
+// The minimum power necessary.
+#[case::ham_us_mesh5_with_a_request(
+    "ham-us", "mesh5", 5.0, 0.0, Some(10.0), 24, (10, Limit::Requested, 1500)
+)]
+fn every_profile_and_band_gives_the_hand_computed_power(
+    #[case] profile: &str,
+    #[case] band: &str,
+    #[case] gain: f64,
+    #[case] loss: f64,
+    #[case] request: Option<f64>,
+    #[case] card: u8,
+    #[case] expected: (u8, Limit, i32),
+) {
+    let got = tx(limits_of(profile, band), gain, loss, request, card);
+    assert_eq!(got, Ok(expected));
 }
 
-#[test]
-fn a_ceiling_below_0_dbm_is_a16() {
-    let mesh24 = limits_of("etsi", "mesh24");
-    for (what, limits, gain, loss, request, power, limit) in [
-        (
-            "gain above the EIRP limit",
-            mesh24,
-            20.01,
-            0.0,
-            None,
-            -1,
-            Limit::MaxEirp,
-        ),
-        (
-            "feed loss above 3 dB does not rescue it",
-            mesh24,
-            24.0,
-            5.0,
-            None,
-            -100,
-            Limit::MaxEirp,
-        ),
-        (
-            "negative request",
-            mesh24,
-            5.0,
-            0.0,
-            Some(-1.0),
-            -100,
-            Limit::Requested,
-        ),
-        (
-            "slightly negative request",
-            mesh24,
-            5.0,
-            0.0,
-            Some(-0.01),
-            -1,
-            Limit::Requested,
-        ),
-        (
-            "tie below zero reports the limit",
-            mesh24,
-            21.0,
-            0.0,
-            Some(-1.0),
-            -100,
-            Limit::MaxEirp,
-        ),
-        (
-            "negative request without any profile limit",
-            limits_of("ham-us", "mesh5"),
-            5.0,
-            0.0,
-            Some(-3.0),
-            -300,
-            Limit::Requested,
-        ),
-        (
-            "negative conducted cap",
-            PowerLimits::new(None, Some(MaxConducted(Dbm::from_whole(-1)))),
-            0.0,
-            0.0,
-            None,
-            -100,
-            Limit::MaxConducted,
-        ),
-    ] {
-        let term = ceiling(limits, antenna(gain, loss), request.map(dbm))
-            .expect_err(what)
-            .term();
+#[rstest]
+#[case::a_gain_above_the_eirp_limit(
+    limits_of("etsi", "mesh24"), 20.01, 0.0, None, -1, Limit::MaxEirp
+)]
+#[case::a_feed_loss_above_3_db_does_not_rescue_it(
+    limits_of("etsi", "mesh24"), 24.0, 5.0, None, -100, Limit::MaxEirp
+)]
+#[case::a_negative_request(
+    limits_of("etsi", "mesh24"), 5.0, 0.0, Some(-1.0), -100, Limit::Requested
+)]
+#[case::a_slightly_negative_request(
+    limits_of("etsi", "mesh24"), 5.0, 0.0, Some(-0.01), -1, Limit::Requested
+)]
+#[case::a_tie_below_zero_reports_the_limit(
+    limits_of("etsi", "mesh24"), 21.0, 0.0, Some(-1.0), -100, Limit::MaxEirp
+)]
+#[case::a_negative_request_without_any_profile_limit(
+    limits_of("ham-us", "mesh5"), 5.0, 0.0, Some(-3.0), -300, Limit::Requested
+)]
+#[case::a_negative_conducted_cap(
+    PowerLimits::new(None, Some(MaxConducted(Dbm::from_whole(-1)))),
+    0.0,
+    0.0,
+    None,
+    -100,
+    Limit::MaxConducted
+)]
+fn a_ceiling_below_0_dbm_is_a16(
+    #[case] limits: PowerLimits,
+    #[case] gain: f64,
+    #[case] loss: f64,
+    #[case] request: Option<f64>,
+    #[case] power: i32,
+    #[case] limit: Limit,
+) {
+    let term = ceiling(limits, antenna(gain, loss), request.map(dbm))
+        .expect_err("below 0 dBm")
+        .term();
+    assert_eq!((term.power().hundredths(), term.limit()), (power, limit));
+}
+
+#[rstest]
+#[case::zero_gain_and_feed_loss(0.0, 0.0, Ok(()))]
+#[case::a_feed_loss_above_3_db_is_kept_not_refused(5.0, 4.5, Ok(()))]
+#[case::a_slightly_negative_gain(-0.01, 0.0, Err(AntennaFault::NegativeGain))]
+#[case::a_slightly_negative_feed_loss(5.0, -0.01, Err(AntennaFault::NegativeFeedLoss))]
+#[case::both_negative(-1.0, -1.0, Err(AntennaFault::NegativeGainAndFeedLoss))]
+fn a6_accepts_zero_and_names_each_negative_value(
+    #[case] gain: f64,
+    #[case] loss: f64,
+    #[case] expected: Result<(), AntennaFault>,
+) {
+    let result = Antenna::new(dbi(gain), db(loss));
+    assert_eq!(result.map(|_| ()), expected);
+    if let Ok(antenna) = result {
         assert_eq!(
-            (term.power().hundredths(), term.limit()),
-            (power, limit),
-            "{what}"
+            (antenna.gain(), antenna.feed_loss()),
+            (dbi(gain), db(loss)),
+            "kept as declared"
         );
-    }
-}
-
-#[test]
-fn a6_accepts_zero_and_names_each_negative_value() {
-    use AntennaFault::{NegativeFeedLoss, NegativeGain, NegativeGainAndFeedLoss};
-    for (what, gain, loss, expected) in [
-        ("zero gain and feed loss", 0.0, 0.0, Ok(())),
-        (
-            "feed loss above 3 dB is kept, not refused",
-            5.0,
-            4.5,
-            Ok(()),
-        ),
-        ("slightly negative gain", -0.01, 0.0, Err(NegativeGain)),
-        (
-            "slightly negative feed loss",
-            5.0,
-            -0.01,
-            Err(NegativeFeedLoss),
-        ),
-        ("both negative", -1.0, -1.0, Err(NegativeGainAndFeedLoss)),
-    ] {
-        let result = Antenna::new(dbi(gain), db(loss));
-        assert_eq!(result.map(|_| ()), expected, "{what}");
-        if let Ok(antenna) = result {
-            assert_eq!(
-                (antenna.gain(), antenna.feed_loss()),
-                (dbi(gain), db(loss)),
-                "{what}: kept as declared"
-            );
-        }
     }
 }
 
@@ -503,18 +301,19 @@ fn without_the_card_the_other_terms_set_the_power_or_none_does() {
     );
 }
 
+#[rstest]
+#[case::zero(0, 0)]
+#[case::just_below_1_dbm(99, 0)]
+#[case::just_below_24_dbm(2399, 23)]
+#[case::exactly_24_dbm(2400, 24)]
+#[case::the_highest_level(25_500, 255)]
+#[case::more_than_the_highest_level(u32::MAX, 255)]
+fn tx_levels_are_whole_non_negative_dbm(#[case] mbm: u32, #[case] dbm: u8) {
+    assert_eq!(TxLevel::from_mbm_floor(mbm).dbm(), dbm);
+}
+
 #[test]
-fn tx_levels_are_whole_non_negative_dbm() {
-    for (mbm, dbm) in [
-        (0, 0),
-        (99, 0),
-        (2399, 23),
-        (2400, 24),
-        (25_500, 255),
-        (u32::MAX, 255),
-    ] {
-        assert_eq!(TxLevel::from_mbm_floor(mbm).dbm(), dbm, "{mbm} mBm");
-    }
+fn a_tx_level_is_its_dbm_in_mbm_in_the_power_and_in_text() {
     let level = TxLevel::from_dbm(22);
     assert_eq!(level.mbm(), 2200);
     assert_eq!(level.power(), Dbm::from_whole(22));

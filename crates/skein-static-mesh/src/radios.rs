@@ -130,6 +130,8 @@ pub(crate) fn list(dir: &Path) -> Result<Listing, ListError> {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     fn radio(dir: &Path, name: &str, address: &str) {
@@ -168,26 +170,19 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_wiphy_name_is_one_word_for_a_shell() {
-        for (name, valid) in [
-            ("phy0", true),
-            ("skein-7-mesh24", true),
-            ("a.b_c", true),
-            ("", false),
-            ("phy 9", false),
-            ("x;rm", false),
-            ("$(id)", false),
-            ("phy\n0", false),
-            ("phy=0", false),
-            ("é", false),
-        ] {
-            assert_eq!(
-                WiphyName::try_from(OsString::from(name)).is_ok(),
-                valid,
-                "{name:?}"
-            );
-        }
+    #[rstest]
+    #[case::the_kernels_name("phy0", true)]
+    #[case::skeins_name("skein-7-mesh24", true)]
+    #[case::a_dot_and_an_underscore("a.b_c", true)]
+    #[case::empty("", false)]
+    #[case::a_space("phy 9", false)]
+    #[case::a_semicolon("x;rm", false)]
+    #[case::a_command_substitution("$(id)", false)]
+    #[case::a_newline("phy\n0", false)]
+    #[case::an_equals_sign("phy=0", false)]
+    #[case::a_letter_outside_ascii("é", false)]
+    fn a_wiphy_name_is_one_word_for_a_shell(#[case] name: &str, #[case] valid: bool) {
+        assert_eq!(WiphyName::try_from(OsString::from(name)).is_ok(), valid);
     }
 
     #[test]
