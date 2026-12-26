@@ -14,8 +14,8 @@
 //! and a radio moved into a node's namespace keeps the netgroup of the one it was created in. Each
 //! node has a socket of its own (ADR-108), so a power-off destroys that node's radios alone
 //! ([`RadioPower::destroy`]); a radio cannot be deleted by name from simhost's namespace once it left
-//! it (`hwsim_del_radio_nl`). [`Genl::destroy_all`] closes every socket, and so does the kernel if
-//! skein-sim dies, so a run leaves no radios behind.
+//! it (`hwsim_del_radio_nl`). [`Genl::destroy_all`] closes every socket, all at once (ADR-158), and
+//! so does the kernel if skein-sim dies, so a run leaves no radios behind.
 //!
 //! The kernel releases a socket in the close(2) of its last descriptor, and hwsim destroys its
 //! radios right there (`netlink_release`, `remove_user_radios`): it unregisters each radio and
@@ -38,6 +38,7 @@ use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use futures::future::join_all;
 use futures::{StreamExt as _, TryStreamExt as _};
 use genetlink::GenetlinkHandle;
 use netlink_packet_core::{
@@ -631,16 +632,11 @@ impl Radios for Genl {
     async fn destroy_all(self) -> Result<(), PortError> {
         let Self { sockets, cut } = self;
         let sockets = sockets.into_inner().unwrap_or_else(PoisonError::into_inner);
-        // Every socket is closed, even after one fails, then every release a dropped close left is
-        // waited for; the first failure is reported. One at a time: a teardown or a failed setup's
-        // removal runs when no play does.
-        let mut failed = Ok(());
-        for socket in sockets.into_values() {
-            let closed = socket.close(&cut).await;
-            if failed.is_ok() {
-                failed = closed;
-            }
-        }
+        // Every socket is closed, all at once, as their releases' waits in the kernel overlap
+        // (ADR-158), even after one fails; then every release a dropped close left is waited for.
+        // The first failure, in node order, is reported.
+        let closes = sockets.into_values().map(|socket| socket.close(&cut));
+        let mut failed: Result<(), PortError> = join_all(closes).await.into_iter().collect();
         for release in cut.into_inner().unwrap_or_else(PoisonError::into_inner) {
             let released = release.await.map_err(PortError::Task);
             if failed.is_ok() {

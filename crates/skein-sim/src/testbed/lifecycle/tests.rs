@@ -91,6 +91,8 @@ fn up_starts_the_medium_builds_node_after_node_prepares_then_boots_them_and_down
         [
             Call::RemoveContainer(node_id(1)),
             Call::RemoveContainer(node_id(4)),
+            Call::DetachNode(Netns::Node(node_id(1))),
+            Call::DetachNode(Netns::Node(node_id(4))),
             Call::DestroyRadios,
             Call::DeleteNamespace(Netns::Node(node_id(4))),
             Call::DeleteNamespace(Netns::Eud(node_id(1))),
@@ -159,8 +161,8 @@ fn the_links_are_set_with_what_each_radios_card_allows() {
 /// The calls of a setup of [`two_nodes`] in which `failed` fails, written from the ports'
 /// all-or-nothing steps: the steps up to it, and after a failed write the other containers'
 /// writes, as every container's files are written; then the removal of exactly what they made:
-/// the prepared containers, the radios, the namespaces made in reverse, the medium. A medium that
-/// did not start leaves nothing to remove.
+/// the prepared containers, every node's namespace made detached, the radios, the namespaces made
+/// in reverse, the medium. A medium that did not start leaves nothing to remove.
 fn failing_setup(failed: Call) -> Vec<Call> {
     let steps = building_two_nodes();
     let at = steps
@@ -183,6 +185,13 @@ fn failing_setup(failed: Call) -> Vec<Call> {
     calls.extend(made.iter().filter_map(|call| {
         if let Call::PrepareContainer(node) = call {
             Some(Call::RemoveContainer(*node))
+        } else {
+            None
+        }
+    }));
+    calls.extend(made.iter().filter_map(|call| {
+        if let Call::AddNamespace(netns @ Netns::Node(_)) = call {
+            Some(Call::DetachNode(*netns))
         } else {
             None
         }
@@ -372,6 +381,8 @@ fn a_boot_given_up_when_another_fails_is_removed_with_its_container() {
             Call::BootContainer(node_id(4)),
             Call::RemoveContainer(node_id(1)),
             Call::RemoveContainer(node_id(4)),
+            Call::DetachNode(Netns::Node(node_id(1))),
+            Call::DetachNode(Netns::Node(node_id(4))),
             Call::DestroyRadios,
             Call::DeleteNamespace(Netns::Node(node_id(4))),
             Call::DeleteNamespace(Netns::Eud(node_id(1))),
@@ -408,11 +419,13 @@ fn a_rollback_that_fails_is_reported_with_the_failure_it_undoes() {
 fn removal_goes_on_past_steps_that_fail_and_reports_each() {
     for failing in [
         vec![Call::RemoveContainer(node_id(4))],
+        vec![Call::DetachNode(Netns::Node(node_id(4)))],
         vec![Call::DestroyRadios],
         vec![Call::DeleteNamespace(Netns::Node(node_id(4)))],
         vec![Call::StopMedium],
         vec![
             Call::RemoveContainer(node_id(1)),
+            Call::DetachNode(Netns::Node(node_id(1))),
             Call::DestroyRadios,
             Call::DeleteNamespace(Netns::Node(node_id(1))),
             Call::StopMedium,
@@ -429,6 +442,7 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
             .iter()
             .map(|call| match call {
                 Call::RemoveContainer(node) => Removal::Container(*node),
+                Call::DetachNode(Netns::Node(node)) => Removal::Detach(*node),
                 Call::DestroyRadios => Removal::Radios,
                 Call::DeleteNamespace(netns) => Removal::Namespace(*netns),
                 Call::StopMedium => Removal::Medium,
@@ -447,7 +461,7 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
                 | Call::SetLinkState(..)
                 | Call::SimulateRadar(_)
                 | Call::DestroyNodeRadios(_)
-                | Call::DetachNode(_)
+                | Call::DetachNode(Netns::Eud(_))
                 | Call::ClearNode(..)
                 | Call::ShutDownContainer(_)
                 | Call::CrashContainer(_)
@@ -464,7 +478,7 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each() {
         let removal = &log.calls()[building_two_nodes().len()..];
         assert_eq!(
             removal.len(),
-            7,
+            9,
             "{failing:?}: every step tried: {removal:?}"
         );
     }
@@ -475,6 +489,7 @@ fn a_failed_step_is_labelled_by_what_it_did_and_a_teardown_by_its_first_failure(
     let refused = || PortError::Refused(io::Error::other("no"));
     for (step, kind) in [
         (Removal::Container(node_id(1)), "remove-container"),
+        (Removal::Detach(node_id(1)), "detach-node"),
         (Removal::Radios, "destroy-radios"),
         (
             Removal::Namespace(Netns::Eud(node_id(1))),
@@ -649,6 +664,11 @@ proptest! {
             sorted(&made, |c| if let Call::PrepareContainer(n) = c { Some(n) } else { None }),
             sorted(&calls, |c| if let Call::RemoveContainer(n) = c { Some(n) } else { None }),
             "every container prepared is removed, and only those"
+        );
+        prop_assert_eq!(
+            sorted(&made, |c| if let Call::AddNamespace(n @ Netns::Node(_)) = c { Some(n) } else { None }),
+            sorted(&calls, |c| if let Call::DetachNode(n) = c { Some(n) } else { None }),
+            "every node's namespace made is detached, and only those"
         );
         let started = failing != Call::StartMedium(plan.nodes().len().saturating_mul(2));
         prop_assert_eq!(calls.contains(&Call::StopMedium), started, "the medium, if it started");

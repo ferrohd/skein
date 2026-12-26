@@ -422,6 +422,8 @@ async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
         [
             Call::RemoveContainer(node_id(1)),
             Call::RemoveContainer(node_id(4)),
+            Call::DetachNode(Netns::Node(node_id(1))),
+            Call::DetachNode(Netns::Node(node_id(4))),
             Call::DestroyRadios,
             Call::DeleteNamespace(Netns::Node(node_id(4))),
             Call::DeleteNamespace(Netns::Eud(node_id(1))),
@@ -500,11 +502,12 @@ async fn a_run_whose_medium_stops_fails_and_removes_its_testbed() {
     );
     assert_eq!(start.elapsed(), Duration::from_secs(10));
     let calls = log.calls();
-    let removal = &calls[calls.len().saturating_sub(5)..];
+    let removal = &calls[calls.len().saturating_sub(6)..];
     assert_eq!(
         removal,
         [
             Call::RemoveContainer(node_id(3)),
+            Call::DetachNode(Netns::Node(node_id(3))),
             Call::DestroyRadios,
             Call::DeleteNamespace(Netns::Eud(node_id(3))),
             Call::DeleteNamespace(Netns::Node(node_id(3))),
