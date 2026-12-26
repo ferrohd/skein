@@ -657,6 +657,36 @@ fn an_unreadable_configuration_keeps_both_bands_down() {
             "defaults-toml-invalid",
         ),
         (
+            "empty mesh section in the image",
+            assess_all(
+                &format!("{DEFAULTS_TOML}\n[mesh]\n"),
+                None,
+                None,
+                PROFILES_JSON,
+            ),
+            "defaults-toml-invalid",
+        ),
+        (
+            "mesh as a number in the image",
+            assess_all(
+                &format!("mesh = 1\n{DEFAULTS_TOML}"),
+                None,
+                None,
+                PROFILES_JSON,
+            ),
+            "defaults-toml-invalid",
+        ),
+        (
+            "mesh as an empty array in the image",
+            assess_all(
+                &format!("mesh = []\n{DEFAULTS_TOML}"),
+                None,
+                None,
+                PROFILES_JSON,
+            ),
+            "defaults-toml-invalid",
+        ),
+        (
             "image without band switch",
             assess_all(
                 &DEFAULTS_TOML.replacen("enabled = true\n", "", 1),

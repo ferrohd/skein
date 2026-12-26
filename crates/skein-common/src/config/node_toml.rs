@@ -9,7 +9,7 @@ use std::ops::Range;
 use thiserror::Error;
 use toml::Table;
 
-use super::files::{NodeFile, Section};
+use super::files::{NodeFile, Section, ServiceSections};
 use crate::regulatory::Mounting;
 
 /// A `node.toml` that the node's parser accepts: known sections and keys, values of the right type
@@ -19,7 +19,8 @@ use crate::regulatory::Mounting;
 #[derive(Debug, Clone)]
 pub struct NodeToml {
     text: String,
-    file: NodeFile,
+    mounting: Option<Mounting>,
+    sections: ServiceSections,
 }
 
 impl NodeToml {
@@ -30,8 +31,12 @@ impl NodeToml {
     /// [`NodeTomlError`] when `text` is not a valid `node.toml`; [`assess`](super::assess) would
     /// find it unreadable and keep both bands down.
     pub fn parse(text: String) -> Result<Self, NodeTomlError> {
-        let file = NodeFile::parse(&text).map_err(NodeTomlError)?;
-        Ok(Self { text, file })
+        let mut file = NodeFile::parse(&text).map_err(NodeTomlError)?;
+        Ok(Self {
+            text,
+            mounting: file.mounting(),
+            sections: file.sections(),
+        })
     }
 
     /// The text.
@@ -43,13 +48,13 @@ impl NodeToml {
     /// `[node] mounting`, if the file sets it.
     #[must_use]
     pub const fn mounting(&self) -> Option<Mounting> {
-        self.file.mounting()
+        self.mounting
     }
 
     /// A service section as the file has it, if it has one; typed by the service that owns it.
     #[must_use]
     pub const fn section(&self, section: Section) -> Option<&Table> {
-        self.file.section(section)
+        self.sections.get(section)
     }
 }
 

@@ -7,6 +7,7 @@
 //! winning. Required values are checked after the merge (`super::assess`).
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use toml::{Table, Value};
 
@@ -104,8 +105,15 @@ impl TextForm for Section {
     const WHAT: &'static str = "section";
 }
 
-/// The raw service sections of one file or of the merge. Listed in each file struct rather than
-/// `#[serde(flatten)]`ed, because serde ignores `deny_unknown_fields` next to `flatten`.
+/// The raw service sections of one file or of the merge. [`File`] lists them as its own fields:
+/// `#[serde(flatten)]` would cost `node.toml`'s errors their detail. Next to `flatten`,
+/// `deny_unknown_fields` rejects a key left over once the whole table is read, with
+/// `Error::custom`, so without the list of the expected keys (`serde_derive` 1.0.230
+/// `src/de/struct_.rs:347-358`; without `flatten`, `Error::unknown_field` at
+/// `src/de/identifier.rs:268`), and toml gives that error the table's span, not the key's (toml
+/// 1.2.3 `src/de/deserializer/value.rs:120-125`; a key's at `table.rs:140-143`). The flattened
+/// values are read back from serde's buffer, which has no spans (`src/de/struct_.rs:280-282`,
+/// `:340-343`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct ServiceSections {
     cot: Option<Table>,
@@ -168,14 +176,17 @@ pub fn merge_tables(mut base: Table, overrides: Table) -> Table {
     base
 }
 
-/// `/etc/skein/defaults.toml`.
+/// Either file: `B` is its `[radio.<band>]` section, `M` its `[mesh]`. The fields are in
+/// `node.toml`'s order, which serde's list of the expected keys follows.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct DefaultsFile {
+pub(super) struct File<B, M> {
     #[serde(default)]
     node: NodeSection,
     #[serde(default)]
-    radio: Radios<DefaultsBandSection>,
+    mesh: M,
+    #[serde(default)]
+    radio: Radios<B>,
     cot: Option<Table>,
     ptt: Option<Table>,
     audio: Option<Table>,
@@ -184,66 +195,31 @@ pub(super) struct DefaultsFile {
     gateway: Option<Table>,
     eud: Option<Table>,
 }
+
+/// `/etc/skein/defaults.toml`. Its `[mesh]` is `()`, which toml reads from no value, so the file
+/// has none ([`MeshSection`]): toml 1.2.3 forwards `deserialize_unit` to `deserialize_any`
+/// (`src/de/deserializer/value.rs:247-251`), which calls no `visit_unit` (`:87-119`).
+pub(super) type DefaultsFile = File<DefaultsBandSection, ()>;
 
 /// `/persist/skein/node.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct NodeFile {
-    #[serde(default)]
-    node: NodeSection,
-    #[serde(default)]
-    mesh: MeshSection,
-    #[serde(default)]
-    radio: Radios<BandSection>,
-    cot: Option<Table>,
-    ptt: Option<Table>,
-    audio: Option<Table>,
-    video: Option<Table>,
-    qos: Option<Table>,
-    gateway: Option<Table>,
-    eud: Option<Table>,
-}
+pub(super) type NodeFile = File<BandSection, MeshSection>;
 
-impl DefaultsFile {
-    pub(super) fn parse(text: &str) -> Result<Self, toml::de::Error> {
+impl<B, M> File<B, M> {
+    /// Reads the file from its text.
+    pub(super) fn parse(text: &str) -> Result<Self, toml::de::Error>
+    where
+        Self: DeserializeOwned,
+    {
         toml::from_str(text)
     }
 
-    const fn sections(&mut self) -> ServiceSections {
-        ServiceSections {
-            cot: self.cot.take(),
-            ptt: self.ptt.take(),
-            audio: self.audio.take(),
-            video: self.video.take(),
-            qos: self.qos.take(),
-            gateway: self.gateway.take(),
-            eud: self.eud.take(),
-        }
-    }
-}
-
-impl NodeFile {
-    pub(super) fn parse(text: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(text)
-    }
-
+    /// `[node] mounting`, if the file sets it.
     pub(super) const fn mounting(&self) -> Option<Mounting> {
         self.node.mounting
     }
 
-    pub(super) const fn section(&self, section: Section) -> Option<&Table> {
-        match section {
-            Section::Cot => self.cot.as_ref(),
-            Section::Ptt => self.ptt.as_ref(),
-            Section::Audio => self.audio.as_ref(),
-            Section::Video => self.video.as_ref(),
-            Section::Qos => self.qos.as_ref(),
-            Section::Gateway => self.gateway.as_ref(),
-            Section::Eud => self.eud.as_ref(),
-        }
-    }
-
-    const fn sections(&mut self) -> ServiceSections {
+    /// The service sections, moved out of the file.
+    pub(super) const fn sections(&mut self) -> ServiceSections {
         ServiceSections {
             cot: self.cot.take(),
             ptt: self.ptt.take(),
