@@ -6,8 +6,7 @@
 //! Grows with the backlog: regulatory profile data (S1.04a), node configuration (S1.04b),
 //! `chan-seq-v1` (S1.05), identities and addressing (S1.06), TX power formula (S1.07), the
 //! ChaCha20 keystream `chan-seq-v1` and the simulator's `sim-rng-v1` share, the MTUs of the
-//! mesh points and the mesh's IP link (04 §4.3), the macros of the newtypes (S2.33), and an
-//! error's display with its sources (S2.42).
+//! mesh points and the mesh's IP link (04 §4.3), and an error's display with its sources (S2.42).
 //!
 //! Pure and synchronous (ADR-075): no async runtime, HTTP, protobuf, netlink, GStreamer or systemd,
 //! and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Code shared by the daemons
@@ -25,7 +24,6 @@ pub mod identity;
 pub mod keystream;
 pub mod mtu;
 pub mod name;
-pub mod newtype;
 pub mod non_empty;
 pub mod regulatory;
 #[cfg(any(test, feature = "test-util"))]
@@ -35,13 +33,6 @@ pub mod units;
 
 /// Version of the Skein software, shared by all crates (07 §10).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// What the expansions of the [`newtype`] macros name, so a crate that uses them needs no
-/// dependency of its own (`macro-private-helpers`): not an API of its own.
-#[doc(hidden)]
-pub mod __private {
-    pub use serde;
-}
 
 #[cfg(test)]
 mod tests {

@@ -93,8 +93,10 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 - **Newtypes with private fields and fallible constructors** (`type-newtype-validated`): e.g. `NodeId` holds 1–254
   only (04 §9); MACs, mesh IDs, addresses (`std::net`). Units are distinct types with only the arithmetic that makes
   physical sense (dBm, dBi, dB in the TX power formula, 05 §2.3). Times are `Duration`/`Instant`, never bare integers.
-  An integer within a range or a name of lowercase words is declared with `skein_common`'s `ranged!` or `word_name!`
-  (`newtype`), a simulator quantity held as a finite `f64` with `skein-sim-model`'s `real!` (`units`).
+  A newtype is written out with std: an integer within a range has a private `NonZero` field where the range excludes 0
+  (`num-nonzero`), an associated `RANGE` as the one source of its bounds, a `const fn new` and `TryFrom` with
+  `serde(try_from)` (`NodeId`); a name of lowercase words is a `String` newtype checked by `is_word_list`
+  (`ScenarioName`), a simulator quantity a finite `f64` newtype (`skein-sim-model`'s `units`).
 - **Closed sets are enums, alternatives are enums with data** (`type-enum-states`): `Mounting { Ground, Uas }`; a
   `mesh5` pair is a proof that it is one of the pairs the profile allows (05 §3.2), not an enum, as profiles are data
   (ADR-076, #312); a type like

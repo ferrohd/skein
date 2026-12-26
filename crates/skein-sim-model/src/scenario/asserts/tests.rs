@@ -538,6 +538,18 @@ fn an_assert_name_is_a_hyphenated_word_list_as_a_flows(#[case] name: &str, #[cas
 }
 
 #[test]
+fn deserializing_an_assert_name_runs_its_check() {
+    assert_eq!(
+        serde_json::from_str::<AssertName>(r#""Cut""#).map_err(|e| e.to_string()),
+        Err(
+            "an assert name is lowercase letters and digits in words joined by single hyphens, at \
+             most 251 bytes: \"Cut\""
+                .to_owned()
+        )
+    );
+}
+
+#[test]
 fn the_longest_assert_names_plot_file_is_a_whole_path_component() {
     let longest = AssertName::try_from("a".repeat(251)).expect("the longest name");
     let file = longest.plot_file_name();
