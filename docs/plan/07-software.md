@@ -690,7 +690,7 @@ Without a node ID, a mesh name and a passphrase (first boot, after a factory res
 be read (syntax error, unknown key, wrong type or value) keeps both bands down with an error on the dashboard; there is
 no fallback to the Nix defaults (ADR-076). The dashboard only writes validated files.
 Every section, in `defaults.toml` too, is a TOML table (a `[section]` header, dotted keys or an inline table); an
-array in its place is a wrong type (#500).
+array or a datetime in its place is a wrong type (#500, #549).
 
 Channels are not configured per node: no per-node channel or width override in v1. `mesh24` is fixed (1+5); `mesh5`
 follows the mesh ID hash and DFS events (§7.6).
