@@ -308,7 +308,9 @@ impl TryFrom<[Channel5; 2]> for Pair40 {
 
     fn try_from(pair: [Channel5; 2]) -> Result<Self, Self::Error> {
         let [primary, secondary] = pair;
-        if primary.0.checked_add(4) == Some(secondary.0) && is_on_raster_40(primary.number()) {
+        if primary.number().checked_add(4) == Some(secondary.number())
+            && is_on_raster_40(primary.number())
+        {
             Ok(Self { primary })
         } else {
             Err(PairError(primary.number(), secondary.number()))

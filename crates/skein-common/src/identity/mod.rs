@@ -89,13 +89,13 @@ impl NodeId {
 impl TryFrom<i64> for NodeId {
     type Error = NodeIdError;
 
-    fn try_from(n: i64) -> Result<Self, Self::Error> {
-        u8::try_from(n)
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        u8::try_from(value)
             .ok()
             .filter(|n| Self::RANGE.contains(n))
             .and_then(NonZeroU8::new)
             .map(Self)
-            .ok_or(NodeIdError(n))
+            .ok_or(NodeIdError(value))
     }
 }
 
