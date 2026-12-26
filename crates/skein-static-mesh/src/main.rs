@@ -19,6 +19,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use skein_common::config::{self, BandVerdict, ConfigError, Paths};
+use skein_common::error::ErrorChain;
 use skein_common::identity::{MacAddress, WIPHYS_DIR};
 use skein_common::regulatory::Band;
 use strum::VariantArray as _;
@@ -54,10 +55,7 @@ fn main() -> ExitCode {
         }
         Err(error) => {
             let kind = error.kind();
-            eprintln!(
-                "skein-static-mesh: {:#} [{kind}]",
-                anyhow::Error::new(error)
-            );
+            eprintln!("skein-static-mesh: {} [{kind}]", ErrorChain(&error));
             ExitCode::FAILURE
         }
     }
@@ -212,7 +210,7 @@ impl fmt::Display for LeftOutNote {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (i, left_out) in self.0.iter().enumerate() {
             let separator = if i == 0 { "; left out: " } else { ", " };
-            write!(f, "{separator}{:#}", anyhow::Error::new(left_out.clone()))?;
+            write!(f, "{separator}{}", ErrorChain(left_out))?;
         }
         Ok(())
     }
