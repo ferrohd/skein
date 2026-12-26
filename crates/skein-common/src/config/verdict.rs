@@ -216,11 +216,16 @@ pub struct BandPlan<'a, M: PlanMesh = MeshCredentials> {
 impl<M: PlanMesh> Copy for BandPlan<'_, M> {}
 
 impl<'a, M: PlanMesh> BandPlan<'a, M> {
-    crate::getters! {
-        /// The band.
-        pub const fn band(&self) -> Band = self.band;
-        /// The node's ID; its MACs are `node_id().mac(role)` (04 §9).
-        pub const fn node_id(&self) -> NodeId = self.node_id;
+    /// The band.
+    #[must_use]
+    pub const fn band(&self) -> Band {
+        self.band
+    }
+
+    /// The node's ID; its MACs are `node_id().mac(role)` (04 §9).
+    #[must_use]
+    pub const fn node_id(&self) -> NodeId {
+        self.node_id
     }
 
     /// The MAC of the band's mesh interface: `02:73:00:NN:00:24` or `02:73:00:NN:00:05` (04 §9).
@@ -229,17 +234,34 @@ impl<'a, M: PlanMesh> BandPlan<'a, M> {
         self.node_id.mac(MacRole::mesh(self.band))
     }
 
-    crate::getters! {
-        /// The mesh to join.
-        pub const fn mesh(&self) -> &'a M = self.mesh;
-        /// What the profile sets for the link.
-        pub const fn link(&self) -> &'a LinkProfile = self.link;
-        /// Antenna data and power request.
-        pub const fn settings(&self) -> BandSettings = self.settings;
-        /// The TX power formula without the card's maximum (05 §2.3); at least 0 dBm (A16).
-        pub const fn tx_ceiling(&self) -> &'a TxCeiling = self.tx_ceiling;
-        /// Where the mesh starts: the centre of the band's primary channel.
-        pub const fn frequency(&self) -> Khz = self.frequency;
+    /// The mesh to join.
+    #[must_use]
+    pub const fn mesh(&self) -> &'a M {
+        self.mesh
+    }
+
+    /// What the profile sets for the link.
+    #[must_use]
+    pub const fn link(&self) -> &'a LinkProfile {
+        self.link
+    }
+
+    /// Antenna data and power request.
+    #[must_use]
+    pub const fn settings(&self) -> BandSettings {
+        self.settings
+    }
+
+    /// The TX power formula without the card's maximum (05 §2.3); at least 0 dBm (A16).
+    #[must_use]
+    pub const fn tx_ceiling(&self) -> &'a TxCeiling {
+        self.tx_ceiling
+    }
+
+    /// Where the mesh starts: the centre of the band's primary channel.
+    #[must_use]
+    pub const fn frequency(&self) -> Khz {
+        self.frequency
     }
 }
 
@@ -252,11 +274,16 @@ pub struct MeshCredentials {
 }
 
 impl MeshCredentials {
-    crate::getters! {
-        /// The mesh ID `skein-<name>`.
-        pub const fn id(&self) -> &MeshId = &self.id;
-        /// The SAE passphrase.
-        pub fn passphrase(&self) -> &Passphrase = &self.passphrase;
+    /// The mesh ID `skein-<name>`.
+    #[must_use]
+    pub const fn id(&self) -> &MeshId {
+        &self.id
+    }
+
+    /// The SAE passphrase.
+    #[must_use]
+    pub fn passphrase(&self) -> &Passphrase {
+        &self.passphrase
     }
 }
 
@@ -333,13 +360,22 @@ pub struct LinkProfile {
 }
 
 impl LinkProfile {
-    crate::getters! {
-        /// The regdomain to set in cfg80211.
-        pub const fn regdomain(&self) -> Regdomain = self.regdomain;
-        /// The link security.
-        pub const fn security(&self) -> LinkSecurity = self.security;
-        /// The 802.11s settings.
-        pub const fn settings(&self) -> &LinkSettings = &self.settings;
+    /// The regdomain to set in cfg80211.
+    #[must_use]
+    pub const fn regdomain(&self) -> Regdomain {
+        self.regdomain
+    }
+
+    /// The link security.
+    #[must_use]
+    pub const fn security(&self) -> LinkSecurity {
+        self.security
+    }
+
+    /// The 802.11s settings.
+    #[must_use]
+    pub const fn settings(&self) -> &LinkSettings {
+        &self.settings
     }
 }
 
@@ -353,9 +389,10 @@ pub struct BandSettings {
 }
 
 impl BandSettings {
-    crate::getters! {
-        /// The antenna data, which passed A6.
-        pub const fn antenna(&self) -> Antenna = self.antenna;
+    /// The antenna data, which passed A6.
+    #[must_use]
+    pub const fn antenna(&self) -> Antenna {
+        self.antenna
     }
 
     /// Antenna gain (≥ 0).
@@ -371,9 +408,10 @@ impl BandSettings {
         self.antenna.feed_loss()
     }
 
-    crate::getters! {
-        /// Requested TX power (total of all chains), if any.
-        pub const fn tx_request(&self) -> Option<Dbm> = self.tx_request;
+    /// Requested TX power (total of all chains), if any.
+    #[must_use]
+    pub const fn tx_request(&self) -> Option<Dbm> {
+        self.tx_request
     }
 }
 
@@ -441,20 +479,41 @@ impl<R, W, M: PlanMesh> Plan<R, W, M> {
         }
     }
 
-    crate::getters! {
-        /// The node's ID; its MACs are `node_id().mac(role)` (04 §9).
-        pub const fn node_id(&self) -> NodeId = self.node_id;
-        /// The mesh to join.
-        pub const fn mesh(&self) -> &M = &self.mesh;
-        /// What the profile sets for the link.
-        pub const fn link(&self) -> &LinkProfile = &self.link;
-        /// The profile's rules for the band.
-        pub const fn rules(&self) -> &R = &self.rules;
-        /// Antenna data and power request.
-        pub const fn settings(&self) -> BandSettings = self.settings;
-        /// The TX power formula without the card's maximum (05 §2.3); at least 0 dBm (A16).
-        /// `skein-radiod` completes it with [`TxCeiling::with_card_max`].
-        pub const fn tx_ceiling(&self) -> &TxCeiling = &self.tx_ceiling;
+    /// The node's ID; its MACs are `node_id().mac(role)` (04 §9).
+    #[must_use]
+    pub const fn node_id(&self) -> NodeId {
+        self.node_id
+    }
+
+    /// The mesh to join.
+    #[must_use]
+    pub const fn mesh(&self) -> &M {
+        &self.mesh
+    }
+
+    /// What the profile sets for the link.
+    #[must_use]
+    pub const fn link(&self) -> &LinkProfile {
+        &self.link
+    }
+
+    /// The profile's rules for the band.
+    #[must_use]
+    pub const fn rules(&self) -> &R {
+        &self.rules
+    }
+
+    /// Antenna data and power request.
+    #[must_use]
+    pub const fn settings(&self) -> BandSettings {
+        self.settings
+    }
+
+    /// The TX power formula without the card's maximum (05 §2.3); at least 0 dBm (A16).
+    /// `skein-radiod` completes it with [`TxCeiling::with_card_max`].
+    #[must_use]
+    pub const fn tx_ceiling(&self) -> &TxCeiling {
+        &self.tx_ceiling
     }
 
     /// What this plan shares with every band's, as `band` starting at `frequency`.
@@ -487,9 +546,10 @@ impl<M: PlanMesh> Mesh24Plan<M> {
 }
 
 impl<M: PlanMesh> Mesh5Plan<M> {
-    crate::getters! {
-        /// The proof that the node is `ground`-mounted.
-        pub const fn ground(&self) -> Ground = self.mounting;
+    /// The proof that the node is `ground`-mounted.
+    #[must_use]
+    pub const fn ground(&self) -> Ground {
+        self.mounting
     }
 
     /// Where the mesh starts: the centre of the operating pair's primary channel (04 §4.4,

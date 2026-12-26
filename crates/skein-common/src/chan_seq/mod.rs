@@ -42,9 +42,10 @@ pub struct PairSequence {
 }
 
 impl PairSequence {
-    crate::getters! {
-        /// The algorithm that produced the sequence.
-        pub const fn algorithm(&self) -> ChanSeqAlgorithm = self.algorithm;
+    /// The algorithm that produced the sequence.
+    #[must_use]
+    pub const fn algorithm(&self) -> ChanSeqAlgorithm {
+        self.algorithm
     }
 
     /// The operating pair: where the mesh starts and returns to (05 §3.4).

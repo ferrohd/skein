@@ -29,9 +29,10 @@ const PASSPHRASE_MAX_CHARS: usize = 63;
 pub struct Callsign(String);
 
 impl Callsign {
-    crate::getters! {
-        /// The callsign text.
-        pub fn as_str(&self) -> &str = &self.0;
+    /// The callsign text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -97,10 +98,11 @@ impl Passphrase {
         Ok(Self(secret))
     }
 
-    crate::getters! {
-        /// The secret, for the `wpa_supplicant` configuration, the gossip key derivation and the
-        /// simulator's passphrase files (ADR-098) only.
-        pub fn expose_secret(&self) -> &str = &self.0;
+    /// The secret, for the `wpa_supplicant` configuration, the gossip key derivation and the
+    /// simulator's passphrase files (ADR-098) only.
+    #[must_use]
+    pub fn expose_secret(&self) -> &str {
+        &self.0
     }
 
     /// Overwrites the text with zeros, its spare capacity too, and empties it.
