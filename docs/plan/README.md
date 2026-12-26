@@ -166,3 +166,4 @@ Rev 2.2 in short:
   (operator responsibility); `fcc`/`ham-us` L5 values defined; Wave Relay patents US-only, expiring 2028 (ADR-068).
 - **Smaller closures**: bridged podman network with CS1 marking by subnet; mDNS airtime measured in T11; deferred
   decisions (card, bench box → WPR.1; SDI sourcing → WP5.1) (ADR-069).
+
