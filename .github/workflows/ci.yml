@@ -2,8 +2,9 @@
 # (legacyPackages.<system>.ci.jobs, nix/flake/ci.nix), so a new check or package runs without
 # editing this file:
 # - plan checks a pull request's DCO sign-off, lists every job of every system with its
-#   derivations (`nix run .#ci -- jobs`, tools/ci.py), and builds what every sim VM job needs
-#   unless a cache holds it (`nix run .#ci -- prebuild x86_64-linux`);
+#   derivations (`nix run .#ci -- jobs`, tools/ci.py), on a push or a manual run only those with
+#   something to build (`--uncached-only`), and builds what every sim VM job needs unless a cache
+#   holds it (`nix run .#ci -- prebuild x86_64-linux`);
 # - build runs each job on a runner of its own system (`nix run .#ci -- build <system> <job>`): it
 #   evaluates the job's derivations and builds only what no binary cache holds, so a job whose
 #   derivations are all cached ends after its evaluation, without downloading them; a job's VM
@@ -34,7 +35,9 @@ jobs:
     name: plan
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # The prebuild's 10 minutes and, on a push, a dry run of every derivation: locally 57 s with
+    # all of them cached, 118 s after a change to a crate (2026-12-26).
+    timeout-minutes: 20
     outputs:
       jobs: ${{ steps.jobs.outputs.jobs }}
       advisories: ${{ steps.advisories.outputs.run }}
@@ -70,9 +73,19 @@ jobs:
         with:
           name: skein
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      # A pull request lists every job. A push or a manual run, which nobody waits for, dry-runs
+      # every job's derivations and lists only the jobs with something to build (ADR-162).
       - name: List the jobs
         id: jobs
-        run: echo "jobs=$(nix run .#ci -- jobs)" >> "$GITHUB_OUTPUT"
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            jobs=$(nix run .#ci -- jobs)
+          else
+            jobs=$(nix run .#ci -- jobs --uncached-only)
+          fi
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
       - name: Do the advisories run?
         id: advisories
         env:
@@ -96,6 +109,9 @@ jobs:
   build:
     name: ${{ matrix.job }} (${{ matrix.system }})
     needs: plan
+    # A push with nothing to build lists no job, and a matrix without one is an error; gate
+    # counts the skipped job as passed.
+    if: needs.plan.outputs.jobs != '[]'
     strategy:
       fail-fast: false
       matrix:
