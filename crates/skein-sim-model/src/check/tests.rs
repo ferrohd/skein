@@ -3,6 +3,7 @@
 
 //! Tests of `skein-sim check`'s printout, as it printed it before it moved here (S2.43).
 
+use insta::assert_snapshot;
 use skein_common::fixtures::PROFILES_JSON;
 use skein_common::testing::{node_id, secs};
 
@@ -39,23 +40,31 @@ fn run() -> Run {
         .default_run()
 }
 
+/// Compares `text`, a printout or a part of one, with its snapshot `name`, as skein-static-mesh's
+/// `assert_file` does (`src/render/tests.rs`), which another crate's tests cannot reach: insta
+/// compares a text without its trailing whitespace and with CRLF as LF, and should that differ, also
+/// without the line breaks and the `---` line it starts with (`SnapshotContents::eq`:
+/// `matches_latest`, then `matches_legacy`), so what they leave out is checked here: every line ends
+/// in LF, the last one too, nothing follows it, and no line break or `---` line comes before the
+/// first.
+fn assert_printout(name: &str, text: &str) {
+    assert_eq!(
+        text.trim_end().replace("\r\n", "\n") + "\n",
+        text,
+        "{name}: LF line ends, one at the end"
+    );
+    assert!(
+        !text.starts_with(['\n', '\r']) && !text.starts_with("---\n"),
+        "{name}: a line break or `---` line before the first line:\n{text}"
+    );
+    assert_snapshot!(name, text);
+}
+
 #[test]
 fn the_printout_says_the_run_then_how_each_node_moves_then_its_events_flows_and_asserts() {
-    assert_eq!(
-        printout(&run(), &Listing::Nodes).expect("printed"),
-        "printout: 3 nodes, 60 s, seed 7\n  \
-         1  node            static (0, 0) at 1.5 m\n  \
-         4  node            static (150, 0) at 1.5 m\n  \
-         9  node            static (0, 150) at 1.5 m\n\
-         events:\n  \
-         10 s: link_degrade 1–4 on mesh24 by 3 dB\n  \
-         20 s: jam_band on node 4, mesh24, at -91 dBm, for 10 s\n  \
-         20 s: link_cut 1–4 on mesh5\n\
-         traffic:\n  \
-         p: probe from node 1 to node 4, 64 B every 20 ms\n\
-         asserts:\n  \
-         arrives: delivered of flow p: rate >= 0.9\n  \
-         quick: delay_s of flow p: p(95) < 0.05, max < 1\n"
+    assert_printout(
+        "printout",
+        &printout(&run(), &Listing::Nodes).expect("printed"),
     );
 }
 
@@ -86,29 +95,11 @@ fn with_the_links_each_direction_says_its_budget_and_what_the_events_in_force_do
         at: secs(20.0),
     };
     let out = printout(&run(), &listing).expect("printed");
-    let links: Vec<&str> = out
-        .lines()
-        .skip_while(|line| !line.starts_with("links at"))
-        .take_while(|&line| line != "events:")
-        .collect();
+    let start = out.find("links at ").expect("the links");
+    let end = out.find("events:\n").expect("then the events");
     // The reference's 150-m link on mesh24, 3 dB more loss both ways, and less again into node 4
     // with the jammer near it; mesh5 cut, and node 9 without it.
-    assert_eq!(
-        links,
-        [
-            "links at t = 20 s (SNR over 20 MHz; shadowing from seed 7; no card limit, as without \
-             radios; the events in force then):",
-            "  mesh24    1 -> 4      -87.45 dBm    1 dB  (degraded by 3 dB, jammed at -91 dBm)",
-            "  mesh24    1 -> 9      -77.91 dBm   13 dB",
-            "  mesh24    4 -> 1      -87.45 dBm    4 dB  (degraded by 3 dB)",
-            "  mesh24    4 -> 9      -82.53 dBm    8 dB",
-            "  mesh24    9 -> 1      -77.91 dBm   13 dB",
-            "  mesh24    9 -> 4      -82.53 dBm    5 dB  (jammed at -91 dBm)",
-            "  mesh5     1 -> 4    cut: -10 dB",
-            "  mesh5     4 -> 1    cut: -10 dB",
-        ],
-        "{out}"
-    );
+    assert_printout("links-at-20-s", &out[start..end]);
 }
 
 #[test]

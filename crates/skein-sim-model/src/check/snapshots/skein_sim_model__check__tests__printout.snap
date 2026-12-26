@@ -1,0 +1,17 @@
+---
+source: crates/skein-sim-model/src/check/tests.rs
+expression: text
+---
+printout: 3 nodes, 60 s, seed 7
+  1  node            static (0, 0) at 1.5 m
+  4  node            static (150, 0) at 1.5 m
+  9  node            static (0, 150) at 1.5 m
+events:
+  10 s: link_degrade 1–4 on mesh24 by 3 dB
+  20 s: jam_band on node 4, mesh24, at -91 dBm, for 10 s
+  20 s: link_cut 1–4 on mesh5
+traffic:
+  p: probe from node 1 to node 4, 64 B every 20 ms
+asserts:
+  arrives: delivered of flow p: rate >= 0.9
+  quick: delay_s of flow p: p(95) < 0.05, max < 1

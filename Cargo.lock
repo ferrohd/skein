@@ -1517,6 +1517,7 @@ name = "skein-sim-model"
 version = "0.0.0"
 dependencies = [
  "geojson",
+ "insta",
  "proptest",
  "rstest",
  "serde",
