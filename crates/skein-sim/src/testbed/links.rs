@@ -10,7 +10,8 @@
 //! made its peer is not linked yet, so opening it fails (`veth_open`: `ENOTCONN`), and moving a
 //! device into a namespace closes it. A netlink socket stays in the namespace it was made in, so a
 //! thread that entered the namespace makes one. An EUD plugged in or out later is its end brought
-//! up or down the same way, and a node's power-off clears its namespace over such a connection.
+//! up or down the same way, and a node's power-off takes its interfaces out of their masters, then
+//! clears its namespace, over such connections.
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
@@ -77,6 +78,10 @@ impl Links for Rtnl {
 impl LinkEvents for Rtnl {
     async fn set_state(&self, end: Placed<'_, VethEnd>) -> Result<(), PortError> {
         set_state(end).await
+    }
+
+    async fn detach_node(&self, node: &NetnsFd) -> Result<(), PortError> {
+        Socket::open_in(node).await?.detach().await
     }
 
     async fn clear_node(&self, node: Placed<'_, &NodeBed>) -> Result<(), PortError> {
@@ -148,16 +153,43 @@ impl Socket {
         Ok(Self::spawn(handle, connection))
     }
 
-    /// Removes every link of its namespace but the loopback and `eud`.
-    async fn clear(self, eud: Option<VethEnd>) -> Result<(), PortError> {
-        let links: Vec<LinkMessage> = self
-            .handle
+    /// Every link of its namespace.
+    async fn links(&self) -> Result<Vec<LinkMessage>, PortError> {
+        self.handle
             .link()
             .get()
             .execute()
             .try_collect()
             .await
-            .map_err(refused)?;
+            .map_err(refused)
+    }
+
+    /// Takes every link of its namespace that has a master out of it.
+    async fn detach(self) -> Result<(), PortError> {
+        for link in self.links().await? {
+            // The attributes grow with the kernel's: `matches!` takes the one wanted.
+            let enslaved = link
+                .attributes
+                .iter()
+                .any(|attribute| matches!(attribute, LinkAttribute::Controller(_)));
+            if !enslaved {
+                continue;
+            }
+            let detached = LinkUnspec::new_with_index(link.header.index).nocontroller();
+            let set = self.handle.link().set(detached.build()).execute().await;
+            match set.map_err(refused) {
+                Ok(()) => {}
+                // Gone since the dump: nothing left to take out.
+                Err(PortError::Refused(e)) if gone(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes every link of its namespace but the loopback and `eud`.
+    async fn clear(self, eud: Option<VethEnd>) -> Result<(), PortError> {
+        let links = self.links().await?;
         let keep =
             |name: &str| name == LOOPBACK || eud.is_some_and(|end| end.name().as_str() == name);
         for link in links {
@@ -246,8 +278,8 @@ mod tests {
     async fn a_request_that_fails_early_aborts_the_connection_of_its_socket() {
         let end = EudVeth::new(node_id(1), EudLink::Attached).eud_end();
         let ip = end.ip().expect("the EUD's end has an address");
-        // Each fails on its first request: `add_ip` before the address is added, `clear` before
-        // a link is removed.
+        // Each fails on its first request: `add_ip` before the address is added, `detach` before
+        // a link leaves its master, `clear` before a link is removed.
         for (case, (returned, aborted)) in [
             (
                 "add_ip",
@@ -256,6 +288,10 @@ mod tests {
             (
                 "set_state",
                 on_failing_socket(async |socket| socket.set_state(end).await).await,
+            ),
+            (
+                "detach",
+                on_failing_socket(async |socket| socket.detach().await).await,
             ),
             (
                 "clear",
