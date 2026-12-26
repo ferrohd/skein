@@ -22,7 +22,8 @@ use std::time::Duration;
 
 use skein_sim_model::scenario::{Run, Scenario};
 use tokio::sync::oneshot;
-use tracing::Level;
+use tracing::subscriber::NoSubscriber;
+use tracing::{Dispatch, Level};
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -143,6 +144,12 @@ pub(super) fn logged_from(least: Level, work: impl FnOnce()) -> String {
             *line.level() <= least
         }));
     let subscriber = tracing_subscriber::registry().with(lines);
+    // tracing keeps whether a callsite is on from when it is first hit, and while a single
+    // subscriber is set anywhere, it asks the one of the thread that hits it (tracing-core's
+    // `Rebuilder::JustOne`): a callsite another test's thread, which has none, hits first would
+    // stay off here too, which libtest's threads do (`cargo test`; nextest runs each test alone).
+    // A second subscriber, set while this one is, makes it ask every subscriber set.
+    let _second = Dispatch::new(NoSubscriber::default());
     tracing::subscriber::with_default(subscriber, work);
     let bytes = lock(&logs.0);
     String::from_utf8_lossy(&bytes).into_owned()
