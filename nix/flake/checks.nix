@@ -8,6 +8,7 @@
   inputs,
   lib,
   referenceNode,
+  flakeNixpkgs,
   ...
 }:
 {
@@ -162,7 +163,7 @@
             flake = skeinPkgs.rust.packages.skein-static-mesh;
           };
           eval-disabled = import ../tests/eval-disabled.nix {
-            inherit pkgs;
+            inherit pkgs flakeNixpkgs;
             inherit (inputs.nixpkgs.lib) nixosSystem;
             skeinModule = self.nixosModules.skein;
           };
@@ -185,7 +186,7 @@
             hosts = self.nixosConfigurations;
           };
           eval-platforms = import ../tests/eval-platforms.nix {
-            inherit pkgs referenceNode;
+            inherit pkgs referenceNode flakeNixpkgs;
             inherit (pkgs) lib;
             inherit (inputs.nixpkgs.lib) nixosSystem;
             skeinModule = self.nixosModules.skein;
