@@ -102,7 +102,7 @@ Outputs:
 | `checks.<system>.*` | fmt, clippy, nextest (incl. decision-vector tests), doc tests, cargo-deny, `rust-version` = toolchain (ADR-074), reuse, NixOS VM tests (08 §4), profile/mounting assertion tests (T8, T28) |
 | `apps.x86_64-linux.sim` | run the simulator host VM with a scenario |
 | `apps.<system>.ci` | list CI's jobs (all, or those with something to build, as on a push to `main`), or build what no binary cache holds of one job or of `plan`'s prebuild (`tools/ci.py`, ADR-106, ADR-162) |
-| `legacyPackages.<system>.ci.jobs` | CI's jobs, one runner each: every package and every check, grouped (`ci.yml` runs them, ADR-106); `ci.installables` names each job's derivations by the flake attributes they come from, `ci.slowFirst` the evaluations a job starts first, `ci.kvm` the checks that need KVM (a job runs several one at a time, ADR-162), `ci.prebuild` what every sim VM job needs, which `plan` builds first (ADR-162) |
+| `legacyPackages.<system>.ci.jobs` | CI's jobs, one runner each: every package and every check, grouped (`ci.yml` runs them, ADR-106); `ci.installables` names each job's derivations by the flake attributes they come from, `ci.slowFirst` the evaluations a job starts first, `ci.kvm` the checks that need KVM (a job runs several one at a time, ADR-162), `ci.prebuild` what every sim VM job needs, which `plan` builds first, `ci.docsOnly` the jobs a pull request that changes only documentation runs (ADR-162) |
 | `devShells.default` | §2 |
 
 ## 4. NixOS module options (`skein.*`)

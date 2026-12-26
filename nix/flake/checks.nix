@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # `nix flake check` (07 §3, 08 §4): the Rust checks, package builds, kernel configuration, C header
 # numbers against the pinned headers, VM and eval tests, Markdown links and REUSE. `checks.treefmt`
-# comes from nix/flake/formatting.nix.
+# comes from nix/flake/formatting.nix, `checks.ci-tool` from nix/flake/ci.nix.
 {
   self,
   inputs,
