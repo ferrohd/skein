@@ -3,6 +3,7 @@
 
 //! Tests of the plots' data, from hand-made samples.
 
+use rstest::rstest;
 use skein_common::testing::{ms, node_id};
 
 use super::*;
@@ -244,20 +245,16 @@ fn a_distribution_of_more_than_the_points_steps_at_equally_spaced_nearest_ranks(
     assert_eq!(distribution.steps, expected);
 }
 
-#[test]
-fn an_assert_without_samples_has_no_plot() {
+#[rstest]
+#[case::a_series("reroute", Samples::Series(Vec::new()))]
+#[case::a_rate("arrives", Samples::Rate(Vec::new()))]
+#[case::values_without_a_time("formed", Samples::Values(Vec::new()))]
+fn an_assert_without_samples_has_no_plot(#[case] name: &str, #[case] samples: Samples) {
     let run = run();
-    for (name, samples) in [
-        ("reroute", Samples::Series(Vec::new())),
-        ("arrives", Samples::Rate(Vec::new())),
-        ("formed", Samples::Values(Vec::new())),
-    ] {
-        assert_eq!(
-            plot(&judged(assert(&run, name), (0, 60), samples), &[]),
-            None,
-            "{name}"
-        );
-    }
+    assert_eq!(
+        plot(&judged(assert(&run, name), (0, 60), samples), &[]),
+        None
+    );
 }
 
 #[test]

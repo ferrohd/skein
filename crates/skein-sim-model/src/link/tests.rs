@@ -7,7 +7,9 @@
 use std::time::Duration;
 
 use proptest::prelude::*;
+use rstest::rstest;
 use serde_json::Value as Json;
+use skein_common::regulatory::Band::{Mesh5, Mesh24};
 use skein_common::regulatory::{Band, Khz};
 use skein_common::testing::node_id;
 use skein_common::units::{Db, Dbi, Dbm};
@@ -220,13 +222,23 @@ fn a_links_draw_is_the_references_and_the_same_both_ways() {
     assert_ne!(draw, link_draw(Seed::from(8), link(1, 4)));
 }
 
+/// The path loss on channel 1 at `d` metres, at n = 3.
+fn loss_at(d: f64) -> f64 {
+    path_loss(MESH24, exponent(3.0), metres(d))
+}
+
+#[rstest]
+#[case::together(0.0)]
+#[case::a_quarter_of_a_metre_apart(0.25)]
+#[case::a_metre_apart(1.0)]
+fn antennas_nearer_than_a_metre_count_as_a_metre_apart(#[case] d: f64) {
+    assert!((loss_at(d) - loss_at(1.0)).abs() < 1e-12);
+}
+
 #[test]
-fn antennas_nearer_than_a_metre_count_as_a_metre_apart() {
-    let at = |d: f64| path_loss(MESH24, exponent(3.0), metres(d));
-    for d in [0.0, 0.25, 1.0] {
-        assert!((at(d) - at(1.0)).abs() < 1e-12, "{d} m");
-    }
-    assert!(at(1.0) > 40.0 && at(1.0) < 40.2, "FSPL at 1 m: {}", at(1.0));
+fn the_loss_at_a_metre_is_the_free_space_loss() {
+    let at = loss_at(1.0);
+    assert!(at > 40.0 && at < 40.2, "FSPL at 1 m: {at}");
 }
 
 #[test]
@@ -260,84 +272,85 @@ fn feed_losses_count_in_full_on_both_ends() {
     assert_eq!(base - lossy, Db::from_whole(6));
 }
 
-#[test]
-fn snrs_round_to_the_nearest_db_and_halves_away_from_zero() {
-    for (value, whole) in [
-        (15.5, 16),
-        (-15.5, -16),
-        (15.49, 15),
-        (-15.49, -15),
-        (-0.5, -1),
-        (0.4, 0),
-        (1e30, i32::MAX),
-        (-1e30, i32::MIN),
-    ] {
-        assert_eq!(super::budget::nearest(value), Some(whole), "{value}");
-    }
-    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_eq!(super::budget::nearest(value), None, "{value}");
-    }
+#[rstest]
+#[case::a_positive_half(15.5, 16)]
+#[case::a_negative_half(-15.5, -16)]
+#[case::just_inside_a_positive_half(15.49, 15)]
+#[case::just_inside_a_negative_half(-15.49, -15)]
+#[case::half_below_zero(-0.5, -1)]
+#[case::below_half_above_zero(0.4, 0)]
+#[case::beyond_the_largest(1e30, i32::MAX)]
+#[case::beyond_the_smallest(-1e30, i32::MIN)]
+fn snrs_round_to_the_nearest_db_and_halves_away_from_zero(#[case] value: f64, #[case] whole: i32) {
+    assert_eq!(super::budget::nearest(value), Some(whole));
 }
 
-#[test]
-fn powers_add_in_milliwatts() {
-    // 10·log10(2) = 3.0103 dB; 10·log10(1.1) = 0.4139 dB; a power 109 dB below adds 5e-11 dB.
-    for (a, b, sum) in [
-        (-91.0, -91.0, -87.989_700_043_360_19),
-        (-91.0, -81.0, -80.586_073_148_417_75),
-        (-81.0, -91.0, -80.586_073_148_417_75),
-        (-91.0, -200.0, -91.0),
-        (30.0, -91.0, 30.0),
-    ] {
-        assert!(
-            (power_sum(a, b) - sum).abs() < 1e-9,
-            "{a} ⊕ {b}: {}",
-            power_sum(a, b)
-        );
-    }
+#[rstest]
+#[case::not_a_number(f64::NAN)]
+#[case::infinity(f64::INFINITY)]
+#[case::negative_infinity(f64::NEG_INFINITY)]
+fn a_value_that_is_not_finite_has_no_nearest_db(#[case] value: f64) {
+    assert_eq!(super::budget::nearest(value), None);
 }
 
-#[test]
-fn an_attenuation_lowers_the_received_power_and_a_jammer_only_the_snr() {
-    // The 100-m link on channel 1 by hand: −75.0954 dBm, 15.90 dB over −91 dBm.
+// 10·log10(2) = 3.0103 dB; 10·log10(1.1) = 0.4139 dB; a power 109 dB below adds 5e-11 dB.
+#[rstest]
+#[case::two_equal_powers(-91.0, -91.0, -87.989_700_043_360_19)]
+#[case::a_tenth_of_the_other(-91.0, -81.0, -80.586_073_148_417_75)]
+#[case::the_other_a_tenth(-81.0, -91.0, -80.586_073_148_417_75)]
+#[case::a_power_far_below(-91.0, -200.0, -91.0)]
+#[case::a_power_far_above(30.0, -91.0, 30.0)]
+fn powers_add_in_milliwatts(#[case] a: f64, #[case] b: f64, #[case] sum: f64) {
+    assert!(
+        (power_sum(a, b) - sum).abs() < 1e-9,
+        "{a} ⊕ {b}: {}",
+        power_sum(a, b)
+    );
+}
+
+/// The 100-m link on channel 1 by hand (−75.0954 dBm, 15.90 dB over −91 dBm), with an
+/// `attenuation` (dB) and a jammer of `interference` (dBm) at the receiver, if any.
+fn by_hand_impaired(attenuation: Option<f64>, interference: Option<i16>) -> Budget {
     let tx = Transmitter {
         antenna: antenna(position(0.0, 0.0, 1.5), 5.0, 0.0),
         power: Dbm::from_whole(15),
     };
     let rx = antenna(position(100.0, 0.0, 1.5), 5.0, 0.0);
-    let at = |attenuation: Option<f64>, interference: Option<i16>| {
-        finite(budget(
-            propagation(3.0, 6.0),
-            MESH24,
-            &tx,
-            &rx,
-            StandardNormal::ZERO,
-            Impairment {
-                attenuation: attenuation.map(|db| Attenuation::try_from(db).expect("above 0")),
-                interference: interference.map(Dbm::from_whole),
-            },
-        ))
-    };
-    // Noise with a jammer at −85 dBm: −91 ⊕ −85 = −84.0270 dBm, so 8.93 dB; at −91 dBm,
-    // −87.9897 dBm and 12.89 dB.
-    for (attenuation, interference, received, snr) in [
-        (None, None, -7510, 16),
-        (Some(10.0), None, -8510, 6),
-        (Some(2.5), None, -7760, 13),
-        (None, Some(-85), -7510, 9),
-        (None, Some(-91), -7510, 13),
-        (Some(10.0), Some(-85), -8510, -1),
-    ] {
-        let got = at(attenuation, interference);
-        let case = format!("{attenuation:?} dB, jammer {interference:?} dBm");
-        assert_eq!(got.received(), Dbm::from_hundredths(received), "{case}");
-        assert_eq!(got.snr().db(), snr, "{case}");
-        assert_eq!(
-            got.impairment().attenuation.map(Attenuation::get),
-            attenuation.map(|db| Db::try_from(db).expect("finite")),
-            "{case}"
-        );
-    }
+    finite(budget(
+        propagation(3.0, 6.0),
+        MESH24,
+        &tx,
+        &rx,
+        StandardNormal::ZERO,
+        Impairment {
+            attenuation: attenuation.map(|db| Attenuation::try_from(db).expect("above 0")),
+            interference: interference.map(Dbm::from_whole),
+        },
+    ))
+}
+
+// Noise with a jammer at −85 dBm: −91 ⊕ −85 = −84.0270 dBm, so 8.93 dB; at −91 dBm,
+// −87.9897 dBm and 12.89 dB.
+#[rstest]
+#[case::neither(None, None, -7510, 16)]
+#[case::an_attenuation(Some(10.0), None, -8510, 6)]
+#[case::a_fractional_attenuation(Some(2.5), None, -7760, 13)]
+#[case::a_jammer(None, Some(-85), -7510, 9)]
+#[case::a_jammer_at_the_noise_level(None, Some(-91), -7510, 13)]
+#[case::both(Some(10.0), Some(-85), -8510, -1)]
+fn an_attenuation_lowers_the_received_power_and_a_jammer_only_the_snr(
+    #[case] attenuation: Option<f64>,
+    #[case] interference: Option<i16>,
+    #[case] received: i32,
+    #[case] snr: i32,
+) {
+    let got = by_hand_impaired(attenuation, interference);
+    assert_eq!(got.received(), Dbm::from_hundredths(received));
+    assert_eq!(got.snr().db(), snr);
+    assert_eq!(
+        got.impairment().attenuation.map(Attenuation::get),
+        attenuation.map(|db| Db::try_from(db).expect("finite"))
+    );
 }
 
 fn degrade(at: u64, [a, b]: [u8; 2], bands: OnBands, db: f64) -> Event {
@@ -376,8 +389,19 @@ fn jam(at: u64, node: u8, band: Band, dbm: i16, seconds: Option<f64>) -> Event {
     }
 }
 
-#[test]
-fn the_events_in_force_at_a_time_act_on_each_direction_of_a_link() {
+/// A link's budget without impairments.
+const UNIMPAIRED: Effect = Effect::Budget(Impairment::NONE);
+
+/// A link's budget with an `attenuation` (dB) and a jammer of `interference` (dBm), if any.
+fn impaired(attenuation: Option<f64>, interference: Option<i16>) -> Effect {
+    Effect::Budget(Impairment {
+        attenuation: attenuation.map(|db| Attenuation::try_from(db).expect("above 0")),
+        interference: interference.map(Dbm::from_whole),
+    })
+}
+
+/// The events in force at `t` seconds of a timeline of degradations, jammers, cuts and restores.
+fn in_force_at(t: f64) -> Impairments {
     let timeline = Timeline::unchecked([
         degrade(10, [4, 1], OnBands::One(Band::Mesh24), 6.0),
         jam(15, 4, Band::Mesh24, -85, Some(10.0)),
@@ -396,57 +420,78 @@ fn the_events_in_force_at_a_time_act_on_each_direction_of_a_link() {
             },
         },
     ]);
-    let none = Effect::Budget(Impairment::NONE);
-    let impaired = |attenuation: Option<f64>, interference: Option<i16>| {
-        Effect::Budget(Impairment {
-            attenuation: attenuation.map(|db| Attenuation::try_from(db).expect("above 0")),
-            interference: interference.map(Dbm::from_whole),
-        })
-    };
-    let (m24, m5) = (Band::Mesh24, Band::Mesh5);
-    for (t, band, from, to, expected) in [
-        (0.0, m24, 1, 4, none),
-        (9.9, m24, 1, 4, none),
-        (10.0, m24, 1, 4, impaired(Some(6.0), None)),
-        (10.0, m24, 4, 1, impaired(Some(6.0), None)),
-        (10.0, m5, 1, 4, none),
-        // The jammer near node 4: the links into it, and only those.
-        (15.0, m24, 1, 4, impaired(Some(6.0), Some(-85))),
-        (15.0, m24, 4, 1, impaired(Some(6.0), None)),
-        (15.0, m24, 7, 4, impaired(None, Some(-85))),
-        (15.0, m24, 4, 7, none),
-        (15.0, m5, 7, 4, none),
-        (20.0, m24, 1, 4, Effect::Cut),
-        (20.0, m5, 4, 1, Effect::Cut),
-        (24.9, m24, 7, 4, impaired(None, Some(-85))),
-        // The jammer's end is excluded; the cut lasts until its restore, which ends the
-        // degradation too.
-        (25.0, m24, 7, 4, none),
-        (25.0, m24, 1, 4, Effect::Cut),
-        (30.0, m24, 1, 4, none),
-        (30.0, m5, 4, 1, none),
-        // Another link's cut stays.
-        (30.0, m24, 4, 9, Effect::Cut),
-        (30.0, m5, 9, 4, Effect::Cut),
-        (40.0, m5, 1, 7, impaired(Some(3.0), Some(-90))),
-        (40.0, m5, 7, 1, impaired(Some(3.0), None)),
-        (40.0, m24, 1, 7, impaired(Some(3.0), None)),
-        // A degradation of a degraded link takes its place; a jammer without an end lasts.
-        (45.0, m5, 1, 7, impaired(Some(9.0), Some(-90))),
-        // A degraded link restored on one band.
-        (50.0, m24, 1, 7, none),
-        (50.0, m24, 7, 1, none),
-        (50.0, m5, 1, 7, impaired(Some(9.0), Some(-90))),
-        (3600.0, m5, 1, 7, impaired(Some(9.0), Some(-90))),
-        (3600.0, m24, 4, 9, Effect::Cut),
-    ] {
-        let now = Impairments::at(&timeline, Duration::from_secs_f64(t));
-        assert_eq!(
-            now.on(band, node_id(from), node_id(to)),
-            expected,
-            "{t} s, {band} {from} -> {to}"
-        );
-    }
+    Impairments::at(&timeline, Duration::from_secs_f64(t))
+}
+
+#[rstest]
+#[case::nothing_at_the_start(0.0, Mesh24, 1, 4, UNIMPAIRED)]
+#[case::nothing_before_the_degradation(9.9, Mesh24, 1, 4, UNIMPAIRED)]
+#[case::the_degradation_from_its_start(10.0, Mesh24, 1, 4, impaired(Some(6.0), None))]
+#[case::the_degradation_the_other_way(10.0, Mesh24, 4, 1, impaired(Some(6.0), None))]
+#[case::the_degradation_on_its_band_alone(10.0, Mesh5, 1, 4, UNIMPAIRED)]
+// The jammer near node 4: the links into it, and only those.
+#[case::the_jammer_on_the_degraded_link_into_its_node(
+    15.0,
+    Mesh24,
+    1,
+    4,
+    impaired(Some(6.0), Some(-85))
+)]
+#[case::no_jammer_on_the_degraded_link_out_of_its_node(
+    15.0,
+    Mesh24,
+    4,
+    1,
+    impaired(Some(6.0), None)
+)]
+#[case::the_jammer_on_another_link_into_its_node(15.0, Mesh24, 7, 4, impaired(None, Some(-85)))]
+#[case::no_jammer_on_another_link_out_of_its_node(15.0, Mesh24, 4, 7, UNIMPAIRED)]
+#[case::no_jammer_on_another_band(15.0, Mesh5, 7, 4, UNIMPAIRED)]
+#[case::the_cut_on_mesh24(20.0, Mesh24, 1, 4, Effect::Cut)]
+#[case::the_cut_on_mesh5_the_other_way(20.0, Mesh5, 4, 1, Effect::Cut)]
+#[case::the_jammer_just_before_its_end(24.9, Mesh24, 7, 4, impaired(None, Some(-85)))]
+// The jammer's end is excluded; the cut lasts until its restore, which ends the degradation too.
+#[case::no_jammer_at_its_end(25.0, Mesh24, 7, 4, UNIMPAIRED)]
+#[case::the_cut_until_its_restore(25.0, Mesh24, 1, 4, Effect::Cut)]
+#[case::the_restore(30.0, Mesh24, 1, 4, UNIMPAIRED)]
+#[case::the_restore_on_both_bands(30.0, Mesh5, 4, 1, UNIMPAIRED)]
+// Another link's cut stays.
+#[case::another_links_cut_on_mesh24(30.0, Mesh24, 4, 9, Effect::Cut)]
+#[case::another_links_cut_on_mesh5(30.0, Mesh5, 9, 4, Effect::Cut)]
+#[case::a_degradation_and_a_jammer_into_its_node(40.0, Mesh5, 1, 7, impaired(Some(3.0), Some(-90)))]
+#[case::the_degradation_out_of_the_jammers_node(40.0, Mesh5, 7, 1, impaired(Some(3.0), None))]
+#[case::the_degradation_on_the_band_without_the_jammer(
+    40.0,
+    Mesh24,
+    1,
+    7,
+    impaired(Some(3.0), None)
+)]
+// A degradation of a degraded link takes its place; a jammer without an end lasts.
+#[case::a_second_degradation_in_place_of_the_first(
+    45.0,
+    Mesh5,
+    1,
+    7,
+    impaired(Some(9.0), Some(-90))
+)]
+// A degraded link restored on one band.
+#[case::restored_on_its_band(50.0, Mesh24, 1, 7, UNIMPAIRED)]
+#[case::restored_on_its_band_the_other_way(50.0, Mesh24, 7, 1, UNIMPAIRED)]
+#[case::still_degraded_on_the_other_band(50.0, Mesh5, 1, 7, impaired(Some(9.0), Some(-90)))]
+#[case::a_jammer_without_an_end_until_the_end(3600.0, Mesh5, 1, 7, impaired(Some(9.0), Some(-90)))]
+#[case::a_cut_without_a_restore_until_the_end(3600.0, Mesh24, 4, 9, Effect::Cut)]
+fn the_events_in_force_at_a_time_act_on_each_direction_of_a_link(
+    #[case] t: f64,
+    #[case] band: Band,
+    #[case] from: u8,
+    #[case] to: u8,
+    #[case] expected: Effect,
+) {
+    assert_eq!(
+        in_force_at(t).on(band, node_id(from), node_id(to)),
+        expected
+    );
 }
 
 /// The timeline of a scenario with `events` as loading it makes it: nodes 1 and 3 on the ground,
@@ -465,41 +510,33 @@ fn loaded(events: &str) -> Timeline {
         .clone()
 }
 
-#[test]
-fn a_link_event_without_a_band_acts_on_the_bands_both_nodes_run() {
+#[rstest]
+// Node 2 runs no mesh5 (ADR-107): its links are cut or degraded on mesh24 alone.
+#[case::a_cut_to_the_uas_node_on_mesh24(Mesh24, 1, 2, Effect::Cut)]
+#[case::a_cut_from_the_uas_node_on_mesh24(Mesh24, 2, 1, Effect::Cut)]
+#[case::no_cut_to_the_uas_node_on_mesh5(Mesh5, 1, 2, UNIMPAIRED)]
+#[case::no_cut_from_the_uas_node_on_mesh5(Mesh5, 2, 1, UNIMPAIRED)]
+#[case::a_degradation_from_the_uas_node_on_mesh24(Mesh24, 2, 3, impaired(Some(6.0), None))]
+#[case::a_degradation_to_the_uas_node_on_mesh24(Mesh24, 3, 2, impaired(Some(6.0), None))]
+#[case::no_degradation_from_the_uas_node_on_mesh5(Mesh5, 2, 3, UNIMPAIRED)]
+#[case::no_degradation_to_the_uas_node_on_mesh5(Mesh5, 3, 2, UNIMPAIRED)]
+// Nodes 1 and 3 run both.
+#[case::a_cut_between_ground_nodes_on_mesh24(Mesh24, 1, 3, Effect::Cut)]
+#[case::a_cut_between_ground_nodes_on_mesh5(Mesh5, 1, 3, Effect::Cut)]
+#[case::a_cut_between_ground_nodes_on_mesh5_the_other_way(Mesh5, 3, 1, Effect::Cut)]
+fn a_link_event_without_a_band_acts_on_the_bands_both_nodes_run(
+    #[case] band: Band,
+    #[case] from: u8,
+    #[case] to: u8,
+    #[case] expected: Effect,
+) {
     let timeline = loaded(
         "[[events]]\nat_s = 10\nkind = \"link_cut\"\nnodes = [1, 2]\n\
          [[events]]\nat_s = 10\nkind = \"link_cut\"\nnodes = [3, 1]\n\
          [[events]]\nat_s = 10\nkind = \"link_degrade\"\nnodes = [3, 2]\nattenuation_db = 6\n",
     );
     let now = Impairments::at(&timeline, Duration::from_secs(10));
-    let none = Effect::Budget(Impairment::NONE);
-    let degraded = Effect::Budget(Impairment {
-        attenuation: Some(Attenuation::try_from(6.0).expect("above 0")),
-        interference: None,
-    });
-    let (m24, m5) = (Band::Mesh24, Band::Mesh5);
-    for (band, from, to, expected) in [
-        // Node 2 runs no mesh5 (ADR-107): its links are cut or degraded on mesh24 alone.
-        (m24, 1, 2, Effect::Cut),
-        (m24, 2, 1, Effect::Cut),
-        (m5, 1, 2, none),
-        (m5, 2, 1, none),
-        (m24, 2, 3, degraded),
-        (m24, 3, 2, degraded),
-        (m5, 2, 3, none),
-        (m5, 3, 2, none),
-        // Nodes 1 and 3 run both.
-        (m24, 1, 3, Effect::Cut),
-        (m5, 1, 3, Effect::Cut),
-        (m5, 3, 1, Effect::Cut),
-    ] {
-        assert_eq!(
-            now.on(band, node_id(from), node_id(to)),
-            expected,
-            "{band} {from} -> {to}"
-        );
-    }
+    assert_eq!(now.on(band, node_id(from), node_id(to)), expected);
 }
 
 proptest! {

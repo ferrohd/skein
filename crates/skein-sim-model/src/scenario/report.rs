@@ -135,13 +135,20 @@ pub(super) fn line_column(text: &str, offset: usize) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
-    #[test]
-    fn positions_are_one_based_lines_and_columns_in_characters() {
+    #[rstest]
+    #[case::the_start(0, (1, 1))]
+    #[case::within_the_first_line(4, (1, 5))]
+    #[case::the_start_of_the_second_line(6, (2, 1))]
+    #[case::after_two_letters_of_two_bytes(13, (2, 6))]
+    fn positions_are_one_based_lines_and_columns_in_characters(
+        #[case] offset: usize,
+        #[case] expected: (usize, usize),
+    ) {
         let text = "a = 1\nnämë = 2\n";
-        for (offset, expected) in [(0, (1, 1)), (4, (1, 5)), (6, (2, 1)), (13, (2, 6))] {
-            assert_eq!(line_column(text, offset), expected, "offset {offset}");
-        }
+        assert_eq!(line_column(text, offset), expected);
     }
 }

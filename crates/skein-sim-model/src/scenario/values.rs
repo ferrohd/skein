@@ -371,31 +371,30 @@ skein_common::ranged! {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
+    #[rstest]
+    #[case::two_words("gateway-failover", true)]
+    #[case::one_word("chain", true)]
+    #[case::a_word_and_a_number("dense-50", true)]
+    #[case::one_letter("x", true)]
+    #[case::empty("", false)]
+    #[case::a_capital("Chain", false)]
+    #[case::a_trailing_hyphen("chain-", false)]
+    #[case::a_leading_hyphen("-chain", false)]
+    #[case::two_hyphens("chain--k", false)]
+    #[case::a_space("chain k", false)]
+    #[case::an_underscore("chain_k", false)]
+    #[case::a_letter_beyond_ascii("chaîne", false)]
+    #[case::a_path("../x", false)]
+    fn scenario_names_are_hyphenated_lowercase_words(#[case] name: &str, #[case] valid: bool) {
+        assert_eq!(ScenarioName::try_from(name.to_owned()).is_ok(), valid);
+    }
+
     #[test]
-    fn scenario_names_are_hyphenated_lowercase_words() {
-        for (name, valid) in [
-            ("gateway-failover", true),
-            ("chain", true),
-            ("dense-50", true),
-            ("x", true),
-            ("", false),
-            ("Chain", false),
-            ("chain-", false),
-            ("-chain", false),
-            ("chain--k", false),
-            ("chain k", false),
-            ("chain_k", false),
-            ("chaîne", false),
-            ("../x", false),
-        ] {
-            assert_eq!(
-                ScenarioName::try_from(name.to_owned()).is_ok(),
-                valid,
-                "{name:?}"
-            );
-        }
+    fn a_scenario_name_is_at_most_its_bytes() {
         let longest = "a".repeat(NAME_MAX_BYTES);
         assert!(ScenarioName::try_from(longest.clone()).is_ok());
         assert!(ScenarioName::try_from(longest + "a").is_err());
@@ -422,72 +421,72 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_route_file_is_a_path_within_the_scenarios_directory() {
-        for (file, kept) in [
-            ("routes/convoy.geojson", Some("routes/convoy.geojson")),
-            ("route.geojson", Some("route.geojson")),
-            ("./routes//convoy.geojson", Some("routes/convoy.geojson")),
-            ("routes/./convoy.geojson", Some("routes/convoy.geojson")),
-            ("routes/", Some("routes")),
-            ("..geojson", Some("..geojson")),
-            ("/srv/routes/convoy.geojson", None),
-            ("//convoy.geojson", None),
-            ("../convoy.geojson", None),
-            ("routes/../convoy.geojson", None),
-            ("routes/..", None),
-            ("", None),
-            (".", None),
-            ("./", None),
-        ] {
-            let route = RouteFile::try_from(file.to_owned());
+    #[rstest]
+    #[case::in_a_directory("routes/convoy.geojson", Some("routes/convoy.geojson"))]
+    #[case::beside_the_scenario("route.geojson", Some("route.geojson"))]
+    #[case::with_a_dot_and_a_double_slash(
+        "./routes//convoy.geojson",
+        Some("routes/convoy.geojson")
+    )]
+    #[case::with_a_dot_inside("routes/./convoy.geojson", Some("routes/convoy.geojson"))]
+    #[case::a_trailing_slash("routes/", Some("routes"))]
+    #[case::two_dots_in_a_name("..geojson", Some("..geojson"))]
+    #[case::absolute("/srv/routes/convoy.geojson", None)]
+    #[case::absolute_with_a_double_slash("//convoy.geojson", None)]
+    #[case::above_the_directory("../convoy.geojson", None)]
+    #[case::up_and_down_again("routes/../convoy.geojson", None)]
+    #[case::up_at_the_end("routes/..", None)]
+    #[case::empty("", None)]
+    #[case::the_directory_itself(".", None)]
+    #[case::the_directory_itself_with_a_slash("./", None)]
+    fn a_route_file_is_a_path_within_the_scenarios_directory(
+        #[case] file: &str,
+        #[case] kept: Option<&str>,
+    ) {
+        let route = RouteFile::try_from(file.to_owned());
+        assert_eq!(
+            route.as_ref().ok().map(RouteFile::as_path),
+            kept.map(Path::new)
+        );
+        if let Err(error) = route {
             assert_eq!(
-                route.as_ref().ok().map(RouteFile::as_path),
-                kept.map(Path::new),
-                "{file:?}"
+                error.to_string(),
+                format!(
+                    "a route file is a path within the scenario's directory: relative, \
+                     without `..`, got {file:?}"
+                )
             );
-            if let Err(error) = route {
-                assert_eq!(
-                    error.to_string(),
-                    format!(
-                        "a route file is a path within the scenario's directory: relative, \
-                         without `..`, got {file:?}"
-                    )
-                );
-            }
         }
     }
 
-    #[test]
-    fn a_count_that_is_not_a_number_says_so() {
-        for (text, message) in [
-            ("twenty", "\"twenty\" is not a whole number"),
-            ("1.5", "\"1.5\" is not a whole number"),
-            ("", "\"\" is not a whole number"),
-            ("0", "a run has 1–254 nodes, one per node ID, got 0"),
-            ("-1", "a run has 1–254 nodes, one per node ID, got -1"),
-            (
-                "99999999999999999999",
-                "a run has 1–254 nodes, one per node ID, got 99999999999999999999",
-            ),
-        ] {
-            let error = text.parse::<NodeCount>().expect_err(text);
-            assert_eq!(error.to_string(), message, "{text:?}");
-        }
+    #[rstest]
+    #[case::a_word("twenty", "\"twenty\" is not a whole number")]
+    #[case::a_fraction("1.5", "\"1.5\" is not a whole number")]
+    #[case::nothing("", "\"\" is not a whole number")]
+    #[case::zero("0", "a run has 1–254 nodes, one per node ID, got 0")]
+    #[case::negative("-1", "a run has 1–254 nodes, one per node ID, got -1")]
+    #[case::beyond_a_u64(
+        "99999999999999999999",
+        "a run has 1–254 nodes, one per node ID, got 99999999999999999999"
+    )]
+    fn a_count_that_is_not_a_number_says_so(#[case] text: &str, #[case] message: &str) {
+        let error = text.parse::<NodeCount>().expect_err(text);
+        assert_eq!(error.to_string(), message);
+    }
+
+    #[rstest]
+    #[case::one(1, true)]
+    #[case::fifty(50, true)]
+    #[case::every_node_id(254, true)]
+    #[case::zero(0, false)]
+    #[case::more_than_the_node_ids(255, false)]
+    #[case::negative(-1, false)]
+    fn a_node_count_is_one_to_the_number_of_node_ids(#[case] n: i64, #[case] valid: bool) {
+        assert_eq!(NodeCount::try_from(n).is_ok(), valid);
     }
 
     #[test]
-    fn a_node_count_is_one_to_the_number_of_node_ids() {
-        for (n, valid) in [
-            (1, true),
-            (50, true),
-            (254, true),
-            (0, false),
-            (255, false),
-            (-1, false),
-        ] {
-            assert_eq!(NodeCount::try_from(n).is_ok(), valid, "{n}");
-        }
+    fn a_node_count_reads_from_its_digits() {
         assert_eq!("20".parse::<NodeCount>().map(NodeCount::get), Ok(20));
         assert!("twenty".parse::<NodeCount>().is_err());
         assert!("99999999999999999999".parse::<NodeCount>().is_err());
@@ -500,39 +499,32 @@ mod tests {
         value.map(|v| v.to_string()).map_err(|e| e.to_string())
     }
 
-    #[test]
-    fn a_bounded_value_prints_in_its_unit_or_says_its_bounds() {
-        for (shown, expected) in [
-            (text(NodeCount::try_from(20)), Ok("20")),
-            (
-                text(NodeCount::try_from(255)),
-                Err("a run has 1–254 nodes, one per node ID, got 255"),
-            ),
-            (text(DatagramSize::try_from(578)), Ok("578 B")),
-            (
-                text(DatagramSize::try_from(1473)),
-                Err("a datagram is 24–1472 bytes (one 1500-byte frame), got 1473"),
-            ),
-            (text(ResponseSize::try_from(16_384)), Ok("16384 B")),
-            (
-                text(ResponseSize::try_from(0)),
-                Err("a response is 1 to 4294967295 bytes, got 0"),
-            ),
-            (
-                text(ResponseSize::try_from(1 << 32)),
-                Err("a response is 1 to 4294967295 bytes, got 4294967296"),
-            ),
-            (text(Talkgroup::try_from(3)), Ok("TG3")),
-            (
-                text(Talkgroup::try_from(17)),
-                Err("a talkgroup is 1–16, got 17"),
-            ),
-        ] {
-            assert_eq!(
-                shown,
-                expected.map(str::to_owned).map_err(str::to_owned),
-                "{expected:?}"
-            );
-        }
+    #[rstest]
+    #[case::a_node_count(text(NodeCount::try_from(20)), Ok("20"))]
+    #[case::too_many_nodes(
+        text(NodeCount::try_from(255)),
+        Err("a run has 1–254 nodes, one per node ID, got 255")
+    )]
+    #[case::a_datagram_size(text(DatagramSize::try_from(578)), Ok("578 B"))]
+    #[case::a_datagram_larger_than_a_frame(
+        text(DatagramSize::try_from(1473)),
+        Err("a datagram is 24–1472 bytes (one 1500-byte frame), got 1473")
+    )]
+    #[case::a_response_size(text(ResponseSize::try_from(16_384)), Ok("16384 B"))]
+    #[case::an_empty_response(
+        text(ResponseSize::try_from(0)),
+        Err("a response is 1 to 4294967295 bytes, got 0")
+    )]
+    #[case::a_response_larger_than_a_u32(
+        text(ResponseSize::try_from(1 << 32)),
+        Err("a response is 1 to 4294967295 bytes, got 4294967296")
+    )]
+    #[case::a_talkgroup(text(Talkgroup::try_from(3)), Ok("TG3"))]
+    #[case::a_talkgroup_above_16(text(Talkgroup::try_from(17)), Err("a talkgroup is 1–16, got 17"))]
+    fn a_bounded_value_prints_in_its_unit_or_says_its_bounds(
+        #[case] shown: Result<String, String>,
+        #[case] expected: Result<&str, &str>,
+    ) {
+        assert_eq!(shown, expected.map(str::to_owned).map_err(str::to_owned));
     }
 }

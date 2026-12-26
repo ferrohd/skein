@@ -3,18 +3,23 @@
 
 //! Tests of the propagation models: the placeholders and the models' names.
 
+use rstest::rstest;
+
 use super::*;
 
-#[test]
-fn the_placeholders_are_those_of_08_section_2_2() {
-    let expected = [(Band::Mesh24, 3.0, 6.0), (Band::Mesh5, 3.3, 8.0)];
-    for (band, exponent, shadowing) in expected {
-        let Propagation::LogNormalShadowing {
-            exponent: e,
-            shadowing: s,
-        } = Propagation::placeholder(band);
-        assert_eq!((e.get(), s.get()), (exponent, shadowing), "{band:?}");
-    }
+#[rstest]
+#[case::mesh24(Band::Mesh24, 3.0, 6.0)]
+#[case::mesh5(Band::Mesh5, 3.3, 8.0)]
+fn the_placeholders_are_those_of_08_section_2_2(
+    #[case] band: Band,
+    #[case] exponent: f64,
+    #[case] shadowing: f64,
+) {
+    let Propagation::LogNormalShadowing {
+        exponent: e,
+        shadowing: s,
+    } = Propagation::placeholder(band);
+    assert_eq!((e.get(), s.get()), (exponent, shadowing));
 }
 
 #[test]

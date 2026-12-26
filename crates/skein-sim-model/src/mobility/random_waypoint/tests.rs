@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use proptest::prelude::*;
+use rstest::rstest;
 use serde_json::Value as Json;
 use skein_common::identity::NodeId;
 use skein_common::testing::{node_id, secs};
@@ -115,16 +116,13 @@ fn every_random_place_matches_the_reference() {
     }
 }
 
-#[test]
-fn times_round_to_the_nearest_nanosecond_and_ties_to_even() {
-    // As tools/mobility-reference checks: 1/1024 s is exactly 976 562.5 ns, 3/1024 s 2 929 687.5.
-    for (s, ns) in [
-        (0.999e-9, 1),
-        (1.0 / 1024.0, 976_562),
-        (3.0 / 1024.0, 2_929_688),
-    ] {
-        assert_eq!(super::super::track::seconds(s).as_nanos(), ns, "{s} s");
-    }
+// As tools/mobility-reference checks: 1/1024 s is exactly 976 562.5 ns, 3/1024 s 2 929 687.5.
+#[rstest]
+#[case::just_below_a_nanosecond(0.999e-9, 1)]
+#[case::a_tie_down_to_even(1.0 / 1024.0, 976_562)]
+#[case::a_tie_up_to_even(3.0 / 1024.0, 2_929_688)]
+fn times_round_to_the_nearest_nanosecond_and_ties_to_even(#[case] s: f64, #[case] ns: u128) {
+    assert_eq!(super::super::track::seconds(s).as_nanos(), ns);
 }
 
 #[test]
