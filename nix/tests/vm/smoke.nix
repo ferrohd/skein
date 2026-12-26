@@ -10,6 +10,7 @@
 }:
 pkgs.testers.runNixOSTest {
   name = "smoke";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [ kernelModule ];
     skein.kernel.enable = true;

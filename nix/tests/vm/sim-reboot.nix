@@ -86,6 +86,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-reboot";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule

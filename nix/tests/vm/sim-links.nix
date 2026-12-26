@@ -58,6 +58,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-links";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule

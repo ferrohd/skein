@@ -36,6 +36,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "mesh-3";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule

@@ -151,6 +151,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-traffic";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule

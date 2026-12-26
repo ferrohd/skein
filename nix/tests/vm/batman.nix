@@ -7,6 +7,7 @@
 { pkgs, modules }:
 pkgs.testers.runNixOSTest {
   name = "batman";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = modules;
     skein = {

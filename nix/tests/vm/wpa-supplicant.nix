@@ -79,6 +79,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "wpa-supplicant";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [ kernelModule ];
     skein.kernel.enable = true;

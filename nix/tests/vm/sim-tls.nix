@@ -69,6 +69,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-tls";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule

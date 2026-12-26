@@ -45,6 +45,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-airtime";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule

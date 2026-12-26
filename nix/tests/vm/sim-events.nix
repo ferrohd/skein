@@ -105,6 +105,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-events";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule

@@ -52,6 +52,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-power";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule

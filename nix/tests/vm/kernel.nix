@@ -14,6 +14,7 @@
 }:
 pkgs.testers.runNixOSTest {
   name = "kernel";
+  imports = [ ./defaults.nix ];
   nodes.machine =
     { pkgs, ... }:
     {
