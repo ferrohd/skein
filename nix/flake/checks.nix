@@ -217,14 +217,22 @@ in
             inherit (pkgs) lib;
             nixosConfiguration = referenceNode;
           };
-          rust-fixtures = import ../tests/rust-fixtures.nix {
-            inherit pkgs;
-            src = self;
-            fixtures = import ../fixtures.nix {
-              inherit pkgs;
-              nixosConfiguration = referenceNode;
+          rust-fixtures =
+            let
+              fixtures = import ../fixtures.nix {
+                inherit pkgs;
+                nixosConfiguration = referenceNode;
+              };
+            in
+            import ../tests/rust-fixtures.nix {
+              inherit pkgs fixtures;
+              # The committed fixtures alone, so the check re-runs when one of them or what generates it changes, not
+              # on every commit.
+              src = lib.fileset.toSource {
+                root = ../..;
+                fileset = lib.fileset.unions (map (f: ../.. + "/${f.path}") fixtures);
+              };
             };
-          };
           regdb-dfs = import ../tests/regdb-dfs.nix {
             inherit pkgs;
             inherit (pkgs) lib;

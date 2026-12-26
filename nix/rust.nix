@@ -269,7 +269,22 @@ in
       }
     );
     # Advisories need network access and run in CI outside the sandbox (S0.07).
-    cargo-deny = craneLib.cargoDeny commonArgs;
+    cargo-deny = craneLib.cargoDeny (
+      commonArgs
+      // {
+        # Bans, licences and sources read only the manifests, Cargo.lock and deny.toml: crane's dummy source, plus
+        # deny.toml. Its manifests stay whole: crane's default cleaning drops `publish`, and as public crates ours
+        # failed the licences (unlicensed: [licenses.private] skips private crates) and the bans (wildcards:
+        # allow-wildcard-paths applies to private crates).
+        src = craneLib.mkDummySrc {
+          inherit src;
+          cleanCargoTomlFilter = _: true;
+          extraDummyScript = "cp ${../deny.toml} $out/deny.toml";
+        };
+        # From the source: reading the dummy source's Cargo.lock would be an import from derivation.
+        cargoVendorDir = craneLib.vendorCargoDeps { inherit src; };
+      }
+    );
     rust-version = pkgs.runCommand "rust-version" { } (
       if (workspace.package.rust-version or null) == rustVersion then
         "touch $out"
