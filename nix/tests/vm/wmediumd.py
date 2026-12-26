@@ -7,7 +7,8 @@ mac80211_hwsim radios (channels=1, 08 §2.1). Its wserver socket changes a link 
 SNR_UPDATE and ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE (08 §2.3). Rate control follows the SNR at HT and
 VHT rates in the 04 §4.1 configuration, keeps learning under Block Ack sessions, and unicast management frames follow
 the link. With one medium per band a busy mesh5 link no longer delays mesh24's frames (#211). wmediumd reports each
-frame it queues to the socket of its -f, with every rate it tried (Skein's patch 0006, ADR-112).
+frame it queues to the socket of its -f, with every rate it tried (Skein's patch 0006, ADR-112). A radio that is busy
+when wmediumd stops still sends on hwsim's own medium (ADR-139).
 
 Nodes A and B form an open HT 802.11s mesh on channel 11 from two network namespaces, so their frames cross the medium;
 node C is on channel 6. Nodes D and E (namespace e) run Skein's wpa_supplicant with the 04 §4.1 configuration: mesh24
@@ -66,10 +67,11 @@ BEST_RATES = {
 
 # E's addresses on D -> E's two links; mesh5's iperf3 server listens on a port of its own.
 MESH24_E, MESH5_E, MESH5_PORT = "198.51.100.2", "203.0.113.2", 5202
-# How much a busy mesh5 may lengthen mesh24's round trip. Measured 2026-12-25 with patch 0008, where a frame waits for
-# the try on the air (ADR-136): 0.70-0.81 -> 3.97-4.05 ms in one medium (5.0-5.8x, four runs), 0.65-0.92 ->
-# 0.57-0.68 ms in one medium per band (three runs); the bounds leave room on both sides. Before patch 0008 a frame
-# waited for every frame queued on its medium: 0.70 -> 45 ms (2026-12-20).
+# How much a busy mesh5 may lengthen mesh24's round trip. Measured 2026-12-25, three runs each: with hwsim's tx_depth
+# 4 (ADR-139), a frame waits behind the up to 4 mesh5 frames queued before it (#456): 0.63-0.71 -> 16.8-17.0 ms in
+# one medium (24-27x), 0.60-0.66 -> 0.51-0.61 ms in one medium per band; with patch 0008 alone, 0.61-0.71 -> 60-122 ms
+# (ADR-136 quotes 5.0-5.8x from earlier runs). The bounds leave room on both sides. Before patch 0008 a frame waited
+# for every frame queued on its medium: 0.70 -> 45 ms (2026-12-20).
 SLOWED, UNCHANGED = 3, 2
 
 
@@ -424,10 +426,18 @@ with subtest("one medium for every station (no medium_array): a busy mesh5 link 
     shared = mesh24_beside_busy_mesh5()
     assert shared[1] > SLOWED * shared[0], shared
 
-with subtest("stopping wmediumd removes the socket and hands the radios to the perfect medium"):
+with subtest("stopping wmediumd removes the socket and hands the radios to the perfect medium, a busy one too"):
+    # mesh5 is busy when wmediumd stops: hwsim frees the frames that wait for its tx status, which would hold their
+    # room for good, so mesh5 carries a ping on hwsim's own medium (ADR-139).
+    mesh5_rates("legacy-5 6 ht-mcs-5 vht-mcs-5")
+    machine.succeed(f"systemd-run --unit=mesh5-stop-load --collect iperf3 -c {MESH5_E} -p {MESH5_PORT} -t 10")
+    machine.sleep(2)
     # stop_wmediumd also checks that the medium never fell back while clients came and went.
     stop_wmediumd("snr")
     assert FALLBACK in kernel_log_since("snr")
+    machine.succeed(f"ping -c 5 -i 0.2 -W 1 {MESH5_E}")
+    machine.wait_until_fails("systemctl is-active --quiet mesh5-stop-load", timeout=timedelta(seconds=30))
+    mesh5_rates("")
 
 with subtest("one medium per band (ADR-096): a busy mesh5 link leaves mesh24 as it was (#211)"):
     start_wmediumd("snr-bands")

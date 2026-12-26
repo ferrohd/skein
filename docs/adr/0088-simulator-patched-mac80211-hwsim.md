@@ -1,4 +1,4 @@
-# ADR-088 The simulator runs a patched mac80211_hwsim that reports A-MPDU tx status
+# ADR-088 The simulator runs a patched mac80211_hwsim that reports A-MPDU tx status **[Amended by ADR-139: a second patch, frames through mac80211's TXQ scheduler]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

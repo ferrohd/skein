@@ -28,7 +28,10 @@ stdenv.mkDerivation {
   sourceRoot = "source";
 
   # Without fuzz, so a kernel whose hwsim the patch no longer fits fails the build.
-  patches = [ ./patches/0001-wifi-mac80211_hwsim-report-A-MPDU-tx-status.patch ];
+  patches = [
+    ./patches/0001-wifi-mac80211_hwsim-report-A-MPDU-tx-status.patch
+    ./patches/0002-wifi-mac80211_hwsim-take-frames-through-the-TXQ-scheduler.patch
+  ];
   patchFlags = [
     "-p1"
     "-F0"
