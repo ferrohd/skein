@@ -468,6 +468,8 @@ async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
         [
             Call::RemoveContainer(node_id(1)),
             Call::RemoveContainer(node_id(4)),
+            Call::DetachNode(Netns::Node(node_id(1))),
+            Call::DetachNode(Netns::Node(node_id(4))),
             Call::DestroyRadios,
             Call::DeleteNamespace(Netns::Node(node_id(4))),
             Call::DeleteNamespace(Netns::Eud(node_id(1))),
@@ -546,11 +548,12 @@ async fn a_run_whose_medium_stops_fails_and_removes_its_testbed() {
     );
     assert_eq!(start.elapsed(), Duration::from_secs(10));
     let calls = log.calls();
-    let removal = &calls[calls.len().saturating_sub(5)..];
+    let removal = &calls[calls.len().saturating_sub(6)..];
     assert_eq!(
         removal,
         [
             Call::RemoveContainer(node_id(3)),
+            Call::DetachNode(Netns::Node(node_id(3))),
             Call::DestroyRadios,
             Call::DeleteNamespace(Netns::Eud(node_id(3))),
             Call::DeleteNamespace(Netns::Node(node_id(3))),
@@ -702,6 +705,7 @@ fn what_a_port_logs_names_the_phase_the_node_or_the_event_and_the_step() {
         "up{nodes=2}:node{node=1}:step{kind=add-namespace netns=skein-1-eud}: ",
         "up{nodes=2}:node{node=4}:step{kind=add-namespace netns=skein-4}: ",
         "hold:event{kind=crash t_s=5.0 node=4}:step{kind=clear}: ",
+        "down:step{kind=detach-node node=1}: ",
         "down:step{kind=remove-namespace netns=skein-1}: ",
     ] {
         assert!(lines.contains(context), "{context} in:\n{lines}");
