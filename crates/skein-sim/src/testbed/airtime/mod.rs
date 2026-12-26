@@ -58,6 +58,7 @@ use self::record::{MAX_RECORD, RecordError, Transmission};
 use self::rows::{Rows, write_seconds};
 use super::clock::ticks;
 use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
+use crate::fs::remove_if_there;
 use crate::output::RunDir;
 
 pub(crate) mod account;
@@ -172,10 +173,7 @@ fn bind(path: &Path) -> Result<UnixDatagram, AirtimeError> {
         path: path.to_owned(),
         source,
     };
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(bound(e)),
-        Ok(()) | Err(_) => {}
-    }
+    remove_if_there(path).map_err(bound)?;
     let socket = UnixDatagram::bind(path).map_err(bound)?;
     socket.set_nonblocking(true).map_err(bound)?;
     Ok(socket)

@@ -485,7 +485,7 @@ pub enum PortError {
     Rtnetlink(#[source] rtnetlink::Error),
     /// The task doing the work failed (it panicked, or the runtime is shutting down).
     #[error("the task doing it failed")]
-    Task(#[source] tokio::task::JoinError),
+    Task(#[from] tokio::task::JoinError),
     /// The kernel acknowledged nothing.
     #[error("the kernel did not reply")]
     NoReply,

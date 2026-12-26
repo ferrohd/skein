@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use super::plan::Radio;
 use super::ports::{FileAction, PortError, Radar};
+use crate::fs::blocking;
 
 /// Where simhost mounts debugfs (systemd's `sys-kernel-debug.mount`).
 pub(crate) const DEBUGFS: &str = "/sys/kernel/debug";
@@ -45,12 +46,11 @@ impl HwsimDebugfs {
 impl Radar for HwsimDebugfs {
     async fn simulate_radar(&mut self, radio: Radio) -> Result<(), PortError> {
         let path = self.trigger(radio);
-        tokio::task::spawn_blocking(move || {
+        blocking(move || {
             // The file takes a number and ignores it (`DEFINE_DEBUGFS_ATTRIBUTE`, "%llu").
             fs::write(&path, b"1").map_err(|e| PortError::file(FileAction::Write, path, e))
         })
         .await
-        .map_err(PortError::Task)?
     }
 }
 

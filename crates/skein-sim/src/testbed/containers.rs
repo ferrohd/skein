@@ -23,10 +23,10 @@
 //! writable and keep `CAP_NET_ADMIN` (`nspawn.c`). Without it the node would see simhost's sysfs,
 //! with none of its radios, and could not configure its interfaces.
 
-use std::fs::{self, DirBuilder, OpenOptions, Permissions};
-use std::io::{self, Write as _};
+use std::fs::{self, DirBuilder, Permissions};
+use std::io;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -34,12 +34,15 @@ use rustix::fs::{IFlags, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
 use skein_common::config::{NODE_PATH, PASSPHRASE_PATH, Passphrase};
 use skein_common::identity::NodeId;
-use tracing::{Span, debug, warn};
+use tracing::{debug, warn};
 
 use super::node_system::NodeSystem;
 use super::plan::{Netns, NodeContainer};
 use super::ports::{ContainerPower, Containers, FileAction, LeftoverContainers, PortError};
 use super::systemd::{Unit, Units};
+use crate::fs::{
+    FileMode, blocking, create_new_with, list_names, remove_all_if_there, remove_if_there,
+};
 
 /// Where the template reads each container's configuration (`nixos-containers.nix`: `nixos-`
 /// prefixed from `system.stateVersion` 22.05).
@@ -227,17 +230,6 @@ fn config_text(system: &NodeSystem, netns: &Path) -> String {
     )
 }
 
-/// Runs file work off the runtime's thread, in the current span, so what it logs names the step it
-/// is part of.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, PortError> + Send + 'static,
-) -> Result<T, PortError> {
-    let span = Span::current();
-    tokio::task::spawn_blocking(move || span.in_scope(work))
-        .await
-        .map_err(PortError::Task)?
-}
-
 /// A container's files, owned by the task that writes them. The passphrase is the run's, shared,
 /// not a copy (ADR-115).
 struct ContainerFiles {
@@ -341,16 +333,8 @@ fn create_parent(dir: &Path, mode: u32) -> Result<(), PortError> {
 
 /// Writes a file that must not exist yet, with `mode` whatever the umask.
 fn write_new(path: &Path, content: &[u8], mode: u32) -> Result<(), PortError> {
-    let write = || -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(path)?;
-        file.set_permissions(Permissions::from_mode(mode))?;
-        file.write_all(content)
-    };
-    write().map_err(|e| PortError::file(FileAction::Write, path, e))
+    create_new_with(path, content, FileMode::Exactly(mode))
+        .map_err(|e| PortError::file(FileAction::Write, path, e))
 }
 
 /// Removes a stopped container's files: the root, its profile and GC root directories, then its
@@ -360,18 +344,11 @@ fn remove_files(paths: &ContainerPaths, node: NodeId) -> Result<(), PortError> {
     clear_immutable(&root)
         .map_err(|e| PortError::file(FileAction::ClearImmutable, root.join(IMMUTABLE_DIR), e))?;
     for dir in [root, paths.profile(node), paths.gcroot(node)] {
-        match fs::remove_dir_all(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(PortError::file(FileAction::Remove, dir, e)),
-        }
+        remove_all_if_there(&dir).map_err(|e| PortError::file(FileAction::Remove, &dir, e))?;
     }
     let config = paths.config_file(node);
-    match fs::remove_file(&config) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(PortError::file(FileAction::Remove, config, e)),
-    }
+    remove_if_there(&config).map_err(|e| PortError::file(FileAction::Remove, &config, e))?;
+    Ok(())
 }
 
 /// Clears the immutable flag of the root's [`IMMUTABLE_DIR`], if it is a directory of its own and
@@ -413,23 +390,10 @@ fn open_inside(root: &Path, path: &str) -> io::Result<Option<OwnedFd>> {
 
 /// The nodes whose containers' configurations exist.
 fn list(paths: &ContainerPaths) -> Result<Vec<NodeId>, PortError> {
-    let failed = |e| PortError::file(FileAction::List, &paths.config, e);
-    let entries = match fs::read_dir(&paths.config) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(failed(e)),
-    };
-    let mut nodes = Vec::new();
-    for entry in entries {
-        let file_name = entry.map_err(failed)?.file_name();
-        let node = file_name
-            .to_str()
-            .and_then(|n| n.strip_suffix(CONFIG_SUFFIX))
-            .and_then(node_named);
-        nodes.extend(node);
-    }
-    nodes.sort_unstable();
-    Ok(nodes)
+    list_names(&paths.config, |name| {
+        name.strip_suffix(CONFIG_SUFFIX).and_then(node_named)
+    })
+    .map_err(|e| PortError::file(FileAction::List, &paths.config, e))
 }
 
 #[cfg(test)]

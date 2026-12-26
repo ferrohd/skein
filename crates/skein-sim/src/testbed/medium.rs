@@ -11,11 +11,12 @@
 //! sends nothing unasked, so a read on the held connection returns only when wmediumd closes it:
 //! the run learns at once that its medium is gone, without polling.
 
+use std::fs::DirBuilder;
 use std::io;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 
-use tokio::fs::{self, DirBuilder, OpenOptions};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncReadExt as _;
 use tokio::net::UnixStream;
 use tokio_util::task::AbortOnDropHandle;
 use tracing::{error, warn};
@@ -26,6 +27,7 @@ use super::ports::{
 use super::systemd::{Unit, Units};
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, Wserver};
+use crate::fs::{Durability, FileMode, blocking, remove_if_there, replace};
 
 /// Where the unit reads its configuration (`nixosModules.simhost`).
 pub(crate) const WMEDIUMD_CONFIG: &str = "/run/wmediumd/wmediumd.cfg";
@@ -153,42 +155,37 @@ async fn watch_socket(mut stream: UnixStream, alarm: MediumAlarm) {
     alarm.ring();
 }
 
-/// Writes the configuration readable by root alone, in full or not at all: a new file, removed if
-/// it cannot be put in place, renamed over the old one.
+/// Writes the configuration readable by root alone, in full or not at all: a new file, synced,
+/// removed if it cannot be put in place, renamed over the old one.
 async fn write_config(path: &Path, text: &str) -> Result<(), PortError> {
-    let failed = |e| PortError::file(FileAction::Write, path, e);
-    if let Some(dir) = path.parent() {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .await
-            .map_err(failed)?;
-    }
-    let new = staged(path);
-    let written = put_in_place(&new, path, text).await;
-    if written.is_err()
-        && let Err(e) = remove_if_there(&new).await
-    {
-        let error: &(dyn std::error::Error + 'static) = &e;
-        warn!(error, "cannot remove a configuration half written");
-    }
-    written.map_err(failed)
-}
-
-/// Writes `text` to `new`, then renames it to `path`.
-async fn put_in_place(new: &Path, path: &Path, text: &str) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(new)
-        .await?;
-    file.write_all(text.as_bytes()).await?;
-    // tokio's file writes in the background; this waits for the write, then for the disk.
-    file.sync_all().await?;
-    fs::rename(new, path).await
+    let (path, text) = (path.to_owned(), text.to_owned());
+    blocking(move || {
+        let failed = |e: io::Error| PortError::file(FileAction::Write, &path, e);
+        if let Some(dir) = path.parent() {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .map_err(failed)?;
+        }
+        let new = staged(&path);
+        let written = replace(
+            &path,
+            &new,
+            text.as_bytes(),
+            Durability::Synced,
+            FileMode::Umasked(0o600),
+        );
+        if written.is_err()
+            && let Err(e) = remove_if_there(&new)
+        {
+            let error: &(dyn std::error::Error + 'static) =
+                &PortError::file(FileAction::Remove, &new, e);
+            warn!(error, "cannot remove a configuration half written");
+        }
+        written.map_err(|e| failed(e.into_source()))
+    })
+    .await
 }
 
 /// Where the configuration is written before it is put in place.
@@ -199,17 +196,15 @@ fn staged(path: &Path) -> PathBuf {
 /// Removes the configuration, and one a killed run left half written; returns whether there was a
 /// configuration.
 async fn remove_config(path: &Path) -> Result<bool, PortError> {
-    remove_if_there(&staged(path)).await?;
-    remove_if_there(path).await
-}
-
-/// Removes `file`; returns whether it was there.
-async fn remove_if_there(file: &Path) -> Result<bool, PortError> {
-    match fs::remove_file(file).await {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(PortError::file(FileAction::Remove, file, e)),
-    }
+    let path = path.to_owned();
+    blocking(move || {
+        let remove = |file: &Path| {
+            remove_if_there(file).map_err(|e| PortError::file(FileAction::Remove, file, e))
+        };
+        remove(&staged(&path))?;
+        remove(&path)
+    })
+    .await
 }
 
 #[cfg(test)]
