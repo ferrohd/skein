@@ -423,4 +423,27 @@ mod card_max {
             Some(255)
         );
     }
+
+    #[rstest]
+    #[case::on_the_mhz_grid(Some(2412), None, Some(2_412_000))]
+    #[case::off_it_by_its_offset(Some(2412), Some(500), Some(2_412_500))]
+    #[case::at_the_last_u32_khz(Some(4_294_967), Some(295), Some(u32::MAX))]
+    #[case::past_u32_khz_by_its_mhz(Some(4_294_968), None, None)]
+    #[case::past_u32_khz_by_its_offset(Some(4_294_967), Some(296), None)]
+    #[case::without_its_mhz(None, Some(500), None)]
+    fn a_channels_centre_is_its_mhz_and_its_khz_offset_up_to_u32_khz(
+        #[case] mhz: Option<u32>,
+        #[case] offset: Option<u32>,
+        #[case] khz: Option<u32>,
+    ) {
+        let info = mhz
+            .map(Nl80211FrequencyInfo::Freq)
+            .into_iter()
+            .chain(offset.map(Nl80211FrequencyInfo::Offset))
+            .collect();
+        assert_eq!(
+            centre(&Nl80211Frequency { index: 0, info }),
+            khz.map(Khz::from_khz)
+        );
+    }
 }
