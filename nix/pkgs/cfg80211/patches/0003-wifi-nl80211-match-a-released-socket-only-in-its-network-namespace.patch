@@ -1,0 +1,157 @@
+From 048b6e237d30cdd128cc77fff81503ede9013909 Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Sat, 26 Dec 2026 14:47:00 +0100
+Subject: [PATCH] wifi: nl80211: match a released socket only in its network
+ namespace
+
+Netlink port IDs are only unique within a network namespace: sockets in
+different namespaces can be bound to the same port ID. libnl derives a
+socket's port ID from the process ID, so processes in different
+containers, each with its own PID namespace, easily get the same ones.
+
+nl80211_netlink_notify() handles the release of every generic netlink
+socket by its port ID alone. On every wiphy, whatever its network
+namespace, it drops the socket's frame registrations (and stops its
+critical protocol and its unexpected frame reports), destroys the
+interfaces it owns, disconnects the connections it owns
+(cfg80211_autodisconnect_wk(): station, IBSS, AP and mesh), stops its
+scheduled scans and peer measurements and removes its beacon
+registration. regulatory_netlink_notify() resets the indoor setting
+if the port ID is its owner's.
+
+So a socket released in one network namespace acts on another
+namespace's wiphys. Seen with many mac80211_hwsim nodes in one kernel,
+each in its own network namespace and container and running the same
+wpa_supplicant setup: two nodes' wpa_supplicant processes got the same
+PID and started within the same second, and libnl gave their sockets
+the same port IDs. When one node's wpa_supplicant exited, the other
+node's mesh point left its mesh, and since that wpa_supplicant is not
+told, it never joined again. Binding a generic netlink socket to the
+port ID of a wpa_supplicant's mesh join socket in a new, empty network
+namespace and closing it does the same at will.
+
+cfg80211 already sends to these sockets in the wiphy's network
+namespace (genlmsg_unicast(wiphy_net(&rdev->wiphy), ...)). Skip the
+wiphys of other network namespaces in nl80211_netlink_notify(), and
+keep the indoor setting's owner by the network namespace's cookie and
+the port ID, as netlink keys its own sockets.
+
+Fixes: 026331c4d9b5 ("cfg80211/mac80211: allow registering for and sending action frames")
+Fixes: 050507536026 ("cfg80211: Add API to change the indoor regulatory setting")
+Cc: stable@vger.kernel.org
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ net/wireless/nl80211.c |  9 +++++++--
+ net/wireless/reg.c     | 12 ++++++++----
+ net/wireless/reg.h     |  6 ++++--
+ 3 files changed, 19 insertions(+), 8 deletions(-)
+
+diff --git a/net/wireless/nl80211.c b/net/wireless/nl80211.c
+index d6c4308..e44be3d 100644
+--- a/net/wireless/nl80211.c
++++ b/net/wireless/nl80211.c
+@@ -10230,7 +10230,8 @@ static int nl80211_req_set_reg(struct sk_buff *skb, struct genl_info *info)
+ 			is_indoor = true;
+ 		}
+ 
+-		regulatory_hint_indoor(is_indoor, owner_nlportid);
++		regulatory_hint_indoor(is_indoor, genl_info_net(info),
++				       owner_nlportid);
+ 		return 0;
+ 	default:
+ 		return -EINVAL;
+@@ -23221,6 +23222,10 @@ static int nl80211_netlink_notify(struct notifier_block * nb,
+ 	list_for_each_entry_rcu(rdev, &cfg80211_rdev_list, list) {
+ 		struct cfg80211_sched_scan_request *sched_scan_req;
+ 
++		/* a port ID is only unique within a network namespace */
++		if (!net_eq(wiphy_net(&rdev->wiphy), notify->net))
++			continue;
++
+ 		list_for_each_entry_rcu(sched_scan_req,
+ 					&rdev->sched_scan_req_list,
+ 					list) {
+@@ -23263,7 +23268,7 @@ static int nl80211_netlink_notify(struct notifier_block * nb,
+ 	 * It is possible that the user space process that is controlling the
+ 	 * indoor setting disappeared, so notify the regulatory core.
+ 	 */
+-	regulatory_netlink_notify(notify->portid);
++	regulatory_netlink_notify(notify->net, notify->portid);
+ 	return NOTIFY_OK;
+ }
+ 
+diff --git a/net/wireless/reg.c b/net/wireless/reg.c
+index f1a51d5..add6790 100644
+--- a/net/wireless/reg.c
++++ b/net/wireless/reg.c
+@@ -121,6 +121,7 @@ static DEFINE_SPINLOCK(reg_indoor_lock);
+ 
+ /* Used to track the userspace process controlling the indoor setting */
+ static u32 reg_is_indoor_portid;
++static u64 reg_is_indoor_net_cookie;
+ 
+ static void restore_regulatory_settings(bool reset_user, bool cached);
+ static void print_regdomain(const struct ieee80211_regdomain *rd);
+@@ -3324,7 +3325,7 @@ int regulatory_hint_user(const char *alpha2,
+ 	return 0;
+ }
+ 
+-void regulatory_hint_indoor(bool is_indoor, u32 portid)
++void regulatory_hint_indoor(bool is_indoor, struct net *net, u32 portid)
+ {
+ 	spin_lock(&reg_indoor_lock);
+ 
+@@ -3337,8 +3338,10 @@ void regulatory_hint_indoor(bool is_indoor, u32 portid)
+ 	 */
+ 	reg_is_indoor = is_indoor;
+ 	if (reg_is_indoor) {
+-		if (!reg_is_indoor_portid)
++		if (!reg_is_indoor_portid) {
+ 			reg_is_indoor_portid = portid;
++			reg_is_indoor_net_cookie = net->net_cookie;
++		}
+ 	} else {
+ 		reg_is_indoor_portid = 0;
+ 	}
+@@ -3349,11 +3352,12 @@ void regulatory_hint_indoor(bool is_indoor, u32 portid)
+ 		reg_check_channels();
+ }
+ 
+-void regulatory_netlink_notify(u32 portid)
++void regulatory_netlink_notify(struct net *net, u32 portid)
+ {
+ 	spin_lock(&reg_indoor_lock);
+ 
+-	if (reg_is_indoor_portid != portid) {
++	if (reg_is_indoor_portid != portid ||
++	    reg_is_indoor_net_cookie != net->net_cookie) {
+ 		spin_unlock(&reg_indoor_lock);
+ 		return;
+ 	}
+diff --git a/net/wireless/reg.h b/net/wireless/reg.h
+index 3aae894..a962837 100644
+--- a/net/wireless/reg.h
++++ b/net/wireless/reg.h
+@@ -29,15 +29,17 @@ int regulatory_hint_user(const char *alpha2,
+  * regulatory_hint_indoor - hint operation in indoor env. or not
+  * @is_indoor: if true indicates that user space thinks that the
+  * device is operating in an indoor environment.
++ * @net: the network namespace of the netlink socket that gave the hint.
+  * @portid: the netlink port ID on which the hint was given.
+  */
+-void regulatory_hint_indoor(bool is_indoor, u32 portid);
++void regulatory_hint_indoor(bool is_indoor, struct net *net, u32 portid);
+ 
+ /**
+  * regulatory_netlink_notify - notify on released netlink socket
++ * @net: the network namespace of the netlink socket
+  * @portid: the netlink socket port ID
+  */
+-void regulatory_netlink_notify(u32 portid);
++void regulatory_netlink_notify(struct net *net, u32 portid);
+ 
+ void wiphy_regulatory_register(struct wiphy *wiphy);
+ void wiphy_regulatory_deregister(struct wiphy *wiphy);
+-- 
+2.56.1
+

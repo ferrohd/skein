@@ -41,8 +41,9 @@ lib.makeScope pkgs.newScope (
     hwsimFor = kernelPackages: kernelPackages.callPackage ./mac80211-hwsim { };
     mac80211-hwsim = self.hwsimFor self.linuxSkein.packages;
 
-    # cfg80211 with Skein's patches keeping DFS state per network namespace (ADR-109) and accepting
-    # a mesh point's IGTKs (ADR-131), built for a kernel package set like batman-adv; the
+    # cfg80211 with Skein's patches keeping DFS state per network namespace (ADR-109), accepting
+    # a mesh point's IGTKs (ADR-131) and acting on a released netlink socket only in its own
+    # namespace (ADR-160), built for a kernel package set like batman-adv; the
     # linux-skein module loads it wherever linux-skein boots. `cfg80211` is the one for linux-skein.
     cfg80211For = kernelPackages: kernelPackages.callPackage ./cfg80211 { };
     cfg80211 = self.cfg80211For self.linuxSkein.packages;

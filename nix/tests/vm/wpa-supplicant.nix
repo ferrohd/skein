@@ -12,7 +12,9 @@
 #   unavailable on A's other radio, not on B's, and B does not detect it;
 # - PMF: Skein's cfg80211 accepts the mesh IGTKs (ADR-131), so no key is refused, each node holds
 #   its own IGTK and its peer's, and B verifies the channel switch announcement A broadcasts when
-#   it moves its mesh24 by A's IGTK.
+#   it moves its mesh24 by A's IGTK;
+# - a socket released in B's namespace with the port IDs of A's mesh24 supplicant leaves A's mesh as
+#   it was: Skein's cfg80211 acts on a released socket only in its own namespace (ADR-160).
 # The radar move (011/012/013) is exercised by the dfs-radar scenario (S3.06).
 # Script: wpa-supplicant.py.
 {
@@ -87,6 +89,8 @@ pkgs.testers.runNixOSTest {
       pkgs.hostapd
       pkgs.iw
       pkgs.tcpdump
+      # netlink_release.py's.
+      pkgs.python3Minimal
     ];
   };
 
@@ -97,5 +101,6 @@ pkgs.testers.runNixOSTest {
     obss_mesh = "${obssMesh}";
     neighbour_ap = "${neighbourAp}";
     obss_ap = "${obssAp}";
+    netlink_release = "${./netlink_release.py}";
   };
 }
