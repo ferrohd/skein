@@ -8,6 +8,7 @@ use std::fs;
 use skein_common::testing::{mac, node_id};
 
 use super::*;
+use crate::testbed::csv::header;
 use crate::testbed::metrics::{Channel, Plink, Width};
 
 #[tokio::test]
@@ -139,8 +140,14 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
 #[test]
 fn a_stations_or_interfaces_file_that_is_not_what_the_metrics_write_is_refused() {
     let dir = tempfile::tempdir().expect("a directory");
-    let station = |row: &str| (STATIONS_FILE, STATION_COLUMNS.join(","), row.to_owned());
-    let interface = |row: &str| (INTERFACES_FILE, INTERFACE_COLUMNS.join(","), row.to_owned());
+    let station = |row: &str| {
+        let header = header::<StationRecord<String, String, String>>();
+        (STATIONS_FILE, header, row.to_owned())
+    };
+    let interface = |row: &str| {
+        let header = header::<InterfaceRecord<String>>();
+        (INTERFACES_FILE, header, row.to_owned())
+    };
     for (case, (file, header, row), refusal) in [
         (
             "an unknown peer link state",
@@ -246,7 +253,7 @@ async fn each_route_reads_back_as_written_and_one_through_an_address_of_no_node_
 
 #[test]
 fn an_originators_file_that_is_not_what_the_metrics_write_is_refused() {
-    let header = ORIGINATOR_COLUMNS.join(",");
+    let header = header::<OriginatorRecord<String, String>>();
     let dir = tempfile::tempdir().expect("a directory");
     for (case, row, refusal) in [
         (
@@ -308,9 +315,12 @@ async fn a_width_the_kernel_left_out_is_an_empty_column() {
     writer.join().expect("written");
     assert_eq!(
         fs::read_to_string(dir.path().join("interfaces.csv")).expect("a file"),
-        "t_s,node,band,frequency_mhz,width,center1_mhz\n\
-         3.000000,2,mesh24,2412,,2412\n\
-         3.000000,2,mesh24,2412,20-noht,2412\n\
-         3.000000,2,mesh24,2412,80+80,2412\n"
+        format!(
+            "{}\n\
+             3.000000,2,mesh24,2412,,2412\n\
+             3.000000,2,mesh24,2412,20-noht,2412\n\
+             3.000000,2,mesh24,2412,80+80,2412\n",
+            header::<InterfaceRecord<String>>()
+        )
     );
 }

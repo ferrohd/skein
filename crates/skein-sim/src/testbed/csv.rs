@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! CSV files of a run's measurements (ADR-110, ADR-111): the flows', the metrics' and the events'.
-//! Each file is made with its header when its writer starts, and is never written over. Rows reach
+//! Each file is made with its header when its writer starts, and is never written over; its
+//! columns are the fields of its rows' record struct, in their order ([`columns`]). Rows reach
 //! the writer's thread over a bounded channel, so a slow disk slows the producers rather than
 //! filling memory; the producers ask for the files to be written out (each second, or after each
 //! row where rows are rare), so a run that fails keeps what it measured until then.
@@ -10,13 +11,15 @@
 //! [`read`] reads a file back, for the run's asserts (ADR-127): its header must be its columns, and
 //! each row is parsed into what it says once, where it is read.
 
+use std::any::type_name;
+use std::fmt;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use skein_common::identity::NodeId;
 use skein_common::name::UnknownName;
@@ -80,13 +83,104 @@ pub(super) trait Record: Send + 'static {
     fn write(&self, csv: &mut csv::Writer<File>) -> Result<(), csv::Error>;
 }
 
+/// The columns of a file whose rows are `T`s: the names of `T`'s fields, in their order.
+///
+/// serde documents the `fields` it hands `deserialize_struct` only as a hint. `serde_derive` hands
+/// it the fields a struct reads, in their declaration order, each by its name after `rename` and
+/// `rename_all`, with its `alias`es beside it; and it writes the fields in that order
+/// (`de/struct_.rs` and `ser.rs` of `serde_derive` 1.0.230). The columns and a row's values fall
+/// out of step only for a field with an `alias`, a `skip_*` or a `rename` for one of the two ways:
+/// no record has one, and each file's header test pins its columns.
+///
+/// # Errors
+/// [`NotAStruct`] if `T` is not a struct of named fields, for which serde hands over no list of
+/// them: a tuple, a map, an enum, or a struct with a `#[serde(flatten)]` field.
+pub(super) fn columns<T: DeserializeOwned>() -> Result<&'static [&'static str], NotAStruct> {
+    match T::deserialize(FieldNames) {
+        Err(Stop::Fields(fields)) => Ok(fields),
+        Ok(_) | Err(Stop::Other) => Err(NotAStruct(type_name::<T>())),
+    }
+}
+
+/// A deserializer that reads nothing: it stops at a struct's list of fields, or at what is not
+/// a struct.
+#[derive(Debug, Clone, Copy)]
+struct FieldNames;
+
+/// Where [`FieldNames`] stopped.
+#[derive(Debug, Error)]
+enum Stop {
+    /// At a struct's fields.
+    #[error("a struct's fields")]
+    Fields(&'static [&'static str]),
+    /// At what is not a struct of named fields.
+    #[error("not a struct of named fields")]
+    Other,
+}
+
+impl serde::de::Error for Stop {
+    fn custom<T: fmt::Display>(_: T) -> Self {
+        Self::Other
+    }
+}
+
+impl<'de> Deserializer<'de> for FieldNames {
+    type Error = Stop;
+
+    fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Stop> {
+        Err(Stop::Other)
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        fields: &'static [&'static str],
+        _: V,
+    ) -> Result<V::Value, Stop> {
+        Err(Stop::Fields(fields))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option
+        unit unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+    }
+}
+
+/// A record type that is not a struct of named fields, so it names no columns: a bug.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("{0} is not a struct of named fields: it names no columns")]
+pub struct NotAStruct(&'static str);
+
+/// The header of a file of `T` rows, as it is written, without its line's end: for the tests.
+///
+/// # Panics
+/// If `T` names no columns: at the caller's line.
+#[cfg(test)]
+#[track_caller]
+pub(super) fn header<T: DeserializeOwned>() -> String {
+    columns::<T>().expect("a record").join(",")
+}
+
 /// A file of a writer: where, and its header.
 #[derive(Debug, Clone)]
 pub(super) struct FileSpec {
     /// The file.
-    pub(super) path: PathBuf,
+    path: PathBuf,
     /// Its columns.
-    pub(super) columns: &'static [&'static str],
+    columns: &'static [&'static str],
+}
+
+impl FileSpec {
+    /// The file at `path`, whose rows are `T`s: its header is their [`columns`].
+    ///
+    /// # Errors
+    /// [`CsvError::Columns`] if `T` is not a struct of named fields.
+    pub(super) fn new<T: DeserializeOwned>(path: PathBuf) -> Result<Self, CsvError> {
+        Ok(Self {
+            path,
+            columns: columns::<T>()?,
+        })
+    }
 }
 
 /// What producers send a writer.
@@ -242,17 +336,17 @@ fn flush(files: &mut [Option<OpenFile>]) -> Result<(), CsvError> {
     Ok(())
 }
 
-/// Reads `path`, a file with `columns`, each row as a `T` that `parse` makes into what it says, or
-/// into nothing for a row that says nothing the caller needs.
+/// Reads `path`, a file of `T` rows, each a `T` that `parse` makes into what it says, or into
+/// nothing for a row that says nothing the caller needs.
 ///
 /// # Errors
-/// [`ReadError`]: the file cannot be read, its header is not `columns`, or a row is not a `T`, or
-/// not what `parse` takes.
+/// [`ReadError`]: `T` names no columns, the file cannot be read, its header is not `T`'s
+/// [`columns`], or a row is not a `T`, or not what `parse` takes.
 pub(super) fn read<T: DeserializeOwned, U>(
     path: &Path,
-    columns: &[&str],
     mut parse: impl FnMut(T) -> Result<Option<U>, RowProblem>,
 ) -> Result<Vec<U>, ReadError> {
+    let columns = columns::<T>()?;
     let csv_error = |source| ReadError::Csv {
         path: path.to_owned(),
         source,
@@ -310,6 +404,9 @@ pub enum RowProblem {
 /// Why a run's measurements cannot be read.
 #[derive(Debug, Error)]
 pub enum ReadError {
+    /// Its rows' record names no columns: a bug.
+    #[error(transparent)]
+    Columns(#[from] NotAStruct),
     /// The file cannot be read, or a row is not one of its rows.
     #[error("{}", path.display())]
     Csv {
@@ -345,6 +442,7 @@ impl ReadError {
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
+            Self::Columns(_) => "measurements-columns",
             Self::Csv { .. } => "measurements-unreadable",
             Self::Header { .. } => "measurements-header",
             Self::Row { .. } => "measurements-row",
@@ -355,6 +453,9 @@ impl ReadError {
 /// Why measurements cannot be written.
 #[derive(Debug, Error)]
 pub enum CsvError {
+    /// A file's rows' record names no columns: a bug.
+    #[error(transparent)]
+    Columns(#[from] NotAStruct),
     /// A file cannot be made or written out.
     #[error("{}", path.display())]
     Io {
@@ -383,8 +484,12 @@ impl CsvError {
     #[must_use]
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
+            Self::Columns(_) => "rows-columns",
             Self::Io { .. } | Self::Csv { .. } => "rows-failed",
             Self::Thread(_) => "thread",
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

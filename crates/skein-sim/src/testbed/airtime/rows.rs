@@ -1,17 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The airtime's files (ADR-112, ADR-113), in the run's `metrics/`, a row set per second of the run: `t_s`
-//! is the second's start, as the other files write times.
+//! The airtime's files (ADR-112, ADR-113), in the run's `metrics/`, a row set per second of the
+//! run: `t_s` is the second's start, as the other files write times. A file's columns are its
+//! record's fields.
 //!
-//! - `airtime.csv`: `t_s,band,node,category,frames,tries,bytes,airtime_us`, for each band,
-//!   transmitting node (empty for an address no node has) and category with a frame in the
-//!   second. `bytes` are the frames' lengths without FCS; `airtime_us` the time they kept the
-//!   medium.
-//! - `channel.csv`: `t_s,band,frames,busy_us,busy_pct,control_us,control_pct,flood_us,flood_pct,
-//!   missed`, for every band each second: `busy_us` the airtime of every frame, `control_us` of
-//!   the control traffic (REQ-NET-06) and `flood_us` of batman-adv's floods ([`Share`]), each
-//!   share of the second exact to its µs; `missed` the frames not accounted.
+//! - `airtime.csv`, [`AirtimeRecord`]: a row for each band, transmitting node (empty for an
+//!   address no node has) and category with a frame in the second. `bytes` are the frames'
+//!   lengths without FCS; `airtime_us` the time they kept the medium.
+//! - `channel.csv`, [`ChannelRecord`]: a row for every band each second: `busy_us` the airtime of
+//!   every frame, `control_us` of the control traffic (REQ-NET-06) and `flood_us` of batman-adv's
+//!   floods ([`Share`]), each share of the second exact to its µs; `missed` the frames not
+//!   accounted.
 //!
 //! [`read_channel`] and [`read_airtime`] read `channel.csv` and `airtime.csv` back, for the run's
 //! asserts (ADR-127, ADR-134).
@@ -40,29 +40,6 @@ const CHANNEL: usize = 1;
 /// Their names, in the run's `metrics/`.
 const AIRTIME_FILE: &str = "airtime.csv";
 const CHANNEL_FILE: &str = "channel.csv";
-
-const AIRTIME_COLUMNS: [&str; 8] = [
-    "t_s",
-    "band",
-    "node",
-    "category",
-    "frames",
-    "tries",
-    "bytes",
-    "airtime_us",
-];
-const CHANNEL_COLUMNS: [&str; 10] = [
-    "t_s",
-    "band",
-    "frames",
-    "busy_us",
-    "busy_pct",
-    "control_us",
-    "control_pct",
-    "flood_us",
-    "flood_pct",
-    "missed",
-];
 
 /// A row of one of the airtime's files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,16 +241,11 @@ impl Rows {
 
 /// Makes the airtime's files in `dir` with their headers, and starts their writer.
 pub(super) fn start(dir: &Path) -> Result<(Rows, Writer), CsvError> {
-    let spec = |name: &str, columns: &'static [&'static str]| {
-        Some(FileSpec {
-            path: dir.join(name),
-            columns,
-        })
-    };
     let files = [
-        spec(AIRTIME_FILE, &AIRTIME_COLUMNS),
-        spec(CHANNEL_FILE, &CHANNEL_COLUMNS),
-    ];
+        FileSpec::new::<AirtimeRecord<String>>(dir.join(AIRTIME_FILE))?,
+        FileSpec::new::<ChannelRecord<String, ReadPercent>>(dir.join(CHANNEL_FILE))?,
+    ]
+    .map(Some);
     let (sink, writer) = csv::start("airtime rows", &files)?;
     Ok((Rows(sink), writer))
 }
@@ -285,7 +257,6 @@ pub(super) fn start(dir: &Path) -> Result<(Rows, Writer), CsvError> {
 pub(crate) fn read_channel(dir: &Path) -> Result<Vec<ChannelSecond>, ReadError> {
     csv::read(
         &dir.join(CHANNEL_FILE),
-        &CHANNEL_COLUMNS,
         |record: ChannelRecord<String, ReadPercent>| {
             Ok(Some(ChannelSecond {
                 t: record.t_s.0,
@@ -304,20 +275,16 @@ pub(crate) fn read_channel(dir: &Path) -> Result<Vec<ChannelSecond>, ReadError> 
 /// # Errors
 /// [`ReadError`] if it cannot be read, or is not what the airtime's writer writes.
 pub(crate) fn read_airtime(dir: &Path) -> Result<Vec<AirtimeSample>, ReadError> {
-    csv::read(
-        &dir.join(AIRTIME_FILE),
-        &AIRTIME_COLUMNS,
-        |record: AirtimeRecord<String>| {
-            Ok(Some(AirtimeSample {
-                t: record.t_s.0,
-                band: record.band.parse()?,
-                node: record.node.map(node).transpose()?,
-                category: record.category.parse()?,
-                frames: record.frames,
-                airtime: Duration::from_micros(record.airtime_us),
-            }))
-        },
-    )
+    csv::read(&dir.join(AIRTIME_FILE), |record: AirtimeRecord<String>| {
+        Ok(Some(AirtimeSample {
+            t: record.t_s.0,
+            band: record.band.parse()?,
+            node: record.node.map(node).transpose()?,
+            category: record.category.parse()?,
+            frames: record.frames,
+            airtime: Duration::from_micros(record.airtime_us),
+        }))
+    })
 }
 
 #[cfg(test)]

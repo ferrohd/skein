@@ -85,14 +85,10 @@ fn datagrams(
         .rows
         .iter()
         .filter_map(|(_, row)| match *row {
-            Row::Datagram {
-                t,
-                event,
-                seq,
-                bytes,
-                ..
-            } if event.kind() == wanted => Some((t, seq, bytes, event)),
-            Row::Datagram { .. } | Row::Stream { .. } | Row::Session { .. } => None,
+            Row::Datagram(datagram) if datagram.event.kind() == wanted => {
+                Some((datagram.t, datagram.seq, datagram.bytes, datagram.event))
+            }
+            Row::Datagram(_) | Row::Stream { .. } | Row::Session { .. } => None,
         })
         .collect()
 }
@@ -104,7 +100,7 @@ fn streams(played: &Played) -> Vec<(Duration, StreamEvent)> {
         .iter()
         .filter_map(|(_, row)| match *row {
             Row::Stream { t, event, .. } => Some((t, event)),
-            Row::Datagram { .. } | Row::Session { .. } => None,
+            Row::Datagram(_) | Row::Session { .. } => None,
         })
         .collect()
 }
@@ -159,7 +155,7 @@ async fn a_probe_sends_50_datagrams_a_second_in_its_window_and_each_arrives_with
         .rows
         .iter()
         .filter_map(|(_, row)| match *row {
-            Row::Datagram { sender, event, .. } => Some((sender, event.receiver())),
+            Row::Datagram(datagram) => Some((datagram.sender, datagram.event.receiver())),
             Row::Stream { .. } | Row::Session { .. } => None,
         })
         .collect();
