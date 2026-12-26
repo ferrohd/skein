@@ -60,10 +60,9 @@ def in_container(node: int, command: str) -> str:
 
 
 def in_namespace(node: int, command: str) -> str:
-    """A command run from simhost in a node's network namespace, which the testbed keeps from its setup to its
-    teardown. A ping needs nothing else of the node: its br0, its routes and its firewall are all in the namespace.
-    Unlike a process in the node's container, it neither dies with the container nor holds up its halt (#546)."""
-    return f"ip netns exec skein-{node} sh -c " + shlex.quote(command)
+    """node_state.py's. A ping needs nothing else of the node: its br0, its routes and its firewall are all in the
+    namespace."""
+    return node_state["in_namespace"](node, command)
 
 
 def maybe_inside(node: int, command: str) -> str:

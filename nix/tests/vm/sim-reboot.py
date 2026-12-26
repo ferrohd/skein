@@ -78,10 +78,7 @@ def in_container(node: int, command: str) -> str:
 
 
 def in_namespace(node: int, command: str) -> str:
-    """A command run from simhost in a node's network namespace, which the testbed keeps from its setup to its
-    teardown. Unlike a process in the node's container, it neither dies with the container nor holds up its halt
-    (#546)."""
-    return f"ip netns exec skein-{node} sh -c " + shlex.quote(command)
+    return node_state["in_namespace"](node, command)
 
 
 def maybe(command: str) -> str:
@@ -213,6 +210,7 @@ for index, (kind, start) in enumerate(zip(params["cycles"], params["cycle_starts
         recovered = outcome["mesh24_peers"] == list(NEIGHBOURS) and outcome["mesh5_peers"] == list(NEIGHBOURS)
         if not recovered:
             # Node 4's container only when no cycle follows: its waits may have run into the next cycle's power event.
+            # So with check on, a failing cycle that is not the last logs no dump of node 4.
             machine.log(dump(NODES if index == len(params["cycles"]) - 1 else NEIGHBOURS))
             if params["check"]:
                 raise AssertionError(f"cycle {index + 1} ({kind}): node 4 not peered again: {outcome}")
