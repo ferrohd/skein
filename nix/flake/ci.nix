@@ -10,10 +10,14 @@
 # - aarch64-linux builds the packages and the checks whose result can differ by architecture: its
 #   runners have no KVM (actions/runner-images#14062), and x86_64-linux builds the
 #   `archIndependent` checks once.
+# - `ci.installables` names each job's derivations by the flake attributes they come from, which
+#   plan evaluates once and hands to the runners: their dry runs evaluate each check alone, not the
+#   grouping.
 {
   self,
   lib,
   config,
+  packageChecks,
   ...
 }:
 let
@@ -65,7 +69,9 @@ in
       ];
       builtHere = name: check: primary || !(needsKvm check || lib.elem name archIndependent);
       # batman-adv & co. are checks so that `nix flake check` builds them; CI builds them as packages.
-      isPackage = name: check: (config.packages.${name} or null) == check;
+      # By name (checks.nix): comparing the derivations forced their outPaths. A name that is no
+      # package stays a check, so it is still built.
+      isPackage = name: lib.elem name packageChecks && config.packages ? ${name};
       jobName =
         name: check:
         if needsKvm check then
@@ -89,7 +95,7 @@ in
         ) systems
       );
 
-      checks = lib.filterAttrs (name: check: builtHere name check && !isPackage name check) config.checks;
+      checks = lib.filterAttrs (name: check: builtHere name check && !isPackage name) config.checks;
       grouped = lib.mapAttrs (_: lib.listToAttrs) (
         lib.groupBy (check: jobName check.name check.value) (lib.attrsToList checks)
       );
@@ -99,9 +105,36 @@ in
         inherit (config) packages;
         checks = grouped.checks or { } // lib.optionalAttrs primary { inherit flake-outputs; };
       };
+      # Each job's derivations as the flake attributes they come from. A dry run of
+      # `ci.jobs.<job>.<name>` evaluated the grouping too, every VM test and the packages' outPaths
+      # included: rust-version's took 1.1 s instead of 0.2 s (local, 2026-12-26).
+      installables = lib.mapAttrs (
+        job:
+        lib.mapAttrs (
+          name: _:
+          if job == "packages" then
+            "packages.${system}.${name}"
+          else if name == "flake-outputs" then
+            "legacyPackages.${system}.ci.flake-outputs"
+          else
+            "checks.${system}.${name}"
+        )
+      ) jobs;
     in
     {
-      legacyPackages.ci.jobs = lib.mapAttrs (_: lib.recurseIntoAttrs) jobs;
+      legacyPackages.ci = {
+        jobs = lib.mapAttrs (_: lib.recurseIntoAttrs) jobs;
+        inherit installables flake-outputs;
+        # The slowest evaluations, which a job starts first (CI run 51925018944: regulatory-checks
+        # 45 s, eval-pending 38 s, flake-outputs 34 s, eval-profiles-readonly 23 s, eval-options 19 s).
+        slowFirst = [
+          "regulatory-checks"
+          "eval-pending"
+          "flake-outputs"
+          "eval-profiles-readonly"
+          "eval-options"
+        ];
+      };
 
       apps.ci = {
         program = lib.getExe (

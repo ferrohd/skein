@@ -11,7 +11,21 @@
   flakeNixpkgs,
   ...
 }:
+let
+  # Packages that are checks too, so that `nix flake check` builds them. CI builds them as packages
+  # and leaves them out of the checks by this list (ci.nix).
+  packageChecks = [
+    "batman-adv"
+    "batctl"
+    "cfg80211"
+    "wpa-supplicant"
+    "wmediumd"
+    "mac80211-hwsim"
+  ];
+in
 {
+  _module.args = { inherit packageChecks; };
+
   perSystem =
     {
       config,
@@ -24,16 +38,9 @@
     {
       checks =
         rust.checks
+        // lib.getAttrs packageChecks skeinPkgs
         // {
           devshell = config.devShells.default;
-          inherit (skeinPkgs)
-            batman-adv
-            batctl
-            cfg80211
-            wpa-supplicant
-            wmediumd
-            mac80211-hwsim
-            ;
           wpa-supplicant-patches = pkgs.callPackage ../pkgs/wpa-supplicant/provenance.nix { };
           kernel-config = skeinPkgs.linuxSkein.check;
           header-numbers = import ../tests/header-numbers.nix {

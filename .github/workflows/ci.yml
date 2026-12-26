@@ -1,10 +1,10 @@
 # PR/push CI (docs/plan/12-execution.md §3, ADR-106). The jobs come from the flake
 # (legacyPackages.<system>.ci.jobs, nix/flake/ci.nix), so a new check or package runs without
 # editing this file:
-# - plan lists every job of every system (`nix run .#ci -- jobs`, tools/ci.py);
+# - plan lists every job of every system with its derivations (`nix run .#ci -- jobs`, tools/ci.py);
 # - build runs each job on a runner of its own system (`nix run .#ci -- build <system> <job>`): it
-#   evaluates the job and builds only what no binary cache holds, so a job whose derivations are all
-#   cached ends after its evaluation, without downloading them;
+#   evaluates the job's derivations and builds only what no binary cache holds, so a job whose
+#   derivations are all cached ends after its evaluation, without downloading them;
 # - gate passes when every other job passed or was skipped, so a ruleset needs to require only it.
 # cargo-deny advisories run when a pull request changes Cargo.lock or deny.toml, on every push to main
 # and nightly, so a new advisory against an unchanged Cargo.lock is still reported. DCO sign-off on
@@ -92,7 +92,9 @@ jobs:
         env:
           SYSTEM: ${{ matrix.system }}
           JOB: ${{ matrix.job }}
-        run: nix run .#ci -- build "$SYSTEM" "$JOB"
+          # The job's derivations as plan listed them, so this runner does not evaluate the grouping.
+          INSTALLABLES: ${{ toJSON(matrix.installables) }}
+        run: nix run .#ci -- build "$SYSTEM" "$JOB" --installables "$INSTALLABLES"
 
   advisories:
     name: cargo-deny advisories
