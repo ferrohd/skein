@@ -62,9 +62,10 @@ pub(crate) fn check_text(text: &str, max_bytes: usize) -> Result<(), TextError> 
 pub struct MeshName(String);
 
 impl MeshName {
-    crate::getters! {
-        /// The name text.
-        pub fn as_str(&self) -> &str = &self.0;
+    /// The name text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 
     /// The mesh ID `skein-<name>` used on both bands.
@@ -94,9 +95,10 @@ impl fmt::Display for MeshName {
 pub struct MeshId(String);
 
 impl MeshId {
-    crate::getters! {
-        /// The mesh ID text.
-        pub fn as_str(&self) -> &str = &self.0;
+    /// The mesh ID text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 
     /// The mesh ID bytes (written hex-encoded into the `wpa_supplicant` configuration, ADR-076).

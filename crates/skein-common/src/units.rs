@@ -132,9 +132,10 @@ impl<U: Unit> Decibels<U> {
         Self(hundredths, PhantomData)
     }
 
-    crate::getters! {
-        /// The value in hundredths of a decibel (mBm, mBi, mB).
-        pub const fn hundredths(self) -> i32 = self.0;
+    /// The value in hundredths of a decibel (mBm, mBi, mB).
+    #[must_use]
+    pub const fn hundredths(self) -> i32 {
+        self.0
     }
 }
 
@@ -294,9 +295,10 @@ fn directed_hundredths(value: f64, rounding: Rounding) -> i32 {
 pub struct TimeUnits(NonZeroU64);
 
 impl TimeUnits {
-    crate::getters! {
-        /// The number of time units.
-        pub const fn count(self) -> NonZeroU64 = self.0;
+    /// The number of time units.
+    #[must_use]
+    pub const fn count(self) -> NonZeroU64 {
+        self.0
     }
 
     /// The same time as a [`Duration`] (saturating at [`Duration::MAX`]).

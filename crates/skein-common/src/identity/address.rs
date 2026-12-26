@@ -59,11 +59,16 @@ impl Ipv4Prefix {
         }
     }
 
-    crate::getters! {
-        /// The network address.
-        pub const fn network(self) -> Ipv4Addr = self.network;
-        /// The prefix length in bits.
-        pub const fn prefix_length(self) -> u8 = self.length;
+    /// The network address.
+    #[must_use]
+    pub const fn network(self) -> Ipv4Addr {
+        self.network
+    }
+
+    /// The prefix length in bits.
+    #[must_use]
+    pub const fn prefix_length(self) -> u8 {
+        self.length
     }
 
     /// Whether `address` lies in the prefix.
@@ -88,9 +93,10 @@ pub struct Ipv4Interface {
 }
 
 impl Ipv4Interface {
-    crate::getters! {
-        /// The address.
-        pub const fn address(self) -> Ipv4Addr = self.address;
+    /// The address.
+    #[must_use]
+    pub const fn address(self) -> Ipv4Addr {
+        self.address
     }
 
     /// The network's prefix length in bits.

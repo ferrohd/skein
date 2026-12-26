@@ -100,11 +100,16 @@ impl BandLimits {
         self.power.max_conducted()
     }
 
-    crate::getters! {
-        /// The limits of the TX power formula (05 §2.3).
-        pub const fn power_limits(self) -> PowerLimits = self.power;
-        /// DFS behaviour.
-        pub const fn dfs(self) -> Dfs = self.dfs;
+    /// The limits of the TX power formula (05 §2.3).
+    #[must_use]
+    pub const fn power_limits(self) -> PowerLimits {
+        self.power
+    }
+
+    /// DFS behaviour.
+    #[must_use]
+    pub const fn dfs(self) -> Dfs {
+        self.dfs
     }
 }
 
@@ -152,9 +157,10 @@ impl From<RawMesh24> for Mesh24Band {
 }
 
 impl Mesh24Band {
-    crate::getters! {
-        /// Primary 20 MHz channel; the HE40 pair is this channel and the one 4 above.
-        pub const fn channel(&self) -> Channel24 = self.channel;
+    /// Primary 20 MHz channel; the HE40 pair is this channel and the one 4 above.
+    #[must_use]
+    pub const fn channel(&self) -> Channel24 {
+        self.channel
     }
 
     /// The HE40 block.
@@ -163,9 +169,10 @@ impl Mesh24Band {
         self.channel.he40_block()
     }
 
-    crate::getters! {
-        /// Power limits and DFS.
-        pub const fn limits(&self) -> BandLimits = self.limits;
+    /// Power limits and DFS.
+    #[must_use]
+    pub const fn limits(&self) -> BandLimits {
+        self.limits
     }
 }
 
@@ -252,12 +259,21 @@ impl From<RawMesh5> for Mesh5Band {
 }
 
 impl Mesh5Band {
-    crate::getters! {
-        /// The allowed pairs.
-        pub const fn pairs(&self) -> &AllowedPairs = &self.pairs;
-        /// How the operating pair is chosen.
-        pub const fn selection(&self) -> ChannelSelection = self.selection;
-        /// Power limits and DFS.
-        pub const fn limits(&self) -> BandLimits = self.limits;
+    /// The allowed pairs.
+    #[must_use]
+    pub const fn pairs(&self) -> &AllowedPairs {
+        &self.pairs
+    }
+
+    /// How the operating pair is chosen.
+    #[must_use]
+    pub const fn selection(&self) -> ChannelSelection {
+        self.selection
+    }
+
+    /// Power limits and DFS.
+    #[must_use]
+    pub const fn limits(&self) -> BandLimits {
+        self.limits
     }
 }

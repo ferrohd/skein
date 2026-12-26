@@ -132,11 +132,16 @@ impl Antenna {
         }
     }
 
-    crate::getters! {
-        /// Antenna gain (≥ 0).
-        pub const fn gain(self) -> Dbi = self.gain;
-        /// Feed-line loss as declared (≥ 0); the formula counts at most [`FEED_LOSS_CAP`].
-        pub const fn feed_loss(self) -> Db = self.feed_loss;
+    /// Antenna gain (≥ 0).
+    #[must_use]
+    pub const fn gain(self) -> Dbi {
+        self.gain
+    }
+
+    /// Feed-line loss as declared (≥ 0); the formula counts at most [`FEED_LOSS_CAP`].
+    #[must_use]
+    pub const fn feed_loss(self) -> Db {
+        self.feed_loss
     }
 }
 
@@ -174,11 +179,16 @@ pub struct Term {
 }
 
 impl Term {
-    crate::getters! {
-        /// The power the term allows, exact.
-        pub const fn power(self) -> Dbm = self.power;
-        /// Which term it is.
-        pub const fn limit(self) -> Limit = self.limit;
+    /// The power the term allows, exact.
+    #[must_use]
+    pub const fn power(self) -> Dbm {
+        self.power
+    }
+
+    /// Which term it is.
+    #[must_use]
+    pub const fn limit(self) -> Limit {
+        self.limit
     }
 }
 
@@ -201,9 +211,10 @@ impl TxLevel {
         Self(u8::try_from(mbm / MBM_PER_DBM).unwrap_or(u8::MAX))
     }
 
-    crate::getters! {
-        /// The level in dBm.
-        pub const fn dbm(self) -> u8 = self.0;
+    /// The level in dBm.
+    #[must_use]
+    pub const fn dbm(self) -> u8 {
+        self.0
     }
 
     /// The level in mBm, as nl80211 takes it (`NL80211_ATTR_WIPHY_TX_POWER_LEVEL`).
@@ -231,9 +242,10 @@ impl fmt::Display for TxLevel {
 pub struct BelowMinimum(Term);
 
 impl BelowMinimum {
-    crate::getters! {
-        /// The term that falls below 0 dBm (the smallest one).
-        pub const fn term(self) -> Term = self.0;
+    /// The term that falls below 0 dBm (the smallest one).
+    #[must_use]
+    pub const fn term(self) -> Term {
+        self.0
     }
 }
 
@@ -322,11 +334,16 @@ impl TxCeiling {
         })
     }
 
-    crate::getters! {
-        /// The antenna gain the formula used.
-        pub const fn gain(&self) -> Dbi = self.gain;
-        /// The feed loss the formula counts: the declared one, at most [`FEED_LOSS_CAP`].
-        pub const fn feed_loss(&self) -> Db = self.feed_loss;
+    /// The antenna gain the formula used.
+    #[must_use]
+    pub const fn gain(&self) -> Dbi {
+        self.gain
+    }
+
+    /// The feed loss the formula counts: the declared one, at most [`FEED_LOSS_CAP`].
+    #[must_use]
+    pub const fn feed_loss(&self) -> Db {
+        self.feed_loss
     }
 
     /// The TX power with the card's maximum on the channel, rounded down to a whole dBm.
@@ -368,15 +385,28 @@ pub struct TxPower {
 }
 
 impl TxPower {
-    crate::getters! {
-        /// The power to set: total across chains (ADR-063).
-        pub const fn level(&self) -> TxLevel = self.level;
-        /// The term that limited it.
-        pub const fn limit(&self) -> Limit = self.limit;
-        /// The estimated EIRP: level + antenna gain − counted feed loss.
-        pub const fn eirp_estimate(&self) -> Dbm = self.eirp;
-        /// The feed loss the formula counted.
-        pub const fn feed_loss(&self) -> Db = self.feed_loss;
+    /// The power to set: total across chains (ADR-063).
+    #[must_use]
+    pub const fn level(&self) -> TxLevel {
+        self.level
+    }
+
+    /// The term that limited it.
+    #[must_use]
+    pub const fn limit(&self) -> Limit {
+        self.limit
+    }
+
+    /// The estimated EIRP: level + antenna gain − counted feed loss.
+    #[must_use]
+    pub const fn eirp_estimate(&self) -> Dbm {
+        self.eirp
+    }
+
+    /// The feed loss the formula counted.
+    #[must_use]
+    pub const fn feed_loss(&self) -> Db {
+        self.feed_loss
     }
 }
 

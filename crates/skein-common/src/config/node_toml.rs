@@ -39,9 +39,10 @@ impl NodeToml {
         })
     }
 
-    crate::getters! {
-        /// The text.
-        pub fn as_str(&self) -> &str = &self.text;
+    /// The text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.text
     }
 
     /// `[node] mounting`, if the file sets it.

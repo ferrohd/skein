@@ -53,9 +53,10 @@ impl MacAddress {
         Self(octets)
     }
 
-    crate::getters! {
-        /// The octets.
-        pub const fn octets(self) -> [u8; 6] = self.0;
+    /// The octets.
+    #[must_use]
+    pub const fn octets(self) -> [u8; 6] {
+        self.0
     }
 
     /// Whether this is a group (multicast or broadcast) address.
