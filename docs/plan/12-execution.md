@@ -79,8 +79,10 @@ arrives earlier, **all A-phases are finished first**, then S10, then H1.
 
 - PR workflow (`ci.yml`, ADR-106, ADR-162), built from the flake's CI jobs (`legacyPackages.<system>.ci.jobs`: every
   package and every check, grouped; S1.13), so a new check or package needs no workflow edit. *plan* checks a pull
-  request's DCO sign-off and lists the jobs; each runs on a runner of its own and builds only the derivations no binary
-  cache holds (`nix run .#ci -- build <system> <job>`); *gate* passes when every other job passed or was skipped.
+  request's DCO sign-off, lists the jobs, and builds what every sim VM job needs (skein-sim and the sim-node system,
+  `nix run .#ci -- prebuild x86_64-linux`) unless a binary cache holds it; a failure there leaves the jobs to report it.
+  Each job runs on a runner of its own and builds only the derivations no binary cache holds (`nix run .#ci -- build
+  <system> <job>`); *gate* passes when every other job passed or was skipped.
   x86_64: *rust* (nextest, doc tests, clippy with warnings denied, rustdoc, cargo-deny, treefmt), *eval-tests* (eval
   and assertion tests), *checks* (the packages, reuse lint, links, the dev shell, and the evaluation of every other
   output), *vm-platform* (the NixOS VM tests that do not depend on the crates, one at a time), and one job per other
@@ -88,8 +90,7 @@ arrives earlier, **all A-phases are finished first**, then S10, then H1.
   result can differ by architecture. cargo-deny advisories run when a pull request changes `Cargo.lock` or `deny.toml`,
   on every push to `main`, and in a nightly schedule of `ci.yml` that runs only them, so new advisories against an
   unchanged `Cargo.lock` surface.
-  Still to come with ADR-162: *plan* builds the simulator's inputs once (S0.23), and runs are sized to the change:
-  docs-only pull requests, pushes to `main` (S0.24, S0.25).
+  Still to come with ADR-162: runs sized to the change, for docs-only pull requests and pushes to `main` (S0.24, S0.25).
 - Nightly (`nightly-sim.yml`): simulator scenario set at ~20 nodes (memory budget ≤ 12 GB on a 16 GB runner); reports
   uploaded as artefacts; failures open an issue automatically.
 - Local (`nix run .#sim -- --nodes 50 <scenario>`): 50-node runs on the owner's machine; results committed under
