@@ -4,13 +4,14 @@
 //! Tests of wmediumd's records.
 
 use proptest::prelude::*;
+use rstest::rstest;
 use skein_common::identity::{MacAddress, MacRole};
 use skein_common::testing::node_id;
 
 use super::*;
 use crate::testbed::airtime::phy::{Ofdm, Spectrum};
 use crate::testbed::airtime::testing::{
-    ACKED, NO_ACK, QOS_DATA, RecordBytes, broadcast, frame, mutated, recorded_frames,
+    ACKED, NO_ACK, QOS_DATA, RecordBytes, broadcast, frame, mesh24, mutated, recorded_frames,
 };
 
 fn unicast() -> RecordBytes {
@@ -66,18 +67,15 @@ fn a_record_is_the_frames_start_band_transmitter_outcome_attempts_and_first_byte
     );
 }
 
-#[test]
-fn the_outcome_is_what_the_flags_say() {
-    for (flags, outcome) in [
-        (ACKED, Outcome::Acknowledged),
-        (0, Outcome::Unacknowledged),
-        (NO_ACK, Outcome::NoAck),
-        (NO_ACK | ACKED, Outcome::NoAck),
-    ] {
-        let record = RecordBytes { flags, ..unicast() }.bytes();
-        let parsed = Transmission::parse(&record).expect("a record");
-        assert_eq!(parsed.outcome(), outcome, "flags {flags:#x}");
-    }
+#[rstest]
+#[case::acknowledged(ACKED, Outcome::Acknowledged)]
+#[case::unacknowledged(0, Outcome::Unacknowledged)]
+#[case::no_ack(NO_ACK, Outcome::NoAck)]
+#[case::no_ack_though_acknowledged(NO_ACK | ACKED, Outcome::NoAck)]
+fn the_outcome_is_what_the_flags_say(#[case] flags: u32, #[case] outcome: Outcome) {
+    let record = RecordBytes { flags, ..unicast() }.bytes();
+    let parsed = Transmission::parse(&record).expect("a record");
+    assert_eq!(parsed.outcome(), outcome);
 }
 
 #[test]
@@ -98,248 +96,206 @@ fn a_2_4_ghz_record_decodes_its_rates_on_that_band() {
     assert_eq!(parsed.attempts().first().rate(), Rate::Ofdm(Ofdm::Mbps6));
 }
 
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one table with a row per way to be no record"
-)]
-fn a_datagram_that_is_no_record_of_a_frame_is_refused() {
-    let good = unicast().bytes();
-    let with = |at: usize, bytes: &[u8]| {
-        let mut changed = good.clone();
-        changed[at..at + bytes.len()].copy_from_slice(bytes);
-        changed
-    };
-    for (case, datagram, kind) in [
-        ("shorter than a header", good[..47].to_vec(), "record-short"),
-        ("another magic", with(0, b"SKFX"), "record-magic"),
-        (
-            "version 1, 256 bytes at most",
-            with(4, &1_u16.to_le_bytes()),
-            "record-version",
-        ),
-        (
-            "a header for one attempt with two",
-            with(6, &56_u16.to_le_bytes()),
-            "record-header",
-        ),
-        ("five attempts", with(44, &[5]), "record-header"),
-        (
-            "3 GHz",
-            with(24, &3000_u32.to_le_bytes()),
-            "record-frequency",
-        ),
-        (
-            "past 6 GHz's channel 233, hwsim's last",
-            with(24, &7116_u32.to_le_bytes()),
-            "record-frequency",
-        ),
-        (
-            "a rate past 5 GHz's",
-            RecordBytes {
-                attempts: vec![(8, 1, 0, 44)],
-                ..unicast()
-            }
-            .bytes(),
-            "record-rate",
-        ),
-        (
-            "no try",
-            RecordBytes {
-                attempts: vec![(0, 0, 0, 44)],
-                ..unicast()
-            }
-            .bytes(),
-            "record-no-try",
-        ),
-        (
-            "more bytes than the frame has",
-            RecordBytes {
-                length: 10,
-                ..unicast()
-            }
-            .bytes(),
-            "record-prefix",
-        ),
-        (
-            "cut short of its bytes",
-            good[..good.len() - 1].to_vec(),
-            "record-short",
-        ),
-        (
-            "a byte past its bytes",
-            [&good[..], &[0]].concat(),
-            "record-length",
-        ),
-        (
-            "no attempt",
-            RecordBytes {
-                attempts: vec![],
-                ..unicast()
-            }
-            .bytes(),
-            "record-no-attempt",
-        ),
-        (
-            "HT at 80 MHz",
-            RecordBytes {
-                attempts: vec![(7, 1, (1 << 3) | (1 << 9), 44)],
-                ..unicast()
-            }
-            .bytes(),
-            "record-rate",
-        ),
-        (
-            "HT on 6 GHz",
-            RecordBytes {
-                freq: 6415,
-                attempts: vec![(7, 1, 1 << 3, 44)],
-                ..unicast()
-            }
-            .bytes(),
-            "record-rate",
-        ),
-        (
-            "513 bytes of a longer frame",
-            RecordBytes {
-                length: 1500,
-                prefix: vec![0; MAX_PREFIX + 1],
-                ..unicast()
-            }
-            .bytes(),
-            "record-prefix",
-        ),
-    ] {
-        let refused = Transmission::parse(&datagram).expect_err(case);
-        assert_eq!(refused.kind(), kind, "{case}: {refused}");
-    }
+/// [`unicast`]'s record with `bytes` from `at` on.
+fn with(at: usize, bytes: &[u8]) -> Vec<u8> {
+    let mut changed = unicast().bytes();
+    changed[at..][..bytes.len()].copy_from_slice(bytes);
+    changed
 }
 
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one table with a row per way to decide a frame's band"
-)]
-fn a_frame_counts_on_its_radios_band_its_rules_and_lost_records_go_by_its_frequency() {
-    let mesh24 = node_id(1).mac(MacRole::Mesh24);
-    let mesh5 = node_id(1).mac(MacRole::Mesh5);
-    let eud = node_id(1).mac(MacRole::UsbDevice);
-    let other = MacAddress::new([0x0a, 0, 0, 0, 0, 1]);
-    // A legacy rate, HT40 MCS 7 and VHT40 MCS 8 on one stream: index and flags.
-    let ofdm = (4, 0);
-    let ht40 = (7, (1 << 3) | (1 << 5));
-    let vht40 = (0x08, (1 << 8) | (1 << 5));
-    // The records lost before it are of its frequency's band, as wmediumd counts them: 2.4 GHz
-    // or other (`frames.c`).
-    for (case, transmitter, freq, (index, flags), band, spectrum, lost) in [
-        (
-            "mesh5's scan on 6 GHz",
-            mesh5,
-            6415,
-            ofdm,
-            Band::Mesh5,
-            Spectrum::Ghz6,
-            Band::Mesh5,
-        ),
-        (
-            "mesh5's scan on 2.4 GHz",
-            mesh5,
-            2437,
-            ofdm,
-            Band::Mesh5,
-            Spectrum::Ghz2_4,
-            Band::Mesh24,
-        ),
-        (
-            "mesh24's scan on 5 GHz",
-            mesh24,
-            5180,
-            ofdm,
-            Band::Mesh24,
-            Spectrum::Ghz5,
-            Band::Mesh5,
-        ),
-        (
-            "no radio's address on 2.4 GHz",
-            other,
-            2412,
-            ofdm,
-            Band::Mesh24,
-            Spectrum::Ghz2_4,
-            Band::Mesh24,
-        ),
-        (
-            "no radio's address on 5 GHz",
-            eud,
-            5180,
-            ofdm,
-            Band::Mesh5,
-            Spectrum::Ghz5,
-            Band::Mesh5,
-        ),
-        (
-            "HT on 5 GHz's channel 185, hwsim's last",
-            mesh5,
-            5925,
-            ht40,
-            Band::Mesh5,
-            Spectrum::Ghz5,
-            Band::Mesh5,
-        ),
-        (
-            "VHT on 5 GHz's channel 181, hwsim's",
-            mesh5,
-            5905,
-            vht40,
-            Band::Mesh5,
-            Spectrum::Ghz5,
-            Band::Mesh5,
-        ),
-        (
-            "no radio's address on 6 GHz's channel 2, Linux's",
-            other,
-            5935,
-            ofdm,
-            Band::Mesh5,
-            Spectrum::Ghz6,
-            Band::Mesh5,
-        ),
-        (
-            "no radio's address on 5 GHz's channel 184, Linux's 4.9 GHz",
-            other,
-            4920,
-            ofdm,
-            Band::Mesh5,
-            Spectrum::Ghz5,
-            Band::Mesh5,
-        ),
-    ] {
-        let record = RecordBytes {
-            freq,
-            lost: 3,
-            attempts: vec![(index, 1, flags, 0)],
-            ..RecordBytes::new(
-                transmitter,
-                0,
-                frame(QOS_DATA, broadcast(), transmitter, &[]),
-                100,
-            )
-        };
-        let datagram = record.bytes();
-        let parsed = Transmission::parse(&datagram).expect(case);
-        assert_eq!(
-            (parsed.band(), parsed.spectrum(), parsed.lost()),
-            (
-                band,
-                spectrum,
-                Lost {
-                    band: lost,
-                    records: 3
-                }
-            ),
-            "{case}"
-        );
+#[rstest]
+#[case::shorter_than_a_header(unicast().bytes()[..47].to_vec(), "record-short")]
+#[case::another_magic(with(0, b"SKFX"), "record-magic")]
+#[case::version_1_256_bytes_at_most(with(4, &1_u16.to_le_bytes()), "record-version")]
+#[case::a_header_for_one_attempt_with_two(with(6, &56_u16.to_le_bytes()), "record-header")]
+#[case::five_attempts(with(44, &[5]), "record-header")]
+#[case::on_3_ghz(with(24, &3000_u32.to_le_bytes()), "record-frequency")]
+#[case::past_6_ghzs_channel_233_hwsims_last(with(24, &7116_u32.to_le_bytes()), "record-frequency")]
+#[case::a_rate_past_5_ghzs(
+    RecordBytes {
+        attempts: vec![(8, 1, 0, 44)],
+        ..unicast()
     }
+    .bytes(),
+    "record-rate"
+)]
+#[case::no_try(
+    RecordBytes {
+        attempts: vec![(0, 0, 0, 44)],
+        ..unicast()
+    }
+    .bytes(),
+    "record-no-try"
+)]
+#[case::more_bytes_than_the_frame_has(
+    RecordBytes {
+        length: 10,
+        ..unicast()
+    }
+    .bytes(),
+    "record-prefix"
+)]
+#[case::cut_short_of_its_bytes(
+    {
+        let good = unicast().bytes();
+        good[..good.len().saturating_sub(1)].to_vec()
+    },
+    "record-short"
+)]
+#[case::a_byte_past_its_bytes([&unicast().bytes()[..], &[0]].concat(), "record-length")]
+#[case::no_attempt(
+    RecordBytes {
+        attempts: vec![],
+        ..unicast()
+    }
+    .bytes(),
+    "record-no-attempt"
+)]
+#[case::ht_at_80_mhz(
+    RecordBytes {
+        attempts: vec![(7, 1, (1 << 3) | (1 << 9), 44)],
+        ..unicast()
+    }
+    .bytes(),
+    "record-rate"
+)]
+#[case::ht_on_6_ghz(
+    RecordBytes {
+        freq: 6415,
+        attempts: vec![(7, 1, 1 << 3, 44)],
+        ..unicast()
+    }
+    .bytes(),
+    "record-rate"
+)]
+#[case::with_513_bytes_of_a_longer_frame(
+    RecordBytes {
+        length: 1500,
+        prefix: vec![0; MAX_PREFIX + 1],
+        ..unicast()
+    }
+    .bytes(),
+    "record-prefix"
+)]
+fn a_datagram_that_is_no_record_of_a_frame_is_refused(
+    #[case] datagram: Vec<u8>,
+    #[case] kind: &str,
+) {
+    let refused = Transmission::parse(&datagram).expect_err("refused");
+    assert_eq!(refused.kind(), kind, "{refused}");
+}
+
+/// An address of no radio.
+const OTHER: MacAddress = MacAddress::new([0x0a, 0, 0, 0, 0, 1]);
+
+/// A legacy rate: index and flags.
+const OFDM: (i8, u16) = (4, 0);
+/// HT40 MCS 7: index and flags.
+const HT40_MCS7: (i8, u16) = (7, (1 << 3) | (1 << 5));
+/// VHT40 MCS 8 on one stream: index and flags.
+const VHT40_MCS8: (i8, u16) = (0x08, (1 << 8) | (1 << 5));
+
+// The records lost before it are of its frequency's band, as wmediumd counts them: 2.4 GHz
+// or other (`frames.c`).
+#[rstest]
+#[case::mesh5s_scan_on_6_ghz(
+    node_id(1).mac(MacRole::Mesh5),
+    6415,
+    OFDM,
+    Band::Mesh5,
+    Spectrum::Ghz6,
+    Band::Mesh5
+)]
+#[case::mesh5s_scan_on_2_4_ghz(
+    node_id(1).mac(MacRole::Mesh5),
+    2437,
+    OFDM,
+    Band::Mesh5,
+    Spectrum::Ghz2_4,
+    Band::Mesh24
+)]
+#[case::mesh24s_scan_on_5_ghz(mesh24(1), 5180, OFDM, Band::Mesh24, Spectrum::Ghz5, Band::Mesh5)]
+#[case::no_radios_address_on_2_4_ghz(
+    OTHER,
+    2412,
+    OFDM,
+    Band::Mesh24,
+    Spectrum::Ghz2_4,
+    Band::Mesh24
+)]
+#[case::no_radios_address_on_5_ghz(
+    node_id(1).mac(MacRole::UsbDevice),
+    5180,
+    OFDM,
+    Band::Mesh5,
+    Spectrum::Ghz5,
+    Band::Mesh5
+)]
+#[case::ht_on_5_ghzs_channel_185_hwsims_last(
+    node_id(1).mac(MacRole::Mesh5),
+    5925,
+    HT40_MCS7,
+    Band::Mesh5,
+    Spectrum::Ghz5,
+    Band::Mesh5
+)]
+#[case::vht_on_5_ghzs_channel_181_hwsims(
+    node_id(1).mac(MacRole::Mesh5),
+    5905,
+    VHT40_MCS8,
+    Band::Mesh5,
+    Spectrum::Ghz5,
+    Band::Mesh5
+)]
+#[case::no_radios_address_on_6_ghzs_channel_2_linuxs(
+    OTHER,
+    5935,
+    OFDM,
+    Band::Mesh5,
+    Spectrum::Ghz6,
+    Band::Mesh5
+)]
+#[case::no_radios_address_on_5_ghzs_channel_184_linuxs_4_9_ghz(
+    OTHER,
+    4920,
+    OFDM,
+    Band::Mesh5,
+    Spectrum::Ghz5,
+    Band::Mesh5
+)]
+fn a_frame_counts_on_its_radios_band_its_rules_and_lost_records_go_by_its_frequency(
+    #[case] transmitter: MacAddress,
+    #[case] freq: u32,
+    #[case] rate: (i8, u16),
+    #[case] band: Band,
+    #[case] spectrum: Spectrum,
+    #[case] lost: Band,
+) {
+    let (index, flags) = rate;
+    let record = RecordBytes {
+        freq,
+        lost: 3,
+        attempts: vec![(index, 1, flags, 0)],
+        ..RecordBytes::new(
+            transmitter,
+            0,
+            frame(QOS_DATA, broadcast(), transmitter, &[]),
+            100,
+        )
+    };
+    let datagram = record.bytes();
+    let parsed = Transmission::parse(&datagram).expect("a record");
+    assert_eq!(
+        (parsed.band(), parsed.spectrum(), parsed.lost()),
+        (
+            band,
+            spectrum,
+            Lost {
+                band: lost,
+                records: 3
+            }
+        )
+    );
 }
 
 #[test]

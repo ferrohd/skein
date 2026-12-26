@@ -9,12 +9,13 @@
 )]
 
 use proptest::prelude::*;
+use rstest::rstest;
 
 use super::*;
 use crate::testbed::airtime::ccmp::{self, Nonce, TemporalKey};
 use crate::testbed::airtime::frame::{Body, DataFrame};
 use crate::testbed::airtime::recorded;
-use crate::testbed::airtime::testing::{mesh24, mutated, recorded_frames};
+use crate::testbed::airtime::testing::{broadcast, mesh24, mutated, recorded_frames};
 
 const BROADCAST: [u8; 6] = [0xff; 6];
 
@@ -129,360 +130,282 @@ fn unicast_4addr(subtype: u8, inner: &[u8]) -> Vec<u8> {
     .concat()
 }
 
-#[test]
-fn a_plaintext_starts_with_mesh_control_and_llc_snap_else_the_key_was_wrong() {
-    let elp = [0x03, 15];
-    for (case, plain, msdus, mesh, expected) in [
-        (
-            "no address extension",
-            mesh_frame(0, 0x4305, &elp),
-            Msdus::One,
-            Mesh::Control,
-            Ok(Payload::Batman(Packet::Elp)),
-        ),
-        (
-            "one address of extension",
-            mesh_frame(1, 0x4305, &elp),
-            Msdus::One,
-            Mesh::Control,
-            Ok(Payload::Batman(Packet::Elp)),
-        ),
-        (
-            "two addresses of extension",
-            mesh_frame(2, 0x4305, &elp),
-            Msdus::One,
-            Mesh::Control,
-            Ok(Payload::Batman(Packet::Elp)),
-        ),
-        (
-            "an A-MSDU's first subframe: DA, SA and length first",
-            [&[9; 14][..], &mesh_frame(0, 0x4305, &elp)].concat(),
-            Msdus::Aggregate,
-            Mesh::Control,
-            Ok(Payload::Batman(Packet::Elp)),
-        ),
-        (
-            "a frame of no mesh: LLC/SNAP first",
-            mesh_frame(0, 0x4305, &elp)[6..].to_vec(),
-            Msdus::One,
-            Mesh::None,
-            Ok(Payload::Batman(Packet::Elp)),
-        ),
-        (
-            "IPv6 on the mesh interface itself",
-            mesh_frame(0, 0x86dd, &[0x60]),
-            Msdus::One,
-            Mesh::Control,
-            Ok(Payload::Other),
-        ),
-        (
-            "address extension mode 3, reserved",
-            mesh_frame(3, 0x4305, &elp),
-            Msdus::One,
-            Mesh::Control,
-            Err(NotPlaintext),
-        ),
-        (
-            "a reserved mesh flag",
-            mesh_frame(0x10, 0x4305, &elp),
-            Msdus::One,
-            Mesh::Control,
-            Err(NotPlaintext),
-        ),
-        (
-            "no LLC/SNAP: decrypted with the wrong key",
-            [&[0; 6][..], &[0xaa, 0xab, 0x03, 0, 0, 0, 0x43, 0x05]].concat(),
-            Msdus::One,
-            Mesh::Control,
-            Err(NotPlaintext),
-        ),
-        (
-            "cut before its EtherType",
-            mesh_frame(0, 0x4305, &[])[..13].to_vec(),
-            Msdus::One,
-            Mesh::Control,
-            Err(NotPlaintext),
-        ),
-    ] {
-        assert_eq!(parse(&plain, msdus, mesh), expected, "{case}");
-    }
+/// An ELP packet's type and batman-adv's version.
+const ELP_PACKET: [u8; 2] = [0x03, 15];
+
+#[rstest]
+#[case::no_address_extension(
+    mesh_frame(0, 0x4305, &ELP_PACKET),
+    Msdus::One,
+    Mesh::Control,
+    Ok(Payload::Batman(Packet::Elp))
+)]
+#[case::one_address_of_extension(
+    mesh_frame(1, 0x4305, &ELP_PACKET),
+    Msdus::One,
+    Mesh::Control,
+    Ok(Payload::Batman(Packet::Elp))
+)]
+#[case::two_addresses_of_extension(
+    mesh_frame(2, 0x4305, &ELP_PACKET),
+    Msdus::One,
+    Mesh::Control,
+    Ok(Payload::Batman(Packet::Elp))
+)]
+#[case::an_a_msdus_first_subframe_da_sa_and_length_first(
+    [&[9; 14][..], &mesh_frame(0, 0x4305, &ELP_PACKET)].concat(),
+    Msdus::Aggregate,
+    Mesh::Control,
+    Ok(Payload::Batman(Packet::Elp))
+)]
+#[case::a_frame_of_no_mesh_llc_snap_first(
+    mesh_frame(0, 0x4305, &ELP_PACKET)[6..].to_vec(),
+    Msdus::One,
+    Mesh::None,
+    Ok(Payload::Batman(Packet::Elp))
+)]
+#[case::ipv6_on_the_mesh_interface_itself(
+    mesh_frame(0, 0x86dd, &[0x60]),
+    Msdus::One,
+    Mesh::Control,
+    Ok(Payload::Other)
+)]
+#[case::address_extension_mode_3_reserved(
+    mesh_frame(3, 0x4305, &ELP_PACKET),
+    Msdus::One,
+    Mesh::Control,
+    Err(NotPlaintext)
+)]
+#[case::a_reserved_mesh_flag(
+    mesh_frame(0x10, 0x4305, &ELP_PACKET),
+    Msdus::One,
+    Mesh::Control,
+    Err(NotPlaintext)
+)]
+#[case::no_llc_snap_decrypted_with_the_wrong_key(
+    [&[0; 6][..], &[0xaa, 0xab, 0x03, 0, 0, 0, 0x43, 0x05]].concat(),
+    Msdus::One,
+    Mesh::Control,
+    Err(NotPlaintext)
+)]
+#[case::cut_before_its_ethertype(
+    mesh_frame(0, 0x4305, &[])[..13].to_vec(),
+    Msdus::One,
+    Mesh::Control,
+    Err(NotPlaintext)
+)]
+fn a_plaintext_starts_with_mesh_control_and_llc_snap_else_the_key_was_wrong(
+    #[case] plain: Vec<u8>,
+    #[case] msdus: Msdus,
+    #[case] mesh: Mesh,
+    #[case] expected: Result<Payload, NotPlaintext>,
+) {
+    assert_eq!(parse(&plain, msdus, mesh), expected);
 }
 
 fn batman_packet(packet: &[u8]) -> Result<Payload, NotPlaintext> {
     parse(&mesh_frame(0, 0x4305, packet), Msdus::One, Mesh::Control)
 }
 
-#[test]
-fn each_batman_packet_type_is_told_and_the_frame_it_carries_found() {
-    let other = |t: u8| vec![t, 15, 0, 0];
-    let ptt = ethernet(group_mac(PTT), 0x0800, &ipv4(0, 17, PTT, 5004));
-    let to_eud = ethernet(
+/// A packet of batman-adv's type `t` and version, then two zero bytes.
+fn of_type(t: u8) -> Vec<u8> {
+    vec![t, 15, 0, 0]
+}
+
+/// PTT to its group.
+fn ptt() -> Vec<u8> {
+    ethernet(group_mac(PTT), 0x0800, &ipv4(0, 17, PTT, 5004))
+}
+
+/// A datagram to an EUD.
+fn to_eud() -> Vec<u8> {
+    ethernet(
         [2, 0x73, 0, 4, 0, 0x0f],
         0x0800,
         &ipv4(0, 17, [10, 73, 4, 100], 40_458),
-    );
-    for (case, packet, expected) in [
-        ("ELP", vec![0x03, 15], Packet::Elp),
-        ("OGM2", vec![0x04, 15], Packet::Ogm),
-        ("IV's OGM", vec![0x00, 15], Packet::Ogm),
-        (
-            "a flooded broadcast ping",
-            bcast(&ethernet(BROADCAST, 0x0800, &[])),
-            Packet::Broadcast(Inner::Group),
-        ),
-        (
-            "flooded gossip",
-            bcast(&gossip()),
-            Packet::Broadcast(Inner::Gossip),
-        ),
-        (
-            "gossip to one destination",
-            mcast(1, &gossip()),
-            Packet::Multicast(Inner::Gossip),
-        ),
-        (
-            "gossip to 2, with the padding",
-            mcast(2, &gossip()),
-            Packet::Multicast(Inner::Gossip),
-        ),
-        (
-            "PTT to 49 destinations",
-            mcast(49, &ptt),
-            Packet::Multicast(Inner::Group),
-        ),
-        (
-            "a multicast packet past the first bytes",
-            mcast(3, &[])[..20].to_vec(),
-            Packet::Multicast(Inner::Unseen),
-        ),
-        (
-            "a unicast to an EUD",
-            unicast(&to_eud),
-            Packet::Unicast(Inner::Individual),
-        ),
-        (
-            "a unicast copy of PTT",
-            unicast(&ptt),
-            Packet::Unicast(Inner::Group),
-        ),
-        (
-            "a unicast copy of gossip",
-            unicast(&gossip()),
-            Packet::Unicast(Inner::Gossip),
-        ),
-        (
-            "a 4-address unicast of user data",
-            unicast_4addr(0x01, &to_eud),
-            Packet::Unicast(Inner::Individual),
-        ),
-        ("DAT's DHT_PUT", unicast_4addr(0x03, &to_eud), Packet::Other),
-        ("a fragment", vec![0x41, 15, 50, 0], Packet::Fragment),
-        ("ICMP", other(0x43), Packet::Other),
-        ("a unicast TVLV", other(0x44), Packet::Other),
-        ("network coding", other(0x02), Packet::Other),
-        ("a type batman-adv reserves", other(0x80), Packet::Other),
-        ("nothing after LLC/SNAP", vec![], Packet::Other),
-    ] {
-        assert_eq!(
-            batman_packet(&packet),
-            Ok(Payload::Batman(expected)),
-            "{case}"
-        );
-    }
+    )
 }
 
-#[test]
-fn gossip_is_ipv4_udp_to_its_group_and_port_with_or_without_options_and_a_vlan_tag() {
-    let gossip_frame = |protocol, port, options| {
-        ethernet(
-            group_mac(GOSSIP),
-            0x0800,
-            &ipv4(options, protocol, GOSSIP, port),
-        )
-    };
-    let vlan_gossip = [
+#[rstest]
+#[case::elp(vec![0x03, 15], Packet::Elp)]
+#[case::ogm2(vec![0x04, 15], Packet::Ogm)]
+#[case::ivs_ogm(vec![0x00, 15], Packet::Ogm)]
+#[case::a_flooded_broadcast_ping(
+    bcast(&ethernet(BROADCAST, 0x0800, &[])),
+    Packet::Broadcast(Inner::Group)
+)]
+#[case::flooded_gossip(bcast(&gossip()), Packet::Broadcast(Inner::Gossip))]
+#[case::gossip_to_one_destination(mcast(1, &gossip()), Packet::Multicast(Inner::Gossip))]
+#[case::gossip_to_2_with_the_padding(mcast(2, &gossip()), Packet::Multicast(Inner::Gossip))]
+#[case::ptt_to_49_destinations(mcast(49, &ptt()), Packet::Multicast(Inner::Group))]
+#[case::a_multicast_packet_past_the_first_bytes(
+    mcast(3, &[])[..20].to_vec(),
+    Packet::Multicast(Inner::Unseen)
+)]
+#[case::a_unicast_to_an_eud(unicast(&to_eud()), Packet::Unicast(Inner::Individual))]
+#[case::a_unicast_copy_of_ptt(unicast(&ptt()), Packet::Unicast(Inner::Group))]
+#[case::a_unicast_copy_of_gossip(unicast(&gossip()), Packet::Unicast(Inner::Gossip))]
+#[case::a_4_address_unicast_of_user_data(
+    unicast_4addr(0x01, &to_eud()),
+    Packet::Unicast(Inner::Individual)
+)]
+#[case::dats_dht_put(unicast_4addr(0x03, &to_eud()), Packet::Other)]
+#[case::a_fragment(vec![0x41, 15, 50, 0], Packet::Fragment)]
+#[case::icmp(of_type(0x43), Packet::Other)]
+#[case::a_unicast_tvlv(of_type(0x44), Packet::Other)]
+#[case::network_coding(of_type(0x02), Packet::Other)]
+#[case::a_type_batman_adv_reserves(of_type(0x80), Packet::Other)]
+#[case::nothing_after_llc_snap(vec![], Packet::Other)]
+fn each_batman_packet_type_is_told_and_the_frame_it_carries_found(
+    #[case] packet: Vec<u8>,
+    #[case] expected: Packet,
+) {
+    assert_eq!(batman_packet(&packet), Ok(Payload::Batman(expected)));
+}
+
+/// An Ethernet frame to the gossip's group of IPv4 `protocol` to `port`, with `options` words of
+/// IPv4 options.
+fn gossip_frame(protocol: u8, port: u16, options: u8) -> Vec<u8> {
+    ethernet(
+        group_mac(GOSSIP),
+        0x0800,
+        &ipv4(options, protocol, GOSSIP, port),
+    )
+}
+
+/// Gossip with a VLAN tag.
+fn vlan_gossip() -> Vec<u8> {
+    [
         &group_mac(GOSSIP)[..],
         &[2, 0x73, 0, 1, 0, 0x0f, 0x81, 0x00, 0, 5, 0x08, 0x00],
         &ipv4(0, 17, GOSSIP, 7373),
     ]
-    .concat();
-    for (case, frame, inner) in [
-        ("gossip", gossip_frame(17, 7373, 0), Inner::Gossip),
-        (
-            "with IPv4 options",
-            gossip_frame(17, 7373, 1),
-            Inner::Gossip,
-        ),
-        ("VLAN-tagged", vlan_gossip, Inner::Gossip),
-        (
-            "TCP to the gossip's group",
-            gossip_frame(6, 7373, 0),
-            Inner::Group,
-        ),
-        (
-            "UDP to another port of the group",
-            gossip_frame(17, 7374, 0),
-            Inner::Group,
-        ),
-        (
-            "UDP to the port of another group",
-            ethernet(group_mac(PTT), 0x0800, &ipv4(0, 17, PTT, 7373)),
-            Inner::Group,
-        ),
-    ] {
-        assert_eq!(
-            batman_packet(&mcast(1, &frame)),
-            Ok(Payload::Batman(Packet::Multicast(inner))),
-            "{case}"
-        );
-    }
+    .concat()
 }
 
-#[test]
-fn gossip_to_49_destinations_is_seen_within_a_records_512_bytes() {
+#[rstest]
+#[case::gossip(gossip_frame(17, 7373, 0), Inner::Gossip)]
+#[case::with_ipv4_options(gossip_frame(17, 7373, 1), Inner::Gossip)]
+#[case::vlan_tagged(vlan_gossip(), Inner::Gossip)]
+#[case::tcp_to_the_gossips_group(gossip_frame(6, 7373, 0), Inner::Group)]
+#[case::udp_to_another_port_of_the_group(gossip_frame(17, 7374, 0), Inner::Group)]
+#[case::udp_to_the_port_of_another_group(
+    ethernet(group_mac(PTT), 0x0800, &ipv4(0, 17, PTT, 7373)),
+    Inner::Group
+)]
+fn gossip_is_ipv4_udp_to_its_group_and_port_with_or_without_options_and_a_vlan_tag(
+    #[case] frame: Vec<u8>,
+    #[case] inner: Inner,
+) {
+    assert_eq!(
+        batman_packet(&mcast(1, &frame)),
+        Ok(Payload::Batman(Packet::Multicast(inner)))
+    );
+}
+
+#[rstest]
+#[case::as_far_as_the_port(0, Inner::Gossip)]
+#[case::a_byte_short_of_it(1, Inner::Group)]
+fn gossip_to_49_destinations_is_seen_within_a_records_512_bytes(
+    #[case] short: usize,
+    #[case] inner: Inner,
+) {
     // The first hop of gossip to every other node of 50: Mesh Control 6, LLC/SNAP 8, the
     // multicast packet's 6 + 4 + 2 + 6 · 49, Ethernet 14, IPv4 20 and the UDP ports 4: 358 bytes
     // of plaintext, of the 472 a 512-byte record has after a 4-address QoS header and CCMP's.
     let plain = mesh_frame(0, 0x4305, &mcast(49, &gossip()));
     let seen = 6 + 8 + (6 + 4 + 2 + 6 * 49) + 14 + 20 + 4;
     assert!(seen <= 512 - 32 - 8);
-    for (case, bytes, inner) in [
-        ("as far as the port", seen, Inner::Gossip),
-        ("a byte short of it", seen - 1, Inner::Group),
-    ] {
-        assert_eq!(
-            parse(&plain[..bytes], Msdus::One, Mesh::Control),
-            Ok(Payload::Batman(Packet::Multicast(inner))),
-            "{case}"
-        );
-    }
+    assert_eq!(
+        parse(&plain[..seen - short], Msdus::One, Mesh::Control),
+        Ok(Payload::Batman(Packet::Multicast(inner)))
+    );
 }
 
-#[test]
-fn each_payload_counts_in_its_category() {
-    let group = MacAddress::new(BROADCAST);
-    let one = mesh24(4);
-    let batman = Payload::Batman;
-    for (case, payload, receiver, expected) in [
-        ("ELP to all", batman(Packet::Elp), group, Category::Elp),
-        (
-            "ELP to one: a probe",
-            batman(Packet::Elp),
-            one,
-            Category::ElpProbe,
-        ),
-        ("an OGM", batman(Packet::Ogm), group, Category::Ogm),
-        (
-            "flooded gossip",
-            batman(Packet::Broadcast(Inner::Gossip)),
-            group,
-            Category::Gossip,
-        ),
-        (
-            "gossip in a multicast packet",
-            batman(Packet::Multicast(Inner::Gossip)),
-            one,
-            Category::Gossip,
-        ),
-        (
-            "a unicast copy of gossip",
-            batman(Packet::Unicast(Inner::Gossip)),
-            one,
-            Category::Gossip,
-        ),
-        (
-            "a flood",
-            batman(Packet::Broadcast(Inner::Group)),
-            group,
-            Category::Flood,
-        ),
-        (
-            "a flood of a unicast",
-            batman(Packet::Broadcast(Inner::Individual)),
-            group,
-            Category::Flood,
-        ),
-        (
-            "a flood past the first bytes",
-            batman(Packet::Broadcast(Inner::Unseen)),
-            group,
-            Category::Flood,
-        ),
-        (
-            "a multicast packet",
-            batman(Packet::Multicast(Inner::Group)),
-            one,
-            Category::Multicast,
-        ),
-        (
-            "a multicast packet past the first bytes",
-            batman(Packet::Multicast(Inner::Unseen)),
-            one,
-            Category::Multicast,
-        ),
-        (
-            "a multicast packet of a unicast",
-            batman(Packet::Multicast(Inner::Individual)),
-            one,
-            Category::Multicast,
-        ),
-        (
-            "a unicast copy of a multicast",
-            batman(Packet::Unicast(Inner::Group)),
-            one,
-            Category::MulticastCopy,
-        ),
-        (
-            "a unicast",
-            batman(Packet::Unicast(Inner::Individual)),
-            one,
-            Category::Data,
-        ),
-        (
-            "a unicast past the first bytes",
-            batman(Packet::Unicast(Inner::Unseen)),
-            one,
-            Category::Data,
-        ),
-        (
-            "a fragment",
-            batman(Packet::Fragment),
-            one,
-            Category::Fragment,
-        ),
-        ("ICMP", batman(Packet::Other), one, Category::BatmanOther),
-        (
-            "not batman-adv's",
-            Payload::Other,
-            group,
-            Category::NonBatman,
-        ),
-    ] {
-        assert_eq!(category(payload, receiver), expected, "{case}");
-    }
+#[rstest]
+#[case::elp_to_all(Payload::Batman(Packet::Elp), broadcast(), Category::Elp)]
+#[case::elp_to_one_a_probe(Payload::Batman(Packet::Elp), mesh24(4), Category::ElpProbe)]
+#[case::an_ogm(Payload::Batman(Packet::Ogm), broadcast(), Category::Ogm)]
+#[case::flooded_gossip(
+    Payload::Batman(Packet::Broadcast(Inner::Gossip)),
+    broadcast(),
+    Category::Gossip
+)]
+#[case::gossip_in_a_multicast_packet(
+    Payload::Batman(Packet::Multicast(Inner::Gossip)),
+    mesh24(4),
+    Category::Gossip
+)]
+#[case::a_unicast_copy_of_gossip(
+    Payload::Batman(Packet::Unicast(Inner::Gossip)),
+    mesh24(4),
+    Category::Gossip
+)]
+#[case::a_flood(
+    Payload::Batman(Packet::Broadcast(Inner::Group)),
+    broadcast(),
+    Category::Flood
+)]
+#[case::a_flood_of_a_unicast(
+    Payload::Batman(Packet::Broadcast(Inner::Individual)),
+    broadcast(),
+    Category::Flood
+)]
+#[case::a_flood_past_the_first_bytes(
+    Payload::Batman(Packet::Broadcast(Inner::Unseen)),
+    broadcast(),
+    Category::Flood
+)]
+#[case::a_multicast_packet(
+    Payload::Batman(Packet::Multicast(Inner::Group)),
+    mesh24(4),
+    Category::Multicast
+)]
+#[case::a_multicast_packet_past_the_first_bytes(
+    Payload::Batman(Packet::Multicast(Inner::Unseen)),
+    mesh24(4),
+    Category::Multicast
+)]
+#[case::a_multicast_packet_of_a_unicast(
+    Payload::Batman(Packet::Multicast(Inner::Individual)),
+    mesh24(4),
+    Category::Multicast
+)]
+#[case::a_unicast_copy_of_a_multicast(
+    Payload::Batman(Packet::Unicast(Inner::Group)),
+    mesh24(4),
+    Category::MulticastCopy
+)]
+#[case::a_unicast(
+    Payload::Batman(Packet::Unicast(Inner::Individual)),
+    mesh24(4),
+    Category::Data
+)]
+#[case::a_unicast_past_the_first_bytes(
+    Payload::Batman(Packet::Unicast(Inner::Unseen)),
+    mesh24(4),
+    Category::Data
+)]
+#[case::a_fragment(Payload::Batman(Packet::Fragment), mesh24(4), Category::Fragment)]
+#[case::icmp(Payload::Batman(Packet::Other), mesh24(4), Category::BatmanOther)]
+#[case::not_batman_advs(Payload::Other, broadcast(), Category::NonBatman)]
+fn each_payload_counts_in_its_category(
+    #[case] payload: Payload,
+    #[case] receiver: MacAddress,
+    #[case] expected: Category,
+) {
+    assert_eq!(category(payload, receiver), expected);
 }
 
-#[test]
-fn a_frame_cut_within_its_destination_is_unseen() {
-    for (case, inner, expected) in [
-        (
-            "five bytes of a group's address",
-            vec![0x01, 0, 0x5e, 0x49, 0],
-            Inner::Unseen,
-        ),
-        ("its six", vec![0x01, 0, 0x5e, 0x49, 0, 1], Inner::Group),
-        (
-            "one station's",
-            vec![0x02, 0x73, 0, 4, 0, 0x0f],
-            Inner::Individual,
-        ),
-    ] {
-        assert_eq!(
-            batman_packet(&unicast(&inner)),
-            Ok(Payload::Batman(Packet::Unicast(expected))),
-            "{case}"
-        );
-    }
+#[rstest]
+#[case::five_bytes_of_a_groups_address(vec![0x01, 0, 0x5e, 0x49, 0], Inner::Unseen)]
+#[case::its_six(vec![0x01, 0, 0x5e, 0x49, 0, 1], Inner::Group)]
+#[case::one_stations(vec![0x02, 0x73, 0, 4, 0, 0x0f], Inner::Individual)]
+fn a_frame_cut_within_its_destination_is_unseen(#[case] inner: Vec<u8>, #[case] expected: Inner) {
+    assert_eq!(
+        batman_packet(&unicast(&inner)),
+        Ok(Payload::Batman(Packet::Unicast(expected)))
+    );
 }
 
 /// The plaintexts of the recorded frames, each opened with the recorded key that gives one, with

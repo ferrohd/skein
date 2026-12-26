@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 
+use rstest::rstest;
 use skein_common::testing::node_id;
 
 use super::*;
@@ -106,92 +107,66 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
     );
 }
 
-#[test]
-fn an_airtime_file_that_is_not_what_the_airtime_writes_is_refused() {
+#[rstest]
+#[case::an_unknown_category("1.000000,mesh5,1,fragments,1,1,100,10", "measurements-row")]
+#[case::node_0("1.000000,mesh5,0,fragment,1,1,100,10", "measurements-row")]
+#[case::an_unknown_band("1.000000,mesh6,1,fragment,1,1,100,10", "measurements-row")]
+#[case::an_airtime_in_seconds("1.000000,mesh5,1,fragment,1,1,100,0.5", "measurements-unreadable")]
+fn an_airtime_file_that_is_not_what_the_airtime_writes_is_refused(
+    #[case] row: &str,
+    #[case] refusal: &str,
+) {
     let header = header::<AirtimeRecord<String>>();
     let dir = tempfile::tempdir().expect("a directory");
-    for (case, row, refusal) in [
-        (
-            "an unknown category",
-            "1.000000,mesh5,1,fragments,1,1,100,10",
-            "measurements-row",
-        ),
-        (
-            "node 0",
-            "1.000000,mesh5,0,fragment,1,1,100,10",
-            "measurements-row",
-        ),
-        (
-            "an unknown band",
-            "1.000000,mesh6,1,fragment,1,1,100,10",
-            "measurements-row",
-        ),
-        (
-            "an airtime in seconds",
-            "1.000000,mesh5,1,fragment,1,1,100,0.5",
-            "measurements-unreadable",
-        ),
-    ] {
-        fs::write(dir.path().join(AIRTIME_FILE), format!("{header}\n{row}\n")).expect("written");
-        let refused = read_airtime(dir.path());
-        assert_eq!(
-            refused.as_ref().map_err(ReadError::kind).err(),
-            Some(refusal),
-            "{case}: {refused:?}"
-        );
-    }
+    fs::write(dir.path().join(AIRTIME_FILE), format!("{header}\n{row}\n")).expect("written");
+    let refused = read_airtime(dir.path());
+    assert_eq!(
+        refused.as_ref().map_err(ReadError::kind).err(),
+        Some(refusal),
+        "{refused:?}"
+    );
 }
 
-#[test]
-fn a_channel_file_that_is_not_what_the_airtime_writes_is_refused() {
+#[rstest]
+#[case::a_share_of_two_decimals(
+    "1.000000,mesh5,0,0,0.00,0,0.0000,0,0.0000,0",
+    "measurements-unreadable"
+)]
+#[case::a_share_as_an_exponent(
+    "1.000000,mesh5,0,0,1e1,0,0.0000,0,0.0000,0",
+    "measurements-unreadable"
+)]
+#[case::an_infinite_share(
+    "1.000000,mesh5,0,0,inf,0,0.0000,0,0.0000,0",
+    "measurements-unreadable"
+)]
+#[case::an_unknown_band("1.000000,mesh6,0,0,0.0000,0,0.0000,0,0.0000,0", "measurements-row")]
+fn a_channel_file_that_is_not_what_the_airtime_writes_is_refused(
+    #[case] row: &str,
+    #[case] refusal: &str,
+) {
     let header = header::<ChannelRecord<String>>();
     let dir = tempfile::tempdir().expect("a directory");
-    for (case, row, refusal) in [
-        (
-            "a share of two decimals",
-            "1.000000,mesh5,0,0,0.00,0,0.0000,0,0.0000,0",
-            "measurements-unreadable",
-        ),
-        (
-            "a share as an exponent",
-            "1.000000,mesh5,0,0,1e1,0,0.0000,0,0.0000,0",
-            "measurements-unreadable",
-        ),
-        (
-            "an infinite share",
-            "1.000000,mesh5,0,0,inf,0,0.0000,0,0.0000,0",
-            "measurements-unreadable",
-        ),
-        (
-            "an unknown band",
-            "1.000000,mesh6,0,0,0.0000,0,0.0000,0,0.0000,0",
-            "measurements-row",
-        ),
-    ] {
-        fs::write(dir.path().join(CHANNEL_FILE), format!("{header}\n{row}\n")).expect("written");
-        let refused = read_channel(dir.path());
-        assert_eq!(
-            refused.as_ref().map_err(ReadError::kind).err(),
-            Some(refusal),
-            "{case}: {refused:?}"
-        );
-    }
+    fs::write(dir.path().join(CHANNEL_FILE), format!("{header}\n{row}\n")).expect("written");
+    let refused = read_channel(dir.path());
+    assert_eq!(
+        refused.as_ref().map_err(ReadError::kind).err(),
+        Some(refusal),
+        "{refused:?}"
+    );
 }
 
-#[test]
-fn a_busy_share_is_exact_to_the_microsecond() {
-    for (micros, text) in [
-        (0_u64, "0.0000"),
-        (1, "0.0001"),
-        (999_999, "99.9999"),
-        (1_000_000, "100.0000"),
-        (1_234_567, "123.4567"),
-    ] {
-        let mut csv = ::csv::WriterBuilder::new()
-            .has_headers(false)
-            .from_writer(Vec::new());
-        csv.serialize([Fixed::<4>::from(micros)]).expect("written");
-        let written = String::from_utf8(csv.into_inner().expect("flushed")).expect("text");
-        assert_eq!(written.trim_end(), text, "{micros} µs");
-    }
+#[rstest]
+#[case::none(0, "0.0000")]
+#[case::one_microsecond(1, "0.0001")]
+#[case::a_microsecond_short_of_the_second(999_999, "99.9999")]
+#[case::the_whole_second(1_000_000, "100.0000")]
+#[case::more_than_the_second(1_234_567, "123.4567")]
+fn a_busy_share_is_exact_to_the_microsecond(#[case] micros: u64, #[case] text: &str) {
+    let mut csv = ::csv::WriterBuilder::new()
+        .has_headers(false)
+        .from_writer(Vec::new());
+    csv.serialize([Fixed::<4>::from(micros)]).expect("written");
+    let written = String::from_utf8(csv.into_inner().expect("flushed")).expect("text");
+    assert_eq!(written.trim_end(), text);
 }

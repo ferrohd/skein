@@ -1489,6 +1489,7 @@ dependencies = [
  "rcgen",
  "rind-rcgen",
  "rind-rustls",
+ "rstest",
  "rtnetlink",
  "rustix",
  "rustls",
