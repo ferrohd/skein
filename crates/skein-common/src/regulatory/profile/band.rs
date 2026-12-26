@@ -111,10 +111,9 @@ impl From<RawMesh24> for Mesh24Band {
 }
 
 impl Mesh24Band {
-    /// Primary 20 MHz channel; the HE40 pair is this channel and the one 4 above.
-    #[must_use]
-    pub const fn channel(&self) -> Channel24 {
-        self.channel
+    crate::getters! {
+        /// Primary 20 MHz channel; the HE40 pair is this channel and the one 4 above.
+        pub const fn channel(&self) -> Channel24 = self.channel;
     }
 
     /// The HE40 block.
@@ -135,16 +134,11 @@ impl Mesh24Band {
         self.limits.max_conducted()
     }
 
-    /// The limits of the TX power formula (05 §2.3).
-    #[must_use]
-    pub const fn power_limits(&self) -> PowerLimits {
-        self.limits
-    }
-
-    /// DFS behaviour.
-    #[must_use]
-    pub const fn dfs(&self) -> Dfs {
-        self.dfs
+    crate::getters! {
+        /// The limits of the TX power formula (05 §2.3).
+        pub const fn power_limits(&self) -> PowerLimits = self.limits;
+        /// DFS behaviour.
+        pub const fn dfs(&self) -> Dfs = self.dfs;
     }
 }
 
@@ -231,16 +225,11 @@ impl From<RawMesh5> for Mesh5Band {
 }
 
 impl Mesh5Band {
-    /// The allowed pairs.
-    #[must_use]
-    pub const fn pairs(&self) -> &AllowedPairs {
-        &self.pairs
-    }
-
-    /// How the operating pair is chosen.
-    #[must_use]
-    pub const fn selection(&self) -> ChannelSelection {
-        self.selection
+    crate::getters! {
+        /// The allowed pairs.
+        pub const fn pairs(&self) -> &AllowedPairs = &self.pairs;
+        /// How the operating pair is chosen.
+        pub const fn selection(&self) -> ChannelSelection = self.selection;
     }
 
     /// Maximum EIRP (`None`: no EIRP rule, L5 only).
@@ -255,15 +244,10 @@ impl Mesh5Band {
         self.limits.max_conducted()
     }
 
-    /// The limits of the TX power formula (05 §2.3).
-    #[must_use]
-    pub const fn power_limits(&self) -> PowerLimits {
-        self.limits
-    }
-
-    /// DFS behaviour.
-    #[must_use]
-    pub const fn dfs(&self) -> Dfs {
-        self.dfs
+    crate::getters! {
+        /// The limits of the TX power formula (05 §2.3).
+        pub const fn power_limits(&self) -> PowerLimits = self.limits;
+        /// DFS behaviour.
+        pub const fn dfs(&self) -> Dfs = self.dfs;
     }
 }

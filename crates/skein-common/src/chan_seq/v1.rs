@@ -47,9 +47,9 @@ impl Seed {
         Self(bytes)
     }
 
-    /// The seed's bytes, the keystream's key.
-    pub(super) const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
+    crate::getters! {
+        /// The seed's bytes, the keystream's key.
+        pub(super) const fn as_bytes(&self) -> &[u8; 32] = &self.0;
     }
 }
 

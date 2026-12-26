@@ -242,76 +242,31 @@ impl From<RawProfile> for Profile {
 }
 
 impl Profile {
-    /// Regdomain to set in cfg80211.
-    #[must_use]
-    pub const fn regdomain(&self) -> Regdomain {
-        self.regdomain
-    }
-
-    /// Regulatory database variant.
-    #[must_use]
-    pub const fn regdb(&self) -> Regdb {
-        self.regdb
-    }
-
-    /// Link-layer security of both mesh interfaces.
-    #[must_use]
-    pub const fn security(&self) -> LinkSecurity {
-        self.security
-    }
-
-    /// Whether the node must identify with its callsign (ham profiles, L5; A14).
-    #[must_use]
-    pub const fn callsign_id(&self) -> CallsignId {
-        self.callsign_id
-    }
-
-    /// Reaction to encrypted user traffic (ham profiles, L5).
-    #[must_use]
-    pub const fn encrypted_traffic(&self) -> EncryptedTraffic {
-        self.encrypted_traffic
-    }
-
-    /// Whether a gateway uplink is permitted.
-    #[must_use]
-    pub const fn gateway(&self) -> Gateway {
-        self.gateway
-    }
-
-    /// Bands allowed per mounting class.
-    #[must_use]
-    pub const fn mountings(&self) -> &Mountings {
-        &self.mountings
-    }
-
-    /// `mesh24` data.
-    #[must_use]
-    pub const fn mesh24(&self) -> &Mesh24Band {
-        &self.mesh24
-    }
-
-    /// `mesh5` data.
-    #[must_use]
-    pub const fn mesh5(&self) -> &Mesh5Band {
-        &self.mesh5
-    }
-
-    /// 802.11s link settings.
-    #[must_use]
-    pub const fn link(&self) -> &LinkSettings {
-        &self.link
-    }
-
-    /// batman-adv timers.
-    #[must_use]
-    pub const fn batman(&self) -> &BatmanTimers {
-        &self.batman
-    }
-
-    /// Gossip announce interval.
-    #[must_use]
-    pub const fn gossip_interval(&self) -> Duration {
-        self.gossip_interval
+    crate::getters! {
+        /// Regdomain to set in cfg80211.
+        pub const fn regdomain(&self) -> Regdomain = self.regdomain;
+        /// Regulatory database variant.
+        pub const fn regdb(&self) -> Regdb = self.regdb;
+        /// Link-layer security of both mesh interfaces.
+        pub const fn security(&self) -> LinkSecurity = self.security;
+        /// Whether the node must identify with its callsign (ham profiles, L5; A14).
+        pub const fn callsign_id(&self) -> CallsignId = self.callsign_id;
+        /// Reaction to encrypted user traffic (ham profiles, L5).
+        pub const fn encrypted_traffic(&self) -> EncryptedTraffic = self.encrypted_traffic;
+        /// Whether a gateway uplink is permitted.
+        pub const fn gateway(&self) -> Gateway = self.gateway;
+        /// Bands allowed per mounting class.
+        pub const fn mountings(&self) -> &Mountings = &self.mountings;
+        /// `mesh24` data.
+        pub const fn mesh24(&self) -> &Mesh24Band = &self.mesh24;
+        /// `mesh5` data.
+        pub const fn mesh5(&self) -> &Mesh5Band = &self.mesh5;
+        /// 802.11s link settings.
+        pub const fn link(&self) -> &LinkSettings = &self.link;
+        /// batman-adv timers.
+        pub const fn batman(&self) -> &BatmanTimers = &self.batman;
+        /// Gossip announce interval.
+        pub const fn gossip_interval(&self) -> Duration = self.gossip_interval;
     }
 }
 

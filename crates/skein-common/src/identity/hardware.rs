@@ -91,10 +91,9 @@ impl MachineId {
         Ok(Self(bytes))
     }
 
-    /// The 16 bytes.
-    #[must_use]
-    pub const fn bytes(&self) -> &[u8; 16] {
-        &self.0
+    crate::getters! {
+        /// The 16 bytes.
+        pub const fn bytes(&self) -> &[u8; 16] = &self.0;
     }
 }
 
@@ -141,10 +140,9 @@ impl TryFrom<Vec<u8>> for SocUid {
 }
 
 impl SocUid {
-    /// The bytes.
-    #[must_use]
-    pub fn bytes(&self) -> &[u8] {
-        &self.0
+    crate::getters! {
+        /// The bytes.
+        pub fn bytes(&self) -> &[u8] = &self.0;
     }
 }
 

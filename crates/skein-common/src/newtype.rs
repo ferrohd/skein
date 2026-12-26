@@ -9,13 +9,17 @@
 //! them too: their expansions name only `core`, `std` and this crate, so a crate needs no
 //! dependency of its own.
 //!
+//! [`getters!`](crate::getters) writes the plain getters of any type, newtype or not: read access
+//! to private fields, the only access a newtype or a proof type gives (AGENTS.md *Proof types*).
+//!
 //! ADR-094 rejected a local `macro_rules!` for the text forms of enums only, which strum derives;
-//! for these skeletons the owner chose local macros (2026-12-25, S2.33). The expansions write out
-//! two impls a derive would give, as neither derive runs from another crate's macro: serde's takes
-//! its crate's path as a string, where `$crate` does not expand, and thiserror's names
-//! `::thiserror`, which a crate using the macros may not depend on. So `Deserialize` is the impl
-//! serde's `try_from` expands to, and an error's `Display` formats its text as thiserror does, the
-//! value as `{0}` and constants by name.
+//! for these skeletons the owner chose local macros (2026-12-25, S2.33), and for the getters too
+//! (S2.35): `getset` and `derive-getters` write neither a `const fn` nor `#[must_use]`. The
+//! expansions of `ranged!` and `word_name!` write out two impls a derive would give, as neither
+//! derive runs from another crate's macro: serde's takes its crate's path as a string, where
+//! `$crate` does not expand, and thiserror's names `::thiserror`, which a crate using the macros
+//! may not depend on. So `Deserialize` is the impl serde's `try_from` expands to, and an error's
+//! `Display` formats its text as thiserror does, the value as `{0}` and constants by name.
 
 /// Whether `name` is lowercase letters and digits in words joined by single hyphens: a name that
 /// is safe in a path and reads the same everywhere.
@@ -361,6 +365,201 @@ macro_rules! word_name {
 
         impl ::core::error::Error for $error {}
     };
+}
+
+/// Plain getters, among the items of an impl: each reads one field of `self`, a copy of it, a
+/// reference to it or an `Option` of a reference into it, and is `#[must_use]`.
+///
+/// ```text
+/// getters! {
+///     $(#[$attr])* $vis const fn $getter(&self) -> $Type = self.$field;
+///     $(#[$attr])* $vis const fn $getter(self) -> $Type = self.$field;
+///     $(#[$attr])* $vis const fn $getter(&self) -> &$Type = &self.$field;
+///     $(#[$attr])* $vis const fn $getter(&self) -> Option<&$Type> = self.$field.as_ref();
+///     $(#[$attr])* $vis fn $getter(&self) -> &$Target = &self.$field;
+/// }
+/// ```
+///
+/// generates each getter with its attributes (docs, `cfg`), `#[must_use]` and the body after `=`.
+/// A line has one of these five forms, whose other tokens the macro writes itself: from the call
+/// it takes only the attributes, the visibility, the name, the return type and the field, a name
+/// or the tuple index `0`. So a getter that writes, an `unsafe fn`, a body with logic or a nested
+/// field has no form and fails the build (see below). The macro writes no impl and takes the
+/// return type as written, so it works in any impl, generic or bounded; `$field` may differ from
+/// `$getter`, and `(self)` takes a `Copy` type by value. The form without `const` is for a
+/// reference through a deref coercion that is not `const`, such as `&String` to `&str` or
+/// `&Arc<T>` to `&T`. A getter with logic, or whose type is `#[must_use]` already (clippy's
+/// `double_must_use`), is written out.
+///
+/// Lints that do not look into the expansion: clippy's `missing_const_for_fn`, so a getter of the
+/// form without `const` that could be `const` goes unflagged, and `double_must_use`; and rustc's
+/// `unreachable_pub` where another crate calls the macro. `missing_docs` does look. Each getter is
+/// a step of its own, so the default `recursion_limit` (128) bounds a call to 127 getters.
+///
+/// # Examples
+///
+/// The last statement pins `#[must_use]`: without it, the expected lint would not fire, which the
+/// example denies.
+///
+/// ```
+/// #![deny(unfulfilled_lint_expectations)]
+///
+/// mod plan {
+///     /// A node's plan, its fields private.
+///     pub struct Plan<M: Clone> {
+///         node: u8,
+///         mesh: M,
+///         callsign: Option<String>,
+///     }
+///
+///     impl<M: Clone> Plan<M> {
+///         /// The plan of `node`, joining `mesh`.
+///         pub const fn new(node: u8, mesh: M, callsign: Option<String>) -> Self {
+///             Self { node, mesh, callsign }
+///         }
+///
+///         skein_common::getters! {
+///             /// The node's ID.
+///             pub const fn node_id(&self) -> u8 = self.node;
+///             /// The mesh to join.
+///             pub const fn mesh(&self) -> &M = &self.mesh;
+///             /// The callsign, if any.
+///             pub const fn callsign(&self) -> Option<&String> = self.callsign.as_ref();
+///         }
+///     }
+/// }
+///
+/// let plan = plan::Plan::new(7, "skein-alpha", None);
+/// assert_eq!((plan.node_id(), *plan.mesh(), plan.callsign()), (7, "skein-alpha", None));
+/// #[expect(unused_must_use, reason = "a getter is `#[must_use]`: discarding its value warns")]
+/// plan.node_id();
+/// ```
+///
+/// A line of no form fails with "no rules expected", an error without a code, so these tests name
+/// none. No token slips in after an `@`, as `mut` in `&@mut self`
+///
+/// ```compile_fail
+/// struct Counter(u8);
+///
+/// impl Counter {
+///     skein_common::getters! {
+///         /// The count, to change.
+///         pub const fn count_mut(&@mut self) -> &mut u8 = &@mut self.0;
+///     }
+/// }
+/// ```
+///
+/// or `unsafe` in `const @unsafe fn`,
+///
+/// ```compile_fail
+/// struct Counter(u8);
+///
+/// impl Counter {
+///     skein_common::getters! {
+///         /// The count.
+///         pub const @unsafe fn count(&self) -> u8 = self.0;
+///     }
+/// }
+/// ```
+///
+/// and neither does a body with logic
+///
+/// ```compile_fail
+/// struct Counter(u8);
+///
+/// impl Counter {
+///     skein_common::getters! {
+///         /// The next count.
+///         pub const fn next(&self) -> u8 = self.0 + 1;
+///     }
+/// }
+/// ```
+///
+/// or a nested field:
+///
+/// ```compile_fail
+/// struct Span((u8, u8));
+///
+/// impl Span {
+///     skein_common::getters! {
+///         /// The start.
+///         pub const fn start(&self) -> u8 = self.0.0;
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! getters {
+    // One arm per form; each writes one getter, checks its field and passes the rest on.
+    () => {};
+    (
+        $(#[$attr:meta])*
+        $vis:vis const fn $getter:ident(&self) -> $ty:ty = self.$field:tt;
+        $($rest:tt)*
+    ) => {
+        $crate::getters!(@field $field);
+        $(#[$attr])*
+        #[must_use]
+        $vis const fn $getter(&self) -> $ty {
+            self.$field
+        }
+        $crate::getters! { $($rest)* }
+    };
+    (
+        $(#[$attr:meta])*
+        $vis:vis const fn $getter:ident(self) -> $ty:ty = self.$field:tt;
+        $($rest:tt)*
+    ) => {
+        $crate::getters!(@field $field);
+        $(#[$attr])*
+        #[must_use]
+        $vis const fn $getter(self) -> $ty {
+            self.$field
+        }
+        $crate::getters! { $($rest)* }
+    };
+    (
+        $(#[$attr:meta])*
+        $vis:vis const fn $getter:ident(&self) -> $ty:ty = &self.$field:tt;
+        $($rest:tt)*
+    ) => {
+        $crate::getters!(@field $field);
+        $(#[$attr])*
+        #[must_use]
+        $vis const fn $getter(&self) -> $ty {
+            &self.$field
+        }
+        $crate::getters! { $($rest)* }
+    };
+    (
+        $(#[$attr:meta])*
+        $vis:vis const fn $getter:ident(&self) -> $ty:ty = self.$field:tt.as_ref();
+        $($rest:tt)*
+    ) => {
+        $crate::getters!(@field $field);
+        $(#[$attr])*
+        #[must_use]
+        $vis const fn $getter(&self) -> $ty {
+            self.$field.as_ref()
+        }
+        $crate::getters! { $($rest)* }
+    };
+    (
+        $(#[$attr:meta])*
+        $vis:vis fn $getter:ident(&self) -> $ty:ty = &self.$field:tt;
+        $($rest:tt)*
+    ) => {
+        $crate::getters!(@field $field);
+        $(#[$attr])*
+        #[must_use]
+        $vis fn $getter(&self) -> $ty {
+            &self.$field
+        }
+        $crate::getters! { $($rest)* }
+    };
+    // A field is a name or the tuple index `0`. A `tt` takes both, and a float such as the `0.0`
+    // of `self.0.0` too, which no arm here matches.
+    (@field $field:ident) => {};
+    (@field 0) => {};
 }
 
 #[cfg(test)]
