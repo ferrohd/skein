@@ -5,6 +5,7 @@
 
 use std::fs;
 
+use rstest::rstest;
 use skein_common::testing::{ms, node_id};
 use skein_sim_model::testing::{flow_name, static_node};
 
@@ -323,129 +324,130 @@ fn every_close_reason_is_read_by_its_name_and_written_with_it() {
     ]);
 }
 
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one table with a row per way for a flow's file to be refused"
+/// A datagram flow's header.
+fn datagrams_header() -> String {
+    header::<DatagramRecord<String>>()
+}
+
+/// A stream flow's header.
+fn stream_header() -> String {
+    header::<StreamRecord<String>>()
+}
+
+/// A session flow's header.
+fn sessions_header() -> String {
+    header::<SessionRecord<String>>()
+}
+
+#[rstest]
+#[case::another_flows_header(
+    Measure::Datagrams,
+    format!("{stream}\n", stream = stream_header()),
+    "measurements-header"
 )]
-fn a_file_that_is_not_what_its_flow_writes_is_refused_at_its_row() {
-    let datagrams = header::<DatagramRecord<String>>();
-    let stream = header::<StreamRecord<String>>();
-    let sessions = header::<SessionRecord<String>>();
+#[case::a_column_more(
+    Measure::Datagrams,
+    format!("{datagrams},extra\n", datagrams = datagrams_header()),
+    "measurements-header"
+)]
+#[case::a_time_to_the_millisecond(
+    Measure::Datagrams,
+    format!("{datagrams}\n10.000,sent,1,4,0,64,\n", datagrams = datagrams_header()),
+    "measurements-unreadable"
+)]
+#[case::a_negative_time(
+    Measure::Datagrams,
+    format!("{datagrams}\n-1.000000,sent,1,4,0,64,\n", datagrams = datagrams_header()),
+    "measurements-unreadable"
+)]
+#[case::a_row_short_of_a_column(
+    Measure::Datagrams,
+    format!("{datagrams}\n10.000000,sent,1,4,0,64\n", datagrams = datagrams_header()),
+    "measurements-unreadable"
+)]
+#[case::an_unknown_event(
+    Measure::Datagrams,
+    format!("{datagrams}\n10.000000,lost,1,4,0,64,\n", datagrams = datagrams_header()),
+    "measurements-row"
+)]
+#[case::node_0(
+    Measure::Datagrams,
+    format!("{datagrams}\n10.000000,sent,0,4,0,64,\n", datagrams = datagrams_header()),
+    "measurements-row"
+)]
+#[case::node_255_as_a_receiver(
+    Measure::Datagrams,
+    format!("{datagrams}\n10.000000,sent,1,255,0,64,\n", datagrams = datagrams_header()),
+    "measurements-row"
+)]
+#[case::a_received_datagram_without_its_sending(
+    Measure::Datagrams,
+    format!("{datagrams}\n10.000000,received,1,4,0,64,\n", datagrams = datagrams_header()),
+    "measurements-row"
+)]
+#[case::a_received_datagram_without_its_receiver(
+    Measure::Datagrams,
+    format!(
+        "{datagrams}\n10.000000,received,1,,0,64,9.000000\n",
+        datagrams = datagrams_header()
+    ),
+    "measurements-row"
+)]
+#[case::a_sent_datagram_with_a_sending(
+    Measure::Datagrams,
+    format!("{datagrams}\n10.000000,sent,1,4,0,64,9.000000\n", datagrams = datagrams_header()),
+    "measurements-row"
+)]
+#[case::a_second_without_its_bytes(
+    Measure::Stream,
+    format!("{stream}\n2.000000,received,4,1,,\n", stream = stream_header()),
+    "measurements-row"
+)]
+#[case::a_closing_without_its_reason(
+    Measure::Stream,
+    format!("{stream}\n2.000000,closed,4,1,,\n", stream = stream_header()),
+    "measurements-row"
+)]
+#[case::a_closing_for_an_unknown_reason(
+    Measure::Stream,
+    format!("{stream}\n2.000000,closed,4,1,,tired\n", stream = stream_header()),
+    "measurements-row"
+)]
+#[case::a_first_byte_without_the_handshake(
+    Measure::Sessions,
+    format!(
+        "{sessions}\n1.000000,1,4,0,completed,0.000000,0.010000,,0.020000,0.030000,5,1448\n",
+        sessions = sessions_header()
+    ),
+    "measurements-row"
+)]
+#[case::an_unknown_outcome(
+    Measure::Sessions,
+    format!("{sessions}\n1.000000,1,4,0,done,0.000000,,,,,0,\n", sessions = sessions_header()),
+    "measurements-row"
+)]
+fn a_file_that_is_not_what_its_flow_writes_is_refused_at_its_row(
+    #[case] measure: Measure,
+    #[case] text: String,
+    #[case] refusal: &str,
+) {
     let dir = tempfile::tempdir().expect("a directory");
-    for (case, measure, text, refusal) in [
-        (
-            "another flow's header",
-            Measure::Datagrams,
-            format!("{stream}\n"),
-            "measurements-header",
-        ),
-        (
-            "a column more",
-            Measure::Datagrams,
-            format!("{datagrams},extra\n"),
-            "measurements-header",
-        ),
-        (
-            "a time to the millisecond",
-            Measure::Datagrams,
-            format!("{datagrams}\n10.000,sent,1,4,0,64,\n"),
-            "measurements-unreadable",
-        ),
-        (
-            "a negative time",
-            Measure::Datagrams,
-            format!("{datagrams}\n-1.000000,sent,1,4,0,64,\n"),
-            "measurements-unreadable",
-        ),
-        (
-            "a row short of a column",
-            Measure::Datagrams,
-            format!("{datagrams}\n10.000000,sent,1,4,0,64\n"),
-            "measurements-unreadable",
-        ),
-        (
-            "an unknown event",
-            Measure::Datagrams,
-            format!("{datagrams}\n10.000000,lost,1,4,0,64,\n"),
-            "measurements-row",
-        ),
-        (
-            "node 0",
-            Measure::Datagrams,
-            format!("{datagrams}\n10.000000,sent,0,4,0,64,\n"),
-            "measurements-row",
-        ),
-        (
-            "node 255 as a receiver",
-            Measure::Datagrams,
-            format!("{datagrams}\n10.000000,sent,1,255,0,64,\n"),
-            "measurements-row",
-        ),
-        (
-            "a received datagram without its sending",
-            Measure::Datagrams,
-            format!("{datagrams}\n10.000000,received,1,4,0,64,\n"),
-            "measurements-row",
-        ),
-        (
-            "a received datagram without its receiver",
-            Measure::Datagrams,
-            format!("{datagrams}\n10.000000,received,1,,0,64,9.000000\n"),
-            "measurements-row",
-        ),
-        (
-            "a sent datagram with a sending",
-            Measure::Datagrams,
-            format!("{datagrams}\n10.000000,sent,1,4,0,64,9.000000\n"),
-            "measurements-row",
-        ),
-        (
-            "a second without its bytes",
-            Measure::Stream,
-            format!("{stream}\n2.000000,received,4,1,,\n"),
-            "measurements-row",
-        ),
-        (
-            "a closing without its reason",
-            Measure::Stream,
-            format!("{stream}\n2.000000,closed,4,1,,\n"),
-            "measurements-row",
-        ),
-        (
-            "a closing for an unknown reason",
-            Measure::Stream,
-            format!("{stream}\n2.000000,closed,4,1,,tired\n"),
-            "measurements-row",
-        ),
-        (
-            "a first byte without the handshake",
-            Measure::Sessions,
-            format!(
-                "{sessions}\n1.000000,1,4,0,completed,0.000000,0.010000,,0.020000,0.030000,5,1448\n"
-            ),
-            "measurements-row",
-        ),
-        (
-            "an unknown outcome",
-            Measure::Sessions,
-            format!("{sessions}\n1.000000,1,4,0,done,0.000000,,,,,0,\n"),
-            "measurements-row",
-        ),
-    ] {
-        let name = flow_name("f");
-        fs::write(dir.path().join("f.csv"), &text).expect("written");
-        let refused = read(dir.path(), &name, measure);
-        assert_eq!(
-            refused.as_ref().map_err(ReadError::kind).err(),
-            Some(refusal),
-            "{case}: {refused:?}"
-        );
-        if let Err(ReadError::Row { row, .. }) = refused {
-            assert_eq!(row, 0, "{case}: the row after the header");
-        }
+    let name = flow_name("f");
+    fs::write(dir.path().join("f.csv"), &text).expect("written");
+    let refused = read(dir.path(), &name, measure);
+    assert_eq!(
+        refused.as_ref().map_err(ReadError::kind).err(),
+        Some(refusal),
+        "{refused:?}"
+    );
+    if let Err(ReadError::Row { row, .. }) = refused {
+        assert_eq!(row, 0, "the row after the header");
     }
-    fs::remove_file(dir.path().join("f.csv")).expect("removed");
+}
+
+#[test]
+fn a_flows_file_that_is_not_there_is_unreadable() {
+    let dir = tempfile::tempdir().expect("a directory");
     let missing = read(dir.path(), &flow_name("f"), Measure::Datagrams);
     assert_eq!(
         missing.as_ref().map_err(ReadError::kind).err(),

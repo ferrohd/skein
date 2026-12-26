@@ -172,44 +172,43 @@ fn a_route_scenarios_directory_holds_its_routes_as_read_where_the_scenario_names
     );
 }
 
-#[test]
-fn a_route_file_at_one_of_the_directorys_own_names_is_refused_before_anything_is_made() {
-    for (file, own) in [
-        ("scenario.toml", Some(SCENARIO_TOML)),
-        ("run.toml", Some(RUN_TOML)),
-        ("run.toml.new", Some(RUN_TOML_ASIDE)),
-        ("flows/convoy.geojson", Some(FLOWS)),
-        ("metrics/convoy.geojson", Some(METRICS)),
-        ("events.csv", Some(EVENTS)),
-        ("report/convoy.geojson", Some(REPORT)),
-        ("events.csv.geojson", None),
-        ("reports.geojson", None),
-        ("flows.geojson", None),
-        ("routes/flows/convoy.geojson", None),
-    ] {
-        let tmp = tempfile::tempdir().expect("a directory");
-        let source = tmp.path().join("scenarios");
-        put(&source.join("s.toml"), &route_scenario_text(&[file]));
-        put(&source.join(file), EAST);
-        let scenario = Scenario::load(&source.join("s.toml")).expect("valid");
-        let path = tmp.path().join("run");
-        let made = RunDir::create(path.clone(), &scenario, &scenario.default_run());
-        if let Some(own) = own {
-            assert!(
-                matches!(&made, Err(e @ OutputError::RouteAtOwnName { file: f, own: o })
-                    if f.as_path() == Path::new(file) && *o == own
-                        && e.kind() == "output-route-at-own-name"),
-                "{file}: {made:?}"
-            );
-            assert!(!path.exists(), "{file}: nothing made");
-        } else {
-            let dir = made.unwrap_or_else(|e| panic!("{file}: {e}"));
-            assert_eq!(
-                fs::read_to_string(dir.path().join(file)).expect("the copy"),
-                EAST,
-                "{file}"
-            );
-        }
+#[rstest]
+#[case::the_scenario_as_run("scenario.toml", Some(SCENARIO_TOML))]
+#[case::the_runs_record("run.toml", Some(RUN_TOML))]
+#[case::the_record_while_it_is_written("run.toml.new", Some(RUN_TOML_ASIDE))]
+#[case::in_the_flows_directory("flows/convoy.geojson", Some(FLOWS))]
+#[case::in_the_metrics_directory("metrics/convoy.geojson", Some(METRICS))]
+#[case::the_events_as_played("events.csv", Some(EVENTS))]
+#[case::in_the_report_directory("report/convoy.geojson", Some(REPORT))]
+#[case::the_events_files_name_and_more("events.csv.geojson", None)]
+#[case::the_report_directorys_name_and_more("reports.geojson", None)]
+#[case::the_flows_directorys_name_and_more("flows.geojson", None)]
+#[case::flows_within_another_directory("routes/flows/convoy.geojson", None)]
+fn a_route_file_at_one_of_the_directorys_own_names_is_refused_before_anything_is_made(
+    #[case] file: &str,
+    #[case] own: Option<&str>,
+) {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let source = tmp.path().join("scenarios");
+    put(&source.join("s.toml"), &route_scenario_text(&[file]));
+    put(&source.join(file), EAST);
+    let scenario = Scenario::load(&source.join("s.toml")).expect("valid");
+    let path = tmp.path().join("run");
+    let made = RunDir::create(path.clone(), &scenario, &scenario.default_run());
+    if let Some(own) = own {
+        assert!(
+            matches!(&made, Err(e @ OutputError::RouteAtOwnName { file: f, own: o })
+                if f.as_path() == Path::new(file) && *o == own
+                    && e.kind() == "output-route-at-own-name"),
+            "{made:?}"
+        );
+        assert!(!path.exists(), "nothing made");
+    } else {
+        let dir = made.unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join(file)).expect("the copy"),
+            EAST
+        );
     }
 }
 
@@ -268,19 +267,22 @@ fn a_directory_that_holds_anything_is_refused_and_an_empty_one_is_taken() {
     assert!(RunDir::create(empty, &scenario, &run).is_ok());
 }
 
-#[test]
-fn a_run_goes_by_default_under_its_scenario_at_its_utc_start_to_the_millisecond() {
+#[rstest]
+#[case::an_offset_and_part_of_a_millisecond(
+    "2026-12-22T18:30:05.9996+01:00",
+    "20261222T173005.999Z"
+)]
+#[case::utc_on_the_second("2026-12-22T17:30:05Z", "20261222T173005.000Z")]
+fn a_run_goes_by_default_under_its_scenario_at_its_utc_start_to_the_millisecond(
+    #[case] now: &str,
+    #[case] dir: &str,
+) {
     let name = ScenarioName::try_from("chain-k".to_owned()).expect("a name");
-    for (now, dir) in [
-        ("2026-12-22T18:30:05.9996+01:00", "20261222T173005.999Z"),
-        ("2026-12-22T17:30:05Z", "20261222T173005.000Z"),
-    ] {
-        let now: Timestamp = now.parse().expect("a time");
-        assert_eq!(
-            RunDir::default_path(&name, now),
-            Path::new("/var/lib/skein-sim/runs/chain-k").join(dir)
-        );
-    }
+    let now: Timestamp = now.parse().expect("a time");
+    assert_eq!(
+        RunDir::default_path(&name, now),
+        Path::new("/var/lib/skein-sim/runs/chain-k").join(dir)
+    );
 }
 
 #[rstest]
@@ -346,26 +348,23 @@ fn an_ending_says_what_bounds_the_samples_which_end_with_the_run_or_at_its_stop(
     );
 }
 
-#[test]
-fn a_record_of_an_ending_no_run_has_is_refused() {
+#[rstest]
+#[case::stopped_without_its_time("ending = \"stopped\"\n")]
+#[case::a_time_without_an_ending("stopped_s = 3.0\n")]
+#[case::elapsed_with_a_time("ending = \"elapsed\"\nstopped_s = 3.0\n")]
+#[case::a_failure_with_a_time("ending = \"medium-stopped\"\nstopped_s = 3.0\n")]
+#[case::a_negative_time("ending = \"stopped\"\nstopped_s = -3.0\n")]
+fn a_record_of_an_ending_no_run_has_is_refused(#[case] ending: &str) {
     let tmp = tempfile::tempdir().expect("a directory");
     let (scenario, run) = scenario(tmp.path());
     let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
     let original = fs::read_to_string(dir.path().join(RUN_TOML)).expect("run.toml");
-    for ending in [
-        "ending = \"stopped\"\n",
-        "stopped_s = 3.0\n",
-        "ending = \"elapsed\"\nstopped_s = 3.0\n",
-        "ending = \"medium-stopped\"\nstopped_s = 3.0\n",
-        "ending = \"stopped\"\nstopped_s = -3.0\n",
-    ] {
-        fs::write(dir.path().join(RUN_TOML), format!("{original}{ending}")).expect("written");
-        let refused = dir.recorded();
-        assert!(
-            matches!(&refused, Err(e @ OutputError::Ending(_)) if e.kind() == "output-record-invalid"),
-            "{ending}: {refused:?}"
-        );
-    }
+    fs::write(dir.path().join(RUN_TOML), format!("{original}{ending}")).expect("written");
+    let refused = dir.recorded();
+    assert!(
+        matches!(&refused, Err(e @ OutputError::Ending(_)) if e.kind() == "output-record-invalid"),
+        "{refused:?}"
+    );
 }
 
 /// A provenance with its revision and `fast_repair` unknown.
@@ -445,33 +444,27 @@ fn each_fact_of_a_provenance_is_recorded_under_its_name_and_read_back_to_its_pla
     }
 }
 
-#[test]
-fn a_record_of_a_provenance_without_each_fact_once_is_refused() {
+#[rstest]
+// The unknown facts' table is the file's last: a line added at its end joins it.
+#[case::a_fact_both_known_and_unknown(
+    |original: &str| format!("{original}kernel = \"no kernel\"\n")
+)]
+#[case::a_fact_missing(|original: &str| original.replace("revision = \"no revision\"\n", ""))]
+#[case::another_fact_too(|original: &str| format!("{original}uptime = \"1 h\"\n"))]
+fn a_record_of_a_provenance_without_each_fact_once_is_refused(#[case] edit: fn(&str) -> String) {
     let tmp = tempfile::tempdir().expect("a directory");
     let (scenario, run) = scenario(tmp.path());
     let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
     dir.record_provenance(&provenance()).expect("recorded");
     let original = fs::read_to_string(dir.path().join(RUN_TOML)).expect("run.toml");
-    // The unknown facts' table is the file's last: a line added at its end joins it.
-    for (case, edited) in [
-        (
-            "a fact both known and unknown",
-            format!("{original}kernel = \"no kernel\"\n"),
-        ),
-        (
-            "a fact missing",
-            original.replace("revision = \"no revision\"\n", ""),
-        ),
-        ("another fact too", format!("{original}uptime = \"1 h\"\n")),
-    ] {
-        assert_ne!(edited, original, "{case}");
-        fs::write(dir.path().join(RUN_TOML), edited).expect("written");
-        let refused = dir.recorded();
-        assert!(
-            matches!(&refused, Err(e @ OutputError::Provenance(_)) if e.kind() == "output-record-invalid"),
-            "{case}: {refused:?}"
-        );
-    }
+    let edited = edit(&original);
+    assert_ne!(edited, original);
+    fs::write(dir.path().join(RUN_TOML), edited).expect("written");
+    let refused = dir.recorded();
+    assert!(
+        matches!(&refused, Err(e @ OutputError::Provenance(_)) if e.kind() == "output-record-invalid"),
+        "{refused:?}"
+    );
 }
 
 #[test]

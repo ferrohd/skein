@@ -7,6 +7,7 @@
 use std::future;
 use std::path::Path;
 
+use rstest::rstest;
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 use skein_sim_model::link::CUT_SNR;
@@ -115,40 +116,39 @@ impl<'a, P: PortSet, T, S> Drive<'a, P, T, S> {
     }
 }
 
+#[rstest]
+#[case::no_stop(None, RunEnding::Elapsed, MINUTE)]
+#[case::a_stop_after_5_s(
+    Some(Duration::from_secs(5)),
+    RunEnding::Stopped {
+        after: Duration::from_secs(5),
+    },
+    Duration::from_secs(5)
+)]
+#[case::a_stop_at_once(
+    Some(Duration::ZERO),
+    RunEnding::Stopped {
+        after: Duration::ZERO,
+    },
+    Duration::ZERO
+)]
 #[tokio::test(start_paused = true)]
-async fn the_hold_lasts_the_duration_unless_told_to_stop_and_a_stop_before_it_ends_it_at_once() {
-    for (stop_after, ending, lasted) in [
-        (None, RunEnding::Elapsed, MINUTE),
-        (
-            Some(Duration::from_secs(5)),
-            RunEnding::Stopped {
-                after: Duration::from_secs(5),
-            },
-            Duration::from_secs(5),
-        ),
-        (
-            Some(Duration::ZERO),
-            RunEnding::Stopped {
-                after: Duration::ZERO,
-            },
-            Duration::ZERO,
-        ),
-    ] {
-        let (_alarm, mut medium) = MediumWatch::new();
-        let start = Instant::now();
-        let stop = async move {
-            match stop_after {
-                Some(after) => tokio::time::sleep(after).await,
-                None => future::pending().await,
-            }
-        };
-        let held = hold(start, MINUTE, stop, &mut medium, future::pending()).await;
-        assert!(
-            matches!(held, Held::Ended(e) if e == ending),
-            "stop after {stop_after:?}: {held:?}"
-        );
-        assert_eq!(start.elapsed(), lasted, "stop after {stop_after:?}");
-    }
+async fn the_hold_lasts_the_duration_unless_told_to_stop_and_a_stop_before_it_ends_it_at_once(
+    #[case] stop_after: Option<Duration>,
+    #[case] ending: RunEnding,
+    #[case] lasted: Duration,
+) {
+    let (_alarm, mut medium) = MediumWatch::new();
+    let start = Instant::now();
+    let stop = async move {
+        match stop_after {
+            Some(after) => tokio::time::sleep(after).await,
+            None => future::pending().await,
+        }
+    };
+    let held = hold(start, MINUTE, stop, &mut medium, future::pending()).await;
+    assert!(matches!(held, Held::Ended(e) if e == ending), "{held:?}");
+    assert_eq!(start.elapsed(), lasted);
 }
 
 #[tokio::test(start_paused = true)]
@@ -323,24 +323,31 @@ async fn a_recorder_slow_to_start_does_not_lengthen_the_hold() {
     assert_eq!(stopped.0, start + MINUTE, "{calls:?}");
 }
 
-#[test]
-fn a_recorder_that_fails_to_stop_is_reported_before_an_event_log_that_fails_to_close() {
-    let recorder = || Err(PlayError::Links(PortError::NoReply));
-    let log = || {
-        Err(EventLogError::Rows(CsvError::Io {
-            path: "events.csv".into(),
-            source: std::io::Error::other("full"),
-        }))
-    };
-    for (case, stopped, closed, expected) in [
-        ("both fine", Ok(()), Ok(()), None),
-        ("the recorder", recorder(), Ok(()), Some("links-failed")),
-        ("the log", Ok(()), log(), Some("event-log-failed")),
-        ("both", recorder(), log(), Some("links-failed")),
-    ] {
-        let reported = stopped_and_closed(stopped, closed).err();
-        assert_eq!(reported.as_ref().map(PlayError::kind), expected, "{case}");
-    }
+/// A recorder's failure to stop.
+fn recorder_failure() -> Result<(), PlayError> {
+    Err(PlayError::Links(PortError::NoReply))
+}
+
+/// An event log's failure to close.
+fn log_failure() -> Result<(), EventLogError> {
+    Err(EventLogError::Rows(CsvError::Io {
+        path: "events.csv".into(),
+        source: std::io::Error::other("full"),
+    }))
+}
+
+#[rstest]
+#[case::both_fine(Ok(()), Ok(()), None)]
+#[case::the_recorder(recorder_failure(), Ok(()), Some("links-failed"))]
+#[case::the_log(Ok(()), log_failure(), Some("event-log-failed"))]
+#[case::both(recorder_failure(), log_failure(), Some("links-failed"))]
+fn a_recorder_that_fails_to_stop_is_reported_before_an_event_log_that_fails_to_close(
+    #[case] stopped: Result<(), PlayError>,
+    #[case] closed: Result<(), EventLogError>,
+    #[case] expected: Option<&str>,
+) {
+    let reported = stopped_and_closed(stopped, closed).err();
+    assert_eq!(reported.as_ref().map(PlayError::kind), expected);
 }
 
 #[tokio::test(start_paused = true)]
@@ -503,27 +510,33 @@ async fn a_link_cut_at_t_0_is_cut_in_the_links_set_before_the_boot() {
     assert_eq!(sets, [Call::SetLinks(4)]);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_run_removes_its_testbed_however_the_hold_ends() {
-    let stopped = RunEnding::Stopped {
+#[rstest]
+#[case::elapsed(None, RunEnding::Elapsed)]
+#[case::stopped(
+    Some(()),
+    RunEnding::Stopped {
         after: Duration::ZERO,
-    };
-    for (stop, ending) in [(None, RunEnding::Elapsed), (Some(()), stopped)] {
-        let log = CallLog::default();
-        let stop = async move {
-            match stop {
-                Some(()) => {}
-                None => future::pending().await,
-            }
-        };
-        let ended = Drive::new(&plan(), &log)
-            .stop(stop)
-            .run()
-            .await
-            .expect("run");
-        assert_eq!(ended, ending);
-        assert_eq!(log.calls().last(), Some(&Call::StopMedium));
     }
+)]
+#[tokio::test(start_paused = true)]
+async fn a_run_removes_its_testbed_however_the_hold_ends(
+    #[case] stop: Option<()>,
+    #[case] ending: RunEnding,
+) {
+    let log = CallLog::default();
+    let stop = async move {
+        match stop {
+            Some(()) => {}
+            None => future::pending().await,
+        }
+    };
+    let ended = Drive::new(&plan(), &log)
+        .stop(stop)
+        .run()
+        .await
+        .expect("run");
+    assert_eq!(ended, ending);
+    assert_eq!(log.calls().last(), Some(&Call::StopMedium));
 }
 
 #[tokio::test(start_paused = true)]
@@ -584,23 +597,18 @@ async fn a_run_whose_node_cannot_boot_again_fails_and_removes_its_testbed() {
     assert_eq!(calls.last(), Some(&Call::StopMedium));
 }
 
+#[rstest]
+#[case::the_medium(Call::StartMedium(2))]
+#[case::the_eud_link(Call::AddEudLink(node_id(3)))]
+#[case::the_containers_files(Call::PrepareContainer(node_id(3)))]
+#[case::the_boot(Call::BootContainer(node_id(3)))]
 #[tokio::test(start_paused = true)]
-async fn a_testbed_that_cannot_be_built_is_not_held() {
-    for failing in [
-        Call::StartMedium(2),
-        Call::AddEudLink(node_id(3)),
-        Call::PrepareContainer(node_id(3)),
-        Call::BootContainer(node_id(3)),
-    ] {
-        let log = CallLog::with([Rule::fail(failing)]);
-        let start = Instant::now();
-        let result = Drive::new(&plan(), &log).run().await;
-        assert!(
-            matches!(result, Err(RunError::Setup(_))),
-            "{failing:?}: {result:?}"
-        );
-        assert_eq!(start.elapsed(), Duration::ZERO, "{failing:?}");
-    }
+async fn a_testbed_that_cannot_be_built_is_not_held(#[case] failing: Call) {
+    let log = CallLog::with([Rule::fail(failing)]);
+    let start = Instant::now();
+    let result = Drive::new(&plan(), &log).run().await;
+    assert!(matches!(result, Err(RunError::Setup(_))), "{result:?}");
+    assert_eq!(start.elapsed(), Duration::ZERO);
 }
 
 /// A port that warns as it acts, as an adapter warns of what it could not undo.

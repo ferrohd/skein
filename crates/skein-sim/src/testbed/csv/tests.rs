@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use proptest::prelude::*;
+use rstest::rstest;
 
 use super::*;
 
@@ -20,96 +21,74 @@ fn field<const D: usize>(value: impl Into<Fixed<D>>) -> String {
     line.trim_end().to_owned()
 }
 
-#[test]
-fn each_value_is_written_as_its_column_wrote_it_before_one_type_wrote_them_all() {
-    // The text each column's own type wrote for the value before #472, from 0 to the largest it
-    // held: `RunTime`, `Percent`, `Kilos` and `Hundreds`, as recorded from them at 858f48b.
-    for (case, text, before) in [
-        ("a time of 0", field::<6>(0_u64), "0.000000"),
-        ("a time of 1 µs", field::<6>(1_u64), "0.000001"),
-        ("a time under 1 s", field::<6>(999_999_u64), "0.999999"),
-        ("a time of 1 s", field::<6>(1_000_000_u64), "1.000000"),
-        ("a time", field::<6>(12_345_678_u64), "12.345678"),
-        (
-            "the latest time",
-            field::<6>(u64::MAX),
-            "18446744073709.551615",
-        ),
-        ("a share of 0", field::<4>(0_u64), "0.0000"),
-        ("a share of 1 µs", field::<4>(1_u64), "0.0001"),
-        ("a share under 1 %", field::<4>(9_999_u64), "0.9999"),
-        ("a share of 1 %", field::<4>(10_000_u64), "1.0000"),
-        ("a share", field::<4>(2176_u64), "0.2176"),
-        (
-            "the largest share",
-            field::<4>(u64::MAX),
-            "1844674407370955.1615",
-        ),
-        ("a throughput of 0", field::<3>(0_u32), "0.000"),
-        ("a throughput of 1 kbit/s", field::<3>(1_u32), "0.001"),
-        ("a throughput under 1 Mb/s", field::<3>(999_u32), "0.999"),
-        ("a throughput of 1 Mb/s", field::<3>(1000_u32), "1.000"),
-        ("a throughput", field::<3>(61_616_u32), "61.616"),
-        (
-            "the largest throughput",
-            field::<3>(u32::MAX),
-            "4294967.295",
-        ),
-        ("a bitrate of 0", field::<1>(0_u32), "0.0"),
-        ("a bitrate under 1 Mb/s", field::<1>(9_u32), "0.9"),
-        ("a bitrate of 1 Mb/s", field::<1>(10_u32), "1.0"),
-        ("a bitrate", field::<1>(1440_u32), "144.0"),
-        ("the largest bitrate", field::<1>(u32::MAX), "429496729.5"),
-    ] {
-        assert_eq!(text, before, "{case}");
-    }
+#[rstest]
+// The text each column's own type wrote for the value before #472, from 0 to the largest it held:
+// `RunTime`, `Percent`, `Kilos` and `Hundreds`, as recorded from them at 858f48b.
+#[case::a_time_of_0(field::<6>(0_u64), "0.000000")]
+#[case::a_time_of_1_us(field::<6>(1_u64), "0.000001")]
+#[case::a_time_under_1_s(field::<6>(999_999_u64), "0.999999")]
+#[case::a_time_of_1_s(field::<6>(1_000_000_u64), "1.000000")]
+#[case::a_time(field::<6>(12_345_678_u64), "12.345678")]
+#[case::the_latest_time(field::<6>(u64::MAX), "18446744073709.551615")]
+#[case::a_share_of_0(field::<4>(0_u64), "0.0000")]
+#[case::a_share_of_1_us(field::<4>(1_u64), "0.0001")]
+#[case::a_share_under_1_percent(field::<4>(9_999_u64), "0.9999")]
+#[case::a_share_of_1_percent(field::<4>(10_000_u64), "1.0000")]
+#[case::a_share(field::<4>(2176_u64), "0.2176")]
+#[case::the_largest_share(field::<4>(u64::MAX), "1844674407370955.1615")]
+#[case::a_throughput_of_0(field::<3>(0_u32), "0.000")]
+#[case::a_throughput_of_1_kbit_s(field::<3>(1_u32), "0.001")]
+#[case::a_throughput_under_1_mb_s(field::<3>(999_u32), "0.999")]
+#[case::a_throughput_of_1_mb_s(field::<3>(1000_u32), "1.000")]
+#[case::a_throughput(field::<3>(61_616_u32), "61.616")]
+#[case::the_largest_throughput(field::<3>(u32::MAX), "4294967.295")]
+#[case::a_bitrate_of_0(field::<1>(0_u32), "0.0")]
+#[case::a_bitrate_under_1_mb_s(field::<1>(9_u32), "0.9")]
+#[case::a_bitrate_of_1_mb_s(field::<1>(10_u32), "1.0")]
+#[case::a_bitrate(field::<1>(1440_u32), "144.0")]
+#[case::the_largest_bitrate(field::<1>(u32::MAX), "429496729.5")]
+fn each_value_is_written_as_its_column_wrote_it_before_one_type_wrote_them_all(
+    #[case] text: String,
+    #[case] before: &str,
+) {
+    assert_eq!(text, before);
 }
 
-#[test]
-fn a_time_is_written_to_the_microsecond_below_it_and_read_back_as_that() {
-    for (case, time, text, read) in [
-        (
-            "a nanosecond",
-            Duration::from_nanos(1),
-            "0.000000",
-            Duration::ZERO,
-        ),
-        (
-            "just under 2 µs",
-            Duration::from_nanos(1_999),
-            "0.000001",
-            Duration::from_micros(1),
-        ),
-        (
-            "a time to the µs",
-            Duration::from_micros(12_345_678),
-            "12.345678",
-            Duration::from_micros(12_345_678),
-        ),
-        // Before #472, 18446744073709551615.999999: no run lasts 584 942 years.
-        (
-            "beyond u64::MAX µs",
-            Duration::MAX,
-            "18446744073709.551615",
-            Duration::from_micros(u64::MAX),
-        ),
-    ] {
-        let written = RunTime::of(time);
-        assert_eq!(written.to_string(), text, "{case}");
-        assert_eq!(written.duration(), read, "{case}");
-    }
+#[rstest]
+#[case::a_nanosecond(Duration::from_nanos(1), "0.000000", Duration::ZERO)]
+#[case::just_under_2_us(Duration::from_nanos(1_999), "0.000001", Duration::from_micros(1))]
+#[case::a_time_to_the_us(
+    Duration::from_micros(12_345_678),
+    "12.345678",
+    Duration::from_micros(12_345_678)
+)]
+// Before #472, 18446744073709551615.999999: no run lasts 584 942 years.
+#[case::beyond_u64_max_us(
+    Duration::MAX,
+    "18446744073709.551615",
+    Duration::from_micros(u64::MAX)
+)]
+fn a_time_is_written_to_the_microsecond_below_it_and_read_back_as_that(
+    #[case] time: Duration,
+    #[case] text: &str,
+    #[case] read: Duration,
+) {
+    let written = RunTime::of(time);
+    assert_eq!(written.to_string(), text);
+    assert_eq!(written.duration(), read);
 }
 
-#[test]
-fn a_duration_in_whole_units_is_those_below_it_up_to_a_u64() {
-    for (case, duration, ms, us) in [
-        ("none", Duration::ZERO, 0, 0),
-        ("just under 2 µs", Duration::from_nanos(1_999), 0, 1),
-        ("just under 2 ms", Duration::from_micros(1_999), 1, 1_999),
-        ("beyond a u64", Duration::MAX, u64::MAX, u64::MAX),
-    ] {
-        assert_eq!((millis(duration), micros(duration)), (ms, us), "{case}");
-    }
+#[rstest]
+#[case::none(Duration::ZERO, 0, 0)]
+#[case::just_under_2_us(Duration::from_nanos(1_999), 0, 1)]
+#[case::just_under_2_ms(Duration::from_micros(1_999), 1, 1_999)]
+#[case::beyond_a_u64(Duration::MAX, u64::MAX, u64::MAX)]
+fn a_duration_in_whole_units_is_those_below_it_up_to_a_u64(
+    #[case] duration: Duration,
+    #[case] ms: u64,
+    #[case] us: u64,
+) {
+    assert_eq!((millis(duration), micros(duration)), (ms, us));
 }
 
 /// `text`, refused as a number of `D` decimals.
@@ -120,51 +99,88 @@ fn refused<const D: usize>(text: &str) -> Result<Fixed<D>, FixedError> {
     })
 }
 
-/// Every way a text is not a number of `D` decimals as the files write one, each refused.
-fn refusals<const D: usize>() {
-    let one = format!("1.{}", "0".repeat(D));
-    let largest = field::<D>(u64::MAX);
-    // u64::MAX, 18446744073709551615, ends in 5: one unit more.
-    let beyond = format!("{}6", largest.strip_suffix('5').expect("a 5"));
-    for (case, text) in [
-        ("a plus sign", format!("+{one}")),
-        ("a minus sign", format!("-{one}")),
-        ("an exponent", format!("{one}e0")),
-        ("an exponent alone", format!("1e{D}")),
-        ("a decimal too many", format!("{one}0")),
-        (
-            "a decimal too few",
-            one.strip_suffix('0').expect("a 0").to_owned(),
-        ),
-        ("no point", one.replace('.', "")),
-        ("a comma", one.replace('.', ",")),
-        ("a second point", format!("{one}.0")),
-        ("no whole part", one.replace("1.", ".")),
-        ("a space before", format!(" {one}")),
-        ("a space after", format!("{one} ")),
-        ("a digit of another script", one.replace('1', "١")),
-        ("infinity", "inf".to_owned()),
-        ("not a number", "NaN".to_owned()),
-        ("nothing", String::new()),
-        ("a unit beyond a u64", beyond),
-        (
-            "a whole part beyond a u64",
-            format!("18446744073709551616.{}", "0".repeat(D)),
-        ),
-    ] {
-        assert_eq!(text.parse::<Fixed<D>>(), refused::<D>(&text), "{D}: {case}");
+/// What the texts of a number of some decimals are made from.
+struct Texts {
+    /// The number of decimals.
+    decimals: usize,
+    /// 1, with that many decimals.
+    one: String,
+    /// The largest value, one unit more.
+    beyond: String,
+}
+
+impl Texts {
+    /// The texts of a number of `D` decimals.
+    fn of<const D: usize>() -> Self {
+        let one = format!("1.{}", "0".repeat(D));
+        let largest = field::<D>(u64::MAX);
+        // u64::MAX, 18446744073709551615, ends in 5: one unit more.
+        let beyond = format!("{}6", largest.strip_suffix('5').expect("a 5"));
+        Self {
+            decimals: D,
+            one,
+            beyond,
+        }
     }
+}
+
+/// That the text `text` makes of [`Texts::of`] `D` is refused as a number of `D` decimals.
+fn refused_with<const D: usize>(text: fn(&Texts) -> String) {
+    let text = text(&Texts::of::<D>());
+    assert_eq!(text.parse::<Fixed<D>>(), refused::<D>(&text), "{D}");
+}
+
+#[rstest]
+#[case::a_plus_sign(|Texts { one, .. }: &Texts| format!("+{one}"))]
+#[case::a_minus_sign(|Texts { one, .. }: &Texts| format!("-{one}"))]
+#[case::an_exponent(|Texts { one, .. }: &Texts| format!("{one}e0"))]
+#[case::an_exponent_alone(|Texts { decimals, .. }: &Texts| format!("1e{decimals}"))]
+#[case::a_decimal_too_many(|Texts { one, .. }: &Texts| format!("{one}0"))]
+#[case::a_decimal_too_few(
+    |Texts { one, .. }: &Texts| one.strip_suffix('0').expect("a 0").to_owned()
+)]
+#[case::no_point(|Texts { one, .. }: &Texts| one.replace('.', ""))]
+#[case::a_comma(|Texts { one, .. }: &Texts| one.replace('.', ","))]
+#[case::a_second_point(|Texts { one, .. }: &Texts| format!("{one}.0"))]
+#[case::no_whole_part(|Texts { one, .. }: &Texts| one.replace("1.", "."))]
+#[case::a_space_before(|Texts { one, .. }: &Texts| format!(" {one}"))]
+#[case::a_space_after(|Texts { one, .. }: &Texts| format!("{one} "))]
+#[case::a_digit_of_another_script(|Texts { one, .. }: &Texts| one.replace('1', "١"))]
+#[case::infinity(|_: &Texts| "inf".to_owned())]
+#[case::not_a_number(|_: &Texts| "NaN".to_owned())]
+#[case::nothing(|_: &Texts| String::new())]
+#[case::a_unit_beyond_a_u64(|Texts { beyond, .. }: &Texts| beyond.clone())]
+#[case::a_whole_part_beyond_a_u64(
+    |Texts { decimals, .. }: &Texts| format!("18446744073709551616.{}", "0".repeat(*decimals))
+)]
+fn a_text_that_is_not_digits_a_point_and_its_decimals_is_refused_with_any_decimals(
+    #[case] text: fn(&Texts) -> String,
+) {
+    refused_with::<1>(text);
+    refused_with::<3>(text);
+    refused_with::<4>(text);
+    refused_with::<6>(text);
+}
+
+/// That 1 and the largest value of `D` decimals are read as they are written.
+fn read_back<const D: usize>() {
+    let Texts { one, .. } = Texts::of::<D>();
     let ten_to_d: u64 = one.replace('.', "").parse().expect("10 to the D");
     assert_eq!(one.parse(), Ok(Fixed::<D>::from(ten_to_d)), "{D}");
+    let largest = field::<D>(u64::MAX);
     assert_eq!(largest.parse(), Ok(Fixed::<D>::from(u64::MAX)), "{D}");
 }
 
 #[test]
-fn a_text_that_is_not_digits_a_point_and_its_decimals_is_refused_with_any_decimals() {
-    refusals::<1>();
-    refusals::<3>();
-    refusals::<4>();
-    refusals::<6>();
+fn one_and_the_largest_value_are_read_with_any_decimals() {
+    read_back::<1>();
+    read_back::<3>();
+    read_back::<4>();
+    read_back::<6>();
+}
+
+#[test]
+fn a_refused_text_says_how_many_decimals_a_number_has() {
     assert_eq!(
         "1.000".parse::<Fixed<4>>().map_err(|e| e.to_string()),
         Err("not a number with 4 decimals: \"1.000\"".to_owned())
@@ -333,45 +349,43 @@ fn the_columns_are_the_fields_names_after_their_renames() {
     assert_eq!(columns::<Renamed>(), Ok(&["T_S", "who"][..]));
 }
 
+/// A record with a flattened field.
+#[derive(Deserialize)]
+#[expect(dead_code, reason = "only its shape is read")]
+struct Flattened {
+    t_s: u8,
+    #[serde(flatten)]
+    rest: Ordered,
+}
+
+/// A record of unnamed fields.
+#[derive(Deserialize)]
+#[expect(dead_code, reason = "only its shape is read")]
+struct Unnamed(u8, u8);
+
+/// A record that is an enum.
+#[derive(Deserialize)]
+#[expect(dead_code, reason = "only its shape is read")]
+enum Kinds {
+    One { first: u8 },
+    Other { second: u8 },
+}
+
+#[rstest]
+#[case::a_flattened_field(columns::<Flattened>(), type_name::<Flattened>())]
+#[case::unnamed_fields(columns::<Unnamed>(), type_name::<Unnamed>())]
+#[case::an_enum(columns::<Kinds>(), type_name::<Kinds>())]
+#[case::a_map(columns::<BTreeMap<String, u8>>(), type_name::<BTreeMap<String, u8>>())]
+#[case::a_number(columns::<u8>(), "u8")]
+fn a_record_that_is_not_a_struct_of_named_fields_names_no_columns(
+    #[case] refused: Result<&[&str], NotAStruct>,
+    #[case] record: &'static str,
+) {
+    assert_eq!(refused, Err(NotAStruct(record)));
+}
+
 #[test]
-fn a_record_that_is_not_a_struct_of_named_fields_names_no_columns() {
-    #[derive(Deserialize)]
-    #[expect(dead_code, reason = "only its shape is read")]
-    struct Flattened {
-        t_s: u8,
-        #[serde(flatten)]
-        rest: Ordered,
-    }
-    #[derive(Deserialize)]
-    #[expect(dead_code, reason = "only its shape is read")]
-    struct Unnamed(u8, u8);
-    #[derive(Deserialize)]
-    #[expect(dead_code, reason = "only its shape is read")]
-    enum Kinds {
-        One { first: u8 },
-        Other { second: u8 },
-    }
-    for (case, refused, record) in [
-        (
-            "a flattened field",
-            columns::<Flattened>(),
-            type_name::<Flattened>(),
-        ),
-        (
-            "unnamed fields",
-            columns::<Unnamed>(),
-            type_name::<Unnamed>(),
-        ),
-        ("an enum", columns::<Kinds>(), type_name::<Kinds>()),
-        (
-            "a map",
-            columns::<BTreeMap<String, u8>>(),
-            type_name::<BTreeMap<String, u8>>(),
-        ),
-        ("a number", columns::<u8>(), "u8"),
-    ] {
-        assert_eq!(refused, Err(NotAStruct(record)), "{case}");
-    }
+fn a_record_that_names_no_columns_is_named_in_its_refusal() {
     assert_eq!(
         columns::<u8>().map_err(|e| e.to_string()),
         Err("u8 is not a struct of named fields: it names no columns".to_owned())

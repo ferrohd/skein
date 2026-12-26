@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use rstest::rstest;
 use skein_common::testing::ms;
 use skein_sim_model::plot::{Envelope, EventMark, Share};
 use skein_sim_model::scenario::EventKind;
@@ -240,20 +241,20 @@ fn a_series_of_infinite_samples_alone_is_drawn_on_a_unit_axis() {
     );
 }
 
-#[test]
-fn an_axis_holds_its_values_with_a_margin_of_their_spread() {
-    for (values, expected) in [
-        (vec![1.0, 3.0], 0.9..3.1),
-        (vec![3.0, 1.0, 2.0], 0.9..3.1),
-        (vec![2.0], 1.0..3.0),
-        (vec![50.0], 45.0..55.0),
-        (vec![], 0.0..1.0),
-        (vec![f64::INFINITY, 5.0, f64::NAN], 4.0..6.0),
-    ] {
-        let axis = range(values.iter().copied());
-        assert!(
-            (axis.start - expected.start).abs() < 1e-12 && (axis.end - expected.end).abs() < 1e-12,
-            "{values:?}: {axis:?}, not {expected:?}"
-        );
-    }
+#[rstest]
+#[case::two_values(vec![1.0, 3.0], 0.9..3.1)]
+#[case::values_out_of_order(vec![3.0, 1.0, 2.0], 0.9..3.1)]
+#[case::one_value(vec![2.0], 1.0..3.0)]
+#[case::a_larger_value(vec![50.0], 45.0..55.0)]
+#[case::no_values(vec![], 0.0..1.0)]
+#[case::one_finite_value_among_others(vec![f64::INFINITY, 5.0, f64::NAN], 4.0..6.0)]
+fn an_axis_holds_its_values_with_a_margin_of_their_spread(
+    #[case] values: Vec<f64>,
+    #[case] expected: Range<f64>,
+) {
+    let axis = range(values.iter().copied());
+    assert!(
+        (axis.start - expected.start).abs() < 1e-12 && (axis.end - expected.end).abs() < 1e-12,
+        "{axis:?}, not {expected:?}"
+    );
 }

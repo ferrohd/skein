@@ -253,6 +253,7 @@ impl Socket {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
     use skein_common::testing::node_id;
     use skein_sim_model::scenario::EudLink;
 
@@ -274,38 +275,28 @@ mod tests {
         (returned, ended.within_a_minute().await)
     }
 
+    #[rstest]
+    // Each fails on its first request: `add_ip` before the address is added, `detach` before a link
+    // leaves its master, `clear` before a link is removed.
+    #[case::add_ip(async |socket: Socket, end, ip| socket.add_ip(end, ip).await)]
+    #[case::set_state(async |socket: Socket, end, _| socket.set_state(end).await)]
+    #[case::detach(async |socket: Socket, _, _| socket.detach().await)]
+    #[case::clear(async |socket: Socket, end, _| socket.clear(Some(end)).await)]
     #[tokio::test(start_paused = true)]
-    async fn a_request_that_fails_early_aborts_the_connection_of_its_socket() {
+    async fn a_request_that_fails_early_aborts_the_connection_of_its_socket(
+        #[case] request: impl AsyncFnOnce(Socket, VethEnd, Ipv4Addr) -> Result<(), PortError>,
+    ) {
         let end = EudVeth::new(node_id(1), EudLink::Attached).eud_end();
         let ip = end.ip().expect("the EUD's end has an address");
-        // Each fails on its first request: `add_ip` before the address is added, `detach` before
-        // a link leaves its master, `clear` before a link is removed.
-        for (case, (returned, aborted)) in [
-            (
-                "add_ip",
-                on_failing_socket(async |socket| socket.add_ip(end, ip).await).await,
+        let (returned, aborted) =
+            on_failing_socket(async |socket| request(socket, end, ip).await).await;
+        assert!(
+            matches!(
+                returned,
+                Err(PortError::Rtnetlink(rtnetlink::Error::RequestFailed))
             ),
-            (
-                "set_state",
-                on_failing_socket(async |socket| socket.set_state(end).await).await,
-            ),
-            (
-                "detach",
-                on_failing_socket(async |socket| socket.detach().await).await,
-            ),
-            (
-                "clear",
-                on_failing_socket(async |socket| socket.clear(Some(end)).await).await,
-            ),
-        ] {
-            assert!(
-                matches!(
-                    returned,
-                    Err(PortError::Rtnetlink(rtnetlink::Error::RequestFailed))
-                ),
-                "{case}: {returned:?}"
-            );
-            assert!(aborted, "{case}: the connection's task is aborted");
-        }
+            "{returned:?}"
+        );
+        assert!(aborted, "the connection's task is aborted");
     }
 }

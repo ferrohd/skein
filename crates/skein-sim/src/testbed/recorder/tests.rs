@@ -8,6 +8,7 @@ use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
+use rstest::rstest;
 use serde::Deserialize;
 use skein_common::testing::node_id;
 use skein_sim_model::testing::flow_name;
@@ -554,74 +555,88 @@ fn shared<W>() -> [(RecorderError<W>, &'static str); 3] {
     ]
 }
 
-/// Asserts each of `own`, and each failure every recorder shares, has its label, and the run's
-/// `run`.
+/// Asserts each of `failures` has its label, and the run's `run`.
 #[track_caller]
-fn assert_labels<W: WorkError>(own: impl IntoIterator<Item = (W, &'static str)>, run: &'static str)
-where
+fn assert_labels<W: WorkError>(
+    failures: impl IntoIterator<Item = (RecorderError<W>, &'static str)>,
+    run: &str,
+) where
     PlayError: From<RecorderError<W>>,
 {
-    let own = own
-        .into_iter()
-        .map(|(failed, kind)| (RecorderError::Work(failed), kind));
-    for (failed, kind) in own.chain(shared()) {
+    for (failed, kind) in failures {
         let case = format!("{failed:?}");
         assert_eq!(failed.kind(), kind, "{case}");
         assert_eq!(PlayError::from(failed).kind(), run, "{case}");
     }
 }
 
-#[test]
-fn a_recorders_failure_has_its_own_label_and_the_run_names_the_recorder() {
-    let down = || io::Error::other("down");
-    assert_labels(
-        [
-            (TrafficError::Socket(PortError::NoReply), "no-reply"),
-            (
-                TrafficError::Receive {
-                    flow: flow_name("probe"),
-                    source: down(),
-                },
-                "flow-receive-failed",
-            ),
-            (
-                TrafficError::Accept {
-                    flow: flow_name("bulk"),
-                    source: down(),
-                },
-                "flow-accept-failed",
-            ),
-            (
-                TrafficError::Output(OutputError::NotEmpty(PathBuf::from("/var/lib/run"))),
-                "output-not-empty",
-            ),
-        ],
-        "traffic-failed",
-    );
-    assert_labels(
-        [(
-            MetricsError::Open {
-                node: node_id(4),
-                source: PortError::NoReply,
-            },
-            "no-reply",
-        )],
-        "metrics-failed",
-    );
-    assert_labels(
-        [
-            (
-                AirtimeError::Bind {
-                    path: PathBuf::from("/run/wmediumd/frames.sock"),
-                    source: down(),
-                },
-                "frames-bind",
-            ),
-            (AirtimeError::Receive(down()), "frames-receive"),
-            (AirtimeError::Shutdown(down()), "frames-shutdown"),
-        ],
-        "airtime-failed",
-    );
+/// An I/O error.
+fn down() -> io::Error {
+    io::Error::other("down")
+}
+
+#[rstest]
+#[case::a_traffic_socket(TrafficError::Socket(PortError::NoReply), "no-reply", "traffic-failed")]
+#[case::a_flows_receive(
+    TrafficError::Receive {
+        flow: flow_name("probe"),
+        source: down(),
+    },
+    "flow-receive-failed",
+    "traffic-failed"
+)]
+#[case::a_flows_accept(
+    TrafficError::Accept {
+        flow: flow_name("bulk"),
+        source: down(),
+    },
+    "flow-accept-failed",
+    "traffic-failed"
+)]
+#[case::the_traffics_output(
+    TrafficError::Output(OutputError::NotEmpty(PathBuf::from("/var/lib/run"))),
+    "output-not-empty",
+    "traffic-failed"
+)]
+#[case::a_metrics_socket(
+    MetricsError::Open {
+        node: node_id(4),
+        source: PortError::NoReply,
+    },
+    "no-reply",
+    "metrics-failed"
+)]
+#[case::the_frames_bind(
+    AirtimeError::Bind {
+        path: PathBuf::from("/run/wmediumd/frames.sock"),
+        source: down(),
+    },
+    "frames-bind",
+    "airtime-failed"
+)]
+#[case::a_frames_receive(AirtimeError::Receive(down()), "frames-receive", "airtime-failed")]
+#[case::the_frames_shutdown(AirtimeError::Shutdown(down()), "frames-shutdown", "airtime-failed")]
+fn a_recorders_failure_has_its_own_label_and_the_run_names_the_recorder<W: WorkError>(
+    #[case] failed: W,
+    #[case] kind: &'static str,
+    #[case] run: &str,
+) where
+    PlayError: From<RecorderError<W>>,
+{
+    assert_labels([(RecorderError::Work(failed), kind)], run);
+}
+
+#[rstest]
+#[case::traffic(shared::<TrafficError>(), "traffic-failed")]
+#[case::metrics(shared::<MetricsError>(), "metrics-failed")]
+#[case::airtime(shared::<AirtimeError>(), "airtime-failed")]
+fn a_failure_every_recorder_shares_has_its_label_and_the_run_names_the_recorder<W: WorkError>(
+    #[case] failures: [(RecorderError<W>, &'static str); 3],
+    #[case] run: &str,
+) where
+    PlayError: From<RecorderError<W>>,
+{
+    assert_labels(failures, run);
 }
 
 /// A problem of the tests: its kind, and its number in the test.
@@ -664,25 +679,21 @@ fn problems_are_counted_by_kind_and_logged_with_the_last_of_each_every_so_many_t
     assert_eq!((log.as_str(), problems.counts()), ("", vec![("c", 1)]));
 }
 
-#[test]
-fn the_problems_left_are_logged_when_the_counts_go() {
-    for (what, problems, expected) in [
-        ("none", vec![], None),
-        (
-            "one",
-            vec![Problem("a", 1)],
-            Some("test problems kind=a count=1 error=problem 1"),
-        ),
-    ] {
-        let log = fakes::logged(|| {
-            let mut counts = ByKind::new(60);
-            counts.extend(problems);
-            drop(counts);
-        });
-        match expected {
-            None => assert_eq!(log, "", "{what}"),
-            Some(line) => assert!(log.contains(line), "{what}: {line:?} in {log}"),
-        }
+#[rstest]
+#[case::none(vec![], None)]
+#[case::one(vec![Problem("a", 1)], Some("test problems kind=a count=1 error=problem 1"))]
+fn the_problems_left_are_logged_when_the_counts_go(
+    #[case] problems: Vec<Problem>,
+    #[case] expected: Option<&str>,
+) {
+    let log = fakes::logged(|| {
+        let mut counts = ByKind::new(60);
+        counts.extend(problems);
+        drop(counts);
+    });
+    match expected {
+        None => assert_eq!(log, ""),
+        Some(line) => assert!(log.contains(line), "{line:?} in {log}"),
     }
 }
 

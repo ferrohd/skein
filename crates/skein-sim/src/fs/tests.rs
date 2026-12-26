@@ -6,6 +6,7 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 
+use rstest::rstest;
 use tempfile::TempDir;
 
 use super::*;
@@ -18,8 +19,16 @@ fn read(path: &Path) -> Vec<u8> {
     fs::read(path).expect("readable")
 }
 
-#[test]
-fn a_directory_is_refused_if_it_holds_anything_or_cannot_be_read_and_a_missing_one_is_empty() {
+#[rstest]
+// `None`: not empty; else the error's kind.
+#[case::missing("missing", Ok(()))]
+#[case::empty("empty", Ok(()))]
+#[case::holding_a_directory("full", Err(None))]
+#[case::a_file("file", Err(Some(io::ErrorKind::NotADirectory)))]
+fn a_directory_is_refused_if_it_holds_anything_or_cannot_be_read_and_a_missing_one_is_empty(
+    #[case] name: &str,
+    #[case] expected: Result<(), Option<io::ErrorKind>>,
+) {
     let dir = tempdir();
     let (empty, full, file) = (
         dir.path().join("empty"),
@@ -29,19 +38,11 @@ fn a_directory_is_refused_if_it_holds_anything_or_cannot_be_read_and_a_missing_o
     fs::create_dir(&empty).expect("an empty directory");
     fs::create_dir_all(full.join("inside")).expect("a directory with one inside");
     fs::write(&file, "").expect("a file");
-    // `None`: not empty; else the error's kind.
-    for (case, path, expected) in [
-        ("missing", dir.path().join("missing"), Ok(())),
-        ("empty", empty, Ok(())),
-        ("holding a directory", full, Err(None)),
-        ("a file", file, Err(Some(io::ErrorKind::NotADirectory))),
-    ] {
-        let refused = refuse_non_empty(&path).map_err(|refused| match refused {
-            Refused::NotEmpty => None,
-            Refused::Unreadable(e) => Some(e.kind()),
-        });
-        assert_eq!(refused, expected, "{case}");
-    }
+    let refused = refuse_non_empty(&dir.path().join(name)).map_err(|refused| match refused {
+        Refused::NotEmpty => None,
+        Refused::Unreadable(e) => Some(e.kind()),
+    });
+    assert_eq!(refused, expected);
 }
 
 #[test]
@@ -58,31 +59,36 @@ fn a_new_file_holds_its_bytes_and_is_never_made_over_one_that_is_there() {
 }
 
 #[test]
-fn a_file_gets_its_exact_mode_whatever_the_umask_or_its_mode_less_the_umask() {
+fn a_file_gets_its_exact_mode_whatever_the_umask() {
     let dir = tempdir();
     // Group and other may write: bits a umask usually clears, which only `Exactly` sets again.
     let exact = dir.path().join("exact");
     create_new_with(&exact, b"", FileMode::Exactly(0o666)).expect("made");
     assert_eq!(mode_of(&exact), 0o666);
-    for (name, bits) in [("umasked", 0o600), ("std", STD_MODE)] {
-        let path = dir.path().join(name);
-        create_new_with(&path, b"", FileMode::Umasked(bits)).expect("made");
-        assert_eq!(mode_of(&path) & !bits, 0, "{name}: no bit beyond {bits:o}");
-    }
 }
 
-#[test]
-fn a_replaced_file_holds_the_new_bytes_and_nothing_stays_staged() {
-    for durability in [Durability::Synced, Durability::Unsynced] {
-        let dir = tempdir();
-        let (path, staged) = (dir.path().join("file"), dir.path().join("file.new"));
-        replace(&path, &staged, b"first", durability, FileMode::STD).expect("made");
-        // A killed run's half-written file at the staged name is written over, not added to.
-        fs::write(&staged, "half of a longer text").expect("half written");
-        replace(&path, &staged, b"second", durability, FileMode::STD).expect("replaced");
-        assert_eq!(read(&path), b"second", "{durability:?}");
-        assert!(!staged.exists(), "{durability:?}: renamed into place");
-    }
+#[rstest]
+#[case::umasked(0o600)]
+#[case::std(STD_MODE)]
+fn a_file_gets_its_mode_less_the_umask(#[case] bits: u32) {
+    let dir = tempdir();
+    let path = dir.path().join("file");
+    create_new_with(&path, b"", FileMode::Umasked(bits)).expect("made");
+    assert_eq!(mode_of(&path) & !bits, 0, "no bit beyond {bits:o}");
+}
+
+#[rstest]
+#[case::synced(Durability::Synced)]
+#[case::unsynced(Durability::Unsynced)]
+fn a_replaced_file_holds_the_new_bytes_and_nothing_stays_staged(#[case] durability: Durability) {
+    let dir = tempdir();
+    let (path, staged) = (dir.path().join("file"), dir.path().join("file.new"));
+    replace(&path, &staged, b"first", durability, FileMode::STD).expect("made");
+    // A killed run's half-written file at the staged name is written over, not added to.
+    fs::write(&staged, "half of a longer text").expect("half written");
+    replace(&path, &staged, b"second", durability, FileMode::STD).expect("replaced");
+    assert_eq!(read(&path), b"second");
+    assert!(!staged.exists(), "renamed into place");
 }
 
 #[test]

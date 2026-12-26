@@ -6,6 +6,7 @@
 
 use netlink_packet_core::DefaultNla;
 use proptest::prelude::*;
+use rstest::rstest;
 use skein_common::identity::MacAddress;
 use strum::VariantArray as _;
 use wl_nl80211::Nl80211Command;
@@ -105,19 +106,22 @@ fn a_centre_a_u32_of_khz_does_not_hold_is_left_out_as_an_unknown_width_is() {
     );
 }
 
-#[test]
-fn an_interface_on_a_frequency_a_u32_of_khz_does_not_hold_is_left_out_and_logged() {
-    for (frequency, center1) in [(4_294_968, 5670), (u32::MAX, u32::MAX)] {
-        let (read, log) = on(frequency, center1);
-        assert_eq!(read, [], "{frequency} MHz");
-        assert!(
-            log.contains(&format!(
-                "an interface on a frequency beyond u32 kHz is left out \
-                 interface=mesh5 index=5 mhz={frequency}"
-            )),
-            "{frequency} MHz: {log}"
-        );
-    }
+#[rstest]
+#[case::a_mhz_past_it(4_294_968, 5670)]
+#[case::the_largest_u32_with_its_centre_there(u32::MAX, u32::MAX)]
+fn an_interface_on_a_frequency_a_u32_of_khz_does_not_hold_is_left_out_and_logged(
+    #[case] frequency: u32,
+    #[case] center1: u32,
+) {
+    let (read, log) = on(frequency, center1);
+    assert_eq!(read, []);
+    assert!(
+        log.contains(&format!(
+            "an interface on a frequency beyond u32 kHz is left out \
+             interface=mesh5 index=5 mhz={frequency}"
+        )),
+        "{log}"
+    );
 }
 
 /// The width of a `mesh24` on 2412 MHz whose reply holds `width`, if any.
@@ -143,21 +147,14 @@ fn each_of_nl80211s_widths_is_read_into_its_own() {
     }
 }
 
-#[test]
-fn a_width_the_kernel_left_out_or_this_code_does_not_know_is_none() {
-    for (case, width) in [
-        ("left out", None),
-        (
-            "a number nl80211 does not have yet",
-            Some(Nl80211ChannelWidth::Other(14)),
-        ),
-        (
-            "MHz nl80211 has no width of",
-            Some(Nl80211ChannelWidth::Mhz(60)),
-        ),
-    ] {
-        assert_eq!(width_of(width), None, "{case}");
-    }
+#[rstest]
+#[case::left_out(None)]
+#[case::a_number_nl80211_does_not_have_yet(Some(Nl80211ChannelWidth::Other(14)))]
+#[case::mhz_nl80211_has_no_width_of(Some(Nl80211ChannelWidth::Mhz(60)))]
+fn a_width_the_kernel_left_out_or_this_code_does_not_know_is_none(
+    #[case] width: Option<Nl80211ChannelWidth>,
+) {
+    assert_eq!(width_of(width), None);
 }
 
 /// Node 1's station dump of its `mesh24` in the VM test `sim-events` (2026-12-22, kernel 7.3.9,
@@ -333,22 +330,22 @@ fn each_station_attribute_goes_to_its_own_field() {
     );
 }
 
+#[rstest]
+#[case::listen(0, Plink::Listen)]
+#[case::open_sent(1, Plink::OpenSent)]
+#[case::open_received(2, Plink::OpenReceived)]
+#[case::confirm_received(3, Plink::ConfirmReceived)]
+#[case::established(4, Plink::Established)]
+#[case::holding(5, Plink::Holding)]
+#[case::blocked(6, Plink::Blocked)]
+fn every_peer_link_state_of_the_kernels_enum_is_read(#[case] value: u8, #[case] expected: Plink) {
+    let info = vec![DefaultNla::new(NL80211_STA_INFO_PLINK_STATE, vec![value])];
+    let read = stations(&[entry(Some(ADDRESS), Some(info))]).expect("a station");
+    assert_eq!(read[0].plink, Some(expected));
+}
+
 #[test]
-fn every_peer_link_state_of_the_kernels_enum_is_read_and_none_past_it() {
-    let states = [
-        Plink::Listen,
-        Plink::OpenSent,
-        Plink::OpenReceived,
-        Plink::ConfirmReceived,
-        Plink::Established,
-        Plink::Holding,
-        Plink::Blocked,
-    ];
-    for (value, expected) in (0_u8..).zip(states) {
-        let info = vec![DefaultNla::new(NL80211_STA_INFO_PLINK_STATE, vec![value])];
-        let read = stations(&[entry(Some(ADDRESS), Some(info))]).expect("a station");
-        assert_eq!(read[0].plink, Some(expected), "{value}");
-    }
+fn a_peer_link_state_past_the_kernels_enum_is_refused() {
     let info = vec![DefaultNla::new(NL80211_STA_INFO_PLINK_STATE, vec![7])];
     let refused = stations(&[entry(Some(ADDRESS), Some(info))]).expect_err("refused");
     assert_eq!(refused.kind(), "attribute-value");
@@ -358,43 +355,33 @@ fn every_peer_link_state_of_the_kernels_enum_is_read_and_none_past_it() {
     );
 }
 
-#[test]
-fn a_station_entry_that_is_not_what_was_asked_is_refused() {
-    let short_signal = vec![DefaultNla::new(NL80211_STA_INFO_SIGNAL, vec![0xbc, 0])];
-    let garbled_rate = vec![DefaultNla::new(NL80211_STA_INFO_TX_BITRATE, vec![9, 0, 1])];
-    for (case, reply, kind) in [
-        (
-            "an interface entry",
-            Message::new(
-                7,
-                entry(Some(ADDRESS), Some(Vec::new())).attributes().to_vec(),
-            ),
-            "reply-command",
-        ),
-        (
-            "no address",
-            entry(None, Some(Vec::new())),
-            "attribute-missing",
-        ),
-        (
-            "no station information",
-            entry(Some(ADDRESS), None),
-            "attribute-missing",
-        ),
-        (
-            "a two-byte signal",
-            entry(Some(ADDRESS), Some(short_signal)),
-            "attribute-malformed",
-        ),
-        (
-            "a rate that is not attributes",
-            entry(Some(ADDRESS), Some(garbled_rate)),
-            "attribute-nested",
-        ),
-    ] {
-        let refused = stations(&[reply]).expect_err(case);
-        assert_eq!(refused.kind(), kind, "{case}: {refused:?}");
-    }
+#[rstest]
+#[case::an_interface_entry(
+    Message::new(7, entry(Some(ADDRESS), Some(Vec::new())).attributes().to_vec()),
+    "reply-command"
+)]
+#[case::no_address(entry(None, Some(Vec::new())), "attribute-missing")]
+#[case::no_station_information(entry(Some(ADDRESS), None), "attribute-missing")]
+#[case::a_two_byte_signal(
+    entry(
+        Some(ADDRESS),
+        Some(vec![DefaultNla::new(NL80211_STA_INFO_SIGNAL, vec![0xbc, 0])])
+    ),
+    "attribute-malformed"
+)]
+#[case::a_rate_that_is_not_attributes(
+    entry(
+        Some(ADDRESS),
+        Some(vec![DefaultNla::new(NL80211_STA_INFO_TX_BITRATE, vec![9, 0, 1])])
+    ),
+    "attribute-nested"
+)]
+fn a_station_entry_that_is_not_what_was_asked_is_refused(
+    #[case] reply: Message<Nl80211>,
+    #[case] kind: &str,
+) {
+    let refused = stations(&[reply]).expect_err("refused");
+    assert_eq!(refused.kind(), kind, "{refused:?}");
 }
 
 /// What every station read holds, whatever it was read from: the address it has, 6 bytes.

@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use rstest::rstest;
 use skein_common::testing::node_id;
 
 use super::*;
@@ -41,25 +42,26 @@ fn signals(
     })
 }
 
+#[rstest]
+#[case::its_own_among_others(vec![(41, "failed"), (42, "done"), (43, "failed")], Ok(()))]
+#[case::only_anothers(vec![(41, "done")], Err("no-job-result"))]
+#[case::none(vec![], Err("no-job-result"))]
 #[tokio::test]
-async fn a_job_ends_with_its_own_signal_whatever_the_others_say() {
-    for (ended, expected) in [
-        (vec![(41, "failed"), (42, "done"), (43, "failed")], Ok(())),
-        (vec![(41, "done")], Err("no-job-result")),
-        (vec![], Err("no-job-result")),
-    ] {
-        let dropped = Arc::new(AtomicBool::new(false));
-        let outcome = job_ended(
-            Job::Start,
-            Unit::Wmediumd,
-            &job_path(42),
-            signals(&ended, &dropped),
-            async || unreachable!("a job that is done needs no explanation"),
-        )
-        .await;
-        assert_eq!(outcome.map_err(|e| e.kind()), expected, "{ended:?}");
-        assert!(dropped.load(Ordering::SeqCst), "{ended:?}: signals dropped");
-    }
+async fn a_job_ends_with_its_own_signal_whatever_the_others_say(
+    #[case] ended: Vec<(u32, &str)>,
+    #[case] expected: Result<(), &str>,
+) {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let outcome = job_ended(
+        Job::Start,
+        Unit::Wmediumd,
+        &job_path(42),
+        signals(&ended, &dropped),
+        async || unreachable!("a job that is done needs no explanation"),
+    )
+    .await;
+    assert_eq!(outcome.map_err(|e| e.kind()), expected);
+    assert!(dropped.load(Ordering::SeqCst), "signals dropped");
 }
 
 /// `JobRemoved` signals as systemd sent them: (job ID, unit, result). Recorded on 2026-12-21 in a
@@ -84,46 +86,55 @@ const RECORDED: &[(u32, &str, &str)] = &[
     (666, "rec-slow.service", "done"),
 ];
 
-#[tokio::test]
-async fn each_job_of_a_recorded_transcript_ends_with_its_own_signal() {
-    let recorded: Vec<(u32, &str)> = RECORDED
+/// The jobs and results of [`RECORDED`].
+fn recorded() -> Vec<(u32, &'static str)> {
+    RECORDED
         .iter()
         .map(|&(id, _unit, result)| (id, result))
-        .collect();
-    // What each job did, as `systemctl` reported it during the recording: a start that
-    // timed out fails its job, and the start a stop replaced is cancelled.
-    for (job, expected) in [
-        (524, None),
-        (591, None),
-        (592, None),
-        (593, Some(JobResult::Failed)),
-        (594, Some(JobResult::Failed)),
-        (596, None),
-        (599, None),
-        (600, Some(JobResult::Canceled)),
-        (666, None),
-    ] {
-        let outcome = job_ended(
-            Job::Start,
-            Unit::Wmediumd,
-            &job_path(job),
-            signals(&recorded, &Arc::new(AtomicBool::new(false))),
-            async || None,
-        )
-        .await;
-        let ended = match outcome {
-            Ok(()) => None,
-            Err(SystemdError::Job { result, .. }) => Some(result),
-            Err(other) => panic!("job {job}: {other:?}"),
-        };
-        assert_eq!(ended, expected, "job {job}");
-    }
-    // A job whose signal is not among them, as when the bus closes first.
+        .collect()
+}
+
+#[rstest]
+// What each job did, as `systemctl` reported it during the recording: a start that timed out
+// fails its job, and the start a stop replaced is cancelled.
+#[case::the_start_of_rec_ok_1(524, None)]
+#[case::the_start_of_rec_ok_2(591, None)]
+#[case::the_start_of_rec_ok_3(592, None)]
+#[case::the_start_of_rec_fail(593, Some(JobResult::Failed))]
+#[case::the_start_of_rec_timeout(594, Some(JobResult::Failed))]
+#[case::the_stop_of_rec_ok_1(596, None)]
+#[case::the_stop_of_rec_ok_9_which_never_ran(599, None)]
+#[case::the_start_of_rec_slow(600, Some(JobResult::Canceled))]
+#[case::the_stop_of_rec_slow(666, None)]
+#[tokio::test]
+async fn each_job_of_a_recorded_transcript_ends_with_its_own_signal(
+    #[case] job: u32,
+    #[case] expected: Option<JobResult>,
+) {
+    let outcome = job_ended(
+        Job::Start,
+        Unit::Wmediumd,
+        &job_path(job),
+        signals(&recorded(), &Arc::new(AtomicBool::new(false))),
+        async || None,
+    )
+    .await;
+    let ended = match outcome {
+        Ok(()) => None,
+        Err(SystemdError::Job { result, .. }) => Some(result),
+        Err(other) => panic!("{other:?}"),
+    };
+    assert_eq!(ended, expected);
+}
+
+#[tokio::test]
+async fn a_job_whose_signal_is_not_in_a_recorded_transcript_has_no_result() {
+    // As when the bus closes first.
     let missing = job_ended(
         Job::Stop,
         Unit::Wmediumd,
         &job_path(595),
-        signals(&recorded, &Arc::new(AtomicBool::new(false))),
+        signals(&recorded(), &Arc::new(AtomicBool::new(false))),
         async || None,
     )
     .await;
@@ -190,15 +201,12 @@ async fn a_job_result_skein_sim_does_not_know_is_a_failure_that_says_what_system
     assert_eq!(source.as_deref(), Some("unknown job result \"hibernated\""));
 }
 
-#[test]
-fn units_are_named_as_systemd_names_them() {
-    for (unit, name) in [
-        (Unit::Wmediumd, "wmediumd.service"),
-        (Unit::Container(node_id(7)), "container@skein-7.service"),
-        (Unit::Container(node_id(254)), "container@skein-254.service"),
-    ] {
-        assert_eq!(unit.to_string(), name, "{unit:?}");
-    }
+#[rstest]
+#[case::wmediumd(Unit::Wmediumd, "wmediumd.service")]
+#[case::a_container(Unit::Container(node_id(7)), "container@skein-7.service")]
+#[case::the_last_container(Unit::Container(node_id(254)), "container@skein-254.service")]
+fn units_are_named_as_systemd_names_them(#[case] unit: Unit, #[case] name: &str) {
+    assert_eq!(unit.to_string(), name);
 }
 
 #[test]

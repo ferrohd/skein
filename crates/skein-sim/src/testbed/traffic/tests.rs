@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use rstest::rstest;
 use skein_common::identity::NodeId;
 use skein_common::testing::{node_id, secs};
 use skein_sim_model::testing::static_node;
@@ -453,37 +454,34 @@ async fn a_subscription_to_the_viewers_own_node_plays_as_the_video_placeholder()
     );
 }
 
-#[test]
-fn an_endpoint_reads_as_its_address_in_its_namespace() {
-    // One endpoint of each kind of namespace, its text from a match without a `_` arm: a new kind
-    // does not compile here until its text is pinned.
-    for endpoint in [Endpoint::eud(node_id(7)), Endpoint::node(node_id(7))] {
-        let text = match endpoint.netns() {
-            Netns::Eud(_) => "10.73.7.100 in skein-7-eud",
-            Netns::Node(_) => "10.73.7.1 in skein-7",
-        };
-        assert_eq!(endpoint.to_string(), text, "{endpoint:?}");
-    }
+#[rstest]
+// One endpoint of each kind of namespace, its text from a match without a `_` arm: a new kind does
+// not compile here until its text is pinned.
+#[case::an_euds(Endpoint::eud(node_id(7)))]
+#[case::a_nodes(Endpoint::node(node_id(7)))]
+fn an_endpoint_reads_as_its_address_in_its_namespace(#[case] endpoint: Endpoint) {
+    let text = match endpoint.netns() {
+        Netns::Eud(_) => "10.73.7.100 in skein-7-eud",
+        Netns::Node(_) => "10.73.7.1 in skein-7",
+    };
+    assert_eq!(endpoint.to_string(), text);
 }
 
-#[test]
-fn a_closed_connection_says_why_in_a_stable_word() {
-    // The words are `CloseReason`'s text forms, pinned with them.
-    for (kind, reason) in [
-        (io::ErrorKind::ConnectionReset, CloseReason::Reset),
-        (io::ErrorKind::ConnectionAborted, CloseReason::Aborted),
-        (io::ErrorKind::BrokenPipe, CloseReason::BrokenPipe),
-        (io::ErrorKind::TimedOut, CloseReason::TimedOut),
-        (io::ErrorKind::HostUnreachable, CloseReason::HostUnreachable),
-        (
-            io::ErrorKind::NetworkUnreachable,
-            CloseReason::NetworkUnreachable,
-        ),
-        (io::ErrorKind::WriteZero, CloseReason::ClosedByPeer),
-        (io::ErrorKind::Other, CloseReason::IoError),
-    ] {
-        assert_eq!(close_reason(&kind.into()), reason, "{kind:?}");
-    }
+#[rstest]
+// The words are `CloseReason`'s text forms, pinned with them.
+#[case::reset(io::ErrorKind::ConnectionReset, CloseReason::Reset)]
+#[case::aborted(io::ErrorKind::ConnectionAborted, CloseReason::Aborted)]
+#[case::broken_pipe(io::ErrorKind::BrokenPipe, CloseReason::BrokenPipe)]
+#[case::timed_out(io::ErrorKind::TimedOut, CloseReason::TimedOut)]
+#[case::host_unreachable(io::ErrorKind::HostUnreachable, CloseReason::HostUnreachable)]
+#[case::network_unreachable(io::ErrorKind::NetworkUnreachable, CloseReason::NetworkUnreachable)]
+#[case::closed_by_the_peer(io::ErrorKind::WriteZero, CloseReason::ClosedByPeer)]
+#[case::another_kind(io::ErrorKind::Other, CloseReason::IoError)]
+fn a_closed_connection_says_why_in_a_stable_word(
+    #[case] kind: io::ErrorKind,
+    #[case] reason: CloseReason,
+) {
+    assert_eq!(close_reason(&kind.into()), reason);
 }
 
 mod multicast;

@@ -640,21 +640,24 @@ mod tests {
 
     use netlink_packet_core::ErrorMessage;
     use nix::libc::{ENODEV, EPERM};
+    use rstest::rstest;
     use strum::VariantArray as _;
 
     use super::*;
 
+    #[rstest]
+    #[case::rung(MediumAlarm::ring)]
+    #[case::dropped(drop)]
     #[tokio::test]
-    async fn a_medium_that_stopped_stays_stopped_however_often_it_is_asked() {
-        let ring: fn(MediumAlarm) = MediumAlarm::ring;
-        for (how, end) in [("rung", ring), ("dropped", drop)] {
-            let (alarm, mut watch) = MediumWatch::new();
-            end(alarm);
-            for _ in 0..3 {
-                watch.stopped().await;
-            }
-            assert!(watch.0.is_cancelled(), "{how}: the watch stays stopped");
+    async fn a_medium_that_stopped_stays_stopped_however_often_it_is_asked(
+        #[case] end: fn(MediumAlarm),
+    ) {
+        let (alarm, mut watch) = MediumWatch::new();
+        end(alarm);
+        for _ in 0..3 {
+            watch.stopped().await;
         }
+        assert!(watch.0.is_cancelled(), "the watch stays stopped");
     }
 
     #[test]
@@ -675,36 +678,33 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_rtnetlink_error_is_the_kernels_errno_or_the_exchanges_failure_and_enodev_is_gone() {
-        // The kernel's NACK carries the negated errno as its code (netlink(7)).
-        let nack = |errno: i32| {
-            let mut message = ErrorMessage::default();
-            message.code = errno.checked_neg().and_then(NonZeroI32::new);
-            rtnetlink::Error::NetlinkError(message)
+    /// The kernel's NACK of `errno`, which it carries negated as its code (netlink(7)).
+    fn nack(errno: i32) -> rtnetlink::Error {
+        let mut message = ErrorMessage::default();
+        message.code = errno.checked_neg().and_then(NonZeroI32::new);
+        rtnetlink::Error::NetlinkError(message)
+    }
+
+    #[rstest]
+    #[case::enodev(nack(ENODEV), "refused", Some(ENODEV), true)]
+    #[case::eperm(nack(EPERM), "refused", Some(EPERM), false)]
+    #[case::a_failed_request(rtnetlink::Error::RequestFailed, "netlink", None, false)]
+    fn an_rtnetlink_error_is_the_kernels_errno_or_the_exchanges_failure_and_enodev_is_gone(
+        #[case] error: rtnetlink::Error,
+        #[case] kind: &str,
+        #[case] errno: Option<i32>,
+        #[case] is_gone: bool,
+    ) {
+        let error = refused(error);
+        let refusal = if let PortError::Refused(source) = &error {
+            Some(source)
+        } else {
+            None
         };
-        for (case, error, kind, errno, is_gone) in [
-            ("ENODEV", nack(ENODEV), "refused", Some(ENODEV), true),
-            ("EPERM", nack(EPERM), "refused", Some(EPERM), false),
-            (
-                "a failed request",
-                rtnetlink::Error::RequestFailed,
-                "netlink",
-                None,
-                false,
-            ),
-        ] {
-            let error = refused(error);
-            let refusal = if let PortError::Refused(source) = &error {
-                Some(source)
-            } else {
-                None
-            };
-            assert_eq!(error.kind(), kind, "{case}");
-            assert_eq!(refusal.and_then(io::Error::raw_os_error), errno, "{case}");
-            // As links.rs and metrics/netlink.rs ask: `Err(PortError::Refused(e)) if gone(&e)`.
-            assert_eq!(refusal.is_some_and(gone), is_gone, "{case}");
-        }
+        assert_eq!(error.kind(), kind);
+        assert_eq!(refusal.and_then(io::Error::raw_os_error), errno);
+        // As links.rs and metrics/netlink.rs ask: `Err(PortError::Refused(e)) if gone(&e)`.
+        assert_eq!(refusal.is_some_and(gone), is_gone);
     }
 
     #[test]

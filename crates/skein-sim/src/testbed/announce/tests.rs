@@ -4,6 +4,7 @@
 //! Tests of the EUDs' announcements: the frame byte by byte, each turn, and the announcer over a
 //! fake on a paused clock.
 
+use rstest::rstest;
 use skein_common::testing::node_id;
 use skein_sim_model::scenario::EudLink;
 
@@ -35,30 +36,32 @@ fn an_announcement_is_a_gratuitous_arp_reply_to_ethernets_broadcast_address() {
     assert_eq!(frame, expected);
 }
 
-#[test]
-fn an_eud_announces_itself_until_it_did_so_while_its_nodes_table_held_it() {
-    for (heard, held, expected) in [
-        (Heard::No, false, Turn::Unknown),
-        (Heard::No, true, Turn::Learnt),
-        (Heard::Yes, true, Turn::Heard),
-        (Heard::Yes, false, Turn::Unknown),
-    ] {
-        assert_eq!(Turn::of(heard, held), expected, "{heard:?}, held {held}");
-    }
+#[rstest]
+#[case::neither_heard_nor_held(Heard::No, false, Turn::Unknown)]
+#[case::held_but_not_heard(Heard::No, true, Turn::Learnt)]
+#[case::heard_and_held(Heard::Yes, true, Turn::Heard)]
+#[case::heard_but_no_longer_held(Heard::Yes, false, Turn::Unknown)]
+fn an_eud_announces_itself_until_it_did_so_while_its_nodes_table_held_it(
+    #[case] heard: Heard,
+    #[case] held: bool,
+    #[case] expected: Turn,
+) {
+    assert_eq!(Turn::of(heard, held), expected);
 }
 
-#[test]
-fn only_an_announcement_sent_after_the_table_held_it_makes_an_eud_heard() {
-    for (turn, sent, expected) in [
-        (Turn::Unknown, Some(Announced::Sent), Heard::No),
-        (Turn::Unknown, Some(Announced::Unplugged), Heard::No),
-        (Turn::Learnt, Some(Announced::Sent), Heard::Yes),
-        (Turn::Learnt, Some(Announced::Unplugged), Heard::No),
-        (Turn::Heard, None, Heard::Yes),
-    ] {
-        assert_eq!(turn.heard(sent), expected, "{turn:?}, {sent:?}");
-        assert_eq!(turn.announces(), sent.is_some(), "{turn:?}");
-    }
+#[rstest]
+#[case::unknown_and_sent(Turn::Unknown, Some(Announced::Sent), Heard::No)]
+#[case::unknown_and_unplugged(Turn::Unknown, Some(Announced::Unplugged), Heard::No)]
+#[case::learnt_and_sent(Turn::Learnt, Some(Announced::Sent), Heard::Yes)]
+#[case::learnt_and_unplugged(Turn::Learnt, Some(Announced::Unplugged), Heard::No)]
+#[case::heard_and_not_announced(Turn::Heard, None, Heard::Yes)]
+fn only_an_announcement_sent_after_the_table_held_it_makes_an_eud_heard(
+    #[case] turn: Turn,
+    #[case] sent: Option<Announced>,
+    #[case] expected: Heard,
+) {
+    assert_eq!(turn.heard(sent), expected);
+    assert_eq!(turn.announces(), sent.is_some());
 }
 
 /// A call to the fake, in the period it came in.

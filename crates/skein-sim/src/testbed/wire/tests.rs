@@ -9,6 +9,7 @@
 )]
 
 use proptest::prelude::*;
+use rstest::rstest;
 
 use super::*;
 use crate::testbed::airtime::testing::mutated;
@@ -63,49 +64,38 @@ fn frame(tags: &[u8], ethertype: u16, packet: &[u8]) -> Vec<u8> {
 /// A tag of VLAN 5 (IEEE 802.1Q).
 const TAG: [u8; 4] = [0x81, 0x00, 0, 5];
 
-#[test]
-fn an_ipv4_packets_udp_datagram_is_its_source_destination_and_payload() {
-    let padded = [&SA[..], &[0xee; 6]].concat();
-    for (case, packet, expected) in [
-        ("SA", SA.to_vec(), Some(sa_datagram())),
-        (
-            "with a word of options",
-            sa_with_options(),
-            Some(Datagram {
-                payload: 32..36,
-                ..sa_datagram()
-            }),
-        ),
-        ("a frame's padding after it", padded, Some(sa_datagram())),
-        (
-            "a UDP length shorter than the packet's",
-            sa_with(&[(25, 10)]),
-            Some(Datagram {
-                payload: 28..30,
-                ..sa_datagram()
-            }),
-        ),
-        ("IPv6", sa_with(&[(0, 0x65)]), None),
-        ("a header of 4 words", sa_with(&[(0, 0x44)]), None),
-        ("TCP", sa_with(&[(9, 6)]), None),
-        ("the first of its fragments", sa_with(&[(6, 0x60)]), None),
-        ("a later fragment", sa_with(&[(7, 1)]), None),
-        ("a total length past its bytes", sa_with(&[(3, 33)]), None),
-        (
-            "a total length within its header",
-            sa_with(&[(3, 19)]),
-            None,
-        ),
-        ("a UDP length of 0", sa_with(&[(25, 0)]), None),
-        (
-            "a UDP length short of its header",
-            sa_with(&[(25, 7)]),
-            None,
-        ),
-        ("a UDP length past the packet", sa_with(&[(25, 13)]), None),
-    ] {
-        assert_eq!(udp_datagram(&packet), expected, "{case}");
-    }
+#[rstest]
+#[case::sa(SA.to_vec(), Some(sa_datagram()))]
+#[case::with_a_word_of_options(
+    sa_with_options(),
+    Some(Datagram {
+        payload: 32..36,
+        ..sa_datagram()
+    })
+)]
+#[case::a_frames_padding_after_it([&SA[..], &[0xee; 6]].concat(), Some(sa_datagram()))]
+#[case::a_udp_length_shorter_than_the_packets(
+    sa_with(&[(25, 10)]),
+    Some(Datagram {
+        payload: 28..30,
+        ..sa_datagram()
+    })
+)]
+#[case::ipv6(sa_with(&[(0, 0x65)]), None)]
+#[case::a_header_of_4_words(sa_with(&[(0, 0x44)]), None)]
+#[case::tcp(sa_with(&[(9, 6)]), None)]
+#[case::the_first_of_its_fragments(sa_with(&[(6, 0x60)]), None)]
+#[case::a_later_fragment(sa_with(&[(7, 1)]), None)]
+#[case::a_total_length_past_its_bytes(sa_with(&[(3, 33)]), None)]
+#[case::a_total_length_within_its_header(sa_with(&[(3, 19)]), None)]
+#[case::a_udp_length_of_0(sa_with(&[(25, 0)]), None)]
+#[case::a_udp_length_short_of_its_header(sa_with(&[(25, 7)]), None)]
+#[case::a_udp_length_past_the_packet(sa_with(&[(25, 13)]), None)]
+fn an_ipv4_packets_udp_datagram_is_its_source_destination_and_payload(
+    #[case] packet: Vec<u8>,
+    #[case] expected: Option<Datagram>,
+) {
+    assert_eq!(udp_datagram(&packet), expected);
 }
 
 #[test]
@@ -115,58 +105,34 @@ fn a_packet_cut_anywhere_has_no_udp_datagram() {
     }
 }
 
-#[test]
-fn a_frame_shows_where_its_udp_datagram_goes_once_its_ports_are_there() {
+#[rstest]
+// Its headers as far as UDP's ports: Ethernet 14, a tag 4, IPv4 20 or 24, the ports 4.
+#[case::untagged(frame(&[], 0x0800, &SA), 14 + 20 + 4)]
+#[case::with_a_word_of_ipv4_options(frame(&[], 0x0800, &sa_with_options()), 14 + 24 + 4)]
+#[case::tagged(frame(&TAG, 0x0800, &SA), 14 + 4 + 20 + 4)]
+fn a_frame_shows_where_its_udp_datagram_goes_once_its_ports_are_there(
+    #[case] bytes: Vec<u8>,
+    #[case] through_ports: usize,
+) {
     let to = Some(SocketAddrV4::new(Ipv4Addr::new(239, 2, 3, 1), 6969));
-    // Its headers as far as UDP's ports: Ethernet 14, a tag 4, IPv4 20 or 24, the ports 4.
-    for (case, bytes, through_ports) in [
-        ("untagged", frame(&[], 0x0800, &SA), 14 + 20 + 4),
-        (
-            "with a word of IPv4 options",
-            frame(&[], 0x0800, &sa_with_options()),
-            14 + 24 + 4,
-        ),
-        ("tagged", frame(&TAG, 0x0800, &SA), 14 + 4 + 20 + 4),
-    ] {
-        for cut in 0..=bytes.len() {
-            let expected = to.filter(|_| cut >= through_ports);
-            assert_eq!(
-                udp_destination(&bytes[..cut]),
-                expected,
-                "{case}: {cut} bytes"
-            );
-        }
+    for cut in 0..=bytes.len() {
+        let expected = to.filter(|_| cut >= through_ports);
+        assert_eq!(udp_destination(&bytes[..cut]), expected, "{cut} bytes");
     }
 }
 
-#[test]
-fn a_frame_of_anything_but_ipv4_udp_shows_no_udp_destination() {
-    for (case, bytes) in [
-        ("IPv6's EtherType", frame(&[], 0x86dd, &SA)),
-        (
-            "IPv6 under IPv4's EtherType",
-            frame(&[], 0x0800, &sa_with(&[(0, 0x65)])),
-        ),
-        ("TCP", frame(&[], 0x0800, &sa_with(&[(9, 6)]))),
-        (
-            "a header of 4 words, shorter than IPv4's",
-            frame(&[], 0x0800, &sa_with(&[(0, 0x44)])),
-        ),
-        (
-            "a header of no words",
-            frame(&[], 0x0800, &sa_with(&[(0, 0x40)])),
-        ),
-        (
-            "a tag of another EtherType",
-            frame(&[0x81, 0x00, 0, 5], 0x0806, &SA),
-        ),
-        (
-            "two tags: only one is read",
-            frame(&[TAG, TAG].concat(), 0x0800, &SA),
-        ),
-    ] {
-        assert_eq!(udp_destination(&bytes), None, "{case}");
-    }
+#[rstest]
+#[case::ipv6s_ethertype(frame(&[], 0x86dd, &SA))]
+#[case::ipv6_under_ipv4s_ethertype(frame(&[], 0x0800, &sa_with(&[(0, 0x65)])))]
+#[case::tcp(frame(&[], 0x0800, &sa_with(&[(9, 6)])))]
+// Shorter than IPv4's.
+#[case::a_header_of_4_words(frame(&[], 0x0800, &sa_with(&[(0, 0x44)])))]
+#[case::a_header_of_no_words(frame(&[], 0x0800, &sa_with(&[(0, 0x40)])))]
+#[case::a_tag_of_another_ethertype(frame(&[0x81, 0x00, 0, 5], 0x0806, &SA))]
+// Only one is read.
+#[case::two_tags(frame(&[TAG, TAG].concat(), 0x0800, &SA))]
+fn a_frame_of_anything_but_ipv4_udp_shows_no_udp_destination(#[case] bytes: Vec<u8>) {
+    assert_eq!(udp_destination(&bytes), None);
 }
 
 #[test]

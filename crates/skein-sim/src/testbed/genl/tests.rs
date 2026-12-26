@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::pin::{Pin, pin};
 
 use netlink_packet_core::Nla as _;
+use rstest::rstest;
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 
@@ -75,27 +76,27 @@ fn a_radio_moves_by_its_wiphy_index_into_the_namespace_of_a_file_descriptor() {
     assert_eq!(<Message<Nl80211> as GenlFamily>::family_name(), "nl80211");
 }
 
-#[test]
-fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_refusal() {
-    // `netlink_ack` (net/netlink/af_netlink.c) sends the command's return value as the code: 0
-    // (no code) or hwsim's radio ID on success, a negative errno on failure.
-    for (code, expected) in [
-        (0, Ok(0)),
-        (1, Ok(1)),
-        (41, Ok(41)),
-        (-17, Err(Some(17))),
-        (-1, Err(Some(1))),
-    ] {
-        let mut ack = ErrorMessage::default();
-        ack.code = std::num::NonZeroI32::new(code);
-        let outcome = acknowledgement(&ack).map_err(|e| {
-            let PortError::Refused(source) = e else {
-                panic!("{code}: not a refusal: {e:?}");
-            };
-            source.raw_os_error()
-        });
-        assert_eq!(outcome, expected, "{code}");
-    }
+#[rstest]
+// `netlink_ack` (net/netlink/af_netlink.c) sends the command's return value as the code: 0 (no
+// code) or hwsim's radio ID on success, a negative errno on failure.
+#[case::no_code(0, Ok(0))]
+#[case::radio_1(1, Ok(1))]
+#[case::radio_41(41, Ok(41))]
+#[case::errno_17(-17, Err(Some(17)))]
+#[case::errno_1(-1, Err(Some(1)))]
+fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_refusal(
+    #[case] code: i32,
+    #[case] expected: Result<u32, Option<i32>>,
+) {
+    let mut ack = ErrorMessage::default();
+    ack.code = std::num::NonZeroI32::new(code);
+    let outcome = acknowledgement(&ack).map_err(|e| {
+        let PortError::Refused(source) = e else {
+            panic!("not a refusal: {e:?}");
+        };
+        source.raw_os_error()
+    });
+    assert_eq!(outcome, expected);
 }
 
 #[tokio::test]
@@ -379,26 +380,24 @@ mod card_max {
         ]
     }
 
-    #[test]
-    fn a_channels_power_is_found_in_whichever_message_lists_it_in_whole_dbm_rounded_down() {
-        let dump = dump();
-        for (mhz, expected) in [
-            (2412, Some(20)),
-            (2472, Some(20)),
-            (5500, Some(27)),
-            // 27.5 dBm: the card allows no more than 27.
-            (5660, Some(27)),
-            // Disabled, without a power, or not listed: nothing.
-            (2484, None),
-            (5700, None),
-            (5180, None),
-        ] {
-            assert_eq!(
-                card_max(&dump, Khz::from_mhz(mhz)).map(TxLevel::dbm),
-                expected,
-                "{mhz} MHz"
-            );
-        }
+    #[rstest]
+    #[case::listed_in_the_first_message(2412, Some(20))]
+    #[case::listed_in_the_second_message(2472, Some(20))]
+    #[case::on_5_ghz(5500, Some(27))]
+    // 27.5 dBm: the card allows no more than 27.
+    #[case::at_27_5_dbm(5660, Some(27))]
+    // Disabled, without a power, or not listed: nothing.
+    #[case::disabled(2484, None)]
+    #[case::without_a_power(5700, None)]
+    #[case::not_listed(5180, None)]
+    fn a_channels_power_is_found_in_whichever_message_lists_it_in_whole_dbm_rounded_down(
+        #[case] mhz: u32,
+        #[case] expected: Option<u8>,
+    ) {
+        assert_eq!(
+            card_max(&dump(), Khz::from_mhz(mhz)).map(TxLevel::dbm),
+            expected
+        );
     }
 
     #[test]

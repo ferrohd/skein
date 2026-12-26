@@ -6,6 +6,7 @@
 
 use netlink_packet_core::{DecodeError, DefaultNla, Nla as _};
 use proptest::prelude::*;
+use rstest::rstest;
 use skein_common::testing::mac;
 
 use super::*;
@@ -55,28 +56,32 @@ fn the_kernels_local_translations_dump_gives_each_client_of_each_vlan() {
     );
 }
 
-#[test]
-fn a_local_translation_without_its_address_or_of_another_dump_is_refused() {
-    let entry: Message<Batadv> = recorded(LOCAL_TRANSLATIONS[0]);
-    let without: Vec<DefaultNla> = entry
+/// The recorded translation of node 4's EUD.
+fn eud_translation() -> Message<Batadv> {
+    recorded(LOCAL_TRANSLATIONS[0])
+}
+
+/// [`eud_translation`]'s attributes but its address.
+fn without_address() -> Vec<DefaultNla> {
+    eud_translation()
         .attributes()
         .iter()
         .filter(|a| a.kind() != BATADV_ATTR_TT_ADDRESS)
         .cloned()
-        .collect();
-    for (case, reply) in [
-        (
-            "no address",
-            Message::new(BATADV_CMD_GET_TRANSTABLE_LOCAL, without),
-        ),
-        (
-            "an originators entry",
-            Message::new(BATADV_CMD_GET_ORIGINATORS, entry.attributes().to_vec()),
-        ),
-    ] {
-        let refused = local_clients(&[reply]).expect_err(case);
-        assert_eq!(refused.kind(), "batman-reply", "{case}: {refused:?}");
-    }
+        .collect()
+}
+
+#[rstest]
+#[case::no_address(Message::new(BATADV_CMD_GET_TRANSTABLE_LOCAL, without_address()))]
+#[case::an_originators_entry(Message::new(
+    BATADV_CMD_GET_ORIGINATORS,
+    eud_translation().attributes().to_vec()
+))]
+fn a_local_translation_without_its_address_or_of_another_dump_is_refused(
+    #[case] reply: Message<Batadv>,
+) {
+    let refused = local_clients(&[reply]).expect_err("refused");
+    assert_eq!(refused.kind(), "batman-reply", "{refused:?}");
 }
 
 #[test]
@@ -119,19 +124,16 @@ fn the_kernels_neighbours_dump_gives_every_neighbour_with_its_band() {
     );
 }
 
-#[test]
-fn the_requests_ask_for_one_mesh_interface() {
-    for (request, command) in [
-        (originators(7), BATADV_CMD_GET_ORIGINATORS),
-        (neighbours(7), BATADV_CMD_GET_NEIGHBORS),
-        (local_translations(7), BATADV_CMD_GET_TRANSTABLE_LOCAL),
-    ] {
-        assert_eq!(request.command(), command);
-        assert_eq!(
-            request.attributes(),
-            [u32_attr(BATADV_ATTR_MESH_IFINDEX, 7)]
-        );
-    }
+#[rstest]
+#[case::originators(originators(7), BATADV_CMD_GET_ORIGINATORS)]
+#[case::neighbours(neighbours(7), BATADV_CMD_GET_NEIGHBORS)]
+#[case::local_translations(local_translations(7), BATADV_CMD_GET_TRANSTABLE_LOCAL)]
+fn the_requests_ask_for_one_mesh_interface(#[case] request: Message<Batadv>, #[case] command: u8) {
+    assert_eq!(request.command(), command);
+    assert_eq!(
+        request.attributes(),
+        [u32_attr(BATADV_ATTR_MESH_IFINDEX, 7)]
+    );
 }
 
 /// The recorded best route with the attribute `kind` replaced by `value`, or left out.
@@ -147,56 +149,43 @@ fn best_with(kind: u16, value: Option<DefaultNla>) -> Message<Batadv> {
     Message::new(BATADV_CMD_GET_ORIGINATORS, attributes)
 }
 
-#[test]
-fn a_reply_that_is_not_what_was_asked_is_refused() {
-    let neighbour: Message<Batadv> = recorded(NEIGHBOURS[0]);
-    for (case, reply, kind) in [
-        (
-            "a neighbours entry in an originators dump",
-            Message::new(BATADV_CMD_GET_NEIGHBORS, neighbour.attributes().to_vec()),
-            "batman-reply",
-        ),
-        (
-            "no throughput",
-            best_with(BATADV_ATTR_THROUGHPUT, None),
-            "batman-reply",
-        ),
-        (
-            "no next hop",
-            best_with(BATADV_ATTR_NEIGH_ADDRESS, None),
-            "batman-reply",
-        ),
-        (
-            "a five-byte address",
-            best_with(
-                BATADV_ATTR_ORIG_ADDRESS,
-                Some(DefaultNla::new(
-                    BATADV_ATTR_ORIG_ADDRESS,
-                    vec![2, 0x73, 0, 4, 0],
-                )),
-            ),
-            "batman-reply",
-        ),
-        (
-            "a two-byte throughput",
-            best_with(
-                BATADV_ATTR_THROUGHPUT,
-                Some(DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2])),
-            ),
-            "batman-reply",
-        ),
-        (
-            "an interface that is not a band's",
-            best_with(
-                BATADV_ATTR_HARD_IFNAME,
-                Some(text_attr(BATADV_ATTR_HARD_IFNAME, "eth0")),
-            ),
-            "batman-interface-unknown",
-        ),
-    ] {
-        let refused = best_routes(&[reply]).expect_err(case);
-        assert_eq!(refused.kind(), kind, "{case}: {refused:?}");
-    }
+#[rstest]
+#[case::a_neighbours_entry_in_an_originators_dump(
+    Message::new(
+        BATADV_CMD_GET_NEIGHBORS,
+        recorded::<Batadv>(NEIGHBOURS[0]).attributes().to_vec()
+    ),
+    "batman-reply"
+)]
+#[case::no_throughput(best_with(BATADV_ATTR_THROUGHPUT, None), "batman-reply")]
+#[case::no_next_hop(best_with(BATADV_ATTR_NEIGH_ADDRESS, None), "batman-reply")]
+#[case::a_five_byte_address(
+    best_with(
+        BATADV_ATTR_ORIG_ADDRESS,
+        Some(DefaultNla::new(BATADV_ATTR_ORIG_ADDRESS, vec![2, 0x73, 0, 4, 0])),
+    ),
+    "batman-reply"
+)]
+#[case::a_two_byte_throughput(
+    best_with(
+        BATADV_ATTR_THROUGHPUT,
+        Some(DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2])),
+    ),
+    "batman-reply"
+)]
+#[case::an_interface_that_is_not_a_bands(
+    best_with(
+        BATADV_ATTR_HARD_IFNAME,
+        Some(text_attr(BATADV_ATTR_HARD_IFNAME, "eth0")),
+    ),
+    "batman-interface-unknown"
+)]
+fn a_reply_that_is_not_what_was_asked_is_refused(
+    #[case] reply: Message<Batadv>,
+    #[case] kind: &str,
+) {
+    let refused = best_routes(&[reply]).expect_err("refused");
+    assert_eq!(refused.kind(), kind, "{refused:?}");
 }
 
 #[test]
@@ -218,43 +207,41 @@ fn a_refusal_names_the_command_and_the_attribute() {
     );
 }
 
-#[test]
-fn a_malformed_attribute_keeps_the_reason_netlink_packet_cores_parser_gave() {
-    // netlink-packet-core 1.0 keeps the number and MAC texts. The reason a value that is not
-    // UTF-8 is refused is compared by its type alone: its text ends with std's `FromUtf8Error`,
-    // whose wording std does not promise, and 1.0 words its own part differently ("invalid UTF-8
-    // sequence").
-    for (case, attribute, malformed, reason) in [
-        (
-            "a two-byte throughput",
-            DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2]),
-            "command 8's attribute 26 is malformed (2 bytes)",
-            Some("Invalid number. Expected 4 bytes, received 2 bytes"),
-        ),
-        (
-            "a five-byte address",
-            DefaultNla::new(BATADV_ATTR_ORIG_ADDRESS, vec![2, 0x73, 0, 4, 0]),
-            "command 8's attribute 9 is malformed (5 bytes)",
-            Some("Invalid MAC address. Expected 6 bytes, received 5 bytes"),
-        ),
-        (
-            "an interface name that is not UTF-8",
-            DefaultNla::new(BATADV_ATTR_HARD_IFNAME, vec![0xff, 0]),
-            "command 8's attribute 7 is malformed (2 bytes)",
-            None,
-        ),
-    ] {
-        let refused = best_routes(&[best_with(attribute.kind(), Some(attribute))]).expect_err(case);
-        let causes = std::iter::successors(std::error::Error::source(&refused), |e| e.source())
-            .collect::<Vec<_>>();
-        let [malformed_error, reason_error] = causes.as_slice() else {
-            panic!("{case}: {causes:?}");
-        };
-        assert_eq!(malformed_error.to_string(), malformed, "{case}");
-        assert!(reason_error.is::<DecodeError>(), "{case}: {reason_error:?}");
-        if let Some(reason) = reason {
-            assert_eq!(reason_error.to_string(), reason, "{case}");
-        }
+#[rstest]
+// netlink-packet-core 1.0 keeps the number and MAC texts. The reason a value that is not UTF-8 is
+// refused is compared by its type alone: its text ends with std's `FromUtf8Error`, whose wording
+// std does not promise, and 1.0 words its own part differently ("invalid UTF-8 sequence").
+#[case::a_two_byte_throughput(
+    DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2]),
+    "command 8's attribute 26 is malformed (2 bytes)",
+    Some("Invalid number. Expected 4 bytes, received 2 bytes")
+)]
+#[case::a_five_byte_address(
+    DefaultNla::new(BATADV_ATTR_ORIG_ADDRESS, vec![2, 0x73, 0, 4, 0]),
+    "command 8's attribute 9 is malformed (5 bytes)",
+    Some("Invalid MAC address. Expected 6 bytes, received 5 bytes")
+)]
+#[case::an_interface_name_that_is_not_utf_8(
+    DefaultNla::new(BATADV_ATTR_HARD_IFNAME, vec![0xff, 0]),
+    "command 8's attribute 7 is malformed (2 bytes)",
+    None
+)]
+fn a_malformed_attribute_keeps_the_reason_netlink_packet_cores_parser_gave(
+    #[case] attribute: DefaultNla,
+    #[case] malformed: &str,
+    #[case] reason: Option<&str>,
+) {
+    let refused =
+        best_routes(&[best_with(attribute.kind(), Some(attribute))]).expect_err("refused");
+    let causes = std::iter::successors(std::error::Error::source(&refused), |e| e.source())
+        .collect::<Vec<_>>();
+    let [malformed_error, reason_error] = causes.as_slice() else {
+        panic!("{causes:?}");
+    };
+    assert_eq!(malformed_error.to_string(), malformed);
+    assert!(reason_error.is::<DecodeError>(), "{reason_error:?}");
+    if let Some(reason) = reason {
+        assert_eq!(reason_error.to_string(), reason);
     }
 }
 

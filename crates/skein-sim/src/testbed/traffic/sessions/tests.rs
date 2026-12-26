@@ -6,6 +6,7 @@
 
 use std::future;
 
+use rstest::rstest;
 use skein_common::testing::{node_id, secs};
 use skein_sim_model::testing::static_node;
 
@@ -154,54 +155,57 @@ async fn a_session_each_period_completes_with_the_times_it_reached_and_its_segme
     );
 }
 
+#[rstest]
+// The SYN gets no answer.
+#[case::a_cut_over_the_start(
+    16_384_u32,
+    Some((secs(0.0), secs(6.0))),
+    SessionOutcome::ConnectTimeout,
+    "connecting"
+)]
+// The handshake's later flights stall.
+#[case::a_cut_from_1_ms(
+    16_384,
+    Some((secs(0.001), secs(6.0))),
+    SessionOutcome::HandshakeTimeout,
+    "connected"
+)]
+#[case::a_response_longer_than_the_period_carries_at_1_mbps(
+    1_048_576,
+    None,
+    SessionOutcome::TransferTimeout,
+    "answered"
+)]
 #[tokio::test(start_paused = true)]
-async fn a_session_that_does_not_end_in_its_period_says_which_step_it_was_at() {
-    for (case, size, cut, expected, reached) in [
-        (
-            "a cut over the start: the SYN gets no answer",
-            16_384_u32,
-            Some((secs(0.0), secs(6.0))),
-            SessionOutcome::ConnectTimeout,
-            "connecting",
-        ),
-        (
-            "a cut from 1 ms: the handshake's later flights stall",
-            16_384,
-            Some((secs(0.001), secs(6.0))),
-            SessionOutcome::HandshakeTimeout,
-            "connected",
-        ),
-        (
-            "a response longer than the period carries at 1 Mb/s",
-            1_048_576,
-            None,
-            SessionOutcome::TransferTimeout,
-            "answered",
-        ),
-    ] {
-        let net = FakeNet::new(NET_RATE);
-        if let Some((from, until)) = cut {
-            let now = Instant::now();
-            net.cut(now + from, now + until);
-        }
-        let plan = plan(&format!("every_s = 5\nsize_b = {size}\nduration_s = 5"));
-        let sessions = played(&plan, &net, secs(6.0)).await;
-        let [(t, session)] = sessions[..] else {
-            panic!("{case}: {sessions:?}");
-        };
-        let at = match session.progress {
-            Progress::Connecting => "connecting",
-            Progress::Connected { .. } => "connected",
-            Progress::Handshaken { .. } => "handshaken",
-            Progress::Answered { .. } => "answered",
-        };
-        assert_eq!(
-            (session.outcome, at, t),
-            (expected, reached, secs(5.0)),
-            "{case}: {session:?}"
-        );
-        assert!(session.bytes < u64::from(size), "{case}: {session:?}");
+async fn a_session_that_does_not_end_in_its_period_says_which_step_it_was_at(
+    #[case] size: u32,
+    #[case] cut: Option<(Duration, Duration)>,
+    #[case] expected: SessionOutcome,
+    #[case] reached: &str,
+) {
+    let net = FakeNet::new(NET_RATE);
+    if let Some((from, until)) = cut {
+        let now = Instant::now();
+        let from_now = |time| now.checked_add(time).expect("an instant");
+        net.cut(from_now(from), from_now(until));
     }
+    let plan = plan(&format!("every_s = 5\nsize_b = {size}\nduration_s = 5"));
+    let sessions = played(&plan, &net, secs(6.0)).await;
+    let [(t, session)] = sessions[..] else {
+        panic!("{sessions:?}");
+    };
+    let at = match session.progress {
+        Progress::Connecting => "connecting",
+        Progress::Connected { .. } => "connected",
+        Progress::Handshaken { .. } => "handshaken",
+        Progress::Answered { .. } => "answered",
+    };
+    assert_eq!(
+        (session.outcome, at, t),
+        (expected, reached, secs(5.0)),
+        "{session:?}"
+    );
+    assert!(session.bytes < u64::from(size), "{session:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -240,58 +244,51 @@ enum Ending {
     Closes,
 }
 
+#[rstest]
+#[case::half_of_it_then_the_connection_closes(Ending::Drops, SessionOutcome::Truncated)]
+#[case::half_of_it_then_close_notify(Ending::Closes, SessionOutcome::WrongLength)]
 #[tokio::test(start_paused = true)]
-async fn a_response_cut_short_is_truncated_or_of_the_wrong_length() {
-    for (case, ending, expected) in [
-        (
-            "half of it, then the connection closes",
-            Ending::Drops,
-            SessionOutcome::Truncated,
-        ),
-        (
-            "half of it, then close_notify",
-            Ending::Closes,
-            SessionOutcome::WrongLength,
-        ),
-    ] {
-        let net = FakeNet::new(NET_RATE);
-        let plan = plan("every_s = 5\nsize_b = 16384\nduration_s = 5");
-        let job = job(&plan);
-        let tls = SessionTls::for_server(eud_address(job.to)).expect("set up");
-        let listener = net.listen(Endpoint::eud(job.to)).await.expect("listening");
-        let acceptor = TlsAcceptor::from(Arc::clone(&tls.server));
-        let server = async {
-            let stream = listener.accept().await.expect("a connection");
-            let mut answer = acceptor.accept(stream).await.expect("a handshake");
-            let mut request = [0; HEADER];
-            answer.read_exact(&mut request).await.expect("the request");
-            answer.write_all(&[0; 8192]).await.expect("half");
-            answer.flush().await.expect("sent");
-            match ending {
-                Ending::Drops => drop(answer),
-                Ending::Closes => answer.shutdown().await.expect("close_notify"),
-            }
-            future::pending::<Result<Infallible, RecorderError<TrafficError>>>().await
-        };
-        let client = Client {
-            connector: TlsConnector::from(Arc::clone(&tls.client)),
-            tls: &tls,
-            target: SocketAddrV4::new(eud_address(job.to), listener.port()),
-        };
-        let sessions = sessions_of(secs(6.0), |rows, start| async move {
-            let open = until_failure([open_sessions(&plan, job, &client, &net, &rows, start)]);
-            tokio::try_join!(server, open).map(|(never, _)| never)
-        })
-        .await;
-        let [(_, session)] = sessions[..] else {
-            panic!("{case}: {sessions:?}");
-        };
-        assert_eq!(
-            (session.outcome, session.bytes),
-            (expected, 8192),
-            "{case}: {session:?}"
-        );
-    }
+async fn a_response_cut_short_is_truncated_or_of_the_wrong_length(
+    #[case] ending: Ending,
+    #[case] expected: SessionOutcome,
+) {
+    let net = FakeNet::new(NET_RATE);
+    let plan = plan("every_s = 5\nsize_b = 16384\nduration_s = 5");
+    let job = job(&plan);
+    let tls = SessionTls::for_server(eud_address(job.to)).expect("set up");
+    let listener = net.listen(Endpoint::eud(job.to)).await.expect("listening");
+    let acceptor = TlsAcceptor::from(Arc::clone(&tls.server));
+    let server = async {
+        let stream = listener.accept().await.expect("a connection");
+        let mut answer = acceptor.accept(stream).await.expect("a handshake");
+        let mut request = [0; HEADER];
+        answer.read_exact(&mut request).await.expect("the request");
+        answer.write_all(&[0; 8192]).await.expect("half");
+        answer.flush().await.expect("sent");
+        match ending {
+            Ending::Drops => drop(answer),
+            Ending::Closes => answer.shutdown().await.expect("close_notify"),
+        }
+        future::pending::<Result<Infallible, RecorderError<TrafficError>>>().await
+    };
+    let client = Client {
+        connector: TlsConnector::from(Arc::clone(&tls.client)),
+        tls: &tls,
+        target: SocketAddrV4::new(eud_address(job.to), listener.port()),
+    };
+    let sessions = sessions_of(secs(6.0), |rows, start| async move {
+        let open = until_failure([open_sessions(&plan, job, &client, &net, &rows, start)]);
+        tokio::try_join!(server, open).map(|(never, _)| never)
+    })
+    .await;
+    let [(_, session)] = sessions[..] else {
+        panic!("{sessions:?}");
+    };
+    assert_eq!(
+        (session.outcome, session.bytes),
+        (expected, 8192),
+        "{session:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -318,72 +315,65 @@ async fn a_server_that_is_not_listening_refuses_the_connection() {
     );
 }
 
-#[test]
-fn a_failed_step_ends_its_session_in_a_stable_word_and_a_kernels_time_out_is_the_steps_own() {
-    // As tokio-rustls hands a record's rustls error on (`common/mod.rs`).
-    let tls = |error| io::Error::new(io::ErrorKind::InvalidData, error);
-    for step in [
+/// `error` as tokio-rustls hands a record's rustls error on (`common/mod.rs`).
+fn tls(error: rustls::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+#[rstest]
+// The six words a stream's `CloseReason` has too, for the same kinds.
+#[case::reset(io::ErrorKind::ConnectionReset.into(), SessionOutcome::Reset)]
+#[case::aborted(io::ErrorKind::ConnectionAborted.into(), SessionOutcome::Aborted)]
+#[case::broken_pipe(io::ErrorKind::BrokenPipe.into(), SessionOutcome::BrokenPipe)]
+#[case::host_unreachable(io::ErrorKind::HostUnreachable.into(), SessionOutcome::HostUnreachable)]
+#[case::network_unreachable(
+    io::ErrorKind::NetworkUnreachable.into(),
+    SessionOutcome::NetworkUnreachable
+)]
+#[case::another_kind(io::ErrorKind::Other.into(), SessionOutcome::IoError)]
+// The session's own.
+#[case::refused(io::ErrorKind::ConnectionRefused.into(), SessionOutcome::Refused)]
+#[case::an_unexpected_end(io::ErrorKind::UnexpectedEof.into(), SessionOutcome::Truncated)]
+// rustls's unclean close (`conn.rs`) carries a message, not a rustls error: its kind decides.
+#[case::rustls_unclean_close(
+    io::Error::new(
+        io::ErrorKind::UnexpectedEof,
+        "peer closed connection without sending TLS close_notify",
+    ),
+    SessionOutcome::Truncated
+)]
+// A rustls error decides before the kind; without one, `InvalidData` is any other.
+#[case::a_certificate_rustls_refused(
+    tls(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)),
+    SessionOutcome::BadCertificate
+)]
+#[case::an_alert_received(
+    tls(rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure)),
+    SessionOutcome::TlsAlert
+)]
+#[case::another_rustls_error(tls(rustls::Error::DecryptError), SessionOutcome::TlsError)]
+#[case::invalid_data(io::ErrorKind::InvalidData.into(), SessionOutcome::IoError)]
+fn a_failed_step_ends_its_session_in_a_stable_word(
+    #[case] error: io::Error,
+    #[case] expected: SessionOutcome,
+    #[values(
         SessionOutcome::ConnectTimeout,
         SessionOutcome::HandshakeTimeout,
-        SessionOutcome::TransferTimeout,
-    ] {
-        for (error, expected) in [
-            // The six words a stream's `CloseReason` has too, for the same kinds.
-            (io::ErrorKind::ConnectionReset.into(), SessionOutcome::Reset),
-            (
-                io::ErrorKind::ConnectionAborted.into(),
-                SessionOutcome::Aborted,
-            ),
-            (io::ErrorKind::BrokenPipe.into(), SessionOutcome::BrokenPipe),
-            (
-                io::ErrorKind::HostUnreachable.into(),
-                SessionOutcome::HostUnreachable,
-            ),
-            (
-                io::ErrorKind::NetworkUnreachable.into(),
-                SessionOutcome::NetworkUnreachable,
-            ),
-            (io::ErrorKind::Other.into(), SessionOutcome::IoError),
-            // The session's own.
-            (io::ErrorKind::TimedOut.into(), step),
-            (
-                io::ErrorKind::ConnectionRefused.into(),
-                SessionOutcome::Refused,
-            ),
-            (
-                io::ErrorKind::UnexpectedEof.into(),
-                SessionOutcome::Truncated,
-            ),
-            // rustls's unclean close (`conn.rs`) carries a message, not a rustls error: its
-            // kind decides.
-            (
-                io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "peer closed connection without sending TLS close_notify",
-                ),
-                SessionOutcome::Truncated,
-            ),
-            // A rustls error decides before the kind; without one, `InvalidData` is any other.
-            (
-                tls(rustls::Error::InvalidCertificate(
-                    rustls::CertificateError::UnknownIssuer,
-                )),
-                SessionOutcome::BadCertificate,
-            ),
-            (
-                tls(rustls::Error::AlertReceived(
-                    rustls::AlertDescription::HandshakeFailure,
-                )),
-                SessionOutcome::TlsAlert,
-            ),
-            (tls(rustls::Error::DecryptError), SessionOutcome::TlsError),
-            (io::ErrorKind::InvalidData.into(), SessionOutcome::IoError),
-        ] {
-            assert_eq!(
-                outcome(&error, step),
-                expected,
-                "{error:?} in a step that times out as {step}"
-            );
-        }
-    }
+        SessionOutcome::TransferTimeout
+    )]
+    step: SessionOutcome,
+) {
+    assert_eq!(outcome(&error, step), expected);
+}
+
+#[rstest]
+fn a_kernels_time_out_is_the_steps_own(
+    #[values(
+        SessionOutcome::ConnectTimeout,
+        SessionOutcome::HandshakeTimeout,
+        SessionOutcome::TransferTimeout
+    )]
+    step: SessionOutcome,
+) {
+    assert_eq!(outcome(&io::ErrorKind::TimedOut.into(), step), step);
 }

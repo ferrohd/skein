@@ -5,6 +5,7 @@
 
 use std::fs;
 
+use rstest::rstest;
 use skein_common::testing::{mac, node_id};
 
 use super::*;
@@ -137,86 +138,74 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
     );
 }
 
-#[test]
-fn a_stations_or_interfaces_file_that_is_not_what_the_metrics_write_is_refused() {
+/// `row` in `stations.csv`: the file, its header and the row.
+fn in_stations(row: &str) -> (&'static str, String, String) {
+    let header = header::<StationRecord<String>>();
+    (STATIONS_FILE, header, row.to_owned())
+}
+
+/// `row` in `interfaces.csv`: the file, its header and the row.
+fn in_interfaces(row: &str) -> (&'static str, String, String) {
+    let header = header::<InterfaceRecord<String>>();
+    (INTERFACES_FILE, header, row.to_owned())
+}
+
+#[rstest]
+#[case::an_unknown_peer_link_state(
+    in_stations("1.000000,1,mesh24,02:73:00:04:00:24,4,OPEN,-61,-62,,,,,,,,"),
+    "measurements-row"
+)]
+#[case::a_station_of_node_0(
+    in_stations("1.000000,0,mesh24,02:73:00:04:00:24,4,ESTAB,-61,-62,,,,,,,,"),
+    "measurements-row"
+)]
+#[case::an_expected_throughput_to_the_100_kbit_s(
+    in_stations("1.000000,1,mesh24,02:73:00:04:00:24,4,ESTAB,-61,-62,52.0,,,,,,,"),
+    "measurements-unreadable"
+)]
+#[case::a_bitrate_to_the_10_kbit_s(
+    in_stations("1.000000,1,mesh24,02:73:00:04:00:24,4,ESTAB,-61,-62,,144.00,,,,,,"),
+    "measurements-unreadable"
+)]
+#[case::an_unknown_width(in_interfaces("1.000000,1,mesh5,5660,30,5670"), "measurements-row")]
+#[case::an_unknown_band(in_interfaces("1.000000,1,mesh6,5660,40,5670"), "measurements-row")]
+#[case::a_frequency_that_is_no_number(
+    in_interfaces("1.000000,1,mesh5,high,40,5670"),
+    "measurements-unreadable"
+)]
+#[case::a_frequency_off_a_whole_mhz(
+    in_interfaces("1.000000,1,mesh5,5660.5,40,5670"),
+    "measurements-unreadable"
+)]
+#[case::a_frequency_beyond_a_u32_of_khz(
+    in_interfaces("1.000000,1,mesh5,4294968,40,5670"),
+    "measurements-unreadable"
+)]
+#[case::a_centre_beyond_a_u32_of_khz(
+    in_interfaces("1.000000,1,mesh5,5660,40,4294968"),
+    "measurements-unreadable"
+)]
+#[case::a_signal_below_an_i8_of_dbm(
+    in_stations("1.000000,1,mesh24,02:73:00:04:00:24,4,ESTAB,-129,-62,,,,,,,,"),
+    "measurements-unreadable"
+)]
+fn a_stations_or_interfaces_file_that_is_not_what_the_metrics_write_is_refused(
+    #[case] written: (&str, String, String),
+    #[case] refusal: &str,
+) {
+    let (file, header, row) = written;
     let dir = tempfile::tempdir().expect("a directory");
-    let station = |row: &str| {
-        let header = header::<StationRecord<String>>();
-        (STATIONS_FILE, header, row.to_owned())
+    fs::write(dir.path().join(file), format!("{header}\n{row}\n")).expect("written");
+    let refused = if file == STATIONS_FILE {
+        read_stations(dir.path()).map(|_| ())
+    } else {
+        read_interfaces(dir.path()).map(|_| ())
     };
-    let interface = |row: &str| {
-        let header = header::<InterfaceRecord<String>>();
-        (INTERFACES_FILE, header, row.to_owned())
-    };
-    for (case, (file, header, row), refusal) in [
-        (
-            "an unknown peer link state",
-            station("1.000000,1,mesh24,02:73:00:04:00:24,4,OPEN,-61,-62,,,,,,,,"),
-            "measurements-row",
-        ),
-        (
-            "a station of node 0",
-            station("1.000000,0,mesh24,02:73:00:04:00:24,4,ESTAB,-61,-62,,,,,,,,"),
-            "measurements-row",
-        ),
-        (
-            "an expected throughput to the 100 kbit/s",
-            station("1.000000,1,mesh24,02:73:00:04:00:24,4,ESTAB,-61,-62,52.0,,,,,,,"),
-            "measurements-unreadable",
-        ),
-        (
-            "a bitrate to the 10 kbit/s",
-            station("1.000000,1,mesh24,02:73:00:04:00:24,4,ESTAB,-61,-62,,144.00,,,,,,"),
-            "measurements-unreadable",
-        ),
-        (
-            "an unknown width",
-            interface("1.000000,1,mesh5,5660,30,5670"),
-            "measurements-row",
-        ),
-        (
-            "an unknown band",
-            interface("1.000000,1,mesh6,5660,40,5670"),
-            "measurements-row",
-        ),
-        (
-            "a frequency that is no number",
-            interface("1.000000,1,mesh5,high,40,5670"),
-            "measurements-unreadable",
-        ),
-        (
-            "a frequency off a whole MHz",
-            interface("1.000000,1,mesh5,5660.5,40,5670"),
-            "measurements-unreadable",
-        ),
-        (
-            "a frequency beyond a u32 of kHz",
-            interface("1.000000,1,mesh5,4294968,40,5670"),
-            "measurements-unreadable",
-        ),
-        (
-            "a centre beyond a u32 of kHz",
-            interface("1.000000,1,mesh5,5660,40,4294968"),
-            "measurements-unreadable",
-        ),
-        (
-            "a signal below an i8 of dBm",
-            station("1.000000,1,mesh24,02:73:00:04:00:24,4,ESTAB,-129,-62,,,,,,,,"),
-            "measurements-unreadable",
-        ),
-    ] {
-        fs::write(dir.path().join(file), format!("{header}\n{row}\n")).expect("written");
-        let refused = if file == STATIONS_FILE {
-            read_stations(dir.path()).map(|_| ())
-        } else {
-            read_interfaces(dir.path()).map(|_| ())
-        };
-        assert_eq!(
-            refused.as_ref().map_err(ReadError::kind).err(),
-            Some(refusal),
-            "{case}: {refused:?}"
-        );
-    }
+    assert_eq!(
+        refused.as_ref().map_err(ReadError::kind).err(),
+        Some(refusal),
+        "{refused:?}"
+    );
 }
 
 #[tokio::test]
@@ -360,49 +349,44 @@ async fn each_route_reads_back_as_written_and_one_through_an_address_of_no_node_
     );
 }
 
-#[test]
-fn an_originators_file_that_is_not_what_the_metrics_write_is_refused() {
+#[rstest]
+#[case::an_unknown_band(
+    "1.000000,4,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh6,1.000,10",
+    "measurements-row"
+)]
+#[case::node_0(
+    "1.000000,0,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh24,1.000,10",
+    "measurements-row"
+)]
+#[case::an_originator_of_no_node_id(
+    "1.000000,4,02:73:00:07:00:24,255,02:73:00:07:00:24,7,mesh24,1.000,10",
+    "measurements-row"
+)]
+#[case::a_time_to_the_millisecond(
+    "1.000,4,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh24,1.000,10",
+    "measurements-unreadable"
+)]
+#[case::a_throughput_to_the_100_kbit_s(
+    "1.000000,4,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh24,1.0,10",
+    "measurements-unreadable"
+)]
+fn an_originators_file_that_is_not_what_the_metrics_write_is_refused(
+    #[case] row: &str,
+    #[case] refusal: &str,
+) {
     let header = header::<OriginatorRecord<String>>();
     let dir = tempfile::tempdir().expect("a directory");
-    for (case, row, refusal) in [
-        (
-            "an unknown band",
-            "1.000000,4,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh6,1.000,10",
-            "measurements-row",
-        ),
-        (
-            "node 0",
-            "1.000000,0,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh24,1.000,10",
-            "measurements-row",
-        ),
-        (
-            "an originator of no node ID",
-            "1.000000,4,02:73:00:07:00:24,255,02:73:00:07:00:24,7,mesh24,1.000,10",
-            "measurements-row",
-        ),
-        (
-            "a time to the millisecond",
-            "1.000,4,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh24,1.000,10",
-            "measurements-unreadable",
-        ),
-        (
-            "a throughput to the 100 kbit/s",
-            "1.000000,4,02:73:00:07:00:24,7,02:73:00:07:00:24,7,mesh24,1.0,10",
-            "measurements-unreadable",
-        ),
-    ] {
-        fs::write(
-            dir.path().join(ORIGINATORS_FILE),
-            format!("{header}\n{row}\n"),
-        )
-        .expect("written");
-        let refused = read_routes(dir.path());
-        assert_eq!(
-            refused.as_ref().map_err(ReadError::kind).err(),
-            Some(refusal),
-            "{case}: {refused:?}"
-        );
-    }
+    fs::write(
+        dir.path().join(ORIGINATORS_FILE),
+        format!("{header}\n{row}\n"),
+    )
+    .expect("written");
+    let refused = read_routes(dir.path());
+    assert_eq!(
+        refused.as_ref().map_err(ReadError::kind).err(),
+        Some(refusal),
+        "{refused:?}"
+    );
 }
 
 #[tokio::test]
