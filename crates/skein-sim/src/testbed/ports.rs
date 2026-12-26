@@ -133,7 +133,8 @@ pub(crate) trait Links {
 }
 
 /// Network interfaces (rtnetlink) during the play: EUDs plugged in or out, and nodes' interfaces
-/// and namespaces at their power-off. Its methods take `&self`, so the play clears a node's
+/// and namespaces at their power-off; and every node's interfaces at the teardown
+/// ([`Self::detach_node`], ADR-158). Its methods take `&self`, so the play clears a node's
 /// namespace while it goes on (ADR-108 item 7).
 pub(crate) trait LinkEvents {
     /// Brings a veth end that exists up or down, as [`VethEnd::state`] says, in its namespace: an
@@ -144,12 +145,12 @@ pub(crate) trait LinkEvents {
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 
     /// Takes every interface of a node's namespace, `node`, that has a master out of it, as a
-    /// power-off does before its radios go: the radios' interfaces out of `bat0`, found by their
-    /// master, not their names. batman-adv, unlinking a radio's interface from `bat0` while hwsim
-    /// unregisters it, takes a reference on it again (its wifi cache, on the unlink's
-    /// `NETDEV_CHANGEUPPER`), which it drops only when the kernel repeats the unregistration a
-    /// second later; out of `bat0` first, a radio goes in milliseconds (#540). An interface gone
-    /// since the dump is skipped.
+    /// power-off does before its radios go, and the teardown for every node (ADR-158): the radios'
+    /// interfaces out of `bat0`, found by their master, not their names. batman-adv, unlinking a
+    /// radio's interface from `bat0` while hwsim unregisters it, takes a reference on it again (its
+    /// wifi cache, on the unlink's `NETDEV_CHANGEUPPER`), which it drops only when the kernel
+    /// repeats the unregistration a second later; out of `bat0` first, a radio goes in milliseconds
+    /// (#540). An interface gone since the dump is skipped.
     fn detach_node(&self, node: &NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send;
 
     /// Returns a node's namespace to what the setup made in it, as a power-off leaves it

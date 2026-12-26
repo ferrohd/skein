@@ -239,6 +239,38 @@ fn a_release_whose_destroy_is_dropped_is_waited_for_by_destroy_all() {
     });
 }
 
+#[test]
+fn destroy_all_closes_every_nodes_socket_at_once() {
+    let (runtime, hold) = one_blocking_thread_held();
+    runtime.block_on(async move {
+        let genl = Genl::default();
+        let nodes = [node_id(1), node_id(4)];
+        for node in nodes {
+            genl.socket(node).expect("a generic netlink socket");
+        }
+        let sockets = nodes.map(|node| socket_of(&genl, node));
+        let mut destroy_all = pin!(genl.destroy_all());
+        // Every connection goes, and every release waits for the blocking thread: one after the
+        // other, the second socket would keep both its descriptors until the first is released.
+        for _ in 0..10 {
+            a_turn_without(destroy_all.as_mut()).await;
+        }
+        for socket in &sockets {
+            assert_eq!(
+                descriptors_of(socket),
+                1,
+                "{}: its close under way, the last kept for the blocking thread",
+                socket.display()
+            );
+        }
+        drop(hold);
+        destroy_all.await.expect("every socket closed");
+        for socket in &sockets {
+            assert_eq!(descriptors_of(socket), 0, "{} released", socket.display());
+        }
+    });
+}
+
 #[tokio::test]
 async fn a_socket_dropped_without_its_close_is_released_once_its_connection_is_gone() {
     let genl = Genl::default();
