@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""CI's jobs (12 §3, ADR-106): the flake's `legacyPackages.<system>.ci.jobs` (nix/flake/ci.nix).
+"""CI's jobs (12 §3, ADR-106, ADR-162): the flake's `legacyPackages.<system>.ci.jobs` (nix/flake/ci.nix).
 
 Usage (from the repository root; `nix run .#ci --` runs it with the flake's Python):
     tools/ci.py jobs                      # every job of every system, as ci.yml's build matrix (JSON)
     tools/ci.py build <system> <job>      # what one runner of ci.yml does
 
 `jobs` lists each job with its derivations as the flake attributes they come from (`ci.installables`, such as
-`checks.<system>.<name>`), the slowest evaluations first (`ci.slowFirst`). ci.yml hands a job's list to `build
---installables`, so a runner does not evaluate the grouping again; without it, `build` evaluates the list itself.
+`checks.<system>.<name>`), the slowest evaluations first (`ci.slowFirst`), and those of them that need KVM (`ci.kvm`).
+ci.yml hands both lists to `build --installables … --kvm …`, so a runner does not evaluate the grouping again; without
+them, `build` evaluates them itself.
 
 `build` evaluates the job's derivations, each in a dry run of its own, and builds only those with an output that is
 neither in the local store nor in a binary cache: a cached one is neither built nor downloaded, so a job whose
 derivations are all cached ends after its evaluation. Nix's dry run names the outputs it would fetch; if its report
 cannot be read, every derivation counts as uncached, which is slower but never skips one. The uncached ones are built
-by the derivation paths of their dry runs, so none is evaluated twice. A derivation that fails to evaluate fails the
-job after the others are built. With `GITHUB_STEP_SUMMARY` set, the job's table is appended to it.
+by the derivation paths of their dry runs, so none is evaluated twice. In a job with several KVM checks, each uncached
+one is built on its own, one at a time, after the job's other derivations, so no two VM tests share the runner's CPUs.
+A derivation that fails to evaluate or to build fails the job after the others are built. With `GITHUB_STEP_SUMMARY`
+set, the job's table is appended to it.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from concurrent.futures import ThreadPoolExecutor
 # Evaluations at a time. On GitHub's 4-vCPU runners, the checks job took as long with four as with two, each
 # evaluation slower (CI runs 50908029128 and 50908050680, 2026-12-21); two hold half the memory, at 1.3–3 GiB each.
 EVALUATIONS = 2
-INSTALLABLES = "ci: { inherit (ci) installables slowFirst; }"
+INSTALLABLES = "ci: { inherit (ci) installables slowFirst kvm; }"
 
 
 def nix_eval(attribute: str, apply: str):
@@ -40,14 +43,22 @@ def nix_eval(attribute: str, apply: str):
     return json.loads(subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout)
 
 
-def in_order(ci: dict) -> dict[str, list[str]]:
-    """Each job's installables from the evaluation of `INSTALLABLES`: the slowest evaluations first, then by name.
-    With two at a time, the longest one starting last would end the job alone."""
+def name_of(attribute: str) -> str:
+    return attribute.rsplit(".", 1)[-1]
+
+
+def planned(ci: dict) -> dict[str, dict[str, list[str]]]:
+    """Each job's installables from the evaluation of `INSTALLABLES`, the slowest evaluations first, then by name (with
+    two at a time, the longest one starting last would end the job alone), and those of them that need KVM."""
     first = {name: rank for rank, name in enumerate(ci["slowFirst"])}
-    return {
-        job: [names[name] for name in sorted(names, key=lambda name: (first.get(name, len(first)), name))]
-        for job, names in ci["installables"].items()
-    }
+    plans = {}
+    for job, attributes in ci["installables"].items():
+        names = sorted(attributes, key=lambda name: (first.get(name, len(first)), name))
+        plans[job] = {
+            "installables": [attributes[name] for name in names],
+            "kvm": [attributes[name] for name in names if name in ci["kvm"]],
+        }
+    return plans
 
 
 def jobs() -> list[dict[str, object]]:
@@ -55,9 +66,9 @@ def jobs() -> list[dict[str, object]]:
         "legacyPackages", f"systems: builtins.mapAttrs (_: perSystem: ({INSTALLABLES}) perSystem.ci) systems"
     )
     return [
-        {"system": system, "job": job, "installables": installables}
+        {"system": system, "job": job, **plan}
         for system in sorted(systems)
-        for job, installables in in_order(systems[system]).items()
+        for job, plan in planned(systems[system]).items()
     ]
 
 
@@ -98,13 +109,14 @@ def dry_run(installable: str) -> tuple[subprocess.CompletedProcess[str], float]:
     return run, time.monotonic() - start
 
 
-def build(system: str, job: str, attributes: list[str] | None) -> int:
-    if attributes is None:
-        attributes = in_order(nix_eval(f"legacyPackages.{system}.ci", INSTALLABLES)).get(job)
-        if attributes is None:
+def build(system: str, job: str, plan: dict[str, list[str]] | None) -> int:
+    if plan is None:
+        plan = planned(nix_eval(f"legacyPackages.{system}.ci", INSTALLABLES)).get(job)
+        if plan is None:
             print(f"ci: {system} has no job {job}", file=sys.stderr)
             return 1
-    installables = {attribute.rsplit(".", 1)[-1]: f".#{attribute}" for attribute in attributes}
+    installables = {name_of(attribute): f".#{attribute}" for attribute in plan["installables"]}
+    kvm = {name_of(attribute) for attribute in plan["kvm"]}
     # Evaluation is most of a cached job's time: a process per derivation, several at a time, instead of one
     # evaluating them in turn.
     with ThreadPoolExecutor(max_workers=EVALUATIONS) as pool:
@@ -128,14 +140,19 @@ def build(system: str, job: str, attributes: list[str] | None) -> int:
     summary(system, job, status, seconds)
     for name in sorted(status):
         print(f"{status[name]:8} {seconds[name]:5.1f} s  {name}", file=sys.stderr)
-    # By derivation path, which needs no evaluation: of two dry runs at a time, Nix's evaluation cache kept only one's
-    # results (Nix 2.35, local, 2026-12-26).
-    uncached = [f"{derivations[name]}^*" for name, state in status.items() if state == "uncached"]
-    if uncached:
-        command = ["nix", "build", "--print-build-logs", "--keep-going", "--no-link", *uncached]
-        if subprocess.run(command, check=False).returncode != 0:
-            return 1
-    return 0 if len(outputs) == len(installables) else 1
+    uncached = [name for name, state in status.items() if state == "uncached"]
+    # Several KVM checks in one job: each in a build of its own, one at a time, after the others, so no two VM tests
+    # share the runner's CPUs (ADR-162); a build's dependencies still build in parallel.
+    alone = [name for name in uncached if name in kvm] if len(kvm) > 1 else []
+    failed = False
+    for names in [[name for name in uncached if name not in alone], *([name] for name in alone)]:
+        if names:
+            # By derivation path, which needs no evaluation: of two dry runs at a time, Nix's evaluation cache kept
+            # only one's results (Nix 2.35, local, 2026-12-26).
+            paths = [f"{derivations[name]}^*" for name in names]
+            command = ["nix", "build", "--print-build-logs", "--keep-going", "--no-link", *paths]
+            failed = subprocess.run(command, check=False).returncode != 0 or failed
+    return 1 if failed or len(outputs) != len(installables) else 0
 
 
 def main() -> int:
@@ -152,11 +169,17 @@ def main() -> int:
         type=json.loads,
         help="the job's installables as `jobs` lists them (a JSON list); evaluated if not given",
     )
+    build_parser.add_argument(
+        "--kvm", type=json.loads, help="those of them that need KVM (a JSON list); goes with --installables"
+    )
     args = parser.parse_args()
     if args.command == "jobs":
         print(json.dumps(jobs()))
         return 0
-    return build(args.system, args.job, args.installables)
+    if (args.installables is None) != (args.kvm is None):
+        build_parser.error("--installables and --kvm go together")
+    plan = None if args.installables is None else {"installables": args.installables, "kvm": args.kvm}
+    return build(args.system, args.job, plan)
 
 
 if __name__ == "__main__":
