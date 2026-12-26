@@ -53,6 +53,13 @@ fn an_absent_node_id_takes_no_more_room_than_one() {
     assert_eq!(size_of::<Option<NodeId>>(), 1);
 }
 
+#[test]
+#[should_panic(expected = "NodeId must be in NodeId::RANGE")]
+fn a_node_id_for_a_test_panics_outside_its_range() {
+    let id = node_id(255);
+    unreachable!("{id} was built");
+}
+
 #[rstest]
 #[case::zero(0)]
 #[case::just_above_the_range(255)]

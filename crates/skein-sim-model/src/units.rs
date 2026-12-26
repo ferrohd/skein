@@ -21,153 +21,459 @@ pub struct RealError {
     rule: &'static str,
 }
 
-/// A quantity held as a finite `f64` within a range, checked on construction. An optional
-/// trailing `lerp`, after its docs, adds `pub(crate) fn lerp(self, to: Self, fraction: f64)`: the
-/// quantity a `fraction` of the way from `self` to `to` ([`lerp`]).
-macro_rules! real {
-    (
-        $(#[$doc:meta])* $vis:vis $name:ident, $unit:literal, $rule:literal,
-        |$v:ident| $in_range:expr,
-        $(#[$lerp_doc:meta])* lerp
-    ) => {
-        real!($(#[$doc])* $vis $name, $unit, $rule, |$v| $in_range);
+/// A coordinate in metres, in the scenario's local frame: x east, y north.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+#[serde(try_from = "f64")]
+pub(crate) struct Meters(f64);
 
-        impl $name {
-            $(#[$lerp_doc])*
-            pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
-                Self(lerp(self.0, to.0, fraction))
-            }
+impl Meters {
+    /// `m` metres, if it is a coordinate: the check of every constructor.
+    const fn new(m: f64) -> Result<Self, RealError> {
+        if m.is_finite() {
+            Ok(Self(m))
+        } else {
+            Err(RealError {
+                value: m,
+                rule: "a finite number of metres",
+            })
         }
-    };
-    (
-        $(#[$doc:meta])* $vis:vis $name:ident, $unit:literal, $rule:literal,
-        |$v:ident| $in_range:expr
-    ) => {
-        $(#[$doc])*
-        #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
-        #[serde(try_from = "f64")]
-        $vis struct $name(f64);
+    }
 
-        impl $name {
-            /// The value, in its unit.
-            #[must_use]
-            $vis const fn get(self) -> f64 {
-                self.0
-            }
+    /// The value, in its unit.
+    #[must_use]
+    pub(crate) const fn get(self) -> f64 {
+        self.0
+    }
 
-            /// A constant of the code; a value out of range fails the build.
-            #[expect(
-                clippy::allow_attributes,
-                reason = "`dead_code` fires only for the quantities without constants: an `expect` would be \
-                          unfulfilled for the others"
-            )]
-            #[allow(dead_code, reason = "generated for every quantity; used by those with constants")]
-            pub(crate) const fn constant($v: f64) -> Self {
-                assert!($v.is_finite() && $in_range, $rule);
-                Self($v)
-            }
+    /// A constant of the code; a value out of range fails the build.
+    pub(crate) const fn constant(m: f64) -> Self {
+        match Self::new(m) {
+            Ok(value) => value,
+            Err(error) => panic!("{}", error.rule),
         }
+    }
 
-        impl TryFrom<f64> for $name {
-            type Error = RealError;
-
-            fn try_from($v: f64) -> Result<Self, Self::Error> {
-                if $v.is_finite() && $in_range {
-                    Ok(Self($v))
-                } else {
-                    Err(RealError { value: $v, rule: $rule })
-                }
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                if $unit.is_empty() {
-                    write!(f, "{}", self.0)
-                } else {
-                    write!(f, "{} {}", self.0, $unit)
-                }
-            }
-        }
-    };
+    /// The coordinate a `fraction` of the way from `self` to `to`.
+    pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
+        Self(lerp(self.0, to.0, fraction))
+    }
 }
 
-real!(
-    /// A coordinate in metres, in the scenario's local frame: x east, y north.
-    pub(crate) Meters,
-    "m",
-    "a finite number of metres",
-    |v| true,
-    /// The coordinate a `fraction` of the way from `self` to `to`.
-    lerp
-);
-real!(
-    /// Antenna height above ground, metres.
-    pub Height,
-    "m",
-    "a height of 0 m or more",
-    |v| v >= 0.0,
+impl TryFrom<f64> for Meters {
+    type Error = RealError;
+
+    fn try_from(m: f64) -> Result<Self, Self::Error> {
+        Self::new(m)
+    }
+}
+
+impl fmt::Display for Meters {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} m", self.0)
+    }
+}
+
+/// Antenna height above ground, metres.
+///
+/// The field is private, so code outside this module cannot build one unchecked:
+///
+/// ```compile_fail,E0423
+/// use skein_sim_model::units::Height;
+///
+/// let below_ground = Height(-1.5);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+#[serde(try_from = "f64")]
+pub struct Height(f64);
+
+impl Height {
+    /// `m` metres, if it is a height: the check of every constructor.
+    const fn new(m: f64) -> Result<Self, RealError> {
+        if m.is_finite() && m >= 0.0 {
+            Ok(Self(m))
+        } else {
+            Err(RealError {
+                value: m,
+                rule: "a height of 0 m or more",
+            })
+        }
+    }
+
+    /// The value, in its unit.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+
+    /// A constant of the code; a value out of range fails the build.
+    pub(crate) const fn constant(m: f64) -> Self {
+        match Self::new(m) {
+            Ok(value) => value,
+            Err(error) => panic!("{}", error.rule),
+        }
+    }
+
     /// The height a `fraction` of the way from `self` to `to`.
-    lerp
-);
-real!(
-    /// Distance between neighbours of a placement, metres.
-    pub(crate) Spacing,
-    "m",
-    "a spacing above 0 m",
-    |v| v > 0.0
-);
-real!(
-    /// Speed along a route, km/h.
-    pub Speed,
-    "km/h",
-    "a speed above 0 km/h",
-    |v| v > 0.0,
+    pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
+        Self(lerp(self.0, to.0, fraction))
+    }
+}
+
+impl TryFrom<f64> for Height {
+    type Error = RealError;
+
+    fn try_from(m: f64) -> Result<Self, Self::Error> {
+        Self::new(m)
+    }
+}
+
+impl fmt::Display for Height {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} m", self.0)
+    }
+}
+
+/// Distance between neighbours of a placement, metres.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+#[serde(try_from = "f64")]
+pub(crate) struct Spacing(f64);
+
+impl Spacing {
+    /// `m` metres, if it is a spacing: the check of every constructor.
+    const fn new(m: f64) -> Result<Self, RealError> {
+        if m.is_finite() && m > 0.0 {
+            Ok(Self(m))
+        } else {
+            Err(RealError {
+                value: m,
+                rule: "a spacing above 0 m",
+            })
+        }
+    }
+
+    /// The value, in its unit.
+    #[must_use]
+    pub(crate) const fn get(self) -> f64 {
+        self.0
+    }
+
+    /// A constant of the code; a value out of range fails the build.
+    #[cfg(test)]
+    pub(crate) const fn constant(m: f64) -> Self {
+        match Self::new(m) {
+            Ok(value) => value,
+            Err(error) => panic!("{}", error.rule),
+        }
+    }
+}
+
+impl TryFrom<f64> for Spacing {
+    type Error = RealError;
+
+    fn try_from(m: f64) -> Result<Self, Self::Error> {
+        Self::new(m)
+    }
+}
+
+impl fmt::Display for Spacing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} m", self.0)
+    }
+}
+
+/// Speed along a route, km/h.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+#[serde(try_from = "f64")]
+pub struct Speed(f64);
+
+impl Speed {
+    /// `kmh` km/h, if it is a speed: the check of every constructor.
+    const fn new(kmh: f64) -> Result<Self, RealError> {
+        if kmh.is_finite() && kmh > 0.0 {
+            Ok(Self(kmh))
+        } else {
+            Err(RealError {
+                value: kmh,
+                rule: "a speed above 0 km/h",
+            })
+        }
+    }
+
+    /// The value, in its unit.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+
     /// The speed a `fraction` of the way from `self` to `to`.
-    lerp
-);
-real!(
-    /// A distance, metres: a route's length.
-    pub Distance,
-    "m",
-    "a distance of 0 m or more",
-    |v| v >= 0.0
-);
-real!(
-    /// A latitude on the WGS84 ellipsoid, degrees north.
-    pub(crate) Latitude,
-    "°",
-    "a latitude of -90° to 90°",
-    |v| v.abs() <= 90.0
-);
-real!(
-    /// A longitude on the WGS84 ellipsoid, degrees east.
-    pub(crate) Longitude,
-    "°",
-    "a longitude of -180° to 180°",
-    |v| v.abs() <= 180.0
-);
-real!(
-    /// Path-loss exponent of a propagation model.
-    pub(crate) PathLossExponent,
-    "",
-    "an exponent above 0",
-    |v| v > 0.0
-);
-real!(
-    /// Standard deviation of the shadowing term, dB.
-    pub(crate) Shadowing,
-    "dB",
-    "a standard deviation of 0 dB or more",
-    |v| v >= 0.0
-);
-real!(
-    /// A data rate, megabits per second (10⁶ bit/s): a flow's `rate_mbps`.
-    pub Rate,
-    "Mb/s",
-    "a rate above 0 Mb/s",
-    |v| v > 0.0
-);
+    pub(crate) fn lerp(self, to: Self, fraction: f64) -> Self {
+        Self(lerp(self.0, to.0, fraction))
+    }
+}
+
+impl TryFrom<f64> for Speed {
+    type Error = RealError;
+
+    fn try_from(kmh: f64) -> Result<Self, Self::Error> {
+        Self::new(kmh)
+    }
+}
+
+impl fmt::Display for Speed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} km/h", self.0)
+    }
+}
+
+/// A distance, metres: a route's length.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+#[serde(try_from = "f64")]
+pub struct Distance(f64);
+
+impl Distance {
+    /// `m` metres, if it is a distance: the check of every constructor.
+    const fn new(m: f64) -> Result<Self, RealError> {
+        if m.is_finite() && m >= 0.0 {
+            Ok(Self(m))
+        } else {
+            Err(RealError {
+                value: m,
+                rule: "a distance of 0 m or more",
+            })
+        }
+    }
+
+    /// The value, in its unit.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for Distance {
+    type Error = RealError;
+
+    fn try_from(m: f64) -> Result<Self, Self::Error> {
+        Self::new(m)
+    }
+}
+
+impl fmt::Display for Distance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} m", self.0)
+    }
+}
+
+/// A latitude on the WGS84 ellipsoid, degrees north.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+#[serde(try_from = "f64")]
+pub(crate) struct Latitude(f64);
+
+impl Latitude {
+    /// `degrees` north, if it is a latitude: the check of every constructor.
+    const fn new(degrees: f64) -> Result<Self, RealError> {
+        if degrees.is_finite() && degrees.abs() <= 90.0 {
+            Ok(Self(degrees))
+        } else {
+            Err(RealError {
+                value: degrees,
+                rule: "a latitude of -90° to 90°",
+            })
+        }
+    }
+
+    /// The value, in its unit.
+    #[must_use]
+    pub(crate) const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for Latitude {
+    type Error = RealError;
+
+    fn try_from(degrees: f64) -> Result<Self, Self::Error> {
+        Self::new(degrees)
+    }
+}
+
+impl fmt::Display for Latitude {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} °", self.0)
+    }
+}
+
+/// A longitude on the WGS84 ellipsoid, degrees east.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+#[serde(try_from = "f64")]
+pub(crate) struct Longitude(f64);
+
+impl Longitude {
+    /// `degrees` east, if it is a longitude: the check of every constructor.
+    const fn new(degrees: f64) -> Result<Self, RealError> {
+        if degrees.is_finite() && degrees.abs() <= 180.0 {
+            Ok(Self(degrees))
+        } else {
+            Err(RealError {
+                value: degrees,
+                rule: "a longitude of -180° to 180°",
+            })
+        }
+    }
+
+    /// The value, in its unit.
+    #[must_use]
+    pub(crate) const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for Longitude {
+    type Error = RealError;
+
+    fn try_from(degrees: f64) -> Result<Self, Self::Error> {
+        Self::new(degrees)
+    }
+}
+
+impl fmt::Display for Longitude {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} °", self.0)
+    }
+}
+
+/// Path-loss exponent of a propagation model.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+#[serde(try_from = "f64")]
+pub(crate) struct PathLossExponent(f64);
+
+impl PathLossExponent {
+    /// `exponent`, if it is a path-loss exponent: the check of every constructor.
+    const fn new(exponent: f64) -> Result<Self, RealError> {
+        if exponent.is_finite() && exponent > 0.0 {
+            Ok(Self(exponent))
+        } else {
+            Err(RealError {
+                value: exponent,
+                rule: "an exponent above 0",
+            })
+        }
+    }
+
+    /// The value, in its unit.
+    #[must_use]
+    pub(crate) const fn get(self) -> f64 {
+        self.0
+    }
+
+    /// A constant of the code; a value out of range fails the build.
+    pub(crate) const fn constant(exponent: f64) -> Self {
+        match Self::new(exponent) {
+            Ok(value) => value,
+            Err(error) => panic!("{}", error.rule),
+        }
+    }
+}
+
+impl TryFrom<f64> for PathLossExponent {
+    type Error = RealError;
+
+    fn try_from(exponent: f64) -> Result<Self, Self::Error> {
+        Self::new(exponent)
+    }
+}
+
+impl fmt::Display for PathLossExponent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// Standard deviation of the shadowing term, dB.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+#[serde(try_from = "f64")]
+pub(crate) struct Shadowing(f64);
+
+impl Shadowing {
+    /// `db` dB, if it is a shadowing deviation: the check of every constructor.
+    const fn new(db: f64) -> Result<Self, RealError> {
+        if db.is_finite() && db >= 0.0 {
+            Ok(Self(db))
+        } else {
+            Err(RealError {
+                value: db,
+                rule: "a standard deviation of 0 dB or more",
+            })
+        }
+    }
+
+    /// The value, in its unit.
+    #[must_use]
+    pub(crate) const fn get(self) -> f64 {
+        self.0
+    }
+
+    /// A constant of the code; a value out of range fails the build.
+    pub(crate) const fn constant(db: f64) -> Self {
+        match Self::new(db) {
+            Ok(value) => value,
+            Err(error) => panic!("{}", error.rule),
+        }
+    }
+}
+
+impl TryFrom<f64> for Shadowing {
+    type Error = RealError;
+
+    fn try_from(db: f64) -> Result<Self, Self::Error> {
+        Self::new(db)
+    }
+}
+
+impl fmt::Display for Shadowing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} dB", self.0)
+    }
+}
+
+/// A data rate, megabits per second (10⁶ bit/s): a flow's `rate_mbps`.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
+#[serde(try_from = "f64")]
+pub struct Rate(f64);
+
+impl Rate {
+    /// `mbps` Mb/s, if it is a rate: the check of every constructor.
+    const fn new(mbps: f64) -> Result<Self, RealError> {
+        if mbps.is_finite() && mbps > 0.0 {
+            Ok(Self(mbps))
+        } else {
+            Err(RealError {
+                value: mbps,
+                rule: "a rate above 0 Mb/s",
+            })
+        }
+    }
+
+    /// The value, in its unit.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for Rate {
+    type Error = RealError;
+
+    fn try_from(mbps: f64) -> Result<Self, Self::Error> {
+        Self::new(mbps)
+    }
+}
+
+impl fmt::Display for Rate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} Mb/s", self.0)
+    }
+}
 
 /// The value a `fraction` (clamped to 0–1) of the way from `a` to `b`: finite, and between them,
 /// so it keeps every range check the two ends passed. `tools/mobility-reference` computes it the

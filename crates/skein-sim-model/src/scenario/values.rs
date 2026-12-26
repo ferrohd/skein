@@ -9,13 +9,14 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::marker::PhantomData;
-use std::num::{IntErrorKind, ParseIntError};
+use std::num::{IntErrorKind, NonZeroU8, NonZeroU16, NonZeroU32, ParseIntError};
+use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Serialize};
-use skein_common::identity::{NODE_ID_MAX, NODE_ID_MIN};
+use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -24,46 +25,132 @@ use thiserror::Error;
 /// report directory (08 §2.6); a flow's and an assert's file names are as long at most.
 pub(super) const NAME_MAX_BYTES: usize = 255;
 
-skein_common::word_name! {
-    /// The scenario's name: lowercase letters and digits in words joined by single hyphens, at
-    /// most 255 bytes. It names the report directory `sim/reports/<name>/` (08 §2.6). It is
-    /// written as the name.
-    #[derive(Serialize)]
-    pub struct ScenarioName(String): len <= NAME_MAX_BYTES;
-    pub fn as_str;
-    /// A scenario name that is not a lowercase, hyphenated word list of at most 255 bytes.
-    #[error(
-        "a scenario name is lowercase letters and digits in words joined by single hyphens, \
-         at most {NAME_MAX_BYTES} bytes: {0:?}"
-    )]
-    pub struct ScenarioNameError(String);
+/// Whether `name` is lowercase letters and digits in words joined by single hyphens: a name that
+/// is safe in a path and reads the same everywhere. The rule of the scenario's names, its flows'
+/// and its asserts'.
+#[must_use]
+pub(super) fn is_word_list(name: &str) -> bool {
+    name.split('-').all(|w| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
 }
 
-skein_common::ranged! {
-    /// The number of nodes of a run, 1 to the number of node IDs (254, 04 §9): each node has its
-    /// own. Node IDs start at 1, so the counts are the node IDs' range.
-    pub struct NodeCount(u8): NODE_ID_MIN..=NODE_ID_MAX, display "{}";
+/// The scenario's name: lowercase letters and digits in words joined by single hyphens, at most
+/// 255 bytes. It names the report directory `sim/reports/<name>/` (08 §2.6). It is written as the
+/// name.
+///
+/// The field is private, so code outside this module cannot build one unchecked:
+///
+/// ```compile_fail,E0423
+/// use skein_sim_model::scenario::ScenarioName;
+///
+/// let name = ScenarioName("../Reports".to_owned());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ScenarioName(String);
+
+impl ScenarioName {
+    /// The name.
+    #[must_use]
+    pub const fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl TryFrom<String> for ScenarioName {
+    type Error = ScenarioNameError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.len() <= NAME_MAX_BYTES && is_word_list(&name) {
+            Ok(Self(name))
+        } else {
+            Err(ScenarioNameError(name))
+        }
+    }
+}
+
+impl fmt::Display for ScenarioName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A scenario name that is not a lowercase, hyphenated word list of at most 255 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "a scenario name is lowercase letters and digits in words joined by single hyphens, at most \
+     {NAME_MAX_BYTES} bytes: {0:?}"
+)]
+pub struct ScenarioNameError(String);
+
+/// The number of nodes of a run, 1 to the number of node IDs (254, 04 §9): each node has its own.
+/// Node IDs start at 1, so the counts are the node IDs' range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct NodeCount(NonZeroU8);
+
+impl NodeCount {
+    /// The counts: [`NodeId::RANGE`], one node per node ID.
+    pub const RANGE: RangeInclusive<u8> = NodeId::RANGE;
+
+    /// The value `n`, if it is in range.
+    #[must_use]
+    pub const fn new(n: u8) -> Option<Self> {
+        match NonZeroU8::new(n) {
+            Some(count) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => {
+                Some(Self(count))
+            }
+            _ => None,
+        }
+    }
+
     /// The count.
-    pub const fn get;
-    TryFrom<i64, Error = NodeCountError> = |n| NodeCountError::OutOfRange(n.to_string());
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0.get()
+    }
+
+    /// The count of `len` things, if it is a node count.
+    pub(super) fn of_len(len: usize) -> Option<Self> {
+        u8::try_from(len).ok().and_then(Self::new)
+    }
+}
+
+impl TryFrom<i64> for NodeCount {
+    type Error = NodeCountError;
+
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        u8::try_from(value)
+            .ok()
+            .filter(|n| Self::RANGE.contains(n))
+            .and_then(NonZeroU8::new)
+            .map(Self)
+            .ok_or_else(|| NodeCountError::OutOfRange(value.to_string()))
+    }
+}
+
+impl fmt::Display for NodeCount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
 }
 
 /// Text or a number that is not a node count.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum NodeCountError {
     /// A whole number below 1 or above the number of node IDs, as written.
-    #[error("a run has {NODE_ID_MIN}–{NODE_ID_MAX} nodes, one per node ID, got {0}")]
+    #[error(
+        "a run has {min}–{max} nodes, one per node ID, got {0}",
+        min = NodeCount::RANGE.start(),
+        max = NodeCount::RANGE.end()
+    )]
     OutOfRange(String),
     /// Not a whole number.
     #[error("{0:?} is not a whole number")]
     NotANumber(String, #[source] ParseIntError),
-}
-
-impl NodeCount {
-    /// The count of `len` things, if it is a node count.
-    pub(super) fn of_len(len: usize) -> Option<Self> {
-        u8::try_from(len).ok().and_then(Self::new)
-    }
 }
 
 impl FromStr for NodeCount {
@@ -126,7 +213,10 @@ impl TextForm for TrafficKind {
 
 /// A probe packet's UDP payload, 64 bytes (ADR-110): small, so the probe barely loads the path it
 /// measures.
-pub const PROBE_SIZE: DatagramSize = DatagramSize::constant(64);
+pub const PROBE_SIZE: DatagramSize = match DatagramSize::new(64) {
+    Some(size) => size,
+    None => panic!("a probe's payload is a datagram size"),
+};
 
 /// The generators' header at the start of every datagram (ADR-110): the smallest datagram.
 pub const DATAGRAM_HEADER_BYTES: u16 = 24;
@@ -135,32 +225,114 @@ pub const DATAGRAM_HEADER_BYTES: u16 = 24;
 /// checks it against the headers' cited sizes.
 pub const DATAGRAM_MAX_BYTES: u16 = 1472;
 
-skein_common::ranged! {
-    /// A UDP datagram's payload, [`DATAGRAM_HEADER_BYTES`] to [`DATAGRAM_MAX_BYTES`] bytes.
-    pub struct DatagramSize(u16): DATAGRAM_HEADER_BYTES..=DATAGRAM_MAX_BYTES, display "{} B";
+/// A UDP datagram's payload, [`DATAGRAM_HEADER_BYTES`] to [`DATAGRAM_MAX_BYTES`] bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct DatagramSize(NonZeroU16);
+
+impl DatagramSize {
+    /// The sizes, [`DATAGRAM_HEADER_BYTES`] to [`DATAGRAM_MAX_BYTES`] bytes.
+    pub const RANGE: RangeInclusive<u16> = DATAGRAM_HEADER_BYTES..=DATAGRAM_MAX_BYTES;
+
+    /// The value `n`, if it is in range.
+    #[must_use]
+    pub const fn new(n: u16) -> Option<Self> {
+        match NonZeroU16::new(n) {
+            Some(size) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => Some(Self(size)),
+            _ => None,
+        }
+    }
+
     /// The payload's bytes.
-    pub const fn get;
-    /// A datagram size outside [`DATAGRAM_HEADER_BYTES`]–[`DATAGRAM_MAX_BYTES`].
-    #[error(
-        "a datagram is {DATAGRAM_HEADER_BYTES}–{DATAGRAM_MAX_BYTES} bytes (one 1500-byte frame), \
-         got {0}"
-    )]
-    pub struct DatagramSizeError(i64);
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0.get()
+    }
 }
+
+impl TryFrom<i64> for DatagramSize {
+    type Error = DatagramSizeError;
+
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        u16::try_from(value)
+            .ok()
+            .filter(|n| Self::RANGE.contains(n))
+            .and_then(NonZeroU16::new)
+            .map(Self)
+            .ok_or(DatagramSizeError(value))
+    }
+}
+
+impl fmt::Display for DatagramSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} B", self.0)
+    }
+}
+
+/// A datagram size outside [`DATAGRAM_HEADER_BYTES`]–[`DATAGRAM_MAX_BYTES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error(
+    "a datagram is {min}–{max} bytes (one 1500-byte frame), got {0}",
+    min = DatagramSize::RANGE.start(),
+    max = DatagramSize::RANGE.end()
+)]
+pub struct DatagramSizeError(i64);
 
 /// The largest TLS response, bytes: 2³² − 1 (ADR-126 item 1).
 const RESPONSE_MAX_BYTES: u32 = u32::MAX;
 
-skein_common::ranged! {
-    /// A TLS session's response (ADR-126): what the server sends after the request, 1 byte or
-    /// more.
-    pub struct ResponseSize(u32): 1..=RESPONSE_MAX_BYTES, display "{} B";
+/// A TLS session's response (ADR-126): what the server sends after the request, 1 byte or more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct ResponseSize(NonZeroU32);
+
+impl ResponseSize {
+    /// The sizes, 1 B up to 2³² − 1 (ADR-126 item 1).
+    pub const RANGE: RangeInclusive<u32> = 1..=RESPONSE_MAX_BYTES;
+
+    /// The value `n`, if it is in range.
+    #[must_use]
+    pub const fn new(n: u32) -> Option<Self> {
+        match NonZeroU32::new(n) {
+            Some(size) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => Some(Self(size)),
+            _ => None,
+        }
+    }
+
     /// The response's bytes.
-    pub const fn get;
-    /// A response size below 1 byte, or beyond a `u32`.
-    #[error("a response is 1 to {RESPONSE_MAX_BYTES} bytes, got {0}")]
-    pub struct ResponseSizeError(i64);
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0.get()
+    }
 }
+
+impl TryFrom<i64> for ResponseSize {
+    type Error = ResponseSizeError;
+
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        u32::try_from(value)
+            .ok()
+            .filter(|n| Self::RANGE.contains(n))
+            .and_then(NonZeroU32::new)
+            .map(Self)
+            .ok_or(ResponseSizeError(value))
+    }
+}
+
+impl fmt::Display for ResponseSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} B", self.0)
+    }
+}
+
+/// A response size below 1 byte, or beyond a `u32`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error(
+    "a response is {min} to {max} bytes, got {0}",
+    min = ResponseSize::RANGE.start(),
+    max = ResponseSize::RANGE.end()
+)]
+pub struct ResponseSizeError(i64);
 
 /// What a flow's file name adds to its name: its rows are CSV (ADR-110).
 const FLOW_FILE_SUFFIX: &str = ".csv";
@@ -168,22 +340,46 @@ const FLOW_FILE_SUFFIX: &str = ".csv";
 /// The longest flow name, whose file name ([`FlowName::file_name`]) is one path component.
 const FLOW_NAME_MAX_BYTES: usize = NAME_MAX_BYTES - FLOW_FILE_SUFFIX.len();
 
-skein_common::word_name! {
-    /// A flow's name: lowercase letters and digits in words joined by single hyphens, as a
-    /// scenario's, at most 251 bytes (`NAME_MAX` less `.csv`). It names the flow's CSV file
-    /// (ADR-110).
-    pub struct FlowName(String): len <= FLOW_NAME_MAX_BYTES;
-    #[cfg(test)]
-    pub(crate) fn as_str;
-    /// A flow name that is not a lowercase, hyphenated word list, or too long.
-    #[error(
-        "a flow name is lowercase letters and digits in words joined by single hyphens, \
-         at most {FLOW_NAME_MAX_BYTES} bytes: {0:?}"
-    )]
-    pub struct FlowNameError(String);
+/// A flow's name: lowercase letters and digits in words joined by single hyphens, as a scenario's,
+/// at most 251 bytes (`NAME_MAX` less `.csv`). It names the flow's CSV file (ADR-110).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct FlowName(String);
+
+impl TryFrom<String> for FlowName {
+    type Error = FlowNameError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.len() <= FLOW_NAME_MAX_BYTES && is_word_list(&name) {
+            Ok(Self(name))
+        } else {
+            Err(FlowNameError(name))
+        }
+    }
 }
 
+impl fmt::Display for FlowName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A flow name that is not a lowercase, hyphenated word list, or too long.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "a flow name is lowercase letters and digits in words joined by single hyphens, at most \
+     {FLOW_NAME_MAX_BYTES} bytes: {0:?}"
+)]
+pub struct FlowNameError(String);
+
 impl FlowName {
+    /// The name.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
     /// The name of the flow's file in the run's `flows/`: `<name>.csv` (ADR-110), at most
     /// `NAME_MAX` bytes.
     #[must_use]
@@ -354,20 +550,61 @@ impl TryFrom<String> for Transport {
     }
 }
 
-/// Lowest talkgroup (04 §9: talkgroup n → RTP 239.73.16.n).
-const TALKGROUP_MIN: u8 = 1;
-/// Highest talkgroup (04 §9, 07 §7.1: 16 talkgroups).
-const TALKGROUP_MAX: u8 = 16;
+/// A PTT talkgroup, 1–16 (04 §9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct Talkgroup(NonZeroU8);
 
-skein_common::ranged! {
-    /// A PTT talkgroup, 1–16 (04 §9).
-    pub struct Talkgroup(u8): TALKGROUP_MIN..=TALKGROUP_MAX, display "TG{}";
+impl Talkgroup {
+    /// The talkgroups, 1–16: talkgroup n is RTP 239.73.16.n (04 §9), and there are 16 (04 §9,
+    /// 07 §7.1).
+    pub const RANGE: RangeInclusive<u8> = 1..=16;
+
+    /// The value `n`, if it is in range.
+    #[must_use]
+    pub const fn new(n: u8) -> Option<Self> {
+        match NonZeroU8::new(n) {
+            Some(talkgroup) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => {
+                Some(Self(talkgroup))
+            }
+            _ => None,
+        }
+    }
+
     /// The talkgroup's number.
-    pub const fn get;
-    /// A talkgroup outside 1–16.
-    #[error("a talkgroup is {TALKGROUP_MIN}–{TALKGROUP_MAX}, got {0}")]
-    pub struct TalkgroupError(i64);
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0.get()
+    }
 }
+
+impl TryFrom<i64> for Talkgroup {
+    type Error = TalkgroupError;
+
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        u8::try_from(value)
+            .ok()
+            .filter(|n| Self::RANGE.contains(n))
+            .and_then(NonZeroU8::new)
+            .map(Self)
+            .ok_or(TalkgroupError(value))
+    }
+}
+
+impl fmt::Display for Talkgroup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "TG{}", self.0)
+    }
+}
+
+/// A talkgroup outside 1–16.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error(
+    "a talkgroup is {min}–{max}, got {0}",
+    min = Talkgroup::RANGE.start(),
+    max = Talkgroup::RANGE.end()
+)]
+pub struct TalkgroupError(i64);
 
 #[cfg(test)]
 mod tests {
@@ -480,7 +717,9 @@ mod tests {
     #[case::every_node_id(254, true)]
     #[case::zero(0, false)]
     #[case::more_than_the_node_ids(255, false)]
+    #[case::beyond_a_byte(257, false)]
     #[case::negative(-1, false)]
+    #[case::the_smallest_i64(i64::MIN, false)]
     fn a_node_count_is_one_to_the_number_of_node_ids(#[case] n: i64, #[case] valid: bool) {
         assert_eq!(NodeCount::try_from(n).is_ok(), valid);
     }
@@ -492,6 +731,13 @@ mod tests {
         assert!("99999999999999999999".parse::<NodeCount>().is_err());
     }
 
+    #[test]
+    #[should_panic(expected = "NodeCount must be in NodeCount::RANGE")]
+    fn a_node_count_for_a_test_panics_outside_its_range() {
+        let count = crate::testing::node_count(255);
+        unreachable!("{count} was built");
+    }
+
     /// What a conversion's value prints as, or its error.
     fn text(
         value: Result<impl std::fmt::Display, impl std::error::Error>,
@@ -499,6 +745,8 @@ mod tests {
         value.map(|v| v.to_string()).map_err(|e| e.to_string())
     }
 
+    /// The values beyond each storage type are ones a truncating cast would wrap into the range:
+    /// 65 600 to 64, 2³² + 1 to 1, 259 to 3; -1 to 2³² − 1 for a response.
     #[rstest]
     #[case::a_node_count(text(NodeCount::try_from(20)), Ok("20"))]
     #[case::too_many_nodes(
@@ -510,6 +758,14 @@ mod tests {
         text(DatagramSize::try_from(1473)),
         Err("a datagram is 24–1472 bytes (one 1500-byte frame), got 1473")
     )]
+    #[case::a_datagram_larger_than_a_u16(
+        text(DatagramSize::try_from(65_600)),
+        Err("a datagram is 24–1472 bytes (one 1500-byte frame), got 65600")
+    )]
+    #[case::a_negative_datagram(
+        text(DatagramSize::try_from(-1)),
+        Err("a datagram is 24–1472 bytes (one 1500-byte frame), got -1")
+    )]
     #[case::a_response_size(text(ResponseSize::try_from(16_384)), Ok("16384 B"))]
     #[case::an_empty_response(
         text(ResponseSize::try_from(0)),
@@ -519,12 +775,124 @@ mod tests {
         text(ResponseSize::try_from(1 << 32)),
         Err("a response is 1 to 4294967295 bytes, got 4294967296")
     )]
+    #[case::a_response_a_byte_larger_than_a_u32(
+        text(ResponseSize::try_from((1 << 32) + 1)),
+        Err("a response is 1 to 4294967295 bytes, got 4294967297")
+    )]
+    #[case::a_negative_response(
+        text(ResponseSize::try_from(-1)),
+        Err("a response is 1 to 4294967295 bytes, got -1")
+    )]
     #[case::a_talkgroup(text(Talkgroup::try_from(3)), Ok("TG3"))]
     #[case::a_talkgroup_above_16(text(Talkgroup::try_from(17)), Err("a talkgroup is 1–16, got 17"))]
+    #[case::a_talkgroup_larger_than_a_byte(
+        text(Talkgroup::try_from(259)),
+        Err("a talkgroup is 1–16, got 259")
+    )]
+    #[case::a_negative_talkgroup(text(Talkgroup::try_from(-1)), Err("a talkgroup is 1–16, got -1"))]
     fn a_bounded_value_prints_in_its_unit_or_says_its_bounds(
         #[case] shown: Result<String, String>,
         #[case] expected: Result<&str, &str>,
     ) {
         assert_eq!(shown, expected.map(str::to_owned).map_err(str::to_owned));
+    }
+
+    /// `new` checks the range in a `const fn`, `TryFrom` with `contains`: both take the same
+    /// values, the plan's.
+    #[test]
+    fn a_byte_is_a_node_count_or_a_talkgroup_through_new_and_try_from_exactly_when_in_range() {
+        for n in 0..=u8::MAX {
+            let wide = i64::from(n);
+            assert_eq!(
+                NodeCount::new(n).map(NodeCount::get),
+                (1..=254).contains(&n).then_some(n),
+                "{n}"
+            );
+            assert_eq!(NodeCount::try_from(wide).ok(), NodeCount::new(n), "{n}");
+            assert_eq!(
+                Talkgroup::new(n).map(Talkgroup::get),
+                (1..=16).contains(&n).then_some(n),
+                "{n}"
+            );
+            assert_eq!(Talkgroup::try_from(wide).ok(), Talkgroup::new(n), "{n}");
+        }
+    }
+
+    /// As for the bytes above.
+    #[test]
+    fn a_u16_is_a_datagram_size_through_new_and_try_from_exactly_when_it_is_24_to_1472() {
+        for n in 0..=u16::MAX {
+            assert_eq!(
+                DatagramSize::new(n).map(DatagramSize::get),
+                (24..=1472).contains(&n).then_some(n),
+                "{n}"
+            );
+            assert_eq!(
+                DatagramSize::try_from(i64::from(n)).ok(),
+                DatagramSize::new(n),
+                "{n}"
+            );
+        }
+    }
+
+    /// As for the bytes above, at the ends of a `u32`.
+    #[rstest]
+    #[case::zero(0, false)]
+    #[case::one_byte(1, true)]
+    #[case::the_largest_u32(u32::MAX, true)]
+    fn a_u32_is_a_response_size_through_new_and_try_from_exactly_when_it_is_not_0(
+        #[case] n: u32,
+        #[case] valid: bool,
+    ) {
+        assert_eq!(
+            ResponseSize::new(n).map(ResponseSize::get),
+            valid.then_some(n)
+        );
+        assert_eq!(
+            ResponseSize::try_from(i64::from(n)).ok(),
+            ResponseSize::new(n)
+        );
+    }
+
+    #[test]
+    fn an_absent_bounded_value_takes_no_more_room_than_one() {
+        assert_eq!(size_of::<Option<NodeCount>>(), 1);
+        assert_eq!(size_of::<Option<Talkgroup>>(), 1);
+        assert_eq!(size_of::<Option<DatagramSize>>(), 2);
+        assert_eq!(size_of::<Option<ResponseSize>>(), 4);
+    }
+
+    #[rstest]
+    #[case::a_node_count(
+        text(serde_json::from_str::<NodeCount>("255")),
+        "a run has 1–254 nodes, one per node ID, got 255"
+    )]
+    #[case::a_datagram_size(
+        text(serde_json::from_str::<DatagramSize>("23")),
+        "a datagram is 24–1472 bytes (one 1500-byte frame), got 23"
+    )]
+    #[case::a_response_size(
+        text(serde_json::from_str::<ResponseSize>("0")),
+        "a response is 1 to 4294967295 bytes, got 0"
+    )]
+    #[case::a_talkgroup(
+        text(serde_json::from_str::<Talkgroup>("17")),
+        "a talkgroup is 1–16, got 17"
+    )]
+    #[case::a_scenario_name(
+        text(serde_json::from_str::<ScenarioName>(r#""Mixed""#)),
+        "a scenario name is lowercase letters and digits in words joined by single hyphens, at \
+         most 255 bytes: \"Mixed\""
+    )]
+    #[case::a_flow_name(
+        text(serde_json::from_str::<FlowName>(r#""squad_ptt""#)),
+        "a flow name is lowercase letters and digits in words joined by single hyphens, at most \
+         251 bytes: \"squad_ptt\""
+    )]
+    fn deserializing_a_value_runs_its_check(
+        #[case] result: Result<String, String>,
+        #[case] message: &str,
+    ) {
+        assert_eq!(result, Err(message.to_owned()));
     }
 }

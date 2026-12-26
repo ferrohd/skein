@@ -220,8 +220,12 @@ impl IntOrKeyword for GroupCount {
     }
 
     fn integers(f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // One node per node ID (04 §9), as `NodeCount`.
-        write!(f, "1–{} nodes", NodeId::all().count())
+        write!(
+            f,
+            "{}–{} nodes",
+            NodeCount::RANGE.start(),
+            NodeCount::RANGE.end()
+        )
     }
 }
 

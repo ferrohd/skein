@@ -4,6 +4,7 @@
 //! Tests of the quantities: ranges, units in text, interpolation, seconds and attenuations.
 
 use rstest::rstest;
+use serde::de::DeserializeOwned;
 
 use super::*;
 
@@ -11,6 +12,51 @@ use super::*;
 fn quantities_without_a_unit_print_the_number_alone() {
     assert_eq!(PathLossExponent::constant(3.3).to_string(), "3.3");
     assert_eq!(Shadowing::constant(6.0).to_string(), "6 dB");
+}
+
+/// What `value`, a TOML value, reads as: the quantity in its unit, or the parser's message.
+fn read<T: DeserializeOwned + fmt::Display>(value: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Field<T> {
+        v: T,
+    }
+    toml::from_str::<Field<T>>(&format!("v = {value}"))
+        .map(|field| field.v.to_string())
+        .map_err(|e| e.message().to_owned())
+}
+
+#[rstest]
+#[case::a_coordinate(read::<Meters>("-12.5"), Ok("-12.5 m"))]
+#[case::a_coordinate_beyond_any(read::<Meters>("inf"), Err("inf is not a finite number of metres"))]
+#[case::a_height(read::<Height>("1.5"), Ok("1.5 m"))]
+#[case::a_height_below_ground(read::<Height>("-0.1"), Err("-0.1 is not a height of 0 m or more"))]
+#[case::a_spacing(read::<Spacing>("80"), Ok("80 m"))]
+#[case::no_spacing(read::<Spacing>("0.0"), Err("0 is not a spacing above 0 m"))]
+#[case::a_speed(read::<Speed>("60"), Ok("60 km/h"))]
+#[case::a_speed_not_a_number(read::<Speed>("nan"), Err("NaN is not a speed above 0 km/h"))]
+#[case::a_distance(read::<Distance>("0.0"), Ok("0 m"))]
+#[case::a_negative_distance(read::<Distance>("-1.0"), Err("-1 is not a distance of 0 m or more"))]
+#[case::a_latitude(read::<Latitude>("-90"), Ok("-90 °"))]
+#[case::beyond_a_pole(read::<Latitude>("90.5"), Err("90.5 is not a latitude of -90° to 90°"))]
+#[case::a_longitude(read::<Longitude>("180"), Ok("180 °"))]
+#[case::beyond_the_antimeridian(
+    read::<Longitude>("-180.5"),
+    Err("-180.5 is not a longitude of -180° to 180°")
+)]
+#[case::a_path_loss_exponent(read::<PathLossExponent>("3.3"), Ok("3.3"))]
+#[case::no_path_loss(read::<PathLossExponent>("0.0"), Err("0 is not an exponent above 0"))]
+#[case::no_shadowing(read::<Shadowing>("0.0"), Ok("0 dB"))]
+#[case::a_shadowing_below_none(
+    read::<Shadowing>("-inf"),
+    Err("-inf is not a standard deviation of 0 dB or more")
+)]
+#[case::a_rate(read::<Rate>("1.5"), Ok("1.5 Mb/s"))]
+#[case::no_rate(read::<Rate>("0.0"), Err("0 is not a rate above 0 Mb/s"))]
+fn a_quantity_is_read_through_its_check_and_printed_in_its_unit(
+    #[case] read: Result<String, String>,
+    #[case] expected: Result<&str, &str>,
+) {
+    assert_eq!(read, expected.map(str::to_owned).map_err(str::to_owned));
 }
 
 #[rstest]

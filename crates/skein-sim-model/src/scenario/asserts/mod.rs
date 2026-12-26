@@ -24,7 +24,7 @@ use thiserror::Error;
 
 use super::events::EventKind;
 use super::traffic::FlowWindow;
-use super::values::{FlowName, NAME_MAX_BYTES, default_name};
+use super::values::{FlowName, NAME_MAX_BYTES, default_name, is_word_list};
 use crate::records::AirtimeCategory;
 
 pub(super) mod check;
@@ -77,19 +77,38 @@ impl fmt::Display for Assert {
     }
 }
 
-skein_common::word_name! {
-    /// An assert's name: lowercase letters and digits in words joined by single hyphens, as a
-    /// flow's. Without one, an assert is `<metric>-<n>`, the metric with hyphens for underscores,
-    /// n its position among the asserts from 1 (`reroute-s-1`).
-    pub struct AssertName(String): len <= ASSERT_NAME_MAX_BYTES;
-    pub fn as_str;
-    /// An assert name that is not a lowercase, hyphenated word list, or too long.
-    #[error(
-        "an assert name is lowercase letters and digits in words joined by single hyphens, at \
-         most {ASSERT_NAME_MAX_BYTES} bytes: {0:?}"
-    )]
-    pub struct AssertNameError(String);
+/// An assert's name: lowercase letters and digits in words joined by single hyphens, as a flow's.
+/// Without one, an assert is `<metric>-<n>`, the metric with hyphens for underscores, n its
+/// position among the asserts from 1 (`reroute-s-1`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub struct AssertName(String);
+
+impl TryFrom<String> for AssertName {
+    type Error = AssertNameError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.len() <= ASSERT_NAME_MAX_BYTES && is_word_list(&name) {
+            Ok(Self(name))
+        } else {
+            Err(AssertNameError(name))
+        }
+    }
 }
+
+impl fmt::Display for AssertName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// An assert name that is not a lowercase, hyphenated word list, or too long.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "an assert name is lowercase letters and digits in words joined by single hyphens, at most \
+     {ASSERT_NAME_MAX_BYTES} bytes: {0:?}"
+)]
+pub struct AssertNameError(String);
 
 /// What an assert's plot file name adds to its name: the plot is SVG (ADR-135).
 const PLOT_FILE_SUFFIX: &str = ".svg";
@@ -99,6 +118,12 @@ const PLOT_FILE_SUFFIX: &str = ".svg";
 const ASSERT_NAME_MAX_BYTES: usize = NAME_MAX_BYTES - PLOT_FILE_SUFFIX.len();
 
 impl AssertName {
+    /// The name.
+    #[must_use]
+    pub const fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
     /// The name of the assert's plot file in the report's `plots/`: `<name>.svg` (ADR-135), at
     /// most `NAME_MAX` bytes.
     #[must_use]
