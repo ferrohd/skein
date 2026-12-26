@@ -102,7 +102,7 @@ Outputs:
 | `checks.<system>.*` | fmt, clippy, nextest (incl. decision-vector tests), doc tests, cargo-deny, `rust-version` = toolchain (ADR-074), reuse, NixOS VM tests (08 §4), profile/mounting assertion tests (T8, T28) |
 | `apps.x86_64-linux.sim` | run the simulator host VM with a scenario |
 | `apps.<system>.ci` | list CI's jobs, or build one job's derivations that no binary cache holds (`tools/ci.py`, ADR-106) |
-| `legacyPackages.<system>.ci.jobs` | CI's jobs, one runner each: every package and every check, grouped (`ci.yml` runs them, ADR-106) |
+| `legacyPackages.<system>.ci.jobs` | CI's jobs, one runner each: every package and every check, grouped (`ci.yml` runs them, ADR-106); `ci.installables` names each job's derivations by the flake attributes they come from, `ci.slowFirst` the evaluations a job starts first |
 | `devShells.default` | §2 |
 
 ## 4. NixOS module options (`skein.*`)
