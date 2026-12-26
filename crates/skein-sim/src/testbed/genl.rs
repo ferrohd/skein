@@ -22,8 +22,8 @@
 //! waits for its interfaces' last references. While an interface is still in `bat0`, batman-adv
 //! holds one for a second more: about 1.3 s per radio, 2.64–2.71 s for a node's two (measured in
 //! the VM test `sim-power`, 2026-12-25, #539). Out of `bat0` first, as a power-off's clear takes
-//! them (`LinkEvents::detach_node`), both go in 39–66 ms (2026-12-26, #540). Either way that is the
-//! kernel's work, so a socket's last descriptor is a duplicate that its close releases on a
+//! them (`LinkEvents::detach_node`), both go in 55–66 ms (2026-12-26, #540). Either way that is
+//! the kernel's work, so a socket's last descriptor is a duplicate that its close releases on a
 //! blocking thread, and waits for: the radios are gone when the close returns (ADR-093), and the
 //! runtime's thread, the play loop's, goes on meanwhile (ADR-108 item 7). A release whose close is
 //! dropped before it ends, as a clear is when the play ends during it, is waited for by

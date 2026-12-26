@@ -236,7 +236,8 @@ with subtest("events.csv: each power event's row has its journal line's times; n
                 assert abs(float(row[field]) - float(logged_at.group(1))) < 1e-6, (field, row, line)
             else:
                 assert row[field] == "", (field, row, line)
-    # Node 7's radios are gone about 2.5 s after it leaves the air (ADR-108); its interfaces come back once it is on.
+    # Node 7's radios are gone about 0.15 s after it leaves the air (#540; 2.7 s before it), well within the 5 s left for
+    # the metrics, sampled each second (ADR-111); its interfaces come back once it is on.
     off, on = float(played[("crash", "7")]["off_s"]), float(played[("node_up", "7")]["on_s"])
     sampled = [float(r["t_s"]) for r in rows(f"{run}/metrics/interfaces.csv") if r["node"] == "7"]
     assert not [t for t in sampled if off + 5 <= t < 90], sampled

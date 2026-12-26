@@ -729,8 +729,9 @@ async fn a_nodes_events_take_their_turn_and_hold_up_no_other_event() {
 
 #[tokio::test(start_paused = true)]
 async fn a_nodes_clear_holds_up_no_tick_and_no_other_nodes_link_event() {
-    // Node 1 crashes at 5 s and its radios take 2.5 s to go, as a clear does (`Step::Clear`); the
-    // link 4–7 is cut at 6 s, during the clear; node 9 walks all along.
+    // Node 1 crashes at 5 s and its radios take 2.5 s to go, a long clear, as one with its radios
+    // still in `bat0` took (#539); the link 4–7 is cut at 6 s, during the clear; node 9 walks all
+    // along.
     let run = line(
         &[
             walker(9),

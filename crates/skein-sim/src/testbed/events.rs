@@ -12,9 +12,9 @@
 //! - **a node's power** ([`Step`], ADR-108): off, the node leaves the air (its links cut, its EUD
 //!   port down), then its interfaces leave their masters, its radios are destroyed and its
 //!   namespace is cleared to what the setup made in it; on, its radios are made again, its
-//!   container boots, and then its links come back. Not
-//!   before: until its interfaces exist, a peer that still counts it as one would get wmediumd's
-//!   acknowledgements, which follow the link alone, for frames nobody receives;
+//!   container boots, and then its links come back. Not before: until its interfaces exist, a
+//!   peer that still counts it as one would get wmediumd's acknowledgements, which follow the
+//!   link alone, for frames nobody receives;
 //!   - **`crash`:** off at once, then every process of its container killed, then cleared;
 //!   - **`node_down`:** its container shut down, then off and cleared;
 //!   - **`node_up`:** its radios, its boot, then on the air;
