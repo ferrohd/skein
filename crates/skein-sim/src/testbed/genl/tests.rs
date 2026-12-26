@@ -5,11 +5,16 @@
 //! length (header included) and a 16-bit type, both in host order, then the value, padded to 4 bytes
 //! (`include/uapi/linux/netlink.h`); `NLA_U32` values are in host order.
 
+use std::os::fd::AsRawFd as _;
+use std::path::PathBuf;
+use std::pin::{Pin, pin};
+
 use netlink_packet_core::Nla as _;
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 
 use super::*;
+use crate::testbed::fakes::one_blocking_thread_held;
 
 /// An attribute's header: length with the 4-byte header, and type.
 fn header(value_len: u16, kind: u16) -> Vec<u8> {
@@ -112,6 +117,137 @@ async fn each_nodes_radios_have_a_socket_of_their_own_which_their_destruction_cl
         .await
         .expect("nothing left to close");
     genl.destroy_all().await.expect("every socket closed");
+}
+
+/// What `/proc/self/fd` links each descriptor of `node`'s socket to: `socket:[<inode>]`.
+#[track_caller]
+fn socket_of(genl: &Genl, node: NodeId) -> PathBuf {
+    let fd = genl.sockets()[&node].last.as_raw_fd();
+    std::fs::read_link(format!("/proc/self/fd/{fd}")).expect("the socket's inode")
+}
+
+/// How many of the process's descriptors are of `socket`, as [`socket_of`] names it.
+#[track_caller]
+fn descriptors_of(socket: &Path) -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .expect("the process's descriptors")
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter(|target| target == socket)
+        .count()
+}
+
+#[tokio::test]
+async fn a_destroyed_nodes_socket_has_no_descriptor_left_once_destroy_returns() {
+    let genl = Genl::default();
+    genl.socket(node_id(1)).expect("a generic netlink socket");
+    let socket = socket_of(&genl, node_id(1));
+    assert_eq!(descriptors_of(&socket), 2, "the connection's, and the last");
+    genl.destroy(node_id(1)).await.expect("closed");
+    assert_eq!(descriptors_of(&socket), 0, "{} released", socket.display());
+}
+
+/// Lets the runtime run its other tasks once, with `closing` polled.
+///
+/// # Panics
+/// If `closing` returns.
+async fn a_turn_without(closing: Pin<&mut impl Future<Output = Result<(), PortError>>>) {
+    tokio::select! {
+        closed = closing => panic!("returned with the blocking thread held: {closed:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+}
+
+#[test]
+fn a_destroyed_nodes_socket_is_released_on_a_blocking_thread_which_destroy_waits_for() {
+    let (runtime, hold) = one_blocking_thread_held();
+    runtime.block_on(async move {
+        let genl = Genl::default();
+        genl.socket(node_id(1)).expect("a generic netlink socket");
+        let socket = socket_of(&genl, node_id(1));
+        let mut destroy = pin!(genl.destroy(node_id(1)));
+        // The connection's task goes in a turn or two, and its descriptor with it; the release
+        // waits for the blocking thread, and `destroy` for the release, however long this runs.
+        for _ in 0..10 {
+            a_turn_without(destroy.as_mut()).await;
+        }
+        assert_eq!(
+            descriptors_of(&socket),
+            1,
+            "the last, kept for the blocking thread"
+        );
+        drop(hold);
+        destroy.await.expect("closed");
+        assert_eq!(descriptors_of(&socket), 0, "{} released", socket.display());
+    });
+}
+
+#[test]
+fn the_last_descriptor_goes_to_the_blocking_thread_only_once_the_connection_is_gone() {
+    let (runtime, hold) = one_blocking_thread_held();
+    runtime.block_on(async move {
+        let genl = Genl::default();
+        genl.socket(node_id(1)).expect("a generic netlink socket");
+        let socket = socket_of(&genl, node_id(1));
+        let mut destroy = pin!(genl.destroy(node_id(1)));
+        // Polled once, the runtime given no turn: the connection is aborted, not yet gone.
+        tokio::select! {
+            biased;
+            destroyed = destroy.as_mut() => panic!("destroy returned at once: {destroyed:?}"),
+            () = std::future::ready(()) => {}
+        }
+        // The one blocking thread runs its queue in order: whatever `destroy` queued, then this.
+        let (done, ran) = std::sync::mpsc::channel::<()>();
+        drop(tokio::task::spawn_blocking(move || done.send(())));
+        drop(hold);
+        ran.recv().expect("the blocking queue ran");
+        assert_eq!(
+            descriptors_of(&socket),
+            2,
+            "nothing closed before the connection is gone"
+        );
+        destroy.await.expect("closed");
+        assert_eq!(descriptors_of(&socket), 0, "{} released", socket.display());
+    });
+}
+
+#[test]
+fn a_release_whose_destroy_is_dropped_is_waited_for_by_destroy_all() {
+    let (runtime, hold) = one_blocking_thread_held();
+    runtime.block_on(async move {
+        let genl = Genl::default();
+        genl.socket(node_id(1)).expect("a generic netlink socket");
+        let socket = socket_of(&genl, node_id(1));
+        let mut destroy = Box::pin(genl.destroy(node_id(1)));
+        for _ in 0..10 {
+            a_turn_without(destroy.as_mut()).await;
+        }
+        assert_eq!(descriptors_of(&socket), 1, "the release queued");
+        // As a clear is when the play ends during it.
+        drop(destroy);
+        let mut destroy_all = pin!(genl.destroy_all());
+        for _ in 0..10 {
+            a_turn_without(destroy_all.as_mut()).await;
+        }
+        assert_eq!(
+            descriptors_of(&socket),
+            1,
+            "the last, kept for the blocking thread"
+        );
+        drop(hold);
+        destroy_all.await.expect("every socket closed");
+        assert_eq!(descriptors_of(&socket), 0, "{} released", socket.display());
+    });
+}
+
+#[tokio::test]
+async fn a_socket_dropped_without_its_close_is_released_once_its_connection_is_gone() {
+    let genl = Genl::default();
+    genl.socket(node_id(1)).expect("a generic netlink socket");
+    let socket = socket_of(&genl, node_id(1));
+    drop(genl);
+    // The drop only schedules the connection's abort: its task goes once the runtime runs.
+    tokio::task::yield_now().await;
+    assert_eq!(descriptors_of(&socket), 0, "{} released", socket.display());
 }
 
 #[tokio::test]
