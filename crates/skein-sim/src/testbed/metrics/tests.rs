@@ -3,6 +3,8 @@
 
 //! Tests of the sampling, on a paused clock with fake nodes.
 
+use std::future;
+
 use skein_common::identity::MacRole;
 use skein_common::testing::{node_id, secs};
 
@@ -160,7 +162,7 @@ async fn watch_for(
     script: Script,
     refuses: Option<NodeId>,
     time: Duration,
-) -> (Watched, Option<MetricsError>) {
+) -> (Watched, Option<RecorderError<MetricsError>>) {
     let (rows, mut receiver) = Rows::channel();
     let collected = tokio::spawn(async move {
         let mut watched = Watched::default();
@@ -279,7 +281,10 @@ async fn a_node_whose_state_cannot_be_opened_ends_the_metrics() {
     )
     .await;
     assert!(
-        matches!(ended, Some(MetricsError::Open { node: n, .. }) if n == node_id(4)),
+        matches!(
+            ended,
+            Some(RecorderError::Work(MetricsError::Open { node: n, .. })) if n == node_id(4)
+        ),
         "{ended:?}"
     );
     assert_eq!(watched.rows, [], "nothing sampled");

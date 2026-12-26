@@ -3,21 +3,30 @@
 
 //! Tests of recorders, together and on their threads.
 
+use std::path::PathBuf;
 use std::pin::pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use serde::Deserialize;
+use skein_common::testing::node_id;
+use skein_sim_model::testing::flow_name;
+use tokio::sync::{oneshot, watch};
 
 use super::*;
+use crate::output::OutputError;
+use crate::testbed::airtime::AirtimeError;
 use crate::testbed::csv::{self, FileSpec};
 use crate::testbed::fakes::{self, Transcript};
+use crate::testbed::metrics::MetricsError;
+use crate::testbed::ports::PortError;
 use crate::testbed::traffic::TrafficError;
 
 /// What a test recorder did, in order, by name.
 type Log = Transcript<String>;
 
 fn failure() -> PlayError {
-    PlayError::Traffic(TrafficError::WriterGone)
+    PlayError::Traffic(RecorderError::WriterGone)
 }
 
 /// A recorder named `name` that refuses to start if told, and whose recording fails `fails_after`
@@ -138,70 +147,195 @@ impl csv::Record for NoRow {
     }
 }
 
+/// What a work that fails fails with: its own error.
+fn no_reply() -> RecorderError<TrafficError> {
+    TrafficError::Socket(PortError::NoReply).into()
+}
+
+/// Whether `failed` is its work's panic.
+fn is_panic<W>(failed: &RecorderError<W>) -> bool {
+    matches!(failed, RecorderError::Thread(ThreadFailure::Task(e)) if e.is_panic())
+}
+
 #[tokio::test]
 async fn threaded_work_that_fails_reports_why_and_work_stopped_first_stops_cleanly() {
-    let mut failing = Threaded::spawn("failing", idle_writer(), || async {
-        TrafficError::Thread(ThreadFailure::Runtime(io::Error::other("broken")))
-    })
-    .expect("spawned");
+    let mut failing =
+        Threaded::spawn("failing", idle_writer(), async { no_reply() }).expect("spawned");
     let failed = failing.work_failed().await;
-    assert_eq!(failed.kind(), "runtime");
+    assert!(
+        matches!(
+            failed,
+            RecorderError::Work(TrafficError::Socket(PortError::NoReply))
+        ),
+        "{failed:?}"
+    );
     failing
         .stop_work()
         .await
         .expect("stopped after its failure");
 
-    let running = Threaded::spawn("running", idle_writer(), || {
-        future::pending::<TrafficError>()
-    })
+    let running = Threaded::spawn(
+        "running",
+        idle_writer(),
+        future::pending::<RecorderError<TrafficError>>(),
+    )
     .expect("spawned");
     running.stop_work().await.expect("stopped");
 }
 
-/// Work with a bug: it panics.
-async fn panicking() -> TrafficError {
-    panic!("a bug in the work")
+#[tokio::test]
+async fn a_recording_dropped_without_its_stop_stops_its_work() {
+    let dropped = CancellationToken::new();
+    let work = {
+        let guard = dropped.clone().drop_guard();
+        async move {
+            let _held = guard;
+            future::pending::<RecorderError<TrafficError>>().await
+        }
+    };
+    let threaded = Threaded::spawn("dropped", idle_writer(), work).expect("spawned");
+    drop(threaded);
+    tokio::time::timeout(Duration::from_secs(10), dropped.cancelled())
+        .await
+        .expect("the work goes with its recording");
+}
+
+/// Rows of the test that writes: a gate, at which the writer waits, writing nothing, until the
+/// gate's sender is dropped; or a number.
+#[derive(Debug)]
+enum Numbered {
+    Gate(std::sync::mpsc::Receiver<()>),
+    Row(u32),
+}
+
+/// The record of [`Numbered`]'s file, which names its column.
+#[derive(Debug, Deserialize)]
+struct NumberedRecord {
+    #[expect(dead_code, reason = "only its name is read, the file's column")]
+    n: u32,
+}
+
+impl csv::Record for Numbered {
+    fn file(&self) -> usize {
+        0
+    }
+
+    fn write(&self, csv: &mut ::csv::Writer<std::fs::File>) -> Result<(), ::csv::Error> {
+        match self {
+            // Nothing is sent on it: it returns once the sender is gone.
+            Self::Gate(gate) => match gate.recv() {
+                Ok(()) | Err(std::sync::mpsc::RecvError) => Ok(()),
+            },
+            Self::Row(n) => csv.write_record([n.to_string()]),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_works_rows_are_all_written_once_its_stop_returns() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("rows.csv");
+    let (rows, writer) = csv::start::<Numbered>(
+        "numbered rows",
+        &[Some(
+            FileSpec::new::<NumberedRecord>(path.clone()).expect("a record"),
+        )],
+    )
+    .expect("started");
+    // Dropped, it opens the gate, as the test does or unwinds.
+    let (open, gate) = std::sync::mpsc::channel();
+    // Cancelled as the recorder's thread drops its runtime and the task holding its guard: after
+    // the work's task ended, and its `JoinHandle` holds its output.
+    let dropped = CancellationToken::new();
+    let (sent, mut counted) = watch::channel(0_u32);
+    let work = {
+        let held = dropped.clone().drop_guard();
+        async move {
+            drop(tokio::spawn(async move {
+                let _held = held;
+                future::pending::<()>().await;
+            }));
+            // The writer waits at the gate, and the rows pile up behind it.
+            if let Err(writer) = rows.send(Numbered::Gate(gate)).await {
+                return writer.into();
+            }
+            for n in 1..=u32::MAX {
+                if let Err(writer) = rows.send(Numbered::Row(n)).await {
+                    return writer.into();
+                }
+                sent.send_replace(n);
+                tokio::task::yield_now().await;
+            }
+            future::pending().await
+        }
+    };
+    let threaded = Threaded::<TrafficError>::spawn("numbering", writer, work).expect("spawned");
+    counted
+        .wait_for(|&n| n >= 100)
+        .await
+        .expect("the work counts");
+    let mut stopping = pin!(threaded.stop_work());
+    let stopped = tokio::select! {
+        biased;
+        // Once the work's task has ended, while the writer still waits at the gate: a stop that
+        // does not wait for the writer returns here, before any row is written.
+        stopped = &mut stopping => stopped,
+        () = dropped.cancelled() => {
+            drop(open);
+            stopping.await
+        }
+    };
+    stopped.expect("stopped");
+    let last = *counted.borrow();
+    let file = std::fs::read_to_string(&path).expect("the file");
+    let mut lines = file.lines();
+    assert_eq!(lines.next(), Some("n"), "the header first (ADR-111 item 9)");
+    let numbers: Vec<u32> = lines.map(|n| n.parse().expect("a number")).collect();
+    assert_eq!(
+        numbers,
+        (1..=last).collect::<Vec<_>>(),
+        "every row sent is written"
+    );
 }
 
 #[tokio::test]
 async fn threaded_work_that_panics_fails_at_once_with_its_threads_failure() {
-    let mut panicked = Threaded::spawn("panicking", idle_writer(), panicking).expect("spawned");
+    // Work with a bug.
+    let mut panicked =
+        Threaded::<TrafficError>::spawn("panicking", idle_writer(), async { panic!("a bug") })
+            .expect("spawned");
     let failed = tokio::time::timeout(Duration::from_secs(10), panicked.work_failed())
         .await
         .expect("the panic is reported before the stop");
-    assert!(
-        matches!(&failed, TrafficError::Thread(ThreadFailure::Task(e)) if e.is_panic()),
-        "{failed:?}"
-    );
+    assert!(is_panic(&failed), "{failed:?}");
     panicked
         .stop_work()
         .await
         .expect("stopped after its failure");
 }
 
+/// The file of rows that fail, in `dir`.
+fn failing_rows(dir: &std::path::Path) -> FileSpec {
+    FileSpec::new::<FailingRecord>(dir.join("rows.csv")).expect("a record")
+}
+
 #[tokio::test]
 async fn work_whose_writer_went_away_reports_the_writers_own_error() {
     let dir = tempfile::tempdir().expect("a directory");
-    let path = dir.path().join("rows.csv");
-    let (rows, writer) = csv::start::<Failing>(
-        "failing rows",
-        &[Some(
-            FileSpec::new::<FailingRecord>(path).expect("a record"),
-        )],
-    )
-    .expect("started");
-    let mut threaded = Threaded::spawn("writing", writer, move || async move {
+    let (rows, writer) =
+        csv::start::<Failing>("failing rows", &[Some(failing_rows(dir.path()))]).expect("started");
+    let mut threaded = Threaded::<TrafficError>::spawn("writing", writer, async move {
         // The writer fails on the row and goes away; the next send finds it gone.
         let first = rows.send(Failing).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         let gone = first.and(rows.send(Failing).await);
-        gone.map_or_else(TrafficError::from, |()| {
-            TrafficError::Thread(ThreadFailure::Runtime(io::Error::other("not gone")))
+        gone.map_or_else(RecorderError::from, |()| {
+            RecorderError::Thread(ThreadFailure::Runtime(io::Error::other("not gone")))
         })
     })
     .expect("spawned");
     let failed = threaded.work_failed().await;
-    assert!(matches!(failed, TrafficError::Rows(_)), "{failed:?}");
+    assert!(matches!(failed, RecorderError::Rows(_)), "{failed:?}");
 }
 
 /// A row whose writing fails.
@@ -239,16 +373,13 @@ fn one_blocking_thread_held() -> (tokio::runtime::Runtime, std::sync::mpsc::Send
     (runtime, hold)
 }
 
-/// Waits for `recording` to fail, each wait cancelled once polled, as the hold's `select!` cancels
-/// it when the hold ends at that moment, until `joining(recording)`.
-async fn cancel_waits_until<R: Recording>(recording: &mut R, joining: impl Fn(&R) -> bool) {
+/// Waits for `recording` to fail, each wait cancelled once polled, as a `select!` cancels it when
+/// another branch ends at that moment, until `until(recording)`. Each wait must still be waiting.
+async fn cancel_waits_until<R: Recording>(recording: &mut R, until: impl Fn(&R) -> bool) {
     future::poll_fn(|cx| {
         let polled = pin!(recording.failed()).poll(cx);
-        assert!(
-            polled.is_pending(),
-            "the join waits for the blocking thread"
-        );
-        if joining(recording) {
+        assert!(polled.is_pending(), "a wait cancelled before it ended");
+        if until(recording) {
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -257,50 +388,76 @@ async fn cancel_waits_until<R: Recording>(recording: &mut R, joining: impl Fn(&R
     .await;
 }
 
-/// Whether `threaded` is joining its threads.
-fn joining<E>(threaded: &Threaded<E>) -> bool {
-    match threaded.threads {
-        Threads::Running(..) => false,
-        Threads::Joining(_) => true,
-        Threads::Joined => panic!("joined while the blocking thread was held"),
+/// Whether a wait for `threaded` to fail joins its threads, its work having found its writer gone.
+fn joining<W>(threaded: &Threaded<W>) -> bool {
+    match threaded.work {
+        Work::Running(_) => false,
+        Work::WriterGone => true,
+        Work::Done => panic!("done while the blocking thread was held"),
     }
 }
 
 /// Work whose rows' writer fails on the first row, and which then fails as it finds the writer
 /// gone, with its files in `dir`.
 fn writing_to_a_writer_that_goes(dir: &std::path::Path) -> Threaded<TrafficError> {
-    let (rows, writer) = csv::start::<Failing>(
-        "failing rows",
-        &[Some(
-            FileSpec::new::<FailingRecord>(dir.join("rows.csv")).expect("a record"),
-        )],
-    )
-    .expect("started");
-    Threaded::spawn("writing", writer, move || async move {
+    let (rows, writer) =
+        csv::start::<Failing>("failing rows", &[Some(failing_rows(dir))]).expect("started");
+    Threaded::spawn("writing", writer, async move {
         // The writer goes once it failed on the first row; a send then fails at once, or once the
         // writer is gone if it waits for room.
         loop {
             if let Err(gone) = rows.send(Failing).await {
-                return TrafficError::from(gone);
+                return gone.into();
             }
         }
     })
     .expect("spawned")
 }
 
-#[test]
-fn a_panic_whose_wait_was_cancelled_while_joining_is_reported_by_the_stop() {
-    let (runtime, hold) = one_blocking_thread_held();
-    let stopped = runtime.block_on(async move {
-        let mut panicked = Threaded::spawn("panicking", idle_writer(), panicking).expect("spawned");
-        cancel_waits_until(&mut panicked, joining).await;
-        drop(hold);
-        panicked.stop_work().await
-    });
+/// Work that panics once told, as a bug that shows only later.
+fn panicking_when_told() -> (oneshot::Sender<()>, Threaded<TrafficError>) {
+    let (tell, told) = oneshot::channel::<()>();
+    let threaded = Threaded::spawn("panicking", idle_writer(), async move {
+        drop(told.await);
+        panic!("a bug in the work")
+    })
+    .expect("spawned");
+    (tell, threaded)
+}
+
+// A panic comes with its work's task (`JoinError::is_panic`), with no join to wait for (ADR-157,
+// *Findings*): its cancelled waits are tested without one, and the tests that hold a join hold a
+// writer gone's.
+
+#[tokio::test]
+async fn a_panic_whose_wait_was_cancelled_is_reported_by_the_stop() {
+    let mut panicking =
+        Threaded::<TrafficError>::spawn_until("panicking", idle_writer(), |stop| async move {
+            stop.cancelled().await;
+            panic!("a bug in the work, at its stop")
+        })
+        .expect("spawned");
+    cancel_waits_until(&mut panicking, |_| true).await;
+    let stopped = panicking.stop_work().await;
     assert!(
-        matches!(&stopped, Err(TrafficError::Thread(ThreadFailure::Task(e))) if e.is_panic()),
+        matches!(&stopped, Err(failed) if is_panic(failed)),
         "{stopped:?}"
     );
+}
+
+#[tokio::test]
+async fn a_panic_after_a_cancelled_wait_is_reported_by_the_next_wait() {
+    let (tell, mut panicking) = panicking_when_told();
+    cancel_waits_until(&mut panicking, |_| true).await;
+    tell.send(()).expect("the work waits to be told");
+    let failed = tokio::time::timeout(Duration::from_secs(10), panicking.work_failed())
+        .await
+        .expect("the panic is reported");
+    assert!(is_panic(&failed), "{failed:?}");
+    panicking
+        .stop_work()
+        .await
+        .expect("stopped after its failure");
 }
 
 #[test]
@@ -313,53 +470,52 @@ fn a_writer_gone_whose_wait_was_cancelled_while_joining_is_reported_by_the_stop_
         drop(hold);
         gone.stop_work().await
     });
-    assert!(matches!(stopped, Err(TrafficError::Rows(_))), "{stopped:?}");
+    assert!(
+        matches!(stopped, Err(RecorderError::Rows(_))),
+        "{stopped:?}"
+    );
 }
 
 #[test]
 fn a_failure_whose_wait_was_cancelled_while_joining_is_reported_by_the_next_wait() {
     let (runtime, hold) = one_blocking_thread_held();
+    let dir = tempfile::tempdir().expect("a directory");
     runtime.block_on(async move {
-        let mut panicked = Threaded::spawn("panicking", idle_writer(), panicking).expect("spawned");
-        cancel_waits_until(&mut panicked, joining).await;
+        let mut gone = writing_to_a_writer_that_goes(dir.path());
+        cancel_waits_until(&mut gone, joining).await;
         // Queued after the join, it ends only once the join has.
         let joined = tokio::task::spawn_blocking(|| ());
         drop(hold);
         let failed = tokio::select! {
             biased;
-            failed = panicked.work_failed() => failed,
+            failed = gone.work_failed() => failed,
             _ = joined => panic!("the threads were joined, and the failure lost"),
         };
-        assert!(
-            matches!(&failed, TrafficError::Thread(ThreadFailure::Task(e)) if e.is_panic()),
-            "{failed:?}"
-        );
-        panicked
-            .stop_work()
-            .await
-            .expect("stopped after its failure");
+        assert!(matches!(failed, RecorderError::Rows(_)), "{failed:?}");
+        gone.stop_work().await.expect("stopped after its failure");
     });
 }
 
 #[test]
 fn two_recordings_report_on_their_stop_a_failure_one_was_joining_when_the_other_failed() {
     let (runtime, hold) = one_blocking_thread_held();
+    let dir = tempfile::tempdir().expect("a directory");
     let stopped = runtime.block_on(async move {
         let (fail, told) = oneshot::channel::<()>();
-        let failing = Threaded::spawn("failing", idle_writer(), move || async move {
+        let failing = Threaded::spawn("failing", idle_writer(), async move {
             drop(told.await);
-            TrafficError::Thread(ThreadFailure::Runtime(io::Error::other("broken")))
+            no_reply()
         })
         .expect("spawned");
-        let panicked = Threaded::spawn("panicking", idle_writer(), panicking).expect("spawned");
-        let mut both = (failing, panicked);
-        cancel_waits_until(&mut both, |(_, panicked)| joining(panicked)).await;
+        let gone = writing_to_a_writer_that_goes(dir.path());
+        let mut both = (failing, gone);
+        cancel_waits_until(&mut both, |(_, gone)| joining(gone)).await;
         fail.send(()).expect("the work waits to be told");
         let failed = both.failed().await;
         assert!(
             matches!(
                 failed,
-                PlayError::Traffic(TrafficError::Thread(ThreadFailure::Runtime(_)))
+                PlayError::Traffic(RecorderError::Work(TrafficError::Socket(_)))
             ),
             "the first failure: {failed:?}"
         );
@@ -367,11 +523,118 @@ fn two_recordings_report_on_their_stop_a_failure_one_was_joining_when_the_other_
         both.stop().await
     });
     assert!(
-        matches!(
-            &stopped,
-            Err(PlayError::Traffic(TrafficError::Thread(ThreadFailure::Task(e)))) if e.is_panic()
-        ),
+        matches!(&stopped, Err(PlayError::Traffic(RecorderError::Rows(_)))),
         "{stopped:?}"
+    );
+}
+
+#[tokio::test]
+#[should_panic = "Cannot drop a runtime in a context where blocking is not allowed"]
+async fn a_runtime_dropped_in_async_code_panics() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    drop(runtime);
+}
+
+#[tokio::test]
+async fn a_runtime_dropped_on_its_way_to_its_thread_is_shut_down_and_its_work_dropped() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let work = runtime.spawn(future::pending::<()>());
+    drop(Moving(Some(runtime)));
+    let dropped = work.await;
+    assert!(
+        dropped
+            .as_ref()
+            .is_err_and(tokio::task::JoinError::is_cancelled),
+        "{dropped:?}"
+    );
+}
+
+/// Each failure every recorder shares, with its label.
+fn shared<W>() -> [(RecorderError<W>, &'static str); 3] {
+    [
+        (RecorderError::WriterGone, "rows-writer-gone"),
+        (
+            RecorderError::Rows(CsvError::Thread(io::Error::other("no thread"))),
+            "thread",
+        ),
+        (
+            RecorderError::Thread(ThreadFailure::Runtime(io::Error::other("no runtime"))),
+            "runtime",
+        ),
+    ]
+}
+
+/// Asserts each of `own`, and each failure every recorder shares, has its label, and the run's
+/// `run`.
+#[track_caller]
+fn assert_labels<W: WorkError>(own: impl IntoIterator<Item = (W, &'static str)>, run: &'static str)
+where
+    PlayError: From<RecorderError<W>>,
+{
+    let own = own
+        .into_iter()
+        .map(|(failed, kind)| (RecorderError::Work(failed), kind));
+    for (failed, kind) in own.chain(shared()) {
+        let case = format!("{failed:?}");
+        assert_eq!(failed.kind(), kind, "{case}");
+        assert_eq!(PlayError::from(failed).kind(), run, "{case}");
+    }
+}
+
+#[test]
+fn a_recorders_failure_has_its_own_label_and_the_run_names_the_recorder() {
+    let down = || io::Error::other("down");
+    assert_labels(
+        [
+            (TrafficError::Socket(PortError::NoReply), "no-reply"),
+            (
+                TrafficError::Receive {
+                    flow: flow_name("probe"),
+                    source: down(),
+                },
+                "flow-receive-failed",
+            ),
+            (
+                TrafficError::Accept {
+                    flow: flow_name("bulk"),
+                    source: down(),
+                },
+                "flow-accept-failed",
+            ),
+            (
+                TrafficError::Output(OutputError::NotEmpty(PathBuf::from("/var/lib/run"))),
+                "output-not-empty",
+            ),
+        ],
+        "traffic-failed",
+    );
+    assert_labels(
+        [(
+            MetricsError::Open {
+                node: node_id(4),
+                source: PortError::NoReply,
+            },
+            "no-reply",
+        )],
+        "metrics-failed",
+    );
+    assert_labels(
+        [
+            (
+                AirtimeError::Bind {
+                    path: PathBuf::from("/run/wmediumd/frames.sock"),
+                    source: down(),
+                },
+                "frames-bind",
+            ),
+            (AirtimeError::Receive(down()), "frames-receive"),
+            (AirtimeError::Shutdown(down()), "frames-shutdown"),
+        ],
+        "airtime-failed",
     );
 }
 

@@ -86,7 +86,8 @@ async fn watched(datagrams: &[Vec<u8>], run: Duration) -> Written {
         wmediumd.send(datagram).await.expect("sent");
     }
     let (rows, receiver) = Rows::channel();
-    let (tell, stop) = Stop::channel();
+    let stop = CancellationToken::new();
+    let tell = stop.clone();
     let clock = Clock {
         start: Instant::now(),
         zero: ZERO,
@@ -95,7 +96,7 @@ async fn watched(datagrams: &[Vec<u8>], run: Duration) -> Written {
     let watching = watch(&skein_sim, &basic, KeyRing::new(NoKeys), &rows, clock, stop);
     let stopping = async {
         tokio::time::sleep(run).await;
-        tell.send(()).expect("told");
+        tell.cancel();
     };
     let (watched, ()) = tokio::join!(watching, stopping);
     watched.expect("watched");
@@ -178,7 +179,8 @@ async fn a_second_is_written_two_seconds_after_it_ends_while_records_keep_coming
     }
     let skein_sim = UnixDatagram::from_std(skein_sim).expect("registered");
     let (rows, mut receiver) = Rows::channel();
-    let (tell, stop) = Stop::channel();
+    let stop = CancellationToken::new();
+    let tell = stop.clone();
     let start = Instant::now();
     let flooding = tokio::spawn(async move {
         let record = beacon(1, 100, 40);
@@ -194,7 +196,7 @@ async fn a_second_is_written_two_seconds_after_it_ends_while_records_keep_coming
                 }
             }
         }
-        tell.send(()).expect("told");
+        tell.cancel();
         // The rows written when stopped still have their reader.
         (written, receiver)
     });
@@ -319,7 +321,8 @@ async fn the_stop_ends_while_records_keep_coming_and_accounts_those_queued_at_it
     let wmediumd = wmediumd();
     let ended = Arc::new(AtomicBool::new(false));
     let (rows, receiver) = Rows::channel();
-    let (tell, stop) = Stop::channel();
+    let stop = CancellationToken::new();
+    let tell = stop.clone();
     let clock = Clock {
         start: Instant::now(),
         zero: ZERO,
@@ -328,7 +331,7 @@ async fn the_stop_ends_while_records_keep_coming_and_accounts_those_queued_at_it
     let watching = watch(&skein_sim, &basic, KeyRing::new(NoKeys), &rows, clock, stop);
     let stopping = async {
         tokio::time::sleep(FLOODED_AT).await;
-        tell.send(()).expect("told");
+        tell.cancel();
         // Records only from the stop on: a socket that keeps receiving leaves the runtime never
         // idle, so the paused clock would not get to the stop. The queue is full before the loop
         // sees the stop, and a thread goes on sending.
@@ -370,7 +373,8 @@ async fn records_queued_at_the_stop_are_accounted_though_tokio_has_not_seen_them
     let skein_sim = UnixDatagram::from_std(bind(&path).expect("bound")).expect("registered");
     let wmediumd = wmediumd();
     let (rows, receiver) = Rows::channel();
-    let (tell, stop) = Stop::channel();
+    let stop = CancellationToken::new();
+    let tell = stop.clone();
     let clock = Clock {
         start: Instant::now(),
         zero: ZERO,
@@ -382,7 +386,7 @@ async fn records_queued_at_the_stop_are_accounted_though_tokio_has_not_seen_them
         for ms in [100, 200, 300] {
             wmediumd.send_to(&beacon(1, ms, 40), &path).expect("queued");
         }
-        tell.send(()).expect("told");
+        tell.cancel();
     };
     // The loop sees the stop in the poll the records came in: tokio's I/O driver has not run
     // since, so its readiness says the socket is empty.

@@ -46,7 +46,7 @@ use super::passphrase;
 use super::plan::{NodeBed, Plan};
 use super::ports::{MediumWatch, PortError, PortSet};
 use super::radar::{DEBUGFS, HwsimDebugfs};
-use super::recorder::{Recorder, Recording as _};
+use super::recorder::{Recorder, Recording as _, WorkError as _};
 use super::systemd::Systemd;
 use super::traffic::{Setting, ThreadedTraffic};
 use crate::output::RunDir;

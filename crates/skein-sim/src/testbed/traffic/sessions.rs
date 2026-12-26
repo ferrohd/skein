@@ -21,6 +21,7 @@ use std::net::SocketAddrV4;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::TryFutureExt as _;
 use skein_common::identity::NodeId;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
@@ -35,6 +36,7 @@ use super::{Endpoint, FlowPlan, TrafficError, accept_each, at, until_failure};
 use crate::testbed::clock::since;
 use crate::testbed::plan::eud_address;
 use crate::testbed::ports::{Connection, Listener, Sockets};
+use crate::testbed::recorder::RecorderError;
 
 /// The most a TLS record holds (RFC 8446 §5.1): the server writes its response in pieces of it,
 /// and the client reads in pieces of it.
@@ -61,7 +63,7 @@ pub(super) async fn sessions<S: Sockets>(
     sockets: &S,
     rows: &Rows,
     start: Instant,
-) -> Result<Infallible, TrafficError> {
+) -> Result<Infallible, RecorderError<TrafficError>> {
     let tls = SessionTls::for_server(eud_address(job.to)).map_err(TrafficError::Tls)?;
     run(flow, job, &tls, sockets, rows, start).await
 }
@@ -74,7 +76,7 @@ pub(super) async fn run<S: Sockets>(
     sockets: &S,
     rows: &Rows,
     start: Instant,
-) -> Result<Infallible, TrafficError> {
+) -> Result<Infallible, RecorderError<TrafficError>> {
     let listener = sockets
         .listen(Endpoint::eud(job.to))
         .await
@@ -83,7 +85,8 @@ pub(super) async fn run<S: Sockets>(
     let acceptor = TlsAcceptor::from(Arc::clone(&tls.server));
     let serve = accept_each(flow, &listener, |stream| {
         answer(flow, job, &acceptor, stream)
-    });
+    })
+    .err_into();
     let client = Client {
         connector: TlsConnector::from(Arc::clone(&tls.client)),
         tls,
@@ -139,7 +142,7 @@ async fn open_sessions<S: Sockets>(
     sockets: &S,
     rows: &Rows,
     start: Instant,
-) -> Result<(), TrafficError> {
+) -> Result<(), RecorderError<TrafficError>> {
     let dues = Schedule::every(job.every).due_from(at(start, flow.start), at(start, flow.end));
     let (mut completed, mut failed) = (0_u64, 0_u64);
     for (number, due) in dues {

@@ -10,8 +10,7 @@ use tokio::time::Instant;
 
 use super::{Call, CallLog};
 use crate::testbed::events::PlayError;
-use crate::testbed::recorder::{Recorder, Recording};
-use crate::testbed::traffic::TrafficError;
+use crate::testbed::recorder::{Recorder, RecorderError, Recording};
 
 /// A fake recorder: its start and its stop are calls of the log, and it fails `fails_after` its
 /// start if told to.
@@ -48,7 +47,7 @@ pub(in crate::testbed) struct FakeRecording {
 
 /// What a fake recording fails with.
 fn recording_failed() -> PlayError {
-    PlayError::Traffic(TrafficError::WriterGone)
+    PlayError::Traffic(RecorderError::WriterGone)
 }
 
 impl Recorder for FakeRecorder {
