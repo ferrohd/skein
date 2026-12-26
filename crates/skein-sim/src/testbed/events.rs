@@ -288,7 +288,9 @@ pub(crate) async fn play<A: Air + Send, P: PortSet>(
         start,
         waiting: BTreeMap::new(),
         underway: BTreeMap::new(),
+        measured: Measured::default(),
     };
+    super::probe::set_start(start.into_std());
     let mut jobs = FuturesUnordered::new();
     let mut cues = cues(timeline).into_iter().peekable();
     // The first tick one period after t = 0, whose links were set before the containers booted.
@@ -315,7 +317,16 @@ pub(crate) async fn play<A: Air + Send, P: PortSet>(
             },
             // The links of the time it runs: a loop held past a tick's deadline still gets that
             // deadline, behind the sets made since (ADR-124).
-            _ = ticks.tick() => {
+            deadline = ticks.tick() => {
+                let late = Instant::now().saturating_duration_since(deadline);
+                if late > Duration::from_millis(10) {
+                    info!(
+                        deadline_t = super::probe::t_of(deadline.into_std()),
+                        late_ms = late.as_secs_f64() * 1000.0,
+                        "probe: late tick"
+                    );
+                }
+                stage.measured.tick(deadline);
                 let changes = stage.links.changes_at(stage.now());
                 if !changes.is_empty() {
                     debug!(changes = changes.len(), "links follow the nodes");
@@ -359,9 +370,19 @@ async fn clear<R: RadioPower, L: LinkEvents>(
     links: &L,
     bed: Placed<'_, &NodeBed>,
 ) -> Result<(), PortError> {
-    links.detach_node(bed.netns()).await?;
-    radios.destroy(bed.get().id()).await?;
-    links.clear_node(bed).await
+    let label = format!("clear node={}", bed.get().id());
+    let began = std::time::Instant::now();
+    let detached = links.detach_node(bed.netns()).await;
+    super::probe::took(&label, "detach_node", began);
+    detached?;
+    let began = std::time::Instant::now();
+    let destroyed = radios.destroy(bed.get().id()).await;
+    super::probe::took(&label, "radios.destroy", began);
+    destroyed?;
+    let began = std::time::Instant::now();
+    let cleared = links.clear_node(bed).await;
+    super::probe::took(&label, "clear_node", began);
+    cleared
 }
 
 /// Makes `bed`'s radios and moves them into its namespace, as the setup did. Their `card_max` is
@@ -398,6 +419,56 @@ struct Stage<'a, A, P: PortSet> {
     waiting: BTreeMap<NodeId, VecDeque<Event>>,
     /// The event under way on each node that has one.
     underway: BTreeMap<NodeId, Underway>,
+    /// MEASURE (#489, throwaway).
+    measured: Measured,
+}
+
+/// MEASURE (#489, throwaway): the ticks' lateness and the rows' writes on the play loop, logged
+/// once when the play ends (its future dropped).
+#[derive(Debug, Default)]
+struct Measured {
+    ticks: u64,
+    max_late: Duration,
+    over_1ms: u64,
+    over_10ms: u64,
+    rows: u64,
+    max_write: Duration,
+    max_event_late: Duration,
+}
+
+impl Measured {
+    fn tick(&mut self, deadline: Instant) {
+        let late = Instant::now().saturating_duration_since(deadline);
+        self.ticks = self.ticks.saturating_add(1);
+        self.max_late = self.max_late.max(late);
+        if late > Duration::from_millis(1) {
+            self.over_1ms = self.over_1ms.saturating_add(1);
+        }
+        if late > Duration::from_millis(10) {
+            self.over_10ms = self.over_10ms.saturating_add(1);
+        }
+    }
+
+    fn row(&mut self, write: Duration, late: Duration) {
+        self.rows = self.rows.saturating_add(1);
+        self.max_write = self.max_write.max(write);
+        self.max_event_late = self.max_event_late.max(late);
+    }
+}
+
+impl Drop for Measured {
+    fn drop(&mut self) {
+        info!(
+            ticks = self.ticks,
+            max_late_us = self.max_late.as_micros(),
+            over_1ms = self.over_1ms,
+            over_10ms = self.over_10ms,
+            rows = self.rows,
+            max_write_us = self.max_write.as_micros(),
+            max_event_late_ms = self.max_event_late.as_millis(),
+            "measure: tick lateness"
+        );
+    }
 }
 
 /// A node's event under way.
@@ -486,7 +557,10 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
                 let end = EudVeth::new(node, link).eud_end();
                 let end =
                     place_among(self.namespaces, end).ok_or(PlayError::NotInTheTestbed(event))?;
-                self.eud_links.set_state(end).await.map_err(failed)?;
+                let began = std::time::Instant::now();
+                let set = self.eud_links.set_state(end).await;
+                super::probe::took(&format!("eud node={node}"), "set_state", began);
+                set.map_err(failed)?;
                 info!(t_s, late_ms, %kind, event = %event.action, "event");
                 Detail::Plain
             }
@@ -510,7 +584,10 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
 
     /// Writes `row` into the run's `events.csv`.
     async fn record(&mut self, row: EventRow) -> Result<(), PlayError> {
-        self.log.record(row).await.map_err(PlayError::EventLog)
+        let began = std::time::Instant::now();
+        let written = self.log.record(row).await;
+        self.measured.row(began.elapsed(), row.late);
+        written.map_err(PlayError::EventLog)
     }
 
     /// The end of `node`'s work: its turn goes on, or the work's failure ends the play.

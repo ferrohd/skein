@@ -81,12 +81,12 @@ impl LinkEvents for Rtnl {
     }
 
     async fn detach_node(&self, node: &NetnsFd) -> Result<(), PortError> {
-        Socket::open_in(node).await?.detach().await
+        Socket::open_in(node, "detach").await?.detach().await
     }
 
     async fn clear_node(&self, node: Placed<'_, &NodeBed>) -> Result<(), PortError> {
         let eud = node.eud_port();
-        Socket::open_in(node.netns())
+        Socket::open_in(node.netns(), "clear")
             .await?
             .clear(eud.map(|end| *end.get()))
             .await?;
@@ -112,13 +112,19 @@ fn end<T>(builder: LinkMessageBuilder<T>, end: Placed<'_, VethEnd>) -> LinkMessa
 /// Gives `end` its IPv4 address, `ip`, over a connection made in its namespace.
 async fn add_ip(end: Placed<'_, VethEnd>, ip: Ipv4Addr) -> Result<(), PortError> {
     let (end, netns) = end.into_parts();
-    Socket::open_in(netns).await?.add_ip(end, ip).await
+    Socket::open_in(netns, "add_ip")
+        .await?
+        .add_ip(end, ip)
+        .await
 }
 
 /// Brings `end` up or down as its state says, over a connection made in its namespace.
 async fn set_state(end: Placed<'_, VethEnd>) -> Result<(), PortError> {
     let (end, netns) = end.into_parts();
-    Socket::open_in(netns).await?.set_state(end).await
+    Socket::open_in(netns, "set_state")
+        .await?
+        .set_state(end)
+        .await
 }
 
 /// An rtnetlink socket: the handle requests go through, and the task running its connection,
@@ -145,12 +151,17 @@ impl Socket {
 
     /// A socket in `netns`, made by a thread that entered the namespace and ends afterwards
     /// ([`in_netns`]); its connection runs on the current runtime.
-    async fn open_in(netns: &NetnsFd) -> Result<Self, PortError> {
+    async fn open_in(netns: &NetnsFd, what: &str) -> Result<Self, PortError> {
         let (connection, handle, _) = in_netns(Entrance::Held(netns), || {
             rtnetlink::new_connection().map_err(|e| PortError::Socket(NetlinkSocket::Route, e))
         })
         .await?;
-        Ok(Self::spawn(handle, connection))
+        // PROBE (#540): the connection's longest poll, a request's sendmsg on the runtime's thread.
+        let label = format!("rtnl {what} {}", netns.netns());
+        Ok(Self::spawn(
+            handle,
+            super::probe::Probed::new(label, connection),
+        ))
     }
 
     /// Every link of its namespace.

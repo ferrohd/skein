@@ -18,6 +18,14 @@ let
     kind = "${kind}"
     node = ${toString node}
   '';
+  # PROBE (#540 items 1 and 2, throwaway): node 1's EUD unplugged and plugged in again, a pair at
+  # 40 s, away from any clear, then every 20 ms through node 7's crash clear (60.06-60.16 s) and
+  # node 4's reboot clear (310.24-310.38 s): each request's wait for rtnl, if the release holds it.
+  euds =
+    times:
+    pkgs.lib.concatImapStrings (
+      i: at: power at (if pkgs.lib.mod i 2 == 1 then "eud_detach" else "eud_attach") 1
+    ) times;
   # Nodes 1 (with an EUD), 4 and 7, 100 m apart in line: each hears its neighbours on both bands
   # (seed 1, `skein-sim check --links`).
   scenario = pkgs.writeText "sim-power.toml" ''
@@ -48,6 +56,28 @@ let
     ${power 180 "node_down" 1}
     ${power 210 "node_up" 1}
     ${power 310 "reboot" 4}
+    ${euds [
+      40
+      40.5
+    ]}
+    ${euds [
+      60.06
+      60.08
+      60.1
+      60.12
+      60.14
+      60.16
+    ]}
+    ${euds [
+      310.24
+      310.26
+      310.28
+      310.3
+      310.32
+      310.34
+      310.36
+      310.38
+    ]}
   '';
 in
 pkgs.testers.runNixOSTest {

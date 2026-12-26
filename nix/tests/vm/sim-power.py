@@ -30,6 +30,12 @@ from datetime import timedelta
 node_state = runpy.run_path(params["node_state"])
 
 UNIT = "skein-sim-run"
+# MEASURE (#489, throwaway): an fsync load on the VM's disk through the run, and the play loop's numbers.
+FSYNC_LOAD = False
+LOAD = (
+    "PATH=/run/current-system/sw/bin; "
+    "while true; do dd if=/dev/zero of=/var/tmp/load bs=1M count=64 conv=fsync status=none; done"
+)
 RUNS = "/var/lib/skein-sim/runs/sim-power"
 NODES = (1, 4, 7)
 # The current run of a node's mesh5 supplicant.
@@ -156,6 +162,8 @@ def run_seconds(line: str, field: str) -> float:
 
 
 machine.wait_for_unit("multi-user.target")
+if FSYNC_LOAD:
+    machine.succeed(f"systemd-run --unit=fsync-load /run/current-system/sw/bin/sh -c {shlex.quote(LOAD)}")
 
 with subtest("a run with power events starts, and each node reaches its neighbours"):
     machine.succeed(f"systemd-run --unit={UNIT} skein-sim run {params['scenario']}")
@@ -244,6 +252,15 @@ with subtest("events.csv: each power event's row has its journal line's times; n
 
 with subtest("stopping the run removes the testbed"):
     machine.succeed(f"systemctl stop {UNIT}")
+    if FSYNC_LOAD:
+        machine.succeed("systemctl stop fsync-load")
+    machine.log("MEASURE fsync load: " + str(FSYNC_LOAD))
+    machine.log("MEASURE " + machine.succeed(f"journalctl -u {UNIT} -o cat | grep 'measure: tick lateness'"))
+    machine.log("MEASURE events.csv\n" + machine.succeed(f"cat {run}/events.csv"))
+    # PROBE (#540 items 1 and 2, throwaway): the clears' steps, the EUD events' requests, each rtnetlink
+    # connection's longest poll, and the late ticks, with the journal's times.
+    probe = machine.succeed(f"journalctl -u {UNIT} -o short-precise | grep -E 'probe:|: event |measure:' || true")
+    machine.log("PROBE\n" + probe)
     journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
     assert "stopped; testbed removed" in journal, journal
     assert machine.succeed("ls /run/netns 2>/dev/null || true").split() == []
