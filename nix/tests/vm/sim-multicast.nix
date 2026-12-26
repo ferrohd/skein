@@ -65,6 +65,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-multicast";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule

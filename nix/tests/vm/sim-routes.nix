@@ -96,6 +96,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-routes";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule

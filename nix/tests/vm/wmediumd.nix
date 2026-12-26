@@ -97,6 +97,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "wmediumd";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = modules;
     skein = {

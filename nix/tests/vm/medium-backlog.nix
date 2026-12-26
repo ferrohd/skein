@@ -116,6 +116,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "medium-backlog";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule

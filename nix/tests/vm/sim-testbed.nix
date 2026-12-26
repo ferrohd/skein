@@ -34,6 +34,7 @@ let
 in
 pkgs.testers.runNixOSTest {
   name = "sim-testbed";
+  imports = [ ./defaults.nix ];
   nodes.machine = {
     imports = [
       simhostModule
