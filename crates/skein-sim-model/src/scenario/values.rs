@@ -28,6 +28,7 @@ pub(super) const NAME_MAX_BYTES: usize = 255;
 /// Whether `name` is lowercase letters and digits in words joined by single hyphens: a name that
 /// is safe in a path and reads the same everywhere. The rule of the scenario's names, its flows'
 /// and its asserts'.
+#[must_use]
 pub(super) fn is_word_list(name: &str) -> bool {
     name.split('-').all(|w| {
         !w.is_empty()
@@ -716,7 +717,9 @@ mod tests {
     #[case::every_node_id(254, true)]
     #[case::zero(0, false)]
     #[case::more_than_the_node_ids(255, false)]
+    #[case::beyond_a_byte(257, false)]
     #[case::negative(-1, false)]
+    #[case::the_smallest_i64(i64::MIN, false)]
     fn a_node_count_is_one_to_the_number_of_node_ids(#[case] n: i64, #[case] valid: bool) {
         assert_eq!(NodeCount::try_from(n).is_ok(), valid);
     }
@@ -728,6 +731,13 @@ mod tests {
         assert!("99999999999999999999".parse::<NodeCount>().is_err());
     }
 
+    #[test]
+    #[should_panic(expected = "NodeCount must be in NodeCount::RANGE")]
+    fn a_node_count_for_a_test_panics_outside_its_range() {
+        let count = crate::testing::node_count(255);
+        unreachable!("{count} was built");
+    }
+
     /// What a conversion's value prints as, or its error.
     fn text(
         value: Result<impl std::fmt::Display, impl std::error::Error>,
@@ -735,6 +745,8 @@ mod tests {
         value.map(|v| v.to_string()).map_err(|e| e.to_string())
     }
 
+    /// The values beyond each storage type are ones a truncating cast would wrap into the range:
+    /// 65 600 to 64, 2³² + 1 to 1, 259 to 3; -1 to 2³² − 1 for a response.
     #[rstest]
     #[case::a_node_count(text(NodeCount::try_from(20)), Ok("20"))]
     #[case::too_many_nodes(
@@ -746,6 +758,14 @@ mod tests {
         text(DatagramSize::try_from(1473)),
         Err("a datagram is 24–1472 bytes (one 1500-byte frame), got 1473")
     )]
+    #[case::a_datagram_larger_than_a_u16(
+        text(DatagramSize::try_from(65_600)),
+        Err("a datagram is 24–1472 bytes (one 1500-byte frame), got 65600")
+    )]
+    #[case::a_negative_datagram(
+        text(DatagramSize::try_from(-1)),
+        Err("a datagram is 24–1472 bytes (one 1500-byte frame), got -1")
+    )]
     #[case::a_response_size(text(ResponseSize::try_from(16_384)), Ok("16384 B"))]
     #[case::an_empty_response(
         text(ResponseSize::try_from(0)),
@@ -755,8 +775,21 @@ mod tests {
         text(ResponseSize::try_from(1 << 32)),
         Err("a response is 1 to 4294967295 bytes, got 4294967296")
     )]
+    #[case::a_response_a_byte_larger_than_a_u32(
+        text(ResponseSize::try_from((1 << 32) + 1)),
+        Err("a response is 1 to 4294967295 bytes, got 4294967297")
+    )]
+    #[case::a_negative_response(
+        text(ResponseSize::try_from(-1)),
+        Err("a response is 1 to 4294967295 bytes, got -1")
+    )]
     #[case::a_talkgroup(text(Talkgroup::try_from(3)), Ok("TG3"))]
     #[case::a_talkgroup_above_16(text(Talkgroup::try_from(17)), Err("a talkgroup is 1–16, got 17"))]
+    #[case::a_talkgroup_larger_than_a_byte(
+        text(Talkgroup::try_from(259)),
+        Err("a talkgroup is 1–16, got 259")
+    )]
+    #[case::a_negative_talkgroup(text(Talkgroup::try_from(-1)), Err("a talkgroup is 1–16, got -1"))]
     fn a_bounded_value_prints_in_its_unit_or_says_its_bounds(
         #[case] shown: Result<String, String>,
         #[case] expected: Result<&str, &str>,
