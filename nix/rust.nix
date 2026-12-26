@@ -98,7 +98,16 @@ let
   # Any warning of our crates fails a check: rustc, clippy and Cargo's own lints (unused dependencies, …). Not set
   # on the dependency build, which crane compiles against stub sources where every dependency looks unused.
   strictCheckArgs = checkArgs // {
-    cargoArtifacts = craneLib.buildDepsOnly checkArgs;
+    cargoArtifacts = craneLib.buildDepsOnly (
+      checkArgs
+      // {
+        # `check` instead of `build`, whose artefacts no check used: clippy reuses `check --all-targets`, nextest and
+        # the doc tests `test --no-run`, and `cargo doc` needs check-mode dependencies without the dev-dependencies'
+        # features, which only a plain `check` makes (without them it built 29 dependencies again, measured
+        # 2026-12-26).
+        cargoBuildCommand = "cargoWithProfile check";
+      }
+    );
     CARGO_BUILD_WARNINGS = "deny";
     # Nothing builds on a check's target directory, so it is not installed: installed, it made each output reference
     # the toolchain and the dependency build, a closure of about 1.6 GiB for an output of a few MiB.
