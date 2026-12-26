@@ -77,19 +77,19 @@ arrives earlier, **all A-phases are finished first**, then S10, then H1.
 
 ## 3. CI and test-infrastructure decisions
 
-- PR workflow (`ci.yml`, ADR-106), built from the flake's CI jobs (`legacyPackages.<system>.ci.jobs`: every package
-  and every check, grouped; S1.13), so a new check or package needs no workflow edit. *plan* lists the jobs; each runs
-  on a runner of its own and builds only the derivations no binary cache holds (`nix run .#ci -- build <system>
-  <job>`); *gate* passes when every other job passed or was skipped. x86_64: *checks* (treefmt, cargo-deny, reuse lint,
-  links, the dev shell, and the evaluation of every other output), *eval-tests* (eval and assertion tests),
-  *rust-lints* (clippy with warnings denied, rustdoc), *rust-tests* (nextest, doc tests), *packages*, and one job per
-  NixOS VM test (3–5 nodes, KVM); aarch64 (`ubuntu-24.04-arm`, no KVM): the packages and the checks whose result can
-  differ by architecture. cargo-deny advisories run when a pull request changes `Cargo.lock` or `deny.toml`, on every
-  push to `main`, and in a nightly schedule of `ci.yml` that runs only them, so new advisories against an unchanged
-  `Cargo.lock` surface.
-  ADR-162 (S0.22–S0.25) amends this layout: the simulator's inputs built once in *plan*, fewer jobs per run (VM tests
-  that do not depend on the crates grouped and run one at a time, one Rust job, one aarch64 job), and runs sized to the
-  change (docs-only pull requests, pushes to `main`).
+- PR workflow (`ci.yml`, ADR-106, ADR-162), built from the flake's CI jobs (`legacyPackages.<system>.ci.jobs`: every
+  package and every check, grouped; S1.13), so a new check or package needs no workflow edit. *plan* checks a pull
+  request's DCO sign-off and lists the jobs; each runs on a runner of its own and builds only the derivations no binary
+  cache holds (`nix run .#ci -- build <system> <job>`); *gate* passes when every other job passed or was skipped.
+  x86_64: *rust* (nextest, doc tests, clippy with warnings denied, rustdoc, cargo-deny, treefmt), *eval-tests* (eval
+  and assertion tests), *checks* (the packages, reuse lint, links, the dev shell, and the evaluation of every other
+  output), *vm-platform* (the NixOS VM tests that do not depend on the crates, one at a time), and one job per other
+  NixOS VM test (3–5 nodes, KVM); aarch64 (`ubuntu-24.04-arm`, no KVM): one job with the packages and the checks whose
+  result can differ by architecture. cargo-deny advisories run when a pull request changes `Cargo.lock` or `deny.toml`,
+  on every push to `main`, and in a nightly schedule of `ci.yml` that runs only them, so new advisories against an
+  unchanged `Cargo.lock` surface.
+  Still to come with ADR-162: *plan* builds the simulator's inputs once (S0.23), and runs are sized to the change:
+  docs-only pull requests, pushes to `main` (S0.24, S0.25).
 - Nightly (`nightly-sim.yml`): simulator scenario set at ~20 nodes (memory budget ≤ 12 GB on a 16 GB runner); reports
   uploaded as artefacts; failures open an issue automatically.
 - Local (`nix run .#sim -- --nodes 50 <scenario>`): 50-node runs on the owner's machine; results committed under
