@@ -47,7 +47,7 @@ Available as the corresponding bootstrap tasks land (S0.04–S0.07):
 | CI's jobs; one job as `ci.yml` runs it (only what no binary cache holds) | `nix run .#ci -- jobs`; `nix run .#ci -- build <system> <job>` |
 | Rust tests | `cargo nextest run` |
 | Rust lint (as CI: rustc, clippy and Cargo lints) | `CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets` |
-| Rust doc tests (nextest skips them) | `cargo test --doc --workspace` |
+| Rust doc tests (nextest skips them); with their error codes compared, as `checks.cargo-doctest-codes` | `cargo test --doc --workspace`; `RUSTDOC=rustdoc-codes cargo test --doc --workspace` |
 | Rust docs (as CI: every intra-doc link resolves) | `CARGO_BUILD_WARNINGS=deny cargo doc --workspace --no-deps --document-private-items` |
 | Licence check | `reuse lint` |
 | Bump Rust (ADR-074) | `nix flake update rust-overlay`, then `nix flake check` (set `rust-version` if it fails) |
@@ -152,7 +152,9 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   `const fn may_advance_to(self, next: Self) -> bool` table, and tests over every pair (a refused transition leaves the
   state unchanged). Where an operation must not exist before a state is reached (`mesh5` before CAC), use typestate
   and pin the absence with a doc test that names the error code: ```` ```compile_fail,E0599 ````. Stable rustdoc does
-  not compare the code; `checks.cargo-doctest-codes` does (#328), and so does a local run with `RUSTC_BOOTSTRAP=1`.
+  not compare the code; `checks.cargo-doctest-codes` does (#328), and so does `RUSTDOC=rustdoc-codes cargo test --doc
+  --workspace` in the dev shell, which gives rustdoc alone `RUSTC_BOOTSTRAP=1`: on the whole build it reruns
+  proc-macro2's build script, which then turns on an unstable feature, so every crate that uses a proc macro is rebuilt.
 - **Unit arithmetic is explicit** (`num-overflow-explicit`): `checked_`/`saturating_` operations inside the unit types,
   so results never depend on the build profile's overflow checks.
 - **Enums with a text form** (config, JSON, wire): one list of variants drives parsing and printing, with a round-trip

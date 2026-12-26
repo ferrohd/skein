@@ -129,6 +129,14 @@ let
 
   binaries = lib.genAttrs binaryNames binary;
 
+  # Stable rustdoc only checks that a `compile_fail,E0599` doc test fails to compile, not that it fails with E0599,
+  # so a snippet that fails for another reason (a typo, a privacy error) passes. RUSTC_BOOTSTRAP=1 makes rustdoc
+  # compare the codes too (#328). Only rustdoc (and the rustc it runs on each snippet) gets it, as cargo's RUSTDOC:
+  # set on the whole build, it reaches build scripts too, and proc-macro2's (1.0.107) reruns when it changes and
+  # then turns on the unstable `proc_macro_span`, so each switch rebuilds every crate that uses a proc macro. For
+  # checks.cargo-doctest-codes and the dev shell (AGENTS.md).
+  rustdocCodes = pkgs.writeShellScriptBin "rustdoc-codes" ''RUSTC_BOOTSTRAP=1 exec rustdoc "$@"'';
+
   # ADR-074: `rust-version` names the toolchain's minor release, so a crate cannot quietly fall behind it.
   rustVersion = lib.versions.majorMinor toolchain.version;
 
@@ -208,7 +216,7 @@ let
   );
 in
 {
-  inherit toolchain;
+  inherit toolchain rustdocCodes;
 
   packages = binaries // {
     # All Skein binaries in one output (used by the aarch64 CI job, S0.08).
@@ -246,18 +254,15 @@ in
         cargoTestExtraArgs = "--workspace";
       }
     );
-    # Stable rustdoc only checks that a `compile_fail,E0599` doc test fails to compile, not that it fails with E0599,
-    # so a snippet that fails for another reason (a typo, a privacy error) passes cargo-doctest. RUSTC_BOOTSTRAP=1
-    # makes rustdoc compare the codes too (#328; owner decision 2026-12-24: a check of its own, so cargo-doctest keeps
-    # the stable toolchain's behaviour, ADR-074). Only rustdoc (and the rustc it runs on each snippet) gets it, through
-    # cargo's RUSTDOC: set on the whole build, it reached build scripts too, proc-macro2's turned on an unstable feature
-    # and every dependency that uses a proc macro was rebuilt.
+    # The doc tests again, with their error codes compared (`rustdocCodes`): cargo-doctest passes a snippet that
+    # fails with another code (#328; owner decision 2026-12-24: a check of its own, so cargo-doctest keeps the stable
+    # toolchain's behaviour, ADR-074).
     cargo-doctest-codes = craneLib.cargoDocTest (
       strictCheckArgs
       // {
         pname = "skein-codes";
         cargoTestExtraArgs = "--workspace";
-        RUSTDOC = pkgs.writeShellScript "rustdoc-codes" ''RUSTC_BOOTSTRAP=1 exec rustdoc "$@"'';
+        RUSTDOC = lib.getExe rustdocCodes;
       }
     );
     # Links in doc comments, private items' included: a link that does not resolve, or public docs that link a private
