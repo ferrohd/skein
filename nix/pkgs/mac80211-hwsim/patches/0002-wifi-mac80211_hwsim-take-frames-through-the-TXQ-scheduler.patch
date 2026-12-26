@@ -1,0 +1,381 @@
+From 0f7dfdcbd5e03b9d9ec1e6e72629647e403f9990 Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Fri, 25 Dec 2026 15:30:18 +0100
+Subject: [PATCH] wifi: mac80211_hwsim: take frames through the TXQ scheduler
+
+hwsim drains a TXQ as soon as mac80211 wakes it and hands every frame to
+userspace at once. With wmediumd as the medium, frames then wait in
+wmediumd's queue instead of mac80211's: FQ-CoDel never sees a standing
+queue, AQL and airtime fairness are off, and a station's frames to a
+live peer wait behind those to a peer that no longer acknowledges. Once
+200 frames wait for their tx status, hwsim frees 100, which userspace
+still sends.
+
+In a simulation of three nodes on one channel, with the link from node
+1 to node 7 cut for 10 s, node 1's probe to node 4, on an untouched
+link, arrived up to 4.6 s late, and hwsim freed 707 frames.
+
+Take frames as drivers with a hardware queue do: wake_tx_queue
+schedules the TXQ, and hwsim takes a frame a TXQ in the order of
+ieee80211_next_txq() while fewer than tx_depth frames of the access
+category wait for their tx status. A tx status from userspace makes
+room and takes the next. Report each unicast data frame's airtime from
+the rates of its tx status, so the scheduler is airtime-fair, and set
+NL80211_EXT_FEATURE_AQL and NL80211_EXT_FEATURE_AIRTIME_FAIRNESS, as
+mt76 does.
+
+On hwsim's own medium a frame completes as it is sent, so the queues
+are drained as before. When userspace releases its socket, free the
+frames still waiting for their tx status, which would hold their room
+for good, and take frames again on hwsim's own medium.
+
+Queue a frame as it is sent to userspace, under the lock its tx status
+takes to find it. A tx status that came before the frame was queued
+found nothing, so the frame stayed queued for good; that now holds its
+room, and also read the frame's length after its tx status could have
+freed it.
+
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ .../net/wireless/virtual/mac80211_hwsim_i.h   |   8 +
+ .../wireless/virtual/mac80211_hwsim_main.c    | 198 ++++++++++++++++--
+ 2 files changed, 184 insertions(+), 22 deletions(-)
+
+diff --git a/drivers/net/wireless/virtual/mac80211_hwsim_i.h b/drivers/net/wireless/virtual/mac80211_hwsim_i.h
+index 0f0f2ac..ce37d39 100644
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_i.h
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_i.h
+@@ -110,6 +110,14 @@ struct mac80211_hwsim_data {
+ 
+ 	atomic_t pending_cookie;
+ 	struct sk_buff_head pending;	/* packets pending */
++	/* frames in pending, per access category */
++	atomic_t pending_ac[IEEE80211_NUM_ACS];
++	/* serialises taking frames from mac80211's queues, per access category */
++	spinlock_t tx_lock[IEEE80211_NUM_ACS];
++	/* access categories whose queues to take frames from again */
++	unsigned long tx_kick;
++	/* takes frames again once those waiting for a gone medium are freed */
++	struct work_struct tx_kick_work;
+ 	/*
+ 	 * Only radios in the same group can communicate together (the
+ 	 * channel has to match too). Each bit represents a group. A
+diff --git a/drivers/net/wireless/virtual/mac80211_hwsim_main.c b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+index 148e282..a4753e6 100644
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -44,6 +44,14 @@
+ #define WARN_QUEUE 100
+ #define MAX_QUEUE 200
+ 
++/* The access category a frame counts in among those pending. */
++static u8 hwsim_pending_ac(struct sk_buff *skb)
++{
++	u16 ac = skb_get_queue_mapping(skb);
++
++	return ac < IEEE80211_NUM_ACS ? ac : IEEE80211_AC_BE;
++}
++
+ MODULE_AUTHOR("Jouni Malinen");
+ MODULE_DESCRIPTION("Software simulator of 802.11 radio(s) for mac80211");
+ MODULE_LICENSE("GPL");
+@@ -152,6 +160,10 @@ static int regtest = HWSIM_REGTEST_DISABLED;
+ module_param(regtest, int, 0444);
+ MODULE_PARM_DESC(regtest, "The type of regulatory test we want to run");
+ 
++static int tx_depth = 4;
++module_param(tx_depth, int, 0444);
++MODULE_PARM_DESC(tx_depth, "Frames of an access category waiting for their tx status from userspace before the next is taken from mac80211's queues");
++
+ static const char *hwsim_alpha2s[] = {
+ 	"FI",
+ 	"AL",
+@@ -1659,6 +1671,7 @@ static void mac80211_hwsim_tx_frame_nl(struct ieee80211_hw *hw,
+ 	struct hwsim_tx_rate_flag tx_attempts_flags[IEEE80211_TX_MAX_RATES];
+ 	uintptr_t cookie;
+ 	u64 sim_tsf;
++	int err;
+ 
+ 	if (data->ps != PS_DISABLED)
+ 		hdr->frame_control |= cpu_to_le16(IEEE80211_FCTL_PM);
+@@ -1666,7 +1679,9 @@ static void mac80211_hwsim_tx_frame_nl(struct ieee80211_hw *hw,
+ 	if (skb_queue_len(&data->pending) >= MAX_QUEUE) {
+ 		/* Dropping until WARN_QUEUE level */
+ 		while (skb_queue_len(&data->pending) >= WARN_QUEUE) {
+-			ieee80211_free_txskb(hw, skb_dequeue(&data->pending));
++			skb = skb_dequeue(&data->pending);
++			atomic_dec(&data->pending_ac[hwsim_pending_ac(skb)]);
++			ieee80211_free_txskb(hw, skb);
+ 			data->tx_dropped++;
+ 		}
+ 	}
+@@ -1737,18 +1752,25 @@ static void mac80211_hwsim_tx_frame_nl(struct ieee80211_hw *hw,
+ 
+ 	genlmsg_end(skb, msg_head);
+ 
+-	if (hwsim_virtio_enabled) {
+-		if (hwsim_tx_virtio(data, skb))
+-			goto err_free_txskb;
+-	} else {
+-		if (hwsim_unicast_netgroup(data, skb, dst_portid))
+-			goto err_free_txskb;
++	/*
++	 * Enqueue the packet as it is sent, under the lock its tx status takes
++	 * to find it: a tx status that came first would find nothing, and the
++	 * packet would hold its room for good.
++	 */
++	spin_lock_bh(&data->pending.lock);
++	if (hwsim_virtio_enabled)
++		err = hwsim_tx_virtio(data, skb);
++	else
++		err = hwsim_unicast_netgroup(data, skb, dst_portid);
++	if (!err) {
++		atomic_inc(&data->pending_ac[hwsim_pending_ac(my_skb)]);
++		__skb_queue_tail(&data->pending, my_skb);
++		data->tx_pkts++;
++		data->tx_bytes += my_skb->len;
+ 	}
+-
+-	/* Enqueue the packet */
+-	skb_queue_tail(&data->pending, my_skb);
+-	data->tx_pkts++;
+-	data->tx_bytes += my_skb->len;
++	spin_unlock_bh(&data->pending.lock);
++	if (err)
++		goto err_free_txskb;
+ 	return;
+ 
+ nla_put_failure:
+@@ -2312,21 +2334,111 @@ static void mac80211_hwsim_tx(struct ieee80211_hw *hw,
+ 	ieee80211_tx_status_irqsafe(hw, skb);
+ }
+ 
++static bool hwsim_txq_transmitting(struct ieee80211_hw *hw,
++				   struct ieee80211_txq *txq)
++{
++	return (txq->vif->type != NL80211_IFTYPE_NAN &&
++		txq->vif->type != NL80211_IFTYPE_NAN_DATA) ||
++	       mac80211_hwsim_nan_txq_transmitting(hw, txq);
++}
++
++/*
++ * Takes frames from mac80211's queues of access category ac, a frame a
++ * queue in the order its scheduler gives them, while fewer than tx_depth of
++ * them wait for their tx status from userspace: as a driver fills its
++ * hardware queue, so the queues, their AQL and airtime fairness, and their
++ * FQ-CoDel act. On hwsim's own medium a frame completes as it is sent.
++ */
++static void hwsim_tx_pull(struct ieee80211_hw *hw, u8 ac)
++{
++	struct mac80211_hwsim_data *data = hw->priv;
++	struct ieee80211_tx_control control = {};
++	struct ieee80211_txq *txq;
++	struct sk_buff *skb;
++	bool sent;
++
++	do {
++		sent = false;
++		ieee80211_txq_schedule_start(hw, ac);
++		while (atomic_read(&data->pending_ac[ac]) < tx_depth) {
++			txq = ieee80211_next_txq(hw, ac);
++			if (!txq)
++				break;
++			skb = hwsim_txq_transmitting(hw, txq) ?
++				ieee80211_tx_dequeue(hw, txq) : NULL;
++			if (skb) {
++				control.sta = txq->sta;
++				mac80211_hwsim_tx(hw, &control, skb);
++				sent = true;
++			}
++			ieee80211_return_txq(hw, txq, false);
++		}
++		ieee80211_txq_schedule_end(hw, ac);
++	} while (sent && atomic_read(&data->pending_ac[ac]) < tx_depth);
++}
++
++/*
++ * Takes frames from the queues of access category ac; if another context is
++ * taking them, it takes them again for this call.
++ */
++static void hwsim_tx_schedule(struct ieee80211_hw *hw, u8 ac)
++{
++	struct mac80211_hwsim_data *data = hw->priv;
++
++	set_bit(ac, &data->tx_kick);
++	while (test_bit(ac, &data->tx_kick) &&
++	       spin_trylock_bh(&data->tx_lock[ac])) {
++		clear_bit(ac, &data->tx_kick);
++		hwsim_tx_pull(hw, ac);
++		spin_unlock_bh(&data->tx_lock[ac]);
++	}
++}
++
++static void hwsim_tx_kick_work(struct work_struct *work)
++{
++	struct mac80211_hwsim_data *data =
++		container_of(work, struct mac80211_hwsim_data, tx_kick_work);
++	u8 ac;
++
++	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
++		hwsim_tx_schedule(data->hw, ac);
++}
++
+ void ieee80211_hwsim_wake_tx_queue(struct ieee80211_hw *hw,
+ 				   struct ieee80211_txq *txq)
+ {
+-	struct ieee80211_tx_control control = {
+-		.sta = txq->sta,
+-	};
+-	struct sk_buff *skb;
++	ieee80211_schedule_txq(hw, txq);
++	hwsim_tx_schedule(hw, txq->ac);
++}
+ 
+-	if ((txq->vif->type == NL80211_IFTYPE_NAN ||
+-	     txq->vif->type == NL80211_IFTYPE_NAN_DATA) &&
+-	    !mac80211_hwsim_nan_txq_transmitting(hw, txq))
++/*
++ * Charges a unicast data frame's airtime, from the rates of its tx status,
++ * to its station, for mac80211's airtime fairness.
++ */
++static void hwsim_report_airtime(struct ieee80211_hw *hw, struct sk_buff *skb,
++				 struct ieee80211_tx_info *txi)
++{
++	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
++	struct ieee80211_sta *sta;
++	u32 airtime;
++	u8 tid = 0;
++
++	if (!ieee80211_is_data(hdr->frame_control) ||
++	    is_multicast_ether_addr(hdr->addr1))
+ 		return;
+ 
+-	while ((skb = ieee80211_tx_dequeue(hw, txq)))
+-		mac80211_hwsim_tx(hw, &control, skb);
++	airtime = ieee80211_calc_tx_airtime(hw, txi, skb->len);
++	if (!airtime)
++		return;
++
++	if (ieee80211_is_data_qos(hdr->frame_control))
++		tid = ieee80211_get_tid(hdr);
++
++	rcu_read_lock();
++	sta = ieee80211_find_sta_by_ifaddr(hw, hdr->addr1, hdr->addr2);
++	if (sta)
++		ieee80211_sta_register_airtime(sta, tid, airtime, 0);
++	rcu_read_unlock();
+ }
+ 
+ static int mac80211_hwsim_start(struct ieee80211_hw *hw)
+@@ -2354,8 +2466,10 @@ static void mac80211_hwsim_stop(struct ieee80211_hw *hw, bool suspend)
+ 	for (i = 0; i < ARRAY_SIZE(data->link_data); i++)
+ 		hrtimer_cancel(&data->link_data[i].beacon_timer);
+ 
+-	while ((skb = skb_dequeue(&data->pending)))
++	while ((skb = skb_dequeue(&data->pending))) {
++		atomic_dec(&data->pending_ac[hwsim_pending_ac(skb)]);
+ 		ieee80211_free_txskb(hw, skb);
++	}
+ 
+ 	wiphy_dbg(hw->wiphy, "%s\n", __func__);
+ }
+@@ -5754,6 +5868,11 @@ static int mac80211_hwsim_new_radio(struct genl_info *info,
+ 	}
+ 
+ 	skb_queue_head_init(&data->pending);
++	for (i = 0; i < IEEE80211_NUM_ACS; i++) {
++		atomic_set(&data->pending_ac[i], 0);
++		spin_lock_init(&data->tx_lock[i]);
++	}
++	INIT_WORK(&data->tx_kick_work, hwsim_tx_kick_work);
+ 
+ 	SET_IEEE80211_DEV(hw, data->dev);
+ 	if (!param->perm_addr) {
+@@ -6150,6 +6269,9 @@ static int mac80211_hwsim_new_radio(struct genl_info *info,
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_CQM_RSSI_LIST);
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_PUNCT);
+ 	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_PROBE_AP);
++	/* frames are taken from mac80211's queues as its scheduler gives them */
++	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AQL);
++	wiphy_ext_feature_set(hw->wiphy, NL80211_EXT_FEATURE_AIRTIME_FAIRNESS);
+ 
+ 	for (i = 0; i < ARRAY_SIZE(data->link_data); i++) {
+ 		hrtimer_setup(&data->link_data[i].beacon_timer, mac80211_hwsim_beacon,
+@@ -6413,6 +6535,7 @@ static int hwsim_tx_info_frame_received_nl(struct sk_buff *skb_2,
+ 	int i;
+ 	unsigned long flags;
+ 	bool found = false;
++	u8 ac = IEEE80211_AC_BE;
+ 
+ 	if (!info->attrs[HWSIM_ATTR_ADDR_TRANSMITTER] ||
+ 	    !info->attrs[HWSIM_ATTR_FLAGS] ||
+@@ -6448,6 +6571,8 @@ static int hwsim_tx_info_frame_received_nl(struct sk_buff *skb_2,
+ 
+ 		if (skb_cookie == ret_skb_cookie) {
+ 			__skb_unlink(skb, &data2->pending);
++			ac = hwsim_pending_ac(skb);
++			atomic_dec(&data2->pending_ac[ac]);
+ 			found = true;
+ 			break;
+ 		}
+@@ -6497,7 +6622,9 @@ static int hwsim_tx_info_frame_received_nl(struct sk_buff *skb_2,
+ 	if (hwsim_flags & HWSIM_TX_CTL_NO_ACK)
+ 		txi->flags |= IEEE80211_TX_STAT_NOACK_TRANSMITTED;
+ 
++	hwsim_report_airtime(data2->hw, skb, txi);
+ 	ieee80211_tx_status_irqsafe(data2->hw, skb);
++	hwsim_tx_schedule(data2->hw, ac);
+ 	return 0;
+ out:
+ 	return -EINVAL;
+@@ -7209,6 +7336,29 @@ static void remove_user_radios(u32 portid, int netgroup)
+ 	}
+ }
+ 
++/*
++ * Frees the frames that wait for their tx status from a medium that is gone,
++ * which would hold their room for good, and takes frames again on hwsim's
++ * own medium.
++ */
++static void hwsim_flush_pending(struct net *net)
++{
++	struct mac80211_hwsim_data *data;
++	struct sk_buff *skb;
++
++	spin_lock_bh(&hwsim_radio_lock);
++	list_for_each_entry(data, &hwsim_radios, list) {
++		if (data->netgroup != hwsim_net_get_netgroup(net))
++			continue;
++		while ((skb = skb_dequeue(&data->pending))) {
++			atomic_dec(&data->pending_ac[hwsim_pending_ac(skb)]);
++			ieee80211_free_txskb(data->hw, skb);
++		}
++		ieee80211_queue_work(data->hw, &data->tx_kick_work);
++	}
++	spin_unlock_bh(&hwsim_radio_lock);
++}
++
+ static int mac80211_hwsim_netlink_notify(struct notifier_block *nb,
+ 					 unsigned long state,
+ 					 void *_notify)
+@@ -7224,6 +7374,7 @@ static int mac80211_hwsim_netlink_notify(struct notifier_block *nb,
+ 		printk(KERN_INFO "mac80211_hwsim: wmediumd released netlink"
+ 		       " socket, switching to perfect channel medium\n");
+ 		hwsim_register_wmediumd(notify->net, 0);
++		hwsim_flush_pending(notify->net);
+ 	}
+ 	return NOTIFY_DONE;
+ 
+@@ -7541,6 +7692,9 @@ static int __init init_mac80211_hwsim(void)
+ 	if (radios < 0 || radios > 100)
+ 		return -EINVAL;
+ 
++	if (tx_depth < 1)
++		return -EINVAL;
++
+ 	if (channels < 1)
+ 		return -EINVAL;
+ 
+-- 
+2.56.1
+

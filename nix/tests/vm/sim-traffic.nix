@@ -6,7 +6,8 @@
 # probe's arrivals; nothing is lost before the medium (ADR-129), and the mesh knows each EUD before
 # the flows (ADR-132). When the run ends, its asserts are judged, one of them built to fail, into
 # its report with plots and what the run ran on; the datagrams sent once the link is back go out
-# at once (ADR-136). Script: sim-traffic.py.
+# at once (ADR-136), and hwsim frees no frame waiting for its tx status (ADR-139). Script:
+# sim-traffic.py.
 {
   pkgs,
   skeinSim,
@@ -95,17 +96,13 @@ let
     duration_s = 35
     thresholds = ["rate >= 0.9"]
 
-    # The delay under the download's load, before the cut, as probe-delivered: the datagrams
-    # queued during the cut arrive 1-5 s late once the link is back (ADR-136), until mac80211's
-    # FQ-CoDel drops them (#408, step 2). Its count: 80 % of the datagrams sent, as 2000 of the
-    # 2500 the whole probe could get before.
+    # The whole probe: the datagrams queued during the cut wait in mac80211's queues, which hwsim
+    # takes frames from as they complete, and are dropped there instead of arriving late (ADR-139).
     [[assert]]
     name = "probe-delay"
     metric = "delay_s"
     flow = "reroute"
-    start_s = 40
-    duration_s = 35
-    thresholds = ["med < 0.1", "p(95) < 1", "count >= 1400"]
+    thresholds = ["med < 0.1", "p(95) < 1", "count >= 2000"]
 
     [[assert]]
     name = "cut-heals"

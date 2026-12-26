@@ -12,14 +12,16 @@ between the EUDs of nodes 1 and 4, in skein-sim itself, and writes what each mea
   75 s to 85 s shows as a gap of at least the cut in its arrivals, which resume after the restore;
 - each EUD announces itself, and its node's translation table holds it before the flows (ADR-132);
 - the run's loss counters from t = 0 to the flows' end, and each flow's datagrams lost per second, are logged (#381),
-  with the frames hwsim freed while they waited for their tx status (#408);
+  with the frames hwsim freed while they waited for their tx status (#408): none, as hwsim takes frames from
+  mac80211's queues as they complete, and the tx status reports it refused: none, as it queues each frame before it
+  sends it (ADR-139);
 - nothing is lost before the medium (ADR-129): wmediumd's netlink socket drops no message, and hwsim hands it every
   frame of every radio (d_tx_failed); no datagram waits for ARP until it is dropped (ADR-132);
 - download, TCP bulk from 4 to 1 from 40 s to 70 s: it connects, carries bytes each second, and closes with its window;
 - upload, UDP bulk from 1 to 4 from 40 s to 60 s: 2 Mb/s in 1200-B datagrams, most received while the download fills
   the link the other way;
 - the run ends by itself at 110 s and judges its asserts into its report/asserts.csv, each value as this script works
-  it out from the flows' files on its own (delivered, the 95th percentile of the delay before the cut, the reroute,
+  it out from the flows' files on its own (delivered, the 95th percentile of the delay, the reroute,
   the longest gap, and the longest delay of the datagrams sent from the restore on, which no backlog of the cut holds:
   #408, ADR-136); the one built to fail makes skein-sim exit 1;
 - its report.md says each verdict of asserts.csv and what the run ran on, with a well-formed SVG plot of each assert:
@@ -53,6 +55,9 @@ CUT, RESTORE = 75.0, 85.0
 BROKEN, FAILED = 1, 2
 # NETLINK_GENERIC (include/uapi/linux/netlink.h): the protocol of wmediumd's socket to hwsim, /proc/net/netlink's Eth.
 NETLINK_GENERIC = "16"
+# wmediumd's report of a tx status that hwsim refused (HWSIM_CMD_TX_INFO_FRAME, 3), as medium-backlog reads it: a
+# frame hwsim no longer holds, or one it holds for good, once its tx status came before it was queued (ADR-139).
+REFUSED = re.compile(r"nl: cmd 3, seq -?\d+: Invalid argument$", re.MULTILINE)
 # The run's namespaces: the nodes' and their EUDs'.
 NAMESPACES = ("skein-1", "skein-4", "skein-1-eud", "skein-4-eud")
 
@@ -96,8 +101,9 @@ def verdicts_table(markdown: str) -> list[list[str]]:
 
 
 def freed_waiting() -> dict[str, int]:
-    """Each radio's frames hwsim freed while they waited for their tx status (ethtool's d_tx_dropped, #408): wmediumd
-    still puts them on the air until hwsim's queue management takes over (step 2)."""
+    """Each radio's frames hwsim freed while they waited for their tx status (ethtool's d_tx_dropped, #408), once 200
+    waited: wmediumd still puts them on the air. hwsim takes frames from mac80211's queues as they complete (ADR-139),
+    so it frees none."""
     freed = {}
     for node in (1, 4):
         radios = machine.succeed(
@@ -139,12 +145,13 @@ def per_cpu(text: str, column: str) -> int:
 
 def counters() -> dict[str, int]:
     """The run's loss counters (#381), by name: what never reached the medium (lost_before_the_medium), what hwsim freed
-    while it waited for its tx status (freed_waiting), the packets
-    the kernel's backlogs dropped (/proc/net/softnet_stat), each interface's drops in every namespace of the run (bat0
-    among them), the EUDs' UDP datagrams dropped for a full receive buffer, and the packets ARP dropped while their
-    neighbour was unresolved (/proc/net/stat/arp_cache, every namespace's)."""
+    while it waited for its tx status (freed_waiting), the tx status reports hwsim refused (wmediumd's journal), the
+    packets the kernel's backlogs dropped (/proc/net/softnet_stat), each interface's drops in every namespace of the
+    run (bat0 among them), the EUDs' UDP datagrams dropped for a full receive buffer, and the packets ARP dropped while
+    their neighbour was unresolved (/proc/net/stat/arp_cache, every namespace's)."""
     found = {f"{where} lost before the medium": n for where, n in lost_before_the_medium().items()}
     found |= {f"{radio} freed waiting for its tx status": n for radio, n in freed_waiting().items()}
+    found["wmediumd tx status refused"] = len(REFUSED.findall(machine.succeed("journalctl -u wmediumd -o cat")))
     # One row a CPU, the second column dropped (softnet_seq_show); no header.
     softnet = machine.succeed("cat /proc/net/softnet_stat").splitlines()
     found["softnet dropped"] = sum(int(cpu.split()[1], 16) for cpu in softnet)
@@ -244,6 +251,16 @@ with subtest("nothing is lost before the medium: wmediumd's socket drops nothing
     assert sorted(lost) == sorted(["wmediumd lost before the medium", *radios]), lost
     assert set(lost.values()) == {0}, lost
 
+with subtest("hwsim frees no frame waiting for its tx status: it takes frames as they complete (ADR-139)"):
+    freed = {name: n for name, n in at_end.items() if name.endswith(" freed waiting for its tx status")}
+    radios = [f"{node}/{band} freed waiting for its tx status" for node in (1, 4) for band in ("mesh24", "mesh5")]
+    assert sorted(freed) == sorted(radios), freed
+    assert set(freed.values()) == {0}, freed
+
+with subtest("hwsim takes every tx status wmediumd reports: each frame is queued before it is sent (ADR-139)"):
+    refused = at_end["wmediumd tx status refused"] - at_start["wmediumd tx status refused"]
+    assert refused == 0, (refused, changed)
+
 with subtest("no datagram waits for ARP until it is dropped: the mesh knew both EUDs before the flows"):
     unresolved = at_end["arp_cache unresolved_discards"] - at_start["arp_cache unresolved_discards"]
     assert unresolved == 0, (unresolved, changed)
@@ -289,7 +306,7 @@ with subtest("the run ends by itself, removes its testbed, records its ending an
         ("probe-delivered", "rate >= 0.9"): "pass",
         ("probe-delay", "med < 0.1"): "pass",
         ("probe-delay", "p(95) < 1"): "pass",
-        ("probe-delay", "count >= 1400"): "pass",
+        ("probe-delay", "count >= 2000"): "pass",
         ("cut-heals", "max < 30"): "pass",
         ("cut-heals", "count == 1"): "pass",
         ("download-carries", "count >= 25"): "pass",
@@ -356,12 +373,8 @@ with subtest("each value of the report is the one worked out from the flows' fil
     rate = sum(seq in got for seq in window) / len(window)
     # Both divide two whole numbers, rounded once.
     assert float(report[("probe-delivered", "rate >= 0.9")]["value"]) == rate, (report, rate)
-    # The delay of every datagram received that was sent before the cut, from 40 s.
-    delays = [
-        float(r["t_s"]) - float(r["sent_s"])
-        for r in probe
-        if r["event"] == "received" and PROBE_START <= float(r["sent_s"]) < CUT
-    ]
+    # The delay of every datagram received.
+    delays = [float(r["t_s"]) - float(r["sent_s"]) for r in probe if r["event"] == "received"]
     delay = report[("probe-delay", "p(95) < 1")]
     assert close(delay["value"], nearest_rank(delays, 95)), (delay, nearest_rank(delays, 95))
     assert delay["samples"] == str(len(delays)), (delay, len(delays))
