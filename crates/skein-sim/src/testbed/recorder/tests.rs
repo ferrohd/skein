@@ -119,8 +119,8 @@ async fn two_recordings_fail_when_either_fails_and_both_stop_whatever_either_doe
 
 /// A writer without files, for work that writes nothing.
 fn idle_writer() -> csv::Writer {
-    let (sink, writer) = csv::start::<NoRow>("test rows", &[]).expect("started");
-    drop(sink);
+    let (rows, writer) = csv::start::<NoRow>("test rows", &[]).expect("started");
+    drop(rows);
     writer
 }
 
@@ -129,6 +129,10 @@ fn idle_writer() -> csv::Writer {
 struct NoRow;
 
 impl csv::Record for NoRow {
+    fn file(&self) -> usize {
+        0
+    }
+
     fn write(&self, _: &mut ::csv::Writer<std::fs::File>) -> Result<(), ::csv::Error> {
         Ok(())
     }
@@ -179,7 +183,7 @@ async fn threaded_work_that_panics_fails_at_once_with_its_threads_failure() {
 async fn work_whose_writer_went_away_reports_the_writers_own_error() {
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("rows.csv");
-    let (sink, writer) = csv::start::<Failing>(
+    let (rows, writer) = csv::start::<Failing>(
         "failing rows",
         &[Some(
             FileSpec::new::<FailingRecord>(path).expect("a record"),
@@ -188,9 +192,9 @@ async fn work_whose_writer_went_away_reports_the_writers_own_error() {
     .expect("started");
     let mut threaded = Threaded::spawn("writing", writer, move || async move {
         // The writer fails on the row and goes away; the next send finds it gone.
-        let first = sink.send(0, Failing).await;
+        let first = rows.send(Failing).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let gone = first.and(sink.send(0, Failing).await);
+        let gone = first.and(rows.send(Failing).await);
         gone.map_or_else(TrafficError::from, |()| {
             TrafficError::Thread(ThreadFailure::Runtime(io::Error::other("not gone")))
         })
@@ -212,6 +216,10 @@ struct FailingRecord {
 }
 
 impl csv::Record for Failing {
+    fn file(&self) -> usize {
+        0
+    }
+
     fn write(&self, _: &mut ::csv::Writer<std::fs::File>) -> Result<(), ::csv::Error> {
         Err(::csv::Error::from(io::Error::other("the disk is full")))
     }
@@ -261,7 +269,7 @@ fn joining<E>(threaded: &Threaded<E>) -> bool {
 /// Work whose rows' writer fails on the first row, and which then fails as it finds the writer
 /// gone, with its files in `dir`.
 fn writing_to_a_writer_that_goes(dir: &std::path::Path) -> Threaded<TrafficError> {
-    let (sink, writer) = csv::start::<Failing>(
+    let (rows, writer) = csv::start::<Failing>(
         "failing rows",
         &[Some(
             FileSpec::new::<FailingRecord>(dir.join("rows.csv")).expect("a record"),
@@ -272,7 +280,7 @@ fn writing_to_a_writer_that_goes(dir: &std::path::Path) -> Threaded<TrafficError
         // The writer goes once it failed on the first row; a send then fails at once, or once the
         // writer is gone if it waits for room.
         loop {
-            if let Err(gone) = sink.send(0, Failing).await {
+            if let Err(gone) = rows.send(Failing).await {
                 return TrafficError::from(gone);
             }
         }

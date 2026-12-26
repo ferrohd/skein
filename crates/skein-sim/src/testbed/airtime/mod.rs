@@ -55,7 +55,7 @@ use self::frame::{Category, DataFrame, Kind, NoDataHeader, ShortFrame};
 use self::keys::{InstalledKeys, KeyRing, Unopened};
 use self::phy::{BasicRates, UnknownBasicRate};
 use self::record::{MAX_RECORD, RecordError, Transmission};
-use self::rows::Rows;
+use self::rows::{Rows, write_seconds};
 use super::clock::ticks;
 use super::csv::{CsvError, WriterGone};
 use super::events::PlayError;
@@ -229,7 +229,7 @@ async fn watch<K: InstalledKeys>(
             () = &mut stop => break Instant::now(),
             now = ticks.tick() => {
                 let ready = seconds.ready(now.saturating_duration_since(clock.start));
-                rows.write(&ready).await?;
+                write_seconds(rows, &ready).await?;
                 problems.tick();
             }
             received = socket.recv(&mut buffer) => {
@@ -269,7 +269,7 @@ async fn watch<K: InstalledKeys>(
     }
     // The problems left are logged as `problems` goes.
     let rest = seconds.rest(stopped.saturating_duration_since(clock.start));
-    rows.write(&rest).await?;
+    write_seconds(rows, &rest).await?;
     Ok(())
 }
 

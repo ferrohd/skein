@@ -20,16 +20,15 @@ use std::fs::File;
 use std::path::Path;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use skein_common::identity::{MacAddress, NodeId};
 use skein_common::regulatory::Band;
 use skein_sim_model::records::{InterfaceSample, RouteSample, StationSample};
 
 use super::{Interface, Station, Width};
-use crate::testbed::batman::{Neighbour, Route, Throughput};
+use crate::testbed::batman::{Neighbour, Route};
 use crate::testbed::csv::{
-    self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Sink, Writer, WriterGone,
-    node,
+    self, CsvError, FileSpec, Fixed, ReadError, Record, RowProblem, RunTime, Writer, millis, node,
 };
 
 /// The files, in the run's `metrics/`.
@@ -87,44 +86,15 @@ pub(super) enum MetricRow {
     },
 }
 
-/// Mb/s from the bitrates' multiples of 100 kbit/s: one decimal.
-#[derive(Debug, Clone, Copy)]
-struct Hundreds(u32);
-
-impl Serialize for Hundreds {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&format_args!("{}.{}", self.0 / 10, self.0 % 10))
-    }
-}
-
-/// Mb/s from kbit/s: three decimals.
-#[derive(Debug, Clone, Copy)]
-struct Kilos(u32);
-
-impl Serialize for Kilos {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&format_args!("{}.{:03}", self.0 / 1000, self.0 % 1000))
-    }
-}
-
 /// A MAC as the files write it, and its node's ID if it is a node's (04 §9).
 fn address(mac: MacAddress) -> (String, Option<u8>) {
     (mac.to_string(), mac.decode().map(|(node, _)| node.get()))
 }
 
-fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
-
-const fn mbps(throughput: Throughput) -> Kilos {
-    Kilos(throughput.kbps())
-}
-
-/// A row of `originators.csv` as it is written (`S`: `&'static str`, `K`: [`Kilos`]) and read
-/// (`String`, `String`: the throughput is not read).
+/// A row of `originators.csv` as it is written (`S`: `&'static str`) and read (`String`).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OriginatorRecord<S, K> {
+struct OriginatorRecord<S> {
     t_s: RunTime,
     node: u8,
     originator: String,
@@ -132,29 +102,28 @@ struct OriginatorRecord<S, K> {
     next_hop: String,
     next_hop_node: Option<u8>,
     band: S,
-    throughput_mbps: K,
+    throughput_mbps: Fixed<3>,
     last_seen_ms: u64,
 }
 
-/// A row of `neighbours.csv` as it is written (`S`: `&'static str`, `K`: [`Kilos`]), and as its
-/// columns are taken from it (`String`, `String`): no run reads the file back.
+/// A row of `neighbours.csv` as it is written (`S`: `&'static str`), and as its columns are taken
+/// from it (`String`): no run reads the file back.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NeighbourRecord<S, K> {
+struct NeighbourRecord<S> {
     t_s: RunTime,
     node: u8,
     neighbour: String,
     neighbour_node: Option<u8>,
     band: S,
-    throughput_mbps: K,
+    throughput_mbps: Fixed<3>,
     last_seen_ms: u64,
 }
 
-/// A row of `stations.csv` as it is written (`S`: `&'static str`, `K`: [`Kilos`], `H`:
-/// [`Hundreds`]) and read (`String` each: the rates are not read).
+/// A row of `stations.csv` as it is written (`S`: `&'static str`) and read (`String`).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StationRecord<S, K, H> {
+struct StationRecord<S> {
     t_s: RunTime,
     node: u8,
     band: S,
@@ -163,9 +132,9 @@ struct StationRecord<S, K, H> {
     plink: Option<S>,
     signal_dbm: Option<i8>,
     signal_avg_dbm: Option<i8>,
-    expected_mbps: Option<K>,
-    tx_bitrate_mbps: Option<H>,
-    rx_bitrate_mbps: Option<H>,
+    expected_mbps: Option<Fixed<3>>,
+    tx_bitrate_mbps: Option<Fixed<1>>,
+    rx_bitrate_mbps: Option<Fixed<1>>,
     inactive_ms: Option<u64>,
     tx_packets: Option<u32>,
     tx_retries: Option<u32>,
@@ -185,9 +154,8 @@ struct InterfaceRecord<S> {
     center1_mhz: Option<u32>,
 }
 
-impl MetricRow {
-    /// The index of its file.
-    const fn file(&self) -> usize {
+impl Record for MetricRow {
+    fn file(&self) -> usize {
         match self {
             Self::Route { .. } => ORIGINATORS,
             Self::Neighbour { .. } => NEIGHBOURS,
@@ -195,35 +163,33 @@ impl MetricRow {
             Self::Interface { .. } => INTERFACES,
         }
     }
-}
 
-impl Record for MetricRow {
     fn write(&self, csv: &mut ::csv::Writer<File>) -> Result<(), ::csv::Error> {
         match *self {
             Self::Route { t, node, route } => {
                 let (originator, originator_node) = address(route.originator);
                 let (next_hop, next_hop_node) = address(route.next_hop);
-                csv.serialize(OriginatorRecord::<&str, Kilos> {
-                    t_s: RunTime(t),
+                csv.serialize(OriginatorRecord::<&str> {
+                    t_s: RunTime::of(t),
                     node: node.get(),
                     originator,
                     originator_node,
                     next_hop,
                     next_hop_node,
                     band: route.band.into(),
-                    throughput_mbps: mbps(route.throughput),
+                    throughput_mbps: Fixed::from(route.throughput.kbps()),
                     last_seen_ms: millis(route.last_seen),
                 })
             }
             Self::Neighbour { t, node, neighbour } => {
                 let (address, neighbour_node) = address(neighbour.address);
-                csv.serialize(NeighbourRecord::<&str, Kilos> {
-                    t_s: RunTime(t),
+                csv.serialize(NeighbourRecord::<&str> {
+                    t_s: RunTime::of(t),
                     node: node.get(),
                     neighbour: address,
                     neighbour_node,
                     band: neighbour.band.into(),
-                    throughput_mbps: mbps(neighbour.throughput),
+                    throughput_mbps: Fixed::from(neighbour.throughput.kbps()),
                     last_seen_ms: millis(neighbour.last_seen),
                 })
             }
@@ -234,8 +200,8 @@ impl Record for MetricRow {
                 station,
             } => {
                 let (address, station_node) = address(station.address);
-                csv.serialize(StationRecord::<&str, Kilos, Hundreds> {
-                    t_s: RunTime(t),
+                csv.serialize(StationRecord::<&str> {
+                    t_s: RunTime::of(t),
                     node: node.get(),
                     band: band.into(),
                     station: address,
@@ -243,9 +209,9 @@ impl Record for MetricRow {
                     plink: station.plink.map(Into::into),
                     signal_dbm: station.signal_dbm,
                     signal_avg_dbm: station.signal_avg_dbm,
-                    expected_mbps: station.expected_kbps.map(Kilos),
-                    tx_bitrate_mbps: station.tx_bitrate.map(Hundreds),
-                    rx_bitrate_mbps: station.rx_bitrate.map(Hundreds),
+                    expected_mbps: station.expected_kbps.map(Fixed::from),
+                    tx_bitrate_mbps: station.tx_bitrate.map(Fixed::from),
+                    rx_bitrate_mbps: station.rx_bitrate.map(Fixed::from),
                     inactive_ms: station.inactive.map(millis),
                     tx_packets: station.tx_packets,
                     tx_retries: station.tx_retries,
@@ -256,7 +222,7 @@ impl Record for MetricRow {
             Self::Interface { t, node, interface } => {
                 let channel = interface.channel();
                 csv.serialize(InterfaceRecord::<&str> {
-                    t_s: RunTime(t),
+                    t_s: RunTime::of(t),
                     node: node.get(),
                     band: interface.band().into(),
                     frequency_mhz: channel.map(|c| c.frequency_mhz),
@@ -269,39 +235,17 @@ impl Record for MetricRow {
 }
 
 /// The samplers' end of the channel to the metrics' writer.
-#[derive(Debug, Clone)]
-pub(super) struct Rows(Sink<MetricRow>);
-
-impl Rows {
-    /// A channel whose other end the caller reads: for the tests.
-    #[cfg(test)]
-    pub(super) fn channel() -> (Self, tokio::sync::mpsc::Receiver<csv::Message<MetricRow>>) {
-        let (sink, receiver) = Sink::channel();
-        (Self(sink), receiver)
-    }
-
-    /// Hands `row` to the writer, into its file.
-    pub(super) async fn send(&self, row: MetricRow) -> Result<(), WriterGone> {
-        self.0.send(row.file(), row).await
-    }
-
-    /// Asks the writer to write out what each file holds.
-    pub(super) async fn flush(&self) -> Result<(), WriterGone> {
-        self.0.flush().await
-    }
-}
+pub(super) type Rows = csv::Rows<MetricRow>;
 
 /// Makes the metrics' files in `dir` with their headers, and starts their writer.
 pub(super) fn start(dir: &Path) -> Result<(Rows, Writer), CsvError> {
     let files = [
-        FileSpec::new::<OriginatorRecord<String, String>>(dir.join(ORIGINATORS_FILE))?,
-        FileSpec::new::<NeighbourRecord<String, String>>(dir.join(NEIGHBOURS_FILE))?,
-        FileSpec::new::<StationRecord<String, String, String>>(dir.join(STATIONS_FILE))?,
+        FileSpec::new::<OriginatorRecord<String>>(dir.join(ORIGINATORS_FILE))?,
+        FileSpec::new::<NeighbourRecord<String>>(dir.join(NEIGHBOURS_FILE))?,
+        FileSpec::new::<StationRecord<String>>(dir.join(STATIONS_FILE))?,
         FileSpec::new::<InterfaceRecord<String>>(dir.join(INTERFACES_FILE))?,
-    ]
-    .map(Some);
-    let (sink, writer) = csv::start("metrics rows", &files)?;
-    Ok((Rows(sink), writer))
+    ];
+    csv::start("metrics rows", &files.map(Some))
 }
 
 /// Reads `originators.csv` in `dir`, the run's `metrics/`: each node's best route to each
@@ -313,13 +257,13 @@ pub(super) fn start(dir: &Path) -> Result<(Rows, Writer), CsvError> {
 pub(crate) fn read_routes(dir: &Path) -> Result<Vec<RouteSample>, ReadError> {
     csv::read(
         &dir.join(ORIGINATORS_FILE),
-        |record: OriginatorRecord<String, String>| {
+        |record: OriginatorRecord<String>| {
             let (Some(originator), Some(next_hop)) = (record.originator_node, record.next_hop_node)
             else {
                 return Ok(None);
             };
             Ok(Some(RouteSample {
-                t: record.t_s.0,
+                t: record.t_s.duration(),
                 node: node(record.node)?,
                 originator: node(originator)?,
                 next_hop: node(next_hop)?,
@@ -335,17 +279,14 @@ pub(crate) fn read_routes(dir: &Path) -> Result<Vec<RouteSample>, ReadError> {
 /// # Errors
 /// [`ReadError`] if it cannot be read, or is not what the metrics' writer writes.
 pub(crate) fn read_stations(dir: &Path) -> Result<Vec<StationSample>, ReadError> {
-    csv::read(
-        &dir.join(STATIONS_FILE),
-        |record: StationRecord<String, String, String>| {
-            Ok(Some(StationSample {
-                t: record.t_s.0,
-                node: node(record.node)?,
-                band: record.band.parse()?,
-                plink: record.plink.as_deref().map(str::parse).transpose()?,
-            }))
-        },
-    )
+    csv::read(&dir.join(STATIONS_FILE), |record: StationRecord<String>| {
+        Ok(Some(StationSample {
+            t: record.t_s.duration(),
+            node: node(record.node)?,
+            band: record.band.parse()?,
+            plink: record.plink.as_deref().map(str::parse).transpose()?,
+        }))
+    })
 }
 
 /// Reads `interfaces.csv` in `dir`, the run's `metrics/`: each node's mesh interfaces, as each
@@ -361,7 +302,7 @@ pub(crate) fn read_interfaces(dir: &Path) -> Result<Vec<InterfaceSample>, ReadEr
                 width.parse::<Width>()?;
             }
             Ok(Some(InterfaceSample {
-                t: record.t_s.0,
+                t: record.t_s.duration(),
                 node: node(record.node)?,
                 band: record.band.parse()?,
                 frequency_mhz: record.frequency_mhz,

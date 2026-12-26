@@ -4,9 +4,14 @@
 //! CSV files of a run's measurements (ADR-110, ADR-111): the flows', the metrics' and the events'.
 //! Each file is made with its header when its writer starts, and is never written over; its
 //! columns are the fields of its rows' record struct, in their order ([`columns`]). Rows reach
-//! the writer's thread over a bounded channel, so a slow disk slows the producers rather than
-//! filling memory; the producers ask for the files to be written out (each second, or after each
-//! row where rows are rare), so a run that fails keeps what it measured until then.
+//! the writer's thread over a bounded channel ([`Rows`]), each into the file its [`Record`] names,
+//! so a slow disk slows the producers rather than filling memory; the producers ask for the files
+//! to be written out (each second, or after each row where rows are rare), so a run that fails
+//! keeps what it measured until then.
+//!
+//! A value with decimals is a [`Fixed`], a whole number of its last decimal's unit, written and
+//! read back exactly: integers, as ADR-080's TX power arithmetic, not a decimal crate. A time from
+//! t = 0 is a [`RunTime`]; a duration in whole units is [`millis`] or [`micros`].
 //!
 //! [`read`] reads a file back, for the run's asserts (ADR-127): its header must be its columns, and
 //! each row is parsed into what it says once, where it is read.
@@ -14,6 +19,7 @@
 use std::any::type_name;
 use std::fmt;
 use std::fs::File;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::thread::JoinHandle;
@@ -29,56 +35,164 @@ use tokio::sync::mpsc;
 /// Rows on their way to the writer: a second of a flow of 4000 datagrams a second.
 const ROWS_IN_FLIGHT: usize = 4096;
 
-/// A time from the run's t = 0, as the files write it: seconds to the microsecond.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct RunTime(pub(super) Duration);
+/// A number with `DECIMALS` decimals, exact: a whole number of its last decimal's unit, so 2176
+/// with four decimals is 0.2176. Up to `u64::MAX` units.
+///
+/// One without decimals, or with more than a `u64` holds (19), does not build (`cargo check`,
+/// which builds nothing, lets it pass):
+///
+/// ```compile_fail,E0080
+/// use skein_sim::testbed::Fixed;
+/// let none = Fixed::<0>::from(1_u64);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use skein_sim::testbed::Fixed;
+/// let too_many = Fixed::<20>::from(1_u64);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fixed<const DECIMALS: usize>(u64);
 
-impl Serialize for RunTime {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&format_args!(
-            "{}.{:06}",
-            self.0.as_secs(),
-            self.0.subsec_micros()
-        ))
+impl<const DECIMALS: usize> Fixed<DECIMALS> {
+    /// Its units in one, 10 to the `DECIMALS`: never 0, so dividing by it cannot fail. Evaluated
+    /// for each `Fixed` made, it fails the build of one without decimals or with more than 19.
+    const ONE: NonZeroU64 = {
+        assert!(DECIMALS > 0, "a number without decimals is an integer");
+        let mut one: u64 = 1;
+        let mut left = DECIMALS;
+        while let Some(fewer) = left.checked_sub(1) {
+            let Some(more) = one.checked_mul(10) else {
+                panic!("more decimals than a u64 holds");
+            };
+            one = more;
+            left = fewer;
+        }
+        match NonZeroU64::new(one) {
+            Some(one) => one,
+            None => panic!("a power of 10 is never 0"),
+        }
+    };
+
+    /// The `f64` nearest it, the one its text parses to while it holds at most 2^53 units: an
+    /// `f64` holds those exactly, and the division by its one, exact too, rounds once.
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "no `From` makes an f64 of a u64; exact up to 2^53, as said"
+    )]
+    pub(super) fn to_f64(self) -> f64 {
+        self.0 as f64 / Self::ONE.get() as f64
     }
 }
 
-/// Digits in a written time's fraction: microseconds.
-const MICRO_DIGITS: usize = 6;
+impl<const DECIMALS: usize> From<u64> for Fixed<DECIMALS> {
+    /// `units` of its last decimal.
+    fn from(units: u64) -> Self {
+        // `DECIMALS` is checked for every `Fixed` made, not only for those written or read.
+        let _ = Self::ONE;
+        Self(units)
+    }
+}
 
-impl FromStr for RunTime {
-    type Err = RunTimeError;
+impl<const DECIMALS: usize> From<u32> for Fixed<DECIMALS> {
+    /// `units` of its last decimal.
+    fn from(units: u32) -> Self {
+        Self::from(u64::from(units))
+    }
+}
 
-    /// A time as the files write it, and only so: seconds, a point, six digits.
+impl<const DECIMALS: usize> fmt::Display for Fixed<DECIMALS> {
+    /// Its whole part, a point and its `DECIMALS` decimals, zero-padded: `0.0696`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}.{:0DECIMALS$}",
+            self.0 / Self::ONE,
+            self.0 % Self::ONE
+        )
+    }
+}
+
+impl<const DECIMALS: usize> FromStr for Fixed<DECIMALS> {
+    type Err = FixedError;
+
+    /// A number as it is written, and only so: digits, a point and `DECIMALS` digits, without a
+    /// sign, an exponent or spaces, up to `u64::MAX` units.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let invalid = || RunTimeError(text.to_owned());
-        let (secs, micros) = text.split_once('.').ok_or_else(invalid)?;
+        let invalid = || FixedError {
+            text: text.to_owned(),
+            decimals: DECIMALS,
+        };
+        let (whole, fraction) = text.split_once('.').ok_or_else(invalid)?;
         let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-        if !digits(secs) || !digits(micros) || micros.len() != MICRO_DIGITS {
+        if !digits(whole) || !digits(fraction) || fraction.len() != DECIMALS {
             return Err(invalid());
         }
-        let secs: u64 = secs.parse().map_err(|_digits| invalid())?;
-        let micros: u64 = micros.parse().map_err(|_digits| invalid())?;
-        Ok(Self(
-            Duration::from_secs(secs).saturating_add(Duration::from_micros(micros)),
-        ))
+        let whole: u64 = whole.parse().map_err(|_beyond| invalid())?;
+        let fraction: u64 = fraction.parse().map_err(|_beyond| invalid())?;
+        whole
+            .checked_mul(Self::ONE.get())
+            .and_then(|units| units.checked_add(fraction))
+            .map(Self::from)
+            .ok_or_else(invalid)
     }
 }
 
-impl<'de> Deserialize<'de> for RunTime {
+impl<const DECIMALS: usize> Serialize for Fixed<DECIMALS> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de, const DECIMALS: usize> Deserialize<'de> for Fixed<DECIMALS> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
         text.parse().map_err(serde::de::Error::custom)
     }
 }
 
-/// A time that is not seconds with six decimals.
+/// A text that is not a [`Fixed`] of its column's decimals, as the files write one.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("a time is seconds with six decimals: {0:?}")]
-pub struct RunTimeError(String);
+#[error(
+    "not a number with {decimals} decimal{}: {text:?}",
+    if *.decimals == 1 { "" } else { "s" }
+)]
+pub struct FixedError {
+    text: String,
+    decimals: usize,
+}
 
-/// A row a writer writes: it knows its columns.
+/// A time from the run's t = 0, as the files write it: seconds to the microsecond.
+pub(super) type RunTime = Fixed<6>;
+
+impl RunTime {
+    /// `time`, to the microsecond below it; beyond `u64::MAX` µs (584 942 years of 365 days) it
+    /// saturates, as [`micros`] does.
+    pub(super) fn of(time: Duration) -> Self {
+        Self::from(micros(time))
+    }
+
+    /// The time it is.
+    pub(super) const fn duration(self) -> Duration {
+        Duration::from_micros(self.0)
+    }
+}
+
+/// `duration` in whole milliseconds, those below it; `u64::MAX` beyond.
+pub(super) fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// `duration` in whole microseconds, those below it; `u64::MAX` beyond.
+pub(super) fn micros(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// A row a writer writes: it knows its file and its columns.
 pub(super) trait Record: Send + 'static {
+    /// The index of its file among its writer's, the `files` it [`start`]ed with.
+    fn file(&self) -> usize;
+
     /// Writes the row into `csv`.
     fn write(&self, csv: &mut csv::Writer<File>) -> Result<(), csv::Error>;
 }
@@ -186,19 +300,19 @@ impl FileSpec {
 /// What producers send a writer.
 #[derive(Debug)]
 pub(super) enum Message<R> {
-    /// A row of the file at this index.
-    Row(usize, R),
+    /// A row, of the file it names.
+    Row(R),
     /// Write out what each file holds.
     Flush,
 }
 
-/// The producers' end of the channel to a writer.
+/// The producers' end of the channel to a writer: the rows of its files.
 #[derive(Debug)]
-pub(super) struct Sink<R> {
+pub(super) struct Rows<R> {
     sender: mpsc::Sender<Message<R>>,
 }
 
-impl<R> Clone for Sink<R> {
+impl<R> Clone for Rows<R> {
     fn clone(&self) -> Self {
         Self {
             sender: self.sender.clone(),
@@ -211,7 +325,7 @@ impl<R> Clone for Sink<R> {
 #[error("a measurements' writer stopped")]
 pub(super) struct WriterGone;
 
-impl<R> Sink<R> {
+impl<R> Rows<R> {
     /// The producers' end of a channel whose other end the caller reads, as the writer would: for
     /// the tests, which read it on their paused clock.
     #[cfg(test)]
@@ -220,14 +334,14 @@ impl<R> Sink<R> {
         (Self { sender }, receiver)
     }
 
-    /// Hands `row` of the file at `file` to the writer, waiting while the channel is full.
+    /// Hands `row` to the writer, into its file, waiting while the channel is full.
     #[expect(
         clippy::map_err_ignore,
         reason = "the error holds only the unsent row; the writer's thread says why it went"
     )]
-    pub(super) async fn send(&self, file: usize, row: R) -> Result<(), WriterGone> {
+    pub(super) async fn send(&self, row: R) -> Result<(), WriterGone> {
         self.sender
-            .send(Message::Row(file, row))
+            .send(Message::Row(row))
             .await
             .map_err(|_| WriterGone)
     }
@@ -245,7 +359,7 @@ impl<R> Sink<R> {
     }
 }
 
-/// A writer's thread: it ends once every [`Sink`] is dropped, having written every row.
+/// A writer's thread: it ends once every [`Rows`] is dropped, having written every row.
 #[derive(Debug)]
 pub(super) struct Writer {
     thread: JoinHandle<Result<(), CsvError>>,
@@ -261,42 +375,46 @@ impl Writer {
 }
 
 /// Makes each of `files` with its header (`None`: a producer without a file), and starts a writer's
-/// thread named `name`; a row for the file at index i goes into `files[i]`.
+/// thread named `name`; a row whose [`Record::file`] is i goes into `files[i]`.
 pub(super) fn start<R: Record>(
     name: &str,
     files: &[Option<FileSpec>],
-) -> Result<(Sink<R>, Writer), CsvError> {
+) -> Result<(Rows<R>, Writer), CsvError> {
     let mut open = Vec::with_capacity(files.len());
     for spec in files {
-        let Some(spec) = spec else {
-            open.push(None);
-            continue;
-        };
-        let file = File::create_new(&spec.path).map_err(|source| CsvError::Io {
-            path: spec.path.clone(),
-            source,
-        })?;
-        let mut csv = csv::WriterBuilder::new()
-            .has_headers(false)
-            .from_writer(file);
-        csv.write_record(spec.columns)
-            .map_err(|source| CsvError::Csv {
-                path: spec.path.clone(),
-                source,
-            })?;
-        // A run killed before its first rows still leaves files that say what they hold.
-        csv.flush().map_err(|source| CsvError::Io {
-            path: spec.path.clone(),
-            source,
-        })?;
-        open.push(Some((spec.path.clone(), csv)));
+        open.push(match spec {
+            Some(spec) => Some((spec.path.clone(), create(spec)?)),
+            None => None,
+        });
     }
     let (sender, receiver) = mpsc::channel(ROWS_IN_FLIGHT);
     let thread = std::thread::Builder::new()
         .name(name.to_owned())
         .spawn(move || write(receiver, open))
         .map_err(CsvError::Thread)?;
-    Ok((Sink { sender }, Writer { thread }))
+    Ok((Rows { sender }, Writer { thread }))
+}
+
+/// Makes the file of `spec` with its header, written out: a run killed before its first rows
+/// still leaves files that say what they hold.
+fn create(spec: &FileSpec) -> Result<csv::Writer<File>, CsvError> {
+    let file = File::create_new(&spec.path).map_err(|source| CsvError::Io {
+        path: spec.path.clone(),
+        source,
+    })?;
+    let mut csv = csv::WriterBuilder::new()
+        .has_headers(false)
+        .from_writer(file);
+    csv.write_record(spec.columns)
+        .map_err(|source| CsvError::Csv {
+            path: spec.path.clone(),
+            source,
+        })?;
+    csv.flush().map_err(|source| CsvError::Io {
+        path: spec.path.clone(),
+        source,
+    })?;
+    Ok(csv)
 }
 
 /// An open file.
@@ -310,8 +428,15 @@ fn write<R: Record>(
 ) -> Result<(), CsvError> {
     while let Some(message) = receiver.blocking_recv() {
         match message {
-            Message::Row(file, row) => {
-                // Rows come only for files that exist.
+            Message::Row(row) => {
+                let file = row.file();
+                // A producer without a file (`None`) sends no rows, and one that does loses them;
+                // a file past the slots is a bug in the row's `Record`, which the tests catch.
+                debug_assert!(
+                    file < files.len(),
+                    "a row of file {file}, which the writer has not: its files are 0..{}",
+                    files.len()
+                );
                 let Some(Some((path, csv))) = files.get_mut(file) else {
                     continue;
                 };

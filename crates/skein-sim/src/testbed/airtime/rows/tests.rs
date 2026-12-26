@@ -50,8 +50,10 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
             ),
         ]),
     };
-    rows.write(&[(12, second)]).await.expect("written");
-    rows.write(&[]).await.expect("nothing to write");
+    write_seconds(&rows, &[(12, second)])
+        .await
+        .expect("written");
+    write_seconds(&rows, &[]).await.expect("nothing to write");
     drop(rows);
     writer.join().expect("joined");
     let read = |name: &str| fs::read_to_string(dir.path().join(name)).expect("a file");
@@ -142,7 +144,7 @@ fn an_airtime_file_that_is_not_what_the_airtime_writes_is_refused() {
 
 #[test]
 fn a_channel_file_that_is_not_what_the_airtime_writes_is_refused() {
-    let header = header::<ChannelRecord<String, ReadPercent>>();
+    let header = header::<ChannelRecord<String>>();
     let dir = tempfile::tempdir().expect("a directory");
     for (case, row, refusal) in [
         (
@@ -179,7 +181,7 @@ fn a_channel_file_that_is_not_what_the_airtime_writes_is_refused() {
 #[test]
 fn a_busy_share_is_exact_to_the_microsecond() {
     for (micros, text) in [
-        (0, "0.0000"),
+        (0_u64, "0.0000"),
         (1, "0.0001"),
         (999_999, "99.9999"),
         (1_000_000, "100.0000"),
@@ -188,7 +190,7 @@ fn a_busy_share_is_exact_to_the_microsecond() {
         let mut csv = ::csv::WriterBuilder::new()
             .has_headers(false)
             .from_writer(Vec::new());
-        csv.serialize([Percent(micros)]).expect("written");
+        csv.serialize([Fixed::<4>::from(micros)]).expect("written");
         let written = String::from_utf8(csv.into_inner().expect("flushed")).expect("text");
         assert_eq!(written.trim_end(), text, "{micros} µs");
     }

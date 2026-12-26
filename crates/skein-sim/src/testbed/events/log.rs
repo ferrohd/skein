@@ -33,8 +33,8 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use crate::testbed::csv::{
-    self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Sink, Writer, WriterGone,
-    node,
+    self, CsvError, FileSpec, ReadError, Record, RowProblem, Rows, RunTime, Writer, WriterGone,
+    millis, node,
 };
 
 /// What a row is besides an event done. The text form is the `note` column's.
@@ -156,10 +156,6 @@ const fn targets(action: Action) -> (Option<NodeId>, Option<NodeId>, Option<Band
     }
 }
 
-fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
-
 /// A row as it is written (`S`: `&'static str`) and read (`String`).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -177,10 +173,17 @@ struct EventRecord<S> {
     note: Option<S>,
 }
 
+/// `events.csv`, the log's one file.
+const EVENTS: usize = 0;
+
 impl Record for EventRow {
+    fn file(&self) -> usize {
+        EVENTS
+    }
+
     fn write(&self, csv: &mut ::csv::Writer<File>) -> Result<(), ::csv::Error> {
         let mut record = EventRecord::<&str> {
-            t_s: RunTime(self.at),
+            t_s: RunTime::of(self.at),
             kind: self.kind.into(),
             node: self.node.map(NodeId::get),
             peer: self.peer.map(NodeId::get),
@@ -202,8 +205,8 @@ impl Record for EventRow {
             Detail::Placeholder => record.note = Some(Note::Placeholder.into()),
             Detail::Power { took, off, on } => {
                 record.took_ms = Some(millis(took));
-                record.off_s = off.map(RunTime);
-                record.on_s = on.map(RunTime);
+                record.off_s = off.map(RunTime::of);
+                record.on_s = on.map(RunTime::of);
             }
         }
         csv.serialize(record)
@@ -236,7 +239,7 @@ pub(crate) fn read(path: &Path) -> Result<Vec<PlayedEvent>, ReadError> {
             Some(Note::Placeholder) | None => Some(PlayedEvent {
                 at: record
                     .t_s
-                    .0
+                    .duration()
                     .saturating_add(Duration::from_millis(record.late_ms)),
                 kind,
                 on,
@@ -267,7 +270,7 @@ const fn on_link(kind: EventKind) -> bool {
 /// The run's `events.csv`, open, and its writer's thread.
 #[derive(Debug)]
 pub(crate) struct EventLog {
-    sink: Sink<EventRow>,
+    rows: Rows<EventRow>,
     writer: Option<Writer>,
 }
 
@@ -278,9 +281,9 @@ impl EventLog {
     /// [`EventLogError::Rows`] if the file cannot be made or its thread cannot start.
     pub(crate) fn start(path: &Path) -> Result<Self, EventLogError> {
         let spec = FileSpec::new::<EventRecord<String>>(path.to_owned())?;
-        let (sink, writer) = csv::start("event rows", &[Some(spec)])?;
+        let (rows, writer) = csv::start("event rows", &[Some(spec)])?;
         Ok(Self {
-            sink,
+            rows,
             writer: Some(writer),
         })
     }
@@ -289,15 +292,15 @@ impl EventLog {
     #[cfg(test)]
     pub(in crate::testbed) fn channel()
     -> (Self, tokio::sync::mpsc::Receiver<csv::Message<EventRow>>) {
-        let (sink, receiver) = Sink::channel();
-        let log = Self { sink, writer: None };
+        let (rows, receiver) = Rows::channel();
+        let log = Self { rows, writer: None };
         (log, receiver)
     }
 
     /// Writes `row`, at once.
     pub(super) async fn record(&mut self, row: EventRow) -> Result<(), EventLogError> {
-        let sent = match self.sink.send(0, row).await {
-            Ok(()) => self.sink.flush().await,
+        let sent = match self.rows.send(row).await {
+            Ok(()) => self.rows.flush().await,
             Err(gone) => Err(gone),
         };
         if let Err(WriterGone) = sent {
@@ -313,9 +316,9 @@ impl EventLog {
     /// # Errors
     /// [`EventLogError`] if the rows could not all be written.
     pub(crate) async fn close(self) -> Result<(), EventLogError> {
-        let Self { sink, writer } = self;
-        // The writer ends once its sink is gone.
-        drop(sink);
+        let Self { rows, writer } = self;
+        // The writer ends once its `Rows` is gone.
+        drop(rows);
         join(writer).await
     }
 }
