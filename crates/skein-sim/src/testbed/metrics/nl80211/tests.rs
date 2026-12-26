@@ -11,6 +11,7 @@ use strum::VariantArray as _;
 use wl_nl80211::Nl80211Command;
 
 use super::*;
+use crate::testbed::fakes;
 use crate::testbed::genl::{changed, recorded, recorded_bytes, reply_of};
 
 fn reply(attributes: Vec<Nl80211Attr>) -> Nl80211Message {
@@ -48,14 +49,75 @@ fn only_interfaces_named_for_a_band_count_with_their_channels() {
                 Band::Mesh5,
                 5,
                 Some(Channel {
-                    frequency_mhz: 5660,
+                    frequency: Khz::from_mhz(5660),
                     width: Some(Width::Mhz40),
-                    center1_mhz: Some(5670),
+                    center1: Some(Khz::from_mhz(5670)),
                 })
             ),
             Interface::new(Band::Mesh24, 4, None),
         ]
     );
+}
+
+/// The interfaces of a `mesh5` reply at index 5 on `frequency` with its centre on `center1`, MHz,
+/// and what reading them logs.
+fn on(frequency: u32, center1: u32) -> (Vec<Interface>, String) {
+    let replies = [reply(vec![
+        Nl80211Attr::IfIndex(5),
+        Nl80211Attr::IfName("mesh5".to_owned()),
+        Nl80211Attr::WiphyFreq(frequency),
+        Nl80211Attr::CenterFreq1(center1),
+    ])];
+    let mut read = Vec::new();
+    let log = fakes::logged(|| read = interfaces(&replies));
+    (read, log)
+}
+
+/// The interface [`on`] reads, at index 5 on `mesh5`: on `frequency`, with its centre on
+/// `center1` if any.
+fn mesh5_on(frequency: Khz, center1: Option<Khz>) -> Interface {
+    Interface::new(
+        Band::Mesh5,
+        5,
+        Some(Channel {
+            frequency,
+            width: None,
+            center1,
+        }),
+    )
+}
+
+#[test]
+fn a_frequency_up_to_what_a_u32_of_khz_holds_is_read_quietly() {
+    // u32::MAX kHz is 4_294_967.295 MHz.
+    let highest = Khz::from_mhz(4_294_967);
+    assert_eq!(
+        on(4_294_967, 4_294_967),
+        (vec![mesh5_on(highest, Some(highest))], String::new())
+    );
+}
+
+#[test]
+fn a_centre_a_u32_of_khz_does_not_hold_is_left_out_as_an_unknown_width_is() {
+    assert_eq!(
+        on(5660, 4_294_968),
+        (vec![mesh5_on(Khz::from_mhz(5660), None)], String::new())
+    );
+}
+
+#[test]
+fn an_interface_on_a_frequency_a_u32_of_khz_does_not_hold_is_left_out_and_logged() {
+    for (frequency, center1) in [(4_294_968, 5670), (u32::MAX, u32::MAX)] {
+        let (read, log) = on(frequency, center1);
+        assert_eq!(read, [], "{frequency} MHz");
+        assert!(
+            log.contains(&format!(
+                "an interface on a frequency beyond u32 kHz is left out \
+                 interface=mesh5 index=5 mhz={frequency}"
+            )),
+            "{frequency} MHz: {log}"
+        );
+    }
 }
 
 /// The width of a `mesh24` on 2412 MHz whose reply holds `width`, if any.
@@ -170,12 +232,12 @@ fn the_kernels_station_dump_gives_the_peer_and_what_the_kernel_measured() {
         [Station {
             address: "02:73:00:04:00:24".parse().expect("a MAC"),
             plink: Some(Plink::Established),
-            signal_dbm: Some(-68),
-            signal_avg_dbm: Some(-68),
-            expected_kbps: Some(44_812),
+            signal: Some(Signal::from_dbm(-68)),
+            signal_avg: Some(Signal::from_dbm(-68)),
+            expected_throughput: Some(Throughput::from_kbps(44_812)),
             // 120.0 Mb/s (MCS 5, 40 MHz, short GI) and 36.0 Mb/s.
-            tx_bitrate: Some(1200),
-            rx_bitrate: Some(360),
+            tx_bitrate: Some(Bitrate::from_100kbps(1200)),
+            rx_bitrate: Some(Bitrate::from_100kbps(360)),
             inactive: Some(Duration::from_millis(91)),
             tx_packets: Some(510),
             tx_retries: Some(1087),
@@ -222,9 +284,9 @@ fn a_station_the_kernel_has_measured_nothing_of_yet_has_its_address_alone() {
         [Station {
             address: MacAddress::new(ADDRESS),
             plink: None,
-            signal_dbm: None,
-            signal_avg_dbm: None,
-            expected_kbps: None,
+            signal: None,
+            signal_avg: None,
+            expected_throughput: None,
             tx_bitrate: None,
             rx_bitrate: None,
             inactive: None,
@@ -257,11 +319,11 @@ fn each_station_attribute_goes_to_its_own_field() {
         [Station {
             address: MacAddress::new(ADDRESS),
             plink: Some(Plink::OpenReceived),
-            signal_dbm: Some(-50),
-            signal_avg_dbm: Some(-51),
-            expected_kbps: Some(18),
-            tx_bitrate: Some(12),
-            rx_bitrate: Some(17),
+            signal: Some(Signal::from_dbm(-50)),
+            signal_avg: Some(Signal::from_dbm(-51)),
+            expected_throughput: Some(Throughput::from_kbps(18)),
+            tx_bitrate: Some(Bitrate::from_100kbps(12)),
+            rx_bitrate: Some(Bitrate::from_100kbps(17)),
             inactive: Some(Duration::from_millis(11)),
             tx_packets: Some(14),
             tx_retries: Some(15),

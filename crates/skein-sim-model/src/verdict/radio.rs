@@ -36,6 +36,8 @@ use crate::scenario::{EventKind, Interfaces, OfCategory};
 
 /// µs in a percent of a second.
 const MICROS_PER_PERCENT: f64 = 10_000.0;
+/// kHz in a MHz, `channel_mhz`'s unit: the quotient is exact for a whole MHz, as nl80211 gives.
+const KHZ_PER_MHZ: f64 = 1000.0;
 
 /// The interface dumps `of` takes in `window`, each with its node's next dump of that interface.
 fn dumps(
@@ -110,7 +112,7 @@ pub(super) fn on_channel(
 ) -> Samples {
     Samples::Rate(
         dumps(interfaces, of, window)
-            .map(|(dump, _)| (dump.t, dump.frequency_mhz.is_some()))
+            .map(|(dump, _)| (dump.t, dump.frequency.is_some()))
             .collect(),
     )
 }
@@ -127,7 +129,10 @@ pub(super) fn channel_mhz(
         band: Some(band),
     };
     dumps(interfaces, of, window)
-        .filter_map(|(dump, _)| dump.frequency_mhz.map(|mhz| (dump.t, f64::from(mhz))))
+        .filter_map(|(dump, _)| {
+            dump.frequency
+                .map(|khz| (dump.t, f64::from(khz.as_khz()) / KHZ_PER_MHZ))
+        })
         .collect()
 }
 
@@ -168,14 +173,14 @@ pub(super) fn channel_move(
             .iter()
             .rev()
             .find(|sample| sample.t <= at)
-            .and_then(|sample| sample.frequency_mhz)
+            .and_then(|sample| sample.frequency)
         else {
             continue;
         };
         let off = samples
             .iter()
             .filter(|sample| at < sample.t && sample.t < horizon)
-            .find(|sample| sample.frequency_mhz != Some(channel));
+            .find(|sample| sample.frequency != Some(channel));
         let value = off.map_or(f64::INFINITY, |sample| {
             sample.t.saturating_sub(at).as_secs_f64()
         });

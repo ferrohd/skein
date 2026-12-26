@@ -24,6 +24,7 @@ use skein_common::regulatory::Band;
 use thiserror::Error;
 
 use super::genl::{Family, Message, Reader, ReplyError, u32_attr};
+use super::rate::Throughput;
 
 /// batman-adv's generic netlink family and its version (`batadv_netlink_family`).
 const BATADV_FAMILY: &str = "batadv";
@@ -58,25 +59,6 @@ pub(super) struct Batadv;
 impl Family for Batadv {
     const NAME: &'static str = BATADV_FAMILY;
     const VERSION: u8 = BATADV_VERSION;
-}
-
-/// A throughput as batman estimates it, in kbit/s.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Throughput(u32);
-
-impl Throughput {
-    /// From batman's value, in kbit/s.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn from_kbps(kbps: u32) -> Self {
-        Self(kbps)
-    }
-
-    /// In kbit/s.
-    #[must_use]
-    pub(crate) const fn kbps(self) -> u32 {
-        self.0
-    }
 }
 
 /// The best route to an originator: through which neighbour, out of which band's interface.
@@ -214,7 +196,7 @@ fn last_seen(entry: &Reader<'_>) -> Result<Duration, BatmanError> {
 }
 
 fn throughput(entry: &Reader<'_>) -> Result<Throughput, BatmanError> {
-    Ok(Throughput(
+    Ok(Throughput::from_kbps(
         entry.required(BATADV_ATTR_THROUGHPUT, Reader::u32)?,
     ))
 }

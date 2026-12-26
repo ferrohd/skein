@@ -18,11 +18,13 @@
 
 use std::time::Duration;
 
-use skein_common::regulatory::Band;
+use skein_common::regulatory::{Band, Khz};
+use tracing::warn;
 use wl_nl80211::{Nl80211Attr, Nl80211ChannelWidth, Nl80211Message};
 
-use super::{Channel, Interface, Plink, Station, Width};
+use super::{Channel, Interface, Plink, Signal, Station, Width};
 use crate::testbed::genl::{Message, Nl80211, Reader, ReplyError, u32_attr};
+use crate::testbed::rate::{Bitrate, Throughput};
 
 /// The mesh interfaces of an interface dump's `replies`, in their order.
 pub(super) fn interfaces<'m>(
@@ -31,7 +33,16 @@ pub(super) fn interfaces<'m>(
     replies.into_iter().filter_map(interface).collect()
 }
 
-/// The interface of `reply`, if its name is a band's and it has an index.
+/// The interface of `reply`, if its name is a band's and it has an index, on its channel if it has
+/// one.
+///
+/// nl80211 gives the channel's frequency and its centre in MHz (`NL80211_ATTR_WIPHY_FREQ`,
+/// `NL80211_ATTR_CENTER_FREQ1`), and cfg80211 computes each in kHz in a u32
+/// (`ieee80211_channel_to_khz`, `ieee80211_chandef_to_khz`, `include/net/cfg80211.h`): one that
+/// no [`Khz`] holds, above 4 294 967 MHz, would overflow the kernel's own arithmetic. Such a centre
+/// is left out as a width this code does not know is, its column empty (ADR-111 item 6). Such a
+/// frequency leaves out the interface, and with it its stations, and is logged: without it, the
+/// interface's row would say it is on no channel.
 fn interface(reply: &Nl80211Message) -> Option<Interface> {
     let mut band = None;
     let mut index = None;
@@ -48,15 +59,30 @@ fn interface(reply: &Nl80211Message) -> Option<Interface> {
         } else if let Nl80211Attr::ChannelWidth(w) = attribute {
             width = self::width(*w);
         } else if let Nl80211Attr::CenterFreq1(mhz) = attribute {
-            center1 = Some(*mhz);
+            center1 = Khz::checked_from_mhz(*mhz);
         }
     }
-    let channel = frequency.map(|frequency_mhz| Channel {
-        frequency_mhz,
-        width,
-        center1_mhz: center1,
-    });
-    Some(Interface::new(band?, index?, channel))
+    let (band, index) = (band?, index?);
+    let channel = match frequency {
+        Some(mhz) => {
+            let Some(frequency) = Khz::checked_from_mhz(mhz) else {
+                warn!(
+                    interface = %band,
+                    index,
+                    mhz,
+                    "an interface on a frequency beyond u32 kHz is left out"
+                );
+                return None;
+            };
+            Some(Channel {
+                frequency,
+                width,
+                center1,
+            })
+        }
+        None => None,
+    };
+    Some(Interface::new(band, index, channel))
 }
 
 /// nl80211's width; `None` for one this code does not know, such as one a later kernel adds. That
@@ -161,9 +187,11 @@ fn station(reply: &Message<Nl80211>) -> Result<Station, ReplyError> {
     Ok(Station {
         address: entry.required(NL80211_ATTR_MAC, Reader::address)?,
         plink,
-        signal_dbm: info.i8(NL80211_STA_INFO_SIGNAL)?,
-        signal_avg_dbm: info.i8(NL80211_STA_INFO_SIGNAL_AVG)?,
-        expected_kbps: info.u32(NL80211_STA_INFO_EXPECTED_THROUGHPUT)?,
+        signal: info.i8(NL80211_STA_INFO_SIGNAL)?.map(Signal::from_dbm),
+        signal_avg: info.i8(NL80211_STA_INFO_SIGNAL_AVG)?.map(Signal::from_dbm),
+        expected_throughput: info
+            .u32(NL80211_STA_INFO_EXPECTED_THROUGHPUT)?
+            .map(Throughput::from_kbps),
         tx_bitrate: bitrate(&info, NL80211_STA_INFO_TX_BITRATE)?,
         rx_bitrate: bitrate(&info, NL80211_STA_INFO_RX_BITRATE)?,
         inactive: info
@@ -190,11 +218,13 @@ const fn plink(state: u8) -> Option<Plink> {
     }
 }
 
-/// The rate in the nested attribute `kind`, in multiples of 100 kbit/s. The kernel puts the 32-bit
-/// rate whenever it knows the rate, the 16-bit one only with it (`nl80211_put_sta_rate`).
-fn bitrate(info: &Reader<'_>, kind: u16) -> Result<Option<u32>, ReplyError> {
+/// The rate in the nested attribute `kind`. The kernel puts the 32-bit rate whenever it knows the
+/// rate, the 16-bit one only with it (`nl80211_put_sta_rate`).
+fn bitrate(info: &Reader<'_>, kind: u16) -> Result<Option<Bitrate>, ReplyError> {
     match info.nested(kind)? {
-        Some(rate) => rate.u32(NL80211_RATE_INFO_BITRATE32),
+        Some(rate) => Ok(rate
+            .u32(NL80211_RATE_INFO_BITRATE32)?
+            .map(Bitrate::from_100kbps)),
         None => Ok(None),
     }
 }

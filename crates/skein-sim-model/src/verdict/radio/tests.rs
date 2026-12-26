@@ -4,6 +4,7 @@
 //! Tests of the link, channel and airtime-category metrics on hand-made rows, worked out by hand.
 
 use skein_common::regulatory::Band::{Mesh5, Mesh24};
+use skein_common::regulatory::Khz;
 use skein_common::testing::{node_id, secs};
 
 use super::*;
@@ -17,7 +18,7 @@ fn interface(t: f64, node: u8, band: Band, mhz: Option<u32>) -> InterfaceSample 
         t: secs(t),
         node: node_id(node),
         band,
-        frequency_mhz: mhz,
+        frequency: mhz.map(Khz::from_mhz),
     }
 }
 
@@ -151,6 +152,18 @@ fn an_interface_is_on_a_channel_at_each_dump_that_gives_one() {
     assert_eq!(
         channel_mhz(&interfaces, Some(node_id(4)), Mesh24, window(0.0, 60.0)),
         [2412.0]
+    );
+}
+
+#[test]
+fn a_channel_off_a_whole_mhz_is_its_mhz_to_the_khz() {
+    let off_the_mhz = InterfaceSample {
+        frequency: Some(Khz::from_khz(2_412_500)),
+        ..interface(1.0, 1, Mesh24, None)
+    };
+    assert_eq!(
+        channel_mhz(&[off_the_mhz], None, Mesh24, window(0.0, 60.0)),
+        [2412.5]
     );
 }
 
