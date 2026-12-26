@@ -54,5 +54,12 @@
       # Offered to the fork once merged here.
       upstream = null;
     }
+    {
+      file = "0009-Queue-a-station-s-frames-per-destination.patch";
+      issue = 455;
+      purpose = "a queue per destination: a dead neighbour's frames don't hold the others (08 §2.3, ADR-159)";
+      # Offered to the fork once merged here.
+      upstream = null;
+    }
   ];
 }

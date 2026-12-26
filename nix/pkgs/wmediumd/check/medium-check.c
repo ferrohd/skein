@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Unit test of Skein's wmediumd medium (patch 0008, #408), linked with the patched medium.o,
+ * Unit test of Skein's wmediumd medium (patches 0008 and 0009, #408), linked with the patched medium.o,
  * rates.o and per.o, on hand-made stations and frames with a clock of its own and a link that is cut or not:
  * - a try takes the medium for its DIFS and TXTIME, a failed one for its ACK timeout too, and a
  *   frame's retries at one rate wait half the contention window, doubling, as wmediumd charged
@@ -12,7 +12,11 @@
  * - of the tries waiting for the medium, the one ready first goes first, then the higher access
  *   category, then the frame queued first; another medium is not waited for;
  * - a frame to a group, or without an ACK, goes out once; a frame without a rate ends without the
- *   air; one draw per frame with a fixed error probability.
+ *   air; one draw per frame with a fixed error probability;
+ * - a station keeps a queue per destination: a dead destination's frame doesn't hold the station's
+ *   frames to others, which go out in its backoff, and a destination's frames keep their order; group
+ *   frames have a queue of their own, and so does each receiver of no configuration; a queue goes
+ *   once it holds no frame; at once, the frame queued first.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -154,7 +158,8 @@ static void reset(void)
 	ops.draw_once = false;
 }
 
-/* A frame from station a to b (-1: a group), at rates[i] tried counts[i] times. */
+/* A frame from station a to b (-1: a group), at rates[i] tried counts[i] times. Station b's address is
+ * the locally administered unicast 02:00:00:00:00:b, a group's the broadcast address. */
 static struct frame *frame(int a, int b, int n, const int *rates, const int *counts)
 {
 	struct frame *f = calloc(1, sizeof(*f) + LEN);
@@ -165,7 +170,13 @@ static struct frame *frame(int a, int b, int n, const int *rates, const int *cou
 	f->freq = MHZ;
 	f->sender = &sta[a];
 	f->receiver = b < 0 ? NULL : &sta[b];
-	memset(hdr->addr1, b < 0 ? 0xff : b, ETH_ALEN);
+	if (b < 0) {
+		memset(hdr->addr1, 0xff, ETH_ALEN);
+	} else {
+		memset(hdr->addr1, 0, ETH_ALEN);
+		hdr->addr1[0] = 0x02;
+		hdr->addr1[5] = (u8)b;
+	}
 	f->tx_rates_count = IEEE80211_TX_MAX_RATES;
 	for (i = 0; i < IEEE80211_TX_MAX_RATES; i++) {
 		f->tx_rates[i].idx = i < n ? rates[i] : -1;
@@ -174,11 +185,23 @@ static struct frame *frame(int a, int b, int n, const int *rates, const int *cou
 	return f;
 }
 
+/* Queues f in ac at the test's time; to a group if its receiver address is one, as wmediumd queues it. */
 static void queue(struct frame *f, int ac, bool noack)
 {
 	struct timespec now = at(now_us);
+	const struct ieee80211_hdr *hdr = (const void *)f->data;
 
-	medium_queue(&medium, f->sender, f, ac, noack, f->receiver == NULL, &now);
+	medium_queue(&medium, f->sender, f, ac, noack, hdr->addr1[0] & 1, &now);
+}
+
+/* f, to a receiver of no configuration at address 02:00:00:00:00:last. */
+static struct frame *to_unknown(struct frame *f, u8 last)
+{
+	struct ieee80211_hdr *hdr = (void *)f->data;
+
+	f->receiver = NULL;
+	hdr->addr1[5] = last;
+	return f;
 }
 
 static int txtime(int idx)
@@ -473,6 +496,107 @@ static void the_medium_says_when_it_is_next_due(void)
 	check("ended", ended_index(f), 0);
 }
 
+static void a_dead_destination_does_not_hold_the_senders_others(void)
+{
+	static const int rates[] = { FAST }, three[] = { 3 }, once[] = { 1 };
+	struct frame *dead, *live;
+	int fail = DIFS + txtime(FAST) + ack_timeout();
+	int ok = DIFS + txtime(FAST);
+
+	reset();
+	cut_until[0][1] = 1000000;
+	dead = frame(0, 1, 1, rates, three);
+	live = frame(0, 2, 1, rates, once);
+	queue(dead, IEEE80211_AC_BE, false);
+	queue(live, IEEE80211_AC_BE, false);
+	run_until(100000);
+	check("destinations: the live one's frame goes out in the dead one's first backoff", end_of(live),
+	      fail + ok);
+	/* the dead one's second try was ready at fail + 67 us, but the medium was busy until fail + ok */
+	check("destinations: the dead one's frame ends after its retries", end_of(dead),
+	      fail + ok + fail + (31 * SLOT) / 2 + fail);
+	check("destinations: what the dead one's frame is charged is its own", dead->duration,
+	      3 * fail + (15 * SLOT) / 2 + (31 * SLOT) / 2);
+	check("destinations: no queue left once their frames ended",
+	      list_empty(&sta[0].queues[IEEE80211_AC_BE].dqueues), 1);
+}
+
+static void a_destinations_frames_keep_their_order(void)
+{
+	static const int rates[] = { FAST }, three[] = { 3 }, once[] = { 1 };
+	struct frame *first, *other, *second;
+	int fail = DIFS + txtime(FAST) + ack_timeout();
+	int ok = DIFS + txtime(FAST);
+	long first_end = fail + ok + fail + (31 * SLOT) / 2 + ok;
+
+	reset();
+	/* the first frame's first two tries fail: the second one starts at fail + ok, after the other's */
+	cut_until[0][1] = fail + ok + 1;
+	first = frame(0, 1, 1, rates, three);
+	other = frame(0, 2, 1, rates, once);
+	second = frame(0, 1, 1, rates, once);
+	queue(first, IEEE80211_AC_BE, false);
+	queue(other, IEEE80211_AC_BE, false);
+	queue(second, IEEE80211_AC_BE, false);
+	run_until(100000);
+	check("one destination: another's frame goes out in its first backoff", end_of(other), fail + ok);
+	check("one destination: the first through at its third try", end_of(first), first_end);
+	check("one destination: the second, behind it, starts when it ends", us_of(&second->start), first_end);
+	check("one destination: in the order queued", ended_index(second), ended_index(first) + 1);
+}
+
+static void a_group_frame_has_a_queue_of_its_own(void)
+{
+	static const int rates[] = { FAST }, three[] = { 3 }, once[] = { 1 };
+	struct frame *dead, *group;
+	int fail = DIFS + txtime(FAST) + ack_timeout();
+	int ok = DIFS + txtime(FAST);
+
+	reset();
+	cut_until[0][1] = 1000000;
+	dead = frame(0, 1, 1, rates, three);
+	group = frame(0, -1, 1, rates, once);
+	queue(dead, IEEE80211_AC_BE, false);
+	queue(group, IEEE80211_AC_BE, false);
+	run_until(100000);
+	check("group queue: the group frame goes out in the dead one's first backoff", end_of(group), fail + ok);
+}
+
+static void each_receiver_of_no_configuration_has_a_queue(void)
+{
+	static const int rates[] = { FAST }, three[] = { 3 }, once[] = { 1 };
+	struct frame *a, *b;
+	int fail = DIFS + txtime(FAST) + ack_timeout();
+	int ok = DIFS + txtime(FAST);
+
+	reset();
+	/* such a frame's link, the test's sender to itself: cut for the first try only */
+	cut_until[0][0] = fail;
+	a = to_unknown(frame(0, 1, 1, rates, three), 0x42);
+	b = to_unknown(frame(0, 1, 1, rates, once), 0x46);
+	queue(a, IEEE80211_AC_BE, false);
+	queue(b, IEEE80211_AC_BE, false);
+	run_until(100000);
+	check("unknown receivers: the other's frame goes out in the first's backoff", end_of(b), fail + ok);
+	check("unknown receivers: the first's retry after it", end_of(a), fail + 2 * ok);
+}
+
+static void destinations_at_once_go_in_the_order_queued(void)
+{
+	static const int rates[] = { FAST }, once[] = { 1 };
+	struct frame *first, *second;
+	int ok = DIFS + txtime(FAST);
+
+	reset();
+	first = frame(0, 2, 1, rates, once);
+	second = frame(0, 1, 1, rates, once);
+	queue(first, IEEE80211_AC_BE, false);
+	queue(second, IEEE80211_AC_BE, false);
+	run_until(100000);
+	check("destinations at once: the frame queued first", end_of(first), ok);
+	check("destinations at once: then the next", end_of(second), 2 * ok);
+}
+
 int main(void)
 {
 	a_try_on_a_good_link_takes_difs_and_txtime();
@@ -485,6 +609,11 @@ int main(void)
 	a_frame_without_a_rate_ends_without_the_air();
 	a_fixed_error_probability_draws_once_a_frame();
 	the_medium_says_when_it_is_next_due();
+	a_dead_destination_does_not_hold_the_senders_others();
+	a_destinations_frames_keep_their_order();
+	a_group_frame_has_a_queue_of_its_own();
+	each_receiver_of_no_configuration_has_a_queue();
+	destinations_at_once_go_in_the_order_queued();
 	reset();
 	printf("medium-check: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
