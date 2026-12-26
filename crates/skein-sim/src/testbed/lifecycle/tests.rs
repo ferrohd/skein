@@ -712,8 +712,11 @@ proptest! {
             sorted(&calls, |c| if let Call::RemoveContainer(n) = c { Some(n) } else { None }),
             "every container prepared is removed, and only those"
         );
+        let node_made = |c| {
+            if let Call::AddNamespace(n @ Netns::Node(_)) = c { Some(n) } else { None }
+        };
         prop_assert_eq!(
-            sorted(&made, |c| if let Call::AddNamespace(n @ Netns::Node(_)) = c { Some(n) } else { None }),
+            sorted(&made, node_made),
             sorted(&calls, |c| if let Call::DetachNode(n) = c { Some(n) } else { None }),
             "every node's namespace made is detached, and only those"
         );

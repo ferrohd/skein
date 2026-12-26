@@ -408,8 +408,9 @@ impl<P: PortSet> Up<'_, P> {
         (medium, played)
     }
 
-    /// Removes the testbed: the containers, all at once, then the radios, then the namespaces in
-    /// the reverse of their order, then the medium. A step that fails does not stop the others.
+    /// Removes the testbed: the containers, all at once, then every node's interfaces out of their
+    /// masters, then the radios, every node's at once, then the namespaces in the reverse of their
+    /// order, then the medium (ADR-158). A step that fails does not stop the others.
     ///
     /// # Errors
     /// [`TeardownFailed`] with every step that failed.

@@ -119,8 +119,9 @@ and each answer was dropped as a doubled reply. An ARP request would not do: DAT
 leave the node.
 
 One run holds simhost at a time. It holds the testbed for the scenario's duration or until SIGINT or SIGTERM, then
-removes it: the containers first, then the radios and namespaces, then wmediumd. A setup that fails removes exactly what
-it made, so a wmediumd that already ran is refused and left as it was. If wmediumd stops during a run, hwsim
+removes it: the containers first, then every node's interfaces out of their masters, then the radios, every node's at
+once, then the namespaces, then wmediumd (ADR-158). A setup that fails removes exactly what it made, so a wmediumd that
+already ran is refused and left as it was. If wmediumd stops during a run, hwsim
 gives every radio its perfect medium, so the run ends at once with an error. A killed run leaves no radios; the next
 run, or `skein-sim clean`, removes its containers and namespaces and stops its wmediumd. skein-sim controls the units
 over D-Bus (ADR-097).

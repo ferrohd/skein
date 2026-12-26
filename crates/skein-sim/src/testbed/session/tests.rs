@@ -705,6 +705,7 @@ fn what_a_port_logs_names_the_phase_the_node_or_the_event_and_the_step() {
         "up{nodes=2}:node{node=1}:step{kind=add-namespace netns=skein-1-eud}: ",
         "up{nodes=2}:node{node=4}:step{kind=add-namespace netns=skein-4}: ",
         "hold:event{kind=crash t_s=5.0 node=4}:step{kind=clear}: ",
+        "down:step{kind=detach-node node=1}: ",
         "down:step{kind=remove-namespace netns=skein-1}: ",
     ] {
         assert!(lines.contains(context), "{context} in:\n{lines}");
