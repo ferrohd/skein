@@ -210,12 +210,16 @@ Consequences of the shared simhost kernel:
   - **No aggregation:** each MPDU is a PPDU of its own, with its own preamble; hwsim reports it as a one-frame A-MPDU.
   - **No HE rates** (above).
   - **Contention:** every attempt costs DIFS plus its airtime. A failed attempt adds an ACK, a retry adds a backoff,
-    and a successful frame pays neither, so throughput is above hardware's. A retry's backoff delays only its own
-    frame (ADR-136, ADR-159).
+    and so does a station's next frame once one ends, as DCF backs off after every transmission (ADR-163). A
+    successful frame pays no ACK. A backoff runs in time, so it can elapse while another station's frame is on the
+    air; DCF counts it only while the medium is idle, so on a busy medium the model idles less than DCF. Each MPDU
+    pays its own DIFS, preamble and backoff, which hardware pays once per A-MPDU (*No aggregation*). A retry's
+    backoff delays only its own frame (ADR-136, ADR-159). Every access category waits DIFS; EDCA gives BE and BK a
+    longer AIFS, and VI and VO TXOP bursts (#569).
   - **One airtime per medium:** a try starts once no other try of its medium is on the air, whatever the stations'
-    distance; the try ready first goes first (ADR-136). A frame counts as ready from when it was queued, so a
-    station's backlog goes before a frame another station queued later, which DCF's backoff before each next frame
-    would let in (#456). skein-sim gives each band its own medium (ADR-096, #211); without the grouping every station of
+    distance; the try ready first goes first (ADR-136). After a frame, its station's access category backs off before
+    its next one, so a frame another station queued meanwhile goes first (ADR-163). skein-sim gives each band its own
+    medium (ADR-096, #211); without the grouping every station of
     every channel and band would share one. Within a band there is no spatial reuse, and no hidden-terminal
     collisions. A scenario whose nodes have different mesh names, and so perhaps different `mesh5` pairs, still
     shares one `mesh5` medium.
@@ -300,8 +304,8 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
   - **Not a gap:** a rebooted node. On hardware its card ACKs too, with its unchanged MAC (04 §9), so a neighbour's
     stale peering after a reboot is real, not a simulator artefact (04 §13, #367). The stale `mesh5` router it can
     leave comes from batman's restarted sequence numbers, not from ACKs (04 §6.1).
-- **The medium is a sequence of tries** (#408, ADR-136, ADR-159, Skein's patches 0008 and 0009): each medium (each
-  band's stations, ADR-096) carries one try at a time, decided from the link when it starts.
+- **The medium is a sequence of tries** (#408, ADR-136, ADR-159, ADR-163, Skein's patches 0008-0010): each medium
+  (each band's stations, ADR-096) carries one try at a time, decided from the link when it starts.
   - **Order:** each access category of a station keeps a queue per destination, one for each receiver address and one
     for every group address, and sends each queue's frames in order, a try at a time; the head of each queue contends
     on its own. A frame's first try is ready when the frame before it to its destination ended, each retry at the same
@@ -310,6 +314,10 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
     then the higher access category, then the frame queued first.
   - **A retry's backoff is its frame's own:** other stations, and the station's frames to other destinations, send
     meanwhile.
+  - **A backoff after each frame** (ADR-163): once a frame's last try ended, its access category backs off before the
+    first try of its next frame, to any destination: half its smallest window (67 µs for BE), as a first retry's.
+    A frame another station queued meanwhile goes first; one queued once the backoff is over goes at once. The
+    backoff is idle air, charged to no frame.
   - **Before:** the fork decided every try of a frame when hwsim handed it over and delivered it after every queue of
     its medium. In the experiment `medium-backlog` (§4), a 10-s cut left 13 s of failing frames queued, frames queued
     after the restore arrived 13 s late, and a third node's frames on an untouched link up to 16 s late.

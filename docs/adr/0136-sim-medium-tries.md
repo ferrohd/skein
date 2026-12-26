@@ -1,4 +1,4 @@
-# ADR-136 The simulator's medium: each try decided when it starts, a retry's backoff its sender's own **[Amended by ADR-139: item 4, hwsim takes frames through mac80211's scheduler; item 5, `probe-delay` takes the whole probe again; ADR-159: item 1, a queue per destination]**
+# ADR-136 The simulator's medium: each try decided when it starts, a retry's backoff its sender's own **[Amended by ADR-139: item 4, hwsim takes frames through mac80211's scheduler; item 5, `probe-delay` takes the whole probe again; ADR-159: item 1, a queue per destination; ADR-163: item 1, a backoff after each frame]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-25

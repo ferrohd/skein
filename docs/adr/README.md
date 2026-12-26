@@ -88,3 +88,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-159](0159-sim-medium-per-destination-queues.md) | The simulator's medium: a queue per destination, each queue's head contending on its own | Accepted | 2026-12-26 |
 | [ADR-160](0160-cfg80211-released-socket-per-namespace.md) | Skein's cfg80211 acts on a released netlink socket only in its own network namespace, until the kernel has the fix | Accepted | 2026-12-26 |
 | [ADR-162](0162-ci-fewer-jobs-prebuild-runs-sized-to-the-change.md) | CI: fewer jobs per run, the simulator's inputs built once, runs sized to the change | Accepted | 2026-12-26 |
+| [ADR-163](0163-sim-medium-backoff-after-each-frame.md) | The simulator's medium: a backoff after each frame, so a station's backlog doesn't always win the medium | Accepted | 2026-12-26 |

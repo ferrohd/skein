@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: GPL-2.0-or-later
 /*
- * Unit test of Skein's wmediumd medium (patches 0008 and 0009, #408), linked with the patched medium.o,
+ * Unit test of Skein's wmediumd medium (patches 0008-0010, #408), linked with the patched medium.o,
  * rates.o and per.o, on hand-made stations and frames with a clock of its own and a link that is cut or not:
  * - a try takes the medium for its DIFS and TXTIME, a failed one for its ACK timeout too, and a
  *   frame's retries at one rate wait half the contention window, doubling, as wmediumd charged
@@ -16,7 +16,11 @@
  * - a station keeps a queue per destination: a dead destination's frame doesn't hold the station's
  *   frames to others, which go out in its backoff, and a destination's frames keep their order; group
  *   frames have a queue of their own, and so does each receiver of no configuration; a queue goes
- *   once it holds no frame; at once, the frame queued first.
+ *   once it holds no frame; at once, the frame queued first;
+ * - once a frame's last try ended, its access category backs off, half its smallest window, before
+ *   its next frame to any destination, so another station's frame queued meanwhile goes first; a
+ *   frame queued once the backoff is over goes at once; the backoff is charged to nothing, and a
+ *   frame that never took the air leaves none.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +37,9 @@
 #define FAST 7
 #define SLOW 0
 #define LEN 100
+/* An access category's backoff after a frame: half its smallest window (patch 0010): BE's 15, VO's 3. */
+#define BACKOFF_BE ((15 * SLOT) / 2)
+#define BACKOFF_VO ((3 * SLOT) / 2)
 
 static int checks, failures;
 
@@ -333,8 +340,8 @@ static void each_try_is_decided_when_it_starts(void)
 	      f->tx_rates[0].count, 3);
 	check("decided at the try: the second, queued while cut, through at once",
 	      g->tx_rates[0].count, 1);
-	check("decided at the try: the second starts when the first ends", us_of(&g->start),
-	      end_of(f));
+	check("decided at the try: the second starts a backoff after the first ends", us_of(&g->start),
+	      end_of(f) + BACKOFF_BE);
 }
 
 static void the_try_ready_first_goes_first(void)
@@ -541,7 +548,8 @@ static void a_destinations_frames_keep_their_order(void)
 	run_until(100000);
 	check("one destination: another's frame goes out in its first backoff", end_of(other), fail + ok);
 	check("one destination: the first through at its third try", end_of(first), first_end);
-	check("one destination: the second, behind it, starts when it ends", us_of(&second->start), first_end);
+	check("one destination: the second, behind it, starts a backoff after it ends", us_of(&second->start),
+	      first_end + BACKOFF_BE);
 	check("one destination: in the order queued", ended_index(second), ended_index(first) + 1);
 }
 
@@ -594,7 +602,64 @@ static void destinations_at_once_go_in_the_order_queued(void)
 	queue(second, IEEE80211_AC_BE, false);
 	run_until(100000);
 	check("destinations at once: the frame queued first", end_of(first), ok);
-	check("destinations at once: then the next", end_of(second), 2 * ok);
+	check("destinations at once: then the next, a backoff after", end_of(second), 2 * ok + BACKOFF_BE);
+}
+
+static void a_stations_next_frame_waits_its_backoff(void)
+{
+	static const int rates[] = { FAST }, once[] = { 1 };
+	struct frame *first, *second, *other, *late, *during, *vo1, *vo2, *none;
+	int ok = DIFS + txtime(FAST);
+	/* after the backoffs that follow the first frame and the one queued during the first's */
+	long late_at = 2 * (ok + BACKOFF_BE) + 100;
+
+	/* a backlog of two frames, and another station's frame queued during the first: it goes before the second */
+	reset();
+	first = frame(0, 1, 1, rates, once);
+	second = frame(0, 1, 1, rates, once);
+	queue(first, IEEE80211_AC_BE, false);
+	queue(second, IEEE80211_AC_BE, false);
+	now_us = 1;
+	other = frame(2, 3, 1, rates, once);
+	queue(other, IEEE80211_AC_BE, false);
+	run_until(100000);
+	check("backoff: another station's frame queued meanwhile goes first", end_of(other), 2 * ok);
+	/* ready a backoff after the first ended, ok + 67 us, but the medium was busy until 2 * ok */
+	check("backoff: the backlog's second after it", end_of(second), 3 * ok);
+	check("backoff: charged to nothing", second->duration, ok);
+
+	/* a frame queued during the backoff waits for its end; one queued after it goes at once */
+	reset();
+	first = frame(0, 1, 1, rates, once);
+	queue(first, IEEE80211_AC_BE, false);
+	run_until(ok + 10);
+	during = frame(0, 2, 1, rates, once);
+	queue(during, IEEE80211_AC_BE, false);
+	run_until(late_at);
+	late = frame(0, 1, 1, rates, once);
+	queue(late, IEEE80211_AC_BE, false);
+	run_until(100000);
+	check("backoff: a frame queued during it, to another destination, waits for its end", us_of(&during->start),
+	      ok + BACKOFF_BE);
+	check("backoff: a frame queued once it is over goes at once", us_of(&late->start), late_at);
+
+	/* each access category its own window */
+	reset();
+	vo1 = frame(0, 1, 1, rates, once);
+	vo2 = frame(0, 1, 1, rates, once);
+	queue(vo1, IEEE80211_AC_VO, false);
+	queue(vo2, IEEE80211_AC_VO, false);
+	run_until(100000);
+	check("backoff: VO's after a VO frame, half its window", us_of(&vo2->start), ok + BACKOFF_VO);
+
+	/* a frame without a rate never took the air */
+	reset();
+	none = frame(0, 1, 0, rates, once);
+	first = frame(0, 2, 1, rates, once);
+	queue(none, IEEE80211_AC_BE, false);
+	queue(first, IEEE80211_AC_BE, false);
+	run_until(100000);
+	check("backoff: none after a frame that never took the air", us_of(&first->start), 0);
 }
 
 int main(void)
@@ -614,6 +679,7 @@ int main(void)
 	a_group_frame_has_a_queue_of_its_own();
 	each_receiver_of_no_configuration_has_a_queue();
 	destinations_at_once_go_in_the_order_queued();
+	a_stations_next_frame_waits_its_backoff();
 	reset();
 	printf("medium-check: %d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
