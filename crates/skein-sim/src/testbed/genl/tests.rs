@@ -14,6 +14,7 @@ use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 
 use super::*;
+use crate::testbed::fakes::one_blocking_thread_held;
 
 /// An attribute's header: length with the 4-byte header, and type.
 fn header(value_len: u16, kind: u16) -> Vec<u8> {
@@ -145,27 +146,20 @@ async fn a_destroyed_nodes_socket_has_no_descriptor_left_once_destroy_returns() 
     assert_eq!(descriptors_of(&socket), 0, "{} released", socket.display());
 }
 
-/// Lets the runtime run its other tasks once, with `destroy` polled.
+/// Lets the runtime run its other tasks once, with `closing` polled.
 ///
 /// # Panics
-/// If `destroy` returns.
-async fn a_turn_without(destroy: Pin<&mut impl Future<Output = Result<(), PortError>>>) {
+/// If `closing` returns.
+async fn a_turn_without(closing: Pin<&mut impl Future<Output = Result<(), PortError>>>) {
     tokio::select! {
-        destroyed = destroy => panic!("destroy returned with the blocking thread held: {destroyed:?}"),
+        closed = closing => panic!("returned with the blocking thread held: {closed:?}"),
         () = tokio::task::yield_now() => {}
     }
 }
 
 #[test]
 fn a_destroyed_nodes_socket_is_released_on_a_blocking_thread_which_destroy_waits_for() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .max_blocking_threads(1)
-        .build()
-        .expect("a runtime");
-    // The first blocking task takes the only thread; the ones after it wait in its queue.
-    let (hold, released) = std::sync::mpsc::channel::<()>();
-    drop(runtime.spawn_blocking(move || released.recv()));
+    let (runtime, hold) = one_blocking_thread_held();
     runtime.block_on(async move {
         let genl = Genl::default();
         genl.socket(node_id(1)).expect("a generic netlink socket");
@@ -183,6 +177,64 @@ fn a_destroyed_nodes_socket_is_released_on_a_blocking_thread_which_destroy_waits
         );
         drop(hold);
         destroy.await.expect("closed");
+        assert_eq!(descriptors_of(&socket), 0, "{} released", socket.display());
+    });
+}
+
+#[test]
+fn the_last_descriptor_goes_to_the_blocking_thread_only_once_the_connection_is_gone() {
+    let (runtime, hold) = one_blocking_thread_held();
+    runtime.block_on(async move {
+        let genl = Genl::default();
+        genl.socket(node_id(1)).expect("a generic netlink socket");
+        let socket = socket_of(&genl, node_id(1));
+        let mut destroy = pin!(genl.destroy(node_id(1)));
+        // Polled once, the runtime given no turn: the connection is aborted, not yet gone.
+        tokio::select! {
+            biased;
+            destroyed = destroy.as_mut() => panic!("destroy returned at once: {destroyed:?}"),
+            () = std::future::ready(()) => {}
+        }
+        // The one blocking thread runs its queue in order: whatever `destroy` queued, then this.
+        let (done, ran) = std::sync::mpsc::channel::<()>();
+        drop(tokio::task::spawn_blocking(move || done.send(())));
+        drop(hold);
+        ran.recv().expect("the blocking queue ran");
+        assert_eq!(
+            descriptors_of(&socket),
+            2,
+            "nothing closed before the connection is gone"
+        );
+        destroy.await.expect("closed");
+        assert_eq!(descriptors_of(&socket), 0, "{} released", socket.display());
+    });
+}
+
+#[test]
+fn a_release_whose_destroy_is_dropped_is_waited_for_by_destroy_all() {
+    let (runtime, hold) = one_blocking_thread_held();
+    runtime.block_on(async move {
+        let genl = Genl::default();
+        genl.socket(node_id(1)).expect("a generic netlink socket");
+        let socket = socket_of(&genl, node_id(1));
+        let mut destroy = Box::pin(genl.destroy(node_id(1)));
+        for _ in 0..10 {
+            a_turn_without(destroy.as_mut()).await;
+        }
+        assert_eq!(descriptors_of(&socket), 1, "the release queued");
+        // As a clear is when the play ends during it.
+        drop(destroy);
+        let mut destroy_all = pin!(genl.destroy_all());
+        for _ in 0..10 {
+            a_turn_without(destroy_all.as_mut()).await;
+        }
+        assert_eq!(
+            descriptors_of(&socket),
+            1,
+            "the last, kept for the blocking thread"
+        );
+        drop(hold);
+        destroy_all.await.expect("every socket closed");
         assert_eq!(descriptors_of(&socket), 0, "{} released", socket.display());
     });
 }

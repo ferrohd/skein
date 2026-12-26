@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::testbed::csv::{self, FileSpec};
-use crate::testbed::fakes::{self, Transcript};
+use crate::testbed::fakes::{self, Transcript, one_blocking_thread_held};
 use crate::testbed::traffic::TrafficError;
 
 /// What a test recorder did, in order, by name.
@@ -207,20 +207,6 @@ impl csv::Record for Failing {
     fn write(&self, _: &mut ::csv::Writer<std::fs::File>) -> Result<(), ::csv::Error> {
         Err(::csv::Error::from(io::Error::other("the disk is full")))
     }
-}
-
-/// A runtime whose only blocking thread waits until the sender returned is dropped: a join started
-/// before then waits for it.
-fn one_blocking_thread_held() -> (tokio::runtime::Runtime, std::sync::mpsc::Sender<()>) {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .max_blocking_threads(1)
-        .build()
-        .expect("a runtime");
-    let (hold, released) = std::sync::mpsc::channel::<()>();
-    // The first blocking task takes the only thread; the ones after it wait in its queue.
-    drop(runtime.spawn_blocking(move || released.recv()));
-    (runtime, hold)
 }
 
 /// Waits for `recording` to fail, each wait cancelled once polled, as the hold's `select!` cancels

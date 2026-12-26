@@ -12,7 +12,7 @@
 //! [`Fakes`] is the port set of the fakes; [`FakeUnits`] stands for systemd under the adapters.
 //! A fake of a test module's own, whose calls are of a type of its own, records them into a
 //! [`Transcript`]. The rest are the tests' fixtures: a run's scenario, its event log, what it
-//! logs, and work that runs until it is aborted.
+//! logs, work that runs until it is aborted, and a runtime whose blocking thread is held.
 
 use std::future::{self, Future};
 use std::io;
@@ -160,6 +160,20 @@ pub(super) fn until_aborted() -> (impl Future<Output = ()> + Send + 'static, End
         future::pending::<()>().await;
     };
     (work, Ended(gone))
+}
+
+/// A runtime whose only blocking thread waits until the sender returned is dropped: a blocking task
+/// spawned before then, such as a join, waits for it.
+pub(super) fn one_blocking_thread_held() -> (tokio::runtime::Runtime, std::sync::mpsc::Sender<()>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("a runtime");
+    let (hold, released) = std::sync::mpsc::channel::<()>();
+    // The first blocking task takes the only thread; the ones after it wait in its queue, in order.
+    drop(runtime.spawn_blocking(move || released.recv()));
+    (runtime, hold)
 }
 
 /// Sees the work of [`until_aborted`] gone: its sender is dropped with it.
