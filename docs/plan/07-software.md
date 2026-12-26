@@ -101,8 +101,8 @@ Outputs:
 | `packages.<system>.*` | every crate; images and update artefacts per platform (`skein-<version>-<platform>-mt7916`, §5.4); `linux-skein`; patched `batman-adv`; `wpa-supplicant` (2.12.2 + mesh patches, ADR-084); `wmediumd` (Mininet-WiFi fork); pinned stock `wireless-regdb`; pinned firmware; release bundle (image + artefacts + `SHA256SUMS` + `BUILD_INFO.json`) |
 | `checks.<system>.*` | fmt, clippy, nextest (incl. decision-vector tests), doc tests, cargo-deny, `rust-version` = toolchain (ADR-074), reuse, NixOS VM tests (08 §4), profile/mounting assertion tests (T8, T28) |
 | `apps.x86_64-linux.sim` | run the simulator host VM with a scenario |
-| `apps.<system>.ci` | list CI's jobs, or build one job's derivations that no binary cache holds (`tools/ci.py`, ADR-106) |
-| `legacyPackages.<system>.ci.jobs` | CI's jobs, one runner each: every package and every check, grouped (`ci.yml` runs them, ADR-106); `ci.installables` names each job's derivations by the flake attributes they come from, `ci.slowFirst` the evaluations a job starts first, `ci.kvm` the checks that need KVM (a job runs several one at a time, ADR-162) |
+| `apps.<system>.ci` | list CI's jobs, or build what no binary cache holds of one job or of `plan`'s prebuild (`tools/ci.py`, ADR-106, ADR-162) |
+| `legacyPackages.<system>.ci.jobs` | CI's jobs, one runner each: every package and every check, grouped (`ci.yml` runs them, ADR-106); `ci.installables` names each job's derivations by the flake attributes they come from, `ci.slowFirst` the evaluations a job starts first, `ci.kvm` the checks that need KVM (a job runs several one at a time, ADR-162), `ci.prebuild` what every sim VM job needs, which `plan` builds first (ADR-162) |
 | `devShells.default` | §2 |
 
 ## 4. NixOS module options (`skein.*`)
