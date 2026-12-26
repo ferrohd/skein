@@ -16,9 +16,10 @@
 }:
 let
   inherit (pkgs) lib;
+  # header-numbers.py reads the crates' Rust files only.
   crates = lib.fileset.toSource {
     root = ../..;
-    fileset = ../../crates;
+    fileset = lib.fileset.fileFilter (file: file.hasExt "rs") ../../crates;
   };
   # A package's source as its build sees it, which needs none of the build's inputs (the kernel's build
   # tree among them).

@@ -87,6 +87,9 @@ arrives earlier, **all A-phases are finished first**, then S10, then H1.
   differ by architecture. cargo-deny advisories run when a pull request changes `Cargo.lock` or `deny.toml`, on every
   push to `main`, and in a nightly schedule of `ci.yml` that runs only them, so new advisories against an unchanged
   `Cargo.lock` surface.
+  ADR-162 (S0.22–S0.25) amends this layout: the simulator's inputs built once in *plan*, fewer jobs per run (VM tests
+  that do not depend on the crates grouped and run one at a time, one Rust job, one aarch64 job), and runs sized to the
+  change (docs-only pull requests, pushes to `main`).
 - Nightly (`nightly-sim.yml`): simulator scenario set at ~20 nodes (memory budget ≤ 12 GB on a 16 GB runner); reports
   uploaded as artefacts; failures open an issue automatically.
 - Local (`nix run .#sim -- --nodes 50 <scenario>`): 50-node runs on the owner's machine; results committed under
