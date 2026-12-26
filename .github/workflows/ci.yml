@@ -66,9 +66,9 @@ jobs:
           exit $missing
       - uses: cachix/install-nix-action@v32
         with:
-          # The build jobs' settings (x86_64), so the prebuild counts and builds as they do.
+          # The build jobs' settings (x86_64), so the prebuild counts and builds as they do; the
+          # action sets always-allow-substitutes itself.
           extra_nix_config: |
-            always-allow-substitutes = true
             system-features = nixos-test benchmark big-parallel kvm
       - uses: cachix/cachix-action@v18
         with:
@@ -123,22 +123,13 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
-      # Hosted x86_64 runners expose /dev/kvm but only to root; open it for the Nix build users (E-1).
-      # aarch64 runners have none.
-      - name: Enable KVM
-        if: matrix.system == 'x86_64-linux'
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          ls -l /dev/kvm
+      # Hosted x86_64 runners expose /dev/kvm but only to root; install-nix-action opens it for the
+      # Nix build users before it installs Nix (`enable_kvm`, on by default; E-1). aarch64 runners
+      # have none. It also sets always-allow-substitutes, so a job counts the outputs of trivial
+      # builders (writeText, symlinkJoin), which Nix otherwise rebuilds, as cached too.
       - uses: cachix/install-nix-action@v32
         with:
-          # Substitute even the outputs of trivial builders (writeText, symlinkJoin), which Nix
-          # otherwise rebuilds, so a job counts them as cached too.
           extra_nix_config: |
-            always-allow-substitutes = true
             ${{ matrix.system == 'x86_64-linux' && 'system-features = nixos-test benchmark big-parallel kvm' || '' }}
       - uses: cachix/cachix-action@v18
         with:
@@ -169,7 +160,8 @@ jobs:
           name: skein
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
       - name: cargo deny check advisories
-        run: nix develop -c cargo deny check advisories
+        # A shell of cargo-deny and what it runs (nix/flake/devshell.nix), not the dev shell.
+        run: nix develop .#advisories -c cargo deny check advisories
 
   gate:
     name: gate

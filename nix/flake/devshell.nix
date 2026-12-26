@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # The dev shell (07 §2) and its pre-commit hooks (treefmt, clippy, reuse lint) through git-hooks.nix's
 # flake module. The hooks add no flake check: CI runs the same tools as separate checks, and the
-# clippy hook fetches crates.
+# clippy hook fetches crates. `devShells.advisories`: CI's cargo-deny advisories, without the rest.
 { inputs, ... }:
 {
   imports = [ inputs.git-hooks.flakeModule ];
@@ -76,6 +76,22 @@
           ]
           ++ config.pre-commit.settings.enabledPackages;
         inherit (config.pre-commit) shellHook;
+      };
+
+      # CI's advisories job (ci.yml): cargo-deny and what it runs, without the default shell's tools and
+      # hooks. `cargo metadata` asks rustc for its version and target; the advisory database comes by git's
+      # CLI. cargo and rustc are the toolchain's own components (ADR-074's release) without its aggregate,
+      # which adds clippy, rustfmt, rust-analyzer, rust-src and a C compiler: 0.62 GiB in 67 paths against
+      # the default shell's 1.96 GiB in 204 (2026-12-26).
+      devShells.advisories = pkgs.mkShellNoCC {
+        packages = [
+          pkgs.cargo-deny
+          pkgs.gitMinimal
+        ]
+        ++ (with rust.toolchain.availableComponents; [
+          cargo
+          rustc
+        ]);
       };
     };
 }

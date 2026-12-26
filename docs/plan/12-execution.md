@@ -103,6 +103,7 @@ arrives earlier, **all A-phases are finished first**, then S10, then H1.
 - Binary cache: Cachix public cache (S0.09).
 - E-1 (verified in S0.07, 2026-12-17): GitHub-hosted `ubuntu-24.04` runners expose `/dev/kvm`; after a udev rule
   opens it to the Nix build users, the `vm-smoke` test reports `systemd-detect-virt` = `kvm` (boot + test ≈ 25 s).
+  `cachix/install-nix-action` writes that rule before it installs Nix (its `enable_kvm`, on by default; S0.27).
   Fallback if this ever changes: `requireKvm = false` (TCG) for 3-node tests, fewer VM tests.
 - Kernel: latest stable (`linuxPackages_latest`, NixOS 26.11), pinned per release (ADR-062); CI builds the next
   kernel early (weekly job, S2.16).
