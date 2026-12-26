@@ -611,6 +611,7 @@ fn an_unreadable_configuration_keeps_both_bands_down(#[case] a: Assessment, #[ca
     "[radio.mesh24]\nantenna_gain_dbi = 5.0\n[gateway]\nuplink_enabled = true\n".to_owned(),
     true
 )]
+#[case::a_datetime_inside_a_service_section("[eud]\nsince = 1979-05-27\n".to_owned(), true)]
 #[case::a_syntax_error("[node\n".to_owned(), false)]
 #[case::an_unknown_section("[radios]\nx = 1\n".to_owned(), false)]
 #[case::an_unknown_key("[node]\nmountng = \"ground\"\n".to_owned(), false)]
@@ -768,6 +769,62 @@ fn a_section_written_as_an_array_in_defaults_toml_is_refused_at_the_array(
     assert_eq!(error.kind(), "defaults-toml-invalid");
     assert_eq!(cause.message(), message);
     assert_eq!(cause.span().map(|span| &text[span]), Some(array));
+}
+
+// Each form of a TOML datetime, as every service section's value: refused at the value, the
+// section named.
+#[rstest]
+#[case::an_offset_date_time("1979-05-27T07:32:00Z")]
+#[case::a_local_date_time("1979-05-27T07:32:00")]
+#[case::a_local_date("1979-05-27")]
+#[case::a_local_time("07:32:00")]
+fn a_service_section_written_as_a_datetime_in_node_toml_is_refused_at_the_datetime(
+    #[case] datetime: &str,
+) {
+    for section in Section::VARIANTS {
+        let text = format!("{section} = {datetime}\n");
+        let parsed = NodeToml::parse(text.clone()).expect_err("a datetime");
+        let assessed = assess_node(Some(&text), Some(PASSPHRASE));
+        let Err(ConfigError::Node(read)) = assessed.config() else {
+            panic!("{section}: {:?}", assessed.config().err());
+        };
+        for error in [&parsed, read] {
+            assert_eq!(error.kind(), "node-toml-invalid", "{section}");
+            assert_eq!(
+                error.message(),
+                format!("invalid type: datetime, expected the [{section}] table"),
+            );
+            let at = error.span().map(|span| &text[span]);
+            assert_eq!(at, Some(datetime), "{section}");
+        }
+    }
+}
+
+#[rstest]
+#[case::an_offset_date_time("1979-05-27T07:32:00Z")]
+#[case::a_local_date_time("1979-05-27T07:32:00")]
+#[case::a_local_date("1979-05-27")]
+#[case::a_local_time("07:32:00")]
+fn a_service_section_written_as_a_datetime_in_defaults_toml_is_refused_at_the_datetime(
+    #[case] datetime: &str,
+) {
+    for section in Section::VARIANTS {
+        let text = format!("{section} = {datetime}\n");
+        let assessed = assess_all(&text, None, None, PROFILES_JSON);
+        let Err(error @ ConfigError::Defaults(cause)) = assessed.config() else {
+            panic!("{section}: {:?}", assessed.config().err());
+        };
+        assert_eq!(error.kind(), "defaults-toml-invalid", "{section}");
+        assert_eq!(
+            cause.message(),
+            format!("invalid type: datetime, expected the [{section}] table"),
+        );
+        assert_eq!(
+            cause.span().map(|span| &text[span]),
+            Some(datetime),
+            "{section}"
+        );
+    }
 }
 
 // Each case, the text, where the error points and the message: only an array is refused by the

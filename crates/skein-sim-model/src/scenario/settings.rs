@@ -191,6 +191,7 @@ mod tests {
         "gateway.uplink_enabled = 1\n",
         Err("settings-uplink-enabled")
     )]
+    #[case::the_gateway_as_a_datetime("gateway = 1979-05-27\n", Err("settings-not-node-toml"))]
     fn settings_are_node_toml_without_the_node_id(
         #[case] text: &str,
         #[case] expected: Result<(), &str>,
