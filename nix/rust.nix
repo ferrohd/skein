@@ -30,6 +30,36 @@ let
       ../crates
     ];
   };
+  # The binaries' source, without what `cargo build --release -p NAME` never reads: the checks' configuration, test
+  # code and test data. `tests.rs` and `tests/` modules are #[cfg(test)]; `testing`, `fixtures` and `examples` are
+  # #[cfg(test)] or cfg(any(test, feature = "test-util")), a feature only dev-dependencies turn on; a crate's `tests/`
+  # holds its integration tests and their fixtures, `snapshots/` and `proptest-regressions/` hold test data. A change
+  # to these alone rebuilds no binary, no sim-node and no VM test. A production file left out by mistake fails the
+  # build (E0583), never silently.
+  testOnlyDirs = [
+    "tests"
+    "snapshots"
+    "proptest-regressions"
+  ];
+  testOnlyFiles = [
+    "tests.rs"
+    "testing.rs"
+    "fixtures.rs"
+    "examples.rs"
+  ];
+  binarySrc = lib.cleanSourceWith {
+    src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [
+        ../Cargo.toml
+        ../Cargo.lock
+        ../crates
+      ];
+    };
+    filter =
+      path: type:
+      !lib.elem (baseNameOf path) (if type == "directory" then testOnlyDirs else testOnlyFiles);
+  };
 
   commonArgs = {
     inherit src;
@@ -80,6 +110,7 @@ let
     craneLib.buildPackage (
       commonArgs
       // {
+        src = binarySrc;
         inherit cargoArtifacts;
         pname = name;
         cargoExtraArgs = binaryCargoArgs name;
