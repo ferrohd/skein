@@ -74,9 +74,10 @@ reboots; a single multicast group for all talkgroups; browser PTT.
 1. **One flat L2 mesh** across both bands: `bat0` over `mesh24` + `mesh5` (ATAK multicast and per-node DHCP depend on it).
    It is one IP link (RFC 4903's multi-access link model) with one on-link prefix (ADR-137).
 2. **Reuse first, tuned** (ADR-048): batman-adv V, 802.11s, wpa_supplicant, systemd-networkd, dnsmasq, nftables, tc.
-   Local kernel patches are few, each with an ADR: batman fast repair (ADR-038), and two in Skein's cfg80211: DFS
-   state per network namespace (ADR-109) and the mesh IGTKs that Linux 7.3 refuses, carried until a stable kernel has
-   the fix (ADR-131). The simulator's mac80211_hwsim has its own (ADR-088). Custom code is thin glue.
+   Local kernel patches are few, each with an ADR: batman fast repair (ADR-038), and three in Skein's cfg80211: DFS
+   state per network namespace (ADR-109), the mesh IGTKs that Linux 7.3 refuses, carried until a stable kernel has
+   the fix (ADR-131), and a released netlink socket acted on only in its own namespace (ADR-160). The simulator's
+   mac80211_hwsim has its own (ADR-088). Custom code is thin glue.
 3. **2.4 GHz is the common band.** Every node, including `uas` nodes, is on `mesh24`; it is batman's primary
    interface and carries the mesh while `mesh5` waits for its DFS CAC, after a radar event or where `mesh5` is
    off. All ground nodes share one DFS `mesh5` (ADR-055, §15).

@@ -26,7 +26,7 @@ risks are listed in §1.3.
 | N14 | Android requires mobile data off: Android keeps the USB Ethernet link as a non-default network, so unicast to node-local services (RTSP video, dashboard, Mumla) needs mobile data off | M | H | Documented operating procedure (mobile data OFF while using Skein) in the EUD guide; V-EUD-5 | WPR.5, WP7.4 |
 | N15 | iPhone voice depends on a single-developer app ("Mumble (new)"; the official Mumble iOS app is unmaintained since 2017) | M | M | Backup "Wumble – Mumble" (iOS 26.5+) | WP6.4 |
 | N16 | Wave5 runtime bitrate change / forced IDR not in mainline (bitrate read only at STREAMON; no FORCE_KEY_FRAME control) → no adaptive encoder in v1 | L | H | Fixed bitrate ladder + per-viewer HQ/LQ selection (ADR-064); port TI's out-of-tree patches later (WP5.6) | WP5.3, WP5.6 |
-| N17 | Latest-kernel churn (ADR-062): out-of-tree batman-adv + fast-repair patch, Skein's cfg80211 patches (ADR-109, ADR-131), wpa_supplicant patches and Wave5 firmware must keep up with each mainline release | M | M | CI builds the next kernel early; kernel pinned per Skein release; a new series fails `checks.kernel-config` until bumped deliberately (ADR-082) | WP0.2, WP2.10 |
+| N17 | Latest-kernel churn (ADR-062): out-of-tree batman-adv + fast-repair patch, Skein's cfg80211 patches (ADR-109, ADR-131, ADR-160), wpa_supplicant patches and Wave5 firmware must keep up with each mainline release | M | M | CI builds the next kernel early; kernel pinned per Skein release; a new series fails `checks.kernel-config` until bumped deliberately (ADR-082) | WP0.2, WP2.10 |
 
 ### 1.2 Carried risks
 
