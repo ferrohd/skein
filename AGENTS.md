@@ -156,7 +156,10 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 - **Enums with a text form** (config, JSON, wire): one list of variants drives parsing and printing, with a round-trip
   test over every variant. strum derives it (ADR-094): `Display`, `EnumString`, `IntoStaticStr` and `VariantArray`, an
   explicit `#[strum(to_string = "…")]` on every variant, `UnknownName::of::<Self>` as the parse error; the test calls
-  `assert_text_forms` with every text. Error `kind()` labels stay an exhaustive `match`.
+  `assert_text_forms` with every text. The kind enum of an enum with data (`PurposeKind`) is its strum
+  `EnumDiscriminants`: the same derives, parse error and enum doc in `#[strum_discriminants(…)]`, an explicit
+  `#[strum_discriminants(strum(to_string = "…"))]` on every variant, whose doc strum copies to the kind's variant, so it
+  describes the variant, not its data. Error `kind()` labels stay an exhaustive `match`.
 - **External systems behind ports:** netlink, wpa_supplicant, nftables, systemd and GStreamer sit behind narrow traits,
   one per consumer, with `impl Future<Output = …> + Send` methods, used through generics, not `dyn`
   (`async-fn-in-trait`, `trait-dyn-vs-generic`). Tests use hand-written fakes that record their calls and replay
