@@ -81,9 +81,12 @@ arrives earlier, **all A-phases are finished first**, then S10, then H1.
   package and every check, grouped; S1.13), so a new check or package needs no workflow edit. *plan* checks a pull
   request's DCO sign-off, lists the jobs, and builds what every sim VM job needs (skein-sim and the sim-node system,
   `nix run .#ci -- prebuild x86_64-linux`) unless a binary cache holds it; a failure there leaves the jobs to report it.
-  On a push to `main` or a manual run, which nobody waits for, *plan* dry-runs every job's derivations and lists only
-  the jobs with one that no binary cache holds or that fails to evaluate (`nix run .#ci -- jobs --uncached-only`): a
-  push whose every derivation was built for its pull request runs *plan*, *gate* and the advisories.
+  A pull request whose every changed file is under `docs/`, or is Markdown outside `crates/` and `nix/`, runs only
+  *checks* and *rust* on x86_64, whose docs-links, reuse and treefmt read it (`nix run .#ci -- jobs --base HEAD^1`;
+  `checks.ci-tool` tests the classification). On a push to `main` or a manual run, which nobody waits for, *plan* dry-runs every job's
+  derivations and lists only the jobs with one that no binary cache holds or that fails to evaluate (`nix run .#ci --
+  jobs --uncached-only`): a push whose every derivation was built for its pull request runs *plan*, *gate* and the
+  advisories.
   Each job runs on a runner of its own and builds only the derivations no binary cache holds (`nix run .#ci -- build
   <system> <job>`); *gate* passes when every other job passed or was skipped.
   x86_64: *rust* (nextest, doc tests, clippy with warnings denied, rustdoc, cargo-deny, treefmt), *eval-tests* (eval
@@ -93,7 +96,6 @@ arrives earlier, **all A-phases are finished first**, then S10, then H1.
   result can differ by architecture. cargo-deny advisories run when a pull request changes `Cargo.lock` or `deny.toml`,
   on every push to `main`, and in a nightly schedule of `ci.yml` that runs only them, so new advisories against an
   unchanged `Cargo.lock` surface.
-  Still to come with ADR-162: runs sized to the change for docs-only pull requests (S0.25).
 - Nightly (`nightly-sim.yml`): simulator scenario set at ~20 nodes (memory budget ≤ 12 GB on a 16 GB runner); reports
   uploaded as artefacts; failures open an issue automatically.
 - Local (`nix run .#sim -- --nodes 50 <scenario>`): 50-node runs on the owner's machine; results committed under
@@ -154,7 +156,7 @@ of the 20 concurrent jobs; a run asks for 27 jobs and about 53 runner-minutes, a
 | S0.22 | CI job groups: `vm-platform` (one test at a time), `rust`, `checks` with the packages, one aarch64 job, DCO in `plan` (ADR-162) | S0.16, S0.21 | `nix run .#ci -- jobs` lists 16 build jobs; a fully uncached run passes; median runner-minutes per PR run −4 or more |
 | S0.23 | `plan` builds skein-sim and the sim-node system before the matrix (ADR-162) | S0.22 | no VM job compiles skein-sim; runner-minutes per Rust PR run −8 or more; median critical path ≤ +30 s |
 | S0.24 | Pushes to `main` run only the jobs with an uncached derivation (ADR-162) | S0.23 | a typical push runs `plan` and `gate` only; a push with uncached work builds it |
-| S0.25 | Docs-only pull requests run only `checks` (ADR-162) | S0.24 | a docs-only pull request runs plan, checks and gate; a `.nix` or `.rs` change runs every job |
+| S0.25 | Docs-only pull requests run only `checks` and `rust`: links, REUSE, formatting (ADR-162) | S0.24 | a docs-only pull request runs plan, checks, rust and gate; a `.nix` or `.rs` change runs every job |
 | S0.26 | A Rust toolchain for crane and treefmt without rust-src and rust-analyzer, the same release (ADR-074) | S0.18 | ≥ 100 MiB less download per Rust job, or closed with the numbers |
 | S0.27 | The advisories job without the full dev shell | S0.22 | the advisories job green without realising the dev shell, or closed with the numbers |
 | S0.28 | Local loop: `rustdoc-codes` in the dev shell, the clippy hook's arguments as AGENTS.md's | — | switching between the hook and the AGENTS.md command re-checks nothing; the doc-codes run rebuilds no proc macro |
