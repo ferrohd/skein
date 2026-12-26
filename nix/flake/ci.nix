@@ -15,6 +15,8 @@
 # - `ci.installables` names each job's derivations by the flake attributes they come from, which
 #   plan evaluates once and hands to the runners: their dry runs evaluate each check alone, not the
 #   grouping.
+# - plan builds what no binary cache holds of `ci.prebuild` before the matrix starts, so the sim
+#   VM jobs find it cached.
 {
   self,
   lib,
@@ -154,6 +156,12 @@ in
         inherit installables flake-outputs;
         # The KVM checks, which tools/ci.py builds one at a time where a job holds several.
         kvm = lib.attrNames (lib.filterAttrs (_: needsKvm) checks);
+        # What every sim VM job needs, which plan builds before the matrix starts (ADR-162): each
+        # compiled skein-sim itself (77–129 s, CI run 51923660946).
+        prebuild = lib.optionalAttrs primary {
+          inherit (config.packages) skein-sim;
+          sim-node = self.nixosConfigurations.sim-node.config.system.build.toplevel;
+        };
         # The slowest evaluations, which a job starts first (CI run 51925018944: regulatory-checks
         # 45 s, eval-pending 38 s, flake-outputs 34 s, eval-profiles-readonly 23 s, eval-options 19 s).
         slowFirst = [
@@ -173,7 +181,7 @@ in
             text = ''exec python3 ${../../tools/ci.py} "$@"'';
           }
         );
-        meta.description = "List CI's jobs, or build one job's derivations that no binary cache holds";
+        meta.description = "List CI's jobs, or build what no binary cache holds of one job or of plan's prebuild";
       };
     };
 }

@@ -6,6 +6,7 @@
 Usage (from the repository root; `nix run .#ci --` runs it with the flake's Python):
     tools/ci.py jobs                      # every job of every system, as ci.yml's build matrix (JSON)
     tools/ci.py build <system> <job>      # what one runner of ci.yml does
+    tools/ci.py prebuild <system>         # what plan builds before the matrix: `ci.prebuild`, as `build` does
 
 `jobs` lists each job with its derivations as the flake attributes they come from (`ci.installables`, such as
 `checks.<system>.<name>`), the slowest evaluations first (`ci.slowFirst`), and those of them that need KVM (`ci.kvm`).
@@ -20,6 +21,9 @@ by the derivation paths of their dry runs, so none is evaluated twice. In a job 
 one is built on its own, one at a time, after the job's other derivations, so no two VM tests share the runner's CPUs.
 A derivation that fails to evaluate or to build fails the job after the others are built. With `GITHUB_STEP_SUMMARY`
 set, the job's table is appended to it.
+
+`prebuild` does the same for `ci.prebuild`, the derivations every sim VM job shares, which plan builds before the
+matrix starts, so that no sim VM job builds them itself.
 """
 
 from __future__ import annotations
@@ -116,7 +120,17 @@ def build(system: str, job: str, plan: dict[str, list[str]] | None) -> int:
             print(f"ci: {system} has no job {job}", file=sys.stderr)
             return 1
     installables = {name_of(attribute): f".#{attribute}" for attribute in plan["installables"]}
-    kvm = {name_of(attribute) for attribute in plan["kvm"]}
+    return realise(system, job, installables, {name_of(attribute) for attribute in plan["kvm"]})
+
+
+def prebuild(system: str) -> int:
+    attribute = f"legacyPackages.{system}.ci.prebuild"
+    names = nix_eval(attribute, "builtins.attrNames")
+    return realise(system, "prebuild", {name: f".#{attribute}.{name}" for name in names}, set())
+
+
+def realise(system: str, job: str, installables: dict[str, str], kvm: set[str]) -> int:
+    """Builds the installables (by name) that no binary cache holds, those named in `kvm` one at a time if several."""
     # Evaluation is most of a cached job's time: a process per derivation, several at a time, instead of one
     # evaluating them in turn.
     with ThreadPoolExecutor(max_workers=EVALUATIONS) as pool:
@@ -172,10 +186,14 @@ def main() -> int:
     build_parser.add_argument(
         "--kvm", type=json.loads, help="those of them that need KVM (a JSON list); goes with --installables"
     )
+    prebuild_parser = commands.add_parser("prebuild", help="build what plan builds before the matrix, if uncached")
+    prebuild_parser.add_argument("system")
     args = parser.parse_args()
     if args.command == "jobs":
         print(json.dumps(jobs()))
         return 0
+    if args.command == "prebuild":
+        return prebuild(args.system)
     if (args.installables is None) != (args.kvm is None):
         build_parser.error("--installables and --kvm go together")
     plan = None if args.installables is None else {"installables": args.installables, "kvm": args.kvm}

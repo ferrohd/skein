@@ -1,8 +1,9 @@
 # PR/push CI (docs/plan/12-execution.md §3, ADR-106, ADR-162). The jobs come from the flake
 # (legacyPackages.<system>.ci.jobs, nix/flake/ci.nix), so a new check or package runs without
 # editing this file:
-# - plan checks a pull request's DCO sign-off, then lists every job of every system with its
-#   derivations (`nix run .#ci -- jobs`, tools/ci.py);
+# - plan checks a pull request's DCO sign-off, lists every job of every system with its
+#   derivations (`nix run .#ci -- jobs`, tools/ci.py), and builds what every sim VM job needs
+#   unless a cache holds it (`nix run .#ci -- prebuild x86_64-linux`);
 # - build runs each job on a runner of its own system (`nix run .#ci -- build <system> <job>`): it
 #   evaluates the job's derivations and builds only what no binary cache holds, so a job whose
 #   derivations are all cached ends after its evaluation, without downloading them; a job's VM
@@ -60,6 +61,15 @@ jobs:
           done
           exit $missing
       - uses: cachix/install-nix-action@v32
+        with:
+          # The build jobs' settings (x86_64), so the prebuild counts and builds as they do.
+          extra_nix_config: |
+            always-allow-substitutes = true
+            system-features = nixos-test benchmark big-parallel kvm
+      - uses: cachix/cachix-action@v18
+        with:
+          name: skein
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
       - name: List the jobs
         id: jobs
         run: echo "jobs=$(nix run .#ci -- jobs)" >> "$GITHUB_OUTPUT"
@@ -73,6 +83,15 @@ jobs:
           else
             echo run=false >> "$GITHUB_OUTPUT"
           fi
+      # What every sim VM job needs (ADR-162), pushed to Cachix before they start. A failure leaves
+      # plan green: a compile error is reported by the jobs that build the crates, and the matrix
+      # still runs. The step's timeout keeps plan within its own, at over twice the longest compile
+      # so far: skein-sim and its dependency build, up to 129 + 116 s (CI runs 51923660946,
+      # 51695097238).
+      - name: Build the simulator's inputs
+        continue-on-error: true
+        timeout-minutes: 10
+        run: nix run .#ci -- prebuild x86_64-linux
 
   build:
     name: ${{ matrix.job }} (${{ matrix.system }})
