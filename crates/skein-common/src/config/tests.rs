@@ -771,31 +771,43 @@ fn a_section_written_as_an_array_in_defaults_toml_is_refused_at_the_array(
     assert_eq!(cause.span().map(|span| &text[span]), Some(array));
 }
 
-// Each form of a TOML datetime, as every service section's value: refused at the value, the
-// section named.
+/// The sections of `node.toml` that are structs, by their keys. `defaults.toml` has them all but
+/// `mesh` (ADR-076).
+const STRUCT_SECTIONS: [&str; 5] = ["node", "mesh", "radio", "radio.mesh24", "radio.mesh5"];
+
+/// The keys of `structs`, then of every service section.
+fn section_keys<'a>(structs: impl Iterator<Item = &'a str>) -> Vec<String> {
+    structs
+        .map(str::to_owned)
+        .chain(Section::VARIANTS.iter().map(ToString::to_string))
+        .collect()
+}
+
+// Each form of a TOML datetime, as every section's value: refused at the value, the section named.
 #[rstest]
 #[case::an_offset_date_time("1979-05-27T07:32:00Z")]
 #[case::a_local_date_time("1979-05-27T07:32:00")]
 #[case::a_local_date("1979-05-27")]
 #[case::a_local_time("07:32:00")]
-fn a_service_section_written_as_a_datetime_in_node_toml_is_refused_at_the_datetime(
-    #[case] datetime: &str,
-) {
-    for section in Section::VARIANTS {
-        let text = format!("{section} = {datetime}\n");
+fn a_section_written_as_a_datetime_in_node_toml_is_refused_at_the_datetime(#[case] datetime: &str) {
+    for key in section_keys(STRUCT_SECTIONS.into_iter()) {
+        let text = format!("{key} = {datetime}\n");
         let parsed = NodeToml::parse(text.clone()).expect_err("a datetime");
         let assessed = assess_node(Some(&text), Some(PASSPHRASE));
         let Err(ConfigError::Node(read)) = assessed.config() else {
-            panic!("{section}: {:?}", assessed.config().err());
+            panic!("{key}: {:?}", assessed.config().err());
         };
         for error in [&parsed, read] {
-            assert_eq!(error.kind(), "node-toml-invalid", "{section}");
+            assert_eq!(error.kind(), "node-toml-invalid", "{key}");
             assert_eq!(
                 error.message(),
-                format!("invalid type: datetime, expected the [{section}] table"),
+                format!("invalid type: datetime, expected the [{key}] table"),
             );
-            let at = error.span().map(|span| &text[span]);
-            assert_eq!(at, Some(datetime), "{section}");
+            assert_eq!(
+                error.span().map(|span| &text[span]),
+                Some(datetime),
+                "{key}"
+            );
         }
     }
 }
@@ -805,24 +817,25 @@ fn a_service_section_written_as_a_datetime_in_node_toml_is_refused_at_the_dateti
 #[case::a_local_date_time("1979-05-27T07:32:00")]
 #[case::a_local_date("1979-05-27")]
 #[case::a_local_time("07:32:00")]
-fn a_service_section_written_as_a_datetime_in_defaults_toml_is_refused_at_the_datetime(
+fn a_section_written_as_a_datetime_in_defaults_toml_is_refused_at_the_datetime(
     #[case] datetime: &str,
 ) {
-    for section in Section::VARIANTS {
-        let text = format!("{section} = {datetime}\n");
+    let structs = STRUCT_SECTIONS.into_iter().filter(|&key| key != "mesh");
+    for key in section_keys(structs) {
+        let text = format!("{key} = {datetime}\n");
         let assessed = assess_all(&text, None, None, PROFILES_JSON);
         let Err(error @ ConfigError::Defaults(cause)) = assessed.config() else {
-            panic!("{section}: {:?}", assessed.config().err());
+            panic!("{key}: {:?}", assessed.config().err());
         };
-        assert_eq!(error.kind(), "defaults-toml-invalid", "{section}");
+        assert_eq!(error.kind(), "defaults-toml-invalid", "{key}");
         assert_eq!(
             cause.message(),
-            format!("invalid type: datetime, expected the [{section}] table"),
+            format!("invalid type: datetime, expected the [{key}] table"),
         );
         assert_eq!(
             cause.span().map(|span| &text[span]),
             Some(datetime),
-            "{section}"
+            "{key}"
         );
     }
 }
