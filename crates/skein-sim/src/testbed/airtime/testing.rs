@@ -18,6 +18,7 @@ use skein_common::testing::node_id;
 use super::ccmp::{KeyId, TemporalKey};
 use super::keys::{InstalledKey, InstalledKeys, KeysError};
 use super::recorded;
+use crate::testbed::lock;
 use crate::testbed::plan::Radio;
 
 /// A frame record (`frames.h`).
@@ -158,20 +159,17 @@ pub(super) struct FakeKeys {
 impl FakeKeys {
     /// `radio`'s keys from now on.
     pub(super) fn set(&self, radio: Radio, keys: Vec<InstalledKey>) {
-        self.keys.lock().expect("the keys").insert(radio, Ok(keys));
+        lock(&self.keys).insert(radio, Ok(keys));
     }
 
     /// `radio`'s keys cannot be read from now on.
     pub(super) fn fail(&self, radio: Radio) {
-        self.keys
-            .lock()
-            .expect("the keys")
-            .insert(radio, Err(format!("{radio}'s keys are gone")));
+        lock(&self.keys).insert(radio, Err(format!("{radio}'s keys are gone")));
     }
 
     /// The radios whose keys were read, in order.
     pub(super) fn reads(&self) -> Vec<Radio> {
-        self.reads.lock().expect("the reads").clone()
+        lock(&self.reads).clone()
     }
 }
 
@@ -180,8 +178,8 @@ impl InstalledKeys for FakeKeys {
         &self,
         radio: Radio,
     ) -> impl Future<Output = Result<Vec<InstalledKey>, KeysError>> + Send {
-        self.reads.lock().expect("the reads").push(radio);
-        future::ready(match self.keys.lock().expect("the keys").get(&radio) {
+        lock(&self.reads).push(radio);
+        future::ready(match lock(&self.keys).get(&radio) {
             None => Ok(Vec::new()),
             Some(Ok(keys)) => Ok(keys.clone()),
             Some(Err(why)) => Err(KeysError::Read {

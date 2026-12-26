@@ -138,7 +138,7 @@ async fn the_hold_lasts_the_duration_unless_told_to_stop_and_a_stop_before_it_en
     #[case] ending: RunEnding,
     #[case] lasted: Duration,
 ) {
-    let (_alarm, mut medium) = MediumWatch::new();
+    let (_alarm, medium) = MediumWatch::new();
     let start = Instant::now();
     let stop = async move {
         match stop_after {
@@ -146,14 +146,14 @@ async fn the_hold_lasts_the_duration_unless_told_to_stop_and_a_stop_before_it_en
             None => future::pending().await,
         }
     };
-    let held = hold(start, MINUTE, stop, &mut medium, future::pending()).await;
+    let held = hold(start, MINUTE, stop, &medium, future::pending()).await;
     assert!(matches!(held, Held::Ended(e) if e == ending), "{held:?}");
     assert_eq!(start.elapsed(), lasted);
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_hold_ends_when_the_medium_stops() {
-    let (alarm, mut medium) = MediumWatch::new();
+    let (alarm, medium) = MediumWatch::new();
     let start = Instant::now();
     let ring = async move {
         tokio::time::sleep(Duration::from_secs(7)).await;
@@ -161,7 +161,7 @@ async fn the_hold_ends_when_the_medium_stops() {
         future::pending::<()>().await;
     };
     let ending = tokio::select! {
-        ending = hold(start, MINUTE, future::pending(), &mut medium, future::pending()) => ending,
+        ending = hold(start, MINUTE, future::pending(), &medium, future::pending()) => ending,
         () = ring => unreachable!("rings, then waits forever"),
     };
     assert!(matches!(ending, Held::MediumStopped), "{ending:?}");
@@ -170,7 +170,7 @@ async fn the_hold_ends_when_the_medium_stops() {
 
 #[tokio::test(start_paused = true)]
 async fn the_hold_ends_when_the_links_cannot_follow() {
-    let (_alarm, mut medium) = MediumWatch::new();
+    let (_alarm, medium) = MediumWatch::new();
     let start = Instant::now();
     let links = async {
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -178,7 +178,7 @@ async fn the_hold_ends_when_the_links_cannot_follow() {
             "refused",
         ))))
     };
-    let held = hold(start, MINUTE, future::pending(), &mut medium, links).await;
+    let held = hold(start, MINUTE, future::pending(), &medium, links).await;
     assert!(
         matches!(
             held,

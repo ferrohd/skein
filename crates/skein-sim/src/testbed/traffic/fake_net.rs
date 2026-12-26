@@ -24,6 +24,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::time::{Instant, Sleep};
+use tokio_util::task::AbortOnDropHandle;
 
 use super::multicast::{Marking, Membership};
 use super::{Endpoint, FULL_SEGMENT};
@@ -72,6 +73,9 @@ struct State {
     stream_rate: u64,
     /// How long a datagram takes.
     latency: Duration,
+    /// The datagrams on their way, each a task that delivers it after the latency: held, so none
+    /// outlives the network (ADR-157 item 4).
+    in_flight: Vec<AbortOnDropHandle<()>>,
     /// Connections opened before this reset are reset.
     resets: u64,
     /// Where a socket was made, and what it is, in order.
@@ -91,6 +95,7 @@ impl FakeNet {
                 unplugged: Vec::new(),
                 stream_rate,
                 latency: Duration::ZERO,
+                in_flight: Vec::new(),
                 resets: 0,
                 made: Vec::new(),
             })),
@@ -345,7 +350,7 @@ impl Datagram for FakeDatagram {
             };
             if !self.net.is_cut() {
                 let datagram = payload.to_vec();
-                tokio::spawn(async move {
+                let delivery = tokio::spawn(async move {
                     tokio::time::sleep(latency).await;
                     // A receiver that is gone loses it, as a closed port would.
                     for member in members {
@@ -355,6 +360,10 @@ impl Datagram for FakeDatagram {
                         drop(inbox.send(datagram));
                     }
                 });
+                let mut state = self.net.state();
+                // Those delivered are let go: the list holds only those on their way.
+                state.in_flight.retain(|delivery| !delivery.is_finished());
+                state.in_flight.push(AbortOnDropHandle::new(delivery));
             }
             Ok(())
         };
@@ -451,10 +460,13 @@ impl AsyncWrite for FakeStream {
         let slice = usize::try_from(this.rate / 10).unwrap_or(usize::MAX).max(1);
         let written =
             ready!(Pin::new(&mut this.inner).poll_write(cx, &buf[..buf.len().min(slice)]))?;
-        let takes = Duration::from_secs_f64(
-            f64::from(u32::try_from(written).unwrap_or(u32::MAX))
-                / f64::from(u32::try_from(this.rate).unwrap_or(u32::MAX)),
-        );
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_precision_loss,
+            reason = "no `From` makes an f64 of a usize or a u64; exact up to 2^53 bytes, beyond \
+                      any test's"
+        )]
+        let takes = Duration::from_secs_f64(written as f64 / this.rate as f64);
         this.pause = Some(Box::pin(tokio::time::sleep(takes)));
         Poll::Ready(Ok(written))
     }

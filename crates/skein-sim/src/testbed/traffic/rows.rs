@@ -32,7 +32,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use skein_sim_model::records::{Datagram, FlowRecords, StreamSecond};
 pub(super) use skein_sim_model::records::{
@@ -46,43 +46,36 @@ use crate::testbed::csv::{
 };
 
 /// What happened to a stream, with what its row says of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(StreamEventKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`StreamEvent`]. The text form is the `event` column's."
+)]
 pub(super) enum StreamEvent {
     /// A connection opened.
+    #[strum_discriminants(strum(to_string = "connected"))]
     Connected,
     /// A second's bytes arrived.
+    #[strum_discriminants(strum(to_string = "received"))]
     Received {
         /// The bytes of that second.
         bytes: u64,
     },
-    /// A connection closed, for this reason.
-    Closed(CloseReason),
+    /// A connection closed.
+    #[strum_discriminants(strum(to_string = "closed"))]
+    Closed(
+        /// Why.
+        CloseReason,
+    ),
 }
 
 impl StreamEvent {
     /// Its kind, which the `event` column names.
-    pub(super) const fn kind(self) -> StreamEventKind {
-        match self {
-            Self::Connected => StreamEventKind::Connected,
-            Self::Received { .. } => StreamEventKind::Received,
-            Self::Closed(_) => StreamEventKind::Closed,
-        }
+    pub(super) fn kind(self) -> StreamEventKind {
+        self.into()
     }
-}
-
-/// The kind of a [`StreamEvent`]. The text form is the `event` column's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub(super) enum StreamEventKind {
-    /// [`StreamEvent::Connected`].
-    #[strum(to_string = "connected")]
-    Connected,
-    /// [`StreamEvent::Received`].
-    #[strum(to_string = "received")]
-    Received,
-    /// [`StreamEvent::Closed`].
-    #[strum(to_string = "closed")]
-    Closed,
 }
 
 impl TextForm for StreamEventKind {

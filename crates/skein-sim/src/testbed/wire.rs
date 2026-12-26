@@ -4,7 +4,13 @@
 //! The Ethernet, 802.1Q, IPv4 and UDP headers skein-sim reads and writes (ADR-138): each a
 //! `#[repr(C)]` struct of bytes and network-order fields that zerocopy casts from the first bytes
 //! of a frame or a packet, and to bytes, so no offset is counted by hand and no read goes past the
-//! bytes there are.
+//! bytes there are. Its users (ADR-138 item 1):
+//! - the airtime classifier (ADR-113), through [`udp_destination`]: where the UDP datagram of an
+//!   Ethernet frame goes, as soon as UDP's ports are there; not a fragment's (#550), as a later
+//!   one's bytes where the ports would be are its payload's;
+//! - the packet-socket reader (ADR-121), through [`udp_datagram`]: an IPv4 packet's whole UDP
+//!   datagram, not a fragment's;
+//! - the ARP announcer (ADR-132), which builds its frame with [`Ethernet`].
 //!
 //! Each size and offset is a constant whose doc comment starts with its C expression in the
 //! kernel's uapi headers (`linux/if_ether.h`, `linux/ip.h`, `linux/udp.h`, `linux/in.h`), which
@@ -169,8 +175,9 @@ const _: () = {
 
 /// Where the IPv4 UDP datagram an Ethernet frame carries goes, as far as the frame's first bytes
 /// `frame` show it: past an 802.1Q tag if there is one, and as soon as UDP's ports are there, so
-/// the rest of its header need not be. An IPv4 header shorter than [`IPV4_HEADER`] has no UDP
-/// header after it, as for [`udp_datagram`].
+/// the rest of its header need not be. As for [`udp_datagram`], an IPv4 header shorter than
+/// [`IPV4_HEADER`] has no UDP header after it, and a fragment is not read: a later one's bytes
+/// where the ports would be are its payload's, and the first of several goes with them.
 #[must_use]
 pub(crate) fn udp_destination(frame: &[u8]) -> Option<SocketAddrV4> {
     let (ethernet, rest) = Ethernet::ref_from_prefix(frame).ok()?;
@@ -186,7 +193,11 @@ pub(crate) fn udp_destination(frame: &[u8]) -> Option<SocketAddrV4> {
     }
     let (ip, _) = Ipv4::ref_from_prefix(rest).ok()?;
     let header = ip.header_len();
-    if ip.version() != IPVERSION || header < IPV4_HEADER || ip.protocol != IPPROTO_UDP {
+    if ip.version() != IPVERSION
+        || header < IPV4_HEADER
+        || ip.protocol != IPPROTO_UDP
+        || ip.is_fragment()
+    {
         return None;
     }
     let (ports, _) = UdpPorts::ref_from_prefix(rest.get(header..)?).ok()?;

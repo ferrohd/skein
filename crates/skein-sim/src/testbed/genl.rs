@@ -123,8 +123,6 @@ impl InNetns for NewRadio {
 
 /// mBm in a dBm (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER` is in mBm).
 const MBM_PER_DBM: u32 = 100;
-/// kHz in a MHz (`NL80211_FREQUENCY_ATTR_FREQ` is in MHz, `_OFFSET` in kHz).
-const KHZ_PER_MHZ: u32 = 1000;
 
 /// What a wiphy dump's `messages` say the channel at `frequency` allows: its
 /// `NL80211_FREQUENCY_ATTR_MAX_TX_POWER`, rounded down to whole dBm, since the card allows no
@@ -159,7 +157,8 @@ fn card_max<'m>(
         .and_then(allowed)
 }
 
-/// A channel's centre: its MHz and its kHz offset.
+/// A channel's centre: its MHz (`NL80211_FREQUENCY_ATTR_FREQ`) and its kHz offset (`_OFFSET`);
+/// none without its MHz, or past `u32` kHz.
 fn centre(channel: &Nl80211Frequency) -> Option<Khz> {
     let mut mhz = None;
     let mut offset = 0;
@@ -170,7 +169,8 @@ fn centre(channel: &Nl80211Frequency) -> Option<Khz> {
             offset = *khz;
         }
     }
-    mhz.and_then(|mhz| mhz.checked_mul(KHZ_PER_MHZ)?.checked_add(offset))
+    mhz.and_then(Khz::checked_from_mhz)
+        .and_then(|grid| grid.as_khz().checked_add(offset))
         .map(Khz::from_khz)
 }
 

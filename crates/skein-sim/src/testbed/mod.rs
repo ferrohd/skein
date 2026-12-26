@@ -51,7 +51,7 @@ mod wserver;
 pub use airtime::AirtimeError;
 pub use airtime::phy::UnknownBasicRate;
 pub use containers::ContainerPaths;
-pub use csv::{CsvError, Fixed, FixedError, NotAStruct, ReadError, RowProblem};
+pub use csv::{CsvError, Fixed, FixedError, ReadError, RowProblem};
 pub use events::{EventLogError, PlayError};
 pub use lifecycle::{CleanFailed, Leftovers, Removal, RemovalFailed, SetupFailed, TeardownFailed};
 pub use lock::LockError;

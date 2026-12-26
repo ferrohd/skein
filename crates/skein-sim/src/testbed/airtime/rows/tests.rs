@@ -10,7 +10,7 @@ use rstest::rstest;
 use skein_common::testing::node_id;
 
 use super::*;
-use crate::testbed::csv::header;
+use crate::output::columns::header;
 
 #[tokio::test]
 async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {

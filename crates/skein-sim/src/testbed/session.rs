@@ -143,7 +143,7 @@ pub(crate) async fn hold(
     start: Instant,
     duration: Duration,
     stop: impl Future<Output = ()>,
-    medium: &mut MediumWatch,
+    medium: &MediumWatch,
     play: impl Future<Output = Result<Infallible, PlayError>>,
 ) -> Held {
     // From t = 0, not from the hold's first poll, which the recorders' start delays (ADR-105

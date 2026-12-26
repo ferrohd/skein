@@ -11,7 +11,7 @@ use skein_sim_model::testing::{flow_name, static_node};
 
 use super::super::Setting;
 use super::*;
-use crate::testbed::csv::header;
+use crate::output::columns::header;
 use crate::testbed::fakes::run;
 
 /// A probe, TCP bulk, CoT, TLS sessions and a video placeholder between nodes 1 and 4, which have

@@ -135,6 +135,18 @@ fn a_frame_of_anything_but_ipv4_udp_shows_no_udp_destination(#[case] bytes: Vec<
     assert_eq!(udp_destination(&bytes), None);
 }
 
+#[rstest]
+#[case::the_first_of_its_fragments(sa_with(&[(6, 0x60)]))]
+// Its bytes where UDP's ports would be are its payload's, here SA's ports.
+#[case::a_later_fragment(sa_with(&[(7, 1)]))]
+fn a_frame_of_a_fragment_shows_no_udp_destination_as_a_fragment_has_no_udp_datagram(
+    #[case] packet: Vec<u8>,
+    #[values(&[][..], &TAG[..])] tags: &[u8],
+) {
+    assert_eq!(udp_datagram(&packet), None);
+    assert_eq!(udp_destination(&frame(tags, 0x0800, &packet)), None);
+}
+
 #[test]
 fn an_ethernet_header_is_its_destination_source_and_ethertype_in_network_order() {
     let header = Ethernet::new([0xff; 6], [0x02, 0x73, 0, 4, 0, 0x0e], 0x0806);

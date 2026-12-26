@@ -379,7 +379,7 @@ impl<P: PortSet> Up<'_, P> {
         start: Instant,
         log: &'a mut EventLog,
     ) -> (
-        &'a mut MediumWatch,
+        &'a MediumWatch,
         impl Future<Output = Result<Infallible, PlayError>> + Send + 'a,
     ) {
         let Self {
