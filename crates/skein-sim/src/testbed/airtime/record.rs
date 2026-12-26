@@ -7,7 +7,9 @@
 //! `checks.header-numbers`. The layout below has no C struct to cite with `sizeof` or `offsetof`: the patch writes
 //! the record field by field, so `FRAMES_HEADER` and `FRAMES_ATTEMPT` check its sizes, and the VM tests `wmediumd`
 //! and `sim-airtime` its fields, end to end (`frames.h`'s `struct frame_attempt` is wmediumd's attempt in memory, not
-//! the record's). Every field is little-endian:
+//! the record's). The header and the attempts are read as ADR-138 reads the network's headers: `#[repr(C)]` structs
+//! of bytes and little-endian fields that zerocopy casts from the datagram, never past its bytes, their sizes those
+//! two constants and their offsets the table's, asserted when the crate compiles. Every field is little-endian:
 //!
 //! | offset | size | field |
 //! |---|---|---|
@@ -28,6 +30,7 @@
 //! | 48 | 8 n | each attempt: rate index (i8), tries (u8), `MAC80211_HWSIM_TX_RC_*` flags (u16), TXTIME of a try (µs) (u32) |
 //! | 48 + 8 n | | the frame's first bytes |
 
+use std::mem::{offset_of, size_of};
 use std::num::NonZeroU8;
 use std::time::Duration;
 
@@ -35,8 +38,11 @@ use skein_common::identity::MacAddress;
 use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::Band;
 use thiserror::Error;
+use zerocopy::byteorder::little_endian::{I32, U16, U32, U64};
+use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
 use super::phy::{Rate, Spectrum, UnknownRate};
+use crate::testbed::wire::ETH_ALEN;
 
 const MAGIC: &[u8; 4] = b"SKFR";
 /// `FRAMES_VERSION`: version 1's fields, with up to 512 bytes of the frame (ADR-113).
@@ -55,6 +61,60 @@ pub(crate) const MAX_RECORD: usize = HEADER + ATTEMPT * MAX_ATTEMPTS + MAX_PREFI
 const NO_ACK: u32 = 1 << 1;
 /// `HWSIM_TX_STAT_ACK`: acknowledged; wmediumd sets it on every group-addressed frame too.
 const STAT_ACK: u32 = 1 << 2;
+
+/// A record's header: the table's fields before the attempts.
+#[derive(Debug, Clone, Copy, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[repr(C)]
+struct RawHeader {
+    magic: [u8; 4],
+    version: U16,
+    header_length: U16,
+    start: U64,
+    // The time wmediumd charges: its model, not the air's (ADR-112 item 3).
+    _charge: U32,
+    lost: U32,
+    frequency: U32,
+    flags: U32,
+    _signal: I32,
+    transmitter: [u8; ETH_ALEN],
+    frame_length: U16,
+    attempt_count: u8,
+    _zero: u8,
+    prefix_length: U16,
+}
+
+/// An attempt: rate index, tries, `MAC80211_HWSIM_TX_RC_*` flags and TXTIME of a try (µs).
+#[derive(Debug, Clone, Copy, FromBytes, KnownLayout, Immutable, Unaligned)]
+#[repr(C)]
+struct RawAttempt {
+    index: i8,
+    tries: u8,
+    flags: U16,
+    txtime: U32,
+}
+
+// Each struct is laid out as the module's table, `frames.h`'s: its size is the constant that
+// `checks.header-numbers` asserts against `frames.h`, and its offsets are the table's.
+const _: () = {
+    assert!(size_of::<RawHeader>() == HEADER);
+    assert!(offset_of!(RawHeader, version) == 4);
+    assert!(offset_of!(RawHeader, header_length) == 6);
+    assert!(offset_of!(RawHeader, start) == 8);
+    assert!(offset_of!(RawHeader, _charge) == 16);
+    assert!(offset_of!(RawHeader, lost) == 20);
+    assert!(offset_of!(RawHeader, frequency) == 24);
+    assert!(offset_of!(RawHeader, flags) == 28);
+    assert!(offset_of!(RawHeader, _signal) == 32);
+    assert!(offset_of!(RawHeader, transmitter) == 36);
+    assert!(offset_of!(RawHeader, frame_length) == 42);
+    assert!(offset_of!(RawHeader, attempt_count) == 44);
+    assert!(offset_of!(RawHeader, _zero) == 45);
+    assert!(offset_of!(RawHeader, prefix_length) == 46);
+    assert!(size_of::<RawAttempt>() == ATTEMPT);
+    assert!(offset_of!(RawAttempt, tries) == 1);
+    assert!(offset_of!(RawAttempt, flags) == 2);
+    assert!(offset_of!(RawAttempt, txtime) == 4);
+};
 
 /// A frame on the medium, as wmediumd sent it, borrowing its first bytes from the record. Only
 /// [`Transmission::parse`] makes one: each of its rates is one of its band, it was tried at least
@@ -91,18 +151,12 @@ pub(crate) struct Attempt {
 }
 
 impl Attempt {
-    /// The attempt of a record's 8 bytes `bytes` on `spectrum`: rate index (i8), tries (u8),
-    /// `MAC80211_HWSIM_TX_RC_*` flags (u16) and TXTIME of a try (µs) (u32).
-    fn decode(bytes: [u8; ATTEMPT], spectrum: Spectrum) -> Result<Self, RecordError> {
-        let [index, tries, f0, f1, t0, t1, t2, t3] = bytes;
+    /// The attempt of a record's `raw` one on `spectrum`.
+    fn decode(raw: RawAttempt, spectrum: Spectrum) -> Result<Self, RecordError> {
         Ok(Self {
-            rate: Rate::decode(
-                i8::from_le_bytes([index]),
-                u16::from_le_bytes([f0, f1]),
-                spectrum,
-            )?,
-            tries: NonZeroU8::new(tries).ok_or(RecordError::NoTry)?,
-            txtime: Duration::from_micros(u64::from(u32::from_le_bytes([t0, t1, t2, t3]))),
+            rate: Rate::decode(raw.index, raw.flags.get(), spectrum)?,
+            tries: NonZeroU8::new(raw.tries).ok_or(RecordError::NoTry)?,
+            txtime: Duration::from_micros(u64::from(raw.txtime.get())),
         })
     }
 
@@ -209,60 +263,6 @@ impl RecordError {
     }
 }
 
-/// A datagram's little-endian fields, read in order: a field the datagram ends before is
-/// [`RecordError::Short`].
-#[derive(Debug)]
-struct Fields<'d> {
-    rest: &'d [u8],
-    /// The datagram's length.
-    length: usize,
-}
-
-impl<'d> Fields<'d> {
-    const fn new(datagram: &'d [u8]) -> Self {
-        Self {
-            rest: datagram,
-            length: datagram.len(),
-        }
-    }
-
-    const fn short(&self) -> RecordError {
-        RecordError::Short {
-            length: self.length,
-        }
-    }
-
-    /// The next `N` bytes.
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], RecordError> {
-        let (&field, rest) = self.rest.split_first_chunk::<N>().ok_or(self.short())?;
-        self.rest = rest;
-        Ok(field)
-    }
-
-    /// The next `count` bytes.
-    fn bytes(&mut self, count: usize) -> Result<&'d [u8], RecordError> {
-        let (field, rest) = self.rest.split_at_checked(count).ok_or(self.short())?;
-        self.rest = rest;
-        Ok(field)
-    }
-
-    fn u8(&mut self) -> Result<u8, RecordError> {
-        self.array().map(u8::from_le_bytes)
-    }
-
-    fn u16(&mut self) -> Result<u16, RecordError> {
-        self.array().map(u16::from_le_bytes)
-    }
-
-    fn u32(&mut self) -> Result<u32, RecordError> {
-        self.array().map(u32::from_le_bytes)
-    }
-
-    fn u64(&mut self) -> Result<u64, RecordError> {
-        self.array().map(u64::from_le_bytes)
-    }
-}
-
 impl<'d> Transmission<'d> {
     /// The frame of wmediumd's record `datagram`.
     ///
@@ -270,62 +270,58 @@ impl<'d> Transmission<'d> {
     /// [`RecordError`] for a datagram that is no version-2 record, whose length is not its
     /// header's and frame bytes', or whose frequency, rates or tries no frame has.
     pub(crate) fn parse(datagram: &'d [u8]) -> Result<Self, RecordError> {
-        let mut fields = Fields::new(datagram);
-        if datagram.len() < HEADER {
-            return Err(fields.short());
-        }
-        if fields.array()? != *MAGIC {
+        let short = RecordError::Short {
+            length: datagram.len(),
+        };
+        let Ok((raw, rest)) = RawHeader::ref_from_prefix(datagram) else {
+            return Err(short);
+        };
+        if raw.magic != *MAGIC {
             return Err(RecordError::Magic);
         }
-        let version = fields.u16()?;
+        let version = raw.version.get();
         if version != VERSION {
             return Err(RecordError::Version(version));
         }
-        let header = usize::from(fields.u16()?);
-        let start = Duration::from_nanos(fields.u64()?);
-        // The time wmediumd charges: its model, not the air's (ADR-112 item 3).
-        fields.array::<4>()?;
-        let lost = fields.u32()?;
-        let frequency = fields.u32()?;
-        let flags = fields.u32()?;
-        // The signal.
-        fields.array::<4>()?;
-        let transmitter = MacAddress::new(fields.array()?);
-        let length = fields.u16()?;
-        let count = usize::from(fields.u8()?);
-        // 0.
-        fields.array::<1>()?;
-        let carried = usize::from(fields.u16()?);
+        let header = usize::from(raw.header_length.get());
+        let count = usize::from(raw.attempt_count);
         if count > MAX_ATTEMPTS || header != HEADER.saturating_add(ATTEMPT.saturating_mul(count)) {
             return Err(RecordError::Header {
                 header,
                 attempts: count,
             });
         }
-        let attempts = fields.bytes(ATTEMPT.saturating_mul(count))?;
-        let prefix = fields.bytes(carried)?;
-        if !fields.rest.is_empty() {
+        let Ok((attempts, rest)) = <[RawAttempt]>::ref_from_prefix_with_elems(rest, count) else {
+            return Err(short);
+        };
+        let carried = usize::from(raw.prefix_length.get());
+        let (prefix, rest) = rest.split_at_checked(carried).ok_or(short)?;
+        if !rest.is_empty() {
             return Err(RecordError::Length {
                 length: datagram.len(),
                 expected: header.saturating_add(carried),
             });
         }
+        let length = raw.frame_length.get();
         if carried > MAX_PREFIX || prefix.len() > usize::from(length) {
             return Err(RecordError::Prefix {
                 bytes: carried,
                 length: u64::from(length),
             });
         }
+        let frequency = raw.frequency.get();
         let spectrum = Spectrum::of_mhz(frequency).ok_or(RecordError::Frequency(frequency))?;
         // The frequency's band as wmediumd has two: 2.4 GHz, and other (`frames.c`).
         let of_frequency = match spectrum {
             Spectrum::Ghz2_4 => Band::Mesh24,
             Spectrum::Ghz5 | Spectrum::Ghz6 => Band::Mesh5,
         };
+        let transmitter = MacAddress::new(raw.transmitter);
         let band = transmitter
             .decode()
             .and_then(|(_, role)| role.band())
             .unwrap_or(of_frequency);
+        let flags = raw.flags.get();
         let outcome = if flags & NO_ACK != 0 {
             Outcome::NoAck
         } else if flags & STAT_ACK != 0 {
@@ -333,15 +329,13 @@ impl<'d> Transmission<'d> {
         } else {
             Outcome::Unacknowledged
         };
-        // `ATTEMPT · count` bytes: no remainder.
-        let (attempts, _) = attempts.as_chunks::<ATTEMPT>();
         let (first, rest) = attempts.split_first().ok_or(RecordError::NoAttempt)?;
         let mut tried = NonEmpty::with_capacity(Attempt::decode(*first, spectrum)?, attempts.len());
         for attempt in rest {
             tried.push(Attempt::decode(*attempt, spectrum)?);
         }
         Ok(Self {
-            start,
+            start: Duration::from_nanos(raw.start.get()),
             band,
             spectrum,
             transmitter,
@@ -351,7 +345,7 @@ impl<'d> Transmission<'d> {
             prefix,
             lost: Lost {
                 band: of_frequency,
-                records: lost,
+                records: raw.lost.get(),
             },
         })
     }

@@ -384,6 +384,21 @@ fn recorded_records() -> Vec<Vec<u8>> {
         .collect()
 }
 
+#[test]
+fn a_record_cut_anywhere_is_short_of_its_bytes() {
+    // Cut in its header, its attempts or its frame's bytes.
+    for record in recorded_records().into_iter().chain([unicast().bytes()]) {
+        for cut in 0..record.len() {
+            assert_eq!(
+                Transmission::parse(&record[..cut]),
+                Err(RecordError::Short { length: cut }),
+                "{cut} of {} bytes",
+                record.len()
+            );
+        }
+    }
+}
+
 /// What every record parsed holds, whatever it was parsed from.
 fn holds_a_frame_that_can_exist(datagram: &[u8]) -> Result<(), TestCaseError> {
     let Ok(parsed) = Transmission::parse(datagram) else {

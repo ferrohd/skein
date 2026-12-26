@@ -315,7 +315,8 @@ return (ADR-064, N16).
 tokio, tracing (+ journald), serde/toml, prost, axum + askama + htmx, prometheus-client, clap, thiserror/anyhow,
 netlink crates (`neli`, `wl-nl80211`, `netlink-packet-*`, `genetlink`, `rtnetlink`), `zbus` (skein-sim's systemd control, ADR-097) plus a small batman-adv generic-netlink module,
 nftables JSON, wpa_supplicant control-socket client, gstreamer-rs, libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf,
-zeroize (secrets wiped on drop, ADR-115), zerocopy (skein-sim's Ethernet, IPv4 and UDP headers, ADR-138), tokio-util
+zeroize (secrets wiped on drop, ADR-115), zerocopy (skein-sim's Ethernet, IPv4 and UDP headers, ADR-138, and in
+the same way wmediumd's frame records, wserver's messages, the flows' datagram header and RTP's), tokio-util
 (cancellation tokens and tasks aborted on drop, ADR-157), quick-xml, sd-notify (watchdog). This is the starting point,
 not a closed list: further crates are added once they pass the ADR-081 vetting (fit, guarantees, boundary, health,
 cost). Every dependency is declared once in the root `[workspace.dependencies]`; crates inherit it
