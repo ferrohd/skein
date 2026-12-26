@@ -39,8 +39,27 @@ let
     nativeBuildInputs = [ pkgs.protobuf ];
   };
 
-  # Packages: release profile.
-  cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+  binaryNames = [
+    "skeinctl"
+    "skein-sim"
+    # Temporary: the static mesh of the sim nodes until skein-radiod (ADR-100).
+    "skein-static-mesh"
+  ];
+  binaryCargoArgs = name: "--locked -p ${name}";
+
+  # Packages: release profile. The dependency build runs each binary's own command, as `cargo build -p NAME` resolves
+  # features for NAME's graph alone: after a workspace-wide build, each binary compiled 10–33 dependencies again (CI
+  # run 51923660946). Nothing in release runs clippy or tests, so no `check --all-targets` and no `test --no-run`,
+  # about 60% of the build (CI run 51695097238).
+  cargoArtifacts = craneLib.buildDepsOnly (
+    commonArgs
+    // {
+      doCheck = false;
+      buildPhaseCargoCommand = lib.concatMapStringsSep "\n" (
+        name: "cargoWithProfile build ${binaryCargoArgs name}"
+      ) binaryNames;
+    }
+  );
 
   # Checks: dev profile, as a local `cargo nextest run`, so overflow checks and debug assertions are on.
   checkArgs = commonArgs // {
@@ -63,17 +82,12 @@ let
       // {
         inherit cargoArtifacts;
         pname = name;
-        cargoExtraArgs = "--locked -p ${name}";
+        cargoExtraArgs = binaryCargoArgs name;
         doCheck = false;
       }
     );
 
-  binaries = {
-    skeinctl = binary "skeinctl";
-    skein-sim = binary "skein-sim";
-    # Temporary: the static mesh of the sim nodes until skein-radiod (ADR-100).
-    skein-static-mesh = binary "skein-static-mesh";
-  };
+  binaries = lib.genAttrs binaryNames binary;
 
   # ADR-074: `rust-version` names the toolchain's minor release, so a crate cannot quietly fall behind it.
   rustVersion = lib.versions.majorMinor toolchain.version;
