@@ -39,6 +39,8 @@ use crate::fs::{
 };
 use crate::provenance::{Fact, FactName, Provenance};
 
+pub use columns::NotAStruct;
+
 /// Where runs go by default: simhost's state directory for skein-sim.
 pub(crate) const RUNS_DIR: &str = "/var/lib/skein-sim/runs";
 
@@ -495,6 +497,7 @@ impl OutputError {
     }
 }
 
+pub(crate) mod columns;
 pub mod report;
 
 #[cfg(test)]

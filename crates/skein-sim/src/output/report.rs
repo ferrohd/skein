@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A run's report (ADR-127, ADR-135): its directory, `report/` in the run's by default, holds
-//! - `asserts.csv`, a row for each threshold of each assert,
-//!   `assert,metric,threshold,value,samples,verdict,reason`: the aggregation of the samples
-//!   (empty without any), how many samples there were, `pass`, `fail` or `no-data`, and why;
+//! - `asserts.csv`, a row for each threshold of each assert, whose columns are `AssertRecord`'s
+//!   fields: the assert, its metric and the threshold, the `value` the samples aggregate to (empty
+//!   without any), how many `samples` there were, the `verdict`, `pass`, `fail` or `no-data`, and
+//!   the `reason`;
 //! - `plots/<assert>.svg`, the plot of each assert with samples ([`skein_sim_model::plot`]);
 //! - `report.md`, which says it all with the run, what it ran on and its events as played
 //!   (`markdown`).
@@ -17,12 +18,13 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use skein_sim_model::plot;
 use skein_sim_model::records::PlayedEvent;
 use skein_sim_model::scenario::Run;
 use skein_sim_model::verdict::{Judgement, Verdict};
 
+use super::columns::columns;
 use super::{OutputError, Recorded, RunEnding};
 use crate::fs::{FileMode, create_new_with, refuse_non_empty};
 
@@ -37,28 +39,20 @@ const ASSERTS: &str = "asserts.csv";
 const MARKDOWN: &str = "report.md";
 /// The asserts' plots.
 const PLOTS: &str = "plots";
-/// Its columns: [`AssertRecord`]'s fields.
-const COLUMNS: [&str; 7] = [
-    "assert",
-    "metric",
-    "threshold",
-    "value",
-    "samples",
-    "verdict",
-    "reason",
-];
 
-/// A row of `asserts.csv`.
-#[derive(Debug, Serialize)]
-struct AssertRecord<'a> {
-    assert: &'a str,
-    metric: &'static str,
+/// A row of `asserts.csv` as it is written (`S`: `&str`) and read back (`String`): its fields are
+/// the file's columns, which [`columns`] takes from the owned one's `Deserialize`.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssertRecord<S> {
+    assert: S,
+    metric: S,
     threshold: String,
     /// As the reason writes it: the shortest text that reads back as the number, `inf` for an
     /// infinite one.
     value: Option<String>,
     samples: u64,
-    verdict: &'static str,
+    verdict: S,
     reason: String,
 }
 
@@ -131,15 +125,27 @@ pub fn write(dir: &Path, report: &Report<'_>) -> Result<Written, OutputError> {
 fn write_asserts(dir: &Path, judgements: &[Judgement<'_>]) -> Result<PathBuf, OutputError> {
     let path = dir.join(ASSERTS);
     let io_error = |e| OutputError::io("write", &path, e);
+    let columns = columns::<AssertRecord<String>>().map_err(|e| io_error(io::Error::other(e)))?;
     let file = File::create_new(&path).map_err(io_error)?;
     let mut csv = csv::WriterBuilder::new()
         .has_headers(false)
         .from_writer(file);
     let csv_error = |e: csv::Error| OutputError::io("write", &path, io::Error::other(e));
-    csv.write_record(COLUMNS).map_err(csv_error)?;
-    for judgement in judgements {
-        for &(threshold, verdict) in &judgement.verdicts {
-            csv.serialize(AssertRecord {
+    csv.write_record(columns).map_err(csv_error)?;
+    for record in records(judgements) {
+        csv.serialize(record).map_err(csv_error)?;
+    }
+    csv.flush().map_err(io_error)?;
+    Ok(path)
+}
+
+/// The rows of `asserts.csv` of `judgements`: one for each threshold of each assert, in order.
+fn records<'a>(judgements: &'a [Judgement<'a>]) -> impl Iterator<Item = AssertRecord<&'a str>> {
+    judgements.iter().flat_map(|judgement| {
+        judgement
+            .verdicts
+            .iter()
+            .map(move |&(threshold, verdict)| AssertRecord {
                 assert: judgement.assert.name().as_str(),
                 metric: judgement.assert.metric().kind().into(),
                 threshold: threshold.to_string(),
@@ -148,11 +154,7 @@ fn write_asserts(dir: &Path, judgements: &[Judgement<'_>]) -> Result<PathBuf, Ou
                 verdict: verdict.kind(),
                 reason: verdict.reason(threshold).to_string(),
             })
-            .map_err(csv_error)?;
-        }
-    }
-    csv.flush().map_err(io_error)?;
-    Ok(path)
+    })
 }
 
 /// Writes the asserts' verdicts into `out` as the command line says them: a line per threshold,

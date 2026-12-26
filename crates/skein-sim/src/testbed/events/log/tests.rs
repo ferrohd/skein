@@ -13,7 +13,7 @@ use skein_sim_model::scenario::Run;
 use skein_sim_model::testing::static_node;
 
 use super::*;
-use crate::testbed::csv::header;
+use crate::output::columns::header;
 use crate::testbed::fakes::run;
 
 /// The actions of `events`, in a run of nodes 1 and 4.

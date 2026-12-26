@@ -9,7 +9,7 @@ use rstest::rstest;
 use skein_common::testing::{mac, node_id};
 
 use super::*;
-use crate::testbed::csv::header;
+use crate::output::columns::header;
 use crate::testbed::metrics::{Channel, Plink, Width};
 
 #[tokio::test]

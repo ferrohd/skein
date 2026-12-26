@@ -16,6 +16,7 @@ use skein_sim_model::testing::static_node;
 use skein_sim_model::verdict;
 
 use super::*;
+use crate::output::columns::header;
 use crate::provenance::{Fact, FactName, Provenance};
 
 /// A run of two nodes with a probe from 1 to 4 and three asserts on it: one that holds, one that
@@ -175,6 +176,44 @@ fn the_report_has_a_row_per_threshold_with_its_value_samples_verdict_and_reason(
     );
 }
 
+/// `record` as it is written: its texts borrowed.
+fn borrowed(record: &AssertRecord<String>) -> AssertRecord<&str> {
+    AssertRecord {
+        assert: &record.assert,
+        metric: &record.metric,
+        threshold: record.threshold.clone(),
+        value: record.value.clone(),
+        samples: record.samples,
+        verdict: &record.verdict,
+        reason: record.reason.clone(),
+    }
+}
+
+#[test]
+fn the_reports_rows_read_back_as_the_records_it_wrote() {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let run = run();
+    let measured = measured();
+    let judgements = verdict::judge(&run, run.asserts(), &measured).expect("judged");
+    let recorded = recorded();
+    let out = tmp.path().join("report");
+    let written = write(&out, &report(&run, &recorded, &judgements, &[])).expect("written");
+    let mut reader = csv::Reader::from_path(&written.asserts).expect("the report");
+    assert_eq!(
+        reader.headers().expect("a header"),
+        columns::<AssertRecord<String>>().expect("a record")
+    );
+    let read: Vec<AssertRecord<String>> = reader
+        .deserialize()
+        .collect::<Result<_, _>>()
+        .expect("its rows");
+    assert_eq!(
+        read.iter().map(borrowed).collect::<Vec<_>>(),
+        records(&judgements).collect::<Vec<_>>()
+    );
+    assert_eq!(read.len(), 4, "a row per threshold");
+}
+
 #[test]
 fn report_md_says_the_run_what_it_ran_on_its_verdicts_events_and_each_assert_with_its_plot() {
     let tmp = tempfile::tempdir().expect("a directory");
@@ -234,7 +273,7 @@ fn a_run_without_asserts_has_a_report_of_its_header_alone() {
     let written = write(&out, &report(&run, &recorded, &[], &[])).expect("written");
     assert_eq!(
         fs::read_to_string(written.asserts).expect("the report"),
-        "assert,metric,threshold,value,samples,verdict,reason\n"
+        format!("{}\n", header::<AssertRecord<String>>())
     );
     let markdown = fs::read_to_string(written.markdown).expect("report.md");
     assert!(
