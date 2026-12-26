@@ -468,6 +468,17 @@ fn a_record_of_a_provenance_without_each_fact_once_is_refused(#[case] edit: fn(&
 }
 
 #[test]
+fn a_record_that_names_no_columns_is_an_error_of_its_own_kind_that_says_so() {
+    let refused = columns::columns::<u8>().expect_err("a number names no columns");
+    let error = OutputError::from(refused);
+    assert_eq!(error.kind(), "output-columns");
+    assert_eq!(
+        error.to_string(),
+        "u8 is not a struct of named fields: it names no columns"
+    );
+}
+
+#[test]
 fn a_directory_without_a_runs_record_is_not_a_runs() {
     let tmp = tempfile::tempdir().expect("a directory");
     let opened = RunDir::open(tmp.path().to_owned());

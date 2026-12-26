@@ -465,6 +465,9 @@ pub enum OutputError {
         #[source]
         source: report::DrawError,
     },
+    /// A file's rows' record names no columns: a bug.
+    #[error(transparent)]
+    Columns(#[from] NotAStruct),
 }
 
 impl OutputError {
@@ -493,6 +496,7 @@ impl OutputError {
             Self::Io { .. } => "output-failed",
             Self::Record { .. } | Self::Ending(_) | Self::Provenance(_) => "output-record-invalid",
             Self::Plot { .. } => "output-plot-failed",
+            Self::Columns(_) => "output-columns",
         }
     }
 }

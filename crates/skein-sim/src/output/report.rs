@@ -85,7 +85,8 @@ pub struct Written {
 ///
 /// # Errors
 /// [`OutputError::NotEmpty`] if `dir` holds anything; [`OutputError::Plot`] if an assert's plot
-/// cannot be drawn; [`OutputError::Io`] if a file cannot be written.
+/// cannot be drawn; [`OutputError::Io`] if a file cannot be written; [`OutputError::Columns`] if
+/// `asserts.csv`'s record names no columns, a bug.
 pub fn write(dir: &Path, report: &Report<'_>) -> Result<Written, OutputError> {
     refuse_non_empty(dir).map_err(|refused| OutputError::refused(dir, refused))?;
     fs::create_dir_all(dir).map_err(|e| OutputError::io("create", dir, e))?;
@@ -125,7 +126,7 @@ pub fn write(dir: &Path, report: &Report<'_>) -> Result<Written, OutputError> {
 fn write_asserts(dir: &Path, judgements: &[Judgement<'_>]) -> Result<PathBuf, OutputError> {
     let path = dir.join(ASSERTS);
     let io_error = |e| OutputError::io("write", &path, e);
-    let columns = columns::<AssertRecord<String>>().map_err(|e| io_error(io::Error::other(e)))?;
+    let columns = columns::<AssertRecord<String>>()?;
     let file = File::create_new(&path).map_err(io_error)?;
     let mut csv = csv::WriterBuilder::new()
         .has_headers(false)
