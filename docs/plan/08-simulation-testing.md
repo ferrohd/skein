@@ -120,8 +120,9 @@ and each answer was dropped as a doubled reply. An ARP request would not do: DAT
 leave the node.
 
 One run holds simhost at a time. It holds the testbed for the scenario's duration or until SIGINT or SIGTERM, then
-removes it: the containers first, then the radios and namespaces, then wmediumd. A setup that fails removes exactly what
-it made, so a wmediumd that already ran is refused and left as it was. If wmediumd stops during a run, hwsim
+removes it: the containers first, then every node's interfaces out of their masters, then the radios, every node's at
+once, then the namespaces, then wmediumd (ADR-158). A setup that fails removes exactly what it made, so a wmediumd that
+already ran is refused and left as it was. If wmediumd stops during a run, hwsim
 gives every radio its perfect medium, so the run ends at once with an error. A killed run leaves no radios; the next
 run, or `skein-sim clean`, removes its containers and namespaces and stops its wmediumd. skein-sim controls the units
 over D-Bus (ADR-097).
@@ -256,7 +257,9 @@ How a run sets them (ADR-105):
   - **A node's power** (ADR-108):
     - **Off:** a node that is off is off the air: its links are cut, since wmediumd would acknowledge frames to a radio
       that is gone. Its EUD port goes down (its EUD loses its carrier), and its namespace is cleared to what the setup
-      made in it: its radios destroyed, every interface but the loopback and the EUD port removed.
+      made in it: its interfaces taken out of their masters (`bat0`, `br0`), its radios destroyed, then every interface
+      but the loopback and the EUD port removed. Out of `bat0` first, a node's radios go in milliseconds: released while
+      still in it, each waits about 1.3 s for a reference batman-adv takes on its interface as it goes (#540).
     - **On:** a node is built and booted as the setup did, and its links are set again once it has booted, as its
       peers would otherwise get acknowledgements while it has no interface.
     - **The events:**

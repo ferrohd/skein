@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use crate::records::PlayedEvent;
 use crate::scenario::{Aggregation, EventKind, Threshold};
-use crate::verdict::{Judgement, Samples};
+use crate::verdict::{Judgement, Samples, count_f64};
 
 /// The most samples a series draws each as a point; more are drawn in buckets. Presentation only,
 /// the owner's choice (ADR-135).
@@ -266,21 +266,22 @@ fn envelopes(
         .collect()
 }
 
-/// Each bucket of `[from, to)` that holds some of `marks`, with their share of yes.
+/// Each bucket of `[from, to)` that holds some of `marks`, with their share of yes (as `rate`).
 fn shares(marks: &[(Duration, bool)], from: Duration, to: Duration) -> Vec<Share> {
-    let mut by_bucket = BTreeMap::<u32, (usize, usize)>::new();
+    let mut by_bucket = BTreeMap::<u32, Vec<(Duration, bool)>>::new();
     for &(t, yes) in marks {
-        let (of_yes, of_all) = by_bucket.entry(bucket_of(t, from, to)).or_default();
-        *of_all = of_all.saturating_add(1);
-        if yes {
-            *of_yes = of_yes.saturating_add(1);
-        }
+        by_bucket
+            .entry(bucket_of(t, from, to))
+            .or_default()
+            .push((t, yes));
     }
     by_bucket
         .into_iter()
-        .map(|(i, (yes, all))| Share {
-            bucket: bucket(i, from, to),
-            yes: share(yes, all),
+        .filter_map(|(i, marks)| {
+            Some(Share {
+                bucket: bucket(i, from, to),
+                yes: Samples::Rate(marks).aggregate(Aggregation::Rate)?,
+            })
         })
         .collect()
 }
@@ -290,11 +291,12 @@ fn distribution(values: &[f64]) -> Distribution {
     let mut finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     finite.sort_by(f64::total_cmp);
     let all = values.len();
+    let count = |n: usize| count_f64(u64::try_from(n).unwrap_or(u64::MAX));
     // The share of all the samples at most the value at each rank, from 1.
     let at_rank = |rank: usize| {
         let value = finite.get(rank.saturating_sub(1)).copied()?;
         let at_most = finite.partition_point(|&v| v <= value);
-        Some((value, share(at_most, all)))
+        Some((value, count(at_most) / count(all)))
     };
     let mut steps: Vec<(f64, f64)> = if finite.len() <= POINTS_MAX {
         (1..=finite.len()).filter_map(at_rank).collect()
@@ -309,16 +311,6 @@ fn distribution(values: &[f64]) -> Distribution {
     Distribution {
         steps,
         infinite: all.saturating_sub(finite.len()),
-    }
-}
-
-/// `part` of `of`, from 0 to 1; 0 of none.
-fn share(part: usize, of: usize) -> f64 {
-    let float = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
-    if of == 0 {
-        0.0
-    } else {
-        float(part) / float(of)
     }
 }
 

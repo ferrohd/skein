@@ -3,6 +3,7 @@
 
 //! Tests of a frame's airtime, worked out by hand, and of the seconds.
 
+use rstest::rstest;
 use skein_common::identity::MacRole;
 use skein_common::testing::{ms, node_id};
 
@@ -42,79 +43,85 @@ fn unicast(flags: u32, txtimes: [u32; 2]) -> RecordBytes {
     }
 }
 
-#[test]
-fn a_frames_airtime_is_each_tries_ppdu_with_its_fcs_and_an_acknowledged_ones_ack() {
+/// Node 1's 200-byte beacon on `freq`, tried once at rate `index`.
+fn beacon(freq: u32, index: i8) -> RecordBytes {
     let me = node_id(1).mac(MacRole::Mesh5);
-    let beacon = |freq, index| RecordBytes {
+    RecordBytes {
         freq,
         attempts: vec![(index, 1, 0, 0)],
         ..RecordBytes::new(me, 0, frame(BEACON, broadcast(), me, &[0; 12]), 200)
-    };
-    for (case, record, tries, micros) in [
-        // 20 + 4 ⌈(16 + 8 · 204 + 6) / 24⌉; no ACK to a group.
-        ("a 200-byte beacon at 6 Mb/s", beacon(5180, 0), 1, 296),
-        // + 6 signal extension; 6 Mb/s is 2.4 GHz's fifth rate.
-        ("the same on 2.4 GHz", beacon(2412, 4), 1, 302),
-        // MCS 15: 40 + 4 ⌈12054 / 1080⌉ = 88, twice; MCS 7: 36 + 4 ⌈12054 / 540⌉ = 128; then
-        // SIFS 16 and the ACK at 24 Mb/s (MCS 7's reference, 54, at most): 20 + 4 ⌈134 / 96⌉ = 28.
-        (
-            "an acknowledged unicast after two retries",
-            unicast(ACKED, [88, 128]),
-            3,
-            348,
-        ),
-        ("the same, unacknowledged", unicast(0, [88, 128]), 3, 304),
-        // MCS 7: 128; then MCS 1 (QPSK 1/2, 108 bits a symbol): 36 + 4 ⌈12054 / 108⌉ = 484; SIFS 16
-        // and the ACK at 12 Mb/s, MCS 1's reference rate: 20 + 4 ⌈134 / 48⌉ = 32. The ACK answers the
-        // last try.
-        (
-            "an ACK at the rate of the last try",
-            RecordBytes {
-                attempts: vec![(7, 1, HT40, 128), (1, 1, HT40, 484)],
-                ..unicast(ACKED, [0, 0])
-            },
-            2,
-            660,
-        ),
-        (
-            "a broadcast wmediumd marks acknowledged has no ACK",
-            RecordBytes {
-                flags: ACKED,
-                ..RecordBytes::new(me, 0, frame(QOS_DATA, broadcast(), me, &[0; 8]), 200)
-            },
-            1,
-            296,
-        ),
-    ] {
-        let (_, _, airtime) = cost(&record.bytes());
-        assert_eq!(
-            (airtime.tries, airtime.time),
-            (tries, Duration::from_micros(micros)),
-            "{case}"
-        );
     }
 }
 
+#[rstest]
+// 20 + 4 ⌈(16 + 8 · 204 + 6) / 24⌉; no ACK to a group.
+#[case::a_200_byte_beacon_at_6_mbps(beacon(5180, 0), 1, 296)]
+// + 6 signal extension; 6 Mb/s is 2.4 GHz's fifth rate.
+#[case::the_same_on_2_4_ghz(beacon(2412, 4), 1, 302)]
+// MCS 15: 40 + 4 ⌈12054 / 1080⌉ = 88, twice; MCS 7: 36 + 4 ⌈12054 / 540⌉ = 128; then
+// SIFS 16 and the ACK at 24 Mb/s (MCS 7's reference, 54, at most): 20 + 4 ⌈134 / 96⌉ = 28.
+#[case::an_acknowledged_unicast_after_two_retries(unicast(ACKED, [88, 128]), 3, 348)]
+#[case::the_same_unacknowledged(unicast(0, [88, 128]), 3, 304)]
+// MCS 7: 128; then MCS 1 (QPSK 1/2, 108 bits a symbol): 36 + 4 ⌈12054 / 108⌉ = 484; SIFS 16
+// and the ACK at 12 Mb/s, MCS 1's reference rate: 20 + 4 ⌈134 / 48⌉ = 32. The ACK answers the
+// last try.
+#[case::an_ack_at_the_rate_of_the_last_try(
+    RecordBytes {
+        attempts: vec![(7, 1, HT40, 128), (1, 1, HT40, 484)],
+        ..unicast(ACKED, [0, 0])
+    },
+    2,
+    660
+)]
+#[case::a_broadcast_wmediumd_marks_acknowledged_has_no_ack(
+    RecordBytes {
+        flags: ACKED,
+        ..RecordBytes::new(
+            node_id(1).mac(MacRole::Mesh5),
+            0,
+            frame(QOS_DATA, broadcast(), node_id(1).mac(MacRole::Mesh5), &[0; 8]),
+            200
+        )
+    },
+    1,
+    296
+)]
+fn a_frames_airtime_is_each_tries_ppdu_with_its_fcs_and_an_acknowledged_ones_ack(
+    #[case] record: RecordBytes,
+    #[case] tries: u64,
+    #[case] micros: u64,
+) {
+    let (_, _, airtime) = cost(&record.bytes());
+    assert_eq!(
+        (airtime.tries, airtime.time),
+        (tries, Duration::from_micros(micros))
+    );
+}
+
 #[test]
-fn a_txtime_that_is_not_wmediumds_is_the_first_mismatch() {
+fn a_txtime_that_is_wmediumds_is_no_mismatch() {
     let (_, _, matching) = cost(&unicast(ACKED, [88, 128]).bytes());
     assert_eq!(matching.mismatch, None);
-    for (case, txtimes, ours, wmediumd) in [
-        ("the last try's", [88, 132], 128, 132),
-        ("both tries'", [90, 132], 88, 90),
-    ] {
-        let (_, _, off) = cost(&unicast(ACKED, txtimes).bytes());
-        let mismatch = off.mismatch.expect(case);
-        assert_eq!(
-            (mismatch.length, mismatch.ours, mismatch.wmediumd),
-            (
-                1500,
-                Duration::from_micros(ours),
-                Duration::from_micros(wmediumd)
-            ),
-            "{case}"
-        );
-    }
+}
+
+#[rstest]
+#[case::the_last_trys([88, 132], 128, 132)]
+#[case::both_tries([90, 132], 88, 90)]
+fn a_txtime_that_is_not_wmediumds_is_the_first_mismatch(
+    #[case] txtimes: [u32; 2],
+    #[case] ours: u64,
+    #[case] wmediumd: u64,
+) {
+    let (_, _, off) = cost(&unicast(ACKED, txtimes).bytes());
+    let mismatch = off.mismatch.expect("a mismatch");
+    assert_eq!(
+        (mismatch.length, mismatch.ours, mismatch.wmediumd),
+        (
+            1500,
+            Duration::from_micros(ours),
+            Duration::from_micros(wmediumd)
+        )
+    );
 }
 
 /// The run's t = 0 on `CLOCK_MONOTONIC`.
@@ -244,66 +251,64 @@ fn lost_records_and_late_frames_count_as_missed_in_the_second_being_written() {
     assert_eq!((mesh5.frames, mesh5.missed), (1, 1 + 2 + 3));
 }
 
-#[test]
-fn records_lost_are_missed_on_their_frequencys_band_as_wmediumd_counts_them() {
-    // Node 1's probe requests at 100 ms, in time, and at 900 ms, late, each after 3 lost records.
-    // A scan keeps its radio's medium; the records lost before it are wmediumd's count of its
-    // frequency's band, 2.4 GHz or other (`frames.c`).
-    for (case, radio, freq, in_time, late) in [
-        (
-            "mesh24's scan on 5 GHz",
-            MacRole::Mesh24,
-            5180,
-            [(Band::Mesh24, 1, 0), (Band::Mesh5, 0, 3)],
-            [(Band::Mesh24, 0, 1), (Band::Mesh5, 0, 3)],
-        ),
-        (
-            "mesh5's scan on 2.4 GHz",
-            MacRole::Mesh5,
-            2437,
-            [(Band::Mesh24, 0, 3), (Band::Mesh5, 1, 0)],
-            [(Band::Mesh24, 0, 3), (Band::Mesh5, 0, 1)],
-        ),
-        (
-            "mesh5's scan on 6 GHz",
-            MacRole::Mesh5,
-            6415,
-            [(Band::Mesh24, 0, 0), (Band::Mesh5, 1, 3)],
-            [(Band::Mesh24, 0, 0), (Band::Mesh5, 0, 1 + 3)],
-        ),
-        (
-            "mesh24 on its own band",
-            MacRole::Mesh24,
-            2412,
-            [(Band::Mesh24, 1, 3), (Band::Mesh5, 0, 0)],
-            [(Band::Mesh24, 0, 1 + 3), (Band::Mesh5, 0, 0)],
-        ),
-    ] {
-        let me = node_id(1).mac(radio);
-        let probe = |at| RecordBytes {
-            freq,
-            lost: 3,
-            ..RecordBytes::new(
-                me,
-                start_ns(ms(at)),
-                frame(PROBE_REQUEST, broadcast(), me, &[]),
-                100,
-            )
-        };
-        let mut seconds = Seconds::new(ZERO);
-        add(&mut seconds, &probe(100));
-        let ready = seconds.ready(ms(3000));
-        let [(0, first)] = ready.as_slice() else {
-            panic!("{case}: {ready:?}");
-        };
-        add(&mut seconds, &probe(900));
-        let rest = seconds.rest(ms(3000));
-        let [(1, then)] = rest.as_slice() else {
-            panic!("{case}: {rest:?}");
-        };
-        assert_eq!(frames_and_missed(first), in_time, "{case}: in time");
-        assert_eq!(frames_and_missed(then), late, "{case}: late");
-    }
+// Node 1's probe requests at 100 ms, in time, and at 900 ms, late, each after 3 lost records.
+// A scan keeps its radio's medium; the records lost before it are wmediumd's count of its
+// frequency's band, 2.4 GHz or other (`frames.c`).
+#[rstest]
+#[case::mesh24s_scan_on_5_ghz(
+    MacRole::Mesh24,
+    5180,
+    [(Band::Mesh24, 1, 0), (Band::Mesh5, 0, 3)],
+    [(Band::Mesh24, 0, 1), (Band::Mesh5, 0, 3)]
+)]
+#[case::mesh5s_scan_on_2_4_ghz(
+    MacRole::Mesh5,
+    2437,
+    [(Band::Mesh24, 0, 3), (Band::Mesh5, 1, 0)],
+    [(Band::Mesh24, 0, 3), (Band::Mesh5, 0, 1)]
+)]
+#[case::mesh5s_scan_on_6_ghz(
+    MacRole::Mesh5,
+    6415,
+    [(Band::Mesh24, 0, 0), (Band::Mesh5, 1, 3)],
+    [(Band::Mesh24, 0, 0), (Band::Mesh5, 0, 1 + 3)]
+)]
+#[case::mesh24_on_its_own_band(
+    MacRole::Mesh24,
+    2412,
+    [(Band::Mesh24, 1, 3), (Band::Mesh5, 0, 0)],
+    [(Band::Mesh24, 0, 1 + 3), (Band::Mesh5, 0, 0)]
+)]
+fn records_lost_are_missed_on_their_frequencys_band_as_wmediumd_counts_them(
+    #[case] radio: MacRole,
+    #[case] freq: u32,
+    #[case] in_time: [(Band, u64, u64); 2],
+    #[case] late: [(Band, u64, u64); 2],
+) {
+    let me = node_id(1).mac(radio);
+    let probe = |at| RecordBytes {
+        freq,
+        lost: 3,
+        ..RecordBytes::new(
+            me,
+            start_ns(ms(at)),
+            frame(PROBE_REQUEST, broadcast(), me, &[]),
+            100,
+        )
+    };
+    let mut seconds = Seconds::new(ZERO);
+    add(&mut seconds, &probe(100));
+    let ready = seconds.ready(ms(3000));
+    let [(0, first)] = ready.as_slice() else {
+        panic!("{ready:?}");
+    };
+    add(&mut seconds, &probe(900));
+    let rest = seconds.rest(ms(3000));
+    let [(1, then)] = rest.as_slice() else {
+        panic!("{rest:?}");
+    };
+    assert_eq!(frames_and_missed(first), in_time, "in time");
+    assert_eq!(frames_and_missed(then), late, "late");
 }
 
 /// Each band's frames and missed in `second`.
@@ -318,37 +323,33 @@ fn frames_and_missed(second: &Second) -> Vec<(Band, u64, u64)> {
 /// A year (365 days).
 const A_YEAR: Duration = Duration::from_hours(365 * 24);
 
-#[test]
-fn at_the_stop_a_frame_after_the_second_lag_past_it_is_not_the_runs_and_counts_as_missed() {
+#[rstest]
+#[case::before_the_stop(ms(4400), 4, &[(0, 1, 0), (4, 1, 2)])]
+#[case::in_the_runs_last_second(ms(6999), 6, &[(0, 1, 0), (6, 1, 2)])]
+#[case::in_the_second_after_it(ms(7000), 0, &[(0, 1, 1 + 2)])]
+#[case::a_year_ahead(A_YEAR, 0, &[(0, 1, 1 + 2)])]
+fn at_the_stop_a_frame_after_the_second_lag_past_it_is_not_the_runs_and_counts_as_missed(
+    #[case] at: Duration,
+    #[case] last: u64,
+    #[case] mesh5: &[(u64, u64, u64)],
+) {
     // The run stops at 4.5 s: its last second is 6, which holds 6.5 s, LAG past the stop.
     let stop = ms(4500);
-    for (case, at, last, mesh5) in [
-        ("before the stop", ms(4400), 4, &[(0, 1, 0), (4, 1, 2)][..]),
-        (
-            "in the run's last second",
-            ms(6999),
-            6,
-            &[(0, 1, 0), (6, 1, 2)],
-        ),
-        ("in the second after it", ms(7000), 0, &[(0, 1, 1 + 2)]),
-        ("a year ahead", A_YEAR, 0, &[(0, 1, 1 + 2)]),
-    ] {
-        let mut seconds = Seconds::new(ZERO);
-        add(&mut seconds, &beacon_at(1, ms(100), 0));
-        add(&mut seconds, &beacon_at(4, at, 2));
-        let rest = seconds.rest(stop);
-        let written: Vec<u64> = rest.iter().map(|(second, _)| *second).collect();
-        assert_eq!(written, (0..=last).collect::<Vec<_>>(), "{case}");
-        // Mesh5's frames and missed, in the seconds that have any.
-        let counted: Vec<(u64, u64, u64)> = rest
-            .iter()
-            .map(|(second, s)| (*second, s.channels[&Band::Mesh5]))
-            .filter(|(_, mesh5)| *mesh5 != Channel::default())
-            .map(|(second, mesh5)| (second, mesh5.frames, mesh5.missed))
-            .collect();
-        assert_eq!(counted, mesh5, "{case}");
-        assert_eq!(seconds.counted(), (0, 0), "{case}: nothing is left");
-    }
+    let mut seconds = Seconds::new(ZERO);
+    add(&mut seconds, &beacon_at(1, ms(100), 0));
+    add(&mut seconds, &beacon_at(4, at, 2));
+    let rest = seconds.rest(stop);
+    let written: Vec<u64> = rest.iter().map(|(second, _)| *second).collect();
+    assert_eq!(written, (0..=last).collect::<Vec<_>>());
+    // Mesh5's frames and missed, in the seconds that have any.
+    let counted: Vec<(u64, u64, u64)> = rest
+        .iter()
+        .map(|(second, s)| (*second, s.channels[&Band::Mesh5]))
+        .filter(|(_, mesh5)| *mesh5 != Channel::default())
+        .map(|(second, mesh5)| (second, mesh5.frames, mesh5.missed))
+        .collect();
+    assert_eq!(counted, mesh5);
+    assert_eq!(seconds.counted(), (0, 0), "nothing is left");
 }
 
 #[test]

@@ -454,6 +454,19 @@ async fn a_subscription_to_the_viewers_own_node_plays_as_the_video_placeholder()
 }
 
 #[test]
+fn an_endpoint_reads_as_its_address_in_its_namespace() {
+    // One endpoint of each kind of namespace, its text from a match without a `_` arm: a new kind
+    // does not compile here until its text is pinned.
+    for endpoint in [Endpoint::eud(node_id(7)), Endpoint::node(node_id(7))] {
+        let text = match endpoint.netns() {
+            Netns::Eud(_) => "10.73.7.100 in skein-7-eud",
+            Netns::Node(_) => "10.73.7.1 in skein-7",
+        };
+        assert_eq!(endpoint.to_string(), text, "{endpoint:?}");
+    }
+}
+
+#[test]
 fn a_closed_connection_says_why_in_a_stable_word() {
     // The words are `CloseReason`'s text forms, pinned with them.
     for (kind, reason) in [

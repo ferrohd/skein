@@ -11,13 +11,17 @@
 //!
 //! [`Fakes`] is the port set of the fakes; [`FakeUnits`] stands for systemd under the adapters.
 //! A fake of a test module's own, whose calls are of a type of its own, records them into a
-//! [`Transcript`]. The rest are the tests' fixtures: a run's scenario, its event log, and what it
-//! logs.
+//! [`Transcript`]. The rest are the tests' fixtures: a run's scenario, its event log, what it
+//! logs, work that runs until it is aborted, and a runtime whose blocking thread is held.
 
+use std::future::{self, Future};
 use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use skein_sim_model::scenario::{Run, Scenario};
+use tokio::sync::oneshot;
 use tracing::Level;
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::filter_fn;
@@ -99,12 +103,9 @@ pub(super) fn walker(id: u8) -> String {
     )
 }
 
-/// An event log whose rows go nowhere, for a run that does not look at them; its reader runs until
-/// the log is closed.
+/// An event log on `/dev/null`, for a run that does not look at its rows.
 pub(super) fn event_log() -> EventLog {
-    let (log, mut rows) = EventLog::channel();
-    tokio::spawn(async move { while rows.recv().await.is_some() {} });
-    log
+    EventLog::on_device(Path::new("/dev/null"))
 }
 
 /// Log lines, written by the subscriber of [`logged`].
@@ -146,4 +147,42 @@ pub(super) fn logged(work: impl FnOnce()) -> String {
     tracing::subscriber::with_default(subscriber, work);
     let bytes = logs.0.lock().unwrap_or_else(PoisonError::into_inner);
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Work that never ends by itself, so only its task's abort, which drops it, ends it; and the
+/// [`Ended`] that sees it gone. A test spawns it where a connection or a watcher would run.
+pub(super) fn until_aborted() -> (impl Future<Output = ()> + Send + 'static, Ended) {
+    let (ended, gone) = oneshot::channel::<()>();
+    let work = async move {
+        let _ended = ended;
+        future::pending::<()>().await;
+    };
+    (work, Ended(gone))
+}
+
+/// A runtime whose only blocking thread waits until the sender returned is dropped: a blocking task
+/// spawned before then, such as a join, waits for it.
+pub(super) fn one_blocking_thread_held() -> (tokio::runtime::Runtime, std::sync::mpsc::Sender<()>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("a runtime");
+    let (hold, released) = std::sync::mpsc::channel::<()>();
+    // The first blocking task takes the only thread; the ones after it wait in its queue, in order.
+    drop(runtime.spawn_blocking(move || released.recv()));
+    (runtime, hold)
+}
+
+/// Sees the work of [`until_aborted`] gone: its sender is dropped with it.
+#[derive(Debug)]
+pub(super) struct Ended(oneshot::Receiver<()>);
+
+impl Ended {
+    /// Whether the work is gone within a minute of paused time.
+    pub(super) async fn within_a_minute(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_secs(60), &mut self.0)
+            .await
+            .is_ok()
+    }
 }

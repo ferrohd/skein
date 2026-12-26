@@ -157,6 +157,7 @@ fn write(table: &Table) -> Result<String, SettingsError> {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
     use skein_common::testing::node_id;
 
     use super::*;
@@ -165,65 +166,37 @@ mod tests {
         Settings::try_from(text.parse::<Table>().expect("test TOML"))
     }
 
-    #[test]
-    fn settings_are_node_toml_without_the_node_id() {
-        let cases = [
-            ("nothing", "", Ok(())),
-            (
-                "node.toml keys",
-                "node.mounting = \"ground\"\nradio.mesh24.antenna_gain_dbi = 5.0\n\
-                 gateway.uplink_enabled = true\n",
-                Ok(()),
-            ),
-            ("node ID", "node.id = 7\n", Err("settings-node-id")),
-            (
-                "node as an array, its ID included",
-                "node = [7, \"IU0XYZ\", \"etsi\", \"ground\"]\n",
-                Err("settings-not-node-toml"),
-            ),
-            (
-                "unknown key",
-                "node.mountng = \"ground\"\n",
-                Err("settings-not-node-toml"),
-            ),
-            (
-                "unknown section",
-                "radios.mesh24.x = 1\n",
-                Err("settings-not-node-toml"),
-            ),
-            (
-                "wrong type",
-                "node.mounting = 1\n",
-                Err("settings-not-node-toml"),
-            ),
-            (
-                "value out of range",
-                "mesh.name = \"\"\n",
-                Err("settings-not-node-toml"),
-            ),
-            (
-                "image-only key",
-                "radio.mesh5.enabled = false\n",
-                Err("settings-not-node-toml"),
-            ),
-            (
-                "the gateway switch as text",
-                "gateway.uplink_enabled = \"true\"\n",
-                Err("settings-uplink-enabled"),
-            ),
-            (
-                "the gateway switch as a number",
-                "gateway.uplink_enabled = 1\n",
-                Err("settings-uplink-enabled"),
-            ),
-        ];
-        for (what, text, expected) in cases {
-            assert_eq!(
-                settings(text).map(|_| ()).map_err(|e| e.kind()),
-                expected,
-                "{what}"
-            );
-        }
+    #[rstest]
+    #[case::nothing("", Ok(()))]
+    #[case::node_toml_keys(
+        "node.mounting = \"ground\"\nradio.mesh24.antenna_gain_dbi = 5.0\n\
+         gateway.uplink_enabled = true\n",
+        Ok(())
+    )]
+    #[case::node_id("node.id = 7\n", Err("settings-node-id"))]
+    #[case::node_as_an_array_its_id_included(
+        "node = [7, \"IU0XYZ\", \"etsi\", \"ground\"]\n",
+        Err("settings-not-node-toml")
+    )]
+    #[case::unknown_key("node.mountng = \"ground\"\n", Err("settings-not-node-toml"))]
+    #[case::unknown_section("radios.mesh24.x = 1\n", Err("settings-not-node-toml"))]
+    #[case::wrong_type("node.mounting = 1\n", Err("settings-not-node-toml"))]
+    #[case::value_out_of_range("mesh.name = \"\"\n", Err("settings-not-node-toml"))]
+    #[case::image_only_key("radio.mesh5.enabled = false\n", Err("settings-not-node-toml"))]
+    #[case::the_gateway_switch_as_text(
+        "gateway.uplink_enabled = \"true\"\n",
+        Err("settings-uplink-enabled")
+    )]
+    #[case::the_gateway_switch_as_a_number(
+        "gateway.uplink_enabled = 1\n",
+        Err("settings-uplink-enabled")
+    )]
+    #[case::the_gateway_as_a_datetime("gateway = 1979-05-27\n", Err("settings-not-node-toml"))]
+    fn settings_are_node_toml_without_the_node_id(
+        #[case] text: &str,
+        #[case] expected: Result<(), &str>,
+    ) {
+        assert_eq!(settings(text).map(|_| ()).map_err(|e| e.kind()), expected);
     }
 
     #[test]
@@ -265,19 +238,16 @@ mod tests {
         assert_eq!(table, expected);
     }
 
-    #[test]
-    fn a_gateway_is_one_whose_uplink_is_enabled() {
-        for (text, gateway) in [
-            ("gateway.uplink_enabled = true\n", true),
-            ("gateway.uplink_enabled = false\n", false),
-            ("gateway.health_targets = []\n", false),
-            ("", false),
-        ] {
-            let merged = NodeSettings::merge(&Settings::default(), &settings(text).expect("valid"))
-                .expect("merged")
-                .node_toml(node_id(1));
-            assert_eq!(uplink_enabled(&merged), gateway, "{text:?}");
-        }
+    #[rstest]
+    #[case::the_uplink_enabled("gateway.uplink_enabled = true\n", true)]
+    #[case::the_uplink_disabled("gateway.uplink_enabled = false\n", false)]
+    #[case::gateway_settings_without_the_switch("gateway.health_targets = []\n", false)]
+    #[case::no_settings("", false)]
+    fn a_gateway_is_one_whose_uplink_is_enabled(#[case] text: &str, #[case] gateway: bool) {
+        let merged = NodeSettings::merge(&Settings::default(), &settings(text).expect("valid"))
+            .expect("merged")
+            .node_toml(node_id(1));
+        assert_eq!(uplink_enabled(&merged), gateway);
     }
 
     #[test]

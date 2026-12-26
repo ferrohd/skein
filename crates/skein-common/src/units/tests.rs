@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use proptest::prelude::*;
+use rstest::rstest;
 
 use super::*;
 
@@ -17,13 +18,14 @@ fn db(value: f64) -> i32 {
     Db::try_from(value).expect("finite").hundredths()
 }
 
-#[test]
-fn non_finite_values_are_rejected_by_every_unit() {
-    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert!(Dbm::try_from(value).is_err(), "dBm {value}");
-        assert!(Dbi::try_from(value).is_err(), "dBi {value}");
-        assert!(Db::try_from(value).is_err(), "dB {value}");
-    }
+#[rstest]
+#[case::not_a_number(f64::NAN)]
+#[case::infinity(f64::INFINITY)]
+#[case::negative_infinity(f64::NEG_INFINITY)]
+fn non_finite_values_are_rejected_by_every_unit(#[case] value: f64) {
+    assert!(Dbm::try_from(value).is_err(), "dBm");
+    assert!(Dbi::try_from(value).is_err(), "dBi");
+    assert!(Db::try_from(value).is_err(), "dB");
 }
 
 #[test]
@@ -32,73 +34,74 @@ fn negative_gain_and_loss_are_values_not_type_errors() {
     assert_eq!(db(-0.5), -50);
 }
 
-#[test]
-fn decimals_as_written_are_exact() {
-    // Text as in node.toml; several of these are not exact in binary (2.24 parses below 2.24).
-    for (text, hundredths) in [
-        ("4.9", 490),
-        ("2.15", 215),
-        ("2.24", 224),
-        ("0.24", 24),
-        ("0.1", 10),
-        ("27", 2700),
-        ("-0.05", -5),
-        ("-80", -8000),
-        ("1e-2", 1),
-        ("20.10", 2010),
-    ] {
-        let value: f64 = text.parse().expect("a number");
-        for (unit, got) in [("dBm", dbm(value)), ("dBi", dbi(value)), ("dB", db(value))] {
-            assert_eq!(got, hundredths, "{text} {unit}");
-        }
-    }
+// Text as in node.toml. 2.15, 0.24 and -0.05 parse below their value and 4.9, 2.24, 0.1, 1e-2 and
+// 20.10 above it: as binary values, the first would lose a hundredth in dBm and dB (rounded down),
+// the others gain one in dBi (rounded up).
+#[rstest]
+#[case::one_decimal("4.9", 490)]
+#[case::two_decimals("2.15", 215)]
+#[case::a_gain_floats_get_wrong("2.24", 224)]
+#[case::a_loss_floats_get_wrong("0.24", 24)]
+#[case::one_tenth("0.1", 10)]
+#[case::a_whole_number("27", 2700)]
+#[case::negative_hundredths("-0.05", -5)]
+#[case::a_negative_whole_number("-80", -8000)]
+#[case::an_exponent("1e-2", 1)]
+#[case::a_trailing_zero("20.10", 2010)]
+fn decimals_as_written_are_exact(
+    #[case] text: &str,
+    #[case] hundredths: i32,
+    #[values(dbm, dbi, db)] hundredths_of: fn(f64) -> i32,
+) {
+    let value: f64 = text.parse().expect("a number");
+    assert_eq!(hundredths_of(value), hundredths);
+}
+
+#[rstest]
+#[case::a_thousandth_above_a_hundredth(5.001, 500, 501, 500)]
+#[case::nine_thousandths_above_a_hundredth(5.009, 500, 501, 500)]
+#[case::halfway_between_two_hundredths(0.125, 12, 13, 12)]
+#[case::a_thousandth_below_zero(-0.001, -1, 0, -1)]
+#[case::halfway_between_two_negative_hundredths(-2.155, -216, -215, -216)]
+#[case::the_positive_value_nearest_zero(5e-324, 0, 1, 0)]
+#[case::the_negative_value_nearest_zero(-5e-324, -1, 0, -1)]
+fn finer_values_round_to_the_side_of_less_tx_power(
+    #[case] value: f64,
+    #[case] dbm_hundredths: i32,
+    #[case] dbi_hundredths: i32,
+    #[case] db_hundredths: i32,
+) {
+    assert_eq!(dbm(value), dbm_hundredths, "dBm rounds down");
+    assert_eq!(dbi(value), dbi_hundredths, "dBi rounds up");
+    assert_eq!(db(value), db_hundredths, "dB rounds down");
+}
+
+#[rstest]
+#[case::far_above(1e300, i32::MAX)]
+#[case::the_largest_finite_value(f64::MAX, i32::MAX)]
+#[case::far_below(-1e300, i32::MIN)]
+#[case::a_hundredth_above_the_largest(21_474_836.48, i32::MAX)]
+#[case::just_below_the_largest(21_474_836.469_9, i32::MAX - 1)]
+#[case::the_smallest_exactly(-21_474_836.48, i32::MIN)]
+#[case::just_above_the_smallest(-21_474_836.469_9, i32::MIN + 1)]
+fn out_of_range_values_saturate(#[case] value: f64, #[case] expected: i32) {
+    assert_eq!(db(value), expected);
+}
+
+#[rstest]
+#[case::one_decimal(1750, "17.5 dBm")]
+#[case::a_whole_number(1800, "18 dBm")]
+#[case::two_decimals(215, "2.15 dBm")]
+#[case::a_negative_half(-50, "-0.5 dBm")]
+#[case::negative_hundredths(-5, "-0.05 dBm")]
+#[case::zero(0, "0 dBm")]
+#[case::the_smallest_value(i32::MIN, "-21474836.48 dBm")]
+fn display_shows_the_exact_value(#[case] hundredths: i32, #[case] text: &str) {
+    assert_eq!(Dbm::from_hundredths(hundredths).to_string(), text);
 }
 
 #[test]
-fn finer_values_round_to_the_side_of_less_tx_power() {
-    for (value, dbm_hundredths, dbi_hundredths, db_hundredths) in [
-        (5.001, 500, 501, 500),
-        (5.009, 500, 501, 500),
-        (0.125, 12, 13, 12),
-        (-0.001, -1, 0, -1),
-        (-2.155, -216, -215, -216),
-        (5e-324, 0, 1, 0),
-        (-5e-324, -1, 0, -1),
-    ] {
-        assert_eq!(dbm(value), dbm_hundredths, "{value} dBm rounds down");
-        assert_eq!(dbi(value), dbi_hundredths, "{value} dBi rounds up");
-        assert_eq!(db(value), db_hundredths, "{value} dB rounds down");
-    }
-}
-
-#[test]
-fn out_of_range_values_saturate() {
-    for (value, expected) in [
-        (1e300, i32::MAX),
-        (f64::MAX, i32::MAX),
-        (-1e300, i32::MIN),
-        (21_474_836.48, i32::MAX),
-        (21_474_836.469_9, i32::MAX - 1),
-        (-21_474_836.48, i32::MIN),
-        (-21_474_836.469_9, i32::MIN + 1),
-    ] {
-        assert_eq!(db(value), expected, "{value}");
-    }
-}
-
-#[test]
-fn display_shows_the_exact_value() {
-    for (hundredths, text) in [
-        (1750, "17.5 dBm"),
-        (1800, "18 dBm"),
-        (215, "2.15 dBm"),
-        (-50, "-0.5 dBm"),
-        (-5, "-0.05 dBm"),
-        (0, "0 dBm"),
-        (i32::MIN, "-21474836.48 dBm"),
-    ] {
-        assert_eq!(Dbm::from_hundredths(hundredths).to_string(), text);
-    }
+fn display_and_debug_show_each_units_own_symbol() {
     assert_eq!(Dbi::from_hundredths(215).to_string(), "2.15 dBi");
     assert_eq!(format!("{:?}", Db::from_whole(3)), "3 dB");
 }

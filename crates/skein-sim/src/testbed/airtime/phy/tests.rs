@@ -4,6 +4,7 @@
 //! Tests of the rates and their TXTIME, against the independent reference's vectors and by hand.
 
 use proptest::prelude::*;
+use rstest::rstest;
 use serde::Deserialize;
 
 use super::*;
@@ -50,55 +51,39 @@ fn every_rate_of_the_reference_decodes_and_takes_its_txtime_and_none_other_does(
     }
 }
 
-#[test]
-fn txtime_matches_the_durations_worked_out_by_hand() {
-    // The reference's own (wifi-rates-reference, self_check): 1500 bytes unless noted.
-    for (case, index, flags, spectrum, length, micros) in [
-        // 20 + 4 ⌈12022 / 216⌉
-        ("54 Mb/s", 7, 0, Spectrum::Ghz5, 1500, 244),
-        // 20 + 4 ⌈134 / 24⌉
-        ("an ACK at 6 Mb/s", 0, 0, Spectrum::Ghz5, 14, 44),
-        // + 6 signal extension
-        ("the same on 2.4 GHz", 4, 0, Spectrum::Ghz2_4, 14, 50),
-        // 192 + 112
-        ("1 Mb/s, long preamble", 0, 0, Spectrum::Ghz2_4, 14, 304),
-        // 96 + ⌈12000 / 11⌉
-        (
-            "11 Mb/s, short preamble",
-            3,
-            SHORT_PREAMBLE,
-            Spectrum::Ghz2_4,
-            1500,
-            1187,
-        ),
-        // 36 + 4 ⌈12022 / 260⌉
-        ("HT20 MCS 7", 7, HT_MCS, Spectrum::Ghz5, 1500, 224),
-        // 40 + 4 ⌈0.9 ⌈12022 / 1080⌉⌉ + 6
-        (
-            "HT40 MCS 15, short GI",
-            15,
-            HT_MCS | WIDTH_40 | SHORT_GI,
-            Spectrum::Ghz2_4,
-            1500,
-            90,
-        ),
-        // 44 + 4 ⌈0.9 ⌈12054 / 1440⌉⌉
-        (
-            "VHT40 MCS 9 on two streams, short GI",
-            0x19,
-            VHT_MCS | WIDTH_40 | SHORT_GI,
-            Spectrum::Ghz5,
-            1500,
-            80,
-        ),
-    ] {
-        let rate = Rate::decode(index, flags, spectrum).expect(case);
-        assert_eq!(
-            rate.txtime(length, spectrum),
-            Duration::from_micros(micros),
-            "{case}"
-        );
-    }
+// The reference's own (wifi-rates-reference, self_check): 1500 bytes unless noted.
+#[rstest]
+// 20 + 4 ⌈12022 / 216⌉
+#[case::at_54_mbps(7, 0, Spectrum::Ghz5, 1500, 244)]
+// 20 + 4 ⌈134 / 24⌉
+#[case::an_ack_at_6_mbps(0, 0, Spectrum::Ghz5, 14, 44)]
+// + 6 signal extension
+#[case::the_same_on_2_4_ghz(4, 0, Spectrum::Ghz2_4, 14, 50)]
+// 192 + 112
+#[case::at_1_mbps_long_preamble(0, 0, Spectrum::Ghz2_4, 14, 304)]
+// 96 + ⌈12000 / 11⌉
+#[case::at_11_mbps_short_preamble(3, SHORT_PREAMBLE, Spectrum::Ghz2_4, 1500, 1187)]
+// 36 + 4 ⌈12022 / 260⌉
+#[case::ht20_mcs_7(7, HT_MCS, Spectrum::Ghz5, 1500, 224)]
+// 40 + 4 ⌈0.9 ⌈12022 / 1080⌉⌉ + 6
+#[case::ht40_mcs_15_short_gi(15, HT_MCS | WIDTH_40 | SHORT_GI, Spectrum::Ghz2_4, 1500, 90)]
+// 44 + 4 ⌈0.9 ⌈12054 / 1440⌉⌉
+#[case::vht40_mcs_9_on_two_streams_short_gi(
+    0x19,
+    VHT_MCS | WIDTH_40 | SHORT_GI,
+    Spectrum::Ghz5,
+    1500,
+    80
+)]
+fn txtime_matches_the_durations_worked_out_by_hand(
+    #[case] index: i8,
+    #[case] flags: u16,
+    #[case] spectrum: Spectrum,
+    #[case] length: u64,
+    #[case] micros: u64,
+) {
+    let rate = Rate::decode(index, flags, spectrum).expect("a rate");
+    assert_eq!(rate.txtime(length, spectrum), Duration::from_micros(micros));
 }
 
 fn dsss_at(rate: Dsss, preamble: Preamble) -> Rate {
@@ -117,211 +102,191 @@ fn vht(mcs: u8, streams: u8, width: Width, guard: GuardInterval) -> Rate {
     Rate::Vht(VhtRate::new(mcs, streams, width, guard).expect("a VHT rate"))
 }
 
-#[test]
-fn a_rate_is_decoded_into_its_phy_streams_width_and_guard() {
-    for (case, index, flags, spectrum, expected) in [
-        (
-            "2.4 GHz's first rates are DSSS; 1 Mb/s has no short preamble",
-            0,
-            SHORT_PREAMBLE,
-            Spectrum::Ghz2_4,
-            dsss_at(Dsss::Mbps1, Preamble::Long),
-        ),
-        (
-            "5.5 Mb/s, short preamble",
-            2,
-            SHORT_PREAMBLE,
-            Spectrum::Ghz2_4,
-            dsss_at(Dsss::Mbps5_5, Preamble::Short),
-        ),
-        ("then OFDM", 4, 0, Spectrum::Ghz2_4, Rate::Ofdm(Ofdm::Mbps6)),
-        (
-            "5 GHz starts with OFDM",
-            4,
-            0,
-            Spectrum::Ghz5,
-            Rate::Ofdm(Ofdm::Mbps24),
-        ),
-        (
-            "OFDM on 6 GHz",
-            0,
-            0,
-            Spectrum::Ghz6,
-            Rate::Ofdm(Ofdm::Mbps6),
-        ),
-        (
-            "HT MCS 13: two streams of MCS 5",
-            13,
-            HT_MCS | WIDTH_40,
-            Spectrum::Ghz2_4,
-            ht(5, 2, HtWidth::Mhz40, GuardInterval::Long),
-        ),
-        (
-            "VHT: streams less one in the high nibble",
-            0x38,
-            VHT_MCS | WIDTH_80 | SHORT_GI,
-            Spectrum::Ghz5,
-            vht(8, 4, Width::Mhz80, GuardInterval::Short),
-        ),
-        (
-            "VHT: up to 8 streams",
-            0x70,
-            VHT_MCS | WIDTH_160,
-            Spectrum::Ghz5,
-            vht(0, 8, Width::Mhz160, GuardInterval::Long),
-        ),
-    ] {
-        assert_eq!(Rate::decode(index, flags, spectrum), Ok(expected), "{case}");
-    }
-    for (case, index, flags, spectrum) in [
-        ("no rate", -1, 0, Spectrum::Ghz2_4),
-        ("past 2.4 GHz's twelve", 12, 0, Spectrum::Ghz2_4),
-        ("past 5 GHz's eight", 8, 0, Spectrum::Ghz5),
-        ("HT MCS 32", 32, HT_MCS, Spectrum::Ghz5),
-        ("VHT MCS 10", 0x0a, VHT_MCS, Spectrum::Ghz5),
-        ("VHT20 MCS 9 on one stream", 9, VHT_MCS, Spectrum::Ghz5),
-        ("HT at 80 MHz", 7, HT_MCS | WIDTH_80, Spectrum::Ghz5),
-        ("HT at 160 MHz", 7, HT_MCS | WIDTH_160, Spectrum::Ghz5),
-        ("VHT on 2.4 GHz", 0x08, VHT_MCS | WIDTH_40, Spectrum::Ghz2_4),
-        ("HT on 6 GHz", 7, HT_MCS | WIDTH_40, Spectrum::Ghz6),
-        ("VHT on 6 GHz", 0x08, VHT_MCS | WIDTH_40, Spectrum::Ghz6),
-    ] {
-        assert_eq!(
-            Rate::decode(index, flags, spectrum),
-            Err(UnknownRate {
-                index,
-                flags,
-                spectrum
-            }),
-            "{case}"
-        );
-    }
+#[rstest]
+#[case::on_2_4_ghz_the_first_rates_are_dsss_and_1_mbps_has_no_short_preamble(
+    0,
+    SHORT_PREAMBLE,
+    Spectrum::Ghz2_4,
+    dsss_at(Dsss::Mbps1, Preamble::Long)
+)]
+#[case::at_5_5_mbps_short_preamble(
+    2,
+    SHORT_PREAMBLE,
+    Spectrum::Ghz2_4,
+    dsss_at(Dsss::Mbps5_5, Preamble::Short)
+)]
+#[case::then_ofdm(4, 0, Spectrum::Ghz2_4, Rate::Ofdm(Ofdm::Mbps6))]
+#[case::on_5_ghz_the_first_is_ofdm(4, 0, Spectrum::Ghz5, Rate::Ofdm(Ofdm::Mbps24))]
+#[case::ofdm_on_6_ghz(0, 0, Spectrum::Ghz6, Rate::Ofdm(Ofdm::Mbps6))]
+#[case::ht_mcs_13_is_two_streams_of_mcs_5(
+    13,
+    HT_MCS | WIDTH_40,
+    Spectrum::Ghz2_4,
+    ht(5, 2, HtWidth::Mhz40, GuardInterval::Long)
+)]
+#[case::vht_streams_less_one_in_the_high_nibble(
+    0x38,
+    VHT_MCS | WIDTH_80 | SHORT_GI,
+    Spectrum::Ghz5,
+    vht(8, 4, Width::Mhz80, GuardInterval::Short)
+)]
+#[case::vht_up_to_8_streams(
+    0x70,
+    VHT_MCS | WIDTH_160,
+    Spectrum::Ghz5,
+    vht(0, 8, Width::Mhz160, GuardInterval::Long)
+)]
+fn a_rate_is_decoded_into_its_phy_streams_width_and_guard(
+    #[case] index: i8,
+    #[case] flags: u16,
+    #[case] spectrum: Spectrum,
+    #[case] expected: Rate,
+) {
+    assert_eq!(Rate::decode(index, flags, spectrum), Ok(expected));
+}
+
+#[rstest]
+#[case::no_rate(-1, 0, Spectrum::Ghz2_4)]
+#[case::past_the_twelve_of_2_4_ghz(12, 0, Spectrum::Ghz2_4)]
+#[case::past_the_eight_of_5_ghz(8, 0, Spectrum::Ghz5)]
+#[case::ht_mcs_32(32, HT_MCS, Spectrum::Ghz5)]
+#[case::vht_mcs_10(0x0a, VHT_MCS, Spectrum::Ghz5)]
+#[case::vht20_mcs_9_on_one_stream(9, VHT_MCS, Spectrum::Ghz5)]
+#[case::ht_at_80_mhz(7, HT_MCS | WIDTH_80, Spectrum::Ghz5)]
+#[case::ht_at_160_mhz(7, HT_MCS | WIDTH_160, Spectrum::Ghz5)]
+#[case::vht_on_2_4_ghz(0x08, VHT_MCS | WIDTH_40, Spectrum::Ghz2_4)]
+#[case::ht_on_6_ghz(7, HT_MCS | WIDTH_40, Spectrum::Ghz6)]
+#[case::vht_on_6_ghz(0x08, VHT_MCS | WIDTH_40, Spectrum::Ghz6)]
+fn an_index_and_flags_of_no_rate_on_the_band_are_refused(
+    #[case] index: i8,
+    #[case] flags: u16,
+    #[case] spectrum: Spectrum,
+) {
+    assert_eq!(
+        Rate::decode(index, flags, spectrum),
+        Err(UnknownRate {
+            index,
+            flags,
+            spectrum
+        })
+    );
 }
 
 fn basic(mbps: &[u64]) -> BasicRates {
     BasicRates::of_mbps(mbps.iter().copied()).expect("basic rates")
 }
 
-#[test]
-fn the_ack_goes_at_the_highest_basic_rate_at_or_below_the_frames_in_its_class() {
-    // Skein's basic rates, 6, 12 and 24 Mb/s (04 §4.1).
-    let skein = basic(&[6, 12, 24]);
-    let ofdm = |index| Rate::decode(index, 0, Spectrum::Ghz5).expect("OFDM");
-    let ht = |index| Rate::decode(index, HT_MCS | WIDTH_40, Spectrum::Ghz5).expect("HT");
-    let vht = |index| Rate::decode(index, VHT_MCS | WIDTH_40, Spectrum::Ghz5).expect("VHT");
-    let dsss = |index| Rate::decode(index, SHORT_PREAMBLE, Spectrum::Ghz2_4).expect("DSSS");
-    for (case, frame, basic, ack) in [
-        ("6 Mb/s", ofdm(0), &skein, Rate::Ofdm(Ofdm::Mbps6)),
-        ("9 Mb/s: 6", ofdm(1), &skein, Rate::Ofdm(Ofdm::Mbps6)),
-        ("18 Mb/s: 12", ofdm(3), &skein, Rate::Ofdm(Ofdm::Mbps12)),
-        ("54 Mb/s: 24", ofdm(7), &skein, Rate::Ofdm(Ofdm::Mbps24)),
-        (
-            "HT MCS 0, reference 6",
-            ht(0),
-            &skein,
-            Rate::Ofdm(Ofdm::Mbps6),
-        ),
-        (
-            "HT MCS 2, reference 18",
-            ht(2),
-            &skein,
-            Rate::Ofdm(Ofdm::Mbps12),
-        ),
-        (
-            "HT MCS 15, reference 54",
-            ht(15),
-            &skein,
-            Rate::Ofdm(Ofdm::Mbps24),
-        ),
-        (
-            "VHT MCS 9, reference 54",
-            vht(0x19),
-            &skein,
-            Rate::Ofdm(Ofdm::Mbps24),
-        ),
-        (
-            "no basic rate at or below: the mandatory 12",
-            ofdm(3),
-            &basic(&[24, 36]),
-            Rate::Ofdm(Ofdm::Mbps12),
-        ),
-        (
-            "every DSSS rate is mandatory: the frame's own, with its preamble",
-            dsss(3),
-            &skein,
-            dsss_at(Dsss::Mbps11, Preamble::Short),
-        ),
-        (
-            "a basic DSSS rate at or below",
-            dsss(3),
-            &basic(&[1, 2, 6]),
-            dsss_at(Dsss::Mbps2, Preamble::Short),
-        ),
-        (
-            "1 Mb/s, whose preamble is the long one alone",
-            dsss(3),
-            &basic(&[1, 6]),
-            dsss_at(Dsss::Mbps1, Preamble::Long),
-        ),
-    ] {
-        assert_eq!(frame.response(basic), ack, "{case}");
-    }
+/// Skein's basic rates, 6, 12 and 24 Mb/s (04 §4.1).
+fn skein() -> BasicRates {
+    basic(&[6, 12, 24])
 }
 
-#[test]
-fn sifs_is_erps_on_2_4_ghz_and_ofdms_on_5_and_6_ghz() {
-    for (spectrum, micros) in [
-        (Spectrum::Ghz2_4, 10),
-        (Spectrum::Ghz5, 16),
-        (Spectrum::Ghz6, 16),
-    ] {
-        assert_eq!(
-            sifs(spectrum),
-            Duration::from_micros(micros),
-            "{spectrum:?}"
-        );
-    }
+/// 5 GHz's OFDM rate `index`.
+fn ofdm(index: i8) -> Rate {
+    Rate::decode(index, 0, Spectrum::Ghz5).expect("OFDM")
 }
 
-#[test]
-fn a_frequency_is_on_the_band_of_the_channel_table_that_has_it() {
-    use Spectrum::{Ghz2_4, Ghz5, Ghz6};
-    // Each frequency's channel (ch) and its source: hwsim's tables, mac80211_hwsim_main.c's
-    // `hwsim_channels_*`, by their first and last; Linux's numbering, net/wireless/util.c's
-    // `ieee80211_freq_khz_to_channel` and `ieee80211_channel_to_freq_khz`.
-    for (mhz, band, source) in [
-        (902, None, "S1G's first, ch 1 (hwsim)"),
-        (2411, None, "below 2.4 GHz's first, ch 1 (hwsim)"),
-        (2412, Some(Ghz2_4), "2.4 GHz's first, ch 1 (hwsim)"),
-        (2484, Some(Ghz2_4), "2.4 GHz's last, ch 14 (hwsim)"),
-        (2485, None, "past 2.4 GHz's last, ch 14 (hwsim)"),
-        (3000, None, "wmediumd's 2.4 GHz edge (rates.c)"),
-        (4909, None, "below 4.9 GHz's ch 182 (Linux)"),
-        (4910, Some(Ghz5), "4.9 GHz's ch 182 (Linux)"),
-        (4980, Some(Ghz5), "4.9 GHz's ch 196 (Linux)"),
-        (4981, None, "past 4.9 GHz's ch 196 (Linux)"),
-        (5179, None, "below 5 GHz's first, ch 36 (hwsim)"),
-        (5180, Some(Ghz5), "5 GHz's first, ch 36 (hwsim)"),
-        (5885, Some(Ghz5), "5 GHz's ch 177 (hwsim)"),
-        (5900, Some(Ghz5), "5 GHz's ch 180 (hwsim)"),
-        (5901, Some(Ghz5), "between ch 180 and 181 (hwsim)"),
-        (5905, Some(Ghz5), "5 GHz's ch 181 (hwsim)"),
-        (5924, Some(Ghz5), "below 5 GHz's last, ch 185 (hwsim)"),
-        (5925, Some(Ghz5), "5 GHz's last, ch 185 (hwsim)"),
-        (5926, None, "past 5 GHz's last, ch 185 (hwsim)"),
-        (5934, None, "below 6 GHz's ch 2 (Linux)"),
-        (5935, Some(Ghz6), "6 GHz's ch 2 (Linux)"),
-        (5936, None, "past 6 GHz's ch 2 (Linux)"),
-        (5954, None, "below 6 GHz's first, ch 1 (hwsim)"),
-        (5955, Some(Ghz6), "6 GHz's first, ch 1 (hwsim)"),
-        (6415, Some(Ghz6), "6 GHz's ch 93 (hwsim)"),
-        (7115, Some(Ghz6), "6 GHz's last, ch 233 (hwsim)"),
-        (7116, None, "past 6 GHz's last, ch 233 (hwsim)"),
-        (7125, None, "the top of 6 GHz's ch 233 (hwsim)"),
-        (58320, None, "60 GHz's ch 1 (Linux)"),
-    ] {
-        assert_eq!(Spectrum::of_mhz(mhz), band, "{mhz} MHz: {source}");
-    }
+/// 5 GHz's HT40 rate `index`.
+fn ht40(index: i8) -> Rate {
+    Rate::decode(index, HT_MCS | WIDTH_40, Spectrum::Ghz5).expect("HT")
+}
+
+/// 5 GHz's VHT40 rate `index`.
+fn vht40(index: i8) -> Rate {
+    Rate::decode(index, VHT_MCS | WIDTH_40, Spectrum::Ghz5).expect("VHT")
+}
+
+/// 2.4 GHz's DSSS rate `index`, with a short preamble.
+fn dsss(index: i8) -> Rate {
+    Rate::decode(index, SHORT_PREAMBLE, Spectrum::Ghz2_4).expect("DSSS")
+}
+
+#[rstest]
+#[case::at_6_mbps(ofdm(0), skein(), Rate::Ofdm(Ofdm::Mbps6))]
+#[case::at_9_mbps_6(ofdm(1), skein(), Rate::Ofdm(Ofdm::Mbps6))]
+#[case::at_18_mbps_12(ofdm(3), skein(), Rate::Ofdm(Ofdm::Mbps12))]
+#[case::at_54_mbps_24(ofdm(7), skein(), Rate::Ofdm(Ofdm::Mbps24))]
+#[case::ht_mcs_0_reference_6(ht40(0), skein(), Rate::Ofdm(Ofdm::Mbps6))]
+#[case::ht_mcs_2_reference_18(ht40(2), skein(), Rate::Ofdm(Ofdm::Mbps12))]
+#[case::ht_mcs_15_reference_54(ht40(15), skein(), Rate::Ofdm(Ofdm::Mbps24))]
+#[case::vht_mcs_9_reference_54(vht40(0x19), skein(), Rate::Ofdm(Ofdm::Mbps24))]
+#[case::no_basic_rate_at_or_below_the_mandatory_12(
+    ofdm(3),
+    basic(&[24, 36]),
+    Rate::Ofdm(Ofdm::Mbps12)
+)]
+#[case::every_dsss_rate_is_mandatory_the_frames_own_with_its_preamble(
+    dsss(3),
+    skein(),
+    dsss_at(Dsss::Mbps11, Preamble::Short)
+)]
+#[case::a_basic_dsss_rate_at_or_below(
+    dsss(3),
+    basic(&[1, 2, 6]),
+    dsss_at(Dsss::Mbps2, Preamble::Short)
+)]
+#[case::at_1_mbps_whose_preamble_is_the_long_one_alone(
+    dsss(3),
+    basic(&[1, 6]),
+    dsss_at(Dsss::Mbps1, Preamble::Long)
+)]
+fn the_ack_goes_at_the_highest_basic_rate_at_or_below_the_frames_in_its_class(
+    #[case] frame: Rate,
+    #[case] basic: BasicRates,
+    #[case] ack: Rate,
+) {
+    assert_eq!(frame.response(&basic), ack);
+}
+
+#[rstest]
+#[case::erps_on_2_4_ghz(Spectrum::Ghz2_4, 10)]
+#[case::ofdms_on_5_ghz(Spectrum::Ghz5, 16)]
+#[case::ofdms_on_6_ghz(Spectrum::Ghz6, 16)]
+fn sifs_is_erps_on_2_4_ghz_and_ofdms_on_5_and_6_ghz(
+    #[case] spectrum: Spectrum,
+    #[case] micros: u64,
+) {
+    assert_eq!(sifs(spectrum), Duration::from_micros(micros));
+}
+
+// Each frequency's channel (ch) and its source: hwsim's tables, mac80211_hwsim_main.c's
+// `hwsim_channels_*`, by their first and last; Linux's numbering, net/wireless/util.c's
+// `ieee80211_freq_khz_to_channel` and `ieee80211_channel_to_freq_khz`.
+#[rstest]
+#[case::the_first_of_s1g_ch_1_hwsim(902, None)]
+#[case::below_the_first_of_2_4_ghz_ch_1_hwsim(2411, None)]
+#[case::the_first_of_2_4_ghz_ch_1_hwsim(2412, Some(Spectrum::Ghz2_4))]
+#[case::the_last_of_2_4_ghz_ch_14_hwsim(2484, Some(Spectrum::Ghz2_4))]
+#[case::past_the_last_of_2_4_ghz_ch_14_hwsim(2485, None)]
+#[case::wmediumds_2_4_ghz_edge_rates_c(3000, None)]
+#[case::below_ch_182_of_4_9_ghz_linux(4909, None)]
+#[case::ch_182_of_4_9_ghz_linux(4910, Some(Spectrum::Ghz5))]
+#[case::ch_196_of_4_9_ghz_linux(4980, Some(Spectrum::Ghz5))]
+#[case::past_ch_196_of_4_9_ghz_linux(4981, None)]
+#[case::below_the_first_of_5_ghz_ch_36_hwsim(5179, None)]
+#[case::the_first_of_5_ghz_ch_36_hwsim(5180, Some(Spectrum::Ghz5))]
+#[case::ch_177_of_5_ghz_hwsim(5885, Some(Spectrum::Ghz5))]
+#[case::ch_180_of_5_ghz_hwsim(5900, Some(Spectrum::Ghz5))]
+#[case::between_ch_180_and_181_hwsim(5901, Some(Spectrum::Ghz5))]
+#[case::ch_181_of_5_ghz_hwsim(5905, Some(Spectrum::Ghz5))]
+#[case::below_the_last_of_5_ghz_ch_185_hwsim(5924, Some(Spectrum::Ghz5))]
+#[case::the_last_of_5_ghz_ch_185_hwsim(5925, Some(Spectrum::Ghz5))]
+#[case::past_the_last_of_5_ghz_ch_185_hwsim(5926, None)]
+#[case::below_ch_2_of_6_ghz_linux(5934, None)]
+#[case::ch_2_of_6_ghz_linux(5935, Some(Spectrum::Ghz6))]
+#[case::past_ch_2_of_6_ghz_linux(5936, None)]
+#[case::below_the_first_of_6_ghz_ch_1_hwsim(5954, None)]
+#[case::the_first_of_6_ghz_ch_1_hwsim(5955, Some(Spectrum::Ghz6))]
+#[case::ch_93_of_6_ghz_hwsim(6415, Some(Spectrum::Ghz6))]
+#[case::the_last_of_6_ghz_ch_233_hwsim(7115, Some(Spectrum::Ghz6))]
+#[case::past_the_last_of_6_ghz_ch_233_hwsim(7116, None)]
+#[case::the_top_of_ch_233_of_6_ghz_hwsim(7125, None)]
+#[case::ch_1_of_60_ghz_linux(58320, None)]
+fn a_frequency_is_on_the_band_of_the_channel_table_that_has_it(
+    #[case] mhz: u32,
+    #[case] band: Option<Spectrum>,
+) {
+    assert_eq!(Spectrum::of_mhz(mhz), band);
 }
 
 /// wmediumd's 2.4 GHz ends below it, and so does the reference's: `band_2ghz` (`rates.c`, patch

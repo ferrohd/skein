@@ -12,10 +12,13 @@
 //! every link's SNR is set once every radio exists (ADR-105). The containers come last, once every
 //! node's radios and EUD link are in its namespace, as a node's hardware is there before it boots:
 //! every container's files first, then every boot at once. Removal stops the containers first,
-//! then destroys the radios, wherever they are, then the namespaces with the interfaces in them,
-//! then stops the medium. hwsim deletes a radio by name only from the namespace it is in
-//! (`hwsim_del_radio_nl`), so radios are created to die with a socket of their node's (ADR-108):
-//! closing them all destroys every radio, and a power-off closes its node's alone.
+//! then takes every node's interfaces out of their masters, then destroys the radios, every node's
+//! at once, wherever they are, then the namespaces with the interfaces in them, then stops the
+//! medium (ADR-158): out of `bat0` first, a node's radios go in milliseconds, not in the ~1.3 s per
+//! radio batman-adv holds an interface it unlinks as it goes (#540). hwsim deletes a radio by name
+//! only from the namespace it is in (`hwsim_del_radio_nl`), so radios are created to die with a
+//! socket of their node's (ADR-108): closing them all destroys every radio, and a power-off closes
+//! its node's alone.
 //!
 //! Each port operation is all or nothing and returns what it made (ports.rs); a setup keeps those
 //! in its ledger, and its removal gives each back to the operation that undoes it. So a removal
@@ -49,8 +52,8 @@ use super::lock::RunLock;
 use super::netns::{NetnsFd, PlacedVeth};
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
-    Air as _, Containers, LeftoverContainers, LeftoverMedium, LeftoverNamespaces, Links, Medium,
-    MediumLeftover, MediumWatch, Namespaces, PortError, PortSet, Prepared, Radios,
+    Air as _, Containers, LeftoverContainers, LeftoverMedium, LeftoverNamespaces, LinkEvents as _,
+    Links, Medium, MediumLeftover, MediumWatch, Namespaces, PortError, PortSet, Prepared, Radios,
 };
 use super::wmediumd::WmediumdConfig;
 
@@ -405,8 +408,9 @@ impl<P: PortSet> Up<'_, P> {
         (medium, played)
     }
 
-    /// Removes the testbed: the containers, all at once, then the radios, then the namespaces in
-    /// the reverse of their order, then the medium. A step that fails does not stop the others.
+    /// Removes the testbed: the containers, all at once, then every node's interfaces out of their
+    /// masters, then the radios, every node's at once, then the namespaces in the reverse of their
+    /// order, then the medium (ADR-158). A step that fails does not stop the others.
     ///
     /// # Errors
     /// [`TeardownFailed`] with every step that failed.
@@ -437,13 +441,14 @@ impl<P: PortSet> Up<'_, P> {
     }
 }
 
-/// Removes what `built` holds: its containers at once, then the radios, then its namespaces in
-/// reverse, then its medium; returns the steps that failed.
+/// Removes what `built` holds: its containers at once, then every node's interfaces out of their
+/// masters, then the radios, then its namespaces in reverse, then its medium (ADR-158); returns the
+/// steps that failed.
 async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFailed> {
     let Ports {
         radios,
         namespaces: mut port,
-        links: _,
+        links,
         mut medium,
         containers,
         radar: _,
@@ -466,6 +471,15 @@ async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFail
         .filter_map(Result::err)
         .map(RemovalFailed::from)
         .collect();
+    for netns in &built.namespaces {
+        let Netns::Node(node) = netns.netns() else {
+            continue;
+        };
+        let step = Removal::Detach(node);
+        if let Err(source) = links.detach_node(netns).instrument(step.span()).await {
+            failures.push(RemovalFailed { step, source });
+        }
+    }
     let step = Removal::Radios;
     if let Err(source) = radios.destroy_all().instrument(step.span()).await {
         failures.push(RemovalFailed { step, source });
@@ -648,6 +662,8 @@ impl fmt::Display for Step {
 pub enum Removal {
     /// Stopping a node's container and removing its files.
     Container(NodeId),
+    /// Taking a node's interfaces out of their masters (ADR-158).
+    Detach(NodeId),
     /// Destroying the radios.
     Radios,
     /// Removing a namespace.
@@ -661,6 +677,7 @@ impl Removal {
     const fn kind(self) -> &'static str {
         match self {
             Self::Container(_) => "remove-container",
+            Self::Detach(_) => "detach-node",
             Self::Radios => "destroy-radios",
             Self::Namespace(_) => "remove-namespace",
             Self::Medium => "stop-medium",
@@ -671,7 +688,7 @@ impl Removal {
     fn span(self) -> Span {
         let kind = self.kind();
         match self {
-            Self::Container(node) => info_span!("step", %kind, %node),
+            Self::Container(node) | Self::Detach(node) => info_span!("step", %kind, %node),
             Self::Radios | Self::Medium => info_span!("step", %kind),
             Self::Namespace(netns) => info_span!("step", %kind, %netns),
         }
@@ -682,6 +699,7 @@ impl fmt::Display for Removal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Container(node) => write!(f, "removing the container of node {node}"),
+            Self::Detach(node) => write!(f, "taking node {node}'s interfaces out of their masters"),
             Self::Radios => f.write_str("destroying the radios"),
             Self::Namespace(netns) => write!(f, "removing network namespace {netns}"),
             Self::Medium => f.write_str("stopping the medium (wmediumd)"),

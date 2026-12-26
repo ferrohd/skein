@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 
 use proptest::prelude::*;
+use rstest::rstest;
 use serde_json::Value as Json;
 use strum::VariantArray;
 
@@ -17,65 +18,68 @@ use crate::fixtures::NODE_ID_V1_JSON;
 use crate::regulatory::Band;
 use crate::testing::{mac, node_id};
 
+#[rstest]
+#[case::zero(0, false)]
+#[case::the_first(1, true)]
+#[case::the_last(254, true)]
+#[case::just_above_the_range(255, false)]
+#[case::negative(-1, false)]
+#[case::the_largest_i64(i64::MAX, false)]
+fn node_ids_are_1_to_254(#[case] n: i64, #[case] ok: bool) {
+    assert_eq!(NodeId::try_from(n).is_ok(), ok);
+}
+
 #[test]
-fn node_ids_are_1_to_254() {
-    for (n, ok) in [
-        (0, false),
-        (1, true),
-        (254, true),
-        (255, false),
-        (-1, false),
-        (i64::MAX, false),
-    ] {
-        assert_eq!(NodeId::try_from(n).is_ok(), ok, "node ID {n}");
-    }
+fn every_node_id_is_1_to_254_in_order() {
     let all: Vec<u8> = NodeId::all().map(NodeId::get).collect();
     assert_eq!(all, (1..=254).collect::<Vec<_>>());
 }
 
-#[test]
-fn a_node_id_out_of_range_names_the_range() {
-    for n in [0, 255, -1, i64::MAX] {
-        assert_eq!(
-            NodeId::try_from(n).map_err(|e| e.to_string()),
-            Err(format!("node ID must be 1–254, got {n}")),
-            "{n}"
-        );
-    }
+#[rstest]
+#[case::zero(0)]
+#[case::just_above_the_range(255)]
+#[case::negative(-1)]
+#[case::the_largest_i64(i64::MAX)]
+fn a_node_id_out_of_range_names_the_range(#[case] n: i64) {
+    assert_eq!(
+        NodeId::try_from(n).map_err(|e| e.to_string()),
+        Err(format!("node ID must be 1–254, got {n}"))
+    );
+}
+
+#[rstest]
+#[case::the_first_node(1, [10, 73, 1, 1], [10, 73, 1, 100], [10, 73, 1, 199])]
+#[case::the_last_node(254, [10, 73, 254, 1], [10, 73, 254, 100], [10, 73, 254, 199])]
+fn the_address_plan_matches_04_section_9(
+    #[case] n: u8,
+    #[case] management: [u8; 4],
+    #[case] first: [u8; 4],
+    #[case] last: [u8; 4],
+) {
+    let id = node_id(n);
+    assert_eq!(id.management_ip(), Ipv4Addr::from(management));
+    assert_eq!(id.eud_dhcp_pool().first(), Ipv4Addr::from(first));
+    assert_eq!(id.eud_dhcp_pool().last(), Ipv4Addr::from(last));
 }
 
 #[test]
-fn the_address_plan_matches_04_section_9() {
-    for (n, management, first, last) in [
-        (1, [10, 73, 1, 1], [10, 73, 1, 100], [10, 73, 1, 199]),
-        (
-            254,
-            [10, 73, 254, 1],
-            [10, 73, 254, 100],
-            [10, 73, 254, 199],
-        ),
-    ] {
-        let id = node_id(n);
-        assert_eq!(id.management_ip(), Ipv4Addr::from(management), "N = {n}");
-        assert_eq!(id.eud_dhcp_pool().first(), Ipv4Addr::from(first), "N = {n}");
-        assert_eq!(id.eud_dhcp_pool().last(), Ipv4Addr::from(last), "N = {n}");
-    }
+fn the_mesh_subnet_and_the_service_ip_match_04_section_9() {
     assert_eq!(MESH_SUBNET.to_string(), "10.73.0.0/16");
     assert_eq!(SERVICE_IP, Ipv4Addr::new(10, 73, 255, 254));
 }
 
-#[test]
-fn the_bridge_has_the_management_address_with_the_mesh_subnets_prefix() {
-    for (n, text) in [
-        (1, "10.73.1.1/16"),
-        (7, "10.73.7.1/16"),
-        (254, "10.73.254.1/16"),
-    ] {
-        let bridge = node_id(n).bridge_address();
-        assert_eq!(bridge.to_string(), text, "N = {n}");
-        assert_eq!(bridge.address(), node_id(n).management_ip(), "N = {n}");
-        assert_eq!(bridge.prefix_length(), 16, "N = {n}");
-    }
+#[rstest]
+#[case::the_first_node(1, "10.73.1.1/16")]
+#[case::node_7(7, "10.73.7.1/16")]
+#[case::the_last_node(254, "10.73.254.1/16")]
+fn the_bridge_has_the_management_address_with_the_mesh_subnets_prefix(
+    #[case] n: u8,
+    #[case] text: &str,
+) {
+    let bridge = node_id(n).bridge_address();
+    assert_eq!(bridge.to_string(), text);
+    assert_eq!(bridge.address(), node_id(n).management_ip());
+    assert_eq!(bridge.prefix_length(), 16);
 }
 
 #[test]
@@ -97,40 +101,38 @@ fn every_node_address_is_in_the_mesh_subnet_and_none_is_the_service_ip() {
     assert!(MESH_SUBNET.contains(SERVICE_IP));
 }
 
-#[test]
-fn the_pool_holds_hosts_100_to_199() {
+#[rstest]
+#[case::just_below(99, false)]
+#[case::the_first(100, true)]
+#[case::the_middle(150, true)]
+#[case::the_last(199, true)]
+#[case::just_above(200, false)]
+fn the_pool_holds_hosts_100_to_199(#[case] host: u8, #[case] inside: bool) {
     let pool = node_id(7).eud_dhcp_pool();
-    for (host, inside) in [
-        (99, false),
-        (100, true),
-        (150, true),
-        (199, true),
-        (200, false),
-    ] {
-        assert_eq!(
-            pool.contains(Ipv4Addr::new(10, 73, 7, host)),
-            inside,
-            "host {host}"
-        );
-    }
+    assert_eq!(pool.contains(Ipv4Addr::new(10, 73, 7, host)), inside);
+}
+
+#[test]
+fn the_pool_holds_no_host_of_another_node() {
+    let pool = node_id(7).eud_dhcp_pool();
     assert!(
         !pool.contains(Ipv4Addr::new(10, 73, 8, 150)),
         "another node's pool"
     );
 }
 
+#[rstest]
+#[case::the_first_address([10, 73, 0, 0], true)]
+#[case::the_last_address([10, 73, 255, 255], true)]
+#[case::just_below([10, 72, 255, 255], false)]
+#[case::just_above([10, 74, 0, 0], false)]
+#[case::another_first_octet([11, 73, 0, 1], false)]
+fn prefixes_contain_exactly_their_range(#[case] address: [u8; 4], #[case] inside: bool) {
+    assert_eq!(MESH_SUBNET.contains(Ipv4Addr::from(address)), inside);
+}
+
 #[test]
-fn prefixes_contain_exactly_their_range() {
-    for (address, inside) in [
-        ([10, 73, 0, 0], true),
-        ([10, 73, 255, 255], true),
-        ([10, 72, 255, 255], false),
-        ([10, 74, 0, 0], false),
-        ([11, 73, 0, 1], false),
-    ] {
-        let address = Ipv4Addr::from(address);
-        assert_eq!(MESH_SUBNET.contains(address), inside, "{address}");
-    }
+fn a_prefix_of_any_length_knows_its_network_and_length() {
     let everything = Ipv4Prefix::new(Ipv4Addr::UNSPECIFIED, 0);
     assert!(everything.contains(Ipv4Addr::BROADCAST));
     let host = Ipv4Prefix::new(SERVICE_IP, 32);
@@ -165,18 +167,18 @@ fn role_index(role: MacRole) -> usize {
     }
 }
 
+#[rstest]
+#[case::mesh24(MacRole::Mesh24, "02:73:00:2a:00:24")]
+#[case::mesh5(MacRole::Mesh5, "02:73:00:2a:00:05")]
+#[case::the_bridge(MacRole::Bridge, "02:73:00:2a:00:01")]
+#[case::the_usb_device(MacRole::UsbDevice, "02:73:00:2a:00:0e")]
+#[case::the_usb_host_fallback(MacRole::UsbHostFallback, "02:73:00:2a:00:0f")]
+fn the_macs_match_04_section_9(#[case] role: MacRole, #[case] text: &str) {
+    assert_eq!(node_id(0x2a).mac(role).to_string(), text);
+}
+
 #[test]
-fn the_macs_match_04_section_9() {
-    let id = node_id(0x2a);
-    for (role, text) in [
-        (MacRole::Mesh24, "02:73:00:2a:00:24"),
-        (MacRole::Mesh5, "02:73:00:2a:00:05"),
-        (MacRole::Bridge, "02:73:00:2a:00:01"),
-        (MacRole::UsbDevice, "02:73:00:2a:00:0e"),
-        (MacRole::UsbHostFallback, "02:73:00:2a:00:0f"),
-    ] {
-        assert_eq!(id.mac(role).to_string(), text, "{role:?}");
-    }
+fn mac_roles_are_in_variants_order() {
     for (i, &role) in MacRole::VARIANTS.iter().enumerate() {
         assert_eq!(role_index(role), i, "MacRole::VARIANTS order");
     }
@@ -197,47 +199,41 @@ fn every_skein_mac_decodes_to_its_node_and_role() {
     assert_eq!(seen.len(), 254 * MacRole::VARIANTS.len());
 }
 
-#[test]
-fn foreign_macs_do_not_decode() {
-    for text in [
-        "03:73:00:07:00:24", // multicast
-        "00:73:00:07:00:24", // globally administered
-        "02:74:00:07:00:24", // other prefix
-        "02:73:01:07:00:24", // other prefix
-        "02:73:00:00:00:24", // node 0
-        "02:73:00:ff:00:24", // node 255
-        "02:73:00:07:01:24", // fifth octet not zero
-        "02:73:00:07:00:06", // unknown role
-        "ff:ff:ff:ff:ff:ff",
-    ] {
-        assert_eq!(mac(text).decode(), None, "{text}");
+#[rstest]
+#[case::multicast("03:73:00:07:00:24")]
+#[case::globally_administered("00:73:00:07:00:24")]
+#[case::another_prefix("02:74:00:07:00:24")]
+#[case::another_prefix_in_the_third_octet("02:73:01:07:00:24")]
+#[case::node_0("02:73:00:00:00:24")]
+#[case::node_255("02:73:00:ff:00:24")]
+#[case::a_fifth_octet_not_zero("02:73:00:07:01:24")]
+#[case::an_unknown_role("02:73:00:07:00:06")]
+#[case::broadcast("ff:ff:ff:ff:ff:ff")]
+fn foreign_macs_do_not_decode(#[case] text: &str) {
+    assert_eq!(mac(text).decode(), None);
+}
+
+#[rstest]
+#[case::mesh24(MacRole::Mesh24, Some(Band::Mesh24))]
+#[case::mesh5(MacRole::Mesh5, Some(Band::Mesh5))]
+#[case::the_bridge(MacRole::Bridge, None)]
+#[case::the_usb_device(MacRole::UsbDevice, None)]
+#[case::the_usb_host_fallback(MacRole::UsbHostFallback, None)]
+fn each_band_has_its_mesh_role_and_only_the_mesh_roles_have_a_band(
+    #[case] role: MacRole,
+    #[case] band: Option<Band>,
+) {
+    assert_eq!(role.band(), band);
+    if let Some(band) = band {
+        assert_eq!(MacRole::mesh(band), role, "{band}");
     }
 }
 
-#[test]
-fn each_band_has_its_mesh_role_and_only_the_mesh_roles_have_a_band() {
-    for (role, band) in [
-        (MacRole::Mesh24, Some(Band::Mesh24)),
-        (MacRole::Mesh5, Some(Band::Mesh5)),
-        (MacRole::Bridge, None),
-        (MacRole::UsbDevice, None),
-        (MacRole::UsbHostFallback, None),
-    ] {
-        assert_eq!(role.band(), band, "{role:?}");
-        if let Some(band) = band {
-            assert_eq!(MacRole::mesh(band), role, "{band}");
-        }
-    }
-    for (band, text) in [
-        (Band::Mesh24, "02:73:00:2a:00:24"),
-        (Band::Mesh5, "02:73:00:2a:00:05"),
-    ] {
-        assert_eq!(
-            node_id(0x2a).mac(MacRole::mesh(band)).to_string(),
-            text,
-            "{band}"
-        );
-    }
+#[rstest]
+#[case::mesh24(Band::Mesh24, "02:73:00:2a:00:24")]
+#[case::mesh5(Band::Mesh5, "02:73:00:2a:00:05")]
+fn each_bands_mesh_role_has_its_mac(#[case] band: Band, #[case] text: &str) {
+    assert_eq!(node_id(0x2a).mac(MacRole::mesh(band)).to_string(), text);
 }
 
 #[test]
@@ -253,18 +249,15 @@ fn only_mesh_macs_name_an_originator() {
     assert_eq!(NodeId::from_originator(mac("00:11:22:33:44:55")), None);
 }
 
-#[test]
-fn mac_bits_follow_ieee_802() {
-    for (text, multicast, local) in [
-        ("00:11:22:33:44:55", false, false),
-        ("02:11:22:33:44:55", false, true),
-        ("01:00:5e:00:00:01", true, false),
-        ("ff:ff:ff:ff:ff:ff", true, true),
-    ] {
-        let address = mac(text);
-        assert_eq!(address.is_multicast(), multicast, "{text}");
-        assert_eq!(address.is_locally_administered(), local, "{text}");
-    }
+#[rstest]
+#[case::globally_administered_unicast("00:11:22:33:44:55", false, false)]
+#[case::locally_administered_unicast("02:11:22:33:44:55", false, true)]
+#[case::globally_administered_multicast("01:00:5e:00:00:01", true, false)]
+#[case::broadcast("ff:ff:ff:ff:ff:ff", true, true)]
+fn mac_bits_follow_ieee_802(#[case] text: &str, #[case] multicast: bool, #[case] local: bool) {
+    let address = mac(text);
+    assert_eq!(address.is_multicast(), multicast);
+    assert_eq!(address.is_locally_administered(), local);
 }
 
 #[test]
@@ -273,59 +266,59 @@ fn mac_text_is_six_pairs_of_hex_digits() {
         mac("0A:bC:00:ff:10:2d").octets(),
         [0x0a, 0xbc, 0x00, 0xff, 0x10, 0x2d]
     );
-    for text in [
-        "",
-        "02:73:00:07:00",
-        "02:73:00:07:00:24:01",
-        "02:73:00:07:00:24:",
-        "2:73:00:07:00:24",
-        "002:73:00:07:00:24",
-        "02-73-00-07-00-24",
-        "0273.0007.0024",
-        "027300070024",
-        "02:73:00:07:00:g4",
-        "02:73:00:07:00:+4",
-        " 02:73:00:07:00:24",
-        "02:73:00:07:00:24 ",
-    ] {
-        assert!(text.parse::<MacAddress>().is_err(), "{text:?}");
-    }
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::five_pairs("02:73:00:07:00")]
+#[case::seven_pairs("02:73:00:07:00:24:01")]
+#[case::a_trailing_colon("02:73:00:07:00:24:")]
+#[case::one_digit("2:73:00:07:00:24")]
+#[case::three_digits("002:73:00:07:00:24")]
+#[case::dashes("02-73-00-07-00-24")]
+#[case::dotted_groups_of_four("0273.0007.0024")]
+#[case::no_separators("027300070024")]
+#[case::a_letter_past_f("02:73:00:07:00:g4")]
+#[case::a_sign("02:73:00:07:00:+4")]
+#[case::a_leading_space(" 02:73:00:07:00:24")]
+#[case::a_trailing_space("02:73:00:07:00:24 ")]
+fn mac_text_other_than_six_pairs_of_hex_digits_is_refused(#[case] text: &str) {
+    assert!(text.parse::<MacAddress>().is_err());
+}
+
+/// A valid machine ID.
+const MACHINE_ID: &str = "0123456789abcdef0123456789abcdef";
+
+#[rstest]
+#[case::the_digits(MACHINE_ID.to_owned(), Ok(()))]
+#[case::a_newline(format!("{MACHINE_ID}\n"), Ok(()))]
+#[case::two_newlines(format!("{MACHINE_ID}\n\n"), Err("machine-id-malformed"))]
+#[case::a_crlf(format!("{MACHINE_ID}\r\n"), Err("machine-id-malformed"))]
+#[case::a_leading_space(format!(" {MACHINE_ID}"), Err("machine-id-malformed"))]
+#[case::uppercase(MACHINE_ID.to_uppercase(), Err("machine-id-malformed"))]
+#[case::a_digit_short(MACHINE_ID[..31].to_owned(), Err("machine-id-malformed"))]
+#[case::a_digit_too_many(format!("{MACHINE_ID}0"), Err("machine-id-malformed"))]
+#[case::a_uuid("01234567-89ab-cdef-0123-456789abcdef".to_owned(), Err("machine-id-malformed"))]
+#[case::a_letter_past_f(format!("{}g", &MACHINE_ID[..31]), Err("machine-id-malformed"))]
+#[case::empty(String::new(), Err("machine-id-malformed"))]
+#[case::uninitialized_with_a_newline("uninitialized\n".to_owned(), Err("machine-id-uninitialized"))]
+#[case::uninitialized("uninitialized".to_owned(), Err("machine-id-uninitialized"))]
+#[case::all_zeros("0".repeat(32), Err("machine-id-zero"))]
+fn machine_ids_are_32_lowercase_hex_digits(
+    #[case] content: String,
+    #[case] expected: Result<(), &str>,
+) {
+    let parsed = MachineId::from_file_content(content.as_bytes());
+    assert_eq!(
+        parsed.as_ref().map(|_| ()).map_err(MachineIdError::kind),
+        expected
+    );
 }
 
 #[test]
-fn machine_ids_are_32_lowercase_hex_digits() {
-    let valid = "0123456789abcdef0123456789abcdef";
-    for (content, expected) in [
-        (valid.to_owned(), Ok(())),
-        (format!("{valid}\n"), Ok(())),
-        (format!("{valid}\n\n"), Err("machine-id-malformed")),
-        (format!("{valid}\r\n"), Err("machine-id-malformed")),
-        (format!(" {valid}"), Err("machine-id-malformed")),
-        (valid.to_uppercase(), Err("machine-id-malformed")),
-        (valid[..31].to_owned(), Err("machine-id-malformed")),
-        (format!("{valid}0"), Err("machine-id-malformed")),
-        (
-            "01234567-89ab-cdef-0123-456789abcdef".to_owned(),
-            Err("machine-id-malformed"),
-        ),
-        (format!("{}g", &valid[..31]), Err("machine-id-malformed")),
-        (String::new(), Err("machine-id-malformed")),
-        (
-            "uninitialized\n".to_owned(),
-            Err("machine-id-uninitialized"),
-        ),
-        ("uninitialized".to_owned(), Err("machine-id-uninitialized")),
-        ("0".repeat(32), Err("machine-id-zero")),
-    ] {
-        let parsed = MachineId::from_file_content(content.as_bytes());
-        assert_eq!(
-            parsed.as_ref().map(|_| ()).map_err(MachineIdError::kind),
-            expected,
-            "{content:?}"
-        );
-    }
-    let id: MachineId = valid.parse().expect("valid");
-    assert_eq!(hex::encode(id.bytes()), valid);
+fn a_machine_id_parses_from_its_digits() {
+    let id: MachineId = MACHINE_ID.parse().expect("valid");
+    assert_eq!(hex::encode(id.bytes()), MACHINE_ID);
 }
 
 #[test]

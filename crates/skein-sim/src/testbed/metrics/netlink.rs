@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use futures::TryStreamExt as _;
 use genetlink::GenetlinkHandle;
 use skein_common::identity::{MacAddress, NodeId};
-use tokio::task::JoinHandle;
+use tokio_util::task::AbortOnDropHandle;
 use wl_nl80211::Nl80211Handle;
 
 use super::{Interface, NodeState, NodeStates, ScrapeError, Station, nl80211};
@@ -43,20 +43,12 @@ impl NetnsStates {
 }
 
 /// A node's sockets: rtnetlink, and generic netlink for batman-adv and nl80211; their
-/// connections' tasks, which own the sockets, end with it.
+/// connections' tasks, which own the sockets, are aborted when it is dropped.
 #[derive(Debug)]
 pub(crate) struct NetnsState {
     rtnl: rtnetlink::Handle,
     genl: GenetlinkHandle,
-    connections: [JoinHandle<()>; 2],
-}
-
-impl Drop for NetnsState {
-    fn drop(&mut self) {
-        for connection in &self.connections {
-            connection.abort();
-        }
-    }
+    _connections: [AbortOnDropHandle<()>; 2],
 }
 
 impl NodeStates for NetnsStates {
@@ -80,9 +72,9 @@ impl NodeStates for NetnsStates {
         Ok(NetnsState {
             rtnl,
             genl,
-            connections: [
-                tokio::spawn(route_connection),
-                tokio::spawn(generic_connection),
+            _connections: [
+                AbortOnDropHandle::new(tokio::spawn(route_connection)),
+                AbortOnDropHandle::new(tokio::spawn(generic_connection)),
             ],
         })
     }

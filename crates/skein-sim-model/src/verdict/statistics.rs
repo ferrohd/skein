@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use super::count_f64;
 use crate::scenario::{Aggregation, Percentile};
 
 /// A metric's samples in its window, each at its time in the run where it has one (ADR-135).
@@ -50,13 +51,13 @@ impl Samples {
         }
         let numbers = || self.numbers();
         match (self, aggregation) {
-            (_, Aggregation::Count) => Some(as_f64(self.count())),
+            (_, Aggregation::Count) => Some(count_f64(self.count())),
             (Self::Rate(marks), Aggregation::Rate) => {
                 let yes = marks.iter().filter(|&&(_, yes)| yes).count();
-                Some(as_f64(u64::try_from(yes).unwrap_or(u64::MAX)) / as_f64(self.count()))
+                Some(count_f64(u64::try_from(yes).unwrap_or(u64::MAX)) / count_f64(self.count()))
             }
             (Self::Series(_) | Self::Values(_), Aggregation::Avg) => {
-                Some(numbers().iter().sum::<f64>() / as_f64(self.count()))
+                Some(numbers().iter().sum::<f64>() / count_f64(self.count()))
             }
             (Self::Series(_) | Self::Values(_), Aggregation::Min) => {
                 numbers().into_iter().reduce(f64::min)
@@ -89,11 +90,6 @@ fn nearest_rank(values: &[f64], p: Percentile) -> Option<f64> {
     sorted.sort_by(f64::total_cmp);
     let index = p.rank(sorted.len()).checked_sub(1)?;
     sorted.get(index).copied()
-}
-
-/// `n` as a float, exact for any count of samples a run has (below 2³²).
-fn as_f64(n: u64) -> f64 {
-    f64::from(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 #[cfg(test)]

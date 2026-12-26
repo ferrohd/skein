@@ -5,6 +5,7 @@
 //! runs, the testbed removed however it ends, and the spans of what its ports log.
 
 use std::future;
+use std::path::Path;
 
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
@@ -15,6 +16,7 @@ use tokio::time::Instant;
 use tracing::warn;
 
 use super::*;
+use crate::testbed::csv::CsvError;
 use crate::testbed::fakes::{
     Call, CallLog, FakeContainers, FakeLinks, FakeMedium, FakeNamespaces, FakeRadar, FakeRadios,
     FakeRecorder, Fakes, Rule, event_log, logged, ports, run, walker,
@@ -324,7 +326,12 @@ async fn a_recorder_slow_to_start_does_not_lengthen_the_hold() {
 #[test]
 fn a_recorder_that_fails_to_stop_is_reported_before_an_event_log_that_fails_to_close() {
     let recorder = || Err(PlayError::Links(PortError::NoReply));
-    let log = || Err(EventLogError::WriterGone);
+    let log = || {
+        Err(EventLogError::Rows(CsvError::Io {
+            path: "events.csv".into(),
+            source: std::io::Error::other("full"),
+        }))
+    };
     for (case, stopped, closed, expected) in [
         ("both fine", Ok(()), Ok(()), None),
         ("the recorder", recorder(), Ok(()), Some("links-failed")),
@@ -389,6 +396,45 @@ async fn a_run_whose_event_fails_ends_with_it_and_removes_its_testbed() {
     assert_eq!(log.calls().last(), Some(&Call::StopMedium));
 }
 
+#[test]
+fn a_run_whose_event_row_cannot_be_written_ends_with_it_and_reports_it_once() {
+    let plan = with_events("[[events]]\nat_s = 6\nkind = \"radar\"\nnode = 4\n");
+    let log = CallLog::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .expect("runtime");
+    let lines = logged(|| {
+        // A disk with no room left.
+        let events = EventLog::on_device(Path::new("/dev/full"));
+        let result = runtime.block_on(drive(
+            &RunLock::fake(),
+            &plan,
+            ports(&log),
+            FakeRecorder::new(&log),
+            events,
+            MINUTE,
+            future::pending(),
+        ));
+        let Err(error @ RunError::Play { teardown: None, .. }) = result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(error.kind(), "event-log-failed");
+    });
+    // The run's failure, and not the event log's again when it is closed.
+    let errors: Vec<&str> = lines
+        .lines()
+        .filter(|line| line.contains("ERROR"))
+        .collect();
+    assert_eq!(errors.len(), 1, "{lines}");
+    assert!(
+        errors[0].contains("the run cannot go on; removing the testbed"),
+        "{lines}"
+    );
+    assert_eq!(log.calls().last(), Some(&Call::StopMedium));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
     let plan = with_events(
@@ -422,6 +468,8 @@ async fn a_run_that_ends_during_a_nodes_boot_removes_all_of_its_testbed() {
         [
             Call::RemoveContainer(node_id(1)),
             Call::RemoveContainer(node_id(4)),
+            Call::DetachNode(Netns::Node(node_id(1))),
+            Call::DetachNode(Netns::Node(node_id(4))),
             Call::DestroyRadios,
             Call::DeleteNamespace(Netns::Node(node_id(4))),
             Call::DeleteNamespace(Netns::Eud(node_id(1))),
@@ -500,11 +548,12 @@ async fn a_run_whose_medium_stops_fails_and_removes_its_testbed() {
     );
     assert_eq!(start.elapsed(), Duration::from_secs(10));
     let calls = log.calls();
-    let removal = &calls[calls.len().saturating_sub(5)..];
+    let removal = &calls[calls.len().saturating_sub(6)..];
     assert_eq!(
         removal,
         [
             Call::RemoveContainer(node_id(3)),
+            Call::DetachNode(Netns::Node(node_id(3))),
             Call::DestroyRadios,
             Call::DeleteNamespace(Netns::Eud(node_id(3))),
             Call::DeleteNamespace(Netns::Node(node_id(3))),
@@ -593,6 +642,14 @@ impl LinkEvents for Warning<FakeLinks> {
         self.0.set_state(end)
     }
 
+    fn detach_node(&self, node: &NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send {
+        let detached = self.0.detach_node(node);
+        async move {
+            warn!("detaching a node");
+            detached.await
+        }
+    }
+
     fn clear_node(
         &self,
         node: Placed<'_, &NodeBed>,
@@ -648,6 +705,7 @@ fn what_a_port_logs_names_the_phase_the_node_or_the_event_and_the_step() {
         "up{nodes=2}:node{node=1}:step{kind=add-namespace netns=skein-1-eud}: ",
         "up{nodes=2}:node{node=4}:step{kind=add-namespace netns=skein-4}: ",
         "hold:event{kind=crash t_s=5.0 node=4}:step{kind=clear}: ",
+        "down:step{kind=detach-node node=1}: ",
         "down:step{kind=remove-namespace netns=skein-1}: ",
     ] {
         assert!(lines.contains(context), "{context} in:\n{lines}");

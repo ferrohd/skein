@@ -37,7 +37,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::future::{self, Future};
 use std::io;
 use std::net::Shutdown;
 use std::os::unix::net::UnixDatagram;
@@ -48,6 +47,7 @@ use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
 use thiserror::Error;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use self::account::{Mismatch, Seconds};
@@ -57,9 +57,8 @@ use self::phy::{BasicRates, UnknownBasicRate};
 use self::record::{MAX_RECORD, RecordError, Transmission};
 use self::rows::{Rows, write_seconds};
 use super::clock::ticks;
-use super::csv::{CsvError, WriterGone};
-use super::events::PlayError;
-use super::recorder::{ByKind, Counted, Recorder, Stop, ThreadFailure, Threaded, WorkError};
+use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
+use crate::fs::remove_if_there;
 use crate::output::RunDir;
 
 pub(crate) mod account;
@@ -127,9 +126,13 @@ impl<K: InstalledKeys + Clone + Send + 'static> ThreadedAirtime<K> {
             keys,
         }
     }
+}
+
+impl<K: InstalledKeys + Clone + Send + 'static> ThreadedRecorder for ThreadedAirtime<K> {
+    type Error = AirtimeError;
 
     /// Binds the socket, makes the files and starts their thread.
-    fn spawn(&self, start: Instant) -> Result<Threaded<AirtimeError>, AirtimeError> {
+    fn spawn(&self, start: Instant) -> Result<Threaded<AirtimeError>, RecorderError<AirtimeError>> {
         let socket = bind(&self.socket)?;
         let (rows, writer) = rows::start(&self.dir.metrics())?;
         // t = 0 on CLOCK_MONOTONIC, which wmediumd's times are on.
@@ -152,7 +155,7 @@ impl<K: InstalledKeys + Clone + Send + 'static> ThreadedAirtime<K> {
                         };
                         watch(&socket, &basic, ring, &rows, clock, stop).await
                     }
-                    Err(e) => Err(e),
+                    Err(e) => Err(e.into()),
                 };
                 // A run ends with its socket; the next binds its own.
                 if let Err(e) = fs::remove_file(&path) {
@@ -164,27 +167,13 @@ impl<K: InstalledKeys + Clone + Send + 'static> ThreadedAirtime<K> {
     }
 }
 
-impl<K: InstalledKeys + Clone + Send + 'static> Recorder for ThreadedAirtime<K> {
-    type Recording = Threaded<AirtimeError>;
-
-    fn start(
-        &mut self,
-        start: Instant,
-    ) -> impl Future<Output = Result<Threaded<AirtimeError>, PlayError>> + Send {
-        future::ready(self.spawn(start).map_err(PlayError::Airtime))
-    }
-}
-
 /// `path`, bound for wmediumd's records: one an earlier run left is replaced.
 fn bind(path: &Path) -> Result<UnixDatagram, AirtimeError> {
     let bound = |source| AirtimeError::Bind {
         path: path.to_owned(),
         source,
     };
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(bound(e)),
-        Ok(()) | Err(_) => {}
-    }
+    remove_if_there(path).map_err(bound)?;
     let socket = UnixDatagram::bind(path).map_err(bound)?;
     socket.set_nonblocking(true).map_err(bound)?;
     Ok(socket)
@@ -205,28 +194,27 @@ struct Clock {
     zero: Duration,
 }
 
-/// Accounts the records `socket` receives until `stop`, then those queued at it, writing each
-/// second's rows to `rows` once ready.
+/// Accounts the records `socket` receives until `stop` is cancelled, then those queued at it,
+/// writing each second's rows to `rows` once ready.
 async fn watch<K: InstalledKeys>(
     socket: &tokio::net::UnixDatagram,
     basic: &BasicRatesOf,
     mut ring: KeyRing<K>,
     rows: &Rows,
     clock: Clock,
-    stop: Stop,
-) -> Result<(), AirtimeError> {
+    stop: CancellationToken,
+) -> Result<(), RecorderError<AirtimeError>> {
     let mut seconds = Seconds::new(clock.zero);
     let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
     let mut buffer = vec![0; DATAGRAM];
     let first = clock.start.checked_add(PERIOD).unwrap_or(clock.start);
     let mut ticks = ticks(first, PERIOD);
-    tokio::pin!(stop);
     let stopped = loop {
         tokio::select! {
             // The tick before the socket: under a flood the socket always has a record, and a
             // second is still written 2 s after it ends (ADR-112 item 6).
             biased;
-            () = &mut stop => break Instant::now(),
+            () = stop.cancelled() => break Instant::now(),
             now = ticks.tick() => {
                 let ready = seconds.ready(now.saturating_duration_since(clock.start));
                 write_seconds(rows, &ready).await?;
@@ -262,7 +250,7 @@ async fn watch<K: InstalledKeys>(
         let length = match socket.try_recv(&mut buffer) {
             Ok(length) => length,
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            Err(e) => return Err(AirtimeError::Receive(e)),
+            Err(e) => return Err(AirtimeError::Receive(e).into()),
         };
         let datagram = buffer.get(..length).unwrap_or_default();
         accounts.account(datagram, Instant::now()).await;
@@ -367,7 +355,7 @@ impl Counted for Problem {
 /// The records' problems by kind, logged every [`PROBLEMS_LOGGED_EVERY`] periods.
 type Problems = ByKind<Problem>;
 
-/// Why the run's airtime failed.
+/// Why the run's airtime failed, beyond what every recorder shares ([`RecorderError`]).
 #[derive(Debug, Error)]
 pub enum AirtimeError {
     /// A node's basic rate is no 802.11 legacy rate.
@@ -388,41 +376,15 @@ pub enum AirtimeError {
     /// The socket could not be shut for reading at the stop.
     #[error("shutting the frame records' socket for reading")]
     Shutdown(#[source] io::Error),
-    /// The rows' writer stopped; its own error, once known, replaces this.
-    #[error("the airtime's writer stopped")]
-    WriterGone,
-    /// The rows could not be written.
-    #[error("writing the airtime")]
-    Rows(#[from] CsvError),
-    /// The airtime's thread failed.
-    #[error("the airtime's thread")]
-    Thread(#[from] ThreadFailure),
-}
-
-impl From<WriterGone> for AirtimeError {
-    fn from(WriterGone: WriterGone) -> Self {
-        Self::WriterGone
-    }
 }
 
 impl WorkError for AirtimeError {
-    fn is_writer_gone(&self) -> bool {
-        matches!(self, Self::WriterGone)
-    }
-}
-
-impl AirtimeError {
-    /// Stable, low-cardinality label for logs and metrics.
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         match self {
             Self::BasicRate(_) => "basic-rate-unknown",
             Self::Bind { .. } => "frames-bind",
             Self::Receive(_) => "frames-receive",
             Self::Shutdown(_) => "frames-shutdown",
-            Self::WriterGone => "airtime-writer-gone",
-            Self::Rows(e) => e.kind(),
-            Self::Thread(e) => e.kind(),
         }
     }
 }

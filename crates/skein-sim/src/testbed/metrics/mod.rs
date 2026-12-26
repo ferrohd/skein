@@ -18,7 +18,7 @@
 //! [`ThreadedMetrics`] runs the sampling on a thread of its own, with a runtime of its own;
 //! `watch` is what runs there, and what the tests run on a paused clock with fake nodes.
 
-use std::future::{self, Future};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -34,12 +34,11 @@ pub(crate) use self::netlink::{NetnsState, NetnsStates};
 use self::rows::{MetricRow, Rows};
 use super::batman::{BatmanError, Neighbour, Route};
 use super::clock::{since, ticks};
-use super::csv::{CsvError, WriterGone};
-use super::events::PlayError;
+use super::csv::WriterGone;
 use super::genl::ReplyError;
 use super::ports::PortError;
 use super::rate::{Bitrate, Throughput};
-use super::recorder::{ByKind, Counted, Recorder, ThreadFailure, Threaded, WorkError};
+use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
 use crate::output::RunDir;
 
 mod netlink;
@@ -241,12 +240,12 @@ async fn watch<S: NodeStates>(
     states: &S,
     rows: &Rows,
     start: Instant,
-) -> MetricsError {
+) -> RecorderError<MetricsError> {
     let mut opened = Vec::with_capacity(nodes.len());
     for &node in nodes {
         match states.open(node).await {
             Ok(state) => opened.push((node, state)),
-            Err(source) => return MetricsError::Open { node, source },
+            Err(source) => return MetricsError::Open { node, source }.into(),
         }
     }
     let mut ticks = ticks(start, PERIOD);
@@ -352,27 +351,20 @@ impl ThreadedMetrics {
             dir,
         }
     }
+}
+
+impl ThreadedRecorder for ThreadedMetrics {
+    type Error = MetricsError;
 
     /// Makes the metrics' files and starts their thread.
-    fn spawn(&self, start: Instant) -> Result<Threaded<MetricsError>, MetricsError> {
+    fn spawn(&self, start: Instant) -> Result<Threaded<MetricsError>, RecorderError<MetricsError>> {
         let (rows, writer) = rows::start(&self.dir.metrics())?;
         let nodes = self.nodes.clone();
         let states = NetnsStates::new(&self.netns);
         let start = start.into_std();
-        Ok(Threaded::spawn("metrics", writer, move || async move {
+        Ok(Threaded::spawn("metrics", writer, async move {
             watch(&nodes, &states, &rows, Instant::from_std(start)).await
         })?)
-    }
-}
-
-impl Recorder for ThreadedMetrics {
-    type Recording = Threaded<MetricsError>;
-
-    fn start(
-        &mut self,
-        start: Instant,
-    ) -> impl Future<Output = Result<Threaded<MetricsError>, PlayError>> + Send {
-        future::ready(self.spawn(start).map_err(PlayError::Metrics))
     }
 }
 
@@ -393,10 +385,10 @@ pub(crate) enum ScrapeError {
     Stations(#[source] ReplyError),
 }
 
-impl ScrapeError {
-    /// Stable, low-cardinality label for logs and metrics.
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+impl Counted for ScrapeError {
+    const LOGGED_AS: &'static str = "metrics dumps failed in the last minute";
+
+    fn kind(&self) -> &'static str {
         match self {
             Self::Port(e) => e.kind(),
             Self::Batman(e) => e.kind(),
@@ -406,15 +398,7 @@ impl ScrapeError {
     }
 }
 
-impl Counted for ScrapeError {
-    const LOGGED_AS: &'static str = "metrics dumps failed in the last minute";
-
-    fn kind(&self) -> &'static str {
-        Self::kind(self)
-    }
-}
-
-/// Why the run's metrics failed.
+/// Why the run's metrics failed, beyond what every recorder shares ([`RecorderError`]).
 #[derive(Debug, Error)]
 pub enum MetricsError {
     /// A node's state could not be opened in its namespace.
@@ -426,26 +410,13 @@ pub enum MetricsError {
         #[source]
         source: PortError,
     },
-    /// The rows' writer stopped; its own error, once known, replaces this.
-    #[error("the metrics' writer stopped")]
-    WriterGone,
-    /// The rows could not be written.
-    #[error("writing the metrics")]
-    Rows(#[from] CsvError),
-    /// The metrics' thread failed.
-    #[error("the metrics' thread")]
-    Thread(#[from] ThreadFailure),
-}
-
-impl From<WriterGone> for MetricsError {
-    fn from(WriterGone: WriterGone) -> Self {
-        Self::WriterGone
-    }
 }
 
 impl WorkError for MetricsError {
-    fn is_writer_gone(&self) -> bool {
-        matches!(self, Self::WriterGone)
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Open { source, .. } => source.kind(),
+        }
     }
 }
 

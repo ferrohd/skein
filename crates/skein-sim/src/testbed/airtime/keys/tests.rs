@@ -5,6 +5,7 @@
 
 use std::os::unix::fs::symlink;
 
+use rstest::rstest;
 use skein_common::identity::MacRole;
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
@@ -109,59 +110,49 @@ fn a_keys_text_is_read_into_its_buffer_without_growing_it() {
     );
 }
 
+#[rstest]
+#[case::a_key_of_15_bytes(
+    [("key", "8248149cf7c1846b603645ef975f21\n"), ("keyidx", "1\n")],
+    None,
+    "keys-key"
+)]
+#[case::a_key_id_that_is_no_number(
+    [("key", "8248149cf7c1846b603645ef975f21ce\n"), ("keyidx", "one\n")],
+    None,
+    "keys-index"
+)]
+#[case::a_ccmp_key_with_id_4(
+    [("key", "8248149cf7c1846b603645ef975f21ce\n"), ("keyidx", "4\n")],
+    None,
+    "keys-index"
+)]
+#[case::a_station_link_to_no_station(
+    [("key", "8248149cf7c1846b603645ef975f21ce\n"), ("keyidx", "0\n")],
+    Some("lo"),
+    "keys-station"
+)]
 #[tokio::test]
-async fn keys_that_debugfs_does_not_hold_as_mac80211_writes_them_are_an_error() {
-    for (case, files, station, kind) in [
-        (
-            "a key of 15 bytes",
-            [
-                ("key", "8248149cf7c1846b603645ef975f21\n"),
-                ("keyidx", "1\n"),
-            ],
-            None,
-            "keys-key",
-        ),
-        (
-            "a key ID that is no number",
-            [
-                ("key", "8248149cf7c1846b603645ef975f21ce\n"),
-                ("keyidx", "one\n"),
-            ],
-            None,
-            "keys-index",
-        ),
-        (
-            "a CCMP key with ID 4",
-            [
-                ("key", "8248149cf7c1846b603645ef975f21ce\n"),
-                ("keyidx", "4\n"),
-            ],
-            None,
-            "keys-index",
-        ),
-        (
-            "a station link to no station",
-            [
-                ("key", "8248149cf7c1846b603645ef975f21ce\n"),
-                ("keyidx", "0\n"),
-            ],
-            Some("lo"),
-            "keys-station",
-        ),
-    ] {
-        let root = tempfile::tempdir().expect("a directory");
-        let keys = root.path().join("ieee80211/skein-1-mesh24/keys");
-        key_dir(&keys, 1, &[("algorithm", "00-0f-ac:4\n")], station);
-        for (name, text) in files {
-            fs::write(keys.join("1").join(name), text).expect("a file");
-        }
-        let refused = DebugfsKeys::new(root.path())
-            .keys(Radio::new(node_id(1), Band::Mesh24))
-            .await
-            .expect_err(case);
-        assert_eq!(refused.kind(), kind, "{case}: {refused}");
-        assert!(!refused.to_string().contains("8248"), "{case}: {refused}");
+async fn keys_that_debugfs_does_not_hold_as_mac80211_writes_them_are_an_error(
+    #[case] files: [(&str, &str); 2],
+    #[case] station: Option<&str>,
+    #[case] kind: &str,
+) {
+    let root = tempfile::tempdir().expect("a directory");
+    let keys = root.path().join("ieee80211/skein-1-mesh24/keys");
+    key_dir(&keys, 1, &[("algorithm", "00-0f-ac:4\n")], station);
+    for (name, text) in files {
+        fs::write(keys.join("1").join(name), text).expect("a file");
     }
+    let refused = DebugfsKeys::new(root.path())
+        .keys(Radio::new(node_id(1), Band::Mesh24))
+        .await
+        .expect_err("refused");
+    assert_eq!(refused.kind(), kind, "{refused}");
+    assert!(!refused.to_string().contains("8248"), "{refused}");
+}
+
+#[tokio::test]
+async fn the_keys_of_a_radio_debugfs_does_not_have_cannot_be_read() {
     let root = tempfile::tempdir().expect("a directory");
     let missing = DebugfsKeys::new(root.path())
         .keys(Radio::new(node_id(1), Band::Mesh24))

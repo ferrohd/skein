@@ -18,12 +18,18 @@
 //!   ([`skein_sim_model::scenario::rtp_start`]). RTCP SR and SDES (CNAME and NAME `skein-<N>`, the
 //!   name of a node without a callsign, 07 §9) at each talkspurt's start and every
 //!   [`FRAMES_PER_REPORT`] frames in it. The datagram header of `packet` starts each RTP payload.
+//!   The RTP header and the sender report are written as ADR-138 does the network's headers:
+//!   `#[repr(C)]` structs of network-order fields that zerocopy casts to bytes, laid out as RFC 3550
+//!   when the crate compiles; the source description, as long as its names, byte by byte.
 
+use std::mem::{offset_of, size_of};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::ops::Range;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
+use zerocopy::byteorder::network_endian::{U16, U32};
+use zerocopy::{Immutable, IntoBytes};
 
 use crate::testbed::wire;
 
@@ -79,11 +85,55 @@ const SDES_NAME: u8 = 2;
 /// The end of an SDES chunk's items (RFC 3550 §6.5).
 const SDES_END: u8 = 0;
 /// A sender report without report blocks, in 32-bit words less one (RFC 3550 §6.4.1).
-const SR_LENGTH: u8 = 6;
+const SR_LENGTH: u16 = 6;
 /// The CS6 class's code point (07 §7.1: `qos-dscp=48`).
 const CS6: u8 = 48;
 /// The DSCP's place in the TOS byte (RFC 2474 §3).
 const DSCP_SHIFT: u8 = 2;
+
+/// RTP's fixed header (RFC 3550 §5.1).
+#[derive(Debug, Clone, Copy, IntoBytes, Immutable)]
+#[repr(C)]
+struct RtpHeader {
+    /// V, P, X and CC.
+    version_cc: u8,
+    /// M and PT.
+    marker_type: u8,
+    sequence: U16,
+    timestamp: U32,
+    ssrc: U32,
+}
+
+/// An RTCP sender report without report blocks: its header and sender info (RFC 3550 §6.4.1).
+#[derive(Debug, Clone, Copy, IntoBytes, Immutable)]
+#[repr(C)]
+struct SenderReport {
+    /// V, P and RC.
+    version_rc: u8,
+    packet_type: u8,
+    length: U16,
+    ssrc: U32,
+    ntp_seconds: U32,
+    ntp_fraction: U32,
+    rtp_timestamp: U32,
+    packets: U32,
+    octets: U32,
+}
+
+// Each struct is laid out as RFC 3550's: the RTP header's size and offsets are §5.1's, and the
+// sender report's length is its own words less one.
+#[expect(
+    clippy::as_conversions,
+    reason = "u16 to usize widens; From is not callable in a const"
+)]
+const _: () = {
+    assert!(size_of::<RtpHeader>() == RTP_HEADER);
+    assert!(offset_of!(RtpHeader, sequence) == 2);
+    assert!(offset_of!(RtpHeader, timestamp) == 4);
+    assert!(offset_of!(RtpHeader, ssrc) == 8);
+    let words = (SR_LENGTH as usize).saturating_add(1);
+    assert!(size_of::<SenderReport>() == words.saturating_mul(size_of::<u32>()));
+};
 
 /// The RTP and RTCP groups and ports of talkgroup `number` (1–16, 04 §9).
 pub(super) fn talkgroup(number: u8) -> (SocketAddrV4, SocketAddrV4) {
@@ -166,13 +216,15 @@ impl Rtp {
             Talkspurt::Starts => MARKER,
             Talkspurt::Goes => 0,
         };
-        let fields = [RTP_VERSION, marker | OPUS_PAYLOAD_TYPE]
-            .into_iter()
-            .chain(self.sequence.to_be_bytes())
-            .chain(self.timestamp.to_be_bytes())
-            .chain(self.ssrc.to_be_bytes());
-        for (slot, byte) in datagram.iter_mut().zip(fields) {
-            *slot = byte;
+        let header = RtpHeader {
+            version_cc: RTP_VERSION,
+            marker_type: marker | OPUS_PAYLOAD_TYPE,
+            sequence: U16::new(self.sequence),
+            timestamp: U32::new(self.timestamp),
+            ssrc: U32::new(self.ssrc),
+        };
+        for (slot, byte) in datagram.iter_mut().zip(header.as_bytes()) {
+            *slot = *byte;
         }
     }
 }
@@ -220,18 +272,18 @@ impl Report {
         // below 10^9.
         let fraction = (u64::from(self.at.subsec_nanos()) << 32) / 1_000_000_000;
         let fraction = u32::try_from(fraction).unwrap_or(u32::MAX);
-        let mut out = Vec::new();
-        out.extend([RTP_VERSION, RTCP_SR, 0, SR_LENGTH]);
-        for word in [
-            self.ssrc,
-            seconds,
-            fraction,
-            self.timestamp,
-            self.packets,
-            self.octets,
-        ] {
-            out.extend(word.to_be_bytes());
-        }
+        let report = SenderReport {
+            version_rc: RTP_VERSION,
+            packet_type: RTCP_SR,
+            length: U16::new(SR_LENGTH),
+            ssrc: U32::new(self.ssrc),
+            ntp_seconds: U32::new(seconds),
+            ntp_fraction: U32::new(fraction),
+            rtp_timestamp: U32::new(self.timestamp),
+            packets: U32::new(self.packets),
+            octets: U32::new(self.octets),
+        };
+        let mut out = report.as_bytes().to_vec();
         let sdes = out.len();
         // One chunk: the count of 1 in the first byte's low bits.
         out.extend([RTP_VERSION | 1, RTCP_SDES, 0, 0]);

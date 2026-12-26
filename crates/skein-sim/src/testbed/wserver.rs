@@ -11,8 +11,13 @@
 //! `checks.header-numbers`. A request starts with its type; its reply has the type + 1, echoes the
 //! request and ends with a result. The run is in SNR mode, where the fork answers `ERRPROB_UPDATE`
 //! and `POSITION_UPDATE` with "wrong mode", so they are not sent.
+//!
+//! The request and the reply are written and read as ADR-138 does the network's headers:
+//! `#[repr(C)]` structs of bytes and network-order fields that zerocopy casts to and from bytes,
+//! each laid out as those sizes and offsets when the crate compiles.
 
 use std::io;
+use std::mem::{offset_of, size_of};
 use std::path::{Path, PathBuf};
 
 use skein_common::identity::MacAddress;
@@ -20,6 +25,10 @@ use skein_sim_model::link::Snr;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
+use zerocopy::byteorder::network_endian::I32;
+use zerocopy::{FromBytes, Immutable, IntoBytes, transmute, transmute_ref};
+
+use super::wire::ETH_ALEN;
 
 /// `WSERVER_ONE_WAY_SNR_UPDATE_REQUEST_TYPE` (patch 0001).
 const ONE_WAY_SNR_UPDATE_REQUEST: u8 = 25;
@@ -48,6 +57,37 @@ const STATION_NOT_FOUND: u8 = 1;
 /// `WUPDATE_WRONG_MODE`.
 const WRONG_MODE: u8 = 3;
 
+/// A request (`one_way_snr_update_request`).
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable)]
+#[repr(C)]
+struct Request {
+    kind: u8,
+    from: [u8; ETH_ALEN],
+    to: [u8; ETH_ALEN],
+    snr: I32,
+}
+
+/// A reply (`one_way_snr_update_response`).
+#[derive(Debug, Clone, Copy, FromBytes, Immutable)]
+#[repr(C)]
+struct Reply {
+    kind: u8,
+    request: Request,
+    result: u8,
+}
+
+// Each struct is laid out as the fork's: its size and offsets are the constants that
+// `checks.header-numbers` asserts against `wserver_messages.h`.
+const _: () = {
+    assert!(size_of::<Request>() == REQUEST_LEN);
+    assert!(offset_of!(Request, from) == REQUEST_FROM);
+    assert!(offset_of!(Request, to) == REQUEST_TO);
+    assert!(offset_of!(Request, snr) == REQUEST_SNR);
+    assert!(size_of::<Reply>() == REPLY_LEN);
+    assert!(offset_of!(Reply, request) == REPLY_REQUEST);
+    assert!(offset_of!(Reply, result) == REPLY_RESULT);
+};
+
 /// One direction of a link in wmediumd: frames from `from`'s station to `to`'s get `snr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SnrUpdate {
@@ -62,13 +102,13 @@ pub(crate) struct SnrUpdate {
 impl SnrUpdate {
     /// The request.
     #[must_use]
-    pub(crate) fn request(&self) -> [u8; REQUEST_LEN] {
-        let mut bytes = [0_u8; REQUEST_LEN];
-        bytes[0] = ONE_WAY_SNR_UPDATE_REQUEST;
-        bytes[REQUEST_FROM..REQUEST_TO].copy_from_slice(&self.from.octets());
-        bytes[REQUEST_TO..REQUEST_SNR].copy_from_slice(&self.to.octets());
-        bytes[REQUEST_SNR..].copy_from_slice(&self.snr.db().to_be_bytes());
-        bytes
+    pub(crate) const fn request(&self) -> [u8; REQUEST_LEN] {
+        transmute!(Request {
+            kind: ONE_WAY_SNR_UPDATE_REQUEST,
+            from: self.from.octets(),
+            to: self.to.octets(),
+            snr: I32::new(self.snr.db()),
+        })
     }
 }
 
@@ -77,11 +117,11 @@ impl SnrUpdate {
 /// # Errors
 /// [`WserverError`] when the reply answers another request, or refuses this one.
 fn check_reply(request: &[u8; REQUEST_LEN], reply: &[u8; REPLY_LEN]) -> Result<(), WserverError> {
-    let (head, result) = reply.split_at(REPLY_RESULT);
-    if head[0] != ONE_WAY_SNR_UPDATE_RESPONSE || head[REPLY_REQUEST..] != request[..] {
+    let reply: &Reply = transmute_ref!(reply);
+    if reply.kind != ONE_WAY_SNR_UPDATE_RESPONSE || reply.request.as_bytes() != request {
         return Err(WserverError::Mismatch);
     }
-    match result[0] {
+    match reply.result {
         SUCCESS => Ok(()),
         STATION_NOT_FOUND => Err(WserverError::StationNotFound),
         WRONG_MODE => Err(WserverError::WrongMode),

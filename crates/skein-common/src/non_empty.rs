@@ -30,10 +30,20 @@ pub fn both<A, B, E>(
 mod tests {
     use std::num::NonZeroUsize;
 
+    use rstest::rstest;
+
     use super::*;
+
+    /// A check's value, or its errors.
+    type Checked = Result<u8, NonEmpty<char>>;
 
     fn list(items: &[u8]) -> NonEmpty<u8> {
         NonEmpty::try_from_vec(items.to_vec()).expect("non-empty")
+    }
+
+    /// A check that failed with `errors`.
+    fn failed(errors: &[char]) -> Checked {
+        Err(NonEmpty::try_from_vec(errors.to_vec()).expect("non-empty"))
     }
 
     #[test]
@@ -54,37 +64,34 @@ mod tests {
     }
 
     /// `chan-seq-v1`'s shuffle swaps positions (ADR-078), the first one included.
-    #[test]
-    fn swaps_work_across_the_first_element() {
-        for (a, b, expected) in [
-            (0, 0, [0, 1, 2]),
-            (0, 2, [2, 1, 0]),
-            (2, 0, [2, 1, 0]),
-            (1, 2, [0, 2, 1]),
-            (1, 1, [0, 1, 2]),
-        ] {
-            let mut list = list(&[0, 1, 2]);
-            list.swap(a, b);
-            assert_eq!(list.as_slice(), expected, "swap({a}, {b})");
-        }
+    #[rstest]
+    #[case::the_first_with_itself(0, 0, [0, 1, 2])]
+    #[case::the_first_with_the_last(0, 2, [2, 1, 0])]
+    #[case::the_last_with_the_first(2, 0, [2, 1, 0])]
+    #[case::the_middle_with_the_last(1, 2, [0, 2, 1])]
+    #[case::the_middle_with_itself(1, 1, [0, 1, 2])]
+    fn swaps_work_across_the_first_element(
+        #[case] a: usize,
+        #[case] b: usize,
+        #[case] expected: [u8; 3],
+    ) {
+        let mut list = list(&[0, 1, 2]);
+        list.swap(a, b);
+        assert_eq!(list.as_slice(), expected);
     }
 
-    #[test]
-    fn both_keeps_every_error_in_order() {
-        type Checked = Result<u8, NonEmpty<char>>;
-        let ok = |n| -> Checked { Ok(n) };
-        let err =
-            |e: &[char]| -> Checked { Err(NonEmpty::try_from_vec(e.to_vec()).expect("non-empty")) };
-        for (a, b, expected) in [
-            (ok(1), ok(2), Ok((1, 2))),
-            (err(&['a']), ok(2), Err(vec!['a'])),
-            (ok(1), err(&['b', 'c']), Err(vec!['b', 'c'])),
-            (err(&['a', 'b']), err(&['c']), Err(vec!['a', 'b', 'c'])),
-        ] {
-            let case = format!("{a:?} and {b:?}");
-            let errors = |e: NonEmpty<char>| e.into_iter().collect::<Vec<_>>();
-            assert_eq!(both(a, b).map_err(errors), expected, "{case}");
-        }
+    #[rstest]
+    #[case::two_values(Ok(1), Ok(2), Ok((1, 2)))]
+    #[case::the_first_failed(failed(&['a']), Ok(2), Err(vec!['a']))]
+    #[case::the_second_failed(Ok(1), failed(&['b', 'c']), Err(vec!['b', 'c']))]
+    #[case::both_failed(failed(&['a', 'b']), failed(&['c']), Err(vec!['a', 'b', 'c']))]
+    fn both_keeps_every_error_in_order(
+        #[case] a: Checked,
+        #[case] b: Checked,
+        #[case] expected: Result<(u8, u8), Vec<char>>,
+    ) {
+        let errors = |e: NonEmpty<char>| e.into_iter().collect::<Vec<_>>();
+        assert_eq!(both(a, b).map_err(errors), expected);
     }
 
     #[test]

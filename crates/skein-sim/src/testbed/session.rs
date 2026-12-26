@@ -46,7 +46,7 @@ use super::passphrase;
 use super::plan::{NodeBed, Plan};
 use super::ports::{MediumWatch, PortError, PortSet};
 use super::radar::{DEBUGFS, HwsimDebugfs};
-use super::recorder::{Recorder, Recording as _};
+use super::recorder::{Recorder, Recording as _, WorkError as _};
 use super::systemd::Systemd;
 use super::traffic::{Setting, ThreadedTraffic};
 use crate::output::RunDir;
@@ -256,7 +256,7 @@ pub(crate) async fn drive<P: PortSet, T: Recorder>(
             .await
     };
     // Before the testbed goes: the recorders' sockets are in its namespaces.
-    let stopped = async { stopped_and_closed(recording.stop().await, log.close().await) }
+    let stopped = async { stopped_and_closed(recording.stop().await, log.close()) }
         .instrument(holding)
         .await;
     match &held {

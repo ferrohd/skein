@@ -12,10 +12,17 @@
 //! | 4–7 | the flow's index in the run |
 //! | 8–15 | sequence number, from 0 |
 //! | 16–23 | send time, nanoseconds since the run's t = 0 |
+//!
+//! The header is written and read as ADR-138 does the network's headers: a `#[repr(C)]` struct of
+//! the magic and network-order fields that zerocopy casts to and from bytes, laid out as the table
+//! when the crate compiles.
 
+use std::mem::{offset_of, size_of};
 use std::time::Duration;
 
 use skein_sim_model::scenario::DATAGRAM_HEADER_BYTES;
+use zerocopy::byteorder::network_endian::{U32, U64};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::FlowIndex;
 
@@ -31,6 +38,24 @@ const _: () = assert!(
     HEADER == DATAGRAM_HEADER_BYTES as usize,
     "the scenario's smallest datagram is the header"
 );
+
+/// A datagram's header, as the table lays it out.
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+#[repr(C)]
+struct RawHeader {
+    magic: [u8; 4],
+    flow: U32,
+    seq: U64,
+    sent: U64,
+}
+
+// Laid out as the table: its size is the header's, and its offsets are the table's.
+const _: () = {
+    assert!(size_of::<RawHeader>() == HEADER);
+    assert!(offset_of!(RawHeader, flow) == 4);
+    assert!(offset_of!(RawHeader, seq) == 8);
+    assert!(offset_of!(RawHeader, sent) == 16);
+};
 
 /// What a datagram's header says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,28 +73,27 @@ impl Header {
     pub(super) fn write(self, datagram: &mut [u8]) {
         // A run lasts far less than the 584 years of nanoseconds a u64 holds.
         let sent = u64::try_from(self.sent.as_nanos()).unwrap_or(u64::MAX);
-        if let ([first, seq, time, ..], _) = datagram.as_chunks_mut::<8>() {
-            first[..4].copy_from_slice(&MAGIC);
-            first[4..].copy_from_slice(&self.flow.get().to_be_bytes());
-            *seq = self.seq.to_be_bytes();
-            *time = sent.to_be_bytes();
+        let header = RawHeader {
+            magic: MAGIC,
+            flow: U32::new(self.flow.get()),
+            seq: U64::new(self.seq),
+            sent: U64::new(sent),
+        };
+        if let Some(slot) = datagram.get_mut(..HEADER) {
+            slot.copy_from_slice(header.as_bytes());
         }
     }
 
     /// The header of `datagram`; `None` if it is shorter than one or is not a flow's.
     pub(super) fn read(datagram: &[u8]) -> Option<Self> {
-        let header: &[u8; HEADER] = datagram.get(..HEADER)?.try_into().ok()?;
-        let (magic, rest) = header.split_first_chunk::<4>()?;
-        if *magic != MAGIC {
+        let (header, _) = RawHeader::ref_from_prefix(datagram).ok()?;
+        if header.magic != MAGIC {
             return None;
         }
-        let (flow, rest) = rest.split_first_chunk::<4>()?;
-        let (seq, rest) = rest.split_first_chunk::<8>()?;
-        let sent: &[u8; 8] = rest.try_into().ok()?;
         Some(Self {
-            flow: FlowIndex(u32::from_be_bytes(*flow)),
-            seq: u64::from_be_bytes(*seq),
-            sent: Duration::from_nanos(u64::from_be_bytes(*sent)),
+            flow: FlowIndex(header.flow.get()),
+            seq: header.seq.get(),
+            sent: Duration::from_nanos(header.sent.get()),
         })
     }
 }

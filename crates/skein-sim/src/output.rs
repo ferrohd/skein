@@ -23,8 +23,8 @@
 //! renamed), so a reader never sees half of it.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{self, Write as _};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -33,6 +33,9 @@ use serde::{Deserialize, Serialize};
 use skein_sim_model::scenario::{AssertName, RouteFile, Run, Scenario, ScenarioName};
 use thiserror::Error;
 
+use crate::fs::{
+    Durability, FileMode, Refused, ReplaceError, create_new_with, refuse_non_empty, replace,
+};
 use crate::provenance::{Fact, FactName, Provenance};
 
 /// Where runs go by default: simhost's state directory for skein-sim.
@@ -221,15 +224,7 @@ impl RunDir {
                 own,
             });
         }
-        match fs::read_dir(&path) {
-            Ok(mut entries) => {
-                if entries.next().is_some() {
-                    return Err(OutputError::NotEmpty(path));
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => return Err(OutputError::io("read", &path, source)),
-        }
+        refuse_non_empty(&path).map_err(|refused| OutputError::refused(&path, refused))?;
         let dir = Self { path };
         for sub in [dir.flows(), dir.metrics()] {
             fs::create_dir_all(&sub).map_err(|e| OutputError::io("create", &sub, e))?;
@@ -378,8 +373,17 @@ impl RunDir {
         let text = toml::to_string(record)
             .map_err(|e| OutputError::io("write", &path, io::Error::other(e)))?;
         let aside = self.path.join(RUN_TOML_ASIDE);
-        fs::write(&aside, text).map_err(|e| OutputError::io("write", &aside, e))?;
-        fs::rename(&aside, &path).map_err(|e| OutputError::io("replace", &path, e))
+        replace(
+            &path,
+            &aside,
+            text.as_bytes(),
+            Durability::Unsynced,
+            FileMode::STD,
+        )
+        .map_err(|e| match e {
+            ReplaceError::Stage(e) => OutputError::io("write", &aside, e),
+            ReplaceError::Rename(e) => OutputError::io("replace", &path, e),
+        })
     }
 
     /// Writes `text` into a new file at `relative`, a path within the directory, with its
@@ -389,8 +393,7 @@ impl RunDir {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| OutputError::io("create", parent, e))?;
         }
-        File::create_new(&path)
-            .and_then(|mut file| file.write_all(text.as_bytes()))
+        create_new_with(&path, text.as_bytes(), FileMode::STD)
             .map_err(|e| OutputError::io("write", &path, e))
     }
 }
@@ -467,8 +470,15 @@ impl OutputError {
         }
     }
 
+    /// The error of `dir`, a directory that must hold nothing, refused.
+    fn refused(dir: &Path, refused: Refused) -> Self {
+        match refused {
+            Refused::NotEmpty => Self::NotEmpty(dir.to_owned()),
+            Refused::Unreadable(source) => Self::io("read", dir, source),
+        }
+    }
+
     /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
     #[must_use]
     pub(crate) const fn kind(&self) -> &'static str {
         match self {

@@ -33,10 +33,10 @@ pub use paths::{DEFAULTS_PATH, NODE_PATH, PASSPHRASE_PATH, PROFILES_PATH, Paths,
 pub use values::{Callsign, Passphrase, PassphraseError};
 pub use verdict::{
     BandPlan, BandSettings, BandVerdict, CheckId, DownReason, Ground, LinkProfile, Mesh5Plan,
-    Mesh24Plan, MeshCredentials, MissingItem, PassphraseProblem, PlanMesh,
+    Mesh24Plan, MeshCredentials, MissingItem, PassphraseProblem, Plan, PlanMesh,
 };
 
-use checks::{Checked, Provisioned, band_verdict, mesh5_mounting, mesh24_mounting, provisioning};
+use checks::{band_verdict, mesh5_mounting, mesh24_mounting, provisioning};
 use files::{DefaultsFile, Merged, MergedBand, NodeFile, ServiceSections};
 use verdict::{Assumed, FromProvisioning};
 
@@ -75,6 +75,23 @@ impl fmt::Debug for Inputs<'_> {
     }
 }
 
+impl<'a> Inputs<'a> {
+    /// The inputs a [`preview`] reads: these without the passphrase.
+    const fn files(&self) -> PreviewInputs<'a> {
+        let &Self {
+            defaults_toml,
+            node_toml,
+            passphrase: _,
+            profiles_json,
+        } = self;
+        PreviewInputs {
+            defaults_toml,
+            node_toml,
+            profiles_json,
+        }
+    }
+}
+
 /// The content of the inputs a [`preview`] reads: [`Inputs`] without the passphrase.
 #[derive(Debug, Clone, Copy)]
 pub struct PreviewInputs<'a> {
@@ -102,47 +119,22 @@ pub struct NodeConfig<M: PlanMesh = MeshCredentials> {
 }
 
 impl<M: PlanMesh> NodeConfig<M> {
-    /// The selected regulatory profile.
-    #[must_use]
-    pub const fn profile(&self) -> ProfileName {
-        self.profile
-    }
-
-    /// Configured node ID (`node.toml`, else the image); `None` until the node is provisioned:
-    /// no band runs without one (ADR-079). [`crate::identity::suggest`] proposes a value.
-    #[must_use]
-    pub const fn node_id(&self) -> Option<NodeId> {
-        self.node_id
-    }
-
-    /// Configured callsign; `None`: CoT uses `skein-N` (B5).
-    #[must_use]
-    pub const fn callsign(&self) -> Option<&Callsign> {
-        self.callsign.as_ref()
-    }
-
-    /// Configured mounting; `None` until the operator sets it.
-    #[must_use]
-    pub const fn mounting(&self) -> Option<Mounting> {
-        self.mounting
-    }
-
-    /// Configured mesh name; `None` until the node is provisioned.
-    #[must_use]
-    pub const fn mesh_name(&self) -> Option<&MeshName> {
-        self.mesh_name.as_ref()
-    }
-
-    /// What `mesh24` may do.
-    #[must_use]
-    pub const fn mesh24(&self) -> &BandVerdict<Mesh24Plan<M>> {
-        &self.mesh24
-    }
-
-    /// What `mesh5` may do.
-    #[must_use]
-    pub const fn mesh5(&self) -> &BandVerdict<Mesh5Plan<M>> {
-        &self.mesh5
+    crate::getters! {
+        /// The selected regulatory profile.
+        pub const fn profile(&self) -> ProfileName = self.profile;
+        /// Configured node ID (`node.toml`, else the image); `None` until the node is provisioned:
+        /// no band runs without one (ADR-079). [`crate::identity::suggest`] proposes a value.
+        pub const fn node_id(&self) -> Option<NodeId> = self.node_id;
+        /// Configured callsign; `None`: CoT uses `skein-N` (B5).
+        pub const fn callsign(&self) -> Option<&Callsign> = self.callsign.as_ref();
+        /// Configured mounting; `None` until the operator sets it.
+        pub const fn mounting(&self) -> Option<Mounting> = self.mounting;
+        /// Configured mesh name; `None` until the node is provisioned.
+        pub const fn mesh_name(&self) -> Option<&MeshName> = self.mesh_name.as_ref();
+        /// What `mesh24` may do.
+        pub const fn mesh24(&self) -> &BandVerdict<Mesh24Plan<M>> = &self.mesh24;
+        /// What `mesh5` may do.
+        pub const fn mesh5(&self) -> &BandVerdict<Mesh5Plan<M>> = &self.mesh5;
     }
 
     /// What `band` may do, as far as every band has it: for code that treats both bands alike.
@@ -184,24 +176,26 @@ impl<M: PlanMesh> Assessment<M> {
 
     /// What `mesh24` may do.
     pub fn mesh24(&self) -> BandVerdict<&Mesh24Plan<M>> {
-        match &self.0 {
-            Ok(config) => config.mesh24.as_ref(),
-            Err(_) => BandVerdict::Down(DownReason::Unreadable),
-        }
+        self.verdict(|config| config.mesh24.as_ref())
     }
 
     /// What `mesh5` may do.
     pub fn mesh5(&self) -> BandVerdict<&Mesh5Plan<M>> {
-        match &self.0 {
-            Ok(config) => config.mesh5.as_ref(),
-            Err(_) => BandVerdict::Down(DownReason::Unreadable),
-        }
+        self.verdict(|config| config.mesh5.as_ref())
     }
 
     /// What `band` may do, as far as every band has it ([`NodeConfig::band`]).
     pub fn band(&self, band: Band) -> BandVerdict<BandPlan<'_, M>> {
+        self.verdict(|config| config.band(band))
+    }
+
+    /// The verdict `f` takes from the configuration; down when it cannot be read.
+    fn verdict<'a, P>(
+        &'a self,
+        f: impl FnOnce(&'a NodeConfig<M>) -> BandVerdict<P>,
+    ) -> BandVerdict<P> {
         match &self.0 {
-            Ok(config) => config.band(band),
+            Ok(config) => f(config),
             Err(_) => BandVerdict::Down(DownReason::Unreadable),
         }
     }
@@ -209,22 +203,11 @@ impl<M: PlanMesh> Assessment<M> {
 
 /// Validates the configuration from the content of its files (05 §5, ADR-076, ADR-077).
 pub fn assess(inputs: &Inputs<'_>) -> Assessment {
-    let &Inputs {
-        defaults_toml,
-        node_toml,
-        passphrase,
-        profiles_json,
-    } = inputs;
-    let passphrase = match passphrase {
+    let passphrase = match inputs.passphrase {
         None => Err(PassphraseProblem::NoFile),
         Some(content) => Passphrase::from_file_content(content).map_err(PassphraseProblem::Invalid),
     };
-    let files = PreviewInputs {
-        defaults_toml,
-        node_toml,
-        profiles_json,
-    };
-    Assessment(read(&files, passphrase))
+    Assessment(read(&inputs.files(), passphrase))
 }
 
 /// What [`assess`] would give once the passphrase is in place, for a node that may have none yet
@@ -324,21 +307,7 @@ fn read<M: FromProvisioning>(
         profile,
         |mounting| mesh24_mounting(mounting, profile),
     )
-    .map(
-        |Checked {
-             provisioned: Provisioned { node_id, mesh },
-             settings,
-             tx_ceiling,
-             mounting: (),
-         }| Mesh24Plan {
-            node_id,
-            mesh,
-            link: link.clone(),
-            rules: profile.mesh24().clone(),
-            settings,
-            tx_ceiling,
-        },
-    );
+    .map(|checked| Plan::new(checked, link.clone(), profile.mesh24().clone()));
     let mesh5 = band_verdict(
         Band::Mesh5,
         &mesh5,
@@ -347,22 +316,7 @@ fn read<M: FromProvisioning>(
         profile,
         |mounting| mesh5_mounting(mounting, profile),
     )
-    .map(
-        |Checked {
-             provisioned: Provisioned { node_id, mesh },
-             settings,
-             tx_ceiling,
-             mounting: ground,
-         }| Mesh5Plan {
-            node_id,
-            mesh,
-            link,
-            ground,
-            rules: profile.mesh5().clone(),
-            settings,
-            tx_ceiling,
-        },
-    );
+    .map(|checked| Plan::new(checked, link, profile.mesh5().clone()));
 
     Ok(NodeConfig {
         profile: name,

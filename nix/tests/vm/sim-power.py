@@ -15,6 +15,8 @@ A node on again has new radios, so its mesh5 joins only after a CAC of its own: 
 the new wiphy inherits nothing from its neighbours, which hold the channel available.
 The run's events.csv gives each power event the times its journal line gives (ADR-111), and the metrics have no
 interfaces of node 7 while it is off.
+Pings run from simhost in a node's namespace, not in its container: node_up of 1's wait for node 4's reach may last
+until about 360 s, past node 4's reboot at 310 s, which halts node 4's container (#546).
 
 params: scenario (the run, held until the test stops it), node_state (node_state.py, the dump of a wait that times
 out).
@@ -57,6 +59,13 @@ def in_container(node: int, command: str) -> str:
     )
 
 
+def in_namespace(node: int, command: str) -> str:
+    """A command run from simhost in a node's network namespace, which the testbed keeps from its setup to its
+    teardown. A ping needs nothing else of the node: its br0, its routes and its firewall are all in the namespace.
+    Unlike a process in the node's container, it neither dies with the container nor holds up its halt (#546)."""
+    return f"ip netns exec skein-{node} sh -c " + shlex.quote(command)
+
+
 def maybe_inside(node: int, command: str) -> str:
     """The output of a command in a node's container, or nothing if it fails."""
     status, out = machine.execute(in_container(node, command))
@@ -65,13 +74,13 @@ def maybe_inside(node: int, command: str) -> str:
 
 def reaches(source: int, target: int) -> bool:
     """Whether node `source` gets a reply from node `target`'s br0."""
-    status, _ = machine.execute(in_container(source, f"ping -c 1 -W 1 {address(target)}"))
+    status, _ = machine.execute(in_namespace(source, f"ping -c 1 -W 1 {address(target)}"))
     return status == 0
 
 
 def unreachable(source: int, target: int) -> bool:
     """Whether node `source` gets no reply from node `target` in three tries."""
-    status, _ = machine.execute(in_container(source, f"ping -c 3 -W 1 {address(target)}"))
+    status, _ = machine.execute(in_namespace(source, f"ping -c 3 -W 1 {address(target)}"))
     return status != 0
 
 
@@ -118,7 +127,7 @@ def state() -> str:
     for node in NODES:
         parts.append(f"--- node {node}: {is_active(node)}, links {list(links(node))}, wiphys {wiphys(node)}")
         _, pinged = machine.execute(
-            in_container(node, f"ping -c 1 -W 1 {address(4 if node != 4 else 1)}; ip neigh; ip -br addr")
+            in_namespace(node, f"ping -c 1 -W 1 {address(4 if node != 4 else 1)}; ip neigh; ip -br addr")
         )
         parts.append(pinged)
         parts.append(maybe_inside(node, "journalctl --list-boots"))
@@ -236,7 +245,8 @@ with subtest("events.csv: each power event's row has its journal line's times; n
                 assert abs(float(row[field]) - float(logged_at.group(1))) < 1e-6, (field, row, line)
             else:
                 assert row[field] == "", (field, row, line)
-    # Node 7's radios are gone about 2.5 s after it leaves the air (ADR-108); its interfaces come back once it is on.
+    # Node 7's radios are gone about 0.15 s after it leaves the air (#540; 2.7 s before it), well within the 5 s left for
+    # the metrics, sampled each second (ADR-111); its interfaces come back once it is on.
     off, on = float(played[("crash", "7")]["off_s"]), float(played[("node_up", "7")]["on_s"])
     sampled = [float(r["t_s"]) for r in rows(f"{run}/metrics/interfaces.csv") if r["node"] == "7"]
     assert not [t for t in sampled if off + 5 <= t < 90], sampled

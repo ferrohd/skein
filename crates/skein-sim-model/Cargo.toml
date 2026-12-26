@@ -32,6 +32,7 @@ test-util = ["skein-common/test-util"]
 
 [dev-dependencies]
 proptest.workspace = true
+rstest.workspace = true
 serde_json.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 # Its own integration tests use the `test-util` items, as `skein-sim`'s tests do.

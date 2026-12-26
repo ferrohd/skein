@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rstest::rstest;
 use skein_common::config::{BandVerdict, DownReason};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::regulatory::{Band, Mounting};
@@ -274,29 +275,26 @@ fn a_node_that_cannot_read_its_configuration_is_listed_and_has_no_links() {
     );
 }
 
-#[test]
-fn the_mixed_relay_reaches_its_tripod_over_the_peering_threshold() {
+#[rstest]
+#[case::from_the_tripod(1, 200)]
+#[case::from_the_relay(200, 1)]
+fn the_mixed_relay_reaches_its_tripod_over_the_peering_threshold(#[case] from: u8, #[case] to: u8) {
     // mesh24's mesh_rssi_threshold (04 §4.1): the relay 717 m away and 120 m up peers with the
     // tripod only through mixed's free-space exponent (ADR-102).
     const MESH24_RSSI_THRESHOLD: Dbm = Dbm::from_whole(-80);
+    let (from, to) = (node_id(from), node_id(to));
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
         .default_run();
     let table = LinkTable::at(&run, &ImageConfig::reference(), Duration::ZERO);
-    for (from, to) in [(node_id(1), node_id(200)), (node_id(200), node_id(1))] {
-        let row = table
-            .rows
-            .iter()
-            .find(|row| row.band == Band::Mesh24 && row.from == from && row.to == to)
-            .expect("a mesh24 link");
-        let Outcome::Budget(budget) = row.outcome else {
-            panic!("{from} -> {to}: {:?}", row.outcome);
-        };
-        // The node compares the RSSI its radio reports, in whole dBm.
-        assert!(
-            budget.rssi() >= MESH24_RSSI_THRESHOLD,
-            "{from} -> {to}: {}",
-            budget.rssi()
-        );
-    }
+    let row = table
+        .rows
+        .iter()
+        .find(|row| row.band == Band::Mesh24 && row.from == from && row.to == to)
+        .expect("a mesh24 link");
+    let Outcome::Budget(budget) = row.outcome else {
+        panic!("{:?}", row.outcome);
+    };
+    // The node compares the RSSI its radio reports, in whole dBm.
+    assert!(budget.rssi() >= MESH24_RSSI_THRESHOLD, "{}", budget.rssi());
 }

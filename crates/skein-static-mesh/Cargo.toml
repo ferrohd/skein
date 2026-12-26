@@ -25,4 +25,5 @@ zeroize.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+rstest.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }

@@ -7,6 +7,7 @@ use skein_common::testing::node_id;
 use tempfile::TempDir;
 
 use super::*;
+use crate::fs::mode_of;
 use crate::testbed::fakes::{Call, CallLog, FakeUnits, Rule};
 use crate::testbed::plan::{Plan, TEST_PASSPHRASE};
 use crate::testbed::systemd::ActiveState;
@@ -25,10 +26,6 @@ fn paths(dir: &TempDir) -> ContainerPaths {
 fn write(plan: &Plan, paths: &ContainerPaths) -> Result<(), PortError> {
     plan.containers()
         .try_for_each(|c| ContainerFiles::of(c, Path::new("/run/netns")).write(paths))
-}
-
-fn mode(path: &Path) -> u32 {
-    fs::metadata(path).expect("metadata").permissions().mode() & 0o7777
 }
 
 fn read(path: &Path) -> String {
@@ -101,7 +98,7 @@ fn a_container_gets_its_configuration_and_a_fresh_root_with_its_persist_files() 
         (&persist.join("node.toml"), 0o644),
         (&persist.join("mesh-passphrase"), 0o600),
     ] {
-        assert_eq!(mode(path), expected, "{}", path.display());
+        assert_eq!(mode_of(path), expected, "{}", path.display());
     }
     assert_eq!(
         tree(&root),

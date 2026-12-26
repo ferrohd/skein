@@ -183,8 +183,8 @@ pub fn merge_tables(mut base: Table, overrides: Table) -> Table {
 }
 
 /// Either file: `B` is its `[radio.<band>]` section, `M` its `[mesh]`. The fields are in
-/// `node.toml`'s order, which serde's list of the expected keys follows. Each section that is a
-/// struct is read as a table ([`table`]), with the bound stated as for [`Radios`].
+/// `node.toml`'s order, which serde's list of the expected keys follows. Each section is read as
+/// a table ([`table`]), with the bound stated as for [`Radios`].
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(
     deny_unknown_fields,
@@ -197,12 +197,19 @@ pub(super) struct File<B, M> {
     mesh: M,
     #[serde(default, deserialize_with = "table::radio")]
     radio: Radios<B>,
+    #[serde(default, deserialize_with = "table::cot")]
     cot: Option<Table>,
+    #[serde(default, deserialize_with = "table::ptt")]
     ptt: Option<Table>,
+    #[serde(default, deserialize_with = "table::audio")]
     audio: Option<Table>,
+    #[serde(default, deserialize_with = "table::video")]
     video: Option<Table>,
+    #[serde(default, deserialize_with = "table::qos")]
     qos: Option<Table>,
+    #[serde(default, deserialize_with = "table::gateway")]
     gateway: Option<Table>,
+    #[serde(default, deserialize_with = "table::eud")]
     eud: Option<Table>,
 }
 

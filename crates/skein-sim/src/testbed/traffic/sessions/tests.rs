@@ -45,7 +45,7 @@ async fn sessions_of<F>(
     play: impl FnOnce(Rows, Instant) -> F,
 ) -> Vec<(Duration, Session)>
 where
-    F: Future<Output = Result<Infallible, TrafficError>>,
+    F: Future<Output = Result<Infallible, RecorderError<TrafficError>>>,
 {
     let (rows, mut receiver) = Rows::channel();
     let collected = tokio::spawn(async move {
@@ -271,7 +271,7 @@ async fn a_response_cut_short_is_truncated_or_of_the_wrong_length() {
                 Ending::Drops => drop(answer),
                 Ending::Closes => answer.shutdown().await.expect("close_notify"),
             }
-            future::pending::<Result<Infallible, TrafficError>>().await
+            future::pending::<Result<Infallible, RecorderError<TrafficError>>>().await
         };
         let client = Client {
             connector: TlsConnector::from(Arc::clone(&tls.client)),

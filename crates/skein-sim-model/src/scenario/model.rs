@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde::de::{self, Deserializer, Unexpected, Visitor};
+use serde::de::Deserializer;
 use skein_common::identity::NodeId;
 
-use super::values::NodeCount;
+use super::values::{IntOr, IntOrKeyword, NodeCount};
 use crate::geo::{Area, Point, Position};
 use crate::ids::Seed;
 use crate::mobility::{RandomWaypoint, RoutePath, TooManyTrips, Track, walk};
@@ -184,34 +184,23 @@ pub(crate) enum GroupCount {
     Rest,
 }
 
+impl IntOrKeyword for GroupCount {
+    const KEYWORD: &'static str = "rest";
+    const OF_KEYWORD: Self = Self::Rest;
+
+    fn of_integer(n: i64) -> Option<Self> {
+        NodeCount::try_from(n).ok().map(Self::Exactly)
+    }
+
+    fn integers(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // One node per node ID (04 §9), as `NodeCount`.
+        write!(f, "1–{} nodes", NodeId::all().count())
+    }
+}
+
 impl<'de> Deserialize<'de> for GroupCount {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct CountVisitor;
-
-        impl Visitor<'_> for CountVisitor {
-            type Value = GroupCount;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                // One node per node ID (04 §9), as `NodeCount`.
-                write!(f, "1–{} nodes, or \"rest\"", NodeId::all().count())
-            }
-
-            fn visit_i64<E: de::Error>(self, n: i64) -> Result<GroupCount, E> {
-                NodeCount::try_from(n)
-                    .ok()
-                    .map(GroupCount::Exactly)
-                    .ok_or_else(|| E::invalid_value(Unexpected::Signed(n), &self))
-            }
-
-            fn visit_str<E: de::Error>(self, s: &str) -> Result<GroupCount, E> {
-                match s {
-                    "rest" => Ok(GroupCount::Rest),
-                    _ => Err(E::invalid_value(Unexpected::Str(s), &self)),
-                }
-            }
-        }
-
-        deserializer.deserialize_any(CountVisitor)
+        deserializer.deserialize_any(IntOr::new())
     }
 }
 

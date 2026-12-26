@@ -149,6 +149,14 @@ fn a_frame_of_anything_but_ipv4_udp_shows_no_udp_destination() {
         ),
         ("TCP", frame(&[], 0x0800, &sa_with(&[(9, 6)]))),
         (
+            "a header of 4 words, shorter than IPv4's",
+            frame(&[], 0x0800, &sa_with(&[(0, 0x44)])),
+        ),
+        (
+            "a header of no words",
+            frame(&[], 0x0800, &sa_with(&[(0, 0x40)])),
+        ),
+        (
             "a tag of another EtherType",
             frame(&[0x81, 0x00, 0, 5], 0x0806, &SA),
         ),

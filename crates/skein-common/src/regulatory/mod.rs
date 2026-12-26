@@ -22,8 +22,8 @@ mod profile;
 
 pub use freq::{Channel5, Channel24, ChannelError, FreqRange, Khz, Pair40, PairError};
 pub use profile::{
-    AllowedPairs, BatmanTimers, CallsignId, ChannelSelection, Dfs, EncryptedTraffic, Gateway,
-    LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mountings, Profile, ProfileError,
+    AllowedPairs, BandLimits, BatmanTimers, CallsignId, ChannelSelection, Dfs, EncryptedTraffic,
+    Gateway, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mountings, Profile, ProfileError,
     ProfileFileError, ProfileName, Regdb, Regdomain, RegdomainError, RssiThreshold,
     ShippedProfiles,
 };

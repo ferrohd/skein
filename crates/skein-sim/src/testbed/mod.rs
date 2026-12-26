@@ -58,7 +58,7 @@ pub use netns::Misplaced;
 pub use node_system::{NodeSystem, NodeSystemError};
 pub use plan::{EudVeth, IfName, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
 pub use ports::{FileAction, MediumLeftover, NetlinkSocket, PortError};
-pub use recorder::ThreadFailure;
+pub use recorder::{RecorderError, ThreadFailure};
 pub use systemd::{Job, JobResult, SystemdError, Unit};
 pub use traffic::{Endpoint, TrafficError};
 pub use wserver::WserverError;

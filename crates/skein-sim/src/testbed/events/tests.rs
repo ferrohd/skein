@@ -5,6 +5,8 @@
 //! and what it acts on, and the failures that end it.
 
 use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
 use std::pin::pin;
 
 use futures::FutureExt as _;
@@ -13,13 +15,13 @@ use skein_common::testing::{ms, node_id, secs};
 use skein_sim_model::link::CUT_SNR;
 use skein_sim_model::scenario::{ImageConfig, Run};
 use skein_sim_model::testing::static_node;
-use tokio::sync::mpsc;
+use tempfile::TempDir;
 
 use super::*;
 use crate::testbed::air::tests::{apply, expected, plan};
-use crate::testbed::csv::Message;
+use crate::testbed::csv::CsvError;
 use crate::testbed::fakes::{
-    Call, CallLog, FakePorts, FakePrepared, FakeStarted, Fakes, Rule, ports, run, walker,
+    Call, CallLog, FakePorts, FakePrepared, FakeStarted, Fakes, Rule, event_log, ports, run, walker,
 };
 use crate::testbed::lifecycle::Ports;
 use crate::testbed::plan::{LinkState, Netns, Plan};
@@ -99,22 +101,20 @@ impl Bench {
     }
 }
 
-/// The rows a play wrote into its log, which went over `rows`: each written out at once.
-fn logged(mut rows: mpsc::Receiver<Message<EventRow>>) -> Vec<EventRow> {
-    let mut logged = Vec::new();
-    while let Ok(message) = rows.try_recv() {
-        match message {
-            Message::Row(row) => {
-                assert!(
-                    matches!(rows.try_recv(), Ok(Message::Flush)),
-                    "{row:?} is written out at once"
-                );
-                logged.push(row);
-            }
-            Message::Flush => panic!("a flush without a row"),
-        }
-    }
-    logged
+/// The file of a log of [`temp_log`].
+const EVENTS: &str = "events.csv";
+
+/// An event log in a directory of its own, which goes when it is dropped.
+fn temp_log() -> (TempDir, EventLog) {
+    let dir = tempfile::tempdir().expect("a directory");
+    let log = EventLog::start(&dir.path().join(EVENTS)).expect("started");
+    (dir, log)
+}
+
+/// The rows a play wrote into the log in `dir`, read back while the log is open: each was written
+/// out at once.
+fn logged(dir: &TempDir) -> Vec<EventRow> {
+    log::read_rows(&dir.path().join(EVENTS))
 }
 
 /// Each set a medium took, at the run's time it came.
@@ -280,7 +280,7 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
     // The play's calls come after the medium's start.
     let started = log.calls().len();
     let targets = bench.targets();
-    let (mut events, rows) = EventLog::channel();
+    let (dir, mut events) = temp_log();
     let mut played = pin!(play(
         &mut air,
         &mut links,
@@ -328,7 +328,7 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
         () = tokio::time::sleep(Duration::from_secs(10)) => {}
     }
     assert_eq!(log.calls()[started..].len(), 3);
-    let rows: Vec<_> = logged(rows)
+    let rows: Vec<_> = logged(&dir)
         .iter()
         .map(|row| (row.at.as_secs(), row.kind, row.node, row.band, row.detail))
         .collect();
@@ -352,7 +352,7 @@ async fn failure(run: &Run, mut bench: Bench) -> PlayError {
     let mut links = LinkUpdates::new(plan(run));
     links.changes_at(Duration::ZERO);
     let targets = bench.targets();
-    let (mut events, _rows) = EventLog::channel();
+    let mut events = event_log();
     tokio::select! {
         result = play(&mut air, &mut links, run.events(), targets, &mut events, start) => match result {
             Err(e) => e,
@@ -525,7 +525,7 @@ async fn play_on_the_medium(run: &Run, log: &CallLog, seconds: u64) -> Played {
     let mut links = LinkUpdates::new(plan(run));
     links.changes_at(Duration::ZERO);
     let targets = bench.targets();
-    let (mut events, rows) = EventLog::channel();
+    let (dir, mut events) = temp_log();
     tokio::select! {
         result = play(&mut air, &mut links, run.events(), targets, &mut events, start) => {
             panic!("the play ended: {result:?}");
@@ -541,7 +541,7 @@ async fn play_on_the_medium(run: &Run, log: &CallLog, seconds: u64) -> Played {
         .into_iter()
         .map(|(at, set)| (at.duration_since(start), set))
         .collect();
-    (calls, logged(rows), sets)
+    (calls, logged(&dir), sets)
 }
 
 /// Node `n`'s radios made again in its namespace, as a power-on makes them.
@@ -569,13 +569,15 @@ fn off(at: u128, n: u8, links: usize) -> Vec<(u128, Call)> {
     cut.into_iter().chain(eud).collect()
 }
 
-/// Node `n` cleared: its radios destroyed, its namespace cleared, its EUD port kept down if it has
-/// one (node 1 does).
-fn cleared(at: u128, n: u8) -> [(u128, Call); 2] {
+/// Node `n` cleared: its interfaces out of their masters, then its radios destroyed, then its
+/// namespace cleared, its EUD port kept down if it has one (node 1 does).
+fn cleared(at: u128, n: u8) -> [(u128, Call); 3] {
     let eud = (n == 1).then_some(LinkState::Down);
+    let netns = Netns::Node(node_id(n));
     [
+        (at, Call::DetachNode(netns)),
         (at, Call::DestroyNodeRadios(node_id(n))),
-        (at, Call::ClearNode(Netns::Node(node_id(n)), eud)),
+        (at, Call::ClearNode(netns, eud)),
     ]
 }
 
@@ -727,8 +729,9 @@ async fn a_nodes_events_take_their_turn_and_hold_up_no_other_event() {
 
 #[tokio::test(start_paused = true)]
 async fn a_nodes_clear_holds_up_no_tick_and_no_other_nodes_link_event() {
-    // Node 1 crashes at 5 s and its radios take 2.5 s to go, as a clear does (`Step::Clear`); the
-    // link 4–7 is cut at 6 s, during the clear; node 9 walks all along.
+    // Node 1 crashes at 5 s and its radios take 2.5 s to go, a long clear, as one with its radios
+    // still in `bat0` took (#539); the link 4–7 is cut at 6 s, during the clear; node 9 walks all
+    // along.
     let run = line(
         &[
             walker(9),
@@ -745,12 +748,18 @@ async fn a_nodes_clear_holds_up_no_tick_and_no_other_nodes_link_event() {
     let clear: Vec<_> = calls
         .iter()
         .copied()
-        .filter(|(_, call)| matches!(call, Call::DestroyNodeRadios(_) | Call::ClearNode(..)))
+        .filter(|(_, call)| {
+            matches!(
+                call,
+                Call::DetachNode(_) | Call::DestroyNodeRadios(_) | Call::ClearNode(..)
+            )
+        })
         .collect();
     let node1 = Netns::Node(node_id(1));
     assert_eq!(
         clear,
         [
+            (5000, Call::DetachNode(node1)),
             (5000, Call::DestroyNodeRadios(node_id(1))),
             (7500, Call::ClearNode(node1, Some(LinkState::Down))),
         ]
@@ -1009,8 +1018,9 @@ async fn an_event_whose_row_cannot_be_written_ends_the_play() {
     let start = Instant::now();
     let mut links = LinkUpdates::new(plan(&run));
     links.changes_at(Duration::ZERO);
-    let (mut events, rows) = EventLog::channel();
-    drop(rows);
+    // A disk with no room left: the row's write fails.
+    let full = Path::new("/dev/full");
+    let mut events = EventLog::on_device(full);
     let failed = play(
         &mut air,
         &mut links,
@@ -1022,7 +1032,11 @@ async fn an_event_whose_row_cannot_be_written_ends_the_play() {
     .await
     .expect_err("the play ends");
     assert!(
-        matches!(failed, PlayError::EventLog(EventLogError::WriterGone)),
+        matches!(
+            &failed,
+            PlayError::EventLog(EventLogError::Rows(CsvError::Io { path, source }))
+                if path == full && source.kind() == io::ErrorKind::StorageFull
+        ),
         "{failed:?}"
     );
     assert_eq!(failed.kind(), "event-log-failed");
@@ -1030,6 +1044,33 @@ async fn an_event_whose_row_cannot_be_written_ends_the_play() {
         Instant::now() - start,
         Duration::from_secs(3),
         "at the event"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clear_whose_detach_is_refused_ends_the_play_before_its_radios_go() {
+    let run = line(&power(5, "crash", 1));
+    let log = CallLog::with([Rule::fail(Call::DetachNode(Netns::Node(node_id(1))))]);
+    let failed = failure(&run, Bench::new(&run, &log)).await;
+    assert!(
+        matches!(
+            &failed,
+            PlayError::Event { event, source: PortError::Refused(_) }
+                if matches!(event.action, Action::Power { node, .. } if node == node_id(1))
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(failed.to_string(), "5 s: crash on node 1");
+    let calls = log.calls();
+    assert!(
+        calls.contains(&Call::DetachNode(Netns::Node(node_id(1)))),
+        "{calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, Call::DestroyNodeRadios(_) | Call::ClearNode(..))),
+        "the radios and the namespace are left to the teardown: {calls:?}"
     );
 }
 

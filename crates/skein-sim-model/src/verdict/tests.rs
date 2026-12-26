@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use rstest::rstest;
 use skein_common::regulatory::{Band, Khz};
 use skein_common::testing::{ms, node_id, secs};
 
@@ -16,7 +17,7 @@ use crate::records::{
     SessionOutcome, StationSample, StreamSecond,
 };
 use crate::scenario::{EventKind, Scenario};
-use crate::testing::{flow_name, static_node};
+use crate::testing::{flow_name, static_node, threshold};
 
 /// Nodes 1 and 3 with EUDs, 2 without; a flow of each kind with a file, between them; then
 /// `asserts`, each the fields of an `[[assert]]` table.
@@ -372,6 +373,29 @@ fn throughput_counts_each_whole_second_of_the_flows_window_even_an_empty_one() {
     );
 }
 
+#[rstest]
+#[case::the_largest_u32(u64::from(u32::MAX), 4_294_967_295.0)]
+#[case::two_to_the_32(1 << 32, 4_294_967_296.0)]
+#[case::five_gib(5 << 30, 5_368_709_120.0)]
+#[case::two_to_the_53(1 << 53, 9_007_199_254_740_992.0)]
+fn a_count_above_2_to_the_32_converts_exactly(#[case] n: u64, #[case] expected: f64) {
+    assert_eq!(count_f64(n), expected);
+}
+
+#[test]
+fn a_second_of_5_gib_is_its_throughput_in_full() {
+    // A second of 5 GiB at the TCP bulk's receiver: 42 949.67296 Mbit/s, where a count capped at
+    // 2³² − 1 bytes gave 34 359.73836.
+    let run =
+        run(&["metric = \"throughput_mbps\"\nflow = \"s\"\nthresholds = [\"max > 34359.73836\"]"]);
+    let five_gib = StreamSecond {
+        t: Duration::from_secs(11),
+        bytes: 5 << 30,
+    };
+    let measured = measured(vec![("s", FlowRecords::Stream(vec![five_gib]))]);
+    assert_eq!(verdicts(&run, &measured), [(1, vec![pass(42_949.672_96)])]);
+}
+
 #[test]
 fn a_session_metric_takes_each_session_started_in_the_window_that_got_there() {
     let run = run(&[
@@ -486,85 +510,88 @@ fn a_run_stopped_early_has_no_samples_after_its_stop() {
     );
 }
 
+#[rstest]
+#[case::a_pass(pass(1.25), "pass", "p(95) = 1.25, < 1.5")]
+#[case::a_fail(fail(2.0), "fail", "p(95) = 2, not < 1.5")]
+#[case::an_infinite_fail(fail(f64::INFINITY), "fail", "p(95) = inf, not < 1.5")]
+#[case::no_data(Verdict::NoData, "no-data", "no samples in the window")]
+fn a_verdict_gives_its_reason_and_its_label(
+    #[case] verdict: Verdict,
+    #[case] kind: &str,
+    #[case] reason: &str,
+) {
+    assert_eq!(verdict.kind(), kind);
+    assert_eq!(verdict.reason(threshold("p(95) < 1.5")).to_string(), reason);
+}
+
 #[test]
-fn a_verdict_gives_its_reason_and_its_label() {
-    let threshold: Threshold = "p(95) < 1.5".parse().expect("a threshold");
-    for (verdict, kind, reason) in [
-        (pass(1.25), "pass", "p(95) = 1.25, < 1.5"),
-        (fail(2.0), "fail", "p(95) = 2, not < 1.5"),
-        (fail(f64::INFINITY), "fail", "p(95) = inf, not < 1.5"),
-        (Verdict::NoData, "no-data", "no samples in the window"),
-    ] {
-        assert_eq!(verdict.kind(), kind);
-        assert_eq!(verdict.reason(threshold).to_string(), reason);
-    }
+fn a_verdict_of_samples_holds_their_aggregation() {
     assert_eq!(
-        Verdict::of(threshold, &Samples::Values(vec![1.0])),
+        Verdict::of(threshold("p(95) < 1.5"), &Samples::Values(vec![1.0])),
         pass(1.0)
     );
 }
 
-#[test]
-fn a_flow_without_its_records_or_with_another_kinds_cannot_be_judged() {
+#[rstest]
+#[case::no_records(Vec::new(), "verdict-no-records")]
+#[case::records_of_another_kind(
+    vec![("p", FlowRecords::Stream(Vec::new()))],
+    "verdict-other-records"
+)]
+fn a_flow_without_its_records_or_with_another_kinds_cannot_be_judged(
+    #[case] records: Vec<(&str, FlowRecords)>,
+    #[case] error: &str,
+) {
     let run = run(&["metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]"]);
-    for (records, error) in [
-        (Vec::new(), "verdict-no-records"),
-        (
-            vec![("p", FlowRecords::Stream(Vec::new()))],
-            "verdict-other-records",
-        ),
-    ] {
-        assert_eq!(
-            judge(&run, run.asserts(), &measured(records))
-                .map(|j| j.len())
-                .map_err(|e| e.kind()),
-            Err(error)
-        );
-    }
+    assert_eq!(
+        judge(&run, run.asserts(), &measured(records))
+            .map(|j| j.len())
+            .map_err(|e| e.kind()),
+        Err(error)
+    );
 }
 
-#[test]
-fn another_scenarios_asserts_judge_a_run_of_the_same_nodes_and_flows() {
-    let recorded = run(&[]);
-    let edited = run(&["metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]"]);
-    assert_eq!(fits(&recorded, &edited), Ok(()));
-    let node = |n: u8| static_node(n, 0.0) + "eud = { attached = true }\n";
-    let other_of = |nodes: &[u8], kind: &str, flow: &str| {
-        let nodes: String = nodes.iter().map(|&n| node(n)).collect();
-        let text = format!(
-            "name = \"other\"\nduration_s = 30\nseed = 9\n{nodes}\
-             [[traffic]]\nkind = \"{kind}\"\nname = \"{flow}\"\nfrom = 1\nto = 3\n"
-        );
-        Scenario::from_text(&text)
-            .unwrap_or_else(|e| panic!("{e}"))
-            .default_run()
-    };
-    let other = |nodes: &[u8], flow: &str| other_of(nodes, "probe", flow);
-    let probe = other(&[1, 2, 3], "p");
-    for (case, run, against, fit) in [
-        ("fewer flows", &recorded, &probe, Err(Misfit::Flows)),
-        ("the same", &probe, &other(&[1, 2, 3], "p"), Ok(())),
-        (
-            "other nodes",
-            &probe,
-            &other(&[1, 3], "p"),
-            Err(Misfit::Nodes),
-        ),
-        (
-            "another name",
-            &probe,
-            &other(&[1, 2, 3], "q"),
-            Err(Misfit::Flows),
-        ),
-        (
-            "another kind",
-            &probe,
-            &other_of(&[1, 2, 3], "bulk", "p"),
-            Err(Misfit::Flows),
-        ),
-    ] {
-        assert_eq!(fits(run, against), fit, "{case}");
-    }
+/// A run of 30 s of `nodes`, each with an EUD, and one flow of `kind` named `flow` from 1 to 3.
+fn other_of(nodes: &[u8], kind: &str, flow: &str) -> Run {
+    let nodes: String = nodes
+        .iter()
+        .map(|&n| static_node(n, 0.0) + "eud = { attached = true }\n")
+        .collect();
+    let text = format!(
+        "name = \"other\"\nduration_s = 30\nseed = 9\n{nodes}\
+         [[traffic]]\nkind = \"{kind}\"\nname = \"{flow}\"\nfrom = 1\nto = 3\n"
+    );
+    Scenario::from_text(&text)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .default_run()
+}
+
+/// [`other_of`] with a probe.
+fn other(nodes: &[u8], flow: &str) -> Run {
+    other_of(nodes, "probe", flow)
+}
+
+#[rstest]
+#[case::other_asserts(
+    run(&[]),
+    run(&["metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]"]),
+    Ok(())
+)]
+#[case::fewer_flows(run(&[]), other(&[1, 2, 3], "p"), Err(Misfit::Flows))]
+#[case::the_same(other(&[1, 2, 3], "p"), other(&[1, 2, 3], "p"), Ok(()))]
+#[case::other_nodes(other(&[1, 2, 3], "p"), other(&[1, 3], "p"), Err(Misfit::Nodes))]
+#[case::another_name(other(&[1, 2, 3], "p"), other(&[1, 2, 3], "q"), Err(Misfit::Flows))]
+#[case::another_kind(
+    other(&[1, 2, 3], "p"),
+    other_of(&[1, 2, 3], "bulk", "p"),
+    Err(Misfit::Flows)
+)]
+fn another_scenarios_asserts_judge_a_run_of_the_same_nodes_and_flows(
+    #[case] recorded: Run,
+    #[case] against: Run,
+    #[case] fit: Result<(), Misfit>,
+) {
+    assert_eq!(fits(&recorded, &against), fit);
 }
 
 #[test]

@@ -13,7 +13,7 @@
 
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -23,6 +23,7 @@ use skein_sim_model::scenario::Run;
 use skein_sim_model::verdict::{Judgement, Verdict};
 
 use super::{OutputError, Recorded};
+use crate::fs::{FileMode, create_new_with, refuse_non_empty};
 
 mod markdown;
 mod svg;
@@ -91,15 +92,7 @@ pub struct Written {
 /// [`OutputError::NotEmpty`] if `dir` holds anything; [`OutputError::Plot`] if an assert's plot
 /// cannot be drawn; [`OutputError::Io`] if a file cannot be written.
 pub fn write(dir: &Path, report: &Report<'_>) -> Result<Written, OutputError> {
-    match fs::read_dir(dir) {
-        Ok(mut entries) => {
-            if entries.next().is_some() {
-                return Err(OutputError::NotEmpty(dir.to_owned()));
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(OutputError::io("read", dir, source)),
-    }
+    refuse_non_empty(dir).map_err(|refused| OutputError::refused(dir, refused))?;
     fs::create_dir_all(dir).map_err(|e| OutputError::io("create", dir, e))?;
     let asserts = write_asserts(dir, report.judgements)?;
     let mut plots = Vec::new();
@@ -121,16 +114,14 @@ pub fn write(dir: &Path, report: &Report<'_>) -> Result<Written, OutputError> {
         let relative = Path::new(PLOTS).join(name.plot_file_name());
         let path = dir.join(&relative);
         fs::create_dir_all(dir.join(PLOTS))
-            .and_then(|()| File::create_new(&path))
-            .and_then(|mut file| file.write_all(svg.as_bytes()))
+            .and_then(|()| create_new_with(&path, svg.as_bytes(), FileMode::STD))
             .map_err(|e| OutputError::io("write", &path, e))?;
         plots.push(Some(relative.display().to_string()));
     }
     let markdown = dir.join(MARKDOWN);
     let text = markdown::markdown(report, &plots)
         .map_err(|e| OutputError::io("write", &markdown, io::Error::other(e)))?;
-    File::create_new(&markdown)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
+    create_new_with(&markdown, text.as_bytes(), FileMode::STD)
         .map_err(|e| OutputError::io("write", &markdown, e))?;
     Ok(Written { asserts, markdown })
 }

@@ -3,11 +3,12 @@
 
 //! CSV files of a run's measurements (ADR-110, ADR-111): the flows', the metrics' and the events'.
 //! Each file is made with its header when its writer starts, and is never written over; its
-//! columns are the fields of its rows' record struct, in their order ([`columns`]). Rows reach
-//! the writer's thread over a bounded channel ([`Rows`]), each into the file its [`Record`] names,
-//! so a slow disk slows the producers rather than filling memory; the producers ask for the files
-//! to be written out (each second, or after each row where rows are rare), so a run that fails
-//! keeps what it measured until then.
+//! columns are the fields of its rows' record struct, in their order ([`columns`]). A recorder's
+//! rows reach its writer's thread over a bounded channel ([`Rows`]), each into the file its
+//! [`Record`] names, so a slow disk slows the recorder rather than filling memory; the recorders
+//! ask for their files to be written out each second, so a run that fails keeps what it measured
+//! until then. The events, which are few, are written on the play loop instead, each row written
+//! out at once into the file [`create`] made (`EventLog`).
 //!
 //! A value with decimals is a [`Fixed`], a whole number of its last decimal's unit, written and
 //! read back exactly: integers, as ADR-080's TX power arithmetic, not a decimal crate. A time from
@@ -397,7 +398,11 @@ pub(super) fn start<R: Record>(
 
 /// Makes the file of `spec` with its header, written out: a run killed before its first rows
 /// still leaves files that say what they hold.
-fn create(spec: &FileSpec) -> Result<csv::Writer<File>, CsvError> {
+///
+/// # Errors
+/// [`CsvError::Io`] if the file exists, or cannot be made or written out; [`CsvError::Csv`] if its
+/// header cannot be written.
+pub(super) fn create(spec: &FileSpec) -> Result<csv::Writer<File>, CsvError> {
     let file = File::create_new(&spec.path).map_err(|source| CsvError::Io {
         path: spec.path.clone(),
         source,

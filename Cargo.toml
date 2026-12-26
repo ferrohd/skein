@@ -37,6 +37,9 @@ proptest = "1.12.0"
 # Snapshots of long rendered output in the tests (S2.51): reviewed with `cargo insta review`. Without `colors`, which
 # only colours its diffs on a terminal.
 insta = { version = "1.49.0", default-features = false }
+# Table tests (S2.52, AGENTS.md "Tests"): a test per `#[case]`. Without `crate-name`, which only finds rstest under
+# another name, and `async-timeout`, for `#[timeout]` on async tests.
+rstest = { version = "0.29.1", default-features = false }
 strum = { version = "0.28.0", default-features = false, features = ["derive"] }
 vec1 = "1.12.1"
 # Hex digits (S2.32, ADR-081): MACs and machine IDs, skein-sim's CCMP keys. No features: `decode_to_slice`, into
@@ -45,6 +48,8 @@ hex = { version = "0.4.3", default-features = false }
 # skein-sim's testbed (S2.02a, ADR-093): the async runtime of the base stack (AGENTS.md), tracing, and the
 # rust-netlink crates (07 §6.2) for hwsim, nl80211 and links; `nix` for network namespaces.
 tokio = { version = "1.54.2", default-features = false }
+# Stop signals and task handles (ADR-157): `CancellationToken` and `DropGuard`, and with `rt` `AbortOnDropHandle`.
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 futures = "0.3.34"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false }

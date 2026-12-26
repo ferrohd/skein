@@ -34,4 +34,5 @@ test-util = []
 [dev-dependencies]
 hex = { workspace = true, features = ["alloc"] }
 proptest.workspace = true
+rstest.workspace = true
 tempfile.workspace = true

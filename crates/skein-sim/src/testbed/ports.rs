@@ -32,7 +32,7 @@ use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::oneshot;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::announce::AnnounceProblem;
 use super::netns::{InNetns, Misplaced, NetnsFd, Placed, PlacedVeth};
@@ -132,9 +132,10 @@ pub(crate) trait Links {
     ) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
-/// Network interfaces (rtnetlink) during the play: EUDs plugged in or out, and nodes' namespaces at
-/// their power-off. Its methods take `&self`, so the play clears a node's namespace while it goes
-/// on (ADR-108 item 7).
+/// Network interfaces (rtnetlink) during the play: EUDs plugged in or out, and nodes' interfaces
+/// and namespaces at their power-off; and every node's interfaces at the teardown
+/// ([`Self::detach_node`], ADR-158). Its methods take `&self`, so the play clears a node's
+/// namespace while it goes on (ADR-108 item 7).
 pub(crate) trait LinkEvents {
     /// Brings a veth end that exists up or down, as [`VethEnd::state`] says, in its namespace: an
     /// EUD plugged in or out (`eud_attach`, `eud_detach`), a node's EUD port at its power-off.
@@ -142,6 +143,15 @@ pub(crate) trait LinkEvents {
         &self,
         end: Placed<'_, VethEnd>,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
+
+    /// Takes every interface of a node's namespace, `node`, that has a master out of it, as a
+    /// power-off does before its radios go, and the teardown for every node (ADR-158): the radios'
+    /// interfaces out of `bat0`, found by their master, not their names. batman-adv, unlinking a
+    /// radio's interface from `bat0` while hwsim unregisters it, takes a reference on it again (its
+    /// wifi cache, on the unlink's `NETDEV_CHANGEUPPER`), which it drops only when the kernel
+    /// repeats the unregistration a second later; out of `bat0` first, a radio goes in milliseconds
+    /// (#540). An interface gone since the dump is skipped.
+    fn detach_node(&self, node: &NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send;
 
     /// Returns a node's namespace to what the setup made in it, as a power-off leaves it
     /// (ADR-108): every interface removed but the loopback and the node's EUD port
@@ -388,35 +398,32 @@ pub enum MediumLeftover {
 /// tells it; so does dropping the alarm. Once it has, it stays stopped.
 #[derive(Debug)]
 #[must_use = "the watch is how a run learns that its medium stopped"]
-pub(crate) struct MediumWatch(Option<oneshot::Receiver<()>>);
+pub(crate) struct MediumWatch(CancellationToken);
 
-/// Tells a [`MediumWatch`] that its medium stopped.
+/// Tells a [`MediumWatch`] that its medium stopped: the guard of the watch's token, which cancels
+/// it when dropped (ADR-157).
 #[derive(Debug)]
-pub(crate) struct MediumAlarm(oneshot::Sender<()>);
+pub(crate) struct MediumAlarm(DropGuard);
 
 impl MediumWatch {
     /// A watch and its alarm.
     pub(crate) fn new() -> (MediumAlarm, Self) {
-        let (alarm, watch) = oneshot::channel();
-        (MediumAlarm(alarm), Self(Some(watch)))
+        let stopped = CancellationToken::new();
+        (MediumAlarm(stopped.clone().drop_guard()), Self(stopped))
     }
 
     /// Waits until the medium stops; once it has, returns at once.
     pub(crate) async fn stopped(&mut self) {
-        if let Some(alarm) = &mut self.0 {
-            // Rung or dropped, the alarm means the same: nothing watches the medium any more.
-            let (Ok(()) | Err(oneshot::error::RecvError { .. })) = alarm.await;
-            // tokio's receiver panics if awaited again once it completed.
-            self.0 = None;
-        }
+        // Cancel-safe; completes at once on a token already cancelled (ADR-157).
+        self.0.cancelled().await;
     }
 }
 
 impl MediumAlarm {
     /// The medium stopped.
     pub(crate) fn ring(self) {
-        // A watch that is gone has nobody to tell: the signal comes back unsent.
-        let (Ok(()) | Err(())) = self.0.send(());
+        // Rung or dropped, the alarm means the same: the watch's token is cancelled.
+        self.0.disarm().cancel();
     }
 }
 
@@ -488,7 +495,7 @@ pub enum PortError {
     Rtnetlink(#[source] rtnetlink::Error),
     /// The task doing the work failed (it panicked, or the runtime is shutting down).
     #[error("the task doing it failed")]
-    Task(#[source] tokio::task::JoinError),
+    Task(#[from] tokio::task::JoinError),
     /// The kernel acknowledged nothing.
     #[error("the kernel did not reply")]
     NoReply,
@@ -567,6 +574,7 @@ pub(super) fn gone(error: &io::Error) -> bool {
 
 /// What was being done with a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(strum::VariantArray))]
 pub enum FileAction {
     /// Reading it.
     Read,
@@ -609,6 +617,7 @@ impl fmt::Display for FileAction {
 
 /// A netlink socket skein-sim opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(strum::VariantArray))]
 pub enum NetlinkSocket {
     /// Generic netlink, for hwsim and nl80211.
     Generic,
@@ -631,6 +640,7 @@ mod tests {
 
     use netlink_packet_core::ErrorMessage;
     use nix::libc::{ENODEV, EPERM};
+    use strum::VariantArray as _;
 
     use super::*;
 
@@ -643,7 +653,7 @@ mod tests {
             for _ in 0..3 {
                 watch.stopped().await;
             }
-            assert!(watch.0.is_none(), "{how}: the alarm is let go");
+            assert!(watch.0.is_cancelled(), "{how}: the watch stays stopped");
         }
     }
 
@@ -694,6 +704,34 @@ mod tests {
             assert_eq!(refusal.and_then(io::Error::raw_os_error), errno, "{case}");
             // As links.rs and metrics/netlink.rs ask: `Err(PortError::Refused(e)) if gone(&e)`.
             assert_eq!(refusal.is_some_and(gone), is_gone, "{case}");
+        }
+    }
+
+    #[test]
+    fn every_file_action_and_netlink_socket_reads_as_the_errors_name_it() {
+        // Every variant, each text from a match without a `_` arm: a new variant does not
+        // compile here until its text is pinned.
+        for &action in FileAction::VARIANTS {
+            let text = match action {
+                FileAction::Read => "reading",
+                FileAction::Write => "writing",
+                FileAction::Create => "creating",
+                FileAction::Open => "opening",
+                FileAction::Remove => "removing",
+                FileAction::List => "listing",
+                FileAction::Connect => "connecting to",
+                FileAction::Share => "making a shared mount point of",
+                FileAction::MountNamespace => "mounting a new network namespace on",
+                FileAction::ClearImmutable => "clearing the immutable flag of",
+            };
+            assert_eq!(action.to_string(), text, "{action:?}");
+        }
+        for &socket in NetlinkSocket::VARIANTS {
+            let text = match socket {
+                NetlinkSocket::Generic => "generic netlink",
+                NetlinkSocket::Route => "rtnetlink",
+            };
+            assert_eq!(socket.to_string(), text, "{socket:?}");
         }
     }
 }

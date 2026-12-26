@@ -10,10 +10,11 @@
 //! - **`eud_attach`, `eud_detach`:** the EUD's end of its link up or down, so the node's EUD port
 //!   gets or loses its carrier, as when the EUD was plugged in at the start;
 //! - **a node's power** ([`Step`], ADR-108): off, the node leaves the air (its links cut, its EUD
-//!   port down), then its radios are destroyed and its namespace is cleared to what the setup made
-//!   in it; on, its radios are made again, its container boots, and then its links come back. Not
-//!   before: until its interfaces exist, a peer that still counts it as one would get wmediumd's
-//!   acknowledgements, which follow the link alone, for frames nobody receives;
+//!   port down), then its interfaces leave their masters, its radios are destroyed and its
+//!   namespace is cleared to what the setup made in it; on, its radios are made again, its
+//!   container boots, and then its links come back. Not before: until its interfaces exist, a
+//!   peer that still counts it as one would get wmediumd's acknowledgements, which follow the
+//!   link alone, for frames nobody receives;
 //!   - **`crash`:** off at once, then every process of its container killed, then cleared;
 //!   - **`node_down`:** its container shut down, then off and cleared;
 //!   - **`node_up`:** its radios, its boot, then on the air;
@@ -64,6 +65,7 @@ use super::plan::{EudVeth, NodeBed, Radio};
 use super::ports::{
     Air, ContainerPower, LinkEvents, PortError, PortSet, Prepared, Radar, RadioPower, Radios,
 };
+use super::recorder::RecorderError;
 
 pub use self::log::EventLogError;
 use self::log::{Detail, EventRow};
@@ -96,9 +98,11 @@ pub(crate) struct Targets<'a, P: PortSet> {
 enum Step {
     /// Off the air: its links cut and its EUD port down, at once.
     Off,
-    /// Its radios destroyed and its namespace cleared to what the setup made in it, which takes a
-    /// while (measured in the VM test `sim-power`: about 2.5 s for a node's radios, `bat0` and
-    /// `br0`, 2026-12-22), so it runs while the play goes on.
+    /// Its interfaces out of their masters, its radios destroyed and its namespace cleared to what
+    /// the setup made in it: the kernel's work, which takes a while, so it runs while the play goes
+    /// on. Measured in the VM test `sim-power`: 94–117 ms for a node's radios, `bat0` and `br0`
+    /// (2026-12-26, #540), against 2.70–2.75 s with the radios released while still in `bat0`
+    /// (2026-12-25, #539).
     Clear,
     /// Its radios made and moved into its namespace, as the setup did, while the play goes on.
     Build,
@@ -347,13 +351,16 @@ async fn run<R: RadioPower, L: LinkEvents, C: ContainerPower>(
     (node, done)
 }
 
-/// Clears `bed`'s node: its radios destroyed, its namespace cleared to what the setup made in it,
-/// its EUD port left down.
+/// Clears `bed`'s node: its interfaces out of their masters, then its radios destroyed, then its
+/// namespace cleared to what the setup made in it, its EUD port left down. The radios go once their
+/// interfaces are out of `bat0`, so batman-adv holds no reference to them that their release would
+/// wait for (#540, [`LinkEvents::detach_node`]).
 async fn clear<R: RadioPower, L: LinkEvents>(
     radios: &R,
     links: &L,
     bed: Placed<'_, &NodeBed>,
 ) -> Result<(), PortError> {
+    links.detach_node(bed.netns()).await?;
     radios.destroy(bed.get().id()).await?;
     links.clear_node(bed).await
 }
@@ -456,7 +463,6 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
         let late_ms = late.as_millis();
         info!(t_s, late_ms, kind = %EventKind::JamBand, %node, %band, links, "jammer ends");
         self.record(EventRow::jam_end(at, node, band, late, links))
-            .await
     }
 
     /// Does `event`, which takes no turn on a node, at the run's time `now`.
@@ -499,12 +505,11 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
             Action::Power { .. } | Action::Radar { .. } => return Ok(()),
         };
         self.record(EventRow::of(event.action, event.at, late, detail))
-            .await
     }
 
-    /// Writes `row` into the run's `events.csv`.
-    async fn record(&mut self, row: EventRow) -> Result<(), PlayError> {
-        self.log.record(row).await.map_err(PlayError::EventLog)
+    /// Writes `row` into the run's `events.csv`, out before the play goes on.
+    fn record(&mut self, row: EventRow) -> Result<(), PlayError> {
+        self.log.record(row).map_err(PlayError::EventLog)
     }
 
     /// The end of `node`'s work: its turn goes on, or the work's failure ends the play.
@@ -544,8 +549,7 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
                 continue;
             };
             let Some((&step, rest)) = underway.steps.split_first() else {
-                let span = underway.span.clone();
-                self.log_done(&underway).instrument(span).await?;
+                underway.span.in_scope(|| self.log_done(&underway))?;
                 continue;
             };
             underway.steps = rest;
@@ -610,7 +614,7 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
     }
 
     /// Logs an event that took its turn, once done, and writes its row.
-    async fn log_done(&mut self, underway: &Underway) -> Result<(), PlayError> {
+    fn log_done(&mut self, underway: &Underway) -> Result<(), PlayError> {
         let event = underway.event;
         let t_s = event.at.as_secs_f64();
         let late = underway.began.saturating_sub(event.at);
@@ -640,7 +644,6 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
             }
         };
         self.record(EventRow::of(event.action, event.at, late, detail))
-            .await
     }
 
     /// Sets the links that changed by `now`, the run's time the set is made at (ADR-124); returns
@@ -697,13 +700,13 @@ pub enum PlayError {
     },
     /// The run's traffic failed (ADR-110).
     #[error("the run's traffic")]
-    Traffic(#[from] super::traffic::TrafficError),
+    Traffic(#[from] RecorderError<super::traffic::TrafficError>),
     /// The run's metrics failed (ADR-111).
     #[error("the run's metrics")]
-    Metrics(#[from] super::metrics::MetricsError),
+    Metrics(#[from] RecorderError<super::metrics::MetricsError>),
     /// The run's airtime failed (ADR-112).
     #[error("the run's airtime")]
-    Airtime(#[from] super::airtime::AirtimeError),
+    Airtime(#[from] RecorderError<super::airtime::AirtimeError>),
     /// The run's events could not be written (ADR-111).
     #[error("the run's events")]
     EventLog(#[source] EventLogError),

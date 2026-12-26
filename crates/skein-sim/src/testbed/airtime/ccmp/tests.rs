@@ -5,6 +5,7 @@
 //! frames.
 
 use proptest::prelude::*;
+use rstest::rstest;
 use serde::Deserialize;
 
 use super::*;
@@ -23,6 +24,15 @@ const VECTOR_FRAME: &str = "08 48 c3 2c 0f d2 e1 28 a5 7c 50 30 f1 84 44 08 ab a
                             78 45 ce 0b 16 f9 76 23";
 const VECTOR_PLAINTEXT: &str = "f8 ba 1a 55 d0 2f 85 ae 96 7b b6 2f b6 cd a8 eb 7e 78 a0 50";
 
+/// The vector's nonce: no priority, its transmitter and its PN.
+fn vector_nonce() -> Nonce {
+    Nonce {
+        priority: Priority::NONE,
+        transmitter: MacAddress::new([0x50, 0x30, 0xf1, 0x84, 0x44, 0x08]),
+        pn: PacketNumber::new(0xb503_9776_e70c).expect("48 bits"),
+    }
+}
+
 #[test]
 fn the_standards_vector_decrypts_to_its_plaintext_whole_or_its_first_bytes() {
     let frame = recorded_bytes(VECTOR_FRAME);
@@ -32,16 +42,12 @@ fn the_standards_vector_decrypts_to_its_plaintext_whole_or_its_first_bytes() {
         header,
         CcmpHeader {
             key_id: KeyId::new(0).expect("ID"),
-            pn: PacketNumber::new(0xb503_9776_e70c).expect("48 bits"),
+            pn: vector_nonce().pn,
         }
     );
     assert_eq!(rest, frame.get(32..).expect("the ciphertext and MIC"));
     let key = TemporalKey::from_hex(VECTOR_KEY).expect("a key");
-    let nonce = Nonce {
-        priority: Priority::NONE,
-        transmitter: MacAddress::new([0x50, 0x30, 0xf1, 0x84, 0x44, 0x08]),
-        pn: header.pn,
-    };
+    let nonce = vector_nonce();
     let ciphertext = frame.get(32..52).expect("the ciphertext");
     let plaintext = recorded_bytes(VECTOR_PLAINTEXT);
     assert_eq!(decrypt(&key, nonce, ciphertext), plaintext);
@@ -50,70 +56,54 @@ fn the_standards_vector_decrypts_to_its_plaintext_whole_or_its_first_bytes() {
         decrypt(&key, nonce, ciphertext.get(..5).expect("5 bytes")),
         plaintext.get(..5).expect("5 bytes")
     );
-    // Another transmitter, PN or priority is another keystream.
-    for (case, other) in [
-        (
-            "transmitter",
-            Nonce {
-                transmitter: MacAddress::new([0x50, 0x30, 0xf1, 0x84, 0x44, 0x09]),
-                ..nonce
-            },
-        ),
-        (
-            "PN",
-            Nonce {
-                pn: PacketNumber::new(nonce.pn.get().saturating_add(1)).expect("48 bits"),
-                ..nonce
-            },
-        ),
-        (
-            "priority",
-            Nonce {
-                priority: Priority::of_qos_control(6),
-                ..nonce
-            },
-        ),
-    ] {
-        assert_ne!(decrypt(&key, other, ciphertext), plaintext, "{case}");
-    }
 }
 
-#[test]
-fn a_ccmp_header_has_ext_iv_and_its_key_id_in_the_fourth_byte() {
-    for (case, header, expected) in [
-        (
-            "key ID 1, PN 0x0191",
-            [0x91, 0x01, 0, 0x60, 0, 0, 0, 0],
-            Ok((1, 0x0191)),
-        ),
-        (
-            "PN5 is the last byte and the highest",
-            [0, 0, 0, 0x20, 0, 0, 0, 0x80],
-            Ok((0, 0x8000_0000_0000)),
-        ),
-        (
-            "every bit of the PN",
-            [0xff, 0xff, 0xff, 0xe0, 0xff, 0xff, 0xff, 0xff],
-            Ok((3, 0xffff_ffff_ffff)),
-        ),
-        (
-            "no Ext IV: WEP's IV",
-            [1, 2, 3, 0x40, 0, 0, 0, 0],
-            Err(NoCcmpHeader),
-        ),
-    ] {
-        let parsed = CcmpHeader::parse(&header).map(|(header, _)| header);
-        let expected = expected.map(|(id, pn)| CcmpHeader {
-            key_id: KeyId::new(id).expect("ID"),
-            pn: PacketNumber::new(pn).expect("48 bits"),
-        });
-        assert_eq!(parsed, expected, "{case}");
-    }
-    assert_eq!(
-        CcmpHeader::parse(&[0, 0, 0, 0x20]),
-        Err(NoCcmpHeader),
-        "short"
+/// Another transmitter, PN or priority than the vector's is another keystream.
+#[rstest]
+#[case::another_transmitter(Nonce {
+    transmitter: MacAddress::new([0x50, 0x30, 0xf1, 0x84, 0x44, 0x09]),
+    ..vector_nonce()
+})]
+#[case::another_pn(Nonce {
+    pn: PacketNumber::new(vector_nonce().pn.get().saturating_add(1)).expect("48 bits"),
+    ..vector_nonce()
+})]
+#[case::another_priority(Nonce {
+    priority: Priority::of_qos_control(6),
+    ..vector_nonce()
+})]
+fn the_standards_vector_with_another_nonce_is_another_keystream(#[case] other: Nonce) {
+    let frame = recorded_bytes(VECTOR_FRAME);
+    let key = TemporalKey::from_hex(VECTOR_KEY).expect("a key");
+    let ciphertext = frame.get(32..52).expect("the ciphertext");
+    assert_ne!(
+        decrypt(&key, other, ciphertext),
+        recorded_bytes(VECTOR_PLAINTEXT)
     );
+}
+
+#[rstest]
+#[case::key_id_1_pn_0x0191(&[0x91, 0x01, 0, 0x60, 0, 0, 0, 0], Ok((1, 0x0191)))]
+#[case::pn5_is_the_last_byte_and_the_highest(
+    &[0, 0, 0, 0x20, 0, 0, 0, 0x80],
+    Ok((0, 0x8000_0000_0000))
+)]
+#[case::every_bit_of_the_pn(
+    &[0xff, 0xff, 0xff, 0xe0, 0xff, 0xff, 0xff, 0xff],
+    Ok((3, 0xffff_ffff_ffff))
+)]
+#[case::no_ext_iv_weps_iv(&[1, 2, 3, 0x40, 0, 0, 0, 0], Err(NoCcmpHeader))]
+#[case::short(&[0, 0, 0, 0x20], Err(NoCcmpHeader))]
+fn a_ccmp_header_has_ext_iv_and_its_key_id_in_the_fourth_byte(
+    #[case] header: &[u8],
+    #[case] expected: Result<(u8, u64), NoCcmpHeader>,
+) {
+    let parsed = CcmpHeader::parse(header).map(|(header, _)| header);
+    let expected = expected.map(|(id, pn)| CcmpHeader {
+        key_id: KeyId::new(id).expect("ID"),
+        pn: PacketNumber::new(pn).expect("48 bits"),
+    });
+    assert_eq!(parsed, expected);
 }
 
 #[test]
@@ -184,15 +174,16 @@ fn a_key_is_32_hex_digits_and_never_shown() {
     let key = TemporalKey::from_hex("C97C1F67CE371185514A8A19F2BDD52F\n").expect("debugfs's text");
     assert_eq!(key, TemporalKey::from_hex(VECTOR_KEY).expect("a key"));
     assert_eq!(format!("{key:?}"), "TemporalKey(redacted)");
-    for (case, text) in [
-        ("short", "c97c1f67"),
-        ("a sign", "+97c1f67ce371185514a8a19f2bdd52f"),
-        ("not hex", "g97c1f67ce371185514a8a19f2bdd52f"),
-        ("a 32-byte key", &VECTOR_KEY.repeat(2)),
-    ] {
-        let refused = TemporalKey::from_hex(text).expect_err(case);
-        assert!(!refused.to_string().contains("97c1"), "{case}: {refused}");
-    }
+}
+
+#[rstest]
+#[case::short("c97c1f67")]
+#[case::a_sign("+97c1f67ce371185514a8a19f2bdd52f")]
+#[case::not_hex("g97c1f67ce371185514a8a19f2bdd52f")]
+#[case::a_32_byte_key(&VECTOR_KEY.repeat(2))]
+fn a_text_that_is_no_key_is_refused_without_showing_its_digits(#[case] text: &str) {
+    let refused = TemporalKey::from_hex(text).expect_err("refused");
+    assert!(!refused.to_string().contains("97c1"), "{refused}");
 }
 
 proptest! {
