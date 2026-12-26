@@ -593,6 +593,14 @@ impl LinkEvents for Warning<FakeLinks> {
         self.0.set_state(end)
     }
 
+    fn detach_node(&self, node: &NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send {
+        let detached = self.0.detach_node(node);
+        async move {
+            warn!("detaching a node");
+            detached.await
+        }
+    }
+
     fn clear_node(
         &self,
         node: Placed<'_, &NodeBed>,

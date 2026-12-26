@@ -42,6 +42,8 @@ pub(in crate::testbed) enum Call {
     AddEudLink(NodeId),
     /// A veth end brought up or down, in the namespace given.
     SetLinkState(Netns, LinkState),
+    /// A node's interfaces taken out of their masters, in the namespace given.
+    DetachNode(Netns),
     /// A node's namespace cleared, with the state of the EUD port it kept, if it has one.
     ClearNode(Netns, Option<LinkState>),
     // wmediumd.

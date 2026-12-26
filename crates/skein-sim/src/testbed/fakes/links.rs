@@ -6,7 +6,7 @@
 use std::future::Future;
 
 use super::{Call, CallLog};
-use crate::testbed::netns::{Placed, PlacedVeth};
+use crate::testbed::netns::{NetnsFd, Placed, PlacedVeth};
 use crate::testbed::plan::{NodeBed, VethEnd};
 use crate::testbed::ports::{LinkEvents, Links, PortError};
 
@@ -39,6 +39,10 @@ impl LinkEvents for FakeLinks {
     ) -> impl Future<Output = Result<(), PortError>> + Send {
         self.log
             .call(Call::SetLinkState(end.netns().netns(), end.get().state()))
+    }
+
+    fn detach_node(&self, node: &NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send {
+        self.log.call(Call::DetachNode(node.netns()))
     }
 
     fn clear_node(
