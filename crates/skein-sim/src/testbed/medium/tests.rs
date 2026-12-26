@@ -4,15 +4,13 @@
 //! Tests of the medium on fake units: its configuration written and removed, wmediumd started,
 //! stopped or refused, and the watch of its socket.
 
-use std::future;
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
 use skein_common::testing::node_id;
-use tokio::sync::oneshot;
 
 use super::*;
-use crate::testbed::fakes::{Call, CallLog, FakeUnits, Rule};
+use crate::testbed::fakes::{self, Call, CallLog, FakeUnits, Rule};
 use crate::testbed::plan::Plan;
 use crate::testbed::systemd::ActiveState;
 
@@ -209,35 +207,21 @@ async fn a_configuration_that_cannot_be_put_in_place_leaves_nothing_half_written
     );
 }
 
-/// A task that runs until aborted, and the receiver that completes once it ended.
-fn task() -> (JoinHandle<()>, oneshot::Receiver<()>) {
-    let (ended, receiver) = oneshot::channel::<()>();
-    let task = tokio::spawn(async move {
-        let _ended = ended;
-        future::pending::<()>().await;
-    });
-    (task, receiver)
-}
-
-/// Whether the task of `ended` ends within a minute of paused time.
-async fn ends(ended: &mut oneshot::Receiver<()>) -> bool {
-    tokio::time::timeout(Duration::from_secs(60), ended)
-        .await
-        .is_ok()
-}
-
 #[tokio::test(start_paused = true)]
 async fn the_watch_of_a_started_medium_ends_with_it() {
-    let (task, mut ended) = task();
+    let (watch, mut ended) = fakes::until_aborted();
     let (stream, _other) = UnixStream::pair().expect("a socket pair");
     let started = StartedWmediumd {
-        watcher: Watcher(task),
+        watcher: AbortOnDropHandle::new(tokio::spawn(watch)),
         wserver: Wserver::over(stream),
     };
     assert!(
-        !ends(&mut ended).await,
+        !ended.within_a_minute().await,
         "the watch runs while the medium does"
     );
     drop(started);
-    assert!(ends(&mut ended).await, "the watch ended with the medium");
+    assert!(
+        ended.within_a_minute().await,
+        "the watch ended with the medium"
+    );
 }
