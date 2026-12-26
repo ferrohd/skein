@@ -5,11 +5,13 @@
 
 use std::future;
 
+use rstest::rstest;
 use skein_common::identity::MacRole;
 use skein_common::testing::{node_id, secs};
 
 use super::*;
 use crate::testbed::csv::Message;
+use crate::testbed::fakes::Transcript;
 use crate::testbed::rate::{Bitrate, Throughput};
 
 /// What a fake node reports, and how.
@@ -30,6 +32,8 @@ struct FakeStates {
     script: Script,
     start: Instant,
     refuses: Option<NodeId>,
+    /// The nodes whose state was asked for, in order, the one refused too.
+    opened: Transcript<NodeId>,
 }
 
 #[derive(Debug)]
@@ -43,6 +47,7 @@ impl NodeStates for FakeStates {
     type State = FakeState;
 
     fn open(&self, node: NodeId) -> impl Future<Output = Result<FakeState, PortError>> + Send {
+        self.opened.record(node);
         future::ready(if self.refuses == Some(node) {
             Err(PortError::NoReply)
         } else {
@@ -140,9 +145,11 @@ impl NodeState for FakeState {
     }
 }
 
-/// What a watch handed the writer: each row with its file's name and its time, and the flushes.
+/// What a watch did: the nodes whose state it asked for, in order, and what it handed the
+/// writer, each row with its file's name and its time, and the flushes.
 #[derive(Debug, Default)]
 struct Watched {
+    opened: Vec<NodeId>,
     rows: Vec<(&'static str, NodeId, Duration)>,
     flushes: usize,
 }
@@ -179,13 +186,18 @@ async fn watch_for(
         script,
         start,
         refuses,
+        opened: Transcript::default(),
     };
     let ended = tokio::select! {
         error = watch(nodes, &states, &rows, start) => Some(error),
         () = tokio::time::sleep(time) => None,
     };
     drop(rows);
-    (collected.await.expect("collected"), ended)
+    let watched = Watched {
+        opened: states.opened.calls(),
+        ..collected.await.expect("collected")
+    };
+    (watched, ended)
 }
 
 fn quick() -> Script {
@@ -271,21 +283,26 @@ async fn a_dump_that_fails_is_skipped_and_the_others_go_on() {
     );
 }
 
+#[rstest]
+#[case::the_first(node_id(1), &[node_id(1)])]
+#[case::the_last(node_id(4), &[node_id(1), node_id(4)])]
 #[tokio::test(start_paused = true)]
-async fn a_node_whose_state_cannot_be_opened_ends_the_metrics() {
-    let (watched, ended) = watch_for(
-        &[node_id(1), node_id(4)],
-        quick(),
-        Some(node_id(4)),
-        secs(5.0),
-    )
-    .await;
+async fn a_node_whose_state_cannot_be_opened_ends_the_metrics(
+    #[case] refused: NodeId,
+    #[case] opened: &[NodeId],
+) {
+    let (watched, ended) =
+        watch_for(&[node_id(1), node_id(4)], quick(), Some(refused), secs(5.0)).await;
     assert!(
         matches!(
             ended,
-            Some(RecorderError::Work(MetricsError::Open { node: n, .. })) if n == node_id(4)
+            Some(RecorderError::Work(MetricsError::Open { node: n, .. })) if n == refused
         ),
         "{ended:?}"
+    );
+    assert_eq!(
+        watched.opened, opened,
+        "none asked for after the one refused"
     );
     assert_eq!(watched.rows, [], "nothing sampled");
 }
