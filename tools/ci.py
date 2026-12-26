@@ -5,6 +5,7 @@
 
 Usage (from the repository root; `nix run .#ci --` runs it with the flake's Python):
     tools/ci.py jobs                      # every job of every system, as ci.yml's build matrix (JSON)
+    tools/ci.py jobs --base <rev>         # as for a pull request: only `checks` and `rust` if only docs changed
     tools/ci.py jobs --uncached-only      # only those with something to build, as on a push to main
     tools/ci.py build <system> <job>      # what one runner of ci.yml does
     tools/ci.py prebuild <system>         # what plan builds before the matrix: `ci.prebuild`, as `build` does
@@ -14,9 +15,10 @@ Usage (from the repository root; `nix run .#ci --` runs it with the flake's Pyth
 ci.yml hands both lists to `build --installables … --kvm …`, so a runner does not evaluate the grouping again; without
 them, `build` evaluates them itself.
 
-With `--uncached-only`, as on a push to main or a manual run, where nobody waits for plan, `jobs` first dry-runs every
-derivation of every job as `build` does, each system's on this machine, and lists only the jobs with one that no binary
-cache holds or that fails to evaluate, whose run then shows the failure.
+With `--base`, as for a pull request, a change of nothing but documentation since that commit (`documentation`) lists
+only the jobs that check it (`ci.docsOnly`). With `--uncached-only`, as on a push to main or a manual run, where nobody
+waits for plan, `jobs` first dry-runs every derivation of every job as `build` does, each system's on this machine, and
+lists only the jobs with one that no binary cache holds or that fails to evaluate, whose run then shows the failure.
 
 `build` evaluates the job's derivations, each in a dry run of its own, and builds only those with an output that is
 neither in the local store nor in a binary cache: a cached one is neither built nor downloaded, so a job whose
@@ -44,7 +46,7 @@ from concurrent.futures import ThreadPoolExecutor
 # Evaluations at a time. On GitHub's 4-vCPU runners, the checks job took as long with four as with two, each
 # evaluation slower (CI runs 50908029128 and 50908050680, 2026-12-21); two hold half the memory, at 1.3–3 GiB each.
 EVALUATIONS = 2
-INSTALLABLES = "ci: { inherit (ci) installables slowFirst kvm; }"
+INSTALLABLES = "ci: { inherit (ci) installables slowFirst kvm docsOnly; }"
 
 
 def nix_eval(attribute: str, apply: str):
@@ -75,7 +77,50 @@ def planned(ci: dict) -> dict[str, dict[str, list[str]]]:
     return plans
 
 
-def jobs(uncached_only: bool) -> list[dict[str, object]]:
+def documentation(path: str) -> bool:
+    """Whether a changed file is documentation: anything under `docs/`, and Markdown (`.md`, the files docs-links checks)
+    outside `crates/` and `nix/`, where a crate may include it and Nix copies whole directories (patches). Such a file
+    reaches a derivation only through the flake's whole source, which docs-links, reuse and treefmt read (checked on
+    2026-12-26: no crate includes one, and no Nix file reads `docs/`).
+
+    >>> documentation("docs/adr/0162-ci-fewer-jobs-prebuild-runs-sized-to-the-change.md")
+    True
+    >>> documentation("docs/plan/figure.png")
+    True
+    >>> [documentation(path) for path in ["README.md", ".github/pull_request_template.md", "crates.md"]]
+    [True, True, True]
+    >>> [documentation(path) for path in ["crates/skein-sim/README.md", "nix/pkgs/wmediumd/README.md"]]
+    [False, False]
+    >>> [documentation(path) for path in ["NOTES.MD", "docs", "tools/ci.py", ".github/workflows/ci.yml"]]
+    [False, False, False, False]
+    """
+    return path.startswith("docs/") or (path.endswith(".md") and not path.startswith(("crates/", "nix/")))
+
+
+def docs_only(paths: list[str]) -> bool:
+    """Whether a change of these files changes nothing but documentation. No change at all does not count: it runs
+    every job, which then finds everything cached.
+
+    >>> docs_only(["README.md", "docs/plan/12-execution.md"])
+    True
+    >>> docs_only(["README.md", "tools/ci.py"])
+    False
+    >>> docs_only(["crates/skein-sim/notes.md", "docs/notes.md"])  # a file moved out of docs/, under both names
+    False
+    >>> docs_only([])
+    False
+    """
+    return bool(paths) and all(documentation(path) for path in paths)
+
+
+def changed_since(base: str) -> list[str]:
+    """The files that differ between `base` and HEAD, a renamed one under both names."""
+    command = ["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"]
+    output = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True).stdout
+    return [path for path in output.split("\0") if path]
+
+
+def jobs(uncached_only: bool, base: str | None) -> list[dict[str, object]]:
     systems = nix_eval(
         "legacyPackages", f"systems: builtins.mapAttrs (_: perSystem: ({INSTALLABLES}) perSystem.ci) systems"
     )
@@ -84,6 +129,11 @@ def jobs(uncached_only: bool) -> list[dict[str, object]]:
         for system in sorted(systems)
         for job, plan in planned(systems[system]).items()
     ]
+    if base is not None:
+        paths = changed_since(base)
+        if docs_only(paths):
+            print(f"Only documentation changed since {base} ({len(paths)} files): {', '.join(paths)}", file=sys.stderr)
+            listed = [job for job in listed if job["job"] in systems[job["system"]]["docsOnly"]]
     if not uncached_only:
         return listed
     # Every job's derivations, each system's on this runner: a dry run needs no machine of the derivation's system.
@@ -216,6 +266,9 @@ def main() -> int:
         action="store_true",
         help="only the jobs with a derivation that no binary cache holds or that fails to evaluate",
     )
+    jobs_parser.add_argument(
+        "--base", help="a pull request's base: if only documentation changed since, only the jobs that check it"
+    )
     build_parser = commands.add_parser("build", help="build one job's derivations that no binary cache holds")
     build_parser.add_argument("system")
     build_parser.add_argument("job")
@@ -231,7 +284,7 @@ def main() -> int:
     prebuild_parser.add_argument("system")
     args = parser.parse_args()
     if args.command == "jobs":
-        print(json.dumps(jobs(args.uncached_only)))
+        print(json.dumps(jobs(args.uncached_only, args.base)))
         return 0
     if args.command == "prebuild":
         return prebuild(args.system)

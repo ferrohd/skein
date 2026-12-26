@@ -71,7 +71,7 @@ in
           regulatory-checks = "eval-tests";
         };
       # The same result on every architecture: formatting, lints, docs, licences, repository rules,
-      # and the dev shell (nobody develops on aarch64 yet).
+      # tools/ci.py's doctests, and the dev shell (nobody develops on aarch64 yet).
       archIndependent = [
         "treefmt"
         "cargo-clippy"
@@ -85,6 +85,7 @@ in
         "reuse"
         "wpa-supplicant-patches"
         "header-numbers"
+        "ci-tool"
       ];
       builtHere = name: check: primary || !(needsKvm check || lib.elem name archIndependent);
       # batman-adv & co. are checks so that `nix flake check` builds them; CI builds them as packages.
@@ -156,6 +157,13 @@ in
         inherit installables flake-outputs;
         # The KVM checks, which tools/ci.py builds one at a time where a job holds several.
         kvm = lib.attrNames (lib.filterAttrs (_: needsKvm) checks);
+        # The jobs a pull request that changes only documentation runs (ADR-162): those holding the
+        # checks that read the whole tree, docs-links and reuse (`checks`) and treefmt (`rust`, whose
+        # Rust checks stay cached), so a file of another kind added under `docs/` is still formatted.
+        docsOnly = lib.optionals primary [
+          "checks"
+          "rust"
+        ];
         # What every sim VM job needs, which plan builds before the matrix starts (ADR-162): each
         # compiled skein-sim itself (77–129 s, CI run 51923660946).
         prebuild = lib.optionalAttrs primary {
@@ -183,5 +191,11 @@ in
         );
         meta.description = "List CI's jobs, or build what no binary cache holds of one job or of plan's prebuild";
       };
+      # tools/ci.py's doctests, the docs-only classification of changed files among them (ADR-162).
+      checks.ci-tool = pkgs.runCommand "ci-tool" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+        cp ${../../tools/ci.py} ci.py
+        python3 -m doctest ci.py
+        touch $out
+      '';
     };
 }
