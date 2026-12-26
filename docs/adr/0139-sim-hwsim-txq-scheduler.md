@@ -1,4 +1,4 @@
-# ADR-139 The simulator's hwsim takes frames through mac80211's TXQ scheduler, with AQL and airtime fairness
+# ADR-139 The simulator's hwsim takes frames through mac80211's TXQ scheduler, with AQL and airtime fairness **[Amended by ADR-159: item 5, #455 done]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-25

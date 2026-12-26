@@ -206,7 +206,7 @@ Consequences of the shared simhost kernel:
   - **No HE rates** (above).
   - **Contention:** every attempt costs DIFS plus its airtime. A failed attempt adds an ACK, a retry adds a backoff,
     and a successful frame pays neither, so throughput is above hardware's. A retry's backoff delays only its own
-    station (ADR-136).
+    frame (ADR-136, ADR-159).
   - **One airtime per medium:** a try starts once no other try of its medium is on the air, whatever the stations'
     distance; the try ready first goes first (ADR-136). A frame counts as ready from when it was queued, so a
     station's backlog goes before a frame another station queued later, which DCF's backoff before each next frame
@@ -295,14 +295,16 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
   - **Not a gap:** a rebooted node. On hardware its card ACKs too, with its unchanged MAC (04 §9), so a neighbour's
     stale peering after a reboot is real, not a simulator artefact (04 §13, #367). The stale `mesh5` router it can
     leave comes from batman's restarted sequence numbers, not from ACKs (04 §6.1).
-- **The medium is a sequence of tries** (#408, ADR-136, Skein's patch 0008): each medium (each band's stations,
-  ADR-096) carries one try at a time, decided from the link when it starts.
-  - **Order:** a station's access category sends its frames in order, a try at a time; a frame's first try is ready
-    when the frame before it ended, each retry at the same rate after its backoff, half the contention window,
-    doubling, as the fork charged it. A try takes the medium for its DIFS and TXTIME, a failed one for its ACK timeout
-    too. Of the tries waiting, the one ready first goes first, then the higher access category, then the frame queued
-    first.
-  - **A retry's backoff is its station's own:** other stations send meanwhile.
+- **The medium is a sequence of tries** (#408, ADR-136, ADR-159, Skein's patches 0008 and 0009): each medium (each
+  band's stations, ADR-096) carries one try at a time, decided from the link when it starts.
+  - **Order:** each access category of a station keeps a queue per destination, one for each receiver address and one
+    for every group address, and sends each queue's frames in order, a try at a time; the head of each queue contends
+    on its own. A frame's first try is ready when the frame before it to its destination ended, each retry at the same
+    rate after its backoff, half the contention window, doubling, as the fork charged it. A try takes the medium for
+    its DIFS and TXTIME, a failed one for its ACK timeout too. Of the tries waiting, the one ready first goes first,
+    then the higher access category, then the frame queued first.
+  - **A retry's backoff is its frame's own:** other stations, and the station's frames to other destinations, send
+    meanwhile.
   - **Before:** the fork decided every try of a frame when hwsim handed it over and delivered it after every queue of
     its medium. In the experiment `medium-backlog` (§4), a 10-s cut left 13 s of failing frames queued, frames queued
     after the restore arrived 13 s late, and a third node's frames on an untouched link up to 16 s late.
@@ -317,8 +319,9 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
     In the experiment `medium-backlog` (§4), a sender's frames to a live station waited up to 4.6 s behind those to a
     dead one, and the datagrams of a cut arrived 1–5 s after it.
   - **Not yet:**
-    - wmediumd keeps one queue per sender and access category, so a sender's frames to a live station still wait
-      behind the up to `tx_depth` it holds for a dead one (#455); MT7916's hardware queues per station.
+    - a sender's frames to a live station wait for one of the `tx_depth` slots when frames to a dead one hold them
+      all: up to 44 ms in the experiment's run c, 201 ms before wmediumd queued per destination (ADR-159). MT7916's
+      AQL bounds each station instead (#560).
     - hwsim reports a failed frame of a Block Ack session without `IEEE80211_TX_STAT_AMPDU_NO_BACK`, so mac80211 sends
       no BAR, and the receiver's reorder buffer holds the first frames after a cut until its timeout, 100 ms (#457).
 - **Path-loss SNRs at load** (S2.19, #209): the models take the free-space loss at the sender's frequency, which the

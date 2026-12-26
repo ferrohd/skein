@@ -1,0 +1,228 @@
+From 18f6ac4a0cda8514d2eda7eba6ddc517ab0ea369 Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Sat, 26 Dec 2026 12:50:50 +0100
+Subject: [PATCH] Queue a station's frames per destination
+
+Each access category of a station sends its frames in one queue, in
+order, so a frame to a live station waits behind every frame the
+station holds for one that no longer acknowledges, each taking its
+retry chain. In a simulation of three nodes on one channel, with the
+link from node 1 to node 7 cut for 10 s, node 1's frames to node 4, on
+an untouched link, arrived up to 201 ms late; that is the chains of
+the four frames hwsim lets wait for their tx status.
+
+Give each access category of a station a queue per destination, one for
+each receiver address and one for every group address, as hardware with
+per-station queues keeps them. Each queue sends its frames in order, a
+try at a time, and the head of each queue contends on its own under the
+same rules: a retry's backoff is its frame's own, so the station's
+frames to other destinations go meanwhile. A queue is made with its
+first frame and freed with its last.
+
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ wmediumd/medium.c   | 76 +++++++++++++++++++++++++++++++++------------
+ wmediumd/medium.h   | 17 +++++-----
+ wmediumd/wmediumd.h | 13 +++++++-
+ 3 files changed, 79 insertions(+), 27 deletions(-)
+
+diff --git a/wmediumd/medium.c b/wmediumd/medium.c
+index 1caff2c..c947a85 100644
+--- a/wmediumd/medium.c
++++ b/wmediumd/medium.c
+@@ -15,6 +15,7 @@
+ 
+ #include <assert.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ #include "medium.h"
+ #include "wmediumd.h"
+@@ -37,7 +38,7 @@ struct medium_busy {
+ 
+ static void wqueue_init(struct wqueue *wqueue, int cw_min, int cw_max)
+ {
+-	INIT_LIST_HEAD(&wqueue->frames);
++	INIT_LIST_HEAD(&wqueue->dqueues);
+ 	wqueue->cw_min = cw_min;
+ 	wqueue->cw_max = cw_max;
+ }
+@@ -147,6 +148,28 @@ static int next_rate(const struct frame *frame, int i)
+ 	return frame->tx_rates_count;
+ }
+ 
++/* The queue of wqueue for frame's destination, made if it has none. */
++static struct dqueue *dqueue_of(struct wqueue *wqueue,
++				const struct frame *frame, bool group)
++{
++	const struct ieee80211_hdr *hdr = (const void *)frame->data;
++	struct dqueue *dqueue;
++
++	list_for_each_entry(dqueue, &wqueue->dqueues, list)
++		if (dqueue->group == group &&
++		    (group || !memcmp(dqueue->addr, hdr->addr1, ETH_ALEN)))
++			return dqueue;
++	dqueue = calloc(1, sizeof(*dqueue));
++	if (!dqueue)
++		abort();
++	dqueue->group = group;
++	if (!group)
++		memcpy(dqueue->addr, hdr->addr1, ETH_ALEN);
++	INIT_LIST_HEAD(&dqueue->frames);
++	list_add_tail(&dqueue->list, &wqueue->dqueues);
++	return dqueue;
++}
++
+ void medium_queue(struct medium *medium, struct station *station,
+ 		  struct frame *frame, int ac, bool noack, bool group,
+ 		  const struct timespec *now)
+@@ -162,10 +185,11 @@ void medium_queue(struct medium *medium, struct station *station,
+ 	frame->duration = 0;
+ 	frame->n_attempts = 0;
+ 	frame->seq = medium->next_seq++;
+-	/* a frame behind others starts once the one before it ended, which
+-	 * kept the medium busy until then */
++	/* a frame behind others to its destination starts once the one
++	 * before it ended, which kept the medium busy until then */
+ 	frame->ready = *now;
+-	list_add_tail(&frame->list, &station->queues[ac].frames);
++	list_add_tail(&frame->list,
++		      &dqueue_of(&station->queues[ac], frame, group)->frames);
+ }
+ 
+ /* frame's tries ended, the last one at end. */
+@@ -283,11 +307,16 @@ static bool comes_before(const struct timespec *ta, const struct frame *a,
+ 	return a->seq < b->seq;
+ }
+ 
+-/* The next thing due: a frame to end, or a try to start; false: none. */
++/*
++ * The next thing due: a frame to end, or a try to start, of the head of a
++ * destination's queue; false: none.
++ */
+ static bool next_event(struct medium *medium, struct station **station,
+-		       struct frame **frame, struct timespec *at)
++		       struct dqueue **dqueue, struct frame **frame,
++		       struct timespec *at)
+ {
+ 	struct station *sta;
++	struct dqueue *dq;
+ 	struct frame *head;
+ 	struct timespec t;
+ 	bool found = false;
+@@ -295,19 +324,23 @@ static bool next_event(struct medium *medium, struct station **station,
+ 
+ 	list_for_each_entry(sta, medium->stations, list) {
+ 		for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
+-			head = list_first_entry_or_null(&sta->queues[ac].frames,
++			list_for_each_entry(dq, &sta->queues[ac].dqueues,
++					    list) {
++				head = list_first_entry(&dq->frames,
+ 							struct frame, list);
+-			if (!head)
+-				continue;
+-			t = head->ended ? head->expires :
+-				later(&head->ready,
+-				      busy_until(medium, sta->medium_id));
+-			if (found && !comes_before(&t, head, at, *frame))
+-				continue;
+-			found = true;
+-			*at = t;
+-			*station = sta;
+-			*frame = head;
++				t = head->ended ? head->expires :
++					later(&head->ready,
++					      busy_until(medium,
++							 sta->medium_id));
++				if (found &&
++				    !comes_before(&t, head, at, *frame))
++					continue;
++				found = true;
++				*at = t;
++				*station = sta;
++				*dqueue = dq;
++				*frame = head;
++			}
+ 		}
+ 	}
+ 	return found;
+@@ -317,10 +350,11 @@ bool medium_run(struct medium *medium, const struct medium_ops *ops,
+ 		const struct timespec *now, struct timespec *next)
+ {
+ 	struct station *station;
++	struct dqueue *dqueue;
+ 	struct frame *frame;
+ 	struct timespec at;
+ 
+-	while (next_event(medium, &station, &frame, &at)) {
++	while (next_event(medium, &station, &dqueue, &frame, &at)) {
+ 		if (before(now, &at)) {
+ 			*next = at;
+ 			return true;
+@@ -332,6 +366,10 @@ bool medium_run(struct medium *medium, const struct medium_ops *ops,
+ 		/* the frame behind it is ready now: the medium was busy with
+ 		 * this one until its end */
+ 		list_del(&frame->list);
++		if (list_empty(&dqueue->frames)) {
++			list_del(&dqueue->list);
++			free(dqueue);
++		}
+ 		ops->done(ops->ctx, frame);
+ 	}
+ 	return false;
+diff --git a/wmediumd/medium.h b/wmediumd/medium.h
+index 772e9fb..45d52a5 100644
+--- a/wmediumd/medium.h
++++ b/wmediumd/medium.h
+@@ -29,13 +29,16 @@ struct tx_rate;
+ /*
+  * A medium, the stations of one medium_id, carries one try at a time.
+  *
+- * Each access category of a station sends its frames in order, a try at
+- * a time. A frame's first try is ready when the frame before it ended,
+- * or when it was queued; each retry at the same rate once its backoff,
+- * half the contention window, has passed since the try before it ended,
+- * the window doubling up to the queue's cw_max. A retry at the next rate
+- * of the rate table has no backoff. The backoff is the station's own:
+- * the medium carries other stations' tries meanwhile.
++ * Each access category of a station keeps a queue per destination, one
++ * for each receiver address and one for every group address, and sends
++ * each queue's frames in order, a try at a time; the head of each queue
++ * contends on its own. A frame's first try is ready when the frame before
++ * it to its destination ended, or when it was queued; each retry at the
++ * same rate once its backoff, half the contention window, has passed
++ * since the try before it ended, the window doubling up to the queue's
++ * cw_max. A retry at the next rate of the rate table has no backoff. The
++ * backoff is the frame's own: the medium carries other stations' tries,
++ * and the station's frames to other destinations, meanwhile.
+  *
+  * A try takes the medium for its DIFS and TXTIME, and a failed one for
+  * its ACK timeout too. Of the tries ready while the medium is busy, the
+diff --git a/wmediumd/wmediumd.h b/wmediumd/wmediumd.h
+index c868192..4515f42 100644
+--- a/wmediumd/wmediumd.h
++++ b/wmediumd/wmediumd.h
+@@ -163,8 +163,19 @@ enum En_OperationMode
+ 	REMOTE
+ };
+ 
+-struct wqueue {
++/* A station's frames of one access category to one destination, in the
++ * order they were queued (medium.c). */
++struct dqueue {
++	struct list_head list;		/* in its wqueue's dqueues */
++	bool group;			/* to any group address */
++	u8 addr[ETH_ALEN];		/* else to this receiver */
+ 	struct list_head frames;
++};
++
++struct wqueue {
++	/* its frames by destination: struct dqueue by their list, each one
++	 * while it holds a frame */
++	struct list_head dqueues;
+ 	int cw_min;
+ 	int cw_max;
+ };
+-- 
+2.56.1
+
