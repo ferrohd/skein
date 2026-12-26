@@ -23,7 +23,9 @@
 //! (measured in the VM test `sim-power`, 2026-12-25, #539). So a socket's last descriptor is a
 //! duplicate that its close releases on a blocking thread, and waits for: the radios are gone when
 //! the close returns (ADR-093), and the runtime's thread, the play loop's, goes on meanwhile
-//! (ADR-108 item 7).
+//! (ADR-108 item 7). A release whose close is dropped before it ends, as a clear is when the play
+//! ends during it, is waited for by [`Genl::destroy_all`]: the radios still go before the
+//! namespaces (ADR-093 item 5).
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -46,7 +48,7 @@ use rtnetlink::sys::AsyncSocket as _;
 use skein_common::identity::{MacAddress, NodeId, WIPHY_PERMANENT_ADDRESS, WIPHYS_DIR};
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
-use tokio::task::JoinError;
+use tokio::task::{JoinError, JoinHandle};
 use tokio_util::task::AbortOnDropHandle;
 use tracing::Span;
 use wl_nl80211::{
@@ -401,13 +403,16 @@ fn attributes_of(bytes: &[u8]) -> Result<Vec<DefaultNla>, DecodeError> {
 #[derive(Debug, Default)]
 pub(crate) struct Genl {
     sockets: Mutex<BTreeMap<NodeId, Socket>>,
+    /// The releases whose close was dropped before they ended ([`Release`]), which
+    /// [`Genl::destroy_all`] waits for.
+    cut: Mutex<Vec<JoinHandle<()>>>,
 }
 
 /// A generic netlink socket: the handle requests go through, the task running its connection,
 /// which owns the socket and is aborted when this is dropped, and the socket's last descriptor.
 ///
-/// Dropped without [`Socket::close`], the socket is released where the connection's task is
-/// dropped, on the runtime's thread: only a testbed dropped without its removal, or a panic, does
+/// Dropped without [`Socket::close`], the socket is released on the runtime's thread, where this or
+/// the connection's task is dropped: only a testbed dropped without its removal, or a panic, does
 /// that, and never during the play, which borrows the testbed.
 #[derive(Debug)]
 struct Socket {
@@ -463,9 +468,10 @@ impl Socket {
     /// this returns (ADR-093). The kernel's work runs on a blocking thread, in the current span.
     ///
     /// Dropped before it returns, as a clear is when the play ends during it, the socket is still
-    /// released: on the blocking thread if the release began, which then runs to its end unawaited,
-    /// else where the connection's task is dropped.
-    async fn close(self) -> Result<(), PortError> {
+    /// released: on the blocking thread if the release began, which then runs to its end and
+    /// [`Genl::destroy_all`] waits for ([`Release`]), else on the runtime's thread, where the clear
+    /// or the connection's task is dropped.
+    async fn close(self, cut: &Mutex<Vec<JoinHandle<()>>>) -> Result<(), PortError> {
         let Self {
             handle,
             connection,
@@ -477,11 +483,55 @@ impl Socket {
         // `last` is the socket's last descriptor.
         connection.abort();
         let ended = connection.await;
-        // As S2.44's `fs::blocking` does it, which this becomes once #511 lands.
-        let span = Span::current();
-        let released = tokio::task::spawn_blocking(move || span.in_scope(|| drop(last))).await;
+        let released = Release::spawn(last, cut).ended().await;
         closed(ended)?;
         released.map_err(PortError::Task)
+    }
+}
+
+/// A socket's release, the close(2) of its last descriptor on a blocking thread, which runs to its
+/// end whatever becomes of the close that waits for it. Dropped before it ends, as a clear is when
+/// the play ends during it, it leaves its task in `cut` for [`Genl::destroy_all`] to wait for, so
+/// the radios go before the namespaces and while the run holds its lock (ADR-093 item 5).
+#[derive(Debug)]
+struct Release<'g> {
+    task: Option<JoinHandle<()>>,
+    cut: &'g Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl<'g> Release<'g> {
+    /// Releases the socket whose last descriptor is `last`, on a blocking thread, in the current
+    /// span, as S2.44's `fs::blocking` (#511) runs its work; that keeps no handle for `cut`.
+    fn spawn(last: OwnedFd, cut: &'g Mutex<Vec<JoinHandle<()>>>) -> Self {
+        let span = Span::current();
+        let task = tokio::task::spawn_blocking(move || span.in_scope(|| drop(last)));
+        Self {
+            task: Some(task),
+            cut,
+        }
+    }
+
+    /// Waits for the release to end.
+    async fn ended(mut self) -> Result<(), JoinError> {
+        match &mut self.task {
+            Some(task) => task.await,
+            // Only the drop takes the task.
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take()
+            && !task.is_finished()
+        {
+            // A panic while they were locked left them whole: a task is pushed in one step.
+            self.cut
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(task);
+        }
     }
 }
 
@@ -577,17 +627,22 @@ impl Radios for Genl {
     }
 
     async fn destroy_all(self) -> Result<(), PortError> {
-        let sockets = self
-            .sockets
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
-        // Every socket is closed, even after one fails; the first failure is reported. One at a
-        // time: a teardown or a failed setup's removal runs when no play does.
+        let Self { sockets, cut } = self;
+        let sockets = sockets.into_inner().unwrap_or_else(PoisonError::into_inner);
+        // Every socket is closed, even after one fails, then every release a dropped close left is
+        // waited for; the first failure is reported. One at a time: a teardown or a failed setup's
+        // removal runs when no play does.
         let mut failed = Ok(());
         for socket in sockets.into_values() {
-            let closed = socket.close().await;
+            let closed = socket.close(&cut).await;
             if failed.is_ok() {
                 failed = closed;
+            }
+        }
+        for release in cut.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            let released = release.await.map_err(PortError::Task);
+            if failed.is_ok() {
+                failed = released;
             }
         }
         failed
@@ -599,7 +654,7 @@ impl RadioPower for Genl {
         // Taken out before the wait, so the lock is not held for it.
         let socket = self.sockets().remove(&node);
         match socket {
-            Some(socket) => socket.close().await,
+            Some(socket) => socket.close(&self.cut).await,
             None => Ok(()),
         }
     }
