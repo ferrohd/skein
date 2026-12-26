@@ -413,7 +413,7 @@ impl MediumWatch {
     }
 
     /// Waits until the medium stops; once it has, returns at once.
-    pub(crate) async fn stopped(&mut self) {
+    pub(crate) async fn stopped(&self) {
         // Cancel-safe; completes at once on a token already cancelled (ADR-157).
         self.0.cancelled().await;
     }
@@ -652,7 +652,7 @@ mod tests {
     async fn a_medium_that_stopped_stays_stopped_however_often_it_is_asked(
         #[case] end: fn(MediumAlarm),
     ) {
-        let (alarm, mut watch) = MediumWatch::new();
+        let (alarm, watch) = MediumWatch::new();
         end(alarm);
         for _ in 0..3 {
             watch.stopped().await;

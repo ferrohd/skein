@@ -122,7 +122,7 @@ async fn the_watch_completes_once_wmediumd_closes_its_socket() {
     let (mut medium, units, _, config) = medium_in(&dir, |socket| {
         FakeUnits::new(&CallLog::default(), ActiveState::Inactive).listening_on(socket)
     });
-    let (_started, mut watch) = medium.start(&config).await.expect("started");
+    let (_started, watch) = medium.start(&config).await.expect("started");
     let listener = units.listener().expect("wmediumd listens");
     let (connection, _) = listener.accept().expect("the watch's connection");
     drop(connection);
