@@ -569,13 +569,15 @@ fn off(at: u128, n: u8, links: usize) -> Vec<(u128, Call)> {
     cut.into_iter().chain(eud).collect()
 }
 
-/// Node `n` cleared: its radios destroyed, its namespace cleared, its EUD port kept down if it has
-/// one (node 1 does).
-fn cleared(at: u128, n: u8) -> [(u128, Call); 2] {
+/// Node `n` cleared: its interfaces out of their masters, then its radios destroyed, then its
+/// namespace cleared, its EUD port kept down if it has one (node 1 does).
+fn cleared(at: u128, n: u8) -> [(u128, Call); 3] {
     let eud = (n == 1).then_some(LinkState::Down);
+    let netns = Netns::Node(node_id(n));
     [
+        (at, Call::DetachNode(netns)),
         (at, Call::DestroyNodeRadios(node_id(n))),
-        (at, Call::ClearNode(Netns::Node(node_id(n)), eud)),
+        (at, Call::ClearNode(netns, eud)),
     ]
 }
 
@@ -727,8 +729,9 @@ async fn a_nodes_events_take_their_turn_and_hold_up_no_other_event() {
 
 #[tokio::test(start_paused = true)]
 async fn a_nodes_clear_holds_up_no_tick_and_no_other_nodes_link_event() {
-    // Node 1 crashes at 5 s and its radios take 2.5 s to go, as a clear does (`Step::Clear`); the
-    // link 4–7 is cut at 6 s, during the clear; node 9 walks all along.
+    // Node 1 crashes at 5 s and its radios take 2.5 s to go, a long clear, as one with its radios
+    // still in `bat0` took (#539); the link 4–7 is cut at 6 s, during the clear; node 9 walks all
+    // along.
     let run = line(
         &[
             walker(9),
@@ -745,12 +748,18 @@ async fn a_nodes_clear_holds_up_no_tick_and_no_other_nodes_link_event() {
     let clear: Vec<_> = calls
         .iter()
         .copied()
-        .filter(|(_, call)| matches!(call, Call::DestroyNodeRadios(_) | Call::ClearNode(..)))
+        .filter(|(_, call)| {
+            matches!(
+                call,
+                Call::DetachNode(_) | Call::DestroyNodeRadios(_) | Call::ClearNode(..)
+            )
+        })
         .collect();
     let node1 = Netns::Node(node_id(1));
     assert_eq!(
         clear,
         [
+            (5000, Call::DetachNode(node1)),
             (5000, Call::DestroyNodeRadios(node_id(1))),
             (7500, Call::ClearNode(node1, Some(LinkState::Down))),
         ]
@@ -1035,6 +1044,33 @@ async fn an_event_whose_row_cannot_be_written_ends_the_play() {
         Instant::now() - start,
         Duration::from_secs(3),
         "at the event"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_clear_whose_detach_is_refused_ends_the_play_before_its_radios_go() {
+    let run = line(&power(5, "crash", 1));
+    let log = CallLog::with([Rule::fail(Call::DetachNode(Netns::Node(node_id(1))))]);
+    let failed = failure(&run, Bench::new(&run, &log)).await;
+    assert!(
+        matches!(
+            &failed,
+            PlayError::Event { event, source: PortError::Refused(_) }
+                if matches!(event.action, Action::Power { node, .. } if node == node_id(1))
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(failed.to_string(), "5 s: crash on node 1");
+    let calls = log.calls();
+    assert!(
+        calls.contains(&Call::DetachNode(Netns::Node(node_id(1)))),
+        "{calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, Call::DestroyNodeRadios(_) | Call::ClearNode(..))),
+        "the radios and the namespace are left to the teardown: {calls:?}"
     );
 }
 

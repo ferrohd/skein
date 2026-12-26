@@ -10,10 +10,11 @@
 //! - **`eud_attach`, `eud_detach`:** the EUD's end of its link up or down, so the node's EUD port
 //!   gets or loses its carrier, as when the EUD was plugged in at the start;
 //! - **a node's power** ([`Step`], ADR-108): off, the node leaves the air (its links cut, its EUD
-//!   port down), then its radios are destroyed and its namespace is cleared to what the setup made
-//!   in it; on, its radios are made again, its container boots, and then its links come back. Not
-//!   before: until its interfaces exist, a peer that still counts it as one would get wmediumd's
-//!   acknowledgements, which follow the link alone, for frames nobody receives;
+//!   port down), then its interfaces leave their masters, its radios are destroyed and its
+//!   namespace is cleared to what the setup made in it; on, its radios are made again, its
+//!   container boots, and then its links come back. Not before: until its interfaces exist, a
+//!   peer that still counts it as one would get wmediumd's acknowledgements, which follow the
+//!   link alone, for frames nobody receives;
 //!   - **`crash`:** off at once, then every process of its container killed, then cleared;
 //!   - **`node_down`:** its container shut down, then off and cleared;
 //!   - **`node_up`:** its radios, its boot, then on the air;
@@ -97,10 +98,11 @@ pub(crate) struct Targets<'a, P: PortSet> {
 enum Step {
     /// Off the air: its links cut and its EUD port down, at once.
     Off,
-    /// Its radios destroyed and its namespace cleared to what the setup made in it, which takes a
-    /// while (measured in the VM test `sim-power`: 2.70–2.75 s for a node's radios, `bat0` and
-    /// `br0`, 2.66–2.71 s of it the radios' release, which `genl` waits for on a blocking thread,
-    /// 2026-12-25, #539), so it runs while the play goes on.
+    /// Its interfaces out of their masters, its radios destroyed and its namespace cleared to what
+    /// the setup made in it: the kernel's work, which takes a while, so it runs while the play goes
+    /// on. Measured in the VM test `sim-power`: 94–117 ms for a node's radios, `bat0` and `br0`
+    /// (2026-12-26, #540), against 2.70–2.75 s with the radios released while still in `bat0`
+    /// (2026-12-25, #539).
     Clear,
     /// Its radios made and moved into its namespace, as the setup did, while the play goes on.
     Build,
@@ -349,13 +351,16 @@ async fn run<R: RadioPower, L: LinkEvents, C: ContainerPower>(
     (node, done)
 }
 
-/// Clears `bed`'s node: its radios destroyed, its namespace cleared to what the setup made in it,
-/// its EUD port left down.
+/// Clears `bed`'s node: its interfaces out of their masters, then its radios destroyed, then its
+/// namespace cleared to what the setup made in it, its EUD port left down. The radios go once their
+/// interfaces are out of `bat0`, so batman-adv holds no reference to them that their release would
+/// wait for (#540, [`LinkEvents::detach_node`]).
 async fn clear<R: RadioPower, L: LinkEvents>(
     radios: &R,
     links: &L,
     bed: Placed<'_, &NodeBed>,
 ) -> Result<(), PortError> {
+    links.detach_node(bed.netns()).await?;
     radios.destroy(bed.get().id()).await?;
     links.clear_node(bed).await
 }
