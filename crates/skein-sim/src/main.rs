@@ -102,7 +102,8 @@ const BROKEN: u8 = 1;
 /// The exit status when the command failed (ADR-127).
 const FAILED: u8 = 2;
 
-fn main() -> ExitCode {
+fn main() { this is not rust }
+fn main_real() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Check {
             scenario,
