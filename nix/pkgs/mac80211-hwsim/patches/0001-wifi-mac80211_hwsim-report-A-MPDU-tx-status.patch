@@ -1,7 +1,7 @@
-From f5abcc4e65cfe928e3729daa9870743b5d87c5a1 Mon Sep 17 00:00:00 2001
+From 15aac668ea82d46a059a552f009f0b15312812c8 Mon Sep 17 00:00:00 2001
 From: Alessandro Ferrara <aleferrara1998@gmail.com>
 Date: Sun, 20 Dec 2026 00:06:45 +0100
-Subject: [PATCH] wifi: mac80211_hwsim: report A-MPDU tx status
+Subject: [PATCH 1/3] wifi: mac80211_hwsim: report A-MPDU tx status
 
 hwsim sends every frame on its own, also those mac80211 hands it for an
 A-MPDU once a Block Ack session is up (IEEE80211_TX_CTL_AMPDU). Their tx
@@ -14,6 +14,15 @@ Report such a frame as a one-frame A-MPDU, as drivers that send MPDUs
 singly do (mt76): IEEE80211_TX_STAT_AMPDU, ampdu_len 1 and ampdu_ack_len
 1 if acked. Both the in-kernel medium and the wmediumd path need it.
 
+A frame that failed got no Block Ack, so also report it with
+IEEE80211_TX_STAT_AMPDU_NO_BACK, as iwlwifi reports a single frame that
+fails in an aggregation queue. mac80211 then sends a BAR, and keeps it
+pending until the next acknowledged frame if it fails, so the receiver
+moves its window past the failed frame. Without it the receiver's
+reorder buffer waits for the failed frame until its timeout, HZ / 10:
+in a simulation of two nodes through wmediumd on a lossy link, nearly
+every datagram that got through arrived about 106 ms late.
+
 Measured with two radios in an SAE mesh (HT40, 2412 MHz) through
 wmediumd at 40 dB SNR, iperf3 TCP for 15 s: without the patch rate
 control stays at HT MCS 0 (0.98 Mbit/s); with it, it reaches HT40 MCS 7
@@ -21,14 +30,14 @@ control stays at HT MCS 0 (0.98 Mbit/s); with it, it reaches HT40 MCS 7
 
 Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
 ---
- .../net/wireless/virtual/mac80211_hwsim_main.c | 18 ++++++++++++++++++
- 1 file changed, 18 insertions(+)
+ .../wireless/virtual/mac80211_hwsim_main.c    | 22 +++++++++++++++++++
+ 1 file changed, 22 insertions(+)
 
 diff --git a/drivers/net/wireless/virtual/mac80211_hwsim_main.c b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
-index ea56b87..148e282 100644
+index ea56b87..74e2278 100644
 --- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
 +++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
-@@ -2101,6 +2101,22 @@ static int mac80211_hwsim_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+@@ -2101,6 +2101,26 @@ static int mac80211_hwsim_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
  	return 0;
  }
  
@@ -36,7 +45,9 @@ index ea56b87..148e282 100644
 + * hwsim sends every frame on its own, also those mac80211 hands it for an
 + * A-MPDU. Report such a frame as a one-frame A-MPDU, as drivers that send
 + * MPDUs singly do: rate control drops the status of a frame flagged
-+ * IEEE80211_TX_CTL_AMPDU unless IEEE80211_TX_STAT_AMPDU is set.
++ * IEEE80211_TX_CTL_AMPDU unless IEEE80211_TX_STAT_AMPDU is set. One that
++ * failed got no Block Ack, so mac80211 sends a BAR and the receiver stops
++ * waiting for it.
 + */
 +static void hwsim_tx_status_ampdu(struct ieee80211_tx_info *txi)
 +{
@@ -46,12 +57,14 @@ index ea56b87..148e282 100644
 +	txi->flags |= IEEE80211_TX_STAT_AMPDU;
 +	txi->status.ampdu_len = 1;
 +	txi->status.ampdu_ack_len = !!(txi->flags & IEEE80211_TX_STAT_ACK);
++	if (!(txi->flags & IEEE80211_TX_STAT_ACK))
++		txi->flags |= IEEE80211_TX_STAT_AMPDU_NO_BACK;
 +}
 +
  static void mac80211_hwsim_tx(struct ieee80211_hw *hw,
  			      struct ieee80211_tx_control *control,
  			      struct sk_buff *skb)
-@@ -2286,6 +2302,7 @@ static void mac80211_hwsim_tx(struct ieee80211_hw *hw,
+@@ -2286,6 +2306,7 @@ static void mac80211_hwsim_tx(struct ieee80211_hw *hw,
  
  	if (!(txi->flags & IEEE80211_TX_CTL_NO_ACK) && ack)
  		txi->flags |= IEEE80211_TX_STAT_ACK;
@@ -59,7 +72,7 @@ index ea56b87..148e282 100644
  
  	if (tx_link_id >= 0) {
  		txi->status.link_valid = 1;
-@@ -6475,6 +6492,7 @@ static int hwsim_tx_info_frame_received_nl(struct sk_buff *skb_2,
+@@ -6475,6 +6496,7 @@ static int hwsim_tx_info_frame_received_nl(struct sk_buff *skb_2,
  						   hdr->addr2);
  		txi->flags |= IEEE80211_TX_STAT_ACK;
  	}
@@ -67,3 +80,6 @@ index ea56b87..148e282 100644
  
  	if (hwsim_flags & HWSIM_TX_CTL_NO_ACK)
  		txi->flags |= IEEE80211_TX_STAT_NOACK_TRANSMITTED;
+-- 
+2.56.1
+

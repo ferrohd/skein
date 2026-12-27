@@ -205,6 +205,15 @@ Consequences of the shared simhost kernel:
     and eight VHT streams, and minstrel_ht uses up to four:
     - `mesh24`: HT40 MCS 15 (300 Mb/s) at 40 dB, MCS 9 (60 Mb/s) at 14 dB;
     - `mesh5`: VHT40 MCS 9 on four streams (800 Mb/s) at 40 dB, MCS 7 (600 Mb/s) at 35 dB.
+- **A lost frame of a Block Ack session** (#457, ADR-164): hwsim reports a failed frame without a Block Ack, as
+  iwlwifi reports a single frame, so mac80211 sends a BAR, and the receiver's reorder buffer no longer holds the frames
+  after it until its timeout, `HZ / 10`. In the experiment `medium-backlog` (§4), the first datagrams after a restore
+  waited 19–20 ms instead of 108–109 ms, and on a lossy link 0 and 1 of 24 that got through waited 90 ms or more (two
+  runs), where 16 of 17 did.
+  - **Its cost:** a BAR per frame given up, with its own 11 tries when the peer is gone: 2.7–2.9 % of `mesh24`'s
+    airtime during the experiment's 10-s cut, at most 3.7 % in a second.
+  - **Not yet:** mac80211 releases only the frames before a BAR's start sequence number, so the frame at it waits for
+    the next frame on its TID: one probe interval, 20 ms, after a restore. mt76 releases from it too (#610).
 - **What wmediumd still simplifies** (ADR-087, ADR-089):
   - **No MIMO gain:** each doubling of streams costs 3 dB, whatever the receiver's antennas.
   - **No aggregation:** each MPDU is a PPDU of its own, with its own preamble; hwsim reports it as a one-frame A-MPDU.
@@ -301,6 +310,9 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
   the receiving radio does with the frame.
   - **A sim gap:** a frame that hwsim refused to deliver (to a radio that is idle, not started or on another channel)
     is still acknowledged (#389).
+  - **Fixed:** hwsim refused every frame from wmediumd shorter than a 24-byte header, so no BAR (20 bytes) ever
+    reached its receiver, while its sender saw it acknowledged. Since #457 hwsim takes frames from 16 bytes, mac80211's
+    own minimum (Skein's hwsim patch 0003, ADR-164).
   - **Not a gap:** a rebooted node. On hardware its card ACKs too, with its unchanged MAC (04 §9), so a neighbour's
     stale peering after a reboot is real, not a simulator artefact (04 §13, #367). The stale `mesh5` router it can
     leave comes from batman's restarted sequence numbers, not from ACKs (04 §6.1).
@@ -325,18 +337,20 @@ What the pinned fork does (shown by the VM test `wmediumd`, §4):
   with a hardware queue does: at most `tx_depth` frames of an access category (4, a module parameter) wait for
   their tx status from wmediumd, and each tx status takes the next. AQL and airtime fairness are on, with each unicast
   data frame's airtime from its tx status' rates. A frame is queued as it is sent, under the lock its tx status takes,
-  so hwsim takes every tx status.
+  so hwsim takes every tx status. A frame of a station's management TXQ, such as a BAR, takes the TXQ's access
+  category, VO, so AQL refunds the airtime it charged (ADR-164).
   - **So mac80211's queues act:** FQ-CoDel drops what a cut queues, and a dead station's frames, whose retries cost it
     airtime, get fewer turns. hwsim frees no frame waiting for its tx status.
   - **Before:** hwsim handed every frame to wmediumd at once, and freed 100 once 200 waited, which wmediumd still sent.
     In the experiment `medium-backlog` (§4), a sender's frames to a live station waited up to 4.6 s behind those to a
     dead one, and the datagrams of a cut arrived 1–5 s after it.
+  - **Before #457:** a management TXQ's frame kept its TID's access category, which AQL refunded, so its airtime
+    stayed charged to VO until mac80211 closed VO for the radio, and with it every management frame: with a BAR per
+    frame given up, a node that came back after a cut never finished mesh peering.
   - **Not yet:**
     - a sender's frames to a live station wait for one of the `tx_depth` slots when frames to a dead one hold them
       all: up to 44 ms in the experiment's run c, 201 ms before wmediumd queued per destination (ADR-159). MT7916's
       AQL bounds each station instead (#560).
-    - hwsim reports a failed frame of a Block Ack session without `IEEE80211_TX_STAT_AMPDU_NO_BACK`, so mac80211 sends
-      no BAR, and the receiver's reorder buffer holds the first frames after a cut until its timeout, 100 ms (#457).
 - **Path-loss SNRs at load** (S2.19, #209): the models take the free-space loss at the sender's frequency, which the
   fork learns from the station's first frame. Before S2.19 they read it uninitialised. Now every station starts at
   2412 MHz, 5 GHz ones included, until a position update after its first frame.
@@ -749,12 +763,18 @@ CI evaluates them, so they keep building, and a developer runs one by its driver
 three in line goes off and comes back, a cycle at a time (a reboot, a crash, a reboot whose CLOSE one neighbour
 misses, stalls of its supplicants, SAE's retransmission at once), with the static mesh's debug log; each cycle's
 outcome is recorded: whether both neighbours peer with its new instance again on each band. It becomes a test with
-#278's fix. `medium-backlog` (#408): three runs cut a link from 75 s to 85 s under a probe of 50 datagrams a second
-(`sim-traffic`'s nodes 1 and 4 on both bands; the same on `mesh24` alone; three nodes in mutual range on `mesh24`
-alone, the cut on one link, probes on it and on untouched links from the same sender and from another); each keeps the run's directory, hwsim's counters of each radio
-before the cut and at the end, wmediumd's and skein-sim's journals, and a summary worked out from them: each probe's
-delays by the second it was sent, the senders' routes, their frames and tries on the medium each second, wmediumd's tx
-status reports hwsim refused, and `d_tx_dropped`.
+#278's fix. `medium-backlog` (#408, #457): four runs cut or degrade a link from 75 s to 85 s under a probe of 50
+datagrams a second: `sim-traffic`'s nodes 1 and 4 on both bands; the same on `mesh24` alone; three nodes in mutual
+range on `mesh24` alone, the cut on one link, probes on it and on untouched links from the same sender and from
+another; and b's nodes with the link degraded by 22 dB, to where most frames are given up while some get through. Each
+keeps the run's directory, hwsim's counters of each radio before the cut and at the end, wmediumd's and skein-sim's
+journals, and a summary worked out from them:
+- each probe's delays by the second it was sent, and those of the datagrams sent from 75 s to 85 s, with how many
+  waited as long as the receiver's reorder buffer holds the frames after a lost one;
+- the senders' routes, their frames and tries on the medium each second, their frames of the category `other` (BARs
+  among them), and the frames they gave up;
+- wmediumd's tx status reports hwsim refused, `d_tx_dropped`, and each radio's airtime AQL holds pending for VO and
+  BE.
 
 ## 5. x86 RF bench (WPR)
 

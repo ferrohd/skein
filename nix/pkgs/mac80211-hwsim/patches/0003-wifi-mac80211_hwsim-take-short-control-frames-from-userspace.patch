@@ -1,0 +1,43 @@
+From c09c440c705995cf5b596d24707cc4e24a8b469c Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Sat, 26 Dec 2026 21:18:53 +0100
+Subject: [PATCH 3/3] wifi: mac80211_hwsim: take short control frames from
+ userspace
+
+hwsim drops a frame from userspace (HWSIM_CMD_FRAME) shorter than a
+three-address header, 24 bytes. A BlockAckReq (20 bytes) or a PS-Poll
+(16) sent through a userspace medium such as wmediumd therefore never
+reaches the receiver, while the medium tells the sender it was
+acknowledged. A Block Ack recipient then never moves its window on a
+BAR, and holds the frames after a lost one until its reorder timeout.
+
+Take frames from 16 bytes: frame control, duration and the two addresses
+mac80211_hwsim_rx() reads. mac80211 checks each frame's length for its
+type (should_drop_frame(), __ieee80211_rx_handle_packet()), as it does
+for frames from hwsim's own medium, which has no such check.
+
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ drivers/net/wireless/virtual/mac80211_hwsim_main.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/virtual/mac80211_hwsim_main.c b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+index 086c01c..94d800b 100644
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -6666,7 +6666,11 @@ static int hwsim_cloned_frame_received_nl(struct sk_buff *skb_2,
+ 	frame_data_len = nla_len(info->attrs[HWSIM_ATTR_FRAME]);
+ 	frame_data = (void *)nla_data(info->attrs[HWSIM_ATTR_FRAME]);
+ 
+-	if (frame_data_len < sizeof(struct ieee80211_hdr_3addr) ||
++	/*
++	 * Up to the addresses mac80211_hwsim_rx() reads: a BAR or a PS-Poll
++	 * has no third one. mac80211 checks each frame's length for its type.
++	 */
++	if (frame_data_len < offsetof(struct ieee80211_hdr, addr3) ||
+ 	    frame_data_len > IEEE80211_MAX_DATA_LEN)
+ 		goto out;
+ 
+-- 
+2.56.1
+

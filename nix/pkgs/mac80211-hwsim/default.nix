@@ -31,6 +31,7 @@ stdenv.mkDerivation {
   patches = [
     ./patches/0001-wifi-mac80211_hwsim-report-A-MPDU-tx-status.patch
     ./patches/0002-wifi-mac80211_hwsim-take-frames-through-the-TXQ-scheduler.patch
+    ./patches/0003-wifi-mac80211_hwsim-take-short-control-frames-from-userspace.patch
   ];
   patchFlags = [
     "-p1"
