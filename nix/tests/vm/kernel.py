@@ -5,7 +5,8 @@ nix/pkgs/linux-skein/fragments, and each area works. Its cfg80211 is Skein's (AD
 checks run on it.
 
 params: check_py (nix/pkgs/linux-skein/check.py), requirements (the fragments, as check.py reads them), kernel_release
-and series (of the linux-skein the VM must boot).
+and series (of the linux-skein the VM must boot), guest_files (guest_files.py, which reads a file or a long output
+whole).
 """
 
 import runpy
@@ -13,6 +14,7 @@ from datetime import timedelta
 
 # The checker of checks.kernel-config (its functions; its main does not run).
 kernel_check = runpy.run_path(params["check_py"])
+guest_files = runpy.run_path(params["guest_files"])
 
 machine.wait_for_unit("multi-user.target")
 # Each wait below takes well under a second on a working kernel; a broken one fails in 30 s.
@@ -21,7 +23,8 @@ with subtest("the VM boots linux-skein and its configuration meets the requireme
     release = machine.succeed("uname -r").strip()
     assert release == params["kernel_release"], f"booted {release}"
     assert kernel_check["in_series"](release, params["series"]), release
-    running = kernel_check["parse_config"](machine.succeed("zcat /proc/config.gz"))
+    # Read whole (guest_files.py): an option the console dropped would read as unset and meet an "n" requirement.
+    running = kernel_check["parse_config"](guest_files["output"](machine, "zcat /proc/config.gz").decode())
     failures = kernel_check["check"](params["requirements"], running)
     assert not failures, failures
 

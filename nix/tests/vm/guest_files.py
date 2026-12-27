@@ -1,10 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A guest's files and long command outputs, read whole through the test driver's shared directory (#608).
+"""A guest's files and long command outputs, read whole through the test driver's shared directory (#608, ADR-166).
 
-The VM tests load it with runpy from params["guest_files"], as they load node_state.py. `succeed`'s output can come
-back shortened with exit status 0: the driver runs each command as `bash -c CMD | (base64 -w 0; echo)` on the guest's
-backdoor shell, a QEMU virtconsole (/dev/hvc0), and reads until a chunk ends in a newline. QEMU drops console data
+The VM tests load it with runpy from params["guest_files"], as they load node_state.py, for a guest file that can grow
+(a CSV, a log, a capture, a configuration listing the nodes) or a long command output; a value of one line stays on
+`succeed`. They use it until the flake's nixpkgs has a test driver that cannot lose console output (ADR-166, #617).
+
+`succeed`'s output can come back shortened with exit status 0: the driver runs each command as
+`bash -c CMD | (base64 -w 0; echo)` on the guest's backdoor shell, a QEMU virtconsole (/dev/hvc0), and reads until a
+chunk ends in a newline. QEMU drops console data
 instead of holding it back when the driver's socket is full (hw/char/virtio-console.c, flush_buf) and hands the buffer
 back to the guest as consumed (hw/char/virtio-serial-bus.c, do_flush_queued_data); the guest's tty writes in pieces of
 2048 bytes (drivers/tty/tty_io.c). Whole pieces of the base64 vanish and the rest still decodes. What the socket's

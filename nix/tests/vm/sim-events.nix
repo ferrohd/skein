@@ -121,5 +121,6 @@ pkgs.testers.runNixOSTest {
   testScript = import ./script.nix ./sim-events.py {
     scenario = "${scenario}";
     nodeConfig = "${nodeSystem}/etc/skein";
+    guest_files = "${./guest_files.py}";
   };
 }

@@ -17,12 +17,16 @@ namespace (ADR-160). So a socket released in B's namespace with the port IDs of 
 it was, where stock cfg80211 takes A's mesh24 out of its mesh.
 
 params: version (the pinned wpa_supplicant release); the configurations mesh5, mesh24, obss_mesh and the access points
-neighbour_ap, obss_ap (store paths, written by wpa-supplicant.nix); netlink_release (netlink_release.py).
+neighbour_ap, obss_ap (store paths, written by wpa-supplicant.nix); netlink_release (netlink_release.py); guest_files
+(guest_files.py, which reads a file or a long output whole).
 """
 
 import re
+import runpy
 from datetime import timedelta
 from typing import NamedTuple
+
+guest_files = runpy.run_path(params["guest_files"])
 
 # wpa_supplicant's key ID of a mesh IGTK (`mesh_rsn.c`).
 IGTK_INDEX = 4
@@ -116,7 +120,7 @@ def genl_ports(iface):
 def dfs_state(ns, phy, mhz):
     """The DFS state of the channel at `mhz` on a wiphy, as `iw phy … channels` gives it: usable, available, …"""
     prefix = f"ip netns exec {ns} " if ns else ""
-    channels = machine.succeed(f"{prefix}iw phy {phy} channels")
+    channels = guest_files["output"](machine, f"{prefix}iw phy {phy} channels").decode()
     block = channels.split(f"* {mhz} MHz", 1)[1].split("* ", 1)[0]
     state = re.search(r"DFS state: (\w+)", block)
     assert state, block
@@ -208,7 +212,8 @@ with subtest("PMF on both meshes: no key refused, each node's own IGTK and its p
         (None, "wlan0", "b", "wlan1"),
         ("b", "wlan1", None, "wlan0"),
     ):
-        wpa_log = machine.succeed(f"cat /tmp/{iface}.log")
+        # Read whole (guest_files.py): a piece the console dropped could hide a refused key.
+        wpa_log = guest_files["text"](machine, f"/tmp/{iface}.log")
         refused = [line for line in wpa_log.splitlines() if any(error in line for error in KEY_REFUSED)]
         held = keys(ns, iface)
         assert not refused, f"{iface}: keys refused:\n" + "\n".join(refused) + f"\nmac80211's keys: {held}"

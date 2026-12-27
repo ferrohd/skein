@@ -111,5 +111,6 @@ pkgs.testers.runNixOSTest {
 
   testScript = import ./script.nix ./sim-routes.py {
     scenario = "${pkgs.writeText "sim-routes.toml" (scenarioText (holding + failing))}";
+    guest_files = "${./guest_files.py}";
   };
 }

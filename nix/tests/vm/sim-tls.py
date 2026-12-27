@@ -13,16 +13,18 @@ and 7, which are no peers, across node 4, both ways, and writes a row per sessio
   every tcp-tls-2 session reuses one, and each is still told apart;
 - batman-adv fragments nothing on any node, and node 4 forwards the sessions.
 
-params: scenario (the run, held until the test stops it).
+params: scenario (the run, held until the test stops it), guest_files (guest_files.py, which reads a file or a long
+output whole).
 """
 
-import base64
-import csv
 import re
+import runpy
 import shlex
 import struct
 from datetime import timedelta
 from typing import NamedTuple
+
+guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-tls"
@@ -58,7 +60,8 @@ def logged(pattern: str) -> None:
 
 
 def rows(path: str) -> list[dict[str, str]]:
-    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+    """guest_files.py's: the CSV file's rows, read whole."""
+    return guest_files["rows"](machine, path)
 
 
 def capture(name: str, netns: str, interface: str, expression: str) -> str:
@@ -91,7 +94,7 @@ def dotted(address: bytes) -> str:
 def batman_frames(pcap: str) -> tuple[list[Packet], int]:
     """The IPv4 packets inside the batman-adv unicast packets of a mesh interface's pcap file on the machine, and
     how many batman-adv fragments it held."""
-    data = base64.b64decode(machine.succeed(f"base64 -w0 {pcap}"))
+    data = guest_files["file"](machine, pcap)
     magic, *_, link = struct.unpack("<IHHiIII", data[:24])
     assert magic == 0xA1B2C3D4 and link == 1, (hex(magic), link)
     found, fragments, at = [], 0, 24

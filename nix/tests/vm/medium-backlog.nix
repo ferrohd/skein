@@ -162,5 +162,8 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [ pkgs.ethtool ];
   };
 
-  testScript = import ./script.nix ./medium-backlog.py { inherit runs; };
+  testScript = import ./script.nix ./medium-backlog.py {
+    inherit runs;
+    guest_files = "${./guest_files.py}";
+  };
 }

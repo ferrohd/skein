@@ -22,15 +22,18 @@ channel after the radar. Stopped, the run judges its asserts (ADR-134), each val
 files: the radar's Channel Move Time, the pair before it, mesh5 on its channel, one peer each; the one built to fail,
 node 4 back on 5660 MHz after the radar, makes skein-sim exit 1.
 
-params: scenario (the run, held until the test stops it), nodeConfig (the node system's /etc/skein, for check).
+params: scenario (the run, held until the test stops it), nodeConfig (the node system's /etc/skein, for check),
+guest_files (guest_files.py, which reads a file or a long output whole).
 """
 
-import csv
 import math
 import re
+import runpy
 import shlex
 from collections.abc import Callable
 from datetime import timedelta
+
+guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-events"
@@ -138,7 +141,8 @@ def signals(expected: dict[tuple[int, int], int]) -> Callable[[], bool]:
 
 
 def rows(path: str) -> list[dict[str, str]]:
-    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+    """guest_files.py's: the CSV file's rows, read whole."""
+    return guest_files["rows"](machine, path)
 
 
 def carrier(node: int) -> str:
@@ -203,7 +207,8 @@ with subtest("radar at 105 s: node 4 detects radar on mesh5's channel, 132 (5660
     # channel switch over the air, as a mesh peer.
     machine.sleep(5)
     assert "DFS-RADAR-DETECTED" not in maybe_inside(1, mesh5), state()
-    channels = machine.succeed("ip netns exec skein-1 iw phy skein-1-mesh5 channels")
+    # Read whole (guest_files.py): with a piece dropped, 5660 MHz's line could run into another channel's DFS state.
+    channels = guest_files["output"](machine, "ip netns exec skein-1 iw phy skein-1-mesh5 channels").decode()
     assert re.search(r"\* 5660 MHz [^*]*DFS state: available", channels), channels
     machine.log(state())
 
@@ -226,7 +231,9 @@ with subtest("events.csv: a row per event as played, and one for the jammer's en
         ("90.000000", "link_restore", "1", "4", "", "4", ""),
         ("105.000000", "radar", "4", "", "mesh5", "", ""),
     ], played
-    assert all(int(r["late_ms"]) < 1000 for r in rows(f"{run}/events.csv")), machine.succeed(f"cat {run}/events.csv")
+    assert all(int(r["late_ms"]) < 1000 for r in rows(f"{run}/events.csv")), guest_files["text"](
+        machine, f"{run}/events.csv"
+    )
 
 with subtest("the metrics: each mesh24 station's signal is the budget's through the degradation and the jammer"):
     station_rows = rows(f"{run}/metrics/stations.csv")

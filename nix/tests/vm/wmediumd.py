@@ -17,14 +17,17 @@ on 1+5 and mesh5 on the DFS pair 100+104.
 params: version (the pinned wmediumd), stations (a, b, c, d24, e24, d5, e5: their interface MACs), configs (snr,
 snr-bands, errprob, path_loss: wmediumd configuration files), meshes (mesh24, mesh5: wpa_supplicant configuration files), wserver
 (the client script, wserver.py), frames (the frame records' receiver, frames.py), kernel_release (of the kernel the machine
-boots).
+boots), guest_files (guest_files.py, which reads a file or a long output whole).
 """
 
 import json
 import math
 import re
+import runpy
 from datetime import timedelta
 from typing import NamedTuple
+
+guest_files = runpy.run_path(params["guest_files"])
 
 STATIONS = params["stations"]
 A, B, C = STATIONS["a"], STATIONS["b"], STATIONS["c"]
@@ -36,7 +39,8 @@ SOCKET = "/var/run/wmediumd.sock"
 FRAMES = "/run/wmediumd-frames.sock"
 # What mac80211_hwsim logs when wmediumd's registration ends and every radio hears every other.
 FALLBACK = "switching to perfect channel medium"
-# A's station entry for B in mac80211's debugfs.
+# A's station entry for B in mac80211's debugfs. A glob, as best_rate's path: their files are read with `cat`, which
+# the shell expands, not with guest_files.py's `text`, which quotes the path.
 STATION_B = f"/sys/kernel/debug/ieee80211/phy*/netdev:wlan0/stations/{B}"
 # Status reports rate control must take during a 10-s iperf3 run. A frozen rate control takes none
 # once the Block Ack session is up (a few dozen in all); a working one, one per frame (thousands).
@@ -144,7 +148,7 @@ def data_received(ns: str | None, iface: str) -> int:
 
 def rate_control_reports() -> int:
     """The tx status reports minstrel_ht has taken for A's link to B: its total packet count."""
-    stats = machine.succeed(f"cat {STATION_B}/rc_stats")
+    stats = guest_files["output"](machine, f"cat {STATION_B}/rc_stats").decode()
     found = re.search(r"Total packet count::\s+ideal (\d+)\s+lookaround (\d+)", stats)
     assert found, stats
     return int(found[1]) + int(found[2])
@@ -171,7 +175,9 @@ def rate_control_learns(seconds: int) -> None:
 
 def best_rate(iface: str, peer: str) -> Rate:
     """minstrel_ht's best-throughput rate from iface to peer (max_tp_rate[0], flag A in rc_stats_csv)."""
-    stats = machine.succeed(f"cat /sys/kernel/debug/ieee80211/phy*/netdev:{iface}/stations/{peer}/rc_stats_csv")
+    stats = guest_files["output"](
+        machine, f"cat /sys/kernel/debug/ieee80211/phy*/netdev:{iface}/stations/{peer}/rc_stats_csv"
+    ).decode()
     for line in stats.splitlines():
         group, _guard, streams, flags, name = line.split(",")[:5]
         if "A" not in flags:
@@ -309,7 +315,7 @@ with subtest("A and B peer on channel 11 through wmediumd, from two network name
     link_up()
 
 with subtest("wmediumd reports each frame it queues to the socket of -f, with each rate it tried (ADR-112)"):
-    out = machine.succeed(f"python3 {params['frames']} {FRAMES} 300 10")
+    out = guest_files["output"](machine, f"python3 {params['frames']} {FRAMES} 300 10").decode()
     records = [json.loads(line) for line in out.splitlines()]
     # Records for the unit tests, which replay what wmediumd sends (crates/skein-sim/src/testbed/airtime).
     for record in records[:60]:

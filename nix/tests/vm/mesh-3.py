@@ -10,10 +10,9 @@ nodes stand 150 m apart in a line, and skein-sim sets every link from the link b
 node 4 on both bands but not node 7, so it reaches node 7 through node 4, and EUD 1 pings EUD 7.
 
 params: scenario (the run, held until the test stops it), nodes (the node IDs, in line), node_state (node_state.py, the
-dump of a wait that times out).
+dump of a wait that times out), guest_files (guest_files.py, which reads a file or a long output whole).
 """
 
-import csv
 import itertools
 import re
 import runpy
@@ -23,6 +22,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 
 node_state = runpy.run_path(params["node_state"])
+guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/mesh-3"
@@ -107,7 +107,8 @@ def wait_for(condition: Callable[[], bool], timeout: timedelta) -> None:
 
 
 def rows(path: str) -> list[dict[str, str]]:
-    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+    """guest_files.py's: the CSV file's rows, read whole."""
+    return guest_files["rows"](machine, path)
 
 
 def run_time(run: str) -> float:
