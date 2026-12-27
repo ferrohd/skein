@@ -201,8 +201,185 @@ fn probe() -> (Vec<u8>, Radio) {
     )
 }
 
+/// The recorded OGM2 node 4 sent its group on `mesh24`, under its group key.
+fn ogm() -> Vec<u8> {
+    let (_, _, ogm) = recorded::FRAMES
+        .iter()
+        .find(|(case, ..)| case.starts_with("an OGM2, mesh24"))
+        .expect("the OGM");
+    hex::decode(ogm).expect("hex")
+}
+
+/// Node 4's group key on `mesh24`, which opens its OGM.
+fn group_key() -> InstalledKey {
+    installed(1, None, "7c3c3b1a40fff43698fcfbb8711f80b8")
+}
+
+/// Node 4's pairwise key with node 1 on `mesh24`, which opens its probe.
+fn pairwise_key() -> InstalledKey {
+    installed(
+        0,
+        Some("02:73:00:01:00:24"),
+        "3a4963f5d12a45179f3562ea6144b45b",
+    )
+}
+
 fn after(now: Instant, by: Duration) -> Instant {
     now.checked_add(by).expect("a later time")
+}
+
+#[rstest]
+#[case::a_missing_key_no_read_has_missed(Ended::Keys, Closed::Missing, false, 10, Reread::NewKey)]
+#[case::a_missing_key_a_read_has_missed(Ended::Keys, Closed::Missing, true, 10, Reread::Missed)]
+#[case::a_missing_key_a_read_missed_99_ms_ago(
+    Ended::Keys,
+    Closed::Missing,
+    true,
+    99,
+    Reread::Missed
+)]
+#[case::a_missing_key_a_read_missed_100_ms_ago(
+    Ended::Keys,
+    Closed::Missing,
+    true,
+    100,
+    Reread::Due
+)]
+#[case::keys_that_do_not_open_it(Ended::Keys, Closed::Mismatch, false, 10, Reread::Mismatch)]
+#[case::keys_that_do_not_open_it_read_100_ms_ago(
+    Ended::Keys,
+    Closed::Mismatch,
+    false,
+    100,
+    Reread::Due
+)]
+#[case::a_missing_key_after_a_failed_read(
+    Ended::Failed,
+    Closed::Missing,
+    false,
+    10,
+    Reread::Failed
+)]
+#[case::keys_that_do_not_open_it_after_a_failed_read(
+    Ended::Failed,
+    Closed::Mismatch,
+    false,
+    10,
+    Reread::Failed
+)]
+#[case::a_read_that_failed_100_ms_ago(Ended::Failed, Closed::Missing, false, 100, Reread::Due)]
+#[tokio::test(start_paused = true)]
+async fn a_frame_its_radios_keys_left_closed_reads_them_again_by_why_and_how_long_ago(
+    #[case] ended: Ended,
+    #[case] why: Closed,
+    #[case] missed: bool,
+    #[case] millis: u64,
+    #[case] expected: Reread,
+) {
+    let slot = Slot {
+        peer: Some(node_id(1).mac(MacRole::Mesh24)),
+        id: KeyId::new(0).expect("an ID"),
+    };
+    let start = Instant::now();
+    let mut read = Read::new(start);
+    read.ended = ended;
+    if missed {
+        read.missed.insert(slot);
+    }
+    let reread = read.reread(slot, why, after(start, Duration::from_millis(millis)));
+    assert_eq!(reread, expected);
+    assert_eq!(
+        reread.reads(),
+        matches!(expected, Reread::NewKey | Reread::Due),
+        "{reread:?}"
+    );
+}
+
+/// #565: node 4's OGM had its keys read, then its pairwise key with node 1 came, and its first
+/// probe to node 1 within 100 ms counted undecrypted.
+#[tokio::test(start_paused = true)]
+async fn a_new_peerings_key_that_came_just_after_a_read_opens_its_first_frame() {
+    let (probe, radio) = probe();
+    let probe = DataFrame::parse(&probe).expect("the probe");
+    let ogm = ogm();
+    let ogm = DataFrame::parse(&ogm).expect("the OGM");
+    let fake = FakeKeys::default();
+    fake.set(radio, vec![group_key()]);
+    let mut ring = KeyRing::new(fake.clone());
+    let start = Instant::now();
+    ring.open(&ogm, start).await.expect("the group key");
+    fake.set(radio, vec![group_key(), pairwise_key()]);
+    let opened = ring
+        .open(&probe, after(start, Duration::from_millis(10)))
+        .await
+        .expect("read again at once");
+    assert_eq!(
+        payload::category(opened, probe.receiver),
+        Category::ElpProbe
+    );
+    assert_eq!(fake.reads(), [radio, radio]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_still_missing_after_the_read_it_asked_for_waits_100_ms() {
+    let (probe, radio) = probe();
+    let probe = DataFrame::parse(&probe).expect("the probe");
+    let ogm = ogm();
+    let ogm = DataFrame::parse(&ogm).expect("the OGM");
+    let fake = FakeKeys::default();
+    fake.set(radio, vec![group_key()]);
+    let mut ring = KeyRing::new(fake.clone());
+    let start = Instant::now();
+    ring.open(&ogm, start).await.expect("the group key");
+    let asked_at = after(start, Duration::from_millis(10));
+    let failed = ring
+        .open(&probe, asked_at)
+        .await
+        .expect_err("not there yet");
+    assert_eq!(failed.kind(), "key-missing");
+    assert_eq!(fake.reads(), [radio, radio]);
+    // The key comes now, but its slot was missed: no read before 100 ms.
+    fake.set(radio, vec![group_key(), pairwise_key()]);
+    let failed = ring
+        .open(&probe, after(asked_at, Duration::from_millis(99)))
+        .await
+        .expect_err("not read again");
+    assert_eq!(failed.kind(), "key-missing");
+    assert_eq!(fake.reads(), [radio, radio]);
+    ring.open(&probe, after(asked_at, REREAD_AFTER))
+        .await
+        .expect("read again");
+    assert_eq!(fake.reads(), [radio, radio, radio]);
+}
+
+/// A peering made again: its key, found once, then missing from a read, is read again at once.
+#[tokio::test(start_paused = true)]
+async fn a_key_a_read_found_is_read_again_at_once_when_it_is_missing_again() {
+    let (probe, radio) = probe();
+    let mut to_node_7 = probe.clone();
+    to_node_7[4..10].copy_from_slice(&node_id(7).mac(MacRole::Mesh24).octets());
+    let to_node_7 = DataFrame::parse(&to_node_7).expect("a frame to node 7");
+    let probe = DataFrame::parse(&probe).expect("the probe");
+    let fake = FakeKeys::default();
+    fake.set(radio, vec![group_key(), pairwise_key()]);
+    let mut ring = KeyRing::new(fake.clone());
+    let start = Instant::now();
+    ring.open(&probe, start).await.expect("the pairwise key");
+    // The peering with node 1 is gone; a frame to node 7, whose key no read has missed, reads
+    // the keys without it.
+    fake.set(radio, vec![group_key()]);
+    let failed = ring
+        .open(&to_node_7, after(start, Duration::from_millis(10)))
+        .await
+        .expect_err("no key for node 7");
+    assert_eq!(failed.kind(), "key-missing");
+    assert_eq!(fake.reads(), [radio, radio]);
+    // Made again: the key a read found before is read again at once.
+    fake.set(radio, vec![group_key(), pairwise_key()]);
+    ring.open(&probe, after(start, Duration::from_millis(20)))
+        .await
+        .expect("read again at once");
+    assert_eq!(fake.reads(), [radio, radio, radio]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -311,11 +488,7 @@ async fn a_frame_without_its_key_or_its_radio_or_whose_keys_cannot_be_read_stays
 
     // A later read that fails waits as long: node 4's OGM needs its group key, which the ring has
     // not read.
-    let (_, _, ogm) = recorded::FRAMES
-        .iter()
-        .find(|(case, ..)| case.starts_with("an OGM2, mesh24"))
-        .expect("the OGM");
-    let ogm = hex::decode(ogm).expect("hex");
+    let ogm = ogm();
     let ogm = DataFrame::parse(&ogm).expect("the OGM");
     fake.fail(radio);
     let failed_at = after(start, REREAD_AFTER.saturating_mul(3));
