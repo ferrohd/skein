@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# VM test `sim-multicast` (S2.10b; 08 §2.4, ADR-121): skein-sim runs a scenario's multicast flows,
-# SA and chat between the EUDs of three nodes in a line and PTT between the nodes, and writes what
-# each measured into the run's directory; captures show what went on the wire. Script:
-# sim-multicast.py.
+# VM test `sim-multicast` (S2.10b, S2.27; 08 §2.4, ADR-121, ADR-140): skein-sim runs a scenario's
+# multicast flows, SA and chat between the EUDs of three nodes in a line and PTT between the nodes,
+# and broadcasts between the EUDs, and writes what each measured into the run's directory; captures
+# show what went on the wire, the airtime what went on the air. Script: sim-multicast.py.
 {
   pkgs,
   skeinSim,
@@ -22,7 +22,10 @@ let
   # −80 and −82, 04 §4.1), so what goes between 1 and 7 crosses node 4. Node 7's EUD never sends
   # IGMP (08 §2.1, T22). The flows start at 40 s, once the EUDs reach each other: bridge loop
   # avoidance holds back broadcasts for about 30 s after bat0 starts (#164). Their periods are
-  # short, for a short test.
+  # short, for a short test. The broadcasts (ADR-140), appended so the other flows keep their names
+  # and draws, run from 70 s to 85 s: both bands are up (mesh5's links come up at 65–66 s, after
+  # its 60-s CAC; runs of 2026-12-27) and the receivers' IGMP reports, which batman-adv floods when
+  # the windows open at 40 s, are over, so the window's floods are the broadcasts'.
   scenario = pkgs.writeText "sim-multicast.toml" ''
     name = "sim-multicast"
     duration_s = 3600
@@ -61,6 +64,22 @@ let
     every_s = 5
     start_s = 40
     duration_s = 40
+
+    [[traffic]]
+    kind = "broadcast"
+    from = [1, 4, 7]
+    every_s = 1
+    size_b = 64
+    start_s = 70
+    duration_s = 15
+
+    # Judged when the test stops the run (ADR-127 item 6): every EUD gets every other EUD's
+    # broadcasts (ADR-140 item 6).
+    [[assert]]
+    name = "broadcast-delivered"
+    metric = "delivered"
+    flow = "broadcast-4"
+    thresholds = ["rate == 1"]
   '';
 in
 pkgs.testers.runNixOSTest {

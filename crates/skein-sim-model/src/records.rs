@@ -75,7 +75,7 @@ impl DatagramEvent {
     }
 
     /// The node in the `receiver` column: the one it is for or the one that got it, or none for a
-    /// datagram sent to a group.
+    /// datagram sent to a group or to the subnet's broadcast address.
     #[must_use]
     pub const fn receiver(self) -> Option<NodeId> {
         match self {
@@ -95,7 +95,8 @@ impl DatagramEvent {
 pub enum Destination {
     /// A node's EUD.
     Node(NodeId),
-    /// A multicast group: every receiver of the flow (ADR-121).
+    /// Every receiver of the flow: a multicast group's (ADR-121), or every other EUD for a
+    /// datagram to the subnet's broadcast address (ADR-140).
     Group,
 }
 

@@ -167,6 +167,29 @@ fn a_prefix_of_any_length_knows_its_network_and_length() {
     assert_eq!(MESH_SUBNET.prefix_length(), 16);
 }
 
+#[rstest]
+#[case::the_mesh_subnet([10, 73, 0, 0], 16, Some([10, 73, 255, 255]))]
+#[case::everything([0, 0, 0, 0], 0, Some([255, 255, 255, 255]))]
+#[case::a_nodes_24([10, 73, 7, 0], 24, Some([10, 73, 7, 255]))]
+#[case::a_30_the_longest_with_one([10, 73, 7, 4], 30, Some([10, 73, 7, 7]))]
+#[case::a_31_whose_two_addresses_are_hosts([10, 73, 7, 4], 31, None)]
+#[case::a_32_one_host([10, 73, 7, 4], 32, None)]
+fn a_broadcast_address_has_every_host_bit_set_and_a_31_or_a_32_has_none(
+    #[case] network: [u8; 4],
+    #[case] length: u8,
+    #[case] broadcast: Option<[u8; 4]>,
+) {
+    let prefix = Ipv4Prefix::new(Ipv4Addr::from(network), length);
+    assert_eq!(prefix.broadcast(), broadcast.map(Ipv4Addr::from));
+}
+
+#[test]
+fn the_mesh_broadcast_address_is_the_last_of_the_mesh_subnet() {
+    assert_eq!(MESH_BROADCAST, Ipv4Addr::new(10, 73, 255, 255));
+    assert!(MESH_SUBNET.contains(MESH_BROADCAST));
+    assert_ne!(MESH_BROADCAST, SERVICE_IP);
+}
+
 #[test]
 #[should_panic(expected = "host bits set")]
 fn a_prefix_with_host_bits_is_refused() {

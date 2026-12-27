@@ -302,6 +302,15 @@ impl Check<'_> {
             RawTraffic::Probe(p) => {
                 Traffic::Probe(self.directed(TrafficKind::Probe, p.from, p.to)?)
             }
+            RawTraffic::Broadcast(b) => Traffic::Broadcast(Reports {
+                from: self.set(
+                    TrafficKind::Broadcast,
+                    b.from,
+                    At::Eud(TrafficKind::Broadcast),
+                )?,
+                every: b.every_s,
+                size: b.size_b,
+            }),
         };
         Some(flow)
     }

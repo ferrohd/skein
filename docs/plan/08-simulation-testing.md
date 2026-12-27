@@ -502,8 +502,8 @@ How the parts fit (ADR-091, ADR-092):
       node;
     - a link is restored only after a cut or degradation;
     - jammers on one node and band never overlap.
-  - **Flows:** besides those shown, `cot` and `geochat` (`from = [nodes]`, `every_s`, `size_b`), `bulk` and `probe`
-    (`from`, `to`) and
+  - **Flows:** besides those shown, `cot`, `geochat` and `broadcast` (`from = [nodes]`, `every_s`, `size_b`), `bulk`
+    and `probe` (`from`, `to`) and
     `tcp_tls` (`from`, `to` = a node or `"internet"`, `every_s`, `size_b`). Flows at an EUD (all but `ptt` and `video_source`) need an
     `eud` on their nodes; `internet` and `tcp_tls` to `"internet"` need a gateway in every run (a `[[nodes]]` entry
     or a group of a fixed `count` with `gateway.uplink_enabled = true`, which must be a boolean); a subscription's
@@ -520,6 +520,9 @@ How the parts fit (ADR-091, ADR-092):
     at a phase in its period that the run's seed draws; every EUD of the run receives, an `igmp = false` one without
     joining. A `ptt` flow's talkers take turns in their order, one turn every `every_s` and a burst of `burst_s` in
     it, from their nodes as pttd sends (RTP and RTCP, 07 §7.1); every node receives.
+  - **Broadcasts** (ADR-140): each EUD of a `broadcast` flow sends as a `cot` one does, but to the mesh subnet's
+    broadcast address, 10.73.255.255 (04 §9), at its own socket's port; batman-adv floods it, and every other EUD of
+    the run receives, off a packet socket whatever its `igmp`.
   - **TLS sessions** (ADR-126): a `tcp_tls` flow starts a session every `every_s`, each an HTTPS-like transaction of
     RFC 9411 §7.8 (a full TLS 1.3 handshake, a request, a response of `size_b` bytes, at least 1), both required
     (ADR-126 cites RFC 9411's 1, 16 and 64 KB objects); each must end before the next is due. To the internet they
@@ -537,10 +540,10 @@ How the parts fit (ADR-091, ADR-092):
     The comparisons: `<`, `<=`, `>`, `>=`, `==`. A threshold without samples fails as `no-data`.
   - **Metrics,** each sample within the window:
     - datagram flows: `delivered` (whether each expected receiver got each datagram sent: a node, or every other EUD
-      of the run for `cot` and `geochat`, every other node for `ptt`), `delay_s` (one-way, RFC 7679), `pdv_s` (the
-      delay less the lowest of its sender and receiver, RFC 5481), `gap_s` (each silence between two arrivals of a
-      sender and receiver), `reroute_s` (after each event of a kind, the longest silence from the gap that spans it to
-      the next such event, infinite without recovery, RFC 6412; from when the event started);
+      of the run for `cot`, `geochat` and `broadcast`, every other node for `ptt`), `delay_s` (one-way, RFC 7679),
+      `pdv_s` (the delay less the lowest of its sender and receiver, RFC 5481), `gap_s` (each silence between two
+      arrivals of a sender and receiver), `reroute_s` (after each event of a kind, the longest silence from the gap
+      that spans it to the next such event, infinite without recovery, RFC 6412; from when the event started);
     - `throughput_mbps`: a datagram flow's megabits at each receiver each whole second, empty ones as 0, or a stream
       flow's seconds; `reroute_s` and `throughput_mbps` within the flow's own window too;
     - session flows: `completed` (rate), `handshake_s`, `ttfb_s`, `ttlb_s`, from each session's start;
@@ -623,10 +626,11 @@ On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`,
   in `[provenance.unknown]`; then the run's t = 0 (UTC) and how it ended: `elapsed`, `stopped` with its time
   (`stopped_s`, from t = 0), or the failure's kind.
 - **`flows/<name>.csv`:** what each flow measured, times in seconds from t = 0 to the microsecond.
-  - Datagram flows (`probe`, UDP `bulk`, `cot`, `geochat`, `ptt`): `t_s,event,sender,receiver,seq,bytes,sent_s`, a row
-    per datagram `sent` and per receiver that `received` it, so gaps, losses and one-way delays follow exactly (every
-    namespace shares one clock). `seq` counts a sender's datagrams in the flow; a datagram sent to a group names no
-    receiver (ADR-121).
+  - Datagram flows (`probe`, UDP `bulk`, `cot`, `geochat`, `ptt`, `broadcast`):
+    `t_s,event,sender,receiver,seq,bytes,sent_s`, a row per datagram `sent` and per receiver that `received` it, so
+    gaps, losses and one-way delays follow exactly (every namespace shares one clock). `seq` counts a sender's
+    datagrams in the flow; a datagram sent to a group or to the broadcast address names no receiver (ADR-121,
+    ADR-140).
   - Stream flows (TCP `bulk`): `t_s,event,sender,receiver,bytes,reason`: `connected`, each second's bytes `received`,
     `closed` with its reason.
   - Session flows (`tcp_tls`): `t_s,sender,receiver,session,outcome,started_s,connect_s,handshake_s,ttfb_s,ttlb_s,
@@ -743,7 +747,7 @@ test driver stops losing output (ADR-166, #617).
 | `sim-traffic` | skein-sim runs a 2-node scenario's flows between the EUDs, each at 10.73.N.100/16, and writes the run's directory: the scenario, its record and a file per measured flow; a probe sends 50 datagrams a second, each with a row, and a link cut shows as a gap of at least the cut in its arrivals; TCP bulk connects, carries bytes each second and closes with its window; UDP bulk sends its rate in its datagrams, most received while TCP fills the link the other way; nothing is lost before the medium: wmediumd's socket drops no message and hwsim hands it every frame (`d_tx_failed`, ADR-129); each EUD announces itself, its node's translation table holds it before the flows, and ARP drops nothing unresolved (ADR-132); the run's loss counters and each flow's losses by second are logged (#381), and hwsim frees no frame waiting for its tx status and refuses no tx status (ADR-139); a video flow is a placeholder until A3 (S2.10a, ADR-110); the run ends by itself and judges its asserts into its report, each value as the test works it out from the files (delivered, delay percentiles, the reroute after the cut, the longest gap, the longest delay of the datagrams sent from the restore on, which no backlog of the cut holds: ADR-136), one built to fail making skein-sim exit 1; `report.md` says each verdict of `asserts.csv` and what the run ran on, as simhost says it itself (NixOS, kernel, batman-adv; no revision in a VM test, no `fast_repair` before S5), with a well-formed SVG plot of each assert drawn as its samples ask (S2.13b, ADR-135); `skein-sim assess` judges the run again, as it did into the same report, and by another scenario's asserts (S2.13a, ADR-127) | T3 (probe gaps) |
 | `sim-routes` | skein-sim judges a run's routing asserts by its nodes' best routes and its events: three nodes in a triangle, 100 m apart, each with a table of both others within seconds; the cut of the strongest link, restored and cut again, makes every route over it switch through the third node; no next hops in a loop; the crash of that node while the link is cut leaves those routes nowhere to go, the assert built to fail, so skein-sim exits 1; each value as the test works it out from `originators.csv` and `events.csv` (S2.13c, ADR-133) | T1, T3, T12, T15 (the metrics) |
 | `sim-tls` | skein-sim runs TLS sessions both ways between the EUDs of nodes 1 and 7, which are no peers, across node 4: every session completes in its period at a segment size of 1448 B; on the air at node 4, inside batman-adv's unicast packets, every server's handshake flight and response cross in full 1500-B packets, and each ClientHello, with its X25519MLKEM768 share, in one of over 1400 B; no larger packet, no ICMP "fragmentation needed", no batman-adv fragment on any node; EUD 7 has four ports, so the sessions from it reuse them, each still told apart on the air by its SYN (#403); its asserts hold: every session completes, and no fragment is sent on the air (`frames` of `fragment`) (S2.10c, S2.13d, ADR-126, ADR-134) | T25 (two hops, no gateway) |
-| `sim-multicast` | skein-sim runs SA and chat between the EUDs of 3 nodes in a line, whose outer two are no peers, and PTT between the nodes: each EUD's reports at its own phase, nearly all received by every other EUD, the `igmp = false` one included, which sends no IGMP; PTT's talkers take turns, nearly every frame received by every other node; at the middle node, RTP and RTCP from the talkers' nodes marked CS6, payload type 111, one SSRC per talker, sequence numbers and 48-kHz timestamps that advance together, the marker only on a talkspurt's first packet, and reports naming the talker (S2.10b, ADR-121) | T22 (partly) |
+| `sim-multicast` | skein-sim runs SA and chat between the EUDs of 3 nodes in a line, whose outer two are no peers, and PTT between the nodes: each EUD's reports at its own phase, nearly all received by every other EUD, the `igmp = false` one included, which sends no IGMP; PTT's talkers take turns, nearly every frame received by every other node; at the middle node, RTP and RTCP from the talkers' nodes marked CS6, payload type 111, one SSRC per talker, sequence numbers and 48-kHz timestamps that advance together, the marker only on a talkspurt's first packet, and reports naming the talker (S2.10b, ADR-121); every EUD's broadcasts to 10.73.255.255, each received once by every other EUD, the outer two across the middle node, whatever their IGMP, a `delivered` assert of `rate == 1` held; on the air each a flood of 3 sends a band at its sender and at the middle node, which the outer nodes send again on one band (S2.27, ADR-140) | T22 (partly) |
 | `sim-airtime` | skein-sim accounts two nodes' frames from wmediumd's records into `airtime.csv` and `channel.csv`, each data frame decrypted with its transmitter's keys: idle, per node and band, beacons at least every 200 TU, ELP, its 262-byte probes and OGMs as the node's intervals give them, each beacon's and ELP's airtime at the multicast rate (24 Mb/s) worked out by hand; each broadcast ping flooded 3 times on each band by its originator alone; datagrams to the gossip's group and port as gossip, to a talkgroup in the multicast packet type (`multicast`), which batman-adv takes whenever it fits (#289), or as unicast copies (`multicast-copy`) when too long for it; a probe flow as data; each band's busy, control and flood time the sum of its rows' airtime, exact; nothing undecrypted or missed, no TXTIME other than wmediumd's; once both bands run, no copy of a frame that hwsim refuses, so none across bands (S2.12a, S2.12b, S2.13d; ADR-112, ADR-113, ADR-125, ADR-134) | T11 (partly) |
 | `dhcp-isolation` | DHCP never crosses `bat0`, also with a batman gw client | T4 |
 | `ptt-loop` | synthetic audio across 3 nodes through the GStreamer pipeline; floor control | T5 (logic) |

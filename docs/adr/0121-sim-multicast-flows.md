@@ -1,4 +1,4 @@
-# ADR-121 Multicast flows in the simulator: SA and chat at each EUD's phase, PTT's stand-in taking turns, receivers that never join
+# ADR-121 Multicast flows in the simulator: SA and chat at each EUD's phase, PTT's stand-in taking turns, receivers that never join **[Amended by ADR-140: items 1–5 and 7, `broadcast` to the mesh subnet's broadcast address]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-24

@@ -30,6 +30,7 @@ pub(crate) enum RawTraffic {
     Internet(FromOne),
     TcpTls(Session),
     Probe(Between),
+    Broadcast(RawReports),
 }
 
 /// The fields every `[[traffic]]` table may have: a flow's name and window.
@@ -53,6 +54,7 @@ impl RawTraffic {
             Self::Internet(_) => TrafficKind::Internet,
             Self::TcpTls(_) => TrafficKind::TcpTls,
             Self::Probe(_) => TrafficKind::Probe,
+            Self::Broadcast(_) => TrafficKind::Broadcast,
         }
     }
 
@@ -69,7 +71,7 @@ impl RawTraffic {
         }
         match self {
             Self::Ptt(t) => of!(t),
-            Self::Cot(t) | Self::Geochat(t) => of!(t),
+            Self::Cot(t) | Self::Geochat(t) | Self::Broadcast(t) => of!(t),
             Self::VideoSource(t) => of!(t),
             Self::VideoSubscribe(t) => of!(t),
             Self::Bulk(t) => of!(t),
@@ -92,8 +94,9 @@ pub(crate) struct RawPtt {
     pub(crate) every_s: PositiveSeconds,
 }
 
-/// A `cot` or `geochat` table: its senders, how often each sends and how much (ADR-121). Both
-/// are required: the plan sets no rate or size for an EUD's SA or chat.
+/// A `cot`, `geochat` or `broadcast` table: its senders, how often each sends and how much
+/// (ADR-121, ADR-140). Both are required: the plan sets no rate or size for an EUD's SA, chat or
+/// broadcasts.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawReports {

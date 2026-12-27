@@ -204,7 +204,8 @@ fn base() -> String {
          [[traffic]]\nkind = \"tcp_tls\"\nname = \"t\"\nfrom = 1\nto = 3\nevery_s = 5\n\
          size_b = 16384\n\
          [[traffic]]\nkind = \"cot\"\nname = \"c\"\nfrom = [1, 3]\nevery_s = 30\nsize_b = 578\n\
-         [[traffic]]\nkind = \"video_source\"\nname = \"v\"\nnode = 1\n",
+         [[traffic]]\nkind = \"video_source\"\nname = \"v\"\nnode = 1\n\
+         [[traffic]]\nkind = \"broadcast\"\nname = \"b\"\nfrom = [1, 3]\nevery_s = 10\nsize_b = 64\n",
         static_node(1, 0.0),
         static_node(2, 100.0),
         static_node(3, 200.0),
@@ -219,6 +220,7 @@ fn assert_table(fields: &str) -> String {
 #[case::one_of_each_metric_as_it_takes(
     &[
         "metric = \"delivered\"\nflow = \"c\"\nsender = 1\nthresholds = [\"rate >= 0.99\"]",
+        "metric = \"delivered\"\nflow = \"b\"\nsender = 3\nreceiver = 1\nthresholds = [\"rate == 1\"]",
         "metric = \"delay_s\"\nflow = \"p\"\nreceiver = 3\nthresholds = [\"p(95) < 0.1\"]",
         "metric = \"pdv_s\"\nflow = \"u\"\nthresholds = [\"p(99) < 0.05\"]",
         "metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",

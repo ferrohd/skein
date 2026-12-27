@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The address plan (04 §9): mesh subnet, per-node addresses and the anycast service IP.
+//! The address plan (04 §9): mesh subnet and its broadcast address, per-node addresses and the
+//! anycast service IP.
 
 use std::fmt;
 use std::net::Ipv4Addr;
@@ -20,6 +21,18 @@ const EUD_POOL_LAST_HOST: u8 = 199;
 /// The mesh subnet `10.73.0.0/16` (04 §9).
 pub const MESH_SUBNET: Ipv4Prefix =
     Ipv4Prefix::new(Ipv4Addr::new(MESH_OCTET_0, MESH_OCTET_1, 0, 0), 16);
+
+/// The mesh subnet's broadcast address `10.73.255.255` (04 §9): every host bit of [`MESH_SUBNET`]
+/// set. A datagram to it reaches every EUD and node of the mesh, as batman-adv floods it
+/// (ADR-140).
+pub const MESH_BROADCAST: Ipv4Addr = match MESH_SUBNET.broadcast() {
+    Some(address) => address,
+    None => panic!("the mesh subnet has a broadcast address"),
+};
+
+/// The longest prefix with a broadcast address: a /31 has none, its two addresses are both hosts
+/// (RFC 3021 §2.2), and a /32 is one host.
+const LONGEST_WITH_BROADCAST: u8 = 30;
 
 /// The anycast EUD service IP `10.73.255.254` on `br0` of every node, never on `bat0` (04 §9,
 /// ADR-065). Outside every node's `10.73.N.0/24`, because N ≤ 254.
@@ -75,6 +88,17 @@ impl Ipv4Prefix {
     #[must_use]
     pub const fn contains(self, address: Ipv4Addr) -> bool {
         address.to_bits() & Self::mask(self.length) == self.network.to_bits()
+    }
+
+    /// The broadcast address, every host bit set (RFC 919, RFC 922); none for a /31 or a /32.
+    #[must_use]
+    pub const fn broadcast(self) -> Option<Ipv4Addr> {
+        if self.length > LONGEST_WITH_BROADCAST {
+            return None;
+        }
+        Some(Ipv4Addr::from_bits(
+            self.network.to_bits() | !Self::mask(self.length),
+        ))
     }
 }
 

@@ -14,7 +14,10 @@
 //! the IPv4 packets that reach the namespace, without their link-layer headers, from which it
 //! takes the group's UDP datagrams ([`udp_to`]); bound to IPv4, not to every protocol, it gets no
 //! copy of what the namespace sends. Neither gets the namespace's own datagrams, as the senders
-//! turn loopback off; each still leaves out any from its own address.
+//! turn loopback off; each still leaves out any from its own address. A receiver of the mesh
+//! subnet's broadcasts is such a packet socket too, taking what goes to the broadcast address on
+//! any port (ADR-140); its sender may send there (`SO_BROADCAST`), which the kernel refuses
+//! otherwise (`EACCES`).
 //!
 //! tokio's `UdpSocket` carries the packet socket: it only waits on the descriptor and reads it
 //! with `recv(2)`, which a packet socket answers as a UDP socket does, while tokio's own wrapper
@@ -25,10 +28,11 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 
 use rustix::net::{AddressFamily, SocketFlags, SocketType, eth, sockopt};
+use skein_common::identity::MESH_BROADCAST;
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 
 use super::Endpoint;
-use super::multicast::{MULTICAST_TTL, Marking, Membership, udp_to};
+use super::multicast::{MULTICAST_TTL, Marking, Membership, Takes, udp_to};
 use crate::testbed::netns::{self, Entrance};
 use crate::testbed::ports::{Connection, Datagram, Group, Listener, PortError, Sockets};
 
@@ -71,13 +75,13 @@ pub(crate) struct UdpDatagram {
     port: u16,
 }
 
-/// A receiver of a group of [`NetnsSockets`].
+/// A receiver of a group, or of the mesh subnet's broadcasts, of [`NetnsSockets`].
 #[derive(Debug)]
 pub(crate) struct GroupSocket {
     /// How it receives.
     receiver: GroupReceiver,
-    /// The group.
-    group: SocketAddrV4,
+    /// What a packet socket takes: the group's datagrams, or the broadcasts.
+    takes: Takes,
     /// Its endpoint's address: what it receives from there is its own.
     own: Ipv4Addr,
 }
@@ -186,7 +190,29 @@ impl Sockets for NetnsSockets {
         };
         Ok(GroupSocket {
             receiver,
-            group,
+            takes: Takes::Group(group),
+            own: at.address(),
+        })
+    }
+
+    async fn broadcast_sender(&self, at: Endpoint) -> Result<UdpDatagram, PortError> {
+        let socket = self
+            .in_netns(at, move || {
+                let socket = std::net::UdpSocket::bind((at.address(), 0))?;
+                socket.set_broadcast(true)?;
+                socket.set_nonblocking(true)?;
+                Ok(socket)
+            })
+            .await?;
+        udp_datagram(at, socket)
+    }
+
+    async fn broadcast_receiver(&self, at: Endpoint) -> Result<GroupSocket, PortError> {
+        let socket = self.in_netns(at, ipv4_packets).await?;
+        let socket = UdpSocket::from_std(socket).map_err(|e| PortError::FlowSocket(at, e))?;
+        Ok(GroupSocket {
+            receiver: GroupReceiver::Packets(socket),
+            takes: Takes::Address(MESH_BROADCAST),
             own: at.address(),
         })
     }
@@ -247,7 +273,7 @@ impl Group for GroupSocket {
                 GroupReceiver::Packets(socket) => {
                     let length = socket.recv(buffer).await?;
                     let packet = buffer.get(..length).unwrap_or_default();
-                    if let Some((source, payload)) = udp_to(packet, self.group, self.own) {
+                    if let Some((source, payload)) = udp_to(packet, self.takes, self.own) {
                         let payload_length = payload.len();
                         buffer.copy_within(payload, 0);
                         return Ok((payload_length, source));

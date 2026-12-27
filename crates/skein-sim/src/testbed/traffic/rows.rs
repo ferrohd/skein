@@ -5,12 +5,12 @@
 //! `flows/`, made with its header when the run starts; its columns are its record's fields. Times
 //! are seconds from the run's t = 0, to the microsecond; nodes are node IDs.
 //!
-//! - **Datagram flows** (`probe`, UDP `bulk`, `cot`, `geochat`, `ptt`), [`DatagramRecord`]: a row
-//!   for each datagram `sent` and each `received`, by each receiver; `seq` counts the sender's
-//!   datagrams in the flow, from 0; `sent_s` is when a received datagram was sent, as its header
-//!   says, and empty on a `sent` row, as is the receiver of one sent to a multicast group
-//!   (ADR-121). A datagram the sender's kernel refused (its EUD unplugged) has no row: it was never
-//!   sent.
+//! - **Datagram flows** (`probe`, UDP `bulk`, `cot`, `geochat`, `ptt`, `broadcast`),
+//!   [`DatagramRecord`]: a row for each datagram `sent` and each `received`, by each receiver;
+//!   `seq` counts the sender's datagrams in the flow, from 0; `sent_s` is when a received datagram
+//!   was sent, as its header says, and empty on a `sent` row, as is the receiver of one sent to a
+//!   multicast group (ADR-121) or to the mesh subnet's broadcast address (ADR-140). A datagram the
+//!   sender's kernel refused (its EUD unplugged) has no row: it was never sent.
 //! - **Stream flows** (TCP `bulk`), [`StreamRecord`]: `connected` when a connection opens,
 //!   `received` each second with the bytes of that second, `closed` with why.
 //! - **Session flows** (`tcp_tls`, ADR-126), [`SessionRecord`]: a row per session when it ends;

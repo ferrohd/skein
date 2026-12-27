@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The multicast flows' groups, markings and packets (ADR-121).
+//! The multicast flows' groups, markings and packets (ADR-121), and the broadcasts' (ADR-140).
 //!
 //! - **Groups** (04 §9): ATAK's SA [`SA_GROUP`] and `GeoChat` [`CHAT_GROUP`]; talkgroup n's RTP on
 //!   `239.73.16.n:40000+2n` and its RTCP on the port after ([`talkgroup`]).
@@ -12,6 +12,11 @@
 //! - **Receiving** ([`Membership`]): an EUD that sends IGMP joins the group; one that never does
 //!   reads the IPv4 packets that reach its namespace off a packet socket ([`udp_to`]), as such a
 //!   phone still gets what its link brings (T22); a node joins on `br0`, as pttd will.
+//! - **Broadcasts** (ADR-140): an EUD sends to the mesh subnet's broadcast address
+//!   ([`MESH_BROADCAST`](skein_common::identity::MESH_BROADCAST)) at the port the kernel chose for
+//!   its own socket, so no port is set
+//!   aside; every other EUD reads them off a packet socket, taking what goes to the address on any
+//!   port ([`Takes::Address`]).
 //! - **PTT** (07 §7.1): RTP version 2, payload type 111, a [`OPUS_PAYLOAD`]-byte payload (24 kb/s)
 //!   every [`FRAME`], the marker bit on a talkspurt's first frame, timestamps at 48 kHz from the
 //!   flow's start, each talker's SSRC, first sequence number and first timestamp drawn by the run
@@ -174,16 +179,37 @@ pub(crate) enum Membership {
     Listens,
 }
 
-/// Where the payload of the UDP datagram to `group` is in `packet`, an IPv4 packet whose source is
-/// not `own`, and its source. `None` for anything else: another protocol or destination, a
-/// fragment, a packet shorter than its headers say, or the reader's own ([`wire::udp_datagram`]).
+/// The UDP datagrams a packet socket's reader takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takes {
+    /// Those to a group's address and port (ADR-121).
+    Group(SocketAddrV4),
+    /// Those to an address, on any port: the mesh subnet's broadcast address, which each sender
+    /// sends to at its own port (ADR-140).
+    Address(Ipv4Addr),
+}
+
+impl Takes {
+    /// Whether it takes a datagram to `destination`.
+    fn takes(self, destination: SocketAddrV4) -> bool {
+        match self {
+            Self::Group(group) => destination == group,
+            Self::Address(address) => *destination.ip() == address,
+        }
+    }
+}
+
+/// Where the payload of the UDP datagram that `takes` takes is in `packet`, an IPv4 packet whose
+/// source is not `own`, and its source. `None` for anything else: another protocol or
+/// destination, a fragment, a packet shorter than its headers say, or the reader's own
+/// ([`wire::udp_datagram`]).
 pub(super) fn udp_to(
     packet: &[u8],
-    group: SocketAddrV4,
+    takes: Takes,
     own: Ipv4Addr,
 ) -> Option<(Ipv4Addr, Range<usize>)> {
     let datagram = wire::udp_datagram(packet)?;
-    (datagram.destination == group && datagram.source != own)
+    (takes.takes(datagram.destination) && datagram.source != own)
         .then_some((datagram.source, datagram.payload))
 }
 

@@ -25,6 +25,9 @@
 //!   chat group every period, the first at its phase in the period, which the run draws
 //!   ([`report_phase`]); every EUD of the run receives, joining the group or, if it never sends
 //!   IGMP, reading what reaches it (`multicast`).
+//! - **`broadcast`:** the same, each sender's EUD to the mesh subnet's broadcast address
+//!   ([`MESH_BROADCAST`]) at its own socket's port; every EUD of the run reads them off a packet
+//!   socket, whatever its IGMP (`multicast`, ADR-140).
 //! - **`ptt`:** the talkers take turns in their order, one a period, each turn a burst of RTP
 //!   frames from the talker's node to the talkgroup (`multicast`); every node of the run receives.
 //! - **`tcp_tls` between EUDs:** a TLS 1.3 session every period, each a full handshake, a request
@@ -49,7 +52,7 @@ use futures::TryFutureExt as _;
 use futures::future::try_join_all;
 use futures::stream::FuturesUnordered;
 use jiff::Timestamp;
-use skein_common::identity::NodeId;
+use skein_common::identity::{MESH_BROADCAST, NodeId};
 use skein_common::mtu::BAT0_MTU;
 use skein_sim_model::ids::Seed;
 use skein_sim_model::records;
@@ -238,6 +241,11 @@ impl Setting {
             .collect()
     }
 
+    /// Every node of the run with an EUD.
+    fn eud_nodes(&self) -> Vec<NodeId> {
+        self.euds().into_iter().map(|(node, _)| node).collect()
+    }
+
     /// Every node of the run.
     fn nodes(&self) -> Vec<NodeId> {
         self.nodes.iter().map(|&(node, _)| node).collect()
@@ -278,7 +286,7 @@ enum Job {
         to: NodeId,
         cap: Option<Rate>,
     },
-    /// `cot` or `geochat`.
+    /// `cot`, `geochat` or `broadcast`.
     Reports(GroupReports),
     /// `ptt`.
     Talk(Talks),
@@ -291,18 +299,30 @@ enum Job {
     },
 }
 
-/// What the EUDs of a `cot` or `geochat` flow send (ADR-121): each sender's EUD a datagram of
-/// `size` to `group` every `every`, the first at its phase after the window opens; every EUD of
-/// the run receives.
+/// What the EUDs of a `cot`, `geochat` or `broadcast` flow send (ADR-121, ADR-140): each sender's
+/// EUD a datagram of `size` where `reach` says every `every`, the first at its phase after the
+/// window opens; every EUD of the run receives.
 #[derive(Debug, Clone)]
 struct GroupReports {
-    group: SocketAddrV4,
+    reach: Reach,
     /// Each sender, and its phase.
     senders: Vec<(NodeId, Duration)>,
     every: Duration,
     size: u16,
-    /// Each EUD of the run, and how it receives.
-    receivers: Vec<(NodeId, Membership)>,
+}
+
+/// Where a reports flow's datagrams go, and how each EUD of the run receives them.
+#[derive(Debug, Clone)]
+enum Reach {
+    /// `cot` and `geochat`: a multicast group, each EUD of the run joining it or reading what
+    /// reaches it, as its IGMP says (ADR-121).
+    Group {
+        group: SocketAddrV4,
+        receivers: Vec<(NodeId, Membership)>,
+    },
+    /// `broadcast`: the mesh subnet's broadcast address, at each sender's own port; each EUD of
+    /// the run reads it off a packet socket (ADR-140).
+    Broadcast { receivers: Vec<NodeId> },
 }
 
 /// How a `ptt` flow talks (ADR-121): turn k starts k periods after the window opens and is talker
@@ -362,9 +382,19 @@ impl Job {
             kind: traffic.kind(),
             until,
         };
+        let group = |group| Reach::Group {
+            group,
+            receivers: setting.euds(),
+        };
         match *traffic {
-            Kind::Cot(ref reports) => Self::reports(SA_GROUP, reports, index, setting),
-            Kind::Geochat(ref reports) => Self::reports(CHAT_GROUP, reports, index, setting),
+            Kind::Cot(ref reports) => Self::reports(group(SA_GROUP), reports, index, setting),
+            Kind::Geochat(ref reports) => Self::reports(group(CHAT_GROUP), reports, index, setting),
+            Kind::Broadcast(ref reports) => {
+                let reach = Reach::Broadcast {
+                    receivers: setting.eud_nodes(),
+                };
+                Self::reports(reach, reports, index, setting)
+            }
             Kind::Ptt {
                 talkgroup,
                 ref talkers,
@@ -427,16 +457,11 @@ impl Job {
         }
     }
 
-    /// Flow `index`'s `reports` to `group`, in a run of `setting`.
-    fn reports(
-        group: SocketAddrV4,
-        reports: &Reports,
-        index: FlowIndex,
-        setting: &Setting,
-    ) -> Self {
+    /// Flow `index`'s `reports` where `reach` says, in a run of `setting`.
+    fn reports(reach: Reach, reports: &Reports, index: FlowIndex, setting: &Setting) -> Self {
         let every = reports.every();
         Self::Reports(GroupReports {
-            group,
+            reach,
             senders: reports
                 .from()
                 .iter()
@@ -444,7 +469,6 @@ impl Job {
                 .collect(),
             every,
             size: reports.size().get(),
-            receivers: setting.euds(),
         })
     }
 }
@@ -747,7 +771,8 @@ async fn receive_datagrams<D: Datagram>(
     .await
 }
 
-/// A `cot` or `geochat` flow: its receivers, then its senders, which send in the window.
+/// A `cot`, `geochat` or `broadcast` flow: its receivers, then its senders, which send in the
+/// window.
 async fn reports<S: Sockets>(
     flow: &FlowPlan,
     job: &GroupReports,
@@ -755,18 +780,18 @@ async fn reports<S: Sockets>(
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, RecorderError<TrafficError>> {
-    let receivers = try_join_all(
-        job.receivers
-            .iter()
-            .map(|&(node, membership)| sockets.group(Endpoint::eud(node), job.group, membership)),
-    )
-    .await
-    .map_err(TrafficError::Socket)?;
-    let senders = try_join_all(
-        job.senders
-            .iter()
-            .map(|&(node, _)| sockets.multicast(Endpoint::eud(node), Marking::Unmarked)),
-    )
+    let receivers = report_receivers(&job.reach, sockets)
+        .await
+        .map_err(TrafficError::Socket)?;
+    let senders = try_join_all(job.senders.iter().map(|&(node, _)| {
+        let at = Endpoint::eud(node);
+        async move {
+            match job.reach {
+                Reach::Group { .. } => sockets.multicast(at, Marking::Unmarked).await,
+                Reach::Broadcast { .. } => sockets.broadcast_sender(at).await,
+            }
+        }
+    }))
     .await
     .map_err(TrafficError::Socket)?;
     let from: Vec<(NodeId, Ipv4Addr)> = job
@@ -774,31 +799,58 @@ async fn reports<S: Sockets>(
         .iter()
         .map(|&(node, _)| (node, eud_address(node)))
         .collect();
-    let receive = receivers
-        .iter()
-        .zip(&job.receivers)
-        .map(|(socket, &(node, _))| {
-            let receiving = Receiving {
-                by: node,
-                framing: Framing::Bare,
-                from: &from,
-            };
-            receive_group(flow, receiving, socket, rows, start)
-        });
+    let receive = receivers.iter().map(|&(node, ref socket)| {
+        let receiving = Receiving {
+            by: node,
+            framing: Framing::Bare,
+            from: &from,
+        };
+        receive_group(flow, receiving, socket, rows, start)
+    });
     let send = senders
         .iter()
         .zip(&job.senders)
         .map(|(socket, &(node, phase))| {
+            let target = match job.reach {
+                Reach::Group { group, .. } => group,
+                Reach::Broadcast { .. } => SocketAddrV4::new(MESH_BROADCAST, socket.port()),
+            };
             let sending = Sending {
                 from: node,
                 to: Destination::Group,
-                target: job.group,
+                target,
                 first: flow.start.saturating_add(phase),
             };
             let schedule = Schedule::every(job.every);
             send_datagrams(flow, sending, schedule, job.size, socket, rows, start)
         });
     receive_and_send(receive, send).await
+}
+
+/// The receivers of a reports flow, each with its EUD's node: a group's, as each EUD's IGMP says, or
+/// the broadcasts', each a packet socket.
+async fn report_receivers<S: Sockets>(
+    reach: &Reach,
+    sockets: &S,
+) -> Result<Vec<(NodeId, S::Group)>, PortError> {
+    match reach {
+        Reach::Group { group, receivers } => {
+            try_join_all(receivers.iter().map(|&(node, membership)| {
+                sockets
+                    .group(Endpoint::eud(node), *group, membership)
+                    .map_ok(move |socket| (node, socket))
+            }))
+            .await
+        }
+        Reach::Broadcast { receivers } => {
+            try_join_all(receivers.iter().map(|&node| {
+                sockets
+                    .broadcast_receiver(Endpoint::eud(node))
+                    .map_ok(move |socket| (node, socket))
+            }))
+            .await
+        }
+    }
 }
 
 /// Where a received datagram carries the flow's header.

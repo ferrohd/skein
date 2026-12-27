@@ -5,7 +5,10 @@
 //! - **Datagrams** arrive after the network's latency (none by default), unless the network is cut
 //!   when they are sent: then they are lost, as on a dead link. An unplugged EUD's kernel refuses
 //!   to send. A datagram to a multicast group reaches each of the group's receivers but those at
-//!   its sender's address, whether they join or listen.
+//!   its sender's address, whether they join or listen. A datagram to the mesh subnet's broadcast
+//!   address, on any port, reaches each receiver of the broadcasts but those at its sender's
+//!   address; a socket not made to broadcast is refused (`EACCES`), as the kernel refuses one
+//!   without `SO_BROADCAST`.
 //! - **Connections** open at once to a listener, and hang while the network is cut, as a SYN that
 //!   gets no answer. Both ends' bytes flow at a fixed rate, so a greedy writer lets the clock run,
 //!   and none get through while the network is cut, as on a dead link; the network can reset
@@ -21,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
+use skein_common::identity::MESH_BROADCAST;
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::time::{Instant, Sleep};
@@ -54,6 +58,10 @@ pub(super) enum Made {
     Multicast(Marking),
     /// A receiver of a group.
     Group(SocketAddrV4, Membership),
+    /// A UDP socket that may send to the broadcast address.
+    BroadcastSender,
+    /// A receiver of the broadcasts.
+    BroadcastReceiver,
     /// A TCP listener.
     Listener,
 }
@@ -64,6 +72,8 @@ struct State {
     datagrams: HashMap<SocketAddrV4, mpsc::UnboundedSender<Vec<u8>>>,
     /// Each group's receivers: the address each is at, and its inbox.
     groups: HashMap<SocketAddrV4, Vec<(Ipv4Addr, mpsc::UnboundedSender<GroupDatagram>)>>,
+    /// The broadcasts' receivers: the address each is at, and its inbox.
+    broadcasts: Vec<(Ipv4Addr, mpsc::UnboundedSender<GroupDatagram>)>,
     listeners: HashMap<SocketAddrV4, mpsc::UnboundedSender<FakeStream>>,
     /// When nothing gets through: from, until.
     cuts: Vec<(Instant, Instant)>,
@@ -90,6 +100,7 @@ impl FakeNet {
                 next_port: FIRST_PORT,
                 datagrams: HashMap::new(),
                 groups: HashMap::new(),
+                broadcasts: Vec::new(),
                 listeners: HashMap::new(),
                 cuts: Vec::new(),
                 unplugged: Vec::new(),
@@ -170,6 +181,7 @@ impl FakeNet {
         FakeDatagram {
             net: self.clone(),
             address,
+            made,
             inbox: AsyncMutex::new(inbox),
         }
     }
@@ -180,6 +192,8 @@ impl FakeNet {
 pub(super) struct FakeDatagram {
     net: FakeNet,
     address: SocketAddrV4,
+    /// What it is: only a broadcast sender may send to the broadcast address.
+    made: Made,
     inbox: AsyncMutex<mpsc::UnboundedReceiver<Vec<u8>>>,
 }
 
@@ -264,6 +278,25 @@ impl Sockets for FakeNet {
         }))
     }
 
+    fn broadcast_sender(
+        &self,
+        at: Endpoint,
+    ) -> impl Future<Output = Result<FakeDatagram, PortError>> + Send {
+        future::ready(Ok(self.udp(at, Made::BroadcastSender)))
+    }
+
+    fn broadcast_receiver(
+        &self,
+        at: Endpoint,
+    ) -> impl Future<Output = Result<FakeGroup, PortError>> + Send {
+        self.bind(at, Made::BroadcastReceiver);
+        let (sender, inbox) = mpsc::unbounded_channel();
+        self.state().broadcasts.push((at.address(), sender));
+        future::ready(Ok(FakeGroup {
+            inbox: AsyncMutex::new(inbox),
+        }))
+    }
+
     fn listen(&self, at: Endpoint) -> impl Future<Output = Result<FakeListener, PortError>> + Send {
         let address = self.bind(at, Made::Listener);
         let (sender, queue) = mpsc::unbounded_channel();
@@ -333,16 +366,21 @@ impl Datagram for FakeDatagram {
     ) -> impl Future<Output = io::Result<()>> + Send {
         let source = *self.address.ip();
         let unplugged = self.net.state().unplugged.contains(&source);
+        let broadcast = *to.ip() == MESH_BROADCAST;
         let sent = if unplugged {
             Err(io::Error::from(io::ErrorKind::NetworkUnreachable))
+        } else if broadcast && self.made != Made::BroadcastSender {
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
         } else {
             let (inbox, members, latency) = {
                 let state = self.net.state();
-                let members: Vec<_> = state
-                    .groups
-                    .get(&to)
-                    .into_iter()
-                    .flatten()
+                let receivers = if broadcast {
+                    state.broadcasts.as_slice()
+                } else {
+                    state.groups.get(&to).map_or(&[][..], Vec::as_slice)
+                };
+                let members: Vec<_> = receivers
+                    .iter()
                     .filter(|&&(at, _)| at != source)
                     .map(|(_, inbox)| inbox.clone())
                     .collect();

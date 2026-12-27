@@ -205,6 +205,9 @@ pub enum TrafficKind {
     /// [`Traffic::Probe`](super::Traffic::Probe).
     #[strum(to_string = "probe")]
     Probe,
+    /// [`Traffic::Broadcast`](super::Traffic::Broadcast).
+    #[strum(to_string = "broadcast")]
+    Broadcast,
 }
 
 impl TextForm for TrafficKind {

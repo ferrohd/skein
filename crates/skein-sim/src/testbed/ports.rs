@@ -289,11 +289,12 @@ pub(crate) trait LeftoverContainers {
 /// Sockets in the run's namespaces, for its flows (ADR-110). Each is made in its endpoint's
 /// namespace and stays there; it is bound to the endpoint's address and a port of the kernel's
 /// choosing, which the flow's other end is told, or, receiving a multicast group's datagrams, to
-/// the group (ADR-121).
+/// the group (ADR-121). A broadcast goes to the sender's own port at the mesh subnet's broadcast
+/// address, whose receivers take it on any port (ADR-140).
 pub(crate) trait Sockets {
     /// A UDP socket.
     type Datagram: Datagram + Send + Sync;
-    /// A receiver of a multicast group's datagrams.
+    /// A receiver of a multicast group's datagrams, or of the mesh subnet's broadcasts.
     type Group: Group + Send + Sync;
     /// A TCP listener.
     type Listener: Listener<Stream = Self::Stream> + Send + Sync;
@@ -321,6 +322,20 @@ pub(crate) trait Sockets {
         at: Endpoint,
         group: SocketAddrV4,
         membership: Membership,
+    ) -> impl Future<Output = Result<Self::Group, PortError>> + Send;
+
+    /// A UDP socket at `at` that may send to the mesh subnet's broadcast address (`SO_BROADCAST`),
+    /// unmarked (ADR-140).
+    fn broadcast_sender(
+        &self,
+        at: Endpoint,
+    ) -> impl Future<Output = Result<Self::Datagram, PortError>> + Send;
+
+    /// A receiver at `at` of the datagrams to the mesh subnet's broadcast address, on any port: it
+    /// reads what reaches `at`'s namespace (ADR-140).
+    fn broadcast_receiver(
+        &self,
+        at: Endpoint,
     ) -> impl Future<Output = Result<Self::Group, PortError>> + Send;
 
     /// A TCP listener at `at`.
@@ -354,10 +369,11 @@ pub(crate) trait Datagram {
     fn recv(&self, buffer: &mut [u8]) -> impl Future<Output = io::Result<usize>> + Send;
 }
 
-/// A receiver of a multicast group's datagrams, of [`Sockets`].
+/// A receiver of a multicast group's datagrams, or of the mesh subnet's broadcasts, of
+/// [`Sockets`].
 pub(crate) trait Group {
-    /// Waits for a datagram to the group from an address other than its own, and puts its payload
-    /// in `buffer`; its length and its source.
+    /// Waits for a datagram to the group, or to the broadcast address, from an address other than
+    /// its own, and puts its payload in `buffer`; its length and its source.
     fn recv_from(
         &self,
         buffer: &mut [u8],
