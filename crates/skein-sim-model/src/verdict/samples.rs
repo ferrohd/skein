@@ -6,8 +6,9 @@
 //!
 //! - **`delivered`:** for each datagram sent in the window, whether each of its expected
 //!   receivers got it, whenever it arrived. A datagram to a node expects that node; one to a group
-//!   expects every EUD of the run but its sender's (`cot`, `geochat`) or every node but its
-//!   sender (`ptt`), as the testbed sends them (ADR-121).
+//!   expects every EUD of the run but its sender's (`cot`, `geochat`, and `broadcast`'s to the
+//!   subnet's broadcast address) or every node but its sender (`ptt`), as the testbed sends them
+//!   (ADR-121, ADR-140).
 //! - **`delay_s`:** each received datagram sent in the window: when it arrived less when it was
 //!   sent (RFC 7679's one-way delay).
 //! - **`pdv_s`:** the same less the lowest of its sender and receiver (RFC 5481 §4.2's PDV).
@@ -240,8 +241,8 @@ fn cut_to_flow(window: Window, run: &Run, name: &FlowName) -> Window {
 }
 
 /// The sender–receiver pairs of datagram flow `name`: its two ends, or each sender with every
-/// other member of its group, which is every EUD of the run for SA and chat and every node for
-/// PTT (ADR-121); none for a flow of another kind.
+/// other member of its group, which is every EUD of the run for SA, chat and broadcasts and every
+/// node for PTT (ADR-121, ADR-140); none for a flow of another kind.
 fn pairs(run: &Run, name: &FlowName) -> BTreeSet<(NodeId, NodeId)> {
     let with_others = |senders: Vec<NodeId>, members: Vec<NodeId>| {
         senders
@@ -265,7 +266,7 @@ fn pairs(run: &Run, name: &FlowName) -> BTreeSet<(NodeId, NodeId)> {
         Some(Traffic::Probe(directed) | Traffic::Bulk { directed, .. }) => {
             BTreeSet::from([(directed.sender(), directed.receiver())])
         }
-        Some(Traffic::Cot(reports) | Traffic::Geochat(reports)) => {
+        Some(Traffic::Cot(reports) | Traffic::Geochat(reports) | Traffic::Broadcast(reports)) => {
             with_others(reports.from().iter().collect(), euds())
         }
         Some(Traffic::Ptt { talkers, .. }) => with_others(
@@ -486,6 +487,7 @@ const fn stream_pair(flow: &Flow) -> Option<(NodeId, NodeId)> {
         | Traffic::Ptt { .. }
         | Traffic::Cot(_)
         | Traffic::Geochat(_)
+        | Traffic::Broadcast(_)
         | Traffic::VideoSource { .. }
         | Traffic::VideoSubscribe { .. }
         | Traffic::Internet { .. }

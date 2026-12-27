@@ -409,6 +409,7 @@ fn every_flows_file_holds_what_the_model_says_its_asserts_read() {
         flow("internet", "from = 4"),
         flow("video_source", "node = 4"),
         flow("video_subscribe", "node = 1\nsource = 4"),
+        flow("broadcast", "from = [1]\nevery_s = 30\nsize_b = 64"),
     ]
     .concat();
     let run = run(&format!("{nodes}{traffic}"));

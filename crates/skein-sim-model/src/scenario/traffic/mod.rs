@@ -4,9 +4,9 @@
 //! Traffic (08 §2.4, ADR-092, ADR-110): which flows run, between which nodes, under which name and
 //! when. Flows that start on an end-user device run in its namespace (08 §2.1), so their nodes
 //! need an `eud`. The generators (S2.10) add each kind's rates, sizes and timing: `probe` and
-//! `bulk` have theirs; `ptt` its bursts; `cot` and `geochat` the period and size each scenario
-//! gives them (ADR-121); `tcp_tls` the period of its sessions and the size of their responses
-//! (ADR-126).
+//! `bulk` have theirs; `ptt` its bursts; `cot`, `geochat` and `broadcast` the period and size each
+//! scenario gives them (ADR-121, ADR-140); `tcp_tls` the period of its sessions and the size of
+//! their responses (ADR-126).
 
 use std::fmt;
 use std::time::Duration;
@@ -163,8 +163,9 @@ impl fmt::Display for NodeSet {
     }
 }
 
-/// What each EUD of a `cot` or `geochat` flow sends (ADR-121): a datagram of `size` every `every`.
-/// The scenario sets both, since the plan sets no rate or size for an EUD's SA or chat.
+/// What each EUD of a `cot`, `geochat` or `broadcast` flow sends (ADR-121, ADR-140): a datagram of
+/// `size` every `every`. The scenario sets both, since the plan sets no rate or size for an EUD's
+/// SA, chat or broadcasts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reports {
     /// The senders.
@@ -333,7 +334,8 @@ impl fmt::Display for Sessions {
 }
 
 /// What a flow sends, between which nodes. Each kind's rates, sizes and timing arrive with its
-/// generator (S2.10a: `probe`, `bulk`; S2.10b: `cot`, `geochat`, `ptt`; S2.10c: `tcp_tls`).
+/// generator (S2.10a: `probe`, `bulk`; S2.10b: `cot`, `geochat`, `ptt`; S2.10c: `tcp_tls`;
+/// S2.27: `broadcast`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Traffic {
     /// Voice bursts on a talkgroup, the talkers taking turns (pttd's `POST /ptt` test hook, 07 §7).
@@ -379,6 +381,9 @@ pub enum Traffic {
     /// [`PROBE_SIZE`] datagrams every [`PROBE_INTERVAL`] from one EUD to another, whose gaps show
     /// a reroute (T3).
     Probe(Directed),
+    /// Datagrams from these nodes' EUDs to the mesh subnet's broadcast address, 10.73.255.255
+    /// (04 §9), which batman-adv floods (ADR-140).
+    Broadcast(Reports),
 }
 
 impl Traffic {
@@ -395,6 +400,7 @@ impl Traffic {
             Self::Internet { .. } => TrafficKind::Internet,
             Self::TcpTls(_) => TrafficKind::TcpTls,
             Self::Probe(_) => TrafficKind::Probe,
+            Self::Broadcast(_) => TrafficKind::Broadcast,
         }
     }
 
@@ -410,6 +416,7 @@ impl Traffic {
             }
             | Self::Cot(_)
             | Self::Geochat(_)
+            | Self::Broadcast(_)
             | Self::Ptt { .. } => Some(Measure::Datagrams),
             Self::Bulk {
                 load: BulkLoad::Tcp { .. },
@@ -455,7 +462,9 @@ impl fmt::Display for Traffic {
                 timing.burst().as_secs_f64(),
                 timing.every().as_secs_f64()
             ),
-            Self::Cot(reports) | Self::Geochat(reports) => write!(f, "{kind} {reports}"),
+            Self::Cot(reports) | Self::Geochat(reports) | Self::Broadcast(reports) => {
+                write!(f, "{kind} {reports}")
+            }
             Self::VideoSource { node } => write!(f, "{kind} on node {node}"),
             Self::VideoSubscribe { node, source } => {
                 write!(f, "{kind}: node {node} watches node {source}")

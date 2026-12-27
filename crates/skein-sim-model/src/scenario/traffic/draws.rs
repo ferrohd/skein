@@ -4,7 +4,7 @@
 //! What a run draws for its flows (ADR-121), each node of a flow from a stream of its own
 //! (`sim-rng-v1`, purpose `traffic`: the flow's index among the scenario's `[[traffic]]` tables and
 //! the node's ID), so a draw depends only on the run's seed, the flow and the node:
-//! - **a `cot` or `geochat` sender's phase:** its first datagram goes this long after the flow's
+//! - **a `cot`, `geochat` or `broadcast` sender's phase:** its first datagram goes this long after the flow's
 //!   start, within its period, so the EUDs of a run do not send in step:
 //!   (word₀ · 2³² + word₁) mod the period's nanoseconds;
 //! - **a `ptt` talker's RTP:** its SSRC (word₀), its first sequence number (word₁'s low 16

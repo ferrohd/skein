@@ -4,6 +4,7 @@
 //! Tests of the multicast flows' groups, markings and packets.
 
 use rstest::rstest;
+use skein_common::identity::MESH_BROADCAST;
 use skein_common::testing::{ms, node_id};
 
 use super::*;
@@ -163,7 +164,53 @@ fn a_packet_socket_reader_takes_only_the_groups_datagrams_from_others(
     #[case] expected: Option<Ipv4Addr>,
 ) {
     let bytes = packet.bytes();
-    let found = udp_to(&bytes, SA_GROUP, OWN);
+    let found = udp_to(&bytes, Takes::Group(SA_GROUP), OWN);
+    assert_eq!(found.as_ref().map(|(source, _)| *source), expected);
+    if let Some((_, payload)) = found {
+        assert_eq!(&bytes[payload], b"SKT1");
+    }
+}
+
+/// The same to the mesh subnet's broadcast address, at `port`.
+fn broadcast_at(port: u16) -> Packet {
+    Packet {
+        destination: MESH_BROADCAST.octets(),
+        port,
+        ..Packet::sa(b"SKT1")
+    }
+}
+
+#[rstest]
+#[case::at_its_senders_port(broadcast_at(40_000), FROM_1)]
+#[case::at_another_port(broadcast_at(6969), FROM_1)]
+#[case::to_a_group(Packet::sa(b"SKT1"), None)]
+#[case::to_an_eud(
+    Packet {
+        destination: OWN.octets(),
+        ..broadcast_at(40_000)
+    },
+    None
+)]
+#[case::its_own(
+    Packet {
+        source: OWN.octets(),
+        ..broadcast_at(40_000)
+    },
+    None
+)]
+#[case::tcp(
+    Packet {
+        protocol: 6,
+        ..broadcast_at(40_000)
+    },
+    None
+)]
+fn a_broadcasts_reader_takes_the_datagrams_to_the_broadcast_address_on_any_port_from_others(
+    #[case] packet: Packet,
+    #[case] expected: Option<Ipv4Addr>,
+) {
+    let bytes = packet.bytes();
+    let found = udp_to(&bytes, Takes::Address(MESH_BROADCAST), OWN);
     assert_eq!(found.as_ref().map(|(source, _)| *source), expected);
     if let Some((_, payload)) = found {
         assert_eq!(&bytes[payload], b"SKT1");
@@ -184,8 +231,8 @@ fn sa_32() -> Vec<u8> {
 #[case::the_whole_short_of_a_byte(sa_32().len().saturating_sub(1))]
 fn a_packet_cut_short_is_not_read(#[case] cut: usize) {
     let bytes = sa_32();
-    assert!(udp_to(&bytes, SA_GROUP, OWN).is_some());
-    assert_eq!(udp_to(&bytes[..cut], SA_GROUP, OWN), None);
+    assert!(udp_to(&bytes, Takes::Group(SA_GROUP), OWN).is_some());
+    assert_eq!(udp_to(&bytes[..cut], Takes::Group(SA_GROUP), OWN), None);
 }
 
 #[test]
@@ -194,16 +241,20 @@ fn a_packet_shorter_than_its_headers_say_is_not_read() {
     // A UDP length beyond the packet's.
     let mut long = bytes.clone();
     long[24..26].copy_from_slice(&100_u16.to_be_bytes());
-    assert_eq!(udp_to(&long, SA_GROUP, OWN), None, "UDP length 100");
+    assert_eq!(
+        udp_to(&long, Takes::Group(SA_GROUP), OWN),
+        None,
+        "UDP length 100"
+    );
     // A UDP length shorter than the IPv4 packet's: the payload is the UDP length's.
     let mut short = bytes.clone();
     short[24..26].copy_from_slice(&(8_u16 + 30).to_be_bytes());
-    let (_, payload) = udp_to(&short, SA_GROUP, OWN).expect("read");
+    let (_, payload) = udp_to(&short, Takes::Group(SA_GROUP), OWN).expect("read");
     assert_eq!(&short[payload], &[7; 30]);
     // Bytes after the IPv4 total length (a frame's padding) are not the payload's.
     let mut padded = bytes.clone();
     padded.extend([0xee; 6]);
-    let (_, payload) = udp_to(&padded, SA_GROUP, OWN).expect("read");
+    let (_, payload) = udp_to(&padded, Takes::Group(SA_GROUP), OWN).expect("read");
     assert_eq!(&padded[payload], &[7; 32]);
 }
 

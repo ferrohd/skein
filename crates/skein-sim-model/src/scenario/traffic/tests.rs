@@ -50,8 +50,8 @@ fn flow(kind: &str, fields: &str) -> String {
     format!("[[traffic]]\nkind = \"{kind}\"\n{fields}\n")
 }
 
-/// A `cot` or `geochat` flow from `from`: 578 B every 30 s, an ATAK self-position report in XML at
-/// ATAK's stationary mesh rate (ADR-121's references).
+/// A `cot`, `geochat` or `broadcast` flow from `from`: 578 B every 30 s, an ATAK self-position
+/// report in XML at ATAK's stationary mesh rate (ADR-121's references).
 fn reports(kind: &str, from: &str) -> String {
     flow(kind, &format!("from = {from}\nevery_s = 30\nsize_b = 578"))
 }
@@ -114,6 +114,24 @@ fn ptt(talkers: &str, burst_s: u32, every_s: u32) -> String {
 )]
 #[case::ptt_from_a_node_of_a_group_twice(
     vec![ptt("[9, 9]", 5, 30)], vec![("not-a-node", 0), ("node-repeated", 0)]
+)]
+// Broadcasts: at EUDs, as CoT and GeoChat (ADR-140).
+#[case::broadcasts_from_euds_attached_or_not(vec![reports("broadcast", "[1, 3]")], vec![])]
+#[case::broadcasts_from_a_node_without_an_eud(
+    vec![reports("broadcast", "[1, 2]")], vec![("no-eud", 0)]
+)]
+#[case::broadcasts_from_no_one(vec![reports("broadcast", "[]")], vec![("no-nodes-listed", 0)])]
+#[case::broadcasts_from_a_node_twice_and_one_of_a_group(
+    vec![reports("broadcast", "[3, 3, 9]")], vec![("node-repeated", 0), ("not-a-node", 0)]
+)]
+#[case::broadcasts_without_their_period(
+    vec![flow("broadcast", "from = [1]\nsize_b = 578")], vec![("toml", 0)]
+)]
+#[case::broadcasts_past_one_1500_byte_frame(
+    vec![flow("broadcast", "from = [1]\nevery_s = 30\nsize_b = 1473")], vec![("toml", 0)]
+)]
+#[case::broadcasts_shorter_than_the_header(
+    vec![flow("broadcast", "from = [1]\nevery_s = 30\nsize_b = 23")], vec![("toml", 0)]
 )]
 // Video.
 #[case::a_subscription_before_its_source_in_the_file(
@@ -338,6 +356,7 @@ fn only_a_subscription_may_name_one_node_at_both_ends() {
             TrafficKind::Ptt
             | TrafficKind::Cot
             | TrafficKind::Geochat
+            | TrafficKind::Broadcast
             | TrafficKind::VideoSource
             | TrafficKind::Internet => continue,
         };
@@ -440,6 +459,7 @@ fn traffic_kind_index(kind: TrafficKind) -> usize {
         TrafficKind::Internet => 6,
         TrafficKind::TcpTls => 7,
         TrafficKind::Probe => 8,
+        TrafficKind::Broadcast => 9,
     }
 }
 
@@ -458,6 +478,7 @@ fn every_traffic_kind_is_read_by_its_name_and_printed_with_it() {
         "internet",
         "tcp_tls",
         "probe",
+        "broadcast",
     ]);
     // The parser's names (serde) are the same: each kind's minimal table reads into its kind.
     let nodes: BTreeMap<NodeId, Capabilities> = [1, 2]
@@ -478,7 +499,9 @@ fn every_traffic_kind_is_read_by_its_name_and_printed_with_it() {
     for &kind in TrafficKind::VARIANTS {
         let fields = match kind {
             TrafficKind::Ptt => "talkgroup = 1\ntalkers = [1]\nburst_s = 1\nevery_s = 2",
-            TrafficKind::Cot | TrafficKind::Geochat => "from = [1]\nevery_s = 30\nsize_b = 578",
+            TrafficKind::Cot | TrafficKind::Geochat | TrafficKind::Broadcast => {
+                "from = [1]\nevery_s = 30\nsize_b = 578"
+            }
             TrafficKind::VideoSource => "node = 1",
             TrafficKind::VideoSubscribe => "node = 1\nsource = 2",
             TrafficKind::Bulk | TrafficKind::Probe => "from = 1\nto = 2",
@@ -578,6 +601,7 @@ fn every_traffic_kind_reads_into_its_flow_in_file_order() {
             "from = 3\nto = 1\nprotocol = \"udp\"\nrate_mbps = 0.5\nsize_b = 1200\n\
              start_s = 10\nduration_s = 5",
         ),
+        reports("broadcast", "[1, 3]"),
     ];
     let (text, _) = with_tables(&nodes(), &flows);
     let scenario = parse(&text).unwrap_or_else(|e| panic!("{e:?}"));
@@ -600,6 +624,7 @@ fn every_traffic_kind_reads_into_its_flow_in_file_order() {
             "bulk-11: bulk from node 1 to node 3, tcp at most 2 Mb/s, for 30 s",
             "bulk-12: bulk from node 3 to node 1, udp 0.5 Mb/s in datagrams of 1200 B, \
              from 10 s for 5 s",
+            "broadcast-13: broadcast from 1, 3, 578 B every 30 s",
         ]
     );
     let run = scenario.default_run();

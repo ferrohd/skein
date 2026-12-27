@@ -35,7 +35,8 @@ fn run(asserts: &[&str]) -> Run {
          [[traffic]]\nkind = \"bulk\"\nname = \"u\"\nfrom = 3\nto = 1\nprotocol = \"udp\"\n\
          rate_mbps = 1\nsize_b = 1250\nstart_s = 10\nduration_s = 5\n\
          [[traffic]]\nkind = \"tcp_tls\"\nname = \"t\"\nfrom = 1\nto = 3\nevery_s = 5\n\
-         size_b = 16384\n",
+         size_b = 16384\n\
+         [[traffic]]\nkind = \"broadcast\"\nname = \"b\"\nfrom = [3]\nevery_s = 30\nsize_b = 64\n",
         node(1, "eud = { attached = true }\n"),
         node(2, ""),
         node(3, "eud = { attached = true }\n"),
@@ -127,6 +128,7 @@ fn delivered_counts_each_expected_receiver_of_each_datagram_sent_in_the_window()
         "metric = \"delivered\"\nflow = \"c\"\nreceiver = 3\nthresholds = [\"rate == 1\"]",
         "metric = \"delivered\"\nflow = \"talk\"\nthresholds = [\"rate == 0.5\", \"count == 2\"]",
         "metric = \"delivered\"\nflow = \"talk\"\nreceiver = 3\nthresholds = [\"rate == 0\"]",
+        "metric = \"delivered\"\nflow = \"b\"\nthresholds = [\"rate == 1\", \"count == 1\"]",
     ]);
     let measured = measured(vec![
         (
@@ -163,6 +165,16 @@ fn delivered_counts_each_expected_receiver_of_each_datagram_sent_in_the_window()
                 got(1_003, 1, 0, 2, 1_000),
             ]),
         ),
+        (
+            "b",
+            // Node 3's to the subnet's broadcast address: for every other EUD, as SA's; node 2,
+            // without one, is not expected (ADR-140).
+            FlowRecords::Datagrams(vec![
+                sent(3_000, 3, 0, Destination::Group),
+                got(3_002, 3, 0, 1, 3_000),
+                got(3_002, 3, 0, 2, 3_000),
+            ]),
+        ),
     ]);
     assert_eq!(
         verdicts(&run, &measured),
@@ -174,6 +186,7 @@ fn delivered_counts_each_expected_receiver_of_each_datagram_sent_in_the_window()
             (1, vec![pass(1.0)]),
             (2, vec![pass(0.5), pass(2.0)]),
             (1, vec![pass(0.0)]),
+            (1, vec![pass(1.0), pass(1.0)]),
         ]
     );
 }

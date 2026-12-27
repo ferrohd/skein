@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of the multicast flows (ADR-121) on the fake network, on a paused clock.
+//! Tests of the multicast flows (ADR-121) and the broadcasts (ADR-140) on the fake network, on a
+//! paused clock.
 
 use std::net::Ipv4Addr;
 
@@ -97,18 +98,31 @@ fn sorted(mut rows: Vec<DatagramRow>) -> Vec<DatagramRow> {
     rows
 }
 
+/// How [`line`]'s EUD `n` receives a group's datagrams: node 7's never joins.
+fn group_receiver(group: SocketAddrV4, n: u8) -> Made {
+    let membership = if n == 7 {
+        Membership::Listens
+    } else {
+        Membership::Joins
+    };
+    Made::Group(group, membership)
+}
+
 #[rstest]
-#[case::cot("cot", SA_GROUP)]
-#[case::geochat("geochat", CHAT_GROUP)]
+#[case::cot("cot", |n| group_receiver(SA_GROUP, n), Made::Multicast(Marking::Unmarked))]
+#[case::geochat("geochat", |n| group_receiver(CHAT_GROUP, n), Made::Multicast(Marking::Unmarked))]
+// Every EUD off a packet socket, whatever its IGMP; each sender may broadcast (ADR-140).
+#[case::broadcast("broadcast", |_| Made::BroadcastReceiver, Made::BroadcastSender)]
 #[tokio::test(start_paused = true)]
 async fn each_reports_sender_sends_at_its_drawn_phase_to_every_other_eud_of_the_run(
     #[case] kind: &str,
-    #[case] group: SocketAddrV4,
+    #[case] receiver: fn(u8) -> Made,
+    #[case] sender: Made,
 ) {
     let every = Duration::from_secs(30);
     let net = FakeNet::new(NET_RATE);
-    // A second flow to the same group, one of whose senders is the first's: the first's receivers
-    // get its datagrams too, and leave them out.
+    // A second flow to the same group or address, one of whose senders is the first's: the
+    // first's receivers get its datagrams too, and leave them out.
     let traffic = format!(
         "[[traffic]]\nkind = \"{kind}\"\nfrom = [4, 1]\nevery_s = 30\nsize_b = 578\n\
          start_s = 10\nduration_s = 90\n\
@@ -146,30 +160,16 @@ async fn each_reports_sender_sends_at_its_drawn_phase_to_every_other_eud_of_the_
     let other = rows_of(&played, 1);
     assert!(other.iter().all(|&(.., bytes)| bytes == 101), "{other:?}");
     // Each flow's receivers first, then its senders; the second flow opens first, at 0 s.
-    let receivers = [
-        (
-            Endpoint::eud(node_id(1)),
-            Made::Group(group, Membership::Joins),
-        ),
-        (
-            Endpoint::eud(node_id(4)),
-            Made::Group(group, Membership::Joins),
-        ),
-        (
-            Endpoint::eud(node_id(7)),
-            Made::Group(group, Membership::Listens),
-        ),
-    ];
-    let unmarked = Made::Multicast(Marking::Unmarked);
+    let receivers = [1, 4, 7].map(|n| (Endpoint::eud(node_id(n)), receiver(n)));
     let mut made = receivers.to_vec();
     made.extend([
-        (Endpoint::eud(node_id(7)), unmarked),
-        (Endpoint::eud(node_id(1)), unmarked),
+        (Endpoint::eud(node_id(7)), sender),
+        (Endpoint::eud(node_id(1)), sender),
     ]);
     made.extend(receivers);
     made.extend([
-        (Endpoint::eud(node_id(4)), unmarked),
-        (Endpoint::eud(node_id(1)), unmarked),
+        (Endpoint::eud(node_id(4)), sender),
+        (Endpoint::eud(node_id(1)), sender),
     ]);
     assert_eq!(net.made_as(), made);
 }
