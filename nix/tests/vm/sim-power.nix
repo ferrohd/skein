@@ -12,12 +12,47 @@
   nodeSystem,
 }:
 let
-  power = at: kind: node: ''
-    [[events]]
-    at_s = ${toString at}
-    kind = "${kind}"
-    node = ${toString node}
-  '';
+  # The power events, in the scenario and in the script's params: the stretches a node is on the air
+  # in end when its next one is due.
+  events = [
+    {
+      at = 60;
+      kind = "crash";
+      node = 7;
+    }
+    {
+      at = 90;
+      kind = "node_up";
+      node = 7;
+    }
+    {
+      at = 180;
+      kind = "node_down";
+      node = 1;
+    }
+    {
+      at = 210;
+      kind = "node_up";
+      node = 1;
+    }
+    {
+      at = 310;
+      kind = "reboot";
+      node = 4;
+    }
+  ];
+  power =
+    {
+      at,
+      kind,
+      node,
+    }:
+    ''
+      [[events]]
+      at_s = ${toString at}
+      kind = "${kind}"
+      node = ${toString node}
+    '';
   # Nodes 1 (with an EUD), 4 and 7, 100 m apart in line: each hears its neighbours on both bands
   # (seed 1, `skein-sim check --links`).
   scenario = pkgs.writeText "sim-power.toml" ''
@@ -43,11 +78,7 @@ let
     id = 7
     trajectory = { kind = "static", pos = [200.0, 0.0], height_m = 1.5 }
 
-    ${power 60 "crash" 7}
-    ${power 90 "node_up" 7}
-    ${power 180 "node_down" 1}
-    ${power 210 "node_up" 1}
-    ${power 310 "reboot" 4}
+    ${pkgs.lib.concatMapStringsSep "\n" power events}
   '';
 in
 pkgs.testers.runNixOSTest {
@@ -69,5 +100,6 @@ pkgs.testers.runNixOSTest {
     scenario = "${scenario}";
     node_state = "${./node_state.py}";
     guest_files = "${./guest_files.py}";
+    power = events;
   };
 }

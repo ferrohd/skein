@@ -15,16 +15,22 @@ A node on again has new radios, so its mesh5 joins only after a CAC of its own: 
 the new wiphy inherits nothing from its neighbours, which hold the channel available.
 The run's events.csv gives each power event the times its journal line gives (ADR-111), and the metrics have no
 interfaces of node 7 while it is off.
+No mesh interface leaves its channel or stops beaconing while its node is on the air (#388): a node's own interface
+taken out of its mesh by another node's released netlink socket (ADR-160) was deaf to its peers, which kept it as a
+peer, and the test passed. The same check runs in the dump of a wait that times out, so such a failure names the radio.
 Pings run from simhost in a node's namespace, not in its container: node_up of 1's wait for node 4's reach may last
 until about 360 s, past node 4's reboot at 310 s, which halts node 4's container (#546).
 
 params: scenario (the run, held until the test stops it), node_state (node_state.py, the dump of a wait that times
-out), guest_files (guest_files.py, which reads a file or a long output whole).
+out), guest_files (guest_files.py, which reads a file or a long output whole), power (the scenario's power events: at,
+kind, node).
 """
 
+import math
 import re
 import runpy
 import shlex
+from collections import Counter
 from collections.abc import Callable
 from datetime import timedelta
 
@@ -34,6 +40,8 @@ guest_files = runpy.run_path(params["guest_files"])
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-power"
 NODES = (1, 4, 7)
+# The scenario's power events: when each is due, its kind and its node.
+POWER = sorted((float(event["at"]), event["kind"], int(event["node"])) for event in params["power"])
 # The current run of a node's mesh5 supplicant.
 MESH5_RUN = "journalctl _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value skein-static-wpa-mesh5) -o cat"
 # How long a node on again takes to join on mesh5: its boot, then a CAC of its own, 60 s (ADR-109).
@@ -133,6 +141,7 @@ def state() -> str:
         parts.append(maybe_inside(node, "journalctl --list-boots"))
         parts.append(node_state["dump"](machine, node))
     parts.append("--- skein-sim\n" + machine.succeed(f"journalctl -u {UNIT} -o cat | grep -E 'event|kind=' || true"))
+    parts.append(silent_so_far())
     return "\n".join(parts)
 
 
@@ -156,6 +165,94 @@ def mesh5_back(node: int) -> None:
 def rows(path: str) -> list[dict[str, str]]:
     """guest_files.py's: the CSV file's rows, read whole."""
     return guest_files["rows"](machine, path)
+
+
+def run_dir() -> str:
+    (run,) = machine.succeed(f"ls {RUNS}").split()
+    return f"{RUNS}/{run}"
+
+
+def on_air(node: int, played: list[dict[str, str]]) -> list[tuple[float, float]]:
+    """The stretches a node was on the air in: from the run's start, or from when a power event put it back on the air
+    (events.csv's on_s), until its next power event is due. A power event not yet in events.csv starts no stretch."""
+    stretches = []
+    start: float | None = 0.0
+    for at, kind, of in POWER:
+        if of != node:
+            continue
+        if start is not None:
+            stretches.append((start, at))
+        row = next(
+            (r for r in played if (r["kind"], r["node"]) == (kind, str(node)) and float(r["t_s"]) >= at),
+            None,
+        )
+        start = float(row["on_s"]) if row and row["on_s"] else None
+    if start is not None:
+        stretches.append((start, math.inf))
+    return stretches
+
+
+def silent(
+    interfaces: list[dict[str, str]],
+    airtime: list[dict[str, str]],
+    channel: list[dict[str, str]],
+    played: list[dict[str, str]],
+) -> list[str]:
+    """Each mesh interface that left its channel, or whose radio sent no beacon in a whole second, while its node was on
+    the air (#388). Once on a channel in a stretch on the air, an interface stays on one until the stretch ends; and
+    once its radio beacons there, it beacons every 200 TU (04 §4.1), so in every whole second until its last dump on a
+    channel. A mesh5 radio is on its channel through its CAC and beacons only after it. Only the seconds channel.csv
+    holds are judged, without the band's records wmediumd lost (`missed`), any of which could be a beacon."""
+    beacons: Counter[tuple[int, str, int]] = Counter()
+    for r in airtime:
+        if r["category"] == "beacon" and r["node"]:
+            beacons[(int(r["node"]), r["band"], int(float(r["t_s"])))] += int(r["frames"])
+    judged = {(r["band"], int(float(r["t_s"]))) for r in channel if r["missed"] == "0"}
+    found = []
+    for node in NODES:
+        for start, end in on_air(node, played):
+            for band in node_state["BANDS"]:
+                dumps = sorted(
+                    (float(r["t_s"]), r["frequency_mhz"] != "")
+                    for r in interfaces
+                    if (r["node"], r["band"]) == (str(node), band) and start <= float(r["t_s"]) < end
+                )
+                on = [t for t, tuned in dumps if tuned]
+                if not on:
+                    continue
+                off = [t for t, tuned in dumps if not tuned and t > on[0]]
+                if off:
+                    found.append(f"node {node} {band}: on a channel from {on[0]:.1f} s, on none at {off[0]:.1f} s")
+                last = int(off[0] if off else on[-1])
+                first = next((t for t in range(int(on[0]), last) if beacons[(node, band, t)]), None)
+                if first is None:
+                    continue
+                quiet = [t for t in range(first + 1, last) if (band, t) in judged and not beacons[(node, band, t)]]
+                if quiet:
+                    found.append(f"node {node} {band}: beaconing from {first} s, no beacon in the seconds {quiet}")
+    return found
+
+
+def silent_in_run() -> list[str]:
+    """`silent` of the run's files so far."""
+    run = run_dir()
+    return silent(
+        rows(f"{run}/metrics/interfaces.csv"),
+        rows(f"{run}/metrics/airtime.csv"),
+        rows(f"{run}/metrics/channel.csv"),
+        rows(f"{run}/events.csv"),
+    )
+
+
+def silent_so_far() -> str:
+    """For a wait that times out: each mesh interface that left its channel or stopped beaconing so far (#388)."""
+    try:
+        found = silent_in_run()
+    # A command that failed (the driver's RequestedAssertionFailed) or a copy not the guest's, no run or a row not as
+    # written, the shared directory: the dump says so, and the wait's own failure stands.
+    except (AssertionError, KeyError, ValueError, OSError) as error:
+        return f"--- silent mesh interfaces: unknown, the run's files unreadable ({error!r})"
+    return "--- silent mesh interfaces (#388): " + ("; ".join(found) or "none")
 
 
 def run_seconds(line: str, field: str) -> float:
@@ -232,8 +329,7 @@ with subtest("reboot of 4 at 310 s: a new instance of its container, and its nei
     machine.log(machine.succeed(f"journalctl -u {UNIT} -o cat | grep -E ': event '"))
 
 with subtest("events.csv: each power event's row has its journal line's times; node 7 gave no metrics while off"):
-    (run,) = machine.succeed(f"ls {RUNS}").split()
-    run = f"{RUNS}/{run}"
+    run = run_dir()
     played = {(r["kind"], r["node"]): r for r in rows(f"{run}/events.csv")}
     for kind, node in (("crash", 7), ("node_up", 7), ("node_down", 1), ("node_up", 1), ("reboot", 4)):
         line = logged(rf": event .*kind={kind} event={kind} on node {node}")
@@ -252,6 +348,12 @@ with subtest("events.csv: each power event's row has its journal line's times; n
     sampled = [float(r["t_s"]) for r in rows(f"{run}/metrics/interfaces.csv") if r["node"] == "7"]
     assert not [t for t in sampled if off + 5 <= t < 90], sampled
     assert [t for t in sampled if t >= on], sampled
+
+with subtest("no mesh interface left its channel or stopped beaconing while its node was on the air (#388)"):
+    found = silent_in_run()
+    if found:
+        machine.log(state())
+    assert not found, found
 
 with subtest("stopping the run removes the testbed"):
     machine.succeed(f"systemctl stop {UNIT}")
