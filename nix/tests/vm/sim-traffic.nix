@@ -169,5 +169,6 @@ pkgs.testers.runNixOSTest {
   testScript = import ./script.nix ./sim-traffic.py {
     scenario = "${scenario}";
     holding = "${holdingOnly}";
+    guest_files = "${./guest_files.py}";
   };
 }

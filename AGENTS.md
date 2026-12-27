@@ -70,7 +70,9 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   row of `nix/lib/pending.nix` (it warns when set); the implementing task removes the row (ADR-085).
 - Python (scripts of the Nix checks and NixOS VM tests): in `.py` files, never inline in Nix strings, so `ruff`
   (`ruff.toml`) checks and formats them. A VM test script gets its Nix values as the dict `params`
-  (`nix/tests/vm/script.nix`); the test driver also lints and type-checks it.
+  (`nix/tests/vm/script.nix`); the test driver also lints and type-checks it. A VM test reads a guest file or a long
+  command output with `nix/tests/vm/guest_files.py` (through the shared directory, checked by SHA-256), never from
+  `succeed`'s output, which QEMU's virtconsole can cut short without an error (#608).
 - Commits: Conventional Commits, DCO sign-off (`git commit -s`), reference the task ID (e.g. `S1.04`) in the body.
 - Licensing: REUSE. New source files carry SPDX headers
   (`SPDX-FileCopyrightText: 2026 Alessandro Ferrara` + `SPDX-License-Identifier: AGPL-3.0-or-later`;

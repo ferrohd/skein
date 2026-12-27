@@ -30,20 +30,26 @@ between the EUDs of nodes 1 and 4, in skein-sim itself, and writes what each mea
 - `skein-sim assess` judges the run again, as it did, into the same report, or with the asserts of a scenario without
   the failing one, which all hold.
 
-params: scenario (the run, which ends by itself), holding (the same without the assert built to fail).
+The run's CSV files, report.md, the plots and wmediumd's journal are read whole through the driver's shared directory
+(guest_files.py): the console can return a long output shortened without an error (#608).
+
+params: scenario (the run, which ends by itself), holding (the same without the assert built to fail), guest_files
+(guest_files.py, which reads a file or a long output whole).
 """
 
-import csv
 import itertools
 import json
 import math
 import re
+import runpy
 import shlex
 import statistics
 import tomllib
 from collections import Counter
 from datetime import timedelta
 from xml.etree import ElementTree
+
+guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-traffic"
@@ -70,7 +76,8 @@ def logged(pattern: str) -> None:
 
 
 def rows(path: str) -> list[dict[str, str]]:
-    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+    """guest_files.py's: the CSV file's rows, read whole."""
+    return guest_files["rows"](machine, path)
 
 
 def times(table: list[dict[str, str]], event: str) -> list[float]:
@@ -151,7 +158,9 @@ def counters() -> dict[str, int]:
     their neighbour was unresolved (/proc/net/stat/arp_cache, every namespace's)."""
     found = {f"{where} lost before the medium": n for where, n in lost_before_the_medium().items()}
     found |= {f"{radio} freed waiting for its tx status": n for radio, n in freed_waiting().items()}
-    found["wmediumd tx status refused"] = len(REFUSED.findall(machine.succeed("journalctl -u wmediumd -o cat")))
+    # Read whole (guest_files.py): a piece the console dropped would lower the count.
+    wmediumd = guest_files["output"](machine, "journalctl -u wmediumd -o cat").decode()
+    found["wmediumd tx status refused"] = len(REFUSED.findall(wmediumd))
     # One row a CPU, the second column dropped (softnet_seq_show); no header.
     softnet = machine.succeed("cat /proc/net/softnet_stat").splitlines()
     found["softnet dropped"] = sum(int(cpu.split()[1], 16) for cpu in softnet)
@@ -335,7 +344,7 @@ with subtest("the run's record says what it ran on, as simhost says it itself, a
     machine.log(f"provenance: {provenance}")
 
 with subtest("report.md says each verdict of asserts.csv, what the run ran on, and each assert's plot"):
-    markdown = machine.succeed(f"cat {run}/report/report.md")
+    markdown = guest_files["text"](machine, f"{run}/report/report.md")
     assert markdown.startswith("# sim-traffic: 7 of 8 asserts held\n"), markdown
     shown = {"pass": "pass", "fail": "**FAIL**", "no-data": "**NO DATA**"}
     csv_rows = rows(f"{run}/report/asserts.csv")
@@ -351,9 +360,13 @@ with subtest("report.md says each verdict of asserts.csv, what the run ran on, a
     names = sorted({r["assert"] for r in csv_rows if r["samples"] != "0"})
     plots = sorted(machine.succeed(f"ls {run}/report/plots").split())
     assert plots == [f"{name}.svg" for name in names], (plots, names)
-    svgs = {name: machine.succeed(f"cat {run}/report/plots/{name}.svg") for name in names}
+    svgs = {name: guest_files["text"](machine, f"{run}/report/plots/{name}.svg") for name in names}
     for name, svg in svgs.items():
-        assert ElementTree.fromstring(svg).tag == "{http://www.w3.org/2000/svg}svg", name
+        try:
+            root = ElementTree.fromstring(svg)
+        except ElementTree.ParseError as error:
+            raise AssertionError(f"plot {name}, {len(svg)} characters, is not well-formed: {error}") from error
+        assert root.tag == "{http://www.w3.org/2000/svg}svg", name
         assert f"![The plot of {name}](plots/{name}.svg)" in markdown, name
     # The probe's delays are more than a plot's points: bucketed. Its delivered is a rate: shares.
     assert "bucket&apos;s median" in svgs["probe-delay"], svgs["probe-delay"]
