@@ -1,13 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Experiment `medium-backlog` (#408): does a dead link back up wmediumd's medium by seconds? Three
-# runs on one simhost, each with a link cut from 75 s to 85 s under a probe of 50 datagrams a
-# second:
+# Experiment `medium-backlog` (#408, #457): does a dead link back up wmediumd's medium by seconds,
+# and does a lossy one stall the frames after a lost one? Four runs on one simhost, each with a link
+# cut, or degraded, from 75 s to 85 s under a probe of 50 datagrams a second:
 # - `a`: sim-traffic's nodes 1 and 4 on both bands, the cut on both;
 # - `b`: the same on mesh24 alone, so nothing escapes to another medium;
 # - `c`: nodes 1, 4 and 7 in mutual range on mesh24 alone, the cut of 1–7 alone, probes 1→7
 #   (`cut`), 1→4 (`same-sender`: node 1's frames to node 4, on an untouched link) and 4→7
-#   (`other-sender`: another node's, on an untouched link of the same channel).
+#   (`other-sender`: another node's, on an untouched link of the same channel);
+# - `d`: b's nodes, the link 1–4 degraded instead of cut, to where some frames are given up.
 # Each run's directory, hwsim's counters of each radio before the cut and at the end, and the
 # journals of wmediumd and skein-sim go into $out/<run>/, with a summary the script works out from
 # them. Script: medium-backlog.py. Not in `nix flake check` (about 8 min): an experiment,
@@ -45,6 +46,25 @@ let
     at_s = 85
     kind = "link_restore"
     nodes = [${toString a}, ${toString b}]
+  '';
+  # Run d's link 1–4 lowered from 23 dB (below) to where frames are given up after all their tries
+  # while the link holds. From a sweep on main before #457, 2026-12-26: 15–21 dB lose everything
+  # for 3–5 s until rate control settles, then nothing; 22 dB (1 dB left; wmediumd's SNRs are whole
+  # dB) gives up about 45 frames of the probe's 50 a second until the restore.
+  lossyDb = 22;
+  degrade = a: b: ''
+    [[events]]
+    at_s = 75
+    kind = "link_degrade"
+    nodes = [${toString a}, ${toString b}]
+    band = "mesh24"
+    attenuation_db = ${toString lossyDb}
+
+    [[events]]
+    at_s = 85
+    kind = "link_restore"
+    nodes = [${toString a}, ${toString b}]
+    band = "mesh24"
   '';
   # As sim-traffic: the flows start at 40 s, once bridge loop avoidance lets ARP through (#164);
   # mesh5 joins after its 60-s CAC. `uas` nodes run mesh24 alone (05 §2), at a ground node's limit
@@ -111,6 +131,17 @@ let
         (ends "same-sender" 1 4)
         (ends "other-sender" 4 7)
       ];
+    }
+    {
+      name = "d";
+      scenario = "${scenario "d" "uas" (
+        node 1 "0.0" "0.0" + node 4 "100.0" "0.0" + probe "lossy" 1 4 + degrade 1 4
+      )}";
+      nodes = [
+        1
+        4
+      ];
+      probes = [ (ends "lossy" 1 4) ];
     }
   ];
 in
