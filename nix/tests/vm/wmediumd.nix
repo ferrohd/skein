@@ -125,6 +125,7 @@ pkgs.testers.runNixOSTest {
       meshes = builtins.mapAttrs (_: config: "${config}") meshes;
       wserver = "${./wserver.py}";
       frames = "${./frames.py}";
+      guest_files = "${./guest_files.py}";
       # The kernel the machine boots, whichever module selects it.
       kernel_release = nodes.machine.boot.kernelPackages.kernel.modDirVersion;
     };

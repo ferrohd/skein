@@ -103,5 +103,6 @@ pkgs.testers.runNixOSTest {
     neighbour_ap = "${neighbourAp}";
     obss_ap = "${obssAp}";
     netlink_release = "${./netlink_release.py}";
+    guest_files = "${./guest_files.py}";
   };
 }

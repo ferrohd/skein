@@ -12,14 +12,17 @@ run's passphrase in `/persist/skein`. One run holds the testbed at a time; its t
 radios, and every run starts from fresh radios and fresh containers.
 
 params: held (a scenario held until the test stops it), short (one of 5 s), nodes (node ID: attached, detached or
-none).
+none), guest_files (guest_files.py, which reads a file or a long output whole).
 """
 
 import json
 import re
+import runpy
 import shlex
 import time
 from datetime import timedelta
+
+guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
 HELD = params["held"]
@@ -173,7 +176,7 @@ with subtest("a run builds every node's namespace with its two radios, and its E
         assert ("UP" in eud_links["eth0"]["flags"]) == (eud == "attached"), (node, eud_links)
     # wmediumd runs with the radios' addresses as stations, node by node, and one medium per band (#211).
     assert medium_running()
-    config = machine.succeed(f"cat {WMEDIUMD_CONFIG}")
+    config = guest_files["text"](machine, WMEDIUMD_CONFIG)
     stations = [mac(node, band) for node in sorted(NODES) for band in ("24", "05")]
     assert re.findall(r'"([0-9a-f:]{17})"', config) == stations, config
     media = re.search(r"medium_array\s*=\s*\((.*?)\);", config, re.DOTALL)

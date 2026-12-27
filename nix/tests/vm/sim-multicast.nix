@@ -81,5 +81,6 @@ pkgs.testers.runNixOSTest {
 
   testScript = import ./script.nix ./sim-multicast.py {
     scenario = "${scenario}";
+    guest_files = "${./guest_files.py}";
   };
 }

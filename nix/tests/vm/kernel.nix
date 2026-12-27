@@ -72,6 +72,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = import ./script.nix ./kernel.py {
     check_py = "${../../pkgs/linux-skein/check.py}";
+    guest_files = "${./guest_files.py}";
     inherit (linuxSkein) requirements series;
     kernel_release = linuxSkein.kernel.modDirVersion;
   };

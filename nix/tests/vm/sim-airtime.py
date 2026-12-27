@@ -22,14 +22,17 @@ undecrypted, nothing is missed, and no record problem or TXTIME other than wmedi
 bands up on both nodes, hwsim refuses no copy wmediumd sends it: none crosses bands, as wmediumd's configuration cuts
 those pairs (ADR-125).
 
-params: scenario (the run, held until the test stops it).
+params: scenario (the run, held until the test stops it), guest_files (guest_files.py, which reads a file or a long
+output whole).
 """
 
-import csv
 import math
+import runpy
 import shlex
 from collections import defaultdict
 from datetime import timedelta
+
+guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-airtime"
@@ -72,7 +75,8 @@ def in_container(node: int, command: str) -> str:
 
 
 def rows(path: str) -> list[dict[str, str]]:
-    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+    """guest_files.py's: the CSV file's rows, read whole."""
+    return guest_files["rows"](machine, path)
 
 
 def ofdm_txtime(length: int, bits_per_symbol: int, band: str) -> int:

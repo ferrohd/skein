@@ -6,10 +6,14 @@ the wmediumd unit, which runs the configuration skein-sim writes, and NixOS cont
 script stands in for skein-sim.
 
 params: radios (hwsim makes them at load), wmediumd_config (a configuration for those radios), probe (a container
-system), kernel and kernel_release (linux-skein's store path and release).
+system), kernel and kernel_release (linux-skein's store path and release), guest_files (guest_files.py, which reads a
+file or a long output whole).
 """
 
+import runpy
 from datetime import timedelta
+
+guest_files = runpy.run_path(params["guest_files"])
 
 RADIOS = params["radios"]
 CONFIG = "/run/wmediumd/wmediumd.cfg"
@@ -49,7 +53,9 @@ with subtest(f"hwsim made {RADIOS} radios at load, without channel contexts (cha
     for name, expected in (("radios", RADIOS), ("channels", 1)):
         value = machine.succeed(f"cat /sys/module/mac80211_hwsim/parameters/{name}").strip()
         assert value == str(expected), f"{name}={value}, expected {expected}"
-    phys = [line for line in machine.succeed("iw phy").splitlines() if line.startswith("Wiphy ")]
+    phys = [
+        line for line in guest_files["output"](machine, "iw phy").decode().splitlines() if line.startswith("Wiphy ")
+    ]
     assert len(phys) == RADIOS, phys
 
 with subtest("the regulatory domain is IT, from the stock regdb (08 §2.1)"):

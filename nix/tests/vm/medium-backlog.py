@@ -27,17 +27,20 @@ $out/medium-backlog/<run>/:
 
 Nothing is asserted but that each run ends: it is a record (#408), for the fix to be judged by.
 
-params: runs, each a name, its scenario, its nodes, its probes (name, sender, receiver).
+params: runs, each a name, its scenario, its nodes, its probes (name, sender, receiver); guest_files (guest_files.py,
+which reads a file or a long output whole).
 """
 
-import csv
 import itertools
 import re
+import runpy
 import shlex
 import tempfile
 import time
 from collections import defaultdict
 from datetime import timedelta
+
+guest_files = runpy.run_path(params["guest_files"])
 
 OUT = "/tmp/medium-backlog"
 CUT, RESTORE = 75.0, 85.0
@@ -67,7 +70,8 @@ def sleep_until(start: float, at: float) -> None:
 
 
 def rows(path: str) -> list[dict[str, str]]:
-    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+    """guest_files.py's: the CSV file's rows, read whole."""
+    return guest_files["rows"](machine, path)
 
 
 def radios(node: int) -> list[str]:
@@ -275,8 +279,11 @@ for run in params["runs"]:
         )
         save(before, f"{out}/hwsim-before.txt")
         save(end, f"{out}/hwsim-end.txt")
-        # From t = 0: the run before's lines are not this run's.
-        wmediumd = machine.succeed(f"journalctl -u wmediumd -o short-unix --no-pager --since=@{int(start)}")
+        # From t = 0: the run before's lines are not this run's. Read whole (guest_files.py): a piece the console
+        # dropped would silently shorten the refused count and wmediumd.log.
+        wmediumd = guest_files["output"](
+            machine, f"journalctl -u wmediumd -o short-unix --no-pager --since=@{int(start)}"
+        ).decode()
         save(wmediumd, f"{out}/wmediumd.log")
         machine.succeed(f"journalctl -u {unit} -o short-unix --no-pager > {out}/skein-sim.log")
 

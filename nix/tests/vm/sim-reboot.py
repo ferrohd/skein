@@ -24,7 +24,8 @@ retransmission's wpa_cli, in a cycle without one; for the dump of a cycle that d
 follows; for the record, after the last cycle. Its neighbours have no power events.
 
 params: scenario (the run), cycles (their kinds, in order), cycle_starts (each cycle's first power event, in seconds
-of the run), check, node_state (node_state.py, the dump of a wait that times out).
+of the run), check, node_state (node_state.py, the dump of a wait that times out), guest_files (guest_files.py, which
+reads a file or a long output whole).
 """
 
 import json
@@ -37,6 +38,7 @@ from collections.abc import Callable
 from datetime import timedelta
 
 node_state = runpy.run_path(params["node_state"])
+guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
 NODES = (1, 4, 7)
@@ -137,9 +139,10 @@ def run_seconds(line: str, field: str) -> float | None:
 
 
 def journal_since(node: int, band: str, since: float) -> str:
-    return maybe(
-        in_container(node, f"journalctl -u skein-static-wpa-{band} -o short-unix --since=@{int(since)} --no-pager -q")
-    )
+    """A band's supplicant journal in a node's container since `since`, read whole (guest_files.py): a piece the
+    console dropped could hide the join or a milestone. Nothing, as from `maybe`, when the container is not running."""
+    journal = f"journalctl -u skein-static-wpa-{band} -o short-unix --since=@{int(since)} --no-pager -q"
+    return guest_files["output"](machine, in_container(node, journal) + " || true").decode()
 
 
 def mesh5_joined_since(since: float) -> bool:

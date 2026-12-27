@@ -68,5 +68,6 @@ pkgs.testers.runNixOSTest {
   testScript = import ./script.nix ./sim-power.py {
     scenario = "${scenario}";
     node_state = "${./node_state.py}";
+    guest_files = "${./guest_files.py}";
   };
 }

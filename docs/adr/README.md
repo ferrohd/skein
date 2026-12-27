@@ -91,3 +91,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-163](0163-sim-medium-backoff-after-each-frame.md) | The simulator's medium: a backoff after each frame, so a station's backlog doesn't always win the medium | Accepted | 2026-12-26 |
 | [ADR-164](0164-sim-hwsim-bar-after-a-failed-frame.md) | The simulator's hwsim: a BAR after a failed frame that reaches the receiver, and AQL refunded where it charged | Accepted | 2026-12-27 |
 | [ADR-165](0165-sim-airtime-keys-read-again-for-a-missing-key.md) | The airtime reads a radio's keys again at once for a frame whose key is missing, once until a read finds it | Accepted | 2026-12-27 |
+| [ADR-166](0166-vm-tests-read-guest-files-through-the-shared-directory.md) | VM tests read growing guest files and long outputs through the driver's shared directory, until the test driver stops losing console output | Accepted | 2026-12-27 |

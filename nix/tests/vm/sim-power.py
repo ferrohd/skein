@@ -19,10 +19,9 @@ Pings run from simhost in a node's namespace, not in its container: node_up of 1
 until about 360 s, past node 4's reboot at 310 s, which halts node 4's container (#546).
 
 params: scenario (the run, held until the test stops it), node_state (node_state.py, the dump of a wait that times
-out).
+out), guest_files (guest_files.py, which reads a file or a long output whole).
 """
 
-import csv
 import re
 import runpy
 import shlex
@@ -30,6 +29,7 @@ from collections.abc import Callable
 from datetime import timedelta
 
 node_state = runpy.run_path(params["node_state"])
+guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-power"
@@ -99,7 +99,8 @@ def links(node: int) -> dict[str, str]:
 
 
 def unit_journal(node: int) -> str:
-    return machine.succeed(f"journalctl -u container@skein-{node}.service -o cat")
+    # Read whole (guest_files.py): a piece the console dropped could hide a line a check wants absent.
+    return guest_files["output"](machine, f"journalctl -u container@skein-{node}.service -o cat").decode()
 
 
 def is_active(node: int) -> str:
@@ -153,7 +154,8 @@ def mesh5_back(node: int) -> None:
 
 
 def rows(path: str) -> list[dict[str, str]]:
-    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+    """guest_files.py's: the CSV file's rows, read whole."""
+    return guest_files["rows"](machine, path)
 
 
 def run_seconds(line: str, field: str) -> float:

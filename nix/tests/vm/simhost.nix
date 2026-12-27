@@ -54,5 +54,6 @@ pkgs.testers.runNixOSTest {
     probe = "${probe}";
     kernel = "${linuxSkein.kernel}";
     kernel_release = linuxSkein.kernel.modDirVersion;
+    guest_files = "${./guest_files.py}";
   };
 }

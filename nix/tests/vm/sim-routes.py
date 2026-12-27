@@ -11,14 +11,17 @@ link:
   built to fail, so skein-sim exits 1.
 This script works out each value of the report from the files on its own.
 
-params: scenario (the run, which ends by itself).
+params: scenario (the run, which ends by itself), guest_files (guest_files.py, which reads a file or a long output
+whole).
 """
 
-import csv
 import itertools
 import math
+import runpy
 from collections import defaultdict
 from datetime import timedelta
+
+guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-routes"
@@ -31,7 +34,8 @@ Dumps = dict[int, dict[float, dict[int, tuple[int, str]]]]
 
 
 def rows(path: str) -> list[dict[str, str]]:
-    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+    """guest_files.py's: the CSV file's rows, read whole."""
+    return guest_files["rows"](machine, path)
 
 
 def dumps_of(table: list[dict[str, str]]) -> Dumps:

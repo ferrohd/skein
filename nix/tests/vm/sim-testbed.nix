@@ -59,5 +59,6 @@ pkgs.testers.runNixOSTest {
       "4" = "none";
       "7" = "detached";
     };
+    guest_files = "${./guest_files.py}";
   };
 }

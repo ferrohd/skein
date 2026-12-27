@@ -13,18 +13,20 @@ and 7 in a line, where 1 and 7 are no peers, and writes what each measured into 
   the talker with that SSRC;
 - EUD 4 sends IGMP for the SA and chat groups; EUD 7 sends none.
 
-params: scenario (the run, held until the test stops it).
+params: scenario (the run, held until the test stops it), guest_files (guest_files.py, which reads a file or a long
+output whole).
 """
 
-import base64
-import csv
 import itertools
+import runpy
 import shlex
 import statistics
 import struct
 from collections import Counter, defaultdict
 from datetime import timedelta
 from typing import NamedTuple
+
+guest_files = runpy.run_path(params["guest_files"])
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-multicast"
@@ -52,7 +54,8 @@ def logged(pattern: str) -> None:
 
 
 def rows(path: str) -> list[dict[str, str]]:
-    return list(csv.DictReader(machine.succeed(f"cat {path}").splitlines()))
+    """guest_files.py's: the CSV file's rows, read whole."""
+    return guest_files["rows"](machine, path)
 
 
 def capture(name: str, netns: str, interface: str, expression: str) -> str:
@@ -80,7 +83,7 @@ class Packet(NamedTuple):
 
 def ipv4_packets(pcap: str) -> list[Packet]:
     """The IPv4 packets of an Ethernet pcap file on the machine."""
-    data = base64.b64decode(machine.succeed(f"base64 -w0 {pcap}"))
+    data = guest_files["file"](machine, pcap)
     magic, *_, link = struct.unpack("<IHHiIII", data[:24])
     assert magic == 0xA1B2C3D4 and link == 1, (hex(magic), link)
     found, at = [], 24

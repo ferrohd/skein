@@ -104,5 +104,6 @@ pkgs.testers.runNixOSTest {
     inherit cycles check;
     cycle_starts = map at (pkgs.lib.range 0 (builtins.length cycles - 1));
     node_state = "${./node_state.py}";
+    guest_files = "${./guest_files.py}";
   };
 }

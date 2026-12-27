@@ -57,5 +57,6 @@ pkgs.testers.runNixOSTest {
       7
     ];
     node_state = "${./node_state.py}";
+    guest_files = "${./guest_files.py}";
   };
 }
