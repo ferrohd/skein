@@ -7,9 +7,10 @@
 # each running band's wpa_supplicant configuration (04 §4.1) and static-mesh.env to /run/skein. The
 # setup applies the env file: on each running band's radio a mesh point named after the band (MTU
 # 1560, its 04 §9 MAC); bat0 (B.A.T.M.A.N. V) with mesh24 added first, so it is primary (04 §5);
-# br0 = bat0 + usb0 with 10.73.N.1/16 (04 §7, §9). Then one wpa_supplicant per running band joins
-# the mesh, and mesh_nolearn is set once it has joined (04 §4.1). The rest of 04 §4–§7 comes with
-# radiod: batman options, TX power, distance, snooping, filters, DHCP.
+# br0 = bat0 + usb0 with 10.73.N.1/16 (04 §7, §9). Each interface gets disable_ipv6 = 1 before it
+# comes up (ADR-180 item 3, S2.24): the node sends no IPv6. Then one wpa_supplicant per running band
+# joins the mesh, and mesh_nolearn is set once it has joined (04 §4.1). The rest of 04 §4–§7 comes
+# with radiod: batman options, TX power, distance, snooping, filters, DHCP.
 {
   config,
   lib,
@@ -79,6 +80,10 @@ in
             skein-static-mesh ${runDir}
             # shellcheck source=/dev/null
             . ${runDir}/static-mesh.env
+            # No IPv6 on the node's own interfaces (ADR-180 item 3), written while the interface is down,
+            # so it sends no DAD, MLD or router solicitation when it comes up. Every interface the
+            # script creates is new, at the namespace's default; usb0 is skein-sim's, created down.
+            v6off() { echo 1 > "/proc/sys/net/ipv6/conf/$1/disable_ipv6"; }
             # The node's namespace outlives a container that reboots: start from nothing.
             for dev in br0 bat0; do ip link del "$dev" 2>/dev/null || true; done
             for band in ${lib.concatStringsSep " " bands}; do iw dev "$band" del 2>/dev/null || true; done
@@ -89,9 +94,11 @@ in
               phy="PHY_$band"
               mac="MAC_$band"
               iw phy "''${!phy}" interface add "$band" type mp
+              v6off "$band"
               ip link set "$band" address "''${!mac}" mtu "$MESH_MTU"
             done
             ip link add bat0 type batadv ra BATMAN_V
+            v6off bat0
             ip link set bat0 address "$BRIDGE_MAC"
             # batman makes the first active hard interface primary (04 §5). BANDS lists mesh24 first,
             # and it goes up as it joins bat0, so it is active before wpa_supplicant brings up mesh5.
@@ -105,9 +112,11 @@ in
             done
             ip link set bat0 up
             ip link add br0 type bridge
+            v6off br0
             ip link set br0 address "$BRIDGE_MAC"
             ip link set bat0 master br0
             if ip link show usb0 >/dev/null 2>&1; then
+              v6off usb0
               ip link set usb0 master br0
               ip link set usb0 up
             fi

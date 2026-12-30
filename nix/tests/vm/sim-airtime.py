@@ -22,7 +22,9 @@ Nodes 1 and 4 stand 100 m apart, each with an EUD. mesh5 joins after its CAC, at
 Each band's control and flood shares each second are their categories' airtime, exact to the µs; no data frame stays
 undecrypted, nothing is missed, and no record problem or TXTIME other than wmediumd's is logged. From 88 s, with both
 bands up on both nodes, hwsim refuses no copy wmediumd sends it: none crosses bands, as wmediumd's configuration cuts
-those pairs (ADR-125).
+those pairs (ADR-125). In the whole run no frame is `non-batman`: the nodes send no IPv6 on their mesh interfaces
+(ADR-180, S2.24), and skein-sim's assert of it holds when the test stops the run. The EUDs' IPv6 still crosses inside
+batman-adv's packets until the bridge filter (S3.09).
 
 params: scenario (the run, held until the test stops it), guest_files (guest_files.py, which reads a file or a long
 output whole), beacons (beacons.py, each radio's beacons in a window and the counts its interval allows).
@@ -254,3 +256,13 @@ with subtest("stopping the run writes the rest; no record had a problem, no TXTI
     assert "stopped; testbed removed" in journal, journal
     assert "airtime records with problems" not in journal, journal
     assert not machine.succeed("ls /run/wmediumd/frames.sock 2>/dev/null || true").strip()
+
+with subtest("no non-batman frame in the whole run, and skein-sim's assert of it holds (ADR-180, T35)"):
+    # Every second, node and band: the nodes' mesh interfaces send no IPv6 of their own (S2.24).
+    airtime = rows(f"{metrics}/airtime.csv")
+    others = [row for row in airtime if row["category"] == "non-batman"]
+    report = {(r["assert"], r["threshold"]): r["verdict"] for r in rows(f"{RUNS}/{run}/report/asserts.csv")}
+    machine.log(f"non-batman: {sum(int(row['frames']) for row in others)} frames in {len(others)} rows; {report}")
+    assert not others, others[:10]
+    assert "1 of 1 asserts held" in journal, journal
+    assert report == {("ipv4-only", "max == 0"): "pass"}, report

@@ -681,7 +681,7 @@ with subtest("bat0's counters: batman-adv counts the packet type at node 1, acro
     for window in (TREE, LARGEST, SWITCHED_ON):
         counts = grown[window]
         from_1 = sum(len(carried[(1, number)]) for number, each in datagrams.items() if each == window)
-        # Lower bounds: other packets go in the packet type too, as IPv6's to link-local groups (until S2.24).
+        # Lower bounds: other packets go in the packet type too, as the EUDs' IPv6 to link-local groups (until S3.09).
         assert counts[1]["mcast_tx_local"] >= window.count and counts[1]["mcast_tx"] >= from_1, (window.name, counts)
         assert counts[4]["mcast_rx_local"] >= window.count and counts[4]["mcast_fwd"] >= window.count, counts
         assert counts[4]["mcast_tx"] >= window.count and counts[7]["mcast_rx_local"] >= window.count, counts
