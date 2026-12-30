@@ -56,15 +56,11 @@ impl<'m> Reader<'m> {
     }
 
     /// The value of the attribute `kind`, if it is there.
-    fn value(&self, kind: u16) -> Option<Vec<u8>> {
+    fn value(&self, kind: u16) -> Option<&[u8]> {
         self.attributes
             .iter()
             .find(|attribute| is(attribute, kind))
-            .map(|attribute| {
-                let mut value = vec![0; attribute.value_len()];
-                attribute.emit_value(&mut value);
-                value
-            })
+            .map(DefaultNla::value)
     }
 
     /// The value of the attribute `kind` as `parse` reads it, if it is there.
@@ -74,7 +70,7 @@ impl<'m> Reader<'m> {
         parse: impl FnOnce(&[u8]) -> Result<T, DecodeError>,
     ) -> Result<Option<T>, ReplyError> {
         self.value(kind)
-            .map(|value| parse(&value).map_err(|source| self.malformed(kind, &value, source)))
+            .map(|value| parse(value).map_err(|source| self.malformed(kind, value, source)))
             .transpose()
     }
 
@@ -111,7 +107,7 @@ impl<'m> Reader<'m> {
     ) -> Result<Option<Reader<'static>>, ReplyError> {
         self.value(kind)
             .map(|value| {
-                let attributes = attributes_of(&value).map_err(|source| ReplyError::Nested {
+                let attributes = attributes_of(value).map_err(|source| ReplyError::Nested {
                     command: self.command,
                     attribute: kind,
                     source,

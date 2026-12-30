@@ -24,7 +24,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::netns::{Entrance, NetnsFd, Placed, PlacedVeth, in_netns};
 use super::plan::{LinkState, NodeBed, VethEnd};
-use super::ports::{LinkEvents, Links, NetlinkSocket, PortError, gone, refused};
+use super::ports::{LinkEvents, Links, NetlinkSocket, PortError, gone, refused, run_connection};
 
 /// The links port over rtnetlink.
 #[derive(Debug)]
@@ -38,7 +38,10 @@ impl Rtnl {
     pub(crate) fn connect() -> Result<Self, PortError> {
         let (connection, handle, _) =
             rtnetlink::new_connection().map_err(|e| PortError::Socket(NetlinkSocket::Route, e))?;
-        Ok(Self(Socket::spawn(handle, connection)))
+        Ok(Self(Socket::spawn(
+            handle,
+            run_connection(NetlinkSocket::Route, connection),
+        )))
     }
 }
 
@@ -51,7 +54,7 @@ impl Links for Rtnl {
             LinkMessageBuilder::<LinkVeth>::new_with_info_kind(InfoKind::Veth),
             node_end,
         )
-        .set_info_data(InfoData::Veth(InfoVeth::Peer(peer)))
+        .set_info_data(InfoData::Veth(vec![InfoVeth::Peer(peer)]))
         .build();
         self.0
             .handle
@@ -150,14 +153,17 @@ impl Socket {
             rtnetlink::new_connection().map_err(|e| PortError::Socket(NetlinkSocket::Route, e))
         })
         .await?;
-        Ok(Self::spawn(handle, connection))
+        Ok(Self::spawn(
+            handle,
+            run_connection(NetlinkSocket::Route, connection),
+        ))
     }
 
     /// Every link of its namespace.
     async fn links(&self) -> Result<Vec<LinkMessage>, PortError> {
         self.handle
             .link()
-            .get()
+            .dump()
             .execute()
             .try_collect()
             .await
@@ -175,7 +181,7 @@ impl Socket {
             if !enslaved {
                 continue;
             }
-            let detached = LinkUnspec::new_with_index(link.header.index).nocontroller();
+            let detached = LinkUnspec::new_with_ifindex(link.header.index).nocontroller();
             let set = self.handle.link().set(detached.build()).execute().await;
             match set.map_err(refused) {
                 Ok(()) => {}
@@ -204,7 +210,12 @@ impl Socket {
             if named.is_some_and(keep) {
                 continue;
             }
-            let removed = self.handle.link().del(link.header.index).execute().await;
+            let removed = self
+                .handle
+                .link()
+                .del_ifindex(link.header.index)
+                .execute()
+                .await;
             match removed.map_err(refused) {
                 Ok(()) => {}
                 // Gone with one removed before it, such as a veth's peer.
@@ -220,8 +231,8 @@ impl Socket {
         let link = self
             .handle
             .link()
-            .get()
-            .match_name(end.name().as_str().to_owned())
+            .dump()
+            .match_name(end.name().as_str())
             .execute()
             .try_next()
             .await
@@ -229,7 +240,7 @@ impl Socket {
             .ok_or(PortError::NoReply)?;
         self.handle
             .address()
-            .add(link.header.index, IpAddr::V4(ip), end.prefix_length())
+            .add_ip(link.header.index, IpAddr::V4(ip), end.prefix_length())
             .execute()
             .await
             .map_err(refused)
@@ -292,8 +303,13 @@ mod tests {
             on_failing_socket(async |socket| request(socket, end, ip).await).await;
         assert!(
             matches!(
-                returned,
-                Err(PortError::Rtnetlink(rtnetlink::Error::RequestFailed))
+                &returned,
+                Err(PortError::Rtnetlink(e)) if matches!(
+                    **e,
+                    rtnetlink::Error::NetlinkProtoError(
+                        rtnetlink::proto::NetlinkProtoError::ConnectionClosed
+                    )
+                )
             ),
             "{returned:?}"
         );

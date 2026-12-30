@@ -475,6 +475,9 @@ pub enum PortError {
     /// A netlink socket could not be opened.
     #[error("opening a {0} socket")]
     Socket(NetlinkSocket, #[source] io::Error),
+    /// A generic netlink socket could not be opened.
+    #[error("opening a generic netlink socket")]
+    GenericSocket(#[source] genetlink::GenetlinkError),
     /// A thread for work in a namespace could not be started.
     #[error("starting a thread of its own")]
     Thread(#[source] io::Error),
@@ -492,9 +495,10 @@ pub enum PortError {
     /// A generic netlink request could not be sent.
     #[error("a generic netlink request")]
     Genetlink(#[source] genetlink::GenetlinkError),
-    /// An nl80211 request failed.
+    /// An nl80211 request failed. Boxed, as it is the largest of these errors (80 bytes in
+    /// wl-nl80211 1.0.0-rc3), and every result of a port carries this type.
     #[error("an nl80211 request")]
-    Nl80211(#[source] wl_nl80211::Nl80211Error),
+    Nl80211(#[source] Box<wl_nl80211::Nl80211Error>),
     /// A radio reports no TX power for a channel.
     #[error("radio {radio} reports no TX power on {frequency} MHz")]
     NoCardMax {
@@ -506,12 +510,10 @@ pub enum PortError {
     /// wmediumd did not take a link's SNR.
     #[error("setting a link's SNR in wmediumd")]
     Wserver(#[from] WserverError),
-    /// A netlink reply could not be read.
-    #[error("a netlink reply")]
-    Reply(#[source] netlink_packet_core::DecodeError),
-    /// An rtnetlink exchange failed: the socket, or a reply that is not one.
+    /// An rtnetlink exchange failed: the socket, or a reply that is not one. Boxed, as
+    /// [`Self::Nl80211`] is (80 bytes in rtnetlink 1.0.0-rc2).
     #[error("rtnetlink")]
-    Rtnetlink(#[source] rtnetlink::Error),
+    Rtnetlink(#[source] Box<rtnetlink::Error>),
     /// The task doing the work failed (it panicked, or the runtime is shutting down).
     #[error("the task doing it failed")]
     Task(#[from] tokio::task::JoinError),
@@ -547,12 +549,10 @@ impl PortError {
             Self::Refused(_) => "refused",
             Self::File { .. } => "io",
             Self::Enter { .. } => "enter-namespace",
-            Self::Socket(..) => "socket",
+            Self::Socket(..) | Self::GenericSocket(_) => "socket",
             Self::Thread(_) => "thread",
             Self::WiphyIndex { .. } => "wiphy-index",
-            Self::Genetlink(_) | Self::Nl80211(_) | Self::Reply(_) | Self::Rtnetlink(_) => {
-                "netlink"
-            }
+            Self::Genetlink(_) | Self::Nl80211(_) | Self::Rtnetlink(_) => "netlink",
             Self::NoCardMax { .. } => "no-card-max",
             Self::Wserver(e) => e.kind(),
             Self::Task(_) => "task",
@@ -582,13 +582,25 @@ pub(super) fn refused(e: rtnetlink::Error) -> PortError {
     if let rtnetlink::Error::NetlinkError(message) = &e {
         PortError::Refused(message.to_io())
     } else {
-        PortError::Rtnetlink(e)
+        PortError::Rtnetlink(Box::new(e))
     }
 }
 
 /// Whether the kernel's refusal `error` says the interface asked about is not there (`ENODEV`).
 pub(super) fn gone(error: &io::Error) -> bool {
     error.raw_os_error() == Some(nix::libc::ENODEV)
+}
+
+/// Runs the `connection` of a netlink socket of kind `socket` until it ends. One that ends with an
+/// error, the socket's, has already failed every request still waiting with it (netlink-proto), so
+/// here it is only logged.
+pub(super) async fn run_connection<E: std::error::Error + 'static>(
+    socket: NetlinkSocket,
+    connection: impl Future<Output = Result<(), E>>,
+) {
+    if let Err(e) = connection.await {
+        tracing::warn!(%socket, error = crate::as_dyn_error(&e), "a netlink connection ended");
+    }
 }
 
 /// What was being done with a file.
@@ -655,8 +667,6 @@ impl fmt::Display for NetlinkSocket {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroI32;
-
     use netlink_packet_core::ErrorMessage;
     use nix::libc::{ENODEV, EPERM};
     use rstest::rstest;
@@ -695,13 +705,15 @@ mod tests {
             PortError::Socket(NetlinkSocket::Generic, io::Error::other("no")).to_string(),
             "opening a generic netlink socket"
         );
+        let generic = PortError::GenericSocket(genetlink::GenetlinkError::NoMessageReceived);
+        assert_eq!(generic.to_string(), "opening a generic netlink socket");
+        assert_eq!(generic.kind(), "socket");
     }
 
     /// The kernel's NACK of `errno`, which it carries negated as its code (netlink(7)).
     fn nack(errno: i32) -> rtnetlink::Error {
-        let mut message = ErrorMessage::default();
-        message.code = errno.checked_neg().and_then(NonZeroI32::new);
-        rtnetlink::Error::NetlinkError(message)
+        let code = errno.checked_neg().expect("an errno");
+        rtnetlink::Error::NetlinkError(ErrorMessage::new(code, Vec::new(), Vec::new()))
     }
 
     #[rstest]

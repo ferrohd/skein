@@ -43,8 +43,8 @@ use futures::future::join_all;
 use futures::{StreamExt as _, TryStreamExt as _};
 use genetlink::GenetlinkHandle;
 use netlink_packet_core::{
-    DecodeError, DefaultNla, Emitable, ErrorMessage, NLM_F_ACK, NLM_F_DUMP, NLM_F_REQUEST,
-    NetlinkMessage, NetlinkPayload, NlaBuffer, NlasIterator, Parseable, ParseableParametrized,
+    DecodeError, DefaultNla, EmitWriter, Emitable, EncodeError, ErrorMessage, NLM_F_ACK,
+    NLM_F_DUMP, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 // netlink-sys, the socket layer genetlink shares with rtnetlink, which re-exports it.
@@ -56,7 +56,7 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio_util::task::AbortOnDropHandle;
 use tracing::Span;
 use wl_nl80211::{
-    Nl80211Attr, Nl80211BandInfo, Nl80211Frequency, Nl80211FrequencyInfo, Nl80211Handle,
+    Nl80211Attr, Nl80211BandAttr, Nl80211Frequency, Nl80211FrequencyAttr, Nl80211Handle,
     Nl80211Message,
 };
 
@@ -65,7 +65,7 @@ pub(crate) use self::reply::ReplyError;
 use super::lock;
 use super::netns::{InNetns, Placed};
 use super::plan::{Netns, Radio};
-use super::ports::{FileAction, NetlinkSocket, PortError, RadioPower, Radios};
+use super::ports::{FileAction, NetlinkSocket, PortError, RadioPower, Radios, run_connection};
 
 mod reply;
 
@@ -144,9 +144,9 @@ fn card_max<'m>(
             }
         })
         .flatten()
-        .flat_map(|band| &band.info)
-        .filter_map(|info| {
-            if let Nl80211BandInfo::Freqs(channels) = info {
+        .flat_map(|band| &band.attributes)
+        .filter_map(|attribute| {
+            if let Nl80211BandAttr::Freqs(channels) = attribute {
                 Some(channels)
             } else {
                 None
@@ -162,10 +162,10 @@ fn card_max<'m>(
 fn centre(channel: &Nl80211Frequency) -> Option<Khz> {
     let mut mhz = None;
     let mut offset = 0;
-    for info in &channel.info {
-        if let Nl80211FrequencyInfo::Freq(f) = info {
+    for attribute in &channel.attributes {
+        if let Nl80211FrequencyAttr::Freq(f) = attribute {
             mhz = Some(*f);
-        } else if let Nl80211FrequencyInfo::Offset(khz) = info {
+        } else if let Nl80211FrequencyAttr::Offset(khz) = attribute {
             offset = *khz;
         }
     }
@@ -177,11 +177,11 @@ fn centre(channel: &Nl80211Frequency) -> Option<Khz> {
 /// What a channel allows: none if it is disabled, else its power in whole dBm.
 fn allowed(channel: &Nl80211Frequency) -> Option<TxLevel> {
     let disabled = channel
-        .info
+        .attributes
         .iter()
-        .any(|info| matches!(info, Nl80211FrequencyInfo::Disabled));
-    let mbm = channel.info.iter().find_map(|info| {
-        if let Nl80211FrequencyInfo::MaxTxPower(mbm) = info {
+        .any(|attribute| matches!(attribute, Nl80211FrequencyAttr::Disabled));
+    let mbm = channel.attributes.iter().find_map(|attribute| {
+        if let Nl80211FrequencyAttr::MaxTxPower(mbm) = attribute {
             Some(*mbm)
         } else {
             None
@@ -246,9 +246,9 @@ impl<F> Message<F> {
 }
 
 /// Sends `request` as a dump over `handle` and collects every reply. A refusal is the kernel's
-/// errno ([`PortError::Refused`]).
+/// errno ([`PortError::Refused`]), whether it refused the dump or ended it with an error.
 pub(super) async fn dump<F: Family>(
-    handle: &mut GenetlinkHandle,
+    handle: &GenetlinkHandle,
     request: Message<F>,
 ) -> Result<Vec<Message<F>>, PortError> {
     let mut message = NetlinkMessage::from(GenlMessage::from_payload(request));
@@ -259,18 +259,35 @@ pub(super) async fn dump<F: Family>(
         .map_err(PortError::Genetlink)?;
     let mut messages = Vec::new();
     while let Some(reply) = replies.next().await {
-        // Anything else is the dump's end, an acknowledgement, or a payload netlink-packet-core
-        // adds as the protocol grows: none is a reply.
-        let payload = reply.map_err(PortError::Reply)?.payload;
-        if let NetlinkPayload::InnerMessage(genl) = payload {
-            messages.push(genl.payload);
-        } else if let NetlinkPayload::Error(error) = payload
-            && error.code.is_some()
-        {
-            return Err(PortError::Refused(error.to_io()));
-        }
+        let payload = reply.map_err(PortError::Genetlink)?.payload;
+        messages.extend(dumped(payload)?);
     }
     Ok(messages)
+}
+
+/// What one message of a dump's answer is: a reply, the kernel's refusal (its errno), or nothing.
+/// netlink-proto ends the answer at the dump's end, and hands on an end only if it carries an
+/// error, so a dump the kernel cut short does not pass for a whole one. Anything else, an
+/// acknowledgement or a payload netlink-packet-core adds as the protocol grows, is no reply.
+fn dumped<F>(
+    payload: NetlinkPayload<GenlMessage<Message<F>>>,
+) -> Result<Option<Message<F>>, PortError> {
+    if let NetlinkPayload::InnerMessage(genl) = payload {
+        Ok(Some(genl.payload))
+    } else if let NetlinkPayload::Error(error) = &payload
+        && !error.is_ack()
+    {
+        Err(PortError::Refused(error.to_io()))
+    } else if let NetlinkPayload::Done(done) = &payload
+        && let Some(code) = done.code
+        && code != 0
+    {
+        Err(PortError::Refused(io::Error::from_raw_os_error(
+            code.saturating_abs(),
+        )))
+    } else {
+        Ok(None)
+    }
 }
 
 /// `HWSIM_CMD_NEW_RADIO` for `radio`: its name and permanent address, one channel, no default
@@ -323,18 +340,14 @@ impl<F: Family> GenlFamily for Message<F> {
         self.command
     }
 
-    fn version(&self) -> u8 {
+    fn outbound_version() -> u8 {
         F::VERSION
     }
 }
 
 impl<F> Emitable for Message<F> {
-    fn buffer_len(&self) -> usize {
-        self.attributes.as_slice().buffer_len()
-    }
-
-    fn emit(&self, buffer: &mut [u8]) {
-        self.attributes.as_slice().emit(buffer);
+    fn emit_value(&self, out: &mut EmitWriter<'_>) -> Result<(), EncodeError> {
+        self.attributes.as_slice().emit_nested(out)
     }
 }
 
@@ -397,9 +410,7 @@ impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
 /// The attributes `bytes` hold, in order: a reply's, after its generic netlink header, or those
 /// nested in an attribute's value.
 fn attributes_of(bytes: &[u8]) -> Result<Vec<DefaultNla>, DecodeError> {
-    NlasIterator::new(bytes)
-        .map(|nla| nla.and_then(|nla: NlaBuffer<&[u8]>| DefaultNla::parse(&nla)))
-        .collect()
+    Vec::parse(bytes)
 }
 
 /// The radios port over generic netlink: a socket for hwsim and nl80211 per node, opened with its
@@ -449,8 +460,8 @@ impl Genl {
 impl Socket {
     /// Opens a socket.
     fn open() -> Result<Self, PortError> {
-        let (mut connection, handle, _) = genetlink::new_connection()
-            .map_err(|e| PortError::Socket(NetlinkSocket::Generic, e))?;
+        let (mut connection, handle, _) =
+            genetlink::new_connection().map_err(PortError::GenericSocket)?;
         // Every request gets its acknowledgement: the first radio's ID is 0, so `NEW_RADIO`'s ack
         // is a plain one, which netlink-proto would otherwise drop (measured in the VM test
         // `sim-testbed`, 2026-12-20).
@@ -463,7 +474,10 @@ impl Socket {
             .map_err(|e| PortError::Socket(NetlinkSocket::Generic, e))?;
         Ok(Self {
             handle,
-            connection: AbortOnDropHandle::new(tokio::spawn(connection)),
+            connection: AbortOnDropHandle::new(tokio::spawn(run_connection(
+                NetlinkSocket::Generic,
+                connection,
+            ))),
             last,
         })
     }
@@ -539,7 +553,7 @@ impl Drop for Release<'_> {
 
 /// Sends `request` over `handle` and waits for the kernel's acknowledgement: [`acknowledgement`].
 async fn acknowledged<F: Family>(
-    mut handle: GenetlinkHandle,
+    handle: GenetlinkHandle,
     request: Message<F>,
 ) -> Result<u32, PortError> {
     let mut message = NetlinkMessage::from(GenlMessage::from_payload(request));
@@ -549,7 +563,7 @@ async fn acknowledged<F: Family>(
         .await
         .map_err(PortError::Genetlink)?;
     while let Some(reply) = replies.next().await {
-        let reply = reply.map_err(PortError::Reply)?;
+        let reply = reply.map_err(PortError::Genetlink)?;
         if let NetlinkPayload::Error(error) = reply.payload {
             return acknowledgement(&error);
         }
@@ -564,10 +578,7 @@ async fn acknowledged<F: Family>(
     reason = "a negative code is the errno, which `to_io` keeps"
 )]
 fn acknowledgement(error: &ErrorMessage) -> Result<u32, PortError> {
-    match error.code {
-        None => Ok(0),
-        Some(code) => u32::try_from(code.get()).map_err(|_| PortError::Refused(error.to_io())),
-    }
+    u32::try_from(error.code).map_err(|_| PortError::Refused(error.to_io()))
 }
 
 impl Radios for Genl {
@@ -601,18 +612,16 @@ impl Radios for Genl {
     }
 
     async fn card_max(&self, radio: &NewRadio, frequency: Khz) -> Result<TxLevel, PortError> {
-        let nl80211 = Nl80211Handle {
-            handle: self.socket(radio.radio.node())?,
-        };
+        let nl80211 = Nl80211Handle::from(self.socket(radio.radio.node())?);
         let replies: Vec<_> = nl80211
-            .wireless_physic()
+            .wiphy()
             .get()
             .wiphy_index(radio.wiphy.0)
             .execute()
             .await
             .try_collect()
             .await
-            .map_err(PortError::Nl80211)?;
+            .map_err(|e| PortError::Nl80211(Box::new(e)))?;
         card_max(replies.iter().map(|reply| &reply.payload), frequency).ok_or(
             PortError::NoCardMax {
                 radio: radio.radio,

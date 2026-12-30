@@ -16,10 +16,7 @@ use crate::testbed::fakes;
 use crate::testbed::genl::{changed, recorded, recorded_bytes, reply_of};
 
 fn reply(attributes: Vec<Nl80211Attr>) -> Nl80211Message {
-    Nl80211Message {
-        cmd: Nl80211Command::NewInterface,
-        attributes,
-    }
+    Nl80211Message::new(Nl80211Command::NewInterface, attributes)
 }
 
 #[test]
@@ -266,8 +263,8 @@ fn entry(address: Option<[u8; 6]>, info: Option<Vec<DefaultNla>>) -> Message<Nl8
 /// `attributes` as a nested attribute's value.
 fn nest(attributes: &[DefaultNla]) -> Vec<u8> {
     use netlink_packet_core::Emitable as _;
-    let mut bytes = vec![0; attributes.buffer_len()];
-    attributes.emit(&mut bytes);
+    let mut bytes = Vec::new();
+    attributes.emit(&mut bytes).expect("emitted");
     bytes
 }
 

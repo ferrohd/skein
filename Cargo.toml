@@ -53,19 +53,21 @@ tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 futures = "0.3.34"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false }
-genetlink = "0.3.1"
-netlink-packet-core = "0.9.0"
-netlink-packet-generic = "0.5.0"
-rtnetlink = "0.24.0"
+# rust-netlink's 1.0 line (ADR-168): release candidates pinned exactly, so each move to a later one is a change of
+# its own, as they still change their APIs; `^1` once 1.0.0 is out.
+genetlink = "=1.0.0-rc4"
+netlink-packet-core = "1.0.0"
+netlink-packet-generic = "=1.0.0-rc3"
+rtnetlink = "=1.0.0-rc2"
 # Each radio's card_max over nl80211 (S2.08, ADR-105): rust-netlink's nl80211 messages, sent on the
 # testbed's own generic netlink socket, so no runtime of its own.
-wl-nl80211 = { version = "0.9.0", default-features = false }
+wl-nl80211 = { version = "=1.0.0-rc3", default-features = false }
 # skein-sim's Ethernet, 802.1Q, IPv4 and UDP headers (ADR-138): structs cast from and to bytes, which the
 # rust-netlink crates above already depend on.
 zerocopy = { version = "0.8.66", default-features = false, features = [
   "derive",
 ] }
-nix = { version = "0.31.4", default-features = false }
+nix = { version = "0.32.0", default-features = false }
 # systemd over D-Bus (S2.02b, ADR-097): skein-sim starts and stops units through its own proxy.
 zbus = { version = "6.8.0", default-features = false, features = [
   "proxy",
