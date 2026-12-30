@@ -30,7 +30,7 @@ use thiserror::Error;
 use tokio::time::Instant;
 use tracing::{Instrument as _, error, info, info_span};
 
-use super::airtime::keys::DebugfsKeys;
+use super::airtime::debugfs::DebugfsKeys;
 use super::airtime::{self, AirtimeError, ThreadedAirtime, WMEDIUMD_FRAMES};
 use super::announce::Announcer;
 use super::clock::since;

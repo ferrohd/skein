@@ -8,6 +8,7 @@ use std::future::{self, Future};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -16,8 +17,11 @@ use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 
 use super::ccmp::{KeyId, TemporalKey};
-use super::keys::{InstalledKey, InstalledKeys, KeysError};
-use super::recorded;
+use super::debugfs::{InstalledKeys, KeysError};
+use super::frame::DataFrame;
+use super::keys::{Decided, InstalledKey, KeyRing, Opening};
+use super::payload::Payload;
+use super::{Accounting, Accounts, Undecrypted, recorded};
 use crate::testbed::lock;
 use crate::testbed::plan::Radio;
 
@@ -171,6 +175,51 @@ impl FakeKeys {
     pub(super) fn reads(&self) -> Vec<Radio> {
         lock(&self.reads).clone()
     }
+
+    /// What `frame` carries at `now` (run time), the ring's request answered from these keys as
+    /// the airtime's loop answers it: a frame whose keys cannot be read stays closed with the
+    /// read's error.
+    pub(super) fn open(
+        &self,
+        ring: &mut KeyRing,
+        frame: &DataFrame<'_>,
+        now: Duration,
+    ) -> Result<Payload, Undecrypted> {
+        let decided = match ring.open(frame, now) {
+            Opening::Decided(decided) => decided,
+            Opening::Read(request) => {
+                let read = self.read(request.radio());
+                ring.answer(request, read, now)
+                    .map_err(Undecrypted::Unread)?
+            }
+        };
+        match decided {
+            Decided::Opened(opened) => Ok(opened),
+            Decided::Closed(e) => Err(Undecrypted::Unopened(e)),
+        }
+    }
+
+    /// Accounts `datagram`, received at `now` (run time), the ring's request answered from these
+    /// keys as the airtime's loop answers it.
+    pub(super) fn account(&self, accounts: &mut Accounts<'_>, datagram: &[u8], now: Duration) {
+        if let Accounting::Read(pending) = accounts.account(datagram, now) {
+            let read = self.read(pending.radio());
+            accounts.answer(pending, read, now);
+        }
+    }
+
+    /// `radio`'s keys, recorded as read.
+    fn read(&self, radio: Radio) -> Result<Vec<InstalledKey>, KeysError> {
+        lock(&self.reads).push(radio);
+        match lock(&self.keys).get(&radio) {
+            None => Ok(Vec::new()),
+            Some(Ok(keys)) => Ok(keys.clone()),
+            Some(Err(why)) => Err(KeysError::Read {
+                path: PathBuf::from(format!("/sys/kernel/debug/ieee80211/{radio}/keys")),
+                source: io::Error::other(why.clone()),
+            }),
+        }
+    }
 }
 
 impl InstalledKeys for FakeKeys {
@@ -178,15 +227,7 @@ impl InstalledKeys for FakeKeys {
         &self,
         radio: Radio,
     ) -> impl Future<Output = Result<Vec<InstalledKey>, KeysError>> + Send {
-        lock(&self.reads).push(radio);
-        future::ready(match lock(&self.keys).get(&radio) {
-            None => Ok(Vec::new()),
-            Some(Ok(keys)) => Ok(keys.clone()),
-            Some(Err(why)) => Err(KeysError::Read {
-                path: PathBuf::from(format!("/sys/kernel/debug/ieee80211/{radio}/keys")),
-                source: io::Error::other(why.clone()),
-            }),
-        })
+        future::ready(self.read(radio))
     }
 }
 

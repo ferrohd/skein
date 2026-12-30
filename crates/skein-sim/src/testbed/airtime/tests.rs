@@ -93,7 +93,7 @@ async fn watched(datagrams: &[Vec<u8>], run: Duration) -> Written {
         zero: ZERO,
     };
     let basic = BasicRatesOf::new();
-    let watching = watch(&skein_sim, &basic, KeyRing::new(NoKeys), &rows, clock, stop);
+    let watching = watch(&skein_sim, &basic, &NoKeys, &rows, clock, stop);
     let stopping = async {
         tokio::time::sleep(run).await;
         tell.cancel();
@@ -202,7 +202,7 @@ async fn a_second_is_written_two_seconds_after_it_ends_while_records_keep_coming
     });
     let clock = Clock { start, zero: ZERO };
     let basic = BasicRatesOf::new();
-    watch(&skein_sim, &basic, KeyRing::new(NoKeys), &rows, clock, stop)
+    watch(&skein_sim, &basic, &NoKeys, &rows, clock, stop)
         .await
         .expect("watched");
     let (written, _receiver) = flooding.await.expect("flooded");
@@ -328,7 +328,7 @@ async fn the_stop_ends_while_records_keep_coming_and_accounts_those_queued_at_it
         zero: ZERO,
     };
     let basic = BasicRatesOf::new();
-    let watching = watch(&skein_sim, &basic, KeyRing::new(NoKeys), &rows, clock, stop);
+    let watching = watch(&skein_sim, &basic, &NoKeys, &rows, clock, stop);
     let stopping = async {
         tokio::time::sleep(FLOODED_AT).await;
         tell.cancel();
@@ -380,7 +380,7 @@ async fn records_queued_at_the_stop_are_accounted_though_tokio_has_not_seen_them
         zero: ZERO,
     };
     let basic = BasicRatesOf::new();
-    let watching = watch(&skein_sim, &basic, KeyRing::new(NoKeys), &rows, clock, stop);
+    let watching = watch(&skein_sim, &basic, &NoKeys, &rows, clock, stop);
     let stopping = async {
         tokio::time::sleep(Duration::from_millis(500)).await;
         for ms in [100, 200, 300] {
@@ -399,6 +399,73 @@ async fn records_queued_at_the_stop_are_accounted_though_tokio_has_not_seen_them
         written.channels,
         [(0, Band::Mesh24, 0, 0), (0, Band::Mesh5, 3, 0)]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_frames_keys_are_read_before_the_next_record_is_accounted_in_the_loop_and_at_the_stop() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let path = dir.path().join("frames.sock");
+    let skein_sim = UnixDatagram::from_std(bind(&path).expect("bound")).expect("registered");
+    let wmediumd = wmediumd();
+    // Six records of mesh24 come before the loop starts, six of mesh5 at the stop, for the drain: a
+    // socket of a new network namespace, as the build's sandbox, queues 10
+    // (`net.unix.max_dgram_qlen`).
+    let (mut mesh24, mut mesh5): (Vec<_>, Vec<_>) = recorded_records()
+        .into_iter()
+        .zip(&recorded::FRAMES)
+        .partition(|(_, (case, ..))| case.contains("mesh24"));
+    mesh24.truncate(6);
+    mesh5.truncate(6);
+    for (record, _) in &mesh24 {
+        wmediumd.send_to(record, &path).expect("queued");
+    }
+    let keys = recorded_keys();
+    let (rows, mut receiver) = Rows::channel();
+    let stop = CancellationToken::new();
+    let tell = stop.clone();
+    let clock = Clock {
+        start: Instant::now(),
+        zero: ZERO,
+    };
+    let basic = BasicRatesOf::new();
+    let watching = watch(&skein_sim, &basic, &keys, &rows, clock, stop);
+    let stopping = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        for (record, _) in &mesh5 {
+            wmediumd.send_to(record, &path).expect("queued");
+        }
+        tell.cancel();
+    };
+    let ((), watched) = tokio::join!(biased; stopping, watching);
+    watched.expect("watched");
+    drop(rows);
+    // Each radio's keys read once, when its first record came: mesh24's in the loop, then
+    // mesh5's in the drain, each in the order of their records.
+    assert_eq!(
+        keys.reads(),
+        [
+            Radio::new(node_id(1), Band::Mesh24),
+            Radio::new(node_id(4), Band::Mesh24),
+            Radio::new(node_id(4), Band::Mesh5),
+            Radio::new(node_id(1), Band::Mesh5),
+        ]
+    );
+    let mut counted = BTreeMap::<Category, u64>::new();
+    while let Ok(message) = receiver.try_recv() {
+        if let Message::Row(AirtimeRow::Airtime {
+            category, totals, ..
+        }) = message
+        {
+            let frames = counted.entry(category).or_default();
+            *frames = frames.saturating_add(totals.frames);
+        }
+    }
+    let mut expected = BTreeMap::<Category, u64>::new();
+    for (_, (_, category, _)) in mesh24.iter().chain(&mesh5) {
+        let frames = expected.entry(*category).or_default();
+        *frames = frames.saturating_add(1);
+    }
+    assert_eq!(counted, expected, "every frame in its category");
 }
 
 #[tokio::test(start_paused = true)]
@@ -455,8 +522,8 @@ fn data_at_54(n: u8) -> Vec<u8> {
     .bytes()
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_mandatory_ones() {
+#[test]
+fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_mandatory_ones() {
     let basic = basic_rates([
         (node_id(1), Band::Mesh5, &[6][..]),
         (node_id(1), Band::Mesh24, &[12][..]),
@@ -464,7 +531,7 @@ async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_man
     .expect("read");
     let mut seconds = Seconds::new(ZERO);
     let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
-    let mut ring = KeyRing::new(NoKeys);
+    let mut ring = KeyRing::default();
     for n in [1, 2] {
         let mut accounts = Accounts {
             basic: &basic,
@@ -472,7 +539,9 @@ async fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_man
             seconds: &mut seconds,
             problems: &mut problems,
         };
-        accounts.account(&data_at_54(n), Instant::now()).await;
+        let Accounting::Counted = accounts.account(&data_at_54(n), Duration::ZERO) else {
+            panic!("a frame in the clear needs no keys");
+        };
     }
     assert_eq!(problems.counts(), []);
     let rest = seconds.rest(STOPPED);
@@ -533,13 +602,13 @@ fn recorded_elp(at_ms: u64) -> Vec<u8> {
     .bytes()
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_problem_is_kept() {
+#[test]
+fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_problem_is_kept() {
     let basic = BasicRatesOf::new();
     let mut seconds = Seconds::new(ZERO);
     let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
     let keys = FakeKeys::default();
-    let mut ring = KeyRing::new(keys.clone());
+    let mut ring = KeyRing::default();
     let radio = Radio::new(node_id(1), Band::Mesh24);
     // Node 1's group key, ID 1, as recorded.
     let group_key = recorded::KEYS
@@ -579,9 +648,7 @@ async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_probl
             seconds: &mut seconds,
             problems: &mut problems,
         };
-        accounts
-            .account(&datagram, Instant::now() + Duration::from_millis(now_ms))
-            .await;
+        keys.account(&mut accounts, &datagram, Duration::from_millis(now_ms));
     }
     keys.set(radio, vec![group_key]);
     let mut accounts = Accounts {
@@ -591,12 +658,11 @@ async fn a_data_frame_no_key_opens_or_cut_short_counts_undecrypted_and_its_probl
         problems: &mut problems,
     };
     // Read again past 100 ms: it opens.
-    accounts
-        .account(
-            &recorded_elp(500),
-            Instant::now() + Duration::from_millis(500),
-        )
-        .await;
+    keys.account(
+        &mut accounts,
+        &recorded_elp(500),
+        Duration::from_millis(500),
+    );
     assert_eq!(problems.counts(), [("data-short", 1), ("key-missing", 1)]);
     let rest = seconds.rest(STOPPED);
     let [(0, second)] = rest.as_slice() else {
@@ -664,14 +730,15 @@ fn account(datagram: &[u8]) -> (Problems, Seconds) {
     let basic = BasicRatesOf::new();
     let mut seconds = Seconds::new(ZERO);
     let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
-    let mut ring = KeyRing::new(recorded_keys());
+    let keys = recorded_keys();
+    let mut ring = KeyRing::default();
     let mut accounts = Accounts {
         basic: &basic,
         ring: &mut ring,
         seconds: &mut seconds,
         problems: &mut problems,
     };
-    futures::executor::block_on(accounts.account(datagram, Instant::now()));
+    keys.account(&mut accounts, datagram, Duration::ZERO);
     (problems, seconds)
 }
 
