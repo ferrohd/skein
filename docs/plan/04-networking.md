@@ -75,7 +75,7 @@ reboots; a single multicast group for all talkgroups; browser PTT.
    It is one IP link (RFC 4903's multi-access link model) with one on-link prefix (ADR-137).
 2. **Reuse first, tuned** (ADR-048): batman-adv V, 802.11s, wpa_supplicant, systemd-networkd, dnsmasq, nftables, tc.
    Local kernel patches are few, each with an ADR: batman fast repair (ADR-038), and three in Skein's cfg80211: DFS
-   state per network namespace (ADR-109), the mesh IGTKs that Linux 7.3 refuses, carried until a stable kernel has
+   state per network namespace (ADR-109), the mesh IGTKs that Linux refuses since 7.3, carried until a stable kernel has
    the fix (ADR-131), and a released netlink socket acted on only in its own namespace (ADR-160). The simulator's
    mac80211_hwsim has its own (ADR-088). Custom code is thin glue.
 3. **2.4 GHz is the common band.** Every node, including `uas` nodes, is on `mesh24`; it is batman's primary
@@ -130,8 +130,9 @@ quirk modules (§13, ADR-063).
 **What PMF protects** (`ieee80211w=2`, REQ-NET-08):
 - **Robust management frames to one peer:** the pairwise key (CCMP-128).
 - **Group-addressed ones,** such as the channel switch announcement of a radar move (§4.4): BIP-CMAC-128 with the
-  sender's IGTK, which each peer gets in the mesh peering. Linux 7.3's cfg80211 refuses a mesh point's IGTKs (key
-  index 4), so peers dropped these frames. Skein's cfg80211 carries the fix until a stable kernel has it (ADR-131).
+  sender's IGTK, which each peer gets in the mesh peering. cfg80211 refuses a mesh point's IGTKs (key index 4) since
+  Linux 7.3, 7.4 included, so peers dropped these frames. Skein's cfg80211 carries the fix until a stable kernel has
+  it (ADR-131).
 - **Not beacons:** neither wpa_supplicant's mesh nor mac80211 protects mesh beacons (no BIGTK), so a forged beacon is a
   separate risk (#391).
 

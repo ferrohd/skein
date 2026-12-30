@@ -4,7 +4,7 @@
 # source, with Skein's patches:
 # - 0001 shares DFS state only among the wiphys of one network namespace, so the simulator's nodes,
 #   one namespace each in one kernel, keep their own CAC and radar (08 §2.2; ADR-109);
-# - 0002 accepts a mesh point's IGTKs again (key indexes 4 and 5), which Linux 7.3 refuses, so
+# - 0002 accepts a mesh point's IGTKs again (key indexes 4 and 5), which Linux refuses since 7.3, so
 #   PMF protects the mesh's group-addressed management frames (04 §4.1; ADR-131). Dropped once
 #   the kernel has the fix.
 # - 0003 acts on a released netlink socket only in its own network namespace, so a supplicant that

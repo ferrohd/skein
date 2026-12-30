@@ -1,4 +1,4 @@
-# ADR-084 wpa_supplicant 2.12.2 with a pinned, verified mesh patch set
+# ADR-084 wpa_supplicant 2.12.2 with a pinned, verified mesh patch set **[Amended by ADR-170: item 2, nixpkgs' patches apply as nixpkgs applies them]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-19

@@ -96,4 +96,5 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-167](0167-sim-tcp-clients-unbound.md) | TCP clients in the simulator connect unbound: the kernel picks their port at connect(), as for a phone's app | Accepted | 2026-12-30 |
 | [ADR-168](0168-rust-netlink-1-0-release-candidates.md) | skein-sim on rust-netlink's 1.0 line: the release candidates now, pinned exactly until 1.0 | Accepted | 2026-12-30 |
 | [ADR-169](0169-sim-airtime-keys-read-again-for-a-replaced-key.md) | The airtime reads a radio's keys again at once for a frame whose slot's keys open nothing, once until a frame of it opens | Accepted | 2026-12-30 |
+| [ADR-170](0170-linux-7-4-series-bump-and-patch-rechecks.md) | Linux 7.4: the series bump, with Skein's kernel patches re-checked for it | Accepted | 2026-12-30 |
 | [ADR-171](0171-multicast-packet-type-first.md) | Multicast: batman-adv's multicast packet type for every packet that fits, unicast copies only for larger ones | Accepted | 2026-12-30 |
