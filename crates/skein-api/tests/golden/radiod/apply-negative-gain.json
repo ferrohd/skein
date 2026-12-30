@@ -1,0 +1,15 @@
+{
+  "config": "read",
+  "profile": "etsi",
+  "mounting": "ground",
+  "bands": {
+    "mesh24": {
+      "state": "down",
+      "reason": "antenna-data-invalid",
+      "check": "A6"
+    },
+    "mesh5": {
+      "state": "run"
+    }
+  }
+}

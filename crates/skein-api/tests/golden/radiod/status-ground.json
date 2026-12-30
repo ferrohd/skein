@@ -1,0 +1,13 @@
+{
+  "config": "read",
+  "profile": "etsi",
+  "mounting": "ground",
+  "bands": {
+    "mesh24": {
+      "state": "run"
+    },
+    "mesh5": {
+      "state": "run"
+    }
+  }
+}

@@ -607,6 +607,11 @@ Protocol in `04-networking.md` (gossip section); summary:
 - EUD default-route toggle (per node, default off): off → DHCP without options 3 and 6 (an iPhone keeps cellular;
   Android runs with mobile data off, §7.4); on → DHCP option 3 = `10.73.N.1` only (no option 6), the node forwards to
   the selected gateway (`net.ipv4` `send_redirects=0`), EUD internet traffic marked bulk (CS1) and capped.
+- API bodies (`skein-api`'s `radiod` module, ADR-177, S3.01h): `GET /status` is what the node does (the profile, the
+  mounting, each band's state with its reason's `kind()` and its §4 check; the observed channels, TX power and DFS
+  state of 05 §5.2 step 7 join with S3.02 and S3.06); `GET /state` is the reconciler's view (`node.toml`'s revision for
+  `If-Match`, the desired state, the last plan's actions with their reasons; the observed state joins with S3.02);
+  `POST /apply` replies with the assessment after the write (ADR-182).
 
 ### 7.7 `skein-linkd`
 Behaviour in `04-networking.md` (link manager). Inputs: nl80211, batman netlink, wpa_supplicant events, kernel log.

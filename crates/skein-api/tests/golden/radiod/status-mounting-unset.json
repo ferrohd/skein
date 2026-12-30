@@ -1,0 +1,15 @@
+{
+  "config": "read",
+  "profile": "etsi",
+  "mounting": null,
+  "bands": {
+    "mesh24": {
+      "state": "run"
+    },
+    "mesh5": {
+      "state": "down",
+      "reason": "mounting-unset",
+      "check": "A1"
+    }
+  }
+}

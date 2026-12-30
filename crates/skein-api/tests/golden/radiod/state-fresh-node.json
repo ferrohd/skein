@@ -1,0 +1,24 @@
+{
+  "revision": null,
+  "desired": {
+    "config": "read",
+    "profile": "etsi",
+    "mounting": null,
+    "bands": {
+      "mesh24": {
+        "state": "down",
+        "reason": "not-provisioned",
+        "check": null
+      },
+      "mesh5": {
+        "state": "down",
+        "reason": "not-provisioned",
+        "check": null
+      }
+    }
+  },
+  "plan": {
+    "outcome": "nothing-to-do",
+    "actions": []
+  }
+}

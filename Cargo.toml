@@ -19,6 +19,7 @@ publish = false
 # `name.workspace = true` and may only add features (AGENTS.md, checks.workspace-deps). Cargo's
 # unused_workspace_dependencies lint keeps this list to what is used.
 [workspace.dependencies]
+skein-api = { path = "crates/skein-api" }
 skein-common = { path = "crates/skein-common" }
 skein-sim-model = { path = "crates/skein-sim-model" }
 skein-systemd = { path = "crates/skein-systemd" }
