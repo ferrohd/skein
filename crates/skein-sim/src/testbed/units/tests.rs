@@ -5,9 +5,9 @@
 
 use rstest::rstest;
 use skein_common::testing::node_id;
+use skein_systemd::testing::unit_name;
 
 use super::*;
-use crate::testbed::systemd::testing::unit_name;
 
 #[rstest]
 #[case::wmediumd(Unit::Wmediumd, "wmediumd.service")]

@@ -5,13 +5,13 @@
 
 use rstest::rstest;
 use skein_common::testing::node_id;
+use skein_systemd::ActiveState;
 use tempfile::TempDir;
 
 use super::*;
 use crate::fs::mode_of;
 use crate::testbed::fakes::{Call, CallLog, FakeUnits, Rule};
 use crate::testbed::plan::{Plan, TEST_PASSPHRASE};
-use crate::testbed::systemd::ActiveState;
 
 /// simhost's layout under `dir`.
 fn paths(dir: &TempDir) -> ContainerPaths {

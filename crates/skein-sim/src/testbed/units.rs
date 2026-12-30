@@ -11,10 +11,10 @@ use std::fmt;
 use std::future::Future;
 
 use skein_common::identity::NodeId;
+use skein_systemd::{ActiveState, Systemd, SystemdError, UnitName};
 use zbus::proxy::CacheProperties;
 
 use super::plan::Netns;
-use super::systemd::{ActiveState, Systemd, SystemdError, UnitName};
 
 /// `KillMachine`'s target: the machine's leader, its init, as `machinectl kill --kill-whom=leader`.
 const KILL_WHOM: &str = "leader";
