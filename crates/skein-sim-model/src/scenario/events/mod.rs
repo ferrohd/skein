@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_common::units::Dbm;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 

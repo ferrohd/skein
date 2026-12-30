@@ -15,7 +15,8 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use crate::identity::MeshId;
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
-use crate::regulatory::{AllowedPairs, ChannelSelection, Pair40};
+use crate::radio::Pair40;
+use crate::regulatory::{AllowedPairs, ChannelSelection};
 
 mod v1;
 

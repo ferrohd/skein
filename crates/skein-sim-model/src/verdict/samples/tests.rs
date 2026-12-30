@@ -8,14 +8,14 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use rstest::rstest;
-use skein_common::regulatory::{Band, Khz};
+use skein_common::radio::{Band, Khz, PeerLink};
 use skein_common::testing::{ms, node_id};
 use strum::VariantArray;
 
 use super::*;
 use crate::ids::Link;
 use crate::records::{
-    Acted, AirtimeCategory, AirtimeSample, InterfaceSample, PeerLink, PlayedEvent, RouteSample,
+    Acted, AirtimeCategory, AirtimeSample, InterfaceSample, PlayedEvent, RouteSample,
     SessionOutcome, StationSample,
 };
 use crate::scenario::{Assert, Scenario};

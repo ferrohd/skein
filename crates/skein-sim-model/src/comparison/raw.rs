@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 use skein_common::identity::NodeId;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use toml::Spanned;
 
 use super::{Bound, CompareName, ComparisonName, VariantName};

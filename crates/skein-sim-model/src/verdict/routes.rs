@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 
 use super::Window;
 use super::statistics::Samples;

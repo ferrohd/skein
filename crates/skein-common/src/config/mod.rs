@@ -43,9 +43,8 @@ use files::{DefaultsFile, Merged, MergedBand, NodeFile, ServiceSections};
 use verdict::{Assumed, FromProvisioning};
 
 use crate::identity::{MeshId, MeshName, NodeId};
-use crate::regulatory::{
-    Band, Mesh5Band, Mesh24Band, Mounting, PerBand, ProfileName, ShippedProfiles,
-};
+use crate::radio::{Band, Mounting, PerBand};
+use crate::regulatory::{Mesh5Band, Mesh24Band, ProfileName, ShippedProfiles};
 use crate::units::{Db, Dbi, Dbm};
 
 /// The content of the four inputs. `None` for a file that does not exist. `Debug` redacts the
@@ -260,7 +259,7 @@ pub fn assess(inputs: &Inputs<'_>) -> Assessment {
 ///
 /// ```compile_fail,E0308
 /// use skein_common::config::{self, BandPlan, BandVerdict, PreviewInputs};
-/// use skein_common::regulatory::Band;
+/// use skein_common::radio::Band;
 ///
 /// fn configure(plan: BandPlan<'_>) {}
 ///

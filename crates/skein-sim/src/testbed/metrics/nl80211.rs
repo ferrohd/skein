@@ -20,9 +20,7 @@ use std::time::Duration;
 
 use futures::TryStreamExt as _;
 use skein_common::identity::MacAddress;
-use skein_common::name::{TextForm, UnknownName};
-use skein_common::regulatory::{Band, Khz};
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use skein_common::radio::{Band, Bitrate, Khz, PeerLink as Plink, Signal, Throughput, Width};
 use thiserror::Error;
 use tracing::warn;
 use wl_nl80211::{
@@ -31,7 +29,6 @@ use wl_nl80211::{
 };
 
 use crate::testbed::netlink::{IfIndex, NetlinkError, nl80211_refused};
-use crate::testbed::rate::{Bitrate, Throughput};
 
 /// A node's mesh interface, named for its band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

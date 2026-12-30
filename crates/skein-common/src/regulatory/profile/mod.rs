@@ -29,8 +29,8 @@ pub use link::{BatmanTimers, LinkSettings, RssiThreshold};
 
 use raw::{RawMountings, RawProfile, RawShippedProfiles};
 
-use super::{Band, Mounting, PerBand};
 use crate::name::{TextForm, UnknownName};
+use crate::radio::{Band, Mounting, PerBand};
 
 /// The profile names the plan defines (05 §3, §6). v1 ships `etsi` only. The text form is the name
 /// in Nix and in `node.toml`.

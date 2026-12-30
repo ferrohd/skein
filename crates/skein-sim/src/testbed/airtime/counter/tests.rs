@@ -5,7 +5,7 @@
 
 use proptest::prelude::*;
 use skein_common::identity::{MacAddress, MacRole};
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_common::testing::node_id;
 
 use super::*;

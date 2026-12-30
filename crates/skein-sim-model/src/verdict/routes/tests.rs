@@ -3,7 +3,7 @@
 
 //! Tests of the routing metrics on hand-made dumps, worked out by hand.
 
-use skein_common::regulatory::Band::{Mesh5, Mesh24};
+use skein_common::radio::Band::{Mesh5, Mesh24};
 use skein_common::testing::{node_id, secs};
 
 use super::*;

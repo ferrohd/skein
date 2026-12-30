@@ -215,10 +215,7 @@ mod tests {
         let merged = NodeSettings::merge(&scenario, &node)
             .expect("merged")
             .node_toml(node_id(7));
-        assert_eq!(
-            merged.mounting(),
-            Some(skein_common::regulatory::Mounting::Uas)
-        );
+        assert_eq!(merged.mounting(), Some(skein_common::radio::Mounting::Uas));
         let toml: Table = merged.as_str().parse().expect("TOML");
         let expected: Table = "node.profile = \"etsi\"\nnode.mounting = \"uas\"\nnode.id = 7\n\
              mesh.name = \"alpha\"\nradio.mesh24.antenna_gain_dbi = 3.0\n\

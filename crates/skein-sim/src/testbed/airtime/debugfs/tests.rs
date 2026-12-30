@@ -6,7 +6,7 @@
 use std::os::unix::fs::symlink;
 
 use rstest::rstest;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_common::testing::node_id;
 
 use super::*;

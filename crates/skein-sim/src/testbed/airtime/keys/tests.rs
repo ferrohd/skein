@@ -7,7 +7,7 @@ use std::convert::Infallible;
 
 use rstest::rstest;
 use skein_common::identity::MacRole;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_common::testing::node_id;
 
 use skein_common::name::assert_text_forms;

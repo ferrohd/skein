@@ -23,7 +23,7 @@
 use std::f64::consts::PI;
 use std::fmt;
 
-use skein_common::regulatory::Khz;
+use skein_common::radio::Khz;
 use skein_common::units::{Db, Dbi, Dbm};
 use thiserror::Error;
 

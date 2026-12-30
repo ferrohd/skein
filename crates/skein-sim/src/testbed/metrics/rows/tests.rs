@@ -6,12 +6,13 @@
 use std::fs;
 
 use rstest::rstest;
+use skein_common::radio::{PeerLink as Plink, Width};
 use skein_common::testing::{mac, node_id};
 
 use super::*;
 use crate::output::columns::header;
 use crate::testbed::netlink::if_index;
-use crate::testbed::netlink::nl80211::{Channel, Plink, Width};
+use crate::testbed::netlink::nl80211::Channel;
 
 #[tokio::test]
 #[expect(

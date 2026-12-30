@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use super::raw::{RawBatman, RawMeshLink};
 use crate::non_empty::NonEmpty;
-use crate::regulatory::{Band, PerBand};
+use crate::radio::{Band, PerBand};
 use crate::units::{Dbm, TimeUnits};
 
 /// A peering RSSI threshold in whole dBm, as the profile gives it (05 §2.1 `rssiThresholdDbm`,

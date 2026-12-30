@@ -15,9 +15,10 @@
 //! Its 802.11 header is [`super::frame`]'s. A frame whose plaintext does not start with Mesh
 //! Control and LLC/SNAP was decrypted with the wrong key: 48 bits of LLC/SNAP make the check.
 
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::SocketAddrV4;
 
 use skein_common::identity::MacAddress;
+use skein_common::radio::groups::{GOSSIP_GROUP, GOSSIP_PORT};
 use thiserror::Error;
 
 use super::frame::{Addressing, Category, Mesh, Msdus};

@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use skein_common::identity::{MacAddress, NodeId};
 use skein_common::non_empty::NonEmpty;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use thiserror::Error;
 use zerocopy::byteorder::little_endian::{I32, U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};

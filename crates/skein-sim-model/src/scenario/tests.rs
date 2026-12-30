@@ -15,7 +15,7 @@ use std::path::Path;
 
 use proptest::prelude::*;
 use rstest::rstest;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_common::testing::node_id;
 use toml::Table;
 

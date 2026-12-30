@@ -6,15 +6,15 @@
 use std::time::Duration;
 
 use rstest::rstest;
-use skein_common::regulatory::{Band, Khz};
+use skein_common::radio::{Band, Khz, PeerLink};
 use skein_common::testing::{ms, node_id, secs};
 
 use super::*;
 use crate::ids::Link;
 use crate::records::{
     Acted, AirtimeCategory, AirtimeSample, ChannelSecond, Datagram, DatagramEvent, Destination,
-    FlowRecords, InterfaceSample, PeerLink, PlayedEvent, Progress, RouteSample, Session,
-    SessionOutcome, StationSample, StreamSecond,
+    FlowRecords, InterfaceSample, PlayedEvent, Progress, RouteSample, Session, SessionOutcome,
+    StationSample, StreamSecond,
 };
 use crate::scenario::{EventKind, Scenario};
 use crate::testing::{flow_name, static_node, threshold};

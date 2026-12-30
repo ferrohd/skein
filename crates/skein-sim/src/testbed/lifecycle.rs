@@ -41,7 +41,7 @@ use std::time::Duration;
 use futures::future::{join_all, try_join_all};
 use skein_common::identity::NodeId;
 use skein_common::non_empty::NonEmpty;
-use skein_common::regulatory::Khz;
+use skein_common::radio::Khz;
 use skein_common::tx_power::TxLevel;
 use skein_sim_model::link::CardMax;
 use thiserror::Error;

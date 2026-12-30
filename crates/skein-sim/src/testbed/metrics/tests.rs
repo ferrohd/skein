@@ -8,14 +8,13 @@ use std::future;
 use rstest::rstest;
 use skein_common::identity::{MacAddress, MacRole};
 use skein_common::name::UnknownName;
-use skein_common::regulatory::{Band, Khz};
+use skein_common::radio::{Band, Bitrate, Khz, PeerLink as Plink, Signal, Throughput, Width};
 use skein_common::testing::{node_id, secs};
 
 use super::*;
 use crate::testbed::csv::Message;
 use crate::testbed::fakes::Transcript;
-use crate::testbed::netlink::nl80211::{Channel, Plink, Signal, Width};
-use crate::testbed::netlink::rate::{Bitrate, Throughput};
+use crate::testbed::netlink::nl80211::Channel;
 use crate::testbed::netlink::{NetlinkError, if_index};
 
 /// What a fake node reports, and how.

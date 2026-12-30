@@ -3,13 +3,12 @@
 
 //! skein-sim's netlink code, sealed for its move into the crate `skein-netlink` (ADR-178): the
 //! generic netlink codec with nl80211's `card_max` ([`genl`]), batman-adv's dumps ([`batman`]),
-//! nl80211's interfaces and stations ([`nl80211`]), the rates the kernel measures ([`rate`]), the
-//! [`Connection`] of each socket and the [`NetlinkError`] of them all.
+//! nl80211's interfaces and stations ([`nl80211`]), the [`Connection`] of each socket and the
+//! [`NetlinkError`] of them all. What they read is in skein-common's `radio` vocabulary.
 //!
-//! Its modules (`testbed::genl`, `testbed::batman`, `testbed::rate`, `testbed::metrics::nl80211`
-//! and this one's) import std, external crates, skein-common, skein-sim-model's `PeerLink` (until
-//! skein-common's `radio` module holds it) and each other, nothing else of skein-sim. The rest of
-//! skein-sim imports them only through the exports here, one by one, a module of exports per
+//! Its modules (`testbed::genl`, `testbed::batman`, `testbed::metrics::nl80211` and this one's)
+//! import std, external crates, skein-common and each other, nothing else of skein-sim. The rest
+//! of skein-sim imports them only through the exports here, one by one, a module of exports per
 //! module of the set, as the crate will export them.
 
 mod connection;
@@ -47,13 +46,8 @@ pub(crate) mod batman {
 /// nl80211's mesh interfaces and their stations.
 pub(crate) mod nl80211 {
     #[cfg(test)]
-    pub(crate) use crate::testbed::metrics::nl80211::{Channel, Plink};
+    pub(crate) use crate::testbed::metrics::nl80211::Channel;
     pub(crate) use crate::testbed::metrics::nl80211::{
-        Interface, Signal, Station, StationError, Width, interface_dump, station_dump,
+        Interface, Station, StationError, interface_dump, station_dump,
     };
-}
-
-/// The rates the kernel measures, in its units.
-pub(crate) mod rate {
-    pub(crate) use crate::testbed::rate::{Bitrate, Throughput};
 }

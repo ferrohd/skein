@@ -8,6 +8,7 @@ use netlink_packet_core::{DefaultNla, Emitable as _, Nla as _, ParseableParametr
 use netlink_packet_generic::GenlHeader;
 use proptest::prelude::*;
 use rstest::rstest;
+use strum::VariantArray;
 
 use super::*;
 use crate::testbed::genl::{changed, recorded_bytes};

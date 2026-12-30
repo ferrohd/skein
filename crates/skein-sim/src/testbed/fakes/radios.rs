@@ -6,7 +6,7 @@
 use std::future::Future;
 
 use skein_common::identity::NodeId;
-use skein_common::regulatory::Khz;
+use skein_common::radio::Khz;
 use skein_common::tx_power::TxLevel;
 
 use super::{Call, CallLog};

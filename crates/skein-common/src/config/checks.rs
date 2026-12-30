@@ -12,7 +12,8 @@ use super::verdict::{
 use super::{BandInput, files, mounting};
 use crate::identity::{MeshName, NodeId};
 use crate::non_empty::{NonEmpty, both};
-use crate::regulatory::{CallsignId, Mesh5Band, Mesh24Band, Mounting, PerBand, Profile};
+use crate::radio::{Mounting, PerBand};
+use crate::regulatory::{CallsignId, Mesh5Band, Mesh24Band, Profile};
 use crate::tx_power::Antenna;
 
 /// What a provisioned node has: everything it needs before a band may transmit (ADR-076, ADR-079),

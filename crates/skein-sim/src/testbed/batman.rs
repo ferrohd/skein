@@ -21,12 +21,11 @@ use std::time::Duration;
 use nix::errno::Errno;
 use skein_common::identity::MacAddress;
 use skein_common::name::UnknownName;
-use skein_common::regulatory::Band;
+use skein_common::radio::{Band, Throughput};
 use thiserror::Error;
 
 use super::genl::{Dump, Family, Message, Reader, ReplyError, u32_attr};
 use super::netlink::IfIndex;
-use super::rate::Throughput;
 
 /// batman-adv's generic netlink family and its version (`batadv_netlink_family`).
 const BATADV_FAMILY: &str = "batadv";

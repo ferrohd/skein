@@ -7,11 +7,12 @@
 use std::net::Ipv4Addr;
 
 use rstest::rstest;
+use skein_common::radio::groups::{CHAT_GROUP, SA_GROUP};
 use skein_common::testing::{node_id, secs};
 use skein_sim_model::ids::Seed;
 
 use super::super::fake_net::{FakeGroup, Made};
-use super::super::multicast::{CHAT_GROUP, Report, SA_GROUP, talkgroup};
+use super::super::multicast::{Report, talkgroup};
 use super::*;
 
 /// The seed of the fakes' runs.

@@ -22,7 +22,7 @@ use super::*;
 use crate::fixtures::CHAN_SEQ_V1_JSON;
 use crate::identity::MeshName;
 use crate::name::assert_text_forms;
-use crate::regulatory::Channel5;
+use crate::radio::Channel5;
 
 /// A word source that replays the given words, for tests of the sampler and the shuffle.
 struct Scripted<'a>(std::iter::Copied<std::slice::Iter<'a, u32>>);

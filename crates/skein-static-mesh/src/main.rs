@@ -21,7 +21,7 @@ use clap::Parser;
 use skein_common::config::{self, BandVerdict, ConfigError, Paths};
 use skein_common::error::ErrorChain;
 use skein_common::identity::{MacAddress, WIPHYS_DIR};
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use strum::VariantArray as _;
 use tempfile::NamedTempFile;
 use thiserror::Error;

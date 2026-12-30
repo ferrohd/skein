@@ -6,7 +6,7 @@
 use nix::errno::Errno;
 use proptest::prelude::*;
 use rstest::rstest;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_common::testing::node_id;
 use skein_sim_model::scenario::{EudLink, ImageConfig};
 

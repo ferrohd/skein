@@ -9,8 +9,8 @@ use std::time::Duration;
 use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::Value as Json;
-use skein_common::regulatory::Band::{Mesh5, Mesh24};
-use skein_common::regulatory::{Band, Khz};
+use skein_common::radio::Band::{Mesh5, Mesh24};
+use skein_common::radio::{Band, Khz};
 use skein_common::testing::node_id;
 use skein_common::units::{Db, Dbi, Dbm};
 

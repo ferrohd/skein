@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use rstest::rstest;
 use skein_common::config::DownReason;
-use skein_common::regulatory::{Band, Mounting};
+use skein_common::radio::{Band, Mounting};
 use skein_common::testing::secs;
 use skein_common::tx_power::TxLevel;
 use strum::VariantArray;

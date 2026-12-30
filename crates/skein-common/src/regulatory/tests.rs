@@ -15,6 +15,7 @@ use strum::VariantArray;
 use super::*;
 use crate::fixtures::PROFILES_JSON;
 use crate::name::assert_text_forms;
+use crate::radio::{Band, FreqRange, Khz, Mounting};
 use crate::units::Dbm;
 
 fn fixture() -> Value {

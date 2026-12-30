@@ -26,6 +26,9 @@
 //!   The RTP header and the sender report are written as ADR-138 does the network's headers:
 //!   `#[repr(C)]` structs of network-order fields that zerocopy casts to bytes, laid out as RFC 3550
 //!   when the crate compiles; the source description, as long as its names, byte by byte.
+//!
+//! [`SA_GROUP`]: skein_common::radio::groups::SA_GROUP
+//! [`CHAT_GROUP`]: skein_common::radio::groups::CHAT_GROUP
 
 use std::mem::{offset_of, size_of};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -33,6 +36,7 @@ use std::ops::Range;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
+use skein_common::radio::groups::{TALKGROUP_BASE_PORT, TALKGROUP_NETWORK};
 use zerocopy::byteorder::network_endian::{U16, U32};
 use zerocopy::{Immutable, IntoBytes};
 

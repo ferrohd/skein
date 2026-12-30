@@ -8,7 +8,7 @@
 
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
-use skein_common::regulatory::{Band, PerBand};
+use skein_common::radio::{Band, PerBand};
 use strum::VariantArray;
 
 /// Writes each band's value under the band's text form, in [`Band::VARIANTS`] order.

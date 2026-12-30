@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::regulatory::{Band, Khz};
+use skein_common::radio::{Band, Khz, PeerLink};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::ids::Link;

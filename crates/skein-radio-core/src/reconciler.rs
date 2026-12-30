@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use skein_common::config::{self, BandRules, BandVerdict};
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::regulatory::{Band, PerBand};
+use skein_common::radio::{Band, PerBand};
 use skein_common::tx_power::TxPower;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
@@ -187,7 +187,7 @@ pub struct Status {
 ///
 /// # Examples
 /// ```
-/// use skein_common::regulatory::PerBand;
+/// use skein_common::radio::PerBand;
 /// use skein_radio_core::testing::{self, GROUND};
 /// use skein_radio_core::{
 ///     BandResult, Command, Input, OutcomeKind, PERIODIC_OBSERVE, RadioCore, Readings,

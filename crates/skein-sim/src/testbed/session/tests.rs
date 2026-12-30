@@ -11,7 +11,7 @@ use std::path::Path;
 
 use nix::errno::Errno;
 use rstest::rstest;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_common::testing::node_id;
 use skein_sim_model::link::CUT_SNR;
 use skein_sim_model::scenario::{EudLink, ImageConfig, Scenario};
