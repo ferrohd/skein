@@ -4,9 +4,9 @@
 //! The systems the testbed drives, one trait per system and consumer (AGENTS.md: external systems
 //! behind ports): hwsim and nl80211 for radios, the namespace files for network namespaces,
 //! rtnetlink for links, wmediumd for the medium and, once started, its links' SNRs ([`Air`]), NixOS's
-//! containers for the nodes, hwsim's debugfs for radar ([`Radar`]), sockets in the namespaces
-//! for the flows ([`Sockets`]), and the EUDs' announcements with their nodes' translation tables
-//! ([`Announcements`]).
+//! containers for the nodes, hwsim's debugfs for radar ([`Radar`]), and sockets in the namespaces
+//! for the flows ([`Sockets`]). A port with one consumer and one adapter, both in one module, lives
+//! there: the EUDs' announcements with their nodes' translation tables (`announce::Announcements`).
 //!
 //! Each system's consumers are the setup and its teardown ([`Radios`], [`Namespaces`], [`Links`],
 //! [`Medium`], [`Containers`]), the play of a run's events ([`RadioPower`], [`LinkEvents`],
@@ -35,10 +35,9 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use super::announce::AnnounceProblem;
 use super::netlink::NetlinkError;
 use super::netns::{InNetns, Misplaced, NetnsFd, Placed, PlacedVeth};
-use super::plan::{EudVeth, Netns, NodeBed, NodeContainer, Radio, VethEnd};
+use super::plan::{Netns, NodeBed, NodeContainer, Radio, VethEnd};
 use super::traffic::{Endpoint, Marking, Membership};
 use super::units::Unit;
 use super::wmediumd::WmediumdConfig;
@@ -163,30 +162,6 @@ pub(crate) trait LinkEvents {
         &self,
         node: Placed<'_, &NodeBed>,
     ) -> impl Future<Output = Result<(), PortError>> + Send;
-}
-
-/// The EUDs announcing themselves (ADR-132): a gratuitous ARP reply from an EUD's end, in its
-/// namespace, and whether its node's batman-adv translation table holds it.
-pub(crate) trait Announcements {
-    /// Whether the translation table of `eud`'s node holds the EUD's MAC as a local client; not
-    /// while the node has no mesh interface (off, or booting).
-    fn holds(&mut self, eud: EudVeth)
-    -> impl Future<Output = Result<bool, AnnounceProblem>> + Send;
-
-    /// Sends one announcement of `eud` from its end ([`EudVeth::eud_end`]), in its namespace.
-    fn announce(
-        &mut self,
-        eud: EudVeth,
-    ) -> impl Future<Output = Result<Announced, PortError>> + Send;
-}
-
-/// What came of an announcement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Announced {
-    /// It went out of the EUD's end.
-    Sent,
-    /// The EUD is unplugged: its end is down, and nothing went out.
-    Unplugged,
 }
 
 /// The medium between the radios, wmediumd (08 §2.3), as the setup starts it and its teardown stops
