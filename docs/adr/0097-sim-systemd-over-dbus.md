@@ -1,4 +1,4 @@
-# ADR-097 skein-sim controls systemd over D-Bus, with zbus and its own proxy **[Amended by ADR-108: item 3, `KillMachine` and `ResetFailedUnit`]**
+# ADR-097 skein-sim controls systemd over D-Bus, with zbus and its own proxy **[Amended by ADR-108: item 3, `KillMachine` and `ResetFailedUnit`; ADR-186: the proxy and the job wait move to `skein-systemd`, shared with radiod]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

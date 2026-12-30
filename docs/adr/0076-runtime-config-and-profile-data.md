@@ -1,4 +1,4 @@
-# ADR-076 Runtime profile data, provisioning and node.toml handling **[Amended by ADR-077; ADR-079: item 4]**
+# ADR-076 Runtime profile data, provisioning and node.toml handling **[Amended by ADR-077; ADR-079: item 4; ADR-182: radiod writes `node.toml` and the passphrase file]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-18

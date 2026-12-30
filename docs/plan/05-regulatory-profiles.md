@@ -360,7 +360,10 @@ the policy and do not repeat the structure (ADR-118, ADR-123).
 7. Publish profile, mounting, channels, `tx_total`, estimated EIRP, limiting term and CAC/radar state incl. the current
    position in the pair sequence (dashboard, `/metrics`, gossip).
 
-The reconcile loop re-applies after drift (e.g. driver reload after a firmware crash, watchdog recovery).
+The reconcile loop re-applies after drift (e.g. driver reload after a firmware crash, watchdog recovery). radiod
+observes and plans again on kernel and wpa_supplicant events, on a change of the desired state, after its own actions
+and at its deadlines; observes everything again after a lost event (a netlink overrun, a lost connection or control
+socket, a driver reload); and observes everything every 60 s, T27's radio recovery limit (ADR-183).
 
 ### 5.3 Changing the mounting
 

@@ -370,8 +370,9 @@ DSCP AF41 → batman multicast packet type to all nodes → node table → dashb
 warnings), radiod (hosts file), cotd, pttd, videod. Not used for gateway selection. Spec: `04-networking.md` §14.
 
 ### 6.6 Configuration
-Dashboard form → `skein-dashboard` validates (shared schema in `skein-common`) → writes `/persist/skein/node.toml`
-→ notifies `skein-radiod` → radiod computes the target state (etsi profile + mounting + mesh ID → hashed `mesh5`
+Dashboard form → `skein-dashboard` previews it (shared schema in `skein-common`) → sends the draft to `skein-radiod`'s
+`POST /apply` (the passphrase by `PUT /passphrase`; ADR-182) → radiod checks it, writes `/persist/skein/node.toml`
+and computes the target state (etsi profile + mounting + mesh ID → hashed `mesh5`
 pair; per-band antenna gain (default 5 dBi) / feed loss (default 0, ≤ 3 dB) / requested power → TX power per
 `05-regulatory-profiles.md`) → applies (wpa_supplicant configs, batman via genl, bridge mdb, nftables, tc, dnsmasq,
 routes) → reports the result. Changing `mounting` affects `mesh5` only (`ground` → 60 s CAC before it transmits;
