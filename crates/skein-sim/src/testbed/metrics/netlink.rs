@@ -16,7 +16,7 @@ use futures::TryStreamExt as _;
 use genetlink::GenetlinkHandle;
 use skein_common::identity::{MacAddress, NodeId};
 use tokio_util::task::AbortOnDropHandle;
-use wl_nl80211::Nl80211Handle;
+use wl_nl80211::{Nl80211Error, Nl80211Handle};
 
 use super::{Interface, NodeState, NodeStates, ScrapeError, Station, nl80211};
 use crate::testbed::batman::{self, Neighbour, Route};
@@ -152,12 +152,26 @@ impl NodeState for NetnsState {
     }
 
     async fn stations(&mut self, interface: Interface) -> Result<Vec<Station>, ScrapeError> {
-        let request = nl80211::station_dump(interface.index());
-        match genl::dump(&self.genl, request).await {
-            Ok(replies) => nl80211::stations(&replies).map_err(ScrapeError::Stations),
+        let replies: Result<Vec<_>, _> = self
+            .nl80211()
+            .station()
+            .dump(interface.index())
+            .execute()
+            .await
+            .try_collect()
+            .await;
+        match replies {
+            Ok(replies) => nl80211::stations(replies.iter().map(|reply| &reply.payload))
+                .map_err(ScrapeError::Stations),
             // Gone since it was found.
-            Err(PortError::Refused(e)) if gone(&e) => Ok(Vec::new()),
-            Err(e) => Err(e.into()),
+            Err(e) if refused_as_gone(&e) => Ok(Vec::new()),
+            Err(e) => Err(ScrapeError::StationDump(e)),
         }
     }
+}
+
+/// Whether nl80211's failure `error` is the kernel's refusal because the interface asked about is
+/// not there ([`gone`]).
+fn refused_as_gone(error: &Nl80211Error) -> bool {
+    matches!(error, Nl80211Error::NetlinkError { error, .. } if gone(&error.to_io()))
 }

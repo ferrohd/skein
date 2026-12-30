@@ -1,17 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! A node's mesh interfaces and their stations from nl80211's replies, checked once, here. Numbers
-//! are those of the kernel's `include/uapi/linux/nl80211.h` (asserted against linux-skein's by
-//! `checks.header-numbers`, and checked against the kernel's replies recorded in the tests).
+//! A node's mesh interfaces and their stations from wl-nl80211's messages, checked once, here
+//! (checked against the kernel's replies recorded in the tests). wl-nl80211's attributes grow with
+//! the kernel's: each is taken with `if let`.
 //!
-//! - **Interfaces:** `wl-nl80211`'s messages. An interface counts if its name is a band's, as Skein
-//!   names its mesh interfaces (07, ADR-085); any other is left out. wl-nl80211's attributes grow
-//!   with the kernel's: each is taken with `if let`.
-//! - **Stations:** read here, from the dump's own messages. wl-nl80211 (0.9, and its successor
-//!   netlink-packet-nl80211 to 1.0.0-rc5) reads `NL80211_STA_INFO_AIRTIME_LINK_METRIC` as a u16,
-//!   which the kernel puts as a u32 (`nl80211_send_station`), so it refuses every mesh station;
-//!   1.0.0-rc6 reads a u32 (ADR-168), and the stations move to it with #460.
+//! - **Interfaces:** an interface counts if its name is a band's, as Skein names its mesh
+//!   interfaces (07, ADR-085); any other is left out.
+//! - **Stations:** each entry of the station dump, `NL80211_CMD_NEW_STATION`, with its address and
+//!   its station information. netlink-packet-nl80211 reads every mesh station since 1.0.0-rc6, which
+//!   reads `NL80211_STA_INFO_AIRTIME_LINK_METRIC` as the u32 the kernel puts (ADR-168, ADR-111
+//!   item 2).
 
 // Production code reads the kernel's replies with checked access; a test's out-of-range index is
 // its failure report.
@@ -19,12 +18,16 @@
 
 use std::time::Duration;
 
+use skein_common::identity::MacAddress;
 use skein_common::regulatory::{Band, Khz};
+use thiserror::Error;
 use tracing::warn;
-use wl_nl80211::{Nl80211Attr, Nl80211ChannelWidth, Nl80211Message};
+use wl_nl80211::{
+    Nl80211Attr, Nl80211ChannelWidth, Nl80211Command, Nl80211Message, Nl80211PeerLinkState,
+    Nl80211RateInfo, Nl80211StaInfo,
+};
 
 use super::{Channel, Interface, Plink, Signal, Station, Width};
-use crate::testbed::genl::{Message, Nl80211, Reader, ReplyError, u32_attr};
 use crate::testbed::rate::{Bitrate, Throughput};
 
 /// The mesh interfaces of an interface dump's `replies`, in their order.
@@ -116,120 +119,113 @@ const fn width(width: Nl80211ChannelWidth) -> Option<Width> {
     }
 }
 
-/// `NL80211_CMD_GET_STATION`.
-const NL80211_CMD_GET_STATION: u8 = 17;
-/// `NL80211_CMD_NEW_STATION`: a station dump's entries.
-const NL80211_CMD_NEW_STATION: u8 = 19;
-/// `NL80211_ATTR_IFINDEX` (u32).
-const NL80211_ATTR_IFINDEX: u16 = 3;
-/// `NL80211_ATTR_MAC` (6 bytes): the station's address.
-const NL80211_ATTR_MAC: u16 = 6;
-/// `NL80211_ATTR_STA_INFO` (nested, `enum nl80211_sta_info`).
-const NL80211_ATTR_STA_INFO: u16 = 21;
-/// `NL80211_STA_INFO_INACTIVE_TIME` (u32, ms).
-const NL80211_STA_INFO_INACTIVE_TIME: u16 = 1;
-/// `NL80211_STA_INFO_PLINK_STATE` (u8, `enum nl80211_plink_state`).
-const NL80211_STA_INFO_PLINK_STATE: u16 = 6;
-/// `NL80211_STA_INFO_SIGNAL` (s8, dBm).
-const NL80211_STA_INFO_SIGNAL: u16 = 7;
-/// `NL80211_STA_INFO_TX_BITRATE` (nested, `enum nl80211_rate_info`).
-const NL80211_STA_INFO_TX_BITRATE: u16 = 8;
-/// `NL80211_STA_INFO_RX_PACKETS` (u32).
-const NL80211_STA_INFO_RX_PACKETS: u16 = 9;
-/// `NL80211_STA_INFO_TX_PACKETS` (u32).
-const NL80211_STA_INFO_TX_PACKETS: u16 = 10;
-/// `NL80211_STA_INFO_TX_RETRIES` (u32).
-const NL80211_STA_INFO_TX_RETRIES: u16 = 11;
-/// `NL80211_STA_INFO_TX_FAILED` (u32).
-const NL80211_STA_INFO_TX_FAILED: u16 = 12;
-/// `NL80211_STA_INFO_SIGNAL_AVG` (s8, dBm).
-const NL80211_STA_INFO_SIGNAL_AVG: u16 = 13;
-/// `NL80211_STA_INFO_RX_BITRATE` (nested, `enum nl80211_rate_info`).
-const NL80211_STA_INFO_RX_BITRATE: u16 = 14;
-/// `NL80211_STA_INFO_EXPECTED_THROUGHPUT` (u32, kbit/s).
-const NL80211_STA_INFO_EXPECTED_THROUGHPUT: u16 = 27;
-/// `NL80211_RATE_INFO_BITRATE32` (u32, multiples of 100 kbit/s).
-const NL80211_RATE_INFO_BITRATE32: u16 = 5;
-/// `NL80211_PLINK_LISTEN`.
-const NL80211_PLINK_LISTEN: u8 = 0;
-/// `NL80211_PLINK_OPN_SNT`.
-const NL80211_PLINK_OPN_SNT: u8 = 1;
-/// `NL80211_PLINK_OPN_RCVD`.
-const NL80211_PLINK_OPN_RCVD: u8 = 2;
-/// `NL80211_PLINK_CNF_RCVD`.
-const NL80211_PLINK_CNF_RCVD: u8 = 3;
-/// `NL80211_PLINK_ESTAB`.
-const NL80211_PLINK_ESTAB: u8 = 4;
-/// `NL80211_PLINK_HOLDING`.
-const NL80211_PLINK_HOLDING: u8 = 5;
-/// `NL80211_PLINK_BLOCKED`.
-const NL80211_PLINK_BLOCKED: u8 = 6;
-
-/// `NL80211_CMD_GET_STATION` of the interface at `interface` (a dump).
-pub(super) fn station_dump(interface: u32) -> Message<Nl80211> {
-    Message::new(
-        NL80211_CMD_GET_STATION,
-        vec![u32_attr(NL80211_ATTR_IFINDEX, interface)],
-    )
-}
-
 /// The stations of a station dump's `replies`, in their order.
-pub(super) fn stations(replies: &[Message<Nl80211>]) -> Result<Vec<Station>, ReplyError> {
-    replies.iter().map(station).collect()
+pub(super) fn stations<'m>(
+    replies: impl IntoIterator<Item = &'m Nl80211Message>,
+) -> Result<Vec<Station>, StationError> {
+    replies.into_iter().map(station).collect()
 }
 
 /// The station of `reply`: its address and what the kernel reports of it. The kernel puts each
 /// counter and measure only once it has one (`sinfo->filled`), so each may be missing.
-fn station(reply: &Message<Nl80211>) -> Result<Station, ReplyError> {
-    let entry = Reader::of(reply, NL80211_CMD_NEW_STATION)?;
-    let info = entry.required(NL80211_ATTR_STA_INFO, Reader::nested)?;
-    let plink = info
-        .u8(NL80211_STA_INFO_PLINK_STATE)?
-        .map(|state| plink(state).ok_or(info.unknown(NL80211_STA_INFO_PLINK_STATE)))
-        .transpose()?;
-    Ok(Station {
-        address: entry.required(NL80211_ATTR_MAC, Reader::address)?,
-        plink,
-        signal: info.i8(NL80211_STA_INFO_SIGNAL)?.map(Signal::from_dbm),
-        signal_avg: info.i8(NL80211_STA_INFO_SIGNAL_AVG)?.map(Signal::from_dbm),
-        expected_throughput: info
-            .u32(NL80211_STA_INFO_EXPECTED_THROUGHPUT)?
-            .map(Throughput::from_kbps),
-        tx_bitrate: bitrate(&info, NL80211_STA_INFO_TX_BITRATE)?,
-        rx_bitrate: bitrate(&info, NL80211_STA_INFO_RX_BITRATE)?,
-        inactive: info
-            .u32(NL80211_STA_INFO_INACTIVE_TIME)?
-            .map(|ms| Duration::from_millis(u64::from(ms))),
-        tx_packets: info.u32(NL80211_STA_INFO_TX_PACKETS)?,
-        tx_retries: info.u32(NL80211_STA_INFO_TX_RETRIES)?,
-        tx_failed: info.u32(NL80211_STA_INFO_TX_FAILED)?,
-        rx_packets: info.u32(NL80211_STA_INFO_RX_PACKETS)?,
+fn station(reply: &Nl80211Message) -> Result<Station, StationError> {
+    if reply.cmd != Nl80211Command::NewStation {
+        return Err(StationError::Command(u8::from(reply.cmd)));
+    }
+    let mut address = None;
+    let mut info = None;
+    for attribute in &reply.attributes {
+        if let Nl80211Attr::Mac(octets) = attribute {
+            address = Some(MacAddress::new(*octets));
+        } else if let Nl80211Attr::StaInfo(attributes) = attribute {
+            info = Some(attributes);
+        }
+    }
+    let mut station = Station {
+        address: address.ok_or(StationError::NoAddress)?,
+        plink: None,
+        signal: None,
+        signal_avg: None,
+        expected_throughput: None,
+        tx_bitrate: None,
+        rx_bitrate: None,
+        inactive: None,
+        tx_packets: None,
+        tx_retries: None,
+        tx_failed: None,
+        rx_packets: None,
+    };
+    for attribute in info.ok_or(StationError::NoInfo)? {
+        if let Nl80211StaInfo::PeerLinkState(state) = attribute {
+            station.plink = Some(plink(*state).ok_or(StationError::Plink(u8::from(*state)))?);
+        } else if let Nl80211StaInfo::Signal(dbm) = attribute {
+            station.signal = Some(Signal::from_dbm(*dbm));
+        } else if let Nl80211StaInfo::SignalAvg(dbm) = attribute {
+            station.signal_avg = Some(Signal::from_dbm(*dbm));
+        } else if let Nl80211StaInfo::ExpectedThroughput(kbps) = attribute {
+            station.expected_throughput = Some(Throughput::from_kbps(*kbps));
+        } else if let Nl80211StaInfo::TxBitrate(rate) = attribute {
+            station.tx_bitrate = bitrate(rate);
+        } else if let Nl80211StaInfo::RxBitrate(rate) = attribute {
+            station.rx_bitrate = bitrate(rate);
+        } else if let Nl80211StaInfo::InactiveTime(ms) = attribute {
+            station.inactive = Some(Duration::from_millis(u64::from(*ms)));
+        } else if let Nl80211StaInfo::TxPackets(count) = attribute {
+            station.tx_packets = Some(*count);
+        } else if let Nl80211StaInfo::TxRetries(count) = attribute {
+            station.tx_retries = Some(*count);
+        } else if let Nl80211StaInfo::TxFailed(count) = attribute {
+            station.tx_failed = Some(*count);
+        } else if let Nl80211StaInfo::RxPackets(count) = attribute {
+            station.rx_packets = Some(*count);
+        }
+    }
+    Ok(station)
+}
+
+/// A peer link's state; `None` for one past the kernel's `enum nl80211_plink_state`.
+const fn plink(state: Nl80211PeerLinkState) -> Option<Plink> {
+    match state {
+        Nl80211PeerLinkState::Listen => Some(Plink::Listen),
+        Nl80211PeerLinkState::OpenSent => Some(Plink::OpenSent),
+        Nl80211PeerLinkState::OpenReceived => Some(Plink::OpenReceived),
+        Nl80211PeerLinkState::ConfirmReceived => Some(Plink::ConfirmReceived),
+        Nl80211PeerLinkState::Established => Some(Plink::Established),
+        Nl80211PeerLinkState::Holding => Some(Plink::Holding),
+        Nl80211PeerLinkState::Blocked => Some(Plink::Blocked),
+        // So is a variant a later wl-nl80211 adds, as its enum is `#[non_exhaustive]`.
+        Nl80211PeerLinkState::Other(_) | _ => None,
+    }
+}
+
+/// The rate of a rate's attributes. The kernel puts the 32-bit rate whenever it knows the rate, the
+/// 16-bit one only with it (`nl80211_put_sta_rate`).
+fn bitrate(rate: &[Nl80211RateInfo]) -> Option<Bitrate> {
+    rate.iter().find_map(|attribute| {
+        if let Nl80211RateInfo::Bitrate32(rate) = attribute {
+            Some(Bitrate::from_100kbps(*rate))
+        } else {
+            None
+        }
     })
 }
 
-/// A peer link's state (`enum nl80211_plink_state`); `None` for one past the enum.
-const fn plink(state: u8) -> Option<Plink> {
-    match state {
-        NL80211_PLINK_LISTEN => Some(Plink::Listen),
-        NL80211_PLINK_OPN_SNT => Some(Plink::OpenSent),
-        NL80211_PLINK_OPN_RCVD => Some(Plink::OpenReceived),
-        NL80211_PLINK_CNF_RCVD => Some(Plink::ConfirmReceived),
-        NL80211_PLINK_ESTAB => Some(Plink::Established),
-        NL80211_PLINK_HOLDING => Some(Plink::Holding),
-        NL80211_PLINK_BLOCKED => Some(Plink::Blocked),
-        _ => None,
-    }
-}
-
-/// The rate in the nested attribute `kind`. The kernel puts the 32-bit rate whenever it knows the
-/// rate, the 16-bit one only with it (`nl80211_put_sta_rate`).
-fn bitrate(info: &Reader<'_>, kind: u16) -> Result<Option<Bitrate>, ReplyError> {
-    match info.nested(kind)? {
-        Some(rate) => Ok(rate
-            .u32(NL80211_RATE_INFO_BITRATE32)?
-            .map(Bitrate::from_100kbps)),
-        None => Ok(None),
-    }
+/// Why a station dump's entry is not what was asked. An entry wl-nl80211 cannot decode fails the
+/// dump before it gets here (`ScrapeError::StationDump`).
+#[derive(Debug, Error)]
+pub(crate) enum StationError {
+    /// An entry of another command than `NL80211_CMD_NEW_STATION`.
+    #[error("an entry of command {0}, not a station")]
+    Command(u8),
+    /// An entry without its station's address (`NL80211_ATTR_MAC`).
+    #[error("a station without its address")]
+    NoAddress,
+    /// An entry without its station's information (`NL80211_ATTR_STA_INFO`).
+    #[error("a station without its information")]
+    NoInfo,
+    /// A peer link state past the kernel's enum.
+    #[error("a station whose peer link state is {0}, which this code does not know")]
+    Plink(u8),
 }
 
 #[cfg(test)]
