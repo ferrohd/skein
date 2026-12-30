@@ -183,7 +183,7 @@ impl fmt::Display for StartReason {
     doc = "The kind of a [`TxPowerReason`]. The text form is its label."
 )]
 pub enum TxPowerReason {
-    /// The band starts in the same plan, before it (05 §5.2: step 6 follows step 5).
+    /// The band starts in the same plan (05 §5.2 steps 5 and 6), so its TX power is set anew.
     #[strum_discriminants(strum(to_string = "started"))]
     Started,
     /// radiod started the band and has no record of setting its TX power since, and no reading

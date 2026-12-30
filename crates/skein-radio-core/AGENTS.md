@@ -18,7 +18,10 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   a preview's assessment cannot become one.
 - The planner reads the whole desired and observed state, never what woke the core (ADR-175 item 4, ADR-183).
 - Each band is planned alone: a band its verdict keeps down, or whose action fails, takes no other band with it
-  (B16). A band's actions come in 05 §5.2's order: stop, regdomain, start, TX power.
+  (B16). A band's actions come in 05 §5.2's order: stop, regdomain, start, TX power. One function, `plan::in_order`,
+  sets that order, so the Decide row on TX power before the mesh join (12 §5) changes one place.
+- Verifying a run runs nothing: a band whose action failed is planned again at the next wake-up, at the latest the
+  periodic observe, with no backoff and no state kept for it (ADR-189).
 - A mounting change touches `mesh5` only, an antenna change only that band's TX power, and a changed passphrase
   starts every running band again (05 §5.3, ADR-115's follow-up).
 - Readings are compared exactly, in their units' own rounding (ADR-183 item 5).

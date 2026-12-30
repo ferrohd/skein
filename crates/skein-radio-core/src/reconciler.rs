@@ -73,8 +73,8 @@ pub enum Outcome {
     #[strum_discriminants(strum(to_string = "converged"))]
     Converged(PerBand<Settled>),
     /// After a run, these bands still have something to do: an action failed, or a reading
-    /// differs. Verifying runs nothing; the next wake-up plans again, at the latest the periodic
-    /// observe.
+    /// differs. Verifying runs nothing: the next wake-up plans them again, at the latest the
+    /// periodic observe, with no backoff (ADR-189).
     #[strum_discriminants(strum(to_string = "unconverged"))]
     Unconverged(NonEmpty<Band>),
 }
@@ -168,7 +168,10 @@ pub struct Status {
 
 /// radiod's core (ADR-175): a level-triggered reconciler. It holds the desired state, what it
 /// observed and its record of what it applied; it asks the shell to observe on every wake-up of
-/// ADR-183, plans from the whole state when the readings come, and verifies after a run.
+/// ADR-183, plans from the whole state when the readings come, and verifies after a run. What a
+/// run leaves undone, such as a band whose action failed, is planned again at the next wake-up,
+/// at the latest the periodic observe [`PERIODIC_OBSERVE`] after the last full one, with no
+/// backoff and no state kept for it (ADR-189).
 ///
 /// The shell runs a step's commands in order and hands each one's result to the core before any
 /// other input (ADR-175 item 5: the task that owns the core runs them).
@@ -301,7 +304,8 @@ impl RadioCore {
         self.observed.read(readings);
     }
 
-    /// Plans from the state after a run to verify it; runs nothing (ADR-175 item 4).
+    /// Plans from the state after a run to verify it, and runs nothing (ADR-175 item 4): a band
+    /// left with something to do waits for the next wake-up (ADR-189).
     fn verify(&mut self, now: Instant) -> Step {
         let plan = plan::plan(&self.desired, &self.observed, now);
         match self.keep(&plan) {

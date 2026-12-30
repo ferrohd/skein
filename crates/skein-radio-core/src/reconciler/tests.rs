@@ -237,6 +237,95 @@ fn a_failed_action_leaves_only_its_band_to_the_next_wake_up() {
     );
 }
 
+/// What wakes the core after a failed run, in the retry test.
+#[derive(Debug, Clone, Copy)]
+enum NextWakeUp {
+    /// A `wpa_supplicant` event, at the instant of the failure.
+    Event,
+    /// A lost control socket, at the instant of the failure.
+    Loss,
+    /// No event: the periodic deadline, when it is due.
+    PeriodicDeadline,
+}
+
+/// `plan` run with `mesh24`'s first action, its start, failing, and every `mesh5` action done.
+#[track_caller]
+fn ran_with_mesh24_failing(plan: Plan) -> Ran {
+    let (mesh24, mesh5) = plan.into_bands();
+    assert_eq!(
+        mesh24.actions().first().map(BandAction::kind),
+        Some(BandActionKind::Start),
+        "{:?}",
+        mesh24.without_plan()
+    );
+    Ran {
+        mesh24: BandRan {
+            done: Vec::new(),
+            failure: Some(Failure {
+                action: BandActionKind::Start,
+                error: "wpa-supplicant-failed",
+            }),
+        },
+        mesh5: BandRan {
+            done: mesh5.into_actions(),
+            failure: None,
+        },
+        readings: unknown(),
+    }
+}
+
+/// ADR-189: no backoff. The same failure, three times over, is planned again by the very next
+/// wake-up, at the instant of the failure for an event or a loss, and by the periodic deadline
+/// within [`PERIODIC_OBSERVE`] without one; the plan is the same each time.
+#[rstest]
+#[case::an_event(NextWakeUp::Event)]
+#[case::a_loss(NextWakeUp::Loss)]
+#[case::the_periodic_observe(NextWakeUp::PeriodicDeadline)]
+fn a_failed_band_is_planned_again_at_the_next_wake_up_with_no_backoff(#[case] next: NextWakeUp) {
+    let t0 = testing::start();
+    let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
+    let mut plan = run_of(core.handle(Input::Observed(unknown()), t0));
+    let mut now = t0;
+    for attempt in 1..=3 {
+        let step = core.handle(Input::Ran(ran_with_mesh24_failing(plan)), now);
+        assert_eq!(
+            step.outcome,
+            Outcome::Unconverged(NonEmpty::new(Band::Mesh24)),
+            "attempt {attempt}"
+        );
+        assert!(step.commands.is_empty(), "attempt {attempt}: {step:?}");
+        let due = core.next_deadline().expect("a periodic deadline");
+        assert!(due <= at(now, PERIODIC_OBSERVE), "attempt {attempt}");
+        let (input, wake) = match next {
+            NextWakeUp::Event => (
+                Input::Event(EventSource::WpaSupplicant),
+                Wake::Event(EventSource::WpaSupplicant),
+            ),
+            NextWakeUp::Loss => (
+                Input::Lost(Loss::WpaSupplicantLost),
+                Wake::Lost(Loss::WpaSupplicantLost),
+            ),
+            NextWakeUp::PeriodicDeadline => {
+                now = due;
+                (Input::Deadline, Wake::Periodic)
+            }
+        };
+        observes(&core.handle(input, now), wake);
+        let step = core.handle(Input::Observed(unknown()), now);
+        assert_eq!(
+            step.outcome,
+            Outcome::Planned(NonEmpty::new(Band::Mesh24)),
+            "attempt {attempt}"
+        );
+        plan = run_of(step);
+        assert_eq!(
+            plan.to_string(),
+            "mesh24: start: not-started\nmesh24: set-tx-power 15 dBm: started\nmesh5: nothing to do: runs\n",
+            "attempt {attempt}"
+        );
+    }
+}
+
 #[test]
 fn the_status_shows_each_bands_verdict_and_tx_power_and_never_the_passphrase() {
     let t0 = testing::start();

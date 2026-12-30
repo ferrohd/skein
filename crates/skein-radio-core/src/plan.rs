@@ -7,7 +7,8 @@
 //! Each band is planned alone, so a band its verdict keeps down, or whose action fails, takes no
 //! other band with it (B16, 05 §5.4); the shell runs each band's actions in order and stops that
 //! band's at its first failure. A band's actions come in 05 §5.2's order: stop, the regdomain
-//! (step 2), start (step 5), the TX power (step 6).
+//! (step 2), start (step 5), the TX power (step 6). One function, `in_order`, sets that order, so
+//! the Decide row on TX power before the mesh join (12 §5) changes one place.
 //!
 //! What a band's plan compares (ADR-115's follow-up): the desired plan with the one radiod started
 //! the band with, part by part ([`PlanChange`]), the passphrase by
@@ -325,40 +326,35 @@ where
     W: Clone,
 {
     let readings = *observed.readings();
-    let mut actions = Vec::new();
-    let (start, recorded) = match observed.applied() {
-        Applied::Stopped if readings.has_interface() => {
-            actions.push(BandAction::Stop {
-                reason: StopReason::Unrecorded,
-            });
-            (Some(StartReason::Unrecorded), None)
-        }
-        Applied::Stopped => (Some(StartReason::NotStarted), None),
+    let (stop, start, recorded) = match observed.applied() {
+        Applied::Stopped if readings.has_interface() => (
+            Some(StopReason::Unrecorded),
+            Some(StartReason::Unrecorded),
+            None,
+        ),
+        Applied::Stopped => (None, Some(StartReason::NotStarted), None),
         Applied::Started {
             plan: applied,
             tx_power,
         } => match changes(plan, applied) {
-            Some(changes) => {
-                actions.push(BandAction::Stop {
-                    reason: StopReason::Changed(changes.clone()),
-                });
-                (Some(StartReason::Changed(changes)), None)
-            }
+            Some(changes) => (
+                Some(StopReason::Changed(changes.clone())),
+                Some(StartReason::Changed(changes)),
+                None,
+            ),
             None if readings.link == Reading::Known(MeshLink::NoInterface) => {
-                (Some(StartReason::InterfaceGone), None)
+                (None, Some(StartReason::InterfaceGone), None)
             }
-            None => (None, *tx_power),
+            None => (None, None, *tx_power),
         },
     };
     let regdomain = plan.link().regdomain();
-    if let Reading::Known(read) = readings.regdomain
-        && read != regdomain
-    {
-        actions.push(BandAction::SetRegdomain {
-            regdomain,
-            reason: RegdomainReason::ReadBack(read),
-        });
-    }
+    let set_regdomain = match readings.regdomain {
+        Reading::Known(read) if read != regdomain => {
+            Some((regdomain, RegdomainReason::ReadBack(read)))
+        }
+        Reading::Known(_) | Reading::Unknown => None,
+    };
     // No power only where the card's maximum is the formula's one term and is not read (05 §6.2,
     // L5): the driver's default, the channel's maximum, is then the formula's result.
     let set_tx_power = desired_tx_power(plan.tx_ceiling(), readings).and_then(|power| {
@@ -366,16 +362,34 @@ where
             Some(_) => Some(TxPowerReason::Started),
             None => tx_power_reason(power.level(), readings, recorded),
         };
-        reason.map(|reason| BandAction::SetTxPower { power, reason })
+        reason.map(|reason| (power, reason))
     });
-    if let Some(reason) = start {
-        actions.push(BandAction::Start {
-            plan: plan.clone(),
-            reason,
-        });
-    }
-    actions.extend(set_tx_power);
-    BandSteps::steps_or_settled(actions, Settled::Runs)
+    let start = start.map(|reason| (plan.clone(), reason));
+    BandSteps::steps_or_settled(
+        in_order(stop, set_regdomain, start, set_tx_power),
+        Settled::Runs,
+    )
+}
+
+/// A band's actions in their order, set here and nowhere else: 05 §5.2's, the stop first, then
+/// the regdomain (step 2), the start (step 5) and the TX power (step 6). The Decide row "TX power
+/// before the mesh join, 05 §5.2 steps 5–6" (12 §5) may move the TX power before the start; that
+/// changes this function alone.
+fn in_order<P>(
+    stop: Option<StopReason>,
+    set_regdomain: Option<(Regdomain, RegdomainReason)>,
+    start: Option<(P, StartReason)>,
+    set_tx_power: Option<(TxPower, TxPowerReason)>,
+) -> Vec<BandAction<P>> {
+    let stop = stop.map(|reason| BandAction::Stop { reason });
+    let set_regdomain =
+        set_regdomain.map(|(regdomain, reason)| BandAction::SetRegdomain { regdomain, reason });
+    let start = start.map(|(plan, reason)| BandAction::Start { plan, reason });
+    let set_tx_power = set_tx_power.map(|(power, reason)| BandAction::SetTxPower { power, reason });
+    [stop, set_regdomain, start, set_tx_power]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// The parts in which `desired` differs from `applied` and that start the band again. The
