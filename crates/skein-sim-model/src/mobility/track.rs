@@ -28,7 +28,7 @@ pub(crate) struct Waypoint {
 
 /// A node's movement through a run.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Track {
+pub(crate) struct Track {
     waypoints: NonEmpty<Waypoint>,
 }
 

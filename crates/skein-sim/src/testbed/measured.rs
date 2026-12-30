@@ -6,9 +6,10 @@
 //! those of `metrics/` that the other metrics read, and `events.csv`, which the report draws
 //! (ADR-135); each read with the columns and records it was written with.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
-use skein_sim_model::records::Measurements;
+use skein_sim_model::records::{Measurements, MetricsFile};
 use skein_sim_model::scenario::{Assert, Metric, Run};
 
 use super::csv::ReadError;
@@ -45,9 +46,9 @@ pub fn read_for<'m>(
         end,
         ..Measurements::default()
     };
-    let mut files = Files::default();
+    let mut files = BTreeSet::new();
     for metric in metrics {
-        files.add(metric);
+        files.extend(metric.reads());
         let Some(name) = metric.flow() else {
             continue;
         };
@@ -66,59 +67,18 @@ pub fn read_for<'m>(
             measured.flows.insert(name.clone(), records);
         }
     }
-    if files.channel {
-        measured.channel = airtime::read_channel(&dir.metrics())?;
-    }
-    if files.airtime {
-        measured.airtime = airtime::read_airtime(&dir.metrics())?;
-    }
-    if files.routes {
-        measured.routes = metrics::read_routes(&dir.metrics())?;
-    }
-    if files.interfaces {
-        measured.interfaces = metrics::read_interfaces(&dir.metrics())?;
-    }
-    if files.stations {
-        measured.stations = metrics::read_stations(&dir.metrics())?;
+    // Each file once, in `MetricsFile`'s order.
+    for file in files {
+        match file {
+            MetricsFile::Channel => measured.channel = airtime::read_channel(&dir.metrics())?,
+            MetricsFile::Airtime => measured.airtime = airtime::read_airtime(&dir.metrics())?,
+            MetricsFile::Routes => measured.routes = metrics::read_routes(&dir.metrics())?,
+            MetricsFile::Interfaces => {
+                measured.interfaces = metrics::read_interfaces(&dir.metrics())?;
+            }
+            MetricsFile::Stations => measured.stations = metrics::read_stations(&dir.metrics())?,
+        }
     }
     measured.events = events::read(&dir.events())?;
     Ok(measured)
-}
-
-/// The files besides the flows' and `events.csv` that the asserts' metrics read.
-#[derive(Debug, Clone, Copy, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "one flag per file of the run's directory, each read or not"
-)]
-struct Files {
-    channel: bool,
-    airtime: bool,
-    routes: bool,
-    interfaces: bool,
-    stations: bool,
-}
-
-impl Files {
-    /// The files `metric` reads, added.
-    const fn add(&mut self, metric: &Metric) {
-        match metric {
-            Metric::Datagrams { .. }
-            | Metric::Throughput(_)
-            | Metric::Sessions { .. }
-            | Metric::Reroute { .. } => {}
-            Metric::Airtime { .. } => self.channel = true,
-            Metric::Formation { .. } | Metric::RouteChanges(_) | Metric::Looped { .. } => {
-                self.routes = true;
-            }
-            Metric::RouteSwitch { .. } => self.routes = true,
-            Metric::OnChannel(_) | Metric::ChannelMhz { .. } | Metric::ChannelMove { .. } => {
-                self.interfaces = true;
-            }
-            Metric::Peers(_) => (self.interfaces, self.stations) = (true, true),
-            Metric::Frames(_) | Metric::CategoryAirtime(_) => {
-                (self.channel, self.airtime) = (true, true);
-            }
-        }
-    }
 }

@@ -184,7 +184,7 @@ impl fmt::Display for Spacing {
 /// Speed along a route, km/h.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
 #[serde(try_from = "f64")]
-pub struct Speed(f64);
+pub(crate) struct Speed(f64);
 
 impl Speed {
     /// `kmh` km/h, if it is a speed: the check of every constructor.
@@ -201,7 +201,7 @@ impl Speed {
 
     /// The value, in its unit.
     #[must_use]
-    pub const fn get(self) -> f64 {
+    pub(crate) const fn get(self) -> f64 {
         self.0
     }
 
@@ -228,7 +228,7 @@ impl fmt::Display for Speed {
 /// A distance, metres: a route's length.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Deserialize)]
 #[serde(try_from = "f64")]
-pub struct Distance(f64);
+pub(crate) struct Distance(f64);
 
 impl Distance {
     /// `m` metres, if it is a distance: the check of every constructor.
@@ -245,7 +245,7 @@ impl Distance {
 
     /// The value, in its unit.
     #[must_use]
-    pub const fn get(self) -> f64 {
+    pub(crate) const fn get(self) -> f64 {
         self.0
     }
 }
@@ -533,7 +533,7 @@ fn duration(s: f64, positive: bool) -> Option<Duration> {
     try_from = "[T; 2]",
     bound = "T: Deserialize<'de> + PartialOrd + fmt::Debug"
 )]
-pub struct Interval<T> {
+pub(crate) struct Interval<T> {
     low: T,
     high: T,
 }
@@ -541,7 +541,7 @@ pub struct Interval<T> {
 /// An interval whose low end is above its high end.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("an interval [low, high] needs low ≤ high, got [{low}, {high}]")]
-pub struct IntervalError {
+pub(crate) struct IntervalError {
     low: String,
     high: String,
 }
@@ -564,13 +564,13 @@ impl<T: PartialOrd + fmt::Debug> TryFrom<[T; 2]> for Interval<T> {
 impl<T: Copy> Interval<T> {
     /// The low end.
     #[must_use]
-    pub const fn low(&self) -> T {
+    pub(crate) const fn low(&self) -> T {
         self.low
     }
 
     /// The high end.
     #[must_use]
-    pub const fn high(&self) -> T {
+    pub(crate) const fn high(&self) -> T {
         self.high
     }
 

@@ -162,7 +162,7 @@ impl fmt::Display for Point {
 /// `{ min = [x, y], max = [x, y] }`.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(try_from = "RawArea")]
-pub struct Area {
+pub(crate) struct Area {
     min: Point,
     max: Point,
 }
@@ -231,7 +231,7 @@ impl fmt::Display for Area {
 
 /// Where a node stands: a point and the antenna's height above ground.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Position {
+pub(crate) struct Position {
     /// The point in the scenario's frame.
     pub(crate) point: Point,
     /// Antenna height above ground.

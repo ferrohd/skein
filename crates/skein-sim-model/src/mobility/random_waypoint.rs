@@ -46,7 +46,7 @@ pub struct TooManyTrips;
 /// in a straight line to a destination uniform in `area`, at a speed uniform in `speed`, then
 /// pauses for a time uniform in `pause`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RandomWaypoint {
+pub(crate) struct RandomWaypoint {
     /// Where destinations are.
     pub(crate) area: Area,
     /// The speeds of the trips.

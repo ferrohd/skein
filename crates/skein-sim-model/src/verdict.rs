@@ -22,8 +22,32 @@ mod statistics;
 #[cfg(test)]
 mod test_support;
 
-pub use samples::Window;
 pub use statistics::Samples;
+
+/// A window of the run: `[start, end)`, from its t = 0; empty if it ends at its start or before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub(crate) start: Duration,
+    pub(crate) end: Duration,
+}
+
+impl Window {
+    /// When it starts.
+    #[must_use]
+    pub const fn start(self) -> Duration {
+        self.start
+    }
+
+    /// When it ends.
+    #[must_use]
+    pub const fn end(self) -> Duration {
+        self.end
+    }
+
+    pub(crate) fn contains(self, t: Duration) -> bool {
+        self.start <= t && t < self.end
+    }
+}
 
 /// An assert, judged.
 #[derive(Debug, Clone, PartialEq)]

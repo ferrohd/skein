@@ -9,7 +9,7 @@ use serde::Deserialize;
 use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
 
-use crate::records::AirtimeCategory;
+use crate::airtime::AirtimeCategory;
 use crate::scenario::asserts::check::Selection;
 use crate::scenario::asserts::{AssertName, MetricKind, Threshold};
 use crate::scenario::events::EventKind;

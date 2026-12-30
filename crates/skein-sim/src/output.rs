@@ -33,7 +33,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use skein_sim_model::comparison::CompareName;
 use skein_sim_model::scenario::{
-    AssertName, NodeCount, NodeCountError, RouteFile, Run, Scenario, ScenarioName, SizeError,
+    AssertName, NodeCount, NodeCountError, RouteFile, Run, Scenario, ScenarioName,
 };
 use thiserror::Error;
 
@@ -190,7 +190,7 @@ impl fmt::Display for RunEnding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recorded {
     /// Its size.
-    pub nodes: u8,
+    pub nodes: NodeCount,
     /// The version of skein-sim that ran it.
     pub skein_sim: String,
     /// What it ran on; `None` if it was not recorded: it was made before it was read.
@@ -266,10 +266,16 @@ impl RunDir {
     /// The run as its `run.toml` records it.
     ///
     /// # Errors
-    /// [`OutputError`] if `run.toml` cannot be read, or is not a run's record: one stopped
-    /// without its time, or with a time that is not one, or a provenance without each fact once.
+    /// [`OutputError`] if `run.toml` cannot be read, or is not a run's record: a size that is no
+    /// node count, one stopped without its time, or with a time that is not one, or a provenance
+    /// without each fact once.
     pub fn recorded(&self) -> Result<Recorded, OutputError> {
         let record = self.read()?;
+        let nodes =
+            NodeCount::try_from(i64::from(record.nodes)).map_err(|source| OutputError::Nodes {
+                path: self.path.join(RUN_TOML),
+                source,
+            })?;
         let provenance = record
             .provenance
             .map(|provenance| {
@@ -289,7 +295,7 @@ impl RunDir {
             (Some(_) | None, _) => return Err(invalid()),
         };
         Ok(Recorded {
-            nodes: record.nodes,
+            nodes,
             skein_sim: record.skein_sim,
             provenance,
             start: record.start,
@@ -433,44 +439,6 @@ pub enum Unjudgeable {
     NotEnded,
 }
 
-/// The run of `scenario` with `nodes` nodes, as a run's `run.toml` records its size.
-///
-/// # Errors
-/// [`RebuildError`] if `nodes` is no size of the scenario's runs.
-pub fn rebuilt(scenario: &Scenario, nodes: u8) -> Result<Run, RebuildError> {
-    if scenario.is_scalable() {
-        return Ok(scenario.run_of(NodeCount::try_from(i64::from(nodes))?)?);
-    }
-    let run = scenario.default_run();
-    if run.nodes().len() == usize::from(nodes) {
-        Ok(run)
-    } else {
-        Err(RebuildError::NotItsScenario {
-            nodes,
-            scenario: run.nodes().len(),
-        })
-    }
-}
-
-/// Why a scenario has no run of a recorded size.
-#[derive(Debug, Error)]
-pub enum RebuildError {
-    /// The size is no node count.
-    #[error(transparent)]
-    Count(#[from] NodeCountError),
-    /// The scenario has no run of it.
-    #[error(transparent)]
-    Size(#[from] SizeError),
-    /// The scenario's one size is another.
-    #[error("the run had {nodes} nodes, and its scenario has {scenario}: not the run's scenario")]
-    NotItsScenario {
-        /// The run's.
-        nodes: u8,
-        /// The scenario's.
-        scenario: usize,
-    },
-}
-
 /// The directory's own name that `file` is at, or under.
 fn own_name(file: &RouteFile) -> Option<&'static str> {
     OWN_NAMES
@@ -515,6 +483,15 @@ pub enum OutputError {
         /// Why.
         #[source]
         source: toml::de::Error,
+    },
+    /// `run.toml`'s size is no node count.
+    #[error("{} records a size no run has", path.display())]
+    Nodes {
+        /// The file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: NodeCountError,
     },
     /// `run.toml`'s ending is not one a run records: stopped without its time, or a time without
     /// a stop.
@@ -570,7 +547,9 @@ impl OutputError {
             Self::NotEmpty(_) => "output-not-empty",
             Self::RouteAtOwnName { .. } => "output-route-at-own-name",
             Self::Io { .. } => "output-failed",
-            Self::Record { .. } | Self::Ending(_) | Self::Provenance(_) => "output-record-invalid",
+            Self::Record { .. } | Self::Nodes { .. } | Self::Ending(_) | Self::Provenance(_) => {
+                "output-record-invalid"
+            }
             Self::Plot { .. } | Self::ComparePlot { .. } => "output-plot-failed",
             Self::Columns(_) => "output-columns",
         }

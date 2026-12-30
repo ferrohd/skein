@@ -40,10 +40,10 @@ use skein_common::identity::NodeId;
 
 use super::routes::{self, Tables};
 use super::statistics::Samples;
-use super::{VerdictError, count_f64, events_in, picks, radio};
+use super::{VerdictError, Window, count_f64, events_in, picks, radio};
 use crate::records::{
-    ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, Measurements, Progress,
-    Session, StreamSecond,
+    ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, Measurements, MetricsFile,
+    Progress, Session, StreamSecond,
 };
 use crate::scenario::{
     AirtimeMeasure, BulkLoad, DatagramMeasure, EventKind, Flow, FlowName, FlowWindow, Metric,
@@ -53,36 +53,38 @@ use crate::scenario::{
 /// Bits in a megabit.
 const BITS_PER_MEGABIT: f64 = 1e6;
 
-/// A window of the run: `[start, end)`, from its t = 0; empty if it ends at its start or before.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Window {
-    pub(crate) start: Duration,
-    pub(crate) end: Duration,
-}
-
-impl Window {
-    /// When it starts.
-    #[must_use]
-    pub const fn start(self) -> Duration {
-        self.start
-    }
-
-    /// When it ends.
-    #[must_use]
-    pub const fn end(self) -> Duration {
-        self.end
-    }
-
-    pub(crate) fn contains(self, t: Duration) -> bool {
-        self.start <= t && t < self.end
-    }
-}
-
 /// An assert's or a comparison's window, `of`, in `run`, which ends when the measurements do.
 pub(super) fn window(of: FlowWindow, run: &Run, measured: &Measurements) -> Window {
     Window {
         start: of.start(),
         end: of.end(run.duration()).min(measured.end),
+    }
+}
+
+impl Metric {
+    /// The files of the run's `metrics/` its samples come from, each once: the records of
+    /// [`Measurements`] it reads besides its flow's file and the events, which every judgement
+    /// reads. Beside `samples`, which reads them: a metric that reads another file changes both.
+    #[must_use]
+    pub const fn reads(&self) -> &'static [MetricsFile] {
+        match self {
+            Self::Datagrams { .. }
+            | Self::Reroute { .. }
+            | Self::Throughput(_)
+            | Self::Sessions { .. } => &[],
+            Self::Airtime { .. } => &[MetricsFile::Channel],
+            Self::Formation { .. }
+            | Self::RouteSwitch { .. }
+            | Self::RouteChanges(_)
+            | Self::Looped { .. } => &[MetricsFile::Routes],
+            Self::Peers(_) => &[MetricsFile::Interfaces, MetricsFile::Stations],
+            Self::OnChannel(_) | Self::ChannelMhz { .. } | Self::ChannelMove { .. } => {
+                &[MetricsFile::Interfaces]
+            }
+            Self::Frames(_) | Self::CategoryAirtime(_) => {
+                &[MetricsFile::Channel, MetricsFile::Airtime]
+            }
+        }
     }
 }
 
@@ -560,3 +562,6 @@ const fn seconds(duration: Duration) -> f64 {
 const fn megabits(bytes: u64) -> f64 {
     count_f64(bytes) * 8.0 / BITS_PER_MEGABIT
 }
+
+#[cfg(test)]
+mod tests;

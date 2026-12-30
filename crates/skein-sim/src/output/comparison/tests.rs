@@ -5,7 +5,7 @@
 
 use insta::assert_snapshot;
 use skein_sim_model::comparison::{Comparisons, RunValues};
-use skein_sim_model::testing::static_node;
+use skein_sim_model::testing::{node_count, static_node};
 
 use super::*;
 use crate::provenance::{Fact, FactName, Provenance};
@@ -43,7 +43,7 @@ fn comparisons() -> Comparisons {
 fn recorded(kernel: &str) -> Recorded {
     let kernel = kernel.to_owned();
     Recorded {
-        nodes: 2,
+        nodes: node_count(2),
         skein_sim: "0.0.0".to_owned(),
         provenance: Some(Provenance::from_fn(|name| match name {
             FactName::Revision => Fact::Unknown("no configurationRevision".to_owned()),

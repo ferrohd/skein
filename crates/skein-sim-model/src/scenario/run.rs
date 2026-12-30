@@ -78,6 +78,22 @@ pub enum SizeError {
     },
 }
 
+/// Why a scenario has no run of a recorded size ([`Scenario::recorded_run`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum RebuildError {
+    /// The scenario has groups, and no run of the size.
+    #[error(transparent)]
+    Size(#[from] SizeError),
+    /// The scenario has no groups, and its one size is another.
+    #[error("the run had {nodes} nodes, and its scenario has {scenario}: not the run's scenario")]
+    NotItsScenario {
+        /// The run's.
+        nodes: NodeCount,
+        /// The scenario's.
+        scenario: NodeCount,
+    },
+}
+
 /// A group member's walk over the trip limit: the group, counted from 1, and the node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct GroupWalk {
@@ -348,6 +364,31 @@ impl Scenario {
                         source: walk.source,
                     })
             }
+        }
+    }
+
+    /// The run of the size asked for, `size`, else of [`Self::default_size`]: `skein-sim check`'s
+    /// and `run`'s `--nodes`.
+    ///
+    /// # Errors
+    /// [`SizeError`] as [`Self::run_of`] gives it for `size`.
+    pub fn run_of_size(&self, size: Option<NodeCount>) -> Result<Run, SizeError> {
+        size.map_or_else(|| Ok(self.default_run()), |size| self.run_of(size))
+    }
+
+    /// The run of `nodes` nodes, the size a run's directory records: [`Self::run_of`] it for a
+    /// scenario with groups, else its one run, which must have that size.
+    ///
+    /// # Errors
+    /// [`RebuildError`] if `nodes` is no size of the scenario's runs.
+    pub fn recorded_run(&self, nodes: NodeCount) -> Result<Run, RebuildError> {
+        match &self.size {
+            Size::Groups { .. } => Ok(self.run_of(nodes)?),
+            Size::Fixed { count } if *count == nodes => Ok(self.default_run()),
+            Size::Fixed { count } => Err(RebuildError::NotItsScenario {
+                nodes,
+                scenario: *count,
+            }),
         }
     }
 
