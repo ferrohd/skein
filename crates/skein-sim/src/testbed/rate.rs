@@ -2,12 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The rates the kernel measures, in its units: a throughput in kbit/s, batman-adv's estimate or
-//! rate control's expectation, and a bitrate in multiples of 100 kbit/s, nl80211's. The metrics'
-//! files write each in Mb/s, exactly (ADR-111 item 6): a throughput to the kbit/s, a bitrate to
-//! the 100 kbit/s. A flow's rate is another thing: a scenario's input, Mb/s as a float
-//! ([`Rate`](skein_sim_model::units::Rate)).
-
-use super::csv::Fixed;
+//! rate control's expectation, and a bitrate in multiples of 100 kbit/s, nl80211's. Each gives its
+//! value as the kernel gave it; the metrics' files write it in Mb/s, exactly (ADR-111 item 6). A
+//! flow's rate is another thing: a scenario's input, Mb/s as a float (skein-sim-model's `Rate`).
 
 /// A throughput in kbit/s: batman-adv's estimate of a link's (`BATADV_ATTR_THROUGHPUT`), or rate
 /// control's expectation of a station's (`NL80211_STA_INFO_EXPECTED_THROUGHPUT`).
@@ -21,10 +18,10 @@ impl Throughput {
         Self(kbps)
     }
 
-    /// In Mb/s, exactly: to the kbit/s.
+    /// In kbit/s, as the kernel gave it.
     #[must_use]
-    pub(super) fn mbps(self) -> Fixed<3> {
-        Fixed::from(self.0)
+    pub(crate) const fn kbps(self) -> u32 {
+        self.0
     }
 }
 
@@ -40,12 +37,9 @@ impl Bitrate {
         Self(units)
     }
 
-    /// In Mb/s, exactly: to the 100 kbit/s.
+    /// In multiples of 100 kbit/s, as nl80211 gave it.
     #[must_use]
-    pub(super) fn mbps(self) -> Fixed<1> {
-        Fixed::from(self.0)
+    pub(crate) const fn units_of_100kbps(self) -> u32 {
+        self.0
     }
 }
-
-#[cfg(test)]
-mod tests;

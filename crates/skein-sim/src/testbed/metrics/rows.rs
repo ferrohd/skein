@@ -26,12 +26,12 @@ use skein_common::identity::{MacAddress, NodeId};
 use skein_common::regulatory::{Band, Khz};
 use skein_sim_model::records::{InterfaceSample, RouteSample, StationSample};
 
-use super::{Interface, Signal, Station, Width};
-use crate::testbed::batman::{Neighbour, Route};
 use crate::testbed::csv::{
     self, CsvError, FileSpec, Fixed, ReadError, Record, RowProblem, RunTime, Writer, millis, node,
 };
-use crate::testbed::rate::{Bitrate, Throughput};
+use crate::testbed::netlink::batman::{Neighbour, Route};
+use crate::testbed::netlink::nl80211::{Interface, Signal, Station, Width};
+use crate::testbed::netlink::rate::{Bitrate, Throughput};
 
 /// The files, in the run's `metrics/`.
 const ORIGINATORS_FILE: &str = "originators.csv";
@@ -177,6 +177,16 @@ impl<'de> Deserialize<'de> for Mhz {
     }
 }
 
+/// A throughput as the files write it, in Mb/s, exactly: to the kbit/s.
+fn throughput_mbps(throughput: Throughput) -> Fixed<3> {
+    Fixed::from(throughput.kbps())
+}
+
+/// A bitrate as the files write it, in Mb/s, exactly: to the 100 kbit/s.
+fn bitrate_mbps(bitrate: Bitrate) -> Fixed<1> {
+    Fixed::from(bitrate.units_of_100kbps())
+}
+
 impl Record for MetricRow {
     fn file(&self) -> usize {
         match self {
@@ -200,7 +210,7 @@ impl Record for MetricRow {
                     next_hop,
                     next_hop_node,
                     band: route.band.into(),
-                    throughput_mbps: route.throughput.mbps(),
+                    throughput_mbps: throughput_mbps(route.throughput),
                     last_seen_ms: millis(route.last_seen),
                 })
             }
@@ -212,7 +222,7 @@ impl Record for MetricRow {
                     neighbour: address,
                     neighbour_node,
                     band: neighbour.band.into(),
-                    throughput_mbps: neighbour.throughput.mbps(),
+                    throughput_mbps: throughput_mbps(neighbour.throughput),
                     last_seen_ms: millis(neighbour.last_seen),
                 })
             }
@@ -232,9 +242,9 @@ impl Record for MetricRow {
                     plink: station.plink.map(Into::into),
                     signal_dbm: station.signal.map(Signal::dbm),
                     signal_avg_dbm: station.signal_avg.map(Signal::dbm),
-                    expected_mbps: station.expected_throughput.map(Throughput::mbps),
-                    tx_bitrate_mbps: station.tx_bitrate.map(Bitrate::mbps),
-                    rx_bitrate_mbps: station.rx_bitrate.map(Bitrate::mbps),
+                    expected_mbps: station.expected_throughput.map(throughput_mbps),
+                    tx_bitrate_mbps: station.tx_bitrate.map(bitrate_mbps),
+                    rx_bitrate_mbps: station.rx_bitrate.map(bitrate_mbps),
                     inactive_ms: station.inactive.map(millis),
                     tx_packets: station.tx_packets,
                     tx_retries: station.tx_retries,

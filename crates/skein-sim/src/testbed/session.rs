@@ -36,7 +36,7 @@ use super::announce::Announcer;
 use super::clock::since;
 use super::containers::{ContainerPaths, NodeContainers};
 use super::events::{EventLog, EventLogError, PlayError};
-use super::genl::Genl;
+use super::hwsim::Genl;
 use super::lifecycle::{self, CleanFailed, Leftovers, Ports, SetupFailed, TeardownFailed};
 use super::links::Rtnl;
 use super::lock::{LOCK_FILE, LockError, RunLock};

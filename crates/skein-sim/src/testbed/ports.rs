@@ -35,6 +35,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::announce::AnnounceProblem;
+use super::netlink::NetlinkError;
 use super::netns::{InNetns, Misplaced, NetnsFd, Placed, PlacedVeth};
 use super::plan::{EudVeth, Netns, NodeBed, NodeContainer, Radio, VethEnd};
 use super::systemd::SystemdError;
@@ -450,9 +451,10 @@ impl MediumAlarm {
 /// Why a port could not do what it was asked.
 #[derive(Debug, Error)]
 pub enum PortError {
-    /// The kernel refused the request.
-    #[error("the kernel refused it")]
-    Refused(#[source] io::Error),
+    /// A netlink request failed, or its socket could not be opened: its message and its source are
+    /// the netlink error's own.
+    #[error(transparent)]
+    Netlink(#[from] NetlinkError),
     /// A file of the kernel's, of the namespaces' or of the containers' could not be used.
     #[error("{action} {}", path.display())]
     File {
@@ -473,12 +475,6 @@ pub enum PortError {
         #[source]
         source: io::Error,
     },
-    /// A netlink socket could not be opened.
-    #[error("opening a {0} socket")]
-    Socket(NetlinkSocket, #[source] io::Error),
-    /// A generic netlink socket could not be opened.
-    #[error("opening a generic netlink socket")]
-    GenericSocket(#[source] genetlink::GenetlinkError),
     /// A thread for work in a namespace could not be started.
     #[error("starting a thread of its own")]
     Thread(#[source] io::Error),
@@ -493,13 +489,6 @@ pub enum PortError {
         #[source]
         source: ParseIntError,
     },
-    /// A generic netlink request could not be sent.
-    #[error("a generic netlink request")]
-    Genetlink(#[source] genetlink::GenetlinkError),
-    /// An nl80211 request failed. Boxed, as it is the largest of these errors (80 bytes in
-    /// wl-nl80211 1.0.0-rc3), and every result of a port carries this type.
-    #[error("an nl80211 request")]
-    Nl80211(#[source] Box<wl_nl80211::Nl80211Error>),
     /// A radio reports no TX power for a channel.
     #[error("radio {radio} reports no TX power on {frequency} MHz")]
     NoCardMax {
@@ -511,22 +500,15 @@ pub enum PortError {
     /// wmediumd did not take a link's SNR.
     #[error("setting a link's SNR in wmediumd")]
     Wserver(#[from] WserverError),
-    /// An rtnetlink exchange failed: the socket, or a reply that is not one. Boxed, as
-    /// [`Self::Nl80211`] is (80 bytes in rtnetlink 1.0.0-rc2).
-    #[error("rtnetlink")]
-    Rtnetlink(#[source] Box<rtnetlink::Error>),
     /// The task doing the work failed (it panicked, or the runtime is shutting down).
     #[error("the task doing it failed")]
     Task(#[from] tokio::task::JoinError),
-    /// The kernel acknowledged nothing.
-    #[error("the kernel did not reply")]
-    NoReply,
     /// The radio's name is taken, and the kernel gave the new radio a name of its own (cfg80211
     /// does so without an error).
     #[error("the name {0} is taken")]
     NameTaken(Radio),
-    /// systemd did not do what it was asked. Boxed, as [`Self::Nl80211`] is (96 bytes since it
-    /// holds the unit's name, measured 2026-12-30).
+    /// systemd did not do what it was asked. Boxed, as [`NetlinkError::Nl80211`] is (96 bytes
+    /// since it holds the unit's name, measured 2026-12-30).
     #[error("systemd")]
     Systemd(#[source] Box<SystemdError>),
     /// A unit that should be stopped runs: something other than skein-sim started it.
@@ -548,17 +530,14 @@ impl PortError {
     #[must_use]
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
-            Self::Refused(_) => "refused",
+            Self::Netlink(e) => e.kind(),
             Self::File { .. } => "io",
             Self::Enter { .. } => "enter-namespace",
-            Self::Socket(..) | Self::GenericSocket(_) => "socket",
             Self::Thread(_) => "thread",
             Self::WiphyIndex { .. } => "wiphy-index",
-            Self::Genetlink(_) | Self::Nl80211(_) | Self::Rtnetlink(_) => "netlink",
             Self::NoCardMax { .. } => "no-card-max",
             Self::Wserver(e) => e.kind(),
             Self::Task(_) => "task",
-            Self::NoReply => "no-reply",
             Self::NameTaken(_) => "name-taken",
             Self::Systemd(e) => e.kind(),
             Self::AlreadyRunning(_) => "already-running",
@@ -581,33 +560,6 @@ impl PortError {
 impl From<SystemdError> for PortError {
     fn from(e: SystemdError) -> Self {
         Self::Systemd(Box::new(e))
-    }
-}
-
-/// The error of an rtnetlink request: the kernel's refusal is its errno ([`PortError::Refused`]),
-/// anything else the exchange's failure ([`PortError::Rtnetlink`]).
-pub(super) fn refused(e: rtnetlink::Error) -> PortError {
-    if let rtnetlink::Error::NetlinkError(message) = &e {
-        PortError::Refused(message.to_io())
-    } else {
-        PortError::Rtnetlink(Box::new(e))
-    }
-}
-
-/// Whether the kernel's refusal `error` says the interface asked about is not there (`ENODEV`).
-pub(super) fn gone(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(nix::libc::ENODEV)
-}
-
-/// Runs the `connection` of a netlink socket of kind `socket` until it ends. One that ends with an
-/// error, the socket's, has already failed every request still waiting with it (netlink-proto), so
-/// here it is only logged.
-pub(super) async fn run_connection<E: std::error::Error + 'static>(
-    socket: NetlinkSocket,
-    connection: impl Future<Output = Result<(), E>>,
-) {
-    if let Err(e) = connection.await {
-        tracing::warn!(%socket, error = crate::as_dyn_error(&e), "a netlink connection ended");
     }
 }
 
@@ -654,33 +606,13 @@ impl fmt::Display for FileAction {
     }
 }
 
-/// A netlink socket skein-sim opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(test, derive(strum::VariantArray))]
-pub enum NetlinkSocket {
-    /// Generic netlink, for hwsim and nl80211.
-    Generic,
-    /// rtnetlink, for links.
-    Route,
-}
-
-impl fmt::Display for NetlinkSocket {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Generic => "generic netlink",
-            Self::Route => "rtnetlink",
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use netlink_packet_core::ErrorMessage;
-    use nix::libc::{ENODEV, EPERM};
     use rstest::rstest;
     use strum::VariantArray as _;
 
     use super::*;
+    use crate::testbed::netlink::NetlinkSocket;
 
     #[rstest]
     #[case::rung(MediumAlarm::ring)]
@@ -709,45 +641,21 @@ mod tests {
             "clearing the immutable flag of /var/lib/nixos-containers/skein-3/var/empty"
         );
         assert_eq!(error.kind(), "io");
-        assert_eq!(
-            PortError::Socket(NetlinkSocket::Generic, io::Error::other("no")).to_string(),
-            "opening a generic netlink socket"
-        );
-        let generic = PortError::GenericSocket(genetlink::GenetlinkError::NoMessageReceived);
+        // A netlink error is the port's error as it is: its message, and its label.
+        let socket = PortError::from(NetlinkError::Socket(
+            NetlinkSocket::Generic,
+            io::Error::other("no"),
+        ));
+        assert_eq!(socket.to_string(), "opening a generic netlink socket");
+        let generic = PortError::from(NetlinkError::GenericSocket(
+            genetlink::GenetlinkError::NoMessageReceived,
+        ));
         assert_eq!(generic.to_string(), "opening a generic netlink socket");
         assert_eq!(generic.kind(), "socket");
     }
 
-    /// The kernel's NACK of `errno`, which it carries negated as its code (netlink(7)).
-    fn nack(errno: i32) -> rtnetlink::Error {
-        let code = errno.checked_neg().expect("an errno");
-        rtnetlink::Error::NetlinkError(ErrorMessage::new(code, Vec::new(), Vec::new()))
-    }
-
-    #[rstest]
-    #[case::enodev(nack(ENODEV), "refused", Some(ENODEV), true)]
-    #[case::eperm(nack(EPERM), "refused", Some(EPERM), false)]
-    #[case::a_failed_request(rtnetlink::Error::RequestFailed, "netlink", None, false)]
-    fn an_rtnetlink_error_is_the_kernels_errno_or_the_exchanges_failure_and_enodev_is_gone(
-        #[case] error: rtnetlink::Error,
-        #[case] kind: &str,
-        #[case] errno: Option<i32>,
-        #[case] is_gone: bool,
-    ) {
-        let error = refused(error);
-        let refusal = if let PortError::Refused(source) = &error {
-            Some(source)
-        } else {
-            None
-        };
-        assert_eq!(error.kind(), kind);
-        assert_eq!(refusal.and_then(io::Error::raw_os_error), errno);
-        // As links.rs and metrics/netlink.rs ask: `Err(PortError::Refused(e)) if gone(&e)`.
-        assert_eq!(refusal.is_some_and(gone), is_gone);
-    }
-
     #[test]
-    fn every_file_action_and_netlink_socket_reads_as_the_errors_name_it() {
+    fn every_file_action_reads_as_the_errors_name_it() {
         // Every variant, each text from a match without a `_` arm: a new variant does not
         // compile here until its text is pinned.
         for &action in FileAction::VARIANTS {
@@ -764,13 +672,6 @@ mod tests {
                 FileAction::ClearImmutable => "clearing the immutable flag of",
             };
             assert_eq!(action.to_string(), text, "{action:?}");
-        }
-        for &socket in NetlinkSocket::VARIANTS {
-            let text = match socket {
-                NetlinkSocket::Generic => "generic netlink",
-                NetlinkSocket::Route => "rtnetlink",
-            };
-            assert_eq!(socket.to_string(), text, "{socket:?}");
         }
     }
 }

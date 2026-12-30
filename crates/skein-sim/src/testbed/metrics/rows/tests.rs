@@ -10,7 +10,7 @@ use skein_common::testing::{mac, node_id};
 
 use super::*;
 use crate::output::columns::header;
-use crate::testbed::metrics::{Channel, Plink, Width};
+use crate::testbed::netlink::nl80211::{Channel, Plink, Width};
 
 #[tokio::test]
 #[expect(
@@ -421,4 +421,33 @@ async fn a_width_the_kernel_left_out_is_an_empty_column() {
             header::<InterfaceRecord<String>>()
         )
     );
+}
+
+#[rstest]
+#[case::none(0, "0.000")]
+#[case::one_kbps(1, "0.001")]
+#[case::half_a_mbps(500, "0.500")]
+#[case::a_throughput(61_616, "61.616")]
+#[case::the_largest(u32::MAX, "4294967.295")]
+fn a_throughput_is_written_in_mbps_to_the_kbps_and_reads_back_as_written(
+    #[case] kbps: u32,
+    #[case] text: &str,
+) {
+    let written = throughput_mbps(Throughput::from_kbps(kbps));
+    assert_eq!(written.to_string(), text);
+    assert_eq!(text.parse(), Ok(written), "read back");
+}
+
+#[rstest]
+#[case::none(0, "0.0")]
+#[case::a_hundred_kbps(1, "0.1")]
+#[case::a_bitrate(1440, "144.0")]
+#[case::the_largest(u32::MAX, "429496729.5")]
+fn a_bitrate_is_written_in_mbps_to_the_100_kbps_and_reads_back_as_written(
+    #[case] units: u32,
+    #[case] text: &str,
+) {
+    let written = bitrate_mbps(Bitrate::from_100kbps(units));
+    assert_eq!(written.to_string(), text);
+    assert_eq!(text.parse(), Ok(written), "read back");
 }

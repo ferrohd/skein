@@ -13,18 +13,17 @@
 //! up or down the same way, and a node's power-off takes its interfaces out of their masters, then
 //! clears its namespace, over such connections.
 
-use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::os::fd::{AsFd as _, AsRawFd as _};
 
 use futures::TryStreamExt as _;
 use rtnetlink::packet_route::link::{InfoData, InfoKind, InfoVeth, LinkAttribute, LinkMessage};
 use rtnetlink::{LinkMessageBuilder, LinkUnspec, LinkVeth};
-use tokio_util::task::AbortOnDropHandle;
 
+use super::netlink::{Connection, NetlinkError, Opened, gone, refused};
 use super::netns::{Entrance, NetnsFd, Placed, PlacedVeth, in_netns};
 use super::plan::{LinkState, NodeBed, VethEnd};
-use super::ports::{LinkEvents, Links, NetlinkSocket, PortError, gone, refused, run_connection};
+use super::ports::{LinkEvents, Links, PortError};
 
 /// The links port over rtnetlink.
 #[derive(Debug)]
@@ -34,14 +33,9 @@ impl Rtnl {
     /// Opens the socket.
     ///
     /// # Errors
-    /// [`PortError::Socket`] if the socket cannot be opened.
+    /// [`PortError::Netlink`] if the socket cannot be opened.
     pub(crate) fn connect() -> Result<Self, PortError> {
-        let (connection, handle, _) =
-            rtnetlink::new_connection().map_err(|e| PortError::Socket(NetlinkSocket::Route, e))?;
-        Ok(Self(Socket::spawn(
-            handle,
-            run_connection(NetlinkSocket::Route, connection),
-        )))
+        Ok(Self(Socket(Opened::<rtnetlink::Handle>::open()?.spawn())))
     }
 }
 
@@ -57,7 +51,7 @@ impl Links for Rtnl {
         .set_info_data(InfoData::Veth(vec![InfoVeth::Peer(peer)]))
         .build();
         self.0
-            .handle
+            .handle()
             .link()
             .add(message)
             .execute()
@@ -124,44 +118,31 @@ async fn set_state(end: Placed<'_, VethEnd>) -> Result<(), PortError> {
     Socket::open_in(netns).await?.set_state(end).await
 }
 
-/// An rtnetlink socket: the handle requests go through, and the task running its connection,
-/// which owns the socket and is aborted when this is dropped (ADR-157). One opened in a node's or
-/// an EUD's namespace ([`Self::open_in`]) is taken by what it does there, so its connection is
-/// aborted as that ends, an early error included.
+/// An rtnetlink socket: its [`Connection`], whose task owns the socket and is aborted when this is
+/// dropped (ADR-157). One opened in a node's or an EUD's namespace ([`Self::open_in`]) is taken by
+/// what it does there, so its connection is aborted as that ends, an early error included.
 #[derive(Debug)]
-struct Socket {
-    handle: rtnetlink::Handle,
-    _connection: AbortOnDropHandle<()>,
-}
+struct Socket(Connection<rtnetlink::Handle>);
 
 impl Socket {
-    /// The socket of `handle`, its `connection` spawned onto the current runtime.
-    fn spawn(
-        handle: rtnetlink::Handle,
-        connection: impl Future<Output = ()> + Send + 'static,
-    ) -> Self {
-        Self {
-            handle,
-            _connection: AbortOnDropHandle::new(tokio::spawn(connection)),
-        }
-    }
-
     /// A socket in `netns`, made by a thread that entered the namespace and ends afterwards
     /// ([`in_netns`]); its connection runs on the current runtime.
     async fn open_in(netns: &NetnsFd) -> Result<Self, PortError> {
-        let (connection, handle, _) = in_netns(Entrance::Held(netns), || {
-            rtnetlink::new_connection().map_err(|e| PortError::Socket(NetlinkSocket::Route, e))
+        let opened = in_netns(Entrance::Held(netns), || {
+            Ok(Opened::<rtnetlink::Handle>::open()?)
         })
         .await?;
-        Ok(Self::spawn(
-            handle,
-            run_connection(NetlinkSocket::Route, connection),
-        ))
+        Ok(Self(opened.spawn()))
+    }
+
+    /// The handle requests go through.
+    const fn handle(&self) -> &rtnetlink::Handle {
+        self.0.handle()
     }
 
     /// Every link of its namespace.
-    async fn links(&self) -> Result<Vec<LinkMessage>, PortError> {
-        self.handle
+    async fn links(&self) -> Result<Vec<LinkMessage>, NetlinkError> {
+        self.handle()
             .link()
             .dump()
             .execute()
@@ -182,12 +163,12 @@ impl Socket {
                 continue;
             }
             let detached = LinkUnspec::new_with_ifindex(link.header.index).nocontroller();
-            let set = self.handle.link().set(detached.build()).execute().await;
+            let set = self.handle().link().set(detached.build()).execute().await;
             match set.map_err(refused) {
                 Ok(()) => {}
                 // Gone since the dump: nothing left to take out.
-                Err(PortError::Refused(e)) if gone(&e) => {}
-                Err(e) => return Err(e),
+                Err(NetlinkError::Refused(e)) if gone(&e) => {}
+                Err(e) => return Err(e.into()),
             }
         }
         Ok(())
@@ -211,7 +192,7 @@ impl Socket {
                 continue;
             }
             let removed = self
-                .handle
+                .handle()
                 .link()
                 .del_ifindex(link.header.index)
                 .execute()
@@ -219,8 +200,8 @@ impl Socket {
             match removed.map_err(refused) {
                 Ok(()) => {}
                 // Gone with one removed before it, such as a veth's peer.
-                Err(PortError::Refused(e)) if gone(&e) => {}
-                Err(e) => return Err(e),
+                Err(NetlinkError::Refused(e)) if gone(&e) => {}
+                Err(e) => return Err(e.into()),
             }
         }
         Ok(())
@@ -229,7 +210,7 @@ impl Socket {
     /// Gives `end` its IPv4 address, `ip`.
     async fn add_ip(self, end: VethEnd, ip: Ipv4Addr) -> Result<(), PortError> {
         let link = self
-            .handle
+            .handle()
             .link()
             .dump()
             .match_name(end.name().as_str())
@@ -237,13 +218,14 @@ impl Socket {
             .try_next()
             .await
             .map_err(refused)?
-            .ok_or(PortError::NoReply)?;
-        self.handle
+            .ok_or(NetlinkError::NoReply)?;
+        self.handle()
             .address()
             .add_ip(link.header.index, IpAddr::V4(ip), end.prefix_length())
             .execute()
             .await
-            .map_err(refused)
+            .map_err(refused)?;
+        Ok(())
     }
 
     /// Brings `end` up or down as its state says.
@@ -253,12 +235,13 @@ impl Socket {
             LinkState::Up => link.up(),
             LinkState::Down => link.down(),
         };
-        self.handle
+        self.handle()
             .link()
             .set(link.build())
             .execute()
             .await
-            .map_err(refused)
+            .map_err(refused)?;
+        Ok(())
     }
 }
 
@@ -282,7 +265,7 @@ mod tests {
         // kernel, so no link of the machine running the test is touched.
         drop(connection);
         let (stand_in, mut ended) = fakes::until_aborted();
-        let returned = request(Socket::spawn(handle, stand_in)).await;
+        let returned = request(Socket(Connection::stand_in(handle, stand_in))).await;
         (returned, ended.within_a_minute().await)
     }
 
@@ -304,7 +287,7 @@ mod tests {
         assert!(
             matches!(
                 &returned,
-                Err(PortError::Rtnetlink(e)) if matches!(
+                Err(PortError::Netlink(NetlinkError::Rtnetlink(e))) if matches!(
                     **e,
                     rtnetlink::Error::NetlinkProtoError(
                         rtnetlink::proto::NetlinkProtoError::ConnectionClosed

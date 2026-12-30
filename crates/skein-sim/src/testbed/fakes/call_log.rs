@@ -17,6 +17,7 @@ use skein_common::regulatory::Khz;
 use tokio::time::Instant;
 
 use super::Transcript;
+use crate::testbed::netlink::NetlinkError;
 use crate::testbed::plan::{LinkState, Netns, Radio};
 use crate::testbed::ports::PortError;
 use crate::testbed::units::Unit;
@@ -252,8 +253,8 @@ impl CallLog {
                 future::pending::<()>().await;
             }
             if fails {
-                return Err(PortError::Refused(io::Error::other(format!(
-                    "{call:?} fails"
+                return Err(PortError::Netlink(NetlinkError::Refused(io::Error::other(
+                    format!("{call:?} fails"),
                 ))));
             }
             Ok(())

@@ -8,11 +8,10 @@ use netlink_packet_core::{DefaultNla, Emitable as _, Nla as _, ParseableParametr
 use netlink_packet_generic::GenlHeader;
 use proptest::prelude::*;
 use rstest::rstest;
-use strum::VariantArray as _;
 
 use super::*;
-use crate::testbed::fakes;
 use crate::testbed::genl::{changed, recorded_bytes};
+use crate::testbed::netlink::logged;
 
 fn reply(attributes: Vec<Nl80211Attr>) -> Nl80211Message {
     Nl80211Message::new(Nl80211Command::NewInterface, attributes)
@@ -66,7 +65,7 @@ fn on(frequency: u32, center1: u32) -> (Vec<Interface>, String) {
         Nl80211Attr::CenterFreq1(center1),
     ])];
     let mut read = Vec::new();
-    let log = fakes::logged(|| read = interfaces(&replies));
+    let log = logged(|| read = interfaces(&replies));
     (read, log)
 }
 
@@ -521,4 +520,11 @@ proptest! {
     fn a_station_entry_with_any_attributes_is_refused_for_its_reason_or_read(entry in entries()) {
         refused_or_read(&entry)?;
     }
+}
+
+#[test]
+fn every_width_is_read_by_its_mhz_or_name_and_written_with_it() {
+    skein_common::name::assert_text_forms::<Width>(&[
+        "20-noht", "20", "40", "80", "80+80", "160", "5", "10", "1", "2", "4", "8", "16", "320",
+    ]);
 }

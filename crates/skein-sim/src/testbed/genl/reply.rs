@@ -20,17 +20,14 @@ use super::Message;
 
 /// The attributes of a reply.
 #[derive(Debug)]
-pub(in crate::testbed) struct Reader<'m> {
+pub(crate) struct Reader<'m> {
     command: u8,
     attributes: &'m [DefaultNla],
 }
 
 impl<'m> Reader<'m> {
     /// The attributes of `reply`, which must answer `command`.
-    pub(in crate::testbed) fn of<F>(
-        reply: &'m Message<F>,
-        command: u8,
-    ) -> Result<Self, ReplyError> {
+    pub(crate) fn of<F>(reply: &'m Message<F>, command: u8) -> Result<Self, ReplyError> {
         if reply.command() != command {
             return Err(ReplyError::Command {
                 expected: command,
@@ -44,7 +41,7 @@ impl<'m> Reader<'m> {
     }
 
     /// Whether the attribute `kind` is there: a flag is set.
-    pub(in crate::testbed) fn has(&self, kind: u16) -> bool {
+    pub(crate) fn has(&self, kind: u16) -> bool {
         self.attributes.iter().any(|attribute| is(attribute, kind))
     }
 
@@ -68,23 +65,23 @@ impl<'m> Reader<'m> {
     }
 
     /// A `u32`.
-    pub(in crate::testbed) fn u32(&self, kind: u16) -> Result<Option<u32>, ReplyError> {
+    pub(crate) fn u32(&self, kind: u16) -> Result<Option<u32>, ReplyError> {
         self.read(kind, parse_u32)
     }
 
     /// A MAC address.
-    pub(in crate::testbed) fn address(&self, kind: u16) -> Result<Option<MacAddress>, ReplyError> {
+    pub(crate) fn address(&self, kind: u16) -> Result<Option<MacAddress>, ReplyError> {
         Ok(self.read(kind, parse_mac)?.map(MacAddress::new))
     }
 
     /// A string the kernel puts with `nla_put_string`: the text, then its NUL, which
     /// `parse_string` drops.
-    pub(in crate::testbed) fn text(&self, kind: u16) -> Result<Option<String>, ReplyError> {
+    pub(crate) fn text(&self, kind: u16) -> Result<Option<String>, ReplyError> {
         self.read(kind, parse_string)
     }
 
     /// What `read` reads of the attribute `kind`, which the reply must have.
-    pub(in crate::testbed) fn required<T>(
+    pub(crate) fn required<T>(
         &self,
         kind: u16,
         read: impl FnOnce(&Self, u16) -> Result<Option<T>, ReplyError>,

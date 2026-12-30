@@ -19,6 +19,7 @@ use crate::testbed::airtime::AirtimeError;
 use crate::testbed::csv::{self, FileSpec};
 use crate::testbed::fakes::{self, Transcript, one_blocking_thread_held};
 use crate::testbed::metrics::MetricsError;
+use crate::testbed::netlink::NetlinkError;
 use crate::testbed::ports::PortError;
 use crate::testbed::traffic::TrafficError;
 
@@ -149,7 +150,7 @@ impl csv::Record for NoRow {
 
 /// What a work that fails fails with: its own error.
 fn no_reply() -> RecorderError<TrafficError> {
-    TrafficError::Socket(PortError::NoReply).into()
+    TrafficError::Socket(PortError::Netlink(NetlinkError::NoReply)).into()
 }
 
 /// Whether `failed` is its work's panic.
@@ -165,7 +166,9 @@ async fn threaded_work_that_fails_reports_why_and_work_stopped_first_stops_clean
     assert!(
         matches!(
             failed,
-            RecorderError::Work(TrafficError::Socket(PortError::NoReply))
+            RecorderError::Work(TrafficError::Socket(PortError::Netlink(
+                NetlinkError::NoReply
+            )))
         ),
         "{failed:?}"
     );
@@ -575,7 +578,11 @@ fn down() -> io::Error {
 }
 
 #[rstest]
-#[case::a_traffic_socket(TrafficError::Socket(PortError::NoReply), "no-reply", "traffic-failed")]
+#[case::a_traffic_socket(
+    TrafficError::Socket(PortError::Netlink(NetlinkError::NoReply)),
+    "no-reply",
+    "traffic-failed"
+)]
 #[case::a_flows_receive(
     TrafficError::Receive {
         flow: flow_name("probe"),
@@ -595,7 +602,7 @@ fn down() -> io::Error {
 #[case::a_metrics_socket(
     MetricsError::Open {
         node: node_id(4),
-        source: PortError::NoReply,
+        source: PortError::Netlink(NetlinkError::NoReply),
     },
     "no-reply",
     "metrics-failed"

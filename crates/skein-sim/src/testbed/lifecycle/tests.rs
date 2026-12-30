@@ -17,6 +17,7 @@ use crate::testbed::fakes::{
     FakeLeftoverNamespaces, Rule, logged, ports, run,
 };
 use crate::testbed::lock::LockError;
+use crate::testbed::netlink::NetlinkError;
 
 fn radio(n: u8, band: Band) -> Radio {
     Radio::new(node_id(n), band)
@@ -521,7 +522,7 @@ fn every_removal_says_what_it_does_and_what_it_acts_on(#[case] removal: Removal)
 
 /// A port's refusal.
 fn refused() -> PortError {
-    PortError::Refused(io::Error::other("no"))
+    PortError::Netlink(NetlinkError::Refused(io::Error::other("no")))
 }
 
 #[rstest]

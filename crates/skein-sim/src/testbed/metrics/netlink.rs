@@ -15,15 +15,17 @@ use std::path::{Path, PathBuf};
 use futures::TryStreamExt as _;
 use genetlink::GenetlinkHandle;
 use skein_common::identity::{MacAddress, NodeId};
-use tokio_util::task::AbortOnDropHandle;
-use wl_nl80211::{Nl80211Error, Nl80211Handle};
+use wl_nl80211::Nl80211Handle;
 
-use super::{Interface, NodeState, NodeStates, ScrapeError, Station, nl80211};
-use crate::testbed::batman::{self, Neighbour, Route};
-use crate::testbed::genl;
+use super::{NodeState, NodeStates, ScrapeError};
+use crate::testbed::netlink::batman::{self, Neighbour, Route};
+use crate::testbed::netlink::nl80211::{self, Interface, Station};
+use crate::testbed::netlink::{
+    Connection, NetlinkError, Opened, genl, gone, refused, refused_as_gone,
+};
 use crate::testbed::netns::{Entrance, in_netns};
 use crate::testbed::plan::Netns;
-use crate::testbed::ports::{NetlinkSocket, PortError, gone, refused, run_connection};
+use crate::testbed::ports::PortError;
 
 /// The node's mesh interface (ADR-100, 04 §5).
 const MESH_INTERFACE: &str = "bat0";
@@ -46,9 +48,8 @@ impl NetnsStates {
 /// connections' tasks, which own the sockets, are aborted when it is dropped.
 #[derive(Debug)]
 pub(crate) struct NetnsState {
-    rtnl: rtnetlink::Handle,
-    genl: GenetlinkHandle,
-    _connections: [AbortOnDropHandle<()>; 2],
+    rtnl: Connection<rtnetlink::Handle>,
+    genl: Connection<GenetlinkHandle>,
 }
 
 impl NodeStates for NetnsStates {
@@ -60,27 +61,14 @@ impl NodeStates for NetnsStates {
             netns: Netns::Node(node),
         };
         let (route, generic) = in_netns(entrance, || {
-            let route = rtnetlink::new_connection()
-                .map_err(|e| PortError::Socket(NetlinkSocket::Route, e))?;
-            let generic = genetlink::new_connection().map_err(PortError::GenericSocket)?;
+            let route = Opened::<rtnetlink::Handle>::open()?;
+            let generic = Opened::<GenetlinkHandle>::open()?;
             Ok((route, generic))
         })
         .await?;
-        let (route_connection, rtnl, _) = route;
-        let (generic_connection, genl, _) = generic;
         Ok(NetnsState {
-            rtnl,
-            genl,
-            _connections: [
-                AbortOnDropHandle::new(tokio::spawn(run_connection(
-                    NetlinkSocket::Route,
-                    route_connection,
-                ))),
-                AbortOnDropHandle::new(tokio::spawn(run_connection(
-                    NetlinkSocket::Generic,
-                    generic_connection,
-                ))),
-            ],
+            rtnl: route.spawn(),
+            genl: generic.spawn(),
         })
     }
 }
@@ -88,11 +76,17 @@ impl NodeStates for NetnsStates {
 impl NetnsState {
     /// The index of the node's mesh interface, if it has one.
     async fn mesh(&self) -> Result<Option<u32>, ScrapeError> {
-        let mut links = self.rtnl.link().dump().match_name(MESH_INTERFACE).execute();
+        let mut links = self
+            .rtnl
+            .handle()
+            .link()
+            .dump()
+            .match_name(MESH_INTERFACE)
+            .execute();
         match links.try_next().await.map_err(refused) {
             Ok(link) => Ok(link.map(|link| link.header.index)),
-            Err(PortError::Refused(e)) if gone(&e) => Ok(None),
-            Err(e) => Err(e.into()),
+            Err(NetlinkError::Refused(e)) if gone(&e) => Ok(None),
+            Err(e) => Err(ScrapeError::Port(e.into())),
         }
     }
 
@@ -104,12 +98,12 @@ impl NetnsState {
         let Some(mesh) = self.mesh().await? else {
             return Ok(Vec::new());
         };
-        match genl::dump(&self.genl, request(mesh)).await {
+        match genl::dump(self.genl.handle(), request(mesh)).await {
             Ok(replies) => Ok(replies),
             // Gone since it was found, or without an active interface while the node boots or goes
             // off: no rows, not a failure (ADR-111 item 7).
-            Err(PortError::Refused(e)) if gone(&e) || batman::inactive(&e) => Ok(Vec::new()),
-            Err(e) => Err(e.into()),
+            Err(NetlinkError::Refused(e)) if gone(&e) || batman::inactive(&e) => Ok(Vec::new()),
+            Err(e) => Err(ScrapeError::Port(e.into())),
         }
     }
 
@@ -121,7 +115,7 @@ impl NetnsState {
     }
 
     fn nl80211(&self) -> Nl80211Handle {
-        Nl80211Handle::from(self.genl.clone())
+        Nl80211Handle::from(self.genl.handle().clone())
     }
 }
 
@@ -168,10 +162,4 @@ impl NodeState for NetnsState {
             Err(e) => Err(ScrapeError::StationDump(e)),
         }
     }
-}
-
-/// Whether nl80211's failure `error` is the kernel's refusal because the interface asked about is
-/// not there ([`gone`]).
-fn refused_as_gone(error: &Nl80211Error) -> bool {
-    matches!(error, Nl80211Error::NetlinkError { error, .. } if gone(&error.to_io()))
 }
