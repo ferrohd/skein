@@ -30,7 +30,7 @@ arithmetic-side-effects-allowed = [
 disallowed-methods = [
   { path = "std::time::Instant::now", reason = "only a shell reads a clock, and tokio's (ADR-175)" },
   { path = "std::time::SystemTime::now", reason = "only a shell reads the wall clock (ADR-175)" },
-  # jiff is skein-sim's alone, so the path resolves in no other crate. Should it stop resolving in skein-sim, the
-  # `#[expect]`s of its reads there go unfulfilled, which fails the checks.
-  { path = "jiff::Timestamp::now", reason = "only a shell reads the wall clock (ADR-175)", allow-invalid = true },
+  # jiff is skein-sim's alone. Clippy skips a path into a crate that is not loaded (rust-clippy#14397), so the other
+  # crates need no `allow-invalid`, which would also hide a misspelt path in skein-sim.
+  { path = "jiff::Timestamp::now", reason = "only a shell reads the wall clock (ADR-175)" },
 ]
