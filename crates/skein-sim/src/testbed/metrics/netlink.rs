@@ -23,7 +23,7 @@ use crate::testbed::batman::{self, Neighbour, Route};
 use crate::testbed::genl;
 use crate::testbed::netns::{Entrance, in_netns};
 use crate::testbed::plan::Netns;
-use crate::testbed::ports::{NetlinkSocket, PortError, gone, refused};
+use crate::testbed::ports::{NetlinkSocket, PortError, gone, refused, run_connection};
 
 /// The node's mesh interface (ADR-100, 04 §5).
 const MESH_INTERFACE: &str = "bat0";
@@ -62,8 +62,7 @@ impl NodeStates for NetnsStates {
         let (route, generic) = in_netns(entrance, || {
             let route = rtnetlink::new_connection()
                 .map_err(|e| PortError::Socket(NetlinkSocket::Route, e))?;
-            let generic = genetlink::new_connection()
-                .map_err(|e| PortError::Socket(NetlinkSocket::Generic, e))?;
+            let generic = genetlink::new_connection().map_err(PortError::GenericSocket)?;
             Ok((route, generic))
         })
         .await?;
@@ -73,8 +72,14 @@ impl NodeStates for NetnsStates {
             rtnl,
             genl,
             _connections: [
-                AbortOnDropHandle::new(tokio::spawn(route_connection)),
-                AbortOnDropHandle::new(tokio::spawn(generic_connection)),
+                AbortOnDropHandle::new(tokio::spawn(run_connection(
+                    NetlinkSocket::Route,
+                    route_connection,
+                ))),
+                AbortOnDropHandle::new(tokio::spawn(run_connection(
+                    NetlinkSocket::Generic,
+                    generic_connection,
+                ))),
             ],
         })
     }
@@ -83,12 +88,7 @@ impl NodeStates for NetnsStates {
 impl NetnsState {
     /// The index of the node's mesh interface, if it has one.
     async fn mesh(&self) -> Result<Option<u32>, ScrapeError> {
-        let mut links = self
-            .rtnl
-            .link()
-            .get()
-            .match_name(MESH_INTERFACE.to_owned())
-            .execute();
+        let mut links = self.rtnl.link().dump().match_name(MESH_INTERFACE).execute();
         match links.try_next().await.map_err(refused) {
             Ok(link) => Ok(link.map(|link| link.header.index)),
             Err(PortError::Refused(e)) if gone(&e) => Ok(None),
@@ -98,13 +98,13 @@ impl NetnsState {
 
     /// batman-adv's dump of `request` for the node's mesh interface; none without one.
     async fn batman(
-        &mut self,
+        &self,
         request: fn(u32) -> genl::Message<batman::Batadv>,
     ) -> Result<Vec<genl::Message<batman::Batadv>>, ScrapeError> {
         let Some(mesh) = self.mesh().await? else {
             return Ok(Vec::new());
         };
-        match genl::dump(&mut self.genl, request(mesh)).await {
+        match genl::dump(&self.genl, request(mesh)).await {
             Ok(replies) => Ok(replies),
             // Gone since it was found.
             Err(PortError::Refused(e)) if gone(&e) => Ok(Vec::new()),
@@ -114,15 +114,13 @@ impl NetnsState {
 
     /// The local clients of the node's translation table: those behind its own bridge, once per
     /// VLAN; none without a mesh interface.
-    pub(crate) async fn local_clients(&mut self) -> Result<Vec<MacAddress>, ScrapeError> {
+    pub(crate) async fn local_clients(&self) -> Result<Vec<MacAddress>, ScrapeError> {
         let replies = self.batman(batman::local_translations).await?;
         Ok(batman::local_clients(&replies)?)
     }
 
     fn nl80211(&self) -> Nl80211Handle {
-        Nl80211Handle {
-            handle: self.genl.clone(),
-        }
+        Nl80211Handle::from(self.genl.clone())
     }
 }
 
@@ -154,7 +152,7 @@ impl NodeState for NetnsState {
 
     async fn stations(&mut self, interface: Interface) -> Result<Vec<Station>, ScrapeError> {
         let request = nl80211::station_dump(interface.index());
-        match genl::dump(&mut self.genl, request).await {
+        match genl::dump(&self.genl, request).await {
             Ok(replies) => nl80211::stations(&replies).map_err(ScrapeError::Stations),
             // Gone since it was found.
             Err(PortError::Refused(e)) if gone(&e) => Ok(Vec::new()),

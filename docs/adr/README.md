@@ -94,3 +94,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-165](0165-sim-airtime-keys-read-again-for-a-missing-key.md) | The airtime reads a radio's keys again at once for a frame whose key is missing, once until a read finds it | Accepted | 2026-12-27 |
 | [ADR-166](0166-vm-tests-read-guest-files-through-the-shared-directory.md) | VM tests read growing guest files and long outputs through the driver's shared directory, until the test driver stops losing console output | Accepted | 2026-12-27 |
 | [ADR-167](0167-sim-tcp-clients-unbound.md) | TCP clients in the simulator connect unbound: the kernel picks their port at connect(), as for a phone's app | Accepted | 2026-12-30 |
+| [ADR-168](0168-rust-netlink-1-0-release-candidates.md) | skein-sim on rust-netlink's 1.0 line: the release candidates now, pinned exactly until 1.0 | Accepted | 2026-12-30 |

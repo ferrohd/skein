@@ -9,7 +9,7 @@ use std::os::fd::AsRawFd as _;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
 
-use netlink_packet_core::Nla as _;
+use netlink_packet_core::{DoneMessage, Nla as _};
 use rstest::rstest;
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
@@ -24,8 +24,8 @@ fn header(value_len: u16, kind: u16) -> Vec<u8> {
 }
 
 fn emitted<F>(message: &Message<F>) -> Vec<u8> {
-    let mut buffer = vec![0; message.buffer_len()];
-    message.emit(&mut buffer);
+    let mut buffer = Vec::new();
+    message.emit(&mut buffer).expect("emitted");
     buffer
 }
 
@@ -88,8 +88,7 @@ fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_
     #[case] code: i32,
     #[case] expected: Result<u32, Option<i32>>,
 ) {
-    let mut ack = ErrorMessage::default();
-    ack.code = std::num::NonZeroI32::new(code);
+    let ack = ErrorMessage::new(code, Vec::new(), Vec::new());
     let outcome = acknowledgement(&ack).map_err(|e| {
         let PortError::Refused(source) = e else {
             panic!("not a refusal: {e:?}");
@@ -97,6 +96,44 @@ fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_
         source.raw_os_error()
     });
     assert_eq!(outcome, expected);
+}
+
+/// A dump's answer `payload` as [`dumped`] reads it: the reply's command, or the refusal's errno.
+fn dumped_as(payload: NetlinkPayload<GenlMessage<Message<Nl80211>>>) -> Result<Option<u8>, i32> {
+    dumped(payload)
+        .map(|reply| reply.map(|reply| reply.command()))
+        .map_err(|e| {
+            let PortError::Refused(source) = e else {
+                panic!("not a refusal: {e:?}");
+            };
+            source.raw_os_error().expect("an errno")
+        })
+}
+
+#[rstest]
+#[case::a_reply(
+    NetlinkPayload::InnerMessage(GenlMessage::from_payload(set_wiphy_netns(Wiphy(3), 9))),
+    Ok(Some(49))
+)]
+#[case::an_acknowledgement(
+    NetlinkPayload::Error(ErrorMessage::new(0, Vec::new(), Vec::new())),
+    Ok(None)
+)]
+// The kernel refuses a dump with an error (`netlink_ack`), here ENODEV, and puts the error that cut
+// one short in its end, as its code (`netlink_dump_done`, net/netlink/af_netlink.c), here EINTR.
+#[case::a_refusal(
+    NetlinkPayload::Error(ErrorMessage::new(-19, Vec::new(), Vec::new())),
+    Err(19)
+)]
+#[case::an_end_with_an_error(NetlinkPayload::Done(DoneMessage::new(-4)), Err(4))]
+#[case::an_end_without_one(NetlinkPayload::Done(DoneMessage::new(0)), Ok(None))]
+#[case::an_end_without_a_code(NetlinkPayload::Done(DoneMessage::empty()), Ok(None))]
+#[case::a_noop(NetlinkPayload::Noop, Ok(None))]
+fn a_dumps_answer_is_its_replies_unless_the_kernel_refused_the_dump_or_ended_it_with_an_error(
+    #[case] payload: NetlinkPayload<GenlMessage<Message<Nl80211>>>,
+    #[case] expected: Result<Option<u8>, i32>,
+) {
+    assert_eq!(dumped_as(payload), expected);
 }
 
 #[tokio::test]
@@ -307,7 +344,7 @@ fn a_reply_keeps_its_command_and_attributes() {
         parsed
             .attributes
             .iter()
-            .map(|a| (a.kind(), a.value_len()))
+            .map(|a| (a.kind(), a.value().len()))
             .collect::<Vec<_>>(),
         [(1, 4), (219, 4)]
     );
@@ -320,41 +357,41 @@ mod card_max {
     use super::*;
 
     /// A channel at `mhz` with `extra` attributes.
-    fn channel(index: u16, mhz: u32, extra: Vec<Nl80211FrequencyInfo>) -> Nl80211Frequency {
-        let mut info = vec![Nl80211FrequencyInfo::Freq(mhz)];
-        info.extend(extra);
-        Nl80211Frequency { index, info }
+    fn channel(index: u16, mhz: u32, extra: Vec<Nl80211FrequencyAttr>) -> Nl80211Frequency {
+        let mut attributes = vec![Nl80211FrequencyAttr::Freq(mhz)];
+        attributes.extend(extra);
+        Nl80211Frequency::new(index, attributes)
     }
 
     /// One message of a split wiphy dump: a band with these channels.
     fn message(kind: Nl80211BandType, channels: Vec<Nl80211Frequency>) -> Nl80211Message {
-        Nl80211Message {
-            cmd: Nl80211Command::NewWiphy,
-            attributes: vec![
+        Nl80211Message::new(
+            Nl80211Command::NewWiphy,
+            vec![
                 Nl80211Attr::Wiphy(3),
-                Nl80211Attr::WiphyBands(vec![Nl80211Band {
+                Nl80211Attr::WiphyBands(vec![Nl80211Band::new(
                     kind,
-                    info: vec![Nl80211BandInfo::Freqs(channels)],
-                }]),
+                    vec![Nl80211BandAttr::Freqs(channels)],
+                )]),
             ],
-        }
+        )
     }
 
-    fn power(mbm: u32) -> Nl80211FrequencyInfo {
-        Nl80211FrequencyInfo::MaxTxPower(mbm)
+    fn power(mbm: u32) -> Nl80211FrequencyAttr {
+        Nl80211FrequencyAttr::MaxTxPower(mbm)
     }
 
     /// A dump as hwsim's under the IT regdb (simhost): 2.4 GHz split over two messages at 20 dBm,
     /// 5 GHz at 27 dBm with 5660 MHz a DFS channel, and 2484 MHz disabled.
     fn dump() -> Vec<Nl80211Message> {
         vec![
-            Nl80211Message {
-                cmd: Nl80211Command::NewWiphy,
-                attributes: vec![
+            Nl80211Message::new(
+                Nl80211Command::NewWiphy,
+                vec![
                     Nl80211Attr::Wiphy(3),
                     Nl80211Attr::WiphyName("skein-1-mesh24".into()),
                 ],
-            },
+            ),
             message(
                 Nl80211BandType::Band2GHz,
                 vec![
@@ -366,15 +403,15 @@ mod card_max {
                 Nl80211BandType::Band2GHz,
                 vec![
                     channel(2, 2472, vec![power(2000)]),
-                    channel(3, 2484, vec![Nl80211FrequencyInfo::Disabled, power(2000)]),
+                    channel(3, 2484, vec![Nl80211FrequencyAttr::Disabled, power(2000)]),
                 ],
             ),
             message(
                 Nl80211BandType::Band5GHz,
                 vec![
-                    channel(0, 5500, vec![Nl80211FrequencyInfo::Radar, power(2700)]),
-                    channel(1, 5660, vec![Nl80211FrequencyInfo::Radar, power(2750)]),
-                    channel(2, 5700, vec![Nl80211FrequencyInfo::Radar]),
+                    channel(0, 5500, vec![Nl80211FrequencyAttr::Radar, power(2700)]),
+                    channel(1, 5660, vec![Nl80211FrequencyAttr::Radar, power(2750)]),
+                    channel(2, 5700, vec![Nl80211FrequencyAttr::Radar]),
                 ],
             ),
         ]
@@ -408,7 +445,7 @@ mod card_max {
                 channel(
                     0,
                     2412,
-                    vec![Nl80211FrequencyInfo::Offset(500), power(1000)],
+                    vec![Nl80211FrequencyAttr::Offset(500), power(1000)],
                 ),
                 channel(1, 2417, vec![power(u32::MAX)]),
             ],
@@ -436,13 +473,13 @@ mod card_max {
         #[case] offset: Option<u32>,
         #[case] khz: Option<u32>,
     ) {
-        let info = mhz
-            .map(Nl80211FrequencyInfo::Freq)
+        let attributes = mhz
+            .map(Nl80211FrequencyAttr::Freq)
             .into_iter()
-            .chain(offset.map(Nl80211FrequencyInfo::Offset))
+            .chain(offset.map(Nl80211FrequencyAttr::Offset))
             .collect();
         assert_eq!(
-            centre(&Nl80211Frequency { index: 0, info }),
+            centre(&Nl80211Frequency::new(0, attributes)),
             khz.map(Khz::from_khz)
         );
     }

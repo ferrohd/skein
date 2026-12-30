@@ -531,11 +531,12 @@ dependencies = [
 
 [[package]]
 name = "genetlink"
-version = "0.3.1"
+version = "1.0.0-rc4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d20090823996d07b8c57fcb5f57b641288b2224719322062557f60ccc537d4fc"
+checksum = "3fb53a80f7f4c4e328bc0c83441e7dc10474f0ba04eaedef1e50a7293ded2aa4"
 dependencies = [
- "futures",
+ "futures-util",
+ "libc",
  "log",
  "netlink-packet-core",
  "netlink-packet-generic",
@@ -806,25 +807,39 @@ checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
 name = "netlink-packet-core"
-version = "0.9.0"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d6e2daf9a8c2e21302714706860a0e6be02e03d17294ecc66b354ea7d4059dd"
+checksum = "ed43a416493213560edf1239143c2c03aa61cb9e0dcbeacd5675057a37b69093"
 
 [[package]]
 name = "netlink-packet-generic"
-version = "0.5.0"
+version = "1.0.0-rc3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e609a7be61318181c110df304d54ed3f3e129b9569b8ca16e40a9d644f46930c"
+checksum = "e90b9c87de6bcb1897d1bc7d6919439d25fbb61f629e3b2418d5f9b2be5a32ae"
 dependencies = [
+ "bitflags",
  "netlink-packet-core",
  "zerocopy",
 ]
 
 [[package]]
-name = "netlink-packet-route"
-version = "0.34.0"
+name = "netlink-packet-nl80211"
+version = "1.0.0-rc6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3c407d8e95c0128ee5729728482a369f3ba9a0d9ba8335c20949a8d8989cf6b"
+checksum = "df81f7ee9e14ade600336cbed8b1d9524199b88859bae1cf91bef364e37b45b3"
+dependencies = [
+ "bitflags",
+ "log",
+ "netlink-packet-core",
+ "netlink-packet-generic",
+ "zerocopy",
+]
+
+[[package]]
+name = "netlink-packet-route"
+version = "1.0.0-rc3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfb68adc1191cd560117cf07b67d7abbf54b4ec04b5b311c1750b6eea7941ff4"
 dependencies = [
  "bitflags",
  "libc",
@@ -835,11 +850,10 @@ dependencies = [
 
 [[package]]
 name = "netlink-proto"
-version = "0.14.1"
+version = "1.0.0-rc4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "deb648c817503ada468a15b8fb7a37d2061079dc0905f2c6552392850279dd85"
+checksum = "eb9197b341067be615d87757414883dc737840105d81615f103896f946d67904"
 dependencies = [
- "bytes",
  "futures-channel",
  "futures-util",
  "log",
@@ -849,12 +863,10 @@ dependencies = [
 
 [[package]]
 name = "netlink-sys"
-version = "0.9.0"
+version = "1.0.0-rc3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c99d38e00b420df49e940fe0826e667c3dad82ac68eb4c2bbf754c1c14a83a10"
+checksum = "af1f7dbfaf5883bb2d40bc39560bc0bb59459a8066d583fcebed206590da2429"
 dependencies = [
- "bytes",
- "futures-util",
  "libc",
  "log",
  "tokio",
@@ -862,9 +874,9 @@ dependencies = [
 
 [[package]]
 name = "nix"
-version = "0.31.4"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
  "bitflags",
  "cfg-if",
@@ -1235,9 +1247,9 @@ dependencies = [
 
 [[package]]
 name = "rtnetlink"
-version = "0.24.0"
+version = "1.0.0-rc2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ebb223efd6a02c17e119412e8a06640abead288a44256e642377e1c09d2134c"
+checksum = "db8783726b3ac5ce6a1c287949f0cc0d0c1a4ca0cd33fc607317b0704c41ca8c"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -1245,7 +1257,6 @@ dependencies = [
  "netlink-packet-core",
  "netlink-packet-route",
  "netlink-proto",
- "netlink-sys",
  "nix",
  "tokio",
 ]
@@ -2076,19 +2087,19 @@ dependencies = [
 
 [[package]]
 name = "wl-nl80211"
-version = "0.9.0"
+version = "1.0.0-rc3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ec36aa764fc6715a1c2a778e4187c35b7f12e84a3129ea8a25bfec7ac9cfdd4"
+checksum = "82d86bcefa7c34fa3f3e6fd0fb8e105f628192b2193771f2e9113f6e3e906868"
 dependencies = [
- "bitflags",
- "futures",
+ "futures-core",
+ "futures-util",
  "genetlink",
  "log",
  "netlink-packet-core",
  "netlink-packet-generic",
+ "netlink-packet-nl80211",
  "netlink-proto",
  "netlink-sys",
- "zerocopy",
 ]
 
 [[package]]

@@ -208,18 +208,19 @@ fn a_refusal_names_the_command_and_the_attribute() {
 }
 
 #[rstest]
-// netlink-packet-core 1.0 keeps the number and MAC texts. The reason a value that is not UTF-8 is
-// refused is compared by its type alone: its text ends with std's `FromUtf8Error`, whose wording
-// std does not promise, and 1.0 words its own part differently ("invalid UTF-8 sequence").
+// netlink-packet-core 1.0.0 puts its error's kind before the number and MAC texts 0.9 had. The
+// reason a value that is not UTF-8 is refused is compared by its type alone: its text ends with
+// std's `FromUtf8Error`, whose wording std does not promise, and 1.0 words its own part differently
+// ("invalid UTF-8 sequence").
 #[case::a_two_byte_throughput(
     DefaultNla::new(BATADV_ATTR_THROUGHPUT, vec![1, 2]),
     "command 8's attribute 26 is malformed (2 bytes)",
-    Some("Invalid number. Expected 4 bytes, received 2 bytes")
+    Some("invalid value: Invalid number. Expected 4 bytes, received 2 bytes")
 )]
 #[case::a_five_byte_address(
     DefaultNla::new(BATADV_ATTR_ORIG_ADDRESS, vec![2, 0x73, 0, 4, 0]),
     "command 8's attribute 9 is malformed (5 bytes)",
-    Some("Invalid MAC address. Expected 6 bytes, received 5 bytes")
+    Some("invalid value: Invalid MAC address. Expected 6 bytes, received 5 bytes")
 )]
 #[case::an_interface_name_that_is_not_utf_8(
     DefaultNla::new(BATADV_ATTR_HARD_IFNAME, vec![0xff, 0]),

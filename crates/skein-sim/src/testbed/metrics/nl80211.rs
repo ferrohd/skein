@@ -9,8 +9,9 @@
 //!   names its mesh interfaces (07, ADR-085); any other is left out. wl-nl80211's attributes grow
 //!   with the kernel's: each is taken with `if let`.
 //! - **Stations:** read here, from the dump's own messages. wl-nl80211 (0.9, and its successor
-//!   netlink-packet-nl80211 to 1.0.0-rc4) reads `NL80211_STA_INFO_AIRTIME_LINK_METRIC` as a u16,
-//!   which the kernel puts as a u32 (`nl80211_send_station`), so it refuses every mesh station.
+//!   netlink-packet-nl80211 to 1.0.0-rc5) reads `NL80211_STA_INFO_AIRTIME_LINK_METRIC` as a u16,
+//!   which the kernel puts as a u32 (`nl80211_send_station`), so it refuses every mesh station;
+//!   1.0.0-rc6 reads a u32 (ADR-168), and the stations move to it with #460.
 
 // Production code reads the kernel's replies with checked access; a test's out-of-range index is
 // its failure report.
@@ -109,7 +110,9 @@ const fn width(width: Nl80211ChannelWidth) -> Option<Width> {
             320 => Some(Width::Mhz320),
             _ => None,
         },
-        Nl80211ChannelWidth::Other(_) => None,
+        // A variant a later wl-nl80211 adds, as its enum is `#[non_exhaustive]`, is a width this
+        // code does not know either.
+        Nl80211ChannelWidth::Other(_) | _ => None,
     }
 }
 
