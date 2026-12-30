@@ -66,6 +66,7 @@ use super::ports::{
     Air, ContainerPower, LinkEvents, PortError, PortSet, Prepared, Radar, RadioPower, Radios,
 };
 use super::recorder::RecorderError;
+use crate::output::OutputError;
 
 pub use self::log::EventLogError;
 use self::log::{Detail, EventRow};
@@ -730,6 +731,9 @@ pub enum PlayError {
     /// The run's events could not be written (ADR-111).
     #[error("the run's events")]
     EventLog(#[source] EventLogError),
+    /// The run's t = 0 could not be recorded in its `run.toml` (ADR-110).
+    #[error("recording the run's start")]
+    Start(#[source] OutputError),
 }
 
 impl PlayError {
@@ -744,6 +748,7 @@ impl PlayError {
             Self::Metrics(_) => "metrics-failed",
             Self::Airtime(_) => "airtime-failed",
             Self::EventLog(_) => "event-log-failed",
+            Self::Start(_) => "start-record-failed",
         }
     }
 }

@@ -46,6 +46,7 @@ Available as the corresponding bootstrap tasks land (S0.04–S0.07):
 | All checks (CI equivalent: fmt, lint, unit, eval and VM tests) | `nix flake check` |
 | CI's jobs; one job as `ci.yml` runs it (only what no binary cache holds) | `nix run .#ci -- jobs`; `nix run .#ci -- build <system> <job>` |
 | Rust tests | `cargo nextest run` |
+| Rust tests of one crate, the inner loop: after an edit it rebuilds only the crate's own test unit, in 0.5 s (skein-common), 1.3 s (skein-sim-model) or 2.1 s (skein-sim), against 2.6–2.8 s for the workspace's after an edit in skein-common or skein-sim-model (measured 2026-12-30, 32 threads) | `cargo nextest run -p <crate>` |
 | Rust lint (as CI: rustc, clippy and Cargo lints) | `CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets` |
 | Rust doc tests (nextest skips them); with their error codes compared, as `checks.cargo-doctest-codes` | `cargo test --doc --workspace`; `RUSTDOC=rustdoc-codes cargo test --doc --workspace` |
 | Rust docs (as CI: every intra-doc link resolves) | `CARGO_BUILD_WARNINGS=deny cargo doc --workspace --no-deps --document-private-items` |
@@ -160,7 +161,10 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   reach logs or metrics have `fn kind(&self) -> &'static str`, a stable low-cardinality label.
 - **Time is a parameter:** decision logic takes `now: Instant` (or an elapsed `Duration`) as an argument and never
   reads the clock; only the loop or adapter calls `Instant::now()`, tokio's (`tokio::time::Instant`), which paused
-  tests control. A daemon's core reads no clock at all (ADR-175). Timer behaviour is tested with
+  tests control. A daemon's core reads no clock at all (ADR-175). Clippy checks it: the root `clippy.toml`'s
+  `disallowed-methods` fail std's `Instant::now` and `SystemTime::now` and jiff's `Timestamp::now`, so a wall-clock
+  read a shell needs (a run's start in UTC) says why in its `#[expect(clippy::disallowed_methods, reason = "…")]`; no
+  crate adds a `clippy.toml` of its own, which would drop them. Timer behaviour is tested with
   `#[tokio::test(start_paused = true)]`, not real sleeps.
 - **Daemons are a pure core and a thin shell** (ADR-175): a daemon with decision logic (radiod, gossipd, linkd; later
   pttd, videod, cotd) is a library `skein-<name>-core` and a binary `skein-<name>d`. The core is synchronous and pure:

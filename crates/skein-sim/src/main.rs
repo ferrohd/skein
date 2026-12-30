@@ -123,6 +123,12 @@ const BROKEN: u8 = 1;
 const FAILED: u8 = 2;
 
 fn main() -> ExitCode {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the command's start in UTC, which names the default directories of run and compare; \
+                  read once, here (ADR-175)"
+    )]
+    let now = Timestamp::now();
     let result = match Cli::parse().command {
         Command::Check {
             scenario,
@@ -137,13 +143,13 @@ fn main() -> ExitCode {
             scenario,
             nodes,
             out,
-        } => run(&scenario, nodes, out),
+        } => run(&scenario, nodes, out, now),
         Command::Assess { run, out, scenario } => assess(run, out, scenario.as_deref()),
         Command::Compare {
             comparisons,
             runs,
             out,
-        } => compare(&comparisons, runs, out),
+        } => compare(&comparisons, runs, out, now),
         Command::Clean => clean().map(Done::held),
     };
     match result {
@@ -322,16 +328,21 @@ fn check(path: &Path, nodes: Option<NodeCount>, listing: &Listing) -> Result<Str
     Ok(check::printout(&run, listing)?)
 }
 
-/// `run`: the scenario's run on simhost, measured into its directory, `out` or the default one,
-/// then its asserts judged into the directory's `report/`; the report says how it ended, where its
-/// measurements are, and each assert's verdicts.
-fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<Done, Failure> {
+/// `run`: the scenario's run on simhost, measured into its directory, `out` or the default one of
+/// a run that starts at `now`, then its asserts judged into the directory's `report/`; the report
+/// says how it ended, where its measurements are, and each assert's verdicts.
+fn run(
+    path: &Path,
+    nodes: Option<NodeCount>,
+    out: Option<PathBuf>,
+    now: Timestamp,
+) -> Result<Done, Failure> {
     let scenario = Scenario::load(path)?;
     let run = sized(&scenario, nodes)?;
     log_to_stderr();
     let paths = Paths::simhost();
     let plan = session::prepare(&run, &paths)?;
-    let out = out.unwrap_or_else(|| RunDir::default_path(run.name(), Timestamp::now()));
+    let out = out.unwrap_or_else(|| RunDir::default_path(run.name(), now));
     let dir = RunDir::create(out, &scenario, &run)?;
     tracing::info!(dir = %dir.path().display(), "the run's directory");
     let runtime = runtime()?;
@@ -405,8 +416,13 @@ fn assess(dir: PathBuf, out: Option<PathBuf>, other: Option<&Path>) -> Result<Do
 }
 
 /// `compare`: the runs in `dirs`, each put in the variant of its scenario, compared as the
-/// comparison file at `path` says, into `out`, by default a directory of its own.
-fn compare(path: &Path, dirs: Vec<PathBuf>, out: Option<PathBuf>) -> Result<Done, Failure> {
+/// comparison file at `path` says, into `out`, by default a directory of its own, named by `now`.
+fn compare(
+    path: &Path,
+    dirs: Vec<PathBuf>,
+    out: Option<PathBuf>,
+    now: Timestamp,
+) -> Result<Done, Failure> {
     let comparisons = Comparisons::load(path)?;
     let mut runs = Vec::new();
     let mut seen = BTreeSet::new();
@@ -439,7 +455,7 @@ fn compare(path: &Path, dirs: Vec<PathBuf>, out: Option<PathBuf>) -> Result<Done
             compare.judge(&values)
         })
         .collect();
-    let out = out.unwrap_or_else(|| comparison::default_path(comparisons.name(), Timestamp::now()));
+    let out = out.unwrap_or_else(|| comparison::default_path(comparisons.name(), now));
     let report = ComparisonReport {
         comparisons: &comparisons,
         runs: &runs,

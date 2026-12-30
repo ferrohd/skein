@@ -9,7 +9,8 @@
 //! until it is told to stop, until its medium stops, or until its links, an event, its traffic or
 //! its metrics fail (ADR-111). Then it stops the announcements, the traffic and the metrics, whose
 //! sockets are in the testbed's namespaces, closes the run's `events.csv`, and removes the
-//! testbed. The hold's start is the run's t = 0 (ADR-105).
+//! testbed. The hold's start is the run's t = 0 (ADR-105), which the session records in the run's
+//! `run.toml`, in UTC.
 //! `skein-sim clean` removes the leftovers alone.
 //!
 //! Each phase of a run runs in a span of its own: `clean`, `up`, then `hold` from t = 0 until the
@@ -20,6 +21,7 @@ use std::future::{self, Future};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use skein_common::config::ConfigError;
 use skein_common::identity::NodeId;
 use skein_sim_model::link::LinkPlan;
@@ -183,38 +185,69 @@ impl PortSet for Simhost {
     type Radar = HwsimDebugfs;
 }
 
-/// Builds `plan` with `ports` under the run's `lock`, holds it while `recorder` records it and the
-/// events go into `log`, then stops the recorder, closes the log and removes the testbed.
+/// What a session writes of a run itself, beside its recorders: the run's t = 0 into `dir`'s
+/// `run.toml`, in UTC by `wall_clock`, which it reads as it takes t = 0, and the events as played
+/// into `events`.
+#[derive(Debug)]
+pub(crate) struct RunFiles {
+    dir: RunDir,
+    wall_clock: fn() -> Timestamp,
+    events: EventLog,
+}
+
+/// The wall clock now, in UTC.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the run's t = 0 in UTC, which run.toml records and tokio's clock cannot give; read \
+              once, as drive takes t = 0 (ADR-175)"
+)]
+fn utc_now() -> Timestamp {
+    Timestamp::now()
+}
+
+/// Builds `plan` with `ports` under the run's `lock`, records the run's t = 0 into `files`, holds
+/// it while `recorder` records it and the events go into `files`, then stops the recorder, closes
+/// the events' log and removes the testbed.
 ///
 /// # Errors
 /// [`RunError::Setup`] if it cannot be built (what was built is removed), [`RunError::MediumStopped`]
-/// if the medium stopped during the hold, [`RunError::Play`] if a link's update, an event, the
-/// recorder or the log failed, [`RunError::Teardown`] if it cannot all be removed.
+/// if the medium stopped during the hold, [`RunError::Play`] if the run's t = 0 cannot be recorded,
+/// or a link's update, an event, the recorder or the log failed, [`RunError::Teardown`] if it
+/// cannot all be removed.
 pub(crate) async fn drive<P: PortSet, T: Recorder>(
     lock: &RunLock,
     plan: &Plan,
     ports: Ports<P>,
     mut recorder: T,
-    mut log: EventLog,
+    files: RunFiles,
     duration: Duration,
     stop: impl Future<Output = ()>,
 ) -> Result<RunEnding, RunError> {
+    let RunFiles {
+        dir,
+        wall_clock,
+        events: mut log,
+    } = files;
     let (mut up, script) = lifecycle::up(lock, plan, ports).await?;
     // t = 0 of the run: its duration, the nodes' movement, its events, its flows and its metrics
-    // count from here.
+    // count from here, and its record says when it was.
     let start = Instant::now();
+    let start_utc = wall_clock();
     let holding = info_span!("hold");
     // Started in the hold's span, the recorders' threads too, which a start may spawn at once.
-    let started = async { recorder.start(start).await }
-        .instrument(holding.clone())
-        .await;
+    let started = async {
+        dir.record_start(start_utc).map_err(PlayError::Start)?;
+        recorder.start(start).await
+    }
+    .instrument(holding.clone())
+    .await;
     let mut recording = match started {
         Ok(recording) => recording,
         Err(error) => {
             error!(
                 error = as_dyn_error(&error),
                 kind = error.kind(),
-                "the recorder cannot start; removing the testbed"
+                "the run cannot start recording; removing the testbed"
             );
             let removed = up.down().await;
             return Err(RunError::Play {
@@ -295,8 +328,8 @@ const ALSO_FAILED: &str = "the recorder or the event log failed too when stopped
 /// Runs `plan` on simhost for `duration`: the lock, the leftovers of an earlier run, then `drive`
 /// with the kernel's and systemd's ports, the plan's flows (`ThreadedTraffic`) and its nodes'
 /// metrics (`ThreadedMetrics`) each on a thread of their own, which write what they measure into
-/// `dir`, as the events go into its `events.csv`, while its EUDs announce themselves
-/// (`Announcer`, ADR-132).
+/// `dir`, as the run's t = 0 goes into its `run.toml` and the events into its `events.csv`, while
+/// its EUDs announce themselves (`Announcer`, ADR-132).
 ///
 /// # Errors
 /// [`RunError`]: the lock is held, leftovers cannot be removed, a connection cannot be opened, or
@@ -335,15 +368,20 @@ pub async fn run(
             .iter()
             .map(|node| (node.id(), node.eud().map(|eud| eud.igmp))),
     );
-    let traffic = ThreadedTraffic::new(plan.flows(), &setting, &paths.netns, dir);
+    let traffic = ThreadedTraffic::new(plan.flows(), &setting, &paths.netns, dir.clone());
     let euds = plan.nodes().iter().filter_map(NodeBed::eud_link).collect();
     let announcer = Announcer::new(euds, &paths.netns);
+    let files = RunFiles {
+        dir,
+        wall_clock: utc_now,
+        events: log,
+    };
     drive(
         &lock,
         plan,
         ports,
         (announcer, ((traffic, metrics), airtime)),
-        log,
+        files,
         duration,
         stop,
     )

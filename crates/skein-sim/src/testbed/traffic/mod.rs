@@ -52,7 +52,6 @@ use futures::StreamExt as _;
 use futures::TryFutureExt as _;
 use futures::future::try_join_all;
 use futures::stream::FuturesUnordered;
-use jiff::Timestamp;
 use skein_common::identity::{MESH_BROADCAST, NodeId};
 use skein_common::mtu::BAT0_MTU;
 use skein_sim_model::ids::Seed;
@@ -82,7 +81,7 @@ use super::plan::{Netns, eud_address};
 use super::ports::{Datagram, Group, Listener, PortError, Sockets};
 use super::recorder::{RecorderError, Threaded, ThreadedRecorder, WorkError};
 use super::wire::{IPV4_HEADER, UDP_HEADER};
-use crate::output::{OutputError, RunDir};
+use crate::output::RunDir;
 
 mod multicast;
 mod packet;
@@ -1274,8 +1273,7 @@ fn close_reason(error: &io::Error) -> CloseReason {
 }
 
 /// The run's flows on a thread of their own, with a runtime of its own (ADR-110), their sockets
-/// made in the namespaces under `netns`, their rows in the run's directory, whose record gets the
-/// run's t = 0.
+/// made in the namespaces under `netns`, their rows in the run's directory.
 #[derive(Debug)]
 pub(crate) struct ThreadedTraffic {
     flows: Vec<FlowPlan>,
@@ -1298,11 +1296,8 @@ impl ThreadedTraffic {
 impl ThreadedRecorder for ThreadedTraffic {
     type Error = TrafficError;
 
-    /// Records the run's t = 0, makes the flows' files and starts their thread.
+    /// Makes the flows' files and starts their thread.
     fn spawn(&self, start: Instant) -> Result<Threaded<TrafficError>, RecorderError<TrafficError>> {
-        self.dir
-            .record_start(Timestamp::now())
-            .map_err(TrafficError::Output)?;
         let (rows, writer) = rows::start(&self.dir.flows(), &self.flows)?;
         let flows = self.flows.clone();
         let sockets = NetnsSockets::new(&self.netns);
@@ -1340,9 +1335,6 @@ pub enum TrafficError {
     /// A session flow's certificates or configurations could not be made.
     #[error("a session flow's TLS")]
     Tls(#[source] TlsSetupError),
-    /// The run's record could not be written.
-    #[error("recording the run's start")]
-    Output(#[source] OutputError),
 }
 
 impl WorkError for TrafficError {
@@ -1352,7 +1344,6 @@ impl WorkError for TrafficError {
             Self::Receive { .. } => "flow-receive-failed",
             Self::Accept { .. } => "flow-accept-failed",
             Self::Tls(e) => e.kind(),
-            Self::Output(e) => e.kind(),
         }
     }
 }
