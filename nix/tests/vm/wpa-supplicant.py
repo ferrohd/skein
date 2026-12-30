@@ -8,8 +8,8 @@ A radar on node A's mesh5 radio stays in A's namespace: Skein's cfg80211 shares 
 network namespace (ADR-109), so node B neither detects it nor has the channel marked unavailable, while A's other radio
 has.
 
-PMF (04 §4.1): Skein's cfg80211 accepts a mesh point's IGTKs (ADR-131), which Linux 7.3 refuses. So each node holds its
-own IGTK, for TX, and its peer's, for RX, and B verifies the channel switch announcement that A broadcasts, a
+PMF (04 §4.1): Skein's cfg80211 accepts a mesh point's IGTKs (ADR-131), which Linux refuses since 7.3. So each node
+holds its own IGTK, for TX, and its peer's, for RX, and B verifies the channel switch announcement that A broadcasts, a
 group-addressed robust management frame, by A's IGTK, when A moves its mesh24 (CHAN_SWITCH).
 
 A port ID is only unique within a network namespace: Skein's cfg80211 acts on a released netlink socket only in its own
@@ -225,8 +225,8 @@ with subtest("PMF on both meshes: no key refused, each node's own IGTK and its p
 with subtest("PMF: B verifies the channel switch announcement that A broadcasts, by A's IGTK"):
     # A moves its mesh24 to channels 9+13 (CHAN_SWITCH, as wpa_supplicant's DFS does after a radar): its announcement
     # is a robust action frame (Spectrum Management) to every peer, so it carries an MMIE made with A's IGTK, and B,
-    # which uses MFP with A, accepts it only with a valid MIC and a new IPN; without the IGTKs (Linux 7.3's cfg80211),
-    # A sends it unprotected and B drops it. Not the move after A's radar below: in ETSI, hostapd may pick a DFS
+    # which uses MFP with A, accepts it only with a valid MIC and a new IPN; without the IGTKs (stock cfg80211 since
+    # 7.3), A sends it unprotected and B drops it. Not the move after A's radar below: in ETSI, hostapd may pick a DFS
     # channel for it at random (`hostapd_dfs_start_channel_switch`, DFS_ANY_CHANNEL), and A then restarts its mesh for
     # a CAC instead, with new keys and no announcement.
     a_mac = address(None, "wlan2")

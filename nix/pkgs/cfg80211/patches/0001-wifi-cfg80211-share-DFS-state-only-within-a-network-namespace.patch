@@ -1,4 +1,4 @@
-From d89d2eac73ca3e442fe6dd68551183325461c081 Mon Sep 17 00:00:00 2001
+From 32f1596485c9d89bdb7078321fd4ef3ce3cb20a6 Mon Sep 17 00:00:00 2001
 From: Alessandro Ferrara <aleferrara1998@gmail.com>
 Date: Tue, 22 Dec 2026 17:56:09 +0100
 Subject: [PATCH] wifi: cfg80211: share DFS state only within a network
@@ -22,19 +22,20 @@ Treat wiphys in different network namespaces as different DFS domains
 in reg_dfs_domain_same(), which every path that shares DFS state
 between wiphys checks, cfg80211_any_wiphy_oper_chan() included. Wiphys
 in one namespace, the only case on most systems, share it as before.
-Its callers hold the RTNL, under which a wiphy changes namespace.
+Its callers hold cfg80211_mutex, and a wiphy changes namespace only with
+both cfg80211_mutex and the RTNL held.
 
 Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
 ---
- net/wireless/reg.c | 8 ++++++++
- net/wireless/reg.h | 8 +++++++-
- 2 files changed, 15 insertions(+), 1 deletion(-)
+ net/wireless/reg.c |  8 ++++++++
+ net/wireless/reg.h | 12 ++++++++++--
+ 2 files changed, 18 insertions(+), 2 deletions(-)
 
 diff --git a/net/wireless/reg.c b/net/wireless/reg.c
-index bd83743..f1a51d5 100644
+index 5cd3880..a5db09a 100644
 --- a/net/wireless/reg.c
 +++ b/net/wireless/reg.c
-@@ -2980,6 +2980,14 @@ bool reg_dfs_domain_same(struct wiphy *wiphy1, struct wiphy *wiphy2)
+@@ -3003,6 +3003,14 @@ bool reg_dfs_domain_same(struct wiphy *wiphy1, struct wiphy *wiphy2)
  	const struct ieee80211_regdomain *cfg80211_regd = NULL;
  	bool dfs_domain_same;
  
@@ -50,10 +51,20 @@ index bd83743..f1a51d5 100644
  
  	cfg80211_regd = rcu_dereference(cfg80211_regdomain);
 diff --git a/net/wireless/reg.h b/net/wireless/reg.h
-index c587079..3aae894 100644
+index 76e7f9e..11d7ed4 100644
 --- a/net/wireless/reg.h
 +++ b/net/wireless/reg.h
-@@ -163,7 +163,13 @@ void regulatory_propagate_dfs_state(struct wiphy *wiphy,
+@@ -152,7 +152,8 @@ bool regulatory_indoor_allowed(void);
+  * @dfs_state: DFS channel state to be set
+  * @event: Type of radar event which triggered this DFS state change
+  *
+- * This function should be called with rtnl lock held.
++ * This function should be called with cfg80211_mutex or the RTNL held, under
++ * which a wiphy does not change network namespace.
+  */
+ void regulatory_propagate_dfs_state(struct wiphy *wiphy,
+ 				    struct cfg80211_chan_def *chandef,
+@@ -163,7 +164,14 @@ void regulatory_propagate_dfs_state(struct wiphy *wiphy,
   * reg_dfs_domain_same - Checks if both wiphy have same DFS domain configured
   * @wiphy1: wiphy it's dfs_region to be checked against that of wiphy2
   * @wiphy2: wiphy it's dfs_region to be checked against that of wiphy1
@@ -61,10 +72,14 @@ index c587079..3aae894 100644
 + *
 + * Wiphys in different network namespaces never share a DFS domain.
 + *
-+ * This function should be called with rtnl lock held.
++ * This function should be called with cfg80211_mutex or the RTNL held, under
++ * which a wiphy does not change network namespace.
 + *
 + * Return: %true if both wiphys are in the same network namespace and have the
 + * same DFS domain, %false otherwise
   */
  bool reg_dfs_domain_same(struct wiphy *wiphy1, struct wiphy *wiphy2);
  
+-- 
+2.56.1
+

@@ -7,12 +7,13 @@
 # `linux_latest.override { structuredExtraConfig = <the differing fragments>; }`, built by a separate
 # CI job and cached in Cachix (ADR-082).
 #
-# The series is pinned: 7.3.x point releases arrive with flake.lock updates, a new series fails
+# The series is pinned: 7.4.x point releases arrive with flake.lock updates, a new series fails
 # checks.kernel-config until `series` is bumped here together with the N17 re-checks (out-of-tree
-# batman-adv + fast-repair patch, wpa_supplicant patches, Wave5 firmware; ADR-062).
+# batman-adv + fast-repair patch, Skein's cfg80211 and mac80211_hwsim patches, wpa_supplicant
+# patches, Wave5 firmware; ADR-062, ADR-170).
 { lib, pkgs }:
 let
-  series = "7.3";
+  series = "7.4";
   packages = pkgs.linuxPackages_latest;
   requirements = import ./fragments {
     inherit lib;
