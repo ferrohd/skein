@@ -189,10 +189,10 @@ vehicle 12/24 V │ buck-boost 5–20 V USB-PD source for EUD charging          
 └───────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Reuse map (ADR-048): links/mesh via wpa_supplicant and nl80211 crates (`neli`/`wl-nl80211`) plus batctl JSON /
-batman genl; network via systemd-networkd, nftables (JSON API or generated files), tc, dnsmasq; voice and video via
-GStreamer (`gstreamer-rs`), LQ scaling via libyuv, RTSP to the EUD via MediaMTX; SA via TAK protobuf definitions
-(`takproto`) + `prost`, `quick-xml`, gpsd, chrony; EUD via the `usb-gadget` crate (configfs); updates via
+Reuse map (ADR-048): links/mesh via wpa_supplicant and the rust-netlink crates (`wl-nl80211`; ADR-093, ADR-168) plus
+batctl JSON / batman genl; network via systemd-networkd, nftables (JSON API or generated files), tc, dnsmasq; voice and
+video via GStreamer (`gstreamer-rs`), LQ scaling via libyuv, RTSP to the EUD via MediaMTX; SA via TAK protobuf
+definitions (`takproto`) + `prost`, `quick-xml`, gpsd, chrony; EUD via the `usb-gadget` crate (configfs); updates via
 systemd-sysupdate + systemd-boot boot counting. Details in `07-software.md`.
 
 Driver independence (ADR-063): `skein-radiod` and `skein-linkd` use nl80211/cfg80211 only; driver-specific
