@@ -1,0 +1,11 @@
+---
+source: crates/skein-radio-core/src/plan/tests.rs
+expression: "plan_of(&desired, &observed).to_string()"
+---
+mesh24: stop: plan-changed (passphrase)
+mesh24: set-regdomain IT: read-back-differs (DE)
+mesh24: start: plan-changed (passphrase)
+mesh24: set-tx-power 15 dBm: started
+mesh5: stop: plan-changed (passphrase)
+mesh5: start: plan-changed (passphrase)
+mesh5: set-tx-power 22 dBm: started

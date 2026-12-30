@@ -1,0 +1,27 @@
+# skein-radio-core
+
+`skein-radiod`'s decisions (ADR-175): the desired and observed state, and the plan of actions with their reasons, a
+level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
+
+## What it never has
+- No async runtime (tokio included), sockets, files, threads, processes, environment reads or clock reads: time is
+  the `now` argument. Its tests take their one instant from `testing::start()`.
+- No dependency on `skein-api`, `skein-proto` or an adapter crate (`skein-netlink`): wire and kernel types are
+  converted in the shell (ADR-175 items 6 and 7). Its dependencies are its list in `nix/rust.nix`
+  (`checks.crate-deps`).
+- No hash map whose iteration order reaches a plan, an outcome, a command or the status.
+- No secret in a reason, an outcome, the status or any `Debug` or `Display` output. The passphrase stays inside the
+  validator's plans, shared through their `Arc` (ADR-115), and is compared only by `Passphrase::is_same_as`.
+
+## Invariants
+- `Desired` comes only from a node's `Assessment` and holds the validator's own plans, cloned, so their proofs stay;
+  a preview's assessment cannot become one.
+- The planner reads the whole desired and observed state, never what woke the core (ADR-175 item 4, ADR-183).
+- Each band is planned alone: a band its verdict keeps down, or whose action fails, takes no other band with it
+  (B16). A band's actions come in 05 §5.2's order: stop, regdomain, start, TX power.
+- A mounting change touches `mesh5` only, an antenna change only that band's TX power, and a changed passphrase
+  starts every running band again (05 §5.3, ADR-115's follow-up).
+- Readings are compared exactly, in their units' own rounding (ADR-183 item 5).
+- Every action's reason, a settled band's reason and every outcome has a `kind()` whose text form round-trips in a
+  test.
+- The periodic full observe (`PERIODIC_OBSERVE`, ADR-183 item 4) is the core's one deadline until DFS (S3.06).

@@ -21,6 +21,7 @@ publish = false
 [workspace.dependencies]
 skein-api = { path = "crates/skein-api" }
 skein-common = { path = "crates/skein-common" }
+skein-radio-core = { path = "crates/skein-radio-core" }
 skein-sim-model = { path = "crates/skein-sim-model" }
 skein-systemd = { path = "crates/skein-systemd" }
 # The binaries' `main` only (AGENTS.md): an error with its causes on one line, `{:#}`. Without `std`,

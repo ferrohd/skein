@@ -1,0 +1,209 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! What the core knows of each band: what the shell read, and radiod's record of what it applied.
+
+use skein_common::config::{Mesh5Plan, Mesh24Plan};
+use skein_common::regulatory::{Band, PerBand, Regdomain};
+use skein_common::tx_power::TxLevel;
+
+use crate::plan::BandAction;
+
+/// One value the shell read, or that it has none: there are no kernel reads before S3.02, and a
+/// read can fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading<T> {
+    /// The shell has no reading.
+    Unknown,
+    /// The shell read this.
+    Known(T),
+}
+
+/// A band's mesh interface, as the shell reads it (rtnetlink, `wpa_supplicant`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeshLink {
+    /// The band has no mesh interface.
+    NoInterface,
+    /// The interface exists, and has not joined a mesh.
+    NotJoined,
+    /// The interface has joined a mesh.
+    Joined,
+}
+
+/// What the shell read of one band. Values are in their units' own rounding, so the core compares
+/// them exactly (ADR-183 item 5, ADR-116): a TX power the driver reads back in mBm is the
+/// [`TxLevel`] at or below it ([`TxLevel::from_mbm_floor`]), the whole dBm mac80211 sets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Readings {
+    /// The band's mesh interface.
+    pub link: Reading<MeshLink>,
+    /// The TX power the driver reads back (05 §5.2 step 6).
+    pub tx_power: Reading<TxLevel>,
+    /// The highest TX power the driver allows on the band's channel, already capped by the loaded
+    /// regdb (05 §2.3 `card_max`).
+    pub card_max: Reading<TxLevel>,
+    /// The regdomain the band's radio reports (05 §5.2 step 2).
+    pub regdomain: Reading<Regdomain>,
+}
+
+impl Readings {
+    /// No reading at all: the shell's before it reads the kernel (S3.02).
+    pub const UNKNOWN: Self = Self {
+        link: Reading::Unknown,
+        tx_power: Reading::Unknown,
+        card_max: Reading::Unknown,
+        regdomain: Reading::Unknown,
+    };
+
+    /// Whether the band has a mesh interface, as far as the shell read it.
+    pub(crate) const fn has_interface(self) -> bool {
+        match self.link {
+            Reading::Known(MeshLink::NotJoined | MeshLink::Joined) => true,
+            Reading::Known(MeshLink::NoInterface) | Reading::Unknown => false,
+        }
+    }
+}
+
+/// radiod's record of what it applied to a band. No read-back shows the passphrase a band joined
+/// with (radiod writes it into `wpa_supplicant`'s configuration, S3.04), so the core compares the
+/// desired plan with the one it started the band with. `P` is the band's plan: the validator's, as
+/// the start action carried it, sharing the passphrase (ADR-115 item 3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applied<P> {
+    /// radiod has not started the band since it started itself, or stopped it since.
+    Stopped,
+    /// radiod started the band with `plan`.
+    Started {
+        /// The plan the band started with.
+        plan: P,
+        /// The TX power radiod set since, if it did.
+        tx_power: Option<TxLevel>,
+    },
+}
+
+impl<P> Applied<P> {
+    /// The record with its plan through `f`, e.g. without it for the status.
+    pub fn map<Q>(self, f: impl FnOnce(P) -> Q) -> Applied<Q> {
+        match self {
+            Self::Stopped => Applied::Stopped,
+            Self::Started { plan, tx_power } => Applied::Started {
+                plan: f(plan),
+                tx_power,
+            },
+        }
+    }
+
+    /// The same record borrowing the plan.
+    pub const fn as_ref(&self) -> Applied<&P> {
+        match self {
+            Self::Stopped => Applied::Stopped,
+            Self::Started { plan, tx_power } => Applied::Started {
+                plan,
+                tx_power: *tx_power,
+            },
+        }
+    }
+
+    /// The record after `action` ran. A regdomain is read back, so its action leaves no record.
+    fn after(self, action: BandAction<P>) -> Self {
+        match (action, self) {
+            (BandAction::Stop { .. }, _) => Self::Stopped,
+            (BandAction::Start { plan, .. }, _) => Self::Started {
+                plan,
+                tx_power: None,
+            },
+            (BandAction::SetTxPower { power, .. }, Self::Started { plan, .. }) => Self::Started {
+                plan,
+                tx_power: Some(power.level()),
+            },
+            // A band radiod has not started has no TX power of its own to record.
+            (BandAction::SetTxPower { .. } | BandAction::SetRegdomain { .. }, record) => record,
+        }
+    }
+}
+
+/// What the core knows of one band: what the shell read, and what radiod applied. `P` is the
+/// band's plan.
+#[derive(Debug, Clone)]
+pub struct ObservedBand<P> {
+    readings: Readings,
+    applied: Applied<P>,
+}
+
+impl<P> ObservedBand<P> {
+    /// A band radiod has applied nothing to, and the shell has not read.
+    const fn at_start() -> Self {
+        Self {
+            readings: Readings::UNKNOWN,
+            applied: Applied::Stopped,
+        }
+    }
+
+    /// What the shell read last.
+    #[must_use]
+    pub const fn readings(&self) -> &Readings {
+        &self.readings
+    }
+
+    /// What radiod applied.
+    #[must_use]
+    pub const fn applied(&self) -> &Applied<P> {
+        &self.applied
+    }
+
+    /// Records the actions that ran, in their order.
+    fn record(&mut self, done: impl IntoIterator<Item = BandAction<P>>) {
+        for action in done {
+            let record = std::mem::replace(&mut self.applied, Applied::Stopped);
+            self.applied = record.after(action);
+        }
+    }
+}
+
+/// What the core knows of each band (ADR-175 item 4): what the shell read, and radiod's record of
+/// what it applied. Any part may be unknown.
+#[derive(Debug, Clone)]
+pub struct Observed {
+    mesh24: ObservedBand<Mesh24Plan>,
+    mesh5: ObservedBand<Mesh5Plan>,
+}
+
+impl Observed {
+    /// radiod at start: it has applied nothing, and the shell has read nothing yet (ADR-183
+    /// item 1).
+    #[must_use]
+    pub const fn at_start() -> Self {
+        Self {
+            mesh24: ObservedBand::at_start(),
+            mesh5: ObservedBand::at_start(),
+        }
+    }
+
+    /// What the core knows of `mesh24`.
+    #[must_use]
+    pub const fn mesh24(&self) -> &ObservedBand<Mesh24Plan> {
+        &self.mesh24
+    }
+
+    /// What the core knows of `mesh5`.
+    #[must_use]
+    pub const fn mesh5(&self) -> &ObservedBand<Mesh5Plan> {
+        &self.mesh5
+    }
+
+    /// What the shell read of each band, which replaces what it read before.
+    pub fn read(&mut self, readings: PerBand<Readings>) {
+        self.mesh24.readings = readings[Band::Mesh24];
+        self.mesh5.readings = readings[Band::Mesh5];
+    }
+
+    /// Records the actions that ran on each band, in their order.
+    pub fn record(
+        &mut self,
+        mesh24: impl IntoIterator<Item = BandAction<Mesh24Plan>>,
+        mesh5: impl IntoIterator<Item = BandAction<Mesh5Plan>>,
+    ) {
+        self.mesh24.record(mesh24);
+        self.mesh5.record(mesh5);
+    }
+}
