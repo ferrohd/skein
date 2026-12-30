@@ -209,6 +209,14 @@ let
     ];
     # ADR-075 item 3: prost types only, and no Skein crate. `prost` joins with the first message (S4.01).
     skein-proto = [ "prost-build" ];
+    # ADR-186: systemd over D-Bus, for skein-sim and radiod; no netlink and nothing of the simulator.
+    skein-systemd = [
+      "futures"
+      "skein-common"
+      "strum"
+      "thiserror"
+      "zbus"
+    ];
   };
   directDeps =
     crate:

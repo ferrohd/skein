@@ -316,8 +316,8 @@ return (ADR-064, N16).
 tokio, tracing (+ journald), serde/toml, prost, axum + askama + htmx, hyper (the daemons' clients, ADR-184),
 prometheus-client, clap, thiserror/anyhow,
 netlink crates (rust-netlink: `wl-nl80211`, `netlink-packet-*`, `genetlink`, `rtnetlink`; ADR-093, ADR-168; Skein's
-requests, the batman-adv generic-netlink module among them, in `skein-netlink`, ADR-178), `zbus` (skein-sim's systemd
-control, ADR-097),
+requests, the batman-adv generic-netlink module among them, in `skein-netlink`, ADR-178), `zbus` (`skein-systemd`,
+ADR-097, ADR-186),
 nftables JSON, wpa_supplicant control-socket client, gstreamer-rs, libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf,
 zeroize (secrets wiped on drop, ADR-115), zerocopy (skein-sim's Ethernet, IPv4 and UDP headers, ADR-138, and in
 the same way wmediumd's frame records, wserver's messages, the flows' datagram header and RTP's), tokio-util
@@ -334,7 +334,7 @@ every warning an error in the checks; `unsafe` only in FFI wrappers.
 | `skein-common` | lib | pure, synchronous code (ADR-075): profile parser (`profiles.json`, no re-check: profile data is checked by Nix only, ADR-076), node config schema + validation (mounting rules, antenna data; same rules as the Nix assertions on the defaults), TX power formula, hashed DFS pair sequence from the mesh ID, node IDs, addresses (`10.73.N.x`) and deterministic MACs, the MTUs (04 §4.3), units, secret types; the `radio` vocabulary that pure cores and adapter crates share (bands, mounting, channels, link telemetry; the 04 §9 groups and ports; ADR-178); no async runtime, HTTP, protobuf, netlink, GStreamer or systemd dependencies (`checks.crate-deps`) |
 | `skein-runtime` | lib | shared daemon code (ADR-075, created with S3.01): task supervision and shutdown (tokio-util, ADR-157), main-loop health → systemd watchdog (§8.1), Unix-socket HTTP server (`/status`, `/metrics`, `/events`) and client with retry/backoff (§7), Prometheus registry helpers, journald logging setup |
 | `skein-netlink` | lib | Skein's netlink requests and their parsing on rust-netlink (ADR-178, from S3.02c): the generic netlink codec, nl80211, batman-adv, the rtnetlink helpers, one connection type; concrete clients that convert into skein-common's `radio` vocabulary, used by radiod, linkd and the simulator; port traits stay with their consumers (ADR-175) |
-| `skein-systemd` | lib | systemd over D-Bus (ADR-186, from S3.04b): the proxy of systemd1's manager, the job wait and the job results, with a validated unit name; radiod starts its `wpa_supplicant@` units with it, the simulator its wmediumd and the nodes' containers (ADR-097) |
+| `skein-systemd` | lib | systemd over D-Bus (ADR-186, from S3.04b): a client of systemd1's manager that starts, stops and resets units and reads their states, the job wait and the job results, with a validated unit name (systemd.unit(5)); no ports, which stay with its consumers (ADR-175); radiod starts its `wpa_supplicant@` units with it, the simulator its wmediumd and the nodes' containers (ADR-097), whose machined calls stay in skein-sim |
 | `skein-proto` | lib | protobuf definitions: gossip envelope and messages (§7.5), TAK protobuf (takproto) for cotd |
 | `skein-api` | lib | the daemons' Unix-socket HTTP and SSE bodies (ADR-177, from S3.01h), pure: requests, responses and event payloads, one module per daemon, golden JSON shared by servers and clients (skeinctl, the dashboard, other daemons, the simulator); wire types parsed into domain types where they enter |
 | `skein-radio-core` | lib | radiod's decisions, pure and synchronous (ADR-175; `checks.crate-deps`): the desired and observed state and the plan of actions with their reasons (a level-triggered reconciler), the DFS state machine (`mesh5` transmits only after CAC, typestate), the renderers of the wpa_supplicant, nftables, tc and dnsmasq configurations |

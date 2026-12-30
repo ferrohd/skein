@@ -248,7 +248,7 @@ async fn job_ended(
 /// The field is private, so code outside this module cannot build one unchecked:
 ///
 /// ```compile_fail,E0423
-/// use skein_sim::testbed::UnitName;
+/// use skein_systemd::UnitName;
 ///
 /// let template = UnitName("container@.service".to_owned());
 /// ```
@@ -601,7 +601,7 @@ fn explained(unit_result: Option<&str>) -> String {
     unit_result.map_or_default(|r| format!(" (the service's result: {r})"))
 }
 
-#[cfg(test)]
-pub(crate) mod testing;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;

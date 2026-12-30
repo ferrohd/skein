@@ -12,7 +12,7 @@ use super::UnitName;
 /// If `text` is not a [`UnitName`], at the caller's line.
 #[track_caller]
 #[must_use]
-pub(crate) fn unit_name(text: &str) -> UnitName {
+pub fn unit_name(text: &str) -> UnitName {
     match text.parse() {
         Ok(name) => name,
         Err(e) => panic!("{e}: {}", e.problem()),

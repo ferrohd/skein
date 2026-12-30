@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "skein-systemd"
+description = "Skein's systemd client over D-Bus: units started, stopped and looked at, their jobs waited for (ADR-186)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Only the dependencies on its list in `nix/rust.nix` (ADR-186, `checks.crate-deps`).
+[dependencies]
+futures.workspace = true
+skein-common.workspace = true
+strum.workspace = true
+thiserror.workspace = true
+zbus.workspace = true
+
+[features]
+# Test helpers for other crates' tests: the constructors in `testing`.
+test-util = []
+
+[dev-dependencies]
+rstest.workspace = true
+skein-common = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
