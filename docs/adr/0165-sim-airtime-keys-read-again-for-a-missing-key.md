@@ -1,4 +1,4 @@
-# ADR-165 The airtime reads a radio's keys again at once for a frame whose key is missing, once until a read finds it
+# ADR-165 The airtime reads a radio's keys again at once for a frame whose key is missing, once until a read finds it **[Amended by ADR-169: items 1–3, keys that open nothing read again at once]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-27
