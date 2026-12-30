@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Golden JSON of the bodies (ADR-177 item 4): one file per body and case under
+//! `tests/golden/<daemon>/`, as a server sends it and a client parses it. This crate's tests pin
+//! each file to its value, both ways. The servers' and the clients' tests take the files from here
+//! (feature `test-util`), never by a path into this crate.
+
+/// radiod's bodies ([`crate::radiod`]). The configurations are skein-common's reference node with
+/// the case's `node.toml` ([`crate::testing::reference_node`]).
+pub mod radiod {
+    /// `GET /status` of a fresh node: no `node.toml` and no passphrase (ADR-079), so both bands are
+    /// down, not provisioned, and lack all three items. skein-radiod's VM test compares its reply
+    /// with it (S3.01m).
+    pub const STATUS_FRESH_NODE: &str =
+        include_str!("../tests/golden/radiod/status-fresh-node.json");
+
+    /// `GET /status` of a provisioned node with no mounting: `mesh24` runs and `mesh5` is down
+    /// (A1, B14).
+    pub const STATUS_MOUNTING_UNSET: &str =
+        include_str!("../tests/golden/radiod/status-mounting-unset.json");
+
+    /// `GET /status` of a provisioned `ground` node: both bands run.
+    pub const STATUS_GROUND: &str = include_str!("../tests/golden/radiod/status-ground.json");
+
+    /// `GET /status` of a node whose `node.toml` radiod cannot read: both bands down, and the
+    /// error (05 §5.4).
+    pub const STATUS_CONFIG_UNREADABLE: &str =
+        include_str!("../tests/golden/radiod/status-config-unreadable.json");
+
+    /// `POST /apply`'s reply to a draft that sets `mounting = "uas"`: `mesh5` down (A4).
+    pub const APPLY_UAS: &str = include_str!("../tests/golden/radiod/apply-uas.json");
+
+    /// `POST /apply`'s reply to a `ground` draft with a negative antenna gain on `mesh24`: that band
+    /// down (A6), `mesh5` runs (B16).
+    pub const APPLY_NEGATIVE_GAIN: &str =
+        include_str!("../tests/golden/radiod/apply-negative-gain.json");
+
+    /// `POST /apply`'s reply to a draft that names a profile the image does not ship: both bands
+    /// down, and the error.
+    pub const APPLY_PROFILE_NOT_SHIPPED: &str =
+        include_str!("../tests/golden/radiod/apply-profile-not-shipped.json");
+
+    /// `POST /apply`'s reply to a draft with the node ID and the mesh name, sent before
+    /// `PUT /passphrase`: both bands down, not provisioned, lacking only the passphrase.
+    pub const APPLY_PASSPHRASE_MISSING: &str =
+        include_str!("../tests/golden/radiod/apply-passphrase-missing.json");
+
+    /// `GET /state` of a fresh node: no `node.toml`, so no revision, and a plan with nothing to do.
+    /// The plan's labels show the format until skein-radio-core names its own (S3.01j).
+    pub const STATE_FRESH_NODE: &str = include_str!("../tests/golden/radiod/state-fresh-node.json");
+
+    /// `GET /state` of a provisioned `ground` node with a plan of actions on the node and on each
+    /// band. The revision and the plan's labels show the format until skein-radiod and
+    /// skein-radio-core make their own (S3.01m, S3.01j).
+    pub const STATE_PLAN: &str = include_str!("../tests/golden/radiod/state-plan.json");
+}

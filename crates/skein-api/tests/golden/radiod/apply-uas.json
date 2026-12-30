@@ -1,0 +1,15 @@
+{
+  "config": "read",
+  "profile": "etsi",
+  "mounting": "uas",
+  "bands": {
+    "mesh24": {
+      "state": "run"
+    },
+    "mesh5": {
+      "state": "down",
+      "reason": "mounting-forbids-band",
+      "check": "A4"
+    }
+  }
+}

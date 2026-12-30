@@ -1,0 +1,34 @@
+{
+  "revision": null,
+  "desired": {
+    "config": "read",
+    "profile": "etsi",
+    "mounting": null,
+    "bands": {
+      "mesh24": {
+        "state": "down",
+        "reason": "not-provisioned",
+        "check": null,
+        "missing": [
+          "node-id",
+          "mesh-name",
+          "passphrase"
+        ]
+      },
+      "mesh5": {
+        "state": "down",
+        "reason": "not-provisioned",
+        "check": null,
+        "missing": [
+          "node-id",
+          "mesh-name",
+          "passphrase"
+        ]
+      }
+    }
+  },
+  "plan": {
+    "outcome": "nothing-to-do",
+    "actions": []
+  }
+}

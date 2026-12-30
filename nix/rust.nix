@@ -233,6 +233,14 @@ let
     ];
     # ADR-075 item 3: prost types only, and no Skein crate. `prost` joins with the first message (S4.01).
     skein-proto = [ "prost-build" ];
+    # ADR-177 item 3: the daemons' API bodies, pure: serde wire types over skein-common's vocabulary, their text
+    # forms derived with strum (ADR-094). `serde_json` only in its tests.
+    skein-api = [
+      "skein-common"
+      "serde"
+      "strum"
+      "thiserror"
+    ];
     # ADR-186: systemd over D-Bus, for skein-sim and radiod; no netlink and nothing of the simulator.
     skein-systemd = [
       "futures"

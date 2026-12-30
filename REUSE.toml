@@ -86,6 +86,13 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
+# Golden JSON of the daemons' API bodies (ADR-177; JSON has no comments): AGPL-3.0-or-later, as the tests
+[[annotations]]
+path = ["crates/skein-api/tests/golden/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
 # insta snapshots of the tests' rendered output (insta rewrites them, so they hold no header): AGPL-3.0-or-later, as
 # the tests
 [[annotations]]

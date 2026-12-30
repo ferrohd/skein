@@ -1,0 +1,36 @@
+{
+  "revision": "9f86d081884c7d65",
+  "desired": {
+    "config": "read",
+    "profile": "etsi",
+    "mounting": "ground",
+    "bands": {
+      "mesh24": {
+        "state": "run"
+      },
+      "mesh5": {
+        "state": "run"
+      }
+    }
+  },
+  "plan": {
+    "outcome": "out-of-sync",
+    "actions": [
+      {
+        "band": null,
+        "action": "set-regdomain",
+        "reason": "regdomain-differs"
+      },
+      {
+        "band": "mesh24",
+        "action": "join-mesh",
+        "reason": "mesh-not-joined"
+      },
+      {
+        "band": "mesh5",
+        "action": "create-interface",
+        "reason": "interface-missing"
+      }
+    ]
+  }
+}

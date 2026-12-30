@@ -1,0 +1,7 @@
+{
+  "config": "unreadable",
+  "error": {
+    "kind": "profile-not-shipped",
+    "message": "profile fcc is not shipped in this image"
+  }
+}

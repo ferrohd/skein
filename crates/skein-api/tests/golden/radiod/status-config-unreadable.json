@@ -1,0 +1,7 @@
+{
+  "config": "unreadable",
+  "error": {
+    "kind": "config-io",
+    "message": "cannot read /persist/skein/node.toml: permission denied"
+  }
+}
