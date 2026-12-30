@@ -11,8 +11,11 @@
 //! `conf_flags` to tell pairwise keys, so when keys share a peer and an ID, each is tried, and the
 //! plaintext's check picks one ([`payload::parse`]).
 //!
-//! The keys are read the first time a radio's frame needs them, and again when none opens a frame
-//! (ADR-165, ADR-169):
+//! The ring reads no keys itself: for a frame that needs its transmitter's keys read, it asks for
+//! the read ([`Opening::Read`]); the airtime's loop makes it through its port
+//! ([`super::debugfs`]), hands the ring how it ended ([`KeyRing::answer`]) and opens the frame
+//! again, which the read's marks then decide without another read. The keys are read the first
+//! time a radio's frame needs them, and again when none opens a frame (ADR-165, ADR-169):
 //! - at once, when the frame's key is missing and no read has missed it since it was last there: a
 //!   new peering's keys are in debugfs before its first frame (`ieee80211_key_link` adds a key's
 //!   directory before it returns, and `wpa_supplicant` installs the keys before the peer link is
@@ -28,10 +31,8 @@ use std::time::Duration;
 
 use skein_common::identity::MacAddress;
 use thiserror::Error;
-use tokio::time::Instant;
 
 use super::ccmp::{self, KeyId, Nonce, TemporalKey};
-use super::debugfs::{InstalledKeys, KeysError};
 use super::frame::{Body, DataFrame};
 use super::payload::{self, Payload};
 use crate::testbed::plan::Radio;
@@ -72,9 +73,6 @@ pub(crate) enum Unopened {
     /// No key of its transmitter gives it a plaintext.
     #[error("no key of {0} decrypts it")]
     Mismatch(Radio),
-    /// Its transmitter's keys cannot be read.
-    #[error("reading the keys")]
-    Keys(#[from] KeysError),
 }
 
 impl Unopened {
@@ -85,9 +83,50 @@ impl Unopened {
             Self::NoRadio(_) => "key-no-radio",
             Self::NoKey { .. } => "key-missing",
             Self::Mismatch(_) => "key-mismatch",
-            Self::Keys(e) => e.kind(),
         }
     }
+}
+
+/// What a frame carries, why it stays closed, or the read of its transmitter's keys it needs
+/// first.
+#[derive(Debug)]
+#[must_use = "a frame's payload, why it stays closed, or a read to make and answer"]
+pub(crate) enum Opening {
+    /// What it carries: a frame in the clear as it is, a protected one decrypted with its
+    /// transmitter's keys.
+    Opened(Payload),
+    /// No key of its transmitter opens it, and none is read for it now.
+    Closed(Unopened),
+    /// Its transmitter's keys are read first: [`KeyRing::answer`] takes how the read ended, and
+    /// the frame is opened again.
+    Read(KeysRequest),
+}
+
+/// A request to read a radio's keys for a frame of one slot (ADR-165, ADR-169). Only the ring
+/// makes one, and it is answered once.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "the ring learns of the read only from its answer"]
+pub(crate) struct KeysRequest {
+    radio: Radio,
+    slot: Slot,
+}
+
+impl KeysRequest {
+    /// The radio whose keys are read.
+    #[must_use]
+    pub(crate) const fn radio(&self) -> Radio {
+        self.radio
+    }
+}
+
+/// How the read of a radio's keys a ring asked for ended.
+#[derive(Debug)]
+pub(crate) enum Answer {
+    /// With the radio's CCMP-128 keys, as they are now.
+    Found(Vec<InstalledKey>),
+    /// Without: the keys could not be read. Why stays with the reader; the ring waits as long as
+    /// after a read that found keys.
+    Failed,
 }
 
 /// The key a protected frame needs among its transmitter's: the key of its receiver, or of no
@@ -184,8 +223,8 @@ enum Ended {
 struct Read {
     /// The keys of the last read that found them; a failed read leaves them.
     keys: Vec<InstalledKey>,
-    /// When the last read was, found or failed.
-    at: Instant,
+    /// When the last read was, found or failed, in the run's time.
+    at: Duration,
     /// How it ended.
     ended: Ended,
     /// The slots a read was made for and missed, since a read last found them: each is read
@@ -198,7 +237,7 @@ struct Read {
 
 impl Read {
     /// None yet, at `at`.
-    fn new(at: Instant) -> Self {
+    fn new(at: Duration) -> Self {
         Self {
             keys: Vec::new(),
             at,
@@ -229,8 +268,8 @@ impl Read {
     }
 
     /// Whether to read again for a frame of `slot` these keys left closed for `why`, at `now`.
-    fn reread(&self, slot: Slot, why: Closed, now: Instant) -> Reread {
-        if now.saturating_duration_since(self.at) >= REREAD_AFTER {
+    fn reread(&self, slot: Slot, why: Closed, now: Duration) -> Reread {
+        if now.saturating_sub(self.at) >= REREAD_AFTER {
             return Reread::Due;
         }
         match (self.ended, why) {
@@ -243,87 +282,73 @@ impl Read {
     }
 }
 
-/// The radios' keys as last read, and when.
-#[derive(Debug)]
-pub(crate) struct KeyRing<K> {
-    port: K,
+/// The radios' keys as last read, and when; none read yet by default.
+#[derive(Debug, Default)]
+pub(crate) struct KeyRing {
     radios: HashMap<Radio, Read>,
 }
 
-impl<K: InstalledKeys> KeyRing<K> {
-    /// None read yet, from `port`.
-    #[must_use]
-    pub(crate) fn new(port: K) -> Self {
-        Self {
-            port,
-            radios: HashMap::new(),
-        }
-    }
-
-    /// What `frame` carries, at `now`: a frame in the clear as it is, a protected one decrypted
-    /// with its transmitter's keys.
+impl KeyRing {
+    /// What `frame` carries at `now`, in the run's time: a frame in the clear as it is, a protected
+    /// one decrypted with its transmitter's keys as last read; why it stays closed; or the read of
+    /// its transmitter's keys it needs first.
     ///
-    /// # Errors
-    /// [`Unopened`] for a protected frame no key of its transmitter opens.
-    pub(crate) async fn open(
-        &mut self,
-        frame: &DataFrame<'_>,
-        now: Instant,
-    ) -> Result<Payload, Unopened> {
+    /// Opened again at the same `now` once that read is answered, a frame asks for no other: the
+    /// marks the answer set decide it (ADR-165 item 2, ADR-169 item 2).
+    pub(crate) fn open(&mut self, frame: &DataFrame<'_>, now: Duration) -> Opening {
         let (ccmp, ciphertext) = match frame.body {
             // Not a mesh frame's start: nothing batman-adv sent.
             Body::Clear(plain) => {
-                return Ok(payload::parse(plain, frame.msdus, frame.mesh).unwrap_or(Payload::Other));
+                return Opening::Opened(
+                    payload::parse(plain, frame.msdus, frame.mesh).unwrap_or(Payload::Other),
+                );
             }
             Body::Protected { ccmp, ciphertext } => (ccmp, ciphertext),
         };
-        let radio = radio_of(frame.transmitter).ok_or(Unopened::NoRadio(frame.transmitter))?;
+        let Some(radio) = radio_of(frame.transmitter) else {
+            return Opening::Closed(Unopened::NoRadio(frame.transmitter));
+        };
         let slot = Slot::of(frame, ccmp.key_id);
-        if !self.radios.contains_key(&radio) {
-            self.read(radio, slot, now).await?;
-        }
         let nonce = Nonce {
             priority: frame.priority,
             transmitter: frame.transmitter,
             pn: ccmp.pn,
         };
-        let mut tried = self.try_keys(radio, frame, slot, nonce, ciphertext);
-        if let Err(why) = tried
-            && self.reread(radio, slot, why, now).reads()
-        {
-            self.read(radio, slot, now).await?;
-            tried = self.try_keys(radio, frame, slot, nonce, ciphertext);
+        match self.try_keys(radio, frame, slot, nonce, ciphertext) {
+            Ok(opened) => {
+                if let Some(read) = self.radios.get_mut(&radio) {
+                    read.opened(slot);
+                }
+                Opening::Opened(opened)
+            }
+            Err(why) if self.reread(radio, slot, why, now).reads() => {
+                Opening::Read(KeysRequest { radio, slot })
+            }
+            Err(why) => Opening::Closed(why.unopened(radio, frame, slot)),
         }
-        if tried.is_ok()
-            && let Some(read) = self.radios.get_mut(&radio)
-        {
-            read.opened(slot);
+    }
+
+    /// Takes how the read `request` asked for ended, at `now`: the keys it found, or that it
+    /// failed.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "taken, so each request is answered once"
+    )]
+    pub(crate) fn answer(&mut self, request: KeysRequest, answer: Answer, now: Duration) {
+        let KeysRequest { radio, slot } = request;
+        let read = self.radios.entry(radio).or_insert_with(|| Read::new(now));
+        read.at = now;
+        match answer {
+            Answer::Found(keys) => read.found(keys, slot),
+            Answer::Failed => read.ended = Ended::Failed,
         }
-        tried.map_err(|why| why.unopened(radio, frame, slot))
     }
 
     /// Whether to read `radio`'s keys again for a frame of `slot` they left closed for `why`.
-    fn reread(&self, radio: Radio, slot: Slot, why: Closed, now: Instant) -> Reread {
+    fn reread(&self, radio: Radio, slot: Slot, why: Closed, now: Duration) -> Reread {
         self.radios
             .get(&radio)
             .map_or(Reread::First, |read| read.reread(slot, why, now))
-    }
-
-    /// Reads `radio`'s keys for a frame of `slot`.
-    async fn read(&mut self, radio: Radio, slot: Slot, now: Instant) -> Result<(), KeysError> {
-        let keys = self.port.keys(radio).await;
-        let read = self.radios.entry(radio).or_insert_with(|| Read::new(now));
-        read.at = now;
-        match keys {
-            Ok(keys) => {
-                read.found(keys, slot);
-                Ok(())
-            }
-            Err(e) => {
-                read.ended = Ended::Failed;
-                Err(e)
-            }
-        }
     }
 
     /// The payload of `frame`, whose key is `slot`, under the first of `radio`'s keys in that

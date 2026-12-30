@@ -11,7 +11,8 @@
 //! run's t = 0, and for each record:
 //! - tells the frame's kind from its 802.11 header ([`frame`]), and a data frame's from what it
 //!   carries ([`payload`]): decrypted with its transmitter's keys ([`keys`], [`ccmp`]), batman-adv's
-//!   packet and the frame inside;
+//!   packet and the frame inside; when the keys must be read first, it reads them from debugfs
+//!   ([`debugfs`]) and accounts the record again, before the next one;
 //! - computes its airtime from its rates, 802.11's TXTIME, and checks each against wmediumd's
 //!   ([`phy`], [`mod@account`]);
 //! - counts it in the second it starts in, under its band, its transmitter's node and its kind.
@@ -39,6 +40,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::net::Shutdown;
+use std::ops::ControlFlow;
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -51,9 +53,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use self::account::{Mismatch, Seconds};
-use self::debugfs::InstalledKeys;
+use self::debugfs::{InstalledKeys, KeysError};
 use self::frame::{Category, DataFrame, Kind, NoDataHeader, ShortFrame};
-use self::keys::{KeyRing, Unopened};
+use self::keys::{Answer, InstalledKey, KeyRing, KeysRequest, Opening, Unopened};
 use self::phy::{BasicRates, UnknownBasicRate};
 use self::record::{MAX_RECORD, RecordError, Transmission};
 use self::rows::{Rows, write_seconds};
@@ -116,7 +118,7 @@ pub(crate) fn basic_rates<'r>(
     Ok(basic)
 }
 
-impl<K: InstalledKeys + Clone + Send + 'static> ThreadedAirtime<K> {
+impl<K: InstalledKeys + Clone + Send + Sync + 'static> ThreadedAirtime<K> {
     /// The airtime of wmediumd's records at `socket`, into `dir`, with each node's `basic` rates
     /// and the radios' `keys`.
     #[must_use]
@@ -130,7 +132,7 @@ impl<K: InstalledKeys + Clone + Send + 'static> ThreadedAirtime<K> {
     }
 }
 
-impl<K: InstalledKeys + Clone + Send + 'static> ThreadedRecorder for ThreadedAirtime<K> {
+impl<K: InstalledKeys + Clone + Send + Sync + 'static> ThreadedRecorder for ThreadedAirtime<K> {
     type Error = AirtimeError;
 
     /// Binds the socket, makes the files and starts their thread.
@@ -140,7 +142,7 @@ impl<K: InstalledKeys + Clone + Send + 'static> ThreadedRecorder for ThreadedAir
         // t = 0 on CLOCK_MONOTONIC, which wmediumd's times are on.
         let zero = monotonic().saturating_sub(start.elapsed());
         let basic = self.basic.clone();
-        let ring = KeyRing::new(self.keys.clone());
+        let keys = self.keys.clone();
         let path = self.socket.clone();
         let start = start.into_std();
         Ok(Threaded::spawn_until(
@@ -155,7 +157,7 @@ impl<K: InstalledKeys + Clone + Send + 'static> ThreadedRecorder for ThreadedAir
                             start: Instant::from_std(start),
                             zero,
                         };
-                        watch(&socket, &basic, ring, &rows, clock, stop).await
+                        watch(&socket, &basic, &keys, &rows, clock, stop).await
                     }
                     Err(e) => Err(e.into()),
                 };
@@ -196,18 +198,26 @@ struct Clock {
     zero: Duration,
 }
 
+impl Clock {
+    /// The run's time now, on tokio's clock.
+    fn now(self) -> Duration {
+        Instant::now().saturating_duration_since(self.start)
+    }
+}
+
 /// Accounts the records `socket` receives until `stop` is cancelled, then those queued at it,
-/// writing each second's rows to `rows` once ready.
+/// with the radios' keys read from `keys`, writing each second's rows to `rows` once ready.
 async fn watch<K: InstalledKeys>(
     socket: &tokio::net::UnixDatagram,
     basic: &BasicRatesOf,
-    mut ring: KeyRing<K>,
+    keys: &K,
     rows: &Rows,
     clock: Clock,
     stop: CancellationToken,
 ) -> Result<(), RecorderError<AirtimeError>> {
     let mut seconds = Seconds::new(clock.zero);
     let mut problems = Problems::new(PROBLEMS_LOGGED_EVERY);
+    let mut ring = KeyRing::default();
     let mut buffer = vec![0; DATAGRAM];
     let first = clock.start.checked_add(PERIOD).unwrap_or(clock.start);
     let mut ticks = ticks(first, PERIOD);
@@ -226,7 +236,7 @@ async fn watch<K: InstalledKeys>(
                 let length = received.map_err(AirtimeError::Receive)?;
                 let datagram = buffer.get(..length).unwrap_or_default();
                 let mut accounts = Accounts { basic, ring: &mut ring, seconds: &mut seconds, problems: &mut problems };
-                accounts.account(datagram, Instant::now()).await;
+                account_record(&mut accounts, keys, datagram, clock.now()).await;
             }
         }
     };
@@ -255,7 +265,7 @@ async fn watch<K: InstalledKeys>(
             Err(e) => return Err(AirtimeError::Receive(e).into()),
         };
         let datagram = buffer.get(..length).unwrap_or_default();
-        accounts.account(datagram, Instant::now()).await;
+        account_record(&mut accounts, keys, datagram, clock.now()).await;
     }
     // The problems left are logged as `problems` goes.
     let rest = seconds.rest(stopped.saturating_duration_since(clock.start));
@@ -263,33 +273,104 @@ async fn watch<K: InstalledKeys>(
     Ok(())
 }
 
+/// Accounts `datagram`, received at `now` (run time), reading a radio's keys from `keys` when the
+/// ring asks for them: the record is accounted again with the read, before the next one comes.
+async fn account_record<K: InstalledKeys>(
+    accounts: &mut Accounts<'_>,
+    keys: &K,
+    datagram: &[u8],
+    now: Duration,
+) {
+    let mut accounting = accounts.account(datagram, now);
+    // Once a read is answered, the ring asks for no other for the frame (ADR-165, ADR-169).
+    while let Accounting::Read(request) = accounting {
+        let read = keys.keys(request.radio()).await;
+        accounting = accounts.answer(datagram, request, read, now);
+    }
+}
+
 /// What a record is counted with: each node's basic rates, the radios' keys, the seconds and the
 /// problems.
-struct Accounts<'a, K> {
+struct Accounts<'a> {
     basic: &'a BasicRatesOf,
-    ring: &'a mut KeyRing<K>,
+    ring: &'a mut KeyRing,
     seconds: &'a mut Seconds,
     problems: &'a mut Problems,
 }
 
-impl<K: InstalledKeys> Accounts<'_, K> {
-    /// Counts the frame of `datagram`, received at `now`, or its problem.
-    async fn account(&mut self, datagram: &[u8], now: Instant) {
+/// What became of a record.
+#[derive(Debug)]
+#[must_use = "a record whose keys are to be read is not counted yet"]
+enum Accounting {
+    /// Its frame is counted, or its problem.
+    Counted,
+    /// Nothing yet: its data frame needs its transmitter's keys read first, and
+    /// [`Accounts::answer`] takes how the read ended.
+    Read(KeysRequest),
+}
+
+/// What a record's data frame is opened with.
+#[derive(Debug)]
+enum Keys {
+    /// Its transmitter's keys in the ring, which may ask for a read first.
+    Ring,
+    /// None: the read the ring asked for failed.
+    Unread(KeysError),
+}
+
+impl Accounts<'_> {
+    /// Counts the frame of `datagram`, received at `now` (run time), or its problem; or, for a data
+    /// frame whose transmitter's keys are read first, nothing yet.
+    fn account(&mut self, datagram: &[u8], now: Duration) -> Accounting {
+        self.account_with(datagram, now, Keys::Ring)
+    }
+
+    /// Hands the ring how the read `request` asked for ended, as `read`, and accounts `datagram`
+    /// again: a frame whose keys could not be read stays closed, with the read's error.
+    fn answer(
+        &mut self,
+        datagram: &[u8],
+        request: KeysRequest,
+        read: Result<Vec<InstalledKey>, KeysError>,
+        now: Duration,
+    ) -> Accounting {
+        let keys = match read {
+            Ok(found) => {
+                self.ring.answer(request, Answer::Found(found), now);
+                Keys::Ring
+            }
+            Err(e) => {
+                self.ring.answer(request, Answer::Failed, now);
+                Keys::Unread(e)
+            }
+        };
+        self.account_with(datagram, now, keys)
+    }
+
+    /// Counts the frame of `datagram`, received at `now`, a data frame opened with `keys`.
+    fn account_with(&mut self, datagram: &[u8], now: Duration, keys: Keys) -> Accounting {
         let transmission = match Transmission::parse(datagram) {
             Ok(transmission) => transmission,
-            Err(e) => return self.problems.add(Problem::Record(e)),
+            Err(e) => {
+                self.problems.add(Problem::Record(e));
+                return Accounting::Counted;
+            }
         };
         let frame = match frame::classify(transmission.prefix()) {
             Ok(frame) => frame,
             Err(e) => {
                 // The frame, and the records lost before it, as for a late frame.
                 self.seconds.miss(&transmission);
-                return self.problems.add(Problem::Frame(e));
+                self.problems.add(Problem::Frame(e));
+                return Accounting::Counted;
             }
         };
         let category = match frame.kind {
             Kind::Known(category) => category,
-            Kind::Data(data) => self.data(&data, now).await,
+            Kind::Data(data) => match self.data(&data, now, keys) {
+                ControlFlow::Continue(category) => category,
+                ControlFlow::Break(request) => return Accounting::Read(request),
+            },
             Kind::Unreadable(e) => {
                 self.problems.add(Problem::Data(e));
                 Category::Undecrypted
@@ -306,16 +387,52 @@ impl<K: InstalledKeys> Accounts<'_, K> {
             self.problems.add(Problem::Txtime(mismatch));
         }
         self.seconds.add(&transmission, node, category, airtime);
+        Accounting::Counted
     }
 
-    /// The category of the data frame `data`: undecrypted, with its problem, if no key opens it.
-    async fn data(&mut self, data: &DataFrame<'_>, now: Instant) -> Category {
-        match self.ring.open(data, now).await {
+    /// The category of the data frame `data`, opened with `keys` at `now`: undecrypted, with its
+    /// problem, if it stays closed; or the ring's request to read its transmitter's keys first.
+    fn data(
+        &mut self,
+        data: &DataFrame<'_>,
+        now: Duration,
+        keys: Keys,
+    ) -> ControlFlow<KeysRequest, Category> {
+        let opened = match keys {
+            Keys::Ring => match self.ring.open(data, now) {
+                Opening::Opened(opened) => Ok(opened),
+                Opening::Closed(e) => Err(Undecrypted::Unopened(e)),
+                Opening::Read(request) => return ControlFlow::Break(request),
+            },
+            Keys::Unread(e) => Err(Undecrypted::Unread(e)),
+        };
+        ControlFlow::Continue(match opened {
             Ok(opened) => payload::category(opened, data.receiver),
             Err(e) => {
-                self.problems.add(Problem::Unopened(e));
+                self.problems.add(Problem::Undecrypted(e));
                 Category::Undecrypted
             }
+        })
+    }
+}
+
+/// A protected data frame that stays closed.
+#[derive(Debug, Error)]
+enum Undecrypted {
+    /// No key of its transmitter opens it.
+    #[error(transparent)]
+    Unopened(Unopened),
+    /// Its transmitter's keys cannot be read.
+    #[error("reading the keys")]
+    Unread(#[source] KeysError),
+}
+
+impl Undecrypted {
+    /// A stable label for logs.
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::Unopened(e) => e.kind(),
+            Self::Unread(e) => e.kind(),
         }
     }
 }
@@ -335,9 +452,9 @@ enum Problem {
     /// A data frame without its headers.
     #[error("a data frame")]
     Data(#[source] NoDataHeader),
-    /// A protected data frame no key opens.
+    /// A protected data frame that stays closed.
     #[error("a protected data frame")]
-    Unopened(#[source] Unopened),
+    Undecrypted(#[source] Undecrypted),
 }
 
 impl Counted for Problem {
@@ -349,7 +466,7 @@ impl Counted for Problem {
             Self::Frame(_) => "frame-short",
             Self::Txtime(_) => "txtime-mismatch",
             Self::Data(e) => e.kind(),
-            Self::Unopened(e) => e.kind(),
+            Self::Undecrypted(e) => e.kind(),
         }
     }
 }

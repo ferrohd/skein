@@ -8,6 +8,7 @@ use std::future::{self, Future};
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -17,8 +18,10 @@ use skein_common::testing::node_id;
 
 use super::ccmp::{KeyId, TemporalKey};
 use super::debugfs::{InstalledKeys, KeysError};
-use super::keys::InstalledKey;
-use super::recorded;
+use super::frame::DataFrame;
+use super::keys::{Answer, InstalledKey, KeyRing, Opening};
+use super::payload::Payload;
+use super::{Accounting, Accounts, Undecrypted, recorded};
 use crate::testbed::lock;
 use crate::testbed::plan::Radio;
 
@@ -172,6 +175,64 @@ impl FakeKeys {
     pub(super) fn reads(&self) -> Vec<Radio> {
         lock(&self.reads).clone()
     }
+
+    /// What `frame` carries at `now` (run time), the ring's request answered from these keys as
+    /// the airtime's loop answers it: a frame whose keys cannot be read stays closed with the
+    /// read's error.
+    ///
+    /// # Panics
+    /// If the ring asks for a second read for the frame.
+    pub(super) fn open(
+        &self,
+        ring: &mut KeyRing,
+        frame: &DataFrame<'_>,
+        now: Duration,
+    ) -> Result<Payload, Undecrypted> {
+        let request = match ring.open(frame, now) {
+            Opening::Opened(opened) => return Ok(opened),
+            Opening::Closed(e) => return Err(Undecrypted::Unopened(e)),
+            Opening::Read(request) => request,
+        };
+        match self.read(request.radio()) {
+            Ok(found) => ring.answer(request, Answer::Found(found), now),
+            Err(e) => {
+                ring.answer(request, Answer::Failed, now);
+                return Err(Undecrypted::Unread(e));
+            }
+        }
+        match ring.open(frame, now) {
+            Opening::Opened(opened) => Ok(opened),
+            Opening::Closed(e) => Err(Undecrypted::Unopened(e)),
+            Opening::Read(again) => panic!("a second read for one frame: {again:?}"),
+        }
+    }
+
+    /// Accounts `datagram`, received at `now` (run time), the ring's request answered from these
+    /// keys as the airtime's loop answers it.
+    ///
+    /// # Panics
+    /// If the ring asks for a second read for the record.
+    pub(super) fn account(&self, accounts: &mut Accounts<'_>, datagram: &[u8], now: Duration) {
+        if let Accounting::Read(request) = accounts.account(datagram, now) {
+            let read = self.read(request.radio());
+            if let Accounting::Read(again) = accounts.answer(datagram, request, read, now) {
+                panic!("a second read for one record: {again:?}");
+            }
+        }
+    }
+
+    /// `radio`'s keys, recorded as read.
+    fn read(&self, radio: Radio) -> Result<Vec<InstalledKey>, KeysError> {
+        lock(&self.reads).push(radio);
+        match lock(&self.keys).get(&radio) {
+            None => Ok(Vec::new()),
+            Some(Ok(keys)) => Ok(keys.clone()),
+            Some(Err(why)) => Err(KeysError::Read {
+                path: PathBuf::from(format!("/sys/kernel/debug/ieee80211/{radio}/keys")),
+                source: io::Error::other(why.clone()),
+            }),
+        }
+    }
 }
 
 impl InstalledKeys for FakeKeys {
@@ -179,15 +240,7 @@ impl InstalledKeys for FakeKeys {
         &self,
         radio: Radio,
     ) -> impl Future<Output = Result<Vec<InstalledKey>, KeysError>> + Send {
-        lock(&self.reads).push(radio);
-        future::ready(match lock(&self.keys).get(&radio) {
-            None => Ok(Vec::new()),
-            Some(Ok(keys)) => Ok(keys.clone()),
-            Some(Err(why)) => Err(KeysError::Read {
-                path: PathBuf::from(format!("/sys/kernel/debug/ieee80211/{radio}/keys")),
-                source: io::Error::other(why.clone()),
-            }),
-        })
+        future::ready(self.read(radio))
     }
 }
 

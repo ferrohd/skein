@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The radios' keys as mac80211's debugfs lists them (ADR-113): the port the
-//! [`KeyRing`](super::keys::KeyRing) reads a radio's keys through.
+//! The radios' keys as mac80211's debugfs lists them (ADR-113): the port the airtime's loop reads a
+//! radio's keys through when its [`KeyRing`](super::keys::KeyRing) asks for them.
 //!
 //! mac80211's debugfs lists a radio's keys under `ieee80211/<wiphy>/keys/<n>/` (`debugfs_key.c`):
 //! `algorithm`, `keyidx` and `key`, and a `station` link to the peer of a station's key. A read
