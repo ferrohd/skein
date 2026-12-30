@@ -38,14 +38,6 @@ use zerocopy::{Immutable, IntoBytes};
 
 use crate::testbed::wire;
 
-/// ATAK's SA group and port (04 §9).
-pub(super) const SA_GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(239, 2, 3, 1), 6969);
-/// ATAK's `GeoChat` group and port (04 §9).
-pub(super) const CHAT_GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(224, 10, 10, 1), 17012);
-/// The talkgroups' RTP groups, `239.73.16.n` (04 §9), less the talkgroup's number.
-const TALKGROUP_NETWORK: [u8; 3] = [239, 73, 16];
-/// The first port of the talkgroups' RTP, talkgroup n's at this plus 2n (04 §9).
-const TALKGROUP_BASE_PORT: u16 = 40_000;
 /// The multicast TTL: the mesh is one subnet (04 §9), and GStreamer's `udpsink`, which pttd uses
 /// (07 §7.1), sends with 1 by default.
 pub(crate) const MULTICAST_TTL: u32 = 1;

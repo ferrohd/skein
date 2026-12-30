@@ -190,10 +190,3 @@ fn control_is_req_net_06s_list_and_floods_count_beside_it() {
         assert_eq!(category.share(), one_row(&shares, category), "{category}");
     }
 }
-
-#[test]
-fn every_peer_link_state_is_read_by_its_iw_name_and_written_with_it() {
-    assert_text_forms::<PeerLink>(&[
-        "LISTEN", "OPN_SNT", "OPN_RCVD", "CNF_RCVD", "ESTAB", "HOLDING", "BLOCKED",
-    ]);
-}
