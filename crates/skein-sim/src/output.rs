@@ -32,9 +32,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use skein_sim_model::comparison::CompareName;
-use skein_sim_model::scenario::{
-    AssertName, NodeCount, NodeCountError, RouteFile, Run, Scenario, ScenarioName, SizeError,
-};
+use skein_sim_model::scenario::{AssertName, RouteFile, Run, Scenario, ScenarioName};
 use thiserror::Error;
 
 use crate::fs::{
@@ -431,44 +429,6 @@ pub enum Unjudgeable {
     /// It has not ended.
     #[error("the run has not ended: it still runs, or it was killed")]
     NotEnded,
-}
-
-/// The run of `scenario` with `nodes` nodes, as a run's `run.toml` records its size.
-///
-/// # Errors
-/// [`RebuildError`] if `nodes` is no size of the scenario's runs.
-pub fn rebuilt(scenario: &Scenario, nodes: u8) -> Result<Run, RebuildError> {
-    if scenario.is_scalable() {
-        return Ok(scenario.run_of(NodeCount::try_from(i64::from(nodes))?)?);
-    }
-    let run = scenario.default_run();
-    if run.nodes().len() == usize::from(nodes) {
-        Ok(run)
-    } else {
-        Err(RebuildError::NotItsScenario {
-            nodes,
-            scenario: run.nodes().len(),
-        })
-    }
-}
-
-/// Why a scenario has no run of a recorded size.
-#[derive(Debug, Error)]
-pub enum RebuildError {
-    /// The size is no node count.
-    #[error(transparent)]
-    Count(#[from] NodeCountError),
-    /// The scenario has no run of it.
-    #[error(transparent)]
-    Size(#[from] SizeError),
-    /// The scenario's one size is another.
-    #[error("the run had {nodes} nodes, and its scenario has {scenario}: not the run's scenario")]
-    NotItsScenario {
-        /// The run's.
-        nodes: u8,
-        /// The scenario's.
-        scenario: usize,
-    },
 }
 
 /// The directory's own name that `file` is at, or under.

@@ -13,7 +13,8 @@
 //! directory holds (08 §2.6).
 //! [`Scenario::default_run`] gives the [`Run`] of its default size, [`Scenario::run_of`] that of
 //! another size: N nodes with their IDs, trajectories and `node.toml` files, and the events and
-//! flows, which name only `[[nodes]]`.
+//! flows, which name only `[[nodes]]`. [`Scenario::run_of_size`] gives the run of a size asked for
+//! or not, [`Scenario::recorded_run`] that of the size a run's directory records.
 //!
 //! The parser stops at the first value that is out of range or of the wrong type, and reports it
 //! at its position. The checks across values then report every problem they find, in the file's
@@ -61,7 +62,7 @@ pub use model::{Eud, EudLink, Igmp};
 pub(crate) use model::{GroupCount, Mobility, Placement, Trajectory};
 pub(crate) use report::line_column;
 pub use report::{InvalidScenario, LoadError};
-pub use run::{CountError, ImageConfig, ImageConfigError, Run, RunNode, SizeError};
+pub use run::{CountError, ImageConfig, ImageConfigError, RebuildError, Run, RunNode, SizeError};
 use settings::NodeSettings;
 pub(crate) use settings::SettingsError;
 pub(crate) use traffic::check::TrafficProblem;

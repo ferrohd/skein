@@ -604,6 +604,74 @@ fn a_size_that_fits_runs() {
     );
 }
 
+#[rstest]
+#[case::the_default_size_of_a_scenario_with_groups(grouped(), None, Ok(3))]
+#[case::the_default_size_of_a_scenario_without(fixed(), None, Ok(1))]
+#[case::a_size_that_fits(far_east(), Some(5), Ok(5))]
+#[case::a_size_that_does_not_fit(
+    grouped(),
+    Some(4),
+    Err(SizeError::Count(CountError::NoGroupTakesTheRest { count: node_count(4), exact: 3 }))
+)]
+#[case::a_size_for_a_scenario_without_groups(
+    fixed(),
+    Some(1),
+    Err(SizeError::NotScalable { asked: node_count(1), nodes: node_count(1) })
+)]
+fn a_run_has_the_size_asked_for_or_the_default_one(
+    #[case] scenario: Scenario,
+    #[case] size: Option<u8>,
+    #[case] nodes: Result<usize, SizeError>,
+) {
+    let run = scenario.run_of_size(size.map(node_count));
+    assert_eq!(run.map(|run| run.nodes().len()), nodes);
+}
+
+#[rstest]
+#[case::a_size_of_a_scenario_with_groups(far_east(), 5, Ok(5))]
+#[case::its_default_size(far_east(), 2, Ok(2))]
+#[case::the_one_size_of_a_scenario_without_groups(fixed(), 1, Ok(1))]
+#[case::another_size_of_a_scenario_without_groups(
+    fixed(),
+    2,
+    Err(RebuildError::NotItsScenario { nodes: 2, scenario: node_count(1) })
+)]
+#[case::no_size_of_a_scenario_without_groups(
+    fixed(),
+    0,
+    Err(RebuildError::NotItsScenario { nodes: 0, scenario: node_count(1) })
+)]
+#[case::a_size_that_does_not_fit(
+    grouped(),
+    4,
+    Err(RebuildError::Size(SizeError::Count(CountError::NoGroupTakesTheRest {
+        count: node_count(4),
+        exact: 3,
+    })))
+)]
+#[case::no_node_count(
+    grouped(),
+    255,
+    Err(RebuildError::Count(NodeCountError::OutOfRange("255".to_owned())))
+)]
+fn a_recorded_run_is_the_scenarios_run_of_the_recorded_size(
+    #[case] scenario: Scenario,
+    #[case] recorded: u8,
+    #[case] nodes: Result<usize, RebuildError>,
+) {
+    let run = scenario.recorded_run(recorded);
+    assert_eq!(run.map(|run| run.nodes().len()), nodes);
+}
+
+#[test]
+fn the_error_of_another_recorded_size_names_both_sizes() {
+    let error = fixed().recorded_run(2).expect_err("another size");
+    assert_eq!(
+        error.to_string(),
+        "the run had 2 nodes, and its scenario has 1: not the run's scenario"
+    );
+}
+
 #[test]
 fn the_farthest_step_is_one_less_than_the_number_of_node_ids() {
     let ids = NodeId::all().count();

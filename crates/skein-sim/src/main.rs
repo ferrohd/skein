@@ -25,7 +25,7 @@ use skein_common::error::ErrorChain;
 use skein_sim::as_dyn_error;
 use skein_sim::output::comparison::{self, ComparedRun, ComparisonReport};
 use skein_sim::output::report;
-use skein_sim::output::{OutputError, RebuildError, RunDir, RunEnding, Unjudgeable, rebuilt};
+use skein_sim::output::{OutputError, RunDir, RunEnding, Unjudgeable};
 use skein_sim::provenance::{self, Fact, System};
 use skein_sim::testbed::session::{self, Paths, RunError};
 use skein_sim::testbed::{CleanFailed, MediumLeftover, ReadError, RemovalFailed, measured};
@@ -34,8 +34,8 @@ use skein_sim_model::comparison::{
     Compare, CompareJudgement, Comparisons, ComparisonsLoadError, RunValues,
 };
 use skein_sim_model::scenario::{
-    Assert, ImageConfig, ImageConfigError, LoadError, NodeCount, NodeCountError, Run, Scenario,
-    SizeError,
+    Assert, ImageConfig, ImageConfigError, LoadError, NodeCount, NodeCountError, RebuildError, Run,
+    Scenario, SizeError,
 };
 use skein_sim_model::verdict::{self, Misfit, VerdictError};
 use tokio::signal::unix::{SignalKind, signal};
@@ -308,7 +308,7 @@ fn seconds(text: &str) -> Result<Duration, String> {
 /// ([`check::printout`]).
 fn check(path: &Path, nodes: Option<NodeCount>, listing: &Listing) -> Result<String, Failure> {
     let scenario = Scenario::load(path)?;
-    let run = sized(&scenario, nodes)?;
+    let run = scenario.run_of_size(nodes)?;
     if let Listing::Links { at, .. } = listing
         && *at > run.duration()
     {
@@ -327,7 +327,7 @@ fn check(path: &Path, nodes: Option<NodeCount>, listing: &Listing) -> Result<Str
 /// measurements are, and each assert's verdicts.
 fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<Done, Failure> {
     let scenario = Scenario::load(path)?;
-    let run = sized(&scenario, nodes)?;
+    let run = scenario.run_of_size(nodes)?;
     log_to_stderr();
     let paths = Paths::simhost();
     let plan = session::prepare(&run, &paths)?;
@@ -381,11 +381,11 @@ fn run(path: &Path, nodes: Option<NodeCount>, out: Option<PathBuf>) -> Result<Do
 fn assess(dir: PathBuf, out: Option<PathBuf>, other: Option<&Path>) -> Result<Done, Failure> {
     let dir = RunDir::open(dir)?;
     let recorded = dir.recorded()?;
-    let run = rebuilt(&Scenario::load(&dir.scenario())?, recorded.nodes)?;
+    let run = Scenario::load(&dir.scenario())?.recorded_run(recorded.nodes)?;
     let ending = recorded.judgeable()?;
     let edited = match other {
         Some(path) => {
-            let edited = rebuilt(&Scenario::load(path)?, recorded.nodes)?;
+            let edited = Scenario::load(path)?.recorded_run(recorded.nodes)?;
             verdict::fits(&run, &edited).map_err(|misfit: Misfit| {
                 anyhow::Error::new(misfit).context(format!(
                     "{} cannot judge the run in {}",
@@ -466,7 +466,7 @@ fn compare(path: &Path, dirs: Vec<PathBuf>, out: Option<PathBuf>) -> Result<Done
 fn compared(comparisons: &Comparisons, dir: PathBuf) -> Result<ComparedRun, Failure> {
     let dir = RunDir::open(dir)?;
     let recorded = dir.recorded()?;
-    let run = rebuilt(&Scenario::load(&dir.scenario())?, recorded.nodes)?;
+    let run = Scenario::load(&dir.scenario())?.recorded_run(recorded.nodes)?;
     let ending = recorded.judgeable()?;
     let in_dir = || format!("the run in {}", dir.path().display());
     let (variant, of) = comparisons.variant_of(run.name()).ok_or_else(|| {
@@ -477,7 +477,7 @@ fn compared(comparisons: &Comparisons, dir: PathBuf) -> Result<ComparedRun, Fail
             comparisons.name()
         )
     })?;
-    let expected = rebuilt(of.scenario(), recorded.nodes)?;
+    let expected = of.scenario().recorded_run(recorded.nodes)?;
     verdict::fits(&run, &expected).map_err(|misfit: Misfit| {
         anyhow::Error::new(misfit).context(format!(
             "{} cannot be compared as a run of variant {variant}",
@@ -543,11 +543,6 @@ fn judge(
     } else {
         Verdicts::Broken
     })
-}
-
-/// The run of the size asked for, else of the scenario's default size.
-fn sized(scenario: &Scenario, nodes: Option<NodeCount>) -> Result<Run, SizeError> {
-    nodes.map_or_else(|| Ok(scenario.default_run()), |n| scenario.run_of(n))
 }
 
 /// `clean`: removes an earlier run's leftovers and lists them.
