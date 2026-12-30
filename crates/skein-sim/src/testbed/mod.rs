@@ -44,6 +44,7 @@ mod recorder;
 pub mod session;
 mod systemd;
 mod traffic;
+mod units;
 mod wire;
 mod wmediumd;
 mod wserver;
@@ -61,8 +62,11 @@ pub use node_system::{NodeSystem, NodeSystemError};
 pub use plan::{EudVeth, IfName, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
 pub use ports::{FileAction, MediumLeftover, NetlinkSocket, PortError};
 pub use recorder::{RecorderError, ThreadFailure};
-pub use systemd::{Job, JobResult, SystemdError, Unit};
+pub use systemd::{
+    ActiveState, Job, JobResult, Systemd, SystemdError, UnitName, UnitNameError, UnitNameProblem,
+};
 pub use traffic::{Endpoint, TrafficError};
+pub use units::Unit;
 pub use wserver::WserverError;
 
 /// Locks `m`, also when a panic poisoned it. What the testbed's mutexes guard changes in single

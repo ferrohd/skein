@@ -13,7 +13,8 @@ use skein_common::name::UnknownName;
 
 use super::{Call, CallLog};
 use crate::testbed::lock;
-use crate::testbed::systemd::{ActiveState, Job, JobResult, SystemdError, Unit, Units};
+use crate::testbed::systemd::{ActiveState, Job, JobResult, SystemdError};
+use crate::testbed::units::{Unit, Units};
 
 /// Fake systemd: its calls go into the log, whose rules make some fail as systemd fails them, and
 /// it answers `state` with `state`. A start of wmediumd listens on its socket, as wmediumd's
@@ -65,7 +66,7 @@ impl FakeUnits {
 fn failed(job: Job, unit: Unit) -> SystemdError {
     SystemdError::Job {
         job,
-        unit,
+        unit: unit.into(),
         result: JobResult::Failed,
         unit_result: Some("exit-code".to_owned()),
     }
@@ -100,7 +101,7 @@ impl Units for FakeUnits {
             answered
                 .await
                 .map_err(|_refused| SystemdError::UnknownState {
-                    unit,
+                    unit: unit.into(),
                     source: UnknownName::of::<ActiveState>("broken"),
                 })
         }

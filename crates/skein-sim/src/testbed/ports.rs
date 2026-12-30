@@ -37,8 +37,9 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use super::announce::AnnounceProblem;
 use super::netns::{InNetns, Misplaced, NetnsFd, Placed, PlacedVeth};
 use super::plan::{EudVeth, Netns, NodeBed, NodeContainer, Radio, VethEnd};
-use super::systemd::{SystemdError, Unit};
+use super::systemd::SystemdError;
 use super::traffic::{Endpoint, Marking, Membership};
+use super::units::Unit;
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, WserverError};
 
@@ -524,9 +525,10 @@ pub enum PortError {
     /// does so without an error).
     #[error("the name {0} is taken")]
     NameTaken(Radio),
-    /// systemd did not do what it was asked.
+    /// systemd did not do what it was asked. Boxed, as [`Self::Nl80211`] is (96 bytes since it
+    /// holds the unit's name, measured 2026-12-30).
     #[error("systemd")]
-    Systemd(#[from] SystemdError),
+    Systemd(#[source] Box<SystemdError>),
     /// A unit that should be stopped runs: something other than skein-sim started it.
     #[error("{0} is already running")]
     AlreadyRunning(Unit),
@@ -573,6 +575,12 @@ impl PortError {
             path: path.into(),
             source,
         }
+    }
+}
+
+impl From<SystemdError> for PortError {
+    fn from(e: SystemdError) -> Self {
+        Self::Systemd(Box::new(e))
     }
 }
 

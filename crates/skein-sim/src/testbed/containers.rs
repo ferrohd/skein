@@ -39,7 +39,7 @@ use tracing::{debug, warn};
 use super::node_system::NodeSystem;
 use super::plan::{Netns, NodeContainer};
 use super::ports::{ContainerPower, Containers, FileAction, LeftoverContainers, PortError};
-use super::systemd::{Unit, Units};
+use super::units::{Unit, Units};
 use crate::fs::{
     FileMode, blocking, create_new_with, list_names, remove_all_if_there, remove_if_there,
 };
