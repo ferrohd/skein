@@ -3,6 +3,8 @@
 
 //! Tests of the keys: the frames they open, and when the ring asks for them to be read.
 
+use std::convert::Infallible;
+
 use rstest::rstest;
 use skein_common::identity::MacRole;
 use skein_common::regulatory::Band;
@@ -597,30 +599,46 @@ fn a_frame_its_keys_leave_closed_asks_for_a_read_of_its_radio_only_when_they_are
         "the case's keys"
     );
     match (ring.open(&probe, now), expected) {
-        (Opening::Read(request), Expected::Read) => assert_eq!(
-            request,
-            KeysRequest {
-                radio,
-                slot: probe_slot()
-            }
-        ),
-        (Opening::Closed(unopened), Expected::Closed(kind)) => {
+        (Opening::Read(request), Expected::Read) => {
+            assert_eq!(request.radio(), radio);
+            assert_eq!(request.frame.slot, probe_slot());
+        }
+        (Opening::Decided(Decided::Closed(unopened)), Expected::Closed(kind)) => {
             assert_eq!(unopened.kind(), kind, "{unopened}");
         }
         (opening, expected) => panic!("{opening:?}, not {expected:?}"),
     }
 }
 
+/// A frame as a test expects its ring to decide it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// Opened.
+    Opened,
+    /// Closed, with this label.
+    Closed(&'static str),
+    /// Not yet: its transmitter's keys are read first.
+    Read,
+}
+
+impl Outcome {
+    fn of(opening: &Opening<'_>) -> Self {
+        match opening {
+            Opening::Decided(Decided::Opened(_)) => Self::Opened,
+            Opening::Decided(Decided::Closed(unopened)) => Self::Closed(unopened.kind()),
+            Opening::Read(_) => Self::Read,
+        }
+    }
+}
+
 #[rstest]
-fn once_the_read_a_frame_asked_for_is_answered_the_frame_asks_for_no_other(
+#[case::no_keys(Vec::new(), Outcome::Closed("key-missing"))]
+#[case::keys_that_open_nothing(vec![group_key(), old_pairwise_key()], Outcome::Closed("key-mismatch"))]
+#[case::its_key(vec![group_key(), pairwise_key()], Outcome::Opened)]
+fn the_keys_a_frames_read_found_decide_it_and_the_slots_next_frames_until_100_ms_later(
     #[values(Reread::First, Reread::NewKey, Reread::Replaced, Reread::Due)] reread: Reread,
-    #[values(
-        Answer::Failed,
-        Answer::Found(Vec::new()),
-        Answer::Found(vec![group_key(), old_pairwise_key()]),
-        Answer::Found(vec![group_key(), pairwise_key()])
-    )]
-    answer: Answer,
+    #[case] found: Vec<InstalledKey>,
+    #[case] expected: Outcome,
 ) {
     let (probe, radio) = probe();
     let probe = DataFrame::parse(&probe).expect("the probe");
@@ -628,12 +646,47 @@ fn once_the_read_a_frame_asked_for_is_answered_the_frame_asks_for_no_other(
     let Opening::Read(request) = ring.open(&probe, now) else {
         panic!("{reread:?} reads");
     };
-    let opens = matches!(&answer, Answer::Found(keys) if keys.contains(&pairwise_key()));
-    let answered = format!("{answer:?}");
-    ring.answer(request, answer, now);
-    match ring.open(&probe, now) {
-        Opening::Read(again) => panic!("{reread:?}, then {answered}: asked again, {again:?}"),
-        Opening::Opened(_) => assert!(opens, "{reread:?}, then {answered}: opened"),
-        Opening::Closed(unopened) => assert!(!opens, "{reread:?}, then {answered}: {unopened}"),
-    }
+    let decided = ring
+        .answer(request, Ok::<_, Infallible>(found), now)
+        .unwrap_or_else(|never| match never {});
+    assert_eq!(Outcome::of(&Opening::Decided(decided)), expected);
+    // The answer's marks: the slot's next frame within 100 ms reads nothing (ADR-165 item 2,
+    // ADR-169 item 2); one closed at 100 ms reads again.
+    let soon = ring.open(&probe, after(now, Duration::from_millis(99)));
+    assert_eq!(Outcome::of(&soon), expected, "{soon:?}");
+    let later = ring.open(&probe, after(now, REREAD_AFTER));
+    let again = match expected {
+        Outcome::Opened => Outcome::Opened,
+        Outcome::Closed(_) | Outcome::Read => Outcome::Read,
+    };
+    assert_eq!(Outcome::of(&later), again, "{later:?}");
+}
+
+#[rstest]
+fn a_frame_whose_read_failed_stays_closed_with_its_error_and_its_slot_reads_again_100_ms_later(
+    #[values(Reread::First, Reread::NewKey, Reread::Replaced, Reread::Due)] reread: Reread,
+) {
+    let (probe, radio) = probe();
+    let probe = DataFrame::parse(&probe).expect("the probe");
+    let (mut ring, now, why) = leaving_closed(radio, reread);
+    let Opening::Read(request) = ring.open(&probe, now) else {
+        panic!("{reread:?} reads");
+    };
+    let failed = ring
+        .answer(
+            request,
+            Err::<Vec<InstalledKey>, _>("the keys are gone"),
+            now,
+        )
+        .expect_err("failed");
+    assert_eq!(failed, "the keys are gone");
+    // The keys as read before stay, and close the slot's next frame as before.
+    let before = match why {
+        Closed::Missing => "key-missing",
+        Closed::Mismatch => "key-mismatch",
+    };
+    let soon = ring.open(&probe, after(now, Duration::from_millis(99)));
+    assert_eq!(Outcome::of(&soon), Outcome::Closed(before), "{soon:?}");
+    let later = ring.open(&probe, after(now, REREAD_AFTER));
+    assert_eq!(Outcome::of(&later), Outcome::Read, "{later:?}");
 }

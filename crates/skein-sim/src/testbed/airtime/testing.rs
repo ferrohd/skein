@@ -19,7 +19,7 @@ use skein_common::testing::node_id;
 use super::ccmp::{KeyId, TemporalKey};
 use super::debugfs::{InstalledKeys, KeysError};
 use super::frame::DataFrame;
-use super::keys::{Answer, InstalledKey, KeyRing, Opening};
+use super::keys::{Decided, InstalledKey, KeyRing, Opening};
 use super::payload::Payload;
 use super::{Accounting, Accounts, Undecrypted, recorded};
 use crate::testbed::lock;
@@ -179,45 +179,32 @@ impl FakeKeys {
     /// What `frame` carries at `now` (run time), the ring's request answered from these keys as
     /// the airtime's loop answers it: a frame whose keys cannot be read stays closed with the
     /// read's error.
-    ///
-    /// # Panics
-    /// If the ring asks for a second read for the frame.
     pub(super) fn open(
         &self,
         ring: &mut KeyRing,
         frame: &DataFrame<'_>,
         now: Duration,
     ) -> Result<Payload, Undecrypted> {
-        let request = match ring.open(frame, now) {
-            Opening::Opened(opened) => return Ok(opened),
-            Opening::Closed(e) => return Err(Undecrypted::Unopened(e)),
-            Opening::Read(request) => request,
-        };
-        match self.read(request.radio()) {
-            Ok(found) => ring.answer(request, Answer::Found(found), now),
-            Err(e) => {
-                ring.answer(request, Answer::Failed, now);
-                return Err(Undecrypted::Unread(e));
+        let decided = match ring.open(frame, now) {
+            Opening::Decided(decided) => decided,
+            Opening::Read(request) => {
+                let read = self.read(request.radio());
+                ring.answer(request, read, now)
+                    .map_err(Undecrypted::Unread)?
             }
-        }
-        match ring.open(frame, now) {
-            Opening::Opened(opened) => Ok(opened),
-            Opening::Closed(e) => Err(Undecrypted::Unopened(e)),
-            Opening::Read(again) => panic!("a second read for one frame: {again:?}"),
+        };
+        match decided {
+            Decided::Opened(opened) => Ok(opened),
+            Decided::Closed(e) => Err(Undecrypted::Unopened(e)),
         }
     }
 
     /// Accounts `datagram`, received at `now` (run time), the ring's request answered from these
     /// keys as the airtime's loop answers it.
-    ///
-    /// # Panics
-    /// If the ring asks for a second read for the record.
     pub(super) fn account(&self, accounts: &mut Accounts<'_>, datagram: &[u8], now: Duration) {
-        if let Accounting::Read(request) = accounts.account(datagram, now) {
-            let read = self.read(request.radio());
-            if let Accounting::Read(again) = accounts.answer(datagram, request, read, now) {
-                panic!("a second read for one record: {again:?}");
-            }
+        if let Accounting::Read(pending) = accounts.account(datagram, now) {
+            let read = self.read(pending.radio());
+            accounts.answer(pending, read, now);
         }
     }
 

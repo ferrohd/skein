@@ -12,7 +12,7 @@
 //! - tells the frame's kind from its 802.11 header ([`frame`]), and a data frame's from what it
 //!   carries ([`payload`]): decrypted with its transmitter's keys ([`keys`], [`ccmp`]), batman-adv's
 //!   packet and the frame inside; when the keys must be read first, it reads them from debugfs
-//!   ([`debugfs`]) and accounts the record again, before the next one;
+//!   ([`debugfs`]), and the read decides the frame, before the next record;
 //! - computes its airtime from its rates, 802.11's TXTIME, and checks each against wmediumd's
 //!   ([`phy`], [`mod@account`]);
 //! - counts it in the second it starts in, under its band, its transmitter's node and its kind.
@@ -45,7 +45,7 @@ use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use skein_common::identity::NodeId;
+use skein_common::identity::{MacAddress, NodeId};
 use skein_common::regulatory::Band;
 use thiserror::Error;
 use tokio::time::Instant;
@@ -54,12 +54,13 @@ use tracing::warn;
 
 use self::account::{Mismatch, Seconds};
 use self::debugfs::{InstalledKeys, KeysError};
-use self::frame::{Category, DataFrame, Kind, NoDataHeader, ShortFrame};
-use self::keys::{Answer, InstalledKey, KeyRing, KeysRequest, Opening, Unopened};
+use self::frame::{Category, DataFrame, Frame, Kind, NoDataHeader, ShortFrame};
+use self::keys::{Decided, InstalledKey, KeyRing, KeysRequest, Opening, Unopened};
 use self::phy::{BasicRates, UnknownBasicRate};
 use self::record::{MAX_RECORD, RecordError, Transmission};
 use self::rows::{Rows, write_seconds};
 use super::clock::ticks;
+use super::plan::Radio;
 use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
 use crate::fs::remove_if_there;
 use crate::output::RunDir;
@@ -273,19 +274,17 @@ async fn watch<K: InstalledKeys>(
     Ok(())
 }
 
-/// Accounts `datagram`, received at `now` (run time), reading a radio's keys from `keys` when the
-/// ring asks for them: the record is accounted again with the read, before the next one comes.
+/// Accounts `datagram`, received at `now` (run time), reading a radio's keys from `keys` first
+/// when the ring asks for them, before the next record comes.
 async fn account_record<K: InstalledKeys>(
     accounts: &mut Accounts<'_>,
     keys: &K,
     datagram: &[u8],
     now: Duration,
 ) {
-    let mut accounting = accounts.account(datagram, now);
-    // Once a read is answered, the ring asks for no other for the frame (ADR-165, ADR-169).
-    while let Accounting::Read(request) = accounting {
-        let read = keys.keys(request.radio()).await;
-        accounting = accounts.answer(datagram, request, read, now);
+    if let Accounting::Read(pending) = accounts.account(datagram, now) {
+        let read = keys.keys(pending.radio()).await;
+        accounts.answer(pending, read, now);
     }
 }
 
@@ -301,54 +300,36 @@ struct Accounts<'a> {
 /// What became of a record.
 #[derive(Debug)]
 #[must_use = "a record whose keys are to be read is not counted yet"]
-enum Accounting {
+enum Accounting<'d> {
     /// Its frame is counted, or its problem.
     Counted,
     /// Nothing yet: its data frame needs its transmitter's keys read first, and
-    /// [`Accounts::answer`] takes how the read ended.
-    Read(KeysRequest),
+    /// [`Accounts::answer`] counts it with the read.
+    Read(Pending<'d>),
 }
 
-/// What a record's data frame is opened with.
+/// A record whose data frame waits for the read of its transmitter's keys the ring asked for.
 #[derive(Debug)]
-enum Keys {
-    /// Its transmitter's keys in the ring, which may ask for a read first.
-    Ring,
-    /// None: the read the ring asked for failed.
-    Unread(KeysError),
+#[must_use = "the record is counted only by the read's answer"]
+struct Pending<'d> {
+    transmission: Transmission<'d>,
+    frame: Frame<'d>,
+    /// The data frame's receiver.
+    receiver: MacAddress,
+    request: KeysRequest<'d>,
+}
+
+impl Pending<'_> {
+    /// The radio whose keys are read.
+    const fn radio(&self) -> Radio {
+        self.request.radio()
+    }
 }
 
 impl Accounts<'_> {
     /// Counts the frame of `datagram`, received at `now` (run time), or its problem; or, for a data
     /// frame whose transmitter's keys are read first, nothing yet.
-    fn account(&mut self, datagram: &[u8], now: Duration) -> Accounting {
-        self.account_with(datagram, now, Keys::Ring)
-    }
-
-    /// Hands the ring how the read `request` asked for ended, as `read`, and accounts `datagram`
-    /// again: a frame whose keys could not be read stays closed, with the read's error.
-    fn answer(
-        &mut self,
-        datagram: &[u8],
-        request: KeysRequest,
-        read: Result<Vec<InstalledKey>, KeysError>,
-        now: Duration,
-    ) -> Accounting {
-        let keys = match read {
-            Ok(found) => {
-                self.ring.answer(request, Answer::Found(found), now);
-                Keys::Ring
-            }
-            Err(e) => {
-                self.ring.answer(request, Answer::Failed, now);
-                Keys::Unread(e)
-            }
-        };
-        self.account_with(datagram, now, keys)
-    }
-
-    /// Counts the frame of `datagram`, received at `now`, a data frame opened with `keys`.
-    fn account_with(&mut self, datagram: &[u8], now: Duration, keys: Keys) -> Accounting {
+    fn account<'d>(&mut self, datagram: &'d [u8], now: Duration) -> Accounting<'d> {
         let transmission = match Transmission::parse(datagram) {
             Ok(transmission) => transmission,
             Err(e) => {
@@ -367,52 +348,85 @@ impl Accounts<'_> {
         };
         let category = match frame.kind {
             Kind::Known(category) => category,
-            Kind::Data(data) => match self.data(&data, now, keys) {
+            Kind::Data(data) => match self.data(&data, now) {
                 ControlFlow::Continue(category) => category,
-                ControlFlow::Break(request) => return Accounting::Read(request),
+                ControlFlow::Break(request) => {
+                    return Accounting::Read(Pending {
+                        transmission,
+                        frame,
+                        receiver: data.receiver,
+                        request,
+                    });
+                }
             },
             Kind::Unreadable(e) => {
                 self.problems.add(Problem::Data(e));
                 Category::Undecrypted
             }
         };
+        self.count(&transmission, frame, category);
+        Accounting::Counted
+    }
+
+    /// Counts the record of `pending`, its data frame decided at `now` with `read`, the read its
+    /// ring asked for: undecrypted, with the read's error, if the read failed.
+    fn answer(
+        &mut self,
+        pending: Pending<'_>,
+        read: Result<Vec<InstalledKey>, KeysError>,
+        now: Duration,
+    ) {
+        let Pending {
+            transmission,
+            frame,
+            receiver,
+            request,
+        } = pending;
+        let decided = self.ring.answer(request, read, now);
+        let category = self.decided(decided, receiver);
+        self.count(&transmission, frame, category);
+    }
+
+    /// The category of the data frame `data`, decided at `now` from its transmitter's keys as last
+    /// read; or the ring's request to read them first.
+    fn data<'d>(
+        &mut self,
+        data: &DataFrame<'d>,
+        now: Duration,
+    ) -> ControlFlow<KeysRequest<'d>, Category> {
+        match self.ring.open(data, now) {
+            Opening::Decided(decided) => {
+                ControlFlow::Continue(self.decided(Ok(decided), data.receiver))
+            }
+            Opening::Read(request) => ControlFlow::Break(request),
+        }
+    }
+
+    /// The category of a data frame to `receiver`, `decided`, or whose keys could not be read:
+    /// undecrypted, with its problem, if it stays closed.
+    fn decided(&mut self, decided: Result<Decided, KeysError>, receiver: MacAddress) -> Category {
+        let undecrypted = match decided {
+            Ok(Decided::Opened(opened)) => return payload::category(opened, receiver),
+            Ok(Decided::Closed(e)) => Undecrypted::Unopened(e),
+            Err(e) => Undecrypted::Unread(e),
+        };
+        self.problems.add(Problem::Undecrypted(undecrypted));
+        Category::Undecrypted
+    }
+
+    /// Counts `transmission`'s frame, of `category`.
+    fn count(&mut self, transmission: &Transmission<'_>, frame: Frame<'_>, category: Category) {
         let node = transmission.transmitter().decode().map(|(node, _)| node);
         // A node unknown here: the mandatory rates alone.
         let mandatory = BasicRates::default();
         let rates = node
             .and_then(|node| self.basic.get(&(node, transmission.band())))
             .unwrap_or(&mandatory);
-        let airtime = account::airtime(&transmission, frame, rates);
+        let airtime = account::airtime(transmission, frame, rates);
         if let Some(mismatch) = airtime.mismatch {
             self.problems.add(Problem::Txtime(mismatch));
         }
-        self.seconds.add(&transmission, node, category, airtime);
-        Accounting::Counted
-    }
-
-    /// The category of the data frame `data`, opened with `keys` at `now`: undecrypted, with its
-    /// problem, if it stays closed; or the ring's request to read its transmitter's keys first.
-    fn data(
-        &mut self,
-        data: &DataFrame<'_>,
-        now: Duration,
-        keys: Keys,
-    ) -> ControlFlow<KeysRequest, Category> {
-        let opened = match keys {
-            Keys::Ring => match self.ring.open(data, now) {
-                Opening::Opened(opened) => Ok(opened),
-                Opening::Closed(e) => Err(Undecrypted::Unopened(e)),
-                Opening::Read(request) => return ControlFlow::Break(request),
-            },
-            Keys::Unread(e) => Err(Undecrypted::Unread(e)),
-        };
-        ControlFlow::Continue(match opened {
-            Ok(opened) => payload::category(opened, data.receiver),
-            Err(e) => {
-                self.problems.add(Problem::Undecrypted(e));
-                Category::Undecrypted
-            }
-        })
+        self.seconds.add(transmission, node, category, airtime);
     }
 }
 
