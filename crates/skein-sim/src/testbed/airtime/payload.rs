@@ -204,11 +204,9 @@ pub(crate) const fn category(payload: Payload, receiver: MacAddress) -> Category
         Payload::Batman(Packet::Elp) if group => Category::Elp,
         Payload::Batman(Packet::Elp) => Category::ElpProbe,
         Payload::Batman(Packet::Ogm) => Category::Ogm,
-        Payload::Batman(
-            Packet::Broadcast(Inner::Gossip)
-            | Packet::Multicast(Inner::Gossip)
-            | Packet::Unicast(Inner::Gossip),
-        ) => Category::Gossip,
+        Payload::Batman(Packet::Multicast(Inner::Gossip)) => Category::Gossip,
+        Payload::Batman(Packet::Unicast(Inner::Gossip)) => Category::GossipCopy,
+        Payload::Batman(Packet::Broadcast(Inner::Gossip)) => Category::GossipFlood,
         Payload::Batman(Packet::Broadcast(Inner::Group | Inner::Individual | Inner::Unseen)) => {
             Category::Flood
         }

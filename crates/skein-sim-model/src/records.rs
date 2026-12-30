@@ -313,8 +313,8 @@ pub struct ChannelSecond {
     pub flood_pct: f64,
 }
 
-/// What a frame's airtime counts as (ADR-112, ADR-113, ADR-134). The text form is `airtime.csv`'s
-/// `category`.
+/// What a frame's airtime counts as (ADR-112, ADR-113, ADR-134, ADR-172). The text form is
+/// `airtime.csv`'s `category`.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
@@ -339,9 +339,15 @@ pub enum AirtimeCategory {
     /// batman-adv's originator messages.
     #[strum(to_string = "ogm")]
     Ogm,
-    /// The gossip (04 §14), in any batman-adv packet.
+    /// The gossip (04 §14) in batman-adv's multicast packet, with its destinations.
     #[strum(to_string = "gossip")]
     Gossip,
+    /// A unicast copy of a gossip packet, one to each of its destinations.
+    #[strum(to_string = "gossip-copy")]
+    GossipCopy,
+    /// The gossip in a batman-adv broadcast: each of its 3 sends on a wireless interface.
+    #[strum(to_string = "gossip-flood")]
+    GossipFlood,
     /// A batman-adv broadcast: each of its 3 sends on a wireless interface.
     #[strum(to_string = "flood")]
     Flood,
@@ -387,7 +393,8 @@ impl TryFrom<String> for AirtimeCategory {
 /// The share of a band's airtime a category counts in (ADR-113): `channel.csv`'s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AirtimeShare {
-    /// Control traffic (REQ-NET-06): beacons and peering, ELP and its probes, OGMs, gossip.
+    /// Control traffic (REQ-NET-06): beacons and peering, ELP and its probes, OGMs, gossip in any
+    /// batman-adv packet (ADR-172).
     Control,
     /// batman-adv's floods, beside the control share (T11).
     Flood,
@@ -405,7 +412,9 @@ impl AirtimeCategory {
             | Self::Elp
             | Self::ElpProbe
             | Self::Ogm
-            | Self::Gossip => AirtimeShare::Control,
+            | Self::Gossip
+            | Self::GossipCopy
+            | Self::GossipFlood => AirtimeShare::Control,
             Self::Flood => AirtimeShare::Flood,
             Self::Management
             | Self::Multicast

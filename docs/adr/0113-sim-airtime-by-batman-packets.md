@@ -1,4 +1,4 @@
-# ADR-113 Airtime by batman-adv's packets: data frames decrypted with their transmitter's keys, the control share and the floods beside it **[Amended by ADR-134: item 3, `fragment` and `multicast-copy`; ADR-165: item 2, a missing key read again at once]**
+# ADR-113 Airtime by batman-adv's packets: data frames decrypted with their transmitter's keys, the control share and the floods beside it **[Amended by ADR-134: item 3, `fragment` and `multicast-copy`; ADR-165: item 2, a missing key read again at once; ADR-172: item 3, gossip's envelope in categories of its own]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-23
