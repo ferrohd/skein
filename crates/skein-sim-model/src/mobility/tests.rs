@@ -112,6 +112,16 @@ const SHORT_LINE: &str = r#"{"type": "LineString", "coordinates": [[0, 0], [1, 1
     "route-too-few-positions",
     "a LineString of 1 position(s): a route has at least 2"
 )]
+#[case::a_position_of_one_number(
+    r#"{"type": "LineString", "coordinates": [[0], [1, 1]]}"#.to_owned(),
+    "route-short-position",
+    "position 0 (from 0) of 1 number(s): a position has at least 2"
+)]
+#[case::an_empty_position(
+    r#"{"type": "LineString", "coordinates": [[0, 0], []]}"#.to_owned(),
+    "route-short-position",
+    "position 1 (from 0) of 0 number(s): a position has at least 2"
+)]
 #[case::a_latitude_off_the_map(
     r#"{"type": "LineString", "coordinates": [[0, 0], [1, 91]]}"#.to_owned(),
     "route-off-the-map",

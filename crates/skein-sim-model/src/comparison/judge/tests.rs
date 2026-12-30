@@ -315,6 +315,32 @@ fn too_few_pairs_or_a_run_that_measured_nothing_give_no_data(
     assert!(!judgement.held());
 }
 
+/// Pairs of the variant's value 2 and these baseline values: the estimate counts only the pairs
+/// with both values, however many pairs there are.
+#[rstest]
+#[case::none_of_three(&[None, None, None], 0)]
+#[case::one_of_three(&[Some(1.0), None, None], 1)]
+#[case::two_of_four(&[None, Some(1.0), Some(1.0), None], 2)]
+fn fewer_pairs_with_both_values_than_the_minimum_give_no_data(
+    #[case] baselines: &[Option<f64>],
+    #[case] valued: usize,
+    #[values(Statistic::Ratio, Statistic::Difference)] statistic: Statistic,
+) {
+    let pairs: Vec<Pair> = baselines
+        .iter()
+        .zip(1..)
+        .map(|(&baseline, seed)| Pair {
+            seed: Seed::from(seed),
+            variant: Some(2.0),
+            baseline,
+        })
+        .collect();
+    assert_eq!(
+        estimate(statistic, &pairs),
+        Err(NoData::TooFewPairs { pairs: valued })
+    );
+}
+
 /// T2: the dual band must clear 1.5 times each single band, so the better one.
 #[test]
 fn a_comparison_holds_only_if_it_holds_against_every_baseline() {
