@@ -42,8 +42,8 @@ use super::routes::{self, Tables};
 use super::statistics::Samples;
 use super::{VerdictError, Window, count_f64, events_in, picks, radio};
 use crate::records::{
-    ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, Measurements, Progress,
-    Session, StreamSecond,
+    ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, Measurements, MetricsFile,
+    Progress, Session, StreamSecond,
 };
 use crate::scenario::{
     AirtimeMeasure, BulkLoad, DatagramMeasure, EventKind, Flow, FlowName, FlowWindow, Metric,
@@ -58,6 +58,33 @@ pub(super) fn window(of: FlowWindow, run: &Run, measured: &Measurements) -> Wind
     Window {
         start: of.start(),
         end: of.end(run.duration()).min(measured.end),
+    }
+}
+
+impl Metric {
+    /// The files of the run's `metrics/` its samples come from, each once: the records of
+    /// [`Measurements`] it reads besides its flow's file and the events, which every judgement
+    /// reads. Beside `samples`, which reads them: a metric that reads another file changes both.
+    #[must_use]
+    pub const fn reads(&self) -> &'static [MetricsFile] {
+        match self {
+            Self::Datagrams { .. }
+            | Self::Reroute { .. }
+            | Self::Throughput(_)
+            | Self::Sessions { .. } => &[],
+            Self::Airtime { .. } => &[MetricsFile::Channel],
+            Self::Formation { .. }
+            | Self::RouteSwitch { .. }
+            | Self::RouteChanges(_)
+            | Self::Looped { .. } => &[MetricsFile::Routes],
+            Self::Peers(_) => &[MetricsFile::Interfaces, MetricsFile::Stations],
+            Self::OnChannel(_) | Self::ChannelMhz { .. } | Self::ChannelMove { .. } => {
+                &[MetricsFile::Interfaces]
+            }
+            Self::Frames(_) | Self::CategoryAirtime(_) => {
+                &[MetricsFile::Channel, MetricsFile::Airtime]
+            }
+        }
     }
 }
 
@@ -535,3 +562,6 @@ const fn seconds(duration: Duration) -> f64 {
 const fn megabits(bytes: u64) -> f64 {
     count_f64(bytes) * 8.0 / BITS_PER_MEGABIT
 }
+
+#[cfg(test)]
+mod tests;
