@@ -44,6 +44,14 @@
           simhostModule = self.nixosModules.simhost;
           nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
         };
+        # #385 (ADR-173): a small T2 made with `skein-sim compare`, dual band against mesh24 alone
+        # on a chain of three hops, each variant once per seed; the verdict recorded.
+        sim-band-gain = lib.makeOverridable (import ../tests/vm/sim-band-gain.nix) {
+          inherit pkgs;
+          skeinSim = skeinPkgs.rust.packages.skein-sim;
+          simhostModule = self.nixosModules.simhost;
+          nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
+        };
         # #408: a dead link backs up wmediumd's medium; each run's files, hwsim's counters and a summary,
         # for the fix to be judged by.
         medium-backlog = import ../tests/vm/medium-backlog.nix {

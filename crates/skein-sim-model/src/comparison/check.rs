@@ -1,0 +1,513 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Reading a comparison file (ADR-173): the TOML parser, each variant's scenario loaded, then
+//! each `[[compare]]` table checked against the variants it names. Every problem is reported at its
+//! place, in the file's order: `path:line:column: message`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::io;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use skein_common::error::ErrorChain;
+use skein_common::non_empty::NonEmpty;
+use thiserror::Error;
+
+use super::{Compare, CompareName, Comparisons, Variant, VariantName, raw};
+use crate::scenario::{
+    Aggregation, AssertProblem, LoadError, MetricKind, Names, Nature, Scenario, ScenarioName,
+    line_column,
+};
+use crate::verdict::{self, Misfit};
+
+impl Comparisons {
+    /// Reads and checks the comparison file at `path`, and the scenario files its variants name
+    /// (with their route files), each resolved against the comparison file's directory unless it
+    /// is absolute.
+    ///
+    /// # Errors
+    /// [`ComparisonsLoadError`] when the file cannot be read or is not a valid comparison file; a
+    /// variant's scenario that cannot be loaded makes it invalid.
+    pub fn load(path: &Path) -> Result<Self, ComparisonsLoadError> {
+        let text = fs::read_to_string(path).map_err(|source| ComparisonsLoadError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        Self::parse(&text, dir, &mut |file| fs::read_to_string(file))
+            .map_err(|error| ComparisonsLoadError::invalid(path, text, error))
+    }
+
+    /// Checks the comparison `text`, for tests (feature `test-util`): as [`Self::load`] checks a
+    /// file's, as if the file were `comparison.toml`, its scenario files those of `files` by their
+    /// paths.
+    ///
+    /// # Errors
+    /// [`ComparisonsLoadError::Invalid`] when the text is not a valid comparison file.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn from_text(text: &str, files: &[(&str, &str)]) -> Result<Self, ComparisonsLoadError> {
+        let files: BTreeMap<PathBuf, &str> = files
+            .iter()
+            .map(|&(path, text)| (PathBuf::from(path), text))
+            .collect();
+        Self::parse(text, Path::new(""), &mut |file| {
+            files
+                .get(file)
+                .map(|&text| text.to_owned())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, file.display().to_string()))
+        })
+        .map_err(|error| {
+            ComparisonsLoadError::invalid(Path::new("comparison.toml"), text.to_owned(), error)
+        })
+    }
+
+    /// Checks a comparison file's text, and keeps it. Its scenario files, and theirs, are resolved
+    /// against `dir`, the file's directory, and read with `read`.
+    ///
+    /// # Errors
+    /// [`ComparisonsError`] when the text is not a valid comparison file.
+    fn parse(
+        text: &str,
+        dir: &Path,
+        read: &mut impl FnMut(&Path) -> io::Result<String>,
+    ) -> Result<Self, ComparisonsError> {
+        let raw: raw::Comparisons = toml::from_str(text).map_err(ComparisonsError::Toml)?;
+        let mut problems = Vec::new();
+        let declared: BTreeSet<VariantName> = raw.variants.keys().cloned().collect();
+        let variants = variants(raw.variants, dir, read, &mut problems);
+        let mut used = BTreeSet::new();
+        let mut names = Names::new();
+        let mut compares = Vec::new();
+        for (position, raw) in (1..).zip(raw.compares) {
+            let span = raw.span();
+            let (given, selection, table) = raw.into_inner().split();
+            let mut found = Vec::new();
+            let default = || CompareName::default_for(selection.metric, position);
+            let name = names
+                .name(given, default)
+                .inspect_err(|name| found.push(ComparisonProblem::NameTaken(name.clone())))
+                .ok();
+            let baselines = baselines(&table, &declared, &mut found);
+            if !declared.contains(&table.variant) {
+                found.push(ComparisonProblem::NotAVariant(table.variant.clone()));
+            }
+            if !selection.metric.nature().takes(table.aggregation) {
+                found.push(ComparisonProblem::NotForSamples {
+                    metric: selection.metric,
+                    aggregation: table.aggregation,
+                });
+            }
+            used.insert(table.variant.clone());
+            used.extend(table.baselines.iter().cloned());
+            // Checked against each variant it names that loaded; the first one's selection is the
+            // comparison's, the same in every variant that fits it.
+            let mut selected = None;
+            let of_table = std::iter::once(&table.variant).chain(&table.baselines);
+            for (variant, loaded) in of_table.filter_map(|v| variants.get(v).map(|l| (v, l))) {
+                match loaded.scenario.select(&selection) {
+                    Ok(measure) => {
+                        selected.get_or_insert(measure);
+                    }
+                    Err(problems) => found.extend(problems.into_iter().map(|source| {
+                        ComparisonProblem::Selection {
+                            variant: variant.clone(),
+                            source,
+                        }
+                    })),
+                }
+            }
+            match (name, baselines, selected, found.is_empty()) {
+                (Some(name), Some(baselines), Some((metric, window)), true) => {
+                    compares.push(Compare {
+                        name,
+                        metric,
+                        window,
+                        aggregation: table.aggregation,
+                        variant: table.variant,
+                        baselines,
+                        thresholds: table.thresholds,
+                    });
+                }
+                _ => problems.extend(
+                    found
+                        .into_iter()
+                        .map(|kind| Problem::at(span.clone(), kind)),
+                ),
+            }
+        }
+        for (name, span) in &variants.spans {
+            if !used.contains(name) {
+                problems.push(Problem::at(
+                    span.clone(),
+                    ComparisonProblem::Unused(name.clone()),
+                ));
+            }
+        }
+        let compares = NonEmpty::try_from_vec(compares);
+        if compares.is_err() && problems.is_empty() {
+            problems.push(Problem {
+                span: None,
+                kind: ComparisonProblem::NoCompares,
+            });
+        }
+        match (NonEmpty::try_from_vec(problems), compares) {
+            (Err(_none), Ok(compares)) => Ok(Self {
+                name: raw.name,
+                variants: variants.loaded,
+                compares,
+                source: text.to_owned(),
+            }),
+            (Ok(problems), _) => Err(ComparisonsError::Invalid(in_file_order(problems))),
+            (Err(_none), Err(_empty)) => unreachable!("no comparison without its problem"),
+        }
+    }
+}
+
+/// The variants that loaded, by name, and where each was declared.
+struct Variants {
+    loaded: BTreeMap<VariantName, Variant>,
+    spans: BTreeMap<VariantName, Range<usize>>,
+}
+
+impl Variants {
+    fn get(&self, name: &VariantName) -> Option<&Variant> {
+        self.loaded.get(name)
+    }
+}
+
+/// Each variant of `raw` with its scenario loaded: resolved against `dir` and read with `read`, as
+/// its route files are against the scenario's directory. A scenario that cannot be loaded, one that
+/// an earlier variant has (their runs could not be told apart), and one whose runs do not fit the
+/// first variant's (nodes and flows) are problems.
+fn variants(
+    raw: BTreeMap<VariantName, toml::Spanned<raw::Variant>>,
+    dir: &Path,
+    read: &mut impl FnMut(&Path) -> io::Result<String>,
+    problems: &mut Vec<Problem>,
+) -> Variants {
+    let mut loaded: BTreeMap<VariantName, Variant> = BTreeMap::new();
+    let mut spans = BTreeMap::new();
+    let mut scenarios: BTreeMap<ScenarioName, VariantName> = BTreeMap::new();
+    for (name, raw) in raw {
+        let span = raw.span();
+        spans.insert(name.clone(), span.clone());
+        let file = raw.into_inner().scenario;
+        let scenario = match load_scenario(&dir.join(&file), read) {
+            Ok(scenario) => scenario,
+            Err(source) => {
+                problems.push(Problem::at(
+                    span,
+                    ComparisonProblem::Scenario {
+                        variant: name,
+                        source: Box::new(source),
+                    },
+                ));
+                continue;
+            }
+        };
+        if let Some(other) = scenarios.insert(scenario.name().clone(), name.clone()) {
+            problems.push(Problem::at(
+                span,
+                ComparisonProblem::SameScenario {
+                    variant: name,
+                    other,
+                    scenario: scenario.name().clone(),
+                },
+            ));
+            continue;
+        }
+        if let Some((first, variant)) = loaded.first_key_value()
+            && let Err(source) =
+                verdict::fits(&scenario.default_run(), &variant.scenario.default_run())
+        {
+            problems.push(Problem::at(
+                span,
+                ComparisonProblem::Misfit {
+                    variant: name,
+                    first: first.clone(),
+                    source,
+                },
+            ));
+            continue;
+        }
+        loaded.insert(name, Variant { file, scenario });
+    }
+    Variants { loaded, spans }
+}
+
+/// The scenario file at `path`, read with `read`, its route files too.
+fn load_scenario(
+    path: &Path,
+    read: &mut impl FnMut(&Path) -> io::Result<String>,
+) -> Result<Scenario, LoadError> {
+    let text = read(path).map_err(|source| LoadError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    Scenario::parse(&text, dir, read).map_err(|error| LoadError::invalid(path, text, error))
+}
+
+/// `table`'s baselines: at least one, each a variant of `declared` once, none its variant;
+/// problems go into `found`.
+fn baselines(
+    table: &raw::Compared,
+    declared: &BTreeSet<VariantName>,
+    found: &mut Vec<ComparisonProblem>,
+) -> Option<NonEmpty<VariantName>> {
+    let mut seen = BTreeSet::new();
+    for baseline in &table.baselines {
+        if !declared.contains(baseline) {
+            found.push(ComparisonProblem::NotAVariant(baseline.clone()));
+        } else if *baseline == table.variant {
+            found.push(ComparisonProblem::BaselineIsVariant(baseline.clone()));
+        } else if !seen.insert(baseline) {
+            found.push(ComparisonProblem::BaselineTwice(baseline.clone()));
+        }
+    }
+    let baselines = NonEmpty::try_from_vec(table.baselines.clone()).ok();
+    if baselines.is_none() {
+        found.push(ComparisonProblem::NoBaselines);
+    }
+    baselines
+}
+
+/// `problems` in the order of their positions in the file; problems without one first.
+fn in_file_order(mut problems: NonEmpty<Problem>) -> NonEmpty<Problem> {
+    // A stable sort keeps the order of the checks among problems at one place.
+    problems.sort_by_key(|p| p.span.as_ref().map(|span| span.start));
+    problems
+}
+
+/// Why a comparison file cannot be used.
+#[derive(Debug, Error)]
+pub enum ComparisonsLoadError {
+    /// The file cannot be read.
+    #[error("cannot read {}", path.display())]
+    Read {
+        /// The comparison file.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// The file is not a valid comparison file.
+    #[error(transparent)]
+    Invalid(Box<InvalidComparisons>),
+}
+
+impl ComparisonsLoadError {
+    fn invalid(path: &Path, text: String, error: ComparisonsError) -> Self {
+        Self::Invalid(Box::new(InvalidComparisons {
+            path: path.to_owned(),
+            text,
+            error,
+        }))
+    }
+
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Read { .. } => "comparison-unreadable",
+            Self::Invalid(invalid) => match invalid.error {
+                ComparisonsError::Toml(_) => "comparison-toml-invalid",
+                ComparisonsError::Invalid(_) => "comparison-invalid",
+            },
+        }
+    }
+}
+
+/// A comparison file that is not a valid one. Its display names the file and gives each problem
+/// on its own line, with its line and column: `path:line:column: message`.
+#[derive(Debug, Error)]
+#[error("{}", Located { path, text, error })]
+pub struct InvalidComparisons {
+    path: PathBuf,
+    text: String,
+    #[source]
+    error: ComparisonsError,
+}
+
+impl InvalidComparisons {
+    /// The problems' kinds, in the file's order, which the tests compare; one for a TOML error.
+    #[cfg(test)]
+    pub(crate) fn kinds(&self) -> Vec<&'static str> {
+        match &self.error {
+            ComparisonsError::Toml(_) => vec!["toml"],
+            ComparisonsError::Invalid(problems) => problems.iter().map(|p| p.kind.kind()).collect(),
+        }
+    }
+}
+
+/// Why a comparison file's text is not a valid one.
+#[derive(Debug, Error)]
+enum ComparisonsError {
+    /// A syntax error, an unknown key, or a value of the wrong type or out of range.
+    #[error("not a comparison file")]
+    Toml(#[source] toml::de::Error),
+    /// The values do not fit together; every problem found.
+    #[error("{} problem(s) in the comparison file", .0.len())]
+    Invalid(NonEmpty<Problem>),
+}
+
+/// A problem, and where in the text it is, when it is about one place.
+#[derive(Debug)]
+struct Problem {
+    span: Option<Range<usize>>,
+    kind: ComparisonProblem,
+}
+
+impl Problem {
+    const fn at(span: Range<usize>, kind: ComparisonProblem) -> Self {
+        Self {
+            span: Some(span),
+            kind,
+        }
+    }
+}
+
+/// What is wrong.
+#[derive(Debug, Error)]
+enum ComparisonProblem {
+    /// A variant's scenario cannot be loaded.
+    #[error("variant {variant}'s scenario")]
+    Scenario {
+        /// The variant.
+        variant: VariantName,
+        /// Why.
+        #[source]
+        source: Box<LoadError>,
+    },
+    /// Two variants of one scenario, whose runs could not be told apart.
+    #[error(
+        "variant {variant} has scenario {scenario}, as variant {other} has: a run is put in its \
+         variant by its scenario's name"
+    )]
+    SameScenario {
+        /// The variant.
+        variant: VariantName,
+        /// The earlier one.
+        other: VariantName,
+        /// Their scenario's name.
+        scenario: ScenarioName,
+    },
+    /// A variant whose runs do not fit the first variant's.
+    #[error("variant {variant}'s runs cannot be compared with variant {first}'s")]
+    Misfit {
+        /// The variant.
+        variant: VariantName,
+        /// The first variant.
+        first: VariantName,
+        /// Why.
+        #[source]
+        source: Misfit,
+    },
+    /// A variant no comparison names.
+    #[error("variant {0} is compared by no [[compare]]")]
+    Unused(VariantName),
+    /// No `[[compare]]` table.
+    #[error("the file has no [[compare]]: it compares nothing")]
+    NoCompares,
+    /// A variant the file does not declare.
+    #[error("variant {0} is not one of [variants]")]
+    NotAVariant(VariantName),
+    /// No baselines.
+    #[error("the list of baselines is empty")]
+    NoBaselines,
+    /// The variant among its own baselines.
+    #[error("variant {0} is compared with itself")]
+    BaselineIsVariant(VariantName),
+    /// A baseline named twice.
+    #[error("baseline {0} is named twice")]
+    BaselineTwice(VariantName),
+    /// An aggregation that does not apply to the metric's samples.
+    #[error("{metric}: {aggregation} does not apply to its samples, which are {}", match metric.nature() {
+        Nature::Trend => "numbers (avg, min, max, med, p(N), count)",
+        Nature::Rate => "yes or no (rate, count)",
+    })]
+    NotForSamples {
+        /// The metric.
+        metric: MetricKind,
+        /// The aggregation.
+        aggregation: Aggregation,
+    },
+    /// A selection that a variant's scenario cannot measure.
+    #[error("in variant {variant}'s scenario")]
+    Selection {
+        /// The variant.
+        variant: VariantName,
+        /// Why.
+        #[source]
+        source: AssertProblem,
+    },
+    /// A name an earlier comparison has.
+    #[error("comparison name {0} is taken by an earlier [[compare]]")]
+    NameTaken(CompareName),
+}
+
+impl ComparisonProblem {
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::Scenario { .. } => "variant-scenario-invalid",
+            Self::SameScenario { .. } => "variant-same-scenario",
+            Self::Misfit { .. } => "variant-misfit",
+            Self::Unused(_) => "variant-unused",
+            Self::NoCompares => "no-compares",
+            Self::NotAVariant(_) => "not-a-variant",
+            Self::NoBaselines => "no-baselines",
+            Self::BaselineIsVariant(_) => "baseline-is-variant",
+            Self::BaselineTwice(_) => "baseline-twice",
+            Self::NotForSamples { .. } => "aggregation-not-for-samples",
+            Self::Selection { source, .. } => source.kind(),
+            Self::NameTaken(_) => "compare-name-taken",
+        }
+    }
+}
+
+/// A comparison file's error with its file and text, displayed one problem per line.
+struct Located<'a> {
+    path: &'a Path,
+    text: &'a str,
+    error: &'a ComparisonsError,
+}
+
+impl fmt::Display for Located<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.error {
+            ComparisonsError::Toml(e) => self.line(f, e.span(), &e.message()),
+            ComparisonsError::Invalid(problems) => {
+                for (i, problem) in problems.iter().enumerate() {
+                    if i > 0 {
+                        writeln!(f)?;
+                    }
+                    self.line(f, problem.span.clone(), &ErrorChain(&problem.kind))?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Located<'_> {
+    fn line(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        span: Option<Range<usize>>,
+        message: &dyn fmt::Display,
+    ) -> fmt::Result {
+        let path = self.path.display();
+        match span {
+            Some(span) => {
+                let (line, column) = line_column(self.text, span.start);
+                write!(f, "{path}:{line}:{column}: {message}")
+            }
+            None => write!(f, "{path}: {message}"),
+        }
+    }
+}

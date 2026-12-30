@@ -23,13 +23,15 @@
 //! 5. [`link`]: the link budget, and a run's links at a time with what its events do to them.
 //! 6. [`records`]: what a run measured, as its directory's files say it.
 //! 7. [`verdict`]: a run's asserts judged by what it measured (ADR-127).
-//! 8. [`plot`]: what each assert's plot in the run's report draws (ADR-135).
-//! 9. [`check`]: what `skein-sim check` prints of a run.
+//! 8. [`comparison`]: comparison files, and runs of their variants compared (ADR-173).
+//! 9. [`plot`]: what each assert's plot in the run's report draws (ADR-135).
+//! 10. [`check`]: what `skein-sim check` prints of a run.
 //!
 //! Other crates' tests take the example scenarios from `examples` and build this crate's values with
 //! `testing` (feature `test-util`).
 
 pub mod check;
+pub mod comparison;
 #[cfg(any(test, feature = "test-util"))]
 pub mod examples;
 pub mod geo;

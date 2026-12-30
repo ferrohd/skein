@@ -3,12 +3,14 @@
 
 //! `skein-sim`, the simulator's command line (08 §2). `check` validates a scenario and prints the
 //! nodes of a run, and their links with `--links`; `run` runs it on simhost (ADR-093) and judges
-//! its asserts; `assess` judges an earlier run's asserts again; `clean` removes what a killed run
-//! left.
+//! its asserts; `assess` judges an earlier run's asserts again; `compare` compares runs of a
+//! comparison file's variants (ADR-173); `clean` removes what a killed run left.
 //!
-//! The exit status (ADR-127): 0 if every assert held (or there are none), 1 if one did not, 2 if
-//! the command failed.
+//! The exit status (ADR-127, ADR-173): 0 if every assert or comparison held (or there are none), 1
+//! if one did not (a comparison that is inconclusive or has no data included), 2 if the command
+//! failed.
 
+use std::collections::BTreeSet;
 use std::fmt::{self, Write as _};
 use std::future::Future;
 use std::io::{self, Write as _};
@@ -21,12 +23,16 @@ use clap::{Parser, Subcommand};
 use jiff::Timestamp;
 use skein_common::error::ErrorChain;
 use skein_sim::as_dyn_error;
+use skein_sim::output::comparison::{self, ComparedRun, ComparisonReport};
 use skein_sim::output::report;
-use skein_sim::output::{OutputError, RunDir, RunEnding};
+use skein_sim::output::{OutputError, RebuildError, RunDir, RunEnding, Unjudgeable, rebuilt};
 use skein_sim::provenance::{self, Fact, System};
 use skein_sim::testbed::session::{self, Paths, RunError};
 use skein_sim::testbed::{CleanFailed, MediumLeftover, ReadError, RemovalFailed, measured};
 use skein_sim_model::check::{self, CheckError, Listing};
+use skein_sim_model::comparison::{
+    Compare, CompareJudgement, Comparisons, ComparisonsLoadError, RunValues,
+};
 use skein_sim_model::scenario::{
     Assert, ImageConfig, ImageConfigError, LoadError, NodeCount, NodeCountError, Run, Scenario,
     SizeError,
@@ -92,6 +98,20 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         scenario: Option<PathBuf>,
     },
+    /// Compares runs of a comparison file's variants (ADR-173): each run is put in the variant of
+    /// its scenario, and each comparison judges the variant's runs against each baseline's, paired
+    /// by seed; the report goes into its own directory.
+    Compare {
+        /// The comparison file.
+        comparisons: PathBuf,
+        /// The runs' directories, each of a run that ended.
+        #[arg(required = true)]
+        runs: Vec<PathBuf>,
+        /// The report's directory, which must not hold anything; by default
+        /// /var/lib/skein-sim/comparisons/<name>/<UTC time>.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+    },
     /// Removes what an earlier run left on simhost: the node containers, the network namespaces and
     /// the wmediumd of a run that was killed.
     Clean,
@@ -119,6 +139,11 @@ fn main() -> ExitCode {
             out,
         } => run(&scenario, nodes, out),
         Command::Assess { run, out, scenario } => assess(run, out, scenario.as_deref()),
+        Command::Compare {
+            comparisons,
+            runs,
+            out,
+        } => compare(&comparisons, runs, out),
         Command::Clean => clean().map(Done::held),
     };
     match result {
@@ -131,6 +156,11 @@ fn main() -> ExitCode {
         },
         Err(Failure::Load(error)) => {
             // Its display already has every problem at its position; its causes would repeat them.
+            eprintln!("{error}");
+            ExitCode::from(FAILED)
+        }
+        Err(Failure::Comparisons(error)) => {
+            // As a scenario's: every problem at its position, a variant's scenario's at theirs.
             eprintln!("{error}");
             ExitCode::from(FAILED)
         }
@@ -163,12 +193,13 @@ impl Done {
     }
 }
 
-/// How a command's asserts fared.
+/// How a command's asserts or comparisons fared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verdicts {
-    /// Every assert held, or there were none.
+    /// Every assert or comparison held, or there were none.
     Held,
-    /// An assert did not hold: it failed, or had no samples.
+    /// An assert did not hold: it failed, or had no samples; or a comparison did not: it failed,
+    /// was inconclusive, or had no data.
     Broken,
 }
 
@@ -197,6 +228,8 @@ fn print(report: &str) -> io::Result<()> {
 enum Failure {
     /// The scenario file: its display has every problem at its place.
     Load(LoadError),
+    /// The comparison file: its display has every problem at its place.
+    Comparisons(ComparisonsLoadError),
     /// A run or a clean on simhost: printed with its causes, then each removal step that also
     /// failed, one per line.
     Run(RunError),
@@ -207,6 +240,12 @@ enum Failure {
 impl From<LoadError> for Failure {
     fn from(error: LoadError) -> Self {
         Self::Load(error)
+    }
+}
+
+impl From<ComparisonsLoadError> for Failure {
+    fn from(error: ComparisonsLoadError) -> Self {
+        Self::Comparisons(error)
     }
 }
 
@@ -229,6 +268,8 @@ macro_rules! other_failures {
 }
 
 other_failures!(
+    RebuildError,
+    Unjudgeable,
     SizeError,
     ImageConfigError,
     CheckError,
@@ -341,15 +382,7 @@ fn assess(dir: PathBuf, out: Option<PathBuf>, other: Option<&Path>) -> Result<Do
     let dir = RunDir::open(dir)?;
     let recorded = dir.recorded()?;
     let run = rebuilt(&Scenario::load(&dir.scenario())?, recorded.nodes)?;
-    let ending = match recorded.ending {
-        Some(Ok(ending)) => ending,
-        Some(Err(kind)) => {
-            return Err(anyhow!("the run failed ({kind}): its measurements judge nothing").into());
-        }
-        None => {
-            return Err(anyhow!("the run has not ended: it still runs, or it was killed").into());
-        }
-    };
+    let ending = recorded.judgeable()?;
     let edited = match other {
         Some(path) => {
             let edited = rebuilt(&Scenario::load(path)?, recorded.nodes)?;
@@ -371,21 +404,112 @@ fn assess(dir: PathBuf, out: Option<PathBuf>, other: Option<&Path>) -> Result<Do
     Ok(Done { report, verdicts })
 }
 
-/// The run of `scenario` with `nodes` nodes, as a run's `run.toml` records its size.
-fn rebuilt(scenario: &Scenario, nodes: u8) -> Result<Run, Failure> {
-    if scenario.is_scalable() {
-        return Ok(scenario.run_of(NodeCount::try_from(i64::from(nodes))?)?);
+/// `compare`: the runs in `dirs`, each put in the variant of its scenario, compared as the
+/// comparison file at `path` says, into `out`, by default a directory of its own.
+fn compare(path: &Path, dirs: Vec<PathBuf>, out: Option<PathBuf>) -> Result<Done, Failure> {
+    let comparisons = Comparisons::load(path)?;
+    let mut runs = Vec::new();
+    let mut seen = BTreeSet::new();
+    for dir in dirs {
+        let run = compared(&comparisons, dir)?;
+        if !seen.insert((run.variant.clone(), run.seed)) {
+            return Err(anyhow!(
+                "{} is a second run of variant {} with seed {}: a seed pairs one run of each variant",
+                run.dir.display(),
+                run.variant,
+                run.seed
+            )
+            .into());
+        }
+        runs.push(run);
     }
-    let run = scenario.default_run();
-    if run.nodes().len() == usize::from(nodes) {
-        Ok(run)
+    let judgements: Vec<CompareJudgement<'_>> = comparisons
+        .compares()
+        .iter()
+        .enumerate()
+        .map(|(index, compare)| {
+            let mut values = RunValues::new();
+            for run in &runs {
+                let value = run.values.get(index).copied().flatten();
+                values
+                    .entry(run.variant.clone())
+                    .or_default()
+                    .insert(run.seed, value);
+            }
+            compare.judge(&values)
+        })
+        .collect();
+    let out = out.unwrap_or_else(|| comparison::default_path(comparisons.name(), Timestamp::now()));
+    let report = ComparisonReport {
+        comparisons: &comparisons,
+        runs: &runs,
+        judgements: &judgements,
+    };
+    let written = comparison::write(&out, &report)?;
+    let mut text = format!("{}: {} runs compared\n", comparisons.name(), runs.len());
+    comparison::write_summary(&mut text, &report)?;
+    writeln!(text, "verdicts in {}", written.compares.display())?;
+    writeln!(text, "report in {}", written.markdown.display())?;
+    let verdicts = if judgements.iter().all(CompareJudgement::held) {
+        Verdicts::Held
     } else {
-        Err(anyhow!(
-            "the run had {nodes} nodes, and its scenario has {}: not the run's scenario",
-            run.nodes().len()
+        Verdicts::Broken
+    };
+    Ok(Done {
+        report: text,
+        verdicts,
+    })
+}
+
+/// The run in `dir`, put in the variant of its scenario: one that ended, whose nodes and flows are
+/// its variant's, with each comparison's value of it and how its own asserts fared.
+fn compared(comparisons: &Comparisons, dir: PathBuf) -> Result<ComparedRun, Failure> {
+    let dir = RunDir::open(dir)?;
+    let recorded = dir.recorded()?;
+    let run = rebuilt(&Scenario::load(&dir.scenario())?, recorded.nodes)?;
+    let ending = recorded.judgeable()?;
+    let in_dir = || format!("the run in {}", dir.path().display());
+    let (variant, of) = comparisons.variant_of(run.name()).ok_or_else(|| {
+        anyhow!(
+            "{}: its scenario {} is no variant's in {}",
+            in_dir(),
+            run.name(),
+            comparisons.name()
         )
-        .into())
-    }
+    })?;
+    let expected = rebuilt(of.scenario(), recorded.nodes)?;
+    verdict::fits(&run, &expected).map_err(|misfit: Misfit| {
+        anyhow::Error::new(misfit).context(format!(
+            "{} cannot be compared as a run of variant {variant}",
+            in_dir()
+        ))
+    })?;
+    let metrics = comparisons
+        .compares()
+        .iter()
+        .map(Compare::metric)
+        .chain(run.asserts().iter().map(Assert::metric));
+    let measured = measured::read_for(&dir, &run, metrics, ending.end(run.duration()))?;
+    let values = comparisons
+        .compares()
+        .iter()
+        .map(|compare| {
+            verdict::sampled(compare.metric(), compare.window(), &run, &measured)
+                .map(|(_, samples)| samples.aggregate(compare.aggregation()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let judgements = verdict::judge(&run, run.asserts(), &measured)?;
+    let held = judgements.iter().filter(|j| j.passed()).count();
+    Ok(ComparedRun {
+        dir: dir.path().to_owned(),
+        variant: variant.clone(),
+        seed: run.seed(),
+        nodes: run.nodes().len(),
+        ending,
+        recorded,
+        values,
+        asserts: (held, judgements.len()),
+    })
 }
 
 /// Judges `asserts` by what `run`, whose directory is `dir`, measured until its `ending`, writes

@@ -23,13 +23,13 @@ use thiserror::Error;
 
 /// `NAME_MAX` (`include/uapi/linux/limits.h`): the longest scenario name, one path component of the
 /// report directory (08 §2.6); a flow's and an assert's file names are as long at most.
-pub(super) const NAME_MAX_BYTES: usize = 255;
+pub(crate) const NAME_MAX_BYTES: usize = 255;
 
 /// Whether `name` is lowercase letters and digits in words joined by single hyphens: a name that
 /// is safe in a path and reads the same everywhere. The rule of the scenario's names, its flows'
 /// and its asserts'.
 #[must_use]
-pub(super) fn is_word_list(name: &str) -> bool {
+pub(crate) fn is_word_list(name: &str) -> bool {
     name.split('-').all(|w| {
         !w.is_empty()
             && w.bytes()
@@ -399,18 +399,18 @@ impl FlowName {
 
 /// The name of a flow or an assert without one: `kind`, its traffic kind or its metric, with
 /// hyphens for underscores, a hyphen and `position`.
-pub(super) fn default_name(kind: &'static str, position: usize) -> String {
+pub(crate) fn default_name(kind: &'static str, position: usize) -> String {
     format!("{}-{position}", kind.replace('_', "-"))
 }
 
 /// The names of a scenario's flows, or of its asserts, as their checks go through them: each one's
 /// given or its default, and no two the same.
 #[derive(Debug)]
-pub(super) struct Names<T>(BTreeSet<T>);
+pub(crate) struct Names<T>(BTreeSet<T>);
 
 impl<T: Clone + Ord> Names<T> {
     /// None yet.
-    pub(super) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self(BTreeSet::new())
     }
 
@@ -418,7 +418,7 @@ impl<T: Clone + Ord> Names<T> {
     ///
     /// # Errors
     /// The name, when an earlier one has it.
-    pub(super) fn name(&mut self, given: Option<T>, default: impl FnOnce() -> T) -> Result<T, T> {
+    pub(crate) fn name(&mut self, given: Option<T>, default: impl FnOnce() -> T) -> Result<T, T> {
         let name = given.unwrap_or_else(default);
         if self.0.insert(name.clone()) {
             Ok(name)

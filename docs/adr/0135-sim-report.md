@@ -1,4 +1,4 @@
-# ADR-135 The run's report: Markdown with each assert's plot over the run's time, and what the run ran on
+# ADR-135 The run's report: Markdown with each assert's plot over the run's time, and what the run ran on **[Amended by ADR-173: item 3, a plot per comparison across runs]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-25

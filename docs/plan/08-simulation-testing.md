@@ -128,7 +128,8 @@ run, or `skein-sim clean`, removes its containers and namespaces and stops its w
 over D-Bus (ADR-097).
 
 Consequences of the shared simhost kernel:
-- `fast_repair` is global to all simulated nodes; with/without comparisons (T3, T12) run the scenario once per setting.
+- `fast_repair` is global to all simulated nodes; with/without comparisons (T3, T12) run the scenario once per setting,
+  and `skein-sim compare` compares the runs (§2.6, ADR-173).
 - All containers share one clock: T20 in sim only checks chrony peering/source selection; offsets are measured on the bench.
 
 ### 2.2 Bands, models and fidelity
@@ -567,6 +568,36 @@ How the parts fit (ADR-091, ADR-092):
     - airtime categories, from `airtime.csv`, each band-second of `channel.csv`, 0 without frames of the category:
       `frames` and `airtime_pct` of one `category` (required), from one `node` or any (T25's `fragment`, T7's
       `gossip-flood` among them, T11).
+- **Comparisons across runs** (ADR-173) are written in a comparison file beside the scenarios, and judged by runs that
+  ended (§2.6):
+
+  ```toml
+  name = "band-gain"                 # lowercase words joined by hyphens: names the report's directory
+  [variants]                         # each by the scenario its runs ran: a run's variant is its scenario's name
+  dual = { scenario = "band-gain-dual.toml" }        # absolute, or within the file's directory
+  mesh24 = { scenario = "band-gain-mesh24.toml" }
+
+  [[compare]]                        # an [[assert]] table's selection (metric, flow, …, start_s, duration_s)
+  name = "dual-band-gain"            # optional: <metric>-<n> otherwise
+  metric = "throughput_mbps"
+  flow = "bulk"
+  start_s = 100
+  aggregation = "med"                # what of each run's samples is its value, as a threshold's
+  variant = "dual"
+  baselines = ["mesh24"]             # each judged on its own: the variant must beat every one
+  thresholds = ["ratio >= 1.5"]      # ratio or difference, < <= > >=; none: reported only (T3's gain)
+  ```
+
+  - **The variants:** no two have one scenario, and every variant's runs have the first's nodes, and its flows with
+    their names and kinds in order; each is compared. `fast_repair` and linkd variants get a key matched against a
+    run's provenance once they exist (S5, S4).
+  - **The statistics:** a run's value is the aggregation of its samples in the window, never pooled across runs; a
+    run of the variant and one of a baseline with one seed are a pair (`sim-rng-v1` draws the same for both). The
+    ratio is the geometric mean of the pairs' ratios, the difference the mean of theirs, each with Student's t
+    interval, whose ends are one-sided 95 % bounds; where a pair's value is infinite, or zero for a ratio, the
+    interval is the pairs' own range, and an undefined pair (∞/∞, 0/0) leaves the verdict inconclusive.
+  - **Verdicts:** a threshold holds if the whole interval keeps it, fails if none of it does, and is inconclusive
+    otherwise; fewer than 3 pairs, or a run without samples, give no data.
 - **Defaults:** a route starts at `offset_s = 0` unless given, and an EUD sends IGMP unless `igmp = false`. The mesh
   passphrase is never in a scenario: the testbed makes one per run (S2.02). t = 0 is the start of the run.
 - **Arriving later:** anything not described here is refused as unknown until its task adds it:
@@ -693,7 +724,21 @@ On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`,
   - each threshold but `count`'s as a dashed line at its bound; on a time axis every event, bold those the assert
     follows.
 
-`skein-sim` exits 0 if every assert held (or there are none), 1 if one did not, 2 if the command failed.
+- **A comparison's report** (ADR-173): `skein-sim compare <file> <run-dir>… [--out DIR]` puts each run in its variant
+  and refuses one that failed or has not ended, one of no variant, one whose nodes or flows are not its variant's, and
+  a second run of a variant with one seed. Into `DIR`, by default
+  `/var/lib/skein-sim/comparisons/<name>/<UTC time to the millisecond>/`, which must not hold anything:
+  - `compare.csv`: each threshold of each comparison against each baseline, then each statistic no threshold bounds:
+    `compare,metric,aggregation,variant,baseline,statistic,pairs,estimate,low,high,method,threshold,verdict,reason`,
+    `method` `t` or `every-pair`, `verdict` `pass`, `fail`, `inconclusive`, `no-data` or `reported`;
+  - `report.md`: how many comparisons held, the variants, each run with how many of its own asserts held (shown,
+    not judged), what the runs ran on (a fact that differs between them marked), each row's verdict, then each
+    comparison with its reasons, its pairs by seed and the runs without a partner, and its plot,
+    `plots/<compare>.svg`: each run's value by variant with each seed's runs joined, and each pair's statistic with
+    the estimate, its interval and the thresholds' bounds.
+
+`skein-sim` exits 0 if every assert or comparison held (or there are none), 1 if one did not (a comparison that is
+inconclusive or has no data included), 2 if the command failed.
 
 ## 3. Test catalog
 
@@ -800,6 +845,13 @@ heard and never re-flooded was dropped. It keeps, with each run's directory and 
   window predicts against the one observed.
 
 It becomes a check with the fix #421 (S3.06b) decides.
+
+`sim-band-gain` (#385, ADR-173): a small T2 made with `skein-sim compare`. Four nodes 50 m apart in line without
+shadowing, each link but a neighbour's cut on both bands from t = 0, a TCP bulk flow from node 1's EUD to node 4's
+across three hops; dual band (`ground`) against `mesh24` alone (`uas`), each with seeds 1–3, the variants taking turns.
+It keeps each run's directory and journal, and the comparison's report of the median throughput's ratio against 1.5,
+whose verdict it records: the emulated throughput can be bound by simhost's CPU rather than the medium, and T2's report
+is S9.03's.
 
 ## 5. x86 RF bench (WPR)
 

@@ -46,8 +46,8 @@ use crate::records::{
     Session, StreamSecond,
 };
 use crate::scenario::{
-    AirtimeMeasure, Assert, BulkLoad, DatagramMeasure, EventKind, Flow, FlowName, Metric, Pairs,
-    Run, SessionMeasure, Traffic,
+    AirtimeMeasure, BulkLoad, DatagramMeasure, EventKind, Flow, FlowName, FlowWindow, Metric,
+    Pairs, Run, SessionMeasure, Traffic,
 };
 
 /// Bits in a megabit.
@@ -78,29 +78,31 @@ impl Window {
     }
 }
 
-/// `assert`'s window in `run`, which ends when the measurements do.
-pub(super) fn window(assert: &Assert, run: &Run, measured: &Measurements) -> Window {
+/// An assert's or a comparison's window, `of`, in `run`, which ends when the measurements do.
+pub(super) fn window(of: FlowWindow, run: &Run, measured: &Measurements) -> Window {
     Window {
-        start: assert.window().start(),
-        end: assert.window().end(run.duration()).min(measured.end),
+        start: of.start(),
+        end: of.end(run.duration()).min(measured.end),
     }
 }
 
-/// `assert`'s samples, from what `run` measured.
+/// The samples of `metric` in the window `of`, an assert's or a comparison's, from what `run`
+/// measured.
 ///
 /// # Errors
-/// [`VerdictError`] if `measured` lacks the records of the assert's flow, or holds other ones.
+/// [`VerdictError`] if `measured` lacks the records of the metric's flow, or holds other ones.
 #[expect(
     clippy::too_many_lines,
     reason = "an arm per metric, each with its records"
 )]
 pub(super) fn samples(
-    assert: &Assert,
+    metric: &Metric,
+    of: FlowWindow,
     run: &Run,
     measured: &Measurements,
 ) -> Result<Samples, VerdictError> {
-    let window = window(assert, run, measured);
-    match assert.metric() {
+    let window = window(of, run, measured);
+    match metric {
         Metric::Datagrams { measure, of } => {
             let rows = datagrams(measured, &of.flow)?;
             Ok(match measure {

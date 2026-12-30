@@ -31,7 +31,10 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use skein_sim_model::scenario::{AssertName, RouteFile, Run, Scenario, ScenarioName};
+use skein_sim_model::comparison::CompareName;
+use skein_sim_model::scenario::{
+    AssertName, NodeCount, NodeCountError, RouteFile, Run, Scenario, ScenarioName, SizeError,
+};
 use thiserror::Error;
 
 use crate::fs::{
@@ -404,6 +407,70 @@ impl RunDir {
     }
 }
 
+impl Recorded {
+    /// How the run ended, if it ended as a run its measurements can judge: its duration elapsed,
+    /// or it was stopped.
+    ///
+    /// # Errors
+    /// [`Unjudgeable`] if the run failed, or has not ended: it still runs, or it was killed.
+    pub fn judgeable(&self) -> Result<RunEnding, Unjudgeable> {
+        match &self.ending {
+            Some(Ok(ending)) => Ok(*ending),
+            Some(Err(kind)) => Err(Unjudgeable::Failed(kind.clone())),
+            None => Err(Unjudgeable::NotEnded),
+        }
+    }
+}
+
+/// Why a run's measurements judge nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum Unjudgeable {
+    /// It failed, with the failure's kind.
+    #[error("the run failed ({0}): its measurements judge nothing")]
+    Failed(String),
+    /// It has not ended.
+    #[error("the run has not ended: it still runs, or it was killed")]
+    NotEnded,
+}
+
+/// The run of `scenario` with `nodes` nodes, as a run's `run.toml` records its size.
+///
+/// # Errors
+/// [`RebuildError`] if `nodes` is no size of the scenario's runs.
+pub fn rebuilt(scenario: &Scenario, nodes: u8) -> Result<Run, RebuildError> {
+    if scenario.is_scalable() {
+        return Ok(scenario.run_of(NodeCount::try_from(i64::from(nodes))?)?);
+    }
+    let run = scenario.default_run();
+    if run.nodes().len() == usize::from(nodes) {
+        Ok(run)
+    } else {
+        Err(RebuildError::NotItsScenario {
+            nodes,
+            scenario: run.nodes().len(),
+        })
+    }
+}
+
+/// Why a scenario has no run of a recorded size.
+#[derive(Debug, Error)]
+pub enum RebuildError {
+    /// The size is no node count.
+    #[error(transparent)]
+    Count(#[from] NodeCountError),
+    /// The scenario has no run of it.
+    #[error(transparent)]
+    Size(#[from] SizeError),
+    /// The scenario's one size is another.
+    #[error("the run had {nodes} nodes, and its scenario has {scenario}: not the run's scenario")]
+    NotItsScenario {
+        /// The run's.
+        nodes: u8,
+        /// The scenario's.
+        scenario: usize,
+    },
+}
+
 /// The directory's own name that `file` is at, or under.
 fn own_name(file: &RouteFile) -> Option<&'static str> {
     OWN_NAMES
@@ -465,6 +532,15 @@ pub enum OutputError {
         #[source]
         source: report::DrawError,
     },
+    /// A comparison's plot cannot be drawn.
+    #[error("cannot draw the plot of comparison {compare}")]
+    ComparePlot {
+        /// The comparison.
+        compare: CompareName,
+        /// Why.
+        #[source]
+        source: report::DrawError,
+    },
     /// A file's rows' record names no columns: a bug.
     #[error(transparent)]
     Columns(#[from] NotAStruct),
@@ -495,13 +571,14 @@ impl OutputError {
             Self::RouteAtOwnName { .. } => "output-route-at-own-name",
             Self::Io { .. } => "output-failed",
             Self::Record { .. } | Self::Ending(_) | Self::Provenance(_) => "output-record-invalid",
-            Self::Plot { .. } => "output-plot-failed",
+            Self::Plot { .. } | Self::ComparePlot { .. } => "output-plot-failed",
             Self::Columns(_) => "output-columns",
         }
     }
 }
 
 pub(crate) mod columns;
+pub mod comparison;
 pub mod report;
 
 #[cfg(test)]

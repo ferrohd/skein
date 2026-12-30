@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The asserts' check (ADR-127): each `[[assert]]` table read against the scenario's flows, its
-//! `[[nodes]]` and its duration, its name given or by default and unique.
+//! `[[nodes]]` and its duration, its name given or by default and unique. A `[[compare]]` table's
+//! selection is checked the same way, against each of its variants' scenarios (ADR-173).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -10,6 +11,7 @@ use std::time::Duration;
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
+use skein_common::regulatory::Band;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
@@ -17,11 +19,32 @@ use super::{
     Aggregation, AirtimeMeasure, Assert, AssertName, DatagramMeasure, Interfaces, Metric,
     MetricKind, Nature, OfCategory, Pairs, Routes, SessionMeasure, SwitchCause,
 };
+use crate::records::AirtimeCategory;
+use crate::scenario::Scenario;
 use crate::scenario::events::EventKind;
 use crate::scenario::raw::asserts::RawAssert;
 use crate::scenario::traffic::check::{StartsAfterTheEnd, window};
-use crate::scenario::traffic::{Flow, Measure};
+use crate::scenario::traffic::{Flow, FlowWindow, Measure};
 use crate::scenario::values::{FlowName, Names};
+use crate::units::{PositiveSeconds, Seconds};
+
+/// What an `[[assert]]` or a `[[compare]]` table selects of its metric's samples: the metric, what
+/// of it (a flow, its senders or receivers, a node's routes or those to an originator, an event
+/// kind, a band, a category), and when (a window, as a flow's).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Selection {
+    pub(crate) metric: MetricKind,
+    pub(crate) flow: Option<FlowName>,
+    pub(crate) sender: Option<NodeId>,
+    pub(crate) receiver: Option<NodeId>,
+    pub(crate) node: Option<NodeId>,
+    pub(crate) originator: Option<NodeId>,
+    pub(crate) event: Option<EventKind>,
+    pub(crate) band: Option<Band>,
+    pub(crate) category: Option<AirtimeCategory>,
+    pub(crate) start_s: Option<Seconds>,
+    pub(crate) duration_s: Option<PositiveSeconds>,
+}
 
 /// Why an assert cannot be judged as the scenario has it.
 #[derive(Debug, Clone, PartialEq, Error)]
@@ -175,44 +198,32 @@ pub(crate) fn check_asserts<I: Clone>(
     nodes: &BTreeSet<NodeId>,
     end: Duration,
 ) -> Result<Vec<Assert>, NonEmpty<(I, AssertProblem)>> {
-    let flows: BTreeMap<&FlowName, Option<Measure>> = flows
-        .iter()
-        .map(|flow| (flow.name(), flow.traffic().measure()))
-        .collect();
+    let flows = measures(flows);
     let mut names = Names::new();
     let mut asserts = Vec::new();
     let mut problems = Vec::new();
     for (position, (index, raw)) in (1..).zip(raw) {
+        let (given, selection, thresholds) = raw.split();
         let mut found = Vec::new();
-        let default = || AssertName::default_for(raw.metric, position);
+        let default = || AssertName::default_for(selection.metric, position);
         let name = names
-            .name(raw.name.clone(), default)
+            .name(given, default)
             .inspect_err(|name| found.push(AssertProblem::NameTaken(name.clone())))
             .ok();
-        let window = window(raw.start_s, raw.duration_s, end)
-            .inspect_err(|&late| found.push(AssertProblem::StartsAfterTheEnd(late)))
-            .ok();
-        for node in [raw.sender, raw.receiver, raw.node, raw.originator]
-            .into_iter()
-            .flatten()
-        {
-            if !nodes.contains(&node) {
-                found.push(AssertProblem::NotANode(node));
-            }
-        }
-        let nature = raw.metric.spec().nature;
-        for &threshold in &raw.thresholds {
+        let window = when(&selection, nodes, end, &mut found);
+        let nature = selection.metric.nature();
+        for &threshold in &thresholds {
             if !nature.takes(threshold.aggregation()) {
                 found.push(AssertProblem::NotForSamples {
-                    metric: raw.metric,
+                    metric: selection.metric,
                     aggregation: threshold.aggregation(),
                 });
             }
         }
-        let metric = metric(&raw, &flows, &mut found);
-        let thresholds = NonEmpty::try_from_vec(raw.thresholds);
+        let metric = metric(&selection, &flows, &mut found);
+        let thresholds = NonEmpty::try_from_vec(thresholds);
         if thresholds.is_err() {
-            found.push(AssertProblem::NoThresholds(raw.metric));
+            found.push(AssertProblem::NoThresholds(selection.metric));
         }
         match (name, window, metric, thresholds, found.is_empty()) {
             (Some(name), Some(window), Some(metric), Ok(thresholds), true) => {
@@ -227,6 +238,65 @@ pub(crate) fn check_asserts<I: Clone>(
         }
     }
     NonEmpty::try_from_vec(problems).map_or(Ok(asserts), Err)
+}
+
+impl Scenario {
+    /// What `selection` measures in this scenario's runs, and when: checked against its flows, its
+    /// `[[nodes]]` and its duration as an assert's is (a `[[compare]]` table's, ADR-173).
+    ///
+    /// # Errors
+    /// Every problem, in the order an assert's check finds them.
+    pub(crate) fn select(
+        &self,
+        selection: &Selection,
+    ) -> Result<(Metric, FlowWindow), NonEmpty<AssertProblem>> {
+        let mut found = Vec::new();
+        let nodes = self.nodes.keys().copied().collect();
+        let window = when(selection, &nodes, self.duration, &mut found);
+        let metric = metric(selection, &measures(&self.traffic), &mut found);
+        match (metric, window, NonEmpty::try_from_vec(found)) {
+            (Some(metric), Some(window), Err(_none)) => Ok((metric, window)),
+            (_, _, Ok(problems)) => Err(problems),
+            (None, _, Err(_none)) | (_, None, Err(_none)) => {
+                unreachable!("`metric` and `when` leave a part out only with its problem")
+            }
+        }
+    }
+}
+
+/// What the file of each of `flows` holds, by its name.
+fn measures(flows: &[Flow]) -> BTreeMap<&FlowName, Option<Measure>> {
+    flows
+        .iter()
+        .map(|flow| (flow.name(), flow.traffic().measure()))
+        .collect()
+}
+
+/// `selection`'s window, checked against the run's end, `end`, and the nodes it names against the
+/// `[[nodes]]`, `nodes`; problems go into `found`.
+fn when(
+    selection: &Selection,
+    nodes: &BTreeSet<NodeId>,
+    end: Duration,
+    found: &mut Vec<AssertProblem>,
+) -> Option<FlowWindow> {
+    let window = window(selection.start_s, selection.duration_s, end)
+        .inspect_err(|&late| found.push(AssertProblem::StartsAfterTheEnd(late)))
+        .ok();
+    for node in [
+        selection.sender,
+        selection.receiver,
+        selection.node,
+        selection.originator,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !nodes.contains(&node) {
+            found.push(AssertProblem::NotANode(node));
+        }
+    }
+    window
 }
 
 /// What an assert of a metric takes, as its check reads it: what the metric's samples are, what it
@@ -273,6 +343,13 @@ impl MetricKind {
             subject,
             measures,
         }
+    }
+}
+
+impl MetricKind {
+    /// What its samples are, so which aggregations apply to them.
+    pub(crate) const fn nature(self) -> Nature {
+        self.spec().nature
     }
 }
 
@@ -365,7 +442,7 @@ enum OfFlow {
     reason = "an arm per metric, each building what the metric selects"
 )]
 fn metric(
-    raw: &RawAssert,
+    raw: &Selection,
     flows: &BTreeMap<&FlowName, Option<Measure>>,
     found: &mut Vec<AssertProblem>,
 ) -> Option<Metric> {
@@ -475,7 +552,7 @@ fn metric(
 }
 
 /// The interfaces `raw` selects.
-const fn interfaces(raw: &RawAssert) -> Interfaces {
+const fn interfaces(raw: &Selection) -> Interfaces {
     Interfaces {
         node: raw.node,
         band: raw.band,
@@ -484,7 +561,7 @@ const fn interfaces(raw: &RawAssert) -> Interfaces {
 
 /// The category's frames `raw` selects; its category is required, a problem into `found` if
 /// missing.
-fn of_category(raw: &RawAssert, found: &mut Vec<AssertProblem>) -> Option<OfCategory> {
+fn of_category(raw: &Selection, found: &mut Vec<AssertProblem>) -> Option<OfCategory> {
     let Some(category) = raw.category else {
         found.push(AssertProblem::Needs {
             metric: raw.metric,

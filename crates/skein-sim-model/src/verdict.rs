@@ -13,7 +13,7 @@ use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
 use crate::records::{Measurements, PlayedEvent};
-use crate::scenario::{Assert, EventKind, FlowName, Run, Threshold};
+use crate::scenario::{Assert, EventKind, FlowName, FlowWindow, Metric, Run, Threshold};
 
 mod radio;
 mod routes;
@@ -149,19 +149,36 @@ pub fn judge<'a>(
     asserts
         .iter()
         .map(|assert| {
-            let samples = samples::samples(assert, run, measured)?;
+            let (window, samples) = sampled(assert.metric(), assert.window(), run, measured)?;
             let verdicts = assert
                 .thresholds()
                 .clone()
                 .mapped(|threshold| (threshold, Verdict::of(threshold, &samples)));
             Ok(Judgement {
                 assert,
-                window: samples::window(assert, run, measured),
+                window,
                 samples,
                 verdicts,
             })
         })
         .collect()
+}
+
+/// The samples of `metric` in the window `of` of `run`, by what it measured, `measured`, with that
+/// window as the measurements end it: an assert's (ADR-127), or a comparison's in one of its runs
+/// (ADR-173).
+///
+/// # Errors
+/// [`VerdictError`] if `measured` lacks the records of the metric's flow, or holds another kind of
+/// records for it.
+pub fn sampled(
+    metric: &Metric,
+    of: FlowWindow,
+    run: &Run,
+    measured: &Measurements,
+) -> Result<(Window, Samples), VerdictError> {
+    let samples = samples::samples(metric, of, run, measured)?;
+    Ok((samples::window(of, run, measured), samples))
 }
 
 /// Whether the asserts of `other`, a run of another scenario, can judge `run`: it has the same

@@ -28,8 +28,8 @@ use super::columns::columns;
 use super::{OutputError, Recorded, RunEnding};
 use crate::fs::{FileMode, create_new_with, refuse_non_empty};
 
-mod markdown;
-mod svg;
+pub(super) mod markdown;
+pub(super) mod svg;
 
 pub use svg::DrawError;
 
