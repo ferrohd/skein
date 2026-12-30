@@ -45,11 +45,11 @@ mod settings;
 mod traffic;
 mod values;
 
-pub(crate) use asserts::check::AssertProblem;
+pub(crate) use asserts::check::{AssertProblem, Selection};
 pub use asserts::{
-    Aggregation, AirtimeMeasure, Assert, AssertName, AssertNameError, Comparison, DatagramMeasure,
-    Interfaces, Metric, MetricKind, Nature, OfCategory, Pairs, Percentile, Routes, SessionMeasure,
-    SwitchCause, Threshold, ThresholdError,
+    Aggregation, AggregationError, AirtimeMeasure, Assert, AssertName, AssertNameError, Comparison,
+    DatagramMeasure, Interfaces, Metric, MetricKind, Nature, OfCategory, Pairs, Percentile, Routes,
+    SessionMeasure, SwitchCause, Threshold, ThresholdError,
 };
 pub(crate) use events::check::EventProblem;
 pub use events::{
@@ -58,6 +58,7 @@ pub use events::{
 };
 pub use model::{Eud, EudLink, Igmp};
 pub(crate) use model::{GroupCount, Mobility, Placement, Trajectory};
+pub(crate) use report::line_column;
 pub use report::{InvalidScenario, LoadError};
 pub use run::{CountError, ImageConfig, ImageConfigError, Run, RunNode, SizeError};
 use settings::NodeSettings;
@@ -74,6 +75,7 @@ pub use values::{
     RouteFile, RouteFileError, ScenarioName, ScenarioNameError, Talkgroup, TalkgroupError,
     TrafficKind,
 };
+pub(crate) use values::{NAME_MAX_BYTES, Names, default_name, is_word_list};
 
 /// A valid scenario: what to simulate, for how long, at which size by default.
 #[derive(Debug, Clone)]
@@ -273,9 +275,8 @@ impl ProblemKind {
 
 impl Scenario {
     /// The scenario's name.
-    #[cfg(test)]
     #[must_use]
-    pub(crate) const fn name(&self) -> &ScenarioName {
+    pub const fn name(&self) -> &ScenarioName {
         &self.name
     }
 

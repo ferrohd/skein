@@ -83,7 +83,7 @@ fn write_provenance(out: &mut String, report: &Report<'_>) -> fmt::Result {
 }
 
 /// A fact's row label.
-const fn label(name: FactName) -> &'static str {
+pub(in crate::output) const fn label(name: FactName) -> &'static str {
     match name {
         FactName::Revision => "Flake revision",
         FactName::Nixos => "NixOS",
@@ -194,7 +194,7 @@ fn write_assert(out: &mut String, judgement: &Judgement<'_>, plot: Option<&str>)
 }
 
 /// `text` as inline code.
-fn code(text: &str) -> String {
+pub(in crate::output) fn code(text: &str) -> String {
     if text.contains('`') {
         format!("`` {text} ``")
     } else {
@@ -203,13 +203,13 @@ fn code(text: &str) -> String {
 }
 
 /// `text` as inline code in a table cell.
-fn code_cell(text: &str) -> String {
+pub(in crate::output) fn code_cell(text: &str) -> String {
     cell(&code(text))
 }
 
 /// `text` within a table cell: its pipes escaped, which GitHub reads even in code, and its line
 /// breaks spaces.
-fn cell(text: &str) -> String {
+pub(in crate::output) fn cell(text: &str) -> String {
     text.replace('|', "\\|").replace(['\n', '\r'], " ")
 }
 

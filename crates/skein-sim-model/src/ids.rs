@@ -10,7 +10,7 @@ use serde::Deserialize;
 use skein_common::identity::NodeId;
 
 /// The scenario's seed: every random choice of a run derives from it, so a run repeats.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(transparent)]
 pub struct Seed(u64);
 

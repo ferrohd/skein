@@ -31,7 +31,7 @@ pub enum LoadError {
 }
 
 impl LoadError {
-    pub(super) fn invalid(path: &Path, text: String, error: ScenarioError) -> Self {
+    pub(crate) fn invalid(path: &Path, text: String, error: ScenarioError) -> Self {
         Self::Invalid(Box::new(InvalidScenario {
             path: path.to_owned(),
             text,
@@ -111,7 +111,7 @@ impl Located<'_> {
 }
 
 /// The 1-based line and column (in characters) of byte `offset` of `text`.
-pub(super) fn line_column(text: &str, offset: usize) -> (usize, usize) {
+pub(crate) fn line_column(text: &str, offset: usize) -> (usize, usize) {
     let before = text.get(..offset).unwrap_or(text);
     let line = before.matches('\n').count().saturating_add(1);
     let column = before

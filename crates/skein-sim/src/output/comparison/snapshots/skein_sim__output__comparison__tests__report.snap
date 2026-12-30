@@ -1,0 +1,107 @@
+---
+source: crates/skein-sim/src/output/comparison/tests.rs
+expression: "markdown::markdown(&report, &plots).expect(\"rendered\")"
+---
+# repair: 2 of 3 comparisons held
+
+## Variants
+
+| Variant | Scenario | File | Runs | Seeds |
+|---|---|---|---|---|
+| `fast` | `chain-fast` | `fast.toml` | 4 | 1, 2, 3, 4 |
+| `stock` | `chain-stock` | `stock.toml` | 3 | 1, 2, 3 |
+
+## Runs
+
+| Variant | Seed | Nodes | Ended | Its asserts | t = 0 | Directory |
+|---|---|---|---|---|---|---|
+| `fast` | 1 | 2 | the scenario's duration elapsed | none | 2026-12-22T18:30:05.25Z | `/runs/fast-1` |
+| `fast` | 2 | 2 | the scenario's duration elapsed | none | 2026-12-22T18:30:05.25Z | `/runs/fast-2` |
+| `fast` | 3 | 2 | the scenario's duration elapsed | none | 2026-12-22T18:30:05.25Z | `/runs/fast-3` |
+| `fast` | 4 | 2 | the scenario's duration elapsed | none | 2026-12-22T18:30:05.25Z | `/runs/fast-4` |
+| `stock` | 1 | 2 | the scenario's duration elapsed | none | 2026-12-22T18:30:05.25Z | `/runs/stock-1` |
+| `stock` | 2 | 2 | the scenario's duration elapsed | none | 2026-12-22T18:30:05.25Z | `/runs/stock-2` |
+| `stock` | 3 | 2 | the scenario's duration elapsed | none | 2026-12-22T18:30:05.25Z | `/runs/stock-3` |
+
+## Provenance
+
+| | |
+|---|---|
+| Flake revision | not recorded: no configurationRevision (every run) |
+| NixOS | `26.11.20261203.dd3cfca` (every run) |
+| Kernel | **differs:** `7.3.9` (fast 1, fast 2, fast 3, fast 4, stock 1, stock 2); `7.4.1` (stock 3) |
+| batman-adv | `2025.4` (every run) |
+| `fast_repair` (every node) | not recorded: no such file \| none (every run) |
+| skein-sim | `0.0.0` (every run) |
+
+## Verdicts
+
+| Comparison | Against | Statistic | Pairs | Estimate | Interval | Threshold | Verdict |
+|---|---|---|---|---|---|---|---|
+| [faster](#faster) | `stock` | ratio | 3 | 0.3634 | 0.2953 to 0.4472 | `ratio < 1` | pass |
+|  | `stock` | difference | 3 | -1.633 | -2.148 to -1.118 | – | reported |
+| [twice-as-fast](#twice-as-fast) | `stock` | ratio | 3 | 0.3634 | 0.2953 to 0.4472 | `ratio <= 0.25` | **FAIL** |
+|  | `stock` | difference | 3 | -1.633 | -2.148 to -1.118 | `difference < -2` | **INCONCLUSIVE** |
+| [gain](#gain) | `stock` | ratio | 3 | 0.3634 | 0.2953 to 0.4472 | – | reported |
+|  | `stock` | difference | 3 | -1.633 | -2.148 to -1.118 | – | reported |
+
+## Comparisons
+
+Each run's value is the aggregation of its samples in the window; a run of the variant and one of a baseline with one seed are a pair. A ratio's estimate is the geometric mean of the pairs' ratios, a difference's the mean of theirs, each with Student's t interval, whose ends are one-sided 95 % bounds; where a pair's value is infinite, or zero for a ratio, the interval is from the least of the pairs' own values to the greatest. A threshold holds if its whole interval keeps it, fails if none of it does, and is inconclusive otherwise; fewer than 3 pairs, or a run without samples, give no data (ADR-173).
+
+### faster
+
+`faster: med of delay_s of flow p: fast against stock: ratio < 1`
+
+Against `stock`:
+
+- pass: ratio = 0.3634, 90 % interval 0.2953 to 0.4472 (Student's t, 3 pairs): < 1
+- reported: difference = -1.633, 90 % interval -2.148 to -1.118 (Student's t, 3 pairs)
+
+| Seed | `fast` | `stock` | ratio | difference |
+|---|---|---|---|---|
+| 1 | 0.8 | 2.5 | 0.32 | -1.7 |
+| 2 | 1.1 | 3 | 0.3667 | -1.9 |
+| 3 | 0.9 | 2.2 | 0.4091 | -1.3 |
+
+Without a pair, not judged: `fast` seed 4 (value 1).
+
+![The plot of faster](plots/faster.svg)
+
+### twice-as-fast
+
+`twice-as-fast: med of delay_s of flow p: fast against stock: ratio <= 0.25, difference < -2`
+
+Against `stock`:
+
+- **FAIL:** ratio = 0.3634, 90 % interval 0.2953 to 0.4472 (Student's t, 3 pairs): not <= 0.25
+- **INCONCLUSIVE:** difference = -1.633, 90 % interval -2.148 to -1.118 (Student's t, 3 pairs): not all of it < -2
+
+| Seed | `fast` | `stock` | ratio | difference |
+|---|---|---|---|---|
+| 1 | 0.8 | 2.5 | 0.32 | -1.7 |
+| 2 | 1.1 | 3 | 0.3667 | -1.9 |
+| 3 | 0.9 | 2.2 | 0.4091 | -1.3 |
+
+Without a pair, not judged: `fast` seed 4 (value 1).
+
+![The plot of twice-as-fast](plots/twice-as-fast.svg)
+
+### gain
+
+`gain: max of delay_s of flow p: fast against stock, reported`
+
+Against `stock`:
+
+- reported: ratio = 0.3634, 90 % interval 0.2953 to 0.4472 (Student's t, 3 pairs)
+- reported: difference = -1.633, 90 % interval -2.148 to -1.118 (Student's t, 3 pairs)
+
+| Seed | `fast` | `stock` | ratio | difference |
+|---|---|---|---|---|
+| 1 | 0.8 | 2.5 | 0.32 | -1.7 |
+| 2 | 1.1 | 3 | 0.3667 | -1.9 |
+| 3 | 0.9 | 2.2 | 0.4091 | -1.3 |
+
+Without a pair, not judged: `fast` seed 4 (value 1).
+
+![The plot of gain](plots/gain.svg)

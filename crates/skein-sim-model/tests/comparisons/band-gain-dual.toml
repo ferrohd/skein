@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Variant `dual` of `band-gain.toml`: four nodes 50 m apart in line, no shadowing, each link but a
+# neighbour's cut from t = 0, so a TCP bulk flow from node 1's EUD to node 4's crosses three hops.
+name = "band-gain-dual"
+duration_s = 155
+seed = 1
+
+[settings]
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "a"
+
+[bands.mesh24]
+shadowing_db = 0
+[bands.mesh5]
+shadowing_db = 0
+
+[[nodes]]
+id = 1
+trajectory = { kind = "static", pos = [0.0, 0.0], height_m = 1.5 }
+eud = { attached = true }
+
+[[nodes]]
+id = 2
+trajectory = { kind = "static", pos = [50.0, 0.0], height_m = 1.5 }
+
+[[nodes]]
+id = 3
+trajectory = { kind = "static", pos = [100.0, 0.0], height_m = 1.5 }
+
+[[nodes]]
+id = 4
+trajectory = { kind = "static", pos = [150.0, 0.0], height_m = 1.5 }
+eud = { attached = true }
+
+[[events]]
+at_s = 0
+kind = "link_cut"
+nodes = [1, 3]
+
+[[events]]
+at_s = 0
+kind = "link_cut"
+nodes = [1, 4]
+
+[[events]]
+at_s = 0
+kind = "link_cut"
+nodes = [2, 4]
+
+[[traffic]]
+kind = "bulk"
+name = "bulk"
+from = 1
+to = 4
+start_s = 90
+duration_s = 60
+
+[[assert]]
+name = "carries"
+metric = "throughput_mbps"
+flow = "bulk"
+start_s = 100
+duration_s = 45
+thresholds = ["med > 0"]

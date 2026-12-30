@@ -741,8 +741,9 @@ pub enum ThresholdError {
     Bound(#[source] std::num::ParseFloatError),
 }
 
-/// What of a metric's samples a threshold bounds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What of a metric's samples a threshold bounds, or a comparison takes of each run's (ADR-173).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(try_from = "String")]
 pub enum Aggregation {
     /// The mean: `avg`.
     Avg,
@@ -795,6 +796,22 @@ impl FromStr for Aggregation {
         }
     }
 }
+
+impl TryFrom<String> for Aggregation {
+    type Error = AggregationError;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse().map_err(|()| AggregationError(text))
+    }
+}
+
+/// Text that is no aggregation.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(
+    "an aggregation is one of avg, min, max, med, p(N) with 0 < N <= 100 and at most three \
+     decimals, count and rate: {0:?}"
+)]
+pub struct AggregationError(String);
 
 /// A percentile's N: above 0, at most 100, with at most three decimals, held exactly in
 /// thousandths, so its rank is exact whatever the count of samples.

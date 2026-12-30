@@ -103,6 +103,9 @@ zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 # skein-sim's report (S2.13b, ADR-127, ADR-135): each assert's plot as SVG, with plotters' SVG backend and its line
 # series alone.
 plotters = { version = "0.3.7", default-features = false }
+# skein-sim-model's comparisons across runs (#385, ADR-173): Student's t quantile for the interval of the pairs' mean.
+# Without `nalgebra` and `rand`, which only its multivariate distributions and its sampling use.
+statrs = { version = "0.19.1", default-features = false, features = ["std"] }
 
 # Lint policy (AGENTS.md "Rust"). Levels are `warn` so local work is not blocked, except the few marked `deny`, such as
 # clippy's `correctness` (code that is outright wrong); the checks deny every warning (CARGO_BUILD_WARNINGS=deny).

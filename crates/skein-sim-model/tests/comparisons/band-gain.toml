@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# T2's form (08 §3, ADR-173): the dual band's median throughput across three hops against `mesh24`
+# alone, the one single band a scenario can express (ADR-077). A run is put in its variant by its
+# scenario's name; the runs of a seed are a pair. As the experiment `sim-band-gain` (08 §4).
+name = "band-gain"
+
+[variants]
+dual = { scenario = "band-gain-dual.toml" }
+mesh24 = { scenario = "band-gain-mesh24.toml" }
+
+[[compare]]
+name = "dual-band-gain"
+metric = "throughput_mbps"
+flow = "bulk"
+start_s = 100
+duration_s = 45
+aggregation = "med"
+variant = "dual"
+baselines = ["mesh24"]
+thresholds = ["ratio >= 1.5"]

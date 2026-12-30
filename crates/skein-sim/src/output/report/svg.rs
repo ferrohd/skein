@@ -17,15 +17,15 @@ use skein_sim_model::plot::{Bucket, Distribution, Marks, Plot, Timeline, View};
 use thiserror::Error;
 
 /// A plot's width and height, in pixels. Presentation only (ADR-135).
-const SIZE: (u32, u32) = (1000, 400);
+pub(in crate::output) const SIZE: (u32, u32) = (1000, 400);
 /// The width of the chart; the legend takes the rest.
-const CHART_WIDTH: u32 = 760;
+pub(in crate::output) const CHART_WIDTH: u32 = 760;
 /// The samples, their buckets' medians and their shares.
-const SAMPLES: RGBColor = BLUE;
+pub(in crate::output) const SAMPLES: RGBColor = BLUE;
 /// The thresholds' bounds.
-const BOUNDS: RGBColor = RED;
+pub(in crate::output) const BOUNDS: RGBColor = RED;
 /// The infinite samples.
-const INFINITE: RGBColor = MAGENTA;
+pub(in crate::output) const INFINITE: RGBColor = MAGENTA;
 /// The events the samples do not follow: orange, apart from the grey grid.
 const EVENTS: RGBColor = RGBColor(230, 140, 0);
 /// The events they follow.
@@ -34,7 +34,7 @@ const FOLLOWED: RGBColor = BLACK;
 /// Why a plot cannot be drawn.
 #[derive(Debug, Error)]
 #[error("cannot draw the plot")]
-pub struct DrawError(#[source] DrawingAreaErrorKind<io::Error>);
+pub struct DrawError(#[source] pub(in crate::output) DrawingAreaErrorKind<io::Error>);
 
 impl From<DrawingAreaErrorKind<io::Error>> for DrawError {
     fn from(error: DrawingAreaErrorKind<io::Error>) -> Self {
@@ -64,12 +64,12 @@ pub(super) fn svg(plot: &Plot, title: &str, metric: &str) -> Result<String, Draw
     Ok(text)
 }
 
-type Area<'a> = DrawingArea<SVGBackend<'a>, Shift>;
-type Drawn<T> = Result<T, DrawingAreaErrorKind<io::Error>>;
+pub(in crate::output) type Area<'a> = DrawingArea<SVGBackend<'a>, Shift>;
+pub(in crate::output) type Drawn<T> = Result<T, DrawingAreaErrorKind<io::Error>>;
 
 /// What a legend's entry shows beside its label.
 #[derive(Debug, Clone, Copy)]
-enum Swatch {
+pub(in crate::output) enum Swatch {
     /// A line of a colour and width.
     Line(RGBAColor, u32),
     /// A dashed line.
@@ -83,7 +83,7 @@ enum Swatch {
 }
 
 /// A legend's entry: what it shows, and its label.
-type Key = (Swatch, String);
+pub(in crate::output) type Key = (Swatch, String);
 
 fn draw_timeline(
     area: &Area<'_>,
@@ -148,7 +148,8 @@ fn draw_timeline(
     Ok(keys)
 }
 
-type Chart<'a, 'b> = ChartContext<'a, SVGBackend<'b>, Cartesian2d<RangedCoordf64, RangedCoordf64>>;
+pub(in crate::output) type Chart<'a, 'b> =
+    ChartContext<'a, SVGBackend<'b>, Cartesian2d<RangedCoordf64, RangedCoordf64>>;
 
 /// `line`'s events, each a vertical line across `y`, with their legend.
 fn draw_events(chart: &mut Chart<'_, '_>, line: &Timeline, y: &Range<f64>) -> Drawn<Vec<Key>> {
@@ -302,7 +303,7 @@ fn draw_distribution(
 }
 
 /// `keys`, one a line from the top of `area`.
-fn draw_legend(area: &Area<'_>, keys: &[Key]) -> Drawn<()> {
+pub(in crate::output) fn draw_legend(area: &Area<'_>, keys: &[Key]) -> Drawn<()> {
     let label = TextStyle::from(("sans-serif", 13).into_font())
         .color(&BLACK)
         .pos(Pos::new(HPos::Left, VPos::Center));
@@ -343,7 +344,7 @@ const fn middle(bucket: Bucket) -> f64 {
 
 /// An axis that holds `values`, with a margin of 5 % of their spread on each side; one around a
 /// single value; 0 to 1 without any.
-fn range(values: impl Iterator<Item = f64>) -> Range<f64> {
+pub(in crate::output) fn range(values: impl Iterator<Item = f64>) -> Range<f64> {
     let (low, high) = values
         .filter(|value| value.is_finite())
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {

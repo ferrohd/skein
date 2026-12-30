@@ -204,6 +204,8 @@ let
       "geojson"
       # ADR-101: sim-rng-v1 derives its keys with SHA-256.
       "sha2"
+      # ADR-173: Student's t quantile of a comparison across runs, vetted in #385's PR.
+      "statrs"
     ];
     # ADR-075 item 3: prost types only, and no Skein crate. `prost` joins with the first message (S4.01).
     skein-proto = [ "prost-build" ];
