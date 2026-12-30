@@ -167,6 +167,12 @@ in
             simhostModule = self.nixosModules.simhost;
             nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
           };
+          # The scenario library (S2.14a, ADR-187): no VM, the link budget alone.
+          sim-scenarios = import ../tests/sim-scenarios.nix {
+            inherit pkgs;
+            skeinSim = skeinPkgs.rust.packages.skein-sim;
+            simNode = self.nixosConfigurations.sim-node;
+          };
           # ADR-099: a node builds the crates from its own nixpkgs, which here is the flake's, so its
           # binaries are the very derivations CI builds and caches.
           node-rust-packages = import ../tests/node-rust-packages.nix {

@@ -52,6 +52,15 @@
           simhostModule = self.nixosModules.simhost;
           nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
         };
+        # S2.14a (ADR-187): every scenario of the library (sim/scenarios) at 5 nodes, about 45 min, its
+        # verdicts and what it measures; `size` runs the scalable ones at another size, `scenarios`
+        # another directory.
+        sim-library = lib.makeOverridable (import ../tests/vm/sim-library.nix) {
+          inherit pkgs;
+          skeinSim = skeinPkgs.rust.packages.skein-sim;
+          simhostModule = self.nixosModules.simhost;
+          nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
+        };
         # #408: a dead link backs up wmediumd's medium; each run's files, hwsim's counters and a summary,
         # for the fix to be judged by.
         medium-backlog = import ../tests/vm/medium-backlog.nix {

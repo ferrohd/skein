@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# dfs-radar (08 §2.5; T24; ADR-187): a radar on node 1's `mesh5` channel once the mesh runs both bands; node 1 must
+# leave the channel within 10 s (EN 301 893's Channel Move Time, 05 §3.4) while `mesh24` keeps node 1's traffic
+# flowing. Until radiod (S3.06, S4.06) only the radar node's move is the mesh's: its wpa_supplicant picks a channel and
+# its neighbours may follow it (08 §2.3), so the whole mesh's move along the hashed sequence, `mesh5` down when every
+# pair is blocked (`dfs-radar-exhaust`) and the return after the 30-min non-occupancy (`dfs-radar-return`) come with
+# those tasks.
+#
+# The grid is 04 §12's typical density, as `typical` (90 m); `checks.sim-scenarios` pins that the nodes in range form
+# one mesh at 5, 20 and 50 nodes. Sized by `--nodes` (ADR-091), 5 by default. Asserted: the radar node's move and no
+# loops (04 §6). Measured only: the probe's gaps across the move, and where every other node's `mesh5` goes.
+name = "dfs-radar"
+# The CAC, `mesh5`'s join (about 66 s), the radar at 120 s, and two minutes after it.
+duration_s = 240
+seed = 1
+node_count = 5
+
+[settings]
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "dfs-radar"
+
+[[nodes]]
+# The radar's node.
+id = 1
+trajectory = { kind = "static", pos = [0.0, 0.0], height_m = 1.5 }
+eud = { attached = true }
+
+[[nodes]]
+# Its neighbour, the probe's other end.
+id = 2
+trajectory = { kind = "static", pos = [90.0, 0.0], height_m = 1.5 }
+eud = { attached = true }
+
+[[groups]]
+count = "rest"
+
+[groups.placement]
+kind = "grid"
+origin = [0.0, 90.0]
+spacing_m = 90.0
+height_m = 1.5
+
+[[traffic]]
+kind = "probe"
+from = 1
+to = 2
+start_s = 90
+
+[[events]]
+at_s = 120
+kind = "radar"
+node = 1
+
+# T24: the channel vacated within 10 s, the one radar's one move.
+[[assert]]
+name = "radar-moves"
+metric = "channel_move_s"
+node = 1
+thresholds = ["max <= 10", "count == 1"]
+
+# 04 §6: no forwarding loops.
+[[assert]]
+name = "no-loops"
+metric = "looped"
+thresholds = ["rate == 0"]

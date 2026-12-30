@@ -113,4 +113,5 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-184](0184-daemon-http-stack-and-backoff.md) | The daemons' Unix-socket HTTP: axum servers, hyper clients, prometheus-client; backoff from 1 s by 1.6 to 15 s | Accepted | 2026-12-30 |
 | [ADR-185](0185-hwsim-quirk-module-and-quirk-descriptors.md) | The hwsim quirk module: radar from the scenario, a reload refused with its reason; quirk descriptors in radiod's shell, shared at S4.09a | Accepted | 2026-12-30 |
 | [ADR-186](0186-wpa-supplicant-units-over-d-bus-skein-systemd.md) | radiod runs the `wpa_supplicant@` units over D-Bus through `skein-systemd`; its control-socket adapter stays in radiod until linkd uses it | Accepted | 2026-12-30 |
+| [ADR-187](0187-scenario-library-v1.md) | Scenario library v1: one file per scenario, sized by `--nodes`, judged on what stock batman-adv meets | Accepted | 2026-12-30 |
 | [ADR-188](0188-no-crate-layers.md) | No crate layers: dependency lists for the pure crates and the daemon cores | Accepted | 2026-12-30 |

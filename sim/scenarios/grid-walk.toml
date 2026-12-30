@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# grid-walk (08 §2.5; T7, T15; ADR-187): every node walks (random waypoint, ADR-104) out of a grid, and node 1's EUD
+# sends its position to every EUD as ATAK does.
+#
+# The walk: 3–6 km/h with pauses of 0–60 s, as 08 §2.4's example. With a positive lowest speed the mean speed settles
+# near its start, (6 − 3) / ln 2 = 4.33 km/h (1.20 m/s), not towards 0 (Yoon, Liu and Noble, 2003). A leg in a square
+# of side L is 0.5214 L long on average, so a 460-m square makes one about 200 s, and the run walks three, after which
+# the nodes no longer stand where the grid put them. The grid, 65 m apart, fits that square at 50 nodes (7 × 7 behind
+# node 1); each node is within the other bands' median range of its neighbours there (`mesh5`'s 99 m, 04 §4.1), and
+# `checks.sim-scenarios` pins that the nodes in range form one mesh at t = 0 at 5, 20 and 50 nodes. Sized by `--nodes`
+# (ADR-091), 5 by default.
+#
+# Asserted: no loops (04 §6). Measured only: CoT's delivery to each EUD (T7, which judges 50 nodes) and each route's
+# changes per minute (T15, which needs linkd, S4.08).
+name = "grid-walk"
+# The CAC, then three legs of about 200 s and their pauses (30 s on average).
+duration_s = 780
+seed = 1
+node_count = 5
+
+[settings]
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "grid-walk"
+
+[[nodes]]
+id = 1
+eud = { attached = true }
+
+[nodes.trajectory]
+kind = "random_waypoint"
+pos = [0.0, 0.0]
+height_m = 1.5
+area = { min = [0.0, 0.0], max = [460.0, 460.0] }
+speed_kmh = [3.0, 6.0]
+pause_s = [0.0, 60.0]
+
+[[groups]]
+count = "rest"
+eud = { attached = true }
+
+[groups.placement]
+kind = "grid"
+origin = [0.0, 65.0]
+spacing_m = 65.0
+height_m = 1.5
+
+[groups.mobility]
+kind = "random_waypoint"
+area = { min = [0.0, 0.0], max = [460.0, 460.0] }
+speed_kmh = [3.0, 6.0]
+pause_s = [0.0, 60.0]
+
+# ATAK-CIV's "Dynamic" SA at a walker's pace, every 20 s at about 1 mph, in its XML PLI of 578 B (ADR-121); from
+# 90 s, after the CAC and the 30 s bridge loop avoidance holds a new node's broadcasts and multicast (#164).
+[[traffic]]
+kind = "cot"
+name = "sa"
+from = [1]
+every_s = 20
+size_b = 578
+start_s = 90
+
+# 04 §6: no forwarding loops.
+[[assert]]
+name = "no-loops"
+metric = "looped"
+thresholds = ["rate == 0"]
