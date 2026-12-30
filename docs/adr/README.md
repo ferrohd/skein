@@ -100,3 +100,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-171](0171-multicast-packet-type-first.md) | Multicast: batman-adv's multicast packet type for every packet that fits, unicast copies only for larger ones | Accepted | 2026-12-30 |
 | [ADR-172](0172-sim-gossip-envelope-categories.md) | Airtime: gossip's envelope in categories of its own, `gossip`, `gossip-copy` and `gossip-flood`, all control | Accepted | 2026-12-30 |
 | [ADR-173](0173-sim-comparisons-across-runs.md) | Comparisons across runs: runs paired by seed, Student's t on their log-ratios or differences, verdicts on the interval | Accepted | 2026-12-30 |
+| [ADR-174](0174-sim-hwsim-beacons-each-tbtt-once.md) | The simulator's hwsim beacons each TBTT once when mesh synchronisation sets the TSF back | Accepted | 2026-12-30 |

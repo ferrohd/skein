@@ -170,5 +170,6 @@ pkgs.testers.runNixOSTest {
     scenario = "${scenario}";
     holding = "${holdingOnly}";
     guest_files = "${./guest_files.py}";
+    beacons = "${./beacons.py}";
   };
 }

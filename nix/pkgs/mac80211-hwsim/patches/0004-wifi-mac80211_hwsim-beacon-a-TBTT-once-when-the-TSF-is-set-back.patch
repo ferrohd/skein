@@ -1,0 +1,88 @@
+From 6ac56c13b65fb5dd9d1b330333116367ca8a982b Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Wed, 30 Dec 2026 17:53:21 +0100
+Subject: [PATCH 4/4] wifi: mac80211_hwsim: beacon a TBTT once when the TSF is
+ set back
+
+Since the beacon timer computes the next TBTT from the TSF it reads
+when it fires, a TSF set back after the timer was armed beacons the
+same TBTT twice. mac80211_hwsim_set_tsf() changes tsf_offset but not
+the armed timer, which therefore fires up to the step's size before
+the TBTT it was armed for; the callback then reads a TSF before that
+TBTT, rounds it up to the same TBTT and arms it again, so a second
+beacon follows the first by about the step's size.
+
+Mesh synchronisation (mesh_sync_adjust_tsf()) only ever sets the TSF
+back, by up to beacon_int * 1024 / 2500 us at a time. Over a userspace
+medium such as wmediumd, whose frames carry no rx mactime, it steps
+often: in 802.11s meshes of two to four nodes with a 200 TU beacon
+interval, the nodes sent 1.2 to 1.6 times as many beacons as the
+interval gives, and up to twice as many under load; with no peer to
+synchronise to, exactly as many.
+
+Remember the TBTT the timer is armed for, and when the next TBTT works
+out the same, arm the one after it. A step back then lengthens one
+interval by its size, as a timer that counts the TSF would, and a step
+of a beacon interval or more still aligns the next TBTT to the new TSF.
+
+Fixes: 933f5bec98a1 ("wifi: mac80211_hwsim: register beacon timer by calculating TBTT")
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ drivers/net/wireless/virtual/mac80211_hwsim_i.h    |  1 +
+ drivers/net/wireless/virtual/mac80211_hwsim_main.c | 14 ++++++++++++++
+ 2 files changed, 15 insertions(+)
+
+diff --git a/drivers/net/wireless/virtual/mac80211_hwsim_i.h b/drivers/net/wireless/virtual/mac80211_hwsim_i.h
+index ce37d39..de5b664 100644
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_i.h
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_i.h
+@@ -38,6 +38,7 @@ struct hwsim_sta_priv {
+ struct mac80211_hwsim_link_data {
+ 	u32 link_id;
+ 	u64 beacon_int	/* beacon interval in us */;
++	u64 tbtt	/* TSF of the TBTT the beacon timer is armed for */;
+ 	struct hrtimer beacon_timer;
+ };
+ 
+diff --git a/drivers/net/wireless/virtual/mac80211_hwsim_main.c b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+index 95c2534..a59ee06 100644
+--- a/drivers/net/wireless/virtual/mac80211_hwsim_main.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim_main.c
+@@ -2710,6 +2710,16 @@ mac80211_hwsim_beacon(struct hrtimer *timer)
+ 	div_u64_rem(tbtt, link_data->beacon_int, &remainder);
+ 	tbtt = tbtt - remainder;
+ 
++	/*
++	 * A TSF set back by less than a beacon interval since the timer was
++	 * armed, as mesh synchronisation does, makes it fire before the TBTT
++	 * it was armed for. That TBTT was just served: arm the next one, so
++	 * the step lengthens one interval rather than beaconing twice.
++	 */
++	if (tbtt == link_data->tbtt)
++		tbtt += link_data->beacon_int;
++	link_data->tbtt = tbtt;
++
+ 	hrtimer_set_expires(&link_data->beacon_timer,
+ 			    mac80211_hwsim_tsf_to_boottime(data, tbtt));
+ 
+@@ -2808,6 +2818,8 @@ static int mac80211_hwsim_config(struct ieee80211_hw *hw, int radio_idx,
+ 			u32 bcn_int = link_data->beacon_int;
+ 			u64 until_tbtt = bcn_int - do_div(tsf, bcn_int);
+ 
++			/* do_div() left the TSF in beacon intervals */
++			link_data->tbtt = (tsf + 1) * bcn_int;
+ 			hrtimer_start(&link_data->beacon_timer,
+ 				      ns_to_ktime(until_tbtt * NSEC_PER_USEC),
+ 				      HRTIMER_MODE_REL_SOFT);
+@@ -2910,6 +2922,8 @@ static void mac80211_hwsim_link_info_changed(struct ieee80211_hw *hw,
+ 			bcn_int = link_data->beacon_int;
+ 			until_tbtt = bcn_int - do_div(tsf, bcn_int);
+ 
++			/* do_div() left the TSF in beacon intervals */
++			link_data->tbtt = (tsf + 1) * bcn_int;
+ 			hrtimer_start(&link_data->beacon_timer,
+ 				      ns_to_ktime(until_tbtt * NSEC_PER_USEC),
+ 				      HRTIMER_MODE_REL_SOFT);
+-- 
+2.56.1
+

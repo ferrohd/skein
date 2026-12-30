@@ -5,11 +5,11 @@ accounts each frame's airtime from wmediumd's frame records into the run's metri
 data frame by what it carries, decrypted with its transmitter's keys.
 
 Nodes 1 and 4 stand 100 m apart, each with an EUD. mesh5 joins after its CAC, at about 55 s. Seconds of the run:
-- 70 to 88, idle: each node on each band beacons at least as often as its 200-TU interval gives (04 §4.1), and
-  more (#287); sends batman-adv's ELP to all and an OGM each interval the node runs (`batctl`: the
-  static mesh runs batman's defaults until radiod sets the profile's, S3), and two 262-byte ELP probes to its
-  neighbour each ELP interval. Group frames go at the multicast rate, 24 Mb/s (04 §4.1): each beacon's, ELP's and
-  flood's airtime is its TXTIME with its FCS, worked out here.
+- 70 to 88, idle: each node on each band beacons once each 200-TU interval (04 §4.1), each TBTT once although mesh
+  synchronisation keeps setting the TSF back (#287, ADR-174); sends batman-adv's ELP to all and an OGM each interval
+  the node runs (`batctl`: the static mesh runs batman's defaults until radiod sets the profile's, S3), and two
+  262-byte ELP probes to its neighbour each ELP interval. Group frames go at the multicast rate, 24 Mb/s (04 §4.1):
+  each beacon's, ELP's and flood's airtime is its TXTIME with its FCS, worked out here.
 - from 88: node 1 pings the mesh's broadcast address 5 times: 3 floods of each on each band (batman-adv's 3 sends on
   a wireless interface), and none from node 4, whose one neighbour is the originator.
 - from 98: node 4 joins the gossip's group and a PTT talkgroup (04 §9); node 1 sends 10 datagrams to the gossip's
@@ -25,7 +25,7 @@ bands up on both nodes, hwsim refuses no copy wmediumd sends it: none crosses ba
 those pairs (ADR-125).
 
 params: scenario (the run, held until the test stops it), guest_files (guest_files.py, which reads a file or a long
-output whole).
+output whole), beacons (beacons.py, each radio's beacons in a window and the counts its interval allows).
 """
 
 import math
@@ -35,6 +35,7 @@ from collections import defaultdict
 from datetime import timedelta
 
 guest_files = runpy.run_path(params["guest_files"])
+beacons = runpy.run_path(params["beacons"])
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-airtime"
@@ -46,8 +47,6 @@ FLOODS = (88, 98)
 GROUPS = (98, 114)
 FLOW = (115, 127)
 END = 130
-# The beacon interval, 200 TU of 1024 us (04 §4.1).
-BEACON_INTERVAL_US = 200 * 1024
 # The multicast rate, 24 Mb/s (04 §4.1): 96 data bits an OFDM symbol (Table 17-4).
 MULTICAST_BITS_PER_SYMBOL = 96
 # An ELP probe's frame: the 200-byte probe (BATADV_ELP_MIN_PROBE_SIZE, after its Ethernet header) in the 4-address
@@ -171,11 +170,11 @@ with subtest("idle: beacons, ELP and its probes, OGMs as the node's intervals gi
     idle = within(airtime, IDLE)
     seconds = IDLE[1] - IDLE[0]
     summed = totals(idle)
+    sent, allowed = beacons["counts"](airtime, IDLE), beacons["allowed"](IDLE)
     orig_ms = {node: int(machine.succeed(in_container(node, "batctl meshif bat0 orig_interval"))) for node in NODES}
     for node in NODES:
         for band in BANDS:
-            beacons = summed[(str(node), band, "beacon")]
-            assert beacons["frames"] >= seconds * 1_000_000 // BEACON_INTERVAL_US, (node, band, dict(beacons))
+            assert sent[(str(node), band)] in allowed, (node, band, sent[(str(node), band)], allowed)
             elp_ms = int(machine.succeed(in_container(node, f"batctl hardif {band} elp_interval")))
             elp = summed[(str(node), band, "elp")]
             assert abs(elp["frames"] - seconds * 1000 // elp_ms) <= 2, (node, band, dict(elp))
