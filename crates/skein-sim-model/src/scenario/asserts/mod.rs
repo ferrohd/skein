@@ -615,7 +615,7 @@ impl TryFrom<String> for MetricKind {
 
 /// What a metric's samples are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Nature {
+pub(crate) enum Nature {
     /// Numbers, in the metric's unit.
     Trend,
     /// Yes or no.
@@ -625,7 +625,7 @@ pub enum Nature {
 impl Nature {
     /// Whether `aggregation` applies to samples of this nature.
     #[must_use]
-    pub const fn takes(self, aggregation: Aggregation) -> bool {
+    pub(crate) const fn takes(self, aggregation: Aggregation) -> bool {
         match aggregation {
             Aggregation::Count => true,
             Aggregation::Rate => matches!(self, Self::Rate),

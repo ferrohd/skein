@@ -4,15 +4,15 @@
 //! What each assert's plot in the run's report draws (ADR-135), from its judgement and the run's
 //! events: data, which `skein-sim` draws as SVG.
 //!
-//! - **A series** (numbers, each at its time) is drawn over its window: up to [`POINTS_MAX`]
-//!   samples each as a point, more as [`BUCKETS`] equal time buckets, each its finite samples'
+//! - **A series** (numbers, each at its time) is drawn over its window: up to `POINTS_MAX`
+//!   samples each as a point, more as `BUCKETS` equal time buckets, each its finite samples'
 //!   smallest, median and largest. An infinite sample (a reroute without recovery) is marked at its
 //!   time.
-//! - **A rate** (yes or no, each at its time) is drawn as its share of yes in each of [`BUCKETS`]
+//! - **A rate** (yes or no, each at its time) is drawn as its share of yes in each of `BUCKETS`
 //!   equal time buckets that holds samples.
 //! - **Numbers without a time** (one per node, or per route) are drawn as their empirical
-//!   distribution: the share of the samples at most each value; up to [`POINTS_MAX`] values each a
-//!   step, more as [`BUCKETS`] steps at equally spaced nearest ranks.
+//!   distribution: the share of the samples at most each value; up to `POINTS_MAX` values each a
+//!   step, more as `BUCKETS` steps at equally spaced nearest ranks.
 //!
 //! Every event of the run within a time axis is drawn on it, those of the kind the assert follows
 //! marked as such; every threshold but `count`'s is a line at its bound on the value axis.
@@ -26,11 +26,11 @@ use crate::verdict::{Judgement, Samples, count_f64};
 
 /// The most samples a series draws each as a point; more are drawn in buckets. Presentation only,
 /// the owner's choice (ADR-135).
-pub const POINTS_MAX: usize = 1000;
+pub(crate) const POINTS_MAX: usize = 1000;
 /// The equal time buckets of a bucketed series and of a rate, and the steps of a distribution of
 /// more than [`POINTS_MAX`] values. Presentation only, the owner's choice (ADR-135): a 1-h run's
 /// buckets are 7.2 s.
-pub const BUCKETS: u32 = 500;
+pub(crate) const BUCKETS: u32 = 500;
 
 /// An assert's plot.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,7 +77,7 @@ pub enum Marks {
     Shares(Vec<Share>),
 }
 
-/// One of the [`BUCKETS`] equal buckets of a timeline: `[start, end)`.
+/// One of the `BUCKETS` equal buckets of a timeline: `[start, end)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bucket {
     /// When it starts.

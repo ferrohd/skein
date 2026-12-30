@@ -45,10 +45,11 @@ mod settings;
 mod traffic;
 mod values;
 
+pub(crate) use asserts::Nature;
 pub(crate) use asserts::check::{AssertProblem, Selection};
 pub use asserts::{
     Aggregation, AggregationError, AirtimeMeasure, Assert, AssertName, AssertNameError, Comparison,
-    DatagramMeasure, Interfaces, Metric, MetricKind, Nature, OfCategory, Pairs, Percentile, Routes,
+    DatagramMeasure, Interfaces, Metric, MetricKind, OfCategory, Pairs, Percentile, Routes,
     SessionMeasure, SwitchCause, Threshold, ThresholdError,
 };
 pub(crate) use events::check::EventProblem;

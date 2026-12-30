@@ -17,7 +17,7 @@
 //!
 //! 1. [`ids`], the run's seed and the links between nodes; [`units`], the quantities; `airtime`,
 //!    what a frame's airtime counts as, which [`records`] re-exports.
-//! 2. [`geo`], places on the map and in the local frame; `random`, `sim-rng-v1` (ADR-101);
+//! 2. `geo`, places on the map and in the local frame; `random`, `sim-rng-v1` (ADR-101);
 //!    `propagation`, each band's propagation model.
 //! 3. [`mobility`]: tracks, routes and random waypoint (ADR-103, ADR-104).
 //! 4. [`scenario`]: scenario files and their runs.
@@ -36,7 +36,7 @@ pub mod check;
 pub mod comparison;
 #[cfg(any(test, feature = "test-util"))]
 pub mod examples;
-pub mod geo;
+mod geo;
 pub mod ids;
 pub mod link;
 pub mod mobility;
