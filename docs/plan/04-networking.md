@@ -11,7 +11,7 @@ Sources: Persistent Systems spec sheets and "Wave Relay MANET" page; founders' p
 | Metric | Minimise **airtime** ("channel time") per packet: path cost = Σ per-hop medium time incl. MAC overhead and retries; route and modulation chosen jointly | batman V throughput metric (min of links, ½ penalty on same-interface forwarding) — coarser; fast-repair Part A uses the current first-hop link throughput, 0 for a dead neighbour (§6); `skein-linkd` adds gray-zone control |
 | Link estimation | Per-packet PHY/MAC feedback; promiscuous overhearing with per-rate loss statistics; temporal decay of metrics; route metrics piggybacked on data headers; overhearing node advertises shortcut | ELP broadcast + unicast probes to idle neighbours + mac80211/mt76 expected throughput; EWMA. No overhearing (patents, below). Stock batman switches routes only on OGM reception; the local fast-repair patch reacts to dead neighbours (§6, ADR-038) |
 | Scalability | Pulse heritage: one cheap spanning structure + fine-grained tracking only where flows exist; "local changes do not have network-wide impact"; claims ≈ 1600-node single network | Every node floods OGMs every interval → O(N²) control traffic; 1 s timers; control airtime per band ≤ 10 % typical / ≤ 20 % dense, checked by T11 (§12); beyond ≈ 50 nodes: separate batman clouds (§17) |
-| Multicast | "Advanced multicast algorithms", subscriber-aware, multicast→unicast where better | batman listener-aware multicast only: ACKed unicast copies to ≤ 16 subscriber nodes, else the multicast packet type; no deliberate flooding (ADR-042, §8) |
+| Multicast | "Advanced multicast algorithms", subscriber-aware, multicast→unicast where better | batman listener-aware multicast only: the multicast packet type (one ACKed frame per next hop, carrying the destinations behind it) for every packet that fits 1280 B, ACKed unicast copies to ≤ 16 subscriber nodes only for larger ones; no deliberate flooding (ADR-042, ADR-171, §8) |
 | PHY | OFDM BPSK–64QAM, 5/10/20 MHz channels, SISO–3x3 MIMO (MRC/STBC/SM), ≈ 150 Mbps TCP @ 20 MHz, 4–10 W, licensed L/S/C bands; single channel, one radio per node | One dual-band Wi-Fi card (provisional reference AW7916 / MT7916, Wi-Fi 6; final choice at WPR.1, ADR-061), two bands: 2.4 GHz HE40 (≤ 20 dBm EIRP in EU) + 5 GHz HE40 on a DFS channel (≤ 27 dBm EIRP in EU); 2–3 chains; ISM/RLAN spectrum only |
 | Extras | Per-flow choice among multiple L3 gateways; Cloud Relay (mesh over any IP); OTA rekey/key-zero; network-wide firmware/APK push; node entry < 1 s | Multiple simultaneous gateways, selected per node by batman (§11); mesh-over-IP later (L4); updates via USB-C; node entry target 5 s excl. DFS CAC (REQ-NET-11) |
 
@@ -45,8 +45,8 @@ compatibility** (wire or mesh); only ideas are reused (ADR-051).
 | Stock batman V switches next hop **only on OGM reception**; switching to a worse neighbour after the router dies needs `BATADV_OGM_MAX_ORIGDIFF` (5) newer seqnos → failover up to 5 × orig_interval; the stored router throughput is stale | batman-adv source, `batadv_v_ogm_route_update()` (§6) | Local fast-repair patch, Part A only (ADR-038, §6); 1 s timers |
 | The overhead model missed 802.11s **beacons**, **ELP unicast probes** (2 × 200 B per idle neighbour per ELP interval; cannot be disabled in stock batman), peering frames and the **3× wireless rebroadcast** of flooded frames | batman-adv source; OpenMANET analysis | New model §12; T11 measures all of them |
 | batman **re-derives skb priority from the DSCP precedence at every relay hop** | batman-adv source | QoS by DSCP precedence classes, CS6 for voice (ADR-041, §10); explicit skb->priority (ADR-023) dropped |
-| batman **multicast packet type** is limited to 1280 B incl. 6 B per destination; MPEG-TS datagrams of 7 × 188 B never fit | batman-adv source | Video datagrams carry 4 × 188 B (752 B payload): unicast copies to ≤ `multicast_fanout` (16) subscriber nodes, multicast packet type up to ≈ 70 (§8) |
-| OpenMANET gave up listener-aware multicast (ATAK SA asymmetric/disappearing) and floods; **voice loses 5–10 % at 3 nodes** because broadcast frames are unacknowledged and sent at the lowest rate | OpenMANET analysis | Listener-aware only, no deliberate flooding; nodes subscribe ATAK groups themselves; static bridge mdb entries on `usb0`; ACKed unicast copies (ADR-042, §8) |
+| batman **multicast packet type** is limited to 1280 B: the inner frame with a 12-B header and 6 B per destination; MPEG-TS datagrams of 7 × 188 B never fit | batman-adv source | Video datagrams carry 4 × 188 B (752 B payload): they fit the multicast packet type up to 79 subscriber nodes (§8) |
+| OpenMANET gave up listener-aware multicast (ATAK SA asymmetric/disappearing) and floods; **voice loses 5–10 % at 3 nodes** because broadcast frames are unacknowledged and sent at the lowest rate | OpenMANET analysis | Listener-aware only, no deliberate flooding; nodes subscribe ATAK groups themselves; static bridge mdb entries on `usb0`; ACKed 802.11 unicast on every hop (ADR-042, ADR-171, §8) |
 | **EU HaLow mesh is practically unusable**: 2.8 % duty cycle applies to mesh points; OpenMANET EU build: 4/20 pings, 11–32 s; Morse: "we do not support mesh in EU". Morse driver built against OpenWrt backports, USB −110 enumeration bugs on 2.2.3, relay MMRC wedge > 4 Mb/s, MPDU ≈ 1584 B → MTU problems, metric bias vs mt76 | OpenMANET + Morse statements | HaLow removed from the project (ADR-037, ADR-054) |
 | **MTU problems** in OpenMANET (Morse MPDU ≈ 1584 B) | OpenMANET analysis | MTU discipline: 1560 on mesh interfaces, 1500 on `bat0`, fallback 1460 + MSS clamp + DHCP option 26; MSS clamp on gateway WAN always (§4.3, T25) |
 | EU 5 GHz: 5470–5725 MHz serves all portable ground nodes as DFS masters; the decision text requires a uniform channel-selection probability and forbids UAS use; separate channels per mounting only came from maximising power per class | EU 2022/179 as amended by 2022/2307, Annex Tables 1–3 | One DFS `mesh5` for all ground nodes on a per-mesh hashed channel pair; `uas` nodes `mesh24` only (ADR-055, §15) |
@@ -83,9 +83,10 @@ reboots; a single multicast group for all talkgroups; browser PTT.
    off. All ground nodes share one DFS `mesh5` (ADR-055, §15).
 4. **Airtime is the scarce resource.** Every periodic frame — beacons, ELP, OGMs, gossip — counts against the
    control-airtime budget per band: ≤ 10 % at typical density, ≤ 20 % in the dense case (REQ-NET-06, §12).
-5. **Multicast is listener-aware only** (ADR-042): no deliberate flooding for unreliable listener state; ACKed
-   unicast copies are preferred; video datagrams are sized to fit the multicast packet type. batman floods only
-   oversized packets (EUD-originated) that meet > 16 subscriber nodes (§8).
+5. **Multicast is listener-aware only** (ADR-042): no deliberate flooding for unreliable listener state. batman's
+   multicast packet type carries every packet that fits, one ACKed frame per next hop, and Skein's own packets are
+   sized to fit it (ADR-171). Larger packets go as unicast copies to ≤ 16 subscriber nodes; batman floods only those
+   (EUD-originated) that meet more (§8).
 6. **Priorities are DSCP classes**, set at the source and enforced at the EUD ingress (ADR-041).
 7. **Fast repair in the kernel, judgement in userspace:** the patch reacts to dead neighbours; `skein-linkd` decides
    which neighbours are dead or gray and never partitions the mesh.
@@ -286,7 +287,7 @@ the timer levers in §6.5 and §12 change them only on T3/T11 evidence.
 | elp_interval | 1000 ms on `mesh24` and `mesh5` | dead detection (§6) |
 | aggregated_ogms | 1 | fewer frames |
 | multicast_mode | 1 | listener-aware multicast (§8) |
-| multicast_fanout | 16 | unicast copies up to 16 subscriber nodes |
+| multicast_fanout | 16 | unicast copies up to 16 subscriber nodes, for packets too large for the multicast packet type (§8) |
 | distributed_arp_table | 1 | ARP answered from the DHT instead of flooding |
 | bridge_loop_avoidance | 1 | safety if a wired LAN is ever bridged on two nodes |
 | bonding | 0 | bands too asymmetric for packet striping |
@@ -300,9 +301,13 @@ If `mesh24` goes down, batman promotes `mesh5` to primary and the originator add
 the gateway MAC → node ID mapping decodes N from either MAC, since both encode it (verify the route churn this
 causes).
 
-Requirements for the batman multicast packet type (else unicast copies or flooding): every node supports it, every
-hard interface MTU ≥ 1280, and the packet incl. destination list (≈ 6 B per destination) ≤ 1280 B. All Skein nodes
-run the same release, so only the size limit matters.
+Requirements for the batman multicast packet type (`batadv_mcast_forw_mode_by_count`; else unicast copies or
+flooding, ADR-171): every originator announces the capability, every active hard interface of every node has an MTU
+≥ 1280 B (`IPV6_MIN_MTU`), and the frame with its destination list fits 1280 B (§8). All Skein nodes run the same
+release with hard interfaces of 1560 B (§4.3), so only the size limit matters. A node with a hard interface below
+1280 B, or whose OGMs carry no multicast announcement, turns the packet type off for every sender while it is in the
+mesh and for up to 400 s after it leaves, until its originator entry is purged (2 × `BATADV_PURGE_TIMEOUT`).
+`skein-radiod` refuses such an interface (S3.07, ADR-171).
 
 Known stock behaviours to live with: flooded broadcasts are sent **3×** on wireless interfaces (hard-coded); the
 B.A.T.M.A.N. V half-duplex penalty is a flat ½ on same-interface forwarding; ELP probes cannot be disabled.
@@ -534,27 +539,34 @@ Mechanisms:
 - **Video groups are joined by the viewer node's MediaMTX, not by EUD IGMP** (ADR-064): while its EUD plays
   `rtsp://10.73.255.254:8554/skein-<S>`, the node joins either the HQ or the LQ group of source S (selection in
   `03-architecture.md` §6.2) → video is delivered only to viewer nodes, one rendition each.
-- Per packet, batman picks: ≤ 16 subscriber nodes → **unicast copies** (link-layer ACK/retry, full rate); more →
-  **multicast packet type** if packet + 6 B/destination ≤ 1280 B; else flood (3× per node).
-- Skein-generated CoT and gossip packets stay ≤ 900 B (900 + 6 × 49 = 1194 B fits for 50 nodes).
-- Video MPEG-TS uses **4 × 188 B per UDP datagram** (752 B payload): it fits the multicast packet type up to ≈ 70
+- Per packet, batman-adv 2026.4 picks (`batadv_mcast_forw_mode_by_count`, ADR-171): the **multicast packet type**
+  whenever the frame with its destination list fits 1280 B and every originator announces it (§5), however few the
+  subscriber nodes: one 802.11 unicast frame (ACK/retry, unicast rate) per distinct next hop, carrying the
+  destinations behind it; else **unicast copies** to ≤ 16 subscriber nodes (`multicast_fanout`; ACK/retry), one per
+  subscriber from the source; else flood (3× per node). Broadcasts, IGMP/MLD reports, link-local groups (224.0.0.0/24,
+  ff02::1, which every bridged node asks for) and non-IP or VLAN-tagged multicast are always flooded.
+- **Size** (`batadv_mcast_forw_packet_hdrlen`): the inner Ethernet frame + 12 B + 6 B per destination (+ 2 B for an
+  even count) ≤ 1280 B, so UDP over IPv4 carries up to 1238 B less that header: 1220 B to 1 destination, 1128 B to
+  16, 932 B to 49.
+- Skein-generated CoT and gossip packets stay ≤ 900 B: 900 + 42 + 306 = 1248 B fits 49 destinations.
+- Video MPEG-TS uses **4 × 188 B per UDP datagram** (752 B payload): it fits the multicast packet type up to 79
   subscriber nodes, so video is never flooded; cost ≈ 6 % more header overhead than 7 × 188 B.
 
 **"No flood fallback" means:** no deliberate flooding policy (no flooding when listener state is uncertain).
-Residual flooding happens only for oversized EUD-originated packets (e.g. CoT > ≈ 986 B at 50 nodes); accepted and
-measured in T7.
+Residual flooding happens only for oversized EUD-originated packets (e.g. CoT > 932 B at 50 nodes, which go as
+unicast copies to ≤ 16 subscriber nodes and flood above); accepted and measured in T7.
 
 | Traffic | Group | Subscriber nodes | Size | Expected delivery |
 |---|---|---|---|---|
-| ATAK SA, GeoChat | 239.2.3.1:6969, 224.10.10.1:17012 | all (cotd joins; static mdb entry to the EUD) | Skein CoT ≤ 900 B; EUD CoT varies | multicast packet type; EUD packets > ≈ 986 B at 50 nodes → flood |
+| ATAK SA, GeoChat | 239.2.3.1:6969, 224.10.10.1:17012 | all (cotd joins; static mdb entry to the EUD) | Skein CoT ≤ 900 B; EUD CoT varies | multicast packet type; EUD packets > 932 B at 50 nodes → unicast copies to ≤ 16 subscriber nodes, flood above (every node subscribes, so from 18 nodes) |
 | Gossip | 239.73.0.1:7373 | all | ≤ 900 B | multicast packet type |
-| PTT TG n | 239.73.16.n | primary/secondary listeners (static mdb entry to the EUD) + EUD Vx on other TGs (IGMP) | ≈ 150 B | unicast copies; > 16 → multicast packet type (fits even with 50 destinations) |
-| Video HQ / LQ | 239.73.32.N / 239.73.33.N | viewer nodes (MediaMTX joins HQ or LQ for its EUD's RTSP session) | 752 B payload (4 × 188 B) | unicast copies; > 16 → multicast packet type (fits up to ≈ 70 subscriber nodes) |
+| PTT TG n | 239.73.16.n | primary/secondary listeners (static mdb entry to the EUD) + EUD Vx on other TGs (IGMP) | ≈ 150 B | multicast packet type (fits with 49 destinations) |
+| Video HQ / LQ | 239.73.32.N / 239.73.33.N | viewer nodes (MediaMTX joins HQ or LQ for its EUD's RTSP session) | 752 B payload (4 × 188 B) | multicast packet type (fits up to 79 subscriber nodes) |
 
 Verification: T22 (EUD never sends IGMP: SA, GeoChat and primary/secondary TG voice must still arrive; video arrives
-over RTSP from the node); T7 (delivery modes, residual floods); risk N4. **V-NET-11:** verify early in WPR that the
-permanent mdb entries on `usb0` deliver these groups to the EUD and that batman's listener announcements pull video
-only to nodes whose MediaMTX joined.
+over RTSP from the node); T7 (envelope per traffic class, residual floods); risk N4. **V-NET-11:** verify early in WPR
+that the permanent mdb entries on `usb0` deliver these groups to the EUD and that batman's listener announcements pull
+video only to nodes whose MediaMTX joined.
 
 ## 9. Address and port plan
 
@@ -676,7 +688,7 @@ T_uc(L, R) = T_acc + T_pre + 8·L / R + T_ack
 A_bcn   = T_bc(S_bcn, R_basic) / T_bi
 A_ogm   = (1/I_ogm) · Σ_j T_bc(H + P_j, R_mc)        j = 1..⌈N·S_ogm / 512⌉ aggregates, Σ P_j = N·S_ogm
 A_elp   = (1/I_elp) · [ T_bc(H + S_elp, R_mc) + 2 · k_idle · T_uc(200 + H, R_uc) ]
-A_gsp   = f_gsp · T_uc(S_gsp + H + 6·d, R_uc)        f_gsp = gossip frames sent per s, d = listed destinations
+A_gsp   = f_gsp · T_uc(S_gsp + H + 12 + 6·d, R_uc)   f_gsp = gossip frames sent per s, d = listed destinations
 A_flood = f_flood · 3 · T_bc(S + H, R_mc)            every node rebroadcasts every flooded frame 3×
 A_peer  ≈ 0 in steady state (≈ 8 SAE + AMPE frames per new peer link)
 

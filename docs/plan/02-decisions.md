@@ -239,7 +239,7 @@ ADR-023).
 Consequences: per-hop AC verified with captures (T13, V-NET-6); R9 closed into this design; video and default
 traffic share AC_BE, video is capped.
 
-**ADR-042 Multicast: listener-aware only, no flood fallback.** **[Amended by ADR-057]**
+**ADR-042 Multicast: listener-aware only, no flood fallback.** **[Amended by ADR-057; ADR-171 (docs/adr): batman's multicast packet type for every packet that fits, unicast copies only for larger ones; the exact size limit]**
 - batman-adv `multicast_mode=1`; `br0` multicast snooping on; IGMP/MLD querier enabled on every node (one active per
   mesh by election).
 - The `usb0` bridge port is a permanent multicast router port (`multicast_router 2`): the EUD receives all multicast
@@ -549,7 +549,7 @@ to p95 ≤ 1.5 s; T11 must confirm the dense case, levers documented (adaptive E
 `max_peer_links` 8); corrected estimate: OGM airtime at 24 Mb/s ≈ 0.13 % per node (0.5 % corresponds to 6 Mb/s);
 V-PAT-1 does not block WP2.10 (B24, ADR-059); the identified loop source of risk N5 is removed.
 
-**ADR-057 Multicast to the EUD via static mdb entries; video in 4 × 188 B datagrams; flooding clarified.** **[Amended by ADR-064]** Amends
+**ADR-057 Multicast to the EUD via static mdb entries; video in 4 × 188 B datagrams; flooding clarified.** **[Amended by ADR-064; ADR-171 (docs/adr): the order of batman's envelopes and the exact size limit]** Amends
 ADR-042, ADR-045.
 - `usb0` is **not** a permanent multicast-router port. Instead the bridge has permanent mdb entries on `usb0` for
   ATAK SA 239.2.3.1, GeoChat 224.10.10.1 and the node's primary + secondary talkgroup groups; video groups and other

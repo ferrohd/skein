@@ -227,8 +227,8 @@ of the 20 concurrent jobs; a run asks for 27 jobs and about 53 runner-minutes, a
 | S2.22 | Docs: the mesh is one IP link: RFC 4903/5889, prior art (L2 vs L3), amends ADR-051 (ADR-137) | — | ADR, index row and ADR-051 marker; 04 §3/§7/§17 and 11 cite it; links and REUSE checks green |
 | S2.23 | Decide: IPv4-only on the mesh and the EUD link, with a dual-stack sketch; amends ADR-022/042/100 (ADR-137) | S2.22 | ADR merged with D1–D6; 04 §7 ruleset loads with nft 1.1; only ADR-42's original text names an MLD querier |
 | S2.24 | Sim nodes emit no IPv6: the static mesh disables IPv6 on `mesh24`/`mesh5`/`bat0`/`br0`/`usb0` (ADR-137) | S2.23 | VM `mesh-3` and `sim-airtime` green; `sim-airtime` shows 0 `non-batman` frames |
-| S2.25 | VM test `sim-multicast`: batman-adv's multicast envelope across a relay, the 932 B limit and the capability switch-off (ADR-138) | S2.10b, #289 | VM `sim-multicast` green with (a)–(d) asserted and (e) logged; 08 §4 row updated |
-| S2.26 | Simulator: gossip counts as `gossip` in any envelope; amends ADR-113/134 (ADR-139) | S2.13d, #289 | new unit cases; `sim-airtime` green; `control_pct` unchanged on the same records |
+| S2.25 | VM test `sim-multicast`: batman-adv's multicast envelope across a relay, the 932 B limit and the capability switch-off (ADR-171) | S2.10b, #289 | VM `sim-multicast` green with (a)–(d) asserted and (e) logged; 08 §4 row updated |
+| S2.26 | Simulator: gossip's envelope in categories of its own, `gossip` (the multicast packet type), `gossip-copy` and `gossip-flood`, all control; amends ADR-113/134 (ADR-172) | S2.13d, #289 | new unit cases; `sim-airtime` green with both new categories pinned; `control_pct` unchanged on the same records |
 | S2.27 | skein-sim: a `broadcast` flow kind from EUDs, received per node; amends ADR-092/110/121 (ADR-140) | S2.10b | `cargo nextest` incl. `skein-sim check` refusals; VM `sim-multicast`: rows per sender and receiver, `delivered` assert holds |
 | S2.28 | Experiment `sim-bcast-restart`: a rebooted node's broadcasts vs its peers' seqno window and BLA (evidence for T36) | S2.09b | experiment builds and runs; `cycles.csv` one row per cycle; outcome table posted on the issue |
 | S2.29 | Small copies after ADR-138: the address length, sysfs wiphy path, 1448 and assert-name limit defined once; CCMP blocks with array patterns; the rate lists from `VariantArray` | — | one definition of each value; CCMP vector and TXTIME tests unchanged |
@@ -278,7 +278,7 @@ of the 20 concurrent jobs; a run asks for 27 jobs and about 53 runner-minutes, a
 | S3.06b | Decide: a restarted node's broadcasts vs its peers' seqno window, together with #164 (BLA) (ADR-141) | S3.06, S2.28 | ADR merged; `rg "one local" docs/plan` consistent with it; the chosen follow-up row (S3.06c or S3.09i) added |
 | S3.06d | Decide: mDNS and LLMNR never cross the mesh; amends ADR-042/069 (ADR-142) | S3.06 | ADR merged with D1–D4; 04 §7 ruleset passes `nft -c -f`; `rg mDNS docs/plan` shows the new text |
 | S3.06e | Node image: no mDNS/LLMNR responder (resolved with LLMNR and mDNS off, no Avahi); eval tests (ADR-142) | S3.06d | eval: reference node has Avahi off and resolved LLMNR/mDNS off; enabling either fails evaluation |
-| S3.07 | batman-adv via genl: `bat0`, hard-ifs (mesh24 first = primary), options (04 §5: orig/elp 1000, multicast_mode 1, fanout 16, DAT, BLA, bonding 0); replaces the static mesh's `bat0` (ADR-100) | S3.04, S3.06b, S3.06e | `batctl` shows expected options in VM |
+| S3.07 | batman-adv via genl: `bat0`, hard-ifs (mesh24 first = primary), options (04 §5: orig/elp 1000, multicast_mode 1, fanout 16, DAT, BLA, bonding 0); replaces the static mesh's `bat0` (ADR-100); refuses a hard-if below `IPV6_MIN_MTU`, with its reason (ADR-171) | S3.04, S3.06b, S3.06e | `batctl` shows expected options in VM; every originator announces `have_mc_ptype_capa` (`mcast_flags_json`); unit test: a hard-if of 1279 B refused |
 | S3.07b | Decide: IGMP/MLD segmented at `bat0`: a querier on every node with its timers, `bat0` a router port; amends ADR-042 (ADR-143) | S3.07 | ADR merged with D2–D5 values and sources; ADR-42 marked; docs agree |
 | S3.08 | Bridge `br0` = bat0 + EUD port: snooping, querier, static mdb entries (SA, GeoChat, TGs), MTU 1560/1500 (fallback 1460 + MSS + DHCP 26); removes the rest of the static mesh and `skein-static-mesh` (ADR-100) | S3.07, S3.07b | VM: mdb entries present; T25 TCP 1500 across 3 hops |
 | S3.08b | Decide: the anycast service IP on `br0`: `/32 scope host`, ARP sysctls, source selection, counters, withholding; amends ADR-065 (ADR-144) | S3.08 | ADR accepted with D1–D8; ADR-65 marked; 04 ruleset passes `nft -c -f` |
@@ -375,7 +375,7 @@ Uses the `x86-bench` platform (07 §1) in QEMU now; the same platform later runs
 | S9.01 | T11 overhead study: matrix (nodes, ELP/OGM, beacon_int, max peers, density ≤ 8 vs 20 in range) | S8.10 | report; budgets 10 %/20 % checked |
 | S9.02 | Timer ADR (finalise values per ADR-024/056 levers) + apply in profiles | S9.01 | ADR merged; tests updated |
 | S9.02b | Owner study: capture real ATAK and iTAK mesh traffic over USB Ethernet as fixtures (sizes, rates, formats) | — | summary table and fixtures with provenance merged; `reuse lint`; the throwaway key marked as test data |
-| S9.03 | T1, T2 (dual vs better single band), T7 multicast scaling | S9.02, S9.02b, S2.26 | reports |
+| S9.03 | T1, T2 (dual vs better single band), T7 multicast scaling: the envelope per traffic class (ADR-171) | S9.02, S9.02b, S2.26, S3.08 | reports |
 | S9.04 | Full scenario set at 50 nodes locally; memory/time report | S9.03 | report attached |
 | S9.05 | Exit review: requirements traceability (REQ-NET/REG/MGT/PLT covered), docs updated, tag `v0.1.0-simcore` | S9.04 | owner sign-off |
 
