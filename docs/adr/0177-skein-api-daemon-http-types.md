@@ -1,4 +1,4 @@
-# ADR-177 `skein-api`: the daemons' HTTP and SSE types
+# ADR-177 `skein-api`: the daemons' HTTP and SSE types **[Amended by ADR-190: items 2–3, no conversion in skein-api, skein-common its only Skein dependency]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30

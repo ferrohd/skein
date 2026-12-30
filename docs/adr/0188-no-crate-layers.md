@@ -1,4 +1,4 @@
-# ADR-188 No crate layers: dependency lists for the pure crates and the daemon cores
+# ADR-188 No crate layers: dependency lists for the pure crates and the daemon cores **[Amended by ADR-190: item 2, the split's crates have their lists]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30
