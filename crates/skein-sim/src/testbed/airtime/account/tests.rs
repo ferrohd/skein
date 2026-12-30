@@ -451,6 +451,9 @@ fn each_band_sums_its_control_and_its_floods_beside_its_busy_time() {
     add_as(&mut seconds, &data(400), Category::Flood);
     add_as(&mut seconds, &data(500), Category::Data);
     add_as(&mut seconds, &data(600), Category::Undecrypted);
+    // Gossip in any envelope is control, its floods too (ADR-172).
+    add_as(&mut seconds, &data(700), Category::GossipCopy);
+    add_as(&mut seconds, &data(800), Category::GossipFlood);
     let rest = seconds.rest(ms(1000));
     let [(0, second)] = rest.as_slice() else {
         panic!("{rest:?}");
@@ -459,9 +462,9 @@ fn each_band_sums_its_control_and_its_floods_beside_its_busy_time() {
     assert_eq!(
         (mesh5.frames, mesh5.busy, mesh5.control, mesh5.flood),
         (
-            6,
-            Duration::from_micros(6 * 296),
-            Duration::from_micros(2 * 296),
+            8,
+            Duration::from_micros(8 * 296),
+            Duration::from_micros(4 * 296),
             Duration::from_micros(2 * 296)
         )
     );

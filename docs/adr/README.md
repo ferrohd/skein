@@ -98,3 +98,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-169](0169-sim-airtime-keys-read-again-for-a-replaced-key.md) | The airtime reads a radio's keys again at once for a frame whose slot's keys open nothing, once until a frame of it opens | Accepted | 2026-12-30 |
 | [ADR-170](0170-linux-7-4-series-bump-and-patch-rechecks.md) | Linux 7.4: the series bump, with Skein's kernel patches re-checked for it | Accepted | 2026-12-30 |
 | [ADR-171](0171-multicast-packet-type-first.md) | Multicast: batman-adv's multicast packet type for every packet that fits, unicast copies only for larger ones | Accepted | 2026-12-30 |
+| [ADR-172](0172-sim-gossip-envelope-categories.md) | Airtime: gossip's envelope in categories of its own, `gossip`, `gossip-copy` and `gossip-flood`, all control | Accepted | 2026-12-30 |

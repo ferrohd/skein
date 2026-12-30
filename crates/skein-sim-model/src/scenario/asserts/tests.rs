@@ -485,6 +485,7 @@ fn an_assert_reads_into_its_metric_window_and_thresholds() {
         "metric = \"frames\"\ncategory = \"fragment\"\nnode = 1\nband = \"mesh5\"\n\
          thresholds = [\"max == 0\"]",
         "metric = \"airtime_pct\"\ncategory = \"multicast-copy\"\nthresholds = [\"max < 5\"]",
+        "metric = \"frames\"\ncategory = \"gossip-flood\"\nthresholds = [\"max == 0\"]",
     ]
     .map(assert_table);
     let (text, _) = with_tables(&base(), &tables);
@@ -507,6 +508,7 @@ fn an_assert_reads_into_its_metric_window_and_thresholds() {
             "channel-move-s-10: channel_move_s after each radar on node 3: max <= 10",
             "frames-11: frames of fragment from node 1 on mesh5: max == 0",
             "airtime-pct-12: airtime_pct of multicast-copy on both bands: max < 5",
+            "frames-13: frames of gossip-flood on both bands: max == 0",
         ]
     );
     let follows: Vec<Option<EventKind>> = scenario
@@ -518,7 +520,7 @@ fn an_assert_reads_into_its_metric_window_and_thresholds() {
     assert_eq!(
         follows,
         [
-            cut, None, None, cut, None, None, None, None, None, radar, None, None
+            cut, None, None, cut, None, None, None, None, None, radar, None, None, None
         ],
         "the samples of reroute_s, route_switch_s and channel_move_s follow events"
     );

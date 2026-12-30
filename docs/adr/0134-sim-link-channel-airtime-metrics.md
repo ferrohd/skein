@@ -1,4 +1,4 @@
-# ADR-134 Link, channel and airtime-category metrics for asserts; fragments and multicast copies in categories of their own
+# ADR-134 Link, channel and airtime-category metrics for asserts; fragments and multicast copies in categories of their own **[Amended by ADR-172: item 3, gossip split by envelope too]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-24

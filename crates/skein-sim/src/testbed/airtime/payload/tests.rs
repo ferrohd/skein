@@ -329,7 +329,7 @@ fn gossip_to_49_destinations_is_seen_within_a_records_512_bytes(
 #[case::flooded_gossip(
     Payload::Batman(Packet::Broadcast(Inner::Gossip)),
     broadcast(),
-    Category::Gossip
+    Category::GossipFlood
 )]
 #[case::gossip_in_a_multicast_packet(
     Payload::Batman(Packet::Multicast(Inner::Gossip)),
@@ -339,7 +339,7 @@ fn gossip_to_49_destinations_is_seen_within_a_records_512_bytes(
 #[case::a_unicast_copy_of_gossip(
     Payload::Batman(Packet::Unicast(Inner::Gossip)),
     mesh24(4),
-    Category::Gossip
+    Category::GossipCopy
 )]
 #[case::a_flood(
     Payload::Batman(Packet::Broadcast(Inner::Group)),
