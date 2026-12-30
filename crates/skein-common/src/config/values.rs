@@ -105,6 +105,17 @@ impl Passphrase {
         &self.0
     }
 
+    /// Whether `other` is the same passphrase, for `skein-radio-core`'s comparison of the plan a
+    /// band runs with and the plan it should run (ADR-115's follow-up, S3.01j): no read-back
+    /// shows the passphrase a band joined with. A named method, not `PartialEq`, so no derive or
+    /// `==` on a type that holds one compares secrets unseen. Its time depends on the texts, as
+    /// `==` on strings does: both are passphrases the node held, the one a band started with and
+    /// the one it read since, and whoever wrote the newer one (ADR-182) knows it already.
+    #[must_use]
+    pub fn is_same_as(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+
     /// Overwrites the text with zeros, its spare capacity too, and empties it.
     fn wipe(&mut self) {
         self.0.zeroize();
@@ -197,6 +208,22 @@ mod tests {
     fn passphrase_debug_output_hides_the_secret() {
         let p = Passphrase::from_file_content(b"correct horse").expect("valid");
         assert_eq!(format!("{p:?}"), "Passphrase(<redacted>)");
+    }
+
+    #[rstest]
+    #[case::the_same_text(b"correct horse", b"correct horse\n", true)]
+    #[case::another_text(b"correct horse", b"correct mouse", false)]
+    #[case::a_longer_text(b"correct horse", b"correct horses", false)]
+    #[case::a_different_case(b"correct horse", b"Correct horse", false)]
+    fn passphrases_are_the_same_when_their_texts_are(
+        #[case] a: &[u8],
+        #[case] b: &[u8],
+        #[case] same: bool,
+    ) {
+        let read = |content| Passphrase::from_file_content(content).expect("valid");
+        let (a, b) = (read(a), read(b));
+        assert_eq!((a.is_same_as(&b), b.is_same_as(&a)), (same, same));
+        assert!(a.is_same_as(&a));
     }
 
     #[test]
