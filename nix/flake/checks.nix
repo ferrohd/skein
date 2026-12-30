@@ -68,6 +68,11 @@ in
             reuse lint
             touch $out
           '';
+          # The rules of checks.crate-layers and checks.test-util-dev-only on seeded manifests (ADR-176).
+          eval-crates = import ../tests/eval-crates.nix {
+            inherit pkgs;
+            inherit (pkgs) lib;
+          };
         }
         # VM tests need KVM; the eval tests read the x86_64 reference node.
         // lib.optionalAttrs (system == "x86_64-linux") {

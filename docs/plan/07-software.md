@@ -360,9 +360,10 @@ v2 adds `skein-uid` (knobs + status LED, WP10.5).
 Every crate has a layer (ADR-176): 0 vocabulary (`skein-common`, `skein-proto`) · 1 pure libraries (`skein-sim-model`,
 `skein-api`, the daemon cores) · 2 adapters, plumbing and harness (`skein-netlink`, `skein-runtime`) · 3 shell
 libraries (`skein-sim-testbed`) · 4 executables. A path dependency, dev-dependencies included, points to a lower
-layer, and nothing depends on an executable; layers 0–2 have dependency lists (`checks.crate-deps`). A daemon with
-decision logic is a pure core and a thin shell (ADR-175): the core takes inputs and the time and returns an outcome
-with its reason and the commands its shell runs; the shell owns the sockets, the clock and the ports.
+layer, and nothing depends on an executable (`checks.crate-layers`); layers 0–2 have dependency lists
+(`checks.crate-deps`). A daemon with decision logic is a pure core and a thin shell (ADR-175): the core takes inputs
+and the time and returns an outcome with its reason and the commands its shell runs; the shell owns the sockets, the
+clock and the ports.
 
 ## 7. Service specifications
 
