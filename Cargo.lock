@@ -1641,6 +1641,7 @@ dependencies = [
  "serde_json",
  "skein-common",
  "skein-sim-model",
+ "skein-systemd",
  "strum",
  "tempfile",
  "thiserror",
@@ -1688,6 +1689,19 @@ dependencies = [
  "tempfile",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "skein-systemd"
+version = "0.0.0"
+dependencies = [
+ "futures",
+ "rstest",
+ "skein-common",
+ "strum",
+ "thiserror",
+ "tokio",
+ "zbus",
 ]
 
 [[package]]

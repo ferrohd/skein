@@ -1,38 +1,29 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! systemd over D-Bus (ADR-097): skein-sim's own proxy of the parts of `org.freedesktop.systemd1` it
-//! uses, and jobs waited for as `systemctl` waits for them. It listens for the manager's
-//! `JobRemoved` signals before it asks for the job, then waits for the signal of its job, whose
-//! result is `done` only if the unit got where it was sent (for a start, past `ExecStartPost` and,
-//! for `Type=notify`, its readiness). A node's crash kills its container's init through machined
-//! (`org.freedesktop.machine1`'s `KillMachine`), and resets its unit's failed state
-//! (`ResetFailedUnit`, ADR-108), which are no jobs. The testbed's adapters use it through the
-//! [`Units`] port.
+//! systemd over D-Bus (ADR-097, ADR-186): a proxy of the parts of `org.freedesktop.systemd1` the
+//! client uses, and jobs waited for as `systemctl` waits for them. [`Systemd`] listens for the
+//! manager's `JobRemoved` signals before it asks for the job, then waits for the signal of its job,
+//! whose result is `done` only if the unit got where it was sent (for a start, past
+//! `ExecStartPost` and, for `Type=notify`, its readiness). Resetting a unit's failed state
+//! (`ResetFailedUnit`, ADR-108) is no job. Units are named by a [`UnitName`], checked where it is
+//! made. Ports stay with the consumers (ADR-175), which implement their own over [`Systemd`].
 
 use std::fmt;
-use std::future::Future;
 use std::pin::pin;
+use std::str::FromStr;
 
 use futures::{Stream, StreamExt as _};
-use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use zbus::proxy::CacheProperties;
 use zbus::{Connection, OwnedObjectPath};
 
-use super::plan::Netns;
-
-/// The job mode of every job skein-sim asks for: `systemctl`'s default.
+/// The job mode of every job the client asks for: `systemctl`'s default.
 const JOB_MODE: &str = "replace";
-/// `KillMachine`'s target: the machine's leader, its init, as `machinectl kill --kill-whom=leader`.
-const KILL_WHOM: &str = "leader";
-/// simhost's wmediumd unit (`nixosModules.simhost`).
-const WMEDIUMD_UNIT: &str = "wmediumd.service";
-/// NixOS's container template (`nixos-containers.nix`); `container@<name>.service` is a
-/// container's.
-const CONTAINER_TEMPLATE: &str = "container@";
+/// The longest unit name, its type's suffix included (systemd.unit(5), *Description*).
+const UNIT_NAME_MAX_LEN: usize = 255;
 
 #[zbus::proxy(
     interface = "org.freedesktop.systemd1.Manager",
@@ -65,16 +56,6 @@ trait Manager {
 }
 
 #[zbus::proxy(
-    interface = "org.freedesktop.machine1.Manager",
-    default_service = "org.freedesktop.machine1",
-    default_path = "/org/freedesktop/machine1"
-)]
-trait Machines {
-    /// Sends `signal` to the machine's processes `whom` names.
-    fn kill_machine(&self, name: &str, whom: &str, signal: i32) -> zbus::Result<()>;
-}
-
-#[zbus::proxy(
     interface = "org.freedesktop.systemd1.Unit",
     default_service = "org.freedesktop.systemd1",
     assume_defaults = false
@@ -95,53 +76,11 @@ trait Service {
     fn result(&self) -> zbus::Result<String>;
 }
 
-/// systemd's units, as the testbed's adapters start, stop and look at them (AGENTS.md: external
-/// systems behind ports): [`Systemd`] over D-Bus.
-pub(crate) trait Units {
-    /// Starts `unit` and waits until it has started.
-    ///
-    /// # Errors
-    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
-    /// or a bus error.
-    fn start(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send;
-
-    /// Stops `unit` and waits until it has stopped.
-    ///
-    /// # Errors
-    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
-    /// or a bus error.
-    fn stop(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send;
-
-    /// The state `unit` is in.
-    ///
-    /// # Errors
-    /// A bus error, or [`SystemdError::UnknownState`] for a state this systemd added.
-    fn state(&self, unit: Unit) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send;
-
-    /// Kills every process in `node`'s container at once, waiting for nothing: `SIGKILL` to its
-    /// init, whose death takes every other process of its PID namespace. systemd-nspawn, which
-    /// runs it, survives it, cleans up and exits; killed itself, it would leave its runtime
-    /// directory, and the next boot of the container would refuse to start (measured in the VM
-    /// test `sim-power`, 2026-12-22).
-    ///
-    /// # Errors
-    /// A bus error, as when the container does not run.
-    fn kill_container(&self, node: NodeId)
-    -> impl Future<Output = Result<(), SystemdError>> + Send;
-
-    /// Resets `unit`'s failed state and its start rate limit, as `systemctl reset-failed`.
-    ///
-    /// # Errors
-    /// A bus error.
-    fn reset_failed(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send;
-}
-
-/// A connection to systemd on the system bus.
+/// A connection to systemd on the system bus, which starts, stops and looks at units.
 #[derive(Debug, Clone)]
-pub(crate) struct Systemd {
+pub struct Systemd {
     connection: Connection,
     manager: ManagerProxy<'static>,
-    machines: MachinesProxy<'static>,
 }
 
 impl Systemd {
@@ -149,25 +88,74 @@ impl Systemd {
     ///
     /// # Errors
     /// [`SystemdError::Bus`] if the bus cannot be reached.
-    pub(crate) async fn connect() -> Result<Self, SystemdError> {
+    pub async fn connect() -> Result<Self, SystemdError> {
         let connection = Connection::system().await?;
         let manager = ManagerProxy::new(&connection).await?;
         manager.subscribe().await?;
-        let machines = MachinesProxy::new(&connection).await?;
         Ok(Self {
             connection,
             manager,
-            machines,
         })
     }
 
-    async fn job(&self, unit: Unit, job: Job) -> Result<(), SystemdError> {
+    /// The connection to the system bus, which a consumer's own proxies of other services on it
+    /// share (skein-sim's machined).
+    #[must_use]
+    pub const fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    /// Starts `unit` and waits until it has started.
+    ///
+    /// # Errors
+    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
+    /// [`SystemdError::NoJobResult`] if the signals ended first, or a bus error.
+    pub async fn start(&self, unit: &UnitName) -> Result<(), SystemdError> {
+        self.job(unit, Job::Start).await
+    }
+
+    /// Stops `unit` and waits until it has stopped.
+    ///
+    /// # Errors
+    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
+    /// [`SystemdError::NoJobResult`] if the signals ended first, or a bus error.
+    pub async fn stop(&self, unit: &UnitName) -> Result<(), SystemdError> {
+        self.job(unit, Job::Stop).await
+    }
+
+    /// The state `unit` is in.
+    ///
+    /// # Errors
+    /// A bus error, or [`SystemdError::UnknownState`] for a state this systemd added.
+    pub async fn state(&self, unit: &UnitName) -> Result<ActiveState, SystemdError> {
+        let path = self.manager.load_unit(unit.as_str()).await?;
+        let state = UnitProxy::builder(&self.connection)
+            .path(path)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?
+            .active_state()
+            .await?;
+        state.parse().map_err(|source| SystemdError::UnknownState {
+            unit: unit.clone(),
+            source,
+        })
+    }
+
+    /// Resets `unit`'s failed state and its start rate limit, as `systemctl reset-failed`.
+    ///
+    /// # Errors
+    /// A bus error.
+    pub async fn reset_failed(&self, unit: &UnitName) -> Result<(), SystemdError> {
+        Ok(self.manager.reset_failed_unit(unit.as_str()).await?)
+    }
+
+    async fn job(&self, unit: &UnitName, job: Job) -> Result<(), SystemdError> {
         // Listening first, so the signal of a job that ends at once is not missed.
         let removed = self.manager.receive_job_removed().await?;
-        let name = unit.to_string();
         let path = match job {
-            Job::Start => self.manager.start_unit(&name, JOB_MODE).await?,
-            Job::Stop => self.manager.stop_unit(&name, JOB_MODE).await?,
+            Job::Start => self.manager.start_unit(unit.as_str(), JOB_MODE).await?,
+            Job::Stop => self.manager.stop_unit(unit.as_str(), JOB_MODE).await?,
         };
         let signals = removed.map(|signal| {
             let args = signal.args()?;
@@ -180,8 +168,8 @@ impl Systemd {
     }
 
     /// Why a service last stopped, to explain a job that failed.
-    async fn service_result(&self, unit: Unit) -> Result<String, SystemdError> {
-        let path = self.manager.load_unit(&unit.to_string()).await?;
+    async fn service_result(&self, unit: &UnitName) -> Result<String, SystemdError> {
+        let path = self.manager.load_unit(unit.as_str()).await?;
         Ok(ServiceProxy::builder(&self.connection)
             .path(path)
             .cache_properties(CacheProperties::No)
@@ -192,43 +180,6 @@ impl Systemd {
     }
 }
 
-impl Units for Systemd {
-    async fn start(&self, unit: Unit) -> Result<(), SystemdError> {
-        self.job(unit, Job::Start).await
-    }
-
-    async fn stop(&self, unit: Unit) -> Result<(), SystemdError> {
-        self.job(unit, Job::Stop).await
-    }
-
-    async fn state(&self, unit: Unit) -> Result<ActiveState, SystemdError> {
-        let path = self.manager.load_unit(&unit.to_string()).await?;
-        let state = UnitProxy::builder(&self.connection)
-            .path(path)
-            .cache_properties(CacheProperties::No)
-            .build()
-            .await?
-            .active_state()
-            .await?;
-        state
-            .parse()
-            .map_err(|source| SystemdError::UnknownState { unit, source })
-    }
-
-    async fn kill_container(&self, node: NodeId) -> Result<(), SystemdError> {
-        // The template names the machine after its instance (`--machine`): the node's namespace.
-        let machine = Netns::Node(node).to_string();
-        Ok(self
-            .machines
-            .kill_machine(&machine, KILL_WHOM, nix::libc::SIGKILL)
-            .await?)
-    }
-
-    async fn reset_failed(&self, unit: Unit) -> Result<(), SystemdError> {
-        Ok(self.manager.reset_failed_unit(&unit.to_string()).await?)
-    }
-}
-
 /// How `job` of `unit` ended, from the manager's `JobRemoved` signals (`(job, result)`), `path`
 /// being the job's object. A job that did not end `done` is explained by `explain`, which is awaited
 /// only once the signals are dropped: zbus queues at most 64 messages per stream and its reader
@@ -236,7 +187,7 @@ impl Units for Systemd {
 /// hold that reply back, and with it every reply on the connection.
 async fn job_ended(
     job: Job,
-    unit: Unit,
+    unit: &UnitName,
     path: &OwnedObjectPath,
     signals: impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>>,
     explain: impl AsyncFnOnce() -> Option<String>,
@@ -245,7 +196,10 @@ async fn job_ended(
         let mut signals = pin!(signals);
         loop {
             let Some(signal) = signals.next().await else {
-                return Err(SystemdError::NoJobResult { job, unit });
+                return Err(SystemdError::NoJobResult {
+                    job,
+                    unit: unit.clone(),
+                });
             };
             let (ended, result) = signal?;
             if ended == *path {
@@ -270,39 +224,191 @@ async fn job_ended(
             | JobResult::Concurrency),
         ) => Err(SystemdError::Job {
             job,
-            unit,
+            unit: unit.clone(),
             result,
             unit_result: explain().await,
         }),
         // Not `done` either: a failure, which says what systemd said.
         Err(source) => Err(SystemdError::UnknownJobResult {
             job,
-            unit,
+            unit: unit.clone(),
             source,
             unit_result: explain().await,
         }),
     }
 }
 
-/// A unit skein-sim starts and stops; it displays as systemd names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unit {
-    /// simhost's wmediumd (ADR-096).
-    Wmediumd,
-    /// A node's container: the instance of NixOS's container template named like the node's
-    /// namespace, `container@skein-<N>.service` (ADR-098).
-    Container(NodeId),
+/// The name of a unit systemd loads: a plain unit's (`wmediumd.service`) or a template's
+/// instance's (`container@skein-7.service`). systemd.unit(5), *Description*: a prefix of ASCII
+/// letters, digits, `:`, `-`, `_`, `.` and `\`, then a dot and the unit's type, 255 characters at
+/// most; an instance's prefix is its template's name, a single `@` and the instance. A template's
+/// own name (`container@.service`) is none: systemd loads, starts and stops only its instances.
+/// It is checked once, where it is made ([`FromStr`], [`TryFrom<String>`]).
+///
+/// The field is private, so code outside this module cannot build one unchecked:
+///
+/// ```compile_fail,E0423
+/// use skein_systemd::UnitName;
+///
+/// let template = UnitName("container@.service".to_owned());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UnitName(String);
+
+impl UnitName {
+    /// The name.
+    #[must_use]
+    pub const fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
 }
 
-impl fmt::Display for Unit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Wmediumd => f.write_str(WMEDIUMD_UNIT),
-            Self::Container(node) => {
-                write!(f, "{CONTAINER_TEMPLATE}{}.service", Netns::Node(*node))
-            }
+impl FromStr for UnitName {
+    type Err = UnitNameError;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::try_from(name.to_owned())
+    }
+}
+
+impl TryFrom<String> for UnitName {
+    type Error = UnitNameError;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        match check_unit_name(&name) {
+            Ok(()) => Ok(Self(name)),
+            Err(problem) => Err(UnitNameError { name, problem }),
         }
     }
+}
+
+impl fmt::Display for UnitName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Why `name` is no [`UnitName`], if it is not one.
+fn check_unit_name(name: &str) -> Result<(), UnitNameProblem> {
+    let (prefix, suffix) = name.rsplit_once('.').ok_or(UnitNameProblem::NoType)?;
+    suffix
+        .parse::<UnitType>()
+        .map_err(UnitNameProblem::UnknownType)?;
+    match prefix.split_once('@') {
+        None => check_name_part(prefix)?,
+        Some((_, "")) => return Err(UnitNameProblem::Template),
+        Some((template, instance)) => {
+            check_name_part(template)?;
+            check_name_part(instance)?;
+        }
+    }
+    // Every character is ASCII by now, so its bytes count its characters.
+    if name.len() > UNIT_NAME_MAX_LEN {
+        return Err(UnitNameProblem::TooLong(name.len()));
+    }
+    Ok(())
+}
+
+/// Why `part` of a unit name's prefix (a plain unit's whole prefix, a template's name or an
+/// instance) is not one or more of the characters systemd.unit(5) allows, if it is not: a second
+/// `@` is none of them.
+fn check_name_part(part: &str) -> Result<(), UnitNameProblem> {
+    if part.is_empty() {
+        return Err(UnitNameProblem::Empty);
+    }
+    match part.chars().find(|&c| !is_unit_name_char(c)) {
+        Some(c) => Err(UnitNameProblem::Character(c)),
+        None => Ok(()),
+    }
+}
+
+/// Whether a unit name's prefix may hold `c` (systemd.unit(5), *Description*).
+const fn is_unit_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.' | '\\')
+}
+
+/// A unit's type, the suffix of its name (systemd.unit(5), *Description*); its text form is
+/// systemd's (ADR-094).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+enum UnitType {
+    /// A service.
+    #[strum(to_string = "service")]
+    Service,
+    /// A socket.
+    #[strum(to_string = "socket")]
+    Socket,
+    /// A device.
+    #[strum(to_string = "device")]
+    Device,
+    /// A mount point.
+    #[strum(to_string = "mount")]
+    Mount,
+    /// An automount point.
+    #[strum(to_string = "automount")]
+    Automount,
+    /// A swap file or partition.
+    #[strum(to_string = "swap")]
+    Swap,
+    /// A start-up target.
+    #[strum(to_string = "target")]
+    Target,
+    /// A watched path.
+    #[strum(to_string = "path")]
+    Path,
+    /// A timer.
+    #[strum(to_string = "timer")]
+    Timer,
+    /// A resource management slice.
+    #[strum(to_string = "slice")]
+    Slice,
+    /// A group of processes created elsewhere.
+    #[strum(to_string = "scope")]
+    Scope,
+}
+
+impl TextForm for UnitType {
+    const WHAT: &'static str = "unit type";
+}
+
+/// Text that is no [`UnitName`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{name:?} is not a unit name")]
+pub struct UnitNameError {
+    name: String,
+    #[source]
+    problem: UnitNameProblem,
+}
+
+impl UnitNameError {
+    /// What is wrong with it.
+    #[must_use]
+    pub const fn problem(&self) -> &UnitNameProblem {
+        &self.problem
+    }
+}
+
+/// What makes text no [`UnitName`] (systemd.unit(5), *Description*).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum UnitNameProblem {
+    /// No dot, so no type.
+    #[error("no type suffix")]
+    NoType,
+    /// A suffix that is no unit type.
+    #[error("the type suffix")]
+    UnknownType(#[source] UnknownName),
+    /// A template's own name: only its instances are units.
+    #[error("a template's name, whose instances are units")]
+    Template,
+    /// Nothing before the type, or before the `@`.
+    #[error("an empty name before its type or its `@`")]
+    Empty,
+    /// A character unit names do not have, or a second `@`.
+    #[error("the character {0:?}")]
+    Character(char),
+    /// More than 255 characters, as many as it has.
+    #[error("{0} characters, more than {UNIT_NAME_MAX_LEN}")]
+    TooLong(usize),
 }
 
 /// How a job ended, as its `JobRemoved` signal says: systemd's `job_result_table` (`src/core/job.c`,
@@ -356,7 +462,7 @@ impl TextForm for JobResult {
     const WHAT: &'static str = "job result";
 }
 
-/// A job skein-sim asks systemd for.
+/// A job the client asks systemd for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(VariantArray))]
 pub enum Job {
@@ -378,7 +484,7 @@ impl fmt::Display for Job {
 /// A unit's `ActiveState` (`org.freedesktop.systemd1(5)`); its text form is systemd's (ADR-094).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub(crate) enum ActiveState {
+pub enum ActiveState {
     /// Started.
     #[strum(to_string = "active")]
     Active,
@@ -412,7 +518,7 @@ impl TextForm for ActiveState {
 impl ActiveState {
     /// Whether the unit's processes may be running: any state but stopped.
     #[must_use]
-    pub(crate) const fn is_running(self) -> bool {
+    pub const fn is_running(self) -> bool {
         match self {
             Self::Inactive | Self::Failed => false,
             Self::Active
@@ -425,7 +531,7 @@ impl ActiveState {
     }
 }
 
-/// systemd did not do what skein-sim asked.
+/// systemd did not do what it was asked.
 #[derive(Debug, Error)]
 pub enum SystemdError {
     /// The bus, or a reply that is not what the interface says.
@@ -437,19 +543,20 @@ pub enum SystemdError {
         /// The job.
         job: Job,
         /// The unit.
-        unit: Unit,
+        unit: UnitName,
         /// How it ended: anything but [`JobResult::Done`].
         result: JobResult,
         /// Why the service stopped, as systemd says, when it is a service.
         unit_result: Option<String>,
     },
-    /// A job ended with a result this systemd has and skein-sim does not know, which is not `done`.
-    #[error("{job} {unit}: a job result skein-sim does not know{}", explained(.unit_result.as_deref()))]
+    /// A job ended with a result this systemd has and skein-systemd does not know, which is not
+    /// `done`.
+    #[error("{job} {unit}: a job result skein-systemd does not know{}", explained(.unit_result.as_deref()))]
     UnknownJobResult {
         /// The job.
         job: Job,
         /// The unit.
-        unit: Unit,
+        unit: UnitName,
         /// The result's name.
         #[source]
         source: UnknownName,
@@ -462,13 +569,13 @@ pub enum SystemdError {
         /// The job.
         job: Job,
         /// The unit.
-        unit: Unit,
+        unit: UnitName,
     },
-    /// A state this systemd has and skein-sim does not know.
-    #[error("{unit} is in a state skein-sim does not know")]
+    /// A state this systemd has and skein-systemd does not know.
+    #[error("{unit} is in a state skein-systemd does not know")]
     UnknownState {
         /// The unit.
-        unit: Unit,
+        unit: UnitName,
         /// The state's name.
         #[source]
         source: UnknownName,
@@ -478,7 +585,7 @@ pub enum SystemdError {
 impl SystemdError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+    pub const fn kind(&self) -> &'static str {
         match self {
             Self::Bus(_) => "dbus",
             Self::Job { .. } => "job-failed",
@@ -494,5 +601,7 @@ fn explained(unit_result: Option<&str>) -> String {
     unit_result.map_or_default(|r| format!(" (the service's result: {r})"))
 }
 
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;

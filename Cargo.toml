@@ -21,6 +21,7 @@ publish = false
 [workspace.dependencies]
 skein-common = { path = "crates/skein-common" }
 skein-sim-model = { path = "crates/skein-sim-model" }
+skein-systemd = { path = "crates/skein-systemd" }
 # The binaries' `main` only (AGENTS.md): an error with its causes on one line, `{:#}`. Without `std`,
 # which only captures backtraces.
 anyhow = { version = "1.0.105", default-features = false }
@@ -68,7 +69,7 @@ zerocopy = { version = "0.8.66", default-features = false, features = [
   "derive",
 ] }
 nix = { version = "0.32.0", default-features = false }
-# systemd over D-Bus (S2.02b, ADR-097): skein-sim starts and stops units through its own proxy.
+# systemd over D-Bus (S2.02b, ADR-097, ADR-186): skein-systemd's own proxy, and skein-sim's of machined.
 zbus = { version = "6.11.1", default-features = false, features = [
   "proxy",
   "tokio",

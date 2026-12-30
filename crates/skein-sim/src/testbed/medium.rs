@@ -24,7 +24,7 @@ use tracing::{error, warn};
 use super::ports::{
     Air, FileAction, LeftoverMedium, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError,
 };
-use super::systemd::{Unit, Units};
+use super::units::{Unit, Units};
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, Wserver};
 use crate::as_dyn_error;

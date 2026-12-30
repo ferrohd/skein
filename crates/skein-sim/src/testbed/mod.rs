@@ -18,6 +18,9 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+// shim: removed by S3.04c
+pub(crate) use skein_systemd as systemd;
+
 mod air;
 mod airtime;
 mod announce;
@@ -42,8 +45,8 @@ mod radar;
 mod rate;
 mod recorder;
 pub mod session;
-mod systemd;
 mod traffic;
+mod units;
 mod wire;
 mod wmediumd;
 mod wserver;
@@ -61,8 +64,9 @@ pub use node_system::{NodeSystem, NodeSystemError};
 pub use plan::{EudVeth, IfName, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
 pub use ports::{FileAction, MediumLeftover, NetlinkSocket, PortError};
 pub use recorder::{RecorderError, ThreadFailure};
-pub use systemd::{Job, JobResult, SystemdError, Unit};
+pub use systemd::{Job, JobResult, SystemdError};
 pub use traffic::{Endpoint, TrafficError};
+pub use units::Unit;
 pub use wserver::WserverError;
 
 /// Locks `m`, also when a panic poisoned it. What the testbed's mutexes guard changes in single

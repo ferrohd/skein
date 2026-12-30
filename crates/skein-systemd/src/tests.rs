@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rstest::rstest;
-use skein_common::testing::node_id;
 
+use super::testing::unit_name;
 use super::*;
 
 fn job_path(id: u32) -> OwnedObjectPath {
@@ -54,7 +54,7 @@ async fn a_job_ends_with_its_own_signal_whatever_the_others_say(
     let dropped = Arc::new(AtomicBool::new(false));
     let outcome = job_ended(
         Job::Start,
-        Unit::Wmediumd,
+        &unit_name("wmediumd.service"),
         &job_path(42),
         signals(&ended, &dropped),
         async || unreachable!("a job that is done needs no explanation"),
@@ -113,7 +113,7 @@ async fn each_job_of_a_recorded_transcript_ends_with_its_own_signal(
 ) {
     let outcome = job_ended(
         Job::Start,
-        Unit::Wmediumd,
+        &unit_name("wmediumd.service"),
         &job_path(job),
         signals(&recorded(), &Arc::new(AtomicBool::new(false))),
         async || None,
@@ -132,7 +132,7 @@ async fn a_job_whose_signal_is_not_in_a_recorded_transcript_has_no_result() {
     // As when the bus closes first.
     let missing = job_ended(
         Job::Stop,
-        Unit::Wmediumd,
+        &unit_name("wmediumd.service"),
         &job_path(595),
         signals(&recorded(), &Arc::new(AtomicBool::new(false))),
         async || None,
@@ -146,7 +146,7 @@ async fn a_failed_job_is_explained_only_once_its_signals_are_dropped() {
     let dropped = Arc::new(AtomicBool::new(false));
     let outcome = job_ended(
         Job::Stop,
-        Unit::Container(node_id(3)),
+        &unit_name("container@skein-3.service"),
         &job_path(7),
         signals(&[(7, "timeout"), (8, "done")], &dropped),
         async || {
@@ -172,7 +172,7 @@ async fn a_failed_job_is_explained_only_once_its_signals_are_dropped() {
         (job, unit, result, unit_result.as_deref()),
         (
             Job::Stop,
-            Unit::Container(node_id(3)),
+            unit_name("container@skein-3.service"),
             JobResult::Timeout,
             Some("timeout")
         )
@@ -180,10 +180,10 @@ async fn a_failed_job_is_explained_only_once_its_signals_are_dropped() {
 }
 
 #[tokio::test]
-async fn a_job_result_skein_sim_does_not_know_is_a_failure_that_says_what_systemd_said() {
+async fn a_job_result_skein_systemd_does_not_know_is_a_failure_that_says_what_systemd_said() {
     let outcome = job_ended(
         Job::Start,
-        Unit::Wmediumd,
+        &unit_name("wmediumd.service"),
         &job_path(9),
         signals(&[(9, "hibernated")], &Arc::new(AtomicBool::new(false))),
         async || Some("exit-code".to_owned()),
@@ -194,7 +194,7 @@ async fn a_job_result_skein_sim_does_not_know_is_a_failure_that_says_what_system
     };
     assert_eq!(
         error.to_string(),
-        "starting wmediumd.service: a job result skein-sim does not know \
+        "starting wmediumd.service: a job result skein-systemd does not know \
          (the service's result: exit-code)"
     );
     let source = std::error::Error::source(&error).map(ToString::to_string);
@@ -202,11 +202,99 @@ async fn a_job_result_skein_sim_does_not_know_is_a_failure_that_says_what_system
 }
 
 #[rstest]
-#[case::wmediumd(Unit::Wmediumd, "wmediumd.service")]
-#[case::a_container(Unit::Container(node_id(7)), "container@skein-7.service")]
-#[case::the_last_container(Unit::Container(node_id(254)), "container@skein-254.service")]
-fn units_are_named_as_systemd_names_them(#[case] unit: Unit, #[case] name: &str) {
-    assert_eq!(unit.to_string(), name);
+// systemd.unit(5)'s examples, and units this crate's consumers name.
+#[case::a_plain_service("wmediumd.service")]
+#[case::an_instance("container@skein-254.service")]
+#[case::an_instance_of_the_man_page("getty@tty3.service")]
+#[case::dots_in_the_prefix("dbus-org.freedesktop.network1.service")]
+#[case::an_escaped_path("dev-sda.device")]
+#[case::the_root_mount("-.mount")]
+#[case::a_target("default.target")]
+#[case::a_scope("init.scope")]
+#[case::an_escape_of_a_recorded_transcript("system-rec\\x2dok.slice")]
+#[case::colons_and_underscores("a:b_c.timer")]
+fn names_systemd_loads_are_unit_names(#[case] name: &str) {
+    let parsed: UnitName = name.parse().expect("a unit name");
+    assert_eq!(
+        (parsed.as_str(), parsed.to_string()),
+        (name, name.to_owned())
+    );
+    assert_eq!(UnitName::try_from(name.to_owned()), Ok(parsed));
+}
+
+#[rstest]
+#[case::empty("", UnitNameProblem::NoType)]
+#[case::without_a_type("wmediumd", UnitNameProblem::NoType)]
+#[case::with_an_unknown_type(
+    "wmediumd.conf",
+    UnitNameProblem::UnknownType(UnknownName::of::<UnitType>("conf"))
+)]
+#[case::with_a_type_of_the_wrong_case(
+    "wmediumd.Service",
+    UnitNameProblem::UnknownType(UnknownName::of::<UnitType>("Service"))
+)]
+#[case::a_type_alone(".service", UnitNameProblem::Empty)]
+#[case::a_template("container@.service", UnitNameProblem::Template)]
+#[case::an_instance_of_no_template("@skein-7.service", UnitNameProblem::Empty)]
+#[case::a_second_at("container@skein@7.service", UnitNameProblem::Character('@'))]
+#[case::a_space("wpa supplicant.service", UnitNameProblem::Character(' '))]
+#[case::a_slash("dev/sda.device", UnitNameProblem::Character('/'))]
+#[case::a_letter_beyond_ascii("nœud.service", UnitNameProblem::Character('œ'))]
+fn text_systemd_refuses_is_no_unit_name(#[case] name: &str, #[case] problem: UnitNameProblem) {
+    let error = name.parse::<UnitName>().expect_err("not a unit name");
+    assert_eq!(error.problem(), &problem);
+    assert_eq!(UnitName::try_from(name.to_owned()), Err(error));
+}
+
+#[test]
+fn a_unit_name_has_at_most_255_characters() {
+    let longest = format!("{}.service", "a".repeat(247));
+    assert_eq!(unit_name(&longest).as_str().len(), 255);
+    let longer = format!("a{longest}");
+    let problem = longer.parse::<UnitName>().map_err(|e| e.problem().clone());
+    assert_eq!(problem, Err(UnitNameProblem::TooLong(256)));
+}
+
+#[test]
+fn a_name_that_is_no_unit_name_says_which_and_why() {
+    let error = "wmediumd.conf"
+        .parse::<UnitName>()
+        .expect_err("not a unit name");
+    let mut chain = vec![error.to_string()];
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        chain.push(cause.to_string());
+        source = cause.source();
+    }
+    assert_eq!(
+        chain,
+        [
+            "\"wmediumd.conf\" is not a unit name",
+            "the type suffix",
+            "unknown unit type \"conf\"",
+        ]
+    );
+}
+
+#[test]
+fn every_unit_type_reads_back_from_systemds_name_and_names_units() {
+    skein_common::name::assert_text_forms::<UnitType>(&[
+        "service",
+        "socket",
+        "device",
+        "mount",
+        "automount",
+        "swap",
+        "target",
+        "path",
+        "timer",
+        "slice",
+        "scope",
+    ]);
+    for unit_type in UnitType::VARIANTS {
+        let name = format!("skein.{unit_type}");
+        assert_eq!(unit_name(&name).as_str(), name);
+    }
 }
 
 #[test]
@@ -256,7 +344,7 @@ fn every_state_reads_back_from_systemds_name_and_only_stopped_ones_are_not_runni
 fn a_failed_job_says_what_failed_and_why_the_service_stopped() {
     let error = SystemdError::Job {
         job: Job::Start,
-        unit: Unit::Wmediumd,
+        unit: unit_name("wmediumd.service"),
         result: JobResult::Failed,
         unit_result: Some("exit-code".to_owned()),
     };
@@ -268,23 +356,22 @@ fn a_failed_job_says_what_failed_and_why_the_service_stopped() {
 
 #[test]
 fn a_job_without_a_result_says_what_it_was_doing_to_which_unit() {
-    // Every job and one unit of each variant, each text from a match without a `_` arm: a new
-    // variant does not compile here until its text is pinned.
+    // Every job, each text from a match without a `_` arm: a new variant does not compile here
+    // until its text is pinned.
     for &job in Job::VARIANTS {
         let doing = match job {
             Job::Start => "starting",
             Job::Stop => "stopping",
         };
-        for unit in [Unit::Wmediumd, Unit::Container(node_id(7))] {
-            let name = match unit {
-                Unit::Wmediumd => "wmediumd.service",
-                Unit::Container(_) => "container@skein-7.service",
+        for name in ["wmediumd.service", "container@skein-7.service"] {
+            let error = SystemdError::NoJobResult {
+                job,
+                unit: unit_name(name),
             };
-            let error = SystemdError::NoJobResult { job, unit };
             assert_eq!(
                 error.to_string(),
                 format!("{doing} {name}: no result from systemd"),
-                "{job:?} {unit:?}"
+                "{job:?} {name}"
             );
         }
     }

@@ -19,7 +19,7 @@ use tokio::time::Instant;
 use super::Transcript;
 use crate::testbed::plan::{LinkState, Netns, Radio};
 use crate::testbed::ports::PortError;
-use crate::testbed::systemd::Unit;
+use crate::testbed::units::Unit;
 
 /// How many times a slow call lets the others run before it is made.
 const SLOW_YIELDS: usize = 3;

@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! skein-sim's systemd units (ADR-097, ADR-098): simhost's wmediumd and the nodes' containers,
+//! which the testbed's adapters start, stop and look at through the [`Units`] port, on systemd's
+//! client ([`Systemd`], ADR-186). A node's crash kills its container's init through machined
+//! (`org.freedesktop.machine1`'s `KillMachine`), and resets its unit's failed state
+//! (`ResetFailedUnit`, ADR-108), which are no jobs.
+
+use std::fmt;
+use std::future::Future;
+
+use skein_common::identity::NodeId;
+use zbus::proxy::CacheProperties;
+
+use super::plan::Netns;
+use super::systemd::{ActiveState, Systemd, SystemdError, UnitName};
+
+/// `KillMachine`'s target: the machine's leader, its init, as `machinectl kill --kill-whom=leader`.
+const KILL_WHOM: &str = "leader";
+/// simhost's wmediumd unit (`nixosModules.simhost`).
+const WMEDIUMD_UNIT: &str = "wmediumd.service";
+/// NixOS's container template (`nixos-containers.nix`); `container@<name>.service` is a
+/// container's.
+const CONTAINER_TEMPLATE: &str = "container@";
+
+#[zbus::proxy(
+    interface = "org.freedesktop.machine1.Manager",
+    default_service = "org.freedesktop.machine1",
+    default_path = "/org/freedesktop/machine1"
+)]
+trait Machines {
+    /// Sends `signal` to the machine's processes `whom` names.
+    fn kill_machine(&self, name: &str, whom: &str, signal: i32) -> zbus::Result<()>;
+}
+
+/// systemd's units, as the testbed's adapters start, stop and look at them (AGENTS.md: external
+/// systems behind ports): [`Systemd`] over D-Bus.
+pub(crate) trait Units {
+    /// Starts `unit` and waits until it has started.
+    ///
+    /// # Errors
+    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
+    /// or a bus error.
+    fn start(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send;
+
+    /// Stops `unit` and waits until it has stopped.
+    ///
+    /// # Errors
+    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
+    /// or a bus error.
+    fn stop(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send;
+
+    /// The state `unit` is in.
+    ///
+    /// # Errors
+    /// A bus error, or [`SystemdError::UnknownState`] for a state this systemd added.
+    fn state(&self, unit: Unit) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send;
+
+    /// Kills every process in `node`'s container at once, waiting for nothing: `SIGKILL` to its
+    /// init, whose death takes every other process of its PID namespace. systemd-nspawn, which
+    /// runs it, survives it, cleans up and exits; killed itself, it would leave its runtime
+    /// directory, and the next boot of the container would refuse to start (measured in the VM
+    /// test `sim-power`, 2026-12-22).
+    ///
+    /// # Errors
+    /// A bus error, as when the container does not run.
+    fn kill_container(&self, node: NodeId)
+    -> impl Future<Output = Result<(), SystemdError>> + Send;
+
+    /// Resets `unit`'s failed state and its start rate limit, as `systemctl reset-failed`.
+    ///
+    /// # Errors
+    /// A bus error.
+    fn reset_failed(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send;
+}
+
+/// The client's own methods, on each unit's name; machined through a proxy on its connection.
+impl Units for Systemd {
+    async fn start(&self, unit: Unit) -> Result<(), SystemdError> {
+        Systemd::start(self, &unit.into()).await
+    }
+
+    async fn stop(&self, unit: Unit) -> Result<(), SystemdError> {
+        Systemd::stop(self, &unit.into()).await
+    }
+
+    async fn state(&self, unit: Unit) -> Result<ActiveState, SystemdError> {
+        Systemd::state(self, &unit.into()).await
+    }
+
+    async fn kill_container(&self, node: NodeId) -> Result<(), SystemdError> {
+        // The template names the machine after its instance (`--machine`): the node's namespace.
+        let machine = Netns::Node(node).to_string();
+        let machines = MachinesProxy::builder(self.connection())
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        Ok(machines
+            .kill_machine(&machine, KILL_WHOM, nix::libc::SIGKILL)
+            .await?)
+    }
+
+    async fn reset_failed(&self, unit: Unit) -> Result<(), SystemdError> {
+        Systemd::reset_failed(self, &unit.into()).await
+    }
+}
+
+/// A unit skein-sim starts and stops; it displays as systemd names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    /// simhost's wmediumd (ADR-096).
+    Wmediumd,
+    /// A node's container: the instance of NixOS's container template named like the node's
+    /// namespace, `container@skein-<N>.service` (ADR-098).
+    Container(NodeId),
+}
+
+impl fmt::Display for Unit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Wmediumd => f.write_str(WMEDIUMD_UNIT),
+            Self::Container(node) => {
+                write!(f, "{CONTAINER_TEMPLATE}{}.service", Netns::Node(*node))
+            }
+        }
+    }
+}
+
+impl From<Unit> for UnitName {
+    #[expect(
+        clippy::expect_used,
+        reason = "every unit's name is a unit name: `every_unit_has_a_unit_name` reads each"
+    )]
+    fn from(unit: Unit) -> Self {
+        unit.to_string().try_into().expect("a unit's name")
+    }
+}
+
+#[cfg(test)]
+mod tests;
