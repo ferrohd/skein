@@ -138,16 +138,14 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
 - **Dependencies** (`proj-workspace-deps`): every dependency of every crate, internal or external, is declared once in
   the root `Cargo.toml` `[workspace.dependencies]`, so the workspace has one version of each; a crate writes
   `name.workspace = true` (adding `features` if needed), never its own version (`checks.workspace-deps`).
-- **Crate layers** (ADR-176): 0 vocabulary (`skein-common`, `skein-proto`) · 1 pure libraries (`skein-sim-model`,
-  `skein-api`, the daemon cores) · 2 adapters, plumbing and harness (`skein-netlink`, `skein-runtime`) · 3 shell
-  libraries (`skein-sim-testbed`) · 4 executables. A path dependency, dev-dependencies included, points to a lower
-  layer (a crate's dev-dependency on itself with `test-util` excepted), and nothing depends on an executable
-  (`checks.crate-layers`); layers 0–2 have dependency lists in `nix/rust.nix` (`checks.crate-deps`). Each binary is
-  built from the crates it compiles, so an edit rebuilds only the binaries that compile its crate. A crate is split
-  off only for a reason its PR names: a second consumer, isolating code that can be pure, a measured bottleneck, a
-  technical need (a proc macro, an FFI wrapper); never for tidiness alone.
+- **Crate dependencies** (ADR-188): the pure crates and the daemon cores (`skein-common`, `skein-proto`,
+  `skein-sim-model`, `skein-api`, each `skein-*-core`) have their dependency lists in `nix/rust.nix`
+  (`checks.crate-deps`), so no async runtime, socket or I/O crate reaches them; a new one joins with its list. Each
+  binary is built from the crates it compiles, so an edit rebuilds only the binaries that compile its crate
+  (ADR-176). A crate is split off only for a reason its PR names: a second consumer, isolating code that can be pure,
+  a measured bottleneck, a technical need (a proc macro, an FFI wrapper); never for tidiness alone.
 - **A crate's own `AGENTS.md`** (ADR-175): every new crate has a short one beside its `Cargo.toml`: its purpose in one
-  line, its layer, what it must not depend on, and its invariants, the absences first ("no tokio, no clock reads").
+  line, what it must not depend on, and its invariants, the absences first ("no tokio, no clock reads").
   It adds to this file and never contradicts it.
 - **Lints** live in `[workspace.lints]` (`Cargo.toml`, incl. `clippy::pedantic`; clippy's `correctness` is an error
   even locally); the checks fail on any warning, including Cargo's own lints such as unused dependencies. Some rules

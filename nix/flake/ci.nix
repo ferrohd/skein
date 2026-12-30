@@ -80,7 +80,6 @@ in
         "rust-version"
         "workspace-deps"
         "crate-deps"
-        "crate-layers"
         "test-util-dev-only"
         "eval-crates"
         "devshell"

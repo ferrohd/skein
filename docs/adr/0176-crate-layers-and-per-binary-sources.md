@@ -1,4 +1,4 @@
-# ADR-176 Crate layers checked, and each binary built from its own crates
+# ADR-176 Crate layers checked, and each binary built from its own crates **[Amended by ADR-188: items 1–3, no layers; lists for the pure crates and the daemon cores]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30

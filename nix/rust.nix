@@ -20,7 +20,6 @@ let
   inherit (lib.importTOML ../Cargo.toml) workspace;
   workspaceDependencies = workspace.dependencies;
   crates = import ./lib/crates.nix { inherit lib; };
-  inherit (crates) layer;
 
   src = lib.fileset.toSource {
     root = ../.;
@@ -190,20 +189,9 @@ let
     ) manifests
   );
 
-  # ADR-176 item 1: every crate's layer. A path dependency points to a lower layer, so nothing depends on an
-  # executable (checks.crate-layers); a new crate joins here.
-  layers = {
-    skein-common = layer.vocabulary;
-    skein-proto = layer.vocabulary;
-    skein-sim-model = layer.pureLibraries;
-    skeinctl = layer.executables;
-    skein-sim = layer.executables;
-    skein-static-mesh = layer.executables;
-  };
-
-  # ADR-075 item 4, a list per crate since ADR-114 item 4, for every crate of layers 0–2 since ADR-176 item 3
-  # (checks.crate-layers): each of these crates has its direct dependencies (normal, build and target-specific) on its
-  # list. The pure crates get no async runtime, HTTP, protobuf, netlink, GStreamer or systemd, and the Skein crates they
+  # ADR-075 item 4, a list per crate since ADR-114 item 4, for every pure crate and daemon core since ADR-188 (a new one
+  # joins here with its list): each of these crates has its direct dependencies (normal, build and target-specific) on
+  # its list. The pure crates get no async runtime, HTTP, protobuf, netlink, GStreamer or systemd, and the Skein crates they
   # depend on keep the direction of ADR-075 item 3 and ADR-114 item 3. Adding a crate to a list is reviewed in its PR
   # with the ADR-081 vetting (an ADR only where ADR-081 item 4 asks for one); transitive dependencies come only through
   # these.
@@ -396,25 +384,6 @@ in
           exit 1
         ''
     );
-    crate-layers = manifestCheck "crate-layers" {
-      failures = crates.layerFailures {
-        inherit
-          manifests
-          workspaceDependencies
-          layers
-          allowedDeps
-          ;
-      };
-      summary = lib.mapAttrsToList (crate: number: "${crate}: layer ${toString number}") layers ++ [
-        "every path dependency points to a lower layer; layers 0–2 have their lists"
-      ];
-      rules = [
-        "Every crate has a layer in nix/rust.nix (ADR-176): 0 vocabulary, 1 pure libraries, 2 adapters, plumbing and"
-        "harness, 3 shell libraries, 4 executables. A path dependency, dev-dependencies included, points to a lower"
-        "layer, so nothing depends on an executable; a crate's dev-dependency on itself with test-util is allowed."
-        "A crate of layers 0–2 has its dependency list (allowedDeps, checks.crate-deps), added in the same PR."
-      ];
-    };
     test-util-dev-only = manifestCheck "test-util-dev-only" {
       failures = crates.testUtilFailures { inherit manifests workspaceDependencies; };
       summary = [

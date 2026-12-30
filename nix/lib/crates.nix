@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Rules over the workspace's crates (ADR-176), pure functions of their manifests, so nix/rust.nix
+# Rules over the workspace's crates (ADR-176, ADR-188), pure functions of their manifests, so nix/rust.nix
 # applies them to the workspace and nix/tests/eval-crates.nix to seeded ones. Every function takes
 # - `manifests`: each crate's parsed Cargo.toml, keyed by its directory under crates/ (members =
 #   ["crates/*"]);
@@ -10,26 +10,11 @@
 # says it for a person, naming the crate and the dependency or feature.
 { lib }:
 let
-  # ADR-176 item 1. Layer N may depend on layers below N only.
-  layer = {
-    vocabulary = 0;
-    pureLibraries = 1;
-    adapters = 2;
-    shellLibraries = 3;
-    executables = 4;
-  };
-
-  kinds = {
-    normal = "dependencies";
-    dev = "dev-dependencies";
-    build = "build-dependencies";
-  };
-  # What `cargo build -p NAME` compiles: no dev-dependency.
+  # The dependency tables `cargo build -p NAME` compiles: no dev-dependency.
   builtKinds = [
-    kinds.normal
-    kinds.build
+    "dependencies"
+    "build-dependencies"
   ];
-  allKinds = lib.attrValues kinds;
 
   testUtil = "test-util";
 
@@ -90,57 +75,10 @@ let
   failure = crate: rule: message: { inherit crate rule message; };
 in
 {
-  inherit layer;
-
   # The dependency tables of the given kinds ("dependencies", "dev-dependencies",
   # "build-dependencies"), target-specific ones included.
   depTables = tableKinds: manifest: map (table: table.deps) (tablesOf tableKinds manifest);
   inherit isInherited;
-
-  # checks.crate-layers (ADR-176 items 1–3). `layers` gives each crate its layer (`layer.*`),
-  # `allowedDeps` each crate of layers 0–2 its dependency list (checks.crate-deps). Rules:
-  # - no-layer: a crate has no layer;
-  # - direction: a path dependency of any kind, target tables included, does not point to a crate of
-  #   a lower layer: one of the same layer or above, an executable included, or one without a
-  #   layer. A crate's dev-dependency on itself with `test-util` is allowed: its integration tests
-  #   use the helpers that feature turns on;
-  # - no-list: a crate of layers 0–2 has no dependency list.
-  layerFailures =
-    {
-      manifests,
-      workspaceDependencies,
-      layers,
-      allowedDeps,
-    }:
-    let
-      crates = lib.attrNames manifests;
-      layered = lib.filter (crate: layers ? ${crate}) crates;
-      layerLabel = crate: if layers ? ${crate} then "layer ${toString layers.${crate}}" else "no layer";
-
-      ownTestUtil =
-        crate: dep: dep.kind == kinds.dev && dep.crate == crate && lib.elem testUtil dep.features;
-      below = crate: dep: layers ? ${dep.crate} && layers.${dep.crate} < layers.${crate};
-      upward =
-        crate:
-        map
-          (
-            dep:
-            failure crate "direction"
-              "crates/${crate} (${layerLabel crate}): [${dep.table}] ${dep.crate} (${layerLabel dep.crate}) is not in a lower layer"
-          )
-          (
-            lib.filter (dep: !(below crate dep || ownTestUtil crate dep)) (
-              pathDependenciesOf workspaceDependencies allKinds manifests.${crate}
-            )
-          );
-    in
-    map (crate: failure crate "no-layer" "crates/${crate}: no layer") (
-      lib.filter (crate: !(layers ? ${crate})) crates
-    )
-    ++ lib.concatMap upward layered
-    ++ map (
-      crate: failure crate "no-list" "crates/${crate} (${layerLabel crate}): no dependency list"
-    ) (lib.filter (crate: layers.${crate} <= layer.adapters && !(allowedDeps ? ${crate})) layered);
 
   # checks.test-util-dev-only (ADR-176 item 6): test helpers reach no binary, so only
   # dev-dependencies turn on a `test-util` feature. Rules:

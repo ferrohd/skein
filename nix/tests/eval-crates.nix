@@ -1,18 +1,16 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Eval test (S3.01e, ADR-176): the rules of nix/lib/crates.nix on a seeded workspace shaped like
-# Skein's, with crates in every layer, two of them executables.
+# Skein's, two of its crates executables.
 # - As seeded, it keeps every rule: its dev-dependencies turn on test-util, skein-sim-model's on
 #   itself included, and skein-sim-model's test-util turns on skein-common's.
 # - Each case changes it once and must fail exactly the rules it names, on the crates it names:
-#   checks.crate-layers (no-layer, direction, no-list) and checks.test-util-dev-only
-#   (test-util-dependency, test-util-feature).
+#   checks.test-util-dev-only (test-util-dependency, test-util-feature).
 # - A binary's closure holds the crates its normal and build path dependencies reach, a target
 #   table's included, and none of its dev-dependencies.
 { pkgs, lib }:
 let
   crates = import ../lib/crates.nix { inherit lib; };
-  inherit (crates) layer;
 
   inherited = {
     workspace = true;
@@ -88,99 +86,14 @@ let
         dev-dependencies.skein-sim-model = testUtil;
       };
     };
-    layers = {
-      skein-common = layer.vocabulary;
-      skein-proto = layer.vocabulary;
-      skein-sim-model = layer.pureLibraries;
-      skein-runtime = layer.adapters;
-      skein-sim-testbed = layer.shellLibraries;
-      skein-sim = layer.executables;
-      skeinctl = layer.executables;
-    };
-    allowedDeps = lib.genAttrs [ "skein-common" "skein-proto" "skein-sim-model" "skein-runtime" ] (
-      _: [ ]
-    );
   };
   seededWith = lib.recursiveUpdate seeded;
-  seededWithout = attr: names: seeded // { ${attr} = removeAttrs seeded.${attr} names; };
 
   cases = [
     {
       name = "as seeded: test-util from dev-dependencies, skein-sim-model's on itself, and from skein-sim-model's test-util";
       workspace = seeded;
       want = [ ];
-    }
-    {
-      name = "an upward normal dependency";
-      workspace = seededWith { manifests.skein-sim-model.dependencies.skein-runtime = inherited; };
-      want = [ "skein-sim-model: direction" ];
-    }
-    {
-      name = "an upward dev-dependency";
-      workspace = seededWith { manifests.skein-common.dev-dependencies.skein-sim-model = testUtil; };
-      want = [ "skein-common: direction" ];
-    }
-    {
-      name = "an upward build-dependency";
-      workspace = seededWith { manifests.skein-proto.build-dependencies.skein-sim-model = inherited; };
-      want = [ "skein-proto: direction" ];
-    }
-    {
-      name = "an upward dependency in a target table";
-      workspace = seededWith {
-        manifests.skein-common.target.${linux}.dependencies.skein-runtime = inherited;
-      };
-      want = [ "skein-common: direction" ];
-    }
-    {
-      name = "an upward dependency by a path written in the crate";
-      workspace = seededWith {
-        manifests.skein-sim-model.dependencies.skein-runtime.path = "../skein-runtime";
-      };
-      want = [ "skein-sim-model: direction" ];
-    }
-    {
-      name = "a dependency within the same layer";
-      workspace = seededWith { manifests.skein-common.dependencies.skein-proto = inherited; };
-      want = [ "skein-common: direction" ];
-    }
-    {
-      name = "an executable depending on an executable";
-      workspace = seededWith { manifests.skein-sim.dependencies.skeinctl = inherited; };
-      want = [ "skein-sim: direction" ];
-    }
-    {
-      name = "an executable's dev-dependency on an executable";
-      workspace = seededWith { manifests.skeinctl.dev-dependencies.skein-sim = inherited; };
-      want = [ "skeinctl: direction" ];
-    }
-    {
-      name = "a crate's dev-dependency on itself without test-util";
-      workspace = seededWith { manifests.skein-runtime.dev-dependencies.skein-runtime = inherited; };
-      want = [ "skein-runtime: direction" ];
-    }
-    {
-      name = "a crate without a layer";
-      workspace = seededWith { manifests.skein-bench.dependencies.skein-sim-model = inherited; };
-      want = [ "skein-bench: no-layer" ];
-    }
-    {
-      name = "a dependency on a crate without a layer";
-      workspace = seededWithout "layers" [ "skein-runtime" ];
-      want = [
-        "skein-runtime: no-layer"
-        "skein-sim-testbed: direction"
-      ];
-    }
-    {
-      name = "a layer-0 crate without a list";
-      workspace = seededWithout "allowedDeps" [ "skein-proto" ];
-      want = [ "skein-proto: no-list" ];
-    }
-    {
-      name = "a layer-2 crate without a list";
-      workspace = seededWithout "allowedDeps" [ "skein-runtime" ];
-      want = [ "skein-runtime: no-list" ];
     }
     {
       name = "test-util in a normal dependency";
@@ -252,9 +165,7 @@ let
   ];
 
   failuresOf =
-    workspace:
-    crates.layerFailures workspace
-    ++ crates.testUtilFailures { inherit (workspace) manifests workspaceDependencies; };
+    workspace: crates.testUtilFailures { inherit (workspace) manifests workspaceDependencies; };
   results =
     map (
       c:
