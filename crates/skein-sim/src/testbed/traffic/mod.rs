@@ -8,7 +8,8 @@
 //! stops, so a datagram that arrives after the window still counts. Its sockets are made in its
 //! EUDs' namespaces, bound to the EUDs' addresses (10.73.N.100, until DHCP in S3.11) and to ports
 //! the kernel chooses; the sender learns the receiver's port in the process, so no port is set
-//! aside for them. A multicast flow's are bound to its group's port instead, and PTT's are in the
+//! aside for them. A TCP client's socket alone is not bound: `connect()` picks its port, as for a
+//! phone's app, and the route its address (ADR-167). A multicast flow's are bound to its group's port instead, and PTT's are in the
 //! nodes' namespaces, at their management addresses (10.73.N.1), as pttd's will be (ADR-121).
 //! Every datagram carries its flow, its sequence number among its sender's and its send time
 //! (`packet`), and every namespace shares simhost's one clock: the receiver knows each
@@ -146,7 +147,8 @@ impl FlowIndex {
     }
 }
 
-/// Where a flow's socket is: a namespace, and the address it binds.
+/// Where a flow's socket is: a namespace, and the address it binds, or, for a TCP client, the
+/// address the route picks (ADR-167).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Endpoint {
     netns: Netns,

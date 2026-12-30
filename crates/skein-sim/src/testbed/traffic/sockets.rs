@@ -4,9 +4,14 @@
 //! The flows' sockets in the run's namespaces (ADR-110). A socket stays in the namespace it was
 //! made in, so a thread made for it enters the namespace through its file under `/run/netns`, as
 //! `ip netns exec` does, makes and binds the socket, and ends (`netns.rs`: a runtime's thread must
-//! not change namespace). The socket then joins the runtime that asked for it. A TCP connection's
-//! socket is bound there to its source address, and connects from the runtime, so the flow's
-//! timeout applies to it.
+//! not change namespace). The socket then joins the runtime that asked for it.
+//!
+//! A TCP connection's socket is made there unbound ([`client_socket`]), and connects from the
+//! runtime, so the flow's timeout applies to it (ADR-167). As an app on a phone connects without
+//! binding, the kernel picks its port at `connect()`, from the namespace's range: Linux's choice
+//! per destination (RFC 6056's Algorithm 4), the even ports first, where `bind()` to port 0 takes
+//! an odd one at random whatever the destination. Its address is the EUD's: a node has one EUD,
+//! whose namespace holds that one address, which the route picks.
 //!
 //! A multicast group's receiver that joins is a UDP socket bound to the group's address and port,
 //! which other receivers in its namespace may share (`SO_REUSEADDR`: the kernel gives each of them
@@ -233,15 +238,16 @@ impl Sockets for NetnsSockets {
 
     async fn connect(&self, from: Endpoint, to: SocketAddrV4) -> io::Result<TcpStream> {
         let socket = self
-            .in_netns(from, move || {
-                let socket = TcpSocket::new_v4()?;
-                socket.bind(SocketAddr::from((from.address(), 0)))?;
-                Ok(socket)
-            })
+            .in_netns(from, client_socket)
             .await
             .map_err(io::Error::other)?;
         socket.connect(to.into()).await
     }
+}
+
+/// A TCP client's socket, unbound: `connect()` picks its port and the route its address (ADR-167).
+fn client_socket() -> io::Result<TcpSocket> {
+    TcpSocket::new_v4()
 }
 
 impl Datagram for UdpDatagram {
@@ -303,3 +309,6 @@ impl Listener for TcpListen {
         self.listener.accept().await.map(|(stream, _)| stream)
     }
 }
+
+#[cfg(test)]
+mod tests;
