@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: CC0-1.0
+# Commits that git blame skips: the squash commits of code moved between crates, so blame shows who wrote each line.
+# GitHub reads this file by its name; locally: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# #686 (S3.04b): skein-sim's systemd client moved into skein-systemd.
+72fb1500fdfcb0c99c908afd812d9dec688e6c5e
