@@ -245,11 +245,31 @@ fn after(now: Instant, by: Duration) -> Instant {
     100,
     Reread::Due
 )]
-#[case::keys_that_do_not_open_it(Ended::Keys, Closed::Mismatch, false, 10, Reread::Mismatch)]
-#[case::keys_that_do_not_open_it_read_100_ms_ago(
+#[case::keys_that_open_nothing_no_read_made_for_them(
     Ended::Keys,
     Closed::Mismatch,
     false,
+    10,
+    Reread::Replaced
+)]
+#[case::keys_that_open_nothing_a_read_made_for_them(
+    Ended::Keys,
+    Closed::Mismatch,
+    true,
+    10,
+    Reread::Mismatch
+)]
+#[case::keys_that_open_nothing_a_read_made_for_them_99_ms_ago(
+    Ended::Keys,
+    Closed::Mismatch,
+    true,
+    99,
+    Reread::Mismatch
+)]
+#[case::keys_that_open_nothing_read_100_ms_ago(
+    Ended::Keys,
+    Closed::Mismatch,
+    true,
     100,
     Reread::Due
 )]
@@ -272,7 +292,7 @@ fn after(now: Instant, by: Duration) -> Instant {
 async fn a_frame_its_radios_keys_left_closed_reads_them_again_by_why_and_how_long_ago(
     #[case] ended: Ended,
     #[case] why: Closed,
-    #[case] missed: bool,
+    #[case] marked: bool,
     #[case] millis: u64,
     #[case] expected: Reread,
 ) {
@@ -283,14 +303,16 @@ async fn a_frame_its_radios_keys_left_closed_reads_them_again_by_why_and_how_lon
     let start = Instant::now();
     let mut read = Read::new(start);
     read.ended = ended;
-    if missed {
+    // Marked: missed, for a missing key; checked, for keys that open nothing.
+    if marked {
         read.missed.insert(slot);
+        read.checked.insert(slot);
     }
     let reread = read.reread(slot, why, after(start, Duration::from_millis(millis)));
     assert_eq!(reread, expected);
     assert_eq!(
         reread.reads(),
-        matches!(expected, Reread::NewKey | Reread::Due),
+        matches!(expected, Reread::NewKey | Reread::Replaced | Reread::Due),
         "{reread:?}"
     );
 }
@@ -375,6 +397,101 @@ async fn a_key_a_read_found_is_read_again_at_once_when_it_is_missing_again() {
     assert_eq!(failed.kind(), "key-missing");
     assert_eq!(fake.reads(), [radio, radio]);
     // Made again: the key a read found before is read again at once.
+    fake.set(radio, vec![group_key(), pairwise_key()]);
+    ring.open(&probe, after(start, Duration::from_millis(20)))
+        .await
+        .expect("read again at once");
+    assert_eq!(fake.reads(), [radio, radio, radio]);
+}
+
+/// Node 4's pairwise key with node 1 before a peering made again, which no longer opens its probe.
+fn old_pairwise_key() -> InstalledKey {
+    installed(
+        0,
+        Some("02:73:00:01:00:24"),
+        "00000000000000000000000000000001",
+    )
+}
+
+/// #612: node 4's keys were read for another frame while its old pairwise key with node 1 was
+/// still there; a peering made again took it out and put a new one in, whose first frame comes
+/// within 100 ms.
+#[tokio::test(start_paused = true)]
+async fn a_key_replaced_just_after_a_read_opens_its_first_frame() {
+    let (probe, radio) = probe();
+    let probe = DataFrame::parse(&probe).expect("the probe");
+    let ogm = ogm();
+    let ogm = DataFrame::parse(&ogm).expect("the OGM");
+    let fake = FakeKeys::default();
+    fake.set(radio, vec![group_key(), old_pairwise_key()]);
+    let mut ring = KeyRing::new(fake.clone());
+    let start = Instant::now();
+    ring.open(&ogm, start).await.expect("the group key");
+    fake.set(radio, vec![group_key(), pairwise_key()]);
+    let opened = ring
+        .open(&probe, after(start, Duration::from_millis(10)))
+        .await
+        .expect("read again at once");
+    assert_eq!(
+        payload::category(opened, probe.receiver),
+        Category::ElpProbe
+    );
+    assert_eq!(fake.reads(), [radio, radio]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keys_that_still_open_nothing_after_the_read_made_for_them_wait_100_ms() {
+    let (probe, radio) = probe();
+    let probe = DataFrame::parse(&probe).expect("the probe");
+    let ogm = ogm();
+    let ogm = DataFrame::parse(&ogm).expect("the OGM");
+    let fake = FakeKeys::default();
+    fake.set(radio, vec![group_key(), old_pairwise_key()]);
+    let mut ring = KeyRing::new(fake.clone());
+    let start = Instant::now();
+    ring.open(&ogm, start).await.expect("the group key");
+    let asked_at = after(start, Duration::from_millis(10));
+    let failed = ring
+        .open(&probe, asked_at)
+        .await
+        .expect_err("still the old key");
+    assert_eq!(failed.kind(), "key-mismatch");
+    assert_eq!(fake.reads(), [radio, radio]);
+    // The new key comes now, but a read was made for the slot: none before 100 ms.
+    fake.set(radio, vec![group_key(), pairwise_key()]);
+    let failed = ring
+        .open(&probe, after(asked_at, Duration::from_millis(99)))
+        .await
+        .expect_err("not read again");
+    assert_eq!(failed.kind(), "key-mismatch");
+    assert_eq!(fake.reads(), [radio, radio]);
+    ring.open(&probe, after(asked_at, REREAD_AFTER))
+        .await
+        .expect("read again");
+    assert_eq!(fake.reads(), [radio, radio, radio]);
+}
+
+/// A slot whose frame opened, whose key a read made for another slot then found replaced, is read
+/// again at once for its next frame, though the last read was under 100 ms before.
+#[tokio::test(start_paused = true)]
+async fn a_slot_whose_frame_opened_is_read_again_at_once_when_its_key_is_replaced() {
+    let (probe, radio) = probe();
+    let mut to_node_7 = probe.clone();
+    to_node_7[4..10].copy_from_slice(&node_id(7).mac(MacRole::Mesh24).octets());
+    let to_node_7 = DataFrame::parse(&to_node_7).expect("a frame to node 7");
+    let probe = DataFrame::parse(&probe).expect("the probe");
+    let fake = FakeKeys::default();
+    fake.set(radio, vec![group_key(), pairwise_key()]);
+    let mut ring = KeyRing::new(fake.clone());
+    let start = Instant::now();
+    ring.open(&probe, start).await.expect("the pairwise key");
+    // A frame to node 7 reads the keys while node 1's slot holds a key that no longer opens it.
+    fake.set(radio, vec![group_key(), old_pairwise_key()]);
+    let failed = ring
+        .open(&to_node_7, after(start, Duration::from_millis(10)))
+        .await
+        .expect_err("no key for node 7");
+    assert_eq!(failed.kind(), "key-missing");
     fake.set(radio, vec![group_key(), pairwise_key()]);
     ring.open(&probe, after(start, Duration::from_millis(20)))
         .await

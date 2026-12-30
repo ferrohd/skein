@@ -14,11 +14,15 @@
 //! plaintext's check picks one ([`payload::parse`]).
 //!
 //! The keys are read the first time a radio's frame needs them, and again when none opens a frame
-//! (ADR-165):
+//! (ADR-165, ADR-169):
 //! - at once, when the frame's key is missing and no read has missed it since it was last there: a
 //!   new peering's keys are in debugfs before its first frame (`ieee80211_key_link` adds a key's
 //!   directory before it returns, and `wpa_supplicant` installs the keys before the peer link is
 //!   established, the first that mesh sends unicast data on), so one read finds them;
+//! - at once, when keys are in the frame's slot but none opens it, and no read has been made for it
+//!   since a frame of it last opened: a peering made again took the old key out and put a new one
+//!   in since the last read (the kernel never replaces a key in place in a mesh: the old station
+//!   and its keys go first), so one read finds the new one;
 //! - otherwise at most every [`REREAD_AFTER`], and a failed read waits as long.
 
 use std::collections::{HashMap, HashSet};
@@ -45,8 +49,8 @@ const CCMP_128: &str = "00-0f-ac:4";
 /// bytes, then a newline (`key_key_read`).
 const KEY_TEXT_BYTES: usize = 33;
 /// How soon a radio's keys are read again when none of them opens one of its frames, unless the
-/// frame's key is one no read has missed yet (ADR-165): seldom enough that a radio without keys
-/// costs little.
+/// frame's key is one no read has missed yet (ADR-165) or its slot's keys may have been replaced
+/// since the last read (ADR-169): seldom enough that a radio without keys costs little.
 pub(crate) const REREAD_AFTER: Duration = Duration::from_millis(100);
 
 /// A radio's CCMP-128 key. Cloned and compared in tests only, as its [`TemporalKey`].
@@ -308,7 +312,8 @@ impl Closed {
     }
 }
 
-/// Whether a radio's keys are read again for a frame they did not open, and why (ADR-165).
+/// Whether a radio's keys are read again for a frame they did not open, and why (ADR-165,
+/// ADR-169).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reread {
     /// Read: the radio's keys were never read.
@@ -316,13 +321,18 @@ enum Reread {
     /// Read now: the frame's key is missing, and no read has missed it since it was last there,
     /// so it may have come since the last read, as a new peering's key does.
     NewKey,
+    /// Read now: keys are in the frame's slot but none opens it, and no read has been made for it
+    /// since a frame of it last opened, so its key may have been replaced since the last read, as
+    /// a peering made again replaces it.
+    Replaced,
     /// Read: [`REREAD_AFTER`] has passed since the last read.
     Due,
     /// Not yet: the last read failed, and a failed read waits as long as a good one.
     Failed,
     /// Not yet: the frame's key is missing, and a read since it was last there missed it.
     Missed,
-    /// Not yet: keys are in the frame's slot, but none opens it.
+    /// Not yet: keys are in the frame's slot, but none opens it, and a read made for it since a
+    /// frame of it last opened found them so.
     Mismatch,
 }
 
@@ -330,7 +340,7 @@ impl Reread {
     /// Whether the keys are read.
     const fn reads(self) -> bool {
         match self {
-            Self::First | Self::NewKey | Self::Due => true,
+            Self::First | Self::NewKey | Self::Replaced | Self::Due => true,
             Self::Failed | Self::Missed | Self::Mismatch => false,
         }
     }
@@ -357,6 +367,9 @@ struct Read {
     /// The slots a read was made for and missed, since a read last found them: each is read
     /// again at once only once.
     missed: HashSet<Slot>,
+    /// The slots a read was made for and found keys in, since a frame of theirs last opened: a
+    /// slot whose keys open nothing is read again at once only if it is not here.
+    checked: HashSet<Slot>,
 }
 
 impl Read {
@@ -367,6 +380,7 @@ impl Read {
             at,
             ended: Ended::Keys,
             missed: HashSet::new(),
+            checked: HashSet::new(),
         }
     }
 
@@ -374,11 +388,20 @@ impl Read {
     fn found(&mut self, keys: Vec<InstalledKey>, slot: Slot) {
         self.missed
             .retain(|missed| !keys.iter().any(|key| missed.holds(key)));
-        if !keys.iter().any(|key| slot.holds(key)) {
+        if keys.iter().any(|key| slot.holds(key)) {
+            self.checked.insert(slot);
+        } else {
             self.missed.insert(slot);
         }
         self.keys = keys;
         self.ended = Ended::Keys;
+    }
+
+    /// A frame of `slot` opened: its next mismatch may be a new key's.
+    fn opened(&mut self, slot: Slot) {
+        if !self.checked.is_empty() {
+            self.checked.remove(&slot);
+        }
     }
 
     /// Whether to read again for a frame of `slot` these keys left closed for `why`, at `now`.
@@ -388,7 +411,8 @@ impl Read {
         }
         match (self.ended, why) {
             (Ended::Failed, Closed::Missing | Closed::Mismatch) => Reread::Failed,
-            (Ended::Keys, Closed::Mismatch) => Reread::Mismatch,
+            (Ended::Keys, Closed::Mismatch) if self.checked.contains(&slot) => Reread::Mismatch,
+            (Ended::Keys, Closed::Mismatch) => Reread::Replaced,
             (Ended::Keys, Closed::Missing) if self.missed.contains(&slot) => Reread::Missed,
             (Ended::Keys, Closed::Missing) => Reread::NewKey,
         }
@@ -439,17 +463,19 @@ impl<K: InstalledKeys> KeyRing<K> {
             transmitter: frame.transmitter,
             pn: ccmp.pn,
         };
-        match self.try_keys(radio, frame, slot, nonce, ciphertext) {
-            Ok(payload) => Ok(payload),
-            Err(why) if !self.reread(radio, slot, why, now).reads() => {
-                Err(why.unopened(radio, frame, slot))
-            }
-            Err(_) => {
-                self.read(radio, slot, now).await?;
-                self.try_keys(radio, frame, slot, nonce, ciphertext)
-                    .map_err(|why| why.unopened(radio, frame, slot))
-            }
+        let mut tried = self.try_keys(radio, frame, slot, nonce, ciphertext);
+        if let Err(why) = tried
+            && self.reread(radio, slot, why, now).reads()
+        {
+            self.read(radio, slot, now).await?;
+            tried = self.try_keys(radio, frame, slot, nonce, ciphertext);
         }
+        if tried.is_ok()
+            && let Some(read) = self.radios.get_mut(&radio)
+        {
+            read.opened(slot);
+        }
+        tried.map_err(|why| why.unopened(radio, frame, slot))
     }
 
     /// Whether to read `radio`'s keys again for a frame of `slot` they left closed for `why`.
