@@ -18,6 +18,8 @@ let
   craneLib = (crane.mkLib pkgs).overrideToolchain toolchainFor;
 
   inherit (lib.importTOML ../Cargo.toml) workspace;
+  workspaceDependencies = workspace.dependencies;
+  crates = import ./lib/crates.nix { inherit lib; };
 
   src = lib.fileset.toSource {
     root = ../.;
@@ -30,14 +32,15 @@ let
       ../crates
     ];
   };
-  # The binaries' source, without what `cargo build --release -p NAME` never reads: the checks' configuration, test
-  # code and test data. `tests.rs` and `tests/` modules are #[cfg(test)]; `testing`, `fixtures` and `examples` are
-  # #[cfg(test)] or cfg(any(test, feature = "test-util")), a feature only dev-dependencies turn on; a crate's `tests/`
-  # holds its integration tests and their fixtures, `snapshots/` and `proptest-regressions/` hold test data. A change
-  # to these alone rebuilds no binary, no sim-node and no VM test. A production file left out by mistake fails the
-  # build (E0583), never silently.
+  # What `cargo build --release -p NAME` never reads of a crate: test code and test data (ADR-176 item 5). The modules
+  # in `tests.rs`, `fake_net.rs`, `recorded.rs`, `test_support.rs`, `tests/` and `fakes/` are #[cfg(test)]; `testing`,
+  # `fixtures` and `examples` are #[cfg(test)] or cfg(any(test, feature = "test-util")), a feature only
+  # dev-dependencies turn on (checks.test-util-dev-only); a crate's `tests/` holds its integration tests and their
+  # fixtures, `snapshots/` and `proptest-regressions/` hold test data. A change to these alone rebuilds no binary, no
+  # sim-node and no VM test. A production file left out by mistake fails the build (E0583), never silently.
   testOnlyDirs = [
     "tests"
+    "fakes"
     "snapshots"
     "proptest-regressions"
   ];
@@ -46,20 +49,44 @@ let
     "testing.rs"
     "fixtures.rs"
     "examples.rs"
+    "fake_net.rs"
+    "recorded.rs"
+    "test_support.rs"
   ];
-  binarySrc = lib.cleanSourceWith {
-    src = lib.fileset.toSource {
-      root = ../.;
-      fileset = lib.fileset.unions [
-        ../Cargo.toml
-        ../Cargo.lock
-        ../crates
-      ];
+  # The root manifest and lock file, and the crates' sources without their test code and data.
+  crateSources =
+    names:
+    lib.cleanSourceWith {
+      src = lib.fileset.toSource {
+        root = ../.;
+        fileset = lib.fileset.unions (
+          [
+            ../Cargo.toml
+            ../Cargo.lock
+          ]
+          ++ map (name: ../crates + "/${name}") names
+        );
+      };
+      filter =
+        path: type:
+        !lib.elem (baseNameOf path) (if type == "directory" then testOnlyDirs else testOnlyFiles);
     };
-    filter =
-      path: type:
-      !lib.elem (baseNameOf path) (if type == "directory" then testOnlyDirs else testOnlyFiles);
-  };
+  # A binary's source (ADR-176 item 4): the crates it compiles (`crates.closure`) and every other member as its
+  # manifest with stub targets, as `cargo build --locked -p NAME` reads every member's manifest to check the lock file
+  # (without them it fails, "cannot update the lock file": tested 2026-12-30). An edit to a crate thus rebuilds only
+  # the binaries that compile it. The stubs are crane's dummy source with whole manifests, as cargo-deny's: crane reads
+  # the manifests at evaluation and writes them anew, so of another member only what its manifest declares reaches
+  # the source. The crates of the closure then replace their stubs.
+  binarySrc =
+    name:
+    craneLib.mkDummySrc {
+      inherit src;
+      cleanCargoTomlFilter = _: true;
+      extraDummyScript = "cp -rf --no-preserve=mode ${crateSources (closure name)}/. $out";
+    };
+  closure = crates.closure { inherit manifests workspaceDependencies; };
+
+  cargoVendorDir = craneLib.vendorCargoDeps { inherit src; };
 
   commonArgs = {
     inherit src;
@@ -119,9 +146,12 @@ let
     craneLib.buildPackage (
       commonArgs
       // {
-        src = binarySrc;
-        inherit cargoArtifacts;
+        src = binarySrc name;
+        inherit cargoArtifacts cargoVendorDir;
         pname = name;
+        # The source is a derivation: crane would read its lock file (for the vendored dependencies) and its manifest
+        # (for the description) at evaluation, an import from derivation. Both come from the tree instead.
+        cargoToml = ../crates + "/${name}/Cargo.toml";
         cargoExtraArgs = binaryCargoArgs name;
         doCheck = false;
       }
@@ -144,17 +174,10 @@ let
   manifests = lib.mapAttrs (crate: _: lib.importTOML (../crates + "/${crate}/Cargo.toml")) (
     lib.filterAttrs (_: type: type == "directory") (builtins.readDir ../crates)
   );
-  # A manifest's dependency tables: normal, dev and build, also under `[target.'cfg(…)'.*]`.
-  depTables =
-    kinds: manifest:
-    map (kind: manifest.${kind} or { }) kinds
-    ++ lib.concatMap (target: map (kind: target.${kind} or { }) kinds) (
-      lib.attrValues (manifest.target or { })
-    );
+  inherit (crates) depTables isInherited;
 
   # Every dependency is declared once in [workspace.dependencies], so the workspace has one version of each
   # (AGENTS.md); a crate writes `name.workspace = true` and may only add features.
-  isInherited = spec: lib.isAttrs spec && (spec.workspace or false) == true;
   notInherited = lib.concatLists (
     lib.mapAttrsToList (
       crate: manifest:
@@ -166,11 +189,12 @@ let
     ) manifests
   );
 
-  # ADR-075 item 4, a list per crate since ADR-114 item 4: each of these crates has its direct dependencies (normal,
-  # build and target-specific) on its list. The pure crates get no async runtime, HTTP, protobuf, netlink, GStreamer
-  # or systemd, and the Skein crates they depend on keep the direction of ADR-075 item 3 and ADR-114 item 3. Adding a
-  # crate to a list is reviewed in its PR with the ADR-081 vetting (an ADR only where ADR-081 item 4 asks for one);
-  # transitive dependencies come only through these.
+  # ADR-075 item 4, a list per crate since ADR-114 item 4, for every pure crate and daemon core since ADR-188 (a new one
+  # joins here with its list): each of these crates has its direct dependencies (normal, build and target-specific) on
+  # its list. The pure crates get no async runtime, HTTP, protobuf, netlink, GStreamer or systemd, and the Skein crates they
+  # depend on keep the direction of ADR-075 item 3 and ADR-114 item 3. Adding a crate to a list is reviewed in its PR
+  # with the ADR-081 vetting (an ADR only where ADR-081 item 4 asks for one); transitive dependencies come only through
+  # these.
   allowedDeps = {
     # ADR-075: pure and synchronous.
     skein-common = [
@@ -216,6 +240,33 @@ let
   extraDeps = lib.filterAttrs (_: extra: extra != [ ]) (
     lib.mapAttrs (crate: allowed: lib.subtractLists allowed (directDeps crate)) allowedDeps
   );
+
+  # A check of rules over the manifests (nix/lib/crates.nix): its summary when none fails, else each failure and
+  # what the rules ask.
+  manifestCheck =
+    name:
+    {
+      failures,
+      summary,
+      rules,
+    }:
+    let
+      echo = lines: lib.concatMapStrings (line: "echo ${lib.escapeShellArg line}\n") lines;
+    in
+    pkgs.runCommand name { } (
+      if failures == [ ] then
+        ''
+          ${echo summary}
+          touch $out
+        ''
+      else
+        ''
+          {
+          ${echo (map (failure: failure.message) failures ++ rules)}
+          } >&2
+          exit 1
+        ''
+    );
 in
 {
   inherit toolchain rustdocCodes;
@@ -289,7 +340,7 @@ in
           extraDummyScript = "cp ${../deny.toml} $out/deny.toml";
         };
         # From the source: reading the dummy source's Cargo.lock would be an import from derivation.
-        cargoVendorDir = craneLib.vendorCargoDeps { inherit src; };
+        inherit cargoVendorDir;
       }
     );
     rust-version = pkgs.runCommand "rust-version" { } (
@@ -333,5 +384,16 @@ in
           exit 1
         ''
     );
+    test-util-dev-only = manifestCheck "test-util-dev-only" {
+      failures = crates.testUtilFailures { inherit manifests workspaceDependencies; };
+      summary = [
+        "test-util: turned on by dev-dependencies only, in ${toString (lib.length (lib.attrNames manifests))} crates"
+      ];
+      rules = [
+        "Only [dev-dependencies] turn on a test-util feature (ADR-176 item 6), so no binary compiles test helpers:"
+        "feature unification hides one turned on by a normal dependency in workspace builds. A crate's own test-util"
+        "feature may turn on its dependencies' test-util."
+      ];
+    };
   };
 }

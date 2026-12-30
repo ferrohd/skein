@@ -1,4 +1,4 @@
-# ADR-181 In-process tests of several daemon cores on virtual time
+# ADR-181 In-process tests of several daemon cores on virtual time **[Amended by ADR-188: item 4, no layer rule asks for the harness crate]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30

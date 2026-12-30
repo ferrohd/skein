@@ -80,6 +80,8 @@ in
         "rust-version"
         "workspace-deps"
         "crate-deps"
+        "test-util-dev-only"
+        "eval-crates"
         "devshell"
         "docs-links"
         "reuse"
