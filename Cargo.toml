@@ -10,7 +10,7 @@ members = ["crates/*"]
 version = "0.0.0"
 edition = "2024"
 # The minor release of the pinned toolchain (rust-toolchain.toml, ADR-074); checks.rust-version keeps them equal.
-rust-version = "1.100"
+rust-version = "1.101"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/ferrohd/skein"
 publish = false
