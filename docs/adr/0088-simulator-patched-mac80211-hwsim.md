@@ -1,4 +1,4 @@
-# ADR-088 The simulator runs a patched mac80211_hwsim that reports A-MPDU tx status **[Amended by ADR-139: a second patch, frames through mac80211's TXQ scheduler; ADR-164: item 2, a failed frame without a Block Ack; a third patch, short frames from wmediumd]**
+# ADR-088 The simulator runs a patched mac80211_hwsim that reports A-MPDU tx status **[Amended by ADR-139: a second patch, frames through mac80211's TXQ scheduler; ADR-164: item 2, a failed frame without a Block Ack; a third patch, short frames from wmediumd; ADR-174: a fourth patch, each TBTT beaconed once]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

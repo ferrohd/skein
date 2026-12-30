@@ -20,6 +20,9 @@ between the EUDs of nodes 1 and 4, in skein-sim itself, and writes what each mea
 - download, TCP bulk from 4 to 1 from 40 s to 70 s: it connects, carries bytes each second, and closes with its window;
 - upload, UDP bulk from 1 to 4 from 40 s to 60 s: 2 Mb/s in 1200-B datagrams, most received while the download fills
   the link the other way;
+- beacons, while the download fills the link: each node's mesh24 beacons once each 200-TU interval (04 §4.1), each
+  TBTT once although mesh synchronisation keeps setting the TSF back, where hwsim beaconed up to twice an interval
+  under load (#287, ADR-174);
 - the run ends by itself at 110 s and judges its asserts into its report/asserts.csv, each value as this script works
   it out from the flows' files on its own (delivered, the 95th percentile of the delay, the reroute,
   the longest gap, and the longest delay of the datagrams sent from the restore on, which no backlog of the cut holds:
@@ -34,7 +37,8 @@ The run's CSV files, report.md, the plots and wmediumd's journal are read whole 
 (guest_files.py): the console can return a long output shortened without an error (#608).
 
 params: scenario (the run, which ends by itself), holding (the same without the assert built to fail), guest_files
-(guest_files.py, which reads a file or a long output whole).
+(guest_files.py, which reads a file or a long output whole), beacons (beacons.py, each radio's beacons in a window and
+the counts its interval allows).
 """
 
 import itertools
@@ -50,6 +54,7 @@ from datetime import timedelta
 from xml.etree import ElementTree
 
 guest_files = runpy.run_path(params["guest_files"])
+beacons = runpy.run_path(params["beacons"])
 
 UNIT = "skein-sim-run"
 RUNS = "/var/lib/skein-sim/runs/sim-traffic"
@@ -57,6 +62,8 @@ RUNS = "/var/lib/skein-sim/runs/sim-traffic"
 PROBE_PER_SECOND = 50
 PROBE_START, PROBE_END = 40.0, 100.0
 CUT, RESTORE = 75.0, 85.0
+# The download's window, the TCP bulk flow that fills the link (sim-traffic.nix).
+DOWNLOAD_START, DOWNLOAD_END = 40.0, 70.0
 # Exit statuses (ADR-127): an assert did not hold, the command failed.
 BROKEN, FAILED = 1, 2
 # NETLINK_GENERIC (include/uapi/linux/netlink.h): the protocol of wmediumd's socket to hwsim, /proc/net/netlink's Eth.
@@ -297,6 +304,14 @@ with subtest("upload: UDP from 1 to 4 at 2 Mb/s in 1200-B datagrams, most receiv
     # simhost's vCPUs loaded. The bar stays at 80 % until CI's runs re-derive it (#381).
     assert len(received) >= 0.8 * len(sent), (len(received), len(sent))
     machine.log(f"upload: {len(sent)} sent, {len(received)} received")
+
+with subtest("beacons under load: each node's mesh24 beacons once each 200-TU interval while the download runs"):
+    # mesh5 joins after its CAC, during the download: mesh24 runs throughout.
+    window = (DOWNLOAD_START, DOWNLOAD_END)
+    sent, allowed = beacons["counts"](rows(f"{run}/metrics/airtime.csv"), window), beacons["allowed"](window)
+    for node in (1, 4):
+        assert sent[(str(node), "mesh24")] in allowed, (node, sent, allowed)
+    machine.log(f"beacons from {DOWNLOAD_START} s to {DOWNLOAD_END} s: {dict(sent)}, allowed {allowed}")
 
 
 with subtest("the run ends by itself, removes its testbed, records its ending and judges its asserts"):
