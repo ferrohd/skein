@@ -1,4 +1,4 @@
-# ADR-171 Multicast: batman-adv's multicast packet type for every packet that fits, unicast copies only for larger ones
+# ADR-171 Multicast: batman-adv's multicast packet type for every packet that fits, unicast copies only for larger ones **[Amended by S2.25 (#639): #417 pins the limit at two destinations, 1212 B, not the 932 B at 49]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30
@@ -105,7 +105,8 @@ master `154c10175ec5` (2026-12-04) changes none of it.
     list (`include/uapi/linux/ipv6.h`); a VM check that every originator announces `have_mc_ptype_capa`.
   - **#104 (S9.03):** T7 judges the envelope per traffic class.
   - **#417 (S2.25)** tests the packet type across a relay, the 932-B limit and the capability's switch-off under this
-    ADR.
+    ADR. **[S2.25 (#639): the limit to the byte at its two destinations, a 1212-B UDP payload in the packet type and a
+    1213-B one as copies; the 932 B is 04 §8's limit at 49 destinations (T7, S9.03)]**
   - **#418 (S2.26)** gives gossip categories of its own (ADR-172).
 - **Risks:** N4's mitigation names the mesh-wide capability. A batman node outside Skein's release that sends no
   multicast TVLV turns the packet type off as well, and 802.1Q-tagged multicast always floods.
