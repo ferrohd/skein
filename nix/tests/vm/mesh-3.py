@@ -7,7 +7,8 @@ Each node runs mesh24 and mesh5 as mesh points on its own radios with its 04 §9
 mesh24 first, and br0 = bat0 + usb0 with 10.73.N.1/16 (04 §7, §9); mesh_nolearn is set once each band has joined.
 mesh24 peers at once; mesh5 after the 60-s CAC on 132+136, the first pair of the mesh "a" (not the lowest one). The
 nodes stand 150 m apart in a line, and skein-sim sets every link from the link budget (ADR-101, ADR-105): node 1 hears
-node 4 on both bands but not node 7, so it reaches node 7 through node 4, and EUD 1 pings EUD 7.
+node 4 on both bands but not node 7, so it reaches node 7 through node 4, and EUD 1 pings EUD 7. No node sends IPv6:
+each interface of its own had IPv6 off before it came up (ADR-180, S2.24), node 4's again after its reboot.
 
 params: scenario (the run, held until the test stops it), nodes (the node IDs, in line), node_state (node_state.py, the
 dump of a wait that times out), guest_files (guest_files.py, which reads a file or a long output whole).
@@ -58,6 +59,26 @@ def maybe_inside(node: int, command: str) -> str:
 
 
 MAC = r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}"
+
+
+def own_interfaces(node: int) -> tuple[str, ...]:
+    """The interfaces of the node's own that the static mesh brings up; the middle node has no EUD, so no usb0."""
+    return ("mesh24", "mesh5", "bat0", "br0", *(("usb0",) if node != MIDDLE else ()))
+
+
+def ipv6_off_since_creation(node: int) -> None:
+    """Each of the node's own interfaces has IPv6 disabled and no IPv6 address, and has tried to send no IPv6 packet
+    since it was created (ADR-180 item 3), so the write came before it came up: Ip6OutRequests counts every MLD and
+    neighbour discovery send, also one that ip6_output then drops because IPv6 is disabled (Linux 7.4, mcast.c:1870,
+    ndisc.c:511, ip6_output.c:241-246)."""
+    for interface in own_interfaces(node):
+        values = inside(
+            node,
+            f"echo $(cat /proc/sys/net/ipv6/conf/{interface}/disable_ipv6)"
+            f" $(ip -6 -o address show dev {interface} | wc -l)"
+            f" $(awk '$1 == \"Ip6OutRequests\" {{print $2}}' /proc/net/dev_snmp6/{interface})",
+        ).split()
+        assert values == ["1", "0", "0"], (node, interface, "disable_ipv6, IPv6 addresses, Ip6OutRequests", values)
 
 
 def originators(node: int) -> dict[str, str]:
@@ -182,6 +203,10 @@ with subtest("br0 bridges bat0 and the EUD port, with the node's 04 §9 address 
         ports = set(inside(node, "ls /sys/class/net/br0/brif").split())
         assert ports == ({"bat0", "usb0"} if node != MIDDLE else {"bat0"}), (node, ports)
 
+with subtest("the node sends no IPv6: each interface of its own had IPv6 off before it came up (ADR-180)"):
+    for node in NODES:
+        ipv6_off_since_creation(node)
+
 with subtest("mesh24 forms: every node has the other two as originators, and mesh_nolearn is set"):
     for node in NODES:
         others = {mac(other, "24") for other in NODES if other != node}
@@ -279,6 +304,8 @@ with subtest("node 4 reboots: its namespace kept the last boot's interfaces, and
     )
     wait_for(lambda: originators(FIRST).get(mac(LAST, "24")) in through_middle, timeout=timedelta(seconds=120))
     wait_for(lambda: eud_reaches(FIRST, LAST), timeout=timedelta(seconds=90))
+    # The setup made node 4's interfaces again, each new with the namespace's default, and wrote each first again.
+    ipv6_off_since_creation(MIDDLE)
 
 with subtest("stopping the run removes the testbed"):
     machine.succeed(f"systemctl stop {UNIT}")

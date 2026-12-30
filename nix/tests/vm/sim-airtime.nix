@@ -3,7 +3,8 @@
 # VM test `sim-airtime` (S2.12a, S2.12b; 08 §2.6, §4, ADR-112, ADR-113): skein-sim accounts each
 # frame's airtime from wmediumd's frame records into the run's `metrics/airtime.csv` and
 # `channel.csv`, each data frame by what it carries. Two nodes, idle, then with floods, gossip,
-# multicast and a probe flow, and no copy of a frame across bands (ADR-125). Script: sim-airtime.py.
+# multicast and a probe flow, and no copy of a frame across bands (ADR-125); no `non-batman` frame,
+# as the nodes send no IPv6 (ADR-180, S2.24). Script: sim-airtime.py.
 {
   pkgs,
   skeinSim,
@@ -41,6 +42,14 @@ let
     to = 4
     start_s = 115
     duration_s = 10
+
+    # Judged when the test stops the run (ADR-127 item 6): the nodes send no IPv6 on their mesh
+    # interfaces, so no frame on the air is `non-batman` (ADR-180 item 8, T35).
+    [[assert]]
+    name = "ipv4-only"
+    metric = "frames"
+    category = "non-batman"
+    thresholds = ["max == 0"]
   '';
 in
 pkgs.testers.runNixOSTest {
