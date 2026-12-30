@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use rstest::rstest;
 use skein_common::testing::node_id;
+use skein_systemd::ActiveState;
 
 use super::*;
 use crate::testbed::fakes::{self, Call, CallLog, FakeUnits, Rule};
 use crate::testbed::plan::Plan;
-use crate::testbed::systemd::ActiveState;
 
 /// Where the medium of [`medium_in`] reads its configuration.
 fn config_in(dir: &tempfile::TempDir) -> PathBuf {

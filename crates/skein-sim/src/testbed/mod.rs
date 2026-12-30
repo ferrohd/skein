@@ -18,9 +18,6 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-// shim: removed by S3.04c
-pub(crate) use skein_systemd as systemd;
-
 mod air;
 mod airtime;
 mod announce;
@@ -67,7 +64,6 @@ pub use node_system::{NodeSystem, NodeSystemError};
 pub use plan::{EudVeth, IfName, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
 pub use ports::{FileAction, MediumLeftover, PortError};
 pub use recorder::{RecorderError, ThreadFailure};
-pub use systemd::{Job, JobResult, SystemdError};
 pub use traffic::{Endpoint, TrafficError};
 pub use units::Unit;
 pub use wserver::WserverError;

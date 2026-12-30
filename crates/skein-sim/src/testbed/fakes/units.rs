@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 
 use skein_common::identity::NodeId;
 use skein_common::name::UnknownName;
+use skein_systemd::{ActiveState, Job, JobResult, SystemdError};
 
 use super::{Call, CallLog};
 use crate::testbed::lock;
-use crate::testbed::systemd::{ActiveState, Job, JobResult, SystemdError};
 use crate::testbed::units::{Unit, Units};
 
 /// Fake systemd: its calls go into the log, whose rules make some fail as systemd fails them, and
