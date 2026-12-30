@@ -1,4 +1,4 @@
-# ADR-126 TLS sessions in the simulator: RFC 9411 transactions on rustls, with rind as the provider in skein-sim only
+# ADR-126 TLS sessions in the simulator: RFC 9411 transactions on rustls, with rind as the provider in skein-sim only **[Amended by ADR-179: item 6, rind under skein-sim-testbed, which holds the TLS sessions]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-24

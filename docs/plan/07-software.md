@@ -299,7 +299,7 @@ return (ADR-064, N16).
 
 | Function | Reuse | Custom |
 |---|---|---|
-| Link/mesh | wpa_supplicant (mesh + SAE; 2.12.2 plus the mesh patches of §5.2), iw/nl80211 via `neli`/`wl-nl80211` crates, batctl JSON / batman genl | `skein-radiod` reconciler (profile/mounting → configs; gateway routes; driver-agnostic nl80211/cfg80211 + per-driver quirk modules) |
+| Link/mesh | wpa_supplicant (mesh + SAE; 2.12.2 plus the mesh patches of §5.2), iw/nl80211 via rust-netlink (`wl-nl80211`, `genetlink`, `rtnetlink`; ADR-093, ADR-168) in `skein-netlink` (ADR-178), batctl JSON / batman genl | `skein-radiod` reconciler (profile/mounting → configs; gateway routes; driver-agnostic nl80211/cfg80211 + per-driver quirk modules) |
 | Network | systemd-networkd (netdevs, bridge), nftables (JSON API / generated files), tc, dnsmasq | generated config |
 | Telemetry | nl80211, batman netlink, prometheus-node-exporter (wifi collector), `prometheus-client` crate | `skein-linkd` decisions (gray zone, peer removal, per-band health) |
 | Gossip | prost, tokio, hmac/hkdf crates | `skein-gossipd` (own protocol, §7.5) |
@@ -314,7 +314,9 @@ return (ADR-064, N16).
 
 ### 6.2 Common stack
 tokio, tracing (+ journald), serde/toml, prost, axum + askama + htmx, prometheus-client, clap, thiserror/anyhow,
-netlink crates (`neli`, `wl-nl80211`, `netlink-packet-*`, `genetlink`, `rtnetlink`), `zbus` (skein-sim's systemd control, ADR-097) plus a small batman-adv generic-netlink module,
+netlink crates (rust-netlink: `wl-nl80211`, `netlink-packet-*`, `genetlink`, `rtnetlink`; ADR-093, ADR-168; Skein's
+requests, the batman-adv generic-netlink module among them, in `skein-netlink`, ADR-178), `zbus` (skein-sim's systemd
+control, ADR-097),
 nftables JSON, wpa_supplicant control-socket client, gstreamer-rs, libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf,
 zeroize (secrets wiped on drop, ADR-115), zerocopy (skein-sim's Ethernet, IPv4 and UDP headers, ADR-138, and in
 the same way wmediumd's frame records, wserver's messages, the flows' datagram header and RTP's), tokio-util
@@ -328,9 +330,11 @@ every warning an error in the checks; `unsafe` only in FFI wrappers.
 
 | Crate | Kind | Responsibility |
 |---|---|---|
-| `skein-common` | lib | pure, synchronous code (ADR-075): profile parser (`profiles.json`, no re-check: profile data is checked by Nix only, ADR-076), node config schema + validation (mounting rules, antenna data; same rules as the Nix assertions on the defaults), TX power formula, hashed DFS pair sequence from the mesh ID, node IDs, addresses (`10.73.N.x`) and deterministic MACs, the MTUs (04 §4.3), units, secret types; no async runtime, HTTP, protobuf, netlink, GStreamer or systemd dependencies (`checks.crate-deps`) |
+| `skein-common` | lib | pure, synchronous code (ADR-075): profile parser (`profiles.json`, no re-check: profile data is checked by Nix only, ADR-076), node config schema + validation (mounting rules, antenna data; same rules as the Nix assertions on the defaults), TX power formula, hashed DFS pair sequence from the mesh ID, node IDs, addresses (`10.73.N.x`) and deterministic MACs, the MTUs (04 §4.3), units, secret types; the `radio` vocabulary that pure cores and adapter crates share (bands, mounting, channels, link telemetry; the 04 §9 groups and ports; ADR-178); no async runtime, HTTP, protobuf, netlink, GStreamer or systemd dependencies (`checks.crate-deps`) |
 | `skein-runtime` | lib | shared daemon code (ADR-075, created with S3.01): task supervision and shutdown (tokio-util, ADR-157), main-loop health → systemd watchdog (§8.1), Unix-socket HTTP server (`/status`, `/metrics`, `/events`) and client with retry/backoff (§7), Prometheus registry helpers, journald logging setup |
+| `skein-netlink` | lib | Skein's netlink requests and their parsing on rust-netlink (ADR-178, from S3.02c): the generic netlink codec, nl80211, batman-adv, the rtnetlink helpers, one connection type; concrete clients that convert into skein-common's `radio` vocabulary, used by radiod, linkd and the simulator; port traits stay with their consumers (ADR-175) |
 | `skein-proto` | lib | protobuf definitions: gossip envelope and messages (§7.5), TAK protobuf (takproto) for cotd |
+| `skein-api` | lib | the daemons' Unix-socket HTTP and SSE bodies (ADR-177, from S3.01h), pure: requests, responses and event payloads, one module per daemon, golden JSON shared by servers and clients (skeinctl, the dashboard, other daemons, the simulator); wire types parsed into domain types where they enter |
 | `skein-radio-core` | lib | radiod's decisions, pure and synchronous (ADR-175; `checks.crate-deps`): the desired and observed state and the plan of actions with their reasons (a level-triggered reconciler), the DFS state machine (`mesh5` transmits only after CAC, typestate), the renderers of the wpa_supplicant, nftables, tc and dnsmasq configurations |
 | `skein-gossip-core` | lib | gossipd's protocol, pure and synchronous (ADR-175): the wire module (prost stays in it; only the HMAC and replay check builds the verified packet), the node table, announce and sync timing, rate limits |
 | `skein-link-core` | lib | linkd's decisions, pure and synchronous (ADR-175): the gray-zone state machine, dead and stale peers, per-band health, from the samples its shell reads |
@@ -344,7 +348,8 @@ every warning an error in the checks; `unsafe` only in FFI wrappers.
 | `skein-dashboard` | bin | web UI pages: status, node table, map, topology, links, talkgroups, video sources, warnings (mounting unset, DFS/radar state, no 5 GHz pair available); config editing incl. mounting (with confirmation), antenna gain/feed loss, EUD default-route toggle, HQ mode per source, accessory power switch; aggregated `/metrics`; update upload; factory reset |
 | `skeinctl` | bin | CLI: status, links, paths, talkgroups, profile/mounting, update, factory reset, debug dumps |
 | `skein-sim-model` | lib | the simulator's model, pure and synchronous (ADR-114; `checks.crate-deps`): scenario files (08 §2.4, ADR-091, ADR-092) and the runs they expand into; mobility + propagation (ported from Mininet-WiFi; tracks and GeoJSON routes, ADR-103; random waypoint and random placement, ADR-104; the link budget and `sim-rng-v1`, ADR-101); each link's SNR at a time of the run, with the events' impairments (ADR-105, ADR-107); the scenario's asserts, what a run measured, the asserts' verdicts (ADR-127, ADR-133, ADR-134) and their plots (ADR-135); what `skein-sim check` prints of a run (ADR-114 item 6) |
-| `skein-sim` | lib + bin | scenario runner on `skein-sim-model`: `skein-sim check` (the model's printout); the testbed on simhost (ADR-093, ADR-096, ADR-098; `skein-sim run`, `skein-sim clean`); SNR → wmediumd (Mininet-WiFi fork, wserver socket; every link before the boot, then at 10 Hz, ADR-105); events on the testbed (ADR-107, ADR-108); traffic generated in skein-sim, measured into the run's directory (`--out`, ADR-110); the asserts judged by the run's files when it ends, and again with `skein-sim assess` (ADR-127), into its report with plots (plotters, SVG) and what the run ran on (ADR-135) |
+| `skein-sim-testbed` | lib | the testbed on simhost, on `skein-sim-model` (ADR-179; ADR-093, ADR-096, ADR-098): radios, namespaces, containers; SNR → wmediumd (Mininet-WiFi fork, wserver socket; every link before the boot, then at 10 Hz, ADR-105); events on the testbed (ADR-107, ADR-108); traffic generated in the testbed, measured into the run's directory (ADR-110), whose files it writes and reads; what the run ran on (ADR-135) |
+| `skein-sim` | bin | the simulator's command line on `skein-sim-testbed` (ADR-179): `skein-sim check` (the model's printout), `skein-sim run` and `skein-sim clean`, the asserts judged by the run's files when it ends and again with `skein-sim assess` (ADR-127), comparisons across runs (`skein-sim compare`, ADR-173), and the reports with plots (plotters, SVG; ADR-135) |
 | `skein-static-mesh` | bin | **temporary** (S2.03 → S3.04/S3.07/S3.08, ADR-100): a sim node's static mesh from its own configuration: each running band's wpa_supplicant configuration and the setup values (radios, MACs, `10.73.N.1/16`); removed once radiod configures the node |
 | `skein-bench` | bin | conducted-rig driver (programmable attenuators) reusing the simulator's scenarios (`skein-sim-model`, ADR-114); bench recorders (08 §5–6) |
 
@@ -361,6 +366,7 @@ with its reason and the commands its shell runs; the shell owns the sockets, the
 
 All daemons: systemd `Type=notify` with `WatchdogSec=` (§8.1), `Restart=always`, own user, minimal capabilities, socket
 `/run/skein/<svc>.sock` with `GET /status` (JSON), `GET /metrics` (Prometheus), `GET /events` (SSE) where useful.
+Their request, response and event bodies are `skein-api`'s (ADR-177).
 Every service tolerates the others being down (retry with backoff). DSCP is set per socket with `IP_TOS`
 (batman derives the 802.1d priority from it at every hop, 04 QoS), so no daemon needs `CAP_NET_ADMIN` for priority.
 

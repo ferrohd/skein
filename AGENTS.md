@@ -92,8 +92,9 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
 
 **Make invalid states unrepresentable.** Domain types, not primitives, cross function boundaries:
 - **Parse at the boundary** (`api-parse-dont-validate`, `serde-try-from-validate`, `conv-tryfrom-fallible`): `node.toml`
-  (07 §9), protobuf messages (`skein-proto`), netlink, wpa_supplicant control messages and CLI input are converted into
-  domain types once, where they enter. serde and prost types never reach domain logic (proto3 makes every field optional).
+  (07 §9), protobuf messages (`skein-proto`), the daemons' API bodies (`skein-api`, ADR-177), netlink, wpa_supplicant
+  control messages and CLI input are converted into domain types once, where they enter. serde and prost types never
+  reach domain logic (proto3 makes every field optional).
 - **Newtypes with private fields and fallible constructors** (`type-newtype-validated`): e.g. `NodeId` holds 1–254
   only (04 §9); MACs, mesh IDs, addresses (`std::net`). Units are distinct types with only the arithmetic that makes
   physical sense (dBm, dBi, dB in the TX power formula, 05 §2.3). Times are `Duration`/`Instant`, never bare integers.

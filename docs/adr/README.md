@@ -103,4 +103,7 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-174](0174-sim-hwsim-beacons-each-tbtt-once.md) | The simulator's hwsim beacons each TBTT once when mesh synchronisation sets the TSF back | Accepted | 2026-12-30 |
 | [ADR-175](0175-daemons-pure-core-thin-shell.md) | Daemons as a pure core and a thin shell | Accepted | 2026-12-30 |
 | [ADR-176](0176-crate-layers-and-per-binary-sources.md) | Crate layers checked, and each binary built from its own crates | Accepted | 2026-12-30 |
+| [ADR-177](0177-skein-api-daemon-http-types.md) | `skein-api`: the daemons' HTTP and SSE types | Accepted | 2026-12-30 |
+| [ADR-178](0178-skein-netlink-shared-adapters.md) | `skein-netlink`: the shared netlink adapters, on rust-netlink | Accepted | 2026-12-30 |
+| [ADR-179](0179-sim-testbed-library-and-binary.md) | skein-sim as a testbed library and a binary | Accepted | 2026-12-30 |
 | [ADR-181](0181-in-process-tests-of-daemon-cores.md) | In-process tests of several daemon cores on virtual time | Accepted | 2026-12-30 |
