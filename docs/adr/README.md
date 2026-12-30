@@ -107,3 +107,8 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-178](0178-skein-netlink-shared-adapters.md) | `skein-netlink`: the shared netlink adapters, on rust-netlink | Accepted | 2026-12-30 |
 | [ADR-179](0179-sim-testbed-library-and-binary.md) | skein-sim as a testbed library and a binary | Accepted | 2026-12-30 |
 | [ADR-181](0181-in-process-tests-of-daemon-cores.md) | In-process tests of several daemon cores on virtual time | Accepted | 2026-12-30 |
+| [ADR-182](0182-radiod-writes-node-toml-and-passphrase.md) | radiod writes `node.toml` and the passphrase file; the dashboard and skeinctl apply through its API | Accepted | 2026-12-30 |
+| [ADR-183](0183-radiod-observes-on-events-and-every-60-s.md) | radiod observes and plans again on events, after a lost event, and every 60 s | Accepted | 2026-12-30 |
+| [ADR-184](0184-daemon-http-stack-and-backoff.md) | The daemons' Unix-socket HTTP: axum servers, hyper clients, prometheus-client; backoff from 1 s by 1.6 to 15 s | Accepted | 2026-12-30 |
+| [ADR-185](0185-hwsim-quirk-module-and-quirk-descriptors.md) | The hwsim quirk module: radar from the scenario, a reload refused with its reason; quirk descriptors in radiod's shell, shared at S4.09a | Accepted | 2026-12-30 |
+| [ADR-186](0186-wpa-supplicant-units-over-d-bus-skein-systemd.md) | radiod runs the `wpa_supplicant@` units over D-Bus through `skein-systemd`; its control-socket adapter stays in radiod until linkd uses it | Accepted | 2026-12-30 |

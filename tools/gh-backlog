@@ -64,7 +64,7 @@ EXTRA_AREAS: dict[str, tuple[str, ...]] = {
     # 2026-12 architecture review
     "S3.01e": ("area:ci",), "S3.01f": ("area:sim",), "S3.01m": ("area:nix",), "S3.02b": ("area:sim",),
     "S3.02c": ("area:sim",), "S3.04a": ("area:sim",), "S4.05b": ("area:sim",), "S4.07c": ("area:radiod",),
-    "S4.09a": ("area:radiod",),
+    "S4.09a": ("area:radiod",), "S3.04b": ("area:sim",), "S3.04c": ("area:sim",),
 }
 # Replaces type:feat (S0 tasks are type:infra).
 TYPE_OVERRIDES = {"S9.01": "type:study", "S9.03": "type:study", "S9.04": "type:study",
@@ -80,8 +80,8 @@ TYPE_OVERRIDES = {"S9.01": "type:study", "S9.03": "type:study", "S9.04": "type:s
                   # 2026-12 architecture review
                   **dict.fromkeys(("S3.01c", "S3.01d", "S3.01g", "S3.01i", "S3.01k", "S3.03a", "S3.04a", "S4.01b",
                                    "S4.05a"), "type:docs"),
-                  **dict.fromkeys(("S3.01e", "S3.01f", *(f"S3.02{x}" for x in "abcdefgh"), "S4.07c", "S4.09a"),
-                                  "type:infra"),
+                  **dict.fromkeys(("S3.01e", "S3.01f", *(f"S3.02{x}" for x in "abcdefgh"), "S3.04b", "S3.04c",
+                                   "S4.07c", "S4.09a"), "type:infra"),
                   "S3.15a": "type:study", "S4.05b": "type:test"}
 # Decisions the owner takes before the task can be done (needs-decision).
 NEEDS_DECISION_IDS = {"S2.23", "S2.26", "S3.06b", "S3.06d", "S3.07b", "S3.08b", "S3.08c", "S3.08d", "S3.10c", "S3.10d",
