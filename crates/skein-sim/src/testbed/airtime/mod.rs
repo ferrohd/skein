@@ -192,6 +192,11 @@ fn bind(path: &Path) -> Result<UnixDatagram, AirtimeError> {
 
 /// `CLOCK_MONOTONIC`, wmediumd's clock.
 fn monotonic() -> Duration {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "wmediumd dates its records on CLOCK_MONOTONIC, which tokio's clock does not read; the \
+                  recorder, a shell, reads it once at the run's t = 0 to put them on the run's time (ADR-175)"
+    )]
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     let seconds = u64::try_from(now.tv_sec).unwrap_or(0);
     let nanos = u32::try_from(now.tv_nsec).unwrap_or(0);
