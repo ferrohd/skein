@@ -7,7 +7,7 @@ Sources: Persistent Systems spec sheets and "Wave Relay MANET" page; founders' p
 
 | Aspect | Wave Relay (public evidence) | Skein equivalent |
 |---|---|---|
-| Layer | L2 "distributed switch": attached Ethernet/IP devices see one LAN; IPv4/IPv6; integrated DHCP | batman-adv `bat0` bridged with the EUD port; per-node DHCP; optional gateways (§11) |
+| Layer | L2 "distributed switch": attached Ethernet/IP devices see one LAN; IPv4/IPv6; integrated DHCP | batman-adv `bat0` bridged with the EUD port; IPv4 only (ADR-180); per-node DHCP; optional gateways (§11) |
 | Metric | Minimise **airtime** ("channel time") per packet: path cost = Σ per-hop medium time incl. MAC overhead and retries; route and modulation chosen jointly | batman V throughput metric (min of links, ½ penalty on same-interface forwarding) — coarser; fast-repair Part A uses the current first-hop link throughput, 0 for a dead neighbour (§6); `skein-linkd` adds gray-zone control |
 | Link estimation | Per-packet PHY/MAC feedback; promiscuous overhearing with per-rate loss statistics; temporal decay of metrics; route metrics piggybacked on data headers; overhearing node advertises shortcut | ELP broadcast + unicast probes to idle neighbours + mac80211/mt76 expected throughput; EWMA. No overhearing (patents, below). Stock batman switches routes only on OGM reception; the local fast-repair patch reacts to dead neighbours (§6, ADR-038) |
 | Scalability | Pulse heritage: one cheap spanning structure + fine-grained tracking only where flows exist; "local changes do not have network-wide impact"; claims ≈ 1600-node single network | Every node floods OGMs every interval → O(N²) control traffic; 1 s timers; control airtime per band ≤ 10 % typical / ≤ 20 % dense, checked by T11 (§12); beyond ≈ 50 nodes: separate batman clouds (§17) |
@@ -276,8 +276,9 @@ mounting unset:            mesh5 down, dashboard banner; mesh24 runs
 ## 5. batman-adv configuration
 
 `bat0` is created by systemd-networkd (`[BatmanAdvanced]` netdev); remaining and per-hard-interface options are
-applied by `skein-radiod` over batman's generic netlink. Values are fixed by ADR-038/ADR-040 (no per-profile timers);
-the timer levers in §6.5 and §12 change them only on T3/T11 evidence.
+applied by `skein-radiod` over batman's generic netlink. The `.network` files of `bat0`, `br0` and the hard interfaces
+set `LinkLocalAddressing=no` and hold no static IPv6, or networkd turns IPv6 back on (§7, ADR-180). Values are fixed
+by ADR-038/ADR-040 (no per-profile timers); the timer levers in §6.5 and §12 change them only on T3/T11 evidence.
 
 | Option | Value | Why |
 |---|---|---|
@@ -433,7 +434,7 @@ create transient loops, and B.A.T.M.A.N. V OGMs carry no previous-hop field to f
 ```
 br0 = bat0 + usb0      (eth0 is never bridged: dev port, or WAN on gateways)
 br0   MAC 02:73:00:NN:00:01, 10.73.N.1/16 + anycast service IP 10.73.255.254 (ADR-065), MTU 1500,
-      multicast snooping on, IGMP/MLD querier on (one active per mesh by election)
+      multicast snooping on, IGMP querier on (one active per mesh by election); no IPv6, so no MLD queries (ADR-180)
 usb0  MAC 02:73:00:NN:00:0E (device side); host side (EUD) = EUI-48 from the 24AA02E48 EEPROM (§9);
       permanent mdb entries for SA, GeoChat, primary + secondary TG (§8); not a permanent multicast router port
 dnsmasq on br0: DHCP 10.73.N.100–199, lease 12 h; DNS server on 10.73.N.1 (hosts skein-*.mesh from gossip)
@@ -441,7 +442,10 @@ dnsmasq on br0: DHCP 10.73.N.100–199, lease 12 h; DNS server on 10.73.N.1 (hos
       options 3 (router) and 6 (DNS): not sent (default, ADR-065)
       option 3 = 10.73.N.1 only, when the EUD default-route toggle is on (§11)
       option 26 (MTU 1460) only in the MTU fallback (§4.3)
-sysctl: net.ipv4.ip_forward=1, net.ipv4.conf.*.send_redirects=0
+      DHCPv4 only: no IPv6 dhcp-range, no router advertisements (enable-ra), never option 108 (RFC 8925, ADR-180)
+sysctl: net.ipv4.ip_forward=1, net.ipv4.conf.*.send_redirects=0, net.ipv6.conf.all.forwarding=0 (default)
+      net.ipv6.conf.<if>.disable_ipv6=1 on mesh24, mesh5, bat0, br0 and usb0: written by whatever first brings
+      the interface up, before link-up and after any move to another namespace (ADR-180)
 ```
 
 On x86-bench nodes the EUD Ethernet port takes the place of `usb0` in all rules below.
@@ -462,7 +466,6 @@ table bridge skein {
     iifname "usb0" ip daddr 239.73.16.0/24 ip dscp set cs6 accept              # PTT talkgroups (Vx)
     iifname "usb0" ip daddr { 239.2.3.1, 224.10.10.1 } ip dscp set af41 accept # ATAK SA, GeoChat
     iifname "usb0" ip dscp != cs0 ip dscp set cs0                              # everything else
-    iifname "usb0" ip6 dscp != cs0 ip6 dscp set cs0
   }
   chain anycast {
     # anycast service IP (ADR-065): node-local; ARP and IP for it never cross the mesh
@@ -473,6 +476,9 @@ table bridge skein {
   }
   chain forward {
     type filter hook forward priority 0; policy accept;
+    # only IPv4 and ARP cross the mesh (ADR-180): no IPv6, no other EtherType, no VLAN-tagged frame
+    iifname "bat0" ether type != { ip, arp } drop
+    oifname "bat0" ether type != { ip, arp } drop
     iifname "bat0" jump anycast
     oifname "bat0" jump anycast
     # DHCP never crosses the mesh (each node serves its own EUD; also stops batman gw-client DHCP interception)
@@ -480,16 +486,17 @@ table bridge skein {
     iifname "bat0" udp dport { 67, 68 } drop
     # chatty LAN protocols from EUDs stay local
     iifname "usb0" oifname "bat0" udp dport { 137, 138, 1900, 5355 } drop
-    iifname "usb0" oifname "bat0" icmpv6 type nd-router-advert drop
     iifname "usb0" oifname "bat0" udp dport 5353 limit rate over 10/second drop
   }
   chain in {
     type filter hook input priority 0; policy accept;
+    iifname "bat0" ether type != { ip, arp } drop
     iifname "bat0" jump anycast
     iifname "bat0" udp dport 67 drop
   }
   chain out {
     type filter hook output priority 0; policy accept;
+    oifname "bat0" ether type != { ip, arp } drop
     oifname "bat0" jump anycast
     oifname "bat0" udp dport 68 drop
   }
@@ -520,8 +527,8 @@ Gateway rules: §11.
 ## 8. Multicast (ADR-042: listener-aware only, no flood fallback)
 
 Mechanisms:
-- batman `multicast_mode=1`; bridge `br0` multicast snooping on; IGMP/MLD querier enabled on every node (one active
-  per mesh by election).
+- batman `multicast_mode=1`; bridge `br0` multicast snooping on; IGMP querier enabled on every node (one active per
+  mesh by election); no MLD queries, as no IPv6 crosses `bat0` (ADR-180).
 - **EUD side: static mdb entries, not a router port.** `usb0` is *not* a permanent multicast router port: batman
   would then request all routable multicast at every node with an EUD, pulling every video stream to every node.
   Instead `skein-radiod` installs permanent bridge mdb entries on `usb0` for ATAK SA, GeoChat and the node's primary
@@ -545,8 +552,9 @@ Mechanisms:
   whenever the frame with its destination list fits 1280 B and every originator announces it (§5), however few the
   subscriber nodes: one 802.11 unicast frame (ACK/retry, unicast rate) per distinct next hop, carrying the
   destinations behind it; else **unicast copies** to ≤ 16 subscriber nodes (`multicast_fanout`; ACK/retry), one per
-  subscriber from the source; else flood (3× per node). Broadcasts, IGMP/MLD reports, link-local groups (224.0.0.0/24,
-  ff02::1, which every bridged node asks for) and non-IP or VLAN-tagged multicast are always flooded.
+  subscriber from the source; else flood (3× per node). Broadcasts, IGMP reports and link-local groups (224.0.0.0/24,
+  which every bridged node asks for) are always flooded; no IPv6, non-IP or VLAN-tagged frame enters `bat0` (§7,
+  ADR-180).
 - **Size** (`batadv_mcast_forw_packet_hdrlen`): the inner Ethernet frame + 12 B + 6 B per destination (+ 2 B for an
   even count) ≤ 1280 B, so UDP over IPv4 carries up to 1238 B less that header: 1220 B to 1 destination, 1128 B to
   16, 932 B to 49.
@@ -575,6 +583,7 @@ video only to nodes whose MediaMTX joined.
 | Item | Value |
 |---|---|
 | Mesh subnet | `10.73.0.0/16` |
+| IPv6 | none on the mesh or the EUD link: `disable_ipv6` on `mesh24`, `mesh5`, `bat0`, `br0` and `usb0`, only IPv4 and ARP across `bat0` (§7, ADR-180); a dual-stack sketch in §18 |
 | Node ID N | 1–254, set at provisioning, no band runs without one (ADR-079); the dashboard suggests `node-id-v1` (hash of the SoC unique ID; x86-bench and sim: `/etc/machine-id`); editable; duplicates detected via gossip + ARP probe |
 | Node management address | `10.73.N.1` (on `br0`) |
 | EUD DHCP scope (node N) | `10.73.N.100`–`10.73.N.199` (one EUD expected) |
@@ -636,8 +645,8 @@ Notes:
 ```
 
 **Gateway node** (`gateway.uplink_enabled`; Ethernet port = WAN):
-- DHCP client on `eth0`; NAT masquerade `br0` → WAN; WAN input policy drop (established/related only); no forwarding
-  WAN → mesh; MSS clamp.
+- DHCPv4 client on `eth0`, IPv6 off on the WAN (ADR-180); NAT masquerade `br0` → WAN; WAN input policy drop
+  (established/related only); no forwarding WAN → mesh; MSS clamp.
 - batman `gw_mode server` with the advertised uplink bandwidth: default 10/10 Mbit/s, configurable (set real values).
 - Uplink health (`skein-radiod`): carrier + DHCP lease + ping to 2 configurable targets every 5 s; 3 failures →
   withdraw the gateway (`gw_mode client`), 3 successes → restore `gw_mode server`.
@@ -920,7 +929,7 @@ only between meshes (ADR-137).
 
 | Alternative | Why not (for Skein v1) |
 |---|---|
-| **Yggdrasil** | No IPv4 (EUDs and ATAK are IPv4); no multicast (SA, PTT, video); always encrypted (CPU and airtime overhead; encrypted overlays on RF are out of scope, ADR-054); TCP per hop (head-of-line blocking for voice/video on lossy links); RTT metric instead of throughput/airtime; alpha status |
+| **Yggdrasil** | No IPv4 (EUDs and ATAK are IPv4; Skein runs IPv4 only, ADR-180); no multicast (SA, PTT, video); always encrypted (CPU and airtime overhead; encrypted overlays on RF are out of scope, ADR-054); TCP per hop (head-of-line blocking for voice/video on lossy links); RTT metric instead of throughput/airtime; alpha status |
 | **Babel** | Needs per-node prefixes or per-client host routes (Gluon's l3roamd), plus a multicast forwarder (`nrlsmf`/SMF, flooding-based, RFC 6621); either way it loses the flat L2 that ATAK multicast and per-node DHCP rely on. Kept as the possible **inter-cloud** protocol if Skein ever exceeds ≈ 50 nodes (LibreMesh pattern below) |
 | **OLSRv2**, **BMX7** | L3 routing: loses the flat L2 |
 | **802.11s HWMP** | Per-radio path tables, no cross-band failover between `mesh24` and `mesh5` |
@@ -956,6 +965,10 @@ network". Not planned; noted as the scaling path (ADR-137 item 4).
 ## 18. Future options (not planned; later phases or kernel work)
 
 - **L4 BLOS / mesh over IP:** batman-adv over WireGuard + VXLAN between distant meshes (the gateway itself is v1).
+- **Dual-stack** (ADR-180 item 11, a sketch): a ULA /48 hashed from the mesh ID; node N's /64 (subnet ID N) on its
+  `br0`, advertised to its EUD only with router lifetime 0, a route information option for the /48 (RFC 4191) and
+  RDNSS (RFC 8106); the /64s routed statically by node ID, with no ND, MLD or router advertisement across `bat0`.
+  Needs a new ADR, and ATAK stays IPv4.
 - **Per-band airtime metric** (WCETT-style, OGM TVLV carrying per-band airtime sums) — fixes batman V's coarse
   metric for dual-band chains.
 - **Per-traffic-class paths** (voice → most reliable band, video → fastest).

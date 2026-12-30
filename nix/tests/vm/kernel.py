@@ -53,7 +53,14 @@ with subtest("the signed regulatory database loads (05 §5.1)"):
 with subtest("nftables features of 04 §7 and §11"):
     machine.succeed("nft -f /etc/kernel-test/skein.nft")
     ruleset = machine.succeed("nft list ruleset")
-    for needle in ("table bridge skein", "masquerade", "maxseg size set rt mtu", "socket cgroupv2"):
+    needles = (
+        "table bridge skein",
+        "ether type != { ip, arp }",
+        "masquerade",
+        "maxseg size set rt mtu",
+        "socket cgroupv2",
+    )
+    for needle in needles:
         assert needle in ruleset, needle
 
 with subtest("tc rate cap on egress (04 §7) and fq_codel"):

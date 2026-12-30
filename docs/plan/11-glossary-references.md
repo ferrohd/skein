@@ -66,7 +66,7 @@
 | HE ER-SU | 802.11ax extended-range single-user PPDU: more robust preamble for long links at low MCS; 20 MHz only. Dropped from v1 (on mt76 only via debugfs `fixed_rate` per peer, which disables rate adaptation); WPR.9 removed; later research (ADR-063) |
 | hwsim | `mac80211_hwsim`, Linux simulated Wi-Fi radios (Skein: native 2.4 + 5 GHz radios). Radar simulation via debugfs `dfs_simulate_radar` needs hwsim `channels=1` (no channel contexts) |
 | IGMP / MLD | Multicast group membership protocols (IPv4 / IPv6) |
-| IGMP querier | Node that sends periodic IGMP/MLD queries so bridge snooping learns members; enabled on every Skein node, one active per mesh by election |
+| IGMP querier | Node that sends periodic IGMP queries so bridge snooping learns members; enabled on every Skein node, one active per mesh by election; no MLD queries, as `br0` has no IPv6 (ADR-180) |
 | In-line PTT | Push-to-talk box between a headset (U-174/U) and the radio's NATO 6-pin connector: e.g. U-94/A (passive, wired for ~150 Ω dynamic NATO mics) or DISCO32 Constant Able NATO (powered, auto dynamic/electret sensing, needs accessory voltage ≥ 3.3 V) (ADR-066) |
 | libyuv | NEON-optimised image conversion and scaling library; Skein v1 uses it on the CPU for the LQ rendition (UYVY→I420 + downscale, ADR-064) |
 | LibreMesh | OpenWrt-based community mesh firmware; pattern of batman-adv clouds interconnected by Babel |
@@ -105,9 +105,11 @@
 | PPS | Pulse-per-second timing output from GNSS |
 | PRC-148/152 | Military handheld radios whose battery packs the MPU5 (and Skein v2) use |
 | PTT | Push-to-talk |
+| RDNSS | Recursive DNS server option of IPv6 router advertisements (RFC 8106); only in ADR-180's dual-stack sketch |
 | Receiver report | Per-second report from each video subscriber node to the source (continuity-counter loss %, max inter-arrival gap, path throughput) on UDP 5610. Dropped from v1; may return with the adaptive encoder (WP5.6, ADR-064) — not used in v1 (ADR-064); may return with the adaptive encoder (WP5.6) |
 | RED | EU Radio Equipment Directive 2014/53/EU. No modular approval: whoever puts the final equipment into service is responsible for conformity; conformity assessment is permanently out of Skein's scope (ADR-033, ADR-068) |
 | REUSE | FSFE specification for machine-readable licensing |
+| RIO | Route information option of IPv6 router advertisements (RFC 4191): a route to a prefix without a default route; only in ADR-180's dual-stack sketch |
 | RoIP / LMR | Radio over IP / land mobile radio |
 | RTP / RTCP | Real-time transport protocol / its control protocol |
 | SAE | Simultaneous Authentication of Equals (WPA3 password authentication) |
@@ -124,6 +126,7 @@
 | U-174/U | 4-contact military headset plug (mic high/low, earphone high/low), no PTT; wiring variants (NATO/aviation, Amphenol, Peltor) are jumper-selectable on Skein's adapter; headsets connect through an in-line PTT (ADR-066) |
 | UAS | Unmanned aircraft system (drone); a drone-mounted node uses `mounting` = `uas` |
 | UKI | Unified Kernel Image (kernel + initrd + cmdline in one EFI binary) |
+| ULA | IPv6 unique local address, `fd00::/8` with a pseudo-random 40-bit Global ID (RFC 4193); only in ADR-180's dual-stack sketch, as Skein runs IPv4 only |
 | Uniform DFS selection rule | EU 2022/179 (as amended by 2022/2307) requirement that the DFS mechanism selects every available channel with the same probability (near-uniform spread of loading); Skein meets it with hashed channel selection (assumption A-REG-2) |
 | Vx | ATAK voice plugin (multicast RTP mode and Mumble mode) |
 | Wave5 | Chips&Media video codec IP in AM67A (H.264/H.265); mainline driver has no runtime bitrate change or forced keyframe (fixed bitrate ladder in v1, ADR-064) |

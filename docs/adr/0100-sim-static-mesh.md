@@ -1,4 +1,4 @@
-# ADR-100 A temporary static mesh on sim nodes, from each node's own configuration
+# ADR-100 A temporary static mesh on sim nodes, from each node's own configuration **[Amended by ADR-180: the static mesh disables IPv6 on the interfaces it brings up (S2.24)]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20
