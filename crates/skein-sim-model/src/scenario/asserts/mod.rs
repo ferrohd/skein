@@ -25,7 +25,7 @@ use thiserror::Error;
 use super::events::EventKind;
 use super::traffic::FlowWindow;
 use super::values::{FlowName, NAME_MAX_BYTES, default_name, is_word_list};
-use crate::records::AirtimeCategory;
+use crate::airtime::AirtimeCategory;
 
 pub(super) mod check;
 

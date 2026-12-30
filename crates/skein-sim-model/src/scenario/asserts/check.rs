@@ -19,7 +19,7 @@ use super::{
     Aggregation, AirtimeMeasure, Assert, AssertName, DatagramMeasure, Interfaces, Metric,
     MetricKind, Nature, OfCategory, Pairs, Routes, SessionMeasure, SwitchCause,
 };
-use crate::records::AirtimeCategory;
+use crate::airtime::AirtimeCategory;
 use crate::scenario::Scenario;
 use crate::scenario::events::EventKind;
 use crate::scenario::raw::asserts::RawAssert;

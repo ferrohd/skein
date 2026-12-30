@@ -15,7 +15,8 @@
 //!
 //! The modules are layers, each using only those of the layers before it:
 //!
-//! 1. [`ids`], the run's seed and the links between nodes; [`units`], the quantities.
+//! 1. [`ids`], the run's seed and the links between nodes; [`units`], the quantities; `airtime`,
+//!    what a frame's airtime counts as, which [`records`] re-exports.
 //! 2. [`geo`], places on the map and in the local frame; `random`, `sim-rng-v1` (ADR-101);
 //!    `propagation`, each band's propagation model.
 //! 3. [`mobility`]: tracks, routes and random waypoint (ADR-103, ADR-104).
@@ -30,6 +31,7 @@
 //! Other crates' tests take the example scenarios from `examples` and build this crate's values with
 //! `testing` (feature `test-util`).
 
+mod airtime;
 pub mod check;
 pub mod comparison;
 #[cfg(any(test, feature = "test-util"))]
