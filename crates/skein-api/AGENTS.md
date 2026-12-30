@@ -16,11 +16,14 @@ The bodies of the daemons' Unix-socket HTTP APIs, pinned by golden JSON (ADR-177
 ## Invariants
 - One module per daemon (`radiod`, later `gossipd`, …); one format per image (ADR-177 item 4), so no versions and no
   compatibility: every body object refuses an unknown key (`deny_unknown_fields`), and every key is required, an
-  optional value being `null` (`crate::nullable`, `crate::text::nullable`).
+  optional value being `null` (`crate::nullable`, `crate::text::nullable`). The one key that depends on another is a
+  band's `missing`: there for `not-provisioned` and only for it, never `null`.
 - A closed set of labels is an enum with strum text forms (ADR-094) whose texts are the labels skein-common's `kind()`
   gives (`DownKind`, `ConfigErrorKind`); its tests pin both, for every variant.
 - A shape serde's derive would accept but no server sends goes through a private type in `raw.rs` and `TryFrom`
-  (`BandState`: a check that is not its reason's is refused).
+  (`BandState`: a check that is not its reason's is refused, and so are missing items on any reason but
+  `not-provisioned`); in Rust such data is an enum variant's (`DownReason::NotProvisioned(MissingItems)`).
+- A missing item says only which item is missing, never anything of the passphrase's content.
 - Every body and case has a golden JSON file in `tests/golden/<daemon>/`, exposed by `fixtures` (feature `test-util`)
   to the servers' and the clients' tests; `tests/<daemon>.rs` writes each value as its file and reads it back, and
   refuses each file with a key removed or added, at every level.

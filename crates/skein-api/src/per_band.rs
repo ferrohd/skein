@@ -3,7 +3,8 @@
 
 //! skein-common's [`PerBand`] written as an object keyed by each band's text form (`mesh24`,
 //! `mesh5`). `PerBand` derives only `Deserialize`, which reads exactly those keys and refuses any
-//! other (ADR-177), so a field names this with `#[serde(serialize_with = "crate::per_band::serialize")]`.
+//! other (ADR-177), so a field names this with
+//! `#[serde(serialize_with = "crate::per_band::serialize")]`.
 
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};

@@ -10,7 +10,8 @@
 /// the case's `node.toml` ([`crate::testing::reference_node`]).
 pub mod radiod {
     /// `GET /status` of a fresh node: no `node.toml` and no passphrase (ADR-079), so both bands are
-    /// down and not provisioned. skein-radiod's VM test compares its reply with it (S3.01m).
+    /// down, not provisioned, and lack all three items. skein-radiod's VM test compares its reply
+    /// with it (S3.01m).
     pub const STATUS_FRESH_NODE: &str =
         include_str!("../tests/golden/radiod/status-fresh-node.json");
 
@@ -39,6 +40,11 @@ pub mod radiod {
     /// down, and the error.
     pub const APPLY_PROFILE_NOT_SHIPPED: &str =
         include_str!("../tests/golden/radiod/apply-profile-not-shipped.json");
+
+    /// `POST /apply`'s reply to a draft with the node ID and the mesh name, sent before
+    /// `PUT /passphrase`: both bands down, not provisioned, lacking only the passphrase.
+    pub const APPLY_PASSPHRASE_MISSING: &str =
+        include_str!("../tests/golden/radiod/apply-passphrase-missing.json");
 
     /// `GET /state` of a fresh node: no `node.toml`, so no revision, and a plan with nothing to do.
     /// The plan's labels show the format until skein-radio-core names its own (S3.01j).

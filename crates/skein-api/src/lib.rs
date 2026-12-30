@@ -8,8 +8,9 @@
 //! client converts what it uses into domain types where they enter (AGENTS.md *Parse at the
 //! boundary*). Every daemon and client on a node is built from one revision (07 §5), so there is
 //! one format and no compatibility layer (ADR-177 item 4): parsing refuses an unknown key and a
-//! missing one (an optional value is `null`), and golden JSON files pin each body. The servers' and the clients' tests take those files from
-//! `fixtures` and build values with `testing` (feature `test-util`).
+//! missing one (an optional value is `null`), and golden JSON files pin each body. The servers'
+//! and the clients' tests take those files from `fixtures` and build values with `testing`
+//! (feature `test-util`).
 //!
 //! skein-common's types derive no `Serialize`: a body writes them as their text forms (ADR-094),
 //! so the crate whose every edit rebuilds the workspace gets no wire format (ADR-177).

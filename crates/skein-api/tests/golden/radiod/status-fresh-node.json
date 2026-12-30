@@ -6,12 +6,22 @@
     "mesh24": {
       "state": "down",
       "reason": "not-provisioned",
-      "check": null
+      "check": null,
+      "missing": [
+        "node-id",
+        "mesh-name",
+        "passphrase"
+      ]
     },
     "mesh5": {
       "state": "down",
       "reason": "not-provisioned",
-      "check": null
+      "check": null,
+      "missing": [
+        "node-id",
+        "mesh-name",
+        "passphrase"
+      ]
     }
   }
 }

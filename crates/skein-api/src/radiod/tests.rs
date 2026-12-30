@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use rstest::rstest;
 use serde_json::json;
-use skein_common::config::{Inputs, MissingItem, NODE_PATH, Setting};
+use skein_common::config::{Inputs, NODE_PATH, PassphraseError, PassphraseProblem, Setting};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::name::assert_text_forms;
 use skein_common::non_empty::NonEmpty;
@@ -16,19 +16,19 @@ use strum::VariantArray;
 
 use super::*;
 
-/// A reason that `kind` labels, for the tests that compare the two.
-fn reason_of(kind: DownKind) -> DownReason {
+/// A reason of skein-common's that `kind` labels, for the tests that compare the two.
+fn reason_of(kind: DownKind) -> config::DownReason {
     match kind {
-        DownKind::Unreadable => DownReason::Unreadable,
-        DownKind::DisabledInImage => DownReason::DisabledInImage,
+        DownKind::Unreadable => config::DownReason::Unreadable,
+        DownKind::DisabledInImage => config::DownReason::DisabledInImage,
         DownKind::NotProvisioned => {
-            DownReason::NotProvisioned(NonEmpty::new(MissingItem::MeshName))
+            config::DownReason::NotProvisioned(NonEmpty::new(config::MissingItem::MeshName))
         }
-        DownKind::CallsignRequired => DownReason::CallsignRequired,
-        DownKind::MountingUnset => DownReason::MountingUnset,
-        DownKind::MountingForbids => DownReason::MountingForbids(Mounting::Uas),
-        DownKind::Antenna => DownReason::Antenna(AntennaFault::NegativeFeedLoss),
-        DownKind::TxPowerBelowMinimum => DownReason::TxPowerBelowMinimum(
+        DownKind::CallsignRequired => config::DownReason::CallsignRequired,
+        DownKind::MountingUnset => config::DownReason::MountingUnset,
+        DownKind::MountingForbids => config::DownReason::MountingForbids(Mounting::Uas),
+        DownKind::Antenna => config::DownReason::Antenna(AntennaFault::NegativeFeedLoss),
+        DownKind::TxPowerBelowMinimum => config::DownReason::TxPowerBelowMinimum(
             tx_power::ceiling(
                 PowerLimits::new(None, None),
                 Antenna::new(Dbi::from_whole(5), Db::ZERO).expect("passes A6"),
@@ -84,9 +84,14 @@ fn down_kinds_print_as_their_reasons_labels_and_parse_back() {
 fn each_down_kind_is_its_reasons_kind_and_check() {
     for &kind in DownKind::VARIANTS {
         let reason = reason_of(kind);
-        assert_eq!(DownKind::from(&reason), kind);
+        assert_eq!(DownReason::from(&reason).kind(), kind);
         assert_eq!(kind.to_string(), reason.kind(), "{kind:?}");
         assert_eq!(kind.check(), reason.check(), "{kind:?}");
+        assert_eq!(
+            DownReason::from(&reason).check(),
+            reason.check(),
+            "{kind:?}"
+        );
     }
 }
 
@@ -124,18 +129,25 @@ fn a_config_problem_says_the_error_with_its_sources() {
 #[rstest]
 #[case::run(BandState::Run, json!({"state": "run"}))]
 #[case::down_for_a_check(
-    BandState::Down(DownKind::MountingUnset),
+    BandState::Down(DownReason::MountingUnset),
     json!({"state": "down", "reason": "mounting-unset", "check": "A1"})
 )]
 #[case::down_for_no_check(
-    BandState::Down(DownKind::NotProvisioned),
-    json!({"state": "down", "reason": "not-provisioned", "check": null})
+    BandState::Down(DownReason::DisabledInImage),
+    json!({"state": "down", "reason": "disabled-in-image", "check": null})
+)]
+#[case::down_for_missing_items(
+    BandState::Down(DownReason::NotProvisioned(missing(&[MissingItem::MeshName, MissingItem::Passphrase]))),
+    json!({
+        "state": "down", "reason": "not-provisioned", "check": null,
+        "missing": ["mesh-name", "passphrase"],
+    })
 )]
 fn a_band_state_is_written_with_its_reason_and_check_and_parses_back(
     #[case] state: BandState,
     #[case] expected: serde_json::Value,
 ) {
-    assert_eq!(serde_json::to_value(state).ok(), Some(expected.clone()));
+    assert_eq!(serde_json::to_value(&state).ok(), Some(expected.clone()));
     assert_eq!(
         serde_json::from_value::<BandState>(expected).ok(),
         Some(state)
@@ -148,7 +160,7 @@ fn a_band_state_is_written_with_its_reason_and_check_and_parses_back(
     "a band down for mounting-unset has check A4, not A1"
 )]
 #[case::a_check_for_a_reason_without_one(
-    json!({"state": "down", "reason": "not-provisioned", "check": "A1"}),
+    json!({"state": "down", "reason": "not-provisioned", "check": "A1", "missing": ["node-id"]}),
     "a band down for not-provisioned has check A1, not null"
 )]
 #[case::no_check_for_a_reason_with_one(
@@ -168,8 +180,40 @@ fn a_band_state_is_written_with_its_reason_and_check_and_parses_back(
     "unknown field `reason`"
 )]
 #[case::a_band_down_without_its_check(
-    json!({"state": "down", "reason": "not-provisioned"}),
+    json!({"state": "down", "reason": "not-provisioned", "missing": ["node-id"]}),
     "missing field `check`"
+)]
+#[case::not_provisioned_without_its_items(
+    json!({"state": "down", "reason": "not-provisioned", "check": null}),
+    "a band down for not-provisioned lists no missing items"
+)]
+#[case::not_provisioned_with_null_items(
+    json!({"state": "down", "reason": "not-provisioned", "check": null, "missing": null}),
+    "invalid type: null"
+)]
+#[case::missing_items_on_another_reason(
+    json!({"state": "down", "reason": "disabled-in-image", "check": null, "missing": ["node-id"]}),
+    "a band down for disabled-in-image lists missing items, which only not-provisioned has"
+)]
+#[case::missing_items_on_a_band_that_runs(
+    json!({"state": "run", "missing": ["node-id"]}),
+    "unknown field `missing`"
+)]
+#[case::an_unknown_missing_item(
+    json!({"state": "down", "reason": "not-provisioned", "check": null, "missing": ["callsign"]}),
+    "unknown missing item \"callsign\""
+)]
+#[case::an_empty_list_of_missing_items(
+    json!({"state": "down", "reason": "not-provisioned", "check": null, "missing": []}),
+    "the missing items are an empty list"
+)]
+#[case::a_missing_item_twice(
+    json!({"state": "down", "reason": "not-provisioned", "check": null, "missing": ["passphrase", "passphrase"]}),
+    "are not each once, in the order node-id, mesh-name, passphrase"
+)]
+#[case::missing_items_out_of_order(
+    json!({"state": "down", "reason": "not-provisioned", "check": null, "missing": ["passphrase", "node-id"]}),
+    "are not each once, in the order node-id, mesh-name, passphrase"
 )]
 #[case::a_state_that_does_not_exist(json!({"state": "idle"}), "unknown variant `idle`")]
 fn a_band_state_radiod_never_sends_is_refused(
@@ -188,9 +232,64 @@ fn an_unreadable_configuration_keeps_both_bands_down() {
     for &band in Band::VARIANTS {
         assert_eq!(
             assessment.band(band),
-            BandState::Down(DownKind::Unreadable),
+            &BandState::Down(DownReason::Unreadable),
             "{band}"
         );
+    }
+}
+
+/// The missing items `items`, which the test lists in order.
+fn missing(items: &[MissingItem]) -> MissingItems {
+    MissingItems::try_from(items.to_vec()).expect("missing items")
+}
+
+#[test]
+fn missing_items_print_as_their_names_and_parse_back() {
+    assert_text_forms::<MissingItem>(&["node-id", "mesh-name", "passphrase"]);
+}
+
+#[rstest]
+#[case::the_node_id(config::MissingItem::NodeId, MissingItem::NodeId)]
+#[case::the_mesh_name(config::MissingItem::MeshName, MissingItem::MeshName)]
+#[case::no_passphrase_file(
+    config::MissingItem::Passphrase(PassphraseProblem::NoFile),
+    MissingItem::Passphrase
+)]
+#[case::a_passphrase_that_is_not_one(
+    config::MissingItem::Passphrase(PassphraseProblem::Invalid(
+        PassphraseError::NotPrintableAscii
+    )),
+    MissingItem::Passphrase
+)]
+fn each_missing_item_of_skein_common_has_its_name(
+    #[case] item: config::MissingItem,
+    #[case] expected: MissingItem,
+) {
+    assert_eq!(MissingItem::from(&item), expected);
+}
+
+#[test]
+fn missing_items_are_each_once_in_their_order_whatever_the_list() {
+    let items = NonEmpty::try_from_vec(vec![
+        config::MissingItem::Passphrase(PassphraseProblem::NoFile),
+        config::MissingItem::NodeId,
+        config::MissingItem::Passphrase(PassphraseProblem::Invalid(
+            PassphraseError::NotPrintableAscii,
+        )),
+    ])
+    .expect("non-empty");
+    assert_eq!(
+        MissingItems::from(&items).as_slice(),
+        [MissingItem::NodeId, MissingItem::Passphrase]
+    );
+}
+
+#[test]
+fn a_fresh_node_lacks_every_item_in_order() {
+    let assessment = crate::testing::reference_node(None, None);
+    let expected = BandState::Down(DownReason::NotProvisioned(missing(MissingItem::VARIANTS)));
+    for &band in Band::VARIANTS {
+        assert_eq!(assessment.band(band), &expected, "{band}");
     }
 }
 

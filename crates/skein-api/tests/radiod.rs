@@ -19,11 +19,13 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use skein_api::fixtures::radiod as golden;
 use skein_api::radiod::{
-    Action, Assessment, BandState, ConfigProblem, DownKind, LastPlan, State, Status,
+    Action, Assessment, BandState, ConfigProblem, DownReason, LastPlan, MissingItem, MissingItems,
+    State, Status,
 };
 use skein_api::testing::{PASSPHRASE, label, reference_node, revision};
 use skein_common::config::{ConfigError, NODE_PATH};
 use skein_common::regulatory::Band;
+use strum::VariantArray;
 
 /// A provisioned reference node, `node` added to its `[node]` table and `extra` after it.
 fn provisioned(node: &str, extra: &str) -> Assessment {
@@ -33,6 +35,18 @@ fn provisioned(node: &str, extra: &str) -> Assessment {
 
 fn fresh_node() -> Assessment {
     reference_node(None, None)
+}
+
+/// A reference node whose `node.toml` has its node ID and mesh name, with no passphrase file yet.
+fn passphrase_missing() -> Assessment {
+    reference_node(Some("[node]\nid = 7\n[mesh]\nname = \"alpha\"\n"), None)
+}
+
+/// A band down because the node lacks `items`.
+fn not_provisioned(items: &[MissingItem]) -> BandState {
+    BandState::Down(DownReason::NotProvisioned(
+        MissingItems::try_from(items.to_vec()).expect("missing items"),
+    ))
 }
 
 fn ground() -> Assessment {
@@ -81,6 +95,7 @@ fn a_status_is_its_golden_file(#[case] status: Status, #[case] file: &str) {
     provisioned("profile = \"fcc\"", ""),
     golden::APPLY_PROFILE_NOT_SHIPPED
 )]
+#[case::a_draft_before_the_passphrase(passphrase_missing(), golden::APPLY_PASSPHRASE_MISSING)]
 fn an_apply_reply_is_its_golden_file(#[case] reply: Assessment, #[case] file: &str) {
     assert_golden(&reply, file);
 }
@@ -128,38 +143,43 @@ fn a_state_is_its_golden_file(#[case] state: State, #[case] file: &str) {
 /// What the configurations of the golden files let each band do, so a file made from the wrong
 /// configuration fails here as well as against its file.
 #[rstest]
-#[case::a_fresh_node_is_not_provisioned(
+#[case::a_fresh_node_lacks_every_item(
     fresh_node(),
-    BandState::Down(DownKind::NotProvisioned),
-    BandState::Down(DownKind::NotProvisioned)
+    not_provisioned(MissingItem::VARIANTS),
+    not_provisioned(MissingItem::VARIANTS)
+)]
+#[case::a_draft_before_the_passphrase_lacks_it(
+    passphrase_missing(),
+    not_provisioned(&[MissingItem::Passphrase]),
+    not_provisioned(&[MissingItem::Passphrase])
 )]
 #[case::the_mounting_unset_keeps_mesh5_down(
     provisioned("", ""),
     BandState::Run,
-    BandState::Down(DownKind::MountingUnset)
+    BandState::Down(DownReason::MountingUnset)
 )]
 #[case::uas_forbids_mesh5(
     provisioned("mounting = \"uas\"", ""),
     BandState::Run,
-    BandState::Down(DownKind::MountingForbids)
+    BandState::Down(DownReason::MountingForbids)
 )]
 #[case::a_negative_gain_takes_its_band_down_alone(
     provisioned("mounting = \"ground\"", "[radio.mesh24]\nantenna_gain_dbi = -1.0\n"),
-    BandState::Down(DownKind::Antenna),
+    BandState::Down(DownReason::Antenna),
     BandState::Run
 )]
 #[case::a_profile_not_shipped_keeps_both_down(
     provisioned("profile = \"fcc\"", ""),
-    BandState::Down(DownKind::Unreadable),
-    BandState::Down(DownKind::Unreadable)
+    BandState::Down(DownReason::Unreadable),
+    BandState::Down(DownReason::Unreadable)
 )]
 fn the_golden_configurations_decide_the_bands(
     #[case] assessment: Assessment,
     #[case] mesh24: BandState,
     #[case] mesh5: BandState,
 ) {
-    assert_eq!(assessment.band(Band::Mesh24), mesh24);
-    assert_eq!(assessment.band(Band::Mesh5), mesh5);
+    assert_eq!(assessment.band(Band::Mesh24), &mesh24);
+    assert_eq!(assessment.band(Band::Mesh5), &mesh5);
 }
 
 /// Whether `json` reads as a `T`.
@@ -184,6 +204,7 @@ fn every_golden_file() -> Vec<(&'static str, Reads)> {
         golden::APPLY_UAS,
         golden::APPLY_NEGATIVE_GAIN,
         golden::APPLY_PROFILE_NOT_SHIPPED,
+        golden::APPLY_PASSPHRASE_MISSING,
     ];
     let states = [golden::STATE_FRESH_NODE, golden::STATE_PLAN];
     let with = |reads: Reads| move |file| (file, reads);
