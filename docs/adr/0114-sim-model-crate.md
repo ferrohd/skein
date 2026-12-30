@@ -1,4 +1,4 @@
-# ADR-114 `skein-sim-model`: the simulator's pure model as a crate of its own
+# ADR-114 `skein-sim-model`: the simulator's pure model as a crate of its own **[Amended by ADR-176: item 4, layers and a list for every crate of layers 0–2]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-24

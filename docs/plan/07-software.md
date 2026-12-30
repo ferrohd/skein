@@ -331,9 +331,12 @@ every warning an error in the checks; `unsafe` only in FFI wrappers.
 | `skein-common` | lib | pure, synchronous code (ADR-075): profile parser (`profiles.json`, no re-check: profile data is checked by Nix only, ADR-076), node config schema + validation (mounting rules, antenna data; same rules as the Nix assertions on the defaults), TX power formula, hashed DFS pair sequence from the mesh ID, node IDs, addresses (`10.73.N.x`) and deterministic MACs, the MTUs (04 §4.3), units, secret types; no async runtime, HTTP, protobuf, netlink, GStreamer or systemd dependencies (`checks.crate-deps`) |
 | `skein-runtime` | lib | shared daemon code (ADR-075, created with S3.01): task supervision and shutdown (tokio-util, ADR-157), main-loop health → systemd watchdog (§8.1), Unix-socket HTTP server (`/status`, `/metrics`, `/events`) and client with retry/backoff (§7), Prometheus registry helpers, journald logging setup |
 | `skein-proto` | lib | protobuf definitions: gossip envelope and messages (§7.5), TAK protobuf (takproto) for cotd |
-| `skein-radiod` | bin | reconciler: profile + mounting → regdb/country, phys, TX power, coverage class, `mesh5` DFS pair (CAC, radar moves), wpa_supplicant configs (`mesh24`, `mesh5`), `mesh_nolearn` via `iw`, MACs, MTU, batman options, bridge (incl. `usb0` mdb entries), anycast service IP, nftables (filters incl. service-IP isolation, DSCP rewrite, container CS1, gateway NAT), tc caps, dnsmasq; gateway uplink health; gateway selection → default route (§7.6); nl80211/cfg80211 only, driver specifics in quirk modules `mt7915e`, `mt7996e`, `ath12k` (driver reload §8.1) |
-| `skein-linkd` | bin | link telemetry, gray-zone control, peer removal (seen by fast repair), per-band health incl. firmware-hang detection (patterns from the quirk module), path API, congestion hints (§7.7, 04) |
-| `skein-gossipd` | bin | own multicast protobuf gossip with HMAC; node table; conflict/mismatch detection (§7.5) |
+| `skein-radio-core` | lib | radiod's decisions, pure and synchronous (ADR-175; `checks.crate-deps`): the desired and observed state and the plan of actions with their reasons (a level-triggered reconciler), the DFS state machine (`mesh5` transmits only after CAC, typestate), the renderers of the wpa_supplicant, nftables, tc and dnsmasq configurations |
+| `skein-gossip-core` | lib | gossipd's protocol, pure and synchronous (ADR-175): the wire module (prost stays in it; only the HMAC and replay check builds the verified packet), the node table, announce and sync timing, rate limits |
+| `skein-link-core` | lib | linkd's decisions, pure and synchronous (ADR-175): the gray-zone state machine, dead and stale peers, per-band health, from the samples its shell reads |
+| `skein-radiod` | bin | the shell of `skein-radio-core` (ADR-175), a reconciler: profile + mounting → regdb/country, phys, TX power, coverage class, `mesh5` DFS pair (CAC, radar moves), wpa_supplicant configs (`mesh24`, `mesh5`), `mesh_nolearn` via `iw`, MACs, MTU, batman options, bridge (incl. `usb0` mdb entries), anycast service IP, nftables (filters incl. service-IP isolation, DSCP rewrite, container CS1, gateway NAT), tc caps, dnsmasq; gateway uplink health; gateway selection → default route (§7.6); nl80211/cfg80211 only, driver specifics in quirk modules `mt7915e`, `mt7996e`, `ath12k` (driver reload §8.1) |
+| `skein-linkd` | bin | the shell of `skein-link-core` (ADR-175): link telemetry, gray-zone control, peer removal (seen by fast repair), per-band health incl. firmware-hang detection (patterns from the quirk module), path API, congestion hints (§7.7, 04) |
+| `skein-gossipd` | bin | the shell of `skein-gossip-core` (ADR-175): own multicast protobuf gossip with HMAC; node table; conflict/mismatch detection (§7.5) |
 | `skein-pttd` | bin | control of GStreamer voice pipelines: talkgroups, dual-watch, TX gate, floor control, FEC adaptation, RTCP talker ID, tones, NATO 6-pin PTT (CM108 GPIO), accessory power switch, Mumble bridge (§7.1) |
 | `skein-videod` | bin | control of GStreamer video pipelines (capture → Wave5 H.264 HQ + libyuv-scaled LQ at a fixed ladder → MPEG-TS → multicast); on viewer nodes: per-viewer HQ/LQ selection feeding the node-local MediaMTX RTSP relay (§7.2) |
 | `skein-cotd` | bin | radio PLI (with suppression), camera markers (one "auto" entry per source), CoT TCP endpoint :8087 bridging SA/GeoChat, position sharing radio ↔ EUD, NMEA to Android EUDs (§7.3) |
@@ -346,6 +349,13 @@ every warning an error in the checks; `unsafe` only in FFI wrappers.
 | `skein-bench` | bin | conducted-rig driver (programmable attenuators) reusing the simulator's scenarios (`skein-sim-model`, ADR-114); bench recorders (08 §5–6) |
 
 v2 adds `skein-uid` (knobs + status LED, WP10.5).
+
+Every crate has a layer (ADR-176): 0 vocabulary (`skein-common`, `skein-proto`) · 1 pure libraries (`skein-sim-model`,
+`skein-api`, the daemon cores) · 2 adapters, plumbing and harness (`skein-netlink`, `skein-runtime`) · 3 shell
+libraries (`skein-sim-testbed`) · 4 executables. A path dependency, dev-dependencies included, points to a lower
+layer, and nothing depends on an executable; layers 0–2 have dependency lists (`checks.crate-deps`). A daemon with
+decision logic is a pure core and a thin shell (ADR-175): the core takes inputs and the time and returns an outcome
+with its reason and the commands its shell runs; the shell owns the sockets, the clock and the ports.
 
 ## 7. Service specifications
 

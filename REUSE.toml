@@ -5,7 +5,13 @@ SPDX-PackageDownloadLocation = "https://github.com/ferrohd/skein"
 
 # Documentation (plan, ADRs, guides): CC-BY-SA-4.0
 [[annotations]]
-path = ["docs/**", "README.md", "AGENTS.md", "CONTRIBUTING.md"]
+path = [
+  "docs/**",
+  "README.md",
+  "AGENTS.md",
+  "crates/*/AGENTS.md",
+  "CONTRIBUTING.md",
+]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Alessandro Ferrara"
 SPDX-License-Identifier = "CC-BY-SA-4.0"

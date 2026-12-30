@@ -11,6 +11,7 @@ selection, EUD services on the anycast service IP, new tests T31–T34 (ADR-061 
 | Level | Where | Scale | Runs |
 |---|---|---|---|
 | Unit | `cargo nextest` (incl. decision-vector tests of control loops) | — | every commit (CI) |
+| In-process | `cargo nextest`: several daemon cores on virtual time, joined by a model of the medium; recorded transcripts and traces replayed into one core (ADR-181, in stages); never instead of a VM or simulator test | the cores of one test | every commit (CI) |
 | CI checks | `nix flake check`: Nix assertion tests (T8, T28) | — | every commit (CI) |
 | NixOS VM tests | `nix flake check` (QEMU, hwsim) | 3–5 nodes | every commit (CI) |
 | Simulator | `nix run .#sim -- <scenario>`: GitHub-hosted runner (nightly) and the owner's 64 GB host (local) | nightly ≈ 20 nodes; 50 nodes locally | nightly (CI) + on demand; 50-node run mandatory before each milestone exit |
