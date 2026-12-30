@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# dense (08 §2.5's dense-N; T11, REQ-NET-06; ADR-187): the control airtime per band in 04 §12's dense case, K = 20
+# nodes in mutual range of N = 50, no traffic. 04 §12 estimates 22–32 % there, above the 20 % this judges: a 50-node
+# run shows whether the estimate holds (T11's levers follow if it does).
+#
+# In mutual range: as in `typical`, an RSSI above the band's peering threshold, and K counts the node itself. Grid
+# points within `mesh24`'s 140-m median range number 20 for a spacing between 50 and 62 m, K = 21, but at 50 nodes (an
+# 8 × 7 grid) most nodes stand near an edge: 45 m is the widest spacing in steps of 5 m whose median node has K ≥ 20 on
+# `mesh24` with seeds 1 to 3 (21.5 to 22; 50 m gives 18.5 to 19.5). `checks.sim-scenarios` pins that median at ≥ 20
+# for 50 nodes, and one mesh at 5, 20 and 50.
+# Sized by `--nodes` (ADR-091), 5 by default.
+name = "dense"
+# The CAC and `mesh5`'s join, then two minutes of both bands, judged.
+duration_s = 210
+seed = 1
+node_count = 5
+
+[settings]
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "dense"
+
+[[groups]]
+count = "rest"
+
+[groups.placement]
+kind = "grid"
+origin = [0.0, 0.0]
+spacing_m = 45.0
+height_m = 1.5
+
+# T11, REQ-NET-06: at most 20 % of each band's airtime in the dense case, a share of the window, so the mean of its
+# seconds.
+[[assert]]
+name = "control-mesh24"
+metric = "control_pct"
+band = "mesh24"
+start_s = 90
+duration_s = 120
+thresholds = ["avg <= 20"]
+
+[[assert]]
+name = "control-mesh5"
+metric = "control_pct"
+band = "mesh5"
+start_s = 90
+duration_s = 120
+thresholds = ["avg <= 20"]
+
+# 04 §6: no forwarding loops.
+[[assert]]
+name = "no-loops"
+metric = "looped"
+thresholds = ["rate == 0"]

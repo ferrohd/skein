@@ -635,22 +635,37 @@ node-local RTSP URL `rtsp://10.73.255.254:8554/skein-<S>` (07 §7.2).
 
 ### 2.5 Scenario library (initial)
 
+One file per scenario in `sim/scenarios/`, sized by `--nodes` where it scales (5 by default, 20 in the nightly, 50
+locally), a fixed topology at its own size (ADR-187). Each value the plan leaves open is derived from a criterion
+written beside it; `checks.sim-scenarios` loads every file at each of its sizes and pins what it claims of its topology
+from the link budget, and the experiment `sim-library` runs them at 5 nodes. Their asserts judge what stock batman-adv
+meets, at the T-tests' thresholds; the rest is measured until its feature comes. In range: an RSSI above the band's
+peering threshold (04 §4.1), as mac80211 compares it, with 08 §2.2's placeholders 140 m on `mesh24` and 99 m on `mesh5`
+at the median.
+
 | Scenario | Content | Used by |
 |---|---|---|
-| `cold-start-50` | 50 `ground` nodes start together; `mesh24` first, `mesh5` after CAC | T1, T16 |
-| `chain-k` | k = 2…8 hops; `mesh24` only, `mesh5` only, dual band | T2, T3, T25 |
-| `grid-walk-50` | 50 walking `ground` nodes | T7, T15 |
+| `cold-start` | `ground` nodes on a grid at typical density (90 m) start together; `mesh24` first, `mesh5` after CAC; every node's formation ≤ 30 s (S2.14a) | T1, T16 |
+| `chain-k` | k = N − 1 hops by `--nodes` (2…8); `mesh24` only, `mesh5` only (#635), dual band, compared by seed (S2.14b) | T2, T3, T25 |
+| `grid-walk` | walkers leaving a 65-m grid at 3–6 km/h in a 460-m square, three legs of about 200 s; SA from a walker's EUD (S2.14a) | T7, T15 |
 | `convoy-relay` | portable `ground` nodes in vehicles + tripod relay | T3, T6 |
-| `partition-merge` | two groups split and merge | T4, T16 |
-| `node-churn` | random node down/up/crash | T12, T16 |
+| `partition-merge` | a barbell: two groups joined through relays, split longer than batman-adv's 400-s originator purge, then merged (S2.14b) | T4, T16 |
+| `node-churn` | crash, down/up and reboot of nodes drawn from the seed, a quiet and a busy one (#40's parameters, from #420) (S2.14b) | T12, T16 |
 | `urban-shadowing` | obstacles, marginal links | T15 |
 | `drone-relay` | elevated moving relay, mounting `uas` (`mesh24` only) | T3 |
-| `gray-zone` | one marginal link held near threshold | T15 |
+| `marginal-link` | the diamond: the link on node 1's route held 1 dB above each band's peering threshold for 5 min, then restored (S2.14a) | T15 |
+| `gray-zone` | a link whose unicast data fails while its broadcasts pass (Lundgren et al. 2002), by a medium event (S2.14c) | T15 |
 | `gateway-failover` | two gateways; uplink pulled and uplink unreachable | T23 |
-| `dfs-radar` | `ground` mesh on its hashed pair; radar injection → whole mesh moves along the hashed sequence; all pairs blocked → `mesh5` down | T24 |
-| `dense-50` | 50 nodes, 20 in mutual range (dense case); variant with ≤ 8 in mutual range (typical density) | T7, T11 |
+| `dfs-radar` | `ground` mesh at typical density; radar on node 1 → its channel vacated ≤ 10 s, `mesh24` keeps its traffic (S2.14a); the whole mesh moves along the hashed sequence, no scatter (S4.06) | T24 |
+| `dfs-radar-exhaust` | radar on every pair → `mesh5` down + dashboard alarm (S3.06) | T24 |
+| `dfs-radar-return` | back to the first pair after the 30-min non-occupancy; ≥ 31 min, local or weekly (S3.06) | T24 |
+| `dense` | grid at 45 m: the median node has K ≥ 20 nodes in mutual range, itself included, at N = 50 (the dense case); control share per band ≤ 20 % (S2.14a); T7's load, CoT from every EUD, with member targets (S2.14b) | T7, T11 |
+| `typical` | grid at 90 m: the median node has K ≤ 8 in mutual range at 20 and 50 nodes (typical density); control share per band ≤ 10 % (S2.14a) | T11 |
 | `eud-no-igmp` | EUD namespaces that never send IGMP | T22 |
-| `degraded-not-dead` | link degrades while the station stays alive | T3, T12 |
+| `degraded-not-dead` | the diamond: the link on node 1's route degraded 10 dB, out of range on both bands, while its station stays up, restored after a minute; dual band, and `mesh24` alone (`-mesh24`) (S2.14a) | T3, T12 |
+
+The diamond: five fixed nodes, every link but 1–2, 1–3, 2–4, 3–4 and 4–5 cut from t = 0, no shadowing; node 1's
+probe reaches node 5 through the nearer relay 2 or the farther 3 (ADR-187).
 
 `eu-duty-cycle` was removed in Rev 2 (HaLow dropped).
 

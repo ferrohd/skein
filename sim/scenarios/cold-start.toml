@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# cold-start (08 §2.5, T1; ADR-187): every node starts at t = 0, `mesh24` at once and `mesh5` after its 60-s CAC
+# (05 §3.4). A node's first full table comes on `mesh24`, so `formation_s` leaves the CAC out, as T1 does.
+#
+# The grid is 04 §12's typical density, as `typical`: at 90 m an interior node's 8 neighbours (90 m, and 127 m
+# diagonally) are within `mesh24`'s median range, an RSSI above −80 dBm (04 §4.1's peering threshold) up to 140 m
+# with 08 §2.2's placeholders, and the next ring (180 m) is not. `checks.sim-scenarios` pins that the nodes in range
+# form one mesh at 5, 20 and 50 nodes. Sized by `--nodes` (ADR-091), 5 by default.
+name = "cold-start"
+# The CAC, `mesh5`'s join after it (about 66 s in `sim-multicast`) and a minute of both bands.
+duration_s = 150
+# The lowest seed whose nodes in range form one mesh on `mesh24` at 5, 20 and 50 nodes: seed 1's
+# shadowing leaves the 5-node grid's corner (180, 0) out of range of both its neighbours.
+seed = 2
+node_count = 5
+
+[settings]
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "cold-start"
+
+[[groups]]
+count = "rest"
+
+[groups.placement]
+kind = "grid"
+origin = [0.0, 0.0]
+spacing_m = 90.0
+height_m = 1.5
+
+# T1: every node has every other as an originator within 30 s.
+[[assert]]
+name = "formed"
+metric = "formation_s"
+thresholds = ["max <= 30"]
+
+# 04 §6: no forwarding loops.
+[[assert]]
+name = "no-loops"
+metric = "looped"
+thresholds = ["rate == 0"]

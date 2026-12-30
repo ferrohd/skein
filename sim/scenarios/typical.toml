@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# typical (08 §2.5's dense-N, its typical variant; T11, REQ-NET-06; ADR-187): the control airtime per band at 04 §12's
+# typical density, K ≤ 8 nodes in mutual range, no traffic.
+#
+# In mutual range: an RSSI above the band's peering threshold (04 §4.1: −80 dBm on `mesh24`, −82 dBm on `mesh5`), as
+# mac80211 compares it, which with 08 §2.2's placeholders is 140 m and 99 m at the median. K counts the node itself, as
+# 04 §12 does (K = 8 is 7 peers each). At 90 m an interior node's 8 grid neighbours (90 m, and 127 m diagonally) are
+# in `mesh24`'s range, K = 9, but at 20 and 50 nodes most nodes stand near an edge, and shadowing spreads K: 90 m is
+# the narrowest spacing in steps of 5 m whose median node has K ≤ 8 on `mesh24` at 20 and 50 nodes (7 and 8; 85 m
+# gives 7 and 9), the most a typical case holds. `checks.sim-scenarios` pins that median, and one mesh at 5, 20 and
+# 50. Sized by `--nodes` (ADR-091), 5 by default.
+name = "typical"
+# The CAC and `mesh5`'s join, then two minutes of both bands, judged.
+duration_s = 210
+# The lowest seed whose nodes in range form one mesh on `mesh24` at 5, 20 and 50 nodes, with a median K of at most 8
+# at 20 and 50 nodes: seed 1's shadowing leaves the 5-node grid's corner (180, 0) out of range of both its neighbours.
+seed = 2
+node_count = 5
+
+[settings]
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "typical"
+
+[[groups]]
+count = "rest"
+
+[groups.placement]
+kind = "grid"
+origin = [0.0, 0.0]
+spacing_m = 90.0
+height_m = 1.5
+
+# T11, REQ-NET-06: at most 10 % of each band's airtime, a share of the window, so the mean of its seconds.
+[[assert]]
+name = "control-mesh24"
+metric = "control_pct"
+band = "mesh24"
+start_s = 90
+duration_s = 120
+thresholds = ["avg <= 10"]
+
+[[assert]]
+name = "control-mesh5"
+metric = "control_pct"
+band = "mesh5"
+start_s = 90
+duration_s = 120
+thresholds = ["avg <= 10"]
+
+# 04 §6: no forwarding loops.
+[[assert]]
+name = "no-loops"
+metric = "looped"
+thresholds = ["rate == 0"]
