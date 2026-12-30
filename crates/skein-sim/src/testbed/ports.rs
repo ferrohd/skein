@@ -290,7 +290,8 @@ pub(crate) trait LeftoverContainers {
 /// namespace and stays there; it is bound to the endpoint's address and a port of the kernel's
 /// choosing, which the flow's other end is told, or, receiving a multicast group's datagrams, to
 /// the group (ADR-121). A broadcast goes to the sender's own port at the mesh subnet's broadcast
-/// address, whose receivers take it on any port (ADR-140).
+/// address, whose receivers take it on any port (ADR-140). A TCP client's socket is not bound: it
+/// takes its port and address at `connect()`, as a phone's app does (ADR-167).
 pub(crate) trait Sockets {
     /// A UDP socket.
     type Datagram: Datagram + Send + Sync;
@@ -344,8 +345,10 @@ pub(crate) trait Sockets {
         at: Endpoint,
     ) -> impl Future<Output = Result<Self::Listener, PortError>> + Send;
 
-    /// A TCP connection from `from` to `to`. Its error is the network's (no route yet, refused,
-    /// reset), which a flow retries; a socket that cannot be made at all is one too.
+    /// A TCP connection from `from`'s namespace to `to`, from a port the kernel picks at
+    /// `connect()` and `from`'s address, which the route picks (ADR-167). Its error is the
+    /// network's (no route yet, refused, reset), which a flow retries; a socket that cannot be made
+    /// at all is one too.
     fn connect(
         &self,
         from: Endpoint,

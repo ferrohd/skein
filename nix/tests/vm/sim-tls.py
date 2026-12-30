@@ -1,16 +1,18 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""VM test sim-tls (S2.10c; 08 §2.4, §4, T25, ADR-126): skein-sim runs TLS sessions between the EUDs of nodes 1
-and 7, which are no peers, across node 4, both ways, and writes a row per session into the run's directory:
+"""VM test sim-tls (S2.10c; 08 §2.4, §4, T25, ADR-126, ADR-167): skein-sim runs TLS sessions between the EUDs of
+nodes 1 and 7, which are no peers, across node 4, both ways, and writes a row per session into the run's directory:
 - tcp-tls-1 from EUD 1 to EUD 7 and tcp-tls-2 back, a session every 5 s from 45 s to 85 s, each answered with
   64 KiB: every session completes in its period, at a segment size of 1448 B (an MTU of 1500 with TCP timestamps);
 - on the air at node 4, which forwards them (captured on its mesh24 and mesh5, inside batman-adv's unicast packets,
   as segmented: an EUD's own interface merges what it receives, GRO): every server's handshake flight and its
   response cross in full-size 1500-B packets, and each ClientHello, with its X25519MLKEM768 share, in one of over
   1400 B; no packet is larger, none is a batman-adv fragment, and no ICMP says one needed fragmenting;
-- a session binds port 0, so the kernel may give two sessions the same port (#403): a connection on the air is its
-  SYN's ports and initial sequence number, checked first on made-up packets; EUD 7 has four ports for the run, so
-  every tcp-tls-2 session reuses one, and each is still told apart;
+- a session's client takes its port at connect(), unbound, as a phone's app does (ADR-167): the kernel gives it an
+  even one, from its choice per destination, where bind() to port 0 gave an odd one at random, which two sessions
+  could share (#403); a connection on the air is its SYN's ports and initial sequence number, checked first on
+  made-up packets; EUD 7 has four ports for the run, so every tcp-tls-2 session reuses one, still even, and each is
+  still told apart;
 - batman-adv fragments nothing on any node, and node 4 forwards the sessions.
 
 params: scenario (the run, held until the test stops it), guest_files (guest_files.py, which reads a file or a long
@@ -37,8 +39,9 @@ FLOWS = {"tcp-tls-1": (1, 7), "tcp-tls-2": (7, 1)}
 SEGMENT = 1448
 MTU = 1500
 # EUD 7's ephemeral ports for the run (net.ipv4.ip_local_port_range, its namespace's own): tcp-tls-2's eight sessions
-# bind port 0 there, so they reuse ports (#403). Test-only, not a plan value; four, so that one held by tcp-tls-1's
-# listener or still closing leaves the client another.
+# take their ports there at connect(), so they reuse ports (#403). Test-only, not a plan value; four, so that one held
+# by tcp-tls-1's listener, which connect() never takes (a bound port), leaves the client both even ones. The server
+# closes first, so no client socket lingers in TIME_WAIT to hold a port.
 REUSED_PORTS = (40000, 40003)
 # An IPv4 header without options, as the EUDs send; IPv4's protocol numbers of ICMP and TCP; ICMP's "fragmentation
 # needed" (RFC 792).
@@ -256,6 +259,10 @@ with subtest("on the air at node 4, full-size packets cross both ways, unfragmen
         connections = [c for c in on_air if c.client == client_address and c.server == server_address]
         assert len(connections) == (END - START) / EVERY, (name, connections)
         ports = [c.client_port for c in connections]
+        # connect() tries the range's even ports first, the parity of its low end (32768 by default, 40000 at EUD 7),
+        # and finds one free each time: Linux's __inet_hash_connect (ADR-167). Not all different: the kernel's
+        # choice per destination starts afresh every 10 s, so two sessions may still share one.
+        assert all(port % 2 == 0 for port in ports), (name, ports)
         if client == 7:
             low, high = REUSED_PORTS
             assert all(low <= port <= high for port in ports) and len(set(ports)) < len(ports), (name, ports)
