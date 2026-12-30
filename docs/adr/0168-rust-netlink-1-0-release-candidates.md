@@ -24,7 +24,9 @@ Owner decision on #460 (2026-12-30): take rust-netlink's 1.0 release candidates 
      itself (`ports::run_connection`).
    - **A dump the kernel ends with an error:** netlink-proto 1.0 hands on an end of dump that carries an error, which
      0.14 dropped. skein-sim's own dumps (`genl::dump`) take it as the kernel's refusal, as they take an error before
-     the dump.
+     the dump. batman-adv ends its dumps with `ENOENT` while the mesh interface has no active primary interface, as
+     while its node boots or goes off (`batadv_orig_dump` and the others): those still give no rows, not a failure
+     (ADR-111 item 7), as 0.14's empty dump did (`batman::inactive`).
    - **A generic netlink socket that cannot be opened** is genetlink's error, not an `io::Error`
      (`PortError::GenericSocket`).
    - **Error sizes:** `wl_nl80211::Nl80211Error` and `rtnetlink::Error` are 80 bytes each in these releases, 56 and 72
@@ -60,7 +62,7 @@ Owner decision on #460 (2026-12-30): take rust-netlink's 1.0 release candidates 
   - `testbed::ports`: `run_connection`, `PortError::GenericSocket`, the boxed `Nl80211` and `Rtnetlink`, and no
     `Reply` (a reply that cannot be read is genetlink's error now);
   - `testbed::links` and `testbed::metrics::netlink`: rtnetlink's link requests by their 1.0 names, the connections
-    run through `run_connection`.
+    run through `run_connection`; `metrics::netlink` takes batman-adv's `ENOENT` as no rows (`batman::inactive`).
 - **Tests:** unchanged but for the APIs; netlink-packet-core 1.0.0 puts its error's kind before the texts the
   batman-adv tests pin, and a request on a socket whose connection is gone fails with netlink-proto's
   `ConnectionClosed`, no longer rtnetlink's `RequestFailed`.

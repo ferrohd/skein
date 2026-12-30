@@ -136,6 +136,19 @@ fn the_requests_ask_for_one_mesh_interface(#[case] request: Message<Batadv>, #[c
     );
 }
 
+#[rstest]
+// Each a dump's end as `netlink_dump_done` puts it, the error its dump callback returned.
+#[case::no_active_primary_interface(nix::libc::ENOENT, true)]
+#[case::no_such_mesh_interface(nix::libc::ENODEV, false)]
+#[case::not_permitted(nix::libc::EPERM, false)]
+#[case::interrupted(nix::libc::EINTR, false)]
+fn only_enoent_says_the_mesh_interface_has_no_active_interface(
+    #[case] errno: i32,
+    #[case] expected: bool,
+) {
+    assert_eq!(inactive(&io::Error::from_raw_os_error(errno)), expected);
+}
+
 /// The recorded best route with the attribute `kind` replaced by `value`, or left out.
 fn best_with(kind: u16, value: Option<DefaultNla>) -> Message<Batadv> {
     let reply: Message<Batadv> = recorded(ORIGINATORS[1]);

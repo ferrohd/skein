@@ -106,8 +106,9 @@ impl NetnsState {
         };
         match genl::dump(&self.genl, request(mesh)).await {
             Ok(replies) => Ok(replies),
-            // Gone since it was found.
-            Err(PortError::Refused(e)) if gone(&e) => Ok(Vec::new()),
+            // Gone since it was found, or without an active interface while the node boots or goes
+            // off: no rows, not a failure (ADR-111 item 7).
+            Err(PortError::Refused(e)) if gone(&e) || batman::inactive(&e) => Ok(Vec::new()),
             Err(e) => Err(e.into()),
         }
     }
