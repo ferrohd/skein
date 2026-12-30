@@ -16,20 +16,32 @@ run's directory:
   marked CS6; RTP version 2 and payload type 111, one SSRC per talker, sequence numbers and 48-kHz timestamps that
   advance together, the marker only on a talkspurt's first packet; RTCP sender reports and source descriptions naming
   the talker with that SSRC;
-- EUD 4 sends IGMP for the SA and chat groups; EUD 7 sends none.
+- EUD 4 sends IGMP for the SA and chat groups; EUD 7 sends none;
+- after the flows (S2.25, ADR-171), node 1's datagrams to talkgroup 2, whose destinations are nodes 4 and 7, as both
+  want all IPv4 multicast without a querier; as captured on nodes 1's and 4's bands, short ones go in the multicast
+  packet type, one frame from node 1 per next hop, the two destinations split between its frames, and one frame on to
+  node 7 from node 4; 1212-B ones go in it too and 1213-B ones as unicast copies, 2 from node 1 and 1 on from node 4;
+  with node 7's mesh24 at 1279 B, below IPV6_MIN_MTU, node 7 drops the packet type's capability, node 1 sees it, and
+  short ones go as copies until mesh24 is back at 1560 B; bat0's mcast_* counters grow with the packet type, and the
+  airtime's `multicast` and `multicast-copy` hold at least the frames captured; the bands each relay takes, and the
+  probe's from EUD 1 to EUD 7, are logged (#435).
 
 params: scenario (the run, held until the test stops it), guest_files (guest_files.py, which reads a file or a long
 output whole).
 """
 
 import itertools
+import json
 import math
+import re
 import runpy
 import shlex
 import statistics
 import struct
+import tomllib
 from collections import Counter, defaultdict
-from datetime import timedelta
+from collections.abc import Iterator
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 guest_files = runpy.run_path(params["guest_files"])
@@ -64,6 +76,36 @@ CS6_TOS = 0xC0
 IGMP, UDP = 2, 17
 # A delivered share below this fails: the links are clean, and the share is near 1.
 NEARLY_ALL = 0.9
+# After the flows (S2.25): node 1's datagrams to talkgroup 2's group and RTP port (04 §9), which nodes 4 and 7 join, and
+# the probe from EUD 1 to EUD 7 meanwhile (sim-multicast.nix); the EUDs' addresses.
+GROUP, GROUP_PORT = "239.73.16.2", 40004
+PROBE_START, PROBE_END = 90.0, 180.0
+NODES = (1, 4, 7)
+EUDS = {node: f"10.73.{node}.100" for node in NODES}
+# batman-adv's ethertype, the packet types node 1's datagrams can go in, and the multicast tracker TVLV
+# (include/uapi/linux/batadv_packet.h, 2026.4): BATADV_BCAST, BATADV_MCAST, BATADV_UNICAST, BATADV_TVLV_MCAST_TRACKER.
+BATMAN = b"\x43\x05"
+BCAST, MCAST, UNICAST = 0x01, 0x05, 0x40
+PACKET_TYPES = {BCAST: "BATADV_BCAST", MCAST: "BATADV_MCAST", UNICAST: "BATADV_UNICAST"}
+MCAST_TRACKER = 0x07
+# The headers before the frame each carries: struct batadv_bcast_packet's 14 B, struct batadv_unicast_packet's 10 B.
+BCAST_HEADER, UNICAST_HEADER = 14, 10
+# The limit of the multicast packet type (04 §8, ADR-171): the inner Ethernet frame (its header 14, IPv4 20, UDP 8 and
+# the payload) and its header within IPV6_MIN_MTU; for nodes 4 and 7, a UDP payload of 1212 B at most.
+IPV6_MIN_MTU = 1280
+INNER_HEADERS = 14 + 20 + 8
+# The datagrams of each window, 0.2 s apart as in sim-airtime: 10 in the first, 5 in each other; a short one's payload.
+TREE_COUNT, COUNT = 10, 5
+SHORT = 64
+
+
+def multicast_header(destinations: int) -> int:
+    """The multicast packet type's header for this many destinations (04 §8; batman-adv 2026.4,
+    batadv_mcast_forw_packet_hdrlen): 12 B, 6 B a destination, 2 B more for an even count."""
+    return 12 + 6 * destinations + (2 if destinations % 2 == 0 else 0)
+
+
+LONGEST = IPV6_MIN_MTU - multicast_header(2) - INNER_HEADERS
 
 
 def logged(pattern: str) -> None:
@@ -101,26 +143,173 @@ class Packet(NamedTuple):
     at: float
 
 
-def ipv4_packets(pcap: str) -> list[Packet]:
-    """The IPv4 packets of an Ethernet pcap file on the machine."""
+def ethernet_frames(pcap: str) -> Iterator[tuple[float, bytes]]:
+    """The frames of an Ethernet pcap file on the machine, each with when it was captured, in seconds."""
     data = guest_files["file"](machine, pcap)
     magic, *_, link = struct.unpack("<IHHiIII", data[:24])
     assert magic == 0xA1B2C3D4 and link == 1, (hex(magic), link)
-    found, at = [], 24
+    at = 24
     while at + 16 <= len(data):
         seconds, micros, length, _ = struct.unpack("<IIII", data[at : at + 16])
-        frame = data[at + 16 : at + 16 + length]
+        yield seconds + micros / 1e6, data[at + 16 : at + 16 + length]
         at += 16 + length
+
+
+def ipv4_packets(pcap: str) -> list[Packet]:
+    """The IPv4 packets of an Ethernet pcap file on the machine."""
+    found = []
+    for at, frame in ethernet_frames(pcap):
         if frame[12:14] != b"\x08\x00":
             continue
         ip = frame[14:]
         header = (ip[0] & 0x0F) * 4
-        found.append(Packet(ip[1], ip[9], dotted(ip[12:16]), dotted(ip[16:20]), ip[header:], seconds + micros / 1e6))
+        found.append(Packet(ip[1], ip[9], dotted(ip[12:16]), dotted(ip[16:20]), ip[header:], at))
     return found
 
 
 def dotted(address: bytes) -> str:
     return ".".join(map(str, address))
+
+
+def mac(node: int, band: str) -> str:
+    """A node's MAC on a band (04 §9): mesh24's is its batman-adv originator address."""
+    return f"02:73:00:{node:02x}:00:{'24' if band == 'mesh24' else '05'}"
+
+
+def node_of(address: str) -> int:
+    return int(address.split(":")[3], 16)
+
+
+class Carried(NamedTuple):
+    """A batman-adv frame a node sent on a band, as captured there: when, its receiver, its packet type, its
+    destinations (the multicast packet type's list, a unicast packet's originator), the length of its header and the
+    Ethernet frame it carries."""
+
+    at: float
+    band: str
+    receiver: str
+    kind: int
+    destinations: tuple[str, ...]
+    header: int
+    inner: bytes
+
+    def __repr__(self) -> str:
+        listed = [node_of(destination) for destination in self.destinations]
+        return (
+            f"<{PACKET_TYPES[self.kind]} on {self.band} at {self.at:.6f} to {self.receiver}, destinations {listed}, "
+            f"header {self.header} B, {len(self.inner)} B carried>"
+        )
+
+
+def sent_on(pcap: str, node: int, band: str) -> list[Carried]:
+    """The broadcast, multicast and unicast batman-adv frames `node` sent in a capture of its `band`."""
+    found: list[Carried] = []
+    for at, frame in ethernet_frames(pcap):
+        if frame[12:14] != BATMAN or frame[6:12].hex(":") != mac(node, band):
+            continue
+        packet = frame[14:]
+        if packet[0] == MCAST:
+            (tvlv,) = struct.unpack(">H", packet[4:6])
+            # The tracker is the only TVLV batman-adv 2026.4 puts in (batadv_mcast_forw_push).
+            assert packet[6] == MCAST_TRACKER, packet[:16].hex()
+            (count,) = struct.unpack(">H", packet[10:12])
+            destinations = tuple(packet[12 + 6 * i : 18 + 6 * i].hex(":") for i in range(count))
+            header = 6 + tvlv
+        elif packet[0] == UNICAST:
+            destinations, header = (packet[4:10].hex(":"),), UNICAST_HEADER
+        elif packet[0] == BCAST:
+            destinations, header = (), BCAST_HEADER
+        else:
+            continue
+        found.append(Carried(at, band, frame[0:6].hex(":"), packet[0], destinations, header, packet[header:]))
+    return found
+
+
+def udp_in(inner: bytes) -> tuple[str, str, bytes] | None:
+    """The source, destination and payload of the UDP over IPv4 an Ethernet frame carries, if it does."""
+    ip = inner[14:]
+    if inner[12:14] != b"\x08\x00" or ip[9] != UDP:
+        return None
+    header = (ip[0] & 0x0F) * 4
+    (port,) = struct.unpack(">H", ip[header + 2 : header + 4])
+    return dotted(ip[12:16]), f"{dotted(ip[16:20])}:{port}", ip[header + 8 :]
+
+
+def netns(node: int, command: str) -> str:
+    """A command run in the node's namespace with the machine's tools."""
+    return f"{IP} netns exec skein-{node} {command}"
+
+
+def counters(node: int) -> dict[str, int]:
+    """bat0's ethtool counters at the node, as sim-tls reads them: a fixed table."""
+    stats = machine.succeed(netns(node, "ethtool -S bat0"))
+    return {key: int(value) for key, value in re.findall(r"^\s*(\w+): (\d+)$", stats, re.MULTILINE)}
+
+
+def own_flags(node: int) -> dict[str, bool | int]:
+    """The multicast flags the node announces (batctl's mesh_json)."""
+    return json.loads(guest_files["output"](machine, netns(node, "batctl meshif bat0 mesh_json")))["mcast_flags"]
+
+
+def announced(node: int) -> dict[str, dict[str, bool | int]]:
+    """The multicast flags each originator announces as the node holds them (batctl's mcast_flags_json); an
+    originator whose OGMs carry none has none."""
+    table = json.loads(guest_files["output"](machine, netns(node, "batctl meshif bat0 mcast_flags_json")))
+    return {entry["orig_address"]: entry["mcast_flags"] for entry in table if "mcast_flags" in entry}
+
+
+def link_mtu(node: int, device: str) -> int:
+    return int(json.loads(machine.succeed(netns(node, f"{IP} -j link show dev {device}")))[0]["mtu"])
+
+
+def now() -> float:
+    """The machine's time, in seconds since the epoch, as the captures' timestamps."""
+    return float(machine.succeed("date +%s.%N"))
+
+
+class Window(NamedTuple):
+    """A window of node 1's datagrams to talkgroup 2: how many, their UDP payload's size, and the envelope node 1
+    sends each in (ADR-171)."""
+
+    name: str
+    count: int
+    size: int
+    envelope: int
+
+
+TREE = Window("tree", TREE_COUNT, SHORT, MCAST)
+LARGEST = Window("largest", COUNT, LONGEST, MCAST)
+ONE_MORE = Window("one more", COUNT, LONGEST + 1, UNICAST)
+SWITCHED_OFF = Window("switched off", COUNT, SHORT, UNICAST)
+SWITCHED_ON = Window("switched on", COUNT, SHORT, MCAST)
+WINDOWS = (TREE, LARGEST, ONE_MORE, SWITCHED_OFF, SWITCHED_ON)
+ENVELOPES = {BCAST: "flood", MCAST: "multicast", UNICAST: "multicast-copy"}
+# Each datagram's window by its number, each window's span in run time, and how bat0's mcast_* counters grew in it.
+datagrams: dict[int, Window] = {}
+spans: dict[Window, tuple[float, float]] = {}
+grown: dict[Window, dict[int, dict[str, int]]] = {}
+
+
+def send(window: Window) -> None:
+    """Node 1 sends the window's datagrams, each its number among all windows', zero-padded to the window's size."""
+    before = {node: counters(node) for node in NODES}
+    first, began = len(datagrams) + 1, now()
+    script = (
+        f"for n in $(seq {first} {first + window.count - 1}); do"
+        f" printf %0{window.size}d $n > /dev/udp/{GROUP}/{GROUP_PORT}; sleep 0.2; done"
+    )
+    machine.succeed(netns(1, "bash -c " + shlex.quote(script)))
+    # The last datagram at node 7, milliseconds after it went.
+    machine.sleep(1)
+    ended = now()
+    after = {node: counters(node) for node in NODES}
+    datagrams.update(dict.fromkeys(range(first, first + window.count), window))
+    spans[window] = (began - start, ended - start)
+    grown[window] = {
+        node: {key: value - before[node][key] for key, value in after[node].items() if key.startswith("mcast_")}
+        for node in NODES
+    }
+    machine.log(f"{window.name}: {window.count} × {window.size} B; bat0's mcast_* grew by {grown[window]}")
 
 
 def delivered(table: list[dict[str, str]], senders: tuple[int, ...], receivers: tuple[int, ...]) -> dict:
@@ -187,7 +376,7 @@ with subtest("a run with multicast and broadcast flows starts, and every flow ha
     (run,) = machine.succeed(f"ls {RUNS}").split()
     run = f"{RUNS}/{run}"
     flows = sorted(machine.succeed(f"ls {run}/flows").split())
-    assert flows == ["broadcast-4.csv", "cot-1.csv", "geochat-2.csv", "ptt-3.csv"], flows
+    assert flows == ["broadcast-4.csv", "cot-1.csv", "geochat-2.csv", "probe-5.csv", "ptt-3.csv"], flows
 
 with subtest("captures start before the flows: IGMP at EUDs 4 and 7, PTT at node 4"):
     igmp_at = {eud: capture(f"igmp-{eud}", f"skein-{eud}-eud", "eth0", "igmp") for eud in (4, 7)}
@@ -368,6 +557,178 @@ with subtest("EUD 4 sends IGMP for the SA and chat groups, EUD 7 none"):
     reports = b"".join(packet.payload for packet in own[4])
     assert bytes([239, 2, 3, 1]) in reports and bytes([224, 10, 10, 1]) in reports, reports.hex()
     assert own[7] == [], own[7]
+
+with subtest("talkgroup 2 from node 1: nodes 4 and 7 join it and want all IPv4 multicast, its two destinations"):
+    toml = tomllib.loads(guest_files["text"](machine, f"{run}/run.toml"))
+    start = datetime.fromisoformat(toml["start"]).timestamp()
+    # The probe runs from here on, beside node 1's datagrams.
+    machine.wait_until_succeeds(
+        f"test $(date +%s) -ge {math.ceil(start + PROBE_START)}", timeout=timedelta(seconds=120)
+    )
+    pcaps = {
+        (node, band): capture(f"{band}-{node}", f"skein-{node}", band, "ether proto 0x4305")
+        for node in (1, 4)
+        for band in BANDS
+    }
+    for node in (4, 7):
+        machine.succeed(netns(node, f"{IP} addr add {GROUP}/32 dev br0 autojoin"))
+    # No route covers a group until one is added.
+    machine.succeed(netns(1, f"{IP} route add 224.0.0.0/4 dev br0"))
+    # Without a querier every node wants all IPv4 multicast (ADR-113), so a routable group's destinations are all other
+    # nodes, joined or not (batman-adv 2026.4, multicast.c:319-327, 1253-1268); node 1 lists itself in none.
+    flags = announced(1)
+    assert sorted(flags) == [mac(4, "mesh24"), mac(7, "mesh24")], flags
+    assert all(each["want_all_ipv4"] and each["have_mc_ptype_capa"] for each in flags.values()), flags
+
+with subtest("node 1 sends short datagrams to talkgroup 2, then 1212-B ones and 1213-B ones"):
+    assert LONGEST == 1212, LONGEST
+    for window in (TREE, LARGEST, ONE_MORE):
+        send(window)
+    # The tables of node 4's unicast relays (#435), for what it receives on each band: batman-adv lists only the
+    # neighbours on that band, at their throughput in that table (bat_v.c:317-319), so a best next hop on the other
+    # band shows as no entry marked best.
+    for band in BANDS:
+        table = guest_files["output"](machine, netns(4, f"batctl meshif bat0 originators -i {band}")).decode()
+        machine.log(f"node 4's originators for what it receives on {band}:\n{table}")
+
+with subtest("node 7's mesh24 below IPV6_MIN_MTU turns the packet type off at node 1, its MTU back on"):
+    mesh_mtu, bat0_mtu = link_mtu(7, "mesh24"), link_mtu(7, "bat0")
+    machine.succeed(netns(7, f"{IP} link set mesh24 mtu {IPV6_MIN_MTU - 1}"))
+    lowered = now()
+    assert link_mtu(7, "mesh24") == IPV6_MIN_MTU - 1, link_mtu(7, "mesh24")
+    # Each node checks its active hard interfaces every 500 ms, and node 7's next OGM tells node 1 across node 4
+    # (batman-adv 2026.4, multicast.c:246-264; main.h:38).
+    retry(lambda _: not own_flags(7)["have_mc_ptype_capa"], timeout=timedelta(seconds=30))
+    retry(lambda _: not announced(1)[mac(7, "mesh24")]["have_mc_ptype_capa"], timeout=timedelta(seconds=30))
+    machine.log(
+        f"node 1 saw node 7 without the capability {now() - lowered:.1f} s after its mesh24 went to {IPV6_MIN_MTU - 1} B"
+    )
+    # With fragmentation on, bat0 keeps its MTU (hard-interface.c:653-714).
+    assert link_mtu(7, "bat0") == bat0_mtu, (link_mtu(7, "bat0"), bat0_mtu)
+    send(SWITCHED_OFF)
+    machine.succeed(netns(7, f"{IP} link set mesh24 mtu {mesh_mtu}"))
+    raised = now()
+    retry(lambda _: own_flags(7)["have_mc_ptype_capa"], timeout=timedelta(seconds=30))
+    retry(lambda _: announced(1)[mac(7, "mesh24")]["have_mc_ptype_capa"], timeout=timedelta(seconds=30))
+    machine.log(f"node 1 saw node 7 with the capability {now() - raised:.1f} s after its mesh24 went to {mesh_mtu} B")
+    send(SWITCHED_ON)
+    for node, band in pcaps:
+        machine.succeed(f"systemctl stop capture-{band}-{node}")
+
+with subtest("on the wire: each datagram in the packet type, one frame per next hop, or as 2 unicast copies"):
+    carried: dict[tuple[int, int], list[Carried]] = defaultdict(list)
+    probes: list[tuple[int, Carried]] = []
+    for (node, band), pcap in pcaps.items():
+        for frame in sent_on(pcap, node, band):
+            udp = udp_in(frame.inner)
+            if udp is None:
+                continue
+            source, destination, payload = udp
+            if (source, destination.split(":")[0]) == (EUDS[1], EUDS[7]):
+                probes.append((node, frame))
+            elif destination == f"{GROUP}:{GROUP_PORT}":
+                # A datagram split by the shell would show here as two of other sizes.
+                assert payload.isdigit() and int(payload) in datagrams, (node, frame)
+                number = int(payload)
+                assert payload == f"{number:0{datagrams[number].size}d}".encode(), (node, number, len(payload))
+                carried[(node, number)].append(frame)
+    hops: dict[tuple[int, str], list[tuple[float, str]]] = defaultdict(list)
+    for row in rows(f"{run}/metrics/originators.csv"):
+        hops[(int(row["node"]), row["originator"])].append((float(row["t_s"]), row["next_hop"]))
+
+    def hop(node: int, originator: str, at: float) -> str | None:
+        """The node's next hop to the originator at run time `at`, if its dumps on either side of `at` agree."""
+        before = [next_hop for t, next_hop in hops[(node, originator)] if at - 1.5 <= t <= at]
+        after = [next_hop for t, next_hop in hops[(node, originator)] if at <= t <= at + 1.5]
+        return before[-1] if before and after and before[-1] == after[0] else None
+
+    destinations = sorted(mac(node, "mesh24") for node in (4, 7))
+    checked: Counter[bool] = Counter()
+    split: Counter[tuple[str, int]] = Counter()
+    for number, window in datagrams.items():
+        ones, fours = carried[(1, number)], carried[(4, number)]
+        assert {frame.kind for frame in ones + fours} == {window.envelope}, (window.name, number, ones, fours)
+        assert all(len(frame.inner) == INNER_HEADERS + window.size for frame in ones + fours), (window.name, number)
+        # Node 1's one neighbour is node 4, on each band; node 4 sends each on once, to node 7.
+        assert all(frame.receiver == mac(4, frame.band) for frame in ones), (window.name, number, ones)
+        assert len(fours) == 1, (window.name, number, fours)
+        (onward,) = fours
+        assert onward.receiver == mac(7, onward.band) and onward.destinations == (mac(7, "mesh24"),), onward
+        if window.envelope == MCAST:
+            # One frame per next hop, the destinations behind it in its list (multicast_forw.c:964-1009).
+            assert sorted(d for frame in ones for d in frame.destinations) == destinations, (window.name, ones)
+            assert len({frame.receiver for frame in ones}) == len(ones), (window.name, ones)
+            assert all(frame.header == multicast_header(len(frame.destinations)) for frame in ones + fours), ones
+            # A multicast relay takes its next hop from the default table, as the sender does (multicast_forw.c:980).
+            looked_up = [(1, frame) for frame in ones] + [(4, onward)]
+        else:
+            assert sorted(frame.destinations for frame in ones) == [(d,) for d in destinations], (window.name, ones)
+            assert all(frame.header == UNICAST_HEADER for frame in ones + fours), (window.name, ones)
+            # A unicast relay takes it from the table of the band it received on, which originators.csv does not
+            # hold: logged below.
+            looked_up = [(1, frame) for frame in ones]
+        for node, frame in looked_up:
+            for destination in frame.destinations:
+                route = hop(node, destination, frame.at - start)
+                assert route in (None, frame.receiver), (window.name, number, node, destination, route, frame)
+                checked[route is not None] += 1
+        split[(window.name, len(ones))] += 1
+    # Each next hop checked against the default table but where a route changed within a dump of the datagram.
+    assert checked[True] > 0, checked
+    machine.log(f"next hops checked against originators.csv: {dict(checked)}; frames from node 1: {dict(split)}")
+
+with subtest("bat0's counters: batman-adv counts the packet type at node 1, across node 4 and at node 7"):
+    for window in (TREE, LARGEST, SWITCHED_ON):
+        counts = grown[window]
+        from_1 = sum(len(carried[(1, number)]) for number, each in datagrams.items() if each == window)
+        # Lower bounds: other packets go in the packet type too, as IPv6's to link-local groups (until S2.24).
+        assert counts[1]["mcast_tx_local"] >= window.count and counts[1]["mcast_tx"] >= from_1, (window.name, counts)
+        assert counts[4]["mcast_rx_local"] >= window.count and counts[4]["mcast_fwd"] >= window.count, counts
+        assert counts[4]["mcast_tx"] >= window.count and counts[7]["mcast_rx_local"] >= window.count, counts
+
+with subtest("on the air: the airtime's multicast and multicast-copy frames at least those captured"):
+    last = max(frame.at for found in carried.values() for frame in found) - start
+    written_by(math.floor(last) + 2)
+    airtime = rows(f"{run}/metrics/airtime.csv")
+    for window in WINDOWS:
+        found = [
+            (node, frame) for (node, number), each in carried.items() if datagrams[number] == window for frame in each
+        ]
+        captured = Counter((str(node), frame.band, ENVELOPES[frame.kind]) for node, frame in found)
+        times = [frame.at - start for _, frame in found]
+        seconds = range(math.floor(min(times)), math.floor(max(times)) + 2)
+        summed = totals([row for row in airtime if math.floor(float(row["t_s"])) in seconds])
+        for key, count in sorted(captured.items()):
+            assert summed[key]["frames"] >= count, (window.name, key, count, dict(summed[key]))
+            machine.log(f"{window.name}: {key}: {count} captured, airtime {dict(summed[key])}")
+
+with subtest("the relays' bands, logged (#435): the packet type's by the default table, unicast's by the band's"):
+    for window in WINDOWS:
+        began, ended = spans[window]
+        found = [
+            (node, frame) for (node, number), each in carried.items() if datagrams[number] == window for frame in each
+        ]
+        bands = Counter(
+            (node, ENVELOPES[frame.kind], tuple(node_of(d) for d in frame.destinations), frame.band)
+            for node, frame in found
+        )
+        probed = Counter((node, frame.band) for node, frame in probes if began <= frame.at - start < ended)
+        machine.log(f"{window.name} ({began:.1f}–{ended:.1f} s): frames {dict(bands)}; the probe's {dict(probed)}")
+    began, ended = spans[TREE][0], spans[SWITCHED_ON][1]
+    # The probe's packets beside every window's.
+    assert PROBE_START <= began and ended < PROBE_END, (began, ended)
+    routes = Counter(
+        (int(row["node"]), int(row["originator_node"]), int(row["next_hop_node"]), row["band"])
+        for row in rows(f"{run}/metrics/originators.csv")
+        if row["node"] in ("1", "4") and began <= float(row["t_s"]) < ended
+    )
+    machine.log(f"default tables' next hops, {began:.0f}–{ended:.0f} s: {dict(routes)}")
+    throughputs: dict[tuple[str, str, str], list[float]] = defaultdict(list)
+    for row in rows(f"{run}/metrics/neighbours.csv"):
+        if began <= float(row["t_s"]) < ended:
+            throughputs[(row["node"], row["neighbour_node"], row["band"])].append(float(row["throughput_mbps"]))
+    means = {link: round(statistics.mean(each), 1) for link, each in sorted(throughputs.items())}
+    machine.log(f"neighbours' throughput (Mb/s), {began:.0f}–{ended:.0f} s: {means}")
 
 with subtest("stopping the run removes the testbed, and judges its assert: every broadcast reached every other EUD"):
     machine.succeed(f"systemctl stop {UNIT}")
