@@ -31,11 +31,11 @@ use thiserror::Error;
 use tokio::time::Instant;
 
 pub(crate) use self::netlink::{NetnsState, NetnsStates};
+use self::nl80211::StationError;
 use self::rows::{MetricRow, Rows};
 use super::batman::{BatmanError, Neighbour, Route};
 use super::clock::{since, ticks};
 use super::csv::WriterGone;
-use super::genl::ReplyError;
 use super::ports::PortError;
 use super::rate::{Bitrate, Throughput};
 use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
@@ -380,9 +380,12 @@ pub(crate) enum ScrapeError {
     /// nl80211's interface dump failed.
     #[error("an nl80211 interface dump")]
     Nl80211(#[source] wl_nl80211::Nl80211Error),
+    /// nl80211's station dump failed: the kernel refused it, or wl-nl80211 could not decode it.
+    #[error("an nl80211 station dump")]
+    StationDump(#[source] wl_nl80211::Nl80211Error),
     /// A station dump's reply is not what was asked.
     #[error("nl80211's station dump")]
-    Stations(#[source] ReplyError),
+    Stations(#[source] StationError),
 }
 
 impl Counted for ScrapeError {
@@ -393,7 +396,7 @@ impl Counted for ScrapeError {
             Self::Port(e) => e.kind(),
             Self::Batman(e) => e.kind(),
             Self::Nl80211(_) => "nl80211-interfaces",
-            Self::Stations(_) => "nl80211-stations",
+            Self::StationDump(_) | Self::Stations(_) => "nl80211-stations",
         }
     }
 }
