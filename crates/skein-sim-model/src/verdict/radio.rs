@@ -27,7 +27,7 @@ use std::time::Duration;
 use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
 
-use super::samples::Window;
+use super::Window;
 use super::statistics::Samples;
 use super::{count_f64, events_in, picks};
 use crate::records::{

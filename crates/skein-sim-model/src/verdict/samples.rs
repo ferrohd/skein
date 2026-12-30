@@ -40,7 +40,7 @@ use skein_common::identity::NodeId;
 
 use super::routes::{self, Tables};
 use super::statistics::Samples;
-use super::{VerdictError, count_f64, events_in, picks, radio};
+use super::{VerdictError, Window, count_f64, events_in, picks, radio};
 use crate::records::{
     ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, Measurements, Progress,
     Session, StreamSecond,
@@ -52,31 +52,6 @@ use crate::scenario::{
 
 /// Bits in a megabit.
 const BITS_PER_MEGABIT: f64 = 1e6;
-
-/// A window of the run: `[start, end)`, from its t = 0; empty if it ends at its start or before.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Window {
-    pub(crate) start: Duration,
-    pub(crate) end: Duration,
-}
-
-impl Window {
-    /// When it starts.
-    #[must_use]
-    pub const fn start(self) -> Duration {
-        self.start
-    }
-
-    /// When it ends.
-    #[must_use]
-    pub const fn end(self) -> Duration {
-        self.end
-    }
-
-    pub(crate) fn contains(self, t: Duration) -> bool {
-        self.start <= t && t < self.end
-    }
-}
 
 /// An assert's or a comparison's window, `of`, in `run`, which ends when the measurements do.
 pub(super) fn window(of: FlowWindow, run: &Run, measured: &Measurements) -> Window {
