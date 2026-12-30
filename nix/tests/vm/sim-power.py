@@ -46,13 +46,15 @@ POWER = sorted((float(event["at"]), event["kind"], int(event["node"])) for event
 MESH5_RUN = "journalctl _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value skein-static-wpa-mesh5) -o cat"
 # How long a node on again takes to join on mesh5: its boot, then a CAC of its own, 60 s (ADR-109).
 MESH5_BACK = timedelta(seconds=90)
-# How long a node on again takes to be reached once its mesh5 is back, as with a real node that reboots within the 200-s
-# originator timeout:
-# - its batman restarts its broadcast sequence numbers, and its peers drop its broadcasts (ARP requests among them) until
-#   their reset protection ends, 30 s (BATADV_RESET_PROTECTION_MS);
+# How long a node on again takes to be reached once its mesh5 is back, as with a real node that reboots within the 400-s
+# originator purge (2 × BATADV_PURGE_TIMEOUT):
+# - its batman numbers its broadcasts from 2 again, and its peers drop each new number they took from its old instance
+#   among the last 64 (BATADV_TQ_LOCAL_WINDOW_SIZE) until its count passes them: its ARP requests among them. The 30-s
+#   reset protection plays no part in a single restart, and its bridge loop avoidance, which holds its broadcasts for
+#   about 30 s after its bat0 starts, is over by the time its mesh5 is back (sim-bcast-restart, #420);
 # - a peer whose best route to it went over its mesh5 keeps that dead route until its mesh5 is back. Stock batman V
-#   leaves a router only for an OGM 5 sequence numbers newer (04 §2.1), and the node's restarted ones are older; fast
-#   repair (S5, 04 §6) ends that.
+#   leaves a router only for an OGM 5 sequence numbers newer (04 §2.1), and the node's restarted ones start at random
+#   (bat_v_ogm.c); fast repair (S5, 04 §6) ends that.
 BACK = 60
 
 

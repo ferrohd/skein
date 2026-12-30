@@ -784,6 +784,20 @@ journals, and a summary worked out from them:
 - wmediumd's tx status reports hwsim refused, `d_tx_dropped`, and each radio's airtime AQL holds pending for VO and
   BE.
 
+`sim-bcast-restart` (#420, S2.28): which of a rebooted node's broadcasts its neighbours drop, and why. Six runs of nodes
+1, 4 and 7 in line on `mesh24` alone, node 7 rebooting and sending probes (`ping -b`, a ping to 224.0.0.1): a quiet
+node, a busy one and a second reboot within the 30-s reset protection, with BLA off; three reboots and a quiet node with
+BLA as the node sets it; and a quiet `broadcast` flow from node 7's EUD to node 1's across a reboot. It captures node 4's
+`mesh24` and the `bat0` of nodes 4 and 1; node 4 re-floods a broadcast only once its window took it, so a number it
+heard and never re-flooded was dropped. It keeps, with each run's directory and captures:
+- each number of node 7's node 4 heard: what it carried, whether node 4 re-flooded it and nodes 4 and 1 handed it up,
+  and what batman's window does with it, replayed from the numbers heard;
+- each reboot: node 7's new `bat0`, its first neighbour, the first number heard and the first accepted, node 4's last
+  number of the old instance and the first new one, the numbers dropped, node 7's `bat0` `tx_dropped`, and the case the
+  window predicts against the one observed.
+
+It becomes a check with the fix #421 (S3.06b) decides.
+
 ## 5. x86 RF bench (WPR)
 
 Purpose (ADR-050, ADR-061): validate on real hardware what the simulator cannot model and choose the Wi-Fi card at

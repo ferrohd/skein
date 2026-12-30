@@ -36,6 +36,14 @@
             }).config.system.build.toplevel;
           check = false;
         };
+        # #420 (S2.28): which of a rebooted node's broadcasts its neighbours drop, and why (batman's
+        # broadcast window, its reset protection, BLA's hold); evidence for #421 (S3.06b) and #164.
+        sim-bcast-restart = lib.makeOverridable (import ../tests/vm/sim-bcast-restart.nix) {
+          inherit pkgs;
+          skeinSim = skeinPkgs.rust.packages.skein-sim;
+          simhostModule = self.nixosModules.simhost;
+          nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
+        };
         # #408: a dead link backs up wmediumd's medium; each run's files, hwsim's counters and a summary,
         # for the fix to be judged by.
         medium-backlog = import ../tests/vm/medium-backlog.nix {
