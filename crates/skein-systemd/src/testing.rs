@@ -15,6 +15,6 @@ use super::UnitName;
 pub fn unit_name(text: &str) -> UnitName {
     match text.parse() {
         Ok(name) => name,
-        Err(e) => panic!("{e}: {}", e.problem()),
+        Err(e) => panic!("{e}: {}", e.problem),
     }
 }

@@ -242,7 +242,7 @@ fn names_systemd_loads_are_unit_names(#[case] name: &str) {
 #[case::a_letter_beyond_ascii("nœud.service", UnitNameProblem::Character('œ'))]
 fn text_systemd_refuses_is_no_unit_name(#[case] name: &str, #[case] problem: UnitNameProblem) {
     let error = name.parse::<UnitName>().expect_err("not a unit name");
-    assert_eq!(error.problem(), &problem);
+    assert_eq!(error.problem, problem);
     assert_eq!(UnitName::try_from(name.to_owned()), Err(error));
 }
 
@@ -251,7 +251,7 @@ fn a_unit_name_has_at_most_255_characters() {
     let longest = format!("{}.service", "a".repeat(247));
     assert_eq!(unit_name(&longest).as_str().len(), 255);
     let longer = format!("a{longest}");
-    let problem = longer.parse::<UnitName>().map_err(|e| e.problem().clone());
+    let problem = longer.parse::<UnitName>().map_err(|e| e.problem);
     assert_eq!(problem, Err(UnitNameProblem::TooLong(256)));
 }
 

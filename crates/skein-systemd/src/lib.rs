@@ -371,7 +371,7 @@ impl TextForm for UnitType {
     const WHAT: &'static str = "unit type";
 }
 
-/// Text that is no [`UnitName`].
+/// Text that is no [`UnitName`]; its source says what is wrong with it.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{name:?} is not a unit name")]
 pub struct UnitNameError {
@@ -380,17 +380,9 @@ pub struct UnitNameError {
     problem: UnitNameProblem,
 }
 
-impl UnitNameError {
-    /// What is wrong with it.
-    #[must_use]
-    pub const fn problem(&self) -> &UnitNameProblem {
-        &self.problem
-    }
-}
-
 /// What makes text no [`UnitName`] (systemd.unit(5), *Description*).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum UnitNameProblem {
+enum UnitNameProblem {
     /// No dot, so no type.
     #[error("no type suffix")]
     NoType,
