@@ -55,7 +55,9 @@ AREA_OVERRIDES = {"S4.07": "area:linkd", "S4.08": "area:linkd", "S4.09": "area:l
                   "S3.13c": "area:docs", "S9.02b": "area:cotd",
                   # 2026-12 architecture review
                   "S3.01c": "area:docs", "S3.01d": "area:docs", "S3.01e": "area:nix", "S3.01f": "area:ci",
-                  **dict.fromkeys(("S3.02a", "S3.02d", "S3.02e", "S3.02f", "S3.02g", "S3.02h", "S3.15a"), "area:sim"),
+                  "S3.01n": "area:ci",
+                  **dict.fromkeys(("S3.02a", "S3.02d", "S3.02e", "S3.02f", "S3.02g", "S3.02h", "S3.02i", "S3.02j",
+                                   "S3.02k", "S3.02l", "S3.15a"), "area:sim"),
                   **dict.fromkeys(("S4.07a", "S4.07b", "S4.07c", "S4.09a"), "area:linkd")}
 # Areas added after the main one.
 EXTRA_AREAS: dict[str, tuple[str, ...]] = {
@@ -64,7 +66,7 @@ EXTRA_AREAS: dict[str, tuple[str, ...]] = {
     # 2026-12 architecture review
     "S3.01e": ("area:ci",), "S3.01f": ("area:sim",), "S3.01m": ("area:nix",), "S3.02b": ("area:sim",),
     "S3.02c": ("area:sim",), "S3.04a": ("area:sim",), "S4.05b": ("area:sim",), "S4.07c": ("area:radiod",),
-    "S4.09a": ("area:radiod",), "S3.04b": ("area:sim",), "S3.04c": ("area:sim",),
+    "S4.09a": ("area:radiod",), "S3.04b": ("area:sim",), "S3.04c": ("area:sim",), "S3.01n": ("area:sim",),
 }
 # Replaces type:feat (S0 tasks are type:infra).
 TYPE_OVERRIDES = {"S9.01": "type:study", "S9.03": "type:study", "S9.04": "type:study",
@@ -79,9 +81,9 @@ TYPE_OVERRIDES = {"S9.01": "type:study", "S9.03": "type:study", "S9.04": "type:s
                   "S2.46": "type:docs",
                   # 2026-12 architecture review
                   **dict.fromkeys(("S3.01c", "S3.01d", "S3.01g", "S3.01i", "S3.01k", "S3.03a", "S3.04a", "S4.01b",
-                                   "S4.05a"), "type:docs"),
-                  **dict.fromkeys(("S3.01e", "S3.01f", *(f"S3.02{x}" for x in "abcdefgh"), "S3.04b", "S3.04c",
-                                   "S4.07c", "S4.09a"), "type:infra"),
+                                   "S4.05a", "S3.02m"), "type:docs"),
+                  **dict.fromkeys(("S3.01e", "S3.01f", "S3.01n", *(f"S3.02{x}" for x in "abcdefghijkl"), "S3.04b",
+                                   "S3.04c", "S4.07c", "S4.09a"), "type:infra"),
                   "S3.15a": "type:study", "S4.05b": "type:test"}
 # Decisions the owner takes before the task can be done (needs-decision).
 NEEDS_DECISION_IDS = {"S2.23", "S2.26", "S3.06b", "S3.06d", "S3.07b", "S3.08b", "S3.08c", "S3.08d", "S3.10c", "S3.10d",
@@ -89,14 +91,14 @@ NEEDS_DECISION_IDS = {"S2.23", "S2.26", "S3.06b", "S3.06d", "S3.07b", "S3.08b", 
                       # 2026-12 Rust review
                       "S2.46", "S2.56", "S2.57", "S2.58", "S2.59", "S2.60", "S2.61",
                       # 2026-12 architecture review
-                      "S3.01g", "S3.01i", "S3.01k", "S3.03a", "S3.04a", "S3.15a", "S4.01b", "S4.05a"}
+                      "S3.01g", "S3.01i", "S3.01k", "S3.03a", "S3.04a", "S3.15a", "S4.01b", "S4.05a", "S3.02m"}
 # risk:high = kernel, regulatory, security, data loss (AGENTS.md).
 RISK_HIGH_PREFIXES = ("S5.",)
 RISK_HIGH_IDS = {"S1.02", "S1.03", "S1.04a", "S1.04b", "S1.07", "S1.19", "S1.20a", "S3.05", "S3.06", "S4.03", "S8.06",
                  "S8.08", "S3.13b", "S6.02b", "A1.03d", "S2.60",
                  # 2026-12 architecture review: the radio core plans the regulatory settings; the radio module moves
                  # types out of `regulatory`; the gossip core holds the verified packet's proof type
-                 "S3.01j", "S3.02b", "S4.01a"}
+                 "S3.01j", "S3.02b", "S4.01a", "S3.02m"}
 
 # GitHub refuses an issue body longer than this.
 BODY_MAX_CHARS = 65536
