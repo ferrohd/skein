@@ -276,8 +276,8 @@ network; node-local unicast — RTSP video, dashboard, Mumla — needs it; V-EUD
    jitter-buffer gap statistics, DTX off) → `rtpopuspay` (PT 111; marker bit only on the first packet of a
    talkspurt; continuous timestamps; per-node SSRC) → `udpsink` to the primary TG `239.73.16.n : 40000+2n`, DSCP CS6.
    RTCP SR + SDES (CNAME, NAME = callsign) every 5 s and once at talkspurt start.
-3. Mesh: every node's pttd joins its primary + secondary TG; ≤ 16 subscriber nodes → batman unicast copies,
-   more → batman multicast packet type (voice ≈ 150 B fits) (`04-networking.md` §8). CS6 → UP6 → AC_VO at every hop.
+3. Mesh: every node's pttd joins its primary + secondary TG; batman sends each packet (≈ 150 B) in its multicast
+   packet type, one ACKed frame per next hop (`04-networking.md` §8, ADR-171). CS6 → UP6 → AC_VO at every hop.
    Permanent bridge mdb entries on `usb0` for the primary + secondary TG deliver them to the EUD without IGMP; other
    TGs reach the EUD only after its own IGMP join.
 4. GStreamer RX: `udpsrc` → `rtpjitterbuffer` (adaptive 40–120 ms; starts on any packet → late join; resets on SSRC
@@ -307,8 +307,8 @@ network; node-local unicast — RTSP video, dashboard, Mumla — needs it; V-EUD
    API) is ≥ 1.5 × the HQ bitrate for 10 s, else the LQ group; it switches at keyframes with hysteresis (ADR-070 D1:
    down to LQ when the path is < 1.2 × HQ for 3 s or MPEG-TS loss > 2 % over 5 s; ≥ 10 s between switches). MediaMTX relays the joined rendition to the EUD over USB (no mesh cost).
 3. Mesh delivery: video groups are joined by viewer nodes' MediaMTX, not by EUD IGMP (no static mdb entry for
-   video); ≤ 16 viewer nodes → unicast copies, more → batman multicast packet type (4 × 188 B datagrams fit up to
-   ≈ 70 subscriber nodes), so video is never flooded.
+   video); batman sends each datagram in its multicast packet type (4 × 188 B datagrams fit up to 79 subscriber
+   nodes, `04-networking.md` §8, ADR-171), so video is never flooded.
 4. Markers: `skein-cotd` publishes one camera marker per source = one "auto" video entry for ATAK and iTAK (type
    `b-m-p-s-p-loc`, `__video` URL `rtsp://10.73.255.254:8554/skein-<S>`, valid on every node because the anycast IP
    is node-local; open: uid of the single camera marker), every 30 s and on change, stale 5 min, when the source

@@ -426,8 +426,8 @@ audiomixer (+ tones, Mumble bridge) ! alsasink (CM108)
 - LQ hardware scaling only when a mainline-compatible path exists (TI VPAC MSC needs TIOVX vendor firmware + an
   out-of-tree kernel patch; or an open-FPGA scaler, e.g. Antmicro's CrossLink-NX Video Converter); R4.
 - Groups: HQ `239.73.32.N:5600`, LQ `239.73.33.N:5600`. 4 × 188 B datagrams fit batman's multicast packet type
-  (1280 B incl. 6 B per destination) up to ~70 subscriber nodes: ≤ 16 subscriber nodes get unicast copies, more get
-  the multicast packet type, no flooding (04 multicast); cost ~6 % more header overhead than 7 × 188 B. Per-node video
+  (1280 B with its destination list, 04 §8) up to 79 subscriber nodes, which batman-adv uses for every datagram
+  (ADR-171): no flooding; cost ~6 % more header overhead than 7 × 188 B. Per-node video
   egress capped at 5 Mb/s (tc police; HQ + LQ = 3.5 Mb/s per source).
 - Per-viewer selection via node-local RTSP: every node runs MediaMTX as RTSP server on the service IP
   (`10.73.255.254:8554`, ADR-065). When its EUD opens `rtsp://10.73.255.254:8554/skein-<S>` (S = source node), videod
