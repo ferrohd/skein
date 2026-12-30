@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! `skein-radiod`'s decisions (07 §6.3, ADR-175): a level-triggered reconciler.
+//!
+//! - [`Desired`]: what the configuration asks of each band, built from an
+//!   [`Assessment`](skein_common::config::Assessment) and holding the validator's own plans.
+//! - [`Observed`]: what the shell read of each band, and radiod's record of what it applied.
+//! - [`plan()`]: from the whole desired and observed state, what radiod does to each band, in
+//!   order, each action with its reason; a band with nothing to do has its reason too.
+//! - [`RadioCore`]: ADR-175 item 3's shape around them, woken by ADR-183's triggers, with the
+//!   periodic full observe as its deadline.
+//!
+//! [`Plan`] is the core's plan of actions. The validator's plan of one band,
+//! `skein_common::config::Plan`, appears here only as its aliases `Mesh24Plan` and `Mesh5Plan`.
+//!
+//! Pure and synchronous (ADR-175 item 2): no async runtime, sockets, files, threads or clock, and
+//! only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Time comes as the `now`
+//! argument. No hash map is used, so no iteration order reaches an output. skein-api's wire types
+//! meet the core in the shell, not here (item 7).
+//!
+//! Other crates' tests build this crate's values with `testing` (feature `test-util`).
+
+mod desired;
+mod observed;
+mod plan;
+mod reconciler;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
+mod wake;
+
+pub use desired::Desired;
+pub use observed::{Applied, MeshLink, Observed, ObservedBand, Reading, Readings};
+pub use plan::{
+    BandAction, BandActionKind, BandSteps, Changes, Extent, Plan, PlanChange, RegdomainReason,
+    RegdomainReasonKind, Settled, SettledKind, StartReason, StartReasonKind, StopReason,
+    StopReasonKind, TxPowerReason, TxPowerReasonKind, plan,
+};
+pub use reconciler::{
+    BandRan, BandStatus, Command, Failure, Input, Outcome, OutcomeKind, RadioCore, Ran, Status,
+    Step,
+};
+pub use wake::{EventSource, Loss, PERIODIC_OBSERVE, Scope, Wake, WakeKind};
+
+#[cfg(test)]
+mod tests;

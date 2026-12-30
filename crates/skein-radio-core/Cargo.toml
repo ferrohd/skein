@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "skein-radio-core"
+description = "skein-radiod's decisions, pure and synchronous: desired and observed state, the plan of actions with their reasons (ADR-175)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Pure and synchronous (ADR-175 item 2): only the dependencies on its list in `nix/rust.nix` (`checks.crate-deps`).
+[dependencies]
+skein-common.workspace = true
+strum.workspace = true
+
+[features]
+# Test helpers for other crates' tests: the constructors in `testing`, on skein-common's fixtures.
+test-util = ["skein-common/test-util"]
+
+[dev-dependencies]
+insta.workspace = true
+rstest.workspace = true
+skein-common = { workspace = true, features = ["test-util"] }
+# Its doc examples use the `test-util` items.
+skein-radio-core = { workspace = true, features = ["test-util"] }

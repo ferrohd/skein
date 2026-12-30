@@ -1,0 +1,10 @@
+---
+source: crates/skein-radio-core/src/plan/tests.rs
+expression: "plan_of(&testing::desired(GROUND), &observed).to_string()"
+---
+mesh24: set-regdomain IT: read-back-differs (US)
+mesh24: start: not-started
+mesh24: set-tx-power 15 dBm: started
+mesh5: set-regdomain IT: read-back-differs (US)
+mesh5: start: not-started
+mesh5: set-tx-power 20 dBm: started

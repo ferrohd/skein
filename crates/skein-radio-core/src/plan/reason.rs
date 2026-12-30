@@ -1,0 +1,302 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Why the plan does what it does to a band (AGENTS.md *Decisions return outcomes with reasons*):
+//! one reason enum per action, and one for a band with nothing to do. Each has a `kind()`, whose
+//! text form is a stable, low-cardinality label for logs, status and metrics. No reason holds a
+//! secret: a changed passphrase is named by [`PlanChange::Passphrase`], which holds nothing.
+
+use std::fmt;
+
+use skein_common::config::DownReason;
+use skein_common::name::{TextForm, UnknownName};
+use skein_common::non_empty::NonEmpty;
+use skein_common::regulatory::Regdomain;
+use skein_common::tx_power::TxLevel;
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
+
+/// A part of a band's plan whose change makes the band start again (05 §5.3: a mounting change
+/// never does on `mesh24`, as its plan does not hold the mounting). The antenna data and the power
+/// request are not among them: they only change the TX power. The text form names the part.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanChange {
+    /// The node ID, and with it the band's MAC (04 §9).
+    #[strum(to_string = "node-id")]
+    NodeId,
+    /// The mesh ID.
+    #[strum(to_string = "mesh-id")]
+    MeshId,
+    /// The SAE passphrase, named and never held.
+    #[strum(to_string = "passphrase")]
+    Passphrase,
+    /// What the profile sets for the link: the regdomain, the link security, the 802.11s settings.
+    #[strum(to_string = "link")]
+    Link,
+    /// The profile's rules for the band: its channel or pairs and its limits.
+    #[strum(to_string = "band-rules")]
+    Rules,
+}
+
+impl TextForm for PlanChange {
+    const WHAT: &'static str = "plan change";
+}
+
+/// The parts in which a band's desired plan differs from the one it started with: at least one,
+/// each once, in [`PlanChange::VARIANTS`] order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changes(NonEmpty<PlanChange>);
+
+impl Changes {
+    /// The parts `changed` names, in [`PlanChange::VARIANTS`] order; `None` if it names none.
+    pub(crate) fn of(mut changed: impl FnMut(PlanChange) -> bool) -> Option<Self> {
+        let parts = PlanChange::VARIANTS
+            .iter()
+            .copied()
+            .filter(|&part| changed(part))
+            .collect();
+        NonEmpty::try_from_vec(parts).ok().map(Self)
+    }
+
+    /// The parts, in [`PlanChange::VARIANTS`] order.
+    pub fn iter(&self) -> impl Iterator<Item = PlanChange> + '_ {
+        self.0.iter().copied()
+    }
+
+    /// Whether `part` changed.
+    #[must_use]
+    pub fn contains(&self, part: PlanChange) -> bool {
+        self.0.contains(&part)
+    }
+}
+
+impl fmt::Display for Changes {
+    /// The parts' text forms, comma-separated: `passphrase, band-rules`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0.first())?;
+        self.iter()
+            .skip(1)
+            .try_for_each(|part| write!(f, ", {part}"))
+    }
+}
+
+/// Why a band is stopped.
+#[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(StopReasonKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`StopReason`]. The text form is its label."
+)]
+pub enum StopReason {
+    /// Its verdict keeps it down (05 §5.4): only this band goes down (B16).
+    #[strum_discriminants(strum(to_string = "verdict-down"))]
+    Down(DownReason),
+    /// It runs with a plan that differs from the desired one in these parts, and starts again
+    /// with the desired one.
+    #[strum_discriminants(strum(to_string = "plan-changed"))]
+    Changed(Changes),
+    /// It has an interface radiod has no record of starting (radiod restarted, or another tool
+    /// made it), so nothing shows what it runs with; it starts again from a clean slate.
+    #[strum_discriminants(strum(to_string = "unrecorded"))]
+    Unrecorded,
+}
+
+impl StopReason {
+    /// Its kind, whose text form is its label.
+    #[must_use]
+    pub fn kind(&self) -> StopReasonKind {
+        self.into()
+    }
+}
+
+impl TextForm for StopReasonKind {
+    const WHAT: &'static str = "stop reason";
+}
+
+impl fmt::Display for StopReason {
+    /// Its label, with the down reason's label or the changed parts.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.kind();
+        match self {
+            Self::Down(reason) => write!(f, "{kind} ({})", reason.kind()),
+            Self::Changed(changes) => write!(f, "{kind} ({changes})"),
+            Self::Unrecorded => write!(f, "{kind}"),
+        }
+    }
+}
+
+/// Why a band is started.
+#[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(StartReasonKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`StartReason`]. The text form is its label."
+)]
+pub enum StartReason {
+    /// radiod has not started it: since radiod started, or since it was stopped (a mounting
+    /// change to `ground` on `mesh5`, 05 §5.3).
+    #[strum_discriminants(strum(to_string = "not-started"))]
+    NotStarted,
+    /// radiod started it, and its interface is gone (a driver reload, 05 §5.2's drift).
+    #[strum_discriminants(strum(to_string = "interface-gone"))]
+    InterfaceGone,
+    /// It was stopped before, in the same plan, as the desired plan differs in these parts.
+    #[strum_discriminants(strum(to_string = "plan-changed"))]
+    Changed(Changes),
+    /// It was stopped before, in the same plan, as radiod had no record of starting it.
+    #[strum_discriminants(strum(to_string = "unrecorded"))]
+    Unrecorded,
+}
+
+impl StartReason {
+    /// Its kind, whose text form is its label.
+    #[must_use]
+    pub fn kind(&self) -> StartReasonKind {
+        self.into()
+    }
+}
+
+impl TextForm for StartReasonKind {
+    const WHAT: &'static str = "start reason";
+}
+
+impl fmt::Display for StartReason {
+    /// Its label, with the changed parts.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.kind();
+        match self {
+            Self::Changed(changes) => write!(f, "{kind} ({changes})"),
+            Self::NotStarted | Self::InterfaceGone | Self::Unrecorded => write!(f, "{kind}"),
+        }
+    }
+}
+
+/// Why a band's TX power is set (05 §5.2 step 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(TxPowerReasonKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`TxPowerReason`]. The text form is its label."
+)]
+pub enum TxPowerReason {
+    /// The band starts in the same plan (05 §5.2 steps 5 and 6), so its TX power is set anew.
+    #[strum_discriminants(strum(to_string = "started"))]
+    Started,
+    /// radiod started the band and has no record of setting its TX power since, and no reading
+    /// shows it.
+    #[strum_discriminants(strum(to_string = "not-set"))]
+    NotSet,
+    /// The driver reads back this level, and the formula gives another (drift that announces
+    /// nothing, ADR-183 item 4). Compared only with the card's maximum read too, so the formula's
+    /// level is the one the driver can set (ADR-183 item 5).
+    #[strum_discriminants(strum(to_string = "read-back-differs"))]
+    ReadBack(TxLevel),
+    /// radiod set this level, and the formula now gives another: the band's antenna data or power
+    /// request changed (05 §5.3), or the card's maximum is read now.
+    #[strum_discriminants(strum(to_string = "recorded-differs"))]
+    Recorded(TxLevel),
+}
+
+impl TxPowerReason {
+    /// Its kind, whose text form is its label.
+    #[must_use]
+    pub fn kind(self) -> TxPowerReasonKind {
+        self.into()
+    }
+}
+
+impl TextForm for TxPowerReasonKind {
+    const WHAT: &'static str = "TX power reason";
+}
+
+impl fmt::Display for TxPowerReason {
+    /// Its label, with the level it differs from.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.kind();
+        match self {
+            Self::ReadBack(level) | Self::Recorded(level) => write!(f, "{kind} ({level})"),
+            Self::Started | Self::NotSet => write!(f, "{kind}"),
+        }
+    }
+}
+
+/// Why the regdomain is set for a band (05 §5.2 step 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(RegdomainReasonKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`RegdomainReason`]. The text form is its label."
+)]
+pub enum RegdomainReason {
+    /// The band's radio reports this regdomain, and its profile sets another.
+    #[strum_discriminants(strum(to_string = "read-back-differs"))]
+    ReadBack(Regdomain),
+}
+
+impl RegdomainReason {
+    /// Its kind, whose text form is its label.
+    #[must_use]
+    pub fn kind(self) -> RegdomainReasonKind {
+        self.into()
+    }
+}
+
+impl TextForm for RegdomainReasonKind {
+    const WHAT: &'static str = "regdomain reason";
+}
+
+impl fmt::Display for RegdomainReason {
+    /// Its label, with the regdomain read back.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.kind();
+        match self {
+            Self::ReadBack(regdomain) => write!(f, "{kind} ({regdomain})"),
+        }
+    }
+}
+
+/// Why a band has nothing to do.
+#[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(SettledKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`Settled`]. The text form is its label."
+)]
+pub enum Settled {
+    /// It runs with the desired plan and TX power, as far as the readings and radiod's record
+    /// show.
+    #[strum_discriminants(strum(to_string = "runs"))]
+    Runs,
+    /// Its verdict keeps it down, and it is down.
+    #[strum_discriminants(strum(to_string = "down"))]
+    Down(DownReason),
+}
+
+impl Settled {
+    /// Its kind, whose text form is its label.
+    #[must_use]
+    pub fn kind(&self) -> SettledKind {
+        self.into()
+    }
+}
+
+impl TextForm for SettledKind {
+    const WHAT: &'static str = "settled reason";
+}
+
+impl fmt::Display for Settled {
+    /// Its label, with the down reason's label.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.kind();
+        match self {
+            Self::Runs => write!(f, "{kind}"),
+            Self::Down(reason) => write!(f, "{kind} ({})", reason.kind()),
+        }
+    }
+}

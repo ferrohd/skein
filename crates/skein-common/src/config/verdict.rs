@@ -352,7 +352,7 @@ impl FromProvisioning for MeshId {
 
 /// What the profile sets for the link of every band (05 §2.1): the regdomain, the link security and
 /// the 802.11s settings, which the `wpa_supplicant` configuration of each band carries (04 §4.1).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkProfile {
     pub(super) regdomain: Regdomain,
     pub(super) security: LinkSecurity,

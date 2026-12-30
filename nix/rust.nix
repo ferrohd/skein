@@ -241,6 +241,12 @@ let
       "strum"
       "thiserror"
     ];
+    # ADR-175 item 2: radiod's core, pure and synchronous; no skein-api (item 7). Vetted in S3.01j's PR.
+    skein-radio-core = [
+      "skein-common"
+      # ADR-094: text forms of the reasons' kinds, a compile-time derive.
+      "strum"
+    ];
     # ADR-186: systemd over D-Bus, for skein-sim and radiod; no netlink and nothing of the simulator.
     skein-systemd = [
       "futures"

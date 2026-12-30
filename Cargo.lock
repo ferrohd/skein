@@ -1624,6 +1624,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "skein-radio-core"
+version = "0.0.0"
+dependencies = [
+ "insta",
+ "rstest",
+ "skein-common",
+ "skein-radio-core",
+ "strum",
+]
+
+[[package]]
 name = "skein-sim"
 version = "0.0.0"
 dependencies = [
