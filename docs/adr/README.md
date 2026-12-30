@@ -106,6 +106,7 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-177](0177-skein-api-daemon-http-types.md) | `skein-api`: the daemons' HTTP and SSE types | Accepted | 2026-12-30 |
 | [ADR-178](0178-skein-netlink-shared-adapters.md) | `skein-netlink`: the shared netlink adapters, on rust-netlink | Accepted | 2026-12-30 |
 | [ADR-179](0179-sim-testbed-library-and-binary.md) | skein-sim as a testbed library and a binary | Accepted | 2026-12-30 |
+| [ADR-180](0180-ipv4-only-mesh-and-eud-link.md) | IPv4 only on the mesh and the EUD link: no IPv6 crosses `bat0`, and the node sends none | Accepted | 2026-12-30 |
 | [ADR-181](0181-in-process-tests-of-daemon-cores.md) | In-process tests of several daemon cores on virtual time | Accepted | 2026-12-30 |
 | [ADR-182](0182-radiod-writes-node-toml-and-passphrase.md) | radiod writes `node.toml` and the passphrase file; the dashboard and skeinctl apply through its API | Accepted | 2026-12-30 |
 | [ADR-183](0183-radiod-observes-on-events-and-every-60-s.md) | radiod observes and plans again on events, after a lost event, and every 60 s | Accepted | 2026-12-30 |

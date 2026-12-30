@@ -82,7 +82,7 @@ Fallback if U-Boot EFI is impractical on the chosen SoM: U-Boot FIT + RAUC with 
 Rejected (for now): patching batman (airtime-vector metric, fast repair, fisheye OGMs — documented in `04-networking.md` §18 (future options) as future research), writing a new protocol, L3 routing (Babel/OLSRv2: loses flat L2).
 Decision point after M1: if timers + linkd cannot meet REQ-NET-06/07, reopen (G2).
 
-**ADR-022 Flat IPv4 `10.73.0.0/16`; node N = `10.73.N.1`; EUD DHCP scope `10.73.N.100–199`; no gateway.** **[Amended by ADR-043]** OpenMANET compatibility dropped.
+**ADR-022 Flat IPv4 `10.73.0.0/16`; node N = `10.73.N.1`; EUD DHCP scope `10.73.N.100–199`; no gateway.** **[Amended by ADR-043; ADR-180 (docs/adr): IPv4 only, no IPv6 crosses `bat0` and the node sends none]** OpenMANET compatibility dropped.
 
 **ADR-023 QoS by explicit skb priority.** **[Superseded by ADR-041]** batman-adv derives 802.1d priority from the top 3 DSCP bits, which puts EF voice into WMM AC_VI. Skein sets `skb->priority` (256 + UP) with nftables at the source: voice UP6 (AC_VO), SA UP5 (AC_VI), video UP0 (AC_BE), bulk/containers UP1 (AC_BK); plus tc rate caps.
 
@@ -239,7 +239,7 @@ ADR-023).
 Consequences: per-hop AC verified with captures (T13, V-NET-6); R9 closed into this design; video and default
 traffic share AC_BE, video is capped.
 
-**ADR-042 Multicast: listener-aware only, no flood fallback.** **[Amended by ADR-057; ADR-171 (docs/adr): batman's multicast packet type for every packet that fits, unicast copies only for larger ones; the exact size limit]**
+**ADR-042 Multicast: listener-aware only, no flood fallback.** **[Amended by ADR-057; ADR-171 (docs/adr): batman's multicast packet type for every packet that fits, unicast copies only for larger ones; the exact size limit; ADR-180 (docs/adr): no MLD queries, only IPv4 and ARP across `bat0`]**
 - batman-adv `multicast_mode=1`; `br0` multicast snooping on; IGMP/MLD querier enabled on every node (one active per
   mesh by election).
 - The `usb0` bridge port is a permanent multicast router port (`multicast_router 2`): the EUD receives all multicast

@@ -31,8 +31,9 @@ pkgs.testers.runNixOSTest {
         cryptsetup
       ];
       # Kernel features of the rules in 04 §7 and §11 (illustrative there, final in WP2): bridge
-      # prerouting DSCP rewrite, DHCP and mDNS limits, ARP match, cgroup match, conntrack, the MSS
-      # clamp and NAT masquerade. The chains are named `forward`, as in 04 since #160 (`fwd` is an nft keyword).
+      # prerouting DSCP rewrite, only IPv4 and ARP across bat0 (ADR-180), DHCP and mDNS limits, ARP
+      # match, cgroup match, conntrack, the MSS clamp and NAT masquerade. The chains are named
+      # `forward`, as in 04 since #160 (`fwd` is an nft keyword).
       environment.etc."kernel-test/skein.nft".text = ''
         table bridge skein {
           chain pre {
@@ -42,6 +43,8 @@ pkgs.testers.runNixOSTest {
           }
           chain forward {
             type filter hook forward priority 0; policy accept;
+            iifname "bat0" ether type != { ip, arp } drop
+            oifname "bat0" ether type != { ip, arp } drop
             arp daddr ip 10.73.255.254 drop
             oifname "bat0" udp dport { 67, 68 } drop
             iifname "usb0" oifname "bat0" udp dport 5353 limit rate over 10/second drop
