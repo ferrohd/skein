@@ -7,7 +7,7 @@
 let
   # The task that adds each unit (12 §5).
   tasks = {
-    radiod = "S3.01";
+    radiod = "S3.01m";
     linkd = "S4.07";
     gossipd = "S4.02";
     pttd = "A2.01";
