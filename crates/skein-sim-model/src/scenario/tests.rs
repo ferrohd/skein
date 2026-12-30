@@ -634,12 +634,7 @@ fn a_run_has_the_size_asked_for_or_the_default_one(
 #[case::another_size_of_a_scenario_without_groups(
     fixed(),
     2,
-    Err(RebuildError::NotItsScenario { nodes: 2, scenario: node_count(1) })
-)]
-#[case::no_size_of_a_scenario_without_groups(
-    fixed(),
-    0,
-    Err(RebuildError::NotItsScenario { nodes: 0, scenario: node_count(1) })
+    Err(RebuildError::NotItsScenario { nodes: node_count(2), scenario: node_count(1) })
 )]
 #[case::a_size_that_does_not_fit(
     grouped(),
@@ -649,23 +644,20 @@ fn a_run_has_the_size_asked_for_or_the_default_one(
         exact: 3,
     })))
 )]
-#[case::no_node_count(
-    grouped(),
-    255,
-    Err(RebuildError::Count(NodeCountError::OutOfRange("255".to_owned())))
-)]
 fn a_recorded_run_is_the_scenarios_run_of_the_recorded_size(
     #[case] scenario: Scenario,
     #[case] recorded: u8,
     #[case] nodes: Result<usize, RebuildError>,
 ) {
-    let run = scenario.recorded_run(recorded);
+    let run = scenario.recorded_run(node_count(recorded));
     assert_eq!(run.map(|run| run.nodes().len()), nodes);
 }
 
 #[test]
 fn the_error_of_another_recorded_size_names_both_sizes() {
-    let error = fixed().recorded_run(2).expect_err("another size");
+    let error = fixed()
+        .recorded_run(node_count(2))
+        .expect_err("another size");
     assert_eq!(
         error.to_string(),
         "the run had 2 nodes, and its scenario has 1: not the run's scenario"

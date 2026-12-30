@@ -9,6 +9,7 @@ use rstest::rstest;
 use skein_common::testing::ms;
 use skein_sim_model::examples;
 use skein_sim_model::scenario::Scenario;
+use skein_sim_model::testing::node_count;
 use strum::VariantArray as _;
 
 use super::*;
@@ -300,7 +301,7 @@ fn an_ending_is_recorded_as_elapsed_stopped_with_its_time_or_the_failures_kind_a
     assert_eq!(
         dir.recorded().expect("read"),
         Recorded {
-            nodes: 2,
+            nodes: node_count(2),
             skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
             provenance: None,
             start: None,
@@ -318,7 +319,7 @@ fn an_ending_is_recorded_as_elapsed_stopped_with_its_time_or_the_failures_kind_a
     assert_eq!(
         opened.recorded().expect("read"),
         Recorded {
-            nodes: 2,
+            nodes: node_count(2),
             skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
             provenance: None,
             start: None,
@@ -367,6 +368,28 @@ fn a_record_of_an_ending_no_run_has_is_refused(#[case] ending: &str) {
     );
 }
 
+#[rstest]
+#[case::no_node(0)]
+#[case::more_than_there_are_node_ids(255)]
+fn a_record_of_a_size_no_run_has_is_refused_as_it_is_read(#[case] nodes: u8) {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let (scenario, run) = scenario(tmp.path());
+    let dir = RunDir::create(tmp.path().join("run"), &scenario, &run).expect("made");
+    let original = fs::read_to_string(dir.path().join(RUN_TOML)).expect("run.toml");
+    let edited = original.replace("nodes = 2\n", &format!("nodes = {nodes}\n"));
+    assert_ne!(edited, original, "the size is in the record");
+    fs::write(dir.path().join(RUN_TOML), edited).expect("written");
+    let refused = dir.recorded();
+    assert!(
+        matches!(
+            &refused,
+            Err(e @ OutputError::Nodes { source: NodeCountError::OutOfRange(got), .. })
+                if *got == nodes.to_string() && e.kind() == "output-record-invalid"
+        ),
+        "{refused:?}"
+    );
+}
+
 /// A provenance with its revision and `fast_repair` unknown.
 fn provenance() -> Provenance {
     Provenance::from_fn(|name| match name {
@@ -400,7 +423,7 @@ fn the_provenance_is_recorded_as_each_fact_known_or_why_not_and_read_back() {
     assert_eq!(
         dir.recorded().expect("read"),
         Recorded {
-            nodes: 2,
+            nodes: node_count(2),
             skein_sim: env!("CARGO_PKG_VERSION").to_owned(),
             provenance: Some(provenance()),
             start: Some(start),

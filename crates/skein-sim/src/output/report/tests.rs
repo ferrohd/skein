@@ -12,7 +12,7 @@ use skein_sim_model::records::{
     Acted, Datagram, DatagramEvent, Destination, FlowRecords, Measurements,
 };
 use skein_sim_model::scenario::{EventKind, FlowName, Scenario};
-use skein_sim_model::testing::static_node;
+use skein_sim_model::testing::{node_count, static_node};
 use skein_sim_model::verdict;
 
 use super::*;
@@ -85,7 +85,7 @@ fn measured() -> Measurements {
 /// without a flake revision.
 fn recorded() -> Recorded {
     Recorded {
-        nodes: 2,
+        nodes: node_count(2),
         skein_sim: "0.0.0".to_owned(),
         provenance: Some(Provenance::from_fn(|name| match name {
             FactName::Revision => Fact::Unknown("no configurationRevision".to_owned()),

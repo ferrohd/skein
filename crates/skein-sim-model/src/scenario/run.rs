@@ -22,7 +22,7 @@ use super::asserts::Assert;
 use super::events::Timeline;
 use super::model::{Eud, GroupCount, Mobility, Placement, Trajectory};
 use super::traffic::Flow;
-use super::values::{NodeCount, NodeCountError, ScenarioName};
+use super::values::{NodeCount, ScenarioName};
 use super::{Group, Scenario, Size};
 use crate::geo::Position;
 use crate::ids::Seed;
@@ -79,19 +79,16 @@ pub enum SizeError {
 }
 
 /// Why a scenario has no run of a recorded size ([`Scenario::recorded_run`]).
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum RebuildError {
-    /// The size is no node count.
-    #[error(transparent)]
-    Count(#[from] NodeCountError),
-    /// The scenario has no run of it.
+    /// The scenario has groups, and no run of the size.
     #[error(transparent)]
     Size(#[from] SizeError),
-    /// The scenario's one size is another.
+    /// The scenario has no groups, and its one size is another.
     #[error("the run had {nodes} nodes, and its scenario has {scenario}: not the run's scenario")]
     NotItsScenario {
         /// The run's.
-        nodes: u8,
+        nodes: NodeCount,
         /// The scenario's.
         scenario: NodeCount,
     },
@@ -379,15 +376,15 @@ impl Scenario {
         size.map_or_else(|| Ok(self.default_run()), |size| self.run_of(size))
     }
 
-    /// The run of `nodes` nodes, the size a run's `run.toml` records: [`Self::run_of`] it for a
+    /// The run of `nodes` nodes, the size a run's directory records: [`Self::run_of`] it for a
     /// scenario with groups, else its one run, which must have that size.
     ///
     /// # Errors
     /// [`RebuildError`] if `nodes` is no size of the scenario's runs.
-    pub fn recorded_run(&self, nodes: u8) -> Result<Run, RebuildError> {
+    pub fn recorded_run(&self, nodes: NodeCount) -> Result<Run, RebuildError> {
         match &self.size {
-            Size::Groups { .. } => Ok(self.run_of(NodeCount::try_from(i64::from(nodes))?)?),
-            Size::Fixed { count } if count.get() == nodes => Ok(self.default_run()),
+            Size::Groups { .. } => Ok(self.run_of(nodes)?),
+            Size::Fixed { count } if *count == nodes => Ok(self.default_run()),
             Size::Fixed { count } => Err(RebuildError::NotItsScenario {
                 nodes,
                 scenario: *count,
