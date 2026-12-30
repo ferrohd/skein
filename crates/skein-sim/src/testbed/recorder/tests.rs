@@ -15,7 +15,6 @@ use skein_sim_model::testing::flow_name;
 use tokio::sync::{oneshot, watch};
 
 use super::*;
-use crate::output::OutputError;
 use crate::testbed::airtime::AirtimeError;
 use crate::testbed::csv::{self, FileSpec};
 use crate::testbed::fakes::{self, Transcript, one_blocking_thread_held};
@@ -591,11 +590,6 @@ fn down() -> io::Error {
         source: down(),
     },
     "flow-accept-failed",
-    "traffic-failed"
-)]
-#[case::the_traffics_output(
-    TrafficError::Output(OutputError::NotEmpty(PathBuf::from("/var/lib/run"))),
-    "output-not-empty",
     "traffic-failed"
 )]
 #[case::a_metrics_socket(

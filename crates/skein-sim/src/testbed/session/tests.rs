@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of a session on fake ports: the hold and what ends it, the events, links and traffic it
-//! runs, the testbed removed however it ends, and the spans of what its ports log.
+//! Tests of a session on fake ports: the hold and what ends it, the run's t = 0 it records, the
+//! events, links and traffic it runs, the testbed removed however it ends, and the spans of what
+//! its ports log.
 
+use std::fs;
 use std::future;
 use std::path::Path;
 
@@ -11,12 +13,13 @@ use rstest::rstest;
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 use skein_sim_model::link::CUT_SNR;
-use skein_sim_model::scenario::{EudLink, ImageConfig};
+use skein_sim_model::scenario::{EudLink, ImageConfig, Scenario};
 use skein_sim_model::testing::static_node;
 use tokio::time::Instant;
 use tracing::warn;
 
 use super::*;
+use crate::output::OutputError;
 use crate::testbed::csv::CsvError;
 use crate::testbed::fakes::{
     Call, CallLog, FakeContainers, FakeLinks, FakeMedium, FakeNamespaces, FakeRadar, FakeRadios,
@@ -30,6 +33,32 @@ const MINUTE: Duration = Duration::from_secs(60);
 
 fn plan() -> Plan {
     Plan::of_nodes([(node_id(3), Some(EudLink::Attached))])
+}
+
+/// The run's t = 0 in UTC, as the tests' wall clock reads it.
+fn t0() -> Timestamp {
+    "2026-12-30T10:15:30.125Z".parse().expect("a time")
+}
+
+/// A run's directory under `tmp`, of a scenario of its own: the session writes only its t = 0
+/// there.
+fn run_dir(tmp: &Path) -> RunDir {
+    let text = format!(
+        "name = \"test\"\nduration_s = 60\nseed = 3\n{}",
+        static_node(1, 0.0)
+    );
+    let scenario = Scenario::from_text(&text).unwrap_or_else(|e| panic!("{e}"));
+    RunDir::create(tmp.join("run"), &scenario, &scenario.default_run()).expect("made")
+}
+
+/// What the session writes itself: the run's t = 0 into `dir`, by the tests' wall clock, and the
+/// events into `events`.
+fn files(dir: RunDir, events: EventLog) -> RunFiles {
+    RunFiles {
+        dir,
+        wall_clock: t0,
+        events,
+    }
 }
 
 /// A [`drive`] of a plan under a fake lock, into an event log whose rows go nowhere: on the fake
@@ -96,8 +125,19 @@ impl<'a, P: PortSet, T, S> Drive<'a, P, T, S> {
         }
     }
 
-    /// Drives the plan; the event log's reader is spawned on the runtime that polls it.
+    /// Drives the plan; the event log's reader is spawned on the runtime that polls it. The run's
+    /// t = 0 goes into a directory of its own, which goes with the drive.
     async fn run(self) -> Result<RunEnding, RunError>
+    where
+        T: Recorder,
+        S: Future<Output = ()>,
+    {
+        let tmp = tempfile::tempdir().expect("a directory");
+        self.run_into(run_dir(tmp.path())).await
+    }
+
+    /// The same, with the run's t = 0 going into `dir`.
+    async fn run_into(self, dir: RunDir) -> Result<RunEnding, RunError>
     where
         T: Recorder,
         S: Future<Output = ()>,
@@ -108,7 +148,7 @@ impl<'a, P: PortSet, T, S> Drive<'a, P, T, S> {
             self.plan,
             self.ports,
             self.recorder,
-            event_log(),
+            files(dir, event_log()),
             self.duration,
             self.stop,
         )
@@ -389,6 +429,58 @@ async fn a_run_whose_traffic_cannot_start_removes_its_testbed_at_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_run_records_its_t_0_in_its_run_toml_in_utc_as_the_wall_clock_reads_it() {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let dir = run_dir(tmp.path());
+    let log = CallLog::default();
+    Drive::new(&plan(), &log)
+        .run_into(dir.clone())
+        .await
+        .expect("run");
+    assert_eq!(dir.recorded().expect("read").start, Some(t0()));
+    let text = fs::read_to_string(dir.path().join("run.toml")).expect("run.toml");
+    assert!(
+        text.contains("\nstart = \"2026-12-30T10:15:30.125Z\"\n"),
+        "{text}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_whose_t_0_cannot_be_recorded_removes_its_testbed_before_recording() {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let dir = run_dir(tmp.path());
+    // Its directory gone, and its `run.toml` with it.
+    fs::remove_dir_all(dir.path()).expect("removed");
+    let log = CallLog::default();
+    let start = Instant::now();
+    let result = Drive::new(&plan(), &log).run_into(dir).await;
+    let Err(
+        error @ RunError::Play {
+            source,
+            teardown: None,
+        },
+    ) = &result
+    else {
+        panic!("{result:?}");
+    };
+    assert_eq!(error.kind(), "start-record-failed");
+    assert!(
+        matches!(
+            **source,
+            PlayError::Start(OutputError::Io { action: "read", .. })
+        ),
+        "{source:?}"
+    );
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    let calls = log.calls();
+    assert!(
+        !calls.contains(&Call::StartRecording),
+        "never recording: {calls:?}"
+    );
+    assert_eq!(calls.last(), Some(&Call::StopMedium));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_run_whose_event_fails_ends_with_it_and_removes_its_testbed() {
     let plan = with_events("[[events]]\nat_s = 6\nkind = \"radar\"\nnode = 4\n");
     let radar = Call::SimulateRadar(Radio::new(node_id(4), Band::Mesh5));
@@ -412,6 +504,7 @@ fn a_run_whose_event_row_cannot_be_written_ends_with_it_and_reports_it_once() {
         .start_paused(true)
         .build()
         .expect("runtime");
+    let tmp = tempfile::tempdir().expect("a directory");
     let lines = logged(|| {
         // A disk with no room left.
         let events = EventLog::on_device(Path::new("/dev/full"));
@@ -420,7 +513,7 @@ fn a_run_whose_event_row_cannot_be_written_ends_with_it_and_reports_it_once() {
             &plan,
             ports(&log),
             FakeRecorder::new(&log),
-            events,
+            files(run_dir(tmp.path()), events),
             MINUTE,
             future::pending(),
         ));

@@ -23,3 +23,14 @@ arithmetic-side-effects-allowed = [
   "units::Decibels",
   "skein_common::units::Decibels",
 ]
+# Only a shell reads a clock (ADR-175 items 2 and 5): tokio's, `tokio::time::Instant::now`, which `start_paused` tests
+# control, stays allowed; a wall-clock read a shell needs says why in its `#[expect(clippy::disallowed_methods, …)]`.
+# Clippy reads the first clippy.toml up from a crate and merges none, so no crate adds one of its own: it would drop
+# these entries for that crate.
+disallowed-methods = [
+  { path = "std::time::Instant::now", reason = "only a shell reads a clock, and tokio's (ADR-175)" },
+  { path = "std::time::SystemTime::now", reason = "only a shell reads the wall clock (ADR-175)" },
+  # jiff is skein-sim's alone. Clippy skips a path into a crate that is not loaded (rust-clippy#14397), so the other
+  # crates need no `allow-invalid`, which would also hide a misspelt path in skein-sim.
+  { path = "jiff::Timestamp::now", reason = "only a shell reads the wall clock (ADR-175)" },
+]
