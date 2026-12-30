@@ -29,7 +29,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 prost-build = { version = "0.14.6", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-thiserror = "2.0.21"
+thiserror = "2.0.27"
 toml = "1.2.3"
 chacha20 = "0.10.2"
 sha2 = "0.11.3"
@@ -47,7 +47,7 @@ vec1 = "1.12.1"
 hex = { version = "0.4.3", default-features = false }
 # skein-sim's testbed (S2.02a, ADR-093): the async runtime of the base stack (AGENTS.md), tracing, and the
 # rust-netlink crates (07 §6.2) for hwsim, nl80211 and links; `nix` for network namespaces.
-tokio = { version = "1.54.2", default-features = false }
+tokio = { version = "1.55.1", default-features = false }
 # Stop signals and task handles (ADR-157): `CancellationToken` and `DropGuard`, and with `rt` `AbortOnDropHandle`.
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 futures = "0.3.34"
@@ -69,14 +69,14 @@ zerocopy = { version = "0.8.66", default-features = false, features = [
 ] }
 nix = { version = "0.32.0", default-features = false }
 # systemd over D-Bus (S2.02b, ADR-097): skein-sim starts and stops units through its own proxy.
-zbus = { version = "6.8.0", default-features = false, features = [
+zbus = { version = "6.11.1", default-features = false, features = [
   "proxy",
   "tokio",
 ] }
 # skein-sim's node containers (S2.02c, ADR-098): the OS's random source for the run's passphrase, the
 # inode flags of a container's root, and temporary directories for the tests of its files.
 getrandom = "0.4.4"
-rustix = { version = "1.1.6", features = ["fs"] }
+rustix = { version = "1.1.7", features = ["fs"] }
 tempfile = "3.27.0"
 # skein-sim-model's routes (S2.06a, ADR-103): RFC 7946 GeoJSON, read into Skein's own types at load.
 geojson = { version = "1.0.0", default-features = false }
