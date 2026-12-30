@@ -23,26 +23,24 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::future::join_all;
-use skein_common::identity::{MacAddress, NodeId};
-use skein_common::name::{TextForm, UnknownName};
-use skein_common::regulatory::{Band, Khz};
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use skein_common::identity::NodeId;
 use thiserror::Error;
 use tokio::time::Instant;
 
 pub(crate) use self::netlink::{NetnsState, NetnsStates};
-use self::nl80211::StationError;
 use self::rows::{MetricRow, Rows};
-use super::batman::{BatmanError, Neighbour, Route};
 use super::clock::{since, ticks};
 use super::csv::WriterGone;
 use super::ports::PortError;
-use super::rate::{Bitrate, Throughput};
 use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
 use crate::output::RunDir;
+use crate::testbed::netlink::batman::{BatmanError, Neighbour, Route};
+use crate::testbed::netlink::nl80211::{Interface, Station, StationError};
 
 mod netlink;
-mod nl80211;
+// Part of the netlink code, which the rest of skein-sim, this module too, reads through
+// `testbed::netlink`'s exports.
+pub(super) mod nl80211;
 mod rows;
 
 pub(crate) use rows::{read_interfaces, read_routes, read_stations};
@@ -51,159 +49,6 @@ pub(crate) use rows::{read_interfaces, read_routes, read_stations};
 pub(crate) const PERIOD: Duration = Duration::from_secs(1);
 /// How often failed dumps are logged, by kind.
 const FAILURES_LOGGED_EVERY: u32 = 60;
-
-/// A node's mesh interface, named for its band.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Interface {
-    band: Band,
-    index: u32,
-    channel: Option<Channel>,
-}
-
-impl Interface {
-    /// The interface of `band` at `index`, on `channel` if it has one.
-    #[must_use]
-    pub(crate) const fn new(band: Band, index: u32, channel: Option<Channel>) -> Self {
-        Self {
-            band,
-            index,
-            channel,
-        }
-    }
-
-    /// Its band.
-    #[must_use]
-    pub(crate) const fn band(&self) -> Band {
-        self.band
-    }
-
-    /// Its interface index, which its stations are dumped by.
-    #[must_use]
-    pub(crate) const fn index(&self) -> u32 {
-        self.index
-    }
-
-    /// Its channel, if it is on one.
-    #[must_use]
-    pub(crate) const fn channel(&self) -> Option<Channel> {
-        self.channel
-    }
-}
-
-/// The channel an interface operates on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Channel {
-    /// Its primary channel's centre.
-    pub(crate) frequency: Khz,
-    /// Its width, if the kernel gives one this code knows.
-    pub(crate) width: Option<Width>,
-    /// The centre of the whole channel, if the kernel gives it.
-    pub(crate) center1: Option<Khz>,
-}
-
-/// A channel's width: one of nl80211's (`enum nl80211_chan_width`, in its order). The text form is
-/// the `width` column's: the MHz, `20-noht` or `80+80` (ADR-111).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub(crate) enum Width {
-    /// 20 MHz without HT.
-    #[strum(to_string = "20-noht")]
-    NoHt20,
-    /// 20 MHz.
-    #[strum(to_string = "20")]
-    Mhz20,
-    /// 40 MHz.
-    #[strum(to_string = "40")]
-    Mhz40,
-    /// 80 MHz.
-    #[strum(to_string = "80")]
-    Mhz80,
-    /// 80+80 MHz.
-    #[strum(to_string = "80+80")]
-    Mhz80Plus80,
-    /// 160 MHz.
-    #[strum(to_string = "160")]
-    Mhz160,
-    /// 5 MHz.
-    #[strum(to_string = "5")]
-    Mhz5,
-    /// 10 MHz.
-    #[strum(to_string = "10")]
-    Mhz10,
-    /// 1 MHz (S1G).
-    #[strum(to_string = "1")]
-    Mhz1,
-    /// 2 MHz (S1G).
-    #[strum(to_string = "2")]
-    Mhz2,
-    /// 4 MHz (S1G).
-    #[strum(to_string = "4")]
-    Mhz4,
-    /// 8 MHz (S1G).
-    #[strum(to_string = "8")]
-    Mhz8,
-    /// 16 MHz (S1G).
-    #[strum(to_string = "16")]
-    Mhz16,
-    /// 320 MHz.
-    #[strum(to_string = "320")]
-    Mhz320,
-}
-
-impl TextForm for Width {
-    const WHAT: &'static str = "channel width";
-}
-
-pub(crate) use skein_sim_model::records::PeerLink as Plink;
-
-/// A signal level in whole dBm, nl80211's (`NL80211_STA_INFO_SIGNAL`,
-/// `NL80211_STA_INFO_SIGNAL_AVG`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct Signal(i8);
-
-impl Signal {
-    /// `dbm` dBm, as nl80211 gives it.
-    #[must_use]
-    pub(crate) const fn from_dbm(dbm: i8) -> Self {
-        Self(dbm)
-    }
-
-    /// In dBm.
-    #[must_use]
-    pub(crate) const fn dbm(self) -> i8 {
-        self.0
-    }
-}
-
-/// A mesh station: a peer heard on an interface, as nl80211 reports it. A field the kernel left out
-/// is `None`; the counters are cumulative, as the kernel keeps them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Station {
-    /// The peer's address on the band.
-    pub(crate) address: MacAddress,
-    /// The peer link's state.
-    pub(crate) plink: Option<Plink>,
-    /// The last frame's signal.
-    pub(crate) signal: Option<Signal>,
-    /// The average signal.
-    pub(crate) signal_avg: Option<Signal>,
-    /// Rate control's expected throughput.
-    pub(crate) expected_throughput: Option<Throughput>,
-    /// The last transmit rate.
-    pub(crate) tx_bitrate: Option<Bitrate>,
-    /// The last receive rate.
-    pub(crate) rx_bitrate: Option<Bitrate>,
-    /// How long since the peer was last heard.
-    pub(crate) inactive: Option<Duration>,
-    /// Frames sent to it.
-    pub(crate) tx_packets: Option<u32>,
-    /// Retries of those.
-    pub(crate) tx_retries: Option<u32>,
-    /// Frames to it that failed.
-    pub(crate) tx_failed: Option<u32>,
-    /// Frames received from it.
-    pub(crate) rx_packets: Option<u32>,
-}
 
 /// One node's state, read from its kernel.
 pub(crate) trait NodeState {

@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use super::{Call, CallLog};
 use crate::testbed::lock;
+use crate::testbed::netlink::NetlinkError;
 use crate::testbed::ports::{
     Air, LeftoverMedium, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError,
 };
@@ -127,9 +128,9 @@ impl Air for FakeStarted {
             air.sets = earlier.saturating_add(1);
             made?;
             if air.takes.is_some_and(|takes| earlier >= takes) {
-                return Err(PortError::Refused(io::Error::other(
+                return Err(PortError::Netlink(NetlinkError::Refused(io::Error::other(
                     "wmediumd refuses the set",
-                )));
+                ))));
             }
             air.taken.push((came, updates));
             Ok(())

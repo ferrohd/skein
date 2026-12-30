@@ -10,6 +10,7 @@ use skein_sim_model::scenario::EudLink;
 
 use super::*;
 use crate::testbed::fakes::Transcript;
+use crate::testbed::netlink::NetlinkError;
 
 fn eud(id: u8) -> EudVeth {
     EudVeth::new(node_id(id), EudLink::Attached)
@@ -127,7 +128,7 @@ impl Announcements for FakeAnnouncements {
         future::ready(if (script.fails)(period) {
             Err(AnnounceProblem::Open {
                 node: eud.node(),
-                source: PortError::NoReply,
+                source: PortError::Netlink(NetlinkError::NoReply),
             })
         } else {
             Ok((script.held)(period))
@@ -261,7 +262,7 @@ async fn a_table_that_cannot_be_read_skips_that_eud_for_the_period_alone() {
 
 #[test]
 fn every_problem_has_its_own_kind() {
-    let source = || PortError::NoReply;
+    let source = || PortError::Netlink(NetlinkError::NoReply);
     let kinds = [
         AnnounceProblem::Open {
             node: node_id(1),

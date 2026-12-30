@@ -19,7 +19,9 @@
 use std::time::Duration;
 
 use skein_common::identity::MacAddress;
+use skein_common::name::{TextForm, UnknownName};
 use skein_common::regulatory::{Band, Khz};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tracing::warn;
 use wl_nl80211::{
@@ -27,11 +29,163 @@ use wl_nl80211::{
     Nl80211RateInfo, Nl80211StaInfo,
 };
 
-use super::{Channel, Interface, Plink, Signal, Station, Width};
 use crate::testbed::rate::{Bitrate, Throughput};
 
+/// A node's mesh interface, named for its band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Interface {
+    band: Band,
+    index: u32,
+    channel: Option<Channel>,
+}
+
+impl Interface {
+    /// The interface of `band` at `index`, on `channel` if it has one.
+    #[must_use]
+    pub(crate) const fn new(band: Band, index: u32, channel: Option<Channel>) -> Self {
+        Self {
+            band,
+            index,
+            channel,
+        }
+    }
+
+    /// Its band.
+    #[must_use]
+    pub(crate) const fn band(&self) -> Band {
+        self.band
+    }
+
+    /// Its interface index, which its stations are dumped by.
+    #[must_use]
+    pub(crate) const fn index(&self) -> u32 {
+        self.index
+    }
+
+    /// Its channel, if it is on one.
+    #[must_use]
+    pub(crate) const fn channel(&self) -> Option<Channel> {
+        self.channel
+    }
+}
+
+/// The channel an interface operates on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Channel {
+    /// Its primary channel's centre.
+    pub(crate) frequency: Khz,
+    /// Its width, if the kernel gives one this code knows.
+    pub(crate) width: Option<Width>,
+    /// The centre of the whole channel, if the kernel gives it.
+    pub(crate) center1: Option<Khz>,
+}
+
+/// A channel's width: one of nl80211's (`enum nl80211_chan_width`, in its order). The text form is
+/// the `width` column's: the MHz, `20-noht` or `80+80` (ADR-111).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+pub(crate) enum Width {
+    /// 20 MHz without HT.
+    #[strum(to_string = "20-noht")]
+    NoHt20,
+    /// 20 MHz.
+    #[strum(to_string = "20")]
+    Mhz20,
+    /// 40 MHz.
+    #[strum(to_string = "40")]
+    Mhz40,
+    /// 80 MHz.
+    #[strum(to_string = "80")]
+    Mhz80,
+    /// 80+80 MHz.
+    #[strum(to_string = "80+80")]
+    Mhz80Plus80,
+    /// 160 MHz.
+    #[strum(to_string = "160")]
+    Mhz160,
+    /// 5 MHz.
+    #[strum(to_string = "5")]
+    Mhz5,
+    /// 10 MHz.
+    #[strum(to_string = "10")]
+    Mhz10,
+    /// 1 MHz (S1G).
+    #[strum(to_string = "1")]
+    Mhz1,
+    /// 2 MHz (S1G).
+    #[strum(to_string = "2")]
+    Mhz2,
+    /// 4 MHz (S1G).
+    #[strum(to_string = "4")]
+    Mhz4,
+    /// 8 MHz (S1G).
+    #[strum(to_string = "8")]
+    Mhz8,
+    /// 16 MHz (S1G).
+    #[strum(to_string = "16")]
+    Mhz16,
+    /// 320 MHz.
+    #[strum(to_string = "320")]
+    Mhz320,
+}
+
+impl TextForm for Width {
+    const WHAT: &'static str = "channel width";
+}
+
+pub(crate) use skein_sim_model::records::PeerLink as Plink;
+
+/// A signal level in whole dBm, nl80211's (`NL80211_STA_INFO_SIGNAL`,
+/// `NL80211_STA_INFO_SIGNAL_AVG`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Signal(i8);
+
+impl Signal {
+    /// `dbm` dBm, as nl80211 gives it.
+    #[must_use]
+    pub(crate) const fn from_dbm(dbm: i8) -> Self {
+        Self(dbm)
+    }
+
+    /// In dBm.
+    #[must_use]
+    pub(crate) const fn dbm(self) -> i8 {
+        self.0
+    }
+}
+
+/// A mesh station: a peer heard on an interface, as nl80211 reports it. A field the kernel left out
+/// is `None`; the counters are cumulative, as the kernel keeps them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Station {
+    /// The peer's address on the band.
+    pub(crate) address: MacAddress,
+    /// The peer link's state.
+    pub(crate) plink: Option<Plink>,
+    /// The last frame's signal.
+    pub(crate) signal: Option<Signal>,
+    /// The average signal.
+    pub(crate) signal_avg: Option<Signal>,
+    /// Rate control's expected throughput.
+    pub(crate) expected_throughput: Option<Throughput>,
+    /// The last transmit rate.
+    pub(crate) tx_bitrate: Option<Bitrate>,
+    /// The last receive rate.
+    pub(crate) rx_bitrate: Option<Bitrate>,
+    /// How long since the peer was last heard.
+    pub(crate) inactive: Option<Duration>,
+    /// Frames sent to it.
+    pub(crate) tx_packets: Option<u32>,
+    /// Retries of those.
+    pub(crate) tx_retries: Option<u32>,
+    /// Frames to it that failed.
+    pub(crate) tx_failed: Option<u32>,
+    /// Frames received from it.
+    pub(crate) rx_packets: Option<u32>,
+}
+
 /// The mesh interfaces of an interface dump's `replies`, in their order.
-pub(super) fn interfaces<'m>(
+pub(crate) fn interfaces<'m>(
     replies: impl IntoIterator<Item = &'m Nl80211Message>,
 ) -> Vec<Interface> {
     replies.into_iter().filter_map(interface).collect()
@@ -120,7 +274,11 @@ const fn width(width: Nl80211ChannelWidth) -> Option<Width> {
 }
 
 /// The stations of a station dump's `replies`, in their order.
-pub(super) fn stations<'m>(
+///
+/// # Errors
+/// [`StationError`] for the first entry that is not a station, lacks its address or its
+/// information, or holds a peer link state past the kernel's enum.
+pub(crate) fn stations<'m>(
     replies: impl IntoIterator<Item = &'m Nl80211Message>,
 ) -> Result<Vec<Station>, StationError> {
     replies.into_iter().map(station).collect()
@@ -211,7 +369,7 @@ fn bitrate(rate: &[Nl80211RateInfo]) -> Option<Bitrate> {
 }
 
 /// Why a station dump's entry is not what was asked. An entry wl-nl80211 cannot decode fails the
-/// dump before it gets here (`ScrapeError::StationDump`).
+/// dump before it gets here, with wl-nl80211's error.
 #[derive(Debug, Error)]
 pub(crate) enum StationError {
     /// An entry of another command than `NL80211_CMD_NEW_STATION`.

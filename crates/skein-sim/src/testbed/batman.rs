@@ -55,7 +55,7 @@ const BATADV_ATTR_THROUGHPUT: u16 = 26;
 
 /// `batadv`.
 #[derive(Debug)]
-pub(super) struct Batadv;
+pub(crate) struct Batadv;
 
 impl Family for Batadv {
     const NAME: &'static str = BATADV_FAMILY;
@@ -91,7 +91,7 @@ pub(crate) struct Neighbour {
 }
 
 /// `BATADV_CMD_GET_ORIGINATORS` of the mesh interface at `mesh` (a dump).
-pub(super) fn originators(mesh: u32) -> Message<Batadv> {
+pub(crate) fn originators(mesh: u32) -> Message<Batadv> {
     Message::new(
         BATADV_CMD_GET_ORIGINATORS,
         vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh)],
@@ -99,7 +99,7 @@ pub(super) fn originators(mesh: u32) -> Message<Batadv> {
 }
 
 /// `BATADV_CMD_GET_NEIGHBORS` of the mesh interface at `mesh` (a dump).
-pub(super) fn neighbours(mesh: u32) -> Message<Batadv> {
+pub(crate) fn neighbours(mesh: u32) -> Message<Batadv> {
     Message::new(
         BATADV_CMD_GET_NEIGHBORS,
         vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh)],
@@ -108,7 +108,7 @@ pub(super) fn neighbours(mesh: u32) -> Message<Batadv> {
 
 /// `BATADV_CMD_GET_TRANSTABLE_LOCAL` of the mesh interface at `mesh` (a dump): its translation
 /// table's local clients, those behind its own bridge.
-pub(super) fn local_translations(mesh: u32) -> Message<Batadv> {
+pub(crate) fn local_translations(mesh: u32) -> Message<Batadv> {
     Message::new(
         BATADV_CMD_GET_TRANSTABLE_LOCAL,
         vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh)],
@@ -119,13 +119,16 @@ pub(super) fn local_translations(mesh: u32) -> Message<Batadv> {
 /// primary interface, not yet or no longer (`ENOENT`), as while its node boots or goes off: batman-adv
 /// ends each dump with that error then (`batadv_primary_if_get_selected` in `batadv_orig_dump`,
 /// `batadv_hardif_neigh_dump` and `batadv_tt_local_dump`, `net/batman-adv`).
-pub(super) fn inactive(error: &io::Error) -> bool {
+pub(crate) fn inactive(error: &io::Error) -> bool {
     error.raw_os_error() == Some(nix::libc::ENOENT)
 }
 
 /// The clients of a local translations dump's `replies`, an entry each, in their order: an
 /// address is there once per VLAN it is seen on.
-pub(super) fn local_clients(replies: &[Message<Batadv>]) -> Result<Vec<MacAddress>, BatmanError> {
+///
+/// # Errors
+/// [`BatmanError::Reply`] for an entry that is not one, or lacks its client's address.
+pub(crate) fn local_clients(replies: &[Message<Batadv>]) -> Result<Vec<MacAddress>, BatmanError> {
     replies
         .iter()
         .map(|reply| {
@@ -137,7 +140,12 @@ pub(super) fn local_clients(replies: &[Message<Batadv>]) -> Result<Vec<MacAddres
 
 /// The best routes of an originators dump's `replies`, in their order; the other entries are left
 /// out.
-pub(super) fn best_routes(replies: &[Message<Batadv>]) -> Result<Vec<Route>, BatmanError> {
+///
+/// # Errors
+/// [`BatmanError::Reply`] for an entry that is not one, or a best route that lacks something or
+/// holds it in another form, and [`BatmanError::Interface`] for one out of a hard interface that
+/// is not a band's.
+pub(crate) fn best_routes(replies: &[Message<Batadv>]) -> Result<Vec<Route>, BatmanError> {
     let mut routes = Vec::new();
     for reply in replies {
         let entry = Reader::of(reply, BATADV_CMD_GET_ORIGINATORS)?;
@@ -156,7 +164,11 @@ pub(super) fn best_routes(replies: &[Message<Batadv>]) -> Result<Vec<Route>, Bat
 }
 
 /// The neighbours of a neighbours dump's `replies`, in their order.
-pub(super) fn neighbours_of(replies: &[Message<Batadv>]) -> Result<Vec<Neighbour>, BatmanError> {
+///
+/// # Errors
+/// [`BatmanError::Reply`] for an entry that is not one, or lacks something or holds it in another
+/// form, and [`BatmanError::Interface`] for one heard on a hard interface that is not a band's.
+pub(crate) fn neighbours_of(replies: &[Message<Batadv>]) -> Result<Vec<Neighbour>, BatmanError> {
     replies
         .iter()
         .map(|reply| {

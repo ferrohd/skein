@@ -22,6 +22,7 @@ use crate::testbed::fakes::{
     Call, CallLog, FakeContainers, FakeLinks, FakeMedium, FakeNamespaces, FakeRadar, FakeRadios,
     FakeRecorder, Fakes, Rule, event_log, logged, ports, run, walker,
 };
+use crate::testbed::netlink::NetlinkError;
 use crate::testbed::netns::{NetnsFd, Placed, PlacedVeth};
 use crate::testbed::plan::{LinkState, Netns, Radio, VethEnd};
 use crate::testbed::ports::{LinkEvents, Links, Namespaces};
@@ -174,15 +175,17 @@ async fn the_hold_ends_when_the_links_cannot_follow() {
     let start = Instant::now();
     let links = async {
         tokio::time::sleep(Duration::from_secs(3)).await;
-        Err(PlayError::Links(PortError::Refused(std::io::Error::other(
-            "refused",
+        Err(PlayError::Links(PortError::Netlink(NetlinkError::Refused(
+            std::io::Error::other("refused"),
         ))))
     };
     let held = hold(start, MINUTE, future::pending(), &medium, links).await;
     assert!(
         matches!(
             held,
-            Held::PlayFailed(PlayError::Links(PortError::Refused(_)))
+            Held::PlayFailed(PlayError::Links(PortError::Netlink(NetlinkError::Refused(
+                _
+            ))))
         ),
         "{held:?}"
     );
@@ -235,7 +238,10 @@ async fn a_run_whose_links_cannot_follow_fails_and_removes_its_testbed() {
         panic!("{result:?}");
     };
     assert!(
-        matches!(*source, PlayError::Links(PortError::Refused(_))),
+        matches!(
+            *source,
+            PlayError::Links(PortError::Netlink(NetlinkError::Refused(_)))
+        ),
         "{source:?}"
     );
     assert_eq!(log.calls().last(), Some(&Call::StopMedium));
@@ -325,7 +331,7 @@ async fn a_recorder_slow_to_start_does_not_lengthen_the_hold() {
 
 /// A recorder's failure to stop.
 fn recorder_failure() -> Result<(), PlayError> {
-    Err(PlayError::Links(PortError::NoReply))
+    Err(PlayError::Links(PortError::Netlink(NetlinkError::NoReply)))
 }
 
 /// An event log's failure to close.

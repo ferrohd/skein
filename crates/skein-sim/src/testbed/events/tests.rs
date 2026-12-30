@@ -26,6 +26,7 @@ use crate::testbed::fakes::{
     walker,
 };
 use crate::testbed::lifecycle::Ports;
+use crate::testbed::netlink::NetlinkError;
 use crate::testbed::plan::{LinkState, Netns, Plan};
 use crate::testbed::ports::Medium as _;
 use crate::testbed::wmediumd::WmediumdConfig;
@@ -378,7 +379,7 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
     assert!(
         matches!(
             &failed,
-            PlayError::Event { event, source: PortError::Refused(_) }
+            PlayError::Event { event, source: PortError::Netlink(NetlinkError::Refused(_)) }
                 if event.action == Action::Radar { node: node_id(4) }
         ),
         "{failed:?}"
@@ -396,7 +397,7 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
         matches!(
             failed,
             PlayError::Event {
-                source: PortError::Refused(_),
+                source: PortError::Netlink(NetlinkError::Refused(_)),
                 ..
             }
         ),
@@ -408,7 +409,10 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
     let bench = Bench::new(&walking, &CallLog::default()).refusing_sets();
     let failed = failure(&walking, bench).await;
     assert!(
-        matches!(failed, PlayError::Links(PortError::Refused(_))),
+        matches!(
+            failed,
+            PlayError::Links(PortError::Netlink(NetlinkError::Refused(_)))
+        ),
         "{failed:?}"
     );
     assert_eq!(failed.kind(), "links-failed");
@@ -1156,7 +1160,7 @@ async fn a_clear_whose_detach_is_refused_ends_the_play_before_its_radios_go() {
     assert!(
         matches!(
             &failed,
-            PlayError::Event { event, source: PortError::Refused(_) }
+            PlayError::Event { event, source: PortError::Netlink(NetlinkError::Refused(_)) }
                 if matches!(event.action, Action::Power { node, .. } if node == node_id(1))
         ),
         "{failed:?}"

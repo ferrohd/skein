@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The tests' fixtures of the netlink code, which the rest of skein-sim's tests share (`fakes`
+//! re-exports them): what a test's work logs.
+
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use tracing::subscriber::NoSubscriber;
+use tracing::{Dispatch, Level};
+use tracing_subscriber::Layer as _;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::layer::SubscriberExt as _;
+
+/// Log lines, written by the subscriber of [`logged`].
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Logs {
+    /// The lines, locked, also when a panic poisoned them: a write appends in one step, which a
+    /// panic does not cut in half, and that panic is the test's failure report.
+    fn lines(&self) -> MutexGuard<'_, Vec<u8>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.lines().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What `work` logs at warning level and above, each line with the spans it is in, as
+/// `skein-sim`'s subscriber writes it: its spans are those of its level, info and above.
+pub(crate) fn logged(work: impl FnOnce()) -> String {
+    logged_from(Level::WARN, work)
+}
+
+/// What `work` logs at level `least` and above, as [`logged`] says it.
+pub(crate) fn logged_from(least: Level, work: impl FnOnce()) -> String {
+    let logs = Logs::default();
+    let lines = tracing_subscriber::fmt::layer()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .with_filter(filter_fn(move |line| {
+            let least = if line.is_span() { Level::INFO } else { least };
+            *line.level() <= least
+        }));
+    let subscriber = tracing_subscriber::registry().with(lines);
+    // tracing keeps whether a callsite is on from when it is first hit, and while a single
+    // subscriber is set anywhere, it asks the one of the thread that hits it (tracing-core's
+    // `Rebuilder::JustOne`): a callsite another test's thread, which has none, hits first would
+    // stay off here too, which libtest's threads do (`cargo test`; nextest runs each test alone).
+    // A second subscriber, set while this one is, makes it ask every subscriber set.
+    let _second = Dispatch::new(NoSubscriber::default());
+    tracing::subscriber::with_default(subscriber, work);
+    let bytes = logs.lines();
+    String::from_utf8_lossy(&bytes).into_owned()
+}

@@ -6,13 +6,17 @@
 use std::future;
 
 use rstest::rstest;
-use skein_common::identity::MacRole;
+use skein_common::identity::{MacAddress, MacRole};
+use skein_common::name::UnknownName;
+use skein_common::regulatory::{Band, Khz};
 use skein_common::testing::{node_id, secs};
 
 use super::*;
 use crate::testbed::csv::Message;
 use crate::testbed::fakes::Transcript;
-use crate::testbed::rate::{Bitrate, Throughput};
+use crate::testbed::netlink::NetlinkError;
+use crate::testbed::netlink::nl80211::{Channel, Plink, Signal, Width};
+use crate::testbed::netlink::rate::{Bitrate, Throughput};
 
 /// What a fake node reports, and how.
 #[derive(Debug, Clone)]
@@ -49,7 +53,7 @@ impl NodeStates for FakeStates {
     fn open(&self, node: NodeId) -> impl Future<Output = Result<FakeState, PortError>> + Send {
         self.opened.record(node);
         future::ready(if self.refuses == Some(node) {
-            Err(PortError::NoReply)
+            Err(PortError::Netlink(NetlinkError::NoReply))
         } else {
             Ok(FakeState {
                 node,
@@ -65,7 +69,7 @@ impl FakeState {
     async fn dump(&self, name: &'static str) -> Result<bool, ScrapeError> {
         tokio::time::sleep(self.script.takes).await;
         if self.script.failing == Some(name) {
-            return Err(ScrapeError::Port(PortError::NoReply));
+            return Err(ScrapeError::Port(PortError::Netlink(NetlinkError::NoReply)));
         }
         let now = Instant::now().saturating_duration_since(self.start);
         Ok(self
@@ -310,7 +314,7 @@ async fn a_node_whose_state_cannot_be_opened_ends_the_metrics(
 #[test]
 fn failures_are_counted_by_kind_and_cleared_each_minute() {
     let mut failures = Failures::new(FAILURES_LOGGED_EVERY);
-    let reply = || ScrapeError::Port(PortError::NoReply);
+    let reply = || ScrapeError::Port(PortError::Netlink(NetlinkError::NoReply));
     let batman = || ScrapeError::Batman(BatmanError::Interface(UnknownName::of::<Band>("eth0")));
     failures.extend([reply(), reply(), batman()]);
     for _ in 1..FAILURES_LOGGED_EVERY {
@@ -325,11 +329,4 @@ fn failures_are_counted_by_kind_and_cleared_each_minute() {
         failures.counts().is_empty() && failures.ticks() == 0,
         "{failures:?}"
     );
-}
-
-#[test]
-fn every_width_is_read_by_its_mhz_or_name_and_written_with_it() {
-    skein_common::name::assert_text_forms::<Width>(&[
-        "20-noht", "20", "40", "80", "80+80", "160", "5", "10", "1", "2", "4", "8", "16", "320",
-    ]);
 }
