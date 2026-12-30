@@ -1,4 +1,4 @@
-# ADR-075 Pure `skein-common`, daemon code in `skein-runtime` **[Amended by ADR-076, ADR-081; ADR-114: item 4, a list per crate]**
+# ADR-075 Pure `skein-common`, daemon code in `skein-runtime` **[Amended by ADR-076, ADR-081; ADR-114: item 4, a list per crate; ADR-175: item 3, what dev tools may depend on; ADR-176: item 4, layers and a list for every crate of layers 0–2]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-18

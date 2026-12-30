@@ -101,3 +101,6 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-172](0172-sim-gossip-envelope-categories.md) | Airtime: gossip's envelope in categories of its own, `gossip`, `gossip-copy` and `gossip-flood`, all control | Accepted | 2026-12-30 |
 | [ADR-173](0173-sim-comparisons-across-runs.md) | Comparisons across runs: runs paired by seed, Student's t on their log-ratios or differences, verdicts on the interval | Accepted | 2026-12-30 |
 | [ADR-174](0174-sim-hwsim-beacons-each-tbtt-once.md) | The simulator's hwsim beacons each TBTT once when mesh synchronisation sets the TSF back | Accepted | 2026-12-30 |
+| [ADR-175](0175-daemons-pure-core-thin-shell.md) | Daemons as a pure core and a thin shell | Accepted | 2026-12-30 |
+| [ADR-176](0176-crate-layers-and-per-binary-sources.md) | Crate layers checked, and each binary built from its own crates | Accepted | 2026-12-30 |
+| [ADR-181](0181-in-process-tests-of-daemon-cores.md) | In-process tests of several daemon cores on virtual time | Accepted | 2026-12-30 |

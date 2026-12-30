@@ -56,9 +56,10 @@ Available as the corresponding bootstrap tasks land (S0.04–S0.07):
 Run `nix flake check` (or at least the checks relevant to your change) before pushing.
 
 ## Test levels
-Unit (`cargo nextest`) · NixOS VM tests (3–5 nodes, `nix/tests/vm`) · simulator scenarios (`sim/scenarios`, nightly ~20
-nodes, 50 nodes locally) · later: x86 RF bench, conducted bench, field. Networked behaviour needs a VM or sim test,
-not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation-testing.md`.
+Unit (`cargo nextest`) · in-process tests of several daemon cores on virtual time, and recorded traces replayed into one
+core (ADR-181) · NixOS VM tests (3–5 nodes, `nix/tests/vm`) · simulator scenarios (`sim/scenarios`, nightly ~20 nodes,
+50 nodes locally) · later: x86 RF bench, conducted bench, field. Networked behaviour needs a VM or sim test, not only
+unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation-testing.md`.
 
 ## Conventions
 - Rust: latest stable (ADR-074), edition 2024, `tokio`, `tracing`, `serde`/`toml`, `thiserror`/`anyhow`, `prost`,
@@ -136,6 +137,16 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
 - **Dependencies** (`proj-workspace-deps`): every dependency of every crate, internal or external, is declared once in
   the root `Cargo.toml` `[workspace.dependencies]`, so the workspace has one version of each; a crate writes
   `name.workspace = true` (adding `features` if needed), never its own version (`checks.workspace-deps`).
+- **Crate layers** (ADR-176): 0 vocabulary (`skein-common`, `skein-proto`) · 1 pure libraries (`skein-sim-model`,
+  `skein-api`, the daemon cores) · 2 adapters, plumbing and harness (`skein-netlink`, `skein-runtime`) · 3 shell
+  libraries (`skein-sim-testbed`) · 4 executables. A path dependency, dev-dependencies included, points to a lower
+  layer (a crate's dev-dependency on itself with `test-util` excepted), and nothing depends on an executable; layers
+  0–2 have dependency lists in `nix/rust.nix` (`checks.crate-deps`). A crate is split off only for a reason its PR
+  names: a second consumer, isolating code that can be pure, a measured bottleneck, a technical need (a proc macro, an
+  FFI wrapper); never for tidiness alone.
+- **A crate's own `AGENTS.md`** (ADR-175): every new crate has a short one beside its `Cargo.toml`: its purpose in one
+  line, its layer, what it must not depend on, and its invariants, the absences first ("no tokio, no clock reads").
+  It adds to this file and never contradicts it.
 - **Lints** live in `[workspace.lints]` (`Cargo.toml`, incl. `clippy::pedantic`; clippy's `correctness` is an error
   even locally); the checks fail on any warning, including Cargo's own lints such as unused dependencies. Some rules
   here are lints too: `arithmetic_side_effects` and `as_conversions` (*Unit arithmetic is explicit*),
@@ -147,8 +158,20 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   never turn an error into a string inside another error; `anyhow` only in `main` and development tools. Errors that
   reach logs or metrics have `fn kind(&self) -> &'static str`, a stable low-cardinality label.
 - **Time is a parameter:** decision logic takes `now: Instant` (or an elapsed `Duration`) as an argument and never
-  reads the clock; only the loop or adapter calls `Instant::now()`. Timer behaviour is tested with
+  reads the clock; only the loop or adapter calls `Instant::now()`, tokio's (`tokio::time::Instant`), which paused
+  tests control. A daemon's core reads no clock at all (ADR-175). Timer behaviour is tested with
   `#[tokio::test(start_paused = true)]`, not real sleeps.
+- **Daemons are a pure core and a thin shell** (ADR-175): a daemon with decision logic (radiod, gossipd, linkd; later
+  pttd, videod, cotd) is a library `skein-<name>-core` and a binary `skein-<name>d`. The core is synchronous and pure:
+  no async runtime, sockets, files, threads or clock, its dependencies on a list in `nix/rust.nix`. Its
+  `handle(&mut self, input, now) -> Step` returns a `#[must_use]` outcome with its reason and the commands for the
+  shell; `next_deadline()` says when it wants to run again, `status()` is plain data and never holds a secret. Its
+  outputs depend on its inputs alone: hash maps are fine, but no iteration order of one reaches an output or a
+  command. A command that needs a proof carries it (`mesh5` joins only with the clearance the post-CAC state makes).
+  The shell owns the I/O: one task owns the core and is its only writer, reader tasks send it inputs over bounded
+  channels (no channel cycles), it runs the commands through its ports, serves `/status` from a `watch` snapshot and
+  pings the watchdog from the same loop. radiod's core is a level-triggered reconciler: it plans from the whole
+  desired and observed state, never from the event that woke it.
 - **Decisions return outcomes with reasons:** control logic returns an enum per outcome carrying why (no `bool`, no
   `Option<()>`); status reason strings and metric labels come from it.
 - **State machines:** an enum whose variants carry their state's data, a payload-free `Kind` with one
@@ -169,10 +192,12 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   describes the variant, not its data. Error `kind()` labels stay an exhaustive `match`.
 - **External systems behind ports:** netlink, wpa_supplicant, nftables, systemd and GStreamer sit behind narrow traits,
   one per consumer, with `impl Future<Output = …> + Send` methods, used through generics, not `dyn`
-  (`async-fn-in-trait`, `trait-dyn-vs-generic`). Tests use hand-written fakes that record their calls and replay
-  recorded transcripts (with a comment on where they were recorded); a method a fake must never see is
-  `unimplemented!("not reachable from …")`. This deviates from `test-mockall-mocking`: the fakes double as transcript
-  replayers. Fakes shared between crates sit behind a `test-util` feature (`test-utils-feature-gated`).
+  (`async-fn-in-trait`, `trait-dyn-vs-generic`). The traits live in the shell crate that consumes them; an adapter
+  crate (`skein-netlink`) exports concrete clients and conversions into domain types, not traits (ADR-175). Tests use
+  hand-written fakes that record their calls and replay recorded transcripts (with a comment on where they were
+  recorded); a method a fake must never see is `unimplemented!("not reachable from …")`. This deviates from
+  `test-mockall-mocking`: the fakes double as transcript replayers. Fakes shared between crates sit behind a
+  `test-util` feature (`test-utils-feature-gated`).
 - **Tests:** names are sentences (`a_radar_hit_blocks_the_pair`, `test-descriptive-names`); decision-vector tests are
   `#[rstest]` with one named `#[case::<what_it_is>(…)]` per case (the function's name is the sentence), each a test of
   its own, and `#[values]` for products; a loop only where the cases share state or are generated (`VARIANTS`,
@@ -181,7 +206,10 @@ not only unit tests. Test IDs (T1…T34) are defined in `docs/plan/08-simulation
   (`node_id`, `secs`, `static_node`, `Scenario::from_text`, …) live in that crate's `testing` module (feature
   `test-util`), `#[track_caller]` and `const` where they can be; tests use them and never write their own copy. Long
   rendered output (a report, a configuration file, a printout) is an `insta` snapshot, reviewed with `cargo insta
-  review` and committed in `snapshots/`; short expectations stay inline.
+  review` and committed in `snapshots/`; short expectations stay inline. Test-only files have the names the binaries'
+  Nix source leaves out (`testOnlyDirs`/`testOnlyFiles` in `nix/rust.nix`: `tests.rs`, `testing.rs`, `fixtures.rs`,
+  `examples.rs`, `tests/`, `snapshots/`, `proptest-regressions/`), so a change to them rebuilds no binary and no VM
+  test; new unit tests go in a `tests.rs` file, not an inline `mod tests` block (ADR-176).
 - **Comments** explain why, not what. A number in a comment cites its source (§, ADR, measurement and date); counts
   that go stale ("all 4 crates") stay out.
 
