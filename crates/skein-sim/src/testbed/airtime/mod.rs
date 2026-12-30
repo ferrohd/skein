@@ -51,8 +51,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use self::account::{Mismatch, Seconds};
+use self::debugfs::InstalledKeys;
 use self::frame::{Category, DataFrame, Kind, NoDataHeader, ShortFrame};
-use self::keys::{InstalledKeys, KeyRing, Unopened};
+use self::keys::{KeyRing, Unopened};
 use self::phy::{BasicRates, UnknownBasicRate};
 use self::record::{MAX_RECORD, RecordError, Transmission};
 use self::rows::{Rows, write_seconds};
@@ -63,6 +64,7 @@ use crate::output::RunDir;
 
 pub(crate) mod account;
 pub(crate) mod ccmp;
+pub(crate) mod debugfs;
 pub(crate) mod frame;
 pub(crate) mod keys;
 pub(crate) mod payload;

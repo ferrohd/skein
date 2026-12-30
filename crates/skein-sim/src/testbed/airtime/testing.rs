@@ -16,7 +16,8 @@ use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 
 use super::ccmp::{KeyId, TemporalKey};
-use super::keys::{InstalledKey, InstalledKeys, KeysError};
+use super::debugfs::{InstalledKeys, KeysError};
+use super::keys::InstalledKey;
 use super::recorded;
 use crate::testbed::lock;
 use crate::testbed::plan::Radio;
