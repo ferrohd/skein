@@ -17,7 +17,7 @@ use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 
 use super::ccmp::{KeyId, TemporalKey};
-use super::core::{AirtimeCore, Recorded, Undecrypted};
+use super::counter::{AirtimeCore, Recorded, Undecrypted};
 use super::debugfs::{InstalledKeys, KeysError};
 use super::frame::DataFrame;
 use super::keys::{Decided, Holder, InstalledKey, KeyRing, Opening};

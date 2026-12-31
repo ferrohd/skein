@@ -54,7 +54,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use self::core::{AirtimeCore, Recorded, Stopped, Tick};
+use self::counter::{AirtimeCore, Recorded, Stopped, Tick};
 use self::debugfs::InstalledKeys;
 use self::phy::{BasicRates, UnknownBasicRate};
 use self::record::MAX_RECORD;
@@ -68,7 +68,7 @@ use crate::output::RunDir;
 
 pub(crate) mod account;
 pub(crate) mod ccmp;
-pub(crate) mod core;
+pub(crate) mod counter;
 pub(crate) mod debugfs;
 pub(crate) mod frame;
 pub(crate) mod keys;
@@ -79,7 +79,7 @@ pub(crate) mod record;
 mod recorded;
 mod rows;
 
-pub(crate) use self::core::BasicRatesOf;
+pub(crate) use self::counter::BasicRatesOf;
 pub(crate) use rows::{read_airtime, read_channel};
 #[cfg(test)]
 pub(in crate::testbed) mod testing;
