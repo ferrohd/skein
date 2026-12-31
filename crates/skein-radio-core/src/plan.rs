@@ -10,7 +10,9 @@
 //! (step 2), the interface's creation where it does not exist (ADR-196), the TX power (step 4),
 //! start (step 5). The TX power is set on the interface before every start, so a band never joins
 //! at the driver's default power, which can exceed its EIRP limit, and it is read back only after
-//! the join, as mac80211 reports no level before it (ADR-193, A12). One function, `in_order`, sets
+//! the join, as mac80211 reports no level before it (ADR-193, A12). No interface is created under
+//! a `wpa_supplicant@` unit that may run, which would bring it up and join first: the unit is
+//! stopped before, unless it is read `inactive` (ADR-196 item 4). One function, `in_order`, sets
 //! that order. A failed TX power leaves its band unstarted: the shell runs none of a band's actions
 //! after one that fails.
 //!
@@ -307,9 +309,10 @@ impl fmt::Display for Plan {
 /// decision reads before DFS (S3.06). Each band is planned alone (B16).
 ///
 /// # Examples
-/// A provisioned `ground` node that radiod has applied nothing to creates each band's interface,
-/// sets its TX power and starts it (ADR-193, ADR-196): the formula's with the default 5 dBi
-/// antennas (05 §2.3), 20 − 5 = 15 dBm on `mesh24` and 27 − 5 = 22 dBm on `mesh5`.
+/// A provisioned `ground` node that radiod has applied nothing to, and of which nothing is read,
+/// stops each band's unit, which may run (ADR-196 item 4), creates its interface, sets its TX
+/// power and starts it (ADR-193, ADR-196): the formula's with the default 5 dBi antennas
+/// (05 §2.3), 20 − 5 = 15 dBm on `mesh24` and 27 − 5 = 22 dBm on `mesh5`.
 ///
 /// ```
 /// use skein_radio_core::testing::{self, GROUND};
@@ -318,10 +321,12 @@ impl fmt::Display for Plan {
 /// let plan = plan(&testing::desired(GROUND), &Observed::at_start(), testing::start());
 /// assert_eq!(
 ///     plan.to_string(),
-///     "mesh24: create-interface: not-present\n\
+///     "mesh24: stop: unit-may-run (unread)\n\
+///      mesh24: create-interface: after-stop\n\
 ///      mesh24: set-tx-power 15 dBm: before-start\n\
 ///      mesh24: start: not-started\n\
-///      mesh5: create-interface: not-present\n\
+///      mesh5: stop: unit-may-run (unread)\n\
+///      mesh5: create-interface: after-stop\n\
 ///      mesh5: set-tx-power 22 dBm: before-start\n\
 ///      mesh5: start: not-started\n",
 /// );
@@ -344,8 +349,9 @@ fn band_steps<R: BandRules>(
     }
 }
 
-/// A band its verdict keeps down: stopped if radiod started it, or if it has an interface radiod
-/// did not record (05 §5.4: "not started or torn down").
+/// A band its verdict keeps down: stopped if radiod started it or created its interface
+/// (`InterfaceCreated`), or if it has an interface radiod did not record (05 §5.4: "not started or
+/// torn down").
 fn down_steps<P>(reason: &DownReason, observed: &ObservedBand<P>) -> BandSteps<P> {
     let stop = || {
         BandSteps::Act(NonEmpty::new(BandAction::Stop {
@@ -366,15 +372,15 @@ fn run_steps<R: BandRules>(
 ) -> BandSteps<config::Plan<R>> {
     /// What the band needs of its lifecycle, from radiod's record and the readings.
     enum Lifecycle {
-        /// Stop it, which removes its interface, and start it again with the desired plan on a
-        /// new one.
+        /// Stop it, which ends its unit and removes its interface, and start it again with the
+        /// desired plan on a new one.
         Restart {
             /// Why it stops.
             stop: StopReason,
             /// Why it starts again.
             start: StartReason,
         },
-        /// Start it, on a new interface if it has none.
+        /// Start it, on a new interface if it has none, whose unit the shell read `inactive`.
         Start {
             /// Why its interface is created, if it has none.
             create: Option<CreateInterfaceReason>,
@@ -390,17 +396,32 @@ fn run_steps<R: BandRules>(
 
     let readings = *observed.readings();
     let interface_gone = readings.link == Reading::Known(MeshLink::NoInterface);
+    // ADR-196 item 4: no interface is created under a unit that may run a supplicant, whatever
+    // the record says. Its unit survives a driver reload and radiod's restarts, and would bring
+    // the new interface up and join at the driver's default power before its TX power is set.
+    let on_new_interface = |create, start| match readings.unit_may_run() {
+        Some(unit) => Lifecycle::Restart {
+            stop: StopReason::UnitMayRun(unit),
+            start,
+        },
+        None => Lifecycle::Start {
+            create: Some(create),
+            start,
+        },
+    };
     let lifecycle = match observed.applied() {
         Applied::Stopped if readings.has_interface() => Lifecycle::Restart {
             stop: StopReason::Unrecorded,
             start: StartReason::Unrecorded,
         },
-        Applied::Stopped => Lifecycle::Start {
-            create: Some(CreateInterfaceReason::NotPresent),
-            start: StartReason::NotStarted,
-        },
+        Applied::Stopped => {
+            on_new_interface(CreateInterfaceReason::NotPresent, StartReason::NotStarted)
+        }
+        Applied::InterfaceCreated if interface_gone => {
+            on_new_interface(CreateInterfaceReason::Gone, StartReason::NotStarted)
+        }
         Applied::InterfaceCreated => Lifecycle::Start {
-            create: interface_gone.then_some(CreateInterfaceReason::Gone),
+            create: None,
             start: StartReason::NotStarted,
         },
         Applied::Started {
@@ -411,10 +432,9 @@ fn run_steps<R: BandRules>(
                 stop: StopReason::Changed(changes.clone()),
                 start: StartReason::Changed(changes),
             },
-            None if interface_gone => Lifecycle::Start {
-                create: Some(CreateInterfaceReason::Gone),
-                start: StartReason::InterfaceGone,
-            },
+            None if interface_gone => {
+                on_new_interface(CreateInterfaceReason::Gone, StartReason::InterfaceGone)
+            }
             None => Lifecycle::Runs {
                 recorded: *tx_power,
             },
@@ -455,8 +475,10 @@ fn run_steps<R: BandRules>(
 /// A band's actions in their order, set here and nowhere else: 05 §5.2's, the stop first, then
 /// the regdomain (step 2), the interface's creation (ADR-196), the TX power (step 4) and the
 /// start (step 5), so the band joins at the formula's level, set on an interface that exists
-/// (ADR-193). A band has one action of each kind at most, so a run's report names the one that
-/// failed by its kind ([`BandResult::Failed`]).
+/// (ADR-193). One start runs with no TX power before it: where the formula's only term is the
+/// card's maximum and it is unread (05 §6.2, L5), the driver's channel maximum is the formula's
+/// result; no shipped profile reaches it. A band has one action of each kind at most, so a run's
+/// report names the one that failed by its kind ([`BandResult::Failed`]).
 fn in_order<P>(
     stop: Option<StopReason>,
     set_regdomain: Option<(Regdomain, RegdomainReason)>,

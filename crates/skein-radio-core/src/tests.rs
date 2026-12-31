@@ -75,7 +75,12 @@ fn every_actions_kind_has_a_text_form() {
 
 #[test]
 fn every_reasons_kind_has_a_text_form() {
-    assert_text_forms::<StopReasonKind>(&["verdict-down", "plan-changed", "unrecorded"]);
+    assert_text_forms::<StopReasonKind>(&[
+        "verdict-down",
+        "plan-changed",
+        "unrecorded",
+        "unit-may-run",
+    ]);
     assert_text_forms::<CreateInterfaceReasonKind>(&["not-present", "gone", "after-stop"]);
     assert_text_forms::<StartReasonKind>(&[
         "not-started",
@@ -91,6 +96,12 @@ fn every_reasons_kind_has_a_text_form() {
     ]);
     assert_text_forms::<RegdomainReasonKind>(&["read-back-differs"]);
     assert_text_forms::<SettledKind>(&["runs", "down"]);
+}
+
+#[test]
+fn every_unit_reading_has_a_text_form() {
+    assert_text_forms::<UnitState>(&["inactive", "failed", "running"]);
+    assert_text_forms::<MayRun>(&["running", "failed", "unread"]);
 }
 
 #[test]

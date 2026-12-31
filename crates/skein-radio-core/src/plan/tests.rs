@@ -12,6 +12,7 @@ use skein_common::regulatory::{Band, Mounting};
 use skein_common::tx_power::TxLevel;
 
 use super::*;
+use crate::observed::UnitState;
 use crate::testing::{self, GROUND, OTHER_PASSPHRASE, PASSPHRASE, UAS, UNSET};
 
 /// The plan of `desired` over what the core knows.
@@ -47,9 +48,11 @@ fn applied_and_read(node_toml: &str, mesh24: Readings, mesh5: Readings) -> Obser
 /// A band whose steps are none: it runs as desired.
 const RUNS: &[&str] = &["nothing to do: runs"];
 
-/// The steps of the test node's `mesh5` when radiod has applied nothing to it.
+/// The steps of the test node's `mesh5` when radiod has applied nothing to it and nothing is read:
+/// its unit unread, it may run (ADR-196 item 4).
 const FRESH_MESH5: &[&str] = &[
-    "create-interface: not-present",
+    "stop: unit-may-run (unread)",
+    "create-interface: after-stop",
     "set-tx-power 22 dBm: before-start",
     "start: not-started",
 ];
@@ -234,13 +237,14 @@ fn a_band_kept_down_by_its_verdict_leaves_the_other_untouched(
 }
 
 /// Readings of a band that runs as `GROUND` applied it: joined, at `level` of a 23 dBm card, in
-/// Italy.
+/// Italy, its unit running.
 fn running_at(level: u8) -> Readings {
     Readings {
         link: Reading::Known(MeshLink::Joined),
         tx_power: Reading::Known(TxLevel::from_dbm(level)),
         card_max: Reading::Known(TxLevel::from_dbm(23)),
         regdomain: Reading::Known(testing::regdomain("IT")),
+        unit: Reading::Known(UnitState::Running),
     }
 }
 
@@ -298,7 +302,7 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
 
 #[rstest]
 #[case::the_interface_is_gone(
-    Readings { link: Reading::Known(MeshLink::NoInterface), ..Readings::UNKNOWN },
+    link_and_unit(NO_INTERFACE, INACTIVE),
     &["create-interface: gone", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
 )]
 #[case::the_mesh_is_not_joined_yet(
@@ -386,68 +390,245 @@ fn a_band_radiod_has_no_record_of_starts_again_from_a_clean_slate(#[case] link: 
     );
 }
 
-/// What radiod applied before each case's plan, for the test that every start has its TX power.
+/// What radiod applied before a case's plan, from its start with `GROUND`.
 #[derive(Debug, Clone, Copy)]
 enum Before {
-    /// Nothing, at its start.
+    /// Nothing.
     Nothing,
-    /// Nothing, while the band has an interface it has no record of.
-    AnUnrecordedInterface,
-    /// `GROUND`, with another passphrase desired.
-    AnotherPassphrase,
-    /// `GROUND`, after its interfaces went (a driver reload).
-    InterfacesGone,
+    /// It created each band's interface, and their TX power failed.
+    InterfaceCreated,
+    /// It started each band with `GROUND`'s plan.
+    Started,
+    /// It started each band with the plan of another passphrase.
+    StartedWithAnotherPassphrase,
 }
 
-/// ADR-193 item 2 and ADR-196: whenever a band starts (at radiod's start, after an interface it
-/// has no record of, a changed plan or a driver reload), its interface is created and its TX
-/// power set on it right before the start.
-#[rstest]
-#[case::a_fresh_node(Before::Nothing, "not-present", "not-started")]
-#[case::an_unrecorded_interface(Before::AnUnrecordedInterface, "after-stop", "unrecorded")]
-#[case::a_changed_plan(Before::AnotherPassphrase, "after-stop", "plan-changed (passphrase)")]
-#[case::a_driver_reload(Before::InterfacesGone, "gone", "interface-gone")]
-fn every_start_comes_right_after_its_bands_interface_and_tx_power(
-    #[case] before: Before,
-    #[case] created: &str,
-    #[case] why: &str,
-) {
-    let gone = Readings {
-        link: Reading::Known(MeshLink::NoInterface),
-        ..Readings::UNKNOWN
-    };
-    let unrecorded = Readings {
-        link: Reading::Known(MeshLink::Joined),
-        ..Readings::UNKNOWN
-    };
-    let (desired, observed) = match before {
-        Before::Nothing => (testing::desired(GROUND), Observed::at_start()),
-        Before::AnUnrecordedInterface => {
-            let mut observed = Observed::at_start();
-            observed.read(PerBand::new(unrecorded, unrecorded));
-            (testing::desired(GROUND), observed)
+impl Before {
+    const ALL: [Self; 4] = [
+        Self::Nothing,
+        Self::InterfaceCreated,
+        Self::Started,
+        Self::StartedWithAnotherPassphrase,
+    ];
+
+    /// What the core knows after it, with nothing read.
+    fn observed(self) -> Observed {
+        match self {
+            Self::Nothing => Observed::at_start(),
+            Self::InterfaceCreated => interfaces_created(GROUND),
+            Self::Started => applied(GROUND),
+            Self::StartedWithAnotherPassphrase => testing::applied(&Desired::from(
+                &testing::assessment(GROUND, OTHER_PASSPHRASE),
+            )),
         }
-        Before::AnotherPassphrase => (
-            Desired::from(&testing::assessment(GROUND, OTHER_PASSPHRASE)),
-            applied(GROUND),
-        ),
-        Before::InterfacesGone => (
-            testing::desired(GROUND),
-            applied_and_read(GROUND, gone, gone),
-        ),
-    };
-    let plan = plan_of(&desired, &observed);
-    for (steps, level) in [(lines(plan.mesh24()), 15), (lines(plan.mesh5()), 22)] {
-        assert_eq!(
-            steps[steps.len().saturating_sub(3)..],
-            [
-                format!("create-interface: {created}"),
-                format!("set-tx-power {level} dBm: before-start"),
-                format!("start: {why}")
-            ],
-            "{plan}"
-        );
     }
+}
+
+/// Readings of a band's link and unit, nothing else read.
+const fn link_and_unit(link: Reading<MeshLink>, unit: Reading<UnitState>) -> Readings {
+    Readings {
+        link,
+        unit,
+        ..Readings::UNKNOWN
+    }
+}
+
+const NO_INTERFACE: Reading<MeshLink> = Reading::Known(MeshLink::NoInterface);
+const INACTIVE: Reading<UnitState> = Reading::Known(UnitState::Inactive);
+const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
+
+/// ADR-193 item 2 and ADR-196: whenever a band starts, its interface is created where it has
+/// none and its TX power set on it right before the start; and no interface is created under a
+/// unit that may run a supplicant, which is stopped first (item 4), whatever the record says.
+#[rstest]
+#[case::a_fresh_node(
+    Before::Nothing,
+    link_and_unit(NO_INTERFACE, INACTIVE),
+    &["create-interface: not-present", "set-tx-power 15 dBm: before-start", "start: not-started"]
+)]
+#[case::a_fresh_node_its_unit_unread(
+    Before::Nothing,
+    Readings::UNKNOWN,
+    &[
+        "stop: unit-may-run (unread)",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: not-started",
+    ]
+)]
+#[case::radiod_restarted_across_a_driver_reload(
+    Before::Nothing,
+    link_and_unit(NO_INTERFACE, RUNNING),
+    &[
+        "stop: unit-may-run (running)",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: not-started",
+    ]
+)]
+#[case::an_unrecorded_interface(
+    Before::Nothing,
+    link_and_unit(Reading::Known(MeshLink::Joined), RUNNING),
+    &[
+        "stop: unrecorded",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: unrecorded",
+    ]
+)]
+#[case::a_changed_plan(
+    Before::StartedWithAnotherPassphrase,
+    link_and_unit(Reading::Known(MeshLink::Joined), RUNNING),
+    &[
+        "stop: plan-changed (passphrase)",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: plan-changed (passphrase)",
+    ]
+)]
+#[case::a_driver_reload_its_unit_running(
+    Before::Started,
+    link_and_unit(NO_INTERFACE, RUNNING),
+    &[
+        "stop: unit-may-run (running)",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: interface-gone",
+    ]
+)]
+#[case::a_driver_reload_its_unit_failed(
+    Before::Started,
+    link_and_unit(NO_INTERFACE, Reading::Known(UnitState::Failed)),
+    &[
+        "stop: unit-may-run (failed)",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: interface-gone",
+    ]
+)]
+#[case::a_driver_reload_its_unit_inactive(
+    Before::Started,
+    link_and_unit(NO_INTERFACE, INACTIVE),
+    &["create-interface: gone", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
+)]
+#[case::a_timed_out_start_that_came_up_after_a_driver_reload(
+    Before::InterfaceCreated,
+    link_and_unit(NO_INTERFACE, RUNNING),
+    &[
+        "stop: unit-may-run (running)",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: not-started",
+    ]
+)]
+#[case::the_interface_radiod_created(
+    Before::InterfaceCreated,
+    link_and_unit(Reading::Known(MeshLink::NotJoined), RUNNING),
+    &["set-tx-power 15 dBm: before-start", "start: not-started"]
+)]
+fn every_start_comes_right_after_its_interface_and_tx_power_and_no_unit_may_run_on_a_new_interface(
+    #[case] before: Before,
+    #[case] mesh24: Readings,
+    #[case] expected: &[&str],
+) {
+    let mut observed = before.observed();
+    observed.read(PerBand::new(mesh24, Readings::UNKNOWN));
+    let plan = plan_of(&testing::desired(GROUND), &observed);
+    assert_eq!(lines(plan.mesh24()), to_strings(expected));
+}
+
+/// What must hold of a band's actions in every state the core can be in (ADR-193, ADR-196):
+/// every start right after the TX power for it, where the formula gives one; no TX power for a
+/// start that does not follow; every interface's creation right before its TX power; and no
+/// creation unless the unit is read `inactive` or a stop comes before it. Generated over every
+/// record, link, unit state, card maximum and verdict of `mesh5`.
+#[test]
+fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under_a_unit_that_may_run()
+ {
+    let links = [
+        Reading::Unknown,
+        NO_INTERFACE,
+        Reading::Known(MeshLink::NotJoined),
+        Reading::Known(MeshLink::Joined),
+    ];
+    let units = [Reading::Unknown]
+        .into_iter()
+        .chain(UnitState::VARIANTS.iter().copied().map(Reading::Known));
+    let card_maxima = [Reading::Unknown, Reading::Known(TxLevel::from_dbm(23))];
+    // Run: `GROUND`; down: its mounting unset (05 §5.4).
+    let verdicts = [GROUND, UNSET];
+    let mut cases = 0_u32;
+    for before in Before::ALL {
+        for link in links {
+            for unit in units.clone() {
+                for card_max in card_maxima {
+                    for node_toml in verdicts {
+                        let readings = Readings {
+                            link,
+                            card_max,
+                            unit,
+                            ..Readings::UNKNOWN
+                        };
+                        let mut observed = before.observed();
+                        observed.read(PerBand::new(Readings::UNKNOWN, readings));
+                        let desired = testing::desired(node_toml);
+                        let plan = plan_of(&desired, &observed);
+                        let case = format!("{before:?}, {readings:?}, {node_toml:?}:\n{plan}");
+                        let gives_level = match desired.mesh5() {
+                            BandVerdict::Run(run) => {
+                                desired_tx_power(run.tx_ceiling(), readings).is_some()
+                            }
+                            BandVerdict::Down(_) => false,
+                        };
+                        let actions = plan.mesh5().actions();
+                        for (i, action) in actions.iter().enumerate() {
+                            let previous = i.checked_sub(1).and_then(|i| actions.get(i));
+                            let next = actions.get(i.saturating_add(1));
+                            match action {
+                                BandAction::Start { .. } if gives_level => assert!(
+                                    matches!(
+                                        previous,
+                                        Some(BandAction::SetTxPower {
+                                            reason: TxPowerReason::BeforeStart,
+                                            ..
+                                        })
+                                    ),
+                                    "a start right after its TX power: {case}"
+                                ),
+                                BandAction::SetTxPower {
+                                    reason: TxPowerReason::BeforeStart,
+                                    ..
+                                } => assert!(
+                                    matches!(next, Some(BandAction::Start { .. })),
+                                    "a TX power before a start: {case}"
+                                ),
+                                BandAction::CreateInterface { .. } => {
+                                    assert!(
+                                        matches!(next, Some(BandAction::SetTxPower { .. })),
+                                        "a TX power right after the interface: {case}"
+                                    );
+                                    assert!(
+                                        unit == INACTIVE
+                                            || actions[..i]
+                                                .iter()
+                                                .any(|a| matches!(a, BandAction::Stop { .. })),
+                                        "no interface under a unit that may run: {case}"
+                                    );
+                                }
+                                BandAction::Start { .. }
+                                | BandAction::SetTxPower { .. }
+                                | BandAction::Stop { .. }
+                                | BandAction::SetRegdomain { .. } => {}
+                            }
+                        }
+                        cases = cases.saturating_add(1);
+                    }
+                }
+            }
+        }
+    }
+    // Every combination: 4 records × 4 links × 4 unit states × 2 card maxima × 2 verdicts.
+    assert_eq!(cases, 256);
 }
 
 /// What radiod applied once each band's interface was created and its TX power failed, at its
@@ -481,7 +662,7 @@ fn interfaces_created(node_toml: &str) -> Observed {
 #[case::the_interface_gone(
     GROUND,
     Band::Mesh24,
-    Readings { link: Reading::Known(MeshLink::NoInterface), ..Readings::UNKNOWN },
+    link_and_unit(NO_INTERFACE, INACTIVE),
     &["create-interface: gone", "set-tx-power 15 dBm: before-start", "start: not-started"]
 )]
 #[case::the_band_down(
@@ -532,6 +713,7 @@ fn a_fresh_node_in_the_wrong_regdomain_sets_it_before_it_starts_its_bands() {
         card_max: Reading::Known(TxLevel::from_dbm(20)),
         regdomain: Reading::Known(testing::regdomain("US")),
         tx_power: Reading::Unknown,
+        unit: Reading::Known(UnitState::Inactive),
     };
     observed.read(PerBand::new(readings, readings));
     // mesh5's 22 dBm is above the card's 20 dBm.
