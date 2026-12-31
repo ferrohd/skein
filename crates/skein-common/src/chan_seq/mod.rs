@@ -15,7 +15,7 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use crate::identity::MeshId;
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
-use crate::regulatory::{AllowedPairs, Pair40};
+use crate::regulatory::{AllowedPairs, ChannelSelection, Pair40};
 
 mod v1;
 
@@ -31,6 +31,17 @@ pub enum ChanSeqAlgorithm {
 
 impl TextForm for ChanSeqAlgorithm {
     const WHAT: &'static str = "pair-sequence algorithm";
+}
+
+impl ChanSeqAlgorithm {
+    /// The algorithm that orders the pairs as a profile's `channelSelection` says (05 §3.4):
+    /// `hash(meshId)` is `chan-seq-v1` (ADR-060, ADR-078).
+    #[must_use]
+    pub const fn of(selection: ChannelSelection) -> Self {
+        match selection {
+            ChannelSelection::MeshIdHash => Self::V1,
+        }
+    }
 }
 
 /// The allowed pairs of a mesh in the order the mesh uses them: a reordering of the

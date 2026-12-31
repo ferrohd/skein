@@ -10,16 +10,17 @@ use std::sync::Arc;
 
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
-use super::checks::{Checked, Provisioned};
+use super::checks::Provisioned;
+use super::mounting::Ground;
 use super::values::{Passphrase, PassphraseError};
 use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
 use crate::identity::{MacAddress, MacRole, MeshId, NodeId};
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{
-    Band, Khz, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mounting, Regdomain,
+    Band, BandLimits, Khz, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mounting, Regdomain,
 };
-use crate::tx_power::{Antenna, AntennaFault, BelowMinimum, TxCeiling};
+use crate::tx_power::{self, Antenna, AntennaFault, BelowMinimum, TxCeiling};
 use crate::units::{Db, Dbi, Dbm};
 
 /// The runtime checks of 05 §4 that the configuration applies (A11 and A12 follow in S3.05). The
@@ -171,30 +172,6 @@ impl<P> BandVerdict<P> {
     }
 }
 
-/// Proof that a node's mounting is `ground`, the only one on which `mesh5` may run (05 §3.2, A4).
-/// Only the validator makes one, from the node's configured mounting, and [`Mesh5Plan`] holds it.
-///
-/// Its constructor is private, so no code outside the crate makes one:
-///
-/// ```compile_fail,E0624
-/// use skein_common::config::Ground;
-/// let ground = Ground::new();
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Ground(());
-
-impl Ground {
-    pub(super) const fn new() -> Self {
-        Self(())
-    }
-
-    /// The mounting it proves.
-    #[must_use]
-    pub const fn mounting(self) -> Mounting {
-        Mounting::Ground
-    }
-}
-
 // The links go to the aliases' pages: rustdoc (1.100) resolves `Mesh5Plan::band_plan` to the
 // first `band_plan` of `Plan`, which is `mesh24`'s.
 /// What every running band's plan has, for code that treats both bands alike: built by
@@ -315,6 +292,63 @@ impl PlanMesh for MeshId {
     }
 }
 
+/// A band's profile data, the rules its [`Plan`] follows: [`Mesh24Band`] or [`Mesh5Band`], and
+/// implemented by these two only. It ties the data to its band, to the band's limits and to what
+/// the band's mounting check proves, so a plan of one band holds no other band's limits, TX
+/// ceiling or proof.
+///
+/// It is sealed: no other type is a band's rules, so none pairs `mesh5`'s data with a mounting
+/// check that proves nothing, as `mesh24`'s:
+///
+/// ```compile_fail,E0277
+/// use skein_common::config::BandRules;
+/// use skein_common::regulatory::{Band, BandLimits, Mesh5Band};
+///
+/// #[derive(Debug, Clone, PartialEq)]
+/// struct Mesh5Anywhere(Mesh5Band);
+///
+/// impl BandRules for Mesh5Anywhere {
+///     const BAND: Band = Band::Mesh5;
+///     type Mounting = ();
+///
+///     fn limits(&self) -> BandLimits {
+///         self.0.limits()
+///     }
+/// }
+/// ```
+pub trait BandRules: sealed::Sealed + Clone + PartialEq + fmt::Debug {
+    /// The band.
+    const BAND: Band;
+
+    /// What the band's mounting check proves, which its plan holds: nothing for `mesh24`, the
+    /// [`Ground`] proof for `mesh5`.
+    type Mounting: Copy + fmt::Debug;
+
+    /// The band's power limits and DFS.
+    fn limits(&self) -> BandLimits;
+}
+
+impl sealed::Sealed for Mesh24Band {}
+impl sealed::Sealed for Mesh5Band {}
+
+impl BandRules for Mesh24Band {
+    const BAND: Band = Band::Mesh24;
+    type Mounting = ();
+
+    fn limits(&self) -> BandLimits {
+        Mesh24Band::limits(self)
+    }
+}
+
+impl BandRules for Mesh5Band {
+    const BAND: Band = Band::Mesh5;
+    type Mounting = Ground;
+
+    fn limits(&self) -> BandLimits {
+        Mesh5Band::limits(self)
+    }
+}
+
 /// How the provisioning makes a plan's mesh from the mesh ID and what the evaluation has of the
 /// passphrase (ADR-076, ADR-079). Private to `config`, so no code outside it makes
 /// [`MeshCredentials`].
@@ -416,9 +450,10 @@ impl BandSettings {
 }
 
 /// Everything `skein-radiod` needs to run a band: [`Mesh24Plan`] or [`Mesh5Plan`]. Only the
-/// validator builds one, from what the band passed. `R` is the profile's rules for the band, `W`
-/// what the band's mounting check gives (`()` for `mesh24`, the [`Ground`] proof for `mesh5`), `M`
-/// what it has of the mesh ([`PlanMesh`]).
+/// validator builds one, from what the band passed. `R` is the profile's rules for the band
+/// ([`BandRules`]), which give its band, its limits and the proof its mounting check gives, `M`
+/// what it has of the mesh ([`PlanMesh`]). Its TX ceiling is computed from its own rules' limits,
+/// so it is never another band's.
 ///
 /// Its fields are private, so code outside the crate cannot assemble a plan, not even from the
 /// parts of another one:
@@ -439,36 +474,42 @@ impl BandSettings {
 /// }
 /// ```
 #[derive(Debug, Clone)]
-pub struct Plan<R, W, M: PlanMesh = MeshCredentials> {
-    pub(super) node_id: NodeId,
-    pub(super) mesh: M,
-    pub(super) link: LinkProfile,
-    pub(super) rules: R,
-    pub(super) mounting: W,
-    pub(super) settings: BandSettings,
-    pub(super) tx_ceiling: TxCeiling,
+pub struct Plan<R: BandRules, M: PlanMesh = MeshCredentials> {
+    node_id: NodeId,
+    mesh: M,
+    link: LinkProfile,
+    rules: R,
+    mounting: R::Mounting,
+    settings: BandSettings,
+    tx_ceiling: TxCeiling,
 }
 
 /// Everything `skein-radiod` needs to run `mesh24`. Only the validator builds it. `M` is what it has
 /// of the mesh ([`PlanMesh`]).
-pub type Mesh24Plan<M = MeshCredentials> = Plan<Mesh24Band, (), M>;
+pub type Mesh24Plan<M = MeshCredentials> = Plan<Mesh24Band, M>;
 
 /// Everything `skein-radiod` needs to run `mesh5`. Only the validator builds it, and only for a
 /// node whose mounting is `ground` (05 §3.2): it holds the [`Ground`] that proves it. `M` is what
 /// it has of the mesh ([`PlanMesh`]).
-pub type Mesh5Plan<M = MeshCredentials> = Plan<Mesh5Band, Ground, M>;
+pub type Mesh5Plan<M = MeshCredentials> = Plan<Mesh5Band, M>;
 
-impl<R, W, M: PlanMesh> Plan<R, W, M> {
-    /// The plan of a band that passed its checks, with what the profile sets for the link and its
-    /// rules for the band.
-    pub(super) fn new(checked: Checked<W, M>, link: LinkProfile, rules: R) -> Self {
-        let Checked {
-            provisioned: Provisioned { node_id, mesh },
-            settings,
-            tx_ceiling,
-            mounting,
-        } = checked;
-        Self {
+impl<R: BandRules, M: PlanMesh> Plan<R, M> {
+    /// The plan of a band that passed every check before A16, with what the profile sets for the
+    /// link, its rules for the band and the proof of the band's mounting check: A16 last, the TX
+    /// power formula over the rules' own limits (05 §2.3).
+    ///
+    /// # Errors
+    /// A16's [`BelowMinimum`] when the formula gives less than 0 dBm.
+    pub(super) fn new(
+        provisioned: Provisioned<M>,
+        link: LinkProfile,
+        rules: R,
+        mounting: R::Mounting,
+        settings: BandSettings,
+    ) -> Result<Self, BelowMinimum> {
+        let tx_ceiling = tx_power::ceiling(rules.limits(), settings.antenna, settings.tx_request)?;
+        let Provisioned { node_id, mesh } = provisioned;
+        Ok(Self {
             node_id,
             mesh,
             link,
@@ -476,7 +517,7 @@ impl<R, W, M: PlanMesh> Plan<R, W, M> {
             mounting,
             settings,
             tx_ceiling,
-        }
+        })
     }
 
     /// The node's ID; its MACs are `node_id().mac(role)` (04 §9).
@@ -509,17 +550,17 @@ impl<R, W, M: PlanMesh> Plan<R, W, M> {
         self.settings
     }
 
-    /// The TX power formula without the card's maximum (05 §2.3); at least 0 dBm (A16).
-    /// `skein-radiod` completes it with [`TxCeiling::with_card_max`].
+    /// The TX power formula without the card's maximum (05 §2.3), over the band's limits; at least
+    /// 0 dBm (A16). `skein-radiod` completes it with [`TxCeiling::with_card_max`].
     #[must_use]
     pub const fn tx_ceiling(&self) -> &TxCeiling {
         &self.tx_ceiling
     }
 
-    /// What this plan shares with every band's, as `band` starting at `frequency`.
-    const fn band_plan_at(&self, band: Band, frequency: Khz) -> BandPlan<'_, M> {
+    /// What this plan shares with every band's, starting at `frequency`.
+    const fn band_plan_at(&self, frequency: Khz) -> BandPlan<'_, M> {
         BandPlan {
-            band,
+            band: R::BAND,
             node_id: self.node_id,
             mesh: &self.mesh,
             link: &self.link,
@@ -541,7 +582,7 @@ impl<M: PlanMesh> Mesh24Plan<M> {
     /// What this plan shares with every band's.
     #[must_use]
     pub const fn band_plan(&self) -> BandPlan<'_, M> {
-        self.band_plan_at(Band::Mesh24, self.frequency())
+        self.band_plan_at(self.frequency())
     }
 }
 
@@ -562,13 +603,15 @@ impl<M: PlanMesh> Mesh5Plan<M> {
     /// What this plan shares with every band's.
     #[must_use]
     pub fn band_plan(&self) -> BandPlan<'_, M> {
-        self.band_plan_at(Band::Mesh5, self.frequency())
+        self.band_plan_at(self.frequency())
     }
 
-    /// The order in which this mesh uses its pairs (`chan-seq-v1`, ADR-060, ADR-078): the
-    /// operating pair first, then the radar move targets.
+    /// The order in which this mesh uses its pairs, by the algorithm of the profile's channel
+    /// selection (`chan-seq-v1`, ADR-060, ADR-078): the operating pair first, then the radar move
+    /// targets.
     #[must_use]
     pub fn pair_sequence(&self) -> PairSequence {
-        pair_sequence(ChanSeqAlgorithm::V1, self.mesh.id(), self.rules.pairs())
+        let algorithm = ChanSeqAlgorithm::of(self.rules.selection());
+        pair_sequence(algorithm, self.mesh.id(), self.rules.pairs())
     }
 }

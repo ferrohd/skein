@@ -255,6 +255,13 @@ fn algorithm_names_round_trip() {
     assert!("chan-seq-v2".parse::<ChanSeqAlgorithm>().is_err());
 }
 
+/// 05 §3.4 and ADR-060: a profile's `hash(meshId)` selection is `chan-seq-v1`.
+#[test]
+fn the_profiles_channel_selection_names_its_algorithm() {
+    let selection: ChannelSelection = "hash(meshId)".parse().expect("a selection");
+    assert_eq!(ChanSeqAlgorithm::of(selection).to_string(), "chan-seq-v1");
+}
+
 /// Upper critical values of the χ² distribution at α = 0.001 for 2, 5 and 23 degrees of freedom
 /// (NIST/SEMATECH e-Handbook of Statistical Methods, table 1.3.6.7.4).
 const CHI2_CRITICAL_DF2: f64 = 13.816;

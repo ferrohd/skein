@@ -6,13 +6,14 @@
 //! formula takes. Profile data is not re-checked: Nix checked it at build time (ADR-076).
 
 use super::verdict::{
-    BandSettings, DownReason, FromProvisioning, Ground, MissingItem, PassphraseProblem,
+    BandRules, BandSettings, DownReason, FromProvisioning, LinkProfile, MissingItem,
+    PassphraseProblem, Plan, PlanMesh,
 };
-use super::{BandInput, files};
+use super::{BandInput, files, mounting};
 use crate::identity::{MeshName, NodeId};
 use crate::non_empty::{NonEmpty, both};
-use crate::regulatory::{Band, CallsignId, Mounting, Profile};
-use crate::tx_power::{self, Antenna, TxCeiling};
+use crate::regulatory::{CallsignId, Mesh5Band, Mesh24Band, Mounting, PerBand, Profile};
+use crate::tx_power::Antenna;
 
 /// What a provisioned node has: everything it needs before a band may transmit (ADR-076, ADR-079),
 /// with `M`, what its plans have of the mesh ([`FromProvisioning`]). A clone shares the passphrase
@@ -39,25 +40,53 @@ pub(super) fn provisioning<M: FromProvisioning>(
     })
 }
 
-/// What a band passed: everything its plan needs from the checks, and `W`, what the band's
-/// mounting check gives.
-pub(super) struct Checked<W, M> {
-    pub(super) provisioned: Provisioned<M>,
-    pub(super) settings: BandSettings,
-    pub(super) tx_ceiling: TxCeiling,
-    pub(super) mounting: W,
+/// What the validator alone knows of a band's rules: where the profile keeps them, and the band's
+/// mounting check, the only way to the proof its plan holds. Private to `config`, so
+/// [`BandRules`], which every crate sees, is no way to a [`Ground`](mounting::Ground).
+pub(super) trait CheckedBand: BandRules {
+    /// The band's rules in `profile`.
+    fn of(profile: &Profile) -> &Self;
+
+    /// The band's mounting check (A1, A4) of the node's `mounting`.
+    fn mounting(
+        mounting: Option<Mounting>,
+        profile: &Profile,
+    ) -> Result<Self::Mounting, DownReason>;
 }
 
-/// The verdict for one band, reasons in the precedence of [`DownReason`]; `mounting` is the band's
-/// own mounting check (A1, A4).
-pub(super) fn band_verdict<W, M: Clone>(
-    band: Band,
-    input: &BandInput,
+impl CheckedBand for Mesh24Band {
+    fn of(profile: &Profile) -> &Self {
+        profile.mesh24()
+    }
+
+    fn mounting(mounting: Option<Mounting>, profile: &Profile) -> Result<(), DownReason> {
+        mounting::mesh24(mounting, profile)
+    }
+}
+
+impl CheckedBand for Mesh5Band {
+    fn of(profile: &Profile) -> &Self {
+        profile.mesh5()
+    }
+
+    fn mounting(
+        mounting: Option<Mounting>,
+        profile: &Profile,
+    ) -> Result<mounting::Ground, DownReason> {
+        mounting::mesh5(mounting, profile)
+    }
+}
+
+/// The plan of the band `R`, from its own settings in `bands`, or why it stays down: reasons in
+/// the precedence of [`DownReason`].
+pub(super) fn plan<R: CheckedBand, M: PlanMesh>(
+    bands: &PerBand<BandInput>,
     provisioning: &Result<Provisioned<M>, NonEmpty<MissingItem>>,
     node: &files::NodeSection,
     profile: &Profile,
-    mounting: impl FnOnce(Option<Mounting>) -> Result<W, DownReason>,
-) -> Result<Checked<W, M>, DownReason> {
+    link: &LinkProfile,
+) -> Result<Plan<R, M>, DownReason> {
+    let input = &bands[R::BAND];
     if !input.enabled {
         return Err(DownReason::DisabledInImage);
     }
@@ -68,51 +97,18 @@ pub(super) fn band_verdict<W, M: Clone>(
         (CallsignId::Required, None) => return Err(DownReason::CallsignRequired),
         (CallsignId::Required, Some(_)) | (CallsignId::NotRequired, _) => {}
     }
-    let mounting = mounting(node.mounting)?;
+    let mounting = R::mounting(node.mounting, profile)?;
     let antenna = Antenna::new(input.antenna_gain, input.feed_loss).map_err(DownReason::Antenna)?;
     let settings = BandSettings {
         antenna,
         tx_request: input.tx_request,
     };
-    let limits = match band {
-        Band::Mesh24 => profile.mesh24().limits().power_limits(),
-        Band::Mesh5 => profile.mesh5().limits().power_limits(),
-    };
-    let tx_ceiling = tx_power::ceiling(limits, settings.antenna, settings.tx_request)
-        .map_err(DownReason::TxPowerBelowMinimum)?;
-    Ok(Checked {
-        provisioned: provisioned.clone(),
-        settings,
-        tx_ceiling,
+    Plan::new(
+        provisioned.clone(),
+        link.clone(),
+        R::of(profile).clone(),
         mounting,
-    })
-}
-
-/// A4 for `mesh24`: without a mounting it runs (05 §5.4); with one, the profile's table decides.
-pub(super) const fn mesh24_mounting(
-    mounting: Option<Mounting>,
-    profile: &Profile,
-) -> Result<(), DownReason> {
-    match mounting {
-        None => Ok(()),
-        Some(mounting) if profile.mountings().allows(mounting, Band::Mesh24) => Ok(()),
-        Some(mounting) => Err(DownReason::MountingForbids(mounting)),
-    }
-}
-
-/// A1 and A4 for `mesh5`: it runs on a `ground` node only (05 §5 step 3), and only if the profile's
-/// table allows it there. The [`Ground`] it gives is the only way to one.
-pub(super) const fn mesh5_mounting(
-    mounting: Option<Mounting>,
-    profile: &Profile,
-) -> Result<Ground, DownReason> {
-    match mounting {
-        None => Err(DownReason::MountingUnset),
-        // 5470–5725 MHz: "use for UAS ... not permitted" (05 §3.2), whatever a profile's table says.
-        Some(Mounting::Uas) => Err(DownReason::MountingForbids(Mounting::Uas)),
-        Some(Mounting::Ground) if profile.mountings().allows(Mounting::Ground, Band::Mesh5) => {
-            Ok(Ground::new())
-        }
-        Some(Mounting::Ground) => Err(DownReason::MountingForbids(Mounting::Ground)),
-    }
+        settings,
+    )
+    .map_err(DownReason::TxPowerBelowMinimum)
 }

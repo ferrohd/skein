@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Constructors of this crate's values for tests (feature `test-util`): every crate's tests build
-//! node IDs, MACs and durations with these, rather than each with a copy of its own. A value that
-//! is not one panics at the test's line (`#[track_caller]`), or fails the build in a `const`.
-//! [`crate::fixtures`] holds what Nix writes.
+//! node IDs, MACs, durations and A16 results with these, rather than each with a copy of its own.
+//! A value that is not one panics at the test's line (`#[track_caller]`), or fails the build in a
+//! `const`. [`crate::fixtures`] holds what Nix writes.
 
 use std::time::Duration;
 
 use crate::identity::{MacAddress, NodeId};
+use crate::regulatory::PowerLimits;
+use crate::tx_power::{self, Antenna, BelowMinimum};
+use crate::units::{Db, Dbi, Dbm};
 
 /// Node ID `n`.
 ///
@@ -54,4 +57,27 @@ pub fn secs(s: f64) -> Duration {
 #[must_use]
 pub const fn ms(t: u64) -> Duration {
     Duration::from_millis(t)
+}
+
+/// What the TX power formula gives a request of −1 dBm (A16, ADR-080): the term below the 0 dBm
+/// mac80211 sets, for a test that needs a
+/// [`DownReason::TxPowerBelowMinimum`](crate::config::DownReason::TxPowerBelowMinimum). Outside
+/// this crate the formula takes only a shipped profile's limits ([`tx_power::ceiling`]).
+///
+/// # Panics
+/// If the formula took a request of −1 dBm, which A16 refuses whatever the antenna (05 §2.3).
+#[track_caller]
+#[must_use]
+pub fn below_minimum() -> BelowMinimum {
+    let Ok(antenna) = Antenna::new(Dbi::ZERO, Db::ZERO) else {
+        panic!("0 dBi and 0 dB pass A6")
+    };
+    match tx_power::ceiling_within(
+        PowerLimits::new(None, None),
+        antenna,
+        Some(Dbm::from_whole(-1)),
+    ) {
+        Ok(ceiling) => panic!("−1 dBm is below the minimum: {ceiling:?}"),
+        Err(below) => below,
+    }
 }

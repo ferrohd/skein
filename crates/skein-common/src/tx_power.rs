@@ -9,16 +9,17 @@
 //!
 //! A missing term is ignored. The result is rounded down to a whole dBm, the only values mac80211
 //! sets, and it is the total across TX chains (ADR-063). [`ceiling`] applies every term except
-//! `card_max` when the configuration is read, to antenna data that passed A6 ([`Antenna`]); a
-//! ceiling below 0 dBm keeps the band down (A16). [`TxCeiling::with_card_max`] adds the card's
-//! maximum from nl80211 and cannot fail. The arithmetic is exact in hundredths of a dB
-//! ([`crate::units`]).
+//! `card_max` when the configuration is read, to a shipped profile's limits ([`BandLimits`]) and
+//! antenna data that passed A6 ([`Antenna`]); a ceiling below 0 dBm keeps the band down (A16).
+//! [`TxCeiling::with_card_max`] adds the card's maximum from nl80211 and cannot fail. The
+//! arithmetic is exact in hundredths of a dB ([`crate::units`]).
 
 use std::fmt;
 
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::name::{TextForm, UnknownName};
+use crate::regulatory::{BandLimits, PowerLimits};
 use crate::units::{Db, Dbi, Dbm};
 
 /// The highest feed loss the formula counts (B15, ADR-060 item 6, 05 §2.2): an overstated loss
@@ -32,59 +33,6 @@ const A6_MIN_FEED_LOSS: Db = Db::ZERO;
 
 /// Hundredths of a dBm (mBm) per dBm.
 const MBM_PER_DBM: u32 = 100;
-
-/// A band's EIRP limit (`maxEirpDbm`, 05 §2.1): the name of the first argument of
-/// [`PowerLimits::new`], so the two limits cannot be swapped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MaxEirp(pub Dbm);
-
-/// A band's conducted-power cap at the card port (`maxConductedDbm`, 05 §2.1): the name of the
-/// second argument of [`PowerLimits::new`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MaxConducted(pub Dbm);
-
-/// The power limits a profile sets on a band (05 §2.1); either may be absent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PowerLimits {
-    max_eirp: Option<MaxEirp>,
-    max_conducted: Option<MaxConducted>,
-}
-
-impl PowerLimits {
-    /// Limits from profile data (`maxEirpDbm`, `maxConductedDbm`). Each limit is named by its type,
-    /// so a conducted cap passed as the EIRP limit does not compile:
-    ///
-    /// ```compile_fail,E0308
-    /// use skein_common::tx_power::{MaxConducted, PowerLimits};
-    /// use skein_common::units::Dbm;
-    /// let limits = PowerLimits::new(Some(MaxConducted(Dbm::from_whole(30))), None);
-    /// ```
-    #[must_use]
-    pub const fn new(max_eirp: Option<MaxEirp>, max_conducted: Option<MaxConducted>) -> Self {
-        Self {
-            max_eirp,
-            max_conducted,
-        }
-    }
-
-    /// The EIRP limit (`maxEirpDbm`), if the profile sets one.
-    #[must_use]
-    pub const fn max_eirp(self) -> Option<Dbm> {
-        match self.max_eirp {
-            Some(MaxEirp(dbm)) => Some(dbm),
-            None => None,
-        }
-    }
-
-    /// The conducted-power cap at the card port (`maxConductedDbm`), if the profile sets one.
-    #[must_use]
-    pub const fn max_conducted(self) -> Option<Dbm> {
-        match self.max_conducted {
-            Some(MaxConducted(dbm)) => Some(dbm),
-            None => None,
-        }
-    }
-}
 
 /// Which antenna value fails A6.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,15 +197,46 @@ impl BelowMinimum {
     }
 }
 
-/// A term whose power is at least 0 dBm, in hundredths of a dBm; ordered like [`Term`].
+/// A term whose power is at least 0 dBm, which its constructors make sure of; ordered like
+/// [`Term`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct Settable {
-    mbm: u32,
-    limit: Limit,
+struct Settable(Term);
+
+impl Settable {
+    /// `term`, if its power is at least 0 dBm, else A16's [`BelowMinimum`].
+    fn new(term: Term) -> Result<Self, BelowMinimum> {
+        if term.power < Dbm::ZERO {
+            Err(BelowMinimum(term))
+        } else {
+            Ok(Self(term))
+        }
+    }
+
+    /// The card's maximum, a level and so at least 0 dBm.
+    fn card_max(level: TxLevel) -> Self {
+        Self(Term {
+            power: level.power(),
+            limit: Limit::CardMax,
+        })
+    }
+
+    /// The power in hundredths of a dBm, exact: the power is at least 0 dBm, so its magnitude is
+    /// its value.
+    const fn mbm(self) -> u32 {
+        self.0.power.hundredths().unsigned_abs()
+    }
 }
 
 /// What a band may use before the card's maximum is known: the formula without `card_max`. Only
-/// [`ceiling`] builds it, so its bound is never below 0 dBm.
+/// [`ceiling`] builds it, from a shipped profile's limits, so its bound is never below 0 dBm and
+/// no limit is made up. Its fields are private, so code outside the crate writes none:
+///
+/// ```compile_fail,E0451
+/// use skein_common::tx_power::TxCeiling;
+/// use skein_common::units::{Db, Dbi};
+///
+/// let unlimited = TxCeiling { bound: None, gain: Dbi::ZERO, feed_loss: Db::ZERO };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TxCeiling {
     bound: Option<Settable>,
@@ -265,26 +244,52 @@ pub struct TxCeiling {
     feed_loss: Db,
 }
 
-/// The formula without `card_max` (05 §2.3) for a band whose antenna data passed A6.
+/// The formula without `card_max` (05 §2.3) for a band of a shipped profile, whose limits are
+/// `limits`, with antenna data that passed A6.
 ///
 /// # Examples
 /// The worked example of 05 §2.3: `etsi` `mesh24` (20 dBm EIRP), 5 dBi, no feed loss, a 23 dBm
 /// card.
 ///
 /// ```
-/// use skein_common::tx_power::{Antenna, MaxEirp, PowerLimits, TxLevel, ceiling};
-/// use skein_common::units::{Db, Dbi, Dbm};
+/// use skein_common::fixtures::PROFILES_JSON;
+/// use skein_common::regulatory::{ProfileName, ShippedProfiles};
+/// use skein_common::tx_power::{Antenna, TxLevel, ceiling};
+/// use skein_common::units::{Db, Dbi};
 ///
-/// let limits = PowerLimits::new(Some(MaxEirp(Dbm::from_whole(20))), None);
+/// let profiles = ShippedProfiles::from_json(PROFILES_JSON).expect("the shipped profiles");
+/// let etsi = profiles.get(ProfileName::Etsi).expect("etsi is shipped");
 /// let antenna = Antenna::new(Dbi::from_whole(5), Db::ZERO).expect("passes A6");
-/// let ceiling = ceiling(limits, antenna, None).expect("at least 0 dBm");
+/// let ceiling = ceiling(etsi.mesh24().limits(), antenna, None).expect("at least 0 dBm");
 /// assert_eq!(ceiling.with_card_max(TxLevel::from_dbm(23)).level(), TxLevel::from_dbm(15));
+/// ```
+///
+/// Its limits are a shipped profile's: limits made up outside the crate, even none at all, do not
+/// reach it, so no crate computes an unlimited ceiling:
+///
+/// ```compile_fail,E0624,E0308
+/// use skein_common::regulatory::PowerLimits;
+/// use skein_common::tx_power::{Antenna, ceiling};
+/// use skein_common::units::{Db, Dbi};
+///
+/// let antenna = Antenna::new(Dbi::from_whole(5), Db::ZERO).expect("passes A6");
+/// let unlimited = ceiling(PowerLimits::new(None, None), antenna, None);
 /// ```
 ///
 /// # Errors
 /// [`BelowMinimum`] when the smallest term is below 0 dBm (A16): a negative request, or an antenna
 /// gain above the EIRP limit plus the counted feed loss.
 pub fn ceiling(
+    limits: BandLimits,
+    antenna: Antenna,
+    request: Option<Dbm>,
+) -> Result<TxCeiling, BelowMinimum> {
+    ceiling_within(limits.power_limits(), antenna, request)
+}
+
+/// [`ceiling`] within power limits alone: for the L5 reference profiles of the formula's tables
+/// (05 §6), which no image ships yet, and for the tests of other crates (`testing`).
+pub(crate) fn ceiling_within(
     limits: PowerLimits,
     antenna: Antenna,
     request: Option<Dbm>,
@@ -305,18 +310,9 @@ pub fn ceiling(
             limit: Limit::Requested,
         }),
     ];
-    let bound = match terms.into_iter().flatten().min() {
-        None => None,
-        Some(term) => match u32::try_from(term.power.hundredths()) {
-            Ok(mbm) => Some(Settable {
-                mbm,
-                limit: term.limit,
-            }),
-            Err(_) => return Err(BelowMinimum(term)),
-        },
-    };
+    let bound = terms.into_iter().flatten().min().map(Settable::new);
     Ok(TxCeiling {
-        bound,
+        bound: bound.transpose()?,
         gain,
         feed_loss,
     })
@@ -327,11 +323,7 @@ impl TxCeiling {
     /// `ham-us` `mesh5` without a request, 05 §6.2).
     #[must_use]
     pub fn bound(&self) -> Option<Term> {
-        self.bound.map(|bound| Term {
-            // Never saturates: the value came from an i32.
-            power: Dbm::from_hundredths(i32::try_from(bound.mbm).unwrap_or(i32::MAX)),
-            limit: bound.limit,
-        })
+        self.bound.map(|Settable(term)| term)
     }
 
     /// The antenna gain the formula used.
@@ -349,10 +341,7 @@ impl TxCeiling {
     /// The TX power with the card's maximum on the channel, rounded down to a whole dBm.
     #[must_use]
     pub fn with_card_max(&self, card_max: TxLevel) -> TxPower {
-        let card = Settable {
-            mbm: card_max.mbm(),
-            limit: Limit::CardMax,
-        };
+        let card = Settable::card_max(card_max);
         self.power(self.bound.map_or(card, |bound| bound.min(card)))
     }
 
@@ -365,10 +354,10 @@ impl TxCeiling {
     }
 
     fn power(&self, binding: Settable) -> TxPower {
-        let level = TxLevel::from_mbm_floor(binding.mbm);
+        let level = TxLevel::from_mbm_floor(binding.mbm());
         TxPower {
             level,
-            limit: binding.limit,
+            limit: binding.0.limit,
             eirp: level.power() + self.gain - self.feed_loss,
             feed_loss: self.feed_loss,
         }

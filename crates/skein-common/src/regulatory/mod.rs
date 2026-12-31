@@ -23,10 +23,12 @@ mod profile;
 pub use freq::{Channel5, Channel24, ChannelError, FreqRange, Khz, Pair40, PairError};
 pub use profile::{
     AllowedPairs, BandLimits, BatmanTimers, CallsignId, ChannelSelection, Dfs, EncryptedTraffic,
-    Gateway, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mountings, Profile, ProfileError,
-    ProfileFileError, ProfileName, Regdb, Regdomain, RegdomainError, RssiThreshold,
+    Gateway, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mountings, PowerLimits, Profile,
+    ProfileError, ProfileFileError, ProfileName, Regdb, Regdomain, RegdomainError, RssiThreshold,
     ShippedProfiles,
 };
+#[cfg(test)]
+pub(crate) use profile::{MaxConducted, MaxEirp};
 
 /// A mesh band of the Wi-Fi card. The text form is the interface name, also the key in `node.toml`
 /// (`[radio.mesh24]`).

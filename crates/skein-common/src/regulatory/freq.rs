@@ -291,11 +291,13 @@ const fn is_on_raster_40(n: u8) -> bool {
 }
 
 /// A 5 GHz 40 MHz pair `[n, n + 4]` on the 802.11 raster, primary below secondary (`ht40=1`,
-/// 04 §4).
+/// 04 §4). It holds both channels as its only constructor, `TryFrom<[Channel5; 2]>`, checked
+/// them, so no arithmetic can make up a secondary. The derived order is the primary channel's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "[Channel5; 2]")]
 pub struct Pair40 {
     primary: Channel5,
+    secondary: Channel5,
 }
 
 /// Two 5 GHz channels that do not form a 40 MHz pair.
@@ -311,7 +313,7 @@ impl TryFrom<[Channel5; 2]> for Pair40 {
         if primary.number().checked_add(4) == Some(secondary.number())
             && is_on_raster_40(primary.number())
         {
-            Ok(Self { primary })
+            Ok(Self { primary, secondary })
         } else {
             Err(PairError(primary.number(), secondary.number()))
         }
@@ -325,11 +327,10 @@ impl Pair40 {
         self.primary
     }
 
-    /// The secondary (upper) channel.
+    /// The secondary (upper) channel, 4 above the primary.
     #[must_use]
     pub const fn secondary(self) -> Channel5 {
-        // Stays within 1–200 and never saturates: the primary is at most 173 (is_on_raster_40).
-        Channel5(self.primary.0.saturating_add(4))
+        self.secondary
     }
 
     /// The 40 MHz block of the pair.

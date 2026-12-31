@@ -15,7 +15,6 @@ use super::raw::{RawMesh5, RawMesh24};
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{Channel24, FreqRange, Pair40};
-use crate::tx_power::{MaxConducted, MaxEirp, PowerLimits};
 use crate::units::Dbm;
 
 /// How the operating `mesh5` pair is chosen (05 §3.4). The text form is the name in the profile
@@ -54,12 +53,72 @@ pub enum Dfs {
     },
 }
 
+/// A band's EIRP limit (`maxEirpDbm`, 05 §2.1): the name of the first argument of
+/// [`PowerLimits::new`], so the two limits cannot be swapped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct MaxEirp(pub(crate) Dbm);
+
+/// A band's conducted-power cap at the card port (`maxConductedDbm`, 05 §2.1): the name of the
+/// second argument of [`PowerLimits::new`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct MaxConducted(pub(crate) Dbm);
+
+/// The power limits a profile sets on a band (05 §2.1); either may be absent. They are the limits
+/// of the TX power formula (05 §2.3), so only profile data, which Nix checked (ADR-076), makes
+/// them: code outside the crate reads them from a band's [`BandLimits`] and makes up none, not even
+/// limits that limit nothing:
+///
+/// ```compile_fail,E0624
+/// use skein_common::regulatory::PowerLimits;
+/// let unlimited = PowerLimits::new(None, None);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PowerLimits {
+    max_eirp: Option<MaxEirp>,
+    max_conducted: Option<MaxConducted>,
+}
+
+impl PowerLimits {
+    /// Limits from profile data (`maxEirpDbm`, `maxConductedDbm`), or the L5 reference data of the
+    /// formula's tables (05 §6). Each limit is named by its type, so a conducted cap passed as the
+    /// EIRP limit does not compile.
+    #[must_use]
+    pub(crate) const fn new(
+        max_eirp: Option<MaxEirp>,
+        max_conducted: Option<MaxConducted>,
+    ) -> Self {
+        Self {
+            max_eirp,
+            max_conducted,
+        }
+    }
+
+    /// The EIRP limit (`maxEirpDbm`), if the profile sets one.
+    #[must_use]
+    pub const fn max_eirp(self) -> Option<Dbm> {
+        match self.max_eirp {
+            Some(MaxEirp(dbm)) => Some(dbm),
+            None => None,
+        }
+    }
+
+    /// The conducted-power cap at the card port (`maxConductedDbm`), if the profile sets one.
+    #[must_use]
+    pub const fn max_conducted(self) -> Option<Dbm> {
+        match self.max_conducted {
+            Some(MaxConducted(dbm)) => Some(dbm),
+            None => None,
+        }
+    }
+}
+
 /// A band's power limits and DFS: the profile fields both bands share (05 §2.1).
 ///
 /// It mirrors Nix's `bandCommon` (`nix/lib/profile-types.nix`), the options both band types
 /// extend: `maxEirpDbm` and `maxConductedDbm` (the limits of the TX power formula, 05 §2.3), `dfs`
 /// and `cacS`. Its other option, `widthMHz`, is the type's (40 MHz, ADR-123) and leaves no value
-/// to hold.
+/// to hold. Only the profile data makes one, so the limits a TX ceiling is computed from
+/// ([`tx_power::ceiling`](crate::tx_power::ceiling)) are a shipped profile's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BandLimits {
     power: PowerLimits,

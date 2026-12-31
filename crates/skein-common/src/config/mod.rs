@@ -20,6 +20,7 @@ use toml::Table;
 mod checks;
 mod error;
 mod files;
+mod mounting;
 mod node_toml;
 mod paths;
 mod table;
@@ -28,20 +29,23 @@ mod verdict;
 
 pub use error::{ConfigError, RadioKey, Setting};
 pub use files::{Section, merge_tables};
+pub use mounting::Ground;
 pub use node_toml::{NodeToml, NodeTomlError};
 pub use paths::{DEFAULTS_PATH, NODE_PATH, PASSPHRASE_PATH, PROFILES_PATH, Paths, load};
 pub use values::{Callsign, Passphrase, PassphraseError};
 pub use verdict::{
-    BandPlan, BandSettings, BandVerdict, CheckId, DownReason, Ground, LinkProfile, Mesh5Plan,
+    BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, LinkProfile, Mesh5Plan,
     Mesh24Plan, MeshCredentials, MissingItem, PassphraseProblem, Plan, PlanMesh,
 };
 
-use checks::{band_verdict, mesh5_mounting, mesh24_mounting, provisioning};
+use checks::provisioning;
 use files::{DefaultsFile, Merged, MergedBand, NodeFile, ServiceSections};
 use verdict::{Assumed, FromProvisioning};
 
 use crate::identity::{MeshId, MeshName, NodeId};
-use crate::regulatory::{Band, Mounting, ProfileName, ShippedProfiles};
+use crate::regulatory::{
+    Band, Mesh5Band, Mesh24Band, Mounting, PerBand, ProfileName, ShippedProfiles,
+};
 use crate::units::{Db, Dbi, Dbm};
 
 /// The content of the four inputs. `None` for a file that does not exist. `Debug` redacts the
@@ -313,8 +317,8 @@ fn read<M: FromProvisioning>(
     let profile = profiles
         .get(name)
         .ok_or(ConfigError::ProfileNotShipped(name))?;
-    let mesh24 = band_input(Band::Mesh24, &merged.radio[Band::Mesh24])?;
-    let mesh5 = band_input(Band::Mesh5, &merged.radio[Band::Mesh5])?;
+    let input = |band| band_input(band, &merged.radio[band]);
+    let bands = PerBand::new(input(Band::Mesh24)?, input(Band::Mesh5)?);
 
     let node = &merged.node;
     let provisioning = provisioning(node.id, merged.mesh.name.as_ref(), passphrase);
@@ -324,24 +328,8 @@ fn read<M: FromProvisioning>(
         settings: profile.link().clone(),
     };
 
-    let mesh24 = band_verdict(
-        Band::Mesh24,
-        &mesh24,
-        &provisioning,
-        node,
-        profile,
-        |mounting| mesh24_mounting(mounting, profile),
-    )
-    .map(|checked| Plan::new(checked, link.clone(), profile.mesh24().clone()));
-    let mesh5 = band_verdict(
-        Band::Mesh5,
-        &mesh5,
-        &provisioning,
-        node,
-        profile,
-        |mounting| mesh5_mounting(mounting, profile),
-    )
-    .map(|checked| Plan::new(checked, link, profile.mesh5().clone()));
+    let mesh24 = checks::plan::<Mesh24Band, M>(&bands, &provisioning, node, profile, &link);
+    let mesh5 = checks::plan::<Mesh5Band, M>(&bands, &provisioning, node, profile, &link);
 
     Ok(NodeConfig {
         profile: name,

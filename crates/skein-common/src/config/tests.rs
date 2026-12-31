@@ -17,11 +17,10 @@ use crate::identity::MacAddress;
 use crate::name::assert_text_forms;
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{
-    Khz, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mounting, Regdomain,
+    Khz, LinkSecurity, LinkSettings, MaxEirp, Mesh5Band, Mesh24Band, Mounting, PowerLimits,
+    Regdomain,
 };
-use crate::tx_power::{
-    self, Antenna, AntennaFault, Limit, MaxEirp, PowerLimits, TxCeiling, TxLevel,
-};
+use crate::tx_power::{self, Antenna, AntennaFault, Limit, TxCeiling, TxLevel};
 use crate::units::{Db, Dbi, Dbm};
 
 const PASSPHRASE: &[u8] = b"correct horse battery\n";
@@ -84,7 +83,7 @@ fn not_provisioned(items: &[MissingItem]) -> DownReason {
 /// The A16 reason of a band with these limits, gain (dBi), no feed loss and this request (dBm).
 fn below_minimum(limits: PowerLimits, gain: i16, request: Option<i16>) -> DownReason {
     DownReason::TxPowerBelowMinimum(
-        tx_power::ceiling(
+        tx_power::ceiling_within(
             limits,
             Antenna::new(Dbi::from_whole(gain), Db::ZERO).expect("passes A6"),
             request.map(Dbm::from_whole),
@@ -139,11 +138,11 @@ struct Plain {
     settings: BandSettings,
     tx_ceiling: TxCeiling,
     frequency: Khz,
-    rules: BandRules,
+    rules: Rules,
 }
 
 #[derive(Debug, PartialEq)]
-enum BandRules {
+enum Rules {
     Mesh24(Mesh24Band),
     Mesh5 {
         rules: Mesh5Band,
@@ -188,10 +187,10 @@ fn shown<M: PlanMesh>(a: &Assessment<M>) -> Shown {
             .map_err(ConfigError::kind),
         mesh24: verdict(
             a.mesh24()
-                .map(|plan| plain(plan.band_plan(), BandRules::Mesh24(plan.rules().clone()))),
+                .map(|plan| plain(plan.band_plan(), Rules::Mesh24(plan.rules().clone()))),
         ),
         mesh5: verdict(a.mesh5().map(|plan| {
-            let rules = BandRules::Mesh5 {
+            let rules = Rules::Mesh5 {
                 rules: plan.rules().clone(),
                 ground: plan.ground(),
                 pairs: plan.pair_sequence(),
