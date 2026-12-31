@@ -73,7 +73,8 @@ pub enum ConfigErrorKind {
     /// `defaults.toml` does not match the schema (an image bug).
     #[strum(to_string = "defaults-toml-invalid")]
     Defaults,
-    /// `node.toml` is not valid ([`NodeTomlError::kind`] gives the same label).
+    /// `node.toml` is not valid ([`NodeTomlError::kind`] gives the same label until S3.16c, #722,
+    /// nests the settings kind under this one).
     #[strum(to_string = "node-toml-invalid")]
     Node,
     /// `profiles.json` does not match the profile types (an image bug).
