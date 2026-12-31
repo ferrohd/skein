@@ -23,27 +23,13 @@ use skein_api::radiod::{
     Action, Assessment, BandState, DownReason, LastPlan, MissingItem, MissingItems, State, Status,
 };
 use skein_api::testing::{label, revision};
-use skein_common::config::{self, ConfigError, Inputs, NODE_PATH};
-use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
+use skein_common::config::{ConfigError, NODE_PATH};
 use skein_common::regulatory::Band;
 use strum::VariantArray;
 
 mod convert;
 
-/// The test nodes' `mesh-passphrase` file: test data, not a secret.
-const PASSPHRASE: &[u8] = b"correct horse battery\n";
-
-/// What radiod reports of skein-common's reference node (its `defaults.toml` and `profiles.json`,
-/// `skein_common::fixtures`) with this `node.toml` and `mesh-passphrase` file, `None` for a file
-/// that does not exist: the validator's assessment, as a body.
-fn reference_node(node_toml: Option<&str>, passphrase: Option<&[u8]>) -> Assessment {
-    convert::assessment(&config::assess(&Inputs {
-        defaults_toml: DEFAULTS_TOML,
-        node_toml,
-        passphrase,
-        profiles_json: PROFILES_JSON,
-    }))
-}
+use convert::{PASSPHRASE, reference_node};
 
 /// A provisioned reference node, `node` added to its `[node]` table and `extra` after it.
 fn provisioned(node: &str, extra: &str) -> Assessment {

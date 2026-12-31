@@ -145,7 +145,7 @@ fn missing_items_are_each_once_in_their_order_whatever_the_list() {
 
 #[test]
 fn a_fresh_node_lacks_every_item_in_order() {
-    let assessment = crate::reference_node(None, None);
+    let assessment = reference_node(None, None);
     let expected = BandState::Down(DownReason::NotProvisioned(
         MissingItems::try_from(MissingItem::VARIANTS.to_vec()).expect("missing items"),
     ));

@@ -5,14 +5,16 @@
 //! converts, so skein-api's library names nothing of the validator (S3.16j). Free functions, as
 //! the shell will hold them when it takes this file (S3.01m), since an `impl From` between two
 //! foreign types is refused there as here (E0117). Each maps a value onto its wire form and
-//! decides nothing; [`tests`] pins each label mirror to the validator's, for every variant.
+//! decides nothing; [`tests`] pins each label mirror to the validator's, for every variant. With
+//! them goes [`reference_node`], the bodies of the validator's reference node, so the file is whole.
 
 use skein_api::radiod::{
     Assessment, BandState, ConfigErrorKind, ConfigProblem, Configuration, DownReason, MissingItem,
     MissingItems,
 };
-use skein_common::config::{self, BandVerdict, ConfigError, NodeConfig, PlanMesh};
+use skein_common::config::{self, BandVerdict, ConfigError, Inputs, NodeConfig, PlanMesh};
 use skein_common::error::ErrorChain;
+use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::PerBand;
 
@@ -93,6 +95,21 @@ pub(crate) const fn config_error_kind(error: &ConfigError) -> ConfigErrorKind {
         ConfigError::ProfileNotShipped(_) => ConfigErrorKind::ProfileNotShipped,
         ConfigError::Io { .. } => ConfigErrorKind::Io,
     }
+}
+
+/// The test nodes' `mesh-passphrase` file: test data, not a secret.
+pub(crate) const PASSPHRASE: &[u8] = b"correct horse battery\n";
+
+/// What radiod reports of skein-common's reference node (its `defaults.toml` and `profiles.json`,
+/// `skein_common::fixtures`) with this `node.toml` and `mesh-passphrase` file, `None` for a file
+/// that does not exist: the validator's assessment, as a body.
+pub(crate) fn reference_node(node_toml: Option<&str>, passphrase: Option<&[u8]>) -> Assessment {
+    assessment(&config::assess(&Inputs {
+        defaults_toml: DEFAULTS_TOML,
+        node_toml,
+        passphrase,
+        profiles_json: PROFILES_JSON,
+    }))
 }
 
 #[cfg(test)]

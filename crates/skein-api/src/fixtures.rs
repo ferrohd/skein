@@ -7,7 +7,7 @@
 //! (feature `test-util`), never by a path into this crate.
 
 /// radiod's bodies ([`crate::radiod`]). The configurations are skein-common's reference node with
-/// the case's `node.toml` (`reference_node` in `tests/radiod.rs`).
+/// the case's `node.toml` (`reference_node` in `tests/convert/mod.rs`).
 pub mod radiod {
     /// `GET /status` of a fresh node: no `node.toml` and no passphrase (ADR-079), so both bands are
     /// down, not provisioned, and lack all three items. skein-radiod's VM test compares its reply
