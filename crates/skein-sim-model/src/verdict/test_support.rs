@@ -5,7 +5,17 @@
 
 use skein_common::testing::secs;
 
-use super::{Window, YesNo};
+use super::{Numbers, Window, YesNo};
+
+/// A metric's samples of either nature, as the tests give or expect them: numbers of a metric of
+/// numbers, yes or no of a metric of yes or no.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Samples {
+    /// Numbers.
+    Trend(Numbers),
+    /// Yes or no.
+    Rate(YesNo),
+}
 
 /// The window from `start` to `end` s.
 pub(super) fn window(start: f64, end: f64) -> Window {

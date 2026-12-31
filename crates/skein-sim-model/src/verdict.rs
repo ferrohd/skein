@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A run's asserts judged by what it measured (ADR-127): each assert's samples, from its metric
-//! in its window (`samples`), then each of its thresholds on their aggregation ([`Samples`]). A
-//! threshold without samples is `no-data`, which fails as a broken one does: a run that measured
-//! nothing proves nothing.
+//! in its window (`samples`), then each of its thresholds on their aggregation ([`Numbers`],
+//! [`YesNo`]). A threshold without samples is `no-data`, which fails as a broken one does: a run
+//! that measured nothing proves nothing.
 
 use std::fmt;
 use std::time::Duration;
@@ -25,7 +25,9 @@ mod statistics;
 mod test_support;
 
 pub(crate) use samples::{marks, numbers};
-pub use statistics::{Numbers, Samples, YesNo};
+pub use statistics::{Numbers, YesNo};
+#[cfg(test)]
+pub(crate) use test_support::Samples;
 
 /// A window of the run: `[start, end)`, from its t = 0; empty if it ends at its start or before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

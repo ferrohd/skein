@@ -9,16 +9,6 @@ use std::time::Duration;
 use crate::scenario::{Percentile, RateAggregation, TrendAggregation};
 use crate::units::count_f64;
 
-/// A metric's samples in its window, each at its time in the run where it has one (ADR-135), of
-/// the metric's nature.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Samples {
-    /// Numbers, of a metric of numbers.
-    Trend(Numbers),
-    /// Yes or no, of a metric of yes or no.
-    Rate(YesNo),
-}
-
 /// A trend's samples: numbers in the metric's unit; an infinite one never ended (a reroute without
 /// recovery).
 #[derive(Debug, Clone, PartialEq)]
