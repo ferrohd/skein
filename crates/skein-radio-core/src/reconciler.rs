@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use skein_common::config::{self, BandVerdict, Mesh5Plan, Mesh24Plan};
+use skein_common::config::{self, BandRules, BandVerdict, Mesh5Plan, Mesh24Plan};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::{Band, PerBand};
@@ -323,9 +323,9 @@ impl RadioCore {
 
 /// What `/status` shows of a band: its verdict, what the core knows of it, and the steps and
 /// failure the core kept.
-fn band_status<R, W>(
-    verdict: &BandVerdict<config::Plan<R, W>>,
-    observed: &ObservedBand<config::Plan<R, W>>,
+fn band_status<R: BandRules>(
+    verdict: &BandVerdict<config::Plan<R>>,
+    observed: &ObservedBand<config::Plan<R>>,
     steps: Option<BandSteps<()>>,
     failure: Option<Failure>,
 ) -> BandStatus {

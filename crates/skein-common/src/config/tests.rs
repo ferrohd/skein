@@ -138,11 +138,11 @@ struct Plain {
     settings: BandSettings,
     tx_ceiling: TxCeiling,
     frequency: Khz,
-    rules: BandRules,
+    rules: Rules,
 }
 
 #[derive(Debug, PartialEq)]
-enum BandRules {
+enum Rules {
     Mesh24(Mesh24Band),
     Mesh5 {
         rules: Mesh5Band,
@@ -187,10 +187,10 @@ fn shown<M: PlanMesh>(a: &Assessment<M>) -> Shown {
             .map_err(ConfigError::kind),
         mesh24: verdict(
             a.mesh24()
-                .map(|plan| plain(plan.band_plan(), BandRules::Mesh24(plan.rules().clone()))),
+                .map(|plan| plain(plan.band_plan(), Rules::Mesh24(plan.rules().clone()))),
         ),
         mesh5: verdict(a.mesh5().map(|plan| {
-            let rules = BandRules::Mesh5 {
+            let rules = Rules::Mesh5 {
                 rules: plan.rules().clone(),
                 ground: plan.ground(),
                 pairs: plan.pair_sequence(),

@@ -20,7 +20,7 @@
 use std::fmt;
 use std::time::Instant;
 
-use skein_common::config::{self, BandVerdict, DownReason, Mesh5Plan, Mesh24Plan};
+use skein_common::config::{self, BandRules, BandVerdict, DownReason, Mesh5Plan, Mesh24Plan};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::{Band, PerBand, Regdomain};
@@ -287,14 +287,10 @@ pub fn plan(desired: &Desired, observed: &Observed, now: Instant) -> Plan {
 }
 
 /// What the plan does to one band, from its verdict alone and what the core knows of it.
-fn band_steps<R, W>(
-    desired: &BandVerdict<config::Plan<R, W>>,
-    observed: &ObservedBand<config::Plan<R, W>>,
-) -> BandSteps<config::Plan<R, W>>
-where
-    R: PartialEq + Clone,
-    W: Clone,
-{
+fn band_steps<R: BandRules>(
+    desired: &BandVerdict<config::Plan<R>>,
+    observed: &ObservedBand<config::Plan<R>>,
+) -> BandSteps<config::Plan<R>> {
     match desired {
         BandVerdict::Down(reason) => down_steps(reason, observed),
         BandVerdict::Run(plan) => run_steps(plan, observed),
@@ -317,14 +313,10 @@ fn down_steps<P>(reason: &DownReason, observed: &ObservedBand<P>) -> BandSteps<P
 }
 
 /// A band that should run with `plan`.
-fn run_steps<R, W>(
-    plan: &config::Plan<R, W>,
-    observed: &ObservedBand<config::Plan<R, W>>,
-) -> BandSteps<config::Plan<R, W>>
-where
-    R: PartialEq + Clone,
-    W: Clone,
-{
+fn run_steps<R: BandRules>(
+    plan: &config::Plan<R>,
+    observed: &ObservedBand<config::Plan<R>>,
+) -> BandSteps<config::Plan<R>> {
     let readings = *observed.readings();
     let (stop, start, recorded) = match observed.applied() {
         Applied::Stopped if readings.has_interface() => (
@@ -395,10 +387,7 @@ fn in_order<P>(
 /// The parts in which `desired` differs from `applied` and that start the band again. The
 /// mounting's proof is the same in every plan of a band, and the antenna data, the power request
 /// and the TX ceiling only change the TX power.
-fn changes<R: PartialEq, W>(
-    desired: &config::Plan<R, W>,
-    applied: &config::Plan<R, W>,
-) -> Option<Changes> {
+fn changes<R: BandRules>(desired: &config::Plan<R>, applied: &config::Plan<R>) -> Option<Changes> {
     Changes::of(|part| match part {
         PlanChange::NodeId => desired.node_id() != applied.node_id(),
         PlanChange::MeshId => desired.mesh().id() != applied.mesh().id(),
