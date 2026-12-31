@@ -14,8 +14,8 @@
 #   The production files are the cores' without their test code.
 # - checks.passphrase-binaries (S3.16i, ADR-190, ADR-198) on a seeded workspace of the split's crates
 #   and five binaries: as seeded, skein-passphrase reaches only listed binaries; each case changes it
-#   once and must fail with exactly the binaries it names, each with the dependencies it reaches the
-#   passphrase through (passphrase-binary).
+#   once and must fail with exactly the binaries it names, each with its shortest chain to the
+#   passphrase (passphrase-binary), or the list's entries that no binary needs (passphrase-list).
 { pkgs, lib }:
 let
   crates = import ../lib/crates.nix { inherit lib; };
@@ -377,65 +377,112 @@ let
   };
   withLinks = lib.recursiveUpdate seededLinks;
   notListed =
-    crate: through:
-    "crates/${crate}: its binary contains skein-passphrase, through ${through}, and is not on the list";
-  apiClient = message: "${message}; it uses skein-api, whose clients the list names (ADR-198 item 5)";
+    crate: how:
+    "passphrase-binary: crates/${crate}: its binary contains skein-passphrase (${how}) and is not on the list";
+  apiClient =
+    message:
+    "${message}; it uses skein-api: each skein-api client joins the list in its PR (ADR-198 item 5)";
+  overListed = name: why: "passphrase-list: ${name} is on the list, but ${why}";
 
   linkCases = [
     {
-      name = "as seeded: the passphrase only in listed binaries, linkd's tests aside";
+      name = "as seeded: the passphrase only in listed binaries, linkd's tests aside, gossipd planned";
       workspace = seededLinks;
       want = [ ];
     }
     {
       name = "skein-api in a binary not on the list";
       workspace = withLinks { manifests.skeinctl.dependencies.skein-api = inherited; };
-      want = [ (apiClient (notListed "skeinctl" "skein-api")) ];
+      want = [
+        (apiClient (notListed "skeinctl" "skeinctl → skein-api → skein-config → skein-passphrase"))
+      ];
     }
     {
       name = "the validator in a binary not on the list";
       workspace = withLinks { manifests.skein-linkd.dependencies.skein-config = inherited; };
-      want = [ (notListed "skein-linkd" "skein-config") ];
+      want = [ (notListed "skein-linkd" "skein-linkd → skein-config → skein-passphrase") ];
+    }
+    {
+      name = "the validator as an optional dependency";
+      workspace = withLinks {
+        manifests.skein-linkd.dependencies.skein-config = inherited // {
+          optional = true;
+        };
+      };
+      want = [ (notListed "skein-linkd" "skein-linkd → skein-config → skein-passphrase") ];
     }
     {
       name = "skein-passphrase itself, in a target table";
       workspace = withLinks {
         manifests.skein-linkd.target.${linux}.dependencies.skein-passphrase = inherited;
       };
-      want = [ (notListed "skein-linkd" "skein-passphrase") ];
+      want = [ (notListed "skein-linkd" "directly") ];
+    }
+    {
+      name = "skein-passphrase renamed in the crate";
+      workspace = withLinks {
+        manifests.skein-linkd.dependencies.secret = {
+          path = "../skein-passphrase";
+          package = "skein-passphrase";
+        };
+      };
+      want = [ (notListed "skein-linkd" "directly") ];
+    }
+    {
+      name = "skein-passphrase renamed in the workspace's declaration";
+      workspace = withLinks {
+        workspaceDependencies.secret = {
+          path = "crates/skein-passphrase";
+          package = "skein-passphrase";
+        };
+        manifests.skein-linkd.dependencies.secret = inherited;
+      };
+      want = [ (notListed "skein-linkd" "directly") ];
     }
     {
       name = "the validator in a build-dependency";
       workspace = withLinks { manifests.skeinctl.build-dependencies.skein-config = inherited; };
-      want = [ (notListed "skeinctl" "skein-config") ];
+      want = [ (notListed "skeinctl" "skeinctl → skein-config → skein-passphrase") ];
     }
     {
       name = "skein-common holding the passphrase, as before the validator left it";
       workspace = withLinks { manifests.skein-common.dependencies.skein-passphrase = inherited; };
       want = [
-        (notListed "skein-linkd" "skein-common")
-        (notListed "skeinctl" "skein-common")
+        (notListed "skein-linkd" "skein-linkd → skein-common → skein-passphrase")
+        (notListed "skeinctl" "skeinctl → skein-common → skein-passphrase")
       ];
     }
     {
-      name = "a binary taken off the list";
+      name = "the simulator taken off the list: it holds the passphrase directly";
       workspace = withLinks {
         allowed = [
           "skein-radiod"
           "skein-dashboard"
         ];
       };
-      want = [ (notListed "skein-sim" "skein-config, skein-passphrase") ];
+      want = [ (notListed "skein-sim" "directly") ];
     }
     {
-      name = "radiod taken off the list: an API client, through skein-api and its core";
+      name = "radiod taken off the list: an API client, the first of two shortest chains";
       workspace = withLinks {
         allowed = [
           "skein-sim"
           "skein-dashboard"
         ];
       };
-      want = [ (apiClient (notListed "skein-radiod" "skein-api, skein-radio-core")) ];
+      want = [
+        (apiClient (notListed "skein-radiod" "skein-radiod → skein-api → skein-config → skein-passphrase"))
+      ];
+    }
+    {
+      name = "a library on the list";
+      workspace = withLinks { allowed = seededLinks.allowed ++ [ "skein-config" ]; };
+      want = [ (overListed "skein-config" "crates/skein-config is no binary") ];
+    }
+    {
+      name = "a binary on the list that holds no passphrase";
+      workspace = withLinks { allowed = seededLinks.allowed ++ [ "skeinctl" ]; };
+      want = [ (overListed "skeinctl" "its binary holds no skein-passphrase") ];
     }
   ];
 
@@ -484,13 +531,11 @@ let
       c:
       let
         failures = crates.passphraseFailures c.workspace;
-        got = lib.sort lib.lessThan (map (failure: failure.message) failures);
+        got = lib.sort lib.lessThan (map (failure: "${failure.rule}: ${failure.message}") failures);
       in
       {
         inherit (c) name;
-        ok =
-          got == lib.sort lib.lessThan c.want
-          && lib.all (failure: failure.rule == "passphrase-binary") failures;
+        ok = got == lib.sort lib.lessThan c.want;
         detail = "got ${builtins.toJSON got}, want ${builtins.toJSON c.want}";
         messages = got;
       }
