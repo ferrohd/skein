@@ -11,7 +11,7 @@ use rstest::rstest;
 
 use super::*;
 use crate::testbed::genl::{changed, recorded_bytes};
-use crate::testbed::netlink::logged;
+use crate::testbed::netlink::{if_index, logged};
 
 fn reply(attributes: Vec<Nl80211Attr>) -> Nl80211Message {
     Nl80211Message::new(Nl80211Command::NewInterface, attributes)
@@ -43,14 +43,14 @@ fn only_interfaces_named_for_a_band_count_with_their_channels() {
         [
             Interface::new(
                 Band::Mesh5,
-                5,
+                if_index(5),
                 Some(Channel {
                     frequency: Khz::from_mhz(5660),
                     width: Some(Width::Mhz40),
                     center1: Some(Khz::from_mhz(5670)),
                 })
             ),
-            Interface::new(Band::Mesh24, 4, None),
+            Interface::new(Band::Mesh24, if_index(4), None),
         ]
     );
 }
@@ -74,7 +74,7 @@ fn on(frequency: u32, center1: u32) -> (Vec<Interface>, String) {
 fn mesh5_on(frequency: Khz, center1: Option<Khz>) -> Interface {
     Interface::new(
         Band::Mesh5,
-        5,
+        if_index(5),
         Some(Channel {
             frequency,
             width: None,

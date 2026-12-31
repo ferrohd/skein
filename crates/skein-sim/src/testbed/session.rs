@@ -28,6 +28,7 @@ use skein_sim_model::link::LinkPlan;
 use skein_sim_model::scenario::{ImageConfig, ImageConfigError, Run};
 use skein_systemd::Systemd;
 use thiserror::Error;
+use tokio::runtime::Handle;
 use tokio::time::Instant;
 use tracing::{Instrument as _, error, info, info_span};
 
@@ -351,9 +352,9 @@ pub async fn run(
     let containers = NodeContainers::new(systemd, paths.containers.clone(), &paths.netns);
     lifecycle::clean(&mut lock, &containers, &mut namespaces, &mut medium).await?;
     let ports = Ports::<Simhost> {
-        radios: Genl::default(),
+        radios: Genl::new(Handle::current()),
         namespaces,
-        links: Rtnl::connect().map_err(RunError::Connect)?,
+        links: Rtnl::connect(&Handle::current()).map_err(RunError::Connect)?,
         medium,
         containers,
         radar: HwsimDebugfs::new(&paths.debugfs),

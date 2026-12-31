@@ -5,9 +5,9 @@
 //! earlier run left for `clean`.
 
 use std::future::Future;
-use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use nix::errno::Errno;
 use tokio::time::Instant;
 
 use super::{Call, CallLog};
@@ -128,9 +128,8 @@ impl Air for FakeStarted {
             air.sets = earlier.saturating_add(1);
             made?;
             if air.takes.is_some_and(|takes| earlier >= takes) {
-                return Err(PortError::Netlink(NetlinkError::Refused(io::Error::other(
-                    "wmediumd refuses the set",
-                ))));
+                // wmediumd refuses the set.
+                return Err(PortError::Netlink(NetlinkError::Refused(Errno::EIO)));
             }
             air.taken.push((came, updates));
             Ok(())

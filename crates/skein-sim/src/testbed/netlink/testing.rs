@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The tests' fixtures of the netlink code, which the rest of skein-sim's tests share (`fakes`
-//! re-exports them): what a test's work logs.
+//! re-exports them): what a test's work logs, and an interface index.
 
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,6 +12,17 @@ use tracing::{Dispatch, Level};
 use tracing_subscriber::Layer as _;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt as _;
+
+use super::IfIndex;
+
+/// The interface index `index`, which is never 0.
+#[track_caller]
+pub(crate) const fn if_index(index: u32) -> IfIndex {
+    match IfIndex::new(index) {
+        Some(index) => index,
+        None => panic!("an interface index is never 0"),
+    }
+}
 
 /// Log lines, written by the subscriber of [`logged`].
 #[derive(Clone, Default)]

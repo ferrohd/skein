@@ -3,8 +3,7 @@
 
 //! Tests of building and removing the testbed, on fake ports.
 
-use std::io;
-
+use nix::errno::Errno;
 use proptest::prelude::*;
 use rstest::rstest;
 use skein_common::regulatory::Band;
@@ -522,7 +521,7 @@ fn every_removal_says_what_it_does_and_what_it_acts_on(#[case] removal: Removal)
 
 /// A port's refusal.
 fn refused() -> PortError {
-    PortError::Netlink(NetlinkError::Refused(io::Error::other("no")))
+    PortError::Netlink(NetlinkError::Refused(Errno::EIO))
 }
 
 #[rstest]

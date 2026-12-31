@@ -37,7 +37,7 @@ use skein_systemd::SystemdError;
 use thiserror::Error;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use super::netlink::NetlinkError;
+use super::netlink::{NetlinkError, NoChannelMax};
 use super::plan::{EudVeth, Netns, NodeBed, NodeContainer, Radio, VethEnd};
 use super::units::Unit;
 use super::wmediumd::WmediumdConfig;
@@ -627,6 +627,9 @@ pub enum PortError {
         radio: Radio,
         /// The channel's centre.
         frequency: Khz,
+        /// Why its wiphy dump gives none.
+        #[source]
+        reason: NoChannelMax,
     },
     /// wmediumd did not take a link's SNR.
     #[error("setting a link's SNR in wmediumd")]
@@ -886,6 +889,28 @@ mod tests {
             watch.stopped().await;
         }
         assert!(watch.0.is_cancelled(), "the watch stays stopped");
+    }
+
+    #[rstest]
+    #[case::not_listed(NoChannelMax::NotListed, "the card lists no such channel")]
+    #[case::disabled(NoChannelMax::Disabled, "the channel is disabled")]
+    #[case::no_power(NoChannelMax::NoPower, "the channel has no maximum TX power")]
+    fn a_radio_without_a_card_max_names_its_channel_and_says_why(
+        #[case] reason: NoChannelMax,
+        #[case] why: &str,
+    ) {
+        let error = PortError::NoCardMax {
+            radio: Radio::new(node_id(1), skein_common::regulatory::Band::Mesh5),
+            frequency: Khz::from_mhz(5660),
+            reason,
+        };
+        assert_eq!(
+            error.to_string(),
+            "radio skein-1-mesh5 reports no TX power on 5660 MHz"
+        );
+        assert_eq!(error.kind(), "no-card-max");
+        let source = std::error::Error::source(&error).map(ToString::to_string);
+        assert_eq!(source.as_deref(), Some(why));
     }
 
     #[test]

@@ -7,9 +7,10 @@
 //! once the socket's descriptor is closed.
 //!
 //! A socket stays in the network namespace it was opened in, so a thread that entered the
-//! namespace opens it ([`Opened::open`]) and the runtime that asked runs its connection
-//! ([`Opened::spawn`]). Until then, what the connection hands on can be set
-//! ([`Opened::forward_acks`]) and the socket's descriptor duplicated ([`Opened::duplicate_fd`]).
+//! namespace opens it for a runtime ([`Opened::open`]), whose reactor it registers with, and that
+//! runtime runs its connection ([`Opened::spawn`]). Until then, what the connection hands on can be
+//! set ([`Opened::forward_acks`]) and the socket's descriptor duplicated
+//! ([`Opened::duplicate_fd`]).
 
 use std::error::Error;
 use std::fmt;
@@ -22,6 +23,7 @@ use rtnetlink::packet_route::RouteNetlinkMessage;
 use rtnetlink::proto::{self, NetlinkProtoError};
 // netlink-sys, the socket layer genetlink shares with rtnetlink, which re-exports it.
 use rtnetlink::sys::AsyncSocket as _;
+use tokio::runtime::Handle;
 use tokio::task::JoinError;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -90,12 +92,14 @@ impl Protocol for rtnetlink::Handle {
     }
 }
 
-/// A socket opened, its connection not running yet: until [`Self::spawn`] runs it, its handle's
-/// requests wait.
+/// A socket opened for a runtime, its connection not running yet: until [`Self::spawn`] runs it on
+/// that runtime, its handle's requests wait.
 #[must_use = "a socket's requests are answered only once its connection runs (`Opened::spawn`)"]
 pub(crate) struct Opened<H: Protocol> {
     connection: proto::Connection<H::Message>,
     handle: H,
+    /// The runtime whose reactor the socket is registered with, which runs its connection.
+    runtime: Handle,
 }
 
 impl<H: Protocol + fmt::Debug> fmt::Debug for Opened<H> {
@@ -108,14 +112,22 @@ impl<H: Protocol + fmt::Debug> fmt::Debug for Opened<H> {
 }
 
 impl<H: Protocol> Opened<H> {
-    /// Opens a socket on the calling thread, in the network namespace it is in. The thread must be
-    /// in a runtime, whose reactor the socket registers with.
+    /// Opens a socket on the calling thread, in the network namespace it is in, registered with
+    /// the reactor of `runtime`, which runs its connection ([`Self::spawn`]).
     ///
     /// # Errors
     /// [`NetlinkError::GenericSocket`] or [`NetlinkError::Socket`] if the socket cannot be opened.
-    pub(crate) fn open() -> Result<Self, NetlinkError> {
-        let (connection, handle) = H::open()?;
-        Ok(Self { connection, handle })
+    pub(crate) fn open(runtime: &Handle) -> Result<Self, NetlinkError> {
+        let (connection, handle) = {
+            // The socket registers with the reactor of the runtime the thread is in.
+            let _entered = runtime.enter();
+            H::open()?
+        };
+        Ok(Self {
+            connection,
+            handle,
+            runtime: runtime.clone(),
+        })
     }
 
     /// Has every request get its acknowledgement, a plain one too, which netlink-proto drops unless
@@ -137,12 +149,16 @@ impl<H: Protocol> Opened<H> {
             .map_err(|e| NetlinkError::Socket(H::SOCKET, e))
     }
 
-    /// Runs its connection on the current runtime.
+    /// Runs its connection on the runtime it was opened for.
     pub(crate) fn spawn(self) -> Connection<H> {
-        let Self { connection, handle } = self;
+        let Self {
+            connection,
+            handle,
+            runtime,
+        } = self;
         Connection {
             handle,
-            task: AbortOnDropHandle::new(tokio::spawn(run(H::SOCKET, connection))),
+            task: AbortOnDropHandle::new(runtime.spawn(run(H::SOCKET, connection))),
         }
     }
 }

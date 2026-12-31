@@ -4,6 +4,7 @@
 //! Tests of hwsim's requests against bytes written from the kernel's headers, and of the radios'
 //! sockets: one per node, released on a blocking thread that their close waits for.
 
+use std::os::fd::AsRawFd as _;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
 
@@ -46,7 +47,7 @@ fn a_new_radio_is_named_addressed_on_one_channel_without_an_interface_and_dies_w
 
 #[tokio::test]
 async fn each_nodes_radios_have_a_socket_of_their_own_which_their_destruction_closes() {
-    let genl = Genl::default();
+    let genl = Genl::new(Handle::current());
     let opened = |genl: &Genl| genl.sockets().keys().copied().collect::<Vec<_>>();
     assert_eq!(
         opened(&genl),
@@ -84,7 +85,7 @@ fn descriptors_of(socket: &Path) -> usize {
 
 #[tokio::test]
 async fn a_destroyed_nodes_socket_has_no_descriptor_left_once_destroy_returns() {
-    let genl = Genl::default();
+    let genl = Genl::new(Handle::current());
     genl.socket(node_id(1)).expect("a generic netlink socket");
     let socket = socket_of(&genl, node_id(1));
     assert_eq!(descriptors_of(&socket), 2, "the connection's, and the last");
@@ -107,7 +108,7 @@ async fn a_turn_without(closing: Pin<&mut impl Future<Output = Result<(), PortEr
 fn a_destroyed_nodes_socket_is_released_on_a_blocking_thread_which_destroy_waits_for() {
     let (runtime, hold) = one_blocking_thread_held();
     runtime.block_on(async move {
-        let genl = Genl::default();
+        let genl = Genl::new(Handle::current());
         genl.socket(node_id(1)).expect("a generic netlink socket");
         let socket = socket_of(&genl, node_id(1));
         let mut destroy = pin!(genl.destroy(node_id(1)));
@@ -131,7 +132,7 @@ fn a_destroyed_nodes_socket_is_released_on_a_blocking_thread_which_destroy_waits
 fn the_last_descriptor_goes_to_the_blocking_thread_only_once_the_connection_is_gone() {
     let (runtime, hold) = one_blocking_thread_held();
     runtime.block_on(async move {
-        let genl = Genl::default();
+        let genl = Genl::new(Handle::current());
         genl.socket(node_id(1)).expect("a generic netlink socket");
         let socket = socket_of(&genl, node_id(1));
         let mut destroy = pin!(genl.destroy(node_id(1)));
@@ -160,7 +161,7 @@ fn the_last_descriptor_goes_to_the_blocking_thread_only_once_the_connection_is_g
 fn a_release_whose_destroy_is_dropped_is_waited_for_by_destroy_all() {
     let (runtime, hold) = one_blocking_thread_held();
     runtime.block_on(async move {
-        let genl = Genl::default();
+        let genl = Genl::new(Handle::current());
         genl.socket(node_id(1)).expect("a generic netlink socket");
         let socket = socket_of(&genl, node_id(1));
         let mut destroy = Box::pin(genl.destroy(node_id(1)));
@@ -189,7 +190,7 @@ fn a_release_whose_destroy_is_dropped_is_waited_for_by_destroy_all() {
 fn destroy_all_closes_every_nodes_socket_at_once() {
     let (runtime, hold) = one_blocking_thread_held();
     runtime.block_on(async move {
-        let genl = Genl::default();
+        let genl = Genl::new(Handle::current());
         let nodes = [node_id(1), node_id(4)];
         for node in nodes {
             genl.socket(node).expect("a generic netlink socket");
@@ -219,7 +220,7 @@ fn destroy_all_closes_every_nodes_socket_at_once() {
 
 #[tokio::test]
 async fn a_socket_dropped_without_its_close_is_released_once_its_connection_is_gone() {
-    let genl = Genl::default();
+    let genl = Genl::new(Handle::current());
     genl.socket(node_id(1)).expect("a generic netlink socket");
     let socket = socket_of(&genl, node_id(1));
     drop(genl);

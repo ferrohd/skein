@@ -14,21 +14,24 @@
 
 mod connection;
 mod error;
+mod ifindex;
 #[cfg(test)]
 mod testing;
 
 pub use self::connection::NetlinkSocket;
 pub(crate) use self::connection::{Connection, Opened};
 pub use self::error::NetlinkError;
-pub(crate) use self::error::{gone, refused, refused_as_gone};
+pub(crate) use self::error::{GONE, errno, nl80211_refused, refused};
+pub(crate) use self::ifindex::IfIndex;
 #[cfg(test)]
-pub(crate) use self::testing::{logged, logged_from};
+pub(crate) use self::testing::{if_index, logged, logged_from};
+pub use crate::testbed::genl::NoChannelMax;
 
 /// The generic netlink codec, and nl80211's family, its `card_max` and its move of a wiphy.
 pub(crate) mod genl {
     pub(crate) use crate::testbed::genl::{
-        Family, Message, Wiphy, acknowledged, card_max, dump, flag, set_wiphy_netns, text_attr,
-        u32_attr,
+        Dump, Family, Message, Wiphy, acknowledged, dump, flag, set_wiphy_netns, text_attr,
+        u32_attr, wiphy_dump,
     };
     #[cfg(test)]
     pub(crate) use crate::testbed::genl::{emitted, header, recorded_bytes};
@@ -37,8 +40,7 @@ pub(crate) mod genl {
 /// batman-adv's dumps of a mesh interface's originators, neighbours and local clients.
 pub(crate) mod batman {
     pub(crate) use crate::testbed::batman::{
-        Batadv, BatmanError, Neighbour, Route, best_routes, inactive, local_clients,
-        local_translations, neighbours, neighbours_of, originators,
+        Batadv, BatmanError, INACTIVE, LocalTranslations, Neighbour, Neighbours, Originators, Route,
     };
 }
 
@@ -47,7 +49,7 @@ pub(crate) mod nl80211 {
     #[cfg(test)]
     pub(crate) use crate::testbed::metrics::nl80211::{Channel, Plink};
     pub(crate) use crate::testbed::metrics::nl80211::{
-        Interface, Signal, Station, StationError, Width, interfaces, stations,
+        Interface, Signal, Station, StationError, Width, interface_dump, station_dump,
     };
 }
 

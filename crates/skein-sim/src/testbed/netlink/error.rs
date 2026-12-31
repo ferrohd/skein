@@ -2,25 +2,31 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Why a netlink request failed, or its socket could not be opened: the kernel's refusal, its
-//! errno, or the socket's or the exchange's failure. A refusal that says the interface asked about
-//! is not there ([`gone`], [`refused_as_gone`]) is what a node that is off or booting gives.
+//! errno read where the reply enters ([`NetlinkError::nack`], [`refused`], [`nl80211_refused`]),
+//! or the socket's or the exchange's failure. A caller tells refusals apart by matching their
+//! errno: [`GONE`], the interface asked about not there, is what a node that is off or booting
+//! gives.
 
-use std::io;
-
+use netlink_packet_core::ErrorMessage;
+use nix::errno::Errno;
 use thiserror::Error;
 use wl_nl80211::Nl80211Error;
 
 use super::NetlinkSocket;
 
+/// The refusal that says the interface asked about is not there (`ENODEV`): a node that is off or
+/// booting, or an interface gone since a dump found it.
+pub(crate) const GONE: Errno = Errno::ENODEV;
+
 /// Why a netlink request failed, or its socket could not be opened.
 #[derive(Debug, Error)]
 pub enum NetlinkError {
-    /// The kernel refused the request.
+    /// The kernel refused the request, with this errno.
     #[error("the kernel refused it")]
-    Refused(#[source] io::Error),
+    Refused(#[source] Errno),
     /// A netlink socket could not be opened.
     #[error("opening a {0} socket")]
-    Socket(NetlinkSocket, #[source] io::Error),
+    Socket(NetlinkSocket, #[source] std::io::Error),
     /// A generic netlink socket could not be opened.
     #[error("opening a generic netlink socket")]
     GenericSocket(#[source] genetlink::GenetlinkError),
@@ -51,27 +57,38 @@ impl NetlinkError {
             Self::NoReply => "no-reply",
         }
     }
+
+    /// The kernel's refusal `nack`, whose code is its errno negated (netlink(7)).
+    #[must_use]
+    pub(crate) const fn nack(nack: &ErrorMessage) -> Self {
+        Self::Refused(errno(nack.code))
+    }
+}
+
+/// The errno a netlink message carries as `code`, negated, as a refusal's code or a dump's end's;
+/// `saturating_abs`, as netlink-packet-core's `to_io` does, so a malformed `i32::MIN` stays one.
+pub(crate) const fn errno(code: i32) -> Errno {
+    Errno::from_raw(code.saturating_abs())
 }
 
 /// The error of an rtnetlink request: the kernel's refusal is its errno
 /// ([`NetlinkError::Refused`]), anything else the exchange's failure ([`NetlinkError::Rtnetlink`]).
 pub(crate) fn refused(e: rtnetlink::Error) -> NetlinkError {
     if let rtnetlink::Error::NetlinkError(message) = &e {
-        NetlinkError::Refused(message.to_io())
+        NetlinkError::nack(message)
     } else {
         NetlinkError::Rtnetlink(Box::new(e))
     }
 }
 
-/// Whether the kernel's refusal `error` says the interface asked about is not there (`ENODEV`).
-pub(crate) fn gone(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(nix::libc::ENODEV)
-}
-
-/// Whether nl80211's failure `error` is the kernel's refusal because the interface asked about is
-/// not there ([`gone`]).
-pub(crate) fn refused_as_gone(error: &Nl80211Error) -> bool {
-    matches!(error, Nl80211Error::NetlinkError { error, .. } if gone(&error.to_io()))
+/// The error of an nl80211 request: the kernel's refusal is its errno
+/// ([`NetlinkError::Refused`]), anything else wl-nl80211's failure ([`NetlinkError::Nl80211`]).
+pub(crate) fn nl80211_refused(e: Nl80211Error) -> NetlinkError {
+    if let Nl80211Error::NetlinkError { error, .. } = &e {
+        NetlinkError::nack(error)
+    } else {
+        NetlinkError::Nl80211(Box::new(e))
+    }
 }
 
 #[cfg(test)]

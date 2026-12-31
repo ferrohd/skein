@@ -9,10 +9,12 @@
 //! `checks.header-numbers` asserts it against linux-skein's headers.
 
 use std::fmt;
-use std::io;
 use std::marker::PhantomData;
+use std::num::ParseIntError;
+use std::os::fd::{AsRawFd as _, BorrowedFd};
+use std::str::FromStr;
 
-use futures::StreamExt as _;
+use futures::{StreamExt as _, TryStreamExt as _};
 use genetlink::GenetlinkHandle;
 use netlink_packet_core::{
     DecodeError, DefaultNla, EmitWriter, Emitable, EncodeError, ErrorMessage, NLM_F_ACK,
@@ -21,12 +23,14 @@ use netlink_packet_core::{
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
+use thiserror::Error;
 use wl_nl80211::{
-    Nl80211Attr, Nl80211BandAttr, Nl80211Frequency, Nl80211FrequencyAttr, Nl80211Message,
+    Nl80211Attr, Nl80211BandAttr, Nl80211Frequency, Nl80211FrequencyAttr, Nl80211Handle,
+    Nl80211Message,
 };
 
 pub(crate) use self::reply::{Reader, ReplyError};
-use super::netlink::NetlinkError;
+use super::netlink::{NetlinkError, errno, nl80211_refused};
 
 mod reply;
 
@@ -40,35 +44,83 @@ const NL80211_ATTR_WIPHY: u16 = 1;
 /// `NL80211_ATTR_NETNS_FD` (u32).
 const NL80211_ATTR_NETNS_FD: u16 = 219;
 
-/// A radio's wiphy index, which nl80211 names it by.
+/// A radio's wiphy index, which nl80211 names it by: read from its decimal text, as sysfs gives it
+/// (`FromStr`), and used only by the requests here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Wiphy(u32);
 
-impl Wiphy {
-    /// The wiphy of index `index`, as the kernel numbers it.
-    #[must_use]
-    pub(crate) const fn new(index: u32) -> Self {
-        Self(index)
-    }
+impl FromStr for Wiphy {
+    type Err = ParseIntError;
 
-    /// Its index.
-    #[must_use]
-    pub(crate) const fn index(self) -> u32 {
-        self.0
+    fn from_str(text: &str) -> Result<Self, ParseIntError> {
+        text.parse().map(Self)
     }
 }
 
 /// mBm in a dBm (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER` is in mBm).
 const MBM_PER_DBM: u32 = 100;
 
+/// The wiphy dump of `wiphy` over `handle`: what its card allows on each channel, which only
+/// [`WiphyDump::card_max`] reads.
+///
+/// # Errors
+/// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Nl80211`] if
+/// wl-nl80211 could not send it or decode a reply.
+pub(crate) async fn wiphy_dump(
+    handle: &Nl80211Handle,
+    wiphy: Wiphy,
+) -> Result<WiphyDump, NetlinkError> {
+    let replies: Vec<_> = handle
+        .wiphy()
+        .get()
+        .wiphy_index(wiphy.0)
+        .execute()
+        .await
+        .try_collect()
+        .await
+        .map_err(nl80211_refused)?;
+    Ok(WiphyDump(
+        replies.into_iter().map(|reply| reply.payload).collect(),
+    ))
+}
+
+/// Every message of a wiphy dump ([`wiphy_dump`]).
+#[derive(Debug)]
+#[must_use = "a dump's messages say nothing until they are read"]
+pub(crate) struct WiphyDump(Vec<Nl80211Message>);
+
+impl WiphyDump {
+    /// What the card allows on the channel at `frequency`: 05 §2.3's `card_max` ([`card_max`]).
+    ///
+    /// # Errors
+    /// [`NoChannelMax`] with why the dump gives none.
+    pub(crate) fn card_max(&self, frequency: Khz) -> Result<TxLevel, NoChannelMax> {
+        card_max(&self.0, frequency)
+    }
+}
+
+/// Why a wiphy dump gives no `card_max` for a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum NoChannelMax {
+    /// No message lists the channel.
+    #[error("the card lists no such channel")]
+    NotListed,
+    /// The channel is disabled (`NL80211_FREQUENCY_ATTR_DISABLED`).
+    #[error("the channel is disabled")]
+    Disabled,
+    /// The channel is listed without a power (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER`).
+    #[error("the channel has no maximum TX power")]
+    NoPower,
+}
+
 /// What a wiphy dump's `messages` say the channel at `frequency` allows: its
 /// `NL80211_FREQUENCY_ATTR_MAX_TX_POWER`, rounded down to whole dBm, since the card allows no
-/// more. `None` when no message lists the channel with a power, or it is disabled. A split dump
-/// spreads a band's channels over several messages, so every message is searched.
-pub(crate) fn card_max<'m>(
+/// more. A split dump spreads a band's channels over several messages, so every message is
+/// searched.
+fn card_max<'m>(
     messages: impl IntoIterator<Item = &'m Nl80211Message>,
     frequency: Khz,
-) -> Option<TxLevel> {
+) -> Result<TxLevel, NoChannelMax> {
     // wl-nl80211's enums grow with the kernel's attributes: `if let` takes the one wanted.
     messages
         .into_iter()
@@ -91,6 +143,7 @@ pub(crate) fn card_max<'m>(
         })
         .flatten()
         .find(|channel| centre(channel) == Some(frequency))
+        .ok_or(NoChannelMax::NotListed)
         .and_then(allowed)
 }
 
@@ -111,20 +164,29 @@ fn centre(channel: &Nl80211Frequency) -> Option<Khz> {
         .map(Khz::from_khz)
 }
 
-/// What a channel allows: none if it is disabled, else its power in whole dBm.
-fn allowed(channel: &Nl80211Frequency) -> Option<TxLevel> {
+/// What a channel allows: nothing if it is disabled or has no power, else its power in whole dBm.
+fn allowed(channel: &Nl80211Frequency) -> Result<TxLevel, NoChannelMax> {
     let disabled = channel
         .attributes
         .iter()
         .any(|attribute| matches!(attribute, Nl80211FrequencyAttr::Disabled));
-    let mbm = channel.attributes.iter().find_map(|attribute| {
-        if let Nl80211FrequencyAttr::MaxTxPower(mbm) = attribute {
-            Some(*mbm)
-        } else {
-            None
-        }
-    })?;
-    (!disabled).then(|| TxLevel::from_dbm(u8::try_from(mbm / MBM_PER_DBM).unwrap_or(u8::MAX)))
+    if disabled {
+        return Err(NoChannelMax::Disabled);
+    }
+    let mbm = channel
+        .attributes
+        .iter()
+        .find_map(|attribute| {
+            if let Nl80211FrequencyAttr::MaxTxPower(mbm) = attribute {
+                Some(*mbm)
+            } else {
+                None
+            }
+        })
+        .ok_or(NoChannelMax::NoPower)?;
+    Ok(TxLevel::from_dbm(
+        u8::try_from(mbm / MBM_PER_DBM).unwrap_or(u8::MAX),
+    ))
 }
 
 /// A generic netlink family skein-sim sends requests to.
@@ -173,17 +235,63 @@ impl<F> Message<F> {
     }
 }
 
-/// Sends `request` as a dump over `handle` and collects every reply. A refusal is the kernel's
-/// errno ([`NetlinkError::Refused`]), whether it refused the dump or ended it with an error.
+/// A dump of a family: its request, and the one reader of its replies, so a dump's replies are read
+/// as its own and no other's ([`dump`], [`Replies`]).
+pub(crate) trait Dump {
+    /// The family it asks.
+    type Family: Family;
+    /// What its replies say.
+    type Read;
+    /// Why they say nothing: a reply that is not what the request asked for.
+    type Error;
+
+    /// The request.
+    fn request(&self) -> Message<Self::Family>;
+
+    /// What `replies`, every reply of the dump in order, say.
+    ///
+    /// # Errors
+    /// [`Self::Error`] for a reply that is not what the request asked for.
+    fn read(replies: &[Message<Self::Family>]) -> Result<Self::Read, Self::Error>;
+}
+
+/// Every reply of a dump `D`, which only `D` reads ([`Self::read`]).
+#[must_use = "a dump's replies say nothing until they are read"]
+pub(crate) struct Replies<D: Dump> {
+    messages: Vec<Message<D::Family>>,
+    dump: PhantomData<fn() -> D>,
+}
+
+impl<D: Dump> Replies<D> {
+    /// What the replies say, as `D` reads them.
+    ///
+    /// # Errors
+    /// `D`'s error for a reply that is not what the request asked for.
+    pub(crate) fn read(&self) -> Result<D::Read, D::Error> {
+        D::read(&self.messages)
+    }
+}
+
+impl<D: Dump> fmt::Debug for Replies<D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Replies")
+            .field("messages", &self.messages)
+            .finish()
+    }
+}
+
+/// Sends `dump`'s request over `handle` and collects every reply, for `dump` to read. A refusal is
+/// the kernel's errno ([`NetlinkError::Refused`]), whether it refused the dump or ended it with an
+/// error.
 ///
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the dump or ended it with an error, and
 /// [`NetlinkError::Genetlink`] if the request could not be sent or a reply received.
-pub(crate) async fn dump<F: Family>(
+pub(crate) async fn dump<D: Dump>(
     handle: &GenetlinkHandle,
-    request: Message<F>,
-) -> Result<Vec<Message<F>>, NetlinkError> {
-    let mut message = NetlinkMessage::from(GenlMessage::from_payload(request));
+    dump: &D,
+) -> Result<Replies<D>, NetlinkError> {
+    let mut message = NetlinkMessage::from(GenlMessage::from_payload(dump.request()));
     message.header.flags = NLM_F_REQUEST | NLM_F_DUMP;
     let mut replies = handle
         .request(message)
@@ -194,7 +302,10 @@ pub(crate) async fn dump<F: Family>(
         let payload = reply.map_err(NetlinkError::Genetlink)?.payload;
         messages.extend(dumped(payload)?);
     }
-    Ok(messages)
+    Ok(Replies {
+        messages,
+        dump: PhantomData,
+    })
 }
 
 /// What one message of a dump's answer is: a reply, the kernel's refusal (its errno), or nothing.
@@ -209,26 +320,27 @@ fn dumped<F>(
     } else if let NetlinkPayload::Error(error) = &payload
         && !error.is_ack()
     {
-        Err(NetlinkError::Refused(error.to_io()))
+        Err(NetlinkError::nack(error))
     } else if let NetlinkPayload::Done(done) = &payload
         && let Some(code) = done.code
         && code != 0
     {
-        Err(NetlinkError::Refused(io::Error::from_raw_os_error(
-            code.saturating_abs(),
-        )))
+        Err(NetlinkError::Refused(errno(code)))
     } else {
         Ok(None)
     }
 }
 
-/// `NL80211_CMD_SET_WIPHY_NETNS`: moves `wiphy` into the namespace open as `netns_fd`.
-pub(crate) fn set_wiphy_netns(wiphy: Wiphy, netns_fd: u32) -> Message<Nl80211> {
+/// `NL80211_CMD_SET_WIPHY_NETNS`: moves `wiphy` into the namespace open as `netns`, whose
+/// descriptor must stay open until the kernel has taken the request.
+pub(crate) fn set_wiphy_netns(wiphy: Wiphy, netns: BorrowedFd<'_>) -> Message<Nl80211> {
+    // An open descriptor is never negative.
+    let fd = netns.as_raw_fd().cast_unsigned();
     Message::new(
         NL80211_CMD_SET_WIPHY_NETNS,
         vec![
             u32_attr(NL80211_ATTR_WIPHY, wiphy.0),
-            u32_attr(NL80211_ATTR_NETNS_FD, netns_fd),
+            u32_attr(NL80211_ATTR_NETNS_FD, fd),
         ],
     )
 }
@@ -375,10 +487,10 @@ pub(crate) async fn acknowledged<F: Family>(
 /// returns the radio's ID); or, for a negative code, the errno of the kernel's refusal.
 #[expect(
     clippy::map_err_ignore,
-    reason = "a negative code is the errno, which `to_io` keeps"
+    reason = "a negative code is the errno, which `nack` keeps"
 )]
 fn acknowledgement(error: &ErrorMessage) -> Result<u32, NetlinkError> {
-    u32::try_from(error.code).map_err(|_| NetlinkError::Refused(error.to_io()))
+    u32::try_from(error.code).map_err(|_| NetlinkError::nack(error))
 }
 
 #[cfg(test)]

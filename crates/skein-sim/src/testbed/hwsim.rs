@@ -33,24 +33,24 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::io;
 use std::mem;
-use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
+use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use futures::TryStreamExt as _;
 use futures::future::join_all;
 use genetlink::GenetlinkHandle;
 use netlink_packet_core::DefaultNla;
 use skein_common::identity::{MacAddress, NodeId, WIPHY_PERMANENT_ADDRESS, WIPHYS_DIR};
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
+use tokio::runtime::Handle;
 use tokio::task::{JoinError, JoinHandle};
 use tracing::Span;
 use wl_nl80211::Nl80211Handle;
 
 use super::lock;
 use super::netlink::genl::{
-    Family, Message, Wiphy, acknowledged, card_max, flag, set_wiphy_netns, text_attr, u32_attr,
+    Family, Message, Wiphy, acknowledged, flag, set_wiphy_netns, text_attr, u32_attr, wiphy_dump,
 };
 use super::netlink::{Connection, NetlinkError, Opened};
 use super::plan::{Netns, Radio};
@@ -119,10 +119,12 @@ fn new_radio(radio: Radio) -> Message<Hwsim> {
 }
 
 /// The radios port over generic netlink: a socket for hwsim and nl80211 per node, opened with its
-/// node's first radio. A node's radios live as long as its socket does. The sockets are behind a
-/// lock held for no request, so one node's radios are made or destroyed while another's are.
-#[derive(Debug, Default)]
+/// node's first radio, its connection run on the port's runtime. A node's radios live as long as
+/// its socket does. The sockets are behind a lock held for no request, so one node's radios are
+/// made or destroyed while another's are.
+#[derive(Debug)]
 pub(crate) struct Genl {
+    runtime: Handle,
     sockets: Mutex<BTreeMap<NodeId, Socket>>,
     /// The releases whose close was dropped before they ended ([`Release`]), which
     /// [`Genl::destroy_all`] waits for.
@@ -144,6 +146,16 @@ struct Socket {
 }
 
 impl Genl {
+    /// The radios port whose sockets' connections run on `runtime`.
+    #[must_use]
+    pub(crate) fn new(runtime: Handle) -> Self {
+        Self {
+            runtime,
+            sockets: Mutex::default(),
+            cut: Mutex::default(),
+        }
+    }
+
     /// The sockets, locked ([`lock()`]): a socket is put in or taken out in one step.
     fn sockets(&self) -> MutexGuard<'_, BTreeMap<NodeId, Socket>> {
         lock(&self.sockets)
@@ -155,16 +167,16 @@ impl Genl {
         let mut sockets = self.sockets();
         let socket = match sockets.entry(node) {
             Entry::Occupied(socket) => socket.into_mut(),
-            Entry::Vacant(free) => free.insert(Socket::open()?),
+            Entry::Vacant(free) => free.insert(Socket::open(&self.runtime)?),
         };
         Ok(socket.connection.handle().clone())
     }
 }
 
 impl Socket {
-    /// Opens a socket.
-    fn open() -> Result<Self, NetlinkError> {
-        let mut opened = Opened::<GenetlinkHandle>::open()?;
+    /// Opens a socket, its connection run on `runtime`.
+    fn open(runtime: &Handle) -> Result<Self, NetlinkError> {
+        let mut opened = Opened::<GenetlinkHandle>::open(runtime)?;
         // Every request gets its acknowledgement: the first radio's ID is 0, so `NEW_RADIO`'s ack
         // is a plain one, which netlink-proto would otherwise drop (measured in the VM test
         // `sim-testbed`, 2026-12-20).
@@ -260,44 +272,35 @@ impl Radios for Genl {
         let path = dir.join(WIPHY_INDEX);
         let text = read(&path).await?;
         match text.parse() {
-            Ok(index) => Ok(NewRadio {
-                radio,
-                wiphy: Wiphy::new(index),
-            }),
+            Ok(wiphy) => Ok(NewRadio { radio, wiphy }),
             Err(source) => Err(PortError::WiphyIndex { path, text, source }),
         }
     }
 
     async fn card_max(&self, radio: &NewRadio, frequency: Khz) -> Result<TxLevel, PortError> {
         let nl80211 = Nl80211Handle::from(self.socket(radio.radio.node())?);
-        let replies: Vec<_> = nl80211
-            .wiphy()
-            .get()
-            .wiphy_index(radio.wiphy.index())
-            .execute()
-            .await
-            .try_collect()
-            .await
-            .map_err(|e| NetlinkError::Nl80211(Box::new(e)))?;
-        card_max(replies.iter().map(|reply| &reply.payload), frequency).ok_or(
-            PortError::NoCardMax {
+        let dump = wiphy_dump(&nl80211, radio.wiphy).await?;
+        dump.card_max(frequency)
+            .map_err(|reason| PortError::NoCardMax {
                 radio: radio.radio,
                 frequency,
-            },
-        )
+                reason,
+            })
     }
 
     async fn move_to(&self, radio: Placed<'_, NewRadio>) -> Result<(), PortError> {
         let (radio, into) = radio.into_parts();
         let handle = self.socket(radio.radio.node())?;
-        // An open descriptor is never negative.
-        let fd = into.as_fd().as_raw_fd().cast_unsigned();
-        acknowledged(handle, set_wiphy_netns(radio.wiphy, fd)).await?;
+        acknowledged(handle, set_wiphy_netns(radio.wiphy, into.as_fd())).await?;
         Ok(())
     }
 
     async fn destroy_all(self) -> Result<(), PortError> {
-        let Self { sockets, cut } = self;
+        let Self {
+            runtime: _,
+            sockets,
+            cut,
+        } = self;
         let sockets = mem::take(&mut *lock(&sockets));
         // Every socket is closed, all at once, as their releases' waits in the kernel overlap
         // (ADR-158), even after one fails; then every release a dropped close left is waited for.

@@ -5,20 +5,31 @@
 //! length (header included) and a 16-bit type, both in host order, then the value, padded to 4 bytes
 //! (`include/uapi/linux/netlink.h`); `NLA_U32` values are in host order.
 
+use std::fs::File;
+use std::os::fd::AsFd as _;
+
 use netlink_packet_core::{DoneMessage, Nla as _};
+use nix::errno::Errno;
 use rstest::rstest;
 
 use super::*;
 
+/// A file whose descriptor stands for a namespace's: the request carries only its number.
+fn netns() -> File {
+    File::open("/dev/null").expect("/dev/null")
+}
+
 #[test]
 fn a_radio_moves_by_its_wiphy_index_into_the_namespace_of_a_file_descriptor() {
-    let message = set_wiphy_netns(Wiphy(3), 9);
+    let netns = netns();
+    let message = set_wiphy_netns(Wiphy(3), netns.as_fd());
+    let fd = u32::try_from(netns.as_raw_fd()).expect("an open descriptor");
     let expected = [
         // NL80211_ATTR_WIPHY = 1, NL80211_ATTR_NETNS_FD = 219.
         header(4, 1),
         3_u32.to_ne_bytes().to_vec(),
         header(4, 219),
-        9_u32.to_ne_bytes().to_vec(),
+        fd.to_ne_bytes().to_vec(),
     ]
     .concat();
     assert_eq!(emitted(&message), expected);
@@ -45,26 +56,29 @@ fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_
         let NetlinkError::Refused(source) = e else {
             panic!("not a refusal: {e:?}");
         };
-        source.raw_os_error()
+        Some(source)
     });
-    assert_eq!(outcome, expected);
+    assert_eq!(outcome, expected.map_err(|e| e.map(Errno::from_raw)));
 }
 
 /// A dump's answer `payload` as [`dumped`] reads it: the reply's command, or the refusal's errno.
-fn dumped_as(payload: NetlinkPayload<GenlMessage<Message<Nl80211>>>) -> Result<Option<u8>, i32> {
+fn dumped_as(payload: NetlinkPayload<GenlMessage<Message<Nl80211>>>) -> Result<Option<u8>, Errno> {
     dumped(payload)
         .map(|reply| reply.map(|reply| reply.command()))
         .map_err(|e| {
             let NetlinkError::Refused(source) = e else {
                 panic!("not a refusal: {e:?}");
             };
-            source.raw_os_error().expect("an errno")
+            source
         })
 }
 
 #[rstest]
 #[case::a_reply(
-    NetlinkPayload::InnerMessage(GenlMessage::from_payload(set_wiphy_netns(Wiphy(3), 9))),
+    NetlinkPayload::InnerMessage(GenlMessage::from_payload(set_wiphy_netns(
+        Wiphy(3),
+        netns().as_fd()
+    ))),
     Ok(Some(49))
 )]
 #[case::an_acknowledgement(
@@ -85,12 +99,12 @@ fn a_dumps_answer_is_its_replies_unless_the_kernel_refused_the_dump_or_ended_it_
     #[case] payload: NetlinkPayload<GenlMessage<Message<Nl80211>>>,
     #[case] expected: Result<Option<u8>, i32>,
 ) {
-    assert_eq!(dumped_as(payload), expected);
+    assert_eq!(dumped_as(payload), expected.map_err(Errno::from_raw));
 }
 
 #[test]
 fn a_reply_keeps_its_command_and_attributes() {
-    let sent = set_wiphy_netns(Wiphy(3), 9);
+    let sent = set_wiphy_netns(Wiphy(3), netns().as_fd());
     let bytes = emitted(&sent);
     let header = GenlHeader {
         cmd: 49,
@@ -176,18 +190,18 @@ mod card_max {
     }
 
     #[rstest]
-    #[case::listed_in_the_first_message(2412, Some(20))]
-    #[case::listed_in_the_second_message(2472, Some(20))]
-    #[case::on_5_ghz(5500, Some(27))]
+    #[case::listed_in_the_first_message(2412, Ok(20))]
+    #[case::listed_in_the_second_message(2472, Ok(20))]
+    #[case::on_5_ghz(5500, Ok(27))]
     // 27.5 dBm: the card allows no more than 27.
-    #[case::at_27_5_dbm(5660, Some(27))]
-    // Disabled, without a power, or not listed: nothing.
-    #[case::disabled(2484, None)]
-    #[case::without_a_power(5700, None)]
-    #[case::not_listed(5180, None)]
+    #[case::at_27_5_dbm(5660, Ok(27))]
+    // Disabled, without a power, or not listed: nothing, and why.
+    #[case::disabled(2484, Err(NoChannelMax::Disabled))]
+    #[case::without_a_power(5700, Err(NoChannelMax::NoPower))]
+    #[case::not_listed(5180, Err(NoChannelMax::NotListed))]
     fn a_channels_power_is_found_in_whichever_message_lists_it_in_whole_dbm_rounded_down(
         #[case] mhz: u32,
-        #[case] expected: Option<u8>,
+        #[case] expected: Result<u8, NoChannelMax>,
     ) {
         assert_eq!(
             card_max(&dump(), Khz::from_mhz(mhz)).map(TxLevel::dbm),
@@ -208,14 +222,17 @@ mod card_max {
                 channel(1, 2417, vec![power(u32::MAX)]),
             ],
         )];
-        assert_eq!(card_max(&dump, Khz::from_mhz(2412)), None);
+        assert_eq!(
+            card_max(&dump, Khz::from_mhz(2412)),
+            Err(NoChannelMax::NotListed)
+        );
         assert_eq!(
             card_max(&dump, Khz::from_khz(2_412_500)).map(TxLevel::dbm),
-            Some(10)
+            Ok(10)
         );
         assert_eq!(
             card_max(&dump, Khz::from_mhz(2417)).map(TxLevel::dbm),
-            Some(255)
+            Ok(255)
         );
     }
 

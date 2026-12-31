@@ -9,6 +9,7 @@ use std::fs;
 use std::future;
 use std::path::Path;
 
+use nix::errno::Errno;
 use rstest::rstest;
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
@@ -215,7 +216,7 @@ async fn the_hold_ends_when_the_links_cannot_follow() {
     let links = async {
         tokio::time::sleep(Duration::from_secs(3)).await;
         Err(PlayError::Links(PortError::Netlink(NetlinkError::Refused(
-            std::io::Error::other("refused"),
+            Errno::EIO,
         ))))
     };
     let held = hold(start, MINUTE, future::pending(), &medium, links).await;
