@@ -11,9 +11,9 @@ use skein_common::radio::{Band, Mounting, TxLevel};
 use skein_config::{DownReason, MissingItem};
 
 use super::*;
-use crate::observed::UnitState;
+use crate::observed::{Coverage, Ipv6, MeshNolearn, UnitState};
 use crate::testing::{
-    self, GROUND, OTHER_PASSPHRASE, PASSPHRASE, UAS, UNSET, lines, link_and_unit,
+    self, GROUND, OTHER_PASSPHRASE, PASSPHRASE, UAS, UNSET, joined_at, lines, link_and_unit,
 };
 
 /// The plan of `desired` over what the core knows.
@@ -56,6 +56,7 @@ const RUNS: &[&str] = &["nothing to do: runs"];
 const FRESH_MESH5: &[&str] = &[
     "stop: unit-may-run (unread)",
     "create-interface: not-present",
+    "ipv6-off: new-interface",
     "set-tx-power 22 dBm: before-start",
     "start: not-started",
 ];
@@ -125,12 +126,14 @@ fn an_antenna_change_on_one_band_touches_only_that_bands_tx_power(
     &[
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: plan-changed (passphrase)",
     ],
     &[
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
+        "ipv6-off: new-interface",
         "set-tx-power 22 dBm: before-start",
         "start: plan-changed (passphrase)",
     ]
@@ -141,6 +144,7 @@ fn an_antenna_change_on_one_band_touches_only_that_bands_tx_power(
     &[
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: plan-changed (passphrase)",
     ],
@@ -243,18 +247,6 @@ fn a_band_kept_down_by_its_verdict_leaves_the_other_untouched(
     assert_eq!(both_lines(&plan), (to_strings(mesh24), to_strings(mesh5)));
 }
 
-/// Readings of a band that runs as `GROUND` applied it: joined, at `level` of a 23 dBm card, in
-/// Italy, its unit running.
-fn running_at(level: u8) -> Readings {
-    Readings {
-        link: Reading::Known(MeshLink::Joined),
-        tx_power: Reading::Known(TxLevel::from_dbm(level)),
-        card_max: Reading::Known(TxLevel::from_dbm(23)),
-        regdomain: Reading::Known(testing::regdomain("IT")),
-        unit: Reading::Known(UnitState::Running),
-    }
-}
-
 /// The desired state of a node whose configuration cannot be read.
 fn unreadable() -> Desired {
     testing::desired("[node\n")
@@ -280,7 +272,7 @@ fn unreadable() -> Desired {
     Settled::Down(DownReason::MountingUnset)
 )]
 #[case::ground_read_back_as_applied(
-    applied_and_read(GROUND, running_at(15), running_at(22)),
+    applied_and_read(GROUND, joined_at(15), joined_at(22)),
     testing::desired(GROUND),
     Settled::Runs,
     Settled::Runs
@@ -310,44 +302,44 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
 #[rstest]
 #[case::the_interface_is_gone(
     link_and_unit(NO_INTERFACE, INACTIVE),
-    &["create-interface: gone", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
+    &["create-interface: gone", "ipv6-off: new-interface", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
 )]
 #[case::the_mesh_is_not_joined_yet(
     Readings { link: Reading::Known(MeshLink::NotJoined), ..Readings::UNKNOWN },
     RUNS
 )]
 #[case::the_tx_power_read_back_differs(
-    running_at(18),
+    joined_at(18),
     &["set-tx-power 15 dBm: read-back-differs (18 dBm)"]
 )]
 #[case::a_read_back_in_mbm_compares_in_whole_dbm(
     Readings {
         tx_power: Reading::Known(TxLevel::from_mbm_floor(1599)),
         card_max: Reading::Known(TxLevel::from_mbm_floor(2350)),
-        ..running_at(15)
+        ..joined_at(15)
     },
     RUNS
 )]
 #[case::a_read_back_without_the_cards_maximum_is_not_compared(
-    Readings { card_max: Reading::Unknown, ..running_at(18) },
+    Readings { card_max: Reading::Unknown, ..joined_at(18) },
     RUNS
 )]
 // mac80211 reports no level before the join (ADR-193 item 1): what a driver gives then is no
 // read-back, and its absence changes nothing.
 #[case::a_read_back_before_the_join_is_not_compared(
-    Readings { link: Reading::Known(MeshLink::NotJoined), ..running_at(18) },
+    Readings { link: Reading::Known(MeshLink::NotJoined), ..joined_at(18) },
     RUNS
 )]
 #[case::no_read_back_before_the_join_changes_nothing(
     Readings {
         link: Reading::Known(MeshLink::NotJoined),
         tx_power: Reading::Unknown,
-        ..running_at(15)
+        ..joined_at(15)
     },
     RUNS
 )]
 #[case::a_read_back_with_the_link_unread_is_not_compared(
-    Readings { link: Reading::Unknown, ..running_at(18) },
+    Readings { link: Reading::Unknown, ..joined_at(18) },
     RUNS
 )]
 #[case::the_cards_maximum_is_below_the_recorded_level(
@@ -355,12 +347,70 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
     &["set-tx-power 12 dBm: recorded-differs (15 dBm)"]
 )]
 #[case::the_cards_maximum_is_read_back(
-    Readings { card_max: Reading::Known(TxLevel::from_dbm(12)), ..running_at(12) },
+    Readings { card_max: Reading::Known(TxLevel::from_dbm(12)), ..joined_at(12) },
     RUNS
 )]
 #[case::the_regdomain_read_back_differs(
-    Readings { regdomain: Reading::Known(testing::regdomain("DE")), ..running_at(15) },
+    Readings { regdomain: Reading::Known(testing::regdomain("DE")), ..joined_at(15) },
     &["set-regdomain IT: read-back-differs (DE)"]
+)]
+// 04 §4.2: one class for the card, the longer distance's, 5000 m on `mesh24` (ADR-210).
+#[case::the_coverage_class_read_back_differs(
+    Readings {
+        coverage: Reading::Known(Coverage::Class(CoverageClass::new(7))),
+        ..joined_at(15)
+    },
+    &["set-coverage-class 12: read-back-differs (7)"]
+)]
+#[case::a_card_without_a_coverage_class_is_not_set_one(
+    Readings { coverage: Reading::Known(Coverage::Unsupported), ..joined_at(15) },
+    RUNS
+)]
+#[case::an_unread_coverage_class_is_not_set(
+    Readings { coverage: Reading::Unknown, ..joined_at(15) },
+    RUNS
+)]
+// A move into another network namespace turns IPv6 on again (ADR-180 item 3).
+#[case::ipv6_is_read_on(
+    Readings { ipv6: Reading::Known(Ipv6::On), ..joined_at(15) },
+    &["ipv6-off: read-on"]
+)]
+#[case::ipv6_unread_on_a_running_band_changes_nothing(
+    Readings { ipv6: Reading::Unknown, ..joined_at(15) },
+    RUNS
+)]
+#[case::mesh_nolearn_is_read_off_after_the_join(
+    Readings { nolearn: Reading::Known(MeshNolearn::Off), ..joined_at(15) },
+    &["set-mesh-nolearn: read-off"]
+)]
+// Before the join the kernel reads its defaults and refuses a change (`ENOLINK`).
+#[case::mesh_nolearn_read_off_before_the_join_waits_for_it(
+    Readings {
+        link: Reading::Known(MeshLink::NotJoined),
+        nolearn: Reading::Known(MeshNolearn::Off),
+        ..joined_at(15)
+    },
+    RUNS
+)]
+#[case::mesh_nolearn_unread_changes_nothing(
+    Readings { nolearn: Reading::Unknown, ..joined_at(15) },
+    RUNS
+)]
+#[case::every_setting_of_the_card_and_the_interface_differs(
+    Readings {
+        regdomain: Reading::Known(testing::regdomain("DE")),
+        coverage: Reading::Known(Coverage::Class(CoverageClass::new(0))),
+        ipv6: Reading::Known(Ipv6::On),
+        nolearn: Reading::Known(MeshNolearn::Off),
+        ..joined_at(18)
+    },
+    &[
+        "set-regdomain IT: read-back-differs (DE)",
+        "set-coverage-class 12: read-back-differs (0)",
+        "ipv6-off: read-on",
+        "set-tx-power 15 dBm: read-back-differs (18 dBm)",
+        "set-mesh-nolearn: read-off",
+    ]
 )]
 fn the_plan_corrects_what_the_readings_show_of_a_running_band(
     #[case] mesh24: Readings,
@@ -369,6 +419,27 @@ fn the_plan_corrects_what_the_readings_show_of_a_running_band(
     let observed = applied_and_read(GROUND, mesh24, Readings::UNKNOWN);
     let plan = plan_of(&testing::desired(GROUND), &observed);
     assert_eq!(both_lines(&plan), (to_strings(expected), to_strings(RUNS)));
+}
+
+/// 04 §4.2: one class for the card, the longer of the profile's two distances, though `mesh5` is
+/// down; the band that runs sets it.
+#[test]
+fn a_uas_node_sets_the_coverage_class_of_the_longer_distance_on_mesh24_alone() {
+    let mesh24 = Readings {
+        coverage: Reading::Known(Coverage::Class(CoverageClass::new(0))),
+        ..joined_at(15)
+    };
+    let plan = plan_of(
+        &testing::desired(UAS),
+        &applied_and_read(UAS, mesh24, UNIT_INACTIVE),
+    );
+    assert_eq!(
+        both_lines(&plan),
+        (
+            to_strings(&["set-coverage-class 12: read-back-differs (0)"]),
+            to_strings(&["nothing to do: down (mounting-forbids-band)"])
+        )
+    );
 }
 
 #[rstest]
@@ -388,6 +459,7 @@ fn a_band_radiod_has_no_record_of_starts_again_from_a_clean_slate(#[case] link: 
             to_strings(&[
                 "stop: unrecorded",
                 "create-interface: after-stop",
+                "ipv6-off: new-interface",
                 "set-tx-power 15 dBm: before-start",
                 "start: unrecorded"
             ]),
@@ -442,7 +514,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
 #[case::a_fresh_node(
     Before::Nothing,
     link_and_unit(NO_INTERFACE, INACTIVE),
-    &["create-interface: not-present", "set-tx-power 15 dBm: before-start", "start: not-started"]
+    &["create-interface: not-present", "ipv6-off: new-interface", "set-tx-power 15 dBm: before-start", "start: not-started"]
 )]
 #[case::a_fresh_node_its_unit_unread(
     Before::Nothing,
@@ -450,6 +522,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
     &[
         "stop: unit-may-run (unread)",
         "create-interface: not-present",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: not-started",
     ]
@@ -460,6 +533,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
     &[
         "stop: unit-may-run (running)",
         "create-interface: not-present",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: not-started",
     ]
@@ -470,6 +544,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
     &[
         "stop: unrecorded",
         "create-interface: after-stop",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: unrecorded",
     ]
@@ -480,6 +555,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
     &[
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: plan-changed (passphrase)",
     ]
@@ -490,6 +566,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
     &[
         "stop: unit-may-run (running)",
         "create-interface: gone",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: interface-gone",
     ]
@@ -498,12 +575,12 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
 #[case::a_driver_reload_its_unit_failed(
     Before::Started,
     link_and_unit(NO_INTERFACE, Reading::Known(UnitState::Failed)),
-    &["create-interface: gone", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
+    &["create-interface: gone", "ipv6-off: new-interface", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
 )]
 #[case::a_driver_reload_its_unit_inactive(
     Before::Started,
     link_and_unit(NO_INTERFACE, INACTIVE),
-    &["create-interface: gone", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
+    &["create-interface: gone", "ipv6-off: new-interface", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
 )]
 #[case::a_timed_out_start_that_came_up_after_a_driver_reload(
     Before::InterfaceCreated,
@@ -511,6 +588,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
     &[
         "stop: unit-may-run (running)",
         "create-interface: gone",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: not-started",
     ]
@@ -518,7 +596,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
 #[case::the_interface_radiod_created(
     Before::InterfaceCreated,
     link_and_unit(Reading::Known(MeshLink::NotJoined), RUNNING),
-    &["set-tx-power 15 dBm: before-start", "start: not-started"]
+    &["ipv6-off: unread", "set-tx-power 15 dBm: before-start", "start: not-started"]
 )]
 fn every_start_comes_right_after_its_interface_and_tx_power_and_no_unit_may_run_on_a_new_interface(
     #[case] before: Before,
@@ -531,54 +609,96 @@ fn every_start_comes_right_after_its_interface_and_tx_power_and_no_unit_may_run_
     assert_eq!(lines(plan.mesh24()), to_strings(expected));
 }
 
-/// What must hold of a band's actions in every state the core can be in (ADR-193, ADR-196):
-/// every start right after the TX power for it, where the formula gives one; no TX power for a
-/// start that does not follow; every interface's creation right before its TX power; no creation
-/// unless the unit is read stopped (`inactive` or `failed`) or a stop comes before it; a band
-/// whose verdict is down never ends a plan with its unit possibly running (read running, or
-/// unread), and settles once it is read stopped with no interface read and nothing recorded; and
-/// a band that should run never settles with its unit read `inactive` or `failed`. Generated over
-/// every record, link, unit state, card maximum and verdict of `mesh5`.
+/// What must hold of a band's actions in every state the core can be in (ADR-193, ADR-196,
+/// ADR-210): every start right after the TX power for it, where the formula gives one; no TX power
+/// for a start that does not follow; every interface's creation right before IPv6 off on it; IPv6
+/// off before every start, unless it starts on an interface read with IPv6 off; no creation
+/// unless the unit is read stopped (`inactive` or `failed`) or a stop comes before it; no
+/// `mesh_nolearn` but on a band read joined, in a plan that neither stops nor starts it; no
+/// coverage class on a card read without one or not read, and the node's on a card read with
+/// another; a band whose verdict is down never ends a plan with its unit possibly running (read
+/// running, or unread), and settles once it is read stopped with no interface read and nothing
+/// recorded, with no action but the stop; and a band that should run never settles with its unit
+/// read `inactive` or `failed`. Generated over every record, link, unit state, card maximum, IPv6
+/// state, `mesh_nolearn` reading, coverage-class reading and verdict of `mesh5`.
 #[test]
 fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under_a_unit_that_may_run()
  {
+    // Run: `GROUND`; down: its mounting unset (05 §5.4).
+    let verdicts = [GROUND, UNSET];
+    let mut cases = 0_u32;
+    for before in Before::ALL {
+        for readings in every_reading() {
+            for node_toml in verdicts {
+                let mut observed = before.observed();
+                observed.read(PerBand::new(Readings::UNKNOWN, readings));
+                let desired = testing::desired(node_toml);
+                let plan = plan_of(&desired, &observed);
+                assert_invariants(before, readings, &desired, &plan, node_toml);
+                cases = cases.saturating_add(1);
+            }
+        }
+    }
+    // Every combination: 4 records × 4 links × 4 unit states × 2 card maxima × 3 IPv6 states
+    // × 3 `mesh_nolearn` readings × 4 coverage-class readings × 2 verdicts.
+    assert_eq!(cases, 9216);
+}
+
+/// The reference node's coverage class with `GROUND`: its 5000 m `mesh24` distance (04 §4.2).
+const GROUND_COVERAGE: CoverageClass = CoverageClass::new(12);
+
+/// Every combination of the readings the generated test varies.
+fn every_reading() -> Vec<Readings> {
     let links = [
         Reading::Unknown,
         NO_INTERFACE,
         Reading::Known(MeshLink::NotJoined),
         Reading::Known(MeshLink::Joined),
     ];
-    let units = [Reading::Unknown]
+    let units: Vec<_> = [Reading::Unknown]
         .into_iter()
-        .chain(UnitState::VARIANTS.iter().copied().map(Reading::Known));
+        .chain(UnitState::VARIANTS.iter().copied().map(Reading::Known))
+        .collect();
     let card_maxima = [Reading::Unknown, Reading::Known(TxLevel::from_dbm(23))];
-    // Run: `GROUND`; down: its mounting unset (05 §5.4).
-    let verdicts = [GROUND, UNSET];
-    let mut cases = 0_u32;
-    for before in Before::ALL {
-        for link in links {
-            for unit in units.clone() {
-                for card_max in card_maxima {
-                    for node_toml in verdicts {
-                        let readings = Readings {
-                            link,
-                            card_max,
-                            unit,
-                            ..Readings::UNKNOWN
-                        };
-                        let mut observed = before.observed();
-                        observed.read(PerBand::new(Readings::UNKNOWN, readings));
-                        let desired = testing::desired(node_toml);
-                        let plan = plan_of(&desired, &observed);
-                        assert_invariants(before, readings, &desired, &plan, node_toml);
-                        cases = cases.saturating_add(1);
+    let ipv6 = [
+        Reading::Unknown,
+        Reading::Known(Ipv6::On),
+        Reading::Known(Ipv6::Off),
+    ];
+    let nolearn = [
+        Reading::Unknown,
+        Reading::Known(MeshNolearn::On),
+        Reading::Known(MeshNolearn::Off),
+    ];
+    let coverage = [
+        Reading::Unknown,
+        Reading::Known(Coverage::Class(GROUND_COVERAGE)),
+        Reading::Known(Coverage::Class(CoverageClass::new(0))),
+        Reading::Known(Coverage::Unsupported),
+    ];
+    let mut every = Vec::new();
+    for link in links {
+        for &unit in &units {
+            for card_max in card_maxima {
+                for ipv6 in ipv6 {
+                    for nolearn in nolearn {
+                        for coverage in coverage {
+                            every.push(Readings {
+                                link,
+                                card_max,
+                                unit,
+                                ipv6,
+                                nolearn,
+                                coverage,
+                                ..Readings::UNKNOWN
+                            });
+                        }
                     }
                 }
             }
         }
     }
-    // Every combination: 4 records × 4 links × 4 unit states × 2 card maxima × 2 verdicts.
-    assert_eq!(cases, 256);
+    every
 }
 
 /// The invariants of the generated test above, on `mesh5`'s steps in `plan`.
@@ -604,6 +724,12 @@ fn assert_invariants(
                 unit_stopped || has(BandActionKind::Stop),
                 "a down band's unit possibly running: {case}"
             );
+            assert!(
+                actions
+                    .iter()
+                    .all(|action| action.kind() == BandActionKind::Stop),
+                "a down band gets nothing but its stop: {case}"
+            );
             if matches!(before, Before::Nothing) && !readings.has_interface() && unit_stopped {
                 assert!(
                     matches!(plan.mesh5(), BandSteps::Settled(_)),
@@ -611,25 +737,52 @@ fn assert_invariants(
                 );
             }
         }
-        BandVerdict::Run(_) => assert!(
-            !unit_stopped || has(BandActionKind::Start),
-            "a band that should run, its unit stopped, not started: {case}"
-        ),
+        BandVerdict::Run(_) => {
+            assert!(
+                !unit_stopped || has(BandActionKind::Start),
+                "a band that should run, its unit stopped, not started: {case}"
+            );
+            assert_eq!(
+                has(BandActionKind::SetCoverageClass),
+                readings.coverage == Reading::Known(Coverage::Class(CoverageClass::new(0))),
+                "the coverage class set where, and only where, the card reads another: {case}"
+            );
+        }
+    }
+    if has(BandActionKind::SetMeshNolearn) {
+        assert!(
+            readings.has_joined()
+                && readings.nolearn == Reading::Known(MeshNolearn::Off)
+                && !has(BandActionKind::Stop)
+                && !has(BandActionKind::Start),
+            "mesh_nolearn only on a band read joined, which the plan neither stops nor starts: {case}"
+        );
     }
     for (i, action) in actions.iter().enumerate() {
         let previous = i.checked_sub(1).and_then(|i| actions.get(i));
         let next = actions.get(i.saturating_add(1));
+        let before_it = |kind| actions[..i].iter().any(|a| a.kind() == kind);
         match action {
-            BandAction::Start { .. } if gives_level => assert!(
-                matches!(
-                    previous,
-                    Some(BandAction::SetTxPower {
-                        reason: TxPowerReason::BeforeStart,
-                        ..
-                    })
-                ),
-                "a start right after its TX power: {case}"
-            ),
+            BandAction::Start { .. } => {
+                if gives_level {
+                    assert!(
+                        matches!(
+                            previous,
+                            Some(BandAction::SetTxPower {
+                                reason: TxPowerReason::BeforeStart,
+                                ..
+                            })
+                        ),
+                        "a start right after its TX power: {case}"
+                    );
+                }
+                assert!(
+                    before_it(BandActionKind::Ipv6Off)
+                        || (!before_it(BandActionKind::CreateInterface)
+                            && readings.ipv6 == Reading::Known(Ipv6::Off)),
+                    "IPv6 off before every start: {case}"
+                );
+            }
             BandAction::SetTxPower {
                 reason: TxPowerReason::BeforeStart,
                 ..
@@ -639,21 +792,20 @@ fn assert_invariants(
             ),
             BandAction::CreateInterface { .. } => {
                 assert!(
-                    matches!(next, Some(BandAction::SetTxPower { .. })),
-                    "a TX power right after the interface: {case}"
+                    matches!(next, Some(BandAction::Ipv6Off { .. })),
+                    "IPv6 off right after the interface: {case}"
                 );
                 assert!(
-                    unit_stopped
-                        || actions[..i]
-                            .iter()
-                            .any(|a| a.kind() == BandActionKind::Stop),
+                    unit_stopped || before_it(BandActionKind::Stop),
                     "no interface under a unit that may run: {case}"
                 );
             }
-            BandAction::Start { .. }
-            | BandAction::SetTxPower { .. }
+            BandAction::SetTxPower { .. }
             | BandAction::Stop { .. }
-            | BandAction::SetRegdomain { .. } => {}
+            | BandAction::SetRegdomain { .. }
+            | BandAction::SetCoverageClass { .. }
+            | BandAction::Ipv6Off { .. }
+            | BandAction::SetMeshNolearn { .. } => {}
         }
     }
 }
@@ -678,19 +830,39 @@ fn interfaces_created(node_toml: &str) -> Observed {
     GROUND,
     Band::Mesh24,
     Readings::UNKNOWN,
-    &["set-tx-power 15 dBm: before-start", "start: not-started"]
+    &["ipv6-off: unread", "set-tx-power 15 dBm: before-start", "start: not-started"]
 )]
 #[case::the_interface_read(
     GROUND,
     Band::Mesh24,
     Readings { link: Reading::Known(MeshLink::NotJoined), ..Readings::UNKNOWN },
+    &["ipv6-off: unread", "set-tx-power 15 dBm: before-start", "start: not-started"]
+)]
+#[case::the_interface_read_with_ipv6_off(
+    GROUND,
+    Band::Mesh24,
+    Readings {
+        link: Reading::Known(MeshLink::NotJoined),
+        ipv6: Reading::Known(Ipv6::Off),
+        ..Readings::UNKNOWN
+    },
     &["set-tx-power 15 dBm: before-start", "start: not-started"]
+)]
+#[case::the_interface_read_with_ipv6_on(
+    GROUND,
+    Band::Mesh24,
+    Readings {
+        link: Reading::Known(MeshLink::NotJoined),
+        ipv6: Reading::Known(Ipv6::On),
+        ..Readings::UNKNOWN
+    },
+    &["ipv6-off: read-on", "set-tx-power 15 dBm: before-start", "start: not-started"]
 )]
 #[case::the_interface_gone(
     GROUND,
     Band::Mesh24,
     link_and_unit(NO_INTERFACE, INACTIVE),
-    &["create-interface: gone", "set-tx-power 15 dBm: before-start", "start: not-started"]
+    &["create-interface: gone", "ipv6-off: new-interface", "set-tx-power 15 dBm: before-start", "start: not-started"]
 )]
 #[case::the_band_down(
     UNSET,
@@ -727,13 +899,13 @@ fn a_band_starts_on_the_interface_radiod_created_for_it(
     GROUND,
     Before::Started,
     link_and_unit(Reading::Known(MeshLink::Joined), INACTIVE),
-    &["set-tx-power 22 dBm: before-start", "start: unit-stopped"]
+    &["ipv6-off: unread", "set-tx-power 22 dBm: before-start", "start: unit-stopped"]
 )]
 #[case::its_unit_failed_its_interface_unread(
     GROUND,
     Before::Started,
     link_and_unit(Reading::Unknown, Reading::Known(UnitState::Failed)),
-    &["set-tx-power 22 dBm: before-start", "start: unit-stopped"]
+    &["ipv6-off: unread", "set-tx-power 22 dBm: before-start", "start: unit-stopped"]
 )]
 #[case::its_unit_running(
     GROUND,
@@ -790,9 +962,10 @@ fn a_bands_actions_come_in_the_order_of_05_section_5_2() {
         GROUND,
         Readings {
             regdomain: Reading::Known(testing::regdomain("DE")),
-            ..running_at(15)
+            coverage: Reading::Known(Coverage::Class(CoverageClass::new(0))),
+            ..joined_at(15)
         },
-        running_at(22),
+        joined_at(22),
     );
     assert_snapshot!(plan_of(&desired, &observed).to_string());
 }
@@ -804,8 +977,8 @@ fn a_fresh_node_in_the_wrong_regdomain_sets_it_before_it_starts_its_bands() {
         link: Reading::Known(MeshLink::NoInterface),
         card_max: Reading::Known(TxLevel::from_dbm(20)),
         regdomain: Reading::Known(testing::regdomain("US")),
-        tx_power: Reading::Unknown,
         unit: Reading::Known(UnitState::Inactive),
+        ..Readings::UNKNOWN
     };
     observed.read(PerBand::new(readings, readings));
     // mesh5's 22 dBm is above the card's 20 dBm.
@@ -853,9 +1026,15 @@ fn the_kinds_of_actions_are_listed_in_the_order_a_band_runs_them() {
             testing::regdomain("DE"),
             RegdomainReason::ReadBack(testing::regdomain("US")),
         )),
+        Some((
+            CoverageClass::new(12),
+            CoverageClassReason::ReadBack(CoverageClass::new(0)),
+        )),
         Some(CreateInterfaceReason::AfterStop),
+        Some(Ipv6OffReason::NewInterface),
         Some((power, TxPowerReason::BeforeStart)),
         Some(((), StartReason::Unrecorded)),
+        Some(MeshNolearnReason::ReadOff),
     );
     let kinds: Vec<_> = every_action.iter().map(BandAction::kind).collect();
     assert_eq!(kinds, BandActionKind::VARIANTS);

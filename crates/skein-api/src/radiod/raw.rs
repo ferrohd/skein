@@ -148,9 +148,12 @@ impl TryFrom<Action> for super::Action {
         match raw.action {
             BandActionKind::Stop => reason.parse().map(Self::Stop),
             BandActionKind::SetRegdomain => reason.parse().map(Self::SetRegdomain),
+            BandActionKind::SetCoverageClass => reason.parse().map(Self::SetCoverageClass),
             BandActionKind::CreateInterface => reason.parse().map(Self::CreateInterface),
+            BandActionKind::Ipv6Off => reason.parse().map(Self::Ipv6Off),
             BandActionKind::SetTxPower => reason.parse().map(Self::SetTxPower),
             BandActionKind::Start => reason.parse().map(Self::Start),
+            BandActionKind::SetMeshNolearn => reason.parse().map(Self::SetMeshNolearn),
         }
         .map_err(BodyError::UnknownReason)
     }

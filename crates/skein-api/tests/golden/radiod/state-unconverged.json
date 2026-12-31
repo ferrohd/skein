@@ -17,7 +17,12 @@
     "outcome": "unconverged",
     "bands": {
       "mesh24": {
-        "settled": "runs"
+        "actions": [
+          {
+            "action": "set-mesh-nolearn",
+            "reason": "read-off"
+          }
+        ]
       },
       "mesh5": {
         "actions": [

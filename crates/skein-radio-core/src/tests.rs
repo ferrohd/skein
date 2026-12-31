@@ -67,9 +67,12 @@ fn every_actions_kind_has_a_text_form() {
     assert_text_forms::<BandActionKind>(&[
         "stop",
         "set-regdomain",
+        "set-coverage-class",
         "create-interface",
+        "ipv6-off",
         "set-tx-power",
         "start",
+        "set-mesh-nolearn",
     ]);
 }
 
@@ -82,6 +85,9 @@ fn every_reasons_kind_has_a_text_form() {
         "unit-may-run",
     ]);
     assert_text_forms::<CreateInterfaceReasonKind>(&["not-present", "gone", "after-stop"]);
+    assert_text_forms::<Ipv6OffReasonKind>(&["new-interface", "read-on", "unread"]);
+    assert_text_forms::<CoverageClassReasonKind>(&["read-back-differs"]);
+    assert_text_forms::<MeshNolearnReasonKind>(&["read-off"]);
     assert_text_forms::<StartReasonKind>(&[
         "not-started",
         "interface-gone",

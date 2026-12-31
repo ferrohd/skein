@@ -5,7 +5,7 @@
 //! including a band the shell adopted (ADR-191).
 
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::radio::{Band, PerBand, Regdomain, TxLevel};
+use skein_common::radio::{Band, CoverageClass, PerBand, Regdomain, TxLevel};
 use skein_config::{Mesh5Plan, Mesh24Plan};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
@@ -56,6 +56,38 @@ impl TextForm for UnitState {
     const WHAT: &'static str = "unit state";
 }
 
+/// IPv6 on a band's mesh interface, as the shell reads its `disable_ipv6` sysctl (ADR-180 item 3):
+/// a new interface has it on, and a move into another network namespace turns it on again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ipv6 {
+    /// `disable_ipv6` is 0.
+    On,
+    /// `disable_ipv6` is 1.
+    Off,
+}
+
+/// A band's `mesh_nolearn` mesh parameter, as the shell reads it (04 §4.2, ADR-063). Before the
+/// join the kernel reads its defaults and refuses a change (`ENOLINK`; Linux 7.4
+/// `net/wireless/nl80211.c:10736-10738`, `:11116-11117`), so the core takes it after the join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeshNolearn {
+    /// 1: the mesh learns no path from the frames it forwards.
+    On,
+    /// 0, the kernel's default.
+    Off,
+}
+
+/// The coverage class of a band's card, as the shell reads it from its wiphy (04 §4.2, ADR-210),
+/// or that the card has none to set: mac80211 refuses it (`EOPNOTSUPP`) where the driver has no
+/// `set_coverage_class`, as `mac80211_hwsim` (Linux 7.4 `net/mac80211/driver-ops.h:431-434`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    /// The card's class.
+    Class(CoverageClass),
+    /// The card has no coverage class to set.
+    Unsupported,
+}
+
 /// Why a band's unit may run a supplicant: it runs, or its state is unread (ADR-196 item 4).
 /// The text form is its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
@@ -92,6 +124,12 @@ pub struct Readings {
     /// The state of the band's `wpa_supplicant@<band>` unit (ADR-196 item 4): its unit outlives
     /// a driver reload and radiod's restarts, and brings a reappearing interface up.
     pub unit: Reading<UnitState>,
+    /// IPv6 on the band's interface (ADR-180 item 3); unread while it has none.
+    pub ipv6: Reading<Ipv6>,
+    /// The band's `mesh_nolearn` (04 §4.2), which the core takes after the join alone.
+    pub nolearn: Reading<MeshNolearn>,
+    /// The coverage class of the band's card (04 §4.2, ADR-210).
+    pub coverage: Reading<Coverage>,
 }
 
 impl Readings {
@@ -102,6 +140,9 @@ impl Readings {
         card_max: Reading::Unknown,
         regdomain: Reading::Unknown,
         unit: Reading::Unknown,
+        ipv6: Reading::Unknown,
+        nolearn: Reading::Unknown,
+        coverage: Reading::Unknown,
     };
 
     /// Whether the band has a mesh interface, as far as the shell read it.
@@ -218,7 +259,8 @@ enum Recording<P> {
 }
 
 impl<P> Recording<P> {
-    /// The record after `action` ran. A regdomain is read back, so its action leaves no record.
+    /// The record after `action` ran. A regdomain, a coverage class, IPv6 and `mesh_nolearn` are
+    /// read back, so their actions leave no record.
     fn after(self, action: BandAction<P>) -> Self {
         match action {
             BandAction::Stop { reason: _ } => Self::Applied(Applied::Stopped),
@@ -227,7 +269,13 @@ impl<P> Recording<P> {
             BandAction::SetRegdomain {
                 regdomain: _,
                 reason: _,
-            } => self,
+            }
+            | BandAction::SetCoverageClass {
+                class: _,
+                reason: _,
+            }
+            | BandAction::Ipv6Off { reason: _ }
+            | BandAction::SetMeshNolearn { reason: _ } => self,
             BandAction::SetTxPower { power, reason } => match reason {
                 TxPowerReason::BeforeStart => Self::BeforeStart {
                     record: self.into_record(),

@@ -73,3 +73,28 @@ fn a_tx_level_is_its_dbm_in_mbm_in_the_power_and_in_text() {
     assert_eq!(level.power(), Dbm::from_whole(22));
     assert_eq!(level.to_string(), "22 dBm");
 }
+
+#[rstest]
+#[case::no_distance(0, 0)]
+#[case::one_metre(1, 1)]
+#[case::one_class_exactly(450, 1)]
+#[case::just_past_one_class(451, 2)]
+#[case::the_mesh5_default(3000, 7)]
+#[case::the_mesh24_default(5000, 12)]
+#[case::the_last_class(114_750, 255)]
+fn a_distance_gives_the_coverage_class_iw_sets(#[case] metres: u64, #[case] class: u8) {
+    assert_eq!(
+        CoverageClass::for_distance(metres),
+        Ok(CoverageClass::new(class))
+    );
+}
+
+#[rstest]
+#[case::just_past_the_last_class(114_751)]
+#[case::the_longest(u64::MAX)]
+fn a_distance_past_class_255_is_too_long(#[case] metres: u64) {
+    assert_eq!(
+        CoverageClass::for_distance(metres),
+        Err(DistanceTooLong(metres))
+    );
+}

@@ -24,11 +24,12 @@ use skein_api::radiod::{Assessment, BandState, ConfigProblem, LastPlan, Revision
 use skein_api::testing::{
     PASSPHRASE, down, not_provisioned, reference_assessment, reference_node, revision,
 };
-use skein_common::radio::{Band, PerBand};
+use skein_common::radio::{Band, CoverageClass, PerBand};
 use skein_config::{self as config, ConfigError, DownReasonKind, MissingItemKind};
 use skein_radio_core::testing::{self, link_and_unit, regdomain};
 use skein_radio_core::{
-    BandResult, Command, Desired, Input, MeshLink, RadioCore, Reading, Readings, Step, UnitState,
+    BandResult, Command, Coverage, Desired, Input, Ipv6, MeshLink, MeshNolearn, RadioCore, Reading,
+    Readings, Step, UnitState,
 };
 use skein_settings::{NODE_PATH, SettingsError};
 use strum::VariantArray;
@@ -151,8 +152,12 @@ fn ground_revision() -> Revision {
     revision("9f86d081884c7d65")
 }
 
+/// The coverage class a card reads before radiod sets the node's (the kernel's default).
+const DEFAULT_COVERAGE: Reading<Coverage> = Reading::Known(Coverage::Class(CoverageClass::new(0)));
+
 /// The `ground` node's first plan at `t0`, and its core: `mesh24`'s unit runs with no interface
-/// and its radio reports `US`, `mesh5`'s unit is inactive with no interface.
+/// and its radio reports `US`, `mesh5`'s unit is inactive with no interface, and both cards are at
+/// the default coverage class.
 fn ground_first_plan(t0: Instant) -> (config::Assessment, RadioCore, Step) {
     let assessment = reference_assessment(
         Some(&provisioned_toml("mounting = \"ground\"", "")),
@@ -160,9 +165,13 @@ fn ground_first_plan(t0: Instant) -> (config::Assessment, RadioCore, Step) {
     );
     let mesh24 = Readings {
         regdomain: Reading::Known(regdomain("US")),
+        coverage: DEFAULT_COVERAGE,
         ..read(MeshLink::NoInterface, UnitState::Running)
     };
-    let mesh5 = read(MeshLink::NoInterface, UnitState::Inactive);
+    let mesh5 = Readings {
+        coverage: DEFAULT_COVERAGE,
+        ..read(MeshLink::NoInterface, UnitState::Inactive)
+    };
     let (core, step) = first_plan(&assessment, PerBand::new(mesh24, mesh5), t0);
     (assessment, core, step)
 }
@@ -173,17 +182,27 @@ fn ground_plan_state() -> State {
     state(Some(ground_revision()), &assessment, &core, &step)
 }
 
-/// The `ground` node after its first plan ran, every action done: `mesh24` joined, its unit
-/// running; `mesh5`'s interface up and its unit failed.
+/// The `ground` node after its first plan ran, every action done, with IPv6 off and the node's
+/// coverage class read on both: `mesh24` joined, its unit running and its `mesh_nolearn` read
+/// off; `mesh5`'s interface up and its unit failed.
 fn ground_unconverged_state() -> State {
     let t0 = testing::start();
     let (assessment, mut core, step) = ground_first_plan(t0);
     let Some(Command::Run(plan)) = step.into_command() else {
         panic!("the first plan runs")
     };
+    // 5000 m on `mesh24`, the longer distance (04 §4.2).
+    let applied = |link, unit| Readings {
+        ipv6: Reading::Known(Ipv6::Off),
+        coverage: Reading::Known(Coverage::Class(CoverageClass::new(12))),
+        ..read(link, unit)
+    };
     let after = PerBand::new(
-        read(MeshLink::Joined, UnitState::Running),
-        read(MeshLink::NotJoined, UnitState::Failed),
+        Readings {
+            nolearn: Reading::Known(MeshNolearn::Off),
+            ..applied(MeshLink::Joined, UnitState::Running)
+        },
+        applied(MeshLink::NotJoined, UnitState::Failed),
     );
     let ran = plan
         .ran(BandResult::Done, BandResult::Done, after)
@@ -194,8 +213,8 @@ fn ground_unconverged_state() -> State {
 
 #[rstest]
 #[case::a_fresh_node(fresh_node_state(), golden::STATE_FRESH_NODE)]
-#[case::a_plan_of_every_action(ground_plan_state(), golden::STATE_PLAN)]
-#[case::a_run_that_left_a_band_to_start(ground_unconverged_state(), golden::STATE_UNCONVERGED)]
+#[case::a_plan_of_every_action_before_the_join(ground_plan_state(), golden::STATE_PLAN)]
+#[case::a_run_that_left_the_bands_to_finish(ground_unconverged_state(), golden::STATE_UNCONVERGED)]
 fn a_state_is_its_golden_file(#[case] state: State, #[case] file: &str) {
     assert_golden(&state, file);
 }

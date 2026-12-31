@@ -4,9 +4,11 @@ expression: "plan_of(&testing::desired(GROUND), &observed).to_string()"
 ---
 mesh24: set-regdomain IT: read-back-differs (US)
 mesh24: create-interface: not-present
+mesh24: ipv6-off: new-interface
 mesh24: set-tx-power 15 dBm: before-start
 mesh24: start: not-started
 mesh5: set-regdomain IT: read-back-differs (US)
 mesh5: create-interface: not-present
+mesh5: ipv6-off: new-interface
 mesh5: set-tx-power 20 dBm: before-start
 mesh5: start: not-started

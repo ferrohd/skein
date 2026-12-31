@@ -27,8 +27,16 @@
             "reason": "read-back-differs"
           },
           {
+            "action": "set-coverage-class",
+            "reason": "read-back-differs"
+          },
+          {
             "action": "create-interface",
             "reason": "not-present"
+          },
+          {
+            "action": "ipv6-off",
+            "reason": "new-interface"
           },
           {
             "action": "set-tx-power",
@@ -43,8 +51,16 @@
       "mesh5": {
         "actions": [
           {
+            "action": "set-coverage-class",
+            "reason": "read-back-differs"
+          },
+          {
             "action": "create-interface",
             "reason": "not-present"
+          },
+          {
+            "action": "ipv6-off",
+            "reason": "new-interface"
           },
           {
             "action": "set-tx-power",

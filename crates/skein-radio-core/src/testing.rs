@@ -7,13 +7,13 @@
 
 use std::time::Instant;
 
-use skein_common::radio::{PerBand, Regdomain};
+use skein_common::radio::{CoverageClass, PerBand, Regdomain, TxLevel};
 use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_config::{self as config, Assessment, BandVerdict, Inputs, Mesh5Plan, Mesh24Plan};
 
 use crate::{
-    BandResult, BandSteps, Desired, MeshLink, Observed, Plan, Ran, Reading, Readings, UnitState,
-    plan,
+    BandResult, BandSteps, Coverage, Desired, Ipv6, MeshLink, MeshNolearn, Observed, Plan, Ran,
+    Reading, Readings, UnitState, plan,
 };
 
 /// The test node's passphrase file.
@@ -98,6 +98,23 @@ pub const fn link_and_unit(link: Reading<MeshLink>, unit: Reading<UnitState>) ->
         link,
         unit,
         ..Readings::UNKNOWN
+    }
+}
+
+/// Readings of a band that runs as `GROUND` applied it: joined, at `level` of a 23 dBm card, in
+/// Italy, its unit running, IPv6 off, `mesh_nolearn` on, and its card at the node's coverage
+/// class, 12 for its 5000 m `mesh24` distance (04 §4.2).
+#[must_use]
+pub fn joined_at(level: u8) -> Readings {
+    Readings {
+        link: Reading::Known(MeshLink::Joined),
+        tx_power: Reading::Known(TxLevel::from_dbm(level)),
+        card_max: Reading::Known(TxLevel::from_dbm(23)),
+        regdomain: Reading::Known(regdomain("IT")),
+        unit: Reading::Known(UnitState::Running),
+        ipv6: Reading::Known(Ipv6::Off),
+        nolearn: Reading::Known(MeshNolearn::On),
+        coverage: Reading::Known(Coverage::Class(CoverageClass::new(12))),
     }
 }
 

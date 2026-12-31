@@ -19,9 +19,10 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   a preview's assessment cannot become one.
 - The planner reads the whole desired and observed state, never what woke the core (ADR-175 item 4, ADR-183).
 - Each band is planned alone: a band its verdict keeps down, or whose action fails, takes no other band with it (B16). A
-  band's actions come in 05 §5.2's order: stop, regdomain, create interface, TX power, start, so a band never joins at
-  the driver's default power and its level is set on an interface that exists; one function, `plan::in_order`, sets that
-  order (ADR-193, ADR-196), and `BandAction`'s variants, so `BandActionKind::VARIANTS`, follow it (a test pins them;
+  band's actions come in 05 §5.2's order (ADR-196, ADR-210): stop, regdomain, coverage class, create interface, IPv6
+  off, TX power, start, and `mesh_nolearn` after the join, so a band never joins at the driver's default power and its
+  level is set on an interface that exists and never came up with IPv6; one function, `plan::in_order`, sets that order
+  (ADR-193, ADR-196, ADR-210), and `BandAction`'s variants, so `BandActionKind::VARIANTS`, follow it (a test pins them;
   skein-api checks a body's actions against them). The interface is created where it does not exist, for every card; an
   interface radiod created and has not started the band on (`Applied::InterfaceCreated`) is its own, so the next start
   uses it, and no interface is created under a unit that may run a supplicant (read running, or unread): it is stopped
@@ -29,6 +30,12 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   card maximum (05 §6.2, L5; no shipped profile reaches it), and a level on a band radiod has not started is never
   recorded. A read-back is compared only after the join: before it mac80211 reports none, and a missing reading changes
   nothing.
+- IPv6 is turned off before every start on a new interface or on one not read with it off, and on a band that runs
+  whenever it is read on (ADR-180 item 3, ADR-210). The node's coverage class (04 §4.2: one value for the card, the
+  longer of the profile's two distances, as `iw phy set distance` computes it) is set only on a card read with another,
+  never on one read without one (`Coverage::Unsupported`, hwsim) or unread. `mesh_nolearn` is set only on a band that
+  runs and is read joined with it off, never in a plan that starts the band: the kernel refuses it before the join. None
+  of the three leaves a record: their read-backs decide.
 - Verifying a run runs nothing: a band whose action failed is planned again at the next wake-up, at the latest the
   periodic observe, with no backoff and no state kept for it (ADR-189).
 - A run's report (`Ran`) is built only from the plan that ran (`Plan::ran`, which consumes it; a `Plan` is not

@@ -285,9 +285,12 @@ fn actions_of(kind: BandActionKind) -> Vec<Action> {
     match kind {
         BandActionKind::Stop => each(Action::Stop),
         BandActionKind::SetRegdomain => each(Action::SetRegdomain),
+        BandActionKind::SetCoverageClass => each(Action::SetCoverageClass),
         BandActionKind::CreateInterface => each(Action::CreateInterface),
+        BandActionKind::Ipv6Off => each(Action::Ipv6Off),
         BandActionKind::SetTxPower => each(Action::SetTxPower),
         BandActionKind::Start => each(Action::Start),
+        BandActionKind::SetMeshNolearn => each(Action::SetMeshNolearn),
     }
 }
 
@@ -316,6 +319,18 @@ fn actions_of(kind: BandActionKind) -> Vec<Action> {
     Action::SetTxPower(TxPowerReasonKind::BeforeStart),
     json!({"action": "set-tx-power", "reason": "before-start"})
 )]
+#[case::set_coverage_class(
+    Action::SetCoverageClass(CoverageClassReasonKind::ReadBack),
+    json!({"action": "set-coverage-class", "reason": "read-back-differs"})
+)]
+#[case::ipv6_off_on_a_new_interface(
+    Action::Ipv6Off(Ipv6OffReasonKind::NewInterface),
+    json!({"action": "ipv6-off", "reason": "new-interface"})
+)]
+#[case::set_mesh_nolearn(
+    Action::SetMeshNolearn(MeshNolearnReasonKind::ReadOff),
+    json!({"action": "set-mesh-nolearn", "reason": "read-off"})
+)]
 fn an_action_is_written_with_its_reason_and_parses_back(
     #[case] action: Action,
     #[case] expected: serde_json::Value,
@@ -339,8 +354,9 @@ fn every_action_with_each_of_its_reasons_is_its_kinds_and_parses_back() {
             count = count.saturating_add(1);
         }
     }
-    // Each action's reasons: 4 stop, 1 regdomain, 3 create-interface, 4 TX power, 5 start.
-    assert_eq!(count, 17);
+    // Each action's reasons: 4 stop, 1 regdomain, 1 coverage class, 3 create-interface, 3 IPv6
+    // off, 4 TX power, 5 start, 1 `mesh_nolearn`.
+    assert_eq!(count, 22);
 }
 
 #[rstest]
@@ -560,6 +576,7 @@ fn a_core_plan_is_its_steps_outcome_with_each_bands_steps() {
     let expected = BandSteps::Act(actions(&[
         Action::Stop(StopReasonKind::UnitMayRun),
         Action::CreateInterface(CreateInterfaceReasonKind::NotPresent),
+        Action::Ipv6Off(Ipv6OffReasonKind::NewInterface),
         Action::SetTxPower(TxPowerReasonKind::BeforeStart),
         Action::Start(StartReasonKind::NotStarted),
     ]));

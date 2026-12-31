@@ -4,7 +4,8 @@
 //! The radio vocabulary that pure cores, adapter crates and the simulator share (ADR-178 item 4,
 //! ADR-190 item 1): the bands ([`Band`], [`PerBand`]) and the mounting ([`Mounting`]); the
 //! profile names and regulatory domains ([`ProfileName`], [`Regdomain`]); the TX power levels
-//! mac80211 sets ([`TxLevel`]); frequencies and channels ([`Khz`], [`FreqRange`], [`Channel24`],
+//! mac80211 sets ([`TxLevel`]); the coverage class of a card ([`CoverageClass`]); frequencies and
+//! channels ([`Khz`], [`FreqRange`], [`Channel24`],
 //! [`Channel5`], [`Pair40`]); what the kernel reports of a mesh interface and its peers
 //! ([`Width`], [`Signal`], [`PeerLink`], [`Throughput`], [`Bitrate`]); and the multicast groups
 //! and ports of 04 §9 ([`groups`]).
@@ -256,6 +257,61 @@ impl TxLevel {
 impl fmt::Display for TxLevel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} dBm", self.0)
+    }
+}
+
+/// The link distance in metres one coverage class covers: 3 µs of air propagation time per class
+/// (IEEE 802.11-2007 table 7-27), there and back at 300 m/µs; iw 6.17 `phy.c:678-685`.
+const METRES_PER_COVERAGE_CLASS: u64 = 450;
+
+/// A card's coverage class, which sets its ACK and CCA timeouts for a link distance: 0 to 255, as
+/// nl80211 sets and reads it (`NL80211_ATTR_WIPHY_COVERAGE_CLASS`, a `u8`). A card has one, so a
+/// node applies the class of the longer of its bands' distances (04 §4.2, ADR-063).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CoverageClass(u8);
+
+impl CoverageClass {
+    /// The class `class`, as nl80211 reads it.
+    #[must_use]
+    pub const fn new(class: u8) -> Self {
+        Self(class)
+    }
+
+    /// The class for a link `metres` long, as `iw phy <phy> set distance` computes it (ADR-210):
+    /// the distance over 450 m, rounded up, `(distance + 449) / 450` (iw 6.17 `phy.c:685`).
+    ///
+    /// # Errors
+    /// [`DistanceTooLong`] beyond class 255, 114 750 m, which iw refuses too (`phy.c:686-687`).
+    pub fn for_distance(metres: u64) -> Result<Self, DistanceTooLong> {
+        u8::try_from(metres.div_ceil(METRES_PER_COVERAGE_CLASS))
+            .ok()
+            .map(Self)
+            .ok_or(DistanceTooLong(metres))
+    }
+
+    /// The class, as nl80211 sets it.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl fmt::Display for CoverageClass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// A link distance beyond coverage class 255 (114 750 m), which no card can be set to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("a distance of {0} m is beyond coverage class 255 (114750 m)")]
+pub struct DistanceTooLong(u64);
+
+impl DistanceTooLong {
+    /// Stable, low-cardinality label for logs, status and metrics.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        "distance-too-long"
     }
 }
 

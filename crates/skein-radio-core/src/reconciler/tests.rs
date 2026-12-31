@@ -16,7 +16,7 @@ use super::*;
 use crate::observed::{Adopted, Adoption, MeshLink, Observation, Reading, UnitState};
 use crate::plan::{BandAction, BandActionKind};
 use crate::ran::BandResult;
-use crate::testing::{self, GROUND, OTHER_PASSPHRASE, PASSPHRASE, UAS, unread};
+use crate::testing::{self, GROUND, OTHER_PASSPHRASE, PASSPHRASE, UAS, joined_at, unread};
 
 /// `t0` plus `offset`.
 #[track_caller]
@@ -236,7 +236,7 @@ fn a_failed_action_leaves_only_its_band_to_the_next_wake_up() {
     assert_eq!(step.outcome(), &Outcome::Planned(Bands::Mesh24));
     assert_eq!(
         run_of(step).to_string(),
-        "mesh24: set-tx-power 15 dBm: before-start\nmesh24: start: not-started\nmesh5: nothing to do: runs\n"
+        "mesh24: ipv6-off: unread\nmesh24: set-tx-power 15 dBm: before-start\nmesh24: start: not-started\nmesh5: nothing to do: runs\n"
     );
 }
 
@@ -308,7 +308,7 @@ fn a_failed_band_is_planned_again_at_the_next_wake_up_with_no_backoff(#[case] ne
         plan = run_of(step);
         assert_eq!(
             plan.to_string(),
-            "mesh24: set-tx-power 15 dBm: before-start\nmesh24: start: not-started\nmesh5: nothing to do: runs\n",
+            "mesh24: ipv6-off: unread\nmesh24: set-tx-power 15 dBm: before-start\nmesh24: start: not-started\nmesh5: nothing to do: runs\n",
             "attempt {attempt}"
         );
     }
@@ -385,7 +385,8 @@ fn a_band_whose_tx_power_fails_before_its_start_is_not_started() {
     let step = core.handle(Input::Observed(unread().into()), t0);
     assert_eq!(
         run_of(step).to_string(),
-        "mesh24: set-tx-power 15 dBm: before-start\n\
+        "mesh24: ipv6-off: unread\n\
+         mesh24: set-tx-power 15 dBm: before-start\n\
          mesh24: start: not-started\n\
          mesh5: nothing to do: runs\n"
     );
@@ -466,18 +467,6 @@ fn a_report_of_a_failed_action_the_plan_does_not_have_is_refused(
     assert_eq!(error.kind(), "no-such-action");
 }
 
-/// Readings of the test node's `mesh24` running as `GROUND` has it: joined, at `level` of a
-/// 23 dBm card, in Italy, its unit running.
-fn mesh24_joined_at(level: u8) -> Readings {
-    Readings {
-        link: Reading::Known(MeshLink::Joined),
-        tx_power: Reading::Known(TxLevel::from_dbm(level)),
-        card_max: Reading::Known(TxLevel::from_dbm(23)),
-        regdomain: Reading::Known(testing::regdomain("IT")),
-        unit: Reading::Known(UnitState::Running),
-    }
-}
-
 /// What the shell hands the core of the test node's `mesh24` after radiod's start.
 #[derive(Debug, Clone, Copy)]
 enum Found {
@@ -504,26 +493,26 @@ fn mesh24_lines(step: Step) -> Vec<String> {
 #[rstest]
 #[case::at_the_desired_level(
     Found::Adopted,
-    mesh24_joined_at(15),
+    joined_at(15),
     Some(Adoption::Recorded),
     &["nothing to do: runs"]
 )]
 #[case::at_another_level(
     Found::Adopted,
-    mesh24_joined_at(18),
+    joined_at(18),
     Some(Adoption::Recorded),
     &["set-tx-power 15 dBm: read-back-differs (18 dBm)"]
 )]
 #[case::its_tx_power_unread(
     Found::Adopted,
-    Readings { tx_power: Reading::Unknown, ..mesh24_joined_at(15) },
+    Readings { tx_power: Reading::Unknown, ..joined_at(15) },
     Some(Adoption::Recorded),
     &["set-tx-power 15 dBm: not-set"]
 )]
 // Without the card's maximum, a read-back is not compared (ADR-183 item 5).
 #[case::its_card_maximum_unread(
     Found::Adopted,
-    Readings { card_max: Reading::Unknown, ..mesh24_joined_at(20) },
+    Readings { card_max: Reading::Unknown, ..joined_at(20) },
     Some(Adoption::Recorded),
     &["set-tx-power 15 dBm: not-set"]
 )]
@@ -532,7 +521,7 @@ fn mesh24_lines(step: Step) -> Vec<String> {
     Readings {
         link: Reading::Known(MeshLink::NotJoined),
         tx_power: Reading::Unknown,
-        ..mesh24_joined_at(15)
+        ..joined_at(15)
     },
     Some(Adoption::Recorded),
     &["set-tx-power 15 dBm: not-set"]
@@ -544,72 +533,79 @@ fn mesh24_lines(step: Step) -> Vec<String> {
     &[
         "stop: unit-may-run (unread)",
         "create-interface: not-present",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: not-started",
     ]
 )]
 #[case::its_interface_unread(
     Found::Adopted,
-    Readings { link: Reading::Unknown, ..mesh24_joined_at(15) },
+    Readings { link: Reading::Unknown, ..joined_at(15) },
     Some(Adoption::InterfaceUnread),
     &[
         "stop: unit-may-run (running)",
         "create-interface: not-present",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: not-started",
     ]
 )]
 #[case::its_unit_inactive(
     Found::Adopted,
-    Readings { unit: Reading::Known(UnitState::Inactive), ..mesh24_joined_at(15) },
+    Readings { unit: Reading::Known(UnitState::Inactive), ..joined_at(15) },
     Some(Adoption::UnitNotRunning),
     &[
         "stop: unrecorded",
         "create-interface: after-stop",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: unrecorded",
     ]
 )]
 #[case::its_unit_failed(
     Found::Adopted,
-    Readings { unit: Reading::Known(UnitState::Failed), ..mesh24_joined_at(15) },
+    Readings { unit: Reading::Known(UnitState::Failed), ..joined_at(15) },
     Some(Adoption::UnitNotRunning),
     &[
         "stop: unrecorded",
         "create-interface: after-stop",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: unrecorded",
     ]
 )]
 #[case::its_unit_unread(
     Found::Adopted,
-    Readings { unit: Reading::Unknown, ..mesh24_joined_at(15) },
+    Readings { unit: Reading::Unknown, ..joined_at(15) },
     Some(Adoption::UnitUnread),
     &[
         "stop: unrecorded",
         "create-interface: after-stop",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: unrecorded",
     ]
 )]
 #[case::checked_for_another_plan(
     Found::AdoptedWithAnotherPassphrase,
-    mesh24_joined_at(15),
+    joined_at(15),
     Some(Adoption::Recorded),
     &[
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: plan-changed (passphrase)",
     ]
 )]
 #[case::not_adopted(
     Found::NotAdopted,
-    mesh24_joined_at(15),
+    joined_at(15),
     None,
     &[
         "stop: unrecorded",
         "create-interface: after-stop",
+        "ipv6-off: new-interface",
         "set-tx-power 15 dBm: before-start",
         "start: unrecorded",
     ]
@@ -705,7 +701,7 @@ fn a_band_whose_interface_radiod_created_is_adopted() {
         Applied::InterfaceCreated
     );
     let desired = testing::desired(GROUND);
-    let observation = Observation::new(PerBand::new(mesh24_joined_at(15), Readings::UNKNOWN))
+    let observation = Observation::new(PerBand::new(joined_at(15), Readings::UNKNOWN))
         .adopting_mesh24(Adopted::checked(testing::mesh24_plan(&desired).clone()));
     observes(
         &core.handle(Input::Event(EventSource::WpaSupplicant), t0),
