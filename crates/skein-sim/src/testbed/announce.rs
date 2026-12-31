@@ -51,7 +51,7 @@ use super::events::PlayError;
 use super::metrics::{NetnsState, NetnsStates, NodeStates as _, ScrapeError};
 use super::netns::{Entrance, in_netns};
 use super::plan::{EudVeth, Netns, eud_address};
-use super::ports::{Announced, Announcements, PortError};
+use super::ports::PortError;
 use super::recorder::{ByKind, Counted, Recorder, Recording};
 use super::wire::{ETH_ALEN, Ethernet, IN_ADDR, IPV4};
 
@@ -138,6 +138,42 @@ pub(crate) fn announcement(mac: MacAddress, ip: Ipv4Addr) -> Vec<u8> {
     .to_vec()
 }
 
+/// The EUDs announcing themselves (ADR-132): a gratuitous ARP reply from an EUD's end, in its
+/// namespace, and what its node's batman-adv translation table says of it.
+pub(crate) trait Announcements {
+    /// What the translation table of `eud`'s node says of the EUD's MAC.
+    fn table(
+        &mut self,
+        eud: EudVeth,
+    ) -> impl Future<Output = Result<Table, AnnounceProblem>> + Send;
+
+    /// Sends one announcement of `eud` from its end ([`EudVeth::eud_end`]), in its namespace.
+    fn announce(
+        &mut self,
+        eud: EudVeth,
+    ) -> impl Future<Output = Result<Announced, PortError>> + Send;
+}
+
+/// What an EUD's node's translation table says of the EUD's MAC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Table {
+    /// It holds it as a local client.
+    Holds,
+    /// It lacks it.
+    Lacks,
+    /// There is none: the node has no active mesh interface (off, or booting).
+    NoMesh,
+}
+
+/// What came of an announcement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Announced {
+    /// It went out of the EUD's end.
+    Sent,
+    /// The EUD is unplugged: its end is down, and nothing went out.
+    Unplugged,
+}
+
 /// Whether an EUD has been heard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Heard {
@@ -150,38 +186,39 @@ enum Heard {
 /// What an EUD does in a period, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Turn {
-    /// It announces itself: its node's TT lacks it.
-    Unknown,
-    /// It announces itself once more: its node's TT learnt it since its last announcement, so
-    /// this one passes batman's wait.
-    Learnt,
+    /// It announces itself, for the reason given.
+    Announces(Why),
     /// It is quiet: it has been heard, and its node's TT still holds it.
     Heard,
 }
 
+/// Why an EUD announces itself in a period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// Its node's TT lacks it, or its node has none.
+    Unknown,
+    /// Its node's TT learnt it since its last announcement, so this one passes batman's wait.
+    Learnt,
+}
+
 impl Turn {
-    /// The turn of an EUD that is `heard`, whose node's TT holds its MAC or not (`held`).
-    const fn of(heard: Heard, held: bool) -> Self {
-        match (heard, held) {
-            (Heard::No | Heard::Yes, false) => Self::Unknown,
-            (Heard::No, true) => Self::Learnt,
-            (Heard::Yes, true) => Self::Heard,
+    /// The turn of an EUD that is `heard`, of which its node's TT says `table`.
+    const fn of(heard: Heard, table: Table) -> Self {
+        match (heard, table) {
+            (Heard::No | Heard::Yes, Table::Lacks | Table::NoMesh) => Self::Announces(Why::Unknown),
+            (Heard::No, Table::Holds) => Self::Announces(Why::Learnt),
+            (Heard::Yes, Table::Holds) => Self::Heard,
         }
     }
+}
 
-    /// Whether the EUD is heard after this turn's announcement came to `sent`, if it made one.
-    const fn heard(self, sent: Option<Announced>) -> Heard {
+impl Why {
+    /// Whether the EUD is heard after its announcement came to `sent`.
+    const fn heard(self, sent: Announced) -> Heard {
         match (self, sent) {
-            (Self::Heard, _) | (Self::Learnt, Some(Announced::Sent)) => Heard::Yes,
-            (Self::Unknown, _) | (Self::Learnt, None | Some(Announced::Unplugged)) => Heard::No,
-        }
-    }
-
-    /// Whether it announces.
-    const fn announces(self) -> bool {
-        match self {
-            Self::Unknown | Self::Learnt => true,
-            Self::Heard => false,
+            (Self::Learnt, Announced::Sent) => Heard::Yes,
+            (Self::Unknown, Announced::Sent | Announced::Unplugged)
+            | (Self::Learnt, Announced::Unplugged) => Heard::No,
         }
     }
 }
@@ -232,22 +269,21 @@ async fn turn<A: Announcements>(
     start: Instant,
 ) -> Result<(), AnnounceProblem> {
     let node = eud.link.node();
-    let held = port.holds(eud.link).await?;
-    let turn = Turn::of(eud.heard, held);
-    let sent = if turn.announces() {
-        let sent = port
-            .announce(eud.link)
-            .await
-            .map_err(|source| AnnounceProblem::Send { node, source })?;
-        if sent == Announced::Sent {
-            eud.sent = eud.sent.saturating_add(1);
+    let table = port.table(eud.link).await?;
+    let heard = match Turn::of(eud.heard, table) {
+        Turn::Announces(why) => {
+            let sent = port
+                .announce(eud.link)
+                .await
+                .map_err(|source| AnnounceProblem::Send { node, source })?;
+            if sent == Announced::Sent {
+                eud.sent = eud.sent.saturating_add(1);
+            }
+            debug!(%node, turn = ?why, ?table, ?sent, "EUD announcement");
+            why.heard(sent)
         }
-        debug!(%node, ?turn, ?sent, "EUD announcement");
-        Some(sent)
-    } else {
-        None
+        Turn::Heard => Heard::Yes,
     };
-    let heard = turn.heard(sent);
     if heard == Heard::Yes && eud.heard == Heard::No {
         let t = since(start);
         info!(
@@ -329,7 +365,7 @@ impl NetnsAnnouncements {
 }
 
 impl Announcements for NetnsAnnouncements {
-    async fn holds(&mut self, eud: EudVeth) -> Result<bool, AnnounceProblem> {
+    async fn table(&mut self, eud: EudVeth) -> Result<Table, AnnounceProblem> {
         let node = eud.node();
         let state = match self.opened.entry(node) {
             Entry::Occupied(opened) => opened.into_mut(),
@@ -346,7 +382,11 @@ impl Announcements for NetnsAnnouncements {
             .local_clients()
             .await
             .map_err(|source| AnnounceProblem::Table { node, source })?;
-        Ok(clients.contains(&eud.eud_end().address()))
+        Ok(match clients {
+            Some(clients) if clients.contains(&eud.eud_end().address()) => Table::Holds,
+            Some(_) => Table::Lacks,
+            None => Table::NoMesh,
+        })
     }
 
     async fn announce(&mut self, eud: EudVeth) -> Result<Announced, PortError> {

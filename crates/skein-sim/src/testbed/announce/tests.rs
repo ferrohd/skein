@@ -38,37 +38,39 @@ fn an_announcement_is_a_gratuitous_arp_reply_to_ethernets_broadcast_address() {
 }
 
 #[rstest]
-#[case::neither_heard_nor_held(Heard::No, false, Turn::Unknown)]
-#[case::held_but_not_heard(Heard::No, true, Turn::Learnt)]
-#[case::heard_and_held(Heard::Yes, true, Turn::Heard)]
-#[case::heard_but_no_longer_held(Heard::Yes, false, Turn::Unknown)]
+#[case::neither_heard_nor_held(Heard::No, Table::Lacks, Turn::Announces(Why::Unknown))]
+#[case::held_but_not_heard(Heard::No, Table::Holds, Turn::Announces(Why::Learnt))]
+#[case::heard_and_held(Heard::Yes, Table::Holds, Turn::Heard)]
+#[case::heard_but_no_longer_held(Heard::Yes, Table::Lacks, Turn::Announces(Why::Unknown))]
+#[case::neither_heard_nor_meshed(Heard::No, Table::NoMesh, Turn::Announces(Why::Unknown))]
+#[case::heard_but_no_longer_meshed(Heard::Yes, Table::NoMesh, Turn::Announces(Why::Unknown))]
 fn an_eud_announces_itself_until_it_did_so_while_its_nodes_table_held_it(
     #[case] heard: Heard,
-    #[case] held: bool,
+    #[case] table: Table,
     #[case] expected: Turn,
 ) {
-    assert_eq!(Turn::of(heard, held), expected);
+    assert_eq!(Turn::of(heard, table), expected);
 }
 
+// A quiet turn, `Turn::Heard`, has no announcement to come to anything, and keeps the EUD heard:
+// the quiet periods of the announcer's tests below.
 #[rstest]
-#[case::unknown_and_sent(Turn::Unknown, Some(Announced::Sent), Heard::No)]
-#[case::unknown_and_unplugged(Turn::Unknown, Some(Announced::Unplugged), Heard::No)]
-#[case::learnt_and_sent(Turn::Learnt, Some(Announced::Sent), Heard::Yes)]
-#[case::learnt_and_unplugged(Turn::Learnt, Some(Announced::Unplugged), Heard::No)]
-#[case::heard_and_not_announced(Turn::Heard, None, Heard::Yes)]
+#[case::unknown_and_sent(Why::Unknown, Announced::Sent, Heard::No)]
+#[case::unknown_and_unplugged(Why::Unknown, Announced::Unplugged, Heard::No)]
+#[case::learnt_and_sent(Why::Learnt, Announced::Sent, Heard::Yes)]
+#[case::learnt_and_unplugged(Why::Learnt, Announced::Unplugged, Heard::No)]
 fn only_an_announcement_sent_after_the_table_held_it_makes_an_eud_heard(
-    #[case] turn: Turn,
-    #[case] sent: Option<Announced>,
+    #[case] why: Why,
+    #[case] sent: Announced,
     #[case] expected: Heard,
 ) {
-    assert_eq!(turn.heard(sent), expected);
-    assert_eq!(turn.announces(), sent.is_some());
+    assert_eq!(why.heard(sent), expected);
 }
 
 /// A call to the fake, in the period it came in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Call {
-    Holds(u64, NodeId),
+    Table(u64, NodeId),
     Announce(u64, NodeId),
 }
 
@@ -118,20 +120,22 @@ impl FakeAnnouncements {
 }
 
 impl Announcements for FakeAnnouncements {
-    fn holds(
+    fn table(
         &mut self,
         eud: EudVeth,
-    ) -> impl Future<Output = Result<bool, AnnounceProblem>> + Send {
+    ) -> impl Future<Output = Result<Table, AnnounceProblem>> + Send {
         let period = self.period();
-        self.transcript.record(Call::Holds(period, eud.node()));
+        self.transcript.record(Call::Table(period, eud.node()));
         let script = self.script(eud.node());
         future::ready(if (script.fails)(period) {
             Err(AnnounceProblem::Open {
                 node: eud.node(),
                 source: PortError::Netlink(NetlinkError::NoReply),
             })
+        } else if (script.held)(period) {
+            Ok(Table::Holds)
         } else {
-            Ok((script.held)(period))
+            Ok(Table::Lacks)
         })
     }
 
@@ -176,7 +180,7 @@ fn announcements(calls: &[Call], id: u8) -> Vec<u64> {
         .iter()
         .filter_map(|call| match *call {
             Call::Announce(period, node) if node.get() == id => Some(period),
-            Call::Announce(..) | Call::Holds(..) => None,
+            Call::Announce(..) | Call::Table(..) => None,
         })
         .collect()
 }
@@ -199,7 +203,7 @@ async fn an_eud_announces_itself_each_period_through_batmans_wait_then_once_more
     // The table is read every period, quiet ones too.
     let reads = calls
         .iter()
-        .filter(|call| matches!(call, Call::Holds(..)))
+        .filter(|call| matches!(call, Call::Table(..)))
         .count();
     assert_eq!(reads, 8);
 }

@@ -90,28 +90,30 @@ impl NetnsState {
         }
     }
 
-    /// batman-adv's dump of `request` for the node's mesh interface; none without one.
+    /// batman-adv's dump of `request` for the node's mesh interface; `None` without an active one.
     async fn batman(
         &self,
         request: fn(u32) -> genl::Message<batman::Batadv>,
-    ) -> Result<Vec<genl::Message<batman::Batadv>>, ScrapeError> {
+    ) -> Result<Option<Vec<genl::Message<batman::Batadv>>>, ScrapeError> {
         let Some(mesh) = self.mesh().await? else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         match genl::dump(self.genl.handle(), request(mesh)).await {
-            Ok(replies) => Ok(replies),
+            Ok(replies) => Ok(Some(replies)),
             // Gone since it was found, or without an active interface while the node boots or goes
             // off: no rows, not a failure (ADR-111 item 7).
-            Err(NetlinkError::Refused(e)) if gone(&e) || batman::inactive(&e) => Ok(Vec::new()),
+            Err(NetlinkError::Refused(e)) if gone(&e) || batman::inactive(&e) => Ok(None),
             Err(e) => Err(ScrapeError::Port(e.into())),
         }
     }
 
     /// The local clients of the node's translation table: those behind its own bridge, once per
-    /// VLAN; none without a mesh interface.
-    pub(crate) async fn local_clients(&self) -> Result<Vec<MacAddress>, ScrapeError> {
-        let replies = self.batman(batman::local_translations).await?;
-        Ok(batman::local_clients(&replies)?)
+    /// VLAN; `None` without an active mesh interface, so without a table.
+    pub(crate) async fn local_clients(&self) -> Result<Option<Vec<MacAddress>>, ScrapeError> {
+        let Some(replies) = self.batman(batman::local_translations).await? else {
+            return Ok(None);
+        };
+        Ok(Some(batman::local_clients(&replies)?))
     }
 
     fn nl80211(&self) -> Nl80211Handle {
@@ -122,12 +124,14 @@ impl NetnsState {
 impl NodeState for NetnsState {
     async fn routes(&mut self) -> Result<Vec<Route>, ScrapeError> {
         let replies = self.batman(batman::originators).await?;
-        Ok(batman::best_routes(&replies)?)
+        Ok(batman::best_routes(replies.as_deref().unwrap_or_default())?)
     }
 
     async fn neighbours(&mut self) -> Result<Vec<Neighbour>, ScrapeError> {
         let replies = self.batman(batman::neighbours).await?;
-        Ok(batman::neighbours_of(&replies)?)
+        Ok(batman::neighbours_of(
+            replies.as_deref().unwrap_or_default(),
+        )?)
     }
 
     async fn interfaces(&mut self) -> Result<Vec<Interface>, ScrapeError> {
