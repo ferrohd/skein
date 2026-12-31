@@ -45,18 +45,54 @@ pub enum ConfigError {
 }
 
 impl ConfigError {
-    /// Stable, low-cardinality label for logs, status and metrics.
+    /// Stable, low-cardinality label for logs, status and metrics: its [`ConfigErrorKind`]'s text.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
+        self.error_kind().into()
+    }
+
+    /// What failed, as a closed set (an API body carries it, ADR-198).
+    #[must_use]
+    pub const fn error_kind(&self) -> ConfigErrorKind {
         match self {
-            Self::Defaults(_) => "defaults-toml-invalid",
-            Self::Node(e) => e.kind(),
-            Self::Profiles(_) => "profiles-json-invalid",
-            Self::Missing(_) => "config-value-missing",
-            Self::ProfileNotShipped(_) => "profile-not-shipped",
-            Self::Io { .. } => "config-io",
+            Self::Defaults(_) => ConfigErrorKind::Defaults,
+            Self::Node(_) => ConfigErrorKind::Node,
+            Self::Profiles(_) => ConfigErrorKind::Profiles,
+            Self::Missing(_) => ConfigErrorKind::Missing,
+            Self::ProfileNotShipped(_) => ConfigErrorKind::ProfileNotShipped,
+            Self::Io { .. } => ConfigErrorKind::Io,
         }
     }
+}
+
+/// What makes the configuration unreadable: a [`ConfigError`]'s kind, whose text form is its label.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConfigErrorKind {
+    /// `defaults.toml` does not match the schema (an image bug).
+    #[strum(to_string = "defaults-toml-invalid")]
+    Defaults,
+    /// `node.toml` is not valid ([`NodeTomlError::kind`] gives the same label until S3.16c, #722,
+    /// nests the settings kind under this one).
+    #[strum(to_string = "node-toml-invalid")]
+    Node,
+    /// `profiles.json` does not match the profile types (an image bug).
+    #[strum(to_string = "profiles-json-invalid")]
+    Profiles,
+    /// A value the merged configuration must have is in neither file.
+    #[strum(to_string = "config-value-missing")]
+    Missing,
+    /// The profile is not shipped in the image.
+    #[strum(to_string = "profile-not-shipped")]
+    ProfileNotShipped,
+    /// A file could not be read.
+    #[strum(to_string = "config-io")]
+    Io,
+}
+
+impl TextForm for ConfigErrorKind {
+    const WHAT: &'static str = "configuration error";
 }
 
 /// A value the merged configuration must have. The text form is its key, e.g.

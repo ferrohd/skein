@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use super::checks::Provisioned;
 use super::mounting::Ground;
@@ -60,68 +60,103 @@ pub enum PassphraseProblem {
 }
 
 /// One item a node needs before it may transmit (ADR-076, ADR-079). A node that is not provisioned
-/// reports a non-empty list of them, in this order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// reports a non-empty list of them, in this order. Its kind, the [`MissingItemKind`], names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(MissingItemKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash, PartialOrd, Ord),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`MissingItem`], without what is wrong with the passphrase: the text form \
+           is its name in an API body (ADR-198), and the order is the list's."
+)]
 pub enum MissingItem {
     /// No node ID in `node.toml` or the image (the dashboard suggests one, ADR-079).
+    #[strum_discriminants(strum(to_string = "node-id"))]
     NodeId,
     /// `node.toml` has no `[mesh] name`.
+    #[strum_discriminants(strum(to_string = "mesh-name"))]
     MeshName,
     /// No usable passphrase.
+    #[strum_discriminants(strum(to_string = "passphrase"))]
     Passphrase(PassphraseProblem),
 }
 
-/// Why a band stays down. When several apply, the band reports the first in this order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl TextForm for MissingItemKind {
+    const WHAT: &'static str = "missing item";
+}
+
+/// Why a band stays down. When several apply, the band reports the first in this order. Its kind,
+/// the [`DownReasonKind`], is its label.
+#[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(DownReasonKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`DownReason`], without its data: its stable, low-cardinality label for \
+           logs, status, metrics and API bodies (ADR-198) is the text form."
+)]
 pub enum DownReason {
     /// A configuration file could not be read (`Assessment::error` has the details).
+    #[strum_discriminants(strum(to_string = "config-unreadable"))]
     Unreadable,
     /// The image disables the band (`skein.settings.radio.<band>.enabled`, ADR-077, ADR-085).
+    #[strum_discriminants(strum(to_string = "disabled-in-image"))]
     DisabledInImage,
-    /// Node ID, mesh name or passphrase missing (first boot, after a factory reset): every
-    /// missing item, at least one.
-    NotProvisioned(NonEmpty<MissingItem>),
+    /// Node ID, mesh name or passphrase missing (first boot, after a factory reset).
+    #[strum_discriminants(strum(to_string = "not-provisioned"))]
+    NotProvisioned(
+        /// Every missing item, at least one.
+        NonEmpty<MissingItem>,
+    ),
     /// The profile requires a callsign and none is set (A14).
+    #[strum_discriminants(strum(to_string = "callsign-required"))]
     CallsignRequired,
     /// The mounting is not set (A1); `mesh5` only.
+    #[strum_discriminants(strum(to_string = "mounting-unset"))]
     MountingUnset,
     /// The mounting does not allow the band (A4: `uas` ⇒ no `mesh5`, or the profile's table).
+    #[strum_discriminants(strum(to_string = "mounting-forbids-band"))]
     MountingForbids(Mounting),
     /// Antenna gain or feed loss below zero (A6).
+    #[strum_discriminants(strum(to_string = "antenna-data-invalid"))]
     Antenna(AntennaFault),
     /// The TX power formula gives less than 0 dBm (A16): a negative request, or an antenna gain
     /// above the EIRP limit plus the counted feed loss.
+    #[strum_discriminants(strum(to_string = "tx-power-below-minimum"))]
     TxPowerBelowMinimum(BelowMinimum),
 }
 
 impl DownReason {
-    /// Stable, low-cardinality label for logs, status and metrics.
+    /// Stable, low-cardinality label for logs, status and metrics: its [`DownReasonKind`]'s text.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
-        match self {
-            Self::Unreadable => "config-unreadable",
-            Self::DisabledInImage => "disabled-in-image",
-            Self::NotProvisioned(_) => "not-provisioned",
-            Self::CallsignRequired => "callsign-required",
-            Self::MountingUnset => "mounting-unset",
-            Self::MountingForbids(_) => "mounting-forbids-band",
-            Self::Antenna(_) => "antenna-data-invalid",
-            Self::TxPowerBelowMinimum(_) => "tx-power-below-minimum",
-        }
+    pub fn kind(&self) -> &'static str {
+        DownReasonKind::from(self).into()
     }
 
+    /// The check of 05 §4 behind the reason, if it is one: its [kind's](DownReasonKind::check).
+    #[must_use]
+    pub fn check(&self) -> Option<CheckId> {
+        DownReasonKind::from(self).check()
+    }
+}
+
+impl DownReasonKind {
     /// The check of 05 §4 behind the reason, if it is one.
     #[must_use]
-    pub const fn check(&self) -> Option<CheckId> {
+    pub const fn check(self) -> Option<CheckId> {
         match self {
-            Self::Unreadable | Self::DisabledInImage | Self::NotProvisioned(_) => None,
+            Self::Unreadable | Self::DisabledInImage | Self::NotProvisioned => None,
             Self::CallsignRequired => Some(CheckId::A14),
             Self::MountingUnset => Some(CheckId::A1),
-            Self::MountingForbids(_) => Some(CheckId::A4),
-            Self::Antenna(_) => Some(CheckId::A6),
-            Self::TxPowerBelowMinimum(_) => Some(CheckId::A16),
+            Self::MountingForbids => Some(CheckId::A4),
+            Self::Antenna => Some(CheckId::A6),
+            Self::TxPowerBelowMinimum => Some(CheckId::A16),
         }
     }
+}
+
+impl TextForm for DownReasonKind {
+    const WHAT: &'static str = "down reason";
 }
 
 /// What a band may do.
@@ -137,7 +172,7 @@ impl<P> BandVerdict<P> {
     /// Stable, low-cardinality label for logs, status and metrics: `run`, or why the band stays
     /// down ([`DownReason::kind`]).
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::Run(_) => "run",
             Self::Down(reason) => reason.kind(),
