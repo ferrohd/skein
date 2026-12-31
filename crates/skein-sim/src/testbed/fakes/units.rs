@@ -14,7 +14,7 @@ use skein_systemd::{ActiveState, Job, JobResult, SystemdError};
 
 use super::{Call, CallLog};
 use crate::testbed::lock;
-use crate::testbed::units::{Unit, Units};
+use crate::testbed::units::{ContainerUnits, MediumUnit, Unit};
 
 /// Fake systemd: its calls go into the log, whose rules make some fail as systemd fails them, and
 /// it answers `state` with `state`. A start of wmediumd listens on its socket, as wmediumd's
@@ -72,8 +72,12 @@ fn failed(job: Job, unit: Unit) -> SystemdError {
     }
 }
 
-impl Units for FakeUnits {
-    fn start(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send {
+impl FakeUnits {
+    /// Starts `unit`; a start of wmediumd listens on its socket, if it has one.
+    fn start_unit(
+        &self,
+        unit: Unit,
+    ) -> impl Future<Output = Result<(), SystemdError>> + Send + use<> {
         let made = self.log.call(Call::StartUnit(unit));
         let socket = match unit {
             Unit::Wmediumd => self.socket.clone(),
@@ -90,12 +94,27 @@ impl Units for FakeUnits {
         }
     }
 
-    fn stop(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send {
+    /// Stops `unit`.
+    fn stop_unit(
+        &self,
+        unit: Unit,
+    ) -> impl Future<Output = Result<(), SystemdError>> + Send + use<> {
         let made = self.log.call(Call::StopUnit(unit));
         async move { made.await.map_err(|_refused| failed(Job::Stop, unit)) }
     }
+}
 
-    fn state(&self, unit: Unit) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send {
+impl MediumUnit for FakeUnits {
+    fn start(&self) -> impl Future<Output = Result<(), SystemdError>> + Send {
+        self.start_unit(Unit::Wmediumd)
+    }
+
+    fn stop(&self) -> impl Future<Output = Result<(), SystemdError>> + Send {
+        self.stop_unit(Unit::Wmediumd)
+    }
+
+    fn state(&self) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send {
+        let unit = Unit::Wmediumd;
         let answered = self.log.answer(Call::UnitState(unit), self.state);
         async move {
             answered
@@ -106,15 +125,22 @@ impl Units for FakeUnits {
                 })
         }
     }
+}
 
-    fn kill_container(
-        &self,
-        node: NodeId,
-    ) -> impl Future<Output = Result<(), SystemdError>> + Send {
+impl ContainerUnits for FakeUnits {
+    fn start(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send {
+        self.start_unit(Unit::Container(node))
+    }
+
+    fn stop(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send {
+        self.stop_unit(Unit::Container(node))
+    }
+
+    fn kill(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send {
         self.no_job(Call::KillContainer(node))
     }
 
-    fn reset_failed(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send {
-        self.no_job(Call::ResetFailed(unit))
+    fn reset_failed(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send {
+        self.no_job(Call::ResetFailed(Unit::Container(node)))
     }
 }

@@ -12,6 +12,7 @@ use super::*;
 use crate::fs::mode_of;
 use crate::testbed::fakes::{Call, CallLog, FakeUnits, Rule};
 use crate::testbed::plan::{Plan, TEST_PASSPHRASE};
+use crate::testbed::units::Unit;
 
 /// simhost's layout under `dir`.
 fn paths(dir: &TempDir) -> ContainerPaths {
