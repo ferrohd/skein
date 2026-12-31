@@ -24,6 +24,11 @@ let
 
   testUtil = "test-util";
 
+  # The mesh passphrase's crate (ADR-190 item 4) and the daemons' API bodies (ADR-177), which compile
+  # it through the validator (ADR-198 item 2).
+  passphrase = "skein-passphrase";
+  api = "skein-api";
+
   # A manifest's dependency tables of the given kinds, its own and those under
   # `[target.'cfg(…)'.*]`, each with its kind and its name as the manifest writes it.
   tablesOf =
@@ -160,6 +165,28 @@ let
         lib.filterAttrs (crate: _: isCore crate) sources
       )
     );
+
+  # The crates `cargo build -p CRATE` compiles of the workspace: CRATE and the crates its normal and
+  # build path dependencies reach, target tables included (ADR-176 item 4). Sorted.
+  closure =
+    { manifests, workspaceDependencies }:
+    crate:
+    lib.sort lib.lessThan (
+      map (entry: entry.key) (
+        builtins.genericClosure {
+          startSet = [ { key = crate; } ];
+          operator =
+            { key }:
+            map (
+              dep:
+              if manifests ? ${dep.crate} then
+                { key = dep.crate; }
+              else
+                throw "crates/${key}: [${dep.table}] ${dep.name} is a path dependency on no member of the workspace"
+            ) (pathDependenciesOf workspaceDependencies builtKinds manifests.${key});
+        }
+      )
+    );
 in
 {
   # The dependency tables of the given kinds ("dependencies", "dev-dependencies",
@@ -223,25 +250,43 @@ in
       )
     ) (coreFiles args);
 
-  # The crates `cargo build -p CRATE` compiles of the workspace: CRATE and the crates its normal and
-  # build path dependencies reach, target tables included (ADR-176 item 4). Sorted.
-  closure =
-    { manifests, workspaceDependencies }:
-    crate:
-    lib.sort lib.lessThan (
-      map (entry: entry.key) (
-        builtins.genericClosure {
-          startSet = [ { key = crate; } ];
-          operator =
-            { key }:
-            map (
-              dep:
-              if manifests ? ${dep.crate} then
-                { key = dep.crate; }
-              else
-                throw "crates/${key}: [${dep.table}] ${dep.name} is a path dependency on no member of the workspace"
-            ) (pathDependenciesOf workspaceDependencies builtKinds manifests.${key});
-        }
-      )
-    );
+  inherit closure;
+
+  # checks.passphrase-binaries (ADR-190 item 9 as amended by ADR-198 item 5): the passphrase's code
+  # reaches only the binaries allowed to hold it. Takes, beside the manifests, `binaries` (the
+  # crates Nix builds a binary of) and `allowed` (those that may contain skein-passphrase), both
+  # from nix/rust.nix; an allowed name that is no binary yet is no failure. Rule:
+  # - passphrase-binary: a binary's closure (`closure`, its build dependencies' included) holds
+  #   skein-passphrase and the binary is not allowed. The message names its dependencies that reach
+  #   it, and says so when the binary uses skein-api, whose clients the list names.
+  passphraseFailures =
+    {
+      manifests,
+      workspaceDependencies,
+      binaries,
+      allowed,
+    }:
+    let
+      closureOf = closure { inherit manifests workspaceDependencies; };
+      holds = crate: lib.elem passphrase (closureOf crate);
+      through =
+        crate:
+        lib.sort lib.lessThan (
+          lib.unique (
+            map (dep: dep.crate) (
+              lib.filter (dep: holds dep.crate) (
+                pathDependenciesOf workspaceDependencies builtKinds manifests.${crate}
+              )
+            )
+          )
+        );
+      failed =
+        crate:
+        failure crate "passphrase-binary" (
+          "crates/${crate}: its binary contains ${passphrase}, through ${lib.concatStringsSep ", " (through crate)},"
+          + " and is not on the list"
+          + lib.optionalString (lib.elem api (closureOf crate)) "; it uses ${api}, whose clients the list names (ADR-198 item 5)"
+        );
+    in
+    map failed (lib.filter (crate: holds crate && !lib.elem crate allowed) binaries);
 }

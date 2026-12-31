@@ -12,6 +12,10 @@
 #   test code, the shell, comments and literals name std's system modules; each case changes one
 #   core's file once and must fail with exactly the files and modules it names (core-std-module).
 #   The production files are the cores' without their test code.
+# - checks.passphrase-binaries (S3.16i, ADR-190, ADR-198) on a seeded workspace of the split's crates
+#   and five binaries: as seeded, skein-passphrase reaches only listed binaries; each case changes it
+#   once and must fail with exactly the binaries it names, each with the dependencies it reaches the
+#   passphrase through (passphrase-binary).
 { pkgs, lib }:
 let
   crates = import ../lib/crates.nix { inherit lib; };
@@ -309,6 +313,132 @@ let
     }
   ];
 
+  # The split's crates (ADR-190) and five binaries. radiod, the dashboard and the simulator hold
+  # skein-passphrase and are listed, as is gossipd, which is no binary yet; linkd uses the validator
+  # in its tests only, and skeinctl only skein-common.
+  seededLinks = {
+    workspaceDependencies =
+      lib.genAttrs
+        [
+          "skein-common"
+          "skein-passphrase"
+          "skein-config"
+          "skein-api"
+          "skein-radio-core"
+          "skein-radiod"
+          "skein-dashboard"
+          "skein-sim"
+          "skein-linkd"
+          "skeinctl"
+        ]
+        (crate: {
+          path = "crates/${crate}";
+        });
+    manifests = {
+      skein-common = { };
+      skein-passphrase = { };
+      skein-config.dependencies = {
+        skein-common = inherited;
+        skein-passphrase = inherited;
+      };
+      skein-api.dependencies = {
+        skein-common = inherited;
+        skein-config = inherited;
+      };
+      skein-radio-core.dependencies.skein-config = inherited;
+      skein-radiod.dependencies = {
+        skein-radio-core = inherited;
+        skein-api = inherited;
+      };
+      skein-dashboard.dependencies.skein-api = inherited;
+      skein-sim.dependencies = {
+        skein-config = inherited;
+        skein-passphrase = inherited;
+      };
+      skein-linkd = {
+        dependencies.skein-common = inherited;
+        dev-dependencies.skein-config = testUtil;
+      };
+      skeinctl.dependencies.skein-common = inherited;
+    };
+    binaries = [
+      "skein-radiod"
+      "skein-dashboard"
+      "skein-sim"
+      "skein-linkd"
+      "skeinctl"
+    ];
+    allowed = [
+      "skein-radiod"
+      "skein-gossipd"
+      "skein-sim"
+      "skein-dashboard"
+    ];
+  };
+  withLinks = lib.recursiveUpdate seededLinks;
+  notListed =
+    crate: through:
+    "crates/${crate}: its binary contains skein-passphrase, through ${through}, and is not on the list";
+  apiClient = message: "${message}; it uses skein-api, whose clients the list names (ADR-198 item 5)";
+
+  linkCases = [
+    {
+      name = "as seeded: the passphrase only in listed binaries, linkd's tests aside";
+      workspace = seededLinks;
+      want = [ ];
+    }
+    {
+      name = "skein-api in a binary not on the list";
+      workspace = withLinks { manifests.skeinctl.dependencies.skein-api = inherited; };
+      want = [ (apiClient (notListed "skeinctl" "skein-api")) ];
+    }
+    {
+      name = "the validator in a binary not on the list";
+      workspace = withLinks { manifests.skein-linkd.dependencies.skein-config = inherited; };
+      want = [ (notListed "skein-linkd" "skein-config") ];
+    }
+    {
+      name = "skein-passphrase itself, in a target table";
+      workspace = withLinks {
+        manifests.skein-linkd.target.${linux}.dependencies.skein-passphrase = inherited;
+      };
+      want = [ (notListed "skein-linkd" "skein-passphrase") ];
+    }
+    {
+      name = "the validator in a build-dependency";
+      workspace = withLinks { manifests.skeinctl.build-dependencies.skein-config = inherited; };
+      want = [ (notListed "skeinctl" "skein-config") ];
+    }
+    {
+      name = "skein-common holding the passphrase, as before the validator left it";
+      workspace = withLinks { manifests.skein-common.dependencies.skein-passphrase = inherited; };
+      want = [
+        (notListed "skein-linkd" "skein-common")
+        (notListed "skeinctl" "skein-common")
+      ];
+    }
+    {
+      name = "a binary taken off the list";
+      workspace = withLinks {
+        allowed = [
+          "skein-radiod"
+          "skein-dashboard"
+        ];
+      };
+      want = [ (notListed "skein-sim" "skein-config, skein-passphrase") ];
+    }
+    {
+      name = "radiod taken off the list: an API client, through skein-api and its core";
+      workspace = withLinks {
+        allowed = [
+          "skein-sim"
+          "skein-dashboard"
+        ];
+      };
+      want = [ (apiClient (notListed "skein-radiod" "skein-api, skein-radio-core")) ];
+    }
+  ];
+
   failuresOf =
     workspace: crates.testUtilFailures { inherit (workspace) manifests workspaceDependencies; };
   results =
@@ -350,6 +480,21 @@ let
         messages = got;
       }
     ) purityCases
+    ++ map (
+      c:
+      let
+        failures = crates.passphraseFailures c.workspace;
+        got = lib.sort lib.lessThan (map (failure: failure.message) failures);
+      in
+      {
+        inherit (c) name;
+        ok =
+          got == lib.sort lib.lessThan c.want
+          && lib.all (failure: failure.rule == "passphrase-binary") failures;
+        detail = "got ${builtins.toJSON got}, want ${builtins.toJSON c.want}";
+        messages = got;
+      }
+    ) linkCases
     ++ [
       (
         let
