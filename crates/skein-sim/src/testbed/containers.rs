@@ -32,9 +32,9 @@ use std::sync::Arc;
 
 use rustix::fs::{IFlags, Mode, OFlags, ResolveFlags};
 use rustix::io::Errno;
-use skein_common::config::NODE_PATH;
 use skein_common::identity::NodeId;
 use skein_common::passphrase::{PASSPHRASE_PATH, Passphrase};
+use skein_common::settings::NODE_PATH;
 use tracing::{debug, warn};
 
 use super::node_system::NodeSystem;

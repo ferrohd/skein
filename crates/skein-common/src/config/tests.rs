@@ -19,6 +19,7 @@ use crate::non_empty::NonEmpty;
 use crate::passphrase::{PassphraseError, PassphraseProblem};
 use crate::radio::{Khz, Mounting, Regdomain, TxLevel};
 use crate::regulatory::{LinkSecurity, LinkSettings, MaxEirp, Mesh5Band, Mesh24Band, PowerLimits};
+use crate::settings::{NodeToml, RadioKey, Section, Setting, SettingsError, merge_tables};
 use crate::tx_power::{self, Antenna, AntennaFault, Limit, TxCeiling};
 use crate::units::{Db, Dbi, Dbm};
 
@@ -643,7 +644,10 @@ fn node_toml_accepts_what_the_node_can_read_and_nothing_else(
     #[case] readable: bool,
 ) {
     let assessed = assess_node(Some(&text), Some(PASSPHRASE));
-    let node_unreadable = matches!(assessed.config(), Err(ConfigError::Node(_)));
+    let node_unreadable = matches!(
+        assessed.config(),
+        Err(ConfigError::Settings(SettingsError::Node(_)))
+    );
     assert_eq!(!node_unreadable, readable, "assess");
     match NodeToml::parse(text.clone()) {
         Ok(node_toml) => {
@@ -739,7 +743,7 @@ fn a_section_written_as_an_array_in_node_toml_is_refused_at_the_array(
 ) {
     let parsed = NodeToml::parse(text.to_owned()).expect_err("an array");
     let assessed = assess_node(Some(text), Some(PASSPHRASE));
-    let Err(ConfigError::Node(read)) = assessed.config() else {
+    let Err(ConfigError::Settings(SettingsError::Node(read))) = assessed.config() else {
         panic!("{:?}", assessed.config().err());
     };
     for error in [&parsed, read] {
@@ -781,7 +785,8 @@ fn a_section_written_as_an_array_in_defaults_toml_is_refused_at_the_array(
     #[case] message: &str,
 ) {
     let assessed = assess_all(text, None, None, PROFILES_JSON);
-    let Err(error @ ConfigError::Defaults(cause)) = assessed.config() else {
+    let Err(error @ ConfigError::Settings(SettingsError::Defaults(cause))) = assessed.config()
+    else {
         panic!("{:?}", assessed.config().err());
     };
     assert_eq!(error.kind(), "defaults-toml-invalid");
@@ -812,7 +817,7 @@ fn a_section_written_as_a_datetime_in_node_toml_is_refused_at_the_datetime(#[cas
         let text = format!("{key} = {datetime}\n");
         let parsed = NodeToml::parse(text.clone()).expect_err("a datetime");
         let assessed = assess_node(Some(&text), Some(PASSPHRASE));
-        let Err(ConfigError::Node(read)) = assessed.config() else {
+        let Err(ConfigError::Settings(SettingsError::Node(read))) = assessed.config() else {
             panic!("{key}: {:?}", assessed.config().err());
         };
         for error in [&parsed, read] {
@@ -842,7 +847,8 @@ fn a_section_written_as_a_datetime_in_defaults_toml_is_refused_at_the_datetime(
     for key in section_keys(structs) {
         let text = format!("{key} = {datetime}\n");
         let assessed = assess_all(&text, None, None, PROFILES_JSON);
-        let Err(error @ ConfigError::Defaults(cause)) = assessed.config() else {
+        let Err(error @ ConfigError::Settings(SettingsError::Defaults(cause))) = assessed.config()
+        else {
             panic!("{key}: {:?}", assessed.config().err());
         };
         assert_eq!(error.kind(), "defaults-toml-invalid", "{key}");
@@ -896,7 +902,7 @@ fn a_section_of_any_other_form_keeps_serdes_error(
 fn the_nodes_own_reading_of_node_toml_fails_with_the_same_error() {
     let text = "[node]\nid = 7\nmountng = \"ground\"\n";
     let assessed = assess_node(Some(text), Some(PASSPHRASE));
-    let Err(ConfigError::Node(error)) = assessed.config() else {
+    let Err(ConfigError::Settings(SettingsError::Node(error))) = assessed.config() else {
         panic!("node.toml is unreadable: {:?}", assessed.config().err());
     };
     let span = error.span().expect("the parser knows where");
@@ -1313,6 +1319,39 @@ fn load_treats_missing_operator_files_as_a_fresh_node() {
     );
 }
 
+/// The settings never read the passphrase (ADR-076 item 3, ADR-190): a passphrase file that
+/// cannot be read stops the configuration, as any unreadable file does, and leaves the settings
+/// readable.
+#[test]
+fn a_passphrase_file_that_cannot_be_read_stops_the_configuration_and_not_the_settings() {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let dir = tmp.path();
+    std::fs::write(dir.join("defaults.toml"), DEFAULTS_TOML).expect("write");
+    std::fs::write(dir.join("profiles.json"), PROFILES_JSON).expect("write");
+    std::fs::write(dir.join("node.toml"), format!("{GROUND}{MESH}")).expect("write");
+    // A directory where the passphrase file belongs: it exists, and does not read as a file.
+    let paths = Paths {
+        defaults: dir.join("defaults.toml"),
+        node: dir.join("node.toml"),
+        passphrase: dir.to_owned(),
+        profiles: dir.join("profiles.json"),
+    };
+    let node = settings::load(&settings::Paths {
+        defaults: paths.defaults.clone(),
+        node: paths.node.clone(),
+    })
+    .expect("the settings read without the passphrase");
+    assert_eq!(node.node_id().map(NodeId::get), Some(ID));
+    let error = load(&paths)
+        .into_config()
+        .map(|_| ())
+        .expect_err("the passphrase cannot be read");
+    assert_eq!(
+        (error.kind(), error.to_string()),
+        ("config-io", format!("cannot read {}", dir.display()))
+    );
+}
+
 /// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
 fn mounting_index(m: Mounting) -> usize {
     match m {
@@ -1444,7 +1483,7 @@ fn a_missing_value_is_named_by_its_key() {
                 .into_config()
                 .expect_err("missing");
             assert!(
-                matches!(error, ConfigError::Missing(Setting::Radio(b, k)) if b == band && k == key),
+                matches!(error, ConfigError::Settings(SettingsError::Missing(Setting::Radio(b, k))) if b == band && k == key),
                 "{band} {key}: {error:?}"
             );
         }
@@ -1505,7 +1544,7 @@ proptest! {
     ) {
         let node = lines.concat();
         let a = assess_node(Some(&node), passphrase.as_deref());
-        if NodeFile::parse(&node).is_err() {
+        if NodeToml::parse(node.clone()).is_err() {
             prop_assert!(matches!(outcomes(&a), (Err(DownReason::Unreadable), Err(DownReason::Unreadable))));
         }
         let config = a.config().ok();

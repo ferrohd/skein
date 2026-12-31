@@ -24,8 +24,9 @@ use skein_api::radiod::{Assessment, BandState, ConfigProblem, LastPlan, Revision
 use skein_api::testing::{
     PASSPHRASE, down, not_provisioned, reference_assessment, reference_node, revision,
 };
-use skein_common::config::{self, ConfigError, DownReasonKind, MissingItemKind, NODE_PATH};
+use skein_common::config::{self, ConfigError, DownReasonKind, MissingItemKind};
 use skein_common::radio::{Band, PerBand};
+use skein_common::settings::NODE_PATH;
 use skein_radio_core::testing::{self, link_and_unit, regdomain};
 use skein_radio_core::{
     BandResult, Command, Desired, Input, MeshLink, RadioCore, Reading, Readings, Step, UnitState,

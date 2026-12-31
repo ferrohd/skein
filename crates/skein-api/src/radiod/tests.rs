@@ -6,9 +6,9 @@ use std::path::PathBuf;
 
 use rstest::rstest;
 use serde_json::json;
-use skein_common::config::NODE_PATH;
 use skein_common::non_empty::NonEmpty;
 use skein_common::passphrase::{PassphraseError, PassphraseProblem};
+use skein_common::settings::NODE_PATH;
 use skein_common::tx_power::AntennaFault;
 use skein_common::tx_power::testing::below_minimum;
 use skein_radio_core::testing as core_testing;
