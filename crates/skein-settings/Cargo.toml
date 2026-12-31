@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "skein-settings"
+description = "Skein's node settings: defaults.toml and node.toml, their schema, merge and typed values (ADR-190)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Only the dependencies on its list in `nix/rust.nix` (ADR-190 item 2, `checks.crate-deps`).
+[dependencies]
+serde.workspace = true
+skein-common.workspace = true
+strum.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+# Its tests use skein-common's `test-util` items (`name::assert_text_forms`).
+skein-common = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true

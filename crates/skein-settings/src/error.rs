@@ -7,12 +7,12 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
+use skein_common::name::{TextForm, UnknownName};
+use skein_common::radio::Band;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::node_toml::NodeTomlError;
-use crate::name::{TextForm, UnknownName};
-use crate::radio::Band;
 
 /// The node settings cannot be read.
 #[derive(Debug, Error)]

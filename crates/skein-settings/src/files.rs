@@ -12,14 +12,14 @@
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use skein_common::identity::{Callsign, MeshName, NodeId};
+use skein_common::name::{TextForm, UnknownName};
+use skein_common::radio::{Mounting, PerBand, ProfileName};
+use skein_common::units::{Db, Dbi, Dbm};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use toml::{Table, Value};
 
 use super::table;
-use crate::identity::{Callsign, MeshName, NodeId};
-use crate::name::{TextForm, UnknownName};
-use crate::radio::{Mounting, PerBand, ProfileName};
-use crate::units::{Db, Dbi, Dbm};
 
 /// `[node]` in either file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

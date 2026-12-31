@@ -1613,7 +1613,6 @@ dependencies = [
  "strum",
  "tempfile",
  "thiserror",
- "toml",
  "vec1",
 ]
 
@@ -1664,6 +1663,19 @@ dependencies = [
  "skein-radio-core",
  "strum",
  "thiserror",
+]
+
+[[package]]
+name = "skein-settings"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "skein-common",
+ "strum",
+ "tempfile",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]

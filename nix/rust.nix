@@ -220,8 +220,6 @@ let
       "serde"
       "serde_json"
       "thiserror"
-      # ADR-077: node.toml and defaults.toml are parsed here (S1.04b).
-      "toml"
       # ADR-094: text forms of enums, a compile-time derive.
       "strum"
       # ADR-095: lists with at least one element.
@@ -229,12 +227,14 @@ let
       # S2.32, vetted in its PR (ADR-081 item 5): the hex digits of MACs.
       "hex"
     ];
-    # ADR-114: the simulator's model, pure and synchronous as skein-common; of the Skein crates, skein-common and
-    # the validator (ADR-190).
+    # ADR-114: the simulator's model, pure and synchronous as skein-common; of the Skein crates, skein-common, the
+    # validator and the node settings (ADR-190).
     skein-sim-model = [
       "skein-common"
       # ADR-190 item 5: the validator, for a run's verdicts (`check`) and sim-rng-v1's keystream (ADR-101).
       "skein-config"
+      # ADR-190 item 2: the node settings, for the scenarios' node.toml files (ADR-090).
+      "skein-settings"
       "serde"
       "thiserror"
       # ADR-091: scenario files are TOML.
@@ -276,6 +276,7 @@ let
     skein-config = [
       "skein-common"
       "skein-passphrase"
+      "skein-settings"
       # ADR-078: chan-seq-v1 (SHA-256 seed, ChaCha20 keystream), RustCrypto (S1.05); node-id-v1's SHA-256 (ADR-079).
       "chacha20"
       "sha2"
@@ -284,6 +285,15 @@ let
       # ADR-094: text forms of enums, a compile-time derive.
       "strum"
       "thiserror"
+    ];
+    # ADR-190 item 2: the node settings, pure and synchronous (ADR-075); of the Skein crates, skein-common.
+    skein-settings = [
+      "skein-common"
+      "serde"
+      "strum"
+      "thiserror"
+      # ADR-077: node.toml and defaults.toml are parsed here (S1.04b).
+      "toml"
     ];
     # ADR-190 item 4: the mesh passphrase, wiped when dropped (ADR-115); no Skein crate.
     skein-passphrase = [

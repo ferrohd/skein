@@ -6,12 +6,12 @@
 
 use std::ops::Range;
 
+use skein_common::radio::Mounting;
 use thiserror::Error;
 use toml::Table;
 
 use super::SettingsErrorKind;
 use super::files::{NodeFile, Section, ServiceSections};
-use crate::radio::Mounting;
 
 /// A `node.toml` that the node's parser accepts: known sections and keys, values of the right type
 /// and in range (07 §9). The check needs no image, so a tool that writes `node.toml` files (the

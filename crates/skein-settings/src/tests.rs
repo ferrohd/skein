@@ -8,10 +8,10 @@
 use std::path::Path;
 
 use proptest::prelude::*;
+use skein_common::name::assert_text_forms;
 use strum::VariantArray;
 
 use super::*;
-use crate::name::assert_text_forms;
 
 #[test]
 fn a_section_that_is_not_a_struct_reads_as_toml_reads_it() {

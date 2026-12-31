@@ -1,0 +1,15 @@
+# skein-settings
+
+The node settings (ADR-085's term; ADR-190 item 2): `/etc/skein/defaults.toml` and `/persist/skein/node.toml`, their
+schema, their merge field by field with `node.toml` winning, their typed values (`NodeSettings`, `RadioSettings`),
+their errors (`SettingsError`, `SettingsErrorKind`) and their `load`. Every daemon reads them.
+
+- **Not here:** no Skein crate but skein-common; no async runtime, sockets, threads or clock reads. It never reads the
+  mesh passphrase (ADR-076 item 3): `Paths` has no field for it, a `compile_fail` doc test pins that. No profile data,
+  no validator: the checks of 05 §4 and the verdicts are skein-config's.
+- **Dependencies:** only those on its list in `nix/rust.nix` (`checks.crate-deps`): `skein-common`, `serde`, `toml`,
+  `strum`, `thiserror`.
+- **Service sections:** they stay raw tables (`Section`), which each service types in its own crate (ADR-076 item 7).
+- **Errors:** every `kind()` label and message stays as it is, and so does the order in which errors are reported
+  (ADR-190 item 8): `defaults.toml` before `node.toml`, then the missing values in the order of `RadioKey`. Each
+  settings label is written once, in `SettingsErrorKind`; the validator's `ConfigErrorKind` nests it.
