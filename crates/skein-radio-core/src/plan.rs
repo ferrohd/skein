@@ -50,6 +50,10 @@ pub use reason::{
 /// which only the validator builds, so a start carries its proofs (`Mesh5Plan` the `ground`
 /// mounting's); `()` where the plan is left out, as in the status.
 ///
+/// The variants, and so [`BandActionKind::VARIANTS`], are in the order the shell runs a band's
+/// actions, the one `in_order` sets (05 §5.2): a band has one action of each kind at most, in
+/// that order.
+///
 /// Only the planner builds one: each variant is `#[non_exhaustive]`, so code outside the crate
 /// reads an action and cannot write one, such as a TX power the formula did not give the band:
 ///
@@ -69,6 +73,16 @@ pub use reason::{
     doc = "The kind of a [`BandAction`]. The text form is its label."
 )]
 pub enum BandAction<P> {
+    /// Tear the band down: its mesh, its `wpa_supplicant` and its interface (05 §5.3, §5.4).
+    /// The shell's contract (S3.01m): a stop succeeds when the unit is already inactive or failed
+    /// and the interface already gone, as one that failed would keep a band from recovering
+    /// (after a driver reload its unit may run while its interface is gone, ADR-196 item 4).
+    #[strum_discriminants(strum(to_string = "stop"))]
+    #[non_exhaustive]
+    Stop {
+        /// Why.
+        reason: StopReason,
+    },
     /// Set the regdomain (05 §5.2 step 2). Most drivers share cfg80211's country between their
     /// bands; each band that needs it lists it, so its actions stand alone (B16), and setting it
     /// again changes nothing.
@@ -80,16 +94,6 @@ pub enum BandAction<P> {
         /// Why.
         reason: RegdomainReason,
     },
-    /// Tear the band down: its mesh, its `wpa_supplicant` and its interface (05 §5.3, §5.4).
-    /// The shell's contract (S3.01m): a stop succeeds when the unit is already inactive or failed
-    /// and the interface already gone, as one that failed would keep a band from recovering
-    /// (after a driver reload its unit may run while its interface is gone, ADR-196 item 4).
-    #[strum_discriminants(strum(to_string = "stop"))]
-    #[non_exhaustive]
-    Stop {
-        /// Why.
-        reason: StopReason,
-    },
     /// Create the band's mesh interface, with its MAC address on its wiphy, for every card
     /// (ADR-196): before its TX power, so the level is set on an interface that exists, whichever
     /// path the card's quirk module takes (ADR-193 item 3).
@@ -98,6 +102,16 @@ pub enum BandAction<P> {
     CreateInterface {
         /// Why.
         reason: CreateInterfaceReason,
+    },
+    /// Set the band's TX power to the formula's level (05 §2.3, §5.2 step 4), before the band
+    /// starts (ADR-193).
+    #[strum_discriminants(strum(to_string = "set-tx-power"))]
+    #[non_exhaustive]
+    SetTxPower {
+        /// The formula's result: the level to set, the term that limits it, the estimated EIRP.
+        power: TxPower,
+        /// Why.
+        reason: TxPowerReason,
     },
     /// Start the band with this plan on its interface: its `wpa_supplicant` unit, which joins the
     /// mesh (05 §5.2 step 5, ADR-196). `mesh5`'s CAC and the proof it gives come with S3.06. The
@@ -110,16 +124,6 @@ pub enum BandAction<P> {
         plan: P,
         /// Why.
         reason: StartReason,
-    },
-    /// Set the band's TX power to the formula's level (05 §2.3, §5.2 step 4), before the band
-    /// starts (ADR-193).
-    #[strum_discriminants(strum(to_string = "set-tx-power"))]
-    #[non_exhaustive]
-    SetTxPower {
-        /// The formula's result: the level to set, the term that limits it, the estimated EIRP.
-        power: TxPower,
-        /// Why.
-        reason: TxPowerReason,
     },
 }
 
@@ -138,21 +142,21 @@ impl<P> BandAction<P> {
     #[must_use]
     pub fn without_plan(&self) -> BandAction<()> {
         match self {
+            Self::Stop { reason } => BandAction::Stop {
+                reason: reason.clone(),
+            },
             Self::SetRegdomain { regdomain, reason } => BandAction::SetRegdomain {
                 regdomain: *regdomain,
                 reason: *reason,
             },
-            Self::Stop { reason } => BandAction::Stop {
-                reason: reason.clone(),
-            },
             Self::CreateInterface { reason } => BandAction::CreateInterface { reason: *reason },
-            Self::Start { plan: _, reason } => BandAction::Start {
-                plan: (),
-                reason: reason.clone(),
-            },
             Self::SetTxPower { power, reason } => BandAction::SetTxPower {
                 power: *power,
                 reason: *reason,
+            },
+            Self::Start { plan: _, reason } => BandAction::Start {
+                plan: (),
+                reason: reason.clone(),
             },
         }
     }
@@ -163,11 +167,11 @@ impl<P> fmt::Display for BandAction<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = self.kind();
         match self {
-            Self::SetRegdomain { regdomain, reason } => write!(f, "{kind} {regdomain}: {reason}"),
             Self::Stop { reason } => write!(f, "{kind}: {reason}"),
+            Self::SetRegdomain { regdomain, reason } => write!(f, "{kind} {regdomain}: {reason}"),
             Self::CreateInterface { reason } => write!(f, "{kind}: {reason}"),
-            Self::Start { plan: _, reason } => write!(f, "{kind}: {reason}"),
             Self::SetTxPower { power, reason } => write!(f, "{kind} {}: {reason}", power.level()),
+            Self::Start { plan: _, reason } => write!(f, "{kind}: {reason}"),
         }
     }
 }
@@ -500,7 +504,8 @@ fn run_steps<R: BandRules>(
 /// (ADR-193). One start runs with no TX power before it: where the formula's only term is the
 /// card's maximum and it is unread (05 §6.2, L5), the driver's channel maximum is the formula's
 /// result; no shipped profile reaches it. A band has one action of each kind at most, so a run's
-/// report names the one that failed by its kind ([`BandResult::Failed`]).
+/// report names the one that failed by its kind ([`BandResult::Failed`]). [`BandAction`]'s
+/// variants are in this order, and a test pins [`BandActionKind::VARIANTS`] to it.
 fn in_order<P>(
     stop: Option<StopReason>,
     set_regdomain: Option<(Regdomain, RegdomainReason)>,

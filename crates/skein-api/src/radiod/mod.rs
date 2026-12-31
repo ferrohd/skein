@@ -41,9 +41,10 @@ use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{Band, Mounting, PerBand};
 use skein_common::regulatory::ProfileName;
 use skein_radio_core::{
-    BandAction, BandActionKind, CreateInterfaceReasonKind, OutcomeKind, RegdomainReasonKind,
-    SettledKind, StartReasonKind, StopReasonKind, TxPowerReasonKind,
+    BandAction, BandActionKind, Bands, CreateInterfaceReasonKind, Outcome, OutcomeKind,
+    RegdomainReasonKind, SettledKind, StartReasonKind, StopReasonKind, TxPowerReasonKind,
 };
+use strum::VariantArray;
 use thiserror::Error;
 
 mod raw;
@@ -409,9 +410,11 @@ impl RevisionError {
 /// what it leaves each band to do, as skein-radio-core's own kinds (ADR-198). Each band is planned
 /// alone (B16).
 ///
-/// In JSON, `{"outcome": …, "bands": {"mesh24": …, "mesh5": …}}`, each band's [`BandSteps`]. The
-/// fields are private, so an outcome that is no plan's (`observe`, `not-due`), or one its bands
-/// contradict, is never made: [`LastPlan::new`] refuses it, and so does parsing.
+/// radiod's shell makes it from the core with `TryFrom<(&Outcome, &skein_radio_core::Status)>`,
+/// after each step that plans or verifies. In JSON,
+/// `{"outcome": …, "bands": {"mesh24": …, "mesh5": …}}`, each band's [`BandSteps`]. The fields are
+/// private, so an outcome that is no plan's (`observe`, `not-due`), or one its bands contradict,
+/// is never made: [`LastPlan::new`] refuses it, and so does parsing.
 ///
 /// ```compile_fail,E0451
 /// use skein_api::radiod::{BandSteps, LastPlan};
@@ -429,18 +432,17 @@ pub struct LastPlan {
 }
 
 impl LastPlan {
-    /// The plan of the core's step whose outcome is `outcome`, with each band's steps as the core
-    /// keeps them for its status: a plan's (`planned`, `nothing-to-do`) or a run's verification
-    /// (`unconverged`, `converged`). `planned` and `unconverged` leave a band something to do,
-    /// `nothing-to-do` and `converged` none.
+    /// The plan of a step whose outcome is `outcome`, with each band's steps: a plan's
+    /// (`planned`, `nothing-to-do`) or a run's verification (`unconverged`, `converged`).
+    /// `planned` and `unconverged` leave a band something to do, `nothing-to-do` and `converged`
+    /// none.
     ///
     /// # Errors
     /// - [`BodyError::NotAPlan`] for `observe` and `not-due`, which no plan has;
     /// - [`BodyError::NoBandActs`] for `planned` or `unconverged` with every band settled;
     /// - [`BodyError::BandActs`] for `nothing-to-do` or `converged` with a band that acts.
     pub fn new(outcome: OutcomeKind, bands: PerBand<BandSteps>) -> Result<Self, BodyError> {
-        let acts = bands.iter().any(|(_, steps)| steps.acts());
-        match (outcome, acts) {
+        match (outcome, acting(&bands).is_some()) {
             (OutcomeKind::Planned | OutcomeKind::Unconverged, true)
             | (OutcomeKind::NothingToDo | OutcomeKind::Converged, false) => {
                 Ok(Self { outcome, bands })
@@ -468,19 +470,69 @@ impl LastPlan {
     }
 }
 
+impl TryFrom<(&Outcome, &skein_radio_core::Status)> for LastPlan {
+    type Error = BodyError;
+
+    /// The plan of the core's step whose outcome is `outcome`, each band's steps as the core's
+    /// `status` keeps them: what radiod's shell writes after a step that plans or verifies.
+    ///
+    /// # Errors
+    /// - [`BodyError::NoPlan`] before the core's first plan, when its status has no steps;
+    /// - those of [`LastPlan::new`];
+    /// - [`BodyError::ActingBandsDiffer`] for `planned` or `unconverged` naming other bands than
+    ///   those with actions.
+    fn try_from(
+        (outcome, status): (&Outcome, &skein_radio_core::Status),
+    ) -> Result<Self, Self::Error> {
+        let steps = |band: Band| {
+            status.bands[band]
+                .steps
+                .as_ref()
+                .map(BandSteps::from)
+                .ok_or(BodyError::NoPlan)
+        };
+        let plan = Self::new(
+            outcome.kind(),
+            PerBand::new(steps(Band::Mesh24)?, steps(Band::Mesh5)?),
+        )?;
+        let named = match outcome {
+            Outcome::Planned(bands) | Outcome::Unconverged(bands) => Some(*bands),
+            Outcome::NothingToDo(_)
+            | Outcome::Converged(_)
+            | Outcome::Observe(_)
+            | Outcome::NotDue => None,
+        };
+        if named.is_some_and(|named| acting(&plan.bands) != Some(named)) {
+            return Err(BodyError::ActingBandsDiffer(outcome.kind()));
+        }
+        Ok(plan)
+    }
+}
+
+/// The bands with actions, if any.
+fn acting(bands: &PerBand<BandSteps>) -> Option<Bands> {
+    match (bands[Band::Mesh24].acts(), bands[Band::Mesh5].acts()) {
+        (true, true) => Some(Bands::Both),
+        (true, false) => Some(Bands::Mesh24),
+        (false, true) => Some(Bands::Mesh5),
+        (false, false) => None,
+    }
+}
+
 /// What radiod's last plan leaves a band to do (skein-radio-core's `BandSteps`): nothing, and
 /// why, or its actions in the order the shell runs them, stopping at the first that fails (ADR-175
 /// item 4).
 ///
-/// In JSON, `{"settled": …}` with the core's [`SettledKind`], or `{"actions": [...]}`, at least
-/// one [`Action`]; parsing refuses an empty list.
+/// In JSON, an object with one key: `{"settled": …}` with the core's [`SettledKind`], or
+/// `{"actions": [...]}`, its [`Actions`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "raw::BandSteps", into = "raw::BandSteps")]
 pub enum BandSteps {
     /// Nothing to do, for this reason.
+    #[serde(rename = "settled", with = "crate::text")]
     Settled(SettledKind),
     /// These actions, in order.
-    Act(NonEmpty<Action>),
+    #[serde(rename = "actions")]
+    Act(Actions),
 }
 
 impl BandSteps {
@@ -497,33 +549,89 @@ impl<P> From<&skein_radio_core::BandSteps<P>> for BandSteps {
     fn from(steps: &skein_radio_core::BandSteps<P>) -> Self {
         match steps {
             skein_radio_core::BandSteps::Settled(settled) => Self::Settled(settled.kind()),
+            // The core lists each kind once, in the order of its variants (its `in_order`).
             skein_radio_core::BandSteps::Act(actions) => {
-                Self::Act(actions.mapped_ref(Action::from))
+                Self::Act(Actions(actions.mapped_ref(Action::from)))
             }
         }
     }
 }
 
+/// A band's actions as the core plans them: at least one, each kind once, in the order the shell
+/// runs them, which is [`BandActionKind::VARIANTS`]'s (the core's `in_order`); a run's report names
+/// a failed action by its kind alone. In JSON, the list of [`Action`]s; parsing refuses an empty
+/// list, a kind twice and a kind before one that runs earlier.
+///
+/// The rules between actions, such as a `create-interface` for `after-stop` following a stop, are
+/// the core's and not checked here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Vec<Action>", into = "Vec<Action>")]
+pub struct Actions(NonEmpty<Action>);
+
+impl Actions {
+    /// The actions, in the order the shell runs them.
+    #[must_use]
+    pub fn as_slice(&self) -> &[Action] {
+        self.0.as_slice()
+    }
+}
+
+impl TryFrom<Vec<Action>> for Actions {
+    type Error = BodyError;
+
+    fn try_from(actions: Vec<Action>) -> Result<Self, Self::Error> {
+        for (first, then) in actions.iter().zip(actions.iter().skip(1)) {
+            let (first, then) = (first.kind(), then.kind());
+            if first == then {
+                return Err(BodyError::ActionRepeated(first));
+            }
+            if !runs_after(first, then) {
+                return Err(BodyError::ActionsUnordered { first, then });
+            }
+        }
+        NonEmpty::try_from_vec(actions)
+            .ok()
+            .map(Self)
+            .ok_or(BodyError::NoAction)
+    }
+}
+
+impl From<Actions> for Vec<Action> {
+    fn from(actions: Actions) -> Self {
+        actions.0.into_vec()
+    }
+}
+
+/// Whether the shell runs `then` after `first`: whether it comes later in
+/// [`BandActionKind::VARIANTS`].
+fn runs_after(first: BandActionKind, then: BandActionKind) -> bool {
+    BandActionKind::VARIANTS
+        .iter()
+        .skip_while(|&&kind| kind != first)
+        .skip(1)
+        .any(|&kind| kind == then)
+}
+
 /// One action of a band's plan, as skein-radio-core's kinds (ADR-198): its [`BandActionKind`], and
 /// the kind of its reason from that action's own reason enum, so a reason is always one of its
 /// action's. What the action sets and the data of its reason (a level, a regdomain, the changed
-/// parts) are not carried.
+/// parts) are not carried. The variants are in the order the shell runs them, as the core's.
 ///
 /// In JSON, `{"action": …, "reason": …}`, their text forms; parsing refuses a reason that is not
 /// one of its action's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "raw::Action", into = "raw::Action")]
 pub enum Action {
-    /// `set-regdomain` (05 §5.2 step 2).
-    SetRegdomain(RegdomainReasonKind),
     /// `stop` (05 §5.3, §5.4; ADR-196 items 4 and 5).
     Stop(StopReasonKind),
+    /// `set-regdomain` (05 §5.2 step 2).
+    SetRegdomain(RegdomainReasonKind),
     /// `create-interface` (ADR-196).
     CreateInterface(CreateInterfaceReasonKind),
-    /// `start` (05 §5.2 step 5; ADR-196 item 5).
-    Start(StartReasonKind),
     /// `set-tx-power` (05 §5.2 step 4, ADR-193).
     SetTxPower(TxPowerReasonKind),
+    /// `start` (05 §5.2 step 5; ADR-196 item 5).
+    Start(StartReasonKind),
 }
 
 impl Action {
@@ -531,22 +639,22 @@ impl Action {
     #[must_use]
     pub const fn kind(self) -> BandActionKind {
         match self {
-            Self::SetRegdomain(_) => BandActionKind::SetRegdomain,
             Self::Stop(_) => BandActionKind::Stop,
+            Self::SetRegdomain(_) => BandActionKind::SetRegdomain,
             Self::CreateInterface(_) => BandActionKind::CreateInterface,
-            Self::Start(_) => BandActionKind::Start,
             Self::SetTxPower(_) => BandActionKind::SetTxPower,
+            Self::Start(_) => BandActionKind::Start,
         }
     }
 
     /// Its reason's text form.
     fn reason(self) -> &'static str {
         match self {
-            Self::SetRegdomain(reason) => reason.into(),
             Self::Stop(reason) => reason.into(),
+            Self::SetRegdomain(reason) => reason.into(),
             Self::CreateInterface(reason) => reason.into(),
-            Self::Start(reason) => reason.into(),
             Self::SetTxPower(reason) => reason.into(),
+            Self::Start(reason) => reason.into(),
         }
     }
 }
@@ -554,11 +662,11 @@ impl Action {
 impl<P> From<&BandAction<P>> for Action {
     fn from(action: &BandAction<P>) -> Self {
         match action {
-            BandAction::SetRegdomain { reason, .. } => Self::SetRegdomain(reason.kind()),
             BandAction::Stop { reason, .. } => Self::Stop(reason.kind()),
+            BandAction::SetRegdomain { reason, .. } => Self::SetRegdomain(reason.kind()),
             BandAction::CreateInterface { reason, .. } => Self::CreateInterface(reason.kind()),
-            BandAction::Start { reason, .. } => Self::Start(reason.kind()),
             BandAction::SetTxPower { reason, .. } => Self::SetTxPower(reason.kind()),
+            BandAction::Start { reason, .. } => Self::Start(reason.kind()),
         }
     }
 }
@@ -594,10 +702,24 @@ pub enum BodyError {
     MissingItemsUnordered(Vec<MissingItemKind>),
     /// An action's reason that is none of its action's reasons.
     #[error(transparent)]
-    UnknownReason(#[from] UnknownName),
+    UnknownReason(UnknownName),
     /// A band's actions an empty list: a band with nothing to do is settled, with its reason.
     #[error("a band's actions are an empty list")]
     NoAction,
+    /// A band's actions with a kind twice: the core plans each kind once at most.
+    #[error("a band's actions list {0} twice")]
+    ActionRepeated(BandActionKind),
+    /// A band's actions with `then` right after `first`, which the shell runs before it.
+    #[error("a band's actions list {then} after {first}, not in the order the shell runs them")]
+    ActionsUnordered {
+        /// The action listed first.
+        first: BandActionKind,
+        /// The action after it, which runs before it.
+        then: BandActionKind,
+    },
+    /// The core has not planned yet: its status has no steps.
+    #[error("the core has made no plan yet")]
+    NoPlan,
     /// A plan's outcome that is neither a plan's nor a run's verification (`observe`, `not-due`).
     #[error("outcome {0} is not a plan's")]
     NotAPlan(OutcomeKind),
@@ -607,6 +729,9 @@ pub enum BodyError {
     /// `nothing-to-do` or `converged` with a band that has actions.
     #[error("a plan with outcome {0} has a band with actions")]
     BandActs(OutcomeKind),
+    /// `planned` or `unconverged` naming other bands than those with actions.
+    #[error("outcome {0} names other bands than those with actions")]
+    ActingBandsDiffer(OutcomeKind),
 }
 
 impl BodyError {
@@ -621,9 +746,13 @@ impl BodyError {
             Self::MissingItemsUnordered(_) => "missing-items-unordered",
             Self::UnknownReason(_) => "action-reason-unknown",
             Self::NoAction => "actions-empty",
+            Self::ActionRepeated(_) => "action-repeated",
+            Self::ActionsUnordered { .. } => "actions-unordered",
+            Self::NoPlan => "plan-missing",
             Self::NotAPlan(_) => "outcome-not-a-plan",
             Self::NoBandActs(_) => "outcome-without-actions",
             Self::BandActs(_) => "outcome-with-actions",
+            Self::ActingBandsDiffer(_) => "outcome-bands-differ",
         }
     }
 }

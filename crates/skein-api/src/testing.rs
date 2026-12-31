@@ -30,6 +30,11 @@ pub fn revision(text: &str) -> Revision {
 /// skein-common's [`config::assess`] of its reference node (its `defaults.toml` and
 /// `profiles.json`, `skein_common::fixtures`) with this `node.toml` and `mesh-passphrase` file,
 /// `None` for a file that does not exist: what radiod's validator gives, and its core plans from.
+///
+/// skein-radio-core's `testing::assessment` assesses the same node for files that exist; this one
+/// also takes a missing file, as a fresh node has (ADR-079), and the servers' and the clients'
+/// tests get it with skein-api's `test-util` alone.
+#[must_use = "an assessment is what the bodies and the core are made from"]
 pub fn reference_assessment(
     node_toml: Option<&str>,
     passphrase: Option<&[u8]>,

@@ -6,8 +6,9 @@ The bodies of the daemons' Unix-socket HTTP APIs, pinned by golden JSON (ADR-177
 - No tokio or other async runtime, no sockets, files, threads or clock, no HTTP crate: the server and the client
   are skein-runtime's (S3.01l). Its dependencies are its list in `nix/rust.nix` (`checks.crate-deps`).
 - No domain logic: a body carries what a daemon decided, it decides nothing. The conversions from the domain's types
-  (`From<&config::Assessment>`, `From<&config::DownReason>`, `From<&skein_radio_core::BandAction<P>>`, …) only map
-  them onto their wire form, each an exhaustive match; they live here, next to the bodies (ADR-198).
+  (`From<&config::Assessment>`, `From<&config::DownReason>`, `From<&skein_radio_core::BandAction<P>>`,
+  `TryFrom<(&Outcome, &skein_radio_core::Status)>`, …) only map them onto their wire form, each an exhaustive match;
+  they live here, next to the bodies (ADR-198).
 - No copy of a domain enum (ADR-198): a closed set a body carries is the domain's own enum, the validator's or a
   core's, written by its text form. skein-api may depend on a daemon's core, never on a shell; no core depends on
   skein-api.
@@ -31,8 +32,11 @@ The bodies of the daemons' Unix-socket HTTP APIs, pinned by golden JSON (ADR-177
   (`BandState`: a check that is not its reason's is refused, and so are missing items on any reason but
   `not-provisioned`); in Rust a band down is a `Down` whose private fields only its constructors set (`Down::new`
   refuses `not-provisioned`, `Down::not_provisioned` takes the items, `From<&config::DownReason>`). `/state`'s
-  `LastPlan` is made by `LastPlan::new` alone, which refuses an outcome that is no plan's and one its bands
-  contradict; an `Action`'s reason is one of its action's, and a band's actions are never an empty list.
+  `LastPlan` is made by `LastPlan::new`, which refuses an outcome that is no plan's and one its bands contradict, or
+  from the core by its `TryFrom`, which also refuses a core with no plan yet and an outcome naming other bands than
+  those that act. A band's `Actions` are at least one, each kind once, in the order the shell runs them
+  (`BandActionKind::VARIANTS`, the core's `in_order`); an `Action`'s reason is one of its action's. The rules between
+  actions (`after-stop` follows a stop) stay the core's and are not checked here.
 - A missing item says only which item is missing, never anything of the passphrase's content.
 - Every body and case has a golden JSON file in `tests/golden/<daemon>/`, exposed by `fixtures` (feature `test-util`)
   to the servers' and the clients' tests; `tests/<daemon>.rs` writes each value as its file and reads it back, and

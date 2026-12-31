@@ -20,15 +20,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use skein_api::fixtures::radiod as golden;
-use skein_api::radiod::{
-    Assessment, BandState, BandSteps, ConfigProblem, LastPlan, Revision, State, Status,
-};
+use skein_api::radiod::{Assessment, BandState, ConfigProblem, LastPlan, Revision, State, Status};
 use skein_api::testing::{
     PASSPHRASE, down, not_provisioned, reference_assessment, reference_node, revision,
 };
 use skein_common::config::{self, ConfigError, DownReasonKind, MissingItemKind, NODE_PATH};
 use skein_common::radio::{Band, PerBand};
-use skein_radio_core::testing::{self, regdomain};
+use skein_radio_core::testing::{self, link_and_unit, regdomain};
 use skein_radio_core::{
     BandResult, Command, Desired, Input, MeshLink, RadioCore, Reading, Readings, Step, UnitState,
 };
@@ -105,14 +103,10 @@ fn an_apply_reply_is_its_golden_file(#[case] reply: Assessment, #[case] file: &s
     assert_golden(&reply, file);
 }
 
-/// The readings of a band whose unit the shell read `unit`, its interface `link`, and nothing
+/// The readings of a band whose interface the shell read `link` and its unit `unit`, and nothing
 /// else.
 const fn read(link: MeshLink, unit: UnitState) -> Readings {
-    Readings {
-        link: Reading::Known(link),
-        unit: Reading::Known(unit),
-        ..Readings::UNKNOWN
-    }
+    link_and_unit(Reading::Known(link), Reading::Known(unit))
 }
 
 /// radiod's core for a node with `assessment`, driven as radiod's shell drives it: started at
@@ -129,22 +123,17 @@ fn first_plan(
 }
 
 /// `/state` of a node with `assessment`, its `node.toml` at `revision`, after its core's `step`:
-/// the plan as radiod's shell writes it, the step's outcome with each band's steps as the core
-/// keeps them for its status.
+/// the plan as radiod's shell writes it, from the step's outcome and the core's status.
 fn state(
     revision: Option<Revision>,
     assessment: &config::Assessment,
     core: &RadioCore,
     step: &Step,
 ) -> State {
-    let bands = core
-        .status()
-        .bands
-        .map(|band| BandSteps::from(&band.steps.expect("the core has planned")));
     State {
         revision,
         desired: Assessment::from(assessment),
-        plan: LastPlan::new(step.outcome().kind(), bands).expect("a plan's outcome"),
+        plan: LastPlan::try_from((step.outcome(), &core.status())).expect("the core's plan"),
     }
 }
 

@@ -7,9 +7,8 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 use skein_common::config::{CheckId, DownReasonKind, MissingItemKind};
-use skein_common::non_empty::NonEmpty;
 use skein_common::radio::PerBand;
-use skein_radio_core::{BandActionKind, OutcomeKind, SettledKind};
+use skein_radio_core::{BandActionKind, OutcomeKind};
 
 use super::{BodyError, Down};
 
@@ -131,39 +130,6 @@ impl From<super::LastPlan> for LastPlan {
     }
 }
 
-/// [`super::BandSteps`] as JSON has it: an object with one key, the variant's, as serde's derive
-/// writes an enum, `settled` with the reason's text form or `actions` with a list.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) enum BandSteps {
-    #[serde(rename = "settled")]
-    Settled(#[serde(with = "crate::text")] SettledKind),
-    #[serde(rename = "actions")]
-    Act(Vec<super::Action>),
-}
-
-impl TryFrom<BandSteps> for super::BandSteps {
-    type Error = BodyError;
-
-    fn try_from(raw: BandSteps) -> Result<Self, Self::Error> {
-        match raw {
-            BandSteps::Settled(settled) => Ok(Self::Settled(settled)),
-            BandSteps::Act(actions) => NonEmpty::try_from_vec(actions)
-                .ok()
-                .map(Self::Act)
-                .ok_or(BodyError::NoAction),
-        }
-    }
-}
-
-impl From<super::BandSteps> for BandSteps {
-    fn from(steps: super::BandSteps) -> Self {
-        match steps {
-            super::BandSteps::Settled(settled) => Self::Settled(settled),
-            super::BandSteps::Act(actions) => Self::Act(actions.into_vec()),
-        }
-    }
-}
-
 /// [`super::Action`] as JSON has it: the action's text form, and its reason's text, which only
 /// the action says how to read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -179,13 +145,14 @@ impl TryFrom<Action> for super::Action {
 
     fn try_from(raw: Action) -> Result<Self, Self::Error> {
         let reason = raw.reason.as_str();
-        Ok(match raw.action {
-            BandActionKind::SetRegdomain => Self::SetRegdomain(reason.parse()?),
-            BandActionKind::Stop => Self::Stop(reason.parse()?),
-            BandActionKind::CreateInterface => Self::CreateInterface(reason.parse()?),
-            BandActionKind::Start => Self::Start(reason.parse()?),
-            BandActionKind::SetTxPower => Self::SetTxPower(reason.parse()?),
-        })
+        match raw.action {
+            BandActionKind::Stop => reason.parse().map(Self::Stop),
+            BandActionKind::SetRegdomain => reason.parse().map(Self::SetRegdomain),
+            BandActionKind::CreateInterface => reason.parse().map(Self::CreateInterface),
+            BandActionKind::SetTxPower => reason.parse().map(Self::SetTxPower),
+            BandActionKind::Start => reason.parse().map(Self::Start),
+        }
+        .map_err(BodyError::UnknownReason)
     }
 }
 
