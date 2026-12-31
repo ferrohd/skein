@@ -7,7 +7,7 @@ The wire format is the fork's wmediumd/wserver_messages.h at the pinned commit (
 Skein's patches (nix/pkgs/wmediumd/patches.nix): packed structs in network byte order, starting with a one-byte type. A
 reply has the request's type + 1, echoes the request and appends a one-byte result.
 
-Usage: wserver.py snr FROM TO SNR_DB | snr-one-way FROM TO SNR_DB | errprob FROM TO PROBABILITY
+Usage: wserver.py snr FROM TO SNR_DB | snr-one-way FROM TO SNR_DB | gray FROM TO 0|1 | errprob FROM TO PROBABILITY
                   | position STATION X_M Y_M Z_M
 """
 
@@ -24,6 +24,8 @@ ERRPROB_UPDATE = 9
 POSITION_UPDATE = 13
 # Skein's patch 0001 (ADR-087).
 ONE_WAY_SNR_UPDATE = 25
+# Skein's patch 0011 (ADR-204): FROM -> TO gray (1) or not (0).
+ONE_WAY_GRAY_UPDATE = 27
 
 # WUPDATE_* results.
 RESULTS = {0: "success", 1: "interface-not-found", 2: "interface-duplicate", 3: "wrong-mode"}
@@ -50,6 +52,8 @@ def request(args: list[str]) -> bytes:
             return struct.pack("!B6s6si", SNR_UPDATE, mac(sender), mac(receiver), int(snr_db))
         case ["snr-one-way", sender, receiver, snr_db]:
             return struct.pack("!B6s6si", ONE_WAY_SNR_UPDATE, mac(sender), mac(receiver), int(snr_db))
+        case ["gray", sender, receiver, ("0" | "1") as gray]:
+            return struct.pack("!B6s6sB", ONE_WAY_GRAY_UPDATE, mac(sender), mac(receiver), int(gray))
         case ["errprob", sender, receiver, probability]:
             return struct.pack("!B6s6sI", ERRPROB_UPDATE, mac(sender), mac(receiver), fixed_point(float(probability)))
         case ["position", station, x, y, z]:
