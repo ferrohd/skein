@@ -1,16 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! skein-sim's netlink code, sealed for its move into the crate `skein-netlink` (ADR-178): the
-//! generic netlink codec with nl80211's `card_max` ([`genl`]), batman-adv's dumps ([`batman`]),
-//! nl80211's interfaces and stations ([`nl80211`]), the [`Connection`] of each socket and the
-//! [`NetlinkError`] of them all. What they read is in skein-common's `radio` vocabulary.
+//! Skein's netlink requests and their parsing (ADR-178 item 1), moved out of skein-sim's testbed:
+//! the generic netlink codec with nl80211's wiphys, their move into a namespace and a channel's
+//! `card_max` ([`genl`]), batman-adv's dumps ([`batman`]), nl80211's interfaces and stations
+//! ([`nl80211`]), the [`Connection`] of each socket and the [`NetlinkError`] of them all. What they
+//! read is in skein-common's `radio` vocabulary, converted where a reply enters; a refusal is the
+//! kernel's errno, read once ([`GONE`], [`batman::INACTIVE`]).
 //!
-//! Its modules (`testbed::genl`, `testbed::batman`, `testbed::metrics::nl80211` and this one's)
-//! import std, external crates, skein-common and each other, nothing else of skein-sim. The rest
-//! of skein-sim imports them only through the exports here, one by one, a module of exports per
-//! module of the set, as the crate will export them; its tests import the set's test helpers
-//! through `testing`.
+//! The simulator's own netlink stays in skein-sim (item 2): hwsim's family, its radios and its
+//! debugfs radar, the namespaces, the EUD links. Port traits stay with their consumers (ADR-175
+//! item 6): this crate gives concrete requests and their types. Its `testing` module (feature
+//! `test-util`, item 6) gives other crates' tests the recorded replies, their bytes changed, what a
+//! test logs and an interface index, and `Connection::stand_in` a connection's stand-in.
 
 pub mod batman;
 mod connection;
