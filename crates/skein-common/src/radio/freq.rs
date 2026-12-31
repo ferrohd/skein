@@ -79,7 +79,7 @@ impl FreqRange {
     /// # Panics
     /// If `lo > hi`; only used with constants and with blocks computed from channels.
     #[must_use]
-    pub const fn new(lo: Khz, hi: Khz) -> Self {
+    pub(crate) const fn new(lo: Khz, hi: Khz) -> Self {
         assert!(lo.0 <= hi.0, "range bounds out of order");
         Self { lo, hi }
     }
@@ -168,7 +168,7 @@ pub struct Channel24(NonZeroU8);
 impl Channel24 {
     /// The 2.4 GHz channel numbers, 1–13, as the Nix profile types allow
     /// (`nix/lib/profile-types.nix`).
-    pub const RANGE: RangeInclusive<u8> = 1..=13;
+    pub(crate) const RANGE: RangeInclusive<u8> = 1..=13;
 
     /// The value `n`, if it is in range.
     #[must_use]
@@ -234,7 +234,7 @@ pub struct Channel5(NonZeroU8);
 
 impl Channel5 {
     /// The 5 GHz channel numbers, 1–200, as the Nix profile types allow (ADR-076 item 8).
-    pub const RANGE: RangeInclusive<u8> = 1..=200;
+    pub(crate) const RANGE: RangeInclusive<u8> = 1..=200;
 
     /// The value `n`, if it is in range.
     #[must_use]

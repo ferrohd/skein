@@ -144,7 +144,7 @@ pub enum MacRole {
 impl MacRole {
     /// The last octet of the role's MAC (04 §9): the only table of them, for encoding and decoding.
     #[must_use]
-    pub const fn suffix(self) -> u8 {
+    pub(crate) const fn suffix(self) -> u8 {
         match self {
             Self::Mesh24 => 0x24,
             Self::Mesh5 => 0x05,
