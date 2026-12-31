@@ -70,8 +70,8 @@ pub(super) struct Compared {
 }
 
 impl Compare {
-    /// Its name, what it selects of its metric's samples, and what it compares.
-    pub(super) fn split(self) -> (Option<CompareName>, Selection, Compared) {
+    /// Its name, its metric, what it selects of the metric's samples, and what it compares.
+    pub(super) fn split(self) -> (Option<CompareName>, MetricKind, Selection, Compared) {
         let Self {
             name,
             metric,
@@ -91,7 +91,6 @@ impl Compare {
             thresholds,
         } = self;
         let selection = Selection {
-            metric,
             flow,
             sender,
             receiver,
@@ -109,6 +108,6 @@ impl Compare {
             baselines,
             thresholds,
         };
-        (name, selection, compared)
+        (name, metric, selection, compared)
     }
 }

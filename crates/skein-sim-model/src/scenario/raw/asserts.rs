@@ -63,8 +63,8 @@ impl RawAssert<NodeRef> {
 }
 
 impl<N> RawAssert<N> {
-    /// Its name, what it selects of its metric's samples, and its thresholds.
-    pub(crate) fn split(self) -> (Option<AssertName>, Selection<N>, Vec<Threshold>) {
+    /// Its name, its metric, what it selects of the metric's samples, and its thresholds.
+    pub(crate) fn split(self) -> (Option<AssertName>, MetricKind, Selection<N>, Vec<Threshold>) {
         let Self {
             name,
             metric,
@@ -81,7 +81,6 @@ impl<N> RawAssert<N> {
             thresholds,
         } = self;
         let selection = Selection {
-            metric,
             flow,
             sender,
             receiver,
@@ -93,6 +92,6 @@ impl<N> RawAssert<N> {
             start_s,
             duration_s,
         };
-        (name, selection, thresholds)
+        (name, metric, selection, thresholds)
     }
 }

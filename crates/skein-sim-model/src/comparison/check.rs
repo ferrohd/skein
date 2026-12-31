@@ -83,8 +83,8 @@ impl Comparisons {
         let mut problems = Vec::new();
         for (position, raw) in (1..).zip(raw.compares) {
             let span = raw.span();
-            let (given, selection, table) = raw.into_inner().split();
-            let default = || CompareName::default_for(selection.metric, position);
+            let (given, kind, selection, table) = raw.into_inner().split();
+            let default = || CompareName::default_for(kind, position);
             let name = names
                 .name(given, default)
                 .map_err(|name| NonEmpty::new(ComparisonProblem::NameTaken(name)));
@@ -98,7 +98,7 @@ impl Comparisons {
             };
             used.insert(table.variant.clone());
             used.extend(table.baselines.iter().cloned());
-            let taken = match selection.metric {
+            let taken = match kind {
                 MetricKind::Trend(kind) => {
                     taken(kind, &selection, &table, &variants).map(|taken| {
                         taken.map(|(metric, aggregation, window)| {

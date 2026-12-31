@@ -49,6 +49,11 @@ fn every_metric_comparison_and_selector_is_read_by_its_name_and_written_with_it(
         };
         assert_eq!(text, of_its_nature, "{metric:?}");
         assert_eq!(metric.to_string(), text, "{metric:?}");
+        assert_eq!(
+            format!("{metric:>24}"),
+            format!("{text:>24}"),
+            "{metric:?}, padded"
+        );
         assert_eq!(text.parse::<MetricKind>(), Ok(metric), "{metric:?}");
     }
     assert_eq!(

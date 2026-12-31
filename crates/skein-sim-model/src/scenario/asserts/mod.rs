@@ -656,7 +656,7 @@ pub enum MetricKind {
 
 impl fmt::Display for MetricKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str((*self).into())
+        fmt::Display::fmt(<&'static str>::from(*self), f)
     }
 }
 

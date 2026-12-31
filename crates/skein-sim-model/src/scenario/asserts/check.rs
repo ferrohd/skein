@@ -30,13 +30,12 @@ use crate::scenario::traffic::{Flow, FlowWindow, Measure};
 use crate::scenario::values::{FlowName, Names};
 use crate::units::{PositiveSeconds, Seconds};
 
-/// What an `[[assert]]` or a `[[compare]]` table selects of its metric's samples: the metric, what
-/// of it (a flow, its senders or receivers, a node's routes or those to an originator, an event
-/// kind, a band, a category), and when (a window, as a flow's).
+/// What an `[[assert]]` or a `[[compare]]` table selects of its metric's samples, the metric's kind
+/// aside: what of it (a flow, its senders or receivers, a node's routes or those to an originator,
+/// an event kind, a band, a category), and when (a window, as a flow's).
 /// `N` is how it names a node: as written, or resolved into an ID.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Selection<N = NodeId> {
-    pub(crate) metric: MetricKind,
     pub(crate) flow: Option<FlowName>,
     pub(crate) sender: Option<N>,
     pub(crate) receiver: Option<N>,
@@ -206,8 +205,7 @@ pub(crate) fn check_asserts<I: Clone>(
     let mut asserts = Vec::new();
     let mut problems = Vec::new();
     for (position, (index, raw)) in (1..).zip(raw) {
-        let (given, selection, thresholds) = raw.split();
-        let kind = selection.metric;
+        let (given, kind, selection, thresholds) = raw.split();
         let default = || AssertName::default_for(kind, position);
         let name = names
             .name(given, default)
