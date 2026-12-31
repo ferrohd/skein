@@ -16,8 +16,6 @@
 
 use std::fmt;
 
-use toml::Table;
-
 mod checks;
 mod error;
 mod mounting;
@@ -39,7 +37,7 @@ use verdict::{Assumed, FromProvisioning};
 use crate::identity::{Callsign, MeshId, MeshName, NodeId};
 use crate::radio::{Band, Mounting, PerBand, ProfileName};
 use crate::regulatory::{Mesh5Band, Mesh24Band, ShippedProfiles};
-use crate::settings::{self, NodeSettings, Section};
+use crate::settings::{self, NodeSettings};
 use skein_passphrase::{Passphrase, PassphraseProblem, Redacted};
 
 /// The content of the four inputs. `None` for a file that does not exist. `Debug` redacts the
@@ -164,10 +162,11 @@ impl<M: PlanMesh> NodeConfig<M> {
         }
     }
 
-    /// A service section, defaults and overrides merged; typed by the service that owns it.
+    /// The node settings it was read from: among them the service sections, which each service
+    /// types (ADR-076 item 7).
     #[must_use]
-    pub const fn section(&self, section: Section) -> Option<&Table> {
-        self.settings.section(section)
+    pub const fn settings(&self) -> &NodeSettings {
+        &self.settings
     }
 }
 
