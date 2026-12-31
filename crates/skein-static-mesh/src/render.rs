@@ -9,11 +9,11 @@ use std::ffi::c_int;
 use std::fmt::{self, Write as _};
 use std::num::TryFromIntError;
 
-use skein_common::config::BandPlan;
 use skein_common::identity::{MacAddress, MacRole};
 use skein_common::mtu::MESH_MTU;
 use skein_common::radio::{Band, Khz};
 use skein_common::regulatory::LinkSecurity;
+use skein_config::BandPlan;
 use thiserror::Error;
 use zeroize::Zeroizing;
 

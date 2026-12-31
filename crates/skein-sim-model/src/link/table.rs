@@ -10,12 +10,12 @@
 
 use std::time::Duration;
 
-use skein_common::config::{BandVerdict, DownReason};
 use skein_common::identity::NodeId;
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{Band, Khz, TxLevel};
-use skein_common::tx_power::{TxCeiling, TxPower};
 use skein_common::units::{Db, Dbi};
+use skein_config::tx_power::{TxCeiling, TxPower};
+use skein_config::{BandVerdict, DownReason};
 use strum::VariantArray as _;
 use thiserror::Error;
 

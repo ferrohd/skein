@@ -18,10 +18,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
-use skein_common::config::{self, BandVerdict, ConfigError, Paths};
 use skein_common::error::ErrorChain;
 use skein_common::identity::{MacAddress, WIPHYS_DIR};
 use skein_common::radio::Band;
+use skein_config::{self as config, BandVerdict, ConfigError, Paths};
 use strum::VariantArray as _;
 use tempfile::NamedTempFile;
 use thiserror::Error;

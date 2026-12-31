@@ -31,14 +31,14 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use skein_common::config::{
-    self, BandVerdict, CheckId, ConfigError, ConfigErrorKind, DownReasonKind, MissingItemKind,
-    NodeConfig, PlanMesh,
-};
 use skein_common::error::ErrorChain;
 use skein_common::name::UnknownName;
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{Band, Mounting, PerBand, ProfileName};
+use skein_config::{
+    self as config, BandVerdict, CheckId, ConfigError, ConfigErrorKind, DownReasonKind,
+    MissingItemKind, NodeConfig, PlanMesh,
+};
 use skein_radio_core::{
     BandAction, BandActionKind, Bands, CreateInterfaceReasonKind, Outcome, OutcomeKind,
     RegdomainReasonKind, SettledKind, StartReasonKind, StopReasonKind, TxPowerReasonKind,
@@ -181,7 +181,7 @@ impl<P> From<&BandVerdict<P>> for BandState {
 ///
 /// ```compile_fail,E0451
 /// use skein_api::radiod::Down;
-/// use skein_common::config::DownReasonKind;
+/// use skein_config::DownReasonKind;
 ///
 /// let down = Down { reason: DownReasonKind::NotProvisioned, missing: None };
 /// ```

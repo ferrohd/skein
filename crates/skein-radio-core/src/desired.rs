@@ -3,12 +3,12 @@
 
 //! What the configuration asks of each band (05 §5.2 steps 1, 3 and 4).
 
-use skein_common::config::{Assessment, BandVerdict, Mesh5Plan, Mesh24Plan};
+use skein_config::{Assessment, BandVerdict, Mesh5Plan, Mesh24Plan};
 
 /// What the configuration asks of each band: run with the validator's plan, or stay down with its
 /// reason (05 §5.4). It is owned, so it outlives the load it came from and can be compared with
 /// the next one's. It holds the validator's own plans, cloned, so their proofs stay with them
-/// (`Mesh5Plan` holds the [`Ground`](skein_common::config::Ground) proof); the clones share the
+/// (`Mesh5Plan` holds the [`Ground`](skein_config::Ground) proof); the clones share the
 /// passphrase with the assessment through its `Arc` (ADR-115 item 3). It has no `Default`: only an
 /// assessment makes one.
 ///
@@ -17,7 +17,7 @@ use skein_common::config::{Assessment, BandVerdict, Mesh5Plan, Mesh24Plan};
 /// A preview's assessment, whose plans hold no passphrase, is no desired state:
 ///
 /// ```compile_fail,E0277
-/// use skein_common::config::{self, PreviewInputs};
+/// use skein_config::{self as config, PreviewInputs};
 /// use skein_radio_core::Desired;
 ///
 /// fn desired(inputs: &PreviewInputs<'_>) -> Desired {
@@ -46,7 +46,7 @@ impl Desired {
 
 impl From<&Assessment> for Desired {
     /// Each band's verdict, its plan cloned. A configuration that cannot be read keeps both bands
-    /// down ([`DownReason::Unreadable`](skein_common::config::DownReason::Unreadable), 05 §5.4).
+    /// down ([`DownReason::Unreadable`](skein_config::DownReason::Unreadable), 05 §5.4).
     fn from(assessment: &Assessment) -> Self {
         Self {
             mesh24: assessment.mesh24().map(Clone::clone),

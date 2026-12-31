@@ -37,12 +37,12 @@ in
     );
   }
   {
-    path = "crates/skein-common/tests/fixtures/defaults.toml";
+    path = "crates/skein-config/tests/fixtures/defaults.toml";
     format = "toml";
     generated = environment.etc."skein/defaults.toml".source;
   }
   {
-    path = "crates/skein-common/tests/fixtures/radio-cases.json";
+    path = "crates/skein-config/tests/fixtures/radio-cases.json";
     format = "json";
     generated = prettyJson "radio-cases.json" radioCases;
   }
@@ -53,7 +53,7 @@ in
   }
   {
     # Golden vectors of chan-seq-v1 from the independent Python reference (ADR-078).
-    path = "crates/skein-common/tests/fixtures/chan-seq-v1.json";
+    path = "crates/skein-config/tests/fixtures/chan-seq-v1.json";
     format = "json";
     generated = pkgs.runCommand "chan-seq-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
       python3 ${../tools/chan-seq-reference} > $out
@@ -61,7 +61,7 @@ in
   }
   {
     # Golden vectors of the node-ID suggestion node-id-v1 from the independent Python reference (ADR-079).
-    path = "crates/skein-common/tests/fixtures/node-id-v1.json";
+    path = "crates/skein-config/tests/fixtures/node-id-v1.json";
     format = "json";
     generated = pkgs.runCommand "node-id-v1.json" { nativeBuildInputs = [ pkgs.python3 ]; } ''
       python3 ${../tools/node-id-reference} > $out

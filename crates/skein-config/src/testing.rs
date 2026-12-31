@@ -1,16 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Constructors of the TX power formula's values for other crates' tests (feature `test-util`).
+//! Constructors of the validator's values for other crates' tests (feature `test-util`).
 
-use super::{Antenna, BelowMinimum, ceiling_within};
-use crate::regulatory::testing::{TestLimits, power_limits};
-use crate::units::{Db, Dbi, Dbm};
+use skein_common::regulatory::testing::{TestLimits, power_limits};
+use skein_common::units::{Db, Dbi, Dbm};
+
+use crate::tx_power::{Antenna, BelowMinimum, ceiling_within};
 
 /// What the TX power formula gives a request of −1 dBm (A16, ADR-080): the term below the 0 dBm
 /// mac80211 sets, for a test that needs a
-/// [`DownReason::TxPowerBelowMinimum`](crate::config::DownReason::TxPowerBelowMinimum). Outside
-/// this crate the formula takes only a shipped profile's limits ([`ceiling`](super::ceiling)).
+/// [`DownReason::TxPowerBelowMinimum`](crate::DownReason::TxPowerBelowMinimum). Outside this crate
+/// the formula takes only a shipped profile's limits ([`ceiling`](crate::tx_power::ceiling)).
 ///
 /// # Panics
 /// If the formula took a request of −1 dBm, which A16 refuses whatever the antenna (05 §2.3).

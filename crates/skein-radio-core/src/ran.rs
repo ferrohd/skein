@@ -7,8 +7,8 @@
 //! records only actions the planner made, of the band they were made for, and never one that
 //! failed.
 
-use skein_common::config::{Mesh5Plan, Mesh24Plan};
 use skein_common::radio::{Band, PerBand};
+use skein_config::{Mesh5Plan, Mesh24Plan};
 use thiserror::Error;
 
 use crate::observed::{Observed, Readings};

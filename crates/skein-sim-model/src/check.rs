@@ -10,8 +10,8 @@
 use std::fmt::{self, Write as _};
 use std::time::Duration;
 
-use skein_common::config::ConfigError;
 use skein_common::identity::NodeId;
+use skein_config::ConfigError;
 use thiserror::Error;
 
 use crate::link::{CUT_SNR, LinkTable, Outcome};

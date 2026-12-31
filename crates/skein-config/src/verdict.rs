@@ -8,19 +8,19 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
+use skein_common::identity::{MacAddress, MacRole, MeshId, NodeId};
+use skein_common::name::{TextForm, UnknownName};
+use skein_common::non_empty::NonEmpty;
+use skein_common::radio::{Band, Khz, Mounting, Regdomain};
+use skein_common::regulatory::{BandLimits, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band};
+use skein_common::units::{Db, Dbi, Dbm};
+use skein_passphrase::{Passphrase, PassphraseProblem};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use super::checks::Provisioned;
 use super::mounting::Ground;
 use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
-use crate::identity::{MacAddress, MacRole, MeshId, NodeId};
-use crate::name::{TextForm, UnknownName};
-use crate::non_empty::NonEmpty;
-use crate::radio::{Band, Khz, Mounting, Regdomain};
-use crate::regulatory::{BandLimits, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band};
 use crate::tx_power::{self, Antenna, AntennaFault, BelowMinimum, TxCeiling};
-use crate::units::{Db, Dbi, Dbm};
-use skein_passphrase::{Passphrase, PassphraseProblem};
 
 /// The runtime checks of 05 §4 that the configuration applies (A11 and A12 follow in S3.05). The
 /// text form is the check's name in 05 §4.
@@ -326,7 +326,7 @@ impl PlanMesh for MeshId {
 /// check that proves nothing, as `mesh24`'s:
 ///
 /// ```compile_fail,E0277
-/// use skein_common::config::BandRules;
+/// use skein_config::BandRules;
 /// use skein_common::radio::Band;
 /// use skein_common::regulatory::{BandLimits, Mesh5Band};
 ///
@@ -485,7 +485,7 @@ impl BandSettings {
 /// parts of another one:
 ///
 /// ```compile_fail,E0451
-/// use skein_common::config::Mesh5Plan;
+/// use skein_config::Mesh5Plan;
 ///
 /// fn assemble(plan: &Mesh5Plan) -> Mesh5Plan {
 ///     Mesh5Plan {

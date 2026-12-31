@@ -14,9 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use insta::assert_snapshot;
-use skein_common::fixtures::{self, DEFAULTS_TOML, PROFILES_JSON};
+use skein_common::fixtures::PROFILES_JSON;
 use skein_common::identity::NodeId;
 use skein_common::testing::node_id;
+use skein_config::fixtures::DEFAULTS_TOML;
 use skein_sim::testbed::session::{self, Paths, RunError};
 use skein_sim::testbed::{LinkState, Netns, NodeBed};
 use skein_sim_model::examples;
@@ -45,6 +46,15 @@ fn node_system(test_name: &str, defaults_toml: &str) -> Paths {
         node_system: link,
         ..Paths::simhost()
     }
+}
+
+/// A node image's `/etc/skein`, as `--node-config` reads it, in a fresh directory of the target's
+/// temporary directory: the reference node's `defaults.toml` and `profiles.json`.
+fn image_config(test_name: &str) -> PathBuf {
+    let dir = fresh(&format!("{test_name}-image"));
+    fs::write(dir.join("defaults.toml"), DEFAULTS_TOML).expect("defaults.toml");
+    fs::write(dir.join("profiles.json"), PROFILES_JSON).expect("profiles.json");
+    dir
 }
 
 /// A scenario file in a fresh directory of the target's temporary directory.
@@ -129,7 +139,9 @@ fn check_ends_quietly_when_its_reader_stops_early() {
         .arg("check")
         .arg(&mixed)
         .args(["--nodes", "50", "--links", "--node-config"])
-        .arg(fixtures::dir())
+        .arg(image_config(
+            "check_ends_quietly_when_its_reader_stops_early",
+        ))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -169,7 +181,8 @@ fn check_prints_the_run_or_the_problems_and_exits_accordingly() {
         "{stdout}"
     );
 
-    let config = fixtures::dir().to_str().expect("UTF-8");
+    let config = image_config("check_prints_the_run_or_the_problems_and_exits_accordingly");
+    let config = config.to_str().expect("UTF-8");
     let Outcome { code, stdout, .. } = check(&[chain, "--node-config", config]);
     assert_eq!(code, Some(0));
     assert!(
@@ -234,7 +247,8 @@ fn check_prints_every_link_with_the_references_budget() {
          [[nodes]]\nid = 4\ntrajectory = { kind = \"static\", pos = [150.0, 0.0], height_m = 1.5 }\n",
     );
     let path = path.to_str().expect("UTF-8");
-    let config = fixtures::dir().to_str().expect("UTF-8");
+    let config = image_config("check_prints_every_link_with_the_references_budget");
+    let config = config.to_str().expect("UTF-8");
     let Outcome { code, stdout, .. } =
         skein_sim(["check", path, "--links", "--node-config", config]);
     assert_eq!(code, Some(0));
@@ -283,7 +297,8 @@ fn check_shows_what_the_events_in_force_do_to_each_link() {
          [[events]]\nat_s = 20\nkind = \"link_cut\"\nnodes = [4, 1]\nband = \"mesh5\"\n",
     );
     let path = path.to_str().expect("UTF-8");
-    let config = fixtures::dir().to_str().expect("UTF-8");
+    let config = image_config("check_shows_what_the_events_in_force_do_to_each_link");
+    let config = config.to_str().expect("UTF-8");
     let links_at = |at: &str| -> Vec<String> {
         let Outcome { code, stdout, .. } = skein_sim([
             "check",
@@ -345,7 +360,8 @@ fn check_places_a_route_node_where_its_track_is_at_the_time_asked() {
     // stops 82.98 s later 1128 m east and 800 m north (GeographicLib), 505 m from node 7.
     let failover = example("gateway-failover");
     let failover = failover.to_str().expect("UTF-8 path");
-    let config = fixtures::dir().to_str().expect("UTF-8");
+    let config = image_config("check_places_a_route_node_where_its_track_is_at_the_time_asked");
+    let config = config.to_str().expect("UTF-8");
     let check = |extra: &[&str]| {
         skein_sim(
             ["check", failover, "--node-config", config]
@@ -418,7 +434,8 @@ fn check_places_a_route_node_where_its_track_is_at_the_time_asked() {
 fn check_describes_walkers_and_their_links_change_as_they_walk() {
     let walk = example("walk");
     let walk = walk.to_str().expect("UTF-8 path");
-    let config = fixtures::dir().to_str().expect("UTF-8");
+    let config = image_config("check_describes_walkers_and_their_links_change_as_they_walk");
+    let config = config.to_str().expect("UTF-8");
     let check = |extra: &[&str]| {
         let args = ["check", walk, "--nodes", "5", "--node-config", config];
         let outcome = skein_sim(args.iter().chain(extra));

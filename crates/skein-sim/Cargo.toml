@@ -42,6 +42,7 @@ serde.workspace = true
 # The run's provenance: `nixos-version --json` (ADR-135).
 serde_json.workspace = true
 skein-common.workspace = true
+skein-config.workspace = true
 skein-passphrase.workspace = true
 skein-sim-model.workspace = true
 skein-systemd.workspace = true
@@ -74,6 +75,7 @@ insta.workspace = true
 proptest.workspace = true
 rstest.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
+skein-config = { workspace = true, features = ["test-util"] }
 skein-sim-model = { workspace = true, features = ["test-util"] }
 skein-systemd = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

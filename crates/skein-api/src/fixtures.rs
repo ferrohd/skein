@@ -6,7 +6,7 @@
 //! each file to its value, both ways. The servers' and the clients' tests take the files from here
 //! (feature `test-util`), never by a path into this crate.
 
-/// radiod's bodies ([`crate::radiod`]). The configurations are skein-common's reference node with
+/// radiod's bodies ([`crate::radiod`]). The configurations are the reference node with
 /// the case's `node.toml` ([`crate::testing::reference_node`]); the plans of `/state` are what
 /// skein-radio-core plans for them, from the readings of each case.
 pub mod radiod {

@@ -12,14 +12,14 @@
 //! `card_max` when the configuration is read, to a shipped profile's limits ([`BandLimits`]) and
 //! antenna data that passed A6 ([`Antenna`]); a ceiling below 0 dBm keeps the band down (A16).
 //! [`TxCeiling::with_card_max`] adds the card's maximum from nl80211 and cannot fail. The
-//! arithmetic is exact in hundredths of a dB ([`crate::units`]).
+//! arithmetic is exact in hundredths of a dB ([`skein_common::units`]).
 
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
-use crate::name::{TextForm, UnknownName};
-use crate::radio::TxLevel;
-use crate::regulatory::{BandLimits, PowerLimits};
-use crate::units::{Db, Dbi, Dbm};
+use skein_common::name::{TextForm, UnknownName};
+use skein_common::radio::TxLevel;
+use skein_common::regulatory::{BandLimits, PowerLimits};
+use skein_common::units::{Db, Dbi, Dbm};
 
 /// The highest feed loss the formula counts (B15, ADR-060 item 6, 05 §2.2): an overstated loss
 /// raises TX power one-for-one, so the cap bounds the possible EIRP excess to 3 dB.
@@ -50,7 +50,7 @@ pub enum AntennaFault {
 /// the crate:
 ///
 /// ```compile_fail,E0451
-/// use skein_common::tx_power::Antenna;
+/// use skein_config::tx_power::Antenna;
 /// use skein_common::units::{Db, Dbi};
 /// let antenna = Antenna { gain: Dbi::from_whole(-3), feed_loss: Db::ZERO };
 /// ```
@@ -183,7 +183,7 @@ impl Settable {
 /// no limit is made up. Its fields are private, so code outside the crate writes none:
 ///
 /// ```compile_fail,E0451
-/// use skein_common::tx_power::TxCeiling;
+/// use skein_config::tx_power::TxCeiling;
 /// use skein_common::units::{Db, Dbi};
 ///
 /// let unlimited = TxCeiling { bound: None, gain: Dbi::ZERO, feed_loss: Db::ZERO };
@@ -206,7 +206,7 @@ pub struct TxCeiling {
 /// use skein_common::fixtures::PROFILES_JSON;
 /// use skein_common::radio::{ProfileName, TxLevel};
 /// use skein_common::regulatory::ShippedProfiles;
-/// use skein_common::tx_power::{Antenna, ceiling};
+/// use skein_config::tx_power::{Antenna, ceiling};
 /// use skein_common::units::{Db, Dbi};
 ///
 /// let profiles = ShippedProfiles::from_json(PROFILES_JSON).expect("the shipped profiles");
@@ -221,7 +221,7 @@ pub struct TxCeiling {
 ///
 /// ```compile_fail,E0624,E0308
 /// use skein_common::regulatory::PowerLimits;
-/// use skein_common::tx_power::{Antenna, ceiling};
+/// use skein_config::tx_power::{Antenna, ceiling};
 /// use skein_common::units::{Db, Dbi};
 ///
 /// let antenna = Antenna::new(Dbi::from_whole(5), Db::ZERO).expect("passes A6");
@@ -351,7 +351,5 @@ impl TxPower {
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
-pub mod testing;
 #[cfg(test)]
 mod tests;

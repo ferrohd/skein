@@ -6,10 +6,10 @@
 
 use std::time::Instant;
 
-use skein_common::config::{self, BandRules, BandVerdict};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Band, PerBand};
-use skein_common::tx_power::TxPower;
+use skein_config::tx_power::TxPower;
+use skein_config::{self as config, BandRules, BandVerdict};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::desired::Desired;

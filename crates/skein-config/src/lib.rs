@@ -1,27 +1,43 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The node configuration (07 §4, §9; 05 §5; ADR-076, ADR-077).
+//! The validator: the validated node configuration (07 §4, §9; 05 §5; ADR-076, ADR-077; ADR-190
+//! item 5), with the TX power formula ([`tx_power`], 05 §2.3), the hashed DFS pair sequence
+//! ([`chan_seq`], `chan-seq-v1`), the keystream it shares with the simulator ([`keystream`]) and
+//! the node-ID suggestion ([`node_id`], `node-id-v1`).
 //!
-//! Inputs: `/etc/skein/defaults.toml` (Nix), `/persist/skein/node.toml` (operator, may be missing),
-//! `/persist/skein/mesh-passphrase` (may be missing) and `/etc/skein/profiles.json` (Nix). [`assess`]
-//! works on their content, so the dashboard can check a draft `node.toml` before writing it; [`load`]
-//! reads the files. The result is an [`Assessment`]: the validated [`NodeConfig`] and one
-//! [`BandVerdict`] per band, or the error that keeps both bands down. [`preview`] gives the
-//! verdicts a node would get once its passphrase is in place, without one and holding none.
+//! Inputs: `/etc/skein/defaults.toml` (Nix), `/persist/skein/node.toml` (operator, may be
+//! missing), `/persist/skein/mesh-passphrase` (may be missing) and `/etc/skein/profiles.json`
+//! (Nix). [`assess`] works on their content, so the dashboard can check a draft `node.toml` before
+//! writing it; [`load`] reads the files. The result is an [`Assessment`]: the validated
+//! [`NodeConfig`] and one [`BandVerdict`] per band, or the error that keeps both bands down.
+//! [`preview`] gives the verdicts a node would get once its passphrase is in place, without one and
+//! holding none.
 //!
-//! The two TOML files are the node settings ([`crate::settings`]); this module adds the profiles and
-//! the passphrase, and the checks. Runtime checks here: A1, A4, A6, A14, A16 (05 §4). Profile data
-//! is not re-checked: Nix checked it at build time (ADR-076).
+//! The two TOML files are the node settings ([`skein_common::settings`]); the validator adds the
+//! profiles and the passphrase, and the checks. Runtime checks here: A1, A4, A6, A14, A16 (05 §4).
+//! Profile data is not re-checked: Nix checked it at build time (ADR-076).
 
 use std::fmt;
 
-use toml::Table;
+use skein_common::identity::{Callsign, MeshId, MeshName, NodeId};
+use skein_common::radio::{Band, Mounting, PerBand, ProfileName};
+use skein_common::regulatory::{Mesh5Band, Mesh24Band, ShippedProfiles};
+use skein_common::settings::{self, NodeSettings};
+use skein_passphrase::{Passphrase, PassphraseProblem, Redacted};
 
+pub mod chan_seq;
 mod checks;
 mod error;
+#[cfg(any(test, feature = "test-util"))]
+pub mod fixtures;
+pub mod keystream;
 mod mounting;
+pub mod node_id;
 mod paths;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
+pub mod tx_power;
 mod verdict;
 
 pub use error::{ConfigError, ConfigErrorKind};
@@ -35,12 +51,6 @@ pub use verdict::{
 
 use checks::provisioning;
 use verdict::{Assumed, FromProvisioning};
-
-use crate::identity::{Callsign, MeshId, MeshName, NodeId};
-use crate::radio::{Band, Mounting, PerBand, ProfileName};
-use crate::regulatory::{Mesh5Band, Mesh24Band, ShippedProfiles};
-use crate::settings::{self, NodeSettings, Section};
-use skein_passphrase::{Passphrase, PassphraseProblem, Redacted};
 
 /// The content of the four inputs. `None` for a file that does not exist. `Debug` redacts the
 /// passphrase.
@@ -164,10 +174,12 @@ impl<M: PlanMesh> NodeConfig<M> {
         }
     }
 
-    /// A service section, defaults and overrides merged; typed by the service that owns it.
+    /// The node settings it was read from, as the files have them: among them the service
+    /// sections, which each service types (ADR-076 item 7). A band's values come from its
+    /// verdict's plan ([`Plan::settings`]), whose antenna data passed A6; these have not.
     #[must_use]
-    pub const fn section(&self, section: Section) -> Option<&Table> {
-        self.settings.section(section)
+    pub const fn node_settings(&self) -> &NodeSettings {
+        &self.settings
     }
 }
 
@@ -237,10 +249,10 @@ pub fn assess(inputs: &Inputs<'_>) -> Assessment {
 /// A preview's plan has no passphrase:
 ///
 /// ```compile_fail,E0599
-/// use skein_common::config::{self, BandVerdict, PreviewInputs};
+/// use skein_config::{BandVerdict, PreviewInputs};
 ///
 /// fn secret(inputs: &PreviewInputs<'_>) {
-///     if let BandVerdict::Run(plan) = config::preview(inputs).mesh24() {
+///     if let BandVerdict::Run(plan) = skein_config::preview(inputs).mesh24() {
 ///         let _ = plan.mesh().passphrase();
 ///     }
 /// }
@@ -249,13 +261,13 @@ pub fn assess(inputs: &Inputs<'_>) -> Assessment {
 /// and goes nowhere a node's own plan goes:
 ///
 /// ```compile_fail,E0308
-/// use skein_common::config::{self, BandPlan, BandVerdict, PreviewInputs};
+/// use skein_config::{BandPlan, BandVerdict, PreviewInputs};
 /// use skein_common::radio::Band;
 ///
 /// fn configure(plan: BandPlan<'_>) {}
 ///
 /// fn preview(inputs: &PreviewInputs<'_>) {
-///     if let BandVerdict::Run(plan) = config::preview(inputs).band(Band::Mesh24) {
+///     if let BandVerdict::Run(plan) = skein_config::preview(inputs).band(Band::Mesh24) {
 ///         configure(plan);
 ///     }
 /// }

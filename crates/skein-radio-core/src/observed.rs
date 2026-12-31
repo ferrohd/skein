@@ -4,9 +4,9 @@
 //! What the core knows of each band: what the shell read, and radiod's record of what it applied,
 //! including a band the shell adopted (ADR-191).
 
-use skein_common::config::{Mesh5Plan, Mesh24Plan};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Band, PerBand, Regdomain, TxLevel};
+use skein_config::{Mesh5Plan, Mesh24Plan};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::plan::{BandAction, TxPowerReason};

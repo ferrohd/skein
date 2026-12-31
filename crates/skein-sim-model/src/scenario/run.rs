@@ -13,10 +13,10 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use skein_common::config::{self, Assessment, PreviewInputs};
 use skein_common::identity::{MeshId, NodeId};
 use skein_common::non_empty::NonEmpty;
 use skein_common::settings::NodeToml;
+use skein_config::{self as config, Assessment, PreviewInputs};
 use thiserror::Error;
 
 use super::asserts::Assert;
@@ -706,7 +706,8 @@ impl ImageConfig {
     #[cfg(any(test, feature = "test-util"))]
     #[must_use]
     pub fn reference() -> Self {
-        use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
+        use skein_common::fixtures::PROFILES_JSON;
+        use skein_config::fixtures::DEFAULTS_TOML;
         Self::new(DEFAULTS_TOML.to_owned(), PROFILES_JSON.to_owned())
     }
 

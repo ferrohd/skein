@@ -3,7 +3,8 @@
 
 //! Tests of a whole run: a node's files and radios in a temporary directory.
 
-use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
+use skein_common::fixtures::PROFILES_JSON;
+use skein_config::fixtures::DEFAULTS_TOML;
 use tempfile::TempDir;
 
 use super::*;

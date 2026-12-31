@@ -4,7 +4,7 @@
 //! `skein-radiod`'s decisions (07 §6.3, ADR-175): a level-triggered reconciler.
 //!
 //! - [`Desired`]: what the configuration asks of each band, built from an
-//!   [`Assessment`](skein_common::config::Assessment) and holding the validator's own plans.
+//!   [`Assessment`](skein_config::Assessment) and holding the validator's own plans.
 //! - [`Observed`]: what the shell read of each band, and radiod's record of what it applied,
 //!   including a band the shell adopted ([`Adopted`], ADR-191).
 //! - [`plan()`]: from the whole desired and observed state, what radiod does to each band, in
@@ -15,7 +15,7 @@
 //!   ran.
 //!
 //! [`Plan`] is the core's plan of actions. The validator's plan of one band,
-//! `skein_common::config::Plan`, appears here only as its aliases `Mesh24Plan` and `Mesh5Plan`.
+//! `skein_config::Plan`, appears here only as its aliases `Mesh24Plan` and `Mesh5Plan`.
 //!
 //! Pure and synchronous (ADR-175 item 2): no async runtime, sockets, files, threads or clock, and
 //! only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Time comes as the `now`

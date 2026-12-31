@@ -7,7 +7,7 @@
 
 use rstest::rstest;
 use skein_common::radio::TxLevel;
-use skein_common::tx_power::TxPower;
+use skein_config::tx_power::TxPower;
 
 use super::*;
 use crate::plan::{CreateInterfaceReason, RegdomainReason, StartReason, StopReason};

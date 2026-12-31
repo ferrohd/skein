@@ -7,11 +7,12 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use skein_common::regulatory::PROFILES_PATH;
+use skein_common::settings::{self, DEFAULTS_PATH, NODE_PATH};
+use skein_passphrase::PASSPHRASE_PATH;
+
 use super::error::ConfigError;
 use super::{Assessment, Inputs, assess};
-use crate::regulatory::PROFILES_PATH;
-use crate::settings::{self, DEFAULTS_PATH, NODE_PATH};
-use skein_passphrase::PASSPHRASE_PATH;
 
 /// Where [`load`] reads the four files.
 #[derive(Debug, Clone, PartialEq, Eq)]
