@@ -166,6 +166,9 @@ unwrap_used = "warn"
 expect_used = "warn"
 # An error keeps its source (AGENTS.md "Errors", err-source-chain): `map_err(|_| …)` drops it.
 map_err_ignore = "warn"
+# A `for` loop over a hash map or set, whose order changes from run to run, so no output may follow it (ADR-175 item
+# 2); their iteration methods are clippy.toml's `disallowed-methods`.
+iter_over_hash_type = "warn"
 # Two nursery lints with no false positives here (lint-clippy-nursery-selected).
 missing_const_for_fn = "warn"
 derive_partial_eq_without_eq = "warn"

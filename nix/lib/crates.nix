@@ -1,13 +1,19 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Rules over the workspace's crates (ADR-176, ADR-188), pure functions of their manifests, so nix/rust.nix
-# applies them to the workspace and nix/tests/eval-crates.nix to seeded ones. Every function takes
+# Rules over the workspace's crates (ADR-175, ADR-176, ADR-188), pure functions of their manifests or
+# sources, so nix/rust.nix applies them to the workspace and nix/tests/eval-crates.nix to seeded ones.
+# The rules over manifests take
 # - `manifests`: each crate's parsed Cargo.toml, keyed by its directory under crates/ (members =
 #   ["crates/*"]);
 # - `workspaceDependencies`: the root [workspace.dependencies], which a crate inherits with
 #   `name.workspace = true`, its path and its features included.
+# The rules over sources take
+# - `sources`: each crate's `src/` as a tree, keyed as `manifests`: a Rust file's text under its
+#   name, a directory's tree under its name;
+# - `testOnlyDirs`, `testOnlyFiles`: the names of test code, which the binaries' sources leave out
+#   (nix/rust.nix).
 # A rule returns its failures, each { crate, rule, message }: `rule` names what failed, `message`
-# says it for a person, naming the crate and the dependency or feature.
+# says it for a person, naming the crate and the dependency, feature or file.
 { lib }:
 let
   # The dependency tables `cargo build -p NAME` compiles: no dev-dependency.
@@ -73,6 +79,76 @@ let
     lib.filter (dep: dep.crate != null) (dependenciesOf workspaceDependencies tableKinds manifest);
 
   failure = crate: rule: message: { inherit crate rule message; };
+
+  # A daemon's core, `skein-<name>-core` (ADR-175 item 1).
+  isCore = crate: builtins.match "skein-.+-core" crate != null;
+
+  # std's modules through which code reaches the system: files, sockets, threads, processes and
+  # the environment (ADR-175 item 2).
+  systemModules = [
+    "fs"
+    "net"
+    "thread"
+    "process"
+    "env"
+  ];
+  systemModule = "(${lib.concatStringsSep "|" systemModules})";
+  # A character no identifier has, around a name: `std::fs` matches, `std::fsx` and `xstd::fs` do not.
+  boundary = "[^A-Za-z0-9_]";
+
+  # The first group of each match of `regex` in `text`.
+  firstGroups = regex: text: map lib.head (lib.filter lib.isList (builtins.split regex text));
+
+  # The system modules a Rust text names: in a path (`std::fs::read`, `use ::std::net::UdpSocket`)
+  # or at the top of a `use std::{…}` group (`use std::{fs, io::Write}`), one nested group deep.
+  # Line comments are left out, so prose may name them; a newline at either end gives a name there
+  # its boundary.
+  systemModulesIn =
+    text:
+    let
+      code = lib.concatMapStrings (line: "${lib.head (builtins.split "//" line)}\n") (
+        lib.splitString "\n" "\n${text}"
+      );
+      inPaths = firstGroups "${boundary}std::${systemModule}${boundary}" code;
+      groups = firstGroups "${boundary}std::[{]([^{}]*([{][^{}]*[}][^{}]*)*)[}]" code;
+      # A group without the groups nested in it: `io::{self, Write}` is `io::`.
+      outer = group: lib.concatStrings (lib.filter lib.isString (builtins.split "[{][^{}]*[}]" group));
+      inGroups = lib.concatMap (
+        group: firstGroups "[{,[:space:]]${systemModule}${boundary}" "{${outer group}}"
+      ) groups;
+    in
+    lib.unique (inPaths ++ inGroups);
+
+  # A core's production files under its `src/`, each { crate, path, text }: test code is left out
+  # by the names the binaries' sources leave it out by.
+  coreFiles =
+    {
+      sources,
+      testOnlyDirs,
+      testOnlyFiles,
+    }:
+    let
+      filesOf =
+        crate: dir: tree:
+        lib.concatLists (
+          lib.mapAttrsToList (
+            name: node:
+            if lib.isAttrs node then
+              lib.optionals (!lib.elem name testOnlyDirs) (filesOf crate "${dir}/${name}" node)
+            else
+              lib.optional (!lib.elem name testOnlyFiles) {
+                inherit crate;
+                path = "${dir}/${name}";
+                text = node;
+              }
+          ) tree
+        );
+    in
+    lib.concatLists (
+      lib.mapAttrsToList (crate: filesOf crate "crates/${crate}/src") (
+        lib.filterAttrs (crate: _: isCore crate) sources
+      )
+    );
 in
 {
   # The dependency tables of the given kinds ("dependencies", "dev-dependencies",
@@ -120,6 +196,21 @@ in
         crate: manifest: inDependencies crate manifest ++ inFeatures crate manifest
       ) manifests
     );
+
+  inherit systemModules coreFiles;
+
+  # checks.core-purity (ADR-175 item 2): a daemon's core opens no file or socket, starts no thread
+  # or process and reads no environment variable; its shell does, and passes in what it got. Rule:
+  # - core-std-module: a production file of a core (`coreFiles`) names std's `fs`, `net`, `thread`,
+  #   `process` or `env` (`systemModulesIn`). Addresses are `core::net`'s types.
+  corePurityFailures =
+    args:
+    lib.concatMap (
+      file:
+      map (module: failure file.crate "core-std-module" "${file.path} names std::${module}") (
+        systemModulesIn file.text
+      )
+    ) (coreFiles args);
 
   # The crates `cargo build -p CRATE` compiles of the workspace: CRATE and the crates its normal and
   # build path dependencies reach, target tables included (ADR-176 item 4). Sorted.

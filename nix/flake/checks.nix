@@ -68,7 +68,8 @@ in
             reuse lint
             touch $out
           '';
-          # The rule of checks.test-util-dev-only and the binaries' closures on seeded manifests (ADR-176).
+          # The rule of checks.test-util-dev-only and the binaries' closures on seeded manifests (ADR-176),
+          # checks.core-purity's on seeded sources (ADR-175).
           eval-crates = import ../tests/eval-crates.nix {
             inherit pkgs;
             inherit (pkgs) lib;

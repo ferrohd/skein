@@ -138,7 +138,9 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   code where a vetted crate would do needs a reason in the PR.
 - **Dependencies** (`proj-workspace-deps`): every dependency of every crate, internal or external, is declared once in
   the root `Cargo.toml` `[workspace.dependencies]`, so the workspace has one version of each; a crate writes
-  `name.workspace = true` (adding `features` if needed), never its own version (`checks.workspace-deps`).
+  `name.workspace = true` (adding `features` if needed), never its own version (`checks.workspace-deps`). cargo-deny
+  fails a second version of a crate anywhere in the graph (`deny.toml`, `multiple-versions = "deny"`); a duplicate no
+  update can merge yet is a `skip` there with its reason.
 - **Crate dependencies** (ADR-188, ADR-190): the pure crates and the daemon cores (`skein-common`, `skein-settings`,
   `skein-profiles`, `skein-passphrase`, `skein-config`, `skein-proto`, `skein-sim-model`, `skein-api`, each
   `skein-*-core`) have their dependency lists in `nix/rust.nix`
@@ -166,14 +168,18 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   jiff's `Timestamp::now` and rustix's `clock_gettime` and `clock_gettime_dynamic`, so a clock read a shell needs (a
   run's start in UTC, wmediumd's `CLOCK_MONOTONIC`) says why in its
   `#[expect(clippy::disallowed_methods, reason = "…")]`; no crate adds a `clippy.toml` of its own, which would drop
-  them. Timer behaviour is tested with `#[tokio::test(start_paused = true)]`, not real sleeps.
+  them. Timer behaviour is tested with `#[tokio::test(start_paused = true)]`, not real sleeps (`std::thread::sleep` is
+  in `disallowed-methods` too).
 - **Daemons are a pure core and a thin shell** (ADR-175): a daemon with decision logic (radiod, gossipd, linkd; later
   pttd, videod, cotd) is a library `skein-<name>-core` and a binary `skein-<name>d`. The core is synchronous and pure:
-  no async runtime, sockets, files, threads or clock, its dependencies on a list in `nix/rust.nix`. Its
-  `handle(&mut self, input, now) -> Step` returns a `#[must_use]` outcome with its reason and the commands for the
-  shell; `next_deadline()` says when it wants to run again, `status()` is plain data and never holds a secret. Its
-  outputs depend on its inputs alone: hash maps are fine, but no iteration order of one reaches an output or a
-  command. A command that needs a proof carries it (`mesh5` joins only with the clearance the post-CAC state makes).
+  no async runtime, sockets, files, threads or clock, its dependencies on a list in `nix/rust.nix`; no production file
+  of a `skein-*-core` names std's `fs`, `net`, `thread`, `process` or `env` (`checks.core-purity`; addresses are
+  `core::net`'s). Its `handle(&mut self, input, now) -> Step` returns a `#[must_use]` outcome with its reason and the
+  commands for the shell; `next_deadline()` says when it wants to run again, `status()` is plain data and never holds
+  a secret. Its outputs depend on its inputs alone: hash maps are fine, but no iteration order of one reaches an
+  output or a command. Clippy fails a hash map's or set's iteration methods (`disallowed-methods`) and a `for` loop
+  over one (`iter_over_hash_type`) everywhere, so an iteration whose order reaches nothing says why in its `#[expect]`.
+  A command that needs a proof carries it (`mesh5` joins only with the clearance the post-CAC state makes).
   The shell owns the I/O: one task owns the core and is its only writer, reader tasks send it inputs over bounded
   channels (no channel cycles), it runs the commands through its ports, serves `/status` from a `watch` snapshot and
   pings the watchdog from the same loop. radiod's core is a level-triggered reconciler: it plans from the whole

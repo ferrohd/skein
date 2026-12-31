@@ -40,4 +40,26 @@ disallowed-methods = [
   # of `clock_gettime` fails as unfulfilled if that path stops resolving in skein-sim.
   { path = "rustix::time::clock_gettime", reason = "only a shell reads a clock, and tokio's (ADR-175)", allow-invalid = true },
   { path = "rustix::time::clock_gettime_dynamic", reason = "only a shell reads a clock, and tokio's (ADR-175)", allow-invalid = true },
+  # A timer is tokio's, which `start_paused` tests control, as the clock (AGENTS.md "Time is a parameter").
+  { path = "std::thread::sleep", reason = "a timer is tokio's, which paused tests control (ADR-175)" },
+  # A hash map's or set's order changes from run to run, so no output may follow it (ADR-175 item 2): an ordered
+  # collection where order matters, else an `#[expect(clippy::disallowed_methods, …)]` saying why it reaches none.
+  # `for` loops over one are `clippy::iter_over_hash_type` (Cargo.toml); `into_iter` is a trait's method, which
+  # clippy can only ban for every type.
+  { path = "std::collections::HashMap::iter", reason = "a hash map's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashMap::iter_mut", reason = "a hash map's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashMap::keys", reason = "a hash map's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashMap::values", reason = "a hash map's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashMap::values_mut", reason = "a hash map's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashMap::into_keys", reason = "a hash map's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashMap::into_values", reason = "a hash map's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashMap::drain", reason = "a hash map's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashMap::extract_if", reason = "a hash map's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashSet::iter", reason = "a hash set's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashSet::drain", reason = "a hash set's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashSet::extract_if", reason = "a hash set's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashSet::difference", reason = "a hash set's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashSet::symmetric_difference", reason = "a hash set's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashSet::intersection", reason = "a hash set's order reaches no output (ADR-175)" },
+  { path = "std::collections::HashSet::union", reason = "a hash set's order reaches no output (ADR-175)" },
 ]

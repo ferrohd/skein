@@ -81,6 +81,7 @@ in
         "workspace-deps"
         "crate-deps"
         "test-util-dev-only"
+        "core-purity"
         "eval-crates"
         "devshell"
         "docs-links"

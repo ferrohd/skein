@@ -37,7 +37,8 @@ let
   # `fixtures` and `examples` are #[cfg(test)] or cfg(any(test, feature = "test-util")), a feature only
   # dev-dependencies turn on (checks.test-util-dev-only); a crate's `tests/` holds its integration tests and their
   # fixtures, `snapshots/` and `proptest-regressions/` hold test data. A change to these alone rebuilds no binary, no
-  # sim-node and no VM test. A production file left out by mistake fails the build (E0583), never silently.
+  # sim-node and no VM test. A production file left out by mistake fails the build (E0583), never silently. The
+  # checks of production code (checks.core-purity) leave out the same names.
   testOnlyDirs = [
     "tests"
     "fakes"
@@ -176,6 +177,24 @@ let
   );
   inherit (crates) depTables isInherited;
 
+  # Every crate's `src/` as nix/lib/crates.nix reads it: a Rust file's text under its name, a directory's tree under
+  # its name. Lazy, so a rule reads only the crates it checks.
+  rustTree =
+    dir:
+    let
+      isRust = name: type: type == "directory" || (type == "regular" && lib.hasSuffix ".rs" name);
+      read =
+        name: type:
+        if type == "directory" then rustTree (dir + "/${name}") else builtins.readFile (dir + "/${name}");
+    in
+    lib.mapAttrs read (lib.filterAttrs isRust (builtins.readDir dir));
+  coreSources = {
+    sources = lib.mapAttrs (crate: _: rustTree (../crates + "/${crate}/src")) manifests;
+    inherit testOnlyDirs testOnlyFiles;
+  };
+  coreFiles = crates.coreFiles coreSources;
+  cores = lib.unique (map (file: file.crate) coreFiles);
+
   # Every dependency is declared once in [workspace.dependencies], so the workspace has one version of each
   # (AGENTS.md); a crate writes `name.workspace = true` and may only add features.
   notInherited = lib.concatLists (
@@ -265,8 +284,8 @@ let
     lib.mapAttrs (crate: allowed: lib.subtractLists allowed (directDeps crate)) allowedDeps
   );
 
-  # A check of rules over the manifests (nix/lib/crates.nix): its summary when none fails, else each failure and
-  # what the rules ask.
+  # A check of rules over the manifests or sources (nix/lib/crates.nix): its summary when none fails, else each
+  # failure and what the rules ask.
   manifestCheck =
     name:
     {
@@ -417,6 +436,18 @@ in
         "Only [dev-dependencies] turn on a test-util feature (ADR-176 item 6), so no binary compiles test helpers:"
         "feature unification hides one turned on by a normal dependency in workspace builds. A crate's own test-util"
         "feature may turn on its dependencies' test-util."
+      ];
+    };
+    core-purity = manifestCheck "core-purity" {
+      failures = crates.corePurityFailures coreSources;
+      summary = [
+        "${toString (lib.length coreFiles)} production files of ${toString cores}:"
+        "none names std::${lib.concatStringsSep ", std::" crates.systemModules}"
+      ];
+      rules = [
+        "A daemon's core opens no file or socket, starts no thread or process and reads no environment variable"
+        "(ADR-175 item 2): its shell does, and passes in what it got. Addresses are core::net's types. Test code is"
+        "left out by the names the binaries' sources leave it out by (testOnlyDirs, testOnlyFiles)."
       ];
     };
   };
