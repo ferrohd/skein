@@ -46,13 +46,13 @@ mod settings;
 mod traffic;
 mod values;
 
-pub(crate) use asserts::Nature;
 pub(crate) use asserts::check::{AssertProblem, Selection};
 pub use asserts::{
-    Aggregation, AggregationError, AirtimeMeasure, Assert, AssertName, AssertNameError, Comparison,
+    Aggregation, AggregationError, AirtimeMeasure, Assert, AssertName, AssertNameError,
     DatagramMeasure, Interfaces, Metric, MetricKind, OfCategory, Pairs, Percentile, Routes,
     SessionMeasure, SwitchCause, Threshold, ThresholdError,
 };
+pub(crate) use asserts::{Comparison, Nature};
 pub(crate) use events::check::EventProblem;
 pub use events::{
     Action, EudChange, Event, EventKind, JamLength, LinkChange, OnBands, PowerChange, Timeline,
@@ -325,12 +325,6 @@ impl Scenario {
     #[must_use]
     pub(crate) fn traffic(&self) -> &[Flow] {
         &self.traffic
-    }
-
-    /// The asserts, in file order.
-    #[must_use]
-    pub fn asserts(&self) -> &[Assert] {
-        &self.asserts
     }
 
     /// Whether a run can ask for another size: the scenario has groups.

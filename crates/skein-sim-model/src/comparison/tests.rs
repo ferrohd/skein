@@ -81,7 +81,6 @@ fn a_valid_file_holds_its_variants_and_its_comparisons() {
         compare.to_string(),
         "gain: med of throughput_mbps of flow bulk, from 30 s: dual against mesh24: ratio >= 1.5"
     );
-    assert_eq!(loaded.source(), text(GAIN));
 }
 
 #[test]

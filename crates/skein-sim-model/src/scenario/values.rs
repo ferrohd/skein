@@ -94,11 +94,11 @@ pub struct NodeCount(NonZeroU8);
 
 impl NodeCount {
     /// The counts: [`NodeId::RANGE`], one node per node ID.
-    pub const RANGE: RangeInclusive<u8> = NodeId::RANGE;
+    pub(crate) const RANGE: RangeInclusive<u8> = NodeId::RANGE;
 
     /// The value `n`, if it is in range.
     #[must_use]
-    pub const fn new(n: u8) -> Option<Self> {
+    pub(crate) const fn new(n: u8) -> Option<Self> {
         match NonZeroU8::new(n) {
             Some(count) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => {
                 Some(Self(count))
@@ -125,9 +125,7 @@ impl TryFrom<i64> for NodeCount {
     fn try_from(value: i64) -> Result<Self, Self::Error> {
         u8::try_from(value)
             .ok()
-            .filter(|n| Self::RANGE.contains(n))
-            .and_then(NonZeroU8::new)
-            .map(Self)
+            .and_then(Self::new)
             .ok_or_else(|| NodeCountError::OutOfRange(value.to_string()))
     }
 }
@@ -235,11 +233,11 @@ pub struct DatagramSize(NonZeroU16);
 
 impl DatagramSize {
     /// The sizes, [`DATAGRAM_HEADER_BYTES`] to [`DATAGRAM_MAX_BYTES`] bytes.
-    pub const RANGE: RangeInclusive<u16> = DATAGRAM_HEADER_BYTES..=DATAGRAM_MAX_BYTES;
+    pub(crate) const RANGE: RangeInclusive<u16> = DATAGRAM_HEADER_BYTES..=DATAGRAM_MAX_BYTES;
 
     /// The value `n`, if it is in range.
     #[must_use]
-    pub const fn new(n: u16) -> Option<Self> {
+    pub(crate) const fn new(n: u16) -> Option<Self> {
         match NonZeroU16::new(n) {
             Some(size) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => Some(Self(size)),
             _ => None,
@@ -259,9 +257,7 @@ impl TryFrom<i64> for DatagramSize {
     fn try_from(value: i64) -> Result<Self, Self::Error> {
         u16::try_from(value)
             .ok()
-            .filter(|n| Self::RANGE.contains(n))
-            .and_then(NonZeroU16::new)
-            .map(Self)
+            .and_then(Self::new)
             .ok_or(DatagramSizeError(value))
     }
 }
@@ -291,11 +287,11 @@ pub struct ResponseSize(NonZeroU32);
 
 impl ResponseSize {
     /// The sizes, 1 B up to 2³² − 1 (ADR-126 item 1).
-    pub const RANGE: RangeInclusive<u32> = 1..=RESPONSE_MAX_BYTES;
+    pub(crate) const RANGE: RangeInclusive<u32> = 1..=RESPONSE_MAX_BYTES;
 
     /// The value `n`, if it is in range.
     #[must_use]
-    pub const fn new(n: u32) -> Option<Self> {
+    pub(crate) const fn new(n: u32) -> Option<Self> {
         match NonZeroU32::new(n) {
             Some(size) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => Some(Self(size)),
             _ => None,
@@ -315,9 +311,7 @@ impl TryFrom<i64> for ResponseSize {
     fn try_from(value: i64) -> Result<Self, Self::Error> {
         u32::try_from(value)
             .ok()
-            .filter(|n| Self::RANGE.contains(n))
-            .and_then(NonZeroU32::new)
-            .map(Self)
+            .and_then(Self::new)
             .ok_or(ResponseSizeError(value))
     }
 }
@@ -561,11 +555,11 @@ pub struct Talkgroup(NonZeroU8);
 impl Talkgroup {
     /// The talkgroups, 1–16: talkgroup n is RTP 239.73.16.n (04 §9), and there are 16 (04 §9,
     /// 07 §7.1).
-    pub const RANGE: RangeInclusive<u8> = 1..=16;
+    pub(crate) const RANGE: RangeInclusive<u8> = 1..=16;
 
     /// The value `n`, if it is in range.
     #[must_use]
-    pub const fn new(n: u8) -> Option<Self> {
+    pub(crate) const fn new(n: u8) -> Option<Self> {
         match NonZeroU8::new(n) {
             Some(talkgroup) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => {
                 Some(Self(talkgroup))
@@ -587,9 +581,7 @@ impl TryFrom<i64> for Talkgroup {
     fn try_from(value: i64) -> Result<Self, Self::Error> {
         u8::try_from(value)
             .ok()
-            .filter(|n| Self::RANGE.contains(n))
-            .and_then(NonZeroU8::new)
-            .map(Self)
+            .and_then(Self::new)
             .ok_or(TalkgroupError(value))
     }
 }
@@ -800,8 +792,8 @@ mod tests {
         assert_eq!(shown, expected.map(str::to_owned).map_err(str::to_owned));
     }
 
-    /// `new` checks the range in a `const fn`, `TryFrom` with `contains`: both take the same
-    /// values, the plan's.
+    /// `new` checks the range in a `const fn`, and `TryFrom` takes what `new` takes of the integers
+    /// of the type's width: the plan's values, through either.
     #[test]
     fn a_byte_is_a_node_count_or_a_talkgroup_through_new_and_try_from_exactly_when_in_range() {
         for n in 0..=u8::MAX {

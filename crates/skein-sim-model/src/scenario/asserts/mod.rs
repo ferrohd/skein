@@ -53,13 +53,13 @@ impl Assert {
 
     /// When: its samples are those of this window, from the run's t = 0.
     #[must_use]
-    pub const fn window(&self) -> FlowWindow {
+    pub(crate) const fn window(&self) -> FlowWindow {
         self.window
     }
 
     /// The bounds, each judged on its own.
     #[must_use]
-    pub const fn thresholds(&self) -> &NonEmpty<Threshold> {
+    pub(crate) const fn thresholds(&self) -> &NonEmpty<Threshold> {
         &self.thresholds
     }
 }
@@ -279,7 +279,7 @@ impl Metric {
 
     /// The kind of event each of its samples follows, if they follow events.
     #[must_use]
-    pub const fn follows(&self) -> Option<EventKind> {
+    pub(crate) const fn follows(&self) -> Option<EventKind> {
         match self {
             Self::Reroute { after, .. } => Some(*after),
             Self::RouteSwitch { after, .. } => Some(after.kind()),
@@ -340,9 +340,9 @@ impl fmt::Display for Metric {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Interfaces {
     /// Only this node's.
-    pub node: Option<NodeId>,
+    pub(crate) node: Option<NodeId>,
     /// Only on this band.
-    pub band: Option<Band>,
+    pub(crate) band: Option<Band>,
 }
 
 impl fmt::Display for Interfaces {
@@ -362,11 +362,11 @@ impl fmt::Display for Interfaces {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OfCategory {
     /// The category.
-    pub category: AirtimeCategory,
+    pub(crate) category: AirtimeCategory,
     /// Only those this node sent.
-    pub node: Option<NodeId>,
+    pub(crate) node: Option<NodeId>,
     /// Only on this band.
-    pub band: Option<Band>,
+    pub(crate) band: Option<Band>,
 }
 
 impl fmt::Display for OfCategory {
@@ -386,9 +386,9 @@ impl fmt::Display for OfCategory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Routes {
     /// Only this node's routes.
-    pub node: Option<NodeId>,
+    pub(crate) node: Option<NodeId>,
     /// Only the routes to this originator.
-    pub originator: Option<NodeId>,
+    pub(crate) originator: Option<NodeId>,
 }
 
 impl fmt::Display for Routes {
@@ -429,7 +429,7 @@ impl fmt::Display for SwitchCause {
 impl SwitchCause {
     /// The event kind.
     #[must_use]
-    pub const fn kind(self) -> EventKind {
+    pub(crate) const fn kind(self) -> EventKind {
         match self {
             Self::LinkCut => EventKind::LinkCut,
             Self::LinkDegrade => EventKind::LinkDegrade,
@@ -441,7 +441,7 @@ impl SwitchCause {
 
     /// The cause an event of `kind` is, if it takes a link or a node off routes.
     #[must_use]
-    pub const fn of(kind: EventKind) -> Option<Self> {
+    pub(crate) const fn of(kind: EventKind) -> Option<Self> {
         match kind {
             EventKind::LinkCut => Some(Self::LinkCut),
             EventKind::LinkDegrade => Some(Self::LinkDegrade),
@@ -503,11 +503,11 @@ pub enum AirtimeMeasure {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pairs {
     /// The flow.
-    pub flow: FlowName,
+    pub(crate) flow: FlowName,
     /// Only its datagrams from this node.
-    pub sender: Option<NodeId>,
+    pub(crate) sender: Option<NodeId>,
     /// Only those to, or received by, this node.
-    pub receiver: Option<NodeId>,
+    pub(crate) receiver: Option<NodeId>,
 }
 
 impl fmt::Display for Pairs {
@@ -650,13 +650,13 @@ pub struct Threshold {
 impl Threshold {
     /// What of the samples is bounded.
     #[must_use]
-    pub const fn aggregation(self) -> Aggregation {
+    pub(crate) const fn aggregation(self) -> Aggregation {
         self.aggregation
     }
 
     /// How.
     #[must_use]
-    pub const fn comparison(self) -> Comparison {
+    pub(crate) const fn comparison(self) -> Comparison {
         self.comparison
     }
 
@@ -668,7 +668,7 @@ impl Threshold {
 
     /// Whether `value`, the aggregation of a run's samples, keeps the bound.
     #[must_use]
-    pub fn holds(self, value: f64) -> bool {
+    pub(crate) fn holds(self, value: f64) -> bool {
         match self.comparison {
             Comparison::Below => value < self.bound,
             Comparison::AtMost => value <= self.bound,
@@ -825,17 +825,11 @@ const HUNDRED: u32 = 100 * THOUSANDTHS;
 
 impl Percentile {
     /// The median, `p(50)`, which `med` is.
-    pub const MEDIAN: Self = Self(50 * THOUSANDTHS);
-
-    /// N, in thousandths: 1 to 100 000.
-    #[must_use]
-    pub const fn thousandths(self) -> u32 {
-        self.0
-    }
+    pub(crate) const MEDIAN: Self = Self(50 * THOUSANDTHS);
 
     /// The nearest rank of N among `n` samples, from 1: ⌈N·n/100⌉, at least 1.
     #[must_use]
-    pub fn rank(self, n: usize) -> usize {
+    pub(crate) fn rank(self, n: usize) -> usize {
         let n = u128::try_from(n).unwrap_or(u128::MAX);
         let rank = n
             .saturating_mul(u128::from(self.0))
@@ -884,7 +878,7 @@ impl fmt::Display for Percentile {
 /// How a threshold bounds its aggregation. The text form is the operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub enum Comparison {
+pub(crate) enum Comparison {
     /// Below the bound.
     #[strum(to_string = "<")]
     Below,

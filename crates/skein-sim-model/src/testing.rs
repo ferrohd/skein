@@ -14,7 +14,7 @@ use crate::scenario::{FlowName, NodeCount, Threshold};
 /// A run of `n` nodes.
 ///
 /// # Panics
-/// If `n` is no node count ([`NodeCount::RANGE`]), at the caller's line.
+/// If `n` is no node count (`NodeCount::RANGE`), at the caller's line.
 #[track_caller]
 #[must_use]
 pub const fn node_count(n: u8) -> NodeCount {

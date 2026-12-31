@@ -64,8 +64,8 @@ impl Comparisons {
         })
     }
 
-    /// Checks a comparison file's text, and keeps it. Its scenario files, and theirs, are resolved
-    /// against `dir`, the file's directory, and read with `read`.
+    /// Checks a comparison file's text. Its scenario files, and theirs, are resolved against `dir`,
+    /// the file's directory, and read with `read`.
     ///
     /// # Errors
     /// [`ComparisonsError`] when the text is not a valid comparison file.
@@ -158,7 +158,6 @@ impl Comparisons {
                 name: raw.name,
                 variants: variants.loaded,
                 compares,
-                source: text.to_owned(),
             }),
             (Ok(problems), _) => Err(ComparisonsError::Invalid(in_file_order(problems))),
             (Err(_none), Err(_empty)) => unreachable!("no comparison without its problem"),
@@ -308,9 +307,10 @@ impl ComparisonsLoadError {
         }))
     }
 
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Read { .. } => "comparison-unreadable",
             Self::Invalid(invalid) => match invalid.error {

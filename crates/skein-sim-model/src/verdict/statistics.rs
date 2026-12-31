@@ -24,7 +24,7 @@ pub enum Samples {
 impl Samples {
     /// How many there are.
     #[must_use]
-    pub fn count(&self) -> u64 {
+    pub(crate) fn count(&self) -> u64 {
         let n = match self {
             Self::Series(points) => points.len(),
             Self::Values(values) => values.len(),

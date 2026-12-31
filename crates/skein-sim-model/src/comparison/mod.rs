@@ -64,8 +64,6 @@ pub struct Comparisons {
     name: ComparisonName,
     variants: BTreeMap<VariantName, Variant>,
     compares: NonEmpty<Compare>,
-    /// The text it was parsed from.
-    source: String,
 }
 
 impl Comparisons {
@@ -85,12 +83,6 @@ impl Comparisons {
     #[must_use]
     pub const fn compares(&self) -> &NonEmpty<Compare> {
         &self.compares
-    }
-
-    /// The text it was parsed from, byte for byte.
-    #[must_use]
-    pub fn source(&self) -> &str {
-        &self.source
     }
 
     /// The variant a run of the scenario named `scenario` belongs to: the one of that scenario;

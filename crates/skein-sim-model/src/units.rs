@@ -101,7 +101,7 @@ impl Height {
 
     /// The value, in its unit.
     #[must_use]
-    pub const fn get(self) -> f64 {
+    pub(crate) const fn get(self) -> f64 {
         self.0
     }
 

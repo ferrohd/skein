@@ -104,9 +104,9 @@ pub struct Against {
     /// not judged.
     pub unpaired: Vec<(VariantName, Seed)>,
     /// The ratio's estimate.
-    pub ratio: Result<Estimate, NoData>,
+    pub(crate) ratio: Result<Estimate, NoData>,
     /// The difference's estimate.
-    pub difference: Result<Estimate, NoData>,
+    pub(crate) difference: Result<Estimate, NoData>,
     /// Each threshold, in the comparison's order, with its verdict.
     pub verdicts: Vec<(Bound, CompareVerdict)>,
 }
@@ -147,7 +147,7 @@ pub struct Estimate {
     /// Which.
     pub statistic: Statistic,
     /// How many pairs it is estimated from.
-    pub pairs: usize,
+    pub(crate) pairs: usize,
     /// The point estimate: the geometric mean of the ratios or the mean of the differences; the
     /// median of the pairs' own, for [`Method::EveryPair`].
     pub point: f64,
@@ -284,7 +284,7 @@ pub enum CompareVerdict {
 impl CompareVerdict {
     /// The verdict of `bound` on `estimate`.
     #[must_use]
-    pub fn of(bound: Bound, estimate: &Result<Estimate, NoData>) -> Self {
+    pub(crate) fn of(bound: Bound, estimate: &Result<Estimate, NoData>) -> Self {
         let Ok(estimate) = estimate else {
             return Self::NoData;
         };
