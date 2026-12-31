@@ -72,7 +72,7 @@ where
 
 /// The sessions of `plan` on `net` in `time`, with the flow's own TLS.
 async fn played(plan: &FlowPlan, net: &FakeNet, time: Duration) -> Vec<(Duration, Session)> {
-    let tls = SessionTls::for_server(eud_address(job(plan).to)).expect("set up");
+    let tls = SessionTls::for_server(eud_address(job(plan).directed.receiver())).expect("set up");
     played_with(plan, net, &tls, time).await
 }
 
@@ -206,7 +206,7 @@ async fn a_session_that_does_not_end_in_its_period_says_which_step_it_was_at(
 async fn a_server_the_client_cannot_trust_fails_the_session_at_its_certificate() {
     let net = FakeNet::new(NET_RATE);
     let plan = plan("every_s = 5\nsize_b = 16384\nduration_s = 5");
-    let to = eud_address(job(&plan).to);
+    let to = eud_address(job(&plan).directed.receiver());
     let mine = SessionTls::for_server(to).expect("set up");
     let other = SessionTls::for_server(to).expect("set up");
     let tls = SessionTls {
@@ -259,8 +259,11 @@ async fn a_response_cut_short_is_truncated_or_of_the_wrong_length(
     let net = FakeNet::new(NET_RATE);
     let plan = plan("every_s = 5\nsize_b = 16384\nduration_s = 5");
     let job = job(&plan);
-    let tls = SessionTls::for_server(eud_address(job.to)).expect("set up");
-    let listener = net.listen(Endpoint::eud(job.to)).await.expect("listening");
+    let tls = SessionTls::for_server(eud_address(job.directed.receiver())).expect("set up");
+    let listener = net
+        .listen(Endpoint::eud(job.directed.receiver()))
+        .await
+        .expect("listening");
     let acceptor = TlsAcceptor::from(Arc::clone(&tls.server));
     let server = async {
         let stream = listener.accept().await.expect("a connection");
@@ -278,7 +281,7 @@ async fn a_response_cut_short_is_truncated_or_of_the_wrong_length(
     let client = Client {
         connector: TlsConnector::from(Arc::clone(&tls.client)),
         tls: &tls,
-        target: SocketAddrV4::new(eud_address(job.to), listener.port()),
+        target: SocketAddrV4::new(eud_address(job.directed.receiver()), listener.port()),
     };
     let sessions = sessions_of(secs(6.0), |rows, start| async move {
         let open = until_failure([open_sessions(&plan, job, &client, &net, &rows, start)]);
@@ -300,11 +303,11 @@ async fn a_server_that_is_not_listening_refuses_the_connection() {
     let net = FakeNet::new(NET_RATE);
     let plan = plan("every_s = 5\nsize_b = 16384\nduration_s = 5");
     let job = job(&plan);
-    let tls = SessionTls::for_server(eud_address(job.to)).expect("set up");
+    let tls = SessionTls::for_server(eud_address(job.directed.receiver())).expect("set up");
     let client = Client {
         connector: TlsConnector::from(Arc::clone(&tls.client)),
         tls: &tls,
-        target: SocketAddrV4::new(eud_address(job.to), 1),
+        target: SocketAddrV4::new(eud_address(job.directed.receiver()), 1),
     };
     let sessions = sessions_of(secs(6.0), |rows, start| async move {
         until_failure([open_sessions(&plan, job, &client, &net, &rows, start)]).await

@@ -23,9 +23,11 @@
 //!   ([`skein_sim_model::scenario::rtp_start`]). RTCP SR and SDES (CNAME and NAME `skein-<N>`, the
 //!   name of a node without a callsign, 07 §9) at each talkspurt's start and every
 //!   [`FRAMES_PER_REPORT`] frames in it. The datagram header of `packet` starts each RTP payload.
-//!   The RTP header and the sender report are written as ADR-138 does the network's headers:
+//!   The RTP datagram and the sender report are written as ADR-138 does the network's headers:
 //!   `#[repr(C)]` structs of network-order fields that zerocopy casts to bytes, laid out as RFC 3550
-//!   when the crate compiles; the source description, as long as its names, byte by byte.
+//!   when the crate compiles ([`PttDatagram`]: the RTP header, the flow's header, then the rest of
+//!   the Opus payload, so a payload shorter than the flow's header does not compile); the source
+//!   description, as long as its names, byte by byte.
 //!
 //! [`SA_GROUP`]: skein_common::radio::groups::SA_GROUP
 //! [`CHAT_GROUP`]: skein_common::radio::groups::CHAT_GROUP
@@ -37,9 +39,11 @@ use std::time::Duration;
 
 use skein_common::identity::NodeId;
 use skein_common::radio::groups::{TALKGROUP_BASE_PORT, TALKGROUP_NETWORK};
+use skein_sim_model::scenario::Talkgroup;
 use zerocopy::byteorder::network_endian::{U16, U32};
-use zerocopy::{Immutable, IntoBytes};
+use zerocopy::{Immutable, IntoBytes, KnownLayout, Unaligned};
 
+use super::packet::{HEADER, Header, RawHeader};
 use crate::testbed::wire;
 
 /// The multicast TTL: the mesh is one subnet (04 §9), and GStreamer's `udpsink`, which pttd uses
@@ -71,6 +75,13 @@ const RTP_HEADER_BYTES: u16 = 12;
 pub(super) const RTP_HEADER: usize = RTP_HEADER_BYTES as usize;
 /// A PTT datagram: its RTP header and payload.
 pub(super) const RTP_DATAGRAM: u16 = RTP_HEADER_BYTES + OPUS_PAYLOAD;
+/// The Opus payload's bytes after the flow's header, which starts it: a payload shorter than the
+/// header fails to compile here (E0080, the subtraction's overflow).
+#[expect(
+    clippy::as_conversions,
+    reason = "u16 to usize widens; From is not callable in a const"
+)]
+const OPUS_AFTER_HEADER: usize = OPUS_PAYLOAD as usize - HEADER;
 /// RTP version 2 in a packet's first two bits, no padding, extension or CSRC (RFC 3550 §5.1).
 const RTP_VERSION: u8 = 0x80;
 /// The marker bit in the second byte.
@@ -93,7 +104,7 @@ const CS6: u8 = 48;
 const DSCP_SHIFT: u8 = 2;
 
 /// RTP's fixed header (RFC 3550 §5.1).
-#[derive(Debug, Clone, Copy, IntoBytes, Immutable)]
+#[derive(Debug, Clone, Copy, IntoBytes, Immutable, KnownLayout, Unaligned)]
 #[repr(C)]
 struct RtpHeader {
     /// V, P, X and CC.
@@ -121,8 +132,19 @@ struct SenderReport {
     octets: U32,
 }
 
+/// A PTT datagram (07 §7.1): its RTP header, then a frame's Opus payload, which the flow's header
+/// starts (`packet`) and zeros fill.
+#[derive(Debug, Clone, Copy, IntoBytes, Immutable, KnownLayout, Unaligned)]
+#[repr(C)]
+pub(super) struct PttDatagram {
+    rtp: RtpHeader,
+    header: RawHeader,
+    opus: [u8; OPUS_AFTER_HEADER],
+}
+
 // Each struct is laid out as RFC 3550's: the RTP header's size and offsets are §5.1's, and the
-// sender report's length is its own words less one.
+// sender report's length is its own words less one; a PTT datagram is the RTP header and the
+// payload.
 #[expect(
     clippy::as_conversions,
     reason = "u16 to usize widens; From is not callable in a const"
@@ -134,10 +156,13 @@ const _: () = {
     assert!(offset_of!(RtpHeader, ssrc) == 8);
     let words = (SR_LENGTH as usize).saturating_add(1);
     assert!(size_of::<SenderReport>() == words.saturating_mul(size_of::<u32>()));
+    assert!(size_of::<PttDatagram>() == RTP_DATAGRAM as usize);
+    assert!(offset_of!(PttDatagram, header) == RTP_HEADER);
 };
 
-/// The RTP and RTCP groups and ports of talkgroup `number` (1–16, 04 §9).
-pub(super) fn talkgroup(number: u8) -> (SocketAddrV4, SocketAddrV4) {
+/// The RTP and RTCP groups and ports of `talkgroup` (04 §9).
+pub(super) fn talkgroup(talkgroup: Talkgroup) -> (SocketAddrV4, SocketAddrV4) {
+    let number = talkgroup.get();
     let [a, b, c] = TALKGROUP_NETWORK;
     let group = Ipv4Addr::new(a, b, c, number);
     let rtp = TALKGROUP_BASE_PORT.saturating_add(u16::from(number).saturating_mul(2));
@@ -232,21 +257,29 @@ pub(super) struct Rtp {
 }
 
 impl Rtp {
-    /// Writes the header at the start of `datagram`, which is at least [`RTP_HEADER`] long.
-    pub(super) fn write(self, datagram: &mut [u8]) {
+    /// As RFC 3550 lays it out.
+    const fn raw(self) -> RtpHeader {
         let marker = match self.talkspurt {
             Talkspurt::Starts => MARKER,
             Talkspurt::Goes => 0,
         };
-        let header = RtpHeader {
+        RtpHeader {
             version_cc: RTP_VERSION,
             marker_type: marker | OPUS_PAYLOAD_TYPE,
             sequence: U16::new(self.sequence),
             timestamp: U32::new(self.timestamp),
             ssrc: U32::new(self.ssrc),
-        };
-        for (slot, byte) in datagram.iter_mut().zip(header.as_bytes()) {
-            *slot = *byte;
+        }
+    }
+}
+
+impl PttDatagram {
+    /// The datagram of a frame: `rtp`, then the flow's `header` and zeros.
+    pub(super) fn new(rtp: Rtp, header: Header) -> Self {
+        Self {
+            rtp: rtp.raw(),
+            header: header.raw(),
+            opus: [0; OPUS_AFTER_HEADER],
         }
     }
 }

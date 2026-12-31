@@ -47,6 +47,7 @@ use std::fmt;
 use std::future::{self, Future};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -61,23 +62,24 @@ use skein_common::radio::groups::{CHAT_GROUP, SA_GROUP};
 use skein_sim_model::ids::{FlowIndex, Seed};
 use skein_sim_model::records;
 use skein_sim_model::scenario::{
-    BulkLoad, DATAGRAM_MAX_BYTES, Flow, FlowName, Igmp, Measure, PROBE_INTERVAL, PROBE_SIZE,
-    PttTiming, Reports, RtpStart, Sessions, TlsSessions, Traffic as Kind, TrafficKind,
-    report_phase, rtp_start,
+    BulkLoad, DATAGRAM_MAX_BYTES, DatagramSize, Directed, Flow, FlowName, Igmp, Measure,
+    PROBE_INTERVAL, PROBE_SIZE, PttTiming, Reports, RtpStart, Sessions, Talkgroup, TlsSessions,
+    Traffic as Kind, TrafficKind, report_phase, rtp_start,
 };
-use skein_sim_model::units::Rate;
+use skein_sim_model::units::{PositiveSeconds, Rate};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{debug, info};
+use zerocopy::IntoBytes as _;
 
 use self::multicast::{
-    FRAME, FRAMES_PER_REPORT, OPUS_PAYLOAD, RTP_DATAGRAM, RTP_HEADER, Report, Rtp, Talkspurt,
-    rtp_timestamp,
+    FRAME, FRAMES_PER_REPORT, OPUS_PAYLOAD, PttDatagram, RTP_DATAGRAM, RTP_HEADER, Report, Rtp,
+    Talkspurt, rtp_timestamp,
 };
-use self::packet::Header;
+use self::packet::{Header, Outgoing};
 use self::rows::{CloseReason, DatagramEvent, Destination, Row, Rows, StreamEvent};
-use self::schedule::Schedule;
+use self::schedule::{Deadline, Schedule};
 use self::sessions::SessionsJob;
 use self::tls::TlsSetupError;
 use super::clock::{since, ticks};
@@ -126,6 +128,21 @@ const _: () =
     reason = "u16 to usize widens; From is not callable in a const"
 )]
 const _: () = assert!(DATAGRAM_MAX_BYTES as usize == BAT0_MTU as usize - IPV4_HEADER - UDP_HEADER);
+/// A full segment's payload, as a capped stream's schedule counts it.
+const FULL_SEGMENT_BYTES: NonZeroU16 = match NonZeroU16::new(FULL_SEGMENT) {
+    Some(bytes) => bytes,
+    None => panic!("a segment carries data"),
+};
+/// The probe's datagrams, one every [`PROBE_INTERVAL`] (T3).
+const PROBE_SCHEDULE: Schedule = match Schedule::every(PROBE_INTERVAL) {
+    Some(schedule) => schedule,
+    None => panic!("the probe sends at intervals"),
+};
+/// A talkspurt's frames, one every [`FRAME`] (07 §7.1).
+const FRAME_SCHEDULE: Schedule = match Schedule::every(FRAME) {
+    Some(schedule) => schedule,
+    None => panic!("a frame takes time"),
+};
 /// What a greedy stream writes at a time.
 const GREEDY_CHUNK: usize = 64 * 1024;
 /// A received datagram's room: more than the largest a flow sends.
@@ -399,20 +416,18 @@ pub(crate) struct FlowPlan {
     job: Job,
 }
 
-/// What a flow's generator does.
+/// What a flow's generator does, in the model's terms.
 #[derive(Debug, Clone)]
 enum Job {
-    /// Datagrams of `size` on `schedule`, from `from`'s EUD to `to`'s.
+    /// Datagrams of `size` on `schedule`, from the sender's EUD to the receiver's.
     Datagrams {
-        from: NodeId,
-        to: NodeId,
+        directed: Directed,
         schedule: Schedule,
-        size: u16,
+        size: DatagramSize,
     },
-    /// A TCP stream from `from`'s EUD to `to`'s, capped or not.
+    /// A TCP stream from the sender's EUD to the receiver's, capped or not.
     Stream {
-        from: NodeId,
-        to: NodeId,
+        directed: Directed,
         cap: Option<Rate>,
     },
     /// `cot`, `geochat` or `broadcast`.
@@ -435,9 +450,9 @@ enum Job {
 struct GroupReports {
     reach: Reach,
     /// Each sender, and its phase.
-    senders: Vec<(NodeId, Duration)>,
-    every: Duration,
-    size: u16,
+    senders: NonEmpty<(NodeId, Duration)>,
+    every: PositiveSeconds,
+    size: DatagramSize,
 }
 
 /// Where a reports flow's datagrams go, and how each EUD of the run receives them.
@@ -455,12 +470,11 @@ enum Reach {
 }
 
 /// How a `ptt` flow talks (ADR-121): turn k starts k periods after the window opens and is talker
-/// k mod n's, a burst of frames from its node to the talkgroup's `rtp` group, with its reports to
-/// `rtcp`; every node of the run receives.
+/// k mod n's, a burst of frames from its node to the talkgroup's RTP group, with its reports to its
+/// RTCP group; every node of the run receives.
 #[derive(Debug, Clone)]
 struct Talks {
-    rtp: SocketAddrV4,
-    rtcp: SocketAddrV4,
+    talkgroup: Talkgroup,
     /// Each talker, in the order they take turns, and where its RTP starts.
     talkers: NonEmpty<(NodeId, RtpStart)>,
     timing: PttTiming,
@@ -528,41 +542,31 @@ impl Job {
                 talkgroup,
                 ref talkers,
                 timing,
-            } => {
-                let (media, control) = multicast::talkgroup(talkgroup.get());
-                Self::Talk(Talks {
-                    rtp: media,
-                    rtcp: control,
-                    talkers: talkers
-                        .nodes()
-                        .mapped_ref(|&node| (node, rtp_start(setting.seed, index, node))),
-                    timing,
-                    listeners: setting.nodes(),
-                })
-            }
+            } => Self::Talk(Talks {
+                talkgroup,
+                talkers: talkers
+                    .nodes()
+                    .mapped_ref(|&node| (node, rtp_start(setting.seed, index, node))),
+                timing,
+                listeners: setting.nodes(),
+            }),
             Kind::Probe(directed) => Self::Datagrams {
-                from: directed.sender(),
-                to: directed.receiver(),
-                schedule: Schedule::every(PROBE_INTERVAL),
-                size: PROBE_SIZE.get(),
+                directed,
+                schedule: PROBE_SCHEDULE,
+                size: PROBE_SIZE,
             },
             Kind::Bulk {
                 directed,
                 load: BulkLoad::Udp { rate, size },
             } => Self::Datagrams {
-                from: directed.sender(),
-                to: directed.receiver(),
-                schedule: Schedule::at_rate(rate, size.get()),
-                size: size.get(),
+                directed,
+                schedule: Schedule::at_rate(rate, size.into()),
+                size,
             },
             Kind::Bulk {
                 directed,
                 load: BulkLoad::Tcp { cap },
-            } => Self::Stream {
-                from: directed.sender(),
-                to: directed.receiver(),
-                cap,
-            },
+            } => Self::Stream { directed, cap },
             Kind::TcpTls(sessions) => {
                 Self::sessions(sessions).unwrap_or_else(|| placeholder("S6.02"))
             }
@@ -576,10 +580,9 @@ impl Job {
     const fn sessions(sessions: Sessions) -> Option<Self> {
         match sessions.to() {
             TlsSessions::ToNode(directed) => Some(Self::Sessions(SessionsJob {
-                from: directed.sender(),
-                to: directed.receiver(),
-                every: sessions.every().get(),
-                size: sessions.size().get(),
+                directed,
+                every: sessions.every(),
+                size: sessions.size(),
             })),
             TlsSessions::ToInternet { .. } => None,
         }
@@ -592,25 +595,11 @@ impl Job {
             reach,
             senders: reports
                 .from()
-                .iter()
-                .map(|node| (node, report_phase(setting.seed, index, node, every)))
-                .collect(),
-            every: every.get(),
-            size: reports.size().get(),
+                .nodes()
+                .mapped_ref(|&node| (node, report_phase(setting.seed, index, node, every))),
+            every,
+            size: reports.size(),
         })
-    }
-}
-
-/// `start` plus `after`, or `None` beyond any instant.
-fn at(start: Instant, after: Duration) -> Option<Instant> {
-    start.checked_add(after)
-}
-
-/// Waits until `instant`, or for ever if there is none.
-async fn sleep_until_or_never(instant: Option<Instant>) {
-    match instant {
-        Some(instant) => sleep_until(instant).await,
-        None => future::pending().await,
     }
 }
 
@@ -631,7 +620,10 @@ async fn play<S: Sockets>(
         }
     };
     let flush = async {
-        let mut ticks = ticks(at(start, FLUSH_PERIOD).unwrap_or(start), FLUSH_PERIOD);
+        let mut ticks = ticks(
+            start.checked_add(FLUSH_PERIOD).unwrap_or(start),
+            FLUSH_PERIOD,
+        );
         loop {
             ticks.tick().await;
             if let Err(gone) = rows.flush().await {
@@ -652,20 +644,14 @@ async fn run<S: Sockets>(
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, RecorderError<TrafficError>> {
-    sleep_until_or_never(at(start, flow.start)).await;
+    Deadline::after(start, flow.start).reached().await;
     match flow.job {
         Job::Datagrams {
-            from,
-            to,
+            directed,
             schedule,
             size,
-        } => {
-            let ends = Ends { from, to };
-            datagrams(flow, ends, schedule, size, sockets, rows, start).await
-        }
-        Job::Stream { from, to, cap } => {
-            stream(flow, Ends { from, to }, cap, sockets, rows, start).await
-        }
+        } => datagrams(flow, directed, schedule, size, sockets, rows, start).await,
+        Job::Stream { directed, cap } => stream(flow, directed, cap, sockets, rows, start).await,
         Job::Reports(ref job) => reports(flow, job, sockets, rows, start).await,
         Job::Talk(ref job) => talk(flow, job, sockets, rows, start).await,
         Job::Sessions(job) => sessions::sessions(flow, job, sockets, rows, start).await,
@@ -701,38 +687,31 @@ where
     tokio::try_join!(until_failure(receivers), until_failure(senders)).map(|(never, _)| never)
 }
 
-/// A flow's sending and receiving nodes.
-#[derive(Debug, Clone, Copy)]
-struct Ends {
-    from: NodeId,
-    to: NodeId,
-}
-
 /// A datagram flow: its receiver, then its sender, which sends in the window.
 async fn datagrams<S: Sockets>(
     flow: &FlowPlan,
-    ends: Ends,
+    directed: Directed,
     schedule: Schedule,
-    size: u16,
+    size: DatagramSize,
     sockets: &S,
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, RecorderError<TrafficError>> {
     let receiver = sockets
-        .datagram(Endpoint::eud(ends.to))
+        .datagram(Endpoint::eud(directed.receiver()))
         .await
         .map_err(TrafficError::Socket)?;
     let sender = sockets
-        .datagram(Endpoint::eud(ends.from))
+        .datagram(Endpoint::eud(directed.sender()))
         .await
         .map_err(TrafficError::Socket)?;
     let sending = Sending {
-        from: ends.from,
-        to: Destination::Node(ends.to),
-        target: SocketAddrV4::new(eud_address(ends.to), receiver.port()),
+        from: directed.sender(),
+        to: Destination::Node(directed.receiver()),
+        target: SocketAddrV4::new(eud_address(directed.receiver()), receiver.port()),
         first: flow.start,
     };
-    let receive = receive_datagrams(flow, ends, &receiver, rows, start);
+    let receive = receive_datagrams(flow, directed, &receiver, rows, start);
     let send = send_datagrams(flow, sending, schedule, size, &sender, rows, start);
     receive_and_send([receive], [send]).await
 }
@@ -752,27 +731,27 @@ async fn send_datagrams<D: Datagram>(
     flow: &FlowPlan,
     sending: Sending,
     schedule: Schedule,
-    size: u16,
+    size: DatagramSize,
     socket: &D,
     rows: &Rows,
     start: Instant,
 ) -> Result<(), RecorderError<TrafficError>> {
-    let mut payload = vec![0; usize::from(size)];
+    let mut datagram = Outgoing::new(size);
     let (mut sent, mut late, mut refused) = (0_u64, 0_u64, 0_u64);
-    for (n, due) in schedule.due_from(at(start, sending.first), at(start, flow.end)) {
+    let first = Deadline::after(start, sending.first);
+    for (n, due) in schedule.due_from(first, Deadline::after(start, flow.end)) {
         sleep_until(due).await;
         if Instant::now().saturating_duration_since(due) > schedule.interval() {
             late = late.saturating_add(1);
         }
         let t = since(start);
         let seq = u64::from(n);
-        Header {
+        let header = Header {
             flow: flow.index,
             seq,
             sent: t,
-        }
-        .write(&mut payload);
-        match socket.send_to(&payload, sending.target).await {
+        };
+        match socket.send_to(datagram.with(header), sending.target).await {
             Ok(()) => {
                 sent = sent.saturating_add(1);
                 let row = Row::Datagram(records::Datagram {
@@ -780,7 +759,7 @@ async fn send_datagrams<D: Datagram>(
                     event: DatagramEvent::Sent { to: sending.to },
                     sender: sending.from,
                     seq,
-                    bytes: size,
+                    bytes: size.get(),
                 });
                 rows.send((flow.index, row)).await?;
             }
@@ -882,17 +861,17 @@ async fn receive_each<R: Receiver>(
 /// Records every datagram of the flow that arrives, until the run stops.
 async fn receive_datagrams<D: Datagram>(
     flow: &FlowPlan,
-    ends: Ends,
+    directed: Directed,
     socket: &D,
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, RecorderError<TrafficError>> {
     receive_each(
         flow,
-        ends.to,
+        directed.receiver(),
         Framing::Bare,
         &Unicast(socket),
-        |()| Some(ends.from),
+        |()| Some(directed.sender()),
         rows,
         start,
     )
@@ -949,7 +928,7 @@ async fn reports<S: Sockets>(
                 target,
                 first: flow.start.saturating_add(phase),
             };
-            let schedule = Schedule::every(job.every);
+            let schedule = Schedule::from(job.every);
             send_datagrams(flow, sending, schedule, job.size, socket, rows, start)
         });
     receive_and_send(receive, send).await
@@ -1045,10 +1024,11 @@ async fn talk<S: Sockets>(
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, RecorderError<TrafficError>> {
+    let (media, _) = multicast::talkgroup(job.talkgroup);
     let listeners = try_join_all(
         job.listeners
             .iter()
-            .map(|&node| sockets.group(Endpoint::node(node), job.rtp, Membership::Joins)),
+            .map(|&node| sockets.group(Endpoint::node(node), media, Membership::Joins)),
     )
     .await
     .map_err(TrafficError::Socket)?;
@@ -1109,22 +1089,20 @@ async fn send_talkspurts<D: Datagram>(
     rows: &Rows,
     start: Instant,
 ) -> Result<(), RecorderError<TrafficError>> {
-    let turns = Schedule::every(job.timing.every().get());
-    let frames = Schedule::every(FRAME);
-    let end = at(start, flow.end);
-    let mut datagram = vec![0; usize::from(RTP_DATAGRAM)];
+    let (media, control) = multicast::talkgroup(job.talkgroup);
+    let turns = Schedule::from(job.timing.every());
+    let end = Deadline::after(start, flow.end);
     let (mut sent, mut late, mut refused) = (0_u64, 0_u64, 0_u64);
     // Turn k is talker k mod n's: the turns come one after another, each with the next talker.
     let order = (0..talkers.len()).cycle();
-    for ((_, turn_at), i) in turns.due_from(at(start, flow.start), end).zip(order) {
+    for ((_, turn_at), i) in turns
+        .due_from(Deadline::after(start, flow.start), end)
+        .zip(order)
+    {
         let talker = &mut talkers[i];
-        // Until the burst ends or the window closes, whichever is first; one beyond any instant
-        // ends nothing.
-        let until = [turn_at.checked_add(job.timing.burst().get()), end]
-            .into_iter()
-            .flatten()
-            .min();
-        for (frame, due) in frames.due_from(Some(turn_at), until) {
+        // Until the burst ends or the window closes, whichever is first.
+        let until = Deadline::after(turn_at, job.timing.burst().get()).min(end);
+        for (frame, due) in FRAME_SCHEDULE.due_from(Deadline::At(turn_at), until) {
             sleep_until(due).await;
             if Instant::now().saturating_duration_since(due) > FRAME {
                 late = late.saturating_add(1);
@@ -1134,31 +1112,29 @@ async fn send_talkspurts<D: Datagram>(
                 .saturating_duration_since(start)
                 .saturating_sub(flow.start);
             let [low, high, ..] = talker.frames.to_le_bytes();
-            Rtp {
-                talkspurt: if frame == 0 {
-                    Talkspurt::Starts
-                } else {
-                    Talkspurt::Goes
-                },
-                sequence: talker
-                    .rtp
-                    .sequence
-                    .wrapping_add(u16::from_le_bytes([low, high])),
-                timestamp: rtp_timestamp(talker.rtp.timestamp, since_flow),
-                ssrc: talker.rtp.ssrc,
-            }
-            .write(&mut datagram);
             let seq = u64::from(talker.frames);
-            if let Some(payload) = datagram.get_mut(RTP_HEADER..) {
+            let datagram = PttDatagram::new(
+                Rtp {
+                    talkspurt: if frame == 0 {
+                        Talkspurt::Starts
+                    } else {
+                        Talkspurt::Goes
+                    },
+                    sequence: talker
+                        .rtp
+                        .sequence
+                        .wrapping_add(u16::from_le_bytes([low, high])),
+                    timestamp: rtp_timestamp(talker.rtp.timestamp, since_flow),
+                    ssrc: talker.rtp.ssrc,
+                },
                 Header {
                     flow: flow.index,
                     seq,
                     sent: t,
-                }
-                .write(payload);
-            }
+                },
+            );
             talker.frames = talker.frames.saturating_add(1);
-            match talker.socket.send_to(&datagram, job.rtp).await {
+            match talker.socket.send_to(datagram.as_bytes(), media).await {
                 Ok(()) => {
                     sent = sent.saturating_add(1);
                     talker.packets = talker.packets.saturating_add(1);
@@ -1179,7 +1155,7 @@ async fn send_talkspurts<D: Datagram>(
                 }
             }
             if frame.checked_rem(FRAMES_PER_REPORT) == Some(0) {
-                report(flow, job, talker, start).await;
+                report(flow, control, talker, start).await;
             }
         }
     }
@@ -1187,8 +1163,13 @@ async fn send_talkspurts<D: Datagram>(
     Ok(())
 }
 
-/// Sends `talker`'s RTCP report to the talkgroup, now.
-async fn report<D: Datagram>(flow: &FlowPlan, job: &Talks, talker: &Talker<D>, start: Instant) {
+/// Sends `talker`'s RTCP report to the talkgroup's `control` group, now.
+async fn report<D: Datagram>(
+    flow: &FlowPlan,
+    control: SocketAddrV4,
+    talker: &Talker<D>,
+    start: Instant,
+) {
     let now = since(start);
     let report = Report {
         ssrc: talker.rtp.ssrc,
@@ -1198,7 +1179,7 @@ async fn report<D: Datagram>(flow: &FlowPlan, job: &Talks, talker: &Talker<D>, s
         packets: talker.packets,
         octets: talker.packets.saturating_mul(u32::from(OPUS_PAYLOAD)),
     };
-    if let Err(error) = talker.socket.send_to(&report.packet(), job.rtcp).await {
+    if let Err(error) = talker.socket.send_to(&report.packet(), control).await {
         debug!(flow = %flow.name, sender = %talker.node, %error, "report refused");
     }
 }
@@ -1206,23 +1187,25 @@ async fn report<D: Datagram>(flow: &FlowPlan, job: &Talks, talker: &Talker<D>, s
 /// A stream flow: its listener, the bytes it counts each second, and its sender.
 async fn stream<S: Sockets>(
     flow: &FlowPlan,
-    ends: Ends,
+    directed: Directed,
     cap: Option<Rate>,
     sockets: &S,
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, RecorderError<TrafficError>> {
     let listener = sockets
-        .listen(Endpoint::eud(ends.to))
+        .listen(Endpoint::eud(directed.receiver()))
         .await
         .map_err(TrafficError::Socket)?;
-    let target = SocketAddrV4::new(eud_address(ends.to), listener.port());
+    let target = SocketAddrV4::new(eud_address(directed.receiver()), listener.port());
     // Atomic only to be `Send`, as the flows' work is a task of their runtime (ADR-157 item 3): its
     // readers and its count share the task, and it orders nothing else (`Relaxed`).
     let received = AtomicU64::new(0);
     let accept = accept_each(flow, &listener, |stream| read_all(stream, &received)).err_into();
-    let count = count_each_second(flow, ends, &received, rows, start);
-    let send = until_failure([send_stream(flow, ends, cap, sockets, target, rows, start)]);
+    let count = count_each_second(flow, directed, &received, rows, start);
+    let send = until_failure([send_stream(
+        flow, directed, cap, sockets, target, rows, start,
+    )]);
     tokio::try_join!(accept, count, send).map(|(never, _, _)| never)
 }
 
@@ -1264,12 +1247,14 @@ async fn read_all<R: AsyncRead + Unpin>(mut stream: R, received: &AtomicU64) {
 /// only seconds in which bytes still arrived.
 async fn count_each_second(
     flow: &FlowPlan,
-    ends: Ends,
+    directed: Directed,
     received: &AtomicU64,
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, RecorderError<TrafficError>> {
-    let Some(first) = at(start, flow.start.saturating_add(COUNT_PERIOD)) else {
+    let Deadline::At(first) = Deadline::after(start, flow.start.saturating_add(COUNT_PERIOD))
+    else {
+        // A first count that never comes: none ever does.
         return future::pending().await;
     };
     let mut ticks = ticks(first, COUNT_PERIOD);
@@ -1283,8 +1268,8 @@ async fn count_each_second(
         let row = Row::Stream {
             t,
             event: StreamEvent::Received { bytes },
-            sender: ends.from,
-            receiver: ends.to,
+            sender: directed.sender(),
+            receiver: directed.receiver(),
         };
         rows.send((flow.index, row)).await?;
     }
@@ -1294,36 +1279,36 @@ async fn count_each_second(
 /// failure.
 async fn send_stream<S: Sockets>(
     flow: &FlowPlan,
-    ends: Ends,
+    directed: Directed,
     cap: Option<Rate>,
     sockets: &S,
     target: SocketAddrV4,
     rows: &Rows,
     start: Instant,
 ) -> Result<(), RecorderError<TrafficError>> {
-    let end = at(start, flow.end);
-    let from = Endpoint::eud(ends.from);
+    let end = Deadline::after(start, flow.end);
+    let from = Endpoint::eud(directed.sender());
     let row = |event| Row::Stream {
         t: since(start),
         event,
-        sender: ends.from,
-        receiver: ends.to,
+        sender: directed.sender(),
+        receiver: directed.receiver(),
     };
     loop {
         let tried = Instant::now();
-        if end.is_some_and(|end| tried >= end) {
+        if end.has_come(tried) {
             return Ok(());
         }
         let connected = tokio::select! {
             connected = timeout(CONNECT_TIMEOUT, sockets.connect(from, target)) => connected,
-            () = sleep_until_or_never(end) => return Ok(()),
+            () = end.reached() => return Ok(()),
         };
         let retry_from = match connected {
             Ok(Ok(mut stream)) => {
                 rows.send((flow.index, row(StreamEvent::Connected))).await?;
                 let failure = tokio::select! {
                     error = write_until_failure(&mut stream, cap) => error,
-                    () = sleep_until_or_never(end) => {
+                    () = end.reached() => {
                         // The window closed: the connection ends cleanly, and so does the flow.
                         drop(stream.shutdown().await);
                         let closed = row(StreamEvent::Closed(CloseReason::FlowEnded));
@@ -1344,7 +1329,7 @@ async fn send_stream<S: Sockets>(
                 tried
             }
         };
-        sleep_until_or_never(at(retry_from, RETRY)).await;
+        Deadline::after(retry_from, RETRY).reached().await;
     }
 }
 
@@ -1364,8 +1349,8 @@ async fn write_until_failure<W: AsyncWrite + Unpin>(
         }
         Some(cap) => {
             let chunk = vec![0; usize::from(FULL_SEGMENT)];
-            let schedule = Schedule::at_rate(cap, FULL_SEGMENT);
-            for (_, due) in schedule.due_from(Some(Instant::now()), None) {
+            let schedule = Schedule::at_rate(cap, FULL_SEGMENT_BYTES);
+            for (_, due) in schedule.due_from(Deadline::At(Instant::now()), Deadline::Never) {
                 sleep_until(due).await;
                 if let Err(error) = stream.write_all(&chunk).await {
                     return error;

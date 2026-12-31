@@ -15,25 +15,25 @@
 //! fails on its side: the client's row says how the session ended.
 
 use std::convert::Infallible;
-use std::future::Future;
 use std::io;
 use std::net::SocketAddrV4;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::TryFutureExt as _;
-use skein_common::identity::NodeId;
+use skein_sim_model::scenario::{Directed, ResponseSize};
+use skein_sim_model::units::PositiveSeconds;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::time::{Instant, sleep_until, timeout, timeout_at};
+use tokio::time::{Instant, sleep_until, timeout};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tracing::{debug, info};
 
 use super::packet::{HEADER, Header};
 use super::rows::{Answered, Progress, Row, Rows, Session, SessionEnd, SessionFailure};
-use super::schedule::Schedule;
+use super::schedule::{Deadline, Schedule};
 use super::tls::SessionTls;
 use super::{
-    Connection, Endpoint, FlowPlan, Listener, Sockets, TrafficError, accept_each, at, until_failure,
+    Connection, Endpoint, FlowPlan, Listener, Sockets, TrafficError, accept_each, until_failure,
 };
 use crate::testbed::clock::since;
 use crate::testbed::plan::eud_address;
@@ -46,14 +46,12 @@ const RECORD: usize = 16_384;
 /// A `tcp_tls` flow between two EUDs: a session every `every`, each answered with `size` bytes.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SessionsJob {
-    /// The client's node.
-    pub(super) from: NodeId,
-    /// The server's node.
-    pub(super) to: NodeId,
+    /// The client's node, the sender, and the server's, the receiver.
+    pub(super) directed: Directed,
     /// How often a session starts, and how long it may take.
-    pub(super) every: Duration,
+    pub(super) every: PositiveSeconds,
     /// Each response's bytes.
-    pub(super) size: u32,
+    pub(super) size: ResponseSize,
 }
 
 /// A session flow: its certificates, its server, and its client, which runs a session each
@@ -65,7 +63,8 @@ pub(super) async fn sessions<S: Sockets>(
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, RecorderError<TrafficError>> {
-    let tls = SessionTls::for_server(eud_address(job.to)).map_err(TrafficError::Tls)?;
+    let tls =
+        SessionTls::for_server(eud_address(job.directed.receiver())).map_err(TrafficError::Tls)?;
     run(flow, job, &tls, sockets, rows, start).await
 }
 
@@ -79,10 +78,10 @@ pub(super) async fn run<S: Sockets>(
     start: Instant,
 ) -> Result<Infallible, RecorderError<TrafficError>> {
     let listener = sockets
-        .listen(Endpoint::eud(job.to))
+        .listen(Endpoint::eud(job.directed.receiver()))
         .await
         .map_err(TrafficError::Socket)?;
-    let target = SocketAddrV4::new(eud_address(job.to), listener.port());
+    let target = SocketAddrV4::new(eud_address(job.directed.receiver()), listener.port());
     let acceptor = TlsAcceptor::from(Arc::clone(&tls.server));
     let serve = accept_each(flow, &listener, |stream| {
         answer(flow, job, &acceptor, stream)
@@ -105,12 +104,12 @@ async fn answer<C: Connection>(
     acceptor: &TlsAcceptor,
     stream: C,
 ) {
-    let answered = timeout(job.every, async {
+    let answered = timeout(job.every.get(), async {
         let mut tls = acceptor.accept(stream).await?;
         let mut request = [0; HEADER];
         tls.read_exact(&mut request).await?;
         let pieces = [0; RECORD];
-        let mut left = usize::try_from(job.size).unwrap_or(usize::MAX);
+        let mut left = usize::try_from(job.size.get()).unwrap_or(usize::MAX);
         while left > 0 {
             let piece = pieces.get(..left.min(RECORD)).unwrap_or_default();
             tls.write_all(piece).await?;
@@ -144,7 +143,10 @@ async fn open_sessions<S: Sockets>(
     rows: &Rows,
     start: Instant,
 ) -> Result<(), RecorderError<TrafficError>> {
-    let dues = Schedule::every(job.every).due_from(at(start, flow.start), at(start, flow.end));
+    let dues = Schedule::from(job.every).due_from(
+        Deadline::after(start, flow.start),
+        Deadline::after(start, flow.end),
+    );
     let (mut completed, mut failed) = (0_u64, 0_u64);
     for (number, due) in dues {
         sleep_until(due).await;
@@ -158,22 +160,14 @@ async fn open_sessions<S: Sockets>(
         }
         let row = Row::Session {
             t: since(start),
-            sender: job.from,
-            receiver: job.to,
+            sender: job.directed.sender(),
+            receiver: job.directed.receiver(),
             session,
         };
         rows.send((flow.index, row)).await?;
     }
     info!(flow = %flow.name, completed, failed, "the flow's window closed");
     Ok(())
-}
-
-/// `future`'s output if it is ready by `deadline`; `None` if not. Without a deadline, it waits.
-async fn within<F: Future>(deadline: Option<Instant>, future: F) -> Option<F::Output> {
-    match deadline {
-        Some(deadline) => timeout_at(deadline, future).await.ok(),
-        None => Some(future.await),
-    }
 }
 
 /// Session `number`, from now until the next is due.
@@ -186,7 +180,7 @@ async fn session<S: Sockets>(
     start: Instant,
 ) -> Session {
     let opened = Instant::now();
-    let deadline = opened.checked_add(job.every);
+    let deadline = Deadline::after(opened, job.every.get());
     let elapsed = || Instant::now().saturating_duration_since(opened);
     let mut session = Partial {
         number,
@@ -196,11 +190,9 @@ async fn session<S: Sockets>(
         bytes: 0,
         mss: None,
     };
-    let stream = match within(
-        deadline,
-        sockets.connect(Endpoint::eud(job.from), client.target),
-    )
-    .await
+    let stream = match deadline
+        .within(sockets.connect(Endpoint::eud(job.directed.sender()), client.target))
+        .await
     {
         Some(Ok(stream)) => stream,
         Some(Err(error)) => {
@@ -212,7 +204,10 @@ async fn session<S: Sockets>(
     session.progress = Progress::Connected { connect };
     session.mss = stream.max_segment();
     let server = client.tls.server_name.clone();
-    let mut tls = match within(deadline, client.connector.connect(server, stream)).await {
+    let mut tls = match deadline
+        .within(client.connector.connect(server, stream))
+        .await
+    {
         Some(Ok(tls)) => tls,
         Some(Err(error)) => {
             return session.failed(outcome(&error, SessionFailure::HandshakeTimeout));
@@ -245,7 +240,7 @@ async fn session<S: Sockets>(
             }
         }
     };
-    let transferred = within(deadline, transfer).await;
+    let transferred = deadline.within(transfer).await;
     session.bytes = bytes;
     let answered = arrivals.map(|(first_byte, last_byte)| Answered {
         connect,
@@ -258,7 +253,7 @@ async fn session<S: Sockets>(
     }
     // A response of the flow's size, at least a byte, arrived: so did its first and last bytes.
     let ending = match (transferred, answered) {
-        (Some(Ok(())), Some(answered)) if bytes == u64::from(job.size) => Ok(answered),
+        (Some(Ok(())), Some(answered)) if bytes == u64::from(job.size.get()) => Ok(answered),
         (Some(Ok(())), _) => Err(SessionFailure::WrongLength),
         (Some(Err(error)), _) => Err(outcome(&error, SessionFailure::TransferTimeout)),
         (None, _) => Err(SessionFailure::TransferTimeout),
@@ -266,7 +261,7 @@ async fn session<S: Sockets>(
     if ending.is_ok() {
         // The client's own close_notify, as a well-behaved client sends it; the session is done
         // whether or not it gets through.
-        drop(within(deadline, tls.shutdown()).await);
+        drop(deadline.within(tls.shutdown()).await);
     }
     session.mss = tls.get_ref().0.max_segment().or(session.mss);
     match ending {

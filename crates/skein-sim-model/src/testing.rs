@@ -14,7 +14,7 @@ use std::time::Duration;
 use skein_common::radio::Band;
 
 use crate::records::PlayedEvent;
-use crate::scenario::{Acted, EventKind, FlowName, NodeCount, Played, Threshold};
+use crate::scenario::{Acted, EventKind, FlowName, NodeCount, Played, Talkgroup, Threshold};
 use crate::units::Percent;
 
 /// A run of `n` nodes.
@@ -27,6 +27,19 @@ pub const fn node_count(n: u8) -> NodeCount {
     match NodeCount::new(n) {
         Some(count) => count,
         None => panic!("NodeCount must be in NodeCount::RANGE"),
+    }
+}
+
+/// Talkgroup `n`.
+///
+/// # Panics
+/// If `n` is no talkgroup (`Talkgroup::RANGE`), at the caller's line.
+#[track_caller]
+#[must_use]
+pub const fn talkgroup(n: u8) -> Talkgroup {
+    match Talkgroup::new(n) {
+        Some(talkgroup) => talkgroup,
+        None => panic!("Talkgroup must be in Talkgroup::RANGE"),
     }
 }
 

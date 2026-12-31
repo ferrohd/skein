@@ -10,10 +10,11 @@ use rstest::rstest;
 use skein_common::radio::groups::{CHAT_GROUP, SA_GROUP};
 use skein_common::testing::{node_id, secs};
 use skein_sim_model::ids::Seed;
+use skein_sim_model::testing;
 use skein_sim_model::units::PositiveSeconds;
 
 use super::super::fake_net::{FakeGroup, Made};
-use super::super::multicast::{Report, talkgroup};
+use super::super::multicast::{PttDatagram, Report, talkgroup};
 use super::*;
 
 /// The seed of the fakes' runs.
@@ -191,7 +192,7 @@ async fn joined_at_node_4(net: &FakeNet, group: SocketAddrV4) -> FakeGroup {
 #[tokio::test(start_paused = true)]
 async fn ptt_talkers_take_turns_in_their_order_from_their_nodes_with_rtp_and_reports() {
     let net = FakeNet::new(NET_RATE);
-    let (media, control) = talkgroup(3);
+    let (media, control) = talkgroup(testing::talkgroup(3));
     // A receiver of the test's own at node 4's address gets what node 4 gets.
     let heard_media = joined_at_node_4(&net, media).await;
     let heard_control = joined_at_node_4(&net, control).await;
@@ -271,27 +272,26 @@ fn assert_rtp(got: &[(Vec<u8>, Ipv4Addr)], sent: &[DatagramRow]) {
         let start = rtp_start(Seed::from(SEED), FlowIndex::from(0), talker);
         let offset = &mut sequence[usize::from(talker.get())];
         let ms = u32::try_from(t.as_millis()).expect("short");
-        let mut expected = vec![0; 72];
-        Rtp {
-            talkspurt: if ms % 10_000 == 0 {
-                Talkspurt::Starts
-            } else {
-                Talkspurt::Goes
+        let expected = PttDatagram::new(
+            Rtp {
+                talkspurt: if ms % 10_000 == 0 {
+                    Talkspurt::Starts
+                } else {
+                    Talkspurt::Goes
+                },
+                sequence: start.sequence.wrapping_add(*offset),
+                timestamp: start.timestamp.wrapping_add(ms.wrapping_mul(48)),
+                ssrc: start.ssrc,
             },
-            sequence: start.sequence.wrapping_add(*offset),
-            timestamp: start.timestamp.wrapping_add(ms.wrapping_mul(48)),
-            ssrc: start.ssrc,
-        }
-        .write(&mut expected);
-        Header {
-            flow: FlowIndex::from(0),
-            seq,
-            sent: t,
-        }
-        .write(&mut expected[12..]);
+            Header {
+                flow: FlowIndex::from(0),
+                seq,
+                sent: t,
+            },
+        );
         assert_eq!(
-            (datagram, *source),
-            (&expected, talker.management_ip()),
+            (&datagram[..], *source),
+            (expected.as_bytes(), talker.management_ip()),
             "frame {seq} of node {talker} at {t:?}"
         );
         *offset = offset.wrapping_add(1);
