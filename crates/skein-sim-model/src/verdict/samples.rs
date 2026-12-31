@@ -101,7 +101,7 @@ impl MetricRef<'_> {
 ///
 /// # Errors
 /// [`VerdictError`] if `measured` lacks the records of the metric's flow, or holds other ones.
-pub(super) fn numbers(
+pub(crate) fn numbers(
     metric: &TrendMetric,
     of: FlowWindow,
     run: &Run,
@@ -210,7 +210,7 @@ pub(super) fn numbers(
 ///
 /// # Errors
 /// [`VerdictError`] if `measured` lacks the records of the metric's flow, or holds other ones.
-pub(super) fn marks(
+pub(crate) fn marks(
     metric: &RateMetric,
     of: FlowWindow,
     run: &Run,

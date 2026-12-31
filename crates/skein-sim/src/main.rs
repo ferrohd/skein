@@ -31,7 +31,7 @@ use skein_sim::testbed::session::{self, Paths, RunError};
 use skein_sim::testbed::{CleanFailed, MediumLeftover, ReadError, RemovalFailed, measured};
 use skein_sim_model::check::{self, CheckError, Listing};
 use skein_sim_model::comparison::{
-    Compare, CompareJudgement, Comparisons, ComparisonsLoadError, RunValues,
+    CompareJudgement, Comparisons, ComparisonsLoadError, Incomparable, RunValues,
 };
 use skein_sim_model::scenario::{
     Assert, ImageConfig, ImageConfigError, LoadError, NodeCount, NodeCountError, RebuildError,
@@ -469,45 +469,26 @@ fn compare(
     })
 }
 
-/// The run in `dir`, put in the variant of its scenario: one that ended, whose nodes and flows are
-/// its variant's, with each comparison's value of it and how its own asserts fared.
+/// The run in `dir`, put in the variant of its scenario: one that ended, with its variant's nodes,
+/// flows and duration, with each comparison's value of it and how its own asserts fared.
 fn compared(comparisons: &Comparisons, dir: PathBuf) -> Result<ComparedRun, Failure> {
     let dir = RunDir::open(dir)?;
     let recorded = dir.recorded()?;
     let run = Scenario::load(&dir.scenario())?.recorded_run(recorded.nodes)?;
     let ending = recorded.judgeable()?;
-    let in_dir = || format!("the run in {}", dir.path().display());
-    let (variant, of) = comparisons.variant_of(run.name()).ok_or_else(|| {
-        anyhow!(
-            "{}: its scenario {} is no variant's in {}",
-            in_dir(),
-            run.name(),
-            comparisons.name()
-        )
-    })?;
-    let expected = of.scenario().recorded_run(recorded.nodes)?;
-    verdict::fits(&run, &expected).map_err(|misfit: Misfit| {
-        anyhow::Error::new(misfit).context(format!(
-            "{} cannot be compared as a run of variant {variant}",
-            in_dir()
-        ))
-    })?;
-    let metrics = comparisons
-        .compares()
-        .iter()
-        .map(Compare::metric)
+    let comparable = comparisons
+        .fit(&run, recorded.nodes)
+        .map_err(|why| incomparable(&dir, why))?;
+    let metrics = comparable
+        .metrics()
         .chain(run.asserts().iter().map(Assert::metric));
     let measured = measured::read_for(&dir, &run, metrics, ending.end(run.duration()))?;
-    let values = comparisons
-        .compares()
-        .iter()
-        .map(|compare| verdict::value(compare, &run, &measured))
-        .collect::<Result<Vec<_>, _>>()?;
+    let values = comparable.values(&measured)?;
     let judgements = verdict::judge(Fitting::own(&run), &measured)?;
     let held = judgements.iter().filter(|j| j.passed()).count();
     Ok(ComparedRun {
         dir: dir.path().to_owned(),
-        variant: variant.clone(),
+        variant: comparable.variant().clone(),
         seed: run.seed(),
         nodes: run.nodes().len(),
         ending,
@@ -515,6 +496,20 @@ fn compared(comparisons: &Comparisons, dir: PathBuf) -> Result<ComparedRun, Fail
         values,
         asserts: (held, judgements.len()),
     })
+}
+
+/// Why the run in `dir` cannot be compared, as `compare` says it: the run first, then why.
+fn incomparable(dir: &RunDir, why: Incomparable) -> Failure {
+    let in_dir = format!("the run in {}", dir.path().display());
+    match why {
+        Incomparable::NoVariant { .. } => anyhow::Error::new(why).context(in_dir).into(),
+        Incomparable::Size(source) => source.into(),
+        Incomparable::Unlike { variant, source } => anyhow::Error::new(source)
+            .context(format!(
+                "{in_dir} cannot be compared as a run of variant {variant}"
+            ))
+            .into(),
+    }
 }
 
 /// Judges the asserts of `fitting` by what its run, whose directory is `dir`, measured until its
