@@ -120,6 +120,7 @@ fn an_antenna_change_on_one_band_touches_only_that_bands_tx_power(
 #[rstest]
 #[case::ground_runs_both_bands(
     GROUND,
+    applied(GROUND),
     &[
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
@@ -135,22 +136,23 @@ fn an_antenna_change_on_one_band_touches_only_that_bands_tx_power(
 )]
 #[case::uas_runs_mesh24_alone(
     UAS,
+    applied_and_read(UAS, Readings::UNKNOWN, UNIT_INACTIVE),
     &[
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
         "set-tx-power 15 dBm: before-start",
         "start: plan-changed (passphrase)",
     ],
-    // mesh5's unit unread: it may run, so the band is stopped (ADR-196).
-    &["stop: verdict-down (mounting-forbids-band)"]
+    &["nothing to do: down (mounting-forbids-band)"]
 )]
 fn a_changed_passphrase_changes_each_running_bands_plan(
     #[case] node_toml: &str,
+    #[case] observed: Observed,
     #[case] mesh24: &[&str],
     #[case] mesh5: &[&str],
 ) {
     let desired = Desired::from(&testing::assessment(node_toml, OTHER_PASSPHRASE));
-    let plan = plan_of(&desired, &applied(node_toml));
+    let plan = plan_of(&desired, &observed);
     assert_eq!(both_lines(&plan), (to_strings(mesh24), to_strings(mesh5)));
     // The reason names the passphrase: a part without data, which holds no secret.
     for action in plan.mesh24().actions() {
@@ -576,77 +578,7 @@ fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under
                         observed.read(PerBand::new(Readings::UNKNOWN, readings));
                         let desired = testing::desired(node_toml);
                         let plan = plan_of(&desired, &observed);
-                        let case = format!("{before:?}, {readings:?}, {node_toml:?}:\n{plan}");
-                        let gives_level = match desired.mesh5() {
-                            BandVerdict::Run(run) => {
-                                desired_tx_power(run.tx_ceiling(), readings).is_some()
-                            }
-                            BandVerdict::Down(_) => false,
-                        };
-                        let actions = plan.mesh5().actions();
-                        let unit_stopped = readings.unit_is_stopped();
-                        let has = |kind| actions.iter().any(|action| action.kind() == kind);
-                        match desired.mesh5() {
-                            BandVerdict::Down(_) => {
-                                assert!(
-                                    unit_stopped || has(BandActionKind::Stop),
-                                    "a down band's unit possibly running: {case}"
-                                );
-                                if matches!(before, Before::Nothing)
-                                    && !readings.has_interface()
-                                    && unit_stopped
-                                {
-                                    assert!(
-                                        matches!(plan.mesh5(), BandSteps::Settled(_)),
-                                        "a down band, its unit stopped, settles: {case}"
-                                    );
-                                }
-                            }
-                            BandVerdict::Run(_) => assert!(
-                                !unit_stopped || has(BandActionKind::Start),
-                                "a band that should run, its unit stopped, not started: {case}"
-                            ),
-                        }
-                        for (i, action) in actions.iter().enumerate() {
-                            let previous = i.checked_sub(1).and_then(|i| actions.get(i));
-                            let next = actions.get(i.saturating_add(1));
-                            match action {
-                                BandAction::Start { .. } if gives_level => assert!(
-                                    matches!(
-                                        previous,
-                                        Some(BandAction::SetTxPower {
-                                            reason: TxPowerReason::BeforeStart,
-                                            ..
-                                        })
-                                    ),
-                                    "a start right after its TX power: {case}"
-                                ),
-                                BandAction::SetTxPower {
-                                    reason: TxPowerReason::BeforeStart,
-                                    ..
-                                } => assert!(
-                                    matches!(next, Some(BandAction::Start { .. })),
-                                    "a TX power before a start: {case}"
-                                ),
-                                BandAction::CreateInterface { .. } => {
-                                    assert!(
-                                        matches!(next, Some(BandAction::SetTxPower { .. })),
-                                        "a TX power right after the interface: {case}"
-                                    );
-                                    assert!(
-                                        readings.unit_is_stopped()
-                                            || actions[..i]
-                                                .iter()
-                                                .any(|a| matches!(a, BandAction::Stop { .. })),
-                                        "no interface under a unit that may run: {case}"
-                                    );
-                                }
-                                BandAction::Start { .. }
-                                | BandAction::SetTxPower { .. }
-                                | BandAction::Stop { .. }
-                                | BandAction::SetRegdomain { .. } => {}
-                            }
-                        }
+                        assert_invariants(before, readings, &desired, &plan, node_toml);
                         cases = cases.saturating_add(1);
                     }
                 }
@@ -655,6 +587,83 @@ fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under
     }
     // Every combination: 4 records × 4 links × 4 unit states × 2 card maxima × 2 verdicts.
     assert_eq!(cases, 256);
+}
+
+/// The invariants of the generated test above, on `mesh5`'s steps in `plan`.
+#[track_caller]
+fn assert_invariants(
+    before: Before,
+    readings: Readings,
+    desired: &Desired,
+    plan: &Plan,
+    node_toml: &str,
+) {
+    let case = format!("{before:?}, {readings:?}, {node_toml:?}:\n{plan}");
+    let gives_level = match desired.mesh5() {
+        BandVerdict::Run(run) => desired_tx_power(run.tx_ceiling(), readings).is_some(),
+        BandVerdict::Down(_) => false,
+    };
+    let actions = plan.mesh5().actions();
+    let unit_stopped = readings.unit_is_stopped();
+    let has = |kind| actions.iter().any(|action| action.kind() == kind);
+    match desired.mesh5() {
+        BandVerdict::Down(_) => {
+            assert!(
+                unit_stopped || has(BandActionKind::Stop),
+                "a down band's unit possibly running: {case}"
+            );
+            if matches!(before, Before::Nothing) && !readings.has_interface() && unit_stopped {
+                assert!(
+                    matches!(plan.mesh5(), BandSteps::Settled(_)),
+                    "a down band, its unit stopped, settles: {case}"
+                );
+            }
+        }
+        BandVerdict::Run(_) => assert!(
+            !unit_stopped || has(BandActionKind::Start),
+            "a band that should run, its unit stopped, not started: {case}"
+        ),
+    }
+    for (i, action) in actions.iter().enumerate() {
+        let previous = i.checked_sub(1).and_then(|i| actions.get(i));
+        let next = actions.get(i.saturating_add(1));
+        match action {
+            BandAction::Start { .. } if gives_level => assert!(
+                matches!(
+                    previous,
+                    Some(BandAction::SetTxPower {
+                        reason: TxPowerReason::BeforeStart,
+                        ..
+                    })
+                ),
+                "a start right after its TX power: {case}"
+            ),
+            BandAction::SetTxPower {
+                reason: TxPowerReason::BeforeStart,
+                ..
+            } => assert!(
+                matches!(next, Some(BandAction::Start { .. })),
+                "a TX power before a start: {case}"
+            ),
+            BandAction::CreateInterface { .. } => {
+                assert!(
+                    matches!(next, Some(BandAction::SetTxPower { .. })),
+                    "a TX power right after the interface: {case}"
+                );
+                assert!(
+                    unit_stopped
+                        || actions[..i]
+                            .iter()
+                            .any(|a| a.kind() == BandActionKind::Stop),
+                    "no interface under a unit that may run: {case}"
+                );
+            }
+            BandAction::Start { .. }
+            | BandAction::SetTxPower { .. }
+            | BandAction::Stop { .. }
+            | BandAction::SetRegdomain { .. } => {}
+        }
+    }
 }
 
 /// What radiod applied once each band's interface was created and its TX power failed, at its

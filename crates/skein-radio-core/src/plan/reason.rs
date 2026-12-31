@@ -198,7 +198,7 @@ pub enum StartReason {
     InterfaceGone,
     /// radiod started it, its interface is there (or unread), and its unit is read `inactive` or
     /// `failed`: its `wpa_supplicant` ended, crashed or was stopped from outside, so the band does
-    /// not run (ADR-196).
+    /// not run (ADR-196 item 5).
     #[strum_discriminants(strum(to_string = "unit-stopped"))]
     UnitStopped,
     /// It was stopped before, in the same plan, as the desired plan differs in these parts.

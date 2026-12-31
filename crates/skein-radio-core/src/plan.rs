@@ -100,7 +100,9 @@ pub enum BandAction<P> {
         reason: CreateInterfaceReason,
     },
     /// Start the band with this plan on its interface: its `wpa_supplicant` unit, which joins the
-    /// mesh (05 §5.2 step 5, ADR-196). `mesh5`'s CAC and the proof it gives come with S3.06.
+    /// mesh (05 §5.2 step 5, ADR-196). `mesh5`'s CAC and the proof it gives come with S3.06. The
+    /// shell's contract (S3.01m): a `unit-stopped` start of a unit that hit its
+    /// `StartLimitBurst` needs the shell's `ResetFailedUnit` first, or systemd refuses it.
     #[strum_discriminants(strum(to_string = "start"))]
     #[non_exhaustive]
     Start {
@@ -355,9 +357,10 @@ fn band_steps<R: BandRules>(
 
 /// A band its verdict keeps down: stopped if radiod started it or created its interface
 /// (`InterfaceCreated`), if it has an interface radiod did not record, or if its unit may run its
-/// supplicant, read running or unread (05 §5.4: "not started or torn down"; ADR-196): a unit
-/// outlives radiod's restarts, so a band whose verdict turned down while radiod was down may
-/// still run. A failed unit runs nothing, and a stop would leave it failed.
+/// supplicant, read running or unread (05 §5.4: "not started or torn down"; ADR-196 item 5): a
+/// unit outlives radiod's restarts, so a band whose verdict turned down while radiod was down may
+/// still run. An unread unit is stopped at every trigger until it is read. A failed unit runs
+/// nothing, and a stop would leave it failed, so the plan would never settle.
 fn down_steps<P>(reason: &DownReason, observed: &ObservedBand<P>) -> BandSteps<P> {
     let stop = || {
         BandSteps::Act(NonEmpty::new(BandAction::Stop {
