@@ -9,13 +9,13 @@
 use std::num::NonZeroU64;
 
 use serde::{Deserialize, Deserializer};
+use skein_common::non_empty::NonEmpty;
+use skein_common::radio::{Channel24, PerBand, Regdomain};
+use skein_common::units::{Dbm, TimeUnits};
 
 use super::Regdb;
 use super::band::{AllowedPairs, ChannelSelection, ProfileError};
 use super::link::RssiThreshold;
-use crate::non_empty::NonEmpty;
-use crate::radio::{Channel24, PerBand, Regdomain};
-use crate::units::{Dbm, TimeUnits};
 
 /// A list with at least one element (Nix `nonEmptyListOf`, ADR-095).
 fn non_empty<'de, D, T>(deserializer: D) -> Result<NonEmpty<T>, D::Error>

@@ -1,17 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Constructors of the profile data's values for other modules' and crates' tests (feature
-//! `test-util`): the validator's tests and the L5 reference tables of the TX power formula (05 §6)
-//! need power limits no shipped profile has.
+//! Constructors of the profile data's values for other crates' tests (feature `test-util`): the
+//! validator's tests and the L5 reference tables of the TX power formula (05 §6) need power limits
+//! no shipped profile has.
 //!
 //! Production code still makes up no limits: [`PowerLimits`]' own constructor stays private to the
 //! profile data, and `checks.test-util-dev-only` keeps this feature to dev-dependencies, so no
 //! binary contains this module (owner decision of 2026-12-31, Rust review, #702; ADR-200).
 
+use skein_common::units::Dbm;
+
 use super::PowerLimits;
 use super::profile::{MaxConducted, MaxEirp};
-use crate::units::Dbm;
 
 /// The two limits of a band for a test, each by its name, so that they cannot be swapped, as
 /// [`PowerLimits`]' own constructor takes them by their types.

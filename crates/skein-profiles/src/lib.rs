@@ -8,9 +8,15 @@
 //! exists. The runtime trusts that data and only parses it strictly ([`ShippedProfiles::from_json`])
 //! into typed values. Runtime checks cover what Nix cannot see: node settings, the loaded regdb and
 //! driver read-back (S1.04b, S3.05).
+//!
+//! It depends on skein-common's shared types alone (ADR-190 item 3). Other crates' tests take its
+//! fixtures from `fixtures` and power limits no shipped profile has from `testing` (feature
+//! `test-util`, ADR-200).
 
-pub use crate::name::UnknownName;
+pub use skein_common::name::UnknownName;
 
+#[cfg(any(test, feature = "test-util"))]
+pub mod fixtures;
 mod profile;
 
 pub use profile::{

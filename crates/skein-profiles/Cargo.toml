@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "skein-profiles"
+description = "Skein's regulatory profile data: profiles.json's types, the band and power limits only it makes, its loader (ADR-190)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Only the dependencies on its list in `nix/rust.nix` (ADR-190 item 3, `checks.crate-deps`).
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+skein-common.workspace = true
+strum.workspace = true
+thiserror.workspace = true
+
+[features]
+# Test helpers for other crates' tests: the profile fixtures in `fixtures` and the power limits in
+# `testing` (ADR-200).
+test-util = []
+
+[dev-dependencies]
+rstest.workspace = true
+# Its tests use skein-common's `test-util` items (`name::assert_text_forms`).
+skein-common = { workspace = true, features = ["test-util"] }

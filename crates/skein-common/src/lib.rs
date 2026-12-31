@@ -24,14 +24,11 @@
 //! with `testing` and test power limits with `regulatory::testing` (feature `test-util`).
 
 pub mod error;
-#[cfg(any(test, feature = "test-util"))]
-pub mod fixtures;
 pub mod identity;
 pub mod mtu;
 pub mod name;
 pub mod non_empty;
 pub mod radio;
-pub mod regulatory;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 pub mod units;

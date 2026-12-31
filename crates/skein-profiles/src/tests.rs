@@ -10,13 +10,13 @@ use std::time::Duration;
 
 use rstest::rstest;
 use serde_json::{Value, json};
+use skein_common::name::assert_text_forms;
+use skein_common::radio::{Band, FreqRange, Khz, Mounting, ProfileName};
+use skein_common::units::Dbm;
 use strum::VariantArray;
 
 use super::*;
 use crate::fixtures::PROFILES_JSON;
-use crate::name::assert_text_forms;
-use crate::radio::{Band, FreqRange, Khz, Mounting, ProfileName};
-use crate::units::Dbm;
 
 fn fixture() -> Value {
     serde_json::from_str(PROFILES_JSON).expect("fixture is JSON")

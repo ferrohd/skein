@@ -30,7 +30,7 @@ let
 in
 [
   {
-    path = "crates/skein-common/tests/fixtures/profiles.json";
+    path = "crates/skein-profiles/tests/fixtures/profiles.json";
     format = "json";
     generated = prettyJson "profiles.json" (
       builtins.fromJSON environment.etc."skein/profiles.json".text
@@ -47,7 +47,7 @@ in
     generated = prettyJson "radio-cases.json" radioCases;
   }
   {
-    path = "crates/skein-common/tests/fixtures/power-limits.json";
+    path = "crates/skein-profiles/tests/fixtures/power-limits.json";
     format = "json";
     generated = prettyJson "power-limits.json" powerLimits;
   }
