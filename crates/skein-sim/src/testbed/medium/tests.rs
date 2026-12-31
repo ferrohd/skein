@@ -197,7 +197,9 @@ async fn a_configuration_that_cannot_be_put_in_place_leaves_nothing_half_written
     // A directory that is not empty where the configuration goes: the rename fails, whoever
     // runs the test.
     std::fs::create_dir_all(path.join("taken")).expect("in the way");
-    let Err(PortError::File { action, .. }) = write_config(&path, "ifaces : {};\n").await else {
+    let Err(MediumError::File(FileError { action, .. })) =
+        write_config(&path, "ifaces : {};\n").await
+    else {
         panic!("renamed over a directory");
     };
     assert_eq!(action, FileAction::Write);

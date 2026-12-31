@@ -7,7 +7,7 @@ use std::future::Future;
 
 use super::{Call, CallLog};
 use crate::testbed::plan::Netns;
-use crate::testbed::ports::{LeftoverNamespaces, Namespaces, NetnsFd, NewNetns, PortError};
+use crate::testbed::ports::{LeftoverNamespaces, Namespaces, NetnsError, NetnsFd, NewNetns};
 
 /// Fake namespace files: its namespaces are held open as `/dev/null`.
 #[derive(Debug)]
@@ -23,12 +23,12 @@ impl FakeNamespaces {
 }
 
 impl Namespaces for FakeNamespaces {
-    fn make(&mut self, new: NewNetns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send {
+    fn make(&mut self, new: NewNetns) -> impl Future<Output = Result<NetnsFd, NetnsError>> + Send {
         let made = self.log.call(Call::AddNamespace(new.netns()));
         async move { made.await.map(|()| NetnsFd::fake(new.netns())) }
     }
 
-    fn delete(&mut self, netns: NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send {
+    fn delete(&mut self, netns: NetnsFd) -> impl Future<Output = Result<(), NetnsError>> + Send {
         self.log.call(Call::DeleteNamespace(netns.netns()))
     }
 }
@@ -51,14 +51,14 @@ impl FakeLeftoverNamespaces {
 }
 
 impl LeftoverNamespaces for FakeLeftoverNamespaces {
-    fn list(&mut self) -> impl Future<Output = Result<Vec<Netns>, PortError>> + Send {
+    fn list(&mut self) -> impl Future<Output = Result<Vec<Netns>, NetnsError>> + Send {
         self.log.answer(Call::ListNamespaces, self.existing.clone())
     }
 
     fn delete_leftover(
         &mut self,
         netns: Netns,
-    ) -> impl Future<Output = Result<(), PortError>> + Send {
+    ) -> impl Future<Output = Result<(), NetnsError>> + Send {
         self.log.call(Call::DeleteNamespace(netns))
     }
 }

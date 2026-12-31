@@ -30,7 +30,7 @@ pub(crate) use self::netlink::{NetnsState, NetnsStates};
 use self::rows::{MetricRow, Rows};
 use super::clock::{since, ticks};
 use super::csv::WriterGone;
-use super::ports::{Entrances, PortError};
+use super::ports::{Entrances, NetnsError};
 use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
 use crate::output::RunDir;
 use crate::testbed::netlink::NetlinkError;
@@ -74,7 +74,7 @@ pub(crate) trait NodeStates {
     type State: NodeState + Send;
 
     /// Opens `node`'s.
-    fn open(&self, node: NodeId) -> impl Future<Output = Result<Self::State, PortError>> + Send;
+    fn open(&self, node: NodeId) -> impl Future<Output = Result<Self::State, OpenError>> + Send;
 }
 
 /// Samples `nodes` with `states` from `start`, the run's t = 0, and every [`PERIOD`] after,
@@ -217,7 +217,7 @@ impl ThreadedRecorder for ThreadedMetrics {
 pub(crate) enum ScrapeError {
     /// The request failed.
     #[error("a dump")]
-    Port(#[from] PortError),
+    Dump(#[source] NetlinkError),
     /// batman-adv's reply is not what was asked.
     #[error("batman-adv's reply")]
     Batman(#[from] BatmanError),
@@ -237,7 +237,7 @@ impl Counted for ScrapeError {
 
     fn kind(&self) -> &'static str {
         match self {
-            Self::Port(e) => e.kind(),
+            Self::Dump(e) => e.kind(),
             Self::Batman(e) => e.kind(),
             Self::Nl80211(_) => "nl80211-interfaces",
             Self::StationDump(_) | Self::Stations(_) => "nl80211-stations",
@@ -255,8 +255,31 @@ pub enum MetricsError {
         node: NodeId,
         /// Why.
         #[source]
-        source: PortError,
+        source: OpenError,
     },
+}
+
+/// Why a node's state could not be opened: its namespace could not be entered, or a netlink socket
+/// could not be opened in it.
+#[derive(Debug, Error)]
+pub enum OpenError {
+    /// The node's namespace could not be entered, or the work there could not run.
+    #[error(transparent)]
+    Netns(#[from] NetnsError),
+    /// A netlink socket could not be opened.
+    #[error(transparent)]
+    Netlink(#[from] NetlinkError),
+}
+
+impl OpenError {
+    /// Stable, low-cardinality label for logs and metrics: its source's.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Netns(e) => e.kind(),
+            Self::Netlink(e) => e.kind(),
+        }
+    }
 }
 
 impl WorkError for MetricsError {

@@ -475,7 +475,7 @@ fn an_endpoint_reads_as_its_address_in_its_namespace(#[case] endpoint: Endpoint)
     "flow-socket"
 )]
 #[case::in_its_endpoints_namespace(
-    SocketError::Netns(PortError::NotHeld(Netns::Eud(node_id(7)))),
+    SocketError::Netns(NetnsError::NotHeld(Netns::Eud(node_id(7)))),
     "the testbed holds no network namespace skein-7-eud",
     "netns-not-held"
 )]

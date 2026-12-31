@@ -22,7 +22,8 @@ use tokio_util::task::AbortOnDropHandle;
 use tracing::{error, warn};
 
 use super::ports::{
-    Air, FileAction, LeftoverMedium, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError,
+    Air, FileAction, FileError, LeftoverMedium, Medium, MediumAlarm, MediumError, MediumLeftover,
+    MediumWatch,
 };
 use super::units::{MediumUnit, Unit};
 use super::wmediumd::WmediumdConfig;
@@ -56,16 +57,16 @@ impl<U: MediumUnit + Sync> Wmediumd<U> {
     }
 
     /// Starts the unit, then connects to its socket twice: to watch it, and to set links.
-    async fn run(&self) -> Result<(UnixStream, Wserver), PortError> {
+    async fn run(&self) -> Result<(UnixStream, Wserver), MediumError> {
         self.units.start().await?;
         let watched = UnixStream::connect(&self.socket)
             .await
-            .map_err(|e| PortError::file(FileAction::Connect, &self.socket, e))?;
+            .map_err(|e| FileError::new(FileAction::Connect, &self.socket, e))?;
         Ok((watched, Wserver::connect(&self.socket).await?))
     }
 
     /// Stops the unit, then removes its configuration.
-    async fn halt(&self) -> Result<(), PortError> {
+    async fn halt(&self) -> Result<(), MediumError> {
         self.units.stop().await?;
         remove_config(&self.config).await.map(|_| ())
     }
@@ -80,7 +81,7 @@ pub(crate) struct StartedWmediumd {
 }
 
 impl Air for StartedWmediumd {
-    async fn set(&mut self, updates: &[SnrUpdate]) -> Result<(), PortError> {
+    async fn set(&mut self, updates: &[SnrUpdate]) -> Result<(), MediumError> {
         Ok(self.wserver.send(updates).await?)
     }
 }
@@ -91,11 +92,11 @@ impl<U: MediumUnit + Send + Sync> Medium for Wmediumd<U> {
     async fn start(
         &mut self,
         config: &WmediumdConfig,
-    ) -> Result<(StartedWmediumd, MediumWatch), PortError> {
+    ) -> Result<(StartedWmediumd, MediumWatch), MediumError> {
         // Under the run lock only a run that was killed can have left it running, and the run
         // removed that one: a running wmediumd has its stations from elsewhere, and is left alone.
         if self.units.state().await?.is_running() {
-            return Err(PortError::AlreadyRunning(Unit::Wmediumd));
+            return Err(MediumError::AlreadyRunning(Unit::Wmediumd));
         }
         write_config(&self.config, &config.to_string()).await?;
         match self.run().await {
@@ -117,7 +118,7 @@ impl<U: MediumUnit + Send + Sync> Medium for Wmediumd<U> {
         }
     }
 
-    async fn stop(&mut self, started: StartedWmediumd) -> Result<(), PortError> {
+    async fn stop(&mut self, started: StartedWmediumd) -> Result<(), MediumError> {
         // The watch ends first: the stop is not the medium dying.
         let StartedWmediumd { watcher, wserver } = started;
         drop(watcher);
@@ -127,7 +128,7 @@ impl<U: MediumUnit + Send + Sync> Medium for Wmediumd<U> {
 }
 
 impl<U: MediumUnit + Send + Sync> LeftoverMedium for Wmediumd<U> {
-    async fn clean(&mut self) -> Result<MediumLeftover, PortError> {
+    async fn clean(&mut self) -> Result<MediumLeftover, MediumError> {
         let running = self.units.state().await?.is_running();
         if running {
             warn!(unit = %Unit::Wmediumd, "stopping the medium an earlier run left");
@@ -157,10 +158,10 @@ async fn watch_socket(mut stream: UnixStream, alarm: MediumAlarm) {
 
 /// Writes the configuration readable by root alone, in full or not at all: a new file, synced,
 /// removed if it cannot be put in place, renamed over the old one.
-async fn write_config(path: &Path, text: &str) -> Result<(), PortError> {
+async fn write_config(path: &Path, text: &str) -> Result<(), MediumError> {
     let (path, text) = (path.to_owned(), text.to_owned());
     blocking(move || {
-        let failed = |e: io::Error| PortError::file(FileAction::Write, &path, e);
+        let failed = |e: io::Error| FileError::new(FileAction::Write, &path, e);
         if let Some(dir) = path.parent() {
             DirBuilder::new()
                 .recursive(true)
@@ -180,11 +181,11 @@ async fn write_config(path: &Path, text: &str) -> Result<(), PortError> {
             && let Err(e) = remove_if_there(&new)
         {
             warn!(
-                error = as_dyn_error(&PortError::file(FileAction::Remove, &new, e)),
+                error = as_dyn_error(&FileError::new(FileAction::Remove, &new, e)),
                 "cannot remove a configuration half written"
             );
         }
-        written.map_err(|e| failed(e.into_source()))
+        written.map_err(|e| MediumError::from(failed(e.into_source())))
     })
     .await
 }
@@ -196,14 +197,14 @@ fn staged(path: &Path) -> PathBuf {
 
 /// Removes the configuration, and one a killed run left half written; returns whether there was a
 /// configuration.
-async fn remove_config(path: &Path) -> Result<bool, PortError> {
+async fn remove_config(path: &Path) -> Result<bool, MediumError> {
     let path = path.to_owned();
     blocking(move || {
         let remove = |file: &Path| {
-            remove_if_there(file).map_err(|e| PortError::file(FileAction::Remove, file, e))
+            remove_if_there(file).map_err(|e| FileError::new(FileAction::Remove, file, e))
         };
         remove(&staged(&path))?;
-        remove(&path)
+        remove(&path).map_err(MediumError::from)
     })
     .await
 }

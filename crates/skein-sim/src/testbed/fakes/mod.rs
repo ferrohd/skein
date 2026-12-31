@@ -27,7 +27,7 @@ use super::lifecycle::Ports;
 pub(super) use super::netlink::{logged, logged_from};
 use super::ports::PortSet;
 
-pub(super) use self::call_log::{Call, CallLog, Rule};
+pub(super) use self::call_log::{Call, CallLog, Refused, Rule};
 pub(super) use self::containers::{FakeContainers, FakeLeftoverContainers, FakePrepared};
 pub(super) use self::links::FakeLinks;
 pub(super) use self::medium::{FakeLeftoverMedium, FakeMedium, FakeStarted};

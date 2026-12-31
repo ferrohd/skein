@@ -81,7 +81,7 @@ use self::sessions::SessionsJob;
 use self::tls::TlsSetupError;
 use super::clock::{since, ticks};
 use super::plan::{Netns, eud_address};
-use super::ports::{Entrances, PortError};
+use super::ports::{Entrances, NetnsError};
 use super::recorder::{RecorderError, Threaded, ThreadedRecorder, WorkError};
 use super::wire::{IPV4_HEADER, UDP_HEADER};
 use crate::output::RunDir;
@@ -317,7 +317,7 @@ pub(crate) trait Listener {
 pub enum SocketError {
     /// Its endpoint's namespace could not be entered, or the work there could not run.
     #[error(transparent)]
-    Netns(#[from] PortError),
+    Netns(#[from] NetnsError),
     /// It could not be made, set or bound at its endpoint.
     #[error("a socket for a flow at {0}")]
     Make(Endpoint, #[source] io::Error),

@@ -25,7 +25,7 @@ fn paths(dir: &TempDir) -> ContainerPaths {
 }
 
 /// Writes the files of every container of `plan`, with the namespaces at `/run/netns`.
-fn write(plan: &Plan, paths: &ContainerPaths) -> Result<(), PortError> {
+fn write(plan: &Plan, paths: &ContainerPaths) -> Result<(), FileError> {
     plan.containers()
         .try_for_each(|c| ContainerFiles::of(c, Path::new("/run/netns")).write(paths))
 }
@@ -120,8 +120,7 @@ fn a_root_an_earlier_run_left_is_not_reused_nor_removed() {
     let paths = paths(&dir);
     let stale = paths.state.join("skein-7/var/lib");
     fs::create_dir_all(&stale).expect("stale root");
-    let Err(PortError::File { source, .. }) = write(&Plan::of_nodes([(node_id(7), None)]), &paths)
-    else {
+    let Err(FileError { source, .. }) = write(&Plan::of_nodes([(node_id(7), None)]), &paths) else {
         panic!("a stale root was reused");
     };
     assert_eq!(source.kind(), io::ErrorKind::AlreadyExists);
@@ -142,8 +141,7 @@ fn a_container_whose_files_cannot_all_be_written_leaves_none() {
     fs::create_dir_all(paths.state.parent().expect("a parent")).expect("parent");
     fs::write(&paths.state, "").expect("a file in its place");
     let before = tree(dir.path());
-    let Err(PortError::File { action, .. }) = write(&Plan::of_nodes([(node_id(7), None)]), &paths)
-    else {
+    let Err(FileError { action, .. }) = write(&Plan::of_nodes([(node_id(7), None)]), &paths) else {
         panic!("written without a roots' directory");
     };
     assert_eq!(action, FileAction::Create);
@@ -270,7 +268,7 @@ fn a_root_that_cannot_be_removed_keeps_its_configuration_so_the_container_stays_
     fs::write(&root, "").expect("a file in its place");
     fs::create_dir_all(paths.profiles.join("skein-5")).expect("profile directory");
 
-    let Err(PortError::File { action, .. }) = remove_files(&paths, node_id(5)) else {
+    let Err(FileError { action, .. }) = remove_files(&paths, node_id(5)) else {
         panic!("removed a root that is not a directory");
     };
     assert_eq!(action, FileAction::Remove);

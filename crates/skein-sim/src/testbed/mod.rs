@@ -56,11 +56,14 @@ pub use csv::{CsvError, Fixed, FixedError, ReadError, RowProblem};
 pub use events::{EventLogError, PlayError};
 pub use lifecycle::{CleanFailed, Leftovers, Removal, RemovalFailed, SetupFailed, TeardownFailed};
 pub use lock::LockError;
-pub use metrics::MetricsError;
+pub use metrics::{MetricsError, OpenError};
 pub use netlink::{NetlinkError, NetlinkSocket, NoChannelMax};
 pub use node_system::{NodeSystem, NodeSystemError};
 pub use plan::{EudVeth, IfName, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
-pub use ports::{FileAction, MediumLeftover, Misplaced, PortError};
+pub use ports::{
+    ContainerError, FileAction, FileError, LinkError, MediumError, MediumLeftover, Misplaced,
+    NetnsError, PortError, RadarError, RadioError,
+};
 pub use recorder::{RecorderError, ThreadFailure};
 pub use traffic::{Endpoint, SocketError, TrafficError};
 pub use units::Unit;

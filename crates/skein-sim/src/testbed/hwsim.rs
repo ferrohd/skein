@@ -54,7 +54,7 @@ use super::netlink::genl::{
 };
 use super::netlink::{Connection, NetlinkError, Opened};
 use super::plan::{Netns, Radio};
-use super::ports::{FileAction, InNetns, Placed, PortError, RadioPower, Radios};
+use super::ports::{FileAction, FileError, InNetns, Placed, RadioError, RadioPower, Radios};
 
 /// hwsim's generic netlink family and its version (`hwsim_genl_family`).
 const HWSIM_FAMILY: &str = "MAC80211_HWSIM";
@@ -163,7 +163,7 @@ impl Genl {
 
     /// A handle to the socket of `node`'s radios, opened if it is not; its clones share the
     /// socket.
-    fn socket(&self, node: NodeId) -> Result<GenetlinkHandle, PortError> {
+    fn socket(&self, node: NodeId) -> Result<GenetlinkHandle, RadioError> {
         let mut sockets = self.sockets();
         let socket = match sockets.entry(node) {
             Entry::Occupied(socket) => socket.into_mut(),
@@ -195,14 +195,14 @@ impl Socket {
     /// released: on the blocking thread if the release began, which then runs to its end and
     /// [`Genl::destroy_all`] waits for ([`Release`]), else on the runtime's thread, where the clear
     /// or the connection's task is dropped.
-    async fn close(self, cut: &Mutex<Vec<JoinHandle<()>>>) -> Result<(), PortError> {
+    async fn close(self, cut: &Mutex<Vec<JoinHandle<()>>>) -> Result<(), RadioError> {
         let Self { connection, last } = self;
         // The connection's descriptor closes with the connection, which owns it; the close returns
         // once the connection is gone (ADR-157), so that `last` is the socket's last descriptor.
         let ended = connection.close().await;
         let released = Release::spawn(last, cut).ended().await;
-        ended.map_err(PortError::Task)?;
-        released.map_err(PortError::Task)
+        ended.map_err(RadioError::Task)?;
+        released.map_err(RadioError::Task)
     }
 }
 
@@ -253,7 +253,7 @@ impl Drop for Release<'_> {
 impl Radios for Genl {
     type Created = NewRadio;
 
-    async fn create(&self, radio: Radio) -> Result<NewRadio, PortError> {
+    async fn create(&self, radio: Radio) -> Result<NewRadio, RadioError> {
         acknowledged(self.socket(radio.node())?, new_radio(radio)).await?;
         // The kernel names a radio whose name is taken `phy<N>` without an error, so the radio of
         // this name must be the one just made: it has this radio's address. It is still in
@@ -261,41 +261,41 @@ impl Radios for Genl {
         let dir = Path::new(WIPHYS_DIR).join(radio.to_string());
         let address = match read(&dir.join(WIPHY_PERMANENT_ADDRESS)).await {
             Ok(address) => address,
-            Err(PortError::File { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-                return Err(PortError::NameTaken(radio));
+            Err(FileError { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                return Err(RadioError::NameTaken(radio));
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.into()),
         };
         if address.parse::<MacAddress>().ok() != Some(radio.address()) {
-            return Err(PortError::NameTaken(radio));
+            return Err(RadioError::NameTaken(radio));
         }
         let path = dir.join(WIPHY_INDEX);
         let text = read(&path).await?;
         match text.parse() {
             Ok(wiphy) => Ok(NewRadio { radio, wiphy }),
-            Err(source) => Err(PortError::WiphyIndex { path, text, source }),
+            Err(source) => Err(RadioError::WiphyIndex { path, text, source }),
         }
     }
 
-    async fn card_max(&self, radio: &NewRadio, frequency: Khz) -> Result<TxLevel, PortError> {
+    async fn card_max(&self, radio: &NewRadio, frequency: Khz) -> Result<TxLevel, RadioError> {
         let nl80211 = Nl80211Handle::from(self.socket(radio.radio.node())?);
         let dump = wiphy_dump(&nl80211, radio.wiphy).await?;
         dump.card_max(frequency)
-            .map_err(|reason| PortError::NoCardMax {
+            .map_err(|reason| RadioError::NoCardMax {
                 radio: radio.radio,
                 frequency,
                 reason,
             })
     }
 
-    async fn move_to(&self, radio: Placed<'_, NewRadio>) -> Result<(), PortError> {
+    async fn move_to(&self, radio: Placed<'_, NewRadio>) -> Result<(), RadioError> {
         let (radio, into) = radio.into_parts();
         let handle = self.socket(radio.radio.node())?;
         move_wiphy(handle, radio.wiphy, into.as_fd()).await?;
         Ok(())
     }
 
-    async fn destroy_all(self) -> Result<(), PortError> {
+    async fn destroy_all(self) -> Result<(), RadioError> {
         let Self {
             runtime: _,
             sockets,
@@ -306,11 +306,11 @@ impl Radios for Genl {
         // (ADR-158), even after one fails; then every release a dropped close left is waited for.
         // The first failure, in node order, is reported.
         let closes = sockets.into_values().map(|socket| socket.close(&cut));
-        let mut failed: Result<(), PortError> = join_all(closes).await.into_iter().collect();
+        let mut failed: Result<(), RadioError> = join_all(closes).await.into_iter().collect();
         // Taken out first: no lock is held over a wait.
         let left = mem::take(&mut *lock(&cut));
         for release in left {
-            let released = release.await.map_err(PortError::Task);
+            let released = release.await.map_err(RadioError::Task);
             if failed.is_ok() {
                 failed = released;
             }
@@ -320,7 +320,7 @@ impl Radios for Genl {
 }
 
 impl RadioPower for Genl {
-    async fn destroy(&self, node: NodeId) -> Result<(), PortError> {
+    async fn destroy(&self, node: NodeId) -> Result<(), RadioError> {
         // Taken out before the wait, so the lock is not held for it.
         let socket = self.sockets().remove(&node);
         match socket {
@@ -331,11 +331,11 @@ impl RadioPower for Genl {
 }
 
 /// A kernel file's content, without the trailing newline.
-async fn read(path: &Path) -> Result<String, PortError> {
+async fn read(path: &Path) -> Result<String, FileError> {
     tokio::fs::read_to_string(path)
         .await
         .map(|text| text.trim_end().to_owned())
-        .map_err(|e| PortError::file(FileAction::Read, path, e))
+        .map_err(|e| FileError::new(FileAction::Read, path, e))
 }
 
 #[cfg(test)]

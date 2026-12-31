@@ -7,17 +7,15 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use nix::errno::Errno;
 use tokio::time::Instant;
 
 use super::{Call, CallLog};
 use crate::testbed::lock;
-use crate::testbed::netlink::NetlinkError;
 use crate::testbed::ports::{
-    Air, LeftoverMedium, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError,
+    Air, LeftoverMedium, Medium, MediumAlarm, MediumError, MediumLeftover, MediumWatch,
 };
 use crate::testbed::wmediumd::WmediumdConfig;
-use crate::testbed::wserver::SnrUpdate;
+use crate::testbed::wserver::{SnrUpdate, WserverError};
 
 /// Fake wmediumd: once started, its air ([`FakeStarted`]) takes every link set, or refuses those
 /// after the first few if told to; it can stop by itself. Its clones share its air, so a test
@@ -89,8 +87,10 @@ impl Medium for FakeMedium {
     fn start(
         &mut self,
         config: &WmediumdConfig,
-    ) -> impl Future<Output = Result<(FakeStarted, MediumWatch), PortError>> + Send {
-        let made = self.log.call(Call::StartMedium(config.stations().count()));
+    ) -> impl Future<Output = Result<(FakeStarted, MediumWatch), MediumError>> + Send {
+        let made = self
+            .log
+            .call::<MediumError>(Call::StartMedium(config.stations().count()));
         let started = FakeStarted {
             log: self.log.clone(),
             air: Arc::clone(&self.air),
@@ -103,7 +103,7 @@ impl Medium for FakeMedium {
         }
     }
 
-    fn stop(&mut self, _: FakeStarted) -> impl Future<Output = Result<(), PortError>> + Send {
+    fn stop(&mut self, _: FakeStarted) -> impl Future<Output = Result<(), MediumError>> + Send {
         self.log.call(Call::StopMedium)
     }
 }
@@ -116,8 +116,11 @@ pub(in crate::testbed) struct FakeStarted {
 }
 
 impl Air for FakeStarted {
-    fn set(&mut self, updates: &[SnrUpdate]) -> impl Future<Output = Result<(), PortError>> + Send {
-        let made = self.log.call(Call::SetLinks(updates.len()));
+    fn set(
+        &mut self,
+        updates: &[SnrUpdate],
+    ) -> impl Future<Output = Result<(), MediumError>> + Send {
+        let made = self.log.call::<MediumError>(Call::SetLinks(updates.len()));
         let air = Arc::clone(&self.air);
         let updates = updates.to_vec();
         async move {
@@ -129,7 +132,7 @@ impl Air for FakeStarted {
             made?;
             if air.takes.is_some_and(|takes| earlier >= takes) {
                 // wmediumd refuses the set.
-                return Err(PortError::Netlink(NetlinkError::Refused(Errno::EIO)));
+                return Err(WserverError::StationNotFound.into());
             }
             air.taken.push((came, updates));
             Ok(())
@@ -155,7 +158,7 @@ impl FakeLeftoverMedium {
 }
 
 impl LeftoverMedium for FakeLeftoverMedium {
-    fn clean(&mut self) -> impl Future<Output = Result<MediumLeftover, PortError>> + Send {
+    fn clean(&mut self) -> impl Future<Output = Result<MediumLeftover, MediumError>> + Send {
         self.log.answer(Call::CleanMedium, self.leftover)
     }
 }

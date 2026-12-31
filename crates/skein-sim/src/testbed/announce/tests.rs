@@ -130,7 +130,7 @@ impl Announcements for FakeAnnouncements {
         future::ready(if (script.fails)(period) {
             Err(AnnounceProblem::Open {
                 node: eud.node(),
-                source: PortError::Netlink(NetlinkError::NoReply),
+                source: OpenError::Netlink(NetlinkError::NoReply),
             })
         } else if (script.held)(period) {
             Ok(Table::Holds)
@@ -266,21 +266,21 @@ async fn a_table_that_cannot_be_read_skips_that_eud_for_the_period_alone() {
 
 #[test]
 fn every_problem_has_its_own_kind() {
-    let source = || PortError::Netlink(NetlinkError::NoReply);
+    let source = || NetlinkError::NoReply;
     let kinds = [
         AnnounceProblem::Open {
             node: node_id(1),
-            source: source(),
+            source: source().into(),
         }
         .kind(),
         AnnounceProblem::Table {
             node: node_id(1),
-            source: ScrapeError::Port(source()),
+            source: ScrapeError::Dump(source()),
         }
         .kind(),
         AnnounceProblem::Send {
             node: node_id(1),
-            source: source().into(),
+            source: NetnsError::NotHeld(Netns::Eud(node_id(1))).into(),
         }
         .kind(),
     ];

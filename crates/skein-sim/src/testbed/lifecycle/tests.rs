@@ -13,10 +13,11 @@ use skein_sim_model::scenario::{EudLink, ImageConfig};
 use super::*;
 use crate::testbed::fakes::{
     Call, CallLog, FAKE_CARD_MAX, FakeLeftoverContainers, FakeLeftoverMedium,
-    FakeLeftoverNamespaces, Rule, logged, ports, run,
+    FakeLeftoverNamespaces, Refused, Rule, logged, ports, run,
 };
 use crate::testbed::lock::LockError;
 use crate::testbed::netlink::NetlinkError;
+use crate::testbed::ports::RadioError;
 
 fn radio(n: u8, band: Band) -> Radio {
     Radio::new(node_id(n), band)
@@ -121,7 +122,11 @@ fn a_plan_whose_events_name_a_node_it_lacks_fails_at_placing_them_and_its_testbe
     assert_eq!(failed.step, Step::PlaceEvents);
     assert_eq!(failed.kind(), "place-events");
     assert!(
-        matches!(failed.source, StepError::Port(PortError::NotHeld(netns)) if netns == Netns::Node(node_id(9))),
+        matches!(
+            failed.source,
+            StepError::Port(PortError::Netns(NetnsError::NotHeld(netns)))
+                if netns == Netns::Node(node_id(9))
+        ),
         "{:?}",
         failed.source
     );
@@ -611,7 +616,7 @@ fn every_removal_says_what_it_does_and_what_it_acts_on(#[case] removal: Removal)
 
 /// A port's refusal.
 fn refused() -> PortError {
-    PortError::Netlink(NetlinkError::Refused(Errno::EIO))
+    RadioError::Netlink(NetlinkError::Refused(Errno::EIO)).into()
 }
 
 #[rstest]
@@ -642,7 +647,7 @@ fn a_teardown_or_a_clean_is_labelled_by_its_first_failure() {
     ));
     assert_eq!(teardown.kind(), "destroy-radios");
     assert_eq!(
-        CleanFailed::ListNamespaces(refused()).kind(),
+        CleanFailed::ListNamespaces(Refused.into()).kind(),
         "list-namespaces"
     );
     assert_eq!(CleanFailed::Remove(teardown.0).kind(), "destroy-radios");

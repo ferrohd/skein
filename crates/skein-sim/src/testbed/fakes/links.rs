@@ -7,7 +7,7 @@ use std::future::Future;
 
 use super::{Call, CallLog};
 use crate::testbed::plan::{NodeBed, VethEnd};
-use crate::testbed::ports::{LinkEvents, Links, NetnsFd, Placed, PlacedVeth, PortError};
+use crate::testbed::ports::{LinkError, LinkEvents, Links, NetnsFd, Placed, PlacedVeth};
 
 /// Fake rtnetlink.
 #[derive(Debug)]
@@ -26,7 +26,7 @@ impl Links for FakeLinks {
     fn add_eud_link(
         &self,
         link: PlacedVeth<'_>,
-    ) -> impl Future<Output = Result<(), PortError>> + Send {
+    ) -> impl Future<Output = Result<(), LinkError>> + Send {
         self.log.call(Call::AddEudLink(link.node()))
     }
 }
@@ -35,19 +35,19 @@ impl LinkEvents for FakeLinks {
     fn set_state(
         &self,
         end: Placed<'_, VethEnd>,
-    ) -> impl Future<Output = Result<(), PortError>> + Send {
+    ) -> impl Future<Output = Result<(), LinkError>> + Send {
         self.log
             .call(Call::SetLinkState(end.netns().netns(), end.get().state()))
     }
 
-    fn detach_node(&self, node: &NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send {
+    fn detach_node(&self, node: &NetnsFd) -> impl Future<Output = Result<(), LinkError>> + Send {
         self.log.call(Call::DetachNode(node.netns()))
     }
 
     fn clear_node(
         &self,
         node: Placed<'_, &NodeBed>,
-    ) -> impl Future<Output = Result<(), PortError>> + Send {
+    ) -> impl Future<Output = Result<(), LinkError>> + Send {
         let kept = node.eud_port().map(|port| port.get().state());
         self.log.call(Call::ClearNode(node.netns().netns(), kept))
     }
