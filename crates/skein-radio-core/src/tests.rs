@@ -85,6 +85,7 @@ fn every_reasons_kind_has_a_text_form() {
     assert_text_forms::<StartReasonKind>(&[
         "not-started",
         "interface-gone",
+        "unit-stopped",
         "plan-changed",
         "unrecorded",
     ]);

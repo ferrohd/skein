@@ -196,6 +196,11 @@ pub enum StartReason {
     /// radiod started it, and its interface is gone (a driver reload, 05 §5.2's drift).
     #[strum_discriminants(strum(to_string = "interface-gone"))]
     InterfaceGone,
+    /// radiod started it, its interface is there (or unread), and its unit is read `inactive` or
+    /// `failed`: its `wpa_supplicant` ended, crashed or was stopped from outside, so the band does
+    /// not run (ADR-196 item 5).
+    #[strum_discriminants(strum(to_string = "unit-stopped"))]
+    UnitStopped,
     /// It was stopped before, in the same plan, as the desired plan differs in these parts.
     #[strum_discriminants(strum(to_string = "plan-changed"))]
     Changed(Changes),
@@ -223,7 +228,9 @@ impl fmt::Display for StartReason {
         let kind = self.kind();
         match self {
             Self::Changed(changes) => write!(f, "{kind} ({changes})"),
-            Self::NotStarted | Self::InterfaceGone | Self::Unrecorded => write!(f, "{kind}"),
+            Self::NotStarted | Self::InterfaceGone | Self::UnitStopped | Self::Unrecorded => {
+                write!(f, "{kind}")
+            }
         }
     }
 }
