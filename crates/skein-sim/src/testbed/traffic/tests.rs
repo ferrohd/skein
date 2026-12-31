@@ -19,7 +19,7 @@ use super::rows::{
 };
 use super::*;
 use crate::testbed::csv::Message;
-use crate::testbed::fakes::run;
+use crate::testbed::fakes::{logged, paused_runtime, run};
 
 /// Bytes a second of the fake network's connections: 1 Mb/s.
 const NET_RATE: u64 = 125_000;
@@ -506,3 +506,92 @@ fn a_closed_connection_says_why_in_a_stable_word(
 }
 
 mod multicast;
+
+#[test]
+fn a_flows_own_socket_counts_what_is_not_the_flows_or_too_long_and_logs_it_once_a_minute() {
+    let runtime = paused_runtime();
+    let mut seqs = Vec::new();
+    let log = logged(|| {
+        seqs = runtime.block_on(async {
+            let net = FakeNet::new(NET_RATE);
+            let plans = plans("[[traffic]]\nkind = \"probe\"\nfrom = 1\nto = 4\nduration_s = 1\n");
+            let [plan] = plans.as_slice() else {
+                panic!("one flow: {plans:?}");
+            };
+            let Job::Datagrams { directed, .. } = plan.job else {
+                panic!("a datagram flow: {:?}", plan.job);
+            };
+            let socket = net
+                .datagram(Endpoint::eud(directed.receiver()))
+                .await
+                .expect("the flow's socket");
+            let to = SocketAddrV4::new(eud_address(directed.receiver()), socket.port());
+            let other = net
+                .datagram(Endpoint::eud(directed.sender()))
+                .await
+                .expect("another socket");
+            let header = Header {
+                flow: plan.index,
+                seq: 0,
+                sent: Duration::ZERO,
+            };
+            let mut of_the_flow = [0; 64];
+            header.write(of_the_flow.first_chunk_mut().expect("the header's slot"));
+            // Longer than any a flow sends: one that a smaller buffer would have cut short.
+            let mut too_long = vec![0; usize::from(DATAGRAM_MAX_BYTES).saturating_add(1)];
+            header.write(too_long.first_chunk_mut().expect("the header's slot"));
+            let mut of_another_flow = of_the_flow;
+            Header {
+                flow: FlowIndex::from(plan.index.get().wrapping_add(1)),
+                ..header
+            }
+            .write(
+                of_another_flow
+                    .first_chunk_mut()
+                    .expect("the header's slot"),
+            );
+            let (rows, mut inbox) = Rows::channel();
+            let start = Instant::now();
+            let receiving = receive_datagrams(plan, directed, &socket, &rows, start);
+            let sending = async {
+                for datagram in [&b"no flow's"[..], &too_long, &of_the_flow, &of_another_flow] {
+                    other.send_to(datagram, to).await.expect("sent");
+                }
+                tokio::time::sleep(secs(61.0)).await;
+                other.send_to(&of_another_flow, to).await.expect("sent");
+                tokio::time::sleep(secs(1.0)).await;
+            };
+            tokio::select! {
+                error = receiving => panic!("the receiver failed: {error:?}"),
+                () = sending => {}
+            }
+            drop(rows);
+            let mut seqs = Vec::new();
+            while let Some(message) = inbox.recv().await {
+                if let Message::Row((_, Row::Datagram(datagram))) = message {
+                    seqs.push(datagram.seq);
+                }
+            }
+            seqs
+        });
+    });
+    assert_eq!(seqs, [0], "the flow's own datagram alone is a row");
+    let lines: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split_once(" left out in the last minute "))
+        .map(|(_, line)| line)
+        .collect();
+    // At 60 s, the three of the first minute, by kind; when the receiver stops, the one after.
+    assert_eq!(
+        lines,
+        [
+            "kind=flow-datagram-stray count=2 error=64 bytes for flow probe-1 at node 4, not the \
+             flow's",
+            "kind=flow-datagram-too-long count=1 error=a datagram of flow probe-1 at node 4 of \
+             1473 bytes, longer than any flow sends",
+            "kind=flow-datagram-stray count=1 error=64 bytes for flow probe-1 at node 4, not the \
+             flow's",
+        ],
+        "{log}"
+    );
+}

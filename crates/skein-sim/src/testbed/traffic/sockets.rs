@@ -22,7 +22,11 @@
 //! turn loopback off; each still leaves out any from its own address. A receiver of the mesh
 //! subnet's broadcasts is such a packet socket too, taking what goes to the broadcast address on
 //! any port (ADR-140); its sender may send there (`SO_BROADCAST`), which the kernel refuses
-//! otherwise (`EACCES`).
+//! otherwise (`EACCES`). Only a packet socket holds what it takes ([`Takes`]): a joined socket gets
+//! its group's datagrams alone. What a receiver's filter leaves out is not counted: a packet socket
+//! sees every IPv4 packet of its namespace, which its filter is there to sort, and the flows count
+//! what they leave out of what it takes (`receive_each`). A packet's payload stays where it is in
+//! the buffer: [`Group::recv_from`] says where.
 //!
 //! tokio's `UdpSocket` carries the packet socket: it only waits on the descriptor and reads it
 //! with `recv(2)`, which a packet socket answers as a UDP socket does, while tokio's own wrapper
@@ -30,6 +34,7 @@
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::ops::Range;
 
 use rustix::net::{AddressFamily, SocketFlags, SocketType, eth, sockopt};
 use skein_common::identity::MESH_BROADCAST;
@@ -81,8 +86,6 @@ pub(crate) struct UdpDatagram {
 pub(crate) struct GroupSocket {
     /// How it receives.
     receiver: GroupReceiver,
-    /// What a packet socket takes: the group's datagrams, or the broadcasts.
-    takes: Takes,
     /// Its endpoint's address: what it receives from there is its own.
     own: Ipv4Addr,
 }
@@ -90,10 +93,11 @@ pub(crate) struct GroupSocket {
 /// How a [`GroupSocket`] receives.
 #[derive(Debug)]
 enum GroupReceiver {
-    /// A UDP socket that joined the group.
+    /// A UDP socket that joined the group: it gets the group's datagrams alone.
     Joined(UdpSocket),
-    /// A packet socket of the namespace's IPv4 packets.
-    Packets(UdpSocket),
+    /// A packet socket of the namespace's IPv4 packets, and the UDP datagrams it takes of them:
+    /// the group's, or the broadcasts.
+    Packets { socket: UdpSocket, takes: Takes },
 }
 
 /// A TCP listener of [`NetnsSockets`].
@@ -186,12 +190,14 @@ impl Sockets for NetnsSockets {
             }
             Membership::Listens => {
                 let socket = self.in_netns(at, ipv4_packets).await?;
-                GroupReceiver::Packets(UdpSocket::from_std(socket).map_err(bound)?)
+                GroupReceiver::Packets {
+                    socket: UdpSocket::from_std(socket).map_err(bound)?,
+                    takes: Takes::Group(group),
+                }
             }
         };
         Ok(GroupSocket {
             receiver,
-            takes: Takes::Group(group),
             own: at.address(),
         })
     }
@@ -212,8 +218,10 @@ impl Sockets for NetnsSockets {
         let socket = self.in_netns(at, ipv4_packets).await?;
         let socket = UdpSocket::from_std(socket).map_err(|e| SocketError::Make(at, e))?;
         Ok(GroupSocket {
-            receiver: GroupReceiver::Packets(socket),
-            takes: Takes::Address(MESH_BROADCAST),
+            receiver: GroupReceiver::Packets {
+                socket,
+                takes: Takes::Address(MESH_BROADCAST),
+            },
             own: at.address(),
         })
     }
@@ -261,7 +269,7 @@ impl Datagram for UdpDatagram {
 }
 
 impl Group for GroupSocket {
-    async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, Ipv4Addr)> {
+    async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(Range<usize>, Ipv4Addr)> {
         loop {
             match &self.receiver {
                 GroupReceiver::Joined(socket) => {
@@ -269,16 +277,15 @@ impl Group for GroupSocket {
                     if let SocketAddr::V4(source) = source
                         && *source.ip() != self.own
                     {
-                        return Ok((length, *source.ip()));
+                        return Ok((0..length, *source.ip()));
                     }
                 }
-                GroupReceiver::Packets(socket) => {
+                GroupReceiver::Packets { socket, takes } => {
                     let length = socket.recv(buffer).await?;
                     let packet = buffer.get(..length).unwrap_or_default();
-                    if let Some((source, payload)) = udp_to(packet, self.takes, self.own) {
-                        let payload_length = payload.len();
-                        buffer.copy_within(payload, 0);
-                        return Ok((payload_length, source));
+                    // Within the packet's `length` bytes, so within the buffer.
+                    if let Some((source, payload)) = udp_to(packet, *takes, self.own) {
+                        return Ok((payload, source));
                     }
                 }
             }

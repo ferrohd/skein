@@ -33,7 +33,8 @@ use super::rows::{Answered, Progress, Row, Rows, Session, SessionEnd, SessionFai
 use super::schedule::{Deadline, Schedule};
 use super::tls::SessionTls;
 use super::{
-    Connection, Endpoint, FlowPlan, Listener, Sockets, TrafficError, accept_each, until_failure,
+    Connection, Endpoint, FlowPlan, Listener, Sockets, TrafficError, accept_each, count_of,
+    length_of, until_failure,
 };
 use crate::testbed::clock::since;
 use crate::testbed::plan::eud_address;
@@ -42,6 +43,8 @@ use crate::testbed::recorder::RecorderError;
 /// The most a TLS record holds (RFC 8446 §5.1): the server writes its response in pieces of it,
 /// and the client reads in pieces of it.
 const RECORD: usize = 16_384;
+/// A response's bytes, a record of them: a static, so no session's future holds 16 KiB.
+static ZEROS: [u8; RECORD] = [0; RECORD];
 
 /// A `tcp_tls` flow between two EUDs: a session every `every`, each answered with `size` bytes.
 #[derive(Debug, Clone, Copy)]
@@ -108,10 +111,9 @@ async fn answer<C: Connection>(
         let mut tls = acceptor.accept(stream).await?;
         let mut request = [0; HEADER];
         tls.read_exact(&mut request).await?;
-        let pieces = [0; RECORD];
-        let mut left = usize::try_from(job.size.get()).unwrap_or(usize::MAX);
+        let mut left = length_of(job.size.get());
         while left > 0 {
-            let piece = pieces.get(..left.min(RECORD)).unwrap_or_default();
+            let piece = &ZEROS[..left.min(RECORD)];
             tls.write_all(piece).await?;
             left = left.saturating_sub(piece.len());
         }
@@ -234,7 +236,7 @@ async fn session<S: Sockets>(
                 0 => return io::Result::Ok(()),
                 length => {
                     let now = elapsed();
-                    bytes = bytes.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+                    bytes = bytes.saturating_add(count_of(length));
                     arrivals = Some((arrivals.map_or(now, |(first, _)| first), now));
                 }
             }

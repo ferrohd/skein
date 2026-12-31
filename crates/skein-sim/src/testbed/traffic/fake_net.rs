@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::future::{self, Future};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::ops::Range;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
@@ -425,7 +426,7 @@ impl Datagram for FakeDatagram {
 }
 
 impl Group for FakeGroup {
-    async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(usize, Ipv4Addr)> {
+    async fn recv_from(&self, buffer: &mut [u8]) -> io::Result<(Range<usize>, Ipv4Addr)> {
         let (datagram, source) = self
             .inbox
             .lock()
@@ -435,7 +436,7 @@ impl Group for FakeGroup {
             .ok_or(io::ErrorKind::NotConnected)?;
         let length = datagram.len().min(buffer.len());
         buffer[..length].copy_from_slice(&datagram[..length]);
-        Ok((length, source))
+        Ok((0..length, source))
     }
 }
 
