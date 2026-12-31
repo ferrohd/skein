@@ -107,3 +107,11 @@ fn points_show_to_the_centimetre_without_trailing_zeros(
     };
     assert_eq!(point.to_string(), shown);
 }
+
+impl Point {
+    /// The local frame's (0, 0).
+    pub(crate) const ORIGIN: Self = Self {
+        x: Meters::constant(0.0),
+        y: Meters::constant(0.0),
+    };
+}
