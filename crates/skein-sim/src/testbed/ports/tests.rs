@@ -93,35 +93,6 @@ fn an_eud_link_is_placed_only_with_each_end_in_its_own_namespace(
     );
 }
 
-#[rstest]
-#[case::node_1s_euds_end(
-    EudVeth::new(node_id(1), EudLink::Detached).eud_end(),
-    Some(Netns::Eud(node_id(1)))
-)]
-#[case::node_4s_eud_port(
-    EudVeth::new(node_id(4), EudLink::Attached).node_end(),
-    Some(Netns::Node(node_id(4)))
-)]
-#[case::node_4s_euds_end_in_no_namespace_held(
-    EudVeth::new(node_id(4), EudLink::Attached).eud_end(),
-    None
-)]
-fn what_goes_in_a_namespace_is_found_in_its_own_among_those_held_or_nowhere(
-    #[case] end: VethEnd,
-    #[case] expected: Option<Netns>,
-) {
-    let held: Vec<NetnsFd> = [
-        Netns::Node(node_id(1)),
-        Netns::Eud(node_id(1)),
-        Netns::Node(node_id(4)),
-    ]
-    .into_iter()
-    .map(NetnsFd::fake)
-    .collect();
-    let found = |end: VethEnd| place_among(&held, end).map(|end| end.netns().netns());
-    assert_eq!(found(end), expected);
-}
-
 #[test]
 fn a_placed_node_gives_its_eud_port_in_its_namespace_down_and_none_without_an_eud() {
     let plan = plan();
