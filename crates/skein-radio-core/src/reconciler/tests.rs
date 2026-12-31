@@ -183,7 +183,7 @@ fn a_failed_action_leaves_only_its_band_to_the_next_wake_up() {
     let t0 = testing::start();
     let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
     let plan = run_of(core.handle(Input::Observed(unread()), t0));
-    // mesh24's start fails after its TX power was set; mesh5 runs all.
+    // mesh24's start fails after its interface was created and its TX power set; mesh5 runs all.
     assert_eq!(
         plan.mesh24().actions().last().map(BandAction::kind),
         Some(BandActionKind::Start)
@@ -200,10 +200,14 @@ fn a_failed_action_leaves_only_its_band_to_the_next_wake_up() {
             error: "wpa-supplicant-failed"
         })
     );
-    assert_eq!(status.bands[Band::Mesh24].applied, Applied::Stopped);
+    assert_eq!(
+        status.bands[Band::Mesh24].applied,
+        Applied::InterfaceCreated
+    );
     assert_eq!(status.bands[Band::Mesh5].failure, None);
 
-    // The next wake-up plans the failed band again, and leaves the other alone (B16).
+    // The next wake-up plans the failed band again on the interface radiod created, and leaves
+    // the other alone (B16).
     let later = at(t0, secs(5.0));
     let step = core.handle(Input::Event(EventSource::WpaSupplicant), later);
     observes(&step, Wake::Event(EventSource::WpaSupplicant));
@@ -333,7 +337,7 @@ fn before_its_first_plan_the_status_has_no_steps() {
 
 /// ADR-193: the TX power is set before the start, and the shell runs none of a band's actions
 /// after one that fails, so a band whose TX power cannot be set is not started, and the next
-/// wake-up tries both again.
+/// wake-up tries both again, on the interface radiod created (ADR-196).
 #[test]
 fn a_band_whose_tx_power_fails_before_its_start_is_not_started() {
     let t0 = testing::start();
@@ -343,7 +347,7 @@ fn a_band_whose_tx_power_fails_before_its_start_is_not_started() {
     let step = core.handle(Input::Ran(ran), t0);
     assert_eq!(step.outcome(), &Outcome::Unconverged(Bands::Mesh24));
     let mesh24 = &core.status().bands[Band::Mesh24];
-    assert_eq!(mesh24.applied, Applied::Stopped, "not started");
+    assert_eq!(mesh24.applied, Applied::InterfaceCreated, "not started");
     assert_eq!(
         mesh24.failure.map(|failure| failure.action),
         Some(BandActionKind::SetTxPower)

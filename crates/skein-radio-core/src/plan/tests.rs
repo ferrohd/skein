@@ -47,6 +47,13 @@ fn applied_and_read(node_toml: &str, mesh24: Readings, mesh5: Readings) -> Obser
 /// A band whose steps are none: it runs as desired.
 const RUNS: &[&str] = &["nothing to do: runs"];
 
+/// The steps of the test node's `mesh5` when radiod has applied nothing to it.
+const FRESH_MESH5: &[&str] = &[
+    "create-interface: not-present",
+    "set-tx-power 22 dBm: before-start",
+    "start: not-started",
+];
+
 /// `node.toml` with these lines after [`GROUND`]'s.
 fn ground_with(extra: &str) -> String {
     format!("{GROUND}{extra}")
@@ -55,8 +62,8 @@ fn ground_with(extra: &str) -> String {
 #[rstest]
 #[case::ground_to_uas(GROUND, UAS, &["stop: verdict-down (mounting-forbids-band)"])]
 #[case::ground_to_unset(GROUND, UNSET, &["stop: verdict-down (mounting-unset)"])]
-#[case::uas_to_ground(UAS, GROUND, &["set-tx-power 22 dBm: before-start", "start: not-started"])]
-#[case::unset_to_ground(UNSET, GROUND, &["set-tx-power 22 dBm: before-start", "start: not-started"])]
+#[case::uas_to_ground(UAS, GROUND, FRESH_MESH5)]
+#[case::unset_to_ground(UNSET, GROUND, FRESH_MESH5)]
 fn a_mounting_change_touches_only_mesh5(
     #[case] before: &str,
     #[case] after: &str,
@@ -108,12 +115,27 @@ fn an_antenna_change_on_one_band_touches_only_that_bands_tx_power(
 #[rstest]
 #[case::ground_runs_both_bands(
     GROUND,
-    &["stop: plan-changed (passphrase)", "set-tx-power 15 dBm: before-start", "start: plan-changed (passphrase)"],
-    &["stop: plan-changed (passphrase)", "set-tx-power 22 dBm: before-start", "start: plan-changed (passphrase)"]
+    &[
+        "stop: plan-changed (passphrase)",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: plan-changed (passphrase)",
+    ],
+    &[
+        "stop: plan-changed (passphrase)",
+        "create-interface: after-stop",
+        "set-tx-power 22 dBm: before-start",
+        "start: plan-changed (passphrase)",
+    ]
 )]
 #[case::uas_runs_mesh24_alone(
     UAS,
-    &["stop: plan-changed (passphrase)", "set-tx-power 15 dBm: before-start", "start: plan-changed (passphrase)"],
+    &[
+        "stop: plan-changed (passphrase)",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: plan-changed (passphrase)",
+    ],
     &["nothing to do: down (mounting-forbids-band)"]
 )]
 fn a_changed_passphrase_changes_each_running_bands_plan(
@@ -172,11 +194,11 @@ fn every_changed_part_of_a_plan_is_named_in_its_order(
     let plan = plan_of(&desired, &applied(GROUND));
     for steps in [lines(plan.mesh24()), lines(plan.mesh5())] {
         assert_eq!(
-            [&steps[0], &steps[2]],
-            [
-                &format!("stop: plan-changed ({changes})"),
-                &format!("start: plan-changed ({changes})")
-            ]
+            (steps.first(), steps.last()),
+            (
+                Some(&format!("stop: plan-changed ({changes})")),
+                Some(&format!("start: plan-changed ({changes})"))
+            )
         );
     }
 }
@@ -198,7 +220,7 @@ fn every_changed_part_of_a_plan_is_named_in_its_order(
     None,
     "[radio.mesh24]\nantenna_gain_dbi = -1.0\n",
     &["nothing to do: down (antenna-data-invalid)"],
-    &["set-tx-power 22 dBm: before-start", "start: not-started"]
+    FRESH_MESH5
 )]
 fn a_band_kept_down_by_its_verdict_leaves_the_other_untouched(
     #[case] before: Option<&str>,
@@ -277,7 +299,7 @@ fn unchanged_desired_and_observed_state_gives_an_empty_plan(
 #[rstest]
 #[case::the_interface_is_gone(
     Readings { link: Reading::Known(MeshLink::NoInterface), ..Readings::UNKNOWN },
-    &["set-tx-power 15 dBm: before-start", "start: interface-gone"]
+    &["create-interface: gone", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
 )]
 #[case::the_mesh_is_not_joined_yet(
     Readings { link: Reading::Known(MeshLink::NotJoined), ..Readings::UNKNOWN },
@@ -354,6 +376,7 @@ fn a_band_radiod_has_no_record_of_starts_again_from_a_clean_slate(#[case] link: 
         (
             to_strings(&[
                 "stop: unrecorded",
+                "create-interface: after-stop",
                 "set-tx-power 15 dBm: before-start",
                 "start: unrecorded"
             ]),
@@ -376,14 +399,19 @@ enum Before {
     InterfacesGone,
 }
 
-/// ADR-193 item 2: whenever a band starts (at radiod's start, after an interface it has no
-/// record of, a changed plan or a driver reload), its TX power is set right before the start.
+/// ADR-193 item 2 and ADR-196: whenever a band starts (at radiod's start, after an interface it
+/// has no record of, a changed plan or a driver reload), its interface is created and its TX
+/// power set on it right before the start.
 #[rstest]
-#[case::a_fresh_node(Before::Nothing, "not-started")]
-#[case::an_unrecorded_interface(Before::AnUnrecordedInterface, "unrecorded")]
-#[case::a_changed_plan(Before::AnotherPassphrase, "plan-changed (passphrase)")]
-#[case::a_driver_reload(Before::InterfacesGone, "interface-gone")]
-fn every_start_comes_right_after_its_bands_tx_power(#[case] before: Before, #[case] why: &str) {
+#[case::a_fresh_node(Before::Nothing, "not-present", "not-started")]
+#[case::an_unrecorded_interface(Before::AnUnrecordedInterface, "after-stop", "unrecorded")]
+#[case::a_changed_plan(Before::AnotherPassphrase, "after-stop", "plan-changed (passphrase)")]
+#[case::a_driver_reload(Before::InterfacesGone, "gone", "interface-gone")]
+fn every_start_comes_right_after_its_bands_interface_and_tx_power(
+    #[case] before: Before,
+    #[case] created: &str,
+    #[case] why: &str,
+) {
     let gone = Readings {
         link: Reading::Known(MeshLink::NoInterface),
         ..Readings::UNKNOWN
@@ -411,14 +439,75 @@ fn every_start_comes_right_after_its_bands_tx_power(#[case] before: Before, #[ca
     let plan = plan_of(&desired, &observed);
     for (steps, level) in [(lines(plan.mesh24()), 15), (lines(plan.mesh5()), 22)] {
         assert_eq!(
-            steps[steps.len().saturating_sub(2)..],
+            steps[steps.len().saturating_sub(3)..],
             [
+                format!("create-interface: {created}"),
                 format!("set-tx-power {level} dBm: before-start"),
                 format!("start: {why}")
             ],
             "{plan}"
         );
     }
+}
+
+/// What radiod applied once each band's interface was created and its TX power failed, at its
+/// start.
+fn interfaces_created(node_toml: &str) -> Observed {
+    let failed = BandResult::Failed {
+        at: BandActionKind::SetTxPower,
+        error: "netlink-refused",
+    };
+    let mut observed = Observed::at_start();
+    let plan = plan_of(&testing::desired(node_toml), &observed);
+    testing::ran(plan, failed, failed).record(&mut observed);
+    observed
+}
+
+/// ADR-196: an interface radiod created is its own, so the band starts on it without a stop or a
+/// new interface, unless it is gone; a band its verdict keeps down has it removed.
+#[rstest]
+#[case::the_interface_unread(
+    GROUND,
+    Band::Mesh24,
+    Readings::UNKNOWN,
+    &["set-tx-power 15 dBm: before-start", "start: not-started"]
+)]
+#[case::the_interface_read(
+    GROUND,
+    Band::Mesh24,
+    Readings { link: Reading::Known(MeshLink::NotJoined), ..Readings::UNKNOWN },
+    &["set-tx-power 15 dBm: before-start", "start: not-started"]
+)]
+#[case::the_interface_gone(
+    GROUND,
+    Band::Mesh24,
+    Readings { link: Reading::Known(MeshLink::NoInterface), ..Readings::UNKNOWN },
+    &["create-interface: gone", "set-tx-power 15 dBm: before-start", "start: not-started"]
+)]
+#[case::the_band_down(
+    UNSET,
+    Band::Mesh5,
+    Readings::UNKNOWN,
+    &["stop: verdict-down (mounting-unset)"]
+)]
+fn a_band_starts_on_the_interface_radiod_created_for_it(
+    #[case] desired: &str,
+    #[case] band: Band,
+    #[case] readings: Readings,
+    #[case] expected: &[&str],
+) {
+    let mut observed = interfaces_created(GROUND);
+    assert_eq!(
+        observed.mesh5().applied().as_ref().map(|_| ()),
+        Applied::InterfaceCreated
+    );
+    observed.read(PerBand::new(readings, readings));
+    let plan = plan_of(&testing::desired(desired), &observed);
+    let steps = match band {
+        Band::Mesh24 => lines(plan.mesh24()),
+        Band::Mesh5 => lines(plan.mesh5()),
+    };
+    assert_eq!(steps, to_strings(expected));
 }
 
 #[test]

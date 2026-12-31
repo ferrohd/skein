@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tests of radiod's record: how a run's actions, in their order, change it (ADR-193: the TX power
-//! before the start). The plans are labels, as the record keeps a plan without reading it.
+//! before the start; ADR-196: the interface before the TX power). The plans are labels, as the
+//! record keeps a plan without reading it.
 
 use rstest::rstest;
 use skein_common::config::BandVerdict;
 use skein_common::tx_power::{TxLevel, TxPower};
 
 use super::*;
-use crate::plan::{RegdomainReason, StartReason, StopReason};
+use crate::plan::{CreateInterfaceReason, RegdomainReason, StartReason, StopReason};
 use crate::testing::{self, GROUND};
 
 /// An action of a test run.
@@ -17,6 +18,7 @@ use crate::testing::{self, GROUND};
 enum Act {
     Stop,
     Regdomain,
+    CreateInterface,
     /// The TX power at this level, before the band's start in the same plan.
     PowerBeforeStart(u8),
     /// The TX power of a running band at this level, which radiod has no record of setting.
@@ -42,6 +44,9 @@ fn action(act: Act) -> BandAction<&'static str> {
     match act {
         Act::Stop => BandAction::Stop {
             reason: StopReason::Unrecorded,
+        },
+        Act::CreateInterface => BandAction::CreateInterface {
+            reason: CreateInterfaceReason::NotPresent,
         },
         Act::Regdomain => BandAction::SetRegdomain {
             regdomain: testing::regdomain("IT"),
@@ -76,43 +81,68 @@ const fn started(plan: &'static str, dbm: Option<u8>) -> Applied<&'static str> {
 #[rstest]
 #[case::a_start_carries_the_level_set_before_it(
     Applied::Stopped,
-    &[Act::PowerBeforeStart(15), Act::Start("new")],
+    &[Act::CreateInterface, Act::PowerBeforeStart(15), Act::Start("new")],
     started("new", Some(15))
 )]
 #[case::a_start_with_no_level_before_it_records_none(
     Applied::Stopped,
-    &[Act::Start("new")],
+    &[Act::CreateInterface, Act::Start("new")],
     started("new", None)
 )]
 #[case::the_regdomain_between_changes_nothing(
     Applied::Stopped,
-    &[Act::Regdomain, Act::PowerBeforeStart(15), Act::Start("new")],
+    &[Act::Regdomain, Act::CreateInterface, Act::PowerBeforeStart(15), Act::Start("new")],
     started("new", Some(15))
+)]
+#[case::an_interface_whose_tx_power_failed_is_radiods(
+    Applied::Stopped,
+    &[Act::CreateInterface],
+    Applied::InterfaceCreated
 )]
 #[case::a_level_for_a_start_that_did_not_run_is_not_recorded(
     Applied::Stopped,
+    &[Act::CreateInterface, Act::PowerBeforeStart(15)],
+    Applied::InterfaceCreated
+)]
+#[case::a_start_on_the_interface_radiod_created_carries_its_level(
+    Applied::InterfaceCreated,
+    &[Act::PowerBeforeStart(15), Act::Start("new")],
+    started("new", Some(15))
+)]
+#[case::a_failed_start_keeps_the_interface_radiod_created(
+    Applied::InterfaceCreated,
     &[Act::PowerBeforeStart(15)],
+    Applied::InterfaceCreated
+)]
+#[case::a_stop_removes_the_interface_radiod_created(
+    Applied::InterfaceCreated,
+    &[Act::Stop],
     Applied::Stopped
 )]
 #[case::a_restart_records_the_new_plan_at_its_new_level(
     started("old", Some(12)),
-    &[Act::Stop, Act::PowerBeforeStart(15), Act::Start("new")],
+    &[Act::Stop, Act::CreateInterface, Act::PowerBeforeStart(15), Act::Start("new")],
     started("new", Some(15))
 )]
-#[case::a_restart_whose_start_failed_is_stopped(
+#[case::a_restart_whose_start_failed_keeps_its_new_interface(
     started("old", Some(12)),
-    &[Act::Stop, Act::PowerBeforeStart(15)],
+    &[Act::Stop, Act::CreateInterface, Act::PowerBeforeStart(15)],
+    Applied::InterfaceCreated
+)]
+#[case::a_restart_whose_creation_failed_is_stopped(
+    started("old", Some(12)),
+    &[Act::Stop],
     Applied::Stopped
 )]
 #[case::a_start_after_the_interface_went_carries_its_new_level(
     started("old", Some(12)),
-    &[Act::PowerBeforeStart(14), Act::Start("old")],
+    &[Act::CreateInterface, Act::PowerBeforeStart(14), Act::Start("old")],
     started("old", Some(14))
 )]
-#[case::a_failed_start_after_the_interface_went_keeps_the_record(
+#[case::a_failed_start_after_the_interface_went_leaves_the_new_interface(
     started("old", Some(12)),
-    &[Act::PowerBeforeStart(14)],
-    started("old", Some(12))
+    &[Act::CreateInterface, Act::PowerBeforeStart(14)],
+    Applied::InterfaceCreated
 )]
 #[case::a_running_bands_level_is_recorded(
     started("old", None),

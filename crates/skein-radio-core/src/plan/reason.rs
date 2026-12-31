@@ -127,6 +127,48 @@ impl fmt::Display for StopReason {
     }
 }
 
+/// Why a band's interface is created (ADR-196): it does not exist, and the band starts in the
+/// same plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(CreateInterfaceReasonKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`CreateInterfaceReason`]. The text form is its label."
+)]
+pub enum CreateInterfaceReason {
+    /// The band has no interface, and radiod has no record of making one: since radiod started,
+    /// or since it stopped the band.
+    #[strum_discriminants(strum(to_string = "not-present"))]
+    NotPresent,
+    /// radiod made the band's interface, or started the band, and the interface is gone (a
+    /// driver reload, 05 §5.2's drift).
+    #[strum_discriminants(strum(to_string = "gone"))]
+    Gone,
+    /// The band is stopped before, in the same plan, and a stop removes its interface.
+    #[strum_discriminants(strum(to_string = "after-stop"))]
+    AfterStop,
+}
+
+impl CreateInterfaceReason {
+    /// Its kind, whose text form is its label.
+    #[must_use]
+    pub fn kind(self) -> CreateInterfaceReasonKind {
+        self.into()
+    }
+}
+
+impl TextForm for CreateInterfaceReasonKind {
+    const WHAT: &'static str = "create-interface reason";
+}
+
+impl fmt::Display for CreateInterfaceReason {
+    /// Its label.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.kind())
+    }
+}
+
 /// Why a band is started.
 #[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(

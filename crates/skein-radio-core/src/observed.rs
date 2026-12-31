@@ -81,6 +81,10 @@ impl Readings {
 pub enum Applied<P> {
     /// radiod has not started the band since it started itself, or stopped it since.
     Stopped,
+    /// radiod created the band's interface (ADR-196) and has not started the band on it: its
+    /// start failed, or did not run. The interface is radiod's own, so the next start does not
+    /// stop it first.
+    InterfaceCreated,
     /// radiod started the band with `plan`.
     Started {
         /// The plan the band started with.
@@ -95,6 +99,7 @@ impl<P> Applied<P> {
     pub fn map<Q>(self, f: impl FnOnce(P) -> Q) -> Applied<Q> {
         match self {
             Self::Stopped => Applied::Stopped,
+            Self::InterfaceCreated => Applied::InterfaceCreated,
             Self::Started { plan, tx_power } => Applied::Started {
                 plan: f(plan),
                 tx_power,
@@ -106,6 +111,7 @@ impl<P> Applied<P> {
     pub const fn as_ref(&self) -> Applied<&P> {
         match self {
             Self::Stopped => Applied::Stopped,
+            Self::InterfaceCreated => Applied::InterfaceCreated,
             Self::Started { plan, tx_power } => Applied::Started {
                 plan,
                 tx_power: *tx_power,
@@ -123,6 +129,7 @@ impl<P> Applied<P> {
                 tx_power: Some(level),
             },
             Self::Stopped => Self::Stopped,
+            Self::InterfaceCreated => Self::InterfaceCreated,
         }
     }
 }
@@ -149,6 +156,8 @@ impl<P> Recording<P> {
     fn after(self, action: BandAction<P>) -> Self {
         match action {
             BandAction::Stop { reason: _ } => Self::Applied(Applied::Stopped),
+            // Before the TX power and the start, which take the interface from here.
+            BandAction::CreateInterface { reason: _ } => Self::Applied(Applied::InterfaceCreated),
             BandAction::SetRegdomain {
                 regdomain: _,
                 reason: _,

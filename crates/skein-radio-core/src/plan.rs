@@ -7,11 +7,12 @@
 //! Each band is planned alone, so a band its verdict keeps down, or whose action fails, takes no
 //! other band with it (B16, 05 §5.4); the shell runs each band's actions in order and stops that
 //! band's at its first failure. A band's actions come in 05 §5.2's order: stop, the regdomain
-//! (step 2), the TX power (step 4), start (step 5). The TX power is set before every start, so a
-//! band never joins at the driver's default power, which can exceed its EIRP limit, and it is read
-//! back only after the join, as mac80211 reports no level before it (ADR-193, A12). One function,
-//! `in_order`, sets that order. A failed TX power leaves its band unstarted: the shell runs none of
-//! a band's actions after one that fails.
+//! (step 2), the interface's creation where it does not exist (ADR-196), the TX power (step 4),
+//! start (step 5). The TX power is set on the interface before every start, so a band never joins
+//! at the driver's default power, which can exceed its EIRP limit, and it is read back only after
+//! the join, as mac80211 reports no level before it (ADR-193, A12). One function, `in_order`, sets
+//! that order. A failed TX power leaves its band unstarted: the shell runs none of a band's actions
+//! after one that fails.
 //!
 //! What a band's plan compares (ADR-115's follow-up): the desired plan with the one radiod started
 //! the band with, part by part ([`PlanChange`]), the passphrase by
@@ -37,8 +38,9 @@ use crate::ran::{BandResult, NoSuchAction, Ran};
 mod reason;
 
 pub use reason::{
-    Changes, PlanChange, RegdomainReason, RegdomainReasonKind, Settled, SettledKind, StartReason,
-    StartReasonKind, StopReason, StopReasonKind, TxPowerReason, TxPowerReasonKind,
+    Changes, CreateInterfaceReason, CreateInterfaceReasonKind, PlanChange, RegdomainReason,
+    RegdomainReasonKind, Settled, SettledKind, StartReason, StartReasonKind, StopReason,
+    StopReasonKind, TxPowerReason, TxPowerReasonKind,
 };
 
 /// One action on a band, with its reason. `P` is the band's plan: [`Mesh24Plan`] or [`Mesh5Plan`],
@@ -82,8 +84,17 @@ pub enum BandAction<P> {
         /// Why.
         reason: StopReason,
     },
-    /// Start the band with this plan: its interface, its `wpa_supplicant` and the mesh (05 §5.2
-    /// step 5). `mesh5`'s CAC and the proof it gives come with S3.06.
+    /// Create the band's mesh interface, with its MAC address on its wiphy, for every card
+    /// (ADR-196): before its TX power, so the level is set on an interface that exists, whichever
+    /// path the card's quirk module takes (ADR-193 item 3).
+    #[strum_discriminants(strum(to_string = "create-interface"))]
+    #[non_exhaustive]
+    CreateInterface {
+        /// Why.
+        reason: CreateInterfaceReason,
+    },
+    /// Start the band with this plan on its interface: its `wpa_supplicant` unit, which joins the
+    /// mesh (05 §5.2 step 5, ADR-196). `mesh5`'s CAC and the proof it gives come with S3.06.
     #[strum_discriminants(strum(to_string = "start"))]
     #[non_exhaustive]
     Start {
@@ -126,6 +137,7 @@ impl<P> BandAction<P> {
             Self::Stop { reason } => BandAction::Stop {
                 reason: reason.clone(),
             },
+            Self::CreateInterface { reason } => BandAction::CreateInterface { reason: *reason },
             Self::Start { plan: _, reason } => BandAction::Start {
                 plan: (),
                 reason: reason.clone(),
@@ -145,6 +157,7 @@ impl<P> fmt::Display for BandAction<P> {
         match self {
             Self::SetRegdomain { regdomain, reason } => write!(f, "{kind} {regdomain}: {reason}"),
             Self::Stop { reason } => write!(f, "{kind}: {reason}"),
+            Self::CreateInterface { reason } => write!(f, "{kind}: {reason}"),
             Self::Start { plan: _, reason } => write!(f, "{kind}: {reason}"),
             Self::SetTxPower { power, reason } => write!(f, "{kind} {}: {reason}", power.level()),
         }
@@ -294,9 +307,9 @@ impl fmt::Display for Plan {
 /// decision reads before DFS (S3.06). Each band is planned alone (B16).
 ///
 /// # Examples
-/// A provisioned `ground` node that radiod has applied nothing to sets each band's TX power and
-/// starts it: the formula's with the default 5 dBi antennas (05 §2.3), 20 − 5 = 15 dBm on
-/// `mesh24` and 27 − 5 = 22 dBm on `mesh5`, before the band starts (ADR-193).
+/// A provisioned `ground` node that radiod has applied nothing to creates each band's interface,
+/// sets its TX power and starts it (ADR-193, ADR-196): the formula's with the default 5 dBi
+/// antennas (05 §2.3), 20 − 5 = 15 dBm on `mesh24` and 27 − 5 = 22 dBm on `mesh5`.
 ///
 /// ```
 /// use skein_radio_core::testing::{self, GROUND};
@@ -305,8 +318,10 @@ impl fmt::Display for Plan {
 /// let plan = plan(&testing::desired(GROUND), &Observed::at_start(), testing::start());
 /// assert_eq!(
 ///     plan.to_string(),
-///     "mesh24: set-tx-power 15 dBm: before-start\n\
+///     "mesh24: create-interface: not-present\n\
+///      mesh24: set-tx-power 15 dBm: before-start\n\
 ///      mesh24: start: not-started\n\
+///      mesh5: create-interface: not-present\n\
 ///      mesh5: set-tx-power 22 dBm: before-start\n\
 ///      mesh5: start: not-started\n",
 /// );
@@ -338,7 +353,7 @@ fn down_steps<P>(reason: &DownReason, observed: &ObservedBand<P>) -> BandSteps<P
         }))
     };
     match observed.applied() {
-        Applied::Started { .. } => stop(),
+        Applied::Started { .. } | Applied::InterfaceCreated => stop(),
         Applied::Stopped if observed.readings().has_interface() => stop(),
         Applied::Stopped => BandSteps::Settled(Settled::Down(reason.clone())),
     }
@@ -351,15 +366,21 @@ fn run_steps<R: BandRules>(
 ) -> BandSteps<config::Plan<R>> {
     /// What the band needs of its lifecycle, from radiod's record and the readings.
     enum Lifecycle {
-        /// Stop it, and start it again with the desired plan.
+        /// Stop it, which removes its interface, and start it again with the desired plan on a
+        /// new one.
         Restart {
             /// Why it stops.
             stop: StopReason,
             /// Why it starts again.
             start: StartReason,
         },
-        /// Start it.
-        Start(StartReason),
+        /// Start it, on a new interface if it has none.
+        Start {
+            /// Why its interface is created, if it has none.
+            create: Option<CreateInterfaceReason>,
+            /// Why it starts.
+            start: StartReason,
+        },
         /// It runs with the desired plan.
         Runs {
             /// The TX power radiod set since it started the band, if it did.
@@ -368,12 +389,20 @@ fn run_steps<R: BandRules>(
     }
 
     let readings = *observed.readings();
+    let interface_gone = readings.link == Reading::Known(MeshLink::NoInterface);
     let lifecycle = match observed.applied() {
         Applied::Stopped if readings.has_interface() => Lifecycle::Restart {
             stop: StopReason::Unrecorded,
             start: StartReason::Unrecorded,
         },
-        Applied::Stopped => Lifecycle::Start(StartReason::NotStarted),
+        Applied::Stopped => Lifecycle::Start {
+            create: Some(CreateInterfaceReason::NotPresent),
+            start: StartReason::NotStarted,
+        },
+        Applied::InterfaceCreated => Lifecycle::Start {
+            create: interface_gone.then_some(CreateInterfaceReason::Gone),
+            start: StartReason::NotStarted,
+        },
         Applied::Started {
             plan: applied,
             tx_power,
@@ -382,9 +411,10 @@ fn run_steps<R: BandRules>(
                 stop: StopReason::Changed(changes.clone()),
                 start: StartReason::Changed(changes),
             },
-            None if readings.link == Reading::Known(MeshLink::NoInterface) => {
-                Lifecycle::Start(StartReason::InterfaceGone)
-            }
+            None if interface_gone => Lifecycle::Start {
+                create: Some(CreateInterfaceReason::Gone),
+                start: StartReason::InterfaceGone,
+            },
             None => Lifecycle::Runs {
                 recorded: *tx_power,
             },
@@ -401,39 +431,46 @@ fn run_steps<R: BandRules>(
     // L5): the driver's default, the channel's maximum, is then the formula's result.
     let set_tx_power = desired_tx_power(plan.tx_ceiling(), readings).and_then(|power| {
         let reason = match &lifecycle {
-            Lifecycle::Restart { .. } | Lifecycle::Start(_) => Some(TxPowerReason::BeforeStart),
+            Lifecycle::Restart { .. } | Lifecycle::Start { .. } => Some(TxPowerReason::BeforeStart),
             Lifecycle::Runs { recorded } => tx_power_reason(power.level(), readings, *recorded),
         };
         reason.map(|reason| (power, reason))
     });
-    let (stop, start) = match lifecycle {
-        Lifecycle::Restart { stop, start } => (Some(stop), Some(start)),
-        Lifecycle::Start(start) => (None, Some(start)),
-        Lifecycle::Runs { recorded: _ } => (None, None),
+    let (stop, create_interface, start) = match lifecycle {
+        Lifecycle::Restart { stop, start } => (
+            Some(stop),
+            Some(CreateInterfaceReason::AfterStop),
+            Some(start),
+        ),
+        Lifecycle::Start { create, start } => (None, create, Some(start)),
+        Lifecycle::Runs { recorded: _ } => (None, None, None),
     };
     let start = start.map(|reason| (plan.clone(), reason));
     BandSteps::steps_or_settled(
-        in_order(stop, set_regdomain, set_tx_power, start),
+        in_order(stop, set_regdomain, create_interface, set_tx_power, start),
         Settled::Runs,
     )
 }
 
 /// A band's actions in their order, set here and nowhere else: 05 §5.2's, the stop first, then
-/// the regdomain (step 2), the TX power (step 4) and the start (step 5), so the band joins at the
-/// formula's level (ADR-193). A band has one action of each kind at most, so a run's report names
-/// the one that failed by its kind ([`BandResult::Failed`]).
+/// the regdomain (step 2), the interface's creation (ADR-196), the TX power (step 4) and the
+/// start (step 5), so the band joins at the formula's level, set on an interface that exists
+/// (ADR-193). A band has one action of each kind at most, so a run's report names the one that
+/// failed by its kind ([`BandResult::Failed`]).
 fn in_order<P>(
     stop: Option<StopReason>,
     set_regdomain: Option<(Regdomain, RegdomainReason)>,
+    create_interface: Option<CreateInterfaceReason>,
     set_tx_power: Option<(TxPower, TxPowerReason)>,
     start: Option<(P, StartReason)>,
 ) -> Vec<BandAction<P>> {
     let stop = stop.map(|reason| BandAction::Stop { reason });
     let set_regdomain =
         set_regdomain.map(|(regdomain, reason)| BandAction::SetRegdomain { regdomain, reason });
+    let create_interface = create_interface.map(|reason| BandAction::CreateInterface { reason });
     let set_tx_power = set_tx_power.map(|(power, reason)| BandAction::SetTxPower { power, reason });
     let start = start.map(|(plan, reason)| BandAction::Start { plan, reason });
-    [stop, set_regdomain, set_tx_power, start]
+    [stop, set_regdomain, create_interface, set_tx_power, start]
         .into_iter()
         .flatten()
         .collect()

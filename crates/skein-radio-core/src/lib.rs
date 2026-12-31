@@ -35,9 +35,10 @@ mod wake;
 pub use desired::Desired;
 pub use observed::{Applied, MeshLink, Observed, ObservedBand, Reading, Readings};
 pub use plan::{
-    BandAction, BandActionKind, BandSteps, Bands, Changes, Plan, PlanChange, RegdomainReason,
-    RegdomainReasonKind, Settled, SettledKind, StartReason, StartReasonKind, StopReason,
-    StopReasonKind, TxPowerReason, TxPowerReasonKind, plan,
+    BandAction, BandActionKind, BandSteps, Bands, Changes, CreateInterfaceReason,
+    CreateInterfaceReasonKind, Plan, PlanChange, RegdomainReason, RegdomainReasonKind, Settled,
+    SettledKind, StartReason, StartReasonKind, StopReason, StopReasonKind, TxPowerReason,
+    TxPowerReasonKind, plan,
 };
 pub use ran::{BandResult, Failure, NoSuchAction, Ran};
 pub use reconciler::{BandStatus, Command, Input, Outcome, OutcomeKind, RadioCore, Status, Step};
