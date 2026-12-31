@@ -12,6 +12,7 @@ use netlink_packet_core::{DoneMessage, Nla as _};
 use nix::errno::Errno;
 use rstest::rstest;
 
+use super::testing::{emitted, header};
 use super::*;
 
 /// A file whose descriptor stands for a namespace's: the request carries only its number.

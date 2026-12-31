@@ -381,19 +381,6 @@ impl Setting {
         }
     }
 
-    /// The setting of `run`, for tests.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn of(run: &skein_sim_model::scenario::Run) -> Self {
-        Self::new(
-            run.duration(),
-            run.seed(),
-            run.nodes()
-                .iter()
-                .map(|(&id, node)| (id, node.eud().map(|eud| eud.igmp))),
-        )
-    }
-
     /// Every EUD of the run, and how it receives a group's datagrams.
     fn euds(&self) -> Vec<(NodeId, Membership)> {
         self.nodes
@@ -1607,5 +1594,7 @@ impl WorkError for TrafficError {
 
 #[cfg(test)]
 mod fake_net;
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

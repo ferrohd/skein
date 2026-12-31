@@ -317,18 +317,6 @@ impl NoDataHeader {
 }
 
 impl<'p> DataFrame<'p> {
-    /// The data frame whose first bytes are `prefix`, as [`classify`] reads one.
-    ///
-    /// # Errors
-    /// [`NoDataHeader`] for fewer bytes than its header takes, or a protected frame without its
-    /// CCMP header.
-    #[cfg(test)]
-    pub(crate) fn parse(prefix: &'p [u8]) -> Result<Self, NoDataHeader> {
-        let short = NoDataHeader::Short(prefix.len());
-        let (header, rest) = Header::parse(prefix).ok_or(short)?;
-        Self::after(header, rest, prefix.len())
-    }
-
     /// The data frame of `header` whose bytes after the receiver are `rest`, of a frame whose
     /// first bytes are `length` long.
     fn after(header: Header, rest: &'p [u8], length: usize) -> Result<Self, NoDataHeader> {
@@ -380,5 +368,7 @@ impl<'p> DataFrame<'p> {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

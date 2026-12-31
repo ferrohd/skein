@@ -13,8 +13,9 @@ use skein_sim_model::ids::Link;
 use skein_sim_model::scenario::{Acted, Run};
 use skein_sim_model::testing::{played, static_node};
 
+use super::testing::read_rows;
 use super::*;
-use crate::output::columns::header;
+use crate::output::columns::testing::header;
 use crate::testbed::fakes::run;
 
 /// The actions of `events`, in a run of nodes 1 and 4.

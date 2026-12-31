@@ -539,27 +539,13 @@ impl OutputError {
             Refused::Unreadable(source) => Self::io("read", dir, source),
         }
     }
-
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::NotEmpty(_) => "output-not-empty",
-            Self::RouteAtOwnName { .. } => "output-route-at-own-name",
-            Self::Io { .. } => "output-failed",
-            Self::Record { .. } | Self::Nodes { .. } | Self::Ending(_) | Self::Provenance(_) => {
-                "output-record-invalid"
-            }
-            Self::Plot { .. } | Self::ComparePlot { .. } => "output-plot-failed",
-            Self::Columns(_) => "output-columns",
-        }
-    }
 }
 
 pub(crate) mod columns;
 pub mod comparison;
 pub mod report;
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

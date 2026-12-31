@@ -248,14 +248,6 @@ impl<R> Clone for Rows<R> {
 pub(super) struct WriterGone;
 
 impl<R> Rows<R> {
-    /// The producers' end of a channel whose other end the caller reads, as the writer would: for
-    /// the tests, which read it on their paused clock.
-    #[cfg(test)]
-    pub(super) fn channel() -> (Self, mpsc::Receiver<Message<R>>) {
-        let (sender, receiver) = mpsc::channel(ROWS_IN_FLIGHT);
-        (Self { sender }, receiver)
-    }
-
     /// Hands `row` to the writer, into its file, waiting while the channel is full.
     #[expect(
         clippy::map_err_ignore,
@@ -545,5 +537,7 @@ impl CsvError {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

@@ -10,9 +10,8 @@ use skein_common::radio::{PeerLink as Plink, Width};
 use skein_common::testing::{mac, node_id};
 
 use super::*;
-use crate::output::columns::header;
-use crate::testbed::netlink::if_index;
-use crate::testbed::netlink::nl80211::Channel;
+use crate::output::columns::testing::header;
+use crate::testbed::netlink::testing::{Channel, if_index};
 
 #[tokio::test]
 #[expect(

@@ -30,8 +30,7 @@ use tokio_util::task::AbortOnDropHandle;
 use super::NetlinkError;
 
 /// A netlink socket skein-sim opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(test, derive(strum::VariantArray))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]
 pub enum NetlinkSocket {
     /// Generic netlink, for hwsim and nl80211.
     Generic,
@@ -191,18 +190,6 @@ impl<H> Connection<H> {
     }
 }
 
-#[cfg(test)]
-impl<H> Connection<H> {
-    /// A connection whose task is `task`, not a socket's: for the tests that watch when the task
-    /// ends.
-    pub(crate) fn stand_in(handle: H, task: impl Future<Output = ()> + Send + 'static) -> Self {
-        Self {
-            handle,
-            task: AbortOnDropHandle::new(tokio::spawn(task)),
-        }
-    }
-}
-
 /// Runs the `connection` of a netlink socket of kind `socket` until it ends. One that ends with an
 /// error, the socket's, has already failed every request still waiting with it (netlink-proto), so
 /// here it is only logged.
@@ -227,5 +214,7 @@ fn closed(ended: Result<(), JoinError>) -> Result<(), JoinError> {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

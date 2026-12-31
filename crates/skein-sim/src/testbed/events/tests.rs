@@ -121,7 +121,7 @@ fn temp_log() -> (TempDir, EventLog) {
 /// The rows a play wrote into the log in `dir`, read back while the log is open: each was written
 /// out at once.
 fn logged(dir: &TempDir) -> Vec<EventRow> {
-    log::read_rows(&dir.path().join(EVENTS))
+    log::testing::read_rows(&dir.path().join(EVENTS))
 }
 
 /// Each set a medium took, at the run's time it came.

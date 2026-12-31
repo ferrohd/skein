@@ -395,72 +395,6 @@ impl<F> Emitable for Message<F> {
     }
 }
 
-/// A reply as the kernel sent it, written in hex: its generic netlink header (command, version, two
-/// reserved bytes), then its attributes. For the tests that replay recorded replies.
-#[cfg(test)]
-pub(crate) fn recorded<F>(reply: &str) -> Message<F> {
-    let bytes = recorded_bytes(reply);
-    let header = GenlHeader {
-        cmd: bytes[0],
-        version: bytes[1],
-    };
-    Message::parse_with_param(&bytes[4..], header).expect("a reply")
-}
-
-/// The bytes of `text`, hex digits with whitespace anywhere between them: a reply as [`recorded`]
-/// takes it, or bytes as a standard prints them.
-#[cfg(test)]
-pub(crate) fn recorded_bytes(text: &str) -> Vec<u8> {
-    let digits: String = text.split_whitespace().collect();
-    hex::decode(digits).expect("hex")
-}
-
-/// The reply to `command` whose attributes are `bytes`, what follows its generic netlink header;
-/// `None` if they are no attributes.
-#[cfg(test)]
-pub(crate) fn reply_of<F>(command: u8, bytes: &[u8]) -> Option<Message<F>> {
-    let header = GenlHeader {
-        cmd: command,
-        version: 1,
-    };
-    Message::parse_with_param(bytes, header).ok()
-}
-
-/// `bytes` with a few of them changed, and maybe cut: a reply almost as the kernel sent it.
-#[cfg(test)]
-pub(crate) fn changed(bytes: Vec<u8>) -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
-    use proptest::prelude::*;
-    let length = bytes.len();
-    (
-        prop::collection::vec((0..length, any::<u8>()), 1..8),
-        prop::option::of(0..length),
-    )
-        .prop_map(move |(changes, cut)| {
-            let mut changed = bytes.clone();
-            for (at, byte) in changes {
-                changed[at] = byte;
-            }
-            changed.truncate(cut.unwrap_or(length));
-            changed
-        })
-}
-
-/// An attribute's header: length with the 4-byte header, and type. For the tests that check a
-/// request's bytes.
-#[cfg(test)]
-pub(crate) fn header(value_len: u16, kind: u16) -> Vec<u8> {
-    let len = value_len.checked_add(4).expect("a short attribute");
-    [len.to_ne_bytes(), kind.to_ne_bytes()].concat()
-}
-
-/// The attributes of `message`, as they go out after its generic netlink header.
-#[cfg(test)]
-pub(crate) fn emitted<F>(message: &Message<F>) -> Vec<u8> {
-    let mut buffer = Vec::new();
-    message.emit(&mut buffer).expect("emitted");
-    buffer
-}
-
 impl<F> ParseableParametrized<[u8], GenlHeader> for Message<F> {
     fn parse_with_param(buffer: &[u8], header: GenlHeader) -> Result<Self, DecodeError> {
         Ok(Self::new(header.cmd, attributes_of(buffer)?))
@@ -508,5 +442,7 @@ fn acknowledgement(error: &ErrorMessage) -> Result<u32, NetlinkError> {
     u32::try_from(error.code).map_err(|_| NetlinkError::nack(error))
 }
 
+#[cfg(test)]
+pub(crate) mod testing;
 #[cfg(test)]
 mod tests;

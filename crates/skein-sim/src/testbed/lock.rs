@@ -23,14 +23,6 @@ pub(crate) struct RunLock {
 }
 
 impl RunLock {
-    /// A lock that locks nothing, for the tests on fake ports: its file is `/dev/null`, unlocked.
-    #[cfg(test)]
-    pub(super) fn fake() -> Self {
-        Self {
-            _file: File::open("/dev/null").expect("/dev/null"),
-        }
-    }
-
     /// Takes the lock on `path`, creating the file and its directory if needed.
     ///
     /// # Errors
@@ -87,16 +79,6 @@ impl LockError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_second_run_is_refused_while_the_first_holds_the_lock_and_allowed_after() {
-        let tmp = tempfile::tempdir().expect("a directory");
-        let path = tmp.path().join("run").join("lock");
-        let first = RunLock::acquire(&path).expect("free");
-        assert!(matches!(RunLock::acquire(&path), Err(LockError::Held(p)) if p == path));
-        drop(first);
-        let _again = RunLock::acquire(&path).expect("free again");
-    }
-}
+mod testing;
+#[cfg(test)]
+mod tests;

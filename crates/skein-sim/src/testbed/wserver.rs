@@ -194,15 +194,6 @@ impl Wserver {
         })
     }
 
-    /// A connection over `stream`, for tests that need one but send nothing.
-    #[cfg(test)]
-    pub(super) fn over(stream: UnixStream) -> Self {
-        Self {
-            socket: PathBuf::from("test"),
-            stream,
-        }
-    }
-
     /// Sends `updates` in order, each after the reply to the one before.
     ///
     /// # Errors
@@ -225,5 +216,7 @@ impl Wserver {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

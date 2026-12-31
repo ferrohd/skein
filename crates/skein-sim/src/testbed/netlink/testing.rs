@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The tests' fixtures of the netlink code, which the rest of skein-sim's tests share (`fakes`
-//! re-exports them): what a test's work logs, and an interface index.
+//! re-exports them): what a test's work logs, and an interface index; and the test helpers of the
+//! set's other modules, exported here as the production code is in `netlink`.
 
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,6 +15,8 @@ use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::IfIndex;
+pub(crate) use crate::testbed::genl::testing::{emitted, header, recorded_bytes};
+pub(crate) use crate::testbed::metrics::nl80211::Channel;
 
 /// The interface index `index`, which is never 0.
 #[track_caller]

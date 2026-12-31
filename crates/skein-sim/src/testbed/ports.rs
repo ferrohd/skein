@@ -182,16 +182,6 @@ impl NetnsFd {
         self.netns
     }
 
-    /// A namespace that is not one, for the fakes: its descriptor is `/dev/null`'s.
-    #[cfg(test)]
-    pub(super) fn fake(netns: Netns) -> Self {
-        let file = std::fs::File::open("/dev/null").expect("/dev/null");
-        Self {
-            netns,
-            fd: Arc::new(file.into()),
-        }
-    }
-
     /// The way into this namespace for work on a thread of its own.
     #[must_use]
     pub(crate) fn entrance(&self) -> Entrance {
@@ -369,15 +359,6 @@ impl<'a> PlacedVeth<'a> {
     ) -> Result<Self, Misplaced> {
         let ends = [node.place(link.node_end())?, eud.place(link.eud_end())?];
         Ok(Self { ends })
-    }
-
-    /// The node whose link it is.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn node(&self) -> NodeId {
-        match self.ends[0].what.netns() {
-            Netns::Node(node) | Netns::Eud(node) => node,
-        }
     }
 
     /// Its ends: the node's, then the EUD's.
@@ -928,8 +909,7 @@ impl PortError {
 }
 
 /// What was being done with a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(test, derive(strum::VariantArray))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]
 pub enum FileAction {
     /// Reading it.
     Read,
@@ -970,5 +950,7 @@ impl fmt::Display for FileAction {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;
