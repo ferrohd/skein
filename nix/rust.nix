@@ -229,8 +229,8 @@ let
       "strum"
       # ADR-095: lists with at least one element.
       "vec1"
-      # ADR-115: the mesh passphrase is wiped when dropped.
-      "zeroize"
+      # ADR-190: the validator's passphrase, until the validator leaves for skein-config (S3.16f).
+      "skein-passphrase"
       # S2.32, vetted in its PR (ADR-081 item 5): the hex digits of MACs and machine IDs.
       "hex"
     ];
@@ -269,6 +269,11 @@ let
       "strum"
       # AGENTS.md *Errors*: a run report that names no action of its plan, a compile-time derive (S3.01p).
       "thiserror"
+    ];
+    # ADR-190 item 4: the mesh passphrase, wiped when dropped (ADR-115); no Skein crate.
+    skein-passphrase = [
+      "thiserror"
+      "zeroize"
     ];
     # ADR-186: systemd over D-Bus, for skein-sim and radiod; no netlink and nothing of the simulator.
     skein-systemd = [

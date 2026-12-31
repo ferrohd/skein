@@ -1610,11 +1610,21 @@ dependencies = [
  "serde_json",
  "sha2",
  "skein-common",
+ "skein-passphrase",
  "strum",
  "tempfile",
  "thiserror",
  "toml",
  "vec1",
+]
+
+[[package]]
+name = "skein-passphrase"
+version = "0.0.0"
+dependencies = [
+ "rstest",
+ "tempfile",
+ "thiserror",
  "zeroize",
 ]
 

@@ -3,8 +3,8 @@
 
 //! The mesh passphrase (ADR-076 item 3, ADR-115): its file's path, its read into a buffer that is
 //! wiped when dropped, its validation into a [`Passphrase`], and why a node has none
-//! ([`PassphraseProblem`]). Only radiod, gossipd and the simulator read it (07 §6.3). It
-//! names nothing else of this crate, so it moves into a crate of its own (ADR-190 item 4).
+//! ([`PassphraseProblem`]). Only radiod, gossipd and the simulator read it (07 §6.3); it
+//! depends on no other Skein crate (ADR-190 item 4).
 
 use std::fmt;
 use std::io;
@@ -40,7 +40,7 @@ pub enum PassphraseError {
 ///
 /// ```compile_fail,E0277
 /// fn copied<T: Clone>() {}
-/// copied::<skein_common::passphrase::Passphrase>();
+/// copied::<skein_passphrase::Passphrase>();
 /// ```
 pub struct Passphrase(String);
 
