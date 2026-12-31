@@ -4,8 +4,8 @@
 //! Constructors of this crate's shared values for tests (feature `test-util`): every crate's tests
 //! build node IDs, MACs and durations with these, rather than each with a copy of its own. A value
 //! that is not one panics at the test's line (`#[track_caller]`), or fails the build in a `const`.
-//! The configuration side keeps its own: the TX power formula's `testing` module and the fixtures
-//! Nix writes.
+//! The configuration side keeps its own in its crates: skein-config's and skein-profiles' `testing`
+//! and the fixtures Nix writes.
 
 use std::time::Duration;
 

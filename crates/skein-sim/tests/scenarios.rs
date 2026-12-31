@@ -32,7 +32,7 @@ fn example(name: &str) -> PathBuf {
 }
 
 /// A node system as simhost links it, in a fresh directory of the target's temporary directory: a
-/// directory whose `etc/skein` holds `defaults_toml` and `skein-common`'s `profiles.json`, and
+/// directory whose `etc/skein` holds `defaults_toml` and skein-profiles' `profiles.json`, and
 /// the link to it, which simhost's other paths go with.
 fn node_system(test_name: &str, defaults_toml: &str) -> Paths {
     let dir = fresh(test_name);

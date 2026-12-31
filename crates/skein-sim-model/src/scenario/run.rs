@@ -701,8 +701,8 @@ impl ImageConfig {
         }
     }
 
-    /// The reference node's configuration, `skein-common`'s fixtures, which Nix writes (ADR-077;
-    /// the reference node, ADR-085 item 8), for tests (feature `test-util`).
+    /// The reference node's configuration, skein-config's and skein-profiles' fixtures, which Nix
+    /// writes (ADR-077; the reference node, ADR-085 item 8), for tests (feature `test-util`).
     #[cfg(any(test, feature = "test-util"))]
     #[must_use]
     pub fn reference() -> Self {

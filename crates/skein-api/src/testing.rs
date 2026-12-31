@@ -29,7 +29,7 @@ pub fn revision(text: &str) -> Revision {
 }
 
 /// The validator's [`config::assess`] of the reference node (its `defaults.toml` and
-/// `profiles.json`, skein-config's and skein-common's `fixtures`) with this `node.toml` and
+/// `profiles.json`, skein-config's and skein-profiles' `fixtures`) with this `node.toml` and
 /// `mesh-passphrase` file, `None` for a file that does not exist: what radiod's validator gives,
 /// and its core plans from.
 ///
