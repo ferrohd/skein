@@ -10,7 +10,7 @@ use std::time::Duration;
 use proptest::prelude::*;
 use skein_common::identity::NodeId;
 use skein_common::testing::node_id;
-use skein_sim_model::link::Outcome;
+use skein_sim_model::link::CardedOutcome;
 use skein_sim_model::scenario::ImageConfig;
 use skein_sim_model::testing::static_node;
 
@@ -219,7 +219,7 @@ proptest! {
             .at(Duration::ZERO)
             .rows
             .iter()
-            .filter(|row| matches!(row.outcome, Outcome::OtherChannel))
+            .filter(|row| matches!(row.outcome, CardedOutcome::OtherChannel))
             .map(|row| (row.band, row.from, row.to))
             .collect();
 

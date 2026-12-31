@@ -16,7 +16,7 @@ use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole, NodeId};
 use skein_common::radio::Band;
 use skein_sim_model::ids::Seed;
 use skein_sim_model::link::LinkPlan;
-use skein_sim_model::scenario::{Eud, EudLink, Flow, Run, Timeline};
+use skein_sim_model::scenario::{Eud, EudLink, Flow, ImageConfig, Run, Timeline};
 
 use super::node_system::NodeSystem;
 
@@ -63,13 +63,14 @@ pub struct Plan {
 
 impl Plan {
     /// The plan of `run`, whose nodes boot `system` with `passphrase`, and whose radios' links
-    /// follow `links`.
+    /// follow the run's link plan with the node image's configuration `image`: every radio of it is
+    /// one of the plan's nodes'.
     #[must_use]
     pub(crate) fn of(
         run: &Run,
         system: NodeSystem,
         passphrase: Passphrase,
-        links: LinkPlan,
+        image: &ImageConfig,
     ) -> Self {
         let nodes = run
             .nodes()
@@ -84,7 +85,7 @@ impl Plan {
             nodes,
             system,
             passphrase: Arc::new(passphrase),
-            links,
+            links: LinkPlan::new(run, image),
             events: run.events().clone(),
             flows: run.traffic().to_vec(),
             seed: run.seed(),
@@ -164,12 +165,12 @@ impl Plan {
     /// The plan of `run` with the node image's configuration `image`, for tests: the system and
     /// the passphrase are made up.
     #[cfg(test)]
-    pub(super) fn of_run(run: &Run, image: &skein_sim_model::scenario::ImageConfig) -> Self {
+    pub(super) fn of_run(run: &Run, image: &ImageConfig) -> Self {
         Self::of(
             run,
             NodeSystem::new("/nix/store/test-nixos-system-skein-sim".into()).expect("system"),
             Passphrase::from_file_content(TEST_PASSPHRASE).expect("passphrase"),
-            LinkPlan::new(run, image),
+            image,
         )
     }
 }
@@ -537,5 +538,7 @@ const fn is_interface_name(name: &[u8]) -> bool {
     true
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

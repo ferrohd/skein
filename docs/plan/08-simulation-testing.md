@@ -262,7 +262,8 @@ skein-sim updates per-link SNR at 1–10 Hz through the wserver socket of the Mi
 How a run sets them (ADR-105):
 - **Before the boot:** once every radio exists, skein-sim reads each running radio's `card_max` over nl80211 (the
   channel's maximum TX power, rounded down to whole dBm). It then sets each direction of every pair whose bands run on
-  the same channel with `ONE_WAY_SNR_UPDATE`, at the t = 0 positions.
+  the same channel with `ONE_WAY_SNR_UPDATE`, at the t = 0 positions. A running radio without a `card_max` fails the
+  setup: no link runs without its card's limit, nor at wmediumd's default SNR (S3.02o).
   - **Simhost's IT regdb:** 20 dBm on `mesh24`, 26 dBm on `mesh5` (500 mW), above etsi's formula, so the links are
     those of `skein-sim check --links`.
   - **Never set:** pairs across bands, pairs with a band that is down, and pairs on different channels, which the

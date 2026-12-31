@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use skein_common::identity::NodeId;
 use skein_common::radio::Band;
-use skein_sim_model::link::{CUT_SNR, LinkPlan, Outcome, Snr};
+use skein_sim_model::link::{CUT_SNR, CardedLinkPlan, CardedOutcome, Snr};
 use tracing::debug;
 
 use super::plan::Radio;
@@ -41,10 +41,11 @@ pub(crate) const UPDATE_PERIOD: Duration = Duration::from_millis(100);
 
 /// What the testbed sets in wmediumd: each direction's SNR as the link plan gives it at a time,
 /// with the nodes that are off cut, and what it last sent, the plan of a time that only moves
-/// forward.
+/// forward. The plan has every radio's `card_max`, so every direction it sets has its budget's SNR
+/// or a cut, never wmediumd's default.
 #[derive(Debug, Clone)]
 pub(crate) struct LinkUpdates {
-    plan: LinkPlan,
+    plan: CardedLinkPlan,
     sent: BTreeMap<(Band, NodeId, NodeId), Snr>,
     /// The run's time `sent` is the plan of: the latest asked for.
     at: Duration,
@@ -56,7 +57,7 @@ impl LinkUpdates {
     /// Nothing sent yet, every node on: the first [`Self::changes_at`] gives every direction of
     /// every pair of radios on one channel.
     #[must_use]
-    pub(crate) const fn new(plan: LinkPlan) -> Self {
+    pub(crate) const fn new(plan: CardedLinkPlan) -> Self {
         Self {
             plan,
             sent: BTreeMap::new(),
@@ -91,11 +92,10 @@ impl LinkUpdates {
         for row in self.plan.at(self.at).rows {
             let off = self.off.contains(&row.from) || self.off.contains(&row.to);
             let snr = match row.outcome {
-                Outcome::Budget(budget) if !off => budget.snr(),
-                Outcome::Budget(_) | Outcome::Cut | Outcome::NotFinite => CUT_SNR,
-                // Other channels are wmediumd's configuration's to cut, for the run; and the setup
-                // reads every running radio's card before the first set.
-                Outcome::OtherChannel | Outcome::TxPowerAtRunTime => continue,
+                CardedOutcome::Budget(budget) if !off => budget.snr(),
+                CardedOutcome::Budget(_) | CardedOutcome::Cut | CardedOutcome::NotFinite => CUT_SNR,
+                // Other channels are wmediumd's configuration's to cut, for the run.
+                CardedOutcome::OtherChannel => continue,
             };
             if self.sent.insert((row.band, row.from, row.to), snr) != Some(snr) {
                 changes.push(SnrUpdate {

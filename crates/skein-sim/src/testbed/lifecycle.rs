@@ -9,7 +9,9 @@
 //!
 //! The medium comes first: wmediumd runs before any radio exists, so every radio goes through it.
 //! Each radio's `card_max` is read when it is created, before it leaves simhost's namespace, and
-//! every link's SNR is set once every radio exists (ADR-105). The containers come last, once every
+//! every link's SNR is set once every radio exists (ADR-105), from the link plan with every
+//! radio's `card_max`: a radio without one fails the setup, so no link runs on a TX power without
+//! its card's limit, nor on wmediumd's default SNR. The containers come last, once every
 //! node's radios and EUD link are in its namespace, as a node's hardware is there before it boots:
 //! every container's files first, then every boot at once. Removal stops the containers first,
 //! then takes every node's interfaces out of their masters, then destroys the radios, every node's
@@ -43,7 +45,7 @@ use skein_common::identity::NodeId;
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::Khz;
 use skein_common::tx_power::TxLevel;
-use skein_sim_model::link::CardMax;
+use skein_sim_model::link::{CardMaxMissing, CardedLinkPlan, LinkPlan};
 use thiserror::Error;
 use tokio::time::Instant;
 use tracing::{Instrument as _, Span, debug, error, info, info_span, instrument, warn};
@@ -147,9 +149,10 @@ impl Drop for NotDown {
 /// script its hold plays.
 ///
 /// # Errors
-/// [`SetupFailed`] at the first step that fails, after removing everything built before it. All
-/// containers' files are written, even after one fails; of the boots, the first that fails ends
-/// the wait for the others.
+/// [`SetupFailed`] at the first step that fails, after removing everything built before it; a
+/// radio of the plan's link plan whose `card_max` was not read fails reading it. All containers'
+/// files are written, even after one fails; of the boots, the first that fails ends the wait for
+/// the others.
 ///
 /// # Cancel safety
 /// Not cancel-safe: a setup dropped half way leaves what it built (but the radios, which go with
@@ -172,7 +175,7 @@ pub(crate) async fn up<'l, P: PortSet>(
         Err(source) => {
             return Err(SetupFailed {
                 step: Step::StartMedium,
-                source,
+                source: source.into(),
                 rollback: Vec::new(),
             });
         }
@@ -196,15 +199,14 @@ pub(crate) async fn up<'l, P: PortSet>(
         if let Err((step, source)) =
             build_node(node, &mut ports, &mut built.namespaces, &mut radios).await
         {
-            return Err(undo(step, source, ports, built).await);
+            return Err(undo(step, source.into(), ports, built).await);
         }
         debug!(node = %node.id(), "node built");
     }
-    let mut links = LinkUpdates::new(plan.links().clone().with_cards(|node, band| {
-        cards
-            .get(&Radio::new(node, band))
-            .map_or(CardMax::Unknown, |&level| CardMax::Reported(level))
-    }));
+    let mut links = match carded(plan.links(), &cards) {
+        Ok(carded) => LinkUpdates::new(carded),
+        Err((step, source)) => return Err(undo(step, source, ports, built).await),
+    };
     let initial = links.changes_at(Duration::ZERO);
     let set = built
         .medium
@@ -212,13 +214,13 @@ pub(crate) async fn up<'l, P: PortSet>(
         .instrument(Step::SetLinks.span())
         .await;
     if let Err(source) = set {
-        return Err(undo(Step::SetLinks, source, ports, built).await);
+        return Err(undo(Step::SetLinks, source.into(), ports, built).await);
     }
     info!(links = initial.len(), "links set");
     if let Err((step, source)) =
         prepare_and_boot(plan, &ports.containers, &mut built.containers).await
     {
-        return Err(undo(step, source, ports, built).await);
+        return Err(undo(step, source.into(), ports, built).await);
     }
     let Built {
         medium,
@@ -248,7 +250,7 @@ pub(crate) async fn up<'l, P: PortSet>(
         Ok(cues) => cues,
         Err(source) => {
             let (ports, built) = up.dismantle();
-            return Err(undo(Step::PlaceEvents, source, ports, built).await);
+            return Err(undo(Step::PlaceEvents, source.into(), ports, built).await);
         }
     };
     info!(nodes = plan.nodes().len(), "testbed up");
@@ -263,7 +265,7 @@ pub(crate) async fn up<'l, P: PortSet>(
 /// The failure of `step`, once what `built` holds is removed.
 async fn undo<P: PortSet>(
     step: Step,
-    source: PortError,
+    source: StepError,
     ports: Ports<P>,
     built: Built<P>,
 ) -> SetupFailed {
@@ -275,6 +277,21 @@ async fn undo<P: PortSet>(
         source,
         rollback,
     }
+}
+
+/// `links` with each radio's `card_max` as the setup read it into `cards`: a radio without one fails
+/// reading it, so no link runs without its card's limit.
+fn carded(
+    links: &LinkPlan,
+    cards: &BTreeMap<Radio, TxLevel>,
+) -> Result<CardedLinkPlan, (Step, StepError)> {
+    links
+        .clone()
+        .with_cards(|node, band| cards.get(&Radio::new(node, band)).copied())
+        .map_err(|missing| {
+            let step = Step::ReadCardMax(Radio::new(missing.node, missing.band));
+            (step, missing.into())
+        })
 }
 
 /// The radios whose `card_max` is read, with the frequency of each, and the levels read so far.
@@ -821,9 +838,20 @@ pub struct SetupFailed {
     pub(crate) step: Step,
     /// Why.
     #[source]
-    pub(crate) source: PortError,
+    pub(crate) source: StepError,
     /// The removal steps that failed while undoing the steps before; none if all went.
     pub rollback: Vec<RemovalFailed>,
+}
+
+/// Why a step of building the testbed failed.
+#[derive(Debug, Error)]
+pub(crate) enum StepError {
+    /// A port could not do it.
+    #[error(transparent)]
+    Port(#[from] PortError),
+    /// A radio of the run's link plan has no `card_max` read: its links have no TX power (05 §2.3).
+    #[error(transparent)]
+    CardMaxMissing(#[from] CardMaxMissing),
 }
 
 /// Removing the testbed failed in some steps; the others were done.
