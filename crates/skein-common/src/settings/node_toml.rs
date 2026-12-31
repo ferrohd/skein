@@ -9,6 +9,7 @@ use std::ops::Range;
 use thiserror::Error;
 use toml::Table;
 
+use super::SettingsErrorKind;
 use super::files::{NodeFile, Section, ServiceSections};
 use crate::radio::Mounting;
 
@@ -74,10 +75,11 @@ impl Eq for NodeToml {}
 pub struct NodeTomlError(#[source] pub(super) toml::de::Error);
 
 impl NodeTomlError {
-    /// Stable, low-cardinality label for logs, status and metrics.
+    /// Stable, low-cardinality label for logs, status and metrics: [`SettingsErrorKind::Node`]'s
+    /// text.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
-        "node-toml-invalid"
+    pub fn kind(&self) -> &'static str {
+        SettingsErrorKind::Node.into()
     }
 
     /// What is wrong, without its position: for a caller that reports it at its own source.

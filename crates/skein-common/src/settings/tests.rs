@@ -11,6 +11,7 @@ use proptest::prelude::*;
 use strum::VariantArray;
 
 use super::*;
+use crate::name::assert_text_forms;
 
 #[test]
 fn a_section_that_is_not_a_struct_reads_as_toml_reads_it() {
@@ -114,4 +115,31 @@ fn load_reads_both_files_takes_no_node_toml_as_a_fresh_node_and_names_the_file_i
         )),
         "defaults.toml is read first"
     );
+}
+
+/// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
+fn settings_error_kind_index(kind: SettingsErrorKind) -> usize {
+    match kind {
+        SettingsErrorKind::Defaults => 0,
+        SettingsErrorKind::Node => 1,
+        SettingsErrorKind::Missing => 2,
+        SettingsErrorKind::Io => 3,
+    }
+}
+
+#[test]
+fn settings_error_kinds_print_as_their_labels_and_parse_back() {
+    for (i, &kind) in SettingsErrorKind::VARIANTS.iter().enumerate() {
+        assert_eq!(
+            settings_error_kind_index(kind),
+            i,
+            "SettingsErrorKind::VARIANTS order"
+        );
+    }
+    assert_text_forms::<SettingsErrorKind>(&[
+        "defaults-toml-invalid",
+        "node-toml-invalid",
+        "config-value-missing",
+        "config-io",
+    ]);
 }

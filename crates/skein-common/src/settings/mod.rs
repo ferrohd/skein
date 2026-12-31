@@ -21,7 +21,7 @@ mod files;
 mod node_toml;
 mod table;
 
-pub use error::{RadioKey, Setting, SettingsError};
+pub use error::{RadioKey, Setting, SettingsError, SettingsErrorKind};
 pub use files::{Section, merge_tables};
 pub use node_toml::{NodeToml, NodeTomlError};
 

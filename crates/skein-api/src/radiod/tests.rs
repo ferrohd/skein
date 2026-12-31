@@ -8,7 +8,7 @@ use rstest::rstest;
 use serde_json::json;
 use skein_common::non_empty::NonEmpty;
 use skein_common::passphrase::{PassphraseError, PassphraseProblem};
-use skein_common::settings::{NODE_PATH, SettingsError};
+use skein_common::settings::{NODE_PATH, SettingsError, SettingsErrorKind};
 use skein_common::tx_power::AntennaFault;
 use skein_common::tx_power::testing::below_minimum;
 use skein_radio_core::testing as core_testing;
@@ -104,7 +104,10 @@ fn a_config_problem_says_the_error_with_its_sources() {
         path: PathBuf::from(NODE_PATH),
         source: io::Error::from(io::ErrorKind::PermissionDenied),
     }));
-    assert_eq!(problem.kind, ConfigErrorKind::Io);
+    assert_eq!(
+        problem.kind,
+        ConfigErrorKind::Settings(SettingsErrorKind::Io)
+    );
     assert_eq!(
         problem.message,
         "cannot read /persist/skein/node.toml: permission denied"
@@ -213,7 +216,7 @@ fn a_band_state_radiod_never_sends_is_refused(
 fn an_unreadable_configuration_keeps_both_bands_down() {
     let assessment = Assessment::Unreadable {
         error: ConfigProblem {
-            kind: ConfigErrorKind::Node,
+            kind: ConfigErrorKind::Settings(SettingsErrorKind::Node),
             message: "node.toml is not valid".to_owned(),
         },
     };

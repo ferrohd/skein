@@ -19,7 +19,9 @@ use crate::non_empty::NonEmpty;
 use crate::passphrase::{PassphraseError, PassphraseProblem};
 use crate::radio::{Khz, Mounting, Regdomain, TxLevel};
 use crate::regulatory::{LinkSecurity, LinkSettings, MaxEirp, Mesh5Band, Mesh24Band, PowerLimits};
-use crate::settings::{NodeToml, RadioKey, Section, Setting, SettingsError, merge_tables};
+use crate::settings::{
+    NodeToml, RadioKey, Section, Setting, SettingsError, SettingsErrorKind, merge_tables,
+};
 use crate::tx_power::{self, Antenna, AntennaFault, Limit, TxCeiling};
 use crate::units::{Db, Dbi, Dbm};
 
@@ -1462,6 +1464,55 @@ fn config_error_kinds_print_as_their_labels_and_parse_back() {
         "profile-not-shipped",
         "config-io",
     ]);
+}
+
+/// Position of each kind in `VARIANTS`; the exhaustive match stops compiling when a kind of either
+/// enum is added.
+fn config_error_kind_index(kind: ConfigErrorKind) -> usize {
+    match kind {
+        ConfigErrorKind::Settings(SettingsErrorKind::Defaults) => 0,
+        ConfigErrorKind::Settings(SettingsErrorKind::Node) => 1,
+        ConfigErrorKind::Profiles => 2,
+        ConfigErrorKind::Settings(SettingsErrorKind::Missing) => 3,
+        ConfigErrorKind::ProfileNotShipped => 4,
+        ConfigErrorKind::Settings(SettingsErrorKind::Io) => 5,
+    }
+}
+
+/// The hand-written list holds every kind once, the settings' nested ones included (owner decision
+/// of 2026-12-31 on #779).
+#[test]
+fn every_configuration_kind_is_listed_once_in_variants_order() {
+    for (i, &kind) in ConfigErrorKind::VARIANTS.iter().enumerate() {
+        assert_eq!(config_error_kind_index(kind), i, "{kind:?}");
+    }
+    assert_eq!(ConfigErrorKind::VARIANTS.len(), 6);
+}
+
+/// A configuration file that cannot be read is the settings' `config-io`, whichever file it is.
+#[test]
+fn an_unreadable_file_of_any_kind_is_the_settings_io_kind() {
+    let io = |path: &str| ConfigError::Io {
+        path: path.into(),
+        source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+    };
+    for error in [
+        io("profiles.json"),
+        io("mesh-passphrase"),
+        ConfigError::Settings(SettingsError::Io {
+            path: "node.toml".into(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        }),
+    ] {
+        assert_eq!(
+            (error.error_kind(), error.kind()),
+            (
+                ConfigErrorKind::Settings(SettingsErrorKind::Io),
+                "config-io"
+            ),
+            "{error}"
+        );
+    }
 }
 
 #[test]
