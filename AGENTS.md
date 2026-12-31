@@ -139,8 +139,9 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
 - **Dependencies** (`proj-workspace-deps`): every dependency of every crate, internal or external, is declared once in
   the root `Cargo.toml` `[workspace.dependencies]`, so the workspace has one version of each; a crate writes
   `name.workspace = true` (adding `features` if needed), never its own version (`checks.workspace-deps`).
-- **Crate dependencies** (ADR-188): the pure crates and the daemon cores (`skein-common`, `skein-proto`,
-  `skein-sim-model`, `skein-api`, each `skein-*-core`) have their dependency lists in `nix/rust.nix`
+- **Crate dependencies** (ADR-188, ADR-190): the pure crates and the daemon cores (`skein-common`, `skein-settings`,
+  `skein-profiles`, `skein-passphrase`, `skein-config`, `skein-proto`, `skein-sim-model`, `skein-api`, each
+  `skein-*-core`) have their dependency lists in `nix/rust.nix`
   (`checks.crate-deps`), so no async runtime, socket or I/O crate reaches them; a new one joins with its list. Each
   binary is built from the crates it compiles, so an edit rebuilds only the binaries that compile its crate
   (ADR-176). A crate is split off only for a reason its PR names: a second consumer, isolating code that can be pure,
