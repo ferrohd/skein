@@ -128,3 +128,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-199](0199-skein-systemd-times-its-job-wait.md) | skein-systemd times its job wait with tokio; skein-sim alone waits as `systemctl` | Accepted | 2026-12-31 |
 | [ADR-200](0200-skein-profiles-owns-the-profile-fixtures.md) | skein-profiles owns the profile fixtures; tests of other crates build power limits through `test-util` | Accepted | 2026-12-31 |
 | [ADR-201](0201-node-churn-and-dense-cot.md) | node-churn: drawn members restart on a written schedule, one at a time; dense carries T7's CoT | Accepted | 2026-12-31 |
+| [ADR-202](0202-sim-compare-runs-of-their-variants-duration.md) | `skein-sim compare` compares a run only if it lasts as long as its variant's runs | Accepted | 2026-12-31 |

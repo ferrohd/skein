@@ -265,8 +265,10 @@ pub fn fits<'r, 'a>(run: &'r Run, other: &'a Run) -> Result<Fitting<'r, 'a>, Mis
 }
 
 /// Whether `run` and `other` have the same nodes, and the same flows, each with its name and kind,
-/// in the same order: what [`fits`] asks of another scenario's run, and a comparison of a
-/// variant's run ([`Comparisons::fit`](crate::comparison::Comparisons::fit)).
+/// in the same order: what [`fits`] asks of another scenario's run (ADR-127), and a comparison of a
+/// variant's run ([`Comparisons::fit`](crate::comparison::Comparisons::fit)). A flow's kind is not
+/// the file it writes: a UDP bulk flow passes for a TCP one, and a metric that its file lacks then
+/// fails with [`VerdictError::OtherRecords`] when it is sampled, never as a wrong value.
 ///
 /// # Errors
 /// [`Misfit`]: the nodes or the flows differ.

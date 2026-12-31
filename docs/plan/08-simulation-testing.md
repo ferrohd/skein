@@ -772,8 +772,8 @@ On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`,
     follows.
 
 - **A comparison's report** (ADR-173): `skein-sim compare <file> <run-dir>… [--out DIR]` puts each run in its variant
-  and refuses one that failed or has not ended, one of no variant, one whose nodes, flows or duration are not its
-  variant's run's at its size, and a second run of a variant with one seed. Into `DIR`, by default
+  and refuses one that failed or has not ended, one of no variant, one whose nodes, flows or duration (ADR-202) are
+  not its variant's run's at its size, and a second run of a variant with one seed. Into `DIR`, by default
   `/var/lib/skein-sim/comparisons/<name>/<UTC time to the millisecond>/`, which must not hold anything:
   - `compare.csv`: each threshold of each comparison against each baseline, then each statistic no threshold bounds:
     `compare,metric,aggregation,variant,baseline,statistic,pairs,estimate,low,high,method,threshold,verdict,reason`,

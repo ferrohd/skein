@@ -170,6 +170,35 @@ fn a_run_unlike_its_variants_run_is_not_compared(
     assert_eq!(loaded.fit(&run, node_count(size)).err(), Some(expected));
 }
 
+/// Scenario `name` of [`scenario`]'s nodes and a chain of the rest, 4 nodes by default.
+fn scalable(name: &str) -> String {
+    scenario(name, BULK).replace("seed = 1\n", "seed = 1\nnode_count = 4\n")
+        + "[[groups]]\ncount = \"rest\"\n\
+           placement = { kind = \"chain\", start = [0.0, 500.0], spacing_m = 100.0, height_m = 1.5 }\n"
+}
+
+#[test]
+fn a_run_given_another_size_than_its_own_is_refused_for_its_nodes() {
+    let files = [
+        ("dual.toml".to_owned(), scalable("chain-dual")),
+        ("mesh24.toml".to_owned(), scalable("chain-mesh24")),
+    ];
+    let loaded = load(&text(GAIN), &files).unwrap_or_else(|e| panic!("{e}"));
+    let run = Scenario::from_text(&scalable("chain-dual"))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .run_of(node_count(5))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        loaded.fit(&run, node_count(4)).err(),
+        Some(Incomparable::Unlike {
+            variant: dual(),
+            source: Unlike::Fit(Misfit::Nodes),
+        }),
+        "the variant's run of 4 nodes has not the run's fifth"
+    );
+    assert!(loaded.fit(&run, node_count(5)).is_ok(), "its own size");
+}
+
 #[test]
 fn a_comparable_runs_values_are_each_comparisons_aggregation_of_its_samples() {
     let loaded = load(&text(GAIN), &files()).unwrap_or_else(|e| panic!("{e}"));

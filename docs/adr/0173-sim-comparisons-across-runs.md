@@ -1,4 +1,4 @@
-# ADR-173 Comparisons across runs: runs paired by seed, Student's t on their log-ratios or differences, verdicts on the interval **[Amended by ADR-195: item 10, `sim-chain-k` replaces `sim-band-gain`]**
+# ADR-173 Comparisons across runs: runs paired by seed, Student's t on their log-ratios or differences, verdicts on the interval **[Amended by ADR-195: item 10, `sim-chain-k` replaces `sim-band-gain`; ADR-202: item 2, a run lasts as long as its variant's runs]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30

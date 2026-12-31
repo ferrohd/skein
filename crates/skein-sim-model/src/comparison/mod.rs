@@ -10,8 +10,9 @@
 //! variant's runs with each of its baselines' runs:
 //!
 //! - **A run of a variant:** a run is compared as a run of the variant of its scenario once it
-//!   has that variant's nodes, flows and duration at its size ([`Comparisons::fit`]), so every
-//!   comparison measures what it was checked against. Only the proof this gives, [`Comparable`],
+//!   has that variant's nodes, flows (their names and kinds) and duration at its size
+//!   ([`Comparisons::fit`], ADR-202): every comparison's window lies within the run, and its flow
+//!   has the name and kind it was checked against. Only the proof this gives, [`Comparable`],
 //!   takes the comparisons' values of a run.
 //! - **One value per run:** the aggregation of the run's samples, as an assert's threshold takes it
 //!   (ADR-127); samples are never pooled across runs.
@@ -240,7 +241,7 @@ pub enum Unlike {
     /// Its nodes or flows.
     #[error(transparent)]
     Fit(Misfit),
-    /// Its duration: each comparison's window was checked against the variant's.
+    /// Its duration: each comparison's window was checked against the variant's (ADR-202).
     #[error(
         "it lasted {} s, and the variant's runs last {} s",
         run.as_secs_f64(),
