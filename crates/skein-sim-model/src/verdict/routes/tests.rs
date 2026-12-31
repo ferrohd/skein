@@ -265,11 +265,6 @@ fn a_loop_is_next_hops_that_come_back_to_a_node_before_the_originator(
     assert_eq!(loops(node_id(3), &next(hops)), expected);
 }
 
-/// Second 5's snapshot: 1, 2 and 4 send to 3 round a loop, 1 → 2 → 4 → 1; 5 straight to 3.
-fn a_loop_in_second_5() -> Vec<RouteSample> {
-    towards_3(5.1, &[(1, 2), (2, 4), (4, 1), (5, 3)])
-}
-
 /// A snapshot at `t` s of every node's next hop towards 3, `(node, next hop)`, on `mesh24`.
 fn towards_3(t: f64, hops: &[(u8, u8)]) -> Vec<RouteSample> {
     hops.iter()
@@ -277,27 +272,52 @@ fn towards_3(t: f64, hops: &[(u8, u8)]) -> Vec<RouteSample> {
         .collect()
 }
 
+/// Second 5's snapshot: 1, 2 and 4 send to 3 round a loop, 1 → 2 → 4 → 1; 5 straight to 3.
+fn a_loop_in_second_5() -> Vec<RouteSample> {
+    towards_3(5.1, &[(1, 2), (2, 4), (4, 1), (5, 3)])
+}
+
 #[rstest]
-// It outlasted the interval between two snapshots: counted, at the second of the second one.
+// The same loop, which outlasted the second between the snapshots: counted, at the second one's.
 #[case::of_the_same_nodes_the_second_after(
+    a_loop_in_second_5(),
     towards_3(6.1, &[(1, 2), (2, 4), (4, 1), (5, 3)]),
     &[(5, false), (6, true)]
 )]
 #[case::of_the_same_nodes_round_the_other_way(
+    a_loop_in_second_5(),
     towards_3(6.1, &[(1, 4), (4, 2), (2, 1), (5, 3)]),
+    &[(5, false), (6, true)]
+)]
+#[case::that_loses_a_node(
+    a_loop_in_second_5(),
+    towards_3(6.1, &[(1, 2), (2, 1), (4, 3), (5, 3)]),
+    &[(5, false), (6, true)]
+)]
+#[case::that_gains_a_node(
+    towards_3(5.1, &[(1, 2), (2, 1), (4, 3), (5, 3)]),
+    towards_3(6.1, &[(1, 2), (2, 4), (4, 1), (5, 3)]),
     &[(5, false), (6, true)]
 )]
 // A transient loop of convergence (04 §6.3): seen once.
 #[case::gone_the_second_after(
+    a_loop_in_second_5(),
     towards_3(6.1, &[(1, 3), (2, 3), (4, 3), (5, 3)]),
     &[(5, false), (6, false)]
 )]
-// Another loop, which takes node 4 with it: the convergence moving on, each loop seen once.
+// A front moving on pair by pair: each loop shares one node with the one before.
+#[case::a_front_moving_on_pair_by_pair(
+    towards_3(5.1, &[(1, 2), (2, 1), (4, 3), (5, 3)]),
+    towards_3(6.1, &[(1, 3), (2, 4), (4, 2), (5, 3)]),
+    &[(5, false), (6, false)]
+)]
 #[case::moved_to_other_nodes(
+    a_loop_in_second_5(),
     towards_3(6.1, &[(1, 3), (2, 3), (4, 5), (5, 4)]),
     &[(5, false), (6, false)]
 )]
 #[case::of_the_same_nodes_towards_another_originator(
+    a_loop_in_second_5(),
     [
         towards_3(6.1, &[(1, 3), (2, 3), (4, 3), (5, 3)]),
         dump(6.1, 1, &[(5, 2, Mesh24)]),
@@ -308,14 +328,16 @@ fn towards_3(t: f64, hops: &[(u8, u8)]) -> Vec<RouteSample> {
 )]
 // Second 6 has no snapshot: nothing shows the loop lasted through it.
 #[case::two_seconds_later(
+    a_loop_in_second_5(),
     towards_3(7.1, &[(1, 2), (2, 4), (4, 1), (5, 3)]),
     &[(5, false), (7, false)]
 )]
 fn a_loop_counts_only_if_the_snapshot_of_the_second_after_has_it_too(
+    #[case] first: Vec<RouteSample>,
     #[case] after: Vec<RouteSample>,
     #[case] expected: &[(u64, bool)],
 ) {
-    let tables = tables(&[a_loop_in_second_5(), after]);
+    let tables = tables(&[first, after]);
     let expected = expected
         .iter()
         .map(|&(second, looped)| (Duration::from_secs(second), looped))
@@ -328,6 +350,47 @@ fn a_loop_counts_only_if_the_snapshot_of_the_second_after_has_it_too(
             window(0.0, 60.0)
         ),
         YesNo(expected)
+    );
+}
+
+#[test]
+fn a_snapshot_has_each_nodes_last_dump_in_its_second() {
+    let run = nodes(&[1, 2, 3]);
+    // Node 1 dumps twice in each second: with node 2's route, its first makes a loop.
+    let first_loops = tables(&[
+        dump(5.1, 1, &[(3, 2, Mesh24)]),
+        dump(5.5, 2, &[(3, 1, Mesh24)]),
+        dump(5.9, 1, &[(3, 3, Mesh24)]),
+        dump(6.1, 1, &[(3, 2, Mesh24)]),
+        dump(6.5, 2, &[(3, 1, Mesh24)]),
+        dump(6.9, 1, &[(3, 3, Mesh24)]),
+    ]);
+    assert_eq!(
+        rate(&looped(
+            &first_loops,
+            &run,
+            Some(node_id(3)),
+            window(0.0, 60.0)
+        )),
+        (0, 2)
+    );
+    // Now its last, late in the second.
+    let last_loops = tables(&[
+        dump(5.1, 1, &[(3, 3, Mesh24)]),
+        dump(5.5, 2, &[(3, 1, Mesh24)]),
+        dump(5.9, 1, &[(3, 2, Mesh24)]),
+        dump(6.1, 1, &[(3, 3, Mesh24)]),
+        dump(6.5, 2, &[(3, 1, Mesh24)]),
+        dump(6.9, 1, &[(3, 2, Mesh24)]),
+    ]);
+    assert_eq!(
+        rate(&looped(
+            &last_loops,
+            &run,
+            Some(node_id(3)),
+            window(0.0, 60.0)
+        )),
+        (1, 2)
     );
 }
 

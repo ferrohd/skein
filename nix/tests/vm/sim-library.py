@@ -113,7 +113,7 @@ def churn(run: str) -> list[str]:
         flow: sorted(float(r["t_s"]) for r in rows(f"{run}/flows/{flow}.csv") if r["event"] == "received")
         for flow in CHURN_PROBES
     }
-    lines = [f"- loops (each second and originator, by each node's last dump in it, as `looped`): {loops(dumps)}"]
+    lines = [f"- every looped snapshot, counted or not (ADR-205): {loops(dumps)}"]
     for i, event in enumerate(failures):
         at, node = start[id(event)], event["node"]
         horizon = start[id(failures[i + 1])] if i + 1 < len(failures) else float("inf")
@@ -248,7 +248,7 @@ def merge(run: str) -> list[str]:
     dumps = tables(run)
     lines = [
         f"- sides: {' | '.join(', '.join(sorted((n for n in nodes if side[n] == i), key=int)) for i in (0, 1))}",
-        f"- loops (each second and originator, by each node's last dump in it, as `looped`): {loops(dumps)}",
+        f"- every looped snapshot, counted or not (ADR-205): {loops(dumps)}",
     ]
 
     left, stayed = [], 0

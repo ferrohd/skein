@@ -594,8 +594,8 @@ How the parts fit (ADR-091, ADR-092):
       time to the first dump with the route another way, until the next such event; infinite if none, a route that
       only vanishes included; T3, T12); `route_changes_per_min` (per route, its changes of next hop or band between
       dumps in a row that hold it, T15); `looped` (rate: each second and originator, whether the next hops of each
-      node's last dump in that second run in a loop that the second before ran in too, the same nodes towards the
-      same originator, T12, ADR-205);
+      node's last dump in that second run in a loop that shares at least two nodes with one of the second before
+      towards the same originator, T12, ADR-205);
     - links and channels, from each node's dumps of `interfaces.csv` and of each interface's stations after it
       (`stations.csv`; ADR-134), no sample while the node is off: `peers` (established peers per interface dump),
       `on_channel` (rate: the interface on a channel), `channel_mhz` (its primary frequency; `band` required),

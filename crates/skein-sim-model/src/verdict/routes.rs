@@ -19,11 +19,11 @@
 //!   found again the same way is no change (T15).
 //! - **`looped`:** each second and originator, whether following the next hops from some node
 //!   comes back to a node before reaching it, with each node's last dump in that second (its
-//!   snapshot), in a loop the snapshot of the second before also had: the same nodes on the cycle,
-//!   towards the same originator (T12, ADR-205). A loop in one snapshot alone is a transient loop of
-//!   convergence (04 §6.3), and so is one that moves to other nodes from one second to the next.
-//!   The nodes' dumps answer a few milliseconds apart, so a loop that lasts less may be seen or
-//!   missed.
+//!   snapshot), in a loop that shares at least two nodes with one of the second before's towards
+//!   the same originator (T12, ADR-205): the same loop, turned round or with a node more or less. A
+//!   loop in one snapshot alone is a transient loop of convergence (04 §6.3), and so is a front that
+//!   moves on pair by pair, each loop sharing one node with the one before. The nodes' dumps answer
+//!   a few milliseconds apart, so a loop that lasts less may be seen or missed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -234,9 +234,23 @@ pub(super) fn route_changes(tables: &Tables, routes: Routes, window: Window) -> 
     samples
 }
 
-/// A loop of next hops towards an originator, as the nodes on its cycle: the loop of a snapshot is
-/// the same as one of the snapshot before if its nodes are, whatever their order.
+/// A loop of next hops towards an originator, as the nodes on its cycle.
 type Cycle = BTreeSet<NodeId>;
+
+/// The nodes a loop of a snapshot shares with one of the second before's, at least, for the two to
+/// be one loop that lasted (ADR-205): a loop turned round, or with a node more or less, shares two;
+/// a front moving on pair by pair shares one.
+const LASTING_LOOP_SHARES: usize = 2;
+
+/// Whether a loop of `now` is one of `before` that lasted: they share [`LASTING_LOOP_SHARES`]
+/// nodes.
+fn lasted(now: &BTreeSet<Cycle>, before: &BTreeSet<Cycle>) -> bool {
+    now.iter().any(|cycle| {
+        before
+            .iter()
+            .any(|earlier| cycle.intersection(earlier).count() >= LASTING_LOOP_SHARES)
+    })
+}
 
 /// `looped` towards `originator`, or every node of the run of `nodes`.
 pub(super) fn looped(
@@ -270,10 +284,10 @@ pub(super) fn looped(
             .filter(|&&(of, _)| of.checked_add(1) == Some(second))
             .map(|(_, loops)| loops);
         for (towards, cycles) in &now {
-            let lasted = previous
+            let counted = previous
                 .and_then(|previous| previous.get(towards))
-                .is_some_and(|earlier| !cycles.is_disjoint(earlier));
-            marks.push((Duration::from_secs(second), lasted));
+                .is_some_and(|earlier| lasted(cycles, earlier));
+            marks.push((Duration::from_secs(second), counted));
         }
         before = Some((second, now));
     }
