@@ -27,7 +27,8 @@ pub enum ConfigError {
     /// `[node] profile` names a profile that the image does not ship.
     #[error("profile {0} is not shipped in this image")]
     ProfileNotShipped(ProfileName),
-    /// A file could not be read.
+    /// `profiles.json` or the passphrase file could not be read; the node settings' files give
+    /// [`SettingsError::Io`].
     #[error("cannot read {}", path.display())]
     Io {
         /// The file.

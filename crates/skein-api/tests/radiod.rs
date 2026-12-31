@@ -26,7 +26,7 @@ use skein_api::testing::{
 };
 use skein_common::config::{self, ConfigError, DownReasonKind, MissingItemKind};
 use skein_common::radio::{Band, PerBand};
-use skein_common::settings::NODE_PATH;
+use skein_common::settings::{NODE_PATH, SettingsError};
 use skein_radio_core::testing::{self, link_and_unit, regdomain};
 use skein_radio_core::{
     BandResult, Command, Desired, Input, MeshLink, RadioCore, Reading, Readings, Step, UnitState,
@@ -78,10 +78,10 @@ where
 #[case::a_ground_node(status(ground()), golden::STATUS_GROUND)]
 #[case::an_unreadable_configuration(
     status(Assessment::Unreadable {
-        error: ConfigProblem::from(&ConfigError::Io {
+        error: ConfigProblem::from(&ConfigError::Settings(SettingsError::Io {
             path: PathBuf::from(NODE_PATH),
             source: io::Error::from(io::ErrorKind::PermissionDenied),
-        }),
+        })),
     }),
     golden::STATUS_CONFIG_UNREADABLE
 )]

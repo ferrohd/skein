@@ -84,7 +84,7 @@ impl CheckedBand for Mesh5Band {
 pub(super) fn plan<R: CheckedBand, M: PlanMesh>(
     bands: &PerBand<RadioSettings>,
     provisioning: &Result<Provisioned<M>, NonEmpty<MissingItem>>,
-    settings: &NodeSettings,
+    node: &NodeSettings,
     profile: &Profile,
     link: &LinkProfile,
 ) -> Result<Plan<R, M>, DownReason> {
@@ -95,11 +95,11 @@ pub(super) fn plan<R: CheckedBand, M: PlanMesh>(
     let provisioned = provisioning
         .as_ref()
         .map_err(|missing| DownReason::NotProvisioned(missing.clone()))?;
-    match (profile.callsign_id(), settings.callsign()) {
+    match (profile.callsign_id(), node.callsign()) {
         (CallsignId::Required, None) => return Err(DownReason::CallsignRequired),
         (CallsignId::Required, Some(_)) | (CallsignId::NotRequired, _) => {}
     }
-    let mounting = R::mounting(settings.mounting(), profile)?;
+    let mounting = R::mounting(node.mounting(), profile)?;
     let antenna =
         Antenna::new(input.antenna_gain(), input.feed_loss()).map_err(DownReason::Antenna)?;
     let settings = BandSettings {

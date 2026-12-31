@@ -36,7 +36,18 @@ pub const DEFAULTS_PATH: &str = "/etc/skein/defaults.toml";
 /// `/persist/skein/node.toml` (07 §9).
 pub const NODE_PATH: &str = "/persist/skein/node.toml";
 
-/// Where [`load`] reads the two files.
+/// Where [`load`] reads the two files. The passphrase is not one of them, so the settings never read
+/// it (ADR-076 item 3):
+///
+/// ```compile_fail,E0560
+/// use skein_common::settings::Paths;
+///
+/// let paths = Paths {
+///     defaults: "/etc/skein/defaults.toml".into(),
+///     node: "/persist/skein/node.toml".into(),
+///     passphrase: "/persist/skein/mesh-passphrase".into(),
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
     /// `defaults.toml`.

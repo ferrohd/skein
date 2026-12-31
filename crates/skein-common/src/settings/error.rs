@@ -14,7 +14,7 @@ use super::node_toml::NodeTomlError;
 use crate::name::{TextForm, UnknownName};
 use crate::radio::Band;
 
-/// The node settings cannot be read: both bands stay down (ADR-076).
+/// The node settings cannot be read.
 #[derive(Debug, Error)]
 pub enum SettingsError {
     /// `defaults.toml` does not match the schema (an image bug).

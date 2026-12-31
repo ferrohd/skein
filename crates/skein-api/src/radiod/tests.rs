@@ -8,7 +8,7 @@ use rstest::rstest;
 use serde_json::json;
 use skein_common::non_empty::NonEmpty;
 use skein_common::passphrase::{PassphraseError, PassphraseProblem};
-use skein_common::settings::NODE_PATH;
+use skein_common::settings::{NODE_PATH, SettingsError};
 use skein_common::tx_power::AntennaFault;
 use skein_common::tx_power::testing::below_minimum;
 use skein_radio_core::testing as core_testing;
@@ -100,10 +100,10 @@ fn a_band_not_provisioned_lists_its_items() {
 
 #[test]
 fn a_config_problem_says_the_error_with_its_sources() {
-    let problem = ConfigProblem::from(&ConfigError::Io {
+    let problem = ConfigProblem::from(&ConfigError::Settings(SettingsError::Io {
         path: PathBuf::from(NODE_PATH),
         source: io::Error::from(io::ErrorKind::PermissionDenied),
-    });
+    }));
     assert_eq!(problem.kind, ConfigErrorKind::Io);
     assert_eq!(
         problem.message,
