@@ -20,11 +20,10 @@
 use std::mem::{offset_of, size_of};
 use std::time::Duration;
 
+use skein_sim_model::ids::FlowIndex;
 use skein_sim_model::scenario::DATAGRAM_HEADER_BYTES;
 use zerocopy::byteorder::network_endian::{U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
-
-use super::FlowIndex;
 
 /// The first bytes of every datagram of a flow.
 const MAGIC: [u8; 4] = *b"SKT1";
@@ -91,7 +90,7 @@ impl Header {
             return None;
         }
         Some(Self {
-            flow: FlowIndex(header.flow.get()),
+            flow: FlowIndex::from(header.flow.get()),
             seq: header.seq.get(),
             sent: Duration::from_nanos(header.sent.get()),
         })
@@ -112,7 +111,7 @@ mod tests {
             nanos in any::<u64>(),
             tail in proptest::collection::vec(any::<u8>(), 0..64),
         ) {
-            let header = Header { flow: FlowIndex(flow), seq, sent: Duration::from_nanos(nanos) };
+            let header = Header { flow: FlowIndex::from(flow), seq, sent: Duration::from_nanos(nanos) };
             let mut datagram = vec![0; HEADER];
             datagram.extend(&tail);
             header.write(&mut datagram);
@@ -125,7 +124,7 @@ mod tests {
     fn the_header_is_big_endian_after_the_magic() {
         let mut datagram = [0xff; 30];
         Header {
-            flow: FlowIndex(2),
+            flow: FlowIndex::from(2),
             seq: 0x0102_0304_0506_0708,
             sent: Duration::from_millis(1500),
         }
@@ -143,7 +142,7 @@ mod tests {
     fn a_datagram_too_short_or_without_the_magic_is_not_a_flows() {
         let mut datagram = [0; HEADER];
         Header {
-            flow: FlowIndex(0),
+            flow: FlowIndex::from(0),
             seq: 1,
             sent: Duration::ZERO,
         }

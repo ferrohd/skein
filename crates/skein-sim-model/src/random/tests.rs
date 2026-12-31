@@ -48,7 +48,7 @@ fn stream(case: &Json) -> Stream {
         // ADR-121: the flow's index, u32 little-endian, then the node's ID.
         (PurposeKind::Traffic, &[b0, b1, b2, b3, id]) => {
             let purpose = Purpose::Traffic {
-                flow: u32::from_le_bytes([b0, b1, b2, b3]),
+                flow: FlowIndex::from(u32::from_le_bytes([b0, b1, b2, b3])),
                 node: node_id(id),
             };
             assert_eq!(purpose.parts().as_ref(), [b0, b1, b2, b3, id]);

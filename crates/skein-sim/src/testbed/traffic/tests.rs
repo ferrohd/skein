@@ -62,7 +62,7 @@ async fn play_plans(plans: &[FlowPlan], net: &FakeNet, time: Duration) -> Played
         let mut played = Played::default();
         while let Some(message) = receiver.recv().await {
             match message {
-                Message::Row((flow, row)) => played.rows.push((flow.file(), row)),
+                Message::Row((flow, row)) => played.rows.push((flow.position(), row)),
                 Message::Flush => played.flushes = played.flushes.saturating_add(1),
             }
         }

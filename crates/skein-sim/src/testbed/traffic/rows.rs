@@ -34,13 +34,14 @@ use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
+use skein_sim_model::ids::FlowIndex;
 use skein_sim_model::records::{Datagram, FlowRecords, StreamSecond};
 pub(super) use skein_sim_model::records::{
     DatagramEvent, DatagramEventKind, Destination, Progress, Session, SessionOutcome,
 };
 use skein_sim_model::scenario::FlowName;
 
-use super::{FlowIndex, FlowPlan, Measure};
+use super::{FlowPlan, Measure};
 use crate::testbed::csv::{
     self, CsvError, FileSpec, ReadError, Record, RowProblem, RunTime, Writer, node,
 };
@@ -200,7 +201,7 @@ pub(super) type Rows = csv::Rows<FlowRow>;
 
 impl Record for FlowRow {
     fn file(&self) -> usize {
-        self.0.file()
+        self.0.position()
     }
 
     fn write(&self, csv: &mut ::csv::Writer<File>) -> Result<(), ::csv::Error> {

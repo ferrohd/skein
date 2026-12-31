@@ -10,6 +10,7 @@ use rstest::rstest;
 use skein_common::radio::groups::{CHAT_GROUP, SA_GROUP};
 use skein_common::testing::{node_id, secs};
 use skein_sim_model::ids::Seed;
+use skein_sim_model::units::PositiveSeconds;
 
 use super::super::fake_net::{FakeGroup, Made};
 use super::super::multicast::{Report, talkgroup};
@@ -133,7 +134,12 @@ async fn each_reports_sender_sends_at_its_drawn_phase_to_every_other_eud_of_the_
     let rows = rows_of(&played, 0);
     let mut expected_sent = Vec::new();
     for sender in [4, 1] {
-        let phase = report_phase(Seed::from(SEED), 0, node_id(sender), every);
+        let phase = report_phase(
+            Seed::from(SEED),
+            FlowIndex::from(0),
+            node_id(sender),
+            PositiveSeconds::try_from(every).expect("30 s"),
+        );
         // In the window from 10 s to 100 s, at the phase and each 30 s after: three.
         expected_sent.extend((0..3).map(|k| {
             let t = timer_tick(
@@ -239,7 +245,7 @@ async fn ptt_talkers_take_turns_in_their_order_from_their_nodes_with_rtp_and_rep
         .into_iter()
         .chain([(20, 7, 301), (25, 7, 551)])
         .map(|(at, talker, packets): (u32, u8, u32)| {
-            let start = rtp_start(Seed::from(SEED), 0, node_id(talker));
+            let start = rtp_start(Seed::from(SEED), FlowIndex::from(0), node_id(talker));
             let report = Report {
                 ssrc: start.ssrc,
                 node: node_id(talker),
@@ -262,7 +268,7 @@ fn assert_rtp(got: &[(Vec<u8>, Ipv4Addr)], sent: &[DatagramRow]) {
     assert_eq!(got.len(), sent.len());
     let mut sequence = [0_u16; 255];
     for ((datagram, source), &(t, _, talker, seq, _)) in got.iter().zip(sent) {
-        let start = rtp_start(Seed::from(SEED), 0, talker);
+        let start = rtp_start(Seed::from(SEED), FlowIndex::from(0), talker);
         let offset = &mut sequence[usize::from(talker.get())];
         let ms = u32::try_from(t.as_millis()).expect("short");
         let mut expected = vec![0; 72];
@@ -278,7 +284,7 @@ fn assert_rtp(got: &[(Vec<u8>, Ipv4Addr)], sent: &[DatagramRow]) {
         }
         .write(&mut expected);
         Header {
-            flow: FlowIndex(0),
+            flow: FlowIndex::from(0),
             seq,
             sent: t,
         }

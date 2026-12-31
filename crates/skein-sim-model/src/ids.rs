@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What a run's random streams and its links are keyed by: the run's [`Seed`] and the pair of nodes
-//! of a link.
+//! What a run's random streams and its links are keyed by: the run's [`Seed`], the pair of nodes
+//! of a link, and a flow's [`FlowIndex`].
 
 use std::fmt;
 
@@ -29,6 +29,38 @@ impl From<u64> for Seed {
 }
 
 impl fmt::Display for Seed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+/// A flow's index among a scenario's `[[traffic]]` tables, from 0: its nodes' random streams are
+/// keyed by it (`sim-rng-v1`, ADR-121), and the testbed's datagram headers name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FlowIndex(u32);
+
+impl FlowIndex {
+    /// The index, as a stream's key and a datagram's header write it.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    /// Its position in a list of the run's flows.
+    #[must_use]
+    pub fn position(self) -> usize {
+        // A `u32` fits a `usize` on every target Skein builds for (64 bits).
+        usize::try_from(self.0).unwrap_or(usize::MAX)
+    }
+}
+
+impl From<u32> for FlowIndex {
+    fn from(index: u32) -> Self {
+        Self(index)
+    }
+}
+
+impl fmt::Display for FlowIndex {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)
     }

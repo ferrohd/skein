@@ -185,8 +185,8 @@ impl Reports {
 
     /// How often each sends.
     #[must_use]
-    pub const fn every(&self) -> Duration {
-        self.every.get()
+    pub const fn every(&self) -> PositiveSeconds {
+        self.every
     }
 
     /// Each datagram's payload.
@@ -224,14 +224,14 @@ impl PttTiming {
 
     /// How long each burst lasts.
     #[must_use]
-    pub const fn burst(self) -> Duration {
-        self.burst.get()
+    pub const fn burst(self) -> PositiveSeconds {
+        self.burst
     }
 
     /// How often a burst starts.
     #[must_use]
-    pub const fn every(self) -> Duration {
-        self.every.get()
+    pub const fn every(self) -> PositiveSeconds {
+        self.every
     }
 }
 
@@ -310,8 +310,8 @@ impl Sessions {
 
     /// How often one starts: also how long each may take.
     #[must_use]
-    pub const fn every(self) -> Duration {
-        self.every.get()
+    pub const fn every(self) -> PositiveSeconds {
+        self.every
     }
 
     /// Each response's bytes.
@@ -459,8 +459,8 @@ impl fmt::Display for Traffic {
             } => write!(
                 f,
                 "{kind} on {talkgroup}: talkers {talkers}, {} s every {} s",
-                timing.burst().as_secs_f64(),
-                timing.every().as_secs_f64()
+                timing.burst().get().as_secs_f64(),
+                timing.every().get().as_secs_f64()
             ),
             Self::Cot(reports) | Self::Geochat(reports) | Self::Broadcast(reports) => {
                 write!(f, "{kind} {reports}")
