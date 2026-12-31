@@ -43,7 +43,6 @@ use super::links::Rtnl;
 use super::lock::{LOCK_FILE, LockError, RunLock};
 use super::medium::{WMEDIUMD_CONFIG, WMEDIUMD_SOCKET, Wmediumd};
 use super::metrics::ThreadedMetrics;
-use super::netlink::NetlinkError;
 use super::netns::{NETNS_DIR, NetnsFiles};
 use super::node_system::{NODE_SYSTEM, NodeSystem, NodeSystemError};
 use super::passphrase;
@@ -54,6 +53,7 @@ use super::recorder::{Recorder, Recording as _, WorkError as _, log_unreported};
 use super::traffic::{Setting, ThreadedTraffic};
 use crate::as_dyn_error;
 use crate::output::{RunDir, RunEnding};
+use skein_netlink::NetlinkError;
 
 /// Where a run keeps its files.
 #[derive(Debug, Clone, PartialEq, Eq)]

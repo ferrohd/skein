@@ -19,10 +19,10 @@ use crate::testbed::airtime::AirtimeError;
 use crate::testbed::csv::{self, FileSpec};
 use crate::testbed::fakes::{self, Transcript, one_blocking_thread_held};
 use crate::testbed::metrics::{MetricsError, OpenError};
-use crate::testbed::netlink::NetlinkError;
 use crate::testbed::plan::Netns;
 use crate::testbed::ports::NotHeld;
 use crate::testbed::traffic::{SocketError, TrafficError};
+use skein_netlink::NetlinkError;
 
 /// What a test recorder did, in order, by name.
 type Log = Transcript<String>;

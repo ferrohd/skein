@@ -17,8 +17,8 @@ use crate::testbed::fakes::{
     FakeLeftoverNamespaces, Refused, Rule, logged, ports, run,
 };
 use crate::testbed::lock::LockError;
-use crate::testbed::netlink::NetlinkError;
 use crate::testbed::ports::RadioError;
+use skein_netlink::NetlinkError;
 
 fn radio(n: u8, band: Band) -> Radio {
     Radio::new(node_id(n), band)

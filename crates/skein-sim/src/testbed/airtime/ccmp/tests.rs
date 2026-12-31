@@ -12,7 +12,7 @@ use super::*;
 use crate::testbed::airtime::frame::{Body, DataFrame};
 use crate::testbed::airtime::payload;
 use crate::testbed::airtime::record::MAX_PREFIX;
-use crate::testbed::netlink::testing::recorded_bytes;
+use skein_netlink::testing::recorded_bytes;
 
 /// IEEE Std 802.11-2012 M.6.4's CCMP test vector (802.11-2020 J.6.4, the same; hostap carries its
 /// inputs in `wlantest/test_vectors.c`): a data frame without `QoS` from 50:30:f1:84:44:08, its

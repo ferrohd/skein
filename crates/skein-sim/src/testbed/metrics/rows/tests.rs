@@ -11,8 +11,8 @@ use skein_common::testing::{mac, node_id};
 
 use super::*;
 use crate::output::columns::testing::header;
-use crate::testbed::netlink::nl80211::Channel;
-use crate::testbed::netlink::testing::if_index;
+use skein_netlink::nl80211::Channel;
+use skein_netlink::testing::if_index;
 
 #[tokio::test]
 #[expect(

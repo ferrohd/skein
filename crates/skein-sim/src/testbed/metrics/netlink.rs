@@ -16,15 +16,15 @@ use skein_common::identity::{MacAddress, NodeId};
 use wl_nl80211::Nl80211Handle;
 
 use super::{NodeState, NodeStates, OpenError, ScrapeError};
-use crate::testbed::netlink::batman::{
-    self, Batadv, BatmanError, LocalTranslations, Neighbour, Neighbours, Originators, Route,
-};
-use crate::testbed::netlink::genl::{self, Dump};
-use crate::testbed::netlink::nl80211::{self, Interface, Station};
-use crate::testbed::netlink::{Connection, GONE, IfIndex, NetlinkError, Opened, refused};
 use crate::testbed::netns::in_netns;
 use crate::testbed::plan::Netns;
 use crate::testbed::ports::Entrances;
+use skein_netlink::batman::{
+    self, Batadv, BatmanError, LocalTranslations, Neighbour, Neighbours, Originators, Route,
+};
+use skein_netlink::genl::{self, Dump};
+use skein_netlink::nl80211::{self, Interface, Station};
+use skein_netlink::{Connection, GONE, IfIndex, NetlinkError, Opened, refused};
 
 /// The node's mesh interface (ADR-100, 04 §5).
 const MESH_INTERFACE: &str = "bat0";

@@ -46,8 +46,6 @@ mod wire;
 mod wmediumd;
 mod wserver;
 
-pub(crate) use skein_netlink as netlink; // shim: removed by S3.02d
-
 pub use airtime::AirtimeError;
 pub use airtime::phy::UnknownBasicRate;
 pub use containers::ContainerPaths;
@@ -56,7 +54,6 @@ pub use events::{EventLogError, PlayError};
 pub use lifecycle::{CleanFailed, Leftovers, Removal, RemovalFailed, SetupFailed, TeardownFailed};
 pub use lock::LockError;
 pub use metrics::{MetricsError, OpenError};
-pub use netlink::{NetlinkError, NetlinkSocket, NoChannelMax};
 pub use node_system::{NodeSystem, NodeSystemError};
 pub use plan::{EudVeth, IfName, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
 pub use ports::{

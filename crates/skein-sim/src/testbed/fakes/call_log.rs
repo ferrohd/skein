@@ -19,7 +19,6 @@ use skein_systemd::SystemdError;
 use tokio::time::Instant;
 
 use super::Transcript;
-use crate::testbed::netlink::NetlinkError;
 use crate::testbed::netns::NETNS_DIR;
 use crate::testbed::plan::{LinkState, Netns, Radio};
 use crate::testbed::ports::{
@@ -27,6 +26,7 @@ use crate::testbed::ports::{
     RadioError,
 };
 use crate::testbed::units::Unit;
+use skein_netlink::NetlinkError;
 
 /// How many times a slow call lets the others run before it is made.
 const SLOW_YIELDS: usize = 3;
