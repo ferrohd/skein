@@ -60,10 +60,10 @@ use tracing::{Instrument as _, Span, debug, field, info, info_span};
 
 use super::air::{LinkUpdates, UPDATE_PERIOD};
 use super::clock::since;
-use super::netns::{NetnsFd, Placed, place_among};
 use super::plan::{EudVeth, NodeBed, Radio};
 use super::ports::{
-    Air, ContainerPower, LinkEvents, PortError, PortSet, Prepared, Radar, RadioPower, Radios,
+    Air, ContainerPower, LinkEvents, NetnsFd, Placed, PortError, PortSet, Prepared, Radar,
+    RadioPower, Radios, place_among,
 };
 use super::recorder::RecorderError;
 use crate::output::OutputError;

@@ -26,9 +26,8 @@ use crate::testbed::fakes::{
     FakeRecorder, Fakes, Rule, event_log, logged, ports, run, walker,
 };
 use crate::testbed::netlink::NetlinkError;
-use crate::testbed::netns::{NetnsFd, Placed, PlacedVeth};
 use crate::testbed::plan::{LinkState, Netns, Radio, VethEnd};
-use crate::testbed::ports::{LinkEvents, Links, Namespaces};
+use crate::testbed::ports::{LinkEvents, Links, Namespaces, NetnsFd, NewNetns, Placed, PlacedVeth};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -143,9 +142,9 @@ impl<'a, P: PortSet, T, S> Drive<'a, P, T, S> {
         T: Recorder,
         S: Future<Output = ()>,
     {
-        let lock = RunLock::fake();
+        let mut lock = RunLock::fake();
         drive(
-            &lock,
+            &mut lock,
             self.plan,
             self.ports,
             self.recorder,
@@ -515,7 +514,7 @@ fn a_run_whose_event_row_cannot_be_written_ends_with_it_and_reports_it_once() {
         // A disk with no room left.
         let events = EventLog::on_device(Path::new("/dev/full"));
         let result = runtime.block_on(drive(
-            &RunLock::fake(),
+            &mut RunLock::fake(),
             &plan,
             ports(&log),
             FakeRecorder::new(&log),
@@ -715,11 +714,11 @@ async fn a_testbed_that_cannot_be_built_is_not_held(#[case] failing: Call) {
 struct Warning<T>(T);
 
 impl Namespaces for Warning<FakeNamespaces> {
-    fn add(&mut self, netns: Netns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send {
-        let added = self.0.add(netns);
+    fn make(&mut self, new: NewNetns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send {
+        let made = self.0.make(new);
         async move {
             warn!("making a namespace");
-            added.await
+            made.await
         }
     }
 

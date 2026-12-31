@@ -28,6 +28,7 @@ use tracing::{Instrument as _, Span, error, warn};
 
 use super::csv::{CsvError, Writer, WriterGone};
 use super::events::PlayError;
+use super::ports::Entrances;
 use crate::as_dyn_error;
 
 /// Something that records a run from its t = 0.
@@ -35,10 +36,12 @@ pub(crate) trait Recorder {
     /// The recorder once started.
     type Recording: Recording + Send;
 
-    /// Starts recording from `start`, the run's t = 0.
+    /// Starts recording from `start`, the run's t = 0, in the testbed's namespaces, which it enters
+    /// through `entrances`.
     fn start(
         &mut self,
         start: Instant,
+        entrances: &Entrances,
     ) -> impl Future<Output = Result<Self::Recording, PlayError>> + Send;
 }
 
@@ -60,9 +63,13 @@ where
 {
     type Recording = (A::Recording, B::Recording);
 
-    async fn start(&mut self, start: Instant) -> Result<Self::Recording, PlayError> {
-        let first = self.0.start(start).await?;
-        match self.1.start(start).await {
+    async fn start(
+        &mut self,
+        start: Instant,
+        entrances: &Entrances,
+    ) -> Result<Self::Recording, PlayError> {
+        let first = self.0.start(start, entrances).await?;
+        match self.1.start(start, entrances).await {
             Ok(second) => Ok((first, second)),
             Err(failed) => {
                 log_unreported(first.stop().await, ALSO_FAILED);
@@ -107,8 +114,13 @@ pub(crate) trait ThreadedRecorder {
     /// Its work's own error.
     type Error: WorkError;
 
-    /// Makes the recorder's files and spawns its work, which records from `start`, the run's t = 0.
-    fn spawn(&self, start: Instant) -> Result<Threaded<Self::Error>, RecorderError<Self::Error>>;
+    /// Makes the recorder's files and spawns its work, which records from `start`, the run's t = 0,
+    /// in the namespaces of `entrances`.
+    fn spawn(
+        &self,
+        start: Instant,
+        entrances: &Entrances,
+    ) -> Result<Threaded<Self::Error>, RecorderError<Self::Error>>;
 }
 
 impl<T> Recorder for T
@@ -121,8 +133,9 @@ where
     fn start(
         &mut self,
         start: Instant,
+        entrances: &Entrances,
     ) -> impl Future<Output = Result<Self::Recording, PlayError>> + Send {
-        future::ready(self.spawn(start).map_err(PlayError::from))
+        future::ready(self.spawn(start, entrances).map_err(PlayError::from))
     }
 }
 

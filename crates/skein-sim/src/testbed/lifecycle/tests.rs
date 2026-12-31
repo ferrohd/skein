@@ -83,8 +83,8 @@ fn block_on<F: std::future::Future>(future: F) -> F::Output {
 #[test]
 fn up_starts_the_medium_builds_node_after_node_prepares_then_boots_them_and_down_removes_it_all() {
     let log = CallLog::default();
-    let lock = RunLock::fake();
-    let (up, _) = block_on(up(&lock, &two_nodes(), ports(&log))).expect("up");
+    let mut lock = RunLock::fake();
+    let (up, _) = block_on(up(&mut lock, &two_nodes(), ports(&log))).expect("up");
     assert_eq!(log.calls(), building_two_nodes());
     block_on(up.down()).expect("down");
     let removal = &log.calls()[building_two_nodes().len()..];
@@ -108,8 +108,8 @@ fn up_starts_the_medium_builds_node_after_node_prepares_then_boots_them_and_down
 fn a_testbed_is_up_under_the_runs_lock_which_no_second_run_takes_until_it_is_down() {
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("lock");
-    let lock = RunLock::acquire(&path).expect("free");
-    let (up, _) = block_on(up(&lock, &two_nodes(), ports(&CallLog::default()))).expect("up");
+    let mut lock = RunLock::acquire(&path).expect("free");
+    let (up, _) = block_on(up(&mut lock, &two_nodes(), ports(&CallLog::default()))).expect("up");
     assert!(
         matches!(RunLock::acquire(&path), Err(LockError::Held(_))),
         "a second run while the testbed is up"
@@ -142,8 +142,8 @@ fn the_links_are_set_with_what_each_radios_card_allows() {
             radios: fakes.radios.with_card_max(card_max),
             ..fakes
         };
-        let lock = RunLock::fake();
-        let (up, _) = block_on(up(&lock, &two_nodes(), ports)).expect("up");
+        let mut lock = RunLock::fake();
+        let (up, _) = block_on(up(&mut lock, &two_nodes(), ports)).expect("up");
         block_on(up.down()).expect("down");
         medium.updates()
     };
@@ -250,7 +250,7 @@ fn step_of(call: Call) -> Step {
 fn a_failure_at_any_step_removes_exactly_what_was_built_before_it() {
     for failing in building_two_nodes() {
         let log = CallLog::with([Rule::fail(failing)]);
-        let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
+        let Err(failed) = block_on(up(&mut RunLock::fake(), &two_nodes(), ports(&log))) else {
             panic!("{failing:?} failed, yet the testbed came up");
         };
         assert_eq!(failed.step, step_of(failing), "{failing:?}");
@@ -266,7 +266,7 @@ fn a_failure_at_any_step_removes_exactly_what_was_built_before_it() {
 #[test]
 fn a_medium_that_refused_to_start_is_neither_stopped_nor_followed_by_anything() {
     let log = CallLog::with([Rule::fail(Call::StartMedium(4))]);
-    let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
+    let Err(failed) = block_on(up(&mut RunLock::fake(), &two_nodes(), ports(&log))) else {
         panic!("came up without a medium");
     };
     assert_eq!(failed.kind(), "start-medium");
@@ -305,7 +305,7 @@ fn a_failed_write_or_boot_removes_exactly_the_prepared_containers(
     #[case] removed: Vec<NodeId>,
 ) {
     let log = CallLog::with(failing.iter().copied().map(Rule::fail));
-    let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
+    let Err(failed) = block_on(up(&mut RunLock::fake(), &two_nodes(), ports(&log))) else {
         panic!("came up");
     };
     assert_eq!(failed.step, step);
@@ -335,7 +335,7 @@ fn every_containers_files_are_written_before_a_failed_write_ends_the_setup() {
         Rule::fail(Call::PrepareContainer(node_id(1))),
         Rule::slow(Call::PrepareContainer(node_id(4))),
     ]);
-    let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
+    let Err(failed) = block_on(up(&mut RunLock::fake(), &two_nodes(), ports(&log))) else {
         panic!("came up");
     };
     assert_eq!(failed.step, Step::PrepareContainer(node_id(1)));
@@ -362,7 +362,7 @@ fn a_boot_given_up_when_another_fails_is_removed_with_its_container() {
         Rule::fail(Call::BootContainer(node_id(4))),
         Rule::pending(Call::BootContainer(node_id(1))),
     ]);
-    let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
+    let Err(failed) = block_on(up(&mut RunLock::fake(), &two_nodes(), ports(&log))) else {
         panic!("came up");
     };
     assert_eq!(failed.step, Step::BootContainer(node_id(4)));
@@ -395,7 +395,7 @@ fn a_rollback_that_fails_is_reported_with_the_failure_it_undoes() {
         Rule::fail(Call::CreateRadio(radio(4, Band::Mesh5))),
         Rule::fail(Call::DeleteNamespace(Netns::Eud(node_id(1)))),
     ]);
-    let Err(failed) = block_on(up(&RunLock::fake(), &two_nodes(), ports(&log))) else {
+    let Err(failed) = block_on(up(&mut RunLock::fake(), &two_nodes(), ports(&log))) else {
         panic!("came up");
     };
     assert_eq!(failed.step, Step::CreateRadio(radio(4, Band::Mesh5)));
@@ -427,8 +427,8 @@ fn a_rollback_that_fails_is_reported_with_the_failure_it_undoes() {
 ])]
 fn removal_goes_on_past_steps_that_fail_and_reports_each(#[case] failing: Vec<Call>) {
     let log = CallLog::with(failing.iter().copied().map(Rule::fail));
-    let lock = RunLock::fake();
-    let (up, _) = block_on(up(&lock, &two_nodes(), ports(&log))).expect("up");
+    let mut lock = RunLock::fake();
+    let (up, _) = block_on(up(&mut lock, &two_nodes(), ports(&log))).expect("up");
     let Err(TeardownFailed(failures)) = block_on(up.down()) else {
         panic!("removal succeeded");
     };
@@ -561,12 +561,14 @@ fn a_teardown_or_a_clean_is_labelled_by_its_first_failure() {
 
 #[test]
 fn a_testbed_dropped_without_being_removed_says_so_and_one_removed_does_not() {
-    let lock = RunLock::fake();
-    let (dropped, _) = block_on(up(&lock, &two_nodes(), ports(&CallLog::default()))).expect("up");
+    let mut lock = RunLock::fake();
+    let (dropped, _) =
+        block_on(up(&mut lock, &two_nodes(), ports(&CallLog::default()))).expect("up");
     let log = logged(|| drop(dropped));
     assert!(log.contains("dropped without being removed"), "{log}");
 
-    let (removed, _) = block_on(up(&lock, &two_nodes(), ports(&CallLog::default()))).expect("up");
+    let (removed, _) =
+        block_on(up(&mut lock, &two_nodes(), ports(&CallLog::default()))).expect("up");
     let log = logged(|| block_on(removed.down()).expect("down"));
     assert_eq!(log, "");
 }
@@ -611,7 +613,7 @@ fn clean_with(log: &CallLog, medium_left: MediumLeftover) -> Result<Leftovers, C
     let mut namespaces = FakeLeftoverNamespaces::new(log, leftover_namespaces());
     let mut medium = FakeLeftoverMedium::new(log, medium_left);
     block_on(clean(
-        &RunLock::fake(),
+        &mut RunLock::fake(),
         &containers,
         &mut namespaces,
         &mut medium,
@@ -701,14 +703,14 @@ proptest! {
         pick in any::<prop::sample::Index>(),
     ) {
         let built = CallLog::default();
-        let lock = RunLock::fake();
-        let (testbed, _) = block_on(up(&lock, &plan, ports(&built))).expect("up");
+        let mut lock = RunLock::fake();
+        let (testbed, _) = block_on(up(&mut lock, &plan, ports(&built))).expect("up");
         let steps = built.calls();
         block_on(testbed.down()).expect("down");
         let failing = steps[pick.index(steps.len())];
 
         let log = CallLog::with([Rule::fail(failing)]);
-        prop_assert!(block_on(up(&RunLock::fake(), &plan, ports(&log))).is_err());
+        prop_assert!(block_on(up(&mut RunLock::fake(), &plan, ports(&log))).is_err());
         let calls = log.calls();
         let made: Vec<Call> = calls.iter().copied().filter(|&c| c != failing).collect();
         prop_assert_eq!(

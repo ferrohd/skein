@@ -49,11 +49,11 @@ use tracing::{Instrument as _, Span, debug, error, info, info_span, instrument, 
 use super::air::LinkUpdates;
 use super::events::{EventLog, PlayError, Targets, play};
 use super::lock::RunLock;
-use super::netns::{NetnsFd, PlacedVeth};
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
-    Air as _, Containers, LeftoverContainers, LeftoverMedium, LeftoverNamespaces, LinkEvents as _,
-    Links, Medium, MediumLeftover, MediumWatch, Namespaces, PortError, PortSet, Prepared, Radios,
+    Air as _, Containers, Entrances, LeftoverContainers, LeftoverMedium, LeftoverNamespaces,
+    LinkEvents as _, Links, Medium, MediumLeftover, MediumWatch, Namespaces, NetnsFd, PlacedVeth,
+    PortError, PortSet, Prepared, Radios,
 };
 use super::wmediumd::WmediumdConfig;
 use crate::as_dyn_error;
@@ -76,14 +76,15 @@ pub(crate) struct Ports<P: PortSet> {
 }
 
 /// A testbed that is up: the medium runs with every link set, every node's namespaces, radios and
-/// EUD link exist, and every node's container has booted. It borrows the run's lock, which stays
-/// taken until the testbed is gone. Dropped without [`Up::down`], it logs an error: what it built
-/// stays until `skein-sim clean` removes it.
+/// EUD link exist, and every node's container has booted. It borrows the run's lock exclusively,
+/// which stays taken until the testbed is gone: a second testbed, or `clean`, under the same lock
+/// while it is up does not compile (E0499). Dropped without [`Up::down`], it logs an error: what
+/// it built stays until `skein-sim clean` removes it.
 #[derive(Debug)]
 #[must_use = "the testbed stays up until `down` removes it"]
 pub(crate) struct Up<'l, P: PortSet> {
     /// Held, not read: one run per simhost (ADR-093 item 5).
-    _lock: &'l RunLock,
+    _lock: &'l mut RunLock,
     ports: Ports<P>,
     built: Built<P>,
     /// Completes if the medium stops.
@@ -138,7 +139,7 @@ impl Drop for NotDown {
 /// the radios port's sockets) until `skein-sim clean` removes it. `skein-sim run` never drops one.
 #[instrument(name = "up", skip_all, fields(nodes = plan.nodes().len()))]
 pub(crate) async fn up<'l, P: PortSet>(
-    lock: &'l RunLock,
+    lock: &'l mut RunLock,
     plan: &Plan,
     mut ports: Ports<P>,
 ) -> Result<(Up<'l, P>, Script), SetupFailed> {
@@ -369,6 +370,11 @@ async fn prepare_and_boot<C: Containers + Sync>(
 }
 
 impl<P: PortSet> Up<'_, P> {
+    /// The entrances of its namespaces, for the run's recorders.
+    pub(crate) fn entrances(&self) -> Entrances {
+        Entrances::of(&self.built.namespaces)
+    }
+
     /// What completes if the medium stops while the testbed is up, and the play of `script` from
     /// `start`, the run's t = 0 (ADR-105): the links following the nodes and the events at their
     /// times, each written into `log`, which returns only if an update, an event or a row fails
@@ -517,7 +523,7 @@ pub struct Leftovers {
 /// could not be removed.
 #[instrument(name = "clean", skip_all)]
 pub(crate) async fn clean<C, N, M>(
-    _lock: &RunLock,
+    _lock: &mut RunLock,
     containers: &C,
     namespaces: &mut N,
     medium: &mut M,

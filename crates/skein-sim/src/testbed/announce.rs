@@ -33,7 +33,6 @@ use std::future::{self, Future};
 use std::mem::{offset_of, size_of};
 use std::net::Ipv4Addr;
 use std::os::fd::AsRawFd as _;
-use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -49,9 +48,9 @@ use zerocopy::{Immutable, IntoBytes, KnownLayout, Unaligned};
 use super::clock::{since, ticks};
 use super::events::PlayError;
 use super::metrics::{NetnsState, NetnsStates, NodeStates as _, ScrapeError};
-use super::netns::{Entrance, in_netns};
+use super::netns::in_netns;
 use super::plan::{EudVeth, Netns, eud_address};
-use super::ports::PortError;
+use super::ports::{Entrances, PortError};
 use super::recorder::{ByKind, Counted, Recorder, Recording};
 use super::wire::{ETH_ALEN, Ethernet, IN_ADDR, IPV4};
 
@@ -344,21 +343,21 @@ impl Counted for AnnounceProblem {
 
 /// The announcements on simhost: the nodes' TTs over netlink from their namespaces (as the metrics
 /// read them, ADR-111), each node's state opened when first needed; the announcements from packet
-/// sockets made in the EUDs' namespaces under `dir`, `/run/netns`.
+/// sockets made in the EUDs' namespaces, each entered through its entrance.
 #[derive(Debug)]
 pub(crate) struct NetnsAnnouncements {
-    dir: PathBuf,
+    entrances: Entrances,
     states: NetnsStates,
     opened: BTreeMap<NodeId, NetnsState>,
 }
 
 impl NetnsAnnouncements {
-    /// The announcements of the namespaces under `dir`.
+    /// The announcements of the namespaces of `entrances`.
     #[must_use]
-    pub(crate) fn new(dir: &Path) -> Self {
+    pub(crate) fn new(entrances: &Entrances) -> Self {
         Self {
-            dir: dir.to_owned(),
-            states: NetnsStates::new(dir),
+            entrances: entrances.clone(),
+            states: NetnsStates::new(entrances),
             opened: BTreeMap::new(),
         }
     }
@@ -394,10 +393,7 @@ impl Announcements for NetnsAnnouncements {
         let node = eud.node();
         let frame = announcement(end.address(), eud_address(node));
         let name = end.name();
-        let entrance = Entrance::Named {
-            dir: &self.dir,
-            netns: Netns::Eud(node),
-        };
+        let entrance = self.entrances.get(Netns::Eud(node))?;
         in_netns(entrance, move || {
             send(name.as_str(), &frame).map_err(|errno| PortError::Announce(node, errno.into()))
         })
@@ -427,22 +423,18 @@ fn send(name: &str, frame: &[u8]) -> Result<Announced, Errno> {
     }
 }
 
-/// The run's announcer (ADR-132): the EUDs of the plan, announced from the namespaces under
-/// `netns` while the run's recorders run.
+/// The run's announcer (ADR-132): the EUDs of the plan, announced from their namespaces while the
+/// run's recorders run.
 #[derive(Debug)]
 pub(crate) struct Announcer {
     euds: Vec<EudVeth>,
-    netns: PathBuf,
 }
 
 impl Announcer {
-    /// The announcer of `euds`, in the namespaces under `netns`.
+    /// The announcer of `euds`.
     #[must_use]
-    pub(crate) fn new(euds: Vec<EudVeth>, netns: &Path) -> Self {
-        Self {
-            euds,
-            netns: netns.to_owned(),
-        }
+    pub(crate) const fn new(euds: Vec<EudVeth>) -> Self {
+        Self { euds }
     }
 }
 
@@ -467,8 +459,9 @@ impl Recorder for Announcer {
     fn start(
         &mut self,
         start: Instant,
+        entrances: &Entrances,
     ) -> impl Future<Output = Result<Announcing, PlayError>> + Send {
-        let port = NetnsAnnouncements::new(&self.netns);
+        let port = NetnsAnnouncements::new(entrances);
         let work: Work = Box::pin(announce(port, self.euds.clone(), start));
         future::ready(Ok(Announcing { work }))
     }

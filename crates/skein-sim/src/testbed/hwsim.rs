@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::io;
 use std::mem;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -53,9 +53,8 @@ use super::netlink::genl::{
     Family, Message, Wiphy, acknowledged, card_max, flag, set_wiphy_netns, text_attr, u32_attr,
 };
 use super::netlink::{Connection, NetlinkError, Opened};
-use super::netns::{InNetns, Placed};
 use super::plan::{Netns, Radio};
-use super::ports::{FileAction, PortError, RadioPower, Radios};
+use super::ports::{FileAction, InNetns, Placed, PortError, RadioPower, Radios};
 
 /// hwsim's generic netlink family and its version (`hwsim_genl_family`).
 const HWSIM_FAMILY: &str = "MAC80211_HWSIM";
@@ -291,7 +290,9 @@ impl Radios for Genl {
     async fn move_to(&self, radio: Placed<'_, NewRadio>) -> Result<(), PortError> {
         let (radio, into) = radio.into_parts();
         let handle = self.socket(radio.radio.node())?;
-        acknowledged(handle, set_wiphy_netns(radio.wiphy, into.number())).await?;
+        // An open descriptor is never negative.
+        let fd = into.as_fd().as_raw_fd().cast_unsigned();
+        acknowledged(handle, set_wiphy_netns(radio.wiphy, fd)).await?;
         Ok(())
     }
 

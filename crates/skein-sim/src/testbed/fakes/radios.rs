@@ -10,9 +10,8 @@ use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
 
 use super::{Call, CallLog};
-use crate::testbed::netns::{InNetns, Placed};
 use crate::testbed::plan::{Netns, Radio};
-use crate::testbed::ports::{PortError, RadioPower, Radios};
+use crate::testbed::ports::{InNetns, Placed, PortError, RadioPower, Radios};
 
 /// What every radio's card allows unless told otherwise: simhost's regdb on mesh24, 20 dBm.
 pub(in crate::testbed) const FAKE_CARD_MAX: TxLevel = TxLevel::from_dbm(20);

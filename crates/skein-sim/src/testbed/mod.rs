@@ -59,10 +59,9 @@ pub use lifecycle::{CleanFailed, Leftovers, Removal, RemovalFailed, SetupFailed,
 pub use lock::LockError;
 pub use metrics::MetricsError;
 pub use netlink::{NetlinkError, NetlinkSocket};
-pub use netns::Misplaced;
 pub use node_system::{NodeSystem, NodeSystemError};
 pub use plan::{EudVeth, IfName, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
-pub use ports::{FileAction, MediumLeftover, PortError};
+pub use ports::{FileAction, MediumLeftover, Misplaced, PortError};
 pub use recorder::{RecorderError, ThreadFailure};
 pub use traffic::{Endpoint, TrafficError};
 pub use units::Unit;
