@@ -20,8 +20,8 @@
 //! and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Code shared by the daemons
 //! (supervision, watchdog, Unix-socket HTTP, metrics) belongs in `skein-runtime`.
 //!
-//! Other crates' tests take its fixtures from `fixtures` and build its values with `testing`
-//! (feature `test-util`).
+//! Other crates' tests take its fixtures from `fixtures`, build its shared values with `testing`
+//! and the TX power formula's with `tx_power::testing` (feature `test-util`).
 
 pub mod chan_seq;
 pub mod config;
