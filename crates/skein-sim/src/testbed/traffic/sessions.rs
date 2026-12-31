@@ -32,10 +32,11 @@ use super::packet::{HEADER, Header};
 use super::rows::{Progress, Row, Rows, Session, SessionOutcome};
 use super::schedule::Schedule;
 use super::tls::SessionTls;
-use super::{Endpoint, FlowPlan, TrafficError, accept_each, at, until_failure};
+use super::{
+    Connection, Endpoint, FlowPlan, Listener, Sockets, TrafficError, accept_each, at, until_failure,
+};
 use crate::testbed::clock::since;
 use crate::testbed::plan::eud_address;
-use crate::testbed::ports::{Connection, Listener, Sockets};
 use crate::testbed::recorder::RecorderError;
 
 /// The most a TLS record holds (RFC 8446 §5.1): the server writes its response in pieces of it,

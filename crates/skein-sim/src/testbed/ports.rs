@@ -4,9 +4,10 @@
 //! The systems the testbed drives, one trait per system and consumer (AGENTS.md: external systems
 //! behind ports): hwsim and nl80211 for radios, the namespace files for network namespaces,
 //! rtnetlink for links, wmediumd for the medium and, once started, its links' SNRs ([`Air`]), NixOS's
-//! containers for the nodes, hwsim's debugfs for radar ([`Radar`]), and sockets in the namespaces
-//! for the flows ([`Sockets`]). A port with one consumer and one adapter, both in one module, lives
-//! there: the EUDs' announcements with their nodes' translation tables (`announce::Announcements`).
+//! containers for the nodes, and hwsim's debugfs for radar ([`Radar`]). A port with one consumer
+//! lives with it: the EUDs' announcements with their nodes' translation tables
+//! (`announce::Announcements`), and the sockets in the namespaces for the flows
+//! (`traffic::Sockets`).
 //!
 //! Each system's consumers are the setup and its teardown ([`Radios`], [`Namespaces`], [`Links`],
 //! [`Medium`], [`Containers`]), the play of a run's events ([`RadioPower`], [`LinkEvents`],
@@ -24,7 +25,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::ParseIntError;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
@@ -35,12 +35,10 @@ use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
 use skein_systemd::SystemdError;
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::netlink::NetlinkError;
 use super::plan::{EudVeth, Netns, NodeBed, NodeContainer, Radio, VethEnd};
-use super::traffic::{Endpoint, Marking, Membership};
 use super::units::Unit;
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, WserverError};
@@ -534,122 +532,6 @@ pub(crate) trait LeftoverContainers {
     fn remove_leftover(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send;
 }
 
-/// Sockets in the run's namespaces, for its flows (ADR-110). Each is made in its endpoint's
-/// namespace and stays there; it is bound to the endpoint's address and a port of the kernel's
-/// choosing, which the flow's other end is told, or, receiving a multicast group's datagrams, to
-/// the group (ADR-121). A broadcast goes to the sender's own port at the mesh subnet's broadcast
-/// address, whose receivers take it on any port (ADR-140). A TCP client's socket is not bound: it
-/// takes its port and address at `connect()`, as a phone's app does (ADR-167).
-pub(crate) trait Sockets {
-    /// A UDP socket.
-    type Datagram: Datagram + Send + Sync;
-    /// A receiver of a multicast group's datagrams, or of the mesh subnet's broadcasts.
-    type Group: Group + Send + Sync;
-    /// A TCP listener.
-    type Listener: Listener<Stream = Self::Stream> + Send + Sync;
-    /// A TCP connection.
-    type Stream: Connection;
-
-    /// A UDP socket at `at`.
-    fn datagram(
-        &self,
-        at: Endpoint,
-    ) -> impl Future<Output = Result<Self::Datagram, PortError>> + Send;
-
-    /// A UDP socket at `at` that sends to multicast groups: out of `at`'s address, with TTL 1 and
-    /// no loopback, its packets marked `marking`.
-    fn multicast(
-        &self,
-        at: Endpoint,
-        marking: Marking,
-    ) -> impl Future<Output = Result<Self::Datagram, PortError>> + Send;
-
-    /// A receiver at `at` of the datagrams to `group`: one that joins it on `at`'s address, or one
-    /// that never does and reads what reaches `at`'s namespace (`membership`).
-    fn group(
-        &self,
-        at: Endpoint,
-        group: SocketAddrV4,
-        membership: Membership,
-    ) -> impl Future<Output = Result<Self::Group, PortError>> + Send;
-
-    /// A UDP socket at `at` that may send to the mesh subnet's broadcast address (`SO_BROADCAST`),
-    /// unmarked (ADR-140).
-    fn broadcast_sender(
-        &self,
-        at: Endpoint,
-    ) -> impl Future<Output = Result<Self::Datagram, PortError>> + Send;
-
-    /// A receiver at `at` of the datagrams to the mesh subnet's broadcast address, on any port: it
-    /// reads what reaches `at`'s namespace (ADR-140).
-    fn broadcast_receiver(
-        &self,
-        at: Endpoint,
-    ) -> impl Future<Output = Result<Self::Group, PortError>> + Send;
-
-    /// A TCP listener at `at`.
-    fn listen(
-        &self,
-        at: Endpoint,
-    ) -> impl Future<Output = Result<Self::Listener, PortError>> + Send;
-
-    /// A TCP connection from `from`'s namespace to `to`, from a port the kernel picks at
-    /// `connect()` and `from`'s address, which the route picks (ADR-167). Its error is the
-    /// network's (no route yet, refused, reset), which a flow retries; a socket that cannot be made
-    /// at all is one too.
-    fn connect(
-        &self,
-        from: Endpoint,
-        to: SocketAddrV4,
-    ) -> impl Future<Output = io::Result<Self::Stream>> + Send;
-}
-
-/// A UDP socket of [`Sockets`].
-pub(crate) trait Datagram {
-    /// The port it is bound to.
-    fn port(&self) -> u16;
-
-    /// Sends `payload` to `to`; the error is the network's (no route, interface down).
-    fn send_to(
-        &self,
-        payload: &[u8],
-        to: SocketAddrV4,
-    ) -> impl Future<Output = io::Result<()>> + Send;
-
-    /// Waits for a datagram and puts it in `buffer`; its length.
-    fn recv(&self, buffer: &mut [u8]) -> impl Future<Output = io::Result<usize>> + Send;
-}
-
-/// A receiver of a multicast group's datagrams, or of the mesh subnet's broadcasts, of
-/// [`Sockets`].
-pub(crate) trait Group {
-    /// Waits for a datagram to the group, or to the broadcast address, from an address other than
-    /// its own, and puts its payload in `buffer`; its length and its source.
-    fn recv_from(
-        &self,
-        buffer: &mut [u8],
-    ) -> impl Future<Output = io::Result<(usize, Ipv4Addr)>> + Send;
-}
-
-/// A TCP connection of [`Sockets`].
-pub(crate) trait Connection: AsyncRead + AsyncWrite + Unpin + Send {
-    /// The largest segment it sends now (`TCP_MAXSEG`): its MSS less the options each segment
-    /// carries, lowered if path MTU discovery lowered it; `None` if the kernel does not say.
-    fn max_segment(&self) -> Option<u16>;
-}
-
-/// A TCP listener of [`Sockets`].
-pub(crate) trait Listener {
-    /// The connections it takes.
-    type Stream;
-
-    /// The port it is bound to.
-    fn port(&self) -> u16;
-
-    /// Waits for a connection.
-    fn accept(&self) -> impl Future<Output = io::Result<Self::Stream>> + Send;
-}
-
 /// What an earlier run left of its medium, which `LeftoverMedium::clean` removed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediumLeftover {
@@ -763,9 +645,6 @@ pub enum PortError {
     /// A unit that should be stopped runs: something other than skein-sim started it.
     #[error("{0} is already running")]
     AlreadyRunning(Unit),
-    /// A flow's socket could not be made or bound at its endpoint.
-    #[error("a socket for a flow at {0}")]
-    FlowSocket(Endpoint, #[source] io::Error),
     /// A node's EUD could not announce itself (ADR-132).
     #[error("node {0}'s EUD announcing itself")]
     Announce(NodeId, #[source] io::Error),
@@ -791,7 +670,6 @@ impl PortError {
             Self::NameTaken(_) => "name-taken",
             Self::Systemd(e) => e.kind(),
             Self::AlreadyRunning(_) => "already-running",
-            Self::FlowSocket(..) => "flow-socket",
             Self::Announce(..) => "announce",
             Self::Misplaced(_) => "misplaced",
         }

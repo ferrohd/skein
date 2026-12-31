@@ -35,10 +35,10 @@ use rustix::net::{AddressFamily, SocketFlags, SocketType, eth, sockopt};
 use skein_common::identity::MESH_BROADCAST;
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UdpSocket};
 
-use super::Endpoint;
 use super::multicast::{MULTICAST_TTL, Marking, Membership, Takes, udp_to};
+use super::{Connection, Datagram, Endpoint, Group, Listener, SocketError, Sockets};
 use crate::testbed::netns;
-use crate::testbed::ports::{Connection, Datagram, Entrances, Group, Listener, PortError, Sockets};
+use crate::testbed::ports::Entrances;
 
 /// Sockets in the run's namespaces, each entered through its entrance.
 #[derive(Debug, Clone)]
@@ -60,12 +60,10 @@ impl NetnsSockets {
         &self,
         at: Endpoint,
         make: impl FnOnce() -> io::Result<T> + Send + 'static,
-    ) -> Result<T, PortError> {
+    ) -> Result<T, SocketError> {
         let entrance = self.entrances.get(at.netns())?;
-        netns::in_netns(entrance, move || {
-            make().map_err(|e| PortError::FlowSocket(at, e))
-        })
-        .await
+        let socket = netns::in_netns(entrance, move || Ok(make())).await?;
+        socket.map_err(|e| SocketError::Make(at, e))
     }
 }
 
@@ -104,8 +102,8 @@ pub(crate) struct TcpListen {
 }
 
 /// `socket`, made at `at`, in the runtime.
-fn udp_datagram(at: Endpoint, socket: std::net::UdpSocket) -> Result<UdpDatagram, PortError> {
-    let bound = |e| PortError::FlowSocket(at, e);
+fn udp_datagram(at: Endpoint, socket: std::net::UdpSocket) -> Result<UdpDatagram, SocketError> {
+    let bound = |e| SocketError::Make(at, e);
     let port = socket.local_addr().map_err(bound)?.port();
     let socket = UdpSocket::from_std(socket).map_err(bound)?;
     Ok(UdpDatagram { socket, port })
@@ -144,7 +142,7 @@ impl Sockets for NetnsSockets {
     type Listener = TcpListen;
     type Stream = TcpStream;
 
-    async fn datagram(&self, at: Endpoint) -> Result<UdpDatagram, PortError> {
+    async fn datagram(&self, at: Endpoint) -> Result<UdpDatagram, SocketError> {
         let socket = self
             .in_netns(at, move || {
                 let socket = std::net::UdpSocket::bind((at.address(), 0))?;
@@ -155,7 +153,7 @@ impl Sockets for NetnsSockets {
         udp_datagram(at, socket)
     }
 
-    async fn multicast(&self, at: Endpoint, marking: Marking) -> Result<UdpDatagram, PortError> {
+    async fn multicast(&self, at: Endpoint, marking: Marking) -> Result<UdpDatagram, SocketError> {
         let socket = self
             .in_netns(at, move || {
                 let socket = std::net::UdpSocket::bind((at.address(), 0))?;
@@ -175,8 +173,8 @@ impl Sockets for NetnsSockets {
         at: Endpoint,
         group: SocketAddrV4,
         membership: Membership,
-    ) -> Result<GroupSocket, PortError> {
-        let bound = |e| PortError::FlowSocket(at, e);
+    ) -> Result<GroupSocket, SocketError> {
+        let bound = |e| SocketError::Make(at, e);
         let receiver = match membership {
             Membership::Joins => {
                 let socket = self
@@ -196,7 +194,7 @@ impl Sockets for NetnsSockets {
         })
     }
 
-    async fn broadcast_sender(&self, at: Endpoint) -> Result<UdpDatagram, PortError> {
+    async fn broadcast_sender(&self, at: Endpoint) -> Result<UdpDatagram, SocketError> {
         let socket = self
             .in_netns(at, move || {
                 let socket = std::net::UdpSocket::bind((at.address(), 0))?;
@@ -208,9 +206,9 @@ impl Sockets for NetnsSockets {
         udp_datagram(at, socket)
     }
 
-    async fn broadcast_receiver(&self, at: Endpoint) -> Result<GroupSocket, PortError> {
+    async fn broadcast_receiver(&self, at: Endpoint) -> Result<GroupSocket, SocketError> {
         let socket = self.in_netns(at, ipv4_packets).await?;
-        let socket = UdpSocket::from_std(socket).map_err(|e| PortError::FlowSocket(at, e))?;
+        let socket = UdpSocket::from_std(socket).map_err(|e| SocketError::Make(at, e))?;
         Ok(GroupSocket {
             receiver: GroupReceiver::Packets(socket),
             takes: Takes::Address(MESH_BROADCAST),
@@ -218,7 +216,7 @@ impl Sockets for NetnsSockets {
         })
     }
 
-    async fn listen(&self, at: Endpoint) -> Result<TcpListen, PortError> {
+    async fn listen(&self, at: Endpoint) -> Result<TcpListen, SocketError> {
         let listener = self
             .in_netns(at, move || {
                 let listener = std::net::TcpListener::bind((at.address(), 0))?;
@@ -226,7 +224,7 @@ impl Sockets for NetnsSockets {
                 Ok(listener)
             })
             .await?;
-        let bound = |e| PortError::FlowSocket(at, e);
+        let bound = |e| SocketError::Make(at, e);
         let port = listener.local_addr().map_err(bound)?.port();
         let listener = TcpListener::from_std(listener).map_err(bound)?;
         Ok(TcpListen { listener, port })
