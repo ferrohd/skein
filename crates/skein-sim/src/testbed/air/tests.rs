@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use skein_common::identity::MacAddress;
 use skein_common::testing::{node_id, secs};
 use skein_common::tx_power::TxLevel;
-use skein_sim_model::link::{CardMax, LinkTable};
+use skein_sim_model::link::{LinkPlan, LinkTable};
 use skein_sim_model::scenario::{ImageConfig, Run};
 use skein_sim_model::testing::static_node;
 
@@ -18,22 +18,25 @@ use crate::testbed::plan::Plan;
 use crate::testbed::wmediumd::WmediumdConfig;
 
 /// The plan of `run`, every radio's card allowing 20 dBm (simhost's regdb on mesh24).
-pub(in crate::testbed) fn plan(run: &Run) -> LinkPlan {
+pub(in crate::testbed) fn plan(run: &Run) -> CardedLinkPlan {
     LinkPlan::new(run, &ImageConfig::reference())
-        .with_cards(|_, _| CardMax::Reported(TxLevel::from_dbm(20)))
+        .with_cards(|_, _| Some(TxLevel::from_dbm(20)))
+        .expect("every radio's card")
 }
 
 /// Every direction the table gives a budget, cuts or gives no finite budget, as wmediumd would hold
 /// it.
-pub(in crate::testbed) fn expected(table: &LinkTable) -> BTreeMap<(MacAddress, MacAddress), i32> {
+pub(in crate::testbed) fn expected(
+    table: &LinkTable<CardedOutcome>,
+) -> BTreeMap<(MacAddress, MacAddress), i32> {
     table
         .rows
         .iter()
         .filter_map(|row| {
             let snr = match row.outcome {
-                Outcome::Budget(budget) => budget.snr(),
-                Outcome::Cut | Outcome::NotFinite => CUT_SNR,
-                Outcome::TxPowerAtRunTime | Outcome::OtherChannel => return None,
+                CardedOutcome::Budget(budget) => budget.snr(),
+                CardedOutcome::Cut | CardedOutcome::NotFinite => CUT_SNR,
+                CardedOutcome::OtherChannel => return None,
             };
             let ends = (
                 Radio::new(row.from, row.band).address(),
@@ -172,9 +175,12 @@ fn a_budget_that_is_no_finite_number_is_cut_whenever_it_is_one() {
             .find(|row| row.band == Band::Mesh24 && (row.from, row.to) == ends)
             .map(|row| row.outcome)
     };
-    assert!(matches!(outcome(start, 1, 2), Some(Outcome::Budget(_))));
-    assert_eq!(outcome(later, 1, 2), Some(Outcome::NotFinite));
-    assert_eq!(outcome(start, 1, 3), Some(Outcome::NotFinite));
+    assert!(matches!(
+        outcome(start, 1, 2),
+        Some(CardedOutcome::Budget(_))
+    ));
+    assert_eq!(outcome(later, 1, 2), Some(CardedOutcome::NotFinite));
+    assert_eq!(outcome(start, 1, 3), Some(CardedOutcome::NotFinite));
 
     let mut links = LinkUpdates::new(plan.clone());
     let mut held = BTreeMap::new();
@@ -202,7 +208,8 @@ fn a_card_that_allows_less_lowers_the_snr() {
     let run = run(&[static_node(1, 0.0), static_node(4, 100.0)].concat());
     let snr = |dbm: u8| {
         let plan = LinkPlan::new(&run, &ImageConfig::reference())
-            .with_cards(|_, _| CardMax::Reported(TxLevel::from_dbm(dbm)));
+            .with_cards(|_, _| Some(TxLevel::from_dbm(dbm)))
+            .expect("every radio's card");
         LinkUpdates::new(plan).changes_at(Duration::ZERO)[0]
             .snr
             .db()

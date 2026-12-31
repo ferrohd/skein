@@ -5,7 +5,8 @@
 //! where their tracks put them, with what the link budget gives and what the scenario's events do
 //! to it then (ADR-107). `skein-sim check --links` prints it; the testbed sets the links in
 //! wmediumd from it, at t = 0 before the containers boot, then as the nodes move and at each
-//! event (ADR-105). A [`LinkPlan`] holds what stays fixed for the run.
+//! event (ADR-105). A [`LinkPlan`] holds what stays fixed for the run; the testbed's is a
+//! [`CardedLinkPlan`], with each radio's `card_max` as the radio reports it (05 §2.3).
 
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use skein_common::radio::{Band, Khz};
 use skein_common::tx_power::{TxCeiling, TxLevel, TxPower};
 use skein_common::units::{Db, Dbi};
 use strum::VariantArray as _;
+use thiserror::Error;
 
 use super::budget::{Antenna, Budget, NotFinite, Transmitter, budget};
 use super::impairments::{Effect, Impairments};
@@ -24,28 +26,10 @@ use crate::mobility::Track;
 use crate::propagation::Bands;
 use crate::scenario::{ImageConfig, Run, Timeline};
 
-/// What the card allows on the channel: 05 §2.3's `card_max`.
+/// One direction of a link on a band, whose budget gives an `O`: an [`Outcome`], or a
+/// [`CardedOutcome`] once every radio's `card_max` is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CardMax {
-    /// What the node's radio reports over nl80211 (hwsim reports the regdb's limit).
-    Reported(TxLevel),
-    /// Not known, as without radios (`skein-sim check`): the formula's other terms alone.
-    Unknown,
-}
-
-/// The TX power a node sets on a band (05 §2.3), with the term that sets it; `None` when only the
-/// card would limit it and its limit is [`CardMax::Unknown`].
-#[must_use]
-pub(crate) fn tx_power(ceiling: &TxCeiling, card: CardMax) -> Option<TxPower> {
-    match card {
-        CardMax::Reported(level) => Some(ceiling.with_card_max(level)),
-        CardMax::Unknown => ceiling.without_card_max(),
-    }
-}
-
-/// One direction of a link on a band.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LinkRow {
+pub struct LinkRow<O = Outcome> {
     /// The band.
     pub band: Band,
     /// The transmitting node.
@@ -53,7 +37,7 @@ pub struct LinkRow {
     /// The receiving node.
     pub to: NodeId,
     /// What the link budget gives.
-    pub outcome: Outcome,
+    pub outcome: O,
 }
 
 /// What a direction of a link gets.
@@ -71,11 +55,44 @@ pub enum Outcome {
     NotFinite,
 }
 
+/// What a direction of a link gets once its transmitter's `card_max` is known: an [`Outcome`],
+/// never [`Outcome::TxPowerAtRunTime`]. A link of a [`CardedLinkPlan`] waits for no TX power, so
+/// code that would handle one does not compile:
+///
+/// ```compile_fail,E0599
+/// use skein_sim_model::link::CardedOutcome;
+/// fn at_run_time(outcome: CardedOutcome) -> bool {
+///     matches!(outcome, CardedOutcome::TxPowerAtRunTime)
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardedOutcome {
+    /// Its budget, with what the events add to it.
+    Budget(Budget),
+    /// An event cut it: [`CUT_SNR`](super::CUT_SNR).
+    Cut,
+    /// The two radios are on different channels: no link.
+    OtherChannel,
+    /// The budget is not a finite number (inputs at the edge of `f64`).
+    NotFinite,
+}
+
+impl From<CardedOutcome> for Outcome {
+    fn from(outcome: CardedOutcome) -> Self {
+        match outcome {
+            CardedOutcome::Budget(budget) => Self::Budget(budget),
+            CardedOutcome::Cut => Self::Cut,
+            CardedOutcome::OtherChannel => Self::OtherChannel,
+            CardedOutcome::NotFinite => Self::NotFinite,
+        }
+    }
+}
+
 /// A run's links at one time, and the nodes left out of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkTable {
+pub struct LinkTable<O = Outcome> {
     /// Band by band, transmitter by transmitter, receiver by receiver, in ID order.
-    pub rows: Vec<LinkRow>,
+    pub rows: Vec<LinkRow<O>>,
     /// Nodes that cannot read their configuration: no band runs, so they have no rows.
     pub unreadable: Vec<NodeId>,
 }
@@ -83,10 +100,12 @@ pub struct LinkTable {
 /// A run's radios as the link budget sees them (ADR-101, ADR-105): what stays fixed for the run,
 /// each node's track and each radio's antenna, TX power and frequency, and the run's events, so
 /// the links at any time need only where the tracks put the nodes and what the events do then.
+/// Each radio's TX power is a `P`: its [`TxCeiling`], 05 §2.3's formula without the card's term,
+/// until [`LinkPlan::with_cards`] makes the plan a [`CardedLinkPlan`].
 #[derive(Debug, Clone)]
-pub struct LinkPlan {
+pub struct LinkPlan<P = TxCeiling> {
     /// Band by band, node by node in ID order: the radios whose band runs.
-    radios: Vec<PlannedRadio>,
+    radios: Vec<PlannedRadio<P>>,
     /// Nodes that cannot read their configuration.
     unreadable: Vec<NodeId>,
     bands: Bands,
@@ -94,24 +113,41 @@ pub struct LinkPlan {
     events: Timeline,
 }
 
-/// A node's radio on a band whose band runs, as the link budget needs it.
+/// A [`LinkPlan`] whose every radio's TX power has its card's `card_max` (05 §2.3), the testbed's:
+/// its links are never [`Outcome::TxPowerAtRunTime`].
+pub type CardedLinkPlan = LinkPlan<TxPower>;
+
+/// A node's radio on a band whose band runs, as the link budget needs it, with its TX power `P`.
 #[derive(Debug, Clone)]
-struct PlannedRadio {
+struct PlannedRadio<P> {
     node: NodeId,
     band: Band,
     track: Track,
     gain: Dbi,
     feed_loss: Db,
-    ceiling: TxCeiling,
-    card: CardMax,
+    /// Its TX power (05 §2.3), or its ceiling until its `card_max` is known.
+    power: P,
     frequency: Khz,
     /// The BSS's basic rates (Mb/s) (the profile's `basic_rates_mbps`, 04 §4.1).
     basic_rates: Vec<u64>,
 }
 
+/// A radio of a [`LinkPlan`] whose `card_max` is not given: without it, its TX power is not known
+/// (05 §2.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("node {node}'s {band} radio has no card_max on {frequency} MHz")]
+pub struct NoCardMax {
+    /// The radio's node.
+    pub node: NodeId,
+    /// The radio's band.
+    pub band: Band,
+    /// The centre of the radio's channel.
+    pub frequency: Khz,
+}
+
 impl LinkPlan {
-    /// The radios of `run` with the node image's configuration, whose cards are
-    /// [`CardMax::Unknown`] until [`Self::with_cards`].
+    /// The radios of `run` with the node image's configuration, each with its TX ceiling until
+    /// [`Self::with_cards`].
     #[must_use]
     pub fn new(run: &Run, image: &ImageConfig) -> Self {
         let mut radios = Vec::new();
@@ -128,8 +164,7 @@ impl LinkPlan {
                             track: run_node.track().clone(),
                             gain: settings.antenna_gain(),
                             feed_loss: settings.feed_loss(),
-                            ceiling: *plan.tx_ceiling(),
-                            card: CardMax::Unknown,
+                            power: *plan.tx_ceiling(),
                             frequency: plan.frequency(),
                             basic_rates: plan
                                 .link()
@@ -188,18 +223,87 @@ impl LinkPlan {
             .map(|radio| (radio.node, radio.band, radio.basic_rates.as_slice()))
     }
 
-    /// The same plan with each radio's `card_max` as `card` gives it.
-    #[must_use]
-    pub fn with_cards(mut self, card: impl Fn(NodeId, Band) -> CardMax) -> Self {
-        for radio in &mut self.radios {
-            radio.card = card(radio.node, radio.band);
-        }
-        self
+    /// The same plan with each radio's TX power, its `card_max` as `card` gives it (05 §2.3).
+    ///
+    /// # Errors
+    /// [`NoCardMax`] for the first radio, in the plan's order, whose `card_max` `card` does not
+    /// give.
+    pub fn with_cards(
+        self,
+        mut card: impl FnMut(NodeId, Band) -> Option<TxLevel>,
+    ) -> Result<CardedLinkPlan, NoCardMax> {
+        let Self {
+            radios,
+            unreadable,
+            bands,
+            seed,
+            events,
+        } = self;
+        let radios = radios
+            .into_iter()
+            .map(|radio| {
+                let PlannedRadio {
+                    node,
+                    band,
+                    track,
+                    gain,
+                    feed_loss,
+                    power: ceiling,
+                    frequency,
+                    basic_rates,
+                } = radio;
+                let card_max = card(node, band).ok_or(NoCardMax {
+                    node,
+                    band,
+                    frequency,
+                })?;
+                Ok(PlannedRadio {
+                    node,
+                    band,
+                    track,
+                    gain,
+                    feed_loss,
+                    power: ceiling.with_card_max(card_max),
+                    frequency,
+                    basic_rates,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(LinkPlan {
+            radios,
+            unreadable,
+            bands,
+            seed,
+            events,
+        })
     }
 
-    /// The links at `t` from the start of the run.
+    /// The links at `t` from the start of the run: [`Outcome::TxPowerAtRunTime`] where only the
+    /// card would limit the transmitter's power.
     #[must_use]
     pub fn at(&self, t: Duration) -> LinkTable {
+        self.table(t, |ceiling| {
+            ceiling.without_card_max().ok_or(Outcome::TxPowerAtRunTime)
+        })
+    }
+}
+
+impl CardedLinkPlan {
+    /// The links at `t` from the start of the run.
+    #[must_use]
+    pub fn at(&self, t: Duration) -> LinkTable<CardedOutcome> {
+        self.table(t, |&power| Ok(power))
+    }
+}
+
+impl<P> LinkPlan<P> {
+    /// The links at `t` from the start of the run, each transmitter at the TX power `power` gives
+    /// from its `P`, or each of its links with the outcome it gives instead.
+    fn table<O: From<CardedOutcome>>(
+        &self,
+        t: Duration,
+        power: impl Fn(&P) -> Result<TxPower, O>,
+    ) -> LinkTable<O> {
         let impairments = Impairments::at(&self.events, t);
         let mut rows = Vec::new();
         for &band in Band::VARIANTS {
@@ -213,31 +317,32 @@ impl LinkPlan {
                     };
                     let effect = impairments.on(band, tx.node, rx.node);
                     let outcome = if tx.frequency != rx.frequency {
-                        Outcome::OtherChannel
+                        CardedOutcome::OtherChannel.into()
                     } else if let Effect::Budget(impairment) = effect {
-                        if let Some(power) = tx_power(&tx.ceiling, tx.card) {
-                            let transmitter = Transmitter {
-                                antenna: from,
-                                power: power.level().power(),
-                            };
-                            let z = link_draw(self.seed, link);
-                            let rx = rx.antenna(t);
-                            match budget(
-                                propagation,
-                                tx.frequency,
-                                &transmitter,
-                                &rx,
-                                z,
-                                impairment,
-                            ) {
-                                Ok(budget) => Outcome::Budget(budget),
-                                Err(NotFinite) => Outcome::NotFinite,
+                        match power(&tx.power) {
+                            Ok(power) => {
+                                let transmitter = Transmitter {
+                                    antenna: from,
+                                    power: power.level().power(),
+                                };
+                                let z = link_draw(self.seed, link);
+                                let rx = rx.antenna(t);
+                                match budget(
+                                    propagation,
+                                    tx.frequency,
+                                    &transmitter,
+                                    &rx,
+                                    z,
+                                    impairment,
+                                ) {
+                                    Ok(budget) => CardedOutcome::Budget(budget).into(),
+                                    Err(NotFinite) => CardedOutcome::NotFinite.into(),
+                                }
                             }
-                        } else {
-                            Outcome::TxPowerAtRunTime
+                            Err(outcome) => outcome,
                         }
                     } else {
-                        Outcome::Cut
+                        CardedOutcome::Cut.into()
                     };
                     rows.push(LinkRow {
                         band,
@@ -255,7 +360,7 @@ impl LinkPlan {
     }
 }
 
-impl PlannedRadio {
+impl<P> PlannedRadio<P> {
     /// Its antenna where the node's track puts it at `t`.
     fn antenna(&self, t: Duration) -> Antenna {
         Antenna {
@@ -267,8 +372,8 @@ impl PlannedRadio {
 }
 
 impl LinkTable {
-    /// The links of `run` at `t` from its start, with the node image's configuration, whose
-    /// radios' cards are `CardMax::Unknown`, and what its events do to them then.
+    /// The links of `run` at `t` from its start, with the node image's configuration and no
+    /// radio's `card_max`, and what its events do to them then.
     #[must_use]
     pub fn at(run: &Run, image: &ImageConfig, t: Duration) -> Self {
         LinkPlan::new(run, image).at(t)

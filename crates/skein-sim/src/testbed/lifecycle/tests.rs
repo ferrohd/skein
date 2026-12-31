@@ -263,6 +263,49 @@ fn a_failure_at_any_step_removes_exactly_what_was_built_before_it() {
 }
 
 #[test]
+fn a_radio_without_its_card_max_fails_reading_it_and_what_was_built_is_removed() {
+    // Node 4's radios are in the link plan, but the plan builds node 1 alone, so no card of node
+    // 4's is read: its mesh24 radio is the link plan's first without one.
+    let log = CallLog::default();
+    let plan = two_nodes().without_node(node_id(4));
+    let Err(failed) = block_on(up(&RunLock::fake(), &plan, ports(&log))) else {
+        panic!("came up without node 4's cards");
+    };
+    assert_eq!(failed.step, Step::ReadCardMax(radio(4, Band::Mesh24)));
+    assert_eq!(failed.kind(), "read-card-max");
+    let missing = NoCardMax {
+        node: node_id(4),
+        band: Band::Mesh24,
+        frequency: Khz::from_mhz(2412),
+    };
+    assert!(
+        matches!(failed.source, StepError::NoCardMax(reason) if reason == missing),
+        "{:?}",
+        failed.source
+    );
+    assert!(failed.rollback.is_empty(), "{:?}", failed.rollback);
+    // Node 1 is built, then removed: no link is set, no container written.
+    let node1 = Netns::Node(node_id(1));
+    let building = building_two_nodes();
+    let node4 = building
+        .iter()
+        .position(|&c| c == Call::AddNamespace(Netns::Node(node_id(4))))
+        .expect("node 4's namespace");
+    let expected: Vec<Call> = [Call::StartMedium(2)]
+        .into_iter()
+        .chain(building[1..node4].iter().copied())
+        .chain([
+            Call::DetachNode(node1),
+            Call::DestroyRadios,
+            Call::DeleteNamespace(Netns::Eud(node_id(1))),
+            Call::DeleteNamespace(node1),
+            Call::StopMedium,
+        ])
+        .collect();
+    assert_eq!(log.calls(), expected);
+}
+
+#[test]
 fn a_medium_that_refused_to_start_is_neither_stopped_nor_followed_by_anything() {
     let log = CallLog::with([Rule::fail(Call::StartMedium(4))]);
     let Err(failed) = block_on(up(&mut RunLock::fake(), &two_nodes(), ports(&log))) else {

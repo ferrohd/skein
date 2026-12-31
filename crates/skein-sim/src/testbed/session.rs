@@ -24,7 +24,6 @@ use std::time::Duration;
 use jiff::Timestamp;
 use skein_common::config::ConfigError;
 use skein_common::identity::NodeId;
-use skein_sim_model::link::LinkPlan;
 use skein_sim_model::scenario::{ImageConfig, ImageConfigError, Run};
 use skein_systemd::Systemd;
 use thiserror::Error;
@@ -119,12 +118,7 @@ pub fn prepare(run: &Run, paths: &Paths) -> Result<Plan, RunError> {
             .map_err(|source| RunError::NodeConfig { node, source })?;
     }
     let passphrase = passphrase::generate(getrandom::fill).map_err(RunError::Random)?;
-    Ok(Plan::of(
-        run,
-        system,
-        passphrase,
-        LinkPlan::new(run, &image),
-    ))
+    Ok(Plan::of(run, system, passphrase, &image))
 }
 
 /// How a hold ended.

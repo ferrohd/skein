@@ -9,9 +9,11 @@ use std::time::Duration;
 use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::Value as Json;
+use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::radio::Band::{Mesh5, Mesh24};
 use skein_common::radio::{Band, Khz};
 use skein_common::testing::node_id;
+use skein_common::tx_power::TxLevel;
 use skein_common::units::{Db, Dbi, Dbm};
 
 use super::budget::{
@@ -23,7 +25,9 @@ use super::*;
 use crate::geo::{Point, Position};
 use crate::ids::{Link, Seed};
 use crate::propagation::Propagation;
-use crate::scenario::{Action, Event, JamLength, LinkChange, OnBands, Scenario, Timeline};
+use crate::scenario::{
+    Action, Event, ImageConfig, JamLength, LinkChange, OnBands, Scenario, Timeline,
+};
 use crate::testing::static_node;
 use crate::units::{Attenuation, Distance, PathLossExponent, PositiveSeconds};
 
@@ -539,6 +543,66 @@ fn a_link_event_without_a_band_acts_on_the_bands_both_nodes_run(
     );
     let now = Impairments::at(&timeline, Duration::from_secs(10));
     assert_eq!(now.on(band, node_id(from), node_id(to)), expected);
+}
+
+/// The link plan of nodes 1 and 4, 50 m apart on the ground in the etsi profile and one mesh, on
+/// the node image's configuration `image`.
+fn two_nodes(image: &ImageConfig) -> LinkPlan {
+    let text = format!(
+        "name = \"test\"\nduration_s = 60\nseed = 7\n\
+         [settings]\nnode.profile = \"etsi\"\nnode.mounting = \"ground\"\nmesh.name = \"a\"\n{}{}",
+        static_node(1, 0.0),
+        static_node(4, 50.0)
+    );
+    let run = Scenario::from_text(&text)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .default_run();
+    LinkPlan::new(&run, image)
+}
+
+#[test]
+fn a_radio_without_its_card_max_leaves_the_plan_without_cards_and_is_named() {
+    // Node 4's cards are missing: its mesh24 radio is the plan's first, band by band, node by node.
+    let carded = two_nodes(&ImageConfig::reference())
+        .with_cards(|node, _| (node != node_id(4)).then_some(TxLevel::from_dbm(20)));
+    assert_eq!(
+        carded.err(),
+        Some(NoCardMax {
+            node: node_id(4),
+            band: Mesh24,
+            frequency: Khz::from_mhz(2412),
+        })
+    );
+}
+
+#[test]
+fn with_every_card_max_a_link_only_the_card_limits_gets_its_budget_and_the_others_stay() {
+    // A profile without an EIRP term on mesh5 (as the ham profiles): only the card limits mesh5.
+    let profiles = PROFILES_JSON.replacen("\"maxEirpDbm\": 27", "\"maxEirpDbm\": null", 1);
+    let plan = two_nodes(&ImageConfig::new(DEFAULTS_TOML.to_owned(), profiles));
+    let carded = plan
+        .clone()
+        .with_cards(|_, _| Some(TxLevel::from_dbm(20)))
+        .expect("every card");
+    let (without, with) = (plan.at(Duration::ZERO), carded.at(Duration::ZERO));
+    assert_eq!(with.rows.len(), 4);
+    for (row, carded) in without.rows.iter().zip(&with.rows) {
+        assert_eq!(
+            (row.band, row.from, row.to),
+            (carded.band, carded.from, carded.to)
+        );
+        match row.band {
+            // etsi's mesh24: 15 dBm, below the card's 20.
+            Mesh24 => assert_eq!(row.outcome, Outcome::from(carded.outcome)),
+            Mesh5 => {
+                assert_eq!(row.outcome, Outcome::TxPowerAtRunTime);
+                assert!(
+                    matches!(carded.outcome, CardedOutcome::Budget(_)),
+                    "{carded:?}"
+                );
+            }
+        }
+    }
 }
 
 proptest! {
