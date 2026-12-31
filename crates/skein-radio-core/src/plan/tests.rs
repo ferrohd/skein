@@ -52,7 +52,7 @@ const RUNS: &[&str] = &["nothing to do: runs"];
 /// its unit unread, it may run (ADR-196 item 4).
 const FRESH_MESH5: &[&str] = &[
     "stop: unit-may-run (unread)",
-    "create-interface: after-stop",
+    "create-interface: not-present",
     "set-tx-power 22 dBm: before-start",
     "start: not-started",
 ];
@@ -451,7 +451,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
     Readings::UNKNOWN,
     &[
         "stop: unit-may-run (unread)",
-        "create-interface: after-stop",
+        "create-interface: not-present",
         "set-tx-power 15 dBm: before-start",
         "start: not-started",
     ]
@@ -461,7 +461,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
     link_and_unit(NO_INTERFACE, RUNNING),
     &[
         "stop: unit-may-run (running)",
-        "create-interface: after-stop",
+        "create-interface: not-present",
         "set-tx-power 15 dBm: before-start",
         "start: not-started",
     ]
@@ -491,7 +491,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
     link_and_unit(NO_INTERFACE, RUNNING),
     &[
         "stop: unit-may-run (running)",
-        "create-interface: after-stop",
+        "create-interface: gone",
         "set-tx-power 15 dBm: before-start",
         "start: interface-gone",
     ]
@@ -501,7 +501,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
     link_and_unit(NO_INTERFACE, Reading::Known(UnitState::Failed)),
     &[
         "stop: unit-may-run (failed)",
-        "create-interface: after-stop",
+        "create-interface: gone",
         "set-tx-power 15 dBm: before-start",
         "start: interface-gone",
     ]
@@ -516,7 +516,7 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
     link_and_unit(NO_INTERFACE, RUNNING),
     &[
         "stop: unit-may-run (running)",
-        "create-interface: after-stop",
+        "create-interface: gone",
         "set-tx-power 15 dBm: before-start",
         "start: not-started",
     ]
