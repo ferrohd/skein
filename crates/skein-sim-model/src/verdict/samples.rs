@@ -551,6 +551,7 @@ const fn share(second: &ChannelSecond, measure: AirtimeMeasure) -> f64 {
         AirtimeMeasure::Flood => second.flood_pct,
         AirtimeMeasure::Busy => second.busy_pct,
     }
+    .get()
 }
 
 /// `duration` in seconds.

@@ -7,11 +7,14 @@
 //! parser reports a bad value of a scenario file at its position.
 
 use std::fmt;
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use serde::Deserialize;
 use skein_common::units::Db;
 use thiserror::Error;
+
+use crate::verdict::count_f64;
 
 /// A floating-point value outside the range its quantity allows.
 #[derive(Debug, Clone, Copy, PartialEq, Error)]
@@ -456,6 +459,53 @@ impl TryFrom<f64> for Rate {
 impl fmt::Display for Rate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} Mb/s", self.0)
+    }
+}
+
+/// A share of a time in percent, 0 or more: a band's second of `channel.csv` (ADR-112, ADR-113).
+/// Airtimes of overlapping frames add up, so a share has no upper bound.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Percent(f64);
+
+impl Percent {
+    /// `pct` %, if it is a share: the check of every constructor.
+    const fn new(pct: f64) -> Result<Self, RealError> {
+        if pct.is_finite() && pct >= 0.0 {
+            Ok(Self(pct))
+        } else {
+            Err(RealError {
+                value: pct,
+                rule: "a share of 0 % or more",
+            })
+        }
+    }
+
+    /// `units` of `1 / one` %, as a fixed-point number of `one` units in one says it: finite and
+    /// 0 or more whatever they are, so it needs no check. Exact while `units` is at most 2^53: the
+    /// division rounds once.
+    #[must_use]
+    pub const fn of_units(units: u64, one: NonZeroU64) -> Self {
+        Self(count_f64(units) / count_f64(one.get()))
+    }
+
+    /// The value, in its unit.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl TryFrom<f64> for Percent {
+    type Error = RealError;
+
+    fn try_from(pct: f64) -> Result<Self, Self::Error> {
+        Self::new(pct)
+    }
+}
+
+impl fmt::Display for Percent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} %", self.0)
     }
 }
 

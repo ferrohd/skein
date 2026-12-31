@@ -8,6 +8,7 @@ use std::fs;
 
 use rstest::rstest;
 use skein_common::testing::node_id;
+use skein_sim_model::testing::percent;
 
 use super::*;
 use crate::output::columns::header;
@@ -74,9 +75,9 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
     let second = |band, busy_pct, control_pct, flood_pct| ChannelSecond {
         t: Duration::from_secs(12),
         band,
-        busy_pct,
-        control_pct,
-        flood_pct,
+        busy_pct: percent(busy_pct),
+        control_pct: percent(control_pct),
+        flood_pct: percent(flood_pct),
     };
     assert_eq!(
         read_airtime(dir.path()).expect("read back"),

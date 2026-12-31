@@ -17,7 +17,7 @@ use crate::records::{
     StationSample, StreamSecond,
 };
 use crate::scenario::{EventKind, Scenario};
-use crate::testing::{flow_name, static_node, threshold};
+use crate::testing::{flow_name, percent, static_node, threshold};
 
 /// Nodes 1 and 3 with EUDs, 2 without; a flow of each kind with a file, between them; then
 /// `asserts`, each the fields of an `[[assert]]` table.
@@ -472,9 +472,9 @@ fn an_airtime_metric_takes_each_bands_second_that_starts_in_the_window() {
     let second = |t, band, busy_pct, control_pct, flood_pct| ChannelSecond {
         t: Duration::from_secs(t),
         band,
-        busy_pct,
-        control_pct,
-        flood_pct,
+        busy_pct: percent(busy_pct),
+        control_pct: percent(control_pct),
+        flood_pct: percent(flood_pct),
     };
     let mut measured = measured(Vec::new());
     measured.channel = vec![
@@ -507,9 +507,9 @@ fn a_run_stopped_early_has_no_samples_after_its_stop() {
         .map(|t| ChannelSecond {
             t: Duration::from_secs(t),
             band: Band::Mesh24,
-            busy_pct: 1.0,
-            control_pct: 0.0,
-            flood_pct: 0.0,
+            busy_pct: percent(1.0),
+            control_pct: percent(0.0),
+            flood_pct: percent(0.0),
         })
         .to_vec();
     // [1, 1.5) s holds the second that starts at 1 s; [2, 1.5) s none.
@@ -707,9 +707,9 @@ fn the_link_channel_and_airtime_metrics_are_judged_from_their_rows() {
     let second = |t: u64, band| ChannelSecond {
         t: Duration::from_secs(t),
         band,
-        busy_pct: 0.0,
-        control_pct: 0.0,
-        flood_pct: 0.0,
+        busy_pct: percent(0.0),
+        control_pct: percent(0.0),
+        flood_pct: percent(0.0),
     };
     measured.channel = vec![second(1, Band::Mesh24), second(1, Band::Mesh5)];
     measured.airtime = vec![AirtimeSample {
@@ -802,9 +802,9 @@ fn each_sample_is_at_its_sending_silence_event_second_or_session() {
     measured.channel = vec![ChannelSecond {
         t: Duration::from_secs(3),
         band: Band::Mesh24,
-        busy_pct: 30.0,
-        control_pct: 0.0,
-        flood_pct: 0.0,
+        busy_pct: percent(30.0),
+        control_pct: percent(0.0),
+        flood_pct: percent(0.0),
     }];
     assert_eq!(
         samples(&run, &measured),

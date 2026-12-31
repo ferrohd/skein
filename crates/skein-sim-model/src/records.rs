@@ -26,6 +26,7 @@ use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray}
 
 use crate::ids::Link;
 use crate::scenario::{EventKind, FlowName};
+use crate::units::Percent;
 
 pub use crate::airtime::{AirtimeCategory, AirtimeShare};
 
@@ -308,11 +309,11 @@ pub struct ChannelSecond {
     /// The band.
     pub band: Band,
     /// The medium's busy time.
-    pub busy_pct: f64,
+    pub busy_pct: Percent,
     /// The control traffic's airtime (REQ-NET-06).
-    pub control_pct: f64,
+    pub control_pct: Percent,
     /// The floods' airtime, beside it (ADR-113).
-    pub flood_pct: f64,
+    pub flood_pct: Percent,
 }
 
 /// A row of `interfaces.csv`: `node`'s mesh interface on `band` at the dump that answered at `t`,

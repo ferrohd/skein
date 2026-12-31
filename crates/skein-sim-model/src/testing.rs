@@ -10,6 +10,7 @@
 //! [`ImageConfig::reference`]: crate::scenario::ImageConfig::reference
 
 use crate::scenario::{FlowName, NodeCount, Threshold};
+use crate::units::Percent;
 
 /// A run of `n` nodes.
 ///
@@ -46,6 +47,19 @@ pub fn flow_name(name: &str) -> FlowName {
 pub fn threshold(text: &str) -> Threshold {
     match text.parse() {
         Ok(threshold) => threshold,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// A share of `pct` %.
+///
+/// # Panics
+/// If `pct` is no share (negative, not finite), at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn percent(pct: f64) -> Percent {
+    match Percent::try_from(pct) {
+        Ok(share) => share,
         Err(e) => panic!("{e}"),
     }
 }

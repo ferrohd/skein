@@ -29,6 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use skein_common::identity::NodeId;
 use skein_common::name::UnknownName;
+use skein_sim_model::units::Percent;
 use thiserror::Error;
 use tokio::sync::mpsc;
 
@@ -75,15 +76,10 @@ impl<const DECIMALS: usize> Fixed<DECIMALS> {
         }
     };
 
-    /// The `f64` nearest it, the one its text parses to while it holds at most 2^53 units: an
-    /// `f64` holds those exactly, and the division by its one, exact too, rounds once.
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_precision_loss,
-        reason = "no `From` makes an f64 of a u64; exact up to 2^53, as said"
-    )]
-    pub(super) fn to_f64(self) -> f64 {
-        self.0 as f64 / Self::ONE.get() as f64
+    /// The share it says, in % (`channel.csv`'s, of four decimals): the `f64` its text parses to
+    /// while it holds at most 2^53 units ([`Percent::of_units`]).
+    pub(super) const fn to_percent(self) -> Percent {
+        Percent::of_units(self.0, Self::ONE)
     }
 }
 

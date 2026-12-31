@@ -10,6 +10,7 @@ use skein_common::testing::{node_id, secs};
 use super::*;
 use crate::ids::Link;
 use crate::records::AirtimeCategory;
+use crate::testing::percent;
 use crate::verdict::test_support::{NONE, rate, window};
 
 /// Node `node`'s interface on `band`, dumped at `t` s, on `mhz` or on no channel.
@@ -231,9 +232,9 @@ fn second(t: u64, band: Band) -> ChannelSecond {
     ChannelSecond {
         t: Duration::from_secs(t),
         band,
-        busy_pct: 0.0,
-        control_pct: 0.0,
-        flood_pct: 0.0,
+        busy_pct: percent(0.0),
+        control_pct: percent(0.0),
+        flood_pct: percent(0.0),
     }
 }
 

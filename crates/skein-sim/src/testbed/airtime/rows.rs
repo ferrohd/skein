@@ -212,9 +212,9 @@ pub(crate) fn read_channel(dir: &Path) -> Result<Vec<ChannelSecond>, ReadError> 
         Ok(Some(ChannelSecond {
             t: record.t_s.duration(),
             band: record.band.parse().map_err(RowProblem::Name)?,
-            busy_pct: record.busy_pct.to_f64(),
-            control_pct: record.control_pct.to_f64(),
-            flood_pct: record.flood_pct.to_f64(),
+            busy_pct: record.busy_pct.to_percent(),
+            control_pct: record.control_pct.to_percent(),
+            flood_pct: record.flood_pct.to_percent(),
         }))
     })
 }

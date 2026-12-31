@@ -207,7 +207,12 @@ fn round_trip<const D: usize>(units: u64) -> Result<(), TestCaseError> {
     prop_assert_eq!(text.parse(), Ok(value), "{}", text);
     if units <= F64_EXACT {
         let parsed: f64 = text.parse().expect("a number");
-        prop_assert_eq!(value.to_f64().to_bits(), parsed.to_bits(), "{}", text);
+        prop_assert_eq!(
+            value.to_percent().get().to_bits(),
+            parsed.to_bits(),
+            "{}",
+            text
+        );
     }
     Ok(())
 }

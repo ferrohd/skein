@@ -150,6 +150,35 @@ fn positive_seconds_are_not_zero() {
     assert!(PositiveSeconds::try_from(600.0).is_ok());
 }
 
+/// Airtimes of overlapping frames add up: a share above 100 % is one.
+#[rstest]
+#[case::none(0.0, true)]
+#[case::the_whole_second(100.0, true)]
+#[case::overlapping_frames(130.5, true)]
+#[case::negative(-0.1, false)]
+#[case::not_a_number(f64::NAN, false)]
+#[case::infinite(f64::INFINITY, false)]
+fn a_share_is_a_finite_percentage_of_0_or_more(#[case] pct: f64, #[case] valid: bool) {
+    assert_eq!(
+        Percent::try_from(pct).ok().map(Percent::get),
+        valid.then_some(pct)
+    );
+}
+
+#[rstest]
+#[case::none(0, 10_000, 0.0)]
+#[case::a_ten_thousandth(1, 10_000, 0.0001)]
+#[case::over_the_whole(1_234_567, 10_000, 123.4567)]
+#[case::the_most_units(u64::MAX, 1, 18_446_744_073_709_551_615.0)]
+fn a_share_of_units_is_the_number_its_digits_say(
+    #[case] units: u64,
+    #[case] one: u64,
+    #[case] pct: f64,
+) {
+    let one = NonZeroU64::new(one).expect("not 0");
+    assert_eq!(Percent::of_units(units, one).get(), pct);
+}
+
 #[rstest]
 #[case::zero(Duration::ZERO, None)]
 #[case::a_nanosecond(Duration::from_nanos(1), Some(Duration::from_nanos(1)))]

@@ -19,7 +19,7 @@ use crate::records::{
     SessionOutcome, StationSample,
 };
 use crate::scenario::{Assert, Scenario};
-use crate::testing::{flow_name, static_node};
+use crate::testing::{flow_name, percent, static_node};
 
 /// A run of nodes 1 and 3 with EUDs and 2 without, with a probe, a TCP bulk flow and TLS sessions
 /// from 1 to 3, and one assert of `fields`, the fields of an `[[assert]]` table but its
@@ -124,9 +124,9 @@ fn measured() -> Measurements {
     let second = |band| ChannelSecond {
         t: Duration::from_secs(1),
         band,
-        busy_pct: 40.0,
-        control_pct: 4.0,
-        flood_pct: 1.0,
+        busy_pct: percent(40.0),
+        control_pct: percent(4.0),
+        flood_pct: percent(1.0),
     };
     Measurements {
         end: Duration::from_secs(60),
