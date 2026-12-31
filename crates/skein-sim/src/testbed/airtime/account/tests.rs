@@ -182,7 +182,8 @@ fn add_as(seconds: &mut Seconds, record: &RecordBytes, category: Category) {
 /// The category of a frame in the clear, as the accounting tells it.
 fn clear_category(frame: Frame<'_>) -> Category {
     match frame.kind {
-        Kind::Known(category) => category,
+        Kind::Management(category) => category,
+        Kind::Control | Kind::Extension | Kind::NoData => Category::Other,
         Kind::Data(data) => {
             let Body::Clear(plain) = data.body else {
                 panic!("a frame in the clear");

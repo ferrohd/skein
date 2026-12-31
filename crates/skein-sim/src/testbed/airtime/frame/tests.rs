@@ -17,92 +17,82 @@ use crate::testbed::airtime::testing::{
 
 const BROADCAST: [u8; 6] = [0xff; 6];
 
-/// What `classify` tells of `bytes`: its category, or `None` for a data frame its body tells, its
-/// type and its addressing.
-fn told(bytes: &[u8]) -> Result<(Option<Category>, FrameType, Addressing), ShortFrame> {
+/// What `classify` tells of `bytes`: its kind, or `None` for a data frame with data, which its
+/// body tells, and its addressing.
+fn told(bytes: &[u8]) -> Result<(Option<Kind<'_>>, Addressing), ShortFrame> {
     let frame = classify(bytes)?;
-    let category = match frame.kind {
-        Kind::Known(category) => Some(category),
+    let kind = match frame.kind {
         Kind::Data(_) => None,
         Kind::Unreadable(e) => panic!("{e}"),
+        known @ (Kind::Management(_) | Kind::Control | Kind::Extension | Kind::NoData) => {
+            Some(known)
+        }
     };
-    Ok((category, frame.frame_type, frame.addressing))
+    Ok((kind, frame.addressing))
 }
 
 #[rstest]
 #[case::a_beacon(
     frame(BEACON, broadcast(), mesh24(1), &[0; 12]),
-    Some(Category::Beacon),
-    FrameType::Management,
+    Some(Kind::Management(Category::Beacon)),
     Addressing::Group
 )]
 #[case::saes_commit(
     frame(AUTHENTICATION, mesh24(4), mesh24(1), &[3, 0, 1, 0]),
-    Some(Category::Peering),
-    FrameType::Management,
+    Some(Kind::Management(Category::Peering)),
     Addressing::Individual
 )]
 #[case::a_peering_open(
     frame(ACTION, mesh24(4), mesh24(1), &[15, 1]),
-    Some(Category::Peering),
-    FrameType::Management,
+    Some(Kind::Management(Category::Peering)),
     Addressing::Individual
 )]
 #[case::an_hwmp_action_frame(
     frame(ACTION, mesh24(4), mesh24(1), &[13, 1]),
-    Some(Category::Management),
-    FrameType::Management,
+    Some(Kind::Management(Category::Management)),
     Addressing::Individual
 )]
 #[case::a_probe_request(
     frame(0x40, broadcast(), mesh24(1), &[]),
-    Some(Category::Management),
-    FrameType::Management,
+    Some(Kind::Management(Category::Management)),
     Addressing::Group
 )]
 #[case::a_broadcast(
     frame(QOS_DATA, broadcast(), mesh24(1), &[0; 8]),
     None,
-    FrameType::Data,
     Addressing::Group
 )]
 #[case::to_a_group_other_than_all(
     frame(QOS_DATA, MacAddress::new([0x01, 0, 0x5e, 0x49, 0, 1]), mesh24(1), &[0; 8]),
     None,
-    FrameType::Data,
     Addressing::Group
 )]
 #[case::a_unicast(
     frame(QOS_DATA, mesh24(4), mesh24(1), &[0; 8]),
     None,
-    FrameType::Data,
     Addressing::Individual
 )]
 #[case::a_qos_null(
     frame(QOS_NULL, mesh24(4), mesh24(1), &[]),
-    Some(Category::Other),
-    FrameType::Data,
+    Some(Kind::NoData),
     Addressing::Individual
 )]
 #[case::a_block_ack_request(
     frame(BLOCK_ACK_REQUEST, mesh24(4), mesh24(1), &[]),
-    Some(Category::Other),
-    FrameType::Control,
+    Some(Kind::Control),
     Addressing::Individual
 )]
 #[case::an_extension_frame(
     frame(EXTENSION, mesh24(4), mesh24(1), &[]),
-    Some(Category::Other),
-    FrameType::Extension,
+    Some(Kind::Extension),
     Addressing::Individual
 )]
 fn each_frame_is_told_by_its_header_with_its_type_and_whom_it_goes_to(
     #[case] bytes: Vec<u8>,
-    #[case] category: Option<Category>,
-    #[case] frame_type: FrameType,
+    #[case] kind: Option<Kind<'static>>,
     #[case] addressing: Addressing,
 ) {
-    assert_eq!(told(&bytes), Ok((category, frame_type, addressing)));
+    assert_eq!(told(&bytes), Ok((kind, addressing)));
 }
 
 #[test]
@@ -256,10 +246,7 @@ fn a_data_frame_whose_headers_cannot_be_read_is_still_a_data_frame_to_its_receiv
     let Kind::Unreadable(e) = frame.kind else {
         panic!("{frame:?}");
     };
-    assert_eq!(
-        (e.kind(), frame.frame_type, frame.addressing),
-        (kind, FrameType::Data, Addressing::Individual)
-    );
+    assert_eq!((e.kind(), frame.addressing), (kind, Addressing::Individual));
 }
 
 /// What every frame classified holds, whatever it was classified from: a data frame is the one
@@ -273,7 +260,7 @@ fn classified_as_it_parses(prefix: &[u8]) -> Result<(), TestCaseError> {
         return Ok(());
     };
     match frame.kind {
-        Kind::Known(_) => {}
+        Kind::Management(_) | Kind::Control | Kind::Extension | Kind::NoData => {}
         Kind::Data(data) => {
             prop_assert_eq!(DataFrame::parse(prefix), Ok(data));
             let body = match data.body {

@@ -12,7 +12,8 @@
 //! [`Fakes`] is the port set of the fakes; [`FakeUnits`] stands for systemd under the adapters.
 //! A fake of a test module's own, whose calls are of a type of its own, records them into a
 //! [`Transcript`]. The rest are the tests' fixtures: a run's scenario, its event log, what it
-//! logs, work that runs until it is aborted, and a runtime whose blocking thread is held.
+//! logs, work that runs until it is aborted, a runtime whose blocking thread is held, and one whose
+//! clock is paused.
 
 use std::future::{self, Future};
 use std::path::Path;
@@ -126,6 +127,16 @@ pub(super) fn one_blocking_thread_held() -> (tokio::runtime::Runtime, std::sync:
     // The first blocking task takes the only thread; the ones after it wait in its queue, in order.
     drop(runtime.spawn_blocking(move || released.recv()));
     (runtime, hold)
+}
+
+/// A runtime on a paused clock, as `#[tokio::test(start_paused = true)]` builds one, for a test
+/// that runs it inside a closure, as [`logged`] takes one.
+pub(super) fn paused_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("a runtime")
 }
 
 /// Sees the work of [`until_aborted`] gone: its sender is dropped with it.

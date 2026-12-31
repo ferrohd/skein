@@ -52,11 +52,18 @@ const SELF_PROTECTED: u8 = 15;
 
 pub(crate) use skein_sim_model::records::{AirtimeCategory as Category, AirtimeShare as Share};
 
-/// What a frame's header tells.
+/// What a frame's header tells of it: its type (9.2.4.1.3, Table 9-1), with a management
+/// frame's category, or a data frame's data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind<'p> {
-    /// The frame's category.
-    Known(Category),
+    /// A management frame, of its category: `beacon`, `peering` or `management`.
+    Management(Category),
+    /// A control frame.
+    Control,
+    /// An extension frame (DMG's and S1G's).
+    Extension,
+    /// A data frame without data: a Null or `QoS` Null.
+    NoData,
     /// A data frame with data: its body tells its category ([`super::payload`]).
     Data(DataFrame<'p>),
     /// A data frame with data whose headers cannot be read: cut short, or protected without a
@@ -64,24 +71,18 @@ pub(crate) enum Kind<'p> {
     Unreadable(NoDataHeader),
 }
 
-/// What a frame's header tells: its type, whom it goes to, and its category or its data frame.
+/// What a frame's header tells: whom it goes to, and what it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Frame<'p> {
-    /// Its type.
-    #[expect(
-        clippy::struct_field_names,
-        reason = "802.11's name, as `type` is Rust's keyword"
-    )]
-    pub(crate) frame_type: FrameType,
     /// Whom it goes to, by its receiver.
     pub(crate) addressing: Addressing,
-    /// Its category, or its data frame, whose body tells it.
+    /// Its type, with its category or its data.
     pub(crate) kind: Kind<'p>,
 }
 
 /// A frame's type (9.2.4.1.3, Table 9-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FrameType {
+enum FrameType {
     /// A management frame.
     Management,
     /// A control frame.
@@ -199,9 +200,8 @@ pub(crate) fn classify(prefix: &[u8]) -> Result<Frame<'_>, ShortFrame> {
     let short = ShortFrame(prefix.len());
     let (header, rest) = Header::parse(prefix).ok_or(short)?;
     let subtype = header.control.subtype();
-    let frame_type = header.control.frame_type();
-    let kind = match frame_type {
-        FrameType::Management => Kind::Known(match subtype {
+    let kind = match header.control.frame_type() {
+        FrameType::Management => Kind::Management(match subtype {
             BEACON => Category::Beacon,
             AUTHENTICATION => Category::Peering,
             ACTION if *prefix.get(ACTION_CATEGORY).ok_or(short)? == SELF_PROTECTED => {
@@ -209,15 +209,15 @@ pub(crate) fn classify(prefix: &[u8]) -> Result<Frame<'_>, ShortFrame> {
             }
             _ => Category::Management,
         }),
-        FrameType::Data if subtype & NO_DATA != 0 => Kind::Known(Category::Other),
+        FrameType::Data if subtype & NO_DATA != 0 => Kind::NoData,
         FrameType::Data => match DataFrame::after(header, rest, prefix.len()) {
             Ok(frame) => Kind::Data(frame),
             Err(e) => Kind::Unreadable(e),
         },
-        FrameType::Control | FrameType::Extension => Kind::Known(Category::Other),
+        FrameType::Control => Kind::Control,
+        FrameType::Extension => Kind::Extension,
     };
     Ok(Frame {
-        frame_type,
         addressing: Addressing::of(header.receiver),
         kind,
     })

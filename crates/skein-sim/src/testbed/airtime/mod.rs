@@ -234,7 +234,7 @@ async fn watch<K: InstalledKeys>(
         Err(failed) => {
             // None of the stop's seconds: their `missed` would leave out the records still
             // queued, or their writer is gone.
-            core.stop(clock.now()).problems.log();
+            core.into_problems().log();
             return Err(failed);
         }
     };

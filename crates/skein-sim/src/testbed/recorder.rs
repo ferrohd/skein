@@ -447,6 +447,7 @@ pub(super) trait Counted: std::error::Error + 'static {
 /// ADR-112 item 7): what [`ByKind`] counts between its logs, and what a recorder's pure part hands
 /// its loop to log ([`super::airtime`]). It logs nothing by itself: [`Self::log`] does.
 #[derive(Debug)]
+#[must_use = "problems counted are to be logged"]
 pub(super) struct Tally<E: Counted> {
     kinds: BTreeMap<&'static str, (u64, E)>,
 }

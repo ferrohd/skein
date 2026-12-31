@@ -24,7 +24,7 @@ use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
 use strum::VariantArray as _;
 
-use super::frame::{Addressing, Category, Frame, FrameType, Share};
+use super::frame::{Addressing, Category, Frame, Kind, Share};
 use super::phy::{ACK_LENGTH, BasicRates, Rate, sifs};
 use super::record::{Outcome, Transmission};
 
@@ -96,9 +96,9 @@ pub(crate) fn airtime(
     }
     // wmediumd marks every frame to a group acknowledged, which no station acknowledges; a control
     // frame is answered otherwise, if at all.
-    match (frame.frame_type, frame.addressing, transmission.outcome()) {
+    match (frame.kind, frame.addressing, transmission.outcome()) {
         (
-            FrameType::Management | FrameType::Data,
+            Kind::Management(_) | Kind::NoData | Kind::Data(_) | Kind::Unreadable(_),
             Addressing::Individual,
             Outcome::Acknowledged,
         ) => {
@@ -106,7 +106,7 @@ pub(crate) fn airtime(
             let ack = last.rate().response(basic).txtime(ACK_LENGTH, spectrum);
             cost.time = cost.time.saturating_add(sifs(spectrum)).saturating_add(ack);
         }
-        (FrameType::Control | FrameType::Extension, _, _)
+        (Kind::Control | Kind::Extension, _, _)
         | (_, Addressing::Group, _)
         | (_, _, Outcome::NoAck | Outcome::Unacknowledged) => {}
     }

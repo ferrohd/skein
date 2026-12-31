@@ -17,7 +17,7 @@ use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 
 use super::ccmp::{KeyId, TemporalKey};
-use super::counter::{AirtimeCore, Recorded, Undecrypted};
+use super::counter::{AirtimeCore, BasicRatesOf, Recorded, Undecrypted};
 use super::debugfs::{InstalledKeys, KeysError};
 use super::frame::DataFrame;
 use super::keys::{Decided, Holder, InstalledKey, KeyRing, Opening};
@@ -246,6 +246,11 @@ pub(super) fn recorded_frames() -> Vec<Vec<u8>> {
 /// The run's t = 0 on `CLOCK_MONOTONIC`, in the tests that feed the airtime records.
 pub(super) const ZERO: Duration = Duration::from_secs(1000);
 
+/// A core with no basic rates, of a run whose t = 0 is [`ZERO`].
+pub(super) fn core() -> AirtimeCore {
+    AirtimeCore::new(BasicRatesOf::new(), ZERO)
+}
+
 /// `ms` from t = 0 on `CLOCK_MONOTONIC` (ns).
 pub(super) fn at(ms: u64) -> u64 {
     u64::try_from(ZERO.saturating_add(Duration::from_millis(ms)).as_nanos()).expect("ns")
@@ -280,7 +285,7 @@ enum Txtimes {
 /// - on 2.4 GHz at 24 Mb/s, 20 + 4 ⌈(16 + 8 L + 6) / 96⌉ + 6; at HT20 MCS 7, one stream of 64-QAM
 ///   5/6 (52 · 6 · 5/6 = 260 bits a symbol), 20 + 8 + 4 + 4 + 4 ⌈(16 + 8 L + 6) / 260⌉ + 6;
 /// - on 5 GHz at 6 Mb/s, 20 + 4 ⌈(16 + 8 L + 6) / 24⌉.
-const RECORDED_TXTIMES: [Txtimes; 18] = [
+const RECORDED_TXTIMES: [Txtimes; recorded::FRAMES.len()] = [
     // 106 bytes: 20 + 4 ⌈870 / 96⌉ + 6 = 20 + 40 + 6; 36 + 4 ⌈870 / 260⌉ + 6 = 36 + 16 + 6.
     Txtimes::Mesh24(66, 58),
     // 124 bytes: 20 + 4 ⌈1014 / 96⌉ + 6 = 20 + 44 + 6; 36 + 4 ⌈1014 / 260⌉ + 6 = 36 + 16 + 6.

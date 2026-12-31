@@ -19,17 +19,12 @@ use super::record::{MAX_PREFIX, Transmission};
 use super::recorded;
 use super::rows::AirtimeRow;
 use super::testing::{
-    BEACON, BEACON_TXTIME, NoKeys, RecordBytes, ZERO, at, beacon, recorded_keys, recorded_records,
+    BEACON, BEACON_TXTIME, NoKeys, RecordBytes, at, beacon, core, recorded_keys, recorded_records,
 };
 use super::*;
 use crate::testbed::csv::Message;
 use crate::testbed::fakes;
 use crate::testbed::plan::Radio;
-
-/// A core with no basic rates, of a run whose t = 0 is [`ZERO`].
-fn core() -> AirtimeCore {
-    AirtimeCore::new(BasicRatesOf::new(), ZERO)
-}
 
 /// What the loop wrote: each airtime row as (second, node, frames), each channel row as (second,
 /// band, frames, missed), and how often it had them written out.
@@ -468,18 +463,9 @@ async fn a_datagram_that_is_no_record_is_left_out_a_frame_cut_short_is_missed_an
     );
 }
 
-/// A runtime on a paused clock, as `#[tokio::test(start_paused = true)]` builds one.
-fn paused() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .build()
-        .expect("a runtime")
-}
-
 #[test]
 fn the_problems_left_and_the_status_are_logged_at_the_stop() {
-    let runtime = paused();
+    let runtime = fakes::paused_runtime();
     let log = fakes::logged_from(Level::INFO, || {
         runtime.block_on(watched(
             &[b"no record".to_vec(), beacon(1, 200, 999)],
@@ -499,7 +485,7 @@ fn the_problems_left_and_the_status_are_logged_at_the_stop() {
 
 #[test]
 fn the_problems_are_logged_when_the_loop_fails() {
-    let runtime = paused();
+    let runtime = fakes::paused_runtime();
     let log = fakes::logged_from(Level::INFO, || {
         runtime.block_on(async {
             let (wmediumd, skein_sim) = UnixDatagram::pair().expect("a socket pair");

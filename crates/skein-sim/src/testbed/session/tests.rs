@@ -23,7 +23,7 @@ use crate::output::OutputError;
 use crate::testbed::csv::CsvError;
 use crate::testbed::fakes::{
     Call, CallLog, FakeContainers, FakeLinks, FakeMedium, FakeNamespaces, FakeRadar, FakeRadios,
-    FakeRecorder, Fakes, Rule, event_log, logged, ports, run, walker,
+    FakeRecorder, Fakes, Rule, event_log, logged, paused_runtime, ports, run, walker,
 };
 use crate::testbed::netlink::NetlinkError;
 use crate::testbed::plan::{LinkState, Netns, Radio, VethEnd};
@@ -504,11 +504,7 @@ async fn a_run_whose_event_fails_ends_with_it_and_removes_its_testbed() {
 fn a_run_whose_event_row_cannot_be_written_ends_with_it_and_reports_it_once() {
     let plan = with_events("[[events]]\nat_s = 6\nkind = \"radar\"\nnode = 4\n");
     let log = CallLog::default();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()
-        .expect("runtime");
+    let runtime = paused_runtime();
     let tmp = tempfile::tempdir().expect("a directory");
     let lines = logged(|| {
         // A disk with no room left.
@@ -794,11 +790,7 @@ fn what_a_port_logs_names_the_phase_the_node_or_the_event_and_the_step() {
         containers: fakes.containers,
         radar: fakes.radar,
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()
-        .expect("runtime");
+    let runtime = paused_runtime();
     let lines = logged(|| {
         let run = Drive::new(&plan, &log)
             .ports(warning)

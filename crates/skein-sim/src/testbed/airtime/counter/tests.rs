@@ -4,7 +4,7 @@
 //! Tests of the airtime's core: records in; seconds, problems and its status out, without the loop.
 
 use proptest::prelude::*;
-use skein_common::identity::MacRole;
+use skein_common::identity::{MacAddress, MacRole};
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 
@@ -12,18 +12,13 @@ use super::*;
 use crate::testbed::airtime::ccmp::{KeyId, TemporalKey};
 use crate::testbed::airtime::keys::{Holder, ReadReason};
 use crate::testbed::airtime::testing::{
-    BEACON_TXTIME, FakeKeys, QOS_DATA, RecordBytes, ZERO, at, beacon, frame, mutated,
+    BEACON_TXTIME, FakeKeys, QOS_DATA, RecordBytes, ZERO, at, beacon, core, frame, mutated,
     recorded_keys, recorded_records,
 };
 use crate::testbed::airtime::{basic_rates, recorded};
 
 /// When the run stops in these tests: after their frames, all in second 0.
 const STOPPED: Duration = Duration::from_secs(1);
-
-/// A core with no basic rates, of a run whose t = 0 is [`ZERO`].
-fn core() -> AirtimeCore {
-    AirtimeCore::new(BasicRatesOf::new(), ZERO)
-}
 
 /// Hands `core` `datagram` at `now`, as the loop does with frames in the clear.
 fn record_clear(core: &mut AirtimeCore, datagram: &[u8], now: Duration) {
@@ -43,10 +38,9 @@ fn second_0(core: AirtimeCore) -> (Second, Vec<(&'static str, u64)>) {
     (second.clone(), problems.counts())
 }
 
-/// An acknowledged 100-byte data frame in the clear from node `n`'s `mesh5` to node 4 at 54 Mb/s,
-/// with wmediumd's TXTIME: 20 + 4 ⌈(16 + 800 + 6) / 216⌉ = 36 µs. It carries no mesh frame.
-fn data_at_54(n: u8) -> Vec<u8> {
-    let me = node_id(n).mac(MacRole::Mesh5);
+/// An acknowledged 100-byte data frame in the clear from `me` to node 4 on 5 GHz at 54 Mb/s, with
+/// wmediumd's TXTIME: 20 + 4 ⌈(16 + 800 + 6) / 216⌉ = 36 µs. It carries no mesh frame.
+fn data_at_54(me: MacAddress) -> Vec<u8> {
     RecordBytes {
         attempts: vec![(7, 1, 0, 36)],
         ..RecordBytes::new(
@@ -60,22 +54,28 @@ fn data_at_54(n: u8) -> Vec<u8> {
 }
 
 #[test]
-fn an_ack_goes_at_its_transmitters_basic_rates_on_its_band_else_at_the_mandatory_ones() {
+fn an_ack_goes_at_its_senders_basic_rates_on_its_band_else_at_the_mandatory_ones() {
     let basic = basic_rates([
         (node_id(1), Band::Mesh5, &[6][..]),
         (node_id(1), Band::Mesh24, &[12][..]),
+        (node_id(3), Band::Mesh5, &[6][..]),
     ])
     .expect("read");
     let mut core = AirtimeCore::new(basic, ZERO);
-    for n in [1, 2] {
-        record_clear(&mut core, &data_at_54(n), Duration::ZERO);
+    // Node 3's frame from an address of no band's goes on its frequency's band, 5 GHz's.
+    for me in [
+        node_id(1).mac(MacRole::Mesh5),
+        node_id(2).mac(MacRole::Mesh5),
+        node_id(3).mac(MacRole::UsbDevice),
+    ] {
+        record_clear(&mut core, &data_at_54(me), Duration::ZERO);
     }
     let (second, problems) = second_0(core);
     assert_eq!(problems, []);
-    // The frame with its FCS, 20 + 4 ⌈(16 + 832 + 6) / 216⌉ = 36, SIFS 16, and the ACK: node 1's
-    // at 6 Mb/s, mesh5's one basic rate, 20 + 4 ⌈134 / 24⌉ = 44; node 2, unknown here, at
-    // 24 Mb/s, the highest mandatory rate at or below 54: 20 + 4 ⌈134 / 96⌉ = 28.
-    for (n, micros) in [(1, 96), (2, 80)] {
+    // The frame with its FCS, 20 + 4 ⌈(16 + 832 + 6) / 216⌉ = 36, SIFS 16, and the ACK: nodes 1
+    // and 3 at 6 Mb/s, their one basic rate on mesh5, 20 + 4 ⌈134 / 24⌉ = 44; node 2, unknown
+    // here, at 24 Mb/s, the highest mandatory rate at or below 54: 20 + 4 ⌈134 / 96⌉ = 28.
+    for (n, micros) in [(1, 96), (2, 80), (3, 96)] {
         let totals = second.airtime[&(Band::Mesh5, Some(node_id(n)), Category::NonBatman)];
         assert_eq!(totals.time, Duration::from_micros(micros), "node {n}");
     }

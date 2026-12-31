@@ -28,7 +28,7 @@ use super::frame::{self, Addressing, Category, Frame, Kind, NoDataHeader, ShortF
 use super::keys::{Decided, InstalledKey, KeyRing, KeysRequest, Opening, Rereads, Unopened};
 use super::payload;
 use super::phy::BasicRates;
-use super::record::{RecordError, Sender, Transmission};
+use super::record::{RecordError, Transmission};
 use crate::testbed::plan::Radio;
 use crate::testbed::recorder::{Counted, Tally};
 
@@ -151,7 +151,8 @@ impl AirtimeCore {
             }
         };
         let category = match frame.kind {
-            Kind::Known(category) => category,
+            Kind::Management(category) => category,
+            Kind::Control | Kind::Extension | Kind::NoData => Category::Other,
             Kind::Data(data) => match self.ring.open(transmission.sender(), &data, now) {
                 Opening::Decided(decided) => self.decided(Ok(decided), frame.addressing),
                 Opening::Read(request) => {
@@ -216,6 +217,11 @@ impl AirtimeCore {
         }
     }
 
+    /// The problems it holds, of a loop that failed: without the stop's seconds and status.
+    pub(crate) fn into_problems(self) -> Tally<Problem> {
+        self.problems
+    }
+
     /// What the airtime has seen so far.
     #[must_use]
     pub(crate) fn status(&self) -> Status {
@@ -240,11 +246,12 @@ impl AirtimeCore {
     /// Counts `transmission`'s frame, of `category`.
     fn count(&mut self, transmission: &Transmission<'_>, frame: Frame<'_>, category: Category) {
         let sender = transmission.sender();
-        let basic = match sender {
-            Sender::Radio(radio) => self.basic.get(&radio),
-            Sender::Node(_) | Sender::Other => None,
-        };
-        // An address of no radio, or a radio unknown here: the mandatory rates alone.
+        // The basic rates of the sender's node on the frame's band, its radio's for a radio's
+        // frame (ADR-112 item 3); a node unknown here, or an address of no node: the mandatory
+        // rates alone.
+        let basic = sender
+            .node()
+            .and_then(|node| self.basic.get(&Radio::new(node, transmission.band())));
         let mandatory = BasicRates::default();
         let airtime = account::airtime(transmission, frame, basic.unwrap_or(&mandatory));
         if let Some(mismatch) = airtime.mismatch {
