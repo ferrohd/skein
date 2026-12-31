@@ -18,7 +18,7 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use super::ccmp::{KeyId, NotAKey, TemporalKey};
-use super::keys::InstalledKey;
+use super::keys::{Holder, InstalledKey};
 use crate::fs::blocking;
 use crate::testbed::plan::Radio;
 
@@ -167,8 +167,8 @@ fn read_key(dir: &Path) -> Result<Option<InstalledKey>, KeysError> {
         source,
     })?;
     let link = dir.join("station");
-    let peer = match fs::read_link(&link) {
-        Ok(target) => Some(
+    let holder = match fs::read_link(&link) {
+        Ok(target) => Holder::Station(
             target
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -176,10 +176,10 @@ fn read_key(dir: &Path) -> Result<Option<InstalledKey>, KeysError> {
                 .parse()
                 .map_err(|source| KeysError::Station { path: link, source })?,
         ),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Holder::Group,
         Err(source) => return Err(KeysError::Read { path: link, source }),
     };
-    Ok(Some(InstalledKey { id, peer, key }))
+    Ok(Some(InstalledKey { id, holder, key }))
 }
 
 /// Reads the file `name` in `dir` into `text`; its path, or `None` if it is gone.

@@ -367,6 +367,38 @@ fn basic_rates() -> impl Strategy<Value = BasicRates> {
     prop::collection::vec(mbps, 0..6).prop_map(|mbps| basic(&mbps))
 }
 
+#[rstest]
+#[case::dsss_with_its_short_preamble(
+    2,
+    SHORT_PREAMBLE,
+    Spectrum::Ghz2_4,
+    "5.5 Mb/s DSSS, short preamble"
+)]
+#[case::one_mbps_with_the_long_one_alone(
+    0,
+    SHORT_PREAMBLE,
+    Spectrum::Ghz2_4,
+    "1 Mb/s DSSS, long preamble"
+)]
+#[case::ofdm(4, 0, Spectrum::Ghz5, "24 Mb/s OFDM")]
+#[case::ht_by_its_index(15, HT_MCS | WIDTH_40 | SHORT_GI, Spectrum::Ghz5, "HT40 MCS 15, short GI")]
+#[case::vht_by_its_mcs_and_streams(0x19, VHT_MCS | WIDTH_80, Spectrum::Ghz5, "VHT80 MCS 9 NSS 2, long GI")]
+fn a_rate_is_named_as_802_11_names_it(
+    #[case] index: i8,
+    #[case] flags: u16,
+    #[case] spectrum: Spectrum,
+    #[case] name: &str,
+) {
+    let rate = Rate::decode(index, flags, spectrum).expect("a rate");
+    assert_eq!(rate.to_string(), name);
+}
+
+#[test]
+fn a_rate_of_no_band_is_named_by_its_index_flags_and_band() {
+    let refused = Rate::decode(8, 0, Spectrum::Ghz5).expect_err("past 5 GHz's rates");
+    assert_eq!(refused.to_string(), "rate index 8 with flags 0x0 on 5 GHz");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(4096))]
 

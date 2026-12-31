@@ -25,16 +25,23 @@
 //!   in since the last read (the kernel never replaces a key in place in a mesh: the old station
 //!   and its keys go first), so one read finds the new one;
 //! - otherwise at most every [`REREAD_AFTER`], and a failed read waits as long.
+//!
+//! Each decision to read again or not keeps its reason ([`Reread`]): a request carries why it
+//! reads, and the ring counts every decision by its reason ([`Rereads`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 use std::time::Duration;
 
 use skein_common::identity::MacAddress;
+use skein_common::name::{TextForm, UnknownName};
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::ccmp::{self, KeyId, Nonce, TemporalKey};
-use super::frame::{Body, DataFrame, Mesh, Msdus};
+use super::frame::{Addressing, Body, DataFrame, Mesh, Msdus};
 use super::payload::{self, Payload};
+use super::record::Sender;
 use crate::testbed::plan::Radio;
 
 /// How soon a radio's keys are read again when none of them opens one of its frames, unless the
@@ -48,10 +55,20 @@ pub(crate) const REREAD_AFTER: Duration = Duration::from_millis(100);
 pub(crate) struct InstalledKey {
     /// Its ID.
     pub(crate) id: KeyId,
-    /// The peer of a station's key; `None` for the radio's own group key.
-    pub(crate) peer: Option<MacAddress>,
+    /// The station it is installed for, or none.
+    pub(crate) holder: Holder,
     /// The key.
     pub(crate) key: TemporalKey,
+}
+
+/// The station a radio's key is installed for (mac80211's key `station` link), or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Holder {
+    /// No station: the radio's own group key, which opens its frames to a group.
+    Group,
+    /// A peer: the pairwise key, which opens the radio's frames to that peer, or the peer's
+    /// group key.
+    Station(MacAddress),
 }
 
 /// A protected frame that no key opens.
@@ -61,7 +78,7 @@ pub(crate) enum Unopened {
     #[error("{0} is no node's radio")]
     NoRadio(MacAddress),
     /// Its transmitter has no key for it.
-    #[error("{radio} has no key {id:?} for {receiver}")]
+    #[error("{radio} has no key with ID {id} for {receiver}")]
     NoKey {
         /// The transmitter.
         radio: Radio,
@@ -111,12 +128,13 @@ pub(crate) enum Decided {
 }
 
 /// A request to read a radio's keys for a protected frame (ADR-165, ADR-169), with the frame as
-/// the ring tries keys on it. Only the ring makes one, and [`KeyRing::answer`] takes it, so a
-/// frame is decided after one read at most.
+/// the ring tries keys on it, and why it reads. Only the ring makes one, and [`KeyRing::answer`]
+/// takes it, so a frame is decided after one read at most.
 #[derive(Debug)]
 #[must_use = "the frame is decided only by the request's answer"]
 pub(crate) struct KeysRequest<'p> {
     frame: Sealed<'p>,
+    reason: ReadReason,
 }
 
 impl KeysRequest<'_> {
@@ -124,6 +142,12 @@ impl KeysRequest<'_> {
     #[must_use]
     pub(crate) const fn radio(&self) -> Radio {
         self.frame.radio
+    }
+
+    /// Why they are read.
+    #[must_use]
+    pub(crate) const fn reason(&self) -> ReadReason {
+        self.reason
     }
 }
 
@@ -150,22 +174,23 @@ struct Sealed<'p> {
 /// station for a frame to a group, with its Key ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Slot {
-    peer: Option<MacAddress>,
+    holder: Holder,
     id: KeyId,
 }
 
 impl Slot {
     /// The slot of `frame`, whose Key ID is `id`.
-    fn of(frame: &DataFrame<'_>, id: KeyId) -> Self {
-        Self {
-            peer: (!frame.receiver.is_multicast()).then_some(frame.receiver),
-            id,
-        }
+    const fn of(frame: &DataFrame<'_>, id: KeyId) -> Self {
+        let holder = match Addressing::of(frame.receiver) {
+            Addressing::Individual => Holder::Station(frame.receiver),
+            Addressing::Group => Holder::Group,
+        };
+        Self { holder, id }
     }
 
     /// Whether `key` is in this slot.
     fn holds(self, key: &InstalledKey) -> bool {
-        key.id == self.id && key.peer == self.peer
+        key.id == self.id && key.holder == self.holder
     }
 }
 
@@ -194,35 +219,92 @@ impl Closed {
 
 /// Whether a radio's keys are read again for a frame they did not open, and why (ADR-165,
 /// ADR-169).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Reread {
-    /// Read: the radio's keys were never read.
+    /// Read now.
+    Now(ReadReason),
+    /// Not yet: the frame stays closed under the keys as last read.
+    Not(HoldReason),
+}
+
+impl fmt::Display for Reread {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Now(reason) => reason.fmt(f),
+            Self::Not(reason) => reason.fmt(f),
+        }
+    }
+}
+
+/// Why a radio's keys are read for a frame (ADR-165, ADR-169). The text form is the status's.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ReadReason {
+    /// The radio's keys were never read.
+    #[strum(to_string = "first")]
     First,
-    /// Read now: the frame's key is missing, and no read has missed it since it was last there,
-    /// so it may have come since the last read, as a new peering's key does.
+    /// The frame's key is missing, and no read has missed it since it was last there, so it may
+    /// have come since the last read, as a new peering's key does.
+    #[strum(to_string = "new-key")]
     NewKey,
-    /// Read now: keys are in the frame's slot but none opens it, and no read has been made for it
-    /// since a frame of it last opened, so its key may have been replaced since the last read, as
-    /// a peering made again replaces it.
+    /// Keys are in the frame's slot but none opens it, and no read has been made for it since a
+    /// frame of it last opened, so its key may have been replaced since the last read, as a
+    /// peering made again replaces it.
+    #[strum(to_string = "replaced")]
     Replaced,
-    /// Read: [`REREAD_AFTER`] has passed since the last read.
+    /// [`REREAD_AFTER`] has passed since the last read.
+    #[strum(to_string = "due")]
     Due,
-    /// Not yet: the last read failed, and a failed read waits as long as a good one.
+}
+
+impl TextForm for ReadReason {
+    const WHAT: &'static str = "key read reason";
+}
+
+/// Why a radio's keys are not read again yet for a frame they leave closed (ADR-165, ADR-169).
+/// The text form is the status's.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum HoldReason {
+    /// The last read failed, and a failed read waits as long as a good one.
+    #[strum(to_string = "failed")]
     Failed,
-    /// Not yet: the frame's key is missing, and a read since it was last there missed it.
+    /// The frame's key is missing, and a read since it was last there missed it.
+    #[strum(to_string = "missed")]
     Missed,
-    /// Not yet: keys are in the frame's slot, but none opens it, and a read made for it since a
-    /// frame of it last opened found them so.
+    /// Keys are in the frame's slot, but none opens it, and a read made for it since a frame of it
+    /// last opened found them so.
+    #[strum(to_string = "mismatch")]
     Mismatch,
 }
 
-impl Reread {
-    /// Whether the keys are read.
-    const fn reads(self) -> bool {
-        match self {
-            Self::First | Self::NewKey | Self::Replaced | Self::Due => true,
-            Self::Failed | Self::Missed | Self::Mismatch => false,
-        }
+impl TextForm for HoldReason {
+    const WHAT: &'static str = "key hold reason";
+}
+
+/// How often the ring decided whether to read a radio's keys again, by each decision's reason:
+/// `first:4,new-key:1,missed:2`, in [`Reread`]'s order, or `none`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Rereads(BTreeMap<Reread, u64>);
+
+impl Rereads {
+    /// One more decision for `reread`.
+    fn add(&mut self, reread: Reread) {
+        let count = self.0.entry(reread).or_default();
+        *count = count.saturating_add(1);
+    }
+}
+
+impl fmt::Display for Rereads {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut counts = self.0.iter();
+        let Some((first, count)) = counts.next() else {
+            return f.write_str("none");
+        };
+        write!(f, "{first}:{count}")?;
+        counts.try_for_each(|(reread, count)| write!(f, ",{reread}:{count}"))
     }
 }
 
@@ -287,29 +369,40 @@ impl Read {
     /// Whether to read again for a frame of `slot` these keys left closed for `why`, at `now`.
     fn reread(&self, slot: Slot, why: Closed, now: Duration) -> Reread {
         if now.saturating_sub(self.at) >= REREAD_AFTER {
-            return Reread::Due;
+            return Reread::Now(ReadReason::Due);
         }
         match (self.ended, why) {
-            (Ended::Failed, Closed::Missing | Closed::Mismatch) => Reread::Failed,
-            (Ended::Keys, Closed::Mismatch) if self.checked.contains(&slot) => Reread::Mismatch,
-            (Ended::Keys, Closed::Mismatch) => Reread::Replaced,
-            (Ended::Keys, Closed::Missing) if self.missed.contains(&slot) => Reread::Missed,
-            (Ended::Keys, Closed::Missing) => Reread::NewKey,
+            (Ended::Failed, Closed::Missing | Closed::Mismatch) => Reread::Not(HoldReason::Failed),
+            (Ended::Keys, Closed::Mismatch) if self.checked.contains(&slot) => {
+                Reread::Not(HoldReason::Mismatch)
+            }
+            (Ended::Keys, Closed::Mismatch) => Reread::Now(ReadReason::Replaced),
+            (Ended::Keys, Closed::Missing) if self.missed.contains(&slot) => {
+                Reread::Not(HoldReason::Missed)
+            }
+            (Ended::Keys, Closed::Missing) => Reread::Now(ReadReason::NewKey),
         }
     }
 }
 
-/// The radios' keys as last read, and when; none read yet by default.
+/// The radios' keys as last read, and when, and how often each reason decided whether to read
+/// them again; none read yet by default.
 #[derive(Debug, Default)]
 pub(crate) struct KeyRing {
     radios: HashMap<Radio, Read>,
+    rereads: Rereads,
 }
 
 impl KeyRing {
-    /// What `frame` carries at `now`, in the run's time, or why it stays closed, decided from its
-    /// transmitter's keys as last read: a frame in the clear as it is, a protected one decrypted;
-    /// or the read of its transmitter's keys it needs first.
-    pub(crate) fn open<'p>(&mut self, frame: &DataFrame<'p>, now: Duration) -> Opening<'p> {
+    /// What `frame`, sent by `sender`, carries at `now`, in the run's time, or why it stays
+    /// closed, decided from its transmitter's keys as last read: a frame in the clear as it is, a
+    /// protected one decrypted; or the read of its transmitter's keys it needs first.
+    pub(crate) fn open<'p>(
+        &mut self,
+        sender: Sender,
+        frame: &DataFrame<'p>,
+        now: Duration,
+    ) -> Opening<'p> {
         let (ccmp, ciphertext) = match frame.body {
             // Not a mesh frame's start: nothing batman-adv sent.
             Body::Clear(plain) => {
@@ -319,8 +412,11 @@ impl KeyRing {
             }
             Body::Protected { ccmp, ciphertext } => (ccmp, ciphertext),
         };
-        let Some(radio) = radio_of(frame.transmitter) else {
-            return Opening::Decided(Decided::Closed(Unopened::NoRadio(frame.transmitter)));
+        let radio = match sender {
+            Sender::Radio(radio) => radio,
+            Sender::Node(_) | Sender::Other => {
+                return Opening::Decided(Decided::Closed(Unopened::NoRadio(frame.transmitter)));
+            }
         };
         let sealed = Sealed {
             radio,
@@ -335,11 +431,18 @@ impl KeyRing {
             msdus: frame.msdus,
             mesh: frame.mesh,
         };
-        match self.try_keys(&sealed) {
-            Err(why) if self.reread(radio, sealed.slot, why, now).reads() => {
-                Opening::Read(KeysRequest { frame: sealed })
-            }
-            tried => Opening::Decided(self.decide(&sealed, tried)),
+        let why = match self.try_keys(&sealed) {
+            Ok(opened) => return Opening::Decided(self.decide(&sealed, Ok(opened))),
+            Err(why) => why,
+        };
+        let reread = self.reread(radio, sealed.slot, why, now);
+        self.rereads.add(reread);
+        match reread {
+            Reread::Now(reason) => Opening::Read(KeysRequest {
+                frame: sealed,
+                reason,
+            }),
+            Reread::Not(_) => Opening::Decided(self.decide(&sealed, Err(why))),
         }
     }
 
@@ -377,6 +480,12 @@ impl KeyRing {
         Ok(self.decide(&frame, tried))
     }
 
+    /// How often each reason decided whether to read a radio's keys again.
+    #[must_use]
+    pub(crate) const fn rereads(&self) -> &Rereads {
+        &self.rereads
+    }
+
     /// `frame`, which its radio's keys as last read opened or left closed as `tried`: a frame of
     /// its slot that opened clears the slot's mark.
     fn decide(&mut self, frame: &Sealed<'_>, tried: Result<Payload, Closed>) -> Decided {
@@ -395,7 +504,9 @@ impl KeyRing {
     fn reread(&self, radio: Radio, slot: Slot, why: Closed, now: Duration) -> Reread {
         self.radios
             .get(&radio)
-            .map_or(Reread::First, |read| read.reread(slot, why, now))
+            .map_or(Reread::Now(ReadReason::First), |read| {
+                read.reread(slot, why, now)
+            })
     }
 
     /// The payload of `frame` under the first of its radio's keys in its slot that gives a
@@ -418,12 +529,6 @@ impl KeyRing {
             })
             .ok_or(Closed::Mismatch)
     }
-}
-
-/// The radio whose permanent address is `address` (04 §9, ADR-093).
-fn radio_of(address: MacAddress) -> Option<Radio> {
-    let (node, role) = address.decode()?;
-    Some(Radio::new(node, role.band()?))
 }
 
 #[cfg(test)]

@@ -11,69 +11,99 @@ use skein_common::testing::node_id;
 use super::*;
 use crate::testbed::airtime::ccmp::KeyId;
 use crate::testbed::airtime::testing::{
-    ACTION, AUTHENTICATION, BEACON, BLOCK_ACK_REQUEST, QOS_DATA, QOS_NULL, broadcast, frame,
-    mesh24, mutated, recorded_frames,
+    ACTION, AUTHENTICATION, BEACON, BLOCK_ACK_REQUEST, EXTENSION, QOS_DATA, QOS_NULL, broadcast,
+    frame, mesh24, mutated, recorded_frames,
 };
 
 const BROADCAST: [u8; 6] = [0xff; 6];
 
-/// What `classify` tells of `bytes`: its category, or `None` for a data frame its body tells, and
-/// whether it is acknowledged.
-fn told(bytes: &[u8]) -> Result<(Option<Category>, bool), ShortFrame> {
+/// What `classify` tells of `bytes`: its kind, or `None` for a data frame with data, which its
+/// body tells, and its addressing.
+fn told(bytes: &[u8]) -> Result<(Option<Kind<'_>>, Addressing), ShortFrame> {
     let frame = classify(bytes)?;
-    let category = match frame.kind {
-        Kind::Known(category) => Some(category),
+    let kind = match frame.kind {
         Kind::Data(_) => None,
         Kind::Unreadable(e) => panic!("{e}"),
+        known @ (Kind::Management(_) | Kind::Control | Kind::Extension | Kind::NoData) => {
+            Some(known)
+        }
     };
-    Ok((category, frame.acknowledged))
+    Ok((kind, frame.addressing))
 }
 
 #[rstest]
 #[case::a_beacon(
     frame(BEACON, broadcast(), mesh24(1), &[0; 12]),
-    Some(Category::Beacon),
-    false
+    Some(Kind::Management(ManagementCategory::Beacon)),
+    Addressing::Group
 )]
 #[case::saes_commit(
     frame(AUTHENTICATION, mesh24(4), mesh24(1), &[3, 0, 1, 0]),
-    Some(Category::Peering),
-    true
+    Some(Kind::Management(ManagementCategory::Peering)),
+    Addressing::Individual
 )]
 #[case::a_peering_open(
     frame(ACTION, mesh24(4), mesh24(1), &[15, 1]),
-    Some(Category::Peering),
-    true
+    Some(Kind::Management(ManagementCategory::Peering)),
+    Addressing::Individual
 )]
 #[case::an_hwmp_action_frame(
     frame(ACTION, mesh24(4), mesh24(1), &[13, 1]),
-    Some(Category::Management),
-    true
+    Some(Kind::Management(ManagementCategory::Management)),
+    Addressing::Individual
 )]
 #[case::a_probe_request(
     frame(0x40, broadcast(), mesh24(1), &[]),
-    Some(Category::Management),
-    false
+    Some(Kind::Management(ManagementCategory::Management)),
+    Addressing::Group
 )]
-#[case::a_broadcast(frame(QOS_DATA, broadcast(), mesh24(1), &[0; 8]), None, false)]
+#[case::a_broadcast(
+    frame(QOS_DATA, broadcast(), mesh24(1), &[0; 8]),
+    None,
+    Addressing::Group
+)]
 #[case::to_a_group_other_than_all(
     frame(QOS_DATA, MacAddress::new([0x01, 0, 0x5e, 0x49, 0, 1]), mesh24(1), &[0; 8]),
     None,
-    false
+    Addressing::Group
 )]
-#[case::a_unicast(frame(QOS_DATA, mesh24(4), mesh24(1), &[0; 8]), None, true)]
-#[case::a_qos_null(frame(QOS_NULL, mesh24(4), mesh24(1), &[]), Some(Category::Other), true)]
+#[case::a_unicast(
+    frame(QOS_DATA, mesh24(4), mesh24(1), &[0; 8]),
+    None,
+    Addressing::Individual
+)]
+#[case::a_qos_null(
+    frame(QOS_NULL, mesh24(4), mesh24(1), &[]),
+    Some(Kind::NoData),
+    Addressing::Individual
+)]
 #[case::a_block_ack_request(
     frame(BLOCK_ACK_REQUEST, mesh24(4), mesh24(1), &[]),
-    Some(Category::Other),
-    false
+    Some(Kind::Control),
+    Addressing::Individual
 )]
-fn each_frame_is_told_by_its_header_and_acknowledged_when_to_one_station(
+#[case::an_extension_frame(
+    frame(EXTENSION, mesh24(4), mesh24(1), &[]),
+    Some(Kind::Extension),
+    Addressing::Individual
+)]
+fn each_frame_is_told_by_its_header_with_its_type_and_whom_it_goes_to(
     #[case] bytes: Vec<u8>,
-    #[case] category: Option<Category>,
-    #[case] acknowledged: bool,
+    #[case] kind: Option<Kind<'static>>,
+    #[case] addressing: Addressing,
 ) {
-    assert_eq!(told(&bytes), Ok((category, acknowledged)));
+    assert_eq!(told(&bytes), Ok((kind, addressing)));
+}
+
+#[rstest]
+#[case::a_beacon(ManagementCategory::Beacon, "beacon")]
+#[case::peering(ManagementCategory::Peering, "peering")]
+#[case::any_other(ManagementCategory::Management, "management")]
+fn a_management_frames_category_is_the_airtimes_of_its_name(
+    #[case] category: ManagementCategory,
+    #[case] name: &str,
+) {
+    assert_eq!(Category::from(category).to_string(), name);
 }
 
 #[test]
@@ -219,7 +249,7 @@ fn a_data_header_cut_short_or_a_protected_frame_without_its_ccmp_header_is_refus
 #[rstest]
 #[case::no_qos_control(protected_header(mesh24(4).octets())[..31].to_vec(), "data-short")]
 #[case::no_ccmp_header(protected_header(mesh24(4).octets()), "data-ccmp")]
-fn a_data_frame_whose_headers_cannot_be_read_is_one_still_acknowledged_when_to_one_station(
+fn a_data_frame_whose_headers_cannot_be_read_is_still_a_data_frame_to_its_receiver(
     #[case] bytes: Vec<u8>,
     #[case] kind: &str,
 ) {
@@ -227,7 +257,7 @@ fn a_data_frame_whose_headers_cannot_be_read_is_one_still_acknowledged_when_to_o
     let Kind::Unreadable(e) = frame.kind else {
         panic!("{frame:?}");
     };
-    assert_eq!((e.kind(), frame.acknowledged), (kind, true));
+    assert_eq!((e.kind(), frame.addressing), (kind, Addressing::Individual));
 }
 
 /// What every frame classified holds, whatever it was classified from: a data frame is the one
@@ -241,7 +271,7 @@ fn classified_as_it_parses(prefix: &[u8]) -> Result<(), TestCaseError> {
         return Ok(());
     };
     match frame.kind {
-        Kind::Known(_) => {}
+        Kind::Management(_) | Kind::Control | Kind::Extension | Kind::NoData => {}
         Kind::Data(data) => {
             prop_assert_eq!(DataFrame::parse(prefix), Ok(data));
             let body = match data.body {

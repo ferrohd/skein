@@ -17,11 +17,13 @@ use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 
 use super::ccmp::{KeyId, TemporalKey};
+use super::counter::{AirtimeCore, BasicRatesOf, Recorded, Undecrypted};
 use super::debugfs::{InstalledKeys, KeysError};
 use super::frame::DataFrame;
-use super::keys::{Decided, InstalledKey, KeyRing, Opening};
+use super::keys::{Decided, Holder, InstalledKey, KeyRing, Opening};
 use super::payload::Payload;
-use super::{Accounting, Accounts, Undecrypted, recorded};
+use super::record::Sender;
+use super::recorded;
 use crate::testbed::lock;
 use crate::testbed::plan::Radio;
 
@@ -139,6 +141,8 @@ pub(super) const QOS_DATA: u8 = 0x88;
 pub(super) const QOS_NULL: u8 = 0xc8;
 /// A Block Ack Request (control, subtype 8).
 pub(super) const BLOCK_ACK_REQUEST: u8 = 0x84;
+/// An extension frame (type 3, subtype 0: a DMG beacon).
+pub(super) const EXTENSION: u8 = 0x0c;
 
 /// The keys of frames in the clear: none is ever read.
 #[derive(Debug, Clone, Copy)]
@@ -185,7 +189,7 @@ impl FakeKeys {
         frame: &DataFrame<'_>,
         now: Duration,
     ) -> Result<Payload, Undecrypted> {
-        let decided = match ring.open(frame, now) {
+        let decided = match ring.open(Sender::of(frame.transmitter), frame, now) {
             Opening::Decided(decided) => decided,
             Opening::Read(request) => {
                 let read = self.read(request.radio());
@@ -199,12 +203,12 @@ impl FakeKeys {
         }
     }
 
-    /// Accounts `datagram`, received at `now` (run time), the ring's request answered from these
+    /// Hands `core` `datagram`, received at `now` (run time), its request answered from these
     /// keys as the airtime's loop answers it.
-    pub(super) fn account(&self, accounts: &mut Accounts<'_>, datagram: &[u8], now: Duration) {
-        if let Accounting::Read(pending) = accounts.account(datagram, now) {
-            let read = self.read(pending.radio());
-            accounts.answer(pending, read, now);
+    pub(super) fn record(&self, core: &mut AirtimeCore, datagram: &[u8], now: Duration) {
+        if let Recorded::Read(pending) = core.record(datagram, now) {
+            let read = self.read(pending.request().radio());
+            core.answer(pending, read, now);
         }
     }
 
@@ -239,11 +243,125 @@ pub(super) fn recorded_frames() -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// A CCMP-128 key of Key ID `id` with `peer`, `None` for the radio's own group key.
+/// The run's t = 0 on `CLOCK_MONOTONIC`, in the tests that feed the airtime records.
+pub(super) const ZERO: Duration = Duration::from_secs(1000);
+
+/// A core with no basic rates, of a run whose t = 0 is [`ZERO`].
+pub(super) fn core() -> AirtimeCore {
+    AirtimeCore::new(BasicRatesOf::new(), ZERO)
+}
+
+/// `ms` from t = 0 on `CLOCK_MONOTONIC` (ns).
+pub(super) fn at(ms: u64) -> u64 {
+    u64::try_from(ZERO.saturating_add(Duration::from_millis(ms)).as_nanos()).expect("ns")
+}
+
+/// wmediumd's TXTIME of a 200-byte beacon at 6 Mb/s on 5 GHz (µs): 20 + 4 ⌈(16 + 1600 + 6) / 24⌉.
+pub(super) const BEACON_TXTIME: u32 = 292;
+
+/// The record of a 200-byte beacon of node `n`'s `mesh5` at `ms` from t = 0, with wmediumd's
+/// TXTIME `txtime` µs.
+pub(super) fn beacon(n: u8, ms: u64, txtime: u32) -> Vec<u8> {
+    let me = node_id(n).mac(MacRole::Mesh5);
+    RecordBytes {
+        attempts: vec![(0, 1, 0, txtime)],
+        ..RecordBytes::new(me, at(ms), frame(BEACON, broadcast(), me, &[0; 12]), 200)
+    }
+    .bytes()
+}
+
+/// wmediumd's TXTIMEs of the tries of a recorded frame's record (µs), by its band.
+#[derive(Debug, Clone, Copy)]
+enum Txtimes {
+    /// On 2.4 GHz: at 24 Mb/s, then at HT20 MCS 7.
+    Mesh24(u32, u32),
+    /// On 5 GHz: at 6 Mb/s.
+    Mesh5(u32),
+}
+
+/// wmediumd's TXTIMEs of each recorded frame's record ([`recorded_records`]), in
+/// [`recorded::FRAMES`]' order, worked out by hand from the frame's length L without its FCS
+/// (17.4.3, 19.4.3, ADR-117):
+/// - on 2.4 GHz at 24 Mb/s, 20 + 4 ⌈(16 + 8 L + 6) / 96⌉ + 6; at HT20 MCS 7, one stream of 64-QAM
+///   5/6 (52 · 6 · 5/6 = 260 bits a symbol), 20 + 8 + 4 + 4 + 4 ⌈(16 + 8 L + 6) / 260⌉ + 6;
+/// - on 5 GHz at 6 Mb/s, 20 + 4 ⌈(16 + 8 L + 6) / 24⌉.
+const RECORDED_TXTIMES: [Txtimes; recorded::FRAMES.len()] = [
+    // 106 bytes: 20 + 4 ⌈870 / 96⌉ + 6 = 20 + 40 + 6; 36 + 4 ⌈870 / 260⌉ + 6 = 36 + 16 + 6.
+    Txtimes::Mesh24(66, 58),
+    // 124 bytes: 20 + 4 ⌈1014 / 96⌉ + 6 = 20 + 44 + 6; 36 + 4 ⌈1014 / 260⌉ + 6 = 36 + 16 + 6.
+    Txtimes::Mesh24(70, 58),
+    // 168 bytes: 20 + 4 ⌈1366 / 96⌉ + 6 = 20 + 60 + 6; 36 + 4 ⌈1366 / 260⌉ + 6 = 36 + 24 + 6.
+    Txtimes::Mesh24(86, 66),
+    // 124 bytes: 20 + 4 ⌈1014 / 24⌉ = 20 + 172.
+    Txtimes::Mesh5(192),
+    // 168 bytes: 20 + 4 ⌈1366 / 24⌉ = 20 + 228.
+    Txtimes::Mesh5(248),
+    // 76 bytes: 20 + 4 ⌈630 / 96⌉ + 6 = 20 + 28 + 6; 36 + 4 ⌈630 / 260⌉ + 6 = 36 + 12 + 6.
+    Txtimes::Mesh24(54, 54),
+    // 76 bytes: 20 + 4 ⌈630 / 24⌉ = 20 + 108.
+    Txtimes::Mesh5(128),
+    // 262 bytes: 20 + 4 ⌈2118 / 96⌉ + 6 = 20 + 92 + 6; 36 + 4 ⌈2118 / 260⌉ + 6 = 36 + 36 + 6.
+    Txtimes::Mesh24(118, 78),
+    // 262 bytes: 20 + 4 ⌈2118 / 24⌉ = 20 + 356.
+    Txtimes::Mesh5(376),
+    // 129 bytes: 20 + 4 ⌈1054 / 96⌉ + 6 = 20 + 44 + 6; 36 + 4 ⌈1054 / 260⌉ + 6 = 36 + 20 + 6.
+    Txtimes::Mesh24(70, 62),
+    // 150 bytes: 20 + 4 ⌈1222 / 96⌉ + 6 = 20 + 52 + 6; 36 + 4 ⌈1222 / 260⌉ + 6 = 36 + 20 + 6.
+    Txtimes::Mesh24(78, 62),
+    // 132 bytes: 20 + 4 ⌈1078 / 96⌉ + 6 = 20 + 48 + 6; 36 + 4 ⌈1078 / 260⌉ + 6 = 36 + 20 + 6.
+    Txtimes::Mesh24(74, 62),
+    // 132 bytes: 20 + 4 ⌈1078 / 24⌉ = 20 + 180.
+    Txtimes::Mesh5(200),
+    // 112 bytes: 20 + 4 ⌈918 / 96⌉ + 6 = 20 + 40 + 6; 36 + 4 ⌈918 / 260⌉ + 6 = 36 + 16 + 6.
+    Txtimes::Mesh24(66, 58),
+    // 112 bytes: 20 + 4 ⌈918 / 24⌉ = 20 + 156.
+    Txtimes::Mesh5(176),
+    // The first 512 bytes, the record's length here: 20 + 4 ⌈4118 / 96⌉ + 6 = 20 + 172 + 6;
+    // 36 + 4 ⌈4118 / 260⌉ + 6 = 36 + 64 + 6.
+    Txtimes::Mesh24(198, 106),
+    // 114 bytes: 20 + 4 ⌈934 / 96⌉ + 6 = 20 + 40 + 6; 36 + 4 ⌈934 / 260⌉ + 6 = 36 + 16 + 6.
+    Txtimes::Mesh24(66, 58),
+    // 122 bytes: 20 + 4 ⌈998 / 96⌉ + 6 = 20 + 44 + 6; 36 + 4 ⌈998 / 260⌉ + 6 = 36 + 16 + 6.
+    Txtimes::Mesh24(70, 58),
+];
+
+/// A record wmediumd would send of each recorded frame ([`recorded::FRAMES`]), at 100 ms, its
+/// length its first bytes', at the rates its band's records carry, with their TXTIMEs worked out
+/// by hand ([`RECORDED_TXTIMES`]): on 2.4 GHz once at 24 Mb/s, then twice at HT20 MCS 7; on 5 GHz
+/// once at 6 Mb/s.
+pub(super) fn recorded_records() -> Vec<Vec<u8>> {
+    recorded::FRAMES
+        .iter()
+        .zip(recorded_frames())
+        .zip(RECORDED_TXTIMES)
+        .map(|((&(case, ..), prefix), txtimes)| {
+            let transmitter = MacAddress::new(prefix[10..16].try_into().expect("an address"));
+            let length = u16::try_from(prefix.len()).expect("a short frame");
+            let band = transmitter.decode().and_then(|(_, role)| role.band());
+            let (freq, attempts) = match (band, txtimes) {
+                (Some(Band::Mesh24), Txtimes::Mesh24(ofdm, ht)) => {
+                    (2462, vec![(8, 1, 0, ofdm), (7, 2, 1 << 3, ht)])
+                }
+                (Some(Band::Mesh5), Txtimes::Mesh5(ofdm)) => (5180, vec![(0, 1, 0, ofdm)]),
+                (band, txtimes) => panic!("{case}: {txtimes:?} for {band:?}"),
+            };
+            RecordBytes {
+                freq,
+                attempts,
+                ..RecordBytes::new(transmitter, at(100), prefix, length)
+            }
+            .bytes()
+        })
+        .collect()
+}
+
+/// A CCMP-128 key of Key ID `id` for the station `peer`, `None` for the radio's own group key.
 pub(super) fn installed(id: u8, peer: Option<&str>, key: &str) -> InstalledKey {
     InstalledKey {
         id: KeyId::new(id).expect("an ID"),
-        peer: peer.map(|peer| peer.parse().expect("a MAC")),
+        holder: peer.map_or(Holder::Group, |peer| {
+            Holder::Station(peer.parse().expect("a MAC"))
+        }),
         key: TemporalKey::from_hex(key).expect("a key"),
     }
 }

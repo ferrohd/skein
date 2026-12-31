@@ -112,6 +112,13 @@ impl KeyId {
     }
 }
 
+/// The ID's number, as debugfs's `keyidx` writes it.
+impl fmt::Display for KeyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// A CCMP packet number (12.5.3.2): 48 bits, PN0 the lowest byte and PN5 the highest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct PacketNumber([u8; PN_BYTES]);

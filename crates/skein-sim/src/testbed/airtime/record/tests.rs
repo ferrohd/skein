@@ -54,7 +54,7 @@ fn a_record_is_the_frames_start_band_transmitter_outcome_attempts_and_first_byte
             start: Duration::from_nanos(5_000_000_123),
             band: Band::Mesh5,
             spectrum: Spectrum::Ghz5,
-            transmitter: node_id(1).mac(MacRole::Mesh5),
+            sender: Sender::Radio(Radio::new(node_id(1), Band::Mesh5)),
             outcome: Outcome::Acknowledged,
             attempts: NonEmpty::try_from_vec(attempts).expect("attempts"),
             length: 1500,
@@ -296,6 +296,38 @@ fn a_frame_counts_on_its_radios_band_its_rules_and_lost_records_go_by_its_freque
             }
         )
     );
+}
+
+#[rstest]
+#[case::a_radio(
+    mesh24(1),
+    Sender::Radio(Radio::new(node_id(1), Band::Mesh24)),
+    Some(node_id(1))
+)]
+#[case::a_nodes_address_of_no_band(
+    node_id(1).mac(MacRole::UsbDevice),
+    Sender::Node(node_id(1)),
+    Some(node_id(1))
+)]
+#[case::no_nodes_address(OTHER, Sender::Other, None)]
+fn a_records_transmitter_is_decoded_once_into_who_sent_the_frame(
+    #[case] transmitter: MacAddress,
+    #[case] sender: Sender,
+    #[case] node: Option<NodeId>,
+) {
+    let record = RecordBytes {
+        freq: 2412,
+        attempts: vec![(4, 1, 0, 44)],
+        ..RecordBytes::new(
+            transmitter,
+            0,
+            frame(QOS_DATA, broadcast(), transmitter, &[]),
+            100,
+        )
+    };
+    let datagram = record.bytes();
+    let parsed = Transmission::parse(&datagram).expect("a record");
+    assert_eq!((parsed.sender(), parsed.sender().node()), (sender, node));
 }
 
 #[test]

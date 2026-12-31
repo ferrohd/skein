@@ -74,7 +74,7 @@ async fn a_radios_ccmp_keys_are_read_from_debugfs_and_others_left_out() {
     let debugfs = DebugfsKeys::new(root.path());
     let radio = Radio::new(node_id(1), Band::Mesh24);
     let mut read = debugfs.keys(radio).await.expect("read");
-    read.sort_by_key(|key| (key.id, key.peer));
+    read.sort_by_key(|key| (key.id, key.holder));
     assert_eq!(
         read,
         [

@@ -1048,11 +1048,7 @@ fn each_event_done_and_each_jammers_end_has_a_journal_line_that_says_what_its_ro
         Rule::lasting(Call::CrashContainer(node_id(7)), ms(500)),
         Rule::lasting(Call::BootContainer(node_id(7)), secs(1.0)),
     ]);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .start_paused(true)
-        .build()
-        .expect("runtime");
+    let runtime = fakes::paused_runtime();
     let mut rows = Vec::new();
     let logged = fakes::logged_from(Level::INFO, || {
         rows = runtime.block_on(played_and_logged(&run, &log, 15)).1;

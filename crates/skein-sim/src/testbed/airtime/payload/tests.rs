@@ -15,7 +15,7 @@ use super::*;
 use crate::testbed::airtime::ccmp::{self, Nonce, TemporalKey};
 use crate::testbed::airtime::frame::{Body, DataFrame};
 use crate::testbed::airtime::recorded;
-use crate::testbed::airtime::testing::{broadcast, mesh24, mutated, recorded_frames};
+use crate::testbed::airtime::testing::{mesh24, mutated, recorded_frames};
 
 const BROADCAST: [u8; 6] = [0xff; 6];
 
@@ -323,78 +323,90 @@ fn gossip_to_49_destinations_is_seen_within_a_records_512_bytes(
 }
 
 #[rstest]
-#[case::elp_to_all(Payload::Batman(Packet::Elp), broadcast(), Category::Elp)]
-#[case::elp_to_one_a_probe(Payload::Batman(Packet::Elp), mesh24(4), Category::ElpProbe)]
-#[case::an_ogm(Payload::Batman(Packet::Ogm), broadcast(), Category::Ogm)]
+#[case::elp_to_all(Payload::Batman(Packet::Elp), Addressing::Group, Category::Elp)]
+#[case::elp_to_one_a_probe(
+    Payload::Batman(Packet::Elp),
+    Addressing::Individual,
+    Category::ElpProbe
+)]
+#[case::an_ogm(Payload::Batman(Packet::Ogm), Addressing::Group, Category::Ogm)]
 #[case::flooded_gossip(
     Payload::Batman(Packet::Broadcast(Inner::Gossip)),
-    broadcast(),
+    Addressing::Group,
     Category::GossipFlood
 )]
 #[case::gossip_in_a_multicast_packet(
     Payload::Batman(Packet::Multicast(Inner::Gossip)),
-    mesh24(4),
+    Addressing::Individual,
     Category::Gossip
 )]
 #[case::a_unicast_copy_of_gossip(
     Payload::Batman(Packet::Unicast(Inner::Gossip)),
-    mesh24(4),
+    Addressing::Individual,
     Category::GossipCopy
 )]
 #[case::a_flood(
     Payload::Batman(Packet::Broadcast(Inner::Group)),
-    broadcast(),
+    Addressing::Group,
     Category::Flood
 )]
 #[case::a_flood_of_a_unicast(
     Payload::Batman(Packet::Broadcast(Inner::Individual)),
-    broadcast(),
+    Addressing::Group,
     Category::Flood
 )]
 #[case::a_flood_past_the_first_bytes(
     Payload::Batman(Packet::Broadcast(Inner::Unseen)),
-    broadcast(),
+    Addressing::Group,
     Category::Flood
 )]
 #[case::a_multicast_packet(
     Payload::Batman(Packet::Multicast(Inner::Group)),
-    mesh24(4),
+    Addressing::Individual,
     Category::Multicast
 )]
 #[case::a_multicast_packet_past_the_first_bytes(
     Payload::Batman(Packet::Multicast(Inner::Unseen)),
-    mesh24(4),
+    Addressing::Individual,
     Category::Multicast
 )]
 #[case::a_multicast_packet_of_a_unicast(
     Payload::Batman(Packet::Multicast(Inner::Individual)),
-    mesh24(4),
+    Addressing::Individual,
     Category::Multicast
 )]
 #[case::a_unicast_copy_of_a_multicast(
     Payload::Batman(Packet::Unicast(Inner::Group)),
-    mesh24(4),
+    Addressing::Individual,
     Category::MulticastCopy
 )]
 #[case::a_unicast(
     Payload::Batman(Packet::Unicast(Inner::Individual)),
-    mesh24(4),
+    Addressing::Individual,
     Category::Data
 )]
 #[case::a_unicast_past_the_first_bytes(
     Payload::Batman(Packet::Unicast(Inner::Unseen)),
-    mesh24(4),
+    Addressing::Individual,
     Category::Data
 )]
-#[case::a_fragment(Payload::Batman(Packet::Fragment), mesh24(4), Category::Fragment)]
-#[case::icmp(Payload::Batman(Packet::Other), mesh24(4), Category::BatmanOther)]
-#[case::not_batman_advs(Payload::Other, broadcast(), Category::NonBatman)]
+#[case::a_fragment(
+    Payload::Batman(Packet::Fragment),
+    Addressing::Individual,
+    Category::Fragment
+)]
+#[case::icmp(
+    Payload::Batman(Packet::Other),
+    Addressing::Individual,
+    Category::BatmanOther
+)]
+#[case::not_batman_advs(Payload::Other, Addressing::Group, Category::NonBatman)]
 fn each_payload_counts_in_its_category(
     #[case] payload: Payload,
-    #[case] receiver: MacAddress,
+    #[case] addressing: Addressing,
     #[case] expected: Category,
 ) {
-    assert_eq!(category(payload, receiver), expected);
+    assert_eq!(category(payload, addressing), expected);
 }
 
 #[rstest]
@@ -477,16 +489,16 @@ proptest! {
 #[test]
 fn every_recorded_plaintext_is_read_into_its_frames_category() {
     let categories = recorded::FRAMES.iter().map(|&(_, category, _)| category);
-    let receivers = recorded_frames()
+    let addressings = recorded_frames()
         .iter()
-        .map(|prefix| DataFrame::parse(prefix).expect("a data frame").receiver)
+        .map(|prefix| Addressing::of(DataFrame::parse(prefix).expect("a data frame").receiver))
         .collect::<Vec<_>>();
-    for (((plain, msdus, mesh), expected), receiver) in recorded_plaintexts()
+    for (((plain, msdus, mesh), expected), addressing) in recorded_plaintexts()
         .into_iter()
         .zip(categories)
-        .zip(receivers)
+        .zip(addressings)
     {
         let carried = parse(&plain, msdus, mesh).expect("a plaintext");
-        assert_eq!(category(carried, receiver), expected);
+        assert_eq!(category(carried, addressing), expected);
     }
 }
