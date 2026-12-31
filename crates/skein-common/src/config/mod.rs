@@ -24,19 +24,17 @@ mod mounting;
 mod node_toml;
 mod paths;
 mod table;
-mod values;
 mod verdict;
 
 pub use error::{ConfigError, ConfigErrorKind, RadioKey, Setting};
 pub use files::{Section, merge_tables};
 pub use mounting::Ground;
 pub use node_toml::{NodeToml, NodeTomlError};
-pub use paths::{DEFAULTS_PATH, NODE_PATH, PASSPHRASE_PATH, PROFILES_PATH, Paths, load};
-pub use values::{Passphrase, PassphraseError};
+pub use paths::{DEFAULTS_PATH, NODE_PATH, PROFILES_PATH, Paths, load};
 pub use verdict::{
     BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, DownReasonKind,
-    LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, MissingItemKind,
-    PassphraseProblem, Plan, PlanMesh,
+    LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, MissingItemKind, Plan,
+    PlanMesh,
 };
 
 use checks::provisioning;
@@ -44,6 +42,7 @@ use files::{DefaultsFile, Merged, MergedBand, NodeFile, ServiceSections};
 use verdict::{Assumed, FromProvisioning};
 
 use crate::identity::{Callsign, MeshId, MeshName, NodeId};
+use crate::passphrase::{Passphrase, PassphraseProblem, Redacted};
 use crate::radio::{Band, Mounting, PerBand, ProfileName};
 use crate::regulatory::{Mesh5Band, Mesh24Band, ShippedProfiles};
 use crate::units::{Db, Dbi, Dbm};
@@ -73,7 +72,7 @@ impl fmt::Debug for Inputs<'_> {
         f.debug_struct("Inputs")
             .field("defaults_toml", defaults_toml)
             .field("node_toml", node_toml)
-            .field("passphrase", &passphrase.map(|_| values::Redacted))
+            .field("passphrase", &passphrase.map(|_| Redacted))
             .field("profiles_json", profiles_json)
             .finish()
     }

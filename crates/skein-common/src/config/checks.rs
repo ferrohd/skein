@@ -6,12 +6,12 @@
 //! formula takes. Profile data is not re-checked: Nix checked it at build time (ADR-076).
 
 use super::verdict::{
-    BandRules, BandSettings, DownReason, FromProvisioning, LinkProfile, MissingItem,
-    PassphraseProblem, Plan, PlanMesh,
+    BandRules, BandSettings, DownReason, FromProvisioning, LinkProfile, MissingItem, Plan, PlanMesh,
 };
 use super::{BandInput, files, mounting};
 use crate::identity::{MeshName, NodeId};
 use crate::non_empty::{NonEmpty, both};
+use crate::passphrase::PassphraseProblem;
 use crate::radio::{Mounting, PerBand};
 use crate::regulatory::{CallsignId, Mesh5Band, Mesh24Band, Profile};
 use crate::tx_power::Antenna;

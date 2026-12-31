@@ -16,6 +16,7 @@ use crate::fixtures::{DEFAULTS_TOML, PROFILES_JSON, RADIO_CASES_JSON};
 use crate::identity::MacAddress;
 use crate::name::assert_text_forms;
 use crate::non_empty::NonEmpty;
+use crate::passphrase::{PassphraseError, PassphraseProblem};
 use crate::radio::{Khz, Mounting, Regdomain, TxLevel};
 use crate::regulatory::{LinkSecurity, LinkSettings, MaxEirp, Mesh5Band, Mesh24Band, PowerLimits};
 use crate::tx_power::{self, Antenna, AntennaFault, Limit, TxCeiling};

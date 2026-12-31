@@ -14,7 +14,8 @@
 //!
 //! Its shared types (`name`, `error`, `non_empty`, `units`, `mtu`, `testing`, `radio`,
 //! `identity`) name none of its configuration side (`config`, `regulatory`, `tx_power`,
-//! `chan_seq`, `keystream`, `node_id`, `fixtures`), which moves into crates of its own (ADR-190).
+//! `chan_seq`, `keystream`, `node_id`, `fixtures`) or the mesh passphrase (`passphrase`, which
+//! names nothing else of the crate); each moves into a crate of its own (ADR-190).
 //!
 //! Pure and synchronous (ADR-075): no async runtime, HTTP, protobuf, netlink, GStreamer or systemd,
 //! and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Code shared by the daemons
@@ -34,6 +35,7 @@ pub mod mtu;
 pub mod name;
 pub mod node_id;
 pub mod non_empty;
+pub mod passphrase;
 pub mod radio;
 pub mod regulatory;
 #[cfg(any(test, feature = "test-util"))]

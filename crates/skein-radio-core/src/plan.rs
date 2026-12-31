@@ -18,10 +18,10 @@
 //!
 //! What a band's plan compares (ADR-115's follow-up): the desired plan with the one radiod started
 //! the band with, part by part ([`PlanChange`]), the passphrase by
-//! [`Passphrase::is_same_as`](skein_common::config::Passphrase::is_same_as), as no read-back shows
-//! it and plans have no `Eq`. A change of any part starts the band again; the antenna data and the
-//! power request only change the TX power (05 §5.3). Readings are compared exactly (ADR-183
-//! item 5).
+//! [`Passphrase::is_same_as`](skein_common::passphrase::Passphrase::is_same_as), as no read-back
+//! shows it and plans have no `Eq`. A change of any part starts the band again; the antenna data
+//! and the power request only change the TX power (05 §5.3). Readings are compared exactly
+//! (ADR-183 item 5).
 
 use std::fmt;
 use std::time::Instant;
