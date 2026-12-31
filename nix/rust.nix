@@ -274,6 +274,8 @@ let
       "skein-common"
       "strum"
       "thiserror"
+      # ADR-199: the job wait's bound (ADR-192 item 2), with tokio's `time`, which zbus's `tokio` feature builds.
+      "tokio"
       "zbus"
     ];
   };

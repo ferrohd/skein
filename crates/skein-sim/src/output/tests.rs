@@ -27,7 +27,7 @@ fn scenario(dir: &Path) -> (Scenario, Run) {
     let file = dir.join("two-nodes.toml");
     fs::write(&file, SCENARIO).expect("the scenario");
     let scenario = Scenario::load(&file).expect("valid");
-    let run = scenario.default_run();
+    let run = scenario.default_run().clone();
     (scenario, run)
 }
 
@@ -143,7 +143,7 @@ fn a_route_scenarios_directory_holds_its_routes_as_read_where_the_scenario_names
     }
 
     let dir =
-        RunDir::create(tmp.path().join("run"), &scenario, &scenario.default_run()).expect("made");
+        RunDir::create(tmp.path().join("run"), &scenario, scenario.default_run()).expect("made");
     assert_eq!(
         files(dir.path()),
         [
@@ -195,7 +195,7 @@ fn a_route_file_at_one_of_the_directorys_own_names_is_refused_before_anything_is
     put(&source.join(file), EAST);
     let scenario = Scenario::load(&source.join("s.toml")).expect("valid");
     let path = tmp.path().join("run");
-    let made = RunDir::create(path.clone(), &scenario, &scenario.default_run());
+    let made = RunDir::create(path.clone(), &scenario, scenario.default_run());
     if let Some(own) = own {
         assert!(
             matches!(&made, Err(e @ OutputError::RouteAtOwnName { file: f, own: o })

@@ -1,4 +1,4 @@
-# ADR-186 radiod runs the `wpa_supplicant@` units over D-Bus through `skein-systemd`; its control-socket adapter stays in radiod until linkd uses it
+# ADR-186 radiod runs the `wpa_supplicant@` units over D-Bus through `skein-systemd`; its control-socket adapter stays in radiod until linkd uses it **[Amended by ADR-199: item 2, tokio's `time` for the job wait's bound]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30

@@ -27,7 +27,7 @@ fn plan(fields: &str) -> FlowPlan {
         static_node(1, 0.0),
         static_node(4, 100.0)
     ));
-    let mut plans = FlowPlan::of(run.traffic(), &Setting::of(&run));
+    let mut plans = FlowPlan::of(run.flows(), &Setting::of(&run));
     assert_eq!(plans.len(), 1);
     plans.remove(0)
 }

@@ -13,7 +13,7 @@ use skein_sim_model::records::{
 };
 use skein_sim_model::scenario::{EventKind, FlowName, Scenario};
 use skein_sim_model::testing::{node_count, static_node};
-use skein_sim_model::verdict;
+use skein_sim_model::verdict::{self, Fitting};
 
 use super::*;
 use crate::output::columns::header;
@@ -35,7 +35,7 @@ fn run() -> Run {
     );
     Scenario::from_text(&text)
         .unwrap_or_else(|e| panic!("{e}"))
-        .default_run()
+        .into_default_run()
 }
 
 /// Two datagrams sent, the first received after 20 ms.
@@ -138,7 +138,7 @@ fn the_report_has_a_row_per_threshold_with_its_value_samples_verdict_and_reason(
     let tmp = tempfile::tempdir().expect("a directory");
     let run = run();
     let measured = measured();
-    let judgements = verdict::judge(&run, run.asserts(), &measured).expect("judged");
+    let judgements = verdict::judge(Fitting::own(&run), &measured).expect("judged");
     let recorded = recorded();
     let report = report(&run, &recorded, &judgements, &[]);
     let out = tmp.path().join("run/report");
@@ -194,7 +194,7 @@ fn the_reports_rows_read_back_as_the_records_it_wrote() {
     let tmp = tempfile::tempdir().expect("a directory");
     let run = run();
     let measured = measured();
-    let judgements = verdict::judge(&run, run.asserts(), &measured).expect("judged");
+    let judgements = verdict::judge(Fitting::own(&run), &measured).expect("judged");
     let recorded = recorded();
     let out = tmp.path().join("report");
     let written = write(&out, &report(&run, &recorded, &judgements, &[])).expect("written");
@@ -219,7 +219,7 @@ fn report_md_says_the_run_what_it_ran_on_its_verdicts_events_and_each_assert_wit
     let tmp = tempfile::tempdir().expect("a directory");
     let run = run();
     let measured = measured();
-    let judgements = verdict::judge(&run, run.asserts(), &measured).expect("judged");
+    let judgements = verdict::judge(Fitting::own(&run), &measured).expect("judged");
     let (recorded, events) = (recorded(), events());
     let out = tmp.path().join("report");
     let written = write(&out, &report(&run, &recorded, &judgements, &events)).expect("written");

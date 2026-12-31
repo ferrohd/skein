@@ -27,7 +27,7 @@ const NET_RATE: u64 = 125_000;
 /// The plans of `traffic` between `nodes`, `[[nodes]]` tables, in a 600-s run of seed 3.
 fn plans_of(nodes: &str, traffic: &str) -> Vec<FlowPlan> {
     let run = run(&format!("{nodes}{traffic}"));
-    FlowPlan::of(run.traffic(), &Setting::of(&run))
+    FlowPlan::of(run.flows(), &Setting::of(&run))
 }
 
 /// The plans of `traffic` between nodes 1 and 4, 100 m apart, each with an attached EUD, in a
@@ -62,7 +62,7 @@ async fn play_plans(plans: &[FlowPlan], net: &FakeNet, time: Duration) -> Played
         let mut played = Played::default();
         while let Some(message) = receiver.recv().await {
             match message {
-                Message::Row((flow, row)) => played.rows.push((flow.file(), row)),
+                Message::Row((flow, row)) => played.rows.push((flow.position(), row)),
                 Message::Flush => played.flushes = played.flushes.saturating_add(1),
             }
         }
@@ -422,7 +422,7 @@ fn every_flows_file_holds_what_the_model_says_its_asserts_read() {
     for (flow, plan) in run
         .traffic()
         .iter()
-        .zip(FlowPlan::of(run.traffic(), &Setting::of(&run)))
+        .zip(FlowPlan::of(run.flows(), &Setting::of(&run)))
     {
         assert_eq!(plan.measure(), flow.traffic().measure(), "{flow}");
     }

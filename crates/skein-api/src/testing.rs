@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Constructors of this crate's values for tests (feature `test-util`): the servers' and the
-//! clients' tests build labels, revisions and assessments with these, rather than each with a copy
-//! of its own. A value that is not one panics at the test's line (`#[track_caller]`).
+//! clients' tests build labels, revisions, bands down and assessments with these, rather than each
+//! with a copy of its own. A value that is not one panics at the test's line (`#[track_caller]`).
 //! [`crate::fixtures`] holds the golden JSON.
 
-use skein_common::config::{self, Inputs};
+use skein_common::config::{self, DownReasonKind, Inputs, MissingItemKind};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 
 use crate::Label;
-use crate::radiod::{Assessment, Revision};
+use crate::radiod::{Assessment, BandState, Down, MissingItems, Revision};
 
 /// The test nodes' `mesh-passphrase` file: test data, not a secret.
 pub const PASSPHRASE: &[u8] = b"correct horse battery\n";
@@ -52,4 +52,42 @@ pub fn reference_node(node_toml: Option<&str>, passphrase: Option<&[u8]>) -> Ass
         passphrase,
         profiles_json: PROFILES_JSON,
     }))
+}
+
+/// A band down for `reason`.
+///
+/// # Panics
+/// For `not-provisioned`, whose band lists its items ([`not_provisioned`]), at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn down(reason: DownReasonKind) -> BandState {
+    match Down::new(reason) {
+        Ok(down) => BandState::Down(down),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// A band down because the node lacks `items`.
+///
+/// # Panics
+/// If `items` is empty, or not each once in the order of [`MissingItemKind`]'s variants, at the
+/// caller's line.
+#[track_caller]
+#[must_use]
+pub fn not_provisioned(items: &[MissingItemKind]) -> BandState {
+    BandState::Down(Down::not_provisioned(missing_items(items)))
+}
+
+/// The missing items `items`.
+///
+/// # Panics
+/// If `items` is empty, or not each once in the order of [`MissingItemKind`]'s variants, at the
+/// caller's line.
+#[track_caller]
+#[must_use]
+pub fn missing_items(items: &[MissingItemKind]) -> MissingItems {
+    match MissingItems::try_from(items.to_vec()) {
+        Ok(items) => items,
+        Err(e) => panic!("{e}"),
+    }
 }

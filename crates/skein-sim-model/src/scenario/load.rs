@@ -19,12 +19,12 @@ use super::events::check::Capabilities;
 use super::model::{GroupCount, Mobility, Placement, Route, Trajectory};
 use super::report::LoadError;
 use super::run::{Unbuilt, capabilities, members, tables_of};
-use super::script::{Script, Site, TableProblem, Tables};
+use super::script::{Script, Site, TableProblem};
 use super::settings::{NodeSettings, Settings};
 use super::targets::GroupName;
 use super::traffic::check::Gateways;
 use super::values::{NodeCount, RouteFile};
-use super::{Group, NodeSpec, Problem, ProblemKind, Scenario, ScenarioError, Size, raw, run};
+use super::{Group, NodeSpec, Problem, ProblemKind, Scenario, ScenarioError, Size, Spec, raw, run};
 use crate::geo::{Area, LocalFrame, Position};
 use crate::ids::Seed;
 use crate::mobility::{GeoLine, RandomWaypoint, RouteError, RoutePath};
@@ -104,15 +104,14 @@ impl Scenario {
         );
         // Put in the file's order (`in_file_order`) whatever their order here: each part's problems
         // are at tables of its own.
-        let ((nodes, ()), (size, tables)) = both(both(nodes, grouped), sized)
+        let ((nodes, ()), size) = both(both(nodes, grouped), sized)
             .map_err(|problems| ScenarioError::Invalid(in_file_order(problems)))?;
-        let Tables { traffic, .. } = tables;
         let propagation = |band, raw: Option<raw::Propagation>| {
             raw.map_or(Propagation::placeholder(band), |p| {
                 Propagation::with(band, p.model, p.pathloss_exponent, p.shadowing_db)
             })
         };
-        let scenario = Self {
+        let spec = Spec {
             name: raw.name,
             duration,
             seed: raw.seed,
@@ -124,15 +123,16 @@ impl Scenario {
             size,
             script,
             gateways,
-            traffic,
-            source: text.to_owned(),
-            routes: routes.texts,
         };
-        // The default run cannot fail (`default_run`): its group members' walks are within the
-        // trip limit, checked here once, and its tables were checked above. `[[nodes]]` were
-        // checked with their tracks.
-        match scenario.walk_default_run() {
-            Ok(_) => Ok(scenario),
+        // The default run is made once, here: its group members' walks within the trip limit, its
+        // tables checked above. `[[nodes]]` were checked with their tracks.
+        match spec.default_run() {
+            Ok(default) => Ok(Self {
+                spec,
+                default,
+                source: text.to_owned(),
+                routes: routes.texts,
+            }),
             Err(Unbuilt::Walk(walk)) => {
                 let span = group_spans.get(walk.group.get().saturating_sub(1)).cloned();
                 let kind = ProblemKind::TooManyTrips {
@@ -169,7 +169,7 @@ fn table_problem((site, problem): (Site, TableProblem)) -> Problem {
     Problem::at(site.span, kind)
 }
 
-/// The size, and the default run's tables, checked as every run's are (`run::tables_of`), each
+/// The size, with the default run's tables checked as every run's are (`run::tables_of`), each
 /// problem at its table. If the size does not fit the nodes and groups, its problem is reported,
 /// with the tables' against the `[[nodes]]` alone unless one names a group, whose members are then
 /// unknown.
@@ -179,7 +179,7 @@ fn sized(
     size: Result<Size, NonEmpty<Problem>>,
     gateways: Gateways,
     run: (Seed, Duration),
-) -> Result<(Size, Tables), NonEmpty<Problem>> {
+) -> Result<Size, NonEmpty<Problem>> {
     let tables = |groups: &[run::Member<'_>]| {
         tables_of(script, nodes, groups, gateways, run)
             .map_err(|problems| problems.mapped(table_problem))
@@ -193,8 +193,7 @@ fn sized(
                 ),
                 Size::Fixed { .. } => Vec::new(),
             };
-            let tables = tables(&groups);
-            tables.map(|tables| (size, tables))
+            tables(&groups).map(|_| size)
         }
         Err(mut problems) => {
             if !script.names_groups()

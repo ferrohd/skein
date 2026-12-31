@@ -183,7 +183,7 @@ enum Error {
 
 impl Error {
     /// Stable, low-cardinality label for logs.
-    const fn kind(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         match self {
             Self::Config(e) => e.kind(),
             Self::NoRadio { .. } => "no-radio",

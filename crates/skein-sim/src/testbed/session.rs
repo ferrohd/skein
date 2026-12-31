@@ -25,7 +25,7 @@ use jiff::Timestamp;
 use skein_common::config::ConfigError;
 use skein_common::identity::NodeId;
 use skein_sim_model::scenario::{ImageConfig, ImageConfigError, Run};
-use skein_systemd::{Systemd, SystemdError};
+use skein_systemd::{Bound, Systemd, SystemdError};
 use thiserror::Error;
 use tokio::runtime::Handle;
 use tokio::time::Instant;
@@ -337,7 +337,9 @@ pub async fn run(
     stop: impl Future<Output = ()>,
     dir: RunDir,
 ) -> Result<RunEnding, RunError> {
-    let basic = airtime::basic_rates(plan.links().basic_rates()).map_err(RunError::Airtime)?;
+    let rates = plan.links().basic_rates();
+    let basic = airtime::basic_rates(rates.map(|(node, band, mbps)| (node, band, mbps.as_slice())))
+        .map_err(RunError::Airtime)?;
     let keys = DebugfsKeys::new(&paths.debugfs);
     let airtime = ThreadedAirtime::new(&paths.wmediumd_frames, dir.clone(), basic, keys);
     let mut lock = RunLock::acquire(&paths.lock)?;
@@ -398,9 +400,10 @@ pub async fn clean(paths: &Paths) -> Result<Leftovers, RunError> {
     Ok(lifecycle::clean(&mut lock, &containers, &mut namespaces, &mut medium).await?)
 }
 
-/// A connection to systemd, which every unit of a run shares.
+/// A connection to systemd, which every unit of a run shares. It waits as `systemctl` does, so the
+/// units' own timeouts bound its jobs (ADR-199): skein-sim has no watchdog to stay below.
 async fn connect() -> Result<Systemd, RunError> {
-    Systemd::connect()
+    Systemd::connect(Bound::AsSystemctl)
         .await
         .map_err(|e| RunError::Connect(ConnectError::Systemd(Box::new(e))))
 }

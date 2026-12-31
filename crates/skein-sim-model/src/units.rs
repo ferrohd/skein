@@ -593,6 +593,19 @@ impl TryFrom<f64> for PositiveSeconds {
     }
 }
 
+impl TryFrom<Duration> for PositiveSeconds {
+    type Error = PositiveSecondsError;
+
+    /// The time `d`, if it is not 0.
+    fn try_from(d: Duration) -> Result<Self, Self::Error> {
+        if d.is_zero() {
+            Err(PositiveSecondsError(0.0))
+        } else {
+            Ok(Self(d))
+        }
+    }
+}
+
 impl From<PositiveSeconds> for Duration {
     fn from(PositiveSeconds(d): PositiveSeconds) -> Self {
         d

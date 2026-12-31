@@ -51,7 +51,7 @@ fn run_dir(tmp: &Path) -> RunDir {
         static_node(1, 0.0)
     );
     let scenario = Scenario::from_text(&text).unwrap_or_else(|e| panic!("{e}"));
-    RunDir::create(tmp.join("run"), &scenario, &scenario.default_run()).expect("made")
+    RunDir::create(tmp.join("run"), &scenario, scenario.default_run()).expect("made")
 }
 
 /// What the session writes itself: the run's t = 0 into `dir`, by the tests' wall clock, and the

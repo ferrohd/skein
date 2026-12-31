@@ -21,21 +21,22 @@
 //! skein-common's strict parser, and `PUT /passphrase` carries the passphrase's bytes (ADR-182
 //! items 2 and 3): neither request has a body type, and no type here holds the passphrase.
 //!
-//! The reasons and errors are written as their `kind()` labels: [`DownKind`] and
-//! [`ConfigErrorKind`] are closed sets whose texts are skein-common's labels, so a client can match
-//! on them (the dashboard's banner for an unset mounting, 05 §5.4). A node that is not provisioned
-//! also lists the [`MissingItems`] the dashboard asks for (05 §5.4).
+//! The closed sets the bodies carry are the validator's own enums, written as their text forms
+//! (ADR-198): a band's [`DownReasonKind`] and its [`CheckId`], the [`MissingItemKind`]s of
+//! [`MissingItems`], and the [`ConfigErrorKind`] of a [`ConfigProblem`]. A client matches on them
+//! (the dashboard's banner for an unset mounting and its list of what a node lacks, 05 §5.4).
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use skein_common::config::{self, BandVerdict, CheckId, ConfigError, NodeConfig, PlanMesh};
+use skein_common::config::{
+    self, BandVerdict, CheckId, ConfigError, ConfigErrorKind, DownReasonKind, MissingItemKind,
+    NodeConfig, PlanMesh,
+};
 use skein_common::error::ErrorChain;
-use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{Band, Mounting, PerBand};
 use skein_common::regulatory::ProfileName;
-use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use crate::Label;
@@ -137,7 +138,7 @@ impl<M: PlanMesh> From<&NodeConfig<M>> for Configuration {
 /// What a band does as the configuration decides it (05 §5.4): run, or stay down with one reason.
 ///
 /// In JSON, `{"state": "run"}`, or `{"state": "down", "reason": …, "check": …}` with the reason's
-/// [`DownKind`] and its 05 §4 check ([`DownKind::check`], `null` for none), and for
+/// [`DownReasonKind`] and its 05 §4 check ([`DownReasonKind::check`], `null` for none), and for
 /// `not-provisioned` alone `"missing": [...]`, the items the node lacks ([`MissingItems`]). Parsing
 /// refuses a check that is not the reason's, a `not-provisioned` without its items and any other
 /// reason with them.
@@ -147,152 +148,145 @@ pub enum BandState {
     /// The band runs.
     Run,
     /// The band stays down.
-    Down(DownReason),
+    Down(Down),
 }
 
 /// The state of a band while the configuration cannot be read, for [`Assessment::band`].
-static UNREADABLE: BandState = BandState::Down(DownReason::Unreadable);
+static UNREADABLE: BandState = BandState::Down(Down {
+    reason: DownReasonKind::Unreadable,
+    missing: None,
+});
 
 impl<P> From<&BandVerdict<P>> for BandState {
     fn from(verdict: &BandVerdict<P>) -> Self {
         match verdict {
             BandVerdict::Run(_) => Self::Run,
-            BandVerdict::Down(reason) => Self::Down(DownReason::from(reason)),
+            BandVerdict::Down(reason) => Self::Down(Down::from(reason)),
         }
     }
 }
 
-/// Why a band stays down: skein-common's [`config::DownReason`] with what a client needs of its
-/// data, the missing items of [`NotProvisioned`](Self::NotProvisioned), for which the dashboard
-/// asks (05 §5.4). The other reasons' data (the antenna fault, the term below 0 dBm) stays on the
-/// node. Its kind, the [`DownKind`], is the reason's label.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, EnumDiscriminants)]
-#[strum_discriminants(
-    name(DownKind),
-    derive(Display, EnumString, IntoStaticStr, VariantArray, Hash, Serialize, Deserialize),
-    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
-    serde(try_from = "String", into = "&'static str"),
-    doc = "The kind of a [`DownReason`]: skein-common's [`config::DownReason`] as its \
-           [`kind`](config::DownReason::kind) labels it, which is the text form."
-)]
-pub enum DownReason {
-    /// A configuration file could not be read ([`config::DownReason::Unreadable`]).
-    #[strum_discriminants(strum(to_string = "config-unreadable"))]
-    Unreadable,
-    /// The image disables the band ([`config::DownReason::DisabledInImage`]).
-    #[strum_discriminants(strum(to_string = "disabled-in-image"))]
-    DisabledInImage,
-    /// Node ID, mesh name or passphrase missing ([`config::DownReason::NotProvisioned`]): which.
-    #[strum_discriminants(strum(to_string = "not-provisioned"))]
-    NotProvisioned(MissingItems),
-    /// The profile requires a callsign and none is set (A14,
-    /// [`config::DownReason::CallsignRequired`]).
-    #[strum_discriminants(strum(to_string = "callsign-required"))]
-    CallsignRequired,
-    /// The mounting is not set (A1, [`config::DownReason::MountingUnset`]).
-    #[strum_discriminants(strum(to_string = "mounting-unset"))]
-    MountingUnset,
-    /// The mounting does not allow the band (A4, [`config::DownReason::MountingForbids`]).
-    #[strum_discriminants(strum(to_string = "mounting-forbids-band"))]
-    MountingForbids,
-    /// Antenna gain or feed loss below zero (A6, [`config::DownReason::Antenna`]).
-    #[strum_discriminants(strum(to_string = "antenna-data-invalid"))]
-    Antenna,
-    /// The TX power formula gives less than 0 dBm (A16,
-    /// [`config::DownReason::TxPowerBelowMinimum`]).
-    #[strum_discriminants(strum(to_string = "tx-power-below-minimum"))]
-    TxPowerBelowMinimum,
+/// Why a band stays down: the validator's [`config::DownReason`] with what a client needs of its
+/// data, its kind and, for `not-provisioned` alone, the missing items the dashboard asks for (05
+/// §5.4). The other reasons' data (the antenna fault, the term below 0 dBm) stays on the node.
+///
+/// The fields are private, so a `not-provisioned` without its items, or another reason with them,
+/// is never made: [`Down::new`] refuses `not-provisioned`, which only [`Down::not_provisioned`]
+/// and the validator's reason make.
+///
+/// ```compile_fail,E0451
+/// use skein_api::radiod::Down;
+/// use skein_common::config::DownReasonKind;
+///
+/// let down = Down { reason: DownReasonKind::NotProvisioned, missing: None };
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Down {
+    reason: DownReasonKind,
+    missing: Option<MissingItems>,
 }
 
-impl DownReason {
-    /// Its kind, the reason's label.
-    #[must_use]
-    pub fn kind(&self) -> DownKind {
-        self.into()
+impl Down {
+    /// A band down for `reason`, any but `not-provisioned`, which lists its items
+    /// ([`Down::not_provisioned`]).
+    ///
+    /// # Errors
+    /// [`BodyError::NotProvisionedWithoutItems`] for `not-provisioned`.
+    pub const fn new(reason: DownReasonKind) -> Result<Self, BodyError> {
+        match reason {
+            DownReasonKind::NotProvisioned => Err(BodyError::NotProvisionedWithoutItems),
+            DownReasonKind::Unreadable
+            | DownReasonKind::DisabledInImage
+            | DownReasonKind::CallsignRequired
+            | DownReasonKind::MountingUnset
+            | DownReasonKind::MountingForbids
+            | DownReasonKind::Antenna
+            | DownReasonKind::TxPowerBelowMinimum => Ok(Self {
+                reason,
+                missing: None,
+            }),
+        }
     }
 
-    /// The check of 05 §4 behind the reason, if it is one: [`config::DownReason::check`].
+    /// A band down because the node lacks `items`.
     #[must_use]
-    pub fn check(&self) -> Option<CheckId> {
-        self.kind().check()
+    pub const fn not_provisioned(items: MissingItems) -> Self {
+        Self {
+            reason: DownReasonKind::NotProvisioned,
+            missing: Some(items),
+        }
+    }
+
+    /// The reason's kind, its label.
+    #[must_use]
+    pub const fn reason(&self) -> DownReasonKind {
+        self.reason
+    }
+
+    /// The check of 05 §4 behind the reason, if it is one.
+    #[must_use]
+    pub const fn check(&self) -> Option<CheckId> {
+        self.reason.check()
+    }
+
+    /// What the node lacks, for `not-provisioned` alone.
+    #[must_use]
+    pub const fn missing(&self) -> Option<&MissingItems> {
+        self.missing.as_ref()
     }
 }
 
-impl From<&config::DownReason> for DownReason {
+impl From<&config::DownReason> for Down {
     fn from(reason: &config::DownReason) -> Self {
         match reason {
-            config::DownReason::Unreadable => Self::Unreadable,
-            config::DownReason::DisabledInImage => Self::DisabledInImage,
             config::DownReason::NotProvisioned(items) => {
-                Self::NotProvisioned(MissingItems::from(items))
+                Self::not_provisioned(MissingItems::from(items))
             }
-            config::DownReason::CallsignRequired => Self::CallsignRequired,
-            config::DownReason::MountingUnset => Self::MountingUnset,
-            config::DownReason::MountingForbids(_) => Self::MountingForbids,
-            config::DownReason::Antenna(_) => Self::Antenna,
-            config::DownReason::TxPowerBelowMinimum(_) => Self::TxPowerBelowMinimum,
+            config::DownReason::Unreadable
+            | config::DownReason::DisabledInImage
+            | config::DownReason::CallsignRequired
+            | config::DownReason::MountingUnset
+            | config::DownReason::MountingForbids(_)
+            | config::DownReason::Antenna(_)
+            | config::DownReason::TxPowerBelowMinimum(_) => Self {
+                reason: DownReasonKind::from(reason),
+                missing: None,
+            },
         }
     }
 }
 
-impl DownKind {
-    /// The check of 05 §4 behind the reason, if it is one: [`config::DownReason::check`].
-    #[must_use]
-    pub const fn check(self) -> Option<CheckId> {
-        match self {
-            Self::Unreadable | Self::DisabledInImage | Self::NotProvisioned => None,
-            Self::CallsignRequired => Some(CheckId::A14),
-            Self::MountingUnset => Some(CheckId::A1),
-            Self::MountingForbids => Some(CheckId::A4),
-            Self::Antenna => Some(CheckId::A6),
-            Self::TxPowerBelowMinimum => Some(CheckId::A16),
-        }
-    }
-}
-
-impl TextForm for DownKind {
-    const WHAT: &'static str = "down reason";
-}
-
-impl TryFrom<String> for DownKind {
-    type Error = UnknownName;
-
-    fn try_from(text: String) -> Result<Self, Self::Error> {
-        text.parse()
-    }
-}
-
-/// What a node that is not provisioned lacks (ADR-076, ADR-079): skein-common's
-/// [`config::MissingItem`]s, each once, in [`MissingItem::VARIANTS`] order, at least one. In JSON,
-/// the list of their text forms, `["node-id", "mesh-name", "passphrase"]`; parsing refuses an
-/// empty list, an item twice and one out of order, so each set of items has one form.
+/// What a node that is not provisioned lacks (ADR-076, ADR-079): the validator's
+/// [`MissingItemKind`]s, each once, in the order of its variants, at least one. In JSON, the list
+/// of their text forms, `["node-id", "mesh-name", "passphrase"]`; parsing refuses an empty list,
+/// an item twice and one out of order, so each set of items has one form.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "Vec<MissingItem>", into = "Vec<MissingItem>")]
-pub struct MissingItems(NonEmpty<MissingItem>);
+#[serde(try_from = "raw::MissingItems", into = "raw::MissingItems")]
+pub struct MissingItems(NonEmpty<MissingItemKind>);
 
 impl MissingItems {
-    /// The items, in [`MissingItem::VARIANTS`] order.
+    /// The items, in the order of [`MissingItemKind`]'s variants.
     #[must_use]
-    pub fn as_slice(&self) -> &[MissingItem] {
+    pub fn as_slice(&self) -> &[MissingItemKind] {
         self.0.as_slice()
     }
 }
 
 impl From<&NonEmpty<config::MissingItem>> for MissingItems {
-    /// skein-common lists each item once in this order; sorting and removing repeats makes that
+    /// The validator lists each item once in this order; sorting and removing repeats makes that
     /// a property of this type, whatever the list.
     fn from(items: &NonEmpty<config::MissingItem>) -> Self {
-        let mut items = items.mapped_ref(MissingItem::from);
+        let mut items = items.mapped_ref(MissingItemKind::from);
         items.sort_unstable();
         items.dedup();
         Self(items)
     }
 }
 
-impl TryFrom<Vec<MissingItem>> for MissingItems {
+impl TryFrom<Vec<MissingItemKind>> for MissingItems {
     type Error = BodyError;
 
-    fn try_from(items: Vec<MissingItem>) -> Result<Self, Self::Error> {
+    fn try_from(items: Vec<MissingItemKind>) -> Result<Self, Self::Error> {
         if !items.is_sorted_by(|a, b| a < b) {
             return Err(BodyError::MissingItemsUnordered(items));
         }
@@ -303,50 +297,9 @@ impl TryFrom<Vec<MissingItem>> for MissingItems {
     }
 }
 
-impl From<MissingItems> for Vec<MissingItem> {
+impl From<MissingItems> for Vec<MissingItemKind> {
     fn from(items: MissingItems) -> Self {
         items.0.into_vec()
-    }
-}
-
-/// One item a node needs before it may transmit (ADR-076, ADR-079): skein-common's
-/// [`config::MissingItem`] without its data. The text form is its name in [`MissingItems`].
-#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "&'static str")]
-pub enum MissingItem {
-    /// No node ID in `node.toml` or the image ([`config::MissingItem::NodeId`]).
-    #[strum(to_string = "node-id")]
-    NodeId,
-    /// No `[mesh] name` in `node.toml` ([`config::MissingItem::MeshName`]).
-    #[strum(to_string = "mesh-name")]
-    MeshName,
-    /// No usable passphrase: no `mesh-passphrase` file, or one that is not a passphrase
-    /// ([`config::MissingItem::Passphrase`]). Only that, never anything of its content.
-    #[strum(to_string = "passphrase")]
-    Passphrase,
-}
-
-impl From<&config::MissingItem> for MissingItem {
-    fn from(item: &config::MissingItem) -> Self {
-        match item {
-            config::MissingItem::NodeId => Self::NodeId,
-            config::MissingItem::MeshName => Self::MeshName,
-            config::MissingItem::Passphrase(_) => Self::Passphrase,
-        }
-    }
-}
-
-impl TextForm for MissingItem {
-    const WHAT: &'static str = "missing item";
-}
-
-impl TryFrom<String> for MissingItem {
-    type Error = UnknownName;
-
-    fn try_from(text: String) -> Result<Self, Self::Error> {
-        text.parse()
     }
 }
 
@@ -357,6 +310,7 @@ impl TryFrom<String> for MissingItem {
 #[serde(deny_unknown_fields)]
 pub struct ConfigProblem {
     /// What failed.
+    #[serde(with = "crate::text")]
     pub kind: ConfigErrorKind,
     /// The error with its sources, for people (`profile fcc is not shipped in this image`).
     pub message: String,
@@ -365,61 +319,9 @@ pub struct ConfigProblem {
 impl From<&ConfigError> for ConfigProblem {
     fn from(error: &ConfigError) -> Self {
         Self {
-            kind: ConfigErrorKind::from(error),
+            kind: error.error_kind(),
             message: ErrorChain(error).to_string(),
         }
-    }
-}
-
-/// What makes the configuration unreadable: a [`ConfigError`] as its
-/// [`kind`](ConfigError::kind) labels it, which is the text form.
-#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "&'static str")]
-pub enum ConfigErrorKind {
-    /// [`ConfigError::Defaults`]: `defaults.toml` does not match the schema (an image bug).
-    #[strum(to_string = "defaults-toml-invalid")]
-    Defaults,
-    /// [`ConfigError::Node`]: `node.toml` is not valid.
-    #[strum(to_string = "node-toml-invalid")]
-    Node,
-    /// [`ConfigError::Profiles`]: `profiles.json` does not match the profile types (an image bug).
-    #[strum(to_string = "profiles-json-invalid")]
-    Profiles,
-    /// [`ConfigError::Missing`]: a value the merged configuration must have is in neither file.
-    #[strum(to_string = "config-value-missing")]
-    Missing,
-    /// [`ConfigError::ProfileNotShipped`]: the profile is not shipped in the image.
-    #[strum(to_string = "profile-not-shipped")]
-    ProfileNotShipped,
-    /// [`ConfigError::Io`]: a file could not be read.
-    #[strum(to_string = "config-io")]
-    Io,
-}
-
-impl From<&ConfigError> for ConfigErrorKind {
-    fn from(error: &ConfigError) -> Self {
-        match error {
-            ConfigError::Defaults(_) => Self::Defaults,
-            ConfigError::Node(_) => Self::Node,
-            ConfigError::Profiles(_) => Self::Profiles,
-            ConfigError::Missing(_) => Self::Missing,
-            ConfigError::ProfileNotShipped(_) => Self::ProfileNotShipped,
-            ConfigError::Io { .. } => Self::Io,
-        }
-    }
-}
-
-impl TextForm for ConfigErrorKind {
-    const WHAT: &'static str = "configuration error";
-}
-
-impl TryFrom<String> for ConfigErrorKind {
-    type Error = UnknownName;
-
-    fn try_from(text: String) -> Result<Self, Self::Error> {
-        text.parse()
     }
 }
 
@@ -526,7 +428,7 @@ pub struct Action {
 /// conversions refuse, so a client never holds one.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BodyError {
-    /// A band down with a check that is not its reason's ([`DownKind::check`]).
+    /// A band down with a check that is not its reason's ([`DownReasonKind::check`]).
     #[error(
         "a band down for {reason} has check {found}, not {expected}",
         found = Check(*.found),
@@ -534,22 +436,23 @@ pub enum BodyError {
     )]
     CheckMismatch {
         /// The reason.
-        reason: DownKind,
+        reason: DownReasonKind,
         /// The check the body gives.
         found: Option<CheckId>,
     },
-    /// A band down for `not-provisioned` without the items the node lacks.
+    /// A band down for `not-provisioned` without the items the node lacks: [`Down::new`] refuses
+    /// it, and so does parsing.
     #[error("a band down for not-provisioned lists no missing items")]
     NotProvisionedWithoutItems,
     /// A band down for another reason with missing items, which only `not-provisioned` has.
     #[error("a band down for {0} lists missing items, which only not-provisioned has")]
-    MissingItemsWithout(DownKind),
+    MissingItemsWithout(DownReasonKind),
     /// An empty list of missing items: a node that is not provisioned lacks at least one.
     #[error("the missing items are an empty list")]
     NoMissingItem,
-    /// Missing items not each once in [`MissingItem::VARIANTS`] order.
+    /// Missing items not each once in the order of [`MissingItemKind`]'s variants.
     #[error("missing items {0:?} are not each once, in the order node-id, mesh-name, passphrase")]
-    MissingItemsUnordered(Vec<MissingItem>),
+    MissingItemsUnordered(Vec<MissingItemKind>),
 }
 
 impl BodyError {

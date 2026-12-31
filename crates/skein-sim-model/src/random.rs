@@ -26,7 +26,7 @@ use skein_common::keystream::Keystream;
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
-use crate::ids::{Link, Seed};
+use crate::ids::{FlowIndex, Link, Seed};
 
 /// Domain separation of the key hash, and the version of the algorithm.
 const DOMAIN: &[u8] = b"skein-sim-rng-v1";
@@ -71,7 +71,7 @@ pub(crate) enum Purpose {
     #[strum_discriminants(strum(to_string = "traffic"))]
     Traffic {
         /// The flow's index in the scenario's `[[traffic]]` tables, from 0.
-        flow: u32,
+        flow: FlowIndex,
         /// The node, by its ID.
         node: NodeId,
     },
@@ -102,7 +102,7 @@ impl Purpose {
                 KeyParts::Node([node.get()])
             }
             Self::Traffic { flow, node } => {
-                let [a, b, c, d] = flow.to_le_bytes();
+                let [a, b, c, d] = flow.get().to_le_bytes();
                 KeyParts::FlowNode([a, b, c, d, node.get()])
             }
         }

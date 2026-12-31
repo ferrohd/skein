@@ -18,12 +18,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use skein_api::fixtures::radiod as golden;
-use skein_api::radiod::{
-    Action, Assessment, BandState, ConfigProblem, DownReason, LastPlan, MissingItem, MissingItems,
-    State, Status,
-};
-use skein_api::testing::{PASSPHRASE, label, reference_node, revision};
-use skein_common::config::{ConfigError, NODE_PATH};
+use skein_api::radiod::{Action, Assessment, BandState, ConfigProblem, LastPlan, State, Status};
+use skein_api::testing::{PASSPHRASE, down, label, not_provisioned, reference_node, revision};
+use skein_common::config::{ConfigError, DownReasonKind, MissingItemKind, NODE_PATH};
 use skein_common::radio::Band;
 use strum::VariantArray;
 
@@ -40,13 +37,6 @@ fn fresh_node() -> Assessment {
 /// A reference node whose `node.toml` has its node ID and mesh name, with no passphrase file yet.
 fn passphrase_missing() -> Assessment {
     reference_node(Some("[node]\nid = 7\n[mesh]\nname = \"alpha\"\n"), None)
-}
-
-/// A band down because the node lacks `items`.
-fn not_provisioned(items: &[MissingItem]) -> BandState {
-    BandState::Down(DownReason::NotProvisioned(
-        MissingItems::try_from(items.to_vec()).expect("missing items"),
-    ))
 }
 
 fn ground() -> Assessment {
@@ -145,33 +135,33 @@ fn a_state_is_its_golden_file(#[case] state: State, #[case] file: &str) {
 #[rstest]
 #[case::a_fresh_node_lacks_every_item(
     fresh_node(),
-    not_provisioned(MissingItem::VARIANTS),
-    not_provisioned(MissingItem::VARIANTS)
+    not_provisioned(MissingItemKind::VARIANTS),
+    not_provisioned(MissingItemKind::VARIANTS)
 )]
 #[case::a_draft_before_the_passphrase_lacks_it(
     passphrase_missing(),
-    not_provisioned(&[MissingItem::Passphrase]),
-    not_provisioned(&[MissingItem::Passphrase])
+    not_provisioned(&[MissingItemKind::Passphrase]),
+    not_provisioned(&[MissingItemKind::Passphrase])
 )]
 #[case::the_mounting_unset_keeps_mesh5_down(
     provisioned("", ""),
     BandState::Run,
-    BandState::Down(DownReason::MountingUnset)
+    down(DownReasonKind::MountingUnset)
 )]
 #[case::uas_forbids_mesh5(
     provisioned("mounting = \"uas\"", ""),
     BandState::Run,
-    BandState::Down(DownReason::MountingForbids)
+    down(DownReasonKind::MountingForbids)
 )]
 #[case::a_negative_gain_takes_its_band_down_alone(
     provisioned("mounting = \"ground\"", "[radio.mesh24]\nantenna_gain_dbi = -1.0\n"),
-    BandState::Down(DownReason::Antenna),
+    down(DownReasonKind::Antenna),
     BandState::Run
 )]
 #[case::a_profile_not_shipped_keeps_both_down(
     provisioned("profile = \"fcc\"", ""),
-    BandState::Down(DownReason::Unreadable),
-    BandState::Down(DownReason::Unreadable)
+    down(DownReasonKind::Unreadable),
+    down(DownReasonKind::Unreadable)
 )]
 fn the_golden_configurations_decide_the_bands(
     #[case] assessment: Assessment,

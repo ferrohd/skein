@@ -29,9 +29,9 @@ use super::targets::{GroupName, NodeRef, Roster};
 use super::traffic::Flow;
 use super::traffic::check::Gateways;
 use super::values::{NodeCount, ScenarioName};
-use super::{Group, Scenario, Size};
+use super::{Group, Scenario, Size, Spec};
 use crate::geo::Position;
-use crate::ids::Seed;
+use crate::ids::{FlowIndex, Seed};
 use crate::mobility::{TooManyTrips, Track, random_place};
 use crate::propagation::Bands;
 
@@ -410,6 +410,13 @@ impl Run {
         &self.traffic
     }
 
+    /// Its flows, each with its index among the scenario's `[[traffic]]` tables: the one source of
+    /// the index that keys a flow's streams and names it in its datagrams' headers. A scenario has
+    /// far fewer flows than `u32` counts.
+    pub fn flows(&self) -> impl Iterator<Item = (FlowIndex, &Flow)> {
+        (0..=u32::MAX).map(FlowIndex::from).zip(&self.traffic)
+    }
+
     /// Its asserts (ADR-127), of its nodes and flows as the events.
     #[must_use]
     pub fn asserts(&self) -> &[Assert] {
@@ -444,25 +451,58 @@ impl Run {
 }
 
 impl Scenario {
-    /// The run of [`Self::default_size`]: checked when the scenario loaded, so it always exists.
-    ///
-    /// # Panics
-    /// Never: loading walked this run's random waypoints, within the trip limit, and checked its
-    /// tables.
+    /// The run of [`Self::default_size`], made when the scenario loaded.
     #[must_use]
-    pub fn default_run(&self) -> Run {
-        #[expect(
-            clippy::expect_used,
-            reason = "an invariant: the scenario walked its default run and checked its tables \
-                      when it loaded (parse)"
-        )]
-        self.walk_default_run()
-            .expect("a loaded scenario's default run is within the trip limit, its tables valid")
+    pub const fn default_run(&self) -> &Run {
+        &self.default
     }
 
-    /// The run of [`Self::default_size`], or why it cannot be built; `parse` checks it once, so
-    /// [`Self::default_run`] cannot fail.
-    pub(super) fn walk_default_run(&self) -> Result<Run, Unbuilt> {
+    /// The run of [`Self::default_size`], the scenario given up for it.
+    #[must_use]
+    pub fn into_default_run(self) -> Run {
+        self.default
+    }
+
+    /// The run of `size` nodes.
+    ///
+    /// # Errors
+    /// [`SizeError`] when the scenario has no groups, so only its default size, `size` does not
+    /// fit its nodes and groups, a group member's walk at this size needs too many trips, or a
+    /// table names a member this size lacks.
+    pub fn run_of(&self, size: NodeCount) -> Result<Run, SizeError> {
+        self.spec.run_of(size)
+    }
+
+    /// The run of the size asked for, `size`, else of [`Self::default_size`]: `skein-sim check`'s
+    /// and `run`'s `--nodes`.
+    ///
+    /// # Errors
+    /// [`SizeError`] as [`Self::run_of`] gives it for `size`.
+    pub fn run_of_size(&self, size: Option<NodeCount>) -> Result<Run, SizeError> {
+        size.map_or_else(|| Ok(self.default.clone()), |size| self.run_of(size))
+    }
+
+    /// The run of `nodes` nodes, the size a run's directory records: [`Self::run_of`] it for a
+    /// scenario with groups, else its one run, which must have that size.
+    ///
+    /// # Errors
+    /// [`RebuildError`] if `nodes` is no size of the scenario's runs.
+    pub fn recorded_run(&self, nodes: NodeCount) -> Result<Run, RebuildError> {
+        match &self.spec.size {
+            Size::Groups { .. } => Ok(self.run_of(nodes)?),
+            Size::Fixed { count } if *count == nodes => Ok(self.default.clone()),
+            Size::Fixed { count } => Err(RebuildError::NotItsScenario {
+                nodes,
+                scenario: *count,
+            }),
+        }
+    }
+}
+
+impl Spec {
+    /// The run of the default size, or why it cannot be built; `parse` makes it once, the
+    /// scenario's [`Scenario::default_run`].
+    pub(super) fn default_run(&self) -> Result<Run, Unbuilt> {
         match &self.size {
             Size::Fixed { .. } => self.run(iter::empty()),
             Size::Groups { groups, .. } => {
@@ -471,12 +511,8 @@ impl Scenario {
         }
     }
 
-    /// The run of `size` nodes.
-    ///
-    /// # Errors
-    /// [`SizeError`] when the scenario has no groups, so only its default size, `size` does not
-    /// fit its nodes and groups, or a group member's walk at this size needs too many trips.
-    pub fn run_of(&self, size: NodeCount) -> Result<Run, SizeError> {
+    /// The run of `size` nodes, as [`Scenario::run_of`].
+    fn run_of(&self, size: NodeCount) -> Result<Run, SizeError> {
         match &self.size {
             Size::Fixed { count } => Err(SizeError::NotScalable {
                 asked: size,
@@ -493,31 +529,6 @@ impl Scenario {
                         Unbuilt::Tables(problems) => SizeError::Table(TableError::first(problems)),
                     })
             }
-        }
-    }
-
-    /// The run of the size asked for, `size`, else of [`Self::default_size`]: `skein-sim check`'s
-    /// and `run`'s `--nodes`.
-    ///
-    /// # Errors
-    /// [`SizeError`] as [`Self::run_of`] gives it for `size`.
-    pub fn run_of_size(&self, size: Option<NodeCount>) -> Result<Run, SizeError> {
-        size.map_or_else(|| Ok(self.default_run()), |size| self.run_of(size))
-    }
-
-    /// The run of `nodes` nodes, the size a run's directory records: [`Self::run_of`] it for a
-    /// scenario with groups, else its one run, which must have that size.
-    ///
-    /// # Errors
-    /// [`RebuildError`] if `nodes` is no size of the scenario's runs.
-    pub fn recorded_run(&self, nodes: NodeCount) -> Result<Run, RebuildError> {
-        match &self.size {
-            Size::Groups { .. } => Ok(self.run_of(nodes)?),
-            Size::Fixed { count } if *count == nodes => Ok(self.default_run()),
-            Size::Fixed { count } => Err(RebuildError::NotItsScenario {
-                nodes,
-                scenario: *count,
-            }),
         }
     }
 

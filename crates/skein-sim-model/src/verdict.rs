@@ -159,18 +159,60 @@ impl fmt::Display for Reason {
     }
 }
 
-/// Judges `asserts`, `run`'s or those of a scenario whose run [`fits`] it, by what `run`
-/// measured, `measured`, in the asserts' order.
+/// Asserts that can judge a run: its own ([`Fitting::own`]), or those of another scenario's run
+/// with its nodes and flows ([`fits`]). Only those two make one, so [`judge`] judges no other.
+///
+/// ```compile_fail,E0451
+/// use skein_sim_model::scenario::{Assert, Run};
+/// use skein_sim_model::verdict::Fitting;
+///
+/// fn forged<'r>(run: &'r Run, asserts: &'r [Assert]) -> Fitting<'r, 'r> {
+///     Fitting { run, asserts }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Fitting<'r, 'a> {
+    run: &'r Run,
+    asserts: &'a [Assert],
+}
+
+impl<'r> Fitting<'r, 'r> {
+    /// `run`'s own asserts.
+    #[must_use]
+    pub fn own(run: &'r Run) -> Self {
+        Self {
+            run,
+            asserts: run.asserts(),
+        }
+    }
+}
+
+impl<'r, 'a> Fitting<'r, 'a> {
+    /// The run they judge.
+    #[must_use]
+    pub const fn run(self) -> &'r Run {
+        self.run
+    }
+
+    /// The asserts, in their scenario's order.
+    #[must_use]
+    pub const fn asserts(self) -> &'a [Assert] {
+        self.asserts
+    }
+}
+
+/// Judges the asserts of `fitting` by what its run measured, `measured`, in the asserts' order.
 ///
 /// # Errors
 /// [`VerdictError`] if `measured` lacks the records of a flow an assert measures, or holds
 /// another kind of records for it.
 pub fn judge<'a>(
-    run: &Run,
-    asserts: &'a [Assert],
+    fitting: Fitting<'_, 'a>,
     measured: &Measurements,
 ) -> Result<Vec<Judgement<'a>>, VerdictError> {
-    asserts
+    let run = fitting.run;
+    fitting
+        .asserts
         .iter()
         .map(|assert| {
             let (window, samples) = sampled(assert.metric(), assert.window(), run, measured)?;
@@ -205,12 +247,12 @@ pub fn sampled(
     Ok((samples::window(of, run, measured), samples))
 }
 
-/// Whether the asserts of `other`, a run of another scenario, can judge `run`: it has the same
+/// The asserts of `other`, a run of another scenario, if they can judge `run`: it has the same
 /// nodes, and the same flows, each with its name and kind, in the same order.
 ///
 /// # Errors
 /// [`Misfit`]: the nodes or the flows differ.
-pub fn fits(run: &Run, other: &Run) -> Result<(), Misfit> {
+pub fn fits<'r, 'a>(run: &'r Run, other: &'a Run) -> Result<Fitting<'r, 'a>, Misfit> {
     if !run.nodes().keys().eq(other.nodes().keys()) {
         return Err(Misfit::Nodes);
     }
@@ -223,7 +265,10 @@ pub fn fits(run: &Run, other: &Run) -> Result<(), Misfit> {
     if flows(run) != flows(other) {
         return Err(Misfit::Flows);
     }
-    Ok(())
+    Ok(Fitting {
+        run,
+        asserts: other.asserts(),
+    })
 }
 
 /// Why another scenario's asserts cannot judge a run.

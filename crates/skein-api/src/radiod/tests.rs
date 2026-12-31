@@ -6,112 +6,101 @@ use std::path::PathBuf;
 
 use rstest::rstest;
 use serde_json::json;
-use skein_common::config::{Inputs, NODE_PATH, PassphraseError, PassphraseProblem, Setting};
-use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
-use skein_common::name::assert_text_forms;
+use skein_common::config::{NODE_PATH, PassphraseError, PassphraseProblem};
 use skein_common::non_empty::NonEmpty;
 use skein_common::testing::below_minimum;
 use skein_common::tx_power::AntennaFault;
 use strum::VariantArray;
 
 use super::*;
+use crate::testing::{down, missing_items, not_provisioned};
 
-/// A reason of skein-common's that `kind` labels, for the tests that compare the two.
-fn reason_of(kind: DownKind) -> config::DownReason {
+/// A reason of the validator's of kind `kind`.
+fn reason_of(kind: DownReasonKind) -> config::DownReason {
     match kind {
-        DownKind::Unreadable => config::DownReason::Unreadable,
-        DownKind::DisabledInImage => config::DownReason::DisabledInImage,
-        DownKind::NotProvisioned => {
-            config::DownReason::NotProvisioned(NonEmpty::new(config::MissingItem::MeshName))
+        DownReasonKind::Unreadable => config::DownReason::Unreadable,
+        DownReasonKind::DisabledInImage => config::DownReason::DisabledInImage,
+        DownReasonKind::NotProvisioned => config::DownReason::NotProvisioned(
+            NonEmpty::try_from_vec(vec![
+                config::MissingItem::MeshName,
+                config::MissingItem::NodeId,
+            ])
+            .expect("two items"),
+        ),
+        DownReasonKind::CallsignRequired => config::DownReason::CallsignRequired,
+        DownReasonKind::MountingUnset => config::DownReason::MountingUnset,
+        DownReasonKind::MountingForbids => config::DownReason::MountingForbids(Mounting::Uas),
+        DownReasonKind::Antenna => config::DownReason::Antenna(AntennaFault::NegativeFeedLoss),
+        DownReasonKind::TxPowerBelowMinimum => {
+            config::DownReason::TxPowerBelowMinimum(below_minimum())
         }
-        DownKind::CallsignRequired => config::DownReason::CallsignRequired,
-        DownKind::MountingUnset => config::DownReason::MountingUnset,
-        DownKind::MountingForbids => config::DownReason::MountingForbids(Mounting::Uas),
-        DownKind::Antenna => config::DownReason::Antenna(AntennaFault::NegativeFeedLoss),
-        DownKind::TxPowerBelowMinimum => config::DownReason::TxPowerBelowMinimum(below_minimum()),
-    }
-}
-
-/// The error skein-common's `assess` gives for these files.
-fn assessment_error(defaults_toml: &str, node_toml: &str, profiles_json: &str) -> ConfigError {
-    config::assess(&Inputs {
-        defaults_toml,
-        node_toml: Some(node_toml),
-        passphrase: None,
-        profiles_json,
-    })
-    .into_config()
-    .expect_err("an unreadable configuration")
-}
-
-/// An error that `kind` labels, for the tests that compare the two.
-fn error_of(kind: ConfigErrorKind) -> ConfigError {
-    match kind {
-        ConfigErrorKind::Defaults => assessment_error("[node", "", PROFILES_JSON),
-        ConfigErrorKind::Node => assessment_error(DEFAULTS_TOML, "[node", PROFILES_JSON),
-        ConfigErrorKind::Profiles => assessment_error(DEFAULTS_TOML, "", "{}"),
-        ConfigErrorKind::Missing => ConfigError::Missing(Setting::Profile),
-        ConfigErrorKind::ProfileNotShipped => ConfigError::ProfileNotShipped(ProfileName::Fcc),
-        ConfigErrorKind::Io => ConfigError::Io {
-            path: PathBuf::from(NODE_PATH),
-            source: io::Error::from(io::ErrorKind::PermissionDenied),
-        },
     }
 }
 
 #[test]
-fn down_kinds_print_as_their_reasons_labels_and_parse_back() {
-    assert_text_forms::<DownKind>(&[
-        "config-unreadable",
-        "disabled-in-image",
-        "not-provisioned",
-        "callsign-required",
-        "mounting-unset",
-        "mounting-forbids-band",
-        "antenna-data-invalid",
-        "tx-power-below-minimum",
-    ]);
-}
-
-#[test]
-fn each_down_kind_is_its_reasons_kind_and_check() {
-    for &kind in DownKind::VARIANTS {
-        let reason = reason_of(kind);
-        assert_eq!(DownReason::from(&reason).kind(), kind);
-        assert_eq!(kind.to_string(), reason.kind(), "{kind:?}");
-        assert_eq!(kind.check(), reason.check(), "{kind:?}");
+fn a_validator_reason_becomes_its_kind_with_its_items_only_when_not_provisioned() {
+    for &kind in DownReasonKind::VARIANTS {
+        let down = Down::from(&reason_of(kind));
+        let items = match kind {
+            DownReasonKind::NotProvisioned => Some(missing_items(&[
+                MissingItemKind::NodeId,
+                MissingItemKind::MeshName,
+            ])),
+            DownReasonKind::Unreadable
+            | DownReasonKind::DisabledInImage
+            | DownReasonKind::CallsignRequired
+            | DownReasonKind::MountingUnset
+            | DownReasonKind::MountingForbids
+            | DownReasonKind::Antenna
+            | DownReasonKind::TxPowerBelowMinimum => None,
+        };
         assert_eq!(
-            DownReason::from(&reason).check(),
-            reason.check(),
-            "{kind:?}"
+            (down.reason(), down.check(), down.missing()),
+            (kind, kind.check(), items.as_ref()),
+            "{kind}"
         );
     }
 }
 
 #[test]
-fn config_error_kinds_print_as_their_errors_labels_and_parse_back() {
-    assert_text_forms::<ConfigErrorKind>(&[
-        "defaults-toml-invalid",
-        "node-toml-invalid",
-        "profiles-json-invalid",
-        "config-value-missing",
-        "profile-not-shipped",
-        "config-io",
-    ]);
+fn a_band_is_not_down_for_not_provisioned_without_its_items() {
+    assert_eq!(
+        Down::new(DownReasonKind::NotProvisioned),
+        Err(BodyError::NotProvisionedWithoutItems)
+    );
 }
 
 #[test]
-fn each_config_error_kind_is_its_errors_kind() {
-    for &kind in ConfigErrorKind::VARIANTS {
-        let error = error_of(kind);
-        assert_eq!(ConfigErrorKind::from(&error), kind);
-        assert_eq!(kind.to_string(), error.kind(), "{kind:?}");
+fn a_band_down_for_any_other_reason_lists_no_items() {
+    for &kind in DownReasonKind::VARIANTS {
+        if kind == DownReasonKind::NotProvisioned {
+            continue;
+        }
+        let down = Down::new(kind).expect("not not-provisioned");
+        assert_eq!(
+            (down.reason(), down.check(), down.missing()),
+            (kind, kind.check(), None),
+            "{kind}"
+        );
     }
 }
 
 #[test]
+fn a_band_not_provisioned_lists_its_items() {
+    let items = missing_items(&[MissingItemKind::Passphrase]);
+    let down = Down::not_provisioned(items.clone());
+    assert_eq!(
+        (down.reason(), down.check(), down.missing()),
+        (DownReasonKind::NotProvisioned, None, Some(&items))
+    );
+}
+
+#[test]
 fn a_config_problem_says_the_error_with_its_sources() {
-    let problem = ConfigProblem::from(&error_of(ConfigErrorKind::Io));
+    let problem = ConfigProblem::from(&ConfigError::Io {
+        path: PathBuf::from(NODE_PATH),
+        source: io::Error::from(io::ErrorKind::PermissionDenied),
+    });
     assert_eq!(problem.kind, ConfigErrorKind::Io);
     assert_eq!(
         problem.message,
@@ -122,15 +111,15 @@ fn a_config_problem_says_the_error_with_its_sources() {
 #[rstest]
 #[case::run(BandState::Run, json!({"state": "run"}))]
 #[case::down_for_a_check(
-    BandState::Down(DownReason::MountingUnset),
+    down(DownReasonKind::MountingUnset),
     json!({"state": "down", "reason": "mounting-unset", "check": "A1"})
 )]
 #[case::down_for_no_check(
-    BandState::Down(DownReason::DisabledInImage),
+    down(DownReasonKind::DisabledInImage),
     json!({"state": "down", "reason": "disabled-in-image", "check": null})
 )]
 #[case::down_for_missing_items(
-    BandState::Down(DownReason::NotProvisioned(missing(&[MissingItem::MeshName, MissingItem::Passphrase]))),
+    not_provisioned(&[MissingItemKind::MeshName, MissingItemKind::Passphrase]),
     json!({
         "state": "down", "reason": "not-provisioned", "check": null,
         "missing": ["mesh-name", "passphrase"],
@@ -220,45 +209,18 @@ fn a_band_state_radiod_never_sends_is_refused(
 #[test]
 fn an_unreadable_configuration_keeps_both_bands_down() {
     let assessment = Assessment::Unreadable {
-        error: ConfigProblem::from(&error_of(ConfigErrorKind::Node)),
+        error: ConfigProblem {
+            kind: ConfigErrorKind::Node,
+            message: "node.toml is not valid".to_owned(),
+        },
     };
     for &band in Band::VARIANTS {
         assert_eq!(
             assessment.band(band),
-            &BandState::Down(DownReason::Unreadable),
+            &down(DownReasonKind::Unreadable),
             "{band}"
         );
     }
-}
-
-/// The missing items `items`, which the test lists in order.
-fn missing(items: &[MissingItem]) -> MissingItems {
-    MissingItems::try_from(items.to_vec()).expect("missing items")
-}
-
-#[test]
-fn missing_items_print_as_their_names_and_parse_back() {
-    assert_text_forms::<MissingItem>(&["node-id", "mesh-name", "passphrase"]);
-}
-
-#[rstest]
-#[case::the_node_id(config::MissingItem::NodeId, MissingItem::NodeId)]
-#[case::the_mesh_name(config::MissingItem::MeshName, MissingItem::MeshName)]
-#[case::no_passphrase_file(
-    config::MissingItem::Passphrase(PassphraseProblem::NoFile),
-    MissingItem::Passphrase
-)]
-#[case::a_passphrase_that_is_not_one(
-    config::MissingItem::Passphrase(PassphraseProblem::Invalid(
-        PassphraseError::NotPrintableAscii
-    )),
-    MissingItem::Passphrase
-)]
-fn each_missing_item_of_skein_common_has_its_name(
-    #[case] item: config::MissingItem,
-    #[case] expected: MissingItem,
-) {
-    assert_eq!(MissingItem::from(&item), expected);
 }
 
 #[test]
@@ -273,14 +235,14 @@ fn missing_items_are_each_once_in_their_order_whatever_the_list() {
     .expect("non-empty");
     assert_eq!(
         MissingItems::from(&items).as_slice(),
-        [MissingItem::NodeId, MissingItem::Passphrase]
+        [MissingItemKind::NodeId, MissingItemKind::Passphrase]
     );
 }
 
 #[test]
 fn a_fresh_node_lacks_every_item_in_order() {
     let assessment = crate::testing::reference_node(None, None);
-    let expected = BandState::Down(DownReason::NotProvisioned(missing(MissingItem::VARIANTS)));
+    let expected = not_provisioned(MissingItemKind::VARIANTS);
     for &band in Band::VARIANTS {
         assert_eq!(assessment.band(band), &expected, "{band}");
     }
