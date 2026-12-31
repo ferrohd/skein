@@ -117,6 +117,7 @@ pub(crate) struct Point {
 
 impl Point {
     /// The local frame's (0, 0).
+    #[cfg(test)]
     pub(crate) const ORIGIN: Self = Self {
         x: Meters::constant(0.0),
         y: Meters::constant(0.0),

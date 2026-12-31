@@ -46,6 +46,7 @@ impl Meters {
     }
 
     /// A constant of the code; a value out of range fails the build.
+    #[cfg(test)]
     pub(crate) const fn constant(m: f64) -> Self {
         match Self::new(m) {
             Ok(value) => value,
@@ -103,14 +104,6 @@ impl Height {
     #[must_use]
     pub(crate) const fn get(self) -> f64 {
         self.0
-    }
-
-    /// A constant of the code; a value out of range fails the build.
-    pub(crate) const fn constant(m: f64) -> Self {
-        match Self::new(m) {
-            Ok(value) => value,
-            Err(error) => panic!("{}", error.rule),
-        }
     }
 
     /// The height a `fraction` of the way from `self` to `to`.

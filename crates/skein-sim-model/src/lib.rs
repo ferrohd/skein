@@ -31,6 +31,12 @@
 //! Other crates' tests take the example scenarios from `examples` and build this crate's values with
 //! `testing` (feature `test-util`).
 
+// A check returns its value or every problem it found (`Result<T, NonEmpty<P>>`, combined with
+// `non_empty::both`), so no arm is unreachable by an invariant only a comment states (S3.02s). On
+// here, not in `[workspace.lints]`: other crates' tests still write `unreachable!`, and Cargo takes
+// no lint of a crate's own beside `[lints] workspace = true`.
+#![warn(clippy::unreachable)]
+
 mod airtime;
 pub mod check;
 pub mod comparison;
