@@ -268,18 +268,18 @@ fn a_radio_without_its_card_max_fails_reading_it_and_what_was_built_is_removed()
     // 4's is read: its mesh24 radio is the link plan's first without one.
     let log = CallLog::default();
     let plan = two_nodes().without_node(node_id(4));
-    let Err(failed) = block_on(up(&RunLock::fake(), &plan, ports(&log))) else {
+    let Err(failed) = block_on(up(&mut RunLock::fake(), &plan, ports(&log))) else {
         panic!("came up without node 4's cards");
     };
     assert_eq!(failed.step, Step::ReadCardMax(radio(4, Band::Mesh24)));
     assert_eq!(failed.kind(), "read-card-max");
-    let missing = NoCardMax {
+    let missing = CardMaxMissing {
         node: node_id(4),
         band: Band::Mesh24,
         frequency: Khz::from_mhz(2412),
     };
     assert!(
-        matches!(failed.source, StepError::NoCardMax(reason) if reason == missing),
+        matches!(failed.source, StepError::CardMaxMissing(reason) if reason == missing),
         "{:?}",
         failed.source
     );

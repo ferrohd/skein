@@ -567,7 +567,7 @@ fn a_radio_without_its_card_max_leaves_the_plan_without_cards_and_is_named() {
         .with_cards(|node, _| (node != node_id(4)).then_some(TxLevel::from_dbm(20)));
     assert_eq!(
         carded.err(),
-        Some(NoCardMax {
+        Some(CardMaxMissing {
             node: node_id(4),
             band: Mesh24,
             frequency: Khz::from_mhz(2412),
@@ -579,12 +579,14 @@ fn a_radio_without_its_card_max_leaves_the_plan_without_cards_and_is_named() {
 fn with_every_card_max_a_link_only_the_card_limits_gets_its_budget_and_the_others_stay() {
     // A profile without an EIRP term on mesh5 (as the ham profiles): only the card limits mesh5.
     let profiles = PROFILES_JSON.replacen("\"maxEirpDbm\": 27", "\"maxEirpDbm\": null", 1);
+    assert_ne!(profiles, PROFILES_JSON, "etsi's mesh5 EIRP term removed");
     let plan = two_nodes(&ImageConfig::new(DEFAULTS_TOML.to_owned(), profiles));
     let carded = plan
         .clone()
         .with_cards(|_, _| Some(TxLevel::from_dbm(20)))
         .expect("every card");
     let (without, with) = (plan.at(Duration::ZERO), carded.at(Duration::ZERO));
+    assert_eq!(without.rows.len(), 4);
     assert_eq!(with.rows.len(), 4);
     for (row, carded) in without.rows.iter().zip(&with.rows) {
         assert_eq!(

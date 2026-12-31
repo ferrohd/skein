@@ -173,14 +173,6 @@ impl Plan {
             image,
         )
     }
-
-    /// The same plan without `node`, whose radios stay in the link plan: a plan [`Self::of`] never
-    /// makes, in which no radio of `node` exists to read the `card_max` of (tests).
-    #[cfg(test)]
-    pub(super) fn without_node(mut self, node: NodeId) -> Self {
-        self.nodes.retain(|bed| bed.id != node);
-        self
-    }
 }
 
 /// The passphrase of [`Plan::of_nodes`].
@@ -546,5 +538,7 @@ const fn is_interface_name(name: &[u8]) -> bool {
     true
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

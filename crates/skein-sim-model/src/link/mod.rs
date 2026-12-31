@@ -16,7 +16,9 @@ mod table;
 
 pub use budget::{Budget, Snr};
 pub use impairments::CUT_SNR;
-pub use table::{CardedLinkPlan, CardedOutcome, LinkPlan, LinkRow, LinkTable, NoCardMax, Outcome};
+pub use table::{
+    CardMaxMissing, CardedLinkPlan, CardedOutcome, LinkPlan, LinkRow, LinkTable, Outcome,
+};
 
 #[cfg(test)]
 mod tests;

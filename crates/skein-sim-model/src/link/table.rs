@@ -101,7 +101,8 @@ pub struct LinkTable<O = Outcome> {
 /// each node's track and each radio's antenna, TX power and frequency, and the run's events, so
 /// the links at any time need only where the tracks put the nodes and what the events do then.
 /// Each radio's TX power is a `P`: its [`TxCeiling`], 05 §2.3's formula without the card's term,
-/// until [`LinkPlan::with_cards`] makes the plan a [`CardedLinkPlan`].
+/// until [`LinkPlan::with_cards`] makes the plan a [`CardedLinkPlan`]. `P` is only ever
+/// [`TxCeiling`] or [`TxPower`], as only [`LinkPlan::new`] and [`LinkPlan::with_cards`] build one.
 #[derive(Debug, Clone)]
 pub struct LinkPlan<P = TxCeiling> {
     /// Band by band, node by node in ID order: the radios whose band runs.
@@ -132,11 +133,11 @@ struct PlannedRadio<P> {
     basic_rates: Vec<u64>,
 }
 
-/// A radio of a [`LinkPlan`] whose `card_max` is not given: without it, its TX power is not known
-/// (05 §2.3).
+/// A radio of a [`LinkPlan`] whose `card_max` [`LinkPlan::with_cards`] was not given, as none was
+/// read for it: without it, the radio's TX power is not known (05 §2.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("node {node}'s {band} radio has no card_max on {frequency} MHz")]
-pub struct NoCardMax {
+#[error("no card_max read for node {node}'s {band} radio ({frequency} MHz)")]
+pub struct CardMaxMissing {
     /// The radio's node.
     pub node: NodeId,
     /// The radio's band.
@@ -226,12 +227,12 @@ impl LinkPlan {
     /// The same plan with each radio's TX power, its `card_max` as `card` gives it (05 §2.3).
     ///
     /// # Errors
-    /// [`NoCardMax`] for the first radio, in the plan's order, whose `card_max` `card` does not
-    /// give.
+    /// [`CardMaxMissing`] for the first radio, in the plan's order, whose `card_max` `card` does
+    /// not give.
     pub fn with_cards(
         self,
         mut card: impl FnMut(NodeId, Band) -> Option<TxLevel>,
-    ) -> Result<CardedLinkPlan, NoCardMax> {
+    ) -> Result<CardedLinkPlan, CardMaxMissing> {
         let Self {
             radios,
             unreadable,
@@ -252,7 +253,7 @@ impl LinkPlan {
                     frequency,
                     basic_rates,
                 } = radio;
-                let card_max = card(node, band).ok_or(NoCardMax {
+                let card_max = card(node, band).ok_or(CardMaxMissing {
                     node,
                     band,
                     frequency,

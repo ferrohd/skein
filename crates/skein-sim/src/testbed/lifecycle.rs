@@ -45,7 +45,7 @@ use skein_common::identity::NodeId;
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::Khz;
 use skein_common::tx_power::TxLevel;
-use skein_sim_model::link::NoCardMax;
+use skein_sim_model::link::CardMaxMissing;
 use thiserror::Error;
 use tokio::time::Instant;
 use tracing::{Instrument as _, Span, debug, error, info, info_span, instrument, warn};
@@ -843,7 +843,7 @@ pub(crate) enum StepError {
     Port(#[from] PortError),
     /// A radio of the run's link plan has no `card_max` read: its links have no TX power (05 §2.3).
     #[error(transparent)]
-    NoCardMax(#[from] NoCardMax),
+    CardMaxMissing(#[from] CardMaxMissing),
 }
 
 /// Removing the testbed failed in some steps; the others were done.
