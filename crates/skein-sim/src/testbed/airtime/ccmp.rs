@@ -42,7 +42,6 @@ const FIRST_COUNTER: u16 = 1;
 /// or `Serialize`. Its bytes are wiped when it is dropped (ADR-115); they stay in one place on the
 /// heap, so moving the key, or a list of keys that grows, copies only a pointer. Only tests clone
 /// keys, which a fake hands out at each read, and compare them.
-#[cfg_attr(test, derive(Clone, PartialEq, Eq))]
 pub(crate) struct TemporalKey(Box<[u8; KEY_BYTES]>);
 
 impl Drop for TemporalKey {
@@ -124,27 +123,9 @@ impl fmt::Display for KeyId {
 pub(crate) struct PacketNumber([u8; PN_BYTES]);
 
 impl PacketNumber {
-    /// The packet number of `pn`; `None` from 2^48.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn new(pn: u64) -> Option<Self> {
-        match pn.to_be_bytes() {
-            [0, 0, high @ ..] => Some(Self(high)),
-            _ => None,
-        }
-    }
-
     /// The packet number of a CCMP header's bytes PN0 to PN5, in their order.
     const fn of_header([pn0, pn1, pn2, pn3, pn4, pn5]: [u8; PN_BYTES]) -> Self {
         Self([pn5, pn4, pn3, pn2, pn1, pn0])
-    }
-
-    /// Its value, below 2^48.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn get(self) -> u64 {
-        let [pn5, pn4, pn3, pn2, pn1, pn0] = self.0;
-        u64::from_be_bytes([0, 0, pn5, pn4, pn3, pn2, pn1, pn0])
     }
 }
 
@@ -264,5 +245,7 @@ pub(crate) fn decrypt(key: &TemporalKey, nonce: Nonce, ciphertext: &[u8]) -> Vec
     plaintext
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

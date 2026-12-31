@@ -7,6 +7,7 @@ use rstest::rstest;
 use skein_common::testing::{mac, node_id};
 use strum::VariantArray;
 
+use super::testing::TEST_PASSPHRASE;
 use super::*;
 
 /// `NL80211_WIPHY_NAME_MAXLEN` (`include/uapi/linux/nl80211.h`): longer radio names are refused.

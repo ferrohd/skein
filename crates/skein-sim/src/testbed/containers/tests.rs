@@ -9,9 +9,10 @@ use skein_systemd::ActiveState;
 use tempfile::TempDir;
 
 use super::*;
-use crate::fs::mode_of;
+use crate::fs::testing::mode_of;
 use crate::testbed::fakes::{Call, CallLog, FakeUnits, Rule};
-use crate::testbed::plan::{Plan, TEST_PASSPHRASE};
+use crate::testbed::plan::Plan;
+use crate::testbed::plan::testing::TEST_PASSPHRASE;
 use crate::testbed::units::Unit;
 
 /// simhost's layout under `dir`.

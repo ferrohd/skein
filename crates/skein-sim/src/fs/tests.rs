@@ -9,6 +9,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use rstest::rstest;
 use tempfile::TempDir;
 
+use super::testing::mode_of;
 use super::*;
 
 fn tempdir() -> TempDir {

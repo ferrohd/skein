@@ -214,15 +214,7 @@ where
     tokio::task::spawn_blocking(move || span.in_scope(work)).await?
 }
 
-/// The mode of the file at `path`: its permission bits, with setuid, setgid and sticky, as the
-/// tests compare them.
-///
-/// # Panics
-/// If `path` has no metadata.
 #[cfg(test)]
-pub(crate) fn mode_of(path: &Path) -> u32 {
-    fs::metadata(path).expect("metadata").permissions().mode() & 0o7777
-}
-
+pub(crate) mod testing;
 #[cfg(test)]
 mod tests;

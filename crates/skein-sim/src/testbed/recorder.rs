@@ -154,19 +154,6 @@ pub enum ThreadFailure {
     Task(#[source] tokio::task::JoinError),
 }
 
-impl ThreadFailure {
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::Spawn(_) => "thread",
-            Self::Runtime(_) => "runtime",
-            Self::Task(_) => "task",
-        }
-    }
-}
-
 /// A recorder's work's own error, which [`RecorderError::Work`] holds.
 pub(crate) trait WorkError: std::error::Error + Send + 'static {
     /// Stable, low-cardinality label for logs and metrics.
@@ -199,24 +186,6 @@ impl<W: WorkError> From<W> for RecorderError<W> {
 impl<W> From<WriterGone> for RecorderError<W> {
     fn from(WriterGone: WriterGone) -> Self {
         Self::WriterGone
-    }
-}
-
-impl<W> RecorderError<W> {
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet: the run labels
-    /// a recorder's failure with [`PlayError::kind`].
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn kind(&self) -> &'static str
-    where
-        W: WorkError,
-    {
-        match self {
-            Self::Work(e) => e.kind(),
-            Self::WriterGone => "rows-writer-gone",
-            Self::Rows(e) => e.kind(),
-            Self::Thread(e) => e.kind(),
-        }
     }
 }
 
@@ -479,15 +448,6 @@ impl<E: Counted> Tally<E> {
         std::mem::take(self)
     }
 
-    /// Each kind's count, by kind: for the tests.
-    #[cfg(test)]
-    pub(super) fn counts(&self) -> Vec<(&'static str, u64)> {
-        self.kinds
-            .iter()
-            .map(|(&kind, &(count, _))| (kind, count))
-            .collect()
-    }
-
     /// Logs each kind with its count and its last problem.
     pub(super) fn log(self) {
         for (kind, (count, last)) in self.kinds {
@@ -543,18 +503,6 @@ impl<E: Counted> ByKind<E> {
         }
     }
 
-    /// Each kind's count, by kind: for the tests.
-    #[cfg(test)]
-    pub(super) fn counts(&self) -> Vec<(&'static str, u64)> {
-        self.tally.counts()
-    }
-
-    /// The ticks since the problems were last logged: for the tests.
-    #[cfg(test)]
-    pub(super) const fn ticks(&self) -> u32 {
-        self.ticks
-    }
-
     fn log(&mut self) {
         self.tally.take().log();
         self.ticks = 0;
@@ -588,5 +536,7 @@ pub(super) fn log_unreported(stopped: Result<(), PlayError>, message: &str) {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

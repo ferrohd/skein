@@ -141,53 +141,7 @@ impl Plan {
             passphrase: &self.passphrase,
         }
     }
-
-    /// A plan of these nodes, for tests that need no scenario: each node's `node.toml` sets its ID,
-    /// and the system and the passphrase are made up.
-    #[cfg(test)]
-    pub(super) fn of_nodes(nodes: impl IntoIterator<Item = (NodeId, Option<EudLink>)>) -> Self {
-        let mut nodes: Vec<NodeBed> = nodes
-            .into_iter()
-            .map(|(id, eud)| NodeBed {
-                id,
-                eud: eud.map(|link| Eud {
-                    link,
-                    igmp: skein_sim_model::scenario::Igmp::Joins,
-                }),
-                node_toml: NodeToml::parse(format!("[node]\nid = {id}\n")).expect("node.toml"),
-            })
-            .collect();
-        nodes.sort_by_key(|node| node.id);
-        Self {
-            nodes,
-            system: NodeSystem::new("/nix/store/test-nixos-system-skein-sim".into())
-                .expect("system"),
-            passphrase: Arc::new(
-                Passphrase::from_file_content(TEST_PASSPHRASE).expect("passphrase"),
-            ),
-            links: LinkPlan::none(),
-            events: Timeline::default(),
-            flows: Vec::new(),
-            seed: Seed::from(0),
-        }
-    }
-
-    /// The plan of `run` with the node image's configuration `image`, for tests: the system and
-    /// the passphrase are made up.
-    #[cfg(test)]
-    pub(super) fn of_run(run: &Run, image: &ImageConfig) -> Self {
-        Self::of(
-            run,
-            NodeSystem::new("/nix/store/test-nixos-system-skein-sim".into()).expect("system"),
-            Passphrase::from_file_content(TEST_PASSPHRASE).expect("passphrase"),
-            image,
-        )
-    }
 }
-
-/// The passphrase of [`Plan::of_nodes`].
-#[cfg(test)]
-pub(super) const TEST_PASSPHRASE: &[u8] = b"plan-of-nodes-passphrase";
 
 /// A node's part of the testbed: its namespace with two radios and, if it has an EUD, the EUD's
 /// namespace and the link between them; and its container.
@@ -549,6 +503,6 @@ const fn is_interface_name(name: &[u8]) -> bool {
 }
 
 #[cfg(test)]
-mod testing;
+pub(super) mod testing;
 #[cfg(test)]
 mod tests;

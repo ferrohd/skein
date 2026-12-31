@@ -263,20 +263,6 @@ impl Seconds {
         self.take_before(end)
     }
 
-    /// The frames counted and missed in the seconds not written, every band's.
-    #[cfg(test)]
-    pub(crate) fn counted(&self) -> (u64, u64) {
-        self.open
-            .values()
-            .flat_map(|second| second.channels.values())
-            .fold((0, 0), |(frames, missed), channel| {
-                (
-                    frames.saturating_add(channel.frames),
-                    missed.saturating_add(channel.missed),
-                )
-            })
-    }
-
     fn take_before(&mut self, end: RunSecond) -> Vec<(RunSecond, Second)> {
         let first = self.next;
         self.next = end.max(first);
@@ -293,5 +279,7 @@ impl Seconds {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

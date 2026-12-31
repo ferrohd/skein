@@ -11,7 +11,7 @@ use skein_common::testing::node_id;
 use skein_sim_model::testing::percent;
 
 use super::*;
-use crate::output::columns::header;
+use crate::output::columns::testing::header;
 use crate::testbed::airtime::units::Octets;
 
 #[tokio::test]

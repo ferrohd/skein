@@ -51,7 +51,6 @@ pub(crate) const REREAD_AFTER: Duration = Duration::from_millis(100);
 
 /// A radio's CCMP-128 key. Cloned and compared in tests only, as its [`TemporalKey`].
 #[derive(Debug)]
-#[cfg_attr(test, derive(Clone, PartialEq, Eq))]
 pub(crate) struct InstalledKey {
     /// Its ID.
     pub(crate) id: KeyId,
@@ -535,5 +534,7 @@ impl KeyRing {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

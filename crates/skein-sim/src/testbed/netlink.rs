@@ -9,21 +9,20 @@
 //! Its modules (`testbed::genl`, `testbed::batman`, `testbed::metrics::nl80211` and this one's)
 //! import std, external crates, skein-common and each other, nothing else of skein-sim. The rest
 //! of skein-sim imports them only through the exports here, one by one, a module of exports per
-//! module of the set, as the crate will export them.
+//! module of the set, as the crate will export them; its tests import the set's test helpers
+//! through `testing`.
 
 mod connection;
 mod error;
 mod ifindex;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 pub use self::connection::NetlinkSocket;
 pub(crate) use self::connection::{Connection, Opened};
 pub use self::error::NetlinkError;
 pub(crate) use self::error::{GONE, errno, nl80211_refused, refused};
 pub(crate) use self::ifindex::IfIndex;
-#[cfg(test)]
-pub(crate) use self::testing::{if_index, logged, logged_from};
 pub use crate::testbed::genl::NoChannelMax;
 
 /// The generic netlink codec, and nl80211's family, its `card_max` and its move of a wiphy.
@@ -32,8 +31,6 @@ pub(crate) mod genl {
         Dump, Family, Message, Wiphy, acknowledged, dump, flag, move_wiphy, text_attr, u32_attr,
         wiphy_dump,
     };
-    #[cfg(test)]
-    pub(crate) use crate::testbed::genl::{emitted, header, recorded_bytes};
 }
 
 /// batman-adv's dumps of a mesh interface's originators, neighbours and local clients.
@@ -45,8 +42,6 @@ pub(crate) mod batman {
 
 /// nl80211's mesh interfaces and their stations.
 pub(crate) mod nl80211 {
-    #[cfg(test)]
-    pub(crate) use crate::testbed::metrics::nl80211::Channel;
     pub(crate) use crate::testbed::metrics::nl80211::{
         Interface, Station, StationError, interface_dump, station_dump,
     };

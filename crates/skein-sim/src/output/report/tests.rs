@@ -14,7 +14,7 @@ use skein_sim_model::testing::{node_count, played, static_node};
 use skein_sim_model::verdict::{self, Fitting};
 
 use super::*;
-use crate::output::columns::header;
+use crate::output::columns::testing::header;
 use crate::provenance::{Fact, FactName, Provenance};
 
 /// A run of two nodes with a probe from 1 to 4 and three asserts on it: one that holds, one that
