@@ -53,9 +53,8 @@ use super::netlink::genl::{
     Family, Message, Wiphy, acknowledged, card_max, flag, set_wiphy_netns, text_attr, u32_attr,
 };
 use super::netlink::{Connection, NetlinkError, Opened};
-use super::netns::{InNetns, Placed};
 use super::plan::{Netns, Radio};
-use super::ports::{FileAction, PortError, RadioPower, Radios};
+use super::ports::{FileAction, InNetns, Placed, PortError, RadioPower, Radios};
 
 /// hwsim's generic netlink family and its version (`hwsim_genl_family`).
 const HWSIM_FAMILY: &str = "MAC80211_HWSIM";

@@ -49,11 +49,11 @@ use tracing::{Instrument as _, Span, debug, error, info, info_span, instrument, 
 use super::air::LinkUpdates;
 use super::events::{EventLog, PlayError, Targets, play};
 use super::lock::RunLock;
-use super::netns::{NetnsFd, PlacedVeth};
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
     Air as _, Containers, LeftoverContainers, LeftoverMedium, LeftoverNamespaces, LinkEvents as _,
-    Links, Medium, MediumLeftover, MediumWatch, Namespaces, PortError, PortSet, Prepared, Radios,
+    Links, Medium, MediumLeftover, MediumWatch, Namespaces, NetnsFd, PlacedVeth, PortError,
+    PortSet, Prepared, Radios,
 };
 use super::wmediumd::WmediumdConfig;
 use crate::as_dyn_error;

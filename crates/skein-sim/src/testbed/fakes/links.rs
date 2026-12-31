@@ -6,9 +6,8 @@
 use std::future::Future;
 
 use super::{Call, CallLog};
-use crate::testbed::netns::{NetnsFd, Placed, PlacedVeth};
 use crate::testbed::plan::{NodeBed, VethEnd};
-use crate::testbed::ports::{LinkEvents, Links, PortError};
+use crate::testbed::ports::{LinkEvents, Links, NetnsFd, Placed, PlacedVeth, PortError};
 
 /// Fake rtnetlink.
 #[derive(Debug)]

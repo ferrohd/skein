@@ -6,9 +6,8 @@
 use std::future::Future;
 
 use super::{Call, CallLog};
-use crate::testbed::netns::NetnsFd;
 use crate::testbed::plan::Netns;
-use crate::testbed::ports::{LeftoverNamespaces, Namespaces, PortError};
+use crate::testbed::ports::{LeftoverNamespaces, Namespaces, NetnsFd, NewNetns, PortError};
 
 /// Fake namespace files: its namespaces are held open as `/dev/null`.
 #[derive(Debug)]
@@ -24,9 +23,9 @@ impl FakeNamespaces {
 }
 
 impl Namespaces for FakeNamespaces {
-    fn add(&mut self, netns: Netns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send {
-        let made = self.log.call(Call::AddNamespace(netns));
-        async move { made.await.map(|()| NetnsFd::fake(netns)) }
+    fn make(&mut self, new: NewNetns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send {
+        let made = self.log.call(Call::AddNamespace(new.netns()));
+        async move { made.await.map(|()| NetnsFd::fake(new.netns())) }
     }
 
     fn delete(&mut self, netns: NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send {

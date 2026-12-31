@@ -21,9 +21,9 @@ use rtnetlink::packet_route::link::{InfoData, InfoKind, InfoVeth, LinkAttribute,
 use rtnetlink::{LinkMessageBuilder, LinkUnspec, LinkVeth};
 
 use super::netlink::{Connection, NetlinkError, Opened, gone, refused};
-use super::netns::{Entrance, NetnsFd, Placed, PlacedVeth, in_netns};
+use super::netns::{Entrance, in_netns};
 use super::plan::{LinkState, NodeBed, VethEnd};
-use super::ports::{LinkEvents, Links, PortError};
+use super::ports::{LinkEvents, Links, NetnsFd, Placed, PlacedVeth, PortError};
 
 /// The links port over rtnetlink.
 #[derive(Debug)]

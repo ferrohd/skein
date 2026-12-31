@@ -10,26 +10,29 @@
 //! mounted: `unshare` changes the calling thread's namespace, and on a pool thread of the runtime it
 //! would leave later work in the node's namespace. The namespace is then held open as a
 //! [`NetnsFd`], which radios and interfaces are moved into, and which only its removal takes.
+//! [`NetnsFiles`] is the namespaces port's adapter, so it alone makes one, from the [`NewNetns`]
+//! the port gives it.
 //!
-//! What goes in a namespace names its own ([`InNetns`]): a radio and a node's part of the testbed
-//! the node's, each end of an EUD link its own. The ports take it [`Placed`] with the namespace,
-//! paired only once the two agree, so a namespace cannot be given what goes in another.
+//! What goes in a namespace names its own ([`InNetns`](super::ports::InNetns)): a radio and a
+//! node's part of the testbed the node's, each end of an EUD link its own. The ports take it
+//! [`Placed`](super::ports::Placed) with the namespace, paired only once the two agree, so a
+//! namespace cannot be given what goes in another. Those types are the port's, beside it in
+//! `ports`.
 //!
 //! Work that needs a socket in a namespace (the flows', the metrics' and the links' sockets) runs
 //! the same way, on a thread that enters the namespace with `setns` and ends ([`in_netns`]).
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use nix::sched::{CloneFlags, setns, unshare};
-use thiserror::Error;
 
-use super::plan::{EudVeth, Netns, NodeBed, Radio, VethEnd};
-use super::ports::{FileAction, LeftoverNamespaces, Namespaces, PortError};
+use super::plan::Netns;
+use super::ports::{FileAction, LeftoverNamespaces, Namespaces, NetnsFd, NewNetns, PortError};
 use crate::as_dyn_error;
 use crate::fs::{blocking, list_names};
 
@@ -42,190 +45,6 @@ const THREAD_NETNS: &str = "/proc/thread-self/ns/net";
 /// The file of `netns` in `dir`.
 fn path(dir: &Path, netns: Netns) -> PathBuf {
     dir.join(netns.to_string())
-}
-
-/// A network namespace this run made, held open: the proof that it exists, and the file descriptor
-/// the kernel takes to move a radio or an interface into it, or to enter it. Only
-/// [`NetnsFiles`]'s [`Namespaces::add`] makes one, and only [`Namespaces::delete`] takes it.
-#[derive(Debug)]
-pub(crate) struct NetnsFd {
-    netns: Netns,
-    fd: OwnedFd,
-}
-
-impl NetnsFd {
-    /// The namespace.
-    #[must_use]
-    pub(crate) const fn netns(&self) -> Netns {
-        self.netns
-    }
-
-    /// The descriptor's number, as a netlink attribute carries it.
-    pub(super) fn number(&self) -> u32 {
-        // An open descriptor is never negative.
-        self.fd.as_raw_fd().cast_unsigned()
-    }
-
-    /// A namespace that is not one, for the fakes: its descriptor is `/dev/null`'s.
-    #[cfg(test)]
-    pub(super) fn fake(netns: Netns) -> Self {
-        let file = File::open("/dev/null").expect("/dev/null");
-        Self {
-            netns,
-            fd: file.into(),
-        }
-    }
-
-    /// `what` in this namespace, if it is `what`'s own.
-    ///
-    /// # Errors
-    /// [`Misplaced`] if `what` goes in another.
-    pub(crate) fn place<T: InNetns>(&self, what: T) -> Result<Placed<'_, T>, Misplaced> {
-        let own = what.netns();
-        if own == self.netns {
-            Ok(Placed { what, netns: self })
-        } else {
-            Err(Misplaced {
-                own,
-                given: self.netns,
-            })
-        }
-    }
-}
-
-impl AsFd for NetnsFd {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.fd.as_fd()
-    }
-}
-
-/// What goes in one of the run's network namespaces, which it names.
-pub(crate) trait InNetns {
-    /// The namespace it goes in.
-    fn netns(&self) -> Netns;
-}
-
-impl<T: InNetns + ?Sized> InNetns for &T {
-    fn netns(&self) -> Netns {
-        T::netns(self)
-    }
-}
-
-/// A radio goes in its node's namespace (ADR-093).
-impl InNetns for Radio {
-    fn netns(&self) -> Netns {
-        Netns::Node(self.node())
-    }
-}
-
-/// A veth end goes in the namespace it is created in.
-impl InNetns for VethEnd {
-    fn netns(&self) -> Netns {
-        Self::netns(*self)
-    }
-}
-
-/// A node's part of the testbed goes in the node's namespace, where its container runs.
-impl InNetns for NodeBed {
-    fn netns(&self) -> Netns {
-        Self::netns(self)
-    }
-}
-
-/// `what` with the namespace it goes in, held open: a port given one acts on `what` in its own
-/// namespace and no other. Only [`NetnsFd::place`] and [`place_among`] pair them, once they found
-/// that the two agree, and a placed node gives its EUD port ([`Placed::eud_port`]).
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Placed<'a, T> {
-    what: T,
-    netns: &'a NetnsFd,
-}
-
-impl<'a, T> Placed<'a, T> {
-    /// What goes in the namespace.
-    #[must_use]
-    pub(crate) const fn get(&self) -> &T {
-        &self.what
-    }
-
-    /// Its namespace.
-    #[must_use]
-    pub(crate) const fn netns(&self) -> &'a NetnsFd {
-        self.netns
-    }
-
-    /// What goes in the namespace, and the namespace.
-    #[must_use]
-    pub(crate) fn into_parts(self) -> (T, &'a NetnsFd) {
-        (self.what, self.netns)
-    }
-}
-
-impl<'a> Placed<'a, &'a NodeBed> {
-    /// The node's end of its EUD link, as made, if it has an EUD: in the node's namespace, as
-    /// every node's end of its own link is (`NodeBed::eud_link`, `EudVeth::node_end`).
-    #[must_use]
-    pub(crate) fn eud_port(&self) -> Option<Placed<'a, VethEnd>> {
-        self.what.eud_link().map(|link| Placed {
-            what: link.node_end(),
-            netns: self.netns,
-        })
-    }
-}
-
-/// `what` in its own namespace among `namespaces`, if the run holds it.
-pub(crate) fn place_among<T: InNetns>(namespaces: &[NetnsFd], what: T) -> Option<Placed<'_, T>> {
-    let own = what.netns();
-    let netns = namespaces.iter().find(|held| held.netns == own)?;
-    Some(Placed { what, netns })
-}
-
-/// A node's EUD link with the namespaces of its ends, each its own: only [`PlacedVeth::new`] makes
-/// one, from the link.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PlacedVeth<'a> {
-    /// The node's end, then the EUD's.
-    ends: [Placed<'a, VethEnd>; 2],
-}
-
-impl<'a> PlacedVeth<'a> {
-    /// `link`, its node's end in `node` and its EUD's in `eud`.
-    ///
-    /// # Errors
-    /// [`Misplaced`] for the first end whose namespace is not its own.
-    pub(crate) fn new(
-        link: EudVeth,
-        node: &'a NetnsFd,
-        eud: &'a NetnsFd,
-    ) -> Result<Self, Misplaced> {
-        let ends = [node.place(link.node_end())?, eud.place(link.eud_end())?];
-        Ok(Self { ends })
-    }
-
-    /// The node whose link it is.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn node(&self) -> skein_common::identity::NodeId {
-        match self.ends[0].what.netns() {
-            Netns::Node(node) | Netns::Eud(node) => node,
-        }
-    }
-
-    /// Its ends: the node's, then the EUD's.
-    #[must_use]
-    pub(crate) const fn ends(&self) -> [Placed<'a, VethEnd>; 2] {
-        self.ends
-    }
-}
-
-/// What goes in one network namespace was given another.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("what goes in network namespace {own} was given {given}")]
-pub struct Misplaced {
-    /// Its own namespace.
-    pub own: Netns,
-    /// The namespace it was given.
-    pub given: Netns,
 }
 
 /// The namespaces port: namespace files in a directory, [`NETNS_DIR`] on simhost.
@@ -331,16 +150,17 @@ enum Door {
 }
 
 impl Namespaces for NetnsFiles {
-    async fn add(&mut self, netns: Netns) -> Result<NetnsFd, PortError> {
+    async fn make(&mut self, new: NewNetns) -> Result<NetnsFd, PortError> {
+        let netns = new.netns();
         let dir = self.dir.clone();
         let file = path(&self.dir, netns);
         let fd = on_own_thread(format!("netns {netns}"), move || add(&dir, &file)).await?;
-        Ok(NetnsFd { netns, fd })
+        Ok(new.held(fd))
     }
 
-    async fn delete(&mut self, netns: NetnsFd) -> Result<(), PortError> {
-        let NetnsFd { netns, fd } = netns;
-        drop(fd);
+    async fn delete(&mut self, held: NetnsFd) -> Result<(), PortError> {
+        let netns = held.netns();
+        drop(held);
         self.remove(netns).await
     }
 }
@@ -449,138 +269,8 @@ mod tests {
 
     use rstest::rstest;
     use skein_common::testing::node_id;
-    use skein_sim_model::scenario::EudLink;
 
     use super::*;
-    use crate::testbed::plan::{LinkState, NODE_EUD_PORT, Plan};
-
-    /// Node 1 with an attached EUD, node 4 without one.
-    fn plan() -> Plan {
-        Plan::of_nodes([(node_id(1), Some(EudLink::Attached)), (node_id(4), None)])
-    }
-
-    /// Node 1's namespace.
-    const OWN: Netns = Netns::Node(node_id(1));
-    /// Node 1's EUD's namespace.
-    const EUD: Netns = Netns::Eud(node_id(1));
-
-    /// Node 1's EUD link in [`plan`].
-    fn link() -> EudVeth {
-        plan().nodes()[0].eud_link().expect("node 1 has an EUD")
-    }
-
-    /// What goes in `own` refused in `given`.
-    const fn misplaced(own: Netns, given: Netns) -> Result<(), Misplaced> {
-        Err(Misplaced { own, given })
-    }
-
-    #[rstest]
-    #[case::node_1s_eud_port_in_its_namespace(OWN, link().node_end(), Ok(()))]
-    #[case::the_euds_end_in_the_euds_namespace(EUD, link().eud_end(), Ok(()))]
-    #[case::the_euds_end_in_node_1s_namespace(OWN, link().eud_end(), misplaced(EUD, OWN))]
-    #[case::node_1s_eud_port_in_the_euds_namespace(EUD, link().node_end(), misplaced(OWN, EUD))]
-    #[case::node_1s_mesh5_radio_in_its_namespace(OWN, plan().nodes()[0].radios()[1], Ok(()))]
-    #[case::node_1s_mesh24_radio_in_its_euds_namespace(
-        EUD,
-        plan().nodes()[0].radios()[0],
-        misplaced(OWN, EUD)
-    )]
-    #[case::node_4s_radio_in_node_1s_namespace(
-        OWN,
-        plan().nodes()[1].radios()[0],
-        misplaced(Netns::Node(node_id(4)), OWN)
-    )]
-    #[case::node_1_in_its_namespace(OWN, plan().nodes()[0].clone(), Ok(()))]
-    #[case::node_4_in_node_1s_namespace(
-        OWN,
-        plan().nodes()[1].clone(),
-        misplaced(Netns::Node(node_id(4)), OWN)
-    )]
-    fn what_goes_in_a_namespace_is_placed_only_in_its_own(
-        #[case] given: Netns,
-        #[case] what: impl InNetns,
-        #[case] expected: Result<(), Misplaced>,
-    ) {
-        assert_eq!(NetnsFd::fake(given).place(what).map(drop), expected);
-    }
-
-    #[test]
-    fn an_eud_link_with_each_end_in_its_own_namespace_is_placed() {
-        let link = EudVeth::new(node_id(1), EudLink::Attached);
-        let (own, eud) = (Netns::Node(node_id(1)), Netns::Eud(node_id(1)));
-        let (own_fd, eud_fd) = (NetnsFd::fake(own), NetnsFd::fake(eud));
-        let placed = PlacedVeth::new(link, &own_fd, &eud_fd).expect("each end in its own");
-        let ends = placed
-            .ends()
-            .map(|end| (end.get().netns(), end.netns().netns()));
-        assert_eq!(ends, [(own, own), (eud, eud)]);
-        assert_eq!(placed.node(), node_id(1));
-    }
-
-    #[rstest]
-    #[case::swapped(EUD, OWN, (OWN, EUD))]
-    #[case::another_nodes_eud(OWN, Netns::Eud(node_id(4)), (EUD, Netns::Eud(node_id(4))))]
-    fn an_eud_link_is_placed_only_with_each_end_in_its_own_namespace(
-        #[case] node: Netns,
-        #[case] eud: Netns,
-        #[case] expected: (Netns, Netns),
-    ) {
-        let link = EudVeth::new(node_id(1), EudLink::Attached);
-        let (node_fd, eud_fd) = (NetnsFd::fake(node), NetnsFd::fake(eud));
-        let (own, given) = expected;
-        assert_eq!(
-            PlacedVeth::new(link, &node_fd, &eud_fd).map(drop),
-            Err(Misplaced { own, given })
-        );
-    }
-
-    #[rstest]
-    #[case::node_1s_euds_end(
-        EudVeth::new(node_id(1), EudLink::Detached).eud_end(),
-        Some(Netns::Eud(node_id(1)))
-    )]
-    #[case::node_4s_eud_port(
-        EudVeth::new(node_id(4), EudLink::Attached).node_end(),
-        Some(Netns::Node(node_id(4)))
-    )]
-    #[case::node_4s_euds_end_in_no_namespace_held(
-        EudVeth::new(node_id(4), EudLink::Attached).eud_end(),
-        None
-    )]
-    fn what_goes_in_a_namespace_is_found_in_its_own_among_those_held_or_nowhere(
-        #[case] end: VethEnd,
-        #[case] expected: Option<Netns>,
-    ) {
-        let held: Vec<NetnsFd> = [
-            Netns::Node(node_id(1)),
-            Netns::Eud(node_id(1)),
-            Netns::Node(node_id(4)),
-        ]
-        .into_iter()
-        .map(NetnsFd::fake)
-        .collect();
-        let found = |end: VethEnd| place_among(&held, end).map(|end| end.netns().netns());
-        assert_eq!(found(end), expected);
-    }
-
-    #[test]
-    fn a_placed_node_gives_its_eud_port_in_its_namespace_down_and_none_without_an_eud() {
-        let plan = plan();
-        let [one, four] = [&plan.nodes()[0], &plan.nodes()[1]];
-        let own_fd = NetnsFd::fake(Netns::Node(node_id(1)));
-        let port = own_fd
-            .place(one)
-            .expect("its own")
-            .eud_port()
-            .expect("node 1 has an EUD");
-        assert_eq!(
-            (port.get().name(), port.get().state()),
-            (NODE_EUD_PORT, LinkState::Down)
-        );
-        assert_eq!(port.get().netns(), port.netns().netns());
-        let fd4 = NetnsFd::fake(Netns::Node(node_id(4)));
-        assert!(fd4.place(four).expect("its own").eud_port().is_none());
-    }
 
     #[tokio::test]
     async fn work_runs_on_a_thread_of_its_own_and_a_panic_there_is_a_failed_task() {

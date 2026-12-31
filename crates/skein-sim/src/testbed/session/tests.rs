@@ -26,9 +26,8 @@ use crate::testbed::fakes::{
     FakeRecorder, Fakes, Rule, event_log, logged, ports, run, walker,
 };
 use crate::testbed::netlink::NetlinkError;
-use crate::testbed::netns::{NetnsFd, Placed, PlacedVeth};
 use crate::testbed::plan::{LinkState, Netns, Radio, VethEnd};
-use crate::testbed::ports::{LinkEvents, Links, Namespaces};
+use crate::testbed::ports::{LinkEvents, Links, Namespaces, NetnsFd, NewNetns, Placed, PlacedVeth};
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -715,11 +714,11 @@ async fn a_testbed_that_cannot_be_built_is_not_held(#[case] failing: Call) {
 struct Warning<T>(T);
 
 impl Namespaces for Warning<FakeNamespaces> {
-    fn add(&mut self, netns: Netns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send {
-        let added = self.0.add(netns);
+    fn make(&mut self, new: NewNetns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send {
+        let made = self.0.make(new);
         async move {
             warn!("making a namespace");
-            added.await
+            made.await
         }
     }
 
