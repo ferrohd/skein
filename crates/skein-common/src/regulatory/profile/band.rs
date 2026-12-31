@@ -56,17 +56,17 @@ pub enum Dfs {
 /// A band's EIRP limit (`maxEirpDbm`, 05 §2.1): the name of the first argument of
 /// [`PowerLimits::new`], so the two limits cannot be swapped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct MaxEirp(pub(crate) Dbm);
+pub(in crate::regulatory) struct MaxEirp(pub(in crate::regulatory) Dbm);
 
 /// A band's conducted-power cap at the card port (`maxConductedDbm`, 05 §2.1): the name of the
 /// second argument of [`PowerLimits::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct MaxConducted(pub(crate) Dbm);
+pub(in crate::regulatory) struct MaxConducted(pub(in crate::regulatory) Dbm);
 
 /// The power limits a profile sets on a band (05 §2.1); either may be absent. They are the limits
 /// of the TX power formula (05 §2.3), so only profile data, which Nix checked (ADR-076), makes
-/// them: code outside the crate reads them from a band's [`BandLimits`] and makes up none, not even
-/// limits that limit nothing:
+/// them: production code outside the crate reads them from a band's [`BandLimits`] and makes up
+/// none, not even limits that limit nothing (tests take theirs from `regulatory::testing`, ADR-200):
 ///
 /// ```compile_fail,E0624
 /// use skein_common::regulatory::PowerLimits;
@@ -83,7 +83,7 @@ impl PowerLimits {
     /// formula's tables (05 §6). Each limit is named by its type, so a conducted cap passed as the
     /// EIRP limit does not compile.
     #[must_use]
-    pub(crate) const fn new(
+    pub(in crate::regulatory) const fn new(
         max_eirp: Option<MaxEirp>,
         max_conducted: Option<MaxConducted>,
     ) -> Self {

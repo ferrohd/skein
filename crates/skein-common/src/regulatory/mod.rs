@@ -18,8 +18,7 @@ pub use profile::{
     Gateway, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mountings, PROFILES_PATH,
     PowerLimits, Profile, ProfileError, ProfileFileError, Regdb, RssiThreshold, ShippedProfiles,
 };
-#[cfg(test)]
-pub(crate) use profile::{MaxConducted, MaxEirp};
-
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;

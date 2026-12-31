@@ -24,7 +24,8 @@ use super::{ceiling_within as ceiling, *};
 use crate::fixtures::{POWER_LIMITS_JSON, PROFILES_JSON};
 use crate::name::assert_text_forms;
 use crate::radio::ProfileName;
-use crate::regulatory::{MaxConducted, MaxEirp, ShippedProfiles};
+use crate::regulatory::ShippedProfiles;
+use crate::regulatory::testing::{TestLimits, power_limits};
 
 /// `bands.<band>` of a profile, power fields only.
 #[derive(Deserialize)]
@@ -38,10 +39,10 @@ fn limits_of(profile: &str, band: &str) -> PowerLimits {
     let all: BTreeMap<String, BTreeMap<String, BandData>> =
         serde_json::from_str(POWER_LIMITS_JSON).expect("fixture is JSON");
     let data = &all[profile][band];
-    PowerLimits::new(
-        data.max_eirp_dbm.map(MaxEirp),
-        data.max_conducted_dbm.map(MaxConducted),
-    )
+    power_limits(TestLimits {
+        max_eirp: data.max_eirp_dbm,
+        max_conducted: data.max_conducted_dbm,
+    })
 }
 
 fn dbm(value: f64) -> Dbm {
@@ -215,7 +216,10 @@ fn every_profile_and_band_gives_the_hand_computed_power(
     limits_of("ham-us", "mesh5"), 5.0, 0.0, Some(-3.0), -300, Limit::Requested
 )]
 #[case::a_negative_conducted_cap(
-    PowerLimits::new(None, Some(MaxConducted(Dbm::from_whole(-1)))),
+    power_limits(TestLimits {
+        max_eirp: None,
+        max_conducted: Some(Dbm::from_whole(-1)),
+    }),
     0.0,
     0.0,
     None,
@@ -260,12 +264,18 @@ fn a6_accepts_zero_and_names_each_negative_value(
 
 #[test]
 fn power_limits_keep_each_limit_in_its_place() {
-    let limits = PowerLimits::new(Some(MaxEirp(dbm(20.0))), Some(MaxConducted(dbm(30.0))));
+    let limits = power_limits(TestLimits {
+        max_eirp: Some(dbm(20.0)),
+        max_conducted: Some(dbm(30.0)),
+    });
     assert_eq!(
         (limits.max_eirp(), limits.max_conducted()),
         (Some(dbm(20.0)), Some(dbm(30.0)))
     );
-    let none = PowerLimits::new(None, None);
+    let none = power_limits(TestLimits {
+        max_eirp: None,
+        max_conducted: None,
+    });
     assert_eq!((none.max_eirp(), none.max_conducted()), (None, None));
 }
 
@@ -374,10 +384,10 @@ proptest! {
         request in proptest::option::of(hundredths(-500..=4000)),
         card in 0u8..=40,
     ) {
-        let limits = PowerLimits::new(
-            max_eirp.map(|e| MaxEirp(Dbm::from_hundredths(e))),
-            max_conducted.map(|c| MaxConducted(Dbm::from_hundredths(c))),
-        );
+        let limits = power_limits(TestLimits {
+            max_eirp: max_eirp.map(Dbm::from_hundredths),
+            max_conducted: max_conducted.map(Dbm::from_hundredths),
+        });
         let counted_loss = loss.min(300);
         let eirp_term = max_eirp.map(|e| e - gain + counted_loss);
         let terms: Vec<(i32, Limit)> = [
