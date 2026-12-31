@@ -7,6 +7,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use futures::SinkExt as _;
+use futures::channel::{mpsc, oneshot};
 use rstest::rstest;
 use skein_common::testing::{ms, secs};
 use tokio::time::Instant;
@@ -16,6 +18,11 @@ use super::*;
 
 fn job_path(id: u32) -> OwnedObjectPath {
     OwnedObjectPath::try_from(format!("/org/freedesktop/systemd1/job/{id}")).expect("a path")
+}
+
+/// The reply of a call that asked for job `id`, there at once.
+fn reply(id: u32) -> std::future::Ready<Result<OwnedObjectPath, SystemdError>> {
+    std::future::ready(Ok(job_path(id)))
 }
 
 /// Sets its flag when dropped.
@@ -57,7 +64,7 @@ async fn a_job_ends_with_its_own_signal_whatever_the_others_say(
     let outcome = job_ended(
         Job::Start,
         &unit_name("wmediumd.service"),
-        &job_path(42),
+        reply(42),
         signals(&ended, &dropped),
         async || unreachable!("a job that is done needs no explanation"),
     )
@@ -116,7 +123,7 @@ async fn each_job_of_a_recorded_transcript_ends_with_its_own_signal(
     let outcome = job_ended(
         Job::Start,
         &unit_name("wmediumd.service"),
-        &job_path(job),
+        reply(job),
         signals(&recorded(), &Arc::new(AtomicBool::new(false))),
         async || None,
     )
@@ -135,7 +142,7 @@ async fn a_job_whose_signal_is_not_in_a_recorded_transcript_has_no_result() {
     let missing = job_ended(
         Job::Stop,
         &unit_name("wmediumd.service"),
-        &job_path(595),
+        reply(595),
         signals(&recorded(), &Arc::new(AtomicBool::new(false))),
         async || None,
     )
@@ -149,7 +156,7 @@ async fn a_failed_job_is_explained_only_once_its_signals_are_dropped() {
     let outcome = job_ended(
         Job::Stop,
         &unit_name("container@skein-3.service"),
-        &job_path(7),
+        reply(7),
         signals(&[(7, "timeout"), (8, "done")], &dropped),
         async || {
             // While the signals live, zbus could not read this reply (`job_ended`).
@@ -186,7 +193,7 @@ async fn a_job_result_skein_systemd_does_not_know_is_a_failure_that_says_what_sy
     let outcome = job_ended(
         Job::Start,
         &unit_name("wmediumd.service"),
-        &job_path(9),
+        reply(9),
         signals(&[(9, "hibernated")], &Arc::new(AtomicBool::new(false))),
         async || Some("exit-code".to_owned()),
     )
@@ -224,6 +231,24 @@ fn timed_signals(
     })
 }
 
+/// Starts `wmediumd.service` with `call`, whose reply is the job's object, among `signals`, within
+/// `bound`, a failure explained by `explanation` within the command's deadline, as
+/// [`Systemd::start`] does.
+async fn start_with(
+    bound: Bound,
+    call: impl Future<Output = Result<OwnedObjectPath, SystemdError>>,
+    signals: impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>>,
+    explanation: impl Future<Output = Result<String, SystemdError>>,
+) -> Result<(), SystemdError> {
+    let unit = unit_name("wmediumd.service");
+    bounded(bound, Command::Start, &unit, |deadline| {
+        job_ended(Job::Start, &unit, call, signals, async move || {
+            explanation_by(deadline, explanation).await
+        })
+    })
+    .await
+}
+
 /// Starts `wmediumd.service` as job `id` among `signals`, within `bound`, a failure explained by
 /// `explanation` within the command's deadline, as [`Systemd::start`] does.
 async fn start_explained(
@@ -232,14 +257,7 @@ async fn start_explained(
     signals: impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>>,
     explanation: impl Future<Output = Result<String, SystemdError>>,
 ) -> Result<(), SystemdError> {
-    let unit = unit_name("wmediumd.service");
-    let path = job_path(id);
-    bounded(bound, Command::Start, &unit, |deadline| {
-        job_ended(Job::Start, &unit, &path, signals, async move || {
-            explanation_by(deadline, explanation).await
-        })
-    })
-    .await
+    start_with(bound, reply(id), signals, explanation).await
 }
 
 /// Starts `wmediumd.service` as job `id` among `signals`, within `bound`; systemd explains a
@@ -260,6 +278,160 @@ fn ended(outcome: Result<(), SystemdError>) -> Result<Option<JobResult>, &'stati
         Err(SystemdError::Job { result, .. }) => Ok(Some(result)),
         Err(other) => Err(other.kind()),
     }
+}
+
+/// The queue of one match rule's signals on a zbus connection (`DEFAULT_MAX_QUEUED`, zbus 6.11.1
+/// `src/connection/mod.rs`).
+const QUEUE: usize = 64;
+
+/// What a fake bus's reader delivers, in order.
+#[derive(Debug, Clone, Copy)]
+enum Message {
+    /// A `JobRemoved` signal of job `id` with its result, to every stream.
+    Removed(u32, &'static str),
+    /// The reply to command `n`'s call: the object of job `id`.
+    Reply(usize, u32),
+}
+
+/// `count` `JobRemoved` signals of other jobs than the commands', which ended `done`.
+fn burst(count: usize) -> impl Iterator<Item = Message> {
+    (1000..).take(count).map(|id| Message::Removed(id, "done"))
+}
+
+/// One command's end of a fake bus: its call, which waits for its reply, and its stream of
+/// `JobRemoved` signals, a queue of [`QUEUE`].
+struct Subscription {
+    call: oneshot::Receiver<OwnedObjectPath>,
+    signals: mpsc::Receiver<zbus::Result<(OwnedObjectPath, String)>>,
+}
+
+impl Subscription {
+    /// The call's reply, the job's object.
+    async fn reply(
+        call: oneshot::Receiver<OwnedObjectPath>,
+    ) -> Result<OwnedObjectPath, SystemdError> {
+        call.await
+            .map_err(|e| SystemdError::Bus(zbus::Error::Failure(e.to_string())))
+    }
+}
+
+/// A fake bus of `commands` subscriptions, whose reader delivers `messages` in order as zbus's
+/// does: each signal to every stream, waiting for room in its queue before it reads on, so a reply
+/// behind a full queue waits too (zbus 6.11.1, `Connection`).
+fn bus(commands: usize, messages: Vec<Message>) -> (impl Future<Output = ()>, Vec<Subscription>) {
+    let mut streams = Vec::new();
+    let mut replies = Vec::new();
+    let mut subscriptions = Vec::new();
+    for _ in 0..commands {
+        // futures' channel holds its buffer and one message per sender, so `QUEUE` in all.
+        let (stream, signals) = mpsc::channel(QUEUE - 1);
+        let (reply, call) = oneshot::channel();
+        streams.push(stream);
+        replies.push(Some(reply));
+        subscriptions.push(Subscription { call, signals });
+    }
+    let reader = async move {
+        for message in messages {
+            match message {
+                Message::Removed(id, result) => {
+                    for stream in &mut streams {
+                        // A stream dropped since takes no more signals, as zbus's: no error here.
+                        let _closed = stream.send(Ok((job_path(id), result.to_owned()))).await;
+                    }
+                }
+                Message::Reply(n, id) => {
+                    let reply = replies[n].take().expect("one reply per call");
+                    // A call given up takes no reply: no error here.
+                    let _given_up = reply.send(job_path(id));
+                }
+            }
+        }
+    };
+    (reader, subscriptions)
+}
+
+#[rstest]
+#[case::its_signal_after_the_reply(
+    burst(2 * QUEUE).chain([Message::Reply(0, 42), Message::Removed(42, "done")]).collect()
+)]
+#[case::its_signal_in_the_burst_before_the_reply(
+    burst(QUEUE)
+        .chain([Message::Removed(42, "done")])
+        .chain(burst(QUEUE))
+        .chain([Message::Reply(0, 42)])
+        .collect()
+)]
+#[tokio::test(start_paused = true)]
+async fn a_burst_of_signals_beyond_the_queue_during_the_call_lets_its_reply_through(
+    #[case] messages: Vec<Message>,
+) {
+    let start = Instant::now();
+    let (reader, mut subscriptions) = bus(1, messages);
+    let Subscription { call, signals } = subscriptions.remove(0);
+    let ((), outcome) = futures::join!(
+        reader,
+        start_with(
+            within(secs(3.0)),
+            Subscription::reply(call),
+            signals,
+            std::future::ready(Ok("exit-code".to_owned())),
+        )
+    );
+    assert_eq!(ended(outcome), Ok(None));
+    assert_eq!(start.elapsed(), Duration::ZERO, "no wait for the bound");
+}
+
+#[tokio::test(start_paused = true)]
+async fn commands_whose_calls_wait_behind_a_burst_each_end_with_their_own_jobs_result() {
+    let start = Instant::now();
+    let messages = burst(2 * QUEUE)
+        .chain([
+            Message::Reply(0, 42),
+            Message::Reply(1, 43),
+            Message::Removed(43, "failed"),
+            Message::Removed(42, "done"),
+        ])
+        .collect();
+    let (reader, subscriptions) = bus(2, messages);
+    let [first, second]: [Subscription; 2] = subscriptions.try_into().ok().expect("two");
+    let start_one = |Subscription { call, signals }| {
+        start_with(
+            within(secs(3.0)),
+            Subscription::reply(call),
+            signals,
+            std::future::ready(Ok("exit-code".to_owned())),
+        )
+    };
+    let ((), first, second) = futures::join!(reader, start_one(first), start_one(second));
+    assert_eq!(
+        (ended(first), ended(second)),
+        (Ok(None), Ok(Some(JobResult::Failed)))
+    );
+    assert_eq!(start.elapsed(), Duration::ZERO, "no wait for the bound");
+}
+
+#[rstest]
+#[case::its_signal_before_the_end(vec![(41, "failed"), (42, "done")], Ok(None))]
+#[case::without_its_signal(vec![(41, "done")], Err("no-job-result"))]
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_ends_while_the_call_is_pending_leaves_the_call_to_finish(
+    #[case] ended_before: Vec<(u32, &str)>,
+    #[case] expected: Result<Option<JobResult>, &str>,
+) {
+    let start = Instant::now();
+    let late_reply = async {
+        tokio::time::sleep(secs(1.0)).await;
+        Ok(job_path(42))
+    };
+    let outcome = start_with(
+        within(secs(3.0)),
+        late_reply,
+        signals(&ended_before, &Arc::new(AtomicBool::new(false))),
+        std::future::ready(Ok("exit-code".to_owned())),
+    )
+    .await;
+    assert_eq!(ended(outcome), expected);
+    assert_eq!(start.elapsed(), secs(1.0));
 }
 
 #[test]
