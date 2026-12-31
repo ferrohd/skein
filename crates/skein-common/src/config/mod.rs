@@ -10,8 +10,9 @@
 //! [`BandVerdict`] per band, or the error that keeps both bands down. [`preview`] gives the
 //! verdicts a node would get once its passphrase is in place, without one and holding none.
 //!
-//! Runtime checks here: A1, A4, A6, A14, A16 (05 §4). Profile data is not re-checked: Nix checked it at
-//! build time (ADR-076).
+//! The two TOML files are the node settings ([`crate::settings`]); this module adds the profiles and
+//! the passphrase, and the checks. Runtime checks here: A1, A4, A6, A14, A16 (05 §4). Profile data
+//! is not re-checked: Nix checked it at build time (ADR-076).
 
 use std::fmt;
 
@@ -19,18 +20,13 @@ use toml::Table;
 
 mod checks;
 mod error;
-mod files;
 mod mounting;
-mod node_toml;
 mod paths;
-mod table;
 mod verdict;
 
-pub use error::{ConfigError, ConfigErrorKind, RadioKey, Setting};
-pub use files::{Section, merge_tables};
+pub use error::{ConfigError, ConfigErrorKind};
 pub use mounting::Ground;
-pub use node_toml::{NodeToml, NodeTomlError};
-pub use paths::{DEFAULTS_PATH, NODE_PATH, PROFILES_PATH, Paths, load};
+pub use paths::{PROFILES_PATH, Paths, load};
 pub use verdict::{
     BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, DownReasonKind,
     LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, MissingItemKind, Plan,
@@ -38,14 +34,13 @@ pub use verdict::{
 };
 
 use checks::provisioning;
-use files::{DefaultsFile, Merged, MergedBand, NodeFile, ServiceSections};
 use verdict::{Assumed, FromProvisioning};
 
 use crate::identity::{Callsign, MeshId, MeshName, NodeId};
 use crate::passphrase::{Passphrase, PassphraseProblem, Redacted};
 use crate::radio::{Band, Mounting, PerBand, ProfileName};
 use crate::regulatory::{Mesh5Band, Mesh24Band, ShippedProfiles};
-use crate::units::{Db, Dbi, Dbm};
+use crate::settings::{self, NodeSettings, Section};
 
 /// The content of the four inputs. `None` for a file that does not exist. `Debug` redacts the
 /// passphrase.
@@ -112,13 +107,9 @@ pub struct PreviewInputs<'a> {
 #[derive(Debug, Clone)]
 pub struct NodeConfig<M: PlanMesh = MeshCredentials> {
     profile: ProfileName,
-    node_id: Option<NodeId>,
-    callsign: Option<Callsign>,
-    mounting: Option<Mounting>,
-    mesh_name: Option<MeshName>,
+    settings: NodeSettings,
     mesh24: BandVerdict<Mesh24Plan<M>>,
     mesh5: BandVerdict<Mesh5Plan<M>>,
-    sections: ServiceSections,
 }
 
 impl<M: PlanMesh> NodeConfig<M> {
@@ -132,25 +123,25 @@ impl<M: PlanMesh> NodeConfig<M> {
     /// no band runs without one (ADR-079). [`crate::node_id::suggest`] proposes a value.
     #[must_use]
     pub const fn node_id(&self) -> Option<NodeId> {
-        self.node_id
+        self.settings.node_id()
     }
 
     /// Configured callsign; `None`: CoT uses `skein-N` (B5).
     #[must_use]
     pub const fn callsign(&self) -> Option<&Callsign> {
-        self.callsign.as_ref()
+        self.settings.callsign()
     }
 
     /// Configured mounting; `None` until the operator sets it.
     #[must_use]
     pub const fn mounting(&self) -> Option<Mounting> {
-        self.mounting
+        self.settings.mounting()
     }
 
     /// Configured mesh name; `None` until the node is provisioned.
     #[must_use]
     pub const fn mesh_name(&self) -> Option<&MeshName> {
-        self.mesh_name.as_ref()
+        self.settings.mesh_name()
     }
 
     /// What `mesh24` may do.
@@ -176,7 +167,7 @@ impl<M: PlanMesh> NodeConfig<M> {
     /// A service section, defaults and overrides merged; typed by the service that owns it.
     #[must_use]
     pub const fn section(&self, section: Section) -> Option<&Table> {
-        self.sections.get(section)
+        self.settings.section(section)
     }
 }
 
@@ -273,28 +264,6 @@ pub fn preview(inputs: &PreviewInputs<'_>) -> Assessment<MeshId> {
     Assessment(read(inputs, Ok(Assumed)))
 }
 
-/// The settings of one band, required after the merge; the antenna data has not passed A6 yet.
-struct BandInput {
-    enabled: bool,
-    antenna_gain: Dbi,
-    feed_loss: Db,
-    tx_request: Option<Dbm>,
-}
-
-fn band_input(band: Band, merged: &MergedBand) -> Result<BandInput, ConfigError> {
-    let missing = |key| ConfigError::Missing(Setting::Radio(band, key));
-    Ok(BandInput {
-        enabled: merged.enabled.ok_or_else(|| missing(RadioKey::Enabled))?,
-        antenna_gain: merged
-            .antenna_gain_dbi
-            .ok_or_else(|| missing(RadioKey::AntennaGainDbi))?,
-        feed_loss: merged
-            .feed_loss_db
-            .ok_or_else(|| missing(RadioKey::FeedLossDb))?,
-        tx_request: merged.tx_power_dbm,
-    })
-}
-
 /// The configuration from the files' content and what the evaluation has of the passphrase: the
 /// file's, or [`Assumed`].
 fn read<M: FromProvisioning>(
@@ -303,42 +272,28 @@ fn read<M: FromProvisioning>(
 ) -> Result<NodeConfig<M>, ConfigError> {
     let profiles =
         ShippedProfiles::from_json(inputs.profiles_json).map_err(ConfigError::Profiles)?;
-    let defaults = DefaultsFile::parse(inputs.defaults_toml).map_err(ConfigError::Defaults)?;
-    let overrides = match inputs.node_toml {
-        Some(text) => NodeFile::parse(text).map_err(NodeTomlError)?,
-        None => NodeFile::default(),
-    };
-    let merged = Merged::new(defaults, overrides);
-    let name = merged
-        .node
-        .profile
-        .ok_or(ConfigError::Missing(Setting::Profile))?;
+    let settings = settings::parse(inputs.defaults_toml, inputs.node_toml)?;
+    let name = settings.profile()?;
     let profile = profiles
         .get(name)
         .ok_or(ConfigError::ProfileNotShipped(name))?;
-    let input = |band| band_input(band, &merged.radio[band]);
-    let bands = PerBand::new(input(Band::Mesh24)?, input(Band::Mesh5)?);
+    let bands = PerBand::new(settings.radio(Band::Mesh24)?, settings.radio(Band::Mesh5)?);
 
-    let node = &merged.node;
-    let provisioning = provisioning(node.id, merged.mesh.name.as_ref(), passphrase);
+    let provisioning = provisioning(settings.node_id(), settings.mesh_name(), passphrase);
     let link = LinkProfile {
         regdomain: profile.regdomain(),
         security: profile.security(),
         settings: profile.link().clone(),
     };
 
-    let mesh24 = checks::plan::<Mesh24Band, M>(&bands, &provisioning, node, profile, &link);
-    let mesh5 = checks::plan::<Mesh5Band, M>(&bands, &provisioning, node, profile, &link);
+    let mesh24 = checks::plan::<Mesh24Band, M>(&bands, &provisioning, &settings, profile, &link);
+    let mesh5 = checks::plan::<Mesh5Band, M>(&bands, &provisioning, &settings, profile, &link);
 
     Ok(NodeConfig {
         profile: name,
-        node_id: node.id,
-        callsign: node.callsign.clone(),
-        mounting: node.mounting,
-        mesh_name: merged.mesh.name.clone(),
+        settings,
         mesh24: into_verdict(mesh24),
         mesh5: into_verdict(mesh5),
-        sections: merged.sections,
     })
 }
 

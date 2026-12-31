@@ -11,10 +11,10 @@ use std::fmt;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
-use skein_common::config::NodeToml;
 use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole, NodeId};
 use skein_common::passphrase::Passphrase;
 use skein_common::radio::Band;
+use skein_common::settings::NodeToml;
 use skein_sim_model::ids::{FlowIndex, Seed};
 use skein_sim_model::link::LinkPlan;
 use skein_sim_model::scenario::{Eud, EudLink, Flow, ImageConfig, Run, Timeline};

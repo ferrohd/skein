@@ -19,6 +19,9 @@ use crate::non_empty::NonEmpty;
 use crate::passphrase::{PassphraseError, PassphraseProblem};
 use crate::radio::{Khz, Mounting, Regdomain, TxLevel};
 use crate::regulatory::{LinkSecurity, LinkSettings, MaxEirp, Mesh5Band, Mesh24Band, PowerLimits};
+use crate::settings::{
+    NodeToml, RadioKey, Section, Setting, SettingsError, SettingsErrorKind, merge_tables,
+};
 use crate::tx_power::{self, Antenna, AntennaFault, Limit, TxCeiling};
 use crate::units::{Db, Dbi, Dbm};
 
@@ -643,7 +646,10 @@ fn node_toml_accepts_what_the_node_can_read_and_nothing_else(
     #[case] readable: bool,
 ) {
     let assessed = assess_node(Some(&text), Some(PASSPHRASE));
-    let node_unreadable = matches!(assessed.config(), Err(ConfigError::Node(_)));
+    let node_unreadable = matches!(
+        assessed.config(),
+        Err(ConfigError::Settings(SettingsError::Node(_)))
+    );
     assert_eq!(!node_unreadable, readable, "assess");
     match NodeToml::parse(text.clone()) {
         Ok(node_toml) => {
@@ -739,7 +745,7 @@ fn a_section_written_as_an_array_in_node_toml_is_refused_at_the_array(
 ) {
     let parsed = NodeToml::parse(text.to_owned()).expect_err("an array");
     let assessed = assess_node(Some(text), Some(PASSPHRASE));
-    let Err(ConfigError::Node(read)) = assessed.config() else {
+    let Err(ConfigError::Settings(SettingsError::Node(read))) = assessed.config() else {
         panic!("{:?}", assessed.config().err());
     };
     for error in [&parsed, read] {
@@ -781,7 +787,8 @@ fn a_section_written_as_an_array_in_defaults_toml_is_refused_at_the_array(
     #[case] message: &str,
 ) {
     let assessed = assess_all(text, None, None, PROFILES_JSON);
-    let Err(error @ ConfigError::Defaults(cause)) = assessed.config() else {
+    let Err(error @ ConfigError::Settings(SettingsError::Defaults(cause))) = assessed.config()
+    else {
         panic!("{:?}", assessed.config().err());
     };
     assert_eq!(error.kind(), "defaults-toml-invalid");
@@ -812,7 +819,7 @@ fn a_section_written_as_a_datetime_in_node_toml_is_refused_at_the_datetime(#[cas
         let text = format!("{key} = {datetime}\n");
         let parsed = NodeToml::parse(text.clone()).expect_err("a datetime");
         let assessed = assess_node(Some(&text), Some(PASSPHRASE));
-        let Err(ConfigError::Node(read)) = assessed.config() else {
+        let Err(ConfigError::Settings(SettingsError::Node(read))) = assessed.config() else {
             panic!("{key}: {:?}", assessed.config().err());
         };
         for error in [&parsed, read] {
@@ -842,7 +849,8 @@ fn a_section_written_as_a_datetime_in_defaults_toml_is_refused_at_the_datetime(
     for key in section_keys(structs) {
         let text = format!("{key} = {datetime}\n");
         let assessed = assess_all(&text, None, None, PROFILES_JSON);
-        let Err(error @ ConfigError::Defaults(cause)) = assessed.config() else {
+        let Err(error @ ConfigError::Settings(SettingsError::Defaults(cause))) = assessed.config()
+        else {
             panic!("{key}: {:?}", assessed.config().err());
         };
         assert_eq!(error.kind(), "defaults-toml-invalid", "{key}");
@@ -893,23 +901,10 @@ fn a_section_of_any_other_form_keeps_serdes_error(
 }
 
 #[test]
-fn a_section_that_is_not_a_struct_reads_as_toml_reads_it() {
-    // No section is an `Option`; one read through `table` would still read as toml reads it.
-    #[derive(Debug, PartialEq, serde::Deserialize)]
-    struct File {
-        #[serde(default, deserialize_with = "table::node")]
-        node: Option<Table>,
-    }
-    let file: File = toml::from_str("[node]\nid = 7\n").expect("an optional table");
-    let node: Table = "id = 7\n".parse().expect("TOML");
-    assert_eq!(file, File { node: Some(node) });
-}
-
-#[test]
 fn the_nodes_own_reading_of_node_toml_fails_with_the_same_error() {
     let text = "[node]\nid = 7\nmountng = \"ground\"\n";
     let assessed = assess_node(Some(text), Some(PASSPHRASE));
-    let Err(ConfigError::Node(error)) = assessed.config() else {
+    let Err(ConfigError::Settings(SettingsError::Node(error))) = assessed.config() else {
         panic!("node.toml is unreadable: {:?}", assessed.config().err());
     };
     let span = error.span().expect("the parser knows where");
@@ -1326,6 +1321,39 @@ fn load_treats_missing_operator_files_as_a_fresh_node() {
     );
 }
 
+/// The settings never read the passphrase (ADR-076 item 3, ADR-190): a passphrase file that
+/// cannot be read stops the configuration, as any unreadable file does, and leaves the settings
+/// readable.
+#[test]
+fn a_passphrase_file_that_cannot_be_read_stops_the_configuration_and_not_the_settings() {
+    let tmp = tempfile::tempdir().expect("a directory");
+    let dir = tmp.path();
+    std::fs::write(dir.join("defaults.toml"), DEFAULTS_TOML).expect("write");
+    std::fs::write(dir.join("profiles.json"), PROFILES_JSON).expect("write");
+    std::fs::write(dir.join("node.toml"), format!("{GROUND}{MESH}")).expect("write");
+    // A directory where the passphrase file belongs: it exists, and does not read as a file.
+    let paths = Paths {
+        defaults: dir.join("defaults.toml"),
+        node: dir.join("node.toml"),
+        passphrase: dir.to_owned(),
+        profiles: dir.join("profiles.json"),
+    };
+    let node = settings::load(&settings::Paths {
+        defaults: paths.defaults.clone(),
+        node: paths.node.clone(),
+    })
+    .expect("the settings read without the passphrase");
+    assert_eq!(node.node_id().map(NodeId::get), Some(ID));
+    let error = load(&paths)
+        .into_config()
+        .map(|_| ())
+        .expect_err("the passphrase cannot be read");
+    assert_eq!(
+        (error.kind(), error.to_string()),
+        ("config-io", format!("cannot read {}", dir.display()))
+    );
+}
+
 /// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.
 fn mounting_index(m: Mounting) -> usize {
     match m {
@@ -1438,6 +1466,55 @@ fn config_error_kinds_print_as_their_labels_and_parse_back() {
     ]);
 }
 
+/// Position of each kind in `VARIANTS`; the exhaustive match stops compiling when a kind of either
+/// enum is added.
+fn config_error_kind_index(kind: ConfigErrorKind) -> usize {
+    match kind {
+        ConfigErrorKind::Settings(SettingsErrorKind::Defaults) => 0,
+        ConfigErrorKind::Settings(SettingsErrorKind::Node) => 1,
+        ConfigErrorKind::Profiles => 2,
+        ConfigErrorKind::Settings(SettingsErrorKind::Missing) => 3,
+        ConfigErrorKind::ProfileNotShipped => 4,
+        ConfigErrorKind::Settings(SettingsErrorKind::Io) => 5,
+    }
+}
+
+/// The hand-written list holds every kind once, the settings' nested ones included (owner decision
+/// of 2026-12-31 on #779).
+#[test]
+fn every_configuration_kind_is_listed_once_in_variants_order() {
+    for (i, &kind) in ConfigErrorKind::VARIANTS.iter().enumerate() {
+        assert_eq!(config_error_kind_index(kind), i, "{kind:?}");
+    }
+    assert_eq!(ConfigErrorKind::VARIANTS.len(), 6);
+}
+
+/// A configuration file that cannot be read is the settings' `config-io`, whichever file it is.
+#[test]
+fn an_unreadable_file_of_any_kind_is_the_settings_io_kind() {
+    let io = |path: &str| ConfigError::Io {
+        path: path.into(),
+        source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+    };
+    for error in [
+        io("profiles.json"),
+        io("mesh-passphrase"),
+        ConfigError::Settings(SettingsError::Io {
+            path: "node.toml".into(),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        }),
+    ] {
+        assert_eq!(
+            (error.error_kind(), error.kind()),
+            (
+                ConfigErrorKind::Settings(SettingsErrorKind::Io),
+                "config-io"
+            ),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn a_missing_value_is_named_by_its_key() {
     assert_eq!(Setting::Profile.to_string(), "node.profile");
@@ -1457,7 +1534,7 @@ fn a_missing_value_is_named_by_its_key() {
                 .into_config()
                 .expect_err("missing");
             assert!(
-                matches!(error, ConfigError::Missing(Setting::Radio(b, k)) if b == band && k == key),
+                matches!(error, ConfigError::Settings(SettingsError::Missing(Setting::Radio(b, k))) if b == band && k == key),
                 "{band} {key}: {error:?}"
             );
         }
@@ -1477,11 +1554,6 @@ fn the_error_of_a_missing_value_names_its_key(#[case] defaults: String, #[case] 
         error.to_string(),
         format!("{key} is missing from both defaults.toml and node.toml")
     );
-}
-
-/// TOML for an optional value: the key line or nothing.
-fn line(key: &str, value: Option<String>) -> String {
-    value.map_or_default(|v| format!("{key} = {v}\n"))
 }
 
 /// Lines a `node.toml` of the property tests is made of: valid, invalid and unreadable ones.
@@ -1511,43 +1583,6 @@ const NODE_TOML_LINES: &[&str] = &[
 ];
 
 proptest! {
-    /// A value in node.toml wins over the default; a missing one keeps the default.
-    #[test]
-    fn merge_takes_the_override_else_the_default(
-        d_id in proptest::option::of(1u8..=254), o_id in proptest::option::of(1u8..=254),
-        d_mount in proptest::option::of(prop::sample::select(Mounting::VARIANTS)),
-        o_mount in proptest::option::of(prop::sample::select(Mounting::VARIANTS)),
-        o_gain in proptest::option::of(-5.0f64..20.0), o_loss in proptest::option::of(-1.0f64..6.0),
-        d_tx in proptest::option::of(0.0f64..30.0), o_tx in proptest::option::of(0.0f64..30.0),
-    ) {
-        let defaults = format!(
-            "[node]\nprofile = \"etsi\"\n{}{}[radio.mesh24]\nenabled = true\nantenna_gain_dbi = 5.0\nfeed_loss_db = 0.0\n{}[radio.mesh5]\nenabled = true\nantenna_gain_dbi = 5.0\nfeed_loss_db = 0.0\n",
-            line("id", d_id.map(|v| v.to_string())),
-            line("mounting", d_mount.map(|m| format!("\"{m}\""))),
-            line("tx_power_dbm", d_tx.map(|v| format!("{v:?}"))),
-        );
-        let node = format!(
-            "[node]\n{}{}[radio.mesh24]\n{}{}{}",
-            line("id", o_id.map(|v| v.to_string())),
-            line("mounting", o_mount.map(|m| format!("\"{m}\""))),
-            line("antenna_gain_dbi", o_gain.map(|v| format!("{v:?}"))),
-            line("feed_loss_db", o_loss.map(|v| format!("{v:?}"))),
-            line("tx_power_dbm", o_tx.map(|v| format!("{v:?}"))),
-        );
-        let merged = Merged::new(
-            DefaultsFile::parse(&defaults).expect("defaults parse"),
-            NodeFile::parse(&node).expect("node parses"),
-        );
-        prop_assert_eq!(merged.node.id.map(NodeId::get), o_id.or(d_id));
-        prop_assert_eq!(merged.node.mounting, o_mount.or(d_mount));
-        let band = merged.radio.get(Band::Mesh24);
-        let finite = |v: f64| Dbm::try_from(v).expect("finite");
-        prop_assert_eq!(band.antenna_gain_dbi, Some(o_gain.map_or(Dbi::from_whole(5), |v| Dbi::try_from(v).expect("finite"))));
-        prop_assert_eq!(band.feed_loss_db, Some(o_loss.map_or(Db::ZERO, |v| Db::try_from(v).expect("finite"))));
-        prop_assert_eq!(band.tx_power_dbm, o_tx.or(d_tx).map(finite));
-        prop_assert_eq!(merged.radio.get(Band::Mesh5).antenna_gain_dbi, Some(Dbi::from_whole(5)));
-    }
-
     /// Whatever node.toml and the passphrase file contain, a running band never breaks the
     /// provisioning rule, the mounting rules (A1, A4) or A6, and an unreadable node.toml runs nothing.
     #[test]
@@ -1560,7 +1595,7 @@ proptest! {
     ) {
         let node = lines.concat();
         let a = assess_node(Some(&node), passphrase.as_deref());
-        if NodeFile::parse(&node).is_err() {
+        if NodeToml::parse(node.clone()).is_err() {
             prop_assert!(matches!(outcomes(&a), (Err(DownReason::Unreadable), Err(DownReason::Unreadable))));
         }
         let config = a.config().ok();

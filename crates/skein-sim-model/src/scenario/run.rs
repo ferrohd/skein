@@ -13,9 +13,10 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use skein_common::config::{self, Assessment, NodeToml, PreviewInputs};
+use skein_common::config::{self, Assessment, PreviewInputs};
 use skein_common::identity::{MeshId, NodeId};
 use skein_common::non_empty::NonEmpty;
+use skein_common::settings::NodeToml;
 use thiserror::Error;
 
 use super::asserts::Assert;
