@@ -8,6 +8,7 @@ use rstest::rstest;
 use serde::Deserialize;
 
 use super::*;
+use crate::testbed::airtime::units::Octets;
 
 /// `tools/wifi-rates-reference --txtime` (nix/fixtures.nix keeps it equal).
 const VECTORS: &str = include_str!("../../../../tests/fixtures/wifi-txtime-v1.json");
@@ -38,7 +39,7 @@ fn every_rate_of_the_reference_decodes_and_takes_its_txtime_and_none_other_does(
         let spectrum = spectrum(case.freq);
         let got = Rate::decode(case.idx, case.flags, spectrum)
             .ok()
-            .map(|rate| rate.txtime(case.len, spectrum).as_micros());
+            .map(|rate| rate.txtime(Octets::new(case.len)).as_micros());
         assert_eq!(
             got,
             case.duration.map(u128::from),
@@ -83,23 +84,26 @@ fn txtime_matches_the_durations_worked_out_by_hand(
     #[case] micros: u64,
 ) {
     let rate = Rate::decode(index, flags, spectrum).expect("a rate");
-    assert_eq!(rate.txtime(length, spectrum), Duration::from_micros(micros));
+    assert_eq!(
+        rate.txtime(Octets::new(length)),
+        Duration::from_micros(micros)
+    );
 }
 
-fn dsss_at(rate: Dsss, preamble: Preamble) -> Rate {
-    Rate::Dsss(DsssRate { rate, preamble })
+fn dsss_at(rate: Dsss, preamble: Preamble) -> Phy {
+    Phy::Dsss(DsssRate { rate, preamble })
 }
 
-fn ht(mcs: u8, streams: u8, width: HtWidth, guard: GuardInterval) -> Rate {
+fn ht(mcs: u8, streams: u8, width: HtWidth, guard: GuardInterval) -> Phy {
     let mcs = Mcs::new(mcs).expect("an HT MCS");
     let streams = Streams::new(streams).expect("HT streams");
-    Rate::Ht(HtRate::new(mcs, streams, width, guard).expect("an HT rate"))
+    Phy::Ht(HtRate::new(mcs, streams, width, guard).expect("an HT rate"))
 }
 
-fn vht(mcs: u8, streams: u8, width: Width, guard: GuardInterval) -> Rate {
+fn vht(mcs: u8, streams: u8, width: Width, guard: GuardInterval) -> Phy {
     let mcs = Mcs::new(mcs).expect("a VHT MCS");
     let streams = Streams::new(streams).expect("VHT streams");
-    Rate::Vht(VhtRate::new(mcs, streams, width, guard).expect("a VHT rate"))
+    Phy::Vht(VhtRate::new(mcs, streams, width, guard).expect("a VHT rate"))
 }
 
 #[rstest]
@@ -115,9 +119,9 @@ fn vht(mcs: u8, streams: u8, width: Width, guard: GuardInterval) -> Rate {
     Spectrum::Ghz2_4,
     dsss_at(Dsss::Mbps5_5, Preamble::Short)
 )]
-#[case::then_ofdm(4, 0, Spectrum::Ghz2_4, Rate::Ofdm(Ofdm::Mbps6))]
-#[case::on_5_ghz_the_first_is_ofdm(4, 0, Spectrum::Ghz5, Rate::Ofdm(Ofdm::Mbps24))]
-#[case::ofdm_on_6_ghz(0, 0, Spectrum::Ghz6, Rate::Ofdm(Ofdm::Mbps6))]
+#[case::then_ofdm(4, 0, Spectrum::Ghz2_4, Phy::Ofdm(Ofdm::Mbps6))]
+#[case::on_5_ghz_the_first_is_ofdm(4, 0, Spectrum::Ghz5, Phy::Ofdm(Ofdm::Mbps24))]
+#[case::ofdm_on_6_ghz(0, 0, Spectrum::Ghz6, Phy::Ofdm(Ofdm::Mbps6))]
 #[case::ht_mcs_13_is_two_streams_of_mcs_5(
     13,
     HT_MCS | WIDTH_40,
@@ -136,13 +140,16 @@ fn vht(mcs: u8, streams: u8, width: Width, guard: GuardInterval) -> Rate {
     Spectrum::Ghz5,
     vht(0, 8, Width::Mhz160, GuardInterval::Long)
 )]
-fn a_rate_is_decoded_into_its_phy_streams_width_and_guard(
+fn a_rate_is_decoded_into_its_phy_streams_width_and_guard_on_its_band(
     #[case] index: i8,
     #[case] flags: u16,
     #[case] spectrum: Spectrum,
-    #[case] expected: Rate,
+    #[case] phy: Phy,
 ) {
-    assert_eq!(Rate::decode(index, flags, spectrum), Ok(expected));
+    assert_eq!(
+        Rate::decode(index, flags, spectrum),
+        Ok(Rate { phy, spectrum })
+    );
 }
 
 #[rstest]
@@ -202,18 +209,18 @@ fn dsss(index: i8) -> Rate {
 }
 
 #[rstest]
-#[case::at_6_mbps(ofdm(0), skein(), Rate::Ofdm(Ofdm::Mbps6))]
-#[case::at_9_mbps_6(ofdm(1), skein(), Rate::Ofdm(Ofdm::Mbps6))]
-#[case::at_18_mbps_12(ofdm(3), skein(), Rate::Ofdm(Ofdm::Mbps12))]
-#[case::at_54_mbps_24(ofdm(7), skein(), Rate::Ofdm(Ofdm::Mbps24))]
-#[case::ht_mcs_0_reference_6(ht40(0), skein(), Rate::Ofdm(Ofdm::Mbps6))]
-#[case::ht_mcs_2_reference_18(ht40(2), skein(), Rate::Ofdm(Ofdm::Mbps12))]
-#[case::ht_mcs_15_reference_54(ht40(15), skein(), Rate::Ofdm(Ofdm::Mbps24))]
-#[case::vht_mcs_9_reference_54(vht40(0x19), skein(), Rate::Ofdm(Ofdm::Mbps24))]
+#[case::at_6_mbps(ofdm(0), skein(), Phy::Ofdm(Ofdm::Mbps6))]
+#[case::at_9_mbps_6(ofdm(1), skein(), Phy::Ofdm(Ofdm::Mbps6))]
+#[case::at_18_mbps_12(ofdm(3), skein(), Phy::Ofdm(Ofdm::Mbps12))]
+#[case::at_54_mbps_24(ofdm(7), skein(), Phy::Ofdm(Ofdm::Mbps24))]
+#[case::ht_mcs_0_reference_6(ht40(0), skein(), Phy::Ofdm(Ofdm::Mbps6))]
+#[case::ht_mcs_2_reference_18(ht40(2), skein(), Phy::Ofdm(Ofdm::Mbps12))]
+#[case::ht_mcs_15_reference_54(ht40(15), skein(), Phy::Ofdm(Ofdm::Mbps24))]
+#[case::vht_mcs_9_reference_54(vht40(0x19), skein(), Phy::Ofdm(Ofdm::Mbps24))]
 #[case::no_basic_rate_at_or_below_the_mandatory_12(
     ofdm(3),
     basic(&[24, 36]),
-    Rate::Ofdm(Ofdm::Mbps12)
+    Phy::Ofdm(Ofdm::Mbps12)
 )]
 #[case::every_dsss_rate_is_mandatory_the_frames_own_with_its_preamble(
     dsss(3),
@@ -230,12 +237,18 @@ fn dsss(index: i8) -> Rate {
     basic(&[1, 6]),
     dsss_at(Dsss::Mbps1, Preamble::Long)
 )]
-fn the_ack_goes_at_the_highest_basic_rate_at_or_below_the_frames_in_its_class(
+fn the_ack_goes_at_the_highest_basic_rate_at_or_below_the_frames_in_its_class_on_its_band(
     #[case] frame: Rate,
     #[case] basic: BasicRates,
-    #[case] ack: Rate,
+    #[case] ack: Phy,
 ) {
-    assert_eq!(frame.response(&basic), ack);
+    assert_eq!(
+        frame.response(&basic),
+        Rate {
+            phy: ack,
+            spectrum: frame.spectrum
+        }
+    );
 }
 
 #[rstest]
@@ -339,6 +352,44 @@ fn a_basic_rate_must_be_a_legacy_rate() {
     );
 }
 
+// 19.5's per-stream table and 21.5's: N_BPSCS and R; Table 10-10: the non-HT reference rate.
+#[rstest]
+#[case::bpsk_1_2(0, 1, (1, 2), Ofdm::Mbps6)]
+#[case::qpsk_1_2(1, 2, (1, 2), Ofdm::Mbps12)]
+#[case::qpsk_3_4(2, 2, (3, 4), Ofdm::Mbps18)]
+#[case::qam16_1_2(3, 4, (1, 2), Ofdm::Mbps24)]
+#[case::qam16_3_4(4, 4, (3, 4), Ofdm::Mbps36)]
+#[case::qam64_2_3(5, 6, (2, 3), Ofdm::Mbps48)]
+#[case::qam64_3_4(6, 6, (3, 4), Ofdm::Mbps54)]
+#[case::qam64_5_6_has_no_reference_of_its_own(7, 6, (5, 6), Ofdm::Mbps54)]
+#[case::qam256_3_4_vhts_alone(8, 8, (3, 4), Ofdm::Mbps54)]
+#[case::qam256_5_6_vhts_alone(9, 8, (5, 6), Ofdm::Mbps54)]
+fn each_vht_mcs_index_is_its_row_of_802_11s_tables_and_an_ht_one_up_to_7(
+    #[case] index: u8,
+    #[case] bits: u64,
+    #[case] rate: (u64, u64),
+    #[case] reference: Ofdm,
+) {
+    let row = McsRow {
+        index,
+        bits,
+        rate,
+        reference,
+    };
+    assert_eq!(VhtMcs::new(index).map(Mcs::row), Some(row));
+    let ht = HtMcs::new(index).map(Mcs::row);
+    assert_eq!(ht, (index <= HT_HIGHEST_MCS).then_some(row));
+}
+
+#[test]
+fn each_mcs_index_is_one_schemes_declared_in_the_order_of_the_index() {
+    let indexes: Vec<u8> = Scheme::VARIANTS
+        .iter()
+        .map(|scheme| scheme.row().index)
+        .collect();
+    assert_eq!(indexes, (0..=VHT_HIGHEST_MCS).collect::<Vec<_>>());
+}
+
 #[test]
 fn streams_and_mcss_end_where_802_11_ends_them_and_the_ltfs_are_its_tables() {
     assert_eq!(Streams::<HT_STREAMS>::new(0), None, "no stream");
@@ -413,17 +464,19 @@ proptest! {
         let Ok(rate) = Rate::decode(index, flags, spectrum) else {
             return Ok(());
         };
-        match rate {
-            Rate::Dsss(_) => prop_assert_eq!(spectrum, Spectrum::Ghz2_4),
-            Rate::Ht(_) => prop_assert_ne!(spectrum, Spectrum::Ghz6),
-            Rate::Vht(_) => prop_assert_eq!(spectrum, Spectrum::Ghz5),
-            Rate::Ofdm(_) => {}
+        prop_assert_eq!(rate.spectrum(), spectrum);
+        match rate.phy {
+            Phy::Dsss(_) => prop_assert_eq!(spectrum, Spectrum::Ghz2_4),
+            Phy::Ht(_) => prop_assert_ne!(spectrum, Spectrum::Ghz6),
+            Phy::Vht(_) => prop_assert_eq!(spectrum, Spectrum::Ghz5),
+            Phy::Ofdm(_) => {}
         }
-        let txtime = rate.txtime(length, spectrum);
-        prop_assert!(txtime >= rate.txtime(length.saturating_sub(1), spectrum));
+        let txtime = rate.txtime(Octets::new(length));
+        prop_assert!(txtime >= rate.txtime(Octets::new(length.saturating_sub(1))));
         prop_assert!(txtime >= Duration::from_micros(LEGACY_PREAMBLE_US));
         let ack = rate.response(&basic);
-        prop_assert!(matches!(ack, Rate::Dsss(_) | Rate::Ofdm(_)), "{ack:?}");
-        prop_assert!(ack.txtime(ACK_LENGTH, spectrum) > Duration::ZERO);
+        prop_assert_eq!(ack.spectrum(), spectrum);
+        prop_assert!(matches!(ack.phy, Phy::Dsss(_) | Phy::Ofdm(_)), "{ack:?}");
+        prop_assert!(ack.txtime(ACK_LENGTH) > Duration::ZERO);
     }
 }

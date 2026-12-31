@@ -16,6 +16,7 @@ use skein_common::identity::{MacAddress, MacRole};
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 
+use super::account::Second;
 use super::ccmp::{KeyId, TemporalKey};
 use super::counter::{AirtimeCore, BasicRatesOf, Recorded, Undecrypted};
 use super::debugfs::{InstalledKeys, KeysError};
@@ -24,6 +25,7 @@ use super::keys::{Decided, Holder, InstalledKey, KeyRing, Opening};
 use super::payload::Payload;
 use super::record::Sender;
 use super::recorded;
+use super::units::RunSecond;
 use crate::testbed::lock;
 use crate::testbed::plan::Radio;
 
@@ -240,6 +242,14 @@ pub(super) fn recorded_frames() -> Vec<Vec<u8>> {
     recorded::FRAMES
         .iter()
         .map(|(_, _, frame)| hex::decode(frame).expect("hex"))
+        .collect()
+}
+
+/// `seconds` by their number, n for the second from t = n s.
+pub(super) fn numbered(seconds: Vec<(RunSecond, Second)>) -> Vec<(u64, Second)> {
+    seconds
+        .into_iter()
+        .map(|(at, second)| (at.start().as_secs(), second))
         .collect()
 }
 

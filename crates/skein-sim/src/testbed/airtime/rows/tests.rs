@@ -11,6 +11,7 @@ use skein_common::testing::node_id;
 
 use super::*;
 use crate::output::columns::header;
+use crate::testbed::airtime::units::Octets;
 
 #[tokio::test]
 async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
@@ -23,7 +24,7 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
                 Totals {
                     frames: 5,
                     tries: 5,
-                    bytes: 1000,
+                    bytes: Octets::new(1000),
                     time: Duration::from_micros(1480),
                 },
             ),
@@ -32,7 +33,7 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
                 Totals {
                     frames: 2,
                     tries: 3,
-                    bytes: 3000,
+                    bytes: Octets::new(3000),
                     time: Duration::from_micros(696),
                 },
             ),
@@ -51,7 +52,7 @@ async fn each_second_is_its_airtime_rows_and_a_row_per_band_with_its_shares() {
             ),
         ]),
     };
-    write_seconds(&rows, &[(12, second)])
+    write_seconds(&rows, &[(RunSecond::of(Duration::from_secs(12)), second)])
         .await
         .expect("written");
     write_seconds(&rows, &[]).await.expect("nothing to write");

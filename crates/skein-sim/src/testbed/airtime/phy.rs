@@ -13,8 +13,9 @@
 //! of its non-HT reference rate for an HT or VHT frame, in the frame's modulation class; else the
 //! highest mandatory rate of the class that is.
 //!
-//! A [`Rate`] is one 802.11 has, on the band it was decoded for: only [`Rate::decode`] makes an HT
-//! or VHT one, and each holds its `N_DBPS`, whole and above 0, so its TXTIME is always defined.
+//! A [`Rate`] is one 802.11 has, on the band it was decoded for, which it carries: only
+//! [`Rate::decode`] makes one, so its TXTIME follows its own band's rules, and an HT or VHT one
+//! holds its `N_DBPS`, whole and above 0, so its TXTIME is always defined.
 
 use std::fmt;
 use std::num::{NonZeroU8, NonZeroU64};
@@ -22,6 +23,8 @@ use std::time::Duration;
 
 use strum::VariantArray;
 use thiserror::Error;
+
+use super::units::Octets;
 
 /// `MAC80211_HWSIM_TX_RC_USE_SHORT_PREAMBLE` (`mac80211_hwsim.h`).
 const SHORT_PREAMBLE: u16 = 1 << 2;
@@ -63,12 +66,13 @@ const SYMBOL_US: u64 = 4;
 /// The signal extension of an ERP-OFDM or HT PPDU on 2.4 GHz (µs) (18.3.2.4, 19.4.3).
 const SIGNAL_EXTENSION_US: u64 = 6;
 /// A VHT PSDU is an A-MPDU: the MPDU's delimiter, then padding to 4 octets (21.4.3).
-const MPDU_DELIMITER: u64 = 4;
+const MPDU_DELIMITER: Octets = Octets::new(4);
+const A_MPDU_WORD: NonZeroU64 = nonzero(4);
 /// A DSSS PPDU's long and short preamble and header (µs) (15.3.6, 16.2.4).
 const DSSS_LONG_PREAMBLE_US: u64 = 192;
 const DSSS_SHORT_PREAMBLE_US: u64 = 96;
-/// An ACK frame (bytes) (9.3.1.4).
-pub(super) const ACK_LENGTH: u64 = 14;
+/// An ACK frame (9.3.1.4).
+pub(super) const ACK_LENGTH: Octets = Octets::new(14);
 /// SIFS on 2.4 GHz (ERP, Table 18-5) and on 5 and 6 GHz (OFDM, Table 17-21) (µs).
 const SIFS_2_4_US: u64 = 10;
 const SIFS_OFDM_US: u64 = 16;
@@ -258,11 +262,11 @@ impl fmt::Display for Ofdm {
     }
 }
 
-/// `n`, which is not 0: for the constants of a table, checked as they are compiled.
+/// `n`, which is not 0: for constants, checked as they are compiled.
 const fn nonzero(n: u64) -> NonZeroU64 {
     match NonZeroU64::new(n) {
         Some(n) => n,
-        None => panic!("a rate carries data"),
+        None => panic!("a constant that is 0"),
     }
 }
 
@@ -293,15 +297,15 @@ impl DsssRate {
         Self { rate, preamble }
     }
 
-    /// TXTIME of a PPDU carrying `length` bytes (15.3.6, 16.2.4).
-    const fn txtime(self, length: u64) -> Duration {
+    /// TXTIME of a PPDU carrying `length` (15.3.6, 16.2.4).
+    const fn txtime(self, length: Octets) -> Duration {
         let preamble = match self.preamble {
             Preamble::Long => DSSS_LONG_PREAMBLE_US,
             Preamble::Short => DSSS_SHORT_PREAMBLE_US,
         };
-        // 8 bits per byte at 100 kb/s units: 80 per byte, in µs.
+        // Bits at 100 kb/s units: 10 per bit, in µs.
         let data = length
-            .saturating_mul(8)
+            .bits()
             .saturating_mul(10)
             .div_ceil(self.rate.hundreds_of_kbps());
         Duration::from_micros(preamble.saturating_add(data))
@@ -405,10 +409,10 @@ impl From<HtWidth> for Width {
     }
 }
 
-/// An HT or VHT MCS's modulation and coding (19.5, 21.5), 0 to `MAX`: an HT stream's MCS is 0 to
-/// 7 ([`HtMcs`]), a VHT rate's 0 to 9 ([`VhtMcs`]).
+/// An HT or VHT MCS's modulation and code rate (19.5, 21.5), its index 0 to `MAX`: an HT
+/// stream's MCS is 0 to 7 ([`HtMcs`]), a VHT rate's 0 to 9 ([`VhtMcs`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Mcs<const MAX: u8>(u8);
+pub(crate) struct Mcs<const MAX: u8>(Scheme);
 
 /// The MCS of each stream of an HT rate.
 type HtMcs = Mcs<HT_HIGHEST_MCS>;
@@ -417,43 +421,84 @@ type VhtMcs = Mcs<VHT_HIGHEST_MCS>;
 
 impl<const MAX: u8> Mcs<MAX> {
     /// MCS `index`, 0 to `MAX`.
-    const fn new(index: u8) -> Option<Self> {
+    fn new(index: u8) -> Option<Self> {
         const { assert!(MAX <= VHT_HIGHEST_MCS, "802.11's MCSs end at 9") };
-        if index <= MAX {
-            Some(Self(index))
-        } else {
-            None
+        if index > MAX {
+            return None;
         }
+        Scheme::VARIANTS
+            .iter()
+            .copied()
+            .find(|scheme| scheme.row().index == index)
+            .map(Self)
     }
 
-    /// Coded bits per subcarrier, and the code rate's numerator and denominator.
-    const fn row(self) -> (u64, u64, u64) {
-        match self.0 {
-            0 => (1, 1, 2),
-            1 => (2, 1, 2),
-            2 => (2, 3, 4),
-            3 => (4, 1, 2),
-            4 => (4, 3, 4),
-            5 => (6, 2, 3),
-            6 => (6, 3, 4),
-            7 => (6, 5, 6),
-            8 => (8, 3, 4),
-            // 9: no MCS is past it (`new`).
-            _ => (8, 5, 6),
-        }
+    /// Its row of the MCS tables.
+    const fn row(self) -> McsRow {
+        self.0.row()
     }
+}
 
-    /// The OFDM rate with its modulation and coding, its non-HT reference rate (Table 10-10):
-    /// 64-QAM 5/6 and 256-QAM's have none, and take 54 Mb/s.
-    const fn reference(self) -> Ofdm {
-        match self.0 {
-            0 => Ofdm::Mbps6,
-            1 => Ofdm::Mbps12,
-            2 => Ofdm::Mbps18,
-            3 => Ofdm::Mbps24,
-            4 => Ofdm::Mbps36,
-            5 => Ofdm::Mbps48,
-            _ => Ofdm::Mbps54,
+/// The modulations and code rates of the MCS tables (19.5 per HT stream, 21.5), in the order of
+/// their index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
+enum Scheme {
+    /// BPSK 1/2.
+    Bpsk1_2,
+    /// QPSK 1/2.
+    Qpsk1_2,
+    /// QPSK 3/4.
+    Qpsk3_4,
+    /// 16-QAM 1/2.
+    Qam16_1_2,
+    /// 16-QAM 3/4.
+    Qam16_3_4,
+    /// 64-QAM 2/3.
+    Qam64_2_3,
+    /// 64-QAM 3/4.
+    Qam64_3_4,
+    /// 64-QAM 5/6.
+    Qam64_5_6,
+    /// 256-QAM 3/4: VHT's alone.
+    Qam256_3_4,
+    /// 256-QAM 5/6: VHT's alone.
+    Qam256_5_6,
+}
+
+/// A scheme's row of the MCS tables (19.5, 21.5), and its non-HT reference rate (Table 10-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct McsRow {
+    /// The MCS index: an HT stream's, or a VHT rate's.
+    index: u8,
+    /// Coded bits per subcarrier, `N_BPSCS`.
+    bits: u64,
+    /// The code rate `R`: its numerator and denominator.
+    rate: (u64, u64),
+    /// The OFDM rate with its modulation and code rate: 64-QAM 5/6 and 256-QAM have none, and
+    /// take 54 Mb/s.
+    reference: Ofdm,
+}
+
+impl Scheme {
+    /// Its row: the one table of the MCSs.
+    const fn row(self) -> McsRow {
+        let (index, bits, rate, reference) = match self {
+            Self::Bpsk1_2 => (0, 1, (1, 2), Ofdm::Mbps6),
+            Self::Qpsk1_2 => (1, 2, (1, 2), Ofdm::Mbps12),
+            Self::Qpsk3_4 => (2, 2, (3, 4), Ofdm::Mbps18),
+            Self::Qam16_1_2 => (3, 4, (1, 2), Ofdm::Mbps24),
+            Self::Qam16_3_4 => (4, 4, (3, 4), Ofdm::Mbps36),
+            Self::Qam64_2_3 => (5, 6, (2, 3), Ofdm::Mbps48),
+            Self::Qam64_3_4 => (6, 6, (3, 4), Ofdm::Mbps54),
+            Self::Qam64_5_6 => (7, 6, (5, 6), Ofdm::Mbps54),
+            Self::Qam256_3_4 => (8, 8, (3, 4), Ofdm::Mbps54),
+            Self::Qam256_5_6 => (9, 8, (5, 6), Ofdm::Mbps54),
+        };
+        McsRow {
+            index,
+            bits,
+            rate,
+            reference,
         }
     }
 }
@@ -487,17 +532,14 @@ impl<const MAX: u8> Streams<MAX> {
     }
 }
 
-/// `N_DBPS` of `streams` streams of a modulation and coding `row` at `width`, as the MCS tables of
-/// 19.5 and 21.5 have it: the data subcarriers, times the coded bits of each and the code rate,
-/// times the streams; `None` when it is not whole, a rate 802.11 leaves out.
-fn data_bits(
-    width: Width,
-    (bits, numerator, denominator): (u64, u64, u64),
-    streams: u64,
-) -> Option<NonZeroU64> {
+/// `N_DBPS` of `streams` streams of an MCS's `row` at `width`, as the MCS tables of 19.5 and 21.5
+/// have it: the data subcarriers, times the coded bits of each and the code rate, times the
+/// streams; `None` when it is not whole, a rate 802.11 leaves out.
+fn data_bits(width: Width, row: McsRow, streams: u64) -> Option<NonZeroU64> {
+    let (numerator, denominator) = row.rate;
     let coded = width
         .data_subcarriers()
-        .checked_mul(bits)?
+        .checked_mul(row.bits)?
         .checked_mul(streams)?
         .checked_mul(numerator)?;
     match coded.checked_rem(denominator) {
@@ -590,9 +632,9 @@ impl VhtRate {
     }
 }
 
-/// The rate of a transmission attempt.
+/// A rate in one of 802.11's PHYs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Rate {
+enum Phy {
     /// DSSS or HR/DSSS, 2.4 GHz only.
     Dsss(DsssRate),
     /// OFDM (ERP-OFDM on 2.4 GHz).
@@ -601,6 +643,14 @@ pub(crate) enum Rate {
     Ht(HtRate),
     /// VHT, 5 GHz only.
     Vht(VhtRate),
+}
+
+/// The rate of a transmission attempt, with the band it went on, whose rules its TXTIME follows.
+/// Only [`Rate::decode`] makes one, so its PHY is one its band has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Rate {
+    phy: Phy,
+    spectrum: Spectrum,
 }
 
 /// Why a rate index and flags are no rate of the band.
@@ -638,16 +688,14 @@ impl Rate {
         let guard = GuardInterval::of_flags(flags);
         // A 6 GHz STA sends no HT or VHT PPDU (802.11ax-2021 26.17.2.1), and Linux registers no
         // 6 GHz band that has either (`wiphy_register`, net/wireless/core.c).
-        let rate = if flags & VHT_MCS != 0 {
+        let phy = if flags & VHT_MCS != 0 {
             match spectrum {
-                Spectrum::Ghz5 => VhtRate::decode(raw, width, guard).map(Self::Vht),
+                Spectrum::Ghz5 => VhtRate::decode(raw, width, guard).map(Phy::Vht),
                 Spectrum::Ghz2_4 | Spectrum::Ghz6 => None,
             }
         } else if flags & HT_MCS != 0 {
             match spectrum {
-                Spectrum::Ghz2_4 | Spectrum::Ghz5 => {
-                    HtRate::decode(raw, width, guard).map(Self::Ht)
-                }
+                Spectrum::Ghz2_4 | Spectrum::Ghz5 => HtRate::decode(raw, width, guard).map(Phy::Ht),
                 Spectrum::Ghz6 => None,
             }
         } else {
@@ -659,28 +707,35 @@ impl Rate {
                     } else {
                         Preamble::Short
                     };
-                    return Ok(Self::Dsss(DsssRate::new(rate, preamble)));
+                    let phy = Phy::Dsss(DsssRate::new(rate, preamble));
+                    return Ok(Self { phy, spectrum });
                 }
                 legacy = legacy.saturating_sub(Dsss::VARIANTS.len());
             }
-            Ofdm::VARIANTS.get(legacy).map(|&rate| Self::Ofdm(rate))
+            Ofdm::VARIANTS.get(legacy).map(|&rate| Phy::Ofdm(rate))
         };
-        rate.ok_or(unknown)
+        phy.map(|phy| Self { phy, spectrum }).ok_or(unknown)
     }
 
-    /// TXTIME of a PPDU carrying an MPDU of `length` bytes at this rate on `spectrum`: 15.3.6 and 16.2.4
+    /// The band it went on.
+    #[must_use]
+    pub(crate) const fn spectrum(self) -> Spectrum {
+        self.spectrum
+    }
+
+    /// TXTIME of a PPDU carrying an MPDU of `length` at this rate, on its band: 15.3.6 and 16.2.4
     /// (DSSS), 17.4.3 (OFDM), 19.4.3 (HT-mixed), 21.4.3 (VHT), with 2.4 GHz's signal extension.
     #[must_use]
-    pub(crate) fn txtime(self, length: u64, spectrum: Spectrum) -> Duration {
-        let (preamble, guard, data_bits, length) = match self {
-            Self::Dsss(rate) => return rate.txtime(length),
-            Self::Ofdm(rate) => (
+    pub(crate) fn txtime(self, length: Octets) -> Duration {
+        let (preamble, guard, data_bits, length) = match self.phy {
+            Phy::Dsss(rate) => return rate.txtime(length),
+            Phy::Ofdm(rate) => (
                 LEGACY_PREAMBLE_US,
                 GuardInterval::Long,
                 rate.data_bits(),
                 length,
             ),
-            Self::Ht(rate) => (
+            Phy::Ht(rate) => (
                 LEGACY_PREAMBLE_US
                     .saturating_add(HT_SIG_STF_US)
                     .saturating_add(LTF_US.saturating_mul(rate.streams.ltfs())),
@@ -688,21 +743,18 @@ impl Rate {
                 rate.data_bits,
                 length,
             ),
-            Self::Vht(rate) => (
+            Phy::Vht(rate) => (
                 LEGACY_PREAMBLE_US
                     .saturating_add(VHT_SIG_A_STF_US)
                     .saturating_add(LTF_US.saturating_mul(rate.streams.ltfs()))
                     .saturating_add(VHT_SIG_B_US),
                 rate.guard,
                 rate.data_bits,
-                length
-                    .saturating_add(MPDU_DELIMITER)
-                    .div_ceil(4)
-                    .saturating_mul(4),
+                length.saturating_add(MPDU_DELIMITER).padded_to(A_MPDU_WORD),
             ),
         };
         let symbols = SERVICE_BITS
-            .saturating_add(length.saturating_mul(8))
+            .saturating_add(length.bits())
             .saturating_add(TAIL_BITS)
             .div_ceil(data_bits.get());
         let data = match guard {
@@ -712,18 +764,19 @@ impl Rate {
                 SYMBOL_US.saturating_mul(symbols.saturating_mul(9).div_ceil(10))
             }
         };
-        let extension = match spectrum {
+        let extension = match self.spectrum {
             Spectrum::Ghz2_4 => SIGNAL_EXTENSION_US,
             Spectrum::Ghz5 | Spectrum::Ghz6 => 0,
         };
         Duration::from_micros(preamble.saturating_add(data).saturating_add(extension))
     }
 
-    /// The rate of the ACK to a frame at this rate, with `basic` the BSS's basic rates (10.6.6.5.2).
+    /// The rate of the ACK to a frame at this rate, on its band, with `basic` the BSS's basic rates
+    /// (10.6.6.5.2).
     #[must_use]
     pub(crate) fn response(self, basic: &BasicRates) -> Self {
-        match self {
-            Self::Dsss(DsssRate { rate, preamble }) => {
+        let phy = match self.phy {
+            Phy::Dsss(DsssRate { rate, preamble }) => {
                 // Every DSSS and HR/DSSS rate is mandatory: one at or below the frame's always is.
                 let rate = basic
                     .dsss
@@ -732,48 +785,52 @@ impl Rate {
                     .filter(|&basic| basic <= rate)
                     .max()
                     .unwrap_or(rate);
-                Self::Dsss(DsssRate::new(rate, preamble))
+                Phy::Dsss(DsssRate::new(rate, preamble))
             }
-            Self::Ofdm(rate) => Self::Ofdm(basic.ofdm_at_most(rate)),
-            Self::Ht(HtRate { mcs, .. }) => Self::Ofdm(basic.ofdm_at_most(mcs.reference())),
-            Self::Vht(VhtRate { mcs, .. }) => Self::Ofdm(basic.ofdm_at_most(mcs.reference())),
+            Phy::Ofdm(rate) => Phy::Ofdm(basic.ofdm_at_most(rate)),
+            Phy::Ht(HtRate { mcs, .. }) => Phy::Ofdm(basic.ofdm_at_most(mcs.row().reference)),
+            Phy::Vht(VhtRate { mcs, .. }) => Phy::Ofdm(basic.ofdm_at_most(mcs.row().reference)),
+        };
+        Self {
+            phy,
+            spectrum: self.spectrum,
         }
     }
 }
 
-/// The rate as a log names it: `5.5 Mb/s DSSS, short preamble`, `24 Mb/s OFDM`, `HT40 MCS 15,
-/// long GI` (19.5's index), `VHT80 MCS 9 NSS 2, short GI`.
+/// The rate as a log names it, without its band: `5.5 Mb/s DSSS, short preamble`, `24 Mb/s OFDM`,
+/// `HT40 MCS 15, long GI` (19.5's index), `VHT80 MCS 9 NSS 2, short GI`.
 impl fmt::Display for Rate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let guard = |guard| match guard {
             GuardInterval::Long => "long",
             GuardInterval::Short => "short",
         };
-        match *self {
-            Self::Dsss(DsssRate { rate, preamble }) => {
+        match self.phy {
+            Phy::Dsss(DsssRate { rate, preamble }) => {
                 let preamble = match preamble {
                     Preamble::Long => "long",
                     Preamble::Short => "short",
                 };
                 write!(f, "{rate} DSSS, {preamble} preamble")
             }
-            Self::Ofdm(rate) => write!(f, "{rate} OFDM"),
-            Self::Ht(rate) => {
+            Phy::Ofdm(rate) => write!(f, "{rate} OFDM"),
+            Phy::Ht(rate) => {
                 // 8 for each stream past the first, then the MCS of each (19.5).
                 let index = rate
                     .streams
                     .count()
                     .saturating_sub(1)
                     .saturating_mul(8)
-                    .saturating_add(u64::from(rate.mcs.0));
+                    .saturating_add(u64::from(rate.mcs.row().index));
                 let width = Width::from(rate.width).mhz();
                 write!(f, "HT{width} MCS {index}, {} GI", guard(rate.guard))
             }
-            Self::Vht(rate) => write!(
+            Phy::Vht(rate) => write!(
                 f,
                 "VHT{} MCS {} NSS {}, {} GI",
                 rate.width.mhz(),
-                rate.mcs.0,
+                rate.mcs.row().index,
                 rate.streams.count(),
                 guard(rate.guard)
             ),
