@@ -153,7 +153,9 @@ pub enum CreateInterfaceReason {
     /// driver reload, 05 §5.2's drift).
     #[strum_discriminants(strum(to_string = "gone"))]
     Gone,
-    /// The band is stopped before, in the same plan, and a stop removes its interface.
+    /// The band is stopped before, in the same plan, for a changed plan or an interface radiod
+    /// has no record of, and a stop removes its interface. After a stop for a unit that may run
+    /// (ADR-196 item 4), the interface keeps its own reason, `not-present` or `gone`.
     #[strum_discriminants(strum(to_string = "after-stop"))]
     AfterStop,
 }

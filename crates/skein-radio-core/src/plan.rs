@@ -81,6 +81,10 @@ pub enum BandAction<P> {
         reason: RegdomainReason,
     },
     /// Tear the band down: its mesh, its `wpa_supplicant` and its interface (05 §5.3, §5.4).
+    /// The shell's contract (S3.01m): a stop succeeds when there is nothing left to tear down,
+    /// the interface already gone or the unit already inactive, as one that failed would keep a
+    /// band from recovering (after a driver reload its unit may run while its interface is gone,
+    /// ADR-196 item 4).
     #[strum_discriminants(strum(to_string = "stop"))]
     #[non_exhaustive]
     Stop {
@@ -323,11 +327,11 @@ impl fmt::Display for Plan {
 /// assert_eq!(
 ///     plan.to_string(),
 ///     "mesh24: stop: unit-may-run (unread)\n\
-///      mesh24: create-interface: after-stop\n\
+///      mesh24: create-interface: not-present\n\
 ///      mesh24: set-tx-power 15 dBm: before-start\n\
 ///      mesh24: start: not-started\n\
 ///      mesh5: stop: unit-may-run (unread)\n\
-///      mesh5: create-interface: after-stop\n\
+///      mesh5: create-interface: not-present\n\
 ///      mesh5: set-tx-power 22 dBm: before-start\n\
 ///      mesh5: start: not-started\n",
 /// );
@@ -378,10 +382,13 @@ fn run_steps<R: BandRules>(
         Restart {
             /// Why it stops.
             stop: StopReason,
+            /// Why its new interface is created.
+            create: CreateInterfaceReason,
             /// Why it starts again.
             start: StartReason,
         },
-        /// Start it, on a new interface if it has none, whose unit the shell read `inactive`.
+        /// Start it, on a new interface where it has none (its unit then read `inactive`), or on
+        /// the one radiod created.
         Start {
             /// Why its interface is created, if it has none.
             create: Option<CreateInterfaceReason>,
@@ -403,6 +410,7 @@ fn run_steps<R: BandRules>(
     let on_new_interface = |create, start| match readings.unit_may_run() {
         Some(unit) => Lifecycle::Restart {
             stop: StopReason::UnitMayRun(unit),
+            create,
             start,
         },
         None => Lifecycle::Start {
@@ -413,6 +421,7 @@ fn run_steps<R: BandRules>(
     let lifecycle = match observed.applied() {
         Applied::Stopped if readings.has_interface() => Lifecycle::Restart {
             stop: StopReason::Unrecorded,
+            create: CreateInterfaceReason::AfterStop,
             start: StartReason::Unrecorded,
         },
         Applied::Stopped => {
@@ -431,6 +440,7 @@ fn run_steps<R: BandRules>(
         } => match changes(plan, applied) {
             Some(changes) => Lifecycle::Restart {
                 stop: StopReason::Changed(changes.clone()),
+                create: CreateInterfaceReason::AfterStop,
                 start: StartReason::Changed(changes),
             },
             None if interface_gone => {
@@ -458,11 +468,11 @@ fn run_steps<R: BandRules>(
         reason.map(|reason| (power, reason))
     });
     let (stop, create_interface, start) = match lifecycle {
-        Lifecycle::Restart { stop, start } => (
-            Some(stop),
-            Some(CreateInterfaceReason::AfterStop),
-            Some(start),
-        ),
+        Lifecycle::Restart {
+            stop,
+            create,
+            start,
+        } => (Some(stop), Some(create), Some(start)),
         Lifecycle::Start { create, start } => (None, create, Some(start)),
         Lifecycle::Runs { recorded: _ } => (None, None, None),
     };
