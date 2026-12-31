@@ -124,12 +124,25 @@ impl Plan {
 
     /// The nodes' containers, in ID order.
     pub fn containers(&self) -> impl Iterator<Item = NodeContainer<'_>> {
-        self.nodes.iter().map(|node| NodeContainer {
+        self.nodes.iter().map(|node| self.container(node))
+    }
+
+    /// The container of `node`, one of the plan's nodes: its system, settings and passphrase.
+    #[must_use]
+    pub const fn container<'a>(&'a self, node: &'a NodeBed) -> NodeContainer<'a> {
+        NodeContainer {
             node: node.id,
             system: &self.system,
             node_toml: &node.node_toml,
             passphrase: &self.passphrase,
-        })
+        }
+    }
+
+    /// The same plan with `events`, which may name nodes it lacks: for the tests of a setup that
+    /// cannot place a run's events.
+    #[cfg(test)]
+    pub(super) fn with_events(self, events: Timeline) -> Self {
+        Self { events, ..self }
     }
 
     /// A plan of these nodes, for tests that need no scenario: each node's `node.toml` sets its ID,

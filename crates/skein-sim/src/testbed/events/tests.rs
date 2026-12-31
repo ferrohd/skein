@@ -10,6 +10,7 @@ use std::path::Path;
 use std::pin::pin;
 
 use futures::FutureExt as _;
+use rstest::rstest;
 use skein_common::identity::MacAddress;
 use skein_common::testing::{ms, node_id, secs};
 use skein_sim_model::link::CUT_SNR;
@@ -38,37 +39,38 @@ struct Bench {
     ports: FakePorts,
     config: WmediumdConfig,
     nodes: UpNodes<FakePrepared>,
-    cues: Cues,
 }
 
 /// Every node of `plan`, its namespaces made and its container prepared, as a setup leaves them.
-fn up_nodes(plan: &Plan) -> UpNodes<FakePrepared> {
-    UpNodes::new(
-        plan.nodes()
-            .iter()
-            .map(|bed| {
-                let own = NetnsFd::fake(bed.netns());
-                let eud = bed
-                    .eud_link()
-                    .map(|link| NetnsFd::fake(link.eud_end().netns()));
-                UpNode::new(bed.clone(), own, eud, FakePrepared::new(bed.id()))
-            })
-            .collect(),
-    )
+fn up_nodes(plan: &Plan) -> Vec<UpNode<FakePrepared>> {
+    plan.nodes()
+        .iter()
+        .map(|bed| {
+            let own = NetnsFd::fake(bed.netns());
+            let eud = bed
+                .eud_link()
+                .map(|link| NetnsFd::fake(link.eud_end().netns()));
+            UpNode::new(bed.clone(), own, eud, FakePrepared::new(bed.id()))
+                .map_err(|unplaced| unplaced.misplaced)
+                .expect("each namespace its own")
+        })
+        .collect()
+}
+
+/// `nodes` with the events of `run` placed on them.
+fn placed(nodes: Vec<UpNode<FakePrepared>>, run: &Run) -> UpNodes<FakePrepared> {
+    UpNodes::place(nodes, run.events())
+        .map_err(|(unheld, _)| unheld)
+        .expect("every event on a node of the run")
 }
 
 impl Bench {
     fn new(run: &Run, log: &CallLog) -> Self {
         let plan = Plan::of_run(run, &ImageConfig::reference());
-        let nodes = up_nodes(&plan);
-        let cues = nodes
-            .cues(run.events())
-            .expect("every event on a node of the run");
         Self {
             ports: ports(log),
             config: WmediumdConfig::of(&plan),
-            nodes,
-            cues,
+            nodes: placed(up_nodes(&plan), run),
         }
     }
 
@@ -102,7 +104,6 @@ impl Bench {
             radar: &mut self.ports.radar,
             containers: &self.ports.containers,
             nodes: &self.nodes,
-            cues: &self.cues,
         }
     }
 }
@@ -414,9 +415,65 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
     assert_eq!(failed.kind(), "links-failed");
 }
 
+#[rstest]
+// Node 1 has an EUD, node 4 none.
+#[case::node_1_with_its_eud(1, Netns::Node(node_id(1)), Some(Netns::Eud(node_id(1))), None)]
+#[case::node_4_alone(4, Netns::Node(node_id(4)), None, None)]
+#[case::in_another_nodes_namespace(
+    4,
+    Netns::Node(node_id(1)),
+    None,
+    Some((Netns::Node(node_id(4)), Netns::Node(node_id(1))))
+)]
+#[case::its_euds_end_in_another_euds_namespace(
+    1,
+    Netns::Node(node_id(1)),
+    Some(Netns::Eud(node_id(4))),
+    Some((Netns::Eud(node_id(1)), Netns::Eud(node_id(4))))
+)]
+#[case::its_eud_without_a_namespace(
+    1,
+    Netns::Node(node_id(1)),
+    None,
+    Some((Netns::Eud(node_id(1)), Netns::Node(node_id(1))))
+)]
+#[case::a_namespace_for_an_eud_it_lacks(
+    4,
+    Netns::Node(node_id(4)),
+    Some(Netns::Eud(node_id(4))),
+    Some((Netns::Node(node_id(4)), Netns::Eud(node_id(4))))
+)]
+fn a_node_is_up_only_with_its_own_namespace_and_its_euds_if_it_has_one(
+    #[case] node: u8,
+    #[case] own: Netns,
+    #[case] eud: Option<Netns>,
+    #[case] misplaced: Option<(Netns, Netns)>,
+) {
+    let plan = Plan::of_nodes([(node_id(1), Some(EudLink::Attached)), (node_id(4), None)]);
+    let bed = plan
+        .nodes()
+        .iter()
+        .find(|bed| bed.id() == node_id(node))
+        .expect("a node of the plan")
+        .clone();
+    let made = UpNode::new(
+        bed,
+        NetnsFd::fake(own),
+        eud.map(NetnsFd::fake),
+        FakePrepared::new(node_id(node)),
+    );
+    let refused = made.err().map(|unplaced| {
+        // Every part given back, for the removal.
+        assert_eq!(unplaced.own.netns(), own);
+        assert_eq!(unplaced.eud.as_ref().map(NetnsFd::netns), eud);
+        (unplaced.misplaced.own, unplaced.misplaced.given)
+    });
+    assert_eq!(refused, misplaced);
+}
+
 #[test]
 fn an_event_on_something_the_testbed_does_not_have_is_refused_before_the_play() {
-    // The testbed is the plan's nodes, so a plan's events never are (`UpNodes::cues`): here the
+    // The testbed is the plan's nodes, so a plan's events never are (`UpNodes::place`): here the
     // nodes of another plan stand for a testbed that lacks what the events act on.
     let detach = "[[events]]\nat_s = 1\nkind = \"eud_detach\"\nnode = 1\n";
     let with_eud = run(&[
@@ -426,9 +483,8 @@ fn an_event_on_something_the_testbed_does_not_have_is_refused_before_the_play() 
     ]
     .concat());
     let without_eud = Plan::of_nodes([(node_id(1), None)]);
-    let failed = up_nodes(&without_eud)
-        .cues(with_eud.events())
-        .expect_err("no EUD to detach");
+    let (failed, _) =
+        UpNodes::place(up_nodes(&without_eud), with_eud.events()).expect_err("no EUD to detach");
     assert!(
         matches!(failed, PortError::NotHeld(netns) if netns == Netns::Eud(node_id(1))),
         "{failed:?}"
@@ -438,9 +494,8 @@ fn an_event_on_something_the_testbed_does_not_have_is_refused_before_the_play() 
     let crash = "[[events]]\nat_s = 1\nkind = \"crash\"\nnode = 1\n";
     let crashing = run(&[static_node(1, 0.0), crash.to_owned()].concat());
     let other_node = Plan::of_nodes([(node_id(4), None)]);
-    let failed = up_nodes(&other_node)
-        .cues(crashing.events())
-        .expect_err("no node 1 to crash");
+    let (failed, _) =
+        UpNodes::place(up_nodes(&other_node), crashing.events()).expect_err("no node 1 to crash");
     assert!(
         matches!(failed, PortError::NotHeld(netns) if netns == Netns::Node(node_id(1))),
         "{failed:?}"
@@ -461,15 +516,16 @@ fn a_jammers_end_comes_before_the_events_of_its_time_and_one_without_an_end_has_
     ]
     .concat());
     let plan = Plan::of_run(&run, &ImageConfig::reference());
-    let cues = up_nodes(&plan).cues(run.events()).expect("cues");
-    let cues: Vec<(u64, &str)> = cues
-        .0
+    let nodes = placed(up_nodes(&plan), &run);
+    let cues: Vec<(u64, &str)> = nodes
+        .cues
         .iter()
         .map(|cue| {
             let what = match cue {
-                Cue::Event(event) | Cue::Turn(_, event) | Cue::Eud(_, event) => {
-                    event.action.kind().into()
-                }
+                Cue::Medium(event)
+                | Cue::Uplink(event)
+                | Cue::Turn(_, event, _)
+                | Cue::Eud(_, event, _) => event.action.kind().into(),
                 Cue::JamEnds { .. } => "end",
             };
             (cue.at().as_secs(), what)

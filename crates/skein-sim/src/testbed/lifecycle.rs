@@ -37,7 +37,6 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
-use std::marker::PhantomData;
 use std::time::Duration;
 
 use futures::future::{join_all, try_join_all};
@@ -51,7 +50,7 @@ use tokio::time::Instant;
 use tracing::{Instrument as _, Span, debug, error, info, info_span, instrument, warn};
 
 use super::air::LinkUpdates;
-use super::events::{Cues, EventLog, PlayError, Targets, UpNode, UpNodes, play};
+use super::events::{EventLog, PlayError, Targets, Unplaced, UpNode, UpNodes, play};
 use super::lock::RunLock;
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
@@ -92,8 +91,8 @@ pub(crate) struct Up<'l, P: PortSet> {
     ports: Ports<P>,
     /// The medium, started: its links are what the play sets.
     air: <P::Medium as Medium>::Started,
-    /// Every node, with its namespaces and its container: what the play acts on, and a power-on
-    /// builds again.
+    /// Every node, with its namespaces and its container, and the run's events placed on them:
+    /// what the play acts on, and a power-on builds again.
     nodes: UpNodes<Prepared<P>>,
     /// Completes if the medium stops.
     medium: MediumWatch,
@@ -101,35 +100,44 @@ pub(crate) struct Up<'l, P: PortSet> {
 }
 
 /// What a hold plays (ADR-105, ADR-107): the links as set at t = 0, which follow the nodes from
-/// then on, and the run's events, each on what it acts on among the testbed's nodes. Only [`up`]
-/// makes one, with the [`Up`] whose nodes those are, which shares its lock's lifetime `'l`, and
-/// only that one's [`Up::hold_from`] takes it: a second hold, which would play every event again
-/// from a new t = 0, has none to take (E0382, so it must never be `Clone`).
+/// then on; the events it plays are the testbed's own, placed on its nodes ([`UpNodes`]). Only
+/// [`up`] makes one, and [`Up::hold_from`] takes it: a second hold, which would play every event
+/// again from a new t = 0, has none to take (E0382, so it must never be `Clone`).
 #[derive(Debug)]
-pub(crate) struct Script<'l> {
+pub(crate) struct Script {
     links: LinkUpdates,
-    cues: Cues,
-    /// The lock its testbed holds while it is up.
-    lock: PhantomData<&'l RunLock>,
 }
 
-/// A node's namespaces as the setup made them: its own, and its EUD's for a node with an EUD once
-/// that one is made.
+/// What the setup made of a node, which its removal takes back: its namespaces, its own and, for
+/// a node with an EUD, its EUD's once made, and its container once prepared.
 #[derive(Debug)]
-struct NodeNetns {
-    node: NodeId,
+struct NodeLedger<C> {
+    bed: NodeBed,
     own: NetnsFd,
     eud: Option<NetnsFd>,
+    container: Option<C>,
 }
 
-/// What a setup built after its medium started, in order: what each step returned, which its undo
-/// takes back. The radios are the radios port's own, which destroys them all.
+impl<C> NodeLedger<C> {
+    /// A node of a testbed that was up, for its removal.
+    fn of_up(up: UpNode<C>) -> Self {
+        let (bed, own, eud, container) = up.into_parts();
+        Self {
+            bed,
+            own,
+            eud,
+            container: Some(container),
+        }
+    }
+}
+
+/// What a setup built after its medium started: the medium, and what it made of each node, in the
+/// plan's order, which its undo takes back. The radios are the radios port's own, which destroys
+/// them all.
 #[derive(Debug)]
 struct Built<P: PortSet> {
     medium: <P::Medium as Medium>::Started,
-    /// Each node's namespaces, in the plan's order.
-    namespaces: Vec<NodeNetns>,
-    containers: Vec<(NodeId, Prepared<P>)>,
+    nodes: Vec<NodeLedger<Prepared<P>>>,
 }
 
 /// Logs an error when dropped: part of an [`Up`], which only [`Up::down`] lets go of it quietly.
@@ -162,7 +170,7 @@ pub(crate) async fn up<'l, P: PortSet>(
     lock: &'l mut RunLock,
     plan: &Plan,
     mut ports: Ports<P>,
-) -> Result<(Up<'l, P>, Script<'l>), SetupFailed> {
+) -> Result<(Up<'l, P>, Script), SetupFailed> {
     let config = WmediumdConfig::of(plan);
     let started = ports
         .medium
@@ -182,8 +190,7 @@ pub(crate) async fn up<'l, P: PortSet>(
     };
     let mut built = Built {
         medium: started,
-        namespaces: Vec::new(),
-        containers: Vec::new(),
+        nodes: Vec::new(),
     };
     let channels: BTreeMap<Radio, Khz> = plan
         .links()
@@ -197,7 +204,7 @@ pub(crate) async fn up<'l, P: PortSet>(
             cards: &mut cards,
         };
         if let Err((step, source)) =
-            build_node(node, &mut ports, &mut built.namespaces, &mut radios).await
+            build_node(node, &mut ports, &mut built.nodes, &mut radios).await
         {
             return Err(undo(step, source.into(), ports, built).await);
         }
@@ -217,27 +224,23 @@ pub(crate) async fn up<'l, P: PortSet>(
         return Err(undo(Step::SetLinks, source.into(), ports, built).await);
     }
     info!(links = initial.len(), "links set");
-    if let Err((step, source)) =
-        prepare_and_boot(plan, &ports.containers, &mut built.containers).await
-    {
-        return Err(undo(step, source.into(), ports, built).await);
-    }
-    let Built {
-        medium,
-        namespaces,
-        containers,
-    } = built;
-    // Every node's namespaces and container, in the plan's order, which the setup built in turn.
-    let nodes = UpNodes::new(
-        plan.nodes()
-            .iter()
-            .cloned()
-            .zip(namespaces)
-            .zip(containers)
-            .map(|((bed, netns), (_, container))| UpNode::new(bed, netns.own, netns.eud, container))
-            .collect(),
-    );
-    let cues = nodes.cues(plan.events());
+    let prepared = prepare_and_boot(plan, &ports.containers, built.nodes).await;
+    let Built { medium, .. } = built;
+    let nodes = match prepared {
+        Ok(nodes) => nodes,
+        Err((step, source, nodes)) => {
+            return Err(undo(step, source.into(), ports, Built { medium, nodes }).await);
+        }
+    };
+    let nodes = match UpNodes::place(nodes, plan.events()) {
+        Ok(nodes) => nodes,
+        Err((source, nodes)) => {
+            let nodes = nodes.into_iter().map(NodeLedger::of_up).collect();
+            let built = Built { medium, nodes };
+            return Err(undo(Step::PlaceEvents, source.into(), ports, built).await);
+        }
+    };
+    info!(nodes = plan.nodes().len(), "testbed up");
     let up = Up {
         _lock: lock,
         ports,
@@ -246,20 +249,7 @@ pub(crate) async fn up<'l, P: PortSet>(
         medium: watch,
         not_down: NotDown,
     };
-    let cues = match cues {
-        Ok(cues) => cues,
-        Err(source) => {
-            let (ports, built) = up.dismantle();
-            return Err(undo(Step::PlaceEvents, source.into(), ports, built).await);
-        }
-    };
-    info!(nodes = plan.nodes().len(), "testbed up");
-    let script = Script {
-        links,
-        cues,
-        lock: PhantomData,
-    };
-    Ok((up, script))
+    Ok((up, Script { links }))
 }
 
 /// The failure of `step`, once what `built` holds is removed.
@@ -300,13 +290,13 @@ struct RadioCards<'a> {
     cards: &'a mut BTreeMap<Radio, TxLevel>,
 }
 
-/// Builds one node, recording the namespaces it makes in `namespaces`, and each `card_max` it
-/// reads in `radios`.
+/// Builds one node, recording what it makes in its entry of `nodes`, and each `card_max` it reads
+/// in `radios`.
 #[instrument(name = "node", skip_all, fields(node = %node.id()))]
 async fn build_node<P: PortSet>(
     node: &NodeBed,
     ports: &mut Ports<P>,
-    namespaces: &mut Vec<NodeNetns>,
+    nodes: &mut Vec<NodeLedger<Prepared<P>>>,
     radios: &mut RadioCards<'_>,
 ) -> Result<(), (Step, PortError)> {
     let own = add_namespace(&mut ports.namespaces, node.netns()).await?;
@@ -315,20 +305,22 @@ async fn build_node<P: PortSet>(
         Some(link) => match add_namespace(&mut ports.namespaces, link.eud_end().netns()).await {
             Ok(netns) => Some((link, netns)),
             Err(failed) => {
-                namespaces.push(NodeNetns {
-                    node: node.id(),
+                nodes.push(NodeLedger {
+                    bed: node.clone(),
                     own,
                     eud: None,
+                    container: None,
                 });
                 return Err(failed);
             }
         },
     };
     let filled = fill_node(node, ports, &own, eud.as_ref(), radios).await;
-    namespaces.push(NodeNetns {
-        node: node.id(),
+    nodes.push(NodeLedger {
+        bed: node.clone(),
         own,
         eud: eud.map(|(_, netns)| netns),
+        container: None,
     });
     filled
 }
@@ -396,45 +388,103 @@ async fn fill_node<P: PortSet>(
     Ok(())
 }
 
-/// Writes every node's container's files, each in full or not at all and none given up half way,
-/// recording each prepared container in `prepared`; then boots them all at once. A boot that is
-/// given up when another fails is undone with the prepared container.
+/// Writes the files of every node's container in `nodes`, each in full or not at all and none given
+/// up half way, then boots them all at once. Returns the nodes, each whole ([`UpNode`]); or the
+/// first step that failed, with every node's entry, its container in it once prepared, for the
+/// removal. A boot that is given up when another fails is undone with the prepared container.
 async fn prepare_and_boot<C: Containers + Sync>(
     plan: &Plan,
     port: &C,
-    prepared: &mut Vec<(NodeId, C::Prepared)>,
-) -> Result<(), (Step, PortError)> {
-    let preparing = plan.containers().map(|container| async move {
-        let node = container.node();
-        let span = Step::PrepareContainer(node).span();
-        (node, port.prepare(container).instrument(span).await)
+    nodes: Vec<NodeLedger<C::Prepared>>,
+) -> Result<Vec<UpNode<C::Prepared>>, (Step, PortError, Vec<NodeLedger<C::Prepared>>)> {
+    let preparing = nodes.into_iter().map(|node| async move {
+        let NodeLedger {
+            bed,
+            own,
+            eud,
+            container,
+        } = node;
+        let prepared = if let Some(prepared) = container {
+            Ok(prepared)
+        } else {
+            let span = Step::PrepareContainer(bed.id()).span();
+            port.prepare(plan.container(&bed)).instrument(span).await
+        };
+        (bed, own, eud, prepared)
     });
     let mut failed = None;
-    for (node, result) in join_all(preparing).await {
-        match result {
-            Ok(container) => prepared.push((node, container)),
-            Err(source) if failed.is_none() => {
-                failed = Some((Step::PrepareContainer(node), source));
-            }
+    let mut entries = Vec::new();
+    for (bed, own, eud, prepared) in join_all(preparing).await {
+        let node = bed.id();
+        let (step, source, entry) = match prepared {
+            Ok(container) => match UpNode::new(bed, own, eud, container) {
+                Ok(up) => {
+                    entries.push(Ok(up));
+                    continue;
+                }
+                Err(unplaced) => {
+                    let Unplaced {
+                        misplaced,
+                        bed,
+                        own,
+                        eud,
+                        container,
+                    } = *unplaced;
+                    let entry = NodeLedger {
+                        bed,
+                        own,
+                        eud,
+                        container: Some(container),
+                    };
+                    (Step::AddNamespace(misplaced.given), misplaced.into(), entry)
+                }
+            },
             Err(source) => {
-                warn!(%node, error = as_dyn_error(&source), "preparing a container failed too");
+                let entry = NodeLedger {
+                    bed,
+                    own,
+                    eud,
+                    container: None,
+                };
+                (Step::PrepareContainer(node), source, entry)
             }
+        };
+        entries.push(Err(entry));
+        if failed.is_none() {
+            failed = Some((step, source));
+        } else {
+            warn!(%node, %step, error = as_dyn_error(&source), "preparing a node failed too");
         }
     }
-    if let Some(failed) = failed {
-        return Err(failed);
+    if let Some((step, source)) = failed {
+        let nodes = entries
+            .into_iter()
+            .map(|entry| match entry {
+                Ok(up) => NodeLedger::of_up(up),
+                Err(unprepared) => unprepared,
+            })
+            .collect();
+        return Err((step, source, nodes));
     }
-    let boots = prepared.iter().map(|(node, container)| async move {
-        let step = Step::BootContainer(*node);
-        port.boot(container)
+    // None failed: every entry is a whole node.
+    let nodes: Vec<UpNode<C::Prepared>> = entries.into_iter().filter_map(Result::ok).collect();
+    let boots = nodes.iter().map(|up| async move {
+        let step = Step::BootContainer(up.id());
+        port.boot(up.container())
             .instrument(step.span())
             .await
             .map_err(|e| (step, e))
     });
-    try_join_all(boots).await.map(drop)
+    match try_join_all(boots).await {
+        Ok(_) => Ok(nodes),
+        Err((step, source)) => {
+            let nodes = nodes.into_iter().map(NodeLedger::of_up).collect();
+            Err((step, source, nodes))
+        }
+    }
 }
 
-impl<'l, P: PortSet> Up<'l, P> {
+impl<P: PortSet> Up<'_, P> {
     /// The entrances of its namespaces, for the run's recorders.
     pub(crate) fn entrances(&self) -> Entrances {
         Entrances::of(self.nodes.namespaces())
@@ -443,11 +493,11 @@ impl<'l, P: PortSet> Up<'l, P> {
     /// What completes if the medium stops while the testbed is up, and the play of `script` from
     /// `start`, the run's t = 0 (ADR-105): the links following the nodes and the events at their
     /// times, each written into `log`, which returns only if an update, an event or a row fails
-    /// ([`play`]). The script is the one [`up`] made with this testbed, so the run is played once,
-    /// on the nodes its events were found on.
+    /// ([`play`]). The events are the testbed's own, on its nodes; the script is the run's one, so
+    /// the run is played once.
     pub(crate) fn hold_from<'a>(
         &'a mut self,
-        script: Script<'l>,
+        script: Script,
         start: Instant,
         log: &'a mut EventLog,
     ) -> (
@@ -461,11 +511,7 @@ impl<'l, P: PortSet> Up<'l, P> {
             medium,
             ..
         } = self;
-        let Script {
-            mut links,
-            cues,
-            lock: PhantomData,
-        } = script;
+        let Script { mut links } = script;
         let (radios, eud_links, containers) = (&ports.radios, &ports.links, &ports.containers);
         let radar = &mut ports.radar;
         let played = async move {
@@ -475,7 +521,6 @@ impl<'l, P: PortSet> Up<'l, P> {
                 radar,
                 containers,
                 nodes,
-                cues: &cues,
             };
             play(air, &mut links, targets, log, start).await
         };
@@ -494,19 +539,13 @@ impl<'l, P: PortSet> Up<'l, P> {
         } = self;
         // Removed: nothing to log when the guard goes.
         std::mem::forget(not_down);
-        let (namespaces, containers) = nodes
-            .into_nodes()
-            .into_iter()
-            .map(|up| {
-                let node = up.id();
-                let (_, own, eud, container) = up.into_parts();
-                (NodeNetns { node, own, eud }, (node, container))
-            })
-            .unzip();
         let built = Built {
             medium: air,
-            namespaces,
-            containers,
+            nodes: nodes
+                .into_nodes()
+                .into_iter()
+                .map(NodeLedger::of_up)
+                .collect(),
         };
         (ports, built)
     }
@@ -547,27 +586,32 @@ async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFail
         containers,
         radar: _,
     } = ports;
+    let Built {
+        medium: started,
+        mut nodes,
+    } = built;
     let containers = &containers;
-    let removals = built
-        .containers
-        .into_iter()
-        .map(|(node, container)| async move {
-            let step = Removal::Container(node);
-            containers
-                .remove(container)
-                .instrument(step.span())
-                .await
-                .map_err(|e| (step, e))
-        });
+    let prepared: Vec<(NodeId, Prepared<P>)> = nodes
+        .iter_mut()
+        .filter_map(|node| Some((node.bed.id(), node.container.take()?)))
+        .collect();
+    let removals = prepared.into_iter().map(|(node, container)| async move {
+        let step = Removal::Container(node);
+        containers
+            .remove(container)
+            .instrument(step.span())
+            .await
+            .map_err(|e| (step, e))
+    });
     let mut failures: Vec<RemovalFailed> = join_all(removals)
         .await
         .into_iter()
         .filter_map(Result::err)
         .map(RemovalFailed::from)
         .collect();
-    for netns in &built.namespaces {
-        let step = Removal::Detach(netns.node);
-        if let Err(source) = links.detach_node(&netns.own).instrument(step.span()).await {
+    for node in &nodes {
+        let step = Removal::Detach(node.bed.id());
+        if let Err(source) = links.detach_node(&node.own).instrument(step.span()).await {
             failures.push(RemovalFailed { step, source });
         }
     }
@@ -576,8 +620,8 @@ async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFail
         failures.push(RemovalFailed { step, source });
     }
     // The reverse of their order: a node's EUD's, then its own.
-    for netns in built.namespaces.into_iter().rev() {
-        for netns in netns.eud.into_iter().chain([netns.own]) {
+    for node in nodes.into_iter().rev() {
+        for netns in node.eud.into_iter().chain([node.own]) {
             let step = Removal::Namespace(netns.netns());
             if let Err(source) = port.delete(netns).instrument(step.span()).await {
                 failures.push(RemovalFailed { step, source });
@@ -585,7 +629,7 @@ async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFail
         }
     }
     let step = Removal::Medium;
-    if let Err(source) = medium.stop(built.medium).instrument(step.span()).await {
+    if let Err(source) = medium.stop(started).instrument(step.span()).await {
         failures.push(RemovalFailed { step, source });
     }
     failures
