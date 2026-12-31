@@ -288,7 +288,9 @@ pub(crate) trait Datagram {
         to: SocketAddrV4,
     ) -> impl Future<Output = io::Result<()>> + Send;
 
-    /// Waits for a datagram and puts it in `buffer`; its length.
+    /// Waits for a datagram and puts it in `buffer`; its length. Cancel-safe: dropped before it
+    /// is ready, it took no datagram, as a flow's receiver drops it each minute to log what it left
+    /// out (`receive_each`).
     fn recv(&self, buffer: &mut [u8]) -> impl Future<Output = io::Result<usize>> + Send;
 }
 
@@ -296,7 +298,8 @@ pub(crate) trait Datagram {
 /// [`Sockets`].
 pub(crate) trait Group {
     /// Waits for a datagram to the group, or to the broadcast address, from an address other than
-    /// its own, and puts it in `buffer`: where its payload is there, and its source.
+    /// its own, and puts it in `buffer`: where its payload is there, and its source. Cancel-safe,
+    /// as [`Datagram::recv`] is.
     fn recv_from(
         &self,
         buffer: &mut [u8],
@@ -916,7 +919,8 @@ async fn receive_each<R: Receiver>(
     );
     loop {
         let received = tokio::select! {
-            // Both are cancel-safe: a receive cancelled took no datagram.
+            // Both are cancel-safe: a receive cancelled took no datagram ([`Datagram::recv`],
+            // [`Group::recv_from`]).
             biased;
             _ = minutes.tick() => {
                 left_out.tick();

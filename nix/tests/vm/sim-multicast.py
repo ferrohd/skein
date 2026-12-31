@@ -730,11 +730,15 @@ with subtest("the relays' bands, logged (#435): the packet type's by the default
     means = {link: round(statistics.mean(each), 1) for link, each in sorted(throughputs.items())}
     machine.log(f"neighbours' throughput (Mb/s), {began:.0f}–{ended:.0f} s: {means}")
 
-with subtest("stopping the run removes the testbed, and judges its assert: every broadcast reached every other EUD"):
+with subtest(
+    "stopping the run removes the testbed, and judges its assert: every broadcast reached every other EUD; no receiver "
+    "left out a datagram it should not have got"
+):
     machine.succeed(f"systemctl stop {UNIT}")
     assert 'ending = "stopped"' in machine.succeed(f"cat {run}/run.toml")
     journal = guest_files["output"](machine, f"journalctl -u {UNIT} -o cat").decode()
     assert "1 of 1 asserts held" in journal, journal
+    assert "flow datagrams left out" not in journal, journal
     report = {(r["assert"], r["threshold"]): r for r in rows(f"{run}/report/asserts.csv")}
     assert {key: r["verdict"] for key, r in report.items()} == {("broadcast-delivered", "rate == 1"): "pass"}, report
     # A sample for each datagram and each other EUD.
