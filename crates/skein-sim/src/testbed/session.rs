@@ -215,7 +215,7 @@ fn utc_now() -> Timestamp {
 /// or a link's update, an event, the recorder or the log failed, [`RunError::Teardown`] if it
 /// cannot all be removed.
 pub(crate) async fn drive<P: PortSet, T: Recorder>(
-    lock: &RunLock,
+    lock: &mut RunLock,
     plan: &Plan,
     ports: Ports<P>,
     mut recorder: T,
@@ -344,12 +344,12 @@ pub async fn run(
     let basic = airtime::basic_rates(plan.links().basic_rates()).map_err(RunError::Airtime)?;
     let keys = DebugfsKeys::new(&paths.debugfs);
     let airtime = ThreadedAirtime::new(&paths.wmediumd_frames, dir.clone(), basic, keys);
-    let lock = RunLock::acquire(&paths.lock)?;
+    let mut lock = RunLock::acquire(&paths.lock)?;
     let systemd = connect().await?;
     let mut namespaces = NetnsFiles::new(&paths.netns);
     let mut medium = wmediumd(systemd.clone(), paths);
     let containers = NodeContainers::new(systemd, paths.containers.clone(), &paths.netns);
-    lifecycle::clean(&lock, &containers, &mut namespaces, &mut medium).await?;
+    lifecycle::clean(&mut lock, &containers, &mut namespaces, &mut medium).await?;
     let ports = Ports::<Simhost> {
         radios: Genl::default(),
         namespaces,
@@ -377,7 +377,7 @@ pub async fn run(
         events: log,
     };
     drive(
-        &lock,
+        &mut lock,
         plan,
         ports,
         (announcer, ((traffic, metrics), airtime)),
@@ -394,12 +394,12 @@ pub async fn run(
 /// [`RunError::Lock`] if a run is active, [`RunError::Connect`] if systemd cannot be reached,
 /// [`RunError::Clean`] if leftovers cannot be removed.
 pub async fn clean(paths: &Paths) -> Result<Leftovers, RunError> {
-    let lock = RunLock::acquire(&paths.lock)?;
+    let mut lock = RunLock::acquire(&paths.lock)?;
     let systemd = connect().await?;
     let mut medium = wmediumd(systemd.clone(), paths);
     let containers = NodeContainers::new(systemd, paths.containers.clone(), &paths.netns);
     let mut namespaces = NetnsFiles::new(&paths.netns);
-    Ok(lifecycle::clean(&lock, &containers, &mut namespaces, &mut medium).await?)
+    Ok(lifecycle::clean(&mut lock, &containers, &mut namespaces, &mut medium).await?)
 }
 
 /// A connection to systemd, which every unit of a run shares.

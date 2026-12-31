@@ -142,9 +142,9 @@ impl<'a, P: PortSet, T, S> Drive<'a, P, T, S> {
         T: Recorder,
         S: Future<Output = ()>,
     {
-        let lock = RunLock::fake();
+        let mut lock = RunLock::fake();
         drive(
-            &lock,
+            &mut lock,
             self.plan,
             self.ports,
             self.recorder,
@@ -514,7 +514,7 @@ fn a_run_whose_event_row_cannot_be_written_ends_with_it_and_reports_it_once() {
         // A disk with no room left.
         let events = EventLog::on_device(Path::new("/dev/full"));
         let result = runtime.block_on(drive(
-            &RunLock::fake(),
+            &mut RunLock::fake(),
             &plan,
             ports(&log),
             FakeRecorder::new(&log),
