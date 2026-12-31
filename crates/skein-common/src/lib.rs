@@ -34,6 +34,7 @@ pub mod mtu;
 pub mod name;
 pub mod node_id;
 pub mod non_empty;
+pub mod passphrase;
 pub mod radio;
 pub mod regulatory;
 #[cfg(any(test, feature = "test-util"))]

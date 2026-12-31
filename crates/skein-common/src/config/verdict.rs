@@ -12,11 +12,11 @@ use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray}
 
 use super::checks::Provisioned;
 use super::mounting::Ground;
-use super::values::{Passphrase, PassphraseError};
 use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
 use crate::identity::{MacAddress, MacRole, MeshId, NodeId};
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
+use crate::passphrase::{Passphrase, PassphraseProblem};
 use crate::radio::{Band, Khz, Mounting, Regdomain};
 use crate::regulatory::{BandLimits, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band};
 use crate::tx_power::{self, Antenna, AntennaFault, BelowMinimum, TxCeiling};
@@ -48,15 +48,6 @@ pub enum CheckId {
 
 impl TextForm for CheckId {
     const WHAT: &'static str = "check";
-}
-
-/// Why the passphrase cannot be used (ADR-076).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PassphraseProblem {
-    /// `/persist/skein/mesh-passphrase` does not exist.
-    NoFile,
-    /// The file exists but is not a valid passphrase.
-    Invalid(PassphraseError),
 }
 
 /// One item a node needs before it may transmit (ADR-076, ADR-079). A node that is not provisioned

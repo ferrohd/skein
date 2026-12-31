@@ -7,17 +7,14 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use zeroize::Zeroizing;
-
 use super::error::ConfigError;
 use super::{Assessment, Inputs, assess};
+use crate::passphrase::{self, PASSPHRASE_PATH};
 
 /// `/etc/skein/defaults.toml` (07 §4).
 pub const DEFAULTS_PATH: &str = "/etc/skein/defaults.toml";
 /// `/persist/skein/node.toml` (07 §9).
 pub const NODE_PATH: &str = "/persist/skein/node.toml";
-/// `/persist/skein/mesh-passphrase` (ADR-076).
-pub const PASSPHRASE_PATH: &str = "/persist/skein/mesh-passphrase";
 /// `/etc/skein/profiles.json` (ADR-076).
 pub const PROFILES_PATH: &str = "/etc/skein/profiles.json";
 
@@ -60,9 +57,9 @@ pub fn load(paths: &Paths) -> Assessment {
                 })
             })
             .transpose()?;
-        // Wiped once assessed (ADR-115). `fs::read` sizes the buffer from the file's length, so it
-        // never grows, which would leave a copy behind.
-        let passphrase = read_optional(&paths.passphrase)?.map(Zeroizing::new);
+        // Wiped once assessed (ADR-115).
+        let passphrase =
+            passphrase::read(&paths.passphrase).map_err(|e| io_error(&paths.passphrase, e))?;
         Ok(assess(&Inputs {
             defaults_toml: &defaults,
             node_toml: node.as_deref(),

@@ -1,13 +1,20 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Validated values of the node configuration (07 §9, ADR-076, ADR-077); the node ID, the mesh
-//! name and the callsign live in [`crate::identity`].
+//! The mesh passphrase (ADR-076 item 3, ADR-115): its file's path, its read into a buffer that is
+//! wiped when dropped, its validation into a [`Passphrase`], and why a node has none
+//! ([`PassphraseProblem`]). Only radiod, gossipd and the simulator read it (ADR-190 item 9). It
+//! names nothing else of this crate, so it moves into a crate of its own (ADR-190 item 4).
 
 use std::fmt;
+use std::io;
+use std::path::Path;
 
 use thiserror::Error;
-use zeroize::{Zeroize as _, ZeroizeOnDrop};
+use zeroize::{Zeroize as _, ZeroizeOnDrop, Zeroizing};
+
+/// `/persist/skein/mesh-passphrase` (ADR-076).
+pub const PASSPHRASE_PATH: &str = "/persist/skein/mesh-passphrase";
 
 /// Shortest mesh passphrase in characters (ADR-076).
 const PASSPHRASE_MIN_CHARS: usize = 8;
@@ -33,7 +40,7 @@ pub enum PassphraseError {
 ///
 /// ```compile_fail,E0277
 /// fn copied<T: Clone>() {}
-/// copied::<skein_common::config::Passphrase>();
+/// copied::<skein_common::passphrase::Passphrase>();
 /// ```
 pub struct Passphrase(String);
 
@@ -101,7 +108,7 @@ impl fmt::Debug for Passphrase {
 }
 
 /// What `Debug` shows in place of a secret.
-pub(super) struct Redacted;
+pub struct Redacted;
 
 impl fmt::Debug for Redacted {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -109,75 +116,29 @@ impl fmt::Debug for Redacted {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use rstest::rstest;
-
-    use super::*;
-
-    #[test]
-    fn passphrase_file_loses_exactly_one_trailing_newline() {
-        let read = |content: &[u8]| {
-            Passphrase::from_file_content(content).map(|p| p.expose_secret().to_owned())
-        };
-        assert_eq!(read(b"correct horse"), Ok("correct horse".to_owned()));
-        assert_eq!(read(b"correct horse\n"), Ok("correct horse".to_owned()));
-        assert_eq!(read(b"correct horse\r\n"), Ok("correct horse".to_owned()));
-        assert_eq!(read(b" spaced  "), Ok(" spaced  ".to_owned()));
-        assert_eq!(
-            read(b"correct horse\n\n"),
-            Err(PassphraseError::NotPrintableAscii)
-        );
-        assert_eq!(read(b"short"), Err(PassphraseError::WrongLength(5)));
-        assert_eq!(read(&[b'a'; 64]), Err(PassphraseError::WrongLength(64)));
-        assert_eq!(
-            read("pässphrase".as_bytes()),
-            Err(PassphraseError::NotPrintableAscii)
-        );
-    }
-
-    #[test]
-    fn passphrase_debug_output_hides_the_secret() {
-        let p = Passphrase::from_file_content(b"correct horse").expect("valid");
-        assert_eq!(format!("{p:?}"), "Passphrase(<redacted>)");
-    }
-
-    #[rstest]
-    #[case::the_same_text(b"correct horse", b"correct horse\n", true)]
-    #[case::another_text(b"correct horse", b"correct mouse", false)]
-    #[case::a_longer_text(b"correct horse", b"correct horses", false)]
-    #[case::a_different_case(b"correct horse", b"Correct horse", false)]
-    fn passphrases_are_the_same_when_their_texts_are(
-        #[case] a: &[u8],
-        #[case] b: &[u8],
-        #[case] same: bool,
-    ) {
-        let read = |content| Passphrase::from_file_content(content).expect("valid");
-        let (a, b) = (read(a), read(b));
-        assert_eq!((a.is_same_as(&b), b.is_same_as(&a)), (same, same));
-        assert!(a.is_same_as(&a));
-    }
-
-    #[test]
-    fn a_passphrase_is_wiped_as_it_is_dropped() {
-        let mut p = Passphrase::from_file_content(b"correct horse\n").expect("valid");
-        assert_eq!(
-            p.0.capacity(),
-            "correct horse".len(),
-            "filled without growing"
-        );
-        p.wipe();
-        assert_eq!(p.expose_secret(), "");
-    }
-
-    /// A passphrase is never copied: it is not `Clone`. This does not compile if it is: both
-    /// impls would apply.
-    const _: () = {
-        trait AmbiguousIfClone<A> {
-            const NEVER_COPIED: () = ();
-        }
-        impl<T> AmbiguousIfClone<()> for T {}
-        impl<T: Clone> AmbiguousIfClone<u8> for T {}
-        let () = <Passphrase as AmbiguousIfClone<_>>::NEVER_COPIED;
-    };
+/// Why the passphrase cannot be used (ADR-076).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassphraseProblem {
+    /// `/persist/skein/mesh-passphrase` does not exist.
+    NoFile,
+    /// The file exists but is not a valid passphrase.
+    Invalid(PassphraseError),
 }
+
+/// Reads the passphrase file at `path` ([`PASSPHRASE_PATH`] on a node): `None` if there is none, as
+/// on a fresh node ([`PassphraseProblem::NoFile`]). [`Passphrase::from_file_content`] makes the
+/// passphrase of the content. The content is wiped when dropped (ADR-115): `fs::read` sizes the
+/// buffer from the file's length, so it never grows, which would leave a copy behind.
+///
+/// # Errors
+/// The [`io::Error`] of any other failure to read the file.
+pub fn read(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests;
