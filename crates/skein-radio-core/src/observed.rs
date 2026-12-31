@@ -149,7 +149,7 @@ pub enum Applied<P> {
     InterfaceCreated,
     /// radiod started the band with `plan`, or adopted it running as `plan` has it (ADR-191).
     Started {
-        /// The plan the band started with.
+        /// The plan the band started or was adopted with.
         plan: P,
         /// The TX power radiod set right before the start or since, if it did.
         tx_power: Option<TxLevel>,
@@ -295,19 +295,25 @@ impl<P> ObservedBand<P> {
     /// the TX power reconciles from its read-back after the join, or is set before it. Only a
     /// band radiod has no record of starting is adopted, which includes one whose interface
     /// radiod created (its start may have failed while the unit still came up, ADR-192); a start
-    /// radiod recorded stands, as it knows the level radiod set.
-    fn adopt(&mut self, adopted: Adopted<P>) {
+    /// radiod recorded stands, as it knows the level radiod set. An adoption whose own readings
+    /// show no interface contradicts ADR-191 item 1 and is refused: the band is then planned as
+    /// one radiod has no record of.
+    fn adopt(&mut self, adopted: Adopted<P>) -> Adoption {
         match self.applied {
+            Applied::Started {
+                plan: _,
+                tx_power: _,
+            } => Adoption::RecordKept,
+            Applied::Stopped | Applied::InterfaceCreated if !self.readings.has_interface() => {
+                Adoption::NoInterface
+            }
             Applied::Stopped | Applied::InterfaceCreated => {
                 self.applied = Applied::Started {
                     plan: *adopted.plan,
                     tx_power: None,
                 };
+                Adoption::Recorded
             }
-            Applied::Started {
-                plan: _,
-                tx_power: _,
-            } => {}
         }
     }
 }
@@ -322,8 +328,8 @@ impl<P> ObservedBand<P> {
 ///
 /// The core never makes one from its own state: from S3.04 the core decides an adoption itself,
 /// from what the shell read, and that decision is the only constructor (ADR-197); until then the
-/// shell's adoption check builds one through [`Adopted::checked`]. Its field is private, so no code
-/// outside the crate writes one:
+/// shell's adoption check builds one through [`Adopted::checked`]. Its field is private, so code
+/// outside the crate makes one only through [`Adopted::checked`]:
 ///
 /// ```compile_fail,E0451
 /// use skein_radio_core::Adopted;
@@ -353,6 +359,28 @@ impl<P> Adopted<P> {
             plan: Box::new(plan),
         }
     }
+}
+
+/// What an adoption the shell handed the core came to (ADR-191), for the shell's log and the
+/// status. The text form is its label.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Adoption {
+    /// Recorded as started with the plan the shell's check passed for.
+    #[strum(to_string = "recorded")]
+    Recorded,
+    /// radiod has a record of starting the band, which stands.
+    #[strum(to_string = "record-kept")]
+    RecordKept,
+    /// Refused: the observation's own readings show no interface for the band, or none read,
+    /// while ADR-191 item 1 requires one.
+    #[strum(to_string = "no-interface")]
+    NoInterface,
+}
+
+impl TextForm for Adoption {
+    const WHAT: &'static str = "adoption";
 }
 
 /// What the shell hands back after a [`Command::Observe`](crate::Command::Observe): each band's
@@ -440,20 +468,19 @@ impl Observed {
         self.mesh5.readings = readings[Band::Mesh5];
     }
 
-    /// What the shell observed: each band's readings, and each band it adopted.
-    pub(crate) fn observe(&mut self, observation: Observation) {
+    /// What the shell observed: each band's readings, and each band it adopted; gives what each
+    /// adoption came to.
+    pub(crate) fn observe(&mut self, observation: Observation) -> PerBand<Option<Adoption>> {
         let Observation {
             readings,
             mesh24,
             mesh5,
         } = observation;
         self.read(readings);
-        if let Some(adopted) = mesh24 {
-            self.mesh24.adopt(adopted);
-        }
-        if let Some(adopted) = mesh5 {
-            self.mesh5.adopt(adopted);
-        }
+        PerBand::new(
+            mesh24.map(|adopted| self.mesh24.adopt(adopted)),
+            mesh5.map(|adopted| self.mesh5.adopt(adopted)),
+        )
     }
 
     /// Records the actions that ran on each band, in their order: only a run's report

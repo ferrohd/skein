@@ -6,7 +6,6 @@
 //! record keeps a plan without reading it.
 
 use rstest::rstest;
-use skein_common::config::BandVerdict;
 use skein_common::tx_power::{TxLevel, TxPower};
 
 use super::*;
@@ -32,10 +31,9 @@ enum Act {
 #[track_caller]
 fn power(dbm: u8) -> TxPower {
     let desired = testing::desired(GROUND);
-    let BandVerdict::Run(plan) = desired.mesh24() else {
-        panic!("mesh24 runs")
-    };
-    let power = plan.tx_ceiling().with_card_max(TxLevel::from_dbm(dbm));
+    let power = testing::mesh24_plan(&desired)
+        .tx_ceiling()
+        .with_card_max(TxLevel::from_dbm(dbm));
     assert_eq!(power.level(), TxLevel::from_dbm(dbm), "at most 15 dBm");
     power
 }

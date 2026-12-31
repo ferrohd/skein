@@ -14,7 +14,7 @@ use skein_common::tx_power::TxLevel;
 use strum::VariantArray;
 
 use super::*;
-use crate::observed::{Adopted, MeshLink, Observation, Reading};
+use crate::observed::{Adopted, Adoption, MeshLink, Observation, Reading, UnitState};
 use crate::plan::{BandAction, BandActionKind};
 use crate::ran::BandResult;
 use crate::testing::{self, GROUND, OTHER_PASSPHRASE, PASSPHRASE, UAS, unread};
@@ -442,13 +442,14 @@ fn a_report_of_a_failed_action_the_plan_does_not_have_is_refused(
 }
 
 /// Readings of the test node's `mesh24` running as `GROUND` has it: joined, at `level` of a
-/// 23 dBm card, in Italy.
+/// 23 dBm card, in Italy, its unit running.
 fn mesh24_joined_at(level: u8) -> Readings {
     Readings {
         link: Reading::Known(MeshLink::Joined),
         tx_power: Reading::Known(TxLevel::from_dbm(level)),
         card_max: Reading::Known(TxLevel::from_dbm(23)),
         regdomain: Reading::Known(testing::regdomain("IT")),
+        unit: Reading::Known(UnitState::Running),
     }
 }
 
@@ -467,19 +468,39 @@ enum Found {
 /// The lines of `mesh24`'s steps in the plan the step runs.
 #[track_caller]
 fn mesh24_lines(step: Step) -> Vec<String> {
-    lines_of(run_of(step).mesh24())
+    testing::lines(run_of(step).mesh24())
 }
 
 /// ADR-191: a band radiod has no record of is recorded as started when the shell adopted it,
 /// and only then; the planner then treats it as a band it started, so its TX power reconciles
 /// from its read-back after the join, or is set before it, and a plan that differs starts it
-/// again. A band the shell did not adopt is stopped and started (`unrecorded`).
+/// again. A band the shell did not adopt is stopped and started (`unrecorded`), and so is one
+/// whose adoption its own readings contradict, as they show no interface.
 #[rstest]
-#[case::at_the_desired_level(Found::Adopted, mesh24_joined_at(15), &["nothing to do: runs"])]
+#[case::at_the_desired_level(
+    Found::Adopted,
+    mesh24_joined_at(15),
+    Some(Adoption::Recorded),
+    &["nothing to do: runs"]
+)]
 #[case::at_another_level(
     Found::Adopted,
     mesh24_joined_at(18),
+    Some(Adoption::Recorded),
     &["set-tx-power 15 dBm: read-back-differs (18 dBm)"]
+)]
+#[case::its_tx_power_unread(
+    Found::Adopted,
+    Readings { tx_power: Reading::Unknown, ..mesh24_joined_at(15) },
+    Some(Adoption::Recorded),
+    &["set-tx-power 15 dBm: not-set"]
+)]
+// Without the card's maximum, a read-back is not compared (ADR-183 item 5).
+#[case::its_card_maximum_unread(
+    Found::Adopted,
+    Readings { card_max: Reading::Unknown, ..mesh24_joined_at(20) },
+    Some(Adoption::Recorded),
+    &["set-tx-power 15 dBm: not-set"]
 )]
 #[case::before_its_join(
     Found::Adopted,
@@ -488,16 +509,24 @@ fn mesh24_lines(step: Step) -> Vec<String> {
         tx_power: Reading::Unknown,
         ..mesh24_joined_at(15)
     },
+    Some(Adoption::Recorded),
     &["set-tx-power 15 dBm: not-set"]
 )]
 #[case::without_its_interface(
     Found::Adopted,
     Readings { link: Reading::Known(MeshLink::NoInterface), ..Readings::UNKNOWN },
-    &["create-interface: gone", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
+    Some(Adoption::NoInterface),
+    &[
+        "stop: unit-may-run (unread)",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: not-started",
+    ]
 )]
 #[case::checked_for_another_plan(
     Found::AdoptedWithAnotherPassphrase,
     mesh24_joined_at(15),
+    Some(Adoption::Recorded),
     &[
         "stop: plan-changed (passphrase)",
         "create-interface: after-stop",
@@ -508,6 +537,7 @@ fn mesh24_lines(step: Step) -> Vec<String> {
 #[case::not_adopted(
     Found::NotAdopted,
     mesh24_joined_at(15),
+    None,
     &[
         "stop: unrecorded",
         "create-interface: after-stop",
@@ -518,10 +548,10 @@ fn mesh24_lines(step: Step) -> Vec<String> {
 fn a_band_radiod_has_no_record_of_is_started_in_its_record_only_if_the_shell_adopted_it(
     #[case] found: Found,
     #[case] mesh24: Readings,
+    #[case] adoption: Option<Adoption>,
     #[case] expected: &[&str],
 ) {
     let t0 = testing::start();
-    let desired = testing::desired(GROUND);
     let checked = match found {
         Found::Adopted => Some(testing::desired(GROUND)),
         Found::AdoptedWithAnotherPassphrase => Some(Desired::from(&testing::assessment(
@@ -531,17 +561,14 @@ fn a_band_radiod_has_no_record_of_is_started_in_its_record_only_if_the_shell_ado
         Found::NotAdopted => None,
     };
     let readings = PerBand::new(mesh24, Readings::UNKNOWN);
-    let observation = match checked {
+    let observation = match &checked {
         None => Observation::new(readings),
-        Some(checked) => {
-            let BandVerdict::Run(plan) = checked.mesh24() else {
-                panic!("mesh24 runs")
-            };
-            Observation::new(readings).adopting_mesh24(Adopted::checked(plan.clone()))
-        }
+        Some(checked) => Observation::new(readings)
+            .adopting_mesh24(Adopted::checked(testing::mesh24_plan(checked).clone())),
     };
-    let (mut core, _) = RadioCore::start(desired, t0);
+    let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
     let step = core.handle(Input::Observed(observation), t0);
+    assert_eq!(core.status().bands[Band::Mesh24].adoption, adoption);
     assert_eq!(mesh24_lines(step), expected);
 }
 
@@ -549,10 +576,12 @@ fn a_band_radiod_has_no_record_of_is_started_in_its_record_only_if_the_shell_ado
 fn an_adopted_band_is_recorded_as_started_with_no_tx_power() {
     let t0 = testing::start();
     let desired = testing::desired(GROUND);
-    let BandVerdict::Run(plan) = desired.mesh5() else {
-        panic!("mesh5 runs")
+    let joined = Readings {
+        link: Reading::Known(MeshLink::Joined),
+        ..Readings::UNKNOWN
     };
-    let observation = Observation::new(unread()).adopting_mesh5(Adopted::checked(plan.clone()));
+    let observation = Observation::new(PerBand::new(Readings::UNKNOWN, joined))
+        .adopting_mesh5(Adopted::checked(testing::mesh5_plan(&desired).clone()));
     let (mut core, _) = RadioCore::start(desired, t0);
     let _step = core.handle(Input::Observed(observation), t0);
     let status = core.status();
@@ -563,7 +592,9 @@ fn an_adopted_band_is_recorded_as_started_with_no_tx_power() {
             tx_power: None
         }
     );
+    assert_eq!(status.bands[Band::Mesh5].adoption, Some(Adoption::Recorded));
     assert_eq!(status.bands[Band::Mesh24].applied, Applied::Stopped);
+    assert_eq!(status.bands[Band::Mesh24].adoption, None);
 }
 
 /// A band the shell adopted whose verdict keeps it down is stopped, as one radiod started.
@@ -571,19 +602,16 @@ fn an_adopted_band_is_recorded_as_started_with_no_tx_power() {
 fn an_adopted_band_its_verdict_keeps_down_is_stopped() {
     let t0 = testing::start();
     let ground = testing::desired(GROUND);
-    let BandVerdict::Run(plan) = ground.mesh5() else {
-        panic!("mesh5 runs")
-    };
     let joined = Readings {
         link: Reading::Known(MeshLink::Joined),
         ..Readings::UNKNOWN
     };
     let observation = Observation::new(PerBand::new(Readings::UNKNOWN, joined))
-        .adopting_mesh5(Adopted::checked(plan.clone()));
+        .adopting_mesh5(Adopted::checked(testing::mesh5_plan(&ground).clone()));
     let (mut core, _) = RadioCore::start(testing::desired(UAS), t0);
     let plan = run_of(core.handle(Input::Observed(observation), t0));
     assert_eq!(
-        lines_of(plan.mesh5()),
+        testing::lines(plan.mesh5()),
         ["stop: verdict-down (mounting-forbids-band)"]
     );
 }
@@ -602,11 +630,8 @@ fn a_band_whose_interface_radiod_created_is_adopted() {
         Applied::InterfaceCreated
     );
     let desired = testing::desired(GROUND);
-    let BandVerdict::Run(plan) = desired.mesh24() else {
-        panic!("mesh24 runs")
-    };
     let observation = Observation::new(PerBand::new(mesh24_joined_at(15), Readings::UNKNOWN))
-        .adopting_mesh24(Adopted::checked(plan.clone()));
+        .adopting_mesh24(Adopted::checked(testing::mesh24_plan(&desired).clone()));
     observes(
         &core.handle(Input::Event(EventSource::WpaSupplicant), t0),
         Wake::Event(EventSource::WpaSupplicant),
@@ -624,31 +649,24 @@ fn an_adoption_of_a_band_radiod_has_a_record_of_changes_nothing() {
     let t0 = testing::start();
     let mut core = converged(GROUND, t0);
     let desired = testing::desired(GROUND);
-    let BandVerdict::Run(plan) = desired.mesh24() else {
-        panic!("mesh24 runs")
-    };
     let card = Readings {
         card_max: Reading::Known(TxLevel::from_dbm(12)),
         ..Readings::UNKNOWN
     };
     let observation = Observation::new(PerBand::new(card, Readings::UNKNOWN))
-        .adopting_mesh24(Adopted::checked(plan.clone()));
+        .adopting_mesh24(Adopted::checked(testing::mesh24_plan(&desired).clone()));
     observes(
         &core.handle(Input::Lost(Loss::NetlinkClosed), t0),
         Wake::Lost(Loss::NetlinkClosed),
     );
     let step = core.handle(Input::Observed(observation), t0);
     assert_eq!(
+        core.status().bands[Band::Mesh24].adoption,
+        Some(Adoption::RecordKept)
+    );
+    assert_eq!(
         mesh24_lines(step),
         ["set-tx-power 12 dBm: recorded-differs (15 dBm)"],
         "the record's 15 dBm, not an adopted band's unknown level"
     );
-}
-
-/// The lines of a band's steps.
-fn lines_of<P>(steps: &BandSteps<P>) -> Vec<String> {
-    match steps {
-        BandSteps::Settled(settled) => vec![format!("nothing to do: {settled}")],
-        BandSteps::Act(actions) => actions.iter().map(ToString::to_string).collect(),
-    }
 }
