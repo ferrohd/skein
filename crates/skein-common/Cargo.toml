@@ -18,21 +18,17 @@ workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-chacha20.workspace = true
-sha2.workspace = true
 toml.workspace = true
 strum.workspace = true
 vec1.workspace = true
-skein-passphrase.workspace = true
 hex.workspace = true
 
 [features]
-# Test helpers for other crates' tests: `name::assert_text_forms`, the fixtures in `fixtures` and the
-# constructors in `testing`, `regulatory::testing` and `tx_power::testing`.
+# Test helpers for other crates' tests: `name::assert_text_forms`, the profile data's fixtures in
+# `fixtures` and the constructors in `testing` and `regulatory::testing`.
 test-util = []
 
 [dev-dependencies]
-hex = { workspace = true, features = ["alloc"] }
 proptest.workspace = true
 rstest.workspace = true
 # Its doc examples use the `test-util` items (the shipped profiles in `fixtures`).

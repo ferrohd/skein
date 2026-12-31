@@ -1603,6 +1603,23 @@ dependencies = [
 name = "skein-common"
 version = "0.0.0"
 dependencies = [
+ "hex",
+ "proptest",
+ "rstest",
+ "serde",
+ "serde_json",
+ "skein-common",
+ "strum",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "vec1",
+]
+
+[[package]]
+name = "skein-config"
+version = "0.0.0"
+dependencies = [
  "chacha20",
  "hex",
  "proptest",
@@ -1616,7 +1633,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
- "vec1",
 ]
 
 [[package]]

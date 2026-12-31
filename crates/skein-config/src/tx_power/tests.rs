@@ -21,11 +21,11 @@ use strum::VariantArray;
 // formula within bare power limits; `a_shipped_profiles_band_limits_give_the_same_ceiling` ties
 // that to the public `ceiling`.
 use super::{ceiling_within as ceiling, *};
-use crate::fixtures::{POWER_LIMITS_JSON, PROFILES_JSON};
-use crate::name::assert_text_forms;
-use crate::radio::ProfileName;
-use crate::regulatory::ShippedProfiles;
-use crate::regulatory::testing::{TestLimits, power_limits};
+use skein_common::fixtures::{POWER_LIMITS_JSON, PROFILES_JSON};
+use skein_common::name::assert_text_forms;
+use skein_common::radio::ProfileName;
+use skein_common::regulatory::ShippedProfiles;
+use skein_common::regulatory::testing::{TestLimits, power_limits};
 
 /// `bands.<band>` of a profile, power fields only.
 #[derive(Deserialize)]

@@ -25,23 +25,18 @@
 //! Other crates' tests take its fixtures from `fixtures`, build its shared values with `testing`
 //! and the TX power formula's with `tx_power::testing` (feature `test-util`).
 
-pub mod chan_seq;
-pub mod config;
 pub mod error;
 #[cfg(any(test, feature = "test-util"))]
 pub mod fixtures;
 pub mod identity;
-pub mod keystream;
 pub mod mtu;
 pub mod name;
-pub mod node_id;
 pub mod non_empty;
 pub mod radio;
 pub mod regulatory;
 pub mod settings;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
-pub mod tx_power;
 pub mod units;
 
 /// Version of the Skein software, shared by all crates (07 §10).

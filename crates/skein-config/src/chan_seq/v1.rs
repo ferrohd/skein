@@ -16,11 +16,11 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 use sha2::{Digest, Sha256};
 
-use crate::identity::MeshId;
 pub(super) use crate::keystream::Keystream;
-use crate::non_empty::NonEmpty;
-use crate::radio::Pair40;
-use crate::regulatory::AllowedPairs;
+use skein_common::identity::MeshId;
+use skein_common::non_empty::NonEmpty;
+use skein_common::radio::Pair40;
+use skein_common::regulatory::AllowedPairs;
 
 /// Domain separation of the seed hash (ADR-060).
 const DOMAIN: &[u8] = b"skein-chan-v1";

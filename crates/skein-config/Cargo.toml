@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "skein-config"
+description = "Skein's validator: the validated node configuration, the TX power formula, chan-seq-v1 and node-id-v1 (ADR-190)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Only the dependencies on its list in `nix/rust.nix` (ADR-190 item 5, `checks.crate-deps`).
+[dependencies]
+chacha20.workspace = true
+hex.workspace = true
+sha2.workspace = true
+skein-common.workspace = true
+skein-passphrase.workspace = true
+strum.workspace = true
+thiserror.workspace = true
+
+[features]
+# Test helpers for other crates' tests: the fixtures in `fixtures` and the constructors in
+# `testing`, which take the profile data's test limits.
+test-util = ["skein-common/test-util"]
+
+[dev-dependencies]
+hex = { workspace = true, features = ["alloc"] }
+proptest.workspace = true
+rstest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Its tests and doc examples use skein-common's `test-util` items (the shipped profiles, the test
+# limits).
+skein-common = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+toml.workspace = true

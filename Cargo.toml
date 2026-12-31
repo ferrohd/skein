@@ -21,6 +21,7 @@ publish = false
 [workspace.dependencies]
 skein-api = { path = "crates/skein-api" }
 skein-common = { path = "crates/skein-common" }
+skein-config = { path = "crates/skein-config" }
 skein-passphrase = { path = "crates/skein-passphrase" }
 skein-radio-core = { path = "crates/skein-radio-core" }
 skein-sim-model = { path = "crates/skein-sim-model" }

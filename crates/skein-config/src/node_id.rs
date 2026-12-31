@@ -13,7 +13,7 @@ use std::str::FromStr;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::identity::NodeId;
+use skein_common::identity::NodeId;
 
 /// Domain separation of the suggestion hash (ADR-079).
 const DOMAIN: &[u8] = b"skein-node-id-v1";

@@ -20,9 +20,9 @@ use strum::VariantArray;
 use super::v1::{Keystream, Seed, WordSource, shuffle, uniform_below};
 use super::*;
 use crate::fixtures::CHAN_SEQ_V1_JSON;
-use crate::identity::MeshName;
-use crate::name::assert_text_forms;
-use crate::radio::Channel5;
+use skein_common::identity::MeshName;
+use skein_common::name::assert_text_forms;
+use skein_common::radio::Channel5;
 
 /// A word source that replays the given words, for tests of the sampler and the shuffle.
 struct Scripted<'a>(std::iter::Copied<std::slice::Iter<'a, u32>>);

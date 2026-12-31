@@ -12,11 +12,11 @@ use std::num::NonZeroUsize;
 
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
-use crate::identity::MeshId;
-use crate::name::{TextForm, UnknownName};
-use crate::non_empty::NonEmpty;
-use crate::radio::Pair40;
-use crate::regulatory::{AllowedPairs, ChannelSelection};
+use skein_common::identity::MeshId;
+use skein_common::name::{TextForm, UnknownName};
+use skein_common::non_empty::NonEmpty;
+use skein_common::radio::Pair40;
+use skein_common::regulatory::{AllowedPairs, ChannelSelection};
 
 mod v1;
 

@@ -9,12 +9,12 @@ use super::mounting;
 use super::verdict::{
     BandRules, BandSettings, DownReason, FromProvisioning, LinkProfile, MissingItem, Plan, PlanMesh,
 };
-use crate::identity::{MeshName, NodeId};
-use crate::non_empty::{NonEmpty, both};
-use crate::radio::{Mounting, PerBand};
-use crate::regulatory::{CallsignId, Mesh5Band, Mesh24Band, Profile};
-use crate::settings::{NodeSettings, RadioSettings};
 use crate::tx_power::Antenna;
+use skein_common::identity::{MeshName, NodeId};
+use skein_common::non_empty::{NonEmpty, both};
+use skein_common::radio::{Mounting, PerBand};
+use skein_common::regulatory::{CallsignId, Mesh5Band, Mesh24Band, Profile};
+use skein_common::settings::{NodeSettings, RadioSettings};
 use skein_passphrase::PassphraseProblem;
 
 /// What a provisioned node has: everything it needs before a band may transmit (ADR-076, ADR-079),
