@@ -125,7 +125,7 @@ impl Ipv4Interface {
 
     /// The network's prefix length in bits.
     #[must_use]
-    pub(crate) const fn prefix_length(self) -> u8 {
+    pub const fn prefix_length(self) -> u8 {
         self.network.prefix_length()
     }
 }

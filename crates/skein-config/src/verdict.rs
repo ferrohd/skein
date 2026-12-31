@@ -601,13 +601,13 @@ impl<M: PlanMesh> Mesh24Plan<M> {
     /// The mesh's frequency: the centre of the profile's primary channel, with the HE40 secondary
     /// above it (05 §2.1).
     #[must_use]
-    pub(crate) const fn frequency(&self) -> Khz {
+    pub const fn frequency(&self) -> Khz {
         self.rules.channel().centre()
     }
 
     /// What this plan shares with every band's.
     #[must_use]
-    pub(crate) const fn band_plan(&self) -> BandPlan<'_, M> {
+    pub const fn band_plan(&self) -> BandPlan<'_, M> {
         self.band_plan_at(self.frequency())
     }
 }
@@ -622,13 +622,13 @@ impl<M: PlanMesh> Mesh5Plan<M> {
     /// Where the mesh starts: the centre of the operating pair's primary channel (04 §4.4,
     /// 05 §3.4), which carries the mesh. A radar move changes it at run time (`skein-radiod`).
     #[must_use]
-    pub(crate) fn frequency(&self) -> Khz {
+    pub fn frequency(&self) -> Khz {
         self.pair_sequence().operating().primary().centre()
     }
 
     /// What this plan shares with every band's.
     #[must_use]
-    pub(crate) fn band_plan(&self) -> BandPlan<'_, M> {
+    pub fn band_plan(&self) -> BandPlan<'_, M> {
         self.band_plan_at(self.frequency())
     }
 
