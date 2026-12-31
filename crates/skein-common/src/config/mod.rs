@@ -37,10 +37,10 @@ use checks::provisioning;
 use verdict::{Assumed, FromProvisioning};
 
 use crate::identity::{Callsign, MeshId, MeshName, NodeId};
-use crate::passphrase::{Passphrase, PassphraseProblem, Redacted};
 use crate::radio::{Band, Mounting, PerBand, ProfileName};
 use crate::regulatory::{Mesh5Band, Mesh24Band, ShippedProfiles};
 use crate::settings::{self, NodeSettings, Section};
+use skein_passphrase::{Passphrase, PassphraseProblem, Redacted};
 
 /// The content of the four inputs. `None` for a file that does not exist. `Debug` redacts the
 /// passphrase.

@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 
 use super::error::ConfigError;
 use super::{Assessment, Inputs, assess};
-use crate::passphrase::{self, PASSPHRASE_PATH};
 use crate::regulatory::PROFILES_PATH;
 use crate::settings::{self, DEFAULTS_PATH, NODE_PATH};
+use skein_passphrase::PASSPHRASE_PATH;
 
 /// Where [`load`] reads the four files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +49,8 @@ pub fn load(paths: &Paths) -> Assessment {
         let profiles = read_text(&paths.profiles)?;
         let node = settings::read_node(&paths.node)?;
         // Wiped once assessed (ADR-115).
-        let passphrase =
-            passphrase::read(&paths.passphrase).map_err(|e| io_error(&paths.passphrase, e))?;
+        let passphrase = skein_passphrase::read(&paths.passphrase)
+            .map_err(|e| io_error(&paths.passphrase, e))?;
         Ok(assess(&Inputs {
             defaults_toml: &defaults,
             node_toml: node.as_deref(),

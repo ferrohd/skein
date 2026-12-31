@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+[package]
+name = "skein-passphrase"
+description = "Skein's mesh passphrase: its file, its read into a buffer wiped when dropped, its validation (ADR-190)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Only the dependencies on its list in `nix/rust.nix` (ADR-190 item 4, `checks.crate-deps`).
+[dependencies]
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true
+tempfile.workspace = true

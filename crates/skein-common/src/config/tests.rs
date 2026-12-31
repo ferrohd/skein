@@ -16,7 +16,6 @@ use crate::fixtures::{DEFAULTS_TOML, PROFILES_JSON, RADIO_CASES_JSON};
 use crate::identity::MacAddress;
 use crate::name::assert_text_forms;
 use crate::non_empty::NonEmpty;
-use crate::passphrase::{PassphraseError, PassphraseProblem};
 use crate::radio::{Khz, Mounting, Regdomain, TxLevel};
 use crate::regulatory::testing::{TestLimits, power_limits};
 use crate::regulatory::{LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, PowerLimits};
@@ -25,6 +24,7 @@ use crate::settings::{
 };
 use crate::tx_power::{self, Antenna, AntennaFault, Limit, TxCeiling};
 use crate::units::{Db, Dbi, Dbm};
+use skein_passphrase::{PassphraseError, PassphraseProblem};
 
 const PASSPHRASE: &[u8] = b"correct horse battery\n";
 const MESH: &str = "[mesh]\nname = \"alpha\"\n";
