@@ -18,7 +18,8 @@ use crate::name::assert_text_forms;
 use crate::non_empty::NonEmpty;
 use crate::passphrase::{PassphraseError, PassphraseProblem};
 use crate::radio::{Khz, Mounting, Regdomain, TxLevel};
-use crate::regulatory::{LinkSecurity, LinkSettings, MaxEirp, Mesh5Band, Mesh24Band, PowerLimits};
+use crate::regulatory::testing::power_limits;
+use crate::regulatory::{LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, PowerLimits};
 use crate::settings::{
     NodeToml, RadioKey, Section, Setting, SettingsError, SettingsErrorKind, merge_tables,
 };
@@ -74,7 +75,7 @@ fn both_down(reason: DownReason) -> (Outcome, Outcome) {
 
 /// Power limits of an EIRP limit of `dbm` alone.
 fn eirp_limit(dbm: i16) -> PowerLimits {
-    PowerLimits::new(Some(MaxEirp(Dbm::from_whole(dbm))), None)
+    power_limits(Some(Dbm::from_whole(dbm)), None)
 }
 
 /// The reason of a node that lacks `items`.

@@ -22,8 +22,8 @@ pub use band::{
     AllowedPairs, BandLimits, ChannelSelection, Dfs, Mesh5Band, Mesh24Band, PowerLimits,
     ProfileError,
 };
-#[cfg(test)]
-pub(crate) use band::{MaxConducted, MaxEirp};
+#[cfg(any(test, feature = "test-util"))]
+pub(super) use band::{MaxConducted, MaxEirp};
 pub use link::{BatmanTimers, LinkSettings, RssiThreshold};
 
 use raw::{RawMountings, RawProfile, RawShippedProfiles};
