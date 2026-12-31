@@ -142,10 +142,24 @@ impl Pair {
 }
 
 /// A statistic estimated from the pairs, by how: each way has its own point and interval.
+///
+/// Only the comparison's judgement makes one: each variant is `#[non_exhaustive]`, so no other
+/// crate builds one whose fields disagree (more undefined pairs than pairs, a median that is not a
+/// number).
+///
+/// ```compile_fail,E0639
+/// use skein_sim_model::comparison::{Estimate, Statistic};
+///
+/// let forged = Estimate::Undefined {
+///     statistic: Statistic::Ratio,
+///     pairs: 3,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Estimate {
     /// Every pair's log-ratio or difference is finite: their mean, with Student's t interval of
     /// it, each end a one-sided bound at [`CONFIDENCE`]; a ratio's back from the logarithms.
+    #[non_exhaustive]
     StudentT {
         /// Which statistic.
         statistic: Statistic,
@@ -159,6 +173,7 @@ pub enum Estimate {
     /// A pair's log-ratio or difference is not finite, so there is no mean: the pairs' own values,
     /// those undefined (∞/∞, 0/0, ∞ − ∞) left out, bound it instead. A pair whose value is
     /// undefined leaves every verdict inconclusive.
+    #[non_exhaustive]
     EveryPair {
         /// Which statistic.
         statistic: Statistic,
@@ -173,6 +188,7 @@ pub enum Estimate {
     },
     /// No pair's value is defined: nothing bounds the statistic, and every verdict is
     /// inconclusive.
+    #[non_exhaustive]
     Undefined {
         /// Which statistic.
         statistic: Statistic,
@@ -421,16 +437,16 @@ pub struct Reason<'a> {
 
 impl fmt::Display for Reason<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (comparison, bound) = (self.bound.inequality(), Rounded(self.bound.bound()));
+        let (inequality, bound) = (self.bound.inequality(), Rounded(self.bound.bound()));
         let estimate = match self.estimate {
             Ok(estimate) => estimate,
             Err(no_data) => return write!(f, "{no_data}"),
         };
         match self.verdict {
-            CompareVerdict::Pass => write!(f, "{estimate}: {comparison} {bound}"),
-            CompareVerdict::Fail => write!(f, "{estimate}: not {comparison} {bound}"),
+            CompareVerdict::Pass => write!(f, "{estimate}: {inequality} {bound}"),
+            CompareVerdict::Fail => write!(f, "{estimate}: not {inequality} {bound}"),
             CompareVerdict::Inconclusive => {
-                write!(f, "{estimate}: not all of it {comparison} {bound}")
+                write!(f, "{estimate}: not all of it {inequality} {bound}")
             }
             CompareVerdict::NoData => f.write_str("no estimate"),
         }
@@ -597,20 +613,25 @@ fn every_pair(statistic: Statistic, values: &[(f64, f64)]) -> Estimate {
         .collect();
     defined.sort_by(f64::total_cmp);
     let pairs = values.len();
-    // The median's rank among n >= 1 values is 1 to n, so it is one of them whenever one is defined.
-    let median = Percentile::MEDIAN
+    let Ok(defined) = NonEmpty::try_from_vec(defined) else {
+        return Estimate::Undefined { statistic, pairs };
+    };
+    // The median's nearest rank among n values is 1 to n (`Percentile::rank`): an index of the
+    // list, which the `min` keeps whatever the rank.
+    let last = defined.len().saturating_sub(1);
+    let index = Percentile::MEDIAN
         .rank(defined.len())
-        .checked_sub(1)
-        .and_then(|index| defined.get(index).copied());
-    match (median, defined.first(), defined.last()) {
-        (Some(median), Some(&low), Some(&high)) => Estimate::EveryPair {
-            statistic,
-            pairs,
-            undecided: pairs.saturating_sub(defined.len()),
-            median,
-            range: Interval { low, high },
+        .saturating_sub(1)
+        .min(last);
+    Estimate::EveryPair {
+        statistic,
+        pairs,
+        undecided: pairs.saturating_sub(defined.len()),
+        median: defined[index],
+        range: Interval {
+            low: *defined.first(),
+            high: *defined.last(),
         },
-        _ => Estimate::Undefined { statistic, pairs },
     }
 }
 

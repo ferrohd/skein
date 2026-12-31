@@ -170,6 +170,52 @@ fn a_row_holds_the_estimate_its_interval_and_method_to_full_precision() {
     );
 }
 
+/// Every run's value 0: no pair has a ratio (0/0), so the ratio's estimate is undefined.
+#[test]
+fn a_statistic_no_pair_defines_is_nan_without_an_interval_in_both_files() {
+    let comparisons = comparisons();
+    let runs: Vec<ComparedRun> = runs()
+        .into_iter()
+        .map(|run| ComparedRun {
+            values: vec![Some(0.0); 3],
+            ..run
+        })
+        .collect();
+    let judgements = judged(&comparisons, &runs);
+    let rows = rows(&judgements);
+    let record = record(rows.first().expect("the ratio's row"));
+    assert_eq!(
+        (
+            record.estimate.as_deref(),
+            record.low.as_deref(),
+            record.high.as_deref(),
+            record.method
+        ),
+        (Some("NaN"), None, None, Some("every-pair"))
+    );
+    let report = ComparisonReport {
+        comparisons: &comparisons,
+        runs: &runs,
+        judgements: &judgements,
+    };
+    let plots: Vec<String> = judgements
+        .iter()
+        .map(|j| format!("plots/{}", j.compare.name().plot_file_name()))
+        .collect();
+    let markdown = markdown::markdown(&report, &plots).expect("rendered");
+    let row = markdown
+        .lines()
+        .find(|line| line.starts_with("| [faster](#faster) |"))
+        .expect("the ratio's row");
+    let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+    // Comparison, against, statistic, pairs, then the estimate and its interval.
+    assert_eq!(
+        cells[1..7],
+        ["[faster](#faster)", "`stock`", "ratio", "3", "NaN", "–"],
+        "{row}"
+    );
+}
+
 #[test]
 fn the_summary_says_each_row_and_how_many_comparisons_held() {
     let comparisons = comparisons();

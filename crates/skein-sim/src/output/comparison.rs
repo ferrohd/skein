@@ -7,8 +7,8 @@
 //! - `compare.csv`, a row for each threshold of each comparison against each baseline, and one for
 //!   each statistic no threshold bounds (`reported`), whose columns are `CompareRecord`'s fields:
 //!   the comparison, its metric and aggregation, the variant and the baseline, the statistic, how
-//!   many pairs, the estimate and its interval's ends (empty without them), the method (`t` or
-//!   `every-pair`), the threshold (empty for a reported one), the `verdict`, `pass`, `fail`,
+//!   many pairs, the estimate and its interval's ends (empty without them; the estimate `NaN` for a
+//!   statistic no pair defines), the method (`t` or `every-pair`), the threshold (empty for a reported one), the `verdict`, `pass`, `fail`,
 //!   `inconclusive`, `no-data` or `reported`, and the `reason`;
 //! - `plots/<compare>.svg`, the plot of each comparison (`svg`): each run's value by variant, each
 //!   seed's pairs joined, and beside it each pair's statistic with the estimate and its interval;
@@ -286,8 +286,9 @@ fn write_compares(dir: &Path, judgements: &[CompareJudgement<'_>]) -> Result<Pat
     Ok(path)
 }
 
-/// The report's estimate of a statistic no pair defines ([`Estimate::Undefined`]), as a number that
-/// is none prints.
+/// The report's estimate of a statistic no pair defines ([`Estimate::Undefined`]): how Rust prints
+/// `f64::NAN`, which the report wrote when the estimate's point was one, kept so its bytes do not
+/// change.
 const UNDEFINED: &str = "NaN";
 
 /// `row` as a row of `compare.csv`.
