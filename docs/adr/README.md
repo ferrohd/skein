@@ -127,3 +127,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-198](0198-skein-api-takes-the-domains-types.md) | skein-api takes the domain's types as its source of truth: it depends on the domain crates and converts from them | Accepted | 2026-12-31 |
 | [ADR-199](0199-skein-systemd-times-its-job-wait.md) | skein-systemd times its job wait with tokio; skein-sim alone waits as `systemctl` | Accepted | 2026-12-31 |
 | [ADR-200](0200-skein-profiles-owns-the-profile-fixtures.md) | skein-profiles owns the profile fixtures; tests of other crates build power limits through `test-util` | Accepted | 2026-12-31 |
+| [ADR-201](0201-node-churn-and-dense-cot.md) | node-churn: drawn members restart on a written schedule, one at a time; dense carries T7's CoT | Accepted | 2026-12-31 |

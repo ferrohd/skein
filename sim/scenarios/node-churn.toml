@@ -1,0 +1,149 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# node-churn (08 §2.5; T3, T12, T16; S5.04; ADR-201): members drawn from the run's seed restart on a written schedule,
+# one at a time, while every EUD broadcasts and two probes run into the rebooting nodes. Measured only, by stock
+# batman-adv (ADR-187 item 4): each restart's reroute, the stale route to a rebooted node (S5.04's baseline, up to the
+# purge: 04 §6.1, #367), what becomes of a restarted node's broadcasts (#420, #421), and loops: stock batman-adv loops
+# for a moment under churn (04 §6.3; at `mesh5`'s return after a reboot, ADR-201), so S5.04 asserts none, with fast
+# repair, and this file asserts nothing.
+#
+# The field is `typical`'s grid, 90 m apart with seed 2: one node down leaves one mesh, as `checks.sim-scenarios`
+# pins on `mesh24` at 5, 20 and 50 nodes (no articulation point; seeds 1, 5 and 6 have one). Sized by `--nodes`
+# (ADR-091), 5 by default.
+#
+# Roles, by the run's draw (ADR-195), so no two are one node at any size: drawn 1 is the quiet node and drawn 2 the
+# busy one, both rebooting; drawn 3 crashes, then shuts down, each time back 60 s later; drawn 4 and 5 send a probe
+# into drawn 1's and drawn 2's EUDs.
+name = "node-churn"
+# The schedule's last event at 960 s, and 90 s after it, as after every other.
+duration_s = 1050
+# The lowest seed whose grid has no articulation point on `mesh24` at 5, 20 and 50 nodes (`typical`'s too).
+seed = 2
+node_count = 5
+
+[settings]
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "node-churn"
+
+[[groups]]
+name = "field"
+count = "rest"
+eud = { attached = true }
+
+[groups.placement]
+kind = "grid"
+origin = [0.0, 0.0]
+spacing_m = 90.0
+height_m = 1.5
+
+# Flows from 90 s, after the CAC, `mesh5`'s join and bridge loop avoidance's hold (ADR-187).
+#
+# Every EUD broadcasts at the quiet rate, #420's: one datagram every 5 s. batman-adv numbers a node's broadcasts from
+# 2 at each new `bat0` and its peers drop the numbers their window still holds from the old instance, up to 64
+# (`BATADV_BCAST_MAX_AGE`, case A): a node that numbers fewer than 64 broadcasts between its reboots loses some of the
+# next instance's. The quiet node's longest uptime here is 270 s, about 236 s after bridge loop avoidance's hold
+# (31 s after its new `bat0`, #420): 47 datagrams and its announcer's 2 gratuitous ARPs, fewer than 64.
+[[traffic]]
+kind = "broadcast"
+name = "every-eud"
+from = [{ group = "field" }]
+every_s = 5
+size_b = 64
+start_s = 90
+
+# The busy node broadcasts every 1 s besides: its shortest uptime, 180 s, numbers 146 after the hold, more than 64,
+# so its first new broadcast resets its peers' window and none is lost (#420's busy run).
+[[traffic]]
+kind = "broadcast"
+name = "busy"
+from = [{ group = "field", drawn = 2 }]
+every_s = 1
+size_b = 64
+start_s = 90
+
+# Into each rebooting node's EUD from a node that never fails: the outage after a reboot, its stale route included,
+# which no route metric measures (ADR-133 leaves out the routes to the restarted node).
+[[traffic]]
+kind = "probe"
+name = "to-quiet"
+from = { group = "field", drawn = 4 }
+to = { group = "field", drawn = 1 }
+start_s = 90
+
+[[traffic]]
+kind = "probe"
+name = "to-busy"
+from = { group = "field", drawn = 5 }
+to = { group = "field", drawn = 2 }
+start_s = 90
+
+# The schedule: a failure every 90 s from 150 s, one node down at a time, 8 reboots and 10 restarts in all (S5.04:
+# about half the new OGM numbers look older, 04 §6.1).
+# - 150 s: 60 s of flows first, so the quiet node's peers hold its old numbers when it restarts.
+# - 90 s apart: longer than a reboot's return on both bands, about 68 s (2.4 s of reboot, PR #543, and `mesh5`'s join
+#   about 65 s after the boot, 08 §2.2), in the library's 30-s steps; so no failure's measurement ends at the next
+#   (`reroute_s`, `route_switch_s`: until the next event of its kind).
+# - The crash and the shutdown come back after 60 s, within the 200-s neighbour purge as a reboot does, and before the
+#   next failure.
+# - No reboot within 30 s of another (#421's case B): bridge loop avoidance holds a new node's broadcasts about 31 s,
+#   so the case cannot happen as the static mesh runs (#420); `sim-bcast-restart` measures it with it off.
+[[events]]
+at_s = 150
+kind = "reboot"
+node = { group = "field", drawn = 1 }
+
+[[events]]
+at_s = 240
+kind = "reboot"
+node = { group = "field", drawn = 2 }
+
+[[events]]
+at_s = 330
+kind = "crash"
+node = { group = "field", drawn = 3 }
+
+[[events]]
+at_s = 390
+kind = "node_up"
+node = { group = "field", drawn = 3 }
+
+[[events]]
+at_s = 420
+kind = "reboot"
+node = { group = "field", drawn = 1 }
+
+[[events]]
+at_s = 510
+kind = "reboot"
+node = { group = "field", drawn = 2 }
+
+[[events]]
+at_s = 600
+kind = "node_down"
+node = { group = "field", drawn = 3 }
+
+[[events]]
+at_s = 660
+kind = "node_up"
+node = { group = "field", drawn = 3 }
+
+[[events]]
+at_s = 690
+kind = "reboot"
+node = { group = "field", drawn = 1 }
+
+[[events]]
+at_s = 780
+kind = "reboot"
+node = { group = "field", drawn = 2 }
+
+[[events]]
+at_s = 870
+kind = "reboot"
+node = { group = "field", drawn = 1 }
+
+[[events]]
+at_s = 960
+kind = "reboot"
+node = { group = "field", drawn = 2 }
