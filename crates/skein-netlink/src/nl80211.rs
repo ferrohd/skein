@@ -28,11 +28,11 @@ use wl_nl80211::{
     Nl80211PeerLinkState, Nl80211RateInfo, Nl80211StaInfo,
 };
 
-use crate::testbed::netlink::{IfIndex, NetlinkError, nl80211_refused};
+use crate::{IfIndex, NetlinkError, nl80211_refused};
 
 /// A node's mesh interface, named for its band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Interface {
+pub struct Interface {
     band: Band,
     index: IfIndex,
     channel: Option<Channel>,
@@ -41,7 +41,7 @@ pub(crate) struct Interface {
 impl Interface {
     /// The interface of `band` at `index`, on `channel` if it has one.
     #[must_use]
-    pub(crate) const fn new(band: Band, index: IfIndex, channel: Option<Channel>) -> Self {
+    pub const fn new(band: Band, index: IfIndex, channel: Option<Channel>) -> Self {
         Self {
             band,
             index,
@@ -51,71 +51,71 @@ impl Interface {
 
     /// Its band.
     #[must_use]
-    pub(crate) const fn band(&self) -> Band {
+    pub const fn band(&self) -> Band {
         self.band
     }
 
     /// Its interface index, which its stations are dumped by.
     #[must_use]
-    pub(crate) const fn index(&self) -> IfIndex {
+    pub const fn index(&self) -> IfIndex {
         self.index
     }
 
     /// Its channel, if it is on one.
     #[must_use]
-    pub(crate) const fn channel(&self) -> Option<Channel> {
+    pub const fn channel(&self) -> Option<Channel> {
         self.channel
     }
 }
 
 /// The channel an interface operates on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Channel {
+pub struct Channel {
     /// Its primary channel's centre.
-    pub(crate) frequency: Khz,
+    pub frequency: Khz,
     /// Its width, if the kernel gives one this code knows.
-    pub(crate) width: Option<Width>,
+    pub width: Option<Width>,
     /// The centre of the whole channel, if the kernel gives it.
-    pub(crate) center1: Option<Khz>,
+    pub center1: Option<Khz>,
 }
 
 /// A mesh station: a peer heard on an interface, as nl80211 reports it. A field the kernel left out
 /// is `None`; the counters are cumulative, as the kernel keeps them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Station {
+pub struct Station {
     /// The peer's address on the band.
-    pub(crate) address: MacAddress,
+    pub address: MacAddress,
     /// The peer link's state.
-    pub(crate) plink: Option<Plink>,
+    pub plink: Option<Plink>,
     /// The last frame's signal.
-    pub(crate) signal: Option<Signal>,
+    pub signal: Option<Signal>,
     /// The average signal.
-    pub(crate) signal_avg: Option<Signal>,
+    pub signal_avg: Option<Signal>,
     /// Rate control's expected throughput.
-    pub(crate) expected_throughput: Option<Throughput>,
+    pub expected_throughput: Option<Throughput>,
     /// The last transmit rate.
-    pub(crate) tx_bitrate: Option<Bitrate>,
+    pub tx_bitrate: Option<Bitrate>,
     /// The last receive rate.
-    pub(crate) rx_bitrate: Option<Bitrate>,
+    pub rx_bitrate: Option<Bitrate>,
     /// How long since the peer was last heard.
-    pub(crate) inactive: Option<Duration>,
+    pub inactive: Option<Duration>,
     /// Frames sent to it.
-    pub(crate) tx_packets: Option<u32>,
+    pub tx_packets: Option<u32>,
     /// Retries of those.
-    pub(crate) tx_retries: Option<u32>,
+    pub tx_retries: Option<u32>,
     /// Frames to it that failed.
-    pub(crate) tx_failed: Option<u32>,
+    pub tx_failed: Option<u32>,
     /// Frames received from it.
-    pub(crate) rx_packets: Option<u32>,
+    pub rx_packets: Option<u32>,
 }
 
 /// The mesh interfaces of the namespace `handle`'s socket is in: nl80211's interface dump, read
-/// here ([`interfaces`]).
+/// here (`interfaces`).
 ///
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Nl80211`] if
 /// wl-nl80211 could not send it or decode a reply.
-pub(crate) async fn interface_dump(handle: &Nl80211Handle) -> Result<Vec<Interface>, NetlinkError> {
+pub async fn interface_dump(handle: &Nl80211Handle) -> Result<Vec<Interface>, NetlinkError> {
     let replies: Vec<_> = handle
         .interface()
         .get(Vec::new())
@@ -131,9 +131,9 @@ pub(crate) async fn interface_dump(handle: &Nl80211Handle) -> Result<Vec<Interfa
 ///
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the dump
-/// ([`GONE`](crate::testbed::netlink::GONE) if the interface is no longer there),
+/// ([`GONE`](crate::GONE) if the interface is no longer there),
 /// [`NetlinkError::Nl80211`] if wl-nl80211 could not send it or decode a reply.
-pub(crate) async fn station_dump(
+pub async fn station_dump(
     handle: &Nl80211Handle,
     interface: Interface,
 ) -> Result<StationDump, NetlinkError> {
@@ -153,15 +153,15 @@ pub(crate) async fn station_dump(
 /// Every entry of an interface's station dump ([`station_dump`]).
 #[derive(Debug)]
 #[must_use = "a dump's entries say nothing until they are read"]
-pub(crate) struct StationDump(Vec<Nl80211Message>);
+pub struct StationDump(Vec<Nl80211Message>);
 
 impl StationDump {
-    /// The stations of the dump, in their order ([`stations`]).
+    /// The stations of the dump, in their order (`stations`).
     ///
     /// # Errors
     /// [`StationError`] for the first entry that is not a station, lacks its address or its
     /// information, or holds a peer link state past the kernel's enum.
-    pub(crate) fn read(&self) -> Result<Vec<Station>, StationError> {
+    pub fn read(&self) -> Result<Vec<Station>, StationError> {
         stations(&self.0)
     }
 }
@@ -351,7 +351,7 @@ fn bitrate(rate: &[Nl80211RateInfo]) -> Option<Bitrate> {
 /// Why a station dump's entry is not what was asked. An entry wl-nl80211 cannot decode fails the
 /// dump before it gets here, with wl-nl80211's error.
 #[derive(Debug, Error)]
-pub(crate) enum StationError {
+pub enum StationError {
     /// An entry of another command than `NL80211_CMD_NEW_STATION`.
     #[error("an entry of command {0}, not a station")]
     Command(u8),

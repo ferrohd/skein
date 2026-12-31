@@ -38,9 +38,6 @@ use crate::testbed::netlink::batman::{BatmanError, Neighbour, Route};
 use crate::testbed::netlink::nl80211::{Interface, Station, StationError};
 
 mod netlink;
-// Part of the netlink code, which the rest of skein-sim, this module too, reads through
-// `testbed::netlink`'s exports.
-pub(super) mod nl80211;
 mod rows;
 
 pub(crate) use rows::{read_interfaces, read_routes, read_stations};

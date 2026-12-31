@@ -11,8 +11,7 @@ use rstest::rstest;
 use strum::VariantArray;
 
 use super::*;
-use crate::testbed::genl::testing::{changed, recorded_bytes};
-use crate::testbed::netlink::testing::{if_index, logged};
+use crate::testing::{changed, if_index, logged, recorded_bytes};
 
 fn reply(attributes: Vec<Nl80211Attr>) -> Nl80211Message {
     Nl80211Message::new(Nl80211Command::NewInterface, attributes)

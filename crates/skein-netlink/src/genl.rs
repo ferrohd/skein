@@ -3,7 +3,7 @@
 
 //! The generic netlink codec (ADR-093, ADR-168): a family's requests and their replies
 //! ([`Message`]), sent as a dump ([`dump`]) or acknowledged ([`acknowledged`]), a reply's attributes
-//! read where it enters ([`Reader`]); and nl80211's family, its move of a wiphy into a namespace,
+//! read where it enters (`Reader`); and nl80211's family, its move of a wiphy into a namespace,
 //! and a channel's `card_max` in its wiphy dump (ADR-105). Numbers are those of the kernel's
 //! `include/uapi/linux/nl80211.h`: each is a constant whose doc comment starts with its C name, and
 //! `checks.header-numbers` asserts it against linux-skein's headers.
@@ -28,8 +28,9 @@ use wl_nl80211::{
     Nl80211Message,
 };
 
-pub(crate) use self::reply::{Reader, ReplyError};
-use super::netlink::{NetlinkError, errno, nl80211_refused};
+pub(crate) use self::reply::Reader;
+pub use self::reply::ReplyError;
+use crate::{NetlinkError, errno, nl80211_refused};
 
 mod reply;
 
@@ -46,7 +47,7 @@ const NL80211_ATTR_NETNS_FD: u16 = 219;
 /// A radio's wiphy index, which nl80211 names it by: read from its decimal text, as sysfs gives it
 /// (`FromStr`), and used only by the requests here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Wiphy(u32);
+pub struct Wiphy(u32);
 
 impl FromStr for Wiphy {
     type Err = ParseIntError;
@@ -65,10 +66,7 @@ const MBM_PER_DBM: u32 = 100;
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Nl80211`] if
 /// wl-nl80211 could not send it or decode a reply.
-pub(crate) async fn wiphy_dump(
-    handle: &Nl80211Handle,
-    wiphy: Wiphy,
-) -> Result<WiphyDump, NetlinkError> {
+pub async fn wiphy_dump(handle: &Nl80211Handle, wiphy: Wiphy) -> Result<WiphyDump, NetlinkError> {
     let replies: Vec<_> = handle
         .wiphy()
         .get()
@@ -86,14 +84,14 @@ pub(crate) async fn wiphy_dump(
 /// Every message of a wiphy dump ([`wiphy_dump`]).
 #[derive(Debug)]
 #[must_use = "a dump's messages say nothing until they are read"]
-pub(crate) struct WiphyDump(Vec<Nl80211Message>);
+pub struct WiphyDump(Vec<Nl80211Message>);
 
 impl WiphyDump {
-    /// What the card allows on the channel at `frequency`: 05 §2.3's `card_max` ([`card_max`]).
+    /// What the card allows on the channel at `frequency`: 05 §2.3's `card_max` (`card_max`).
     ///
     /// # Errors
     /// [`NoChannelMax`] with why the dump gives none.
-    pub(crate) fn card_max(&self, frequency: Khz) -> Result<TxLevel, NoChannelMax> {
+    pub fn card_max(&self, frequency: Khz) -> Result<TxLevel, NoChannelMax> {
         card_max(&self.0, frequency)
     }
 }
@@ -189,7 +187,7 @@ fn allowed(channel: &Nl80211Frequency) -> Result<TxLevel, NoChannelMax> {
 }
 
 /// A generic netlink family skein-sim sends requests to.
-pub(crate) trait Family: fmt::Debug {
+pub trait Family: fmt::Debug {
     /// Its name, which the kernel resolves to an ID.
     const NAME: &'static str;
     /// The version its requests carry.
@@ -208,14 +206,15 @@ impl Family for Nl80211 {
 /// A request to a family, or its reply. Its attributes are netlink-packet-core's: a request's
 /// built with [`u32_attr`], [`text_attr`] and the like, a reply's kept as they came.
 #[derive(Debug)]
-pub(crate) struct Message<F> {
+pub struct Message<F> {
     command: u8,
     attributes: Vec<DefaultNla>,
     family: PhantomData<F>,
 }
 
 impl<F> Message<F> {
-    pub(crate) const fn new(command: u8, attributes: Vec<DefaultNla>) -> Self {
+    /// A request of `command` to the family, with `attributes` in their order.
+    pub const fn new(command: u8, attributes: Vec<DefaultNla>) -> Self {
         Self {
             command,
             attributes,
@@ -236,7 +235,7 @@ impl<F> Message<F> {
 
 /// A dump of a family: its request, and the one reader of its replies, so a dump's replies are read
 /// as its own and no other's ([`dump`], [`Replies`]).
-pub(crate) trait Dump {
+pub trait Dump {
     /// The family it asks.
     type Family: Family;
     /// What its replies say.
@@ -256,7 +255,7 @@ pub(crate) trait Dump {
 
 /// Every reply of a dump `D`, which only `D` reads ([`Self::read`]).
 #[must_use = "a dump's replies say nothing until they are read"]
-pub(crate) struct Replies<D: Dump> {
+pub struct Replies<D: Dump> {
     messages: Vec<Message<D::Family>>,
     dump: PhantomData<fn() -> D>,
 }
@@ -266,7 +265,7 @@ impl<D: Dump> Replies<D> {
     ///
     /// # Errors
     /// `D`'s error for a reply that is not what the request asked for.
-    pub(crate) fn read(&self) -> Result<D::Read, D::Error> {
+    pub fn read(&self) -> Result<D::Read, D::Error> {
         D::read(&self.messages)
     }
 }
@@ -286,10 +285,7 @@ impl<D: Dump> fmt::Debug for Replies<D> {
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the dump or ended it with an error, and
 /// [`NetlinkError::Genetlink`] if the request could not be sent or a reply received.
-pub(crate) async fn dump<D: Dump>(
-    handle: &GenetlinkHandle,
-    dump: &D,
-) -> Result<Replies<D>, NetlinkError> {
+pub async fn dump<D: Dump>(handle: &GenetlinkHandle, dump: &D) -> Result<Replies<D>, NetlinkError> {
     let mut message = NetlinkMessage::from(GenlMessage::from_payload(dump.request()));
     message.header.flags = NLM_F_REQUEST | NLM_F_DUMP;
     let mut replies = handle
@@ -336,7 +332,7 @@ fn dumped<F>(
 ///
 /// # Errors
 /// As [`acknowledged`]'s.
-pub(crate) async fn move_wiphy(
+pub async fn move_wiphy(
     handle: GenetlinkHandle,
     wiphy: Wiphy,
     netns: BorrowedFd<'_>,
@@ -361,17 +357,17 @@ fn set_wiphy_netns(wiphy: Wiphy, netns: BorrowedFd<'_>) -> Message<Nl80211> {
 }
 
 /// The attribute `kind` holding a 32-bit number, in host order, as `nla_put_u32` puts it.
-pub(crate) fn u32_attr(kind: u16, value: u32) -> DefaultNla {
+pub fn u32_attr(kind: u16, value: u32) -> DefaultNla {
     DefaultNla::new(kind, value.to_ne_bytes().to_vec())
 }
 
 /// The attribute `kind` holding `text` and its terminating NUL, as `nla_put_string` puts it.
-pub(crate) fn text_attr(kind: u16, text: &str) -> DefaultNla {
+pub fn text_attr(kind: u16, text: &str) -> DefaultNla {
     DefaultNla::new(kind, [text.as_bytes(), &[0]].concat())
 }
 
 /// The flag `kind`, set: present, without a value (`nla_put_flag`).
-pub(crate) fn flag(kind: u16) -> DefaultNla {
+pub fn flag(kind: u16) -> DefaultNla {
     DefaultNla::new(kind, Vec::new())
 }
 
@@ -407,13 +403,13 @@ fn attributes_of(bytes: &[u8]) -> Result<Vec<DefaultNla>, DecodeError> {
     Vec::parse(bytes)
 }
 
-/// Sends `request` over `handle` and waits for the kernel's acknowledgement: [`acknowledgement`].
+/// Sends `request` over `handle` and waits for the kernel's acknowledgement: `acknowledgement`.
 ///
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the request, [`NetlinkError::Genetlink`] if it
 /// could not be sent or its acknowledgement received, and [`NetlinkError::NoReply`] if the kernel
 /// acknowledged nothing.
-pub(crate) async fn acknowledged<F: Family>(
+pub async fn acknowledged<F: Family>(
     handle: GenetlinkHandle,
     request: Message<F>,
 ) -> Result<u32, NetlinkError> {
@@ -442,7 +438,7 @@ fn acknowledgement(error: &ErrorMessage) -> Result<u32, NetlinkError> {
     u32::try_from(error.code).map_err(|_| NetlinkError::nack(error))
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 pub(crate) mod testing;
 #[cfg(test)]
 mod tests;

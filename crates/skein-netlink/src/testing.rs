@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The tests' fixtures of the netlink code, which the rest of skein-sim's tests share (`fakes`
-//! re-exports them): what a test's work logs, and an interface index; and the test helpers of the
-//! set's other modules, exported here as the production code is in `netlink`.
+//! The tests' fixtures of the netlink code, for this crate's tests and other crates' (feature
+//! `test-util`): what a test's work logs, and an interface index; and the codec's recorded replies,
+//! byte mutations and emitted bytes (`genl`'s, exported here).
 
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,12 +15,15 @@ use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::IfIndex;
-pub(crate) use crate::testbed::genl::testing::{emitted, header, recorded_bytes};
-pub(crate) use crate::testbed::metrics::nl80211::Channel;
+pub use crate::genl::testing::{changed, emitted, header, recorded, recorded_bytes, reply_of};
 
 /// The interface index `index`, which is never 0.
+///
+/// # Panics
+/// If `index` is 0: at the caller's line, or as the build evaluates a `const`.
 #[track_caller]
-pub(crate) const fn if_index(index: u32) -> IfIndex {
+#[must_use]
+pub const fn if_index(index: u32) -> IfIndex {
     match IfIndex::new(index) {
         Some(index) => index,
         None => panic!("an interface index is never 0"),
@@ -52,12 +55,12 @@ impl io::Write for Logs {
 
 /// What `work` logs at warning level and above, each line with the spans it is in, as
 /// `skein-sim`'s subscriber writes it: its spans are those of its level, info and above.
-pub(crate) fn logged(work: impl FnOnce()) -> String {
+pub fn logged(work: impl FnOnce()) -> String {
     logged_from(Level::WARN, work)
 }
 
 /// What `work` logs at level `least` and above, as [`logged`] says it.
-pub(crate) fn logged_from(least: Level, work: impl FnOnce()) -> String {
+pub fn logged_from(least: Level, work: impl FnOnce()) -> String {
     let logs = Logs::default();
     let lines = tracing_subscriber::fmt::layer()
         .with_writer({

@@ -12,37 +12,17 @@
 //! module of the set, as the crate will export them; its tests import the set's test helpers
 //! through `testing`.
 
+pub mod batman;
 mod connection;
 mod error;
+pub mod genl;
 mod ifindex;
-#[cfg(test)]
-pub(crate) mod testing;
+pub mod nl80211;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 
-pub use self::connection::NetlinkSocket;
-pub(crate) use self::connection::{Connection, Opened};
-pub use self::error::NetlinkError;
-pub(crate) use self::error::{GONE, errno, nl80211_refused, refused};
-pub(crate) use self::ifindex::IfIndex;
-pub use crate::testbed::genl::NoChannelMax;
-
-/// The generic netlink codec, and nl80211's family, its `card_max` and its move of a wiphy.
-pub(crate) mod genl {
-    pub(crate) use crate::testbed::genl::{
-        Dump, Family, Message, Wiphy, acknowledged, dump, flag, move_wiphy, text_attr, u32_attr,
-        wiphy_dump,
-    };
-}
-
-/// batman-adv's dumps of a mesh interface's originators, neighbours and local clients.
-pub(crate) mod batman {
-    pub(crate) use crate::testbed::batman::{
-        Batadv, BatmanError, INACTIVE, LocalTranslations, Neighbour, Neighbours, Originators, Route,
-    };
-}
-
-/// nl80211's mesh interfaces and their stations.
-pub(crate) mod nl80211 {
-    pub(crate) use crate::testbed::metrics::nl80211::{
-        Interface, Station, StationError, interface_dump, station_dump,
-    };
-}
+pub use self::connection::{Connection, NetlinkSocket, Opened, Protocol};
+pub use self::error::{GONE, NetlinkError, refused};
+pub(crate) use self::error::{errno, nl80211_refused};
+pub use self::genl::NoChannelMax;
+pub use self::ifindex::IfIndex;

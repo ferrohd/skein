@@ -48,8 +48,9 @@ impl fmt::Display for NetlinkSocket {
 }
 
 /// A netlink protocol whose sockets skein-sim opens, named by the handle its requests go through:
-/// what its connection carries, and how its errors and log name its socket.
-pub(crate) trait Protocol: Sized {
+/// what its connection carries, and how its errors and log name its socket. Sealed: the crate's
+/// protocols are all there are.
+pub trait Protocol: Sized + sealed::Sealed {
     /// Its socket.
     const SOCKET: NetlinkSocket;
     /// The messages its connection carries.
@@ -65,6 +66,15 @@ pub(crate) trait Protocol: Sized {
     /// # Errors
     /// The error of a socket that cannot be opened.
     fn open() -> Result<(proto::Connection<Self::Message>, Self), NetlinkError>;
+}
+
+/// The seal of [`Protocol`]: only this crate implements it.
+mod sealed {
+    /// What only this crate's protocols are.
+    pub trait Sealed {}
+
+    impl Sealed for genetlink::GenetlinkHandle {}
+    impl Sealed for rtnetlink::Handle {}
 }
 
 /// Generic netlink, for hwsim, nl80211 and batman-adv.
@@ -94,7 +104,7 @@ impl Protocol for rtnetlink::Handle {
 /// A socket opened for a runtime, its connection not running yet: until [`Self::spawn`] runs it on
 /// that runtime, its handle's requests wait.
 #[must_use = "a socket's requests are answered only once its connection runs (`Opened::spawn`)"]
-pub(crate) struct Opened<H: Protocol> {
+pub struct Opened<H: Protocol> {
     connection: proto::Connection<H::Message>,
     handle: H,
     /// The runtime whose reactor the socket is registered with, which runs its connection.
@@ -116,7 +126,7 @@ impl<H: Protocol> Opened<H> {
     ///
     /// # Errors
     /// [`NetlinkError::GenericSocket`] or [`NetlinkError::Socket`] if the socket cannot be opened.
-    pub(crate) fn open(runtime: &Handle) -> Result<Self, NetlinkError> {
+    pub fn open(runtime: &Handle) -> Result<Self, NetlinkError> {
         let (connection, handle) = {
             // The socket registers with the reactor of the runtime the thread is in.
             let _entered = runtime.enter();
@@ -131,7 +141,7 @@ impl<H: Protocol> Opened<H> {
 
     /// Has every request get its acknowledgement, a plain one too, which netlink-proto drops unless
     /// told to hand it on.
-    pub(crate) fn forward_acks(&mut self) {
+    pub fn forward_acks(&mut self) {
         self.connection.set_forward_ack(true);
     }
 
@@ -139,7 +149,7 @@ impl<H: Protocol> Opened<H> {
     ///
     /// # Errors
     /// [`NetlinkError::Socket`] if the descriptor cannot be duplicated.
-    pub(crate) fn duplicate_fd(&self) -> Result<OwnedFd, NetlinkError> {
+    pub fn duplicate_fd(&self) -> Result<OwnedFd, NetlinkError> {
         self.connection
             .socket_ref()
             .socket_ref()
@@ -149,7 +159,7 @@ impl<H: Protocol> Opened<H> {
     }
 
     /// Runs its connection on the runtime it was opened for.
-    pub(crate) fn spawn(self) -> Connection<H> {
+    pub fn spawn(self) -> Connection<H> {
         let Self {
             connection,
             handle,
@@ -165,14 +175,14 @@ impl<H: Protocol> Opened<H> {
 /// A netlink socket's handle, which requests go through, and the task running its connection,
 /// which owns the socket: aborted when this is dropped (ADR-157), or closed ([`Self::close`]).
 #[derive(Debug)]
-pub(crate) struct Connection<H> {
+pub struct Connection<H> {
     handle: H,
     task: AbortOnDropHandle<()>,
 }
 
 impl<H> Connection<H> {
     /// The handle requests go through; its clones share the socket.
-    pub(crate) const fn handle(&self) -> &H {
+    pub const fn handle(&self) -> &H {
         &self.handle
     }
 
@@ -182,7 +192,7 @@ impl<H> Connection<H> {
     ///
     /// # Errors
     /// The task's failure if it panicked.
-    pub(crate) async fn close(self) -> Result<(), JoinError> {
+    pub async fn close(self) -> Result<(), JoinError> {
         let Self { handle, task } = self;
         drop(handle);
         task.abort();
@@ -214,7 +224,7 @@ fn closed(ended: Result<(), JoinError>) -> Result<(), JoinError> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
 mod testing;
 #[cfg(test)]
 mod tests;

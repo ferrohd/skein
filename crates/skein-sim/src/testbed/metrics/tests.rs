@@ -15,7 +15,8 @@ use super::*;
 use crate::testbed::csv::Message;
 use crate::testbed::fakes::Transcript;
 use crate::testbed::netlink::NetlinkError;
-use crate::testbed::netlink::testing::{Channel, if_index};
+use crate::testbed::netlink::nl80211::Channel;
+use crate::testbed::netlink::testing::if_index;
 
 /// What a fake node reports, and how.
 #[derive(Debug, Clone)]

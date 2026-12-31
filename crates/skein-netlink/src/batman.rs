@@ -24,8 +24,8 @@ use skein_common::name::UnknownName;
 use skein_common::radio::{Band, Throughput};
 use thiserror::Error;
 
-use super::genl::{Dump, Family, Message, Reader, ReplyError, u32_attr};
-use super::netlink::IfIndex;
+use crate::IfIndex;
+use crate::genl::{Dump, Family, Message, Reader, ReplyError, u32_attr};
 
 /// batman-adv's generic netlink family and its version (`batadv_netlink_family`).
 const BATADV_FAMILY: &str = "batadv";
@@ -55,7 +55,7 @@ const BATADV_ATTR_THROUGHPUT: u16 = 26;
 
 /// `batadv`.
 #[derive(Debug)]
-pub(crate) struct Batadv;
+pub struct Batadv;
 
 impl Family for Batadv {
     const NAME: &'static str = BATADV_FAMILY;
@@ -64,30 +64,30 @@ impl Family for Batadv {
 
 /// The best route to an originator: through which neighbour, out of which band's interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Route {
+pub struct Route {
     /// The originator: a node's primary address.
-    pub(crate) originator: MacAddress,
+    pub originator: MacAddress,
     /// The neighbour it goes through.
-    pub(crate) next_hop: MacAddress,
+    pub next_hop: MacAddress,
     /// The interface it goes out of.
-    pub(crate) band: Band,
+    pub band: Band,
     /// batman's estimate of its throughput.
-    pub(crate) throughput: Throughput,
+    pub throughput: Throughput,
     /// How long ago the originator was last heard through this neighbour.
-    pub(crate) last_seen: Duration,
+    pub last_seen: Duration,
 }
 
 /// A neighbour batman hears (ELP), on one interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Neighbour {
+pub struct Neighbour {
     /// Its address on that band.
-    pub(crate) address: MacAddress,
+    pub address: MacAddress,
     /// The interface it is heard on.
-    pub(crate) band: Band,
+    pub band: Band,
     /// batman's estimate of the throughput to it.
-    pub(crate) throughput: Throughput,
+    pub throughput: Throughput,
     /// How long ago it was last heard.
-    pub(crate) last_seen: Duration,
+    pub last_seen: Duration,
 }
 
 /// The dump `command` of the mesh interface at `mesh`.
@@ -99,14 +99,14 @@ fn request(command: u8, mesh: IfIndex) -> Message<Batadv> {
 }
 
 /// `BATADV_CMD_GET_ORIGINATORS` of a mesh interface: its best route to each originator
-/// ([`best_routes`]).
+/// (`best_routes`).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Originators(IfIndex);
+pub struct Originators(IfIndex);
 
 impl Originators {
     /// The originators of the mesh interface at `mesh`.
     #[must_use]
-    pub(crate) const fn of(mesh: IfIndex) -> Self {
+    pub const fn of(mesh: IfIndex) -> Self {
         Self(mesh)
     }
 }
@@ -125,14 +125,14 @@ impl Dump for Originators {
     }
 }
 
-/// `BATADV_CMD_GET_NEIGHBORS` of a mesh interface: the neighbours it hears ([`neighbours_of`]).
+/// `BATADV_CMD_GET_NEIGHBORS` of a mesh interface: the neighbours it hears (`neighbours_of`).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Neighbours(IfIndex);
+pub struct Neighbours(IfIndex);
 
 impl Neighbours {
     /// The neighbours of the mesh interface at `mesh`.
     #[must_use]
-    pub(crate) const fn of(mesh: IfIndex) -> Self {
+    pub const fn of(mesh: IfIndex) -> Self {
         Self(mesh)
     }
 }
@@ -152,14 +152,14 @@ impl Dump for Neighbours {
 }
 
 /// `BATADV_CMD_GET_TRANSTABLE_LOCAL` of a mesh interface: its translation table's local clients,
-/// those behind its own bridge ([`local_clients`]).
+/// those behind its own bridge (`local_clients`).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct LocalTranslations(IfIndex);
+pub struct LocalTranslations(IfIndex);
 
 impl LocalTranslations {
     /// The local translations of the mesh interface at `mesh`.
     #[must_use]
-    pub(crate) const fn of(mesh: IfIndex) -> Self {
+    pub const fn of(mesh: IfIndex) -> Self {
         Self(mesh)
     }
 }
@@ -182,7 +182,7 @@ impl Dump for LocalTranslations {
 /// interface, not yet or no longer (`ENOENT`), as while its node boots or goes off: batman-adv ends
 /// each dump with that error then (`batadv_primary_if_get_selected` in `batadv_orig_dump`,
 /// `batadv_hardif_neigh_dump` and `batadv_tt_local_dump`, `net/batman-adv`).
-pub(crate) const INACTIVE: Errno = Errno::ENOENT;
+pub const INACTIVE: Errno = Errno::ENOENT;
 
 /// The clients of a local translations dump's `replies`, an entry each, in their order: an
 /// address is there once per VLAN it is seen on.
@@ -246,7 +246,7 @@ fn neighbours_of(replies: &[Message<Batadv>]) -> Result<Vec<Neighbour>, BatmanEr
 
 /// Why a batman-adv reply is not what the request asked for.
 #[derive(Debug, Error)]
-pub(crate) enum BatmanError {
+pub enum BatmanError {
     /// A reply that lacks something, or holds it in another form.
     #[error("batman-adv's reply")]
     Reply(#[from] ReplyError),
@@ -258,7 +258,7 @@ pub(crate) enum BatmanError {
 impl BatmanError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
+    pub const fn kind(&self) -> &'static str {
         match self {
             Self::Reply(_) => "batman-reply",
             Self::Interface(_) => "batman-interface-unknown",

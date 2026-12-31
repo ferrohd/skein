@@ -343,6 +343,30 @@ let
       "tokio"
       "zbus"
     ];
+    # ADR-178 item 5: Skein's netlink requests and their parsing; no simulator crate, D-Bus, TLS or plotting. An
+    # adapter, so ADR-188 item 2 does not require a list; it keeps ADR-178's, as skein-systemd keeps ADR-186's.
+    skein-netlink = [
+      "futures"
+      "genetlink"
+      "netlink-packet-core"
+      "netlink-packet-generic"
+      # The kernel's errnos, read once; in the graph through rtnetlink (ADR-168 item 1).
+      "nix"
+      "rtnetlink"
+      "skein-common"
+      # ADR-212, amending ADR-178 item 5: `NetlinkSocket`'s `VariantArray` (ADR-094), a compile-time derive
+      # skein-common builds already.
+      "strum"
+      "thiserror"
+      "tokio"
+      "tokio-util"
+      "tracing"
+      "wl-nl80211"
+      # ADR-178 item 6: optional, turned on by `test-util` alone.
+      "hex"
+      "proptest"
+      "tracing-subscriber"
+    ];
   };
   directDeps =
     crate:

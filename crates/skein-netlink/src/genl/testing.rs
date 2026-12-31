@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What only the tests use of this module's types: no binary compiles it.
+//! The codec's helpers for tests, this crate's and other crates' (feature `test-util`, exported by
+//! `testing`): recorded replies, their bytes changed, and the bytes a message emits. No binary
+//! compiles it.
 
 use netlink_packet_core::{Emitable as _, ParseableParametrized as _};
 use netlink_packet_generic::GenlHeader;
@@ -10,25 +12,45 @@ use super::Message;
 
 /// A reply as the kernel sent it, written in hex: its generic netlink header (command, version, two
 /// reserved bytes), then its attributes. For the tests that replay recorded replies.
-pub(crate) fn recorded<F>(reply: &str) -> Message<F> {
+///
+/// # Panics
+/// If `reply` is not hex, has no header or holds no attributes: at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn recorded<F>(reply: &str) -> Message<F> {
     let bytes = recorded_bytes(reply);
-    let header = GenlHeader {
-        cmd: bytes[0],
-        version: bytes[1],
+    let Some(([cmd, version, _, _], attributes)) = bytes.split_first_chunk::<4>() else {
+        panic!("a reply starts with its 4-byte generic netlink header");
     };
-    Message::parse_with_param(&bytes[4..], header).expect("a reply")
+    let header = GenlHeader {
+        cmd: *cmd,
+        version: *version,
+    };
+    match Message::parse_with_param(attributes, header) {
+        Ok(message) => message,
+        Err(e) => panic!("a reply: {e}"),
+    }
 }
 
 /// The bytes of `text`, hex digits with whitespace anywhere between them: a reply as [`recorded`]
 /// takes it, or bytes as a standard prints them.
-pub(crate) fn recorded_bytes(text: &str) -> Vec<u8> {
+///
+/// # Panics
+/// If `text` is not hex: at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn recorded_bytes(text: &str) -> Vec<u8> {
     let digits: String = text.split_whitespace().collect();
-    hex::decode(digits).expect("hex")
+    match hex::decode(digits) {
+        Ok(bytes) => bytes,
+        Err(e) => panic!("hex: {e}"),
+    }
 }
 
 /// The reply to `command` whose attributes are `bytes`, what follows its generic netlink header;
 /// `None` if they are no attributes.
-pub(crate) fn reply_of<F>(command: u8, bytes: &[u8]) -> Option<Message<F>> {
+#[must_use]
+pub fn reply_of<F>(command: u8, bytes: &[u8]) -> Option<Message<F>> {
     let header = GenlHeader {
         cmd: command,
         version: 1,
@@ -37,7 +59,10 @@ pub(crate) fn reply_of<F>(command: u8, bytes: &[u8]) -> Option<Message<F>> {
 }
 
 /// `bytes` with a few of them changed, and maybe cut: a reply almost as the kernel sent it.
-pub(crate) fn changed(bytes: Vec<u8>) -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
+///
+/// # Panics
+/// If `bytes` is empty: it has no byte to change.
+pub fn changed(bytes: Vec<u8>) -> impl proptest::strategy::Strategy<Value = Vec<u8>> {
     use proptest::prelude::*;
     let length = bytes.len();
     (
@@ -56,14 +81,28 @@ pub(crate) fn changed(bytes: Vec<u8>) -> impl proptest::strategy::Strategy<Value
 
 /// An attribute's header: length with the 4-byte header, and type. For the tests that check a
 /// request's bytes.
-pub(crate) fn header(value_len: u16, kind: u16) -> Vec<u8> {
-    let len = value_len.checked_add(4).expect("a short attribute");
+///
+/// # Panics
+/// If the attribute is longer than a header can say: at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn header(value_len: u16, kind: u16) -> Vec<u8> {
+    let Some(len) = value_len.checked_add(4) else {
+        panic!("a short attribute");
+    };
     [len.to_ne_bytes(), kind.to_ne_bytes()].concat()
 }
 
 /// The attributes of `message`, as they go out after its generic netlink header.
-pub(crate) fn emitted<F>(message: &Message<F>) -> Vec<u8> {
+///
+/// # Panics
+/// If they cannot be emitted: at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn emitted<F>(message: &Message<F>) -> Vec<u8> {
     let mut buffer = Vec::new();
-    message.emit(&mut buffer).expect("emitted");
+    if let Err(e) = message.emit(&mut buffer) {
+        panic!("emitted: {e}");
+    }
     buffer
 }
