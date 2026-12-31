@@ -666,7 +666,7 @@ at the median.
 | `chain-k` | k = N − 1 hops by `--nodes`, 3 to 9 nodes (k = 2…8): 71 m apart without shadowing, the closest with no skip link; TCP from its `first` member's EUD to its `last`'s; dual band, and `mesh24` alone (`chain-k-mesh24`), compared by seed (`sim/comparisons/chain-k.toml`, `sim-chain-k`); `mesh5` alone after #635 (S2.14b, ADR-195) | T2, T3, T25 |
 | `grid-walk` | walkers leaving a 65-m grid at 3–6 km/h in a 460-m square, three legs of about 200 s; SA from a walker's EUD (S2.14a) | T7, T15 |
 | `convoy-relay` | portable `ground` nodes in vehicles + tripod relay | T3, T6 |
-| `partition-merge` | a barbell: two groups joined through relays, split longer than batman-adv's 400-s originator purge, then merged (S2.14e, #763) | T4, T16 |
+| `partition-merge` | a barbell: two bells, each a full mesh at random in a 65-m square 71 m behind its relay, joined through two fixed relays 71 m apart (pinned: the bar the only link between them); the bar cut for 420 s, past batman-adv's 400-s originator purge, then restored; a probe each way; no loops asserted, the merge measured in RFC 6412's terms (S2.14e, ADR-203) | T4, T16 |
 | `node-churn` | `typical`'s grid (no articulation point, pinned); members drawn from the seed restart one at a time, a failure every 90 s from 150 s: 8 reboots of a quiet and a busy node, a crash and a shutdown back after 60 s; every EUD broadcasts every 5 s, the busy node every 1 s besides; probes into the rebooting nodes; all measured, loops too (stock batman loops for a moment, 04 §6.3; S5.04 asserts none) (S2.14d, ADR-201) | T3, T12, T16 |
 | `urban-shadowing` | obstacles, marginal links | T15 |
 | `drone-relay` | elevated moving relay, mounting `uas` (`mesh24` only) | T3 |

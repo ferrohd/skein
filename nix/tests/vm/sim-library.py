@@ -10,7 +10,8 @@ Kept in $out/sim-library/:
   (cold-start), node 1's route to node 5 and the probe's longest silences (the diamonds), every node's `mesh5` channel
   around the radar (dfs-radar), the CoT each EUD got (grid-walk), each node's next hop to the chain's last at the
   flow's middle (the chains, ADR-195), each restart's reroute and what became of each restarted node's broadcasts
-  (node-churn, ADR-201), and the CoT delivered (dense, T7).
+  (node-churn, ADR-201), the CoT delivered (dense, T7), and the split and the merge in RFC 6412's terms
+  (partition-merge, ADR-203).
 
 Each run must end; the experiment fails if any assert did not hold, after the record is kept.
 
@@ -44,6 +45,15 @@ CHURN_PROBES = ("to-quiet", "to-busy")
 # A receiver counts for a restarted node's broadcasts only once it is on again and past its own hold: bridge loop
 # avoidance's 31 s from its new `bat0`, 2.4 s after a reboot starts (#420, PR #543).
 HOLD_S = 33.4
+# partition-merge (ADR-203): its probes across the bar, and how long full convergence must hold: RFC 6412 §3.7.5's
+# Sustained Convergence Validation Time, "a minimum of 5 seconds".
+MERGE_PROBES = ("west-to-east", "east-to-west")
+VALIDATION_S = 5.0
+# A probe's interval (`PROBE_INTERVAL`, skein-sim-model's traffic): its offered load is 50 datagrams a second.
+PROBE_INTERVAL_S = 0.02
+# A datagram sent within this of the flow's last may still be on its way: RFC 6412 §3.7.6's Forwarding Delay Threshold,
+# RFC 2544 §23's 2 s.
+FORWARDING_DELAY_S = 2.0
 
 
 def rows(path: str) -> list[dict[str, str]]:
@@ -74,6 +84,16 @@ def median(values: list[float]) -> float:
     return ordered[len(ordered) // 2] if ordered else float("nan")
 
 
+def tables(run: str) -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """Each node's route table, dump by dump: {originator: next hop}."""
+    dumps: dict[str, list[tuple[float, dict[str, str]]]] = defaultdict(list)
+    for (t, node), group in itertools.groupby(
+        rows(f"{run}/metrics/originators.csv"), key=lambda r: (float(r["t_s"]), r["node"])
+    ):
+        dumps[node].append((t, {r["originator_node"]: r["next_hop_node"] for r in group}))
+    return dumps
+
+
 def churn(run: str) -> list[str]:
     """node-churn's restarts (ADR-201): for each, the probes' outages, the switch of the routes through its node, and
     after each reboot, what became of the node's broadcasts at each other EUD."""
@@ -88,12 +108,7 @@ def churn(run: str) -> list[str]:
         if e["on_s"]:
             out[e["node"]].append((off_at.pop(e["node"]), float(e["on_s"]) + HOLD_S))
     failures = sorted((e for e in events if e["kind"] in FAILURES), key=lambda e: start[id(e)])
-    # Each node's route table, dump by dump: {originator: next hop}.
-    dumps: dict[str, list[tuple[float, dict[str, str]]]] = defaultdict(list)
-    for (t, node), group in itertools.groupby(
-        rows(f"{run}/metrics/originators.csv"), key=lambda r: (float(r["t_s"]), r["node"])
-    ):
-        dumps[node].append((t, {r["originator_node"]: r["next_hop_node"] for r in group}))
+    dumps = tables(run)
     arrivals = {
         flow: sorted(float(r["t_s"]) for r in rows(f"{run}/flows/{flow}.csv") if r["event"] == "received")
         for flow in CHURN_PROBES
@@ -197,6 +212,131 @@ def broadcasts(run: str, event: dict[str, str], out: dict[str, list[tuple[float,
     return [f"  - its broadcasts from on ({on:.1f} s): {len(sent)} sent; at the other EUDs, {through}; share {share}"]
 
 
+def spread(values: list[float]) -> str:
+    """Values as their median and range, in seconds."""
+    if not values:
+        return "none"
+    return f"median {median(values):.1f} s, {min(values):.1f}–{max(values):.1f} s"
+
+
+def merge(run: str) -> list[str]:
+    """partition-merge's split and merge (ADR-203), in RFC 6412's terms, from the instants of the bar's link_cut and
+    link_restore: when each node's routes to the far side left; the merge's restoration (RFC 6414 §3.3.5: the bar
+    peered, and batman-adv's neighbour again); each probe's first datagram after it (First Route Convergence, §3.6.2);
+    full convergence, every node's table holding every other node for VALIDATION_S (§3.6.1, by the route dumps as RFC
+    6413 §5.9 allows, so within their 1-s period); and each probe's loss of connectivity (§3.6.5: the datagrams it
+    lost from the merge on, over its offered load), its duplicates and its reordering (impaired packets, §3.8.1)."""
+    events = {e["kind"]: e for e in rows(f"{run}/events.csv") if e["kind"] in ("link_cut", "link_restore")}
+    cut, restore = (float(events[k]["t_s"]) + float(events[k]["late_ms"]) / 1000 for k in ("link_cut", "link_restore"))
+    bar = {events["link_cut"]["node"], events["link_cut"]["peer"]}
+    dumped = {table: rows(f"{run}/metrics/{table}") for table in ("stations.csv", "neighbours.csv")}
+    # The sides: batman-adv's neighbours in the half minute before the split, the bar's link left out.
+    links = {
+        frozenset((r["node"], r["neighbour_node"]))
+        for r in dumped["neighbours.csv"]
+        if cut - 30 <= float(r["t_s"]) < cut
+    } - {frozenset(bar)}
+    side: dict[str, int] = {}
+    for i, relay in enumerate(sorted(bar, key=int)):
+        frontier = [relay]
+        while frontier:
+            node = frontier.pop()
+            if side.setdefault(node, i) != i:
+                raise AssertionError(f"partition-merge: {node} on both sides of the bar")
+            frontier += [other for pair in links if node in pair for other in pair if other not in side]
+    nodes = set(side)
+    dumps = tables(run)
+    lines = [
+        f"- sides: {' | '.join(', '.join(sorted((n for n in nodes if side[n] == i), key=int)) for i in (0, 1))}",
+        f"- loops (each second and originator, by each node's last dump in it, as `looped`): {loops(dumps)}",
+    ]
+
+    left, stayed = [], 0
+    for node, table in dumps.items():
+        before = [routes for t, routes in table if t < cut]
+        far = {o for o in (before[-1] if before else {}) if side.get(o) != side[node]}
+        for originator in far:
+            gone = next((t for t, routes in table if cut <= t < restore and originator not in routes), None)
+            if gone is None:
+                stayed += 1
+            else:
+                left.append(gone - cut)
+    lines.append(
+        f"- the split at {cut:.1f} s: routes to the far side left after {spread(left)}"
+        + (f"; {stayed} still there at the merge" if stayed else "")
+    )
+
+    def back(table: str, column: str, x: str, y: str, band: str) -> str:
+        """When x's dumps hold y again after the merge (as an established station in stations.csv), if they lost it
+        in the split."""
+        # Each of x's dumps, on either band: a relay always has its bell on `mesh24`, so a dump without y is one.
+        held: dict[float, bool] = {}
+        for r in dumped[table]:
+            if r["node"] == x:
+                t = float(r["t_s"])
+                here = r["band"] == band and r[column] == y and r.get("plink", "ESTAB") == "ESTAB"
+                held[t] = held.get(t, False) or here
+        if all(present for t, present in held.items() if cut <= t < restore):
+            return "kept through the split"
+        again = min((t for t, present in held.items() if t >= restore and present), default=None)
+        return f"+{again - restore:.1f} s" if again is not None else "not again"
+
+    a, b = sorted(bar, key=int)
+    restored = []
+    for band in ("mesh24", "mesh5"):
+        peered = [back("stations.csv", "station_node", x, y, band) for x, y in ((a, b), (b, a))]
+        heard = [back("neighbours.csv", "neighbour_node", x, y, band) for x, y in ((a, b), (b, a))]
+        restored.append(f"{band} peered {' / '.join(peered)}, neighbours {' / '.join(heard)}")
+    lines.append(f"- the merge at {restore:.1f} s, restoration of {a}–{b} (at {a} / at {b}): {'; '.join(restored)}")
+
+    complete: dict[str, float | None] = {}
+    firsts: list[float] = []
+    for node in sorted(nodes, key=int):
+        after = [(t, set(routes) >= nodes - {node}) for t, routes in dumps[node] if t >= restore]
+        if any(whole for _, whole in after):
+            firsts.append(next(t for t, whole in after if whole) - restore)
+        complete[node] = next(
+            (
+                t
+                for i, (t, whole) in enumerate(after)
+                if whole and after[-1][0] - t >= VALIDATION_S and all(w for u, w in after[i:] if u - t <= VALIDATION_S)
+            ),
+            None,
+        )
+    settled = [t for t in complete.values() if t is not None]
+    full = max(settled) if len(settled) == len(complete) else None
+    lines.append(
+        f"- each node's first full table after {spread(firsts)}; full convergence (every table full for "
+        f"{VALIDATION_S:.0f} s): "
+        + (f"+{full - restore:.1f} s" if full is not None else f"not reached at {len(complete) - len(settled)} nodes")
+    )
+
+    for flow in MERGE_PROBES:
+        table = rows(f"{run}/flows/{flow}.csv")
+        sender = next(r["sender"] for r in table)
+        receiver = next(r["receiver"] for r in table)
+        got = [r for r in table if r["event"] == "received"]
+        before = max((float(r["t_s"]) for r in got if float(r["t_s"]) < cut), default=float("nan"))
+        after = min((float(r["t_s"]) for r in got if float(r["t_s"]) >= restore), default=float("nan"))
+        route = next((t - restore for t, routes in dumps[sender] if t >= restore and receiver in routes), float("nan"))
+        received = {r["seq"] for r in got}
+        end = max(float(r["t_s"]) for r in table if r["event"] == "sent")
+        lost = sum(
+            r["event"] == "sent" and restore <= float(r["t_s"]) < end - FORWARDING_DELAY_S and r["seq"] not in received
+            for r in table
+        )
+        later = [r for r in got if float(r["t_s"]) >= restore]
+        seqs = [int(r["seq"]) for r in sorted(later, key=lambda r: float(r["t_s"]))]
+        duplicates = len(seqs) - len(set(seqs))
+        reordered = sum(y < x for x, y in itertools.pairwise(seqs))
+        lines.append(
+            f"- {flow} ({sender} → {receiver}): last datagram {cut - before:.2f} s before the split; after the merge "
+            f"the sender's route at +{route:.1f} s, the first datagram at +{after - restore:.2f} s; loss of "
+            f"connectivity {lost * PROBE_INTERVAL_S:.2f} s; duplicates {duplicates}, reordered {reordered}"
+        )
+    return lines
+
+
 def measured(name: str, run: str) -> list[str]:
     """What the scenario measures without judging it (ADR-187)."""
     lines = []
@@ -237,6 +377,8 @@ def measured(name: str, run: str) -> list[str]:
         )
     if name == "node-churn":
         lines += churn(run)
+    if name == "partition-merge":
+        lines += merge(run)
     if name == "dense":
         table = rows(f"{run}/flows/sa.csv")
         sent = sum(row["event"] == "sent" for row in table)

@@ -1,0 +1,108 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# partition-merge (08 §2.5; T4, T16; ADR-203): a barbell, two bells joined through a bar of two relays, split at the
+# bar for longer than batman-adv's originator purge, then merged, so the merge finds the far side from scratch. Sized
+# by `--nodes` from 5: the relays are fixed and the bells share the rest, 2 and 1 at 5 nodes.
+#
+# The bar: relays 1 and 2, 71 m apart, `chain-k`'s spacing (ADR-195): the closest whole metre with no skip link,
+# −70.63 dBm on `mesh24` and −76.6 dBm on `mesh5`. Each bell: its members at random in a 65-m square whose near side is
+# 71 m behind its relay, so every member is 142 m or more from the far relay: −80 dBm on `mesh24`, its threshold, where
+# mac80211 makes no peer (ADR-187). 65 m is the largest side, in 5-m steps, whose far corners stay in range of the
+# relay on `mesh24` (140 m; 70 m would put them at 145 m); its diagonal, 92 m, is in range on both bands, so each bell
+# is a full mesh on both, as a barbell's bells are, wherever the seed puts its members. On `mesh5` a relay reaches the
+# members within 99 m of it. Without shadowing each link is its distance's median. `checks.sim-scenarios` pins, at 5,
+# 20 and 50 nodes, that the bar's link is the only one between the sides on each band, that each bell is a full mesh
+# with its relay in range of every member on `mesh24`, and that the sides are apart in the split.
+#
+# The split: the bar's link cut on both bands from 150 s to 570 s. batman-adv drops a silent originator's routes and
+# clients 200 s after its last OGM (`BATADV_PURGE_TIMEOUT`) and frees the originator after 400 s, in a purge every 1 s
+# (originator.c); wpa_supplicant removes the idle peer after `mesh_max_inactivity` (30 s, 04 §4.1) and up to 23 s more.
+# 420 s is the first 30-s step past 401 s, so the merge peers again, then finds its neighbour, the far originators and
+# their clients anew.
+#
+# Asserted: no loops (04 §6). Measured only (ADR-187 item 4), in `sim-library`'s summary and RFC 6412's terms: when each
+# node's routes to the far side left; the merge's restoration (the bar peered, and batman-adv's neighbour again); each
+# probe's first datagram after it; full convergence, every node's table holding every node for 5 s; and each probe's
+# loss of connectivity until then. T4's DHCP and T16's gossip are judged by S3.14 and S4.05.
+name = "partition-merge"
+# The merge at 570 s and 90 s after it, as `node-churn` leaves after each failure (ADR-201).
+duration_s = 660
+# The seed draws only where each bell's members stand, and the topology holds wherever they stand in their squares.
+seed = 1
+node_count = 5
+
+[settings]
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "partition-merge"
+
+# The topology is the test: each link is its distance's median.
+[bands.mesh24]
+shadowing_db = 0
+
+[bands.mesh5]
+shadowing_db = 0
+
+[[nodes]]
+# The west bell's relay.
+id = 1
+trajectory = { kind = "static", pos = [0.0, 0.0], height_m = 1.5 }
+
+[[nodes]]
+# The east bell's relay, 71 m east.
+id = 2
+trajectory = { kind = "static", pos = [71.0, 0.0], height_m = 1.5 }
+
+[[groups]]
+name = "west"
+count = "rest"
+eud = { attached = true }
+
+[groups.placement]
+kind = "random"
+area = { min = [-136.0, -32.5], max = [-71.0, 32.5] }
+height_m = 1.5
+
+[[groups]]
+name = "east"
+count = "rest"
+eud = { attached = true }
+
+[groups.placement]
+kind = "random"
+area = { min = [142.0, -32.5], max = [207.0, 32.5] }
+height_m = 1.5
+
+# Across the bar each way, from 90 s (ADR-187), from one bell's first member's EUD to the other's last: each side asks
+# the far side's originators for their clients on its own (TT_REQUEST), so the merge can differ by direction. At 5
+# nodes the east bell's one member is both ends.
+[[traffic]]
+kind = "probe"
+name = "west-to-east"
+from = { group = "west", member = "first" }
+to = { group = "east", member = "last" }
+start_s = 90
+
+[[traffic]]
+kind = "probe"
+name = "east-to-west"
+from = { group = "east", member = "first" }
+to = { group = "west", member = "last" }
+start_s = 90
+
+# The split, after 60 s of flows, and the merge.
+[[events]]
+at_s = 150
+kind = "link_cut"
+nodes = [1, 2]
+
+[[events]]
+at_s = 570
+kind = "link_restore"
+nodes = [1, 2]
+
+# 04 §6: no forwarding loops, in the split and the merge too.
+[[assert]]
+name = "no-loops"
+metric = "looped"
+thresholds = ["rate == 0"]

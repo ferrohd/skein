@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Check sim-scenarios (S2.14a, S2.14b, S2.14d; 08 §2.5, ADR-187, ADR-195, ADR-201): every scenario of the library
-loads with the sim node's own checks (`skein-sim check --node-config`) at its own size and, if it scales, at each of its sizes: 5, 20 and 50
-nodes (ADR-091), a chain at 3 to 9 (k = 2 to 8, ADR-195); and stands as its comments say, by the link budget `--links`
-prints:
+"""Check sim-scenarios (S2.14a, S2.14b, S2.14d, S2.14e; 08 §2.5, ADR-187, ADR-195, ADR-201, ADR-203): every scenario
+of the library loads with the sim node's own checks (`skein-sim check --node-config`) at its own size and, if it
+scales, at each of its sizes: 5, 20 and 50 nodes (ADR-091), a chain at 3 to 9 (k = 2 to 8, ADR-195); and stands as its
+comments say, by the link budget `--links` prints:
 - the grids (cold-start, typical, dense, grid-walk, dfs-radar) are one mesh on `mesh24` at every size;
 - the chains (chain-k, chain-k-mesh24) peer on each node's neighbours alone on each band they run, at every size;
 - typical's median node has K ≤ 8 on `mesh24` at 20 and 50 nodes, dense's K ≥ 20 at 50 nodes (T11's K, 04 §12: the
@@ -12,7 +12,10 @@ prints:
   1–2 out of range on every band, the smallest that does, and marginal-link holds it in range by 1 dB on each band;
 - node-churn's field has no articulation point on `mesh24` at every size, so one node down leaves one mesh; its
   schedule has one node down at a time; its roles (the members its tables name) are distinct nodes at every size; and
-  its quiet node numbers fewer than 64 broadcasts in every uptime, its busy node more than 64 (ADR-201).
+  its quiet node numbers fewer than 64 broadcasts in every uptime, its busy node more than 64 (ADR-201);
+- partition-merge's bar is the only link between its bells on each band at every size, each bell a full mesh on each
+  band with its relay in range of every member on `mesh24`, the sides apart in the split, and the split longer than
+  batman-adv's originator purge (ADR-203).
 Every comparison file (sim/comparisons, ADR-173) compares variants that are scenarios of the library, of the same
 sizes, whose nodes stand and move alike at each.
 
@@ -48,8 +51,12 @@ LINK = re.compile(r"^\s+(mesh24|mesh5)\s+(\d+) -> (\d+)\s+(.*)$")
 SNR = re.compile(r"^-?[\d.]+ dBm\s+(-?\d+) dB")
 # A member a table names, and its node in the run: `check`'s `targets:` (ADR-195).
 TARGET = re.compile(r"^  (\S+ (?:member|drawn) \S+): node (\d+)$", re.MULTILINE)
-# A node's row: its ID, then each band and whether it runs, and last how it moves.
-NODE = re.compile(r"^\s+(\d+)\s+.*?\bmesh24 (\w+).*?\bmesh5 (\w+).*\s{2}((?:static|route|random)\b.*)$")
+# A node's row: its ID, what it is (`node`, a `[[nodes]]` entry, or a group's member: `west #0`, `group 1 #0`), then
+# each band and whether it runs, and last how it moves.
+NODE = re.compile(
+    r"^\s+(?P<id>\d+)\s+(?:node|(?P<group>.+?) #\d+)\s+.*?\bmesh24 (?P<mesh24>\w+).*?\bmesh5 (?P<mesh5>\w+).*\s{2}"
+    r"(?P<moves>(?:static|route|random)\b.*)$"
+)
 
 Links = dict[tuple[str, int, int], int | None]
 
@@ -60,20 +67,20 @@ def peers(rssi: int, threshold: int) -> bool:
 
 
 class Listing:
-    """What `skein-sim check --links` prints of a scenario at a size and a time: each node's running bands, and each
-    link's RSSI (None if cut)."""
+    """What `skein-sim check --links` prints of a scenario at a size and a time: each node's running bands, its group
+    (None for a `[[nodes]]` entry), and each link's RSSI (None if cut)."""
 
     def __init__(self, text: str) -> None:
         self.bands: dict[int, set[str]] = {}
+        self.groups: dict[int, str | None] = {}
         self.moves: dict[int, str] = {}
         self.links: Links = {}
         for line in text.splitlines():
             if node := NODE.match(line):
-                ident = int(node.group(1))
-                self.bands[ident] = {
-                    band for band, state in zip(("mesh24", "mesh5"), node.group(2, 3)) if state == "run"
-                }
-                self.moves[ident] = node.group(4)
+                ident = int(node["id"])
+                self.bands[ident] = {band for band in ("mesh24", "mesh5") if node[band] == "run"}
+                self.groups[ident] = node["group"]
+                self.moves[ident] = node["moves"]
             elif link := LINK.match(line):
                 band, a, b, rest = link.group(1), int(link.group(2)), int(link.group(3)), link.group(4)
                 snr = SNR.match(rest)
@@ -104,16 +111,21 @@ def listing(path: Path, config: Path, size: int | None, at: int = 0) -> Listing:
     return Listing(done.stdout)
 
 
-def connected(pairs: set[frozenset[int]], nodes: set[int]) -> bool:
-    """Whether the links join every node."""
-    reached, frontier = set(), [min(nodes)]
+def component(pairs: set[frozenset[int]], start: int) -> set[int]:
+    """The nodes the links join to `start`, itself included."""
+    reached, frontier = set(), [start]
     while frontier:
         node = frontier.pop()
         if node in reached:
             continue
         reached.add(node)
         frontier += [other for pair in pairs if node in pair for other in pair if other not in reached]
-    return reached == nodes
+    return reached
+
+
+def connected(pairs: set[frozenset[int]], nodes: set[int]) -> bool:
+    """Whether the links join every node."""
+    return component(pairs, min(nodes)) == nodes
 
 
 def median_k(pairs: set[frozenset[int]], nodes: set[int]) -> float:
@@ -252,6 +264,56 @@ def quiet_and_busy(path: Path, scenario: dict, config: Path, thresholds: dict[st
             assert max(numbered) < WINDOW, (path.name, node, "a quiet node numbers too many", numbered)
 
 
+def split_of(scenario: dict) -> tuple[frozenset[int], float, float]:
+    """A barbell's bar, the link its split cuts, and when the split starts and ends: its link_cut and link_restore."""
+    (cut,) = [event for event in scenario["events"] if event["kind"] == "link_cut"]
+    (restore,) = [event for event in scenario["events"] if event["kind"] == "link_restore"]
+    assert set(cut["nodes"]) == set(restore["nodes"]) and "band" not in cut, (cut, restore)
+    return frozenset(cut["nodes"]), float(cut["at_s"]), float(restore["at_s"])
+
+
+def barbell(path: Path, scenario: dict, config: Path, thresholds: dict[str, int]) -> None:
+    """At every size, two bells joined by the bar alone: on each band the bar's link is in range and the only link
+    between its sides, a relay and the whole of one group each; each bell is a full mesh on each band, with its relay in
+    range of every member on `mesh24`; and in the split the sides are apart on each band."""
+    bar, cut, restore = split_of(scenario)
+    for size in sizes_of(path):
+        seen = listing(path, config, size)
+        mesh24 = seen.in_range("mesh24", thresholds["mesh24"])
+        relays = sorted(bar)
+        sides = [component(mesh24 - {bar}, relay) for relay in relays]
+        assert sides[0].isdisjoint(sides[1]), (path.name, size, "the sides joined on mesh24 besides the bar", sides)
+        assert sides[0] | sides[1] == set(seen.bands), (path.name, size, "nodes on neither side", sides)
+        bells = {}
+        for relay, side in zip(relays, sides, strict=True):
+            (group,) = {seen.groups[node] for node in side - {relay}}
+            bells[relay] = {node for node, of in seen.groups.items() if of == group}
+            assert group is not None and side - {relay} == bells[relay], (path.name, size, "a side not one bell", side)
+            out = sorted(node for node in bells[relay] if frozenset((relay, node)) not in mesh24)
+            assert not out, (path.name, size, "members out of their relay's range on mesh24", relay, out)
+        split = listing(path, config, size, at=int((cut + restore) / 2))
+        for band in sorted(set.union(*seen.bands.values())):
+            pairs = seen.in_range(band, thresholds[band])
+            crossing = {pair for pair in pairs if len(pair & sides[0]) == 1}
+            assert crossing == {bar}, (path.name, size, band, "links between the sides", crossing)
+            for bell in bells.values():
+                missing = [pair for pair in itertools.combinations(sorted(bell), 2) if frozenset(pair) not in pairs]
+                assert not missing, (path.name, size, band, "a bell that is not a full mesh", missing)
+            joined = {pair for pair in split.in_range(band, thresholds[band]) if len(pair & sides[0]) == 1}
+            assert not joined, (path.name, size, band, "the sides joined in the split", joined)
+
+
+# batman-adv frees an originator it has not heard for 2 × `BATADV_PURGE_TIMEOUT` (200 s, main.h), in a purge that runs
+# every `BATADV_ORIG_WORK_PERIOD` (1 s, originator.c): by 401 s after its last OGM.
+ORIGINATOR_PURGE_S = 401
+
+
+def split_past_purge(path: Path, scenario: dict, config: Path, thresholds: dict[str, int]) -> None:
+    """The split outlasts the originator purge, so the merge finds the far side anew."""
+    _, cut, restore = split_of(scenario)
+    assert restore - cut > ORIGINATOR_PURGE_S, (path.name, "a split within the originator purge", cut, restore)
+
+
 def chain(path: Path, scenario: dict, config: Path, thresholds: dict[str, int]) -> None:
     """Each node peers with its chain neighbours alone, on each band it runs: nodes 1 to N in the chain's order."""
     for size in sizes_of(path):
@@ -306,6 +368,7 @@ PINS: dict[str, list[Pin]] = {
     "degraded-not-dead-mesh24": [diamond, degraded_just_out],
     "marginal-link": [diamond, held_just_in_range],
     "node-churn": [one_mesh, no_cut_vertex, one_down_at_a_time, roles_apart, quiet_and_busy],
+    "partition-merge": [barbell, split_past_purge],
 }
 
 
