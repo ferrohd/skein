@@ -16,6 +16,14 @@ with it (S3.04).
   method takes one.
 - **Jobs:** the client subscribes to `JobRemoved` before it asks for a job and waits for that job's own signal; `done`
   is the only success. A job result or unit state this crate does not know is an error (`UnknownName`), never a guess.
+- **Signals are read, never left waiting:** every stream of one match rule shares one zbus queue of 64 messages, and
+  zbus's reader waits for room in it before it reads on (zbus 6.11.1, `Connection`), so unread signals hold back every
+  reply on the connection. A job's stream is read from its subscription on, while its call is pending too, keeping the
+  signals that come before the reply (#767), and dropped before a failure's explanation is asked for.
+- **Callers keep reading too:** that holds only while each command's future is polled to its end or dropped. A caller
+  never holds a command's future unpolled (a `select!` arm not taken, a `FuturesUnordered` it stopped driving) while
+  it awaits another call on the same connection, and a consumer that opens a stream of its own on `connection()`
+  keeps reading it or drops it (radiod's loop, S3.01m; skein-sim's lifecycle).
 - **Bounds:** `Systemd::connect` takes a `Bound`. `Within(limit)`, a `Limit` longer than zero: each command, its job
   and its D-Bus calls together, at most the limit, and each D-Bus call of the connection at most the limit (zbus's
   method timeout). `AsSystemctl`: each D-Bus call at most sd-bus's default, 25 s (sd_bus_set_method_call_timeout(3)),

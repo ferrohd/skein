@@ -17,10 +17,12 @@
 use std::fmt;
 use std::future::Future;
 use std::io;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::str::FromStr;
 use std::time::Duration;
 
+use futures::future::{Either, select};
+use futures::stream::FusedStream;
 use futures::{Stream, StreamExt as _};
 use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
@@ -189,6 +191,11 @@ impl Systemd {
     /// The connection to the system bus, which a consumer's own proxies of other services on it
     /// share (skein-sim's machined), with its method timeout: a call of theirs that runs out of
     /// time fails with zbus's `InputOutput` error of kind `TimedOut`.
+    ///
+    /// Every reply on it waits while a stream of signals on it is full (zbus's queue of 64 per
+    /// match rule), so a consumer keeps reading a stream it opens here, or drops it, and polls each
+    /// command's future to its end or drops it: one held unpolled, as a `select!` arm not taken,
+    /// leaves its job's signals unread and holds back the other calls' replies (#767).
     #[must_use]
     pub const fn connection(&self) -> &Connection {
         &self.connection
@@ -263,15 +270,17 @@ impl Systemd {
     ) -> Result<(), SystemdError> {
         // Listening first, so the signal of a job that ends at once is not missed.
         let removed = self.manager.receive_job_removed().await?;
-        let path = match job {
-            Job::Start => self.manager.start_unit(unit.as_str(), JOB_MODE).await?,
-            Job::Stop => self.manager.stop_unit(unit.as_str(), JOB_MODE).await?,
+        let call = async {
+            Ok(match job {
+                Job::Start => self.manager.start_unit(unit.as_str(), JOB_MODE).await?,
+                Job::Stop => self.manager.stop_unit(unit.as_str(), JOB_MODE).await?,
+            })
         };
         let signals = removed.map(|signal| {
             let args = signal.args()?;
             Ok((args.job().clone(), args.result().clone()))
         });
-        job_ended(job, unit, &path, signals, async || {
+        job_ended(job, unit, call, signals, async || {
             explanation_by(deadline, self.service_result(unit)).await
         })
         .await
@@ -351,31 +360,40 @@ fn is_call_timeout(error: &SystemdError) -> bool {
     )
 }
 
-/// How `job` of `unit` ended, from the manager's `JobRemoved` signals (`(job, result)`), `path`
-/// being the job's object. A job that did not end `done` is explained by `explain`, which is awaited
-/// only once the signals are dropped: zbus queues at most 64 messages per stream and its reader
-/// waits for room (zbus 6.8, `Connection`), so signals left unread while another reply is awaited
-/// hold that reply back, and with it every reply on the connection.
+/// How `job` of `unit` ended, from the manager's `JobRemoved` signals (`(job, result)`) on a
+/// subscription made before `call` asked for the job, whose reply is the job's object.
+///
+/// The signals are read from the subscription on, while `call` is pending too: every stream of
+/// one match rule shares one zbus channel of 64 messages, and zbus's reader waits for room in it
+/// before it reads on (zbus 6.11.1, `Connection`; `DEFAULT_MAX_QUEUED`), so signals left unread
+/// would hold back `call`'s reply, and with it every reply on the connection (#767). Those that
+/// come before the reply are kept, as one of them may be the job's own. A job that did not end
+/// `done` is explained by `explain`, awaited only once the signals are dropped, for the same
+/// reason.
 async fn job_ended(
     job: Job,
     unit: &UnitName,
-    path: &OwnedObjectPath,
+    call: impl Future<Output = Result<OwnedObjectPath, SystemdError>>,
     signals: impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>>,
     explain: impl AsyncFnOnce() -> Option<String>,
 ) -> Result<(), SystemdError> {
     let result = {
-        let mut signals = pin!(signals);
-        loop {
-            let Some(signal) = signals.next().await else {
-                return Err(SystemdError::NoJobResult {
-                    job,
-                    unit: unit.clone(),
-                });
-            };
-            let (ended, result) = signal?;
-            if ended == *path {
-                break result;
-            }
+        let mut signals = pin!(signals.fuse());
+        let (path, early) = asked(call, signals.as_mut()).await?;
+        match early.into_iter().find(|(ended, _)| *ended == path) {
+            Some((_, result)) => result,
+            None => loop {
+                let Some(signal) = signals.next().await else {
+                    return Err(SystemdError::NoJobResult {
+                        job,
+                        unit: unit.clone(),
+                    });
+                };
+                let (ended, result) = signal?;
+                if ended == path {
+                    break result;
+                }
+            },
         }
     };
     match result.parse() {
@@ -406,6 +424,33 @@ async fn job_ended(
             source,
             unit_result: explain().await,
         }),
+    }
+}
+
+/// The job's object from `call`, and the `JobRemoved` signals read while it was pending, in their
+/// order: [`job_ended`] reads them so that zbus's queue never fills while the reply is on its way.
+/// They are kept as the job's path and result alone, at most the method timeout's worth of
+/// signals, each concurrent command its own. They are not filtered by unit: a signal names the
+/// unit's own name, which differs from the one asked for when that is an alias, and [`UnitName`]
+/// does not tell an alias from a unit's name. A stream that ends leaves the call to finish alone.
+async fn asked<S>(
+    call: impl Future<Output = Result<OwnedObjectPath, SystemdError>>,
+    mut signals: Pin<&mut S>,
+) -> Result<(OwnedObjectPath, Vec<(OwnedObjectPath, String)>), SystemdError>
+where
+    S: FusedStream<Item = zbus::Result<(OwnedObjectPath, String)>>,
+{
+    let mut call = pin!(call);
+    let mut early = Vec::new();
+    loop {
+        if signals.is_terminated() {
+            return Ok((call.await?, early));
+        }
+        match select(call.as_mut(), signals.next()).await {
+            Either::Left((path, _)) => return Ok((path?, early)),
+            Either::Right((Some(signal), _)) => early.push(signal?),
+            Either::Right((None, _)) => {}
+        }
     }
 }
 
