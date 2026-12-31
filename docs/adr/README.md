@@ -131,3 +131,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-202](0202-sim-compare-runs-of-their-variants-duration.md) | `skein-sim compare` compares a run only if it lasts as long as its variant's runs | Accepted | 2026-12-31 |
 | [ADR-203](0203-partition-merge.md) | partition-merge: a barbell split past the originator purge, the merge measured in RFC 6412's terms | Accepted | 2026-12-31 |
 | [ADR-204](0204-gray-link-in-wmediumd.md) | A gray link: wmediumd loses its unicast data frames, never acknowledged, while its broadcasts pass | Accepted | 2026-12-31 |
+| [ADR-205](0205-sim-loops-two-snapshots.md) | The simulator's no-loops counts a loop only if two snapshots in a row show it | Accepted | 2026-12-31 |

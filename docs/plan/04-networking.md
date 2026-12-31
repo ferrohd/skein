@@ -424,7 +424,8 @@ create transient loops, and B.A.T.M.A.N. V OGMs carry no previous-hop field to f
   then WPR on air, then AT-v1 step 10); degraded links switch at the next OGM from a better neighbour; node crash
   measured as well.
 - **No forwarding loops** in the `node-churn`, `marginal-link`, `gray-zone` and `degraded-not-dead` scenarios (08 §2.5,
-  ADR-187).
+  ADR-187); in the simulator's routing tables, none that two once-a-second snapshots in a row show, the transient
+  loops of §6.3 tolerated (ADR-205).
 - Baseline with `fast_repair=0` recorded in runs of its own, one per setting (08 §2.1), compared with
   `skein-sim compare` (ADR-173).
 - Levers if p95 > 1.5 s in T3, in this order: lower `elp_interval` on `mesh5`; then `orig_interval` 500 ms. Each

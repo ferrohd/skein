@@ -3,6 +3,7 @@
 
 //! Tests of the routing metrics on hand-made dumps, worked out by hand.
 
+use rstest::rstest;
 use skein_common::radio::Band::{Mesh5, Mesh24};
 use skein_common::testing::{node_id, secs};
 
@@ -242,38 +243,113 @@ fn a_route_change_is_another_next_hop_or_band_between_two_dumps_that_hold_the_ro
     );
 }
 
+/// Each node's next hop, `(node, next hop)`.
+fn next(hops: &[(u8, u8)]) -> BTreeMap<NodeId, NodeId> {
+    hops.iter()
+        .map(|&(node, hop)| (node_id(node), node_id(hop)))
+        .collect()
+}
+
+#[rstest]
+#[case::two_nodes_through_each_other(&[(1, 2), (2, 1)], vec![vec![1, 2]])]
+#[case::a_way_to_the_originator(&[(1, 2), (2, 3), (4, 3)], vec![])]
+#[case::three_nodes_round(&[(1, 2), (2, 4), (4, 1)], vec![vec![1, 2, 4]])]
+#[case::a_way_in_that_is_not_on_it(&[(5, 1), (1, 2), (2, 1)], vec![vec![1, 2]])]
+#[case::two_apart(&[(1, 2), (2, 1), (4, 5), (5, 4)], vec![vec![1, 2], vec![4, 5]])]
+#[case::a_way_to_a_node_without_a_route(&[(1, 2), (4, 1)], vec![])]
+fn a_loop_is_next_hops_that_come_back_to_a_node_before_the_originator(
+    #[case] hops: &[(u8, u8)],
+    #[case] expected: Vec<Vec<u8>>,
+) {
+    let expected: BTreeSet<Cycle> = expected.iter().map(|cycle| nodes(cycle)).collect();
+    assert_eq!(loops(node_id(3), &next(hops)), expected);
+}
+
+/// Second 5's snapshot: 1, 2 and 4 send to 3 round a loop, 1 → 2 → 4 → 1; 5 straight to 3.
+fn a_loop_in_second_5() -> Vec<RouteSample> {
+    towards_3(5.1, &[(1, 2), (2, 4), (4, 1), (5, 3)])
+}
+
+/// A snapshot at `t` s of every node's next hop towards 3, `(node, next hop)`, on `mesh24`.
+fn towards_3(t: f64, hops: &[(u8, u8)]) -> Vec<RouteSample> {
+    hops.iter()
+        .flat_map(|&(node, hop)| dump(t, node, &[(3, hop, Mesh24)]))
+        .collect()
+}
+
+#[rstest]
+// It outlasted the interval between two snapshots: counted, at the second of the second one.
+#[case::of_the_same_nodes_the_second_after(
+    towards_3(6.1, &[(1, 2), (2, 4), (4, 1), (5, 3)]),
+    &[(5, false), (6, true)]
+)]
+#[case::of_the_same_nodes_round_the_other_way(
+    towards_3(6.1, &[(1, 4), (4, 2), (2, 1), (5, 3)]),
+    &[(5, false), (6, true)]
+)]
+// A transient loop of convergence (04 §6.3): seen once.
+#[case::gone_the_second_after(
+    towards_3(6.1, &[(1, 3), (2, 3), (4, 3), (5, 3)]),
+    &[(5, false), (6, false)]
+)]
+// Another loop, which takes node 4 with it: the convergence moving on, each loop seen once.
+#[case::moved_to_other_nodes(
+    towards_3(6.1, &[(1, 3), (2, 3), (4, 5), (5, 4)]),
+    &[(5, false), (6, false)]
+)]
+#[case::of_the_same_nodes_towards_another_originator(
+    [
+        towards_3(6.1, &[(1, 3), (2, 3), (4, 3), (5, 3)]),
+        dump(6.1, 1, &[(5, 2, Mesh24)]),
+        dump(6.1, 2, &[(5, 4, Mesh24)]),
+        dump(6.1, 4, &[(5, 1, Mesh24)]),
+    ].concat(),
+    &[(5, false), (6, false)]
+)]
+// Second 6 has no snapshot: nothing shows the loop lasted through it.
+#[case::two_seconds_later(
+    towards_3(7.1, &[(1, 2), (2, 4), (4, 1), (5, 3)]),
+    &[(5, false), (7, false)]
+)]
+fn a_loop_counts_only_if_the_snapshot_of_the_second_after_has_it_too(
+    #[case] after: Vec<RouteSample>,
+    #[case] expected: &[(u64, bool)],
+) {
+    let tables = tables(&[a_loop_in_second_5(), after]);
+    let expected = expected
+        .iter()
+        .map(|&(second, looped)| (Duration::from_secs(second), looped))
+        .collect();
+    assert_eq!(
+        looped(
+            &tables,
+            &nodes(&[1, 2, 3, 4, 5]),
+            Some(node_id(3)),
+            window(0.0, 60.0)
+        ),
+        YesNo(expected)
+    );
+}
+
 #[test]
-fn a_loop_is_next_hops_that_come_back_to_a_node_before_the_originator() {
-    let tables = tables(&[
-        // Second 5: 1 and 2 send to 3 through each other.
-        dump(5.1, 1, &[(3, 2, Mesh24), (2, 2, Mesh24)]),
-        dump(5.2, 2, &[(3, 1, Mesh24), (1, 1, Mesh24)]),
-        // Second 6: the loop is gone; node 2's dump is late in its second.
-        dump(6.1, 1, &[(3, 2, Mesh24), (2, 2, Mesh24)]),
-        dump(6.9, 2, &[(3, 3, Mesh24), (1, 1, Mesh24)]),
-        // Second 7: a longer one, 1 → 2 → 4 → 1.
-        dump(7.1, 1, &[(3, 2, Mesh24)]),
-        dump(7.1, 2, &[(3, 4, Mesh24)]),
-        dump(7.1, 4, &[(3, 1, Mesh24)]),
-    ]);
-    let run = nodes(&[1, 2, 3, 4]);
-    // Every second with dumps, each originator: 3 seconds × 4.
+fn a_loop_counts_only_if_both_its_snapshots_are_in_the_window_and_once_per_originator() {
+    let lasting = towards_3(6.1, &[(1, 2), (2, 4), (4, 1), (5, 3)]);
+    let tables = tables(&[a_loop_in_second_5(), lasting]);
+    let run = nodes(&[1, 2, 3, 4, 5]);
+    // Every second with dumps, each originator: 2 seconds × 5.
     assert_eq!(
         rate(&looped(&tables, &run, None, window(0.0, 60.0))),
-        (2, 12)
+        (1, 10)
     );
     assert_eq!(
-        rate(&looped(&tables, &run, Some(node_id(3)), window(0.0, 60.0))),
-        (2, 3)
-    );
-    assert_eq!(
-        rate(&looped(&tables, &run, Some(node_id(3)), window(6.0, 7.0))),
-        (0, 1)
+        rate(&looped(&tables, &run, Some(node_id(3)), window(6.0, 60.0))),
+        (0, 1),
+        "second 5 is before the window"
     );
     assert_eq!(
         rate(&looped(&tables, &run, Some(node_id(1)), window(0.0, 60.0))),
-        (0, 3),
-        "towards node 1, every route reaches it"
+        (0, 2),
+        "towards node 1, no node has a route"
     );
 }
 
@@ -283,6 +359,8 @@ fn a_switch_is_at_its_events_start_and_a_loop_at_its_seconds() {
         dump(9.5, 1, &[(3, 3, Mesh5)]),
         dump(10.5, 1, &[(3, 2, Mesh5)]),
         dump(10.5, 2, &[(3, 1, Mesh5)]),
+        dump(11.5, 1, &[(3, 2, Mesh5)]),
+        dump(11.5, 2, &[(3, 1, Mesh5)]),
     ]);
     let cut = [event(10.0, EventKind::LinkCut, link(1, 3), None)];
     assert_eq!(
@@ -298,7 +376,11 @@ fn a_switch_is_at_its_events_start_and_a_loop_at_its_seconds() {
     let run = nodes(&[1, 2, 3]);
     assert_eq!(
         looped(&tables, &run, Some(node_id(3)), window(0.0, 60.0)),
-        YesNo(vec![(secs(9.0), false), (secs(10.0), true)]),
-        "each second's start"
+        YesNo(vec![
+            (secs(9.0), false),
+            (secs(10.0), false),
+            (secs(11.0), true)
+        ]),
+        "each second's start, the loop counted at its second snapshot's"
     );
 }

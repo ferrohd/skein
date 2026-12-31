@@ -18,8 +18,12 @@
 //!   route between two dumps in a row that hold it, per minute of the window: a route lost and
 //!   found again the same way is no change (T15).
 //! - **`looped`:** each second and originator, whether following the next hops from some node
-//!   comes back to a node before reaching it, with each node's last dump in that second (T12). The
-//!   nodes' dumps answer a few milliseconds apart, so a loop that lasts less may be seen or missed.
+//!   comes back to a node before reaching it, with each node's last dump in that second (its
+//!   snapshot), in a loop the snapshot of the second before also had: the same nodes on the cycle,
+//!   towards the same originator (T12, ADR-205). A loop in one snapshot alone is a transient loop of
+//!   convergence (04 §6.3), and so is one that moves to other nodes from one second to the next.
+//!   The nodes' dumps answer a few milliseconds apart, so a loop that lasts less may be seen or
+//!   missed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -230,6 +234,10 @@ pub(super) fn route_changes(tables: &Tables, routes: Routes, window: Window) -> 
     samples
 }
 
+/// A loop of next hops towards an originator, as the nodes on its cycle: the loop of a snapshot is
+/// the same as one of the snapshot before if its nodes are, whatever their order.
+type Cycle = BTreeSet<NodeId>;
+
 /// `looped` towards `originator`, or every node of the run of `nodes`.
 pub(super) fn looped(
     tables: &Tables,
@@ -237,45 +245,75 @@ pub(super) fn looped(
     originator: Option<NodeId>,
     window: Window,
 ) -> YesNo {
-    // Each second's last dump of each node.
+    // Each second's snapshot: each node's last dump in it.
     let mut seconds: BTreeMap<u64, BTreeMap<NodeId, &Dump>> = BTreeMap::new();
     for node in tables.nodes() {
         for (t, dump) in tables.dumps(node, window) {
             seconds.entry(t.as_secs()).or_default().insert(node, dump);
         }
     }
+    let originators: Vec<NodeId> = nodes
+        .iter()
+        .copied()
+        .filter(|&o| picks(originator, o))
+        .collect();
     let mut marks = Vec::new();
+    // The loops of the second before, towards each originator.
+    let mut before: Option<(u64, BTreeMap<NodeId, BTreeSet<Cycle>>)> = None;
     for (&second, snapshot) in &seconds {
-        for &towards in nodes.iter().filter(|&&o| picks(originator, o)) {
-            let next: BTreeMap<NodeId, NodeId> = snapshot
-                .iter()
-                .filter_map(|(&node, dump)| {
-                    dump.routes.get(&towards).map(|hop| (node, hop.next_hop))
-                })
-                .collect();
-            marks.push((Duration::from_secs(second), loops(towards, &next)));
+        let now: BTreeMap<NodeId, BTreeSet<Cycle>> = originators
+            .iter()
+            .map(|&towards| (towards, loops(towards, &next_hops(snapshot, towards))))
+            .collect();
+        let previous = before
+            .as_ref()
+            .filter(|&&(of, _)| of.checked_add(1) == Some(second))
+            .map(|(_, loops)| loops);
+        for (towards, cycles) in &now {
+            let lasted = previous
+                .and_then(|previous| previous.get(towards))
+                .is_some_and(|earlier| !cycles.is_disjoint(earlier));
+            marks.push((Duration::from_secs(second), lasted));
         }
+        before = Some((second, now));
     }
     YesNo(marks)
 }
 
-/// Whether following `next`, each node's next hop towards `towards`, from some node comes back to
-/// a node before reaching it.
-fn loops(towards: NodeId, next: &BTreeMap<NodeId, NodeId>) -> bool {
-    next.keys().any(|&start| {
-        let mut visited = BTreeSet::new();
+/// Each node's next hop towards `towards` in `snapshot`, of the nodes with a route to it.
+fn next_hops(snapshot: &BTreeMap<NodeId, &Dump>, towards: NodeId) -> BTreeMap<NodeId, NodeId> {
+    snapshot
+        .iter()
+        .filter_map(|(&node, dump)| dump.routes.get(&towards).map(|hop| (node, hop.next_hop)))
+        .collect()
+}
+
+/// The loops of `next`, each node's next hop towards `towards`: following it from some node comes
+/// back to a node before reaching `towards`, and the nodes it then goes round are a loop.
+fn loops(towards: NodeId, next: &BTreeMap<NodeId, NodeId>) -> BTreeSet<Cycle> {
+    let mut found = BTreeSet::new();
+    for &start in next.keys() {
+        let mut path = Vec::new();
         let mut at = start;
-        while at != towards {
-            if !visited.insert(at) {
-                return true;
+        // Where on the path the walk came back to, if it did.
+        let back = loop {
+            if at == towards {
+                break None;
             }
+            if let Some(from) = path.iter().position(|&node| node == at) {
+                break Some(from);
+            }
+            path.push(at);
             match next.get(&at) {
                 Some(&hop) => at = hop,
-                None => return false,
+                None => break None,
             }
+        };
+        if let Some(from) = back {
+            found.insert(path.into_iter().skip(from).collect());
         }
-        false
-    })
+    }
+    found
 }
 
 #[cfg(test)]
