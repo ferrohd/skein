@@ -186,7 +186,7 @@ declaration of the option included (ADR-085, ADR-122), nor replace, disable, cop
 Runtime overrides live in `/persist/skein/node.toml` (§9).
 `defaults.toml` has the `node.toml` layout without `[mesh]` (no build-time mesh, ADR-076) plus the image-only key
 `[radio.<band>] enabled` (from `skein.settings.radio.<band>.enabled`), which `node.toml` cannot set (ADR-077).
-Effective config = defaults ⊕ overrides; `skein-common::config` validates the node settings at runtime with the same
+Effective config = defaults ⊕ overrides; `skein-config` validates the node settings at runtime with the same
 rules the Nix assertions apply to the defaults (T8, T28). Profile data is checked by Nix only (ADR-076). Assertions (data in 05):
 
 - `profile == "etsi"` (v1, regdomain `IT` only); `mounting` ∈ {`ground`, `uas`} or unset; per band
@@ -588,7 +588,7 @@ Protocol in `04-networking.md` (gossip section); summary:
 - `mesh5` channel (`ground` only): 40 MHz pair sequence derived deterministically from a hash of the mesh ID over the
   allowed pairs 100+104, 108+112, 132+136 — every node of a mesh computes the same sequence, different meshes spread
   uniformly (EU near-uniform channel loading, assumption A-REG-2); weather-radar pairs excluded (A-REG-3). Algorithm `chan-seq-v1`
-  (ADR-060, frozen, in `skein-common`): seed = SHA-256("skein-chan-v1" ‖ mesh ID); Fisher–Yates shuffle of the pairs in
+  (ADR-060, frozen, in `skein-config`): seed = SHA-256("skein-chan-v1" ‖ mesh ID); Fisher–Yates shuffle of the pairs in
   canonical order with a ChaCha20 RNG seeded by the seed; radar moves are announced by gossip `RadarEvent`.
 - CAC and radar (every `ground` node is a DFS master): CAC 60 s at boot and before using another pair; `mesh5`
   transmits only afterwards while `mesh24` carries the mesh. In-service monitoring; on radar: vacate within 10 s, the

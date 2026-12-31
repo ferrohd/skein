@@ -254,7 +254,7 @@ let
   # loss above 3 dB is accepted: the TX power formula counts at most 3 dB (ADR-060 item 6). A16
   # (ADR-080): with every shipped profile (node.toml may select any), the EIRP term of the TX power
   # formula, max EIRP − gain + min(loss, 3 dB), is at least 0 dBm; the same rule and arithmetic as
-  # skein-common.
+  # skein-config's TX power formula.
   checkRadioDefaults =
     profiles: radio:
     let

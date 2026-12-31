@@ -16,7 +16,7 @@ use skein_common::identity::MeshId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::Pair40;
-use skein_common::regulatory::{AllowedPairs, ChannelSelection};
+use skein_profiles::{AllowedPairs, ChannelSelection};
 
 mod v1;
 

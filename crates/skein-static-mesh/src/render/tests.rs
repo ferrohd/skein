@@ -1,16 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of the rendered files, from plans the node's checks build with `skein-common`'s fixtures
+//! Tests of the rendered files, from plans the node's checks build with skein-profiles' fixtures
 //! (the Nix output, `checks.rust-fixtures`).
 
 use std::ffi::OsString;
 
 use insta::{assert_snapshot, with_settings};
 use rstest::rstest;
-use skein_common::fixtures::PROFILES_JSON;
 use skein_config::fixtures::DEFAULTS_TOML;
 use skein_config::{self as config, BandVerdict, Inputs, NodeConfig};
+use skein_profiles::fixtures::PROFILES_JSON;
 
 use super::*;
 

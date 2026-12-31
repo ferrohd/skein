@@ -13,11 +13,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rstest::rstest;
-use skein_common::fixtures::PROFILES_JSON;
 use skein_common::radio::{Band, Mounting};
 use skein_common::testing::node_id;
 use skein_common::units::Dbm;
-use skein_config::fixtures::DEFAULTS_TOML;
+use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_config::{BandVerdict, DownReason};
 use skein_sim_model::examples;
 use skein_sim_model::link::{LinkTable, Outcome};

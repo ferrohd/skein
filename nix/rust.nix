@@ -240,7 +240,6 @@ let
     # ADR-075: pure and synchronous.
     skein-common = [
       "serde"
-      "serde_json"
       "thiserror"
       # ADR-094: text forms of enums, a compile-time derive.
       "strum"
@@ -298,6 +297,7 @@ let
     skein-config = [
       "skein-common"
       "skein-passphrase"
+      "skein-profiles"
       "skein-settings"
       # ADR-078: chan-seq-v1 (SHA-256 seed, ChaCha20 keystream), RustCrypto (S1.05); node-id-v1's SHA-256 (ADR-079).
       "chacha20"
@@ -316,6 +316,15 @@ let
       "thiserror"
       # ADR-077: node.toml and defaults.toml are parsed here (S1.04b).
       "toml"
+    ];
+    # ADR-190 item 3: the profile data, pure and synchronous (ADR-075); of the Skein crates, skein-common.
+    skein-profiles = [
+      "skein-common"
+      "serde"
+      # ADR-076: profiles.json is parsed here.
+      "serde_json"
+      "strum"
+      "thiserror"
     ];
     # ADR-190 item 4: the mesh passphrase, wiped when dropped (ADR-115); no Skein crate.
     skein-passphrase = [

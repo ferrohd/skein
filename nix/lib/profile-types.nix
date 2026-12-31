@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Structural types of a regulatory profile (05 §2.1). Shared by the NixOS module
-# (nix/modules/skein/profiles.nix) and the tests; skein-common parses the resulting profiles.json
+# (nix/modules/skein/profiles.nix) and the tests; skein-profiles parses the resulting profiles.json
 # (shape kept in sync by checks.rust-fixtures, ADR-076, ADR-077). risk:high.
 { lib }:
 let
@@ -24,9 +24,9 @@ let
     (n >= 36 && n <= 140 && lib.mod (n - 36) 8 == 0)
     || (n >= 149 && n <= 173 && lib.mod (n - 149) 8 == 0);
 
-  # The structure of `allowedPairs`, for every profile: the rules skein-common's parser applies
+  # The structure of `allowedPairs`, for every profile: the rules skein-profiles' parser applies
   # (`Pair40` in crates/skein-common/src/radio/freq.rs, `AllowedPairs` in
-  # crates/skein-common/src/regulatory/profile/band.rs), so a profile Nix accepts also parses on the
+  # crates/skein-profiles/src/profile/band.rs), so a profile Nix accepts also parses on the
   # node. A2 adds the etsi policy (05 §4; owner decision on #312, item 2).
   #
   # A pair is [ n, n + 4 ], primary below secondary (HT40+/HE40, `ht40=1` in 04 §4), with n on the
@@ -65,7 +65,7 @@ let
     };
 
   # Fields shared by both bands (05 §2.1). The width, like mesh5's selection rule below, is the
-  # type's for every profile, as in skein-common's parser; no check repeats it (05 §4, ADR-123).
+  # type's for every profile, as in skein-profiles' parser; no check repeats it (05 §4, ADR-123).
   bandCommon = {
     widthMHz = mkOption { type = types.enum [ 40 ]; };
     maxEirpDbm = mkOption { type = nullOrNum; };

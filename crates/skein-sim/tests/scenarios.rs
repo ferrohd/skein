@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use insta::assert_snapshot;
-use skein_common::fixtures::PROFILES_JSON;
 use skein_common::identity::NodeId;
 use skein_common::testing::node_id;
 use skein_config::fixtures::DEFAULTS_TOML;
+use skein_profiles::fixtures::PROFILES_JSON;
 use skein_sim::testbed::session::{self, Paths, RunError};
 use skein_sim::testbed::{LinkState, Netns, NodeBed};
 use skein_sim_model::examples;
@@ -32,7 +32,7 @@ fn example(name: &str) -> PathBuf {
 }
 
 /// A node system as simhost links it, in a fresh directory of the target's temporary directory: a
-/// directory whose `etc/skein` holds `defaults_toml` and `skein-common`'s `profiles.json`, and
+/// directory whose `etc/skein` holds `defaults_toml` and skein-profiles' `profiles.json`, and
 /// the link to it, which simhost's other paths go with.
 fn node_system(test_name: &str, defaults_toml: &str) -> Paths {
     let dir = fresh(test_name);

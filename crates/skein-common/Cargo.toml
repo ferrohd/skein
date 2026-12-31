@@ -3,7 +3,7 @@
 
 [package]
 name = "skein-common"
-description = "Skein's shared types: units, identities, addressing, the radio vocabulary; the profile data until it moves (ADR-190)"
+description = "Skein's shared types: units, identities, addressing, the radio vocabulary (ADR-190)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,19 +16,16 @@ workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 strum.workspace = true
 vec1.workspace = true
 hex.workspace = true
 
 [features]
-# Test helpers for other crates' tests: `name::assert_text_forms`, the profile data's fixtures in
-# `fixtures` and the constructors in `testing` and `regulatory::testing`.
+# Test helpers for other crates' tests: `name::assert_text_forms` and the constructors in `testing`.
 test-util = []
 
 [dev-dependencies]
 proptest.workspace = true
 rstest.workspace = true
-# Its doc examples use the `test-util` items (the shipped profiles in `fixtures`).
-skein-common = { workspace = true, features = ["test-util"] }
+serde_json.workspace = true

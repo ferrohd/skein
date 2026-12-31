@@ -8,14 +8,14 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use serde::Deserialize;
+use skein_common::name::{TextForm, UnknownName};
+use skein_common::non_empty::NonEmpty;
+use skein_common::radio::{Channel24, FreqRange, Pair40};
+use skein_common::units::Dbm;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::raw::{RawMesh5, RawMesh24};
-use crate::name::{TextForm, UnknownName};
-use crate::non_empty::NonEmpty;
-use crate::radio::{Channel24, FreqRange, Pair40};
-use crate::units::Dbm;
 
 /// How the operating `mesh5` pair is chosen (05 §3.4). The text form is the name in the profile
 /// data.
@@ -56,20 +56,21 @@ pub enum Dfs {
 /// A band's EIRP limit (`maxEirpDbm`, 05 §2.1): the name of the first argument of
 /// [`PowerLimits::new`], so the two limits cannot be swapped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(in crate::regulatory) struct MaxEirp(pub(in crate::regulatory) Dbm);
+pub(crate) struct MaxEirp(pub(crate) Dbm);
 
 /// A band's conducted-power cap at the card port (`maxConductedDbm`, 05 §2.1): the name of the
 /// second argument of [`PowerLimits::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(in crate::regulatory) struct MaxConducted(pub(in crate::regulatory) Dbm);
+pub(crate) struct MaxConducted(pub(crate) Dbm);
 
 /// The power limits a profile sets on a band (05 §2.1); either may be absent. They are the limits
 /// of the TX power formula (05 §2.3), so only profile data, which Nix checked (ADR-076), makes
 /// them: production code outside the crate reads them from a band's [`BandLimits`] and makes up
-/// none, not even limits that limit nothing (tests take theirs from `regulatory::testing`, ADR-200):
+/// none, not even limits that limit nothing (tests take theirs from `skein_profiles::testing`,
+/// ADR-200):
 ///
 /// ```compile_fail,E0624
-/// use skein_common::regulatory::PowerLimits;
+/// use skein_profiles::PowerLimits;
 /// let unlimited = PowerLimits::new(None, None);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,7 +84,7 @@ impl PowerLimits {
     /// formula's tables (05 §6). Each limit is named by its type, so a conducted cap passed as the
     /// EIRP limit does not compile.
     #[must_use]
-    pub(in crate::regulatory) const fn new(
+    pub(crate) const fn new(
         max_eirp: Option<MaxEirp>,
         max_conducted: Option<MaxConducted>,
     ) -> Self {

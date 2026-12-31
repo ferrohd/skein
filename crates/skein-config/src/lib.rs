@@ -22,8 +22,8 @@ use std::fmt;
 
 use skein_common::identity::{Callsign, MeshId, MeshName, NodeId};
 use skein_common::radio::{Band, Mounting, PerBand, ProfileName};
-use skein_common::regulatory::{Mesh5Band, Mesh24Band, ShippedProfiles};
 use skein_passphrase::{Passphrase, PassphraseProblem, Redacted};
+use skein_profiles::{Mesh5Band, Mesh24Band, ShippedProfiles};
 use skein_settings::{self as settings, NodeSettings};
 
 pub mod chan_seq;

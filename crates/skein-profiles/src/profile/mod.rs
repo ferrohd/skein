@@ -28,8 +28,8 @@ pub use link::{BatmanTimers, LinkSettings, RssiThreshold};
 
 use raw::{RawMountings, RawProfile, RawShippedProfiles};
 
-use crate::name::{TextForm, UnknownName};
-use crate::radio::{Band, Mounting, PerBand, ProfileName, Regdomain};
+use skein_common::name::{TextForm, UnknownName};
+use skein_common::radio::{Band, Mounting, PerBand, ProfileName, Regdomain};
 
 /// `/etc/skein/profiles.json` (ADR-076).
 pub const PROFILES_PATH: &str = "/etc/skein/profiles.json";
@@ -128,7 +128,7 @@ impl Mountings {
 /// writes, through [`ShippedProfiles::from_json`]; deserializing one directly does not compile:
 ///
 /// ```compile_fail,E0277
-/// use skein_common::regulatory::Profile;
+/// use skein_profiles::Profile;
 /// let profile: Profile = serde_json::from_str("{}").expect("JSON");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,7 +279,7 @@ impl ProfileFileError {
 /// [`Self::from_json`] is the only way to them; deserializing them directly does not compile:
 ///
 /// ```compile_fail,E0277
-/// use skein_common::regulatory::ShippedProfiles;
+/// use skein_profiles::ShippedProfiles;
 /// let shipped: ShippedProfiles = serde_json::from_str("{}").expect("JSON");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]

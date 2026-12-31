@@ -5,7 +5,7 @@
 //! proof's constructor is private to this module, so [`mesh5`] is the only way to one.
 
 use skein_common::radio::{Band, Mounting};
-use skein_common::regulatory::Profile;
+use skein_profiles::Profile;
 
 use super::verdict::DownReason;
 

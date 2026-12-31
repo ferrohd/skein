@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Constructors of this crate's values for tests (feature `test-util`), on the reference node's
-//! `defaults.toml` and `profiles.json` (skein-config's and skein-common's `fixtures`): node 7 of
-//! the mesh `alpha`. A value that is not one panics at the test's line (`#[track_caller]`).
+//! `defaults.toml` and `profiles.json` (skein-config's `fixtures`): node 7 of the mesh `alpha`. A
+//! value that is not one panics at the test's line (`#[track_caller]`).
 
 use std::time::Instant;
 
-use skein_common::fixtures::PROFILES_JSON;
 use skein_common::radio::{PerBand, Regdomain};
-use skein_config::fixtures::DEFAULTS_TOML;
+use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_config::{self as config, Assessment, BandVerdict, Inputs, Mesh5Plan, Mesh24Plan};
 
 use crate::{

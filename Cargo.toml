@@ -23,6 +23,7 @@ skein-api = { path = "crates/skein-api" }
 skein-common = { path = "crates/skein-common" }
 skein-config = { path = "crates/skein-config" }
 skein-passphrase = { path = "crates/skein-passphrase" }
+skein-profiles = { path = "crates/skein-profiles" }
 skein-radio-core = { path = "crates/skein-radio-core" }
 skein-settings = { path = "crates/skein-settings" }
 skein-sim-model = { path = "crates/skein-sim-model" }

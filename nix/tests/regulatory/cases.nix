@@ -331,7 +331,7 @@
     ];
   }
 
-  # Structure alone: no check fails, the option types refuse the value (as skein-common's parser)
+  # Structure alone: no check fails, the option types refuse the value (as skein-profiles' parser)
   #
   # allowedPairs, for every profile: non-empty, no duplicates, 40 MHz pairs [ n, n + 4 ] on the
   # raster (05 §4 conventions; owner decision on #312, item 2). The fcc pair cases start from its

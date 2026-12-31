@@ -8,11 +8,11 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use serde::Deserialize;
+use skein_common::non_empty::NonEmpty;
+use skein_common::radio::{Band, PerBand};
+use skein_common::units::{Dbm, TimeUnits};
 
 use super::raw::{RawBatman, RawMeshLink};
-use crate::non_empty::NonEmpty;
-use crate::radio::{Band, PerBand};
-use crate::units::{Dbm, TimeUnits};
 
 /// A peering RSSI threshold in whole dBm, as the profile gives it (05 §2.1 `rssiThresholdDbm`,
 /// Nix `types.int`) and `wpa_supplicant`'s `mesh_rssi_threshold` takes it (04 §4.1).

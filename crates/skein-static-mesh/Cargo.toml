@@ -18,6 +18,7 @@ workspace = true
 clap.workspace = true
 skein-common.workspace = true
 skein-config.workspace = true
+skein-profiles.workspace = true
 strum.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
@@ -28,3 +29,4 @@ insta.workspace = true
 rstest.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 skein-config = { workspace = true, features = ["test-util"] }
+skein-profiles = { workspace = true, features = ["test-util"] }

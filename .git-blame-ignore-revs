@@ -9,3 +9,9 @@
 # #735 (S3.02b): the radio vocabulary moved into skein-common's radio module, from its regulatory module, skein-sim
 # and skein-sim-model.
 57748340018ece80c46681d4758dbd25475c43cb
+
+# #785 (S3.16e): the mesh passphrase moved out of skein-common into skein-passphrase.
+5596e1518e073706b28e8990880710873bd1731b
+
+# #791 (S3.16f): the validator moved out of skein-common into skein-config.
+562b32905814c4f0db47181f7ed412fad2da1ee7

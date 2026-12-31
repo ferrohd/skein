@@ -3,8 +3,8 @@
 
 //! Constructors of the validator's values for other crates' tests (feature `test-util`).
 
-use skein_common::regulatory::testing::{TestLimits, power_limits};
 use skein_common::units::{Db, Dbi, Dbm};
+use skein_profiles::testing::{TestLimits, power_limits};
 
 use crate::tx_power::{Antenna, BelowMinimum, ceiling_within};
 

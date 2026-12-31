@@ -12,9 +12,9 @@ use skein_common::identity::{MacAddress, MacRole, MeshId, NodeId};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{Band, Khz, Mounting, Regdomain};
-use skein_common::regulatory::{BandLimits, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band};
 use skein_common::units::{Db, Dbi, Dbm};
 use skein_passphrase::{Passphrase, PassphraseProblem};
+use skein_profiles::{BandLimits, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use super::checks::Provisioned;
@@ -328,7 +328,7 @@ impl PlanMesh for MeshId {
 /// ```compile_fail,E0277
 /// use skein_config::BandRules;
 /// use skein_common::radio::Band;
-/// use skein_common::regulatory::{BandLimits, Mesh5Band};
+/// use skein_profiles::{BandLimits, Mesh5Band};
 ///
 /// #[derive(Debug, Clone, PartialEq)]
 /// struct Mesh5Anywhere(Mesh5Band);
