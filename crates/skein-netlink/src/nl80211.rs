@@ -39,9 +39,10 @@ pub struct Interface {
 }
 
 impl Interface {
-    /// The interface of `band` at `index`, on `channel` if it has one.
+    /// The interface of `band` at `index`, on `channel` if it has one: as a dump reads it, so no
+    /// user makes up an interface (other crates' tests take one from `testing::interface`).
     #[must_use]
-    pub const fn new(band: Band, index: IfIndex, channel: Option<Channel>) -> Self {
+    pub(crate) const fn new(band: Band, index: IfIndex, channel: Option<Channel>) -> Self {
         Self {
             band,
             index,

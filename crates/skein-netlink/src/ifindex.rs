@@ -22,7 +22,7 @@ impl IfIndex {
 
     /// Its number, as netlink carries it.
     #[must_use]
-    pub const fn get(self) -> u32 {
+    pub(crate) const fn get(self) -> u32 {
         self.0.get()
     }
 }

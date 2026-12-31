@@ -18,7 +18,6 @@ use std::future::Future;
 use std::os::fd::{AsFd as _, OwnedFd};
 
 use genetlink::{GenetlinkHandle, RawGenlMessage};
-use netlink_packet_core::{NetlinkDeserializable, NetlinkMessagePayload};
 use rtnetlink::packet_route::RouteNetlinkMessage;
 use rtnetlink::proto::{self, NetlinkProtoError};
 // netlink-sys, the socket layer genetlink shares with rtnetlink, which re-exports it.
@@ -47,39 +46,59 @@ impl fmt::Display for NetlinkSocket {
     }
 }
 
-/// A netlink protocol whose sockets skein-sim opens, named by the handle its requests go through:
-/// what its connection carries, and how its errors and log name its socket. Sealed: the crate's
-/// protocols are all there are.
+/// A netlink protocol whose sockets this crate opens, named by the handle its requests go through:
+/// how its errors and log name its socket. Sealed: the crate's protocols are all there are, and a
+/// socket of one is opened only by [`Opened::open`], for a runtime, not even by a caller generic
+/// over the protocol:
+///
+/// ```compile_fail,E0624
+/// fn open<P: skein_netlink::Protocol>() {
+///     let _ = P::open();
+/// }
+/// ```
+#[expect(
+    private_bounds,
+    reason = "the seal is crate-private so that its opening is, even through a generic bound"
+)]
 pub trait Protocol: Sized + sealed::Sealed {
     /// Its socket.
     const SOCKET: NetlinkSocket;
-    /// The messages its connection carries.
-    type Message: fmt::Debug
-        + NetlinkMessagePayload
-        + NetlinkDeserializable
-        + Unpin
-        + Send
-        + 'static;
-
-    /// Opens a socket of the protocol: its connection, not running yet, and its handle.
-    ///
-    /// # Errors
-    /// The error of a socket that cannot be opened.
-    fn open() -> Result<(proto::Connection<Self::Message>, Self), NetlinkError>;
 }
 
-/// The seal of [`Protocol`]: only this crate implements it.
+/// The seal of [`Protocol`]: only this crate implements it, and only it opens a socket of one.
 mod sealed {
-    /// What only this crate's protocols are.
-    pub trait Sealed {}
+    use std::fmt;
 
-    impl Sealed for genetlink::GenetlinkHandle {}
-    impl Sealed for rtnetlink::Handle {}
+    use netlink_packet_core::{NetlinkDeserializable, NetlinkMessagePayload};
+    use rtnetlink::proto;
+
+    use crate::NetlinkError;
+
+    /// What only this crate's protocols are: what their connection carries, and their socket's
+    /// opening, which only [`Opened::open`](super::Opened::open) calls.
+    pub(crate) trait Sealed: Sized {
+        /// The messages its connection carries.
+        type Message: fmt::Debug
+            + NetlinkMessagePayload
+            + NetlinkDeserializable
+            + Unpin
+            + Send
+            + 'static;
+
+        /// Opens a socket of the protocol: its connection, not running yet, and its handle.
+        ///
+        /// # Errors
+        /// The error of a socket that cannot be opened.
+        fn open() -> Result<(proto::Connection<Self::Message>, Self), NetlinkError>;
+    }
 }
 
 /// Generic netlink, for hwsim, nl80211 and batman-adv.
 impl Protocol for GenetlinkHandle {
     const SOCKET: NetlinkSocket = NetlinkSocket::Generic;
+}
+
+impl sealed::Sealed for GenetlinkHandle {
     type Message = RawGenlMessage;
 
     fn open() -> Result<(proto::Connection<RawGenlMessage>, Self), NetlinkError> {
@@ -92,6 +111,9 @@ impl Protocol for GenetlinkHandle {
 /// rtnetlink, for links.
 impl Protocol for rtnetlink::Handle {
     const SOCKET: NetlinkSocket = NetlinkSocket::Route;
+}
+
+impl sealed::Sealed for rtnetlink::Handle {
     type Message = RouteNetlinkMessage;
 
     fn open() -> Result<(proto::Connection<RouteNetlinkMessage>, Self), NetlinkError> {

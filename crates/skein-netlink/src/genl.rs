@@ -234,8 +234,22 @@ impl<F> Message<F> {
 }
 
 /// A dump of a family: its request, and the one reader of its replies, so a dump's replies are read
-/// as its own and no other's ([`dump`], [`Replies`]).
-pub trait Dump {
+/// as its own and no other's ([`dump`], [`Replies`]). Sealed: the crate's dumps are all there are,
+/// and their reader is the seal's, so only [`Replies::read`] reads replies, the ones [`dump`]
+/// received, never a hand-built slice, not even in a caller generic over the dump:
+///
+/// ```compile_fail,E0624
+/// use skein_netlink::genl::{Dump, Message};
+///
+/// fn read<D: Dump>(replies: &[Message<D::Family>]) {
+///     let _ = D::read(replies);
+/// }
+/// ```
+#[expect(
+    private_bounds,
+    reason = "the seal is crate-private so that its reader is, even through a generic bound"
+)]
+pub trait Dump: sealed::Sealed {
     /// The family it asks.
     type Family: Family;
     /// What its replies say.
@@ -245,12 +259,24 @@ pub trait Dump {
 
     /// The request.
     fn request(&self) -> Message<Self::Family>;
+}
 
-    /// What `replies`, every reply of the dump in order, say.
-    ///
-    /// # Errors
-    /// [`Self::Error`] for a reply that is not what the request asked for.
-    fn read(replies: &[Message<Self::Family>]) -> Result<Self::Read, Self::Error>;
+/// The seal of [`Dump`]: only this crate's dumps implement it, and only it reads their replies.
+pub(crate) mod sealed {
+    use super::{Dump, Message};
+
+    /// What only this crate's dumps are: the reader of their replies.
+    pub(crate) trait Sealed {
+        /// What `replies`, every reply of the dump in order, say.
+        ///
+        /// # Errors
+        /// The dump's error for a reply that is not what the request asked for.
+        fn read(
+            replies: &[Message<<Self as Dump>::Family>],
+        ) -> Result<<Self as Dump>::Read, <Self as Dump>::Error>
+        where
+            Self: Dump;
+    }
 }
 
 /// Every reply of a dump `D`, which only `D` reads ([`Self::read`]).
