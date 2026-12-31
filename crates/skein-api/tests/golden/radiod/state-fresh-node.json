@@ -29,6 +29,13 @@
   },
   "plan": {
     "outcome": "nothing-to-do",
-    "actions": []
+    "bands": {
+      "mesh24": {
+        "settled": "down"
+      },
+      "mesh5": {
+        "settled": "down"
+      }
+    }
   }
 }

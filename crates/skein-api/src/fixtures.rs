@@ -7,7 +7,8 @@
 //! (feature `test-util`), never by a path into this crate.
 
 /// radiod's bodies ([`crate::radiod`]). The configurations are skein-common's reference node with
-/// the case's `node.toml` ([`crate::testing::reference_node`]).
+/// the case's `node.toml` ([`crate::testing::reference_node`]); the plans of `/state` are what
+/// skein-radio-core plans for them, from the readings of each case.
 pub mod radiod {
     /// `GET /status` of a fresh node: no `node.toml` and no passphrase (ADR-079), so both bands are
     /// down, not provisioned, and lack all three items. skein-radiod's VM test compares its reply
@@ -46,12 +47,19 @@ pub mod radiod {
     pub const APPLY_PASSPHRASE_MISSING: &str =
         include_str!("../tests/golden/radiod/apply-passphrase-missing.json");
 
-    /// `GET /state` of a fresh node: no `node.toml`, so no revision, and a plan with nothing to do.
-    /// The plan's labels show the format until skein-radio-core names its own (S3.01j).
+    /// `GET /state` of a fresh node: no `node.toml`, so no revision, and its first plan, with
+    /// nothing to do: both bands down, their units read inactive and no interface (ADR-196 item 5).
     pub const STATE_FRESH_NODE: &str = include_str!("../tests/golden/radiod/state-fresh-node.json");
 
-    /// `GET /state` of a provisioned `ground` node with a plan of actions on the node and on each
-    /// band. The revision and the plan's labels show the format until skein-radiod and
-    /// skein-radio-core make their own (S3.01m, S3.01j).
+    /// `GET /state` of a provisioned `ground` node whose first plan has every action: `mesh24`'s
+    /// unit read running with no interface, so it is stopped first (ADR-196 item 4), and its radio
+    /// reports another regdomain; `mesh5`'s unit read inactive. The revision shows the format until
+    /// skein-radiod makes its own (S3.01m).
     pub const STATE_PLAN: &str = include_str!("../tests/golden/radiod/state-plan.json");
+
+    /// `GET /state` of the node of [`STATE_PLAN`] after that plan ran: `mesh24` runs, and `mesh5`'s
+    /// unit is read failed, so the run's verification starts it again, its TX power first (ADR-196
+    /// item 5).
+    pub const STATE_UNCONVERGED: &str =
+        include_str!("../tests/golden/radiod/state-unconverged.json");
 }

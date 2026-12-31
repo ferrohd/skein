@@ -1593,6 +1593,7 @@ dependencies = [
  "serde_json",
  "skein-api",
  "skein-common",
+ "skein-radio-core",
  "strum",
  "thiserror",
 ]

@@ -256,6 +256,8 @@ let
     # forms derived with strum (ADR-094). `serde_json` only in its tests.
     skein-api = [
       "skein-common"
+      # ADR-198 item 2: the bodies carry the cores' own kinds, and skein-api converts from the cores' types.
+      "skein-radio-core"
       "serde"
       "strum"
       "thiserror"

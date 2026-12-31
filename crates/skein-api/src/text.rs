@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Fields of the domain's enums with a text form (ADR-094), skein-common's and the validator's,
-//! written as that text: those enums derive no `Serialize` (ADR-177, ADR-198), so a body's field
-//! names these functions with `#[serde(with = "crate::text")]`, `crate::text::nullable` for an
-//! optional one or `crate::text::list` for a list. Parsing goes through the enum's own `FromStr`,
-//! the one list of its texts.
+//! Fields of the domain's enums with a text form (ADR-094), skein-common's, the validator's and the
+//! cores', written as that text: those enums derive no `Serialize` (ADR-177, ADR-198), so a body's
+//! field names these functions with `#[serde(with = "crate::text")]`, `crate::text::nullable` for
+//! an optional one or `crate::text::list` for a list. Parsing goes through the enum's own
+//! `FromStr`, the one list of its texts.
 
 use std::fmt::Display;
 use std::str::FromStr;

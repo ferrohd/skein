@@ -13,21 +13,18 @@
 //! clients' tests take those files from `fixtures` and build values with `testing` (feature
 //! `test-util`).
 //!
-//! The domain's enums, skein-common's and the validator's, derive no `Serialize`: a body writes
-//! and reads them by their text forms (ADR-094, `crate::text`), so the domain gets no wire format
-//! (ADR-177, ADR-198).
+//! The domain's enums, skein-common's, the validator's and skein-radio-core's, derive no
+//! `Serialize`: a body writes and reads them by their text forms (ADR-094, `crate::text`), so the
+//! domain gets no wire format (ADR-177, ADR-198).
 //!
 //! Pure and synchronous: no async runtime, sockets, files or clock, and only the dependencies on
 //! its list in `nix/rust.nix` (`checks.crate-deps`). No type here holds a secret (ADR-182 item 3).
 
 #[cfg(any(test, feature = "test-util"))]
 pub mod fixtures;
-pub mod label;
 mod nullable;
 mod per_band;
 pub mod radiod;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 mod text;
-
-pub use label::{Label, LabelError};

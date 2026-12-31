@@ -18,6 +18,8 @@ workspace = true
 [dependencies]
 serde.workspace = true
 skein-common.workspace = true
+# ADR-198: `/state`'s plan carries radiod's core's own kinds.
+skein-radio-core.workspace = true
 strum.workspace = true
 thiserror.workspace = true
 
@@ -32,3 +34,5 @@ serde_json.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 # Its integration tests read the golden JSON as a client does, through the `test-util` items.
 skein-api = { workspace = true, features = ["test-util"] }
+# The golden `/state` files come from a run of radiod's core, on its test clock.
+skein-radio-core = { workspace = true, features = ["test-util"] }

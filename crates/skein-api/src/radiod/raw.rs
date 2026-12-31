@@ -7,6 +7,9 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 use skein_common::config::{CheckId, DownReasonKind, MissingItemKind};
+use skein_common::non_empty::NonEmpty;
+use skein_common::radio::PerBand;
+use skein_radio_core::{BandActionKind, OutcomeKind, SettledKind};
 
 use super::{BodyError, Down};
 
@@ -98,5 +101,99 @@ impl TryFrom<MissingItems> for super::MissingItems {
 impl From<super::MissingItems> for MissingItems {
     fn from(items: super::MissingItems) -> Self {
         Self(items.into())
+    }
+}
+
+/// [`super::LastPlan`] as JSON has it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LastPlan {
+    #[serde(with = "crate::text")]
+    outcome: OutcomeKind,
+    #[serde(serialize_with = "crate::per_band::serialize")]
+    bands: PerBand<super::BandSteps>,
+}
+
+impl TryFrom<LastPlan> for super::LastPlan {
+    type Error = BodyError;
+
+    fn try_from(raw: LastPlan) -> Result<Self, Self::Error> {
+        Self::new(raw.outcome, raw.bands)
+    }
+}
+
+impl From<super::LastPlan> for LastPlan {
+    fn from(plan: super::LastPlan) -> Self {
+        Self {
+            outcome: plan.outcome,
+            bands: plan.bands,
+        }
+    }
+}
+
+/// [`super::BandSteps`] as JSON has it: an object with one key, the variant's, as serde's derive
+/// writes an enum, `settled` with the reason's text form or `actions` with a list.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) enum BandSteps {
+    #[serde(rename = "settled")]
+    Settled(#[serde(with = "crate::text")] SettledKind),
+    #[serde(rename = "actions")]
+    Act(Vec<super::Action>),
+}
+
+impl TryFrom<BandSteps> for super::BandSteps {
+    type Error = BodyError;
+
+    fn try_from(raw: BandSteps) -> Result<Self, Self::Error> {
+        match raw {
+            BandSteps::Settled(settled) => Ok(Self::Settled(settled)),
+            BandSteps::Act(actions) => NonEmpty::try_from_vec(actions)
+                .ok()
+                .map(Self::Act)
+                .ok_or(BodyError::NoAction),
+        }
+    }
+}
+
+impl From<super::BandSteps> for BandSteps {
+    fn from(steps: super::BandSteps) -> Self {
+        match steps {
+            super::BandSteps::Settled(settled) => Self::Settled(settled),
+            super::BandSteps::Act(actions) => Self::Act(actions.into_vec()),
+        }
+    }
+}
+
+/// [`super::Action`] as JSON has it: the action's text form, and its reason's text, which only
+/// the action says how to read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Action {
+    #[serde(with = "crate::text")]
+    action: BandActionKind,
+    reason: String,
+}
+
+impl TryFrom<Action> for super::Action {
+    type Error = BodyError;
+
+    fn try_from(raw: Action) -> Result<Self, Self::Error> {
+        let reason = raw.reason.as_str();
+        Ok(match raw.action {
+            BandActionKind::SetRegdomain => Self::SetRegdomain(reason.parse()?),
+            BandActionKind::Stop => Self::Stop(reason.parse()?),
+            BandActionKind::CreateInterface => Self::CreateInterface(reason.parse()?),
+            BandActionKind::Start => Self::Start(reason.parse()?),
+            BandActionKind::SetTxPower => Self::SetTxPower(reason.parse()?),
+        })
+    }
+}
+
+impl From<super::Action> for Action {
+    fn from(action: super::Action) -> Self {
+        Self {
+            action: action.kind(),
+            reason: action.reason().to_owned(),
+        }
     }
 }
