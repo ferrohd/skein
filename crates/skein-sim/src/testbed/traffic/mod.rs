@@ -38,6 +38,9 @@
 //! [`ThreadedTraffic`] runs the flows on a thread of their own with a runtime of its own, so a busy
 //! flow never delays the links' updates or the events; `play` is what runs there, and what the
 //! tests run on a paused clock with the fake network.
+//!
+//! The flows' sockets are a port of their own, [`Sockets`], with its error, [`SocketError`]: the
+//! flows are its one consumer, and `sockets` its adapter on simhost (`NetnsSockets`).
 
 use std::convert::Infallible;
 use std::fmt;
@@ -77,7 +80,7 @@ use self::sessions::SessionsJob;
 use self::tls::TlsSetupError;
 use super::clock::{since, ticks};
 use super::plan::{Netns, eud_address};
-use super::ports::{Datagram, Entrances, Group, Listener, PortError, Sockets};
+use super::ports::{Entrances, PortError};
 use super::recorder::{RecorderError, Threaded, ThreadedRecorder, WorkError};
 use super::wire::{IPV4_HEADER, UDP_HEADER};
 use crate::output::RunDir;
@@ -188,6 +191,145 @@ impl Endpoint {
 impl fmt::Display for Endpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} in {}", self.address, self.netns)
+    }
+}
+
+/// Sockets in the run's namespaces, for its flows (ADR-110). Each is made in its endpoint's
+/// namespace and stays there; it is bound to the endpoint's address and a port of the kernel's
+/// choosing, which the flow's other end is told, or, receiving a multicast group's datagrams, to
+/// the group (ADR-121). A broadcast goes to the sender's own port at the mesh subnet's broadcast
+/// address, whose receivers take it on any port (ADR-140). A TCP client's socket is not bound: it
+/// takes its port and address at `connect()`, as a phone's app does (ADR-167).
+pub(crate) trait Sockets {
+    /// A UDP socket.
+    type Datagram: Datagram + Send + Sync;
+    /// A receiver of a multicast group's datagrams, or of the mesh subnet's broadcasts.
+    type Group: Group + Send + Sync;
+    /// A TCP listener.
+    type Listener: Listener<Stream = Self::Stream> + Send + Sync;
+    /// A TCP connection.
+    type Stream: Connection;
+
+    /// A UDP socket at `at`.
+    fn datagram(
+        &self,
+        at: Endpoint,
+    ) -> impl Future<Output = Result<Self::Datagram, SocketError>> + Send;
+
+    /// A UDP socket at `at` that sends to multicast groups: out of `at`'s address, with TTL 1 and
+    /// no loopback, its packets marked `marking`.
+    fn multicast(
+        &self,
+        at: Endpoint,
+        marking: Marking,
+    ) -> impl Future<Output = Result<Self::Datagram, SocketError>> + Send;
+
+    /// A receiver at `at` of the datagrams to `group`: one that joins it on `at`'s address, or one
+    /// that never does and reads what reaches `at`'s namespace (`membership`).
+    fn group(
+        &self,
+        at: Endpoint,
+        group: SocketAddrV4,
+        membership: Membership,
+    ) -> impl Future<Output = Result<Self::Group, SocketError>> + Send;
+
+    /// A UDP socket at `at` that may send to the mesh subnet's broadcast address (`SO_BROADCAST`),
+    /// unmarked (ADR-140).
+    fn broadcast_sender(
+        &self,
+        at: Endpoint,
+    ) -> impl Future<Output = Result<Self::Datagram, SocketError>> + Send;
+
+    /// A receiver at `at` of the datagrams to the mesh subnet's broadcast address, on any port: it
+    /// reads what reaches `at`'s namespace (ADR-140).
+    fn broadcast_receiver(
+        &self,
+        at: Endpoint,
+    ) -> impl Future<Output = Result<Self::Group, SocketError>> + Send;
+
+    /// A TCP listener at `at`.
+    fn listen(
+        &self,
+        at: Endpoint,
+    ) -> impl Future<Output = Result<Self::Listener, SocketError>> + Send;
+
+    /// A TCP connection from `from`'s namespace to `to`, from a port the kernel picks at
+    /// `connect()` and `from`'s address, which the route picks (ADR-167). Its error is the
+    /// network's (no route yet, refused, reset), which a flow retries; a socket that cannot be made
+    /// at all is one too.
+    fn connect(
+        &self,
+        from: Endpoint,
+        to: SocketAddrV4,
+    ) -> impl Future<Output = io::Result<Self::Stream>> + Send;
+}
+
+/// A UDP socket of [`Sockets`].
+pub(crate) trait Datagram {
+    /// The port it is bound to.
+    fn port(&self) -> u16;
+
+    /// Sends `payload` to `to`; the error is the network's (no route, interface down).
+    fn send_to(
+        &self,
+        payload: &[u8],
+        to: SocketAddrV4,
+    ) -> impl Future<Output = io::Result<()>> + Send;
+
+    /// Waits for a datagram and puts it in `buffer`; its length.
+    fn recv(&self, buffer: &mut [u8]) -> impl Future<Output = io::Result<usize>> + Send;
+}
+
+/// A receiver of a multicast group's datagrams, or of the mesh subnet's broadcasts, of
+/// [`Sockets`].
+pub(crate) trait Group {
+    /// Waits for a datagram to the group, or to the broadcast address, from an address other than
+    /// its own, and puts its payload in `buffer`; its length and its source.
+    fn recv_from(
+        &self,
+        buffer: &mut [u8],
+    ) -> impl Future<Output = io::Result<(usize, Ipv4Addr)>> + Send;
+}
+
+/// A TCP connection of [`Sockets`].
+pub(crate) trait Connection: AsyncRead + AsyncWrite + Unpin + Send {
+    /// The largest segment it sends now (`TCP_MAXSEG`): its MSS less the options each segment
+    /// carries, lowered if path MTU discovery lowered it; `None` if the kernel does not say.
+    fn max_segment(&self) -> Option<u16>;
+}
+
+/// A TCP listener of [`Sockets`].
+pub(crate) trait Listener {
+    /// The connections it takes.
+    type Stream;
+
+    /// The port it is bound to.
+    fn port(&self) -> u16;
+
+    /// Waits for a connection.
+    fn accept(&self) -> impl Future<Output = io::Result<Self::Stream>> + Send;
+}
+
+/// Why a flow's socket could not be made (ADR-110): the error of the flows' sockets port,
+/// `Sockets`.
+#[derive(Debug, Error)]
+pub enum SocketError {
+    /// Its endpoint's namespace could not be entered, or the work there could not run.
+    #[error(transparent)]
+    Netns(#[from] PortError),
+    /// It could not be made, set or bound at its endpoint.
+    #[error("a socket for a flow at {0}")]
+    Make(Endpoint, #[source] io::Error),
+}
+
+impl SocketError {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Netns(e) => e.kind(),
+            Self::Make(..) => "flow-socket",
+        }
     }
 }
 
@@ -832,7 +974,7 @@ async fn reports<S: Sockets>(
 async fn report_receivers<S: Sockets>(
     reach: &Reach,
     sockets: &S,
-) -> Result<Vec<(NodeId, S::Group)>, PortError> {
+) -> Result<Vec<(NodeId, S::Group)>, SocketError> {
     match reach {
         Reach::Group { group, receivers } => {
             try_join_all(receivers.iter().map(|&(node, membership)| {
@@ -1314,7 +1456,7 @@ impl ThreadedRecorder for ThreadedTraffic {
 pub enum TrafficError {
     /// A flow's socket could not be made.
     #[error("a flow's socket")]
-    Socket(#[source] PortError),
+    Socket(#[source] SocketError),
     /// A flow's receiver could not receive.
     #[error("flow {flow} cannot receive")]
     Receive {

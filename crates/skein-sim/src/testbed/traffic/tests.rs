@@ -469,6 +469,26 @@ fn an_endpoint_reads_as_its_address_in_its_namespace(#[case] endpoint: Endpoint)
 }
 
 #[rstest]
+#[case::made_and_bound_at_its_endpoint(
+    SocketError::Make(Endpoint::eud(node_id(7)), io::ErrorKind::AddrInUse.into()),
+    "a socket for a flow at 10.73.7.100 in skein-7-eud",
+    "flow-socket"
+)]
+#[case::in_its_endpoints_namespace(
+    SocketError::Netns(PortError::NotHeld(Netns::Eud(node_id(7)))),
+    "the testbed holds no network namespace skein-7-eud",
+    "netns-not-held"
+)]
+fn a_flows_socket_that_cannot_be_made_says_where_and_why_in_a_stable_word(
+    #[case] error: SocketError,
+    #[case] text: &str,
+    #[case] kind: &str,
+) {
+    assert_eq!((error.to_string(), error.kind()), (text.to_owned(), kind));
+    assert_eq!(TrafficError::Socket(error).kind(), kind);
+}
+
+#[rstest]
 // The words are `CloseReason`'s text forms, pinned with them.
 #[case::reset(io::ErrorKind::ConnectionReset, CloseReason::Reset)]
 #[case::aborted(io::ErrorKind::ConnectionAborted, CloseReason::Aborted)]

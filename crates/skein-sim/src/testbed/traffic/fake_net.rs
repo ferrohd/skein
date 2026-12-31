@@ -31,9 +31,8 @@ use tokio::time::{Instant, Sleep};
 use tokio_util::task::AbortOnDropHandle;
 
 use super::multicast::{Marking, Membership};
-use super::{Endpoint, FULL_SEGMENT};
+use super::{Connection, Datagram, Endpoint, FULL_SEGMENT, Group, Listener, SocketError, Sockets};
 use crate::testbed::lock;
-use crate::testbed::ports::{Connection, Datagram, Group, Listener, PortError, Sockets};
 
 /// The first port the network gives.
 const FIRST_PORT: u16 = 40_000;
@@ -248,7 +247,7 @@ impl Sockets for FakeNet {
     fn datagram(
         &self,
         at: Endpoint,
-    ) -> impl Future<Output = Result<FakeDatagram, PortError>> + Send {
+    ) -> impl Future<Output = Result<FakeDatagram, SocketError>> + Send {
         future::ready(Ok(self.udp(at, Made::Datagram)))
     }
 
@@ -256,7 +255,7 @@ impl Sockets for FakeNet {
         &self,
         at: Endpoint,
         marking: Marking,
-    ) -> impl Future<Output = Result<FakeDatagram, PortError>> + Send {
+    ) -> impl Future<Output = Result<FakeDatagram, SocketError>> + Send {
         future::ready(Ok(self.udp(at, Made::Multicast(marking))))
     }
 
@@ -265,7 +264,7 @@ impl Sockets for FakeNet {
         at: Endpoint,
         group: SocketAddrV4,
         membership: Membership,
-    ) -> impl Future<Output = Result<FakeGroup, PortError>> + Send {
+    ) -> impl Future<Output = Result<FakeGroup, SocketError>> + Send {
         self.bind(at, Made::Group(group, membership));
         let (sender, inbox) = mpsc::unbounded_channel();
         self.state()
@@ -281,14 +280,14 @@ impl Sockets for FakeNet {
     fn broadcast_sender(
         &self,
         at: Endpoint,
-    ) -> impl Future<Output = Result<FakeDatagram, PortError>> + Send {
+    ) -> impl Future<Output = Result<FakeDatagram, SocketError>> + Send {
         future::ready(Ok(self.udp(at, Made::BroadcastSender)))
     }
 
     fn broadcast_receiver(
         &self,
         at: Endpoint,
-    ) -> impl Future<Output = Result<FakeGroup, PortError>> + Send {
+    ) -> impl Future<Output = Result<FakeGroup, SocketError>> + Send {
         self.bind(at, Made::BroadcastReceiver);
         let (sender, inbox) = mpsc::unbounded_channel();
         self.state().broadcasts.push((at.address(), sender));
@@ -297,7 +296,10 @@ impl Sockets for FakeNet {
         }))
     }
 
-    fn listen(&self, at: Endpoint) -> impl Future<Output = Result<FakeListener, PortError>> + Send {
+    fn listen(
+        &self,
+        at: Endpoint,
+    ) -> impl Future<Output = Result<FakeListener, SocketError>> + Send {
         let address = self.bind(at, Made::Listener);
         let (sender, queue) = mpsc::unbounded_channel();
         self.state().listeners.insert(address, sender);
