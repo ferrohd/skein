@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What the core knows of each band: what the shell read, and radiod's record of what it applied.
+//! What the core knows of each band: what the shell read, and radiod's record of what it applied,
+//! including a band the shell adopted (ADR-191).
 
 use skein_common::config::{Mesh5Plan, Mesh24Plan};
 use skein_common::name::{TextForm, UnknownName};
@@ -135,16 +136,18 @@ impl Readings {
 /// radiod's record of what it applied to a band. No read-back shows the passphrase a band joined
 /// with (radiod writes it into `wpa_supplicant`'s configuration, S3.04), so the core compares the
 /// desired plan with the one it started the band with. `P` is the band's plan: the validator's, as
-/// the start action carried it, sharing the passphrase (ADR-115 item 3).
+/// the start action carried it, or as the shell's adoption check passed for it, sharing the
+/// passphrase (ADR-115 item 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Applied<P> {
-    /// radiod has not started the band since it started itself, or stopped it since.
+    /// radiod has neither started the band nor adopted it since it started itself, or it stopped
+    /// it since.
     Stopped,
     /// radiod created the band's interface (ADR-196) and has not started the band on it: its
     /// start failed, or did not run. The interface is radiod's own, so the next start does not
     /// stop it first.
     InterfaceCreated,
-    /// radiod started the band with `plan`.
+    /// radiod started the band with `plan`, or adopted it running as `plan` has it (ADR-191).
     Started {
         /// The plan the band started with.
         plan: P,
@@ -286,6 +289,118 @@ impl<P> ObservedBand<P> {
             .fold(Recording::Applied(record), Recording::after)
             .into_record();
     }
+
+    /// Records a band the shell adopted as radiod's record would be after starting it itself
+    /// (ADR-191 item 1): started with the plan the shell's check passed for, and no TX power, so
+    /// the TX power reconciles from its read-back after the join, or is set before it. Only a
+    /// band radiod has no record of starting is adopted, which includes one whose interface
+    /// radiod created (its start may have failed while the unit still came up, ADR-192); a start
+    /// radiod recorded stands, as it knows the level radiod set.
+    fn adopt(&mut self, adopted: Adopted<P>) {
+        match self.applied {
+            Applied::Stopped | Applied::InterfaceCreated => {
+                self.applied = Applied::Started {
+                    plan: *adopted.plan,
+                    tx_power: None,
+                };
+            }
+            Applied::Started {
+                plan: _,
+                tx_power: _,
+            } => {}
+        }
+    }
+}
+
+/// The shell's proof that a band radiod has no record of runs as `plan` has it (ADR-191 item 1):
+/// its `wpa_supplicant@<band>` unit is active; its interface exists with the band's MAC on the
+/// band's wiphy; once joined, its channel and width read back as `plan`'s; its configuration file
+/// is byte-identical to the one radiod renders from `plan`; and the running `wpa_supplicant`
+/// reports that file's `id_str`. The core records such a band as started with `plan`, instead of
+/// stopping and starting it (`unrecorded`); the planner then treats it as any band it started: a
+/// plan that differs from the desired one starts it again, and its TX power reconciles.
+///
+/// The core never makes one from its own state: from S3.04 the core decides an adoption itself,
+/// from what the shell read, and that decision is the only constructor (ADR-197); until then the
+/// shell's adoption check builds one through [`Adopted::checked`]. Its field is private, so no code
+/// outside the crate writes one:
+///
+/// ```compile_fail,E0451
+/// use skein_radio_core::Adopted;
+///
+/// let adopted = Adopted { plan: Box::new(()) };
+/// ```
+#[derive(Debug)]
+pub struct Adopted<P> {
+    // Boxed, so an observation stays small whether it adopts a band or not.
+    plan: Box<P>,
+}
+
+impl<P> Adopted<P> {
+    /// The band the shell found running, once every check of ADR-191 item 1 passed for `plan`,
+    /// the validator's plan of the band from the desired state the shell gave the core. It is
+    /// the shell's to call, and only from its adoption check: nothing else may claim an adoption,
+    /// as the core then trusts the band's `wpa_supplicant` to run `plan`'s passphrase.
+    ///
+    /// It is public until S3.04 (ADR-197 item 4). Then the core decides adoption: ADR-191's checks
+    /// become one pure function of the core over the shell's reads (the unit's state, the
+    /// interface's MAC and wiphy, the channel and width once joined, the configuration file's
+    /// bytes and the reported `id_str`), comparing the file with the one it renders from the
+    /// desired plan, and that function replaces this constructor (ADR-197 items 1 and 2).
+    #[must_use]
+    pub fn checked(plan: P) -> Self {
+        Self {
+            plan: Box::new(plan),
+        }
+    }
+}
+
+/// What the shell hands back after a [`Command::Observe`](crate::Command::Observe): each band's
+/// readings, which replace those before (the parts it did not read again as it last read them),
+/// and each band it adopted (ADR-191), at radiod's start or whenever it finds a band running that
+/// radiod has no record of.
+#[derive(Debug)]
+pub struct Observation {
+    readings: PerBand<Readings>,
+    mesh24: Option<Adopted<Mesh24Plan>>,
+    mesh5: Option<Adopted<Mesh5Plan>>,
+}
+
+impl Observation {
+    /// These readings, with no band adopted.
+    #[must_use]
+    pub const fn new(readings: PerBand<Readings>) -> Self {
+        Self {
+            readings,
+            mesh24: None,
+            mesh5: None,
+        }
+    }
+
+    /// The same, with `mesh24` adopted.
+    #[must_use]
+    pub fn adopting_mesh24(self, adopted: Adopted<Mesh24Plan>) -> Self {
+        Self {
+            mesh24: Some(adopted),
+            ..self
+        }
+    }
+
+    /// The same, with `mesh5` adopted.
+    #[must_use]
+    pub fn adopting_mesh5(self, adopted: Adopted<Mesh5Plan>) -> Self {
+        Self {
+            mesh5: Some(adopted),
+            ..self
+        }
+    }
+}
+
+impl From<PerBand<Readings>> for Observation {
+    /// These readings, with no band adopted.
+    fn from(readings: PerBand<Readings>) -> Self {
+        Self::new(readings)
+    }
 }
 
 /// What the core knows of each band (ADR-175 item 4): what the shell read, and radiod's record of
@@ -323,6 +438,22 @@ impl Observed {
     pub(crate) fn read(&mut self, readings: PerBand<Readings>) {
         self.mesh24.readings = readings[Band::Mesh24];
         self.mesh5.readings = readings[Band::Mesh5];
+    }
+
+    /// What the shell observed: each band's readings, and each band it adopted.
+    pub(crate) fn observe(&mut self, observation: Observation) {
+        let Observation {
+            readings,
+            mesh24,
+            mesh5,
+        } = observation;
+        self.read(readings);
+        if let Some(adopted) = mesh24 {
+            self.mesh24.adopt(adopted);
+        }
+        if let Some(adopted) = mesh5 {
+            self.mesh5.adopt(adopted);
+        }
     }
 
     /// Records the actions that ran on each band, in their order: only a run's report

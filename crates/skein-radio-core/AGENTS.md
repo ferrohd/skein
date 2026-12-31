@@ -34,6 +34,11 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   before the failed one, never the failed one. Only the planner builds a `BandAction` (its variants are
   `#[non_exhaustive]`), and a band has one action of each kind at most (`plan::in_order`).
 - A `Step` has at most one command, the one its outcome asks for; only the core's constructors make one.
+- A band radiod has no record of starting is recorded as started only when the shell adopted it (`Adopted`, ADR-191):
+  with the plan the shell's check passed for and no TX power, so the TX power reconciles. Otherwise an interface it did
+  not create is `unrecorded` and starts again. An adoption replaces no record of a start. The core never makes an
+  `Adopted` from its own state; from S3.04 its only constructor is the core's adoption decision over the shell's
+  reads (ADR-197).
 - A mounting change touches `mesh5` only, an antenna change only that band's TX power, and a changed passphrase
   starts every running band again (05 §5.3, ADR-115's follow-up).
 - Readings are compared exactly, in their units' own rounding (ADR-183 item 5).

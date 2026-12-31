@@ -5,7 +5,8 @@
 //!
 //! - [`Desired`]: what the configuration asks of each band, built from an
 //!   [`Assessment`](skein_common::config::Assessment) and holding the validator's own plans.
-//! - [`Observed`]: what the shell read of each band, and radiod's record of what it applied.
+//! - [`Observed`]: what the shell read of each band, and radiod's record of what it applied,
+//!   including a band the shell adopted ([`Adopted`], ADR-191).
 //! - [`plan()`]: from the whole desired and observed state, what radiod does to each band, in
 //!   order, each action with its reason; a band with nothing to do has its reason too.
 //! - [`RadioCore`]: ADR-175 item 3's shape around them, woken by ADR-183's triggers, with the
@@ -34,7 +35,8 @@ mod wake;
 
 pub use desired::Desired;
 pub use observed::{
-    Applied, MayRun, MeshLink, Observed, ObservedBand, Reading, Readings, UnitState,
+    Adopted, Applied, MayRun, MeshLink, Observation, Observed, ObservedBand, Reading, Readings,
+    UnitState,
 };
 pub use plan::{
     BandAction, BandActionKind, BandSteps, Bands, Changes, CreateInterfaceReason,
