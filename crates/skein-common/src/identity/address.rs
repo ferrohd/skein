@@ -51,7 +51,7 @@ impl Ipv4Prefix {
     /// # Panics
     /// If `length` exceeds 32 or `network` has host bits set; only used for constants.
     #[must_use]
-    pub const fn new(network: Ipv4Addr, length: u8) -> Self {
+    pub(crate) const fn new(network: Ipv4Addr, length: u8) -> Self {
         assert!(length <= 32, "IPv4 prefix length above 32");
         assert!(
             network.to_bits() & !Self::mask(length) == 0,
@@ -92,7 +92,7 @@ impl Ipv4Prefix {
 
     /// The broadcast address, every host bit set (RFC 919, RFC 922); none for a /31 or a /32.
     #[must_use]
-    pub const fn broadcast(self) -> Option<Ipv4Addr> {
+    pub(crate) const fn broadcast(self) -> Option<Ipv4Addr> {
         if self.length > LONGEST_WITH_BROADCAST {
             return None;
         }

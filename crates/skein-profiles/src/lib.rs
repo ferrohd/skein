@@ -13,8 +13,6 @@
 //! fixtures from `fixtures` and power limits no shipped profile has from `testing` (feature
 //! `test-util`, ADR-200).
 
-pub use skein_common::name::UnknownName;
-
 #[cfg(any(test, feature = "test-util"))]
 pub mod fixtures;
 mod profile;

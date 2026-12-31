@@ -38,7 +38,7 @@ impl ChanSeqAlgorithm {
     /// The algorithm that orders the pairs as a profile's `channelSelection` says (05 §3.4):
     /// `hash(meshId)` is `chan-seq-v1` (ADR-060, ADR-078).
     #[must_use]
-    pub const fn of(selection: ChannelSelection) -> Self {
+    pub(crate) const fn of(selection: ChannelSelection) -> Self {
         match selection {
             ChannelSelection::MeshIdHash => Self::V1,
         }
@@ -87,7 +87,7 @@ impl PairSequence {
 
 /// The pair sequence of the mesh `mesh_id` over `pairs` with `algorithm`.
 #[must_use]
-pub fn pair_sequence(
+pub(crate) fn pair_sequence(
     algorithm: ChanSeqAlgorithm,
     mesh_id: &MeshId,
     pairs: &AllowedPairs,
