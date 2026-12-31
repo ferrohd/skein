@@ -6,8 +6,6 @@
 //! the reference node's configuration from here (feature `test-util`), never by a path into this
 //! crate, which may move (ADR-114); the golden vectors are this crate's own.
 
-use std::path::Path;
-
 /// The reference node's `/etc/skein/defaults.toml`: its node settings, as the skein module writes
 /// them (07 §4, ADR-077; the reference node, ADR-085 item 8).
 pub const DEFAULTS_TOML: &str = include_str!("../tests/fixtures/defaults.toml");
@@ -15,13 +13,6 @@ pub const DEFAULTS_TOML: &str = include_str!("../tests/fixtures/defaults.toml");
 /// The reference node's `/etc/skein/profiles.json`: every shipped regulatory profile, as the skein
 /// module writes it (07 §4, ADR-076).
 pub const PROFILES_JSON: &str = include_str!("../tests/fixtures/profiles.json");
-
-/// The directory of the fixtures, which serves as a node image's `/etc/skein`: it holds
-/// [`DEFAULTS_TOML`] and [`PROFILES_JSON`] under their names on the node.
-#[must_use]
-pub fn dir() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
-}
 
 /// The cases of the build-time checks on the radio defaults (A6, A16), which the validator replays
 /// (T8).
