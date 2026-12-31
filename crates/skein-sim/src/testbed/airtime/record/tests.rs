@@ -9,7 +9,7 @@ use skein_common::identity::{MacAddress, MacRole};
 use skein_common::testing::node_id;
 
 use super::*;
-use crate::testbed::airtime::phy::{Ofdm, Spectrum};
+use crate::testbed::airtime::phy::Spectrum;
 use crate::testbed::airtime::testing::{
     ACKED, NO_ACK, QOS_DATA, RecordBytes, broadcast, frame, mesh24, mutated, recorded_frames,
 };
@@ -53,11 +53,10 @@ fn a_record_is_the_frames_start_band_transmitter_outcome_attempts_and_first_byte
         Transmission {
             start: Duration::from_nanos(5_000_000_123),
             band: Band::Mesh5,
-            spectrum: Spectrum::Ghz5,
             sender: Sender::Radio(Radio::new(node_id(1), Band::Mesh5)),
             outcome: Outcome::Acknowledged,
             attempts: NonEmpty::try_from_vec(attempts).expect("attempts"),
-            length: 1500,
+            length: Octets::new(1500),
             prefix: &record.prefix,
             lost: Lost {
                 band: Band::Mesh5,
@@ -93,7 +92,11 @@ fn a_2_4_ghz_record_decodes_its_rates_on_that_band() {
     let datagram = record.bytes();
     let parsed = Transmission::parse(&datagram).expect("a record");
     assert_eq!(parsed.band(), Band::Mesh24);
-    assert_eq!(parsed.attempts().first().rate(), Rate::Ofdm(Ofdm::Mbps6));
+    let rate = parsed.attempts().first().rate();
+    assert_eq!(
+        (rate.to_string(), rate.spectrum()),
+        ("6 Mb/s OFDM".to_owned(), Spectrum::Ghz2_4)
+    );
 }
 
 /// [`unicast`]'s record with `bytes` from `at` on.
@@ -286,7 +289,11 @@ fn a_frame_counts_on_its_radios_band_its_rules_and_lost_records_go_by_its_freque
     let datagram = record.bytes();
     let parsed = Transmission::parse(&datagram).expect("a record");
     assert_eq!(
-        (parsed.band(), parsed.spectrum(), parsed.lost()),
+        (
+            parsed.band(),
+            parsed.attempts().first().rate().spectrum(),
+            parsed.lost()
+        ),
         (
             band,
             spectrum,
@@ -394,7 +401,7 @@ fn holds_a_frame_that_can_exist(datagram: &[u8]) -> Result<(), TestCaseError> {
     };
     let carried = parsed.prefix().len();
     prop_assert!(carried <= MAX_PREFIX);
-    prop_assert!(u64::try_from(carried).is_ok_and(|carried| carried <= parsed.length()));
+    prop_assert!(u64::try_from(carried).is_ok_and(|carried| carried <= parsed.length().get()));
     prop_assert!(parsed.attempts().len() <= MAX_ATTEMPTS);
     prop_assert_eq!(
         datagram.len(),

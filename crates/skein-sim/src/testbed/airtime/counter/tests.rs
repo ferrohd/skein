@@ -13,7 +13,7 @@ use crate::testbed::airtime::ccmp::{KeyId, TemporalKey};
 use crate::testbed::airtime::keys::{Holder, ReadReason};
 use crate::testbed::airtime::testing::{
     BEACON_TXTIME, FakeKeys, QOS_DATA, RecordBytes, ZERO, at, beacon, core, frame, mutated,
-    recorded_keys, recorded_records,
+    numbered, recorded_keys, recorded_records,
 };
 use crate::testbed::airtime::{basic_rates, recorded};
 
@@ -32,6 +32,7 @@ fn second_0(core: AirtimeCore) -> (Second, Vec<(&'static str, u64)>) {
     let Stopped {
         seconds, problems, ..
     } = core.stop(STOPPED);
+    let seconds = numbered(seconds);
     let [(0, second)] = seconds.as_slice() else {
         panic!("second 0 alone: {seconds:?}");
     };
@@ -113,20 +114,17 @@ fn a_tick_hands_out_the_seconds_that_ended_two_seconds_before_and_the_stop_the_r
     for ms in [100, 1100, 2500] {
         record_clear(&mut core, &beacon(1, ms, BEACON_TXTIME), Duration::ZERO);
     }
-    let seconds = |handed: &[(u64, Second)]| -> Vec<(u64, usize)> {
-        handed
+    let seconds = |handed: Vec<(RunSecond, Second)>| -> Vec<(u64, usize)> {
+        numbered(handed)
             .iter()
             .map(|(at, second)| (*at, second.airtime.len()))
             .collect()
     };
-    assert_eq!(seconds(&core.tick(Duration::from_millis(2999)).seconds), []);
-    assert_eq!(
-        seconds(&core.tick(Duration::from_secs(3)).seconds),
-        [(0, 1)]
-    );
+    assert_eq!(seconds(core.tick(Duration::from_millis(2999)).seconds), []);
+    assert_eq!(seconds(core.tick(Duration::from_secs(3)).seconds), [(0, 1)]);
     let stopped = core.stop(Duration::from_millis(3500));
-    assert_eq!(seconds(&stopped.seconds), [(1, 1), (2, 1)]);
     assert_eq!(stopped.problems.counts(), []);
+    assert_eq!(seconds(stopped.seconds), [(1, 1), (2, 1)]);
 }
 
 /// The record of node 1's recorded ELP on `mesh24` (`recorded`), at `at_ms`, as wmediumd sends it:

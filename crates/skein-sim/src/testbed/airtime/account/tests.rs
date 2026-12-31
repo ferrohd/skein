@@ -12,6 +12,7 @@ use crate::testbed::airtime::frame::{Body, Kind, classify};
 use crate::testbed::airtime::payload;
 use crate::testbed::airtime::testing::{
     ACKED, BEACON, BLOCK_ACK_REQUEST, PROBE_REQUEST, QOS_DATA, RecordBytes, broadcast, frame,
+    numbered,
 };
 
 /// Skein's basic rates, 6, 12 and 24 Mb/s (04 §4.1).
@@ -132,7 +133,7 @@ fn a_txtime_that_is_not_wmediumds_is_the_first_mismatch(
     assert_eq!(
         (mismatch.length, mismatch.ours, mismatch.wmediumd),
         (
-            1500,
+            Octets::new(1500),
             Duration::from_micros(ours),
             Duration::from_micros(wmediumd)
         )
@@ -206,18 +207,18 @@ fn a_second_is_written_lag_after_it_ends_with_a_row_for_every_band() {
     before.start_ns = 999_000_000_000;
     add(&mut seconds, &before);
     assert_eq!(
-        seconds.ready(ms(2999)),
+        numbered(seconds.ready(ms(2999))),
         [],
         "second 0 ends at 1 s, ready at 3 s"
     );
-    let ready = seconds.ready(ms(3000));
+    let ready = numbered(seconds.ready(ms(3000)));
     let [(0, second)] = ready.as_slice() else {
         panic!("{ready:?}");
     };
     let beacons = Totals {
         frames: 1,
         tries: 1,
-        bytes: 200,
+        bytes: Octets::new(200),
         time: Duration::from_micros(296),
     };
     assert_eq!(
@@ -244,26 +245,26 @@ fn a_second_is_written_lag_after_it_ends_with_a_row_for_every_band() {
         ])
     );
     // The rest: second 1, with node 1's other beacon.
-    let rest = seconds.rest(ms(3000));
+    let rest = numbered(seconds.rest(ms(3000)));
     assert_eq!(
         rest.iter()
             .map(|(at, s)| (*at, s.airtime.len()))
             .collect::<Vec<_>>(),
         [(1, 1)]
     );
-    assert_eq!(seconds.rest(ms(3000)), []);
+    assert_eq!(numbered(seconds.rest(ms(3000))), []);
 }
 
 #[test]
 fn lost_records_and_late_frames_count_as_missed_in_the_second_being_written() {
     let mut seconds = Seconds::new(ZERO);
     add(&mut seconds, &beacon_at(1, ms(100), 0));
-    assert_eq!(seconds.ready(ms(3000)).len(), 1);
+    assert_eq!(numbered(seconds.ready(ms(3000))).len(), 1);
     // Late: second 0 is written. Its band's 2 lost records too.
     add(&mut seconds, &beacon_at(4, ms(900), 2));
     // In time, with 3 lost before it.
     add(&mut seconds, &beacon_at(1, ms(1500), 3));
-    let ready = seconds.ready(ms(4000));
+    let ready = numbered(seconds.ready(ms(4000)));
     let [(1, second)] = ready.as_slice() else {
         panic!("{ready:?}");
     };
@@ -318,12 +319,12 @@ fn records_lost_are_missed_on_their_frequencys_band_as_wmediumd_counts_them(
     };
     let mut seconds = Seconds::new(ZERO);
     add(&mut seconds, &probe(100));
-    let ready = seconds.ready(ms(3000));
+    let ready = numbered(seconds.ready(ms(3000)));
     let [(0, first)] = ready.as_slice() else {
         panic!("{ready:?}");
     };
     add(&mut seconds, &probe(900));
-    let rest = seconds.rest(ms(3000));
+    let rest = numbered(seconds.rest(ms(3000)));
     let [(1, then)] = rest.as_slice() else {
         panic!("{rest:?}");
     };
@@ -358,7 +359,7 @@ fn at_the_stop_a_frame_after_the_second_lag_past_it_is_not_the_runs_and_counts_a
     let mut seconds = Seconds::new(ZERO);
     add(&mut seconds, &beacon_at(1, ms(100), 0));
     add(&mut seconds, &beacon_at(4, at, 2));
-    let rest = seconds.rest(stop);
+    let rest = numbered(seconds.rest(stop));
     let written: Vec<u64> = rest.iter().map(|(second, _)| *second).collect();
     assert_eq!(written, (0..=last).collect::<Vec<_>>());
     // Mesh5's frames and missed, in the seconds that have any.
@@ -378,8 +379,12 @@ fn a_frame_a_year_ahead_counts_as_missed_in_the_first_second_the_stop_writes() {
     add(&mut seconds, &beacon_at(1, ms(100), 0));
     add(&mut seconds, &beacon_at(4, A_YEAR, 2));
     add(&mut seconds, &beacon_at(1, ms(3500), 0));
-    assert_eq!(seconds.ready(ms(4000)).len(), 2, "seconds 0 and 1");
-    let rest = seconds.rest(ms(4500));
+    assert_eq!(
+        numbered(seconds.ready(ms(4000))).len(),
+        2,
+        "seconds 0 and 1"
+    );
+    let rest = numbered(seconds.rest(ms(4500)));
     let written: Vec<(u64, usize, u64, u64)> = rest
         .iter()
         .map(|(second, s)| {
@@ -397,7 +402,7 @@ fn a_frame_a_year_ahead_counts_as_missed_in_the_first_second_the_stop_writes() {
 fn seconds_without_a_frame_have_their_rows_too() {
     let mut seconds = Seconds::new(ZERO);
     add(&mut seconds, &beacon_at(1, ms(3500), 0));
-    let ready = seconds.ready(ms(6000));
+    let ready = numbered(seconds.ready(ms(6000)));
     let written: Vec<(u64, usize, usize)> = ready
         .iter()
         .map(|(at, s)| (*at, s.airtime.len(), s.channels.len()))
@@ -474,7 +479,7 @@ fn each_band_sums_its_control_and_its_floods_beside_its_busy_time() {
     // Gossip in any envelope is control, its floods too (ADR-172).
     add_as(&mut seconds, &data(700), Category::GossipCopy);
     add_as(&mut seconds, &data(800), Category::GossipFlood);
-    let rest = seconds.rest(ms(1000));
+    let rest = numbered(seconds.rest(ms(1000)));
     let [(0, second)] = rest.as_slice() else {
         panic!("{rest:?}");
     };

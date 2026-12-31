@@ -29,6 +29,7 @@ use super::keys::{Decided, InstalledKey, KeyRing, KeysRequest, Opening, Rereads,
 use super::payload;
 use super::phy::BasicRates;
 use super::record::{RecordError, Transmission};
+use super::units::RunSecond;
 use crate::testbed::plan::Radio;
 use crate::testbed::recorder::{Counted, Tally};
 
@@ -89,7 +90,7 @@ impl<'d> Pending<'d> {
 #[must_use = "the seconds are to be written and the problems logged"]
 pub(crate) struct Tick {
     /// The seconds ready to be written, in order.
-    pub(crate) seconds: Vec<(u64, Second)>,
+    pub(crate) seconds: Vec<(RunSecond, Second)>,
     /// The problems to log: none but every [`PROBLEMS_LOGGED_EVERY`] ticks.
     pub(crate) problems: Tally<Problem>,
 }
@@ -99,7 +100,7 @@ pub(crate) struct Tick {
 #[must_use = "the seconds are to be written and the problems logged"]
 pub(crate) struct Stopped {
     /// The rest of the run's seconds, in order.
-    pub(crate) seconds: Vec<(u64, Second)>,
+    pub(crate) seconds: Vec<(RunSecond, Second)>,
     /// The problems left.
     pub(crate) problems: Tally<Problem>,
     /// The status at the stop.

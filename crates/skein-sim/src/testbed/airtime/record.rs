@@ -42,6 +42,7 @@ use zerocopy::byteorder::little_endian::{I32, U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
 use super::phy::{Rate, Spectrum, UnknownRate};
+use super::units::Octets;
 use crate::testbed::plan::Radio;
 use crate::testbed::wire::ETH_ALEN;
 
@@ -124,11 +125,10 @@ const _: () = {
 pub(crate) struct Transmission<'d> {
     start: Duration,
     band: Band,
-    spectrum: Spectrum,
     sender: Sender,
     outcome: Outcome,
     attempts: NonEmpty<Attempt>,
-    length: u64,
+    length: Octets,
     prefix: &'d [u8],
     lost: Lost,
 }
@@ -179,7 +179,7 @@ pub(crate) struct Lost {
     pub(crate) records: u32,
 }
 
-/// Tries at one rate.
+/// Tries at one rate, on the band the frame went on, which the rate carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Attempt {
     rate: Rate,
@@ -272,12 +272,12 @@ pub(crate) enum RecordError {
     #[error("an attempt without a try")]
     NoTry,
     /// More frame bytes than the frame has, or the record allows.
-    #[error("{bytes} bytes of a {length}-byte frame")]
+    #[error("{bytes} bytes of a {}-byte frame", length.get())]
     Prefix {
         /// The bytes carried.
         bytes: usize,
         /// The frame's length.
-        length: u64,
+        length: Octets,
     },
 }
 
@@ -343,7 +343,7 @@ impl<'d> Transmission<'d> {
         if carried > MAX_PREFIX || prefix.len() > usize::from(length) {
             return Err(RecordError::Prefix {
                 bytes: carried,
-                length: u64::from(length),
+                length: Octets::from(length),
             });
         }
         let frequency = raw.frequency.get();
@@ -374,11 +374,10 @@ impl<'d> Transmission<'d> {
         Ok(Self {
             start: Duration::from_nanos(raw.start.get()),
             band,
-            spectrum,
             sender,
             outcome,
             attempts: tried,
-            length: u64::from(length),
+            length: Octets::from(length),
             prefix,
             lost: Lost {
                 band: of_frequency,
@@ -400,12 +399,6 @@ impl<'d> Transmission<'d> {
         self.band
     }
 
-    /// The band it went on, by its frequency.
-    #[must_use]
-    pub(crate) const fn spectrum(&self) -> Spectrum {
-        self.spectrum
-    }
-
     /// Who sent it, by its transmitter's address.
     #[must_use]
     pub(crate) const fn sender(&self) -> Sender {
@@ -424,9 +417,9 @@ impl<'d> Transmission<'d> {
         &self.attempts
     }
 
-    /// Its length (bytes).
+    /// Its length, without its FCS.
     #[must_use]
-    pub(crate) const fn length(&self) -> u64 {
+    pub(crate) const fn length(&self) -> Octets {
         self.length
     }
 

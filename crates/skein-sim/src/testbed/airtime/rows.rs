@@ -29,6 +29,7 @@ use skein_sim_model::records::{AirtimeSample, ChannelSecond};
 
 use super::account::{Channel, Second, Totals};
 use super::frame::Category;
+use super::units::RunSecond;
 use crate::testbed::csv::{
     self, CsvError, FileSpec, Fixed, ReadError, Record, RowProblem, RunTime, Writer, WriterGone,
     micros, node,
@@ -47,7 +48,7 @@ pub(super) enum AirtimeRow {
     /// A band, node and category in a second.
     Airtime {
         /// The second.
-        second: u64,
+        second: RunSecond,
         /// The band.
         band: Band,
         /// The transmitting node.
@@ -60,7 +61,7 @@ pub(super) enum AirtimeRow {
     /// A band in a second.
     Channel {
         /// The second.
-        second: u64,
+        second: RunSecond,
         /// The band.
         band: Band,
         /// Its frames.
@@ -70,7 +71,7 @@ pub(super) enum AirtimeRow {
 
 impl AirtimeRow {
     /// The rows of `second`: its airtime, then its channels.
-    pub(super) fn of(at: u64, second: &Second) -> impl Iterator<Item = Self> + '_ {
+    pub(super) fn of(at: RunSecond, second: &Second) -> impl Iterator<Item = Self> + '_ {
         let airtime = second
             .airtime
             .iter()
@@ -141,13 +142,13 @@ impl Record for AirtimeRow {
                 category,
                 totals,
             } => csv.serialize(AirtimeRecord::<&str> {
-                t_s: RunTime::of(Duration::from_secs(second)),
+                t_s: RunTime::of(second.start()),
                 band: band.into(),
                 node: node.map(NodeId::get),
                 category: category.into(),
                 frames: totals.frames,
                 tries: totals.tries,
-                bytes: totals.bytes,
+                bytes: totals.bytes.get(),
                 airtime_us: micros(totals.time),
             }),
             Self::Channel {
@@ -158,7 +159,7 @@ impl Record for AirtimeRow {
                 let [busy, control, flood] =
                     [channel.busy, channel.control, channel.flood].map(micros);
                 csv.serialize(ChannelRecord::<&str> {
-                    t_s: RunTime::of(Duration::from_secs(second)),
+                    t_s: RunTime::of(second.start()),
                     band: band.into(),
                     frames: channel.frames,
                     busy_us: busy,
@@ -180,7 +181,7 @@ pub(super) type Rows = csv::Rows<AirtimeRow>;
 /// Hands the rows of the seconds `seconds` to `rows`' writer, and has them written out.
 pub(super) async fn write_seconds(
     rows: &Rows,
-    seconds: &[(u64, Second)],
+    seconds: &[(RunSecond, Second)],
 ) -> Result<(), WriterGone> {
     if seconds.is_empty() {
         return Ok(());

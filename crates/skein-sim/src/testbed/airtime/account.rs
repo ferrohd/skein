@@ -27,11 +27,12 @@ use strum::VariantArray as _;
 use super::frame::{Addressing, Category, Frame, Kind, Share};
 use super::phy::{ACK_LENGTH, BasicRates, Rate, sifs};
 use super::record::{Outcome, Transmission};
+use super::units::{Octets, RunSecond};
 
 /// How long after its end a second is written.
 pub(crate) const LAG: Duration = Duration::from_secs(2);
-/// The FCS an MPDU carries on the air (9.2.4.8) (bytes).
-const FCS: u64 = 4;
+/// The FCS an MPDU carries on the air (9.2.4.8).
+const FCS: Octets = Octets::new(4);
 
 /// What a frame cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +48,8 @@ pub(crate) struct Airtime {
 /// A rate whose TXTIME here is not wmediumd's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "{rate} for {length} bytes: {} µs here, {} µs in wmediumd",
+    "{rate} for {} bytes: {} µs here, {} µs in wmediumd",
+    length.get(),
     ours.as_micros(),
     wmediumd.as_micros()
 )]
@@ -55,7 +57,7 @@ pub(crate) struct Mismatch {
     /// The rate.
     pub(crate) rate: Rate,
     /// The frame's length, without FCS.
-    pub(crate) length: u64,
+    pub(crate) length: Octets,
     /// This TXTIME.
     pub(crate) ours: Duration,
     /// wmediumd's.
@@ -69,7 +71,6 @@ pub(crate) fn airtime(
     frame: Frame<'_>,
     basic: &BasicRates,
 ) -> Airtime {
-    let spectrum = transmission.spectrum();
     let length = transmission.length();
     let on_air = length.saturating_add(FCS);
     let mut cost = Airtime {
@@ -80,11 +81,11 @@ pub(crate) fn airtime(
     for attempt in transmission.attempts() {
         let tries = attempt.tries().get();
         cost.tries = cost.tries.saturating_add(u64::from(tries));
-        let ppdu = attempt.rate().txtime(on_air, spectrum);
+        let ppdu = attempt.rate().txtime(on_air);
         cost.time = cost
             .time
             .saturating_add(ppdu.saturating_mul(u32::from(tries)));
-        let ours = attempt.rate().txtime(length, spectrum);
+        let ours = attempt.rate().txtime(length);
         if ours != attempt.txtime() && cost.mismatch.is_none() {
             cost.mismatch = Some(Mismatch {
                 rate: attempt.rate(),
@@ -102,9 +103,11 @@ pub(crate) fn airtime(
             Addressing::Individual,
             Outcome::Acknowledged,
         ) => {
-            let last = transmission.attempts().last();
-            let ack = last.rate().response(basic).txtime(ACK_LENGTH, spectrum);
-            cost.time = cost.time.saturating_add(sifs(spectrum)).saturating_add(ack);
+            let ack = transmission.attempts().last().rate().response(basic);
+            cost.time = cost
+                .time
+                .saturating_add(sifs(ack.spectrum()))
+                .saturating_add(ack.txtime(ACK_LENGTH));
         }
         (Kind::Control | Kind::Extension, _, _)
         | (_, Addressing::Group, _)
@@ -120,8 +123,8 @@ pub(crate) struct Totals {
     pub(crate) frames: u64,
     /// Their tries.
     pub(crate) tries: u64,
-    /// Their bytes.
-    pub(crate) bytes: u64,
+    /// Their lengths, without FCS.
+    pub(crate) bytes: Octets,
     /// Their airtime.
     pub(crate) time: Duration,
 }
@@ -162,8 +165,8 @@ pub(crate) struct Seconds {
     /// The run's t = 0 on `CLOCK_MONOTONIC`.
     start: Duration,
     /// Seconds before this one are written.
-    next: u64,
-    open: BTreeMap<u64, Second>,
+    next: RunSecond,
+    open: BTreeMap<RunSecond, Second>,
 }
 
 impl Seconds {
@@ -172,7 +175,7 @@ impl Seconds {
     pub(crate) const fn new(start: Duration) -> Self {
         Self {
             start,
-            next: 0,
+            next: RunSecond::FIRST,
             open: BTreeMap::new(),
         }
     }
@@ -189,7 +192,7 @@ impl Seconds {
         let Some(at) = transmission.start().checked_sub(self.start) else {
             return;
         };
-        let second = at.as_secs();
+        let second = RunSecond::of(at);
         if second < self.next {
             // Late: its second is written.
             self.miss(transmission);
@@ -234,9 +237,8 @@ impl Seconds {
 
     /// The seconds that ended [`LAG`] or more before `now` (run time), in order, each with a row
     /// for every band; they are written.
-    pub(crate) fn ready(&mut self, now: Duration) -> Vec<(u64, Second)> {
-        let ended = now.saturating_sub(LAG).as_secs();
-        self.take_before(ended)
+    pub(crate) fn ready(&mut self, now: Duration) -> Vec<(RunSecond, Second)> {
+        self.take_before(RunSecond::of(now.saturating_sub(LAG)))
     }
 
     /// The run's seconds not written yet, up to the last one with a frame, in order, each with a
@@ -246,13 +248,9 @@ impl Seconds {
     /// second is not the run's (#296, owner decision of 2026-12-24). Its frames, and the records
     /// lost before them, count as missed in the next second to be written, as a late frame's do.
     /// So a record dated far ahead adds no second.
-    pub(crate) fn rest(&mut self, now: Duration) -> Vec<(u64, Second)> {
+    pub(crate) fn rest(&mut self, now: Duration) -> Vec<(RunSecond, Second)> {
         // The next second to be written, which they count in, stays the run's.
-        let after = now
-            .saturating_add(LAG)
-            .as_secs()
-            .max(self.next)
-            .saturating_add(1);
+        let after = RunSecond::of(now.saturating_add(LAG)).max(self.next).next();
         for second in self.open.split_off(&after).into_values() {
             for (band, channel) in second.channels {
                 self.missed(band, channel.frames.saturating_add(channel.missed));
@@ -261,7 +259,7 @@ impl Seconds {
         let end = self
             .open
             .last_key_value()
-            .map_or(self.next, |(&last, _)| last.saturating_add(1));
+            .map_or(self.next, |(&last, _)| last.next());
         self.take_before(end)
     }
 
@@ -279,10 +277,11 @@ impl Seconds {
             })
     }
 
-    fn take_before(&mut self, end: u64) -> Vec<(u64, Second)> {
+    fn take_before(&mut self, end: RunSecond) -> Vec<(RunSecond, Second)> {
         let first = self.next;
         self.next = end.max(first);
-        (first..end)
+        first
+            .up_to(end)
             .map(|at| {
                 let mut second = self.open.remove(&at).unwrap_or_default();
                 for &band in Band::VARIANTS {

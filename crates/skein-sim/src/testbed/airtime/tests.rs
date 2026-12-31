@@ -21,6 +21,7 @@ use super::rows::AirtimeRow;
 use super::testing::{
     BEACON, BEACON_TXTIME, NoKeys, RecordBytes, at, beacon, core, recorded_keys, recorded_records,
 };
+use super::units::RunSecond;
 use super::*;
 use crate::testbed::csv::Message;
 use crate::testbed::fakes;
@@ -44,14 +45,19 @@ fn written(mut receiver: mpsc::Receiver<Message<AirtimeRow>>) -> Written {
                 node,
                 totals,
                 ..
-            }) => written.airtime.push((second, node, totals.frames)),
+            }) => written
+                .airtime
+                .push((second.start().as_secs(), node, totals.frames)),
             Message::Row(AirtimeRow::Channel {
                 second,
                 band,
                 channel,
-            }) => written
-                .channels
-                .push((second, band, channel.frames, channel.missed)),
+            }) => written.channels.push((
+                second.start().as_secs(),
+                band,
+                channel.frames,
+                channel.missed,
+            )),
             Message::Flush => written.flushes = written.flushes.saturating_add(1),
         }
     }
@@ -168,7 +174,9 @@ async fn a_second_is_written_two_seconds_after_it_ends_while_records_keep_coming
             while wmediumd.send(&record).is_ok() {}
             tokio::time::advance(FLOOD_STEP).await;
             while let Ok(message) = receiver.try_recv() {
-                if let Message::Row(AirtimeRow::Channel { second: 0, .. }) = message {
+                if let Message::Row(AirtimeRow::Channel { second, .. }) = message
+                    && second == RunSecond::FIRST
+                {
                     written.get_or_insert(start.elapsed());
                 }
             }

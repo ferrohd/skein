@@ -78,6 +78,7 @@ pub(crate) mod record;
 #[cfg(test)]
 mod recorded;
 mod rows;
+pub(crate) mod units;
 
 pub(crate) use self::counter::BasicRatesOf;
 pub(crate) use rows::{read_airtime, read_channel};
