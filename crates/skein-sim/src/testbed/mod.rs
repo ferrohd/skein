@@ -61,8 +61,8 @@ pub use netlink::{NetlinkError, NetlinkSocket, NoChannelMax};
 pub use node_system::{NodeSystem, NodeSystemError};
 pub use plan::{EudVeth, IfName, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
 pub use ports::{
-    ContainerError, FileAction, FileError, LinkError, MediumError, MediumLeftover, Misplaced,
-    NetnsError, PortError, RadarError, RadioError,
+    ContainerError, EnterError, FileAction, FileError, LinkError, MediumError, MediumLeftover,
+    Misplaced, NetnsError, NotHeld, PortError, RadarError, RadioError, ThreadError,
 };
 pub use recorder::{RecorderError, ThreadFailure};
 pub use traffic::{Endpoint, SocketError, TrafficError};

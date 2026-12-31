@@ -280,7 +280,7 @@ fn every_problem_has_its_own_kind() {
         .kind(),
         AnnounceProblem::Send {
             node: node_id(1),
-            source: NetnsError::NotHeld(Netns::Eud(node_id(1))).into(),
+            source: NotHeld(Netns::Eud(node_id(1))).into(),
         }
         .kind(),
     ];

@@ -36,7 +36,8 @@ use tokio::runtime::Handle;
 
 use super::plan::Netns;
 use super::ports::{
-    Entrance, FileAction, FileError, LeftoverNamespaces, Namespaces, NetnsError, NetnsFd, NewNetns,
+    EnterError, Entrance, FileAction, FileError, LeftoverNamespaces, Namespaces, NetnsError,
+    NetnsFd, NewNetns, ThreadError,
 };
 use crate::as_dyn_error;
 use crate::fs::{blocking, list_names};
@@ -80,23 +81,24 @@ impl NetnsFiles {
 /// `work` is that of the [`blocking`] task that waits for the thread.
 ///
 /// # Errors
-/// `work`'s error, or as an `E` the thread's that could not be started or the task's that failed.
+/// `work`'s error, or as an `E` the [`ThreadError`] of a thread that could not be started or of a
+/// task that failed.
 async fn on_own_thread<T, E>(
     name: String,
     work: impl FnOnce() -> Result<T, E> + Send + 'static,
 ) -> Result<T, E>
 where
     T: Send + 'static,
-    E: From<NetnsError> + Send + 'static,
+    E: From<ThreadError> + Send + 'static,
 {
     let span = tracing::Span::current();
     let worked = blocking(move || {
         let thread = std::thread::Builder::new()
             .name(name)
             .spawn(move || span.in_scope(work))
-            .map_err(NetnsError::Thread)?;
+            .map_err(ThreadError::Start)?;
         // The panic hook has printed the panic; it goes on in the task, which reports it.
-        Ok::<_, NetnsError>(
+        Ok::<_, ThreadError>(
             thread
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
@@ -112,28 +114,29 @@ where
 /// afterwards.
 ///
 /// # Errors
-/// `work`'s error, or as an `E` the namespace's that could not be entered ([`on_own_thread`]'s
-/// too).
+/// `work`'s error, or as an `E` the [`EnterError`] of a namespace its thread could not enter, or of
+/// a thread that could not run ([`on_own_thread`]).
 pub(super) async fn in_netns<T, E>(
     entrance: &Entrance,
     work: impl FnOnce(&Handle) -> Result<T, E> + Send + 'static,
 ) -> Result<T, E>
 where
     T: Send + 'static,
-    E: From<NetnsError> + Send + 'static,
+    E: From<EnterError> + Send + 'static,
 {
     let netns = entrance.netns();
     // The thread outlives this borrow, so it takes the entrance with it.
     let entrance = entrance.clone();
     let runtime = Handle::current();
-    on_own_thread(format!("netns {netns}"), move || {
-        setns(&entrance, CloneFlags::CLONE_NEWNET).map_err(|errno| NetnsError::Enter {
+    let worked = on_own_thread(format!("netns {netns}"), move || {
+        setns(&entrance, CloneFlags::CLONE_NEWNET).map_err(|errno| EnterError::Enter {
             netns,
             source: errno.into(),
         })?;
-        work(&runtime)
+        Ok::<_, EnterError>(work(&runtime))
     })
-    .await
+    .await;
+    worked?
 }
 
 impl Namespaces for NetnsFiles {
@@ -266,18 +269,23 @@ mod tests {
     async fn work_runs_on_a_thread_of_its_own_and_a_panic_there_is_a_failed_task() {
         let (name, thread) = on_own_thread("netns skein-3".to_owned(), || {
             let thread = std::thread::current();
-            Ok::<_, NetnsError>((thread.name().map(str::to_owned), thread.id()))
+            Ok::<_, ThreadError>((thread.name().map(str::to_owned), thread.id()))
         })
         .await
         .expect("ran");
         assert_eq!(name.as_deref(), Some("netns skein-3"));
         assert_ne!(thread, std::thread::current().id());
 
-        let panicked = on_own_thread("netns skein-4".to_owned(), || -> Result<(), NetnsError> {
+        let panicked = on_own_thread("netns skein-4".to_owned(), || -> Result<(), ThreadError> {
             panic!("the namespace's thread panicked")
         })
         .await;
-        assert_eq!(panicked.map_err(|e| e.kind()), Err("task"));
+        let Err(failed) = panicked else {
+            panic!("the panic is the task's failure");
+        };
+        assert!(matches!(failed, ThreadError::Task(_)), "{failed:?}");
+        assert_eq!(failed.to_string(), "the task doing it failed");
+        assert_eq!(failed.kind(), "task");
     }
 
     #[rstest]
@@ -293,24 +301,20 @@ mod tests {
         let entrances = Entrances::of(&held);
         let ran = Arc::new(AtomicBool::new(false));
         let worked = Arc::clone(&ran);
+        // The namespace each failure names, if it names one, and its label.
         let entered = match entrances.get(netns) {
-            Ok(entrance) => {
-                in_netns(entrance, move |_| {
-                    worked.store(true, Ordering::SeqCst);
-                    Ok::<_, NetnsError>(())
-                })
-                .await
-            }
-            Err(not_held) => Err(not_held),
+            Ok(entrance) => in_netns(entrance, move |_| {
+                worked.store(true, Ordering::SeqCst);
+                Ok::<_, EnterError>(())
+            })
+            .await
+            .map_err(|e| match &e {
+                EnterError::Enter { netns, .. } => (Some(*netns), e.kind()),
+                EnterError::Thread(_) => (None, e.kind()),
+            }),
+            Err(not_held) => Err((Some(not_held.0), not_held.kind())),
         };
-        assert!(
-            matches!(
-                &entered,
-                Err(NetnsError::NotHeld(n) | NetnsError::Enter { netns: n, .. }) if *n == netns
-            ),
-            "{entered:?}"
-        );
-        assert_eq!(entered.map_err(|e| e.kind()), Err(kind));
+        assert_eq!(entered, Err((Some(netns), kind)));
         assert!(!ran.load(Ordering::SeqCst));
     }
 }

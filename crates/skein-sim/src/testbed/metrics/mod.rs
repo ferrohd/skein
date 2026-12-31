@@ -30,7 +30,7 @@ pub(crate) use self::netlink::{NetnsState, NetnsStates};
 use self::rows::{MetricRow, Rows};
 use super::clock::{since, ticks};
 use super::csv::WriterGone;
-use super::ports::{Entrances, NetnsError};
+use super::ports::{EnterError, Entrances, NotHeld};
 use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
 use crate::output::RunDir;
 use crate::testbed::netlink::NetlinkError;
@@ -259,13 +259,16 @@ pub enum MetricsError {
     },
 }
 
-/// Why a node's state could not be opened: its namespace could not be entered, or a netlink socket
-/// could not be opened in it.
+/// Why a node's state could not be opened: its namespace is not the testbed's or could not be
+/// entered, or a netlink socket could not be opened in it.
 #[derive(Debug, Error)]
 pub enum OpenError {
+    /// The node's namespace is not the testbed's.
+    #[error(transparent)]
+    NotHeld(#[from] NotHeld),
     /// The node's namespace could not be entered, or the work there could not run.
     #[error(transparent)]
-    Netns(#[from] NetnsError),
+    Enter(#[from] EnterError),
     /// A netlink socket could not be opened.
     #[error(transparent)]
     Netlink(#[from] NetlinkError),
@@ -276,7 +279,8 @@ impl OpenError {
     #[must_use]
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
-            Self::Netns(e) => e.kind(),
+            Self::NotHeld(e) => e.kind(),
+            Self::Enter(e) => e.kind(),
             Self::Netlink(e) => e.kind(),
         }
     }

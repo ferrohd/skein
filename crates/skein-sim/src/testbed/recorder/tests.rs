@@ -21,7 +21,7 @@ use crate::testbed::fakes::{self, Transcript, one_blocking_thread_held};
 use crate::testbed::metrics::{MetricsError, OpenError};
 use crate::testbed::netlink::NetlinkError;
 use crate::testbed::plan::Netns;
-use crate::testbed::ports::NetnsError;
+use crate::testbed::ports::NotHeld;
 use crate::testbed::traffic::{SocketError, TrafficError};
 
 /// What a test recorder did, in order, by name.
@@ -158,7 +158,7 @@ impl csv::Record for NoRow {
 
 /// What a work that fails fails with: its own error.
 fn not_held() -> RecorderError<TrafficError> {
-    TrafficError::Socket(NetnsError::NotHeld(EUD_7).into()).into()
+    TrafficError::Socket(NotHeld(EUD_7).into()).into()
 }
 
 /// Node 7's EUD's namespace, which no testbed of these tests holds.
@@ -177,9 +177,7 @@ async fn threaded_work_that_fails_reports_why_and_work_stopped_first_stops_clean
     assert!(
         matches!(
             failed,
-            RecorderError::Work(TrafficError::Socket(SocketError::Netns(
-                NetnsError::NotHeld(EUD_7)
-            )))
+            RecorderError::Work(TrafficError::Socket(SocketError::NotHeld(NotHeld(EUD_7))))
         ),
         "{failed:?}"
     );
@@ -590,7 +588,7 @@ fn down() -> io::Error {
 
 #[rstest]
 #[case::a_traffic_socket(
-    TrafficError::Socket(NetnsError::NotHeld(EUD_7).into()),
+    TrafficError::Socket(NotHeld(EUD_7).into()),
     "netns-not-held",
     "traffic-failed"
 )]

@@ -124,8 +124,7 @@ fn a_plan_whose_events_name_a_node_it_lacks_fails_at_placing_them_and_its_testbe
     assert!(
         matches!(
             failed.source,
-            StepError::Port(PortError::Netns(NetnsError::NotHeld(netns)))
-                if netns == Netns::Node(node_id(9))
+            StepError::NotHeld(NotHeld(netns)) if netns == Netns::Node(node_id(9))
         ),
         "{:?}",
         failed.source

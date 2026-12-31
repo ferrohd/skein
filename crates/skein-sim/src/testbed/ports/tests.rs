@@ -8,6 +8,7 @@ use rstest::rstest;
 use skein_common::radio::Band;
 use skein_common::testing::node_id;
 use skein_sim_model::scenario::EudLink;
+use skein_systemd::{Job, JobResult};
 use strum::VariantArray as _;
 
 use super::*;
@@ -189,19 +190,51 @@ fn chain(error: &dyn std::error::Error) -> Vec<String> {
     "name-taken"
 )]
 #[case::namespaces(
-    NetnsError::NotHeld(EUD).into(),
-    &["the testbed holds no network namespace skein-1-eud"],
-    "netns-not-held"
+    NetnsError::from(ThreadError::Start(io::Error::other("no threads left"))).into(),
+    &["starting a thread of its own", "no threads left"],
+    "thread"
 )]
 #[case::links(
     LinkError::from(NetlinkError::NoReply).into(),
     &["the kernel did not reply"],
     "no-reply"
 )]
+#[case::links_in_a_namespace_not_entered(
+    LinkError::from(EnterError::Enter {
+        netns: OWN,
+        source: io::Error::other("not a namespace"),
+    })
+    .into(),
+    &["entering network namespace skein-1", "not a namespace"],
+    "enter-namespace"
+)]
 #[case::medium(
     MediumError::AlreadyRunning(Unit::Wmediumd).into(),
     &["wmediumd.service is already running"],
     "already-running"
+)]
+#[case::medium_unit(
+    MediumError::from(SystemdError::Job {
+        job: Job::Start,
+        unit: Unit::Wmediumd.into(),
+        result: JobResult::Failed,
+        unit_result: Some("exit-code".to_owned()),
+    })
+    .into(),
+    &[
+        "systemd",
+        "starting wmediumd.service: job failed (the service's result: exit-code)",
+    ],
+    "job-failed"
+)]
+#[case::container_units(
+    ContainerError::from(SystemdError::NoJobResult {
+        job: Job::Stop,
+        unit: Unit::Container(node_id(3)).into(),
+    })
+    .into(),
+    &["systemd", "stopping container@skein-3.service: no result from systemd"],
+    "no-job-result"
 )]
 #[case::containers(
     ContainerError::from(FileError::new(

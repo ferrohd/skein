@@ -67,8 +67,8 @@ use super::air::{LinkUpdates, UPDATE_PERIOD};
 use super::clock::since;
 use super::plan::{EudVeth, Netns, NodeBed, Radio, VethEnd};
 use super::ports::{
-    Air, ContainerPower, LinkEvents, MediumError, Misplaced, NetnsError, NetnsFd, Placed,
-    PortError, PortSet, Prepared, Radar, RadioPower, Radios,
+    Air, ContainerPower, LinkEvents, MediumError, Misplaced, NetnsFd, NotHeld, Placed, PortError,
+    PortSet, Prepared, Radar, RadioPower, Radios,
 };
 use super::recorder::RecorderError;
 use crate::output::OutputError;
@@ -233,13 +233,13 @@ impl<C> UpNodes<C> {
     /// at one time, the jammers that end, then the events in the timeline's order.
     ///
     /// # Errors
-    /// [`NetnsError::NotHeld`] with the namespace of the first event whose node, or whose node's
+    /// [`NotHeld`] with the namespace of the first event whose node, or whose node's
     /// EUD, is not among `nodes`, and `nodes` back. A scenario's events name only its nodes, and
     /// an EUD event only a node with an EUD (skein-sim-model's checks), so a plan's never do.
     pub(crate) fn place(
         nodes: Vec<UpNode<C>>,
         timeline: &Timeline,
-    ) -> Result<Self, (NetnsError, Vec<UpNode<C>>)> {
+    ) -> Result<Self, (NotHeld, Vec<UpNode<C>>)> {
         match cues(&nodes, timeline) {
             Ok(cues) => Ok(Self { nodes, cues }),
             Err(unheld) => Err((unheld, nodes)),
@@ -267,14 +267,14 @@ impl<C> UpNodes<C> {
 
 /// The cues of `timeline` on `nodes`, in time order: at one time, the jammers that end, then the
 /// events in the timeline's order ([`UpNodes::place`]).
-fn cues<C>(nodes: &[UpNode<C>], timeline: &Timeline) -> Result<Vec<Cue>, NetnsError> {
+fn cues<C>(nodes: &[UpNode<C>], timeline: &Timeline) -> Result<Vec<Cue>, NotHeld> {
     let find = |node: NodeId, netns: Netns| {
         nodes
             .iter()
             .enumerate()
             .find(|(_, up)| up.id() == node)
             .map(|(at, up)| (Slot(at), up))
-            .ok_or(NetnsError::NotHeld(netns))
+            .ok_or(NotHeld(netns))
     };
     let ends = timeline.iter().filter_map(|event| match event.action {
         Action::Jam {
@@ -312,7 +312,7 @@ fn cues<C>(nodes: &[UpNode<C>], timeline: &Timeline) -> Result<Vec<Cue>, NetnsEr
                 let netns = Netns::Eud(node);
                 let (at, up) = find(node, netns)?;
                 if up.eud.is_none() {
-                    return Err(NetnsError::NotHeld(netns));
+                    return Err(NotHeld(netns));
                 }
                 let link = match change {
                     EudChange::Attach => EudLink::Attached,

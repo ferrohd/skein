@@ -486,7 +486,7 @@ fn an_event_on_something_the_testbed_does_not_have_is_refused_before_the_play() 
     let (failed, _) =
         UpNodes::place(up_nodes(&without_eud), with_eud.events()).expect_err("no EUD to detach");
     assert!(
-        matches!(failed, NetnsError::NotHeld(netns) if netns == Netns::Eud(node_id(1))),
+        matches!(failed, NotHeld(netns) if netns == Netns::Eud(node_id(1))),
         "{failed:?}"
     );
     assert_eq!(failed.kind(), "netns-not-held");
@@ -497,7 +497,7 @@ fn an_event_on_something_the_testbed_does_not_have_is_refused_before_the_play() 
     let (failed, _) =
         UpNodes::place(up_nodes(&other_node), crashing.events()).expect_err("no node 1 to crash");
     assert!(
-        matches!(failed, NetnsError::NotHeld(netns) if netns == Netns::Node(node_id(1))),
+        matches!(failed, NotHeld(netns) if netns == Netns::Node(node_id(1))),
         "{failed:?}"
     );
 }

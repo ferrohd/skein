@@ -50,7 +50,7 @@ use super::events::PlayError;
 use super::metrics::{NetnsState, NetnsStates, NodeStates as _, OpenError, ScrapeError};
 use super::netns::in_netns;
 use super::plan::{EudVeth, Netns, eud_address};
-use super::ports::{Entrances, NetnsError};
+use super::ports::{EnterError, Entrances, NotHeld};
 use super::recorder::{ByKind, Counted, Recorder, Recording};
 use super::wire::{ETH_ALEN, Ethernet, IN_ADDR, IPV4};
 
@@ -156,9 +156,12 @@ pub(crate) trait Announcements {
 /// Why an announcement could not be sent: the [`Announcements`] port's own error.
 #[derive(Debug, Error)]
 pub(crate) enum AnnounceError {
+    /// The EUD's namespace is not the testbed's.
+    #[error(transparent)]
+    NotHeld(#[from] NotHeld),
     /// The EUD's namespace could not be entered, or the work there could not run.
     #[error(transparent)]
-    Netns(#[from] NetnsError),
+    Enter(#[from] EnterError),
     /// The packet socket could not be made, or the kernel refused the frame.
     #[error("node {0}'s EUD announcing itself")]
     Send(NodeId, #[source] Errno),

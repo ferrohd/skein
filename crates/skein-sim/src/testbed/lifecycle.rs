@@ -56,7 +56,7 @@ use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
     Air as _, ContainerError, Containers, Entrances, LeftoverContainers, LeftoverMedium,
     LeftoverNamespaces, LinkEvents as _, Links, Medium, MediumLeftover, MediumWatch, Namespaces,
-    NetnsError, NetnsFd, PlacedVeth, PortError, PortSet, Prepared, Radios,
+    NetnsError, NetnsFd, NotHeld, PlacedVeth, PortError, PortSet, Prepared, Radios,
 };
 use super::wmediumd::WmediumdConfig;
 use crate::as_dyn_error;
@@ -255,8 +255,7 @@ pub(crate) async fn up<'l, P: PortSet>(
         Err((source, nodes)) => {
             let nodes = nodes.into_iter().map(NodeLedger::of_up).collect();
             let built = Built { medium, nodes };
-            let source = PortError::from(source).into();
-            return Err(undo(Step::PlaceEvents, source, ports, built).await);
+            return Err(undo(Step::PlaceEvents, source.into(), ports, built).await);
         }
     };
     info!(nodes = plan.nodes().len(), "testbed up");
@@ -919,6 +918,9 @@ pub(crate) enum StepError {
     /// A radio of the run's link plan has no `card_max` read: its links have no TX power (05 §2.3).
     #[error(transparent)]
     CardMaxMissing(#[from] CardMaxMissing),
+    /// An event of the run names a namespace the testbed does not hold.
+    #[error(transparent)]
+    NotHeld(#[from] NotHeld),
 }
 
 /// Removing the testbed failed in some steps; the others were done.

@@ -25,6 +25,10 @@
 //! [`RadioError`], [`NetnsError`], [`LinkError`], [`MediumError`], [`ContainerError`] and
 //! [`RadarError`]. A step of the setup, of the play or of the removal, which acts through any of
 //! them, holds the one that failed as a [`PortError`], with its text, its sources and its label.
+//! Work in a namespace the testbed holds, which the links, the flows, the metrics and the
+//! announcements do, fails to start with an error of its own: [`NotHeld`] for a namespace the
+//! testbed lacks ([`Entrances::get`]), [`EnterError`] for one its thread cannot enter
+//! (`netns::in_netns`).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -266,9 +270,9 @@ impl Entrances {
     /// The entrance of `netns`.
     ///
     /// # Errors
-    /// [`NetnsError::NotHeld`] if the testbed holds no namespace `netns`.
-    pub(crate) fn get(&self, netns: Netns) -> Result<&Entrance, NetnsError> {
-        self.0.get(&netns).ok_or(NetnsError::NotHeld(netns))
+    /// [`NotHeld`] if the testbed holds no namespace `netns`.
+    pub(crate) fn get(&self, netns: Netns) -> Result<&Entrance, NotHeld> {
+        self.0.get(&netns).ok_or(NotHeld(netns))
     }
 }
 
@@ -664,30 +668,39 @@ impl RadioError {
     }
 }
 
-/// Why a network namespace could not be made, removed, listed or entered.
+/// Why work on a thread of its own, which a namespace is made or entered on, did not run to its
+/// end.
+#[derive(Debug, Error)]
+pub enum ThreadError {
+    /// The thread could not be started.
+    #[error("starting a thread of its own")]
+    Start(#[source] io::Error),
+    /// The task doing the work failed (it panicked, or the runtime is shutting down).
+    #[error("the task doing it failed")]
+    Task(#[from] JoinError),
+}
+
+impl ThreadError {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Start(_) => "thread",
+            Self::Task(_) => "task",
+        }
+    }
+}
+
+/// Why the namespaces port failed: a namespace's file, or the directory of them, or the thread a
+/// namespace is made on.
 #[derive(Debug, Error)]
 pub enum NetnsError {
     /// A namespace's file, or the directory of them, could not be used.
     #[error(transparent)]
     File(#[from] FileError),
-    /// The testbed holds no such namespace to enter.
-    #[error("the testbed holds no network namespace {0}")]
-    NotHeld(Netns),
-    /// A thread could not enter a namespace this run made.
-    #[error("entering network namespace {netns}")]
-    Enter {
-        /// The namespace.
-        netns: Netns,
-        /// Why.
-        #[source]
-        source: io::Error,
-    },
-    /// A thread for work in a namespace could not be started.
-    #[error("starting a thread of its own")]
-    Thread(#[source] io::Error),
-    /// The task doing the work failed (it panicked, or the runtime is shutting down).
-    #[error("the task doing it failed")]
-    Task(#[from] JoinError),
+    /// The thread that makes a namespace, or the task that removes or lists them, failed.
+    #[error(transparent)]
+    Thread(#[from] ThreadError),
 }
 
 impl NetnsError {
@@ -696,10 +709,61 @@ impl NetnsError {
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::File(_) => "io",
-            Self::NotHeld(_) => "netns-not-held",
+            Self::Thread(e) => e.kind(),
+        }
+    }
+}
+
+/// The failure of the blocking task the namespaces port's work runs on (`fs::blocking`).
+impl From<JoinError> for NetnsError {
+    fn from(e: JoinError) -> Self {
+        Self::Thread(e.into())
+    }
+}
+
+/// The testbed holds no network namespace of this name: an event or a flow names a node it lacks,
+/// or an EUD its node lacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("the testbed holds no network namespace {0}")]
+pub struct NotHeld(pub Netns);
+
+impl NotHeld {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[expect(
+        clippy::unused_self,
+        reason = "read as every other error's label is; a namespace not held has one"
+    )]
+    #[must_use]
+    pub(crate) const fn kind(self) -> &'static str {
+        "netns-not-held"
+    }
+}
+
+/// Why work could not run in a namespace the testbed holds (`netns::in_netns`): its thread could
+/// not enter the namespace, or could not run.
+#[derive(Debug, Error)]
+pub enum EnterError {
+    /// The thread could not enter the namespace.
+    #[error("entering network namespace {netns}")]
+    Enter {
+        /// The namespace.
+        netns: Netns,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// The thread could not be started, or the task that waits for it failed.
+    #[error(transparent)]
+    Thread(#[from] ThreadError),
+}
+
+impl EnterError {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
             Self::Enter { .. } => "enter-namespace",
-            Self::Thread(_) => "thread",
-            Self::Task(_) => "task",
+            Self::Thread(e) => e.kind(),
         }
     }
 }
@@ -712,7 +776,7 @@ pub enum LinkError {
     Netlink(#[from] NetlinkError),
     /// The namespace the socket is opened in could not be entered.
     #[error(transparent)]
-    Netns(#[from] NetnsError),
+    Enter(#[from] EnterError),
 }
 
 impl LinkError {
@@ -721,7 +785,7 @@ impl LinkError {
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Netlink(e) => e.kind(),
-            Self::Netns(e) => e.kind(),
+            Self::Enter(e) => e.kind(),
         }
     }
 }
