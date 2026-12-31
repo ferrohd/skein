@@ -13,7 +13,7 @@ use statrs::distribution::{ContinuousCDF, StudentsT};
 use super::{Bound, CONFIDENCE, Compare, MIN_PAIRS, Statistic, VariantName};
 use crate::ids::Seed;
 use crate::scenario::Percentile;
-use crate::verdict::count_f64;
+use crate::units::count_f64;
 
 /// Each variant's runs, by seed, each with its value for a comparison: the aggregation of its
 /// samples, `None` without samples.

@@ -8,10 +8,8 @@ use std::time::Duration;
 use insta::assert_snapshot;
 use skein_common::testing::{ms, node_id};
 use skein_sim_model::ids::Link;
-use skein_sim_model::records::{
-    Acted, Datagram, DatagramEvent, Destination, FlowRecords, Measurements,
-};
-use skein_sim_model::scenario::{EventKind, FlowName, Scenario};
+use skein_sim_model::records::{Datagram, DatagramEvent, Destination, FlowRecords, Measurements};
+use skein_sim_model::scenario::{Acted, EventKind, FlowName, Scenario};
 use skein_sim_model::testing::{node_count, played, static_node};
 use skein_sim_model::verdict::{self, Fitting};
 

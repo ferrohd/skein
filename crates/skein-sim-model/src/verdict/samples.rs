@@ -40,7 +40,7 @@ use skein_common::identity::NodeId;
 
 use super::routes::{self, Tables};
 use super::statistics::{Numbers, YesNo};
-use super::{VerdictError, Window, count_f64, events_in, picks, radio};
+use super::{VerdictError, Window, events_in, picks, radio};
 use crate::records::{
     ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, Measurements, MetricsFile,
     Progress, Session, StreamSecond,
@@ -49,6 +49,7 @@ use crate::scenario::{
     AirtimeMeasure, BulkLoad, DatagramMeasure, EventKind, Flow, FlowName, FlowWindow, MetricRef,
     Pairs, RateMetric, Run, SessionMeasure, Traffic, TrendMetric,
 };
+use crate::units::count_f64;
 
 /// Bits in a megabit.
 const BITS_PER_MEGABIT: f64 = 1e6;

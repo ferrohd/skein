@@ -30,8 +30,8 @@ use skein_common::radio::Band;
 use super::Window;
 use super::statistics::YesNo;
 use super::{events_in, picks};
-use crate::records::{Played, PlayedEvent, RouteSample};
-use crate::scenario::{Routes, SwitchCause};
+use crate::records::{PlayedEvent, RouteSample};
+use crate::scenario::{LinkChangeKind, Played, PowerChange, Routes, SwitchCause};
 
 /// The seconds in a minute.
 const SECONDS_PER_MINUTE: f64 = 60.0;
@@ -124,41 +124,35 @@ pub(super) fn formation(
         .collect()
 }
 
-/// Whether `event`, of `cause`, takes `node`'s route to `originator`, `hop`, off its way.
-fn takes_off(
-    cause: SwitchCause,
-    event: &PlayedEvent,
-    node: NodeId,
-    originator: NodeId,
-    hop: Hop,
-) -> bool {
-    match (cause, event.played) {
-        (SwitchCause::LinkCut | SwitchCause::LinkDegrade, Played::Link { link, .. }) => {
+/// Whether `event` takes `node`'s route to `originator`, `hop`, off its way: a cut or degraded link
+/// the route goes over, on its band, or a node it goes through that went down, crashed or rebooted.
+fn takes_off(event: &PlayedEvent, node: NodeId, originator: NodeId, hop: Hop) -> bool {
+    match event.played {
+        Played::Link {
+            link,
+            change: LinkChangeKind::Cut | LinkChangeKind::Degrade,
+            ..
+        } => {
             let [a, b] = link.nodes();
             let over = (node == a && hop.next_hop == b) || (node == b && hop.next_hop == a);
             over && picks(event.played.band(), hop.band)
         }
-        (
-            SwitchCause::Crash | SwitchCause::NodeDown | SwitchCause::Reboot,
-            Played::Power { node: off, .. },
-        ) => node != off && originator != off && hop.next_hop == off,
-        // An event of another kind than `cause`'s, which `events_in` leaves out.
-        (
-            SwitchCause::LinkCut | SwitchCause::LinkDegrade,
-            Played::Power { .. }
-            | Played::Radar { .. }
-            | Played::Uplink { .. }
-            | Played::Eud { .. }
-            | Played::Jam { .. },
-        )
-        | (
-            SwitchCause::Crash | SwitchCause::NodeDown | SwitchCause::Reboot,
-            Played::Radar { .. }
-            | Played::Uplink { .. }
-            | Played::Eud { .. }
-            | Played::Link { .. }
-            | Played::Jam { .. },
-        ) => false,
+        Played::Power {
+            node: off,
+            change: PowerChange::Down | PowerChange::Crash | PowerChange::Reboot,
+        } => node != off && originator != off && hop.next_hop == off,
+        Played::Link {
+            change: LinkChangeKind::Restore,
+            ..
+        }
+        | Played::Power {
+            change: PowerChange::Up,
+            ..
+        }
+        | Played::Radar { .. }
+        | Played::Uplink { .. }
+        | Played::Eud { .. }
+        | Played::Jam { .. } => false,
     }
 }
 
@@ -181,8 +175,7 @@ pub(super) fn route_switch(
                 continue;
             };
             for (&originator, &hop) in &before.routes {
-                if !picks(routes.originator, originator)
-                    || !takes_off(cause, event, node, originator, hop)
+                if !picks(routes.originator, originator) || !takes_off(event, node, originator, hop)
                 {
                     continue;
                 }
@@ -192,7 +185,7 @@ pub(super) fn route_switch(
                     .find(|(_, dump)| {
                         dump.routes
                             .get(&originator)
-                            .is_some_and(|&now| !takes_off(cause, event, node, originator, now))
+                            .is_some_and(|&now| !takes_off(event, node, originator, now))
                     });
                 let value = switched.map_or(f64::INFINITY, |(t, _)| {
                     t.saturating_sub(event.at).as_secs_f64()

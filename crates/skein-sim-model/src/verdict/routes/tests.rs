@@ -8,8 +8,7 @@ use skein_common::testing::{node_id, secs};
 
 use super::*;
 use crate::ids::Link;
-use crate::records::Acted;
-use crate::scenario::EventKind;
+use crate::scenario::{Acted, EventKind};
 use crate::testing::played;
 use crate::verdict::test_support::{NONE, rate, window};
 

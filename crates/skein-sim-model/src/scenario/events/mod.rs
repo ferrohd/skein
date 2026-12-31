@@ -19,7 +19,10 @@ use crate::ids::Link;
 use crate::units::{Attenuation, PositiveSeconds};
 
 pub(super) mod check;
+mod played;
 pub(super) mod state;
+
+pub use played::{Acted, Played, PlayedError};
 
 /// An event kind. The text form is its name in a scenario file (`kind = "…"`).
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
@@ -166,29 +169,10 @@ impl JamLength {
 }
 
 impl Action {
-    /// The event's kind.
+    /// The event's kind, that of what it does ([`Played::of`]).
     #[must_use]
     pub const fn kind(&self) -> EventKind {
-        match self {
-            Self::Power { change, .. } => match change {
-                PowerChange::Down => EventKind::NodeDown,
-                PowerChange::Up => EventKind::NodeUp,
-                PowerChange::Crash => EventKind::Crash,
-                PowerChange::Reboot => EventKind::Reboot,
-            },
-            Self::Radar { .. } => EventKind::Radar,
-            Self::Uplink { change, .. } => match change {
-                UplinkChange::Down => EventKind::UplinkDown,
-                UplinkChange::Up => EventKind::UplinkUp,
-                UplinkChange::Unreachable => EventKind::UplinkUnreachable,
-            },
-            Self::Eud { change, .. } => match change {
-                EudChange::Attach => EventKind::EudAttach,
-                EudChange::Detach => EventKind::EudDetach,
-            },
-            Self::Link { change, .. } => change.kind(),
-            Self::Jam { .. } => EventKind::JamBand,
-        }
+        Played::of(*self).kind()
     }
 }
 
@@ -338,12 +322,13 @@ pub enum LinkChange {
 }
 
 impl LinkChange {
-    /// The event's kind.
-    const fn kind(self) -> EventKind {
+    /// Its kind, without its attenuation.
+    #[must_use]
+    pub const fn kind(self) -> LinkChangeKind {
         match self {
-            Self::Cut => LinkChangeKind::Cut.event(),
-            Self::Restore => LinkChangeKind::Restore.event(),
-            Self::Degrade(_) => LinkChangeKind::Degrade.event(),
+            Self::Cut => LinkChangeKind::Cut,
+            Self::Restore => LinkChangeKind::Restore,
+            Self::Degrade(_) => LinkChangeKind::Degrade,
         }
     }
 }

@@ -14,8 +14,6 @@ use serde::Deserialize;
 use skein_common::units::Db;
 use thiserror::Error;
 
-use crate::verdict::count_f64;
-
 /// A floating-point value outside the range its quantity allows.
 #[derive(Debug, Clone, Copy, PartialEq, Error)]
 #[error("{value} is not {rule}")]
@@ -507,6 +505,16 @@ impl fmt::Display for Percent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} %", self.0)
     }
+}
+
+/// `n`, a count of a run (samples, bytes, frames, µs), as a float: exact up to 2⁵³.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "exact to 2^53; counts of a run stay below it"
+)]
+pub(crate) const fn count_f64(n: u64) -> f64 {
+    n as f64
 }
 
 /// The value a `fraction` (clamped to 0–1) of the way from `a` to `b`: finite, and between them,

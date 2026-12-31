@@ -15,10 +15,10 @@ use strum::VariantArray;
 use super::*;
 use crate::ids::Link;
 use crate::records::{
-    Acted, AirtimeCategory, AirtimeSample, Answered, InterfaceSample, RouteSample, SessionEnd,
+    AirtimeCategory, AirtimeSample, Answered, InterfaceSample, RouteSample, SessionEnd,
     StationSample,
 };
-use crate::scenario::{Assert, Scenario};
+use crate::scenario::{Acted, Assert, Scenario};
 use crate::testing::{flow_name, percent, played, static_node};
 use crate::verdict::Samples;
 

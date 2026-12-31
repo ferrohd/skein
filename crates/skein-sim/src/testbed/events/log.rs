@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::Band;
-use skein_sim_model::records::{Played, PlayedEvent};
-use skein_sim_model::scenario::{Action, EventKind, OnBands};
+use skein_sim_model::records::PlayedEvent;
+use skein_sim_model::scenario::{Action, EventKind, Played};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
@@ -99,13 +99,15 @@ pub(in crate::testbed) enum Detail {
 }
 
 impl EventRow {
-    /// A row of `action` at `at`, late by `late`, with its targets and `detail`.
+    /// A row of `action` at `at`, late by `late`, with `detail`: its kind and columns those of
+    /// what it does, to what, which the reader reads back ([`Played`]).
     pub(super) const fn of(action: Action, at: Duration, late: Duration, detail: Detail) -> Self {
-        let (node, peer, band) = targets(action);
+        let played = Played::of(action);
+        let (node, peer, band) = played.columns();
         Self {
             at,
-            kind: action.kind(),
-            node,
+            kind: played.kind(),
+            node: Some(node),
             peer,
             band,
             late,
@@ -131,25 +133,6 @@ impl EventRow {
             late,
             detail: Detail::JamEnd { links },
         }
-    }
-}
-
-/// What `action` acts on: its node, a link's other node, and its band.
-const fn targets(action: Action) -> (Option<NodeId>, Option<NodeId>, Option<Band>) {
-    match action {
-        Action::Power { node, .. } | Action::Uplink { node, .. } | Action::Eud { node, .. } => {
-            (Some(node), None, None)
-        }
-        Action::Radar { node } => (Some(node), None, Some(Band::Mesh5)),
-        Action::Link { link, bands, .. } => {
-            let [a, b] = link.nodes();
-            let band = match bands {
-                OnBands::Both => None,
-                OnBands::One(band) => Some(band),
-            };
-            (Some(a), Some(b), band)
-        }
-        Action::Jam { node, band, .. } => (Some(node), None, Some(band)),
     }
 }
 

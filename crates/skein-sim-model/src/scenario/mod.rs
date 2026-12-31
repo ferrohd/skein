@@ -60,8 +60,8 @@ pub use asserts::{
 pub(crate) use asserts::{Bounded, Comparison, Inequality, Metric, Nature};
 pub(crate) use events::check::EventProblem;
 pub use events::{
-    Action, EudChange, Event, EventKind, JamLength, LinkChange, LinkChangeKind, OnBands,
-    PowerChange, Timeline, UplinkChange,
+    Acted, Action, EudChange, Event, EventKind, JamLength, LinkChange, LinkChangeKind, OnBands,
+    Played, PlayedError, PowerChange, Timeline, UplinkChange,
 };
 pub use model::{Eud, EudLink, Igmp};
 pub(crate) use model::{GroupCount, Mobility, Placement, Trajectory};

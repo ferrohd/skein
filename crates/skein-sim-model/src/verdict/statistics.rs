@@ -6,8 +6,8 @@
 
 use std::time::Duration;
 
-use super::count_f64;
 use crate::scenario::{Percentile, RateAggregation, TrendAggregation};
+use crate::units::count_f64;
 
 /// A metric's samples in its window, each at its time in the run where it has one (ADR-135), of
 /// the metric's nature.

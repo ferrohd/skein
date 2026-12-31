@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use skein_common::radio::Band;
 
-use crate::records::{Acted, Played, PlayedEvent};
-use crate::scenario::{EventKind, FlowName, NodeCount, Threshold};
+use crate::records::PlayedEvent;
+use crate::scenario::{Acted, EventKind, FlowName, NodeCount, Played, Threshold};
 use crate::units::Percent;
 
 /// A run of `n` nodes.

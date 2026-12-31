@@ -12,12 +12,13 @@ use skein_common::testing::{ms, node_id, secs};
 use super::*;
 use crate::ids::Link;
 use crate::records::{
-    Acted, AirtimeCategory, AirtimeSample, Answered, ChannelSecond, Datagram, DatagramEvent,
-    Destination, FlowRecords, InterfaceSample, Progress, RouteSample, Session, SessionEnd,
-    SessionFailure, StationSample, StreamSecond,
+    AirtimeCategory, AirtimeSample, Answered, ChannelSecond, Datagram, DatagramEvent, Destination,
+    FlowRecords, InterfaceSample, Progress, RouteSample, Session, SessionEnd, SessionFailure,
+    StationSample, StreamSecond,
 };
-use crate::scenario::{EventKind, Scenario, TrendAggregation};
+use crate::scenario::{Acted, EventKind, Scenario, TrendAggregation};
 use crate::testing::{flow_name, percent, played, static_node, threshold};
+use crate::units::count_f64;
 
 /// Nodes 1 and 3 with EUDs, 2 without; a flow of each kind with a file, between them; then
 /// `asserts`, each the fields of an `[[assert]]` table.

@@ -9,7 +9,8 @@ use skein_common::testing::{node_id, secs};
 
 use super::*;
 use crate::ids::Link;
-use crate::records::{Acted, AirtimeCategory};
+use crate::records::AirtimeCategory;
+use crate::scenario::Acted;
 use crate::testing::{percent, played};
 use crate::verdict::test_support::{NONE, rate, window};
 

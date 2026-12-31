@@ -322,16 +322,6 @@ pub enum VerdictError {
     OtherRecords(FlowName),
 }
 
-/// `n`, a count of a run (samples, bytes, frames, µs), as a float: exact up to 2⁵³.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_precision_loss,
-    reason = "exact to 2^53; counts of a run stay below it"
-)]
-pub(crate) const fn count_f64(n: u64) -> f64 {
-    n as f64
-}
-
 /// Whether selector `only` takes `n`: it is `n`, or it is not given and takes every one.
 fn picks<T: PartialEq>(only: Option<T>, n: T) -> bool {
     // `move` consumes `n`: taken by value without `T: Copy` (clippy's `needless_pass_by_value`).

@@ -7,7 +7,8 @@
 
 use std::fmt::{self, Write as _};
 
-use skein_sim_model::records::{Acted, PlayedEvent};
+use skein_sim_model::records::PlayedEvent;
+use skein_sim_model::scenario::Acted;
 use skein_sim_model::verdict::{Judgement, Verdict};
 
 use super::{Report, verdict_label};

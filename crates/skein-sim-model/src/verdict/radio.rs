@@ -29,11 +29,10 @@ use skein_common::radio::{Band, PeerLink};
 
 use super::Window;
 use super::statistics::YesNo;
-use super::{count_f64, events_in, picks};
-use crate::records::{
-    AirtimeSample, ChannelSecond, InterfaceSample, Played, PlayedEvent, StationSample,
-};
-use crate::scenario::{EventKind, Interfaces, OfCategory};
+use super::{events_in, picks};
+use crate::records::{AirtimeSample, ChannelSecond, InterfaceSample, PlayedEvent, StationSample};
+use crate::scenario::{EventKind, Interfaces, OfCategory, Played};
+use crate::units::count_f64;
 
 /// µs in a percent of a second.
 const MICROS_PER_PERCENT: f64 = 10_000.0;

@@ -22,7 +22,8 @@ use std::time::Duration;
 
 use crate::records::PlayedEvent;
 use crate::scenario::{Aggregation, EventKind, RateAggregation, Threshold, TrendAggregation};
-use crate::verdict::{Judgement, Numbers, Samples, YesNo, count_f64};
+use crate::units::count_f64;
+use crate::verdict::{Judgement, Numbers, Samples, YesNo};
 
 /// The most samples a series draws each as a point; more are drawn in buckets. Presentation only,
 /// the owner's choice (ADR-135).
