@@ -34,7 +34,7 @@ impl TextForm for Statistic {
 impl Statistic {
     /// The statistic of one pair: the variant's value `a` over, or less, the baseline's `b`.
     #[must_use]
-    pub fn of(self, a: f64, b: f64) -> f64 {
+    pub(crate) fn of(self, a: f64, b: f64) -> f64 {
         match self {
             Self::Ratio => a / b,
             Self::Difference => a - b,
@@ -61,7 +61,7 @@ impl Bound {
 
     /// How.
     #[must_use]
-    pub const fn comparison(self) -> Comparison {
+    pub(crate) const fn comparison(self) -> Comparison {
         self.comparison
     }
 
@@ -73,7 +73,7 @@ impl Bound {
 
     /// Whether `value`, an end of an interval of the statistic, keeps the bound.
     #[must_use]
-    pub fn holds(self, value: f64) -> bool {
+    pub(crate) fn holds(self, value: f64) -> bool {
         match self.comparison {
             Comparison::Below => value < self.value,
             Comparison::AtMost => value <= self.value,

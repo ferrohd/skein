@@ -94,11 +94,11 @@ pub struct NodeCount(NonZeroU8);
 
 impl NodeCount {
     /// The counts: [`NodeId::RANGE`], one node per node ID.
-    pub const RANGE: RangeInclusive<u8> = NodeId::RANGE;
+    pub(crate) const RANGE: RangeInclusive<u8> = NodeId::RANGE;
 
     /// The value `n`, if it is in range.
     #[must_use]
-    pub const fn new(n: u8) -> Option<Self> {
+    pub(crate) const fn new(n: u8) -> Option<Self> {
         match NonZeroU8::new(n) {
             Some(count) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => {
                 Some(Self(count))
@@ -235,11 +235,11 @@ pub struct DatagramSize(NonZeroU16);
 
 impl DatagramSize {
     /// The sizes, [`DATAGRAM_HEADER_BYTES`] to [`DATAGRAM_MAX_BYTES`] bytes.
-    pub const RANGE: RangeInclusive<u16> = DATAGRAM_HEADER_BYTES..=DATAGRAM_MAX_BYTES;
+    pub(crate) const RANGE: RangeInclusive<u16> = DATAGRAM_HEADER_BYTES..=DATAGRAM_MAX_BYTES;
 
     /// The value `n`, if it is in range.
     #[must_use]
-    pub const fn new(n: u16) -> Option<Self> {
+    pub(crate) const fn new(n: u16) -> Option<Self> {
         match NonZeroU16::new(n) {
             Some(size) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => Some(Self(size)),
             _ => None,
@@ -291,11 +291,12 @@ pub struct ResponseSize(NonZeroU32);
 
 impl ResponseSize {
     /// The sizes, 1 B up to 2³² − 1 (ADR-126 item 1).
-    pub const RANGE: RangeInclusive<u32> = 1..=RESPONSE_MAX_BYTES;
+    pub(crate) const RANGE: RangeInclusive<u32> = 1..=RESPONSE_MAX_BYTES;
 
     /// The value `n`, if it is in range.
+    #[cfg(test)]
     #[must_use]
-    pub const fn new(n: u32) -> Option<Self> {
+    pub(crate) const fn new(n: u32) -> Option<Self> {
         match NonZeroU32::new(n) {
             Some(size) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => Some(Self(size)),
             _ => None,
@@ -561,11 +562,12 @@ pub struct Talkgroup(NonZeroU8);
 impl Talkgroup {
     /// The talkgroups, 1–16: talkgroup n is RTP 239.73.16.n (04 §9), and there are 16 (04 §9,
     /// 07 §7.1).
-    pub const RANGE: RangeInclusive<u8> = 1..=16;
+    pub(crate) const RANGE: RangeInclusive<u8> = 1..=16;
 
     /// The value `n`, if it is in range.
+    #[cfg(test)]
     #[must_use]
-    pub const fn new(n: u8) -> Option<Self> {
+    pub(crate) const fn new(n: u8) -> Option<Self> {
         match NonZeroU8::new(n) {
             Some(talkgroup) if n >= *Self::RANGE.start() && n <= *Self::RANGE.end() => {
                 Some(Self(talkgroup))

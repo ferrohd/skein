@@ -57,7 +57,7 @@ pub struct Judgement<'r> {
     /// Its window in the run, which ends when the measurements do.
     pub window: Window,
     /// Its metric's samples in its window.
-    pub samples: Samples,
+    pub(crate) samples: Samples,
     /// Each threshold, in the assert's order, with its verdict.
     pub verdicts: NonEmpty<(Threshold, Verdict)>,
 }
@@ -98,7 +98,7 @@ pub enum Verdict {
 impl Verdict {
     /// The verdict of `threshold` on `samples`.
     #[must_use]
-    pub fn of(threshold: Threshold, samples: &Samples) -> Self {
+    pub(crate) fn of(threshold: Threshold, samples: &Samples) -> Self {
         match samples.aggregate(threshold.aggregation()) {
             None => Self::NoData,
             Some(value) if threshold.holds(value) => Self::Pass { value },
@@ -249,9 +249,10 @@ pub enum VerdictError {
 }
 
 impl VerdictError {
-    /// Stable, low-cardinality label.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::NoRecords(_) => "verdict-no-records",
             Self::OtherRecords(_) => "verdict-other-records",

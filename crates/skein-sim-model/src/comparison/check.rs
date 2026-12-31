@@ -308,9 +308,10 @@ impl ComparisonsLoadError {
         }))
     }
 
-    /// Stable, low-cardinality label for logs and metrics.
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[cfg(test)]
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Read { .. } => "comparison-unreadable",
             Self::Invalid(invalid) => match invalid.error {
