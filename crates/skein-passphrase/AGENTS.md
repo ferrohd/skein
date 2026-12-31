@@ -10,5 +10,5 @@ when dropped, its validation into a `Passphrase`, and why a node has none (`Pass
   test and a const assertion pin it) and wipes its text when dropped; every buffer that holds the text is sized before
   it is filled, so it never grows and leaves no copy behind (ADR-115). `Redacted` is what other crates' `Debug` shows
   in its place.
-- **Who links it:** only radiod, gossipd and the simulator read the passphrase (ADR-190 item 9); every API client
+- **Who links it:** only radiod, gossipd and the simulator read the passphrase (07 §6.3); every API client
   may contain it through skein-api (ADR-198).
