@@ -25,7 +25,7 @@ use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::ParseIntError;
-use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 
 use skein_common::identity::NodeId;
@@ -165,12 +165,6 @@ impl NetnsFd {
     #[must_use]
     pub(crate) const fn netns(&self) -> Netns {
         self.netns
-    }
-
-    /// The descriptor's number, as a netlink attribute carries it.
-    pub(super) fn number(&self) -> u32 {
-        // An open descriptor is never negative.
-        self.fd.as_raw_fd().cast_unsigned()
     }
 
     /// A namespace that is not one, for the fakes: its descriptor is `/dev/null`'s.

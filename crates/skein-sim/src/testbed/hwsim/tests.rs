@@ -4,7 +4,6 @@
 //! Tests of hwsim's requests against bytes written from the kernel's headers, and of the radios'
 //! sockets: one per node, released on a blocking thread that their close waits for.
 
-use std::os::fd::AsRawFd as _;
 use std::path::PathBuf;
 use std::pin::{Pin, pin};
 

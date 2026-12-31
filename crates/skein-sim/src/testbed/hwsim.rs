@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::io;
 use std::mem;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -290,7 +290,9 @@ impl Radios for Genl {
     async fn move_to(&self, radio: Placed<'_, NewRadio>) -> Result<(), PortError> {
         let (radio, into) = radio.into_parts();
         let handle = self.socket(radio.radio.node())?;
-        acknowledged(handle, set_wiphy_netns(radio.wiphy, into.number())).await?;
+        // An open descriptor is never negative.
+        let fd = into.as_fd().as_raw_fd().cast_unsigned();
+        acknowledged(handle, set_wiphy_netns(radio.wiphy, fd)).await?;
         Ok(())
     }
 
