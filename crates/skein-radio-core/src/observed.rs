@@ -124,6 +124,12 @@ impl Readings {
         }
     }
 
+    /// Whether the shell read the band's unit stopped, `inactive` or `failed`: its supplicant runs
+    /// nothing (ADR-196 items 4 and 5). Unread, it may run.
+    pub(crate) const fn unit_is_stopped(self) -> bool {
+        self.unit_may_run().is_none()
+    }
+
     /// Whether the band has joined its mesh, as far as the shell read it.
     pub(crate) const fn has_joined(self) -> bool {
         match self.link {

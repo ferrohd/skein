@@ -354,8 +354,10 @@ fn band_steps<R: BandRules>(
 }
 
 /// A band its verdict keeps down: stopped if radiod started it or created its interface
-/// (`InterfaceCreated`), or if it has an interface radiod did not record (05 §5.4: "not started or
-/// torn down").
+/// (`InterfaceCreated`), if it has an interface radiod did not record, or if its unit may run its
+/// supplicant, read running or unread (05 §5.4: "not started or torn down"; ADR-196): a unit
+/// outlives radiod's restarts, so a band whose verdict turned down while radiod was down may
+/// still run. A failed unit runs nothing, and a stop would leave it failed.
 fn down_steps<P>(reason: &DownReason, observed: &ObservedBand<P>) -> BandSteps<P> {
     let stop = || {
         BandSteps::Act(NonEmpty::new(BandAction::Stop {
@@ -365,6 +367,7 @@ fn down_steps<P>(reason: &DownReason, observed: &ObservedBand<P>) -> BandSteps<P
     match observed.applied() {
         Applied::Started { .. } | Applied::InterfaceCreated => stop(),
         Applied::Stopped if observed.readings().has_interface() => stop(),
+        Applied::Stopped if !observed.readings().unit_is_stopped() => stop(),
         Applied::Stopped => BandSteps::Settled(Settled::Down(reason.clone())),
     }
 }
@@ -445,6 +448,12 @@ fn run_steps<R: BandRules>(
             None if interface_gone => {
                 on_new_interface(CreateInterfaceReason::Gone, StartReason::InterfaceGone)
             }
+            // Its supplicant ended: started again on its interface, its TX power first; the next
+            // trigger retries a start that fails, with no backoff (ADR-189).
+            None if readings.unit_is_stopped() => Lifecycle::Start {
+                create: None,
+                start: StartReason::UnitStopped,
+            },
             None => Lifecycle::Runs {
                 recorded: *tx_power,
             },

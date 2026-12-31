@@ -46,12 +46,33 @@ fn run_of(step: Step) -> Plan {
 
 /// A core of `node_toml` at `t0` that has observed, planned, run and verified once.
 fn converged(node_toml: &str, t0: Instant) -> RadioCore {
-    let (mut core, step) = RadioCore::start(testing::desired(node_toml), t0);
+    let desired = testing::desired(node_toml);
+    let after = units_as_desired(&desired);
+    let (mut core, step) = RadioCore::start(desired, t0);
     observes(&step, Wake::Start);
     let plan = run_of(core.handle(Input::Observed(unread().into()), t0));
-    let step = core.handle(Input::Ran(testing::ran_all(plan)), t0);
+    let ran = plan
+        .ran(BandResult::Done, BandResult::Done, after)
+        .expect("every action done");
+    let step = core.handle(Input::Ran(ran), t0);
     assert!(matches!(step.outcome(), Outcome::Converged(_)), "{step:?}");
     core
+}
+
+/// What the shell reads of each band's unit once `desired` is applied, nothing else read: running
+/// where the band runs, inactive where it is down.
+fn units_as_desired(desired: &Desired) -> PerBand<Readings> {
+    fn unit<P>(verdict: &BandVerdict<P>) -> Readings {
+        let unit = match verdict {
+            BandVerdict::Run(_) => UnitState::Running,
+            BandVerdict::Down(_) => UnitState::Inactive,
+        };
+        Readings {
+            unit: Reading::Known(unit),
+            ..Readings::UNKNOWN
+        }
+    }
+    PerBand::new(unit(desired.mesh24()), unit(desired.mesh5()))
 }
 
 /// The failure of a band's `action`, as the shell reports it.
@@ -136,7 +157,8 @@ fn readings_that_leave_nothing_to_do_give_each_bands_reason_and_no_command() {
     let mut core = converged(UAS, t0);
     let step = core.handle(Input::Event(EventSource::Rtnetlink), t0);
     observes(&step, Wake::Event(EventSource::Rtnetlink));
-    let step = core.handle(Input::Observed(unread().into()), t0);
+    let read = units_as_desired(&testing::desired(UAS));
+    let step = core.handle(Input::Observed(read.into()), t0);
     assert_eq!(
         step.outcome(),
         &Outcome::NothingToDo(PerBand::new(
@@ -301,9 +323,13 @@ fn the_status_shows_each_bands_verdict_and_tx_power_and_never_the_passphrase() {
         card_max: Reading::Known(TxLevel::from_dbm(12)),
         ..Readings::UNKNOWN
     };
+    let down = Readings {
+        unit: Reading::Known(UnitState::Inactive),
+        ..readings
+    };
     let step = core.handle(Input::Lost(Loss::DriverReload), t0);
     observes(&step, Wake::Lost(Loss::DriverReload));
-    let plan = run_of(core.handle(Input::Observed(PerBand::new(readings, readings).into()), t0));
+    let plan = run_of(core.handle(Input::Observed(PerBand::new(readings, down).into()), t0));
     assert_eq!(
         plan.to_string(),
         "mesh24: set-tx-power 12 dBm: recorded-differs (15 dBm)\n\

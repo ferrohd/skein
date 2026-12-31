@@ -34,6 +34,10 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   before the failed one, never the failed one. Only the planner builds a `BandAction` (its variants are
   `#[non_exhaustive]`), and a band has one action of each kind at most (`plan::in_order`).
 - A `Step` has at most one command, the one its outcome asks for; only the core's constructors make one.
+- The core acts on each band's unit (ADR-196): a band that should run never settles with its unit read `inactive` or
+  `failed` (it is started again, `unit-stopped`, retried per trigger, ADR-189), and a band whose verdict is down never
+  ends a plan with its unit possibly running (read running, or unread): it is stopped. A failed unit of a down band
+  runs nothing and is not stopped.
 - A band radiod has no record of starting is recorded as started only when the shell adopted it (`Adopted`, ADR-191):
   with the plan the shell's check passed for and no TX power, so the TX power reconciles. Otherwise an interface it did
   not create is `unrecorded` and starts again. An adoption replaces no record of a start, and one whose own readings
