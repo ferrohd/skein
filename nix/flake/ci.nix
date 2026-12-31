@@ -82,6 +82,7 @@ in
         "crate-deps"
         "test-util-dev-only"
         "core-purity"
+        "test-code-placement"
         "passphrase-binaries"
         "eval-crates"
         "devshell"

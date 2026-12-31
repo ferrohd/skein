@@ -69,8 +69,8 @@ in
             touch $out
           '';
           # The rule of checks.test-util-dev-only and the binaries' closures on seeded manifests (ADR-176),
-          # checks.core-purity's on seeded sources (ADR-175), checks.passphrase-binaries' on seeded
-          # manifests (ADR-190, ADR-198).
+          # checks.core-purity's (ADR-175) and checks.test-code-placement's (ADR-176) on seeded
+          # sources, checks.passphrase-binaries' on seeded manifests (ADR-190, ADR-198).
           eval-crates = import ../tests/eval-crates.nix {
             inherit pkgs;
             inherit (pkgs) lib;

@@ -217,14 +217,18 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   its own, and `#[values]` for products; a loop only where the cases share state or are generated (`VARIANTS`,
   property tests). Property tests run with a fixed
   seed in `nix flake check` and a random one locally; commit `proptest-regressions/`. A crate's test constructors
-  (`node_id`, `secs`, `static_node`, `Scenario::from_text`, …) live in that crate's `testing` module (feature
-  `test-util`), `#[track_caller]` and `const` where they can be; tests use them and never write their own copy. Long
-  rendered output (a report, a configuration file, a printout) is an `insta` snapshot, reviewed with `cargo insta
-  review` and committed in `snapshots/`; short expectations stay inline. Test-only files have the names the binaries'
+  (`node_id`, `secs`, `static_node`, `Scenario::from_text`, …) live in a `testing` module: the crate's (feature
+  `test-util`) or, where they need its private items, their type's module's (`cfg(test)`, or `test-util` when other
+  crates' tests use them), `#[track_caller]` and `const` where they can be; tests use them and never write their own
+  copy. Long rendered output (a report, a configuration file, a printout) is an `insta` snapshot, reviewed with `cargo
+  insta review` and committed in `snapshots/`; short expectations stay inline. Test-only files have the names the binaries'
   Nix source leaves out (`testOnlyDirs`/`testOnlyFiles` in `nix/rust.nix`: `tests.rs`, `testing.rs`, `fixtures.rs`,
   `examples.rs`, `fake_net.rs`, `recorded.rs`, `test_support.rs`, `tests/`, `fakes/`, `snapshots/`,
   `proptest-regressions/`), so a change to them rebuilds no binary and no VM test; new unit tests go in a `tests.rs`
-  file, not an inline `mod tests` block (ADR-176).
+  file, not an inline `mod tests` block (ADR-176). A production file holds no test-gated item but the declarations of
+  its test modules (`#[cfg(test)] mod tests;`, `#[cfg(any(test, feature = "test-util"))] pub mod testing;`): a test
+  helper goes in its module's `testing.rs` or `tests.rs`, an impl there keeping its callers, a derive only tests use
+  becomes an impl there, and no test function sits outside them (`checks.test-code-placement`).
 - **Comments** explain why, not what. A number in a comment cites its source (§, ADR, measurement and date); counts
   that go stale ("all 4 crates") stay out.
 

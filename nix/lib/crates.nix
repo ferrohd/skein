@@ -135,9 +135,9 @@ let
     in
     lib.unique (inPaths ++ inGroups);
 
-  # A core's production files under its `src/`, each { crate, path, text }: test code is left out
-  # by the names the binaries' sources leave it out by.
-  coreFiles =
+  # Every crate's production files under its `src/`, each { crate, path, text }: test code is left
+  # out by the names the binaries' sources leave it out by.
+  productionFiles =
     {
       sources,
       testOnlyDirs,
@@ -160,11 +160,127 @@ let
           ) tree
         );
     in
-    lib.concatLists (
-      lib.mapAttrsToList (crate: filesOf crate "crates/${crate}/src") (
-        lib.filterAttrs (crate: _: isCore crate) sources
-      )
-    );
+    lib.concatLists (lib.mapAttrsToList (crate: filesOf crate "crates/${crate}/src") sources);
+
+  # A core's production files.
+  coreFiles = args: lib.filter (file: isCore file.crate) (productionFiles args);
+
+  # A Rust text with its comments and literals blanked, each a space (a string `""`) and the
+  # newlines it held, but the string `"test-util"`, the feature a `cfg` names: prose and strings
+  # may write a `cfg`.
+  withoutLiterals =
+    text:
+    lib.concatMapStrings (
+      part:
+      let
+        found = lib.head part;
+      in
+      if lib.isString part then
+        part
+      else if found == "\"${testUtil}\"" then
+        found
+      else
+        (if lib.hasPrefix "\"" found then "\"\"" else " ")
+        + lib.concatMapStrings (_: "\n") (lib.tail (lib.splitString "\n" found))
+    ) (builtins.split "(${literal})" text);
+
+  # The attributes of test functions: libtest's, tokio's, rstest's, and a test's expected panic.
+  testAttributes = [
+    "tokio::test"
+    "test"
+    "should_panic"
+    "rstest"
+  ];
+
+  # Every `cfg` and `cfg_attr` attribute, `cfg!` and test function's attribute (`testAttributes`)
+  # of a Rust text, each { line, cfg, next }: its line, its text and the text that follows it. An
+  # attribute's text ends at its first `]`, a `cfg!`'s at its first `)`, which is enough to read its
+  # predicate's names.
+  cfgsIn =
+    text:
+    let
+      names = lib.concatStringsSep "|" (
+        [
+          "cfg_attr"
+          "cfg"
+        ]
+        ++ testAttributes
+      );
+      parts = builtins.split "(#!?[[][[:space:]]*(${names})([[:space:]]*[(][^]]*)?[]]|cfg![[:space:]]*[(][^)]*[)])" (
+        withoutLiterals text
+      );
+      rendered = map (part: if lib.isString part then part else lib.head part) parts;
+      linesIn = part: lib.length (lib.splitString "\n" part) - 1;
+      step =
+        acc: index:
+        let
+          part = lib.elemAt parts index;
+          shown = lib.elemAt rendered index;
+        in
+        {
+          line = acc.line + linesIn shown;
+          found =
+            acc.found
+            ++ lib.optional (lib.isList part) {
+              inherit (acc) line;
+              cfg = shown;
+              next = lib.concatStrings (lib.drop (index + 1) rendered);
+            };
+        };
+    in
+    (lib.foldl' step {
+      line = 1;
+      found = [ ];
+    } (lib.range 0 (lib.length parts - 1))).found;
+
+  # A text without its spaces and newlines.
+  spaceless = text: lib.concatStrings (lib.filter lib.isString (builtins.split "[[:space:]]+" text));
+
+  # Whether an attribute is a test function's (`testAttributes`).
+  isTestAttribute =
+    cfg:
+    builtins.match "#!?[[](${lib.concatStringsSep "|" testAttributes})([(].*)?[]]" (spaceless cfg)
+    != null;
+
+  # Whether a `cfg`'s predicate holds in test builds alone: it names `test`, `doctest` or the
+  # `test-util` feature. An inner attribute may name `not(test)`, a lint level a whole production
+  # module gets (`#![cfg_attr(not(test), warn(clippy::indexing_slicing))]`); on an item, it would
+  # make the item production code tests do without, so it counts.
+  isTestGated =
+    cfg:
+    let
+      predicate = spaceless cfg;
+      read =
+        if lib.hasPrefix "#!" predicate then
+          builtins.replaceStrings [ "not(test)" "not(doctest)" ] [ "" "" ] predicate
+        else
+          predicate;
+    in
+    !isTestAttribute cfg
+    && builtins.match "(.*[^A-Za-z0-9_])?(test|doctest)([^A-Za-z0-9_].*)?" read != null;
+
+  # The test-gated attributes a production file may hold, without their spaces: on the declaration
+  # of a module of test code (`testModules`), and nothing else.
+  moduleGates = [
+    "#[cfg(test)]"
+    "#[cfg(any(test,feature=\"test-util\"))]"
+  ];
+  # The modules of test code: the test-only files' names without `.rs`, and the test-only
+  # directories that hold modules.
+  testModules =
+    { testOnlyDirs, testOnlyFiles }:
+    map (lib.removeSuffix ".rs") testOnlyFiles
+    ++ lib.subtractLists [
+      "snapshots"
+      "proptest-regressions"
+    ] testOnlyDirs;
+  # Whether `text`, what follows a gate, starts with the declaration of a module of test code:
+  # `mod tests;`, `pub(crate) mod testing;`.
+  declaresTestModule =
+    modules: text:
+    builtins.match
+      "[[:space:]]*(pub([(][^)]*[)])?[[:space:]]+)?mod[[:space:]]+(${lib.concatStringsSep "|" modules})[[:space:]]*;.*"
+      (builtins.replaceStrings [ "\n" ] [ " " ] (lib.substring 0 200 text)) != null;
 
   # The crates `cargo build -p CRATE` compiles of the workspace: CRATE and the crates its normal and
   # build path dependencies reach, target tables included (ADR-176 item 4). Sorted.
@@ -235,7 +351,7 @@ in
       ) manifests
     );
 
-  inherit systemModules coreFiles;
+  inherit systemModules productionFiles coreFiles;
 
   # checks.core-purity (ADR-175 item 2): a daemon's core opens no file or socket, starts no thread
   # or process and reads no environment variable; its shell does, and passes in what it got. Rule:
@@ -249,6 +365,53 @@ in
         systemModulesIn file.text
       )
     ) (coreFiles args);
+
+  # checks.test-code-placement (ADR-176 item 5): test code sits in the files the binaries' sources
+  # leave out, so a test-only edit changes no binary. Rules, over every crate's production files
+  # (`productionFiles`):
+  # - test-gated-item: a `cfg`, `cfg_attr` or `cfg!` whose predicate holds in test builds alone
+  #   (`isTestGated`), other than `#[cfg(test)]` or `#[cfg(any(test, feature = "test-util"))]` on
+  #   the declaration of a module of test code (`mod tests;`, `pub mod testing;`). A test helper
+  #   goes in that module, an impl of it too, and a derive only tests use becomes an impl there.
+  #   Two spellings fail that hold no test code, harmlessly: the module's gate with its operands
+  #   the other way (`any(feature = "test-util", test)`), and a predicate that names `test` only
+  #   to exclude it (`not(any(test, …))`); the gate is written as above, and production code needs
+  #   no gate on tests.
+  # - test-attribute: a test function's attribute (`#[test]`, `#[tokio::test]`, `#[rstest]`,
+  #   `#[should_panic]`): a test sits in a module of test code.
+  testPlacementFailures =
+    args:
+    let
+      modules = testModules { inherit (args) testOnlyDirs testOnlyFiles; };
+      allowed =
+        found: lib.elem (spaceless found.cfg) moduleGates && declaresTestModule modules found.next;
+      # The item a cfg is on: its first line that is no attribute.
+      item =
+        text:
+        let
+          lines = lib.filter (line: line != "" && !lib.hasPrefix "#[" line) (
+            map lib.trim (lib.splitString "\n" (lib.substring 0 400 text))
+          );
+        in
+        if lines == [ ] then "" else lib.head lines;
+      # An attribute's failure names the item it is on; a `cfg!`'s, in an expression, names none.
+      where = found: lib.optionalString (lib.hasPrefix "#" found.cfg) " on `${item found.next}`";
+    in
+    lib.concatMap (
+      file:
+      map
+        (
+          found:
+          failure file.crate (
+            if isTestAttribute found.cfg then "test-attribute" else "test-gated-item"
+          ) "${file.path}:${toString found.line}: ${spaceless found.cfg}${where found}"
+        )
+        (
+          lib.filter (found: isTestAttribute found.cfg || (isTestGated found.cfg && !allowed found)) (
+            cfgsIn file.text
+          )
+        )
+    ) (productionFiles args);
 
   inherit closure passphrase;
 

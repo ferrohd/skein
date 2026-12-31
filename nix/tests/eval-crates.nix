@@ -12,6 +12,10 @@
 #   test code, the shell, comments and literals name std's system modules; each case changes one
 #   core's file once and must fail with exactly the files and modules it names (core-std-module).
 #   The production files are the cores' without their test code.
+# - checks.test-code-placement (S3.02q, ADR-176) on seeded sources of two crates: as seeded, test-gated
+#   code sits only in test code, in comments and literals, or on the declarations of test modules;
+#   each case changes one production file once and must fail with exactly the items it names, at
+#   their lines (test-gated-item).
 # - checks.passphrase-binaries (S3.16i, ADR-190, ADR-198) on a seeded workspace of the split's crates
 #   and five binaries: as seeded, skein-passphrase reaches only listed binaries; each case changes it
 #   once and must fail with exactly the binaries it names, each with its shortest chain to the
@@ -217,6 +221,222 @@ let
     ];
   };
   withSources = lib.recursiveUpdate seededSources;
+
+  # A library and a shell whose production files hold test-gated code only where they may.
+  seededPlacement = {
+    sources = {
+      skein-sim-model = {
+        "lib.rs" = ''
+          //! A doc that writes #[cfg(test)] fn helper() {} in prose.
+          #![cfg_attr(not(test), warn(clippy::indexing_slicing))]
+          /* A block comment over lines,
+             #[cfg(test)] in it. */
+          const HELP: &str = "#[cfg(test)] mod x;";
+          #[cfg(feature = "plots")]
+          pub mod plot;
+          pub mod scenario;
+          #[cfg(any(
+              test,
+              feature = "test-util"
+          ))]
+          pub mod testing;
+          #[cfg(test)]
+          mod tests;
+        '';
+        "tests.rs" = "#[cfg(test)]\nfn helper() {}\n";
+        "testing.rs" = "#[cfg(test)]\nimpl Scenario { fn fake() {} }\n";
+        scenario = {
+          "load.rs" = ''
+            pub struct Scenario;
+            impl Scenario {
+                pub fn load() -> Self {
+                    Self
+                }
+            }
+            #[cfg(any(test, feature = "test-util"))]
+            mod testing;
+            #[cfg(test)]
+            mod tests;
+          '';
+          "testing.rs" = "#[cfg(any(test, feature = \"test-util\"))]\npub fn from_text() {}\n";
+        };
+      };
+      skein-sim = {
+        "main.rs" = ''
+          mod testbed;
+          fn main() {}
+          #[cfg(test)]
+          mod tests;
+        '';
+        testbed = {
+          "mod.rs" = ''
+            mod plan;
+            #[cfg(test)]
+            pub(crate) mod fakes;
+          '';
+          "plan.rs" = ''
+            pub(crate) struct Plan;
+            #[cfg(test)]
+            pub(in crate::testbed) mod testing;
+          '';
+          fakes."net.rs" = "#[cfg(test)]\npub(crate) fn fake() {}\n";
+        };
+      };
+    };
+    testOnlyDirs = [
+      "tests"
+      "fakes"
+      "snapshots"
+      "proptest-regressions"
+    ];
+    testOnlyFiles = [
+      "tests.rs"
+      "testing.rs"
+    ];
+  };
+  withPlacement = lib.recursiveUpdate seededPlacement;
+  plan = text: withPlacement { sources.skein-sim.testbed."plan.rs" = text; };
+  planLine =
+    line: item: "test-gated-item: crates/skein-sim/src/testbed/plan.rs:${toString line}: ${item}";
+  planTest =
+    line: item: "test-attribute: crates/skein-sim/src/testbed/plan.rs:${toString line}: ${item}";
+
+  placementCases = [
+    {
+      name = "as seeded: test-gated code in test code, comments and literals, and on test modules";
+      sources = seededPlacement;
+      want = [ ];
+    }
+    {
+      name = "an inline test module";
+      sources = plan "pub(crate) struct Plan;\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
+      want = [ (planLine 2 "#[cfg(test)] on `mod tests {`") ];
+    }
+    {
+      name = "a test helper in an impl, under a doc and an attribute";
+      sources = plan ''
+        pub(crate) struct Plan;
+        impl Plan {
+            /// For the tests.
+            #[cfg(test)]
+            #[must_use]
+            pub(crate) fn fake() -> Self {
+                Self
+            }
+        }
+      '';
+      want = [ (planLine 4 "#[cfg(test)] on `pub(crate) fn fake() -> Self {`") ];
+    }
+    {
+      name = "a test-util helper, its cfg over lines";
+      sources = withPlacement {
+        sources.skein-sim-model.scenario."load.rs" = ''
+          pub struct Scenario;
+          impl Scenario {
+              #[cfg(any(
+                  test,
+                  feature = "test-util"
+              ))]
+              pub fn from_text() -> Self {
+                  Self
+              }
+          }
+        '';
+      };
+      want = [
+        "test-gated-item: crates/skein-sim-model/src/scenario/load.rs:3: #[cfg(any(test,feature=\"test-util\"))] on `pub fn from_text() -> Self {`"
+      ];
+    }
+    {
+      name = "a re-export for the tests";
+      sources = plan "pub(crate) struct Plan;\n#[cfg(test)]\npub(crate) use self::testing::fake;\n";
+      want = [ (planLine 2 "#[cfg(test)] on `pub(crate) use self::testing::fake;`") ];
+    }
+    {
+      name = "a derive only tests use";
+      sources = plan "#[derive(Debug)]\n#[cfg_attr(test, derive(Clone, PartialEq))]\npub(crate) struct Plan;\n";
+      want = [ (planLine 2 "#[cfg_attr(test,derive(Clone,PartialEq))] on `pub(crate) struct Plan;`") ];
+    }
+    {
+      name = "cfg!(test) in an expression";
+      sources = plan "pub(crate) struct Plan;\nfn quick() -> bool {\n    cfg!(test)\n}\n";
+      want = [ (planLine 3 "cfg!(test)") ];
+    }
+    {
+      name = "test in all(), with another predicate, its string blanked";
+      sources = plan "#[cfg(all(test, target_os = \"linux\"))]\nfn on_linux() {}\n";
+      want = [ (planLine 1 "#[cfg(all(test,target_os=\"\"))] on `fn on_linux() {}`") ];
+    }
+    {
+      name = "the test-util feature alone";
+      sources = plan "#[cfg(feature = \"test-util\")]\npub(crate) mod testing;\n";
+      want = [ (planLine 1 "#[cfg(feature=\"test-util\")] on `pub(crate) mod testing;`") ];
+    }
+    {
+      name = "a test-gated module that is no test code's";
+      sources = plan "#[cfg(test)]\nmod helpers;\n";
+      want = [ (planLine 1 "#[cfg(test)] on `mod helpers;`") ];
+    }
+    {
+      name = "a test module at another path";
+      sources = plan "#[cfg(test)]\n#[path = \"plan_tests.rs\"]\nmod tests;\n";
+      want = [ (planLine 1 "#[cfg(test)] on `mod tests;`") ];
+    }
+    {
+      name = "a production file gated as test code, after a block comment over lines";
+      sources = plan "/* Lines\n   of a comment. */\n#![cfg(test)]\nfn helper() {}\n";
+      want = [ (planLine 3 "#![cfg(test)] on `fn helper() {}`") ];
+    }
+    {
+      name = "two items in one file";
+      sources = plan ''
+        #[cfg(test)]
+        const FAKE: u8 = 0;
+        fn real() {}
+        #[cfg(test)]
+        fn fake() {}
+      '';
+      want = [
+        (planLine 1 "#[cfg(test)] on `const FAKE: u8 = 0;`")
+        (planLine 4 "#[cfg(test)] on `fn fake() {}`")
+      ];
+    }
+    {
+      name = "a helper production builds and tests do without";
+      sources = plan ''
+        #[cfg_attr(not(test), expect(dead_code, reason = "a test's"))]
+        fn helper() {}
+      '';
+      want = [
+        (planLine 1 "#[cfg_attr(not(test),expect(dead_code,reason=\"\"))] on `fn helper() {}`")
+      ];
+    }
+    {
+      name = "cfg(doctest), as cfg(test)";
+      sources = plan "#[cfg(doctest)]\npub(crate) struct Example;\n";
+      want = [ (planLine 1 "#[cfg(doctest)] on `pub(crate) struct Example;`") ];
+    }
+    {
+      name = "a test function, bare";
+      sources = plan "pub(crate) struct Plan;\n#[test]\nfn plans() {}\n";
+      want = [ (planTest 2 "#[test] on `fn plans() {}`") ];
+    }
+    {
+      name = "tokio's test with its arguments, rstest's and an expected panic";
+      sources = plan ''
+        #[tokio::test(start_paused = true)]
+        async fn waits() {}
+        #[rstest]
+        #[should_panic(expected = "a plan")]
+        fn panics() {}
+      '';
+      want = [
+        (planTest 1 "#[tokio::test(start_paused=true)] on `async fn waits() {}`")
+        (planTest 3 "#[rstest] on `fn panics() {}`")
+        (planTest 4 "#[should_panic(expected=\"\")] on `fn panics() {}`")
+      ];
+    }
+  ];
 
   purityCases = [
     {
@@ -527,6 +747,19 @@ let
         messages = got;
       }
     ) purityCases
+    ++ map (
+      c:
+      let
+        failures = crates.testPlacementFailures c.sources;
+        got = lib.sort lib.lessThan (map (failure: "${failure.rule}: ${failure.message}") failures);
+      in
+      {
+        inherit (c) name;
+        ok = got == lib.sort lib.lessThan c.want;
+        detail = "got ${builtins.toJSON got}, want ${builtins.toJSON c.want}";
+        messages = got;
+      }
+    ) placementCases
     ++ map (
       c:
       let
