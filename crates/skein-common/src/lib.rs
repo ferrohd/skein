@@ -38,6 +38,7 @@ pub mod non_empty;
 pub mod passphrase;
 pub mod radio;
 pub mod regulatory;
+pub mod settings;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
 pub mod tx_power;

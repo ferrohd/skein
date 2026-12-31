@@ -10,11 +10,8 @@ use std::path::{Path, PathBuf};
 use super::error::ConfigError;
 use super::{Assessment, Inputs, assess};
 use crate::passphrase::{self, PASSPHRASE_PATH};
+use crate::settings::{self, DEFAULTS_PATH, NODE_PATH};
 
-/// `/etc/skein/defaults.toml` (07 §4).
-pub const DEFAULTS_PATH: &str = "/etc/skein/defaults.toml";
-/// `/persist/skein/node.toml` (07 §9).
-pub const NODE_PATH: &str = "/persist/skein/node.toml";
 /// `/etc/skein/profiles.json` (ADR-076).
 pub const PROFILES_PATH: &str = "/etc/skein/profiles.json";
 
@@ -45,18 +42,14 @@ impl Paths {
 }
 
 /// Reads the files and validates them. A missing `node.toml` or passphrase file is a fresh node,
-/// not an error; any other read failure keeps both bands down.
+/// not an error; any other read failure keeps both bands down. The files are read in the order
+/// `defaults.toml`, `profiles.json`, `node.toml`, passphrase: the first that cannot be read is the
+/// error.
 pub fn load(paths: &Paths) -> Assessment {
     let read_all = || -> Result<Assessment, ConfigError> {
-        let defaults = read_text(&paths.defaults)?;
+        let defaults = settings::read_defaults(&paths.defaults)?;
         let profiles = read_text(&paths.profiles)?;
-        let node = read_optional(&paths.node)?
-            .map(|bytes| {
-                String::from_utf8(bytes).map_err(|e| {
-                    io_error(&paths.node, io::Error::new(io::ErrorKind::InvalidData, e))
-                })
-            })
-            .transpose()?;
+        let node = settings::read_node(&paths.node)?;
         // Wiped once assessed (ADR-115).
         let passphrase =
             passphrase::read(&paths.passphrase).map_err(|e| io_error(&paths.passphrase, e))?;
@@ -79,12 +72,4 @@ fn io_error(path: &Path, source: io::Error) -> ConfigError {
 
 fn read_text(path: &Path) -> Result<String, ConfigError> {
     std::fs::read_to_string(path).map_err(|e| io_error(path, e))
-}
-
-fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, ConfigError> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(io_error(path, e)),
-    }
 }

@@ -15,7 +15,7 @@ use crate::radio::Mounting;
 /// A `node.toml` that the node's parser accepts: known sections and keys, values of the right type
 /// and in range (07 §9). The check needs no image, so a tool that writes `node.toml` files (the
 /// simulator, ADR-090) can hold one of these for each file it writes. The A-checks need the image's
-/// defaults and profiles: they run in [`assess`](super::assess).
+/// defaults and profiles: the validator runs them.
 #[derive(Debug, Clone)]
 pub struct NodeToml {
     text: String,
@@ -24,12 +24,12 @@ pub struct NodeToml {
 }
 
 impl NodeToml {
-    /// Checks `text` with the parser [`assess`](super::assess) and [`load`](super::load) use for
+    /// Checks `text` with the parser [`parse`](super::parse) and [`load`](super::load) use for
     /// `node.toml`.
     ///
     /// # Errors
-    /// [`NodeTomlError`] when `text` is not a valid `node.toml`; [`assess`](super::assess) would
-    /// find it unreadable and keep both bands down.
+    /// [`NodeTomlError`] when `text` is not a valid `node.toml`; [`parse`](super::parse) would
+    /// find it unreadable, and the validator keep both bands down.
     pub fn parse(text: String) -> Result<Self, NodeTomlError> {
         let mut file = NodeFile::parse(&text).map_err(NodeTomlError)?;
         Ok(Self {
@@ -68,7 +68,7 @@ impl PartialEq for NodeToml {
 impl Eq for NodeToml {}
 
 /// A text that is not a valid `node.toml`: what [`NodeToml::parse`] refuses, and the node's own
-/// reading of the file ([`ConfigError::Node`](super::ConfigError::Node)).
+/// reading of the file ([`SettingsError::Node`](super::SettingsError::Node)).
 #[derive(Debug, Error)]
 #[error("node.toml is not valid")]
 pub struct NodeTomlError(#[source] pub(super) toml::de::Error);

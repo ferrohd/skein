@@ -893,19 +893,6 @@ fn a_section_of_any_other_form_keeps_serdes_error(
 }
 
 #[test]
-fn a_section_that_is_not_a_struct_reads_as_toml_reads_it() {
-    // No section is an `Option`; one read through `table` would still read as toml reads it.
-    #[derive(Debug, PartialEq, serde::Deserialize)]
-    struct File {
-        #[serde(default, deserialize_with = "table::node")]
-        node: Option<Table>,
-    }
-    let file: File = toml::from_str("[node]\nid = 7\n").expect("an optional table");
-    let node: Table = "id = 7\n".parse().expect("TOML");
-    assert_eq!(file, File { node: Some(node) });
-}
-
-#[test]
 fn the_nodes_own_reading_of_node_toml_fails_with_the_same_error() {
     let text = "[node]\nid = 7\nmountng = \"ground\"\n";
     let assessed = assess_node(Some(text), Some(PASSPHRASE));
@@ -1479,11 +1466,6 @@ fn the_error_of_a_missing_value_names_its_key(#[case] defaults: String, #[case] 
     );
 }
 
-/// TOML for an optional value: the key line or nothing.
-fn line(key: &str, value: Option<String>) -> String {
-    value.map_or_default(|v| format!("{key} = {v}\n"))
-}
-
 /// Lines a `node.toml` of the property tests is made of: valid, invalid and unreadable ones.
 const NODE_TOML_LINES: &[&str] = &[
     "[mesh]\nname = \"alpha\"\n",
@@ -1511,43 +1493,6 @@ const NODE_TOML_LINES: &[&str] = &[
 ];
 
 proptest! {
-    /// A value in node.toml wins over the default; a missing one keeps the default.
-    #[test]
-    fn merge_takes_the_override_else_the_default(
-        d_id in proptest::option::of(1u8..=254), o_id in proptest::option::of(1u8..=254),
-        d_mount in proptest::option::of(prop::sample::select(Mounting::VARIANTS)),
-        o_mount in proptest::option::of(prop::sample::select(Mounting::VARIANTS)),
-        o_gain in proptest::option::of(-5.0f64..20.0), o_loss in proptest::option::of(-1.0f64..6.0),
-        d_tx in proptest::option::of(0.0f64..30.0), o_tx in proptest::option::of(0.0f64..30.0),
-    ) {
-        let defaults = format!(
-            "[node]\nprofile = \"etsi\"\n{}{}[radio.mesh24]\nenabled = true\nantenna_gain_dbi = 5.0\nfeed_loss_db = 0.0\n{}[radio.mesh5]\nenabled = true\nantenna_gain_dbi = 5.0\nfeed_loss_db = 0.0\n",
-            line("id", d_id.map(|v| v.to_string())),
-            line("mounting", d_mount.map(|m| format!("\"{m}\""))),
-            line("tx_power_dbm", d_tx.map(|v| format!("{v:?}"))),
-        );
-        let node = format!(
-            "[node]\n{}{}[radio.mesh24]\n{}{}{}",
-            line("id", o_id.map(|v| v.to_string())),
-            line("mounting", o_mount.map(|m| format!("\"{m}\""))),
-            line("antenna_gain_dbi", o_gain.map(|v| format!("{v:?}"))),
-            line("feed_loss_db", o_loss.map(|v| format!("{v:?}"))),
-            line("tx_power_dbm", o_tx.map(|v| format!("{v:?}"))),
-        );
-        let merged = Merged::new(
-            DefaultsFile::parse(&defaults).expect("defaults parse"),
-            NodeFile::parse(&node).expect("node parses"),
-        );
-        prop_assert_eq!(merged.node.id.map(NodeId::get), o_id.or(d_id));
-        prop_assert_eq!(merged.node.mounting, o_mount.or(d_mount));
-        let band = merged.radio.get(Band::Mesh24);
-        let finite = |v: f64| Dbm::try_from(v).expect("finite");
-        prop_assert_eq!(band.antenna_gain_dbi, Some(o_gain.map_or(Dbi::from_whole(5), |v| Dbi::try_from(v).expect("finite"))));
-        prop_assert_eq!(band.feed_loss_db, Some(o_loss.map_or(Db::ZERO, |v| Db::try_from(v).expect("finite"))));
-        prop_assert_eq!(band.tx_power_dbm, o_tx.or(d_tx).map(finite));
-        prop_assert_eq!(merged.radio.get(Band::Mesh5).antenna_gain_dbi, Some(Dbi::from_whole(5)));
-    }
-
     /// Whatever node.toml and the passphrase file contain, a running band never breaks the
     /// provisioning rule, the mounting rules (A1, A4) or A6, and an unreadable node.toml runs nothing.
     #[test]

@@ -4,7 +4,11 @@
 //! The two TOML files: `/etc/skein/defaults.toml` (written by Nix) and `/persist/skein/node.toml`
 //! (the operator's overrides, 07 §9). Each is read on its own with every field optional and unknown
 //! keys rejected, so an error names the file; then they are merged field by field, `node.toml`
-//! winning. Required values are checked after the merge (`super::assess`).
+//! winning. Required values are checked after the merge ([`NodeSettings::profile`],
+//! [`NodeSettings::radio`]).
+//!
+//! [`NodeSettings::profile`]: super::NodeSettings::profile
+//! [`NodeSettings::radio`]: super::NodeSettings::radio
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;

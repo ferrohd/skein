@@ -5,15 +5,16 @@
 //! needs (ADR-076, ADR-079). A6 is [`Antenna::new`], the only way to the antenna data the TX power
 //! formula takes. Profile data is not re-checked: Nix checked it at build time (ADR-076).
 
+use super::mounting;
 use super::verdict::{
     BandRules, BandSettings, DownReason, FromProvisioning, LinkProfile, MissingItem, Plan, PlanMesh,
 };
-use super::{BandInput, files, mounting};
 use crate::identity::{MeshName, NodeId};
 use crate::non_empty::{NonEmpty, both};
 use crate::passphrase::PassphraseProblem;
 use crate::radio::{Mounting, PerBand};
 use crate::regulatory::{CallsignId, Mesh5Band, Mesh24Band, Profile};
+use crate::settings::{NodeSettings, RadioSettings};
 use crate::tx_power::Antenna;
 
 /// What a provisioned node has: everything it needs before a band may transmit (ADR-076, ADR-079),
@@ -81,28 +82,29 @@ impl CheckedBand for Mesh5Band {
 /// The plan of the band `R`, from its own settings in `bands`, or why it stays down: reasons in
 /// the precedence of [`DownReason`].
 pub(super) fn plan<R: CheckedBand, M: PlanMesh>(
-    bands: &PerBand<BandInput>,
+    bands: &PerBand<RadioSettings>,
     provisioning: &Result<Provisioned<M>, NonEmpty<MissingItem>>,
-    node: &files::NodeSection,
+    settings: &NodeSettings,
     profile: &Profile,
     link: &LinkProfile,
 ) -> Result<Plan<R, M>, DownReason> {
     let input = &bands[R::BAND];
-    if !input.enabled {
+    if !input.enabled() {
         return Err(DownReason::DisabledInImage);
     }
     let provisioned = provisioning
         .as_ref()
         .map_err(|missing| DownReason::NotProvisioned(missing.clone()))?;
-    match (profile.callsign_id(), &node.callsign) {
+    match (profile.callsign_id(), settings.callsign()) {
         (CallsignId::Required, None) => return Err(DownReason::CallsignRequired),
         (CallsignId::Required, Some(_)) | (CallsignId::NotRequired, _) => {}
     }
-    let mounting = R::mounting(node.mounting, profile)?;
-    let antenna = Antenna::new(input.antenna_gain, input.feed_loss).map_err(DownReason::Antenna)?;
+    let mounting = R::mounting(settings.mounting(), profile)?;
+    let antenna =
+        Antenna::new(input.antenna_gain(), input.feed_loss()).map_err(DownReason::Antenna)?;
     let settings = BandSettings {
         antenna,
-        tx_request: input.tx_request,
+        tx_request: input.tx_request(),
     };
     Plan::new(
         provisioned.clone(),
