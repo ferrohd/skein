@@ -108,24 +108,37 @@ pub(crate) struct Script {
     links: LinkUpdates,
 }
 
-/// What the setup made of a node, which its removal takes back: its namespaces, its own and, for
-/// a node with an EUD, its EUD's once made, and its container once prepared.
+/// What the setup made of a node before its container: its part of the plan, and its namespaces,
+/// its own and, for a node with an EUD, its EUD's once made.
 #[derive(Debug)]
-struct NodeLedger<C> {
+struct NodeBuilt {
     bed: NodeBed,
     own: NetnsFd,
     eud: Option<NetnsFd>,
+}
+
+/// What the setup made of a node, which its removal takes back: what it built, and its container
+/// once prepared.
+#[derive(Debug)]
+struct NodeLedger<C> {
+    built: NodeBuilt,
     container: Option<C>,
 }
 
 impl<C> NodeLedger<C> {
+    /// A node whose container was not prepared.
+    const fn unprepared(built: NodeBuilt) -> Self {
+        Self {
+            built,
+            container: None,
+        }
+    }
+
     /// A node of a testbed that was up, for its removal.
     fn of_up(up: UpNode<C>) -> Self {
         let (bed, own, eud, container) = up.into_parts();
         Self {
-            bed,
-            own,
-            eud,
+            built: NodeBuilt { bed, own, eud },
             container: Some(container),
         }
     }
@@ -138,6 +151,16 @@ impl<C> NodeLedger<C> {
 struct Built<P: PortSet> {
     medium: <P::Medium as Medium>::Started,
     nodes: Vec<NodeLedger<Prepared<P>>>,
+}
+
+impl<P: PortSet> Built<P> {
+    /// The medium, started, and `nodes`, whose containers were not prepared.
+    fn unprepared(medium: <P::Medium as Medium>::Started, nodes: Vec<NodeBuilt>) -> Self {
+        Self {
+            medium,
+            nodes: nodes.into_iter().map(NodeLedger::unprepared).collect(),
+        }
+    }
 }
 
 /// Logs an error when dropped: part of an [`Up`], which only [`Up::down`] lets go of it quietly.
@@ -188,10 +211,8 @@ pub(crate) async fn up<'l, P: PortSet>(
             });
         }
     };
-    let mut built = Built {
-        medium: started,
-        nodes: Vec::new(),
-    };
+    let mut medium = started;
+    let mut nodes = Vec::new();
     let channels: BTreeMap<Radio, Khz> = plan
         .links()
         .channels()
@@ -203,30 +224,26 @@ pub(crate) async fn up<'l, P: PortSet>(
             channels: &channels,
             cards: &mut cards,
         };
-        if let Err((step, source)) =
-            build_node(node, &mut ports, &mut built.nodes, &mut radios).await
-        {
-            return Err(undo(step, source.into(), ports, built).await);
+        if let Err((step, source)) = build_node(node, &mut ports, &mut nodes, &mut radios).await {
+            return Err(undo(step, source.into(), ports, Built::unprepared(medium, nodes)).await);
         }
         debug!(node = %node.id(), "node built");
     }
     let mut links = match carded(plan.links(), &cards) {
         Ok(carded) => LinkUpdates::new(carded),
-        Err((step, source)) => return Err(undo(step, source, ports, built).await),
+        Err((step, source)) => {
+            let built = Built::unprepared(medium, nodes);
+            return Err(undo(step, source, ports, built).await);
+        }
     };
     let initial = links.changes_at(Duration::ZERO);
-    let set = built
-        .medium
-        .set(&initial)
-        .instrument(Step::SetLinks.span())
-        .await;
+    let set = medium.set(&initial).instrument(Step::SetLinks.span()).await;
     if let Err(source) = set {
+        let built = Built::unprepared(medium, nodes);
         return Err(undo(Step::SetLinks, source.into(), ports, built).await);
     }
     info!(links = initial.len(), "links set");
-    let prepared = prepare_and_boot(plan, &ports.containers, built.nodes).await;
-    let Built { medium, .. } = built;
-    let nodes = match prepared {
+    let nodes = match prepare_and_boot(plan, &ports.containers, nodes).await {
         Ok(nodes) => nodes,
         Err((step, source, nodes)) => {
             return Err(undo(step, source.into(), ports, Built { medium, nodes }).await);
@@ -296,7 +313,7 @@ struct RadioCards<'a> {
 async fn build_node<P: PortSet>(
     node: &NodeBed,
     ports: &mut Ports<P>,
-    nodes: &mut Vec<NodeLedger<Prepared<P>>>,
+    nodes: &mut Vec<NodeBuilt>,
     radios: &mut RadioCards<'_>,
 ) -> Result<(), (Step, PortError)> {
     let own = add_namespace(&mut ports.namespaces, node.netns()).await?;
@@ -305,22 +322,20 @@ async fn build_node<P: PortSet>(
         Some(link) => match add_namespace(&mut ports.namespaces, link.eud_end().netns()).await {
             Ok(netns) => Some((link, netns)),
             Err(failed) => {
-                nodes.push(NodeLedger {
+                nodes.push(NodeBuilt {
                     bed: node.clone(),
                     own,
                     eud: None,
-                    container: None,
                 });
                 return Err(failed);
             }
         },
     };
     let filled = fill_node(node, ports, &own, eud.as_ref(), radios).await;
-    nodes.push(NodeLedger {
+    nodes.push(NodeBuilt {
         bed: node.clone(),
         own,
         eud: eud.map(|(_, netns)| netns),
-        container: None,
     });
     filled
 }
@@ -395,29 +410,22 @@ async fn fill_node<P: PortSet>(
 async fn prepare_and_boot<C: Containers + Sync>(
     plan: &Plan,
     port: &C,
-    nodes: Vec<NodeLedger<C::Prepared>>,
+    nodes: Vec<NodeBuilt>,
 ) -> Result<Vec<UpNode<C::Prepared>>, (Step, PortError, Vec<NodeLedger<C::Prepared>>)> {
-    let preparing = nodes.into_iter().map(|node| async move {
-        let NodeLedger {
-            bed,
-            own,
-            eud,
-            container,
-        } = node;
-        let prepared = if let Some(prepared) = container {
-            Ok(prepared)
-        } else {
-            let span = Step::PrepareContainer(bed.id()).span();
-            port.prepare(plan.container(&bed)).instrument(span).await
-        };
-        (bed, own, eud, prepared)
+    let preparing = nodes.into_iter().map(|built| async move {
+        let span = Step::PrepareContainer(built.bed.id()).span();
+        let prepared = port
+            .prepare(plan.container(&built.bed))
+            .instrument(span)
+            .await;
+        (built, prepared)
     });
     let mut failed = None;
     let mut entries = Vec::new();
-    for (bed, own, eud, prepared) in join_all(preparing).await {
-        let node = bed.id();
+    for (built, prepared) in join_all(preparing).await {
+        let node = built.bed.id();
         let (step, source, entry) = match prepared {
-            Ok(container) => match UpNode::new(bed, own, eud, container) {
+            Ok(container) => match UpNode::new(built.bed, built.own, built.eud, container) {
                 Ok(up) => {
                     entries.push(Ok(up));
                     continue;
@@ -431,23 +439,17 @@ async fn prepare_and_boot<C: Containers + Sync>(
                         container,
                     } = *unplaced;
                     let entry = NodeLedger {
-                        bed,
-                        own,
-                        eud,
+                        built: NodeBuilt { bed, own, eud },
                         container: Some(container),
                     };
-                    (Step::AddNamespace(misplaced.given), misplaced.into(), entry)
+                    (Step::PlaceNode(node), misplaced.into(), entry)
                 }
             },
-            Err(source) => {
-                let entry = NodeLedger {
-                    bed,
-                    own,
-                    eud,
-                    container: None,
-                };
-                (Step::PrepareContainer(node), source, entry)
-            }
+            Err(source) => (
+                Step::PrepareContainer(node),
+                source,
+                NodeLedger::unprepared(built),
+            ),
         };
         entries.push(Err(entry));
         if failed.is_none() {
@@ -593,7 +595,7 @@ async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFail
     let containers = &containers;
     let prepared: Vec<(NodeId, Prepared<P>)> = nodes
         .iter_mut()
-        .filter_map(|node| Some((node.bed.id(), node.container.take()?)))
+        .filter_map(|node| Some((node.built.bed.id(), node.container.take()?)))
         .collect();
     let removals = prepared.into_iter().map(|(node, container)| async move {
         let step = Removal::Container(node);
@@ -610,8 +612,12 @@ async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFail
         .map(RemovalFailed::from)
         .collect();
     for node in &nodes {
-        let step = Removal::Detach(node.bed.id());
-        if let Err(source) = links.detach_node(&node.own).instrument(step.span()).await {
+        let step = Removal::Detach(node.built.bed.id());
+        if let Err(source) = links
+            .detach_node(&node.built.own)
+            .instrument(step.span())
+            .await
+        {
             failures.push(RemovalFailed { step, source });
         }
     }
@@ -621,7 +627,8 @@ async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFail
     }
     // The reverse of their order: a node's EUD's, then its own.
     for node in nodes.into_iter().rev() {
-        for netns in node.eud.into_iter().chain([node.own]) {
+        let NodeBuilt { own, eud, .. } = node.built;
+        for netns in eud.into_iter().chain([own]) {
             let step = Removal::Namespace(netns.netns());
             if let Err(source) = port.delete(netns).instrument(step.span()).await {
                 failures.push(RemovalFailed { step, source });
@@ -741,6 +748,8 @@ pub(crate) enum Step {
     PrepareContainer(NodeId),
     /// Booting a node's container.
     BootContainer(NodeId),
+    /// Making a node of the testbed from what was built of it: its namespaces with its plan.
+    PlaceNode(NodeId),
     /// Placing the run's events on the testbed's nodes.
     PlaceEvents,
 }
@@ -758,6 +767,7 @@ impl Step {
             Self::SetLinks => "set-links",
             Self::PrepareContainer(_) => "prepare-container",
             Self::BootContainer(_) => "boot-container",
+            Self::PlaceNode(_) => "place-node",
             Self::PlaceEvents => "place-events",
         }
     }
@@ -771,9 +781,10 @@ impl Step {
             Self::CreateRadio(radio) | Self::ReadCardMax(radio) | Self::MoveRadio(radio) => {
                 info_span!("step", %kind, %radio)
             }
-            Self::AddEudLink(node) | Self::PrepareContainer(node) | Self::BootContainer(node) => {
-                info_span!("step", %kind, %node)
-            }
+            Self::AddEudLink(node)
+            | Self::PrepareContainer(node)
+            | Self::BootContainer(node)
+            | Self::PlaceNode(node) => info_span!("step", %kind, %node),
         }
     }
 }
@@ -794,6 +805,7 @@ impl fmt::Display for Step {
                 write!(f, "writing the files of the container of node {node}")
             }
             Self::BootContainer(node) => write!(f, "booting the container of node {node}"),
+            Self::PlaceNode(node) => write!(f, "placing node {node} in its namespaces"),
             Self::PlaceEvents => f.write_str("placing the run's events on the testbed's nodes"),
         }
     }

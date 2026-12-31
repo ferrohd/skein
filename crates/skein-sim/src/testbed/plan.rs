@@ -129,20 +129,13 @@ impl Plan {
 
     /// The container of `node`, one of the plan's nodes: its system, settings and passphrase.
     #[must_use]
-    pub const fn container<'a>(&'a self, node: &'a NodeBed) -> NodeContainer<'a> {
+    pub(crate) const fn container<'a>(&'a self, node: &'a NodeBed) -> NodeContainer<'a> {
         NodeContainer {
             node: node.id,
             system: &self.system,
             node_toml: &node.node_toml,
             passphrase: &self.passphrase,
         }
-    }
-
-    /// The same plan with `events`, which may name nodes it lacks: for the tests of a setup that
-    /// cannot place a run's events.
-    #[cfg(test)]
-    pub(super) fn with_events(self, events: Timeline) -> Self {
-        Self { events, ..self }
     }
 
     /// A plan of these nodes, for tests that need no scenario: each node's `node.toml` sets its ID,
