@@ -35,6 +35,7 @@ serde_json.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 skein-config = { workspace = true, features = ["test-util"] }
 skein-passphrase.workspace = true
+skein-settings.workspace = true
 # Its integration tests read the golden JSON as a client does, through the `test-util` items.
 skein-api = { workspace = true, features = ["test-util"] }
 # The golden `/state` files come from a run of radiod's core, on its test clock.

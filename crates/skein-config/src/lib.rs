@@ -14,7 +14,7 @@
 //! [`preview`] gives the verdicts a node would get once its passphrase is in place, without one and
 //! holding none.
 //!
-//! The two TOML files are the node settings ([`skein_common::settings`]); the validator adds the
+//! The two TOML files are the node settings ([`skein_settings`]); the validator adds the
 //! profiles and the passphrase, and the checks. Runtime checks here: A1, A4, A6, A14, A16 (05 §4).
 //! Profile data is not re-checked: Nix checked it at build time (ADR-076).
 
@@ -23,8 +23,8 @@ use std::fmt;
 use skein_common::identity::{Callsign, MeshId, MeshName, NodeId};
 use skein_common::radio::{Band, Mounting, PerBand, ProfileName};
 use skein_common::regulatory::{Mesh5Band, Mesh24Band, ShippedProfiles};
-use skein_common::settings::{self, NodeSettings};
 use skein_passphrase::{Passphrase, PassphraseProblem, Redacted};
+use skein_settings::{self as settings, NodeSettings};
 
 pub mod chan_seq;
 mod checks;
