@@ -18,6 +18,7 @@
 
 use std::time::Duration;
 
+use futures::TryStreamExt as _;
 use skein_common::identity::MacAddress;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::regulatory::{Band, Khz};
@@ -25,11 +26,11 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 use tracing::warn;
 use wl_nl80211::{
-    Nl80211Attr, Nl80211ChannelWidth, Nl80211Command, Nl80211Message, Nl80211PeerLinkState,
-    Nl80211RateInfo, Nl80211StaInfo,
+    Nl80211Attr, Nl80211ChannelWidth, Nl80211Command, Nl80211Handle, Nl80211Message,
+    Nl80211PeerLinkState, Nl80211RateInfo, Nl80211StaInfo,
 };
 
-use crate::testbed::netlink::IfIndex;
+use crate::testbed::netlink::{IfIndex, NetlinkError, nl80211_refused};
 use crate::testbed::rate::{Bitrate, Throughput};
 
 /// A node's mesh interface, named for its band.
@@ -185,10 +186,65 @@ pub(crate) struct Station {
     pub(crate) rx_packets: Option<u32>,
 }
 
+/// The mesh interfaces of the namespace `handle`'s socket is in: nl80211's interface dump, read
+/// here ([`interfaces`]).
+///
+/// # Errors
+/// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Nl80211`] if
+/// wl-nl80211 could not send it or decode a reply.
+pub(crate) async fn interface_dump(handle: &Nl80211Handle) -> Result<Vec<Interface>, NetlinkError> {
+    let replies: Vec<_> = handle
+        .interface()
+        .get(Vec::new())
+        .execute()
+        .await
+        .try_collect()
+        .await
+        .map_err(nl80211_refused)?;
+    Ok(interfaces(replies.iter().map(|reply| &reply.payload)))
+}
+
+/// The station dump of `interface` over `handle`, which only [`StationDump::read`] reads.
+///
+/// # Errors
+/// [`NetlinkError::Refused`] if the kernel refused the dump
+/// ([`GONE`](crate::testbed::netlink::GONE) if the interface is no longer there),
+/// [`NetlinkError::Nl80211`] if wl-nl80211 could not send it or decode a reply.
+pub(crate) async fn station_dump(
+    handle: &Nl80211Handle,
+    interface: Interface,
+) -> Result<StationDump, NetlinkError> {
+    let replies: Vec<_> = handle
+        .station()
+        .dump(interface.index().get())
+        .execute()
+        .await
+        .try_collect()
+        .await
+        .map_err(nl80211_refused)?;
+    Ok(StationDump(
+        replies.into_iter().map(|reply| reply.payload).collect(),
+    ))
+}
+
+/// Every entry of an interface's station dump ([`station_dump`]).
+#[derive(Debug)]
+#[must_use = "a dump's entries say nothing until they are read"]
+pub(crate) struct StationDump(Vec<Nl80211Message>);
+
+impl StationDump {
+    /// The stations of the dump, in their order ([`stations`]).
+    ///
+    /// # Errors
+    /// [`StationError`] for the first entry that is not a station, lacks its address or its
+    /// information, or holds a peer link state past the kernel's enum.
+    pub(crate) fn read(&self) -> Result<Vec<Station>, StationError> {
+        stations(&self.0)
+    }
+}
+
 /// The mesh interfaces of an interface dump's `replies`, in their order.
-pub(crate) fn interfaces<'m>(
-    replies: impl IntoIterator<Item = &'m Nl80211Message>,
-) -> Vec<Interface> {
+fn interfaces<'m>(replies: impl IntoIterator<Item = &'m Nl80211Message>) -> Vec<Interface> {
     replies.into_iter().filter_map(interface).collect()
 }
 
@@ -279,7 +335,7 @@ const fn width(width: Nl80211ChannelWidth) -> Option<Width> {
 /// # Errors
 /// [`StationError`] for the first entry that is not a station, lacks its address or its
 /// information, or holds a peer link state past the kernel's enum.
-pub(crate) fn stations<'m>(
+fn stations<'m>(
     replies: impl IntoIterator<Item = &'m Nl80211Message>,
 ) -> Result<Vec<Station>, StationError> {
     replies.into_iter().map(station).collect()

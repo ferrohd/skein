@@ -16,11 +16,12 @@ use skein_common::identity::{MacAddress, NodeId};
 use wl_nl80211::Nl80211Handle;
 
 use super::{NodeState, NodeStates, ScrapeError};
-use crate::testbed::netlink::batman::{self, Neighbour, Route};
-use crate::testbed::netlink::nl80211::{self, Interface, Station};
-use crate::testbed::netlink::{
-    Connection, GONE, IfIndex, NetlinkError, Opened, genl, nl80211_refused, refused,
+use crate::testbed::netlink::batman::{
+    self, Batadv, BatmanError, LocalTranslations, Neighbour, Neighbours, Originators, Route,
 };
+use crate::testbed::netlink::genl::{self, Dump};
+use crate::testbed::netlink::nl80211::{self, Interface, Station};
+use crate::testbed::netlink::{Connection, GONE, IfIndex, NetlinkError, Opened, refused};
 use crate::testbed::netns::in_netns;
 use crate::testbed::plan::Netns;
 use crate::testbed::ports::{Entrances, PortError};
@@ -86,16 +87,16 @@ impl NetnsState {
         }
     }
 
-    /// batman-adv's dump of `request` for the node's mesh interface; `None` without an active one.
-    async fn batman(
-        &self,
-        request: fn(IfIndex) -> genl::Message<batman::Batadv>,
-    ) -> Result<Option<Vec<genl::Message<batman::Batadv>>>, ScrapeError> {
+    /// What batman-adv's dump `of` the node's mesh interface says; `None` without an active one.
+    async fn batman<D>(&self, of: fn(IfIndex) -> D) -> Result<Option<D::Read>, ScrapeError>
+    where
+        D: Dump<Family = Batadv, Error = BatmanError>,
+    {
         let Some(mesh) = self.mesh().await? else {
             return Ok(None);
         };
-        match genl::dump(self.genl.handle(), request(mesh)).await {
-            Ok(replies) => Ok(Some(replies)),
+        match genl::dump(self.genl.handle(), &of(mesh)).await {
+            Ok(replies) => Ok(Some(replies.read()?)),
             // Gone since it was found, or without an active interface while the node boots or goes
             // off: no rows, not a failure (ADR-111 item 7).
             Err(NetlinkError::Refused(GONE | batman::INACTIVE)) => Ok(None),
@@ -106,10 +107,7 @@ impl NetnsState {
     /// The local clients of the node's translation table: those behind its own bridge, once per
     /// VLAN; `None` without an active mesh interface, so without a table.
     pub(crate) async fn local_clients(&self) -> Result<Option<Vec<MacAddress>>, ScrapeError> {
-        let Some(replies) = self.batman(batman::local_translations).await? else {
-            return Ok(None);
-        };
-        Ok(Some(batman::local_clients(&replies)?))
+        self.batman(LocalTranslations::of).await
     }
 
     fn nl80211(&self) -> Nl80211Handle {
@@ -119,44 +117,22 @@ impl NetnsState {
 
 impl NodeState for NetnsState {
     async fn routes(&mut self) -> Result<Vec<Route>, ScrapeError> {
-        let replies = self.batman(batman::originators).await?;
-        Ok(batman::best_routes(replies.as_deref().unwrap_or_default())?)
+        Ok(self.batman(Originators::of).await?.unwrap_or_default())
     }
 
     async fn neighbours(&mut self) -> Result<Vec<Neighbour>, ScrapeError> {
-        let replies = self.batman(batman::neighbours).await?;
-        Ok(batman::neighbours_of(
-            replies.as_deref().unwrap_or_default(),
-        )?)
+        Ok(self.batman(Neighbours::of).await?.unwrap_or_default())
     }
 
     async fn interfaces(&mut self) -> Result<Vec<Interface>, ScrapeError> {
-        let replies: Vec<_> = self
-            .nl80211()
-            .interface()
-            .get(Vec::new())
-            .execute()
+        nl80211::interface_dump(&self.nl80211())
             .await
-            .try_collect()
-            .await
-            .map_err(|e| ScrapeError::Nl80211(nl80211_refused(e)))?;
-        Ok(nl80211::interfaces(
-            replies.iter().map(|reply| &reply.payload),
-        ))
+            .map_err(ScrapeError::Nl80211)
     }
 
     async fn stations(&mut self, interface: Interface) -> Result<Vec<Station>, ScrapeError> {
-        let replies: Result<Vec<_>, _> = self
-            .nl80211()
-            .station()
-            .dump(interface.index().get())
-            .execute()
-            .await
-            .try_collect()
-            .await;
-        match replies.map_err(nl80211_refused) {
-            Ok(replies) => nl80211::stations(replies.iter().map(|reply| &reply.payload))
-                .map_err(ScrapeError::Stations),
+        match nl80211::station_dump(&self.nl80211(), interface).await {
+            Ok(dump) => dump.read().map_err(ScrapeError::Stations),
             // Gone since it was found.
             Err(NetlinkError::Refused(GONE)) => Ok(Vec::new()),
             Err(e) => Err(ScrapeError::StationDump(e)),

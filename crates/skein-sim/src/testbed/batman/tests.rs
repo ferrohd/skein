@@ -126,9 +126,12 @@ fn the_kernels_neighbours_dump_gives_every_neighbour_with_its_band() {
 }
 
 #[rstest]
-#[case::originators(originators(if_index(7)), BATADV_CMD_GET_ORIGINATORS)]
-#[case::neighbours(neighbours(if_index(7)), BATADV_CMD_GET_NEIGHBORS)]
-#[case::local_translations(local_translations(if_index(7)), BATADV_CMD_GET_TRANSTABLE_LOCAL)]
+#[case::originators(Originators::of(if_index(7)).request(), BATADV_CMD_GET_ORIGINATORS)]
+#[case::neighbours(Neighbours::of(if_index(7)).request(), BATADV_CMD_GET_NEIGHBORS)]
+#[case::local_translations(
+    LocalTranslations::of(if_index(7)).request(),
+    BATADV_CMD_GET_TRANSTABLE_LOCAL
+)]
 fn the_requests_ask_for_one_mesh_interface(#[case] request: Message<Batadv>, #[case] command: u8) {
     assert_eq!(request.command(), command);
     assert_eq!(

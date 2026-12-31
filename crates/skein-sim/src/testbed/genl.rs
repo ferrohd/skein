@@ -178,17 +178,63 @@ impl<F> Message<F> {
     }
 }
 
-/// Sends `request` as a dump over `handle` and collects every reply. A refusal is the kernel's
-/// errno ([`NetlinkError::Refused`]), whether it refused the dump or ended it with an error.
+/// A dump of a family: its request, and the one reader of its replies, so a dump's replies are read
+/// as its own and no other's ([`dump`], [`Replies`]).
+pub(crate) trait Dump {
+    /// The family it asks.
+    type Family: Family;
+    /// What its replies say.
+    type Read;
+    /// Why they say nothing: a reply that is not what the request asked for.
+    type Error;
+
+    /// The request.
+    fn request(&self) -> Message<Self::Family>;
+
+    /// What `replies`, every reply of the dump in order, say.
+    ///
+    /// # Errors
+    /// [`Self::Error`] for a reply that is not what the request asked for.
+    fn read(replies: &[Message<Self::Family>]) -> Result<Self::Read, Self::Error>;
+}
+
+/// Every reply of a dump `D`, which only `D` reads ([`Self::read`]).
+#[must_use = "a dump's replies say nothing until they are read"]
+pub(crate) struct Replies<D: Dump> {
+    messages: Vec<Message<D::Family>>,
+    dump: PhantomData<fn() -> D>,
+}
+
+impl<D: Dump> Replies<D> {
+    /// What the replies say, as `D` reads them.
+    ///
+    /// # Errors
+    /// `D`'s error for a reply that is not what the request asked for.
+    pub(crate) fn read(&self) -> Result<D::Read, D::Error> {
+        D::read(&self.messages)
+    }
+}
+
+impl<D: Dump> fmt::Debug for Replies<D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Replies")
+            .field("messages", &self.messages)
+            .finish()
+    }
+}
+
+/// Sends `dump`'s request over `handle` and collects every reply, for `dump` to read. A refusal is
+/// the kernel's errno ([`NetlinkError::Refused`]), whether it refused the dump or ended it with an
+/// error.
 ///
 /// # Errors
 /// [`NetlinkError::Refused`] if the kernel refused the dump or ended it with an error, and
 /// [`NetlinkError::Genetlink`] if the request could not be sent or a reply received.
-pub(crate) async fn dump<F: Family>(
+pub(crate) async fn dump<D: Dump>(
     handle: &GenetlinkHandle,
-    request: Message<F>,
-) -> Result<Vec<Message<F>>, NetlinkError> {
-    let mut message = NetlinkMessage::from(GenlMessage::from_payload(request));
+    dump: &D,
+) -> Result<Replies<D>, NetlinkError> {
+    let mut message = NetlinkMessage::from(GenlMessage::from_payload(dump.request()));
     message.header.flags = NLM_F_REQUEST | NLM_F_DUMP;
     let mut replies = handle
         .request(message)
@@ -199,7 +245,10 @@ pub(crate) async fn dump<F: Family>(
         let payload = reply.map_err(NetlinkError::Genetlink)?.payload;
         messages.extend(dumped(payload)?);
     }
-    Ok(messages)
+    Ok(Replies {
+        messages,
+        dump: PhantomData,
+    })
 }
 
 /// What one message of a dump's answer is: a reply, the kernel's refusal (its errno), or nothing.
