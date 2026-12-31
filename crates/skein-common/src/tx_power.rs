@@ -14,11 +14,10 @@
 //! [`TxCeiling::with_card_max`] adds the card's maximum from nl80211 and cannot fail. The
 //! arithmetic is exact in hundredths of a dB ([`crate::units`]).
 
-use std::fmt;
-
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::name::{TextForm, UnknownName};
+use crate::radio::TxLevel;
 use crate::regulatory::{BandLimits, PowerLimits};
 use crate::units::{Db, Dbi, Dbm};
 
@@ -30,9 +29,6 @@ pub const FEED_LOSS_CAP: Db = Db::from_whole(3);
 const A6_MIN_GAIN: Dbi = Dbi::ZERO;
 /// Lowest feed loss A6 accepts (05 §4; the formula counts at most 3 dB, ADR-060).
 const A6_MIN_FEED_LOSS: Db = Db::ZERO;
-
-/// Hundredths of a dBm (mBm) per dBm.
-const MBM_PER_DBM: u32 = 100;
 
 /// Which antenna value fails A6.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,51 +136,6 @@ impl Term {
     }
 }
 
-/// A TX power mac80211 can set: a whole, non-negative dBm. `ieee80211_set_tx_power`
-/// (net/mac80211/cfg.c) refuses negative and fractional values (ADR-080).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TxLevel(u8);
-
-impl TxLevel {
-    /// The level `dbm` dBm.
-    #[must_use]
-    pub const fn from_dbm(dbm: u8) -> Self {
-        Self(dbm)
-    }
-
-    /// The highest level at or below `mbm` hundredths of a dBm, e.g. a channel's maximum from
-    /// nl80211 (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER`); saturates at 255 dBm.
-    #[must_use]
-    pub fn from_mbm_floor(mbm: u32) -> Self {
-        Self(u8::try_from(mbm / MBM_PER_DBM).unwrap_or(u8::MAX))
-    }
-
-    /// The level in dBm.
-    #[must_use]
-    pub const fn dbm(self) -> u8 {
-        self.0
-    }
-
-    /// The level in mBm, as nl80211 takes it (`NL80211_ATTR_WIPHY_TX_POWER_LEVEL`).
-    #[must_use]
-    pub fn mbm(self) -> u32 {
-        // At most 255 × 100.
-        u32::from(self.0).saturating_mul(MBM_PER_DBM)
-    }
-
-    /// The level as a power.
-    #[must_use]
-    pub fn power(self) -> Dbm {
-        Dbm::from_whole(i16::from(self.0))
-    }
-}
-
-impl fmt::Display for TxLevel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} dBm", self.0)
-    }
-}
-
 /// The formula gives less than 0 dBm, which mac80211 cannot set: the band stays down (A16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BelowMinimum(Term);
@@ -253,8 +204,9 @@ pub struct TxCeiling {
 ///
 /// ```
 /// use skein_common::fixtures::PROFILES_JSON;
-/// use skein_common::regulatory::{ProfileName, ShippedProfiles};
-/// use skein_common::tx_power::{Antenna, TxLevel, ceiling};
+/// use skein_common::radio::{ProfileName, TxLevel};
+/// use skein_common::regulatory::ShippedProfiles;
+/// use skein_common::tx_power::{Antenna, ceiling};
 /// use skein_common::units::{Db, Dbi};
 ///
 /// let profiles = ShippedProfiles::from_json(PROFILES_JSON).expect("the shipped profiles");
@@ -399,5 +351,7 @@ impl TxPower {
     }
 }
 
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;

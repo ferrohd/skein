@@ -23,7 +23,8 @@ use strum::VariantArray;
 use super::{ceiling_within as ceiling, *};
 use crate::fixtures::{POWER_LIMITS_JSON, PROFILES_JSON};
 use crate::name::assert_text_forms;
-use crate::regulatory::{MaxConducted, MaxEirp, ProfileName, ShippedProfiles};
+use crate::radio::ProfileName;
+use crate::regulatory::{MaxConducted, MaxEirp, ShippedProfiles};
 
 /// `bands.<band>` of a profile, power fields only.
 #[derive(Deserialize)]
@@ -331,25 +332,6 @@ fn without_the_card_the_other_terms_set_the_power_or_none_does() {
         None,
         "only the card would limit it"
     );
-}
-
-#[rstest]
-#[case::zero(0, 0)]
-#[case::just_below_1_dbm(99, 0)]
-#[case::just_below_24_dbm(2399, 23)]
-#[case::exactly_24_dbm(2400, 24)]
-#[case::the_highest_level(25_500, 255)]
-#[case::more_than_the_highest_level(u32::MAX, 255)]
-fn tx_levels_are_whole_non_negative_dbm(#[case] mbm: u32, #[case] dbm: u8) {
-    assert_eq!(TxLevel::from_mbm_floor(mbm).dbm(), dbm);
-}
-
-#[test]
-fn a_tx_level_is_its_dbm_in_mbm_in_the_power_and_in_text() {
-    let level = TxLevel::from_dbm(22);
-    assert_eq!(level.mbm(), 2200);
-    assert_eq!(level.power(), Dbm::from_whole(22));
-    assert_eq!(level.to_string(), "22 dBm");
 }
 
 /// Position of each variant in `VARIANTS`; the exhaustive match stops compiling when one is added.

@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of a value per band, and of the text forms of a channel's width and a peer link's state.
-//! The text forms of `Band` and `Mounting` are tested with the profiles' and the configuration's.
+//! Tests of a value per band, of the text forms of a channel's width and a peer link's state, and
+//! of a TX level. The text forms of `Band`, `Mounting` and `ProfileName` are tested with the
+//! profiles' and the configuration's.
 
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -52,4 +53,23 @@ fn every_peer_link_state_is_read_by_its_iw_name_and_written_with_it() {
     assert_text_forms::<PeerLink>(&[
         "LISTEN", "OPN_SNT", "OPN_RCVD", "CNF_RCVD", "ESTAB", "HOLDING", "BLOCKED",
     ]);
+}
+
+#[rstest]
+#[case::zero(0, 0)]
+#[case::just_below_1_dbm(99, 0)]
+#[case::just_below_24_dbm(2399, 23)]
+#[case::exactly_24_dbm(2400, 24)]
+#[case::the_highest_level(25_500, 255)]
+#[case::more_than_the_highest_level(u32::MAX, 255)]
+fn tx_levels_are_whole_non_negative_dbm(#[case] mbm: u32, #[case] dbm: u8) {
+    assert_eq!(TxLevel::from_mbm_floor(mbm).dbm(), dbm);
+}
+
+#[test]
+fn a_tx_level_is_its_dbm_in_mbm_in_the_power_and_in_text() {
+    let level = TxLevel::from_dbm(22);
+    assert_eq!(level.mbm(), 2200);
+    assert_eq!(level.power(), Dbm::from_whole(22));
+    assert_eq!(level.to_string(), "22 dBm");
 }

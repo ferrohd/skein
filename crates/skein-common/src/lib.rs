@@ -27,6 +27,7 @@ pub mod identity;
 pub mod keystream;
 pub mod mtu;
 pub mod name;
+pub mod node_id;
 pub mod non_empty;
 pub mod radio;
 pub mod regulatory;

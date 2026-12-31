@@ -1,21 +1,26 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The radio vocabulary that pure cores, adapter crates and the simulator share (ADR-178 item 4):
-//! the bands ([`Band`], [`PerBand`]) and the mounting ([`Mounting`]); frequencies and channels
-//! ([`Khz`], [`FreqRange`], [`Channel24`], [`Channel5`], [`Pair40`]); what the kernel reports of a
-//! mesh interface and its peers ([`Width`], [`Signal`], [`PeerLink`], [`Throughput`],
-//! [`Bitrate`]); and the multicast groups and ports of 04 §9 ([`groups`]).
+//! The radio vocabulary that pure cores, adapter crates and the simulator share (ADR-178 item 4,
+//! ADR-190 item 1): the bands ([`Band`], [`PerBand`]) and the mounting ([`Mounting`]); the
+//! profile names and regulatory domains ([`ProfileName`], [`Regdomain`]); the TX power levels
+//! mac80211 sets ([`TxLevel`]); frequencies and channels ([`Khz`], [`FreqRange`], [`Channel24`],
+//! [`Channel5`], [`Pair40`]); what the kernel reports of a mesh interface and its peers
+//! ([`Width`], [`Signal`], [`PeerLink`], [`Throughput`], [`Bitrate`]); and the multicast groups
+//! and ports of 04 §9 ([`groups`]).
 //!
-//! It builds on no module of skein-common but `name`: the regulatory profiles and the node
-//! configuration take its types, not it theirs.
+//! It builds on no module of skein-common but `name` and `units`: the regulatory profiles, the TX
+//! power formula and the node configuration take its types, not it theirs.
 
+use std::fmt;
 use std::ops::Index;
 
 use serde::Deserialize;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use thiserror::Error;
 
 use crate::name::{TextForm, UnknownName};
+use crate::units::Dbm;
 
 mod freq;
 pub mod groups;
@@ -23,6 +28,9 @@ mod rate;
 
 pub use freq::{Channel5, Channel24, ChannelError, FreqRange, Khz, Pair40, PairError};
 pub use rate::{Bitrate, Throughput};
+
+/// Hundredths of a dBm (mBm) per dBm.
+const MBM_PER_DBM: u32 = 100;
 
 /// A mesh band of the Wi-Fi card. The text form is the interface name, also the key in `node.toml`
 /// (`[radio.mesh24]`).
@@ -129,6 +137,125 @@ impl TryFrom<String> for Mounting {
 
     fn try_from(s: String) -> Result<Self, Self::Error> {
         s.parse()
+    }
+}
+
+/// The profile names the plan defines (05 §3, §6). v1 ships `etsi` only. The text form is the name
+/// in Nix and in `node.toml`.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub enum ProfileName {
+    /// EU, Italy as reference (05 §3).
+    #[strum(to_string = "etsi")]
+    Etsi,
+    /// United States, unlicensed (L5, 05 §6.1).
+    #[strum(to_string = "fcc")]
+    Fcc,
+    /// United States, amateur (L5, 05 §6.2).
+    #[strum(to_string = "ham-us")]
+    HamUs,
+}
+
+impl TextForm for ProfileName {
+    const WHAT: &'static str = "profile";
+}
+
+impl TryFrom<String> for ProfileName {
+    type Error = UnknownName;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+/// An ISO 3166 alpha-2 regdomain for cfg80211: exactly two uppercase ASCII letters, which its only
+/// constructor, `TryFrom<String>`, checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Regdomain([u8; 2]);
+
+impl Regdomain {
+    /// The two-letter code.
+    ///
+    /// # Panics
+    /// Never: the two letters are ASCII, which is UTF-8.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "an invariant: the only constructor keeps two ASCII uppercase letters, which are \
+                  UTF-8; a code written into cfg80211 is never replaced by a made-up one"
+    )]
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.0).expect("two ASCII uppercase letters are UTF-8")
+    }
+}
+
+/// A regdomain that is not two uppercase ASCII letters.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("regdomain must be two uppercase letters, got {0:?}")]
+pub struct RegdomainError(String);
+
+impl TryFrom<String> for Regdomain {
+    type Error = RegdomainError;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        match s.as_bytes() {
+            &[a, b] if a.is_ascii_uppercase() && b.is_ascii_uppercase() => Ok(Self([a, b])),
+            _ => Err(RegdomainError(s)),
+        }
+    }
+}
+
+impl fmt::Display for Regdomain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A TX power mac80211 can set: a whole, non-negative dBm. `ieee80211_set_tx_power`
+/// (net/mac80211/cfg.c) refuses negative and fractional values (ADR-080).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TxLevel(u8);
+
+impl TxLevel {
+    /// The level `dbm` dBm.
+    #[must_use]
+    pub const fn from_dbm(dbm: u8) -> Self {
+        Self(dbm)
+    }
+
+    /// The highest level at or below `mbm` hundredths of a dBm, e.g. a channel's maximum from
+    /// nl80211 (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER`); saturates at 255 dBm.
+    #[must_use]
+    pub fn from_mbm_floor(mbm: u32) -> Self {
+        Self(u8::try_from(mbm / MBM_PER_DBM).unwrap_or(u8::MAX))
+    }
+
+    /// The level in dBm.
+    #[must_use]
+    pub const fn dbm(self) -> u8 {
+        self.0
+    }
+
+    /// The level in mBm, as nl80211 takes it (`NL80211_ATTR_WIPHY_TX_POWER_LEVEL`).
+    #[must_use]
+    pub fn mbm(self) -> u32 {
+        // At most 255 × 100.
+        u32::from(self.0).saturating_mul(MBM_PER_DBM)
+    }
+
+    /// The level as a power.
+    #[must_use]
+    pub fn power(self) -> Dbm {
+        Dbm::from_whole(i16::from(self.0))
+    }
+}
+
+impl fmt::Display for TxLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} dBm", self.0)
     }
 }
 

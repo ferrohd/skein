@@ -97,8 +97,8 @@ pub struct Decibels<U: Unit>(i32, PhantomData<U>);
 /// let sum = Dbm::from_whole(10) + Dbm::from_whole(10);
 /// ```
 pub type Dbm = Decibels<Milliwatt>;
-/// An antenna gain in dBi; may be negative (A6 is a regulatory check, not a type rule:
-/// [`crate::tx_power::Antenna`]).
+/// An antenna gain in dBi; may be negative (A6 is a regulatory check, not a type rule: the TX
+/// power formula's antenna data passes it).
 ///
 /// Two gains do not add: each gain adds to a power ([`Dbm`] + [`Dbi`]), so `Dbi + Dbi` does not
 /// compile:
