@@ -33,6 +33,7 @@ use super::csv::WriterGone;
 use super::ports::{Entrances, PortError};
 use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
 use crate::output::RunDir;
+use crate::testbed::netlink::NetlinkError;
 use crate::testbed::netlink::batman::{BatmanError, Neighbour, Route};
 use crate::testbed::netlink::nl80211::{Interface, Station, StationError};
 
@@ -222,10 +223,10 @@ pub(crate) enum ScrapeError {
     Batman(#[from] BatmanError),
     /// nl80211's interface dump failed.
     #[error("an nl80211 interface dump")]
-    Nl80211(#[source] wl_nl80211::Nl80211Error),
+    Nl80211(#[source] NetlinkError),
     /// nl80211's station dump failed: the kernel refused it, or wl-nl80211 could not decode it.
     #[error("an nl80211 station dump")]
-    StationDump(#[source] wl_nl80211::Nl80211Error),
+    StationDump(#[source] NetlinkError),
     /// A station dump's reply is not what was asked.
     #[error("nl80211's station dump")]
     Stations(#[source] StationError),

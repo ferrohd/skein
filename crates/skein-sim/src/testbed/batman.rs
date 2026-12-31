@@ -16,9 +16,9 @@
 // its failure report.
 #![cfg_attr(not(test), warn(clippy::indexing_slicing))]
 
-use std::io;
 use std::time::Duration;
 
+use nix::errno::Errno;
 use skein_common::identity::MacAddress;
 use skein_common::name::UnknownName;
 use skein_common::regulatory::Band;
@@ -115,13 +115,11 @@ pub(crate) fn local_translations(mesh: u32) -> Message<Batadv> {
     )
 }
 
-/// Whether the kernel's refusal `error` of one of these dumps says the mesh interface has no active
-/// primary interface, not yet or no longer (`ENOENT`), as while its node boots or goes off: batman-adv
-/// ends each dump with that error then (`batadv_primary_if_get_selected` in `batadv_orig_dump`,
+/// The kernel's refusal of one of these dumps that says the mesh interface has no active primary
+/// interface, not yet or no longer (`ENOENT`), as while its node boots or goes off: batman-adv ends
+/// each dump with that error then (`batadv_primary_if_get_selected` in `batadv_orig_dump`,
 /// `batadv_hardif_neigh_dump` and `batadv_tt_local_dump`, `net/batman-adv`).
-pub(crate) fn inactive(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(nix::libc::ENOENT)
-}
+pub(crate) const INACTIVE: Errno = Errno::ENOENT;
 
 /// The clients of a local translations dump's `replies`, an entry each, in their order: an
 /// address is there once per VLAN it is seen on.

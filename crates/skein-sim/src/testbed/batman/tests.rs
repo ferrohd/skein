@@ -146,7 +146,7 @@ fn only_enoent_says_the_mesh_interface_has_no_active_interface(
     #[case] errno: i32,
     #[case] expected: bool,
 ) {
-    assert_eq!(inactive(&io::Error::from_raw_os_error(errno)), expected);
+    assert_eq!(matches!(Errno::from_raw(errno), INACTIVE), expected);
 }
 
 /// The recorded best route with the attribute `kind` replaced by `value`, or left out.

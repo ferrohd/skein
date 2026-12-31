@@ -9,7 +9,6 @@
 //! `checks.header-numbers` asserts it against linux-skein's headers.
 
 use std::fmt;
-use std::io;
 use std::marker::PhantomData;
 
 use futures::StreamExt as _;
@@ -26,7 +25,7 @@ use wl_nl80211::{
 };
 
 pub(crate) use self::reply::{Reader, ReplyError};
-use super::netlink::NetlinkError;
+use super::netlink::{NetlinkError, errno};
 
 mod reply;
 
@@ -209,14 +208,12 @@ fn dumped<F>(
     } else if let NetlinkPayload::Error(error) = &payload
         && !error.is_ack()
     {
-        Err(NetlinkError::Refused(error.to_io()))
+        Err(NetlinkError::nack(error))
     } else if let NetlinkPayload::Done(done) = &payload
         && let Some(code) = done.code
         && code != 0
     {
-        Err(NetlinkError::Refused(io::Error::from_raw_os_error(
-            code.saturating_abs(),
-        )))
+        Err(NetlinkError::Refused(errno(code)))
     } else {
         Ok(None)
     }
@@ -375,10 +372,10 @@ pub(crate) async fn acknowledged<F: Family>(
 /// returns the radio's ID); or, for a negative code, the errno of the kernel's refusal.
 #[expect(
     clippy::map_err_ignore,
-    reason = "a negative code is the errno, which `to_io` keeps"
+    reason = "a negative code is the errno, which `nack` keeps"
 )]
 fn acknowledgement(error: &ErrorMessage) -> Result<u32, NetlinkError> {
-    u32::try_from(error.code).map_err(|_| NetlinkError::Refused(error.to_io()))
+    u32::try_from(error.code).map_err(|_| NetlinkError::nack(error))
 }
 
 #[cfg(test)]

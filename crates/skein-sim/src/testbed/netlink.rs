@@ -20,7 +20,7 @@ mod testing;
 pub use self::connection::NetlinkSocket;
 pub(crate) use self::connection::{Connection, Opened};
 pub use self::error::NetlinkError;
-pub(crate) use self::error::{gone, refused, refused_as_gone};
+pub(crate) use self::error::{GONE, errno, nl80211_refused, refused};
 #[cfg(test)]
 pub(crate) use self::testing::{logged, logged_from};
 
@@ -37,7 +37,7 @@ pub(crate) mod genl {
 /// batman-adv's dumps of a mesh interface's originators, neighbours and local clients.
 pub(crate) mod batman {
     pub(crate) use crate::testbed::batman::{
-        Batadv, BatmanError, Neighbour, Route, best_routes, inactive, local_clients,
+        Batadv, BatmanError, INACTIVE, Neighbour, Route, best_routes, local_clients,
         local_translations, neighbours, neighbours_of, originators,
     };
 }

@@ -6,12 +6,12 @@
 //! that say what becomes of some occurrences of a call.
 
 use std::future::{self, Future};
-use std::io;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nix::errno::Errno;
 use skein_common::identity::NodeId;
 use skein_common::regulatory::Khz;
 use tokio::time::Instant;
@@ -253,9 +253,8 @@ impl CallLog {
                 future::pending::<()>().await;
             }
             if fails {
-                return Err(PortError::Netlink(NetlinkError::Refused(io::Error::other(
-                    format!("{call:?} fails"),
-                ))));
+                // A refusal no caller takes for anything but a failure, as `GONE` would be.
+                return Err(PortError::Netlink(NetlinkError::Refused(Errno::EIO)));
             }
             Ok(())
         }

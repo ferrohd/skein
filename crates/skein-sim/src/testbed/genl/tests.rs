@@ -6,6 +6,7 @@
 //! (`include/uapi/linux/netlink.h`); `NLA_U32` values are in host order.
 
 use netlink_packet_core::{DoneMessage, Nla as _};
+use nix::errno::Errno;
 use rstest::rstest;
 
 use super::*;
@@ -45,20 +46,20 @@ fn an_acknowledgement_is_the_commands_result_and_a_negative_code_is_the_kernels_
         let NetlinkError::Refused(source) = e else {
             panic!("not a refusal: {e:?}");
         };
-        source.raw_os_error()
+        Some(source)
     });
-    assert_eq!(outcome, expected);
+    assert_eq!(outcome, expected.map_err(|e| e.map(Errno::from_raw)));
 }
 
 /// A dump's answer `payload` as [`dumped`] reads it: the reply's command, or the refusal's errno.
-fn dumped_as(payload: NetlinkPayload<GenlMessage<Message<Nl80211>>>) -> Result<Option<u8>, i32> {
+fn dumped_as(payload: NetlinkPayload<GenlMessage<Message<Nl80211>>>) -> Result<Option<u8>, Errno> {
     dumped(payload)
         .map(|reply| reply.map(|reply| reply.command()))
         .map_err(|e| {
             let NetlinkError::Refused(source) = e else {
                 panic!("not a refusal: {e:?}");
             };
-            source.raw_os_error().expect("an errno")
+            source
         })
 }
 
@@ -85,7 +86,7 @@ fn a_dumps_answer_is_its_replies_unless_the_kernel_refused_the_dump_or_ended_it_
     #[case] payload: NetlinkPayload<GenlMessage<Message<Nl80211>>>,
     #[case] expected: Result<Option<u8>, i32>,
 ) {
-    assert_eq!(dumped_as(payload), expected);
+    assert_eq!(dumped_as(payload), expected.map_err(Errno::from_raw));
 }
 
 #[test]

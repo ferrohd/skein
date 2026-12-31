@@ -19,7 +19,7 @@ use super::{NodeState, NodeStates, ScrapeError};
 use crate::testbed::netlink::batman::{self, Neighbour, Route};
 use crate::testbed::netlink::nl80211::{self, Interface, Station};
 use crate::testbed::netlink::{
-    Connection, NetlinkError, Opened, genl, gone, refused, refused_as_gone,
+    Connection, GONE, NetlinkError, Opened, genl, nl80211_refused, refused,
 };
 use crate::testbed::netns::in_netns;
 use crate::testbed::plan::Netns;
@@ -80,7 +80,7 @@ impl NetnsState {
             .execute();
         match links.try_next().await.map_err(refused) {
             Ok(link) => Ok(link.map(|link| link.header.index)),
-            Err(NetlinkError::Refused(e)) if gone(&e) => Ok(None),
+            Err(NetlinkError::Refused(GONE)) => Ok(None),
             Err(e) => Err(ScrapeError::Port(e.into())),
         }
     }
@@ -97,7 +97,7 @@ impl NetnsState {
             Ok(replies) => Ok(Some(replies)),
             // Gone since it was found, or without an active interface while the node boots or goes
             // off: no rows, not a failure (ADR-111 item 7).
-            Err(NetlinkError::Refused(e)) if gone(&e) || batman::inactive(&e) => Ok(None),
+            Err(NetlinkError::Refused(GONE | batman::INACTIVE)) => Ok(None),
             Err(e) => Err(ScrapeError::Port(e.into())),
         }
     }
@@ -138,7 +138,7 @@ impl NodeState for NetnsState {
             .await
             .try_collect()
             .await
-            .map_err(ScrapeError::Nl80211)?;
+            .map_err(|e| ScrapeError::Nl80211(nl80211_refused(e)))?;
         Ok(nl80211::interfaces(
             replies.iter().map(|reply| &reply.payload),
         ))
@@ -153,11 +153,11 @@ impl NodeState for NetnsState {
             .await
             .try_collect()
             .await;
-        match replies {
+        match replies.map_err(nl80211_refused) {
             Ok(replies) => nl80211::stations(replies.iter().map(|reply| &reply.payload))
                 .map_err(ScrapeError::Stations),
             // Gone since it was found.
-            Err(e) if refused_as_gone(&e) => Ok(Vec::new()),
+            Err(NetlinkError::Refused(GONE)) => Ok(Vec::new()),
             Err(e) => Err(ScrapeError::StationDump(e)),
         }
     }
