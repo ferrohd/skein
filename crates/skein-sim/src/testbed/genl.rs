@@ -331,9 +331,25 @@ fn dumped<F>(
     }
 }
 
-/// `NL80211_CMD_SET_WIPHY_NETNS`: moves `wiphy` into the namespace open as `netns`, whose
-/// descriptor must stay open until the kernel has taken the request.
-pub(crate) fn set_wiphy_netns(wiphy: Wiphy, netns: BorrowedFd<'_>) -> Message<Nl80211> {
+/// Moves `wiphy` into the namespace open as `netns` over `handle`, and waits for the kernel's
+/// acknowledgement ([`acknowledged`]): the descriptor stays borrowed until the kernel has taken the
+/// request, which carries only its number.
+///
+/// # Errors
+/// As [`acknowledged`]'s.
+pub(crate) async fn move_wiphy(
+    handle: GenetlinkHandle,
+    wiphy: Wiphy,
+    netns: BorrowedFd<'_>,
+) -> Result<(), NetlinkError> {
+    acknowledged(handle, set_wiphy_netns(wiphy, netns))
+        .await
+        .map(drop)
+}
+
+/// `NL80211_CMD_SET_WIPHY_NETNS`: moves `wiphy` into the namespace open as `netns`, which only
+/// [`move_wiphy`] sends, holding the descriptor until the kernel has taken it.
+fn set_wiphy_netns(wiphy: Wiphy, netns: BorrowedFd<'_>) -> Message<Nl80211> {
     // An open descriptor is never negative.
     let fd = netns.as_raw_fd().cast_unsigned();
     Message::new(
