@@ -31,6 +31,9 @@ use raw::{RawMountings, RawProfile, RawShippedProfiles};
 use crate::name::{TextForm, UnknownName};
 use crate::radio::{Band, Mounting, PerBand, ProfileName, Regdomain};
 
+/// `/etc/skein/profiles.json` (ADR-076).
+pub const PROFILES_PATH: &str = "/etc/skein/profiles.json";
+
 /// Regulatory database variant (05 §5.1). The text form is the name in the profile data.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]

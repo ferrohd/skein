@@ -10,10 +10,8 @@ use std::path::{Path, PathBuf};
 use super::error::ConfigError;
 use super::{Assessment, Inputs, assess};
 use crate::passphrase::{self, PASSPHRASE_PATH};
+use crate::regulatory::PROFILES_PATH;
 use crate::settings::{self, DEFAULTS_PATH, NODE_PATH};
-
-/// `/etc/skein/profiles.json` (ADR-076).
-pub const PROFILES_PATH: &str = "/etc/skein/profiles.json";
 
 /// Where [`load`] reads the four files.
 #[derive(Debug, Clone, PartialEq, Eq)]

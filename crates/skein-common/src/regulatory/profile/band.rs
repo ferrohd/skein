@@ -117,8 +117,8 @@ impl PowerLimits {
 /// It mirrors Nix's `bandCommon` (`nix/lib/profile-types.nix`), the options both band types
 /// extend: `maxEirpDbm` and `maxConductedDbm` (the limits of the TX power formula, 05 §2.3), `dfs`
 /// and `cacS`. Its other option, `widthMHz`, is the type's (40 MHz, ADR-123) and leaves no value
-/// to hold. Only the profile data makes one, so the limits a TX ceiling is computed from
-/// ([`tx_power::ceiling`](crate::tx_power::ceiling)) are a shipped profile's.
+/// to hold. Only the profile data makes one, so the limits the TX power formula takes from it
+/// (05 §2.3) are a shipped profile's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BandLimits {
     power: PowerLimits,
@@ -279,8 +279,9 @@ impl AllowedPairs {
         self.0.iter().copied()
     }
 
-    /// The pairs in canonical order, as a list to reorder (`chan-seq`).
-    pub(crate) fn to_non_empty(&self) -> NonEmpty<Pair40> {
+    /// The pairs in canonical order, as a list a caller may reorder.
+    #[must_use]
+    pub fn to_non_empty(&self) -> NonEmpty<Pair40> {
         self.0.clone()
     }
 }
