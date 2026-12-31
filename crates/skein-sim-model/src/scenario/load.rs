@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use skein_common::config::NodeToml;
 use skein_common::identity::NodeId;
 use skein_common::non_empty::{NonEmpty, both};
 use skein_common::regulatory::Band;
@@ -19,17 +20,17 @@ use super::asserts::check::check_asserts;
 use super::events::check::{Capabilities, Sorted, check_timeline};
 use super::events::state::Uplink;
 use super::events::{Event, Timeline};
-use super::model::{GroupCount, Mobility, Placement, Route, Trajectory};
+use super::model::{Eud, GroupCount, Mobility, Placement, Route, Trajectory};
 use super::report::LoadError;
 use super::settings::{self, NodeSettings, Settings};
 use super::traffic::check::{Gateways, check_traffic};
 use super::values::{NodeCount, RouteFile};
 use super::{Group, NodeSpec, Problem, ProblemKind, Scenario, ScenarioError, Size, raw, run};
-use crate::geo::{Area, LocalFrame, Point, Position};
+use crate::geo::{Area, LocalFrame, Position};
 use crate::ids::Seed;
-use crate::mobility::{GeoLine, RandomWaypoint, RouteError, RoutePath, Track};
+use crate::mobility::{GeoLine, RandomWaypoint, RouteError, RoutePath};
 use crate::propagation::{Bands, Propagation};
-use crate::units::{Height, Interval, Seconds, Speed};
+use crate::units::{Interval, Seconds, Speed};
 
 impl Scenario {
     /// Reads and checks the scenario file at `path`, and the route files it names, each once.
@@ -75,11 +76,13 @@ impl Scenario {
         read: &mut impl FnMut(&Path) -> io::Result<String>,
     ) -> Result<Self, ScenarioError> {
         let raw: raw::Scenario = toml::from_str(text).map_err(ScenarioError::Toml)?;
-        let mut problems = Vec::new();
         let frame = raw.geo_origin.map(LocalFrame::new);
         let duration: Duration = raw.duration_s.into();
         let mut routes = RouteFiles::new(dir, read);
-        let nodes = explicit_nodes(
+        let Explicit {
+            capabilities,
+            nodes,
+        } = explicit_nodes(
             raw.nodes,
             &raw.settings,
             Context {
@@ -88,11 +91,9 @@ impl Scenario {
                 duration,
             },
             &mut routes,
-            &mut problems,
         );
-        let capabilities = capabilities(&nodes);
         let events = timeline(raw.events, duration, &capabilities);
-        let groups = groups(raw.groups, &raw.settings, &mut problems);
+        let (groups, grouped) = groups(raw.groups, &raw.settings);
         let group_spans: Vec<Range<usize>> = groups.iter().map(toml::Spanned::span).collect();
         let gateways = gateways(&capabilities, &groups);
         let traffic = check_traffic(
@@ -115,7 +116,7 @@ impl Scenario {
                     .map(|a| (a.span(), a.into_inner()))
                     .collect(),
                 flows,
-                &nodes.keys().copied().collect(),
+                &capabilities.keys().copied().collect(),
                 duration,
             )
             .map_err(|problems| {
@@ -123,13 +124,14 @@ impl Scenario {
             }),
             Err(_) => Ok(Vec::new()),
         };
-        let size = size(nodes.len(), groups, raw.node_count);
-        let others = NonEmpty::try_from_vec(problems).map_or(Ok(()), Err);
+        let size = size(capabilities.len(), groups, raw.node_count);
         // Put in the file's order (`in_file_order`) whatever their order here: each part's problems
         // are at tables of its own.
-        let (((), events), ((traffic, asserts), size)) =
-            both(both(others, events), both(both(traffic, asserts), size))
-                .map_err(|problems| ScenarioError::Invalid(in_file_order(problems)))?;
+        let (((nodes, ()), events), ((traffic, asserts), size)) = both(
+            both(both(nodes, grouped), events),
+            both(both(traffic, asserts), size),
+        )
+        .map_err(|problems| ScenarioError::Invalid(in_file_order(problems)))?;
         let propagation = |band, raw: Option<raw::Propagation>| {
             raw.map_or(Propagation::placeholder(band), |p| {
                 Propagation::with(band, p.model, p.pathloss_exponent, p.shadowing_db)
@@ -177,19 +179,13 @@ fn in_file_order(mut problems: NonEmpty<Problem>) -> NonEmpty<Problem> {
     problems
 }
 
-/// What each `[[nodes]]` entry can do, from its `node.toml`.
-fn capabilities(nodes: &BTreeMap<NodeId, NodeSpec>) -> BTreeMap<NodeId, Capabilities> {
-    nodes
-        .iter()
-        .map(|(&id, spec)| {
-            let capabilities = Capabilities {
-                uplink: settings::uplink_enabled(&spec.node_toml).then_some(Uplink::Up),
-                mounting: spec.node_toml.mounting(),
-                eud: spec.eud.map(|eud| eud.link),
-            };
-            (id, capabilities)
-        })
-        .collect()
+/// What a `[[nodes]]` entry with this `node.toml` and EUD can do.
+fn capabilities(node_toml: &NodeToml, eud: Option<Eud>) -> Capabilities {
+    Capabilities {
+        uplink: settings::uplink_enabled(node_toml).then_some(Uplink::Up),
+        mounting: node_toml.mounting(),
+        eud: eud.map(|eud| eud.link),
+    }
 }
 
 /// Whether every run has a gateway: a `[[nodes]]` entry, or a member of a group of a fixed count.
@@ -283,20 +279,29 @@ impl<'a, R: FnMut(&Path) -> io::Result<String>> RouteFiles<'a, R> {
     }
 }
 
+/// The `[[nodes]]` whose settings make a `node.toml`, by ID.
+struct Explicit {
+    /// What each can do: the later checks read it, whether or not its trajectory is one.
+    capabilities: BTreeMap<NodeId, Capabilities>,
+    /// Each with its trajectory and track; or every problem of the `[[nodes]]`.
+    nodes: Result<BTreeMap<NodeId, NodeSpec>, NonEmpty<Problem>>,
+}
+
 /// The `[[nodes]]` by ID, with their routes read and placed in the frame, their tracks, and their
-/// `node.toml` from their settings over `scenario`'s. A node ID used again is a problem; its node is
-/// left out.
+/// `node.toml` from their settings over `scenario`'s. A node ID used again is a problem, as are
+/// settings that make no `node.toml`; such a node is left out.
 fn explicit_nodes(
     raw: Vec<raw::Node>,
     scenario: &Settings,
     context: Context<'_>,
     routes: &mut RouteFiles<'_, impl FnMut(&Path) -> io::Result<String>>,
-    problems: &mut Vec<Problem>,
-) -> BTreeMap<NodeId, NodeSpec> {
+) -> Explicit {
+    let mut capabilities = BTreeMap::new();
     let mut nodes = BTreeMap::new();
+    let mut problems = Vec::new();
     for node in raw {
         let id = *node.id.get_ref();
-        if nodes.contains_key(&id) {
+        if capabilities.contains_key(&id) {
             problems.push(Problem::at(
                 node.id.span(),
                 ProblemKind::DuplicateNodeId(id),
@@ -304,71 +309,75 @@ fn explicit_nodes(
             continue;
         }
         let span = node.trajectory.span();
-        let trajectory = trajectory(
-            node.trajectory.into_inner(),
-            &span,
-            context,
-            routes,
-            problems,
+        let moves = trajectory(node.trajectory.into_inner(), &span, context, routes).and_then(
+            |trajectory| {
+                let track = trajectory
+                    .track(id, context.seed, context.duration)
+                    .map_err(|source| {
+                        NonEmpty::new(Problem::at(
+                            span,
+                            ProblemKind::TooManyTrips { node: id, source },
+                        ))
+                    })?;
+                Ok((trajectory, track))
+            },
         );
-        let track = trajectory
-            .track(id, context.seed, context.duration)
-            .unwrap_or_else(|source| {
-                problems.push(Problem::at(
-                    span,
-                    ProblemKind::TooManyTrips { node: id, source },
-                ));
-                // Never leaves `parse`: a problem was pushed, so the scenario is invalid.
-                Track::still(Position {
-                    point: Point::ORIGIN,
-                    height: Height::constant(0.0),
-                })
-            });
         let node_toml = match NodeSettings::merge(scenario, &node.settings) {
             Ok(settings) => settings.node_toml(id),
             Err(error) => {
+                problems.extend(moves.err().into_iter().flatten());
                 problems.push(Problem::at(node.id.span(), ProblemKind::Settings(error)));
                 continue;
             }
         };
-        let spec = NodeSpec {
-            trajectory,
-            track,
-            eud: node.eud,
-            node_toml,
-        };
-        nodes.insert(id, spec);
+        capabilities.insert(id, self::capabilities(&node_toml, node.eud));
+        match moves {
+            Ok((trajectory, track)) => {
+                let spec = NodeSpec {
+                    trajectory,
+                    track,
+                    eud: node.eud,
+                    node_toml,
+                };
+                nodes.insert(id, spec);
+            }
+            Err(found) => problems.extend(found),
+        }
     }
-    nodes
+    Explicit {
+        capabilities,
+        nodes: NonEmpty::try_from_vec(problems).map_or(Ok(nodes), Err),
+    }
 }
 
-/// A `[[nodes]]` entry's trajectory, at `span`: a route read and placed in the frame. A route that
-/// cannot be is a problem, and a placeholder that never leaves `parse` stands in for it.
+/// A `[[nodes]]` entry's trajectory, at `span`: a route read and placed in the frame.
+///
+/// # Errors
+/// A route in a scenario without `geo_origin`, then a route file that is not a route.
 fn trajectory(
     raw: raw::Trajectory,
     span: &Range<usize>,
     context: Context<'_>,
     routes: &mut RouteFiles<'_, impl FnMut(&Path) -> io::Result<String>>,
-    problems: &mut Vec<Problem>,
-) -> Trajectory {
+) -> Result<Trajectory, NonEmpty<Problem>> {
     match raw {
-        raw::Trajectory::Static { pos, height_m } => Trajectory::Static(Position {
+        raw::Trajectory::Static { pos, height_m } => Ok(Trajectory::Static(Position {
             point: pos,
             height: height_m,
-        }),
+        })),
         raw::Trajectory::RandomWaypoint {
             pos,
             height_m,
             area,
             speed_kmh,
             pause_s,
-        } => Trajectory::RandomWaypoint {
+        } => Ok(Trajectory::RandomWaypoint {
             start: Position {
                 point: pos,
                 height: height_m,
             },
             model: random_waypoint(area, speed_kmh, pause_s),
-        },
+        }),
         raw::Trajectory::Route {
             file,
             speed_kmh,
@@ -376,38 +385,32 @@ fn trajectory(
             height_m,
         } => {
             let path = routes.resolve(&file);
+            let frame = context.frame.ok_or_else(|| {
+                NonEmpty::new(Problem::at(
+                    span.clone(),
+                    ProblemKind::RouteWithoutGeoOrigin,
+                ))
+            });
             let line = routes
                 .text(file)
                 .map_err(RouteError::Read)
-                .and_then(GeoLine::from_geojson);
-            if context.frame.is_none() {
-                problems.push(Problem::at(
-                    span.clone(),
-                    ProblemKind::RouteWithoutGeoOrigin,
-                ));
-            }
-            match (line, context.frame) {
-                (Ok(line), Some(frame)) => Trajectory::Route(Route::new(
+                .and_then(GeoLine::from_geojson)
+                .map_err(|source| {
+                    let file = path.clone();
+                    NonEmpty::new(Problem::at(
+                        span.clone(),
+                        ProblemKind::RouteFile { file, source },
+                    ))
+                });
+            both(frame, line).map(|(frame, line)| {
+                Trajectory::Route(Route::new(
                     path,
                     RoutePath::new(&line, frame),
                     speed_kmh,
                     offset_s.into(),
                     height_m,
-                )),
-                (line, _) => {
-                    if let Err(source) = line {
-                        problems.push(Problem::at(
-                            span.clone(),
-                            ProblemKind::RouteFile { file: path, source },
-                        ));
-                    }
-                    // Never leaves `parse`: a problem was pushed, so the scenario is invalid.
-                    Trajectory::Static(Position {
-                        point: Point::ORIGIN,
-                        height: height_m,
-                    })
-                }
-            }
+                ))
+            })
         }
     }
 }
@@ -442,14 +445,15 @@ fn placement_fits(placement: Placement) -> bool {
     }
 }
 
-/// The `[[groups]]` with their settings over `scenario`'s. A group whose settings do not make a
-/// `node.toml` is a problem, and is left out.
+/// The `[[groups]]` with their settings over `scenario`'s, and their problems: a placement that
+/// puts a member beyond any finite coordinate, and settings that do not make a `node.toml`, whose
+/// group is left out.
 fn groups(
     raw: Vec<toml::Spanned<raw::Group>>,
     scenario: &Settings,
-    problems: &mut Vec<Problem>,
-) -> Vec<toml::Spanned<Group>> {
+) -> (Vec<toml::Spanned<Group>>, Result<(), NonEmpty<Problem>>) {
     let mut groups = Vec::new();
+    let mut problems = Vec::new();
     for group in raw {
         let span = group.span();
         let raw::Group {
@@ -483,7 +487,7 @@ fn groups(
             Err(error) => problems.push(Problem::at(span, ProblemKind::Settings(error))),
         }
     }
-    groups
+    (groups, NonEmpty::try_from_vec(problems).map_or(Ok(()), Err))
 }
 
 /// The size of the scenario's runs, from its number of `[[nodes]]`, its groups and `node_count`.

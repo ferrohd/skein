@@ -14,7 +14,7 @@ use skein_sim_model::comparison::{
 };
 use strum::VariantArray as _;
 
-use super::{ComparisonReport, Outcome, Row, rows};
+use super::{ComparisonReport, Outcome, Row, UNDEFINED, rows};
 use crate::output::report::markdown::{cell, code, code_cell, label};
 use crate::provenance::{Fact, FactName};
 
@@ -168,9 +168,15 @@ fn write_verdicts(out: &mut String, report: &ComparisonReport<'_>) -> fmt::Resul
         };
         last = Some(name);
         let estimate = row.against.estimate(row.statistic).as_ref().ok();
-        let point = estimate.map_or_else(|| "–".to_owned(), |e| Rounded(e.point).to_string());
+        let point = estimate.map_or_else(
+            || "–".to_owned(),
+            |e| {
+                e.point()
+                    .map_or_else(|| UNDEFINED.to_owned(), |p| Rounded(p).to_string())
+            },
+        );
         let interval = estimate
-            .and_then(|e| e.interval)
+            .and_then(|e| e.interval())
             .map_or_else(|| "–".to_owned(), |i| i.to_string());
         let threshold = match row.outcome {
             Outcome::Judged(bound, _) => code_cell(&bound.to_string()),
@@ -265,8 +271,8 @@ fn write_comparison(
         let methods: Vec<&str> = Statistic::VARIANTS
             .iter()
             .filter_map(|&s| against.estimate(s).as_ref().ok())
-            .filter(|e| matches!(e.method, Method::EveryPair { .. }))
-            .map(|e| <&str>::from(e.statistic))
+            .filter(|e| e.method() == Method::EveryPair)
+            .map(|e| <&str>::from(e.statistic()))
             .collect();
         if !methods.is_empty() {
             writeln!(

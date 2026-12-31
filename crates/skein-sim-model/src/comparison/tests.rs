@@ -156,6 +156,16 @@ fn a_variant_whose_scenario_cannot_be_loaded_is_refused() {
     assert_eq!(problems(&text(GAIN), &files), ["variant-scenario-invalid"]);
 }
 
+/// The comparison names only those two variants: it is left out without a problem of its own, and
+/// the file has a comparison, so no `no-compares` either.
+#[test]
+fn a_comparison_whose_variants_all_failed_to_load_adds_no_problem_to_theirs() {
+    assert_eq!(
+        problems(&text(GAIN), &[]),
+        ["variant-scenario-invalid", "variant-scenario-invalid"]
+    );
+}
+
 #[test]
 fn two_variants_of_one_scenario_are_refused_as_their_runs_cannot_be_told_apart() {
     let mut files = files();

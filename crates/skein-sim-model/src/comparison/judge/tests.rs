@@ -116,15 +116,21 @@ fn the_ratio_is_the_geometric_mean_with_students_t_interval_of_the_log_ratios() 
             baseline: Some(b),
         })
         .collect();
-    let ratio = estimate(Statistic::Ratio, &pairs).expect("an estimate");
-    assert_eq!((ratio.pairs, ratio.method), (3, Method::StudentT));
-    close(ratio.point, 1.993_310_986_825_192_8);
-    let interval = ratio.interval.expect("an interval");
+    let Ok(Estimate::StudentT {
+        pairs: 3,
+        point,
+        interval,
+        ..
+    }) = estimate(Statistic::Ratio, &pairs)
+    else {
+        panic!("Student's t of 3 pairs");
+    };
+    close(point, 1.993_310_986_825_192_8);
     close(interval.low, 1.682_996_059_921_442);
     close(interval.high, 2.360_842_538_385_673_3);
     let difference = estimate(Statistic::Difference, &pairs).expect("an estimate");
-    close(difference.point, 1.0);
-    let interval = difference.interval.expect("an interval");
+    close(difference.point().expect("a point"), 1.0);
+    let interval = difference.interval().expect("an interval");
     close(interval.low, 0.662_829_107_830_590_2);
     close(interval.high, 1.337_170_892_169_409_9);
 }
@@ -140,12 +146,15 @@ fn a_variant_that_beats_its_baseline_holds_a_ratio_below_1_and_a_difference_belo
     let judgement = compare.judge(&values);
     let against = first(&judgement);
     let ratio = against.ratio.clone().expect("a ratio");
-    close(ratio.point, 0.363_424_118_566_427_9);
-    let interval = ratio.interval.expect("an interval");
+    close(ratio.point().expect("a point"), 0.363_424_118_566_427_9);
+    let interval = ratio.interval().expect("an interval");
     close(interval.low, 0.295_340_223_520_821_95);
     close(interval.high, 0.447_203_189_532_608_3);
     let difference = against.difference.clone().expect("a difference");
-    close(difference.point, -1.633_333_333_333_333_3);
+    close(
+        difference.point().expect("a point"),
+        -1.633_333_333_333_333_3,
+    );
     assert_eq!(
         against.verdicts,
         [
@@ -187,56 +196,67 @@ fn a_threshold_holds_if_the_whole_interval_keeps_it_fails_if_none_does(
     &[Some(f64::INFINITY), Some(2.0), Some(2.0)],
     &[Some(1.0), Some(1.0), Some(1.0)],
     "ratio >= 1.5",
-    (2.0, Some((2.0, f64::INFINITY)), 0),
+    (Some(2.0), Some((2.0, f64::INFINITY)), 0),
     CompareVerdict::Pass
 )]
 #[case::the_baseline_carried_nothing_in_one_run(
     &[Some(1.0), Some(1.0), Some(1.0)],
     &[Some(0.0), Some(1.0), Some(1.0)],
     "ratio > 1",
-    (1.0, Some((1.0, f64::INFINITY)), 0),
+    (Some(1.0), Some((1.0, f64::INFINITY)), 0),
     CompareVerdict::Inconclusive
 )]
 #[case::the_baseline_never_recovered_in_one_run(
     &[Some(1.0), Some(1.0), Some(0.5)],
     &[Some(f64::INFINITY), Some(2.0), Some(2.0)],
     "ratio < 1",
-    (0.25, Some((0.0, 0.5)), 0),
+    (Some(0.25), Some((0.0, 0.5)), 0),
     CompareVerdict::Pass
 )]
 #[case::both_never_recovered_in_one_run(
     &[Some(f64::INFINITY), Some(1.0), Some(1.0)],
     &[Some(f64::INFINITY), Some(2.0), Some(2.0)],
     "ratio < 1",
-    (0.5, Some((0.5, 0.5)), 1),
+    (Some(0.5), Some((0.5, 0.5)), 1),
     CompareVerdict::Inconclusive
 )]
 #[case::every_pair_undefined(
     &[Some(0.0), Some(0.0), Some(0.0)],
     &[Some(0.0), Some(0.0), Some(0.0)],
     "ratio < 1",
-    (f64::NAN, None, 3),
+    (None, None, 3),
     CompareVerdict::Inconclusive
 )]
 fn pairs_without_a_finite_log_ratio_are_bounded_by_their_own_ratios(
     #[case] fast: &[Option<f64>],
     #[case] slow: &[Option<f64>],
     #[case] threshold: &str,
-    #[case] expected: (f64, Option<(f64, f64)>, usize),
+    #[case] expected: (Option<f64>, Option<(f64, f64)>, usize),
     #[case] verdict: CompareVerdict,
 ) {
     let compare = compare(&["slow"], &[threshold]);
     let values = RunValues::from([runs("fast", fast), runs("slow", slow)]);
     let against = first(&compare.judge(&values));
     let ratio = against.ratio.clone().expect("an estimate");
-    let (point, interval, undecided) = expected;
-    if point.is_nan() {
-        assert!(ratio.point.is_nan(), "{ratio}");
-    } else {
-        close(ratio.point, point);
+    let undecided = match ratio {
+        Estimate::EveryPair { undecided, .. } => undecided,
+        Estimate::Undefined { pairs, .. } => pairs,
+        Estimate::StudentT { .. } => panic!("{ratio} is a mean"),
+    };
+    let (point, interval, expected_undecided) = expected;
+    match (ratio.point(), point) {
+        (Some(actual), Some(expected)) => close(actual, expected),
+        (actual, expected) => assert_eq!(actual, expected, "{ratio}"),
     }
-    assert_eq!(ratio.interval.map(|i| (i.low, i.high)), interval, "{ratio}");
-    assert_eq!(ratio.method, Method::EveryPair { undecided });
+    assert_eq!(
+        ratio.interval().map(|i| (i.low, i.high)),
+        interval,
+        "{ratio}"
+    );
+    assert_eq!(
+        (ratio.method(), undecided),
+        (Method::EveryPair, expected_undecided)
+    );
     assert_eq!(against.verdicts, [(bound(threshold), verdict)]);
 }
 
@@ -250,13 +270,10 @@ fn a_difference_stays_a_mean_where_only_the_ratio_has_no_logarithm() {
     let against = first(&compare.judge(&values));
     assert!(matches!(
         against.ratio,
-        Ok(Estimate {
-            method: Method::EveryPair { undecided: 0 },
-            ..
-        })
+        Ok(Estimate::EveryPair { undecided: 0, .. })
     ));
     let difference = against.difference.expect("a difference");
-    assert_eq!(difference.method, Method::StudentT);
+    assert_eq!(difference.method(), Method::StudentT);
 }
 
 #[test]
@@ -424,6 +441,21 @@ fn an_estimate_of_every_pair_says_how_many_were_undefined() {
     );
 }
 
+#[test]
+fn an_estimate_no_pair_defines_has_no_point_and_says_so() {
+    let compare = compare(&["slow"], &[]);
+    let values = RunValues::from([
+        runs("fast", &[Some(0.0), Some(0.0), Some(0.0)]),
+        runs("slow", &[Some(0.0), Some(0.0), Some(0.0)]),
+    ]);
+    let ratio = first(&compare.judge(&values)).ratio.expect("an estimate");
+    assert_eq!((ratio.point(), ratio.interval()), (None, None));
+    assert_eq!(
+        ratio.to_string(),
+        "ratio = NaN, no interval (each pair's own, some not finite, 3 pairs, 3 undefined)"
+    );
+}
+
 #[rstest]
 #[case::four_digits(1.833_12, "1.833")]
 #[case::a_whole_number(2.0, "2")]
@@ -454,12 +486,13 @@ proptest! {
         };
         let ratio = estimate(Statistic::Ratio, &make(1.0)).expect("an estimate");
         let scaled = estimate(Statistic::Ratio, &make(scale)).expect("an estimate");
-        let interval = ratio.interval.expect("an interval");
-        prop_assert_eq!(ratio.method, Method::StudentT);
-        prop_assert!(interval.low <= ratio.point && ratio.point <= interval.high);
+        let interval = ratio.interval().expect("an interval");
+        let point = ratio.point().expect("a point");
+        prop_assert_eq!(ratio.method(), Method::StudentT);
+        prop_assert!(interval.low <= point && point <= interval.high);
         let relative = |a: f64, b: f64| ((a - b) / b).abs() < 1e-9;
-        let scaled_interval = scaled.interval.expect("an interval");
-        prop_assert!(relative(scaled.point, ratio.point * scale));
+        let scaled_interval = scaled.interval().expect("an interval");
+        prop_assert!(relative(scaled.point().expect("a point"), point * scale));
         prop_assert!(relative(scaled_interval.low, interval.low * scale));
         prop_assert!(relative(scaled_interval.high, interval.high * scale));
     }
@@ -479,7 +512,7 @@ proptest! {
         };
         let once = estimate(Statistic::Difference, &make(1)).expect("an estimate");
         let twice = estimate(Statistic::Difference, &make(2)).expect("an estimate");
-        let width = |e: &Estimate| e.interval.map_or(f64::NAN, |i| i.high - i.low);
+        let width = |e: &Estimate| e.interval().map_or(f64::NAN, |i| i.high - i.low);
         prop_assert!(width(&twice) <= width(&once));
     }
 }

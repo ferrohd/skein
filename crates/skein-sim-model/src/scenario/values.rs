@@ -730,7 +730,7 @@ mod tests {
     #[should_panic(expected = "NodeCount must be in NodeCount::RANGE")]
     fn a_node_count_for_a_test_panics_outside_its_range() {
         let count = crate::testing::node_count(255);
-        unreachable!("{count} was built");
+        panic!("{count} was built");
     }
 
     /// What a conversion's value prints as, or its error.

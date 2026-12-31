@@ -52,7 +52,7 @@ pub use asserts::{
     DatagramMeasure, Interfaces, Metric, MetricKind, OfCategory, Pairs, Percentile, Routes,
     SessionMeasure, SwitchCause, Threshold, ThresholdError,
 };
-pub(crate) use asserts::{Comparison, Nature};
+pub(crate) use asserts::{Comparison, Inequality, Nature};
 pub(crate) use events::check::EventProblem;
 pub use events::{
     Action, EudChange, Event, EventKind, JamLength, LinkChange, OnBands, PowerChange, Timeline,

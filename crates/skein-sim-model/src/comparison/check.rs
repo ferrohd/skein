@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use skein_common::error::ErrorChain;
-use skein_common::non_empty::NonEmpty;
+use skein_common::non_empty::{NonEmpty, both};
 use thiserror::Error;
 
 use super::{Compare, CompareName, Comparisons, Variant, VariantName, raw};
@@ -75,52 +75,52 @@ impl Comparisons {
         read: &mut impl FnMut(&Path) -> io::Result<String>,
     ) -> Result<Self, ComparisonsError> {
         let raw: raw::Comparisons = toml::from_str(text).map_err(ComparisonsError::Toml)?;
-        let mut problems = Vec::new();
         let declared: BTreeSet<VariantName> = raw.variants.keys().cloned().collect();
-        let variants = variants(raw.variants, dir, read, &mut problems);
+        let (variants, unloaded) = variants(raw.variants, dir, read);
         let mut used = BTreeSet::new();
         let mut names = Names::new();
         let mut compares = Vec::new();
+        let mut problems = Vec::new();
         for (position, raw) in (1..).zip(raw.compares) {
             let span = raw.span();
             let (given, selection, table) = raw.into_inner().split();
-            let mut found = Vec::new();
             let default = || CompareName::default_for(selection.metric, position);
             let name = names
                 .name(given, default)
-                .inspect_err(|name| found.push(ComparisonProblem::NameTaken(name.clone())))
-                .ok();
-            let baselines = baselines(&table, &declared, &mut found);
-            if !declared.contains(&table.variant) {
-                found.push(ComparisonProblem::NotAVariant(table.variant.clone()));
-            }
-            if !selection.metric.nature().takes(table.aggregation) {
-                found.push(ComparisonProblem::NotForSamples {
+                .map_err(|name| NonEmpty::new(ComparisonProblem::NameTaken(name)));
+            let baselines = baselines(&table, &declared);
+            let known = if declared.contains(&table.variant) {
+                Ok(())
+            } else {
+                Err(NonEmpty::new(ComparisonProblem::NotAVariant(
+                    table.variant.clone(),
+                )))
+            };
+            let fit = if selection.metric.nature().takes(table.aggregation) {
+                Ok(())
+            } else {
+                Err(NonEmpty::new(ComparisonProblem::NotForSamples {
                     metric: selection.metric,
                     aggregation: table.aggregation,
-                });
-            }
+                }))
+            };
             used.insert(table.variant.clone());
             used.extend(table.baselines.iter().cloned());
             // Checked against each variant it names that loaded; the first one's selection is the
-            // comparison's, the same in every variant that fits it.
-            let mut selected = None;
+            // comparison's, the same in every variant that fits it. None without such a variant.
+            let mut selected = Ok(None);
             let of_table = std::iter::once(&table.variant).chain(&table.baselines);
             for (variant, loaded) in of_table.filter_map(|v| variants.get(v).map(|l| (v, l))) {
-                match loaded.scenario.select(&selection) {
-                    Ok(measure) => {
-                        selected.get_or_insert(measure);
-                    }
-                    Err(problems) => found.extend(problems.into_iter().map(|source| {
-                        ComparisonProblem::Selection {
-                            variant: variant.clone(),
-                            source,
-                        }
-                    })),
-                }
+                let checked = loaded.scenario.select(&selection).map_err(|problems| {
+                    problems.mapped(|source| ComparisonProblem::Selection {
+                        variant: variant.clone(),
+                        source,
+                    })
+                });
+                selected = both(selected, checked).map(|(first, this)| first.or(Some(this)));
             }
-            match (name, baselines, selected, found.is_empty()) {
-                (Some(name), Some(baselines), Some((metric, window)), true) => {
+            match both(both(both(both(name, baselines), known), fit), selected) {
+                Ok(((((name, baselines), ()), ()), Some((metric, window)))) => {
                     compares.push(Compare {
                         name,
                         metric,
@@ -131,37 +131,37 @@ impl Comparisons {
                         thresholds: table.thresholds,
                     });
                 }
-                _ => problems.extend(
+                // Every variant it names is declared and none loaded: their problems are at their
+                // declarations.
+                Ok((_, None)) => {}
+                Err(found) => problems.extend(
                     found
                         .into_iter()
                         .map(|kind| Problem::at(span.clone(), kind)),
                 ),
             }
         }
-        for (name, span) in &variants.spans {
-            if !used.contains(name) {
-                problems.push(Problem::at(
-                    span.clone(),
-                    ComparisonProblem::Unused(name.clone()),
-                ));
-            }
-        }
-        let compares = NonEmpty::try_from_vec(compares);
-        if compares.is_err() && problems.is_empty() {
-            problems.push(Problem {
+        let checked = NonEmpty::try_from_vec(problems).map_or(Ok(compares), Err);
+        let unused: Vec<Problem> = variants
+            .spans
+            .iter()
+            .filter(|(name, _)| !used.contains(*name))
+            .map(|(name, span)| Problem::at(span.clone(), ComparisonProblem::Unused(name.clone())))
+            .collect();
+        let unused = NonEmpty::try_from_vec(unused).map_or(Ok(()), Err);
+        let (((), compares), ()) = both(both(unloaded, checked), unused)
+            .map_err(|problems| ComparisonsError::Invalid(in_file_order(problems)))?;
+        let compares = NonEmpty::try_from_vec(compares).map_err(|_none| {
+            ComparisonsError::Invalid(NonEmpty::new(Problem {
                 span: None,
                 kind: ComparisonProblem::NoCompares,
-            });
-        }
-        match (NonEmpty::try_from_vec(problems), compares) {
-            (Err(_none), Ok(compares)) => Ok(Self {
-                name: raw.name,
-                variants: variants.loaded,
-                compares,
-            }),
-            (Ok(problems), _) => Err(ComparisonsError::Invalid(in_file_order(problems))),
-            (Err(_none), Err(_empty)) => unreachable!("no comparison without its problem"),
-        }
+            }))
+        })?;
+        Ok(Self {
+            name: raw.name,
+            variants: variants.loaded,
+            compares,
+        })
     }
 }
 
@@ -180,15 +180,15 @@ impl Variants {
 /// Each variant of `raw` with its scenario loaded: resolved against `dir` and read with `read`, as
 /// its route files are against the scenario's directory. A scenario that cannot be loaded, one that
 /// an earlier variant has (their runs could not be told apart), and one whose runs do not fit the
-/// first variant's (nodes and flows) are problems.
+/// first variant's (nodes and flows) are problems, one for each variant left out.
 fn variants(
     raw: BTreeMap<VariantName, toml::Spanned<raw::Variant>>,
     dir: &Path,
     read: &mut impl FnMut(&Path) -> io::Result<String>,
-    problems: &mut Vec<Problem>,
-) -> Variants {
+) -> (Variants, Result<(), NonEmpty<Problem>>) {
     let mut loaded: BTreeMap<VariantName, Variant> = BTreeMap::new();
     let mut spans = BTreeMap::new();
+    let mut problems = Vec::new();
     let mut scenarios: BTreeMap<ScenarioName, VariantName> = BTreeMap::new();
     for (name, raw) in raw {
         let span = raw.span();
@@ -234,7 +234,8 @@ fn variants(
         }
         loaded.insert(name, Variant { file, scenario });
     }
-    Variants { loaded, spans }
+    let unloaded = NonEmpty::try_from_vec(problems).map_or(Ok(()), Err);
+    (Variants { loaded, spans }, unloaded)
 }
 
 /// The scenario file at `path`, read with `read`, its route files too.
@@ -250,28 +251,35 @@ fn load_scenario(
     Scenario::parse(&text, dir, read).map_err(|error| LoadError::invalid(path, text, error))
 }
 
-/// `table`'s baselines: at least one, each a variant of `declared` once, none its variant;
-/// problems go into `found`.
+/// `table`'s baselines: at least one, each a variant of `declared` once, none its variant.
+///
+/// # Errors
+/// Each baseline that is not so, in the table's order, then [`ComparisonProblem::NoBaselines`]
+/// without any.
 fn baselines(
     table: &raw::Compared,
     declared: &BTreeSet<VariantName>,
-    found: &mut Vec<ComparisonProblem>,
-) -> Option<NonEmpty<VariantName>> {
+) -> Result<NonEmpty<VariantName>, NonEmpty<ComparisonProblem>> {
     let mut seen = BTreeSet::new();
-    for baseline in &table.baselines {
-        if !declared.contains(baseline) {
-            found.push(ComparisonProblem::NotAVariant(baseline.clone()));
-        } else if *baseline == table.variant {
-            found.push(ComparisonProblem::BaselineIsVariant(baseline.clone()));
-        } else if !seen.insert(baseline) {
-            found.push(ComparisonProblem::BaselineTwice(baseline.clone()));
-        }
-    }
-    let baselines = NonEmpty::try_from_vec(table.baselines.clone()).ok();
-    if baselines.is_none() {
-        found.push(ComparisonProblem::NoBaselines);
-    }
-    baselines
+    let wrong: Vec<ComparisonProblem> = table
+        .baselines
+        .iter()
+        .filter_map(|baseline| {
+            if !declared.contains(baseline) {
+                Some(ComparisonProblem::NotAVariant(baseline.clone()))
+            } else if *baseline == table.variant {
+                Some(ComparisonProblem::BaselineIsVariant(baseline.clone()))
+            } else if !seen.insert(baseline) {
+                Some(ComparisonProblem::BaselineTwice(baseline.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let listed = NonEmpty::try_from_vec(table.baselines.clone())
+        .ok()
+        .ok_or_else(|| NonEmpty::new(ComparisonProblem::NoBaselines));
+    both(NonEmpty::try_from_vec(wrong).map_or(Ok(()), Err), listed).map(|((), baselines)| baselines)
 }
 
 /// `problems` in the order of their positions in the file; problems without one first.

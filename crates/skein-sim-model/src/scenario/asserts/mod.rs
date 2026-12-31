@@ -669,16 +669,13 @@ impl Threshold {
     /// Whether `value`, the aggregation of a run's samples, keeps the bound.
     #[must_use]
     pub(crate) fn holds(self, value: f64) -> bool {
-        match self.comparison {
-            Comparison::Below => value < self.bound,
-            Comparison::AtMost => value <= self.bound,
-            Comparison::Above => value > self.bound,
-            Comparison::AtLeast => value >= self.bound,
+        match self.comparison.inequality() {
+            Some(inequality) => inequality.holds(value, self.bound),
             #[expect(
                 clippy::float_cmp,
                 reason = "`==` is the scenario's, as k6's: meant for counts and exact values"
             )]
-            Comparison::Equal => value == self.bound,
+            None => value == self.bound,
         }
     }
 }
@@ -898,6 +895,65 @@ pub(crate) enum Comparison {
 
 impl TextForm for Comparison {
     const WHAT: &'static str = "comparison";
+}
+
+impl Comparison {
+    /// The inequality it is; none for `==`.
+    #[must_use]
+    pub(crate) const fn inequality(self) -> Option<Inequality> {
+        match self {
+            Self::Below => Some(Inequality::Below),
+            Self::AtMost => Some(Inequality::AtMost),
+            Self::Above => Some(Inequality::Above),
+            Self::AtLeast => Some(Inequality::AtLeast),
+            Self::Equal => None,
+        }
+    }
+}
+
+/// Every comparison but `==`: how a comparison's threshold bounds its statistic, as an interval
+/// never equals a number (ADR-173).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
+pub(crate) enum Inequality {
+    /// Below the bound.
+    Below,
+    /// At most the bound.
+    AtMost,
+    /// Above the bound.
+    Above,
+    /// At least the bound.
+    AtLeast,
+}
+
+impl Inequality {
+    /// Whether `value` keeps `bound` by it.
+    #[must_use]
+    pub(crate) fn holds(self, value: f64, bound: f64) -> bool {
+        match self {
+            Self::Below => value < bound,
+            Self::AtMost => value <= bound,
+            Self::Above => value > bound,
+            Self::AtLeast => value >= bound,
+        }
+    }
+}
+
+impl From<Inequality> for Comparison {
+    fn from(inequality: Inequality) -> Self {
+        match inequality {
+            Inequality::Below => Self::Below,
+            Inequality::AtMost => Self::AtMost,
+            Inequality::Above => Self::Above,
+            Inequality::AtLeast => Self::AtLeast,
+        }
+    }
+}
+
+/// Its comparison's operator.
+impl fmt::Display for Inequality {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&Comparison::from(*self), f)
+    }
 }
 
 #[cfg(test)]

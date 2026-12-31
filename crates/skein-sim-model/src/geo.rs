@@ -116,12 +116,6 @@ pub(crate) struct Point {
 }
 
 impl Point {
-    /// The local frame's (0, 0).
-    pub(crate) const ORIGIN: Self = Self {
-        x: Meters::constant(0.0),
-        y: Meters::constant(0.0),
-    };
-
     /// The point `east` steps of `spacing` east and `north` steps north of `self`; `None` beyond any
     /// finite coordinate. Rounding is monotonic, so when the farthest steps are finite, so is every
     /// nearer one.

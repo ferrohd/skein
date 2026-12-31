@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::non_empty::NonEmpty;
+use skein_common::non_empty::{NonEmpty, both};
 use skein_common::regulatory::Band;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -204,37 +204,33 @@ pub(crate) fn check_asserts<I: Clone>(
     let mut problems = Vec::new();
     for (position, (index, raw)) in (1..).zip(raw) {
         let (given, selection, thresholds) = raw.split();
-        let mut found = Vec::new();
         let default = || AssertName::default_for(selection.metric, position);
         let name = names
             .name(given, default)
-            .inspect_err(|name| found.push(AssertProblem::NameTaken(name.clone())))
-            .ok();
-        let window = when(&selection, nodes, end, &mut found);
+            .map_err(|name| NonEmpty::new(AssertProblem::NameTaken(name)));
+        let window = when(&selection, nodes, end);
         let nature = selection.metric.nature();
-        for &threshold in &thresholds {
-            if !nature.takes(threshold.aggregation()) {
-                found.push(AssertProblem::NotForSamples {
-                    metric: selection.metric,
-                    aggregation: threshold.aggregation(),
-                });
-            }
-        }
-        let metric = metric(&selection, &flows, &mut found);
-        let thresholds = NonEmpty::try_from_vec(thresholds);
-        if thresholds.is_err() {
-            found.push(AssertProblem::NoThresholds(selection.metric));
-        }
-        match (name, window, metric, thresholds, found.is_empty()) {
-            (Some(name), Some(window), Some(metric), Ok(thresholds), true) => {
-                asserts.push(Assert {
-                    name,
-                    metric,
-                    window,
-                    thresholds,
-                });
-            }
-            _ => problems.extend(found.into_iter().map(|p| (index.clone(), p))),
+        let unfit: Vec<AssertProblem> = thresholds
+            .iter()
+            .filter(|threshold| !nature.takes(threshold.aggregation()))
+            .map(|threshold| AssertProblem::NotForSamples {
+                metric: selection.metric,
+                aggregation: threshold.aggregation(),
+            })
+            .collect();
+        let fit = NonEmpty::try_from_vec(unfit).map_or(Ok(()), Err);
+        let metric = metric(&selection, &flows);
+        let thresholds = NonEmpty::try_from_vec(thresholds)
+            .ok()
+            .ok_or_else(|| NonEmpty::new(AssertProblem::NoThresholds(selection.metric)));
+        match both(both(both(both(name, window), fit), metric), thresholds) {
+            Ok(((((name, window), ()), metric), thresholds)) => asserts.push(Assert {
+                name,
+                metric,
+                window,
+                thresholds,
+            }),
+            Err(found) => problems.extend(found.into_iter().map(|p| (index.clone(), p))),
         }
     }
     NonEmpty::try_from_vec(problems).map_or(Ok(asserts), Err)
@@ -250,17 +246,10 @@ impl Scenario {
         &self,
         selection: &Selection,
     ) -> Result<(Metric, FlowWindow), NonEmpty<AssertProblem>> {
-        let mut found = Vec::new();
         let nodes = self.nodes.keys().copied().collect();
-        let window = when(selection, &nodes, self.duration, &mut found);
-        let metric = metric(selection, &measures(&self.traffic), &mut found);
-        match (metric, window, NonEmpty::try_from_vec(found)) {
-            (Some(metric), Some(window), Err(_none)) => Ok((metric, window)),
-            (_, _, Ok(problems)) => Err(problems),
-            (None, _, Err(_none)) | (_, None, Err(_none)) => {
-                unreachable!("`metric` and `when` leave a part out only with its problem")
-            }
-        }
+        let window = when(selection, &nodes, self.duration);
+        let metric = metric(selection, &measures(&self.traffic));
+        both(window, metric).map(|(window, metric)| (metric, window))
     }
 }
 
@@ -273,17 +262,18 @@ fn measures(flows: &[Flow]) -> BTreeMap<&FlowName, Option<Measure>> {
 }
 
 /// `selection`'s window, checked against the run's end, `end`, and the nodes it names against the
-/// `[[nodes]]`, `nodes`; problems go into `found`.
+/// `[[nodes]]`, `nodes`.
+///
+/// # Errors
+/// A window that starts at or after the end, then each node that is not one of the `[[nodes]]`.
 fn when(
     selection: &Selection,
     nodes: &BTreeSet<NodeId>,
     end: Duration,
-    found: &mut Vec<AssertProblem>,
-) -> Option<FlowWindow> {
+) -> Result<FlowWindow, NonEmpty<AssertProblem>> {
     let window = window(selection.start_s, selection.duration_s, end)
-        .inspect_err(|&late| found.push(AssertProblem::StartsAfterTheEnd(late)))
-        .ok();
-    for node in [
+        .map_err(|late| NonEmpty::new(AssertProblem::StartsAfterTheEnd(late)));
+    let strangers: Vec<AssertProblem> = [
         selection.sender,
         selection.receiver,
         selection.node,
@@ -291,12 +281,11 @@ fn when(
     ]
     .into_iter()
     .flatten()
-    {
-        if !nodes.contains(&node) {
-            found.push(AssertProblem::NotANode(node));
-        }
-    }
-    window
+    .filter(|node| !nodes.contains(node))
+    .map(AssertProblem::NotANode)
+    .collect();
+    let known = NonEmpty::try_from_vec(strangers).map_or(Ok(()), Err);
+    both(window, known).map(|(window, ())| window)
 }
 
 /// What an assert of a metric takes, as its check reads it: what the metric's samples are, what it
@@ -436,19 +425,17 @@ enum OfFlow {
     Sessions(SessionMeasure),
 }
 
-/// The metric `raw` names, with what it selects; problems go into `found`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "an arm per metric, each building what the metric selects"
-)]
+/// The metric `raw` names, with what it selects.
+///
+/// # Errors
+/// Each selector the metric does not take, then what [`selected`] refuses.
 fn metric(
     raw: &Selection,
     flows: &BTreeMap<&FlowName, Option<Measure>>,
-    found: &mut Vec<AssertProblem>,
-) -> Option<Metric> {
+) -> Result<Metric, NonEmpty<AssertProblem>> {
     let kind = raw.metric;
     let spec = kind.spec();
-    for (selector, given) in [
+    let not_taken: Vec<AssertProblem> = [
         (Selector::Flow, raw.flow.is_some()),
         (Selector::Sender, raw.sender.is_some()),
         (Selector::Receiver, raw.receiver.is_some()),
@@ -457,14 +444,30 @@ fn metric(
         (Selector::Event, raw.event.is_some()),
         (Selector::Band, raw.band.is_some()),
         (Selector::Category, raw.category.is_some()),
-    ] {
-        if given && !spec.subject.takes(selector) {
-            found.push(AssertProblem::NotTaken {
-                metric: kind,
-                selector,
-            });
-        }
-    }
+    ]
+    .into_iter()
+    .filter(|&(selector, given)| given && !spec.subject.takes(selector))
+    .map(|(selector, _)| AssertProblem::NotTaken {
+        metric: kind,
+        selector,
+    })
+    .collect();
+    let taken = NonEmpty::try_from_vec(not_taken).map_or(Ok(()), Err);
+    both(taken, selected(raw, spec, flows)).map(|((), metric)| metric)
+}
+
+/// What `raw`'s metric, of `spec`, selects: its flow, of `flows`, of a kind it measures, and the
+/// selectors it needs.
+///
+/// # Errors
+/// A selector it needs and lacks; for a metric of a flow, a flow the scenario does not have or of a
+/// kind it does not measure, then the event it follows if it lacks one.
+fn selected(
+    raw: &Selection,
+    spec: MetricSpec,
+    flows: &BTreeMap<&FlowName, Option<Measure>>,
+) -> Result<Metric, NonEmpty<AssertProblem>> {
+    let kind = raw.metric;
     let airtime = |measure| Metric::Airtime {
         measure,
         band: raw.band,
@@ -474,35 +477,40 @@ fn metric(
         originator: raw.originator,
     };
     let of_flow = match kind {
-        MetricKind::ControlPct => return Some(airtime(AirtimeMeasure::Control)),
-        MetricKind::FloodPct => return Some(airtime(AirtimeMeasure::Flood)),
-        MetricKind::BusyPct => return Some(airtime(AirtimeMeasure::Busy)),
-        MetricKind::FormationS => return Some(Metric::Formation { node: raw.node }),
-        MetricKind::RouteChangesPerMin => return Some(Metric::RouteChanges(routes)),
+        MetricKind::ControlPct => return Ok(airtime(AirtimeMeasure::Control)),
+        MetricKind::FloodPct => return Ok(airtime(AirtimeMeasure::Flood)),
+        MetricKind::BusyPct => return Ok(airtime(AirtimeMeasure::Busy)),
+        MetricKind::FormationS => return Ok(Metric::Formation { node: raw.node }),
+        MetricKind::RouteChangesPerMin => return Ok(Metric::RouteChanges(routes)),
         MetricKind::Looped => {
-            return Some(Metric::Looped {
+            return Ok(Metric::Looped {
                 originator: raw.originator,
             });
         }
-        MetricKind::RouteSwitchS => return route_switch(raw.event, routes, found),
-        MetricKind::Peers => return Some(Metric::Peers(interfaces(raw))),
-        MetricKind::OnChannel => return Some(Metric::OnChannel(interfaces(raw))),
+        MetricKind::RouteSwitchS => return route_switch(raw.event, routes).map_err(NonEmpty::new),
+        MetricKind::Peers => return Ok(Metric::Peers(interfaces(raw))),
+        MetricKind::OnChannel => return Ok(Metric::OnChannel(interfaces(raw))),
         MetricKind::ChannelMhz => {
-            let Some(band) = raw.band else {
-                found.push(AssertProblem::Needs {
+            let band = raw.band.ok_or_else(|| {
+                NonEmpty::new(AssertProblem::Needs {
                     metric: kind,
                     selector: Selector::Band,
-                });
-                return None;
-            };
-            return Some(Metric::ChannelMhz {
+                })
+            })?;
+            return Ok(Metric::ChannelMhz {
                 node: raw.node,
                 band,
             });
         }
-        MetricKind::ChannelMoveS => return Some(Metric::ChannelMove { node: raw.node }),
-        MetricKind::Frames => return of_category(raw, found).map(Metric::Frames),
-        MetricKind::AirtimePct => return of_category(raw, found).map(Metric::CategoryAirtime),
+        MetricKind::ChannelMoveS => return Ok(Metric::ChannelMove { node: raw.node }),
+        MetricKind::Frames => {
+            return of_category(raw).map(Metric::Frames).map_err(NonEmpty::new);
+        }
+        MetricKind::AirtimePct => {
+            return of_category(raw)
+                .map(Metric::CategoryAirtime)
+                .map_err(NonEmpty::new);
+        }
         MetricKind::Delivered => OfFlow::Datagrams(DatagramMeasure::Delivered),
         MetricKind::DelayS => OfFlow::Datagrams(DatagramMeasure::Delay),
         MetricKind::PdvS => OfFlow::Datagrams(DatagramMeasure::Pdv),
@@ -514,41 +522,43 @@ fn metric(
         MetricKind::TtfbS => OfFlow::Sessions(SessionMeasure::FirstByte),
         MetricKind::TtlbS => OfFlow::Sessions(SessionMeasure::LastByte),
     };
-    let Some(flow) = raw.flow.clone() else {
-        found.push(AssertProblem::NoFlow(kind));
-        return None;
-    };
-    match flows.get(&flow) {
-        None => found.push(AssertProblem::NotAFlow {
+    let flow = raw
+        .flow
+        .clone()
+        .ok_or_else(|| NonEmpty::new(AssertProblem::NoFlow(kind)))?;
+    let measured = match flows.get(&flow) {
+        None => Err(AssertProblem::NotAFlow {
             metric: kind,
             flow: flow.clone(),
         }),
         Some(&measure) if !measure.is_some_and(|m| spec.measures.contains(&m)) => {
-            found.push(AssertProblem::WrongFlow {
+            Err(AssertProblem::WrongFlow {
                 metric: kind,
                 flow: flow.clone(),
                 measure,
-            });
+            })
         }
-        Some(_) => {}
-    }
+        Some(_) => Ok(()),
+    };
     let pairs = Pairs {
         flow: flow.clone(),
         sender: raw.sender,
         receiver: raw.receiver,
     };
-    Some(match of_flow {
-        OfFlow::Datagrams(measure) => Metric::Datagrams { measure, of: pairs },
-        OfFlow::Reroute => {
-            let Some(after) = raw.event else {
-                found.push(AssertProblem::NoEvent(kind));
-                return None;
-            };
-            Metric::Reroute { of: pairs, after }
-        }
-        OfFlow::Throughput => Metric::Throughput(pairs),
-        OfFlow::Sessions(measure) => Metric::Sessions { measure, flow },
-    })
+    let metric = match of_flow {
+        OfFlow::Datagrams(measure) => Ok(Metric::Datagrams { measure, of: pairs }),
+        OfFlow::Reroute => raw
+            .event
+            .map(|after| Metric::Reroute { of: pairs, after })
+            .ok_or(AssertProblem::NoEvent(kind)),
+        OfFlow::Throughput => Ok(Metric::Throughput(pairs)),
+        OfFlow::Sessions(measure) => Ok(Metric::Sessions { measure, flow }),
+    };
+    both(
+        measured.map_err(NonEmpty::new),
+        metric.map_err(NonEmpty::new),
+    )
+    .map(|((), metric)| metric)
 }
 
 /// The interfaces `raw` selects.
@@ -559,17 +569,18 @@ const fn interfaces(raw: &Selection) -> Interfaces {
     }
 }
 
-/// The category's frames `raw` selects; its category is required, a problem into `found` if
-/// missing.
-fn of_category(raw: &Selection, found: &mut Vec<AssertProblem>) -> Option<OfCategory> {
+/// The category's frames `raw` selects.
+///
+/// # Errors
+/// [`AssertProblem::Needs`] its category, if it has none.
+const fn of_category(raw: &Selection) -> Result<OfCategory, AssertProblem> {
     let Some(category) = raw.category else {
-        found.push(AssertProblem::Needs {
+        return Err(AssertProblem::Needs {
             metric: raw.metric,
             selector: Selector::Category,
         });
-        return None;
     };
-    Some(OfCategory {
+    Ok(OfCategory {
         category,
         node: raw.node,
         band: raw.band,
@@ -577,20 +588,14 @@ fn of_category(raw: &Selection, found: &mut Vec<AssertProblem>) -> Option<OfCate
 }
 
 /// `route_switch_s` of `routes` after events of `event`'s kind, which must take a link or a node
-/// off routes; problems go into `found`.
-fn route_switch(
-    event: Option<EventKind>,
-    routes: Routes,
-    found: &mut Vec<AssertProblem>,
-) -> Option<Metric> {
+/// off routes.
+///
+/// # Errors
+/// [`AssertProblem::NoEvent`] without an event, [`AssertProblem::EventNotTaken`] for one that takes
+/// nothing off routes.
+fn route_switch(event: Option<EventKind>, routes: Routes) -> Result<Metric, AssertProblem> {
     let metric = MetricKind::RouteSwitchS;
-    let Some(event) = event else {
-        found.push(AssertProblem::NoEvent(metric));
-        return None;
-    };
-    let Some(after) = SwitchCause::of(event) else {
-        found.push(AssertProblem::EventNotTaken { metric, event });
-        return None;
-    };
-    Some(Metric::RouteSwitch { routes, after })
+    let event = event.ok_or(AssertProblem::NoEvent(metric))?;
+    let after = SwitchCause::of(event).ok_or(AssertProblem::EventNotTaken { metric, event })?;
+    Ok(Metric::RouteSwitch { routes, after })
 }

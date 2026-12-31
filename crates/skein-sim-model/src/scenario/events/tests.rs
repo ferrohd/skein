@@ -768,7 +768,7 @@ fn a_timeline_is_in_time_order_and_file_order_within_a_time() {
             | Action::Uplink { .. }
             | Action::Eud { .. }
             | Action::Link { .. }
-            | Action::Jam { .. } => unreachable!("only radar here"),
+            | Action::Jam { .. } => panic!("only radar here"),
         })
         .collect();
     assert_eq!(nodes, [4, 2, 1, 3]);

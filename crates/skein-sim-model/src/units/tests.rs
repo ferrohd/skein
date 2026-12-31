@@ -169,3 +169,13 @@ fn an_attenuation_is_above_0_db_to_the_hundredth(#[case] db: f64, #[case] shown:
         shown
     );
 }
+
+impl Meters {
+    /// A constant of a test; a value out of range fails the build.
+    pub(crate) const fn constant(m: f64) -> Self {
+        match Self::new(m) {
+            Ok(value) => value,
+            Err(error) => panic!("{}", error.rule),
+        }
+    }
+}

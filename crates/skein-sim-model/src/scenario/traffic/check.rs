@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
-use skein_common::non_empty::NonEmpty;
+use skein_common::non_empty::{NonEmpty, both};
 use thiserror::Error;
 
 use super::{
@@ -137,35 +137,30 @@ pub(crate) fn check_traffic<I: Clone>(
     let mut flows = Vec::new();
     let mut problems = Vec::new();
     let mut subscriptions = Vec::new();
+    let check = Check { nodes };
     for (position, (index, raw)) in (1..).zip(raw) {
-        let mut check = Check {
-            nodes,
-            problems: Vec::new(),
-        };
         let RawWindow {
             name,
             start_s,
             duration_s,
         } = raw.window();
         let window = window(start_s, duration_s, end)
-            .inspect_err(|&late| check.problems.push(TrafficProblem::StartsAfterTheEnd(late)))
-            .ok();
+            .map_err(|late| NonEmpty::new(TrafficProblem::StartsAfterTheEnd(late)));
         let kind = raw.kind();
+        if let RawTraffic::VideoSubscribe(subscribe) = &raw {
+            subscriptions.push((index.clone(), subscribe.source));
+        }
         let traffic = check.flow(raw, gateways, &mut sources);
         let name = names
             .name(name, || FlowName::default_for(kind, position))
-            .inspect_err(|name| check.problems.push(TrafficProblem::NameTaken(name.clone())))
-            .ok();
-        if let Some(Traffic::VideoSubscribe { source, .. }) = &traffic {
-            subscriptions.push((index.clone(), *source));
-        }
-        problems.extend(check.problems.into_iter().map(|p| (index.clone(), p)));
-        if let (Some(name), Some(window), Some(traffic)) = (name, window, traffic) {
-            flows.push(Flow {
+            .map_err(|name| NonEmpty::new(TrafficProblem::NameTaken(name)));
+        match both(both(window, traffic), name) {
+            Ok(((window, traffic), name)) => flows.push(Flow {
                 name,
                 window,
                 traffic,
-            });
+            }),
+            Err(found) => problems.extend(found.into_iter().map(|p| (index.clone(), p))),
         }
     }
     // A source may come after its subscribers in the file.
@@ -221,179 +216,200 @@ enum At {
     Eud(TrafficKind),
 }
 
-/// The checks of one flow, collecting its problems.
+/// The checks of a flow against the scenario's `[[nodes]]`: each gives its value or every problem
+/// it found, in the order it found them.
 struct Check<'a> {
     nodes: &'a BTreeMap<NodeId, Capabilities>,
-    problems: Vec<TrafficProblem>,
 }
 
+/// A check's value, or every problem it found.
+type Checked<T> = Result<T, NonEmpty<TrafficProblem>>;
+
 impl Check<'_> {
-    /// The flow, or `None` if its shape is wrong (a problem was recorded).
+    /// The flow.
+    ///
+    /// # Errors
+    /// Every problem of its shape and of the nodes it names; a video source already in `sources`.
     fn flow(
-        &mut self,
+        &self,
         raw: RawTraffic,
         gateways: Gateways,
         sources: &mut BTreeSet<NodeId>,
-    ) -> Option<Traffic> {
-        let flow = match raw {
+    ) -> Checked<Traffic> {
+        match raw {
             RawTraffic::Ptt(p) => {
                 let talkers = self.set(TrafficKind::Ptt, p.talkers, At::Node);
-                let timing = PttTiming::new(p.burst_s, p.every_s);
-                if timing.is_none() {
-                    self.problems.push(TrafficProblem::BurstNotShorter);
-                }
-                Traffic::Ptt {
+                let timing = PttTiming::new(p.burst_s, p.every_s)
+                    .ok_or_else(|| NonEmpty::new(TrafficProblem::BurstNotShorter));
+                both(talkers, timing).map(|(talkers, timing)| Traffic::Ptt {
                     talkgroup: p.talkgroup,
-                    talkers: talkers?,
-                    timing: timing?,
-                }
+                    talkers,
+                    timing,
+                })
             }
-            RawTraffic::Cot(c) => Traffic::Cot(Reports {
-                from: self.set(TrafficKind::Cot, c.from, At::Eud(TrafficKind::Cot))?,
-                every: c.every_s,
-                size: c.size_b,
-            }),
-            RawTraffic::Geochat(c) => Traffic::Geochat(Reports {
-                from: self.set(TrafficKind::Geochat, c.from, At::Eud(TrafficKind::Geochat))?,
-                every: c.every_s,
-                size: c.size_b,
-            }),
+            RawTraffic::Cot(c) => self
+                .set(TrafficKind::Cot, c.from, At::Eud(TrafficKind::Cot))
+                .map(|from| {
+                    Traffic::Cot(Reports {
+                        from,
+                        every: c.every_s,
+                        size: c.size_b,
+                    })
+                }),
+            RawTraffic::Geochat(c) => self
+                .set(TrafficKind::Geochat, c.from, At::Eud(TrafficKind::Geochat))
+                .map(|from| {
+                    Traffic::Geochat(Reports {
+                        from,
+                        every: c.every_s,
+                        size: c.size_b,
+                    })
+                }),
             RawTraffic::VideoSource(v) => {
-                self.node(v.node, At::Node);
-                if !sources.insert(v.node) {
-                    self.problems
-                        .push(TrafficProblem::SecondVideoSource(v.node));
-                }
-                Traffic::VideoSource { node: v.node }
+                let on = self.node(v.node, At::Node);
+                let first = if sources.insert(v.node) {
+                    Ok(())
+                } else {
+                    Err(NonEmpty::new(TrafficProblem::SecondVideoSource(v.node)))
+                };
+                both(on, first).map(|((), ())| Traffic::VideoSource { node: v.node })
             }
             RawTraffic::VideoSubscribe(s) => {
                 // The source may be the viewer's own node (#312): the camera is not an EUD.
-                self.node(s.node, At::Eud(TrafficKind::VideoSubscribe));
-                self.node(s.source, At::Node);
-                Traffic::VideoSubscribe {
+                let viewer = self.node(s.node, At::Eud(TrafficKind::VideoSubscribe));
+                let source = self.node(s.source, At::Node);
+                both(viewer, source).map(|((), ())| Traffic::VideoSubscribe {
                     node: s.node,
                     source: s.source,
-                }
+                })
             }
             RawTraffic::Bulk(b) => {
-                let load = self.bulk_load(b.protocol, b.rate_mbps, b.size_b);
-                Traffic::Bulk {
-                    directed: self.directed(TrafficKind::Bulk, b.from, b.to)?,
-                    load: load?,
-                }
+                let load = Self::bulk_load(b.protocol, b.rate_mbps, b.size_b);
+                let directed = self.directed(TrafficKind::Bulk, b.from, b.to);
+                both(load, directed).map(|(load, directed)| Traffic::Bulk { directed, load })
             }
-            RawTraffic::Internet(i) => {
-                self.internet(TrafficKind::Internet, i.from, gateways);
-                Traffic::Internet { from: i.from }
+            RawTraffic::Internet(i) => self
+                .internet(TrafficKind::Internet, i.from, gateways)
+                .map(|()| Traffic::Internet { from: i.from }),
+            RawTraffic::TcpTls(s) => {
+                let to = match s.to {
+                    Destination::Node(to) => self
+                        .directed(TrafficKind::TcpTls, s.from, to)
+                        .map(TlsSessions::ToNode),
+                    Destination::Internet => self
+                        .internet(TrafficKind::TcpTls, s.from, gateways)
+                        .map(|()| TlsSessions::ToInternet { from: s.from }),
+                };
+                to.map(|to| {
+                    Traffic::TcpTls(Sessions {
+                        to,
+                        every: s.every_s,
+                        size: s.size_b,
+                    })
+                })
             }
-            RawTraffic::TcpTls(s) => Traffic::TcpTls(Sessions {
-                to: match s.to {
-                    Destination::Node(to) => {
-                        TlsSessions::ToNode(self.directed(TrafficKind::TcpTls, s.from, to)?)
-                    }
-                    Destination::Internet => {
-                        self.internet(TrafficKind::TcpTls, s.from, gateways);
-                        TlsSessions::ToInternet { from: s.from }
-                    }
-                },
-                every: s.every_s,
-                size: s.size_b,
-            }),
-            RawTraffic::Probe(p) => {
-                Traffic::Probe(self.directed(TrafficKind::Probe, p.from, p.to)?)
-            }
-            RawTraffic::Broadcast(b) => Traffic::Broadcast(Reports {
-                from: self.set(
+            RawTraffic::Probe(p) => self
+                .directed(TrafficKind::Probe, p.from, p.to)
+                .map(Traffic::Probe),
+            RawTraffic::Broadcast(b) => self
+                .set(
                     TrafficKind::Broadcast,
                     b.from,
                     At::Eud(TrafficKind::Broadcast),
-                )?,
-                every: b.every_s,
-                size: b.size_b,
-            }),
-        };
-        Some(flow)
-    }
-
-    /// What a bulk flow sends: TCP unless `protocol` says UDP, which needs a rate and a size.
-    fn bulk_load(
-        &mut self,
-        protocol: Option<Transport>,
-        rate: Option<Rate>,
-        size: Option<DatagramSize>,
-    ) -> Option<BulkLoad> {
-        match protocol.unwrap_or(Transport::Tcp) {
-            Transport::Tcp => {
-                if size.is_some() {
-                    self.problems.push(TrafficProblem::SizeWithTcp);
-                }
-                Some(BulkLoad::Tcp { cap: rate })
-            }
-            Transport::Udp => {
-                if rate.is_none() {
-                    self.problems.push(TrafficProblem::UdpWithoutRate);
-                }
-                if size.is_none() {
-                    self.problems.push(TrafficProblem::UdpWithoutSize);
-                }
-                Some(BulkLoad::Udp {
-                    rate: rate?,
-                    size: size?,
-                })
-            }
+                )
+                .map(|from| {
+                    Traffic::Broadcast(Reports {
+                        from,
+                        every: b.every_s,
+                        size: b.size_b,
+                    })
+                }),
         }
     }
 
-    /// Checks that `node` is one of the `[[nodes]]` and, for a flow at its EUD, has an EUD.
-    fn node(&mut self, node: NodeId, at: At) {
+    /// What a bulk flow sends: TCP unless `protocol` says UDP, which needs a rate and a size.
+    ///
+    /// # Errors
+    /// A size on TCP; a UDP load without its rate, then without its size.
+    fn bulk_load(
+        protocol: Option<Transport>,
+        rate: Option<Rate>,
+        size: Option<DatagramSize>,
+    ) -> Checked<BulkLoad> {
+        match protocol.unwrap_or(Transport::Tcp) {
+            Transport::Tcp => match size {
+                Some(_) => Err(NonEmpty::new(TrafficProblem::SizeWithTcp)),
+                None => Ok(BulkLoad::Tcp { cap: rate }),
+            },
+            Transport::Udp => both(
+                rate.ok_or_else(|| NonEmpty::new(TrafficProblem::UdpWithoutRate)),
+                size.ok_or_else(|| NonEmpty::new(TrafficProblem::UdpWithoutSize)),
+            )
+            .map(|(rate, size)| BulkLoad::Udp { rate, size }),
+        }
+    }
+
+    /// Whether `node` is one of the `[[nodes]]` and, for a flow at its EUD, has an EUD.
+    ///
+    /// # Errors
+    /// [`TrafficProblem::NotANode`], or [`TrafficProblem::NoEud`] for a flow at its EUD.
+    fn node(&self, node: NodeId, at: At) -> Checked<()> {
         match (self.nodes.get(&node), at) {
-            (None, _) => self.problems.push(TrafficProblem::NotANode(node)),
+            (None, _) => Err(NonEmpty::new(TrafficProblem::NotANode(node))),
             (Some(c), At::Eud(kind)) if c.eud.is_none() => {
-                self.problems.push(TrafficProblem::NoEud { kind, node });
+                Err(NonEmpty::new(TrafficProblem::NoEud { kind, node }))
             }
-            (Some(_), At::Eud(_) | At::Node) => {}
+            (Some(_), At::Eud(_) | At::Node) => Ok(()),
         }
     }
 
     /// A flow from an EUD to the internet: it needs a gateway in every run.
-    fn internet(&mut self, kind: TrafficKind, from: NodeId, gateways: Gateways) {
-        self.node(from, At::Eud(kind));
-        match gateways {
-            Gateways::InEveryRun => {}
-            Gateways::NotInEveryRun => self.problems.push(TrafficProblem::NoGateway(kind)),
-        }
-    }
-
-    /// A flow between two EUDs; `None` from a node to itself, which is checked once.
-    fn directed(&mut self, kind: TrafficKind, from: NodeId, to: NodeId) -> Option<Directed> {
-        let Some(directed) = Directed::new(from, to) else {
-            self.problems
-                .push(TrafficProblem::ToItself { kind, node: from });
-            self.node(from, At::Eud(kind));
-            return None;
+    ///
+    /// # Errors
+    /// Its node's problem, then [`TrafficProblem::NoGateway`].
+    fn internet(&self, kind: TrafficKind, from: NodeId, gateways: Gateways) -> Checked<()> {
+        let gateway = match gateways {
+            Gateways::InEveryRun => Ok(()),
+            Gateways::NotInEveryRun => Err(NonEmpty::new(TrafficProblem::NoGateway(kind))),
         };
-        self.node(from, At::Eud(kind));
-        self.node(to, At::Eud(kind));
-        Some(directed)
+        both(self.node(from, At::Eud(kind)), gateway).map(|((), ())| ())
     }
 
-    /// A list of distinct nodes, at least one, each taking part `at`. A node listed again is
-    /// reported once, as listed twice.
-    fn set(&mut self, kind: TrafficKind, nodes: Vec<NodeId>, at: At) -> Option<NodeSet> {
+    /// A flow between two EUDs.
+    ///
+    /// # Errors
+    /// [`TrafficProblem::ToItself`] from a node to itself, whose node is then checked once; each
+    /// node's problem.
+    fn directed(&self, kind: TrafficKind, from: NodeId, to: NodeId) -> Checked<Directed> {
+        let Some(directed) = Directed::new(from, to) else {
+            let mut problems = NonEmpty::new(TrafficProblem::ToItself { kind, node: from });
+            problems.extend(self.node(from, At::Eud(kind)).err().into_iter().flatten());
+            return Err(problems);
+        };
+        both(self.node(from, At::Eud(kind)), self.node(to, At::Eud(kind))).map(|((), ())| directed)
+    }
+
+    /// A list of distinct nodes, at least one, each taking part `at`.
+    ///
+    /// # Errors
+    /// Each node listed again, once each time, or not taking part as `at` asks, in the list's
+    /// order; then [`TrafficProblem::NoNodes`] for an empty list.
+    fn set(&self, kind: TrafficKind, nodes: Vec<NodeId>, at: At) -> Checked<NodeSet> {
         let mut seen = BTreeSet::new();
         let mut set = Vec::with_capacity(nodes.len());
+        let mut problems = Vec::new();
         for node in nodes {
             if !seen.insert(node) {
-                self.problems.push(TrafficProblem::Repeated { kind, node });
+                problems.push(TrafficProblem::Repeated { kind, node });
                 continue;
             }
-            self.node(node, at);
+            problems.extend(self.node(node, at).err().into_iter().flatten());
             set.push(node);
         }
-        if set.is_empty() {
-            self.problems.push(TrafficProblem::NoNodes(kind));
-            return None;
-        }
-        Some(NodeSet(set))
+        let listed = NonEmpty::try_from_vec(set)
+            .ok()
+            .ok_or_else(|| NonEmpty::new(TrafficProblem::NoNodes(kind)));
+        let distinct = NonEmpty::try_from_vec(problems).map_or(Ok(()), Err);
+        both(distinct, listed).map(|((), set)| NodeSet(set.into_vec()))
     }
 }
