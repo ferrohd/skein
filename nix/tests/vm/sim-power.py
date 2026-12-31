@@ -17,7 +17,8 @@ The run's events.csv gives each power event the times its journal line gives (AD
 interfaces of node 7 while it is off.
 No mesh interface leaves its channel or stops beaconing while its node is on the air (#388): a node's own interface
 taken out of its mesh by another node's released netlink socket (ADR-160) was deaf to its peers, which kept it as a
-peer, and the test passed. The same check runs in the dump of a wait that times out, so such a failure names the radio.
+peer, and the test passed. A mesh5 interface is judged from its join, not through its CAC (#752). The same check runs
+in the dump of a wait that times out, so such a failure names the radio.
 Pings run from simhost in a node's namespace, not in its container: node_up of 1's wait for node 4's reach may last
 until about 360 s, past node 4's reboot at 310 s, which halts node 4's container (#546).
 
@@ -32,7 +33,7 @@ import runpy
 import shlex
 from collections import Counter
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 node_state = runpy.run_path(params["node_state"])
 guest_files = runpy.run_path(params["guest_files"])
@@ -44,6 +45,13 @@ NODES = (1, 4, 7)
 POWER = sorted((float(event["at"]), event["kind"], int(event["node"])) for event in params["power"])
 # The current run of a node's mesh5 supplicant.
 MESH5_RUN = "journalctl _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value skein-static-wpa-mesh5) -o cat"
+# Each join of a node's mesh5 supplicant on every boot of its container, with its Unix time: the supplicant logs
+# MESH-GROUP-STARTED once the kernel's join returned, its radio on its channel (wpa_supplicant/mesh.c). Read on simhost
+# from the container's root (the template's /var/lib/nixos-containers), so a node that is off has its own too.
+MESH5_JOINS = (
+    "journalctl --root=/var/lib/nixos-containers/skein-{node} -u skein-static-wpa-mesh5 -o short-unix --no-pager -q"
+    " | grep -F MESH-GROUP-STARTED || true"
+)
 # How long a node on again takes to join on mesh5: its boot, then a CAC of its own, 60 s (ADR-109).
 MESH5_BACK = timedelta(seconds=90)
 # How long a node on again takes to be reached once its mesh5 is back, as with a real node that reboots within the 400-s
@@ -199,12 +207,16 @@ def silent(
     airtime: list[dict[str, str]],
     channel: list[dict[str, str]],
     played: list[dict[str, str]],
+    joins: dict[int, list[float]],
 ) -> list[str]:
     """Each mesh interface that left its channel, or whose radio sent no beacon in a whole second, while its node was on
     the air (#388). Once on a channel in a stretch on the air, an interface stays on one until the stretch ends; and
     once its radio beacons there, it beacons every 200 TU (04 §4.1), so in every whole second until its last dump on a
-    channel. A mesh5 radio is on its channel through its CAC and beacons only after it. Only the seconds channel.csv
-    holds are judged, without the band's records wmediumd lost (`missed`), any of which could be a beacon."""
+    channel. A mesh5 interface is judged from the first dump after its supplicant's first join in the stretch (`joins`,
+    #752): at its CAC's end its radio is on no channel until the supplicant joins, for a few ms (net/mac80211/mlme.c
+    releases the channel before it reports CAC_FINISHED), so a radio leaving its channel during its CAC is not judged
+    here (owner decision of 2026-12-31 on #752). Only the seconds channel.csv holds are judged, without the band's
+    records wmediumd lost (`missed`), any of which could be a beacon."""
     beacons: Counter[tuple[int, str, int]] = Counter()
     for r in airtime:
         if r["category"] == "beacon" and r["node"]:
@@ -214,10 +226,16 @@ def silent(
     for node in NODES:
         for start, end in on_air(node, played):
             for band in node_state["BANDS"]:
+                # A mesh5 interface that did not join in the stretch is not judged in it.
+                joined = -math.inf if band != "mesh5" else next((t for t in joins[node] if start <= t < end), None)
+                if joined is None:
+                    continue
                 dumps = sorted(
                     (float(r["t_s"]), r["frequency_mhz"] != "")
                     for r in interfaces
-                    if (r["node"], r["band"]) == (str(node), band) and start <= float(r["t_s"]) < end
+                    if (r["node"], r["band"]) == (str(node), band)
+                    and start <= float(r["t_s"]) < end
+                    and float(r["t_s"]) > joined
                 )
                 on = [t for t, tuned in dumps if tuned]
                 if not on:
@@ -235,6 +253,19 @@ def silent(
     return found
 
 
+def mesh5_joins(run: str) -> dict[int, list[float]]:
+    """When each node's mesh5 supplicant joined, in seconds of the run, in order: each join's Unix time in the journal,
+    less the run's t = 0 in its run.toml (RFC 3339, in UTC)."""
+    start = re.search(r'^start = "(.+)"$', guest_files["text"](machine, f"{run}/run.toml"), re.MULTILINE)
+    assert start, f"{run}/run.toml has no start"
+    t0 = datetime.fromisoformat(start.group(1)).timestamp()
+    joins: dict[int, list[float]] = {}
+    for node in NODES:
+        journal = guest_files["output"](machine, MESH5_JOINS.format(node=node)).decode()
+        joins[node] = sorted(float(line.split()[0]) - t0 for line in journal.splitlines())
+    return joins
+
+
 def silent_in_run() -> list[str]:
     """`silent` of the run's files so far."""
     run = run_dir()
@@ -243,6 +274,7 @@ def silent_in_run() -> list[str]:
         rows(f"{run}/metrics/airtime.csv"),
         rows(f"{run}/metrics/channel.csv"),
         rows(f"{run}/events.csv"),
+        mesh5_joins(run),
     )
 
 
@@ -352,6 +384,16 @@ with subtest("events.csv: each power event's row has its journal line's times; n
     assert [t for t in sampled if t >= on], sampled
 
 with subtest("no mesh interface left its channel or stopped beaconing while its node was on the air (#388)"):
+    # A mesh5 interface is judged from its join (#752), so each join must have been read: every node's mesh5 joined in
+    # its last stretch on the air (mesh5_back), and in each earlier one that lasted a boot and a CAC.
+    run = run_dir()
+    joins = mesh5_joins(run)
+    played_rows = rows(f"{run}/events.csv")
+    for node in NODES:
+        stretches = on_air(node, played_rows)
+        for start, end in stretches:
+            if (start, end) == stretches[-1] or end - start >= MESH5_BACK.total_seconds():
+                assert any(start <= t < end for t in joins[node]), (node, start, end, joins[node])
     found = silent_in_run()
     if found:
         machine.log(state())
