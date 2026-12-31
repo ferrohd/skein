@@ -10,8 +10,9 @@
 //! [`BandVerdict`] per band, or the error that keeps both bands down. [`preview`] gives the
 //! verdicts a node would get once its passphrase is in place, without one and holding none.
 //!
-//! Runtime checks here: A1, A4, A6, A14, A16 (05 §4). Profile data is not re-checked: Nix checked it at
-//! build time (ADR-076).
+//! The two TOML files are the node settings ([`crate::settings`]); this module adds the profiles and
+//! the passphrase, and the checks. Runtime checks here: A1, A4, A6, A14, A16 (05 §4). Profile data
+//! is not re-checked: Nix checked it at build time (ADR-076).
 
 use std::fmt;
 

@@ -12,10 +12,11 @@
 //! frequencies and channels, what the kernel reports of a link, and 04 §9's multicast groups and
 //! ports.
 //!
-//! Its shared types (`name`, `error`, `non_empty`, `units`, `mtu`, `testing`, `radio`,
-//! `identity`) name none of its configuration side (`config`, `regulatory`, `tx_power`,
-//! `chan_seq`, `keystream`, `node_id`, `fixtures`) or the mesh passphrase (`passphrase`, which
-//! names nothing else of the crate); each moves into a crate of its own (ADR-190).
+//! Its modules fall into the crates ADR-190 splits it into: the shared types (`name`, `error`,
+//! `non_empty`, `units`, `mtu`, `testing`, `radio`, `identity`), which name no other module; the
+//! node settings (`settings`), which name only the shared types; the mesh passphrase
+//! (`passphrase`), which names nothing else of the crate; and the profile data and the validator
+//! (`regulatory`, `config`, `tx_power`, `chan_seq`, `keystream`, `node_id`, `fixtures`).
 //!
 //! Pure and synchronous (ADR-075): no async runtime, HTTP, protobuf, netlink, GStreamer or systemd,
 //! and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Code shared by the daemons
