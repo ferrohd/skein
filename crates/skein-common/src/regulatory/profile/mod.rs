@@ -20,8 +20,11 @@ mod link;
 mod raw;
 
 pub use band::{
-    AllowedPairs, BandLimits, ChannelSelection, Dfs, Mesh5Band, Mesh24Band, ProfileError,
+    AllowedPairs, BandLimits, ChannelSelection, Dfs, Mesh5Band, Mesh24Band, PowerLimits,
+    ProfileError,
 };
+#[cfg(test)]
+pub(crate) use band::{MaxConducted, MaxEirp};
 pub use link::{BatmanTimers, LinkSettings, RssiThreshold};
 
 use raw::{RawMountings, RawProfile, RawShippedProfiles};
@@ -59,17 +62,25 @@ impl TryFrom<String> for ProfileName {
     }
 }
 
-/// An ISO 3166 alpha-2 regdomain for cfg80211: exactly two uppercase ASCII letters.
+/// An ISO 3166 alpha-2 regdomain for cfg80211: exactly two uppercase ASCII letters, which its only
+/// constructor, `TryFrom<String>`, checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Regdomain([u8; 2]);
 
 impl Regdomain {
     /// The two-letter code.
+    ///
+    /// # Panics
+    /// Never: the two letters are ASCII, which is UTF-8.
     #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "an invariant: the only constructor keeps two ASCII uppercase letters, which are \
+                  UTF-8; a code written into cfg80211 is never replaced by a made-up one"
+    )]
     pub fn as_str(&self) -> &str {
-        // Only built from two ASCII uppercase letters, so the fallback is never taken.
-        std::str::from_utf8(&self.0).unwrap_or("??")
+        std::str::from_utf8(&self.0).expect("two ASCII uppercase letters are UTF-8")
     }
 }
 

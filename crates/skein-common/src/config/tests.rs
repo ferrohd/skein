@@ -17,11 +17,10 @@ use crate::identity::MacAddress;
 use crate::name::assert_text_forms;
 use crate::non_empty::NonEmpty;
 use crate::regulatory::{
-    Khz, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mounting, Regdomain,
+    Khz, LinkSecurity, LinkSettings, MaxEirp, Mesh5Band, Mesh24Band, Mounting, PowerLimits,
+    Regdomain,
 };
-use crate::tx_power::{
-    self, Antenna, AntennaFault, Limit, MaxEirp, PowerLimits, TxCeiling, TxLevel,
-};
+use crate::tx_power::{self, Antenna, AntennaFault, Limit, TxCeiling, TxLevel};
 use crate::units::{Db, Dbi, Dbm};
 
 const PASSPHRASE: &[u8] = b"correct horse battery\n";
@@ -84,7 +83,7 @@ fn not_provisioned(items: &[MissingItem]) -> DownReason {
 /// The A16 reason of a band with these limits, gain (dBi), no feed loss and this request (dBm).
 fn below_minimum(limits: PowerLimits, gain: i16, request: Option<i16>) -> DownReason {
     DownReason::TxPowerBelowMinimum(
-        tx_power::ceiling(
+        tx_power::ceiling_within(
             limits,
             Antenna::new(Dbi::from_whole(gain), Db::ZERO).expect("passes A6"),
             request.map(Dbm::from_whole),

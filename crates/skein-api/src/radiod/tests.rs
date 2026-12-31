@@ -10,8 +10,8 @@ use skein_common::config::{Inputs, NODE_PATH, PassphraseError, PassphraseProblem
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::name::assert_text_forms;
 use skein_common::non_empty::NonEmpty;
-use skein_common::tx_power::{self, Antenna, AntennaFault, PowerLimits};
-use skein_common::units::{Db, Dbi, Dbm};
+use skein_common::testing::below_minimum;
+use skein_common::tx_power::AntennaFault;
 use strum::VariantArray;
 
 use super::*;
@@ -28,14 +28,7 @@ fn reason_of(kind: DownKind) -> config::DownReason {
         DownKind::MountingUnset => config::DownReason::MountingUnset,
         DownKind::MountingForbids => config::DownReason::MountingForbids(Mounting::Uas),
         DownKind::Antenna => config::DownReason::Antenna(AntennaFault::NegativeFeedLoss),
-        DownKind::TxPowerBelowMinimum => config::DownReason::TxPowerBelowMinimum(
-            tx_power::ceiling(
-                PowerLimits::new(None, None),
-                Antenna::new(Dbi::from_whole(5), Db::ZERO).expect("passes A6"),
-                Some(Dbm::from_whole(-1)),
-            )
-            .expect_err("a request below 0 dBm"),
-        ),
+        DownKind::TxPowerBelowMinimum => config::DownReason::TxPowerBelowMinimum(below_minimum()),
     }
 }
 

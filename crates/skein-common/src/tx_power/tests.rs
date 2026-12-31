@@ -17,9 +17,13 @@ use rstest::rstest;
 use serde::Deserialize;
 use strum::VariantArray;
 
-use super::*;
-use crate::fixtures::POWER_LIMITS_JSON;
+// The tables take the L5 reference profiles' limits too, which no image ships, so they run the
+// formula within bare power limits; `a_shipped_profiles_band_limits_give_the_same_ceiling` ties
+// that to the public `ceiling`.
+use super::{ceiling_within as ceiling, *};
+use crate::fixtures::{POWER_LIMITS_JSON, PROFILES_JSON};
 use crate::name::assert_text_forms;
+use crate::regulatory::{MaxConducted, MaxEirp, ProfileName, ShippedProfiles};
 
 /// `bands.<band>` of a profile, power fields only.
 #[derive(Deserialize)]
@@ -262,6 +266,34 @@ fn power_limits_keep_each_limit_in_its_place() {
     );
     let none = PowerLimits::new(None, None);
     assert_eq!((none.max_eirp(), none.max_conducted()), (None, None));
+}
+
+#[rstest]
+#[case::etsi_mesh24("mesh24", 5.0, 0.0, None)]
+#[case::etsi_mesh24_with_a_request("mesh24", 5.0, 0.0, Some(12.0))]
+#[case::etsi_mesh5_with_a_feed_loss_above_3_db("mesh5", 4.9, 4.5, None)]
+#[case::etsi_mesh24_below_the_minimum("mesh24", 21.0, 0.0, None)]
+fn a_shipped_profiles_band_limits_give_the_same_ceiling(
+    #[case] band: &str,
+    #[case] gain: f64,
+    #[case] loss: f64,
+    #[case] request: Option<f64>,
+) {
+    let profiles = ShippedProfiles::from_json(PROFILES_JSON).expect("the shipped profiles");
+    let etsi = profiles.get(ProfileName::Etsi).expect("etsi is shipped");
+    let limits = match band {
+        "mesh24" => etsi.mesh24().limits(),
+        "mesh5" => etsi.mesh5().limits(),
+        _ => panic!("no band {band}"),
+    };
+    assert_eq!(
+        super::ceiling(limits, antenna(gain, loss), request.map(dbm)),
+        ceiling(
+            limits_of("etsi", band),
+            antenna(gain, loss),
+            request.map(dbm)
+        )
+    );
 }
 
 #[test]
