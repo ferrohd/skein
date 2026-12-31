@@ -20,11 +20,13 @@ The bodies of the daemons' Unix-socket HTTP APIs, pinned by golden JSON (ADR-177
   compatibility: every body object refuses an unknown key (`deny_unknown_fields`), and every key is required, an
   optional value being `null` (`crate::nullable`, `crate::text::nullable`). The one key that depends on another is a
   band's `missing`: there for `not-provisioned` and only for it, never `null`.
-- A closed set of labels is an enum with strum text forms (ADR-094) whose texts are the labels skein-common's `kind()`
-  gives (`DownKind`, `ConfigErrorKind`); its tests pin both, for every variant.
+- A closed set a body carries is the domain's own enum (ADR-198): the validator's `CheckId`, `DownReasonKind`,
+  `MissingItemKind` and `ConfigErrorKind`, written and read by their text forms (`crate::text`). skein-api defines no
+  copy of one; the domain's tests pin the texts, and the golden JSON pins them on the wire.
 - A shape serde's derive would accept but no server sends goes through a private type in `raw.rs` and `TryFrom`
   (`BandState`: a check that is not its reason's is refused, and so are missing items on any reason but
-  `not-provisioned`); in Rust such data is an enum variant's (`DownReason::NotProvisioned(MissingItems)`).
+  `not-provisioned`); in Rust a band down is a `Down` whose private fields only its constructors set (`Down::new`
+  refuses `not-provisioned`, `Down::not_provisioned` takes the items, `From<&config::DownReason>`).
 - A missing item says only which item is missing, never anything of the passphrase's content.
 - Every body and case has a golden JSON file in `tests/golden/<daemon>/`, exposed by `fixtures` (feature `test-util`)
   to the servers' and the clients' tests; `tests/<daemon>.rs` writes each value as its file and reads it back, and

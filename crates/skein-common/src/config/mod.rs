@@ -27,15 +27,16 @@ mod table;
 mod values;
 mod verdict;
 
-pub use error::{ConfigError, RadioKey, Setting};
+pub use error::{ConfigError, ConfigErrorKind, RadioKey, Setting};
 pub use files::{Section, merge_tables};
 pub use mounting::Ground;
 pub use node_toml::{NodeToml, NodeTomlError};
 pub use paths::{DEFAULTS_PATH, NODE_PATH, PASSPHRASE_PATH, PROFILES_PATH, Paths, load};
 pub use values::{Callsign, Passphrase, PassphraseError};
 pub use verdict::{
-    BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, LinkProfile, Mesh5Plan,
-    Mesh24Plan, MeshCredentials, MissingItem, PassphraseProblem, Plan, PlanMesh,
+    BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, DownReasonKind,
+    LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, MissingItemKind,
+    PassphraseProblem, Plan, PlanMesh,
 };
 
 use checks::provisioning;

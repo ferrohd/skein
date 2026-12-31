@@ -1388,6 +1388,58 @@ fn mounting_section_check_and_key_names_round_trip() {
 }
 
 #[test]
+fn down_reason_kinds_print_as_their_labels_and_parse_back() {
+    assert_text_forms::<DownReasonKind>(&[
+        "config-unreadable",
+        "disabled-in-image",
+        "not-provisioned",
+        "callsign-required",
+        "mounting-unset",
+        "mounting-forbids-band",
+        "antenna-data-invalid",
+        "tx-power-below-minimum",
+    ]);
+}
+
+#[rstest]
+#[case::unreadable(DownReasonKind::Unreadable, None)]
+#[case::disabled_in_image(DownReasonKind::DisabledInImage, None)]
+#[case::not_provisioned(DownReasonKind::NotProvisioned, None)]
+#[case::callsign_required(DownReasonKind::CallsignRequired, Some(CheckId::A14))]
+#[case::mounting_unset(DownReasonKind::MountingUnset, Some(CheckId::A1))]
+#[case::mounting_forbids(DownReasonKind::MountingForbids, Some(CheckId::A4))]
+#[case::antenna(DownReasonKind::Antenna, Some(CheckId::A6))]
+#[case::tx_power_below_minimum(DownReasonKind::TxPowerBelowMinimum, Some(CheckId::A16))]
+fn each_down_reason_kind_names_its_check_of_05_4(
+    #[case] kind: DownReasonKind,
+    #[case] check: Option<CheckId>,
+) {
+    assert_eq!(kind.check(), check);
+}
+
+#[test]
+fn missing_item_kinds_print_as_their_names_in_order_and_parse_back() {
+    assert_text_forms::<MissingItemKind>(&["node-id", "mesh-name", "passphrase"]);
+    assert!(MissingItemKind::VARIANTS.is_sorted_by(|a, b| a < b));
+    assert_eq!(
+        MissingItemKind::from(&MissingItem::Passphrase(PassphraseProblem::NoFile)),
+        MissingItemKind::Passphrase
+    );
+}
+
+#[test]
+fn config_error_kinds_print_as_their_labels_and_parse_back() {
+    assert_text_forms::<ConfigErrorKind>(&[
+        "defaults-toml-invalid",
+        "node-toml-invalid",
+        "profiles-json-invalid",
+        "config-value-missing",
+        "profile-not-shipped",
+        "config-io",
+    ]);
+}
+
+#[test]
 fn a_missing_value_is_named_by_its_key() {
     assert_eq!(Setting::Profile.to_string(), "node.profile");
     assert_eq!(
