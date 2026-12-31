@@ -1,0 +1,403 @@
+From 87e6c8a9342e1c6019b850594596b11183a990c4 Mon Sep 17 00:00:00 2001
+From: Alessandro Ferrara <aleferrara1998@gmail.com>
+Date: Thu, 31 Dec 2026 15:55:04 +0100
+Subject: [PATCH] Lose a gray link's unicast data frames, never acknowledged
+
+A communication gray zone is a link whose broadcasts get through while
+its unicast data does not: neighbours see each other in their hellos
+and route over a link that carries nothing. Its causes are a
+receiver's ACKs lost on the way back, losses that hit long frames, or
+unicast rates the link no longer carries, and none of them follows
+from the link's SNR alone, which sets every frame's error probability.
+
+Add ONE_WAY_GRAY_UPDATE (request 27, reply 28): it makes one direction
+of a link gray, or not. On a gray direction every try of a unicast
+data frame is lost, so its sender gets no ACK, retries along its rate
+table, pays each try's airtime and ACK timeout, and gives up; its rate
+control sees the failures. Group addressed frames, decided per
+receiver at delivery, and unicast management and control frames keep
+the link's own error probability. The update needs no mode, as it
+acts on the frames, and replies as the SNR updates do. The gray
+directions are a list of address pairs, so they outlive a renumbering
+of the stations.
+
+Signed-off-by: Alessandro Ferrara <aleferrara1998@gmail.com>
+---
+ wmediumd/wmediumd.c                 | 59 ++++++++++++++++++++++++++++-
+ wmediumd/wmediumd.h                 | 19 ++++++++++
+ wmediumd/wserver.c                  | 49 ++++++++++++++++++++++++
+ wmediumd/wserver.h                  |  8 ++++
+ wmediumd/wserver_messages.c         | 20 ++++++++++
+ wmediumd/wserver_messages.h         | 29 ++++++++++++++
+ wmediumd/wserver_messages_network.c | 18 +++++++++
+ wmediumd/wserver_messages_network.h |  8 ++++
+ 8 files changed, 209 insertions(+), 1 deletion(-)
+
+diff --git a/wmediumd/wmediumd.c b/wmediumd/wmediumd.c
+index bd85cec..ce192de 100644
+--- a/wmediumd/wmediumd.c
++++ b/wmediumd/wmediumd.c
+@@ -500,7 +500,59 @@ void detect_mediums(struct wmediumd *ctx, struct station *src, struct station *d
+ }
+ static void deliver_frame(struct wmediumd *ctx, struct frame *frame);
+ 
+-/* A try of frame at rate, now: its error probability and its signal. */
++static struct gray_link *find_gray_link(struct wmediumd *ctx, const u8 *from,
++					const u8 *to)
++{
++	struct gray_link *link;
++
++	list_for_each_entry(link, &ctx->gray_links, list)
++		if (memcmp(link->from, from, ETH_ALEN) == 0 &&
++		    memcmp(link->to, to, ETH_ALEN) == 0)
++			return link;
++	return NULL;
++}
++
++bool link_is_gray(struct wmediumd *ctx, const u8 *sender, const u8 *receiver)
++{
++	return find_gray_link(ctx, sender, receiver) != NULL;
++}
++
++bool set_link_gray(struct wmediumd *ctx, const u8 *from, const u8 *to,
++		   bool gray)
++{
++	struct gray_link *link = find_gray_link(ctx, from, to);
++
++	if (gray && !link) {
++		link = malloc(sizeof(*link));
++		if (!link)
++			return false;
++		memcpy(link->from, from, ETH_ALEN);
++		memcpy(link->to, to, ETH_ALEN);
++		list_add_tail(&link->list, &ctx->gray_links);
++	} else if (!gray && link) {
++		list_del(&link->list);
++		free(link);
++	}
++	return true;
++}
++
++static void free_gray_links(struct wmediumd *ctx)
++{
++	struct gray_link *link, *tmp;
++
++	list_for_each_entry_safe(link, tmp, &ctx->gray_links, list) {
++		list_del(&link->list);
++		free(link);
++	}
++}
++
++/*
++ * A try of frame at rate, now: its error probability and its signal. A
++ * unicast data frame on a gray direction is lost, whatever its link: its
++ * sender gets no ACK, retries along its rate table and gives up. A group
++ * addressed frame has no receiver here, and a management or control frame
++ * keeps the link's error probability.
++ */
+ static void medium_link(void *data, struct frame *frame,
+ 			const struct tx_rate *rate, double *error_prob,
+ 			int *signal)
+@@ -519,6 +571,9 @@ static void medium_link(void *data, struct frame *frame,
+ 	*error_prob = ctx->get_error_prob(ctx, snr, rate, frame->freq,
+ 					  frame->data_len, frame->sender,
+ 					  deststa);
++	if (deststa && frame_is_data(frame) &&
++	    link_is_gray(ctx, frame->sender->addr, deststa->addr))
++		*error_prob = 1.0;
+ }
+ 
+ static double medium_draw(void *data)
+@@ -1438,6 +1493,7 @@ int main(int argc, char *argv[])
+ 		w_logf(&ctx, LOG_NOTICE, "Input configuration file: %s\n", config_file);
+ 	}
+ 	INIT_LIST_HEAD(&ctx.stations);
++	INIT_LIST_HEAD(&ctx.gray_links);
+ 	medium_init(&ctx.medium, &ctx.stations);
+ 	if (load_config(&ctx, config_file, per_file, full_dynamic))
+ 		return EXIT_FAILURE;
+@@ -1491,6 +1547,7 @@ int main(int argc, char *argv[])
+ 	free(ctx.cb);
+ 	free(ctx.intf);
+ 	free(ctx.per_matrix);
++	free_gray_links(&ctx);
+ 
+ 	return EXIT_SUCCESS;
+ }
+diff --git a/wmediumd/wmediumd.h b/wmediumd/wmediumd.h
+index 4036bd2..2693397 100644
+--- a/wmediumd/wmediumd.h
++++ b/wmediumd/wmediumd.h
+@@ -251,8 +251,27 @@ struct wmediumd {
+ 
+ 	struct frames frames;		/* -f: a record of each frame */
+ 	struct medium medium;		/* the tries on the air (medium.c) */
++	/* The gray directions, struct gray_link by their list, under
++	 * snr_lock: each loses every try of its unicast data frames. */
++	struct list_head gray_links;
+ };
+ 
++/* A gray direction of a link, by its stations' addresses, so it outlives
++ * a renumbering of the stations. */
++struct gray_link {
++	u8 from[ETH_ALEN];
++	u8 to[ETH_ALEN];
++	struct list_head list;
++};
++
++/* Whether sender -> receiver is gray; under snr_lock. */
++bool link_is_gray(struct wmediumd *ctx, const u8 *sender, const u8 *receiver);
++
++/* Makes from -> to gray, or not; under snr_lock as writer. Returns false
++ * if it could not allocate. */
++bool set_link_gray(struct wmediumd *ctx, const u8 *from, const u8 *to,
++		   bool gray);
++
+ struct hwsim_tx_rate {
+ 	signed char idx;
+ 	unsigned char count;
+diff --git a/wmediumd/wserver.c b/wmediumd/wserver.c
+index 1572883..fe52330 100644
+--- a/wmediumd/wserver.c
++++ b/wmediumd/wserver.c
+@@ -221,6 +221,48 @@ int handle_one_way_snr_update_request(struct request_ctx *ctx, const one_way_snr
+     return ret;
+ }
+ 
++int handle_one_way_gray_update_request(struct request_ctx *ctx, const one_way_gray_update_request *request) {
++    one_way_gray_update_response response;
++    struct station *sender = NULL;
++    struct station *receiver = NULL;
++    struct station *station;
++
++    response.request = *request;
++    pthread_rwlock_wrlock(&snr_lock);
++
++    list_for_each_entry(station, &ctx->ctx->stations, list) {
++        if (memcmp(&request->from_addr, station->addr, ETH_ALEN) == 0) {
++            sender = station;
++        }
++        if (memcmp(&request->to_addr, station->addr, ETH_ALEN) == 0) {
++            receiver = station;
++        }
++    }
++
++    if (!sender || !receiver) {
++        w_logf(ctx->ctx, LOG_WARNING,
++               LOG_PREFIX "Could not perform one-way gray update from=" MAC_FMT ", to=" MAC_FMT ", gray=%d; station(s) not found\n",
++               MAC_ARGS(request->from_addr), MAC_ARGS(request->to_addr), request->gray);
++        response.update_result = WUPDATE_INTF_NOTFOUND;
++    } else if (!set_link_gray(ctx->ctx, sender->addr, receiver->addr, request->gray != 0)) {
++        w_logf(ctx->ctx, LOG_ERR, LOG_PREFIX "Could not perform one-way gray update: out of memory\n");
++        pthread_rwlock_unlock(&snr_lock);
++        return WACTION_ERROR;
++    } else {
++        w_logf(ctx->ctx, LOG_NOTICE, LOG_PREFIX "Performing one-way gray update: from=" MAC_FMT ", to=" MAC_FMT ", gray=%d\n",
++               MAC_ARGS(sender->addr), MAC_ARGS(receiver->addr), request->gray != 0);
++        response.update_result = WUPDATE_SUCCESS;
++    }
++    pthread_rwlock_unlock(&snr_lock);
++
++    int ret = wserver_send_msg(ctx->sock_fd, &response, one_way_gray_update_response);
++    if (ret < 0) {
++        w_logf(ctx->ctx, LOG_ERR, "Error on one-way gray update response: %s\n", strerror(abs(ret)));
++        return WACTION_ERROR;
++    }
++    return ret;
++}
++
+ int handle_position_update_request(struct request_ctx *ctx, const position_update_request *request) {
+     position_update_response response;
+     response.request = *request;
+@@ -595,6 +637,13 @@ int receive_handle_request(struct request_ctx *ctx) {
+         } else {
+             return handle_one_way_snr_update_request(ctx, &request);
+         }
++    } else if (recv_type == WSERVER_ONE_WAY_GRAY_UPDATE_REQUEST_TYPE) {
++        one_way_gray_update_request request;
++        if ((ret = wserver_recv_msg(ctx->sock_fd, &request, one_way_gray_update_request))) {
++            return parse_recv_msg_rest_error(ctx->ctx, ret);
++        } else {
++            return handle_one_way_gray_update_request(ctx, &request);
++        }
+     } else if (recv_type == WSERVER_ERRPROB_UPDATE_REQUEST_TYPE) {
+         errprob_update_request request;
+         if ((ret = wserver_recv_msg(ctx->sock_fd, &request, errprob_update_request))) {
+diff --git a/wmediumd/wserver.h b/wmediumd/wserver.h
+index 82873f1..b003aec 100644
+--- a/wmediumd/wserver.h
++++ b/wmediumd/wserver.h
+@@ -56,6 +56,14 @@ int handle_snr_update_request(struct request_ctx *ctx, const snr_update_request
+  */
+ int handle_one_way_snr_update_request(struct request_ctx *ctx, const one_way_snr_update_request *request);
+ 
++/**
++ * Handle a one_way_gray_update_request: make from_addr -> to_addr gray, or
++ * not. It needs no mode: it acts on unicast data frames in every one
++ * @param ctx The request_ctx context
++ * @param request The received request
++ */
++int handle_one_way_gray_update_request(struct request_ctx *ctx, const one_way_gray_update_request *request);
++
+ /**
+  * Handle a position_update_request and pass it to wmediumd
+  * @param ctx The request_ctx context
+diff --git a/wmediumd/wserver_messages.c b/wmediumd/wserver_messages.c
+index 7630d73..3646872 100644
+--- a/wmediumd/wserver_messages.c
++++ b/wmediumd/wserver_messages.c
+@@ -135,6 +135,14 @@ int send_one_way_snr_update_response(int sock, const one_way_snr_update_response
+     align_send_msg(sock, elem, one_way_snr_update_response, WSERVER_ONE_WAY_SNR_UPDATE_RESPONSE_TYPE)
+ }
+ 
++int send_one_way_gray_update_request(int sock, const one_way_gray_update_request *elem) {
++    align_send_msg(sock, elem, one_way_gray_update_request, WSERVER_ONE_WAY_GRAY_UPDATE_REQUEST_TYPE)
++}
++
++int send_one_way_gray_update_response(int sock, const one_way_gray_update_response *elem) {
++    align_send_msg(sock, elem, one_way_gray_update_response, WSERVER_ONE_WAY_GRAY_UPDATE_RESPONSE_TYPE)
++}
++
+ int recv_snr_update_request(int sock, snr_update_request *elem) {
+     align_recv_msg(sock, elem, snr_update_request, WSERVER_SNR_UPDATE_REQUEST_TYPE)
+ }
+@@ -231,6 +239,14 @@ int recv_one_way_snr_update_response(int sock, one_way_snr_update_response *elem
+     align_recv_msg(sock, elem, one_way_snr_update_response, WSERVER_ONE_WAY_SNR_UPDATE_RESPONSE_TYPE)
+ }
+ 
++int recv_one_way_gray_update_request(int sock, one_way_gray_update_request *elem) {
++    align_recv_msg(sock, elem, one_way_gray_update_request, WSERVER_ONE_WAY_GRAY_UPDATE_REQUEST_TYPE)
++}
++
++int recv_one_way_gray_update_response(int sock, one_way_gray_update_response *elem) {
++    align_recv_msg(sock, elem, one_way_gray_update_response, WSERVER_ONE_WAY_GRAY_UPDATE_RESPONSE_TYPE)
++}
++
+ int wserver_recv_msg_base(int sock_fd, wserver_msg *base, int *recv_type) {
+     int ret = recvfull(sock_fd, base, sizeof(wserver_msg), 0, 0);
+     if (ret) {
+@@ -286,6 +302,10 @@ ssize_t get_msg_size_by_type(int type) {
+             return sizeof(one_way_snr_update_request);
+         case WSERVER_ONE_WAY_SNR_UPDATE_RESPONSE_TYPE:
+             return sizeof(one_way_snr_update_response);
++        case WSERVER_ONE_WAY_GRAY_UPDATE_REQUEST_TYPE:
++            return sizeof(one_way_gray_update_request);
++        case WSERVER_ONE_WAY_GRAY_UPDATE_RESPONSE_TYPE:
++            return sizeof(one_way_gray_update_response);
+         default:
+             return -1;
+     }
+diff --git a/wmediumd/wserver_messages.h b/wmediumd/wserver_messages.h
+index 218221b..1317469 100644
+--- a/wmediumd/wserver_messages.h
++++ b/wmediumd/wserver_messages.h
+@@ -66,6 +66,8 @@
+ #define WSERVER_MEDIUM_UPDATE_RESPONSE_TYPE 24
+ #define WSERVER_ONE_WAY_SNR_UPDATE_REQUEST_TYPE 25
+ #define WSERVER_ONE_WAY_SNR_UPDATE_RESPONSE_TYPE 26
++#define WSERVER_ONE_WAY_GRAY_UPDATE_REQUEST_TYPE 27
++#define WSERVER_ONE_WAY_GRAY_UPDATE_RESPONSE_TYPE 28
+ 
+ #define SPECIFIC_MATRIX_MAX_SIZE_IDX (12)
+ #define SPECIFIC_MATRIX_MAX_RATE_IDX (12)
+@@ -113,6 +115,25 @@ typedef snr_update_request one_way_snr_update_request;
+ 
+ typedef snr_update_response one_way_snr_update_response;
+ 
++/*
++ * A one-way gray update makes from_addr -> to_addr gray (gray = 1) or not
++ * (gray = 0): on a gray direction every try of a unicast data frame is
++ * lost, while group addressed, management and control frames keep the
++ * link's own error probability.
++ */
++typedef struct __packed {
++    wserver_msg base;
++    u8 from_addr[ETH_ALEN];
++    u8 to_addr[ETH_ALEN];
++    u8 gray;
++} one_way_gray_update_request;
++
++typedef struct __packed {
++    wserver_msg base;
++    one_way_gray_update_request request;
++    u8 update_result;
++} one_way_gray_update_response;
++
+ typedef struct __packed {
+     wserver_msg base;
+     u8 sta_addr[ETH_ALEN];
+@@ -336,6 +357,10 @@ int send_one_way_snr_update_request(int sock, const one_way_snr_update_request *
+ 
+ int send_one_way_snr_update_response(int sock, const one_way_snr_update_response *elem);
+ 
++int send_one_way_gray_update_request(int sock, const one_way_gray_update_request *elem);
++
++int send_one_way_gray_update_response(int sock, const one_way_gray_update_response *elem);
++
+ int recv_snr_update_request(int sock, snr_update_request *elem);
+ 
+ int recv_snr_update_response(int sock, snr_update_response *elem);
+@@ -388,6 +413,10 @@ int recv_one_way_snr_update_request(int sock, one_way_snr_update_request *elem);
+ 
+ int recv_one_way_snr_update_response(int sock, one_way_snr_update_response *elem);
+ 
++int recv_one_way_gray_update_request(int sock, one_way_gray_update_request *elem);
++
++int recv_one_way_gray_update_response(int sock, one_way_gray_update_response *elem);
++
+ double custom_fixed_point_to_floating_point(u32 fixed_point);
+ 
+ u32 custom_floating_point_to_fixed_point(double floating_point);
+diff --git a/wmediumd/wserver_messages_network.c b/wmediumd/wserver_messages_network.c
+index b6066bb..5bb879a 100644
+--- a/wmediumd/wserver_messages_network.c
++++ b/wmediumd/wserver_messages_network.c
+@@ -326,3 +326,21 @@ void ntoh_one_way_snr_update_request(one_way_snr_update_request *elem) {
+ void ntoh_one_way_snr_update_response(one_way_snr_update_response *elem) {
+     ntoh_snr_update_response(elem);
+ }
++
++void hton_one_way_gray_update_request(one_way_gray_update_request *elem) {
++    hton_base(&elem->base);
++}
++
++void hton_one_way_gray_update_response(one_way_gray_update_response *elem) {
++    hton_base(&elem->base);
++    hton_one_way_gray_update_request(&elem->request);
++}
++
++void ntoh_one_way_gray_update_request(one_way_gray_update_request *elem) {
++    ntoh_base(&elem->base);
++}
++
++void ntoh_one_way_gray_update_response(one_way_gray_update_response *elem) {
++    ntoh_base(&elem->base);
++    ntoh_one_way_gray_update_request(&elem->request);
++}
+diff --git a/wmediumd/wserver_messages_network.h b/wmediumd/wserver_messages_network.h
+index a59f9ef..47545a2 100644
+--- a/wmediumd/wserver_messages_network.h
++++ b/wmediumd/wserver_messages_network.h
+@@ -111,6 +111,10 @@ void hton_one_way_snr_update_request(one_way_snr_update_request *elem);
+ 
+ void hton_one_way_snr_update_response(one_way_snr_update_response *elem);
+ 
++void hton_one_way_gray_update_request(one_way_gray_update_request *elem);
++
++void hton_one_way_gray_update_response(one_way_gray_update_response *elem);
++
+ void ntoh_base(wserver_msg *elem);
+ 
+ void ntoh_snr_update_request(snr_update_request *elem);
+@@ -161,4 +165,8 @@ void ntoh_one_way_snr_update_request(one_way_snr_update_request *elem);
+ 
+ void ntoh_one_way_snr_update_response(one_way_snr_update_response *elem);
+ 
++void ntoh_one_way_gray_update_request(one_way_gray_update_request *elem);
++
++void ntoh_one_way_gray_update_response(one_way_gray_update_response *elem);
++
+ #endif //WMEDIUMD_WSERVER_MESSAGES_NETWORK_H
+-- 
+2.56.1
+

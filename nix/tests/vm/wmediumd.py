@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""VM test wmediumd (S1.11, S2.18-S2.20, S2.02b; ADR-063, ADR-087-ADR-089, ADR-096): the simulator's medium.
+"""VM test wmediumd (S1.11, S2.18-S2.20, S2.02b, S2.14c; ADR-063, ADR-087-ADR-089, ADR-096, ADR-204): the simulator's
+medium.
 
 The pinned Mininet-WiFi fork of wmediumd, with Skein's patches, mediates the frames of the simulator's patched
 mac80211_hwsim radios (channels=1, 08 §2.1). Its wserver socket changes a link at runtime in each of its three modes:
-SNR_UPDATE and ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE (08 §2.3). Rate control follows the SNR at HT and
-VHT rates in the 04 §4.1 configuration, keeps learning under Block Ack sessions, and unicast management frames follow
-the link. With one medium per band a busy mesh5 link no longer delays mesh24's frames (#211). wmediumd reports each
+SNR_UPDATE and ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE (08 §2.3); ONE_WAY_GRAY_UPDATE makes one
+direction of a link gray in any mode, losing its unicast data frames while its broadcasts and unicast management frames
+pass (Skein's patch 0011, ADR-204). Rate control follows the SNR at HT and VHT rates in the 04 §4.1 configuration, keeps
+learning under Block Ack sessions, and unicast management frames follow the link. With one medium per band a busy mesh5 link no longer delays mesh24's frames (#211). wmediumd reports each
 frame it queues to the socket of its -f, with every rate it tried (Skein's patch 0006, ADR-112). A radio that is busy
 when wmediumd stops still sends on hwsim's own medium (ADR-139).
 
@@ -99,6 +101,29 @@ def update(mode: str, request: tuple[object, ...], logged: str) -> None:
 
 def set_snr(sender: str, receiver: str, snr: int) -> None:
     update("snr", ("snr", sender, receiver, snr), f"Performing SNR update: from={sender}, to={receiver}, snr={snr}")
+
+
+def set_gray(mode: str, gray: int) -> None:
+    """Makes both directions of A and B's link gray (1) or not (0)."""
+    for sender, receiver in ((A, B), (B, A)):
+        update(
+            mode,
+            ("gray", sender, receiver, gray),
+            f"Performing one-way gray update: from={sender}, to={receiver}, gray={gray}",
+        )
+
+
+def tx_failed() -> int:
+    """The frames A gave up sending to B: mac80211's count of frames never acknowledged."""
+    found = re.search(r"tx failed:\s+(\d+)", machine.succeed(f"iw dev wlan0 station get {B}"))
+    assert found, "no tx failed in A's station entry for B"
+    return int(found[1])
+
+
+def frame_control(record: dict) -> tuple[int, str]:
+    """A frame record's frame type (0 management, 1 control, 2 data) and its receiver address (addr1)."""
+    frame = bytes.fromhex(record["prefix"])
+    return (frame[0] >> 2) & 0b11, frame[4:10].hex(":")
 
 
 def start_wmediumd(mode: str) -> None:
@@ -387,9 +412,68 @@ with subtest("no frame crosses a cut link, management frames included (S2.19, #2
     update("snr", ("snr-one-way", A, B, 30), f"Performing one-way SNR update: from={A}, to={B}, snr=30")
     link_up()
 
+with subtest("ONE_WAY_GRAY_UPDATE: every try of a unicast data frame lost, broadcasts and management pass (S2.14c)"):
+    # ADR-204, both directions: echo requests each way, 40 in 8 s, and A's broadcast echo requests, group-addressed data.
+    # Each knows the other's MAC for good: an ARP reply, unicast, would be lost, and with it every echo request. B's
+    # mesh path to A is deleted, so B's next echo request sends a path request (broadcast) and A answers it with a path
+    # reply, a unicast action frame (#205); A's failed frames bring Block Ack requests, unicast control frames.
+    machine.succeed(
+        f"ip neigh replace 192.0.2.2 lladdr {B} dev wlan0 nud permanent",
+        f"ip -n b neigh replace 192.0.2.1 lladdr {A} dev wlan1 nud permanent",
+    )
+    set_gray("snr", 1)
+    failed = tx_failed()
+    phy = machine.succeed("ip netns exec b cat /sys/class/net/wlan1/phy80211/name").strip()
+    machine.succeed(f"ip netns exec b iw phy {phy} interface add monb type monitor", "ip -n b link set monb up")
+    # Past the frames in flight at the update.
+    machine.sleep(duration=timedelta(seconds=1))
+    capture("gray", "b", "monb", "/tmp/gray.pcap", f"wlan addr2 {A}")
+    for unit, command in (
+        ("a-to-b", "ping -i 0.2 -c 40 -W 1 192.0.2.2"),
+        ("b-to-a", "ip netns exec b ping -i 0.2 -c 40 -W 1 192.0.2.1"),
+        ("broadcast", "ping -b -I wlan0 -c 8 -W 1 192.0.2.255"),
+    ):
+        # The unit's PATH is the shell's, so `ip netns exec` finds ping.
+        machine.succeed(f'systemd-run --unit=gray-{unit} --collect --setenv=PATH="$PATH" {command}')
+    # Fails if B has no path to A just then: it is resolving one anyway.
+    machine.execute(f"ip netns exec b iw dev wlan1 mpath del {A}")
+    # 300 records outlast the echo requests: about 10 s (measured 2026-12-31).
+    out = guest_files["output"](machine, f"python3 {params['frames']} {FRAMES} 300 10").decode()
+    machine.wait_until_fails("systemctl is-active --quiet capture-gray", timeout=timedelta(seconds=30))
+    records = [json.loads(line) for line in out.splitlines()]
+    unicast = [r for r in records if r["transmitter"] == A and frame_control(r) == (2, B)]
+    tries = [sum(a["tries"] for a in r["attempts"]) for r in unicast]
+    print(f"A's unicast data frames to B: {len(unicast)}; tries: {tries}")
+    assert unicast, "A sent B no unicast data frame"
+    # HWSIM_TX_STAT_ACK: none acknowledged, each tried more than once.
+    assert all(r["flags"] & 0b100 == 0 for r in unicast), [r for r in unicast if r["flags"] & 0b100]
+    assert all(n > 1 for n in tries), tries
+    assert tx_failed() > failed, "A gave up on no frame to B"
+
+    def heard(expression: str) -> int:
+        """The frames from A that B heard and expression matches."""
+        return len(machine.succeed(f"tcpdump -r /tmp/gray.pcap -n '{expression}' 2>/dev/null").splitlines())
+
+    kinds = {
+        "unicast data": f"type data and wlan addr1 {B}",
+        "unicast management": f"type mgt and wlan addr1 {B}",
+        "unicast control": f"type ctl and wlan addr1 {B}",
+        "broadcast data": "type data and wlan addr1 ff:ff:ff:ff:ff:ff",
+    }
+    counts = {kind: heard(expression) for kind, expression in kinds.items()}
+    print(f"B heard from A across the gray link: {counts}")
+    assert counts["unicast data"] == 0, counts
+    assert all(counts[kind] > 0 for kind in ("unicast management", "unicast control", "broadcast data")), counts
+    machine.succeed(
+        "ip netns exec b iw dev monb del", "ip neigh del 192.0.2.2 dev wlan0", "ip -n b neigh del 192.0.2.1 dev wlan1"
+    )
+    set_gray("snr", 0)
+    link_up()
+
 with subtest("wserver replies: unknown station, update of another mode"):
     assert wserver("snr", A, UNKNOWN, 30) == "interface-not-found"
     assert wserver("snr-one-way", UNKNOWN, B, 30) == "interface-not-found"
+    assert wserver("gray", A, UNKNOWN, 1) == "interface-not-found"
     assert wserver("errprob", A, B, 0.5) == "wrong-mode"
 
 with subtest("frames reach only radios on the same channel"):
@@ -452,7 +536,7 @@ with subtest("one medium per band (ADR-096): a busy mesh5 link leaves mesh24 as 
     stop_wmediumd("snr-bands")
     assert bands[1] < UNCHANGED * bands[0], bands
 
-with subtest("error-probability mode, HT mesh: ERRPROB_UPDATE cuts and restores the link"):
+with subtest("error-probability mode, HT mesh: ERRPROB_UPDATE cuts and restores the link, and so does a gray link"):
     # No rate fails here, so rate control reaches 2-stream MCS 12-15, which the kernel received only once S2.19 gave it a
     # legacy rate it has (#198).
     start_wmediumd("errprob")
@@ -460,6 +544,11 @@ with subtest("error-probability mode, HT mesh: ERRPROB_UPDATE cuts and restores 
     update("errprob", ("errprob", A, B, 1.0), f"Performing ERRPROB update: from={A}, to={B}, errprob=1.000000")
     link_down()
     update("errprob", ("errprob", A, B, 0.0), f"Performing ERRPROB update: from={A}, to={B}, errprob=0.000000")
+    link_up()
+    # A gray link needs no mode (ADR-204).
+    set_gray("errprob", 1)
+    link_down()
+    set_gray("errprob", 0)
     link_up()
     stop_wmediumd("errprob")
 

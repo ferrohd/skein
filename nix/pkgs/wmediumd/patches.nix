@@ -68,5 +68,12 @@
       # Offered to the fork once merged here.
       upstream = null;
     }
+    {
+      file = "0011-Lose-a-gray-link-s-unicast-data-frames-never-acknowl.patch";
+      issue = 685;
+      purpose = "ONE_WAY_GRAY_UPDATE: a gray direction loses every try of its unicast data frames (08 §2.3, ADR-204)";
+      # Offered to the fork once merged here.
+      upstream = null;
+    }
   ];
 }

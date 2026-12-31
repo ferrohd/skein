@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# VM test `wmediumd` (S1.11, S2.18–S2.20, S2.02b; ADR-063, ADR-087–ADR-089, ADR-096): the simulator's medium. The
-# pinned Mininet-WiFi fork of wmediumd, with Skein's patches, mediates the frames of the simulator's
-# patched mac80211_hwsim radios (channels=1, 08 §2.1). Its wserver socket changes a link at runtime in
-# each of its three modes: SNR_UPDATE and ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and POSITION_UPDATE
-# (08 §2.3). Rate control follows the SNR at HT and VHT rates in the 04 §4.1 configuration, keeps
-# learning under Block Ack sessions, and unicast management frames follow the link. With one medium
-# per band a busy mesh5 link no longer delays mesh24's frames (#211).
+# VM test `wmediumd` (S1.11, S2.18–S2.20, S2.02b, S2.14c; ADR-063, ADR-087–ADR-089, ADR-096, ADR-204): the
+# simulator's medium. The pinned Mininet-WiFi fork of wmediumd, with Skein's patches, mediates the frames
+# of the simulator's patched mac80211_hwsim radios (channels=1, 08 §2.1). Its wserver socket changes a
+# link at runtime in each of its three modes: SNR_UPDATE and ONE_WAY_SNR_UPDATE, ERRPROB_UPDATE and
+# POSITION_UPDATE (08 §2.3); ONE_WAY_GRAY_UPDATE makes a direction gray in any mode, losing its unicast
+# data frames while broadcasts and unicast management frames pass (ADR-204). Rate control follows the
+# SNR at HT and VHT rates in the 04 §4.1 configuration, keeps learning under Block Ack sessions, and
+# unicast management frames follow the link. With one medium per band a busy mesh5 link no longer
+# delays mesh24's frames (#211).
 # Nodes A and B form an open HT 802.11s mesh on channel 11 from two network namespaces, so their frames
 # cross the medium; node C is on channel 6. Nodes D and E run Skein's wpa_supplicant with the 04 §4.1
 # configuration: mesh24 on 1+5 and mesh5 on the DFS pair 100+104. Script: wmediumd.py; wserver
