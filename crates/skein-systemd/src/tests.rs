@@ -761,7 +761,7 @@ fn a_name_that_is_no_unit_name_says_which_and_why() {
 
 #[test]
 fn every_unit_type_reads_back_from_systemds_name_and_names_units() {
-    skein_common::name::assert_text_forms::<UnitType>(&[
+    skein_common::testing::assert_text_forms::<UnitType>(&[
         "service",
         "socket",
         "device",
@@ -782,7 +782,7 @@ fn every_unit_type_reads_back_from_systemds_name_and_names_units() {
 
 #[test]
 fn every_job_result_reads_back_from_systemds_name() {
-    skein_common::name::assert_text_forms::<JobResult>(&[
+    skein_common::testing::assert_text_forms::<JobResult>(&[
         "done",
         "canceled",
         "timeout",
@@ -801,7 +801,7 @@ fn every_job_result_reads_back_from_systemds_name() {
 
 #[test]
 fn every_state_reads_back_from_systemds_name_and_only_stopped_ones_are_not_running() {
-    skein_common::name::assert_text_forms::<ActiveState>(&[
+    skein_common::testing::assert_text_forms::<ActiveState>(&[
         "active",
         "reloading",
         "inactive",

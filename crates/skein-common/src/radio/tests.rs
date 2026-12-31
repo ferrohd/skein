@@ -9,7 +9,7 @@ use rstest::rstest;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::name::assert_text_forms;
+use crate::testing::assert_text_forms;
 
 #[test]
 fn a_value_per_band_is_total_and_keyed_by_band() {

@@ -24,5 +24,5 @@ fn the_placeholders_are_those_of_08_section_2_2(
 
 #[test]
 fn a_propagation_model_is_named_as_in_a_scenario() {
-    skein_common::name::assert_text_forms::<PropagationModel>(&["log_normal_shadowing"]);
+    skein_common::testing::assert_text_forms::<PropagationModel>(&["log_normal_shadowing"]);
 }

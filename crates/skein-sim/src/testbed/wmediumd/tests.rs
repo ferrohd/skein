@@ -117,7 +117,11 @@ fn a_single_node_has_a_medium_of_one_station_per_band_and_its_two_radios_cut() {
 
 #[test]
 fn a_cuts_text_form_is_the_comment_of_its_link() {
-    skein_common::name::assert_text_forms::<Cut>(&["across-bands", "band-down", "other-channel"]);
+    skein_common::testing::assert_text_forms::<Cut>(&[
+        "across-bands",
+        "band-down",
+        "other-channel",
+    ]);
 }
 
 /// What a node's settings do to its bands, in the property test of the cuts.

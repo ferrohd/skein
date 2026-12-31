@@ -666,7 +666,7 @@ fn every_event_kind_is_read_by_its_name_and_printed_with_it() {
     for (i, &kind) in EventKind::VARIANTS.iter().enumerate() {
         assert_eq!(event_kind_index(kind), i, "EventKind::VARIANTS order");
     }
-    skein_common::name::assert_text_forms::<EventKind>(&[
+    skein_common::testing::assert_text_forms::<EventKind>(&[
         "node_down",
         "node_up",
         "crash",

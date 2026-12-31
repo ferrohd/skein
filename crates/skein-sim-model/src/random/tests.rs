@@ -4,7 +4,7 @@
 //! Tests of `sim-rng-v1` against the golden vectors of `tools/link-budget-reference`.
 
 use serde_json::Value as Json;
-use skein_common::name::assert_text_forms;
+use skein_common::testing::assert_text_forms;
 use skein_common::testing::node_id;
 
 use super::*;

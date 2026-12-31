@@ -43,11 +43,6 @@ impl Seed {
         )
     }
 
-    #[cfg(test)]
-    pub(super) const fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-
     /// The seed's bytes, the keystream's key.
     #[must_use]
     pub(super) const fn as_bytes(&self) -> &[u8; 32] {
@@ -116,3 +111,6 @@ pub(super) fn order(mesh_id: &MeshId, pairs: &AllowedPairs) -> NonEmpty<Pair40> 
     );
     ordered
 }
+
+#[cfg(test)]
+mod testing;

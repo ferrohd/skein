@@ -12,7 +12,7 @@
 use skein_common::units::Dbm;
 
 use super::PowerLimits;
-use super::profile::{MaxConducted, MaxEirp};
+use super::profile::testing::{MaxConducted, MaxEirp};
 
 /// The two limits of a band for a test, each by its name, so that they cannot be swapped, as
 /// [`PowerLimits`]' own constructor takes them by their types.

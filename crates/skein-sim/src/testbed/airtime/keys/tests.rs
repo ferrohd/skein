@@ -10,7 +10,7 @@ use skein_common::identity::MacRole;
 use skein_common::radio::Band;
 use skein_common::testing::node_id;
 
-use skein_common::name::assert_text_forms;
+use skein_common::testing::assert_text_forms;
 
 use super::*;
 use crate::testbed::airtime::frame::Category;

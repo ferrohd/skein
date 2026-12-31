@@ -533,7 +533,7 @@ fn every_traffic_kind_is_read_by_its_name_and_printed_with_it() {
     for (i, &kind) in TrafficKind::VARIANTS.iter().enumerate() {
         assert_eq!(traffic_kind_index(kind), i, "TrafficKind::VARIANTS order");
     }
-    skein_common::name::assert_text_forms::<TrafficKind>(&[
+    skein_common::testing::assert_text_forms::<TrafficKind>(&[
         "ptt",
         "cot",
         "geochat",
@@ -808,5 +808,5 @@ fn the_longest_flow_names_file_is_a_whole_path_component() {
 
 #[test]
 fn every_protocol_is_read_by_its_name_and_printed_with_it() {
-    skein_common::name::assert_text_forms::<Transport>(&["tcp", "udp"]);
+    skein_common::testing::assert_text_forms::<Transport>(&["tcp", "udp"]);
 }

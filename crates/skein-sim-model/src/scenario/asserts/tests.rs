@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use rstest::rstest;
-use skein_common::name::assert_text_forms;
+use skein_common::testing::assert_text_forms;
 
 use super::check::Selector;
 use super::*;

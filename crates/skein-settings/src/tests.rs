@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use proptest::prelude::*;
-use skein_common::name::assert_text_forms;
+use skein_common::testing::assert_text_forms;
 use strum::VariantArray;
 
 use super::*;

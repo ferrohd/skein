@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::future::{self, Future};
 
 use nix::errno::Errno;
-use skein_common::name::assert_text_forms;
+use skein_common::testing::assert_text_forms;
 
 use super::*;
 use crate::testbed::fakes::Transcript;

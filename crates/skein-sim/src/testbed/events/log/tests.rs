@@ -331,5 +331,5 @@ fn a_log_is_never_written_over() {
 
 #[test]
 fn every_note_is_written_and_read_by_its_name() {
-    skein_common::name::assert_text_forms::<Note>(&["end", "placeholder"]);
+    skein_common::testing::assert_text_forms::<Note>(&["end", "placeholder"]);
 }
