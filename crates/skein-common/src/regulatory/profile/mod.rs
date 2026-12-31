@@ -31,7 +31,7 @@ use raw::{RawMountings, RawProfile, RawShippedProfiles};
 use crate::name::{TextForm, UnknownName};
 use crate::radio::{Band, Mounting, PerBand, ProfileName, Regdomain};
 
-/// `/etc/skein/profiles.json`, the shipped profiles Nix writes (ADR-076).
+/// `/etc/skein/profiles.json` (ADR-076).
 pub const PROFILES_PATH: &str = "/etc/skein/profiles.json";
 
 /// Regulatory database variant (05 §5.1). The text form is the name in the profile data.
