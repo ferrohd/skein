@@ -384,3 +384,25 @@ fn a_kernels_time_out_is_the_steps_own(
 ) {
     assert_eq!(outcome(&io::ErrorKind::TimedOut.into(), step), step);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_sessions_answer_holds_no_record_of_zeros_in_its_future() {
+    let net = FakeNet::new(NET_RATE);
+    let plan = plan("every_s = 5\nsize_b = 65536");
+    let job = job(&plan);
+    let tls = SessionTls::for_server(eud_address(job.directed.receiver())).expect("set up");
+    let listener = net
+        .listen(Endpoint::eud(job.directed.receiver()))
+        .await
+        .expect("listening");
+    let target = SocketAddrV4::new(eud_address(job.directed.receiver()), listener.port());
+    let stream = net
+        .connect(Endpoint::eud(job.directed.sender()), target)
+        .await
+        .expect("connected");
+    let acceptor = TlsAcceptor::from(Arc::clone(&tls.server));
+    let answering = answer(&plan, job, &acceptor, stream);
+    // Its response's records come from a static (`ZEROS`), not from an array of its own.
+    let size = size_of_val(&answering);
+    assert!(size < RECORD, "{size} bytes");
+}

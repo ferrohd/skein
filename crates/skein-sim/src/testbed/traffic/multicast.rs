@@ -104,6 +104,12 @@ const SDES_NAME: u8 = 2;
 const SDES_END: u8 = 0;
 /// A sender report without report blocks, in 32-bit words less one (RFC 3550 §6.4.1).
 const SR_LENGTH: u16 = 6;
+/// A source description's header and its chunk's SSRC, in 32-bit words (RFC 3550 §6.5).
+const SDES_HEADER_WORDS: u16 = 2;
+/// An SDES item's type and length octets, before its text (RFC 3550 §6.5).
+const SDES_ITEM_HEADER: u16 = 2;
+/// The octets of a 32-bit word.
+const WORD: u16 = 4;
 /// The CS6 class's code point (07 §7.1: `qos-dscp=48`).
 const CS6: u8 = 48;
 /// The DSCP's place in the TOS byte (RFC 2474 §3).
@@ -119,6 +125,18 @@ struct RtpHeader {
     marker_type: u8,
     sequence: U16,
     timestamp: U32,
+    ssrc: U32,
+}
+
+/// An RTCP source description's header and its one chunk's SSRC (RFC 3550 §6.5), before the
+/// chunk's items.
+#[derive(Debug, Clone, Copy, IntoBytes, Immutable)]
+#[repr(C)]
+struct SdesHeader {
+    /// V, P and SC.
+    version_sc: u8,
+    packet_type: u8,
+    length: U16,
     ssrc: U32,
 }
 
@@ -162,6 +180,9 @@ const _: () = {
     assert!(offset_of!(RtpHeader, ssrc) == 8);
     let words = (SR_LENGTH as usize).saturating_add(1);
     assert!(size_of::<SenderReport>() == words.saturating_mul(size_of::<u32>()));
+    assert!(
+        size_of::<SdesHeader>() == (SDES_HEADER_WORDS as usize).saturating_mul(size_of::<u32>())
+    );
     assert!(size_of::<PttDatagram>() == RTP_DATAGRAM as usize);
     assert!(offset_of!(PttDatagram, header) == RTP_HEADER);
 };
@@ -295,8 +316,13 @@ impl PttDatagram {
 /// does (RFC 3550 §5.1).
 pub(super) const fn rtp_timestamp(first: u32, since: Duration) -> u32 {
     let ticks = since.as_nanos().saturating_mul(TICKS_PER_MS) / NANOS_PER_MS;
-    let [.., a, b, c, d] = ticks.to_be_bytes();
-    first.wrapping_add(u32::from_be_bytes([a, b, c, d]))
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "RTP's timestamp wraps at 2^32 (RFC 3550 §5.1): its low 32 bits"
+    )]
+    let wrapped = ticks as u32;
+    first.wrapping_add(wrapped)
 }
 
 /// What a talker's RTCP report says (RFC 3550 §6.4.1): its SSRC and node, its time, the RTP
@@ -326,13 +352,24 @@ impl Report {
     pub(super) fn packet(self) -> Vec<u8> {
         let name = format!("skein-{}", self.node);
         let name = name.as_bytes();
-        // "skein-254" is 9 bytes: an item's length always fits.
-        let length = u8::try_from(name.len()).unwrap_or(u8::MAX);
-        let seconds = u32::try_from(self.at.as_secs()).unwrap_or(u32::MAX);
-        // The fraction of a second in 2^-32 s: below 2^32, as a subsecond's nanoseconds are
-        // below 10^9.
-        let fraction = (u64::from(self.at.subsec_nanos()) << 32) / 1_000_000_000;
-        let fraction = u32::try_from(fraction).unwrap_or(u32::MAX);
+        #[expect(
+            clippy::expect_used,
+            reason = "skein-N, with N at most 254, is at most 9 bytes"
+        )]
+        let length = u8::try_from(name.len()).expect("a node's name fits an item");
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "NTP's 32-bit seconds wrap (RFC 5905 §6): their low 32 bits"
+        )]
+        let seconds = self.at.as_secs() as u32;
+        // The fraction of a second in 2^-32 s.
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "below 2^32, as a subsecond's nanoseconds are below 10^9"
+        )]
+        let fraction = ((u64::from(self.at.subsec_nanos()) << 32) / 1_000_000_000) as u32;
         let report = SenderReport {
             version_rc: RTP_VERSION,
             packet_type: RTCP_SR,
@@ -344,22 +381,31 @@ impl Report {
             packets: U32::new(self.packets),
             octets: U32::new(self.octets),
         };
+        // The chunk's items, CNAME and NAME, each a type, a length and the name, and their end,
+        // padded to 32 bits; the SDES's length is its words less one (§6.5).
+        let items = SDES_ITEM_HEADER
+            .saturating_add(u16::from(length))
+            .saturating_mul(2)
+            .saturating_add(1);
+        let words = SDES_HEADER_WORDS.saturating_add(items.div_ceil(WORD));
+        let sdes = SdesHeader {
+            // One chunk: the count of 1 in the first byte's low bits.
+            version_sc: RTP_VERSION | 1,
+            packet_type: RTCP_SDES,
+            length: U16::new(words.saturating_sub(1)),
+            ssrc: U32::new(self.ssrc),
+        };
         let mut out = report.as_bytes().to_vec();
-        let sdes = out.len();
-        // One chunk: the count of 1 in the first byte's low bits.
-        out.extend([RTP_VERSION | 1, RTCP_SDES, 0, 0]);
-        out.extend(self.ssrc.to_be_bytes());
+        let end = out
+            .len()
+            .saturating_add(usize::from(words.saturating_mul(WORD)));
+        out.extend(sdes.as_bytes());
         for item in [SDES_CNAME, SDES_NAME] {
             out.extend([item, length]);
             out.extend(name);
         }
         out.push(SDES_END);
-        out.resize(out.len().next_multiple_of(4), 0);
-        let words = (out.len().saturating_sub(sdes) / 4).saturating_sub(1);
-        let [_, _, high, low] = u32::try_from(words).unwrap_or(0).to_be_bytes();
-        if let Some(field) = out.get_mut(sdes.saturating_add(2)..sdes.saturating_add(4)) {
-            field.copy_from_slice(&[high, low]);
-        }
+        out.resize(end, 0);
         out
     }
 }

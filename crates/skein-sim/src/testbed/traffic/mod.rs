@@ -13,8 +13,12 @@
 //! nodes' namespaces, at their management addresses (10.73.N.1), as pttd's will be (ADR-121).
 //! Every datagram carries its flow, its sequence number among its sender's and its send time
 //! (`packet`), and every namespace shares simhost's one clock: the receiver knows each
-//! datagram's one-way delay exactly. Only PTT is marked, CS6 as pttd marks it (07 §7.1): an EUD
-//! sends unmarked, as a phone does, and its node classes what it forwards (S3.10).
+//! datagram's one-way delay exactly. It leaves out a datagram that is not its flow's, and one of
+//! its flow's longer than any flow sends or from none of its senders: each is counted by kind and
+//! logged once a minute (`LeftOut`), but for one not the flow's at a group's or the broadcasts'
+//! receiver, which gets those of every flow to them. Only PTT is marked, CS6 as pttd marks it
+//! (07 §7.1): an EUD sends unmarked, as a phone does, and its node classes what it forwards
+//! (S3.10).
 //!
 //! - **`probe`:** [`PROBE_SIZE`] datagrams every [`PROBE_INTERVAL`] (T3).
 //! - **`bulk` over UDP:** datagrams of its size at its rate.
@@ -48,6 +52,7 @@ use std::future::{self, Future};
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::num::NonZeroU16;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -85,7 +90,7 @@ use self::tls::TlsSetupError;
 use super::clock::{since, ticks};
 use super::plan::{Netns, eud_address};
 use super::ports::{EnterError, Entrances, NotHeld};
-use super::recorder::{RecorderError, Threaded, ThreadedRecorder, WorkError};
+use super::recorder::{ByKind, Counted, RecorderError, Threaded, ThreadedRecorder, WorkError};
 use super::wire::{IPV4_HEADER, UDP_HEADER};
 use crate::output::RunDir;
 
@@ -147,6 +152,9 @@ const FRAME_SCHEDULE: Schedule = match Schedule::every(FRAME) {
 const GREEDY_CHUNK: usize = 64 * 1024;
 /// A received datagram's room: more than the largest a flow sends.
 const DATAGRAM_ROOM: usize = 2048;
+/// How often a flow's receiver logs the datagrams it left out that it should not have got: once a
+/// minute, as the metrics' failed dumps (ADR-111 item 7), from the run's t = 0.
+const LEFT_OUT_LOGGED_EVERY: Duration = Duration::from_secs(60);
 /// How often the flows' files are written out.
 const FLUSH_PERIOD: Duration = Duration::from_secs(1);
 /// The time over which a stream's receiver counts bytes.
@@ -280,7 +288,9 @@ pub(crate) trait Datagram {
         to: SocketAddrV4,
     ) -> impl Future<Output = io::Result<()>> + Send;
 
-    /// Waits for a datagram and puts it in `buffer`; its length.
+    /// Waits for a datagram and puts it in `buffer`; its length. Cancel-safe: dropped before it
+    /// is ready, it took no datagram, as a flow's receiver drops it each minute to log what it left
+    /// out (`receive_each`).
     fn recv(&self, buffer: &mut [u8]) -> impl Future<Output = io::Result<usize>> + Send;
 }
 
@@ -288,11 +298,12 @@ pub(crate) trait Datagram {
 /// [`Sockets`].
 pub(crate) trait Group {
     /// Waits for a datagram to the group, or to the broadcast address, from an address other than
-    /// its own, and puts its payload in `buffer`; its length and its source.
+    /// its own, and puts it in `buffer`: where its payload is there, and its source. Cancel-safe,
+    /// as [`Datagram::recv`] is.
     fn recv_from(
         &self,
         buffer: &mut [u8],
-    ) -> impl Future<Output = io::Result<(usize, Ipv4Addr)>> + Send;
+    ) -> impl Future<Output = io::Result<(Range<usize>, Ipv4Addr)>> + Send;
 }
 
 /// A TCP connection of [`Sockets`].
@@ -788,11 +799,24 @@ trait Receiver {
     /// What it says of a datagram's source.
     type Source;
 
-    /// Waits for a datagram and puts its payload in `buffer`: its length, and its source.
+    /// What it makes of a datagram that is not the flow's.
+    const STRAYS: Strays;
+
+    /// Waits for a datagram and puts it in `buffer`: where its payload is there, and its source.
     fn receive(
         &self,
         buffer: &mut [u8],
-    ) -> impl Future<Output = io::Result<(usize, Self::Source)>> + Send;
+    ) -> impl Future<Output = io::Result<(Range<usize>, Self::Source)>> + Send;
+}
+
+/// What a flow's receiver makes of a datagram that is not the flow's.
+#[derive(Debug, Clone, Copy)]
+enum Strays {
+    /// A problem, counted: its socket is the flow's own, whose port no other sender has.
+    Counted,
+    /// Expected, and left out unseen: a group, or the mesh subnet's broadcast address, which every
+    /// flow to it shares, as any other sender to it.
+    Expected,
 }
 
 /// A datagram flow's receiving socket, which says nothing of a datagram's source: the flow has
@@ -802,51 +826,144 @@ struct Unicast<'a, D>(&'a D);
 impl<D: Datagram> Receiver for Unicast<'_, D> {
     type Source = ();
 
-    fn receive(&self, buffer: &mut [u8]) -> impl Future<Output = io::Result<(usize, ())>> + Send {
-        self.0.recv(buffer).map_ok(|length| (length, ()))
+    const STRAYS: Strays = Strays::Counted;
+
+    fn receive(
+        &self,
+        buffer: &mut [u8],
+    ) -> impl Future<Output = io::Result<(Range<usize>, ())>> + Send {
+        self.0.recv(buffer).map_ok(|length| (0..length, ()))
     }
 }
 
 impl<G: Group> Receiver for G {
     type Source = Ipv4Addr;
 
+    const STRAYS: Strays = Strays::Expected;
+
     fn receive(
         &self,
         buffer: &mut [u8],
-    ) -> impl Future<Output = io::Result<(usize, Ipv4Addr)>> + Send {
+    ) -> impl Future<Output = io::Result<(Range<usize>, Ipv4Addr)>> + Send {
         self.recv_from(buffer)
+    }
+}
+
+/// A datagram a flow's receiver left out that it should not have got: counted by kind, and logged
+/// once a minute and when the run stops ([`ByKind`]).
+#[derive(Debug, Error)]
+enum LeftOut {
+    /// On the flow's own socket, a datagram that is not the flow's.
+    #[error("{bytes} bytes for flow {flow} at node {by}, not the flow's")]
+    Stray {
+        /// The flow.
+        flow: FlowName,
+        /// The receiving node.
+        by: NodeId,
+        /// The datagram's bytes.
+        bytes: usize,
+    },
+    /// A datagram of the flow longer than any flow sends, or cut short at the receiver's room
+    /// ([`DATAGRAM_ROOM`]).
+    #[error("a datagram of flow {flow} at node {by} of {bytes} bytes, longer than any flow sends")]
+    TooLong {
+        /// The flow.
+        flow: FlowName,
+        /// The receiving node.
+        by: NodeId,
+        /// The datagram's bytes, as received.
+        bytes: usize,
+    },
+    /// A datagram of the flow from an address none of its senders has.
+    #[error("a datagram of flow {flow} at node {by} from {from}, which none of its senders has")]
+    UnknownSender {
+        /// The flow.
+        flow: FlowName,
+        /// The receiving node.
+        by: NodeId,
+        /// The datagram's source address.
+        from: Ipv4Addr,
+    },
+}
+
+impl Counted for LeftOut {
+    const LOGGED_AS: &'static str = "flow datagrams left out in the last minute";
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Stray { .. } => "flow-datagram-stray",
+            Self::TooLong { .. } => "flow-datagram-too-long",
+            Self::UnknownSender { .. } => "flow-sender-unknown",
+        }
     }
 }
 
 /// Records every datagram of the flow that `socket` brings `by`, until the run stops: its header
 /// where `framing` puts it, its sender the one `sender_of` finds from what `socket` says of its
-/// source. One from none of the flow's senders is left out.
+/// source. One that is not the flow's is left out, as the socket's [`Receiver::STRAYS`] says; one
+/// of the flow's longer than any flow sends, or from none of its senders, is left out and counted.
 async fn receive_each<R: Receiver>(
     flow: &FlowPlan,
     by: NodeId,
     framing: Framing,
     socket: &R,
-    sender_of: impl Fn(R::Source) -> Option<NodeId>,
+    sender_of: impl Fn(R::Source) -> Result<NodeId, LeftOut>,
     rows: &Rows,
     start: Instant,
 ) -> Result<Infallible, RecorderError<TrafficError>> {
     let mut buffer = vec![0; DATAGRAM_ROOM];
+    let mut left_out = ByKind::new(1);
+    let mut minutes = ticks(
+        start.checked_add(LEFT_OUT_LOGGED_EVERY).unwrap_or(start),
+        LEFT_OUT_LOGGED_EVERY,
+    );
     loop {
-        let received = socket.receive(&mut buffer).await;
-        let (length, from) = received.map_err(|source| TrafficError::Receive {
+        let received = tokio::select! {
+            // Both are cancel-safe: a receive cancelled took no datagram ([`Datagram::recv`],
+            // [`Group::recv_from`]).
+            biased;
+            _ = minutes.tick() => {
+                left_out.tick();
+                continue;
+            }
+            received = socket.receive(&mut buffer) => received,
+        };
+        let (payload, from) = received.map_err(|source| TrafficError::Receive {
             flow: flow.name.clone(),
             source,
         })?;
         let t = since(start);
-        let Some(sender) = sender_of(from) else {
+        let datagram = buffer.get(payload).unwrap_or_default();
+        let header = datagram.get(framing.header_at()..).and_then(Header::read);
+        let Some(header) = header.filter(|header| header.flow == flow.index) else {
+            match R::STRAYS {
+                Strays::Counted => left_out.add(LeftOut::Stray {
+                    flow: flow.name.clone(),
+                    by,
+                    bytes: datagram.len(),
+                }),
+                Strays::Expected => {}
+            }
             continue;
         };
-        let header = buffer
-            .get(framing.header_at()..length)
-            .and_then(Header::read)
-            .filter(|h| h.flow == flow.index);
-        let Some(header) = header else {
+        // No flow sends one longer than the model's largest, which a row's `u16` holds.
+        let bytes = u16::try_from(datagram.len())
+            .ok()
+            .filter(|&bytes| bytes <= DATAGRAM_MAX_BYTES);
+        let Some(bytes) = bytes else {
+            left_out.add(LeftOut::TooLong {
+                flow: flow.name.clone(),
+                by,
+                bytes: datagram.len(),
+            });
             continue;
+        };
+        let sender = match sender_of(from) {
+            Ok(sender) => sender,
+            Err(unknown) => {
+                left_out.add(unknown);
+                continue;
+            }
         };
         let row = Row::Datagram(records::Datagram {
             t,
@@ -856,7 +973,7 @@ async fn receive_each<R: Receiver>(
             },
             sender,
             seq: header.seq,
-            bytes: u16::try_from(length).unwrap_or(u16::MAX),
+            bytes,
         });
         rows.send((flow.index, row)).await?;
     }
@@ -875,7 +992,7 @@ async fn receive_datagrams<D: Datagram>(
         directed.receiver(),
         Framing::Bare,
         &Unicast(socket),
-        |()| Some(directed.sender()),
+        |()| Ok(directed.sender()),
         rows,
         start,
     )
@@ -1007,6 +1124,11 @@ async fn receive_group<G: Group>(
             .iter()
             .find(|&&(_, at)| at == source)
             .map(|&(sender, _)| sender)
+            .ok_or_else(|| LeftOut::UnknownSender {
+                flow: flow.name.clone(),
+                by: receiving.by,
+                from: source,
+            })
     };
     receive_each(
         flow,
@@ -1043,6 +1165,7 @@ async fn talk<S: Sockets>(
                 node,
                 socket,
                 rtp,
+                sequence: rtp.sequence,
                 frames: 0,
                 packets: 0,
             })
@@ -1072,13 +1195,15 @@ async fn talk<S: Sockets>(
     receive_and_send(receive, [send_talkspurts(flow, job, talkers, rows, start)]).await
 }
 
-/// A talker as it talks: its node, its socket, where its RTP starts, the frames it has sent and
-/// the packets of them its kernel took.
+/// A talker as it talks: its node, its socket, where its RTP starts, its next RTP sequence number,
+/// the frames it has sent and the packets of them its kernel took.
 #[derive(Debug)]
 struct Talker<D> {
     node: NodeId,
     socket: D,
     rtp: RtpStart,
+    /// From its first, one more each frame, wrapping as RTP's does (RFC 3550 §5.1).
+    sequence: u16,
     frames: u32,
     packets: u32,
 }
@@ -1115,7 +1240,6 @@ async fn send_talkspurts<D: Datagram>(
             let since_flow = due
                 .saturating_duration_since(start)
                 .saturating_sub(flow.start);
-            let [low, high, ..] = talker.frames.to_le_bytes();
             let seq = u64::from(talker.frames);
             let datagram = PttDatagram::new(
                 Rtp {
@@ -1124,10 +1248,7 @@ async fn send_talkspurts<D: Datagram>(
                     } else {
                         Talkspurt::Goes
                     },
-                    sequence: talker
-                        .rtp
-                        .sequence
-                        .wrapping_add(u16::from_le_bytes([low, high])),
+                    sequence: talker.sequence,
                     timestamp: rtp_timestamp(talker.rtp.timestamp, since_flow),
                     ssrc: talker.rtp.ssrc,
                 },
@@ -1138,6 +1259,7 @@ async fn send_talkspurts<D: Datagram>(
                 },
             );
             talker.frames = talker.frames.saturating_add(1);
+            talker.sequence = talker.sequence.wrapping_add(1);
             match talker.socket.send_to(datagram.as_bytes(), media).await {
                 Ok(()) => {
                     sent = sent.saturating_add(1);
@@ -1240,9 +1362,8 @@ async fn accept_each<L: Listener, F: Future<Output = ()>>(
 async fn read_all<R: AsyncRead + Unpin>(mut stream: R, received: &AtomicU64) {
     let mut buffer = vec![0; GREEDY_CHUNK];
     while let Ok(length @ 1..) = stream.read(&mut buffer).await {
-        let length = u64::try_from(length).unwrap_or(u64::MAX);
         received.update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
-            bytes.saturating_add(length)
+            bytes.saturating_add(count_of(length))
         });
     }
 }
@@ -1382,6 +1503,28 @@ fn close_reason(error: &io::Error) -> CloseReason {
         io::ErrorKind::WriteZero => CloseReason::ClosedByPeer,
         _ => CloseReason::IoError,
     }
+}
+
+/// `length` bytes as a count: no target has a `usize` wider than a `u64` (asserted), so none is
+/// lost.
+#[expect(
+    clippy::as_conversions,
+    reason = "usize to u64 widens (asserted below); std has no From for it"
+)]
+const fn count_of(length: usize) -> u64 {
+    const { assert!(usize::BITS <= u64::BITS) };
+    length as u64
+}
+
+/// `bytes` as a length in memory: no target has a `usize` narrower than a `u32` (asserted), so
+/// none is lost.
+#[expect(
+    clippy::as_conversions,
+    reason = "u32 to usize widens (asserted below); std has no From for it"
+)]
+const fn length_of(bytes: u32) -> usize {
+    const { assert!(usize::BITS >= u32::BITS) };
+    bytes as usize
 }
 
 /// The run's flows on a thread of their own, with a runtime of its own (ADR-110), their sockets

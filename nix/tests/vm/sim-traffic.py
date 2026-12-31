@@ -314,7 +314,10 @@ with subtest("beacons under load: each node's mesh24 beacons once each 200-TU in
     machine.log(f"beacons from {DOWNLOAD_START} s to {DOWNLOAD_END} s: {dict(sent)}, allowed {allowed}")
 
 
-with subtest("the run ends by itself, removes its testbed, records its ending and judges its asserts"):
+with subtest(
+    "the run ends by itself, removes its testbed, records its ending and judges its asserts; no receiver left out a "
+    "datagram it should not have got"
+):
     machine.wait_until_succeeds(
         f"systemctl show -p ActiveState --value {UNIT} | grep -qx failed", timeout=timedelta(seconds=120)
     )
@@ -323,6 +326,7 @@ with subtest("the run ends by itself, removes its testbed, records its ending an
     journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
     assert f"the scenario's duration elapsed; testbed removed; measured in {run}" in journal, journal
     assert "7 of 8 asserts held" in journal, journal
+    assert "flow datagrams left out" not in journal, journal
     assert 'ending = "elapsed"' in machine.succeed(f"cat {run}/run.toml")
     report = judged(f"{run}/report/asserts.csv")
     verdicts = {key: r["verdict"] for key, r in report.items()}

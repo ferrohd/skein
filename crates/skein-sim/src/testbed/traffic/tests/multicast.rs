@@ -318,3 +318,55 @@ async fn a_talkspurt_stops_when_the_window_closes() {
         sent.last()
     );
 }
+
+#[test]
+fn a_group_counts_a_flows_datagram_from_none_of_its_senders_but_not_one_of_no_flow() {
+    let runtime = paused_runtime();
+    let mut sent_by = BTreeSet::new();
+    let log = logged(|| {
+        sent_by = runtime.block_on(async {
+            let net = FakeNet::new(NET_RATE);
+            let traffic = "[[traffic]]\nkind = \"cot\"\nfrom = [4]\nevery_s = 30\nsize_b = 101\n";
+            let plans = plans_of(&line(), traffic);
+            // Node 7, which is none of the flow's senders, sends one datagram of the flow to its
+            // group and one of no flow; nodes 1 and 4 get both.
+            let stray = net
+                .multicast(Endpoint::eud(node_id(7)), Marking::Unmarked)
+                .await
+                .expect("a socket");
+            let mut of_the_flow = [0; 101];
+            Header {
+                flow: FlowIndex::from(0),
+                seq: 99,
+                sent: Duration::ZERO,
+            }
+            .write(of_the_flow.first_chunk_mut().expect("the header's slot"));
+            let sending = async {
+                tokio::time::sleep(secs(1.0)).await;
+                for datagram in [&of_the_flow[..], b"no flow's"] {
+                    stray.send_to(datagram, SA_GROUP).await.expect("sent");
+                }
+            };
+            let (played, ()) = tokio::join!(play_plans(&plans, &net, secs(70.0)), sending);
+            rows_of(&played, 0)
+                .into_iter()
+                .map(|(_, _, sender, ..)| sender)
+                .collect::<BTreeSet<_>>()
+        });
+    });
+    assert_eq!(sent_by, BTreeSet::from([node_id(4)]), "no row of node 7's");
+    let mut lines: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.split_once(" left out in the last minute "))
+        .map(|(_, line)| line)
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [1, 4].map(|by| format!(
+            "kind=flow-sender-unknown count=1 error=a datagram of flow cot-1 at node {by} from \
+             10.73.7.100, which none of its senders has"
+        )),
+        "{log}"
+    );
+}

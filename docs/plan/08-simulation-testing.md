@@ -710,7 +710,10 @@ On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`,
     `t_s,event,sender,receiver,seq,bytes,sent_s`, a row per datagram `sent` and per receiver that `received` it, so
     gaps, losses and one-way delays follow exactly (every namespace shares one clock). `seq` counts a sender's
     datagrams in the flow; a datagram sent to a group or to the broadcast address names no receiver (ADR-121,
-    ADR-140).
+    ADR-140). A receiver leaves out, with no row, a datagram on its own socket that is not its flow's, one of its
+    flow's longer than any flow sends (1472 B) and one of its flow's from none of its senders: each is counted by
+    kind and logged once a minute. Other flows' datagrams at a group or the broadcast address, which every flow to it
+    shares, and what a packet socket's filter refuses are not counted.
   - Stream flows (TCP `bulk`): `t_s,event,sender,receiver,bytes,reason`: `connected`, each second's bytes `received`,
     `closed` with its reason.
   - Session flows (`tcp_tls`): `t_s,sender,receiver,session,outcome,started_s,connect_s,handshake_s,ttfb_s,ttlb_s,
