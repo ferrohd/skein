@@ -50,7 +50,7 @@ use wl_nl80211::Nl80211Handle;
 
 use super::lock;
 use super::netlink::genl::{
-    Family, Message, Wiphy, acknowledged, flag, set_wiphy_netns, text_attr, u32_attr, wiphy_dump,
+    Family, Message, Wiphy, acknowledged, flag, move_wiphy, text_attr, u32_attr, wiphy_dump,
 };
 use super::netlink::{Connection, NetlinkError, Opened};
 use super::plan::{Netns, Radio};
@@ -291,7 +291,7 @@ impl Radios for Genl {
     async fn move_to(&self, radio: Placed<'_, NewRadio>) -> Result<(), PortError> {
         let (radio, into) = radio.into_parts();
         let handle = self.socket(radio.radio.node())?;
-        acknowledged(handle, set_wiphy_netns(radio.wiphy, into.as_fd())).await?;
+        move_wiphy(handle, radio.wiphy, into.as_fd()).await?;
         Ok(())
     }
 

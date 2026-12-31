@@ -104,6 +104,49 @@ fn up_starts_the_medium_builds_node_after_node_prepares_then_boots_them_and_down
 }
 
 #[test]
+fn a_plan_whose_events_name_a_node_it_lacks_fails_at_placing_them_and_its_testbed_is_removed() {
+    // A scenario's events name only its nodes (skein-sim-model's checks): another's stand in.
+    let other = run(
+        "[[nodes]]\nid = 9\ntrajectory = { kind = \"static\", pos = [0.0, 0.0], height_m = 1.5 }\n\
+         [[events]]\nat_s = 1\nkind = \"crash\"\nnode = 9\n",
+    );
+    let plan = two_nodes().with_events(other.events().clone());
+    let log = CallLog::default();
+    let mut lock = RunLock::fake();
+    let mut result = None;
+    let logs = logged(|| result = Some(block_on(up(&mut lock, &plan, ports(&log)))));
+    let Some(Err(failed)) = result else {
+        panic!("the setup places the events");
+    };
+    assert_eq!(failed.step, Step::PlaceEvents);
+    assert_eq!(failed.kind(), "place-events");
+    assert!(
+        matches!(failed.source, StepError::Port(PortError::NotHeld(netns)) if netns == Netns::Node(node_id(9))),
+        "{:?}",
+        failed.source
+    );
+    assert!(failed.rollback.is_empty(), "{:?}", failed.rollback);
+    let calls = log.calls();
+    let built = building_two_nodes().len();
+    assert_eq!(calls[..built], building_two_nodes());
+    assert_eq!(
+        calls[built..],
+        [
+            Call::RemoveContainer(node_id(1)),
+            Call::RemoveContainer(node_id(4)),
+            Call::DetachNode(Netns::Node(node_id(1))),
+            Call::DetachNode(Netns::Node(node_id(4))),
+            Call::DestroyRadios,
+            Call::DeleteNamespace(Netns::Node(node_id(4))),
+            Call::DeleteNamespace(Netns::Eud(node_id(1))),
+            Call::DeleteNamespace(Netns::Node(node_id(1))),
+            Call::StopMedium,
+        ]
+    );
+    assert!(!logs.contains("dropped without being removed"), "{logs}");
+}
+
+#[test]
 fn a_testbed_is_up_under_the_runs_lock_which_no_second_run_takes_until_it_is_down() {
     let dir = tempfile::tempdir().expect("a directory");
     let path = dir.path().join("lock");
@@ -528,6 +571,7 @@ fn removal_goes_on_past_steps_that_fail_and_reports_each(#[case] failing: Vec<Ca
 #[case::set_links(Step::SetLinks)]
 #[case::prepare_container(Step::PrepareContainer(node_id(4)))]
 #[case::boot_container(Step::BootContainer(node_id(4)))]
+#[case::place_node(Step::PlaceNode(node_id(4)))]
 #[case::place_events(Step::PlaceEvents)]
 fn every_step_says_what_it_does_and_what_it_acts_on(#[case] step: Step) {
     let text = match step {
@@ -540,6 +584,7 @@ fn every_step_says_what_it_does_and_what_it_acts_on(#[case] step: Step) {
         Step::SetLinks => "setting every link's SNR in the medium",
         Step::PrepareContainer(_) => "writing the files of the container of node 4",
         Step::BootContainer(_) => "booting the container of node 4",
+        Step::PlaceNode(_) => "placing node 4 in its namespaces",
         Step::PlaceEvents => "placing the run's events on the testbed's nodes",
     };
     assert_eq!(step.to_string(), text);
