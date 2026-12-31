@@ -6,16 +6,16 @@
 
 use std::time::Instant;
 
-use skein_common::config::{self, BandRules, BandVerdict, Mesh5Plan, Mesh24Plan};
+use skein_common::config::{self, BandRules, BandVerdict};
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::{Band, PerBand};
 use skein_common::tx_power::TxPower;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::desired::Desired;
 use crate::observed::{Applied, Observed, ObservedBand, Readings};
-use crate::plan::{self, BandAction, BandActionKind, BandSteps, Extent, Plan, Settled};
+use crate::plan::{self, BandSteps, Bands, Extent, Plan, Settled};
+use crate::ran::{Failure, Ran};
 use crate::wake::{EventSource, Loss, PERIODIC_OBSERVE, Scope, Wake};
 
 /// What the shell hands the core.
@@ -33,7 +33,7 @@ pub enum Input {
     /// What the shell has read of each band after a [`Command::Observe`]: its readings of every
     /// band, which replace those before, the parts it did not read again as it last read them.
     Observed(PerBand<Readings>),
-    /// How a [`Command::Run`] went, and what the shell read after it.
+    /// How a [`Command::Run`] went, and what the shell read after it: its plan's [`Plan::ran`].
     Ran(Ran),
 }
 
@@ -44,7 +44,7 @@ pub enum Command {
     /// [`Input::Observed`].
     Observe(Wake),
     /// Run each band's actions in order, stopping a band's at its first failure, observe again,
-    /// and hand back [`Input::Ran`] (ADR-175 item 4).
+    /// and hand back [`Input::Ran`] with the plan's [`Plan::ran`] (ADR-175 item 4).
     Run(Plan),
 }
 
@@ -65,7 +65,7 @@ pub enum Outcome {
     NotDue,
     /// The readings leave these bands something to do; it asks the shell to run the plan.
     #[strum_discriminants(strum(to_string = "planned"))]
-    Planned(NonEmpty<Band>),
+    Planned(Bands),
     /// The readings leave every band nothing to do, each for its reason.
     #[strum_discriminants(strum(to_string = "nothing-to-do"))]
     NothingToDo(PerBand<Settled>),
@@ -76,7 +76,7 @@ pub enum Outcome {
     /// differs. Verifying runs nothing: the next wake-up plans them again, at the latest the
     /// periodic observe, with no backoff (ADR-189).
     #[strum_discriminants(strum(to_string = "unconverged"))]
-    Unconverged(NonEmpty<Band>),
+    Unconverged(Bands),
 }
 
 impl TextForm for OutcomeKind {
@@ -91,14 +91,20 @@ impl Outcome {
     }
 }
 
-/// What one input made the core do (ADR-175 item 3): its outcome, and the commands for the shell.
-#[must_use = "the shell runs the step's commands"]
+/// What one input made the core do (ADR-175 item 3): its outcome, and the one command for the
+/// shell its outcome asks for, if it asks for one. Only the core makes one, each outcome with its
+/// own command, so its fields are private:
+///
+/// ```compile_fail,E0451
+/// use skein_radio_core::{Outcome, Step};
+///
+/// let step = Step { outcome: Outcome::NotDue, command: None };
+/// ```
+#[must_use = "the shell runs the step's command"]
 #[derive(Debug)]
 pub struct Step {
-    /// What the core decided, and why.
-    pub outcome: Outcome,
-    /// What the shell runs, in order.
-    pub commands: Vec<Command>,
+    outcome: Outcome,
+    command: Option<Command>,
 }
 
 impl Step {
@@ -106,49 +112,52 @@ impl Step {
     const fn only(outcome: Outcome) -> Self {
         Self {
             outcome,
-            commands: Vec::new(),
+            command: None,
         }
     }
-}
 
-/// How the shell's run of one band's actions went. `P` is the band's plan.
-#[derive(Debug)]
-pub struct BandRan<P> {
-    /// The actions that ran, in the plan's order.
-    pub done: Vec<BandAction<P>>,
-    /// The action that failed after them, if one did; none of the band's later actions ran.
-    pub failure: Option<Failure>,
-}
+    /// An observe for `wake`.
+    const fn observe(wake: Wake) -> Self {
+        Self {
+            outcome: Outcome::Observe(wake),
+            command: Some(Command::Observe(wake)),
+        }
+    }
 
-/// An action that failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Failure {
-    /// The action's kind.
-    pub action: BandActionKind,
-    /// Its error's `kind()`, a stable, low-cardinality label.
-    pub error: &'static str,
-}
+    /// A run of `plan`, which acts on `bands`.
+    const fn run(bands: Bands, plan: Plan) -> Self {
+        Self {
+            outcome: Outcome::Planned(bands),
+            command: Some(Command::Run(plan)),
+        }
+    }
 
-/// How a [`Command::Run`] went (ADR-175 item 4): each band's actions, and what the shell read
-/// after them.
-#[derive(Debug)]
-pub struct Ran {
-    /// How `mesh24`'s actions went.
-    pub mesh24: BandRan<Mesh24Plan>,
-    /// How `mesh5`'s actions went.
-    pub mesh5: BandRan<Mesh5Plan>,
-    /// What the shell read of each band after the run.
-    pub readings: PerBand<Readings>,
+    /// What the core decided, and why.
+    #[must_use]
+    pub const fn outcome(&self) -> &Outcome {
+        &self.outcome
+    }
+
+    /// What the shell runs, if anything.
+    #[must_use]
+    pub const fn command(&self) -> Option<&Command> {
+        self.command.as_ref()
+    }
+
+    /// What the shell runs, if anything, for the shell to take.
+    #[must_use]
+    pub fn into_command(self) -> Option<Command> {
+        self.command
+    }
 }
 
 /// What `/status` shows of a band: plain data, never a secret.
 #[derive(Debug, Clone)]
 pub struct BandStatus {
-    /// What the configuration asks: run, or down with its reason (05 §5.4).
-    pub verdict: BandVerdict<()>,
-    /// The formula's TX power while the band should run, where it is known: the level, the term
-    /// that limits it and the estimated EIRP (05 §5.2 step 7).
-    pub tx_power: Option<TxPower>,
+    /// What the configuration asks: run, with the formula's TX power where it is known (the level,
+    /// the term that limits it and the estimated EIRP, 05 §5.2 step 7), or down with its reason
+    /// (05 §5.4).
+    pub verdict: BandVerdict<Option<TxPower>>,
     /// What radiod applied.
     pub applied: Applied<()>,
     /// What the shell read last.
@@ -180,16 +189,27 @@ pub struct Status {
 /// ```
 /// use skein_common::regulatory::PerBand;
 /// use skein_radio_core::testing::{self, GROUND};
-/// use skein_radio_core::{Command, Input, OutcomeKind, PERIODIC_OBSERVE, RadioCore, Readings};
+/// use skein_radio_core::{
+///     BandResult, Command, Input, OutcomeKind, PERIODIC_OBSERVE, RadioCore, Readings,
+/// };
 ///
 /// let t0 = testing::start();
 /// let (mut core, step) = RadioCore::start(testing::desired(GROUND), t0);
-/// assert_eq!(step.outcome.kind(), OutcomeKind::Observe);
+/// assert_eq!(step.outcome().kind(), OutcomeKind::Observe);
 /// assert_eq!(core.next_deadline(), t0.checked_add(PERIODIC_OBSERVE));
 ///
-/// let readings = PerBand::new(Readings::UNKNOWN, Readings::UNKNOWN);
-/// let step = core.handle(Input::Observed(readings), t0);
-/// assert!(matches!(step.commands.as_slice(), [Command::Run(_)]));
+/// let unread = PerBand::new(Readings::UNKNOWN, Readings::UNKNOWN);
+/// let step = core.handle(Input::Observed(unread), t0);
+/// let Some(Command::Run(plan)) = step.into_command() else {
+///     panic!("a run")
+/// };
+///
+/// // The shell runs each band's actions, `plan.mesh24().actions()` and `plan.mesh5()`'s, in
+/// // order, and reports how they went; here every one ran.
+/// let ran = plan.ran(BandResult::Done, BandResult::Done, unread)?;
+/// let step = core.handle(Input::Ran(ran), t0);
+/// assert_eq!(step.outcome().kind(), OutcomeKind::Converged);
+/// # Ok::<(), skein_radio_core::NoSuchAction>(())
 /// ```
 #[derive(Debug)]
 pub struct RadioCore {
@@ -235,7 +255,7 @@ impl RadioCore {
                 self.plan(now)
             }
             Input::Ran(ran) => {
-                self.record(ran);
+                self.failures = ran.record(&mut self.observed);
                 self.verify(now)
             }
         }
@@ -274,34 +294,16 @@ impl RadioCore {
             Scope::Full => self.next_full_observe = now.checked_add(PERIODIC_OBSERVE),
             Scope::Again => {}
         }
-        Step {
-            outcome: Outcome::Observe(wake),
-            commands: vec![Command::Observe(wake)],
-        }
+        Step::observe(wake)
     }
 
     /// Plans from the whole state, and asks the shell to run the plan if it does something.
     fn plan(&mut self, now: Instant) -> Step {
         let plan = plan::plan(&self.desired, &self.observed, now);
         match self.keep(&plan) {
-            Extent::Acting(bands) => Step {
-                outcome: Outcome::Planned(bands),
-                commands: vec![Command::Run(plan)],
-            },
+            Extent::Acting(bands) => Step::run(bands, plan),
             Extent::Settled(settled) => Step::only(Outcome::NothingToDo(settled)),
         }
-    }
-
-    /// Records what ran, and the readings after it.
-    fn record(&mut self, ran: Ran) {
-        let Ran {
-            mesh24,
-            mesh5,
-            readings,
-        } = ran;
-        self.failures = PerBand::new(mesh24.failure, mesh5.failure);
-        self.observed.record(mesh24.done, mesh5.done);
-        self.observed.read(readings);
     }
 
     /// Plans from the state after a run to verify it, and runs nothing (ADR-175 item 4): a band
@@ -330,13 +332,10 @@ fn band_status<R: BandRules>(
     failure: Option<Failure>,
 ) -> BandStatus {
     let readings = *observed.readings();
-    let tx_power = match verdict {
-        BandVerdict::Run(plan) => plan::desired_tx_power(plan.tx_ceiling(), readings),
-        BandVerdict::Down(_) => None,
-    };
     BandStatus {
-        verdict: verdict.as_ref().map(|_| ()),
-        tx_power,
+        verdict: verdict
+            .as_ref()
+            .map(|plan| plan::desired_tx_power(plan.tx_ceiling(), readings)),
         applied: observed.applied().as_ref().map(|_| ()),
         readings,
         steps,

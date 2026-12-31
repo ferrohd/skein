@@ -10,6 +10,8 @@
 //!   order, each action with its reason; a band with nothing to do has its reason too.
 //! - [`RadioCore`]: ADR-175 item 3's shape around them, woken by ADR-183's triggers, with the
 //!   periodic full observe as its deadline.
+//! - [`Ran`]: the shell's report of a run, which only [`Plan::ran`] makes, from the plan that
+//!   ran.
 //!
 //! [`Plan`] is the core's plan of actions. The validator's plan of one band,
 //! `skein_common::config::Plan`, appears here only as its aliases `Mesh24Plan` and `Mesh5Plan`.
@@ -24,6 +26,7 @@
 mod desired;
 mod observed;
 mod plan;
+mod ran;
 mod reconciler;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;
@@ -32,14 +35,12 @@ mod wake;
 pub use desired::Desired;
 pub use observed::{Applied, MeshLink, Observed, ObservedBand, Reading, Readings};
 pub use plan::{
-    BandAction, BandActionKind, BandSteps, Changes, Extent, Plan, PlanChange, RegdomainReason,
+    BandAction, BandActionKind, BandSteps, Bands, Changes, Plan, PlanChange, RegdomainReason,
     RegdomainReasonKind, Settled, SettledKind, StartReason, StartReasonKind, StopReason,
     StopReasonKind, TxPowerReason, TxPowerReasonKind, plan,
 };
-pub use reconciler::{
-    BandRan, BandStatus, Command, Failure, Input, Outcome, OutcomeKind, RadioCore, Ran, Status,
-    Step,
-};
+pub use ran::{BandResult, Failure, NoSuchAction, Ran};
+pub use reconciler::{BandStatus, Command, Input, Outcome, OutcomeKind, RadioCore, Status, Step};
 pub use wake::{EventSource, Loss, PERIODIC_OBSERVE, Scope, Wake, WakeKind};
 
 #[cfg(test)]

@@ -106,18 +106,25 @@ impl<P> Applied<P> {
 
     /// The record after `action` ran. A regdomain is read back, so its action leaves no record.
     fn after(self, action: BandAction<P>) -> Self {
-        match (action, self) {
-            (BandAction::Stop { .. }, _) => Self::Stopped,
-            (BandAction::Start { plan, .. }, _) => Self::Started {
+        match action {
+            BandAction::Stop { reason: _ } => Self::Stopped,
+            BandAction::Start { plan, reason: _ } => Self::Started {
                 plan,
                 tx_power: None,
             },
-            (BandAction::SetTxPower { power, .. }, Self::Started { plan, .. }) => Self::Started {
-                plan,
-                tx_power: Some(power.level()),
+            BandAction::SetTxPower { power, reason: _ } => match self {
+                Self::Started { plan, tx_power: _ } => Self::Started {
+                    plan,
+                    tx_power: Some(power.level()),
+                },
+                // A plan sets the TX power of a band it started, or that runs: a band radiod has
+                // not started has no TX power of its own to record.
+                Self::Stopped => Self::Stopped,
             },
-            // A band radiod has not started has no TX power of its own to record.
-            (BandAction::SetTxPower { .. } | BandAction::SetRegdomain { .. }, record) => record,
+            BandAction::SetRegdomain {
+                regdomain: _,
+                reason: _,
+            } => self,
         }
     }
 }
@@ -192,13 +199,14 @@ impl Observed {
     }
 
     /// What the shell read of each band, which replaces what it read before.
-    pub fn read(&mut self, readings: PerBand<Readings>) {
+    pub(crate) fn read(&mut self, readings: PerBand<Readings>) {
         self.mesh24.readings = readings[Band::Mesh24];
         self.mesh5.readings = readings[Band::Mesh5];
     }
 
-    /// Records the actions that ran on each band, in their order.
-    pub fn record(
+    /// Records the actions that ran on each band, in their order: only a run's report
+    /// ([`Ran`](crate::Ran)) has them.
+    pub(crate) fn record(
         &mut self,
         mesh24: impl IntoIterator<Item = BandAction<Mesh24Plan>>,
         mesh5: impl IntoIterator<Item = BandAction<Mesh5Plan>>,

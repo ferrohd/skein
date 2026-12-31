@@ -246,6 +246,8 @@ let
       "skein-common"
       # ADR-094: text forms of the reasons' kinds, a compile-time derive.
       "strum"
+      # AGENTS.md *Errors*: a run report that names no action of its plan, a compile-time derive (S3.01p).
+      "thiserror"
     ];
     # ADR-186: systemd over D-Bus, for skein-sim and radiod; no netlink and nothing of the simulator.
     skein-systemd = [

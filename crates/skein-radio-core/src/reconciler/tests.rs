@@ -15,13 +15,9 @@ use strum::VariantArray;
 
 use super::*;
 use crate::observed::Reading;
-use crate::plan::BandActionKind;
-use crate::testing::{self, GROUND, PASSPHRASE, UAS};
-
-/// The shell read nothing.
-fn unknown() -> PerBand<Readings> {
-    PerBand::new(Readings::UNKNOWN, Readings::UNKNOWN)
-}
+use crate::plan::{BandAction, BandActionKind};
+use crate::ran::BandResult;
+use crate::testing::{self, GROUND, PASSPHRASE, UAS, unread};
 
 /// `t0` plus `offset`.
 #[track_caller]
@@ -29,38 +25,22 @@ fn at(t0: Instant, offset: Duration) -> Instant {
     t0.checked_add(offset).expect("representable")
 }
 
-/// The step's one command, which observes for `wake`.
+/// The step's command, which observes for `wake`.
 #[track_caller]
 fn observes(step: &Step, wake: Wake) {
-    assert_eq!(step.outcome, Outcome::Observe(wake));
+    assert_eq!(step.outcome(), &Outcome::Observe(wake));
     assert!(
-        matches!(step.commands.as_slice(), [Command::Observe(asked)] if *asked == wake),
+        matches!(step.command(), Some(Command::Observe(asked)) if *asked == wake),
         "{step:?}"
     );
 }
 
-/// The plan of the step's one command, a run.
+/// The plan of the step's command, a run.
 #[track_caller]
 fn run_of(step: Step) -> Plan {
-    match <[Command; 1]>::try_from(step.commands) {
-        Ok([Command::Run(plan)]) => plan,
-        other => panic!("one run: {other:?}"),
-    }
-}
-
-/// The shell ran every action of `plan`, and read nothing.
-fn ran_all(plan: Plan) -> Ran {
-    let (mesh24, mesh5) = plan.into_bands();
-    Ran {
-        mesh24: BandRan {
-            done: mesh24.into_actions(),
-            failure: None,
-        },
-        mesh5: BandRan {
-            done: mesh5.into_actions(),
-            failure: None,
-        },
-        readings: unknown(),
+    match step.into_command() {
+        Some(Command::Run(plan)) => plan,
+        other => panic!("a run: {other:?}"),
     }
 }
 
@@ -68,10 +48,18 @@ fn ran_all(plan: Plan) -> Ran {
 fn converged(node_toml: &str, t0: Instant) -> RadioCore {
     let (mut core, step) = RadioCore::start(testing::desired(node_toml), t0);
     observes(&step, Wake::Start);
-    let plan = run_of(core.handle(Input::Observed(unknown()), t0));
-    let step = core.handle(Input::Ran(ran_all(plan)), t0);
-    assert!(matches!(step.outcome, Outcome::Converged(_)), "{step:?}");
+    let plan = run_of(core.handle(Input::Observed(unread()), t0));
+    let step = core.handle(Input::Ran(testing::ran_all(plan)), t0);
+    assert!(matches!(step.outcome(), Outcome::Converged(_)), "{step:?}");
     core
+}
+
+/// The failure of a band's `action`, as the shell reports it.
+const fn failed(action: BandActionKind) -> BandResult {
+    BandResult::Failed {
+        at: action,
+        error: "wpa-supplicant-failed",
+    }
 }
 
 #[test]
@@ -122,8 +110,8 @@ fn the_deadline_brings_the_periodic_full_observe_only_once_it_is_due(
     if let Some(wake) = wake {
         observes(&step, wake);
     } else {
-        assert_eq!(step.outcome, Outcome::NotDue);
-        assert!(step.commands.is_empty(), "{step:?}");
+        assert_eq!(step.outcome(), &Outcome::NotDue);
+        assert!(step.command().is_none(), "{step:?}");
     }
     assert_eq!(core.next_deadline(), Some(at(t0, secs(next))));
 }
@@ -134,8 +122,8 @@ fn a_new_desired_state_makes_the_core_observe_again_and_plan_from_it() {
     let mut core = converged(GROUND, t0);
     let step = core.handle(Input::Desired(Box::new(testing::desired(UAS))), t0);
     observes(&step, Wake::DesiredChanged);
-    let step = core.handle(Input::Observed(unknown()), t0);
-    assert_eq!(step.outcome, Outcome::Planned(NonEmpty::new(Band::Mesh5)));
+    let step = core.handle(Input::Observed(unread()), t0);
+    assert_eq!(step.outcome(), &Outcome::Planned(Bands::Mesh5));
     assert_eq!(
         run_of(step).to_string(),
         "mesh24: nothing to do: runs\nmesh5: stop: verdict-down (mounting-forbids-band)\n"
@@ -148,31 +136,29 @@ fn readings_that_leave_nothing_to_do_give_each_bands_reason_and_no_command() {
     let mut core = converged(UAS, t0);
     let step = core.handle(Input::Event(EventSource::Rtnetlink), t0);
     observes(&step, Wake::Event(EventSource::Rtnetlink));
-    let step = core.handle(Input::Observed(unknown()), t0);
+    let step = core.handle(Input::Observed(unread()), t0);
     assert_eq!(
-        step.outcome,
-        Outcome::NothingToDo(PerBand::new(
+        step.outcome(),
+        &Outcome::NothingToDo(PerBand::new(
             Settled::Runs,
             Settled::Down(DownReason::MountingForbids(Mounting::Uas))
         ))
     );
-    assert!(step.commands.is_empty(), "{step:?}");
+    assert!(step.command().is_none(), "{step:?}");
 }
 
 #[test]
 fn a_run_is_recorded_and_verified_without_running_again() {
     let t0 = testing::start();
     let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
-    let step = core.handle(Input::Observed(unknown()), t0);
-    let mut both = NonEmpty::new(Band::Mesh24);
-    both.push(Band::Mesh5);
-    assert_eq!(step.outcome, Outcome::Planned(both));
-    let step = core.handle(Input::Ran(ran_all(run_of(step))), t0);
+    let step = core.handle(Input::Observed(unread()), t0);
+    assert_eq!(step.outcome(), &Outcome::Planned(Bands::Both));
+    let step = core.handle(Input::Ran(testing::ran_all(run_of(step))), t0);
     assert_eq!(
-        step.outcome,
-        Outcome::Converged(PerBand::new(Settled::Runs, Settled::Runs))
+        step.outcome(),
+        &Outcome::Converged(PerBand::new(Settled::Runs, Settled::Runs))
     );
-    assert!(step.commands.is_empty(), "{step:?}");
+    assert!(step.command().is_none(), "{step:?}");
     let status = core.status();
     for (band, level) in [(Band::Mesh24, 15), (Band::Mesh5, 22)] {
         let band = &status.bands[band];
@@ -196,32 +182,21 @@ fn a_run_is_recorded_and_verified_without_running_again() {
 fn a_failed_action_leaves_only_its_band_to_the_next_wake_up() {
     let t0 = testing::start();
     let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
-    let (mesh24, mesh5) = run_of(core.handle(Input::Observed(unknown()), t0)).into_bands();
-    let failure = Failure {
-        action: BandActionKind::Start,
-        error: "wpa-supplicant-failed",
-    };
+    let plan = run_of(core.handle(Input::Observed(unread()), t0));
     // mesh24's start fails, so its TX power is not set; mesh5 runs all.
-    assert_eq!(mesh24.actions()[0].kind(), BandActionKind::Start);
-    let ran = Ran {
-        mesh24: BandRan {
-            done: Vec::new(),
-            failure: Some(failure),
-        },
-        mesh5: BandRan {
-            done: mesh5.into_actions(),
-            failure: None,
-        },
-        readings: unknown(),
-    };
+    assert_eq!(plan.mesh24().actions()[0].kind(), BandActionKind::Start);
+    let ran = testing::ran(plan, failed(BandActionKind::Start), BandResult::Done);
     let step = core.handle(Input::Ran(ran), t0);
-    assert_eq!(
-        step.outcome,
-        Outcome::Unconverged(NonEmpty::new(Band::Mesh24))
-    );
-    assert!(step.commands.is_empty(), "verifying runs nothing: {step:?}");
+    assert_eq!(step.outcome(), &Outcome::Unconverged(Bands::Mesh24));
+    assert!(step.command().is_none(), "verifying runs nothing: {step:?}");
     let status = core.status();
-    assert_eq!(status.bands[Band::Mesh24].failure, Some(failure));
+    assert_eq!(
+        status.bands[Band::Mesh24].failure,
+        Some(Failure {
+            action: BandActionKind::Start,
+            error: "wpa-supplicant-failed"
+        })
+    );
     assert_eq!(status.bands[Band::Mesh24].applied, Applied::Stopped);
     assert_eq!(status.bands[Band::Mesh5].failure, None);
 
@@ -229,8 +204,8 @@ fn a_failed_action_leaves_only_its_band_to_the_next_wake_up() {
     let later = at(t0, secs(5.0));
     let step = core.handle(Input::Event(EventSource::WpaSupplicant), later);
     observes(&step, Wake::Event(EventSource::WpaSupplicant));
-    let step = core.handle(Input::Observed(unknown()), later);
-    assert_eq!(step.outcome, Outcome::Planned(NonEmpty::new(Band::Mesh24)));
+    let step = core.handle(Input::Observed(unread()), later);
+    assert_eq!(step.outcome(), &Outcome::Planned(Bands::Mesh24));
     assert_eq!(
         run_of(step).to_string(),
         "mesh24: start: not-started\nmesh24: set-tx-power 15 dBm: started\nmesh5: nothing to do: runs\n"
@@ -251,27 +226,12 @@ enum NextWakeUp {
 /// `plan` run with `mesh24`'s first action, its start, failing, and every `mesh5` action done.
 #[track_caller]
 fn ran_with_mesh24_failing(plan: Plan) -> Ran {
-    let (mesh24, mesh5) = plan.into_bands();
     assert_eq!(
-        mesh24.actions().first().map(BandAction::kind),
+        plan.mesh24().actions().first().map(BandAction::kind),
         Some(BandActionKind::Start),
-        "{:?}",
-        mesh24.without_plan()
+        "{plan}"
     );
-    Ran {
-        mesh24: BandRan {
-            done: Vec::new(),
-            failure: Some(Failure {
-                action: BandActionKind::Start,
-                error: "wpa-supplicant-failed",
-            }),
-        },
-        mesh5: BandRan {
-            done: mesh5.into_actions(),
-            failure: None,
-        },
-        readings: unknown(),
-    }
+    testing::ran(plan, failed(BandActionKind::Start), BandResult::Done)
 }
 
 /// ADR-189: no backoff. The same failure, three times over, is planned again by the very next
@@ -284,16 +244,16 @@ fn ran_with_mesh24_failing(plan: Plan) -> Ran {
 fn a_failed_band_is_planned_again_at_the_next_wake_up_with_no_backoff(#[case] next: NextWakeUp) {
     let t0 = testing::start();
     let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
-    let mut plan = run_of(core.handle(Input::Observed(unknown()), t0));
+    let mut plan = run_of(core.handle(Input::Observed(unread()), t0));
     let mut now = t0;
     for attempt in 1..=3 {
         let step = core.handle(Input::Ran(ran_with_mesh24_failing(plan)), now);
         assert_eq!(
-            step.outcome,
-            Outcome::Unconverged(NonEmpty::new(Band::Mesh24)),
+            step.outcome(),
+            &Outcome::Unconverged(Bands::Mesh24),
             "attempt {attempt}"
         );
-        assert!(step.commands.is_empty(), "attempt {attempt}: {step:?}");
+        assert!(step.command().is_none(), "attempt {attempt}: {step:?}");
         let due = core.next_deadline().expect("a periodic deadline");
         assert!(due <= at(now, PERIODIC_OBSERVE), "attempt {attempt}");
         let (input, wake) = match next {
@@ -311,10 +271,10 @@ fn a_failed_band_is_planned_again_at_the_next_wake_up_with_no_backoff(#[case] ne
             }
         };
         observes(&core.handle(input, now), wake);
-        let step = core.handle(Input::Observed(unknown()), now);
+        let step = core.handle(Input::Observed(unread()), now);
         assert_eq!(
-            step.outcome,
-            Outcome::Planned(NonEmpty::new(Band::Mesh24)),
+            step.outcome(),
+            &Outcome::Planned(Bands::Mesh24),
             "attempt {attempt}"
         );
         plan = run_of(step);
@@ -344,15 +304,16 @@ fn the_status_shows_each_bands_verdict_and_tx_power_and_never_the_passphrase() {
     );
     let status = core.status();
     let mesh24 = &status.bands[Band::Mesh24];
-    assert_eq!(mesh24.verdict.kind(), "run");
+    let BandVerdict::Run(power) = mesh24.verdict else {
+        panic!("mesh24 runs: {:?}", mesh24.verdict)
+    };
     assert_eq!(
-        mesh24.tx_power.map(|power| power.level()),
+        power.map(|power| power.level()),
         Some(TxLevel::from_dbm(12))
     );
     assert_eq!(mesh24.readings, readings);
     let mesh5 = &status.bands[Band::Mesh5];
     assert_eq!(mesh5.verdict.kind(), "mounting-forbids-band");
-    assert_eq!(mesh5.tx_power, None);
     let shown = format!("{status:?}{status:#?}{core:?}");
     let secret = std::str::from_utf8(PASSPHRASE).expect("ASCII").trim_end();
     assert!(!shown.contains(secret), "{shown}");
@@ -365,4 +326,73 @@ fn before_its_first_plan_the_status_has_no_steps() {
         assert_eq!(band.steps, None);
         assert_eq!(band.applied, Applied::Stopped);
     }
+}
+
+/// A `SetTxPower` that failed is not recorded as set, so while the card's maximum is unread (no
+/// read-back is compared then, ADR-183 item 5) the next wake-up sets it again, rather than trust
+/// a level that never reached the driver.
+#[test]
+fn a_failed_set_tx_power_is_not_recorded_and_the_next_wake_up_sets_it() {
+    let t0 = testing::start();
+    let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
+    let plan = run_of(core.handle(Input::Observed(unread()), t0));
+    let ran = testing::ran(plan, failed(BandActionKind::SetTxPower), BandResult::Done);
+    let step = core.handle(Input::Ran(ran), t0);
+    assert_eq!(step.outcome(), &Outcome::Unconverged(Bands::Mesh24));
+    let mesh24 = &core.status().bands[Band::Mesh24];
+    assert_eq!(
+        mesh24.applied,
+        Applied::Started {
+            plan: (),
+            tx_power: None
+        },
+        "started, its TX power not set"
+    );
+    assert_eq!(
+        mesh24.failure.map(|failure| failure.action),
+        Some(BandActionKind::SetTxPower)
+    );
+
+    observes(
+        &core.handle(Input::Event(EventSource::Nl80211), t0),
+        Wake::Event(EventSource::Nl80211),
+    );
+    let step = core.handle(Input::Observed(unread()), t0);
+    assert_eq!(
+        run_of(step).to_string(),
+        "mesh24: set-tx-power 15 dBm: not-set\nmesh5: nothing to do: runs\n"
+    );
+}
+
+#[rstest]
+// A band with nothing to do has no action to fail.
+#[case::a_failure_of_a_settled_band(
+    UAS,
+    BandResult::Done,
+    failed(BandActionKind::Start),
+    (Band::Mesh5, BandActionKind::Start)
+)]
+// A fresh node's plan starts each band: it stops none.
+#[case::a_failure_of_an_action_the_band_does_not_have(
+    GROUND,
+    failed(BandActionKind::Stop),
+    BandResult::Done,
+    (Band::Mesh24, BandActionKind::Stop)
+)]
+fn a_report_of_a_failed_action_the_plan_does_not_have_is_refused(
+    #[case] node_toml: &str,
+    #[case] mesh24: BandResult,
+    #[case] mesh5: BandResult,
+    #[case] refused: (Band, BandActionKind),
+) {
+    let plan = plan::plan(
+        &testing::desired(node_toml),
+        &Observed::at_start(),
+        testing::start(),
+    );
+    let error = plan
+        .ran(mesh24, mesh5, unread())
+        .expect_err("no such action");
+    assert_eq!((error.band(), error.action()), refused);
+    assert_eq!(error.kind(), "no-such-action");
 }

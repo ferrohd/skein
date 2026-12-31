@@ -18,6 +18,7 @@ workspace = true
 [dependencies]
 skein-common.workspace = true
 strum.workspace = true
+thiserror.workspace = true
 
 [features]
 # Test helpers for other crates' tests: the constructors in `testing`, on skein-common's fixtures.

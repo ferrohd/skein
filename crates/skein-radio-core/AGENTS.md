@@ -22,6 +22,11 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   sets that order, so the Decide row on TX power before the mesh join (12 §5) changes one place.
 - Verifying a run runs nothing: a band whose action failed is planned again at the next wake-up, at the latest the
   periodic observe, with no backoff and no state kept for it (ADR-189).
+- A run's report (`Ran`) is built only from the plan that ran (`Plan::ran`, which consumes it; a `Plan` is not
+  `Clone`): the shell says of each band `Done` or `Failed { at, error }`, and the core records that band's own actions
+  before the failed one, never the failed one. Only the planner builds a `BandAction` (its variants are
+  `#[non_exhaustive]`), and a band has one action of each kind at most (`plan::in_order`).
+- A `Step` has at most one command, the one its outcome asks for; only the core's constructors make one.
 - A mounting change touches `mesh5` only, an antenna change only that band's TX power, and a changed passphrase
   starts every running band again (05 §5.3, ADR-115's follow-up).
 - Readings are compared exactly, in their units' own rounding (ADR-183 item 5).
