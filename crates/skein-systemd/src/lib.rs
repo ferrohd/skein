@@ -9,7 +9,7 @@
 //! (`ResetFailedUnit`, ADR-108) is no job. Units are named by a [`UnitName`], checked where it is
 //! made. Ports stay with the consumers (ADR-175), which implement their own over [`Systemd`].
 //!
-//! Every command waits for systemd as long as the connection's [`Bound`] allows (ADR-192, ADR-195):
+//! Every command waits for systemd as long as the connection's [`Bound`] allows (ADR-192, ADR-199):
 //! at most a given time, radiod's commands, or as `systemctl` waits, skein-sim's alone. A command
 //! that runs out of time fails with [`SystemdError::Timeout`] and leaves its job to systemd: the
 //! client cancels nothing, and the unit's own timeouts end what it stopped waiting for.
@@ -32,7 +32,7 @@ use zbus::{Connection, OwnedObjectPath};
 /// The job mode of every job the client asks for: `systemctl`'s default.
 const JOB_MODE: &str = "replace";
 /// How long each of `systemctl`'s D-Bus calls waits for its reply, the bound of
-/// [`Bound::AsSystemctl`]'s calls (ADR-195 item 2): `sd_bus_set_method_call_timeout(3)`, "a
+/// [`Bound::AsSystemctl`]'s calls (ADR-199 item 2): `sd_bus_set_method_call_timeout(3)`, "a
 /// predefined method call timeout of 25 seconds" unless `$SYSTEMD_BUS_TIMEOUT` sets another
 /// (systemd 262.2's `BUS_DEFAULT_TIMEOUT`, `src/libsystemd/sd-bus/bus-internal.h`).
 pub const BUS_DEFAULT_TIMEOUT: Duration = Duration::from_secs(25);
@@ -90,7 +90,7 @@ trait Service {
     fn result(&self) -> zbus::Result<String>;
 }
 
-/// How long the client waits for systemd (ADR-192 item 2, ADR-195): for each command, its job and
+/// How long the client waits for systemd (ADR-192 item 2, ADR-199): for each command, its job and
 /// its D-Bus calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bound {
@@ -101,7 +101,7 @@ pub enum Bound {
     /// As `systemctl` waits: each D-Bus call at most [`BUS_DEFAULT_TIMEOUT`], and a job until it
     /// ends, which the unit's own timeouts bound (`systemctl` waits for its jobs with no bound of
     /// its own, systemd 262.2 `src/shared/bus-wait-for-jobs.c`). skein-sim's alone: a daemon
-    /// passes [`Within`](Self::Within), so no command outlasts its watchdog (ADR-195).
+    /// passes [`Within`](Self::Within), so no command outlasts its watchdog (ADR-199).
     AsSystemctl,
 }
 

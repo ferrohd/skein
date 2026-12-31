@@ -20,7 +20,7 @@ futures.workspace = true
 skein-common.workspace = true
 strum.workspace = true
 thiserror.workspace = true
-# The job wait's bound (ADR-192 item 2, ADR-195): no package zbus's `tokio` feature does not build already.
+# The job wait's bound (ADR-192 item 2, ADR-199): no package zbus's `tokio` feature does not build already.
 tokio = { workspace = true, features = ["time"] }
 zbus.workspace = true
 

@@ -1,4 +1,4 @@
-# ADR-195 skein-systemd times its job wait with tokio; skein-sim alone waits as `systemctl`
+# ADR-199 skein-systemd times its job wait with tokio; skein-sim alone waits as `systemctl`
 
 - **Status:** Accepted
 - **Date:** 2026-12-31
@@ -42,4 +42,4 @@ Owner decisions of 2026-12-31.
 ## Consequences
 - skein-systemd: `Bound`, `Systemd::connect(bound)`, `SystemdError::Timeout`; its `AGENTS.md`; 07 §6.3's row.
 - skein-sim connects with `AsSystemctl`.
-- 12 §5: S3.04's acceptance says radiod passes a `Within` bound. ADR-186 marked **[Amended by ADR-195]**.
+- 12 §5: S3.04's acceptance says radiod passes a `Within` bound. ADR-186 marked **[Amended by ADR-199]**.

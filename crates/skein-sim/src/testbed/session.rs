@@ -398,7 +398,7 @@ pub async fn clean(paths: &Paths) -> Result<Leftovers, RunError> {
 }
 
 /// A connection to systemd, which every unit of a run shares. It waits as `systemctl` does, so the
-/// units' own timeouts bound its jobs (ADR-195): skein-sim has no watchdog to stay below.
+/// units' own timeouts bound its jobs (ADR-199): skein-sim has no watchdog to stay below.
 async fn connect() -> Result<Systemd, RunError> {
     Systemd::connect(Bound::AsSystemctl)
         .await
