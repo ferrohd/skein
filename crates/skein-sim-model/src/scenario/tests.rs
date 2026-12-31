@@ -35,8 +35,9 @@ pub(super) const CONVOY: &str = include_str!("../../tests/scenarios/routes/convo
 /// `geo_origin` at the start of [`CONVOY`].
 pub(super) const GEO_ORIGIN: &str = "geo_origin = { lat_deg = 41.9028, lon_deg = 12.4964 }\n";
 
-/// Parses a scenario in `/scenarios`, whose route files are `routes/convoy.geojson` ([`CONVOY`])
-/// and `routes/point.geojson`, a Point.
+/// Parses a scenario in `/scenarios`, whose route files are `routes/convoy.geojson` ([`CONVOY`]),
+/// `routes/point.geojson`, a Point, and `routes/short.geojson`, a LineString whose second position
+/// has one number.
 pub(super) fn parse(text: &str) -> Result<Scenario, ScenarioError> {
     Scenario::parse(
         text,
@@ -46,6 +47,10 @@ pub(super) fn parse(text: &str) -> Result<Scenario, ScenarioError> {
             Some("/scenarios/routes/point.geojson") => {
                 Ok(r#"{"type": "Point", "coordinates": [12.4964, 41.9028]}"#.to_owned())
             }
+            Some("/scenarios/routes/short.geojson") => Ok(
+                r#"{"type": "LineString", "coordinates": [[12.4964, 41.9028], [12.51]]}"#
+                    .to_owned(),
+            ),
             _ => Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 file.display().to_string(),
@@ -302,6 +307,10 @@ const GROUPS: &str = "[[groups]]\ncount = \"rest\"\nplacement = { kind = \"chain
         ("route-without-geo-origin", Some(6)),
         ("route-not-one-line", Some(6)),
     ]
+)]
+#[case::a_route_file_with_a_position_of_one_number(
+    format!("{HEAD}{GEO_ORIGIN}{}", route_node(1, "routes/short.geojson")),
+    vec![("route-short-position", Some(7))]
 )]
 #[case::a_route_without_the_antennas_height(
     format!(

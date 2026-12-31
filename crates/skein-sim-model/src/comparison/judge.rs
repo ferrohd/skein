@@ -245,7 +245,7 @@ pub enum NoData {
         /// Its seed.
         seed: Seed,
     },
-    /// Fewer pairs than [`MIN_PAIRS`].
+    /// Fewer pairs with both values than [`MIN_PAIRS`].
     TooFewPairs {
         /// How many.
         pairs: usize,
@@ -434,15 +434,19 @@ fn without_samples(
     first(a_name, a).or_else(|| first(b_name, b))
 }
 
-/// `statistic` estimated from `pairs`, each with both values.
+/// `statistic` estimated from the `pairs` with both values; fewer than [`MIN_PAIRS`] of them give no
+/// data. [`Compare::judge`] gives no data first for a run without a value, so it estimates from
+/// pairs that each have both.
 fn estimate(statistic: Statistic, pairs: &[Pair]) -> Result<Estimate, NoData> {
-    if pairs.len() < MIN_PAIRS {
-        return Err(NoData::TooFewPairs { pairs: pairs.len() });
-    }
     let values: Vec<(f64, f64)> = pairs
         .iter()
         .filter_map(|pair| Some((pair.variant?, pair.baseline?)))
         .collect();
+    if values.len() < MIN_PAIRS {
+        return Err(NoData::TooFewPairs {
+            pairs: values.len(),
+        });
+    }
     // Each pair's term of the mean: its log-ratio, or its difference.
     let terms: Vec<f64> = values
         .iter()
@@ -458,9 +462,9 @@ fn estimate(statistic: Statistic, pairs: &[Pair]) -> Result<Estimate, NoData> {
     }
 }
 
-/// `statistic` from the pairs' `terms`, all finite, at least [`MIN_PAIRS`]: their mean, and
-/// Student's t interval of it with each end a one-sided bound at [`CONFIDENCE`], back from the
-/// logarithms for a ratio.
+/// `statistic` from the pairs' `terms`, all finite, at least [`MIN_PAIRS`] as [`estimate`] checks:
+/// their mean, and Student's t interval of it with each end a one-sided bound at [`CONFIDENCE`],
+/// back from the logarithms for a ratio.
 fn student_t(statistic: Statistic, terms: &[f64]) -> Estimate {
     let n = count_f64(u64::try_from(terms.len()).unwrap_or(u64::MAX));
     let mean = terms.iter().sum::<f64>() / n;

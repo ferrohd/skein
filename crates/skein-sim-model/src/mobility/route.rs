@@ -32,6 +32,14 @@ pub(crate) enum RouteError {
     /// A LineString with fewer than two positions (RFC 7946 §3.1.4 asks for two or more).
     #[error("a LineString of {0} position(s): a route has at least 2")]
     TooFewPositions(usize),
+    /// A position of fewer than two numbers (RFC 7946 §3.1.1 asks for two or more).
+    #[error("position {index} (from 0) of {len} number(s): a position has at least 2")]
+    ShortPosition {
+        /// Which position.
+        index: usize,
+        /// How many numbers it has.
+        len: usize,
+    },
     /// A position off the map.
     #[error("position {index} (from 0)")]
     OffTheMap {
@@ -53,6 +61,7 @@ impl RouteError {
             Self::GeoJson(_) => "route-not-geojson",
             Self::NotOneLine(_) => "route-not-one-line",
             Self::TooFewPositions(_) => "route-too-few-positions",
+            Self::ShortPosition { .. } => "route-short-position",
             Self::OffTheMap { .. } => "route-off-the-map",
         }
     }
@@ -96,7 +105,7 @@ impl GeoLine {
     ///
     /// # Errors
     /// [`RouteError`] when the text is not GeoJSON, not one LineString, has fewer than two
-    /// positions, or a position off the map.
+    /// positions, a position of fewer than two numbers, or a position off the map.
     pub(crate) fn from_geojson(text: &str) -> Result<Self, RouteError> {
         let geometry =
             match GeoJson::from_str(text).map_err(|e| RouteError::GeoJson(NotGeoJson(e)))? {
@@ -118,11 +127,15 @@ impl GeoLine {
         };
         let count = positions.len();
         let mut places = positions.iter().enumerate().map(|(index, position)| {
-            // The parser refuses positions of fewer than two numbers.
+            // geojson 1.0.0 counts the numbers of a Point's position only, not a LineString's.
+            let &[lon, lat, ..] = position.as_slice() else {
+                let len = position.as_slice().len();
+                return Err(RouteError::ShortPosition { index, len });
+            };
             let off = |source| RouteError::OffTheMap { index, source };
             Ok(GeoPoint {
-                lon: Longitude::try_from(position[0]).map_err(off)?,
-                lat: Latitude::try_from(position[1]).map_err(off)?,
+                lon: Longitude::try_from(lon).map_err(off)?,
+                lat: Latitude::try_from(lat).map_err(off)?,
             })
         });
         match (places.next(), places.next()) {
