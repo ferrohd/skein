@@ -186,7 +186,8 @@ fn allowed(channel: &Nl80211Frequency) -> Result<TxLevel, NoChannelMax> {
     ))
 }
 
-/// A generic netlink family skein-sim sends requests to.
+/// A generic netlink family requests go to: this crate's (nl80211, batman-adv), or a user's own (the
+/// simulator's hwsim).
 pub trait Family: fmt::Debug {
     /// Its name, which the kernel resolves to an ID.
     const NAME: &'static str;

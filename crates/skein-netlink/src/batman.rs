@@ -8,9 +8,8 @@
 //! which it keeps in multiples of 100 kbit/s and puts in its replies in kbit/s
 //! (`batadv_v_neigh_dump_neigh`, `batadv_v_orig_dump_subentry`: `throughput * 100`). A reply is
 //! checked once, here, and becomes typed values; a hard interface's name is a band's, as Skein
-//! names its mesh interfaces (07, ADR-085).
-//!
-//! This module becomes a crate of its own when the first daemon needs batman-adv's netlink too.
+//! names its mesh interfaces (07, ADR-085). The simulator's metrics read it now; linkd (S4.07) and
+//! radiod's batman-adv requests (S3.07) join it here.
 
 // Production code reads the kernel's replies with checked access; a test's out-of-range index is
 // its failure report.

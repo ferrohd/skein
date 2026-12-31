@@ -28,7 +28,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::NetlinkError;
 
-/// A netlink socket skein-sim opens.
+/// A netlink socket this crate opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]
 pub enum NetlinkSocket {
     /// Generic netlink, for hwsim and nl80211.

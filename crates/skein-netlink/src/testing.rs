@@ -63,8 +63,8 @@ impl io::Write for Logs {
     }
 }
 
-/// What `work` logs at warning level and above, each line with the spans it is in, as
-/// `skein-sim`'s subscriber writes it: its spans are those of its level, info and above.
+/// What `work` logs at warning level and above, each line with the spans it is in, the spans of
+/// level info and above: the lines a daemon's or the simulator's log would show.
 pub fn logged(work: impl FnOnce()) -> String {
     logged_from(Level::WARN, work)
 }
