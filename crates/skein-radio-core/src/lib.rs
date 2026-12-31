@@ -33,7 +33,9 @@ pub mod testing;
 mod wake;
 
 pub use desired::Desired;
-pub use observed::{Applied, MeshLink, Observed, ObservedBand, Reading, Readings};
+pub use observed::{
+    Applied, MayRun, MeshLink, Observed, ObservedBand, Reading, Readings, UnitState,
+};
 pub use plan::{
     BandAction, BandActionKind, BandSteps, Bands, Changes, CreateInterfaceReason,
     CreateInterfaceReasonKind, Plan, PlanChange, RegdomainReason, RegdomainReasonKind, Settled,

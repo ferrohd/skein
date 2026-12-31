@@ -15,6 +15,8 @@ use skein_common::regulatory::Regdomain;
 use skein_common::tx_power::TxLevel;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
+use crate::observed::MayRun;
+
 /// A part of a band's plan whose change makes the band start again (05 §5.3: a mounting change
 /// never does on `mesh24`, as its plan does not hold the mounting). The antenna data and the power
 /// request are not among them: they only change the TX power. The text form names the part.
@@ -101,6 +103,11 @@ pub enum StopReason {
     /// made it), so nothing shows what it runs with; it starts again from a clean slate.
     #[strum_discriminants(strum(to_string = "unrecorded"))]
     Unrecorded,
+    /// It needs a new interface, and its `wpa_supplicant@` unit runs or is unread, so a supplicant
+    /// may bring the interface up and join at the driver's default power before its TX power is
+    /// set: it is stopped first, whatever radiod's record says (ADR-196 item 4).
+    #[strum_discriminants(strum(to_string = "unit-may-run"))]
+    UnitMayRun(MayRun),
 }
 
 impl StopReason {
@@ -122,6 +129,7 @@ impl fmt::Display for StopReason {
         match self {
             Self::Down(reason) => write!(f, "{kind} ({})", reason.kind()),
             Self::Changed(changes) => write!(f, "{kind} ({changes})"),
+            Self::UnitMayRun(unit) => write!(f, "{kind} ({unit})"),
             Self::Unrecorded => write!(f, "{kind}"),
         }
     }
@@ -137,15 +145,17 @@ impl fmt::Display for StopReason {
     doc = "The kind of a [`CreateInterfaceReason`]. The text form is its label."
 )]
 pub enum CreateInterfaceReason {
-    /// The band has no interface, and radiod has no record of making one: since radiod started,
-    /// or since it stopped the band.
+    /// The band has no interface, as far as the shell read it, and radiod has no record of making
+    /// one: since radiod started, or since it stopped the band.
     #[strum_discriminants(strum(to_string = "not-present"))]
     NotPresent,
     /// radiod made the band's interface, or started the band, and the interface is gone (a
     /// driver reload, 05 §5.2's drift).
     #[strum_discriminants(strum(to_string = "gone"))]
     Gone,
-    /// The band is stopped before, in the same plan, and a stop removes its interface.
+    /// The band is stopped before, in the same plan, for a changed plan or an interface radiod
+    /// has no record of, and a stop removes its interface. After a stop for a unit that may run
+    /// (ADR-196 item 4), the interface keeps its own reason, `not-present` or `gone`.
     #[strum_discriminants(strum(to_string = "after-stop"))]
     AfterStop,
 }
