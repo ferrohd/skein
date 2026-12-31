@@ -5,11 +5,13 @@
 //! build node IDs, MACs and durations with these, rather than each with a copy of its own. A value
 //! that is not one panics at the test's line (`#[track_caller]`), or fails the build in a `const`.
 //! The configuration side keeps its own in its crates: skein-config's and skein-profiles' `testing`
-//! and the fixtures Nix writes.
+//! and the fixtures Nix writes. [`assert_text_forms`] is the round-trip test of every enum with a
+//! text form (ADR-094).
 
 use std::time::Duration;
 
 use crate::identity::{MacAddress, NodeId};
+use crate::name::UnknownName;
 
 /// Node ID `n`.
 ///
@@ -55,4 +57,28 @@ pub fn secs(s: f64) -> Duration {
 #[must_use]
 pub const fn ms(t: u64) -> Duration {
     Duration::from_millis(t)
+}
+
+/// The check every enum with a text form runs in its round-trip test: its variants print as
+/// `texts`, in `VARIANTS` order, and each text parses back.
+///
+/// # Panics
+/// If they do not: it is a test's assertion.
+pub fn assert_text_forms<T>(texts: &[&str])
+where
+    T: strum::VariantArray
+        + Copy
+        + std::fmt::Debug
+        + std::fmt::Display
+        + PartialEq
+        + std::str::FromStr<Err = UnknownName>
+        + Into<&'static str>,
+{
+    let printed: Vec<String> = T::VARIANTS.iter().map(ToString::to_string).collect();
+    assert_eq!(printed, texts, "{}", std::any::type_name::<T>());
+    for &variant in T::VARIANTS {
+        let text: &'static str = variant.into();
+        assert_eq!(text, variant.to_string(), "{variant:?}");
+        assert_eq!(text.parse::<T>(), Ok(variant), "{variant:?}");
+    }
 }

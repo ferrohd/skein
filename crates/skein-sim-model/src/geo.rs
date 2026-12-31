@@ -207,14 +207,6 @@ impl Area {
             y: self.min.y.lerp(self.max.y, north),
         }
     }
-
-    /// Whether `point` is in it, edges included.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn contains(&self, point: Point) -> bool {
-        (self.min.x.get()..=self.max.x.get()).contains(&point.x.get())
-            && (self.min.y.get()..=self.max.y.get()).contains(&point.y.get())
-    }
 }
 
 impl fmt::Display for Area {
@@ -252,5 +244,7 @@ impl fmt::Display for Position {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

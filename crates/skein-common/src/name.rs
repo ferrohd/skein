@@ -6,7 +6,7 @@
 //! attribute, the one list of names, and `VariantArray` lists the variants for the round-trip
 //! tests. A failed parse is an [`UnknownName`] that says what was being parsed ([`TextForm`]).
 //! Other crates' enums use the same: [`UnknownName::of`], [`TextForm`], and in tests
-//! `assert_text_forms` (feature `test-util`).
+//! `testing::assert_text_forms` (feature `test-util`).
 
 use thiserror::Error;
 
@@ -33,29 +33,4 @@ impl UnknownName {
 pub trait TextForm {
     /// What its values are, in [`UnknownName`]: `unknown mounting "x"`.
     const WHAT: &'static str;
-}
-
-/// The check every enum with a text form runs in its round-trip test: its variants print as
-/// `texts`, in `VARIANTS` order, and each text parses back.
-///
-/// # Panics
-/// If they do not: it is a test's assertion.
-#[cfg(any(test, feature = "test-util"))]
-pub fn assert_text_forms<T>(texts: &[&str])
-where
-    T: strum::VariantArray
-        + Copy
-        + std::fmt::Debug
-        + std::fmt::Display
-        + PartialEq
-        + std::str::FromStr<Err = UnknownName>
-        + Into<&'static str>,
-{
-    let printed: Vec<String> = T::VARIANTS.iter().map(ToString::to_string).collect();
-    assert_eq!(printed, texts, "{}", std::any::type_name::<T>());
-    for &variant in T::VARIANTS {
-        let text: &'static str = variant.into();
-        assert_eq!(text, variant.to_string(), "{variant:?}");
-        assert_eq!(text.parse::<T>(), Ok(variant), "{variant:?}");
-    }
 }

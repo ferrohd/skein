@@ -51,22 +51,6 @@ pub(crate) enum RouteError {
     },
 }
 
-impl RouteError {
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::Read(_) => "route-file-unreadable",
-            Self::GeoJson(_) => "route-not-geojson",
-            Self::NotOneLine(_) => "route-not-one-line",
-            Self::TooFewPositions(_) => "route-too-few-positions",
-            Self::ShortPosition { .. } => "route-short-position",
-            Self::OffTheMap { .. } => "route-off-the-map",
-        }
-    }
-}
-
 /// The GeoJSON parser's reason, kept behind Skein's error type.
 #[derive(Debug, Error)]
 #[error(transparent)]
@@ -152,12 +136,6 @@ impl GeoLine {
             _ => Err(RouteError::TooFewPositions(count)),
         }
     }
-
-    /// Its places, in order.
-    #[cfg(test)]
-    pub(crate) fn places(&self) -> impl Iterator<Item = GeoPoint> + '_ {
-        std::iter::once(self.start).chain(self.rest.iter().copied())
-    }
 }
 
 /// A route in the scenario's local frame: two or more points, in order.
@@ -175,15 +153,6 @@ impl RoutePath {
             start: frame.place(line.start),
             rest: line.rest.mapped_ref(|&place| frame.place(place)),
         }
-    }
-
-    /// A path through `points` in the local frame, if there are two or more.
-    #[cfg(test)]
-    pub(super) fn from_points(points: Vec<Point>) -> Option<Self> {
-        let mut points = points.into_iter();
-        let start = points.next()?;
-        let rest = NonEmpty::try_from_vec(points.collect()).ok()?;
-        Some(Self { start, rest })
     }
 
     /// Its first point.
@@ -228,3 +197,6 @@ pub(super) fn ground_distance(a: Point, b: Point) -> f64 {
     let (dx, dy) = (b.x.get() - a.x.get(), b.y.get() - a.y.get());
     (dx * dx + dy * dy).sqrt()
 }
+
+#[cfg(test)]
+mod testing;

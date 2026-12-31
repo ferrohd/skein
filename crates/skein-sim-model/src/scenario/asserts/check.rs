@@ -132,28 +132,6 @@ pub(crate) enum AssertProblem {
     NameTaken(AssertName),
 }
 
-impl AssertProblem {
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::NotANode(_) => "not-a-node",
-            Self::NotAFlow { .. } => "not-a-flow",
-            Self::NoFlow(_) => "no-flow",
-            Self::WrongFlow { .. } => "wrong-flow",
-            Self::NotTaken { .. } => "selector-not-taken",
-            Self::Needs { .. } => "selector-needed",
-            Self::NoEvent(_) => "no-event",
-            Self::EventNotTaken { .. } => "event-not-taken",
-            Self::NoThresholds(_) => "no-thresholds",
-            Self::NotForSamples { .. } => "aggregation-not-for-samples",
-            Self::StartsAfterTheEnd(_) => "assert-starts-after-the-end",
-            Self::NameTaken(_) => "assert-name-taken",
-        }
-    }
-}
-
 /// What an assert table may select besides its flow. The text form is its key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
@@ -684,3 +662,6 @@ fn route_switch(event: Option<EventKind>, routes: Routes) -> Result<TrendMetric,
     let after = SwitchCause::of(event).ok_or(AssertProblem::EventNotTaken { metric, event })?;
     Ok(TrendMetric::RouteSwitch { routes, after })
 }
+
+#[cfg(test)]
+mod testing;

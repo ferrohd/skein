@@ -24,6 +24,6 @@ toml.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-# Its tests use skein-common's `test-util` items (`name::assert_text_forms`).
+# Its tests use skein-common's `test-util` items (`testing::assert_text_forms`).
 skein-common = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

@@ -80,15 +80,6 @@ pub(crate) struct Impairment {
     pub(crate) interference: Option<Dbm>,
 }
 
-impl Impairment {
-    /// Nothing: the link as propagation gives it.
-    #[cfg(test)]
-    pub(crate) const NONE: Self = Self {
-        attenuation: None,
-        interference: None,
-    };
-}
-
 /// What a link's direction gets: the received power and the SNR wmediumd takes, each rounded
 /// from the same unrounded value (ADR-101), and what the events added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,3 +233,6 @@ impl fmt::Display for Snr {
         write!(f, "{} dB", self.0)
     }
 }
+
+#[cfg(test)]
+mod testing;

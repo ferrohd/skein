@@ -35,15 +35,6 @@ impl<I> Sorted<I> {
     }
 }
 
-#[cfg(test)]
-impl Timeline {
-    /// `events` in time order and their order within a time, unchecked: for tests.
-    pub(crate) fn unchecked(events: impl IntoIterator<Item = Event>) -> Self {
-        let Sorted(events) = Sorted::new(events.into_iter().map(|event| ((), event)).collect());
-        Self(events.into_iter().map(|((), event)| event).collect())
-    }
-}
-
 impl Event {
     /// The event of an `[[events]]` table. A link event's targets are read against `nodes`, the
     /// `[[nodes]]`, once: its two nodes are two of them, and its bands are the one it names, which
@@ -278,27 +269,6 @@ pub(crate) enum EventProblem {
     },
 }
 
-impl EventProblem {
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::AfterTheEnd { .. } => "event-after-the-end",
-            Self::NotANode(_) => "not-a-node",
-            Self::LinkToItself(_) => "link-to-itself",
-            Self::Power { .. } => "power-state",
-            Self::NoMesh5 { .. } => "no-mesh5",
-            Self::NotAGateway { .. } => "not-a-gateway",
-            Self::Uplink { .. } => "uplink-state",
-            Self::NoEud { .. } => "no-eud",
-            Self::Eud { .. } => "eud-state",
-            Self::Link { .. } => "link-state",
-            Self::JamOverlap { .. } => "jam-overlap",
-        }
-    }
-}
-
 /// The state of every `[[nodes]]` entry, link and jammer along a timeline.
 #[derive(Debug)]
 struct World {
@@ -462,3 +432,6 @@ impl NodeState {
         runs(self.mounting, band, action, node)
     }
 }
+
+#[cfg(test)]
+mod testing;

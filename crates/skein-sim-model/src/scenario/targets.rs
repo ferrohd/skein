@@ -394,20 +394,6 @@ pub(crate) enum TargetProblem {
     },
 }
 
-impl TargetProblem {
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::NotANode(_) => "not-a-node",
-            Self::NotAGroup(_) => "not-a-group",
-            Self::NoMember { .. } => "no-member",
-            Self::TooFewToDraw { .. } => "too-few-to-draw",
-        }
-    }
-}
-
 /// `members` in their group's draw in the run of `seed`: by each node's score, the highest first,
 /// the lower ID first on a tie.
 pub(crate) fn drawn(seed: Seed, members: &[NodeId]) -> Vec<NodeId> {
@@ -571,5 +557,7 @@ impl Resolve for Resolver<'_, '_> {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

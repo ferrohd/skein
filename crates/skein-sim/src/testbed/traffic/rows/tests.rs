@@ -308,12 +308,16 @@ fn a_file_that_exists_is_never_written_over() {
 #[test]
 fn every_stream_event_is_read_by_its_name_and_written_with_it() {
     // The datagram events' and the session outcomes' text forms are the model's, tested there.
-    skein_common::name::assert_text_forms::<StreamEventKind>(&["connected", "received", "closed"]);
+    skein_common::testing::assert_text_forms::<StreamEventKind>(&[
+        "connected",
+        "received",
+        "closed",
+    ]);
 }
 
 #[test]
 fn every_close_reason_is_read_by_its_name_and_written_with_it() {
-    skein_common::name::assert_text_forms::<CloseReason>(&[
+    skein_common::testing::assert_text_forms::<CloseReason>(&[
         "flow-ended",
         "reset",
         "aborted",

@@ -22,7 +22,7 @@ vec1.workspace = true
 hex.workspace = true
 
 [features]
-# Test helpers for other crates' tests: `name::assert_text_forms` and the constructors in `testing`.
+# Test helpers for other crates' tests: the constructors and `assert_text_forms` in `testing`.
 test-util = []
 
 [dev-dependencies]

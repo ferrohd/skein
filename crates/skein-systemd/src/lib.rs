@@ -671,8 +671,7 @@ impl TextForm for JobResult {
 }
 
 /// A job the client asks systemd for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(test, derive(VariantArray))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
 pub enum Job {
     /// Starting a unit.
     Start,
@@ -690,8 +689,7 @@ impl fmt::Display for Job {
 }
 
 /// A command of the client's, which its [`Bound`] bounds: a job, or a request that is none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(test, derive(VariantArray))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray)]
 pub enum Command {
     /// Starting a unit, a job.
     Start,

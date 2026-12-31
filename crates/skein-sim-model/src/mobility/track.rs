@@ -80,13 +80,6 @@ impl Track {
         }
     }
 
-    /// Its waypoints, in time order.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn waypoints(&self) -> &[Waypoint] {
-        &self.waypoints
-    }
-
     /// When the node stops for the rest of the run: its last waypoint's time.
     #[must_use]
     pub(crate) fn end(&self) -> Duration {
@@ -117,3 +110,6 @@ impl Track {
 pub(super) fn seconds(secs: f64) -> Duration {
     Duration::try_from_secs_f64(secs).unwrap_or(Duration::MAX)
 }
+
+#[cfg(test)]
+mod testing;

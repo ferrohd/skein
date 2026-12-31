@@ -14,20 +14,10 @@ use crate::random::{Purpose, Stream};
 pub(crate) struct StandardNormal(f64);
 
 impl StandardNormal {
-    /// No shadowing.
-    #[cfg(test)]
-    pub(crate) const ZERO: Self = Self(0.0);
-
     /// The draw.
     #[must_use]
     pub(crate) const fn get(self) -> f64 {
         self.0
-    }
-
-    /// A given draw, for tests.
-    #[cfg(test)]
-    pub(super) const fn new(value: f64) -> Self {
-        Self(value)
     }
 }
 
@@ -36,3 +26,6 @@ impl StandardNormal {
 pub(crate) fn link_draw(seed: Seed, link: Link) -> StandardNormal {
     StandardNormal(Stream::new(seed, Purpose::Shadowing(link)).standard_normal())
 }
+
+#[cfg(test)]
+mod testing;

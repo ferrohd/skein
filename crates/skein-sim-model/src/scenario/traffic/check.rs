@@ -88,30 +88,6 @@ pub(crate) enum TrafficProblem {
     SizeWithTcp,
 }
 
-impl TrafficProblem {
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::NotANode(_) => "not-a-node",
-            Self::NoNodes(_) => "no-nodes-listed",
-            Self::Repeated { .. } => "node-repeated",
-            Self::ToItself { .. } => "flow-to-itself",
-            Self::BurstNotShorter => "burst-not-shorter",
-            Self::NoEud { .. } => "no-eud",
-            Self::NoGateway(_) => "no-gateway",
-            Self::NotAVideoSource(_) => "not-a-video-source",
-            Self::SecondVideoSource(_) => "second-video-source",
-            Self::StartsAfterTheEnd(_) => "flow-starts-after-the-end",
-            Self::NameTaken(_) => "flow-name-taken",
-            Self::UdpWithoutRate => "udp-without-rate",
-            Self::UdpWithoutSize => "udp-without-size",
-            Self::SizeWithTcp => "size-with-tcp",
-        }
-    }
-}
-
 /// Whether every run of the scenario has a gateway, which flows to the internet need (ADR-092).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gateways {
@@ -416,3 +392,6 @@ impl Check<'_> {
         both(distinct, listed).map(|((), set)| NodeSet(set))
     }
 }
+
+#[cfg(test)]
+mod testing;

@@ -17,13 +17,13 @@ use thiserror::Error;
 mod band;
 mod link;
 mod raw;
+#[cfg(any(test, feature = "test-util"))]
+pub(super) mod testing;
 
 pub use band::{
     AllowedPairs, BandLimits, ChannelSelection, Dfs, Mesh5Band, Mesh24Band, PowerLimits,
     ProfileError,
 };
-#[cfg(any(test, feature = "test-util"))]
-pub(super) use band::{MaxConducted, MaxEirp};
 pub use link::{BatmanTimers, LinkSettings, RssiThreshold};
 
 use raw::{RawMountings, RawProfile, RawShippedProfiles};

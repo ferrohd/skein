@@ -20,7 +20,7 @@ use crate::records::{
 };
 use crate::scenario::{Acted, Assert, Scenario};
 use crate::testing::{flow_name, percent, played, static_node};
-use crate::verdict::Samples;
+use crate::verdict::test_support::Samples;
 
 /// A run of nodes 1 and 3 with EUDs and 2 without, with a probe, a TCP bulk flow and TLS sessions
 /// from 1 to 3, and one assert of `fields`, the fields of an `[[assert]]` table but its
