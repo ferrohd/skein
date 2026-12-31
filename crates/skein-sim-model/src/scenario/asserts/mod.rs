@@ -212,15 +212,6 @@ impl<'m> MetricRef<'m> {
             Self::Rate(metric) => metric.flow(),
         }
     }
-
-    /// The kind of event each of its samples follows, if they follow events.
-    #[must_use]
-    pub(crate) const fn follows(self) -> Option<EventKind> {
-        match self {
-            Self::Trend(metric) => metric.follows(),
-            Self::Rate(_) => None,
-        }
-    }
 }
 
 impl fmt::Display for MetricRef<'_> {

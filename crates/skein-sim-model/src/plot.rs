@@ -23,7 +23,7 @@ use std::time::Duration;
 use crate::records::PlayedEvent;
 use crate::scenario::{Aggregation, EventKind, RateAggregation, Threshold, TrendAggregation};
 use crate::units::count_f64;
-use crate::verdict::{Judgement, Numbers, Samples, YesNo};
+use crate::verdict::{Judged, Judgement, Numbers, YesNo};
 
 /// The most samples a series draws each as a point; more are drawn in buckets. Presentation only,
 /// the owner's choice (ADR-135).
@@ -142,8 +142,11 @@ pub fn plot(judgement: &Judgement<'_>, events: &[PlayedEvent]) -> Option<Plot> {
             |(from, to), t| (from.min(t), to.max(t)),
         )
     };
-    let view = match &judgement.samples {
-        Samples::Trend(Numbers::Series(points)) => {
+    let view = match &judgement.judged {
+        Judged::Trend {
+            metric,
+            samples: Numbers::Series(points),
+        } => {
             let (from, to) = timeline(&mut points.iter().map(|&(t, _)| t));
             let mut infinite: Vec<Duration> = points
                 .iter()
@@ -166,20 +169,27 @@ pub fn plot(judgement: &Judgement<'_>, events: &[PlayedEvent]) -> Option<Plot> {
                 to,
                 marks,
                 infinite,
-                events: event_marks(judgement, events, from, to),
+                events: event_marks(metric.follows(), events, from, to),
             })
         }
-        Samples::Rate(YesNo(marks)) => {
+        Judged::Rate {
+            samples: YesNo(marks),
+            ..
+        } => {
             let (from, to) = timeline(&mut marks.iter().map(|&(t, _)| t));
             View::Timeline(Timeline {
                 from,
                 to,
                 marks: Marks::Shares(shares(marks, from, to)),
                 infinite: Vec::new(),
-                events: event_marks(judgement, events, from, to),
+                // A rate's samples follow no event.
+                events: event_marks(None, events, from, to),
             })
         }
-        Samples::Trend(Numbers::Values(values)) => View::Distribution(distribution(values)),
+        Judged::Trend {
+            samples: Numbers::Values(values),
+            ..
+        } => View::Distribution(distribution(values)),
     };
     Some(Plot {
         view,
@@ -192,15 +202,14 @@ pub fn plot(judgement: &Judgement<'_>, events: &[PlayedEvent]) -> Option<Plot> {
     })
 }
 
-/// Each of `events` within `[from, to]`, marked as followed if `judgement`'s samples follow its
-/// kind.
+/// Each of `events` within `[from, to]`, marked as followed if it is of the kind the samples
+/// follow, `follows`.
 fn event_marks(
-    judgement: &Judgement<'_>,
+    follows: Option<EventKind>,
     events: &[PlayedEvent],
     from: Duration,
     to: Duration,
 ) -> Vec<EventMark> {
-    let follows = judgement.assert.metric().follows();
     events
         .iter()
         .filter(|event| from <= event.at && event.at <= to)

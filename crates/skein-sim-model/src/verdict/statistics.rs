@@ -19,17 +19,6 @@ pub enum Samples {
     Rate(YesNo),
 }
 
-impl Samples {
-    /// How many there are.
-    #[must_use]
-    pub(crate) fn count(&self) -> u64 {
-        match self {
-            Self::Trend(numbers) => numbers.count(),
-            Self::Rate(marks) => marks.count(),
-        }
-    }
-}
-
 /// A trend's samples: numbers in the metric's unit; an infinite one never ended (a reroute without
 /// recovery).
 #[derive(Debug, Clone, PartialEq)]
@@ -42,7 +31,7 @@ pub enum Numbers {
 
 impl Numbers {
     /// How many there are.
-    fn count(&self) -> u64 {
+    pub(crate) fn count(&self) -> u64 {
         let n = match self {
             Self::Series(points) => points.len(),
             Self::Values(values) => values.len(),
@@ -76,7 +65,7 @@ pub struct YesNo(pub(crate) Vec<(Duration, bool)>);
 
 impl YesNo {
     /// How many there are.
-    fn count(&self) -> u64 {
+    pub(crate) fn count(&self) -> u64 {
         u64::try_from(self.0.len()).unwrap_or(u64::MAX)
     }
 

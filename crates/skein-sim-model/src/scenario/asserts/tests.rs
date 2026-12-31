@@ -597,7 +597,10 @@ fn an_assert_reads_into_its_metric_window_and_thresholds() {
     let follows: Vec<Option<EventKind>> = scenario
         .asserts()
         .iter()
-        .map(|a| a.metric().follows())
+        .map(|a| match a.metric() {
+            MetricRef::Trend(metric) => metric.follows(),
+            MetricRef::Rate(_) => None,
+        })
         .collect();
     let (cut, radar) = (Some(EventKind::LinkCut), Some(EventKind::Radar));
     assert_eq!(

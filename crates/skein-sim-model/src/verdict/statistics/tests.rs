@@ -93,7 +93,7 @@ fn no_numbers_have_no_aggregation_not_even_a_count(
     #[case] numbers: Numbers,
     #[values("avg", "min", "max", "med", "p(95)", "count")] text: &str,
 ) {
-    assert_eq!(Samples::Trend(numbers.clone()).count(), 0);
+    assert_eq!(numbers.count(), 0);
     assert_eq!(numbers.aggregate(aggregation(text)), None);
 }
 
@@ -102,7 +102,7 @@ fn no_marks_have_no_aggregation_not_even_a_count(
     #[values(RateAggregation::Rate, RateAggregation::Count)] aggregation: RateAggregation,
 ) {
     let marks = rate(0, 0);
-    assert_eq!(Samples::Rate(marks.clone()).count(), 0);
+    assert_eq!(marks.count(), 0);
     assert_eq!(marks.aggregate(aggregation), None);
 }
 

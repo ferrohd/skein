@@ -13,7 +13,9 @@ use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
 use crate::records::{Measurements, PlayedEvent};
-use crate::scenario::{Aggregation, Assert, Bounded, EventKind, FlowName, Run, Threshold};
+use crate::scenario::{
+    Aggregation, Assert, Bounded, EventKind, FlowName, RateMetric, Run, Threshold, TrendMetric,
+};
 
 mod radio;
 mod routes;
@@ -57,17 +59,40 @@ pub struct Judgement<'r> {
     pub assert: &'r Assert,
     /// Its window in the run, which ends when the measurements do.
     pub window: Window,
-    /// Its metric's samples in its window.
-    pub(crate) samples: Samples,
+    /// Its metric with its samples in its window, of the metric's nature.
+    pub(crate) judged: Judged<'r>,
     /// Each threshold, in the assert's order, with its verdict.
     pub verdicts: NonEmpty<(Threshold, Verdict)>,
+}
+
+/// An assert's metric with its samples, of one nature: numbers of a metric of numbers, yes or no of
+/// a metric of yes or no, so no judgement holds samples of the other nature.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Judged<'r> {
+    /// A metric whose samples are numbers.
+    Trend {
+        /// The metric.
+        metric: &'r TrendMetric,
+        /// Its samples.
+        samples: Numbers,
+    },
+    /// A metric whose samples are yes or no.
+    Rate {
+        /// The metric.
+        metric: &'r RateMetric,
+        /// Its samples.
+        samples: YesNo,
+    },
 }
 
 impl Judgement<'_> {
     /// How many samples its metric had in its window.
     #[must_use]
     pub fn count(&self) -> u64 {
-        self.samples.count()
+        match &self.judged {
+            Judged::Trend { samples, .. } => samples.count(),
+            Judged::Rate { samples, .. } => samples.count(),
+        }
     }
 
     /// Whether every threshold held.
@@ -218,22 +243,22 @@ pub fn judge<'a>(
         .iter()
         .map(|assert| {
             let of = assert.window();
-            let (samples, verdicts) = match assert.bounded() {
+            let (judged, verdicts) = match assert.bounded() {
                 Bounded::Trend { metric, thresholds } => {
-                    let numbers = samples::numbers(metric, of, run, measured)?;
-                    let verdicts = verdicts(thresholds, |a| numbers.aggregate(a));
-                    (Samples::Trend(numbers), verdicts)
+                    let samples = samples::numbers(metric, of, run, measured)?;
+                    let verdicts = verdicts(thresholds, |a| samples.aggregate(a));
+                    (Judged::Trend { metric, samples }, verdicts)
                 }
                 Bounded::Rate { metric, thresholds } => {
-                    let marks = samples::marks(metric, of, run, measured)?;
-                    let verdicts = verdicts(thresholds, |a| marks.aggregate(a));
-                    (Samples::Rate(marks), verdicts)
+                    let samples = samples::marks(metric, of, run, measured)?;
+                    let verdicts = verdicts(thresholds, |a| samples.aggregate(a));
+                    (Judged::Rate { metric, samples }, verdicts)
                 }
             };
             Ok(Judgement {
                 assert,
                 window: samples::window(of, run, measured),
-                samples,
+                judged,
                 verdicts,
             })
         })
