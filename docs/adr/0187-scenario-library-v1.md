@@ -1,4 +1,4 @@
-# ADR-187 Scenario library v1: one file per scenario, sized by `--nodes`, judged on what stock batman-adv meets **[Amended by ADR-195: items 2 and 3, a chain at 3 to 9 nodes]**
+# ADR-187 Scenario library v1: one file per scenario, sized by `--nodes`, judged on what stock batman-adv meets **[Amended by ADR-195: items 2 and 3, a chain at 3 to 9 nodes; ADR-201: item 4, node-churn measures loops; a restarted node's broadcasts, the finding corrected]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30
@@ -95,8 +95,9 @@ Owner decisions on #40.
   - random waypoint with a lowest speed of 0 slows towards 0 (Yoon, Liu and Noble, 2003): `grid-walk`'s lowest speed
     is 3 km/h;
   - batman-adv's own constants set the windows: a throughput step shows half after about 2.6 s of ELP samples, an
-    originator is purged after 400 s (so a partition must outlast it, S2.14b), a restarted node's broadcasts reset
-    its peers' window after 30 s;
+    originator is purged after 400 s (so a partition must outlast it, S2.14b), and a restarted node's peers drop up to
+    64 of its new broadcast numbers, its first 31 s held besides (#420; corrected by ADR-201, which this finding had
+    as a 30-s reset);
   - hostap's hwsim tests bound each DFS phase (CAC, move, no channel left) and skip the non-occupancy wait unless
     asked for a long run, as `dfs-radar-return` will.
 

@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# dense (08 §2.5's dense-N; T11, REQ-NET-06; ADR-187): the control airtime per band in 04 §12's dense case, K = 20
-# nodes in mutual range of N = 50, no traffic. 04 §12 estimates 22–32 % there, above the 20 % this judges: a 50-node
-# run shows whether the estimate holds (T11's levers follow if it does).
+# dense (08 §2.5's dense-N; T7, T11, REQ-NET-06; ADR-187, ADR-201): the control airtime per band in 04 §12's dense
+# case, K = 20 nodes in mutual range of N = 50, under T7's SA load: CoT from every EUD. 04 §12 estimates 22–32 % of
+# control airtime there, above the 20 % this judges: a 50-node run shows whether the estimate holds (T11's levers
+# follow if it does). Measured only: CoT's delivery, against T7's 99 % (S9.03 reports it at 50 nodes).
 #
 # In mutual range: as in `typical`, an RSSI above the band's peering threshold, and K counts the node itself. Grid
 # points within `mesh24`'s 140-m median range number 20 for a spacing between 50 and 62 m, K = 21, but at 50 nodes (an
@@ -22,13 +23,27 @@ node.mounting = "ground"
 mesh.name = "dense"
 
 [[groups]]
+name = "field"
 count = "rest"
+eud = { attached = true }
 
 [groups.placement]
 kind = "grid"
 origin = [0.0, 0.0]
 spacing_m = 45.0
 height_m = 1.5
+
+# T7's load (08 §3; ADR-201): CoT from every EUD at ATAK-CIV's multicast "Dynamic" rate for a node standing still,
+# every 30 s, in its XML PLI of 578 B (ADR-121's references; ATAK's captures show 538–615 B); from 90 s, after the CAC
+# and bridge loop avoidance's hold (#164). T11 judges the control share as before, now beside the SA it shares the
+# air with.
+[[traffic]]
+kind = "cot"
+name = "sa"
+from = [{ group = "field" }]
+every_s = 30
+size_b = 578
+start_s = 90
 
 # T11, REQ-NET-06: at most 20 % of each band's airtime in the dense case, a share of the window, so the mean of its
 # seconds.

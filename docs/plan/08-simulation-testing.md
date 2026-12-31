@@ -667,7 +667,7 @@ at the median.
 | `grid-walk` | walkers leaving a 65-m grid at 3–6 km/h in a 460-m square, three legs of about 200 s; SA from a walker's EUD (S2.14a) | T7, T15 |
 | `convoy-relay` | portable `ground` nodes in vehicles + tripod relay | T3, T6 |
 | `partition-merge` | a barbell: two groups joined through relays, split longer than batman-adv's 400-s originator purge, then merged (S2.14e, #763) | T4, T16 |
-| `node-churn` | crash, down/up and reboot of members drawn from the seed on a written schedule, a quiet and a busy one (#40's parameters, from #420) (S2.14d, #762) | T12, T16 |
+| `node-churn` | `typical`'s grid (no articulation point, pinned); members drawn from the seed restart one at a time, a failure every 90 s from 150 s: 8 reboots of a quiet and a busy node, a crash and a shutdown back after 60 s; every EUD broadcasts every 5 s, the busy node every 1 s besides; probes into the rebooting nodes; all measured, loops too (stock batman loops for a moment, 04 §6.3; S5.04 asserts none) (S2.14d, ADR-201) | T3, T12, T16 |
 | `urban-shadowing` | obstacles, marginal links | T15 |
 | `drone-relay` | elevated moving relay, mounting `uas` (`mesh24` only) | T3 |
 | `marginal-link` | the diamond: the link on node 1's route held 1 dB above each band's peering threshold for 5 min, then restored (S2.14a) | T15 |
@@ -676,7 +676,7 @@ at the median.
 | `dfs-radar` | `ground` mesh at typical density; radar on node 1 → its channel vacated ≤ 10 s, `mesh24` keeps its traffic (S2.14a); the whole mesh moves along the hashed sequence, no scatter (S4.06) | T24 |
 | `dfs-radar-exhaust` | radar on every pair → `mesh5` down + dashboard alarm (S3.06) | T24 |
 | `dfs-radar-return` | back to the first pair after the 30-min non-occupancy; ≥ 31 min, local or weekly (S3.06) | T24 |
-| `dense` | grid at 45 m: the median node has K ≥ 20 nodes in mutual range, itself included, at N = 50 (the dense case); control share per band ≤ 20 % (S2.14a); T7's load, CoT from every EUD, with member targets (S2.14d) | T7, T11 |
+| `dense` | grid at 45 m: the median node has K ≥ 20 nodes in mutual range, itself included, at N = 50 (the dense case); control share per band ≤ 20 % (S2.14a); T7's load: CoT from every EUD every 30 s, 578 B, delivery measured (S2.14d, ADR-201) | T7, T11 |
 | `typical` | grid at 90 m: the median node has K ≤ 8 in mutual range at 20 and 50 nodes (typical density); control share per band ≤ 10 % (S2.14a) | T11 |
 | `eud-no-igmp` | EUD namespaces that never send IGMP | T22 |
 | `degraded-not-dead` | the diamond: the link on node 1's route degraded 10 dB, out of range on both bands, while its station stays up, restored after a minute; dual band, and `mesh24` alone (`-mesh24`) (S2.14a) | T3, T12 |

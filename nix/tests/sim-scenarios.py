@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Check sim-scenarios (S2.14a, S2.14b; 08 §2.5, ADR-187, ADR-195): every scenario of the library loads with the sim
-node's own checks (`skein-sim check --node-config`) at its own size and, if it scales, at each of its sizes: 5, 20 and 50
+"""Check sim-scenarios (S2.14a, S2.14b, S2.14d; 08 §2.5, ADR-187, ADR-195, ADR-201): every scenario of the library
+loads with the sim node's own checks (`skein-sim check --node-config`) at its own size and, if it scales, at each of its sizes: 5, 20 and 50
 nodes (ADR-091), a chain at 3 to 9 (k = 2 to 8, ADR-195); and stands as its comments say, by the link budget `--links`
 prints:
 - the grids (cold-start, typical, dense, grid-walk, dfs-radar) are one mesh on `mesh24` at every size;
@@ -9,7 +9,10 @@ prints:
 - typical's median node has K ≤ 8 on `mesh24` at 20 and 50 nodes, dense's K ≥ 20 at 50 nodes (T11's K, 04 §12: the
   nodes in mutual range, the node itself among them, so K = 8 is 7 peers each);
 - the diamonds peer on exactly 1–2, 1–3, 2–4, 3–4 and 4–5 on each band they run; degraded-not-dead's degradation takes
-  1–2 out of range on every band, the smallest that does, and marginal-link holds it in range by 1 dB on each band.
+  1–2 out of range on every band, the smallest that does, and marginal-link holds it in range by 1 dB on each band;
+- node-churn's field has no articulation point on `mesh24` at every size, so one node down leaves one mesh; its
+  schedule has one node down at a time; its roles (the members its tables name) are distinct nodes at every size; and
+  its quiet node numbers fewer than 64 broadcasts in every uptime, its busy node more than 64 (ADR-201).
 Every comparison file (sim/comparisons, ADR-173) compares variants that are scenarios of the library, of the same
 sizes, whose nodes stand and move alike at each.
 
@@ -21,6 +24,7 @@ threshold keeps a peer it has but never makes one.
 usage: sim-scenarios.py SIM NODE_CONFIG, SIM holding scenarios/ and comparisons/
 """
 
+import itertools
 import json
 import re
 import statistics
@@ -42,6 +46,8 @@ DIAMOND = {frozenset(pair) for pair in ((1, 2), (1, 3), (2, 4), (3, 4), (4, 5))}
 # A link `--links` prints: its band, ends, then its power and SNR, or that it is cut.
 LINK = re.compile(r"^\s+(mesh24|mesh5)\s+(\d+) -> (\d+)\s+(.*)$")
 SNR = re.compile(r"^-?[\d.]+ dBm\s+(-?\d+) dB")
+# A member a table names, and its node in the run: `check`'s `targets:` (ADR-195).
+TARGET = re.compile(r"^  (\S+ (?:member|drawn) \S+): node (\d+)$", re.MULTILINE)
 # A node's row: its ID, then each band and whether it runs, and last how it moves.
 NODE = re.compile(r"^\s+(\d+)\s+.*?\bmesh24 (\w+).*?\bmesh5 (\w+).*\s{2}((?:static|route|random)\b.*)$")
 
@@ -74,6 +80,7 @@ class Listing:
                 assert snr or rest.startswith("cut:"), line
                 self.links[(band, a, b)] = NOISE_LEVEL_DBM + int(snr.group(1)) if snr else None
         assert self.bands and self.links, text
+        self.targets = dict(TARGET.findall(text))
 
     def rssi(self, band: str, a: int, b: int) -> int | None:
         return self.links.get((band, a, b))
@@ -156,6 +163,95 @@ def k_at_least(k: int, sizes: tuple[int, ...]) -> Pin:
     return pin
 
 
+def no_cut_vertex(path: Path, scenario: dict, config: Path, thresholds: dict[str, int]) -> None:
+    """One node down leaves one mesh on `mesh24`, at every size: no node's loss splits the rest."""
+    for size in sizes_of(path):
+        seen = listing(path, config, size)
+        nodes = set(seen.bands)
+        pairs = seen.in_range("mesh24", thresholds["mesh24"])
+        cuts = [v for v in sorted(nodes) if not connected({p for p in pairs if v not in p}, nodes - {v})]
+        assert not cuts, (path.name, size, "articulation points", cuts)
+
+
+def target_key(target: object) -> str:
+    """A node a table names, as text: a node ID, `{ group, member }` and `{ group, drawn }` as `check` prints them, or
+    every member of a group, `{ group }`."""
+    if not isinstance(target, dict):
+        return str(target)
+    for which in ("member", "drawn"):
+        if which in target:
+            return f"{target['group']} {which} {target[which]}"
+    return f"{target['group']} every"
+
+
+# How long a restarted node is out: until its first neighbour, about 8 s after the event (2.4 s of reboot, PR #543;
+# the first neighbour 5.1–5.6 s after it is on, #420).
+OUT_S = 8.0
+
+
+def one_down_at_a_time(path: Path, scenario: dict, config: Path, thresholds: dict[str, int]) -> None:
+    """No two nodes out at once: a crash or a shutdown until its node is up again and has a neighbour, a reboot until
+    it has a neighbour again (OUT_S)."""
+    outs = []
+    down: dict[str, float] = {}
+    for event in sorted(scenario["events"], key=lambda e: e["at_s"]):
+        if "node" not in event:
+            continue
+        node, at = target_key(event["node"]), float(event["at_s"])
+        match event["kind"]:
+            case "crash" | "node_down":
+                down[node] = at
+            case "node_up":
+                outs.append((down.pop(node), at + OUT_S, node))
+            case "reboot":
+                outs.append((at, at + OUT_S, node))
+    outs += [(start, float(scenario["duration_s"]), node) for node, start in down.items()]
+    outs.sort()
+    for (_, end, node), (start, _, other) in itertools.pairwise(outs):
+        assert start >= end or node == other, (path.name, "two nodes out at once", node, other, start)
+
+
+def roles_apart(path: Path, scenario: dict, config: Path, thresholds: dict[str, int]) -> None:
+    """The members the tables name are distinct nodes at every size."""
+    for size in sizes_of(path):
+        targets = listing(path, config, size).targets
+        nodes = list(targets.values())
+        assert len(set(nodes)) == len(nodes), (path.name, size, "roles on one node", targets)
+
+
+# Bridge loop avoidance's hold of a restarted node's broadcasts: 31 s from its new `bat0` (#420), which comes about
+# 2.4 s after the reboot starts (PR #543). Its announcer numbers 2 gratuitous ARPs per instance (#420).
+HOLD_S = 33.4
+ANNOUNCER_ARPS = 2
+# batman-adv's broadcast window (`BATADV_BCAST_MAX_AGE`, main.h): a peer drops a new instance's numbers its window
+# still holds from the old one (#420's case A).
+WINDOW = 64
+
+
+def quiet_and_busy(path: Path, scenario: dict, config: Path, thresholds: dict[str, int]) -> None:
+    """Between two reboots, every rebooting node but the busy one numbers fewer than WINDOW broadcasts, and the busy
+    one, the sender of the flow `busy`, more: a quiet node's peers drop the next instance's, a busy node's reset."""
+    rates: dict[str, list[float]] = {}
+    for flow in scenario["traffic"]:
+        if flow["kind"] == "broadcast":
+            for sender in flow["from"]:
+                rates.setdefault(target_key(sender), []).append(float(flow["every_s"]))
+    every = rates.pop(target_key({"group": scenario["groups"][0]["name"]}))
+    (busy,) = [target_key(sender) for f in scenario["traffic"] if f.get("name") == "busy" for sender in f["from"]]
+    reboots: dict[str, list[float]] = {}
+    for event in scenario["events"]:
+        if event["kind"] == "reboot":
+            reboots.setdefault(target_key(event["node"]), []).append(float(event["at_s"]))
+    for node, times in reboots.items():
+        periods = every + rates.get(node, [])
+        uptimes = [b - a - HOLD_S for a, b in zip(sorted(times), sorted(times)[1:])]
+        numbered = [sum(int(up // period) for period in periods) + ANNOUNCER_ARPS for up in uptimes]
+        if node == busy:
+            assert min(numbered) > WINDOW, (path.name, node, "a busy node numbers too few", numbered)
+        else:
+            assert max(numbered) < WINDOW, (path.name, node, "a quiet node numbers too many", numbered)
+
+
 def chain(path: Path, scenario: dict, config: Path, thresholds: dict[str, int]) -> None:
     """Each node peers with its chain neighbours alone, on each band it runs: nodes 1 to N in the chain's order."""
     for size in sizes_of(path):
@@ -209,6 +305,7 @@ PINS: dict[str, list[Pin]] = {
     "degraded-not-dead": [diamond, degraded_just_out],
     "degraded-not-dead-mesh24": [diamond, degraded_just_out],
     "marginal-link": [diamond, held_just_in_range],
+    "node-churn": [one_mesh, no_cut_vertex, one_down_at_a_time, roles_apart, quiet_and_busy],
 }
 
 
