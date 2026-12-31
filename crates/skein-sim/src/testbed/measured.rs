@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use skein_sim_model::records::{Measurements, MetricsFile};
-use skein_sim_model::scenario::{Assert, Metric, Run};
+use skein_sim_model::scenario::{Assert, MetricRef, Run};
 
 use super::csv::ReadError;
 use super::{airtime, events, metrics, traffic};
@@ -39,7 +39,7 @@ pub fn read(
 pub fn read_for<'m>(
     dir: &RunDir,
     run: &Run,
-    metrics: impl IntoIterator<Item = &'m Metric>,
+    metrics: impl IntoIterator<Item = MetricRef<'m>>,
     end: Duration,
 ) -> Result<Measurements, ReadError> {
     let mut measured = Measurements {

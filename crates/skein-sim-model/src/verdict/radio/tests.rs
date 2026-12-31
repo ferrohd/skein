@@ -10,6 +10,8 @@ use skein_common::testing::{node_id, secs};
 use super::*;
 use crate::ids::Link;
 use crate::records::AirtimeCategory;
+use crate::scenario::Acted;
+use crate::testing::{percent, played};
 use crate::verdict::test_support::{NONE, rate, window};
 
 /// Node `node`'s interface on `band`, dumped at `t` s, on `mhz` or on no channel.
@@ -168,12 +170,12 @@ fn a_channel_off_a_whole_mhz_is_its_mhz_to_the_khz() {
 }
 
 fn radar(at: f64, node: u8) -> PlayedEvent {
-    PlayedEvent {
-        at: secs(at),
-        kind: EventKind::Radar,
-        on: Acted::Node(node_id(node)),
-        band: Some(Mesh5),
-    }
+    played(
+        secs(at),
+        EventKind::Radar,
+        Acted::Node(node_id(node)),
+        Some(Mesh5),
+    )
 }
 
 #[test]
@@ -215,12 +217,12 @@ fn a_radars_node_moves_at_its_first_dump_on_another_channel_or_none() {
         [f64::INFINITY, 1.0]
     );
     // Other events are no radars.
-    let cut = [PlayedEvent {
-        at: secs(100.0),
-        kind: EventKind::LinkCut,
-        on: Acted::Link(Link::new(node_id(1), node_id(4)).expect("two nodes")),
-        band: None,
-    }];
+    let cut = [played(
+        secs(100.0),
+        EventKind::LinkCut,
+        Acted::Link(Link::new(node_id(1), node_id(4)).expect("two nodes")),
+        None,
+    )];
     assert_eq!(
         channel_move(&interfaces, &cut, None, window(0.0, 1000.0)),
         NONE
@@ -231,9 +233,9 @@ fn second(t: u64, band: Band) -> ChannelSecond {
     ChannelSecond {
         t: Duration::from_secs(t),
         band,
-        busy_pct: 0.0,
-        control_pct: 0.0,
-        flood_pct: 0.0,
+        busy_pct: percent(0.0),
+        control_pct: percent(0.0),
+        flood_pct: percent(0.0),
     }
 }
 
@@ -334,7 +336,7 @@ fn each_sample_is_at_its_dumps_events_or_seconds_time() {
     );
     assert_eq!(
         on_channel(&interfaces, EVERY_INTERFACE, window(0.0, 60.0)),
-        Samples::Rate(vec![(at(1.0), true), (at(2.5), false)])
+        YesNo(vec![(at(1.0), true), (at(2.5), false)])
     );
     assert_eq!(
         super::channel_mhz(&interfaces, None, Mesh5, window(0.0, 60.0)),

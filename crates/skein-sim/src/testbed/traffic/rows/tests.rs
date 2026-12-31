@@ -209,53 +209,55 @@ async fn a_datagram_sent_to_a_group_has_no_receiver_in_its_row() {
 async fn a_session_has_a_row_with_the_times_it_reached_from_its_start() {
     let dir = tempfile::tempdir().expect("a directory");
     let (rows, writer) = start(dir.path(), &plans()).expect("started");
-    let session = |number, outcome, progress, bytes, mss| Row::Session {
+    let session = |number, end, bytes, mss| Row::Session {
         t: ms(40_000 + 5000 * u64::from(number) + 300),
         sender: node_id(1),
         receiver: node_id(4),
         session: Session {
             number,
-            outcome,
             started: ms(40_000 + 5000 * u64::from(number)),
-            progress,
+            end,
             bytes,
             mss,
         },
     };
+    let failed = |failure, progress| SessionEnd::Failed { failure, progress };
     let written = [
         session(
             0,
-            SessionOutcome::Completed,
-            Progress::Answered {
+            SessionEnd::Completed(Answered {
                 connect: ms(12),
                 handshake: ms(40),
                 first_byte: ms(61),
                 last_byte: Duration::from_micros(250_500),
-            },
+            }),
             16_384,
             Some(1448),
         ),
         session(
             1,
-            SessionOutcome::ConnectTimeout,
-            Progress::Connecting,
+            failed(SessionFailure::ConnectTimeout, Progress::Connecting),
             0,
             None,
         ),
         session(
             2,
-            SessionOutcome::HandshakeTimeout,
-            Progress::Connected { connect: ms(9) },
+            failed(
+                SessionFailure::HandshakeTimeout,
+                Progress::Connected { connect: ms(9) },
+            ),
             0,
             Some(1448),
         ),
         session(
             3,
-            SessionOutcome::TransferTimeout,
-            Progress::Handshaken {
-                connect: ms(9),
-                handshake: ms(33),
-            },
+            failed(
+                SessionFailure::TransferTimeout,
+                Progress::Handshaken {
+                    connect: ms(9),
+                    handshake: ms(33),
+                },
+            ),
             0,
             Some(1448),
         ),
@@ -417,6 +419,14 @@ fn sessions_header() -> String {
     Measure::Sessions,
     format!(
         "{sessions}\n1.000000,1,4,0,completed,0.000000,0.010000,,0.020000,0.030000,5,1448\n",
+        sessions = sessions_header()
+    ),
+    "measurements-row"
+)]
+#[case::completed_without_its_last_steps(
+    Measure::Sessions,
+    format!(
+        "{sessions}\n1.000000,1,4,0,completed,0.000000,0.010000,,,,0,1448\n",
         sessions = sessions_header()
     ),
     "measurements-row"

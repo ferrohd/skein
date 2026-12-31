@@ -28,12 +28,11 @@ use skein_common::identity::NodeId;
 use skein_common::radio::{Band, PeerLink};
 
 use super::Window;
-use super::statistics::Samples;
-use super::{count_f64, events_in, picks};
-use crate::records::{
-    Acted, AirtimeSample, ChannelSecond, InterfaceSample, PlayedEvent, StationSample,
-};
-use crate::scenario::{EventKind, Interfaces, OfCategory};
+use super::statistics::YesNo;
+use super::{events_in, picks};
+use crate::records::{AirtimeSample, ChannelSecond, InterfaceSample, PlayedEvent, StationSample};
+use crate::scenario::{EventKind, Interfaces, OfCategory, Played};
+use crate::units::count_f64;
 
 /// µs in a percent of a second.
 const MICROS_PER_PERCENT: f64 = 10_000.0;
@@ -104,12 +103,8 @@ pub(super) fn peers(
 }
 
 /// `on_channel` of `of`.
-pub(super) fn on_channel(
-    interfaces: &[InterfaceSample],
-    of: Interfaces,
-    window: Window,
-) -> Samples {
-    Samples::Rate(
+pub(super) fn on_channel(interfaces: &[InterfaceSample], of: Interfaces, window: Window) -> YesNo {
+    YesNo(
         dumps(interfaces, of, window)
             .map(|(dump, _)| (dump.t, dump.frequency.is_some()))
             .collect(),
@@ -143,9 +138,13 @@ pub(super) fn channel_move(
     window: Window,
 ) -> Vec<(Duration, f64)> {
     // A radar is on its node's mesh5 (08 §2.4): the next one on that node ends its search.
-    let on_node = |radar: &PlayedEvent| match radar.on {
-        Acted::Node(on) => Some(on),
-        Acted::Link(_) => None,
+    let on_node = |radar: &PlayedEvent| match radar.played {
+        Played::Radar { node } => Some(node),
+        Played::Power { .. }
+        | Played::Uplink { .. }
+        | Played::Eud { .. }
+        | Played::Link { .. }
+        | Played::Jam { .. } => None,
     };
     let mesh5 = |on: NodeId| {
         let mut samples: Vec<&InterfaceSample> = interfaces

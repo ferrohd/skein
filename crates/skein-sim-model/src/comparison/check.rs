@@ -16,7 +16,7 @@ use skein_common::error::ErrorChain;
 use skein_common::non_empty::{NonEmpty, both};
 use thiserror::Error;
 
-use super::{Compare, CompareName, Comparisons, Variant, VariantName, raw};
+use super::{Compare, CompareName, Comparisons, Taken, Variant, VariantName, raw};
 use crate::scenario::{
     Aggregation, AssertProblem, LoadError, MetricKind, Names, Nature, Scenario, ScenarioName,
     line_column,
@@ -96,13 +96,17 @@ impl Comparisons {
                     table.variant.clone(),
                 )))
             };
-            let fit = if selection.metric.nature().takes(table.aggregation) {
+            let kind = selection.metric;
+            let not_for_samples = |aggregation| ComparisonProblem::NotForSamples {
+                metric: kind,
+                aggregation,
+            };
+            // By the kind's nature, so it is reported with the selection's problems; the metric
+            // selected has it, so `Taken::fit` refuses none.
+            let fit = if kind.nature().takes(table.aggregation) {
                 Ok(())
             } else {
-                Err(NonEmpty::new(ComparisonProblem::NotForSamples {
-                    metric: selection.metric,
-                    aggregation: table.aggregation,
-                }))
+                Err(NonEmpty::new(not_for_samples(table.aggregation)))
             };
             used.insert(table.variant.clone());
             used.extend(table.baselines.iter().cloned());
@@ -119,13 +123,21 @@ impl Comparisons {
                 });
                 selected = both(selected, checked).map(|(first, this)| first.or(Some(this)));
             }
-            match both(both(both(both(name, baselines), known), fit), selected) {
-                Ok(((((name, baselines), ()), ()), Some((metric, window)))) => {
+            let taken = both(fit, selected).and_then(|((), selected)| {
+                selected
+                    .map(|(metric, window)| {
+                        Taken::fit(metric, table.aggregation)
+                            .map(|taken| (taken, window))
+                            .map_err(|unfit| NonEmpty::new(not_for_samples(unfit)))
+                    })
+                    .transpose()
+            });
+            match both(both(both(name, baselines), known), taken) {
+                Ok((((name, baselines), ()), Some((taken, window)))) => {
                     compares.push(Compare {
                         name,
-                        metric,
+                        taken,
                         window,
-                        aggregation: table.aggregation,
                         variant: table.variant,
                         baselines,
                         thresholds: table.thresholds,

@@ -8,7 +8,8 @@ use skein_common::testing::{node_id, secs};
 
 use super::*;
 use crate::ids::Link;
-use crate::scenario::EventKind;
+use crate::scenario::{Acted, EventKind};
+use crate::testing::played;
 use crate::verdict::test_support::{NONE, rate, window};
 
 /// Node `node`'s dump at `t` s: its route to each originator, through a next hop on a band.
@@ -95,12 +96,7 @@ fn a_node_has_formed_at_its_first_dump_with_a_route_to_every_other_node() {
 
 /// An event at `at` s.
 fn event(at: f64, kind: EventKind, on: Acted, band: Option<Band>) -> PlayedEvent {
-    PlayedEvent {
-        at: secs(at),
-        kind,
-        on,
-        band,
-    }
+    played(secs(at), kind, on, band)
 }
 
 fn link(a: u8, b: u8) -> Acted {
@@ -302,7 +298,7 @@ fn a_switch_is_at_its_events_start_and_a_loop_at_its_seconds() {
     let run = nodes(&[1, 2, 3]);
     assert_eq!(
         looped(&tables, &run, Some(node_id(3)), window(0.0, 60.0)),
-        Samples::Rate(vec![(secs(9.0), false), (secs(10.0), true)]),
+        YesNo(vec![(secs(9.0), false), (secs(10.0), true)]),
         "each second's start"
     );
 }

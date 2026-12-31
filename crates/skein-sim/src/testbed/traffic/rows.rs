@@ -15,7 +15,7 @@
 //!   `received` each second with the bytes of that second, `closed` with why.
 //! - **Session flows** (`tcp_tls`, ADR-126), [`SessionRecord`]: a row per session when it ends;
 //!   the sender is the client, `session` counts the flow's sessions from 0, `outcome` is
-//!   `completed` or why not (`SessionOutcome`). The four times are from the session's start, as
+//!   `completed` or why not (`SessionEnd`). The four times are from the session's start, as
 //!   RFC 9411 times TTFB and TTLB from the SYN: the connection open, the handshake done, the
 //!   response's first byte and its last, each empty if the session never got there. `bytes` is
 //!   the response's that arrived, and `mss` the connection's segment size when the session ended
@@ -35,10 +35,11 @@ use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use skein_sim_model::ids::FlowIndex;
-use skein_sim_model::records::{Datagram, FlowRecords, StreamSecond};
 pub(super) use skein_sim_model::records::{
-    DatagramEvent, DatagramEventKind, Destination, Progress, Session, SessionOutcome,
+    Answered, DatagramEvent, DatagramEventKind, Destination, Progress, Session, SessionEnd,
+    SessionFailure,
 };
+use skein_sim_model::records::{Datagram, FlowRecords, StreamSecond};
 use skein_sim_model::scenario::FlowName;
 
 use super::{FlowPlan, Measure};
@@ -250,14 +251,17 @@ impl Record for FlowRow {
                 receiver,
                 session,
             } => {
-                let [connected, handshaken, first_byte, last_byte] =
-                    session.progress.times().map(|time| time.map(RunTime::of));
+                let [connected, handshaken, first_byte, last_byte] = session
+                    .end
+                    .progress()
+                    .times()
+                    .map(|time| time.map(RunTime::of));
                 csv.serialize(SessionRecord::<&str> {
                     t_s: RunTime::of(t),
                     sender: sender.get(),
                     receiver: receiver.get(),
                     session: session.number,
-                    outcome: session.outcome.into(),
+                    outcome: session.end.outcome(),
                     started_s: RunTime::of(session.started),
                     connect_s: connected,
                     handshake_s: handshaken,
@@ -392,11 +396,11 @@ fn session(record: &SessionRecord<String>) -> Result<Session, RowProblem> {
         record.ttlb_s,
     ]
     .map(|time| time.map(RunTime::duration));
+    let progress = Progress::of_times(times).ok_or(RowProblem::Progress)?;
     Ok(Session {
         number: record.session,
-        outcome: record.outcome.parse()?,
         started: record.started_s.duration(),
-        progress: Progress::of_times(times).ok_or(RowProblem::Progress)?,
+        end: SessionEnd::read(&record.outcome, progress)?,
         bytes: record.bytes,
         mss: record.mss,
     })

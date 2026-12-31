@@ -21,8 +21,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::records::PlayedEvent;
-use crate::scenario::{Aggregation, EventKind, Threshold};
-use crate::verdict::{Judgement, Samples, count_f64};
+use crate::scenario::{Aggregation, EventKind, RateAggregation, Threshold, TrendAggregation};
+use crate::units::count_f64;
+use crate::verdict::{Judgement, Numbers, Samples, YesNo};
 
 /// The most samples a series draws each as a point; more are drawn in buckets. Presentation only,
 /// the owner's choice (ADR-135).
@@ -142,7 +143,7 @@ pub fn plot(judgement: &Judgement<'_>, events: &[PlayedEvent]) -> Option<Plot> {
         )
     };
     let view = match &judgement.samples {
-        Samples::Series(points) => {
+        Samples::Trend(Numbers::Series(points)) => {
             let (from, to) = timeline(&mut points.iter().map(|&(t, _)| t));
             let mut infinite: Vec<Duration> = points
                 .iter()
@@ -168,7 +169,7 @@ pub fn plot(judgement: &Judgement<'_>, events: &[PlayedEvent]) -> Option<Plot> {
                 events: event_marks(judgement, events, from, to),
             })
         }
-        Samples::Rate(marks) => {
+        Samples::Rate(YesNo(marks)) => {
             let (from, to) = timeline(&mut marks.iter().map(|&(t, _)| t));
             View::Timeline(Timeline {
                 from,
@@ -178,7 +179,7 @@ pub fn plot(judgement: &Judgement<'_>, events: &[PlayedEvent]) -> Option<Plot> {
                 events: event_marks(judgement, events, from, to),
             })
         }
-        Samples::Values(values) => View::Distribution(distribution(values)),
+        Samples::Trend(Numbers::Values(values)) => View::Distribution(distribution(values)),
     };
     Some(Plot {
         view,
@@ -205,8 +206,8 @@ fn event_marks(
         .filter(|event| from <= event.at && event.at <= to)
         .map(|event| EventMark {
             at: event.at,
-            kind: event.kind,
-            followed: follows == Some(event.kind),
+            kind: event.played.kind(),
+            followed: follows == Some(event.played.kind()),
         })
         .collect()
 }
@@ -255,12 +256,12 @@ fn envelopes(
     by_bucket
         .into_iter()
         .filter_map(|(i, values)| {
-            let samples = Samples::Values(values);
+            let samples = Numbers::Values(values);
             Some(Envelope {
                 bucket: bucket(i, from, to),
-                min: samples.aggregate(Aggregation::Min)?,
-                median: samples.aggregate(Aggregation::Med)?,
-                max: samples.aggregate(Aggregation::Max)?,
+                min: samples.aggregate(TrendAggregation::Min)?,
+                median: samples.aggregate(TrendAggregation::Med)?,
+                max: samples.aggregate(TrendAggregation::Max)?,
             })
         })
         .collect()
@@ -280,7 +281,7 @@ fn shares(marks: &[(Duration, bool)], from: Duration, to: Duration) -> Vec<Share
         .filter_map(|(i, marks)| {
             Some(Share {
                 bucket: bucket(i, from, to),
-                yes: Samples::Rate(marks).aggregate(Aggregation::Rate)?,
+                yes: YesNo(marks).aggregate(RateAggregation::Rate)?,
             })
         })
         .collect()

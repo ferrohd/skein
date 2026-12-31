@@ -12,12 +12,13 @@ use skein_common::testing::{ms, node_id, secs};
 use super::*;
 use crate::ids::Link;
 use crate::records::{
-    Acted, AirtimeCategory, AirtimeSample, ChannelSecond, Datagram, DatagramEvent, Destination,
-    FlowRecords, InterfaceSample, PlayedEvent, Progress, RouteSample, Session, SessionOutcome,
+    AirtimeCategory, AirtimeSample, Answered, ChannelSecond, Datagram, DatagramEvent, Destination,
+    FlowRecords, InterfaceSample, Progress, RouteSample, Session, SessionEnd, SessionFailure,
     StationSample, StreamSecond,
 };
-use crate::scenario::{EventKind, Scenario};
-use crate::testing::{flow_name, static_node, threshold};
+use crate::scenario::{Acted, EventKind, Scenario, TrendAggregation};
+use crate::testing::{flow_name, percent, played, static_node, threshold};
+use crate::units::count_f64;
 
 /// Nodes 1 and 3 with EUDs, 2 without; a flow of each kind with a file, between them; then
 /// `asserts`, each the fields of an `[[assert]]` table.
@@ -305,11 +306,13 @@ fn a_reroute_is_the_longest_silence_from_its_event_to_the_next_and_infinite_with
         .collect();
     let mut measured = measured(vec![("p", FlowRecords::Datagrams(arrivals))]);
     // Link events of link 1–3: a reroute takes any event of its kind, whatever it acts on.
-    let event = |at: u64, kind| PlayedEvent {
-        at: ms(at),
-        kind,
-        on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
-        band: None,
+    let event = |at: u64, kind| {
+        played(
+            ms(at),
+            kind,
+            Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
+            None,
+        )
     };
     measured.events = vec![
         // Before the probe's window, and after it: not the probe's.
@@ -418,35 +421,43 @@ fn a_session_metric_takes_each_session_started_in_the_window_that_got_there() {
         "metric = \"ttfb_s\"\nflow = \"t\"\nthresholds = [\"count == 2\", \"min == 0.05\"]",
         "metric = \"ttlb_s\"\nflow = \"t\"\nthresholds = [\"count == 2\", \"max == 0.3\"]",
     ]);
-    let session = |number, started: u64, outcome, progress| Session {
+    let session = |number, started: u64, end| Session {
         number,
-        outcome,
         started: Duration::from_secs(started),
-        progress,
+        end,
         bytes: 16_384,
         mss: Some(1448),
     };
-    let answered = |handshake, first_byte, last_byte| Progress::Answered {
-        connect: ms(10),
-        handshake: ms(handshake),
-        first_byte: ms(first_byte),
-        last_byte: ms(last_byte),
+    let completed = |handshake, first_byte, last_byte| {
+        SessionEnd::Completed(Answered {
+            connect: ms(10),
+            handshake: ms(handshake),
+            first_byte: ms(first_byte),
+            last_byte: ms(last_byte),
+        })
     };
+    let failed = |failure, progress| SessionEnd::Failed { failure, progress };
     let measured = measured(vec![(
         "t",
         FlowRecords::Sessions(vec![
-            session(0, 0, SessionOutcome::Completed, answered(30, 50, 250)),
-            session(1, 5, SessionOutcome::Completed, answered(40, 60, 300)),
+            session(0, 0, completed(30, 50, 250)),
+            session(1, 5, completed(40, 60, 300)),
             session(
                 2,
                 10,
-                SessionOutcome::TransferTimeout,
-                Progress::Handshaken {
-                    connect: ms(10),
-                    handshake: ms(35),
-                },
+                failed(
+                    SessionFailure::TransferTimeout,
+                    Progress::Handshaken {
+                        connect: ms(10),
+                        handshake: ms(35),
+                    },
+                ),
             ),
-            session(3, 15, SessionOutcome::ConnectTimeout, Progress::Connecting),
+            session(
+                3,
+                15,
+                failed(SessionFailure::ConnectTimeout, Progress::Connecting),
+            ),
         ]),
     )]);
     assert_eq!(
@@ -472,9 +483,9 @@ fn an_airtime_metric_takes_each_bands_second_that_starts_in_the_window() {
     let second = |t, band, busy_pct, control_pct, flood_pct| ChannelSecond {
         t: Duration::from_secs(t),
         band,
-        busy_pct,
-        control_pct,
-        flood_pct,
+        busy_pct: percent(busy_pct),
+        control_pct: percent(control_pct),
+        flood_pct: percent(flood_pct),
     };
     let mut measured = measured(Vec::new());
     measured.channel = vec![
@@ -507,9 +518,9 @@ fn a_run_stopped_early_has_no_samples_after_its_stop() {
         .map(|t| ChannelSecond {
             t: Duration::from_secs(t),
             band: Band::Mesh24,
-            busy_pct: 1.0,
-            control_pct: 0.0,
-            flood_pct: 0.0,
+            busy_pct: percent(1.0),
+            control_pct: percent(0.0),
+            flood_pct: percent(0.0),
         })
         .to_vec();
     // [1, 1.5) s holds the second that starts at 1 s; [2, 1.5) s none.
@@ -539,9 +550,16 @@ fn a_verdict_gives_its_reason_and_its_label(
 
 #[test]
 fn a_verdict_of_samples_holds_their_aggregation() {
+    let thresholds = NonEmpty::new(threshold("p(95) < 1.5").fit().expect("of numbers"));
+    let numbers = Numbers::Values(vec![1.0]);
     assert_eq!(
-        Verdict::of(threshold("p(95) < 1.5"), &Samples::Values(vec![1.0])),
-        pass(1.0)
+        super::verdicts(&thresholds, |a: TrendAggregation| numbers.aggregate(a)),
+        NonEmpty::new((threshold("p(95) < 1.5"), pass(1.0)))
+    );
+    assert_eq!(
+        Verdict::of(threshold("p(95) < 1.5"), None),
+        Verdict::NoData,
+        "no samples"
     );
 }
 
@@ -645,12 +663,12 @@ fn the_routing_metrics_are_judged_from_the_routes_rows_and_the_events() {
         route(13, 1, 3, 2),
         route(14, 1, 3, 3),
     ];
-    measured.events = vec![PlayedEvent {
-        at: Duration::from_secs(10),
-        kind: EventKind::LinkCut,
-        on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
-        band: None,
-    }];
+    measured.events = vec![played(
+        Duration::from_secs(10),
+        EventKind::LinkCut,
+        Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
+        None,
+    )];
     assert_eq!(
         verdicts(&run, &measured),
         [
@@ -698,18 +716,18 @@ fn the_link_channel_and_airtime_metrics_are_judged_from_their_rows() {
         interface(2_000, 1, None),
     ];
     measured.stations = vec![established(2_010, 3), established(4_510, 3)];
-    measured.events = vec![PlayedEvent {
-        at: ms(2_500),
-        kind: EventKind::Radar,
-        on: Acted::Node(node_id(3)),
-        band: Some(Band::Mesh5),
-    }];
+    measured.events = vec![played(
+        ms(2_500),
+        EventKind::Radar,
+        Acted::Node(node_id(3)),
+        Some(Band::Mesh5),
+    )];
     let second = |t: u64, band| ChannelSecond {
         t: Duration::from_secs(t),
         band,
-        busy_pct: 0.0,
-        control_pct: 0.0,
-        flood_pct: 0.0,
+        busy_pct: percent(0.0),
+        control_pct: percent(0.0),
+        flood_pct: percent(0.0),
     };
     measured.channel = vec![second(1, Band::Mesh24), second(1, Band::Mesh5)];
     measured.airtime = vec![AirtimeSample {
@@ -747,11 +765,10 @@ fn each_sample_is_at_its_sending_silence_event_second_or_session() {
         "metric = \"handshake_s\"\nflow = \"t\"\nthresholds = [\"max < 1\"]",
         "metric = \"busy_pct\"\nthresholds = [\"max < 100\"]",
     ]);
-    let session = |number, started: u64, outcome, progress| Session {
+    let session = |number, started: u64, end| Session {
         number,
-        outcome,
         started: Duration::from_secs(started),
-        progress,
+        end,
         bytes: 16_384,
         mss: Some(1448),
     };
@@ -781,47 +798,59 @@ fn each_sample_is_at_its_sending_silence_event_second_or_session() {
                 session(
                     0,
                     5,
-                    SessionOutcome::Completed,
-                    Progress::Answered {
+                    SessionEnd::Completed(Answered {
                         connect: ms(10),
                         handshake: ms(30),
                         first_byte: ms(50),
                         last_byte: ms(250),
+                    }),
+                ),
+                session(
+                    1,
+                    20,
+                    SessionEnd::Failed {
+                        failure: SessionFailure::ConnectTimeout,
+                        progress: Progress::Connecting,
                     },
                 ),
-                session(1, 20, SessionOutcome::ConnectTimeout, Progress::Connecting),
             ]),
         ),
     ]);
-    measured.events = vec![PlayedEvent {
-        at: ms(10_010),
-        kind: EventKind::LinkCut,
-        on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
-        band: None,
-    }];
+    measured.events = vec![played(
+        ms(10_010),
+        EventKind::LinkCut,
+        Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
+        None,
+    )];
     measured.channel = vec![ChannelSecond {
         t: Duration::from_secs(3),
         band: Band::Mesh24,
-        busy_pct: 30.0,
-        control_pct: 0.0,
-        flood_pct: 0.0,
+        busy_pct: percent(30.0),
+        control_pct: percent(0.0),
+        flood_pct: percent(0.0),
     }];
     assert_eq!(
         samples(&run, &measured),
         [
-            Samples::Rate(vec![
+            Samples::Rate(YesNo(vec![
                 (ms(10_000), true),
                 (ms(10_020), true),
                 (ms(10_040), false)
-            ]),
-            Samples::Series(vec![(ms(10_000), 0.004), (ms(10_020), 0.01)]),
-            Samples::Series(vec![(ms(10_000), 0.0), (ms(10_020), 0.006)]),
-            Samples::Series(vec![(ms(10_004), 0.026)]),
-            Samples::Series(vec![(ms(10_010), 0.026)]),
-            Samples::Series(vec![(secs(10.0), 8.0)]),
-            Samples::Rate(vec![(secs(5.0), true), (secs(20.0), false)]),
-            Samples::Series(vec![(secs(5.0), 0.03)]),
-            Samples::Series(vec![(secs(3.0), 30.0)]),
+            ])),
+            Samples::Trend(Numbers::Series(vec![
+                (ms(10_000), 0.004),
+                (ms(10_020), 0.01)
+            ])),
+            Samples::Trend(Numbers::Series(vec![
+                (ms(10_000), 0.0),
+                (ms(10_020), 0.006)
+            ])),
+            Samples::Trend(Numbers::Series(vec![(ms(10_004), 0.026)])),
+            Samples::Trend(Numbers::Series(vec![(ms(10_010), 0.026)])),
+            Samples::Trend(Numbers::Series(vec![(secs(10.0), 8.0)])),
+            Samples::Rate(YesNo(vec![(secs(5.0), true), (secs(20.0), false)])),
+            Samples::Trend(Numbers::Series(vec![(secs(5.0), 0.03)])),
+            Samples::Trend(Numbers::Series(vec![(secs(3.0), 30.0)])),
         ]
     );
 }

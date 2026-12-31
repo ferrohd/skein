@@ -6,85 +6,99 @@
 
 use std::time::Duration;
 
-use super::count_f64;
-use crate::scenario::{Aggregation, Percentile};
+use crate::scenario::{Percentile, RateAggregation, TrendAggregation};
+use crate::units::count_f64;
 
-/// A metric's samples in its window, each at its time in the run where it has one (ADR-135).
+/// A metric's samples in its window, each at its time in the run where it has one (ADR-135), of
+/// the metric's nature.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Samples {
-    /// Numbers in the metric's unit, each at its time; an infinite one never ended (a reroute
-    /// without recovery).
-    Series(Vec<(Duration, f64)>),
-    /// Numbers with no time of their own: one per node, or per route.
-    Values(Vec<f64>),
-    /// Yes or no, each at its time.
-    Rate(Vec<(Duration, bool)>),
+    /// Numbers, of a metric of numbers.
+    Trend(Numbers),
+    /// Yes or no, of a metric of yes or no.
+    Rate(YesNo),
 }
 
 impl Samples {
     /// How many there are.
     #[must_use]
     pub(crate) fn count(&self) -> u64 {
-        let n = match self {
-            Self::Series(points) => points.len(),
-            Self::Values(values) => values.len(),
-            Self::Rate(marks) => marks.len(),
-        };
-        u64::try_from(n).unwrap_or(u64::MAX)
-    }
-
-    /// The numbers, of a trend; none of a rate.
-    fn numbers(&self) -> Vec<f64> {
         match self {
-            Self::Series(points) => points.iter().map(|&(_, value)| value).collect(),
-            Self::Values(values) => values.clone(),
-            Self::Rate(_) => Vec::new(),
-        }
-    }
-
-    /// `aggregation` of the samples; `None` if there are none, or if it does not apply to them
-    /// (the scenario's check refuses that).
-    #[must_use]
-    pub fn aggregate(&self, aggregation: Aggregation) -> Option<f64> {
-        if self.count() == 0 {
-            return None;
-        }
-        let numbers = || self.numbers();
-        match (self, aggregation) {
-            (_, Aggregation::Count) => Some(count_f64(self.count())),
-            (Self::Rate(marks), Aggregation::Rate) => {
-                let yes = marks.iter().filter(|&&(_, yes)| yes).count();
-                Some(count_f64(u64::try_from(yes).unwrap_or(u64::MAX)) / count_f64(self.count()))
-            }
-            (Self::Series(_) | Self::Values(_), Aggregation::Avg) => {
-                Some(numbers().iter().sum::<f64>() / count_f64(self.count()))
-            }
-            (Self::Series(_) | Self::Values(_), Aggregation::Min) => {
-                numbers().into_iter().reduce(f64::min)
-            }
-            (Self::Series(_) | Self::Values(_), Aggregation::Max) => {
-                numbers().into_iter().reduce(f64::max)
-            }
-            (Self::Series(_) | Self::Values(_), Aggregation::Med) => {
-                nearest_rank(&numbers(), Percentile::MEDIAN)
-            }
-            (Self::Series(_) | Self::Values(_), Aggregation::Percentile(p)) => {
-                nearest_rank(&numbers(), p)
-            }
-            (
-                Self::Rate(_),
-                Aggregation::Avg
-                | Aggregation::Min
-                | Aggregation::Max
-                | Aggregation::Med
-                | Aggregation::Percentile(_),
-            )
-            | (Self::Series(_) | Self::Values(_), Aggregation::Rate) => None,
+            Self::Trend(numbers) => numbers.count(),
+            Self::Rate(marks) => marks.count(),
         }
     }
 }
 
-/// The nearest-rank percentile `p` of `values`: the ⌈N·n/100⌉-th smallest.
+/// A trend's samples: numbers in the metric's unit; an infinite one never ended (a reroute without
+/// recovery).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Numbers {
+    /// Each at its time.
+    Series(Vec<(Duration, f64)>),
+    /// With no time of their own: one per node, or per route.
+    Values(Vec<f64>),
+}
+
+impl Numbers {
+    /// How many there are.
+    fn count(&self) -> u64 {
+        let n = match self {
+            Self::Series(points) => points.len(),
+            Self::Values(values) => values.len(),
+        };
+        u64::try_from(n).unwrap_or(u64::MAX)
+    }
+
+    /// `aggregation` of the numbers; `None` if there are none.
+    #[must_use]
+    pub fn aggregate(&self, aggregation: TrendAggregation) -> Option<f64> {
+        let numbers: Vec<f64> = match self {
+            Self::Series(points) => points.iter().map(|&(_, value)| value).collect(),
+            Self::Values(values) => values.clone(),
+        };
+        let (&first, rest) = numbers.split_first()?;
+        let n = count_f64(self.count());
+        match aggregation {
+            TrendAggregation::Count => Some(n),
+            TrendAggregation::Avg => Some(numbers.iter().sum::<f64>() / n),
+            TrendAggregation::Min => Some(rest.iter().copied().fold(first, f64::min)),
+            TrendAggregation::Max => Some(rest.iter().copied().fold(first, f64::max)),
+            TrendAggregation::Med => nearest_rank(&numbers, Percentile::MEDIAN),
+            TrendAggregation::Percentile(p) => nearest_rank(&numbers, p),
+        }
+    }
+}
+
+/// A rate's samples: yes or no, each at its time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YesNo(pub(crate) Vec<(Duration, bool)>);
+
+impl YesNo {
+    /// How many there are.
+    fn count(&self) -> u64 {
+        u64::try_from(self.0.len()).unwrap_or(u64::MAX)
+    }
+
+    /// `aggregation` of the marks; `None` if there are none.
+    #[must_use]
+    pub fn aggregate(&self, aggregation: RateAggregation) -> Option<f64> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let n = count_f64(self.count());
+        Some(match aggregation {
+            RateAggregation::Count => n,
+            RateAggregation::Rate => {
+                let yes = self.0.iter().filter(|&&(_, yes)| yes).count();
+                count_f64(u64::try_from(yes).unwrap_or(u64::MAX)) / n
+            }
+        })
+    }
+}
+
+/// The nearest-rank percentile `p` of `values`: the ⌈N·n/100⌉-th smallest; `None` if there are
+/// none.
 fn nearest_rank(values: &[f64], p: Percentile) -> Option<f64> {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);

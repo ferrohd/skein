@@ -27,9 +27,8 @@ use serde::{Deserialize, Serialize};
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::Band;
-use skein_sim_model::ids::Link;
-use skein_sim_model::records::{Acted, PlayedEvent};
-use skein_sim_model::scenario::{Action, EventKind, OnBands};
+use skein_sim_model::records::PlayedEvent;
+use skein_sim_model::scenario::{Action, EventKind, Played};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
@@ -100,13 +99,15 @@ pub(in crate::testbed) enum Detail {
 }
 
 impl EventRow {
-    /// A row of `action` at `at`, late by `late`, with its targets and `detail`.
+    /// A row of `action` at `at`, late by `late`, with `detail`: its kind and columns those of
+    /// what it does, to what, which the reader reads back ([`Played`]).
     pub(super) const fn of(action: Action, at: Duration, late: Duration, detail: Detail) -> Self {
-        let (node, peer, band) = targets(action);
+        let played = Played::of(action);
+        let (node, peer, band) = played.columns();
         Self {
             at,
-            kind: action.kind(),
-            node,
+            kind: played.kind(),
+            node: Some(node),
             peer,
             band,
             late,
@@ -132,25 +133,6 @@ impl EventRow {
             late,
             detail: Detail::JamEnd { links },
         }
-    }
-}
-
-/// What `action` acts on: its node, a link's other node, and its band.
-const fn targets(action: Action) -> (Option<NodeId>, Option<NodeId>, Option<Band>) {
-    match action {
-        Action::Power { node, .. } | Action::Uplink { node, .. } | Action::Eud { node, .. } => {
-            (Some(node), None, None)
-        }
-        Action::Radar { node } => (Some(node), None, Some(Band::Mesh5)),
-        Action::Link { link, bands, .. } => {
-            let [a, b] = link.nodes();
-            let band = match bands {
-                OnBands::Both => None,
-                OnBands::One(band) => Some(band),
-            };
-            (Some(a), Some(b), band)
-        }
-        Action::Jam { node, band, .. } => (Some(node), None, Some(band)),
     }
 }
 
@@ -218,14 +200,7 @@ pub(crate) fn read(path: &Path) -> Result<Vec<PlayedEvent>, ReadError> {
         let band = record.band.as_deref().map(str::parse::<Band>).transpose()?;
         let at_node = node(record.node.ok_or(RowProblem::Missing("node"))?)?;
         let peer = record.peer.map(node).transpose()?;
-        let on = match (on_link(kind), peer) {
-            (true, Some(peer)) => {
-                Acted::Link(Link::new(at_node, peer).ok_or(RowProblem::NotALink(at_node))?)
-            }
-            (false, None) => Acted::Node(at_node),
-            (true, None) => return Err(RowProblem::Missing("peer")),
-            (false, Some(_)) => return Err(RowProblem::Extra("peer")),
-        };
+        let played = Played::read(kind, at_node, peer, band)?;
         Ok(match note {
             Some(Note::End) => None,
             Some(Note::Placeholder) | None => Some(PlayedEvent {
@@ -233,30 +208,10 @@ pub(crate) fn read(path: &Path) -> Result<Vec<PlayedEvent>, ReadError> {
                     .t_s
                     .duration()
                     .saturating_add(Duration::from_millis(record.late_ms)),
-                kind,
-                on,
-                band,
+                played,
             }),
         })
     })
-}
-
-/// Whether an event of `kind` acts on a link, whose other node is its row's `peer`.
-const fn on_link(kind: EventKind) -> bool {
-    match kind {
-        EventKind::LinkCut | EventKind::LinkRestore | EventKind::LinkDegrade => true,
-        EventKind::NodeDown
-        | EventKind::NodeUp
-        | EventKind::Crash
-        | EventKind::Reboot
-        | EventKind::Radar
-        | EventKind::UplinkDown
-        | EventKind::UplinkUp
-        | EventKind::UplinkUnreachable
-        | EventKind::EudAttach
-        | EventKind::EudDetach
-        | EventKind::JamBand => false,
-    }
 }
 
 /// Reads `events.csv` at `path` back into its rows, each rebuilt from its columns: for the tests,

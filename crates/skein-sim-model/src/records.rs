@@ -23,9 +23,10 @@ use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Band, Khz, PeerLink};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
+use thiserror::Error;
 
-use crate::ids::Link;
-use crate::scenario::{EventKind, FlowName};
+use crate::scenario::{FlowName, Played};
+use crate::units::Percent;
 
 pub use crate::airtime::{AirtimeCategory, AirtimeShare};
 
@@ -116,13 +117,11 @@ pub struct StreamSecond {
     pub bytes: u64,
 }
 
-/// How a TLS session ended (ADR-126). The text form is the `outcome` column's, a stable label.
+/// Why a TLS session failed (ADR-126): every `outcome` but `completed` ([`SessionEnd::COMPLETED`]).
+/// The text form is the `outcome` column's, a stable label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-pub enum SessionOutcome {
-    /// The whole response arrived, and the server's `close_notify` after it, in time.
-    #[strum(to_string = "completed")]
-    Completed,
+pub enum SessionFailure {
     /// The connection did not open in time.
     #[strum(to_string = "connect-timeout")]
     ConnectTimeout,
@@ -170,35 +169,21 @@ pub enum SessionOutcome {
     IoError,
 }
 
-impl TextForm for SessionOutcome {
+impl TextForm for SessionFailure {
     const WHAT: &'static str = "session outcome";
 }
 
-impl SessionOutcome {
-    /// Whether the session completed, [`Self::Completed`]; every other outcome says why it failed.
-    /// A `bool`, not an outcome with a reason: the outcome is the reason, and a completion rate's
-    /// samples are yes or no ([`Samples::Rate`](crate::verdict::Samples::Rate)).
-    #[must_use]
-    pub const fn is_completed(self) -> bool {
-        match self {
-            Self::Completed => true,
-            Self::ConnectTimeout
-            | Self::HandshakeTimeout
-            | Self::TransferTimeout
-            | Self::BadCertificate
-            | Self::TlsAlert
-            | Self::TlsError
-            | Self::Truncated
-            | Self::WrongLength
-            | Self::Refused
-            | Self::Reset
-            | Self::Aborted
-            | Self::BrokenPipe
-            | Self::HostUnreachable
-            | Self::NetworkUnreachable
-            | Self::IoError => false,
-        }
-    }
+/// When a session got through each step, from its start: all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Answered {
+    /// When the connection opened.
+    pub connect: Duration,
+    /// When the handshake ended.
+    pub handshake: Duration,
+    /// When the response's first byte arrived: the TTFB of RFC 9411.
+    pub first_byte: Duration,
+    /// When its last byte arrived: the TTLB.
+    pub last_byte: Duration,
 }
 
 /// How far a session got, with when it got there, from its start: each step implies the ones
@@ -220,16 +205,7 @@ pub enum Progress {
         handshake: Duration,
     },
     /// Some of the response arrived too.
-    Answered {
-        /// When the connection opened.
-        connect: Duration,
-        /// When the handshake ended.
-        handshake: Duration,
-        /// When its first byte arrived: the TTFB of RFC 9411.
-        first_byte: Duration,
-        /// When its last byte arrived: the TTLB.
-        last_byte: Duration,
-    },
+    Answered(Answered),
 }
 
 impl Progress {
@@ -241,12 +217,12 @@ impl Progress {
             Self::Connecting => [None; 4],
             Self::Connected { connect } => [Some(connect), None, None, None],
             Self::Handshaken { connect, handshake } => [Some(connect), Some(handshake), None, None],
-            Self::Answered {
+            Self::Answered(Answered {
                 connect,
                 handshake,
                 first_byte,
                 last_byte,
-            } => [
+            }) => [
                 Some(connect),
                 Some(handshake),
                 Some(first_byte),
@@ -270,29 +246,100 @@ impl Progress {
                 Some(handshake),
                 Some(first_byte),
                 Some(last_byte),
-            ] => Some(Self::Answered {
+            ] => Some(Self::Answered(Answered {
                 connect,
                 handshake,
                 first_byte,
                 last_byte,
-            }),
+            })),
             _ => None,
         }
     }
 }
 
-/// A session as its row says it: its number, how it ended and how far it got, when it started,
+/// How a session ended: completed, which got it through every step, or failed somewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionEnd {
+    /// The whole response arrived, and the server's `close_notify` after it, in time.
+    Completed(Answered),
+    /// It did not.
+    Failed {
+        /// Why.
+        failure: SessionFailure,
+        /// How far it got.
+        progress: Progress,
+    },
+}
+
+impl SessionEnd {
+    /// The `outcome` column's label of a completed session; a failed one's is its failure's.
+    pub const COMPLETED: &'static str = "completed";
+
+    /// The end a row says: its `outcome` and how far its times say it got.
+    ///
+    /// # Errors
+    /// [`SessionEndError::Outcome`] for a label that is no outcome;
+    /// [`SessionEndError::NotAnswered`] for a completed session without every time.
+    pub fn read(outcome: &str, progress: Progress) -> Result<Self, SessionEndError> {
+        if outcome == Self::COMPLETED {
+            match progress {
+                Progress::Answered(answered) => Ok(Self::Completed(answered)),
+                Progress::Connecting | Progress::Connected { .. } | Progress::Handshaken { .. } => {
+                    Err(SessionEndError::NotAnswered)
+                }
+            }
+        } else {
+            let failure = outcome.parse().map_err(SessionEndError::Outcome)?;
+            Ok(Self::Failed { failure, progress })
+        }
+    }
+
+    /// The `outcome` column's label.
+    #[must_use]
+    pub fn outcome(self) -> &'static str {
+        match self {
+            Self::Completed(_) => Self::COMPLETED,
+            Self::Failed { failure, .. } => failure.into(),
+        }
+    }
+
+    /// How far it got.
+    #[must_use]
+    pub const fn progress(self) -> Progress {
+        match self {
+            Self::Completed(answered) => Progress::Answered(answered),
+            Self::Failed { progress, .. } => progress,
+        }
+    }
+
+    /// Whether it completed: a completion rate's sample.
+    #[must_use]
+    pub const fn is_completed(self) -> bool {
+        matches!(self, Self::Completed(_))
+    }
+}
+
+/// A row's `outcome` and times that no session ends with.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SessionEndError {
+    /// A label that is neither `completed` nor a failure's.
+    #[error(transparent)]
+    Outcome(UnknownName),
+    /// `completed`, without every step's time.
+    #[error("a completed session without every step's time")]
+    NotAnswered,
+}
+
+/// A session as its row says it: its number, when it started, how it ended and how far it got,
 /// the response's bytes that arrived and the connection's segment size at the end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Session {
     /// Its number in the flow, from 0.
     pub number: u32,
-    /// How it ended.
-    pub outcome: SessionOutcome,
     /// When it started.
     pub started: Duration,
-    /// How far it got.
-    pub progress: Progress,
+    /// How it ended, and how far it got.
+    pub end: SessionEnd,
     /// The response's bytes that arrived.
     pub bytes: u64,
     /// The connection's segment size at the end, if it had a connection.
@@ -308,11 +355,11 @@ pub struct ChannelSecond {
     /// The band.
     pub band: Band,
     /// The medium's busy time.
-    pub busy_pct: f64,
+    pub busy_pct: Percent,
     /// The control traffic's airtime (REQ-NET-06).
-    pub control_pct: f64,
+    pub control_pct: Percent,
     /// The floods' airtime, beside it (ADR-113).
-    pub flood_pct: f64,
+    pub flood_pct: Percent,
 }
 
 /// A row of `interfaces.csv`: `node`'s mesh interface on `band` at the dump that answered at `t`,
@@ -377,27 +424,14 @@ pub struct RouteSample {
     pub band: Band,
 }
 
-/// An event as `events.csv` says it was played: its kind, when it started (its time in the
-/// scenario, and how late it started), and what it acted on.
+/// An event as `events.csv` says it was played: when it started (its time in the scenario, and how
+/// late it started), and what it did to what.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayedEvent {
     /// When it started.
     pub at: Duration,
-    /// Its kind.
-    pub kind: EventKind,
-    /// The node or link it acted on.
-    pub on: Acted,
-    /// Its band, if it acted on one band alone.
-    pub band: Option<Band>,
-}
-
-/// What an event acted on: a link's two nodes for a link event, else its node.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Acted {
-    /// A node.
-    Node(NodeId),
-    /// A link.
-    Link(Link),
+    /// What it did, to what.
+    pub played: Played,
 }
 
 /// A flow's file, read.
@@ -435,7 +469,7 @@ pub struct Measurements {
 
 /// A file of the run's `metrics/` (ADR-111, ADR-112): one of the records of [`Measurements`] that
 /// a metric's samples may come from besides its flow's file and the events, which every judgement
-/// reads. [`Metric::reads`](crate::scenario::Metric::reads) names those of each metric.
+/// reads. [`MetricRef::reads`](crate::scenario::MetricRef::reads) names those of each metric.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
 pub enum MetricsFile {
     /// `channel.csv`: [`Measurements::channel`].

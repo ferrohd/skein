@@ -29,7 +29,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tracing::{debug, info};
 
 use super::packet::{HEADER, Header};
-use super::rows::{Progress, Row, Rows, Session, SessionOutcome};
+use super::rows::{Answered, Progress, Row, Rows, Session, SessionEnd, SessionFailure};
 use super::schedule::Schedule;
 use super::tls::SessionTls;
 use super::{
@@ -149,11 +149,12 @@ async fn open_sessions<S: Sockets>(
     for (number, due) in dues {
         sleep_until(due).await;
         let session = session(flow, job, client, sockets, number, start).await;
-        if session.outcome.is_completed() {
-            completed = completed.saturating_add(1);
-        } else {
-            failed = failed.saturating_add(1);
-            debug!(flow = %flow.name, number, outcome = %session.outcome, "a session failed");
+        match session.end {
+            SessionEnd::Completed(_) => completed = completed.saturating_add(1),
+            SessionEnd::Failed { failure, .. } => {
+                failed = failed.saturating_add(1);
+                debug!(flow = %flow.name, number, outcome = %failure, "a session failed");
+            }
         }
         let row = Row::Session {
             t: since(start),
@@ -187,9 +188,8 @@ async fn session<S: Sockets>(
     let opened = Instant::now();
     let deadline = opened.checked_add(job.every);
     let elapsed = || Instant::now().saturating_duration_since(opened);
-    let mut session = Session {
+    let mut session = Partial {
         number,
-        outcome: SessionOutcome::Completed,
         // The instant its times are from: a later reading would put its end after the row's time.
         started: opened.saturating_duration_since(start),
         progress: Progress::Connecting,
@@ -203,8 +203,10 @@ async fn session<S: Sockets>(
     .await
     {
         Some(Ok(stream)) => stream,
-        Some(Err(error)) => return ended(session, outcome(&error, SessionOutcome::ConnectTimeout)),
-        None => return ended(session, SessionOutcome::ConnectTimeout),
+        Some(Err(error)) => {
+            return session.failed(outcome(&error, SessionFailure::ConnectTimeout));
+        }
+        None => return session.failed(SessionFailure::ConnectTimeout),
     };
     let connect = elapsed();
     session.progress = Progress::Connected { connect };
@@ -213,9 +215,9 @@ async fn session<S: Sockets>(
     let mut tls = match within(deadline, client.connector.connect(server, stream)).await {
         Some(Ok(tls)) => tls,
         Some(Err(error)) => {
-            return ended(session, outcome(&error, SessionOutcome::HandshakeTimeout));
+            return session.failed(outcome(&error, SessionFailure::HandshakeTimeout));
         }
-        None => return ended(session, SessionOutcome::HandshakeTimeout),
+        None => return session.failed(SessionFailure::HandshakeTimeout),
     };
     let handshake = elapsed();
     session.progress = Progress::Handshaken { connect, handshake };
@@ -245,33 +247,68 @@ async fn session<S: Sockets>(
     };
     let transferred = within(deadline, transfer).await;
     session.bytes = bytes;
-    if let Some((first_byte, last_byte)) = arrivals {
-        session.progress = Progress::Answered {
-            connect,
-            handshake,
-            first_byte,
-            last_byte,
-        };
+    let answered = arrivals.map(|(first_byte, last_byte)| Answered {
+        connect,
+        handshake,
+        first_byte,
+        last_byte,
+    });
+    if let Some(answered) = answered {
+        session.progress = Progress::Answered(answered);
     }
-    let ending = match transferred {
-        Some(Ok(())) if bytes == u64::from(job.size) => SessionOutcome::Completed,
-        Some(Ok(())) => SessionOutcome::WrongLength,
-        Some(Err(error)) => outcome(&error, SessionOutcome::TransferTimeout),
-        None => SessionOutcome::TransferTimeout,
+    // A response of the flow's size, at least a byte, arrived: so did its first and last bytes.
+    let ending = match (transferred, answered) {
+        (Some(Ok(())), Some(answered)) if bytes == u64::from(job.size) => Ok(answered),
+        (Some(Ok(())), _) => Err(SessionFailure::WrongLength),
+        (Some(Err(error)), _) => Err(outcome(&error, SessionFailure::TransferTimeout)),
+        (None, _) => Err(SessionFailure::TransferTimeout),
     };
-    if ending.is_completed() {
+    if ending.is_ok() {
         // The client's own close_notify, as a well-behaved client sends it; the session is done
         // whether or not it gets through.
         drop(within(deadline, tls.shutdown()).await);
     }
     session.mss = tls.get_ref().0.max_segment().or(session.mss);
-    ended(session, ending)
+    match ending {
+        Ok(answered) => session.completed(answered),
+        Err(failure) => session.failed(failure),
+    }
 }
 
-/// `session`, ended so.
-const fn ended(mut session: Session, outcome: SessionOutcome) -> Session {
-    session.outcome = outcome;
-    session
+/// A session so far: its number, when it started, how far it got, the response's bytes that
+/// arrived and its connection's segment size.
+#[derive(Debug, Clone, Copy)]
+struct Partial {
+    number: u32,
+    started: Duration,
+    progress: Progress,
+    bytes: u64,
+    mss: Option<u16>,
+}
+
+impl Partial {
+    /// The session, completed: `answered` says when it got through each step.
+    const fn completed(self, answered: Answered) -> Session {
+        self.ended(SessionEnd::Completed(answered))
+    }
+
+    /// The session, failed so where it got to.
+    const fn failed(self, failure: SessionFailure) -> Session {
+        self.ended(SessionEnd::Failed {
+            failure,
+            progress: self.progress,
+        })
+    }
+
+    const fn ended(self, end: SessionEnd) -> Session {
+        Session {
+            number: self.number,
+            started: self.started,
+            end,
+            bytes: self.bytes,
+            mss: self.mss,
+        }
+    }
 }
 
 /// How a session ended whose step failed with `error`; a timeout of the kernel's counts as the
@@ -281,26 +318,26 @@ const fn ended(mut session: Session, outcome: SessionOutcome) -> Session {
     reason = "io::ErrorKind and rustls::Error are foreign and grow; any other is an io-error or a \
               tls-error"
 )]
-fn outcome(error: &io::Error, timed_out: SessionOutcome) -> SessionOutcome {
+fn outcome(error: &io::Error, timed_out: SessionFailure) -> SessionFailure {
     match error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>())
     {
-        Some(rustls::Error::InvalidCertificate(_)) => return SessionOutcome::BadCertificate,
-        Some(rustls::Error::AlertReceived(_)) => return SessionOutcome::TlsAlert,
-        Some(_) => return SessionOutcome::TlsError,
+        Some(rustls::Error::InvalidCertificate(_)) => return SessionFailure::BadCertificate,
+        Some(rustls::Error::AlertReceived(_)) => return SessionFailure::TlsAlert,
+        Some(_) => return SessionFailure::TlsError,
         None => {}
     }
     match error.kind() {
-        io::ErrorKind::UnexpectedEof => SessionOutcome::Truncated,
+        io::ErrorKind::UnexpectedEof => SessionFailure::Truncated,
         io::ErrorKind::TimedOut => timed_out,
-        io::ErrorKind::ConnectionRefused => SessionOutcome::Refused,
-        io::ErrorKind::ConnectionReset => SessionOutcome::Reset,
-        io::ErrorKind::ConnectionAborted => SessionOutcome::Aborted,
-        io::ErrorKind::BrokenPipe => SessionOutcome::BrokenPipe,
-        io::ErrorKind::HostUnreachable => SessionOutcome::HostUnreachable,
-        io::ErrorKind::NetworkUnreachable => SessionOutcome::NetworkUnreachable,
-        _ => SessionOutcome::IoError,
+        io::ErrorKind::ConnectionRefused => SessionFailure::Refused,
+        io::ErrorKind::ConnectionReset => SessionFailure::Reset,
+        io::ErrorKind::ConnectionAborted => SessionFailure::Aborted,
+        io::ErrorKind::BrokenPipe => SessionFailure::BrokenPipe,
+        io::ErrorKind::HostUnreachable => SessionFailure::HostUnreachable,
+        io::ErrorKind::NetworkUnreachable => SessionFailure::NetworkUnreachable,
+        _ => SessionFailure::IoError,
     }
 }
 

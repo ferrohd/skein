@@ -9,8 +9,9 @@ use std::io;
 
 use rstest::rstest;
 use skein_common::testing::{ms, node_id, secs};
-use skein_sim_model::scenario::Run;
-use skein_sim_model::testing::static_node;
+use skein_sim_model::ids::Link;
+use skein_sim_model::scenario::{Acted, Run};
+use skein_sim_model::testing::{played, static_node};
 
 use super::*;
 use crate::output::columns::header;
@@ -81,24 +82,19 @@ fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
     assert_eq!(
         super::read(&path).expect("read back"),
         [
-            PlayedEvent {
-                at: ms(5_003),
-                kind: EventKind::Reboot,
-                on: Acted::Node(node_id(4)),
-                band: None,
-            },
-            PlayedEvent {
-                at: ms(6_000),
-                kind: EventKind::LinkCut,
-                on: Acted::Link(link),
-                band: Some(Band::Mesh5),
-            },
-            PlayedEvent {
-                at: ms(7_000),
-                kind: EventKind::JamBand,
-                on: Acted::Node(node_id(1)),
-                band: Some(Band::Mesh24),
-            },
+            played(ms(5_003), EventKind::Reboot, Acted::Node(node_id(4)), None),
+            played(
+                ms(6_000),
+                EventKind::LinkCut,
+                Acted::Link(link),
+                Some(Band::Mesh5)
+            ),
+            played(
+                ms(7_000),
+                EventKind::JamBand,
+                Acted::Node(node_id(1)),
+                Some(Band::Mesh24)
+            ),
         ]
     );
 }
@@ -285,6 +281,24 @@ fn the_tests_reader_rebuilds_every_kind_of_row_from_its_columns() {
         log.record(row).expect("recorded");
     }
     assert_eq!(read_rows(&path), rows);
+    // The production reader reads each event back as what it did, to what, when it started (its
+    // time and how late); a jammer's end is not an event of its own.
+    let events = [
+        (eud, 1_000),
+        (degrade, 2_001),
+        (cut, 2_500),
+        (jam, 3_000),
+        (uplink, 6_000),
+        (radar, 13_000),
+        (reboot, 8_000),
+        (crash, 20_003),
+        (up, 30_000),
+    ]
+    .map(|(action, at)| PlayedEvent {
+        at: ms(at),
+        played: Played::from(action),
+    });
+    assert_eq!(super::read(&path).expect("read"), events);
     // A new kind of row fails to compile here, until it is in the table.
     let kinds: BTreeSet<&str> = rows
         .iter()

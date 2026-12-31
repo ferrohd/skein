@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of the files each metric reads: what [`Metric::reads`] names is what its samples come
+//! Tests of the files each metric reads: what [`MetricRef::reads`] names is what its samples come
 //! from, no more and no less.
 
 use std::collections::BTreeMap;
@@ -15,11 +15,12 @@ use strum::VariantArray;
 use super::*;
 use crate::ids::Link;
 use crate::records::{
-    Acted, AirtimeCategory, AirtimeSample, InterfaceSample, PlayedEvent, RouteSample,
-    SessionOutcome, StationSample,
+    AirtimeCategory, AirtimeSample, Answered, InterfaceSample, RouteSample, SessionEnd,
+    StationSample,
 };
-use crate::scenario::{Assert, Scenario};
-use crate::testing::{flow_name, static_node};
+use crate::scenario::{Acted, Assert, Scenario};
+use crate::testing::{flow_name, percent, played, static_node};
+use crate::verdict::Samples;
 
 /// A run of nodes 1 and 3 with EUDs and 2 without, with a probe, a TCP bulk flow and TLS sessions
 /// from 1 to 3, and one assert of `fields`, the fields of an `[[assert]]` table but its
@@ -82,14 +83,13 @@ fn flows() -> BTreeMap<FlowName, FlowRecords> {
             flow_name("t"),
             FlowRecords::Sessions(vec![Session {
                 number: 0,
-                outcome: SessionOutcome::Completed,
                 started: Duration::from_secs(10),
-                progress: Progress::Answered {
+                end: SessionEnd::Completed(Answered {
                     connect: ms(10),
                     handshake: ms(30),
                     first_byte: ms(50),
                     last_byte: ms(250),
-                },
+                }),
                 bytes: 16_384,
                 mss: Some(1448),
             }]),
@@ -124,9 +124,9 @@ fn measured() -> Measurements {
     let second = |band| ChannelSecond {
         t: Duration::from_secs(1),
         band,
-        busy_pct: 40.0,
-        control_pct: 4.0,
-        flood_pct: 1.0,
+        busy_pct: percent(40.0),
+        control_pct: percent(4.0),
+        flood_pct: percent(1.0),
     };
     Measurements {
         end: Duration::from_secs(60),
@@ -160,18 +160,18 @@ fn measured() -> Measurements {
             airtime: Duration::from_micros(1_000),
         }],
         events: vec![
-            PlayedEvent {
-                at: ms(2_500),
-                kind: EventKind::Radar,
-                on: Acted::Node(node_id(3)),
-                band: Some(Band::Mesh5),
-            },
-            PlayedEvent {
-                at: Duration::from_secs(10),
-                kind: EventKind::LinkCut,
-                on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
-                band: None,
-            },
+            played(
+                ms(2_500),
+                EventKind::Radar,
+                Acted::Node(node_id(3)),
+                Some(Band::Mesh5),
+            ),
+            played(
+                Duration::from_secs(10),
+                EventKind::LinkCut,
+                Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
+                None,
+            ),
         ],
     }
 }
@@ -236,7 +236,12 @@ fn a_metric_reads_the_files_its_samples_come_from(
     assert_eq!(assert.metric().reads(), files);
     let all = measured();
     let samples_of = |files: &[MetricsFile]| {
-        samples(assert.metric(), assert.window(), &run, &only(&all, files)).expect("samples")
+        let (of, measured) = (assert.window(), only(&all, files));
+        match assert.metric() {
+            MetricRef::Trend(metric) => numbers(metric, of, &run, &measured).map(Samples::Trend),
+            MetricRef::Rate(metric) => marks(metric, of, &run, &measured).map(Samples::Rate),
+        }
+        .expect("samples")
     };
     // The files it reads are enough: the others change none of its samples.
     assert_eq!(samples_of(files), samples_of(MetricsFile::VARIANTS));

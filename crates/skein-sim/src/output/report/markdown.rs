@@ -7,7 +7,8 @@
 
 use std::fmt::{self, Write as _};
 
-use skein_sim_model::records::{Acted, PlayedEvent};
+use skein_sim_model::records::PlayedEvent;
+use skein_sim_model::scenario::Acted;
 use skein_sim_model::verdict::{Judgement, Verdict};
 
 use super::{Report, verdict_label};
@@ -148,18 +149,19 @@ fn write_events(out: &mut String, events: &[PlayedEvent]) -> fmt::Result {
         "| Started (s) | Event | On | Band |\n|---|---|---|---|"
     )?;
     for event in events {
-        let on = match event.on {
+        let on = match event.played.on() {
             Acted::Node(node) => format!("node {node}"),
             Acted::Link(link) => format!("link {link}"),
         };
         let band = event
-            .band
+            .played
+            .band()
             .map_or_else(String::new, |band| code_cell(&band.to_string()));
         writeln!(
             out,
             "| {} | {} | {on} | {band} |",
             event.at.as_secs_f64(),
-            code_cell(&event.kind.to_string())
+            code_cell(&event.played.kind().to_string())
         )?;
     }
     Ok(())

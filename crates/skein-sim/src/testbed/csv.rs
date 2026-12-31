@@ -29,6 +29,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use skein_common::identity::NodeId;
 use skein_common::name::UnknownName;
+use skein_sim_model::records::SessionEndError;
+use skein_sim_model::scenario::PlayedError;
+use skein_sim_model::units::Percent;
 use thiserror::Error;
 use tokio::sync::mpsc;
 
@@ -75,15 +78,10 @@ impl<const DECIMALS: usize> Fixed<DECIMALS> {
         }
     };
 
-    /// The `f64` nearest it, the one its text parses to while it holds at most 2^53 units: an
-    /// `f64` holds those exactly, and the division by its one, exact too, rounds once.
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_precision_loss,
-        reason = "no `From` makes an f64 of a u64; exact up to 2^53, as said"
-    )]
-    pub(super) fn to_f64(self) -> f64 {
-        self.0 as f64 / Self::ONE.get() as f64
+    /// The share it says, in % (`channel.csv`'s, of four decimals): the `f64` its text parses to
+    /// while it holds at most 2^53 units ([`Percent::of_units`]).
+    pub(super) const fn to_percent(self) -> Percent {
+        Percent::of_units(self.0, Self::ONE)
     }
 }
 
@@ -440,9 +438,6 @@ pub enum RowProblem {
     /// A node ID out of 1–254.
     #[error("{0} is not a node ID")]
     NotANode(u8),
-    /// A link from a node to itself.
-    #[error("a link from node {0} to itself")]
-    NotALink(NodeId),
     /// A value its kind of row has is missing.
     #[error("its {0} is missing")]
     Missing(&'static str),
@@ -452,6 +447,12 @@ pub enum RowProblem {
     /// A session's times that no session has: a step without the one before.
     #[error("a session's times out of order")]
     Progress,
+    /// A session's outcome and times that no session ends with.
+    #[error(transparent)]
+    SessionEnd(#[from] SessionEndError),
+    /// An event's columns that its kind does not fill so.
+    #[error(transparent)]
+    Played(#[from] PlayedError),
 }
 
 /// Why a run's measurements cannot be read.

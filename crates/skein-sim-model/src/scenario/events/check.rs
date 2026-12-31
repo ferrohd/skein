@@ -61,7 +61,7 @@ impl Event {
         }
         let on_link = |at_s: Seconds, [a, b]: [NodeId; 2], band, change: LinkChange| {
             let link = Link::new(a, b).ok_or(EventProblem::LinkToItself(a))?;
-            let bands = link_bands(link, band, change.kind(), nodes)?;
+            let bands = link_bands(link, band, change.kind().event(), nodes)?;
             Ok(Self {
                 at: at_s.into(),
                 action: Action::Link {

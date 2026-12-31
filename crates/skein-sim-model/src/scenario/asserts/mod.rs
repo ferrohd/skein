@@ -17,7 +17,7 @@ use std::str::FromStr;
 
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::non_empty::NonEmpty;
+use skein_common::non_empty::{NonEmpty, both};
 use skein_common::radio::Band;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -33,9 +33,8 @@ pub(super) mod check;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Assert {
     pub(crate) name: AssertName,
-    pub(crate) metric: Metric,
     pub(crate) window: FlowWindow,
-    pub(crate) thresholds: NonEmpty<Threshold>,
+    pub(crate) bounded: Bounded,
 }
 
 impl Assert {
@@ -47,8 +46,11 @@ impl Assert {
 
     /// What it measures.
     #[must_use]
-    pub const fn metric(&self) -> &Metric {
-        &self.metric
+    pub const fn metric(&self) -> MetricRef<'_> {
+        match &self.bounded {
+            Bounded::Trend { metric, .. } => MetricRef::Trend(metric),
+            Bounded::Rate { metric, .. } => MetricRef::Rate(metric),
+        }
     }
 
     /// When: its samples are those of this window, from the run's t = 0.
@@ -57,17 +59,25 @@ impl Assert {
         self.window
     }
 
-    /// The bounds, each judged on its own.
+    /// Its metric with its bounds, each judged on its own.
     #[must_use]
-    pub(crate) const fn thresholds(&self) -> &NonEmpty<Threshold> {
-        &self.thresholds
+    pub(crate) const fn bounded(&self) -> &Bounded {
+        &self.bounded
+    }
+
+    /// The bounds, in its order, as its table writes them.
+    pub(crate) fn thresholds(&self) -> Vec<Threshold> {
+        match &self.bounded {
+            Bounded::Trend { thresholds, .. } => thresholds.iter().map(|t| t.general()).collect(),
+            Bounded::Rate { thresholds, .. } => thresholds.iter().map(|t| t.general()).collect(),
+        }
     }
 }
 
 impl fmt::Display for Assert {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}{}: ", self.name, self.metric, self.window)?;
-        for (i, threshold) in self.thresholds.iter().enumerate() {
+        write!(f, "{}: {}{}: ", self.name, self.metric(), self.window)?;
+        for (i, threshold) in self.thresholds().iter().enumerate() {
             if i > 0 {
                 f.write_str(", ")?;
             }
@@ -75,6 +85,64 @@ impl fmt::Display for Assert {
         }
         Ok(())
     }
+}
+
+/// An assert's metric with its thresholds, each on an aggregation of the samples of the metric's
+/// nature.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Bounded {
+    /// A metric of numbers, bounded on aggregations of numbers.
+    Trend {
+        /// The metric.
+        metric: TrendMetric,
+        /// The bounds.
+        thresholds: NonEmpty<Threshold<TrendAggregation>>,
+    },
+    /// A metric of yes or no, bounded on aggregations of yes or no.
+    Rate {
+        /// The metric.
+        metric: RateMetric,
+        /// The bounds.
+        thresholds: NonEmpty<Threshold<RateAggregation>>,
+    },
+}
+
+impl Bounded {
+    /// `metric`, bounded by `thresholds`.
+    ///
+    /// # Errors
+    /// Each threshold's aggregation that does not apply to the metric's samples, in their order.
+    pub(crate) fn fit(
+        metric: Metric,
+        thresholds: &NonEmpty<Threshold>,
+    ) -> Result<Self, NonEmpty<Aggregation>> {
+        match metric {
+            Metric::Trend(metric) => {
+                fitted(thresholds).map(|thresholds| Self::Trend { metric, thresholds })
+            }
+            Metric::Rate(metric) => {
+                fitted(thresholds).map(|thresholds| Self::Rate { metric, thresholds })
+            }
+        }
+    }
+}
+
+/// `thresholds`, each on an aggregation of a nature's, `A`.
+///
+/// # Errors
+/// Each aggregation that is not one of `A`'s, in their order.
+fn fitted<A: TryFrom<Aggregation, Error = Aggregation>>(
+    thresholds: &NonEmpty<Threshold>,
+) -> Result<NonEmpty<Threshold<A>>, NonEmpty<Aggregation>> {
+    let first = thresholds.first().fit().map(NonEmpty::new);
+    thresholds[1..]
+        .iter()
+        .fold(first.map_err(NonEmpty::new), |fitted, threshold| {
+            both(fitted, threshold.fit().map_err(NonEmpty::new)).map(|(mut fitted, threshold)| {
+                fitted.push(threshold);
+                fitted
+            })
+        })
 }
 
 /// An assert's name: lowercase letters and digits in words joined by single hyphens, as a flow's.
@@ -137,10 +205,67 @@ impl AssertName {
     }
 }
 
-/// What an assert measures, with what it takes of the run. Each variant takes only what its
-/// metric can select.
+/// What an assert or a comparison measures, with what it takes of the run: a metric whose samples
+/// are numbers, or one whose samples are yes or no, which decides the aggregations that apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Metric {
+pub(crate) enum Metric {
+    /// Its samples are numbers.
+    Trend(TrendMetric),
+    /// Its samples are yes or no.
+    Rate(RateMetric),
+}
+
+/// A metric, borrowed: what an assert or a comparison measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetricRef<'m> {
+    /// Its samples are numbers.
+    Trend(&'m TrendMetric),
+    /// Its samples are yes or no.
+    Rate(&'m RateMetric),
+}
+
+impl<'m> MetricRef<'m> {
+    /// Its name in a scenario.
+    #[must_use]
+    pub const fn kind(self) -> MetricKind {
+        match self {
+            Self::Trend(metric) => metric.kind(),
+            Self::Rate(metric) => metric.kind(),
+        }
+    }
+
+    /// The flow it measures, if it measures one.
+    #[must_use]
+    pub const fn flow(self) -> Option<&'m FlowName> {
+        match self {
+            Self::Trend(metric) => metric.flow(),
+            Self::Rate(metric) => metric.flow(),
+        }
+    }
+
+    /// The kind of event each of its samples follows, if they follow events.
+    #[must_use]
+    pub(crate) const fn follows(self) -> Option<EventKind> {
+        match self {
+            Self::Trend(metric) => metric.follows(),
+            Self::Rate(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for MetricRef<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Trend(metric) => metric.fmt(f),
+            Self::Rate(metric) => metric.fmt(f),
+        }
+    }
+}
+
+/// A metric whose samples are numbers, in its unit, with what it takes of the run. Each variant
+/// takes only what its metric can select.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrendMetric {
     /// A measure of a datagram flow's datagrams.
     Datagrams {
         /// Which.
@@ -158,7 +283,7 @@ pub enum Metric {
     },
     /// What a datagram flow's receivers, or a stream flow's, get each second: `throughput_mbps`.
     Throughput(Pairs),
-    /// A measure of a session flow's sessions.
+    /// A time of a session flow's sessions.
     Sessions {
         /// Which.
         measure: SessionMeasure,
@@ -189,15 +314,8 @@ pub enum Metric {
     /// How often each route changed its next hop or band, per minute: `route_changes_per_min`
     /// (T15).
     RouteChanges(Routes),
-    /// Whether the next hops towards an originator ran in a loop, each second: `looped` (T12).
-    Looped {
-        /// Only the loops towards this originator.
-        originator: Option<NodeId>,
-    },
     /// The established peers of each mesh interface at each dump: `peers`.
     Peers(Interfaces),
-    /// Whether each mesh interface is on a channel at each dump: `on_channel` (T24).
-    OnChannel(Interfaces),
     /// The primary frequency of a band's mesh interfaces at each dump on a channel: `channel_mhz`
     /// (T24).
     ChannelMhz {
@@ -218,13 +336,12 @@ pub enum Metric {
     CategoryAirtime(OfCategory),
 }
 
-impl Metric {
+impl TrendMetric {
     /// Its name in a scenario.
     #[must_use]
     pub const fn kind(&self) -> MetricKind {
         match self {
             Self::Datagrams { measure, .. } => match measure {
-                DatagramMeasure::Delivered => MetricKind::Delivered,
                 DatagramMeasure::Delay => MetricKind::DelayS,
                 DatagramMeasure::Pdv => MetricKind::PdvS,
                 DatagramMeasure::Gap => MetricKind::GapS,
@@ -232,7 +349,6 @@ impl Metric {
             Self::Reroute { .. } => MetricKind::RerouteS,
             Self::Throughput(_) => MetricKind::ThroughputMbps,
             Self::Sessions { measure, .. } => match measure {
-                SessionMeasure::Completed => MetricKind::Completed,
                 SessionMeasure::Handshake => MetricKind::HandshakeS,
                 SessionMeasure::FirstByte => MetricKind::TtfbS,
                 SessionMeasure::LastByte => MetricKind::TtlbS,
@@ -245,9 +361,7 @@ impl Metric {
             Self::Formation { .. } => MetricKind::FormationS,
             Self::RouteSwitch { .. } => MetricKind::RouteSwitchS,
             Self::RouteChanges(_) => MetricKind::RouteChangesPerMin,
-            Self::Looped { .. } => MetricKind::Looped,
             Self::Peers(_) => MetricKind::Peers,
-            Self::OnChannel(_) => MetricKind::OnChannel,
             Self::ChannelMhz { .. } => MetricKind::ChannelMhz,
             Self::ChannelMove { .. } => MetricKind::ChannelMoveS,
             Self::Frames(_) => MetricKind::Frames,
@@ -267,9 +381,7 @@ impl Metric {
             | Self::Formation { .. }
             | Self::RouteSwitch { .. }
             | Self::RouteChanges(_)
-            | Self::Looped { .. }
             | Self::Peers(_)
-            | Self::OnChannel(_)
             | Self::ChannelMhz { .. }
             | Self::ChannelMove { .. }
             | Self::Frames(_)
@@ -290,9 +402,7 @@ impl Metric {
             | Self::Airtime { .. }
             | Self::Formation { .. }
             | Self::RouteChanges(_)
-            | Self::Looped { .. }
             | Self::Peers(_)
-            | Self::OnChannel(_)
             | Self::ChannelMhz { .. }
             | Self::Frames(_)
             | Self::CategoryAirtime(_) => None,
@@ -300,7 +410,7 @@ impl Metric {
     }
 }
 
-impl fmt::Display for Metric {
+impl fmt::Display for TrendMetric {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = self.kind();
         match self {
@@ -317,11 +427,7 @@ impl fmt::Display for Metric {
                 write!(f, "{kind} of {routes} after each {after}")
             }
             Self::RouteChanges(routes) => write!(f, "{kind} of {routes}"),
-            Self::Looped {
-                originator: Some(originator),
-            } => write!(f, "{kind} towards node {originator}"),
-            Self::Looped { originator: None } => write!(f, "{kind} towards every node"),
-            Self::Peers(of) | Self::OnChannel(of) => write!(f, "{kind} of {of}"),
+            Self::Peers(of) => write!(f, "{kind} of {of}"),
             Self::ChannelMhz {
                 node: Some(node),
                 band,
@@ -332,6 +438,62 @@ impl fmt::Display for Metric {
             }
             Self::ChannelMove { node: None } => write!(f, "{kind} after each radar"),
             Self::Frames(of) | Self::CategoryAirtime(of) => write!(f, "{kind} of {of}"),
+        }
+    }
+}
+
+/// A metric whose samples are yes or no, with what it takes of the run. Each variant takes only
+/// what its metric can select.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RateMetric {
+    /// Whether each expected receiver got each datagram of a datagram flow sent in the window:
+    /// `delivered`.
+    Delivered(Pairs),
+    /// Whether each session of a session flow started in the window completed: `completed`.
+    Completed(FlowName),
+    /// Whether the next hops towards an originator ran in a loop, each second: `looped` (T12).
+    Looped {
+        /// Only the loops towards this originator.
+        originator: Option<NodeId>,
+    },
+    /// Whether each mesh interface is on a channel at each dump: `on_channel` (T24).
+    OnChannel(Interfaces),
+}
+
+impl RateMetric {
+    /// Its name in a scenario.
+    #[must_use]
+    pub const fn kind(&self) -> MetricKind {
+        match self {
+            Self::Delivered(_) => MetricKind::Delivered,
+            Self::Completed(_) => MetricKind::Completed,
+            Self::Looped { .. } => MetricKind::Looped,
+            Self::OnChannel(_) => MetricKind::OnChannel,
+        }
+    }
+
+    /// The flow it measures, if it measures one.
+    #[must_use]
+    pub const fn flow(&self) -> Option<&FlowName> {
+        match self {
+            Self::Delivered(of) => Some(&of.flow),
+            Self::Completed(flow) => Some(flow),
+            Self::Looped { .. } | Self::OnChannel(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for RateMetric {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = self.kind();
+        match self {
+            Self::Delivered(of) => write!(f, "{kind} of {of}"),
+            Self::Completed(flow) => write!(f, "{kind} of flow {flow}"),
+            Self::Looped {
+                originator: Some(originator),
+            } => write!(f, "{kind} towards node {originator}"),
+            Self::Looped { originator: None } => write!(f, "{kind} towards every node"),
+            Self::OnChannel(of) => write!(f, "{kind} of {of}"),
         }
     }
 }
@@ -461,11 +623,9 @@ impl SwitchCause {
     }
 }
 
-/// What a datagram metric measures.
+/// What a datagram metric of numbers measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatagramMeasure {
-    /// Whether each expected receiver got each datagram sent in the window: `delivered`.
-    Delivered,
     /// Each received datagram's one-way delay: `delay_s`.
     Delay,
     /// Each received datagram's delay less the lowest of its sender and receiver in the window:
@@ -475,11 +635,9 @@ pub enum DatagramMeasure {
     Gap,
 }
 
-/// What a session metric measures.
+/// What a session metric of numbers measures: a time from each session's start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMeasure {
-    /// Whether each session started in the window completed: `completed`.
-    Completed,
     /// When each session's handshake ended, from its start: `handshake_s`.
     Handshake,
     /// When each session's response began to arrive: `ttfb_s`.
@@ -530,7 +688,7 @@ impl fmt::Display for Pairs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub enum MetricKind {
-    /// [`DatagramMeasure::Delivered`].
+    /// [`RateMetric::Delivered`].
     #[strum(to_string = "delivered")]
     Delivered,
     /// [`DatagramMeasure::Delay`].
@@ -542,13 +700,13 @@ pub enum MetricKind {
     /// [`DatagramMeasure::Gap`].
     #[strum(to_string = "gap_s")]
     GapS,
-    /// [`Metric::Reroute`].
+    /// [`TrendMetric::Reroute`].
     #[strum(to_string = "reroute_s")]
     RerouteS,
-    /// [`Metric::Throughput`].
+    /// [`TrendMetric::Throughput`].
     #[strum(to_string = "throughput_mbps")]
     ThroughputMbps,
-    /// [`SessionMeasure::Completed`].
+    /// [`RateMetric::Completed`].
     #[strum(to_string = "completed")]
     Completed,
     /// [`SessionMeasure::Handshake`].
@@ -569,34 +727,34 @@ pub enum MetricKind {
     /// [`AirtimeMeasure::Busy`].
     #[strum(to_string = "busy_pct")]
     BusyPct,
-    /// [`Metric::Formation`].
+    /// [`TrendMetric::Formation`].
     #[strum(to_string = "formation_s")]
     FormationS,
-    /// [`Metric::RouteSwitch`].
+    /// [`TrendMetric::RouteSwitch`].
     #[strum(to_string = "route_switch_s")]
     RouteSwitchS,
-    /// [`Metric::RouteChanges`].
+    /// [`TrendMetric::RouteChanges`].
     #[strum(to_string = "route_changes_per_min")]
     RouteChangesPerMin,
-    /// [`Metric::Looped`].
+    /// [`RateMetric::Looped`].
     #[strum(to_string = "looped")]
     Looped,
-    /// [`Metric::Peers`].
+    /// [`TrendMetric::Peers`].
     #[strum(to_string = "peers")]
     Peers,
-    /// [`Metric::OnChannel`].
+    /// [`RateMetric::OnChannel`].
     #[strum(to_string = "on_channel")]
     OnChannel,
-    /// [`Metric::ChannelMhz`].
+    /// [`TrendMetric::ChannelMhz`].
     #[strum(to_string = "channel_mhz")]
     ChannelMhz,
-    /// [`Metric::ChannelMove`].
+    /// [`TrendMetric::ChannelMove`].
     #[strum(to_string = "channel_move_s")]
     ChannelMoveS,
-    /// [`Metric::Frames`].
+    /// [`TrendMetric::Frames`].
     #[strum(to_string = "frames")]
     Frames,
-    /// [`Metric::CategoryAirtime`].
+    /// [`TrendMetric::CategoryAirtime`].
     #[strum(to_string = "airtime_pct")]
     AirtimePct,
 }
@@ -623,34 +781,58 @@ pub(crate) enum Nature {
 }
 
 impl Nature {
-    /// Whether `aggregation` applies to samples of this nature.
+    /// Whether `aggregation` applies to samples of this nature: it is one of the nature's.
     #[must_use]
-    pub(crate) const fn takes(self, aggregation: Aggregation) -> bool {
-        match aggregation {
-            Aggregation::Count => true,
-            Aggregation::Rate => matches!(self, Self::Rate),
-            Aggregation::Avg
-            | Aggregation::Min
-            | Aggregation::Max
-            | Aggregation::Med
-            | Aggregation::Percentile(_) => matches!(self, Self::Trend),
+    pub(crate) fn takes(self, aggregation: Aggregation) -> bool {
+        match self {
+            Self::Trend => TrendAggregation::try_from(aggregation).is_ok(),
+            Self::Rate => RateAggregation::try_from(aggregation).is_ok(),
         }
     }
 }
 
-/// A bound on an aggregation of a metric's samples, as k6 writes it: `p(95) < 1.5`.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
-#[serde(try_from = "String")]
-pub struct Threshold {
-    aggregation: Aggregation,
+/// A bound on an aggregation of a metric's samples, as k6 writes it: `p(95) < 1.5`. The
+/// aggregation, `A`, is any as a scenario writes it, or one of a nature's ([`TrendAggregation`],
+/// [`RateAggregation`]) once the metric is known.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Threshold<A = Aggregation> {
+    aggregation: A,
     comparison: Comparison,
     bound: f64,
 }
 
 impl Threshold {
+    /// The same bound, on an aggregation of a nature's, `A`.
+    ///
+    /// # Errors
+    /// The aggregation, if it is not one of `A`'s.
+    pub(crate) fn fit<A: TryFrom<Aggregation, Error = Aggregation>>(
+        self,
+    ) -> Result<Threshold<A>, Aggregation> {
+        Ok(Threshold {
+            aggregation: A::try_from(self.aggregation)?,
+            comparison: self.comparison,
+            bound: self.bound,
+        })
+    }
+}
+
+impl<A: Into<Aggregation>> Threshold<A> {
+    /// The same bound, on its aggregation as a scenario writes it.
+    #[must_use]
+    pub(crate) fn general(self) -> Threshold {
+        Threshold {
+            aggregation: self.aggregation.into(),
+            comparison: self.comparison,
+            bound: self.bound,
+        }
+    }
+}
+
+impl<A: Copy> Threshold<A> {
     /// What of the samples is bounded.
     #[must_use]
-    pub(crate) const fn aggregation(self) -> Aggregation {
+    pub(crate) const fn aggregation(self) -> A {
         self.aggregation
     }
 
@@ -680,7 +862,7 @@ impl Threshold {
     }
 }
 
-impl fmt::Display for Threshold {
+impl<A: fmt::Display> fmt::Display for Threshold<A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} {} {}", self.aggregation, self.comparison, self.bound)
     }
@@ -717,6 +899,14 @@ impl TryFrom<String> for Threshold {
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         text.parse()
+    }
+}
+
+/// From its text, checked as [`TryFrom<String>`] checks it: what `serde(try_from = "String")`
+/// derives, which a generic type cannot.
+impl<'de> serde::Deserialize<'de> for Threshold {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::try_from(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
 }
 
@@ -799,6 +989,102 @@ impl TryFrom<String> for Aggregation {
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         text.parse().map_err(|()| AggregationError(text))
+    }
+}
+
+/// What of numbers a threshold bounds, or a comparison takes: every aggregation but `rate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrendAggregation {
+    /// The mean: `avg`.
+    Avg,
+    /// The smallest: `min`.
+    Min,
+    /// The largest: `max`.
+    Max,
+    /// The median, `p(50)`: `med`.
+    Med,
+    /// A percentile, the nearest rank: `p(N)`.
+    Percentile(Percentile),
+    /// How many samples there are: `count`.
+    Count,
+}
+
+impl From<TrendAggregation> for Aggregation {
+    fn from(aggregation: TrendAggregation) -> Self {
+        match aggregation {
+            TrendAggregation::Avg => Self::Avg,
+            TrendAggregation::Min => Self::Min,
+            TrendAggregation::Max => Self::Max,
+            TrendAggregation::Med => Self::Med,
+            TrendAggregation::Percentile(p) => Self::Percentile(p),
+            TrendAggregation::Count => Self::Count,
+        }
+    }
+}
+
+impl TryFrom<Aggregation> for TrendAggregation {
+    type Error = Aggregation;
+
+    /// # Errors
+    /// `rate`, which takes yes or no.
+    fn try_from(aggregation: Aggregation) -> Result<Self, Self::Error> {
+        match aggregation {
+            Aggregation::Avg => Ok(Self::Avg),
+            Aggregation::Min => Ok(Self::Min),
+            Aggregation::Max => Ok(Self::Max),
+            Aggregation::Med => Ok(Self::Med),
+            Aggregation::Percentile(p) => Ok(Self::Percentile(p)),
+            Aggregation::Count => Ok(Self::Count),
+            Aggregation::Rate => Err(aggregation),
+        }
+    }
+}
+
+impl fmt::Display for TrendAggregation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Aggregation::from(*self).fmt(f)
+    }
+}
+
+/// What of yes or no a threshold bounds, or a comparison takes: `rate` or `count`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateAggregation {
+    /// The share of samples that are yes: `rate`.
+    Rate,
+    /// How many samples there are: `count`.
+    Count,
+}
+
+impl From<RateAggregation> for Aggregation {
+    fn from(aggregation: RateAggregation) -> Self {
+        match aggregation {
+            RateAggregation::Rate => Self::Rate,
+            RateAggregation::Count => Self::Count,
+        }
+    }
+}
+
+impl TryFrom<Aggregation> for RateAggregation {
+    type Error = Aggregation;
+
+    /// # Errors
+    /// Every aggregation of numbers but `count`.
+    fn try_from(aggregation: Aggregation) -> Result<Self, Self::Error> {
+        match aggregation {
+            Aggregation::Rate => Ok(Self::Rate),
+            Aggregation::Count => Ok(Self::Count),
+            Aggregation::Avg
+            | Aggregation::Min
+            | Aggregation::Max
+            | Aggregation::Med
+            | Aggregation::Percentile(_) => Err(aggregation),
+        }
+    }
+}
+
+impl fmt::Display for RateAggregation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Aggregation::from(*self).fmt(f)
     }
 }
 

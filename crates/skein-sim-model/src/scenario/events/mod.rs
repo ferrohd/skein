@@ -13,13 +13,16 @@ use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::Band;
 use skein_common::units::Dbm;
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::ids::Link;
 use crate::units::{Attenuation, PositiveSeconds};
 
 pub(super) mod check;
+mod played;
 pub(super) mod state;
+
+pub use played::{Acted, Played, PlayedError};
 
 /// An event kind. The text form is its name in a scenario file (`kind = "…"`).
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
@@ -166,29 +169,10 @@ impl JamLength {
 }
 
 impl Action {
-    /// The event's kind.
+    /// The event's kind, that of what it does ([`Played::of`]).
     #[must_use]
     pub const fn kind(&self) -> EventKind {
-        match self {
-            Self::Power { change, .. } => match change {
-                PowerChange::Down => EventKind::NodeDown,
-                PowerChange::Up => EventKind::NodeUp,
-                PowerChange::Crash => EventKind::Crash,
-                PowerChange::Reboot => EventKind::Reboot,
-            },
-            Self::Radar { .. } => EventKind::Radar,
-            Self::Uplink { change, .. } => match change {
-                UplinkChange::Down => EventKind::UplinkDown,
-                UplinkChange::Up => EventKind::UplinkUp,
-                UplinkChange::Unreachable => EventKind::UplinkUnreachable,
-            },
-            Self::Eud { change, .. } => match change {
-                EudChange::Attach => EventKind::EudAttach,
-                EudChange::Detach => EventKind::EudDetach,
-            },
-            Self::Link { change, .. } => change.kind(),
-            Self::Jam { .. } => EventKind::JamBand,
-        }
+        Played::of(*self).kind()
     }
 }
 
@@ -320,7 +304,12 @@ pub enum EudChange {
 }
 
 /// A change of a link on a band.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(LinkChangeKind),
+    derive(VariantArray),
+    doc = "The kind of a [`LinkChange`], without its attenuation: what `events.csv` says of it."
+)]
 pub enum LinkChange {
     /// Cut: the stations lose each other.
     Cut,
@@ -333,12 +322,25 @@ pub enum LinkChange {
 }
 
 impl LinkChange {
-    /// The event's kind.
-    const fn kind(self) -> EventKind {
+    /// Its kind, without its attenuation.
+    #[must_use]
+    pub const fn kind(self) -> LinkChangeKind {
+        match self {
+            Self::Cut => LinkChangeKind::Cut,
+            Self::Restore => LinkChangeKind::Restore,
+            Self::Degrade(_) => LinkChangeKind::Degrade,
+        }
+    }
+}
+
+impl LinkChangeKind {
+    /// The kind of the event that makes it.
+    #[must_use]
+    pub const fn event(self) -> EventKind {
         match self {
             Self::Cut => EventKind::LinkCut,
             Self::Restore => EventKind::LinkRestore,
-            Self::Degrade(_) => EventKind::LinkDegrade,
+            Self::Degrade => EventKind::LinkDegrade,
         }
     }
 }

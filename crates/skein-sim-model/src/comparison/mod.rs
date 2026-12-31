@@ -32,7 +32,10 @@ use std::path::{Path, PathBuf};
 
 use skein_common::non_empty::NonEmpty;
 
-use crate::scenario::{Aggregation, FlowWindow, Metric, Scenario, ScenarioName};
+use crate::scenario::{
+    Aggregation, FlowWindow, Metric, MetricRef, RateAggregation, RateMetric, Scenario,
+    ScenarioName, TrendAggregation, TrendMetric,
+};
 
 mod bound;
 mod check;
@@ -121,9 +124,8 @@ impl Variant {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Compare {
     name: CompareName,
-    metric: Metric,
+    taken: Taken,
     window: FlowWindow,
-    aggregation: Aggregation,
     variant: VariantName,
     baselines: NonEmpty<VariantName>,
     thresholds: Vec<Bound>,
@@ -138,8 +140,17 @@ impl Compare {
 
     /// What it measures.
     #[must_use]
-    pub const fn metric(&self) -> &Metric {
-        &self.metric
+    pub const fn metric(&self) -> MetricRef<'_> {
+        match &self.taken {
+            Taken::Trend { metric, .. } => MetricRef::Trend(metric),
+            Taken::Rate { metric, .. } => MetricRef::Rate(metric),
+        }
+    }
+
+    /// Its metric with what it takes of each run's samples.
+    #[must_use]
+    pub(crate) const fn taken(&self) -> &Taken {
+        &self.taken
     }
 
     /// When: the samples of each run in this window, from the run's t = 0.
@@ -150,8 +161,11 @@ impl Compare {
 
     /// What it takes of each run's samples: the run's value.
     #[must_use]
-    pub const fn aggregation(&self) -> Aggregation {
-        self.aggregation
+    pub fn aggregation(&self) -> Aggregation {
+        match self.taken {
+            Taken::Trend { aggregation, .. } => aggregation.into(),
+            Taken::Rate { aggregation, .. } => aggregation.into(),
+        }
     }
 
     /// The variant it compares.
@@ -179,7 +193,11 @@ impl fmt::Display for Compare {
         write!(
             f,
             "{}: {} of {}{}: {} against ",
-            self.name, self.aggregation, self.metric, self.window, self.variant
+            self.name,
+            self.aggregation(),
+            self.metric(),
+            self.window,
+            self.variant
         )?;
         for (i, baseline) in self.baselines.iter().enumerate() {
             if i > 0 {
@@ -195,6 +213,45 @@ impl fmt::Display for Compare {
             write!(f, "{bound}")?;
         }
         Ok(())
+    }
+}
+
+/// A comparison's metric with the aggregation it takes of each run's samples, one of the metric's
+/// nature.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Taken {
+    /// Of a metric of numbers.
+    Trend {
+        /// The metric.
+        metric: TrendMetric,
+        /// The aggregation.
+        aggregation: TrendAggregation,
+    },
+    /// Of a metric of yes or no.
+    Rate {
+        /// The metric.
+        metric: RateMetric,
+        /// The aggregation.
+        aggregation: RateAggregation,
+    },
+}
+
+impl Taken {
+    /// `aggregation` of `metric`'s samples.
+    ///
+    /// # Errors
+    /// The aggregation, if it does not apply to the metric's samples.
+    pub(crate) fn fit(metric: Metric, aggregation: Aggregation) -> Result<Self, Aggregation> {
+        Ok(match metric {
+            Metric::Trend(metric) => Self::Trend {
+                metric,
+                aggregation: aggregation.try_into()?,
+            },
+            Metric::Rate(metric) => Self::Rate {
+                metric,
+                aggregation: aggregation.try_into()?,
+            },
+        })
     }
 }
 
