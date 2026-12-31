@@ -192,21 +192,6 @@ impl LinkPlan {
         }
     }
 
-    /// No radios: the plan of the testbed's tests that need no links (feature `test-util`).
-    #[cfg(any(test, feature = "test-util"))]
-    pub fn none() -> Self {
-        Self {
-            radios: Vec::new(),
-            unreadable: Vec::new(),
-            bands: Bands::new(
-                crate::propagation::Propagation::placeholder(Band::Mesh24),
-                crate::propagation::Propagation::placeholder(Band::Mesh5),
-            ),
-            seed: Seed::from(0),
-            events: Timeline::default(),
-        }
-    }
-
     /// The radios whose band runs, with the frequency each uses: those whose `card_max`
     /// (05 §2.3) matters.
     pub fn channels(&self) -> impl Iterator<Item = (NodeId, Band, Khz)> + '_ {
@@ -379,3 +364,6 @@ impl LinkTable {
         LinkPlan::new(run, image).at(t)
     }
 }
+
+#[cfg(any(test, feature = "test-util"))]
+mod testing;

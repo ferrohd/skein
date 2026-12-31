@@ -122,21 +122,6 @@ pub(super) enum Unbuilt {
     Tables(Problems),
 }
 
-impl SizeError {
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::NotScalable { .. } => "not-scalable",
-            Self::Count(CountError::TooFew { .. }) => "too-few-nodes",
-            Self::Count(CountError::NoGroupTakesTheRest { .. }) => "no-group-takes-the-rest",
-            Self::TooManyTrips { .. } => "too-many-trips",
-            Self::Table(error) => error.kind(),
-        }
-    }
-}
-
 impl GroupCount {
     /// The members it has in every run: its count, or none for a share of the rest.
     fn fixed(self) -> usize {
@@ -691,25 +676,6 @@ impl ImageConfigError {
 }
 
 impl ImageConfig {
-    /// The configuration from its two files' content, for tests (feature `test-util`).
-    #[cfg(any(test, feature = "test-util"))]
-    #[must_use]
-    pub const fn new(defaults_toml: String, profiles_json: String) -> Self {
-        Self {
-            defaults_toml,
-            profiles_json,
-        }
-    }
-
-    /// The reference node's configuration, skein-config's fixtures, which Nix writes (ADR-077; the
-    /// reference node, ADR-085 item 8), for tests (feature `test-util`).
-    #[cfg(any(test, feature = "test-util"))]
-    #[must_use]
-    pub fn reference() -> Self {
-        use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
-        Self::new(DEFAULTS_TOML.to_owned(), PROFILES_JSON.to_owned())
-    }
-
     /// Reads `defaults.toml` and `profiles.json` from `dir`: an image's `/etc/skein`.
     ///
     /// # Errors
@@ -725,3 +691,6 @@ impl ImageConfig {
         })
     }
 }
+
+#[cfg(any(test, feature = "test-util"))]
+mod testing;

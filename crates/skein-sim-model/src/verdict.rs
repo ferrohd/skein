@@ -22,12 +22,10 @@ mod routes;
 mod samples;
 mod statistics;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 pub(crate) use samples::{marks, numbers};
 pub use statistics::{Numbers, YesNo};
-#[cfg(test)]
-pub(crate) use test_support::Samples;
 
 /// A window of the run: `[start, end)`, from its t = 0; empty if it ends at its start or before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

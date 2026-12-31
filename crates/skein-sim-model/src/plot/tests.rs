@@ -10,7 +10,8 @@ use super::*;
 use crate::ids::Link;
 use crate::scenario::{Acted, Bounded, Run, Scenario};
 use crate::testing::{played, static_node, threshold};
-use crate::verdict::{Samples, Window, verdicts};
+use crate::verdict::test_support::Samples;
+use crate::verdict::{Window, verdicts};
 
 /// Nodes 1 and 3 with EUDs, a probe between them, and an assert of each kind of samples:
 /// `reroute_s` after link cuts (a series that follows events), `delivered` (a rate) and

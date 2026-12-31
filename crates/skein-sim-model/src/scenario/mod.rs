@@ -208,13 +208,6 @@ impl Problem {
     pub(crate) fn span(&self) -> Option<Range<usize>> {
         self.span.clone()
     }
-
-    /// What it is, which the tests compare.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &ProblemKind {
-        &self.kind
-    }
 }
 
 /// What is wrong.
@@ -280,57 +273,11 @@ pub(crate) enum ProblemKind {
     },
 }
 
-impl ProblemKind {
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::NoNodes => "no-nodes",
-            Self::DuplicateNodeId(_) => "duplicate-node-id",
-            Self::DuplicateGroupName(_) => "duplicate-group-name",
-            Self::NodeCountWithoutGroups => "node-count-without-groups",
-            Self::GroupsWithoutNodeCount => "groups-without-node-count",
-            Self::NodeCountDoesNotFit(_) => "node-count-does-not-fit",
-            Self::Target(problem) => problem.kind(),
-            Self::Event(problem) => problem.kind(),
-            Self::Traffic(problem) => problem.kind(),
-            Self::Assert(problem) => problem.kind(),
-            Self::RouteFile { source, .. } => source.kind(),
-            Self::RouteWithoutGeoOrigin => "route-without-geo-origin",
-            Self::Settings(error) => error.kind(),
-            Self::PlacementOutOfFrame => "placement-out-of-frame",
-            Self::TooManyTrips { .. } => "too-many-trips",
-        }
-    }
-}
-
 impl Scenario {
     /// The scenario's name.
     #[must_use]
     pub const fn name(&self) -> &ScenarioName {
         &self.spec.name
-    }
-
-    /// How long a run lasts.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn duration(&self) -> Duration {
-        self.spec.duration
-    }
-
-    /// The seed of every random choice of a run.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn seed(&self) -> Seed {
-        self.spec.seed
-    }
-
-    /// Each band's propagation.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn bands(&self) -> &Bands {
-        &self.spec.bands
     }
 
     /// The size of a run that asks for none: `node_count`, or the `[[nodes]]` of a scenario
@@ -341,20 +288,6 @@ impl Scenario {
             Size::Groups { default, .. } => *default,
             Size::Fixed { count } => *count,
         }
-    }
-
-    /// The default run's events, in time order (file order within a time).
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn events(&self) -> &Timeline {
-        self.default.events()
-    }
-
-    /// The default run's flows, in file order.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn traffic(&self) -> &[Flow] {
-        self.default.traffic()
     }
 
     /// Whether a run can ask for another size: the scenario has groups.
@@ -390,5 +323,7 @@ impl fmt::Display for Scenario {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

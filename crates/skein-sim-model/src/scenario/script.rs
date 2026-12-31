@@ -97,20 +97,6 @@ pub struct TableError {
     problem: TableProblem,
 }
 
-impl TableError {
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match &self.problem {
-            TableProblem::Target(problem) => problem.kind(),
-            TableProblem::Event(problem) => problem.kind(),
-            TableProblem::Traffic(problem) => problem.kind(),
-            TableProblem::Assert(problem) => problem.kind(),
-        }
-    }
-}
-
 /// A run's table problems, each at its table's site.
 pub(super) type Problems = NonEmpty<(Site, TableProblem)>;
 
@@ -275,5 +261,7 @@ impl TableError {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;

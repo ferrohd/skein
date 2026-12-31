@@ -19,6 +19,7 @@ use crate::records::{
 use crate::scenario::{Acted, EventKind, Scenario, TrendAggregation};
 use crate::testing::{flow_name, percent, played, static_node, threshold};
 use crate::units::count_f64;
+use crate::verdict::test_support::Samples;
 
 /// Nodes 1 and 3 with EUDs, 2 without; a flow of each kind with a file, between them; then
 /// `asserts`, each the fields of an `[[assert]]` table.

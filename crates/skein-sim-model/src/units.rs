@@ -141,15 +141,6 @@ impl Spacing {
     pub(crate) const fn get(self) -> f64 {
         self.0
     }
-
-    /// A constant of the code; a value out of range fails the build.
-    #[cfg(test)]
-    pub(crate) const fn constant(m: f64) -> Self {
-        match Self::new(m) {
-            Ok(value) => value,
-            Err(error) => panic!("{}", error.rule),
-        }
-    }
 }
 
 impl TryFrom<f64> for Spacing {
@@ -707,5 +698,7 @@ impl fmt::Display for Attenuation {
     }
 }
 
+#[cfg(test)]
+mod testing;
 #[cfg(test)]
 mod tests;
