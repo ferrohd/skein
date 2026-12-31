@@ -22,9 +22,10 @@
 //! - **`radar`:** a radar pulse on the node's `mesh5` radio;
 //! - **uplink events:** logged; they are placeholders until S6.01 gives the gateways a WAN.
 //!
-//! What each event acts on is found when the testbed is built ([`UpNodes::cues`]): an event of a
+//! What each event acts on is found when the testbed is built ([`UpNodes::place`]): an event of a
 //! node names it by its place among the testbed's nodes ([`UpNode`]), each with its namespaces and
-//! its container, so the play never looks for something the testbed lacks.
+//! its container, and what it does there is decided then, so the play never looks for something
+//! the testbed lacks.
 //!
 //! A node's power events and its radar take their turn on the node: each starts once the one
 //! before is done, as a node boots before its radio detects anything. The steps that take a while,
@@ -79,7 +80,7 @@ pub(crate) use self::log::{EventLog, read};
 mod log;
 
 /// What the events act on besides the medium, of the port set `P`: the radios, the EUD links, the
-/// radar, the containers, the testbed's nodes, and the cues found on them.
+/// radar, the containers, and the testbed's nodes with the run's events placed on them.
 #[derive(Debug)]
 pub(crate) struct Targets<'a, P: PortSet> {
     /// The radios.
@@ -90,38 +91,89 @@ pub(crate) struct Targets<'a, P: PortSet> {
     pub(crate) radar: &'a mut P::Radar,
     /// The containers.
     pub(crate) containers: &'a P::Containers,
-    /// The testbed's nodes.
+    /// The testbed's nodes, and the run's events on them.
     pub(crate) nodes: &'a UpNodes<Prepared<P>>,
-    /// The run's events and jammers' ends, each on what it acts on among `nodes`.
-    pub(crate) cues: &'a Cues,
 }
 
 /// A node of a testbed that is up, as the play acts on it: its part of the plan, its namespace,
-/// its EUD's for a node with an EUD, and its container `C`, prepared.
+/// its EUD's, which it has if it has an EUD and only then, and its container `C`, prepared. Only
+/// [`UpNode::new`] makes one, from parts that agree.
 #[derive(Debug)]
 pub(crate) struct UpNode<C> {
     bed: NodeBed,
     own: NetnsFd,
-    /// Its EUD's namespace, which a node with an EUD has (`NodeBed::eud_link`).
     eud: Option<NetnsFd>,
     container: C,
 }
 
+/// The parts of a node that do not agree, given back by [`UpNode::new`], with what is misplaced.
+#[derive(Debug)]
+pub(crate) struct Unplaced<C> {
+    /// What is misplaced.
+    pub(crate) misplaced: Misplaced,
+    /// The node's part of the plan.
+    pub(crate) bed: NodeBed,
+    /// The namespace given as the node's.
+    pub(crate) own: NetnsFd,
+    /// The namespace given as its EUD's.
+    pub(crate) eud: Option<NetnsFd>,
+    /// Its container.
+    pub(crate) container: C,
+}
+
 impl<C> UpNode<C> {
-    /// `bed`'s node, its namespace `own` and its EUD's `eud`, and its container. A namespace that
-    /// is not what it should be is what the play finds misplaced when it acts there.
-    #[must_use]
-    pub(crate) const fn new(
+    /// `bed`'s node, in its namespace `own`, its EUD's namespace `eud`, and its container.
+    ///
+    /// # Errors
+    /// [`Unplaced`], with every part given back, if `own` is not the node's namespace, or `eud` is
+    /// not its EUD's: another, missing for a node with an EUD, or given for one without.
+    pub(crate) fn new(
         bed: NodeBed,
         own: NetnsFd,
         eud: Option<NetnsFd>,
         container: C,
-    ) -> Self {
-        Self {
-            bed,
-            own,
-            eud,
-            container,
+    ) -> Result<Self, Box<Unplaced<C>>> {
+        let misplaced = if own.netns() == bed.netns() {
+            match (bed.eud_link(), &eud) {
+                (Some(link), Some(netns)) => {
+                    let end = link.eud_end().netns();
+                    (netns.netns() != end).then_some(Misplaced {
+                        own: end,
+                        given: netns.netns(),
+                    })
+                }
+                // The EUD's end would go in the node's namespace.
+                (Some(link), None) => Some(Misplaced {
+                    own: link.eud_end().netns(),
+                    given: own.netns(),
+                }),
+                // What goes in the node's namespace would have a second one.
+                (None, Some(netns)) => Some(Misplaced {
+                    own: bed.netns(),
+                    given: netns.netns(),
+                }),
+                (None, None) => None,
+            }
+        } else {
+            Some(Misplaced {
+                own: bed.netns(),
+                given: own.netns(),
+            })
+        };
+        match misplaced {
+            Some(misplaced) => Err(Box::new(Unplaced {
+                misplaced,
+                bed,
+                own,
+                eud,
+                container,
+            })),
+            None => Ok(Self {
+                bed,
+                own,
+                eud,
+                container,
+            }),
         }
     }
 
@@ -134,7 +186,7 @@ impl<C> UpNode<C> {
     /// Its part of the testbed in its namespace.
     ///
     /// # Errors
-    /// [`Misplaced`] if its namespace is not its own.
+    /// [`Misplaced`] if its namespace is not its own, which [`Self::new`] refuses.
     pub(crate) fn placed(&self) -> Result<Placed<'_, &NodeBed>, Misplaced> {
         self.own.place(&self.bed)
     }
@@ -143,7 +195,7 @@ impl<C> UpNode<C> {
     ///
     /// # Errors
     /// [`Misplaced`] if that namespace is not the EUD's, or the node has none, which places the end
-    /// in the node's own.
+    /// in the node's own; [`Self::new`] refuses both.
     pub(crate) fn eud_end(&self, link: EudLink) -> Result<Placed<'_, VethEnd>, Misplaced> {
         let end = EudVeth::new(self.id(), link).eud_end();
         self.eud.as_ref().unwrap_or(&self.own).place(end)
@@ -162,35 +214,46 @@ impl<C> UpNode<C> {
     }
 }
 
-/// The nodes of a testbed that is up, in the plan's order. Only [`Self::cues`] names one, by its
-/// place among them ([`Slot`]).
+/// The nodes of a testbed that is up, in the plan's order, and the run's events placed on them:
+/// each cue names its node by its place among these nodes ([`Slot`]). Only [`Self::place`] makes
+/// one, the cues with the nodes they were placed on, so a cue never meets other nodes.
 #[derive(Debug)]
-pub(crate) struct UpNodes<C>(Vec<UpNode<C>>);
+pub(crate) struct UpNodes<C> {
+    nodes: Vec<UpNode<C>>,
+    /// The run's events and jammers' ends, in time order.
+    cues: Vec<Cue>,
+}
 
-/// A node's place among the [`UpNodes`] that [`UpNodes::cues`] found it in.
+/// A node's place among the [`UpNodes`] its cue was placed on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Slot(usize);
 
 impl<C> UpNodes<C> {
-    /// `nodes`, in the plan's order.
-    #[must_use]
-    pub(crate) const fn new(nodes: Vec<UpNode<C>>) -> Self {
-        Self(nodes)
+    /// `nodes`, in the plan's order, with the events of `timeline` placed on them, in time order:
+    /// at one time, the jammers that end, then the events in the timeline's order.
+    ///
+    /// # Errors
+    /// [`PortError::NotHeld`] with the namespace of the first event whose node, or whose node's
+    /// EUD, is not among `nodes`, and `nodes` back. A scenario's events name only its nodes, and
+    /// an EUD event only a node with an EUD (skein-sim-model's checks), so a plan's never do.
+    pub(crate) fn place(
+        nodes: Vec<UpNode<C>>,
+        timeline: &Timeline,
+    ) -> Result<Self, (PortError, Vec<UpNode<C>>)> {
+        match cues(&nodes, timeline) {
+            Ok(cues) => Ok(Self { nodes, cues }),
+            Err(unheld) => Err((unheld, nodes)),
+        }
     }
 
-    /// The node at `slot`, which [`Self::cues`] found among these nodes, which never shrink.
+    /// The node at `slot`, which a cue of these nodes names: one of them, which never shrink.
     fn get(&self, slot: Slot) -> &UpNode<C> {
-        &self.0[slot.0]
-    }
-
-    /// The node `node`'s place among them, if it is there.
-    fn slot(&self, node: NodeId) -> Option<Slot> {
-        self.0.iter().position(|up| up.id() == node).map(Slot)
+        &self.nodes[slot.0]
     }
 
     /// Every node's namespaces: its own, then its EUD's.
     pub(crate) fn namespaces(&self) -> impl Iterator<Item = &NetnsFd> {
-        self.0
+        self.nodes
             .iter()
             .flat_map(|up| iter::once(&up.own).chain(&up.eud))
     }
@@ -198,67 +261,73 @@ impl<C> UpNodes<C> {
     /// The nodes, for their removal.
     #[must_use]
     pub(crate) fn into_nodes(self) -> Vec<UpNode<C>> {
-        self.0
-    }
-
-    /// The cues of `timeline`, each on what it acts on among these nodes, in time order: at one
-    /// time, the jammers that end, then the events in the timeline's order.
-    ///
-    /// # Errors
-    /// [`PortError::NotHeld`] with the namespace of the first event whose node, or whose node's
-    /// EUD, is not among these nodes. A scenario's events name only its nodes, and an EUD event
-    /// only a node with an EUD (skein-sim-model's checks), so a plan's never do.
-    pub(crate) fn cues(&self, timeline: &Timeline) -> Result<Cues, PortError> {
-        let slot = |node, netns| self.slot(node).ok_or(PortError::NotHeld(netns));
-        let ends = timeline.iter().filter_map(|event| match event.action {
-            Action::Jam {
-                node,
-                band,
-                length: JamLength::For(length),
-                ..
-            } => Some(Cue::JamEnds {
-                at: event.at.saturating_add(length.get()),
-                node,
-                band,
-            }),
-            Action::Jam {
-                length: JamLength::UntilTheEnd,
-                ..
-            }
-            | Action::Power { .. }
-            | Action::Radar { .. }
-            | Action::Uplink { .. }
-            | Action::Eud { .. }
-            | Action::Link { .. } => None,
-        });
-        let mut cues: Vec<Cue> = ends.collect();
-        for &event in timeline {
-            cues.push(match event.action {
-                Action::Power { node, .. } | Action::Radar { node } => {
-                    Cue::Turn(slot(node, Netns::Node(node))?, event)
-                }
-                Action::Eud { node, .. } => {
-                    let netns = Netns::Eud(node);
-                    let at = slot(node, netns)?;
-                    if self.get(at).eud.is_none() {
-                        return Err(PortError::NotHeld(netns));
-                    }
-                    Cue::Eud(at, event)
-                }
-                Action::Uplink { .. } | Action::Link { .. } | Action::Jam { .. } => {
-                    Cue::Event(event)
-                }
-            });
-        }
-        // A stable sort: the ends first at a time, then the events in the timeline's order.
-        cues.sort_by_key(|cue| (cue.at(), !matches!(cue, Cue::JamEnds { .. })));
-        Ok(Cues(cues))
+        self.nodes
     }
 }
 
-/// The cues of a run's events on the [`UpNodes`] they were found on ([`UpNodes::cues`]).
-#[derive(Debug, Clone)]
-pub(crate) struct Cues(Vec<Cue>);
+/// The cues of `timeline` on `nodes`, in time order: at one time, the jammers that end, then the
+/// events in the timeline's order ([`UpNodes::place`]).
+fn cues<C>(nodes: &[UpNode<C>], timeline: &Timeline) -> Result<Vec<Cue>, PortError> {
+    let find = |node: NodeId, netns: Netns| {
+        nodes
+            .iter()
+            .enumerate()
+            .find(|(_, up)| up.id() == node)
+            .map(|(at, up)| (Slot(at), up))
+            .ok_or(PortError::NotHeld(netns))
+    };
+    let ends = timeline.iter().filter_map(|event| match event.action {
+        Action::Jam {
+            node,
+            band,
+            length: JamLength::For(length),
+            ..
+        } => Some(Cue::JamEnds {
+            at: event.at.saturating_add(length.get()),
+            node,
+            band,
+        }),
+        Action::Jam {
+            length: JamLength::UntilTheEnd,
+            ..
+        }
+        | Action::Power { .. }
+        | Action::Radar { .. }
+        | Action::Uplink { .. }
+        | Action::Eud { .. }
+        | Action::Link { .. } => None,
+    });
+    let mut cues: Vec<Cue> = ends.collect();
+    for &event in timeline {
+        cues.push(match event.action {
+            Action::Power { node, change } => {
+                let (at, _) = find(node, Netns::Node(node))?;
+                Cue::Turn(at, event, power_steps(change))
+            }
+            Action::Radar { node } => {
+                let (at, _) = find(node, Netns::Node(node))?;
+                Cue::Turn(at, event, &[Step::Radar])
+            }
+            Action::Eud { node, change } => {
+                let netns = Netns::Eud(node);
+                let (at, up) = find(node, netns)?;
+                if up.eud.is_none() {
+                    return Err(PortError::NotHeld(netns));
+                }
+                let link = match change {
+                    EudChange::Attach => EudLink::Attached,
+                    EudChange::Detach => EudLink::Detached,
+                };
+                Cue::Eud(at, event, link)
+            }
+            Action::Link { .. } | Action::Jam { .. } => Cue::Medium(event),
+            Action::Uplink { .. } => Cue::Uplink(event),
+        });
+    }
+    // A stable sort: the ends first at a time, then the events in the timeline's order.
+    cues.sort_by_key(|cue| (cue.at(), !matches!(cue, Cue::JamEnds { .. })));
+    Ok(cues)
+}
 
 /// A step of an event that takes its turn on its node (ADR-108).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,39 +394,35 @@ enum Work<'a, P> {
     Build(Placed<'a, &'a NodeBed>),
 }
 
-/// The steps of an event that takes its turn on its node (a power event or a radar); none for any
-/// other.
-const fn steps(action: Action) -> &'static [Step] {
-    match action {
-        Action::Power { change, .. } => match change {
-            PowerChange::Crash => &[Step::Off, Step::Job(Job::Crash), Step::Clear],
-            PowerChange::Down => &[Step::Job(Job::ShutDown), Step::Off, Step::Clear],
-            PowerChange::Up => &[Step::Build, Step::Job(Job::Boot), Step::On],
-            PowerChange::Reboot => &[
-                Step::Job(Job::ShutDown),
-                Step::Off,
-                Step::Clear,
-                Step::Build,
-                Step::Job(Job::Boot),
-                Step::On,
-            ],
-        },
-        Action::Radar { .. } => &[Step::Radar],
-        Action::Uplink { .. } | Action::Eud { .. } | Action::Link { .. } | Action::Jam { .. } => {
-            &[]
-        }
+/// The steps of a power event (ADR-108).
+const fn power_steps(change: PowerChange) -> &'static [Step] {
+    match change {
+        PowerChange::Crash => &[Step::Off, Step::Job(Job::Crash), Step::Clear],
+        PowerChange::Down => &[Step::Job(Job::ShutDown), Step::Off, Step::Clear],
+        PowerChange::Up => &[Step::Build, Step::Job(Job::Boot), Step::On],
+        PowerChange::Reboot => &[
+            Step::Job(Job::ShutDown),
+            Step::Off,
+            Step::Clear,
+            Step::Build,
+            Step::Job(Job::Boot),
+            Step::On,
+        ],
     }
 }
 
-/// A time of the run at which the testbed acts, with what it acts on.
+/// A time of the run at which the testbed acts, with what it acts on, decided where the event was
+/// placed ([`UpNodes::place`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cue {
-    /// A scenario event that acts on the medium, or a gateway's uplink.
-    Event(Event),
-    /// A power event or a radar, which takes its turn on the node at the slot.
-    Turn(Slot, Event),
-    /// An EUD plugged in or out, of the node at the slot.
-    Eud(Slot, Event),
+    /// A link event or a jammer: it acts on the medium.
+    Medium(Event),
+    /// A gateway's uplink: a placeholder until S6.01 gives the gateways a WAN.
+    Uplink(Event),
+    /// A power event or a radar, with its steps, which takes its turn on the node at the slot.
+    Turn(Slot, Event, &'static [Step]),
+    /// An EUD plugged in or out, to the link it then has, of the node at the slot, which has one.
+    Eud(Slot, Event, EudLink),
     /// A jammer's end.
     JamEnds {
         at: Duration,
@@ -369,7 +434,10 @@ enum Cue {
 impl Cue {
     const fn at(&self) -> Duration {
         match self {
-            Self::Event(event) | Self::Turn(_, event) | Self::Eud(_, event) => event.at,
+            Self::Medium(event)
+            | Self::Uplink(event)
+            | Self::Turn(_, event, _)
+            | Self::Eud(_, event, _) => event.at,
             Self::JamEnds { at, .. } => *at,
         }
     }
@@ -410,7 +478,6 @@ pub(crate) async fn play<A: Air + Send, P: PortSet>(
         radar,
         containers,
         nodes,
-        cues,
     } = targets;
     let mut stage: Stage<'_, A, P> = Stage {
         air,
@@ -424,7 +491,7 @@ pub(crate) async fn play<A: Air + Send, P: PortSet>(
         underway: BTreeMap::new(),
     };
     let mut jobs = FuturesUnordered::new();
-    let mut cues = cues.0.iter().copied().peekable();
+    let mut cues = nodes.cues.iter().copied().peekable();
     // The first tick one period after t = 0, whose links were set before the containers booted.
     let first = start.checked_add(UPDATE_PERIOD).unwrap_or(start);
     let mut ticks = tokio::time::interval_at(first, UPDATE_PERIOD);
@@ -525,8 +592,9 @@ struct Stage<'a, A, P: PortSet> {
     nodes: &'a UpNodes<Prepared<P>>,
     log: &'a mut EventLog,
     start: Instant,
-    /// The events waiting for their node's turn, in the order they came, by the node's slot.
-    waiting: BTreeMap<Slot, VecDeque<Event>>,
+    /// The events waiting for their node's turn, with their steps, in the order they came, by the
+    /// node's slot.
+    waiting: BTreeMap<Slot, VecDeque<(Event, &'static [Step])>>,
     /// The event under way on each node that has one, by the node's slot.
     underway: BTreeMap<Slot, Underway>,
 }
@@ -560,51 +628,50 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
         // The time it is done at: late, the links of its own time would take the moving nodes
         // back, and undo what a tick or an event set since (ADR-124).
         let now = self.now();
-        let event = match cue {
+        match cue {
             Cue::JamEnds { at, node, band } => {
                 let span = info_span!("jam_end", %node, %band);
                 self.jam_ends(at, node, band, now).instrument(span).await?;
-                return Ok(None);
             }
-            Cue::Turn(slot, event) => {
-                self.waiting.entry(slot).or_default().push_back(event);
+            Cue::Turn(slot, event, steps) => {
+                self.waiting
+                    .entry(slot)
+                    .or_default()
+                    .push_back((event, steps));
                 if self.underway.contains_key(&slot) {
                     return Ok(None);
                 }
                 return self.advance(slot).await;
             }
-            Cue::Eud(slot, event) => {
-                self.eud(slot, event, now)
+            Cue::Eud(slot, event, link) => {
+                self.eud(slot, event, link, now)
                     .instrument(event_span(event))
                     .await?;
-                return Ok(None);
             }
-            Cue::Event(event) => event,
-        };
-        self.act(event, now).instrument(event_span(event)).await?;
+            Cue::Medium(event) => {
+                self.medium(event, now)
+                    .instrument(event_span(event))
+                    .await?;
+            }
+            Cue::Uplink(event) => {
+                let late = now.saturating_sub(event.at);
+                event_span(event)
+                    .in_scope(|| self.record(event_done(event, late, Detail::Placeholder)))?;
+            }
+        }
         Ok(None)
     }
 
     /// Does the EUD event `event` of the node at `slot` at the run's time `now`: the EUD's end up
-    /// or down.
-    async fn eud(&mut self, slot: Slot, event: Event, now: Duration) -> Result<(), PlayError> {
+    /// or down, as `link` says.
+    async fn eud(
+        &mut self,
+        slot: Slot,
+        event: Event,
+        link: EudLink,
+        now: Duration,
+    ) -> Result<(), PlayError> {
         let failed = |source| PlayError::Event { event, source };
-        let link = match event.action {
-            Action::Eud {
-                change: EudChange::Attach,
-                ..
-            } => EudLink::Attached,
-            Action::Eud {
-                change: EudChange::Detach,
-                ..
-            } => EudLink::Detached,
-            // `UpNodes::cues` cues only EUD events so.
-            Action::Power { .. }
-            | Action::Radar { .. }
-            | Action::Uplink { .. }
-            | Action::Link { .. }
-            | Action::Jam { .. } => return Ok(()),
-        };
         let end = self
             .nodes
             .get(slot)
@@ -631,19 +698,15 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
         self.record(jammer_ended(at, node, band, late, links))
     }
 
-    /// Does `event`, which acts on the medium or is a gateway's uplink, at the run's time `now`.
-    async fn act(&mut self, event: Event, now: Duration) -> Result<(), PlayError> {
+    /// Does `event`, a link event or a jammer, at the run's time `now`: the links it changes set.
+    async fn medium(&mut self, event: Event, now: Duration) -> Result<(), PlayError> {
         let failed = |source| PlayError::Event { event, source };
-        let detail = match event.action {
-            Action::Link { .. } | Action::Jam { .. } => {
-                let links = self.set_links_at(now).await.map_err(failed)?;
-                Detail::Medium { links }
-            }
-            Action::Uplink { .. } => Detail::Placeholder,
-            // Cued on their node (`UpNodes::cues`).
-            Action::Power { .. } | Action::Radar { .. } | Action::Eud { .. } => return Ok(()),
-        };
-        self.record(event_done(event, now.saturating_sub(event.at), detail))
+        let links = self.set_links_at(now).await.map_err(failed)?;
+        self.record(event_done(
+            event,
+            now.saturating_sub(event.at),
+            Detail::Medium { links },
+        ))
     }
 
     /// Writes `row` into the run's `events.csv`, out before the play goes on.
@@ -675,10 +738,11 @@ impl<'a, A: Air + Send, P: PortSet> Stage<'a, A, P> {
         let node = up.id();
         loop {
             let Some(mut underway) = self.underway.remove(&slot) else {
-                let Some(event) = self.waiting.get_mut(&slot).and_then(VecDeque::pop_front) else {
+                let Some((event, steps)) =
+                    self.waiting.get_mut(&slot).and_then(VecDeque::pop_front)
+                else {
                     return Ok(None);
                 };
-                let steps = steps(event.action);
                 let began = self.now();
                 let underway = Underway {
                     event,
