@@ -37,6 +37,7 @@ disallowed-methods = [
   { path = "jiff::Timestamp::now", reason = "only a shell reads the wall clock (ADR-175)" },
   # rustix is loaded beyond skein-sim (tempfile's, under the build scripts and the tests), but its `time` module only
   # where skein-sim turns that feature on, hence `allow-invalid`; the airtime recorder's `#[expect]` on its one call
-  # fails as unfulfilled if this path stops resolving in skein-sim.
+  # of `clock_gettime` fails as unfulfilled if that path stops resolving in skein-sim.
   { path = "rustix::time::clock_gettime", reason = "only a shell reads a clock, and tokio's (ADR-175)", allow-invalid = true },
+  { path = "rustix::time::clock_gettime_dynamic", reason = "only a shell reads a clock, and tokio's (ADR-175)", allow-invalid = true },
 ]

@@ -162,10 +162,10 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
   reads the clock; only the loop or adapter calls `Instant::now()`, tokio's (`tokio::time::Instant`), which paused
   tests control. A daemon's core reads no clock at all (ADR-175). Clippy checks it: the root `clippy.toml`'s
   `disallowed-methods` fail std's `Instant::now`, `Instant::elapsed`, `SystemTime::now` and `SystemTime::elapsed`,
-  jiff's `Timestamp::now` and rustix's `clock_gettime`, so a clock read a shell needs (a run's start in UTC, wmediumd's
-  `CLOCK_MONOTONIC`) says why in its `#[expect(clippy::disallowed_methods, reason = "…")]`; no crate adds a
-  `clippy.toml` of its own, which would drop them. Timer behaviour is tested with `#[tokio::test(start_paused = true)]`,
-  not real sleeps.
+  jiff's `Timestamp::now` and rustix's `clock_gettime` and `clock_gettime_dynamic`, so a clock read a shell needs (a
+  run's start in UTC, wmediumd's `CLOCK_MONOTONIC`) says why in its
+  `#[expect(clippy::disallowed_methods, reason = "…")]`; no crate adds a `clippy.toml` of its own, which would drop
+  them. Timer behaviour is tested with `#[tokio::test(start_paused = true)]`, not real sleeps.
 - **Daemons are a pure core and a thin shell** (ADR-175): a daemon with decision logic (radiod, gossipd, linkd; later
   pttd, videod, cotd) is a library `skein-<name>-core` and a binary `skein-<name>d`. The core is synchronous and pure:
   no async runtime, sockets, files, threads or clock, its dependencies on a list in `nix/rust.nix`. Its
