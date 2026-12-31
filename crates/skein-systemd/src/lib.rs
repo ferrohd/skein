@@ -191,6 +191,11 @@ impl Systemd {
     /// The connection to the system bus, which a consumer's own proxies of other services on it
     /// share (skein-sim's machined), with its method timeout: a call of theirs that runs out of
     /// time fails with zbus's `InputOutput` error of kind `TimedOut`.
+    ///
+    /// Every reply on it waits while a stream of signals on it is full (zbus's queue of 64 per
+    /// match rule), so a consumer keeps reading a stream it opens here, or drops it, and polls each
+    /// command's future to its end or drops it: one held unpolled, as a `select!` arm not taken,
+    /// leaves its job's signals unread and holds back the other calls' replies (#767).
     #[must_use]
     pub const fn connection(&self) -> &Connection {
         &self.connection
@@ -424,8 +429,10 @@ async fn job_ended(
 
 /// The job's object from `call`, and the `JobRemoved` signals read while it was pending, in their
 /// order: [`job_ended`] reads them so that zbus's queue never fills while the reply is on its way.
-/// They are kept as the job's path and result alone, for as long as the call lasts, which the
-/// connection's method timeout bounds. A stream that ends leaves the call to finish alone.
+/// They are kept as the job's path and result alone, at most the method timeout's worth of
+/// signals, each concurrent command its own. They are not filtered by unit: a signal names the
+/// unit's own name, which differs from the one asked for when that is an alias, and [`UnitName`]
+/// does not tell an alias from a unit's name. A stream that ends leaves the call to finish alone.
 async fn asked<S>(
     call: impl Future<Output = Result<OwnedObjectPath, SystemdError>>,
     mut signals: Pin<&mut S>,

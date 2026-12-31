@@ -434,6 +434,24 @@ async fn a_stream_that_ends_while_the_call_is_pending_leaves_the_call_to_finish(
     assert_eq!(start.elapsed(), secs(1.0));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_call_that_never_replies_is_given_up_at_the_bound_with_its_signals() {
+    let start = Instant::now();
+    let dropped = Arc::new(AtomicBool::new(false));
+    // Other jobs' signals every 100 ms for 10 s, read while the call is pending.
+    let others: Vec<_> = (1000..1100).map(|id| (ms(100), id, "done")).collect();
+    let outcome = start_with(
+        within(secs(3.0)),
+        futures::future::pending(),
+        timed_signals(&others, &dropped),
+        std::future::ready(Ok("exit-code".to_owned())),
+    )
+    .await;
+    assert_eq!(ended(outcome), Err("command-timeout"));
+    assert_eq!(start.elapsed(), secs(3.0));
+    assert!(dropped.load(Ordering::SeqCst), "its signals dropped");
+}
+
 #[test]
 fn a_bound_is_longer_than_zero() {
     assert_eq!(Limit::new(Duration::ZERO), None);
