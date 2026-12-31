@@ -38,7 +38,8 @@ let
   # dev-dependencies turn on (checks.test-util-dev-only); a crate's `tests/` holds its integration tests and their
   # fixtures, `snapshots/` and `proptest-regressions/` hold test data. A change to these alone rebuilds no binary, no
   # sim-node and no VM test. A production file left out by mistake fails the build (E0583), never silently. The
-  # checks of production code (checks.core-purity) leave out the same names.
+  # checks of production code (checks.core-purity, checks.test-code-placement) leave out the same names, and
+  # checks.test-code-placement keeps test code out of every other file.
   testOnlyDirs = [
     "tests"
     "fakes"
@@ -210,11 +211,12 @@ let
         if type == "directory" then rustTree (dir + "/${name}") else builtins.readFile (dir + "/${name}");
     in
     lib.mapAttrs read (lib.filterAttrs isRust (builtins.readDir dir));
-  coreSources = {
+  sourceTrees = {
     sources = lib.mapAttrs (crate: _: rustTree (../crates + "/${crate}/src")) manifests;
     inherit testOnlyDirs testOnlyFiles;
   };
-  coreFiles = crates.coreFiles coreSources;
+  coreFiles = crates.coreFiles sourceTrees;
+  productionFiles = crates.productionFiles sourceTrees;
   cores = lib.unique (map (file: file.crate) coreFiles);
 
   # Every dependency is declared once in [workspace.dependencies], so the workspace has one version of each
@@ -506,7 +508,7 @@ in
       ];
     };
     core-purity = manifestCheck "core-purity" {
-      failures = crates.corePurityFailures coreSources;
+      failures = crates.corePurityFailures sourceTrees;
       summary = [
         "${toString (lib.length coreFiles)} production files of ${toString cores}:"
         "none names std::${lib.concatStringsSep ", std::" crates.systemModules}"
@@ -516,6 +518,23 @@ in
         "uses no platform's own module, std::os (ADR-175 item 2): its shell does, and passes in what it got. Addresses"
         "are core::net's types. Comments and literals are left out, and test code by the names the binaries' sources"
         "leave it out by (testOnlyDirs, testOnlyFiles)."
+      ];
+    };
+    test-code-placement = manifestCheck "test-code-placement" {
+      failures = crates.testPlacementFailures sourceTrees;
+      summary = [
+        "${toString (lib.length productionFiles)} production files of ${toString (lib.length (lib.attrNames manifests))}"
+        "crates: no test-gated item but the declarations of their test modules"
+      ];
+      rules = [
+        "Test code sits in the files the binaries' sources leave out (ADR-176 item 5: testOnlyDirs, testOnlyFiles), so"
+        "a test-only edit rebuilds no binary. A production file declares its modules of test code, as"
+        "#[cfg(test)] mod tests; or #[cfg(any(test, feature = \"test-util\"))] pub mod testing;, and holds no other"
+        "cfg(test), cfg(doctest) or test-util item, cfg_attr or cfg!, and no #[test], #[tokio::test], #[rstest] or"
+        "#[should_panic]: a test helper goes in its module's testing.rs or tests.rs, an inherent impl there keeps the"
+        "item's callers and its access to the module's private items, and a derive only tests use becomes an impl"
+        "there. not(test) is production code's only in an inner attribute, a whole module's lint level. Comments and"
+        "literals are left out."
       ];
     };
     passphrase-binaries = manifestCheck "passphrase-binaries" {
