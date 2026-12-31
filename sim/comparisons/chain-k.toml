@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# chain-k's T2 (08 §3, ADR-173; ADR-195): dual band against `mesh24` alone on the same chain, its runs paired by seed,
+# at least 3 pairs; each variant's runs at one size, by `--nodes`. Its verdict is a record, not an assert: T2 is
+# measured until S9.03 reports it (ADR-187 item 4), and the sim's medium has no spatial reuse within a band
+# (chain-k's comment).
+# `experiments.sim-chain-k` runs it.
+name = "chain-k"
+
+[variants]
+dual = { scenario = "../scenarios/chain-k.toml" }
+mesh24 = { scenario = "../scenarios/chain-k-mesh24.toml" }
+
+# T2: dual band's median throughput at least 1.5 times the better single band's, here `mesh24` alone (`mesh5` alone
+# waits for #635). Over the flow's middle, as chain-k's `carries`.
+[[compare]]
+name = "dual-band-gain"
+metric = "throughput_mbps"
+flow = "bulk"
+start_s = 100
+duration_s = 45
+aggregation = "med"
+variant = "dual"
+baselines = ["mesh24"]
+thresholds = ["ratio >= 1.5"]

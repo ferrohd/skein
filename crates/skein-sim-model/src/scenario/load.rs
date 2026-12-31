@@ -3,27 +3,26 @@
 
 //! Reading a scenario file: the TOML parser, then the checks across values (08 §2.4, ADR-091).
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use skein_common::config::NodeToml;
 use skein_common::identity::NodeId;
 use skein_common::non_empty::{NonEmpty, both};
 use skein_common::radio::Band;
 
-use super::asserts::check::check_asserts;
-use super::events::check::{Capabilities, Sorted, check_timeline};
-use super::events::state::Uplink;
-use super::events::{Event, Timeline};
-use super::model::{Eud, GroupCount, Mobility, Placement, Route, Trajectory};
+use super::events::check::Capabilities;
+use super::model::{GroupCount, Mobility, Placement, Route, Trajectory};
 use super::report::LoadError;
-use super::settings::{self, NodeSettings, Settings};
-use super::traffic::check::{Gateways, check_traffic};
+use super::run::{Unbuilt, capabilities, members, tables_of};
+use super::script::{Script, Site, TableProblem, Tables};
+use super::settings::{NodeSettings, Settings};
+use super::targets::GroupName;
+use super::traffic::check::Gateways;
 use super::values::{NodeCount, RouteFile};
 use super::{Group, NodeSpec, Problem, ProblemKind, Scenario, ScenarioError, Size, raw, run};
 use crate::geo::{Area, LocalFrame, Position};
@@ -92,46 +91,22 @@ impl Scenario {
             },
             &mut routes,
         );
-        let events = timeline(raw.events, duration, &capabilities);
         let (groups, grouped) = groups(raw.groups, &raw.settings);
         let group_spans: Vec<Range<usize>> = groups.iter().map(toml::Spanned::span).collect();
         let gateways = gateways(&capabilities, &groups);
-        let traffic = check_traffic(
-            raw.traffic
-                .into_iter()
-                .map(|t| (t.span(), t.into_inner()))
-                .collect(),
+        let script = Script::new(raw.events, raw.traffic, raw.asserts);
+        let sized = sized(
+            &script,
             &capabilities,
+            size(capabilities.len(), groups, raw.node_count),
             gateways,
-            duration,
-        )
-        .map_err(|problems| {
-            problems.mapped(|(span, p)| Problem::at(span, ProblemKind::Traffic(p)))
-        });
-        // Asserts name flows: they are checked once the flows are, against them.
-        let asserts = match &traffic {
-            Ok(flows) => check_asserts(
-                raw.asserts
-                    .into_iter()
-                    .map(|a| (a.span(), a.into_inner()))
-                    .collect(),
-                flows,
-                &capabilities.keys().copied().collect(),
-                duration,
-            )
-            .map_err(|problems| {
-                problems.mapped(|(span, p)| Problem::at(span, ProblemKind::Assert(p)))
-            }),
-            Err(_) => Ok(Vec::new()),
-        };
-        let size = size(capabilities.len(), groups, raw.node_count);
+            (raw.seed, duration),
+        );
         // Put in the file's order (`in_file_order`) whatever their order here: each part's problems
         // are at tables of its own.
-        let (((nodes, ()), events), ((traffic, asserts), size)) = both(
-            both(both(nodes, grouped), events),
-            both(both(traffic, asserts), size),
-        )
-        .map_err(|problems| ScenarioError::Invalid(in_file_order(problems)))?;
+        let ((nodes, ()), (size, tables)) = both(both(nodes, grouped), sized)
+            .map_err(|problems| ScenarioError::Invalid(in_file_order(problems)))?;
+        let Tables { traffic, .. } = tables;
         let propagation = |band, raw: Option<raw::Propagation>| {
             raw.map_or(Propagation::placeholder(band), |p| {
                 Propagation::with(band, p.model, p.pathloss_exponent, p.shadowing_db)
@@ -147,17 +122,18 @@ impl Scenario {
             ),
             nodes,
             size,
-            events,
+            script,
+            gateways,
             traffic,
-            asserts,
             source: text.to_owned(),
             routes: routes.texts,
         };
         // The default run cannot fail (`default_run`): its group members' walks are within the
-        // trip limit, checked here once. `[[nodes]]` were checked with their tracks.
+        // trip limit, checked here once, and its tables were checked above. `[[nodes]]` were
+        // checked with their tracks.
         match scenario.walk_default_run() {
             Ok(_) => Ok(scenario),
-            Err(walk) => {
+            Err(Unbuilt::Walk(walk)) => {
                 let span = group_spans.get(walk.group.get().saturating_sub(1)).cloned();
                 let kind = ProblemKind::TooManyTrips {
                     node: walk.node,
@@ -168,6 +144,9 @@ impl Scenario {
                     kind,
                 })))
             }
+            Err(Unbuilt::Tables(problems)) => Err(ScenarioError::Invalid(in_file_order(
+                problems.mapped(table_problem),
+            ))),
         }
     }
 }
@@ -179,12 +158,52 @@ fn in_file_order(mut problems: NonEmpty<Problem>) -> NonEmpty<Problem> {
     problems
 }
 
-/// What a `[[nodes]]` entry with this `node.toml` and EUD can do.
-fn capabilities(node_toml: &NodeToml, eud: Option<Eud>) -> Capabilities {
-    Capabilities {
-        uplink: settings::uplink_enabled(node_toml).then_some(Uplink::Up),
-        mounting: node_toml.mounting(),
-        eud: eud.map(|eud| eud.link),
+/// A table's problem in the default run, at its table.
+fn table_problem((site, problem): (Site, TableProblem)) -> Problem {
+    let kind = match problem {
+        TableProblem::Target(p) => ProblemKind::Target(p),
+        TableProblem::Event(p) => ProblemKind::Event(p),
+        TableProblem::Traffic(p) => ProblemKind::Traffic(p),
+        TableProblem::Assert(p) => ProblemKind::Assert(p),
+    };
+    Problem::at(site.span, kind)
+}
+
+/// The size, and the default run's tables, checked as every run's are (`run::tables_of`), each
+/// problem at its table. If the size does not fit the nodes and groups, its problem is reported,
+/// with the tables' against the `[[nodes]]` alone unless one names a group, whose members are then
+/// unknown.
+fn sized(
+    script: &Script,
+    nodes: &BTreeMap<NodeId, Capabilities>,
+    size: Result<Size, NonEmpty<Problem>>,
+    gateways: Gateways,
+    run: (Seed, Duration),
+) -> Result<(Size, Tables), NonEmpty<Problem>> {
+    let tables = |groups: &[run::Member<'_>]| {
+        tables_of(script, nodes, groups, gateways, run)
+            .map_err(|problems| problems.mapped(table_problem))
+    };
+    match size {
+        Ok(size) => {
+            let groups = match &size {
+                Size::Groups { groups, .. } => members(
+                    nodes,
+                    groups.iter().map(|(group, members)| (group, *members)),
+                ),
+                Size::Fixed { .. } => Vec::new(),
+            };
+            let tables = tables(&groups);
+            tables.map(|tables| (size, tables))
+        }
+        Err(mut problems) => {
+            if !script.names_groups()
+                && let Err(more) = tables(&[])
+            {
+                problems.extend(more);
+            }
+            Err(problems)
+        }
     }
 }
 
@@ -204,32 +223,6 @@ fn gateways(nodes: &BTreeMap<NodeId, Capabilities>, groups: &[toml::Spanned<Grou
     } else {
         Gateways::NotInEveryRun
     }
-}
-
-/// The events, read against the `[[nodes]]`, in time order (file order within a time), checked as
-/// a timeline.
-///
-/// # Errors
-/// The events that cannot be read, in file order, then those the timeline's check refuses.
-fn timeline(
-    raw: Vec<toml::Spanned<raw::events::RawEvent>>,
-    end: Duration,
-    nodes: &BTreeMap<NodeId, Capabilities>,
-) -> Result<Timeline, NonEmpty<Problem>> {
-    let at = |span, problem| Problem::at(span, ProblemKind::Event(problem));
-    let mut events = Vec::new();
-    let mut unread = Vec::new();
-    for raw in raw {
-        let span = raw.span();
-        match Event::read(raw.into_inner(), nodes) {
-            Ok(event) => events.push((span, event)),
-            Err(problem) => unread.push(at(span, problem)),
-        }
-    }
-    let unread = NonEmpty::try_from_vec(unread).map_or(Ok(()), Err);
-    let checked = check_timeline(Sorted::new(events), end, nodes)
-        .map_err(|problems| problems.mapped(|(span, problem)| at(span, problem)));
-    both(unread, checked).map(|((), timeline)| timeline)
 }
 
 /// What the `[[nodes]]` need of the scenario for their tracks.
@@ -445,24 +438,39 @@ fn placement_fits(placement: Placement) -> bool {
     }
 }
 
-/// The `[[groups]]` with their settings over `scenario`'s, and their problems: a placement that
-/// puts a member beyond any finite coordinate, and settings that do not make a `node.toml`, whose
-/// group is left out.
+/// The `[[groups]]` with their settings over `scenario`'s, and their problems: a name another group
+/// has, a placement that puts a member beyond any finite coordinate, and settings that do not make
+/// a `node.toml`, whose group is left out.
 fn groups(
     raw: Vec<toml::Spanned<raw::Group>>,
     scenario: &Settings,
 ) -> (Vec<toml::Spanned<Group>>, Result<(), NonEmpty<Problem>>) {
     let mut groups = Vec::new();
     let mut problems = Vec::new();
+    let mut names = BTreeSet::new();
     for group in raw {
         let span = group.span();
         let raw::Group {
+            name,
             count,
             placement,
             mobility,
             eud,
             settings,
         } = group.into_inner();
+        let name = name.and_then(|name| {
+            let name_span = name.span();
+            let name: GroupName = name.into_inner();
+            if names.insert(name.clone()) {
+                Some(name)
+            } else {
+                problems.push(Problem::at(
+                    name_span,
+                    ProblemKind::DuplicateGroupName(name),
+                ));
+                None
+            }
+        });
         let mobility = mobility.map(|m| match m {
             raw::Mobility::RandomWaypoint {
                 area,
@@ -477,6 +485,7 @@ fn groups(
             Ok(settings) => groups.push(toml::Spanned::new(
                 span,
                 Group {
+                    name,
                     count,
                     placement,
                     mobility,

@@ -7,6 +7,7 @@
 use serde::de::{self, Deserialize, Deserializer};
 use skein_common::config::{NodeToml, NodeTomlError, Section, merge_tables};
 use skein_common::identity::NodeId;
+use skein_common::radio::Mounting;
 use thiserror::Error;
 use toml::{Table, Value};
 
@@ -109,6 +110,11 @@ impl NodeSettings {
     /// Whether `gateway.uplink_enabled` is `true`: its nodes are gateways (07 §9).
     pub(super) fn is_gateway(&self) -> bool {
         uplink_enabled(&self.checked)
+    }
+
+    /// `node.mounting`, if set: `mesh5` needs `ground`.
+    pub(super) const fn mounting(&self) -> Option<Mounting> {
+        self.checked.mounting()
     }
 
     /// The `node.toml` of node `id`: these settings, then the node ID.

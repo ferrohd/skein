@@ -534,7 +534,7 @@ fn the_groups_that_take_the_rest_share_it_evenly_earlier_ones_first(
     let run = scenario.run_of(node_count(size)).expect("run");
     let mut members = [0; 3];
     for node in run.nodes().values() {
-        if let Origin::Group { group, .. } = node.origin() {
+        if let &Origin::Group { group, .. } = node.origin() {
             members[group.get() - 1] += 1;
         }
     }
@@ -1073,11 +1073,11 @@ proptest! {
                 let run = scenario.default_run();
                 prop_assert_eq!(run.nodes().len(), usize::from(size));
                 for n in &explicit {
-                    prop_assert_eq!(run.nodes()[&node_id(*n)].origin(), Origin::Node);
+                    prop_assert_eq!(run.nodes()[&node_id(*n)].origin(), &Origin::Node);
                 }
                 let mut members = vec![0_usize; groups.len()];
                 for node in run.nodes().values() {
-                    if let Origin::Group { group, .. } = node.origin() {
+                    if let &Origin::Group { group, .. } = node.origin() {
                         members[group.get() - 1] += 1;
                     }
                 }
@@ -1107,9 +1107,9 @@ proptest! {
 }
 
 impl Scenario {
-    /// The asserts, in file order.
+    /// The default run's asserts, in file order.
     #[must_use]
-    pub(crate) fn asserts(&self) -> &[Assert] {
-        &self.asserts
+    pub(crate) fn asserts(&self) -> Vec<Assert> {
+        self.default_run().asserts().to_vec()
     }
 }

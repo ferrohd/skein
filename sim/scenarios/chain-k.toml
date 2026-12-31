@@ -1,0 +1,74 @@
+# SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# chain-k (08 §2.5; T2, T3, T25; ADR-195): a chain of k = N − 1 hops, a TCP bulk flow from its first member's EUD to its
+# last's, dual band. `chain-k-mesh24` is the same chain on `mesh24` alone, and `sim/comparisons/chain-k.toml` compares
+# the two (T2, ADR-173): measured, not judged (ADR-187 item 4). Sized by `--nodes` from 3 to 9 nodes (k = 2 to 8, 08
+# §2.5 and ADR-091), 5 by default (k = 4); the flow's ends follow the size.
+#
+# The chain: one group, its members 71 m apart eastwards, without shadowing, so each link is its distance's median.
+# Each node has its neighbours in range on both bands and the node two hops away in range on neither: 142 m is
+# −80 dBm on `mesh24`, its peering threshold, where mac80211 makes no peer (ADR-187), and beyond `mesh5`'s 99 m. 71 m
+# is the closest whole metre with no skip link on either band, so the neighbours' links are the strongest a chain has:
+# −71 dBm on `mesh24` and −76 dBm on `mesh5`. `checks.sim-scenarios` pins that each node peers with its chain
+# neighbours alone, at 3 to 9 nodes.
+#
+# The medium has one airtime per band and no spatial reuse within a band (08 §2.2): on one band each hop waits for
+# every other, where real radios reuse the channel beyond about three hops (Li et al., 2001); on two, batman-adv
+# alternates the bands hop by hop (04 §5), so each band carries half the hops, at its own rate. At 5 nodes the dual
+# band carried 1.31 times `mesh24`'s median (`sim-chain-k`, 2026-12-31): its `mesh5` hops, 5 dB weaker, are slower.
+# T2's report is S9.03's.
+#
+# Asserted: no loops (04 §6), and that the flow crosses the chain. Measured only: its throughput (T2), its gaps (T3).
+name = "chain-k"
+# The CAC, `mesh5`'s join (about 66 s) and bridge loop avoidance's hold (about 30 s, #164), then a minute of flow.
+duration_s = 155
+# The chain has no shadowing and stands still: the seed draws nothing of it.
+seed = 1
+node_count = 5
+
+[settings]
+node.profile = "etsi"
+node.mounting = "ground"
+mesh.name = "chain-k"
+
+# The topology is the test: each link is its distance's median.
+[bands.mesh24]
+shadowing_db = 0
+
+[bands.mesh5]
+shadowing_db = 0
+
+[[groups]]
+name = "chain"
+count = "rest"
+eud = { attached = true }
+
+[groups.placement]
+kind = "chain"
+start = [0.0, 0.0]
+spacing_m = 71.0
+height_m = 1.5
+
+# T2: TCP across the chain, from its first member's EUD to its last's, as `sim-band-gain` (#385) ran it.
+[[traffic]]
+kind = "bulk"
+name = "bulk"
+from = { group = "chain", member = "first" }
+to = { group = "chain", member = "last" }
+start_s = 90
+duration_s = 60
+
+# The chain carries: its median throughput over the flow's middle, TCP's start and end left out, is above 0.
+[[assert]]
+name = "carries"
+metric = "throughput_mbps"
+flow = "bulk"
+start_s = 100
+duration_s = 45
+thresholds = ["med > 0"]
+
+# 04 §6: no forwarding loops.
+[[assert]]
+name = "no-loops"
+metric = "looped"
+thresholds = ["rate == 0"]

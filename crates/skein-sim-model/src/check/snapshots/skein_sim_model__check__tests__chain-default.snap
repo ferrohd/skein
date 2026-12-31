@@ -1,0 +1,20 @@
+---
+source: crates/skein-sim-model/src/check/tests.rs
+expression: text
+---
+chain: 5 nodes, 60 s, seed 7
+  1  field #0        static (0, 500) at 1.5 m
+  2  field #1        static (50, 500) at 1.5 m
+  3  chain #0        static (0, 0) at 1.5 m
+  4  chain #1        static (71, 0) at 1.5 m
+  5  chain #2        static (142, 0) at 1.5 m
+targets:
+  chain member last: node 5
+  field drawn 1: node 2
+  chain member first: node 3
+events:
+  30 s: crash on node 5
+  40 s: node_up on node 5
+  50 s: reboot on node 2
+traffic:
+  p: probe from node 3 to node 5, 64 B every 20 ms

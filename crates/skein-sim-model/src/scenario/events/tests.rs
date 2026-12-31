@@ -618,7 +618,7 @@ fn every_event_kind_reads_into_its_action_in_time_order() {
         ]
     );
     let run = scenario.default_run();
-    assert_eq!(run.events(), scenario.events());
+    assert_eq!(*run.events(), scenario.events());
     // Every kind's text form is the name the file used for it.
     let kinds: Vec<String> = scenario
         .events()

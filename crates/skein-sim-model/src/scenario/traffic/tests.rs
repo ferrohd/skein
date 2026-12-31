@@ -13,6 +13,7 @@ use super::check::{Gateways, check_traffic, window};
 use super::*;
 use crate::scenario::events::check::Capabilities;
 use crate::scenario::raw::traffic::{Destination, RawTraffic};
+use crate::scenario::targets::{GroupName, Member, NodeRef};
 use crate::scenario::tests::{errors_by_table, parse, with_tables};
 use crate::scenario::values::{DATAGRAM_HEADER_BYTES, Transport};
 use crate::testing::static_node;
@@ -466,6 +467,44 @@ fn a_session_goes_to_a_node_or_the_internet_and_an_error_names_both(
     #[derive(serde::Deserialize)]
     struct Table {
         to: Destination,
+    }
+    let read = toml::from_str::<Table>(&format!("to = {value}"))
+        .map(|table| table.to)
+        .map_err(|e| e.message().to_owned());
+    assert_eq!(read, expected);
+}
+
+/// What a session's destination takes as a scenario writes it (ADR-195), as errors name it.
+const EXPECTING_A_TARGET: &str = "expected a node ID, a group's member as { group, member } or \
+                                  { group, drawn }, or \"internet\"";
+
+#[rstest]
+#[case::a_node("4", Ok(Destination::Node(NodeRef::Node(node_id(4)))))]
+#[case::a_member(
+    "{ group = \"chain\", member = \"last\" }",
+    Ok(Destination::Node(NodeRef::Member {
+        group: GroupName::try_from("chain".to_owned()).expect("a name"),
+        member: Member::Last,
+    }))
+)]
+#[case::the_internet("\"internet\"", Ok(Destination::Internet))]
+#[case::node_0("0", Err(format!("invalid value: integer `0`, {EXPECTING_A_TARGET}")))]
+#[case::another_place(
+    "\"intranet\"",
+    Err(format!("invalid value: string \"intranet\", {EXPECTING_A_TARGET}"))
+)]
+#[case::every_member(
+    "{ group = \"chain\" }",
+    Err("{ group = \"chain\" } is every member, only in a list of senders: one node is \
+         { group, member } or { group, drawn }".to_owned())
+)]
+fn a_sessions_destination_may_be_a_groups_member_and_an_error_names_every_form(
+    #[case] value: &str,
+    #[case] expected: Result<Destination<NodeRef>, String>,
+) {
+    #[derive(serde::Deserialize)]
+    struct Table {
+        to: Destination<NodeRef>,
     }
     let read = toml::from_str::<Table>(&format!("to = {value}"))
         .map(|table| table.to)

@@ -163,7 +163,8 @@ Consequences of the shared simhost kernel:
     1 cm of error within 10 km). The Earth's curvature is dropped, as the ground is flat.
   - **Random waypoint** (ADR-104): trips in a straight line to destinations uniform in an area, at speeds and with
     pauses uniform in their intervals, from the node's placement at t = 0; random placement is uniform in an area.
-    Both draw from the run's seed by node ID (`sim-rng-v1`). What the model does:
+    Both draw from the run's seed by node ID (`sim-rng-v1`); so does a group's draw of its members (ADR-195): each
+    node's score, the highest first. What the model does:
     - **Speed:** the time-averaged speed is (max − min) / ln(max / min), below the interval's middle (Yoon, Liu &
       Noble 2003); speeds are above 0, as a minimum of 0 makes it decay to 0.
     - **Density:** nodes gather towards the middle of the area (Bettstetter, Resta & Santi 2003).
@@ -445,12 +446,13 @@ eud = { attached = true, igmp = false }   # the EUD namespace: plugged in at t =
 eud.default_route = true
 
 [[groups]]                         # the rest of the run, at the lowest free IDs: 2, 3, 5, 6, 8, …
+name = "field"                     # optional: tables name a named group's members (ADR-195)
 count = "rest"                     # or a fixed number; groups with "rest" share it evenly
 placement = { kind = "grid", origin = [100.0, 0.0], spacing_m = 150.0, height_m = 1.5 }   # or chain, or random
 # mobility = { kind = "random_waypoint", area = { min = [0.0, 0.0], max = [2000.0, 2000.0] },
 #              speed_kmh = [3.0, 6.0], pause_s = [0.0, 60.0] }   # walkers, from their placements
 
-[[events]]                         # at_s from the start of the run; events name [[nodes]] only
+[[events]]                         # at_s from the start of the run; targets: [[nodes]] and named groups' members
 at_s = 200
 kind = "uplink_down"   # node_down | node_up | crash | reboot | radar | uplink_down | uplink_up | uplink_unreachable
 node = 1               # | eud_attach | eud_detach: on one node
@@ -474,7 +476,12 @@ band = "mesh24"
 interference_dbm = -75             # its power at the receiver, over 20 MHz
 duration_s = 30                    # optional: until the end of the run otherwise
 
-[[traffic]]                        # flows between [[nodes]]
+[[events]]
+at_s = 500
+kind = "crash"
+node = { group = "field", drawn = 1 }   # the field's first-drawn member; { group, member = "first" | "last" | k }
+
+[[traffic]]                        # flows between nodes, as the events name them
 kind = "internet"                  # from node 7's EUD, through a gateway
 from = 7
 
@@ -512,7 +519,15 @@ How the parts fit (ADR-091, ADR-092):
 - **Settings:** a node's `node.toml` is `[settings]`, then its node's or group's `settings`, then its ID. The node's
   own parser checks every key (an unknown key fails the scenario), and `node.id` comes only from the scenario.
   `check --node-config` also runs the node's checks of 05 §4 and reports what each band would do.
-- **Events and traffic** (ADR-092) name `[[nodes]]` only, so every size of a scenario can run them.
+- **Targets** (ADR-092, ADR-195): a table names a `[[nodes]]` entry by its ID (never a group member's), or a named
+  group's member: `{ group, member }` by its place in ID order (`"first"`, `"last"`, or an index from 0; a chain's
+  `first` is its start), `{ group, drawn }` by its rank in the run's draw (each node's `sim-rng-v1` score under the
+  purpose `draw`, the highest first; one rank is one node in every table of a run, two are two), and in a list of
+  senders `{ group }`, every member. Each run resolves its targets against its own members, then checks its tables as
+  below; the default run's are checked when the file loads, at their lines, and a run of another size when it is
+  built, which fails naming the first table whose targets name no node then or cannot take it. `skein-sim check`
+  prints each member its tables name, with its node in that run.
+- **Events and traffic** (ADR-092): each run's, with its targets resolved.
   - **Timeline:** events are taken in time order (file order within one time). Each must fit its targets' state then:
     - a node goes down, crashes, reboots or detects radar only while running, and comes up only after;
     - uplink events need a gateway, EUD events an `eud`; radar, and link events and jammers on `mesh5`, a `ground`
@@ -547,10 +562,10 @@ How the parts fit (ADR-091, ADR-092):
 - **Asserts** (ADR-127, ADR-133, ADR-134) are judged when the run ends, by what it measured (§2.6).
   - **The table:** a `metric`; the `flow` it measures (every flow metric, of a kind the metric measures); `sender` or
     `receiver` to take one node's datagrams or seconds, `node` one node's routes, interfaces or frames, and
-    `originator` the routes to one (`[[nodes]]` only); `event`, the kind of event a `reroute_s` or `route_switch_s`
-    follows; `band` for the airtime's, the interfaces' and the categories' (both otherwise); `category`, an airtime
-    category; a window, `start_s` and `duration_s`, as a flow's; a `name` as a flow's (else
-    `<metric>-<n>`); and `thresholds`. A key its metric does not take is refused.
+    `originator` the routes to one (targets, as the events'; a `[[compare]]` table's `[[nodes]]` only); `event`, the
+    kind of event a `reroute_s` or `route_switch_s` follows; `band` for the airtime's, the interfaces' and the
+    categories' (both otherwise); `category`, an airtime category; a window, `start_s` and `duration_s`, as a flow's;
+    a `name` as a flow's (else `<metric>-<n>`); and `thresholds`. A key its metric does not take is refused.
   - **Thresholds,** in k6's form: `"<aggregation> <comparison> <number>"`, each judged on its own. Numbers (a trend)
     take `avg`, `min`, `max`, `med`, `p(N)` and `count`; yes or no (a rate), `rate` and `count`. `p(N)` is the
     nearest rank, the ⌈N·n/100⌉-th smallest of n samples (0 < N ≤ 100, at most three decimals); `med` is `p(50)`.
@@ -636,9 +651,10 @@ node-local RTSP URL `rtsp://10.73.255.254:8554/skein-<S>` (07 §7.2).
 ### 2.5 Scenario library (initial)
 
 One file per scenario in `sim/scenarios/`, sized by `--nodes` where it scales (5 by default, 20 in the nightly, 50
-locally), a fixed topology at its own size (ADR-187). Each value the plan leaves open is derived from a criterion
-written beside it; `checks.sim-scenarios` loads every file at each of its sizes and pins what it claims of its topology
-from the link budget, and the experiment `sim-library` runs them at 5 nodes. Their asserts judge what stock batman-adv
+locally; a chain at 3 to 9, ADR-195), a fixed topology at its own size (ADR-187). Each value the plan leaves open is
+derived from a criterion written beside it; `checks.sim-scenarios` loads every file at each of its sizes and pins what
+it claims of its topology from the link budget, and the experiment `sim-library` runs them at 5 nodes. A comparison
+of two of them (ADR-173) is in `sim/comparisons/`. Their asserts judge what stock batman-adv
 meets, at the T-tests' thresholds; the rest is measured until its feature comes. In range: an RSSI above the band's
 peering threshold (04 §4.1), as mac80211 compares it, with 08 §2.2's placeholders 140 m on `mesh24` and 99 m on `mesh5`
 at the median.
@@ -646,11 +662,11 @@ at the median.
 | Scenario | Content | Used by |
 |---|---|---|
 | `cold-start` | `ground` nodes on a grid at typical density (90 m) start together; `mesh24` first, `mesh5` after CAC; every node's formation ≤ 30 s (S2.14a) | T1, T16 |
-| `chain-k` | k = N − 1 hops by `--nodes` (2…8); `mesh24` only, `mesh5` only (#635), dual band, compared by seed (S2.14b) | T2, T3, T25 |
+| `chain-k` | k = N − 1 hops by `--nodes`, 3 to 9 nodes (k = 2…8): 71 m apart without shadowing, the closest with no skip link; TCP from its `first` member's EUD to its `last`'s; dual band, and `mesh24` alone (`chain-k-mesh24`), compared by seed (`sim/comparisons/chain-k.toml`, `sim-chain-k`); `mesh5` alone after #635 (S2.14b, ADR-195) | T2, T3, T25 |
 | `grid-walk` | walkers leaving a 65-m grid at 3–6 km/h in a 460-m square, three legs of about 200 s; SA from a walker's EUD (S2.14a) | T7, T15 |
 | `convoy-relay` | portable `ground` nodes in vehicles + tripod relay | T3, T6 |
-| `partition-merge` | a barbell: two groups joined through relays, split longer than batman-adv's 400-s originator purge, then merged (S2.14b) | T4, T16 |
-| `node-churn` | crash, down/up and reboot of nodes drawn from the seed, a quiet and a busy one (#40's parameters, from #420) (S2.14b) | T12, T16 |
+| `partition-merge` | a barbell: two groups joined through relays, split longer than batman-adv's 400-s originator purge, then merged (S2.14e, #763) | T4, T16 |
+| `node-churn` | crash, down/up and reboot of members drawn from the seed on a written schedule, a quiet and a busy one (#40's parameters, from #420) (S2.14d, #762) | T12, T16 |
 | `urban-shadowing` | obstacles, marginal links | T15 |
 | `drone-relay` | elevated moving relay, mounting `uas` (`mesh24` only) | T3 |
 | `marginal-link` | the diamond: the link on node 1's route held 1 dB above each band's peering threshold for 5 min, then restored (S2.14a) | T15 |
@@ -659,7 +675,7 @@ at the median.
 | `dfs-radar` | `ground` mesh at typical density; radar on node 1 → its channel vacated ≤ 10 s, `mesh24` keeps its traffic (S2.14a); the whole mesh moves along the hashed sequence, no scatter (S4.06) | T24 |
 | `dfs-radar-exhaust` | radar on every pair → `mesh5` down + dashboard alarm (S3.06) | T24 |
 | `dfs-radar-return` | back to the first pair after the 30-min non-occupancy; ≥ 31 min, local or weekly (S3.06) | T24 |
-| `dense` | grid at 45 m: the median node has K ≥ 20 nodes in mutual range, itself included, at N = 50 (the dense case); control share per band ≤ 20 % (S2.14a); T7's load, CoT from every EUD, with member targets (S2.14b) | T7, T11 |
+| `dense` | grid at 45 m: the median node has K ≥ 20 nodes in mutual range, itself included, at N = 50 (the dense case); control share per band ≤ 20 % (S2.14a); T7's load, CoT from every EUD, with member targets (S2.14d) | T7, T11 |
 | `typical` | grid at 90 m: the median node has K ≤ 8 in mutual range at 20 and 50 nodes (typical density); control share per band ≤ 10 % (S2.14a) | T11 |
 | `eud-no-igmp` | EUD namespaces that never send IGMP | T22 |
 | `degraded-not-dead` | the diamond: the link on node 1's route degraded 10 dB, out of range on both bands, while its station stays up, restored after a minute; dual band, and `mesh24` alone (`-mesh24`) (S2.14a) | T3, T12 |
@@ -878,12 +894,13 @@ heard and never re-flooded was dropped. It keeps, with each run's directory and 
 
 It becomes a check with the fix #421 (S3.06b) decides.
 
-`sim-band-gain` (#385, ADR-173): a small T2 made with `skein-sim compare`. Four nodes 50 m apart in line without
-shadowing, each link but a neighbour's cut on both bands from t = 0, a TCP bulk flow from node 1's EUD to node 4's
-across three hops; dual band (`ground`) against `mesh24` alone (`uas`), each with seeds 1–3, the variants taking turns.
-It keeps each run's directory and journal, and the comparison's report of the median throughput's ratio against 1.5,
-whose verdict it records: the emulated throughput can be bound by simhost's CPU rather than the medium, and T2's report
-is S9.03's.
+`sim-chain-k` (S2.14b, ADR-195; it replaces #385's `sim-band-gain`): T2 made with `skein-sim compare` on the library's
+chain, `sim/comparisons/chain-k.toml`: `chain-k` (dual band) against `chain-k-mesh24` (`mesh24` alone, `uas`) at
+`size` nodes (5 by default, 3 to 9), each with seeds 1–3 (a copy of the file per seed), the variants taking turns. It
+keeps each run's directory and journal, each run's median throughput and next hops to the chain's last, and the
+comparison's report of the median throughput's ratio against 1.5, whose verdict it records: the emulated throughput
+can be bound by simhost's CPU rather than the medium, the medium has no spatial reuse within a band, and T2's report is
+S9.03's.
 
 ## 5. x86 RF bench (WPR)
 

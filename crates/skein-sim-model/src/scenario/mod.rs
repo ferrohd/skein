@@ -12,9 +12,11 @@
 //! its route files' as they were read ([`Scenario::source`], [`Scenario::routes`]), which a run's
 //! directory holds (08 §2.6).
 //! [`Scenario::default_run`] gives the [`Run`] of its default size, [`Scenario::run_of`] that of
-//! another size: N nodes with their IDs, trajectories and `node.toml` files, and the events and
-//! flows, which name only `[[nodes]]`. [`Scenario::run_of_size`] gives the run of a size asked for
-//! or not, [`Scenario::recorded_run`] that of the size a run's directory records.
+//! another size: N nodes with their IDs, trajectories and `node.toml` files, and the events, flows
+//! and asserts, whose targets name `[[nodes]]` and the members of named groups (ADR-195): each run
+//! resolves them against its own members and checks them, the default run's when the scenario
+//! loads. [`Scenario::run_of_size`] gives the run of a size asked for or not,
+//! [`Scenario::recorded_run`] that of the size a run's directory records.
 //!
 //! The parser stops at the first value that is out of range or of the wrong type, and reports it
 //! at its position. The checks across values then report every problem they find, in the file's
@@ -42,7 +44,9 @@ mod model;
 mod raw;
 mod report;
 mod run;
+mod script;
 mod settings;
+mod targets;
 mod traffic;
 mod values;
 
@@ -63,8 +67,12 @@ pub(crate) use model::{GroupCount, Mobility, Placement, Trajectory};
 pub(crate) use report::line_column;
 pub use report::{InvalidScenario, LoadError};
 pub use run::{CountError, ImageConfig, ImageConfigError, RebuildError, Run, RunNode, SizeError};
+use script::Script;
+pub use script::{Table, TableError, TableKind};
 use settings::NodeSettings;
 pub(crate) use settings::SettingsError;
+use targets::{GroupName, TargetProblem};
+use traffic::check::Gateways;
 pub(crate) use traffic::check::TrafficProblem;
 pub use traffic::draws::{RtpStart, report_phase, rtp_start};
 pub use traffic::{
@@ -88,9 +96,13 @@ pub struct Scenario {
     bands: Bands,
     nodes: BTreeMap<NodeId, NodeSpec>,
     size: Size,
-    events: Timeline,
+    /// The `[[events]]`, `[[traffic]]` and `[[assert]]` tables as written: each run resolves their
+    /// targets (ADR-195).
+    script: Script,
+    /// Whether every run has a gateway, which flows to the internet need.
+    gateways: Gateways,
+    /// The default run's flows, checked when the scenario loaded.
     traffic: Vec<Flow>,
-    asserts: Vec<Assert>,
     /// The text it was parsed from.
     source: String,
     /// The text of each route file it names, as read; the routes of `nodes` hold their points.
@@ -108,9 +120,11 @@ struct NodeSpec {
 }
 
 /// Nodes placed by a pattern (`[[groups]]`): a placement that keeps every member any run can have
-/// within the frame (`load::placement_fits`), how they move from there, and their settings.
+/// within the frame (`load::placement_fits`), how they move from there, and their settings; a name,
+/// if tables name its members (ADR-195).
 #[derive(Debug, Clone)]
 struct Group {
+    name: Option<GroupName>,
     count: GroupCount,
     placement: Placement,
     mobility: Option<Mobility>,
@@ -204,6 +218,9 @@ pub(crate) enum ProblemKind {
     /// Two `[[nodes]]` with one ID.
     #[error("node ID {0} is used twice")]
     DuplicateNodeId(NodeId),
+    /// Two `[[groups]]` with one name.
+    #[error("group name {0} is used twice")]
+    DuplicateGroupName(GroupName),
     /// `node_count` without groups: only groups change with the size.
     #[error("node_count needs [[groups]]: without them a run has exactly the [[nodes]]")]
     NodeCountWithoutGroups,
@@ -213,6 +230,9 @@ pub(crate) enum ProblemKind {
     /// `node_count` does not fit the nodes and groups.
     #[error("node_count does not fit the nodes and groups")]
     NodeCountDoesNotFit(#[source] CountError),
+    /// A table's target that names no node of the default run (ADR-195).
+    #[error(transparent)]
+    Target(TargetProblem),
     /// An event that cannot happen where and when the scenario puts it.
     #[error(transparent)]
     Event(EventProblem),
@@ -260,9 +280,11 @@ impl ProblemKind {
         match self {
             Self::NoNodes => "no-nodes",
             Self::DuplicateNodeId(_) => "duplicate-node-id",
+            Self::DuplicateGroupName(_) => "duplicate-group-name",
             Self::NodeCountWithoutGroups => "node-count-without-groups",
             Self::GroupsWithoutNodeCount => "groups-without-node-count",
             Self::NodeCountDoesNotFit(_) => "node-count-does-not-fit",
+            Self::Target(problem) => problem.kind(),
             Self::Event(problem) => problem.kind(),
             Self::Traffic(problem) => problem.kind(),
             Self::Assert(problem) => problem.kind(),
@@ -313,14 +335,14 @@ impl Scenario {
         }
     }
 
-    /// The events, in time order (file order within a time).
+    /// The default run's events, in time order (file order within a time).
     #[cfg(test)]
     #[must_use]
-    pub(crate) const fn events(&self) -> &Timeline {
-        &self.events
+    pub(crate) fn events(&self) -> Timeline {
+        self.default_run().events().clone()
     }
 
-    /// The flows, in file order.
+    /// The default run's flows, in file order.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn traffic(&self) -> &[Flow] {

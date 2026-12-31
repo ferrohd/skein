@@ -4,7 +4,8 @@
 //! What `skein-sim check` prints of a run (08 §2), [`printout`]: its name, size, duration and
 //! seed; a line per node with where it comes from and how it moves, and, as [`Listing`] asks,
 //! what its bands would do with a node image's configuration and every link at a time of the run;
-//! then the run's events, flows and asserts.
+//! then the group members its tables name, each with its node in this run (ADR-195), and the run's
+//! events, flows and asserts.
 
 use std::fmt::{self, Write as _};
 use std::time::Duration;
@@ -32,8 +33,8 @@ pub enum Listing {
     },
 }
 
-/// The printout of `run`: the run, then one line per node as `listing` asks, then the run's
-/// events, flows and asserts.
+/// The printout of `run`: the run, then one line per node as `listing` asks, then the group members
+/// its tables name and the run's events, flows and asserts.
 ///
 /// # Errors
 /// [`CheckError::NodeConfig`] if `listing` has an image's configuration that a node cannot read.
@@ -63,6 +64,12 @@ pub fn printout(run: &Run, listing: &Listing) -> Result<String, CheckError> {
         Listing::Links { image, at } => {
             write_with_verdicts(&mut out, run, image)?;
             write_links(&mut out, run, *at, &LinkTable::at(run, image, *at))?;
+        }
+    }
+    if !run.named().is_empty() {
+        writeln!(out, "targets:")?;
+        for (target, node) in run.named() {
+            writeln!(out, "  {target}: node {node}")?;
         }
     }
     if !run.events().is_empty() {

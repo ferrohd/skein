@@ -44,9 +44,10 @@
           simhostModule = self.nixosModules.simhost;
           nodeSystem = self.nixosConfigurations.sim-node.config.system.build.toplevel;
         };
-        # #385 (ADR-173): a small T2 made with `skein-sim compare`, dual band against mesh24 alone
-        # on a chain of three hops, each variant once per seed; the verdict recorded.
-        sim-band-gain = lib.makeOverridable (import ../tests/vm/sim-band-gain.nix) {
+        # S2.14b (ADR-195, ADR-173): the library's chain-k comparison, T2's dual band against mesh24
+        # alone on a chain of `size` - 1 hops (5 nodes by default), each variant once per seed; the
+        # verdict recorded. It replaces sim-band-gain (#385).
+        sim-chain-k = lib.makeOverridable (import ../tests/vm/sim-chain-k.nix) {
           inherit pkgs;
           skeinSim = skeinPkgs.rust.packages.skein-sim;
           simhostModule = self.nixosModules.simhost;

@@ -13,6 +13,7 @@
 //! words   = ChaCha20 keystream (RFC 8439; key, nonce = 12 zero bytes, counter from 0), LE u32
 //! uniform = ((word₁ >> 11) · 2^32 + word₂) · 2^−53, in [0, 1)
 //! normal  = √(−2 ln(1 − u₁)) · cos(2π u₂), from two uniforms (Box–Muller, first value)
+//! score   = word₁ · 2^32 + word₂, a u64 (a node's rank in its group's draws, ADR-195)
 //! ```
 //!
 //! `tools/link-budget-reference` implements it independently; its vectors are the golden ones.
@@ -74,6 +75,12 @@ pub(crate) enum Purpose {
         /// The node, by its ID.
         node: NodeId,
     },
+    /// A node's score in its group's draws (ADR-195).
+    #[strum_discriminants(strum(to_string = "draw"))]
+    Draw(
+        /// The node, by its ID.
+        NodeId,
+    ),
 }
 
 impl TextForm for PurposeKind {
@@ -91,7 +98,9 @@ impl Purpose {
     fn parts(self) -> KeyParts {
         match self {
             Self::Shadowing(link) => KeyParts::Link(link.nodes().map(NodeId::get)),
-            Self::Placement(node) | Self::Mobility(node) => KeyParts::Node([node.get()]),
+            Self::Placement(node) | Self::Mobility(node) | Self::Draw(node) => {
+                KeyParts::Node([node.get()])
+            }
             Self::Traffic { flow, node } => {
                 let [a, b, c, d] = flow.to_le_bytes();
                 KeyParts::FlowNode([a, b, c, d, node.get()])
@@ -153,6 +162,14 @@ impl Stream {
         let high = f64::from(self.next_word() >> HIGH_BITS_SHIFT);
         let low = f64::from(self.next_word());
         (high * WORD_SPAN + low) * UNIFORM_STEP
+    }
+
+    /// The next two words as one number, the first the high half: a score whose order is the
+    /// words' (ADR-195).
+    pub(crate) fn score(&mut self) -> u64 {
+        let high = u64::from(self.next_word());
+        let low = u64::from(self.next_word());
+        high << 32 | low
     }
 
     /// A standard normal number (mean 0, standard deviation 1).

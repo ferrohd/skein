@@ -1,4 +1,4 @@
-# ADR-101 The simulator's link budget: log-distance per band, wmediumd's noise level, shadowing per link, `sim-rng-v1` **[Amended by ADR-102: item 6; ADR-107: the events' attenuation and interference]**
+# ADR-101 The simulator's link budget: log-distance per band, wmediumd's noise level, shadowing per link, `sim-rng-v1` **[Amended by ADR-102: item 6; ADR-107: the events' attenuation and interference; ADR-195: item 5, the purpose `draw` and a score]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-20

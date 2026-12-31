@@ -20,8 +20,14 @@ use thiserror::Error;
 
 use super::asserts::Assert;
 use super::events::Timeline;
+use super::events::check::Capabilities;
+use super::events::state::Uplink;
 use super::model::{Eud, GroupCount, Mobility, Placement, Trajectory};
+use super::script::{Problems, Script, TableError, Tables};
+use super::settings;
+use super::targets::{GroupName, NodeRef, Roster};
 use super::traffic::Flow;
+use super::traffic::check::Gateways;
 use super::values::{NodeCount, ScenarioName};
 use super::{Group, Scenario, Size};
 use crate::geo::Position;
@@ -54,7 +60,7 @@ pub enum CountError {
 }
 
 /// Why a scenario has no run of a size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum SizeError {
     /// A size asked of a scenario without groups.
     #[error("the scenario has no [[groups]]: a run has its {nodes} [[nodes]], not {asked}")]
@@ -76,10 +82,14 @@ pub enum SizeError {
         #[source]
         source: TooManyTrips,
     },
+    /// A table whose targets name no node at this size, or one that cannot take it (ADR-195):
+    /// the first in file order.
+    #[error(transparent)]
+    Table(#[from] TableError),
 }
 
 /// Why a scenario has no run of a recorded size ([`Scenario::recorded_run`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Error)]
 pub enum RebuildError {
     /// The scenario has groups, and no run of the size.
     #[error(transparent)]
@@ -102,6 +112,15 @@ pub(super) struct GroupWalk {
     pub(super) source: TooManyTrips,
 }
 
+/// Why a run cannot be built: a group member's walk, or its tables.
+#[derive(Debug)]
+pub(super) enum Unbuilt {
+    /// A group member's walk over the trip limit.
+    Walk(GroupWalk),
+    /// Its tables' problems, each at its table's site.
+    Tables(Problems),
+}
+
 impl SizeError {
     /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
     #[cfg(test)]
@@ -112,6 +131,7 @@ impl SizeError {
             Self::Count(CountError::TooFew { .. }) => "too-few-nodes",
             Self::Count(CountError::NoGroupTakesTheRest { .. }) => "no-group-takes-the-rest",
             Self::TooManyTrips { .. } => "too-many-trips",
+            Self::Table(error) => error.kind(),
         }
     }
 }
@@ -171,8 +191,92 @@ pub(super) fn member_counts<G: Borrow<Group>>(
     }))
 }
 
+/// A group member of a run: its group, the group's number from 1 in file order, its index from 0 in
+/// ID order, the group's members in the run, and its ID.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Member<'g> {
+    pub(super) group: &'g Group,
+    pub(super) number: NonZeroUsize,
+    pub(super) index: usize,
+    pub(super) members: usize,
+    pub(super) id: NodeId,
+}
+
+/// The members of `groups`, each group with its members in the run, numbered with the lowest IDs
+/// the `[[nodes]]`, `nodes`, leave free, group after group.
+pub(super) fn members<'g, T>(
+    nodes: &BTreeMap<NodeId, T>,
+    groups: impl IntoIterator<Item = (&'g Group, usize)>,
+) -> Vec<Member<'g>> {
+    let numbers = iter::successors(Some(NonZeroUsize::MIN), |n| n.checked_add(1));
+    let members = groups
+        .into_iter()
+        .zip(numbers)
+        .flat_map(|((group, members), number)| {
+            (0..members).map(move |index| (group, number, index, members))
+        });
+    // A run has at most as many nodes as there are node IDs (NodeCount), so there are enough free
+    // IDs for every group member.
+    let free = NodeId::all().filter(|id| !nodes.contains_key(id));
+    members
+        .zip(free)
+        .map(|((group, number, index, members), id)| Member {
+            group,
+            number,
+            index,
+            members,
+            id,
+        })
+        .collect()
+}
+
+/// What a `[[nodes]]` entry with this `node.toml` and EUD can do.
+pub(super) fn capabilities(node_toml: &NodeToml, eud: Option<Eud>) -> Capabilities {
+    Capabilities {
+        uplink: settings::uplink_enabled(node_toml).then_some(Uplink::Up),
+        mounting: node_toml.mounting(),
+        eud: eud.map(|eud| eud.link),
+    }
+}
+
+/// What a member of `group` can do, from its settings.
+fn member_capabilities(group: &Group) -> Capabilities {
+    Capabilities {
+        uplink: group.settings.is_gateway().then_some(Uplink::Up),
+        mounting: group.settings.mounting(),
+        eud: group.eud.map(|eud| eud.link),
+    }
+}
+
+/// The tables of a run of `seed` and `end` with the `[[nodes]]`, which can do what `nodes` says,
+/// and the group members, `members`: the script's targets resolved against them, then checked.
+///
+/// # Errors
+/// Every problem, each at its table's site.
+pub(super) fn tables_of(
+    script: &Script,
+    nodes: &BTreeMap<NodeId, Capabilities>,
+    members: &[Member<'_>],
+    gateways: Gateways,
+    (seed, end): (Seed, Duration),
+) -> Result<Tables, Problems> {
+    let mut named: BTreeMap<&GroupName, Vec<NodeId>> = BTreeMap::new();
+    for member in members {
+        if let Some(name) = &member.group.name {
+            named.entry(name).or_default().push(member.id);
+        }
+    }
+    let roster = Roster::new(members.iter().map(|m| m.id), named, seed);
+    let capabilities: BTreeMap<NodeId, Capabilities> = nodes
+        .iter()
+        .map(|(&id, &capabilities)| (id, capabilities))
+        .chain(members.iter().map(|m| (m.id, member_capabilities(m.group))))
+        .collect();
+    script.tables(&roster, &capabilities, gateways, end)
+}
+
 /// Where a node of a run comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Origin {
     /// A `[[nodes]]` entry.
     Node,
@@ -180,6 +284,8 @@ pub(crate) enum Origin {
     Group {
         /// The group, counted from 1 in file order.
         group: NonZeroUsize,
+        /// The group's name, if it has one.
+        name: Option<GroupName>,
         /// The member, counted from 0 in ID order.
         member: usize,
     },
@@ -189,7 +295,16 @@ impl fmt::Display for Origin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Node => f.write_str("node"),
-            Self::Group { group, member } => write!(f, "group {group} #{member}"),
+            Self::Group {
+                name: Some(name),
+                member,
+                ..
+            } => write!(f, "{name} #{member}"),
+            Self::Group {
+                group,
+                name: None,
+                member,
+            } => write!(f, "group {group} #{member}"),
         }
     }
 }
@@ -207,8 +322,8 @@ pub struct RunNode {
 impl RunNode {
     /// Where it comes from in the scenario.
     #[must_use]
-    pub(crate) const fn origin(&self) -> Origin {
-        self.origin
+    pub(crate) const fn origin(&self) -> &Origin {
+        &self.origin
     }
 
     /// How it moves, as the scenario has it.
@@ -247,6 +362,9 @@ pub struct Run {
     events: Timeline,
     traffic: Vec<Flow>,
     asserts: Vec<Assert>,
+    /// Each group member a table names, with its node, once: the events' tables first, then the
+    /// flows', then the asserts', each in file order.
+    named: Vec<(NodeRef, NodeId)>,
 }
 
 impl Run {
@@ -280,23 +398,29 @@ impl Run {
         &self.nodes
     }
 
-    /// Its events, in time order (file order within a time). They name only `[[nodes]]`, which
-    /// every run has.
+    /// Its events, in time order (file order within a time), each target resolved in this run.
     #[must_use]
     pub const fn events(&self) -> &Timeline {
         &self.events
     }
 
-    /// Its flows, between `[[nodes]]` like the events.
+    /// Its flows, between its nodes as the events.
     #[must_use]
     pub fn traffic(&self) -> &[Flow] {
         &self.traffic
     }
 
-    /// Its asserts (ADR-127), of `[[nodes]]` and flows like the events.
+    /// Its asserts (ADR-127), of its nodes and flows as the events.
     #[must_use]
     pub fn asserts(&self) -> &[Assert] {
         &self.asserts
+    }
+
+    /// Each group member its tables name, with the node it is in this run, once: the events' tables
+    /// first, then the flows', then the asserts', each in file order (ADR-195).
+    #[must_use]
+    pub(crate) fn named(&self) -> &[(NodeRef, NodeId)] {
+        &self.named
     }
 
     /// Runs the node's own checks (05 §4) on every node with an image's configuration: what each
@@ -323,20 +447,22 @@ impl Scenario {
     /// The run of [`Self::default_size`]: checked when the scenario loaded, so it always exists.
     ///
     /// # Panics
-    /// Never: loading walked this run's random waypoints, within the trip limit.
+    /// Never: loading walked this run's random waypoints, within the trip limit, and checked its
+    /// tables.
     #[must_use]
     pub fn default_run(&self) -> Run {
         #[expect(
             clippy::expect_used,
-            reason = "an invariant: the scenario walked its default run when it loaded (parse)"
+            reason = "an invariant: the scenario walked its default run and checked its tables \
+                      when it loaded (parse)"
         )]
         self.walk_default_run()
-            .expect("a loaded scenario's default run is within the trip limit")
+            .expect("a loaded scenario's default run is within the trip limit, its tables valid")
     }
 
-    /// The run of [`Self::default_size`], or the first group member whose walk needs too many
-    /// trips; `parse` checks it once, so [`Self::default_run`] cannot fail.
-    pub(super) fn walk_default_run(&self) -> Result<Run, GroupWalk> {
+    /// The run of [`Self::default_size`], or why it cannot be built; `parse` checks it once, so
+    /// [`Self::default_run`] cannot fail.
+    pub(super) fn walk_default_run(&self) -> Result<Run, Unbuilt> {
         match &self.size {
             Size::Fixed { .. } => self.run(iter::empty()),
             Size::Groups { groups, .. } => {
@@ -359,9 +485,12 @@ impl Scenario {
             Size::Groups { groups, .. } => {
                 let members = member_counts(self.nodes.len(), groups.mapped_ref(|(g, _)| g), size)?;
                 self.run(members.into_iter())
-                    .map_err(|walk| SizeError::TooManyTrips {
-                        node: walk.node,
-                        source: walk.source,
+                    .map_err(|unbuilt| match unbuilt {
+                        Unbuilt::Walk(walk) => SizeError::TooManyTrips {
+                            node: walk.node,
+                            source: walk.source,
+                        },
+                        Unbuilt::Tables(problems) => SizeError::Table(TableError::first(problems)),
                     })
             }
         }
@@ -392,8 +521,28 @@ impl Scenario {
         }
     }
 
-    /// The run with these groups' members, or the first member whose walk needs too many trips.
-    fn run<'g>(&self, members: impl Iterator<Item = (&'g Group, usize)>) -> Result<Run, GroupWalk> {
+    /// The run with these groups' members, or the first member whose walk needs too many trips, or
+    /// its tables' problems.
+    fn run<'g>(&self, groups: impl Iterator<Item = (&'g Group, usize)>) -> Result<Run, Unbuilt> {
+        let crew = members(&self.nodes, groups);
+        let explicit = self
+            .nodes
+            .iter()
+            .map(|(&id, spec)| (id, capabilities(&spec.node_toml, spec.eud)))
+            .collect();
+        let Tables {
+            events,
+            traffic,
+            asserts,
+            named,
+        } = tables_of(
+            &self.script,
+            &explicit,
+            &crew,
+            self.gateways,
+            (self.seed, self.duration),
+        )
+        .map_err(Unbuilt::Tables)?;
         let mut nodes = BTreeMap::new();
         for (&id, spec) in &self.nodes {
             let node = RunNode {
@@ -405,15 +554,15 @@ impl Scenario {
             };
             nodes.insert(id, node);
         }
-        let numbers = iter::successors(Some(NonZeroUsize::MIN), |n| n.checked_add(1));
-        let members = members.zip(numbers).flat_map(|((group, members), number)| {
-            (0..members).map(move |member| (group, number, member, members))
-        });
-        // A run has at most as many nodes as there are node IDs (NodeCount), so there are enough
-        // free IDs for every group member.
-        let free = NodeId::all().filter(|id| !self.nodes.contains_key(id));
-        for ((group, number, member, members), id) in members.zip(free) {
-            let position = place(group.placement, member, members, self.seed, id);
+        for Member {
+            group,
+            number,
+            index,
+            members,
+            id,
+        } in crew
+        {
+            let position = place(group.placement, index, members, self.seed, id);
             let trajectory = match group.mobility {
                 None => Trajectory::Static(position),
                 Some(Mobility::RandomWaypoint(model)) => Trajectory::RandomWaypoint {
@@ -423,15 +572,18 @@ impl Scenario {
             };
             let track = trajectory
                 .track(id, self.seed, self.duration)
-                .map_err(|source| GroupWalk {
-                    group: number,
-                    node: id,
-                    source,
+                .map_err(|source| {
+                    Unbuilt::Walk(GroupWalk {
+                        group: number,
+                        node: id,
+                        source,
+                    })
                 })?;
             let node = RunNode {
                 origin: Origin::Group {
                     group: number,
-                    member,
+                    name: group.name.clone(),
+                    member: index,
                 },
                 trajectory,
                 track,
@@ -446,9 +598,10 @@ impl Scenario {
             seed: self.seed,
             bands: self.bands,
             nodes,
-            events: self.events.clone(),
-            traffic: self.traffic.clone(),
-            asserts: self.asserts.clone(),
+            events,
+            traffic,
+            asserts,
+            named,
         })
     }
 }
