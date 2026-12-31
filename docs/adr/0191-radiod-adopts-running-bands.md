@@ -1,4 +1,4 @@
-# ADR-191 A restarted radiod adopts the bands it finds running, proven by the configuration it rendered
+# ADR-191 A restarted radiod adopts the bands it finds running, proven by the configuration it rendered **[Amended by ADR-197: the core decides the adoption from the shell's reads]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-31

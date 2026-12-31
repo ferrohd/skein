@@ -1,4 +1,4 @@
-# ADR-193 radiod sets a band's TX power before the band joins its mesh
+# ADR-193 radiod sets a band's TX power before the band joins its mesh **[Amended by ADR-196: the interface is created by an action of its own, before the TX power]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-31
