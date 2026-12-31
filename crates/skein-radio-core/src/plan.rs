@@ -23,12 +23,13 @@ use std::time::Instant;
 use skein_common::config::{self, BandRules, BandVerdict, DownReason, Mesh5Plan, Mesh24Plan};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
-use skein_common::regulatory::{Band, PerBand, Regdomain};
+use skein_common::regulatory::{PerBand, Regdomain};
 use skein_common::tx_power::{TxCeiling, TxLevel, TxPower};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::desired::Desired;
 use crate::observed::{Applied, MeshLink, Observed, ObservedBand, Reading, Readings};
+use crate::ran::{BandResult, NoSuchAction, Ran};
 
 mod reason;
 
@@ -40,6 +41,18 @@ pub use reason::{
 /// One action on a band, with its reason. `P` is the band's plan: [`Mesh24Plan`] or [`Mesh5Plan`],
 /// which only the validator builds, so a start carries its proofs (`Mesh5Plan` the `ground`
 /// mounting's); `()` where the plan is left out, as in the status.
+///
+/// Only the planner builds one: each variant is `#[non_exhaustive]`, so code outside the crate
+/// reads an action and cannot write one, such as a TX power the formula did not give the band:
+///
+/// ```compile_fail,E0639
+/// use skein_radio_core::{BandAction, TxPowerReason};
+/// use skein_common::tx_power::TxPower;
+///
+/// fn forge(power: TxPower) -> BandAction<()> {
+///     BandAction::SetTxPower { power, reason: TxPowerReason::NotSet }
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(BandActionKind),
@@ -52,6 +65,7 @@ pub enum BandAction<P> {
     /// bands; each band that needs it lists it, so its actions stand alone (B16), and setting it
     /// again changes nothing.
     #[strum_discriminants(strum(to_string = "set-regdomain"))]
+    #[non_exhaustive]
     SetRegdomain {
         /// The profile's regdomain.
         regdomain: Regdomain,
@@ -60,6 +74,7 @@ pub enum BandAction<P> {
     },
     /// Tear the band down: its mesh, its `wpa_supplicant` and its interface (05 §5.3, §5.4).
     #[strum_discriminants(strum(to_string = "stop"))]
+    #[non_exhaustive]
     Stop {
         /// Why.
         reason: StopReason,
@@ -67,6 +82,7 @@ pub enum BandAction<P> {
     /// Start the band with this plan: its interface, its `wpa_supplicant` and the mesh (05 §5.2
     /// step 5). `mesh5`'s CAC and the proof it gives come with S3.06.
     #[strum_discriminants(strum(to_string = "start"))]
+    #[non_exhaustive]
     Start {
         /// The validator's plan.
         plan: P,
@@ -75,6 +91,7 @@ pub enum BandAction<P> {
     },
     /// Set the band's TX power to the formula's level (05 §2.3, §5.2 step 6).
     #[strum_discriminants(strum(to_string = "set-tx-power"))]
+    #[non_exhaustive]
     SetTxPower {
         /// The formula's result: the level to set, the term that limits it, the estimated EIRP.
         power: TxPower,
@@ -151,9 +168,8 @@ impl<P> BandSteps<P> {
         }
     }
 
-    /// The actions, in order, for the shell to run.
-    #[must_use]
-    pub fn into_actions(self) -> Vec<BandAction<P>> {
+    /// The actions, in order: what a run reports done of them.
+    pub(crate) fn into_actions(self) -> Vec<BandAction<P>> {
         match self {
             Self::Settled(_) => Vec::new(),
             Self::Act(actions) => actions.into_vec(),
@@ -177,20 +193,18 @@ impl<P> BandSteps<P> {
 
 /// What radiod does to each band, in order, each action with its reason (ADR-175 item 4). Each
 /// band's actions stand alone (B16).
+///
+/// The shell runs each band's actions by reference and reports how they went with
+/// [`Plan::ran`], which consumes the plan: a [`Ran`] is built from the plan that ran and no other,
+/// and as a plan is not `Clone`, one plan gives one report.
 #[must_use = "a plan does nothing until the shell runs it"]
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Plan {
-    made_at: Instant,
     mesh24: BandSteps<Mesh24Plan>,
     mesh5: BandSteps<Mesh5Plan>,
 }
 
 impl Plan {
-    /// When it was made.
-    pub const fn made_at(&self) -> Instant {
-        self.made_at
-    }
-
     /// What it does to `mesh24`.
     pub const fn mesh24(&self) -> &BandSteps<Mesh24Plan> {
         &self.mesh24
@@ -201,49 +215,64 @@ impl Plan {
         &self.mesh5
     }
 
-    /// Each band's steps, for the shell to run.
-    pub fn into_bands(self) -> (BandSteps<Mesh24Plan>, BandSteps<Mesh5Plan>) {
-        (self.mesh24, self.mesh5)
-    }
-
     /// Each band's steps without the plans: what the status shows of them.
     pub fn without_plans(&self) -> PerBand<BandSteps<()>> {
         PerBand::new(self.mesh24.without_plan(), self.mesh5.without_plan())
     }
 
+    /// How the shell's run of this plan went: each band's [`BandResult`], and what the shell read
+    /// of each band after the run. The actions a band reports done are those before the one that
+    /// failed, all of them if none did, so a failed action is never recorded as done.
+    ///
+    /// # Errors
+    /// [`NoSuchAction`] if a band reports a failure of an action its steps do not have: a fault of
+    /// the shell's, which the core never records.
+    pub fn ran(
+        self,
+        mesh24: BandResult,
+        mesh5: BandResult,
+        readings: PerBand<Readings>,
+    ) -> Result<Ran, NoSuchAction> {
+        Ran::of(self.mesh24, mesh24, self.mesh5, mesh5, readings)
+    }
+
     /// Whether it acts at all, and on which bands.
-    pub fn extent(&self) -> Extent {
+    pub(crate) fn extent(&self) -> Extent {
         match (&self.mesh24, &self.mesh5) {
             (BandSteps::Settled(mesh24), BandSteps::Settled(mesh5)) => {
                 Extent::Settled(PerBand::new(mesh24.clone(), mesh5.clone()))
             }
-            (BandSteps::Act(_), BandSteps::Settled(_)) => {
-                Extent::Acting(NonEmpty::new(Band::Mesh24))
-            }
-            (BandSteps::Settled(_), BandSteps::Act(_)) => {
-                Extent::Acting(NonEmpty::new(Band::Mesh5))
-            }
-            (BandSteps::Act(_), BandSteps::Act(_)) => {
-                let mut bands = NonEmpty::new(Band::Mesh24);
-                bands.push(Band::Mesh5);
-                Extent::Acting(bands)
-            }
+            (BandSteps::Act(_), BandSteps::Settled(_)) => Extent::Acting(Bands::Mesh24),
+            (BandSteps::Settled(_), BandSteps::Act(_)) => Extent::Acting(Bands::Mesh5),
+            (BandSteps::Act(_), BandSteps::Act(_)) => Extent::Acting(Bands::Both),
         }
     }
 }
 
+/// One band or both: the bands a plan acts on, or that a run leaves something to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bands {
+    /// `mesh24` alone.
+    Mesh24,
+    /// `mesh5` alone.
+    Mesh5,
+    /// `mesh24` and `mesh5`.
+    Both,
+}
+
 /// Whether a plan acts at all, and on which bands.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Extent {
+pub(crate) enum Extent {
     /// Every band has nothing to do, each for its reason.
     Settled(PerBand<Settled>),
-    /// It acts on these bands, in [`Band::VARIANTS`] order.
-    Acting(NonEmpty<Band>),
+    /// It acts on these bands.
+    Acting(Bands),
 }
 
 impl fmt::Display for Plan {
-    /// One line per action, each with its band, in [`Band::VARIANTS`] order; a settled band's
-    /// line gives its reason: `mesh5: nothing to do: down (mounting-unset)`.
+    /// One line per action, each with its band, in
+    /// [`Band::VARIANTS`](skein_common::regulatory::Band::VARIANTS) order; a settled band's line
+    /// gives its reason: `mesh5: nothing to do: down (mounting-unset)`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (band, steps) in self.without_plans().iter() {
             match steps {
@@ -257,8 +286,8 @@ impl fmt::Display for Plan {
     }
 }
 
-/// The plan from the whole desired and observed state (ADR-175 item 4), made at `now`. Each band
-/// is planned alone (B16).
+/// The plan from the whole desired and observed state (ADR-175 item 4), at `now`, which no
+/// decision reads before DFS (S3.06). Each band is planned alone (B16).
 ///
 /// # Examples
 /// A provisioned `ground` node that radiod has applied nothing to starts both bands, and sets
@@ -278,9 +307,8 @@ impl fmt::Display for Plan {
 ///      mesh5: set-tx-power 22 dBm: started\n",
 /// );
 /// ```
-pub fn plan(desired: &Desired, observed: &Observed, now: Instant) -> Plan {
+pub fn plan(desired: &Desired, observed: &Observed, _now: Instant) -> Plan {
     Plan {
-        made_at: now,
         mesh24: band_steps(desired.mesh24(), observed.mesh24()),
         mesh5: band_steps(desired.mesh5(), observed.mesh5()),
     }
@@ -317,27 +345,45 @@ fn run_steps<R: BandRules>(
     plan: &config::Plan<R>,
     observed: &ObservedBand<config::Plan<R>>,
 ) -> BandSteps<config::Plan<R>> {
+    /// What the band needs of its lifecycle, from radiod's record and the readings.
+    enum Lifecycle {
+        /// Stop it, and start it again with the desired plan.
+        Restart {
+            /// Why it stops.
+            stop: StopReason,
+            /// Why it starts again.
+            start: StartReason,
+        },
+        /// Start it.
+        Start(StartReason),
+        /// It runs with the desired plan.
+        Runs {
+            /// The TX power radiod set since it started the band, if it did.
+            recorded: Option<TxLevel>,
+        },
+    }
+
     let readings = *observed.readings();
-    let (stop, start, recorded) = match observed.applied() {
-        Applied::Stopped if readings.has_interface() => (
-            Some(StopReason::Unrecorded),
-            Some(StartReason::Unrecorded),
-            None,
-        ),
-        Applied::Stopped => (None, Some(StartReason::NotStarted), None),
+    let lifecycle = match observed.applied() {
+        Applied::Stopped if readings.has_interface() => Lifecycle::Restart {
+            stop: StopReason::Unrecorded,
+            start: StartReason::Unrecorded,
+        },
+        Applied::Stopped => Lifecycle::Start(StartReason::NotStarted),
         Applied::Started {
             plan: applied,
             tx_power,
         } => match changes(plan, applied) {
-            Some(changes) => (
-                Some(StopReason::Changed(changes.clone())),
-                Some(StartReason::Changed(changes)),
-                None,
-            ),
+            Some(changes) => Lifecycle::Restart {
+                stop: StopReason::Changed(changes.clone()),
+                start: StartReason::Changed(changes),
+            },
             None if readings.link == Reading::Known(MeshLink::NoInterface) => {
-                (None, Some(StartReason::InterfaceGone), None)
+                Lifecycle::Start(StartReason::InterfaceGone)
             }
-            None => (None, None, *tx_power),
+            None => Lifecycle::Runs {
+                recorded: *tx_power,
+            },
         },
     };
     let regdomain = plan.link().regdomain();
@@ -350,12 +396,17 @@ fn run_steps<R: BandRules>(
     // No power only where the card's maximum is the formula's one term and is not read (05 §6.2,
     // L5): the driver's default, the channel's maximum, is then the formula's result.
     let set_tx_power = desired_tx_power(plan.tx_ceiling(), readings).and_then(|power| {
-        let reason = match &start {
-            Some(_) => Some(TxPowerReason::Started),
-            None => tx_power_reason(power.level(), readings, recorded),
+        let reason = match &lifecycle {
+            Lifecycle::Restart { .. } | Lifecycle::Start(_) => Some(TxPowerReason::Started),
+            Lifecycle::Runs { recorded } => tx_power_reason(power.level(), readings, *recorded),
         };
         reason.map(|reason| (power, reason))
     });
+    let (stop, start) = match lifecycle {
+        Lifecycle::Restart { stop, start } => (Some(stop), Some(start)),
+        Lifecycle::Start(start) => (None, Some(start)),
+        Lifecycle::Runs { recorded: _ } => (None, None),
+    };
     let start = start.map(|reason| (plan.clone(), reason));
     BandSteps::steps_or_settled(
         in_order(stop, set_regdomain, start, set_tx_power),
@@ -366,7 +417,8 @@ fn run_steps<R: BandRules>(
 /// A band's actions in their order, set here and nowhere else: 05 §5.2's, the stop first, then
 /// the regdomain (step 2), the start (step 5) and the TX power (step 6). The Decide row "TX power
 /// before the mesh join, 05 §5.2 steps 5–6" (12 §5) may move the TX power before the start; that
-/// changes this function alone.
+/// changes this function alone. A band has one action of each kind at most, so a run's report
+/// names the one that failed by its kind ([`BandResult::Failed`]).
 fn in_order<P>(
     stop: Option<StopReason>,
     set_regdomain: Option<(Regdomain, RegdomainReason)>,

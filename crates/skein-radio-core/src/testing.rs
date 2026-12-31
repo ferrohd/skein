@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use skein_common::config::{self, Assessment, Inputs};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
-use skein_common::regulatory::Regdomain;
+use skein_common::regulatory::{PerBand, Regdomain};
 
-use crate::{Desired, Observed, plan};
+use crate::{BandResult, Desired, Observed, Plan, Ran, Readings, plan};
 
 /// The test node's passphrase file.
 pub const PASSPHRASE: &[u8] = b"correct horse battery\n";
@@ -49,9 +49,34 @@ pub fn desired(node_toml: &str) -> Desired {
 #[must_use]
 pub fn applied(desired: &Desired) -> Observed {
     let mut observed = Observed::at_start();
-    let (mesh24, mesh5) = plan(desired, &observed, start()).into_bands();
-    observed.record(mesh24.into_actions(), mesh5.into_actions());
+    ran_all(plan(desired, &observed, start())).record(&mut observed);
     observed
+}
+
+/// The shell read nothing of either band.
+#[must_use]
+pub const fn unread() -> PerBand<Readings> {
+    PerBand::new(Readings::UNKNOWN, Readings::UNKNOWN)
+}
+
+/// The report of `plan`'s run with each band's `mesh24` and `mesh5` result, after which the shell
+/// read nothing.
+///
+/// # Panics
+/// If a result names a failed action its band's steps do not have, at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn ran(plan: Plan, mesh24: BandResult, mesh5: BandResult) -> Ran {
+    match plan.ran(mesh24, mesh5, unread()) {
+        Ok(ran) => ran,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// The report of `plan`'s run with every action done, after which the shell read nothing.
+#[must_use]
+pub fn ran_all(plan: Plan) -> Ran {
+    ran(plan, BandResult::Done, BandResult::Done)
 }
 
 /// An instant for a test to start from. `Instant` has no constructor, so this is the tests' one

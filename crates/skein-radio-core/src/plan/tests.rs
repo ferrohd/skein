@@ -8,7 +8,7 @@
 use insta::assert_snapshot;
 use rstest::rstest;
 use skein_common::config::{DownReason, MissingItem};
-use skein_common::regulatory::Mounting;
+use skein_common::regulatory::{Band, Mounting};
 use skein_common::tx_power::TxLevel;
 
 use super::*;
@@ -396,13 +396,6 @@ fn a_start_carries_the_validators_own_plan_and_its_proofs() {
         validated.mesh().passphrase()
     ));
     assert_eq!(mesh5.ground().mounting(), Mounting::Ground);
-}
-
-#[test]
-fn the_plan_was_made_when_it_was_asked_for() {
-    let now = testing::start();
-    let plan = plan(&testing::desired(GROUND), &Observed::at_start(), now);
-    assert_eq!(plan.made_at(), now);
 }
 
 fn to_strings(lines: &[&str]) -> Vec<String> {

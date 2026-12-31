@@ -1633,6 +1633,7 @@ dependencies = [
  "skein-common",
  "skein-radio-core",
  "strum",
+ "thiserror",
 ]
 
 [[package]]
