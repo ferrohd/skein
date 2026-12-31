@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use skein_common::config::{BandVerdict, DownReason};
 use skein_common::identity::NodeId;
+use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{Band, Khz};
 use skein_common::tx_power::{TxCeiling, TxLevel, TxPower};
 use skein_common::units::{Db, Dbi};
@@ -129,8 +130,8 @@ struct PlannedRadio<P> {
     /// Its TX power (05 §2.3), or its ceiling until its `card_max` is known.
     power: P,
     frequency: Khz,
-    /// The BSS's basic rates (Mb/s) (the profile's `basic_rates_mbps`, 04 §4.1).
-    basic_rates: Vec<u64>,
+    /// The BSS's basic rates (Mb/s) (the profile's `basic_rates_mbps`, 04 §4.1): at least one.
+    basic_rates: NonEmpty<u64>,
 }
 
 /// A radio of a [`LinkPlan`] whose `card_max` [`LinkPlan::with_cards`] was not given, as none was
@@ -171,9 +172,7 @@ impl LinkPlan {
                                 .link()
                                 .settings()
                                 .basic_rates_mbps()
-                                .iter()
-                                .map(|rate| rate.get())
-                                .collect(),
+                                .mapped_ref(|rate| rate.get()),
                         });
                     }
                     // Both bands say so; the node is listed once.
@@ -218,10 +217,10 @@ impl LinkPlan {
 
     /// The radios whose band runs, with the BSS's basic rates (Mb/s) each uses: those its ACKs go
     /// at (ADR-112).
-    pub fn basic_rates(&self) -> impl Iterator<Item = (NodeId, Band, &[u64])> + '_ {
+    pub fn basic_rates(&self) -> impl Iterator<Item = (NodeId, Band, &NonEmpty<u64>)> + '_ {
         self.radios
             .iter()
-            .map(|radio| (radio.node, radio.band, radio.basic_rates.as_slice()))
+            .map(|radio| (radio.node, radio.band, &radio.basic_rates))
     }
 
     /// The same plan with each radio's TX power, its `card_max` as `card` gives it (05 §2.3).

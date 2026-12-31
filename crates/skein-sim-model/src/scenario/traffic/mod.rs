@@ -12,6 +12,7 @@ use std::fmt;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
+use skein_common::non_empty::NonEmpty;
 
 use super::values::{DatagramSize, FlowName, PROBE_SIZE, ResponseSize, Talkgroup, TrafficKind};
 use crate::units::{PositiveSeconds, Rate};
@@ -142,7 +143,7 @@ impl fmt::Display for BulkLoad {
 /// Distinct nodes, at least one, in the scenario's order: a PTT flow's talkers take their turns in
 /// it (ADR-121).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NodeSet(Vec<NodeId>);
+pub struct NodeSet(NonEmpty<NodeId>);
 
 impl NodeSet {
     /// The nodes, in the scenario's order.

@@ -413,6 +413,6 @@ impl Check<'_> {
             .ok()
             .ok_or_else(|| NonEmpty::new(TrafficProblem::NoNodes(kind)));
         let distinct = NonEmpty::try_from_vec(problems).map_or(Ok(()), Err);
-        both(distinct, listed).map(|((), set)| NodeSet(set.into_vec()))
+        both(distinct, listed).map(|((), set)| NodeSet(set))
     }
 }

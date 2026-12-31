@@ -336,7 +336,9 @@ pub async fn run(
     stop: impl Future<Output = ()>,
     dir: RunDir,
 ) -> Result<RunEnding, RunError> {
-    let basic = airtime::basic_rates(plan.links().basic_rates()).map_err(RunError::Airtime)?;
+    let rates = plan.links().basic_rates();
+    let basic = airtime::basic_rates(rates.map(|(node, band, mbps)| (node, band, mbps.as_slice())))
+        .map_err(RunError::Airtime)?;
     let keys = DebugfsKeys::new(&paths.debugfs);
     let airtime = ThreadedAirtime::new(&paths.wmediumd_frames, dir.clone(), basic, keys);
     let mut lock = RunLock::acquire(&paths.lock)?;
