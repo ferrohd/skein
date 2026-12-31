@@ -8,6 +8,9 @@ use skein_common::identity::MESH_BROADCAST;
 use skein_common::radio::groups::SA_GROUP;
 use skein_common::testing::{ms, node_id};
 
+use skein_sim_model::ids::FlowIndex;
+use skein_sim_model::testing;
+
 use super::*;
 
 /// `port` of `group`.
@@ -24,7 +27,7 @@ fn talkgroup_n_sends_rtp_to_port_40000_plus_2n_and_rtcp_to_the_next(
     #[case] rtp: SocketAddrV4,
     #[case] rtcp: SocketAddrV4,
 ) {
-    assert_eq!(talkgroup(number), (rtp, rtcp));
+    assert_eq!(talkgroup(testing::talkgroup(number)), (rtp, rtcp));
 }
 
 #[test]
@@ -261,28 +264,61 @@ fn a_packet_shorter_than_its_headers_say_is_not_read() {
 
 #[test]
 fn an_rtp_header_has_version_2_payload_type_111_and_the_marker_only_on_a_talkspurts_start() {
-    let mut datagram = [0xff; 14];
     let rtp = Rtp {
         talkspurt: Talkspurt::Starts,
         sequence: 0x0102,
         timestamp: 0x0304_0506,
         ssrc: 0x0708_090a,
     };
-    rtp.write(&mut datagram);
+    let header = Header {
+        flow: FlowIndex::from(2),
+        seq: 3,
+        sent: Duration::from_millis(1500),
+    };
+    let datagram = PttDatagram::new(rtp, header);
+    let bytes = datagram.as_bytes();
     assert_eq!(
-        datagram,
-        [0x80, 0xef, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xff, 0xff]
+        bytes[..RTP_HEADER],
+        [0x80, 0xef, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     );
-    Rtp {
-        talkspurt: Talkspurt::Goes,
-        ..rtp
-    }
-    .write(&mut datagram);
-    assert_eq!(datagram[..2], [0x80, 111]);
+    let goes = PttDatagram::new(
+        Rtp {
+            talkspurt: Talkspurt::Goes,
+            ..rtp
+        },
+        header,
+    );
+    assert_eq!(goes.as_bytes()[..2], [0x80, 111]);
     assert_eq!(
-        usize::from(RTP_DATAGRAM),
-        72,
+        (bytes.len(), usize::from(RTP_DATAGRAM)),
+        (72, 72),
         "12 B of header, 60 B of Opus"
+    );
+}
+
+#[test]
+fn a_ptt_datagrams_opus_payload_starts_with_the_flows_header_and_zeros_fill_it() {
+    let header = Header {
+        flow: FlowIndex::from(2),
+        seq: 3,
+        sent: Duration::from_millis(1500),
+    };
+    let rtp = Rtp {
+        talkspurt: Talkspurt::Goes,
+        sequence: 0,
+        timestamp: 0,
+        ssrc: 0,
+    };
+    let datagram = PttDatagram::new(rtp, header);
+    let payload = &datagram.as_bytes()[RTP_HEADER..];
+    let mut flow_header = [0; HEADER];
+    header.write(&mut flow_header);
+    assert_eq!(payload[..HEADER], flow_header);
+    assert_eq!(Header::read(payload), Some(header));
+    assert_eq!(payload.len(), usize::from(OPUS_PAYLOAD));
+    assert!(
+        payload[HEADER..].iter().all(|&byte| byte == 0),
+        "{payload:?}"
     );
 }
 

@@ -262,6 +262,13 @@ impl TryFrom<i64> for DatagramSize {
     }
 }
 
+/// The payload's bytes, which are never 0.
+impl From<DatagramSize> for NonZeroU16 {
+    fn from(size: DatagramSize) -> Self {
+        size.0
+    }
+}
+
 impl fmt::Display for DatagramSize {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} B", self.0)

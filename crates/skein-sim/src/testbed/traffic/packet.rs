@@ -15,13 +15,15 @@
 //!
 //! The header is written and read as ADR-138 does the network's headers: a `#[repr(C)]` struct of
 //! the magic and network-order fields that zerocopy casts to and from bytes, laid out as the table
-//! when the crate compiles.
+//! when the crate compiles. It is written into a slot of its own size ([`Header::write`]), or as
+//! the field of a datagram's layout ([`Header::raw`], PTT's), so a datagram too short for it
+//! cannot take it; a received one is read only if it is long enough ([`Header::read`]).
 
 use std::mem::{offset_of, size_of};
 use std::time::Duration;
 
 use skein_sim_model::ids::FlowIndex;
-use skein_sim_model::scenario::DATAGRAM_HEADER_BYTES;
+use skein_sim_model::scenario::{DATAGRAM_HEADER_BYTES, DatagramSize};
 use zerocopy::byteorder::network_endian::{U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -41,7 +43,7 @@ const _: () = assert!(
 /// A datagram's header, as the table lays it out.
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
-struct RawHeader {
+pub(super) struct RawHeader {
     magic: [u8; 4],
     flow: U32,
     seq: U64,
@@ -68,19 +70,21 @@ pub(super) struct Header {
 }
 
 impl Header {
-    /// Writes the header at the start of `datagram`, which is at least [`HEADER`] long.
-    pub(super) fn write(self, datagram: &mut [u8]) {
+    /// As the table lays it out.
+    pub(super) fn raw(self) -> RawHeader {
         // A run lasts far less than the 584 years of nanoseconds a u64 holds.
         let sent = u64::try_from(self.sent.as_nanos()).unwrap_or(u64::MAX);
-        let header = RawHeader {
+        RawHeader {
             magic: MAGIC,
             flow: U32::new(self.flow.get()),
             seq: U64::new(self.seq),
             sent: U64::new(sent),
-        };
-        if let Some(slot) = datagram.get_mut(..HEADER) {
-            slot.copy_from_slice(header.as_bytes());
         }
+    }
+
+    /// Writes the header into `slot`, a datagram's first [`HEADER`] bytes.
+    pub(super) fn write(self, slot: &mut [u8; HEADER]) {
+        *slot = zerocopy::transmute!(self.raw());
     }
 
     /// The header of `datagram`; `None` if it is shorter than one or is not a flow's.
@@ -97,64 +101,35 @@ impl Header {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use proptest::prelude::*;
+/// A datagram a flow sends (ADR-110): the header, then zeros up to its size. Made of a
+/// [`DatagramSize`], which is at least the header's [`HEADER`] bytes (asserted above).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Outgoing {
+    bytes: Vec<u8>,
+}
 
-    use super::*;
-
-    proptest! {
-        #[test]
-        fn a_header_reads_back_as_written_whatever_follows_it(
-            flow in any::<u32>(),
-            seq in any::<u64>(),
-            nanos in any::<u64>(),
-            tail in proptest::collection::vec(any::<u8>(), 0..64),
-        ) {
-            let header = Header {
-                flow: FlowIndex::from(flow),
-                seq,
-                sent: Duration::from_nanos(nanos),
-            };
-            let mut datagram = vec![0; HEADER];
-            datagram.extend(&tail);
-            header.write(&mut datagram);
-            prop_assert_eq!(Header::read(&datagram), Some(header));
-            prop_assert_eq!(&datagram[HEADER..], &tail[..]);
+impl Outgoing {
+    /// A datagram of `size`.
+    pub(super) fn new(size: DatagramSize) -> Self {
+        Self {
+            bytes: vec![0; usize::from(size.get())],
         }
     }
 
-    #[test]
-    fn the_header_is_big_endian_after_the_magic() {
-        let mut datagram = [0xff; 30];
-        Header {
-            flow: FlowIndex::from(2),
-            seq: 0x0102_0304_0506_0708,
-            sent: Duration::from_millis(1500),
-        }
-        .write(&mut datagram);
-        assert_eq!(
-            datagram,
-            [
-                b'S', b'K', b'T', b'1', 0, 0, 0, 2, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0x59, 0x68,
-                0x2f, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
-            ]
-        );
-    }
-
-    #[test]
-    fn a_datagram_too_short_or_without_the_magic_is_not_a_flows() {
-        let mut datagram = [0; HEADER];
-        Header {
-            flow: FlowIndex::from(0),
-            seq: 1,
-            sent: Duration::ZERO,
-        }
-        .write(&mut datagram);
-        assert!(Header::read(&datagram).is_some());
-        assert_eq!(Header::read(&datagram[..HEADER - 1]), None, "too short");
-        let mut other = datagram;
-        other[0] = b'X';
-        assert_eq!(Header::read(&other), None, "not the magic");
+    /// Its bytes, with `header` at their start.
+    #[expect(
+        clippy::expect_used,
+        reason = "made of a DatagramSize, at least DATAGRAM_HEADER_BYTES, which is HEADER (asserted)"
+    )]
+    pub(super) fn with(&mut self, header: Header) -> &[u8] {
+        let slot = self
+            .bytes
+            .first_chunk_mut()
+            .expect("a datagram has room for its header");
+        header.write(slot);
+        &self.bytes
     }
 }
+
+#[cfg(test)]
+mod tests;
