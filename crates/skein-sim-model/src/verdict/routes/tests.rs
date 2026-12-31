@@ -299,7 +299,7 @@ fn a_switch_is_at_its_events_start_and_a_loop_at_its_seconds() {
     let run = nodes(&[1, 2, 3]);
     assert_eq!(
         looped(&tables, &run, Some(node_id(3)), window(0.0, 60.0)),
-        Samples::Rate(vec![(secs(9.0), false), (secs(10.0), true)]),
+        YesNo(vec![(secs(9.0), false), (secs(10.0), true)]),
         "each second's start"
     );
 }

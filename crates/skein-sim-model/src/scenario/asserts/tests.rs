@@ -3,6 +3,8 @@
 
 //! Tests of asserts in scenario texts: thresholds, names, and the check against the scenario.
 
+use std::collections::BTreeSet;
+
 use rstest::rstest;
 use skein_common::name::assert_text_forms;
 
@@ -211,6 +213,23 @@ fn an_aggregation_applies_to_the_samples_of_its_nature(
     let aggregation: Aggregation = text.parse().expect("an aggregation");
     assert_eq!(Nature::Trend.takes(aggregation), of_a_trend, "of a trend");
     assert_eq!(Nature::Rate.takes(aggregation), of_a_rate, "of a rate");
+    let back = |fit: bool| {
+        if fit {
+            Ok(aggregation)
+        } else {
+            Err(aggregation)
+        }
+    };
+    assert_eq!(
+        TrendAggregation::try_from(aggregation).map(Aggregation::from),
+        back(of_a_trend),
+        "as one of numbers, and back"
+    );
+    assert_eq!(
+        RateAggregation::try_from(aggregation).map(Aggregation::from),
+        back(of_a_rate),
+        "as one of yes or no, and back"
+    );
 }
 
 /// Nodes 1 and 3 with EUDs, 2 without, and a flow of each file kind between 1 and 3, and one
@@ -237,43 +256,67 @@ fn assert_table(fields: &str) -> String {
     format!("[[assert]]\n{fields}\n")
 }
 
+/// The fields of an assert of each metric, with what it takes, against [`base`].
+const ONE_OF_EACH_METRIC: &[&str] = &[
+    "metric = \"delivered\"\nflow = \"c\"\nsender = 1\nthresholds = [\"rate >= 0.99\"]",
+    "metric = \"delivered\"\nflow = \"b\"\nsender = 3\nreceiver = 1\nthresholds = [\"rate == 1\"]",
+    "metric = \"delay_s\"\nflow = \"p\"\nreceiver = 3\nthresholds = [\"p(95) < 0.1\"]",
+    "metric = \"pdv_s\"\nflow = \"u\"\nthresholds = [\"p(99) < 0.05\"]",
+    "metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
+    "metric = \"reroute_s\"\nflow = \"p\"\nevent = \"link_cut\"\n\
+     thresholds = [\"max < 30\"]",
+    "metric = \"throughput_mbps\"\nflow = \"s\"\nthresholds = [\"avg > 1\"]",
+    "metric = \"throughput_mbps\"\nflow = \"u\"\nstart_s = 10\nduration_s = 20\n\
+     thresholds = [\"min > 0.5\"]",
+    "metric = \"completed\"\nflow = \"t\"\nthresholds = [\"rate == 1\", \"count >= 10\"]",
+    "metric = \"handshake_s\"\nflow = \"t\"\nthresholds = [\"max < 2\"]",
+    "metric = \"ttfb_s\"\nflow = \"t\"\nthresholds = [\"med < 1\"]",
+    "metric = \"ttlb_s\"\nflow = \"t\"\nthresholds = [\"p(90) < 3\"]",
+    "metric = \"control_pct\"\nband = \"mesh24\"\nthresholds = [\"max < 5\"]",
+    "metric = \"flood_pct\"\nthresholds = [\"avg < 1\"]",
+    "metric = \"busy_pct\"\nband = \"mesh5\"\nthresholds = [\"p(95) < 50\"]",
+    "metric = \"formation_s\"\nthresholds = [\"max <= 30\"]",
+    "metric = \"formation_s\"\nnode = 3\nthresholds = [\"max <= 30\"]",
+    "metric = \"route_switch_s\"\nevent = \"link_cut\"\nnode = 1\noriginator = 3\n\
+     thresholds = [\"p(95) <= 1.5\"]",
+    "metric = \"route_switch_s\"\nevent = \"crash\"\nthresholds = [\"max < 30\"]",
+    "metric = \"route_changes_per_min\"\noriginator = 2\nthresholds = [\"max <= 2\"]",
+    "metric = \"looped\"\noriginator = 3\nthresholds = [\"rate == 0\"]",
+    "metric = \"peers\"\nnode = 1\nband = \"mesh5\"\nthresholds = [\"min >= 1\"]",
+    "metric = \"on_channel\"\nband = \"mesh5\"\nthresholds = [\"rate == 1\"]",
+    "metric = \"channel_mhz\"\nband = \"mesh5\"\nnode = 3\nthresholds = [\"max == 5660\"]",
+    "metric = \"channel_move_s\"\nnode = 3\nthresholds = [\"max <= 10\"]",
+    "metric = \"frames\"\ncategory = \"fragment\"\nthresholds = [\"max == 0\"]",
+    "metric = \"airtime_pct\"\ncategory = \"elp\"\nnode = 1\nband = \"mesh24\"\n\
+     thresholds = [\"p(95) < 5\"]",
+];
+
+#[test]
+fn a_metric_is_built_of_its_kinds_nature() {
+    let asserts: Vec<String> = ONE_OF_EACH_METRIC
+        .iter()
+        .copied()
+        .map(assert_table)
+        .collect();
+    let (text, _) = with_tables(&base(), &asserts);
+    let scenario = parse(&text).expect("valid");
+    let built: Vec<(MetricKind, Nature)> = scenario
+        .asserts()
+        .iter()
+        .map(|assert| match assert.metric() {
+            MetricRef::Trend(metric) => (metric.kind(), Nature::Trend),
+            MetricRef::Rate(metric) => (metric.kind(), Nature::Rate),
+        })
+        .collect();
+    let kinds: BTreeSet<MetricKind> = built.iter().map(|&(kind, _)| kind).collect();
+    assert_eq!(kinds.len(), MetricKind::VARIANTS.len(), "every metric");
+    for (kind, nature) in built {
+        assert_eq!(nature, kind.nature(), "{kind}");
+    }
+}
+
 #[rstest]
-#[case::one_of_each_metric_as_it_takes(
-    &[
-        "metric = \"delivered\"\nflow = \"c\"\nsender = 1\nthresholds = [\"rate >= 0.99\"]",
-        "metric = \"delivered\"\nflow = \"b\"\nsender = 3\nreceiver = 1\nthresholds = [\"rate == 1\"]",
-        "metric = \"delay_s\"\nflow = \"p\"\nreceiver = 3\nthresholds = [\"p(95) < 0.1\"]",
-        "metric = \"pdv_s\"\nflow = \"u\"\nthresholds = [\"p(99) < 0.05\"]",
-        "metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]",
-        "metric = \"reroute_s\"\nflow = \"p\"\nevent = \"link_cut\"\n\
-         thresholds = [\"max < 30\"]",
-        "metric = \"throughput_mbps\"\nflow = \"s\"\nthresholds = [\"avg > 1\"]",
-        "metric = \"throughput_mbps\"\nflow = \"u\"\nstart_s = 10\nduration_s = 20\n\
-         thresholds = [\"min > 0.5\"]",
-        "metric = \"completed\"\nflow = \"t\"\nthresholds = [\"rate == 1\", \"count >= 10\"]",
-        "metric = \"handshake_s\"\nflow = \"t\"\nthresholds = [\"max < 2\"]",
-        "metric = \"ttfb_s\"\nflow = \"t\"\nthresholds = [\"med < 1\"]",
-        "metric = \"ttlb_s\"\nflow = \"t\"\nthresholds = [\"p(90) < 3\"]",
-        "metric = \"control_pct\"\nband = \"mesh24\"\nthresholds = [\"max < 5\"]",
-        "metric = \"flood_pct\"\nthresholds = [\"avg < 1\"]",
-        "metric = \"busy_pct\"\nband = \"mesh5\"\nthresholds = [\"p(95) < 50\"]",
-        "metric = \"formation_s\"\nthresholds = [\"max <= 30\"]",
-        "metric = \"formation_s\"\nnode = 3\nthresholds = [\"max <= 30\"]",
-        "metric = \"route_switch_s\"\nevent = \"link_cut\"\nnode = 1\noriginator = 3\n\
-         thresholds = [\"p(95) <= 1.5\"]",
-        "metric = \"route_switch_s\"\nevent = \"crash\"\nthresholds = [\"max < 30\"]",
-        "metric = \"route_changes_per_min\"\noriginator = 2\nthresholds = [\"max <= 2\"]",
-        "metric = \"looped\"\noriginator = 3\nthresholds = [\"rate == 0\"]",
-        "metric = \"peers\"\nnode = 1\nband = \"mesh5\"\nthresholds = [\"min >= 1\"]",
-        "metric = \"on_channel\"\nband = \"mesh5\"\nthresholds = [\"rate == 1\"]",
-        "metric = \"channel_mhz\"\nband = \"mesh5\"\nnode = 3\nthresholds = [\"max == 5660\"]",
-        "metric = \"channel_move_s\"\nnode = 3\nthresholds = [\"max <= 10\"]",
-        "metric = \"frames\"\ncategory = \"fragment\"\nthresholds = [\"max == 0\"]",
-        "metric = \"airtime_pct\"\ncategory = \"elp\"\nnode = 1\nband = \"mesh24\"\n\
-         thresholds = [\"p(95) < 5\"]",
-    ],
-    vec![]
-)]
+#[case::one_of_each_metric_as_it_takes(ONE_OF_EACH_METRIC, vec![])]
 #[case::a_channel_without_its_band_and_frames_without_their_category(
     &[
         "metric = \"channel_mhz\"\nthresholds = [\"max == 5660\"]",

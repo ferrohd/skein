@@ -12,8 +12,9 @@ use std::time::Duration;
 use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
+use crate::comparison::{Compare, Taken};
 use crate::records::{Measurements, PlayedEvent};
-use crate::scenario::{Assert, EventKind, FlowName, FlowWindow, Metric, Run, Threshold};
+use crate::scenario::{Aggregation, Assert, Bounded, EventKind, FlowName, Run, Threshold};
 
 mod radio;
 mod routes;
@@ -22,7 +23,7 @@ mod statistics;
 #[cfg(test)]
 mod test_support;
 
-pub use statistics::Samples;
+pub use statistics::{Numbers, Samples, YesNo};
 
 /// A window of the run: `[start, end)`, from its t = 0; empty if it ends at its start or before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,10 +97,11 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    /// The verdict of `threshold` on `samples`.
+    /// The verdict of `threshold` on `value`, its aggregation of the samples; `None` if there were
+    /// none.
     #[must_use]
-    pub(crate) fn of(threshold: Threshold, samples: &Samples) -> Self {
-        match samples.aggregate(threshold.aggregation()) {
+    pub(crate) fn of<A: Copy>(threshold: Threshold<A>, value: Option<f64>) -> Self {
+        match value {
             None => Self::NoData,
             Some(value) if threshold.holds(value) => Self::Pass { value },
             Some(value) => Self::Fail { value },
@@ -215,14 +217,22 @@ pub fn judge<'a>(
         .asserts
         .iter()
         .map(|assert| {
-            let (window, samples) = sampled(assert.metric(), assert.window(), run, measured)?;
-            let verdicts = assert
-                .thresholds()
-                .clone()
-                .mapped(|threshold| (threshold, Verdict::of(threshold, &samples)));
+            let of = assert.window();
+            let (samples, verdicts) = match assert.bounded() {
+                Bounded::Trend { metric, thresholds } => {
+                    let numbers = samples::numbers(metric, of, run, measured)?;
+                    let verdicts = verdicts(thresholds, |a| numbers.aggregate(a));
+                    (Samples::Trend(numbers), verdicts)
+                }
+                Bounded::Rate { metric, thresholds } => {
+                    let marks = samples::marks(metric, of, run, measured)?;
+                    let verdicts = verdicts(thresholds, |a| marks.aggregate(a));
+                    (Samples::Rate(marks), verdicts)
+                }
+            };
             Ok(Judgement {
                 assert,
-                window,
+                window: samples::window(of, run, measured),
                 samples,
                 verdicts,
             })
@@ -230,21 +240,40 @@ pub fn judge<'a>(
         .collect()
 }
 
-/// The samples of `metric` in the window `of` of `run`, by what it measured, `measured`, with that
-/// window as the measurements end it: an assert's (ADR-127), or a comparison's in one of its runs
-/// (ADR-173).
+/// Each of `thresholds`, as its table writes it, with its verdict on its aggregation of the
+/// samples, by `aggregate`.
+pub(crate) fn verdicts<A: Copy + Into<Aggregation>>(
+    thresholds: &NonEmpty<Threshold<A>>,
+    aggregate: impl Fn(A) -> Option<f64>,
+) -> NonEmpty<(Threshold, Verdict)> {
+    thresholds.mapped_ref(|&threshold| {
+        let value = aggregate(threshold.aggregation());
+        (threshold.general(), Verdict::of(threshold, value))
+    })
+}
+
+/// The value of `compare` in `run`, by what it measured, `measured`: its aggregation of the run's
+/// samples in its window (ADR-173); `None` if there were none.
 ///
 /// # Errors
 /// [`VerdictError`] if `measured` lacks the records of the metric's flow, or holds another kind of
 /// records for it.
-pub fn sampled(
-    metric: &Metric,
-    of: FlowWindow,
+pub fn value(
+    compare: &Compare,
     run: &Run,
     measured: &Measurements,
-) -> Result<(Window, Samples), VerdictError> {
-    let samples = samples::samples(metric, of, run, measured)?;
-    Ok((samples::window(of, run, measured), samples))
+) -> Result<Option<f64>, VerdictError> {
+    let of = compare.window();
+    Ok(match compare.taken() {
+        Taken::Trend {
+            metric,
+            aggregation,
+        } => samples::numbers(metric, of, run, measured)?.aggregate(*aggregation),
+        Taken::Rate {
+            metric,
+            aggregation,
+        } => samples::marks(metric, of, run, measured)?.aggregate(*aggregation),
+    })
 }
 
 /// The asserts of `other`, a run of another scenario, if they can judge `run`: it has the same

@@ -9,9 +9,10 @@ use skein_common::testing::{ms, node_id};
 use super::*;
 use crate::ids::Link;
 use crate::records::Acted;
+use crate::scenario::Bounded;
 use crate::scenario::{Assert, Run, Scenario};
 use crate::testing::{played, static_node, threshold};
-use crate::verdict::{Verdict, Window};
+use crate::verdict::{Window, verdicts};
 
 /// Nodes 1 and 3 with EUDs, a probe between them, and an assert of each kind of samples:
 /// `reroute_s` after link cuts (a series that follows events), `delivered` (a rate) and
@@ -50,10 +51,18 @@ fn judged(assert: &Assert, (start, end): (u64, u64), samples: Samples) -> Judgem
             start: secs(start),
             end: secs(end),
         },
-        verdicts: assert
-            .thresholds()
-            .clone()
-            .mapped(|threshold| (threshold, Verdict::of(threshold, &samples))),
+        verdicts: match (assert.bounded(), &samples) {
+            (Bounded::Trend { thresholds, .. }, Samples::Trend(numbers)) => {
+                verdicts(thresholds, |a| numbers.aggregate(a))
+            }
+            (Bounded::Rate { thresholds, .. }, Samples::Rate(marks)) => {
+                verdicts(thresholds, |a| marks.aggregate(a))
+            }
+            (Bounded::Trend { .. }, Samples::Rate(_))
+            | (Bounded::Rate { .. }, Samples::Trend(_)) => {
+                panic!("{assert}: samples of the other nature")
+            }
+        },
         samples,
     }
 }
@@ -85,12 +94,12 @@ fn timeline(plot: Option<Plot>) -> Timeline {
 fn a_short_series_is_its_points_with_its_infinite_ones_once_and_every_event_on_its_axis() {
     let run = run();
     let reroute = assert(&run, "reroute");
-    let samples = Samples::Series(vec![
+    let samples = Samples::Trend(Numbers::Series(vec![
         (secs(10), 1.25),
         (secs(20), f64::INFINITY),
         (secs(20), f64::INFINITY),
         (secs(30), 0.5),
-    ]);
+    ]));
     let events = [
         event(10_000, EventKind::LinkCut),
         event(15_000, EventKind::LinkRestore),
@@ -132,11 +141,11 @@ fn a_series_of_more_than_the_points_is_each_buckets_smallest_median_and_largest(
     // One sample each 0.25 s over [0, 500) s, 0, 1, 2 and 3 in each second: each 1-s bucket's
     // median is its 2nd smallest.
     let series = |n: u64| {
-        Samples::Series(
+        Samples::Trend(Numbers::Series(
             (0..n)
                 .map(|i| (ms(250 * i), f64::from(u32::try_from(i % 4).expect("small"))))
                 .collect(),
-        )
+        ))
     };
     let at_most = timeline(plot(&judged(reroute, (0, 500), series(1000)), &[]));
     assert!(
@@ -173,14 +182,14 @@ fn a_rate_is_its_share_of_yes_in_each_bucket_that_holds_samples() {
     let run = run();
     let arrives = assert(&run, "arrives");
     // [0, 50) s: buckets of 0.1 s.
-    let samples = Samples::Rate(vec![
+    let samples = Samples::Rate(YesNo(vec![
         (ms(50), true),
         (ms(60), false),
         (ms(99), true),
         (ms(10_000), true),
         // The window's end is in the last bucket.
         (secs(50), false),
-    ]);
+    ]));
     let rate = timeline(plot(&judged(arrives, (0, 50), samples), &[]));
     let share = |start, end, yes| Share {
         bucket: Bucket {
@@ -205,10 +214,10 @@ fn a_time_axis_takes_in_a_sample_outside_its_window() {
     let run = run();
     let arrives = assert(&run, "arrives");
     // A second's sample at its start, before the window that starts within it.
-    let samples = Samples::Rate(vec![(secs(1), true), (secs(2), true)]);
+    let samples = Samples::Rate(YesNo(vec![(secs(1), true), (secs(2), true)]));
     let rate = timeline(plot(&judged(arrives, (1, 3), samples), &[]));
     assert_eq!((rate.from, rate.to), (secs(1), secs(3)));
-    let early = Samples::Rate(vec![(ms(500), true)]);
+    let early = Samples::Rate(YesNo(vec![(ms(500), true)]));
     let rate = timeline(plot(&judged(arrives, (1, 3), early), &[]));
     assert_eq!((rate.from, rate.to), (ms(500), secs(3)));
 }
@@ -217,7 +226,7 @@ fn a_time_axis_takes_in_a_sample_outside_its_window() {
 fn values_without_a_time_are_their_distribution_and_end_below_one_by_their_infinite_share() {
     let run = run();
     let formed = assert(&run, "formed");
-    let samples = Samples::Values(vec![3.0, 1.0, 2.0, 2.0, f64::INFINITY]);
+    let samples = Samples::Trend(Numbers::Values(vec![3.0, 1.0, 2.0, 2.0, f64::INFINITY]));
     let plot = plot(&judged(formed, (0, 60), samples), &[]).expect("samples");
     assert_eq!(
         plot.view,
@@ -234,7 +243,10 @@ fn a_distribution_of_more_than_the_points_steps_at_equally_spaced_nearest_ranks(
     let run = run();
     let formed = assert(&run, "formed");
     let values: Vec<f64> = (1..=2000_u32).map(f64::from).collect();
-    let plot = plot(&judged(formed, (0, 60), Samples::Values(values)), &[]);
+    let plot = plot(
+        &judged(formed, (0, 60), Samples::Trend(Numbers::Values(values))),
+        &[],
+    );
     let Some(View::Distribution(distribution)) = plot.map(|plot| plot.view) else {
         panic!("a distribution");
     };
@@ -246,9 +258,9 @@ fn a_distribution_of_more_than_the_points_steps_at_equally_spaced_nearest_ranks(
 }
 
 #[rstest]
-#[case::a_series("reroute", Samples::Series(Vec::new()))]
-#[case::a_rate("arrives", Samples::Rate(Vec::new()))]
-#[case::values_without_a_time("formed", Samples::Values(Vec::new()))]
+#[case::a_series("reroute", Samples::Trend(Numbers::Series(Vec::new())))]
+#[case::a_rate("arrives", Samples::Rate(YesNo(Vec::new())))]
+#[case::values_without_a_time("formed", Samples::Trend(Numbers::Values(Vec::new())))]
 fn an_assert_without_samples_has_no_plot(#[case] name: &str, #[case] samples: Samples) {
     let run = run();
     assert_eq!(

@@ -16,8 +16,9 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
 use super::{
-    Aggregation, AirtimeMeasure, Assert, AssertName, DatagramMeasure, Interfaces, Metric,
-    MetricKind, Nature, OfCategory, Pairs, Routes, SessionMeasure, SwitchCause,
+    Aggregation, AirtimeMeasure, Assert, AssertName, Bounded, DatagramMeasure, Interfaces, Metric,
+    MetricKind, Nature, OfCategory, Pairs, RateMetric, Routes, SessionMeasure, SwitchCause,
+    TrendMetric,
 };
 use crate::airtime::AirtimeCategory;
 use crate::scenario::Scenario;
@@ -205,31 +206,37 @@ pub(crate) fn check_asserts<I: Clone>(
     let mut problems = Vec::new();
     for (position, (index, raw)) in (1..).zip(raw) {
         let (given, selection, thresholds) = raw.split();
-        let default = || AssertName::default_for(selection.metric, position);
+        let kind = selection.metric;
+        let default = || AssertName::default_for(kind, position);
         let name = names
             .name(given, default)
             .map_err(|name| NonEmpty::new(AssertProblem::NameTaken(name)));
         let window = when(&selection, nodes, end);
-        let nature = selection.metric.nature();
+        let not_for_samples = |aggregation| AssertProblem::NotForSamples {
+            metric: kind,
+            aggregation,
+        };
+        // By the kind's nature, so they are reported with the selection's problems; the metric
+        // built has it (`a_metric_is_built_of_its_kinds_nature`), so `Bounded::fit` refuses none.
+        let nature = kind.nature();
         let unfit: Vec<AssertProblem> = thresholds
             .iter()
             .filter(|threshold| !nature.takes(threshold.aggregation()))
-            .map(|threshold| AssertProblem::NotForSamples {
-                metric: selection.metric,
-                aggregation: threshold.aggregation(),
-            })
+            .map(|threshold| not_for_samples(threshold.aggregation()))
             .collect();
         let fit = NonEmpty::try_from_vec(unfit).map_or(Ok(()), Err);
         let metric = metric(&selection, &flows);
         let thresholds = NonEmpty::try_from_vec(thresholds)
             .ok()
-            .ok_or_else(|| NonEmpty::new(AssertProblem::NoThresholds(selection.metric)));
-        match both(both(both(both(name, window), fit), metric), thresholds) {
-            Ok(((((name, window), ()), metric), thresholds)) => asserts.push(Assert {
+            .ok_or_else(|| NonEmpty::new(AssertProblem::NoThresholds(kind)));
+        let bounded = both(both(fit, metric), thresholds).and_then(|(((), metric), thresholds)| {
+            Bounded::fit(metric, &thresholds).map_err(|unfit| unfit.mapped(not_for_samples))
+        });
+        match both(both(name, window), bounded) {
+            Ok(((name, window), bounded)) => asserts.push(Assert {
                 name,
-                metric,
                 window,
-                thresholds,
+                bounded,
             }),
             Err(found) => problems.extend(found.into_iter().map(|p| (index.clone(), p))),
         }
@@ -420,9 +427,11 @@ impl Subject {
 /// A metric of a flow, before its flow is known.
 #[derive(Debug, Clone, Copy)]
 enum OfFlow {
+    Delivered,
     Datagrams(DatagramMeasure),
     Reroute,
     Throughput,
+    Completed,
     Sessions(SessionMeasure),
 }
 
@@ -469,7 +478,8 @@ fn selected(
     flows: &BTreeMap<&FlowName, Option<Measure>>,
 ) -> Result<Metric, NonEmpty<AssertProblem>> {
     let kind = raw.metric;
-    let airtime = |measure| Metric::Airtime {
+    let trend = |metric| Ok(Metric::Trend(metric));
+    let airtime = |measure| TrendMetric::Airtime {
         measure,
         band: raw.band,
     };
@@ -478,47 +488,48 @@ fn selected(
         originator: raw.originator,
     };
     let of_flow = match kind {
-        MetricKind::ControlPct => return Ok(airtime(AirtimeMeasure::Control)),
-        MetricKind::FloodPct => return Ok(airtime(AirtimeMeasure::Flood)),
-        MetricKind::BusyPct => return Ok(airtime(AirtimeMeasure::Busy)),
-        MetricKind::FormationS => return Ok(Metric::Formation { node: raw.node }),
-        MetricKind::RouteChangesPerMin => return Ok(Metric::RouteChanges(routes)),
+        MetricKind::ControlPct => return trend(airtime(AirtimeMeasure::Control)),
+        MetricKind::FloodPct => return trend(airtime(AirtimeMeasure::Flood)),
+        MetricKind::BusyPct => return trend(airtime(AirtimeMeasure::Busy)),
+        MetricKind::FormationS => return trend(TrendMetric::Formation { node: raw.node }),
+        MetricKind::RouteChangesPerMin => return trend(TrendMetric::RouteChanges(routes)),
         MetricKind::Looped => {
-            return Ok(Metric::Looped {
-                originator: raw.originator,
-            });
+            let originator = raw.originator;
+            return Ok(Metric::Rate(RateMetric::Looped { originator }));
         }
-        MetricKind::RouteSwitchS => return route_switch(raw.event, routes).map_err(NonEmpty::new),
-        MetricKind::Peers => return Ok(Metric::Peers(interfaces(raw))),
-        MetricKind::OnChannel => return Ok(Metric::OnChannel(interfaces(raw))),
+        MetricKind::RouteSwitchS => {
+            return route_switch(raw.event, routes)
+                .map(Metric::Trend)
+                .map_err(NonEmpty::new);
+        }
+        MetricKind::Peers => return trend(TrendMetric::Peers(interfaces(raw))),
+        MetricKind::OnChannel => return Ok(Metric::Rate(RateMetric::OnChannel(interfaces(raw)))),
         MetricKind::ChannelMhz => {
-            let band = raw.band.ok_or_else(|| {
-                NonEmpty::new(AssertProblem::Needs {
-                    metric: kind,
-                    selector: Selector::Band,
-                })
-            })?;
-            return Ok(Metric::ChannelMhz {
-                node: raw.node,
-                band,
-            });
+            let needs = AssertProblem::Needs {
+                metric: kind,
+                selector: Selector::Band,
+            };
+            let (node, band) = (raw.node, raw.band.ok_or_else(|| NonEmpty::new(needs))?);
+            return trend(TrendMetric::ChannelMhz { node, band });
         }
-        MetricKind::ChannelMoveS => return Ok(Metric::ChannelMove { node: raw.node }),
+        MetricKind::ChannelMoveS => return trend(TrendMetric::ChannelMove { node: raw.node }),
         MetricKind::Frames => {
-            return of_category(raw).map(Metric::Frames).map_err(NonEmpty::new);
+            return of_category(raw)
+                .map(|of| Metric::Trend(TrendMetric::Frames(of)))
+                .map_err(NonEmpty::new);
         }
         MetricKind::AirtimePct => {
             return of_category(raw)
-                .map(Metric::CategoryAirtime)
+                .map(|of| Metric::Trend(TrendMetric::CategoryAirtime(of)))
                 .map_err(NonEmpty::new);
         }
-        MetricKind::Delivered => OfFlow::Datagrams(DatagramMeasure::Delivered),
+        MetricKind::Delivered => OfFlow::Delivered,
         MetricKind::DelayS => OfFlow::Datagrams(DatagramMeasure::Delay),
         MetricKind::PdvS => OfFlow::Datagrams(DatagramMeasure::Pdv),
         MetricKind::GapS => OfFlow::Datagrams(DatagramMeasure::Gap),
         MetricKind::RerouteS => OfFlow::Reroute,
         MetricKind::ThroughputMbps => OfFlow::Throughput,
-        MetricKind::Completed => OfFlow::Sessions(SessionMeasure::Completed),
+        MetricKind::Completed => OfFlow::Completed,
         MetricKind::HandshakeS => OfFlow::Sessions(SessionMeasure::Handshake),
         MetricKind::TtfbS => OfFlow::Sessions(SessionMeasure::FirstByte),
         MetricKind::TtlbS => OfFlow::Sessions(SessionMeasure::LastByte),
@@ -547,13 +558,17 @@ fn selected(
         receiver: raw.receiver,
     };
     let metric = match of_flow {
-        OfFlow::Datagrams(measure) => Ok(Metric::Datagrams { measure, of: pairs }),
+        OfFlow::Delivered => Ok(Metric::Rate(RateMetric::Delivered(pairs))),
+        OfFlow::Datagrams(measure) => {
+            Ok(Metric::Trend(TrendMetric::Datagrams { measure, of: pairs }))
+        }
         OfFlow::Reroute => raw
             .event
-            .map(|after| Metric::Reroute { of: pairs, after })
+            .map(|after| Metric::Trend(TrendMetric::Reroute { of: pairs, after }))
             .ok_or(AssertProblem::NoEvent(kind)),
-        OfFlow::Throughput => Ok(Metric::Throughput(pairs)),
-        OfFlow::Sessions(measure) => Ok(Metric::Sessions { measure, flow }),
+        OfFlow::Throughput => Ok(Metric::Trend(TrendMetric::Throughput(pairs))),
+        OfFlow::Completed => Ok(Metric::Rate(RateMetric::Completed(flow))),
+        OfFlow::Sessions(measure) => Ok(Metric::Trend(TrendMetric::Sessions { measure, flow })),
     };
     both(
         measured.map_err(NonEmpty::new),
@@ -594,9 +609,9 @@ const fn of_category(raw: &Selection) -> Result<OfCategory, AssertProblem> {
 /// # Errors
 /// [`AssertProblem::NoEvent`] without an event, [`AssertProblem::EventNotTaken`] for one that takes
 /// nothing off routes.
-fn route_switch(event: Option<EventKind>, routes: Routes) -> Result<Metric, AssertProblem> {
+fn route_switch(event: Option<EventKind>, routes: Routes) -> Result<TrendMetric, AssertProblem> {
     let metric = MetricKind::RouteSwitchS;
     let event = event.ok_or(AssertProblem::NoEvent(metric))?;
     let after = SwitchCause::of(event).ok_or(AssertProblem::EventNotTaken { metric, event })?;
-    Ok(Metric::RouteSwitch { routes, after })
+    Ok(TrendMetric::RouteSwitch { routes, after })
 }

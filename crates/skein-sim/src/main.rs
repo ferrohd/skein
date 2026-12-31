@@ -501,10 +501,7 @@ fn compared(comparisons: &Comparisons, dir: PathBuf) -> Result<ComparedRun, Fail
     let values = comparisons
         .compares()
         .iter()
-        .map(|compare| {
-            verdict::sampled(compare.metric(), compare.window(), &run, &measured)
-                .map(|(_, samples)| samples.aggregate(compare.aggregation()))
-        })
+        .map(|compare| verdict::value(compare, &run, &measured))
         .collect::<Result<Vec<_>, _>>()?;
     let judgements = verdict::judge(Fitting::own(&run), &measured)?;
     let held = judgements.iter().filter(|j| j.passed()).count();

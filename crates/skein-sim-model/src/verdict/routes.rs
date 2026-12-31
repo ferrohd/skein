@@ -28,7 +28,7 @@ use skein_common::identity::NodeId;
 use skein_common::radio::Band;
 
 use super::Window;
-use super::statistics::Samples;
+use super::statistics::YesNo;
 use super::{events_in, picks};
 use crate::records::{Played, PlayedEvent, RouteSample};
 use crate::scenario::{Routes, SwitchCause};
@@ -243,7 +243,7 @@ pub(super) fn looped(
     nodes: &BTreeSet<NodeId>,
     originator: Option<NodeId>,
     window: Window,
-) -> Samples {
+) -> YesNo {
     // Each second's last dump of each node.
     let mut seconds: BTreeMap<u64, BTreeMap<NodeId, &Dump>> = BTreeMap::new();
     for node in tables.nodes() {
@@ -263,7 +263,7 @@ pub(super) fn looped(
             marks.push((Duration::from_secs(second), loops(towards, &next)));
         }
     }
-    Samples::Rate(marks)
+    YesNo(marks)
 }
 
 /// Whether following `next`, each node's next hop towards `towards`, from some node comes back to

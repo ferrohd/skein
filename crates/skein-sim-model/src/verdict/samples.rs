@@ -39,15 +39,15 @@ use std::time::Duration;
 use skein_common::identity::NodeId;
 
 use super::routes::{self, Tables};
-use super::statistics::Samples;
+use super::statistics::{Numbers, YesNo};
 use super::{VerdictError, Window, count_f64, events_in, picks, radio};
 use crate::records::{
     ChannelSecond, Datagram, DatagramEvent, Destination, FlowRecords, Measurements, MetricsFile,
     Progress, Session, StreamSecond,
 };
 use crate::scenario::{
-    AirtimeMeasure, BulkLoad, DatagramMeasure, EventKind, Flow, FlowName, FlowWindow, Metric,
-    Pairs, Run, SessionMeasure, Traffic,
+    AirtimeMeasure, BulkLoad, DatagramMeasure, EventKind, Flow, FlowName, FlowWindow, MetricRef,
+    Pairs, RateMetric, Run, SessionMeasure, Traffic, TrendMetric,
 };
 
 /// Bits in a megabit.
@@ -61,96 +61,90 @@ pub(super) fn window(of: FlowWindow, run: &Run, measured: &Measurements) -> Wind
     }
 }
 
-impl Metric {
+impl MetricRef<'_> {
     /// The files of the run's `metrics/` its samples come from, each once: the records of
     /// [`Measurements`] it reads besides its flow's file and the events, which every judgement
-    /// reads. Beside `samples`, which reads them: a metric that reads another file changes both.
+    /// reads. Beside `numbers` and `marks`, which read them: a metric that reads another file
+    /// changes both.
     #[must_use]
-    pub const fn reads(&self) -> &'static [MetricsFile] {
+    pub const fn reads(self) -> &'static [MetricsFile] {
         match self {
-            Self::Datagrams { .. }
-            | Self::Reroute { .. }
-            | Self::Throughput(_)
-            | Self::Sessions { .. } => &[],
-            Self::Airtime { .. } => &[MetricsFile::Channel],
-            Self::Formation { .. }
-            | Self::RouteSwitch { .. }
-            | Self::RouteChanges(_)
-            | Self::Looped { .. } => &[MetricsFile::Routes],
-            Self::Peers(_) => &[MetricsFile::Interfaces, MetricsFile::Stations],
-            Self::OnChannel(_) | Self::ChannelMhz { .. } | Self::ChannelMove { .. } => {
-                &[MetricsFile::Interfaces]
-            }
-            Self::Frames(_) | Self::CategoryAirtime(_) => {
-                &[MetricsFile::Channel, MetricsFile::Airtime]
-            }
+            Self::Trend(metric) => match metric {
+                TrendMetric::Datagrams { .. }
+                | TrendMetric::Reroute { .. }
+                | TrendMetric::Throughput(_)
+                | TrendMetric::Sessions { .. } => &[],
+                TrendMetric::Airtime { .. } => &[MetricsFile::Channel],
+                TrendMetric::Formation { .. }
+                | TrendMetric::RouteSwitch { .. }
+                | TrendMetric::RouteChanges(_) => &[MetricsFile::Routes],
+                TrendMetric::Peers(_) => &[MetricsFile::Interfaces, MetricsFile::Stations],
+                TrendMetric::ChannelMhz { .. } | TrendMetric::ChannelMove { .. } => {
+                    &[MetricsFile::Interfaces]
+                }
+                TrendMetric::Frames(_) | TrendMetric::CategoryAirtime(_) => {
+                    &[MetricsFile::Channel, MetricsFile::Airtime]
+                }
+            },
+            Self::Rate(metric) => match metric {
+                RateMetric::Delivered(_) | RateMetric::Completed(_) => &[],
+                RateMetric::Looped { .. } => &[MetricsFile::Routes],
+                RateMetric::OnChannel(_) => &[MetricsFile::Interfaces],
+            },
         }
     }
 }
 
-/// The samples of `metric` in the window `of`, an assert's or a comparison's, from what `run`
-/// measured.
+/// The samples of `metric`, of numbers, in the window `of`, an assert's or a comparison's, from
+/// what `run` measured.
 ///
 /// # Errors
 /// [`VerdictError`] if `measured` lacks the records of the metric's flow, or holds other ones.
-#[expect(
-    clippy::too_many_lines,
-    reason = "an arm per metric, each with its records"
-)]
-pub(super) fn samples(
-    metric: &Metric,
+pub(super) fn numbers(
+    metric: &TrendMetric,
     of: FlowWindow,
     run: &Run,
     measured: &Measurements,
-) -> Result<Samples, VerdictError> {
+) -> Result<Numbers, VerdictError> {
     let window = window(of, run, measured);
     match metric {
-        Metric::Datagrams { measure, of } => {
+        TrendMetric::Datagrams { measure, of } => {
             let rows = datagrams(measured, &of.flow)?;
-            Ok(match measure {
-                DatagramMeasure::Delivered => delivered(rows, of, &pairs(run, &of.flow), window),
-                DatagramMeasure::Delay => Samples::Series(
-                    delays(rows, of, window)
-                        .map(|(_, sent, delay)| (sent, seconds(delay)))
-                        .collect(),
-                ),
-                DatagramMeasure::Pdv => Samples::Series(pdv(rows, of, window)),
-                DatagramMeasure::Gap => Samples::Series(gaps(rows, of, window)),
-            })
+            Ok(Numbers::Series(match measure {
+                DatagramMeasure::Delay => delays(rows, of, window)
+                    .map(|(_, sent, delay)| (sent, seconds(delay)))
+                    .collect(),
+                DatagramMeasure::Pdv => pdv(rows, of, window),
+                DatagramMeasure::Gap => gaps(rows, of, window),
+            }))
         }
-        Metric::Reroute { of, after } => {
+        TrendMetric::Reroute { of, after } => {
             let rows = datagrams(measured, &of.flow)?;
             let window = cut_to_flow(window, run, &of.flow);
-            Ok(Samples::Series(reroutes(
+            Ok(Numbers::Series(reroutes(
                 rows, of, *after, measured, window,
             )))
         }
-        Metric::Throughput(of) => match measured.flows.get(&of.flow) {
+        TrendMetric::Throughput(of) => match measured.flows.get(&of.flow) {
             Some(FlowRecords::Datagrams(rows)) => {
                 let window = cut_to_flow(window, run, &of.flow);
                 let pairs = pairs(run, &of.flow);
-                Ok(Samples::Series(throughput(rows, of, &pairs, window)))
+                Ok(Numbers::Series(throughput(rows, of, &pairs, window)))
             }
             Some(FlowRecords::Stream(seconds)) => {
                 let window = cut_to_flow(window, run, &of.flow);
                 let pair = flow(run, &of.flow).and_then(stream_pair);
-                Ok(Samples::Series(stream_throughput(
+                Ok(Numbers::Series(stream_throughput(
                     seconds, of, pair, window,
                 )))
             }
             Some(FlowRecords::Sessions(_)) => Err(VerdictError::OtherRecords(of.flow.clone())),
             None => Err(VerdictError::NoRecords(of.flow.clone())),
         },
-        Metric::Sessions { measure, flow } => match measured.flows.get(flow) {
-            Some(FlowRecords::Sessions(sessions)) => {
-                Ok(session_samples(sessions, *measure, window))
-            }
-            Some(FlowRecords::Datagrams(_) | FlowRecords::Stream(_)) => {
-                Err(VerdictError::OtherRecords(flow.clone()))
-            }
-            None => Err(VerdictError::NoRecords(flow.clone())),
-        },
-        Metric::Airtime { measure, band } => Ok(Samples::Series(
+        TrendMetric::Sessions { measure, flow } => {
+            Ok(session_times(sessions(measured, flow)?, *measure, window))
+        }
+        TrendMetric::Airtime { measure, band } => Ok(Numbers::Series(
             measured
                 .channel
                 .iter()
@@ -159,61 +153,102 @@ pub(super) fn samples(
                 .map(|second| (second.t, share(second, *measure)))
                 .collect(),
         )),
-        Metric::Formation { node } => Ok(Samples::Values(routes::formation(
+        TrendMetric::Formation { node } => Ok(Numbers::Values(routes::formation(
             &Tables::of(&measured.routes),
             &run.nodes().keys().copied().collect(),
             *node,
             window,
         ))),
-        Metric::RouteSwitch { routes, after } => Ok(Samples::Series(routes::route_switch(
+        TrendMetric::RouteSwitch { routes, after } => Ok(Numbers::Series(routes::route_switch(
             &Tables::of(&measured.routes),
             &measured.events,
             *after,
             *routes,
             window,
         ))),
-        Metric::RouteChanges(routes) => Ok(Samples::Values(routes::route_changes(
+        TrendMetric::RouteChanges(routes) => Ok(Numbers::Values(routes::route_changes(
             &Tables::of(&measured.routes),
             *routes,
             window,
         ))),
-        Metric::Looped { originator } => Ok(routes::looped(
-            &Tables::of(&measured.routes),
-            &run.nodes().keys().copied().collect(),
-            *originator,
-            window,
-        )),
-        Metric::Peers(of) => Ok(Samples::Series(radio::peers(
+        TrendMetric::Peers(of) => Ok(Numbers::Series(radio::peers(
             &measured.interfaces,
             &measured.stations,
             *of,
             window,
         ))),
-        Metric::OnChannel(of) => Ok(radio::on_channel(&measured.interfaces, *of, window)),
-        Metric::ChannelMhz { node, band } => Ok(Samples::Series(radio::channel_mhz(
+        TrendMetric::ChannelMhz { node, band } => Ok(Numbers::Series(radio::channel_mhz(
             &measured.interfaces,
             *node,
             *band,
             window,
         ))),
-        Metric::ChannelMove { node } => Ok(Samples::Series(radio::channel_move(
+        TrendMetric::ChannelMove { node } => Ok(Numbers::Series(radio::channel_move(
             &measured.interfaces,
             &measured.events,
             *node,
             window,
         ))),
-        Metric::Frames(of) => Ok(Samples::Series(radio::frames(
+        TrendMetric::Frames(of) => Ok(Numbers::Series(radio::frames(
             &measured.airtime,
             &measured.channel,
             *of,
             window,
         ))),
-        Metric::CategoryAirtime(of) => Ok(Samples::Series(radio::airtime_pct(
+        TrendMetric::CategoryAirtime(of) => Ok(Numbers::Series(radio::airtime_pct(
             &measured.airtime,
             &measured.channel,
             *of,
             window,
         ))),
+    }
+}
+
+/// The samples of `metric`, of yes or no, in the window `of`, an assert's or a comparison's, from
+/// what `run` measured.
+///
+/// # Errors
+/// [`VerdictError`] if `measured` lacks the records of the metric's flow, or holds other ones.
+pub(super) fn marks(
+    metric: &RateMetric,
+    of: FlowWindow,
+    run: &Run,
+    measured: &Measurements,
+) -> Result<YesNo, VerdictError> {
+    let window = window(of, run, measured);
+    match metric {
+        RateMetric::Delivered(of) => {
+            let rows = datagrams(measured, &of.flow)?;
+            Ok(delivered(rows, of, &pairs(run, &of.flow), window))
+        }
+        RateMetric::Completed(flow) => Ok(YesNo(
+            sessions(measured, flow)?
+                .iter()
+                .filter(|session| window.contains(session.started))
+                .map(|session| (session.started, session.end.is_completed()))
+                .collect(),
+        )),
+        RateMetric::Looped { originator } => Ok(routes::looped(
+            &Tables::of(&measured.routes),
+            &run.nodes().keys().copied().collect(),
+            *originator,
+            window,
+        )),
+        RateMetric::OnChannel(of) => Ok(radio::on_channel(&measured.interfaces, *of, window)),
+    }
+}
+
+/// The sessions of session flow `flow`.
+fn sessions<'m>(
+    measured: &'m Measurements,
+    flow: &FlowName,
+) -> Result<&'m [Session], VerdictError> {
+    match measured.flows.get(flow) {
+        Some(FlowRecords::Sessions(sessions)) => Ok(sessions),
+        Some(FlowRecords::Datagrams(_) | FlowRecords::Stream(_)) => {
+            Err(VerdictError::OtherRecords(flow.clone()))
+        }
+        None => Err(VerdictError::NoRecords(flow.clone())),
     }
 }
 
@@ -304,7 +339,7 @@ fn delivered(
     of: &Pairs,
     pairs: &BTreeSet<(NodeId, NodeId)>,
     window: Window,
-) -> Samples {
+) -> YesNo {
     let got: BTreeSet<(NodeId, u64, NodeId)> = rows
         .iter()
         .filter_map(|row| match row.event {
@@ -332,7 +367,7 @@ fn delivered(
             marks.push((row.t, got.contains(&(row.sender, row.seq, receiver))));
         }
     }
-    Samples::Rate(marks)
+    YesNo(marks)
 }
 
 /// Each received datagram `of` takes that was sent in the window: its sender and receiver, when it
@@ -521,27 +556,20 @@ fn stream_throughput(
         .collect()
 }
 
-/// A session metric's samples.
-fn session_samples(sessions: &[Session], measure: SessionMeasure, window: Window) -> Samples {
-    let started = sessions.iter().filter(|s| window.contains(s.started));
-    let times = |time: fn(Progress) -> Option<Duration>| {
-        Samples::Series(
-            started
-                .clone()
-                .filter_map(|s| time(s.end.progress()).map(|time| (s.started, seconds(time))))
-                .collect(),
-        )
+/// A session metric's samples: each session's time of `measure`, if it got there.
+fn session_times(sessions: &[Session], measure: SessionMeasure, window: Window) -> Numbers {
+    let time: fn(Progress) -> Option<Duration> = match measure {
+        SessionMeasure::Handshake => |p| p.times()[1],
+        SessionMeasure::FirstByte => |p| p.times()[2],
+        SessionMeasure::LastByte => |p| p.times()[3],
     };
-    match measure {
-        SessionMeasure::Completed => Samples::Rate(
-            started
-                .map(|session| (session.started, session.end.is_completed()))
-                .collect(),
-        ),
-        SessionMeasure::Handshake => times(|p| p.times()[1]),
-        SessionMeasure::FirstByte => times(|p| p.times()[2]),
-        SessionMeasure::LastByte => times(|p| p.times()[3]),
-    }
+    Numbers::Series(
+        sessions
+            .iter()
+            .filter(|s| window.contains(s.started))
+            .filter_map(|s| time(s.end.progress()).map(|time| (s.started, seconds(time))))
+            .collect(),
+    )
 }
 
 /// A band's second's share, of `measure`.

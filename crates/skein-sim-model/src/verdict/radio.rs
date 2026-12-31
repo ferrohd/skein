@@ -28,7 +28,7 @@ use skein_common::identity::NodeId;
 use skein_common::radio::{Band, PeerLink};
 
 use super::Window;
-use super::statistics::Samples;
+use super::statistics::YesNo;
 use super::{count_f64, events_in, picks};
 use crate::records::{
     AirtimeSample, ChannelSecond, InterfaceSample, Played, PlayedEvent, StationSample,
@@ -104,12 +104,8 @@ pub(super) fn peers(
 }
 
 /// `on_channel` of `of`.
-pub(super) fn on_channel(
-    interfaces: &[InterfaceSample],
-    of: Interfaces,
-    window: Window,
-) -> Samples {
-    Samples::Rate(
+pub(super) fn on_channel(interfaces: &[InterfaceSample], of: Interfaces, window: Window) -> YesNo {
+    YesNo(
         dumps(interfaces, of, window)
             .map(|(dump, _)| (dump.t, dump.frequency.is_some()))
             .collect(),

@@ -335,7 +335,7 @@ fn each_sample_is_at_its_dumps_events_or_seconds_time() {
     );
     assert_eq!(
         on_channel(&interfaces, EVERY_INTERFACE, window(0.0, 60.0)),
-        Samples::Rate(vec![(at(1.0), true), (at(2.5), false)])
+        YesNo(vec![(at(1.0), true), (at(2.5), false)])
     );
     assert_eq!(
         super::channel_mhz(&interfaces, None, Mesh5, window(0.0, 60.0)),

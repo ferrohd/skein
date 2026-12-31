@@ -53,10 +53,11 @@ mod values;
 pub(crate) use asserts::check::{AssertProblem, Selection};
 pub use asserts::{
     Aggregation, AggregationError, AirtimeMeasure, Assert, AssertName, AssertNameError,
-    DatagramMeasure, Interfaces, Metric, MetricKind, OfCategory, Pairs, Percentile, Routes,
-    SessionMeasure, SwitchCause, Threshold, ThresholdError,
+    DatagramMeasure, Interfaces, MetricKind, MetricRef, OfCategory, Pairs, Percentile,
+    RateAggregation, RateMetric, Routes, SessionMeasure, SwitchCause, Threshold, ThresholdError,
+    TrendAggregation, TrendMetric,
 };
-pub(crate) use asserts::{Comparison, Inequality, Nature};
+pub(crate) use asserts::{Bounded, Comparison, Inequality, Metric, Nature};
 pub(crate) use events::check::EventProblem;
 pub use events::{
     Action, EudChange, Event, EventKind, JamLength, LinkChange, LinkChangeKind, OnBands,

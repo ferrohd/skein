@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of the files each metric reads: what [`Metric::reads`] names is what its samples come
+//! Tests of the files each metric reads: what [`MetricRef::reads`] names is what its samples come
 //! from, no more and no less.
 
 use std::collections::BTreeMap;
@@ -20,6 +20,7 @@ use crate::records::{
 };
 use crate::scenario::{Assert, Scenario};
 use crate::testing::{flow_name, percent, played, static_node};
+use crate::verdict::Samples;
 
 /// A run of nodes 1 and 3 with EUDs and 2 without, with a probe, a TCP bulk flow and TLS sessions
 /// from 1 to 3, and one assert of `fields`, the fields of an `[[assert]]` table but its
@@ -235,7 +236,12 @@ fn a_metric_reads_the_files_its_samples_come_from(
     assert_eq!(assert.metric().reads(), files);
     let all = measured();
     let samples_of = |files: &[MetricsFile]| {
-        samples(assert.metric(), assert.window(), &run, &only(&all, files)).expect("samples")
+        let (of, measured) = (assert.window(), only(&all, files));
+        match assert.metric() {
+            MetricRef::Trend(metric) => numbers(metric, of, &run, &measured).map(Samples::Trend),
+            MetricRef::Rate(metric) => marks(metric, of, &run, &measured).map(Samples::Rate),
+        }
+        .expect("samples")
     };
     // The files it reads are enough: the others change none of its samples.
     assert_eq!(samples_of(files), samples_of(MetricsFile::VARIANTS));

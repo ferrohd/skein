@@ -7,28 +7,32 @@ use proptest::prelude::*;
 use rstest::rstest;
 
 use super::*;
+use crate::scenario::Aggregation;
 
-fn aggregation(text: &str) -> Aggregation {
-    text.parse().expect("an aggregation")
+/// The aggregation of numbers `text` names.
+#[track_caller]
+fn aggregation(text: &str) -> TrendAggregation {
+    let aggregation: Aggregation = text.parse().expect("an aggregation");
+    aggregation.try_into().expect("of numbers")
 }
 
 /// `values` as a series, the n-th at n seconds: a trend.
-fn series(values: &[f64]) -> Samples {
+fn series(values: &[f64]) -> Numbers {
     let at = (0_u64..).map(Duration::from_secs);
-    Samples::Series(at.zip(values.iter().copied()).collect())
+    Numbers::Series(at.zip(values.iter().copied()).collect())
 }
 
 /// `values` without times: a trend too.
-fn untimed(values: &[f64]) -> Samples {
-    Samples::Values(values.to_vec())
+fn untimed(values: &[f64]) -> Numbers {
+    Numbers::Values(values.to_vec())
 }
 
 /// Ten samples, 1 to 10 when sorted.
 const ONE_TO_TEN: [f64; 10] = [7.0, 1.0, 10.0, 3.0, 2.0, 9.0, 5.0, 4.0, 6.0, 8.0];
 
 /// `yes` samples that were yes, of `of`.
-fn rate(yes: usize, of: usize) -> Samples {
-    Samples::Rate(
+fn rate(yes: usize, of: usize) -> YesNo {
+    YesNo(
         (0_u64..)
             .map(Duration::from_secs)
             .zip((0..of).map(|n| n < yes))
@@ -52,11 +56,10 @@ fn rate(yes: usize, of: usize) -> Samples {
 #[case::just_above_p10("p(10.001)", Some(2.0))]
 #[case::the_lowest_percentile("p(0.001)", Some(1.0))]
 #[case::the_count("count", Some(10.0))]
-#[case::no_rate("rate", None)]
 fn each_aggregation_of_a_trend_is_its_definitions(
     #[case] text: &str,
     #[case] value: Option<f64>,
-    #[values(series, untimed)] trend: fn(&[f64]) -> Samples,
+    #[values(series, untimed)] trend: fn(&[f64]) -> Numbers,
 ) {
     assert_eq!(trend(&ONE_TO_TEN).aggregate(aggregation(text)), value);
 }
@@ -70,7 +73,7 @@ fn each_aggregation_of_a_trend_is_its_definitions(
 fn an_infinite_sample_is_the_largest_and_makes_the_mean_infinite(
     #[case] text: &str,
     #[case] value: f64,
-    #[values(series, untimed)] trend: fn(&[f64]) -> Samples,
+    #[values(series, untimed)] trend: fn(&[f64]) -> Numbers,
 ) {
     let samples = trend(&[2.0, f64::INFINITY, 1.0]);
     assert_eq!(samples.aggregate(aggregation(text)), Some(value));
@@ -79,30 +82,28 @@ fn an_infinite_sample_is_the_largest_and_makes_the_mean_infinite(
 #[test]
 fn a_rate_is_the_share_of_yes_and_its_count_is_every_sample() {
     let samples = rate(3, 4);
-    assert_eq!(samples.aggregate(Aggregation::Rate), Some(0.75));
-    assert_eq!(samples.aggregate(Aggregation::Count), Some(4.0));
+    assert_eq!(samples.aggregate(RateAggregation::Rate), Some(0.75));
+    assert_eq!(samples.aggregate(RateAggregation::Count), Some(4.0));
 }
 
 #[rstest]
-#[case::the_mean("avg")]
-#[case::the_smallest("min")]
-#[case::the_largest("max")]
-#[case::the_median("med")]
-#[case::a_percentile("p(95)")]
-fn a_rate_has_no_aggregation_of_a_trend(#[case] text: &str) {
-    assert_eq!(rate(3, 4).aggregate(aggregation(text)), None);
-}
-
-#[rstest]
-#[case::an_empty_series(Samples::Series(Vec::new()))]
-#[case::no_values(Samples::Values(Vec::new()))]
-#[case::an_empty_rate(rate(0, 0))]
-fn no_samples_have_no_aggregation_not_even_a_count(
-    #[case] samples: Samples,
-    #[values("avg", "min", "max", "med", "p(95)", "count", "rate")] text: &str,
+#[case::an_empty_series(Numbers::Series(Vec::new()))]
+#[case::no_values(Numbers::Values(Vec::new()))]
+fn no_numbers_have_no_aggregation_not_even_a_count(
+    #[case] numbers: Numbers,
+    #[values("avg", "min", "max", "med", "p(95)", "count")] text: &str,
 ) {
-    assert_eq!(samples.count(), 0);
-    assert_eq!(samples.aggregate(aggregation(text)), None);
+    assert_eq!(Samples::Trend(numbers.clone()).count(), 0);
+    assert_eq!(numbers.aggregate(aggregation(text)), None);
+}
+
+#[rstest]
+fn no_marks_have_no_aggregation_not_even_a_count(
+    #[values(RateAggregation::Rate, RateAggregation::Count)] aggregation: RateAggregation,
+) {
+    let marks = rate(0, 0);
+    assert_eq!(Samples::Rate(marks.clone()).count(), 0);
+    assert_eq!(marks.aggregate(aggregation), None);
 }
 
 /// The nearest-rank percentile as its definition says: the smallest sample that at least N % of
@@ -129,7 +130,7 @@ proptest! {
         thousandths in 1_u32..=100_000,
     ) {
         let text = format!("p({}.{:03})", thousandths / 1000, thousandths % 1000);
-        let samples = Samples::Values(values.clone());
+        let samples = Numbers::Values(values.clone());
         prop_assert_eq!(
             samples.aggregate(aggregation(&text)),
             Some(by_definition(&values, thousandths)),

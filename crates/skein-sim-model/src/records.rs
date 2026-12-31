@@ -666,7 +666,7 @@ pub struct Measurements {
 
 /// A file of the run's `metrics/` (ADR-111, ADR-112): one of the records of [`Measurements`] that
 /// a metric's samples may come from besides its flow's file and the events, which every judgement
-/// reads. [`Metric::reads`](crate::scenario::Metric::reads) names those of each metric.
+/// reads. [`MetricRef::reads`](crate::scenario::MetricRef::reads) names those of each metric.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
 pub enum MetricsFile {
     /// `channel.csv`: [`Measurements::channel`].

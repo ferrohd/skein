@@ -16,7 +16,7 @@ use crate::records::{
     Destination, FlowRecords, InterfaceSample, Progress, RouteSample, Session, SessionEnd,
     SessionFailure, StationSample, StreamSecond,
 };
-use crate::scenario::{EventKind, Scenario};
+use crate::scenario::{EventKind, Scenario, TrendAggregation};
 use crate::testing::{flow_name, percent, played, static_node, threshold};
 
 /// Nodes 1 and 3 with EUDs, 2 without; a flow of each kind with a file, between them; then
@@ -549,9 +549,16 @@ fn a_verdict_gives_its_reason_and_its_label(
 
 #[test]
 fn a_verdict_of_samples_holds_their_aggregation() {
+    let thresholds = NonEmpty::new(threshold("p(95) < 1.5").fit().expect("of numbers"));
+    let numbers = Numbers::Values(vec![1.0]);
     assert_eq!(
-        Verdict::of(threshold("p(95) < 1.5"), &Samples::Values(vec![1.0])),
-        pass(1.0)
+        super::verdicts(&thresholds, |a: TrendAggregation| numbers.aggregate(a)),
+        NonEmpty::new((threshold("p(95) < 1.5"), pass(1.0)))
+    );
+    assert_eq!(
+        Verdict::of(threshold("p(95) < 1.5"), None),
+        Verdict::NoData,
+        "no samples"
     );
 }
 
@@ -824,19 +831,25 @@ fn each_sample_is_at_its_sending_silence_event_second_or_session() {
     assert_eq!(
         samples(&run, &measured),
         [
-            Samples::Rate(vec![
+            Samples::Rate(YesNo(vec![
                 (ms(10_000), true),
                 (ms(10_020), true),
                 (ms(10_040), false)
-            ]),
-            Samples::Series(vec![(ms(10_000), 0.004), (ms(10_020), 0.01)]),
-            Samples::Series(vec![(ms(10_000), 0.0), (ms(10_020), 0.006)]),
-            Samples::Series(vec![(ms(10_004), 0.026)]),
-            Samples::Series(vec![(ms(10_010), 0.026)]),
-            Samples::Series(vec![(secs(10.0), 8.0)]),
-            Samples::Rate(vec![(secs(5.0), true), (secs(20.0), false)]),
-            Samples::Series(vec![(secs(5.0), 0.03)]),
-            Samples::Series(vec![(secs(3.0), 30.0)]),
+            ])),
+            Samples::Trend(Numbers::Series(vec![
+                (ms(10_000), 0.004),
+                (ms(10_020), 0.01)
+            ])),
+            Samples::Trend(Numbers::Series(vec![
+                (ms(10_000), 0.0),
+                (ms(10_020), 0.006)
+            ])),
+            Samples::Trend(Numbers::Series(vec![(ms(10_004), 0.026)])),
+            Samples::Trend(Numbers::Series(vec![(ms(10_010), 0.026)])),
+            Samples::Trend(Numbers::Series(vec![(secs(10.0), 8.0)])),
+            Samples::Rate(YesNo(vec![(secs(5.0), true), (secs(20.0), false)])),
+            Samples::Trend(Numbers::Series(vec![(secs(5.0), 0.03)])),
+            Samples::Trend(Numbers::Series(vec![(secs(3.0), 30.0)])),
         ]
     );
 }
