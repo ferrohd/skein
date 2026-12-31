@@ -3,8 +3,8 @@
 
 //! Tests of the desired state and of every label's text form.
 
-use skein_common::config::{BandVerdict, DownReason};
 use skein_common::name::assert_text_forms;
+use skein_config::{BandVerdict, DownReason};
 
 use super::*;
 use crate::testing::{self, GROUND, PASSPHRASE};

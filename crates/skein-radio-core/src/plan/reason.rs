@@ -8,10 +8,10 @@
 
 use std::fmt;
 
-use skein_common::config::DownReason;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{Regdomain, TxLevel};
+use skein_config::DownReason;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::observed::MayRun;

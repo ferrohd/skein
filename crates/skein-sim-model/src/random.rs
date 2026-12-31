@@ -22,8 +22,8 @@ use std::f64::consts::TAU;
 
 use sha2::{Digest as _, Sha256};
 use skein_common::identity::NodeId;
-use skein_common::keystream::Keystream;
 use skein_common::name::{TextForm, UnknownName};
+use skein_config::keystream::Keystream;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::ids::{FlowIndex, Link, Seed};

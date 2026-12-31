@@ -18,6 +18,7 @@ workspace = true
 [dependencies]
 serde.workspace = true
 skein-common.workspace = true
+skein-config.workspace = true
 # ADR-198: `/state`'s plan carries radiod's core's own kinds.
 skein-radio-core.workspace = true
 strum.workspace = true
@@ -25,13 +26,14 @@ thiserror.workspace = true
 
 [features]
 # Test helpers for the servers' and the clients' tests: the golden JSON in `fixtures` and the
-# constructors in `testing`, which assess skein-common's reference node.
-test-util = ["skein-common/test-util"]
+# constructors in `testing`, which assess the reference node.
+test-util = ["skein-common/test-util", "skein-config/test-util"]
 
 [dev-dependencies]
 rstest.workspace = true
 serde_json.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
+skein-config = { workspace = true, features = ["test-util"] }
 skein-passphrase.workspace = true
 # Its integration tests read the golden JSON as a client does, through the `test-util` items.
 skein-api = { workspace = true, features = ["test-util"] }

@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Tests of the plan, on desired states the validator builds from skein-common's fixtures (the
+//! Tests of the plan, on desired states the validator builds from the reference node's fixtures (the
 //! Nix output, `checks.rust-fixtures`): node 7 of the mesh `alpha`, whose default 5 dBi antennas
 //! give 15 dBm on `mesh24` (20 dBm EIRP) and 22 dBm on `mesh5` (27 dBm EIRP, 05 §2.3).
 
 use insta::assert_snapshot;
 use rstest::rstest;
-use skein_common::config::{DownReason, MissingItem};
 use skein_common::radio::{Band, Mounting, TxLevel};
+use skein_config::{DownReason, MissingItem};
 
 use super::*;
 use crate::observed::UnitState;

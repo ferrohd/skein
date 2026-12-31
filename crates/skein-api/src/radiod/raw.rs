@@ -6,8 +6,8 @@
 //! the checked types leave the module.
 
 use serde::{Deserialize, Deserializer, Serialize};
-use skein_common::config::{CheckId, DownReasonKind, MissingItemKind};
 use skein_common::radio::PerBand;
+use skein_config::{CheckId, DownReasonKind, MissingItemKind};
 use skein_radio_core::{BandActionKind, OutcomeKind};
 
 use super::{BodyError, Down};

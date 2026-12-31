@@ -14,9 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use insta::assert_snapshot;
-use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
+use skein_common::fixtures::PROFILES_JSON;
 use skein_common::identity::NodeId;
 use skein_common::testing::node_id;
+use skein_config::fixtures::DEFAULTS_TOML;
 use skein_sim::testbed::session::{self, Paths, RunError};
 use skein_sim::testbed::{LinkState, Netns, NodeBed};
 use skein_sim_model::examples;

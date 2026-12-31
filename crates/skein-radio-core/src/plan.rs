@@ -25,11 +25,11 @@
 use std::fmt;
 use std::time::Instant;
 
-use skein_common::config::{self, BandRules, BandVerdict, DownReason, Mesh5Plan, Mesh24Plan};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{PerBand, Regdomain, TxLevel};
-use skein_common::tx_power::{TxCeiling, TxPower};
+use skein_config::tx_power::{TxCeiling, TxPower};
+use skein_config::{self as config, BandRules, BandVerdict, DownReason, Mesh5Plan, Mesh24Plan};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::desired::Desired;
@@ -57,7 +57,7 @@ pub use reason::{
 ///
 /// ```compile_fail,E0639
 /// use skein_radio_core::{BandAction, TxPowerReason};
-/// use skein_common::tx_power::TxPower;
+/// use skein_config::tx_power::TxPower;
 ///
 /// fn forge(power: TxPower) -> BandAction<()> {
 ///     BandAction::SetTxPower { power, reason: TxPowerReason::NotSet }
