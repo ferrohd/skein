@@ -31,7 +31,8 @@
 //! Other crates' tests take the example scenarios from `examples` and build this crate's values with
 //! `testing` (feature `test-util`).
 
-// Here, not in `[workspace.lints]`: Cargo refuses `[lints.clippy]` beside `workspace = true`.
+// Not in the crate's `[lints]`: Cargo refuses `[lints.clippy]` beside `workspace = true`. Not in
+// `[workspace.lints]` yet: other crates' tests still write `unreachable!` (9 uses).
 #![warn(clippy::unreachable)]
 
 mod airtime;
