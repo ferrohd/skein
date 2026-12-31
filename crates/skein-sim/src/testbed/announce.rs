@@ -394,7 +394,7 @@ impl Announcements for NetnsAnnouncements {
         let frame = announcement(end.address(), eud_address(node));
         let name = end.name();
         let entrance = self.entrances.get(Netns::Eud(node))?;
-        in_netns(entrance, move || {
+        in_netns(entrance, move |_| {
             send(name.as_str(), &frame).map_err(|errno| PortError::Announce(node, errno.into()))
         })
         .await

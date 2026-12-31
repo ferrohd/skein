@@ -43,6 +43,7 @@ use netlink_packet_core::DefaultNla;
 use skein_common::identity::{MacAddress, NodeId, WIPHY_PERMANENT_ADDRESS, WIPHYS_DIR};
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
+use tokio::runtime::Handle;
 use tokio::task::{JoinError, JoinHandle};
 use tracing::Span;
 use wl_nl80211::Nl80211Handle;
@@ -118,10 +119,12 @@ fn new_radio(radio: Radio) -> Message<Hwsim> {
 }
 
 /// The radios port over generic netlink: a socket for hwsim and nl80211 per node, opened with its
-/// node's first radio. A node's radios live as long as its socket does. The sockets are behind a
-/// lock held for no request, so one node's radios are made or destroyed while another's are.
-#[derive(Debug, Default)]
+/// node's first radio, its connection run on the port's runtime. A node's radios live as long as
+/// its socket does. The sockets are behind a lock held for no request, so one node's radios are
+/// made or destroyed while another's are.
+#[derive(Debug)]
 pub(crate) struct Genl {
+    runtime: Handle,
     sockets: Mutex<BTreeMap<NodeId, Socket>>,
     /// The releases whose close was dropped before they ended ([`Release`]), which
     /// [`Genl::destroy_all`] waits for.
@@ -143,6 +146,16 @@ struct Socket {
 }
 
 impl Genl {
+    /// The radios port whose sockets' connections run on `runtime`.
+    #[must_use]
+    pub(crate) fn new(runtime: Handle) -> Self {
+        Self {
+            runtime,
+            sockets: Mutex::default(),
+            cut: Mutex::default(),
+        }
+    }
+
     /// The sockets, locked ([`lock()`]): a socket is put in or taken out in one step.
     fn sockets(&self) -> MutexGuard<'_, BTreeMap<NodeId, Socket>> {
         lock(&self.sockets)
@@ -154,16 +167,16 @@ impl Genl {
         let mut sockets = self.sockets();
         let socket = match sockets.entry(node) {
             Entry::Occupied(socket) => socket.into_mut(),
-            Entry::Vacant(free) => free.insert(Socket::open()?),
+            Entry::Vacant(free) => free.insert(Socket::open(&self.runtime)?),
         };
         Ok(socket.connection.handle().clone())
     }
 }
 
 impl Socket {
-    /// Opens a socket.
-    fn open() -> Result<Self, NetlinkError> {
-        let mut opened = Opened::<GenetlinkHandle>::open()?;
+    /// Opens a socket, its connection run on `runtime`.
+    fn open(runtime: &Handle) -> Result<Self, NetlinkError> {
+        let mut opened = Opened::<GenetlinkHandle>::open(runtime)?;
         // Every request gets its acknowledgement: the first radio's ID is 0, so `NEW_RADIO`'s ack
         // is a plain one, which netlink-proto would otherwise drop (measured in the VM test
         // `sim-testbed`, 2026-12-20).
@@ -283,7 +296,11 @@ impl Radios for Genl {
     }
 
     async fn destroy_all(self) -> Result<(), PortError> {
-        let Self { sockets, cut } = self;
+        let Self {
+            runtime: _,
+            sockets,
+            cut,
+        } = self;
         let sockets = mem::take(&mut *lock(&sockets));
         // Every socket is closed, all at once, as their releases' waits in the kernel overlap
         // (ADR-158), even after one fails; then every release a dropped close left is waited for.

@@ -19,6 +19,7 @@ use std::os::fd::{AsFd as _, AsRawFd as _};
 use futures::TryStreamExt as _;
 use rtnetlink::packet_route::link::{InfoData, InfoKind, InfoVeth, LinkAttribute, LinkMessage};
 use rtnetlink::{LinkMessageBuilder, LinkUnspec, LinkVeth};
+use tokio::runtime::Handle;
 
 use super::netlink::{Connection, GONE, NetlinkError, Opened, refused};
 use super::netns::in_netns;
@@ -30,12 +31,14 @@ use super::ports::{LinkEvents, Links, NetnsFd, Placed, PlacedVeth, PortError};
 pub(crate) struct Rtnl(Socket);
 
 impl Rtnl {
-    /// Opens the socket.
+    /// Opens the socket, its connection run on `runtime`.
     ///
     /// # Errors
     /// [`PortError::Netlink`] if the socket cannot be opened.
-    pub(crate) fn connect() -> Result<Self, PortError> {
-        Ok(Self(Socket(Opened::<rtnetlink::Handle>::open()?.spawn())))
+    pub(crate) fn connect(runtime: &Handle) -> Result<Self, PortError> {
+        Ok(Self(Socket(
+            Opened::<rtnetlink::Handle>::open(runtime)?.spawn(),
+        )))
     }
 }
 
@@ -128,8 +131,8 @@ impl Socket {
     /// A socket in `netns`, made by a thread that entered the namespace and ends afterwards
     /// ([`in_netns`]); its connection runs on the current runtime.
     async fn open_in(netns: &NetnsFd) -> Result<Self, PortError> {
-        let opened = in_netns(&netns.entrance(), || {
-            Ok(Opened::<rtnetlink::Handle>::open()?)
+        let opened = in_netns(&netns.entrance(), |runtime| {
+            Ok(Opened::<rtnetlink::Handle>::open(runtime)?)
         })
         .await?;
         Ok(Self(opened.spawn()))

@@ -56,9 +56,9 @@ impl NodeStates for NetnsStates {
 
     async fn open(&self, node: NodeId) -> Result<NetnsState, PortError> {
         let entrance = self.entrances.get(Netns::Node(node))?;
-        let (route, generic) = in_netns(entrance, || {
-            let route = Opened::<rtnetlink::Handle>::open()?;
-            let generic = Opened::<GenetlinkHandle>::open()?;
+        let (route, generic) = in_netns(entrance, |runtime| {
+            let route = Opened::<rtnetlink::Handle>::open(runtime)?;
+            let generic = Opened::<GenetlinkHandle>::open(runtime)?;
             Ok((route, generic))
         })
         .await?;

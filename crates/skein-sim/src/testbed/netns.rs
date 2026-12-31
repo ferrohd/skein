@@ -32,6 +32,7 @@ use std::path::{Path, PathBuf};
 
 use nix::mount::{MntFlags, MsFlags, mount, umount2};
 use nix::sched::{CloneFlags, setns, unshare};
+use tokio::runtime::Handle;
 
 use super::plan::Netns;
 use super::ports::{
@@ -96,23 +97,23 @@ async fn on_own_thread<T: Send + 'static>(
 }
 
 /// Runs `work` on a thread of its own ([`on_own_thread`]) that entered the network namespace at
-/// `entrance` and the current runtime: a socket `work` makes stays in the namespace, and registers
-/// with the runtime's reactor, which runs its connection afterwards.
+/// `entrance`, giving it the runtime that asked: a socket `work` makes stays in the namespace, and
+/// one that `work` opens for that runtime registers with its reactor, which runs its connection
+/// afterwards.
 pub(super) async fn in_netns<T: Send + 'static>(
     entrance: &Entrance,
-    work: impl FnOnce() -> Result<T, PortError> + Send + 'static,
+    work: impl FnOnce(&Handle) -> Result<T, PortError> + Send + 'static,
 ) -> Result<T, PortError> {
     let netns = entrance.netns();
     // The thread outlives this borrow, so it takes the entrance with it.
     let entrance = entrance.clone();
-    let runtime = tokio::runtime::Handle::current();
+    let runtime = Handle::current();
     on_own_thread(format!("netns {netns}"), move || {
         setns(&entrance, CloneFlags::CLONE_NEWNET).map_err(|errno| PortError::Enter {
             netns,
             source: errno.into(),
         })?;
-        let _runtime = runtime.enter();
-        work()
+        work(&runtime)
     })
     .await
 }
@@ -274,7 +275,7 @@ mod tests {
         let worked = Arc::clone(&ran);
         let entered = match entrances.get(netns) {
             Ok(entrance) => {
-                in_netns(entrance, move || {
+                in_netns(entrance, move |_| {
                     worked.store(true, Ordering::SeqCst);
                     Ok(())
                 })
