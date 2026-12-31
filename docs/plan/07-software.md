@@ -262,7 +262,7 @@ table below. The table is written as config fragments in `nix/pkgs/linux-skein/f
 |---|---|---|
 | `batman-adv` | pinned upstream release (latest release at bootstrap, chosen in WP0.2; nixpkgs `batman_adv` module) + `patches/fast-repair` | Part A only (Rev 2.1); module parameter `fast_repair`, default 1 in Skein (ADR-038, 04); the same module in sim and on hardware; every batman upgrade re-validates the patch (N5, R22); must build against each new kernel (N17). `nixosModules.batman-adv` builds it for the booted kernel and loads it at boot where `skein.batman.enable` is set (nodes by `skein.enable`, simhost) and the system boots a kernel; it installs to `updates/` and shadows the stock in-tree module (ADR-082); the pinned `batctl` is on every node, sim containers included |
 | `cfg80211` | the `cfg80211` of the booted kernel, from its own source, with Skein's patches: 0001 shares DFS state only among the wiphys of one network namespace (ADR-109); 0002 accepts a mesh point's IGTKs, which Linux refuses since 7.3, so PMF protects group-addressed management frames (ADR-131); 0003 acts on a released netlink socket only in its own network namespace (ADR-160); installed to `updates/`, shadowing the in-tree module; added by `nixosModules.linux-skein`, so nodes, simhost and the VM tests run the same one | 0001: in the simulator one node's radar or CAC no longer reaches the others (08 §2.2); a node's own radios share one namespace, so nothing changes for them; not offered to Linux for now (#277). 0002: fixes a Linux 7.3 regression, still in 7.4; accepted into wireless.git as `68b6fc8c8d31` (2026-12-28, without `Cc: stable`) and dropped once the booted kernel has it (#396). 0003: in the simulator a supplicant that exits on one node no longer takes another node's mesh down when their sockets have the same port ID (08 §2.2); sent upstream by the owner and dropped once the booted kernel has the fix. All three apply without fuzz and are re-checked with each kernel series (N17; 7.4: ADR-170) |
-| `wpa-supplicant` | release 2.12.2, pinned by Skein (signed tarball; nixpkgs' package and patches, the latter applied as nixpkgs applies them, without D-Bus and PC/SC) + hostap backport `1e07a2ade` (HE40 mesh on 2.4 GHz) + OpenWrt hostapd patches: 010 (mesh: allow DFS channels), 011 (mesh: deterministic channel on channel switch), 012 (nl80211: set HANDLE_DFS for mesh channel switch), 013 (nl80211: fail a channel switch that does not fit), 212 (needed by 460), 300 + 301 (mesh noscan), 460 + 463 (`mcast_rate` at mesh join), 464 (fix mesh OBSS check); `checks.wpa-supplicant-patches` compares them with their sources (ADR-084); they apply after nixpkgs' patches without fuzz (ADR-170) | without 010/011/012 a radar hit can split the mesh (verify on WPR, V-NET-9); 301 forces HE40 on 2.4 GHz, no 20/40 coexistence fallback (V-NET-14); 010 needs `country=` and 464 needs `fixed_freq=1` in the config (04 §4.1); mesh does a normal CAC (no background/zero-wait DFS); `mesh_nolearn` is not set by wpa_supplicant → radiod sets it with `iw` (§7.6) |
+| `wpa-supplicant` | release 2.12.2, pinned by Skein (signed tarball; nixpkgs' package and patches, the latter applied as nixpkgs applies them, without D-Bus and PC/SC) + hostap backport `1e07a2ade` (HE40 mesh on 2.4 GHz) + OpenWrt hostapd patches: 010 (mesh: allow DFS channels), 011 (mesh: deterministic channel on channel switch), 012 (nl80211: set HANDLE_DFS for mesh channel switch), 013 (nl80211: fail a channel switch that does not fit), 212 (needed by 460), 300 + 301 (mesh noscan), 460 + 463 (`mcast_rate` at mesh join), 464 (fix mesh OBSS check); `checks.wpa-supplicant-patches` compares them with their sources (ADR-084); they apply after nixpkgs' patches without fuzz (ADR-170) | without 010/011/012 a radar hit can split the mesh (verify on WPR, V-NET-9); 301 forces HE40 on 2.4 GHz, no 20/40 coexistence fallback (V-NET-14); 010 needs `country=` and 464 needs `fixed_freq=1` in the config (04 §4.1); mesh does a normal CAC (no background/zero-wait DFS); `mesh_nolearn` is not set by wpa_supplicant → radiod sets it over nl80211 (§7.6, ADR-210) |
 | `wireless-regdb` (stock, pinned) | upstream; its IT entry covers v1 (ADR-060) | no custom regdb in v1; `regdb-skein-ham` (custom signed) later (L5); runtime regdb switching (V-REG-4) only matters then |
 | `linux-firmware` | pinned revision | AW7916: `mediatek/mt7916_wm.bin`, `mt7916_wa.bin`, `mt7916_rom_patch.bin` (+ `mt7916_eeprom.bin`); AW7990 (MT7990 firmware in linux-firmware checked at WPR.1); WLE7002E25: ath12k firmware + Compex-only `board.bin`/`regdb.bin`; Wave5 `cnm/wave521c_k3_codec_fw.bin`; bump only after a soak run (N1) and with each kernel bump (N17) |
 | `wmediumd` | Mininet-WiFi fork (`ramonfontes/wmediumd`, branch `mininet-wifi`), pinned to a commit (no releases), with Skein's patches (`nix/pkgs/wmediumd/patches.nix`, ADR-087, ADR-089: one-way SNR update; HT/VHT rates; unicast management frames that follow the link; zeroed stations; a gray link's unicast data lost, ADR-204); `wmediumd -V` reports the pin | upstream wmediumd has no runtime link updates; the fork's wserver socket (`SNR_UPDATE`, `ERRPROB_UPDATE`, `POSITION_UPDATE` …) is driven by `skein-sim`, with `ONE_WAY_SNR_UPDATE` in SNR mode (V-SIM-2 closed, 08 §2.3, ADR-105); the VM test `wmediumd` checks the messages and replies skein-sim relies on, and the rates rate control settles at; the package's check phase tests the rate model against `tools/wifi-rates-reference` and the frame records' lost counts, and loads each mode's configuration under valgrind |
@@ -313,19 +313,19 @@ return (ADR-064, N16).
 | Routing | batman-adv (pinned release) | fast-repair patch |
 
 ### 6.2 Common stack
-tokio, tracing (+ journald), serde/toml, prost, axum + askama + htmx, hyper (the daemons' clients, ADR-184),
-prometheus-client, clap, thiserror/anyhow,
+tokio, tracing (+ journald through tracing-journald, ADR-206), serde/toml, prost, axum + askama + htmx, hyper (the
+daemons' clients, ADR-184), prometheus-client, clap, thiserror/anyhow,
 netlink crates (rust-netlink: `wl-nl80211`, `netlink-packet-*`, `genetlink`, `rtnetlink`; ADR-093, ADR-168; Skein's
 requests, the batman-adv generic-netlink module among them, in `skein-netlink`, ADR-178), `zbus` (`skein-systemd`,
 ADR-097, ADR-186),
 nftables JSON, wpa_supplicant control-socket client, gstreamer-rs, libyuv bindings, usb-gadget, evdev/hidraw, hmac/hkdf,
 zeroize (secrets wiped on drop, ADR-115), zerocopy (skein-sim's Ethernet, IPv4 and UDP headers, ADR-138, and in
 the same way wmediumd's frame records, wserver's messages, the flows' datagram header and RTP's), tokio-util
-(cancellation tokens and tasks aborted on drop, ADR-157), quick-xml, sd-notify (watchdog). This is the starting point,
-not a closed list: further crates are added once they pass the ADR-081 vetting (fit, guarantees, boundary, health,
-cost). Every dependency is declared once in the root `[workspace.dependencies]`; crates inherit it
-(`name.workspace = true`, `checks.workspace-deps`). Lints: the `[workspace.lints]` table (incl. `clippy::pedantic`),
-every warning an error in the checks; `unsafe` only in FFI wrappers.
+(cancellation tokens and tasks aborted on drop, ADR-157), quick-xml, sd-notify (readiness and watchdog, ADR-206).
+This is the starting point, not a closed list: further crates are added once they pass the ADR-081 vetting (fit,
+guarantees, boundary, health, cost). Every dependency is declared once in the root `[workspace.dependencies]`; crates
+inherit it (`name.workspace = true`, `checks.workspace-deps`). Lints: the `[workspace.lints]` table (incl.
+`clippy::pedantic`), every warning an error in the checks; `unsafe` only in FFI wrappers.
 
 ### 6.3 Crates
 
@@ -336,7 +336,7 @@ every warning an error in the checks; `unsafe` only in FFI wrappers.
 | `skein-profiles` | lib | the profile data (ADR-190, from S3.16h): `profiles.json`'s types and loader, no re-check (profile data is checked by Nix only, ADR-076), the band limits and the power limits only they make; radiod, gossipd and the dashboard read it |
 | `skein-passphrase` | lib | the mesh passphrase (ADR-190, from S3.16e; ADR-076 item 3, ADR-115): the type, its errors and its file read; only the binaries `checks.passphrase-binaries` lists link it: radiod, gossipd, the simulator and its static mesh, the dashboard, and each skein-api client, which joins the list in its PR (ADR-198 item 5) |
 | `skein-config` | lib | the validator (ADR-190, from S3.16f): the validated node configuration (`assess`, `preview`, `load`), the checks of 05 §4 with the same rules as the Nix assertions on the defaults, the verdicts and plans with their proofs, the TX power formula (05 §2.3), the hashed DFS pair sequence from the mesh ID (`chan-seq-v1`), node-id-v1; radiod and the dashboard use it |
-| `skein-runtime` | lib | shared daemon code (ADR-075, created with S3.01): task supervision and shutdown (tokio-util, ADR-157), main-loop health → systemd watchdog (§8.1), Unix-socket HTTP server (`/status`, `/metrics`, `/events`) and client with retry/backoff (§7), Prometheus registry helpers, journald logging setup |
+| `skein-runtime` | lib | shared daemon code (ADR-075, created with S3.01; ADR-206): one `current_thread` runtime per daemon; task supervision and shutdown (tokio-util, ADR-157): one supervised `Task` type and a daemon's supervisor, a task's end exits the daemon with a failure, the drain bounded by the unit's `TimeoutStopSec`; the watchdog pinged only while every task runs (§8.1), sd_notify through `sd-notify`; journald logging through `tracing-journald`; Unix-socket HTTP server (`/status`, `/metrics`, `/events`, every SSE stream ended at the stop) and client with retry/backoff (§7, ADR-207), behind the Cargo features `server` and `client`, so a client-only binary compiles no axum; Prometheus registry helpers, each daemon's metrics prefixed `skein_<service>_`, errors labelled `kind`; release builds unwind, and a panic in one HTTP connection ends that connection only |
 | `skein-netlink` | lib | Skein's netlink requests and their parsing on rust-netlink (ADR-178, from S3.02c): the generic netlink codec, nl80211, batman-adv, the rtnetlink helpers, one connection type; concrete clients that convert into skein-common's `radio` vocabulary, used by radiod, linkd and the simulator; port traits stay with their consumers (ADR-175) |
 | `skein-systemd` | lib | systemd over D-Bus (ADR-186, from S3.04b): a client of systemd1's manager that starts, stops and resets units and reads their states, the job wait and the job results, with a validated unit name (systemd.unit(5)); each command within its connection's bound, `Within` for radiod, `AsSystemctl` for the simulator alone (ADR-192, ADR-199); no ports, which stay with its consumers (ADR-175); radiod starts its `wpa_supplicant@` units with it, the simulator its wmediumd and the nodes' containers (ADR-097), whose machined calls stay in skein-sim |
 | `skein-proto` | lib | protobuf definitions: gossip envelope and messages (§7.5), TAK protobuf (takproto) for cotd |
@@ -344,7 +344,7 @@ every warning an error in the checks; `unsafe` only in FFI wrappers.
 | `skein-radio-core` | lib | radiod's decisions, pure and synchronous (ADR-175; `checks.crate-deps`): the desired and observed state and the plan of actions with their reasons (a level-triggered reconciler), the DFS state machine (`mesh5` transmits only after CAC, typestate), the renderers of the wpa_supplicant, nftables, tc and dnsmasq configurations |
 | `skein-gossip-core` | lib | gossipd's protocol, pure and synchronous (ADR-175): the wire module (prost stays in it; only the HMAC and replay check builds the verified packet), the node table, announce and sync timing, rate limits |
 | `skein-link-core` | lib | linkd's decisions, pure and synchronous (ADR-175): the gray-zone state machine, dead and stale peers, per-band health, from the samples its shell reads |
-| `skein-radiod` | bin | the shell of `skein-radio-core` (ADR-175), a reconciler: profile + mounting → regdb/country, phys, TX power, coverage class, `mesh5` DFS pair (CAC, radar moves), wpa_supplicant configs (`mesh24`, `mesh5`), `mesh_nolearn` via `iw`, MACs, MTU, batman options, bridge (incl. `usb0` mdb entries), anycast service IP, nftables (filters incl. service-IP isolation, DSCP rewrite, container CS1, gateway NAT), tc caps, dnsmasq; gateway uplink health; gateway selection → default route (§7.6); nl80211/cfg80211 only, driver specifics in quirk modules `mt7915e`, `mt7996e`, `ath12k` (driver reload §8.1) |
+| `skein-radiod` | bin | the shell of `skein-radio-core` (ADR-175), a reconciler: profile + mounting → regdb/country, phys, TX power, coverage class, `mesh5` DFS pair (CAC, radar moves), wpa_supplicant configs (`mesh24`, `mesh5`), `mesh_nolearn` over nl80211 (with IPv6 off and the coverage class, actions of skein-radio-core's plan, ADR-210), MACs, MTU, batman options, bridge (incl. `usb0` mdb entries), anycast service IP, nftables (filters incl. service-IP isolation, DSCP rewrite, container CS1, gateway NAT), tc caps, dnsmasq; gateway uplink health; gateway selection → default route (§7.6); nl80211/cfg80211 only, driver specifics in quirk modules `mt7915e`, `mt7996e`, `ath12k` and `hwsim`, a closed enum of descriptors chosen by its `--card` argument (ADR-185, ADR-211; driver reload §8.1) |
 | `skein-linkd` | bin | the shell of `skein-link-core` (ADR-175): link telemetry, gray-zone control, peer removal (seen by fast repair), per-band health incl. firmware-hang detection (patterns from the quirk module), path API, congestion hints (§7.7, 04) |
 | `skein-gossipd` | bin | the shell of `skein-gossip-core` (ADR-175): own multicast protobuf gossip with HMAC; node table; conflict/mismatch detection (§7.5) |
 | `skein-pttd` | bin | control of GStreamer voice pipelines: talkgroups, dual-watch, TX gate, floor control, FEC adaptation, RTCP talker ID, tones, NATO 6-pin PTT (CM108 GPIO), accessory power switch, Mumble bridge (§7.1) |
@@ -374,13 +374,14 @@ All daemons: systemd `Type=notify` with `WatchdogSec=` (§8.1), `Restart=always`
 `/run/skein/<svc>.sock` with `GET /status` (JSON), `GET /metrics` (Prometheus), `GET /events` (SSE) where useful.
 Their request, response and event bodies are `skein-api`'s (ADR-177).
 Every service tolerates the others being down (retry with backoff: from 1 s, each delay 1.6 times the last, capped at
-15 s; a request times out after 10 s; ADR-184). DSCP is set per socket with `IP_TOS`
+15 s; a request times out after 10 s; ADR-184). A timed-out request is retried as one closed before its reply: GET,
+PUT and radiod's `/apply` with `If-Match`, never a plain POST (ADR-207). DSCP is set per socket with `IP_TOS`
 (batman derives the 802.1d priority from it at every hop, 04 QoS), so no daemon needs `CAP_NET_ADMIN` for priority.
 
 | Service | Runs as / caps | Inputs | Outputs | Key API |
 |---|---|---|---|---|
 | radiod | root (network config) | effective config (profile, mounting, mesh ID, antenna data, gateway, EUD toggle, talkgroups), hardware presence (card → quirk module), regdb/DFS events (CAC, radar), linkd per-band health, batman gateway list, gossip node table | wpa_supplicant configs/units, regdb/country, `mesh5` pair, TX power, coverage class, `mesh_nolearn`, MACs/MTU, batman/bridge/mdb/nft/tc/dnsmasq state, service IP on `br0`, transient hostname `skein-<N>` (ADR-086), gateway withdraw/restore, default route, chrony sources, driver reloads, persisted `node.toml` and passphrase file (ADR-182) | `POST /apply`, `PUT /passphrase`, `GET /state` |
-| linkd | `CAP_NET_ADMIN` | nl80211 station/survey, batman genl, wpa_supplicant ctrl (MESH-PEER events), kernel log (driver patterns from the quirk module, e.g. mt76 "message timeout") | peer removal (→ fast repair sees the neighbour dead at the next ELP run), gray-zone blocks, per-band health incl. firmware hang, congestion hints, link summaries | `GET /path/{N}`, `GET /links`, `GET /events` |
+| linkd | `CAP_NET_ADMIN` | nl80211 station/survey, batman genl, wpa_supplicant ctrl (MESH-PEER events), kernel log (driver patterns from the quirk module, e.g. mt76's `Message %08x (seq %d) timeout`, ADR-211) | peer removal (→ fast repair sees the neighbour dead at the next ELP run), gray-zone blocks, per-band health incl. firmware hang, congestion hints, link summaries | `GET /path/{N}`, `GET /links`, `GET /events` |
 | gossipd | unprivileged | local status from radiod, linkd, eudd, cotd (merged position), videod, pttd; mesh passphrase + mesh ID (HMAC key) | multicast gossip (AF41), node table, conflict/mismatch flags | `GET /nodes`, `GET /events` |
 | pttd | `audio` + `input` groups | ALSA, hidraw/evdev (CM108 GPIO: NATO 6-pin PTT), multicast RTP/RTCP, umurmur | RTP/RTCP (CS6), audio out, tones, talker events, accessory power on/off | `GET/PUT /talkgroups`, `POST /ptt` (test hook) |
 | videod | `video` group | V4L2 capture + Wave5 M2M, linkd (batman path throughput to each source), gossip (sources), MediaMTX (RTSP session open/close per path) | MPEG-TS multicast HQ/LQ (CS3) at the fixed ladder; on viewer nodes: HQ or LQ group join + stream for MediaMTX path `skein-<S>`; status JSON with reason strings | `GET /sources`, `GET /status`, `PUT /renditions` |
@@ -571,17 +572,21 @@ Protocol in `04-networking.md` (gossip section); summary:
 - Driver-agnostic (ADR-063): radiod and linkd use nl80211/cfg80211 only; driver-specific behaviour (firmware-hang
   detection, driver reload, coverage-class quirks, debugfs incl. radar injection) lives in per-driver quirk modules
   `mt7915e`, `mt7996e`, `ath12k`, selected from the configured card; in the simulator, `hwsim` (card `hwsim`), which
-  refuses a reload with its reason and leaves radar to the scenario's events (ADR-185).
+  refuses a reload with its reason and leaves radar to the scenario's events (ADR-185). The modules are a closed enum
+  of descriptors; a field for which docs/plan give no value reads unverified, and an unverified TX power path starts
+  no band (ADR-211).
 - TX power is set before the band starts and read back after the join (ADR-193). A restarted radiod adopts a band it
   finds running when its unit is active, its interface and channel match, its configuration file is the one radiod
   would render now and wpa_supplicant reports that file's `id_str`; radiod writes a band's file only while its unit is
-  stopped, in a directory that survives radiod's restarts (ADR-191).
-- `mesh_nolearn`: after each mesh join radiod sets `iw dev <if> set mesh_param mesh_nolearn 1`
-  (NL80211_MESHCONF_NOLEARN, upstream since Linux 5.9; wpa_supplicant does not set it), with `mesh_fwding=0` (V-NET-12
-  closed).
-- Coverage class: `iw phy <phy> set distance` with one value per node = the maximum of the two band settings (04: 5000 m
-  `mesh24`, 3000 m `mesh5` → 5000 m), because on mt7915e it applies to both bands of the card; only ACK/CCA timeouts
-  change (V-NET-2 closed). AQL + airtime fairness are active by default on mt7915e (V-NET-5 closed).
+  stopped, in `/run/skein/radiod`, which survives radiod's restarts (ADR-191, ADR-209).
+- `mesh_nolearn`: after each mesh join radiod plans `set-mesh-nolearn` from a read-back and sets
+  `NL80211_MESHCONF_NOLEARN` over nl80211 (upstream since Linux 5.9; refused before the join; wpa_supplicant does not
+  set it), with `mesh_fwding=0` (V-NET-12 closed; ADR-210).
+- Coverage class: one value per node from the maximum of the two band settings (04: 5000 m `mesh24`, 3000 m `mesh5` →
+  5000 m, class 12 as `iw phy <phy> set distance` computes it, 04 §4.2), because on mt7915e it applies to both bands of
+  the card; planned as `set-coverage-class` when the value differs, and not where the card's quirk module has none
+  (hwsim) (ADR-210); only ACK/CCA timeouts change (V-NET-2 closed). AQL + airtime fairness are active by default on
+  mt7915e (V-NET-5 closed).
 - Anycast service IP (ADR-065): `10.73.255.254` on `br0` of every node; the nftables bridge filter drops ARP and IP for
   it on `bat0` in both directions, so it never crosses the mesh and every EUD reaches its own node's services (§7.4).
 - Containers: bridged podman/netavark network by default; CS1 (bulk) marking by container subnet in the nftables
@@ -644,13 +649,15 @@ prometheus-node-exporter (wifi collector).
 - Hardware: systemd `RuntimeWatchdogSec=30s` (PID 1 pets the platform watchdog; kernel or PID 1 hang → reset) and
   `RebootWatchdogSec=10min`.
 - Services: `Type=notify` + `WatchdogSec=10s` per service; each daemon sends `WATCHDOG=1` only while its main loops are
-  healthy; `Restart=always`; `StartLimitBurst=5` within 60 s → reboot. radiod's loop pings every `WatchdogSec`/2 and
-  before each command, and bounds every command below that interval; a driver reload runs in a task (ADR-192).
+  healthy and every supervised task runs, and exits with a failure as soon as such a task ends (ADR-206);
+  `Restart=always`; `StartLimitBurst=5` within 60 s → reboot. radiod's loop pings every `WatchdogSec`/2 and before
+  each command, and bounds every command below that interval, the bound measured by S3.04d (ADR-208); a driver reload
+  runs in a task (ADR-192), which comes with the first quirk module that reloads (ADR-211).
 - Radio firmware hang (mt76, N1: MCU timeouts mt76#690, beaconing #912): skein-linkd detects no TX/RX progress on a
-  band for 10 s while peers are expected, or a driver hang pattern in the kernel log (quirk module; `mt7915e`: mt76
-  "message timeout") → skein-radiod reloads the driver through the card's quirk module (`mt7915e`, `mt7996e` or
-  `ath12k`: module remove/insert or PCI remove/rescan) and re-applies the radio config (incl. CAC on `mesh5`); max
-  3 reloads per 10 min, then reboot. Both bands drop during a reload.
+  band for 10 s while peers are expected, or a driver hang sign in the kernel log (quirk module; `mt7915e`: mt76's
+  `Message %08x (seq %d) timeout`, `mt7915/mcu.c:165`, ADR-211) → skein-radiod reloads the driver through the card's
+  quirk module (`mt7915e`, `mt7996e` or `ath12k`: module remove/insert or PCI remove/rescan) and re-applies the radio
+  config (incl. CAC on `mesh5`); max 3 reloads per 10 min, then reboot. Both bands drop during a reload.
 - Recovery limits (T27): service ≤ 15 s, radio ≤ 60 s (`mesh5`: plus its CAC, ADR-194), kernel hang → hardware reset
   ≤ 60 s.
 - `pcie_aspm=off` against ASPM panics (mt76#886). Tests: T27, WPR soak.

@@ -1,4 +1,4 @@
-# ADR-185 The hwsim quirk module: radar from the scenario, a reload refused with its reason; quirk descriptors in radiod's shell, shared at S4.09a
+# ADR-185 The hwsim quirk module: radar from the scenario, a reload refused with its reason; quirk descriptors in radiod's shell, shared at S4.09a **[Amended by ADR-211: items 3 and 4, a closed enum of const descriptors, `Unverified` where the plan gives no value, the card as `--card`, hwsim's assertions]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30

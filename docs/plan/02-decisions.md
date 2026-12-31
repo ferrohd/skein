@@ -578,7 +578,7 @@ Rejected: one attenuator network for both bands (cannot fade one band alone).
 Consequences: rig BOM and budget in `06-hardware.md`; AT-v1 cables both bands through diplexers; ADR-052's "no
 diplexers unless the card needs them" concerns the v2 carrier and is unchanged.
 
-**ADR-059 Operational defaults (Rev 2.1 B-list).** **[Amended by ADR-060: B28 MAC coverage; ADR-063: B2, B26; ADR-064: B8, B9; ADR-065: B5–B7; ADR-085 (docs/adr): gateway clarification]** Amends ADR-046 (gossip wire format, B28).
+**ADR-059 Operational defaults (Rev 2.1 B-list).** **[Amended by ADR-060: B28 MAC coverage; ADR-063: B2, B26; ADR-064: B8, B9; ADR-065: B5–B7; ADR-085 (docs/adr): gateway clarification; ADR-211 (docs/adr): B2, mt76's hang sign as the kernel prints it]** Amends ADR-046 (gossip wire format, B28).
 Accepted defaults that apply in all documents:
 
 | B | Topic | Default |
@@ -705,7 +705,7 @@ firmware (`cnm/wave521c_k3_codec_fw.bin`) must keep up with every bump; risk N17
 V-PLT-2 closed, V-PLT-6 new (J722S camera + wave5 on the latest kernel on the chosen kit); WP0.2 sets the kernel
 policy together with the batman-adv release pin.
 
-**ADR-063 Wi-Fi stack details.** **[Amended by ADR-084 (docs/adr): wpa_supplicant 2.12.2, patch set with sources, `country` and `fixed_freq=1` in the config; ADR-087 (docs/adr): Skein's patches to the wmediumd fork; ADR-185 (docs/adr): the hwsim quirk module for the simulator]** Amends ADR-040, ADR-048, ADR-055.
+**ADR-063 Wi-Fi stack details.** **[Amended by ADR-084 (docs/adr): wpa_supplicant 2.12.2, patch set with sources, `country` and `fixed_freq=1` in the config; ADR-087 (docs/adr): Skein's patches to the wmediumd fork; ADR-185 (docs/adr): the hwsim quirk module for the simulator; ADR-210 (docs/adr): `mesh_nolearn` and the coverage class over nl80211, as actions of radiod's plan]** Amends ADR-040, ADR-048, ADR-055.
 - `mesh_nolearn` is upstream (`NL80211_MESHCONF_NOLEARN`, Linux ≥ 5.9) but wpa_supplicant does not set it →
   `skein-radiod` runs `iw dev <if> set mesh_param mesh_nolearn 1` after the join (with `mesh_fwding=0`).
 - wpa_supplicant 2.12 (nixpkgs) + OpenWrt hostapd patches: 010 (mesh: allow DFS channels), 011 (mesh: deterministic

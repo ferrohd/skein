@@ -132,3 +132,9 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-203](0203-partition-merge.md) | partition-merge: a barbell split past the originator purge, the merge measured in RFC 6412's terms | Accepted | 2026-12-31 |
 | [ADR-204](0204-gray-link-in-wmediumd.md) | A gray link: wmediumd loses its unicast data frames, never acknowledged, while its broadcasts pass | Accepted | 2026-12-31 |
 | [ADR-205](0205-sim-loops-two-snapshots.md) | The simulator's no-loops counts a loop only if two snapshots in a row show it | Accepted | 2026-12-31 |
+| [ADR-206](0206-skein-runtime-supervision-unwinding-current-thread.md) | skein-runtime: supervised tasks that end the daemon, unwinding release builds, one `current_thread` runtime, sd-notify and tracing-journald | Accepted | 2026-12-31 |
+| [ADR-207](0207-timed-out-request-retried-like-one-closed-before-its-reply.md) | A timed-out request is retried like one closed before its reply | Accepted | 2026-12-31 |
+| [ADR-208](0208-command-bound-measured-first.md) | radiod's command bound is measured first, before radiod's shell runs a command | Accepted | 2026-12-31 |
+| [ADR-209](0209-radiod-wpa-supplicant-files.md) | radiod's wpa_supplicant files: configurations in `/run/skein/radiod`, a shared control directory kept, `scan_freq`, a 16-byte `id_str` | Accepted | 2026-12-31 |
+| [ADR-210](0210-radio-core-ipv6-coverage-class-mesh-nolearn.md) | skein-radio-core plans IPv6 off, the coverage class and `mesh_nolearn` as actions of their own | Accepted | 2026-12-31 |
+| [ADR-211](0211-quirk-modules-closed-enum-of-descriptors.md) | Quirk modules are a closed enum of const descriptors; a TX power path the plan does not give starts no band | Accepted | 2026-12-31 |

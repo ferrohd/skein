@@ -222,7 +222,7 @@ wpa_supplicant patches and the Wave5 firmware must keep up (risk N17).
 ```
 skein-radiod ──► wpa_supplicant@mesh24, @mesh5 ──► batman-adv bat0 (mesh24 added first) ──► br0 (+ usb0) ──► dnsmasq
      │            (@mesh5 only with mounting = ground: hashed DFS pair, CAC 60 s, radar → next pair of the order)
-     ├──► after mesh join: iw mesh_param mesh_nolearn 1 (with mesh_fwding=0); one distance per node (max of both bands)
+     ├──► after mesh join: mesh_nolearn 1 over nl80211 (with mesh_fwding=0); one coverage class per node (max of bands)
      ├──► bridge mdb on usb0 (SA, GeoChat, primary + secondary TG); anycast service IP on br0; nftables (bridge
      │    filters incl. anycast drop on bat0, DSCP rewrite, container CS1; NAT on gateways), tc caps
      ├──► gateway: uplink health (carrier + DHCP lease + ping 2 targets / 5 s) ──► batman gw_mode server|client
@@ -230,7 +230,8 @@ skein-radiod ──► wpa_supplicant@mesh24, @mesh5 ──► batman-adv bat0 (
      └──► radio recovery: reload the card driver (quirk module; mt7915e on AW7916) on linkd's firmware-hang report
           (≤ 3 per 10 min, then reboot)
 
-skein-linkd ◄── nl80211 + batman genl + wpa_supplicant ctrl + driver quirk module (mt7915e: kernel log "message timeout")
+skein-linkd ◄── nl80211 + batman genl + wpa_supplicant ctrl + driver quirk module (mt7915e: kernel log
+                "Message %08x (seq %d) timeout")
      ├──► wpa_supplicant: MESH_PEER_REMOVE (dead / gray-zone peer) ──► station gone ──► batman marks the
      │    neighbour dead at its next ELP run ──► fast-repair Part A (link throughput 0 in route comparison)
      ├──► per-band health / firmware hang ──► skein-radiod
@@ -259,7 +260,7 @@ Reliability (ADR-053; risks N1, N8): recovery without operator action (T27).
 |---|---|---|
 | Kernel / system | systemd `RuntimeWatchdogSec=30s` drives the hardware watchdog; `RebootWatchdogSec=10min` | kernel hang → hardware reset ≤ 60 s |
 | Services | `Type=notify`, `Restart=always`, per-service `WatchdogSec=10s`; `StartLimitBurst=5` in 60 s → reboot | service recovery ≤ 15 s |
-| Radio | `skein-linkd` detects a firmware hang (no TX/RX progress on a band for 10 s while peers are expected, or a driver-specific sign from the quirk module, e.g. mt76 "message timeout" in the kernel log); `skein-radiod` reloads the card driver via the quirk module (`mt7915e` on the AW7916; both bands restart; `mesh5` then needs its CAC), at most 3 reloads per 10 min, then reboot | radio recovery ≤ 60 s; `mesh5` ≤ 60 s plus its CAC (ADR-194) |
+| Radio | `skein-linkd` detects a firmware hang (no TX/RX progress on a band for 10 s while peers are expected, or a driver-specific sign from the quirk module, e.g. mt76's `Message %08x (seq %d) timeout` in the kernel log, ADR-211); `skein-radiod` reloads the card driver via the quirk module (`mt7915e` on the AW7916; both bands restart; `mesh5` then needs its CAC), at most 3 reloads per 10 min, then reboot | radio recovery ≤ 60 s; `mesh5` ≤ 60 s plus its CAC (ADR-194) |
 
 ## 6. Data flows
 
