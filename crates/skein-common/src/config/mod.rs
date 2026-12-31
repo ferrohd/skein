@@ -26,7 +26,7 @@ mod verdict;
 
 pub use error::{ConfigError, ConfigErrorKind};
 pub use mounting::Ground;
-pub use paths::{PROFILES_PATH, Paths, load};
+pub use paths::{Paths, load};
 pub use verdict::{
     BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, DownReasonKind,
     LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, MissingItemKind, Plan,
