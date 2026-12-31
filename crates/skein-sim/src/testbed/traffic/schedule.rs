@@ -91,10 +91,11 @@ impl Schedule {
     }
 
     /// An interval of `nanos`, held between the least and the most nanoseconds above 0 an `f64`
-    /// holds: a `NaN`, which no constructor gives, would be the least.
+    /// holds: `max` and `min` take the bound over a `NaN`, which no constructor gives, so it would
+    /// be the least.
     const fn of_nanos(nanos: f64) -> Self {
         Self {
-            interval_ns: nanos.clamp(f64::MIN_POSITIVE, f64::MAX),
+            interval_ns: nanos.max(f64::MIN_POSITIVE).min(f64::MAX),
         }
     }
 

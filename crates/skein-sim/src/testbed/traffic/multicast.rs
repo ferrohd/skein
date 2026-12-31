@@ -75,13 +75,19 @@ const RTP_HEADER_BYTES: u16 = 12;
 pub(super) const RTP_HEADER: usize = RTP_HEADER_BYTES as usize;
 /// A PTT datagram: its RTP header and payload.
 pub(super) const RTP_DATAGRAM: u16 = RTP_HEADER_BYTES + OPUS_PAYLOAD;
-/// The Opus payload's bytes after the flow's header, which starts it: a payload shorter than the
-/// header fails to compile here (E0080, the subtraction's overflow).
+/// The Opus payload's bytes after the flow's header, which starts it ([`PttDatagram`]): a payload
+/// shorter than the header fails to compile here (E0080, with the assertion's message).
 #[expect(
     clippy::as_conversions,
     reason = "u16 to usize widens; From is not callable in a const"
 )]
-const OPUS_AFTER_HEADER: usize = OPUS_PAYLOAD as usize - HEADER;
+const OPUS_AFTER_HEADER: usize = {
+    assert!(
+        OPUS_PAYLOAD as usize >= HEADER,
+        "a PTT frame's Opus payload holds the flow's header"
+    );
+    OPUS_PAYLOAD as usize - HEADER
+};
 /// RTP version 2 in a packet's first two bits, no padding, extension or CSRC (RFC 3550 §5.1).
 const RTP_VERSION: u8 = 0x80;
 /// The marker bit in the second byte.

@@ -185,3 +185,8 @@ async fn a_future_is_waited_for_until_the_deadline_and_for_ever_without_one() {
     assert_eq!(Deadline::Never.within(slow).await, Some(()));
     assert_eq!(start.elapsed(), ms(50));
 }
+
+#[test]
+fn a_nan_of_nanoseconds_is_the_least_interval() {
+    assert_eq!(Schedule::of_nanos(f64::NAN).interval_ns, f64::MIN_POSITIVE);
+}
