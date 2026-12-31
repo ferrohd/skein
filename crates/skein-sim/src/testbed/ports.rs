@@ -641,9 +641,6 @@ pub enum PortError {
     /// A unit that should be stopped runs: something other than skein-sim started it.
     #[error("{0} is already running")]
     AlreadyRunning(Unit),
-    /// A node's EUD could not announce itself (ADR-132).
-    #[error("node {0}'s EUD announcing itself")]
-    Announce(NodeId, #[source] io::Error),
     /// What the port would act on is not in the namespace it was given.
     #[error("the wrong network namespace")]
     Misplaced(#[from] Misplaced),
@@ -666,7 +663,6 @@ impl PortError {
             Self::NameTaken(_) => "name-taken",
             Self::Systemd(e) => e.kind(),
             Self::AlreadyRunning(_) => "already-running",
-            Self::Announce(..) => "announce",
             Self::Misplaced(_) => "misplaced",
         }
     }
