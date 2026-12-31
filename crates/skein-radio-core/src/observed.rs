@@ -4,9 +4,11 @@
 //! What the core knows of each band: what the shell read, and radiod's record of what it applied.
 
 use skein_common::config::{Mesh5Plan, Mesh24Plan};
+use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::{Band, PerBand};
 use skein_common::regulatory::Regdomain;
 use skein_common::tx_power::TxLevel;
+use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::plan::{BandAction, TxPowerReason};
 
@@ -31,6 +33,50 @@ pub enum MeshLink {
     Joined,
 }
 
+/// A band's `wpa_supplicant@<band>` unit, as the shell reads its `ActiveState` (skein-systemd's
+/// `state`, ADR-196 item 4), as far as the core needs it: whether a supplicant may run. The text
+/// form is its label.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitState {
+    /// `inactive`: not started, or stopped.
+    #[strum(to_string = "inactive")]
+    Inactive,
+    /// `failed`: stopped by a failure.
+    #[strum(to_string = "failed")]
+    Failed,
+    /// Any other `ActiveState` (`active`, `activating`, `reloading`, `deactivating`,
+    /// `maintenance`, `refreshing`): its processes may run.
+    #[strum(to_string = "running")]
+    Running,
+}
+
+impl TextForm for UnitState {
+    const WHAT: &'static str = "unit state";
+}
+
+/// Why a band's unit may run a supplicant: any state but `inactive`, or none read (ADR-196
+/// item 4). The text form is its label.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MayRun {
+    /// It runs, or is starting, stopping or reloading.
+    #[strum(to_string = "running")]
+    Running,
+    /// It failed, which is not `inactive`.
+    #[strum(to_string = "failed")]
+    Failed,
+    /// Its state is unread.
+    #[strum(to_string = "unread")]
+    Unread,
+}
+
+impl TextForm for MayRun {
+    const WHAT: &'static str = "unit that may run";
+}
+
 /// What the shell read of one band. Values are in their units' own rounding, so the core compares
 /// them exactly (ADR-183 item 5, ADR-116): a TX power the driver reads back in mBm is the
 /// [`TxLevel`] at or below it ([`TxLevel::from_mbm_floor`]), the whole dBm mac80211 sets.
@@ -46,6 +92,9 @@ pub struct Readings {
     pub card_max: Reading<TxLevel>,
     /// The regdomain the band's radio reports (05 §5.2 step 2).
     pub regdomain: Reading<Regdomain>,
+    /// The state of the band's `wpa_supplicant@<band>` unit (ADR-196 item 4): its unit outlives
+    /// a driver reload and radiod's restarts, and brings a reappearing interface up.
+    pub unit: Reading<UnitState>,
 }
 
 impl Readings {
@@ -55,6 +104,7 @@ impl Readings {
         tx_power: Reading::Unknown,
         card_max: Reading::Unknown,
         regdomain: Reading::Unknown,
+        unit: Reading::Unknown,
     };
 
     /// Whether the band has a mesh interface, as far as the shell read it.
@@ -62,6 +112,17 @@ impl Readings {
         match self.link {
             Reading::Known(MeshLink::NotJoined | MeshLink::Joined) => true,
             Reading::Known(MeshLink::NoInterface) | Reading::Unknown => false,
+        }
+    }
+
+    /// Why the band's unit may run a supplicant, unless the shell read it `inactive` (ADR-196
+    /// item 4).
+    pub(crate) const fn unit_may_run(self) -> Option<MayRun> {
+        match self.unit {
+            Reading::Known(UnitState::Inactive) => None,
+            Reading::Known(UnitState::Failed) => Some(MayRun::Failed),
+            Reading::Known(UnitState::Running) => Some(MayRun::Running),
+            Reading::Unknown => Some(MayRun::Unread),
         }
     }
 

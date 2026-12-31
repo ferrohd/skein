@@ -22,8 +22,10 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
   joins at the driver's default power and its level is set on an interface that exists; one function,
   `plan::in_order`, sets that order (ADR-193, ADR-196). The interface is created where it does not exist, for every
   card; an interface radiod created and has not started the band on (`Applied::InterfaceCreated`) is its own, so the
-  next start uses it. The TX power is set before every start, and a level on a band radiod has not started is never
-  recorded. A read-back is compared only after the join: before it mac80211 reports none, and a missing reading
+  next start uses it, and no interface is created under a unit that may run a supplicant (not read `inactive`): it is
+  stopped first (ADR-196 item 4). The TX power is set before every start, except where the formula's only term is the
+  unread card maximum (05 §6.2, L5; no shipped profile reaches it), and a level on a band radiod has not started is
+  never recorded. A read-back is compared only after the join: before it mac80211 reports none, and a missing reading
   changes nothing.
 - Verifying a run runs nothing: a band whose action failed is planned again at the next wake-up, at the latest the
   periodic observe, with no backoff and no state kept for it (ADR-189).

@@ -416,12 +416,12 @@ fn a_failed_set_tx_power_on_a_running_band_is_not_recorded_and_the_next_wake_up_
     failed(BandActionKind::Start),
     (Band::Mesh5, BandActionKind::Start)
 )]
-// A fresh node's plan starts each band: it stops none.
+// With no regdomain read, a fresh node's plan sets none.
 #[case::a_failure_of_an_action_the_band_does_not_have(
     GROUND,
-    failed(BandActionKind::Stop),
+    failed(BandActionKind::SetRegdomain),
     BandResult::Done,
-    (Band::Mesh24, BandActionKind::Stop)
+    (Band::Mesh24, BandActionKind::SetRegdomain)
 )]
 fn a_report_of_a_failed_action_the_plan_does_not_have_is_refused(
     #[case] node_toml: &str,
