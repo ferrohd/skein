@@ -353,10 +353,12 @@ the policy and do not repeat the structure (ADR-118, ADR-123).
 2. Ensure the regdb variant is loaded; set the country (`IT`); confirm the active regdomain via nl80211.
 3. Resolve the mounting: unset or `uas` → `mesh5` not started; `ground` → derive the `mesh5` pair sequence from the
    mesh ID and take the first pair not in non-occupancy (§3.4).
-4. Compute `tx_total` per band (§2.3).
+4. Compute `tx_total` per band (§2.3; `card_max` comes from the wiphy, before any interface exists) and set it via
+   nl80211, on the path the card's quirk module chooses, before the band starts; again after every interface creation
+   and driver reload (ADR-193).
 5. Generate the wpa_supplicant mesh configuration per interface (frequency, HE40, SAE/PMF, link settings) and start
    it; `mesh5` joins only after CAC (§3.4).
-6. Set TX power via nl80211; read back channel, width and TX power (A12).
+6. After the join, read back channel, width and TX power (A12).
 7. Publish profile, mounting, channels, `tx_total`, estimated EIRP, limiting term and CAC/radar state incl. the current
    position in the pair sequence (dashboard, `/metrics`, gossip).
 

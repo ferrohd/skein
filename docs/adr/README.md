@@ -116,3 +116,7 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-187](0187-scenario-library-v1.md) | Scenario library v1: one file per scenario, sized by `--nodes`, judged on what stock batman-adv meets | Accepted | 2026-12-30 |
 | [ADR-188](0188-no-crate-layers.md) | No crate layers: dependency lists for the pure crates and the daemon cores | Accepted | 2026-12-30 |
 | [ADR-189](0189-radiod-retries-at-its-next-trigger.md) | radiod plans a failed band again at its next trigger, with no backoff | Accepted | 2026-12-30 |
+| [ADR-191](0191-radiod-adopts-running-bands.md) | A restarted radiod adopts the bands it finds running, proven by the configuration it rendered | Accepted | 2026-12-31 |
+| [ADR-192](0192-radiod-bounds-its-commands.md) | radiod bounds every command below its watchdog's ping interval | Accepted | 2026-12-31 |
+| [ADR-193](0193-tx-power-before-the-join.md) | radiod sets a band's TX power before the band joins its mesh | Accepted | 2026-12-31 |
+| [ADR-194](0194-t27-mesh5-recovery-includes-its-cac.md) | T27's radio recovery bound for mesh5 includes its CAC | Accepted | 2026-12-31 |

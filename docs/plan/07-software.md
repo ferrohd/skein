@@ -566,6 +566,10 @@ Protocol in `04-networking.md` (gossip section); summary:
   detection, driver reload, coverage-class quirks, debugfs incl. radar injection) lives in per-driver quirk modules
   `mt7915e`, `mt7996e`, `ath12k`, selected from the configured card; in the simulator, `hwsim` (card `hwsim`), which
   refuses a reload with its reason and leaves radar to the scenario's events (ADR-185).
+- TX power is set before the band starts and read back after the join (ADR-193). A restarted radiod adopts a band it
+  finds running when its unit is active, its interface and channel match, its configuration file is the one radiod
+  would render now and wpa_supplicant reports that file's `id_str`; radiod writes a band's file only while its unit is
+  stopped, in a directory that survives radiod's restarts (ADR-191).
 - `mesh_nolearn`: after each mesh join radiod sets `iw dev <if> set mesh_param mesh_nolearn 1`
   (NL80211_MESHCONF_NOLEARN, upstream since Linux 5.9; wpa_supplicant does not set it), with `mesh_fwding=0` (V-NET-12
   closed).
@@ -633,13 +637,15 @@ prometheus-node-exporter (wifi collector).
 - Hardware: systemd `RuntimeWatchdogSec=30s` (PID 1 pets the platform watchdog; kernel or PID 1 hang → reset) and
   `RebootWatchdogSec=10min`.
 - Services: `Type=notify` + `WatchdogSec=10s` per service; each daemon sends `WATCHDOG=1` only while its main loops are
-  healthy; `Restart=always`; `StartLimitBurst=5` within 60 s → reboot.
+  healthy; `Restart=always`; `StartLimitBurst=5` within 60 s → reboot. radiod's loop pings every `WatchdogSec`/2 and
+  before each command, and bounds every command below that interval; a driver reload runs in a task (ADR-192).
 - Radio firmware hang (mt76, N1: MCU timeouts mt76#690, beaconing #912): skein-linkd detects no TX/RX progress on a
   band for 10 s while peers are expected, or a driver hang pattern in the kernel log (quirk module; `mt7915e`: mt76
   "message timeout") → skein-radiod reloads the driver through the card's quirk module (`mt7915e`, `mt7996e` or
   `ath12k`: module remove/insert or PCI remove/rescan) and re-applies the radio config (incl. CAC on `mesh5`); max
   3 reloads per 10 min, then reboot. Both bands drop during a reload.
-- Recovery limits (T27): service ≤ 15 s, radio ≤ 60 s, kernel hang → hardware reset ≤ 60 s.
+- Recovery limits (T27): service ≤ 15 s, radio ≤ 60 s (`mesh5`: plus its CAC, ADR-194), kernel hang → hardware reset
+  ≤ 60 s.
 - `pcie_aspm=off` against ASPM panics (mt76#886). Tests: T27, WPR soak.
 
 ### 8.2 Factory reset
