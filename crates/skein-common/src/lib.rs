@@ -6,7 +6,10 @@
 //! Grows with the backlog: regulatory profile data (S1.04a), node configuration (S1.04b),
 //! `chan-seq-v1` (S1.05), identities and addressing (S1.06), TX power formula (S1.07), the
 //! ChaCha20 keystream `chan-seq-v1` and the simulator's `sim-rng-v1` share, the MTUs of the
-//! mesh points and the mesh's IP link (04 §4.3), and an error's display with its sources (S2.42).
+//! mesh points and the mesh's IP link (04 §4.3), an error's display with its sources (S2.42), and
+//! the radio vocabulary that pure cores, adapter crates and the simulator share ([`radio`],
+//! ADR-178 item 4): bands and mounting, frequencies and channels, what the kernel reports of a
+//! link, and 04 §9's multicast groups and ports.
 //!
 //! Pure and synchronous (ADR-075): no async runtime, HTTP, protobuf, netlink, GStreamer or systemd,
 //! and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Code shared by the daemons
