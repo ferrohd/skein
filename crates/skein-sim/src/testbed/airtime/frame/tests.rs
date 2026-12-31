@@ -11,69 +11,98 @@ use skein_common::testing::node_id;
 use super::*;
 use crate::testbed::airtime::ccmp::KeyId;
 use crate::testbed::airtime::testing::{
-    ACTION, AUTHENTICATION, BEACON, BLOCK_ACK_REQUEST, QOS_DATA, QOS_NULL, broadcast, frame,
-    mesh24, mutated, recorded_frames,
+    ACTION, AUTHENTICATION, BEACON, BLOCK_ACK_REQUEST, EXTENSION, QOS_DATA, QOS_NULL, broadcast,
+    frame, mesh24, mutated, recorded_frames,
 };
 
 const BROADCAST: [u8; 6] = [0xff; 6];
 
-/// What `classify` tells of `bytes`: its category, or `None` for a data frame its body tells, and
-/// whether it is acknowledged.
-fn told(bytes: &[u8]) -> Result<(Option<Category>, bool), ShortFrame> {
+/// What `classify` tells of `bytes`: its category, or `None` for a data frame its body tells, its
+/// type and its addressing.
+fn told(bytes: &[u8]) -> Result<(Option<Category>, FrameType, Addressing), ShortFrame> {
     let frame = classify(bytes)?;
     let category = match frame.kind {
         Kind::Known(category) => Some(category),
         Kind::Data(_) => None,
         Kind::Unreadable(e) => panic!("{e}"),
     };
-    Ok((category, frame.acknowledged))
+    Ok((category, frame.frame_type, frame.addressing))
 }
 
 #[rstest]
 #[case::a_beacon(
     frame(BEACON, broadcast(), mesh24(1), &[0; 12]),
     Some(Category::Beacon),
-    false
+    FrameType::Management,
+    Addressing::Group
 )]
 #[case::saes_commit(
     frame(AUTHENTICATION, mesh24(4), mesh24(1), &[3, 0, 1, 0]),
     Some(Category::Peering),
-    true
+    FrameType::Management,
+    Addressing::Individual
 )]
 #[case::a_peering_open(
     frame(ACTION, mesh24(4), mesh24(1), &[15, 1]),
     Some(Category::Peering),
-    true
+    FrameType::Management,
+    Addressing::Individual
 )]
 #[case::an_hwmp_action_frame(
     frame(ACTION, mesh24(4), mesh24(1), &[13, 1]),
     Some(Category::Management),
-    true
+    FrameType::Management,
+    Addressing::Individual
 )]
 #[case::a_probe_request(
     frame(0x40, broadcast(), mesh24(1), &[]),
     Some(Category::Management),
-    false
+    FrameType::Management,
+    Addressing::Group
 )]
-#[case::a_broadcast(frame(QOS_DATA, broadcast(), mesh24(1), &[0; 8]), None, false)]
+#[case::a_broadcast(
+    frame(QOS_DATA, broadcast(), mesh24(1), &[0; 8]),
+    None,
+    FrameType::Data,
+    Addressing::Group
+)]
 #[case::to_a_group_other_than_all(
     frame(QOS_DATA, MacAddress::new([0x01, 0, 0x5e, 0x49, 0, 1]), mesh24(1), &[0; 8]),
     None,
-    false
+    FrameType::Data,
+    Addressing::Group
 )]
-#[case::a_unicast(frame(QOS_DATA, mesh24(4), mesh24(1), &[0; 8]), None, true)]
-#[case::a_qos_null(frame(QOS_NULL, mesh24(4), mesh24(1), &[]), Some(Category::Other), true)]
+#[case::a_unicast(
+    frame(QOS_DATA, mesh24(4), mesh24(1), &[0; 8]),
+    None,
+    FrameType::Data,
+    Addressing::Individual
+)]
+#[case::a_qos_null(
+    frame(QOS_NULL, mesh24(4), mesh24(1), &[]),
+    Some(Category::Other),
+    FrameType::Data,
+    Addressing::Individual
+)]
 #[case::a_block_ack_request(
     frame(BLOCK_ACK_REQUEST, mesh24(4), mesh24(1), &[]),
     Some(Category::Other),
-    false
+    FrameType::Control,
+    Addressing::Individual
 )]
-fn each_frame_is_told_by_its_header_and_acknowledged_when_to_one_station(
+#[case::an_extension_frame(
+    frame(EXTENSION, mesh24(4), mesh24(1), &[]),
+    Some(Category::Other),
+    FrameType::Extension,
+    Addressing::Individual
+)]
+fn each_frame_is_told_by_its_header_with_its_type_and_whom_it_goes_to(
     #[case] bytes: Vec<u8>,
     #[case] category: Option<Category>,
-    #[case] acknowledged: bool,
+    #[case] frame_type: FrameType,
+    #[case] addressing: Addressing,
 ) {
-    assert_eq!(told(&bytes), Ok((category, acknowledged)));
+    assert_eq!(told(&bytes), Ok((category, frame_type, addressing)));
 }
 
 #[test]
@@ -219,7 +248,7 @@ fn a_data_header_cut_short_or_a_protected_frame_without_its_ccmp_header_is_refus
 #[rstest]
 #[case::no_qos_control(protected_header(mesh24(4).octets())[..31].to_vec(), "data-short")]
 #[case::no_ccmp_header(protected_header(mesh24(4).octets()), "data-ccmp")]
-fn a_data_frame_whose_headers_cannot_be_read_is_one_still_acknowledged_when_to_one_station(
+fn a_data_frame_whose_headers_cannot_be_read_is_still_a_data_frame_to_its_receiver(
     #[case] bytes: Vec<u8>,
     #[case] kind: &str,
 ) {
@@ -227,7 +256,10 @@ fn a_data_frame_whose_headers_cannot_be_read_is_one_still_acknowledged_when_to_o
     let Kind::Unreadable(e) = frame.kind else {
         panic!("{frame:?}");
     };
-    assert_eq!((e.kind(), frame.acknowledged), (kind, true));
+    assert_eq!(
+        (e.kind(), frame.frame_type, frame.addressing),
+        (kind, FrameType::Data, Addressing::Individual)
+    );
 }
 
 /// What every frame classified holds, whatever it was classified from: a data frame is the one

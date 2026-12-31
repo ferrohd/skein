@@ -728,7 +728,9 @@ On simhost a run writes into its directory (ADR-110): `skein-sim run --out DIR`,
   wmediumd sends skein-sim a record of each frame once its tries ended (Skein's patches 0006 and 0008): when it started
   on the medium, each rate tried with its tries, whether it was acknowledged, and its first bytes. A frame counts in the
   second it starts in, on its radio's band (a scan on another band's channel too); records wmediumd lost are missed on
-  their frequency's band, as it counts them (§2.3); seconds are written 2 s after they end.
+  their frequency's band, as it counts them (§2.3); seconds are written 2 s after they end. At the stop skein-sim logs
+  the records it received and how often each reason read a radio's keys again or held the read back (ADR-165,
+  ADR-169).
 - **`events.csv`:** a row per event once done and per jammer's end (ADR-111):
   `t_s,kind,node,peer,band,late_ms,took_ms,off_s,on_s,links,note`: what it acts on, how late it started, a power
   event's times, the link directions it set; `note` marks a jammer's `end` and a `placeholder`.

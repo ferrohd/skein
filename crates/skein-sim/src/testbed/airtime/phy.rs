@@ -16,6 +16,7 @@
 //! A [`Rate`] is one 802.11 has, on the band it was decoded for: only [`Rate::decode`] makes an HT
 //! or VHT one, and each holds its `N_DBPS`, whole and above 0, so its TXTIME is always defined.
 
+use std::fmt;
 use std::num::{NonZeroU8, NonZeroU64};
 use std::time::Duration;
 
@@ -139,6 +140,16 @@ impl Spectrum {
     }
 }
 
+impl fmt::Display for Spectrum {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Ghz2_4 => "2.4 GHz",
+            Self::Ghz5 => "5 GHz",
+            Self::Ghz6 => "6 GHz",
+        })
+    }
+}
+
 /// The DSSS and HR/DSSS rates of 2.4 GHz (all mandatory, 16.3.1), declared in the order of hwsim's
 /// rate table, `hwsim_rates` (`drivers/net/wireless/virtual/mac80211_hwsim_main.c`): a rate's
 /// index on 2.4 GHz is its position in `VARIANTS`.
@@ -163,6 +174,17 @@ impl Dsss {
             Self::Mbps5_5 => 55,
             Self::Mbps11 => 110,
         }
+    }
+}
+
+impl fmt::Display for Dsss {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Mbps1 => "1 Mb/s",
+            Self::Mbps2 => "2 Mb/s",
+            Self::Mbps5_5 => "5.5 Mb/s",
+            Self::Mbps11 => "11 Mb/s",
+        })
     }
 }
 
@@ -207,19 +229,32 @@ impl Ofdm {
         }
     }
 
-    /// The rate of `mbps` Mb/s, if one.
-    const fn of_mbps(mbps: u64) -> Option<Self> {
-        match mbps {
-            6 => Some(Self::Mbps6),
-            9 => Some(Self::Mbps9),
-            12 => Some(Self::Mbps12),
-            18 => Some(Self::Mbps18),
-            24 => Some(Self::Mbps24),
-            36 => Some(Self::Mbps36),
-            48 => Some(Self::Mbps48),
-            54 => Some(Self::Mbps54),
-            _ => None,
+    /// Its rate (Mb/s).
+    const fn mbps(self) -> u64 {
+        match self {
+            Self::Mbps6 => 6,
+            Self::Mbps9 => 9,
+            Self::Mbps12 => 12,
+            Self::Mbps18 => 18,
+            Self::Mbps24 => 24,
+            Self::Mbps36 => 36,
+            Self::Mbps48 => 48,
+            Self::Mbps54 => 54,
         }
+    }
+
+    /// The rate of `mbps` Mb/s, if one.
+    fn of_mbps(mbps: u64) -> Option<Self> {
+        Self::VARIANTS
+            .iter()
+            .copied()
+            .find(|rate| rate.mbps() == mbps)
+    }
+}
+
+impl fmt::Display for Ofdm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} Mb/s", self.mbps())
     }
 }
 
@@ -317,6 +352,16 @@ impl Width {
             Self::Mhz40
         } else {
             Self::Mhz20
+        }
+    }
+
+    /// Its width (MHz).
+    const fn mhz(self) -> u16 {
+        match self {
+            Self::Mhz20 => 20,
+            Self::Mhz40 => 40,
+            Self::Mhz80 => 80,
+            Self::Mhz160 => 160,
         }
     }
 
@@ -560,7 +605,7 @@ pub(crate) enum Rate {
 
 /// Why a rate index and flags are no rate of the band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("rate index {index} with flags {flags:#x} on {spectrum:?}")]
+#[error("rate index {index} with flags {flags:#x} on {spectrum}")]
 pub(crate) struct UnknownRate {
     /// The rate index.
     pub(crate) index: i8,
@@ -692,6 +737,46 @@ impl Rate {
             Self::Ofdm(rate) => Self::Ofdm(basic.ofdm_at_most(rate)),
             Self::Ht(HtRate { mcs, .. }) => Self::Ofdm(basic.ofdm_at_most(mcs.reference())),
             Self::Vht(VhtRate { mcs, .. }) => Self::Ofdm(basic.ofdm_at_most(mcs.reference())),
+        }
+    }
+}
+
+/// The rate as a log names it: `5.5 Mb/s DSSS, short preamble`, `24 Mb/s OFDM`, `HT40 MCS 15,
+/// long GI` (19.5's index), `VHT80 MCS 9 NSS 2, short GI`.
+impl fmt::Display for Rate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let guard = |guard| match guard {
+            GuardInterval::Long => "long",
+            GuardInterval::Short => "short",
+        };
+        match *self {
+            Self::Dsss(DsssRate { rate, preamble }) => {
+                let preamble = match preamble {
+                    Preamble::Long => "long",
+                    Preamble::Short => "short",
+                };
+                write!(f, "{rate} DSSS, {preamble} preamble")
+            }
+            Self::Ofdm(rate) => write!(f, "{rate} OFDM"),
+            Self::Ht(rate) => {
+                // 8 for each stream past the first, then the MCS of each (19.5).
+                let index = rate
+                    .streams
+                    .count()
+                    .saturating_sub(1)
+                    .saturating_mul(8)
+                    .saturating_add(u64::from(rate.mcs.0));
+                let width = Width::from(rate.width).mhz();
+                write!(f, "HT{width} MCS {index}, {} GI", guard(rate.guard))
+            }
+            Self::Vht(rate) => write!(
+                f,
+                "VHT{} MCS {} NSS {}, {} GI",
+                rate.width.mhz(),
+                rate.mcs.0,
+                rate.streams.count(),
+                guard(rate.guard)
+            ),
         }
     }
 }

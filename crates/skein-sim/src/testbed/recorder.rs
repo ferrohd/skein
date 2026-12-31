@@ -12,7 +12,8 @@
 //! item 3), so a busy recorder never delays the links' updates or the events, and waits for it and
 //! its files' writer when it stops; a [`ThreadedRecorder`] is started so. [`RecorderError`] is why
 //! one fails: its work's own error, or one every recorder shares. [`ByKind`] counts the problems a
-//! recorder logs instead of failing on.
+//! recorder logs instead of failing on, and logs them; [`Tally`] counts them for a loop that logs
+//! them itself.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -442,24 +443,19 @@ pub(super) trait Counted: std::error::Error + 'static {
     fn kind(&self) -> &'static str;
 }
 
-/// A recorder's problems by kind since they were last logged, each kind with its count and its
-/// last problem, and the ticks since (ADR-111 item 7, ADR-112 item 7). They are logged every
-/// `every` ticks, once a minute, and what is left when the counts go, so a recorder that stops or
-/// fails keeps none of them back.
+/// A recorder's problems by kind, each kind with its count and its last problem (ADR-111 item 7,
+/// ADR-112 item 7): what [`ByKind`] counts between its logs, and what a recorder's pure part hands
+/// its loop to log ([`super::airtime`]). It logs nothing by itself: [`Self::log`] does.
 #[derive(Debug)]
-pub(super) struct ByKind<E: Counted> {
+pub(super) struct Tally<E: Counted> {
     kinds: BTreeMap<&'static str, (u64, E)>,
-    ticks: u32,
-    every: u32,
 }
 
-impl<E: Counted> ByKind<E> {
-    /// No problems yet, to be logged every `every` ticks.
-    pub(super) const fn new(every: u32) -> Self {
+impl<E: Counted> Tally<E> {
+    /// No problems yet.
+    pub(super) const fn new() -> Self {
         Self {
             kinds: BTreeMap::new(),
-            ticks: 0,
-            every,
         }
     }
 
@@ -477,12 +473,9 @@ impl<E: Counted> ByKind<E> {
         }
     }
 
-    /// One more tick: after `every`, the problems are logged.
-    pub(super) fn tick(&mut self) {
-        self.ticks = self.ticks.saturating_add(1);
-        if self.ticks >= self.every {
-            self.log();
-        }
+    /// The problems counted, which leave none here.
+    pub(super) fn take(&mut self) -> Self {
+        std::mem::take(self)
     }
 
     /// Each kind's count, by kind: for the tests.
@@ -494,6 +487,67 @@ impl<E: Counted> ByKind<E> {
             .collect()
     }
 
+    /// Logs each kind with its count and its last problem.
+    pub(super) fn log(self) {
+        for (kind, (count, last)) in self.kinds {
+            warn!(%kind, count, error = as_dyn_error(&last), "{}", E::LOGGED_AS);
+        }
+    }
+}
+
+impl<E: Counted> Default for Tally<E> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<E: Counted> Extend<E> for Tally<E> {
+    fn extend<I: IntoIterator<Item = E>>(&mut self, problems: I) {
+        for problem in problems {
+            self.add(problem);
+        }
+    }
+}
+
+/// A recorder's problems by kind since they were last logged ([`Tally`]), and the ticks since.
+/// They are logged every `every` ticks, once a minute, and what is left when the counts go, so a
+/// recorder that stops or fails keeps none of them back.
+#[derive(Debug)]
+pub(super) struct ByKind<E: Counted> {
+    tally: Tally<E>,
+    ticks: u32,
+    every: u32,
+}
+
+impl<E: Counted> ByKind<E> {
+    /// No problems yet, to be logged every `every` ticks.
+    pub(super) const fn new(every: u32) -> Self {
+        Self {
+            tally: Tally::new(),
+            ticks: 0,
+            every,
+        }
+    }
+
+    /// Counts `problem` under its kind, as the last one of it.
+    pub(super) fn add(&mut self, problem: E) {
+        self.tally.add(problem);
+    }
+
+    /// One more tick: after `every`, the problems are logged.
+    pub(super) fn tick(&mut self) {
+        self.ticks = self.ticks.saturating_add(1);
+        if self.ticks >= self.every {
+            self.log();
+        }
+    }
+
+    /// Each kind's count, by kind: for the tests.
+    #[cfg(test)]
+    pub(super) fn counts(&self) -> Vec<(&'static str, u64)> {
+        self.tally.counts()
+    }
+
     /// The ticks since the problems were last logged: for the tests.
     #[cfg(test)]
     pub(super) const fn ticks(&self) -> u32 {
@@ -501,18 +555,14 @@ impl<E: Counted> ByKind<E> {
     }
 
     fn log(&mut self) {
-        for (kind, (count, last)) in std::mem::take(&mut self.kinds) {
-            warn!(%kind, count, error = as_dyn_error(&last), "{}", E::LOGGED_AS);
-        }
+        self.tally.take().log();
         self.ticks = 0;
     }
 }
 
 impl<E: Counted> Extend<E> for ByKind<E> {
     fn extend<I: IntoIterator<Item = E>>(&mut self, problems: I) {
-        for problem in problems {
-            self.add(problem);
-        }
+        self.tally.extend(problems);
     }
 }
 

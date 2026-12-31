@@ -34,7 +34,7 @@ use std::mem::{offset_of, size_of};
 use std::num::NonZeroU8;
 use std::time::Duration;
 
-use skein_common::identity::MacAddress;
+use skein_common::identity::{MacAddress, NodeId};
 use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::Band;
 use thiserror::Error;
@@ -42,6 +42,7 @@ use zerocopy::byteorder::little_endian::{I32, U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
 use super::phy::{Rate, Spectrum, UnknownRate};
+use crate::testbed::plan::Radio;
 use crate::testbed::wire::ETH_ALEN;
 
 const MAGIC: &[u8; 4] = b"SKFR";
@@ -124,12 +125,48 @@ pub(crate) struct Transmission<'d> {
     start: Duration,
     band: Band,
     spectrum: Spectrum,
-    transmitter: MacAddress,
+    sender: Sender,
     outcome: Outcome,
     attempts: NonEmpty<Attempt>,
     length: u64,
     prefix: &'d [u8],
     lost: Lost,
+}
+
+/// Who sent a frame: its transmitter's address decoded (04 §9, ADR-093), once, as the record is
+/// read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sender {
+    /// A node's radio: the address of its band's mesh interface.
+    Radio(Radio),
+    /// Another of a node's addresses, of no band's: no radio has one.
+    Node(NodeId),
+    /// An address no node has.
+    Other,
+}
+
+impl Sender {
+    /// Who sends from `transmitter`.
+    #[must_use]
+    pub(crate) fn of(transmitter: MacAddress) -> Self {
+        match transmitter.decode() {
+            Some((node, role)) => match role.band() {
+                Some(band) => Self::Radio(Radio::new(node, band)),
+                None => Self::Node(node),
+            },
+            None => Self::Other,
+        }
+    }
+
+    /// The node, if a node sends.
+    #[must_use]
+    pub(crate) const fn node(self) -> Option<NodeId> {
+        match self {
+            Self::Radio(radio) => Some(radio.node()),
+            Self::Node(node) => Some(node),
+            Self::Other => None,
+        }
+    }
 }
 
 /// The records wmediumd lost before a frame's, all of one band.
@@ -316,11 +353,11 @@ impl<'d> Transmission<'d> {
             Spectrum::Ghz2_4 => Band::Mesh24,
             Spectrum::Ghz5 | Spectrum::Ghz6 => Band::Mesh5,
         };
-        let transmitter = MacAddress::new(raw.transmitter);
-        let band = transmitter
-            .decode()
-            .and_then(|(_, role)| role.band())
-            .unwrap_or(of_frequency);
+        let sender = Sender::of(MacAddress::new(raw.transmitter));
+        let band = match sender {
+            Sender::Radio(radio) => radio.band(),
+            Sender::Node(_) | Sender::Other => of_frequency,
+        };
         let flags = raw.flags.get();
         let outcome = if flags & NO_ACK != 0 {
             Outcome::NoAck
@@ -338,7 +375,7 @@ impl<'d> Transmission<'d> {
             start: Duration::from_nanos(raw.start.get()),
             band,
             spectrum,
-            transmitter,
+            sender,
             outcome,
             attempts: tried,
             length: u64::from(length),
@@ -369,10 +406,10 @@ impl<'d> Transmission<'d> {
         self.spectrum
     }
 
-    /// The radio that sent it.
+    /// Who sent it, by its transmitter's address.
     #[must_use]
-    pub(crate) const fn transmitter(&self) -> MacAddress {
-        self.transmitter
+    pub(crate) const fn sender(&self) -> Sender {
+        self.sender
     }
 
     /// What came back.

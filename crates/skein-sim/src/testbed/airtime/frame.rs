@@ -13,11 +13,14 @@ use thiserror::Error;
 use super::ccmp::{CcmpHeader, NoCcmpHeader, Priority};
 use crate::testbed::wire::ETH_ALEN;
 
-/// Frame control (9.2.4.1): the type and subtype in its first byte.
-const TYPE_MASK: u8 = 0b0000_1100;
-const MANAGEMENT: u8 = 0b0000_0000;
-const DATA: u8 = 0b0000_1000;
+/// Frame control (9.2.4.1): the type in bits 2 and 3 of its first byte, and the subtype above.
+const TYPE_SHIFT: u8 = 2;
+const TYPE_BITS: u8 = 0b11;
 const SUBTYPE_SHIFT: u8 = 4;
+/// The types (Table 9-1).
+const TYPE_MANAGEMENT: u8 = 0;
+const TYPE_CONTROL: u8 = 1;
+const TYPE_DATA: u8 = 2;
 /// Frame control's second byte: To DS, From DS, Protected Frame, +HTC/Order.
 const TO_DS: u8 = 1 << 0;
 const FROM_DS: u8 = 1 << 1;
@@ -61,13 +64,66 @@ pub(crate) enum Kind<'p> {
     Unreadable(NoDataHeader),
 }
 
-/// What a frame's header tells, and whether its receiver acknowledges it.
+/// What a frame's header tells: its type, whom it goes to, and its category or its data frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Frame<'p> {
+    /// Its type.
+    #[expect(
+        clippy::struct_field_names,
+        reason = "802.11's name, as `type` is Rust's keyword"
+    )]
+    pub(crate) frame_type: FrameType,
+    /// Whom it goes to, by its receiver.
+    pub(crate) addressing: Addressing,
     /// Its category, or its data frame, whose body tells it.
     pub(crate) kind: Kind<'p>,
-    /// Whether it is a management or data frame to one station: one its receiver acknowledges.
-    pub(crate) acknowledged: bool,
+}
+
+/// A frame's type (9.2.4.1.3, Table 9-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameType {
+    /// A management frame.
+    Management,
+    /// A control frame.
+    Control,
+    /// A data frame.
+    Data,
+    /// An extension frame (DMG's and S1G's).
+    Extension,
+}
+
+impl FrameType {
+    /// The type frame control's first byte `first` says.
+    const fn of(first: u8) -> Self {
+        match (first >> TYPE_SHIFT) & TYPE_BITS {
+            TYPE_MANAGEMENT => Self::Management,
+            TYPE_CONTROL => Self::Control,
+            TYPE_DATA => Self::Data,
+            // 3: the field has two bits.
+            _ => Self::Extension,
+        }
+    }
+}
+
+/// Whom a frame goes to, by its receiver's address (9.2.4.3.2): one station, or a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Addressing {
+    /// One station: an individual address.
+    Individual,
+    /// A group: a multicast or the broadcast address.
+    Group,
+}
+
+impl Addressing {
+    /// The addressing of a frame to `receiver`.
+    #[must_use]
+    pub(crate) const fn of(receiver: MacAddress) -> Self {
+        if receiver.is_multicast() {
+            Self::Group
+        } else {
+            Self::Individual
+        }
+    }
 }
 
 /// A frame whose header is not all there.
@@ -85,9 +141,9 @@ struct FrameControl {
 }
 
 impl FrameControl {
-    /// The type's bits, in place.
-    const fn frame_type(self) -> u8 {
-        self.first & TYPE_MASK
+    /// The type.
+    const fn frame_type(self) -> FrameType {
+        FrameType::of(self.first)
     }
 
     /// The subtype (Table 9-1).
@@ -142,32 +198,29 @@ impl Header {
 pub(crate) fn classify(prefix: &[u8]) -> Result<Frame<'_>, ShortFrame> {
     let short = ShortFrame(prefix.len());
     let (header, rest) = Header::parse(prefix).ok_or(short)?;
-    let individual = !header.receiver.is_multicast();
     let subtype = header.control.subtype();
-    let (kind, acknowledged) = match header.control.frame_type() {
-        MANAGEMENT => {
-            let category = match subtype {
-                BEACON => Category::Beacon,
-                AUTHENTICATION => Category::Peering,
-                ACTION if *prefix.get(ACTION_CATEGORY).ok_or(short)? == SELF_PROTECTED => {
-                    Category::Peering
-                }
-                _ => Category::Management,
-            };
-            (Kind::Known(category), individual)
-        }
-        DATA if subtype & NO_DATA != 0 => (Kind::Known(Category::Other), individual),
-        DATA => {
-            let kind = match DataFrame::after(header, rest, prefix.len()) {
-                Ok(frame) => Kind::Data(frame),
-                Err(e) => Kind::Unreadable(e),
-            };
-            (kind, individual)
-        }
-        // Control and extension frames.
-        _ => (Kind::Known(Category::Other), false),
+    let frame_type = header.control.frame_type();
+    let kind = match frame_type {
+        FrameType::Management => Kind::Known(match subtype {
+            BEACON => Category::Beacon,
+            AUTHENTICATION => Category::Peering,
+            ACTION if *prefix.get(ACTION_CATEGORY).ok_or(short)? == SELF_PROTECTED => {
+                Category::Peering
+            }
+            _ => Category::Management,
+        }),
+        FrameType::Data if subtype & NO_DATA != 0 => Kind::Known(Category::Other),
+        FrameType::Data => match DataFrame::after(header, rest, prefix.len()) {
+            Ok(frame) => Kind::Data(frame),
+            Err(e) => Kind::Unreadable(e),
+        },
+        FrameType::Control | FrameType::Extension => Kind::Known(Category::Other),
     };
-    Ok(Frame { kind, acknowledged })
+    Ok(Frame {
+        frame_type,
+        addressing: Addressing::of(header.receiver),
+        kind,
+    })
 }
 
 /// A data frame with data, by its first bytes.

@@ -4,10 +4,10 @@
 //! A frame's airtime, and the run's seconds (ADR-112).
 //!
 //! A frame keeps the medium for each try at each of its rates, a PPDU of its length and the 4-byte
-//! FCS the kernel's frame lacks; an acknowledged one also for a SIFS and the ACK, at the response
-//! rate of its last try ([`Rate::response`]). Medium access (AIFS, backoff) is not counted: it is
-//! no transmission. wmediumd's TXTIME of each try, which leaves the FCS out, is checked against
-//! this one.
+//! FCS the kernel's frame lacks; a management or data frame to one station that was acknowledged
+//! also for a SIFS and the ACK, at the response rate of its last try ([`Rate::response`]). Medium
+//! access (AIFS, backoff) is not counted: it is no transmission. wmediumd's TXTIME of each try,
+//! which leaves the FCS out, is checked against this one.
 //!
 //! A frame counts in the second of the run it starts in. A second is written once it is
 //! [`LAG`] past: a record comes when wmediumd queues its frame, at or before its start. A record
@@ -24,7 +24,7 @@ use skein_common::identity::NodeId;
 use skein_common::regulatory::Band;
 use strum::VariantArray as _;
 
-use super::frame::{Category, Frame, Share};
+use super::frame::{Addressing, Category, Frame, FrameType, Share};
 use super::phy::{ACK_LENGTH, BasicRates, Rate, sifs};
 use super::record::{Outcome, Transmission};
 
@@ -46,7 +46,11 @@ pub(crate) struct Airtime {
 
 /// A rate whose TXTIME here is not wmediumd's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("{rate:?} for {length} bytes: {ours:?} here, {wmediumd:?} in wmediumd")]
+#[error(
+    "{rate} for {length} bytes: {} µs here, {} µs in wmediumd",
+    ours.as_micros(),
+    wmediumd.as_micros()
+)]
 pub(crate) struct Mismatch {
     /// The rate.
     pub(crate) rate: Rate,
@@ -90,10 +94,21 @@ pub(crate) fn airtime(
             });
         }
     }
-    if let (true, Outcome::Acknowledged) = (frame.acknowledged, transmission.outcome()) {
-        let last = transmission.attempts().last();
-        let ack = last.rate().response(basic).txtime(ACK_LENGTH, spectrum);
-        cost.time = cost.time.saturating_add(sifs(spectrum)).saturating_add(ack);
+    // wmediumd marks every frame to a group acknowledged, which no station acknowledges; a control
+    // frame is answered otherwise, if at all.
+    match (frame.frame_type, frame.addressing, transmission.outcome()) {
+        (
+            FrameType::Management | FrameType::Data,
+            Addressing::Individual,
+            Outcome::Acknowledged,
+        ) => {
+            let last = transmission.attempts().last();
+            let ack = last.rate().response(basic).txtime(ACK_LENGTH, spectrum);
+            cost.time = cost.time.saturating_add(sifs(spectrum)).saturating_add(ack);
+        }
+        (FrameType::Control | FrameType::Extension, _, _)
+        | (_, Addressing::Group, _)
+        | (_, _, Outcome::NoAck | Outcome::Unacknowledged) => {}
     }
     cost
 }

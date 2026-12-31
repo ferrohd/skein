@@ -20,7 +20,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use skein_common::identity::MacAddress;
 use thiserror::Error;
 
-use super::frame::{Category, Mesh, Msdus};
+use super::frame::{Addressing, Category, Mesh, Msdus};
 use crate::testbed::wire::{self, ETH_ALEN};
 
 /// An A-MSDU subframe's header (9.3.2.2.2): DA, SA and Length.
@@ -195,14 +195,15 @@ fn inner(frame: &[u8]) -> Inner {
     }
 }
 
-/// The category of a data frame to `receiver` that carries `payload`.
+/// The category of a data frame, addressed as `addressing` says, that carries `payload`.
 #[must_use]
-pub(crate) const fn category(payload: Payload, receiver: MacAddress) -> Category {
-    let group = receiver.is_multicast();
+pub(crate) const fn category(payload: Payload, addressing: Addressing) -> Category {
     match payload {
         Payload::Other => Category::NonBatman,
-        Payload::Batman(Packet::Elp) if group => Category::Elp,
-        Payload::Batman(Packet::Elp) => Category::ElpProbe,
+        Payload::Batman(Packet::Elp) => match addressing {
+            Addressing::Group => Category::Elp,
+            Addressing::Individual => Category::ElpProbe,
+        },
         Payload::Batman(Packet::Ogm) => Category::Ogm,
         Payload::Batman(Packet::Multicast(Inner::Gossip)) => Category::Gossip,
         Payload::Batman(Packet::Unicast(Inner::Gossip)) => Category::GossipCopy,

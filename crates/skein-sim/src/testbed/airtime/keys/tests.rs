@@ -10,6 +10,8 @@ use skein_common::identity::MacRole;
 use skein_common::regulatory::Band;
 use skein_common::testing::node_id;
 
+use skein_common::name::assert_text_forms;
+
 use super::*;
 use crate::testbed::airtime::frame::Category;
 use crate::testbed::airtime::recorded;
@@ -24,7 +26,7 @@ fn the_recorded_frames_open_with_their_transmitters_keys_into_their_categories()
         let frame = DataFrame::parse(&prefix).expect(case);
         let opened = fake.open(&mut ring, &frame, START).expect(case);
         assert_eq!(
-            payload::category(opened, frame.receiver),
+            payload::category(opened, Addressing::of(frame.receiver)),
             category,
             "{case}"
         );
@@ -86,65 +88,83 @@ fn after(now: Duration, by: Duration) -> Duration {
 }
 
 #[rstest]
-#[case::a_missing_key_no_read_has_missed(Ended::Keys, Closed::Missing, false, 10, Reread::NewKey)]
-#[case::a_missing_key_a_read_has_missed(Ended::Keys, Closed::Missing, true, 10, Reread::Missed)]
+#[case::a_missing_key_no_read_has_missed(
+    Ended::Keys,
+    Closed::Missing,
+    false,
+    10,
+    Reread::Now(ReadReason::NewKey)
+)]
+#[case::a_missing_key_a_read_has_missed(
+    Ended::Keys,
+    Closed::Missing,
+    true,
+    10,
+    Reread::Not(HoldReason::Missed)
+)]
 #[case::a_missing_key_a_read_missed_99_ms_ago(
     Ended::Keys,
     Closed::Missing,
     true,
     99,
-    Reread::Missed
+    Reread::Not(HoldReason::Missed)
 )]
 #[case::a_missing_key_a_read_missed_100_ms_ago(
     Ended::Keys,
     Closed::Missing,
     true,
     100,
-    Reread::Due
+    Reread::Now(ReadReason::Due)
 )]
 #[case::keys_that_open_nothing_no_read_made_for_them(
     Ended::Keys,
     Closed::Mismatch,
     false,
     10,
-    Reread::Replaced
+    Reread::Now(ReadReason::Replaced)
 )]
 #[case::keys_that_open_nothing_a_read_made_for_them(
     Ended::Keys,
     Closed::Mismatch,
     true,
     10,
-    Reread::Mismatch
+    Reread::Not(HoldReason::Mismatch)
 )]
 #[case::keys_that_open_nothing_a_read_made_for_them_99_ms_ago(
     Ended::Keys,
     Closed::Mismatch,
     true,
     99,
-    Reread::Mismatch
+    Reread::Not(HoldReason::Mismatch)
 )]
 #[case::keys_that_open_nothing_read_100_ms_ago(
     Ended::Keys,
     Closed::Mismatch,
     true,
     100,
-    Reread::Due
+    Reread::Now(ReadReason::Due)
 )]
 #[case::a_missing_key_after_a_failed_read(
     Ended::Failed,
     Closed::Missing,
     false,
     10,
-    Reread::Failed
+    Reread::Not(HoldReason::Failed)
 )]
 #[case::keys_that_do_not_open_it_after_a_failed_read(
     Ended::Failed,
     Closed::Mismatch,
     false,
     10,
-    Reread::Failed
+    Reread::Not(HoldReason::Failed)
 )]
-#[case::a_read_that_failed_100_ms_ago(Ended::Failed, Closed::Missing, false, 100, Reread::Due)]
+#[case::a_read_that_failed_100_ms_ago(
+    Ended::Failed,
+    Closed::Missing,
+    false,
+    100,
+    Reread::Now(ReadReason::Due)
+)]
 #[test]
 fn a_frame_its_radios_keys_left_closed_reads_them_again_by_why_and_how_long_ago(
     #[case] ended: Ended,
@@ -154,7 +174,7 @@ fn a_frame_its_radios_keys_left_closed_reads_them_again_by_why_and_how_long_ago(
     #[case] expected: Reread,
 ) {
     let slot = Slot {
-        peer: Some(node_id(1).mac(MacRole::Mesh24)),
+        holder: Holder::Station(node_id(1).mac(MacRole::Mesh24)),
         id: KeyId::new(0).expect("an ID"),
     };
     let start = START;
@@ -167,11 +187,6 @@ fn a_frame_its_radios_keys_left_closed_reads_them_again_by_why_and_how_long_ago(
     }
     let reread = read.reread(slot, why, after(start, Duration::from_millis(millis)));
     assert_eq!(reread, expected);
-    assert_eq!(
-        reread.reads(),
-        matches!(expected, Reread::NewKey | Reread::Replaced | Reread::Due),
-        "{reread:?}"
-    );
 }
 
 /// #565: node 4's OGM had its keys read, then its pairwise key with node 1 came, and its first
@@ -192,7 +207,7 @@ fn a_new_peerings_key_that_came_just_after_a_read_opens_its_first_frame() {
         .open(&mut ring, &probe, after(start, Duration::from_millis(10)))
         .expect("read again at once");
     assert_eq!(
-        payload::category(opened, probe.receiver),
+        payload::category(opened, Addressing::of(probe.receiver)),
         Category::ElpProbe
     );
     assert_eq!(fake.reads(), [radio, radio]);
@@ -292,7 +307,7 @@ fn a_key_replaced_just_after_a_read_opens_its_first_frame() {
         .open(&mut ring, &probe, after(start, Duration::from_millis(10)))
         .expect("read again at once");
     assert_eq!(
-        payload::category(opened, probe.receiver),
+        payload::category(opened, Addressing::of(probe.receiver)),
         Category::ElpProbe
     );
     assert_eq!(fake.reads(), [radio, radio]);
@@ -398,7 +413,7 @@ fn keys_that_no_longer_open_a_radios_frames_are_read_again_at_most_every_100_ms(
     let later = after(start, REREAD_AFTER);
     let opened = fake.open(&mut ring, &frame, later).expect("read again");
     assert_eq!(
-        payload::category(opened, frame.receiver),
+        payload::category(opened, Addressing::of(frame.receiver)),
         Category::ElpProbe
     );
     assert_eq!(fake.reads(), [radio, radio]);
@@ -426,7 +441,7 @@ fn a_frame_without_its_key_or_its_radio_or_whose_keys_cannot_be_read_stays_close
     assert_eq!(failed.kind(), "key-missing");
     assert_eq!(
         failed.to_string(),
-        "skein-4-mesh24 has no key KeyId(0) for 02:73:00:01:00:24"
+        "skein-4-mesh24 has no key with ID 0 for 02:73:00:01:00:24"
     );
 
     // A transmitter that is no node's radio.
@@ -495,14 +510,17 @@ fn a_frame_in_the_clear_needs_no_key() {
     let opened = fake
         .open(&mut KeyRing::default(), &frame, START)
         .expect("in the clear");
-    assert_eq!(payload::category(opened, frame.receiver), Category::Elp);
+    assert_eq!(
+        payload::category(opened, Addressing::of(frame.receiver)),
+        Category::Elp
+    );
     assert_eq!(fake.reads(), []);
 }
 
 /// The probe's slot among node 4's keys: its pairwise key with node 1, Key ID 0.
 fn probe_slot() -> Slot {
     Slot {
-        peer: Some(node_id(1).mac(MacRole::Mesh24)),
+        holder: Holder::Station(node_id(1).mac(MacRole::Mesh24)),
         id: KeyId::new(0).expect("an ID"),
     }
 }
@@ -531,33 +549,33 @@ fn last_read(ended: Ended, keys: Vec<InstalledKey>, marked: bool) -> Read {
 fn leaving_closed(radio: Radio, reread: Reread) -> (KeyRing, Duration, Closed) {
     let old = || vec![group_key(), old_pairwise_key()];
     let (read, millis, why) = match reread {
-        Reread::First => (None, 10, Closed::Missing),
-        Reread::NewKey => (
+        Reread::Now(ReadReason::First) => (None, 10, Closed::Missing),
+        Reread::Now(ReadReason::NewKey) => (
             Some(last_read(Ended::Keys, vec![group_key()], false)),
             10,
             Closed::Missing,
         ),
-        Reread::Replaced => (
+        Reread::Now(ReadReason::Replaced) => (
             Some(last_read(Ended::Keys, old(), false)),
             10,
             Closed::Mismatch,
         ),
-        Reread::Due => (
+        Reread::Now(ReadReason::Due) => (
             Some(last_read(Ended::Keys, vec![group_key()], true)),
             100,
             Closed::Missing,
         ),
-        Reread::Failed => (
+        Reread::Not(HoldReason::Failed) => (
             Some(last_read(Ended::Failed, Vec::new(), false)),
             10,
             Closed::Missing,
         ),
-        Reread::Missed => (
+        Reread::Not(HoldReason::Missed) => (
             Some(last_read(Ended::Keys, vec![group_key()], true)),
             10,
             Closed::Missing,
         ),
-        Reread::Mismatch => (
+        Reread::Not(HoldReason::Mismatch) => (
             Some(last_read(Ended::Keys, old(), true)),
             10,
             Closed::Mismatch,
@@ -565,6 +583,7 @@ fn leaving_closed(radio: Radio, reread: Reread) -> (KeyRing, Duration, Closed) {
     };
     let ring = KeyRing {
         radios: read.into_iter().map(|read| (radio, read)).collect(),
+        rereads: Rereads::default(),
     };
     (ring, after(START, Duration::from_millis(millis)), why)
 }
@@ -579,13 +598,13 @@ enum Expected {
 }
 
 #[rstest]
-#[case::first(Reread::First, Expected::Read)]
-#[case::new_key(Reread::NewKey, Expected::Read)]
-#[case::replaced(Reread::Replaced, Expected::Read)]
-#[case::due(Reread::Due, Expected::Read)]
-#[case::failed(Reread::Failed, Expected::Closed("key-missing"))]
-#[case::missed(Reread::Missed, Expected::Closed("key-missing"))]
-#[case::mismatch(Reread::Mismatch, Expected::Closed("key-mismatch"))]
+#[case::first(Reread::Now(ReadReason::First), Expected::Read)]
+#[case::new_key(Reread::Now(ReadReason::NewKey), Expected::Read)]
+#[case::replaced(Reread::Now(ReadReason::Replaced), Expected::Read)]
+#[case::due(Reread::Now(ReadReason::Due), Expected::Read)]
+#[case::failed(Reread::Not(HoldReason::Failed), Expected::Closed("key-missing"))]
+#[case::missed(Reread::Not(HoldReason::Missed), Expected::Closed("key-missing"))]
+#[case::mismatch(Reread::Not(HoldReason::Mismatch), Expected::Closed("key-mismatch"))]
 fn a_frame_its_keys_leave_closed_asks_for_a_read_of_its_radio_only_when_they_are_read_again(
     #[case] reread: Reread,
     #[case] expected: Expected,
@@ -598,10 +617,15 @@ fn a_frame_its_keys_leave_closed_asks_for_a_read_of_its_radio_only_when_they_are
         reread,
         "the case's keys"
     );
-    match (ring.open(&probe, now), expected) {
+    match (ring.open(Sender::Radio(radio), &probe, now), expected) {
         (Opening::Read(request), Expected::Read) => {
             assert_eq!(request.radio(), radio);
             assert_eq!(request.frame.slot, probe_slot());
+            assert_eq!(
+                Reread::Now(request.reason()),
+                reread,
+                "the request's reason"
+            );
         }
         (Opening::Decided(Decided::Closed(unopened)), Expected::Closed(kind)) => {
             assert_eq!(unopened.kind(), kind, "{unopened}");
@@ -636,14 +660,20 @@ impl Outcome {
 #[case::keys_that_open_nothing(vec![group_key(), old_pairwise_key()], Outcome::Closed("key-mismatch"))]
 #[case::its_key(vec![group_key(), pairwise_key()], Outcome::Opened)]
 fn the_keys_a_frames_read_found_decide_it_and_the_slots_next_frames_until_100_ms_later(
-    #[values(Reread::First, Reread::NewKey, Reread::Replaced, Reread::Due)] reread: Reread,
+    #[values(
+        Reread::Now(ReadReason::First),
+        Reread::Now(ReadReason::NewKey),
+        Reread::Now(ReadReason::Replaced),
+        Reread::Now(ReadReason::Due)
+    )]
+    reread: Reread,
     #[case] found: Vec<InstalledKey>,
     #[case] expected: Outcome,
 ) {
     let (probe, radio) = probe();
     let probe = DataFrame::parse(&probe).expect("the probe");
     let (mut ring, now, _) = leaving_closed(radio, reread);
-    let Opening::Read(request) = ring.open(&probe, now) else {
+    let Opening::Read(request) = ring.open(Sender::Radio(radio), &probe, now) else {
         panic!("{reread:?} reads");
     };
     let decided = ring
@@ -652,9 +682,13 @@ fn the_keys_a_frames_read_found_decide_it_and_the_slots_next_frames_until_100_ms
     assert_eq!(Outcome::of(&Opening::Decided(decided)), expected);
     // The answer's marks: the slot's next frame within 100 ms reads nothing (ADR-165 item 2,
     // ADR-169 item 2); one closed at 100 ms reads again.
-    let soon = ring.open(&probe, after(now, Duration::from_millis(99)));
+    let soon = ring.open(
+        Sender::Radio(radio),
+        &probe,
+        after(now, Duration::from_millis(99)),
+    );
     assert_eq!(Outcome::of(&soon), expected, "{soon:?}");
-    let later = ring.open(&probe, after(now, REREAD_AFTER));
+    let later = ring.open(Sender::Radio(radio), &probe, after(now, REREAD_AFTER));
     let again = match expected {
         Outcome::Opened => Outcome::Opened,
         Outcome::Closed(_) | Outcome::Read => Outcome::Read,
@@ -664,12 +698,18 @@ fn the_keys_a_frames_read_found_decide_it_and_the_slots_next_frames_until_100_ms
 
 #[rstest]
 fn a_frame_whose_read_failed_stays_closed_with_its_error_and_its_slot_reads_again_100_ms_later(
-    #[values(Reread::First, Reread::NewKey, Reread::Replaced, Reread::Due)] reread: Reread,
+    #[values(
+        Reread::Now(ReadReason::First),
+        Reread::Now(ReadReason::NewKey),
+        Reread::Now(ReadReason::Replaced),
+        Reread::Now(ReadReason::Due)
+    )]
+    reread: Reread,
 ) {
     let (probe, radio) = probe();
     let probe = DataFrame::parse(&probe).expect("the probe");
     let (mut ring, now, why) = leaving_closed(radio, reread);
-    let Opening::Read(request) = ring.open(&probe, now) else {
+    let Opening::Read(request) = ring.open(Sender::Radio(radio), &probe, now) else {
         panic!("{reread:?} reads");
     };
     let failed = ring
@@ -685,8 +725,49 @@ fn a_frame_whose_read_failed_stays_closed_with_its_error_and_its_slot_reads_agai
         Closed::Missing => "key-missing",
         Closed::Mismatch => "key-mismatch",
     };
-    let soon = ring.open(&probe, after(now, Duration::from_millis(99)));
+    let soon = ring.open(
+        Sender::Radio(radio),
+        &probe,
+        after(now, Duration::from_millis(99)),
+    );
     assert_eq!(Outcome::of(&soon), Outcome::Closed(before), "{soon:?}");
-    let later = ring.open(&probe, after(now, REREAD_AFTER));
+    let later = ring.open(Sender::Radio(radio), &probe, after(now, REREAD_AFTER));
     assert_eq!(Outcome::of(&later), Outcome::Read, "{later:?}");
+}
+
+#[test]
+fn the_ring_counts_each_decision_to_read_a_radios_keys_again_by_its_reason() {
+    let (probe, radio) = probe();
+    let probe = DataFrame::parse(&probe).expect("the probe");
+    let ogm = ogm();
+    let ogm = DataFrame::parse(&ogm).expect("the OGM");
+    let fake = FakeKeys::default();
+    fake.set(radio, vec![group_key()]);
+    let mut ring = KeyRing::default();
+    assert_eq!(ring.rereads().to_string(), "none");
+    fake.open(&mut ring, &ogm, START).expect("the group key");
+    // Opened by the keys as read: no decision.
+    fake.open(&mut ring, &ogm, START).expect("the group key");
+    let asked_at = after(START, Duration::from_millis(10));
+    fake.open(&mut ring, &probe, asked_at)
+        .expect_err("not there yet");
+    fake.open(
+        &mut ring,
+        &probe,
+        after(asked_at, Duration::from_millis(99)),
+    )
+    .expect_err("not read again");
+    fake.open(&mut ring, &probe, after(asked_at, REREAD_AFTER))
+        .expect_err("still not there");
+    assert_eq!(fake.reads(), [radio, radio, radio]);
+    assert_eq!(
+        ring.rereads().to_string(),
+        "first:1,new-key:1,due:1,missed:1"
+    );
+}
+
+#[test]
+fn each_reason_to_read_a_radios_keys_again_or_not_has_its_text_form() {
+    assert_text_forms::<ReadReason>(&["first", "new-key", "replaced", "due"]);
+    assert_text_forms::<HoldReason>(&["failed", "missed", "mismatch"]);
 }

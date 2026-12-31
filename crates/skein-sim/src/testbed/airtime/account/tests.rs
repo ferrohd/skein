@@ -11,7 +11,7 @@ use super::*;
 use crate::testbed::airtime::frame::{Body, Kind, classify};
 use crate::testbed::airtime::payload;
 use crate::testbed::airtime::testing::{
-    ACKED, BEACON, PROBE_REQUEST, QOS_DATA, RecordBytes, broadcast, frame,
+    ACKED, BEACON, BLOCK_ACK_REQUEST, PROBE_REQUEST, QOS_DATA, RecordBytes, broadcast, frame,
 };
 
 /// Skein's basic rates, 6, 12 and 24 Mb/s (04 §4.1).
@@ -86,6 +86,21 @@ fn beacon(freq: u32, index: i8) -> RecordBytes {
     1,
     296
 )]
+// 28 bytes with the FCS at 6 Mb/s: 20 + 4 ⌈(16 + 224 + 6) / 24⌉ = 64; a control frame is answered
+// otherwise, if at all.
+#[case::a_control_frame_to_one_station_wmediumd_marks_acknowledged_has_no_ack(
+    RecordBytes {
+        flags: ACKED,
+        ..RecordBytes::new(
+            node_id(1).mac(MacRole::Mesh5),
+            0,
+            frame(BLOCK_ACK_REQUEST, node_id(4).mac(MacRole::Mesh5), node_id(1).mac(MacRole::Mesh5), &[]),
+            24
+        )
+    },
+    1,
+    64
+)]
 fn a_frames_airtime_is_each_tries_ppdu_with_its_fcs_and_an_acknowledged_ones_ack(
     #[case] record: RecordBytes,
     #[case] tries: u64,
@@ -156,8 +171,12 @@ fn add(seconds: &mut Seconds, record: &RecordBytes) {
 fn add_as(seconds: &mut Seconds, record: &RecordBytes, category: Category) {
     let datagram = record.bytes();
     let (transmission, _, airtime) = cost(&datagram);
-    let node = transmission.transmitter().decode().map(|(n, _)| n);
-    seconds.add(&transmission, node, category, airtime);
+    seconds.add(
+        &transmission,
+        transmission.sender().node(),
+        category,
+        airtime,
+    );
 }
 
 /// The category of a frame in the clear, as the accounting tells it.
@@ -169,7 +188,7 @@ fn clear_category(frame: Frame<'_>) -> Category {
                 panic!("a frame in the clear");
             };
             let carried = payload::parse(plain, data.msdus, data.mesh).expect("a plaintext");
-            payload::category(carried, data.receiver)
+            payload::category(carried, frame.addressing)
         }
         Kind::Unreadable(e) => panic!("{e}"),
     }
