@@ -151,7 +151,7 @@ impl AirtimeCore {
             }
         };
         let category = match frame.kind {
-            Kind::Management(category) => category,
+            Kind::Management(category) => category.into(),
             Kind::Control | Kind::Extension | Kind::NoData => Category::Other,
             Kind::Data(data) => match self.ring.open(transmission.sender(), &data, now) {
                 Opening::Decided(decided) => self.decided(Ok(decided), frame.addressing),

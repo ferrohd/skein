@@ -34,27 +34,27 @@ fn told(bytes: &[u8]) -> Result<(Option<Kind<'_>>, Addressing), ShortFrame> {
 #[rstest]
 #[case::a_beacon(
     frame(BEACON, broadcast(), mesh24(1), &[0; 12]),
-    Some(Kind::Management(Category::Beacon)),
+    Some(Kind::Management(ManagementCategory::Beacon)),
     Addressing::Group
 )]
 #[case::saes_commit(
     frame(AUTHENTICATION, mesh24(4), mesh24(1), &[3, 0, 1, 0]),
-    Some(Kind::Management(Category::Peering)),
+    Some(Kind::Management(ManagementCategory::Peering)),
     Addressing::Individual
 )]
 #[case::a_peering_open(
     frame(ACTION, mesh24(4), mesh24(1), &[15, 1]),
-    Some(Kind::Management(Category::Peering)),
+    Some(Kind::Management(ManagementCategory::Peering)),
     Addressing::Individual
 )]
 #[case::an_hwmp_action_frame(
     frame(ACTION, mesh24(4), mesh24(1), &[13, 1]),
-    Some(Kind::Management(Category::Management)),
+    Some(Kind::Management(ManagementCategory::Management)),
     Addressing::Individual
 )]
 #[case::a_probe_request(
     frame(0x40, broadcast(), mesh24(1), &[]),
-    Some(Kind::Management(Category::Management)),
+    Some(Kind::Management(ManagementCategory::Management)),
     Addressing::Group
 )]
 #[case::a_broadcast(
@@ -93,6 +93,17 @@ fn each_frame_is_told_by_its_header_with_its_type_and_whom_it_goes_to(
     #[case] addressing: Addressing,
 ) {
     assert_eq!(told(&bytes), Ok((kind, addressing)));
+}
+
+#[rstest]
+#[case::a_beacon(ManagementCategory::Beacon, "beacon")]
+#[case::peering(ManagementCategory::Peering, "peering")]
+#[case::any_other(ManagementCategory::Management, "management")]
+fn a_management_frames_category_is_the_airtimes_of_its_name(
+    #[case] category: ManagementCategory,
+    #[case] name: &str,
+) {
+    assert_eq!(Category::from(category).to_string(), name);
 }
 
 #[test]

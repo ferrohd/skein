@@ -56,8 +56,8 @@ pub(crate) use skein_sim_model::records::{AirtimeCategory as Category, AirtimeSh
 /// frame's category, or a data frame's data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind<'p> {
-    /// A management frame, of its category: `beacon`, `peering` or `management`.
-    Management(Category),
+    /// A management frame, of its category.
+    Management(ManagementCategory),
     /// A control frame.
     Control,
     /// An extension frame (DMG's and S1G's).
@@ -69,6 +69,28 @@ pub(crate) enum Kind<'p> {
     /// A data frame with data whose headers cannot be read: cut short, or protected without a
     /// CCMP header.
     Unreadable(NoDataHeader),
+}
+
+/// What a management frame counts as, from its header (ADR-112 item 5): the management ones of
+/// [`Category`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagementCategory {
+    /// A beacon: `beacon`.
+    Beacon,
+    /// SAE's authentication frames and the self-protected action frames: `peering`.
+    Peering,
+    /// Any other management frame: `management`.
+    Management,
+}
+
+impl From<ManagementCategory> for Category {
+    fn from(category: ManagementCategory) -> Self {
+        match category {
+            ManagementCategory::Beacon => Self::Beacon,
+            ManagementCategory::Peering => Self::Peering,
+            ManagementCategory::Management => Self::Management,
+        }
+    }
 }
 
 /// What a frame's header tells: whom it goes to, and what it is.
@@ -202,12 +224,12 @@ pub(crate) fn classify(prefix: &[u8]) -> Result<Frame<'_>, ShortFrame> {
     let subtype = header.control.subtype();
     let kind = match header.control.frame_type() {
         FrameType::Management => Kind::Management(match subtype {
-            BEACON => Category::Beacon,
-            AUTHENTICATION => Category::Peering,
+            BEACON => ManagementCategory::Beacon,
+            AUTHENTICATION => ManagementCategory::Peering,
             ACTION if *prefix.get(ACTION_CATEGORY).ok_or(short)? == SELF_PROTECTED => {
-                Category::Peering
+                ManagementCategory::Peering
             }
-            _ => Category::Management,
+            _ => ManagementCategory::Management,
         }),
         FrameType::Data if subtype & NO_DATA != 0 => Kind::NoData,
         FrameType::Data => match DataFrame::after(header, rest, prefix.len()) {
