@@ -7,7 +7,7 @@ use skein_common::config::{Mesh5Plan, Mesh24Plan};
 use skein_common::regulatory::{Band, PerBand, Regdomain};
 use skein_common::tx_power::TxLevel;
 
-use crate::plan::BandAction;
+use crate::plan::{BandAction, TxPowerReason};
 
 /// One value the shell read, or that it has none: there are no kernel reads before S3.02, and a
 /// read can fail.
@@ -37,7 +37,8 @@ pub enum MeshLink {
 pub struct Readings {
     /// The band's mesh interface.
     pub link: Reading<MeshLink>,
-    /// The TX power the driver reads back (05 §5.2 step 6).
+    /// The TX power the driver reads back (05 §5.2 step 6): after the join only, as mac80211
+    /// reports none before it (ADR-193 item 1).
     pub tx_power: Reading<TxLevel>,
     /// The highest TX power the driver allows on the band's channel, already capped by the loaded
     /// regdb (05 §2.3 `card_max`).
@@ -62,6 +63,14 @@ impl Readings {
             Reading::Known(MeshLink::NoInterface) | Reading::Unknown => false,
         }
     }
+
+    /// Whether the band has joined its mesh, as far as the shell read it.
+    pub(crate) const fn has_joined(self) -> bool {
+        match self.link {
+            Reading::Known(MeshLink::Joined) => true,
+            Reading::Known(MeshLink::NoInterface | MeshLink::NotJoined) | Reading::Unknown => false,
+        }
+    }
 }
 
 /// radiod's record of what it applied to a band. No read-back shows the passphrase a band joined
@@ -72,11 +81,15 @@ impl Readings {
 pub enum Applied<P> {
     /// radiod has not started the band since it started itself, or stopped it since.
     Stopped,
+    /// radiod created the band's interface (ADR-196) and has not started the band on it: its
+    /// start failed, or did not run. The interface is radiod's own, so the next start does not
+    /// stop it first.
+    InterfaceCreated,
     /// radiod started the band with `plan`.
     Started {
         /// The plan the band started with.
         plan: P,
-        /// The TX power radiod set since, if it did.
+        /// The TX power radiod set right before the start or since, if it did.
         tx_power: Option<TxLevel>,
     },
 }
@@ -86,6 +99,7 @@ impl<P> Applied<P> {
     pub fn map<Q>(self, f: impl FnOnce(P) -> Q) -> Applied<Q> {
         match self {
             Self::Stopped => Applied::Stopped,
+            Self::InterfaceCreated => Applied::InterfaceCreated,
             Self::Started { plan, tx_power } => Applied::Started {
                 plan: f(plan),
                 tx_power,
@@ -97,6 +111,7 @@ impl<P> Applied<P> {
     pub const fn as_ref(&self) -> Applied<&P> {
         match self {
             Self::Stopped => Applied::Stopped,
+            Self::InterfaceCreated => Applied::InterfaceCreated,
             Self::Started { plan, tx_power } => Applied::Started {
                 plan,
                 tx_power: *tx_power,
@@ -104,27 +119,73 @@ impl<P> Applied<P> {
         }
     }
 
+    /// The record with the TX power of a running band set to `level`. A band radiod has not
+    /// started has no TX power of its own to record: the planner sets a level outside a start
+    /// only on a band that runs.
+    fn with_tx_power(self, level: TxLevel) -> Self {
+        match self {
+            Self::Started { plan, tx_power: _ } => Self::Started {
+                plan,
+                tx_power: Some(level),
+            },
+            Self::Stopped => Self::Stopped,
+            Self::InterfaceCreated => Self::InterfaceCreated,
+        }
+    }
+}
+
+/// radiod's record while it takes in one run's actions, in their order. A TX power set before a
+/// start (ADR-193) is carried by the start that follows into the record: the band starts at that
+/// level. If the start does not run, the record stays as it was before the level: a band is set
+/// its level again before every start (ADR-193 item 2), so a level on a band radiod has not
+/// started is never relied on.
+enum Recording<P> {
+    /// What radiod applied.
+    Applied(Applied<P>),
+    /// What radiod applied, and the level just set for the start that follows.
+    BeforeStart {
+        /// The record before the level.
+        record: Applied<P>,
+        /// The level set.
+        level: TxLevel,
+    },
+}
+
+impl<P> Recording<P> {
     /// The record after `action` ran. A regdomain is read back, so its action leaves no record.
     fn after(self, action: BandAction<P>) -> Self {
         match action {
-            BandAction::Stop { reason: _ } => Self::Stopped,
-            BandAction::Start { plan, reason: _ } => Self::Started {
-                plan,
-                tx_power: None,
-            },
-            BandAction::SetTxPower { power, reason: _ } => match self {
-                Self::Started { plan, tx_power: _ } => Self::Started {
-                    plan,
-                    tx_power: Some(power.level()),
-                },
-                // A plan sets the TX power of a band it started, or that runs: a band radiod has
-                // not started has no TX power of its own to record.
-                Self::Stopped => Self::Stopped,
-            },
+            BandAction::Stop { reason: _ } => Self::Applied(Applied::Stopped),
+            // Before the TX power and the start, which take the interface from here.
+            BandAction::CreateInterface { reason: _ } => Self::Applied(Applied::InterfaceCreated),
             BandAction::SetRegdomain {
                 regdomain: _,
                 reason: _,
             } => self,
+            BandAction::SetTxPower { power, reason } => match reason {
+                TxPowerReason::BeforeStart => Self::BeforeStart {
+                    record: self.into_record(),
+                    level: power.level(),
+                },
+                TxPowerReason::NotSet | TxPowerReason::ReadBack(_) | TxPowerReason::Recorded(_) => {
+                    Self::Applied(self.into_record().with_tx_power(power.level()))
+                }
+            },
+            BandAction::Start { plan, reason: _ } => {
+                let tx_power = match self {
+                    Self::Applied(_) => None,
+                    Self::BeforeStart { record: _, level } => Some(level),
+                };
+                Self::Applied(Applied::Started { plan, tx_power })
+            }
+        }
+    }
+
+    /// The record once the run's actions are in, without a level set for a start that did not
+    /// run.
+    fn into_record(self) -> Applied<P> {
+        match self {
+            Self::Applied(record) | Self::BeforeStart { record, level: _ } => record,
         }
     }
 }
@@ -160,10 +221,11 @@ impl<P> ObservedBand<P> {
 
     /// Records the actions that ran, in their order.
     fn record(&mut self, done: impl IntoIterator<Item = BandAction<P>>) {
-        for action in done {
-            let record = std::mem::replace(&mut self.applied, Applied::Stopped);
-            self.applied = record.after(action);
-        }
+        let record = std::mem::replace(&mut self.applied, Applied::Stopped);
+        self.applied = done
+            .into_iter()
+            .fold(Recording::Applied(record), Recording::after)
+            .into_record();
     }
 }
 
@@ -215,3 +277,6 @@ impl Observed {
         self.mesh5.record(mesh5);
     }
 }
+
+#[cfg(test)]
+mod tests;

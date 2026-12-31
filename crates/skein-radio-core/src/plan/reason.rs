@@ -127,6 +127,48 @@ impl fmt::Display for StopReason {
     }
 }
 
+/// Why a band's interface is created (ADR-196): it does not exist, and the band starts in the
+/// same plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(CreateInterfaceReasonKind),
+    derive(Display, EnumString, IntoStaticStr, VariantArray),
+    strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
+    doc = "The kind of a [`CreateInterfaceReason`]. The text form is its label."
+)]
+pub enum CreateInterfaceReason {
+    /// The band has no interface, and radiod has no record of making one: since radiod started,
+    /// or since it stopped the band.
+    #[strum_discriminants(strum(to_string = "not-present"))]
+    NotPresent,
+    /// radiod made the band's interface, or started the band, and the interface is gone (a
+    /// driver reload, 05 §5.2's drift).
+    #[strum_discriminants(strum(to_string = "gone"))]
+    Gone,
+    /// The band is stopped before, in the same plan, and a stop removes its interface.
+    #[strum_discriminants(strum(to_string = "after-stop"))]
+    AfterStop,
+}
+
+impl CreateInterfaceReason {
+    /// Its kind, whose text form is its label.
+    #[must_use]
+    pub fn kind(self) -> CreateInterfaceReasonKind {
+        self.into()
+    }
+}
+
+impl TextForm for CreateInterfaceReasonKind {
+    const WHAT: &'static str = "create-interface reason";
+}
+
+impl fmt::Display for CreateInterfaceReason {
+    /// Its label.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.kind())
+    }
+}
+
 /// Why a band is started.
 #[derive(Debug, Clone, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
@@ -174,7 +216,7 @@ impl fmt::Display for StartReason {
     }
 }
 
-/// Why a band's TX power is set (05 §5.2 step 6).
+/// Why a band's TX power is set (05 §5.2 step 4, ADR-193).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(TxPowerReasonKind),
@@ -183,16 +225,18 @@ impl fmt::Display for StartReason {
     doc = "The kind of a [`TxPowerReason`]. The text form is its label."
 )]
 pub enum TxPowerReason {
-    /// The band starts in the same plan (05 §5.2 steps 5 and 6), so its TX power is set anew.
-    #[strum_discriminants(strum(to_string = "started"))]
-    Started,
+    /// The band starts next in the same plan, and its TX power is set before every start, so
+    /// that it never joins at the driver's default power (05 §5.2 step 4, ADR-193 item 2).
+    #[strum_discriminants(strum(to_string = "before-start"))]
+    BeforeStart,
     /// radiod started the band and has no record of setting its TX power since, and no reading
-    /// shows it.
+    /// after the join shows it.
     #[strum_discriminants(strum(to_string = "not-set"))]
     NotSet,
-    /// The driver reads back this level, and the formula gives another (drift that announces
-    /// nothing, ADR-183 item 4). Compared only with the card's maximum read too, so the formula's
-    /// level is the one the driver can set (ADR-183 item 5).
+    /// The driver reads back this level after the join, and the formula gives another (drift
+    /// that announces nothing, ADR-183 item 4). Compared only after the join, as mac80211 reports
+    /// no level before it (ADR-193 item 1, A12), and only with the card's maximum read too, so
+    /// the formula's level is the one the driver can set (ADR-183 item 5).
     #[strum_discriminants(strum(to_string = "read-back-differs"))]
     ReadBack(TxLevel),
     /// radiod set this level, and the formula now gives another: the band's antenna data or power
@@ -219,7 +263,7 @@ impl fmt::Display for TxPowerReason {
         let kind = self.kind();
         match self {
             Self::ReadBack(level) | Self::Recorded(level) => write!(f, "{kind} ({level})"),
-            Self::Started | Self::NotSet => write!(f, "{kind}"),
+            Self::BeforeStart | Self::NotSet => write!(f, "{kind}"),
         }
     }
 }

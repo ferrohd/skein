@@ -64,12 +64,19 @@ fn plan_changes_have_a_text_form() {
 
 #[test]
 fn every_actions_kind_has_a_text_form() {
-    assert_text_forms::<BandActionKind>(&["set-regdomain", "stop", "start", "set-tx-power"]);
+    assert_text_forms::<BandActionKind>(&[
+        "set-regdomain",
+        "stop",
+        "create-interface",
+        "start",
+        "set-tx-power",
+    ]);
 }
 
 #[test]
 fn every_reasons_kind_has_a_text_form() {
     assert_text_forms::<StopReasonKind>(&["verdict-down", "plan-changed", "unrecorded"]);
+    assert_text_forms::<CreateInterfaceReasonKind>(&["not-present", "gone", "after-stop"]);
     assert_text_forms::<StartReasonKind>(&[
         "not-started",
         "interface-gone",
@@ -77,7 +84,7 @@ fn every_reasons_kind_has_a_text_form() {
         "unrecorded",
     ]);
     assert_text_forms::<TxPowerReasonKind>(&[
-        "started",
+        "before-start",
         "not-set",
         "read-back-differs",
         "recorded-differs",
