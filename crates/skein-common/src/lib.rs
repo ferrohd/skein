@@ -15,8 +15,8 @@
 //! Its modules fall into the crates ADR-190 splits it into: the shared types (`name`, `error`,
 //! `non_empty`, `units`, `mtu`, `testing`, `radio`, `identity`), which name no other module; the
 //! node settings (`settings`) and the profile data (`regulatory`), which name only the shared
-//! types; the mesh passphrase (`passphrase`), which names nothing else of the crate; and the
-//! validator (`config`, `tx_power`, `chan_seq`, `keystream`, `node_id`, `fixtures`).
+//! types; and the validator (`config`, `tx_power`, `chan_seq`, `keystream`, `node_id`,
+//! `fixtures`), which also reads the mesh passphrase from the crate skein-passphrase.
 //!
 //! Pure and synchronous (ADR-075): no async runtime, HTTP, protobuf, netlink, GStreamer or systemd,
 //! and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Code shared by the daemons
