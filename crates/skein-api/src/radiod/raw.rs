@@ -5,9 +5,8 @@
 //! sends; private, so only the checked types leave the module.
 
 use serde::{Deserialize, Deserializer, Serialize};
-use skein_common::config::CheckId;
 
-use super::{BodyError, DownKind, DownReason, MissingItems};
+use super::{BodyError, CheckId, DownKind, DownReason, MissingItems};
 
 /// [`super::BandState`] as JSON has it. `run` is a variant with no fields rather than a unit
 /// variant: serde ignores every other key of an internally tagged unit variant, which would accept
@@ -20,7 +19,7 @@ pub(super) enum BandState {
     #[serde(rename = "down")]
     Down {
         reason: DownKind,
-        #[serde(with = "crate::text::nullable")]
+        #[serde(deserialize_with = "crate::nullable::deserialize")]
         check: Option<CheckId>,
         /// Only for `not-provisioned`, which always has it; never `null`.
         #[serde(

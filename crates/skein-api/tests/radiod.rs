@@ -3,7 +3,8 @@
 
 //! radiod's golden JSON (`skein_api::fixtures::radiod`), written as a server does and read as a
 //! client does, through the crate's public API alone: each file is its body's value, both ways,
-//! and a body with a key missing or one more is refused, at every level.
+//! and a body with a key missing or one more is refused, at every level. The values come from the
+//! validator through [`convert`], the functions radiod's shell will hold (S3.01m).
 #![expect(
     clippy::expect_used,
     reason = "test helpers outside a #[test], which clippy.toml's allow-expect-in-tests does not cover"
@@ -19,13 +20,30 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use skein_api::fixtures::radiod as golden;
 use skein_api::radiod::{
-    Action, Assessment, BandState, ConfigProblem, DownReason, LastPlan, MissingItem, MissingItems,
-    State, Status,
+    Action, Assessment, BandState, DownReason, LastPlan, MissingItem, MissingItems, State, Status,
 };
-use skein_api::testing::{PASSPHRASE, label, reference_node, revision};
-use skein_common::config::{ConfigError, NODE_PATH};
+use skein_api::testing::{label, revision};
+use skein_common::config::{self, ConfigError, Inputs, NODE_PATH};
+use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::regulatory::Band;
 use strum::VariantArray;
+
+mod convert;
+
+/// The test nodes' `mesh-passphrase` file: test data, not a secret.
+const PASSPHRASE: &[u8] = b"correct horse battery\n";
+
+/// What radiod reports of skein-common's reference node (its `defaults.toml` and `profiles.json`,
+/// `skein_common::fixtures`) with this `node.toml` and `mesh-passphrase` file, `None` for a file
+/// that does not exist: the validator's assessment, as a body.
+fn reference_node(node_toml: Option<&str>, passphrase: Option<&[u8]>) -> Assessment {
+    convert::assessment(&config::assess(&Inputs {
+        defaults_toml: DEFAULTS_TOML,
+        node_toml,
+        passphrase,
+        profiles_json: PROFILES_JSON,
+    }))
+}
 
 /// A provisioned reference node, `node` added to its `[node]` table and `extra` after it.
 fn provisioned(node: &str, extra: &str) -> Assessment {
@@ -74,7 +92,7 @@ where
 #[case::a_ground_node(status(ground()), golden::STATUS_GROUND)]
 #[case::an_unreadable_configuration(
     status(Assessment::Unreadable {
-        error: ConfigProblem::from(&ConfigError::Io {
+        error: convert::config_problem(&ConfigError::Io {
             path: PathBuf::from(NODE_PATH),
             source: io::Error::from(io::ErrorKind::PermissionDenied),
         }),

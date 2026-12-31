@@ -22,15 +22,14 @@
 //! items 2 and 3): neither request has a body type, and no type here holds the passphrase.
 //!
 //! The reasons and errors are written as their `kind()` labels: [`DownKind`] and
-//! [`ConfigErrorKind`] are closed sets whose texts are skein-common's labels, so a client can match
-//! on them (the dashboard's banner for an unset mounting, 05 §5.4). A node that is not provisioned
-//! also lists the [`MissingItems`] the dashboard asks for (05 §5.4).
+//! [`ConfigErrorKind`] are closed sets whose texts are the validator's labels, and [`CheckId`] the
+//! checks of 05 §4 by name, so a client can match on them (the dashboard's banner for an unset
+//! mounting, 05 §5.4). A node that is not provisioned also lists the [`MissingItems`] the dashboard
+//! asks for (05 §5.4).
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use skein_common::config::{self, BandVerdict, CheckId, ConfigError, NodeConfig, PlanMesh};
-use skein_common::error::ErrorChain;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::{Band, Mounting, PerBand, ProfileName};
@@ -94,17 +93,6 @@ impl Assessment {
     }
 }
 
-impl<M: PlanMesh> From<&config::Assessment<M>> for Assessment {
-    fn from(assessment: &config::Assessment<M>) -> Self {
-        match assessment.config() {
-            Ok(config) => Self::Read(Configuration::from(config)),
-            Err(error) => Self::Unreadable {
-                error: ConfigProblem::from(error),
-            },
-        }
-    }
-}
-
 /// A configuration radiod read (05 §5.2 step 1): its profile, its mounting, and each band's state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,19 +106,6 @@ pub struct Configuration {
     /// What each band does.
     #[serde(serialize_with = "crate::per_band::serialize")]
     pub bands: PerBand<BandState>,
-}
-
-impl<M: PlanMesh> From<&NodeConfig<M>> for Configuration {
-    fn from(config: &NodeConfig<M>) -> Self {
-        Self {
-            profile: config.profile(),
-            mounting: config.mounting(),
-            bands: PerBand::new(
-                BandState::from(config.mesh24()),
-                BandState::from(config.mesh5()),
-            ),
-        }
-    }
 }
 
 /// What a band does as the configuration decides it (05 §5.4): run, or stay down with one reason.
@@ -152,53 +127,42 @@ pub enum BandState {
 /// The state of a band while the configuration cannot be read, for [`Assessment::band`].
 static UNREADABLE: BandState = BandState::Down(DownReason::Unreadable);
 
-impl<P> From<&BandVerdict<P>> for BandState {
-    fn from(verdict: &BandVerdict<P>) -> Self {
-        match verdict {
-            BandVerdict::Run(_) => Self::Run,
-            BandVerdict::Down(reason) => Self::Down(DownReason::from(reason)),
-        }
-    }
-}
-
-/// Why a band stays down: skein-common's [`config::DownReason`] with what a client needs of its
-/// data, the missing items of [`NotProvisioned`](Self::NotProvisioned), for which the dashboard
-/// asks (05 §5.4). The other reasons' data (the antenna fault, the term below 0 dBm) stays on the
-/// node. Its kind, the [`DownKind`], is the reason's label.
+/// Why a band stays down: the validator's `DownReason` with what a client needs of its data, the
+/// missing items of [`NotProvisioned`](Self::NotProvisioned), for which the dashboard asks (05
+/// §5.4). The other reasons' data (the antenna fault, the term below 0 dBm) stays on the node. Its
+/// kind, the [`DownKind`], is the reason's label.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, EnumDiscriminants)]
 #[strum_discriminants(
     name(DownKind),
     derive(Display, EnumString, IntoStaticStr, VariantArray, Hash, Serialize, Deserialize),
     strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>),
     serde(try_from = "String", into = "&'static str"),
-    doc = "The kind of a [`DownReason`]: skein-common's [`config::DownReason`] as its \
-           [`kind`](config::DownReason::kind) labels it, which is the text form."
+    doc = "The kind of a [`DownReason`]: the validator's `DownReason` as its `kind()` labels it, \
+           which is the text form."
 )]
 pub enum DownReason {
-    /// A configuration file could not be read ([`config::DownReason::Unreadable`]).
+    /// A configuration file could not be read.
     #[strum_discriminants(strum(to_string = "config-unreadable"))]
     Unreadable,
-    /// The image disables the band ([`config::DownReason::DisabledInImage`]).
+    /// The image disables the band.
     #[strum_discriminants(strum(to_string = "disabled-in-image"))]
     DisabledInImage,
-    /// Node ID, mesh name or passphrase missing ([`config::DownReason::NotProvisioned`]): which.
+    /// Node ID, mesh name or passphrase missing: which.
     #[strum_discriminants(strum(to_string = "not-provisioned"))]
     NotProvisioned(MissingItems),
-    /// The profile requires a callsign and none is set (A14,
-    /// [`config::DownReason::CallsignRequired`]).
+    /// The profile requires a callsign and none is set (A14).
     #[strum_discriminants(strum(to_string = "callsign-required"))]
     CallsignRequired,
-    /// The mounting is not set (A1, [`config::DownReason::MountingUnset`]).
+    /// The mounting is not set (A1).
     #[strum_discriminants(strum(to_string = "mounting-unset"))]
     MountingUnset,
-    /// The mounting does not allow the band (A4, [`config::DownReason::MountingForbids`]).
+    /// The mounting does not allow the band (A4).
     #[strum_discriminants(strum(to_string = "mounting-forbids-band"))]
     MountingForbids,
-    /// Antenna gain or feed loss below zero (A6, [`config::DownReason::Antenna`]).
+    /// Antenna gain or feed loss below zero (A6).
     #[strum_discriminants(strum(to_string = "antenna-data-invalid"))]
     Antenna,
-    /// The TX power formula gives less than 0 dBm (A16,
-    /// [`config::DownReason::TxPowerBelowMinimum`]).
+    /// The TX power formula gives less than 0 dBm (A16).
     #[strum_discriminants(strum(to_string = "tx-power-below-minimum"))]
     TxPowerBelowMinimum,
 }
@@ -210,32 +174,15 @@ impl DownReason {
         self.into()
     }
 
-    /// The check of 05 §4 behind the reason, if it is one: [`config::DownReason::check`].
+    /// The check of 05 §4 behind the reason, if it is one: the validator's `DownReason::check`.
     #[must_use]
     pub fn check(&self) -> Option<CheckId> {
         self.kind().check()
     }
 }
 
-impl From<&config::DownReason> for DownReason {
-    fn from(reason: &config::DownReason) -> Self {
-        match reason {
-            config::DownReason::Unreadable => Self::Unreadable,
-            config::DownReason::DisabledInImage => Self::DisabledInImage,
-            config::DownReason::NotProvisioned(items) => {
-                Self::NotProvisioned(MissingItems::from(items))
-            }
-            config::DownReason::CallsignRequired => Self::CallsignRequired,
-            config::DownReason::MountingUnset => Self::MountingUnset,
-            config::DownReason::MountingForbids(_) => Self::MountingForbids,
-            config::DownReason::Antenna(_) => Self::Antenna,
-            config::DownReason::TxPowerBelowMinimum(_) => Self::TxPowerBelowMinimum,
-        }
-    }
-}
-
 impl DownKind {
-    /// The check of 05 §4 behind the reason, if it is one: [`config::DownReason::check`].
+    /// The check of 05 §4 behind the reason, if it is one: the validator's `DownReason::check`.
     #[must_use]
     pub const fn check(self) -> Option<CheckId> {
         match self {
@@ -261,10 +208,47 @@ impl TryFrom<String> for DownKind {
     }
 }
 
-/// What a node that is not provisioned lacks (ADR-076, ADR-079): skein-common's
-/// [`config::MissingItem`]s, each once, in [`MissingItem::VARIANTS`] order, at least one. In JSON,
-/// the list of their text forms, `["node-id", "mesh-name", "passphrase"]`; parsing refuses an
-/// empty list, an item twice and one out of order, so each set of items has one form.
+/// A runtime check of 05 §4 behind a band's [`DownReason`]: the validator's checks. The text form
+/// is the check's name in 05 §4.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "&'static str")]
+pub enum CheckId {
+    /// The mounting is set.
+    #[strum(to_string = "A1")]
+    A1,
+    /// The mounting allows the band (`uas` ⇒ no `mesh5`).
+    #[strum(to_string = "A4")]
+    A4,
+    /// Antenna gain ≥ 0 and feed loss ≥ 0.
+    #[strum(to_string = "A6")]
+    A6,
+    /// The profile requires a callsign ⇒ one is configured (L5).
+    #[strum(to_string = "A14")]
+    A14,
+    /// The TX power formula without the card's maximum gives at least 0 dBm, the lowest power
+    /// mac80211 sets (ADR-080).
+    #[strum(to_string = "A16")]
+    A16,
+}
+
+impl TextForm for CheckId {
+    const WHAT: &'static str = "check";
+}
+
+impl TryFrom<String> for CheckId {
+    type Error = UnknownName;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
+/// What a node that is not provisioned lacks (ADR-076, ADR-079): the validator's missing items,
+/// each once, in [`MissingItem::VARIANTS`] order, at least one. In JSON, the list of their text
+/// forms, `["node-id", "mesh-name", "passphrase"]`; parsing refuses an empty list, an item twice
+/// and one out of order, so each set of items has one form.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "Vec<MissingItem>", into = "Vec<MissingItem>")]
 pub struct MissingItems(NonEmpty<MissingItem>);
@@ -277,11 +261,10 @@ impl MissingItems {
     }
 }
 
-impl From<&NonEmpty<config::MissingItem>> for MissingItems {
-    /// skein-common lists each item once in this order; sorting and removing repeats makes that
-    /// a property of this type, whatever the list.
-    fn from(items: &NonEmpty<config::MissingItem>) -> Self {
-        let mut items = items.mapped_ref(MissingItem::from);
+impl From<NonEmpty<MissingItem>> for MissingItems {
+    /// The validator lists each item once in this order; sorting and removing repeats makes that
+    /// a property of this type, whatever the list a server builds from.
+    fn from(mut items: NonEmpty<MissingItem>) -> Self {
         items.sort_unstable();
         items.dedup();
         Self(items)
@@ -308,33 +291,23 @@ impl From<MissingItems> for Vec<MissingItem> {
     }
 }
 
-/// One item a node needs before it may transmit (ADR-076, ADR-079): skein-common's
-/// [`config::MissingItem`] without its data. The text form is its name in [`MissingItems`].
+/// One item a node needs before it may transmit (ADR-076, ADR-079): the validator's `MissingItem`
+/// without its data. The text form is its name in [`MissingItems`].
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "&'static str")]
 pub enum MissingItem {
-    /// No node ID in `node.toml` or the image ([`config::MissingItem::NodeId`]).
+    /// No node ID in `node.toml` or the image.
     #[strum(to_string = "node-id")]
     NodeId,
-    /// No `[mesh] name` in `node.toml` ([`config::MissingItem::MeshName`]).
+    /// No `[mesh] name` in `node.toml`.
     #[strum(to_string = "mesh-name")]
     MeshName,
-    /// No usable passphrase: no `mesh-passphrase` file, or one that is not a passphrase
-    /// ([`config::MissingItem::Passphrase`]). Only that, never anything of its content.
+    /// No usable passphrase: no `mesh-passphrase` file, or one that is not a passphrase. Only
+    /// that, never anything of its content.
     #[strum(to_string = "passphrase")]
     Passphrase,
-}
-
-impl From<&config::MissingItem> for MissingItem {
-    fn from(item: &config::MissingItem) -> Self {
-        match item {
-            config::MissingItem::NodeId => Self::NodeId,
-            config::MissingItem::MeshName => Self::MeshName,
-            config::MissingItem::Passphrase(_) => Self::Passphrase,
-        }
-    }
 }
 
 impl TextForm for MissingItem {
@@ -357,57 +330,36 @@ impl TryFrom<String> for MissingItem {
 pub struct ConfigProblem {
     /// What failed.
     pub kind: ConfigErrorKind,
-    /// The error with its sources, for people (`profile fcc is not shipped in this image`).
+    /// The error with its sources (skein-common's `ErrorChain`), for people (`profile fcc is not
+    /// shipped in this image`).
     pub message: String,
 }
 
-impl From<&ConfigError> for ConfigProblem {
-    fn from(error: &ConfigError) -> Self {
-        Self {
-            kind: ConfigErrorKind::from(error),
-            message: ErrorChain(error).to_string(),
-        }
-    }
-}
-
-/// What makes the configuration unreadable: a [`ConfigError`] as its
-/// [`kind`](ConfigError::kind) labels it, which is the text form.
+/// What makes the configuration unreadable: the validator's error as its `kind()` labels it, which
+/// is the text form.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "&'static str")]
 pub enum ConfigErrorKind {
-    /// [`ConfigError::Defaults`]: `defaults.toml` does not match the schema (an image bug).
+    /// `defaults.toml` does not match the schema (an image bug).
     #[strum(to_string = "defaults-toml-invalid")]
     Defaults,
-    /// [`ConfigError::Node`]: `node.toml` is not valid.
+    /// `node.toml` is not valid.
     #[strum(to_string = "node-toml-invalid")]
     Node,
-    /// [`ConfigError::Profiles`]: `profiles.json` does not match the profile types (an image bug).
+    /// `profiles.json` does not match the profile types (an image bug).
     #[strum(to_string = "profiles-json-invalid")]
     Profiles,
-    /// [`ConfigError::Missing`]: a value the merged configuration must have is in neither file.
+    /// A value the merged configuration must have is in neither file.
     #[strum(to_string = "config-value-missing")]
     Missing,
-    /// [`ConfigError::ProfileNotShipped`]: the profile is not shipped in the image.
+    /// The profile is not shipped in the image.
     #[strum(to_string = "profile-not-shipped")]
     ProfileNotShipped,
-    /// [`ConfigError::Io`]: a file could not be read.
+    /// A file could not be read.
     #[strum(to_string = "config-io")]
     Io,
-}
-
-impl From<&ConfigError> for ConfigErrorKind {
-    fn from(error: &ConfigError) -> Self {
-        match error {
-            ConfigError::Defaults(_) => Self::Defaults,
-            ConfigError::Node(_) => Self::Node,
-            ConfigError::Profiles(_) => Self::Profiles,
-            ConfigError::Missing(_) => Self::Missing,
-            ConfigError::ProfileNotShipped(_) => Self::ProfileNotShipped,
-            ConfigError::Io { .. } => Self::Io,
-        }
-    }
 }
 
 impl TextForm for ConfigErrorKind {

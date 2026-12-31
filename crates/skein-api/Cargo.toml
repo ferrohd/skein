@@ -23,12 +23,14 @@ thiserror.workspace = true
 
 [features]
 # Test helpers for the servers' and the clients' tests: the golden JSON in `fixtures` and the
-# constructors in `testing`, which assess skein-common's reference node.
-test-util = ["skein-common/test-util"]
+# constructors in `testing`.
+test-util = []
 
 [dev-dependencies]
 rstest.workspace = true
 serde_json.workspace = true
+# Its integration tests convert the validator's assessment of skein-common's reference node
+# (`tests/convert`), until radiod's shell takes the conversions (S3.01m).
 skein-common = { workspace = true, features = ["test-util"] }
 # Its integration tests read the golden JSON as a client does, through the `test-util` items.
 skein-api = { workspace = true, features = ["test-util"] }
