@@ -496,15 +496,11 @@ const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
         "start: interface-gone",
     ]
 )]
+// A failed unit runs nothing (ADR-196 item 4).
 #[case::a_driver_reload_its_unit_failed(
     Before::Started,
     link_and_unit(NO_INTERFACE, Reading::Known(UnitState::Failed)),
-    &[
-        "stop: unit-may-run (failed)",
-        "create-interface: gone",
-        "set-tx-power 15 dBm: before-start",
-        "start: interface-gone",
-    ]
+    &["create-interface: gone", "set-tx-power 15 dBm: before-start", "start: interface-gone"]
 )]
 #[case::a_driver_reload_its_unit_inactive(
     Before::Started,
@@ -540,8 +536,8 @@ fn every_start_comes_right_after_its_interface_and_tx_power_and_no_unit_may_run_
 /// What must hold of a band's actions in every state the core can be in (ADR-193, ADR-196):
 /// every start right after the TX power for it, where the formula gives one; no TX power for a
 /// start that does not follow; every interface's creation right before its TX power; and no
-/// creation unless the unit is read `inactive` or a stop comes before it. Generated over every
-/// record, link, unit state, card maximum and verdict of `mesh5`.
+/// creation unless the unit is read stopped (`inactive` or `failed`) or a stop comes before it.
+/// Generated over every record, link, unit state, card maximum and verdict of `mesh5`.
 #[test]
 fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under_a_unit_that_may_run()
  {
@@ -607,8 +603,9 @@ fn in_every_state_a_start_follows_its_tx_power_and_no_interface_is_created_under
                                         matches!(next, Some(BandAction::SetTxPower { .. })),
                                         "a TX power right after the interface: {case}"
                                     );
+                                    // The unit read stopped, or a stop before.
                                     assert!(
-                                        unit == INACTIVE
+                                        readings.unit_may_run().is_none()
                                             || actions[..i]
                                                 .iter()
                                                 .any(|a| matches!(a, BandAction::Stop { .. })),

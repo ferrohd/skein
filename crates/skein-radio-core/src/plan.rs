@@ -12,9 +12,9 @@
 //! at the driver's default power, which can exceed its EIRP limit, and it is read back only after
 //! the join, as mac80211 reports no level before it (ADR-193, A12). No interface is created under
 //! a `wpa_supplicant@` unit that may run, which would bring it up and join first: the unit is
-//! stopped before, unless it is read `inactive` (ADR-196 item 4). One function, `in_order`, sets
-//! that order. A failed TX power leaves its band unstarted: the shell runs none of a band's actions
-//! after one that fails.
+//! stopped before unless it is read stopped, `inactive` or `failed` (ADR-196 item 4). One
+//! function, `in_order`, sets that order. A failed TX power leaves its band unstarted: the shell
+//! runs none of a band's actions after one that fails.
 //!
 //! What a band's plan compares (ADR-115's follow-up): the desired plan with the one radiod started
 //! the band with, part by part ([`PlanChange`]), the passphrase by
@@ -81,10 +81,9 @@ pub enum BandAction<P> {
         reason: RegdomainReason,
     },
     /// Tear the band down: its mesh, its `wpa_supplicant` and its interface (05 §5.3, §5.4).
-    /// The shell's contract (S3.01m): a stop succeeds when there is nothing left to tear down,
-    /// the interface already gone or the unit already inactive, as one that failed would keep a
-    /// band from recovering (after a driver reload its unit may run while its interface is gone,
-    /// ADR-196 item 4).
+    /// The shell's contract (S3.01m): a stop succeeds when the unit is already inactive or failed
+    /// and the interface already gone, as one that failed would keep a band from recovering
+    /// (after a driver reload its unit may run while its interface is gone, ADR-196 item 4).
     #[strum_discriminants(strum(to_string = "stop"))]
     #[non_exhaustive]
     Stop {
@@ -387,7 +386,7 @@ fn run_steps<R: BandRules>(
             /// Why it starts again.
             start: StartReason,
         },
-        /// Start it, on a new interface where it has none (its unit then read `inactive`), or on
+        /// Start it, on a new interface where it has none (its unit then read stopped), or on
         /// the one radiod created.
         Start {
             /// Why its interface is created, if it has none.

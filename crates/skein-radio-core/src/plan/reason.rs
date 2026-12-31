@@ -103,9 +103,9 @@ pub enum StopReason {
     /// made it), so nothing shows what it runs with; it starts again from a clean slate.
     #[strum_discriminants(strum(to_string = "unrecorded"))]
     Unrecorded,
-    /// It needs a new interface, and its `wpa_supplicant@` unit may run a supplicant, which would
-    /// bring the interface up and join at the driver's default power before its TX power is set:
-    /// it is stopped first, whatever radiod's record says (ADR-196 item 4).
+    /// It needs a new interface, and its `wpa_supplicant@` unit runs or is unread, so a supplicant
+    /// may bring the interface up and join at the driver's default power before its TX power is
+    /// set: it is stopped first, whatever radiod's record says (ADR-196 item 4).
     #[strum_discriminants(strum(to_string = "unit-may-run"))]
     UnitMayRun(MayRun),
 }

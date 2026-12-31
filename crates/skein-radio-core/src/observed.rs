@@ -43,7 +43,8 @@ pub enum UnitState {
     /// `inactive`: not started, or stopped.
     #[strum(to_string = "inactive")]
     Inactive,
-    /// `failed`: stopped by a failure.
+    /// `failed`: stopped by a failure. It runs nothing: systemd enters `failed` only once the
+    /// unit's processes are gone and no restart follows (ADR-196 item 4).
     #[strum(to_string = "failed")]
     Failed,
     /// Any other `ActiveState` (`active`, `activating`, `reloading`, `deactivating`,
@@ -56,8 +57,8 @@ impl TextForm for UnitState {
     const WHAT: &'static str = "unit state";
 }
 
-/// Why a band's unit may run a supplicant: any state but `inactive`, or none read (ADR-196
-/// item 4). The text form is its label.
+/// Why a band's unit may run a supplicant: it runs, or its state is unread (ADR-196 item 4).
+/// The text form is its label.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
 #[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,9 +66,6 @@ pub enum MayRun {
     /// It runs, or is starting, stopping or reloading.
     #[strum(to_string = "running")]
     Running,
-    /// It failed, which is not `inactive`.
-    #[strum(to_string = "failed")]
-    Failed,
     /// Its state is unread.
     #[strum(to_string = "unread")]
     Unread,
@@ -115,12 +113,11 @@ impl Readings {
         }
     }
 
-    /// Why the band's unit may run a supplicant, unless the shell read it `inactive` (ADR-196
-    /// item 4).
+    /// Why the band's unit may run a supplicant, unless the shell read it stopped, `inactive` or
+    /// `failed`, when it runs nothing (ADR-196 item 4).
     pub(crate) const fn unit_may_run(self) -> Option<MayRun> {
         match self.unit {
-            Reading::Known(UnitState::Inactive) => None,
-            Reading::Known(UnitState::Failed) => Some(MayRun::Failed),
+            Reading::Known(UnitState::Inactive | UnitState::Failed) => None,
             Reading::Known(UnitState::Running) => Some(MayRun::Running),
             Reading::Unknown => Some(MayRun::Unread),
         }
