@@ -6,18 +6,25 @@
 //! ([`chan_seq`], `chan-seq-v1`), the keystream it shares with the simulator ([`keystream`]) and
 //! the node-ID suggestion ([`node_id`], `node-id-v1`).
 //!
-//! Inputs: `/etc/skein/defaults.toml` (Nix), `/persist/skein/node.toml` (operator, may be missing),
-//! `/persist/skein/mesh-passphrase` (may be missing) and `/etc/skein/profiles.json` (Nix). [`assess`]
-//! works on their content, so the dashboard can check a draft `node.toml` before writing it; [`load`]
-//! reads the files. The result is an [`Assessment`]: the validated [`NodeConfig`] and one
-//! [`BandVerdict`] per band, or the error that keeps both bands down. [`preview`] gives the
-//! verdicts a node would get once its passphrase is in place, without one and holding none.
+//! Inputs: `/etc/skein/defaults.toml` (Nix), `/persist/skein/node.toml` (operator, may be
+//! missing), `/persist/skein/mesh-passphrase` (may be missing) and `/etc/skein/profiles.json`
+//! (Nix). [`assess`] works on their content, so the dashboard can check a draft `node.toml` before
+//! writing it; [`load`] reads the files. The result is an [`Assessment`]: the validated
+//! [`NodeConfig`] and one [`BandVerdict`] per band, or the error that keeps both bands down.
+//! [`preview`] gives the verdicts a node would get once its passphrase is in place, without one and
+//! holding none.
 //!
 //! The two TOML files are the node settings ([`skein_common::settings`]); the validator adds the
 //! profiles and the passphrase, and the checks. Runtime checks here: A1, A4, A6, A14, A16 (05 §4).
 //! Profile data is not re-checked: Nix checked it at build time (ADR-076).
 
 use std::fmt;
+
+use skein_common::identity::{Callsign, MeshId, MeshName, NodeId};
+use skein_common::radio::{Band, Mounting, PerBand, ProfileName};
+use skein_common::regulatory::{Mesh5Band, Mesh24Band, ShippedProfiles};
+use skein_common::settings::{self, NodeSettings};
+use skein_passphrase::{Passphrase, PassphraseProblem, Redacted};
 
 pub mod chan_seq;
 mod checks;
@@ -44,12 +51,6 @@ pub use verdict::{
 
 use checks::provisioning;
 use verdict::{Assumed, FromProvisioning};
-
-use skein_common::identity::{Callsign, MeshId, MeshName, NodeId};
-use skein_common::radio::{Band, Mounting, PerBand, ProfileName};
-use skein_common::regulatory::{Mesh5Band, Mesh24Band, ShippedProfiles};
-use skein_common::settings::{self, NodeSettings};
-use skein_passphrase::{Passphrase, PassphraseProblem, Redacted};
 
 /// The content of the four inputs. `None` for a file that does not exist. `Debug` redacts the
 /// passphrase.
@@ -173,10 +174,11 @@ impl<M: PlanMesh> NodeConfig<M> {
         }
     }
 
-    /// The node settings it was read from: among them the service sections, which each service
-    /// types (ADR-076 item 7).
+    /// The node settings it was read from, as the files have them: among them the service
+    /// sections, which each service types (ADR-076 item 7). A band's values come from its
+    /// verdict's plan ([`Plan::settings`]), whose antenna data passed A6; these have not.
     #[must_use]
-    pub const fn settings(&self) -> &NodeSettings {
+    pub const fn node_settings(&self) -> &NodeSettings {
         &self.settings
     }
 }

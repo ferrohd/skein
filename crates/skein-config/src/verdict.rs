@@ -8,12 +8,6 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
-
-use super::checks::Provisioned;
-use super::mounting::Ground;
-use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
-use crate::tx_power::{self, Antenna, AntennaFault, BelowMinimum, TxCeiling};
 use skein_common::identity::{MacAddress, MacRole, MeshId, NodeId};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
@@ -21,6 +15,12 @@ use skein_common::radio::{Band, Khz, Mounting, Regdomain};
 use skein_common::regulatory::{BandLimits, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band};
 use skein_common::units::{Db, Dbi, Dbm};
 use skein_passphrase::{Passphrase, PassphraseProblem};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
+
+use super::checks::Provisioned;
+use super::mounting::Ground;
+use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
+use crate::tx_power::{self, Antenna, AntennaFault, BelowMinimum, TxCeiling};
 
 /// The runtime checks of 05 §4 that the configuration applies (A11 and A12 follow in S3.05). The
 /// text form is the check's name in 05 §4.

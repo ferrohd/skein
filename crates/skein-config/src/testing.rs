@@ -3,14 +3,15 @@
 
 //! Constructors of the validator's values for other crates' tests (feature `test-util`).
 
-use crate::tx_power::{Antenna, BelowMinimum, ceiling_within};
 use skein_common::regulatory::testing::{TestLimits, power_limits};
 use skein_common::units::{Db, Dbi, Dbm};
 
+use crate::tx_power::{Antenna, BelowMinimum, ceiling_within};
+
 /// What the TX power formula gives a request of −1 dBm (A16, ADR-080): the term below the 0 dBm
 /// mac80211 sets, for a test that needs a
-/// [`DownReason::TxPowerBelowMinimum`](crate::DownReason::TxPowerBelowMinimum). Outside
-/// this crate the formula takes only a shipped profile's limits ([`ceiling`](crate::tx_power::ceiling)).
+/// [`DownReason::TxPowerBelowMinimum`](crate::DownReason::TxPowerBelowMinimum). Outside this crate
+/// the formula takes only a shipped profile's limits ([`ceiling`](crate::tx_power::ceiling)).
 ///
 /// # Panics
 /// If the formula took a request of −1 dBm, which A16 refuses whatever the antenna (05 §2.3).

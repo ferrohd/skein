@@ -4,9 +4,10 @@
 //! The mounting checks of each band (05 §4: A1, A4) and the [`Ground`] proof `mesh5`'s gives. The
 //! proof's constructor is private to this module, so [`mesh5`] is the only way to one.
 
-use super::verdict::DownReason;
 use skein_common::radio::{Band, Mounting};
 use skein_common::regulatory::Profile;
+
+use super::verdict::DownReason;
 
 /// Proof that a node's mounting is `ground`, the only one on which `mesh5` may run (05 §3.2, A4).
 /// Only the validator makes one, from the node's configured mounting, and

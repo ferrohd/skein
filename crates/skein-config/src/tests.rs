@@ -7,13 +7,6 @@
 use proptest::prelude::*;
 use rstest::rstest;
 use serde_json::Value as Json;
-use strum::VariantArray;
-use toml::Table;
-
-use super::*;
-use crate::chan_seq::PairSequence;
-use crate::fixtures::{DEFAULTS_TOML, RADIO_CASES_JSON};
-use crate::tx_power::{self, Antenna, AntennaFault, Limit, TxCeiling};
 use skein_common::fixtures::PROFILES_JSON;
 use skein_common::identity::MacAddress;
 use skein_common::name::assert_text_forms;
@@ -26,6 +19,13 @@ use skein_common::settings::{
 };
 use skein_common::units::{Db, Dbi, Dbm};
 use skein_passphrase::{PassphraseError, PassphraseProblem};
+use strum::VariantArray;
+use toml::Table;
+
+use super::*;
+use crate::chan_seq::PairSequence;
+use crate::fixtures::{DEFAULTS_TOML, RADIO_CASES_JSON};
+use crate::tx_power::{self, Antenna, AntennaFault, Limit, TxCeiling};
 
 const PASSPHRASE: &[u8] = b"correct horse battery\n";
 const MESH: &str = "[mesh]\nname = \"alpha\"\n";
@@ -188,7 +188,7 @@ fn shown<M: PlanMesh>(a: &Assessment<M>) -> Shown {
                 mesh_name: config.mesh_name().cloned(),
                 sections: Section::VARIANTS
                     .iter()
-                    .map(|&section| config.settings().section(section).cloned())
+                    .map(|&section| config.node_settings().section(section).cloned())
                     .collect(),
             })
             .map_err(ConfigError::kind),
@@ -1255,10 +1255,10 @@ fn service_sections_merge_deeply_and_overrides_win() {
     );
     let a = assess_all(&defaults, Some(&node), Some(PASSPHRASE), PROFILES_JSON);
     let config = a.config().expect("readable");
-    let cot = config.settings().section(Section::Cot).expect("cot");
+    let cot = config.node_settings().section(Section::Cot).expect("cot");
     assert_eq!(cot["format"].as_str(), Some("xml"));
     let gateway = config
-        .settings()
+        .node_settings()
         .section(Section::Gateway)
         .expect("gateway");
     assert_eq!(
@@ -1274,7 +1274,7 @@ fn service_sections_merge_deeply_and_overrides_win() {
     assert_eq!(gateway["nested"]["keep"].as_integer(), Some(1));
     assert_eq!(gateway["nested"]["change"].as_integer(), Some(2));
     assert!(
-        config.settings().section(Section::Ptt).is_none(),
+        config.node_settings().section(Section::Ptt).is_none(),
         "in neither file"
     );
 }

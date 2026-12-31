@@ -226,10 +226,11 @@ let
       "strum"
       # ADR-095: lists with at least one element.
       "vec1"
-      # S2.32, vetted in its PR (ADR-081 item 5): the hex digits of MACs and machine IDs.
+      # S2.32, vetted in its PR (ADR-081 item 5): the hex digits of MACs.
       "hex"
     ];
-    # ADR-114: the simulator's model, pure and synchronous as skein-common; of the Skein crates, only that one.
+    # ADR-114: the simulator's model, pure and synchronous as skein-common; of the Skein crates, skein-common and
+    # the validator (ADR-190).
     skein-sim-model = [
       "skein-common"
       # ADR-190 item 5: the validator, for a run's verdicts (`check`) and sim-rng-v1's keystream (ADR-101).
@@ -249,8 +250,8 @@ let
     ];
     # ADR-075 item 3: prost types only, and no Skein crate. `prost` joins with the first message (S4.01).
     skein-proto = [ "prost-build" ];
-    # ADR-177 item 3: the daemons' API bodies, pure: serde wire types over skein-common's vocabulary and the
-    # cores' kinds (ADR-198), their text forms derived with strum (ADR-094). `serde_json` only in its tests.
+    # ADR-177 item 3: the daemons' API bodies, pure: serde wire types over skein-common's vocabulary, the validator's
+    # and the cores' kinds (ADR-198), their text forms derived with strum (ADR-094). `serde_json` only in its tests.
     skein-api = [
       "skein-common"
       # ADR-198: the conversions from the validator's types stay here.

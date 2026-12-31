@@ -5,17 +5,18 @@
 //! needs (ADR-076, ADR-079). A6 is [`Antenna::new`], the only way to the antenna data the TX power
 //! formula takes. Profile data is not re-checked: Nix checked it at build time (ADR-076).
 
-use super::mounting;
-use super::verdict::{
-    BandRules, BandSettings, DownReason, FromProvisioning, LinkProfile, MissingItem, Plan, PlanMesh,
-};
-use crate::tx_power::Antenna;
 use skein_common::identity::{MeshName, NodeId};
 use skein_common::non_empty::{NonEmpty, both};
 use skein_common::radio::{Mounting, PerBand};
 use skein_common::regulatory::{CallsignId, Mesh5Band, Mesh24Band, Profile};
 use skein_common::settings::{NodeSettings, RadioSettings};
 use skein_passphrase::PassphraseProblem;
+
+use super::mounting;
+use super::verdict::{
+    BandRules, BandSettings, DownReason, FromProvisioning, LinkProfile, MissingItem, Plan, PlanMesh,
+};
+use crate::tx_power::Antenna;
 
 /// What a provisioned node has: everything it needs before a band may transmit (ADR-076, ADR-079),
 /// with `M`, what its plans have of the mesh ([`FromProvisioning`]). A clone shares the passphrase
