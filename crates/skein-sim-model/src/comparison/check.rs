@@ -64,8 +64,8 @@ impl Comparisons {
         })
     }
 
-    /// Checks a comparison file's text, and keeps it. Its scenario files, and theirs, are resolved
-    /// against `dir`, the file's directory, and read with `read`.
+    /// Checks a comparison file's text. Its scenario files, and theirs, are resolved against `dir`,
+    /// the file's directory, and read with `read`.
     ///
     /// # Errors
     /// [`ComparisonsError`] when the text is not a valid comparison file.
@@ -158,7 +158,6 @@ impl Comparisons {
                 name: raw.name,
                 variants: variants.loaded,
                 compares,
-                source: text.to_owned(),
             }),
             (Ok(problems), _) => Err(ComparisonsError::Invalid(in_file_order(problems))),
             (Err(_none), Err(_empty)) => unreachable!("no comparison without its problem"),
