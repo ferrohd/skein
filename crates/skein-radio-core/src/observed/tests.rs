@@ -6,7 +6,8 @@
 //! record keeps a plan without reading it.
 
 use rstest::rstest;
-use skein_common::tx_power::{TxLevel, TxPower};
+use skein_common::radio::TxLevel;
+use skein_common::tx_power::TxPower;
 
 use super::*;
 use crate::plan::{CreateInterfaceReason, RegdomainReason, StartReason, StopReason};

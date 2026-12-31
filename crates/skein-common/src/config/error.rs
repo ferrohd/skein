@@ -12,8 +12,8 @@ use thiserror::Error;
 
 use super::node_toml::NodeTomlError;
 use crate::name::{TextForm, UnknownName};
-use crate::radio::Band;
-use crate::regulatory::{ProfileFileError, ProfileName};
+use crate::radio::{Band, ProfileName};
+use crate::regulatory::ProfileFileError;
 
 /// The configuration cannot be read: both bands stay down (ADR-076).
 #[derive(Debug, Error)]

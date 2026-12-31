@@ -40,8 +40,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use skein_common::identity::NodeId;
-use skein_common::radio::Khz;
-use skein_common::tx_power::TxLevel;
+use skein_common::radio::{Khz, TxLevel};
 use skein_systemd::SystemdError;
 use thiserror::Error;
 use tokio::task::JoinError;

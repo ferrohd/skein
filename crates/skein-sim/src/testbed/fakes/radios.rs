@@ -6,8 +6,7 @@
 use std::future::Future;
 
 use skein_common::identity::NodeId;
-use skein_common::radio::Khz;
-use skein_common::tx_power::TxLevel;
+use skein_common::radio::{Khz, TxLevel};
 
 use super::{Call, CallLog};
 use crate::testbed::plan::{Netns, Radio};

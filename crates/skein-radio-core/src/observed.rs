@@ -6,9 +6,7 @@
 
 use skein_common::config::{Mesh5Plan, Mesh24Plan};
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::radio::{Band, PerBand};
-use skein_common::regulatory::Regdomain;
-use skein_common::tx_power::TxLevel;
+use skein_common::radio::{Band, PerBand, Regdomain, TxLevel};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::plan::{BandAction, TxPowerReason};

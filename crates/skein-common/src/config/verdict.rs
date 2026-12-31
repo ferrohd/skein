@@ -17,8 +17,8 @@ use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
 use crate::identity::{MacAddress, MacRole, MeshId, NodeId};
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
-use crate::radio::{Band, Khz, Mounting};
-use crate::regulatory::{BandLimits, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Regdomain};
+use crate::radio::{Band, Khz, Mounting, Regdomain};
+use crate::regulatory::{BandLimits, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band};
 use crate::tx_power::{self, Antenna, AntennaFault, BelowMinimum, TxCeiling};
 use crate::units::{Db, Dbi, Dbm};
 

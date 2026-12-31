@@ -32,7 +32,7 @@ pub use files::{Section, merge_tables};
 pub use mounting::Ground;
 pub use node_toml::{NodeToml, NodeTomlError};
 pub use paths::{DEFAULTS_PATH, NODE_PATH, PASSPHRASE_PATH, PROFILES_PATH, Paths, load};
-pub use values::{Callsign, Passphrase, PassphraseError};
+pub use values::{Passphrase, PassphraseError};
 pub use verdict::{
     BandPlan, BandRules, BandSettings, BandVerdict, CheckId, DownReason, DownReasonKind,
     LinkProfile, Mesh5Plan, Mesh24Plan, MeshCredentials, MissingItem, MissingItemKind,
@@ -43,9 +43,9 @@ use checks::provisioning;
 use files::{DefaultsFile, Merged, MergedBand, NodeFile, ServiceSections};
 use verdict::{Assumed, FromProvisioning};
 
-use crate::identity::{MeshId, MeshName, NodeId};
-use crate::radio::{Band, Mounting, PerBand};
-use crate::regulatory::{Mesh5Band, Mesh24Band, ProfileName, ShippedProfiles};
+use crate::identity::{Callsign, MeshId, MeshName, NodeId};
+use crate::radio::{Band, Mounting, PerBand, ProfileName};
+use crate::regulatory::{Mesh5Band, Mesh24Band, ShippedProfiles};
 use crate::units::{Db, Dbi, Dbm};
 
 /// The content of the four inputs. `None` for a file that does not exist. `Debug` redacts the
@@ -130,7 +130,7 @@ impl<M: PlanMesh> NodeConfig<M> {
     }
 
     /// Configured node ID (`node.toml`, else the image); `None` until the node is provisioned:
-    /// no band runs without one (ADR-079). [`crate::identity::suggest`] proposes a value.
+    /// no band runs without one (ADR-079). [`crate::node_id::suggest`] proposes a value.
     #[must_use]
     pub const fn node_id(&self) -> Option<NodeId> {
         self.node_id

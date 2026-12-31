@@ -29,9 +29,8 @@ use std::time::Instant;
 use skein_common::config::{self, BandRules, BandVerdict, DownReason, Mesh5Plan, Mesh24Plan};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
-use skein_common::radio::PerBand;
-use skein_common::regulatory::Regdomain;
-use skein_common::tx_power::{TxCeiling, TxLevel, TxPower};
+use skein_common::radio::{PerBand, Regdomain, TxLevel};
+use skein_common::tx_power::{TxCeiling, TxPower};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::desired::Desired;

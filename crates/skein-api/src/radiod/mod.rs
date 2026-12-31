@@ -38,8 +38,7 @@ use skein_common::config::{
 use skein_common::error::ErrorChain;
 use skein_common::name::UnknownName;
 use skein_common::non_empty::NonEmpty;
-use skein_common::radio::{Band, Mounting, PerBand};
-use skein_common::regulatory::ProfileName;
+use skein_common::radio::{Band, Mounting, PerBand, ProfileName};
 use skein_radio_core::{
     BandAction, BandActionKind, Bands, CreateInterfaceReasonKind, Outcome, OutcomeKind,
     RegdomainReasonKind, SettledKind, StartReasonKind, StopReasonKind, TxPowerReasonKind,
