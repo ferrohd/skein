@@ -13,7 +13,7 @@ use skein_common::tx_power::TxPower;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::desired::Desired;
-use crate::observed::{Applied, Observed, ObservedBand, Readings};
+use crate::observed::{Adoption, Applied, Observation, Observed, ObservedBand, Readings};
 use crate::plan::{self, BandSteps, Bands, Extent, Plan, Settled};
 use crate::ran::{Failure, Ran};
 use crate::wake::{EventSource, Loss, PERIODIC_OBSERVE, Scope, Wake};
@@ -30,9 +30,10 @@ pub enum Input {
     Lost(Loss),
     /// [`RadioCore::next_deadline`] came.
     Deadline,
-    /// What the shell has read of each band after a [`Command::Observe`]: its readings of every
-    /// band, which replace those before, the parts it did not read again as it last read them.
-    Observed(PerBand<Readings>),
+    /// What the shell observed after a [`Command::Observe`]: its readings of every band, which
+    /// replace those before, the parts it did not read again as it last read them, and each band
+    /// it adopted (ADR-191).
+    Observed(Observation),
     /// How a [`Command::Run`] went, and what the shell read after it: its plan's [`Plan::ran`].
     Ran(Ran),
 }
@@ -166,6 +167,8 @@ pub struct BandStatus {
     pub steps: Option<BandSteps<()>>,
     /// The action that failed in the last run, if one did.
     pub failure: Option<Failure>,
+    /// What the last observation's adoption of the band came to, if it adopted it (ADR-191).
+    pub adoption: Option<Adoption>,
 }
 
 /// What `/status` shows (ADR-175 item 3): plain data, never a secret.
@@ -199,7 +202,7 @@ pub struct Status {
 /// assert_eq!(core.next_deadline(), t0.checked_add(PERIODIC_OBSERVE));
 ///
 /// let unread = PerBand::new(Readings::UNKNOWN, Readings::UNKNOWN);
-/// let step = core.handle(Input::Observed(unread), t0);
+/// let step = core.handle(Input::Observed(unread.into()), t0);
 /// let Some(Command::Run(plan)) = step.into_command() else {
 ///     panic!("a run")
 /// };
@@ -218,6 +221,7 @@ pub struct RadioCore {
     next_full_observe: Option<Instant>,
     steps: PerBand<Option<BandSteps<()>>>,
     failures: PerBand<Option<Failure>>,
+    adoptions: PerBand<Option<Adoption>>,
 }
 
 impl RadioCore {
@@ -232,6 +236,7 @@ impl RadioCore {
             next_full_observe: None,
             steps: PerBand::new(None, None),
             failures: PerBand::new(None, None),
+            adoptions: PerBand::new(None, None),
         };
         let step = core.observe(Wake::Start, now);
         (core, step)
@@ -250,8 +255,8 @@ impl RadioCore {
                 Some(due) if now >= due => self.observe(Wake::Periodic, now),
                 Some(_) | None => Step::only(Outcome::NotDue),
             },
-            Input::Observed(readings) => {
-                self.observed.read(readings);
+            Input::Observed(observation) => {
+                self.adoptions = self.observed.observe(observation);
                 self.plan(now)
             }
             Input::Ran(ran) => {
@@ -276,12 +281,14 @@ impl RadioCore {
             self.observed.mesh24(),
             self.steps[Band::Mesh24].clone(),
             self.failures[Band::Mesh24],
+            self.adoptions[Band::Mesh24],
         );
         let mesh5 = band_status(
             self.desired.mesh5(),
             self.observed.mesh5(),
             self.steps[Band::Mesh5].clone(),
             self.failures[Band::Mesh5],
+            self.adoptions[Band::Mesh5],
         );
         Status {
             bands: PerBand::new(mesh24, mesh5),
@@ -330,6 +337,7 @@ fn band_status<R: BandRules>(
     observed: &ObservedBand<config::Plan<R>>,
     steps: Option<BandSteps<()>>,
     failure: Option<Failure>,
+    adoption: Option<Adoption>,
 ) -> BandStatus {
     let readings = *observed.readings();
     BandStatus {
@@ -340,6 +348,7 @@ fn band_status<R: BandRules>(
         readings,
         steps,
         failure,
+        adoption,
     }
 }
 

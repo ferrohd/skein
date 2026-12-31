@@ -100,7 +100,8 @@ pub enum StopReason {
     #[strum_discriminants(strum(to_string = "plan-changed"))]
     Changed(Changes),
     /// It has an interface radiod has no record of starting (radiod restarted, or another tool
-    /// made it), so nothing shows what it runs with; it starts again from a clean slate.
+    /// made it), and the shell did not adopt it (ADR-191), so nothing shows what it runs with; it
+    /// starts again from a clean slate.
     #[strum_discriminants(strum(to_string = "unrecorded"))]
     Unrecorded,
     /// It needs a new interface, and its `wpa_supplicant@` unit runs or is unread, so a supplicant
@@ -198,7 +199,8 @@ pub enum StartReason {
     /// It was stopped before, in the same plan, as the desired plan differs in these parts.
     #[strum_discriminants(strum(to_string = "plan-changed"))]
     Changed(Changes),
-    /// It was stopped before, in the same plan, as radiod had no record of starting it.
+    /// It was stopped before, in the same plan, as radiod had no record of starting it and the
+    /// shell did not adopt it (ADR-191).
     #[strum_discriminants(strum(to_string = "unrecorded"))]
     Unrecorded,
 }

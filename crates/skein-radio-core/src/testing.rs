@@ -7,12 +7,12 @@
 
 use std::time::Instant;
 
-use skein_common::config::{self, Assessment, Inputs};
+use skein_common::config::{self, Assessment, BandVerdict, Inputs, Mesh5Plan, Mesh24Plan};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::radio::PerBand;
 use skein_common::regulatory::Regdomain;
 
-use crate::{BandResult, Desired, Observed, Plan, Ran, Readings, plan};
+use crate::{BandResult, BandSteps, Desired, Observed, Plan, Ran, Readings, plan};
 
 /// The test node's passphrase file.
 pub const PASSPHRASE: &[u8] = b"correct horse battery\n";
@@ -52,6 +52,41 @@ pub fn applied(desired: &Desired) -> Observed {
     let mut observed = Observed::at_start();
     ran_all(plan(desired, &observed, start())).record(&mut observed);
     observed
+}
+
+/// The validator's plan of `mesh24` in `desired`.
+///
+/// # Panics
+/// If `desired` keeps `mesh24` down, at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn mesh24_plan(desired: &Desired) -> &Mesh24Plan {
+    match desired.mesh24() {
+        BandVerdict::Run(plan) => plan,
+        BandVerdict::Down(reason) => panic!("mesh24 is down: {}", reason.kind()),
+    }
+}
+
+/// The validator's plan of `mesh5` in `desired`.
+///
+/// # Panics
+/// If `desired` keeps `mesh5` down, at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn mesh5_plan(desired: &Desired) -> &Mesh5Plan {
+    match desired.mesh5() {
+        BandVerdict::Run(plan) => plan,
+        BandVerdict::Down(reason) => panic!("mesh5 is down: {}", reason.kind()),
+    }
+}
+
+/// What a band's steps say, a line each: its actions, or why it has none.
+#[must_use]
+pub fn lines<P>(steps: &BandSteps<P>) -> Vec<String> {
+    match steps {
+        BandSteps::Settled(settled) => vec![format!("nothing to do: {settled}")],
+        BandSteps::Act(actions) => actions.iter().map(ToString::to_string).collect(),
+    }
 }
 
 /// The shell read nothing of either band.

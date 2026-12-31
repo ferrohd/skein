@@ -13,19 +13,11 @@ use skein_common::tx_power::TxLevel;
 
 use super::*;
 use crate::observed::UnitState;
-use crate::testing::{self, GROUND, OTHER_PASSPHRASE, PASSPHRASE, UAS, UNSET};
+use crate::testing::{self, GROUND, OTHER_PASSPHRASE, PASSPHRASE, UAS, UNSET, lines};
 
 /// The plan of `desired` over what the core knows.
 fn plan_of(desired: &Desired, observed: &Observed) -> Plan {
     plan(desired, observed, testing::start())
-}
-
-/// What a band's steps say, a line each: its actions, or why it has none.
-fn lines<P>(steps: &BandSteps<P>) -> Vec<String> {
-    match steps {
-        BandSteps::Settled(settled) => vec![format!("nothing to do: {settled}")],
-        BandSteps::Act(actions) => actions.iter().map(ToString::to_string).collect(),
-    }
 }
 
 /// What each band's steps say.
