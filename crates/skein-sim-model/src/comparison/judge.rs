@@ -334,7 +334,7 @@ pub struct Reason<'a> {
 
 impl fmt::Display for Reason<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (comparison, bound) = (self.bound.comparison(), Rounded(self.bound.bound()));
+        let (comparison, bound) = (self.bound.inequality(), Rounded(self.bound.bound()));
         let estimate = match self.estimate {
             Ok(estimate) => estimate,
             Err(no_data) => return write!(f, "{no_data}"),

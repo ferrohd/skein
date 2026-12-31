@@ -11,7 +11,7 @@ use skein_common::name::{TextForm, UnknownName};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 
-use crate::scenario::Comparison;
+use crate::scenario::{Comparison, Inequality};
 
 /// What a comparison estimates of each pair of runs. The text form is its name in a threshold.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]
@@ -42,13 +42,14 @@ impl Statistic {
     }
 }
 
-/// A bound on a statistic of a comparison: `<statistic> <comparison> <number>`, the number
-/// finite, and above 0 for a ratio. `==` is refused: an interval cannot equal a number.
+/// A bound on a statistic of a comparison: `<statistic> <comparison> <number>`, the comparison an
+/// `Inequality` (`==` is refused: an interval cannot equal a number), the number finite, and
+/// above 0 for a ratio.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub struct Bound {
     statistic: Statistic,
-    comparison: Comparison,
+    inequality: Inequality,
     value: f64,
 }
 
@@ -61,8 +62,8 @@ impl Bound {
 
     /// How.
     #[must_use]
-    pub(crate) const fn comparison(self) -> Comparison {
-        self.comparison
+    pub(crate) const fn inequality(self) -> Inequality {
+        self.inequality
     }
 
     /// By what.
@@ -74,20 +75,13 @@ impl Bound {
     /// Whether `value`, an end of an interval of the statistic, keeps the bound.
     #[must_use]
     pub(crate) fn holds(self, value: f64) -> bool {
-        match self.comparison {
-            Comparison::Below => value < self.value,
-            Comparison::AtMost => value <= self.value,
-            Comparison::Above => value > self.value,
-            Comparison::AtLeast => value >= self.value,
-            // Refused when parsed.
-            Comparison::Equal => false,
-        }
+        self.inequality.holds(value, self.value)
     }
 }
 
 impl fmt::Display for Bound {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} {}", self.statistic, self.comparison, self.value)
+        write!(f, "{} {} {}", self.statistic, self.inequality, self.value)
     }
 }
 
@@ -106,18 +100,17 @@ impl FromStr for Bound {
         let statistic: Statistic = statistic.trim().parse().map_err(BoundError::Statistic)?;
         let comparison: Comparison = comparison.parse().map_err(BoundError::Comparison)?;
         let bound: f64 = bound.trim().parse().map_err(BoundError::Bound)?;
-        match (comparison, statistic) {
-            _ if !bound.is_finite() => Err(invalid()),
-            (Comparison::Equal, _) => Err(BoundError::Equal(text.to_owned())),
-            (_, Statistic::Ratio) if bound <= 0.0 => {
-                Err(BoundError::RatioAtMostZero(text.to_owned()))
-            }
-            (
-                Comparison::Below | Comparison::AtMost | Comparison::Above | Comparison::AtLeast,
-                Statistic::Ratio | Statistic::Difference,
-            ) => Ok(Self {
+        if !bound.is_finite() {
+            return Err(invalid());
+        }
+        let inequality = comparison
+            .inequality()
+            .ok_or_else(|| BoundError::Equal(text.to_owned()))?;
+        match statistic {
+            Statistic::Ratio if bound <= 0.0 => Err(BoundError::RatioAtMostZero(text.to_owned())),
+            Statistic::Ratio | Statistic::Difference => Ok(Self {
                 statistic,
-                comparison,
+                inequality,
                 value: bound,
             }),
         }
@@ -173,25 +166,25 @@ mod tests {
     }
 
     #[rstest]
-    #[case::a_ratio_at_least("ratio >= 1.5", Statistic::Ratio, Comparison::AtLeast, 1.5)]
+    #[case::a_ratio_at_least("ratio >= 1.5", Statistic::Ratio, Inequality::AtLeast, 1.5)]
     #[case::a_difference_below_zero(
         "difference < 0",
         Statistic::Difference,
-        Comparison::Below,
+        Inequality::Below,
         0.0
     )]
-    #[case::without_spaces("ratio<=2", Statistic::Ratio, Comparison::AtMost, 2.0)]
-    #[case::a_negative_difference("difference > -0.5", Statistic::Difference, Comparison::Above, -0.5)]
+    #[case::without_spaces("ratio<=2", Statistic::Ratio, Inequality::AtMost, 2.0)]
+    #[case::a_negative_difference("difference > -0.5", Statistic::Difference, Inequality::Above, -0.5)]
     fn a_threshold_reads_its_statistic_comparison_and_bound(
         #[case] text: &str,
         #[case] statistic: Statistic,
-        #[case] comparison: Comparison,
+        #[case] inequality: Inequality,
         #[case] bound: f64,
     ) {
         let parsed: Bound = text.parse().expect("a threshold");
         assert_eq!(
-            (parsed.statistic(), parsed.comparison(), parsed.bound()),
-            (statistic, comparison, bound)
+            (parsed.statistic(), parsed.inequality(), parsed.bound()),
+            (statistic, inequality, bound)
         );
         assert_eq!(parsed.to_string().parse::<Bound>(), Ok(parsed));
     }

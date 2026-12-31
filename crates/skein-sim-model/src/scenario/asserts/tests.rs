@@ -53,6 +53,27 @@ fn every_metric_comparison_and_selector_is_read_by_its_name_and_written_with_it(
 }
 
 #[test]
+fn every_comparison_but_equal_is_an_inequality_written_with_its_operator() {
+    let inequalities: Vec<(Comparison, String)> = Inequality::VARIANTS
+        .iter()
+        .map(|&inequality| (Comparison::from(inequality), inequality.to_string()))
+        .collect();
+    let expected: Vec<(Comparison, String)> = Comparison::VARIANTS
+        .iter()
+        .filter(|&&comparison| comparison != Comparison::Equal)
+        .map(|&comparison| (comparison, comparison.to_string()))
+        .collect();
+    assert_eq!(inequalities, expected);
+    for &comparison in Comparison::VARIANTS {
+        assert_eq!(
+            comparison.inequality().map(Comparison::from),
+            (comparison != Comparison::Equal).then_some(comparison),
+            "{comparison}"
+        );
+    }
+}
+
+#[test]
 fn a_route_switch_follows_the_events_that_take_a_link_or_a_node_off_routes() {
     for &kind in EventKind::VARIANTS {
         let cause = SwitchCause::of(kind);
