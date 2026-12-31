@@ -24,7 +24,7 @@ use tracing::{error, warn};
 use super::ports::{
     Air, FileAction, LeftoverMedium, Medium, MediumAlarm, MediumLeftover, MediumWatch, PortError,
 };
-use super::units::{Unit, Units};
+use super::units::{MediumUnit, Unit};
 use super::wmediumd::WmediumdConfig;
 use super::wserver::{SnrUpdate, Wserver};
 use crate::as_dyn_error;
@@ -43,7 +43,7 @@ pub(crate) struct Wmediumd<U> {
     socket: PathBuf,
 }
 
-impl<U: Units + Sync> Wmediumd<U> {
+impl<U: MediumUnit + Sync> Wmediumd<U> {
     /// The unit, controlled through `units`, reading its configuration at `config` and listening
     /// at `socket`.
     #[must_use]
@@ -57,7 +57,7 @@ impl<U: Units + Sync> Wmediumd<U> {
 
     /// Starts the unit, then connects to its socket twice: to watch it, and to set links.
     async fn run(&self) -> Result<(UnixStream, Wserver), PortError> {
-        self.units.start(Unit::Wmediumd).await?;
+        self.units.start().await?;
         let watched = UnixStream::connect(&self.socket)
             .await
             .map_err(|e| PortError::file(FileAction::Connect, &self.socket, e))?;
@@ -66,7 +66,7 @@ impl<U: Units + Sync> Wmediumd<U> {
 
     /// Stops the unit, then removes its configuration.
     async fn halt(&self) -> Result<(), PortError> {
-        self.units.stop(Unit::Wmediumd).await?;
+        self.units.stop().await?;
         remove_config(&self.config).await.map(|_| ())
     }
 }
@@ -85,7 +85,7 @@ impl Air for StartedWmediumd {
     }
 }
 
-impl<U: Units + Send + Sync> Medium for Wmediumd<U> {
+impl<U: MediumUnit + Send + Sync> Medium for Wmediumd<U> {
     type Started = StartedWmediumd;
 
     async fn start(
@@ -94,7 +94,7 @@ impl<U: Units + Send + Sync> Medium for Wmediumd<U> {
     ) -> Result<(StartedWmediumd, MediumWatch), PortError> {
         // Under the run lock only a run that was killed can have left it running, and the run
         // removed that one: a running wmediumd has its stations from elsewhere, and is left alone.
-        if self.units.state(Unit::Wmediumd).await?.is_running() {
+        if self.units.state().await?.is_running() {
             return Err(PortError::AlreadyRunning(Unit::Wmediumd));
         }
         write_config(&self.config, &config.to_string()).await?;
@@ -126,12 +126,12 @@ impl<U: Units + Send + Sync> Medium for Wmediumd<U> {
     }
 }
 
-impl<U: Units + Send + Sync> LeftoverMedium for Wmediumd<U> {
+impl<U: MediumUnit + Send + Sync> LeftoverMedium for Wmediumd<U> {
     async fn clean(&mut self) -> Result<MediumLeftover, PortError> {
-        let running = self.units.state(Unit::Wmediumd).await?.is_running();
+        let running = self.units.state().await?.is_running();
         if running {
             warn!(unit = %Unit::Wmediumd, "stopping the medium an earlier run left");
-            self.units.stop(Unit::Wmediumd).await?;
+            self.units.stop().await?;
         }
         let configured = remove_config(&self.config).await?;
         Ok(match (running, configured) {

@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! skein-sim's systemd units (ADR-097, ADR-098): simhost's wmediumd and the nodes' containers,
-//! which the testbed's adapters start, stop and look at through the [`Units`] port, on systemd's
-//! client ([`Systemd`], ADR-186). A node's crash kills its container's init through machined
-//! (`org.freedesktop.machine1`'s `KillMachine`), and resets its unit's failed state
+//! skein-sim's systemd units (ADR-097, ADR-098): simhost's wmediumd, which the medium's adapter
+//! starts, stops and looks at through the [`MediumUnit`] port, and the nodes' containers, which the
+//! containers' adapter boots, stops and kills through the [`ContainerUnits`] port, both on
+//! systemd's client ([`Systemd`], ADR-186). A node's crash kills its container's init through
+//! machined (`org.freedesktop.machine1`'s `KillMachine`), and resets its unit's failed state
 //! (`ResetFailedUnit`, ADR-108), which are no jobs.
 
 use std::fmt;
@@ -34,28 +35,46 @@ trait Machines {
     fn kill_machine(&self, name: &str, whom: &str, signal: i32) -> zbus::Result<()>;
 }
 
-/// systemd's units, as the testbed's adapters start, stop and look at them (AGENTS.md: external
-/// systems behind ports): [`Systemd`] over D-Bus.
-pub(crate) trait Units {
-    /// Starts `unit` and waits until it has started.
+/// simhost's wmediumd unit (ADR-096), as the medium's adapter starts, stops and looks at it
+/// (AGENTS.md: external systems behind ports, one per consumer): [`Systemd`] over D-Bus.
+pub(crate) trait MediumUnit {
+    /// Starts wmediumd and waits until it has started.
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
     /// or a bus error.
-    fn start(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send;
+    fn start(&self) -> impl Future<Output = Result<(), SystemdError>> + Send;
 
-    /// Stops `unit` and waits until it has stopped.
+    /// Stops wmediumd and waits until it has stopped.
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
     /// or a bus error.
-    fn stop(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send;
+    fn stop(&self) -> impl Future<Output = Result<(), SystemdError>> + Send;
 
-    /// The state `unit` is in.
+    /// The state wmediumd is in.
     ///
     /// # Errors
     /// A bus error, or [`SystemdError::UnknownState`] for a state this systemd added.
-    fn state(&self, unit: Unit) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send;
+    fn state(&self) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send;
+}
+
+/// The nodes' container units (ADR-098), as the containers' adapter boots, stops and kills them
+/// (AGENTS.md: external systems behind ports, one per consumer): [`Systemd`] over D-Bus.
+pub(crate) trait ContainerUnits {
+    /// Starts `node`'s container and waits until it has started.
+    ///
+    /// # Errors
+    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
+    /// or a bus error.
+    fn start(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send;
+
+    /// Stops `node`'s container and waits until it has stopped.
+    ///
+    /// # Errors
+    /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
+    /// or a bus error.
+    fn stop(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send;
 
     /// Kills every process in `node`'s container at once, waiting for nothing: `SIGKILL` to its
     /// init, whose death takes every other process of its PID namespace. systemd-nspawn, which
@@ -65,31 +84,43 @@ pub(crate) trait Units {
     ///
     /// # Errors
     /// A bus error, as when the container does not run.
-    fn kill_container(&self, node: NodeId)
-    -> impl Future<Output = Result<(), SystemdError>> + Send;
+    fn kill(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send;
 
-    /// Resets `unit`'s failed state and its start rate limit, as `systemctl reset-failed`.
+    /// Resets the failed state and the start rate limit of `node`'s container's unit, as
+    /// `systemctl reset-failed`.
     ///
     /// # Errors
     /// A bus error.
-    fn reset_failed(&self, unit: Unit) -> impl Future<Output = Result<(), SystemdError>> + Send;
+    fn reset_failed(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send;
 }
 
-/// The client's own methods, on each unit's name; machined through a proxy on its connection.
-impl Units for Systemd {
-    async fn start(&self, unit: Unit) -> Result<(), SystemdError> {
-        Systemd::start(self, &unit.into()).await
+/// The client's own methods, on wmediumd's unit name.
+impl MediumUnit for Systemd {
+    async fn start(&self) -> Result<(), SystemdError> {
+        Systemd::start(self, &Unit::Wmediumd.into()).await
     }
 
-    async fn stop(&self, unit: Unit) -> Result<(), SystemdError> {
-        Systemd::stop(self, &unit.into()).await
+    async fn stop(&self) -> Result<(), SystemdError> {
+        Systemd::stop(self, &Unit::Wmediumd.into()).await
     }
 
-    async fn state(&self, unit: Unit) -> Result<ActiveState, SystemdError> {
-        Systemd::state(self, &unit.into()).await
+    async fn state(&self) -> Result<ActiveState, SystemdError> {
+        Systemd::state(self, &Unit::Wmediumd.into()).await
+    }
+}
+
+/// The client's own methods, on each container's unit name; machined through a proxy on its
+/// connection.
+impl ContainerUnits for Systemd {
+    async fn start(&self, node: NodeId) -> Result<(), SystemdError> {
+        Systemd::start(self, &Unit::Container(node).into()).await
     }
 
-    async fn kill_container(&self, node: NodeId) -> Result<(), SystemdError> {
+    async fn stop(&self, node: NodeId) -> Result<(), SystemdError> {
+        Systemd::stop(self, &Unit::Container(node).into()).await
+    }
+
+    async fn kill(&self, node: NodeId) -> Result<(), SystemdError> {
         // The template names the machine after its instance (`--machine`): the node's namespace.
         let machine = Netns::Node(node).to_string();
         let machines = MachinesProxy::builder(self.connection())
@@ -101,8 +132,8 @@ impl Units for Systemd {
             .await?)
     }
 
-    async fn reset_failed(&self, unit: Unit) -> Result<(), SystemdError> {
-        Systemd::reset_failed(self, &unit.into()).await
+    async fn reset_failed(&self, node: NodeId) -> Result<(), SystemdError> {
+        Systemd::reset_failed(self, &Unit::Container(node).into()).await
     }
 }
 
