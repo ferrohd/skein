@@ -237,7 +237,7 @@ Source: Commission Implementing Decision (EU) 2022/179 as amended by (EU) 2022/2
   pairs = allowedPairs sorted by primary channel (canonical order: 100+104, 108+112, 132+136)
   for i = n−1 down to 1: b = i+1; draw words until x < 2^32 − (2^32 mod b); j = x mod b; swap pairs[i], pairs[j]
   ```
-  Reference: `skein-alpha` → 100+104, 132+136, 108+112 (more vectors in ADR-078). Implemented in `skein-common`
+  Reference: `skein-alpha` → 100+104, 132+136, 108+112 (more vectors in ADR-078). Implemented in `skein-config`
   (`chan_seq`) and, independently, in `tools/chan-seq-reference`, which generates the golden vectors.
 - **CAC 60 s** on the target pair before `mesh5` transmits: at boot, after a mounting change to `ground`, after a mesh
   name change, and before using the next pair. wpa_supplicant mesh does a normal CAC (no background/zero-wait DFS for
@@ -304,7 +304,7 @@ Structure (every profile): the profile type (`nix/lib/profile-types.nix`) admits
 `channelSelection = "hash(meshId)"` on `mesh5`, and as `allowedPairs` only a non-empty list of 40 MHz pairs without
 duplicates (a duplicate doubles that pair's chance of coming first and breaks the uniform selection, A-REG-2), written
 in one definition: definitions that Nix merges could repeat a pair that none of them repeats (ADR-085 item 4). These
-are the rules `skein-common`'s parser applies, so a profile Nix accepts also parses on the node. The checks below add
+are the rules `skein-profiles`' parser applies, so a profile Nix accepts also parses on the node. The checks below add
 the policy and do not repeat the structure (ADR-118, ADR-123).
 
 | # | Check | Build | Runtime |

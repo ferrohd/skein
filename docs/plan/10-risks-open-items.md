@@ -90,7 +90,7 @@ Closed items are listed in §2.8; regulatory assumptions that replace verificati
 | V-REG-4 | Runtime loading/switching of a custom signed regulatory.db (`skein-ham`) via firmware path + `iw reg reload` — needed only in L5 (ADR-060) | L5 |
 | V-REG-9 | CEPT reciprocity in the US for the owner's Italian licence: eligibility, privileges, ID format | L5 |
 | V-REG-16 | `ham-us` `uas` (airborne) operation under Part 97 | L5 |
-| V-REG-17 | A4 at L5: `skein-common` keeps a `uas` node's `mesh5` down whatever a profile's table says, while 05 §6.1 (`fcc`) allows `uas` and `profiles-l5.nix` sets `uas.mesh5 = true`; the L5 ADR decides which governs (#312) | L5 |
+| V-REG-17 | A4 at L5: `skein-config` keeps a `uas` node's `mesh5` down whatever a profile's table says, while 05 §6.1 (`fcc`) allows `uas` and `profiles-l5.nix` sets `uas.mesh5 = true`; the L5 ADR decides which governs (#312) | L5 |
 | V-REG-18 | A zero CAC (`dfs = true`, `cacS = 0`, `ham-us` "DFS kept as a courtesy"): valid, or refused by the profile type; the L5 ADR decides (#312) | L5 |
 | V-REG-19 | TX power set before the join (ADR-193): on mt7915e and mt7996e, the quirk module's path (per wiphy or per interface) reaches the firmware before the first beacon; MT7916 under mt7915e has one wiphy per band | WPR.2 |
 
@@ -149,7 +149,7 @@ None open (V-PAT-1 closed in Rev 2.2; US exposure until 2028, R16).
 | V-REG-10 | mt76 txpower semantics (total vs per chain, nss delta) for the EIRP formula | Rev 2.2: configured value is the total across chains (mt76 subtracts the path delta); txpower = EIRP limit − antenna gain (+ feed loss); beamforming off on mesh (ADR-063) |
 | V-REG-11 | Italian transposition (PNRF) of EU 2022/179 as amended by 2022/2307 | Rev 2.2: MIMIT not consulted → assumption A-REG-4 (ADR-068) |
 | V-REG-13 | EN 300 328 adaptivity of the AW7916 (certificates) | Rev 2.2: merged into V-HW-11 |
-| V-REG-14 | Uniform channel selection: weather-radar pairs; hash-per-mesh selection | Rev 2.2: MIMIT not consulted → assumptions A-REG-2, A-REG-3 (ADR-068). The selection itself is uniform: χ² tests over 60 000 mesh IDs in `skein-common` (ADR-078, S1.05) |
+| V-REG-14 | Uniform channel selection: weather-radar pairs; hash-per-mesh selection | Rev 2.2: MIMIT not consulted → assumptions A-REG-2, A-REG-3 (ADR-068). The selection itself is uniform: χ² tests over 60 000 mesh IDs in `skein-config` (ADR-078, S1.05) |
 | V-REG-15 | Portable DFS-master `ground` node inside a moving road vehicle | Rev 2.2: MIMIT not consulted → assumption A-REG-1; N12 accepted (ADR-068) |
 | V-SIM-2 | wmediumd runtime SNR updates (upstream vs fork) | Rev 2.2: upstream wmediumd has no runtime link updates → Mininet-WiFi fork (`ramonfontes/wmediumd`, branch `mininet-wifi`, wserver socket) packaged (ADR-063); runtime updates shown by the VM test `wmediumd` (S1.11) |
 | V-HW-1 | Eval-kit/SoM PCIe slot supplies 3.3 V ≥ 3 A for the MT7916 | Rev 2.2: no candidate confirms it (TQ MBa67xx mPCIe 1.1 A max; PHYTEC/Ezurio not published) → externally powered riser; G1 criterion changed; PHYTEC phyBOARD mini-PCIe X17 is wired to PCIe Gen3 (ADR-067) |
