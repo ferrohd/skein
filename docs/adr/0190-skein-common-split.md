@@ -1,4 +1,4 @@
-# ADR-190 skein-common holds the shared types; the configuration side moves into skein-settings, skein-profiles, skein-passphrase and skein-config
+# ADR-190 skein-common holds the shared types; the configuration side moves into skein-settings, skein-profiles, skein-passphrase and skein-config **[Amended by ADR-198: items 7 and 9, skein-api depends on the domain crates]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-31

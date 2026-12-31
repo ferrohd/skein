@@ -1,4 +1,4 @@
-# ADR-175 Daemons as a pure core and a thin shell
+# ADR-175 Daemons as a pure core and a thin shell **[Amended by ADR-198: items 7–8, skein-api converts from the cores' types and depends on them]**
 
 - **Status:** Accepted
 - **Date:** 2026-12-30
