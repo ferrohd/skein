@@ -102,7 +102,14 @@ fn every_reasons_kind_has_a_text_form() {
 fn every_unit_reading_has_a_text_form() {
     assert_text_forms::<UnitState>(&["inactive", "failed", "running"]);
     assert_text_forms::<MayRun>(&["running", "unread"]);
-    assert_text_forms::<Adoption>(&["recorded", "record-kept", "no-interface"]);
+    assert_text_forms::<Adoption>(&[
+        "recorded",
+        "record-kept",
+        "no-interface",
+        "interface-unread",
+        "unit-not-running",
+        "unit-unread",
+    ]);
 }
 
 #[test]

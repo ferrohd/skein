@@ -296,18 +296,31 @@ impl<P> ObservedBand<P> {
     /// band radiod has no record of starting is adopted, which includes one whose interface
     /// radiod created (its start may have failed while the unit still came up, ADR-192); a start
     /// radiod recorded stands, as it knows the level radiod set. An adoption whose own readings
-    /// show no interface contradicts ADR-191 item 1 and is refused: the band is then planned as
-    /// one radiod has no record of.
+    /// do not show the band's interface and its unit running contradicts ADR-191 item 1 and is
+    /// refused: the band is then planned as one radiod has no record of.
     fn adopt(&mut self, adopted: Adopted<P>) -> Adoption {
-        match self.applied {
-            Applied::Started {
-                plan: _,
-                tx_power: _,
-            } => Adoption::RecordKept,
-            Applied::Stopped | Applied::InterfaceCreated if !self.readings.has_interface() => {
-                Adoption::NoInterface
+        let interface = match self.readings.link {
+            Reading::Known(MeshLink::NotJoined | MeshLink::Joined) => Ok(()),
+            Reading::Known(MeshLink::NoInterface) => Err(Adoption::NoInterface),
+            Reading::Unknown => Err(Adoption::InterfaceUnread),
+        };
+        let unit = match self.readings.unit {
+            Reading::Known(UnitState::Running) => Ok(()),
+            Reading::Known(UnitState::Inactive | UnitState::Failed) => {
+                Err(Adoption::UnitNotRunning)
             }
-            Applied::Stopped | Applied::InterfaceCreated => {
+            Reading::Unknown => Err(Adoption::UnitUnread),
+        };
+        match (&self.applied, interface.and(unit)) {
+            (
+                Applied::Started {
+                    plan: _,
+                    tx_power: _,
+                },
+                _,
+            ) => Adoption::RecordKept,
+            (Applied::Stopped | Applied::InterfaceCreated, Err(refused)) => refused,
+            (Applied::Stopped | Applied::InterfaceCreated, Ok(())) => {
                 self.applied = Applied::Started {
                     plan: *adopted.plan,
                     tx_power: None,
@@ -373,10 +386,20 @@ pub enum Adoption {
     /// radiod has a record of starting the band, which stands.
     #[strum(to_string = "record-kept")]
     RecordKept,
-    /// Refused: the observation's own readings show no interface for the band, or none read,
-    /// while ADR-191 item 1 requires one.
+    /// Refused: the observation's own readings show no interface for the band, while ADR-191
+    /// item 1 requires one.
     #[strum(to_string = "no-interface")]
     NoInterface,
+    /// Refused: the observation's own readings have the band's interface unread.
+    #[strum(to_string = "interface-unread")]
+    InterfaceUnread,
+    /// Refused: the observation's own readings show the band's unit inactive or failed, while
+    /// ADR-191 item 1 requires it active.
+    #[strum(to_string = "unit-not-running")]
+    UnitNotRunning,
+    /// Refused: the observation's own readings have the band's unit unread.
+    #[strum(to_string = "unit-unread")]
+    UnitUnread,
 }
 
 impl TextForm for Adoption {

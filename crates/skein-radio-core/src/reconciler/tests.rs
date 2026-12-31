@@ -518,9 +518,42 @@ fn mesh24_lines(step: Step) -> Vec<String> {
     Some(Adoption::NoInterface),
     &[
         "stop: unit-may-run (unread)",
-        "create-interface: after-stop",
+        "create-interface: not-present",
         "set-tx-power 15 dBm: before-start",
         "start: not-started",
+    ]
+)]
+#[case::its_interface_unread(
+    Found::Adopted,
+    Readings { link: Reading::Unknown, ..mesh24_joined_at(15) },
+    Some(Adoption::InterfaceUnread),
+    &[
+        "stop: unit-may-run (running)",
+        "create-interface: not-present",
+        "set-tx-power 15 dBm: before-start",
+        "start: not-started",
+    ]
+)]
+#[case::its_unit_inactive(
+    Found::Adopted,
+    Readings { unit: Reading::Known(UnitState::Inactive), ..mesh24_joined_at(15) },
+    Some(Adoption::UnitNotRunning),
+    &[
+        "stop: unrecorded",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: unrecorded",
+    ]
+)]
+#[case::its_unit_unread(
+    Found::Adopted,
+    Readings { unit: Reading::Unknown, ..mesh24_joined_at(15) },
+    Some(Adoption::UnitUnread),
+    &[
+        "stop: unrecorded",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: unrecorded",
     ]
 )]
 #[case::checked_for_another_plan(
@@ -578,6 +611,7 @@ fn an_adopted_band_is_recorded_as_started_with_no_tx_power() {
     let desired = testing::desired(GROUND);
     let joined = Readings {
         link: Reading::Known(MeshLink::Joined),
+        unit: Reading::Known(UnitState::Running),
         ..Readings::UNKNOWN
     };
     let observation = Observation::new(PerBand::new(Readings::UNKNOWN, joined))
@@ -604,6 +638,7 @@ fn an_adopted_band_its_verdict_keeps_down_is_stopped() {
     let ground = testing::desired(GROUND);
     let joined = Readings {
         link: Reading::Known(MeshLink::Joined),
+        unit: Reading::Known(UnitState::Running),
         ..Readings::UNKNOWN
     };
     let observation = Observation::new(PerBand::new(Readings::UNKNOWN, joined))
