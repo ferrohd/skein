@@ -215,13 +215,20 @@ def silent(
     channel. A mesh5 interface is judged from the first dump after its supplicant's first join in the stretch (`joins`,
     #752): at its CAC's end its radio is on no channel until the supplicant joins, for a few ms (net/mac80211/mlme.c
     releases the channel before it reports CAC_FINISHED), so a radio leaving its channel during its CAC is not judged
-    here (owner decision of 2026-12-31 on #752). Only the seconds channel.csv holds are judged, without the band's
-    records wmediumd lost (`missed`), any of which could be a beacon."""
+    here (owner decision of 2026-12-31 on #752). Only the seconds both files hold are judged, without the band's
+    records wmediumd lost (`missed`), any of which could be a beacon: the run writes each second into airtime.csv,
+    then channel.csv, once a second while the test reads one file, then the other, so a second written between the
+    two reads is in channel.csv alone, without its beacons (#802; owner decision of 2026-12-31). airtime.csv's last
+    second is the last it holds: it has a row for each band, node and category with a frame in a second, and every
+    second of the run has beacons."""
     beacons: Counter[tuple[int, str, int]] = Counter()
     for r in airtime:
         if r["category"] == "beacon" and r["node"]:
             beacons[(int(r["node"]), r["band"], int(float(r["t_s"])))] += int(r["frames"])
-    judged = {(r["band"], int(float(r["t_s"]))) for r in channel if r["missed"] == "0"}
+    written = max((int(float(r["t_s"])) for r in airtime), default=-1)
+    judged = {
+        (r["band"], second) for r in channel if r["missed"] == "0" and (second := int(float(r["t_s"]))) <= written
+    }
     found = []
     for node in NODES:
         for start, end in on_air(node, played):
