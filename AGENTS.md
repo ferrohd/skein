@@ -173,10 +173,10 @@ unit or in-process tests. Test IDs (T1…T34) are defined in `docs/plan/08-simul
 - **Daemons are a pure core and a thin shell** (ADR-175): a daemon with decision logic (radiod, gossipd, linkd; later
   pttd, videod, cotd) is a library `skein-<name>-core` and a binary `skein-<name>d`. The core is synchronous and pure:
   no async runtime, sockets, files, threads or clock, its dependencies on a list in `nix/rust.nix`; no production file
-  of a `skein-*-core` names std's `fs`, `net`, `thread`, `process` or `env` (`checks.core-purity`; addresses are
-  `core::net`'s). Its `handle(&mut self, input, now) -> Step` returns a `#[must_use]` outcome with its reason and the
-  commands for the shell; `next_deadline()` says when it wants to run again, `status()` is plain data and never holds
-  a secret. Its outputs depend on its inputs alone: hash maps are fine, but no iteration order of one reaches an
+  of a `skein-*-core` names std's `fs`, `net`, `thread`, `process`, `env` or `os` (`checks.core-purity`; addresses
+  are `core::net`'s). Its `handle(&mut self, input, now) -> Step` returns a `#[must_use]` outcome with its reason and
+  the commands for the shell; `next_deadline()` says when it wants to run again, `status()` is plain data and never
+  holds a secret. Its outputs depend on its inputs alone: hash maps are fine, but no iteration order of one reaches an
   output or a command. Clippy fails a hash map's or set's iteration methods (`disallowed-methods`) and a `for` loop
   over one (`iter_over_hash_type`) everywhere, so an iteration whose order reaches nothing says why in its `#[expect]`.
   A command that needs a proof carries it (`mesh5` joins only with the clearance the post-CAC state makes).

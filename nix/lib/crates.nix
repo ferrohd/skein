@@ -83,14 +83,15 @@ let
   # A daemon's core, `skein-<name>-core` (ADR-175 item 1).
   isCore = crate: builtins.match "skein-.+-core" crate != null;
 
-  # std's modules through which code reaches the system: files, sockets, threads, processes and
-  # the environment (ADR-175 item 2).
+  # std's modules through which code reaches the system (ADR-175 item 2): files, sockets, threads,
+  # processes, the environment, and the platforms' own (Unix sockets, file descriptors).
   systemModules = [
     "fs"
     "net"
     "thread"
     "process"
     "env"
+    "os"
   ];
   systemModule = "(${lib.concatStringsSep "|" systemModules})";
   # A character no identifier has, around a name: `std::fs` matches, `std::fsx` and `xstd::fs` do not.
@@ -99,15 +100,25 @@ let
   # The first group of each match of `regex` in `text`.
   firstGroups = regex: text: map lib.head (lib.filter lib.isList (builtins.split regex text));
 
+  # What names nothing in Rust: a line comment, a block comment (not nested), a string literal
+  # (byte and C strings' too) and a character literal. A raw string with a quote or a final
+  # backslash in it (`r#"a"b"#`, `r"C:\"`) is misread, and so is what follows it up to the next quote.
+  literal = lib.concatStringsSep "|" [
+    "//[^\n]*"
+    "/[*]([^*]|[*]+[^*/])*[*]+/"
+    "\"([^\"\\\\]|\\\\.)*\""
+    "'([^'\\\\]|\\\\.)'"
+  ];
+
   # The system modules a Rust text names: in a path (`std::fs::read`, `use ::std::net::UdpSocket`)
   # or at the top of a `use std::{…}` group (`use std::{fs, io::Write}`), one nested group deep.
-  # Line comments are left out, so prose may name them; a newline at either end gives a name there
-  # its boundary.
+  # Comments and literals are left out, each a space, so prose and strings may name them; a newline
+  # at either end gives a name there its boundary.
   systemModulesIn =
     text:
     let
-      code = lib.concatMapStrings (line: "${lib.head (builtins.split "//" line)}\n") (
-        lib.splitString "\n" "\n${text}"
+      code = lib.concatMapStrings (part: if lib.isString part then part else " ") (
+        builtins.split literal "\n${text}\n"
       );
       inPaths = firstGroups "${boundary}std::${systemModule}${boundary}" code;
       groups = firstGroups "${boundary}std::[{]([^{}]*([{][^{}]*[}][^{}]*)*)[}]" code;
@@ -202,7 +213,7 @@ in
   # checks.core-purity (ADR-175 item 2): a daemon's core opens no file or socket, starts no thread
   # or process and reads no environment variable; its shell does, and passes in what it got. Rule:
   # - core-std-module: a production file of a core (`coreFiles`) names std's `fs`, `net`, `thread`,
-  #   `process` or `env` (`systemModulesIn`). Addresses are `core::net`'s types.
+  #   `process`, `env` or `os` (`systemModulesIn`). Addresses are `core::net`'s types.
   corePurityFailures =
     args:
     lib.concatMap (

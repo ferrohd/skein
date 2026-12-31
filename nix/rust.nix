@@ -384,6 +384,8 @@ in
         };
         # From the source: reading the dummy source's Cargo.lock would be an import from derivation.
         inherit cargoVendorDir;
+        # A skip that matches no duplicate any more fails, so deny.toml's skips go once their users have moved (S3.01t).
+        cargoDenyChecks = "-D unmatched-skip bans licenses sources";
       }
     );
     rust-version = pkgs.runCommand "rust-version" { } (
@@ -445,9 +447,10 @@ in
         "none names std::${lib.concatStringsSep ", std::" crates.systemModules}"
       ];
       rules = [
-        "A daemon's core opens no file or socket, starts no thread or process and reads no environment variable"
-        "(ADR-175 item 2): its shell does, and passes in what it got. Addresses are core::net's types. Test code is"
-        "left out by the names the binaries' sources leave it out by (testOnlyDirs, testOnlyFiles)."
+        "A daemon's core opens no file or socket, starts no thread or process, reads no environment variable and"
+        "uses no platform's own module, std::os (ADR-175 item 2): its shell does, and passes in what it got. Addresses"
+        "are core::net's types. Comments and literals are left out, and test code by the names the binaries' sources"
+        "leave it out by (testOnlyDirs, testOnlyFiles)."
       ];
     };
   };

@@ -9,9 +9,9 @@
 # - A binary's closure holds the crates its normal and build path dependencies reach, a target
 #   table's included, and none of its dev-dependencies.
 # - checks.core-purity (S3.01t, ADR-175) on seeded sources of two cores and a shell: as seeded, only
-#   test code, the shell and prose name std's system modules; each case changes one core's file once
-#   and must fail with exactly the files and modules it names (core-std-module). The production files
-#   are the cores' without their test code.
+#   test code, the shell, comments and literals name std's system modules; each case changes one
+#   core's file once and must fail with exactly the files and modules it names (core-std-module).
+#   The production files are the cores' without their test code.
 { pkgs, lib }:
 let
   crates = import ../lib/crates.nix { inherit lib; };
@@ -170,12 +170,17 @@ let
 
   # Two cores and a shell. The cores' test code (`tests.rs`, `testing.rs`, `fakes/`) names std's
   # system modules, as tests may; their production code names std's others, `core::net`'s
-  # addresses, a lookalike (`std::thread_local!`) and, in prose only, `std::fs`.
+  # addresses, a lookalike (`std::thread_local!`) and, in comments and literals only, the system
+  # modules.
   seededSources = {
     sources = {
       skein-radio-core = {
         "lib.rs" = ''
           //! Decisions only: no std::fs, std::net or std::thread here.
+          /* Nor std::os, in a block
+             comment. */
+          const HELP: &str = "file://std::env, \"std::process\"";
+          const QUOTE: char = '"';
           use core::net::Ipv4Addr;
           use std::collections::BTreeMap;
           use std::{fmt, io::{self, Write}};
@@ -211,7 +216,7 @@ let
 
   purityCases = [
     {
-      name = "as seeded: std's system modules only in test code, the shell and prose";
+      name = "as seeded: std's system modules only in test code, the shell, comments and literals";
       sources = seededSources;
       want = [ ];
     }
@@ -266,6 +271,36 @@ let
         "crates/skein-radio-core/src/plan/reason.rs names std::fs"
         "crates/skein-radio-core/src/plan/reason.rs names std::net"
       ];
+    }
+    {
+      name = "std::fs after a string with // in it";
+      sources = withSources {
+        sources.skein-radio-core.plan."reason.rs" =
+          "fn f() { let _ = \"http://x\"; std::fs::read(\"y\"); }\n";
+      };
+      want = [ "crates/skein-radio-core/src/plan/reason.rs names std::fs" ];
+    }
+    {
+      name = "std::env after a character literal of a quote";
+      sources = withSources {
+        sources.skein-radio-core.plan."reason.rs" =
+          "fn f() { let _ = '\"'; std::env::args(); let _ = \"x\"; }\n";
+      };
+      want = [ "crates/skein-radio-core/src/plan/reason.rs names std::env" ];
+    }
+    {
+      name = "std::thread after a block comment naming std::net";
+      sources = withSources {
+        sources.skein-gossip-core."lib.rs" = "/* std::net */ fn f() { std::thread::spawn(|| ()); }\n";
+      };
+      want = [ "crates/skein-gossip-core/src/lib.rs names std::thread" ];
+    }
+    {
+      name = "a Unix socket, std::os";
+      sources = withSources {
+        sources.skein-gossip-core."lib.rs" = "use std::os::unix::net::UnixDatagram;\n";
+      };
+      want = [ "crates/skein-gossip-core/src/lib.rs names std::os" ];
     }
     {
       name = "a core found by its name";
