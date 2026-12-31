@@ -11,11 +11,11 @@ use super::verdict::{
 };
 use crate::identity::{MeshName, NodeId};
 use crate::non_empty::{NonEmpty, both};
-use crate::passphrase::PassphraseProblem;
 use crate::radio::{Mounting, PerBand};
 use crate::regulatory::{CallsignId, Mesh5Band, Mesh24Band, Profile};
 use crate::settings::{NodeSettings, RadioSettings};
 use crate::tx_power::Antenna;
+use skein_passphrase::PassphraseProblem;
 
 /// What a provisioned node has: everything it needs before a band may transmit (ADR-076, ADR-079),
 /// with `M`, what its plans have of the mesh ([`FromProvisioning`]). A clone shares the passphrase

@@ -4,7 +4,7 @@
 //! The run's mesh passphrase (ADR-091, ADR-098): the testbed makes one per run and gives it to every
 //! node. It is never in a scenario, and it is held as a [`Passphrase`], which no log can show.
 
-use skein_common::passphrase::Passphrase;
+use skein_passphrase::Passphrase;
 use zeroize::Zeroizing;
 
 /// Its characters: letters and digits, which no configuration file or shell needs to quote

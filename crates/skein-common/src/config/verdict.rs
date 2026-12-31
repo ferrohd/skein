@@ -16,11 +16,11 @@ use crate::chan_seq::{ChanSeqAlgorithm, PairSequence, pair_sequence};
 use crate::identity::{MacAddress, MacRole, MeshId, NodeId};
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
-use crate::passphrase::{Passphrase, PassphraseProblem};
 use crate::radio::{Band, Khz, Mounting, Regdomain};
 use crate::regulatory::{BandLimits, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band};
 use crate::tx_power::{self, Antenna, AntennaFault, BelowMinimum, TxCeiling};
 use crate::units::{Db, Dbi, Dbm};
+use skein_passphrase::{Passphrase, PassphraseProblem};
 
 /// The runtime checks of 05 §4 that the configuration applies (A11 and A12 follow in S3.05). The
 /// text form is the check's name in 05 §4.
