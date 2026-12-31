@@ -18,7 +18,7 @@ use strum::VariantArray;
 use thiserror::Error;
 
 use super::NodeId;
-use crate::regulatory::Band;
+use crate::radio::Band;
 
 /// First octet of every Skein MAC: locally administered (bit 1) unicast (bit 0 clear) (04 §9).
 const SKEIN_OCTET_0: u8 = 0x02;

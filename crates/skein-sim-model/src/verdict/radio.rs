@@ -25,13 +25,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
-use skein_common::regulatory::Band;
+use skein_common::radio::{Band, PeerLink};
 
 use super::Window;
 use super::statistics::Samples;
 use super::{count_f64, events_in, picks};
 use crate::records::{
-    Acted, AirtimeSample, ChannelSecond, InterfaceSample, PeerLink, PlayedEvent, StationSample,
+    Acted, AirtimeSample, ChannelSecond, InterfaceSample, PlayedEvent, StationSample,
 };
 use crate::scenario::{EventKind, Interfaces, OfCategory};
 

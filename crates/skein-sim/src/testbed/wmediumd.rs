@@ -36,7 +36,7 @@ use std::fmt;
 
 use skein_common::identity::MacAddress;
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::regulatory::{Band, Khz};
+use skein_common::radio::{Band, Khz};
 use skein_sim_model::link::CUT_SNR;
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 

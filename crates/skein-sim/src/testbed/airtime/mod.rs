@@ -48,7 +48,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use thiserror::Error;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;

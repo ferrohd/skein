@@ -8,7 +8,7 @@ use std::fmt::Debug;
 
 use proptest::prelude::*;
 use rstest::rstest;
-use skein_common::regulatory::Mounting;
+use skein_common::radio::Mounting;
 use skein_common::testing::node_id;
 
 use super::check::{Capabilities, EventProblem, Sorted, check_timeline, link_bands};

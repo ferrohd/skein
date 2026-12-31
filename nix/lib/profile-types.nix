@@ -25,7 +25,7 @@ let
     || (n >= 149 && n <= 173 && lib.mod (n - 149) 8 == 0);
 
   # The structure of `allowedPairs`, for every profile: the rules skein-common's parser applies
-  # (`Pair40` in crates/skein-common/src/regulatory/freq.rs, `AllowedPairs` in
+  # (`Pair40` in crates/skein-common/src/radio/freq.rs, `AllowedPairs` in
   # crates/skein-common/src/regulatory/profile/band.rs), so a profile Nix accepts also parses on the
   # node. A2 adds the etsi policy (05 §4; owner decision on #312, item 2).
   #

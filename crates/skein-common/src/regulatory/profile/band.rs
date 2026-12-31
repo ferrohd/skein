@@ -14,7 +14,7 @@ use thiserror::Error;
 use super::raw::{RawMesh5, RawMesh24};
 use crate::name::{TextForm, UnknownName};
 use crate::non_empty::NonEmpty;
-use crate::regulatory::{Channel24, FreqRange, Pair40};
+use crate::radio::{Channel24, FreqRange, Pair40};
 use crate::units::Dbm;
 
 /// How the operating `mesh5` pair is chosen (05 §3.4). The text form is the name in the profile

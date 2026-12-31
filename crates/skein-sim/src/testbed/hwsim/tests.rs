@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::pin::{Pin, pin};
 
 use netlink_packet_generic::{GenlFamily, GenlMessage};
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_common::testing::node_id;
 
 use super::*;

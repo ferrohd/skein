@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use skein_common::identity::NodeId;
 use skein_common::non_empty::NonEmpty;
-use skein_common::regulatory::{Band, Mounting};
+use skein_common::radio::{Band, Mounting};
 
 use super::state::{LinkState, Power, Uplink};
 use super::{

@@ -5,7 +5,7 @@
 
 use serde::Deserialize;
 use skein_common::identity::NodeId;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_common::units::Dbm;
 
 use crate::units::{Attenuation, PositiveSeconds, Seconds};

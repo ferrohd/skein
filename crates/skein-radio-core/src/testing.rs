@@ -9,7 +9,8 @@ use std::time::Instant;
 
 use skein_common::config::{self, Assessment, Inputs};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
-use skein_common::regulatory::{PerBand, Regdomain};
+use skein_common::radio::PerBand;
+use skein_common::regulatory::Regdomain;
 
 use crate::{BandResult, Desired, Observed, Plan, Ran, Readings, plan};
 

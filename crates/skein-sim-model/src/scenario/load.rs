@@ -14,7 +14,7 @@ use std::time::Duration;
 use skein_common::config::NodeToml;
 use skein_common::identity::NodeId;
 use skein_common::non_empty::{NonEmpty, both};
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 
 use super::asserts::check::check_asserts;
 use super::events::check::{Capabilities, Sorted, check_timeline};

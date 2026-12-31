@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use nix::errno::Errno;
 use skein_common::identity::NodeId;
-use skein_common::regulatory::Khz;
+use skein_common::radio::Khz;
 use tokio::time::Instant;
 
 use super::Transcript;

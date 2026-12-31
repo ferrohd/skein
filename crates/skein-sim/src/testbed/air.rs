@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_sim_model::link::{CUT_SNR, LinkPlan, Outcome, Snr};
 use tracing::debug;
 

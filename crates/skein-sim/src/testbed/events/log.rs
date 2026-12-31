@@ -26,7 +26,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_sim_model::ids::Link;
 use skein_sim_model::records::{Acted, PlayedEvent};
 use skein_sim_model::scenario::{Action, EventKind, OnBands};

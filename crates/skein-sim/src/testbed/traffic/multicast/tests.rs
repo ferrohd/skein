@@ -5,6 +5,7 @@
 
 use rstest::rstest;
 use skein_common::identity::MESH_BROADCAST;
+use skein_common::radio::groups::SA_GROUP;
 use skein_common::testing::{ms, node_id};
 
 use super::*;

@@ -15,9 +15,10 @@
 //! Its 802.11 header is [`super::frame`]'s. A frame whose plaintext does not start with Mesh
 //! Control and LLC/SNAP was decrypted with the wrong key: 48 bits of LLC/SNAP make the check.
 
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::SocketAddrV4;
 
 use skein_common::identity::MacAddress;
+use skein_common::radio::groups::{GOSSIP_GROUP, GOSSIP_PORT};
 use thiserror::Error;
 
 use super::frame::{Addressing, Category, Mesh, Msdus};
@@ -67,10 +68,6 @@ const UNICAST_4ADDR_SUBTYPE: usize = 16;
 const UNICAST_4ADDR_HEADER: usize = 18;
 /// `BATADV_P_DATA`: the 4-address packet's subtype of user data.
 const P_DATA: u8 = 0x01;
-/// The gossip's group (04 §9, §14).
-pub(crate) const GOSSIP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 73, 0, 1);
-/// The gossip's UDP port (04 §9, §14).
-pub(crate) const GOSSIP_PORT: u16 = 7373;
 /// Where the gossip goes: its group and port.
 const GOSSIP: SocketAddrV4 = SocketAddrV4::new(GOSSIP_GROUP, GOSSIP_PORT);
 

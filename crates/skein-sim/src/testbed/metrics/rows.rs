@@ -23,15 +23,14 @@ use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use skein_common::identity::{MacAddress, NodeId};
-use skein_common::regulatory::{Band, Khz};
+use skein_common::radio::{Band, Bitrate, Khz, Signal, Throughput, Width};
 use skein_sim_model::records::{InterfaceSample, RouteSample, StationSample};
 
 use crate::testbed::csv::{
     self, CsvError, FileSpec, Fixed, ReadError, Record, RowProblem, RunTime, Writer, millis, node,
 };
 use crate::testbed::netlink::batman::{Neighbour, Route};
-use crate::testbed::netlink::nl80211::{Interface, Signal, Station, Width};
-use crate::testbed::netlink::rate::{Bitrate, Throughput};
+use crate::testbed::netlink::nl80211::{Interface, Station};
 
 /// The files, in the run's `metrics/`.
 const ORIGINATORS_FILE: &str = "originators.csv";

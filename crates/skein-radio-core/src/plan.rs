@@ -27,7 +27,8 @@ use std::time::Instant;
 use skein_common::config::{self, BandRules, BandVerdict, DownReason, Mesh5Plan, Mesh24Plan};
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
-use skein_common::regulatory::{PerBand, Regdomain};
+use skein_common::radio::PerBand;
+use skein_common::regulatory::Regdomain;
 use skein_common::tx_power::{TxCeiling, TxLevel, TxPower};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
@@ -288,7 +289,7 @@ pub(crate) enum Extent {
 
 impl fmt::Display for Plan {
     /// One line per action, each with its band, in
-    /// [`Band::VARIANTS`](skein_common::regulatory::Band::VARIANTS) order; a settled band's line
+    /// [`Band::VARIANTS`](skein_common::radio::Band::VARIANTS) order; a settled band's line
     /// gives its reason: `mesh5: nothing to do: down (mounting-unset)`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (band, steps) in self.without_plans().iter() {

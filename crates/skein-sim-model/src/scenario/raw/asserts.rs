@@ -7,7 +7,7 @@
 
 use serde::Deserialize;
 use skein_common::identity::NodeId;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 
 use crate::airtime::AirtimeCategory;
 use crate::scenario::asserts::check::Selection;

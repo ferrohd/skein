@@ -6,7 +6,7 @@
 
 use serde::Deserialize;
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::regulatory::{Band, PerBand};
+use skein_common::radio::{Band, PerBand};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 
 use crate::units::{PathLossExponent, Shadowing};

@@ -3,8 +3,8 @@
 
 //! Tests of the link, channel and airtime-category metrics on hand-made rows, worked out by hand.
 
-use skein_common::regulatory::Band::{Mesh5, Mesh24};
-use skein_common::regulatory::Khz;
+use skein_common::radio::Band::{Mesh5, Mesh24};
+use skein_common::radio::Khz;
 use skein_common::testing::{node_id, secs};
 
 use super::*;

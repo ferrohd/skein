@@ -112,7 +112,7 @@ fn events() -> Vec<PlayedEvent> {
             at: Duration::from_secs(2),
             kind: EventKind::Radar,
             on: Acted::Node(node_id(4)),
-            band: Some(skein_common::regulatory::Band::Mesh5),
+            band: Some(skein_common::radio::Band::Mesh5),
         },
     ]
 }

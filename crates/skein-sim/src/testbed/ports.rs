@@ -31,7 +31,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use skein_common::identity::NodeId;
-use skein_common::regulatory::Khz;
+use skein_common::radio::Khz;
 use skein_common::tx_power::TxLevel;
 use skein_systemd::SystemdError;
 use thiserror::Error;
@@ -860,7 +860,7 @@ mod tests {
         #[case] why: &str,
     ) {
         let error = PortError::NoCardMax {
-            radio: Radio::new(node_id(1), skein_common::regulatory::Band::Mesh5),
+            radio: Radio::new(node_id(1), skein_common::radio::Band::Mesh5),
             frequency: Khz::from_mhz(5660),
             reason,
         };

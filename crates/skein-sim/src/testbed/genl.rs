@@ -21,7 +21,7 @@ use netlink_packet_core::{
     NLM_F_DUMP, NLM_F_REQUEST, NetlinkMessage, NetlinkPayload, Parseable, ParseableParametrized,
 };
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
-use skein_common::regulatory::Khz;
+use skein_common::radio::Khz;
 use skein_common::tx_power::TxLevel;
 use thiserror::Error;
 use wl_nl80211::{

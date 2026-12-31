@@ -56,6 +56,7 @@ use futures::future::try_join_all;
 use futures::stream::FuturesUnordered;
 use skein_common::identity::{MESH_BROADCAST, NodeId};
 use skein_common::mtu::BAT0_MTU;
+use skein_common::radio::groups::{CHAT_GROUP, SA_GROUP};
 use skein_sim_model::ids::Seed;
 use skein_sim_model::records;
 use skein_sim_model::scenario::{
@@ -70,8 +71,8 @@ use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{debug, info};
 
 use self::multicast::{
-    CHAT_GROUP, FRAME, FRAMES_PER_REPORT, OPUS_PAYLOAD, RTP_DATAGRAM, RTP_HEADER, Report, Rtp,
-    SA_GROUP, Talkspurt, rtp_timestamp,
+    FRAME, FRAMES_PER_REPORT, OPUS_PAYLOAD, RTP_DATAGRAM, RTP_HEADER, Report, Rtp, Talkspurt,
+    rtp_timestamp,
 };
 use self::packet::Header;
 use self::rows::{CloseReason, DatagramEvent, Destination, Row, Rows, StreamEvent};

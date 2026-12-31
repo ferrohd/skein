@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
-use skein_common::regulatory::{Band, Khz};
+use skein_common::radio::{Band, Khz, PeerLink};
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::ids::Link;
@@ -313,39 +313,6 @@ pub struct ChannelSecond {
     pub control_pct: f64,
     /// The floods' airtime, beside it (ADR-113).
     pub flood_pct: f64,
-}
-
-/// A mesh peer link's state (802.11s's mesh peering management), as nl80211 reports it. The text
-/// form is `iw`'s, and `stations.csv`'s `plink`.
-#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PeerLink {
-    /// No link yet.
-    #[strum(to_string = "LISTEN")]
-    Listen,
-    /// An open frame sent.
-    #[strum(to_string = "OPN_SNT")]
-    OpenSent,
-    /// An open frame received.
-    #[strum(to_string = "OPN_RCVD")]
-    OpenReceived,
-    /// A confirm frame received.
-    #[strum(to_string = "CNF_RCVD")]
-    ConfirmReceived,
-    /// Established.
-    #[strum(to_string = "ESTAB")]
-    Established,
-    /// Closing.
-    #[strum(to_string = "HOLDING")]
-    Holding,
-    /// Blocked.
-    #[strum(to_string = "BLOCKED")]
-    Blocked,
-}
-
-impl TextForm for PeerLink {
-    const WHAT: &'static str = "peer link state";
 }
 
 /// A row of `interfaces.csv`: `node`'s mesh interface on `band` at the dump that answered at `t`,

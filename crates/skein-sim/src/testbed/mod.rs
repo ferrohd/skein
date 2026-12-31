@@ -41,7 +41,6 @@ mod passphrase;
 mod plan;
 mod ports;
 mod radar;
-mod rate;
 mod recorder;
 pub mod session;
 mod traffic;

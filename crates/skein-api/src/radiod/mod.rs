@@ -33,7 +33,8 @@ use skein_common::config::{self, BandVerdict, CheckId, ConfigError, NodeConfig, 
 use skein_common::error::ErrorChain;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::non_empty::NonEmpty;
-use skein_common::regulatory::{Band, Mounting, PerBand, ProfileName};
+use skein_common::radio::{Band, Mounting, PerBand};
+use skein_common::regulatory::ProfileName;
 use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
 

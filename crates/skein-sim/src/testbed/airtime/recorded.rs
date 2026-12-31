@@ -7,7 +7,7 @@
 //! run's mesh passphrase was random (ADR-098), so the keys protect nothing. Every frame's MIC
 //! checked with its key when recorded (Python's `cryptography`, AES-CCM).
 
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 
 use crate::testbed::airtime::frame::Category;
 

@@ -15,7 +15,7 @@ use strum::VariantArray;
 
 use super::*;
 use crate::fixtures::NODE_ID_V1_JSON;
-use crate::regulatory::Band;
+use crate::radio::Band;
 use crate::testing::{mac, node_id};
 
 #[rstest]

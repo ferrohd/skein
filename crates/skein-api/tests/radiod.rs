@@ -24,7 +24,7 @@ use skein_api::radiod::{
 };
 use skein_api::testing::{PASSPHRASE, label, reference_node, revision};
 use skein_common::config::{ConfigError, NODE_PATH};
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use strum::VariantArray;
 
 /// A provisioned reference node, `node` added to its `[node]` table and `extra` after it.

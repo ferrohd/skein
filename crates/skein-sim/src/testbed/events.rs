@@ -54,7 +54,7 @@ use std::{future, iter};
 use futures::StreamExt as _;
 use futures::stream::FuturesUnordered;
 use skein_common::identity::NodeId;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_sim_model::scenario::{
     Action, EudChange, EudLink, Event, JamLength, PowerChange, Timeline,
 };

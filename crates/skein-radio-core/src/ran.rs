@@ -8,7 +8,7 @@
 //! failed.
 
 use skein_common::config::{Mesh5Plan, Mesh24Plan};
-use skein_common::regulatory::{Band, PerBand};
+use skein_common::radio::{Band, PerBand};
 use thiserror::Error;
 
 use crate::observed::{Observed, Readings};
@@ -105,7 +105,7 @@ impl<P> BandRan<P> {
 /// the shell cannot write a report, not even one that changes a real report's readings:
 ///
 /// ```compile_fail,E0451
-/// use skein_common::regulatory::PerBand;
+/// use skein_common::radio::PerBand;
 /// use skein_radio_core::{Ran, Readings};
 ///
 /// fn forge(ran: Ran) -> Ran {

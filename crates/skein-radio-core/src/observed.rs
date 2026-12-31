@@ -4,7 +4,8 @@
 //! What the core knows of each band: what the shell read, and radiod's record of what it applied.
 
 use skein_common::config::{Mesh5Plan, Mesh24Plan};
-use skein_common::regulatory::{Band, PerBand, Regdomain};
+use skein_common::radio::{Band, PerBand};
+use skein_common::regulatory::Regdomain;
 use skein_common::tx_power::TxLevel;
 
 use crate::plan::{BandAction, TxPowerReason};

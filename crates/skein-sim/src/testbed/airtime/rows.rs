@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use skein_common::identity::NodeId;
-use skein_common::regulatory::Band;
+use skein_common::radio::Band;
 use skein_sim_model::records::{AirtimeSample, ChannelSecond};
 
 use super::account::{Channel, Second, Totals};

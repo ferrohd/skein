@@ -15,7 +15,7 @@ use std::time::Duration;
 use rstest::rstest;
 use skein_common::config::{BandVerdict, DownReason};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
-use skein_common::regulatory::{Band, Mounting};
+use skein_common::radio::{Band, Mounting};
 use skein_common::testing::node_id;
 use skein_common::units::Dbm;
 use skein_sim_model::examples;

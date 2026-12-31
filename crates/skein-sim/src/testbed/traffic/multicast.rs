@@ -26,6 +26,9 @@
 //!   The RTP header and the sender report are written as ADR-138 does the network's headers:
 //!   `#[repr(C)]` structs of network-order fields that zerocopy casts to bytes, laid out as RFC 3550
 //!   when the crate compiles; the source description, as long as its names, byte by byte.
+//!
+//! [`SA_GROUP`]: skein_common::radio::groups::SA_GROUP
+//! [`CHAT_GROUP`]: skein_common::radio::groups::CHAT_GROUP
 
 use std::mem::{offset_of, size_of};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -33,19 +36,12 @@ use std::ops::Range;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
+use skein_common::radio::groups::{TALKGROUP_BASE_PORT, TALKGROUP_NETWORK};
 use zerocopy::byteorder::network_endian::{U16, U32};
 use zerocopy::{Immutable, IntoBytes};
 
 use crate::testbed::wire;
 
-/// ATAK's SA group and port (04 §9).
-pub(super) const SA_GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(239, 2, 3, 1), 6969);
-/// ATAK's `GeoChat` group and port (04 §9).
-pub(super) const CHAT_GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(224, 10, 10, 1), 17012);
-/// The talkgroups' RTP groups, `239.73.16.n` (04 §9), less the talkgroup's number.
-const TALKGROUP_NETWORK: [u8; 3] = [239, 73, 16];
-/// The first port of the talkgroups' RTP, talkgroup n's at this plus 2n (04 §9).
-const TALKGROUP_BASE_PORT: u16 = 40_000;
 /// The multicast TTL: the mesh is one subnet (04 §9), and GStreamer's `udpsink`, which pttd uses
 /// (07 §7.1), sends with 1 by default.
 pub(crate) const MULTICAST_TTL: u32 = 1;

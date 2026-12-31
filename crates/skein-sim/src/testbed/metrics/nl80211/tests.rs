@@ -8,6 +8,7 @@ use netlink_packet_core::{DefaultNla, Emitable as _, Nla as _, ParseableParametr
 use netlink_packet_generic::GenlHeader;
 use proptest::prelude::*;
 use rstest::rstest;
+use strum::VariantArray;
 
 use super::*;
 use crate::testbed::genl::{changed, recorded_bytes};
@@ -520,11 +521,4 @@ proptest! {
     fn a_station_entry_with_any_attributes_is_refused_for_its_reason_or_read(entry in entries()) {
         refused_or_read(&entry)?;
     }
-}
-
-#[test]
-fn every_width_is_read_by_its_mhz_or_name_and_written_with_it() {
-    skein_common::name::assert_text_forms::<Width>(&[
-        "20-noht", "20", "40", "80", "80+80", "160", "5", "10", "1", "2", "4", "8", "16", "320",
-    ]);
 }

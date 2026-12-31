@@ -12,7 +12,8 @@ use std::num::TryFromIntError;
 use skein_common::config::BandPlan;
 use skein_common::identity::{MacAddress, MacRole};
 use skein_common::mtu::MESH_MTU;
-use skein_common::regulatory::{Band, Khz, LinkSecurity};
+use skein_common::radio::{Band, Khz};
+use skein_common::regulatory::LinkSecurity;
 use thiserror::Error;
 use zeroize::Zeroizing;
 

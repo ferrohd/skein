@@ -19,7 +19,8 @@ use sha2::{Digest, Sha256};
 use crate::identity::MeshId;
 pub(super) use crate::keystream::Keystream;
 use crate::non_empty::NonEmpty;
-use crate::regulatory::{AllowedPairs, Pair40};
+use crate::radio::Pair40;
+use crate::regulatory::AllowedPairs;
 
 /// Domain separation of the seed hash (ADR-060).
 const DOMAIN: &[u8] = b"skein-chan-v1";
