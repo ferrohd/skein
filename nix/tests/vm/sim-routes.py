@@ -6,7 +6,8 @@ link:
 - every node's table soon holds the two others;
 - the cut of link 4–7 at 100 s and again at 200 s makes the routes over it switch through node 1, and its restore at
   160 s brings them back;
-- no next hops run in a loop;
+- no next hops run in a loop that two snapshots in a row show, sharing at least two nodes (ADR-205); every snapshot in
+  a loop, counted or not, is logged before skein-sim's verdict is checked, so a failure shows its seconds and nodes;
 - the crash of node 1 at 230 s, while the link is cut, leaves the routes between 4 and 7 nowhere to go: the assert
   built to fail, so skein-sim exits 1.
 This script works out each value of the report from the files on its own.
@@ -31,6 +32,10 @@ DURATION = 260.0
 BROKEN = 1
 
 Dumps = dict[int, dict[float, dict[int, tuple[int, str]]]]
+# A second's snapshot: each node's last dump in it, with its time.
+Snapshot = dict[int, tuple[float, dict[int, tuple[int, str]]]]
+# The nodes a loop shares with one of the second before's, at least, for the two to be one loop that lasted (ADR-205).
+LASTING_LOOP_SHARES = 2
 
 
 def rows(path: str) -> list[dict[str, str]]:
@@ -75,24 +80,57 @@ def switches(dumps: Dumps, starts: list[float], through) -> list[float]:
     return samples
 
 
-def loops(dumps: Dumps) -> tuple[int, int]:
-    """Of each second's snapshot (each node's last dump in it) towards each node: how many ran in a loop, of how many."""
-    seconds: dict[int, dict[int, dict[int, tuple[int, str]]]] = defaultdict(dict)
+def snapshots(dumps: Dumps) -> dict[int, Snapshot]:
+    """Each second's snapshot, by the second."""
+    seconds: dict[int, Snapshot] = defaultdict(dict)
     for node, by_time in dumps.items():
         for t in sorted(by_time):
-            seconds[int(t)][node] = by_time[t]
-    looped = 0
-    for snapshot in seconds.values():
+            seconds[int(t)][node] = (t, by_time[t])
+    return dict(sorted(seconds.items()))
+
+
+def cycles(snapshot: Snapshot, towards: int) -> set[frozenset[int]]:
+    """The loops of the snapshot's next hops towards `towards`, each as the nodes it goes round."""
+    following = {node: routes[towards][0] for node, (_, routes) in snapshot.items() if towards in routes}
+    found = set()
+    for start in following:
+        path, at = [], start
+        while at != towards and at in following and at not in path:
+            path.append(at)
+            at = following[at]
+        if at in path:
+            found.add(frozenset(path[path.index(at) :]))
+    return found
+
+
+def looped_snapshots(dumps: Dumps) -> list[str]:
+    """Each snapshot towards each node that ran in a loop, counted or not, with its nodes' next hops: the log's lines."""
+    lines = []
+    for second, snapshot in snapshots(dumps).items():
         for towards in NODES:
-            following = {node: routes[towards][0] for node, routes in snapshot.items() if towards in routes}
-            for start in following:
-                visited, at = set(), start
-                while at != towards and at in following and at not in visited:
-                    visited.add(at)
-                    at = following[at]
-                if at in visited:
-                    looped += 1
-                    break
+            for cycle in sorted(cycles(snapshot, towards), key=sorted):
+                dumped = {node: (snapshot[node][0], *snapshot[node][1][towards]) for node in sorted(cycle)}
+                lines.append(
+                    f"second {second}, towards node {towards}: a loop of nodes {sorted(cycle)}, each node's dump "
+                    f"(time, next hop, band): {dumped}"
+                )
+    return lines
+
+
+def loops(dumps: Dumps) -> tuple[int, int]:
+    """Of each second's snapshot towards each node: how many ran in a loop that shares at least two nodes with one of the
+    snapshot of the second before towards the same node (ADR-205), of how many."""
+    seconds = snapshots(dumps)
+    looped = 0
+    for second, snapshot in seconds.items():
+        before = seconds.get(second - 1)
+        for towards in NODES:
+            if before is not None and any(
+                len(now & earlier) >= LASTING_LOOP_SHARES
+                for now in cycles(snapshot, towards)
+                for earlier in cycles(before, towards)
+            ):
+                looped += 1
     return looped, len(seconds) * len(NODES)
 
 
@@ -112,9 +150,15 @@ with subtest("the run ends by itself, and the assert built to fail makes skein-s
     journal = machine.succeed(f"journalctl -u {UNIT} -o cat")
     assert status == str(BROKEN), (status, journal)
     assert "the scenario's duration elapsed; testbed removed" in journal, journal
-    assert "4 of 5 asserts held" in journal, journal
     (run,) = machine.succeed(f"ls {RUNS}").split()
     run = f"{RUNS}/{run}"
+    dumps = dumps_of(rows(f"{run}/metrics/originators.csv"))
+    # Before skein-sim's verdict is checked, so a failure of no-loops shows the snapshots (#812).
+    looped_lines = looped_snapshots(dumps)
+    machine.log(
+        f"{len(looped_lines)} snapshots in a loop, counted or not" + "".join(f"\n  {line}" for line in looped_lines)
+    )
+    assert "4 of 5 asserts held" in journal, journal
     report = {(r["assert"], r["threshold"]): r for r in rows(f"{run}/report/asserts.csv")}
     machine.log(f"report: {report}")
     verdicts = {key: r["verdict"] for key, r in report.items()}
@@ -128,7 +172,6 @@ with subtest("the run ends by itself, and the assert built to fail makes skein-s
     }, verdicts
 
 with subtest("each value of the report is the one worked out from the routes and the events"):
-    dumps = dumps_of(rows(f"{run}/metrics/originators.csv"))
     events = rows(f"{run}/events.csv")
     formed = [
         min((t for t, routes in dumps[node].items() if set(NODES) - {node} <= routes.keys()), default=math.inf)

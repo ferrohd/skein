@@ -412,7 +412,8 @@ pub enum RateMetric {
     Delivered(Pairs),
     /// Whether each session of a session flow started in the window completed: `completed`.
     Completed(FlowName),
-    /// Whether the next hops towards an originator ran in a loop, each second: `looped` (T12).
+    /// Whether the next hops towards an originator ran in a loop the second before had too, each
+    /// second: `looped` (T12, ADR-205).
     Looped {
         /// Only the loops towards this originator.
         originator: Option<NodeId>,
