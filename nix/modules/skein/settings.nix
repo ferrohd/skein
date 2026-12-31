@@ -4,9 +4,9 @@
 # /etc/skein/defaults.toml, under the same names, and the module writes that file from it. The
 # schema is closed: an unknown key fails the build, as node.toml's strict parser fails on the node
 # (ADR-076). Every key can be overridden in /persist/skein/node.toml except radio.<band>.enabled,
-# which is image-only (ADR-077); skein-common merges and validates both (S1.04b). The service
-# sections (cot, audio, video, qos, gateway, eud) get stricter types with the task that types them
-# in skein-common (ADR-085 item 3, ADR-076 item 7).
+# which is image-only (ADR-077); skein-settings merges both and skein-config validates them (S1.04b,
+# ADR-190). The service sections (cot, audio, video, qos, gateway, eud) get stricter types with the
+# task that types them in its service's crate (ADR-085 item 3, ADR-076 item 7).
 {
   config,
   lib,

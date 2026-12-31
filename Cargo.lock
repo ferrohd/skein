@@ -1612,7 +1612,6 @@ dependencies = [
  "serde_json",
  "skein-common",
  "strum",
- "tempfile",
  "thiserror",
  "vec1",
 ]

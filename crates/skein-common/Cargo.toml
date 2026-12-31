@@ -32,4 +32,3 @@ proptest.workspace = true
 rstest.workspace = true
 # Its doc examples use the `test-util` items (the shipped profiles in `fixtures`).
 skein-common = { workspace = true, features = ["test-util"] }
-tempfile.workspace = true
