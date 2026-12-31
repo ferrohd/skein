@@ -33,39 +33,43 @@ use crate::testbed::wmediumd::WmediumdConfig;
 use crate::testbed::wserver::SnrUpdate;
 
 /// What a play of `run` acts on, as its setup leaves it: fakes whose calls go into a log, every
-/// node's container prepared, its namespaces made.
+/// node with its namespaces made and its container prepared, and the run's events on them.
 struct Bench {
     ports: FakePorts,
     config: WmediumdConfig,
-    prepared: Vec<(NodeId, FakePrepared)>,
-    namespaces: Vec<NetnsFd>,
-    nodes: Vec<NodeBed>,
+    nodes: UpNodes<FakePrepared>,
+    cues: Cues,
+}
+
+/// Every node of `plan`, its namespaces made and its container prepared, as a setup leaves them.
+fn up_nodes(plan: &Plan) -> UpNodes<FakePrepared> {
+    UpNodes::new(
+        plan.nodes()
+            .iter()
+            .map(|bed| {
+                let own = NetnsFd::fake(bed.netns());
+                let eud = bed
+                    .eud_link()
+                    .map(|link| NetnsFd::fake(link.eud_end().netns()));
+                UpNode::new(bed.clone(), own, eud, FakePrepared::new(bed.id()))
+            })
+            .collect(),
+    )
 }
 
 impl Bench {
     fn new(run: &Run, log: &CallLog) -> Self {
         let plan = Plan::of_run(run, &ImageConfig::reference());
-        let nodes = plan.nodes().to_vec();
+        let nodes = up_nodes(&plan);
+        let cues = nodes
+            .cues(run.events())
+            .expect("every event on a node of the run");
         Self {
             ports: ports(log),
             config: WmediumdConfig::of(&plan),
-            prepared: nodes
-                .iter()
-                .map(|bed| (bed.id(), FakePrepared::new(bed.id())))
-                .collect(),
-            namespaces: nodes
-                .iter()
-                .flat_map(NodeBed::namespaces)
-                .map(NetnsFd::fake)
-                .collect(),
             nodes,
+            cues,
         }
-    }
-
-    /// The same, without the namespace `netns`.
-    fn without(mut self, netns: Netns) -> Self {
-        self.namespaces.retain(|made| made.netns() != netns);
-        self
     }
 
     /// The same, whose medium refuses every set.
@@ -97,9 +101,8 @@ impl Bench {
             links: &self.ports.links,
             radar: &mut self.ports.radar,
             containers: &self.ports.containers,
-            prepared: &self.prepared,
-            namespaces: &self.namespaces,
             nodes: &self.nodes,
+            cues: &self.cues,
         }
     }
 }
@@ -284,14 +287,7 @@ async fn eud_events_set_the_euds_end_and_radar_pulses_on_the_nodes_mesh5() {
     let started = log.calls().len();
     let targets = bench.targets();
     let (dir, mut events) = temp_log();
-    let mut played = pin!(play(
-        &mut air,
-        &mut links,
-        run.events(),
-        targets,
-        &mut events,
-        start
-    ));
+    let mut played = pin!(play(&mut air, &mut links, targets, &mut events, start));
     let eud = Netns::Eud(node_id(1));
     for (until_ms, calls) in [
         (999, vec![]),
@@ -357,7 +353,7 @@ async fn failure(run: &Run, mut bench: Bench) -> PlayError {
     let targets = bench.targets();
     let mut events = event_log();
     tokio::select! {
-        result = play(&mut air, &mut links, run.events(), targets, &mut events, start) => match result {
+        result = play(&mut air, &mut links, targets, &mut events, start) => match result {
             Err(e) => e,
             Ok(never) => match never {},
         },
@@ -418,8 +414,10 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
     assert_eq!(failed.kind(), "links-failed");
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_event_on_something_the_testbed_does_not_have_ends_the_play() {
+#[test]
+fn an_event_on_something_the_testbed_does_not_have_is_refused_before_the_play() {
+    // The testbed is the plan's nodes, so a plan's events never are (`UpNodes::cues`): here the
+    // nodes of another plan stand for a testbed that lacks what the events act on.
     let detach = "[[events]]\nat_s = 1\nkind = \"eud_detach\"\nnode = 1\n";
     let with_eud = run(&[
         static_node(1, 0.0),
@@ -427,20 +425,24 @@ async fn an_event_on_something_the_testbed_does_not_have_ends_the_play() {
         detach.to_owned(),
     ]
     .concat());
-    let bench = Bench::new(&with_eud, &CallLog::default()).without(Netns::Eud(node_id(1)));
-    let failed = failure(&with_eud, bench).await;
+    let without_eud = Plan::of_nodes([(node_id(1), None)]);
+    let failed = up_nodes(&without_eud)
+        .cues(with_eud.events())
+        .expect_err("no EUD to detach");
     assert!(
-        matches!(failed, PlayError::NotInTheTestbed(_)),
+        matches!(failed, PortError::NotHeld(netns) if netns == Netns::Eud(node_id(1))),
         "{failed:?}"
     );
-    assert_eq!(failed.kind(), "event-target-missing");
+    assert_eq!(failed.kind(), "netns-not-held");
 
     let crash = "[[events]]\nat_s = 1\nkind = \"crash\"\nnode = 1\n";
     let crashing = run(&[static_node(1, 0.0), crash.to_owned()].concat());
-    let bench = Bench::new(&crashing, &CallLog::default()).without(Netns::Node(node_id(1)));
-    let failed = failure(&crashing, bench).await;
+    let other_node = Plan::of_nodes([(node_id(4), None)]);
+    let failed = up_nodes(&other_node)
+        .cues(crashing.events())
+        .expect_err("no node 1 to crash");
     assert!(
-        matches!(failed, PlayError::NotInTheTestbed(_)),
+        matches!(failed, PortError::NotHeld(netns) if netns == Netns::Node(node_id(1))),
         "{failed:?}"
     );
 }
@@ -458,11 +460,16 @@ fn a_jammers_end_comes_before_the_events_of_its_time_and_one_without_an_end_has_
         events.to_owned(),
     ]
     .concat());
-    let cues: Vec<(u64, &str)> = cues(run.events())
+    let plan = Plan::of_run(&run, &ImageConfig::reference());
+    let cues = up_nodes(&plan).cues(run.events()).expect("cues");
+    let cues: Vec<(u64, &str)> = cues
+        .0
         .iter()
         .map(|cue| {
             let what = match cue {
-                Cue::Event(event) => event.action.kind().into(),
+                Cue::Event(event) | Cue::Turn(_, event) | Cue::Eud(_, event) => {
+                    event.action.kind().into()
+                }
                 Cue::JamEnds { .. } => "end",
             };
             (cue.at().as_secs(), what)
@@ -533,7 +540,7 @@ async fn play_on_the_medium(run: &Run, log: &CallLog, seconds: u64) -> Played {
     let targets = bench.targets();
     let (dir, mut events) = temp_log();
     tokio::select! {
-        result = play(&mut air, &mut links, run.events(), targets, &mut events, start) => {
+        result = play(&mut air, &mut links, targets, &mut events, start) => {
             panic!("the play ended: {result:?}");
         }
         () = tokio::time::sleep(Duration::from_secs(seconds)) => {}
@@ -1126,16 +1133,9 @@ async fn an_event_whose_row_cannot_be_written_ends_the_play() {
     // A disk with no room left: the row's write fails.
     let full = Path::new("/dev/full");
     let mut events = EventLog::on_device(full);
-    let failed = play(
-        &mut air,
-        &mut links,
-        run.events(),
-        bench.targets(),
-        &mut events,
-        start,
-    )
-    .await
-    .expect_err("the play ends");
+    let failed = play(&mut air, &mut links, bench.targets(), &mut events, start)
+        .await
+        .expect_err("the play ends");
     assert!(
         matches!(
             &failed,

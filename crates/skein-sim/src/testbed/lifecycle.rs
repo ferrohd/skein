@@ -21,9 +21,11 @@
 //! its node's alone.
 //!
 //! Each port operation is all or nothing and returns what it made (ports.rs); a setup keeps those
-//! in its ledger, and its removal gives each back to the operation that undoes it. So a removal
-//! undoes exactly what was done: a medium that refused to start is not stopped, and a container
-//! whose files were never written is not removed.
+//! in its ledger, each node's namespaces together, and its removal gives each back to the operation
+//! that undoes it. So a removal undoes exactly what was done: a medium that refused to start is not
+//! stopped, and a container whose files were never written is not removed. A testbed that is up
+//! keeps each node whole, its namespaces with its container ([`UpNodes`]), and the run's events are
+//! placed on those nodes once, when it is built, so the play finds whatever an event acts on.
 //!
 //! A setup, a removal and `clean` each run in a span of their own (`up`, `down` or `rollback`,
 //! `clean`), each node's part of a setup in one with the node (`node`), and each step in one with
@@ -33,6 +35,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::time::Duration;
 
 use futures::future::{join_all, try_join_all};
@@ -41,13 +44,12 @@ use skein_common::non_empty::NonEmpty;
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
 use skein_sim_model::link::CardMax;
-use skein_sim_model::scenario::Timeline;
 use thiserror::Error;
 use tokio::time::Instant;
 use tracing::{Instrument as _, Span, debug, error, info, info_span, instrument, warn};
 
 use super::air::LinkUpdates;
-use super::events::{EventLog, PlayError, Targets, play};
+use super::events::{Cues, EventLog, PlayError, Targets, UpNode, UpNodes, play};
 use super::lock::RunLock;
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
@@ -86,22 +88,36 @@ pub(crate) struct Up<'l, P: PortSet> {
     /// Held, not read: one run per simhost (ADR-093 item 5).
     _lock: &'l mut RunLock,
     ports: Ports<P>,
-    built: Built<P>,
+    /// The medium, started: its links are what the play sets.
+    air: <P::Medium as Medium>::Started,
+    /// Every node, with its namespaces and its container: what the play acts on, and a power-on
+    /// builds again.
+    nodes: UpNodes<Prepared<P>>,
     /// Completes if the medium stops.
     medium: MediumWatch,
-    /// The nodes, which a power-on builds again.
-    nodes: Vec<NodeBed>,
     not_down: NotDown,
 }
 
 /// What a hold plays (ADR-105, ADR-107): the links as set at t = 0, which follow the nodes from
-/// then on, and the run's events. Only [`up`] makes one, and [`Up::hold_from`] takes it: a second
-/// hold, which would play every event again from a new t = 0, has none to take (E0382, so it must
-/// never be `Clone`).
+/// then on, and the run's events, each on what it acts on among the testbed's nodes. Only [`up`]
+/// makes one, with the [`Up`] whose nodes those are, which shares its lock's lifetime `'l`, and
+/// only that one's [`Up::hold_from`] takes it: a second hold, which would play every event again
+/// from a new t = 0, has none to take (E0382, so it must never be `Clone`).
 #[derive(Debug)]
-pub(crate) struct Script {
+pub(crate) struct Script<'l> {
     links: LinkUpdates,
-    events: Timeline,
+    cues: Cues,
+    /// The lock its testbed holds while it is up.
+    lock: PhantomData<&'l RunLock>,
+}
+
+/// A node's namespaces as the setup made them: its own, and its EUD's for a node with an EUD once
+/// that one is made.
+#[derive(Debug)]
+struct NodeNetns {
+    node: NodeId,
+    own: NetnsFd,
+    eud: Option<NetnsFd>,
 }
 
 /// What a setup built after its medium started, in order: what each step returned, which its undo
@@ -109,7 +125,8 @@ pub(crate) struct Script {
 #[derive(Debug)]
 struct Built<P: PortSet> {
     medium: <P::Medium as Medium>::Started,
-    namespaces: Vec<NetnsFd>,
+    /// Each node's namespaces, in the plan's order.
+    namespaces: Vec<NodeNetns>,
     containers: Vec<(NodeId, Prepared<P>)>,
 }
 
@@ -142,7 +159,7 @@ pub(crate) async fn up<'l, P: PortSet>(
     lock: &'l mut RunLock,
     plan: &Plan,
     mut ports: Ports<P>,
-) -> Result<(Up<'l, P>, Script), SetupFailed> {
+) -> Result<(Up<'l, P>, Script<'l>), SetupFailed> {
     let config = WmediumdConfig::of(plan);
     let started = ports
         .medium
@@ -203,18 +220,42 @@ pub(crate) async fn up<'l, P: PortSet>(
     {
         return Err(undo(step, source, ports, built).await);
     }
-    info!(nodes = plan.nodes().len(), "testbed up");
+    let Built {
+        medium,
+        namespaces,
+        containers,
+    } = built;
+    // Every node's namespaces and container, in the plan's order, which the setup built in turn.
+    let nodes = UpNodes::new(
+        plan.nodes()
+            .iter()
+            .cloned()
+            .zip(namespaces)
+            .zip(containers)
+            .map(|((bed, netns), (_, container))| UpNode::new(bed, netns.own, netns.eud, container))
+            .collect(),
+    );
+    let cues = nodes.cues(plan.events());
     let up = Up {
         _lock: lock,
         ports,
-        built,
+        air: medium,
+        nodes,
         medium: watch,
-        nodes: plan.nodes().to_vec(),
         not_down: NotDown,
     };
+    let cues = match cues {
+        Ok(cues) => cues,
+        Err(source) => {
+            let (ports, built) = up.dismantle();
+            return Err(undo(Step::PlaceEvents, source, ports, built).await);
+        }
+    };
+    info!(nodes = plan.nodes().len(), "testbed up");
     let script = Script {
         links,
-        events: plan.events().clone(),
+        cues,
+        lock: PhantomData,
     };
     Ok((up, script))
 }
@@ -242,13 +283,13 @@ struct RadioCards<'a> {
     cards: &'a mut BTreeMap<Radio, TxLevel>,
 }
 
-/// Builds one node, recording each namespace it makes in `namespaces`, the node's own first, and
-/// each `card_max` it reads in `radios`.
+/// Builds one node, recording the namespaces it makes in `namespaces`, and each `card_max` it
+/// reads in `radios`.
 #[instrument(name = "node", skip_all, fields(node = %node.id()))]
 async fn build_node<P: PortSet>(
     node: &NodeBed,
     ports: &mut Ports<P>,
-    namespaces: &mut Vec<NetnsFd>,
+    namespaces: &mut Vec<NodeNetns>,
     radios: &mut RadioCards<'_>,
 ) -> Result<(), (Step, PortError)> {
     let own = add_namespace(&mut ports.namespaces, node.netns()).await?;
@@ -257,14 +298,21 @@ async fn build_node<P: PortSet>(
         Some(link) => match add_namespace(&mut ports.namespaces, link.eud_end().netns()).await {
             Ok(netns) => Some((link, netns)),
             Err(failed) => {
-                namespaces.push(own);
+                namespaces.push(NodeNetns {
+                    node: node.id(),
+                    own,
+                    eud: None,
+                });
                 return Err(failed);
             }
         },
     };
     let filled = fill_node(node, ports, &own, eud.as_ref(), radios).await;
-    namespaces.push(own);
-    namespaces.extend(eud.map(|(_, netns)| netns));
+    namespaces.push(NodeNetns {
+        node: node.id(),
+        own,
+        eud: eud.map(|(_, netns)| netns),
+    });
     filled
 }
 
@@ -369,19 +417,20 @@ async fn prepare_and_boot<C: Containers + Sync>(
     try_join_all(boots).await.map(drop)
 }
 
-impl<P: PortSet> Up<'_, P> {
+impl<'l, P: PortSet> Up<'l, P> {
     /// The entrances of its namespaces, for the run's recorders.
     pub(crate) fn entrances(&self) -> Entrances {
-        Entrances::of(&self.built.namespaces)
+        Entrances::of(self.nodes.namespaces())
     }
 
     /// What completes if the medium stops while the testbed is up, and the play of `script` from
     /// `start`, the run's t = 0 (ADR-105): the links following the nodes and the events at their
     /// times, each written into `log`, which returns only if an update, an event or a row fails
-    /// ([`play`]). The script is the run's one, so the run is played once.
+    /// ([`play`]). The script is the one [`up`] made with this testbed, so the run is played once,
+    /// on the nodes its events were found on.
     pub(crate) fn hold_from<'a>(
         &'a mut self,
-        script: Script,
+        script: Script<'l>,
         start: Instant,
         log: &'a mut EventLog,
     ) -> (
@@ -390,28 +439,59 @@ impl<P: PortSet> Up<'_, P> {
     ) {
         let Self {
             ports,
-            built:
-                Built {
-                    medium: air,
-                    namespaces,
-                    containers,
-                },
-            medium,
+            air,
             nodes,
+            medium,
             ..
         } = self;
-        let targets: Targets<'_, P> = Targets {
-            radios: &ports.radios,
-            links: &ports.links,
-            radar: &mut ports.radar,
-            containers: &ports.containers,
-            prepared: containers,
-            namespaces,
-            nodes,
+        let Script {
+            mut links,
+            cues,
+            lock: PhantomData,
+        } = script;
+        let (radios, eud_links, containers) = (&ports.radios, &ports.links, &ports.containers);
+        let radar = &mut ports.radar;
+        let played = async move {
+            let targets: Targets<'_, P> = Targets {
+                radios,
+                links: eud_links,
+                radar,
+                containers,
+                nodes,
+                cues: &cues,
+            };
+            play(air, &mut links, targets, log, start).await
         };
-        let Script { mut links, events } = script;
-        let played = async move { play(air, &mut links, &events, targets, log, start).await };
         (medium, played)
+    }
+
+    /// What it holds, as its removal takes it back; the error its drop would log is not logged.
+    fn dismantle(self) -> (Ports<P>, Built<P>) {
+        let Self {
+            _lock,
+            ports,
+            air,
+            nodes,
+            medium: _,
+            not_down,
+        } = self;
+        // Removed: nothing to log when the guard goes.
+        std::mem::forget(not_down);
+        let (namespaces, containers) = nodes
+            .into_nodes()
+            .into_iter()
+            .map(|up| {
+                let node = up.id();
+                let (_, own, eud, container) = up.into_parts();
+                (NodeNetns { node, own, eud }, (node, container))
+            })
+            .unzip();
+        let built = Built {
+            medium: air,
+            namespaces,
+            containers,
+        };
+        (ports, built)
     }
 
     /// Removes the testbed: the containers, all at once, then every node's interfaces out of their
@@ -426,16 +506,7 @@ impl<P: PortSet> Up<'_, P> {
     /// it.
     #[instrument(name = "down", skip_all)]
     pub(crate) async fn down(self) -> Result<(), TeardownFailed> {
-        let Self {
-            _lock,
-            ports,
-            built,
-            medium: _,
-            nodes: _,
-            not_down,
-        } = self;
-        // Removed: nothing to log when the guard goes.
-        std::mem::forget(not_down);
+        let (ports, built) = self.dismantle();
         let report = remove(ports, built).await;
         match NonEmpty::try_from_vec(report).ok() {
             None => {
@@ -478,11 +549,8 @@ async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFail
         .map(RemovalFailed::from)
         .collect();
     for netns in &built.namespaces {
-        let Netns::Node(node) = netns.netns() else {
-            continue;
-        };
-        let step = Removal::Detach(node);
-        if let Err(source) = links.detach_node(netns).instrument(step.span()).await {
+        let step = Removal::Detach(netns.node);
+        if let Err(source) = links.detach_node(&netns.own).instrument(step.span()).await {
             failures.push(RemovalFailed { step, source });
         }
     }
@@ -490,10 +558,13 @@ async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFail
     if let Err(source) = radios.destroy_all().instrument(step.span()).await {
         failures.push(RemovalFailed { step, source });
     }
+    // The reverse of their order: a node's EUD's, then its own.
     for netns in built.namespaces.into_iter().rev() {
-        let step = Removal::Namespace(netns.netns());
-        if let Err(source) = port.delete(netns).instrument(step.span()).await {
-            failures.push(RemovalFailed { step, source });
+        for netns in netns.eud.into_iter().chain([netns.own]) {
+            let step = Removal::Namespace(netns.netns());
+            if let Err(source) = port.delete(netns).instrument(step.span()).await {
+                failures.push(RemovalFailed { step, source });
+            }
         }
     }
     let step = Removal::Medium;
@@ -609,6 +680,8 @@ pub(crate) enum Step {
     PrepareContainer(NodeId),
     /// Booting a node's container.
     BootContainer(NodeId),
+    /// Placing the run's events on the testbed's nodes.
+    PlaceEvents,
 }
 
 impl Step {
@@ -624,6 +697,7 @@ impl Step {
             Self::SetLinks => "set-links",
             Self::PrepareContainer(_) => "prepare-container",
             Self::BootContainer(_) => "boot-container",
+            Self::PlaceEvents => "place-events",
         }
     }
 
@@ -631,7 +705,7 @@ impl Step {
     fn span(self) -> Span {
         let kind = self.kind();
         match self {
-            Self::StartMedium | Self::SetLinks => info_span!("step", %kind),
+            Self::StartMedium | Self::SetLinks | Self::PlaceEvents => info_span!("step", %kind),
             Self::AddNamespace(netns) => info_span!("step", %kind, %netns),
             Self::CreateRadio(radio) | Self::ReadCardMax(radio) | Self::MoveRadio(radio) => {
                 info_span!("step", %kind, %radio)
@@ -659,6 +733,7 @@ impl fmt::Display for Step {
                 write!(f, "writing the files of the container of node {node}")
             }
             Self::BootContainer(node) => write!(f, "booting the container of node {node}"),
+            Self::PlaceEvents => f.write_str("placing the run's events on the testbed's nodes"),
         }
     }
 }
