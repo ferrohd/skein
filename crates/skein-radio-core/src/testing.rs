@@ -9,8 +9,7 @@ use std::time::Instant;
 
 use skein_common::config::{self, Assessment, BandVerdict, Inputs, Mesh5Plan, Mesh24Plan};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
-use skein_common::radio::PerBand;
-use skein_common::regulatory::Regdomain;
+use skein_common::radio::{PerBand, Regdomain};
 
 use crate::{
     BandResult, BandSteps, Desired, MeshLink, Observed, Plan, Ran, Reading, Readings, UnitState,

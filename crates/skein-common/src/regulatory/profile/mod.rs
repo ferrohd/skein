@@ -8,7 +8,6 @@
 //! (unknown or missing keys, values outside their type, pairs that are not 40 MHz pairs), never
 //! "too much power" or "wrong band". Raw serde types stay private; callers only see typed values.
 
-use std::fmt;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -30,81 +29,7 @@ pub use link::{BatmanTimers, LinkSettings, RssiThreshold};
 use raw::{RawMountings, RawProfile, RawShippedProfiles};
 
 use crate::name::{TextForm, UnknownName};
-use crate::radio::{Band, Mounting, PerBand};
-
-/// The profile names the plan defines (05 §3, §6). v1 ships `etsi` only. The text form is the name
-/// in Nix and in `node.toml`.
-#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub enum ProfileName {
-    /// EU, Italy as reference (05 §3).
-    #[strum(to_string = "etsi")]
-    Etsi,
-    /// United States, unlicensed (L5, 05 §6.1).
-    #[strum(to_string = "fcc")]
-    Fcc,
-    /// United States, amateur (L5, 05 §6.2).
-    #[strum(to_string = "ham-us")]
-    HamUs,
-}
-
-impl TextForm for ProfileName {
-    const WHAT: &'static str = "profile";
-}
-
-impl TryFrom<String> for ProfileName {
-    type Error = UnknownName;
-
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        s.parse()
-    }
-}
-
-/// An ISO 3166 alpha-2 regdomain for cfg80211: exactly two uppercase ASCII letters, which its only
-/// constructor, `TryFrom<String>`, checks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub struct Regdomain([u8; 2]);
-
-impl Regdomain {
-    /// The two-letter code.
-    ///
-    /// # Panics
-    /// Never: the two letters are ASCII, which is UTF-8.
-    #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "an invariant: the only constructor keeps two ASCII uppercase letters, which are \
-                  UTF-8; a code written into cfg80211 is never replaced by a made-up one"
-    )]
-    pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.0).expect("two ASCII uppercase letters are UTF-8")
-    }
-}
-
-/// A regdomain that is not two uppercase ASCII letters.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("regdomain must be two uppercase letters, got {0:?}")]
-pub struct RegdomainError(String);
-
-impl TryFrom<String> for Regdomain {
-    type Error = RegdomainError;
-
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        match s.as_bytes() {
-            &[a, b] if a.is_ascii_uppercase() && b.is_ascii_uppercase() => Ok(Self([a, b])),
-            _ => Err(RegdomainError(s)),
-        }
-    }
-}
-
-impl fmt::Display for Regdomain {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+use crate::radio::{Band, Mounting, PerBand, ProfileName, Regdomain};
 
 /// Regulatory database variant (05 §5.1). The text form is the name in the profile data.
 #[derive(Display, EnumString, IntoStaticStr, VariantArray)]

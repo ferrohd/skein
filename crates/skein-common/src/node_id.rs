@@ -6,19 +6,31 @@
 //! setting it, because 254 IDs collide often between nodes (5.8 % for 6 nodes, 54 % for 20).
 
 use std::io;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU8, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use super::{NODE_ID_COUNT, NODE_ID_FIRST, NodeId};
+use crate::identity::NodeId;
 
 /// Domain separation of the suggestion hash (ADR-079).
 const DOMAIN: &[u8] = b"skein-node-id-v1";
 /// Content of `/etc/machine-id` before systemd initialised it (machine-id(5)).
 const UNINITIALIZED: &[u8] = b"uninitialized";
+
+/// Number of node IDs, the modulus of the suggestion (ADR-079).
+const NODE_ID_COUNT: NonZeroU8 =
+    match NonZeroU8::new(*NodeId::RANGE.end() - *NodeId::RANGE.start() + 1) {
+        Some(count) => count,
+        None => panic!("there are node IDs"),
+    };
+/// The first node ID, where the suggestion counts from (ADR-079).
+const NODE_ID_FIRST: NonZeroU8 = match NonZeroU8::new(*NodeId::RANGE.start()) {
+    Some(first) => first,
+    None => panic!("node IDs start above 0"),
+};
 
 /// `/etc/machine-id`, the hardware ID of the x86 bench and of sim nodes (ADR-079); the image keeps
 /// it in `/persist` (S8.03).
@@ -176,7 +188,15 @@ impl HardwareId {
 /// ```
 ///
 /// The modulo bias is below 2⁻⁵⁶.
+///
+/// # Panics
+/// Never: the first node ID plus a remainder of a division by the number of node IDs is a node ID.
 #[must_use]
+#[expect(
+    clippy::expect_used,
+    reason = "an invariant: the first node ID plus a remainder of a division by the number of node \
+              IDs is a node ID"
+)]
 pub fn suggest(hardware: &HardwareId) -> NodeId {
     let digest: [u8; 32] = Sha256::new()
         .chain_update(DOMAIN)
@@ -193,5 +213,8 @@ pub fn suggest(hardware: &HardwareId) -> NodeId {
     )]
     let index = index as u8;
     // At most the first node ID + 253, the last.
-    NodeId(NODE_ID_FIRST.saturating_add(index))
+    NodeId::new(NODE_ID_FIRST.saturating_add(index).get()).expect("a node ID")
 }
+
+#[cfg(test)]
+mod tests;

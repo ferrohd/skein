@@ -8,8 +8,7 @@
 use insta::assert_snapshot;
 use rstest::rstest;
 use skein_common::config::{DownReason, MissingItem};
-use skein_common::radio::{Band, Mounting};
-use skein_common::tx_power::TxLevel;
+use skein_common::radio::{Band, Mounting, TxLevel};
 
 use super::*;
 use crate::observed::UnitState;

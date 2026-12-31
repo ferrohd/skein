@@ -11,9 +11,8 @@ use rstest::rstest;
 use serde_json::Value as Json;
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::radio::Band::{Mesh5, Mesh24};
-use skein_common::radio::{Band, Khz};
+use skein_common::radio::{Band, Khz, TxLevel};
 use skein_common::testing::node_id;
-use skein_common::tx_power::TxLevel;
 use skein_common::units::{Db, Dbi, Dbm};
 
 use super::budget::{

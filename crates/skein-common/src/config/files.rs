@@ -12,11 +12,9 @@ use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use toml::{Table, Value};
 
 use super::table;
-use super::values::Callsign;
-use crate::identity::{MeshName, NodeId};
+use crate::identity::{Callsign, MeshName, NodeId};
 use crate::name::{TextForm, UnknownName};
-use crate::radio::{Mounting, PerBand};
-use crate::regulatory::ProfileName;
+use crate::radio::{Mounting, PerBand, ProfileName};
 use crate::units::{Db, Dbi, Dbm};
 
 /// `[node]` in either file.

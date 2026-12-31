@@ -16,8 +16,7 @@ mod profile;
 pub use profile::{
     AllowedPairs, BandLimits, BatmanTimers, CallsignId, ChannelSelection, Dfs, EncryptedTraffic,
     Gateway, LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, Mountings, PowerLimits, Profile,
-    ProfileError, ProfileFileError, ProfileName, Regdb, Regdomain, RegdomainError, RssiThreshold,
-    ShippedProfiles,
+    ProfileError, ProfileFileError, Regdb, RssiThreshold, ShippedProfiles,
 };
 #[cfg(test)]
 pub(crate) use profile::{MaxConducted, MaxEirp};

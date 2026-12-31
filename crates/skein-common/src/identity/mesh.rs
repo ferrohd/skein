@@ -37,7 +37,7 @@ pub enum TextError {
 }
 
 /// Checks free text: 1–`max_bytes` bytes of UTF-8 without control characters (ADR-076).
-pub(crate) fn check_text(text: &str, max_bytes: usize) -> Result<(), TextError> {
+pub(super) fn check_text(text: &str, max_bytes: usize) -> Result<(), TextError> {
     if text.is_empty() {
         Err(TextError::Empty)
     } else if text.len() > max_bytes {

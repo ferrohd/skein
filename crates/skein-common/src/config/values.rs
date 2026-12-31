@@ -1,54 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Alessandro Ferrara
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Validated values of the node configuration (07 §9, ADR-076, ADR-077); the node ID and the mesh
-//! name live in [`crate::identity`].
+//! Validated values of the node configuration (07 §9, ADR-076, ADR-077); the node ID, the mesh
+//! name and the callsign live in [`crate::identity`].
 
 use std::fmt;
 
-use serde::Deserialize;
 use thiserror::Error;
 use zeroize::{Zeroize as _, ZeroizeOnDrop};
 
-use crate::identity::{TextError, check_text};
-
-/// Longest callsign in bytes (ADR-076).
-const CALLSIGN_MAX_BYTES: usize = 32;
 /// Shortest mesh passphrase in characters (ADR-076).
 const PASSPHRASE_MIN_CHARS: usize = 8;
 /// Longest mesh passphrase in characters (ADR-076).
 const PASSPHRASE_MAX_CHARS: usize = 63;
-
-/// The node's callsign: free text, 1–32 bytes of UTF-8 without control characters (ADR-076
-/// item 6). Unset → CoT uses `skein-N` (B5). Compared byte for byte like a [`MeshName`]: not
-/// normalised, and format characters (category Cf, e.g. U+200B) are accepted.
-///
-/// [`MeshName`]: crate::identity::MeshName
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
-#[serde(try_from = "String")]
-pub struct Callsign(String);
-
-impl Callsign {
-    /// The callsign text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for Callsign {
-    type Error = TextError;
-
-    fn try_from(text: String) -> Result<Self, Self::Error> {
-        check_text(&text, CALLSIGN_MAX_BYTES).map(|()| Self(text))
-    }
-}
-
-impl fmt::Display for Callsign {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
 
 /// Why the passphrase file content is not a passphrase. Never contains the content itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -150,38 +114,6 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::identity::MeshName;
-
-    #[rstest]
-    #[case::empty("", Err(TextError::Empty))]
-    #[case::a_callsign("IU0XYZ", Ok(()))]
-    #[case::two_words("Alpha 1", Ok(()))]
-    #[case::a_zero_width_space("zero\u{200B}width", Ok(()))]
-    #[case::a_tab("tab\there", Err(TextError::ControlCharacter))]
-    #[case::a_line_break("line\nbreak", Err(TextError::ControlCharacter))]
-    fn free_text_rules_apply_to_callsigns_and_mesh_names(
-        #[case] text: &str,
-        #[case] expected: Result<(), TextError>,
-    ) {
-        assert_eq!(
-            Callsign::try_from(text.to_owned()).map(|_| ()),
-            expected,
-            "callsign"
-        );
-        assert_eq!(
-            MeshName::try_from(text.to_owned()).map(|_| ()),
-            expected,
-            "mesh name"
-        );
-    }
-
-    #[test]
-    fn a_callsign_is_at_most_32_bytes() {
-        assert_eq!(
-            Callsign::try_from("x".repeat(33)).map(|_| ()),
-            Err(TextError::TooLong { bytes: 33, max: 32 })
-        );
-    }
 
     #[test]
     fn passphrase_file_loses_exactly_one_trailing_newline() {

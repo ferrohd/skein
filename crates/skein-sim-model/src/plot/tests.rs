@@ -8,8 +8,7 @@ use skein_common::testing::{ms, node_id};
 
 use super::*;
 use crate::ids::Link;
-use crate::scenario::{Acted, Bounded};
-use crate::scenario::{Assert, Run, Scenario};
+use crate::scenario::{Acted, Assert, Bounded, Run, Scenario};
 use crate::testing::{played, static_node, threshold};
 use crate::verdict::{Window, verdicts};
 

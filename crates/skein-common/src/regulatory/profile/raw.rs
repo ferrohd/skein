@@ -10,11 +10,11 @@ use std::num::NonZeroU64;
 
 use serde::{Deserialize, Deserializer};
 
+use super::Regdb;
 use super::band::{AllowedPairs, ChannelSelection, ProfileError};
 use super::link::RssiThreshold;
-use super::{Regdb, Regdomain};
 use crate::non_empty::NonEmpty;
-use crate::radio::{Channel24, PerBand};
+use crate::radio::{Channel24, PerBand, Regdomain};
 use crate::units::{Dbm, TimeUnits};
 
 /// A list with at least one element (Nix `nonEmptyListOf`, ADR-095).

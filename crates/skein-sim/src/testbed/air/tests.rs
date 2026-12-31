@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use skein_common::identity::MacAddress;
+use skein_common::radio::TxLevel;
 use skein_common::testing::{node_id, secs};
-use skein_common::tx_power::TxLevel;
 use skein_sim_model::link::{LinkPlan, LinkTable};
 use skein_sim_model::scenario::{ImageConfig, Run};
 use skein_sim_model::testing::static_node;

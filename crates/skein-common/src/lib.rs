@@ -8,15 +8,20 @@
 //! ChaCha20 keystream `chan-seq-v1` and the simulator's `sim-rng-v1` share, the MTUs of the
 //! mesh points and the mesh's IP link (04 §4.3), an error's display with its sources (S2.42), and
 //! the radio vocabulary that pure cores, adapter crates and the simulator share ([`radio`],
-//! ADR-178 item 4): bands and mounting, frequencies and channels, what the kernel reports of a
-//! link, and 04 §9's multicast groups and ports.
+//! ADR-178 item 4): bands and mounting, profile names, regulatory domains and TX levels,
+//! frequencies and channels, what the kernel reports of a link, and 04 §9's multicast groups and
+//! ports.
+//!
+//! Its shared types (`name`, `error`, `non_empty`, `units`, `mtu`, `testing`, `radio`,
+//! `identity`) name none of its configuration side (`config`, `regulatory`, `tx_power`,
+//! `chan_seq`, `keystream`, `node_id`, `fixtures`), which moves into crates of its own (ADR-190).
 //!
 //! Pure and synchronous (ADR-075): no async runtime, HTTP, protobuf, netlink, GStreamer or systemd,
 //! and only the dependencies listed in `nix/rust.nix` (`checks.crate-deps`). Code shared by the daemons
 //! (supervision, watchdog, Unix-socket HTTP, metrics) belongs in `skein-runtime`.
 //!
-//! Other crates' tests take its fixtures from `fixtures` and build its values with `testing`
-//! (feature `test-util`).
+//! Other crates' tests take its fixtures from `fixtures`, build its shared values with `testing`
+//! and the TX power formula's with `tx_power::testing` (feature `test-util`).
 
 pub mod chan_seq;
 pub mod config;
@@ -27,6 +32,7 @@ pub mod identity;
 pub mod keystream;
 pub mod mtu;
 pub mod name;
+pub mod node_id;
 pub mod non_empty;
 pub mod radio;
 pub mod regulatory;
