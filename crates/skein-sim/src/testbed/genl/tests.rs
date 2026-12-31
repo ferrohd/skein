@@ -5,21 +5,31 @@
 //! length (header included) and a 16-bit type, both in host order, then the value, padded to 4 bytes
 //! (`include/uapi/linux/netlink.h`); `NLA_U32` values are in host order.
 
+use std::fs::File;
+use std::os::fd::AsFd as _;
+
 use netlink_packet_core::{DoneMessage, Nla as _};
 use nix::errno::Errno;
 use rstest::rstest;
 
 use super::*;
 
+/// A file whose descriptor stands for a namespace's: the request carries only its number.
+fn netns() -> File {
+    File::open("/dev/null").expect("/dev/null")
+}
+
 #[test]
 fn a_radio_moves_by_its_wiphy_index_into_the_namespace_of_a_file_descriptor() {
-    let message = set_wiphy_netns(Wiphy(3), 9);
+    let netns = netns();
+    let message = set_wiphy_netns(Wiphy(3), netns.as_fd());
+    let fd = u32::try_from(netns.as_raw_fd()).expect("an open descriptor");
     let expected = [
         // NL80211_ATTR_WIPHY = 1, NL80211_ATTR_NETNS_FD = 219.
         header(4, 1),
         3_u32.to_ne_bytes().to_vec(),
         header(4, 219),
-        9_u32.to_ne_bytes().to_vec(),
+        fd.to_ne_bytes().to_vec(),
     ]
     .concat();
     assert_eq!(emitted(&message), expected);
@@ -65,7 +75,10 @@ fn dumped_as(payload: NetlinkPayload<GenlMessage<Message<Nl80211>>>) -> Result<O
 
 #[rstest]
 #[case::a_reply(
-    NetlinkPayload::InnerMessage(GenlMessage::from_payload(set_wiphy_netns(Wiphy(3), 9))),
+    NetlinkPayload::InnerMessage(GenlMessage::from_payload(set_wiphy_netns(
+        Wiphy(3),
+        netns().as_fd()
+    ))),
     Ok(Some(49))
 )]
 #[case::an_acknowledgement(
@@ -91,7 +104,7 @@ fn a_dumps_answer_is_its_replies_unless_the_kernel_refused_the_dump_or_ended_it_
 
 #[test]
 fn a_reply_keeps_its_command_and_attributes() {
-    let sent = set_wiphy_netns(Wiphy(3), 9);
+    let sent = set_wiphy_netns(Wiphy(3), netns().as_fd());
     let bytes = emitted(&sent);
     let header = GenlHeader {
         cmd: 49,

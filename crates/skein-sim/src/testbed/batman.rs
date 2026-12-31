@@ -25,6 +25,7 @@ use skein_common::regulatory::Band;
 use thiserror::Error;
 
 use super::genl::{Family, Message, Reader, ReplyError, u32_attr};
+use super::netlink::IfIndex;
 use super::rate::Throughput;
 
 /// batman-adv's generic netlink family and its version (`batadv_netlink_family`).
@@ -91,27 +92,27 @@ pub(crate) struct Neighbour {
 }
 
 /// `BATADV_CMD_GET_ORIGINATORS` of the mesh interface at `mesh` (a dump).
-pub(crate) fn originators(mesh: u32) -> Message<Batadv> {
+pub(crate) fn originators(mesh: IfIndex) -> Message<Batadv> {
     Message::new(
         BATADV_CMD_GET_ORIGINATORS,
-        vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh)],
+        vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh.get())],
     )
 }
 
 /// `BATADV_CMD_GET_NEIGHBORS` of the mesh interface at `mesh` (a dump).
-pub(crate) fn neighbours(mesh: u32) -> Message<Batadv> {
+pub(crate) fn neighbours(mesh: IfIndex) -> Message<Batadv> {
     Message::new(
         BATADV_CMD_GET_NEIGHBORS,
-        vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh)],
+        vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh.get())],
     )
 }
 
 /// `BATADV_CMD_GET_TRANSTABLE_LOCAL` of the mesh interface at `mesh` (a dump): its translation
 /// table's local clients, those behind its own bridge.
-pub(crate) fn local_translations(mesh: u32) -> Message<Batadv> {
+pub(crate) fn local_translations(mesh: IfIndex) -> Message<Batadv> {
     Message::new(
         BATADV_CMD_GET_TRANSTABLE_LOCAL,
-        vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh)],
+        vec![u32_attr(BATADV_ATTR_MESH_IFINDEX, mesh.get())],
     )
 }
 

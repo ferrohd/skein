@@ -29,20 +29,21 @@ use wl_nl80211::{
     Nl80211RateInfo, Nl80211StaInfo,
 };
 
+use crate::testbed::netlink::IfIndex;
 use crate::testbed::rate::{Bitrate, Throughput};
 
 /// A node's mesh interface, named for its band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Interface {
     band: Band,
-    index: u32,
+    index: IfIndex,
     channel: Option<Channel>,
 }
 
 impl Interface {
     /// The interface of `band` at `index`, on `channel` if it has one.
     #[must_use]
-    pub(crate) const fn new(band: Band, index: u32, channel: Option<Channel>) -> Self {
+    pub(crate) const fn new(band: Band, index: IfIndex, channel: Option<Channel>) -> Self {
         Self {
             band,
             index,
@@ -58,7 +59,7 @@ impl Interface {
 
     /// Its interface index, which its stations are dumped by.
     #[must_use]
-    pub(crate) const fn index(&self) -> u32 {
+    pub(crate) const fn index(&self) -> IfIndex {
         self.index
     }
 
@@ -191,8 +192,8 @@ pub(crate) fn interfaces<'m>(
     replies.into_iter().filter_map(interface).collect()
 }
 
-/// The interface of `reply`, if its name is a band's and it has an index, on its channel if it has
-/// one.
+/// The interface of `reply`, if its name is a band's and it has an index, which is never 0, on its
+/// channel if it has one.
 ///
 /// nl80211 gives the channel's frequency and its centre in MHz (`NL80211_ATTR_WIPHY_FREQ`,
 /// `NL80211_ATTR_CENTER_FREQ1`), and cfg80211 computes each in kHz in a u32
@@ -211,7 +212,7 @@ fn interface(reply: &Nl80211Message) -> Option<Interface> {
         if let Nl80211Attr::IfName(name) = attribute {
             band = name.parse::<Band>().ok();
         } else if let Nl80211Attr::IfIndex(i) = attribute {
-            index = Some(*i);
+            index = IfIndex::new(*i);
         } else if let Nl80211Attr::WiphyFreq(mhz) = attribute {
             frequency = Some(*mhz);
         } else if let Nl80211Attr::ChannelWidth(w) = attribute {
@@ -226,7 +227,7 @@ fn interface(reply: &Nl80211Message) -> Option<Interface> {
             let Some(frequency) = Khz::checked_from_mhz(mhz) else {
                 warn!(
                     interface = %band,
-                    index,
+                    index = index.get(),
                     mhz,
                     "an interface on a frequency beyond u32 kHz is left out"
                 );

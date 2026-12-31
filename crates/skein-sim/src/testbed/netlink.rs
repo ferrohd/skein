@@ -14,6 +14,7 @@
 
 mod connection;
 mod error;
+mod ifindex;
 #[cfg(test)]
 mod testing;
 
@@ -21,8 +22,9 @@ pub use self::connection::NetlinkSocket;
 pub(crate) use self::connection::{Connection, Opened};
 pub use self::error::NetlinkError;
 pub(crate) use self::error::{GONE, errno, nl80211_refused, refused};
+pub(crate) use self::ifindex::IfIndex;
 #[cfg(test)]
-pub(crate) use self::testing::{logged, logged_from};
+pub(crate) use self::testing::{if_index, logged, logged_from};
 
 /// The generic netlink codec, and nl80211's family, its `card_max` and its move of a wiphy.
 pub(crate) mod genl {

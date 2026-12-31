@@ -10,6 +10,7 @@ use skein_common::testing::{mac, node_id};
 
 use super::*;
 use crate::output::columns::header;
+use crate::testbed::netlink::if_index;
 use crate::testbed::netlink::nl80211::{Channel, Plink, Width};
 
 #[tokio::test]
@@ -68,7 +69,7 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
             node: node_id(1),
             interface: Interface::new(
                 Band::Mesh5,
-                5,
+                if_index(5),
                 Some(Channel {
                     frequency: Khz::from_mhz(5660),
                     width: Some(Width::Mhz40),
@@ -79,7 +80,7 @@ async fn each_file_has_its_header_and_rows_in_exact_decimals_with_each_macs_node
         MetricRow::Interface {
             t,
             node: node_id(1),
-            interface: Interface::new(Band::Mesh24, 4, None),
+            interface: Interface::new(Band::Mesh24, if_index(4), None),
         },
     ] {
         rows.send(row).await.expect("taken");
@@ -239,7 +240,7 @@ async fn each_measure_at_its_types_limits_is_written_exactly_and_read_back() {
         node: node_id(1),
         interface: Interface::new(
             Band::Mesh5,
-            5,
+            if_index(5),
             Some(Channel {
                 frequency: highest,
                 width: None,
@@ -400,7 +401,7 @@ async fn a_width_the_kernel_left_out_is_an_empty_column() {
             width,
             center1: Some(Khz::from_mhz(2412)),
         };
-        let interface = Interface::new(Band::Mesh24, 4, Some(channel));
+        let interface = Interface::new(Band::Mesh24, if_index(4), Some(channel));
         rows.send(MetricRow::Interface {
             t,
             node: node_id(2),

@@ -19,7 +19,7 @@ use super::{NodeState, NodeStates, ScrapeError};
 use crate::testbed::netlink::batman::{self, Neighbour, Route};
 use crate::testbed::netlink::nl80211::{self, Interface, Station};
 use crate::testbed::netlink::{
-    Connection, GONE, NetlinkError, Opened, genl, nl80211_refused, refused,
+    Connection, GONE, IfIndex, NetlinkError, Opened, genl, nl80211_refused, refused,
 };
 use crate::testbed::netns::in_netns;
 use crate::testbed::plan::Netns;
@@ -70,7 +70,7 @@ impl NodeStates for NetnsStates {
 
 impl NetnsState {
     /// The index of the node's mesh interface, if it has one.
-    async fn mesh(&self) -> Result<Option<u32>, ScrapeError> {
+    async fn mesh(&self) -> Result<Option<IfIndex>, ScrapeError> {
         let mut links = self
             .rtnl
             .handle()
@@ -79,7 +79,8 @@ impl NetnsState {
             .match_name(MESH_INTERFACE)
             .execute();
         match links.try_next().await.map_err(refused) {
-            Ok(link) => Ok(link.map(|link| link.header.index)),
+            // rtnetlink numbers no interface 0.
+            Ok(link) => Ok(link.and_then(|link| IfIndex::new(link.header.index))),
             Err(NetlinkError::Refused(GONE)) => Ok(None),
             Err(e) => Err(ScrapeError::Port(e.into())),
         }
@@ -88,7 +89,7 @@ impl NetnsState {
     /// batman-adv's dump of `request` for the node's mesh interface; `None` without an active one.
     async fn batman(
         &self,
-        request: fn(u32) -> genl::Message<batman::Batadv>,
+        request: fn(IfIndex) -> genl::Message<batman::Batadv>,
     ) -> Result<Option<Vec<genl::Message<batman::Batadv>>>, ScrapeError> {
         let Some(mesh) = self.mesh().await? else {
             return Ok(None);
@@ -148,7 +149,7 @@ impl NodeState for NetnsState {
         let replies: Result<Vec<_>, _> = self
             .nl80211()
             .station()
-            .dump(interface.index())
+            .dump(interface.index().get())
             .execute()
             .await
             .try_collect()

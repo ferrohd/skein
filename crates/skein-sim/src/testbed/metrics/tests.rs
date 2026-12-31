@@ -14,9 +14,9 @@ use skein_common::testing::{node_id, secs};
 use super::*;
 use crate::testbed::csv::Message;
 use crate::testbed::fakes::Transcript;
-use crate::testbed::netlink::NetlinkError;
 use crate::testbed::netlink::nl80211::{Channel, Plink, Signal, Width};
 use crate::testbed::netlink::rate::{Bitrate, Throughput};
+use crate::testbed::netlink::{NetlinkError, if_index};
 
 /// What a fake node reports, and how.
 #[derive(Debug, Clone)]
@@ -121,14 +121,18 @@ impl NodeState for FakeState {
             center1: Some(Khz::from_mhz(2422)),
         };
         Ok(on
-            .then(|| Interface::new(Band::Mesh24, 3, Some(channel)))
+            .then(|| Interface::new(Band::Mesh24, if_index(3), Some(channel)))
             .into_iter()
             .collect())
     }
 
     async fn stations(&mut self, interface: Interface) -> Result<Vec<Station>, ScrapeError> {
         let on = self.dump("stations").await?;
-        assert_eq!(interface.index(), 3, "the interface the dump found");
+        assert_eq!(
+            interface.index(),
+            if_index(3),
+            "the interface the dump found"
+        );
         Ok(on
             .then(|| Station {
                 address: self.peer(MacRole::Mesh24),

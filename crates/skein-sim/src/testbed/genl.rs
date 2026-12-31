@@ -10,6 +10,9 @@
 
 use std::fmt;
 use std::marker::PhantomData;
+use std::num::ParseIntError;
+use std::os::fd::{AsRawFd as _, BorrowedFd};
+use std::str::FromStr;
 
 use futures::StreamExt as _;
 use genetlink::GenetlinkHandle;
@@ -39,21 +42,24 @@ const NL80211_ATTR_WIPHY: u16 = 1;
 /// `NL80211_ATTR_NETNS_FD` (u32).
 const NL80211_ATTR_NETNS_FD: u16 = 219;
 
-/// A radio's wiphy index, which nl80211 names it by.
+/// A radio's wiphy index, which nl80211 names it by: read from its decimal text, as sysfs gives it
+/// (`FromStr`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Wiphy(u32);
 
 impl Wiphy {
-    /// The wiphy of index `index`, as the kernel numbers it.
-    #[must_use]
-    pub(crate) const fn new(index: u32) -> Self {
-        Self(index)
-    }
-
     /// Its index.
     #[must_use]
     pub(crate) const fn index(self) -> u32 {
         self.0
+    }
+}
+
+impl FromStr for Wiphy {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, ParseIntError> {
+        text.parse().map(Self)
     }
 }
 
@@ -219,13 +225,16 @@ fn dumped<F>(
     }
 }
 
-/// `NL80211_CMD_SET_WIPHY_NETNS`: moves `wiphy` into the namespace open as `netns_fd`.
-pub(crate) fn set_wiphy_netns(wiphy: Wiphy, netns_fd: u32) -> Message<Nl80211> {
+/// `NL80211_CMD_SET_WIPHY_NETNS`: moves `wiphy` into the namespace open as `netns`, whose
+/// descriptor must stay open until the kernel has taken the request.
+pub(crate) fn set_wiphy_netns(wiphy: Wiphy, netns: BorrowedFd<'_>) -> Message<Nl80211> {
+    // An open descriptor is never negative.
+    let fd = netns.as_raw_fd().cast_unsigned();
     Message::new(
         NL80211_CMD_SET_WIPHY_NETNS,
         vec![
             u32_attr(NL80211_ATTR_WIPHY, wiphy.0),
-            u32_attr(NL80211_ATTR_NETNS_FD, netns_fd),
+            u32_attr(NL80211_ATTR_NETNS_FD, fd),
         ],
     )
 }

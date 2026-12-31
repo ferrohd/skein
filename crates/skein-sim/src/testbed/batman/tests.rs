@@ -11,6 +11,7 @@ use skein_common::testing::mac;
 
 use super::*;
 use crate::testbed::genl::{changed, recorded, recorded_bytes, reply_of, text_attr};
+use crate::testbed::netlink::if_index;
 
 /// Node 1's originators dump in the VM test `sim-events` (2026-12-22, batman-adv 2026.4, captured
 /// with nlmon in its namespace at about t = 139 s): node 4 through its `mesh5`, then the best route,
@@ -125,9 +126,9 @@ fn the_kernels_neighbours_dump_gives_every_neighbour_with_its_band() {
 }
 
 #[rstest]
-#[case::originators(originators(7), BATADV_CMD_GET_ORIGINATORS)]
-#[case::neighbours(neighbours(7), BATADV_CMD_GET_NEIGHBORS)]
-#[case::local_translations(local_translations(7), BATADV_CMD_GET_TRANSTABLE_LOCAL)]
+#[case::originators(originators(if_index(7)), BATADV_CMD_GET_ORIGINATORS)]
+#[case::neighbours(neighbours(if_index(7)), BATADV_CMD_GET_NEIGHBORS)]
+#[case::local_translations(local_translations(if_index(7)), BATADV_CMD_GET_TRANSTABLE_LOCAL)]
 fn the_requests_ask_for_one_mesh_interface(#[case] request: Message<Batadv>, #[case] command: u8) {
     assert_eq!(request.command(), command);
     assert_eq!(
