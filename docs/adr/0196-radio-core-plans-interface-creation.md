@@ -14,8 +14,15 @@ Owner decision of 2026-12-31.
 3. **The shell runs it** through the nl80211 layer, which creates the mesh points (S3.02).
 4. **No interface is created under a running wpa_supplicant:** the shell reads each band's unit state (its
    `ActiveState`, skein-systemd's `state`, which ADR-191's adoption reads too) into the core's readings, and the core
-   plans a stop before `create-interface` whenever the unit is not inactive or its state is unread, whatever its record
-   says.
+   plans a stop before `create-interface` whenever the unit runs or its state is unread, whatever its record says. A
+   failed unit runs nothing: systemd enters `failed` only once the unit's processes are gone and no restart follows.
+5. **The core acts on the unit state** (#771):
+   - a band that should run, recorded started, whose unit reads inactive or failed is started again, its TX power
+     first (`unit-stopped`), and retried at each trigger (ADR-189);
+   - a band that should be down whose unit runs or is unread is stopped; an unread unit is stopped at every trigger
+     until it is read, and the band reported unconverged meanwhile;
+   - a failed unit of a band that should be down is not stopped: it runs nothing, and a stop would leave it failed, so
+     the plan would never settle.
 
 ## Why
 - **Per-interface TX power needs the interface:** on mt7996e, one wiphy carries both bands, so its quirk module sets the
@@ -37,8 +44,12 @@ Owner decision of 2026-12-31.
 - **A stop before every interface creation, whatever the unit's state:** closes the window without a reading, but the
   core still could not see a wpa_supplicant that died.
 - **Binding the units to the interface's device unit** (`BindsTo=`): reverses ADR-192 item 4.
+- **Stopping a failed unit before an interface is created, or when its band should be down:** systemd's stop of a
+  failed unit leaves it failed, so it changes nothing and a plan repeating it would never settle.
 
 ## Consequences
 - skein-radio-core: the action, its reasons and its place in `plan::in_order`; the unit state in its readings and the
-  stop it plans (PR #754); the snapshots follow. S3.01m: the shell reads the units' state on every observe.
+  stop it plans (PRs #754, #772); the restart of a dead unit and the stop of a down band's running one (#773, #771); the
+  snapshots follow. S3.01m: the shell reads the units' state on every observe; a stop succeeds on a unit already
+  inactive or failed and an interface already gone.
 - S3.01q: `/state`'s actions include `create-interface`. S3.02: the shell's interface creation runs as this action.
