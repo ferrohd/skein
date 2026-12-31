@@ -630,7 +630,7 @@ fn seconds(s: f64) -> PositiveSeconds {
 fn a_ptt_burst_is_shorter_than_its_period_and_a_directed_flow_joins_two_nodes() {
     let timing = PttTiming::new(seconds(2.5), seconds(20.0)).expect("shorter");
     assert_eq!(
-        (timing.burst(), timing.every()),
+        (timing.burst().get(), timing.every().get()),
         (Duration::from_millis(2500), Duration::from_secs(20))
     );
     assert_eq!(PttTiming::new(seconds(20.0), seconds(20.0)), None);

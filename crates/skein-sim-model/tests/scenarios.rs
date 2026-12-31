@@ -60,7 +60,7 @@ fn every_example_scenario_loads_runs_at_its_sizes_and_passes_the_node_checks() {
         };
         for size in sizes {
             let run = size.map_or_else(
-                || scenario.default_run(),
+                || scenario.default_run().clone(),
                 |size| {
                     scenario
                         .run_of(size)
@@ -86,7 +86,7 @@ fn every_example_scenario_loads_runs_at_its_sizes_and_passes_the_node_checks() {
 fn each_node_runs_the_bands_its_settings_allow() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
-        .default_run();
+        .into_default_run();
     let assessments: Vec<_> = run.assess(&ImageConfig::reference()).collect();
     assert_eq!(assessments.len(), 20);
     for (node, _, assessment) in assessments {
@@ -210,7 +210,7 @@ fn the_link_table_tells_other_channels_and_unknown_card_limits() {
             ),
         )
         .expect("scenario");
-        Scenario::load(&path).expect("valid").default_run()
+        Scenario::load(&path).expect("valid").into_default_run()
     };
     let outcomes = |table: &LinkTable| -> Vec<(Band, u8, u8, &'static str)> {
         table
@@ -261,7 +261,7 @@ fn the_link_table_tells_other_channels_and_unknown_card_limits() {
 fn a_node_that_cannot_read_its_configuration_is_listed_and_has_no_links() {
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
-        .default_run();
+        .into_default_run();
     let broken = ImageConfig::new(DEFAULTS_TOML.to_owned(), "{}".to_owned());
     let table = LinkTable::at(&run, &broken, Duration::ZERO);
     assert_eq!(table.rows, []);
@@ -285,7 +285,7 @@ fn the_mixed_relay_reaches_its_tripod_over_the_peering_threshold(#[case] from: u
     let (from, to) = (node_id(from), node_id(to));
     let run = Scenario::load(&example("mixed"))
         .expect("valid")
-        .default_run();
+        .into_default_run();
     let table = LinkTable::at(&run, &ImageConfig::reference(), Duration::ZERO);
     let row = table
         .rows

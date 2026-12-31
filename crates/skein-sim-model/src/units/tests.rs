@@ -151,6 +151,20 @@ fn positive_seconds_are_not_zero() {
 }
 
 #[rstest]
+#[case::zero(Duration::ZERO, None)]
+#[case::a_nanosecond(Duration::from_nanos(1), Some(Duration::from_nanos(1)))]
+#[case::ten_minutes(Duration::from_secs(600), Some(Duration::from_secs(600)))]
+fn a_duration_is_positive_seconds_unless_it_is_zero(
+    #[case] d: Duration,
+    #[case] expected: Option<Duration>,
+) {
+    assert_eq!(
+        PositiveSeconds::try_from(d).ok().map(PositiveSeconds::get),
+        expected
+    );
+}
+
+#[rstest]
 #[case::whole_decibels(10.0, Some("10 dB"))]
 #[case::the_least(0.01, Some("0.01 dB"))]
 #[case::one_decimal(2.5, Some("2.5 dB"))]

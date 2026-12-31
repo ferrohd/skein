@@ -48,7 +48,7 @@ fn run(asserts: &[&str]) -> Run {
     }
     Scenario::from_text(&text)
         .unwrap_or_else(|e| panic!("{e}"))
-        .default_run()
+        .into_default_run()
 }
 
 /// A datagram of 1250 B that `sender` sent at `t` ms, its `seq`-th, to `to`.
@@ -94,7 +94,7 @@ fn measured(flows: Vec<(&str, FlowRecords)>) -> Measurements {
 
 /// The verdict of each threshold of each assert, in order, with its count of samples.
 fn verdicts(run: &Run, measured: &Measurements) -> Vec<(u64, Vec<Verdict>)> {
-    judge(run, run.asserts(), measured)
+    judge(Fitting::own(run), measured)
         .expect("judged")
         .into_iter()
         .map(|j| (j.count(), j.verdicts.iter().map(|&(_, v)| v).collect()))
@@ -103,7 +103,7 @@ fn verdicts(run: &Run, measured: &Measurements) -> Vec<(u64, Vec<Verdict>)> {
 
 /// Each assert's samples, in order.
 fn samples(run: &Run, measured: &Measurements) -> Vec<Samples> {
-    judge(run, run.asserts(), measured)
+    judge(Fitting::own(run), measured)
         .expect("judged")
         .into_iter()
         .map(|j| j.samples)
@@ -557,7 +557,7 @@ fn a_flow_without_its_records_or_with_another_kinds_cannot_be_judged(
 ) {
     let run = run(&["metric = \"gap_s\"\nflow = \"p\"\nthresholds = [\"max < 1\"]"]);
     assert_eq!(
-        judge(&run, run.asserts(), &measured(records))
+        judge(Fitting::own(&run), &measured(records))
             .map(|j| j.len())
             .map_err(|e| e.kind()),
         Err(error)
@@ -576,7 +576,7 @@ fn other_of(nodes: &[u8], kind: &str, flow: &str) -> Run {
     );
     Scenario::from_text(&text)
         .unwrap_or_else(|e| panic!("{e}"))
-        .default_run()
+        .into_default_run()
 }
 
 /// [`other_of`] with a probe.
@@ -604,7 +604,11 @@ fn another_scenarios_asserts_judge_a_run_of_the_same_nodes_and_flows(
     #[case] against: Run,
     #[case] fit: Result<(), Misfit>,
 ) {
-    assert_eq!(fits(&recorded, &against), fit);
+    // A fit judges the run by the other scenario's asserts.
+    assert_eq!(
+        fits(&recorded, &against).map(Fitting::asserts),
+        fit.map(|()| against.asserts())
+    );
 }
 
 #[test]

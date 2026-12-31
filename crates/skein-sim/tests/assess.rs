@@ -51,8 +51,7 @@ fn run_dir_of(dir: &Path, asserts: &str, ending: Option<RunEnding>) -> RunDir {
     let file = dir.join("assessed.toml");
     fs::write(&file, scenario_text("p", asserts)).expect("the scenario");
     let scenario = Scenario::load(&file).expect("valid");
-    let run_dir =
-        RunDir::create(dir.join("run"), &scenario, &scenario.default_run()).expect("made");
+    let run_dir = RunDir::create(dir.join("run"), &scenario, scenario.default_run()).expect("made");
     let mut rows = String::from("t_s,event,sender,receiver,seq,bytes,sent_s\n");
     for seq in 0..10 {
         writeln!(rows, "{seq}.000000,sent,1,4,{seq},64,").expect("a row");

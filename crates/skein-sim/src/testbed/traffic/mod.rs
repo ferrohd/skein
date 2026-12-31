@@ -52,12 +52,13 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use futures::TryFutureExt as _;
-use futures::future::try_join_all;
+use futures::future::{try_join, try_join_all};
 use futures::stream::FuturesUnordered;
 use skein_common::identity::{MESH_BROADCAST, NodeId};
 use skein_common::mtu::BAT0_MTU;
+use skein_common::non_empty::NonEmpty;
 use skein_common::radio::groups::{CHAT_GROUP, SA_GROUP};
-use skein_sim_model::ids::Seed;
+use skein_sim_model::ids::{FlowIndex, Seed};
 use skein_sim_model::records;
 use skein_sim_model::scenario::{
     BulkLoad, DATAGRAM_MAX_BYTES, Flow, FlowName, Igmp, Measure, PROBE_INTERVAL, PROBE_SIZE,
@@ -133,21 +134,6 @@ const DATAGRAM_ROOM: usize = 2048;
 const FLUSH_PERIOD: Duration = Duration::from_secs(1);
 /// The time over which a stream's receiver counts bytes.
 const COUNT_PERIOD: Duration = Duration::from_secs(1);
-
-/// A flow's index among the run's flows, from 0: its datagrams' headers name it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct FlowIndex(u32);
-
-impl FlowIndex {
-    const fn get(self) -> u32 {
-        self.0
-    }
-
-    /// The index of the flow's file among the run's flows.
-    fn file(self) -> usize {
-        usize::try_from(self.0).unwrap_or(usize::MAX)
-    }
-}
 
 /// Where a flow's socket is: a namespace, and the address it binds, or, for a TCP client, the
 /// address the route picks (ADR-167).
@@ -476,27 +462,27 @@ struct Talks {
     rtp: SocketAddrV4,
     rtcp: SocketAddrV4,
     /// Each talker, in the order they take turns, and where its RTP starts.
-    talkers: Vec<(NodeId, RtpStart)>,
+    talkers: NonEmpty<(NodeId, RtpStart)>,
     timing: PttTiming,
     /// Every node of the run.
     listeners: Vec<NodeId>,
 }
 
 impl FlowPlan {
-    /// The plans of `flows`, in a run of `setting`.
+    /// The plans of `flows`, each with its index (`Run::flows`), in a run of `setting`.
     #[must_use]
-    pub(crate) fn of(flows: &[Flow], setting: &Setting) -> Vec<Self> {
-        (0..=u32::MAX)
-            .zip(flows)
-            .map(|(index, flow)| {
-                let index = FlowIndex(index);
-                Self {
-                    index,
-                    name: flow.name().clone(),
-                    start: flow.window().start(),
-                    end: flow.window().end(setting.duration),
-                    job: Job::of(flow.traffic(), index, setting),
-                }
+    pub(crate) fn of<'f>(
+        flows: impl IntoIterator<Item = (FlowIndex, &'f Flow)>,
+        setting: &Setting,
+    ) -> Vec<Self> {
+        flows
+            .into_iter()
+            .map(|(index, flow)| Self {
+                index,
+                name: flow.name().clone(),
+                start: flow.window().start(),
+                end: flow.window().end(setting.duration),
+                job: Job::of(flow.traffic(), index, setting),
             })
             .collect()
     }
@@ -548,9 +534,8 @@ impl Job {
                     rtp: media,
                     rtcp: control,
                     talkers: talkers
-                        .iter()
-                        .map(|node| (node, rtp_start(setting.seed, index.get(), node)))
-                        .collect(),
+                        .nodes()
+                        .mapped_ref(|&node| (node, rtp_start(setting.seed, index, node))),
                     timing,
                     listeners: setting.nodes(),
                 })
@@ -593,7 +578,7 @@ impl Job {
             TlsSessions::ToNode(directed) => Some(Self::Sessions(SessionsJob {
                 from: directed.sender(),
                 to: directed.receiver(),
-                every: sessions.every(),
+                every: sessions.every().get(),
                 size: sessions.size().get(),
             })),
             TlsSessions::ToInternet { .. } => None,
@@ -608,9 +593,9 @@ impl Job {
             senders: reports
                 .from()
                 .iter()
-                .map(|node| (node, report_phase(setting.seed, index.get(), node, every)))
+                .map(|node| (node, report_phase(setting.seed, index, node, every)))
                 .collect(),
-            every,
+            every: every.get(),
             size: reports.size().get(),
         })
     }
@@ -1067,13 +1052,26 @@ async fn talk<S: Sockets>(
     )
     .await
     .map_err(TrafficError::Socket)?;
-    let sockets = try_join_all(
-        job.talkers
-            .iter()
-            .map(|&(node, _)| sockets.multicast(Endpoint::node(node), Marking::Cs6)),
+    let talker = |&(node, rtp): &(NodeId, RtpStart)| {
+        sockets
+            .multicast(Endpoint::node(node), Marking::Cs6)
+            .map_ok(move |socket| Talker {
+                node,
+                socket,
+                rtp,
+                frames: 0,
+                packets: 0,
+            })
+    };
+    // The first talker apart, so that the talkers stay a `NonEmpty`, all made at once.
+    let (first, rest) = try_join(
+        talker(job.talkers.first()),
+        try_join_all(job.talkers[1..].iter().map(talker)),
     )
     .await
     .map_err(TrafficError::Socket)?;
+    let mut talkers = NonEmpty::new(first);
+    talkers.extend(rest);
     let from: Vec<(NodeId, Ipv4Addr)> = job
         .talkers
         .iter()
@@ -1087,27 +1085,15 @@ async fn talk<S: Sockets>(
         };
         receive_group(flow, receiving, socket, rows, start)
     });
-    let talkers = job
-        .talkers
-        .iter()
-        .zip(&sockets)
-        .map(|(&(node, rtp), socket)| Talker {
-            node,
-            socket,
-            rtp,
-            frames: 0,
-            packets: 0,
-        })
-        .collect();
     receive_and_send(receive, [send_talkspurts(flow, job, talkers, rows, start)]).await
 }
 
 /// A talker as it talks: its node, its socket, where its RTP starts, the frames it has sent and
 /// the packets of them its kernel took.
 #[derive(Debug)]
-struct Talker<'a, D> {
+struct Talker<D> {
     node: NodeId,
-    socket: &'a D,
+    socket: D,
     rtp: RtpStart,
     frames: u32,
     packets: u32,
@@ -1119,27 +1105,22 @@ struct Talker<'a, D> {
 async fn send_talkspurts<D: Datagram>(
     flow: &FlowPlan,
     job: &Talks,
-    mut talkers: Vec<Talker<'_, D>>,
+    mut talkers: NonEmpty<Talker<D>>,
     rows: &Rows,
     start: Instant,
 ) -> Result<(), RecorderError<TrafficError>> {
-    let turns = Schedule::every(job.timing.every());
+    let turns = Schedule::every(job.timing.every().get());
     let frames = Schedule::every(FRAME);
     let end = at(start, flow.end);
     let mut datagram = vec![0; usize::from(RTP_DATAGRAM)];
     let (mut sent, mut late, mut refused) = (0_u64, 0_u64, 0_u64);
-    let count = talkers.len();
-    for (turn, turn_at) in turns.due_from(at(start, flow.start), end) {
-        let talker = usize::try_from(turn)
-            .ok()
-            .and_then(|turn| turn.checked_rem(count))
-            .and_then(|i| talkers.get_mut(i));
-        let Some(talker) = talker else {
-            break;
-        };
+    // Turn k is talker k mod n's: the turns come one after another, each with the next talker.
+    let order = (0..talkers.len()).cycle();
+    for ((_, turn_at), i) in turns.due_from(at(start, flow.start), end).zip(order) {
+        let talker = &mut talkers[i];
         // Until the burst ends or the window closes, whichever is first; one beyond any instant
         // ends nothing.
-        let until = [turn_at.checked_add(job.timing.burst()), end]
+        let until = [turn_at.checked_add(job.timing.burst().get()), end]
             .into_iter()
             .flatten()
             .min();
@@ -1207,7 +1188,7 @@ async fn send_talkspurts<D: Datagram>(
 }
 
 /// Sends `talker`'s RTCP report to the talkgroup, now.
-async fn report<D: Datagram>(flow: &FlowPlan, job: &Talks, talker: &Talker<'_, D>, start: Instant) {
+async fn report<D: Datagram>(flow: &FlowPlan, job: &Talks, talker: &Talker<D>, start: Instant) {
     let now = since(start);
     let report = Report {
         ssrc: talker.rtp.ssrc,
@@ -1425,9 +1406,9 @@ pub(crate) struct ThreadedTraffic {
 impl ThreadedTraffic {
     /// `flows`, of a run of `setting`, written into `dir`.
     #[must_use]
-    pub(crate) fn new(flows: &[Flow], setting: &Setting, dir: RunDir) -> Self {
+    pub(crate) fn new(flows: &[(FlowIndex, Flow)], setting: &Setting, dir: RunDir) -> Self {
         Self {
-            flows: FlowPlan::of(flows, setting),
+            flows: FlowPlan::of(flows.iter().map(|(index, flow)| (*index, flow)), setting),
             dir,
         }
     }

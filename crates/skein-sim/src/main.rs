@@ -34,10 +34,10 @@ use skein_sim_model::comparison::{
     Compare, CompareJudgement, Comparisons, ComparisonsLoadError, RunValues,
 };
 use skein_sim_model::scenario::{
-    Assert, ImageConfig, ImageConfigError, LoadError, NodeCount, NodeCountError, RebuildError, Run,
+    Assert, ImageConfig, ImageConfigError, LoadError, NodeCount, NodeCountError, RebuildError,
     Scenario, SizeError,
 };
-use skein_sim_model::verdict::{self, Misfit, VerdictError};
+use skein_sim_model::verdict::{self, Fitting, Misfit, VerdictError};
 use tokio::signal::unix::{SignalKind, signal};
 
 #[derive(Debug, Parser)]
@@ -376,14 +376,7 @@ fn run(
         run.name(),
         dir.path().display()
     );
-    let verdicts = judge(
-        &mut report,
-        &dir,
-        &run,
-        run.asserts(),
-        ending,
-        &dir.report(),
-    )?;
+    let verdicts = judge(&mut report, &dir, Fitting::own(&run), ending, &dir.report())?;
     Ok(Done { report, verdicts })
 }
 
@@ -395,23 +388,22 @@ fn assess(dir: PathBuf, out: Option<PathBuf>, other: Option<&Path>) -> Result<Do
     let run = Scenario::load(&dir.scenario())?.recorded_run(recorded.nodes)?;
     let ending = recorded.judgeable()?;
     let edited = match other {
-        Some(path) => {
-            let edited = Scenario::load(path)?.recorded_run(recorded.nodes)?;
-            verdict::fits(&run, &edited).map_err(|misfit: Misfit| {
-                anyhow::Error::new(misfit).context(format!(
-                    "{} cannot judge the run in {}",
-                    path.display(),
-                    dir.path().display()
-                ))
-            })?;
-            Some(edited)
-        }
+        Some(path) => Some((path, Scenario::load(path)?.recorded_run(recorded.nodes)?)),
         None => None,
     };
-    let asserts = edited.as_ref().map_or(run.asserts(), Run::asserts);
+    let fitting = match &edited {
+        Some((path, edited)) => verdict::fits(&run, edited).map_err(|misfit: Misfit| {
+            anyhow::Error::new(misfit).context(format!(
+                "{} cannot judge the run in {}",
+                path.display(),
+                dir.path().display()
+            ))
+        })?,
+        None => Fitting::own(&run),
+    };
     let out = out.unwrap_or_else(|| dir.report());
     let mut report = format!("{}: {ending}\n", run.name());
-    let verdicts = judge(&mut report, &dir, &run, asserts, ending, &out)?;
+    let verdicts = judge(&mut report, &dir, fitting, ending, &out)?;
     Ok(Done { report, verdicts })
 }
 
@@ -514,7 +506,7 @@ fn compared(comparisons: &Comparisons, dir: PathBuf) -> Result<ComparedRun, Fail
                 .map(|(_, samples)| samples.aggregate(compare.aggregation()))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let judgements = verdict::judge(&run, run.asserts(), &measured)?;
+    let judgements = verdict::judge(Fitting::own(&run), &measured)?;
     let held = judgements.iter().filter(|j| j.passed()).count();
     Ok(ComparedRun {
         dir: dir.path().to_owned(),
@@ -528,19 +520,19 @@ fn compared(comparisons: &Comparisons, dir: PathBuf) -> Result<ComparedRun, Fail
     })
 }
 
-/// Judges `asserts` by what `run`, whose directory is `dir`, measured until its `ending`, writes
-/// the report into `out`, and the verdicts into `text`, with where the report is.
+/// Judges the asserts of `fitting` by what its run, whose directory is `dir`, measured until its
+/// `ending`, writes the report into `out`, and the verdicts into `text`, with where the report is.
 fn judge(
     text: &mut String,
     dir: &RunDir,
-    run: &Run,
-    asserts: &[Assert],
+    fitting: Fitting<'_, '_>,
     ending: RunEnding,
     out: &Path,
 ) -> Result<Verdicts, Failure> {
+    let run = fitting.run();
     let recorded = dir.recorded()?;
-    let measured = measured::read(dir, run, asserts, ending.end(run.duration()))?;
-    let judgements = verdict::judge(run, asserts, &measured)?;
+    let measured = measured::read(dir, run, fitting.asserts(), ending.end(run.duration()))?;
+    let judgements = verdict::judge(fitting, &measured)?;
     let written = report::write(
         out,
         &report::Report {

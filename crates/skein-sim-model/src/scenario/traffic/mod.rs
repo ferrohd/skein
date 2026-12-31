@@ -12,6 +12,7 @@ use std::fmt;
 use std::time::Duration;
 
 use skein_common::identity::NodeId;
+use skein_common::non_empty::NonEmpty;
 
 use super::values::{DatagramSize, FlowName, PROBE_SIZE, ResponseSize, Talkgroup, TrafficKind};
 use crate::units::{PositiveSeconds, Rate};
@@ -142,10 +143,16 @@ impl fmt::Display for BulkLoad {
 /// Distinct nodes, at least one, in the scenario's order: a PTT flow's talkers take their turns in
 /// it (ADR-121).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NodeSet(Vec<NodeId>);
+pub struct NodeSet(NonEmpty<NodeId>);
 
 impl NodeSet {
     /// The nodes, in the scenario's order.
+    #[must_use]
+    pub const fn nodes(&self) -> &NonEmpty<NodeId> {
+        &self.0
+    }
+
+    /// The nodes, in the scenario's order, one by one.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = NodeId> + '_ {
         self.0.iter().copied()
     }
@@ -185,8 +192,8 @@ impl Reports {
 
     /// How often each sends.
     #[must_use]
-    pub const fn every(&self) -> Duration {
-        self.every.get()
+    pub const fn every(&self) -> PositiveSeconds {
+        self.every
     }
 
     /// Each datagram's payload.
@@ -224,14 +231,14 @@ impl PttTiming {
 
     /// How long each burst lasts.
     #[must_use]
-    pub const fn burst(self) -> Duration {
-        self.burst.get()
+    pub const fn burst(self) -> PositiveSeconds {
+        self.burst
     }
 
     /// How often a burst starts.
     #[must_use]
-    pub const fn every(self) -> Duration {
-        self.every.get()
+    pub const fn every(self) -> PositiveSeconds {
+        self.every
     }
 }
 
@@ -310,8 +317,8 @@ impl Sessions {
 
     /// How often one starts: also how long each may take.
     #[must_use]
-    pub const fn every(self) -> Duration {
-        self.every.get()
+    pub const fn every(self) -> PositiveSeconds {
+        self.every
     }
 
     /// Each response's bytes.
@@ -459,8 +466,8 @@ impl fmt::Display for Traffic {
             } => write!(
                 f,
                 "{kind} on {talkgroup}: talkers {talkers}, {} s every {} s",
-                timing.burst().as_secs_f64(),
-                timing.every().as_secs_f64()
+                timing.burst().get().as_secs_f64(),
+                timing.every().get().as_secs_f64()
             ),
             Self::Cot(reports) | Self::Geochat(reports) | Self::Broadcast(reports) => {
                 write!(f, "{kind} {reports}")

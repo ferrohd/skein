@@ -58,7 +58,7 @@ fn a_chains_ends_follow_the_runs_size() {
         (directed.sender(), directed.receiver())
     };
     let default = scenario.default_run();
-    assert_eq!(ends(&default), (node_id(5), node_id(6)));
+    assert_eq!(ends(default), (node_id(5), node_id(6)));
     let larger = scenario.run_of(node_count(9)).expect("a run of 9");
     assert_eq!(ends(&larger), (node_id(5), node_id(9)));
     assert_eq!(
@@ -138,7 +138,7 @@ fn every_member_of_a_group_sends_in_id_order() {
         };
         reports.from().iter().map(NodeId::get).collect::<Vec<_>>()
     };
-    assert_eq!(senders(&scenario.default_run()), [1, 5, 6]);
+    assert_eq!(senders(scenario.default_run()), [1, 5, 6]);
     let larger = scenario.run_of(node_count(8)).expect("a run of 8");
     assert_eq!(senders(&larger), [1, 5, 6, 7, 8]);
 }
