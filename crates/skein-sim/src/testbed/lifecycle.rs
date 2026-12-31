@@ -45,7 +45,7 @@ use skein_common::identity::NodeId;
 use skein_common::non_empty::NonEmpty;
 use skein_common::radio::Khz;
 use skein_common::tx_power::TxLevel;
-use skein_sim_model::link::CardMaxMissing;
+use skein_sim_model::link::{CardMaxMissing, CardedLinkPlan, LinkPlan};
 use thiserror::Error;
 use tokio::time::Instant;
 use tracing::{Instrument as _, Span, debug, error, info, info_span, instrument, warn};
@@ -203,16 +203,9 @@ pub(crate) async fn up<'l, P: PortSet>(
         }
         debug!(node = %node.id(), "node built");
     }
-    let carded = plan
-        .links()
-        .clone()
-        .with_cards(|node, band| cards.get(&Radio::new(node, band)).copied());
-    let mut links = match carded {
+    let mut links = match carded(plan.links(), &cards) {
         Ok(carded) => LinkUpdates::new(carded),
-        Err(missing) => {
-            let step = Step::ReadCardMax(Radio::new(missing.node, missing.band));
-            return Err(undo(step, missing.into(), ports, built).await);
-        }
+        Err((step, source)) => return Err(undo(step, source, ports, built).await),
     };
     let initial = links.changes_at(Duration::ZERO);
     let set = built
@@ -284,6 +277,21 @@ async fn undo<P: PortSet>(
         source,
         rollback,
     }
+}
+
+/// `links` with each radio's `card_max` as the setup read it into `cards`: a radio without one fails
+/// reading it, so no link runs without its card's limit.
+fn carded(
+    links: &LinkPlan,
+    cards: &BTreeMap<Radio, TxLevel>,
+) -> Result<CardedLinkPlan, (Step, StepError)> {
+    links
+        .clone()
+        .with_cards(|node, band| cards.get(&Radio::new(node, band)).copied())
+        .map_err(|missing| {
+            let step = Step::ReadCardMax(Radio::new(missing.node, missing.band));
+            (step, missing.into())
+        })
 }
 
 /// The radios whose `card_max` is read, with the frequency of each, and the levels read so far.
