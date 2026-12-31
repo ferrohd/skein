@@ -8,7 +8,7 @@ use rstest::rstest;
 
 use super::*;
 use crate::records::{FlowRecords, StreamSecond};
-use crate::scenario::MetricKind;
+use crate::scenario::{MetricKind, TrendKind};
 use crate::testing::{flow_name, node_count, static_node};
 
 /// A scenario named `name` of nodes 1 and 4, both with EUDs, and the flows `traffic`.
@@ -77,7 +77,10 @@ fn a_valid_file_holds_its_variants_and_its_comparisons() {
         [("dual", "chain-dual"), ("mesh24", "chain-mesh24")]
     );
     let compare = loaded.compares().first();
-    assert_eq!(compare.metric().kind(), MetricKind::ThroughputMbps);
+    assert_eq!(
+        compare.metric().kind(),
+        MetricKind::Trend(TrendKind::ThroughputMbps)
+    );
     assert_eq!(
         compare.to_string(),
         "gain: med of throughput_mbps of flow bulk, from 30 s: dual against mesh24: ratio >= 1.5"
@@ -114,7 +117,7 @@ fn a_run_of_a_variants_scenario_is_compared_as_a_run_of_that_variant() {
         "the run it fits"
     );
     let metrics: Vec<MetricKind> = comparable.metrics().map(MetricRef::kind).collect();
-    assert_eq!(metrics, [MetricKind::ThroughputMbps]);
+    assert_eq!(metrics, [MetricKind::Trend(TrendKind::ThroughputMbps)]);
 }
 
 /// Variant `dual`'s name.

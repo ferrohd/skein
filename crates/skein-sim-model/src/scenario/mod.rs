@@ -50,14 +50,14 @@ mod targets;
 mod traffic;
 mod values;
 
-pub(crate) use asserts::check::{AssertProblem, Selection};
+pub(crate) use asserts::check::{AssertProblem, NatureKind, Selection};
 pub use asserts::{
     Aggregation, AggregationError, AirtimeMeasure, Assert, AssertName, AssertNameError,
     DatagramMeasure, Interfaces, MetricKind, MetricRef, OfCategory, Pairs, Percentile,
-    RateAggregation, RateMetric, Routes, SessionMeasure, SwitchCause, Threshold, ThresholdError,
-    TrendAggregation, TrendMetric,
+    RateAggregation, RateKind, RateMetric, Routes, SessionMeasure, SwitchCause, Threshold,
+    ThresholdError, TrendAggregation, TrendKind, TrendMetric,
 };
-pub(crate) use asserts::{Bounded, Comparison, Inequality, Metric, Nature};
+pub(crate) use asserts::{Bounded, Comparison, Inequality};
 pub(crate) use events::check::EventProblem;
 pub use events::{
     Acted, Action, EudChange, Event, EventKind, JamLength, LinkChange, LinkChangeKind, OnBands,

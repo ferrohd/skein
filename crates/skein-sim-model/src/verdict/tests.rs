@@ -107,7 +107,10 @@ fn samples(run: &Run, measured: &Measurements) -> Vec<Samples> {
     judge(Fitting::own(run), measured)
         .expect("judged")
         .into_iter()
-        .map(|j| j.samples)
+        .map(|j| match j.judged {
+            Judged::Trend { samples, .. } => Samples::Trend(samples),
+            Judged::Rate { samples, .. } => Samples::Rate(samples),
+        })
         .collect()
 }
 

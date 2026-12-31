@@ -9,27 +9,6 @@ use std::time::Duration;
 use crate::scenario::{Percentile, RateAggregation, TrendAggregation};
 use crate::units::count_f64;
 
-/// A metric's samples in its window, each at its time in the run where it has one (ADR-135), of
-/// the metric's nature.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Samples {
-    /// Numbers, of a metric of numbers.
-    Trend(Numbers),
-    /// Yes or no, of a metric of yes or no.
-    Rate(YesNo),
-}
-
-impl Samples {
-    /// How many there are.
-    #[must_use]
-    pub(crate) fn count(&self) -> u64 {
-        match self {
-            Self::Trend(numbers) => numbers.count(),
-            Self::Rate(marks) => marks.count(),
-        }
-    }
-}
-
 /// A trend's samples: numbers in the metric's unit; an infinite one never ended (a reroute without
 /// recovery).
 #[derive(Debug, Clone, PartialEq)]
@@ -42,7 +21,7 @@ pub enum Numbers {
 
 impl Numbers {
     /// How many there are.
-    fn count(&self) -> u64 {
+    pub(crate) fn count(&self) -> u64 {
         let n = match self {
             Self::Series(points) => points.len(),
             Self::Values(values) => values.len(),
@@ -76,7 +55,7 @@ pub struct YesNo(pub(crate) Vec<(Duration, bool)>);
 
 impl YesNo {
     /// How many there are.
-    fn count(&self) -> u64 {
+    pub(crate) fn count(&self) -> u64 {
         u64::try_from(self.0.len()).unwrap_or(u64::MAX)
     }
 
