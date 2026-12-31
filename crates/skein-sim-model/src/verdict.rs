@@ -248,18 +248,6 @@ pub enum VerdictError {
     OtherRecords(FlowName),
 }
 
-impl VerdictError {
-    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) const fn kind(&self) -> &'static str {
-        match self {
-            Self::NoRecords(_) => "verdict-no-records",
-            Self::OtherRecords(_) => "verdict-other-records",
-        }
-    }
-}
-
 /// `n`, a count of a run (samples, bytes, frames, µs), as a float: exact up to 2⁵³.
 #[expect(
     clippy::as_conversions,

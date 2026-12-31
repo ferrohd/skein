@@ -821,3 +821,14 @@ fn each_sample_is_at_its_sending_silence_event_second_or_session() {
         ]
     );
 }
+
+impl VerdictError {
+    /// Stable, low-cardinality label, which the tests compare; no log reads it yet.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::NoRecords(_) => "verdict-no-records",
+            Self::OtherRecords(_) => "verdict-other-records",
+        }
+    }
+}

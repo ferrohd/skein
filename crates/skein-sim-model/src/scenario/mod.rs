@@ -327,13 +327,6 @@ impl Scenario {
         &self.traffic
     }
 
-    /// The asserts, in file order.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn asserts(&self) -> &[Assert] {
-        &self.asserts
-    }
-
     /// Whether a run can ask for another size: the scenario has groups.
     #[must_use]
     pub const fn is_scalable(&self) -> bool {

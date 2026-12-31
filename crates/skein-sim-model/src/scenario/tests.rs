@@ -1105,3 +1105,11 @@ proptest! {
         }
     }
 }
+
+impl Scenario {
+    /// The asserts, in file order.
+    #[must_use]
+    pub(crate) fn asserts(&self) -> &[Assert] {
+        &self.asserts
+    }
+}
