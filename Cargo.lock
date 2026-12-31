@@ -1596,6 +1596,7 @@ dependencies = [
  "skein-config",
  "skein-passphrase",
  "skein-radio-core",
+ "skein-settings",
  "strum",
  "thiserror",
 ]
@@ -1611,9 +1612,7 @@ dependencies = [
  "serde_json",
  "skein-common",
  "strum",
- "tempfile",
  "thiserror",
- "toml",
  "vec1",
 ]
 
@@ -1630,6 +1629,7 @@ dependencies = [
  "sha2",
  "skein-common",
  "skein-passphrase",
+ "skein-settings",
  "strum",
  "tempfile",
  "thiserror",
@@ -1667,6 +1667,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "skein-settings"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "skein-common",
+ "strum",
+ "tempfile",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "skein-sim"
 version = "0.0.0"
 dependencies = [
@@ -1698,6 +1711,7 @@ dependencies = [
  "skein-common",
  "skein-config",
  "skein-passphrase",
+ "skein-settings",
  "skein-sim-model",
  "skein-systemd",
  "strum",
@@ -1728,6 +1742,7 @@ dependencies = [
  "sha2",
  "skein-common",
  "skein-config",
+ "skein-settings",
  "skein-sim-model",
  "statrs",
  "strum",

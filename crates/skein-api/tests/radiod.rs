@@ -25,12 +25,12 @@ use skein_api::testing::{
     PASSPHRASE, down, not_provisioned, reference_assessment, reference_node, revision,
 };
 use skein_common::radio::{Band, PerBand};
-use skein_common::settings::{NODE_PATH, SettingsError};
 use skein_config::{self as config, ConfigError, DownReasonKind, MissingItemKind};
 use skein_radio_core::testing::{self, link_and_unit, regdomain};
 use skein_radio_core::{
     BandResult, Command, Desired, Input, MeshLink, RadioCore, Reading, Readings, Step, UnitState,
 };
+use skein_settings::{NODE_PATH, SettingsError};
 use strum::VariantArray;
 
 /// A provisioned reference node's `node.toml`, `node` added to its `[node]` table and `extra`

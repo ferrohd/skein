@@ -3,7 +3,7 @@
 
 [package]
 name = "skein-common"
-description = "Skein's shared types: units, identities, addressing, the radio vocabulary; the node settings and profile data until they move (ADR-190)"
+description = "Skein's shared types: units, identities, addressing, the radio vocabulary; the profile data until it moves (ADR-190)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,6 @@ workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-toml.workspace = true
 strum.workspace = true
 vec1.workspace = true
 hex.workspace = true
@@ -33,4 +32,3 @@ proptest.workspace = true
 rstest.workspace = true
 # Its doc examples use the `test-util` items (the shipped profiles in `fixtures`).
 skein-common = { workspace = true, features = ["test-util"] }
-tempfile.workspace = true

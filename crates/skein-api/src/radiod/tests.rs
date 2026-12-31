@@ -7,12 +7,12 @@ use std::path::PathBuf;
 use rstest::rstest;
 use serde_json::json;
 use skein_common::non_empty::NonEmpty;
-use skein_common::settings::{NODE_PATH, SettingsError, SettingsErrorKind};
 use skein_config::testing::below_minimum;
 use skein_config::tx_power::AntennaFault;
 use skein_passphrase::{PassphraseError, PassphraseProblem};
 use skein_radio_core::testing as core_testing;
 use skein_radio_core::{Input, RadioCore, Settled, Step};
+use skein_settings::{NODE_PATH, SettingsError, SettingsErrorKind};
 use strum::VariantArray;
 
 use super::*;

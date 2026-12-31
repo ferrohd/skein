@@ -8,12 +8,14 @@
 //!
 //! [`parse`] works on the files' content, [`load`] reads them. Neither reads the mesh passphrase
 //! (ADR-076 item 3): every daemon reads the settings, only the validator and gossipd the
-//! passphrase. The module names only this crate's shared types, so it moves into a crate of its
-//! own (ADR-190 item 2).
+//! passphrase. It depends on skein-common's shared types alone (ADR-190 item 2).
 
 use std::io;
 use std::path::{Path, PathBuf};
 
+use skein_common::identity::{Callsign, MeshName, NodeId};
+use skein_common::radio::{Band, Mounting, ProfileName};
+use skein_common::units::{Db, Dbi, Dbm};
 use toml::Table;
 
 mod error;
@@ -27,10 +29,6 @@ pub use node_toml::{NodeToml, NodeTomlError};
 
 use files::{DefaultsFile, Merged, NodeFile};
 
-use crate::identity::{Callsign, MeshName, NodeId};
-use crate::radio::{Band, Mounting, ProfileName};
-use crate::units::{Db, Dbi, Dbm};
-
 /// `/etc/skein/defaults.toml` (07 §4).
 pub const DEFAULTS_PATH: &str = "/etc/skein/defaults.toml";
 /// `/persist/skein/node.toml` (07 §9).
@@ -40,7 +38,7 @@ pub const NODE_PATH: &str = "/persist/skein/node.toml";
 /// it (ADR-076 item 3):
 ///
 /// ```compile_fail,E0560
-/// use skein_common::settings::Paths;
+/// use skein_settings::Paths;
 ///
 /// let paths = Paths {
 ///     defaults: "/etc/skein/defaults.toml".into(),

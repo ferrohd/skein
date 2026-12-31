@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use skein_common::identity::{MeshId, NodeId};
 use skein_common::non_empty::NonEmpty;
-use skein_common::settings::NodeToml;
 use skein_config::{self as config, Assessment, PreviewInputs};
+use skein_settings::NodeToml;
 use thiserror::Error;
 
 use super::asserts::Assert;

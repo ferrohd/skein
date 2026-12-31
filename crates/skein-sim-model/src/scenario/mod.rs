@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use skein_common::identity::NodeId;
 use skein_common::non_empty::NonEmpty;
-use skein_common::settings::NodeToml;
+use skein_settings::NodeToml;
 use thiserror::Error;
 
 use crate::ids::Seed;

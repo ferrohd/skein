@@ -15,7 +15,7 @@ use thiserror::Error;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::ProfileName;
 use skein_common::regulatory::ProfileFileError;
-use skein_common::settings::{SettingsError, SettingsErrorKind};
+use skein_settings::{SettingsError, SettingsErrorKind};
 
 /// The configuration cannot be read: both bands stay down (ADR-076).
 #[derive(Debug, Error)]

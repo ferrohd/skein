@@ -24,6 +24,7 @@ skein-common = { path = "crates/skein-common" }
 skein-config = { path = "crates/skein-config" }
 skein-passphrase = { path = "crates/skein-passphrase" }
 skein-radio-core = { path = "crates/skein-radio-core" }
+skein-settings = { path = "crates/skein-settings" }
 skein-sim-model = { path = "crates/skein-sim-model" }
 skein-systemd = { path = "crates/skein-systemd" }
 # The binaries' `main` only (AGENTS.md): an error with its causes on one line, `{:#}`. Without `std`,

@@ -14,11 +14,11 @@ use skein_common::non_empty::NonEmpty;
 use skein_common::radio::{Khz, Mounting, Regdomain, TxLevel};
 use skein_common::regulatory::testing::{TestLimits, power_limits};
 use skein_common::regulatory::{LinkSecurity, LinkSettings, Mesh5Band, Mesh24Band, PowerLimits};
-use skein_common::settings::{
-    NodeToml, RadioKey, Section, Setting, SettingsError, SettingsErrorKind, merge_tables,
-};
 use skein_common::units::{Db, Dbi, Dbm};
 use skein_passphrase::{PassphraseError, PassphraseProblem};
+use skein_settings::{
+    NodeToml, RadioKey, Section, Setting, SettingsError, SettingsErrorKind, merge_tables,
+};
 use strum::VariantArray;
 use toml::Table;
 
