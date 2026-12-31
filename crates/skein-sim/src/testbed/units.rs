@@ -6,7 +6,9 @@
 //! containers' adapter boots, stops and kills through the [`ContainerUnits`] port, both on
 //! systemd's client ([`Systemd`], ADR-186). A node's crash kills its container's init through
 //! machined (`org.freedesktop.machine1`'s `KillMachine`), and resets its unit's failed state
-//! (`ResetFailedUnit`, ADR-108), which are no jobs.
+//! (`ResetFailedUnit`, ADR-108), which are no jobs. The client waits as `systemctl` does
+//! (ADR-199): a D-Bus call without its reply in sd-bus's default timeout fails a client method with
+//! [`SystemdError::Timeout`], machined's with a bus error.
 
 use std::fmt;
 use std::future::Future;
@@ -42,20 +44,21 @@ pub(crate) trait MediumUnit {
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
-    /// or a bus error.
+    /// [`SystemdError::Timeout`] if a D-Bus call had no reply in time, or a bus error.
     fn start(&self) -> impl Future<Output = Result<(), SystemdError>> + Send;
 
     /// Stops wmediumd and waits until it has stopped.
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
-    /// or a bus error.
+    /// [`SystemdError::Timeout`] if a D-Bus call had no reply in time, or a bus error.
     fn stop(&self) -> impl Future<Output = Result<(), SystemdError>> + Send;
 
     /// The state wmediumd is in.
     ///
     /// # Errors
-    /// A bus error, or [`SystemdError::UnknownState`] for a state this systemd added.
+    /// [`SystemdError::UnknownState`] for a state this systemd added, [`SystemdError::Timeout`] if
+    /// a D-Bus call had no reply in time, or a bus error.
     fn state(&self) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send;
 }
 
@@ -66,14 +69,14 @@ pub(crate) trait ContainerUnits {
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
-    /// or a bus error.
+    /// [`SystemdError::Timeout`] if a D-Bus call had no reply in time, or a bus error.
     fn start(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send;
 
     /// Stops `node`'s container and waits until it has stopped.
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
-    /// or a bus error.
+    /// [`SystemdError::Timeout`] if a D-Bus call had no reply in time, or a bus error.
     fn stop(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send;
 
     /// Kills every process in `node`'s container at once, waiting for nothing: `SIGKILL` to its
@@ -90,7 +93,7 @@ pub(crate) trait ContainerUnits {
     /// `systemctl reset-failed`.
     ///
     /// # Errors
-    /// A bus error.
+    /// [`SystemdError::Timeout`] if a D-Bus call had no reply in time, or a bus error.
     fn reset_failed(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send;
 }
 

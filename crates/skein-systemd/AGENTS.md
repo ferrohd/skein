@@ -1,17 +1,26 @@
 # skein-systemd
 
 systemd over D-Bus (ADR-097, ADR-186): a client that starts, stops and resets units and reads their state, waiting
-for each job as `systemctl` does, on units named by a checked `UnitName`. skein-sim runs wmediumd and the nodes'
-containers with it; radiod will run its `wpa_supplicant@` units with it (S3.04).
+for each job's own signal, each command within its connection's bound (ADR-192, ADR-199), on units named by a checked
+`UnitName`. skein-sim runs wmediumd and the nodes' containers with it; radiod will run its `wpa_supplicant@` units
+with it (S3.04).
 
 - **Not here:** no netlink, rustls or plotters; no simulator crate and no testbed type: skein-sim's `Unit` and its
   machined calls stay in skein-sim. No port or trait of a consumer: skein-sim's `Units` and radiod's port are theirs,
-  implemented in their crates for `Systemd`, with their fakes (ADR-175 item 6). No clock and no timer: a job ends
-  with its `JobRemoved` signal, so the unit's own timeouts bound it.
+  implemented in their crates for `Systemd`, with their fakes (ADR-175 item 6). No clock read of its own: tokio's
+  timer bounds a command (`tokio::time::timeout`), so paused-time tests drive it.
 - **Dependencies:** only those on its list in `nix/rust.nix` (`checks.crate-deps`): `zbus`, `futures`, `strum`,
-  `thiserror`, `skein-common` (ADR-186).
+  `thiserror`, `skein-common` (ADR-186), and `tokio` with `time` for the bound (ADR-199).
 - **Unit names:** a `UnitName` is a name systemd.unit(5) allows for a unit systemd loads, plain or a template's
   instance, never a template itself; it is checked once where it is made (`FromStr`, `TryFrom<String>`), and every
   method takes one.
 - **Jobs:** the client subscribes to `JobRemoved` before it asks for a job and waits for that job's own signal; `done`
   is the only success. A job result or unit state this crate does not know is an error (`UnknownName`), never a guess.
+- **Bounds:** `Systemd::connect` takes a `Bound`. `Within(limit)`, a `Limit` longer than zero: each command, its job
+  and its D-Bus calls together, at most the limit, and each D-Bus call of the connection at most the limit (zbus's
+  method timeout). `AsSystemctl`: each D-Bus call at most sd-bus's default, 25 s (sd_bus_set_method_call_timeout(3)),
+  and a job until the unit's own timeouts end it. **Only skein-sim passes `AsSystemctl`**; a daemon passes `Within`,
+  below its watchdog's ping interval (ADR-192, ADR-199). A command out of time fails with `SystemdError::Timeout`
+  (`command-timeout`), a D-Bus call's `TimedOut` included; a job systemd reported failed stays `job-failed`, explained
+  only until the command's deadline. The client cancels no job, and a late `JobRemoved` reaches no later command,
+  which waits for its own job's signal. `connect` itself is bounded only call by call.
