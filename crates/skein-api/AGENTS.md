@@ -5,10 +5,12 @@ The bodies of the daemons' Unix-socket HTTP APIs, pinned by golden JSON (ADR-177
 ## Must not
 - No tokio or other async runtime, no sockets, files, threads or clock, no HTTP crate: the server and the client
   are skein-runtime's (S3.01l). Its dependencies are its list in `nix/rust.nix` (`checks.crate-deps`).
-- No domain logic: a body carries what a daemon decided, it decides nothing. The conversions from skein-common's
-  types (`From<&config::Assessment>`, `From<&DownReason>`, …) only map them onto their wire form.
-- No dependency on a daemon's core or shell (ADR-175 items 7 and 8): a shell converts its core's types into these
-  bodies. A core's labels travel as `Label`, the text of its `kind()`.
+- No domain logic: a body carries what a daemon decided, it decides nothing. The conversions from the domain's types
+  (`From<&config::Assessment>`, `From<&DownReason>`, …) only map them onto their wire form; they live here, next to
+  the bodies (ADR-198).
+- No copy of a domain enum (ADR-198): a closed set a body carries is the domain's own enum, the validator's or a
+  core's, written by its text form. skein-api may depend on a daemon's core, never on a shell; no core depends on
+  skein-api.
 - No secret in any type (ADR-182 item 3, AGENTS.md *Secrets*): the passphrase goes by `PUT /passphrase` as raw bytes,
   and `POST /apply`'s draft as TOML text, so neither has a body type.
 - No `Serialize` added to skein-common: a body writes skein-common's enums as their text forms (`crate::text`).

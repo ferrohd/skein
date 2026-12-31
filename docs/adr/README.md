@@ -123,3 +123,4 @@ repository bootstrap gets its own file here, numbered from **ADR-071** upwards.
 | [ADR-194](0194-t27-mesh5-recovery-includes-its-cac.md) | T27's radio recovery bound for mesh5 includes its CAC | Accepted | 2026-12-31 |
 | [ADR-196](0196-radio-core-plans-interface-creation.md) | skein-radio-core plans a band's interface creation as an action of its own, before its TX power | Accepted | 2026-12-31 |
 | [ADR-197](0197-radio-core-decides-adoption.md) | skein-radio-core decides a band's adoption from what the shell read | Accepted | 2026-12-31 |
+| [ADR-198](0198-skein-api-takes-the-domains-types.md) | skein-api takes the domain's types as its source of truth: it depends on the domain crates and converts from them | Accepted | 2026-12-31 |
