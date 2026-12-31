@@ -259,7 +259,7 @@ Reliability (ADR-053; risks N1, N8): recovery without operator action (T27).
 |---|---|---|
 | Kernel / system | systemd `RuntimeWatchdogSec=30s` drives the hardware watchdog; `RebootWatchdogSec=10min` | kernel hang → hardware reset ≤ 60 s |
 | Services | `Type=notify`, `Restart=always`, per-service `WatchdogSec=10s`; `StartLimitBurst=5` in 60 s → reboot | service recovery ≤ 15 s |
-| Radio | `skein-linkd` detects a firmware hang (no TX/RX progress on a band for 10 s while peers are expected, or a driver-specific sign from the quirk module, e.g. mt76 "message timeout" in the kernel log); `skein-radiod` reloads the card driver via the quirk module (`mt7915e` on the AW7916; both bands restart; `mesh5` then needs its CAC), at most 3 reloads per 10 min, then reboot | radio recovery ≤ 60 s |
+| Radio | `skein-linkd` detects a firmware hang (no TX/RX progress on a band for 10 s while peers are expected, or a driver-specific sign from the quirk module, e.g. mt76 "message timeout" in the kernel log); `skein-radiod` reloads the card driver via the quirk module (`mt7915e` on the AW7916; both bands restart; `mesh5` then needs its CAC), at most 3 reloads per 10 min, then reboot | radio recovery ≤ 60 s; `mesh5` ≤ 60 s plus its CAC (ADR-194) |
 
 ## 6. Data flows
 
