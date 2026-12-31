@@ -79,6 +79,9 @@ fn ptt(talkers: &str, burst_s: u32, every_s: u32) -> String {
 #[case::no_talkers(vec![ptt("[]", 5, 30)], vec![("no-nodes-listed", 0)])]
 #[case::a_talker_twice(vec![ptt("[1, 2, 1]", 5, 30)], vec![("node-repeated", 0)])]
 #[case::a_burst_as_long_as_its_period(vec![ptt("[1]", 30, 30)], vec![("burst-not-shorter", 0)])]
+#[case::a_talker_twice_and_a_burst_as_long_as_its_period(
+    vec![ptt("[1, 1]", 30, 30)], vec![("node-repeated", 0), ("burst-not-shorter", 0)]
+)]
 #[case::a_talkgroup_above_16(
     vec![ptt("[1]", 5, 30).replace("talkgroup = 1", "talkgroup = 17")], vec![("toml", 0)]
 )]
@@ -158,6 +161,10 @@ fn ptt(talkers: &str, burst_s: u32, every_s: u32) -> String {
 #[case::a_subscription_to_a_node_of_a_group(
     vec![flow("video_subscribe", "node = 1\nsource = 9")], vec![("not-a-node", 0)]
 )]
+#[case::a_subscription_at_a_node_without_an_eud_to_a_node_of_a_group(
+    vec![flow("video_subscribe", "node = 2\nsource = 9")],
+    vec![("no-eud", 0), ("not-a-node", 0)]
+)]
 // #312
 #[case::a_subscription_to_the_viewers_own_nodes_camera(
     vec![
@@ -182,6 +189,13 @@ fn ptt(talkers: &str, burst_s: u32, every_s: u32) -> String {
         flow("video_source", "node = 2"),
     ],
     vec![("second-video-source", 1)]
+)]
+#[case::two_sources_on_a_node_of_a_group(
+    vec![
+        flow("video_source", "node = 9"),
+        flow("video_source", "node = 9"),
+    ],
+    vec![("not-a-node", 0), ("not-a-node", 1), ("second-video-source", 1)]
 )]
 // EUD to EUD.
 #[case::bulk_and_tls_between_euds(vec![flow("bulk", "from = 1\nto = 3"), tls("3", "1")], vec![])]
@@ -292,6 +306,18 @@ fn ptt(talkers: &str, burst_s: u32, every_s: u32) -> String {
 )]
 #[case::a_flow_that_starts_at_the_end_of_the_run(
     vec![flow("internet", "from = 1\nstart_s = 60")], vec![("flow-starts-after-the-end", 0)]
+)]
+// A flow's problems in order: its window's, its own, its name's.
+#[case::a_late_flow_to_a_node_of_a_group_with_a_taken_name(
+    vec![
+        flow("probe", "from = 1\nto = 3\nname = \"p\""),
+        flow("probe", "from = 1\nto = 9\nname = \"p\"\nstart_s = 60"),
+    ],
+    vec![
+        ("flow-starts-after-the-end", 1),
+        ("not-a-node", 1),
+        ("flow-name-taken", 1),
+    ]
 )]
 #[case::a_flow_of_no_time(
     vec![flow("video_source", "node = 2\nduration_s = 0")], vec![("toml", 0)]
