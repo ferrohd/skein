@@ -67,14 +67,16 @@ def peer_signal(node: int, band: str, other: int) -> int | None:
     return signal if plink == "ESTAB" else None
 
 
-def connected_s(node: int, band: str, other: int) -> int:
-    """How long `node` has known `other` as a station on a band, in seconds (iw's connected time): both radios have
-    run on the band since then."""
+def associated_at_ms(node: int, band: str, other: int) -> int:
+    """When `node`'s station for `other` on a band became associated, in milliseconds since the epoch (iw's
+    `associated at`, the station's `assoc_at`; in a mesh, ASSOCIATED follows AUTHENTICATED): after `node` first heard
+    `other`, so both radios had joined the band's mesh by then."""
     suffix = "24" if band == "mesh24" else "05"
     out = maybe_inside(node, f"iw dev {band} station get {mac(other, suffix)}")
-    connected = re.search(r"connected time:\s+(\d+) seconds", out)
-    assert connected, out
-    return int(connected.group(1))
+    # Not `associated at [boottime]`: the same time on the boot clock, which the journal's `--since` does not take.
+    associated = re.search(r"associated at:\s+(\d+) ms", out)
+    assert associated, out
+    return int(associated.group(1))
 
 
 def budget_snr(band: str, sender: int, receiver: int) -> int:
@@ -162,13 +164,16 @@ with subtest("after the CAC, nodes 1 and 4 hear each other on mesh5 at the budge
         )
 
 with subtest("once mesh5 runs, hwsim refuses no copy wmediumd sends: none to node 7's mesh5, which is down (ADR-130)"):
-    now = int(machine.succeed("date +%s"))
-    # A second after node 1 first heard node 4 on mesh5: the journal's times are whole seconds.
-    since = now - connected_s(1, "mesh5", 4) + 1
+    # From when node 1's station for node 4 on mesh5 became associated, to the millisecond (#751): both radios had
+    # joined their mesh by then, so the copies hwsim refuses to a radio on no channel between its CAC's end and its
+    # join, as at the boot (ADR-130 item 4), are before it.
+    since_ms = associated_at_ms(1, "mesh5", 4)
+    now_ms = int(machine.succeed("date +%s%3N"))
     refused = f"journalctl -u wmediumd -o cat {{}} | grep -cE {shlex.quote(REFUSED_COPY)} || true"
     machine.log(f"copies refused in the whole run: {machine.succeed(refused.format('')).strip()}")
-    count = machine.succeed(refused.format(f"--since=@{since}")).strip()
-    assert count == "0", f"{count} copies refused in the {now - since} s since mesh5 runs"
+    # journalctl's `--since=@` takes a fraction of a second.
+    count = machine.succeed(refused.format(f"--since=@{since_ms // 1000}.{since_ms % 1000:03d}")).strip()
+    assert count == "0", f"{count} copies refused in the {(now_ms - since_ms) / 1000:.3f} s since mesh5 runs"
 
 with subtest("stopping the run removes the testbed"):
     machine.succeed(f"systemctl stop {UNIT}")
