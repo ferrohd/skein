@@ -104,30 +104,23 @@ async fn a_session_each_period_completes_with_the_times_it_reached_and_its_segme
         let started = secs(10.0) + Duration::from_secs(5) * k;
         let Session {
             number,
-            outcome,
             started: session_started,
-            progress:
-                Progress::Answered {
+            end:
+                SessionEnd::Completed(Answered {
                     connect,
                     handshake,
                     first_byte,
                     last_byte,
-                },
+                }),
             bytes,
             mss,
         } = session
         else {
-            panic!("session {k}: {session:?}");
+            panic!("session {k} did not complete: {session:?}");
         };
         assert_eq!(
-            (number, outcome, session_started, bytes, mss),
-            (
-                k,
-                SessionOutcome::Completed,
-                started,
-                65_536,
-                Some(FULL_SEGMENT)
-            ),
+            (number, session_started, bytes, mss),
+            (k, started, 65_536, Some(FULL_SEGMENT)),
             "session {k}"
         );
         // The fake connects at once; then each step after the last.
@@ -160,27 +153,27 @@ async fn a_session_each_period_completes_with_the_times_it_reached_and_its_segme
 #[case::a_cut_over_the_start(
     16_384_u32,
     Some((secs(0.0), secs(6.0))),
-    SessionOutcome::ConnectTimeout,
+    SessionFailure::ConnectTimeout,
     "connecting"
 )]
 // The handshake's later flights stall.
 #[case::a_cut_from_1_ms(
     16_384,
     Some((secs(0.001), secs(6.0))),
-    SessionOutcome::HandshakeTimeout,
+    SessionFailure::HandshakeTimeout,
     "connected"
 )]
 #[case::a_response_longer_than_the_period_carries_at_1_mbps(
     1_048_576,
     None,
-    SessionOutcome::TransferTimeout,
+    SessionFailure::TransferTimeout,
     "answered"
 )]
 #[tokio::test(start_paused = true)]
 async fn a_session_that_does_not_end_in_its_period_says_which_step_it_was_at(
     #[case] size: u32,
     #[case] cut: Option<(Duration, Duration)>,
-    #[case] expected: SessionOutcome,
+    #[case] expected: SessionFailure,
     #[case] reached: &str,
 ) {
     let net = FakeNet::new(NET_RATE);
@@ -194,14 +187,15 @@ async fn a_session_that_does_not_end_in_its_period_says_which_step_it_was_at(
     let [(t, session)] = sessions[..] else {
         panic!("{sessions:?}");
     };
-    let at = match session.progress {
+    let (failure, progress) = failed(session);
+    let at = match progress {
         Progress::Connecting => "connecting",
         Progress::Connected { .. } => "connected",
         Progress::Handshaken { .. } => "handshaken",
-        Progress::Answered { .. } => "answered",
+        Progress::Answered(_) => "answered",
     };
     assert_eq!(
-        (session.outcome, at, t),
+        (failure, at, t),
         (expected, reached, secs(5.0)),
         "{session:?}"
     );
@@ -223,16 +217,26 @@ async fn a_server_the_client_cannot_trust_fails_the_session_at_its_certificate()
     let [(t, session)] = sessions[..] else {
         panic!("{sessions:?}");
     };
+    let (failure, progress) = failed(session);
     assert_eq!(
-        (session.outcome, session.bytes, session.mss),
-        (SessionOutcome::BadCertificate, 0, Some(FULL_SEGMENT)),
+        (failure, session.bytes, session.mss),
+        (SessionFailure::BadCertificate, 0, Some(FULL_SEGMENT)),
         "{session:?}"
     );
     assert!(
-        matches!(session.progress, Progress::Connected { .. }),
+        matches!(progress, Progress::Connected { .. }),
         "{session:?}"
     );
     assert!(t < secs(1.0), "refused at once, not at the deadline: {t:?}");
+}
+
+/// Why `session` failed, and how far it got; a completed one fails the test.
+#[track_caller]
+fn failed(session: Session) -> (SessionFailure, Progress) {
+    match session.end {
+        SessionEnd::Failed { failure, progress } => (failure, progress),
+        SessionEnd::Completed(_) => panic!("{session:?} completed"),
+    }
 }
 
 /// How a misbehaving server ends its answer.
@@ -245,12 +249,12 @@ enum Ending {
 }
 
 #[rstest]
-#[case::half_of_it_then_the_connection_closes(Ending::Drops, SessionOutcome::Truncated)]
-#[case::half_of_it_then_close_notify(Ending::Closes, SessionOutcome::WrongLength)]
+#[case::half_of_it_then_the_connection_closes(Ending::Drops, SessionFailure::Truncated)]
+#[case::half_of_it_then_close_notify(Ending::Closes, SessionFailure::WrongLength)]
 #[tokio::test(start_paused = true)]
 async fn a_response_cut_short_is_truncated_or_of_the_wrong_length(
     #[case] ending: Ending,
-    #[case] expected: SessionOutcome,
+    #[case] expected: SessionFailure,
 ) {
     let net = FakeNet::new(NET_RATE);
     let plan = plan("every_s = 5\nsize_b = 16384\nduration_s = 5");
@@ -285,7 +289,7 @@ async fn a_response_cut_short_is_truncated_or_of_the_wrong_length(
         panic!("{sessions:?}");
     };
     assert_eq!(
-        (session.outcome, session.bytes),
+        (failed(session).0, session.bytes),
         (expected, 8192),
         "{session:?}"
     );
@@ -310,8 +314,8 @@ async fn a_server_that_is_not_listening_refuses_the_connection() {
         panic!("{sessions:?}");
     };
     assert_eq!(
-        (session.outcome, session.progress, session.mss),
-        (SessionOutcome::Refused, Progress::Connecting, None),
+        (failed(session), session.mss),
+        ((SessionFailure::Refused, Progress::Connecting), None),
     );
 }
 
@@ -322,46 +326,46 @@ fn tls(error: rustls::Error) -> io::Error {
 
 #[rstest]
 // The six words a stream's `CloseReason` has too, for the same kinds.
-#[case::reset(io::ErrorKind::ConnectionReset.into(), SessionOutcome::Reset)]
-#[case::aborted(io::ErrorKind::ConnectionAborted.into(), SessionOutcome::Aborted)]
-#[case::broken_pipe(io::ErrorKind::BrokenPipe.into(), SessionOutcome::BrokenPipe)]
-#[case::host_unreachable(io::ErrorKind::HostUnreachable.into(), SessionOutcome::HostUnreachable)]
+#[case::reset(io::ErrorKind::ConnectionReset.into(), SessionFailure::Reset)]
+#[case::aborted(io::ErrorKind::ConnectionAborted.into(), SessionFailure::Aborted)]
+#[case::broken_pipe(io::ErrorKind::BrokenPipe.into(), SessionFailure::BrokenPipe)]
+#[case::host_unreachable(io::ErrorKind::HostUnreachable.into(), SessionFailure::HostUnreachable)]
 #[case::network_unreachable(
     io::ErrorKind::NetworkUnreachable.into(),
-    SessionOutcome::NetworkUnreachable
+    SessionFailure::NetworkUnreachable
 )]
-#[case::another_kind(io::ErrorKind::Other.into(), SessionOutcome::IoError)]
+#[case::another_kind(io::ErrorKind::Other.into(), SessionFailure::IoError)]
 // The session's own.
-#[case::refused(io::ErrorKind::ConnectionRefused.into(), SessionOutcome::Refused)]
-#[case::an_unexpected_end(io::ErrorKind::UnexpectedEof.into(), SessionOutcome::Truncated)]
+#[case::refused(io::ErrorKind::ConnectionRefused.into(), SessionFailure::Refused)]
+#[case::an_unexpected_end(io::ErrorKind::UnexpectedEof.into(), SessionFailure::Truncated)]
 // rustls's unclean close (`conn.rs`) carries a message, not a rustls error: its kind decides.
 #[case::rustls_unclean_close(
     io::Error::new(
         io::ErrorKind::UnexpectedEof,
         "peer closed connection without sending TLS close_notify",
     ),
-    SessionOutcome::Truncated
+    SessionFailure::Truncated
 )]
 // A rustls error decides before the kind; without one, `InvalidData` is any other.
 #[case::a_certificate_rustls_refused(
     tls(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)),
-    SessionOutcome::BadCertificate
+    SessionFailure::BadCertificate
 )]
 #[case::an_alert_received(
     tls(rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure)),
-    SessionOutcome::TlsAlert
+    SessionFailure::TlsAlert
 )]
-#[case::another_rustls_error(tls(rustls::Error::DecryptError), SessionOutcome::TlsError)]
-#[case::invalid_data(io::ErrorKind::InvalidData.into(), SessionOutcome::IoError)]
+#[case::another_rustls_error(tls(rustls::Error::DecryptError), SessionFailure::TlsError)]
+#[case::invalid_data(io::ErrorKind::InvalidData.into(), SessionFailure::IoError)]
 fn a_failed_step_ends_its_session_in_a_stable_word(
     #[case] error: io::Error,
-    #[case] expected: SessionOutcome,
+    #[case] expected: SessionFailure,
     #[values(
-        SessionOutcome::ConnectTimeout,
-        SessionOutcome::HandshakeTimeout,
-        SessionOutcome::TransferTimeout
+        SessionFailure::ConnectTimeout,
+        SessionFailure::HandshakeTimeout,
+        SessionFailure::TransferTimeout
     )]
-    step: SessionOutcome,
+    step: SessionFailure,
 ) {
     assert_eq!(outcome(&error, step), expected);
 }
@@ -369,11 +373,11 @@ fn a_failed_step_ends_its_session_in_a_stable_word(
 #[rstest]
 fn a_kernels_time_out_is_the_steps_own(
     #[values(
-        SessionOutcome::ConnectTimeout,
-        SessionOutcome::HandshakeTimeout,
-        SessionOutcome::TransferTimeout
+        SessionFailure::ConnectTimeout,
+        SessionFailure::HandshakeTimeout,
+        SessionFailure::TransferTimeout
     )]
-    step: SessionOutcome,
+    step: SessionFailure,
 ) {
     assert_eq!(outcome(&io::ErrorKind::TimedOut.into(), step), step);
 }

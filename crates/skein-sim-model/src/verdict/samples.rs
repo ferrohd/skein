@@ -528,14 +528,14 @@ fn session_samples(sessions: &[Session], measure: SessionMeasure, window: Window
         Samples::Series(
             started
                 .clone()
-                .filter_map(|s| time(s.progress).map(|time| (s.started, seconds(time))))
+                .filter_map(|s| time(s.end.progress()).map(|time| (s.started, seconds(time))))
                 .collect(),
         )
     };
     match measure {
         SessionMeasure::Completed => Samples::Rate(
             started
-                .map(|session| (session.started, session.outcome.is_completed()))
+                .map(|session| (session.started, session.end.is_completed()))
                 .collect(),
         ),
         SessionMeasure::Handshake => times(|p| p.times()[1]),

@@ -13,10 +13,9 @@ use strum::VariantArray;
 use super::*;
 
 #[test]
-fn every_datagram_event_and_session_outcome_is_read_by_its_name_and_written_with_it() {
+fn every_datagram_event_and_session_failure_is_read_by_its_name_and_written_with_it() {
     assert_text_forms::<DatagramEventKind>(&["sent", "received"]);
-    assert_text_forms::<SessionOutcome>(&[
-        "completed",
+    assert_text_forms::<SessionFailure>(&[
         "connect-timeout",
         "handshake-timeout",
         "transfer-timeout",
@@ -47,66 +46,67 @@ where
     *value
 }
 
-/// Whether each session outcome is a completion, a row per outcome.
-fn completions() -> Vec<(SessionOutcome, bool)> {
-    vec![
-        (SessionOutcome::Completed, true),
-        (SessionOutcome::ConnectTimeout, false),
-        (SessionOutcome::HandshakeTimeout, false),
-        (SessionOutcome::TransferTimeout, false),
-        (SessionOutcome::BadCertificate, false),
-        (SessionOutcome::TlsAlert, false),
-        (SessionOutcome::TlsError, false),
-        (SessionOutcome::Truncated, false),
-        (SessionOutcome::WrongLength, false),
-        (SessionOutcome::Refused, false),
-        (SessionOutcome::Reset, false),
-        (SessionOutcome::Aborted, false),
-        (SessionOutcome::BrokenPipe, false),
-        (SessionOutcome::HostUnreachable, false),
-        (SessionOutcome::NetworkUnreachable, false),
-        (SessionOutcome::IoError, false),
+/// When a session that got through every step got there.
+fn answered() -> Answered {
+    Answered {
+        connect: ms(9),
+        handshake: ms(33),
+        first_byte: ms(40),
+        last_byte: ms(250),
+    }
+}
+
+/// How far a session may get.
+fn progresses() -> [Progress; 4] {
+    [
+        Progress::Connecting,
+        Progress::Connected { connect: ms(9) },
+        Progress::Handshaken {
+            connect: ms(9),
+            handshake: ms(33),
+        },
+        Progress::Answered(answered()),
     ]
 }
 
-/// The table checked whole: a row per outcome of `SessionOutcome::VARIANTS`, and each outcome's
-/// one row is what `is_completed` says. The cases below are a test per outcome on top.
+/// Every end a row may say reads back from its `outcome` and its times: `completed` with every
+/// time, each failure wherever it stopped. Only `completed` is a completion.
 #[test]
-fn every_session_outcome_but_completed_is_a_failure() {
-    let completions = completions();
-    assert_eq!(
-        completions.len(),
-        SessionOutcome::VARIANTS.len(),
-        "every outcome"
-    );
-    for &outcome in SessionOutcome::VARIANTS {
+fn a_sessions_end_reads_back_from_its_outcome_and_times() {
+    let failures = SessionFailure::VARIANTS.iter().flat_map(|&failure| {
+        progresses().map(move |progress| SessionEnd::Failed { failure, progress })
+    });
+    for end in std::iter::once(SessionEnd::Completed(answered())).chain(failures) {
         assert_eq!(
-            outcome.is_completed(),
-            one_row(&completions, outcome),
-            "{outcome}"
+            SessionEnd::read(end.outcome(), end.progress()),
+            Ok(end),
+            "{end:?}"
+        );
+        assert_eq!(
+            end.is_completed(),
+            end.outcome() == SessionEnd::COMPLETED,
+            "{end:?}"
         );
     }
 }
 
 #[rstest]
-#[case::completed(SessionOutcome::Completed)]
-#[case::connect_timeout(SessionOutcome::ConnectTimeout)]
-#[case::handshake_timeout(SessionOutcome::HandshakeTimeout)]
-#[case::transfer_timeout(SessionOutcome::TransferTimeout)]
-#[case::bad_certificate(SessionOutcome::BadCertificate)]
-#[case::tls_alert(SessionOutcome::TlsAlert)]
-#[case::tls_error(SessionOutcome::TlsError)]
-#[case::truncated(SessionOutcome::Truncated)]
-#[case::wrong_length(SessionOutcome::WrongLength)]
-#[case::refused(SessionOutcome::Refused)]
-#[case::reset(SessionOutcome::Reset)]
-#[case::aborted(SessionOutcome::Aborted)]
-#[case::broken_pipe(SessionOutcome::BrokenPipe)]
-#[case::host_unreachable(SessionOutcome::HostUnreachable)]
-#[case::network_unreachable(SessionOutcome::NetworkUnreachable)]
-#[case::io_error(SessionOutcome::IoError)]
-fn a_session_outcome_is_a_completion_only_when_completed(#[case] outcome: SessionOutcome) {
-    assert_eq!(outcome.is_completed(), one_row(&completions(), outcome));
+#[case::connecting(progresses()[0])]
+#[case::connected(progresses()[1])]
+#[case::handshaken(progresses()[2])]
+fn a_completed_session_without_every_time_is_refused(#[case] progress: Progress) {
+    assert_eq!(
+        SessionEnd::read(SessionEnd::COMPLETED, progress),
+        Err(SessionEndError::NotAnswered)
+    );
+}
+
+#[test]
+fn an_outcome_that_is_no_label_is_refused() {
+    assert!(matches!(
+        SessionEnd::read("done", Progress::Connecting),
+        Err(SessionEndError::Outcome(_))
+    ));
 }
 
 #[rstest]
@@ -116,12 +116,7 @@ fn a_session_outcome_is_a_completion_only_when_completed(#[case] outcome: Sessio
     connect: ms(9),
     handshake: ms(33),
 })]
-#[case::answered(Progress::Answered {
-    connect: ms(9),
-    handshake: ms(33),
-    first_byte: ms(40),
-    last_byte: ms(250),
-})]
+#[case::answered(Progress::Answered(answered()))]
 fn a_sessions_progress_reads_back_from_its_times(#[case] progress: Progress) {
     assert_eq!(Progress::of_times(progress.times()), Some(progress));
 }

@@ -15,8 +15,8 @@ use strum::VariantArray;
 use super::*;
 use crate::ids::Link;
 use crate::records::{
-    Acted, AirtimeCategory, AirtimeSample, InterfaceSample, PlayedEvent, RouteSample,
-    SessionOutcome, StationSample,
+    Acted, AirtimeCategory, AirtimeSample, Answered, InterfaceSample, PlayedEvent, RouteSample,
+    SessionEnd, StationSample,
 };
 use crate::scenario::{Assert, Scenario};
 use crate::testing::{flow_name, percent, static_node};
@@ -82,14 +82,13 @@ fn flows() -> BTreeMap<FlowName, FlowRecords> {
             flow_name("t"),
             FlowRecords::Sessions(vec![Session {
                 number: 0,
-                outcome: SessionOutcome::Completed,
                 started: Duration::from_secs(10),
-                progress: Progress::Answered {
+                end: SessionEnd::Completed(Answered {
                     connect: ms(10),
                     handshake: ms(30),
                     first_byte: ms(50),
                     last_byte: ms(250),
-                },
+                }),
                 bytes: 16_384,
                 mss: Some(1448),
             }]),

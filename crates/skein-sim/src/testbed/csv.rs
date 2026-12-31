@@ -29,6 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use skein_common::identity::NodeId;
 use skein_common::name::UnknownName;
+use skein_sim_model::records::SessionEndError;
 use skein_sim_model::units::Percent;
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -448,6 +449,9 @@ pub enum RowProblem {
     /// A session's times that no session has: a step without the one before.
     #[error("a session's times out of order")]
     Progress,
+    /// A session's outcome and times that no session ends with.
+    #[error(transparent)]
+    SessionEnd(#[from] SessionEndError),
 }
 
 /// Why a run's measurements cannot be read.

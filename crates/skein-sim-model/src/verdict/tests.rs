@@ -12,9 +12,9 @@ use skein_common::testing::{ms, node_id, secs};
 use super::*;
 use crate::ids::Link;
 use crate::records::{
-    Acted, AirtimeCategory, AirtimeSample, ChannelSecond, Datagram, DatagramEvent, Destination,
-    FlowRecords, InterfaceSample, PlayedEvent, Progress, RouteSample, Session, SessionOutcome,
-    StationSample, StreamSecond,
+    Acted, AirtimeCategory, AirtimeSample, Answered, ChannelSecond, Datagram, DatagramEvent,
+    Destination, FlowRecords, InterfaceSample, PlayedEvent, Progress, RouteSample, Session,
+    SessionEnd, SessionFailure, StationSample, StreamSecond,
 };
 use crate::scenario::{EventKind, Scenario};
 use crate::testing::{flow_name, percent, static_node, threshold};
@@ -418,35 +418,43 @@ fn a_session_metric_takes_each_session_started_in_the_window_that_got_there() {
         "metric = \"ttfb_s\"\nflow = \"t\"\nthresholds = [\"count == 2\", \"min == 0.05\"]",
         "metric = \"ttlb_s\"\nflow = \"t\"\nthresholds = [\"count == 2\", \"max == 0.3\"]",
     ]);
-    let session = |number, started: u64, outcome, progress| Session {
+    let session = |number, started: u64, end| Session {
         number,
-        outcome,
         started: Duration::from_secs(started),
-        progress,
+        end,
         bytes: 16_384,
         mss: Some(1448),
     };
-    let answered = |handshake, first_byte, last_byte| Progress::Answered {
-        connect: ms(10),
-        handshake: ms(handshake),
-        first_byte: ms(first_byte),
-        last_byte: ms(last_byte),
+    let completed = |handshake, first_byte, last_byte| {
+        SessionEnd::Completed(Answered {
+            connect: ms(10),
+            handshake: ms(handshake),
+            first_byte: ms(first_byte),
+            last_byte: ms(last_byte),
+        })
     };
+    let failed = |failure, progress| SessionEnd::Failed { failure, progress };
     let measured = measured(vec![(
         "t",
         FlowRecords::Sessions(vec![
-            session(0, 0, SessionOutcome::Completed, answered(30, 50, 250)),
-            session(1, 5, SessionOutcome::Completed, answered(40, 60, 300)),
+            session(0, 0, completed(30, 50, 250)),
+            session(1, 5, completed(40, 60, 300)),
             session(
                 2,
                 10,
-                SessionOutcome::TransferTimeout,
-                Progress::Handshaken {
-                    connect: ms(10),
-                    handshake: ms(35),
-                },
+                failed(
+                    SessionFailure::TransferTimeout,
+                    Progress::Handshaken {
+                        connect: ms(10),
+                        handshake: ms(35),
+                    },
+                ),
             ),
-            session(3, 15, SessionOutcome::ConnectTimeout, Progress::Connecting),
+            session(
+                3,
+                15,
+                failed(SessionFailure::ConnectTimeout, Progress::Connecting),
+            ),
         ]),
     )]);
     assert_eq!(
@@ -747,11 +755,10 @@ fn each_sample_is_at_its_sending_silence_event_second_or_session() {
         "metric = \"handshake_s\"\nflow = \"t\"\nthresholds = [\"max < 1\"]",
         "metric = \"busy_pct\"\nthresholds = [\"max < 100\"]",
     ]);
-    let session = |number, started: u64, outcome, progress| Session {
+    let session = |number, started: u64, end| Session {
         number,
-        outcome,
         started: Duration::from_secs(started),
-        progress,
+        end,
         bytes: 16_384,
         mss: Some(1448),
     };
@@ -781,15 +788,21 @@ fn each_sample_is_at_its_sending_silence_event_second_or_session() {
                 session(
                     0,
                     5,
-                    SessionOutcome::Completed,
-                    Progress::Answered {
+                    SessionEnd::Completed(Answered {
                         connect: ms(10),
                         handshake: ms(30),
                         first_byte: ms(50),
                         last_byte: ms(250),
+                    }),
+                ),
+                session(
+                    1,
+                    20,
+                    SessionEnd::Failed {
+                        failure: SessionFailure::ConnectTimeout,
+                        progress: Progress::Connecting,
                     },
                 ),
-                session(1, 20, SessionOutcome::ConnectTimeout, Progress::Connecting),
             ]),
         ),
     ]);
