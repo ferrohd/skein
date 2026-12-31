@@ -12,7 +12,6 @@ use std::time::Duration;
 use skein_common::non_empty::NonEmpty;
 use thiserror::Error;
 
-use crate::comparison::{Compare, Taken};
 use crate::records::{Measurements, PlayedEvent};
 use crate::scenario::{Aggregation, Assert, Bounded, EventKind, FlowName, Run, Threshold};
 
@@ -23,6 +22,7 @@ mod statistics;
 #[cfg(test)]
 mod test_support;
 
+pub(crate) use samples::{marks, numbers};
 pub use statistics::{Numbers, Samples, YesNo};
 
 /// A window of the run: `[start, end)`, from its t = 0; empty if it ends at its start or before.
@@ -252,36 +252,25 @@ pub(crate) fn verdicts<A: Copy + Into<Aggregation>>(
     })
 }
 
-/// The value of `compare` in `run`, by what it measured, `measured`: its aggregation of the run's
-/// samples in its window (ADR-173); `None` if there were none.
-///
-/// # Errors
-/// [`VerdictError`] if `measured` lacks the records of the metric's flow, or holds another kind of
-/// records for it.
-pub fn value(
-    compare: &Compare,
-    run: &Run,
-    measured: &Measurements,
-) -> Result<Option<f64>, VerdictError> {
-    let of = compare.window();
-    Ok(match compare.taken() {
-        Taken::Trend {
-            metric,
-            aggregation,
-        } => samples::numbers(metric, of, run, measured)?.aggregate(*aggregation),
-        Taken::Rate {
-            metric,
-            aggregation,
-        } => samples::marks(metric, of, run, measured)?.aggregate(*aggregation),
-    })
-}
-
 /// The asserts of `other`, a run of another scenario, if they can judge `run`: it has the same
 /// nodes, and the same flows, each with its name and kind, in the same order.
 ///
 /// # Errors
 /// [`Misfit`]: the nodes or the flows differ.
 pub fn fits<'r, 'a>(run: &'r Run, other: &'a Run) -> Result<Fitting<'r, 'a>, Misfit> {
+    alike(run, other).map(|()| Fitting {
+        run,
+        asserts: other.asserts(),
+    })
+}
+
+/// Whether `run` and `other` have the same nodes, and the same flows, each with its name and kind,
+/// in the same order: what [`fits`] asks of another scenario's run, and a comparison of a
+/// variant's run ([`Comparisons::fit`](crate::comparison::Comparisons::fit)).
+///
+/// # Errors
+/// [`Misfit`]: the nodes or the flows differ.
+pub(crate) fn alike(run: &Run, other: &Run) -> Result<(), Misfit> {
     if !run.nodes().keys().eq(other.nodes().keys()) {
         return Err(Misfit::Nodes);
     }
@@ -291,13 +280,11 @@ pub fn fits<'r, 'a>(run: &'r Run, other: &'a Run) -> Result<Fitting<'r, 'a>, Mis
             .map(|flow| (flow.name().clone(), flow.traffic().kind()))
             .collect::<Vec<_>>()
     };
-    if flows(run) != flows(other) {
-        return Err(Misfit::Flows);
+    if flows(run) == flows(other) {
+        Ok(())
+    } else {
+        Err(Misfit::Flows)
     }
-    Ok(Fitting {
-        run,
-        asserts: other.asserts(),
-    })
 }
 
 /// Why another scenario's asserts cannot judge a run.

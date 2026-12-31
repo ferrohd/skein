@@ -287,6 +287,32 @@ fn compare_refuses_a_run_whose_flows_are_not_its_variants() {
 }
 
 #[test]
+fn compare_refuses_a_run_that_lasted_another_time_than_its_variants() {
+    let dir = fresh("compare-duration");
+    let file = comparison_file(&dir, FASTER);
+    let mut runs = runs(&dir);
+    let sub = dir.join("longer");
+    fs::create_dir(&sub).expect("a directory");
+    let path = sub.join("repair-fast.toml");
+    let text = scenario_text("repair-fast", 4, "").replace("duration_s = 10", "duration_s = 20");
+    fs::write(&path, text).expect("the scenario");
+    let loaded = Scenario::load(&path).expect("valid");
+    let longer = RunDir::create(sub.join("run"), &loaded, loaded.default_run()).expect("made");
+    longer.record_end(Ok(RunEnding::Elapsed)).expect("recorded");
+    runs.push(longer.path().to_owned());
+    let Outcome { code, stderr, .. } = compare(&file, &runs, &dir.join("compared"));
+    assert_eq!(code, Some(2), "{stderr}");
+    assert_eq!(
+        stderr,
+        format!(
+            "skein-sim: the run in {} cannot be compared as a run of variant fast: it lasted 20 s, \
+             and the variant's runs last 10 s\n",
+            longer.path().display()
+        )
+    );
+}
+
+#[test]
 fn compare_refuses_an_invalid_comparison_file_with_each_problem_at_its_place() {
     let dir = fresh("compare-invalid");
     let file = comparison_file(&dir, &FASTER.replace("[\"stock\"]", "[]"));

@@ -9,6 +9,10 @@
 //! against every variant it names), takes one aggregation of each run's samples, and compares a
 //! variant's runs with each of its baselines' runs:
 //!
+//! - **A run of a variant:** a run is compared as a run of the variant of its scenario once it
+//!   has that variant's nodes, flows and duration at its size ([`Comparisons::fit`]), so every
+//!   comparison measures what it was checked against. Only the proof this gives, [`Comparable`],
+//!   takes the comparisons' values of a run.
 //! - **One value per run:** the aggregation of the run's samples, as an assert's threshold takes it
 //!   (ADR-127); samples are never pooled across runs.
 //! - **Pairs by seed:** a run of the variant and a run of the baseline with one seed are a pair,
@@ -29,13 +33,17 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use skein_common::non_empty::NonEmpty;
+use thiserror::Error;
 
+use crate::records::Measurements;
 use crate::scenario::{
-    Aggregation, FlowWindow, Metric, MetricRef, RateAggregation, RateMetric, Scenario,
-    ScenarioName, TrendAggregation, TrendMetric,
+    Aggregation, FlowWindow, Metric, MetricRef, NodeCount, RateAggregation, RateMetric,
+    RebuildError, Run, Scenario, ScenarioName, TrendAggregation, TrendMetric,
 };
+use crate::verdict::{self, Misfit, VerdictError};
 
 mod bound;
 mod check;
@@ -96,6 +104,154 @@ impl Comparisons {
             .iter()
             .find(|(_, variant)| variant.scenario.name() == scenario)
     }
+
+    /// `run`, of `size` nodes (its recorded size), as a run of the variant of its scenario: it has
+    /// the nodes, flows and duration of the variant's run of that size, which every comparison
+    /// that names the variant was checked against.
+    ///
+    /// # Errors
+    /// [`Incomparable`]: its scenario is no variant's, the variant's scenario has no run of
+    /// `size`, or the variant's run of `size` is unlike `run`.
+    pub fn fit<'c, 'r>(
+        &'c self,
+        run: &'r Run,
+        size: NodeCount,
+    ) -> Result<Comparable<'c, 'r>, Incomparable> {
+        let (variant, of) = self
+            .variant_of(run.name())
+            .ok_or_else(|| Incomparable::NoVariant {
+                scenario: run.name().clone(),
+                comparisons: self.name.clone(),
+            })?;
+        let expected = of.scenario.recorded_run(size)?;
+        let unlike = |source| Incomparable::Unlike {
+            variant: variant.clone(),
+            source,
+        };
+        verdict::alike(run, &expected).map_err(|misfit| unlike(Unlike::Fit(misfit)))?;
+        if run.duration() != expected.duration() {
+            return Err(unlike(Unlike::Duration {
+                run: run.duration(),
+                variant: expected.duration(),
+            }));
+        }
+        Ok(Comparable {
+            comparisons: self,
+            variant,
+            run,
+        })
+    }
+}
+
+/// A run the comparisons can compare, as a run of a variant: of the variant's scenario, with the
+/// nodes, flows and duration of its run of that size. Only [`Comparisons::fit`] makes one, and only
+/// one gives the comparisons' values of its run ([`Self::values`]).
+///
+/// ```compile_fail,E0451
+/// use skein_sim_model::comparison::{Comparable, Comparisons, VariantName};
+/// use skein_sim_model::scenario::Run;
+///
+/// fn forged<'c, 'r>(
+///     comparisons: &'c Comparisons,
+///     variant: &'c VariantName,
+///     run: &'r Run,
+/// ) -> Comparable<'c, 'r> {
+///     Comparable { comparisons, variant, run }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Comparable<'c, 'r> {
+    comparisons: &'c Comparisons,
+    variant: &'c VariantName,
+    run: &'r Run,
+}
+
+impl<'c, 'r> Comparable<'c, 'r> {
+    /// The run's variant.
+    #[must_use]
+    pub const fn variant(self) -> &'c VariantName {
+        self.variant
+    }
+
+    /// The run.
+    #[must_use]
+    pub const fn run(self) -> &'r Run {
+        self.run
+    }
+
+    /// What the comparisons measure, in the file's order: the metrics [`Self::values`] reads the
+    /// samples of.
+    pub fn metrics(self) -> impl Iterator<Item = MetricRef<'c>> {
+        self.comparisons.compares.iter().map(Compare::metric)
+    }
+
+    /// Each comparison's value of the run, in the file's order, by what it measured, `measured`:
+    /// its aggregation of the run's samples in its window (ADR-173); `None` without any.
+    ///
+    /// # Errors
+    /// [`VerdictError`] if `measured` lacks the records of a flow a comparison measures, or holds
+    /// another kind of records for it.
+    pub fn values(self, measured: &Measurements) -> Result<Vec<Option<f64>>, VerdictError> {
+        let value = |compare: &Compare| {
+            let (of, run) = (compare.window, self.run);
+            Ok(match &compare.taken {
+                Taken::Trend {
+                    metric,
+                    aggregation,
+                } => verdict::numbers(metric, of, run, measured)?.aggregate(*aggregation),
+                Taken::Rate {
+                    metric,
+                    aggregation,
+                } => verdict::marks(metric, of, run, measured)?.aggregate(*aggregation),
+            })
+        };
+        self.comparisons.compares.iter().map(value).collect()
+    }
+}
+
+/// Why a run cannot be compared as a run of a variant.
+#[derive(Debug, Clone, PartialEq, Error)]
+pub enum Incomparable {
+    /// Its scenario is no variant's.
+    #[error("its scenario {scenario} is no variant's in {comparisons}")]
+    NoVariant {
+        /// Its scenario.
+        scenario: ScenarioName,
+        /// The comparisons'.
+        comparisons: ComparisonName,
+    },
+    /// Its variant's scenario has no run of its size.
+    #[error(transparent)]
+    Size(#[from] RebuildError),
+    /// Its variant's run of its size is unlike it.
+    #[error("it cannot be compared as a run of variant {variant}")]
+    Unlike {
+        /// The variant.
+        variant: VariantName,
+        /// How.
+        #[source]
+        source: Unlike,
+    },
+}
+
+/// How a run is unlike its variant's run of its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum Unlike {
+    /// Its nodes or flows.
+    #[error(transparent)]
+    Fit(Misfit),
+    /// Its duration: each comparison's window was checked against the variant's.
+    #[error(
+        "it lasted {} s, and the variant's runs last {} s",
+        run.as_secs_f64(),
+        variant.as_secs_f64()
+    )]
+    Duration {
+        /// The run's.
+        run: Duration,
+        /// The variant's runs'.
+        variant: Duration,
+    },
 }
 
 /// A variant: the scenario its runs ran, which tells them apart from the other variants' runs.
@@ -145,12 +301,6 @@ impl Compare {
             Taken::Trend { metric, .. } => MetricRef::Trend(metric),
             Taken::Rate { metric, .. } => MetricRef::Rate(metric),
         }
-    }
-
-    /// Its metric with what it takes of each run's samples.
-    #[must_use]
-    pub(crate) const fn taken(&self) -> &Taken {
-        &self.taken
     }
 
     /// When: the samples of each run in this window, from the run's t = 0.

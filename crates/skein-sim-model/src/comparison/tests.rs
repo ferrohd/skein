@@ -7,8 +7,9 @@
 use rstest::rstest;
 
 use super::*;
+use crate::records::{FlowRecords, StreamSecond};
 use crate::scenario::MetricKind;
-use crate::testing::static_node;
+use crate::testing::{flow_name, node_count, static_node};
 
 /// A scenario named `name` of nodes 1 and 4, both with EUDs, and the flows `traffic`.
 fn scenario(name: &str, traffic: &str) -> String {
@@ -91,6 +92,114 @@ fn a_run_is_put_in_the_variant_of_its_scenario() {
     assert_eq!(of("chain-mesh24"), Some("mesh24"));
     assert_eq!(of("chain-dual"), Some("dual"));
     assert_eq!(of("chain"), None);
+}
+
+/// The default run of the scenario `text`.
+fn run_of(text: &str) -> Run {
+    Scenario::from_text(text)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .into_default_run()
+}
+
+#[test]
+fn a_run_of_a_variants_scenario_is_compared_as_a_run_of_that_variant() {
+    let loaded = load(&text(GAIN), &files()).unwrap_or_else(|e| panic!("{e}"));
+    let run = run_of(&scenario("chain-mesh24", BULK));
+    let comparable = loaded
+        .fit(&run, node_count(2))
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(comparable.variant().as_str(), "mesh24");
+    assert!(
+        std::ptr::eq(comparable.run(), &raw const run),
+        "the run it fits"
+    );
+    let metrics: Vec<MetricKind> = comparable.metrics().map(MetricRef::kind).collect();
+    assert_eq!(metrics, [MetricKind::ThroughputMbps]);
+}
+
+/// Variant `dual`'s name.
+fn dual() -> VariantName {
+    VariantName::try_from("dual".to_owned()).expect("a name")
+}
+
+#[rstest]
+#[case::of_no_variants_scenario(
+    scenario("chain", BULK),
+    2,
+    Incomparable::NoVariant {
+        scenario: ScenarioName::try_from("chain".to_owned()).expect("a name"),
+        comparisons: ComparisonName::try_from("band-gain".to_owned()).expect("a name"),
+    }
+)]
+#[case::of_other_flows(
+    scenario("chain-dual", ""),
+    2,
+    Incomparable::Unlike { variant: dual(), source: Unlike::Fit(Misfit::Flows) }
+)]
+#[case::of_other_nodes(
+    format!(
+        "name = \"chain-dual\"\nduration_s = 120\nseed = 1\n{}eud = {{ attached = true }}\n\
+         {}eud = {{ attached = true }}\n{}",
+        static_node(1, 0.0),
+        static_node(5, 100.0),
+        BULK.replace("to = 4", "to = 5")
+    ),
+    2,
+    Incomparable::Unlike { variant: dual(), source: Unlike::Fit(Misfit::Nodes) }
+)]
+#[case::of_a_size_the_variant_has_not(
+    scenario("chain-dual", BULK) + &static_node(7, 200.0),
+    3,
+    Incomparable::Size(RebuildError::NotItsScenario { nodes: node_count(3), scenario: node_count(2) })
+)]
+#[case::of_another_duration(
+    scenario("chain-dual", BULK).replace("duration_s = 120", "duration_s = 60"),
+    2,
+    Incomparable::Unlike {
+        variant: dual(),
+        source: Unlike::Duration { run: Duration::from_secs(60), variant: Duration::from_secs(120) },
+    }
+)]
+fn a_run_unlike_its_variants_run_is_not_compared(
+    #[case] run: String,
+    #[case] size: u8,
+    #[case] expected: Incomparable,
+) {
+    let loaded = load(&text(GAIN), &files()).unwrap_or_else(|e| panic!("{e}"));
+    let run = run_of(&run);
+    assert_eq!(loaded.fit(&run, node_count(size)).err(), Some(expected));
+}
+
+#[test]
+fn a_comparable_runs_values_are_each_comparisons_aggregation_of_its_samples() {
+    let loaded = load(&text(GAIN), &files()).unwrap_or_else(|e| panic!("{e}"));
+    let run = run_of(&scenario("chain-dual", BULK));
+    let comparable = loaded
+        .fit(&run, node_count(2))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let second = |t: u64, bytes: u64| StreamSecond {
+        t: Duration::from_secs(t),
+        bytes,
+    };
+    let measured = Measurements {
+        end: Duration::from_secs(120),
+        flows: BTreeMap::from([(
+            flow_name("bulk"),
+            FlowRecords::Stream(vec![
+                second(30, 9_000_000),
+                second(31, 1_000_000),
+                second(32, 2_000_000),
+                second(33, 3_000_000),
+            ]),
+        )]),
+        ..Measurements::default()
+    };
+    // `gain` takes the seconds from 30 s, which start at 30, 31 and 32 s: 8, 16 and 24 Mb/s.
+    assert_eq!(comparable.values(&measured), Ok(vec![Some(16.0)]));
+    assert_eq!(
+        comparable.values(&Measurements::default()),
+        Err(VerdictError::NoRecords(flow_name("bulk")))
+    );
 }
 
 #[test]
