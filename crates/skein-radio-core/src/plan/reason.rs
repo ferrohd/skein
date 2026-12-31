@@ -174,7 +174,7 @@ impl fmt::Display for StartReason {
     }
 }
 
-/// Why a band's TX power is set (05 §5.2 step 6).
+/// Why a band's TX power is set (05 §5.2 step 4, ADR-193).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
 #[strum_discriminants(
     name(TxPowerReasonKind),
@@ -183,16 +183,18 @@ impl fmt::Display for StartReason {
     doc = "The kind of a [`TxPowerReason`]. The text form is its label."
 )]
 pub enum TxPowerReason {
-    /// The band starts in the same plan (05 §5.2 steps 5 and 6), so its TX power is set anew.
-    #[strum_discriminants(strum(to_string = "started"))]
-    Started,
+    /// The band starts next in the same plan, and its TX power is set before every start, so
+    /// that it never joins at the driver's default power (05 §5.2 step 4, ADR-193 item 2).
+    #[strum_discriminants(strum(to_string = "before-start"))]
+    BeforeStart,
     /// radiod started the band and has no record of setting its TX power since, and no reading
-    /// shows it.
+    /// after the join shows it.
     #[strum_discriminants(strum(to_string = "not-set"))]
     NotSet,
-    /// The driver reads back this level, and the formula gives another (drift that announces
-    /// nothing, ADR-183 item 4). Compared only with the card's maximum read too, so the formula's
-    /// level is the one the driver can set (ADR-183 item 5).
+    /// The driver reads back this level after the join, and the formula gives another (drift
+    /// that announces nothing, ADR-183 item 4). Compared only after the join, as mac80211 reports
+    /// no level before it (ADR-193 item 1, A12), and only with the card's maximum read too, so
+    /// the formula's level is the one the driver can set (ADR-183 item 5).
     #[strum_discriminants(strum(to_string = "read-back-differs"))]
     ReadBack(TxLevel),
     /// radiod set this level, and the formula now gives another: the band's antenna data or power
@@ -219,7 +221,7 @@ impl fmt::Display for TxPowerReason {
         let kind = self.kind();
         match self {
             Self::ReadBack(level) | Self::Recorded(level) => write!(f, "{kind} ({level})"),
-            Self::Started | Self::NotSet => write!(f, "{kind}"),
+            Self::BeforeStart | Self::NotSet => write!(f, "{kind}"),
         }
     }
 }

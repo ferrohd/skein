@@ -183,8 +183,11 @@ fn a_failed_action_leaves_only_its_band_to_the_next_wake_up() {
     let t0 = testing::start();
     let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
     let plan = run_of(core.handle(Input::Observed(unread()), t0));
-    // mesh24's start fails, so its TX power is not set; mesh5 runs all.
-    assert_eq!(plan.mesh24().actions()[0].kind(), BandActionKind::Start);
+    // mesh24's start fails after its TX power was set; mesh5 runs all.
+    assert_eq!(
+        plan.mesh24().actions().last().map(BandAction::kind),
+        Some(BandActionKind::Start)
+    );
     let ran = testing::ran(plan, failed(BandActionKind::Start), BandResult::Done);
     let step = core.handle(Input::Ran(ran), t0);
     assert_eq!(step.outcome(), &Outcome::Unconverged(Bands::Mesh24));
@@ -208,7 +211,7 @@ fn a_failed_action_leaves_only_its_band_to_the_next_wake_up() {
     assert_eq!(step.outcome(), &Outcome::Planned(Bands::Mesh24));
     assert_eq!(
         run_of(step).to_string(),
-        "mesh24: start: not-started\nmesh24: set-tx-power 15 dBm: started\nmesh5: nothing to do: runs\n"
+        "mesh24: set-tx-power 15 dBm: before-start\nmesh24: start: not-started\nmesh5: nothing to do: runs\n"
     );
 }
 
@@ -223,11 +226,11 @@ enum NextWakeUp {
     PeriodicDeadline,
 }
 
-/// `plan` run with `mesh24`'s first action, its start, failing, and every `mesh5` action done.
+/// `plan` run with `mesh24`'s last action, its start, failing, and every `mesh5` action done.
 #[track_caller]
 fn ran_with_mesh24_failing(plan: Plan) -> Ran {
     assert_eq!(
-        plan.mesh24().actions().first().map(BandAction::kind),
+        plan.mesh24().actions().last().map(BandAction::kind),
         Some(BandActionKind::Start),
         "{plan}"
     );
@@ -280,7 +283,7 @@ fn a_failed_band_is_planned_again_at_the_next_wake_up_with_no_backoff(#[case] ne
         plan = run_of(step);
         assert_eq!(
             plan.to_string(),
-            "mesh24: start: not-started\nmesh24: set-tx-power 15 dBm: started\nmesh5: nothing to do: runs\n",
+            "mesh24: set-tx-power 15 dBm: before-start\nmesh24: start: not-started\nmesh5: nothing to do: runs\n",
             "attempt {attempt}"
         );
     }
@@ -328,11 +331,11 @@ fn before_its_first_plan_the_status_has_no_steps() {
     }
 }
 
-/// A `SetTxPower` that failed is not recorded as set, so while the card's maximum is unread (no
-/// read-back is compared then, ADR-183 item 5) the next wake-up sets it again, rather than trust
-/// a level that never reached the driver.
+/// ADR-193: the TX power is set before the start, and the shell runs none of a band's actions
+/// after one that fails, so a band whose TX power cannot be set is not started, and the next
+/// wake-up tries both again.
 #[test]
-fn a_failed_set_tx_power_is_not_recorded_and_the_next_wake_up_sets_it() {
+fn a_band_whose_tx_power_fails_before_its_start_is_not_started() {
     let t0 = testing::start();
     let (mut core, _) = RadioCore::start(testing::desired(GROUND), t0);
     let plan = run_of(core.handle(Input::Observed(unread()), t0));
@@ -340,14 +343,7 @@ fn a_failed_set_tx_power_is_not_recorded_and_the_next_wake_up_sets_it() {
     let step = core.handle(Input::Ran(ran), t0);
     assert_eq!(step.outcome(), &Outcome::Unconverged(Bands::Mesh24));
     let mesh24 = &core.status().bands[Band::Mesh24];
-    assert_eq!(
-        mesh24.applied,
-        Applied::Started {
-            plan: (),
-            tx_power: None
-        },
-        "started, its TX power not set"
-    );
+    assert_eq!(mesh24.applied, Applied::Stopped, "not started");
     assert_eq!(
         mesh24.failure.map(|failure| failure.action),
         Some(BandActionKind::SetTxPower)
@@ -360,8 +356,52 @@ fn a_failed_set_tx_power_is_not_recorded_and_the_next_wake_up_sets_it() {
     let step = core.handle(Input::Observed(unread()), t0);
     assert_eq!(
         run_of(step).to_string(),
-        "mesh24: set-tx-power 15 dBm: not-set\nmesh5: nothing to do: runs\n"
+        "mesh24: set-tx-power 15 dBm: before-start\n\
+         mesh24: start: not-started\n\
+         mesh5: nothing to do: runs\n"
     );
+}
+
+/// A `SetTxPower` that failed on a running band is not recorded as set: the record keeps the
+/// level radiod did set, so the next wake-up sets the formula's again, rather than trust a level
+/// that never reached the driver (before the join no read-back is compared, ADR-193 item 1).
+#[test]
+fn a_failed_set_tx_power_on_a_running_band_is_not_recorded_and_the_next_wake_up_sets_it() {
+    let t0 = testing::start();
+    let mut core = converged(GROUND, t0);
+    let card = Readings {
+        card_max: Reading::Known(TxLevel::from_dbm(12)),
+        ..Readings::UNKNOWN
+    };
+    let read = PerBand::new(card, Readings::UNKNOWN);
+    let expected = "mesh24: set-tx-power 12 dBm: recorded-differs (15 dBm)\n\
+                    mesh5: nothing to do: runs\n";
+    observes(
+        &core.handle(Input::Event(EventSource::Nl80211), t0),
+        Wake::Event(EventSource::Nl80211),
+    );
+    let plan = run_of(core.handle(Input::Observed(read), t0));
+    assert_eq!(plan.to_string(), expected);
+    let ran = plan
+        .ran(failed(BandActionKind::SetTxPower), BandResult::Done, read)
+        .expect("the plan's own action");
+    let step = core.handle(Input::Ran(ran), t0);
+    assert_eq!(step.outcome(), &Outcome::Unconverged(Bands::Mesh24));
+    assert_eq!(
+        core.status().bands[Band::Mesh24].applied,
+        Applied::Started {
+            plan: (),
+            tx_power: Some(TxLevel::from_dbm(15))
+        },
+        "the level radiod set, not the one that failed"
+    );
+
+    observes(
+        &core.handle(Input::Event(EventSource::Nl80211), t0),
+        Wake::Event(EventSource::Nl80211),
+    );
+    let step = core.handle(Input::Observed(read), t0);
+    assert_eq!(run_of(step).to_string(), expected);
 }
 
 #[rstest]

@@ -77,7 +77,7 @@ fn every_reasons_kind_has_a_text_form() {
         "unrecorded",
     ]);
     assert_text_forms::<TxPowerReasonKind>(&[
-        "started",
+        "before-start",
         "not-set",
         "read-back-differs",
         "recorded-differs",
