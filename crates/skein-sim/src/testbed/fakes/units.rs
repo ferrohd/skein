@@ -12,7 +12,7 @@ use skein_common::identity::NodeId;
 use skein_common::name::UnknownName;
 use skein_systemd::{ActiveState, Job, JobResult, SystemdError};
 
-use super::{Call, CallLog};
+use super::{Call, CallLog, Refused};
 use crate::testbed::lock;
 use crate::testbed::units::{ContainerUnits, MediumUnit, Unit};
 
@@ -55,7 +55,7 @@ impl FakeUnits {
     fn no_job(&self, call: Call) -> impl Future<Output = Result<(), SystemdError>> + Send + use<> {
         let made = self.log.call(call);
         async move {
-            made.await.map_err(|_refused| {
+            made.await.map_err(|Refused| {
                 SystemdError::Bus(zbus::Error::Failure(format!("{call:?} fails")))
             })
         }
@@ -85,7 +85,7 @@ impl FakeUnits {
         };
         let listener = Arc::clone(&self.listener);
         async move {
-            made.await.map_err(|_refused| failed(Job::Start, unit))?;
+            made.await.map_err(|Refused| failed(Job::Start, unit))?;
             if let Some(socket) = socket {
                 let bound = UnixListener::bind(socket).expect("wmediumd's socket");
                 *lock(&listener) = Some(bound);
@@ -100,7 +100,7 @@ impl FakeUnits {
         unit: Unit,
     ) -> impl Future<Output = Result<(), SystemdError>> + Send + use<> {
         let made = self.log.call(Call::StopUnit(unit));
-        async move { made.await.map_err(|_refused| failed(Job::Stop, unit)) }
+        async move { made.await.map_err(|Refused| failed(Job::Stop, unit)) }
     }
 }
 
@@ -119,7 +119,7 @@ impl MediumUnit for FakeUnits {
         async move {
             answered
                 .await
-                .map_err(|_refused| SystemdError::UnknownState {
+                .map_err(|Refused| SystemdError::UnknownState {
                     unit: unit.into(),
                     source: UnknownName::of::<ActiveState>("broken"),
                 })

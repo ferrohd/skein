@@ -49,10 +49,10 @@ struct FakeState {
 impl NodeStates for FakeStates {
     type State = FakeState;
 
-    fn open(&self, node: NodeId) -> impl Future<Output = Result<FakeState, PortError>> + Send {
+    fn open(&self, node: NodeId) -> impl Future<Output = Result<FakeState, OpenError>> + Send {
         self.opened.record(node);
         future::ready(if self.refuses == Some(node) {
-            Err(PortError::Netlink(NetlinkError::NoReply))
+            Err(OpenError::Netlink(NetlinkError::NoReply))
         } else {
             Ok(FakeState {
                 node,
@@ -68,7 +68,7 @@ impl FakeState {
     async fn dump(&self, name: &'static str) -> Result<bool, ScrapeError> {
         tokio::time::sleep(self.script.takes).await;
         if self.script.failing == Some(name) {
-            return Err(ScrapeError::Port(PortError::Netlink(NetlinkError::NoReply)));
+            return Err(ScrapeError::Dump(NetlinkError::NoReply));
         }
         let now = Instant::now().saturating_duration_since(self.start);
         Ok(self
@@ -317,7 +317,7 @@ async fn a_node_whose_state_cannot_be_opened_ends_the_metrics(
 #[test]
 fn failures_are_counted_by_kind_and_cleared_each_minute() {
     let mut failures = Failures::new(FAILURES_LOGGED_EVERY);
-    let reply = || ScrapeError::Port(PortError::Netlink(NetlinkError::NoReply));
+    let reply = || ScrapeError::Dump(NetlinkError::NoReply);
     let batman = || ScrapeError::Batman(BatmanError::Interface(UnknownName::of::<Band>("eth0")));
     failures.extend([reply(), reply(), batman()]);
     for _ in 1..FAILURES_LOGGED_EVERY {

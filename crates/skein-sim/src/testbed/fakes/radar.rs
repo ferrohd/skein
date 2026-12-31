@@ -7,7 +7,7 @@ use std::future::Future;
 
 use super::{Call, CallLog};
 use crate::testbed::plan::Radio;
-use crate::testbed::ports::{PortError, Radar};
+use crate::testbed::ports::{Radar, RadarError};
 
 /// Fake debugfs.
 #[derive(Debug)]
@@ -26,7 +26,7 @@ impl Radar for FakeRadar {
     fn simulate_radar(
         &mut self,
         radio: Radio,
-    ) -> impl Future<Output = Result<(), PortError>> + Send {
+    ) -> impl Future<Output = Result<(), RadarError>> + Send {
         self.log.call(Call::SimulateRadar(radio))
     }
 }

@@ -24,7 +24,7 @@ use tokio::runtime::Handle;
 use super::netlink::{Connection, GONE, NetlinkError, Opened, refused};
 use super::netns::in_netns;
 use super::plan::{LinkState, NodeBed, VethEnd};
-use super::ports::{LinkEvents, Links, NetnsFd, Placed, PlacedVeth, PortError};
+use super::ports::{LinkError, LinkEvents, Links, NetnsFd, Placed, PlacedVeth};
 
 /// The links port over rtnetlink.
 #[derive(Debug)]
@@ -34,8 +34,8 @@ impl Rtnl {
     /// Opens the socket, its connection run on `runtime`.
     ///
     /// # Errors
-    /// [`PortError::Netlink`] if the socket cannot be opened.
-    pub(crate) fn connect(runtime: &Handle) -> Result<Self, PortError> {
+    /// [`NetlinkError`] if the socket cannot be opened.
+    pub(crate) fn connect(runtime: &Handle) -> Result<Self, NetlinkError> {
         Ok(Self(Socket(
             Opened::<rtnetlink::Handle>::open(runtime)?.spawn(),
         )))
@@ -43,7 +43,7 @@ impl Rtnl {
 }
 
 impl Links for Rtnl {
-    async fn add_eud_link(&self, link: PlacedVeth<'_>) -> Result<(), PortError> {
+    async fn add_eud_link(&self, link: PlacedVeth<'_>) -> Result<(), LinkError> {
         let ends = link.ends();
         let [node_end, eud_end] = ends;
         let peer = end(LinkMessageBuilder::<LinkUnspec>::new(), eud_end).build();
@@ -76,15 +76,16 @@ impl Links for Rtnl {
 }
 
 impl LinkEvents for Rtnl {
-    async fn set_state(&self, end: Placed<'_, VethEnd>) -> Result<(), PortError> {
+    async fn set_state(&self, end: Placed<'_, VethEnd>) -> Result<(), LinkError> {
         set_state(end).await
     }
 
-    async fn detach_node(&self, node: &NetnsFd) -> Result<(), PortError> {
-        Socket::open_in(node).await?.detach().await
+    async fn detach_node(&self, node: &NetnsFd) -> Result<(), LinkError> {
+        let socket = Socket::open_in(node).await?;
+        socket.detach().await.map_err(LinkError::from)
     }
 
-    async fn clear_node(&self, node: Placed<'_, &NodeBed>) -> Result<(), PortError> {
+    async fn clear_node(&self, node: Placed<'_, &NodeBed>) -> Result<(), LinkError> {
         let eud = node.eud_port();
         Socket::open_in(node.netns())
             .await?
@@ -110,15 +111,17 @@ fn end<T>(builder: LinkMessageBuilder<T>, end: Placed<'_, VethEnd>) -> LinkMessa
 }
 
 /// Gives `end` its IPv4 address, `ip`, over a connection made in its namespace.
-async fn add_ip(end: Placed<'_, VethEnd>, ip: Ipv4Addr) -> Result<(), PortError> {
+async fn add_ip(end: Placed<'_, VethEnd>, ip: Ipv4Addr) -> Result<(), LinkError> {
     let (end, netns) = end.into_parts();
-    Socket::open_in(netns).await?.add_ip(end, ip).await
+    let socket = Socket::open_in(netns).await?;
+    socket.add_ip(end, ip).await.map_err(LinkError::from)
 }
 
 /// Brings `end` up or down as its state says, over a connection made in its namespace.
-async fn set_state(end: Placed<'_, VethEnd>) -> Result<(), PortError> {
+async fn set_state(end: Placed<'_, VethEnd>) -> Result<(), LinkError> {
     let (end, netns) = end.into_parts();
-    Socket::open_in(netns).await?.set_state(end).await
+    let socket = Socket::open_in(netns).await?;
+    socket.set_state(end).await.map_err(LinkError::from)
 }
 
 /// An rtnetlink socket: its [`Connection`], whose task owns the socket and is aborted when this is
@@ -130,9 +133,9 @@ struct Socket(Connection<rtnetlink::Handle>);
 impl Socket {
     /// A socket in `netns`, made by a thread that entered the namespace and ends afterwards
     /// ([`in_netns`]); its connection runs on the current runtime.
-    async fn open_in(netns: &NetnsFd) -> Result<Self, PortError> {
+    async fn open_in(netns: &NetnsFd) -> Result<Self, LinkError> {
         let opened = in_netns(&netns.entrance(), |runtime| {
-            Ok(Opened::<rtnetlink::Handle>::open(runtime)?)
+            Opened::<rtnetlink::Handle>::open(runtime).map_err(LinkError::from)
         })
         .await?;
         Ok(Self(opened.spawn()))
@@ -155,7 +158,7 @@ impl Socket {
     }
 
     /// Takes every link of its namespace that has a master out of it.
-    async fn detach(self) -> Result<(), PortError> {
+    async fn detach(self) -> Result<(), NetlinkError> {
         for link in self.links().await? {
             // The attributes grow with the kernel's: `matches!` takes the one wanted.
             let enslaved = link
@@ -170,14 +173,14 @@ impl Socket {
             match set.map_err(refused) {
                 // Gone since the dump: nothing left to take out.
                 Ok(()) | Err(NetlinkError::Refused(GONE)) => {}
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(e),
             }
         }
         Ok(())
     }
 
     /// Removes every link of its namespace but the loopback and `eud`.
-    async fn clear(self, eud: Option<VethEnd>) -> Result<(), PortError> {
+    async fn clear(self, eud: Option<VethEnd>) -> Result<(), NetlinkError> {
         let links = self.links().await?;
         let keep =
             |name: &str| name == LOOPBACK || eud.is_some_and(|end| end.name().as_str() == name);
@@ -202,14 +205,14 @@ impl Socket {
             match removed.map_err(refused) {
                 // Gone with one removed before it, such as a veth's peer.
                 Ok(()) | Err(NetlinkError::Refused(GONE)) => {}
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(e),
             }
         }
         Ok(())
     }
 
     /// Gives `end` its IPv4 address, `ip`.
-    async fn add_ip(self, end: VethEnd, ip: Ipv4Addr) -> Result<(), PortError> {
+    async fn add_ip(self, end: VethEnd, ip: Ipv4Addr) -> Result<(), NetlinkError> {
         let link = self
             .handle()
             .link()
@@ -230,7 +233,7 @@ impl Socket {
     }
 
     /// Brings `end` up or down as its state says.
-    async fn set_state(self, end: VethEnd) -> Result<(), PortError> {
+    async fn set_state(self, end: VethEnd) -> Result<(), NetlinkError> {
         let link = LinkUnspec::new_with_name(end.name().as_str());
         let link = match end.state() {
             LinkState::Up => link.up(),
@@ -259,8 +262,8 @@ mod tests {
     /// What `request` returns on a socket whose requests fail, and whether the task in its
     /// connection's place, which runs until aborted, ended within a minute of paused time after.
     async fn on_failing_socket(
-        request: impl AsyncFnOnce(Socket) -> Result<(), PortError>,
-    ) -> (Result<(), PortError>, bool) {
+        request: impl AsyncFnOnce(Socket) -> Result<(), NetlinkError>,
+    ) -> (Result<(), NetlinkError>, bool) {
         let (connection, handle, _) = rtnetlink::new_connection().expect("an rtnetlink socket");
         // Without its connection the handle's requests fail as they are made: none reaches the
         // kernel, so no link of the machine running the test is touched.
@@ -279,7 +282,7 @@ mod tests {
     #[case::clear(async |socket: Socket, end, _| socket.clear(Some(end)).await)]
     #[tokio::test(start_paused = true)]
     async fn a_request_that_fails_early_aborts_the_connection_of_its_socket(
-        #[case] request: impl AsyncFnOnce(Socket, VethEnd, Ipv4Addr) -> Result<(), PortError>,
+        #[case] request: impl AsyncFnOnce(Socket, VethEnd, Ipv4Addr) -> Result<(), NetlinkError>,
     ) {
         let end = EudVeth::new(node_id(1), EudLink::Attached).eud_end();
         let ip = end.ip().expect("the EUD's end has an address");
@@ -288,7 +291,7 @@ mod tests {
         assert!(
             matches!(
                 &returned,
-                Err(PortError::Netlink(NetlinkError::Rtnetlink(e))) if matches!(
+                Err(NetlinkError::Rtnetlink(e)) if matches!(
                     **e,
                     rtnetlink::Error::NetlinkProtoError(
                         rtnetlink::proto::NetlinkProtoError::ConnectionClosed

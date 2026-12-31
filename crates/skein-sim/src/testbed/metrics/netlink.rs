@@ -15,7 +15,7 @@ use genetlink::GenetlinkHandle;
 use skein_common::identity::{MacAddress, NodeId};
 use wl_nl80211::Nl80211Handle;
 
-use super::{NodeState, NodeStates, ScrapeError};
+use super::{NodeState, NodeStates, OpenError, ScrapeError};
 use crate::testbed::netlink::batman::{
     self, Batadv, BatmanError, LocalTranslations, Neighbour, Neighbours, Originators, Route,
 };
@@ -24,7 +24,7 @@ use crate::testbed::netlink::nl80211::{self, Interface, Station};
 use crate::testbed::netlink::{Connection, GONE, IfIndex, NetlinkError, Opened, refused};
 use crate::testbed::netns::in_netns;
 use crate::testbed::plan::Netns;
-use crate::testbed::ports::{Entrances, PortError};
+use crate::testbed::ports::Entrances;
 
 /// The node's mesh interface (ADR-100, 04 §5).
 const MESH_INTERFACE: &str = "bat0";
@@ -54,12 +54,12 @@ pub(crate) struct NetnsState {
 impl NodeStates for NetnsStates {
     type State = NetnsState;
 
-    async fn open(&self, node: NodeId) -> Result<NetnsState, PortError> {
+    async fn open(&self, node: NodeId) -> Result<NetnsState, OpenError> {
         let entrance = self.entrances.get(Netns::Node(node))?;
         let (route, generic) = in_netns(entrance, |runtime| {
             let route = Opened::<rtnetlink::Handle>::open(runtime)?;
             let generic = Opened::<GenetlinkHandle>::open(runtime)?;
-            Ok((route, generic))
+            Ok::<_, OpenError>((route, generic))
         })
         .await?;
         Ok(NetnsState {
@@ -83,7 +83,7 @@ impl NetnsState {
             // rtnetlink numbers no interface 0.
             Ok(link) => Ok(link.and_then(|link| IfIndex::new(link.header.index))),
             Err(NetlinkError::Refused(GONE)) => Ok(None),
-            Err(e) => Err(ScrapeError::Port(e.into())),
+            Err(e) => Err(ScrapeError::Dump(e)),
         }
     }
 
@@ -100,7 +100,7 @@ impl NetnsState {
             // Gone since it was found, or without an active interface while the node boots or goes
             // off: no rows, not a failure (ADR-111 item 7).
             Err(NetlinkError::Refused(GONE | batman::INACTIVE)) => Ok(None),
-            Err(e) => Err(ScrapeError::Port(e.into())),
+            Err(e) => Err(ScrapeError::Dump(e)),
         }
     }
 

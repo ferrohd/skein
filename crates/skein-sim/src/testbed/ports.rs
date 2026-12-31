@@ -20,6 +20,15 @@
 //! a namespace held open ([`NetnsFd`]), a created radio, a prepared container. The operation that
 //! undoes it takes it back, so a rollback can undo only what was done. What acts in a namespace
 //! takes what it acts on [`Placed`] in its own namespace, or a [`PlacedVeth`].
+//!
+//! Each system's ports fail with its own error, which holds only what that system can fail with:
+//! [`RadioError`], [`NetnsError`], [`LinkError`], [`MediumError`], [`ContainerError`] and
+//! [`RadarError`]. A step of the setup, of the play or of the removal, which acts through any of
+//! them, holds the one that failed as a [`PortError`], with its text, its sources and its label.
+//! Work in a namespace the testbed holds, which the links, the flows, the metrics and the
+//! announcements do, fails to start with an error of its own: [`NotHeld`] for a namespace the
+//! testbed lacks ([`Entrances::get`]), [`EnterError`] for one its thread cannot enter
+//! (`netns::in_netns`).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -35,6 +44,7 @@ use skein_common::radio::Khz;
 use skein_common::tx_power::TxLevel;
 use skein_systemd::SystemdError;
 use thiserror::Error;
+use tokio::task::JoinError;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use super::netlink::{NetlinkError, NoChannelMax};
@@ -73,8 +83,10 @@ pub(crate) trait Radios {
     type Created: InNetns + fmt::Debug + Send;
 
     /// Creates `radio` in simhost's namespace, where wmediumd runs (ADR-090).
-    fn create(&self, radio: Radio)
-    -> impl Future<Output = Result<Self::Created, PortError>> + Send;
+    fn create(
+        &self,
+        radio: Radio,
+    ) -> impl Future<Output = Result<Self::Created, RadioError>> + Send;
 
     /// The highest TX power a created radio allows on the channel at `frequency`: 05 §2.3's
     /// `card_max`, which the kernel reports already capped by the regdb (ADR-101, ADR-105).
@@ -82,17 +94,17 @@ pub(crate) trait Radios {
         &self,
         radio: &Self::Created,
         frequency: Khz,
-    ) -> impl Future<Output = Result<TxLevel, PortError>> + Send;
+    ) -> impl Future<Output = Result<TxLevel, RadioError>> + Send;
 
     /// Moves a radio into its namespace.
     fn move_to(
         &self,
         radio: Placed<'_, Self::Created>,
-    ) -> impl Future<Output = Result<(), PortError>> + Send;
+    ) -> impl Future<Output = Result<(), RadioError>> + Send;
 
     /// Destroys every radio this port created, wherever it is: the undo of every
     /// [`Self::create`], one that failed half way too.
-    fn destroy_all(self) -> impl Future<Output = Result<(), PortError>> + Send;
+    fn destroy_all(self) -> impl Future<Output = Result<(), RadioError>> + Send;
 }
 
 /// A node's radios at its power-off during the play (ADR-108); its power-on makes them again with
@@ -100,34 +112,34 @@ pub(crate) trait Radios {
 pub(crate) trait RadioPower: Radios {
     /// Destroys the radios this port created for `node`, wherever they are, as a power-off does
     /// (ADR-108): a node's radios die with a socket of its own; then they can be created again.
-    fn destroy(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send;
+    fn destroy(&self, node: NodeId) -> impl Future<Output = Result<(), RadioError>> + Send;
 }
 
 /// Named network namespaces, as the setup makes them and its teardown removes them.
 pub(crate) trait Namespaces {
     /// Makes the namespace `new` names and holds it open: its [`NetnsFd`] is
     /// [`NewNetns::held`]'s. Only [`Self::add`] calls it, with the one [`NewNetns`] it makes.
-    fn make(&mut self, new: NewNetns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send;
+    fn make(&mut self, new: NewNetns) -> impl Future<Output = Result<NetnsFd, NetnsError>> + Send;
 
     /// Creates a namespace and holds it open.
-    fn add(&mut self, netns: Netns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send {
+    fn add(&mut self, netns: Netns) -> impl Future<Output = Result<NetnsFd, NetnsError>> + Send {
         self.make(NewNetns(netns))
     }
 
     /// Removes a namespace [`Self::add`] made; the interfaces in it go with it.
-    fn delete(&mut self, netns: NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send;
+    fn delete(&mut self, netns: NetnsFd) -> impl Future<Output = Result<(), NetnsError>> + Send;
 }
 
 /// The network namespaces an earlier run left, which `clean` removes.
 pub(crate) trait LeftoverNamespaces {
     /// The namespaces of skein-sim's names that exist.
-    fn list(&mut self) -> impl Future<Output = Result<Vec<Netns>, PortError>> + Send;
+    fn list(&mut self) -> impl Future<Output = Result<Vec<Netns>, NetnsError>> + Send;
 
     /// Removes a namespace an earlier run left.
     fn delete_leftover(
         &mut self,
         netns: Netns,
-    ) -> impl Future<Output = Result<(), PortError>> + Send;
+    ) -> impl Future<Output = Result<(), NetnsError>> + Send;
 }
 
 /// A namespace [`Namespaces::make`] is to make, and the right to the one [`NetnsFd`] of it: only
@@ -258,9 +270,9 @@ impl Entrances {
     /// The entrance of `netns`.
     ///
     /// # Errors
-    /// [`PortError::NotHeld`] if the testbed holds no namespace `netns`.
-    pub(crate) fn get(&self, netns: Netns) -> Result<&Entrance, PortError> {
-        self.0.get(&netns).ok_or(PortError::NotHeld(netns))
+    /// [`NotHeld`] if the testbed holds no namespace `netns`.
+    pub(crate) fn get(&self, netns: Netns) -> Result<&Entrance, NotHeld> {
+        self.0.get(&netns).ok_or(NotHeld(netns))
     }
 }
 
@@ -392,7 +404,7 @@ pub(crate) trait Links {
     fn add_eud_link(
         &self,
         link: PlacedVeth<'_>,
-    ) -> impl Future<Output = Result<(), PortError>> + Send;
+    ) -> impl Future<Output = Result<(), LinkError>> + Send;
 }
 
 /// Network interfaces (rtnetlink) during the play: EUDs plugged in or out, and nodes' interfaces
@@ -405,7 +417,7 @@ pub(crate) trait LinkEvents {
     fn set_state(
         &self,
         end: Placed<'_, VethEnd>,
-    ) -> impl Future<Output = Result<(), PortError>> + Send;
+    ) -> impl Future<Output = Result<(), LinkError>> + Send;
 
     /// Takes every interface of a node's namespace, `node`, that has a master out of it, as a
     /// power-off does before its radios go, and the teardown for every node (ADR-158): the radios'
@@ -414,7 +426,7 @@ pub(crate) trait LinkEvents {
     /// wifi cache, on the unlink's `NETDEV_CHANGEUPPER`), which it drops only when the kernel
     /// repeats the unregistration a second later; out of `bat0` first, a radio goes in milliseconds
     /// (#540). An interface gone since the dump is skipped.
-    fn detach_node(&self, node: &NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send;
+    fn detach_node(&self, node: &NetnsFd) -> impl Future<Output = Result<(), LinkError>> + Send;
 
     /// Returns a node's namespace to what the setup made in it, as a power-off leaves it
     /// (ADR-108): every interface removed but the loopback and the node's EUD port
@@ -423,7 +435,7 @@ pub(crate) trait LinkEvents {
     fn clear_node(
         &self,
         node: Placed<'_, &NodeBed>,
-    ) -> impl Future<Output = Result<(), PortError>> + Send;
+    ) -> impl Future<Output = Result<(), LinkError>> + Send;
 }
 
 /// The medium between the radios, wmediumd (08 §2.3), as the setup starts it and its teardown stops
@@ -437,26 +449,29 @@ pub(crate) trait Medium {
     fn start(
         &mut self,
         config: &WmediumdConfig,
-    ) -> impl Future<Output = Result<(Self::Started, MediumWatch), PortError>> + Send;
+    ) -> impl Future<Output = Result<(Self::Started, MediumWatch), MediumError>> + Send;
 
     /// Stops the medium and removes its configuration.
     fn stop(
         &mut self,
         started: Self::Started,
-    ) -> impl Future<Output = Result<(), PortError>> + Send;
+    ) -> impl Future<Output = Result<(), MediumError>> + Send;
 }
 
 /// The medium an earlier run left, which `clean` stops.
 pub(crate) trait LeftoverMedium {
     /// Stops a medium an earlier run left running and removes its configuration.
-    fn clean(&mut self) -> impl Future<Output = Result<MediumLeftover, PortError>> + Send;
+    fn clean(&mut self) -> impl Future<Output = Result<MediumLeftover, MediumError>> + Send;
 }
 
 /// A started medium's links: the SNR of each direction between two radios (wmediumd's wserver
 /// socket, 08 §2.3, ADR-105).
 pub(crate) trait Air {
     /// Sets each direction's SNR, in order.
-    fn set(&mut self, updates: &[SnrUpdate]) -> impl Future<Output = Result<(), PortError>> + Send;
+    fn set(
+        &mut self,
+        updates: &[SnrUpdate],
+    ) -> impl Future<Output = Result<(), MediumError>> + Send;
 }
 
 /// Radar pulses on a radio (08 §2.2, T24): hwsim's `dfs_simulate_radar`, which makes the radio
@@ -466,7 +481,7 @@ pub(crate) trait Radar {
     fn simulate_radar(
         &mut self,
         radio: Radio,
-    ) -> impl Future<Output = Result<(), PortError>> + Send;
+    ) -> impl Future<Output = Result<(), RadarError>> + Send;
 }
 
 /// The nodes' containers (ADR-098) as the setup prepares and boots them and its teardown removes
@@ -481,20 +496,20 @@ pub(crate) trait Containers {
     fn prepare(
         &self,
         container: NodeContainer<'_>,
-    ) -> impl Future<Output = Result<Self::Prepared, PortError>> + Send;
+    ) -> impl Future<Output = Result<Self::Prepared, ContainerError>> + Send;
 
     /// Boots a prepared container and waits until it has booted.
     fn boot(
         &self,
         container: &Self::Prepared,
-    ) -> impl Future<Output = Result<(), PortError>> + Send;
+    ) -> impl Future<Output = Result<(), ContainerError>> + Send;
 
     /// Stops a prepared container, waits until it has stopped, then removes its files. A container
     /// that does not run is left as it is; one that does not stop keeps its files.
     fn remove(
         &self,
         container: Self::Prepared,
-    ) -> impl Future<Output = Result<(), PortError>> + Send;
+    ) -> impl Future<Output = Result<(), ContainerError>> + Send;
 }
 
 /// A node's container at its power events during the play (ADR-108), acting on what the setup
@@ -505,24 +520,27 @@ pub(crate) trait ContainerPower: Containers {
     fn shut_down(
         &self,
         container: &Self::Prepared,
-    ) -> impl Future<Output = Result<(), PortError>> + Send;
+    ) -> impl Future<Output = Result<(), ContainerError>> + Send;
 
     /// Stops a container at once, as `crash` (ADR-108): every process killed, with no shutdown,
     /// and nothing restarting it. Its files stay, for its next boot.
     fn crash(
         &self,
         container: &Self::Prepared,
-    ) -> impl Future<Output = Result<(), PortError>> + Send;
+    ) -> impl Future<Output = Result<(), ContainerError>> + Send;
 }
 
 /// The containers an earlier run left, which `clean` removes. Its methods take `&self`, so `clean`
 /// removes them all at once.
 pub(crate) trait LeftoverContainers {
     /// The nodes whose containers' files exist: what an earlier run left.
-    fn list(&self) -> impl Future<Output = Result<Vec<NodeId>, PortError>> + Send;
+    fn list(&self) -> impl Future<Output = Result<Vec<NodeId>, ContainerError>> + Send;
 
     /// Removes the container an earlier run left of `node`, as [`Containers::remove`] does.
-    fn remove_leftover(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send;
+    fn remove_leftover(
+        &self,
+        node: NodeId,
+    ) -> impl Future<Output = Result<(), ContainerError>> + Send;
 }
 
 /// What an earlier run left of its medium, which `LeftoverMedium::clean` removed.
@@ -569,39 +587,41 @@ impl MediumAlarm {
     }
 }
 
-/// Why a port could not do what it was asked.
+/// A file of the kernel's, of the namespaces', of the medium's or of the containers' that could not
+/// be used: what was being done, with which file, and why.
 #[derive(Debug, Error)]
-pub enum PortError {
+#[error("{action} {}", path.display())]
+pub struct FileError {
+    /// What was being done.
+    pub(crate) action: FileAction,
+    /// The file.
+    pub(crate) path: PathBuf,
+    /// Why it failed.
+    #[source]
+    pub(crate) source: io::Error,
+}
+
+impl FileError {
+    /// The error of `action` on the file `path`.
+    pub(crate) fn new(action: FileAction, path: impl Into<PathBuf>, source: io::Error) -> Self {
+        Self {
+            action,
+            path: path.into(),
+            source,
+        }
+    }
+}
+
+/// Why the radios port failed: hwsim's and nl80211's requests, and the radios' sysfs files.
+#[derive(Debug, Error)]
+pub enum RadioError {
     /// A netlink request failed, or its socket could not be opened: its message and its source are
     /// the netlink error's own.
     #[error(transparent)]
     Netlink(#[from] NetlinkError),
-    /// A file of the kernel's, of the namespaces' or of the containers' could not be used.
-    #[error("{action} {}", path.display())]
-    File {
-        /// What was being done.
-        action: FileAction,
-        /// The file.
-        path: PathBuf,
-        /// Why it failed.
-        #[source]
-        source: io::Error,
-    },
-    /// The testbed holds no such namespace to enter.
-    #[error("the testbed holds no network namespace {0}")]
-    NotHeld(Netns),
-    /// A thread could not enter a namespace this run made.
-    #[error("entering network namespace {netns}")]
-    Enter {
-        /// The namespace.
-        netns: Netns,
-        /// Why.
-        #[source]
-        source: io::Error,
-    },
-    /// A thread for work in a namespace could not be started.
-    #[error("starting a thread of its own")]
-    Thread(#[source] io::Error),
+    /// A radio's file in sysfs could not be read.
+    #[error(transparent)]
+    File(#[from] FileError),
     /// A radio's wiphy index, as sysfs gives it, is not a number.
     #[error("{} holds {text:?}, not a wiphy index", path.display())]
     WiphyIndex {
@@ -624,62 +644,287 @@ pub enum PortError {
         #[source]
         reason: NoChannelMax,
     },
-    /// wmediumd did not take a link's SNR.
-    #[error("setting a link's SNR in wmediumd")]
-    Wserver(#[from] WserverError),
-    /// The task doing the work failed (it panicked, or the runtime is shutting down).
-    #[error("the task doing it failed")]
-    Task(#[from] tokio::task::JoinError),
     /// The radio's name is taken, and the kernel gave the new radio a name of its own (cfg80211
     /// does so without an error).
     #[error("the name {0} is taken")]
     NameTaken(Radio),
-    /// systemd did not do what it was asked. Boxed, as [`NetlinkError::Nl80211`] is (96 bytes
-    /// since it holds the unit's name, measured 2026-12-30).
-    #[error("systemd")]
-    Systemd(#[source] Box<SystemdError>),
-    /// A unit that should be stopped runs: something other than skein-sim started it.
-    #[error("{0} is already running")]
-    AlreadyRunning(Unit),
-    /// What the port would act on is not in the namespace it was given.
-    #[error("the wrong network namespace")]
-    Misplaced(#[from] Misplaced),
+    /// The task doing the work failed (it panicked, or the runtime is shutting down).
+    #[error("the task doing it failed")]
+    Task(#[from] JoinError),
 }
 
-impl PortError {
+impl RadioError {
     /// Stable, low-cardinality label for logs and metrics.
     #[must_use]
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
             Self::Netlink(e) => e.kind(),
-            Self::File { .. } => "io",
-            Self::NotHeld(_) => "netns-not-held",
-            Self::Enter { .. } => "enter-namespace",
-            Self::Thread(_) => "thread",
+            Self::File(_) => "io",
             Self::WiphyIndex { .. } => "wiphy-index",
             Self::NoCardMax { .. } => "no-card-max",
-            Self::Wserver(e) => e.kind(),
-            Self::Task(_) => "task",
             Self::NameTaken(_) => "name-taken",
-            Self::Systemd(e) => e.kind(),
-            Self::AlreadyRunning(_) => "already-running",
-            Self::Misplaced(_) => "misplaced",
-        }
-    }
-
-    /// The error of `action` on the file `path`.
-    pub(super) fn file(action: FileAction, path: impl Into<PathBuf>, source: io::Error) -> Self {
-        Self::File {
-            action,
-            path: path.into(),
-            source,
+            Self::Task(_) => "task",
         }
     }
 }
 
-impl From<SystemdError> for PortError {
+/// Why work on a thread of its own, which a namespace is made or entered on, did not run to its
+/// end.
+#[derive(Debug, Error)]
+pub enum ThreadError {
+    /// The thread could not be started.
+    #[error("starting a thread of its own")]
+    Start(#[source] io::Error),
+    /// The task doing the work failed (it panicked, or the runtime is shutting down).
+    #[error("the task doing it failed")]
+    Task(#[from] JoinError),
+}
+
+impl ThreadError {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Start(_) => "thread",
+            Self::Task(_) => "task",
+        }
+    }
+}
+
+/// Why the namespaces port failed: a namespace's file, or the directory of them, or the thread a
+/// namespace is made on.
+#[derive(Debug, Error)]
+pub enum NetnsError {
+    /// A namespace's file, or the directory of them, could not be used.
+    #[error(transparent)]
+    File(#[from] FileError),
+    /// The thread that makes a namespace, or the task that removes or lists them, failed.
+    #[error(transparent)]
+    Thread(#[from] ThreadError),
+}
+
+impl NetnsError {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::File(_) => "io",
+            Self::Thread(e) => e.kind(),
+        }
+    }
+}
+
+/// The failure of the blocking task the namespaces port's work runs on (`fs::blocking`).
+impl From<JoinError> for NetnsError {
+    fn from(e: JoinError) -> Self {
+        Self::Thread(e.into())
+    }
+}
+
+/// The testbed holds no network namespace of this name: an event or a flow names a node it lacks,
+/// or an EUD its node lacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("the testbed holds no network namespace {0}")]
+pub struct NotHeld(pub Netns);
+
+impl NotHeld {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[expect(
+        clippy::unused_self,
+        reason = "read as every other error's label is; a namespace not held has one"
+    )]
+    #[must_use]
+    pub(crate) const fn kind(self) -> &'static str {
+        "netns-not-held"
+    }
+}
+
+/// Why work could not run in a namespace the testbed holds (`netns::in_netns`): its thread could
+/// not enter the namespace, or could not run.
+#[derive(Debug, Error)]
+pub enum EnterError {
+    /// The thread could not enter the namespace.
+    #[error("entering network namespace {netns}")]
+    Enter {
+        /// The namespace.
+        netns: Netns,
+        /// Why.
+        #[source]
+        source: io::Error,
+    },
+    /// The thread could not be started, or the task that waits for it failed.
+    #[error(transparent)]
+    Thread(#[from] ThreadError),
+}
+
+impl EnterError {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Enter { .. } => "enter-namespace",
+            Self::Thread(e) => e.kind(),
+        }
+    }
+}
+
+/// Why the links port failed: rtnetlink's requests, from simhost's namespace or a node's.
+#[derive(Debug, Error)]
+pub enum LinkError {
+    /// An rtnetlink request failed, or its socket could not be opened.
+    #[error(transparent)]
+    Netlink(#[from] NetlinkError),
+    /// The namespace the socket is opened in could not be entered.
+    #[error(transparent)]
+    Enter(#[from] EnterError),
+}
+
+impl LinkError {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Netlink(e) => e.kind(),
+            Self::Enter(e) => e.kind(),
+        }
+    }
+}
+
+/// Why the medium failed: wmediumd's unit, its configuration, and its wserver socket.
+#[derive(Debug, Error)]
+pub enum MediumError {
+    /// systemd did not do what it was asked. Boxed, as [`NetlinkError::Nl80211`] is (96 bytes
+    /// since it holds the unit's name, measured 2026-12-30).
+    #[error("systemd")]
+    Systemd(#[source] Box<SystemdError>),
+    /// wmediumd runs when it should be stopped: something other than skein-sim started it.
+    #[error("{0} is already running")]
+    AlreadyRunning(Unit),
+    /// wmediumd's configuration, or its socket, could not be used.
+    #[error(transparent)]
+    File(#[from] FileError),
+    /// wmediumd did not take a link's SNR.
+    #[error("setting a link's SNR in wmediumd")]
+    Wserver(#[from] WserverError),
+    /// The task doing the work failed (it panicked, or the runtime is shutting down).
+    #[error("the task doing it failed")]
+    Task(#[from] JoinError),
+}
+
+impl MediumError {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Systemd(e) => e.kind(),
+            Self::AlreadyRunning(_) => "already-running",
+            Self::File(_) => "io",
+            Self::Wserver(e) => e.kind(),
+            Self::Task(_) => "task",
+        }
+    }
+}
+
+impl From<SystemdError> for MediumError {
     fn from(e: SystemdError) -> Self {
         Self::Systemd(Box::new(e))
+    }
+}
+
+/// Why the containers port failed: their units, and their files.
+#[derive(Debug, Error)]
+pub enum ContainerError {
+    /// systemd did not do what it was asked, boxed as [`MediumError::Systemd`] is.
+    #[error("systemd")]
+    Systemd(#[source] Box<SystemdError>),
+    /// A container's files could not be used.
+    #[error(transparent)]
+    File(#[from] FileError),
+    /// The task doing the work failed (it panicked, or the runtime is shutting down).
+    #[error("the task doing it failed")]
+    Task(#[from] JoinError),
+}
+
+impl ContainerError {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Systemd(e) => e.kind(),
+            Self::File(_) => "io",
+            Self::Task(_) => "task",
+        }
+    }
+}
+
+impl From<SystemdError> for ContainerError {
+    fn from(e: SystemdError) -> Self {
+        Self::Systemd(Box::new(e))
+    }
+}
+
+/// Why a radar pulse could not be simulated: hwsim's debugfs file.
+#[derive(Debug, Error)]
+pub enum RadarError {
+    /// The radio's `dfs_simulate_radar` file could not be written.
+    #[error(transparent)]
+    File(#[from] FileError),
+    /// The task doing the work failed (it panicked, or the runtime is shutting down).
+    #[error("the task doing it failed")]
+    Task(#[from] JoinError),
+}
+
+impl RadarError {
+    /// Stable, low-cardinality label for logs and metrics.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::File(_) => "io",
+            Self::Task(_) => "task",
+        }
+    }
+}
+
+/// Why a step of the setup, of the play or of the removal failed at a port: its family's error, as
+/// it is, or what was given it in the wrong namespace.
+#[derive(Debug, Error)]
+pub enum PortError {
+    /// The radios port's.
+    #[error(transparent)]
+    Radio(#[from] RadioError),
+    /// The namespaces port's.
+    #[error(transparent)]
+    Netns(#[from] NetnsError),
+    /// The links port's.
+    #[error(transparent)]
+    Link(#[from] LinkError),
+    /// The medium's.
+    #[error(transparent)]
+    Medium(#[from] MediumError),
+    /// The containers port's.
+    #[error(transparent)]
+    Container(#[from] ContainerError),
+    /// The radar's.
+    #[error(transparent)]
+    Radar(#[from] RadarError),
+    /// What a port would act on is not in the namespace it was given.
+    #[error("the wrong network namespace")]
+    Misplaced(#[from] Misplaced),
+}
+
+impl PortError {
+    /// Stable, low-cardinality label for logs and metrics: its family's.
+    #[must_use]
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Radio(e) => e.kind(),
+            Self::Netns(e) => e.kind(),
+            Self::Link(e) => e.kind(),
+            Self::Medium(e) => e.kind(),
+            Self::Container(e) => e.kind(),
+            Self::Radar(e) => e.kind(),
+            Self::Misplaced(_) => "misplaced",
+        }
     }
 }
 

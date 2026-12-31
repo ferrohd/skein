@@ -25,7 +25,7 @@ use jiff::Timestamp;
 use skein_common::config::ConfigError;
 use skein_common::identity::NodeId;
 use skein_sim_model::scenario::{ImageConfig, ImageConfigError, Run};
-use skein_systemd::{Bound, Systemd};
+use skein_systemd::{Bound, Systemd, SystemdError};
 use thiserror::Error;
 use tokio::runtime::Handle;
 use tokio::time::Instant;
@@ -43,11 +43,12 @@ use super::links::Rtnl;
 use super::lock::{LOCK_FILE, LockError, RunLock};
 use super::medium::{WMEDIUMD_CONFIG, WMEDIUMD_SOCKET, Wmediumd};
 use super::metrics::ThreadedMetrics;
+use super::netlink::NetlinkError;
 use super::netns::{NETNS_DIR, NetnsFiles};
 use super::node_system::{NODE_SYSTEM, NodeSystem, NodeSystemError};
 use super::passphrase;
 use super::plan::{NodeBed, Plan};
-use super::ports::{MediumWatch, PortError, PortSet};
+use super::ports::{MediumWatch, PortSet};
 use super::radar::{DEBUGFS, HwsimDebugfs};
 use super::recorder::{Recorder, Recording as _, WorkError as _, log_unreported};
 use super::traffic::{Setting, ThreadedTraffic};
@@ -350,7 +351,7 @@ pub async fn run(
     let ports = Ports::<Simhost> {
         radios: Genl::new(Handle::current()),
         namespaces,
-        links: Rtnl::connect(&Handle::current()).map_err(RunError::Connect)?,
+        links: Rtnl::connect(&Handle::current()).map_err(|e| RunError::Connect(e.into()))?,
         medium,
         containers,
         radar: HwsimDebugfs::new(&paths.debugfs),
@@ -404,7 +405,7 @@ pub async fn clean(paths: &Paths) -> Result<Leftovers, RunError> {
 async fn connect() -> Result<Systemd, RunError> {
     Systemd::connect(Bound::AsSystemctl)
         .await
-        .map_err(|e| RunError::Connect(e.into()))
+        .map_err(|e| RunError::Connect(ConnectError::Systemd(Box::new(e))))
 }
 
 /// simhost's wmediumd, through `systemd`.
@@ -442,7 +443,7 @@ pub enum RunError {
     Clean(#[from] CleanFailed),
     /// A connection to the kernel or to systemd could not be opened.
     #[error("connecting to the kernel or systemd")]
-    Connect(#[source] PortError),
+    Connect(#[source] ConnectError),
     /// The run's `events.csv` could not be made.
     #[error("making the run's events file")]
     EventLog(#[source] EventLogError),
@@ -494,6 +495,18 @@ impl RunError {
             Self::Teardown(e) => e.kind(),
         }
     }
+}
+
+/// What a run could not connect to before its setup.
+#[derive(Debug, Error)]
+pub enum ConnectError {
+    /// The links port's rtnetlink socket could not be opened.
+    #[error(transparent)]
+    Kernel(#[from] NetlinkError),
+    /// systemd could not be reached. Boxed, as
+    /// [`MediumError::Systemd`](super::ports::MediumError::Systemd) is.
+    #[error("systemd")]
+    Systemd(#[source] Box<SystemdError>),
 }
 
 #[cfg(test)]

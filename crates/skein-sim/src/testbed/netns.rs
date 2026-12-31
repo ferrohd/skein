@@ -36,7 +36,8 @@ use tokio::runtime::Handle;
 
 use super::plan::Netns;
 use super::ports::{
-    Entrance, FileAction, LeftoverNamespaces, Namespaces, NetnsFd, NewNetns, PortError,
+    EnterError, Entrance, FileAction, FileError, LeftoverNamespaces, Namespaces, NetnsError,
+    NetnsFd, NewNetns, ThreadError,
 };
 use crate::as_dyn_error;
 use crate::fs::{blocking, list_names};
@@ -68,9 +69,9 @@ impl NetnsFiles {
     }
 
     /// Unmounts and removes the file of `netns`.
-    async fn remove(&self, netns: Netns) -> Result<(), PortError> {
+    async fn remove(&self, netns: Netns) -> Result<(), NetnsError> {
         let file = path(&self.dir, netns);
-        blocking(move || delete(&file)).await
+        blocking(move || delete(&file).map_err(NetnsError::from)).await
     }
 }
 
@@ -78,56 +79,77 @@ impl NetnsFiles {
 /// thread's namespace, and on a thread of the runtime's pools they would leave later work in it
 /// (ADR-093). It runs in the current span, so what it logs names the step it is part of. A panic in
 /// `work` is that of the [`blocking`] task that waits for the thread.
-async fn on_own_thread<T: Send + 'static>(
+///
+/// # Errors
+/// `work`'s error, or as an `E` the [`ThreadError`] of a thread that could not be started or of a
+/// task that failed.
+async fn on_own_thread<T, E>(
     name: String,
-    work: impl FnOnce() -> Result<T, PortError> + Send + 'static,
-) -> Result<T, PortError> {
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<ThreadError> + Send + 'static,
+{
     let span = tracing::Span::current();
-    blocking(move || {
+    let worked = blocking(move || {
         let thread = std::thread::Builder::new()
             .name(name)
             .spawn(move || span.in_scope(work))
-            .map_err(PortError::Thread)?;
+            .map_err(ThreadError::Start)?;
         // The panic hook has printed the panic; it goes on in the task, which reports it.
-        thread
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        Ok::<_, ThreadError>(
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        )
     })
-    .await
+    .await;
+    worked?
 }
 
 /// Runs `work` on a thread of its own ([`on_own_thread`]) that entered the network namespace at
 /// `entrance`, giving it the runtime that asked: a socket `work` makes stays in the namespace, and
 /// one that `work` opens for that runtime registers with its reactor, which runs its connection
 /// afterwards.
-pub(super) async fn in_netns<T: Send + 'static>(
+///
+/// # Errors
+/// `work`'s error, or as an `E` the [`EnterError`] of a namespace its thread could not enter, or of
+/// a thread that could not run ([`on_own_thread`]).
+pub(super) async fn in_netns<T, E>(
     entrance: &Entrance,
-    work: impl FnOnce(&Handle) -> Result<T, PortError> + Send + 'static,
-) -> Result<T, PortError> {
+    work: impl FnOnce(&Handle) -> Result<T, E> + Send + 'static,
+) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<EnterError> + Send + 'static,
+{
     let netns = entrance.netns();
     // The thread outlives this borrow, so it takes the entrance with it.
     let entrance = entrance.clone();
     let runtime = Handle::current();
-    on_own_thread(format!("netns {netns}"), move || {
-        setns(&entrance, CloneFlags::CLONE_NEWNET).map_err(|errno| PortError::Enter {
+    let worked = on_own_thread(format!("netns {netns}"), move || {
+        setns(&entrance, CloneFlags::CLONE_NEWNET).map_err(|errno| EnterError::Enter {
             netns,
             source: errno.into(),
         })?;
-        work(&runtime)
+        Ok::<_, EnterError>(work(&runtime))
     })
-    .await
+    .await;
+    worked?
 }
 
 impl Namespaces for NetnsFiles {
-    async fn make(&mut self, new: NewNetns) -> Result<NetnsFd, PortError> {
+    async fn make(&mut self, new: NewNetns) -> Result<NetnsFd, NetnsError> {
         let netns = new.netns();
         let dir = self.dir.clone();
         let file = path(&self.dir, netns);
-        let fd = on_own_thread(format!("netns {netns}"), move || add(&dir, &file)).await?;
+        let adding = move || add(&dir, &file).map_err(NetnsError::from);
+        let fd = on_own_thread(format!("netns {netns}"), adding).await?;
         Ok(new.held(fd))
     }
 
-    async fn delete(&mut self, held: NetnsFd) -> Result<(), PortError> {
+    async fn delete(&mut self, held: NetnsFd) -> Result<(), NetnsError> {
         let netns = held.netns();
         drop(held);
         self.remove(netns).await
@@ -135,22 +157,23 @@ impl Namespaces for NetnsFiles {
 }
 
 impl LeftoverNamespaces for NetnsFiles {
-    async fn list(&mut self) -> Result<Vec<Netns>, PortError> {
+    async fn list(&mut self) -> Result<Vec<Netns>, NetnsError> {
         let dir = self.dir.clone();
         blocking(move || {
-            list_names(&dir, Netns::parse).map_err(|e| PortError::file(FileAction::List, &dir, e))
+            list_names(&dir, Netns::parse)
+                .map_err(|e| FileError::new(FileAction::List, &dir, e).into())
         })
         .await
     }
 
-    async fn delete_leftover(&mut self, netns: Netns) -> Result<(), PortError> {
+    async fn delete_leftover(&mut self, netns: Netns) -> Result<(), NetnsError> {
         self.remove(netns).await
     }
 }
 
 /// Makes the namespace `file` in `dir`, on the calling thread, which it leaves in the namespace,
 /// and opens it; or makes nothing.
-fn add(dir: &Path, file: &Path) -> Result<OwnedFd, PortError> {
+fn add(dir: &Path, file: &Path) -> Result<OwnedFd, FileError> {
     shared_mount_point(dir)?;
     // Mode 0 and never an existing file, as `ip netns add`.
     OpenOptions::new()
@@ -158,7 +181,7 @@ fn add(dir: &Path, file: &Path) -> Result<OwnedFd, PortError> {
         .create_new(true)
         .mode(0o000)
         .open(file)
-        .map_err(|e| PortError::file(FileAction::Create, file, e))?;
+        .map_err(|e| FileError::new(FileAction::Create, file, e))?;
     let entered = unshare(CloneFlags::CLONE_NEWNET).and_then(|()| {
         mount(
             Some(THREAD_NETNS),
@@ -173,7 +196,7 @@ fn add(dir: &Path, file: &Path) -> Result<OwnedFd, PortError> {
         if let Err(e) = fs::remove_file(file) {
             tracing::warn!(file = %file.display(), error = %e, "cannot remove a namespace file half made");
         }
-        return Err(PortError::file(
+        return Err(FileError::new(
             FileAction::MountNamespace,
             file,
             errno.into(),
@@ -186,14 +209,14 @@ fn add(dir: &Path, file: &Path) -> Result<OwnedFd, PortError> {
                 "cannot remove a namespace that cannot be opened"
             );
         }
-        PortError::file(FileAction::Open, file, e)
+        FileError::new(FileAction::Open, file, e)
     })
 }
 
 /// Makes `dir` a shared mount point, so a namespace mounted in it is seen by every mount namespace
 /// that copied it, and an unmount reaches them all.
-fn shared_mount_point(dir: &Path) -> Result<(), PortError> {
-    let failed = |action, e: io::Error| PortError::file(action, dir, e);
+fn shared_mount_point(dir: &Path) -> Result<(), FileError> {
+    let failed = |action, e: io::Error| FileError::new(action, dir, e);
     fs::create_dir_all(dir).map_err(|e| failed(FileAction::Create, e))?;
     let share = || {
         mount(
@@ -222,13 +245,13 @@ fn shared_mount_point(dir: &Path) -> Result<(), PortError> {
 
 /// Removes the namespace `file`: unmounted, then deleted. The namespace itself goes once nothing uses
 /// it.
-fn delete(file: &Path) -> Result<(), PortError> {
+fn delete(file: &Path) -> Result<(), FileError> {
     // As `ip netns delete`: a file that is not mounted (a namespace half made) is removed all the
     // same, so the unmount's failure is not one.
     if let Err(errno) = umount2(file, MntFlags::MNT_DETACH) {
         tracing::debug!(file = %file.display(), %errno, "not mounted");
     }
-    fs::remove_file(file).map_err(|e| PortError::file(FileAction::Remove, file, e))
+    fs::remove_file(file).map_err(|e| FileError::new(FileAction::Remove, file, e))
 }
 
 #[cfg(test)]
@@ -246,18 +269,23 @@ mod tests {
     async fn work_runs_on_a_thread_of_its_own_and_a_panic_there_is_a_failed_task() {
         let (name, thread) = on_own_thread("netns skein-3".to_owned(), || {
             let thread = std::thread::current();
-            Ok((thread.name().map(str::to_owned), thread.id()))
+            Ok::<_, ThreadError>((thread.name().map(str::to_owned), thread.id()))
         })
         .await
         .expect("ran");
         assert_eq!(name.as_deref(), Some("netns skein-3"));
         assert_ne!(thread, std::thread::current().id());
 
-        let panicked = on_own_thread("netns skein-4".to_owned(), || -> Result<(), PortError> {
+        let panicked = on_own_thread("netns skein-4".to_owned(), || -> Result<(), ThreadError> {
             panic!("the namespace's thread panicked")
         })
         .await;
-        assert_eq!(panicked.map_err(|e| e.kind()), Err("task"));
+        let Err(failed) = panicked else {
+            panic!("the panic is the task's failure");
+        };
+        assert!(matches!(failed, ThreadError::Task(_)), "{failed:?}");
+        assert_eq!(failed.to_string(), "the task doing it failed");
+        assert_eq!(failed.kind(), "task");
     }
 
     #[rstest]
@@ -273,24 +301,20 @@ mod tests {
         let entrances = Entrances::of(&held);
         let ran = Arc::new(AtomicBool::new(false));
         let worked = Arc::clone(&ran);
+        // The namespace each failure names, if it names one, and its label.
         let entered = match entrances.get(netns) {
-            Ok(entrance) => {
-                in_netns(entrance, move |_| {
-                    worked.store(true, Ordering::SeqCst);
-                    Ok(())
-                })
-                .await
-            }
-            Err(not_held) => Err(not_held),
+            Ok(entrance) => in_netns(entrance, move |_| {
+                worked.store(true, Ordering::SeqCst);
+                Ok::<_, EnterError>(())
+            })
+            .await
+            .map_err(|e| match &e {
+                EnterError::Enter { netns, .. } => (Some(*netns), e.kind()),
+                EnterError::Thread(_) => (None, e.kind()),
+            }),
+            Err(not_held) => Err((Some(not_held.0), not_held.kind())),
         };
-        assert!(
-            matches!(
-                &entered,
-                Err(PortError::NotHeld(n) | PortError::Enter { netns: n, .. }) if *n == netns
-            ),
-            "{entered:?}"
-        );
-        assert_eq!(entered.map_err(|e| e.kind()), Err(kind));
+        assert_eq!(entered, Err((Some(netns), kind)));
         assert!(!ran.load(Ordering::SeqCst));
     }
 }

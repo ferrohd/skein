@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::plan::Radio;
-use super::ports::{FileAction, PortError, Radar};
+use super::ports::{FileAction, FileError, Radar, RadarError};
 use crate::fs::blocking;
 
 /// Where simhost mounts debugfs (systemd's `sys-kernel-debug.mount`).
@@ -44,11 +44,11 @@ impl HwsimDebugfs {
 }
 
 impl Radar for HwsimDebugfs {
-    async fn simulate_radar(&mut self, radio: Radio) -> Result<(), PortError> {
+    async fn simulate_radar(&mut self, radio: Radio) -> Result<(), RadarError> {
         let path = self.trigger(radio);
         blocking(move || {
             // The file takes a number and ignores it (`DEFINE_DEBUGFS_ATTRIBUTE`, "%llu").
-            fs::write(&path, b"1").map_err(|e| PortError::file(FileAction::Write, path, e))
+            fs::write(&path, b"1").map_err(|e| FileError::new(FileAction::Write, path, e).into())
         })
         .await
     }
@@ -78,7 +78,7 @@ mod tests {
         // contexts) has no trigger.
         let missing = Radio::new(node_id(7), Band::Mesh5);
         let failed = debugfs.simulate_radar(missing).await;
-        let Err(error @ PortError::File { .. }) = failed else {
+        let Err(error @ RadarError::File(_)) = failed else {
             panic!("no trigger: {failed:?}");
         };
         assert_eq!(

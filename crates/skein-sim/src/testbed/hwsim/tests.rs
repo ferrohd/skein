@@ -97,7 +97,7 @@ async fn a_destroyed_nodes_socket_has_no_descriptor_left_once_destroy_returns() 
 ///
 /// # Panics
 /// If `closing` returns.
-async fn a_turn_without(closing: Pin<&mut impl Future<Output = Result<(), PortError>>>) {
+async fn a_turn_without(closing: Pin<&mut impl Future<Output = Result<(), RadioError>>>) {
     tokio::select! {
         closed = closing => panic!("returned with the blocking thread held: {closed:?}"),
         () = tokio::task::yield_now() => {}

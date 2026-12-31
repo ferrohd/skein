@@ -54,9 +54,9 @@ use super::events::{EventLog, PlayError, Targets, Unplaced, UpNode, UpNodes, pla
 use super::lock::RunLock;
 use super::plan::{EudVeth, Netns, NodeBed, Plan, Radio};
 use super::ports::{
-    Air as _, Containers, Entrances, LeftoverContainers, LeftoverMedium, LeftoverNamespaces,
-    LinkEvents as _, Links, Medium, MediumLeftover, MediumWatch, Namespaces, NetnsFd, PlacedVeth,
-    PortError, PortSet, Prepared, Radios,
+    Air as _, ContainerError, Containers, Entrances, LeftoverContainers, LeftoverMedium,
+    LeftoverNamespaces, LinkEvents as _, Links, Medium, MediumLeftover, MediumWatch, Namespaces,
+    NetnsError, NetnsFd, NotHeld, PlacedVeth, PortError, PortSet, Prepared, Radios,
 };
 use super::wmediumd::WmediumdConfig;
 use crate::as_dyn_error;
@@ -206,7 +206,7 @@ pub(crate) async fn up<'l, P: PortSet>(
         Err(source) => {
             return Err(SetupFailed {
                 step: Step::StartMedium,
-                source: source.into(),
+                source: PortError::from(source).into(),
                 rollback: Vec::new(),
             });
         }
@@ -240,7 +240,8 @@ pub(crate) async fn up<'l, P: PortSet>(
     let set = medium.set(&initial).instrument(Step::SetLinks.span()).await;
     if let Err(source) = set {
         let built = Built::unprepared(medium, nodes);
-        return Err(undo(Step::SetLinks, source.into(), ports, built).await);
+        let source = PortError::from(source).into();
+        return Err(undo(Step::SetLinks, source, ports, built).await);
     }
     info!(links = initial.len(), "links set");
     let nodes = match prepare_and_boot(plan, &ports.containers, nodes).await {
@@ -349,7 +350,7 @@ async fn add_namespace<N: Namespaces>(
     port.add(netns)
         .instrument(step.span())
         .await
-        .map_err(|e| (step, e))
+        .map_err(|e| (step, e.into()))
 }
 
 /// Gives a node whose namespaces exist its radios, moved into `own` once the `card_max` of those
@@ -368,7 +369,7 @@ async fn fill_node<P: PortSet>(
             .create(radio)
             .instrument(creating.span())
             .await
-            .map_err(|e| (creating, e))?;
+            .map_err(|e| (creating, e.into()))?;
         // A band that is down has no channel, and its radio no link.
         if let Some(&frequency) = radios.channels.get(&radio) {
             let reading = Step::ReadCardMax(radio);
@@ -377,7 +378,7 @@ async fn fill_node<P: PortSet>(
                 .card_max(&created, frequency)
                 .instrument(reading.span())
                 .await
-                .map_err(|e| (reading, e))?;
+                .map_err(|e| (reading, e.into()))?;
             info!(%radio, mhz = %frequency, card_max = %level, "card_max");
             radios.cards.insert(radio, level);
         }
@@ -388,7 +389,7 @@ async fn fill_node<P: PortSet>(
             .move_to(placed)
             .instrument(moving.span())
             .await
-            .map_err(|e| (moving, e))?;
+            .map_err(|e| (moving, e.into()))?;
     }
     if let Some((link, netns)) = eud {
         let adding = Step::AddEudLink(node.id());
@@ -398,7 +399,7 @@ async fn fill_node<P: PortSet>(
             .add_eud_link(placed)
             .instrument(adding.span())
             .await
-            .map_err(|e| (adding, e))?;
+            .map_err(|e| (adding, e.into()))?;
     }
     Ok(())
 }
@@ -420,7 +421,7 @@ async fn prepare_and_boot<C: Containers + Sync>(
             .await;
         (built, prepared)
     });
-    let mut failed = None;
+    let mut failed: Option<(Step, PortError)> = None;
     let mut entries = Vec::new();
     for (built, prepared) in join_all(preparing).await {
         let node = built.bed.id();
@@ -447,7 +448,7 @@ async fn prepare_and_boot<C: Containers + Sync>(
             },
             Err(source) => (
                 Step::PrepareContainer(node),
-                source,
+                source.into(),
                 NodeLedger::unprepared(built),
             ),
         };
@@ -455,7 +456,13 @@ async fn prepare_and_boot<C: Containers + Sync>(
         if failed.is_none() {
             failed = Some((step, source));
         } else {
-            warn!(%node, %step, error = as_dyn_error(&source), "preparing a node failed too");
+            warn!(
+                %node,
+                %step,
+                error = as_dyn_error(&source),
+                kind = source.kind(),
+                "preparing a node failed too"
+            );
         }
     }
     if let Some((step, source)) = failed {
@@ -475,7 +482,7 @@ async fn prepare_and_boot<C: Containers + Sync>(
         port.boot(up.container())
             .instrument(step.span())
             .await
-            .map_err(|e| (step, e))
+            .map_err(|e| (step, PortError::from(e)))
     });
     match try_join_all(boots).await {
         Ok(_) => Ok(nodes),
@@ -618,12 +625,12 @@ async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFail
             .instrument(step.span())
             .await
         {
-            failures.push(RemovalFailed { step, source });
+            failures.push(RemovalFailed::from((step, source)));
         }
     }
     let step = Removal::Radios;
     if let Err(source) = radios.destroy_all().instrument(step.span()).await {
-        failures.push(RemovalFailed { step, source });
+        failures.push(RemovalFailed::from((step, source)));
     }
     // The reverse of their order: a node's EUD's, then its own.
     for node in nodes.into_iter().rev() {
@@ -631,13 +638,13 @@ async fn remove<P: PortSet>(ports: Ports<P>, built: Built<P>) -> Vec<RemovalFail
         for netns in eud.into_iter().chain([own]) {
             let step = Removal::Namespace(netns.netns());
             if let Err(source) = port.delete(netns).instrument(step.span()).await {
-                failures.push(RemovalFailed { step, source });
+                failures.push(RemovalFailed::from((step, source)));
             }
         }
     }
     let step = Removal::Medium;
     if let Err(source) = medium.stop(started).instrument(step.span()).await {
-        failures.push(RemovalFailed { step, source });
+        failures.push(RemovalFailed::from((step, source)));
     }
     failures
 }
@@ -704,14 +711,14 @@ where
             .instrument(step.span())
             .await;
         if let Err(source) = deleted {
-            failures.push(RemovalFailed { step, source });
+            failures.push(RemovalFailed::from((step, source)));
         }
     }
     let step = Removal::Medium;
     let medium = match medium.clean().instrument(step.span()).await {
         Ok(medium) => medium,
         Err(source) => {
-            let failed = RemovalFailed { step, source };
+            let failed = RemovalFailed::from((step, source));
             return Err(CleanFailed::Remove(NonEmpty::from_vec_push(
                 failures, failed,
             )));
@@ -872,9 +879,12 @@ pub struct RemovalFailed {
     pub source: PortError,
 }
 
-impl From<(Removal, PortError)> for RemovalFailed {
-    fn from((step, source): (Removal, PortError)) -> Self {
-        Self { step, source }
+impl<E: Into<PortError>> From<(Removal, E)> for RemovalFailed {
+    fn from((step, source): (Removal, E)) -> Self {
+        Self {
+            step,
+            source: source.into(),
+        }
     }
 }
 
@@ -908,6 +918,9 @@ pub(crate) enum StepError {
     /// A radio of the run's link plan has no `card_max` read: its links have no TX power (05 §2.3).
     #[error(transparent)]
     CardMaxMissing(#[from] CardMaxMissing),
+    /// An event of the run names a namespace the testbed does not hold.
+    #[error(transparent)]
+    NotHeld(#[from] NotHeld),
 }
 
 /// Removing the testbed failed in some steps; the others were done.
@@ -928,10 +941,10 @@ impl TeardownFailed {
 pub enum CleanFailed {
     /// The containers could not be listed.
     #[error("listing node containers")]
-    ListContainers(#[source] PortError),
+    ListContainers(#[source] ContainerError),
     /// The namespaces could not be listed.
     #[error("listing network namespaces")]
-    ListNamespaces(#[source] PortError),
+    ListNamespaces(#[source] NetnsError),
     /// Some could not be removed.
     #[error("{} leftover(s) could not be removed", .0.len())]
     Remove(NonEmpty<RemovalFailed>),

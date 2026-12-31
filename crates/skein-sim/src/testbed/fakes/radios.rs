@@ -11,7 +11,7 @@ use skein_common::tx_power::TxLevel;
 
 use super::{Call, CallLog};
 use crate::testbed::plan::{Netns, Radio};
-use crate::testbed::ports::{InNetns, Placed, PortError, RadioPower, Radios};
+use crate::testbed::ports::{InNetns, Placed, RadioError, RadioPower, Radios};
 
 /// What every radio's card allows unless told otherwise: simhost's regdb on mesh24, 20 dBm.
 pub(in crate::testbed) const FAKE_CARD_MAX: TxLevel = TxLevel::from_dbm(20);
@@ -54,7 +54,7 @@ impl InNetns for FakeRadio {
 impl Radios for FakeRadios {
     type Created = FakeRadio;
 
-    fn create(&self, radio: Radio) -> impl Future<Output = Result<FakeRadio, PortError>> + Send {
+    fn create(&self, radio: Radio) -> impl Future<Output = Result<FakeRadio, RadioError>> + Send {
         self.log.answer(Call::CreateRadio(radio), FakeRadio(radio))
     }
 
@@ -62,7 +62,7 @@ impl Radios for FakeRadios {
         &self,
         radio: &FakeRadio,
         frequency: Khz,
-    ) -> impl Future<Output = Result<TxLevel, PortError>> + Send {
+    ) -> impl Future<Output = Result<TxLevel, RadioError>> + Send {
         self.log
             .answer(Call::ReadCardMax(radio.0, frequency), self.card_max)
     }
@@ -70,18 +70,18 @@ impl Radios for FakeRadios {
     fn move_to(
         &self,
         radio: Placed<'_, FakeRadio>,
-    ) -> impl Future<Output = Result<(), PortError>> + Send {
+    ) -> impl Future<Output = Result<(), RadioError>> + Send {
         let (FakeRadio(radio), into) = radio.into_parts();
         self.log.call(Call::MoveRadio(radio, into.netns()))
     }
 
-    fn destroy_all(self) -> impl Future<Output = Result<(), PortError>> + Send {
+    fn destroy_all(self) -> impl Future<Output = Result<(), RadioError>> + Send {
         self.log.call(Call::DestroyRadios)
     }
 }
 
 impl RadioPower for FakeRadios {
-    fn destroy(&self, node: NodeId) -> impl Future<Output = Result<(), PortError>> + Send {
+    fn destroy(&self, node: NodeId) -> impl Future<Output = Result<(), RadioError>> + Send {
         self.log.call(Call::DestroyNodeRadios(node))
     }
 }

@@ -38,7 +38,9 @@ use tracing::{debug, warn};
 
 use super::node_system::NodeSystem;
 use super::plan::{Netns, NodeContainer};
-use super::ports::{ContainerPower, Containers, FileAction, LeftoverContainers, PortError};
+use super::ports::{
+    ContainerError, ContainerPower, Containers, FileAction, FileError, LeftoverContainers,
+};
 use super::units::ContainerUnits;
 use crate::fs::{
     FileMode, blocking, create_new_with, list_names, remove_all_if_there, remove_if_there,
@@ -142,10 +144,10 @@ impl<U: ContainerUnits + Sync> NodeContainers<U> {
     }
 
     /// Stops the node's container, then removes its files.
-    async fn stop_and_remove(&self, node: NodeId) -> Result<(), PortError> {
+    async fn stop_and_remove(&self, node: NodeId) -> Result<(), ContainerError> {
         self.units.stop(node).await?;
         let paths = self.paths.clone();
-        blocking(move || remove_files(&paths, node)).await
+        blocking(move || remove_files(&paths, node).map_err(ContainerError::from)).await
     }
 }
 
@@ -158,35 +160,38 @@ pub(crate) struct PreparedContainer {
 impl<U: ContainerUnits + Sync> Containers for NodeContainers<U> {
     type Prepared = PreparedContainer;
 
-    async fn prepare(&self, container: NodeContainer<'_>) -> Result<PreparedContainer, PortError> {
+    async fn prepare(
+        &self,
+        container: NodeContainer<'_>,
+    ) -> Result<PreparedContainer, ContainerError> {
         let node = container.node();
         let files = ContainerFiles::of(container, &self.netns);
         let paths = self.paths.clone();
-        blocking(move || files.write(&paths)).await?;
+        blocking(move || files.write(&paths).map_err(ContainerError::from)).await?;
         Ok(PreparedContainer { node })
     }
 
-    async fn boot(&self, container: &PreparedContainer) -> Result<(), PortError> {
+    async fn boot(&self, container: &PreparedContainer) -> Result<(), ContainerError> {
         let node = container.node;
         self.units.start(node).await?;
         debug!(%node, "container booted");
         Ok(())
     }
 
-    async fn remove(&self, container: PreparedContainer) -> Result<(), PortError> {
+    async fn remove(&self, container: PreparedContainer) -> Result<(), ContainerError> {
         self.stop_and_remove(container.node).await
     }
 }
 
 impl<U: ContainerUnits + Sync> ContainerPower for NodeContainers<U> {
-    async fn shut_down(&self, container: &PreparedContainer) -> Result<(), PortError> {
+    async fn shut_down(&self, container: &PreparedContainer) -> Result<(), ContainerError> {
         let node = container.node;
         self.units.stop(node).await?;
         debug!(%node, "container shut down");
         Ok(())
     }
 
-    async fn crash(&self, container: &PreparedContainer) -> Result<(), PortError> {
+    async fn crash(&self, container: &PreparedContainer) -> Result<(), ContainerError> {
         let node = container.node;
         self.units.kill(node).await?;
         self.units.stop(node).await?;
@@ -197,12 +202,12 @@ impl<U: ContainerUnits + Sync> ContainerPower for NodeContainers<U> {
 }
 
 impl<U: ContainerUnits + Sync> LeftoverContainers for NodeContainers<U> {
-    async fn list(&self) -> Result<Vec<NodeId>, PortError> {
+    async fn list(&self) -> Result<Vec<NodeId>, ContainerError> {
         let paths = self.paths.clone();
-        blocking(move || list(&paths)).await
+        blocking(move || list(&paths).map_err(ContainerError::from)).await
     }
 
-    async fn remove_leftover(&self, node: NodeId) -> Result<(), PortError> {
+    async fn remove_leftover(&self, node: NodeId) -> Result<(), ContainerError> {
         self.stop_and_remove(node).await
     }
 }
@@ -253,7 +258,7 @@ impl ContainerFiles {
     /// Writes the configuration, then the root with `/persist/skein`; or nothing, as what a write
     /// that fails made is removed. The root must not exist, so every run's node starts from a
     /// fresh one; one that exists is not this write's, and stays.
-    fn write(&self, paths: &ContainerPaths) -> Result<(), PortError> {
+    fn write(&self, paths: &ContainerPaths) -> Result<(), FileError> {
         create_parent(&paths.config, DIR_MODE)?;
         let config = paths.config_file(self.node);
         write_new(&config, self.config.as_bytes(), READABLE_MODE)?;
@@ -267,7 +272,7 @@ impl ContainerFiles {
     }
 
     /// Writes `/persist/skein` in the root `root`.
-    fn write_persist(&self, root: &Path) -> Result<(), PortError> {
+    fn write_persist(&self, root: &Path) -> Result<(), FileError> {
         let node_toml = in_root(root, NODE_PATH);
         make_dirs_below(root, &node_toml)?;
         write_new(&node_toml, self.node_toml.as_bytes(), READABLE_MODE)?;
@@ -301,7 +306,7 @@ fn in_root(root: &Path, path: &str) -> PathBuf {
 }
 
 /// Makes the directories between `root` and `file` that do not exist yet.
-fn make_dirs_below(root: &Path, file: &Path) -> Result<(), PortError> {
+fn make_dirs_below(root: &Path, file: &Path) -> Result<(), FileError> {
     let Some(parent) = file.parent() else {
         return Ok(());
     };
@@ -314,40 +319,40 @@ fn make_dirs_below(root: &Path, file: &Path) -> Result<(), PortError> {
 }
 
 /// Makes a directory that must not exist yet, `rwxr-xr-x` whatever the umask.
-fn make_dir(dir: &Path) -> Result<(), PortError> {
+fn make_dir(dir: &Path) -> Result<(), FileError> {
     DirBuilder::new()
         .mode(DIR_MODE)
         .create(dir)
         .and_then(|()| fs::set_permissions(dir, Permissions::from_mode(DIR_MODE)))
-        .map_err(|e| PortError::file(FileAction::Create, dir, e))
+        .map_err(|e| FileError::new(FileAction::Create, dir, e))
 }
 
 /// Makes `dir` and its parents if they do not exist, with `mode`; one that exists is left as it is.
-fn create_parent(dir: &Path, mode: u32) -> Result<(), PortError> {
+fn create_parent(dir: &Path, mode: u32) -> Result<(), FileError> {
     DirBuilder::new()
         .recursive(true)
         .mode(mode)
         .create(dir)
-        .map_err(|e| PortError::file(FileAction::Create, dir, e))
+        .map_err(|e| FileError::new(FileAction::Create, dir, e))
 }
 
 /// Writes a file that must not exist yet, with `mode` whatever the umask.
-fn write_new(path: &Path, content: &[u8], mode: u32) -> Result<(), PortError> {
+fn write_new(path: &Path, content: &[u8], mode: u32) -> Result<(), FileError> {
     create_new_with(path, content, FileMode::Exactly(mode))
-        .map_err(|e| PortError::file(FileAction::Write, path, e))
+        .map_err(|e| FileError::new(FileAction::Write, path, e))
 }
 
 /// Removes a stopped container's files: the root, its profile and GC root directories, then its
 /// configuration. What does not exist is skipped.
-fn remove_files(paths: &ContainerPaths, node: NodeId) -> Result<(), PortError> {
+fn remove_files(paths: &ContainerPaths, node: NodeId) -> Result<(), FileError> {
     let root = paths.root(node);
     clear_immutable(&root)
-        .map_err(|e| PortError::file(FileAction::ClearImmutable, root.join(IMMUTABLE_DIR), e))?;
+        .map_err(|e| FileError::new(FileAction::ClearImmutable, root.join(IMMUTABLE_DIR), e))?;
     for dir in [root, paths.profile(node), paths.gcroot(node)] {
-        remove_all_if_there(&dir).map_err(|e| PortError::file(FileAction::Remove, &dir, e))?;
+        remove_all_if_there(&dir).map_err(|e| FileError::new(FileAction::Remove, &dir, e))?;
     }
     let config = paths.config_file(node);
-    remove_if_there(&config).map_err(|e| PortError::file(FileAction::Remove, &config, e))?;
+    remove_if_there(&config).map_err(|e| FileError::new(FileAction::Remove, &config, e))?;
     Ok(())
 }
 
@@ -389,11 +394,11 @@ fn open_inside(root: &Path, path: &str) -> io::Result<Option<OwnedFd>> {
 }
 
 /// The nodes whose containers' configurations exist.
-fn list(paths: &ContainerPaths) -> Result<Vec<NodeId>, PortError> {
+fn list(paths: &ContainerPaths) -> Result<Vec<NodeId>, FileError> {
     list_names(&paths.config, |name| {
         name.strip_suffix(CONFIG_SUFFIX).and_then(node_named)
     })
-    .map_err(|e| PortError::file(FileAction::List, &paths.config, e))
+    .map_err(|e| FileError::new(FileAction::List, &paths.config, e))
 }
 
 #[cfg(test)]

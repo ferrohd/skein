@@ -6,6 +6,7 @@
 //! that say what becomes of some occurrences of a call.
 
 use std::future::{self, Future};
+use std::io;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,12 +15,17 @@ use std::time::Duration;
 use nix::errno::Errno;
 use skein_common::identity::NodeId;
 use skein_common::radio::Khz;
+use skein_systemd::SystemdError;
 use tokio::time::Instant;
 
 use super::Transcript;
 use crate::testbed::netlink::NetlinkError;
+use crate::testbed::netns::NETNS_DIR;
 use crate::testbed::plan::{LinkState, Netns, Radio};
-use crate::testbed::ports::PortError;
+use crate::testbed::ports::{
+    ContainerError, FileAction, FileError, LinkError, MediumError, NetnsError, RadarError,
+    RadioError,
+};
 use crate::testbed::units::Unit;
 
 /// How many times a slow call lets the others run before it is made.
@@ -158,6 +164,55 @@ impl Rule {
     }
 }
 
+/// A call the log refused ([`Rule::fail`]), which each fake gives as its port's error: a refusal no
+/// caller takes for anything but a failure, as it would `GONE`. The radios' and the links' is the
+/// kernel's `EIO`, the namespaces' and the radar's an `EIO` on their files, the medium's and the
+/// containers' the bus's refusal of a call to systemd.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::testbed) struct Refused;
+
+impl From<Refused> for RadioError {
+    fn from(Refused: Refused) -> Self {
+        NetlinkError::Refused(Errno::EIO).into()
+    }
+}
+
+impl From<Refused> for LinkError {
+    fn from(Refused: Refused) -> Self {
+        NetlinkError::Refused(Errno::EIO).into()
+    }
+}
+
+impl From<Refused> for NetnsError {
+    fn from(Refused: Refused) -> Self {
+        FileError::new(FileAction::Open, NETNS_DIR, io::Error::from(Errno::EIO)).into()
+    }
+}
+
+impl From<Refused> for MediumError {
+    fn from(Refused: Refused) -> Self {
+        bus_refused().into()
+    }
+}
+
+impl From<Refused> for ContainerError {
+    fn from(Refused: Refused) -> Self {
+        bus_refused().into()
+    }
+}
+
+impl From<Refused> for RadarError {
+    fn from(Refused: Refused) -> Self {
+        let trigger = "dfs_simulate_radar";
+        FileError::new(FileAction::Write, trigger, io::Error::from(Errno::EIO)).into()
+    }
+}
+
+/// The bus's refusal of a call to systemd.
+fn bus_refused() -> SystemdError {
+    SystemdError::Bus(zbus::Error::Failure("refused".to_owned()))
+}
+
 /// A call the log recorded: when it was made, and which of the watched files existed then.
 #[derive(Debug, Clone)]
 struct Made {
@@ -220,11 +275,12 @@ impl CallLog {
 
     /// Makes `call` when the future first runs, as a real port acts only then: of calls made
     /// together, those not waited for are never made. As the rules for this occurrence of it say,
-    /// it waits a few turns first, takes its time, never ends, or fails.
-    pub(super) fn call(
+    /// it waits a few turns first, takes its time, never ends, or fails as its port does
+    /// ([`Refused`]).
+    pub(super) fn call<E: From<Refused>>(
         &self,
         call: Call,
-    ) -> impl Future<Output = Result<(), PortError>> + Send + use<> {
+    ) -> impl Future<Output = Result<(), E>> + Send + use<E> {
         let log = self.clone();
         async move {
             let coming = log.made(call).saturating_add(1);
@@ -253,19 +309,18 @@ impl CallLog {
                 future::pending::<()>().await;
             }
             if fails {
-                // A refusal no caller takes for anything but a failure, as `GONE` would be.
-                return Err(PortError::Netlink(NetlinkError::Refused(Errno::EIO)));
+                return Err(Refused.into());
             }
             Ok(())
         }
     }
 
     /// The same, answering `value` once made.
-    pub(super) fn answer<T: Send>(
+    pub(super) fn answer<T: Send, E: From<Refused>>(
         &self,
         call: Call,
         value: T,
-    ) -> impl Future<Output = Result<T, PortError>> + Send + use<T> {
+    ) -> impl Future<Output = Result<T, E>> + Send + use<T, E> {
         let made = self.call(call);
         async move { made.await.map(|()| value) }
     }
@@ -315,7 +370,10 @@ mod tests {
         let made: Vec<bool> = [boot(4), boot(7), boot(4), boot(4), boot(1)]
             .into_iter()
             .map(|call| {
-                let made = log.call(call).now_or_never().expect("made at once");
+                let made = log
+                    .call::<Refused>(call)
+                    .now_or_never()
+                    .expect("made at once");
                 made.is_ok()
             })
             .collect();
@@ -326,8 +384,8 @@ mod tests {
     #[test]
     fn a_call_is_made_when_its_future_first_runs_and_one_never_run_is_never_made() {
         let log = CallLog::default();
-        let never = log.call(Call::StopMedium);
-        let made = log.call(Call::StartMedium(2));
+        let never = log.call::<Refused>(Call::StopMedium);
+        let made = log.call::<Refused>(Call::StartMedium(2));
         assert_eq!(log.calls(), []);
         made.now_or_never().expect("made at once").expect("made");
         drop(never);

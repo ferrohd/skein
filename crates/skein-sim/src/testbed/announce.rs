@@ -47,10 +47,10 @@ use zerocopy::{Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::clock::{since, ticks};
 use super::events::PlayError;
-use super::metrics::{NetnsState, NetnsStates, NodeStates as _, ScrapeError};
+use super::metrics::{NetnsState, NetnsStates, NodeStates as _, OpenError, ScrapeError};
 use super::netns::in_netns;
 use super::plan::{EudVeth, Netns, eud_address};
-use super::ports::{Entrances, PortError};
+use super::ports::{EnterError, Entrances, NotHeld};
 use super::recorder::{ByKind, Counted, Recorder, Recording};
 use super::wire::{ETH_ALEN, Ethernet, IN_ADDR, IPV4};
 
@@ -156,9 +156,12 @@ pub(crate) trait Announcements {
 /// Why an announcement could not be sent: the [`Announcements`] port's own error.
 #[derive(Debug, Error)]
 pub(crate) enum AnnounceError {
+    /// The EUD's namespace is not the testbed's.
+    #[error(transparent)]
+    NotHeld(#[from] NotHeld),
     /// The EUD's namespace could not be entered, or the work there could not run.
     #[error(transparent)]
-    Netns(#[from] PortError),
+    Enter(#[from] EnterError),
     /// The packet socket could not be made, or the kernel refused the frame.
     #[error("node {0}'s EUD announcing itself")]
     Send(NodeId, #[source] Errno),
@@ -318,7 +321,7 @@ pub(crate) enum AnnounceProblem {
         node: NodeId,
         /// Why.
         #[source]
-        source: PortError,
+        source: OpenError,
     },
     /// Its node's translation table could not be read.
     #[error("reading node {node}'s translation table")]
@@ -405,8 +408,10 @@ impl Announcements for NetnsAnnouncements {
         let frame = announcement(end.address(), eud_address(node));
         let name = end.name();
         let entrance = self.entrances.get(Netns::Eud(node))?;
-        let sent = in_netns(entrance, move |_| Ok(send(name.as_str(), &frame))).await?;
-        sent.map_err(|errno| AnnounceError::Send(node, errno))
+        in_netns(entrance, move |_| {
+            send(name.as_str(), &frame).map_err(|errno| AnnounceError::Send(node, errno))
+        })
+        .await
     }
 }
 

@@ -62,8 +62,10 @@ impl NetnsSockets {
         make: impl FnOnce() -> io::Result<T> + Send + 'static,
     ) -> Result<T, SocketError> {
         let entrance = self.entrances.get(at.netns())?;
-        let socket = netns::in_netns(entrance, move |_| Ok(make())).await?;
-        socket.map_err(|e| SocketError::Make(at, e))
+        netns::in_netns(entrance, move |_| {
+            make().map_err(|e| SocketError::Make(at, e))
+        })
+        .await
     }
 }
 

@@ -9,7 +9,6 @@ use std::fs;
 use std::future;
 use std::path::Path;
 
-use nix::errno::Errno;
 use rstest::rstest;
 use skein_common::radio::Band;
 use skein_common::testing::node_id;
@@ -26,9 +25,12 @@ use crate::testbed::fakes::{
     Call, CallLog, FakeContainers, FakeLinks, FakeMedium, FakeNamespaces, FakeRadar, FakeRadios,
     FakeRecorder, Fakes, Rule, event_log, logged, paused_runtime, ports, run, walker,
 };
-use crate::testbed::netlink::NetlinkError;
 use crate::testbed::plan::{LinkState, Netns, Radio, VethEnd};
-use crate::testbed::ports::{LinkEvents, Links, Namespaces, NetnsFd, NewNetns, Placed, PlacedVeth};
+use crate::testbed::ports::{
+    LinkError, LinkEvents, Links, MediumError, Namespaces, NetnsError, NetnsFd, NewNetns, Placed,
+    PlacedVeth,
+};
+use crate::testbed::wserver::WserverError;
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -215,17 +217,15 @@ async fn the_hold_ends_when_the_links_cannot_follow() {
     let start = Instant::now();
     let links = async {
         tokio::time::sleep(Duration::from_secs(3)).await;
-        Err(PlayError::Links(PortError::Netlink(NetlinkError::Refused(
-            Errno::EIO,
-        ))))
+        Err(PlayError::Links(WserverError::StationNotFound.into()))
     };
     let held = hold(start, MINUTE, future::pending(), &medium, links).await;
     assert!(
         matches!(
             held,
-            Held::PlayFailed(PlayError::Links(PortError::Netlink(NetlinkError::Refused(
-                _
-            ))))
+            Held::PlayFailed(PlayError::Links(MediumError::Wserver(
+                WserverError::StationNotFound
+            )))
         ),
         "{held:?}"
     );
@@ -280,7 +280,7 @@ async fn a_run_whose_links_cannot_follow_fails_and_removes_its_testbed() {
     assert!(
         matches!(
             *source,
-            PlayError::Links(PortError::Netlink(NetlinkError::Refused(_)))
+            PlayError::Links(MediumError::Wserver(WserverError::StationNotFound))
         ),
         "{source:?}"
     );
@@ -371,7 +371,7 @@ async fn a_recorder_slow_to_start_does_not_lengthen_the_hold() {
 
 /// A recorder's failure to stop.
 fn recorder_failure() -> Result<(), PlayError> {
-    Err(PlayError::Links(PortError::Netlink(NetlinkError::NoReply)))
+    Err(PlayError::Links(WserverError::StationNotFound.into()))
 }
 
 /// An event log's failure to close.
@@ -711,7 +711,7 @@ async fn a_testbed_that_cannot_be_built_is_not_held(#[case] failing: Call) {
 struct Warning<T>(T);
 
 impl Namespaces for Warning<FakeNamespaces> {
-    fn make(&mut self, new: NewNetns) -> impl Future<Output = Result<NetnsFd, PortError>> + Send {
+    fn make(&mut self, new: NewNetns) -> impl Future<Output = Result<NetnsFd, NetnsError>> + Send {
         let made = self.0.make(new);
         async move {
             warn!("making a namespace");
@@ -719,7 +719,7 @@ impl Namespaces for Warning<FakeNamespaces> {
         }
     }
 
-    fn delete(&mut self, netns: NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send {
+    fn delete(&mut self, netns: NetnsFd) -> impl Future<Output = Result<(), NetnsError>> + Send {
         let deleted = self.0.delete(netns);
         async move {
             warn!("removing a namespace");
@@ -732,7 +732,7 @@ impl Links for Warning<FakeLinks> {
     fn add_eud_link(
         &self,
         link: PlacedVeth<'_>,
-    ) -> impl Future<Output = Result<(), PortError>> + Send {
+    ) -> impl Future<Output = Result<(), LinkError>> + Send {
         self.0.add_eud_link(link)
     }
 }
@@ -741,11 +741,11 @@ impl LinkEvents for Warning<FakeLinks> {
     fn set_state(
         &self,
         end: Placed<'_, VethEnd>,
-    ) -> impl Future<Output = Result<(), PortError>> + Send {
+    ) -> impl Future<Output = Result<(), LinkError>> + Send {
         self.0.set_state(end)
     }
 
-    fn detach_node(&self, node: &NetnsFd) -> impl Future<Output = Result<(), PortError>> + Send {
+    fn detach_node(&self, node: &NetnsFd) -> impl Future<Output = Result<(), LinkError>> + Send {
         let detached = self.0.detach_node(node);
         async move {
             warn!("detaching a node");
@@ -756,7 +756,7 @@ impl LinkEvents for Warning<FakeLinks> {
     fn clear_node(
         &self,
         node: Placed<'_, &NodeBed>,
-    ) -> impl Future<Output = Result<(), PortError>> + Send {
+    ) -> impl Future<Output = Result<(), LinkError>> + Send {
         let cleared = self.0.clear_node(node);
         async move {
             warn!("clearing a node");

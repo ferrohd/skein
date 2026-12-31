@@ -82,7 +82,7 @@ use self::sessions::SessionsJob;
 use self::tls::TlsSetupError;
 use super::clock::{since, ticks};
 use super::plan::{Netns, eud_address};
-use super::ports::{Entrances, PortError};
+use super::ports::{EnterError, Entrances, NotHeld};
 use super::recorder::{RecorderError, Threaded, ThreadedRecorder, WorkError};
 use super::wire::{IPV4_HEADER, UDP_HEADER};
 use crate::output::RunDir;
@@ -301,9 +301,12 @@ pub(crate) trait Listener {
 /// `Sockets`.
 #[derive(Debug, Error)]
 pub enum SocketError {
+    /// Its endpoint's namespace is not the testbed's.
+    #[error(transparent)]
+    NotHeld(#[from] NotHeld),
     /// Its endpoint's namespace could not be entered, or the work there could not run.
     #[error(transparent)]
-    Netns(#[from] PortError),
+    Enter(#[from] EnterError),
     /// It could not be made, set or bound at its endpoint.
     #[error("a socket for a flow at {0}")]
     Make(Endpoint, #[source] io::Error),
@@ -314,7 +317,8 @@ impl SocketError {
     #[must_use]
     pub(crate) const fn kind(&self) -> &'static str {
         match self {
-            Self::Netns(e) => e.kind(),
+            Self::NotHeld(e) => e.kind(),
+            Self::Enter(e) => e.kind(),
             Self::Make(..) => "flow-socket",
         }
     }

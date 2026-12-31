@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::{Call, CallLog};
+use super::{Call, CallLog, Refused};
 use crate::testbed::events::PlayError;
 use crate::testbed::ports::Entrances;
 use crate::testbed::recorder::{Recorder, RecorderError, Recording};
@@ -64,7 +64,7 @@ impl Recorder for FakeRecorder {
             fails_at: self.fails_after.and_then(|after| start.checked_add(after)),
         };
         let made = self.log.answer(Call::StartRecording, recording);
-        async move { made.await.map_err(|_refused| recording_failed()) }
+        async move { made.await.map_err(|Refused| recording_failed()) }
     }
 }
 
@@ -81,6 +81,6 @@ impl Recording for FakeRecording {
 
     fn stop(self) -> impl Future<Output = Result<(), PlayError>> + Send {
         let made = self.log.call(Call::StopRecording);
-        async move { made.await.map_err(|_refused| recording_failed()) }
+        async move { made.await.map_err(|Refused| recording_failed()) }
     }
 }

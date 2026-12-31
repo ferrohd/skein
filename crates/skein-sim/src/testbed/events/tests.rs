@@ -29,9 +29,9 @@ use crate::testbed::fakes::{
 use crate::testbed::lifecycle::Ports;
 use crate::testbed::netlink::NetlinkError;
 use crate::testbed::plan::{LinkState, Netns, Plan};
-use crate::testbed::ports::Medium as _;
+use crate::testbed::ports::{LinkError, Medium as _, RadarError};
 use crate::testbed::wmediumd::WmediumdConfig;
-use crate::testbed::wserver::SnrUpdate;
+use crate::testbed::wserver::{SnrUpdate, WserverError};
 
 /// What a play of `run` acts on, as its setup leaves it: fakes whose calls go into a log, every
 /// node with its namespaces made and its container prepared, and the run's events on them.
@@ -376,7 +376,7 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
     assert!(
         matches!(
             &failed,
-            PlayError::Event { event, source: PortError::Netlink(NetlinkError::Refused(_)) }
+            PlayError::Event { event, source: PortError::Radar(RadarError::File(_)) }
                 if event.action == Action::Radar { node: node_id(4) }
         ),
         "{failed:?}"
@@ -394,7 +394,7 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
         matches!(
             failed,
             PlayError::Event {
-                source: PortError::Netlink(NetlinkError::Refused(_)),
+                source: PortError::Medium(MediumError::Wserver(WserverError::StationNotFound)),
                 ..
             }
         ),
@@ -408,7 +408,7 @@ async fn the_play_stops_at_the_first_update_or_event_that_fails() {
     assert!(
         matches!(
             failed,
-            PlayError::Links(PortError::Netlink(NetlinkError::Refused(_)))
+            PlayError::Links(MediumError::Wserver(WserverError::StationNotFound))
         ),
         "{failed:?}"
     );
@@ -486,7 +486,7 @@ fn an_event_on_something_the_testbed_does_not_have_is_refused_before_the_play() 
     let (failed, _) =
         UpNodes::place(up_nodes(&without_eud), with_eud.events()).expect_err("no EUD to detach");
     assert!(
-        matches!(failed, PortError::NotHeld(netns) if netns == Netns::Eud(node_id(1))),
+        matches!(failed, NotHeld(netns) if netns == Netns::Eud(node_id(1))),
         "{failed:?}"
     );
     assert_eq!(failed.kind(), "netns-not-held");
@@ -497,7 +497,7 @@ fn an_event_on_something_the_testbed_does_not_have_is_refused_before_the_play() 
     let (failed, _) =
         UpNodes::place(up_nodes(&other_node), crashing.events()).expect_err("no node 1 to crash");
     assert!(
-        matches!(failed, PortError::NotHeld(netns) if netns == Netns::Node(node_id(1))),
+        matches!(failed, NotHeld(netns) if netns == Netns::Node(node_id(1))),
         "{failed:?}"
     );
 }
@@ -1212,8 +1212,10 @@ async fn a_clear_whose_detach_is_refused_ends_the_play_before_its_radios_go() {
     assert!(
         matches!(
             &failed,
-            PlayError::Event { event, source: PortError::Netlink(NetlinkError::Refused(_)) }
-                if matches!(event.action, Action::Power { node, .. } if node == node_id(1))
+            PlayError::Event {
+                event,
+                source: PortError::Link(LinkError::Netlink(NetlinkError::Refused(_))),
+            } if matches!(event.action, Action::Power { node, .. } if node == node_id(1))
         ),
         "{failed:?}"
     );

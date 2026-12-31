@@ -18,9 +18,10 @@ use super::*;
 use crate::testbed::airtime::AirtimeError;
 use crate::testbed::csv::{self, FileSpec};
 use crate::testbed::fakes::{self, Transcript, one_blocking_thread_held};
-use crate::testbed::metrics::MetricsError;
+use crate::testbed::metrics::{MetricsError, OpenError};
 use crate::testbed::netlink::NetlinkError;
-use crate::testbed::ports::PortError;
+use crate::testbed::plan::Netns;
+use crate::testbed::ports::NotHeld;
 use crate::testbed::traffic::{SocketError, TrafficError};
 
 /// What a test recorder did, in order, by name.
@@ -156,9 +157,12 @@ impl csv::Record for NoRow {
 }
 
 /// What a work that fails fails with: its own error.
-fn no_reply() -> RecorderError<TrafficError> {
-    TrafficError::Socket(PortError::Netlink(NetlinkError::NoReply).into()).into()
+fn not_held() -> RecorderError<TrafficError> {
+    TrafficError::Socket(NotHeld(EUD_7).into()).into()
 }
+
+/// Node 7's EUD's namespace, which no testbed of these tests holds.
+const EUD_7: Netns = Netns::Eud(node_id(7));
 
 /// Whether `failed` is its work's panic.
 fn is_panic<W>(failed: &RecorderError<W>) -> bool {
@@ -168,14 +172,12 @@ fn is_panic<W>(failed: &RecorderError<W>) -> bool {
 #[tokio::test]
 async fn threaded_work_that_fails_reports_why_and_work_stopped_first_stops_cleanly() {
     let mut failing =
-        Threaded::spawn("failing", idle_writer(), async { no_reply() }).expect("spawned");
+        Threaded::spawn("failing", idle_writer(), async { not_held() }).expect("spawned");
     let failed = failing.work_failed().await;
     assert!(
         matches!(
             failed,
-            RecorderError::Work(TrafficError::Socket(SocketError::Netns(
-                PortError::Netlink(NetlinkError::NoReply)
-            )))
+            RecorderError::Work(TrafficError::Socket(SocketError::NotHeld(NotHeld(EUD_7))))
         ),
         "{failed:?}"
     );
@@ -500,7 +502,7 @@ fn two_recordings_report_on_their_stop_a_failure_one_was_joining_when_the_other_
         let (fail, told) = oneshot::channel::<()>();
         let failing = Threaded::spawn("failing", idle_writer(), async move {
             drop(told.await);
-            no_reply()
+            not_held()
         })
         .expect("spawned");
         let gone = writing_to_a_writer_that_goes(dir.path());
@@ -586,8 +588,8 @@ fn down() -> io::Error {
 
 #[rstest]
 #[case::a_traffic_socket(
-    TrafficError::Socket(PortError::Netlink(NetlinkError::NoReply).into()),
-    "no-reply",
+    TrafficError::Socket(NotHeld(EUD_7).into()),
+    "netns-not-held",
     "traffic-failed"
 )]
 #[case::a_flows_receive(
@@ -609,7 +611,7 @@ fn down() -> io::Error {
 #[case::a_metrics_socket(
     MetricsError::Open {
         node: node_id(4),
-        source: PortError::Netlink(NetlinkError::NoReply),
+        source: OpenError::Netlink(NetlinkError::NoReply),
     },
     "no-reply",
     "metrics-failed"
