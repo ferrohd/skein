@@ -1,0 +1,225 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! [`Supervisor`]: a daemon's long-lived tasks, every one of which runs until the stop; the end of
+//! one before it is the daemon's failure (ADR-206).
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::future::{self, Future};
+use std::marker::PhantomData;
+
+use skein_common::non_empty::NonEmpty;
+use thiserror::Error;
+use tokio::task::{Id, JoinError, JoinSet};
+use tokio_util::sync::CancellationToken;
+use tracing::Instrument as _;
+
+use crate::Stop;
+use crate::task::{Ended, PanicMessage, TaskName};
+
+/// A task's error, kept as the source of its end (`err-source-chain`), whatever its type.
+pub type BoxError = Box<dyn Error + Send + Sync + 'static>;
+
+/// A daemon's long-lived tasks (reader tasks, the server, retrying clients): each runs until the
+/// stop, and an end before it, an error or a panic is the daemon's failure, which
+/// [`ended`](Self::ended) and [`healthy`](Self::healthy) report with the task's name. On tokio's
+/// `JoinSet`, which reports each end with its task and aborts what still runs when dropped, so no
+/// task outlives its supervisor (ADR-157 item 4); no `TaskTracker`, which reports no end.
+#[derive(Debug)]
+pub struct Supervisor {
+    tasks: JoinSet<Result<(), BoxError>>,
+    names: BTreeMap<Id, TaskName>,
+    stop: CancellationToken,
+}
+
+impl Supervisor {
+    /// A supervisor with no task yet, and a stop of its own.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            tasks: JoinSet::new(),
+            names: BTreeMap::new(),
+            stop: CancellationToken::new(),
+        }
+    }
+
+    /// The stop its tasks wait for, which [`shut_down`](Self::shut_down) requests.
+    #[must_use]
+    pub fn stop(&self) -> Stop {
+        Stop::of(self.stop.clone())
+    }
+
+    /// Runs `task` on this runtime until the stop, in its span (`task{name=…}`).
+    ///
+    /// # Panics
+    /// Outside a tokio runtime, as `tokio::spawn` does.
+    pub fn spawn<F, Fut, E>(&mut self, name: TaskName, task: F)
+    where
+        F: FnOnce(Stop) -> Fut,
+        Fut: Future<Output = Result<(), E>> + Send + 'static,
+        E: Error + Send + Sync + 'static,
+    {
+        let work = task(self.stop());
+        let boxed = async move { work.await.map_err(BoxError::from) };
+        let id = self.tasks.spawn(boxed.instrument(name.span())).id();
+        self.names.insert(id, name);
+    }
+
+    /// The first end of a task that is a failure: any end before the stop, an error or a panic.
+    /// Pending while every task runs, and while there is none. Cancel-safe: a wait dropped loses no
+    /// end.
+    pub async fn ended(&mut self) -> TaskEnd {
+        loop {
+            let Some(joined) = self.tasks.join_next_with_id().await else {
+                return future::pending().await;
+            };
+            if let Some(end) = self.end_of(joined) {
+                return end;
+            }
+        }
+    }
+
+    /// The proof that every task still runs, for the watchdog's ping (ADR-192 item 1), or the first
+    /// end that is a failure, taken from the ends already there.
+    ///
+    /// # Errors
+    /// The [`TaskEnd`] of a task that ended before the stop, failed or panicked.
+    pub fn healthy(&mut self) -> Result<Healthy<'_>, TaskEnd> {
+        while let Some(joined) = self.tasks.try_join_next_with_id() {
+            if let Some(end) = self.end_of(joined) {
+                return Err(end);
+            }
+        }
+        Ok(Healthy(PhantomData))
+    }
+
+    /// Requests the stop and waits for every task to end, however long its cleanup takes: the
+    /// unit's `TimeoutStopSec` bounds the drain (ADR-206). Consumes the supervisor, so
+    /// nothing is spawned after the stop.
+    pub async fn shut_down(mut self) -> Drained {
+        self.stop.cancel();
+        let mut failed = Vec::new();
+        while let Some(joined) = self.tasks.join_next_with_id().await {
+            failed.extend(self.end_of(joined));
+        }
+        NonEmpty::try_from_vec(failed).map_or(Drained::Clean, Drained::Failed)
+    }
+
+    /// What the end `joined` of a task is: a failure, or nothing for a task that returned after
+    /// the stop.
+    fn end_of(&mut self, joined: Result<(Id, Result<(), BoxError>), JoinError>) -> Option<TaskEnd> {
+        let (id, end) = match joined {
+            Ok((id, returned)) => (id, Ended::Returned(returned)),
+            Err(error) => (error.id(), Ended::of(Err(error))),
+        };
+        let task = self.name_of(id);
+        match end {
+            Ended::Returned(Ok(())) if self.stop.is_cancelled() => None,
+            Ended::Returned(Ok(())) => Some(TaskEnd::Returned { task }),
+            Ended::Returned(Err(error)) => Some(TaskEnd::Failed { task, error }),
+            Ended::Panicked(message) => Some(TaskEnd::Panicked { task, message }),
+            Ended::Aborted => Some(TaskEnd::Aborted { task }),
+        }
+    }
+
+    /// The name of task `id`, which ended.
+    #[expect(
+        clippy::expect_used,
+        reason = "spawn records every task's name before the set can report its end"
+    )]
+    fn name_of(&mut self, id: Id) -> TaskName {
+        self.names
+            .remove(&id)
+            .expect("a task the supervisor spawned")
+    }
+}
+
+impl Default for Supervisor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The proof that every task of a [`Supervisor`] still runs, which the watchdog's ping takes
+/// (ADR-192 item 1): only [`Supervisor::healthy`] makes one.
+///
+/// ```compile_fail,E0423
+/// use std::marker::PhantomData;
+/// use skein_runtime::Healthy;
+///
+/// let healthy = Healthy(PhantomData);
+/// ```
+#[derive(Debug)]
+pub struct Healthy<'a>(PhantomData<&'a mut Supervisor>);
+
+/// The end of a task that is the daemon's failure.
+#[derive(Debug, Error)]
+pub enum TaskEnd {
+    /// It returned before the stop.
+    #[error("task {task} returned before the stop")]
+    Returned {
+        /// The task.
+        task: TaskName,
+    },
+    /// It returned an error.
+    #[error("task {task} failed")]
+    Failed {
+        /// The task.
+        task: TaskName,
+        /// Its error.
+        #[source]
+        error: BoxError,
+    },
+    /// It panicked.
+    #[error("task {task} panicked: {message}")]
+    Panicked {
+        /// The task.
+        task: TaskName,
+        /// What the panic said.
+        message: PanicMessage,
+    },
+    /// Its runtime aborted it.
+    #[error("task {task} was aborted")]
+    Aborted {
+        /// The task.
+        task: TaskName,
+    },
+}
+
+impl TaskEnd {
+    /// Stable, low-cardinality label for logs, status and metrics.
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Returned { .. } => "task-returned",
+            Self::Failed { .. } => "task-failed",
+            Self::Panicked { .. } => "task-panicked",
+            Self::Aborted { .. } => "task-aborted",
+        }
+    }
+
+    /// The task that ended.
+    #[must_use]
+    pub const fn task(&self) -> TaskName {
+        match self {
+            Self::Returned { task }
+            | Self::Failed { task, .. }
+            | Self::Panicked { task, .. }
+            | Self::Aborted { task } => *task,
+        }
+    }
+}
+
+/// How the shutdown's drain ended.
+#[derive(Debug)]
+#[must_use]
+pub enum Drained {
+    /// Every task ended without an error or a panic.
+    Clean,
+    /// These tasks failed, in the order they ended.
+    Failed(NonEmpty<TaskEnd>),
+}
+
+#[cfg(test)]
+mod tests;

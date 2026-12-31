@@ -1,0 +1,223 @@
+// SPDX-FileCopyrightText: 2026 Alessandro Ferrara
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Tests of a daemon's supervised tasks: each end before the stop reported with its task, the proof
+//! that every task runs, and the shutdown's drain, on paused time.
+
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use rstest::rstest;
+use skein_common::testing::secs;
+use tokio::runtime::Handle;
+use tokio::time::{Instant, sleep, timeout};
+
+use super::*;
+
+const READER: TaskName = TaskName::new("reader");
+const SERVER: TaskName = TaskName::new("server");
+
+/// How a test's task ends, after its delay.
+#[derive(Debug, Clone, Copy)]
+enum End {
+    /// It returns.
+    Returns,
+    /// It fails with an I/O error, "bus gone".
+    Fails,
+    /// It panics, "boom".
+    Panics,
+}
+
+/// Spawns `task` on `supervisor`, which ends as `end` after `after`, or at the stop if that comes
+/// first, then returns.
+fn spawn_ending(supervisor: &mut Supervisor, task: TaskName, end: End, after: Duration) {
+    supervisor.spawn(task, async move |stop: Stop| {
+        tokio::select! {
+            () = stop.requested() => return Ok(()),
+            () = sleep(after) => {}
+        }
+        match end {
+            End::Returns => Ok(()),
+            End::Fails => Err(io::Error::other("bus gone")),
+            End::Panics => panic!("boom"),
+        }
+    });
+}
+
+/// Spawns `task` on `supervisor`, which waits for the stop, then ends as `end` after `cleanup`.
+fn spawn_ending_after_the_stop(
+    supervisor: &mut Supervisor,
+    task: TaskName,
+    end: End,
+    cleanup: Duration,
+) {
+    supervisor.spawn(task, async move |stop: Stop| {
+        stop.requested().await;
+        sleep(cleanup).await;
+        match end {
+            End::Returns => Ok(()),
+            End::Fails => Err(io::Error::other("bus gone")),
+            End::Panics => panic!("boom"),
+        }
+    });
+}
+
+/// What an end says: its kind, its message and its source's.
+fn said(end: &TaskEnd) -> (&'static str, String, Option<String>) {
+    let source = std::error::Error::source(end).map(ToString::to_string);
+    (end.kind(), end.to_string(), source)
+}
+
+#[rstest]
+#[case::returned(
+    End::Returns,
+    "task-returned",
+    "task reader returned before the stop",
+    None
+)]
+#[case::failed(End::Fails, "task-failed", "task reader failed", Some("bus gone"))]
+#[case::panicked(End::Panics, "task-panicked", "task reader panicked: boom", None)]
+#[tokio::test(start_paused = true)]
+async fn a_task_that_ends_before_the_stop_is_reported_with_its_name(
+    #[case] end: End,
+    #[case] kind: &str,
+    #[case] message: &str,
+    #[case] source: Option<&str>,
+) {
+    let start = Instant::now();
+    let mut supervisor = Supervisor::new();
+    spawn_ending(&mut supervisor, READER, end, secs(1.0));
+    spawn_ending_after_the_stop(&mut supervisor, SERVER, End::Returns, Duration::ZERO);
+    let ended = supervisor.ended().await;
+    assert_eq!(start.elapsed(), secs(1.0));
+    assert_eq!(ended.task(), READER);
+    assert_eq!(
+        said(&ended),
+        (kind, message.to_owned(), source.map(str::to_owned))
+    );
+    assert!(matches!(supervisor.shut_down().await, Drained::Clean));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_task_end_is_not_lost_when_its_wait_is_dropped() {
+    let start = Instant::now();
+    let mut supervisor = Supervisor::new();
+    spawn_ending(&mut supervisor, READER, End::Fails, secs(2.0));
+    assert!(
+        timeout(secs(1.0), supervisor.ended()).await.is_err(),
+        "not yet"
+    );
+    assert_eq!(supervisor.ended().await.kind(), "task-failed");
+    assert_eq!(start.elapsed(), secs(2.0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_end_comes_while_every_task_runs_or_there_is_none() {
+    let mut idle = Supervisor::new();
+    assert!(timeout(secs(3600.0), idle.ended()).await.is_err());
+    let mut running = Supervisor::new();
+    spawn_ending_after_the_stop(&mut running, READER, End::Returns, Duration::ZERO);
+    assert!(timeout(secs(3600.0), running.ended()).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn healthy_while_every_task_runs() {
+    let mut supervisor = Supervisor::new();
+    spawn_ending_after_the_stop(&mut supervisor, READER, End::Returns, Duration::ZERO);
+    spawn_ending_after_the_stop(&mut supervisor, SERVER, End::Returns, Duration::ZERO);
+    sleep(secs(10.0)).await;
+    assert!(supervisor.healthy().is_ok());
+}
+
+#[rstest]
+#[case::returned(End::Returns, "task-returned")]
+#[case::failed(End::Fails, "task-failed")]
+#[case::panicked(End::Panics, "task-panicked")]
+#[tokio::test(start_paused = true)]
+async fn not_healthy_once_a_task_has_ended(#[case] end: End, #[case] kind: &str) {
+    let mut supervisor = Supervisor::new();
+    spawn_ending_after_the_stop(&mut supervisor, SERVER, End::Returns, Duration::ZERO);
+    spawn_ending(&mut supervisor, READER, end, secs(1.0));
+    assert!(supervisor.healthy().is_ok(), "both run");
+    sleep(secs(2.0)).await;
+    let ended = supervisor
+        .healthy()
+        .map(drop)
+        .map_err(|e| (e.task(), e.kind()));
+    assert_eq!(ended, Err((READER, kind)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_drain_waits_for_each_tasks_cleanup_and_leaves_no_task() {
+    let mut supervisor = Supervisor::new();
+    spawn_ending_after_the_stop(&mut supervisor, READER, End::Returns, secs(1.0));
+    spawn_ending_after_the_stop(&mut supervisor, SERVER, End::Returns, secs(3.0));
+    sleep(secs(5.0)).await;
+    let start = Instant::now();
+    assert!(matches!(supervisor.shut_down().await, Drained::Clean));
+    assert_eq!(start.elapsed(), secs(3.0));
+    assert_eq!(Handle::current().metrics().num_alive_tasks(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_drain_reports_each_task_that_fails_or_panics_after_the_stop() {
+    let mut supervisor = Supervisor::new();
+    spawn_ending_after_the_stop(&mut supervisor, READER, End::Fails, secs(1.0));
+    spawn_ending_after_the_stop(&mut supervisor, SERVER, End::Panics, secs(2.0));
+    let Drained::Failed(failed) = supervisor.shut_down().await else {
+        panic!("two tasks failed");
+    };
+    let ends: Vec<_> = failed.iter().map(|e| (e.task(), e.kind())).collect();
+    assert_eq!(ends, [(READER, "task-failed"), (SERVER, "task-panicked")]);
+}
+
+/// Sets its flag when dropped.
+struct Dropped(Arc<AtomicBool>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_the_supervisor_aborts_its_tasks() {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let mut supervisor = Supervisor::new();
+    let flag = Arc::clone(&dropped);
+    supervisor.spawn(READER, async move |_stop| {
+        let _held = Dropped(flag);
+        std::future::pending::<Result<(), io::Error>>().await
+    });
+    sleep(secs(1.0)).await;
+    drop(supervisor);
+    sleep(secs(1.0)).await;
+    assert!(dropped.load(Ordering::SeqCst), "its future dropped");
+    assert_eq!(Handle::current().metrics().num_alive_tasks(), 0);
+}
+
+#[rstest]
+#[case::returned(TaskEnd::Returned { task: READER }, "task-returned", "task reader returned before the stop")]
+#[case::failed(
+    TaskEnd::Failed { task: READER, error: Box::new(io::Error::other("bus gone")) },
+    "task-failed",
+    "task reader failed"
+)]
+#[case::panicked(
+    TaskEnd::Panicked { task: READER, message: PanicMessage::of(Box::new("boom")) },
+    "task-panicked",
+    "task reader panicked: boom"
+)]
+#[case::aborted(TaskEnd::Aborted { task: READER }, "task-aborted", "task reader was aborted")]
+fn each_task_end_has_its_kind_and_says_which_task(
+    #[case] end: TaskEnd,
+    #[case] kind: &str,
+    #[case] message: &str,
+) {
+    assert_eq!(
+        (end.task(), end.kind(), end.to_string()),
+        (READER, kind, message.to_owned())
+    );
+}

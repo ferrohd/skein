@@ -1679,6 +1679,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "skein-runtime"
+version = "0.0.0"
+dependencies = [
+ "rstest",
+ "skein-common",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "skein-settings"
 version = "0.0.0"
 dependencies = [
