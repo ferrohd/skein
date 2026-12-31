@@ -31,7 +31,7 @@ use super::Window;
 use super::statistics::Samples;
 use super::{count_f64, events_in, picks};
 use crate::records::{
-    Acted, AirtimeSample, ChannelSecond, InterfaceSample, PlayedEvent, StationSample,
+    AirtimeSample, ChannelSecond, InterfaceSample, Played, PlayedEvent, StationSample,
 };
 use crate::scenario::{EventKind, Interfaces, OfCategory};
 
@@ -143,9 +143,13 @@ pub(super) fn channel_move(
     window: Window,
 ) -> Vec<(Duration, f64)> {
     // A radar is on its node's mesh5 (08 §2.4): the next one on that node ends its search.
-    let on_node = |radar: &PlayedEvent| match radar.on {
-        Acted::Node(on) => Some(on),
-        Acted::Link(_) => None,
+    let on_node = |radar: &PlayedEvent| match radar.played {
+        Played::Radar { node } => Some(node),
+        Played::Power { .. }
+        | Played::Uplink { .. }
+        | Played::Eud { .. }
+        | Played::Link { .. }
+        | Played::Jam { .. } => None,
     };
     let mesh5 = |on: NodeId| {
         let mut samples: Vec<&InterfaceSample> = interfaces

@@ -29,7 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use skein_common::identity::NodeId;
 use skein_common::name::UnknownName;
-use skein_sim_model::records::SessionEndError;
+use skein_sim_model::records::{PlayedError, SessionEndError};
 use skein_sim_model::units::Percent;
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -437,9 +437,6 @@ pub enum RowProblem {
     /// A node ID out of 1–254.
     #[error("{0} is not a node ID")]
     NotANode(u8),
-    /// A link from a node to itself.
-    #[error("a link from node {0} to itself")]
-    NotALink(NodeId),
     /// A value its kind of row has is missing.
     #[error("its {0} is missing")]
     Missing(&'static str),
@@ -452,6 +449,9 @@ pub enum RowProblem {
     /// A session's outcome and times that no session ends with.
     #[error(transparent)]
     SessionEnd(#[from] SessionEndError),
+    /// An event's columns that its kind does not fill so.
+    #[error(transparent)]
+    Played(#[from] PlayedError),
 }
 
 /// Why a run's measurements cannot be read.

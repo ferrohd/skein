@@ -13,11 +13,11 @@ use super::*;
 use crate::ids::Link;
 use crate::records::{
     Acted, AirtimeCategory, AirtimeSample, Answered, ChannelSecond, Datagram, DatagramEvent,
-    Destination, FlowRecords, InterfaceSample, PlayedEvent, Progress, RouteSample, Session,
-    SessionEnd, SessionFailure, StationSample, StreamSecond,
+    Destination, FlowRecords, InterfaceSample, Progress, RouteSample, Session, SessionEnd,
+    SessionFailure, StationSample, StreamSecond,
 };
 use crate::scenario::{EventKind, Scenario};
-use crate::testing::{flow_name, percent, static_node, threshold};
+use crate::testing::{flow_name, percent, played, static_node, threshold};
 
 /// Nodes 1 and 3 with EUDs, 2 without; a flow of each kind with a file, between them; then
 /// `asserts`, each the fields of an `[[assert]]` table.
@@ -305,11 +305,13 @@ fn a_reroute_is_the_longest_silence_from_its_event_to_the_next_and_infinite_with
         .collect();
     let mut measured = measured(vec![("p", FlowRecords::Datagrams(arrivals))]);
     // Link events of link 1–3: a reroute takes any event of its kind, whatever it acts on.
-    let event = |at: u64, kind| PlayedEvent {
-        at: ms(at),
-        kind,
-        on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
-        band: None,
+    let event = |at: u64, kind| {
+        played(
+            ms(at),
+            kind,
+            Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
+            None,
+        )
     };
     measured.events = vec![
         // Before the probe's window, and after it: not the probe's.
@@ -653,12 +655,12 @@ fn the_routing_metrics_are_judged_from_the_routes_rows_and_the_events() {
         route(13, 1, 3, 2),
         route(14, 1, 3, 3),
     ];
-    measured.events = vec![PlayedEvent {
-        at: Duration::from_secs(10),
-        kind: EventKind::LinkCut,
-        on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
-        band: None,
-    }];
+    measured.events = vec![played(
+        Duration::from_secs(10),
+        EventKind::LinkCut,
+        Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
+        None,
+    )];
     assert_eq!(
         verdicts(&run, &measured),
         [
@@ -706,12 +708,12 @@ fn the_link_channel_and_airtime_metrics_are_judged_from_their_rows() {
         interface(2_000, 1, None),
     ];
     measured.stations = vec![established(2_010, 3), established(4_510, 3)];
-    measured.events = vec![PlayedEvent {
-        at: ms(2_500),
-        kind: EventKind::Radar,
-        on: Acted::Node(node_id(3)),
-        band: Some(Band::Mesh5),
-    }];
+    measured.events = vec![played(
+        ms(2_500),
+        EventKind::Radar,
+        Acted::Node(node_id(3)),
+        Some(Band::Mesh5),
+    )];
     let second = |t: u64, band| ChannelSecond {
         t: Duration::from_secs(t),
         band,
@@ -806,12 +808,12 @@ fn each_sample_is_at_its_sending_silence_event_second_or_session() {
             ]),
         ),
     ]);
-    measured.events = vec![PlayedEvent {
-        at: ms(10_010),
-        kind: EventKind::LinkCut,
-        on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
-        band: None,
-    }];
+    measured.events = vec![played(
+        ms(10_010),
+        EventKind::LinkCut,
+        Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
+        None,
+    )];
     measured.channel = vec![ChannelSecond {
         t: Duration::from_secs(3),
         band: Band::Mesh24,

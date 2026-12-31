@@ -9,7 +9,12 @@
 //! [`Scenario::from_text`]: crate::scenario::Scenario::from_text
 //! [`ImageConfig::reference`]: crate::scenario::ImageConfig::reference
 
-use crate::scenario::{FlowName, NodeCount, Threshold};
+use std::time::Duration;
+
+use skein_common::radio::Band;
+
+use crate::records::{Acted, Played, PlayedEvent};
+use crate::scenario::{EventKind, FlowName, NodeCount, Threshold};
 use crate::units::Percent;
 
 /// A run of `n` nodes.
@@ -60,6 +65,27 @@ pub fn threshold(text: &str) -> Threshold {
 pub fn percent(pct: f64) -> Percent {
     match Percent::try_from(pct) {
         Ok(share) => share,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Event `kind` played at `at` on `on`, a node or a link, and on `band` alone if its row names one:
+/// as `events.csv`'s reader reads it ([`Played::read`]).
+///
+/// # Panics
+/// If no row of `events.csv` says so, at the caller's line.
+#[track_caller]
+#[must_use]
+pub fn played(at: Duration, kind: EventKind, on: Acted, band: Option<Band>) -> PlayedEvent {
+    let (node, peer) = match on {
+        Acted::Node(node) => (node, None),
+        Acted::Link(link) => {
+            let [a, b] = link.nodes();
+            (a, Some(b))
+        }
+    };
+    match Played::read(kind, node, peer, band) {
+        Ok(played) => PlayedEvent { at, played },
         Err(e) => panic!("{e}"),
     }
 }

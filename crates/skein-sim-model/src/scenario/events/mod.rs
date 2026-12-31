@@ -13,7 +13,7 @@ use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::Band;
 use skein_common::units::Dbm;
-use strum::{Display, EnumString, IntoStaticStr, VariantArray};
+use strum::{Display, EnumDiscriminants, EnumString, IntoStaticStr, VariantArray};
 
 use crate::ids::Link;
 use crate::units::{Attenuation, PositiveSeconds};
@@ -320,7 +320,12 @@ pub enum EudChange {
 }
 
 /// A change of a link on a band.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumDiscriminants)]
+#[strum_discriminants(
+    name(LinkChangeKind),
+    derive(VariantArray),
+    doc = "The kind of a [`LinkChange`], without its attenuation: what `events.csv` says of it."
+)]
 pub enum LinkChange {
     /// Cut: the stations lose each other.
     Cut,
@@ -336,9 +341,21 @@ impl LinkChange {
     /// The event's kind.
     const fn kind(self) -> EventKind {
         match self {
+            Self::Cut => LinkChangeKind::Cut.event(),
+            Self::Restore => LinkChangeKind::Restore.event(),
+            Self::Degrade(_) => LinkChangeKind::Degrade.event(),
+        }
+    }
+}
+
+impl LinkChangeKind {
+    /// The kind of the event that makes it.
+    #[must_use]
+    pub const fn event(self) -> EventKind {
+        match self {
             Self::Cut => EventKind::LinkCut,
             Self::Restore => EventKind::LinkRestore,
-            Self::Degrade(_) => EventKind::LinkDegrade,
+            Self::Degrade => EventKind::LinkDegrade,
         }
     }
 }

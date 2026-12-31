@@ -9,8 +9,10 @@ use std::io;
 
 use rstest::rstest;
 use skein_common::testing::{ms, node_id, secs};
+use skein_sim_model::ids::Link;
+use skein_sim_model::records::Acted;
 use skein_sim_model::scenario::Run;
-use skein_sim_model::testing::static_node;
+use skein_sim_model::testing::{played, static_node};
 
 use super::*;
 use crate::output::columns::header;
@@ -81,24 +83,19 @@ fn each_row_is_written_out_at_once_with_what_its_event_acts_on() {
     assert_eq!(
         super::read(&path).expect("read back"),
         [
-            PlayedEvent {
-                at: ms(5_003),
-                kind: EventKind::Reboot,
-                on: Acted::Node(node_id(4)),
-                band: None,
-            },
-            PlayedEvent {
-                at: ms(6_000),
-                kind: EventKind::LinkCut,
-                on: Acted::Link(link),
-                band: Some(Band::Mesh5),
-            },
-            PlayedEvent {
-                at: ms(7_000),
-                kind: EventKind::JamBand,
-                on: Acted::Node(node_id(1)),
-                band: Some(Band::Mesh24),
-            },
+            played(ms(5_003), EventKind::Reboot, Acted::Node(node_id(4)), None),
+            played(
+                ms(6_000),
+                EventKind::LinkCut,
+                Acted::Link(link),
+                Some(Band::Mesh5)
+            ),
+            played(
+                ms(7_000),
+                EventKind::JamBand,
+                Acted::Node(node_id(1)),
+                Some(Band::Mesh24)
+            ),
         ]
     );
 }

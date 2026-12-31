@@ -319,7 +319,7 @@ fn events_in<K: Ord>(
 ) -> impl Iterator<Item = (&PlayedEvent, Duration)> {
     let mut of_kind: Vec<&PlayedEvent> = events
         .iter()
-        .filter(|event| event.kind == kind && window.contains(event.at))
+        .filter(|event| event.played.kind() == kind && window.contains(event.at))
         .collect();
     of_kind.sort_by_key(|event| (event.at, key(event)));
     let horizons: Vec<Duration> = of_kind

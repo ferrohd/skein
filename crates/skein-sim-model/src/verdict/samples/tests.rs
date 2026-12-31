@@ -15,11 +15,11 @@ use strum::VariantArray;
 use super::*;
 use crate::ids::Link;
 use crate::records::{
-    Acted, AirtimeCategory, AirtimeSample, Answered, InterfaceSample, PlayedEvent, RouteSample,
-    SessionEnd, StationSample,
+    Acted, AirtimeCategory, AirtimeSample, Answered, InterfaceSample, RouteSample, SessionEnd,
+    StationSample,
 };
 use crate::scenario::{Assert, Scenario};
-use crate::testing::{flow_name, percent, static_node};
+use crate::testing::{flow_name, percent, played, static_node};
 
 /// A run of nodes 1 and 3 with EUDs and 2 without, with a probe, a TCP bulk flow and TLS sessions
 /// from 1 to 3, and one assert of `fields`, the fields of an `[[assert]]` table but its
@@ -159,18 +159,18 @@ fn measured() -> Measurements {
             airtime: Duration::from_micros(1_000),
         }],
         events: vec![
-            PlayedEvent {
-                at: ms(2_500),
-                kind: EventKind::Radar,
-                on: Acted::Node(node_id(3)),
-                band: Some(Band::Mesh5),
-            },
-            PlayedEvent {
-                at: Duration::from_secs(10),
-                kind: EventKind::LinkCut,
-                on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
-                band: None,
-            },
+            played(
+                ms(2_500),
+                EventKind::Radar,
+                Acted::Node(node_id(3)),
+                Some(Band::Mesh5),
+            ),
+            played(
+                Duration::from_secs(10),
+                EventKind::LinkCut,
+                Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
+                None,
+            ),
         ],
     }
 }

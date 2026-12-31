@@ -27,8 +27,7 @@ use serde::{Deserialize, Serialize};
 use skein_common::identity::NodeId;
 use skein_common::name::{TextForm, UnknownName};
 use skein_common::radio::Band;
-use skein_sim_model::ids::Link;
-use skein_sim_model::records::{Acted, PlayedEvent};
+use skein_sim_model::records::{Played, PlayedEvent};
 use skein_sim_model::scenario::{Action, EventKind, OnBands};
 use strum::{Display, EnumString, IntoStaticStr, VariantArray};
 use thiserror::Error;
@@ -218,14 +217,7 @@ pub(crate) fn read(path: &Path) -> Result<Vec<PlayedEvent>, ReadError> {
         let band = record.band.as_deref().map(str::parse::<Band>).transpose()?;
         let at_node = node(record.node.ok_or(RowProblem::Missing("node"))?)?;
         let peer = record.peer.map(node).transpose()?;
-        let on = match (on_link(kind), peer) {
-            (true, Some(peer)) => {
-                Acted::Link(Link::new(at_node, peer).ok_or(RowProblem::NotALink(at_node))?)
-            }
-            (false, None) => Acted::Node(at_node),
-            (true, None) => return Err(RowProblem::Missing("peer")),
-            (false, Some(_)) => return Err(RowProblem::Extra("peer")),
-        };
+        let played = Played::read(kind, at_node, peer, band)?;
         Ok(match note {
             Some(Note::End) => None,
             Some(Note::Placeholder) | None => Some(PlayedEvent {
@@ -233,30 +225,10 @@ pub(crate) fn read(path: &Path) -> Result<Vec<PlayedEvent>, ReadError> {
                     .t_s
                     .duration()
                     .saturating_add(Duration::from_millis(record.late_ms)),
-                kind,
-                on,
-                band,
+                played,
             }),
         })
     })
-}
-
-/// Whether an event of `kind` acts on a link, whose other node is its row's `peer`.
-const fn on_link(kind: EventKind) -> bool {
-    match kind {
-        EventKind::LinkCut | EventKind::LinkRestore | EventKind::LinkDegrade => true,
-        EventKind::NodeDown
-        | EventKind::NodeUp
-        | EventKind::Crash
-        | EventKind::Reboot
-        | EventKind::Radar
-        | EventKind::UplinkDown
-        | EventKind::UplinkUp
-        | EventKind::UplinkUnreachable
-        | EventKind::EudAttach
-        | EventKind::EudDetach
-        | EventKind::JamBand => false,
-    }
 }
 
 /// Reads `events.csv` at `path` back into its rows, each rebuilt from its columns: for the tests,

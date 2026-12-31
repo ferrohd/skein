@@ -7,10 +7,11 @@ use std::fmt::Display;
 
 use rstest::rstest;
 use skein_common::name::assert_text_forms;
-use skein_common::testing::ms;
+use skein_common::testing::{ms, node_id};
 use strum::VariantArray;
 
 use super::*;
+use crate::ids::Link;
 
 #[test]
 fn every_datagram_event_and_session_failure_is_read_by_its_name_and_written_with_it() {
@@ -184,4 +185,80 @@ fn control_is_req_net_06s_list_and_floods_count_beside_it() {
     for &category in AirtimeCategory::VARIANTS {
         assert_eq!(category.share(), one_row(&shares, category), "{category}");
     }
+}
+
+/// Each kind's row as the events' writer fills it (node 1; a link's peer, 2; the band of a radar,
+/// a jammer or a one-band link event) reads back as an event of that kind, on what it acted on,
+/// with that band.
+#[test]
+fn every_event_kind_reads_back_from_its_rows_columns() {
+    let (one, two) = (node_id(1), node_id(2));
+    let link = Acted::Link(Link::new(one, two).expect("two nodes"));
+    for &kind in EventKind::VARIANTS {
+        let rows: &[(Option<NodeId>, Option<Band>, Acted)] = match kind {
+            EventKind::LinkCut | EventKind::LinkRestore | EventKind::LinkDegrade => &[
+                (Some(two), None, link),
+                (Some(two), Some(Band::Mesh24), link),
+            ],
+            EventKind::Radar => &[(None, Some(Band::Mesh5), Acted::Node(one))],
+            EventKind::JamBand => &[(None, Some(Band::Mesh24), Acted::Node(one))],
+            EventKind::NodeDown
+            | EventKind::NodeUp
+            | EventKind::Crash
+            | EventKind::Reboot
+            | EventKind::UplinkDown
+            | EventKind::UplinkUp
+            | EventKind::UplinkUnreachable
+            | EventKind::EudAttach
+            | EventKind::EudDetach => &[(None, None, Acted::Node(one))],
+        };
+        for &(peer, band, on) in rows {
+            let played = Played::read(kind, one, peer, band).expect("read");
+            assert_eq!(
+                (played.kind(), played.on(), played.band()),
+                (kind, on, band),
+                "{kind}"
+            );
+        }
+    }
+}
+
+#[rstest]
+#[case::a_link_event_without_its_peer(
+    EventKind::LinkCut,
+    None,
+    None,
+    PlayedError::NoPeer(EventKind::LinkCut)
+)]
+#[case::a_link_to_itself(EventKind::LinkCut, Some(1), None, PlayedError::NotALink(node_id(1)))]
+#[case::a_nodes_event_with_a_peer(
+    EventKind::Crash,
+    Some(2),
+    None,
+    PlayedError::Peer(EventKind::Crash)
+)]
+#[case::a_nodes_event_with_a_band(
+    EventKind::EudAttach,
+    None,
+    Some(Band::Mesh24),
+    PlayedError::Band(EventKind::EudAttach)
+)]
+#[case::a_jammer_without_its_band(
+    EventKind::JamBand,
+    None,
+    None,
+    PlayedError::NoBand(EventKind::JamBand)
+)]
+#[case::a_radar_on_mesh24(EventKind::Radar, None, Some(Band::Mesh24), PlayedError::NotMesh5)]
+#[case::a_radar_on_no_band(EventKind::Radar, None, None, PlayedError::NotMesh5)]
+fn a_row_whose_columns_its_kind_does_not_fill_so_is_refused(
+    #[case] kind: EventKind,
+    #[case] peer: Option<u8>,
+    #[case] band: Option<Band>,
+    #[case] expected: PlayedError,
+) {
+    assert_eq!(
+        Played::read(kind, node_id(1), peer.map(node_id), band),
+        Err(expected)
+    );
 }

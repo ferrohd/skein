@@ -30,7 +30,7 @@ use skein_common::radio::Band;
 use super::Window;
 use super::statistics::Samples;
 use super::{events_in, picks};
-use crate::records::{Acted, PlayedEvent, RouteSample};
+use crate::records::{Played, PlayedEvent, RouteSample};
 use crate::scenario::{Routes, SwitchCause};
 
 /// The seconds in a minute.
@@ -132,20 +132,33 @@ fn takes_off(
     originator: NodeId,
     hop: Hop,
 ) -> bool {
-    match (cause, event.on) {
-        (SwitchCause::LinkCut | SwitchCause::LinkDegrade, Acted::Link(link)) => {
+    match (cause, event.played) {
+        (SwitchCause::LinkCut | SwitchCause::LinkDegrade, Played::Link { link, .. }) => {
             let [a, b] = link.nodes();
             let over = (node == a && hop.next_hop == b) || (node == b && hop.next_hop == a);
-            over && picks(event.band, hop.band)
+            over && picks(event.played.band(), hop.band)
         }
-        (SwitchCause::Crash | SwitchCause::NodeDown | SwitchCause::Reboot, Acted::Node(off)) => {
-            node != off && originator != off && hop.next_hop == off
-        }
-        // An event whose targets are not its kind's: `events.csv`'s reader refuses it.
-        (SwitchCause::LinkCut | SwitchCause::LinkDegrade, Acted::Node(_))
-        | (SwitchCause::Crash | SwitchCause::NodeDown | SwitchCause::Reboot, Acted::Link(_)) => {
-            false
-        }
+        (
+            SwitchCause::Crash | SwitchCause::NodeDown | SwitchCause::Reboot,
+            Played::Power { node: off, .. },
+        ) => node != off && originator != off && hop.next_hop == off,
+        // An event of another kind than `cause`'s, which `events_in` leaves out.
+        (
+            SwitchCause::LinkCut | SwitchCause::LinkDegrade,
+            Played::Power { .. }
+            | Played::Radar { .. }
+            | Played::Uplink { .. }
+            | Played::Eud { .. }
+            | Played::Jam { .. },
+        )
+        | (
+            SwitchCause::Crash | SwitchCause::NodeDown | SwitchCause::Reboot,
+            Played::Radar { .. }
+            | Played::Uplink { .. }
+            | Played::Eud { .. }
+            | Played::Link { .. }
+            | Played::Jam { .. },
+        ) => false,
     }
 }
 

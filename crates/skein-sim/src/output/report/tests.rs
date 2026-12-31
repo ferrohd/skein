@@ -12,7 +12,7 @@ use skein_sim_model::records::{
     Acted, Datagram, DatagramEvent, Destination, FlowRecords, Measurements,
 };
 use skein_sim_model::scenario::{EventKind, FlowName, Scenario};
-use skein_sim_model::testing::{node_count, static_node};
+use skein_sim_model::testing::{node_count, played, static_node};
 use skein_sim_model::verdict::{self, Fitting};
 
 use super::*;
@@ -102,18 +102,18 @@ fn recorded() -> Recorded {
 /// A cut of link 1–4 at 1.01 s, and a radar on node 4's `mesh5` at 2 s.
 fn events() -> Vec<PlayedEvent> {
     vec![
-        PlayedEvent {
-            at: Duration::from_millis(1_010),
-            kind: EventKind::LinkCut,
-            on: Acted::Link(Link::new(node_id(1), node_id(4)).expect("two nodes")),
-            band: None,
-        },
-        PlayedEvent {
-            at: Duration::from_secs(2),
-            kind: EventKind::Radar,
-            on: Acted::Node(node_id(4)),
-            band: Some(skein_common::radio::Band::Mesh5),
-        },
+        played(
+            Duration::from_millis(1_010),
+            EventKind::LinkCut,
+            Acted::Link(Link::new(node_id(1), node_id(4)).expect("two nodes")),
+            None,
+        ),
+        played(
+            Duration::from_secs(2),
+            EventKind::Radar,
+            Acted::Node(node_id(4)),
+            Some(skein_common::radio::Band::Mesh5),
+        ),
     ]
 }
 

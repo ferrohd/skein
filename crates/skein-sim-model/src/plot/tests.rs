@@ -10,7 +10,7 @@ use super::*;
 use crate::ids::Link;
 use crate::records::Acted;
 use crate::scenario::{Assert, Run, Scenario};
-use crate::testing::{static_node, threshold};
+use crate::testing::{played, static_node, threshold};
 use crate::verdict::{Verdict, Window};
 
 /// Nodes 1 and 3 with EUDs, a probe between them, and an assert of each kind of samples:
@@ -66,12 +66,12 @@ fn secs(s: u64) -> Duration {
 
 /// An event of `kind` at `t` ms on link 1–3.
 fn event(t: u64, kind: EventKind) -> PlayedEvent {
-    PlayedEvent {
-        at: ms(t),
+    played(
+        ms(t),
         kind,
-        on: Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
-        band: None,
-    }
+        Acted::Link(Link::new(node_id(1), node_id(3)).expect("two nodes")),
+        None,
+    )
 }
 
 fn timeline(plot: Option<Plot>) -> Timeline {

@@ -205,8 +205,8 @@ fn event_marks(
         .filter(|event| from <= event.at && event.at <= to)
         .map(|event| EventMark {
             at: event.at,
-            kind: event.kind,
-            followed: follows == Some(event.kind),
+            kind: event.played.kind(),
+            followed: follows == Some(event.played.kind()),
         })
         .collect()
 }
