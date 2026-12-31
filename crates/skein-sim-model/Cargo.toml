@@ -21,8 +21,6 @@ serde.workspace = true
 sha2.workspace = true
 skein-common.workspace = true
 skein-config.workspace = true
-# Its `test-util` alone: the profile fixtures its `testing` uses (ADR-200).
-skein-profiles = { workspace = true, optional = true }
 skein-settings.workspace = true
 statrs.workspace = true
 strum.workspace = true
@@ -33,12 +31,7 @@ toml.workspace = true
 # Test helpers for other crates' tests (ADR-114 item 5): the example scenarios in `examples`, the
 # constructors in `testing`, `Scenario::from_text`, `ImageConfig::new` and `::reference` (on
 # the reference node's fixtures) and `LinkPlan::none`.
-test-util = [
-  "skein-common/test-util",
-  "skein-config/test-util",
-  "dep:skein-profiles",
-  "skein-profiles/test-util",
-]
+test-util = ["skein-common/test-util", "skein-config/test-util"]
 
 [dev-dependencies]
 insta.workspace = true
@@ -47,7 +40,6 @@ rstest.workspace = true
 serde_json.workspace = true
 skein-common = { workspace = true, features = ["test-util"] }
 skein-config = { workspace = true, features = ["test-util"] }
-skein-profiles = { workspace = true, features = ["test-util"] }
 # Its own integration tests use the `test-util` items, as `skein-sim`'s tests do.
 skein-sim-model = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

@@ -6,9 +6,8 @@
 //! copy of its own. A value that is not one panics at the test's line (`#[track_caller]`).
 //! [`crate::fixtures`] holds the golden JSON.
 
-use skein_config::fixtures::DEFAULTS_TOML;
+use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_config::{self as config, DownReasonKind, Inputs, MissingItemKind};
-use skein_profiles::fixtures::PROFILES_JSON;
 
 use crate::radiod::{Assessment, BandState, Down, MissingItems, Revision};
 
@@ -29,9 +28,8 @@ pub fn revision(text: &str) -> Revision {
 }
 
 /// The validator's [`config::assess`] of the reference node (its `defaults.toml` and
-/// `profiles.json`, skein-config's and skein-profiles' `fixtures`) with this `node.toml` and
-/// `mesh-passphrase` file, `None` for a file that does not exist: what radiod's validator gives,
-/// and its core plans from.
+/// `profiles.json`, skein-config's `fixtures`) with this `node.toml` and `mesh-passphrase` file,
+/// `None` for a file that does not exist: what radiod's validator gives, and its core plans from.
 ///
 /// skein-radio-core's `testing::assessment` assesses the same node for files that exist; this one
 /// also takes a missing file, as a fresh node has (ADR-079), and the servers' and the clients'

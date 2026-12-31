@@ -5,7 +5,7 @@
 
 use insta::assert_snapshot;
 use skein_common::testing::{node_id, secs};
-use skein_profiles::fixtures::PROFILES_JSON;
+use skein_config::fixtures::PROFILES_JSON;
 
 use super::*;
 use crate::scenario::Scenario;

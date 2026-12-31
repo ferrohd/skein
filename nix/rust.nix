@@ -227,15 +227,13 @@ let
       "hex"
     ];
     # ADR-114: the simulator's model, pure and synchronous as skein-common; of the Skein crates, skein-common, the
-    # validator, the node settings and, for its tests, the profile data (ADR-190, ADR-200).
+    # validator and the node settings (ADR-190).
     skein-sim-model = [
       "skein-common"
       # ADR-190 item 5: the validator, for a run's verdicts (`check`) and sim-rng-v1's keystream (ADR-101).
       "skein-config"
       # ADR-190 item 2: the node settings, for the scenarios' node.toml files (ADR-090).
       "skein-settings"
-      # ADR-200: the profile fixtures, for its `test-util` alone (an optional dependency).
-      "skein-profiles"
       "serde"
       "thiserror"
       # ADR-091: scenario files are TOML.
@@ -259,8 +257,6 @@ let
       "skein-config"
       # ADR-198 item 2: the bodies carry the cores' own kinds, and skein-api converts from the cores' types.
       "skein-radio-core"
-      # ADR-200: the profile fixtures, for its `test-util` alone (an optional dependency).
-      "skein-profiles"
       "serde"
       "strum"
       "thiserror"
@@ -270,8 +266,6 @@ let
       "skein-common"
       # ADR-190 item 9: radiod uses the validator; its core takes the validator's plans and verdicts.
       "skein-config"
-      # ADR-200: the profile fixtures, for its `test-util` alone (an optional dependency).
-      "skein-profiles"
       # ADR-094: text forms of the reasons' kinds, a compile-time derive.
       "strum"
       # AGENTS.md *Errors*: a run report that names no action of its plan, a compile-time derive (S3.01p).

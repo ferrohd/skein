@@ -15,6 +15,7 @@ and the profile fixtures (ADR-200). radiod, gossipd and the dashboard read it.
   dev-dependencies (ADR-200).
 - **Fixtures:** `PROFILES_JSON` and `POWER_LIMITS_JSON` are written by Nix (`nix/fixtures.nix`); `checks.rust-fixtures`
   keeps them equal to its output, and `nix run .#update-fixtures` rewrites them. Other crates take them from
-  `fixtures`, never by a path into this crate.
+  `fixtures`, never by a path into this crate; skein-config's `fixtures` re-exports `PROFILES_JSON` for the tests of
+  crates that use the validator and not the profile data (owner decision of 2026-12-31 on #806).
 - **risk:high:** the parse must accept every profile Nix accepts (`nix/lib/profile-types.nix`); a change to a limit's
   type or rounding needs an explicit owner decision (the root AGENTS.md, *Hard rules*).

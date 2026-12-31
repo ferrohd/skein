@@ -13,8 +13,7 @@ use skein_common::radio::Band::{Mesh5, Mesh24};
 use skein_common::radio::{Band, Khz, TxLevel};
 use skein_common::testing::node_id;
 use skein_common::units::{Db, Dbi, Dbm};
-use skein_config::fixtures::DEFAULTS_TOML;
-use skein_profiles::fixtures::PROFILES_JSON;
+use skein_config::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 
 use super::budget::{
     Antenna, Impairment, NotFinite, Transmitter, budget, distance, path_loss, power_sum,

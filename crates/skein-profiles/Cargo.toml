@@ -3,7 +3,7 @@
 
 [package]
 name = "skein-profiles"
-description = "Skein's regulatory profile data: profiles.json's types, the band and power limits only it makes, its loader (ADR-190)"
+description = "Skein's regulatory profile data: profiles.json's types, the band and power limits only it makes, its parse (ADR-190)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
