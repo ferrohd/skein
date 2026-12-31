@@ -141,40 +141,127 @@ impl Pair {
     }
 }
 
-/// A statistic estimated from the pairs.
+/// A statistic estimated from the pairs, by how: each way has its own point and interval.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Estimate {
-    /// Which.
-    pub statistic: Statistic,
-    /// How many pairs it is estimated from.
-    pub(crate) pairs: usize,
-    /// The point estimate: the geometric mean of the ratios or the mean of the differences; the
-    /// median of the pairs' own, for [`Method::EveryPair`].
-    pub point: f64,
-    /// The interval around it; `None` if no pair has a value of the statistic (each is undefined).
-    pub interval: Option<Interval>,
-    /// How it was estimated.
-    pub method: Method,
+pub enum Estimate {
+    /// Every pair's log-ratio or difference is finite: their mean, with Student's t interval of
+    /// it, each end a one-sided bound at [`CONFIDENCE`]; a ratio's back from the logarithms.
+    StudentT {
+        /// Which statistic.
+        statistic: Statistic,
+        /// How many pairs it is estimated from.
+        pairs: usize,
+        /// The geometric mean of the ratios, or the mean of the differences.
+        point: f64,
+        /// The interval around it.
+        interval: Interval,
+    },
+    /// A pair's log-ratio or difference is not finite, so there is no mean: the pairs' own values,
+    /// those undefined (∞/∞, 0/0, ∞ − ∞) left out, bound it instead. A pair whose value is
+    /// undefined leaves every verdict inconclusive.
+    EveryPair {
+        /// Which statistic.
+        statistic: Statistic,
+        /// How many pairs it is estimated from.
+        pairs: usize,
+        /// The pairs whose value is undefined: fewer than `pairs`.
+        undecided: usize,
+        /// The median of the pairs' values that are defined.
+        median: f64,
+        /// From the least of them to the greatest.
+        range: Interval,
+    },
+    /// No pair's value is defined: nothing bounds the statistic, and every verdict is
+    /// inconclusive.
+    Undefined {
+        /// Which statistic.
+        statistic: Statistic,
+        /// How many pairs, each undefined.
+        pairs: usize,
+    },
 }
 
+impl Estimate {
+    /// Which statistic it estimates.
+    #[must_use]
+    pub const fn statistic(self) -> Statistic {
+        match self {
+            Self::StudentT { statistic, .. }
+            | Self::EveryPair { statistic, .. }
+            | Self::Undefined { statistic, .. } => statistic,
+        }
+    }
+
+    /// The point estimate: the mean, or the median of the pairs' own values; none if no pair's
+    /// value is defined.
+    #[must_use]
+    pub const fn point(self) -> Option<f64> {
+        match self {
+            Self::StudentT { point, .. } => Some(point),
+            Self::EveryPair { median, .. } => Some(median),
+            Self::Undefined { .. } => None,
+        }
+    }
+
+    /// The interval around it: Student's t, or the pairs' own range; none if no pair's value is
+    /// defined.
+    #[must_use]
+    pub const fn interval(self) -> Option<Interval> {
+        match self {
+            Self::StudentT { interval, .. } => Some(interval),
+            Self::EveryPair { range, .. } => Some(range),
+            Self::Undefined { .. } => None,
+        }
+    }
+
+    /// How it was estimated.
+    #[must_use]
+    pub const fn method(self) -> Method {
+        match self {
+            Self::StudentT { .. } => Method::StudentT,
+            Self::EveryPair { .. } | Self::Undefined { .. } => Method::EveryPair,
+        }
+    }
+}
+
+/// `ratio = 1.83, 90 % interval 1.62 to 2.07 (Student's t, 3 pairs)`; a statistic no pair defines
+/// is `NaN`, with no interval.
 impl fmt::Display for Estimate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} = {}", self.statistic, Rounded(self.point))?;
-        match (self.interval, self.method) {
-            (Some(interval), Method::StudentT) => {
+        let method = self.method();
+        match *self {
+            Self::StudentT {
+                statistic,
+                pairs,
+                point,
+                interval,
+            } => write!(
+                f,
+                "{statistic} = {}, {} % interval {interval} ({method}, {pairs} pairs)",
+                Rounded(point),
+                Rounded(two_sided_percent())
+            ),
+            Self::EveryPair {
+                statistic,
+                pairs,
+                undecided,
+                median,
+                range,
+            } => {
                 write!(
                     f,
-                    ", {} % interval {interval}",
-                    Rounded(two_sided_percent())
+                    "{statistic} = {}, pairs from {range} ({method}, {pairs} pairs",
+                    Rounded(median)
                 )?;
+                match undecided {
+                    0 => f.write_str(")"),
+                    _ => write!(f, ", {undecided} undefined)"),
+                }
             }
-            (Some(interval), Method::EveryPair { .. }) => write!(f, ", pairs from {interval}")?,
-            (None, Method::StudentT | Method::EveryPair { .. }) => f.write_str(", no interval")?,
-        }
-        write!(f, " ({}, {} pairs", self.method, self.pairs)?;
-        match self.method {
-            Method::EveryPair { undecided: 0 } | Method::StudentT => f.write_str(")"),
-            Method::EveryPair { undecided } => write!(f, ", {undecided} undefined)"),
+            Self::Undefined { statistic, pairs } => write!(
+                f,
+                "{statistic} = NaN, no interval ({method}, {pairs} pairs, {pairs} undefined)"
+            ),
         }
     }
 }
@@ -194,19 +281,13 @@ impl fmt::Display for Interval {
     }
 }
 
-/// How a statistic was estimated from the pairs.
+/// How a statistic was estimated from the pairs: an [`Estimate`]'s way, without its values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
-    /// Student's t interval of the mean of the pairs' log-ratios or differences, each end a
-    /// one-sided bound at [`CONFIDENCE`].
+    /// [`Estimate::StudentT`].
     StudentT,
-    /// A pair's log-ratio or difference is not finite, so there is no mean: the interval is from
-    /// the least of the pairs' own values to the greatest, and a pair whose value is undefined
-    /// (∞/∞, 0/0, ∞ − ∞) leaves every verdict inconclusive.
-    EveryPair {
-        /// The pairs whose value is undefined.
-        undecided: usize,
-    },
+    /// [`Estimate::EveryPair`] or, with no pair's value defined, [`Estimate::Undefined`].
+    EveryPair,
 }
 
 /// The two-sided confidence of Student's t interval in percent: each end leaves out
@@ -221,7 +302,7 @@ impl Method {
     pub const fn kind(self) -> &'static str {
         match self {
             Self::StudentT => "t",
-            Self::EveryPair { .. } => "every-pair",
+            Self::EveryPair => "every-pair",
         }
     }
 }
@@ -230,7 +311,7 @@ impl fmt::Display for Method {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::StudentT => f.write_str("Student's t"),
-            Self::EveryPair { .. } => f.write_str("each pair's own, some not finite"),
+            Self::EveryPair => f.write_str("each pair's own, some not finite"),
         }
     }
 }
@@ -285,18 +366,24 @@ impl CompareVerdict {
     /// The verdict of `bound` on `estimate`.
     #[must_use]
     pub(crate) fn of(bound: Bound, estimate: &Result<Estimate, NoData>) -> Self {
-        let Ok(estimate) = estimate else {
-            return Self::NoData;
-        };
-        match (estimate.interval, estimate.method) {
-            (Some(interval), Method::StudentT | Method::EveryPair { undecided: 0 }) => {
-                match (bound.holds(interval.low), bound.holds(interval.high)) {
-                    (true, true) => Self::Pass,
-                    (false, false) => Self::Fail,
-                    (true, false) | (false, true) => Self::Inconclusive,
-                }
+        let interval = match *estimate {
+            Err(_) => return Self::NoData,
+            Ok(
+                Estimate::StudentT { interval, .. }
+                | Estimate::EveryPair {
+                    undecided: 0,
+                    range: interval,
+                    ..
+                },
+            ) => interval,
+            Ok(Estimate::EveryPair { .. } | Estimate::Undefined { .. }) => {
+                return Self::Inconclusive;
             }
-            (None, _) | (Some(_), Method::EveryPair { .. }) => Self::Inconclusive,
+        };
+        match (bound.holds(interval.low), bound.holds(interval.high)) {
+            (true, true) => Self::Pass,
+            (false, false) => Self::Fail,
+            (true, false) | (false, true) => Self::Inconclusive,
         }
     }
 
@@ -474,15 +561,14 @@ fn student_t(statistic: Statistic, terms: &[f64]) -> Estimate {
         Statistic::Ratio => x.exp(),
         Statistic::Difference => x,
     };
-    Estimate {
+    Estimate::StudentT {
         statistic,
         pairs: terms.len(),
         point: back(mean),
-        interval: Some(Interval {
+        interval: Interval {
             low: back(mean - half),
             high: back(mean + half),
-        }),
-        method: Method::StudentT,
+        },
     }
 }
 
@@ -510,21 +596,21 @@ fn every_pair(statistic: Statistic, values: &[(f64, f64)]) -> Estimate {
         .filter(|value| !value.is_nan())
         .collect();
     defined.sort_by(f64::total_cmp);
-    let undecided = values.len().saturating_sub(defined.len());
+    let pairs = values.len();
+    // The median's rank among n >= 1 values is 1 to n, so it is one of them whenever one is defined.
     let median = Percentile::MEDIAN
         .rank(defined.len())
         .checked_sub(1)
         .and_then(|index| defined.get(index).copied());
-    let interval = defined
-        .first()
-        .zip(defined.last())
-        .map(|(&low, &high)| Interval { low, high });
-    Estimate {
-        statistic,
-        pairs: values.len(),
-        point: median.unwrap_or(f64::NAN),
-        interval,
-        method: Method::EveryPair { undecided },
+    match (median, defined.first(), defined.last()) {
+        (Some(median), Some(&low), Some(&high)) => Estimate::EveryPair {
+            statistic,
+            pairs,
+            undecided: pairs.saturating_sub(defined.len()),
+            median,
+            range: Interval { low, high },
+        },
+        _ => Estimate::Undefined { statistic, pairs },
     }
 }
 

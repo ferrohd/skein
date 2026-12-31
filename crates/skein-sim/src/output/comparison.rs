@@ -28,7 +28,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use skein_sim_model::comparison::{
     Against, Bound, Compare, CompareJudgement, CompareVerdict, ComparisonName, Comparisons,
-    Statistic, VariantName,
+    Estimate, Statistic, VariantName,
 };
 use skein_sim_model::ids::Seed;
 use strum::VariantArray as _;
@@ -286,10 +286,14 @@ fn write_compares(dir: &Path, judgements: &[CompareJudgement<'_>]) -> Result<Pat
     Ok(path)
 }
 
+/// The report's estimate of a statistic no pair defines ([`Estimate::Undefined`]), as a number that
+/// is none prints.
+const UNDEFINED: &str = "NaN";
+
 /// `row` as a row of `compare.csv`.
 fn record<'a>(row: &Row<'a>) -> CompareRecord<&'a str> {
-    let estimate = row.against.estimate(row.statistic).as_ref().ok();
-    let interval = estimate.and_then(|estimate| estimate.interval);
+    let estimate = row.against.estimate(row.statistic).as_ref().ok().copied();
+    let interval = estimate.and_then(Estimate::interval);
     CompareRecord {
         compare: row.compare.name().as_str(),
         metric: row.compare.metric().kind().into(),
@@ -298,10 +302,14 @@ fn record<'a>(row: &Row<'a>) -> CompareRecord<&'a str> {
         baseline: row.against.baseline.as_str(),
         statistic: row.statistic.into(),
         pairs: u64::try_from(row.against.pairs.len()).unwrap_or(u64::MAX),
-        estimate: estimate.map(|estimate| estimate.point.to_string()),
+        estimate: estimate.map(|estimate| {
+            estimate
+                .point()
+                .map_or_else(|| UNDEFINED.to_owned(), |point| point.to_string())
+        }),
         low: interval.map(|interval| interval.low.to_string()),
         high: interval.map(|interval| interval.high.to_string()),
-        method: estimate.map(|estimate| estimate.method.kind()),
+        method: estimate.map(|estimate| estimate.method().kind()),
         threshold: match row.outcome {
             Outcome::Judged(bound, _) => Some(bound.to_string()),
             Outcome::Reported => None,

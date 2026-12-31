@@ -194,14 +194,14 @@ fn draw_statistic(area: &Area<'_>, judgement: &CompareJudgement<'_>) -> Drawn<Ve
             .flat_map(|(values, estimate)| {
                 let estimate = estimate.as_ref().ok();
                 let ends = estimate
-                    .and_then(|e| e.interval)
+                    .and_then(|e| e.interval())
                     .map(|i| [i.low, i.high])
                     .into_iter()
                     .flatten();
                 values
                     .iter()
                     .copied()
-                    .chain(estimate.map(|e| e.point))
+                    .chain(estimate.and_then(|e| e.point()))
                     .chain(ends)
             })
             .chain(bounds.iter().map(|bound| bound.bound())),
@@ -272,18 +272,15 @@ fn draw_against(
     let Some(estimate) = estimate else {
         return Ok(());
     };
-    if let Some(interval) = estimate.interval {
+    if let Some(interval) = estimate.interval() {
         chart.draw_series(std::iter::once(PathElement::new(
             [(c + 0.15, at(interval.low)), (c + 0.15, at(interval.high))],
             ESTIMATE.stroke_width(2),
         )))?;
     }
-    if !estimate.point.is_nan() {
+    if let Some(point) = estimate.point() {
         chart.draw_series(std::iter::once(PathElement::new(
-            [
-                (c + 0.05, at(estimate.point)),
-                (c + 0.25, at(estimate.point)),
-            ],
+            [(c + 0.05, at(point)), (c + 0.25, at(point))],
             ESTIMATE.stroke_width(3),
         )))?;
     }
