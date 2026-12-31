@@ -14,23 +14,48 @@
     }
   },
   "plan": {
-    "outcome": "out-of-sync",
-    "actions": [
-      {
-        "band": null,
-        "action": "set-regdomain",
-        "reason": "regdomain-differs"
+    "outcome": "planned",
+    "bands": {
+      "mesh24": {
+        "actions": [
+          {
+            "action": "stop",
+            "reason": "unit-may-run"
+          },
+          {
+            "action": "set-regdomain",
+            "reason": "read-back-differs"
+          },
+          {
+            "action": "create-interface",
+            "reason": "not-present"
+          },
+          {
+            "action": "set-tx-power",
+            "reason": "before-start"
+          },
+          {
+            "action": "start",
+            "reason": "not-started"
+          }
+        ]
       },
-      {
-        "band": "mesh24",
-        "action": "join-mesh",
-        "reason": "mesh-not-joined"
-      },
-      {
-        "band": "mesh5",
-        "action": "create-interface",
-        "reason": "interface-missing"
+      "mesh5": {
+        "actions": [
+          {
+            "action": "create-interface",
+            "reason": "not-present"
+          },
+          {
+            "action": "set-tx-power",
+            "reason": "before-start"
+          },
+          {
+            "action": "start",
+            "reason": "not-started"
+          }
+        ]
       }
-    ]
+    }
   }
 }

@@ -65,11 +65,11 @@ fn plan_changes_have_a_text_form() {
 #[test]
 fn every_actions_kind_has_a_text_form() {
     assert_text_forms::<BandActionKind>(&[
-        "set-regdomain",
         "stop",
+        "set-regdomain",
         "create-interface",
-        "start",
         "set-tx-power",
+        "start",
     ]);
 }
 

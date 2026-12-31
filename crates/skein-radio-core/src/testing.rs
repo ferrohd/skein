@@ -12,7 +12,10 @@ use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 use skein_common::radio::PerBand;
 use skein_common::regulatory::Regdomain;
 
-use crate::{BandResult, BandSteps, Desired, Observed, Plan, Ran, Readings, plan};
+use crate::{
+    BandResult, BandSteps, Desired, MeshLink, Observed, Plan, Ran, Reading, Readings, UnitState,
+    plan,
+};
 
 /// The test node's passphrase file.
 pub const PASSPHRASE: &[u8] = b"correct horse battery\n";
@@ -86,6 +89,16 @@ pub fn lines<P>(steps: &BandSteps<P>) -> Vec<String> {
     match steps {
         BandSteps::Settled(settled) => vec![format!("nothing to do: {settled}")],
         BandSteps::Act(actions) => actions.iter().map(ToString::to_string).collect(),
+    }
+}
+
+/// Readings of a band's link and unit, nothing else read.
+#[must_use]
+pub const fn link_and_unit(link: Reading<MeshLink>, unit: Reading<UnitState>) -> Readings {
+    Readings {
+        link,
+        unit,
+        ..Readings::UNKNOWN
     }
 }
 

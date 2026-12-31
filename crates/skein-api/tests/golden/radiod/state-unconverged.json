@@ -1,0 +1,36 @@
+{
+  "revision": "9f86d081884c7d65",
+  "desired": {
+    "config": "read",
+    "profile": "etsi",
+    "mounting": "ground",
+    "bands": {
+      "mesh24": {
+        "state": "run"
+      },
+      "mesh5": {
+        "state": "run"
+      }
+    }
+  },
+  "plan": {
+    "outcome": "unconverged",
+    "bands": {
+      "mesh24": {
+        "settled": "runs"
+      },
+      "mesh5": {
+        "actions": [
+          {
+            "action": "set-tx-power",
+            "reason": "before-start"
+          },
+          {
+            "action": "start",
+            "reason": "unit-stopped"
+          }
+        ]
+      }
+    }
+  }
+}

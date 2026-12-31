@@ -10,6 +10,8 @@ use skein_common::config::{NODE_PATH, PassphraseError, PassphraseProblem};
 use skein_common::non_empty::NonEmpty;
 use skein_common::testing::below_minimum;
 use skein_common::tx_power::AntennaFault;
+use skein_radio_core::testing as core_testing;
+use skein_radio_core::{Input, RadioCore, Settled, Step};
 use strum::VariantArray;
 
 use super::*;
@@ -271,14 +273,317 @@ fn a_text_outside_an_opaque_tag_is_not_a_revision(#[case] text: &str) {
     );
 }
 
+/// Every action of kind `kind` a body can carry: one for each kind of its reasons.
+fn actions_of(kind: BandActionKind) -> Vec<Action> {
+    fn each<R: Copy + VariantArray>(action: fn(R) -> Action) -> Vec<Action> {
+        R::VARIANTS.iter().copied().map(action).collect()
+    }
+    match kind {
+        BandActionKind::Stop => each(Action::Stop),
+        BandActionKind::SetRegdomain => each(Action::SetRegdomain),
+        BandActionKind::CreateInterface => each(Action::CreateInterface),
+        BandActionKind::SetTxPower => each(Action::SetTxPower),
+        BandActionKind::Start => each(Action::Start),
+    }
+}
+
+#[rstest]
+#[case::set_regdomain(
+    Action::SetRegdomain(RegdomainReasonKind::ReadBack),
+    json!({"action": "set-regdomain", "reason": "read-back-differs"})
+)]
+#[case::stop_for_a_unit_that_may_run(
+    Action::Stop(StopReasonKind::UnitMayRun),
+    json!({"action": "stop", "reason": "unit-may-run"})
+)]
+#[case::stop_for_a_band_down(
+    Action::Stop(StopReasonKind::Down),
+    json!({"action": "stop", "reason": "verdict-down"})
+)]
+#[case::create_interface(
+    Action::CreateInterface(CreateInterfaceReasonKind::NotPresent),
+    json!({"action": "create-interface", "reason": "not-present"})
+)]
+#[case::start_for_a_unit_stopped(
+    Action::Start(StartReasonKind::UnitStopped),
+    json!({"action": "start", "reason": "unit-stopped"})
+)]
+#[case::set_tx_power(
+    Action::SetTxPower(TxPowerReasonKind::BeforeStart),
+    json!({"action": "set-tx-power", "reason": "before-start"})
+)]
+fn an_action_is_written_with_its_reason_and_parses_back(
+    #[case] action: Action,
+    #[case] expected: serde_json::Value,
+) {
+    assert_eq!(serde_json::to_value(action).ok(), Some(expected.clone()));
+    assert_eq!(
+        serde_json::from_value::<Action>(expected).ok(),
+        Some(action)
+    );
+}
+
 #[test]
-fn a_plan_action_on_the_node_has_no_band() {
-    let action = Action {
-        band: None,
-        action: crate::testing::label("set-regdomain"),
-        reason: crate::testing::label("regdomain-differs"),
-    };
-    let json = json!({"band": null, "action": "set-regdomain", "reason": "regdomain-differs"});
-    assert_eq!(serde_json::to_value(&action).ok(), Some(json.clone()));
-    assert_eq!(serde_json::from_value::<Action>(json).ok(), Some(action));
+fn every_action_with_each_of_its_reasons_is_its_kinds_and_parses_back() {
+    let mut count = 0_usize;
+    for &kind in BandActionKind::VARIANTS {
+        for action in actions_of(kind) {
+            assert_eq!(action.kind(), kind);
+            let json = serde_json::to_value(action).expect("serializes");
+            assert_eq!(json["action"], kind.to_string(), "{json}");
+            assert_eq!(serde_json::from_value::<Action>(json).ok(), Some(action));
+            count = count.saturating_add(1);
+        }
+    }
+    // Each action's reasons: 4 stop, 1 regdomain, 3 create-interface, 4 TX power, 5 start.
+    assert_eq!(count, 17);
+}
+
+#[rstest]
+#[case::a_reason_of_another_action(
+    json!({"action": "start", "reason": "before-start"}),
+    "unknown start reason \"before-start\""
+)]
+#[case::an_action_the_core_has_not(
+    json!({"action": "join-mesh", "reason": "not-started"}),
+    "unknown band action \"join-mesh\""
+)]
+#[case::a_reason_the_core_has_not(
+    json!({"action": "create-interface", "reason": "interface-missing"}),
+    "unknown create-interface reason \"interface-missing\""
+)]
+#[case::an_action_without_its_reason(json!({"action": "stop"}), "missing field `reason`")]
+#[case::an_action_with_a_band(
+    json!({"band": "mesh24", "action": "stop", "reason": "unrecorded"}),
+    "unknown field `band`"
+)]
+fn an_action_radiod_never_sends_is_refused(
+    #[case] body: serde_json::Value,
+    #[case] expected: &str,
+) {
+    let error = serde_json::from_value::<Action>(body).expect_err("refused");
+    assert!(error.to_string().contains(expected), "{error}");
+}
+
+/// The actions `actions`.
+///
+/// # Panics
+/// If they are not a band's actions, at the caller's line.
+#[track_caller]
+fn actions(actions: &[Action]) -> Actions {
+    Actions::try_from(actions.to_vec()).expect("a band's actions")
+}
+
+#[rstest]
+#[case::settled(BandSteps::Settled(SettledKind::Down), json!({"settled": "down"}))]
+#[case::actions(
+    BandSteps::Act(actions(&[
+        Action::SetTxPower(TxPowerReasonKind::BeforeStart),
+        Action::Start(StartReasonKind::NotStarted),
+    ])),
+    json!({"actions": [
+        {"action": "set-tx-power", "reason": "before-start"},
+        {"action": "start", "reason": "not-started"},
+    ]})
+)]
+fn a_bands_steps_are_written_as_one_key_and_parse_back(
+    #[case] steps: BandSteps,
+    #[case] expected: serde_json::Value,
+) {
+    assert_eq!(serde_json::to_value(&steps).ok(), Some(expected.clone()));
+    assert_eq!(
+        serde_json::from_value::<BandSteps>(expected).ok(),
+        Some(steps)
+    );
+}
+
+#[rstest]
+#[case::no_action(json!({"actions": []}), "a band's actions are an empty list")]
+#[case::a_kind_twice(
+    json!({"actions": [
+        {"action": "stop", "reason": "unrecorded"},
+        {"action": "stop", "reason": "unit-may-run"},
+    ]}),
+    "a band's actions list stop twice"
+)]
+#[case::a_kind_before_one_that_runs_earlier(
+    json!({"actions": [
+        {"action": "start", "reason": "not-started"},
+        {"action": "set-tx-power", "reason": "before-start"},
+    ]}),
+    "a band's actions list set-tx-power after start, not in the order the shell runs them"
+)]
+#[case::a_kind_twice_apart(
+    json!({"actions": [
+        {"action": "stop", "reason": "unrecorded"},
+        {"action": "start", "reason": "unrecorded"},
+        {"action": "stop", "reason": "verdict-down"},
+    ]}),
+    "a band's actions list stop after start"
+)]
+#[case::a_reason_the_core_has_not(json!({"settled": "idle"}), "unknown settled reason \"idle\"")]
+#[case::settled_with_actions(
+    json!({"settled": "runs", "actions": [{"action": "stop", "reason": "unrecorded"}]}),
+    "map with a single key"
+)]
+#[case::neither(json!({}), "map with a single key")]
+fn band_steps_radiod_never_sends_are_refused(
+    #[case] body: serde_json::Value,
+    #[case] expected: &str,
+) {
+    let error = serde_json::from_value::<BandSteps>(body).expect_err("refused");
+    assert!(error.to_string().contains(expected), "{error}");
+}
+
+/// A band settled: it runs.
+const fn settled() -> BandSteps {
+    BandSteps::Settled(SettledKind::Runs)
+}
+
+/// A band with an action.
+fn acting() -> BandSteps {
+    BandSteps::Act(actions(&[Action::Stop(StopReasonKind::Unrecorded)]))
+}
+
+#[rstest]
+#[case::observe(
+    OutcomeKind::Observe,
+    Err(BodyError::NotAPlan(OutcomeKind::Observe)),
+    Err(BodyError::NotAPlan(OutcomeKind::Observe))
+)]
+#[case::not_due(
+    OutcomeKind::NotDue,
+    Err(BodyError::NotAPlan(OutcomeKind::NotDue)),
+    Err(BodyError::NotAPlan(OutcomeKind::NotDue))
+)]
+#[case::planned(
+    OutcomeKind::Planned,
+    Err(BodyError::NoBandActs(OutcomeKind::Planned)),
+    Ok(())
+)]
+#[case::nothing_to_do(
+    OutcomeKind::NothingToDo,
+    Ok(()),
+    Err(BodyError::BandActs(OutcomeKind::NothingToDo))
+)]
+#[case::converged(
+    OutcomeKind::Converged,
+    Ok(()),
+    Err(BodyError::BandActs(OutcomeKind::Converged))
+)]
+#[case::unconverged(
+    OutcomeKind::Unconverged,
+    Err(BodyError::NoBandActs(OutcomeKind::Unconverged)),
+    Ok(())
+)]
+fn a_plans_outcome_is_a_plans_and_says_whether_a_band_acts(
+    #[case] outcome: OutcomeKind,
+    #[case] every_band_settled: Result<(), BodyError>,
+    #[case] mesh5_acting: Result<(), BodyError>,
+) {
+    let made =
+        |bands| LastPlan::new(outcome, bands).map(|plan| assert_eq!(plan.outcome(), outcome));
+    assert_eq!(made(PerBand::new(settled(), settled())), every_band_settled);
+    assert_eq!(made(PerBand::new(settled(), acting())), mesh5_acting);
+}
+
+#[rstest]
+#[case::an_outcome_that_is_no_plans(
+    json!({"outcome": "observe", "bands": {"mesh24": {"settled": "runs"}, "mesh5": {"settled": "runs"}}}),
+    "outcome observe is not a plan's"
+)]
+#[case::planned_with_nothing_to_do(
+    json!({"outcome": "planned", "bands": {"mesh24": {"settled": "runs"}, "mesh5": {"settled": "runs"}}}),
+    "a plan with outcome planned has no band with actions"
+)]
+#[case::converged_with_an_action(
+    json!({"outcome": "converged", "bands": {
+        "mesh24": {"settled": "runs"},
+        "mesh5": {"actions": [{"action": "start", "reason": "unit-stopped"}]},
+    }}),
+    "a plan with outcome converged has a band with actions"
+)]
+#[case::an_outcome_the_core_has_not(
+    json!({"outcome": "out-of-sync", "bands": {"mesh24": {"settled": "runs"}, "mesh5": {"settled": "runs"}}}),
+    "unknown outcome \"out-of-sync\""
+)]
+#[case::the_old_list_of_actions(
+    json!({"outcome": "nothing-to-do", "actions": []}),
+    "unknown field `actions`"
+)]
+fn a_plan_radiod_never_sends_is_refused(#[case] body: serde_json::Value, #[case] expected: &str) {
+    let error = serde_json::from_value::<LastPlan>(body).expect_err("refused");
+    assert!(error.to_string().contains(expected), "{error}");
+}
+
+#[test]
+fn every_kind_of_action_runs_after_those_before_it_alone() {
+    for (i, &first) in BandActionKind::VARIANTS.iter().enumerate() {
+        for (j, &then) in BandActionKind::VARIANTS.iter().enumerate() {
+            assert_eq!(runs_after(first, then), i < j, "{first}, {then}");
+        }
+    }
+}
+
+/// What radiod's core plans first for a `ground` node of which the shell read nothing: every band
+/// acts. Its status, after that step.
+fn a_ground_nodes_first_plan() -> (Step, skein_radio_core::Status) {
+    let t0 = core_testing::start();
+    let (mut core, _observe) = RadioCore::start(core_testing::desired(core_testing::GROUND), t0);
+    let step = core.handle(Input::Observed(core_testing::unread().into()), t0);
+    (step, core.status())
+}
+
+#[test]
+fn a_core_that_has_not_planned_has_no_last_plan() {
+    let (core, step) = RadioCore::start(
+        core_testing::desired(core_testing::GROUND),
+        core_testing::start(),
+    );
+    assert_eq!(
+        LastPlan::try_from((step.outcome(), &core.status())),
+        Err(BodyError::NoPlan)
+    );
+}
+
+#[test]
+fn a_core_plan_is_its_steps_outcome_with_each_bands_steps() {
+    let (step, status) = a_ground_nodes_first_plan();
+    assert_eq!(step.outcome(), &Outcome::Planned(Bands::Both));
+    let plan = LastPlan::try_from((step.outcome(), &status)).expect("a plan");
+    assert_eq!(plan.outcome(), OutcomeKind::Planned);
+    // Each band's unit unread: it may run, so it is stopped before its interface (ADR-196 item 4).
+    let expected = BandSteps::Act(actions(&[
+        Action::Stop(StopReasonKind::UnitMayRun),
+        Action::CreateInterface(CreateInterfaceReasonKind::NotPresent),
+        Action::SetTxPower(TxPowerReasonKind::BeforeStart),
+        Action::Start(StartReasonKind::NotStarted),
+    ]));
+    assert_eq!(plan.bands(), &PerBand::new(expected.clone(), expected));
+}
+
+/// Every band settled, each running.
+const RUNS: PerBand<Settled> = PerBand::new(Settled::Runs, Settled::Runs);
+
+#[rstest]
+#[case::not_due(Outcome::NotDue, BodyError::NotAPlan(OutcomeKind::NotDue))]
+#[case::nothing_to_do(
+    Outcome::NothingToDo(RUNS),
+    BodyError::BandActs(OutcomeKind::NothingToDo)
+)]
+#[case::converged(Outcome::Converged(RUNS), BodyError::BandActs(OutcomeKind::Converged))]
+#[case::planned_on_one_band(
+    Outcome::Planned(Bands::Mesh24),
+    BodyError::ActingBandsDiffer(OutcomeKind::Planned)
+)]
+#[case::unconverged_on_the_other(
+    Outcome::Unconverged(Bands::Mesh5),
+    BodyError::ActingBandsDiffer(OutcomeKind::Unconverged)
+)]
+fn an_outcome_its_cores_steps_contradict_is_no_last_plan(
+    #[case] outcome: Outcome,
+    #[case] expected: BodyError,
+) {
+    let (_, status) = a_ground_nodes_first_plan();
+    assert_eq!(LastPlan::try_from((&outcome, &status)), Err(expected));
 }

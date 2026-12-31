@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 use skein_common::config::{CheckId, DownReasonKind, MissingItemKind};
+use skein_common::radio::PerBand;
+use skein_radio_core::{BandActionKind, OutcomeKind};
 
 use super::{BodyError, Down};
 
@@ -98,5 +100,67 @@ impl TryFrom<MissingItems> for super::MissingItems {
 impl From<super::MissingItems> for MissingItems {
     fn from(items: super::MissingItems) -> Self {
         Self(items.into())
+    }
+}
+
+/// [`super::LastPlan`] as JSON has it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LastPlan {
+    #[serde(with = "crate::text")]
+    outcome: OutcomeKind,
+    #[serde(serialize_with = "crate::per_band::serialize")]
+    bands: PerBand<super::BandSteps>,
+}
+
+impl TryFrom<LastPlan> for super::LastPlan {
+    type Error = BodyError;
+
+    fn try_from(raw: LastPlan) -> Result<Self, Self::Error> {
+        Self::new(raw.outcome, raw.bands)
+    }
+}
+
+impl From<super::LastPlan> for LastPlan {
+    fn from(plan: super::LastPlan) -> Self {
+        Self {
+            outcome: plan.outcome,
+            bands: plan.bands,
+        }
+    }
+}
+
+/// [`super::Action`] as JSON has it: the action's text form, and its reason's text, which only
+/// the action says how to read.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Action {
+    #[serde(with = "crate::text")]
+    action: BandActionKind,
+    reason: String,
+}
+
+impl TryFrom<Action> for super::Action {
+    type Error = BodyError;
+
+    fn try_from(raw: Action) -> Result<Self, Self::Error> {
+        let reason = raw.reason.as_str();
+        match raw.action {
+            BandActionKind::Stop => reason.parse().map(Self::Stop),
+            BandActionKind::SetRegdomain => reason.parse().map(Self::SetRegdomain),
+            BandActionKind::CreateInterface => reason.parse().map(Self::CreateInterface),
+            BandActionKind::SetTxPower => reason.parse().map(Self::SetTxPower),
+            BandActionKind::Start => reason.parse().map(Self::Start),
+        }
+        .map_err(BodyError::UnknownReason)
+    }
+}
+
+impl From<super::Action> for Action {
+    fn from(action: super::Action) -> Self {
+        Self {
+            action: action.kind(),
+            reason: action.reason().to_owned(),
+        }
     }
 }

@@ -2,31 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Constructors of this crate's values for tests (feature `test-util`): the servers' and the
-//! clients' tests build labels, revisions, bands down and assessments with these, rather than each
-//! with a copy of its own. A value that is not one panics at the test's line (`#[track_caller]`).
+//! clients' tests build revisions, bands down and assessments with these, rather than each with a
+//! copy of its own. A value that is not one panics at the test's line (`#[track_caller]`).
 //! [`crate::fixtures`] holds the golden JSON.
 
 use skein_common::config::{self, DownReasonKind, Inputs, MissingItemKind};
 use skein_common::fixtures::{DEFAULTS_TOML, PROFILES_JSON};
 
-use crate::Label;
 use crate::radiod::{Assessment, BandState, Down, MissingItems, Revision};
 
 /// The test nodes' `mesh-passphrase` file: test data, not a secret.
 pub const PASSPHRASE: &[u8] = b"correct horse battery\n";
-
-/// The label `text`.
-///
-/// # Panics
-/// If `text` is not a [`Label`], at the caller's line.
-#[track_caller]
-#[must_use]
-pub fn label(text: &str) -> Label {
-    match Label::new(text) {
-        Ok(label) => label,
-        Err(e) => panic!("{e}"),
-    }
-}
 
 /// The revision `text`.
 ///
@@ -41,17 +27,31 @@ pub fn revision(text: &str) -> Revision {
     }
 }
 
-/// What radiod reports of skein-common's reference node (its `defaults.toml` and `profiles.json`,
-/// `skein_common::fixtures`) with this `node.toml` and `mesh-passphrase` file, `None` for a file
-/// that does not exist: skein-common's [`config::assess`], as a body.
-#[must_use]
-pub fn reference_node(node_toml: Option<&str>, passphrase: Option<&[u8]>) -> Assessment {
-    Assessment::from(&config::assess(&Inputs {
+/// skein-common's [`config::assess`] of its reference node (its `defaults.toml` and
+/// `profiles.json`, `skein_common::fixtures`) with this `node.toml` and `mesh-passphrase` file,
+/// `None` for a file that does not exist: what radiod's validator gives, and its core plans from.
+///
+/// skein-radio-core's `testing::assessment` assesses the same node for files that exist; this one
+/// also takes a missing file, as a fresh node has (ADR-079), and the servers' and the clients'
+/// tests get it with skein-api's `test-util` alone.
+#[must_use = "an assessment is what the bodies and the core are made from"]
+pub fn reference_assessment(
+    node_toml: Option<&str>,
+    passphrase: Option<&[u8]>,
+) -> config::Assessment {
+    config::assess(&Inputs {
         defaults_toml: DEFAULTS_TOML,
         node_toml,
         passphrase,
         profiles_json: PROFILES_JSON,
-    }))
+    })
+}
+
+/// What radiod reports of the reference node with this `node.toml` and `mesh-passphrase` file
+/// ([`reference_assessment`]), as a body.
+#[must_use]
+pub fn reference_node(node_toml: Option<&str>, passphrase: Option<&[u8]>) -> Assessment {
+    Assessment::from(&reference_assessment(node_toml, passphrase))
 }
 
 /// A band down for `reason`.

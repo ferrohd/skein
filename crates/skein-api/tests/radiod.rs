@@ -3,7 +3,8 @@
 
 //! radiod's golden JSON (`skein_api::fixtures::radiod`), written as a server does and read as a
 //! client does, through the crate's public API alone: each file is its body's value, both ways,
-//! and a body with a key missing or one more is refused, at every level.
+//! and a body with a key missing or one more is refused, at every level. `/state`'s plans come
+//! from a run of skein-radio-core, as radiod's shell drives it.
 #![expect(
     clippy::expect_used,
     reason = "test helpers outside a #[test], which clippy.toml's allow-expect-in-tests does not cover"
@@ -12,22 +13,34 @@
 use std::fmt::Debug;
 use std::io;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use rstest::rstest;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use skein_api::fixtures::radiod as golden;
-use skein_api::radiod::{Action, Assessment, BandState, ConfigProblem, LastPlan, State, Status};
-use skein_api::testing::{PASSPHRASE, down, label, not_provisioned, reference_node, revision};
-use skein_common::config::{ConfigError, DownReasonKind, MissingItemKind, NODE_PATH};
-use skein_common::radio::Band;
+use skein_api::radiod::{Assessment, BandState, ConfigProblem, LastPlan, Revision, State, Status};
+use skein_api::testing::{
+    PASSPHRASE, down, not_provisioned, reference_assessment, reference_node, revision,
+};
+use skein_common::config::{self, ConfigError, DownReasonKind, MissingItemKind, NODE_PATH};
+use skein_common::radio::{Band, PerBand};
+use skein_radio_core::testing::{self, link_and_unit, regdomain};
+use skein_radio_core::{
+    BandResult, Command, Desired, Input, MeshLink, RadioCore, Reading, Readings, Step, UnitState,
+};
 use strum::VariantArray;
+
+/// A provisioned reference node's `node.toml`, `node` added to its `[node]` table and `extra`
+/// after it.
+fn provisioned_toml(node: &str, extra: &str) -> String {
+    format!("[node]\nid = 7\n{node}\n[mesh]\nname = \"alpha\"\n{extra}")
+}
 
 /// A provisioned reference node, `node` added to its `[node]` table and `extra` after it.
 fn provisioned(node: &str, extra: &str) -> Assessment {
-    let node_toml = format!("[node]\nid = 7\n{node}\n[mesh]\nname = \"alpha\"\n{extra}");
-    reference_node(Some(&node_toml), Some(PASSPHRASE))
+    reference_node(Some(&provisioned_toml(node, extra)), Some(PASSPHRASE))
 }
 
 fn fresh_node() -> Assessment {
@@ -90,42 +103,98 @@ fn an_apply_reply_is_its_golden_file(#[case] reply: Assessment, #[case] file: &s
     assert_golden(&reply, file);
 }
 
+/// The readings of a band whose interface the shell read `link` and its unit `unit`, and nothing
+/// else.
+const fn read(link: MeshLink, unit: UnitState) -> Readings {
+    link_and_unit(Reading::Known(link), Reading::Known(unit))
+}
+
+/// radiod's core for a node with `assessment`, driven as radiod's shell drives it: started at
+/// `t0`, then handed what the shell read of each band at its first observe. The step that plans
+/// from them.
+fn first_plan(
+    assessment: &config::Assessment,
+    readings: PerBand<Readings>,
+    t0: Instant,
+) -> (RadioCore, Step) {
+    let (mut core, _observe) = RadioCore::start(Desired::from(assessment), t0);
+    let step = core.handle(Input::Observed(readings.into()), t0);
+    (core, step)
+}
+
+/// `/state` of a node with `assessment`, its `node.toml` at `revision`, after its core's `step`:
+/// the plan as radiod's shell writes it, from the step's outcome and the core's status.
+fn state(
+    revision: Option<Revision>,
+    assessment: &config::Assessment,
+    core: &RadioCore,
+    step: &Step,
+) -> State {
+    State {
+        revision,
+        desired: Assessment::from(assessment),
+        plan: LastPlan::try_from((step.outcome(), &core.status())).expect("the core's plan"),
+    }
+}
+
+/// A fresh node's first plan: both bands down, their units inactive and no interface.
+fn fresh_node_state() -> State {
+    let assessment = reference_assessment(None, None);
+    let fresh = read(MeshLink::NoInterface, UnitState::Inactive);
+    let (core, step) = first_plan(&assessment, PerBand::new(fresh, fresh), testing::start());
+    state(None, &assessment, &core, &step)
+}
+
+/// The revision of the `ground` node's `node.toml`.
+fn ground_revision() -> Revision {
+    revision("9f86d081884c7d65")
+}
+
+/// The `ground` node's first plan at `t0`, and its core: `mesh24`'s unit runs with no interface
+/// and its radio reports `US`, `mesh5`'s unit is inactive with no interface.
+fn ground_first_plan(t0: Instant) -> (config::Assessment, RadioCore, Step) {
+    let assessment = reference_assessment(
+        Some(&provisioned_toml("mounting = \"ground\"", "")),
+        Some(PASSPHRASE),
+    );
+    let mesh24 = Readings {
+        regdomain: Reading::Known(regdomain("US")),
+        ..read(MeshLink::NoInterface, UnitState::Running)
+    };
+    let mesh5 = read(MeshLink::NoInterface, UnitState::Inactive);
+    let (core, step) = first_plan(&assessment, PerBand::new(mesh24, mesh5), t0);
+    (assessment, core, step)
+}
+
+/// The `ground` node's first plan.
+fn ground_plan_state() -> State {
+    let (assessment, core, step) = ground_first_plan(testing::start());
+    state(Some(ground_revision()), &assessment, &core, &step)
+}
+
+/// The `ground` node after its first plan ran, every action done: `mesh24` joined, its unit
+/// running; `mesh5`'s interface up and its unit failed.
+fn ground_unconverged_state() -> State {
+    let t0 = testing::start();
+    let (assessment, mut core, step) = ground_first_plan(t0);
+    let Some(Command::Run(plan)) = step.into_command() else {
+        panic!("the first plan runs")
+    };
+    let after = PerBand::new(
+        read(MeshLink::Joined, UnitState::Running),
+        read(MeshLink::NotJoined, UnitState::Failed),
+    );
+    let ran = plan
+        .ran(BandResult::Done, BandResult::Done, after)
+        .expect("each band's own actions");
+    let step = core.handle(Input::Ran(ran), t0);
+    state(Some(ground_revision()), &assessment, &core, &step)
+}
+
 #[rstest]
-#[case::a_fresh_node(
-    State {
-        revision: None,
-        desired: fresh_node(),
-        plan: LastPlan { outcome: label("nothing-to-do"), actions: Vec::new() },
-    },
-    golden::STATE_FRESH_NODE
-)]
-#[case::a_plan_of_actions(
-    State {
-        revision: Some(revision("9f86d081884c7d65")),
-        desired: ground(),
-        plan: LastPlan {
-            outcome: label("out-of-sync"),
-            actions: vec![
-                Action {
-                    band: None,
-                    action: label("set-regdomain"),
-                    reason: label("regdomain-differs"),
-                },
-                Action {
-                    band: Some(Band::Mesh24),
-                    action: label("join-mesh"),
-                    reason: label("mesh-not-joined"),
-                },
-                Action {
-                    band: Some(Band::Mesh5),
-                    action: label("create-interface"),
-                    reason: label("interface-missing"),
-                },
-            ],
-        },
-    },
-    golden::STATE_PLAN
-)]
+#[case::a_fresh_node(fresh_node_state(), golden::STATE_FRESH_NODE)]
+#[case::a_plan_of_every_action(ground_plan_state(), golden::STATE_PLAN)]
+#[case::a_run_that_left_a_band_to_start(ground_unconverged_state(), golden::STATE_UNCONVERGED)]
 fn a_state_is_its_golden_file(#[case] state: State, #[case] file: &str) {
     assert_golden(&state, file);
 }
@@ -196,7 +265,11 @@ fn every_golden_file() -> Vec<(&'static str, Reads)> {
         golden::APPLY_PROFILE_NOT_SHIPPED,
         golden::APPLY_PASSPHRASE_MISSING,
     ];
-    let states = [golden::STATE_FRESH_NODE, golden::STATE_PLAN];
+    let states = [
+        golden::STATE_FRESH_NODE,
+        golden::STATE_PLAN,
+        golden::STATE_UNCONVERGED,
+    ];
     let with = |reads: Reads| move |file| (file, reads);
     statuses
         .map(with(reads_as::<Status>))

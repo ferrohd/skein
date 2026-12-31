@@ -13,7 +13,9 @@ use skein_common::tx_power::TxLevel;
 
 use super::*;
 use crate::observed::UnitState;
-use crate::testing::{self, GROUND, OTHER_PASSPHRASE, PASSPHRASE, UAS, UNSET, lines};
+use crate::testing::{
+    self, GROUND, OTHER_PASSPHRASE, PASSPHRASE, UAS, UNSET, lines, link_and_unit,
+};
 
 /// The plan of `desired` over what the core knows.
 fn plan_of(desired: &Desired, observed: &Observed) -> Plan {
@@ -430,15 +432,6 @@ impl Before {
     }
 }
 
-/// Readings of a band's link and unit, nothing else read.
-const fn link_and_unit(link: Reading<MeshLink>, unit: Reading<UnitState>) -> Readings {
-    Readings {
-        link,
-        unit,
-        ..Readings::UNKNOWN
-    }
-}
-
 const NO_INTERFACE: Reading<MeshLink> = Reading::Known(MeshLink::NoInterface);
 const INACTIVE: Reading<UnitState> = Reading::Known(UnitState::Inactive);
 const RUNNING: Reading<UnitState> = Reading::Known(UnitState::Running);
@@ -847,4 +840,24 @@ fn a_start_carries_the_validators_own_plan_and_its_proofs() {
 
 fn to_strings(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|&line| line.to_owned()).collect()
+}
+
+#[test]
+fn the_kinds_of_actions_are_listed_in_the_order_a_band_runs_them() {
+    let power = testing::mesh24_plan(&testing::desired(GROUND))
+        .tx_ceiling()
+        .without_card_max()
+        .expect("the formula's level without the card's maximum");
+    let every_action = in_order(
+        Some(StopReason::Unrecorded),
+        Some((
+            testing::regdomain("DE"),
+            RegdomainReason::ReadBack(testing::regdomain("US")),
+        )),
+        Some(CreateInterfaceReason::AfterStop),
+        Some((power, TxPowerReason::BeforeStart)),
+        Some(((), StartReason::Unrecorded)),
+    );
+    let kinds: Vec<_> = every_action.iter().map(BandAction::kind).collect();
+    assert_eq!(kinds, BandActionKind::VARIANTS);
 }

@@ -252,10 +252,12 @@ let
     ];
     # ADR-075 item 3: prost types only, and no Skein crate. `prost` joins with the first message (S4.01).
     skein-proto = [ "prost-build" ];
-    # ADR-177 item 3: the daemons' API bodies, pure: serde wire types over skein-common's vocabulary, their text
-    # forms derived with strum (ADR-094). `serde_json` only in its tests.
+    # ADR-177 item 3: the daemons' API bodies, pure: serde wire types over skein-common's vocabulary and the
+    # cores' kinds (ADR-198), their text forms derived with strum (ADR-094). `serde_json` only in its tests.
     skein-api = [
       "skein-common"
+      # ADR-198 item 2: the bodies carry the cores' own kinds, and skein-api converts from the cores' types.
+      "skein-radio-core"
       "serde"
       "strum"
       "thiserror"
