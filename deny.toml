@@ -33,7 +33,16 @@ allow = [
 ignore = true
 
 [bans]
-multiple-versions = "warn"
+# One version of each crate in the graph, dev-dependencies' included, as `[workspace.dependencies]` gives the
+# workspace's own (AGENTS.md): two versions compile twice and their types differ. A duplicate no update can merge yet
+# is skipped with its reason, its older version matched by a requirement, so patch releases keep matching; a skip that
+# matches nothing fails checks.cargo-deny (`-D unmatched-skip`), so it goes once its users have moved.
+multiple-versions = "deny"
+multiple-versions-include-dev = true
+skip = [
+  { crate = "syn:2", reason = "prost-derive, strum_macros, zerocopy-derive and curve25519-dalek-derive are on syn 2" },
+  { crate = "hashbrown:0.15", reason = "petgraph 0.8, prost-build's, uses it directly and 0.17 through indexmap" },
+]
 wildcards = "deny"
 allow-wildcard-paths = true
 # ADR-126: rind (pre-1.0, AI-written, not audited) carries skein-sim's TLS test traffic, whose keys protect nothing,

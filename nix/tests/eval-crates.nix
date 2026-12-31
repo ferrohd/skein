@@ -8,6 +8,10 @@
 #   checks.test-util-dev-only (test-util-dependency, test-util-feature).
 # - A binary's closure holds the crates its normal and build path dependencies reach, a target
 #   table's included, and none of its dev-dependencies.
+# - checks.core-purity (S3.01t, ADR-175) on seeded sources of two cores and a shell: as seeded, only
+#   test code, the shell, comments and literals name std's system modules; each case changes one
+#   core's file once and must fail with exactly the files and modules it names (core-std-module).
+#   The production files are the cores' without their test code.
 { pkgs, lib }:
 let
   crates = import ../lib/crates.nix { inherit lib; };
@@ -164,6 +168,147 @@ let
     }
   ];
 
+  # Two cores and a shell. The cores' test code (`tests.rs`, `testing.rs`, `fakes/`) names std's
+  # system modules, as tests may; their production code names std's others, `core::net`'s
+  # addresses, a lookalike (`std::thread_local!`) and, in comments and literals only, the system
+  # modules.
+  seededSources = {
+    sources = {
+      skein-radio-core = {
+        "lib.rs" = ''
+          //! Decisions only: no std::fs, std::net or std::thread here.
+          /* Nor std::os, in a block
+             comment. */
+          const HELP: &str = "file://std::env, \"std::process\"";
+          const QUOTE: char = '"';
+          use core::net::Ipv4Addr;
+          use std::collections::BTreeMap;
+          use std::{fmt, io::{self, Write}};
+          mod plan;
+          #[cfg(test)]
+          mod tests;
+        '';
+        "tests.rs" = "use std::fs;\n";
+        "testing.rs" = "use std::{env, thread};\n";
+        plan = {
+          "reason.rs" = "pub(crate) struct Reason; // a reason, not std::process\n";
+          "tests.rs" = "fn spawned() { std::process::Command::new(\"iw\"); }\n";
+        };
+        fakes."net.rs" = "use std::net::UdpSocket;\n";
+      };
+      skein-gossip-core."lib.rs" = ''
+        use std::time::Duration;
+        std::thread_local! { static SEEN: u8 = 0; }
+      '';
+      skein-radiod."main.rs" = ''
+        use std::fs;
+        use std::net::UdpSocket;
+        fn main() { std::thread::spawn(|| ()); }
+      '';
+    };
+    testOnlyDirs = [ "fakes" ];
+    testOnlyFiles = [
+      "tests.rs"
+      "testing.rs"
+    ];
+  };
+  withSources = lib.recursiveUpdate seededSources;
+
+  purityCases = [
+    {
+      name = "as seeded: std's system modules only in test code, the shell, comments and literals";
+      sources = seededSources;
+      want = [ ];
+    }
+    {
+      name = "a use of std::fs";
+      sources = withSources { sources.skein-radio-core.plan."reason.rs" = "use std::fs;\n"; };
+      want = [ "crates/skein-radio-core/src/plan/reason.rs names std::fs" ];
+    }
+    {
+      name = "std::net in an expression's path";
+      sources = withSources {
+        sources.skein-gossip-core."lib.rs" = "fn bind() { std::net::UdpSocket::bind(\"0.0.0.0:0\"); }\n";
+      };
+      want = [ "crates/skein-gossip-core/src/lib.rs names std::net" ];
+    }
+    {
+      name = "std::thread from the root, ::std";
+      sources = withSources {
+        sources.skein-gossip-core."lib.rs" = "fn f() { ::std::thread::spawn(|| ()); }";
+      };
+      want = [ "crates/skein-gossip-core/src/lib.rs names std::thread" ];
+    }
+    {
+      name = "std::env in a use group";
+      sources = withSources {
+        sources.skein-radio-core."lib.rs" = "use std::{collections::BTreeMap, env};\n";
+      };
+      want = [ "crates/skein-radio-core/src/lib.rs names std::env" ];
+    }
+    {
+      name = "std::process beside a nested group, over lines";
+      sources = withSources {
+        sources.skein-radio-core."lib.rs" = ''
+          use std::{
+              io::{self, Read},
+              process::Command,
+          };
+        '';
+      };
+      want = [ "crates/skein-radio-core/src/lib.rs names std::process" ];
+    }
+    {
+      name = "three modules in one file";
+      sources = withSources {
+        sources.skein-radio-core.plan."reason.rs" = ''
+          use std::{fs, net::TcpStream};
+          fn args() { std::env::args(); }
+        '';
+      };
+      want = [
+        "crates/skein-radio-core/src/plan/reason.rs names std::env"
+        "crates/skein-radio-core/src/plan/reason.rs names std::fs"
+        "crates/skein-radio-core/src/plan/reason.rs names std::net"
+      ];
+    }
+    {
+      name = "std::fs after a string with // in it";
+      sources = withSources {
+        sources.skein-radio-core.plan."reason.rs" =
+          "fn f() { let _ = \"http://x\"; std::fs::read(\"y\"); }\n";
+      };
+      want = [ "crates/skein-radio-core/src/plan/reason.rs names std::fs" ];
+    }
+    {
+      name = "std::env after a character literal of a quote";
+      sources = withSources {
+        sources.skein-radio-core.plan."reason.rs" =
+          "fn f() { let _ = '\"'; std::env::args(); let _ = \"x\"; }\n";
+      };
+      want = [ "crates/skein-radio-core/src/plan/reason.rs names std::env" ];
+    }
+    {
+      name = "std::thread after a block comment naming std::net";
+      sources = withSources {
+        sources.skein-gossip-core."lib.rs" = "/* std::net */ fn f() { std::thread::spawn(|| ()); }\n";
+      };
+      want = [ "crates/skein-gossip-core/src/lib.rs names std::thread" ];
+    }
+    {
+      name = "a Unix socket, std::os";
+      sources = withSources {
+        sources.skein-gossip-core."lib.rs" = "use std::os::unix::net::UnixDatagram;\n";
+      };
+      want = [ "crates/skein-gossip-core/src/lib.rs names std::os" ];
+    }
+    {
+      name = "a core found by its name";
+      sources = withSources { sources.skein-link-core."lib.rs" = "use std::process;\n"; };
+      want = [ "crates/skein-link-core/src/lib.rs names std::process" ];
+    }
+  ];
+
   failuresOf =
     workspace: crates.testUtilFailures { inherit (workspace) manifests workspaceDependencies; };
   results =
@@ -191,7 +336,38 @@ let
         detail = "got ${builtins.toJSON got}, want ${builtins.toJSON c.want}";
         messages = [ (toString got) ];
       }
-    ) closures;
+    ) closures
+    ++ map (
+      c:
+      let
+        failures = crates.corePurityFailures c.sources;
+        got = lib.sort lib.lessThan (map (failure: failure.message) failures);
+      in
+      {
+        inherit (c) name;
+        ok = got == c.want && lib.all (failure: failure.rule == "core-std-module") failures;
+        detail = "got ${builtins.toJSON got}, want ${builtins.toJSON c.want}";
+        messages = got;
+      }
+    ) purityCases
+    ++ [
+      (
+        let
+          got = lib.sort lib.lessThan (map (file: file.path) (crates.coreFiles seededSources));
+          want = [
+            "crates/skein-gossip-core/src/lib.rs"
+            "crates/skein-radio-core/src/lib.rs"
+            "crates/skein-radio-core/src/plan/reason.rs"
+          ];
+        in
+        {
+          name = "the production files of the cores";
+          ok = got == want;
+          detail = "got ${builtins.toJSON got}, want ${builtins.toJSON want}";
+          messages = [ (toString got) ];
+        }
+      )
+    ];
 
   report = lib.concatMapStrings (
     r:

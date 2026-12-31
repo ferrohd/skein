@@ -348,6 +348,10 @@ impl Read {
 
     /// The keys a read made for `slot` found.
     fn found(&mut self, keys: Vec<InstalledKey>, slot: Slot) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the predicate reads only its slot and the keys, so the set's order reaches nothing"
+        )]
         self.missed
             .retain(|missed| !keys.iter().any(|key| missed.holds(key)));
         if keys.iter().any(|key| slot.holds(key)) {

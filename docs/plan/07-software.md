@@ -361,7 +361,8 @@ every warning an error in the checks; `unsafe` only in FFI wrappers.
 
 v2 adds `skein-uid` (knobs + status LED, WP10.5).
 
-The pure crates and the daemon cores have dependency lists (`checks.crate-deps`, ADR-188), and each binary is built
+The pure crates and the daemon cores have dependency lists (`checks.crate-deps`, ADR-188), a core's production code
+names none of std's `fs`, `net`, `thread`, `process`, `env` and `os` (`checks.core-purity`), and each binary is built
 from its own crates (ADR-176). A daemon with decision logic is a pure core and a thin shell (ADR-175): the core takes inputs
 and the time and returns an outcome with its reason and the commands its shell runs; the shell owns the sockets, the
 clock and the ports.
