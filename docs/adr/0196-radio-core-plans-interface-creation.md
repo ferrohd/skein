@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-31
 - **Amends / supersedes:** amends ADR-193's Consequences (the order of `plan::in_order`)
-- **Issue / PR:** #701 (S3.02m), found in its PR #754
+- **Issue / PR:** #701 (S3.02m), found in its PR #754 and its review (risk:high: TX power)
 
 ## Decision
 Owner decision of 2026-12-31.
@@ -12,12 +12,21 @@ Owner decision of 2026-12-31.
 2. **The order:** stop, regdomain, create interface, TX power, start. The TX power is set on an interface that exists,
    whichever path the card's quirk module takes (ADR-193 item 3).
 3. **The shell runs it** through the nl80211 layer, which creates the mesh points (S3.02).
+4. **No interface is created under a running wpa_supplicant:** the shell reads each band's unit state (its
+   `ActiveState`, skein-systemd's `state`, which ADR-191's adoption reads too) into the core's readings, and the core
+   plans a stop before `create-interface` whenever the unit is not inactive or its state is unread, whatever its record
+   says.
 
 ## Why
 - **Per-interface TX power needs the interface:** on mt7996e, one wiphy carries both bands, so its quirk module sets the
   TX power per interface (ADR-193 item 3), which mac80211 accepts only on an interface that exists.
 - **One action, one effect:** a TX power action that also creates an interface on some cards would hide a
   card-dependent side effect from the plan, its reasons and `/state`.
+- **An interface that comes back under a running wpa_supplicant is joined at once:** hostap brings it up and scans
+  100 ms after `EVENT_INTERFACE_ADDED` (2.11 `events.c`), then joins at the new wiphy's default power, before radiod's
+  TX power lands: the window ADR-193 closes. The record alone cannot tell: a radiod restarted across a driver reload
+  has no record, and a start that timed out (ADR-192) may have come up anyway. Reading the unit also shows the core a
+  wpa_supplicant that died while its interface still exists.
 - **The core already observes interfaces:** it plans `interface-gone` from the readings, so the action follows from
   state it holds.
 - **`/state` mirrors the action set** (S3.01q): deciding it now keeps that wire enum from changing after it is fixed.
@@ -25,7 +34,11 @@ Owner decision of 2026-12-31.
 ## Rejected alternatives
 - **The shell's TX power action creates the interface on per-interface cards:** a hidden, card-dependent side effect.
 - **Deciding in S3.02:** `/state`'s action enum (S3.01q) would change after it is fixed.
+- **A stop before every interface creation, whatever the unit's state:** closes the window without a reading, but the
+  core still could not see a wpa_supplicant that died.
+- **Binding the units to the interface's device unit** (`BindsTo=`): reverses ADR-192 item 4.
 
 ## Consequences
-- skein-radio-core: the action, its reasons and its place in `plan::in_order` (PR #754); the snapshots follow.
+- skein-radio-core: the action, its reasons and its place in `plan::in_order`; the unit state in its readings and the
+  stop it plans (PR #754); the snapshots follow. S3.01m: the shell reads the units' state on every observe.
 - S3.01q: `/state`'s actions include `create-interface`. S3.02: the shell's interface creation runs as this action.
