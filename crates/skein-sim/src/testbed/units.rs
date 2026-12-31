@@ -44,20 +44,21 @@ pub(crate) trait MediumUnit {
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
-    /// or a bus error.
+    /// [`SystemdError::Timeout`] if a D-Bus call had no reply in time, or a bus error.
     fn start(&self) -> impl Future<Output = Result<(), SystemdError>> + Send;
 
     /// Stops wmediumd and waits until it has stopped.
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
-    /// or a bus error.
+    /// [`SystemdError::Timeout`] if a D-Bus call had no reply in time, or a bus error.
     fn stop(&self) -> impl Future<Output = Result<(), SystemdError>> + Send;
 
     /// The state wmediumd is in.
     ///
     /// # Errors
-    /// A bus error, or [`SystemdError::UnknownState`] for a state this systemd added.
+    /// [`SystemdError::UnknownState`] for a state this systemd added, [`SystemdError::Timeout`] if
+    /// a D-Bus call had no reply in time, or a bus error.
     fn state(&self) -> impl Future<Output = Result<ActiveState, SystemdError>> + Send;
 }
 
@@ -68,14 +69,14 @@ pub(crate) trait ContainerUnits {
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the start did not succeed,
-    /// or a bus error.
+    /// [`SystemdError::Timeout`] if a D-Bus call had no reply in time, or a bus error.
     fn start(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send;
 
     /// Stops `node`'s container and waits until it has stopped.
     ///
     /// # Errors
     /// [`SystemdError::Job`] or [`SystemdError::UnknownJobResult`] if the stop did not succeed,
-    /// or a bus error.
+    /// [`SystemdError::Timeout`] if a D-Bus call had no reply in time, or a bus error.
     fn stop(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send;
 
     /// Kills every process in `node`'s container at once, waiting for nothing: `SIGKILL` to its
@@ -92,7 +93,7 @@ pub(crate) trait ContainerUnits {
     /// `systemctl reset-failed`.
     ///
     /// # Errors
-    /// A bus error.
+    /// [`SystemdError::Timeout`] if a D-Bus call had no reply in time, or a bus error.
     fn reset_failed(&self, node: NodeId) -> impl Future<Output = Result<(), SystemdError>> + Send;
 }
 

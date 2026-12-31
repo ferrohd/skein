@@ -16,9 +16,11 @@ with it (S3.04).
   method takes one.
 - **Jobs:** the client subscribes to `JobRemoved` before it asks for a job and waits for that job's own signal; `done`
   is the only success. A job result or unit state this crate does not know is an error (`UnknownName`), never a guess.
-- **Bounds:** `Systemd::connect` takes a `Bound`. `Within(d)`: each command, its job and its D-Bus calls together, at
-  most `d`, and each D-Bus call of the connection at most `d` (zbus's method timeout). `AsSystemctl`: each D-Bus call
-  at most sd-bus's `BUS_DEFAULT_TIMEOUT`, 25 s, and a job until the unit's own timeouts end it. **Only skein-sim
-  passes `AsSystemctl`**; a daemon passes `Within`, below its watchdog's ping interval (ADR-192, ADR-195). A command
-  out of time fails with `SystemdError::Timeout` (`command-timeout`), a D-Bus call's `TimedOut` included; the client
-  cancels no job, and a late `JobRemoved` reaches no later command, which waits for its own job's signal.
+- **Bounds:** `Systemd::connect` takes a `Bound`. `Within(limit)`, a `Limit` longer than zero: each command, its job
+  and its D-Bus calls together, at most the limit, and each D-Bus call of the connection at most the limit (zbus's
+  method timeout). `AsSystemctl`: each D-Bus call at most sd-bus's default, 25 s (sd_bus_set_method_call_timeout(3)),
+  and a job until the unit's own timeouts end it. **Only skein-sim passes `AsSystemctl`**; a daemon passes `Within`,
+  below its watchdog's ping interval (ADR-192, ADR-195). A command out of time fails with `SystemdError::Timeout`
+  (`command-timeout`), a D-Bus call's `TimedOut` included; a job systemd reported failed stays `job-failed`, explained
+  only until the command's deadline. The client cancels no job, and a late `JobRemoved` reaches no later command,
+  which waits for its own job's signal. `connect` itself is bounded only call by call.

@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rstest::rstest;
+use skein_common::testing::{ms, secs};
 use tokio::time::Instant;
 
-use super::testing::unit_name;
+use super::testing::{unit_name, within};
 use super::*;
 
 fn job_path(id: u32) -> OwnedObjectPath {
@@ -223,21 +224,33 @@ fn timed_signals(
     })
 }
 
-/// Waits for job `id` of `wmediumd.service` among `signals`, within `bound`.
+/// Starts `wmediumd.service` as job `id` among `signals`, within `bound`, a failure explained by
+/// `explanation` within the command's deadline, as [`Systemd::start`] does.
+async fn start_explained(
+    bound: Bound,
+    id: u32,
+    signals: impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>>,
+    explanation: impl Future<Output = Result<String, SystemdError>>,
+) -> Result<(), SystemdError> {
+    let unit = unit_name("wmediumd.service");
+    let path = job_path(id);
+    bounded(bound, Command::Start, &unit, |deadline| {
+        job_ended(Job::Start, &unit, &path, signals, async move || {
+            explanation_by(deadline, explanation).await
+        })
+    })
+    .await
+}
+
+/// Starts `wmediumd.service` as job `id` among `signals`, within `bound`; systemd explains a
+/// failure at once.
 async fn start_within(
     bound: Bound,
     id: u32,
     signals: impl Stream<Item = zbus::Result<(OwnedObjectPath, String)>>,
 ) -> Result<(), SystemdError> {
-    let unit = unit_name("wmediumd.service");
-    let path = job_path(id);
-    within(
-        bound,
-        Command::Start,
-        &unit,
-        job_ended(Job::Start, &unit, &path, signals, async || None),
-    )
-    .await
+    let explanation = std::future::ready(Ok("exit-code".to_owned()));
+    start_explained(bound, id, signals, explanation).await
 }
 
 /// What a job's outcome is: `done`, another result, or the error's kind.
@@ -249,19 +262,18 @@ fn ended(outcome: Result<(), SystemdError>) -> Result<Option<JobResult>, &'stati
     }
 }
 
-const fn secs(s: u64) -> Duration {
-    Duration::from_secs(s)
-}
-
-const fn ms(t: u64) -> Duration {
-    Duration::from_millis(t)
+#[test]
+fn a_bound_is_longer_than_zero() {
+    assert_eq!(Limit::new(Duration::ZERO), None);
+    assert_eq!(Limit::new(ms(1)).map(Limit::get), Some(ms(1)));
+    assert_eq!(within(ms(1)), Bound::Within(Limit(ms(1))));
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_job_whose_signal_never_comes_fails_at_its_bound() {
     let start = Instant::now();
-    let outcome = start_within(Bound::Within(secs(3)), 42, futures::stream::pending()).await;
-    assert_eq!(start.elapsed(), secs(3));
+    let outcome = start_within(within(secs(3.0)), 42, futures::stream::pending()).await;
+    assert_eq!(start.elapsed(), secs(3.0));
     let Err(SystemdError::Timeout {
         command,
         unit,
@@ -272,22 +284,23 @@ async fn a_job_whose_signal_never_comes_fails_at_its_bound() {
     };
     assert_eq!(
         (command, unit, bound),
-        (Command::Start, unit_name("wmediumd.service"), secs(3))
+        (Command::Start, unit_name("wmediumd.service"), secs(3.0))
     );
 }
 
 #[rstest]
 // The recorded transcript's signals one every 100 ms, so the last before the bound of 1.05 s is
-// the tenth, the stop of rec-ok@3.
-#[case::the_start_of_rec_ok_1(524, Ok(None))]
-#[case::the_start_of_rec_fail(593, Ok(Some(JobResult::Failed)))]
-#[case::the_stop_of_rec_ok_3_the_last_before_the_bound(598, Ok(None))]
-#[case::the_start_of_rec_slow_after_the_bound(600, Err("command-timeout"))]
-#[case::the_stop_of_rec_slow_after_the_bound(666, Err("command-timeout"))]
+// the tenth, the stop of rec-ok@3; a job ends with its signal, at 100 ms times its place.
+#[case::the_start_of_rec_ok_1(524, Ok(None), ms(300))]
+#[case::the_start_of_rec_fail(593, Ok(Some(JobResult::Failed)), ms(200))]
+#[case::the_stop_of_rec_ok_3_the_last_before_the_bound(598, Ok(None), ms(1000))]
+#[case::the_start_of_rec_slow_after_the_bound(600, Err("command-timeout"), ms(1050))]
+#[case::the_stop_of_rec_slow_after_the_bound(666, Err("command-timeout"), ms(1050))]
 #[tokio::test(start_paused = true)]
 async fn each_job_of_a_recorded_transcript_ends_with_its_own_signal_or_at_the_bound(
     #[case] job: u32,
     #[case] expected: Result<Option<JobResult>, &str>,
+    #[case] elapsed: Duration,
 ) {
     let spread: Vec<_> = recorded()
         .into_iter()
@@ -295,32 +308,70 @@ async fn each_job_of_a_recorded_transcript_ends_with_its_own_signal_or_at_the_bo
         .collect();
     let start = Instant::now();
     let outcome = start_within(
-        Bound::Within(ms(1050)),
+        within(ms(1050)),
         job,
         timed_signals(&spread, &Arc::new(AtomicBool::new(false))),
     )
     .await;
     assert_eq!(ended(outcome), expected);
-    assert!(start.elapsed() <= ms(1050), "{:?}", start.elapsed());
+    assert_eq!(start.elapsed(), elapsed);
+}
+
+#[rstest]
+#[case::in_time(secs(1.5), Some("exit-code"), secs(2.5))]
+#[case::never(secs(3600.0), None, secs(3.0))]
+#[tokio::test(start_paused = true)]
+async fn a_failed_job_stays_failed_when_its_explanation_outlasts_the_bound(
+    #[case] explained_after: Duration,
+    #[case] expected: Option<&str>,
+    #[case] elapsed: Duration,
+) {
+    let start = Instant::now();
+    let outcome = start_explained(
+        within(secs(3.0)),
+        42,
+        timed_signals(
+            &[(secs(1.0), 42, "failed")],
+            &Arc::new(AtomicBool::new(false)),
+        ),
+        async move {
+            tokio::time::sleep(explained_after).await;
+            Ok("exit-code".to_owned())
+        },
+    )
+    .await;
+    let Err(SystemdError::Job {
+        result,
+        unit_result,
+        ..
+    }) = outcome
+    else {
+        panic!("systemd reported it failed: {outcome:?}");
+    };
+    assert_eq!(
+        (result, unit_result.as_deref()),
+        (JobResult::Failed, expected)
+    );
+    assert_eq!(start.elapsed(), elapsed);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_job_given_up_drops_its_signals_and_its_late_one_ends_no_other_job() {
     let given_up = Arc::new(AtomicBool::new(false));
     let late = start_within(
-        Bound::Within(secs(3)),
+        within(secs(3.0)),
         42,
-        timed_signals(&[(secs(4), 42, "done")], &given_up),
+        timed_signals(&[(secs(4.0), 42, "done")], &given_up),
     )
     .await;
     assert_eq!(late.map_err(|e| e.kind()), Err("command-timeout"));
     assert!(given_up.load(Ordering::SeqCst), "its signals dropped");
     // systemd ends job 42 after all; the next command's job is 43, which failed.
     let next = start_within(
-        Bound::Within(secs(3)),
+        within(secs(3.0)),
         43,
         timed_signals(
-            &[(secs(1), 42, "done"), (ms(500), 43, "failed")],
+            &[(secs(1.0), 42, "done"), (ms(500), 43, "failed")],
             &Arc::new(AtomicBool::new(false)),
         ),
     )
@@ -335,13 +386,13 @@ async fn as_systemctl_a_job_waits_for_its_signal_however_late() {
         Bound::AsSystemctl,
         42,
         timed_signals(
-            &[(secs(3600), 42, "done")],
+            &[(secs(3600.0), 42, "done")],
             &Arc::new(AtomicBool::new(false)),
         ),
     )
     .await;
     assert_eq!(ended(outcome), Ok(None));
-    assert_eq!(start.elapsed(), secs(3600));
+    assert_eq!(start.elapsed(), secs(3600.0));
 }
 
 /// What zbus returns for a call without its reply within the connection's method timeout.
@@ -352,9 +403,9 @@ fn call_timed_out() -> SystemdError {
 }
 
 #[rstest]
-#[case::within_a_bound(Bound::Within(secs(3)), secs(3))]
-// sd-bus's `BUS_DEFAULT_TIMEOUT` of systemd 262.2.
-#[case::as_systemctl(Bound::AsSystemctl, secs(25))]
+#[case::within_a_bound(within(secs(3.0)), secs(3.0))]
+// sd_bus_set_method_call_timeout(3): "a predefined method call timeout of 25 seconds".
+#[case::as_systemctl(Bound::AsSystemctl, secs(25.0))]
 #[tokio::test(start_paused = true)]
 async fn a_call_out_of_its_method_timeout_is_a_command_timeout(
     #[case] bound: Bound,
@@ -362,7 +413,7 @@ async fn a_call_out_of_its_method_timeout_is_a_command_timeout(
 ) {
     assert_eq!(bound.method_timeout(), waited);
     let unit = unit_name("wpa_supplicant@mesh24.service");
-    let outcome = within(bound, Command::State, &unit, async {
+    let outcome = bounded(bound, Command::State, &unit, |_| async {
         Err::<ActiveState, _>(call_timed_out())
     })
     .await;
@@ -385,13 +436,13 @@ async fn a_call_out_of_its_method_timeout_is_a_command_timeout(
 #[tokio::test(start_paused = true)]
 async fn a_bus_error_that_is_no_timeout_stays_a_bus_error(
     #[case] error: SystemdError,
-    #[values(Bound::Within(secs(3)), Bound::AsSystemctl)] bound: Bound,
+    #[values(within(secs(3.0)), Bound::AsSystemctl)] bound: Bound,
 ) {
-    let outcome = within(
+    let outcome = bounded(
         bound,
         Command::ResetFailed,
         &unit_name("wmediumd.service"),
-        async { Err::<(), _>(error) },
+        |_| async { Err::<(), _>(error) },
     )
     .await;
     assert_eq!(outcome.map_err(|e| e.kind()), Err("dbus"));
@@ -400,11 +451,11 @@ async fn a_bus_error_that_is_no_timeout_stays_a_bus_error(
 #[tokio::test(start_paused = true)]
 async fn a_command_that_answers_before_its_bound_has_its_answer() {
     let start = Instant::now();
-    let outcome = within(
-        Bound::Within(secs(3)),
+    let outcome = bounded(
+        within(secs(3.0)),
         Command::State,
         &unit_name("wmediumd.service"),
-        async {
+        |_| async {
             tokio::time::sleep(ms(2999)).await;
             Ok(ActiveState::Active)
         },
@@ -434,7 +485,7 @@ fn a_timeout_says_which_command_of_which_unit_and_how_long_it_waited() {
             (error.to_string(), error.kind()),
             (
                 format!(
-                    "{doing} wpa_supplicant@mesh24.service: no answer from systemd within 1.5s"
+                    "{doing} wpa_supplicant@mesh24.service: no answer from systemd within 1500 ms"
                 ),
                 "command-timeout"
             ),
