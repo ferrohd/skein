@@ -25,12 +25,13 @@ pub(crate) use self::error::{GONE, errno, nl80211_refused, refused};
 pub(crate) use self::ifindex::IfIndex;
 #[cfg(test)]
 pub(crate) use self::testing::{if_index, logged, logged_from};
+pub use crate::testbed::genl::NoChannelMax;
 
 /// The generic netlink codec, and nl80211's family, its `card_max` and its move of a wiphy.
 pub(crate) mod genl {
     pub(crate) use crate::testbed::genl::{
-        Dump, Family, Message, Wiphy, acknowledged, card_max, dump, flag, set_wiphy_netns,
-        text_attr, u32_attr,
+        Dump, Family, Message, Wiphy, acknowledged, dump, flag, set_wiphy_netns, text_attr,
+        u32_attr, wiphy_dump,
     };
     #[cfg(test)]
     pub(crate) use crate::testbed::genl::{emitted, header, recorded_bytes};

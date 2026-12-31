@@ -58,7 +58,7 @@ pub use events::{EventLogError, PlayError};
 pub use lifecycle::{CleanFailed, Leftovers, Removal, RemovalFailed, SetupFailed, TeardownFailed};
 pub use lock::LockError;
 pub use metrics::MetricsError;
-pub use netlink::{NetlinkError, NetlinkSocket};
+pub use netlink::{NetlinkError, NetlinkSocket, NoChannelMax};
 pub use node_system::{NodeSystem, NodeSystemError};
 pub use plan::{EudVeth, IfName, LinkState, Netns, NodeBed, NodeContainer, Plan, Radio, VethEnd};
 pub use ports::{FileAction, MediumLeftover, Misplaced, PortError};

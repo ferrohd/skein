@@ -14,7 +14,7 @@ use std::num::ParseIntError;
 use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::str::FromStr;
 
-use futures::StreamExt as _;
+use futures::{StreamExt as _, TryStreamExt as _};
 use genetlink::GenetlinkHandle;
 use netlink_packet_core::{
     DecodeError, DefaultNla, EmitWriter, Emitable, EncodeError, ErrorMessage, NLM_F_ACK,
@@ -23,12 +23,14 @@ use netlink_packet_core::{
 use netlink_packet_generic::{GenlFamily, GenlHeader, GenlMessage};
 use skein_common::regulatory::Khz;
 use skein_common::tx_power::TxLevel;
+use thiserror::Error;
 use wl_nl80211::{
-    Nl80211Attr, Nl80211BandAttr, Nl80211Frequency, Nl80211FrequencyAttr, Nl80211Message,
+    Nl80211Attr, Nl80211BandAttr, Nl80211Frequency, Nl80211FrequencyAttr, Nl80211Handle,
+    Nl80211Message,
 };
 
 pub(crate) use self::reply::{Reader, ReplyError};
-use super::netlink::{NetlinkError, errno};
+use super::netlink::{NetlinkError, errno, nl80211_refused};
 
 mod reply;
 
@@ -43,17 +45,9 @@ const NL80211_ATTR_WIPHY: u16 = 1;
 const NL80211_ATTR_NETNS_FD: u16 = 219;
 
 /// A radio's wiphy index, which nl80211 names it by: read from its decimal text, as sysfs gives it
-/// (`FromStr`).
+/// (`FromStr`), and used only by the requests here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Wiphy(u32);
-
-impl Wiphy {
-    /// Its index.
-    #[must_use]
-    pub(crate) const fn index(self) -> u32 {
-        self.0
-    }
-}
 
 impl FromStr for Wiphy {
     type Err = ParseIntError;
@@ -66,14 +60,67 @@ impl FromStr for Wiphy {
 /// mBm in a dBm (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER` is in mBm).
 const MBM_PER_DBM: u32 = 100;
 
+/// The wiphy dump of `wiphy` over `handle`: what its card allows on each channel, which only
+/// [`WiphyDump::card_max`] reads.
+///
+/// # Errors
+/// [`NetlinkError::Refused`] if the kernel refused the dump, [`NetlinkError::Nl80211`] if
+/// wl-nl80211 could not send it or decode a reply.
+pub(crate) async fn wiphy_dump(
+    handle: &Nl80211Handle,
+    wiphy: Wiphy,
+) -> Result<WiphyDump, NetlinkError> {
+    let replies: Vec<_> = handle
+        .wiphy()
+        .get()
+        .wiphy_index(wiphy.0)
+        .execute()
+        .await
+        .try_collect()
+        .await
+        .map_err(nl80211_refused)?;
+    Ok(WiphyDump(
+        replies.into_iter().map(|reply| reply.payload).collect(),
+    ))
+}
+
+/// Every message of a wiphy dump ([`wiphy_dump`]).
+#[derive(Debug)]
+#[must_use = "a dump's messages say nothing until they are read"]
+pub(crate) struct WiphyDump(Vec<Nl80211Message>);
+
+impl WiphyDump {
+    /// What the card allows on the channel at `frequency`: 05 §2.3's `card_max` ([`card_max`]).
+    ///
+    /// # Errors
+    /// [`NoChannelMax`] with why the dump gives none.
+    pub(crate) fn card_max(&self, frequency: Khz) -> Result<TxLevel, NoChannelMax> {
+        card_max(&self.0, frequency)
+    }
+}
+
+/// Why a wiphy dump gives no `card_max` for a channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum NoChannelMax {
+    /// No message lists the channel.
+    #[error("the card lists no such channel")]
+    NotListed,
+    /// The channel is disabled (`NL80211_FREQUENCY_ATTR_DISABLED`).
+    #[error("the channel is disabled")]
+    Disabled,
+    /// The channel is listed without a power (`NL80211_FREQUENCY_ATTR_MAX_TX_POWER`).
+    #[error("the channel has no maximum TX power")]
+    NoPower,
+}
+
 /// What a wiphy dump's `messages` say the channel at `frequency` allows: its
 /// `NL80211_FREQUENCY_ATTR_MAX_TX_POWER`, rounded down to whole dBm, since the card allows no
-/// more. `None` when no message lists the channel with a power, or it is disabled. A split dump
-/// spreads a band's channels over several messages, so every message is searched.
-pub(crate) fn card_max<'m>(
+/// more. A split dump spreads a band's channels over several messages, so every message is
+/// searched.
+fn card_max<'m>(
     messages: impl IntoIterator<Item = &'m Nl80211Message>,
     frequency: Khz,
-) -> Option<TxLevel> {
+) -> Result<TxLevel, NoChannelMax> {
     // wl-nl80211's enums grow with the kernel's attributes: `if let` takes the one wanted.
     messages
         .into_iter()
@@ -96,6 +143,7 @@ pub(crate) fn card_max<'m>(
         })
         .flatten()
         .find(|channel| centre(channel) == Some(frequency))
+        .ok_or(NoChannelMax::NotListed)
         .and_then(allowed)
 }
 
@@ -116,20 +164,29 @@ fn centre(channel: &Nl80211Frequency) -> Option<Khz> {
         .map(Khz::from_khz)
 }
 
-/// What a channel allows: none if it is disabled, else its power in whole dBm.
-fn allowed(channel: &Nl80211Frequency) -> Option<TxLevel> {
+/// What a channel allows: nothing if it is disabled or has no power, else its power in whole dBm.
+fn allowed(channel: &Nl80211Frequency) -> Result<TxLevel, NoChannelMax> {
     let disabled = channel
         .attributes
         .iter()
         .any(|attribute| matches!(attribute, Nl80211FrequencyAttr::Disabled));
-    let mbm = channel.attributes.iter().find_map(|attribute| {
-        if let Nl80211FrequencyAttr::MaxTxPower(mbm) = attribute {
-            Some(*mbm)
-        } else {
-            None
-        }
-    })?;
-    (!disabled).then(|| TxLevel::from_dbm(u8::try_from(mbm / MBM_PER_DBM).unwrap_or(u8::MAX)))
+    if disabled {
+        return Err(NoChannelMax::Disabled);
+    }
+    let mbm = channel
+        .attributes
+        .iter()
+        .find_map(|attribute| {
+            if let Nl80211FrequencyAttr::MaxTxPower(mbm) = attribute {
+                Some(*mbm)
+            } else {
+                None
+            }
+        })
+        .ok_or(NoChannelMax::NoPower)?;
+    Ok(TxLevel::from_dbm(
+        u8::try_from(mbm / MBM_PER_DBM).unwrap_or(u8::MAX),
+    ))
 }
 
 /// A generic netlink family skein-sim sends requests to.

@@ -37,7 +37,6 @@ use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use futures::TryStreamExt as _;
 use futures::future::join_all;
 use genetlink::GenetlinkHandle;
 use netlink_packet_core::DefaultNla;
@@ -50,7 +49,7 @@ use wl_nl80211::Nl80211Handle;
 
 use super::lock;
 use super::netlink::genl::{
-    Family, Message, Wiphy, acknowledged, card_max, flag, set_wiphy_netns, text_attr, u32_attr,
+    Family, Message, Wiphy, acknowledged, flag, set_wiphy_netns, text_attr, u32_attr, wiphy_dump,
 };
 use super::netlink::{Connection, NetlinkError, Opened};
 use super::plan::{Netns, Radio};
@@ -267,21 +266,13 @@ impl Radios for Genl {
 
     async fn card_max(&self, radio: &NewRadio, frequency: Khz) -> Result<TxLevel, PortError> {
         let nl80211 = Nl80211Handle::from(self.socket(radio.radio.node())?);
-        let replies: Vec<_> = nl80211
-            .wiphy()
-            .get()
-            .wiphy_index(radio.wiphy.index())
-            .execute()
-            .await
-            .try_collect()
-            .await
-            .map_err(|e| NetlinkError::Nl80211(Box::new(e)))?;
-        card_max(replies.iter().map(|reply| &reply.payload), frequency).ok_or(
-            PortError::NoCardMax {
+        let dump = wiphy_dump(&nl80211, radio.wiphy).await?;
+        dump.card_max(frequency)
+            .map_err(|reason| PortError::NoCardMax {
                 radio: radio.radio,
                 frequency,
-            },
-        )
+                reason,
+            })
     }
 
     async fn move_to(&self, radio: Placed<'_, NewRadio>) -> Result<(), PortError> {

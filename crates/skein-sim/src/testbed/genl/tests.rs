@@ -190,18 +190,18 @@ mod card_max {
     }
 
     #[rstest]
-    #[case::listed_in_the_first_message(2412, Some(20))]
-    #[case::listed_in_the_second_message(2472, Some(20))]
-    #[case::on_5_ghz(5500, Some(27))]
+    #[case::listed_in_the_first_message(2412, Ok(20))]
+    #[case::listed_in_the_second_message(2472, Ok(20))]
+    #[case::on_5_ghz(5500, Ok(27))]
     // 27.5 dBm: the card allows no more than 27.
-    #[case::at_27_5_dbm(5660, Some(27))]
-    // Disabled, without a power, or not listed: nothing.
-    #[case::disabled(2484, None)]
-    #[case::without_a_power(5700, None)]
-    #[case::not_listed(5180, None)]
+    #[case::at_27_5_dbm(5660, Ok(27))]
+    // Disabled, without a power, or not listed: nothing, and why.
+    #[case::disabled(2484, Err(NoChannelMax::Disabled))]
+    #[case::without_a_power(5700, Err(NoChannelMax::NoPower))]
+    #[case::not_listed(5180, Err(NoChannelMax::NotListed))]
     fn a_channels_power_is_found_in_whichever_message_lists_it_in_whole_dbm_rounded_down(
         #[case] mhz: u32,
-        #[case] expected: Option<u8>,
+        #[case] expected: Result<u8, NoChannelMax>,
     ) {
         assert_eq!(
             card_max(&dump(), Khz::from_mhz(mhz)).map(TxLevel::dbm),
@@ -222,14 +222,17 @@ mod card_max {
                 channel(1, 2417, vec![power(u32::MAX)]),
             ],
         )];
-        assert_eq!(card_max(&dump, Khz::from_mhz(2412)), None);
+        assert_eq!(
+            card_max(&dump, Khz::from_mhz(2412)),
+            Err(NoChannelMax::NotListed)
+        );
         assert_eq!(
             card_max(&dump, Khz::from_khz(2_412_500)).map(TxLevel::dbm),
-            Some(10)
+            Ok(10)
         );
         assert_eq!(
             card_max(&dump, Khz::from_mhz(2417)).map(TxLevel::dbm),
-            Some(255)
+            Ok(255)
         );
     }
 
