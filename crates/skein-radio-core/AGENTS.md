@@ -37,9 +37,9 @@ level-triggered reconciler. The root `AGENTS.md` applies; this file adds to it.
 - A band radiod has no record of starting is recorded as started only when the shell adopted it (`Adopted`, ADR-191):
   with the plan the shell's check passed for and no TX power, so the TX power reconciles. Otherwise an interface it did
   not create is `unrecorded` and starts again. An adoption replaces no record of a start, and one whose own readings
-  do not show its interface and its unit running is refused (ADR-191 item 1); the status says what each adoption came to. The core never makes an
-  `Adopted` from its own state; from S3.04 its only constructor is the core's adoption decision over the shell's
-  reads (ADR-197).
+  do not show its interface and its unit running is refused (ADR-191 item 1); the status says what each adoption came
+  to. The core never makes an `Adopted` from its own state; from S3.04 its only constructor is the core's adoption
+  decision over the shell's reads (ADR-197).
 - A mounting change touches `mesh5` only, an antenna change only that band's TX power, and a changed passphrase
   starts every running band again (05 §5.3, ADR-115's follow-up).
 - Readings are compared exactly, in their units' own rounding (ADR-183 item 5).

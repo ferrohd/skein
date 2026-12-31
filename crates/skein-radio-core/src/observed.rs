@@ -297,7 +297,9 @@ impl<P> ObservedBand<P> {
     /// radiod created (its start may have failed while the unit still came up, ADR-192); a start
     /// radiod recorded stands, as it knows the level radiod set. An adoption whose own readings
     /// do not show the band's interface and its unit running contradicts ADR-191 item 1 and is
-    /// refused: the band is then planned as one radiod has no record of.
+    /// refused: the band is then planned as one radiod has no record of. "Running" is the core's
+    /// `UnitState::Running`, which also covers `activating` and `deactivating`, which ADR-191
+    /// item 1's "active" would refuse; ADR-197's check in S3.04 takes the full `ActiveState`.
     fn adopt(&mut self, adopted: Adopted<P>) -> Adoption {
         let interface = match self.readings.link {
             Reading::Known(MeshLink::NotJoined | MeshLink::Joined) => Ok(()),

@@ -545,6 +545,17 @@ fn mesh24_lines(step: Step) -> Vec<String> {
         "start: unrecorded",
     ]
 )]
+#[case::its_unit_failed(
+    Found::Adopted,
+    Readings { unit: Reading::Known(UnitState::Failed), ..mesh24_joined_at(15) },
+    Some(Adoption::UnitNotRunning),
+    &[
+        "stop: unrecorded",
+        "create-interface: after-stop",
+        "set-tx-power 15 dBm: before-start",
+        "start: unrecorded",
+    ]
+)]
 #[case::its_unit_unread(
     Found::Adopted,
     Readings { unit: Reading::Unknown, ..mesh24_joined_at(15) },
@@ -645,6 +656,10 @@ fn an_adopted_band_its_verdict_keeps_down_is_stopped() {
         .adopting_mesh5(Adopted::checked(testing::mesh5_plan(&ground).clone()));
     let (mut core, _) = RadioCore::start(testing::desired(UAS), t0);
     let plan = run_of(core.handle(Input::Observed(observation), t0));
+    assert_eq!(
+        core.status().bands[Band::Mesh5].adoption,
+        Some(Adoption::Recorded)
+    );
     assert_eq!(
         testing::lines(plan.mesh5()),
         ["stop: verdict-down (mounting-forbids-band)"]
