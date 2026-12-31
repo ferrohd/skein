@@ -18,8 +18,8 @@ use thiserror::Error;
 
 use super::{Compare, CompareName, Comparisons, Taken, Variant, VariantName, raw};
 use crate::scenario::{
-    Aggregation, AssertProblem, LoadError, MetricKind, Names, Nature, Scenario, ScenarioName,
-    line_column,
+    Aggregation, AssertProblem, FlowWindow, LoadError, MetricKind, Names, NatureKind, Scenario,
+    ScenarioName, Selection, line_column,
 };
 use crate::verdict::{self, Misfit};
 
@@ -96,42 +96,34 @@ impl Comparisons {
                     table.variant.clone(),
                 )))
             };
-            let kind = selection.metric;
-            let not_for_samples = |aggregation| ComparisonProblem::NotForSamples {
-                metric: kind,
-                aggregation,
-            };
-            // By the kind's nature, so it is reported with the selection's problems; the metric
-            // selected has it, so `Taken::fit` refuses none.
-            let fit = if kind.nature().takes(table.aggregation) {
-                Ok(())
-            } else {
-                Err(NonEmpty::new(not_for_samples(table.aggregation)))
-            };
             used.insert(table.variant.clone());
             used.extend(table.baselines.iter().cloned());
-            // Checked against each variant it names that loaded; the first one's selection is the
-            // comparison's, the same in every variant that fits it. None without such a variant.
-            let mut selected = Ok(None);
-            let of_table = std::iter::once(&table.variant).chain(&table.baselines);
-            for (variant, loaded) in of_table.filter_map(|v| variants.get(v).map(|l| (v, l))) {
-                let checked = loaded.scenario.select(&selection).map_err(|problems| {
-                    problems.mapped(|source| ComparisonProblem::Selection {
-                        variant: variant.clone(),
-                        source,
+            let taken = match selection.metric {
+                MetricKind::Trend(kind) => {
+                    taken(kind, &selection, &table, &variants).map(|taken| {
+                        taken.map(|(metric, aggregation, window)| {
+                            (
+                                Taken::Trend {
+                                    metric,
+                                    aggregation,
+                                },
+                                window,
+                            )
+                        })
                     })
-                });
-                selected = both(selected, checked).map(|(first, this)| first.or(Some(this)));
-            }
-            let taken = both(fit, selected).and_then(|((), selected)| {
-                selected
-                    .map(|(metric, window)| {
-                        Taken::fit(metric, table.aggregation)
-                            .map(|taken| (taken, window))
-                            .map_err(|unfit| NonEmpty::new(not_for_samples(unfit)))
+                }
+                MetricKind::Rate(kind) => taken(kind, &selection, &table, &variants).map(|taken| {
+                    taken.map(|(metric, aggregation, window)| {
+                        (
+                            Taken::Rate {
+                                metric,
+                                aggregation,
+                            },
+                            window,
+                        )
                     })
-                    .transpose()
-            });
+                }),
+            };
             match both(both(both(name, baselines), known), taken) {
                 Ok((((name, baselines), ()), Some((taken, window)))) => {
                     compares.push(Compare {
@@ -176,6 +168,49 @@ impl Comparisons {
         })
     }
 }
+
+/// What `table` takes of its metric, of `kind`, as `selection` selects it, and when: its
+/// aggregation, fitted to the kind's nature, and the selection checked against each variant it
+/// names that loaded. The first one's selection is the comparison's, the same in every variant that
+/// fits it; none without such a variant.
+///
+/// # Errors
+/// An aggregation that does not apply to the metric's samples, reported before the selection's
+/// problems, then those, in the variants' order.
+fn taken<K: NatureKind>(
+    kind: K,
+    selection: &Selection,
+    table: &raw::Compared,
+    variants: &Variants,
+) -> Result<Option<TakenOf<K>>, NonEmpty<ComparisonProblem>> {
+    let fit = K::Aggregation::try_from(table.aggregation).map_err(|aggregation| {
+        NonEmpty::new(ComparisonProblem::NotForSamples {
+            metric: kind.into(),
+            aggregation,
+        })
+    });
+    let mut selected = Ok(None);
+    let of_table = std::iter::once(&table.variant).chain(&table.baselines);
+    for (variant, loaded) in of_table.filter_map(|v| variants.get(v).map(|l| (v, l))) {
+        let checked = loaded.scenario.select(kind, selection).map_err(|problems| {
+            problems.mapped(|source| ComparisonProblem::Selection {
+                variant: variant.clone(),
+                source,
+            })
+        });
+        selected = both(selected, checked).map(|(first, this)| first.or(Some(this)));
+    }
+    both(fit, selected).map(|(aggregation, selected)| {
+        selected.map(|(metric, window)| (metric, aggregation, window))
+    })
+}
+
+/// A comparison's metric of a kind `K`, the aggregation it takes, one of its nature's, and when.
+type TakenOf<K> = (
+    <K as NatureKind>::Metric,
+    <K as NatureKind>::Aggregation,
+    FlowWindow,
+);
 
 /// The variants that loaded, by name, and where each was declared.
 struct Variants {
@@ -445,9 +480,9 @@ enum ComparisonProblem {
     #[error("baseline {0} is named twice")]
     BaselineTwice(VariantName),
     /// An aggregation that does not apply to the metric's samples.
-    #[error("{metric}: {aggregation} does not apply to its samples, which are {}", match metric.nature() {
-        Nature::Trend => "numbers (avg, min, max, med, p(N), count)",
-        Nature::Rate => "yes or no (rate, count)",
+    #[error("{metric}: {aggregation} does not apply to its samples, which are {}", match metric {
+        MetricKind::Trend(_) => "numbers (avg, min, max, med, p(N), count)",
+        MetricKind::Rate(_) => "yes or no (rate, count)",
     })]
     NotForSamples {
         /// The metric.

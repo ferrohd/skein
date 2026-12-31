@@ -16,14 +16,12 @@ use crate::testing::{static_node, threshold};
 
 #[test]
 fn every_metric_comparison_and_selector_is_read_by_its_name_and_written_with_it() {
-    assert_text_forms::<MetricKind>(&[
-        "delivered",
+    assert_text_forms::<TrendKind>(&[
         "delay_s",
         "pdv_s",
         "gap_s",
         "reroute_s",
         "throughput_mbps",
-        "completed",
         "handshake_s",
         "ttfb_s",
         "ttlb_s",
@@ -33,14 +31,30 @@ fn every_metric_comparison_and_selector_is_read_by_its_name_and_written_with_it(
         "formation_s",
         "route_switch_s",
         "route_changes_per_min",
-        "looped",
         "peers",
-        "on_channel",
         "channel_mhz",
         "channel_move_s",
         "frames",
         "airtime_pct",
     ]);
+    assert_text_forms::<RateKind>(&["delivered", "completed", "looped", "on_channel"]);
+    // A metric's name is its trend's or its rate's, read and written as theirs.
+    let metrics = (TrendKind::VARIANTS.iter().copied().map(MetricKind::Trend))
+        .chain(RateKind::VARIANTS.iter().copied().map(MetricKind::Rate));
+    for metric in metrics {
+        let text: &'static str = metric.into();
+        let of_its_nature = match metric {
+            MetricKind::Trend(kind) => kind.to_string(),
+            MetricKind::Rate(kind) => kind.to_string(),
+        };
+        assert_eq!(text, of_its_nature, "{metric:?}");
+        assert_eq!(metric.to_string(), text, "{metric:?}");
+        assert_eq!(text.parse::<MetricKind>(), Ok(metric), "{metric:?}");
+    }
+    assert_eq!(
+        "speed".parse::<MetricKind>().map_err(|e| e.to_string()),
+        Err("unknown metric \"speed\"".to_owned())
+    );
     assert_text_forms::<Comparison>(&["<", "<=", ">", ">=", "=="]);
     assert_text_forms::<Selector>(&[
         "flow",
@@ -211,8 +225,6 @@ fn an_aggregation_applies_to_the_samples_of_its_nature(
     #[case] of_a_rate: bool,
 ) {
     let aggregation: Aggregation = text.parse().expect("an aggregation");
-    assert_eq!(Nature::Trend.takes(aggregation), of_a_trend, "of a trend");
-    assert_eq!(Nature::Rate.takes(aggregation), of_a_rate, "of a rate");
     let back = |fit: bool| {
         if fit {
             Ok(aggregation)
@@ -292,7 +304,7 @@ const ONE_OF_EACH_METRIC: &[&str] = &[
 ];
 
 #[test]
-fn a_metric_is_built_of_its_kinds_nature() {
+fn each_metric_is_built_of_the_kind_its_table_names() {
     let asserts: Vec<String> = ONE_OF_EACH_METRIC
         .iter()
         .copied()
@@ -300,19 +312,30 @@ fn a_metric_is_built_of_its_kinds_nature() {
         .collect();
     let (text, _) = with_tables(&base(), &asserts);
     let scenario = parse(&text).expect("valid");
-    let built: Vec<(MetricKind, Nature)> = scenario
+    let built: Vec<MetricKind> = scenario
         .asserts()
         .iter()
-        .map(|assert| match assert.metric() {
-            MetricRef::Trend(metric) => (metric.kind(), Nature::Trend),
-            MetricRef::Rate(metric) => (metric.kind(), Nature::Rate),
+        .map(|assert| assert.metric().kind())
+        .collect();
+    let named: Vec<MetricKind> = ONE_OF_EACH_METRIC
+        .iter()
+        .map(|fields| {
+            let name = fields
+                .strip_prefix("metric = \"")
+                .and_then(|rest| rest.split('"').next())
+                .expect("a table that starts with its metric");
+            name.parse().expect("a metric")
         })
         .collect();
-    let kinds: BTreeSet<MetricKind> = built.iter().map(|&(kind, _)| kind).collect();
-    assert_eq!(kinds.len(), MetricKind::VARIANTS.len(), "every metric");
-    for (kind, nature) in built {
-        assert_eq!(nature, kind.nature(), "{kind}");
-    }
+    assert_eq!(built, named);
+    let every: BTreeSet<MetricKind> = (TrendKind::VARIANTS.iter().copied().map(MetricKind::Trend))
+        .chain(RateKind::VARIANTS.iter().copied().map(MetricKind::Rate))
+        .collect();
+    assert_eq!(
+        built.into_iter().collect::<BTreeSet<_>>(),
+        every,
+        "every metric"
+    );
 }
 
 #[rstest]

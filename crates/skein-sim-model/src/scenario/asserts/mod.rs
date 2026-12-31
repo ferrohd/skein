@@ -107,31 +107,11 @@ pub(crate) enum Bounded {
     },
 }
 
-impl Bounded {
-    /// `metric`, bounded by `thresholds`.
-    ///
-    /// # Errors
-    /// Each threshold's aggregation that does not apply to the metric's samples, in their order.
-    pub(crate) fn fit(
-        metric: Metric,
-        thresholds: &NonEmpty<Threshold>,
-    ) -> Result<Self, NonEmpty<Aggregation>> {
-        match metric {
-            Metric::Trend(metric) => {
-                fitted(thresholds).map(|thresholds| Self::Trend { metric, thresholds })
-            }
-            Metric::Rate(metric) => {
-                fitted(thresholds).map(|thresholds| Self::Rate { metric, thresholds })
-            }
-        }
-    }
-}
-
 /// `thresholds`, each on an aggregation of a nature's, `A`.
 ///
 /// # Errors
 /// Each aggregation that is not one of `A`'s, in their order.
-fn fitted<A: TryFrom<Aggregation, Error = Aggregation>>(
+pub(super) fn fitted<A: TryFrom<Aggregation, Error = Aggregation>>(
     thresholds: &NonEmpty<Threshold>,
 ) -> Result<NonEmpty<Threshold<A>>, NonEmpty<Aggregation>> {
     let first = thresholds.first().fit().map(NonEmpty::new);
@@ -205,16 +185,6 @@ impl AssertName {
     }
 }
 
-/// What an assert or a comparison measures, with what it takes of the run: a metric whose samples
-/// are numbers, or one whose samples are yes or no, which decides the aggregations that apply.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Metric {
-    /// Its samples are numbers.
-    Trend(TrendMetric),
-    /// Its samples are yes or no.
-    Rate(RateMetric),
-}
-
 /// A metric, borrowed: what an assert or a comparison measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetricRef<'m> {
@@ -229,8 +199,8 @@ impl<'m> MetricRef<'m> {
     #[must_use]
     pub const fn kind(self) -> MetricKind {
         match self {
-            Self::Trend(metric) => metric.kind(),
-            Self::Rate(metric) => metric.kind(),
+            Self::Trend(metric) => MetricKind::Trend(metric.kind()),
+            Self::Rate(metric) => MetricKind::Rate(metric.kind()),
         }
     }
 
@@ -339,33 +309,33 @@ pub enum TrendMetric {
 impl TrendMetric {
     /// Its name in a scenario.
     #[must_use]
-    pub const fn kind(&self) -> MetricKind {
+    pub const fn kind(&self) -> TrendKind {
         match self {
             Self::Datagrams { measure, .. } => match measure {
-                DatagramMeasure::Delay => MetricKind::DelayS,
-                DatagramMeasure::Pdv => MetricKind::PdvS,
-                DatagramMeasure::Gap => MetricKind::GapS,
+                DatagramMeasure::Delay => TrendKind::DelayS,
+                DatagramMeasure::Pdv => TrendKind::PdvS,
+                DatagramMeasure::Gap => TrendKind::GapS,
             },
-            Self::Reroute { .. } => MetricKind::RerouteS,
-            Self::Throughput(_) => MetricKind::ThroughputMbps,
+            Self::Reroute { .. } => TrendKind::RerouteS,
+            Self::Throughput(_) => TrendKind::ThroughputMbps,
             Self::Sessions { measure, .. } => match measure {
-                SessionMeasure::Handshake => MetricKind::HandshakeS,
-                SessionMeasure::FirstByte => MetricKind::TtfbS,
-                SessionMeasure::LastByte => MetricKind::TtlbS,
+                SessionMeasure::Handshake => TrendKind::HandshakeS,
+                SessionMeasure::FirstByte => TrendKind::TtfbS,
+                SessionMeasure::LastByte => TrendKind::TtlbS,
             },
             Self::Airtime { measure, .. } => match measure {
-                AirtimeMeasure::Control => MetricKind::ControlPct,
-                AirtimeMeasure::Flood => MetricKind::FloodPct,
-                AirtimeMeasure::Busy => MetricKind::BusyPct,
+                AirtimeMeasure::Control => TrendKind::ControlPct,
+                AirtimeMeasure::Flood => TrendKind::FloodPct,
+                AirtimeMeasure::Busy => TrendKind::BusyPct,
             },
-            Self::Formation { .. } => MetricKind::FormationS,
-            Self::RouteSwitch { .. } => MetricKind::RouteSwitchS,
-            Self::RouteChanges(_) => MetricKind::RouteChangesPerMin,
-            Self::Peers(_) => MetricKind::Peers,
-            Self::ChannelMhz { .. } => MetricKind::ChannelMhz,
-            Self::ChannelMove { .. } => MetricKind::ChannelMoveS,
-            Self::Frames(_) => MetricKind::Frames,
-            Self::CategoryAirtime(_) => MetricKind::AirtimePct,
+            Self::Formation { .. } => TrendKind::FormationS,
+            Self::RouteSwitch { .. } => TrendKind::RouteSwitchS,
+            Self::RouteChanges(_) => TrendKind::RouteChangesPerMin,
+            Self::Peers(_) => TrendKind::Peers,
+            Self::ChannelMhz { .. } => TrendKind::ChannelMhz,
+            Self::ChannelMove { .. } => TrendKind::ChannelMoveS,
+            Self::Frames(_) => TrendKind::Frames,
+            Self::CategoryAirtime(_) => TrendKind::AirtimePct,
         }
     }
 
@@ -463,12 +433,12 @@ pub enum RateMetric {
 impl RateMetric {
     /// Its name in a scenario.
     #[must_use]
-    pub const fn kind(&self) -> MetricKind {
+    pub const fn kind(&self) -> RateKind {
         match self {
-            Self::Delivered(_) => MetricKind::Delivered,
-            Self::Completed(_) => MetricKind::Completed,
-            Self::Looped { .. } => MetricKind::Looped,
-            Self::OnChannel(_) => MetricKind::OnChannel,
+            Self::Delivered(_) => RateKind::Delivered,
+            Self::Completed(_) => RateKind::Completed,
+            Self::Looped { .. } => RateKind::Looped,
+            Self::OnChannel(_) => RateKind::OnChannel,
         }
     }
 
@@ -681,16 +651,74 @@ impl fmt::Display for Pairs {
     }
 }
 
-/// A metric's name, which a `[[assert]]` table's `metric` gives. The text form is the name; the
-/// unit is in it.
-#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
-#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+/// A metric's name, which a `[[assert]]` or a `[[compare]]` table's `metric` gives: a trend's or a
+/// rate's, so the kind is the one source of its metric's nature, which decides the aggregations
+/// that apply. The text form is the name; the unit is in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub enum MetricKind {
-    /// [`RateMetric::Delivered`].
-    #[strum(to_string = "delivered")]
-    Delivered,
+    /// A metric whose samples are numbers.
+    Trend(TrendKind),
+    /// A metric whose samples are yes or no.
+    Rate(RateKind),
+}
+
+impl fmt::Display for MetricKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str((*self).into())
+    }
+}
+
+impl From<MetricKind> for &'static str {
+    fn from(kind: MetricKind) -> Self {
+        match kind {
+            MetricKind::Trend(kind) => kind.into(),
+            MetricKind::Rate(kind) => kind.into(),
+        }
+    }
+}
+
+impl FromStr for MetricKind {
+    type Err = UnknownName;
+
+    /// A trend's name, or a rate's: no name is both.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse()
+            .map(Self::Trend)
+            .or_else(|_not_a_trend| text.parse().map(Self::Rate))
+            .map_err(|_not_a_rate| UnknownName::of::<Self>(text))
+    }
+}
+
+impl TextForm for MetricKind {
+    const WHAT: &'static str = "metric";
+}
+
+impl TryFrom<String> for MetricKind {
+    type Error = UnknownName;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl From<TrendKind> for MetricKind {
+    fn from(kind: TrendKind) -> Self {
+        Self::Trend(kind)
+    }
+}
+
+impl From<RateKind> for MetricKind {
+    fn from(kind: RateKind) -> Self {
+        Self::Rate(kind)
+    }
+}
+
+/// The name of a metric whose samples are numbers ([`TrendMetric`]). The text form is the name.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TrendKind {
     /// [`DatagramMeasure::Delay`].
     #[strum(to_string = "delay_s")]
     DelayS,
@@ -706,9 +734,6 @@ pub enum MetricKind {
     /// [`TrendMetric::Throughput`].
     #[strum(to_string = "throughput_mbps")]
     ThroughputMbps,
-    /// [`RateMetric::Completed`].
-    #[strum(to_string = "completed")]
-    Completed,
     /// [`SessionMeasure::Handshake`].
     #[strum(to_string = "handshake_s")]
     HandshakeS,
@@ -736,15 +761,9 @@ pub enum MetricKind {
     /// [`TrendMetric::RouteChanges`].
     #[strum(to_string = "route_changes_per_min")]
     RouteChangesPerMin,
-    /// [`RateMetric::Looped`].
-    #[strum(to_string = "looped")]
-    Looped,
     /// [`TrendMetric::Peers`].
     #[strum(to_string = "peers")]
     Peers,
-    /// [`RateMetric::OnChannel`].
-    #[strum(to_string = "on_channel")]
-    OnChannel,
     /// [`TrendMetric::ChannelMhz`].
     #[strum(to_string = "channel_mhz")]
     ChannelMhz,
@@ -759,36 +778,31 @@ pub enum MetricKind {
     AirtimePct,
 }
 
-impl TextForm for MetricKind {
-    const WHAT: &'static str = "metric";
+impl TextForm for TrendKind {
+    const WHAT: &'static str = "metric of numbers";
 }
 
-impl TryFrom<String> for MetricKind {
-    type Error = UnknownName;
-
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        s.parse()
-    }
+/// The name of a metric whose samples are yes or no ([`RateMetric`]). The text form is the name.
+#[derive(Display, EnumString, IntoStaticStr, VariantArray)]
+#[strum(parse_err_ty = UnknownName, parse_err_fn = UnknownName::of::<Self>)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RateKind {
+    /// [`RateMetric::Delivered`].
+    #[strum(to_string = "delivered")]
+    Delivered,
+    /// [`RateMetric::Completed`].
+    #[strum(to_string = "completed")]
+    Completed,
+    /// [`RateMetric::Looped`].
+    #[strum(to_string = "looped")]
+    Looped,
+    /// [`RateMetric::OnChannel`].
+    #[strum(to_string = "on_channel")]
+    OnChannel,
 }
 
-/// What a metric's samples are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Nature {
-    /// Numbers, in the metric's unit.
-    Trend,
-    /// Yes or no.
-    Rate,
-}
-
-impl Nature {
-    /// Whether `aggregation` applies to samples of this nature: it is one of the nature's.
-    #[must_use]
-    pub(crate) fn takes(self, aggregation: Aggregation) -> bool {
-        match self {
-            Self::Trend => TrendAggregation::try_from(aggregation).is_ok(),
-            Self::Rate => RateAggregation::try_from(aggregation).is_ok(),
-        }
-    }
+impl TextForm for RateKind {
+    const WHAT: &'static str = "metric of yes or no";
 }
 
 /// A bound on an aggregation of a metric's samples, as k6 writes it: `p(95) < 1.5`. The

@@ -41,8 +41,8 @@ use thiserror::Error;
 
 use crate::records::Measurements;
 use crate::scenario::{
-    Aggregation, FlowWindow, Metric, MetricRef, NodeCount, RateAggregation, RateMetric,
-    RebuildError, Run, Scenario, ScenarioName, TrendAggregation, TrendMetric,
+    Aggregation, FlowWindow, MetricRef, NodeCount, RateAggregation, RateMetric, RebuildError, Run,
+    Scenario, ScenarioName, TrendAggregation, TrendMetric,
 };
 use crate::verdict::{self, Misfit, VerdictError};
 
@@ -385,25 +385,6 @@ pub(crate) enum Taken {
         /// The aggregation.
         aggregation: RateAggregation,
     },
-}
-
-impl Taken {
-    /// `aggregation` of `metric`'s samples.
-    ///
-    /// # Errors
-    /// The aggregation, if it does not apply to the metric's samples.
-    pub(crate) fn fit(metric: Metric, aggregation: Aggregation) -> Result<Self, Aggregation> {
-        Ok(match metric {
-            Metric::Trend(metric) => Self::Trend {
-                metric,
-                aggregation: aggregation.try_into()?,
-            },
-            Metric::Rate(metric) => Self::Rate {
-                metric,
-                aggregation: aggregation.try_into()?,
-            },
-        })
-    }
 }
 
 #[cfg(test)]
