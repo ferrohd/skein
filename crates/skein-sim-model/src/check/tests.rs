@@ -37,8 +37,7 @@ fn run() -> Run {
     );
     Scenario::from_text(&text)
         .unwrap_or_else(|e| panic!("{e}"))
-        .default_run()
-        .clone()
+        .into_default_run()
 }
 
 /// Compares `text`, a printout or a part of one, with its snapshot `name`, as skein-static-mesh's
@@ -85,7 +84,7 @@ fn chain(nodes: Option<u8>) -> Run {
          from = { group = \"chain\", member = \"first\" }\nto = { group = \"chain\", member = \"last\" }\n";
     let scenario = Scenario::from_text(text).unwrap_or_else(|e| panic!("{e}"));
     match nodes {
-        None => scenario.default_run().clone(),
+        None => scenario.into_default_run(),
         Some(n) => scenario
             .run_of(crate::testing::node_count(n))
             .unwrap_or_else(|e| panic!("{e}")),

@@ -35,8 +35,7 @@ fn run() -> Run {
     );
     Scenario::from_text(&text)
         .unwrap_or_else(|e| panic!("{e}"))
-        .default_run()
-        .clone()
+        .into_default_run()
 }
 
 /// Two datagrams sent, the first received after 20 ms.

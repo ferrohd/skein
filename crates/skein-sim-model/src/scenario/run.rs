@@ -31,7 +31,7 @@ use super::traffic::check::Gateways;
 use super::values::{NodeCount, ScenarioName};
 use super::{Group, Scenario, Size, Spec};
 use crate::geo::Position;
-use crate::ids::Seed;
+use crate::ids::{FlowIndex, Seed};
 use crate::mobility::{TooManyTrips, Track, random_place};
 use crate::propagation::Bands;
 
@@ -410,6 +410,13 @@ impl Run {
         &self.traffic
     }
 
+    /// Its flows, each with its index among the scenario's `[[traffic]]` tables: the one source of
+    /// the index that keys a flow's streams and names it in its datagrams' headers. A scenario has
+    /// far fewer flows than `u32` counts.
+    pub fn flows(&self) -> impl Iterator<Item = (FlowIndex, &Flow)> {
+        (0..=u32::MAX).map(FlowIndex::from).zip(&self.traffic)
+    }
+
     /// Its asserts (ADR-127), of its nodes and flows as the events.
     #[must_use]
     pub fn asserts(&self) -> &[Assert] {
@@ -448,6 +455,12 @@ impl Scenario {
     #[must_use]
     pub const fn default_run(&self) -> &Run {
         &self.default
+    }
+
+    /// The run of [`Self::default_size`], the scenario given up for it.
+    #[must_use]
+    pub fn into_default_run(self) -> Run {
+        self.default
     }
 
     /// The run of `size` nodes.

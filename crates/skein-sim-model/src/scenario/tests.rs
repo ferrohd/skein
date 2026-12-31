@@ -495,7 +495,7 @@ fn groups_take_the_lowest_free_ids_and_place_their_members() {
         static_node(2, 0.0),
         static_node(4, 0.0)
     );
-    let run = parse(&text).expect("valid").default_run().clone();
+    let run = parse(&text).expect("valid").into_default_run();
     let at = |n: u8| match run.nodes()[&node_id(n)].trajectory() {
         Trajectory::Static(p) => (p.point.x.get(), p.point.y.get(), p.height.get()),
         Trajectory::Route(_) | Trajectory::RandomWaypoint { .. } => panic!("node {n} moves"),
@@ -739,7 +739,7 @@ fn every_node_gets_the_scenarios_settings_merged_with_its_own() {
          [groups.settings]\nnode.mounting = \"uas\"\n",
         static_node(9, 0.0)
     );
-    let run = parse(&text).expect("valid").default_run().clone();
+    let run = parse(&text).expect("valid").into_default_run();
     let gateway: Table = "node.profile = \"etsi\"\nnode.mounting = \"ground\"\nnode.id = 9\n\
          mesh.name = \"alpha\"\ngateway.uplink_enabled = true\n"
         .parse()
@@ -872,7 +872,7 @@ fn a_route_node_drives_from_geo_origin_to_where_geographiclib_puts_the_routes_en
         route_node(4, "routes/convoy.geojson")
             .replace("speed_kmh = 60", "speed_kmh = 60, offset_s = 30")
     );
-    let run = parse(&text).expect("valid").default_run().clone();
+    let run = parse(&text).expect("valid").into_default_run();
     let track = run.nodes()[&node_id(4)].track();
     let at = |t: Duration| {
         let p = track.position_at(t);
@@ -913,8 +913,7 @@ fn a_route_node_drives_from_geo_origin_to_where_geographiclib_puts_the_routes_en
 fn a_trajectory_reads_as_skein_sim_check_prints_it(#[case] node: String, #[case] expected: &str) {
     let run = parse(&format!("{HEAD}{GEO_ORIGIN}{node}"))
         .expect("valid")
-        .default_run()
-        .clone();
+        .into_default_run();
     assert_eq!(run.nodes()[&node_id(1)].trajectory().to_string(), expected);
 }
 
@@ -988,7 +987,7 @@ fn walkers_and_random_places_depend_on_the_seed_and_the_node_id_not_on_the_runs_
         );
     }
     // Another seed, other walks and places.
-    let other = parse(&text(43)).expect("valid").default_run().clone();
+    let other = parse(&text(43)).expect("valid").into_default_run();
     assert_ne!(
         other.nodes()[&node_id(1)].track(),
         large.nodes()[&node_id(1)].track()

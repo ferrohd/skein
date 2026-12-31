@@ -27,7 +27,7 @@ fn plans() -> Vec<FlowPlan> {
         static_node(1, 0.0),
         static_node(4, 100.0)
     ));
-    FlowPlan::of(run.traffic(), &Setting::of(&run))
+    FlowPlan::of(run.flows(), &Setting::of(&run))
 }
 
 #[tokio::test]

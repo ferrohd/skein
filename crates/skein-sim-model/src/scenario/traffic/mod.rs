@@ -147,6 +147,12 @@ pub struct NodeSet(NonEmpty<NodeId>);
 
 impl NodeSet {
     /// The nodes, in the scenario's order.
+    #[must_use]
+    pub const fn nodes(&self) -> &NonEmpty<NodeId> {
+        &self.0
+    }
+
+    /// The nodes, in the scenario's order, one by one.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = NodeId> + '_ {
         self.0.iter().copied()
     }

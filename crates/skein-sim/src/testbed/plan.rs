@@ -14,7 +14,7 @@ use std::sync::Arc;
 use skein_common::config::{NodeToml, Passphrase};
 use skein_common::identity::{MESH_SUBNET, MacAddress, MacRole, NodeId};
 use skein_common::radio::Band;
-use skein_sim_model::ids::Seed;
+use skein_sim_model::ids::{FlowIndex, Seed};
 use skein_sim_model::link::LinkPlan;
 use skein_sim_model::scenario::{Eud, EudLink, Flow, ImageConfig, Run, Timeline};
 
@@ -55,8 +55,8 @@ pub struct Plan {
     links: LinkPlan,
     /// The run's events.
     events: Timeline,
-    /// The run's flows.
-    flows: Vec<Flow>,
+    /// The run's flows, each with its index.
+    flows: Vec<(FlowIndex, Flow)>,
     /// The run's seed, which its flows draw from (ADR-121).
     seed: Seed,
 }
@@ -87,7 +87,10 @@ impl Plan {
             passphrase: Arc::new(passphrase),
             links: LinkPlan::new(run, image),
             events: run.events().clone(),
-            flows: run.traffic().to_vec(),
+            flows: run
+                .flows()
+                .map(|(index, flow)| (index, flow.clone()))
+                .collect(),
             seed: run.seed(),
         }
     }
@@ -98,9 +101,9 @@ impl Plan {
         self.seed
     }
 
-    /// The run's flows, which the run's traffic runs (ADR-110).
+    /// The run's flows, each with its index, which the run's traffic runs (ADR-110).
     #[must_use]
-    pub(crate) fn flows(&self) -> &[Flow] {
+    pub(crate) fn flows(&self) -> &[(FlowIndex, Flow)] {
         &self.flows
     }
 

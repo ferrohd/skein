@@ -111,7 +111,11 @@ mod tests {
             nanos in any::<u64>(),
             tail in proptest::collection::vec(any::<u8>(), 0..64),
         ) {
-            let header = Header { flow: FlowIndex::from(flow), seq, sent: Duration::from_nanos(nanos) };
+            let header = Header {
+                flow: FlowIndex::from(flow),
+                seq,
+                sent: Duration::from_nanos(nanos),
+            };
             let mut datagram = vec![0; HEADER];
             datagram.extend(&tail);
             header.write(&mut datagram);

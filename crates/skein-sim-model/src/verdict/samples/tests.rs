@@ -41,8 +41,7 @@ fn run(fields: &str) -> Run {
     );
     Scenario::from_text(&text)
         .unwrap_or_else(|e| panic!("{e}"))
-        .default_run()
-        .clone()
+        .into_default_run()
 }
 
 /// Each flow's rows: two datagrams of the probe that arrived, a second of the bulk flow and a

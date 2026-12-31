@@ -48,8 +48,7 @@ fn run(asserts: &[&str]) -> Run {
     }
     Scenario::from_text(&text)
         .unwrap_or_else(|e| panic!("{e}"))
-        .default_run()
-        .clone()
+        .into_default_run()
 }
 
 /// A datagram of 1250 B that `sender` sent at `t` ms, its `seq`-th, to `to`.
@@ -577,8 +576,7 @@ fn other_of(nodes: &[u8], kind: &str, flow: &str) -> Run {
     );
     Scenario::from_text(&text)
         .unwrap_or_else(|e| panic!("{e}"))
-        .default_run()
-        .clone()
+        .into_default_run()
 }
 
 /// [`other_of`] with a probe.
